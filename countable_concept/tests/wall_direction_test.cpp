@@ -37,6 +37,8 @@
 //  (4) CONTAINMENT UNDER A TURNED EDGE. A footprint corner INSIDE the staged edge but OUTSIDE the latent's mean line (φ̄ turns the edge
 //      under it): the term is active (E > 0) with φ̄ and exactly 0 at φ̄ = 0; its gradient equals the finite difference of E(θ) (the
 //      s-dependent variance's ∂λ term included, within float resolution); with φ̄ = v_φ = c = 0 the value equals the CW1 1-D form's.
+//  (5) fix round 1 (review I1): a box SIDE-ON to the staged wall (parallel term ON), seen from the front: AFTER converges at least as
+//      often as BASE and φ̂ stays within 3σ_φ. (The data-holds-yaw side-on case, where φ runs, is wall_identity_test's known failure.)
 // Run: ./wall_direction_test
 #include <cmath>
 #include <cstdio>
@@ -169,6 +171,51 @@ std::pair<double, double> chi2_mean_interval(int N, double z)
 constexpr double kZ99 = 2.5758;   // the standard normal's 0.995 quantile
 }   // namespace
 
+
+// (5) A box SIDE-ON to the staged wall: the right wall x = 2 (edge 1, (2, −3) → (2, 0), n = (−1, 0), L = 3), the box's width axis
+// along n (yaw 0: ux·n = −1, the parallel residual at its maximum, review M5), its side 3 cm off the wall, seen from the front only
+// (so the flush weight is the class π_flush = 1: the case of a chair or nightstand beside a wall). No wall error is drawn: the
+// staged wall is the truth. sigma_dir = 0 is BASE (the W = 1 engine within roundoff, engine_golden_test --base). Fix round 1
+// (review I1). Here the data's yaw is weak against the parallel energy, so BASE and AFTER both turn the body a quarter turn through
+// YAW (M5) and φ stays small; the case where the data HOLD the yaw and φ runs instead is wall_identity_test's side-on record
+// (--known-failure b_side_on).
+struct SideOn { int updates = 0, conv = 0; double max_phi_z = 0.0, max_yaw_err = 0.0; };
+SideOn side_on(float sigma_off, float sigma_dir, std::uint64_t seed, int n_updates)
+{
+    const WallLinePrior lp = wall_line_prior(double(kSigmaM) * kSigmaM, double(kSigmaM) * kSigmaM, 3.0);
+    const Truth t{2.0f - 0.03f - 0.5f * kW, -1.0f, 0.0f};
+    std::mt19937_64 rng(seed);
+    // born 2 cm and 2° off (a birth seed is never exact; at exactly yaw 0 the parallel residual's gradient is 0 and the GN stalls in
+    // BASE and AFTER alike, CW1's (f) observation)
+    CountableBelief b(CountableBeliefState{t.cx + 0.02f, t.cy - 0.02f, kH, kW, kD, 0.035f}, params());
+    b.set_room_interior(kInterior);
+    SideOn r;
+    for (int k = 0; k < n_updates; ++k)
+    {
+        CountableFrame f;
+        f.points = front_points(t, rng);
+        f.R.assign(f.points.size(), kSigmaN * kSigmaN);
+        f.z_top_obs = kH;
+        WallRef w;
+        w.ok = true; w.p = Eigen::Vector2f(2.0f, b.state().cy); w.n = Eigen::Vector2f(-1.0f, 0.0f); w.sigma_m = kSigmaM; w.length_m = 3.0f;
+        w.room = 1; w.edge = 1; w.sigma_off_m = sigma_off; w.sigma_dir_rad = sigma_dir;
+        w.along_m = (w.p - Eigen::Vector2f(2.0f, -1.5f)).dot(Eigen::Vector2f(w.n.y(), -w.n.x()));   // from the edge's midpoint
+        f.wall = w;
+        f.room_polygon = kRoom;
+        f.sigma_pose = Eigen::Vector3d(1e-10, 1e-10, 0.0).asDiagonal();
+        f.robot_xy = Eigen::Vector2f(t.cx, t.cy - 2.0f);
+        f.camera_xy = f.robot_xy;
+        b.update(f);
+        ++r.updates;
+        r.conv += b.last_gn_converged();
+        const double phi = b.latent_mean()(CountableBelief::Engine::kWall + 1);
+        if (sigma_dir > 0.0f) r.max_phi_z = std::max(r.max_phi_z, std::abs(phi) / double(sigma_dir));
+        r.max_yaw_err = std::max(r.max_yaw_err, std::abs(std::remainder(double(b.state().yaw) - t.yaw, M_PI)));
+    }
+    (void)lp;
+    return r;
+}
+
 int main()
 {
     const WallLinePrior lp02 = wall_line_prior(double(kSigmaM) * kSigmaM, double(kSigmaM) * kSigmaM, kL);
@@ -229,6 +276,7 @@ int main()
                     r.rms, r.sd_after, r.sd_base, r.conv, kSeeds, r.data_only);
         CHECK(r.after >= lo and r.after <= hi);
         CHECK(r.base > hi);                                                  // BASE reports no direction error
+        CHECK(r.conv == kSeeds);                                             // (review M3) every graded update reached its mode
     }
     {   // PRINTED, NOT GRADED: a data-heavy view (σ_n 0.02 m, 3 updates), where the camera channel's own yaw excess shows (finding)
         const float sn = kSigmaN; const int nu = kUpdates;
@@ -349,6 +397,29 @@ int main()
         CHECK(E_flat == 0.0);
         CHECK(worst <= 1e-2f * scale);
         CHECK(std::abs(E1 - E1_cw1) <= 1e-4 * E1_cw1);
+    }
+
+    // ── (5) side-on to the staged wall, the parallel term ON (fix round 1, review I1) ─────────────────────────────────────────────
+    {
+        const WallLinePrior lp3 = wall_line_prior(double(kSigmaM) * kSigmaM, double(kSigmaM) * kSigmaM, 3.0);
+        constexpr int kRuns = 20, kUpd = 5;
+        const float sn = kSigmaN;
+        kSigmaN = 0.02f;                                                      // the data hold the yaw (as in wall_identity_test's B)
+        SideOn A, B;
+        for (int i = 0; i < kRuns; ++i)
+        {
+            const SideOn a = side_on(lp3.sigma_off, lp3.sigma_dir, 300u + i, kUpd), bb = side_on(kSigmaM, 0.0f, 300u + i, kUpd);
+            A.updates += a.updates; A.conv += a.conv; A.max_phi_z = std::max(A.max_phi_z, a.max_phi_z); A.max_yaw_err = std::max(A.max_yaw_err, a.max_yaw_err);
+            B.updates += bb.updates; B.conv += bb.conv; B.max_yaw_err = std::max(B.max_yaw_err, bb.max_yaw_err);
+        }
+        kSigmaN = sn;
+        std::printf(" (5) side-on to the staged wall, parallel ON, %d runs x %d updates: GN converged AFTER %d/%d, BASE %d/%d; "
+                    "max |phi_hat|/sigma_phi %.1f; max |yaw err| (mod pi) AFTER %.3f, BASE %.3f rad\n",
+                    kRuns, kUpd, A.conv, A.updates, B.conv, B.updates, A.max_phi_z, A.max_yaw_err, B.max_yaw_err);
+        // stated before the run: φ adds no capping where BASE converges, and φ̂ stays inside its prior's 3σ. Both quarter-turn the
+        // side-on body (the yaw error is π/2 mod π): that is review M5 (parked), BASE's behaviour, recorded here, not WD1's.
+        CHECK(A.conv >= B.conv);
+        CHECK(A.max_phi_z <= 3.0);
     }
 
     std::printf(bad ? "wall_direction_test: %d FAILED\n" : "wall_direction_test: OK\n", bad);

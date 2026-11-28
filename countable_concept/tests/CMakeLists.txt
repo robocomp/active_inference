@@ -368,6 +368,10 @@ target_include_directories(wall_identity_test PRIVATE ../src ../../common ../../
 target_compile_options(wall_identity_test PRIVATE -O2)
 target_link_libraries(wall_identity_test PRIVATE Eigen3::Eigen)
 add_test(NAME wall_identity_test COMMAND wall_identity_test)
+# WD1 fix round 1 (review I1): the identity alternation with the parallel term ON, and the side-on wall alone. φ absorbs the parallel
+# term's side-on energy (review M5) and the side-on updates cap / φ̂ runs past its prior: a recorded known failure, M5 + WD1.
+add_test(NAME wall_identity_known_failure_b_side_on COMMAND wall_identity_test --known-failure b_side_on)
+set_tests_properties(wall_identity_known_failure_b_side_on PROPERTIES WILL_FAIL TRUE)
 
 # P1 follow-up (shared-engine plan rev 2): the engine's offer gain at a GIVEN standpoint — at the planner's own standpoint it is
 # the proposal's promised_nats bit for bit; a seen standpoint promises less than an unseen one; request lines parse locale-free.
