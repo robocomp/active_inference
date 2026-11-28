@@ -179,9 +179,12 @@ void CountableLidarRangeChannel::feed_beam(CountableInstance& inst, CountableFra
     // F1.4 (option A, mean-field): the staged wall is where the wall latent's current mean puts it, not the raw outline edge.
     if (frame.wall.ok and frame.wall.edge >= 0 and static_cast<std::size_t>(frame.wall.edge) < st.room.walls.size())
     {
-        const Eigen::Vector2d shift = double(inst.ai2_belief.wall_offset_mean(frame.wall)) * frame.wall.n.cast<double>();
-        st.room.walls[static_cast<std::size_t>(frame.wall.edge)].a += shift;
-        st.room.walls[static_cast<std::size_t>(frame.wall.edge)].b += shift;
+        // WD1: each end moved by the mean line's offset there (δ̄ + s·φ̄): a direction error turns the edge
+        const auto wm = inst.ai2_belief.wall_mean(frame.wall);
+        auto& e = st.room.walls[static_cast<std::size_t>(frame.wall.edge)];
+        const Eigen::Vector2d n = frame.wall.n.cast<double>();
+        e.a += double(wm.delta_at(e.a.cast<float>())) * n;
+        e.b += double(wm.delta_at(e.b.cast<float>())) * n;
     }
     st.room.neighbours = frame.foreign_boxes;   // G3: the other objects' published boxes are known surfaces of p_f too
     if (not beam_st_)

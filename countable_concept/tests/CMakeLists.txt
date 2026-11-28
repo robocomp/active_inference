@@ -257,10 +257,13 @@ add_test(NAME birth_footprint_test COMMAND birth_footprint_test)
 # golden/engine_golden.bin and compared after it at 1e-9 relative. Run: ./engine_golden_test [--record]
 add_executable(engine_golden_test engine_golden_test.cpp ../src/countable_belief.cpp)
 target_include_directories(engine_golden_test PRIVATE ../src ../../common ../../common/media_transport)
-target_compile_definitions(engine_golden_test PRIVATE GOLDEN_FILE="${CMAKE_CURRENT_LIST_DIR}/golden/engine_golden.bin")
+target_compile_definitions(engine_golden_test PRIVATE GOLDEN_FILE="${CMAKE_CURRENT_LIST_DIR}/golden/engine_golden.bin"
+                           BASE_GOLDEN_FILE="${CMAKE_CURRENT_LIST_DIR}/golden/engine_golden_base_bafca781.bin")
 target_compile_options(engine_golden_test PRIVATE -O2)
 target_link_libraries(engine_golden_test PRIVATE Eigen3::Eigen)
 add_test(NAME engine_golden_test COMMAND engine_golden_test)
+# WD1 (3): the σ_φ → 0 limit is BASE's trajectory (golden/engine_golden_base_bafca781.bin, never re-recorded) within 1e-9.
+add_test(NAME engine_golden_base_continuity COMMAND engine_golden_test --base)
 
 # The flag-on fitter's persistent latent inputs (rc::persistent_latent_inputs, countable_latent_inputs.h): sig2_cam = the
 # common-mode stds squared at every range / obliquity, the chain carried by e, not here (shared-engine Task 5). Run: ./latent_inputs_test
@@ -332,6 +335,14 @@ target_include_directories(containment_test PRIVATE ../src ../../common ../../co
 target_compile_options(containment_test PRIVATE -O2)
 target_link_libraries(containment_test PRIVATE Eigen3::Eigen)
 add_test(NAME containment_test COMMAND containment_test)
+# WD1: the wall latent is 2-D (offset δ and direction φ). Synthetic Monte-Carlo with every model error drawn from its prior: yaw NEES
+# of the reported yaw inside its χ² interval (BASE fails it when σ_φ ≫ the 0.02-implied scale), the common mode of two boxes on one
+# wall as the model predicts it, continuity as σ_φ → 0, and the containment under a turned edge. Run: ./wall_direction_test
+add_executable(wall_direction_test wall_direction_test.cpp ../src/countable_belief.cpp)
+target_include_directories(wall_direction_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(wall_direction_test PRIVATE -O2)
+target_link_libraries(wall_direction_test PRIVATE Eigen3::Eigen)
+add_test(NAME wall_direction_test COMMAND wall_direction_test)
 # CW1 fix round 3: the brief's side-on requirement (ii) on the parked items, registered as EXPECTED failures — each passes while it
 # fails and FAILS loudly once the parked item is fixed (then remove WILL_FAIL). a_isolated: review I7; a_production: I7 + M5.
 add_test(NAME containment_known_failure_a_isolated COMMAND containment_test --known-failure a_isolated)

@@ -45,9 +45,17 @@
 // (σ_s² + v_j, the staged wall latent's carried δ̄ / v), and it enters the move statistic's factor; records move from 0 again.
 // Re-recorded for CW1 fix round 2: the support acts on θ decoupled from δ (κ = Σ_θδ/Σ_δδ), the vertex gradient carries ∂λ, and
 // the attachment entry commits only on a converged update; records move from 0.
+// Re-recorded for WD1 (11-28): the wall latent is 2-D (δ, φ: one more latent, P is 47×47), its prior derived from the two
+// corners of the staged edge (each the 0.02 m stand-in, kRoomCornerSigmaStandInM): δ's σ at the edge's midpoint 0.0141, φ's
+// √2·0.02/L; the wall priors and the containment predict through (δ, φ). Records move from 0.
+// WD1 acceptance (3), CONTINUITY: --base runs the same sequence with the fixture's wall stating sigma_off_m = sigma_m (BASE's δ
+// prior) and sigma_dir_rad = 0 (no direction latent, φ ≡ 0) and compares θ, P's first 46 diagonal entries (BASE's layout: φ is
+// the 47th), the steps and the GnTrace rows against golden/engine_golden_base_bafca781.bin, the golden as recorded at BASE
+// (bafca781) and never re-recorded: the σ_φ → 0 limit of this engine must be BASE's within roundoff (1e-9 relative).
 //
 // Run: ./engine_golden_test            (compare against golden/engine_golden.bin)
 //      ./engine_golden_test --record   (rewrite the golden file; only for a change that is MEANT to move the trajectory)
+//      ./engine_golden_test --base     (WD1 continuity: σ_φ = 0 against BASE's golden)
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -66,7 +74,9 @@ namespace ts = rc::test;
 
 static constexpr float ty = -0.255f, tH = 0.62f, tw = 0.51f;
 static float tx = 0.30f;                   // the box centre x; the last stretch moves the box
-static constexpr int kDiagRecorded = 46;   // N + K: θ, e, b_cam, b_L, u_cam, u_L, s_cam, s_L, δ_wall (F1.4)
+static constexpr int kDiagRecorded = 47;   // N + K: θ, e, b_cam, b_L, u_cam, u_L, s_cam, s_L, δ_wall (F1.4), φ_wall (WD1)
+static constexpr int kDiagBase = 46;       // BASE's (bafca781) N + K: no φ_wall
+static bool g_base_wall = false;           // --base: the fixture's wall states BASE's prior (σ_off = σ_m, σ_dir = 0)
 
 static CountableBeliefParams params()
 {
@@ -153,7 +163,8 @@ static CountableFrame make_frame(const Step& st, Lcg& rng)
         f.lidar_only = not st.camera;
     }
     f.wall.ok = true; f.wall.p = Eigen::Vector2f(0, 0); f.wall.n = Eigen::Vector2f(0, -1);
-    f.wall.sigma_m = 0.02f; f.wall.length_m = 4.0f;
+    f.wall.sigma_m = 0.02f; f.wall.length_m = 4.0f;   // the fixture's explicit wall σ (the stand-in's value, stated here)
+    if (g_base_wall) { f.wall.sigma_off_m = f.wall.sigma_m; f.wall.sigma_dir_rad = 0.0f; }
     f.room_axis_ok = true; f.room_axis = 0.0f;
     const float pp = p.common_mode_pos_std * p.common_mode_pos_std, ss = p.common_mode_size_std * p.common_mode_size_std,
                 yy = p.common_mode_yaw_std * p.common_mode_yaw_std;
@@ -308,6 +319,9 @@ static bool close(double a, double b, double& worst)
 int main(int argc, char** argv)
 {
     const bool record = argc > 1 and std::strcmp(argv[1], "--record") == 0;
+    g_base_wall = argc > 1 and std::strcmp(argv[1], "--base") == 0;
+    const char* golden = g_base_wall ? BASE_GOLDEN_FILE : GOLDEN_FILE;
+    const int n_diag = g_base_wall ? kDiagBase : kDiagRecorded;
     const std::vector<Record> got = run_sequence();
     int updates = 0;
     for (const auto& r : got) updates += r.tag == 0;
@@ -318,9 +332,9 @@ int main(int argc, char** argv)
         return 0;
     }
     std::vector<Record> want;
-    if (not read_records(GOLDEN_FILE, want))
+    if (not read_records(golden, want))
     {
-        std::printf("FAIL: cannot read %s\n", GOLDEN_FILE);
+        std::printf("FAIL: cannot read %s\n", golden);
         return 1;
     }
     int bad = 0;
@@ -332,7 +346,7 @@ int main(int argc, char** argv)
         const Record& w = want[i];
         bool ok = g.tag == w.tag and g.steps == w.steps and g.n_trace == w.n_trace and g.n_fd == w.n_fd
                   and g.theta.size() == w.theta.size() and int(g.pdiag.size()) == kDiagRecorded
-                  and int(w.pdiag.size()) == kDiagRecorded;
+                  and int(w.pdiag.size()) == n_diag;
         if (not ok)
         {
             std::printf("FAIL record %zu: tag %d/%d steps %d/%d trace %d/%d fd %d/%d diag %zu/%zu\n", i, g.tag, w.tag, g.steps,
@@ -342,7 +356,8 @@ int main(int argc, char** argv)
         }
         ok = close(g.fe, w.fe, worst);
         for (std::size_t k = 0; k < g.theta.size(); ++k) ok = close(g.theta[k], w.theta[k], worst) and ok;
-        for (int k = 0; k < kDiagRecorded; ++k) ok = close(g.pdiag[k], w.pdiag[k], worst) and ok;
+        for (int k = 0; k < n_diag; ++k) ok = close(g.pdiag[k], w.pdiag[k], worst) and ok;
+        if (g_base_wall) ok = g.pdiag[kDiagBase] == 0.0 and ok;   // φ stays exactly 0 with zero variance
         for (std::size_t k = 0; k < g.trace.size(); ++k) ok = close(g.trace[k], w.trace[k], worst) and ok;
         for (std::size_t k = 0; k < g.fd.size(); ++k) ok = close(g.fd[k], w.fd[k], worst) and ok;
         if (not ok)
@@ -353,7 +368,7 @@ int main(int argc, char** argv)
     }
     int traced = 0;
     for (const auto& r : got) traced += r.n_trace > 0;
-    std::printf("engine_golden_test: %zu records (%d updates, %d with GnTrace rows), worst relative deviation %.3e, %d failing\n",
-                got.size(), updates, traced, worst, bad);
+    std::printf("engine_golden_test%s: %zu records (%d updates, %d with GnTrace rows), worst relative deviation %.3e, %d failing\n",
+                g_base_wall ? " --base (sigma_phi = 0 vs BASE bafca781)" : "", got.size(), updates, traced, worst, bad);
     return bad == 0 ? 0 : 1;
 }

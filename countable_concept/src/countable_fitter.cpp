@@ -1090,9 +1090,22 @@ WallRef CountableFitter::nearest_wall(const Eigen::Vector2f& q) const
     Eigen::Vector2f nrm(-ab.y(), ab.x());
     nrm.normalize();
     if (nrm.dot(room_interior_ - best_foot) < 0.0f) nrm = -nrm;   // point INTO the room
-    w.ok = true; w.p = best_foot; w.n = nrm; w.sigma_m = 0.02f;
+    // WD1: σ_wall from the room's corners, not a literal. Each end of the edge is a published corner whose error along n has the
+    // ⚠ stand-in std kRoomCornerSigmaStandInM (room_concept publishes no corner covariance; see countable_belief.h). The two ends'
+    // errors give the line's offset and direction priors (wall_line_prior), referred to the point where they are uncorrelated (the
+    // midpoint, as both ends carry the same stand-in); along_m places the staged foot relative to it.
+    w.ok = true; w.p = best_foot; w.n = nrm; w.sigma_m = kRoomCornerSigmaStandInM;
     w.room = room_id_; w.edge = static_cast<int>(best_i);   // the edge's identity as room_concept publishes the outline (F1.4)
     w.length_m = ab.norm();   // the segment's length ⇒ how well its DIRECTION is known (see WallRef)
+    {
+        const double va = double(kRoomCornerSigmaStandInM) * double(kRoomCornerSigmaStandInM), vb = va;
+        const WallLinePrior lp = wall_line_prior(va, vb, double(w.length_m));
+        const Eigen::Vector2f t(nrm.y(), -nrm.x());
+        const Eigen::Vector2f ref = a + 0.5f * ab + lp.s_star * t;
+        w.sigma_off_m = lp.sigma_off;
+        w.sigma_dir_rad = lp.sigma_dir;
+        w.along_m = (best_foot - ref).dot(t);
+    }
     return w;
 }
 

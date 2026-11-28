@@ -13,8 +13,12 @@
 //   · the wall j is where the room put it up to δ_j ~ N(δ̄_j, v_j): for the STAGED wall the wall latent's carried belief (its
 //     predicted mean and variance, handed in by the engine, fixed over the update); for every other wall the staged wall's σ²
 //     with mean 0 — ⚠ STAND-IN, flagged: room_concept publishes no per-edge covariance (the agent reads only
-//     delimiting_polygon_x/y; WallRef::sigma_m is the fitter's 0.02 m), so every edge carries the staged σ. Not invented: the
-//     same value the staged wall and the beam's foreign density use.
+//     delimiting_polygon_x/y; WallRef::sigma_m is kRoomCornerSigmaStandInM, 0.02 m, countable_belief.h), so every edge carries the
+//     staged σ. Not invented: the same value the staged wall and the beam's foreign density use.
+//     WD1 (2026-11-28): the staged wall's latent is 2-D, (δ, φ) referred to the point r where they are uncorrelated (WallOffset::ref):
+//     at along-coordinate s = (q − r)·t its offset is N(δ̄ + s·φ̄, v_δ + 2s·c + s²·v_φ). The staged edge's two vertices move by the
+//     mean offset at each (the mean line, turned by φ̄); on its interior v is read at the nearest boundary point's s (its ∂λ/∂q along
+//     t is in the gradient), at a vertex at the vertex's s. φ̄ = v_φ = c = 0 is the form below exactly.
 // The PROFILE (MAP) likelihood of the corner under the support, jointly over the real corner and δ_j, is
 //     E = ½ · min(0, d_k − δ̄_j)² / (σ_s² + v_j)
 // (minimise ½(g − g_r)²/σ_s² + ½(δ − δ̄)²/v subject to g_r ≥ δ: for g < δ̄ the optimum splits the violation in proportion to the

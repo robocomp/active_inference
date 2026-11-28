@@ -794,10 +794,14 @@ rc::ai::engine::WallAnchor anchor_of(const WallRef& w)
     a.keyed = w.edge >= 0;
     a.room = w.room;
     a.edge = w.edge;
-    a.p = w.p.cast<double>();
+    // WD1: the latent is referred to the point where the line's offset and direction are uncorrelated (wall_prior_of): δ's
+    // marginal there and φ's (the direction latent; 0 ⇒ none, BASE's offset-only δ).
+    const WallPriorOf pr = wall_prior_of(w);
+    a.p = pr.ref.cast<double>();
     a.n = w.n.cast<double>();
-    a.sigma_m = double(w.sigma_m);
+    a.sigma_m = double(pr.sigma_off);
     a.length_m = double(w.length_m);
+    a.sigma_dir = double(pr.sigma_dir);
     return a;
 }
 }   // namespace
@@ -835,15 +839,39 @@ float CountableBelief::seed_height(const std::vector<Eigen::Vector3f>& pts, floa
     return s.H;
 }
 
-float CountableBelief::wall_offset_mean(const WallRef& w) const
-{ return float(with_engine([&](const auto& e) { return e.wall_offset_mean(anchor_of(w)); })); }
+CountableBelief::WallMean CountableBelief::wall_mean(const WallRef& w) const
+{
+    WallMean m;
+    const auto a = anchor_of(w);
+    m.ref = a.p.cast<float>();
+    m.t = Eigen::Vector2f(w.n.y(), -w.n.x());
+    with_engine([&](const auto& e) { m.delta = float(e.wall_offset_mean(a)); m.phi = float(e.wall_direction_mean(a)); });
+    return m;
+}
+float CountableBelief::wall_offset_mean(const WallRef& w) const { return wall_mean(w).delta_at(w.p); }
+WallRef CountableBelief::true_wall(const WallRef& w) const
+{
+    WallRef o = w;
+    if (not w.ok) return o;
+    const WallMean m = wall_mean(w);
+    o.p = w.p + m.delta_at(w.p) * w.n;
+    if (m.phi != 0.0f)
+    {   // ẑ-rotation of n by φ̄ (counter-clockwise, the latent's sense: the offset grows along t)
+        const float c = std::cos(m.phi), sn = std::sin(m.phi);
+        o.n = Eigen::Vector2f(c * w.n.x() - sn * w.n.y(), sn * w.n.x() + c * w.n.y());
+    }
+    return o;
+}
 
 // The wall latent's priors (F1.4), entered ONCE at the instance's first association with a wall edge, at s = θ + B_w b (the
 // object relative to the TRUE wall, staged line + δ·n). After that entry only data move θ and δ.
 //  · flush / stand-off: the back-face gap minus δ is N(standoff_m, standoff_std_m²) — the class manifest's typical real
 //    placement — weighted by the flush posterior (adjacency earns it, as before). σ_wall is NOT in its variance any more:
 //    it is δ's marginal. standoff_std_m ≤ 0 keeps the old flush form (mean 0, precision wall_precision).
-//  · parallel: the back face parallel to the wall, λ = 1/(σ_wall/L)², flush-weighted (as accumulate_wall).
+//  · parallel: the back face parallel to the wall, λ = 1/(σ_wall/L)², flush-weighted (as accumulate_wall). WD1: the WALL's direction
+//    error is now φ's marginal (the 2-D wall latent, √2·σ_corner/L), so this λ is the object's own alignment to the TRUE wall;
+//    ⚠ STAND-IN, flagged: no class declares an alignment spread, and σ_wall/L is kept so that σ_φ → 0 is BASE exactly (the
+//    wall's direction error then enters the reported yaw twice in part: σ_yaw² ≈ (σ_wall/L)² + σ_φ², conservative).
 //  · NO separate no-cross term (coordinator ruling 11-24, option 1). The stand-off prior N(gap − δ; μ ≥ 0, σ) already carries
 //    the class knowledge "the back stands at or off the wall"; a one-sided probit on top (−log Φ(gap/σ_wall), tried in the first
 //    F1.4 commit) counted σ_wall twice (δ's marginal AND its scale) and pushed a FLUSH box ~2 cm into the room on its one entry
@@ -897,28 +925,57 @@ void CountableEngineModel::accumulate_containment(const State& s, const Frame& f
     namespace ct = rc::containment;
     const float s2 = P.model_sigma_m * P.model_sigma_m;
     const float vs = f.wall.ok ? f.wall.sigma_m * f.wall.sigma_m : 0.0f;       // ⚠ the stand-in σ² of every non-staged edge
-    const bool latent = wo.var >= 0.0 and f.wall.ok;                            // the staged wall carries the wall latent δ
-    const float dmean = latent ? float(wo.mean) : 0.0f;
-    const float vstaged = latent ? float(wo.var) : vs;
+    const bool latent = wo.var >= 0.0 and f.wall.ok;                            // the staged wall carries the wall latent
+    // WD1: the staged edge's error is the 2-D latent (δ, φ) referred to wo.ref: at along-coordinate s = (q − ref)·t its offset is
+    // N(δ̄ + s·φ̄, v_δ + 2s·c + s²·v_φ). φ̄ = v_φ = c = 0 (no direction latent) is the 1-D CW1 form exactly.
+    const Eigen::Vector2f tw(f.wall.n.y(), -f.wall.n.x());
+    const Eigen::Vector2f ref = latent ? Eigen::Vector2f(wo.ref.cast<float>()) : f.wall.p;
+    const float dmean = latent ? float(wo.mean) : 0.0f, pmean = latent ? float(wo.phi_mean) : 0.0f;
+    const float vdd = latent ? float(wo.var) : vs, vpp = latent ? float(wo.phi_var) : 0.0f, vdp = latent ? float(wo.cov) : 0.0f;
+    const auto s_of = [&](const Eigen::Vector2f& q) { return (q - ref).dot(tw); };
+    const auto mean_at = [&](const Eigen::Vector2f& q) { return dmean + s_of(q) * pmean; };
+    const auto var_at = [&](float sa) { return vdd + 2.0f * sa * vdp + sa * sa * vpp; };
     const int staged = (poly and f.wall.ok and f.wall.edge >= 0 and f.wall.edge < int(f.room_polygon.size())) ? f.wall.edge : -1;
-    const std::vector<Eigen::Vector2f> region = poly ? ct::shifted_polygon(f.room_polygon, staged, f.wall.n, dmean)
-                                                     : std::vector<Eigen::Vector2f>{};
-    const Eigen::Vector2f wp = f.wall.p + dmean * f.wall.n;                    // the half-plane fallback, moved by δ̄
-    const auto edge_var = [&](int e) { return e == staged ? vstaged : vs; };
+    std::vector<Eigen::Vector2f> region;
+    if (poly)
+    {   // the staged edge moved to the latent's mean line: each of its two vertices by the mean offset there (a turn moves them apart)
+        region = f.room_polygon;
+        if (staged >= 0)
+        {
+            const std::size_t i0 = std::size_t(staged), i1 = (i0 + 1) % region.size();
+            const float m0 = mean_at(region[i0]), m1 = mean_at(region[i1]);
+            region[i0] += m0 * f.wall.n;
+            region[i1] += m1 * f.wall.n;
+        }
+    }
+    // the half-plane fallback: the staged line moved to the mean line (through the foot moved by its mean offset, n turned by φ̄)
+    const Eigen::Vector2f wp = f.wall.p + mean_at(f.wall.p) * f.wall.n;
+    const Eigen::Vector2f wn = pmean != 0.0f ? Eigen::Vector2f(std::cos(pmean) * f.wall.n.x() - std::sin(pmean) * f.wall.n.y(),
+                                                               std::sin(pmean) * f.wall.n.x() + std::cos(pmean) * f.wall.n.y())
+                                             : f.wall.n;
     for (const auto& k : ct::corners(s.cx, s.cy, s.w, s.h, s.yaw))
     {
-        const ct::Signed sd = ct::signed_distance(k.p, region, f.wall.ok, wp, f.wall.n);
+        const ct::Signed sd = ct::signed_distance(k.p, region, f.wall.ok, wp, wn);
         if (not (sd.d < 0.0f)) continue;                                  // inside (or on the boundary): exactly 0
-        float v = vstaged;                                                // the half-plane: the staged wall
+        const Eigen::Vector2f foot = k.p - sd.d * sd.grad;                // the nearest boundary point (d < 0, grad toward it)
+        bool on_staged = not poly;                                        // the half-plane is the staged wall
+        float v = 0.0f;
         Eigen::Vector2f dv_term = Eigen::Vector2f::Zero();                // Σ_j (u·n_j) v_j (I − uuᵀ) n_j at a vertex (M-a)
         if (poly)
         {
             const int m = int(region.size());
-            if (sd.t > 0.0f and sd.t < 1.0f) v = edge_var(sd.edge);       // an edge's interior: u = its normal
+            if (sd.t > 0.0f and sd.t < 1.0f)
+            {   // an edge's interior: u = its normal
+                on_staged = sd.edge == staged;
+                v = on_staged ? var_at(s_of(foot)) : vs;
+            }
             else
-            {   // a vertex: the two edges meeting there, weighted by (u·n_j)² (u = the corner's way back in)
+            {   // a vertex: the two edges meeting there, weighted by (u·n_j)² (u = the corner's way back in); the staged edge's variance
+                // at that vertex (WD1: its s is the vertex's, fixed in θ)
                 const int e0 = sd.t <= 0.0f ? (sd.edge + m - 1) % m : sd.edge;
                 const int e1 = (e0 + 1) % m;
+                const float sv = s_of(region[std::size_t(e1)]);
+                const auto edge_var = [&](int e) { return e == staged ? var_at(sv) : vs; };
                 const Eigen::Vector2f n0 = ct::inward_normal(region, e0), n1 = ct::inward_normal(region, e1);
                 const float c0 = sd.grad.dot(n0), c1 = sd.grad.dot(n1);
                 v = c0 * c0 * edge_var(e0) + c1 * c1 * edge_var(e1);
@@ -926,14 +983,17 @@ void CountableEngineModel::accumulate_containment(const State& s, const Frame& f
                 dv_term = c0 * edge_var(e0) * (Pu * n0) + c1 * edge_var(e1) * (Pu * n1);
             }
         }
+        else v = var_at(s_of(foot));
         const float lam = 1.0f / (s2 + v);
         const Eigen::Matrix<float, 2, 6> Jp = ct::corner_jacobian(k, s.w, s.h, s.yaw);
         const Vec6 J = (sd.grad.transpose() * Jp).transpose();
         Id.noalias() += lam * (J * J.transpose());
         // ∂E/∂q = λ d u + ½ d² ∂λ/∂q. At a vertex λ depends on q through u = (vertex − q)/|d|: ∂u/∂q = −(I − uuᵀ)/|d|, so
-        // ½ d² ∂λ/∂q = −½ d² λ² ∂v/∂q = −d λ² Σ_j (u·n_j) v_j (I − uuᵀ) n_j  (|d| = −d outside). Zero on an edge's interior (v fixed)
-        // and on the half-plane. The curvature keeps the Gauss–Newton λJJᵀ (review M-a: the gradient is now the energy's).
-        const Eigen::Vector2f gq = lam * sd.d * sd.grad - sd.d * lam * lam * dv_term;
+        // ½ d² ∂λ/∂q = −½ d² λ² ∂v/∂q = −d λ² Σ_j (u·n_j) v_j (I − uuᵀ) n_j  (|d| = −d outside). On the staged edge's interior (and
+        // the half-plane) WD1's v depends on q through the foot's s (∂s/∂q = t to first order in φ̄): ½ d² ∂λ/∂q = −½ d² λ² (2c + 2s v_φ) t,
+        // zero without a direction latent. Zero on another edge's interior (v fixed). The curvature keeps the Gauss–Newton λJJᵀ.
+        Eigen::Vector2f gq = lam * sd.d * sd.grad - sd.d * lam * lam * dv_term;
+        if (on_staged) gq -= 0.5f * sd.d * sd.d * lam * lam * (2.0f * vdp + 2.0f * s_of(foot) * vpp) * tw;
         bd.noalias() += -(Jp.transpose() * gq);
         if (E) *E += 0.5 * double(lam) * double(sd.d) * double(sd.d);
     }
@@ -1168,9 +1228,9 @@ Eigen::Matrix<float, 1, 1> CountableEngineModel::sdf_jacobian_q(const Eigen::Vec
 // which already discounts a correction by how wide the prior was (F1.2; before, camera cycles only, on the raw step).
 float CountableBelief::update_persistent_cycle(const CountableFrame& frame)
 {
-    // The camera mixture's wall component reads the wall shifted by the wall latent's current mean (F1.4, option A).
-    point_wall_ = frame.wall;
-    point_wall_.p += wall_offset_mean(frame.wall) * point_wall_.n;
+    // The camera mixture's wall component reads the wall shifted by the wall latent's current mean (F1.4, option A); WD1: and
+    // turned by its direction mean (the door-clearance prior reads the same wall).
+    point_wall_ = true_wall(frame.wall);
     sanitize_covariance();
     const Eigen::Matrix<float, 6, 1> before = state_.vec();
     rc::ai::engine::FrameLatents<N> fl = frame_latents(frame);

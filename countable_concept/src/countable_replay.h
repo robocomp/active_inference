@@ -121,7 +121,11 @@ template <class V> void fields(V& v, CountableBeliefParams& x)
 }
 
 template <class V> void fields(V& v, WallRef& x)
-{ v("ok", x.ok); v("p", x.p); v("n", x.n); v("sigma_m", x.sigma_m); v("length_m", x.length_m); v("room", x.room); v("edge", x.edge); }
+{
+    v("ok", x.ok); v("p", x.p); v("n", x.n); v("sigma_m", x.sigma_m); v("length_m", x.length_m); v("room", x.room); v("edge", x.edge);
+    // WD1: the wall latent's (offset, direction) prior; a dump recorded before WD1 lacks them (−1, −1, 0: derived, see WallRef)
+    v("sigma_off_m", x.sigma_off_m); v("sigma_dir_rad", x.sigma_dir_rad); v("along_m", x.along_m);
+}
 
 template <class V> void fields(V& v, rc::ai::LidarRays& x)
 {

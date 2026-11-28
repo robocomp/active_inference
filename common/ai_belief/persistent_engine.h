@@ -276,8 +276,32 @@ concept HasOfferContext =
 // on δ directly, not through θ; they are evaluated at the wall shifted by δ's CURRENT posterior mean (wall_offset_mean), so
 // they ignore δ's variance. Full coupling (a ∂E/∂δ column in those channels) is deferred.
 // Models without kWallLatents: K unchanged, bit-identical.
-// CW1: the staged wall latent's carried belief, handed to accumulate_containment (var < 0: no latent for the staged wall).
-struct WallOffset { double mean = 0.0, var = -1.0; };
+// ── WD1 (2026-11-28): the wall latent is 2-D, kWallLatents = 2 ──────────────────────────────────────────────────────────────────
+// (δ, φ): the true wall is the staged line ROTATED by φ (counter-clockwise, about the anchor's reference point r = WallAnchor::p)
+// and then moved by δ·n. With t = (n_y, −n_x) (so ẑ×t = n) the true wall's offset along n at the staged point r + s·t is δ + s·φ.
+// Why: a staged edge's DIRECTION error had no place to go in an offset-only δ, so the parallel prior locked the object's yaw to
+// the staged direction at σ_wall/L and the reported yaw variance left the direction error out (task-YC1/YC2: slope 1.05, the wall
+// term 71 % of yaw z²). The reference point r is the point of the edge at which offset and direction are UNCORRELATED (for two
+// independent endpoint errors of variances a, b along n on an edge of length L: s* = L(a − b)/(2(a + b)) from the midpoint,
+// var δ = ab/(a + b), var φ = (a + b)/L², exactly 0 cross term) — the model supplies it (WallAnchor p, sigma_m, sigma_dir).
+// Moving the wall by (δ, φ) equals moving the object by the inverse rigid motion relative to it: c' = c − δ·n − φ·ẑ×(c − r),
+// ψ' = ψ − φ. Linearised at the update's predicted centre c̄ (fixed over the update, like the lever of B_chain) that is the
+// selector column (v_y, −v_x, 0, …, −1 on yaw), v = c̄ − r; the error of freezing c̄ is O(|c − c̄|·φ), second order. So EVERY term
+// evaluated at θ + B_w b (the attachment's stand-off and parallel, the flush weight inside them) predicts through (δ, φ): a direction
+// error turns n and moves the far end of the edge. σ_dir = 0 keeps φ at exactly 0 with zero variance: the W = 1 engine within
+// roundoff (its row and column of P stay 0; every solve is in the (𝟙 + P̄W) form, which never inverts P̄).
+// Scope of the sharing: ONE instance's engine — the latent is a copy per object, born from the room's prior when the instance
+// first associates with the edge. Two objects on the same wall do not fuse their (δ, φ); their errors are correlated through the
+// one true wall, Cov(e₁, e₂) = Σ₁,θw Σ₀,ww⁻¹ Σ₂,wθ (Σ₀ the room's prior), which the engine does not represent (wall_direction_test).
+// CW1: the staged wall latent's carried belief, handed to accumulate_containment (var < 0: no latent for the staged wall). WD1: with
+// the direction latent, phi_mean / phi_var / cov (δ, φ) and the reference point ref at which δ is measured (the anchor's p); the
+// staged edge's offset at along-coordinate s = (q − ref)·t is mean + s·phi_mean, variance var + 2s·cov + s²·phi_var.
+struct WallOffset
+{
+    double mean = 0.0, var = -1.0;
+    double phi_mean = 0.0, phi_var = 0.0, cov = 0.0;
+    Eigen::Vector2d ref = Eigen::Vector2d::Zero();
+};
 
 struct WallAnchor
 {
@@ -285,10 +309,12 @@ struct WallAnchor
     bool keyed = false;                                // (room, edge) identify it
     std::uint64_t room = 0;
     int edge = -1;
-    Eigen::Vector2d p = Eigen::Vector2d::Zero();       // a point on the staged line (room frame)
+    Eigen::Vector2d p = Eigen::Vector2d::Zero();       // a point on the staged line (room frame); WD1: the latent's reference point
     Eigen::Vector2d n = Eigen::Vector2d::UnitX();      // unit inward normal
-    double sigma_m = 0.0;                              // the room's std of the line along n (the latent's marginal)
+    double sigma_m = 0.0;                              // the room's std of the line along n AT p (δ's marginal)
     double length_m = 0.0;                             // the edge's length (its direction is known to σ/L; 0 ⇒ direction unknown)
+    double sigma_dir = 0.0;                            // WD1: the room's std of the line's direction (rad; φ's marginal, uncorrelated
+                                                       // with δ at p); 0 ⇒ no direction latent (φ ≡ 0: the W = 1 engine)
 };
 
 // The wall-identity gate's χ² quantile at P(|z| ≤ 3) = erf(3/√2) for 1 or 2 DOF (closed forms: 3² and −2 ln erfc(3/√2)).
@@ -319,7 +345,9 @@ inline bool same_physical_wall(const WallAnchor& a, const WallAnchor& b)
     int dof = 1;
     if (a.length_m > 0.0 and b.length_m > 0.0)
     {
-        const double sp2 = std::pow(a.sigma_m / a.length_m, 2) + std::pow(b.sigma_m / b.length_m, 2);
+        // WD1: the lines' own direction σ when the model carries one (sigma_dir), else BASE's σ/L
+        const auto sd = [](const WallAnchor& w) { return w.sigma_dir > 0.0 ? w.sigma_dir : w.sigma_m / w.length_m; };
+        const double sp2 = std::pow(sd(a), 2) + std::pow(sd(b), 2);
         d2 += sp2 > 0.0 ? dphi * dphi / sp2 : (dphi == 0.0 ? 0.0 : std::numeric_limits<double>::infinity());
         dof = 2;
     }
@@ -399,8 +427,8 @@ class PersistentEngine
 {
 public:
     static constexpr int N = M::N;
-    static constexpr int W = detail::wall_latents<M>();             // 0 or 1 wall latents (F1.4)
-    static_assert(W == 0 or W == 1, "one wall latent at most");
+    static constexpr int W = detail::wall_latents<M>();             // 0, 1 (δ, F1.4) or 2 (δ, φ: WD1) wall latents
+    static_assert(W == 0 or W == 1 or W == 2, "one wall latent (δ) or one wall pose (δ, φ) at most");
     // K2a-L: NP shape-PROPORTION latents (M::kProportions), appended after the wall latent. A proportion is a fraction of the
     // box a part boundary sits at (the toilet's bowl top as a fraction of H): q = q₀ + b_q, q₀ = the class range's midpoint
     // (proportion_mean), b_q born at Δ²/12 (Δ = proportion_spread, the class range hi − lo; spec G4's uniform spread) the first
@@ -417,7 +445,7 @@ public:
     // per-view COMMON MODE of that channel on q — re-drawn with the channel's view ρ exactly as b_cam / b_L are for θ — so a
     // channel measures q + b_q,c: many frames from one view cannot pin q below that view's common mode, and a new view adds.
     static constexpr int K = 3 + 6 * N + W + 3 * NP;
-    static constexpr int kWall = 3 + 6 * N;                          // the wall latent's index inside b (when W = 1)
+    static constexpr int kWall = 3 + 6 * N;                          // the wall latent's index inside b (when W ≥ 1); φ at kWall + 1 (W = 2)
     static constexpr int kProp = 3 + 6 * N + W;                      // the first proportion latent's index inside b (when NP > 0)
     static constexpr int kPropCam = kProp + NP, kPropL = kProp + 2 * NP;   // the camera's / LiDAR's common mode on q
     static constexpr int NC = N + NP;                                 // a sensor channel's coordinates: θ + B b, then q
@@ -517,13 +545,28 @@ public:
 
     // δ's current posterior mean for a staged wall: transported to `a`'s line when it is the same edge; 0 for a wall the instance
     // has no latent for (a new source starts at 0). What the camera mixture and the beam's foreign density read (option A).
+    // WD1: with the direction latent, δ at a's reference point (δ + s·φ, transported) — see wall_transport.
     double wall_offset_mean(const WallAnchor& a) const
     {
         if constexpr (W == 0) return 0.0;
         else
         {
             if (not (a.ok and wall_set_ and same_wall(a))) return 0.0;
-            return b_(kWall) - (a.p - wall_.p).dot(a.n);
+            const WallTransport T = wall_transport(a);
+            double d = b_(kWall) + T.c_delta;
+            if constexpr (W == 2) d += T.s * b_(kWall + 1);
+            return d;
+        }
+    }
+    // WD1: φ's current posterior mean relative to a's staged line (0 without a direction latent, or for a wall the instance has
+    // no latent for). With wall_offset_mean, the true wall the camera mixture and the beam's foreign density read (option A).
+    double wall_direction_mean(const WallAnchor& a) const
+    {
+        if constexpr (W != 2) return 0.0;
+        else
+        {
+            if (not (a.ok and wall_set_ and same_wall(a))) return 0.0;
+            return b_(kWall + 1) + wall_transport(a).c_phi;
         }
     }
     bool wall_latent_set() const { return wall_set_; }
@@ -809,7 +852,18 @@ public:
             {
                 if (wall_set_ and same_wall(a))
                 {
-                    b_(kWall) -= (a.p - wall_.p).dot(a.n);                // the same wall, its staged line moved: transport
+                    // the same wall, its staged line moved: transport (WD1: the 2-D latent re-referred, wall_transport; its
+                    // covariance by the same linear map, P ← T P Tᵀ with T = 𝟙 + s·e_δ e_φᵀ)
+                    const WallTransport T = wall_transport(a);
+                    if constexpr (W == 2)
+                    {
+                        const int jd = N + kWall, jp = jd + 1;
+                        P_.row(jd) += T.s * P_.row(jp);
+                        P_.col(jd) += T.s * P_.col(jp);
+                        b_(kWall) += T.s * b_(kWall + 1);
+                        b_(kWall + 1) += T.c_phi;
+                    }
+                    b_(kWall) += T.c_delta;
                     // N2: the same δ source, but its priors were never absorbed (the update that carried them did not converge):
                     // they enter on this update
                     const auto it = std::ranges::find_if(walls_entered_, [&](const WallAnchor& e) { return same_physical_wall(a, e); });
@@ -823,6 +877,13 @@ public:
                     P_(j, j) = a.sigma_m * a.sigma_m;
                     b_(kWall) = 0.0;
                     sig_prev_(kWall) = a.sigma_m;
+                    if constexpr (W == 2)
+                    {   // WD1: and φ, the line's direction error, uncorrelated with δ at the anchor's reference point
+                        P_.row(j + 1).setZero(); P_.col(j + 1).setZero();
+                        P_(j + 1, j + 1) = a.sigma_dir * a.sigma_dir;
+                        b_(kWall + 1) = 0.0;
+                        sig_prev_(kWall + 1) = a.sigma_dir;
+                    }
                     // the priors enter once per PHYSICAL wall: not again for a wall already entered (its stored line transported)
                     const auto it = std::ranges::find_if(walls_entered_, [&](const WallAnchor& e) { return same_physical_wall(a, e); });
                     // fix round 2 (N2): the entry is recorded only once this update has absorbed it (after the solve, below)
@@ -832,7 +893,17 @@ public:
                 wall_ = a;
                 wall_set_ = true;
             }
-            if (wall_set_) { B_w(0, kWall) = -wall_.n.x(); B_w(1, kWall) = -wall_.n.y(); }
+            if (wall_set_)
+            {
+                B_w(0, kWall) = -wall_.n.x(); B_w(1, kWall) = -wall_.n.y();
+                if constexpr (W == 2)
+                {   // WD1: φ turns the object about the reference point, the inverse rigid motion (see the header): (v_y, −v_x, …, −1)
+                    const auto th0 = m.state().vec();
+                    const Eigen::Vector2d v = Eigen::Vector2d(double(th0(0)), double(th0(1))) - wall_.p;
+                    B_w(0, kWall + 1) = v.y(); B_w(1, kWall + 1) = -v.x();
+                    if constexpr (kYaw >= 0) B_w(kYaw, kWall + 1) = -1.0;
+                }
+            }
         }
         last_wall_entered_ = false;                                        // set after the solve (N2)
         const bool had_posterior = first_update_done_;                     // the volatility learns from a posterior's step only
@@ -875,7 +946,17 @@ public:
         Eigen::Matrix<double, N, K> kappa_B = Eigen::Matrix<double, N, K>::Zero();
         const VecKd b_bar_c = x_bar.template tail<K>();
         if constexpr (W > 0)
-            if (wall_set_) { wo.mean = x_bar(N + kWall); wo.var = P_bar(N + kWall, N + kWall); }
+            if (wall_set_)
+            {
+                wo.mean = x_bar(N + kWall); wo.var = P_bar(N + kWall, N + kWall);
+                wo.ref = wall_.p;
+                if constexpr (W == 2)
+                {
+                    wo.phi_mean = x_bar(N + kWall + 1);
+                    wo.phi_var = P_bar(N + kWall + 1, N + kWall + 1);
+                    wo.cov = P_bar(N + kWall, N + kWall + 1);
+                }
+            }
         pu::FreshInfo<N> theta_only;
         MatN Id_cam, Id_L, Id_th; VecN bd_cam, bd_L, bd_th;
         QInfo q_cam, q_L;
@@ -910,7 +991,21 @@ public:
                     {
                         const MatJd Sg = pu::joint_cov<N, K, NP>(P_bar, std::span<const Chan>(channels).first(channels.size()), theta_only);
                         const double sdd = Sg(N + kWall, N + kWall);
-                        if (sdd > 0.0) kappa_B.col(kWall) = -Sg.template block<N, 1>(0, N + kWall) / sdd;
+                        bool two = false;
+                        if constexpr (W == 2)
+                        {   // WD1: κ = Σ_θw Σ_ww⁻¹ over w = (δ, φ); the mean shift Σ·[Jᵀ; −κᵀJᵀ]s is then 0 on both latents' rows.
+                            // φ's variance exactly 0 (no direction latent) is the 1-D form below: the same limit, without a singular solve.
+                            const Eigen::Matrix2d Sww = Sg.template block<2, 2>(N + kWall, N + kWall);
+                            if (Sww(1, 1) > 0.0 and sdd > 0.0)
+                            {
+                                const Eigen::Matrix<double, N, 2> Stw = Sg.template block<N, 2>(0, N + kWall);
+                                const Eigen::Matrix<double, 2, N> kT = Sww.ldlt().solve(Stw.transpose());
+                                kappa_B.col(kWall) = -kT.row(0).transpose();
+                                kappa_B.col(kWall + 1) = -kT.row(1).transpose();
+                                two = true;
+                            }
+                        }
+                        if (not two and sdd > 0.0) kappa_B.col(kWall) = -Sg.template block<N, 1>(0, N + kWall) / sdd;
                     }
                 MatN Ic = MatN::Zero(); VecN bc = VecN::Zero();
                 m.accumulate_containment(S(th + kappa_B * (bb - b_bar_c)), f, wo, Ic, bc, nullptr);
@@ -1588,6 +1683,23 @@ private:
 
     // The same physical wall as δ's (same_physical_wall, F1 round 6.3).
     bool same_wall(const WallAnchor& a) const { return same_physical_wall(a, wall_); }
+    // WD1: the wall latent re-referred from wall_ (reference r_w, normal n_w) to a's staged line (r_a, n_a), the true wall held
+    // fixed: δ' = δ + s·φ + c_δ, φ' = φ + c_φ, with d = r_a − r_w, s = d·t_w (t_w = (n_w,y, −n_w,x)), c_δ = −d·n_a and c_φ = −Δψ (Δψ the
+    // counter-clockwise angle from n_w to n_a: the staged line turned, the true wall did not). W = 1: s = c_φ = 0, δ' = δ − d·n_a,
+    // BASE's transport. First order in the line's move, as BASE's.
+    struct WallTransport { double s = 0.0, c_delta = 0.0, c_phi = 0.0; };
+    WallTransport wall_transport(const WallAnchor& a) const
+    {
+        WallTransport T;
+        const Eigen::Vector2d d = a.p - wall_.p;
+        T.c_delta = -d.dot(a.n);
+        if constexpr (W == 2)
+        {
+            T.s = d.dot(Eigen::Vector2d(wall_.n.y(), -wall_.n.x()));
+            T.c_phi = -std::atan2(wall_.n.x() * a.n.y() - wall_.n.y() * a.n.x(), wall_.n.dot(a.n));
+        }
+        return T;
+    }
 
     // The model's optional volatility settings: VolatilityConfig{} (infer = false) when absent.
     static VolatilityConfig volatility_of(const M& m)

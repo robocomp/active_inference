@@ -437,7 +437,8 @@ static void mode_rotation_leaves_e()
     v << 0.011, 0.012, 0.013, 0.021, 0.022, 0.023, 0.024, 0.025, 0.026, 0.031, 0.032, 0.033, 0.034, 0.035, 0.036,
          0.041, 0.042, 0.043, 0.044, 0.045, 0.046, 0.051, 0.052, 0.053, 0.054, 0.055, 0.056,    // + u_cam, u_L (rev 3.3.13)
          0.061, 0.062, 0.063, 0.064, 0.065, 0.066, 0.071, 0.072, 0.073, 0.074, 0.075, 0.076,    // + s_cam, s_L (shared engine)
-         0.081;                                                                                  // + the wall latent δ (F1.4)
+         0.081,                                                                                  // + the wall latent δ (F1.4)
+         0.082;                                                                                  // + its direction φ (WD1)
     b.set_latent_mean_for_test(v);
     const CountableBelief::MatJd P0 = b.joint_covariance();
     const ChainLever L0 = b.chain_lever();
@@ -453,7 +454,8 @@ static void mode_rotation_leaves_e()
     CHECK(m(0) == v(0) and m(1) == v(1) and m(2) == v(2));        // e untouched
     CHECK(b.chain_lever().l == L0.l and b.chain_lever().set == L0.set);
     CHECK(m(c) == v(c) and m(c + 5) == v(c + 5) and m(l + 5) == v(l + 5));
-    CHECK(m(CountableBelief::K - 1) == v(CountableBelief::K - 1));  // the wall latent δ is a room-frame scalar: untouched
+    CHECK(m(CountableBelief::K - 2) == v(CountableBelief::K - 2));  // the wall latent δ is a room-frame scalar: untouched
+    CHECK(m(CountableBelief::K - 1) == v(CountableBelief::K - 1));  // and so is its direction φ (WD1)
     constexpr int fc = CountableBelief::kFc, fl = CountableBelief::kFL;
     CHECK(m(fc + 3) == v(fc + 4) and m(fc + 4) == v(fc + 3) and m(fl + 3) == v(fl + 4) and m(fl + 4) == v(fl + 3));   // u_c relabels too
     constexpr int sc = CountableBelief::kSc, sl = CountableBelief::kSL;

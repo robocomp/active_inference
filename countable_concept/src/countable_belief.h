@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -58,12 +59,21 @@ struct FootprintMoment
 // SINGLE box, so there is NO run / wall-id / collinear-merge / segment machinery). Supplied by the fitter
 // from the room polygon (room_concept's `delimiting_polygon_x/y`, a NOMINAL model — no circularity between
 // "the wall" and the fitted bed). ok=false ⇒ the wall factor is inert this frame (free-standing).
+// ⚠ STAND-IN (WD1, flagged): the std of a published room CORNER along each wall through it. room_concept publishes the outline
+// (delimiting_polygon_x/y) and static wall RT edges, and NO per-corner or per-edge covariance (verified 2026-11-28: no rt_covariance
+// on the wall edges, no corner node; publish_corner_sigma is a config bar, not on the graph). The value is room_concept's own
+// irreducible corner error, wall_map.h `corner_model_sigma` = 0.02 m, measured flat at ~2 cm on 594 MatterportLayout rooms (4350
+// matched corners; a FLOOR under the corner's statistical σ, which is ≤ publish_corner_sigma = 0.06 m for every published corner).
+// It was the literal 0.02f in CountableFitter::nearest_wall. What room_concept would need to publish instead: per vertex of the
+// outline a 2×2 position covariance (e.g. `delimiting_polygon_cov`, 3 floats per vertex), or per edge its (offset, direction) 2×2.
+inline constexpr float kRoomCornerSigmaStandInM = 0.02f;
+
 struct WallRef
 {
     bool            ok      = false;
-    Eigen::Vector2f p       = Eigen::Vector2f::Zero();   // any point on the wall line (room frame, m)
+    Eigen::Vector2f p       = Eigen::Vector2f::Zero();   // any point on the wall line (room frame, m); the fitter's: the staged foot
     Eigen::Vector2f n       = Eigen::Vector2f::UnitX();  // UNIT normal, pointing INTO the room
-    float           sigma_m = 0.02f;                     // wall position uncertainty (m)
+    float           sigma_m = kRoomCornerSigmaStandInM;  // wall position uncertainty (m): a corner's std along n (the stand-in above)
     // ★How long the wall segment is, because that is what says how well its DIRECTION is known: a wall
     // localised to sigma_m over a length L is known angularly to ~sigma_m/L. 0 ⇒ unknown, constant used.
     float           length_m = 0.0f;                     // polygon edge length (m)
@@ -71,7 +81,45 @@ struct WallRef
     // (the engine then falls back to its unkeyed rule).
     std::uint64_t   room = 0;
     int             edge = -1;
+    // WD1: the wall latent's prior, offset AND direction (persistent_engine.h, "the wall latent is 2-D"). The line is referred to
+    // the point r = p − along_m·t (t = (n_y, −n_x)) at which offset and direction are uncorrelated; sigma_off_m is the line's std
+    // along n at r, sigma_dir_rad its direction's std. < 0 ⇒ derived by wall_line_prior from sigma_m (each endpoint's std) and
+    // length_m with r at the foot p (along_m = 0): a dump recorded before WD1, a fixture that sets neither. sigma_dir_rad = 0 ⇒ no
+    // direction latent (BASE's offset-only δ).
+    float           sigma_off_m   = -1.0f;
+    float           sigma_dir_rad = -1.0f;
+    float           along_m       = 0.0f;   // p's coordinate along t from r (m)
 };
+
+// WD1: an edge's line prior from its two endpoints' errors along n (variances a, b; independent; a is the end on the −t side), length L. The offset at
+// along-coordinate s from the midpoint is (e_a + e_b)/2 + s(e_b − e_a)/L and the direction (e_b − e_a)/L, so
+//   var φ = (a + b)/L²,   Cov(offset(s), φ) = ((b − a)/2 + s(a + b)/L)/L,
+// zero at s* = L(a − b)/(2(a + b)) (the midpoint when a = b), where var offset = ab/(a + b) (a/2 when a = b). Returned: s* (from
+// the midpoint, along t), the offset std at s* and the direction std. L ≤ 0 (unknown length) ⇒ no endpoint model: the offset std is
+// √a (BASE's line σ) and the direction std 0.
+struct WallLinePrior { float s_star = 0.0f, sigma_off = 0.0f, sigma_dir = 0.0f; };
+inline WallLinePrior wall_line_prior(double var_a, double var_b, double L)
+{
+    WallLinePrior w;
+    if (not (L > 0.0) or not (var_a + var_b > 0.0)) { w.sigma_off = float(std::sqrt(std::max(0.0, var_a))); return w; }
+    w.s_star = float(L * (var_a - var_b) / (2.0 * (var_a + var_b)));
+    w.sigma_off = float(std::sqrt(var_a * var_b / (var_a + var_b)));
+    w.sigma_dir = float(std::sqrt(var_a + var_b) / L);
+    return w;
+}
+// The prior a WallRef states (its own fields, or derived from sigma_m and length_m when they are < 0, see WallRef).
+struct WallPriorOf { Eigen::Vector2f ref = Eigen::Vector2f::Zero(); float sigma_off = 0.0f, sigma_dir = 0.0f; };
+inline WallPriorOf wall_prior_of(const WallRef& w)
+{
+    const Eigen::Vector2f t(w.n.y(), -w.n.x());
+    WallPriorOf o;
+    o.ref = w.p - w.along_m * t;
+    const double v = double(w.sigma_m) * double(w.sigma_m);
+    const WallLinePrior d = wall_line_prior(v, v, double(w.length_m));
+    o.sigma_off = w.sigma_off_m >= 0.0f ? w.sigma_off_m : d.sigma_off;
+    o.sigma_dir = w.sigma_dir_rad >= 0.0f ? w.sigma_dir_rad : d.sigma_dir;
+    return o;
+}
 
 // Appearance-based FRONT (door) cue: the room-frame direction the DOOR faces + a confidence in [0,1]. Emitted
 // by CountableProjection::detect_front (project the FITTED box into the live ZED RGB, score vertical-edge /
@@ -489,7 +537,7 @@ struct CountableEngineModel
     // the θ-only channel
     void accumulate_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E = nullptr) const;
     // the wall latent (F1.4): one per (room, edge), and the wall priors it carries, entered once at s = θ + B_w b
-    static constexpr int kWallLatents = 1;
+    static constexpr int kWallLatents = 2;          // WD1: (δ, φ), the staged wall's offset and direction errors
     rc::ai::engine::WallAnchor wall_anchor(const Frame& f) const;
     void accumulate_wall_prior(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const;
     // CW1: the prior's support on θ (no footprint corner past a room wall), every measured update; in the mode and the move
@@ -746,6 +794,18 @@ public:
     // F1.4: the wall latent's current mean for a staged wall (0 when the instance has none for that edge): the offset the
     // camera mixture and the beam's foreign density shift that wall by (mean-field, option A).
     float wall_offset_mean(const WallRef& w) const;
+    // WD1: the wall latent's current mean as a LINE: the true wall's offset at q along w.n is delta_at(q) = δ̄ + ((q − ref)·t)·φ̄,
+    // and its inward normal is w.n turned by φ̄. wall_offset_mean(w) = delta_at(w.p). Zero offset and turn when the instance has no
+    // latent for that edge.
+    struct WallMean
+    {
+        float delta = 0.0f, phi = 0.0f;
+        Eigen::Vector2f ref = Eigen::Vector2f::Zero(), t = Eigen::Vector2f::UnitY();
+        float delta_at(const Eigen::Vector2f& q) const { return delta + (q - ref).dot(t) * phi; }
+    };
+    WallMean wall_mean(const WallRef& w) const;
+    // The staged wall moved to the latent's mean line (p on it at the foot, n turned): what the camera mixture reads (option A).
+    WallRef true_wall(const WallRef& w) const;
     // The birth seed's H (F1 round 6.2, the bed-depth diagnosis 11-25): the class-prior MAP N(prior_height_m, prior_height_std²)
     // combined with the robust top (weighted p95 of z) of the points the BOX explains, each point weighted by its box-versus-
     // headboard share under the box ∪ headboard shape at this belief's pose (exp(−d²/2R) per part, R = sigma_base²), the top's
