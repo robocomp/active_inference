@@ -16,9 +16,9 @@ Before each session, re-check the thesis lines; the thesis is still moving.
 | 1:30–1:45 | Inference: its goal, why the posterior, Bayes as inversion, the boxed rule, why exact Bayes fails | 36–40 |
 | 1:45–1:55 | Recursion: one step, the recursion, Gaussian and linear = Kalman, the effect on the belief | 42–45 |
 | 1:55–2:10 | break | |
-| 2:10–3:00 | Lab: Exercises 1, 3, 4, 5, 6, 7, 8 in class; 2, the N = 20 count of 5, and 9 are homework | 47 |
+| 2:10–3:00 | Lab: Warm-ups A–D (Python and numpy, step by step; skip them if the room knows numpy), then Exercises 1, 3, 4, 5, 8 in class; 6 and 7 if there is time, otherwise homework with 2, the N = 20 count of 5, and 9 | 47 |
 
-The lecture is long (about 115 min). If you are behind at 1:15, go faster through frames 24–29: the lab's Exercises 5–6 rebuild the orderings by hand.
+The lecture is long (about 115 min). If you are behind at 1:15, go faster through frames 24–29: the lab's Exercise 5 peels the joint in all six orders, and Exercise 6 (homework unless there is time) finds which orders the joint itself makes cheaper and which change with a new policy or sensor.
 
 **Questions in the bottom bar.** Seven frames end with a blue question bar instead of the lesson; the next click shows the answer. Ask, wait 30 s, take one or two answers, then click. Frames: 11 conditioning (p(open | wall) = 0.03/0.59 ≈ 0.05), 20 the wall's covariance (only Σ_oo changes, to 0.50), 31 Markov (a wheel bias must join s), 42 one step (perfect wheels: still ±0.5), 43 recursion (read again: ±0.14), 44 Kalman (equal noise: halfway, 1.40 m, σ/√2 = 0.38), 45 the effect (three drives: ±0.61). The macro is `\ask{question}{answer}` in `slides/preamble.tex`.
 
@@ -55,7 +55,7 @@ The lecture is long (about 115 min). If you are behind at 1:15, go faster throug
 | 1:05–1:20 | Perception and action: lowering F, perception gradient, Kalman as the bottom of F, action, the proportional controller | 22–26 |
 | 1:20–1:30 | Planning: the timeline after now, two actions imagined, two reasons to act, how G is computed, the boxed G | 27–31 |
 | 1:30–1:45 | break | |
-| 1:45–2:50 | Lab, sections 1–4 (about 60 min); sections 5–6 are homework | 33 |
+| 1:45–2:50 | Lab (about 60 min): Exercises 1 and 2 on paper, each checked by the notebook; in code, one or two lines each for 1, 4, 5 and 6 (everything else given, ✓/✗ checks). Exercise 3 and sections 5–6 are homework. Simplified on 2026-12-01 after Day 1, when students finished 2 of 8 exercises | 33 |
 | 2:50–3:00 | Tomorrow | 34 |
 
 **Questions in the bottom bar** (same mechanics as Day 1): 12 (q equals the posterior: F is the surprise), 13 springs (LiDAR ±0.4: the belief rests at 2.37), 14 (belief at the prior: complexity 0, accuracy poor), 16 (s = ±0.6 give the same range: two humps), 24 (prior ±0.5, LiDAR ±0.4: ±0.31), 25 (predicts 2.0, reads 2.6: drive towards the wall), 29 (wall known to 1 mm: nothing to learn), 30 (σ halved: ln 2 ≈ 0.69 nats).
