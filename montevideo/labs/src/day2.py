@@ -120,11 +120,14 @@ def free_energy(mu, sd):
     # END SOLUTION
 
 
-for mu, sd in [(2.0, 0.5), (2.6, 0.1), (2.52, 0.19)]:
-    F, K = free_energy(mu, sd), kl_to_posterior(mu, sd)
-    print(f"q = N({mu}, {sd}^2):  F = {F:6.3f}   KL = {K:6.3f}   F - KL = {F - K:.3f}")
-check("F for the three beliefs", [free_energy(2.0, 0.5), free_energy(2.6, 0.1), free_energy(2.52, 0.19)], [6.935, 1.284, 0.921])
-check("F - KL (the surprise)", free_energy(2.0, 0.5) - kl_to_posterior(2.0, 0.5), -np.log(p_o))
+if free_energy(2.0, 0.5) is None:
+    print("✗ Exercise 1: write the line in free_energy first")
+else:
+    for mu, sd in [(2.0, 0.5), (2.6, 0.1), (2.52, 0.19)]:
+        F, K = free_energy(mu, sd), kl_to_posterior(mu, sd)
+        print(f"q = N({mu}, {sd}^2):  F = {F:6.3f}   KL = {K:6.3f}   F - KL = {F - K:.3f}")
+    check("F for the three beliefs", [free_energy(2.0, 0.5), free_energy(2.6, 0.1), free_energy(2.52, 0.19)], [6.935, 1.284, 0.921])
+    check("F - KL (the surprise)", free_energy(2.0, 0.5) - kl_to_posterior(2.0, 0.5), -np.log(p_o))
 
 # %% [markdown]
 # **Exercise 2 — $F$ under Laplace, and $\sigma^2 = 1/H$.** Take $q = \mathcal N(\mu, \sigma^2)$ and the
@@ -155,16 +158,19 @@ check("F - KL (the surprise)", free_energy(2.0, 0.5) - kl_to_posterior(2.0, 0.5)
 # %%
 H = 1 / sigma_o**2 + 1 / sigma_p**2
 mus, sds = np.linspace(2.3, 2.7, 81), np.linspace(0.10, 0.35, 51)
-Fgrid = np.array([[free_energy(mu, sd) for sd in sds] for mu in mus])
-i, j = np.unravel_index(Fgrid.argmin(), Fgrid.shape)
-print(f"minimum at mu = {mus[i]:.3f}, sigma = {sds[j]:.3f};  1/sqrt(H) = {1/np.sqrt(H):.3f}")
-print(f"F at the minimum = {Fgrid[i, j]:.3f}   surprise = {-np.log(p_o):.3f}")
-check("best sigma vs 1/sqrt(H)", sds[j], 1 / np.sqrt(H), tol=0.01)
+if free_energy(2.0, 0.5) is None:
+    print("✗ this check needs free_energy from Exercise 1")
+else:
+    Fgrid = np.array([[free_energy(mu, sd) for sd in sds] for mu in mus])
+    i, j = np.unravel_index(Fgrid.argmin(), Fgrid.shape)
+    print(f"minimum at mu = {mus[i]:.3f}, sigma = {sds[j]:.3f};  1/sqrt(H) = {1/np.sqrt(H):.3f}")
+    print(f"F at the minimum = {Fgrid[i, j]:.3f}   surprise = {-np.log(p_o):.3f}")
+    check("best sigma vs 1/sqrt(H)", sds[j], 1 / np.sqrt(H), tol=0.01)
 
-fig, ax = plt.subplots(figsize=(6, 3.2))
-cs = ax.contour(sds, mus, Fgrid, levels=np.linspace(Fgrid.min(), Fgrid.min() + 3, 12), cmap="viridis")
-ax.plot(sds[j], mus[i], "r*", ms=12, label="lowest F")
-ax.set_xlabel(r"$\sigma$ (m)"); ax.set_ylabel(r"$\mu$ (m)"); ax.set_title("the bowl of F over beliefs"); ax.legend()
+    fig, ax = plt.subplots(figsize=(6, 3.2))
+    cs = ax.contour(sds, mus, Fgrid, levels=np.linspace(Fgrid.min(), Fgrid.min() + 3, 12), cmap="viridis")
+    ax.plot(sds[j], mus[i], "r*", ms=12, label="lowest F")
+    ax.set_xlabel(r"$\sigma$ (m)"); ax.set_ylabel(r"$\mu$ (m)"); ax.set_title("the bowl of F over beliefs"); ax.legend()
 
 # %% [markdown] solution
 # The sensor is linear and both factors are Gaussian, so the posterior is itself Gaussian: the
@@ -215,7 +221,10 @@ def learning_term(mu_b, sd_b, sigma_obs, n=20000):
 
 for sigma_obs in (0.1, 1.0):
     sd_after = np.sqrt(1 / (1 / sigma_p**2 + 1 / sigma_obs**2))
-    print(f"sensor {sigma_obs}:  imagined average = {learning_term(m, sigma_p, sigma_obs):.3f}"
+    lt = learning_term(m, sigma_p, sigma_obs)
+    if lt is None:
+        print("Exercise 3 is homework: not done yet (the rest of the notebook does not need it)"); break
+    print(f"sensor {sigma_obs}:  imagined average = {lt:.3f}"
           f"   formula = {0.5 * np.log(sigma_p**2 / sd_after**2):.3f} nats")
 
 # %% [markdown]
@@ -248,24 +257,30 @@ pi_o, pi_p = 1 / sigma_o**2, 1 / sigma_p**2
 def descend(eta, steps=100):
     mu, path = m, [m]
     for _ in range(steps):
+        grad = None
         # BEGIN SOLUTION
         grad = -pi_o * (o - mu) + pi_p * (mu - m)
         # END SOLUTION
+        if grad is None:
+            return None                              # the line is not written yet
         mu = mu - eta * grad                         # one step downhill
         path.append(mu)
     return np.array(path)
 
 
-fig, ax = plt.subplots(figsize=(7, 3))
-for eta in (0.01, 0.06, 0.08):
-    path = descend(eta)
-    ax.plot(path[:30], marker=".", label=f"η = {eta}")
-    print(f"eta = {eta}: mu after 100 steps = {path[-1]:.4g}")
 kalman_mu = (pi_p * m + pi_o * o) / (pi_p + pi_o)
-ax.axhline(kalman_mu, ls="--", color="k", lw=0.8, label="Kalman")
-ax.set_ylim(1.5, 3.5); ax.set_xlabel("step"); ax.set_ylabel(r"$\mu$ (m)"); ax.legend()
-print(f"Kalman: {kalman_mu:.4f}")
-check("eta = 0.01 ends at the Kalman mean", descend(0.01)[-1], kalman_mu)
+if descend(0.01) is None:
+    print("✗ Exercise 4: write the line grad = ... first")
+else:
+    fig, ax = plt.subplots(figsize=(7, 3))
+    for eta in (0.01, 0.06, 0.08):
+        path = descend(eta)
+        ax.plot(path[:30], marker=".", label=f"η = {eta}")
+        print(f"eta = {eta}: mu after 100 steps = {path[-1]:.4g}")
+    ax.axhline(kalman_mu, ls="--", color="k", lw=0.8, label="Kalman")
+    ax.set_ylim(1.5, 3.5); ax.set_xlabel("step"); ax.set_ylabel(r"$\mu$ (m)"); ax.legend()
+    print(f"Kalman: {kalman_mu:.4f}")
+    check("eta = 0.01 ends at the Kalman mean", descend(0.01)[-1], kalman_mu)
 
 # %% [markdown] solution
 # With $\eta = 0.01$, $\mu$ walks from 2.0 to 2.517, the Kalman mean and the minimum of Exercise 2: the
@@ -290,7 +305,7 @@ check("eta = 0.01 ends at the Kalman mean", descend(0.01)[-1], kalman_mu)
 # %%
 lidar = Lidar(n_beams=90, fov=np.deg2rad(90), sigma=0.02)
 pose0 = np.array([4.5, 1.0, np.deg2rad(110)])   # the robot's (known) pose today
-scan0 = lidar.scan(world, pose0, rng)
+scan0 = lidar.scan(world, pose0, np.random.default_rng(1))   # its own seed: the same scan whatever ran before
 
 fig, ax = plt.subplots(figsize=(9, 4.5))
 draw.world(world, ax)
@@ -317,6 +332,10 @@ def wall_points(scan, wall=NORTH, tol=0.15):
     return pts[on_wall], bearings[on_wall]
 
 
+if "scan0" not in globals():                    # the "Meet the world" cell was skipped: make the same scan
+    lidar = Lidar(n_beams=90, fov=np.deg2rad(90), sigma=0.02)
+    pose0 = np.array([4.5, 1.0, np.deg2rad(110)])
+    scan0 = lidar.scan(world, pose0, np.random.default_rng(1))
 pts0, bear0 = wall_points(scan0)
 print(f"{len(pts0)} points on the north wall, spanning x = {pts0[:, 0].min():.2f} .. {pts0[:, 0].max():.2f} m")
 
@@ -348,6 +367,7 @@ print(f"{len(pts0)} points on the north wall, spanning x = {pts0[:, 0].min():.2f
 # %%
 y0 = pts0[:, 1]
 m_d, sigma_pd, sigma = 3.0, 2.0, 0.02
+EXPECT_MU, EXPECT_SD = 3.9987, 2.481                   # the answers, for the checks
 
 
 def F_wall(d, y=y0, sig=sigma):
@@ -357,13 +377,16 @@ def F_wall(d, y=y0, sig=sigma):
 
 
 grid = np.linspace(3.9, 4.1, 20001)
-Fs = np.array([F_wall(d) for d in grid])
-mu_d = grid[Fs.argmin()]                              # the bottom of the bowl
-h = 1e-3
-H_d = (F_wall(mu_d + h) - 2 * F_wall(mu_d) + F_wall(mu_d - h)) / h**2   # its curvature
-print(f"{len(y0)} points:  mu = {mu_d:.4f} m,  H = {H_d:.0f},  sigma_d = 1/sqrt(H) = {1 / np.sqrt(H_d) * 1000:.2f} mm")
-check("mu (m)", mu_d, 4.0015, tol=5e-4)
-check("sigma_d (mm)", 1000 / np.sqrt(H_d), 2.48, tol=0.02)
+if F_wall(4.0) is None:
+    print("✗ Exercise 5: write the line in F_wall first")
+else:
+    Fs = np.array([F_wall(d) for d in grid])
+    mu_d = grid[Fs.argmin()]                              # the bottom of the bowl
+    h = 1e-3
+    H_d = (F_wall(mu_d + h) - 2 * F_wall(mu_d) + F_wall(mu_d - h)) / h**2   # its curvature
+    print(f"{len(y0)} points:  mu = {mu_d:.4f} m,  H = {H_d:.0f},  sigma_d = 1/sqrt(H) = {1 / np.sqrt(H_d) * 1000:.2f} mm")
+    check("mu (m)", mu_d, EXPECT_MU, tol=2e-4)
+    check("sigma_d (mm)", 1000 / np.sqrt(H_d), EXPECT_SD, tol=0.02)
 
 # %% [markdown]
 # **Exercise 6 — the same belief, by formula.** $F$ is a sum of parabolas, so its bottom and its
@@ -384,26 +407,32 @@ check("sigma_d (mm)", 1000 / np.sqrt(H_d), 2.48, tol=0.02)
 def fit_d(y, sig):
     """The Laplace belief over d: returns (mu, sigma_d)."""
     pi = 1 / np.broadcast_to(np.asarray(sig, float), y.shape) ** 2
+    H = mu = None
     # BEGIN SOLUTION
     H = 1 / sigma_pd**2 + pi.sum()
     mu = (m_d / sigma_pd**2 + np.sum(pi * y)) / H
     # END SOLUTION
+    if H is None or mu is None:
+        return None, None                            # the two lines are not written yet
     return mu, 1 / np.sqrt(H)
 
 
 mu0, sd0 = fit_d(y0, sigma)
-mu16, sd16 = fit_d(y0[:16], sigma)
-print(f"formula, all points: mu = {mu0:.4f} m, sigma_d = {sd0 * 1000:.2f} mm")
-print(f"first 16 points:     mu = {mu16:.4f} m, sigma_d = {sd16 * 1000:.2f} mm  (x{sd16 / sd0:.2f})")
-check("formula agrees with Exercise 5: mu", mu0, mu_d, tol=1e-4)
-check("sigma_d (mm)", sd0 * 1000, 2.48, tol=0.02)
+if mu0 is None:
+    print("✗ Exercise 6: write the two lines in fit_d first")
+else:
+    mu16, sd16 = fit_d(y0[:16], sigma)
+    print(f"formula, all points: mu = {mu0:.4f} m, sigma_d = {sd0 * 1000:.2f} mm")
+    print(f"first 16 points:     mu = {mu16:.4f} m, sigma_d = {sd16 * 1000:.2f} mm  (x{sd16 / sd0:.2f})")
+    check("mu (m)", mu0, EXPECT_MU, tol=2e-4)
+    check("sigma_d (mm)", sd0 * 1000, EXPECT_SD, tol=0.02)
 
-fig, ax = plt.subplots(figsize=(9, 3))
-draw.world(world, ax, things=False)
-for d in rng.normal(mu0, 10 * sd0, 30):                 # x10 in sd, so you can see it
-    ax.axhline(d, color="royalblue", lw=0.6, alpha=0.4)
-ax.plot(pts0[:, 0], pts0[:, 1], ".", color="crimson", ms=3)
-ax.set_xlim(-0.5, 6.5); ax.set_ylim(3.0, 4.6); ax.set_title("belief samples (sd ×10)")
+    fig, ax = plt.subplots(figsize=(9, 3))
+    draw.world(world, ax, things=False)
+    for d in rng.normal(mu0, 10 * sd0, 30):                 # x10 in sd, so you can see it
+        ax.axhline(d, color="royalblue", lw=0.6, alpha=0.4)
+    ax.plot(pts0[:, 0], pts0[:, 1], ".", color="crimson", ms=3)
+    ax.set_xlim(-0.5, 6.5); ax.set_ylim(3.0, 4.6); ax.set_title("belief samples (sd ×10)")
 
 # %% [markdown] solution
 # Both ways give the same $\mu$ and $\sigma_d \approx 2.5$ mm: about $0.02/\sqrt{N}$, because every
@@ -432,11 +461,16 @@ def monte_carlo(sigma_fn, n=400):
         fits.append(mu)
         sds.append(sd)
         # END SOLUTION
+    if not fits or fits[0] is None:
+        return None, None                            # the loop is not filled in yet
     return np.std(fits), np.mean(sds)
 
 
 emp, pred = monte_carlo(lambda p, b: 0.02)
-print(f"uniform sigma:   empirical sd {emp * 1000:.2f} mm   predicted {pred * 1000:.2f} mm   ratio {pred / emp:.3f}")
+if emp is None:
+    print("Exercise 7 is homework: not done yet")
+else:
+    print(f"uniform sigma:   empirical sd {emp * 1000:.2f} mm   predicted {pred * 1000:.2f} mm   ratio {pred / emp:.3f}")
 
 # %% [markdown]
 # The prediction is a few per cent **too pessimistic**. That is not Monte Carlo noise; re-run it
@@ -456,8 +490,14 @@ def incidence_sigma(p, bearings, alpha=np.pi / 2):
     # END SOLUTION
 
 
-emp, pred = monte_carlo(incidence_sigma)
-print(f"incidence sigma: empirical sd {emp * 1000:.2f} mm   predicted {pred * 1000:.2f} mm   ratio {pred / emp:.3f}")
+if incidence_sigma(pts0, bear0) is None:
+    print("Exercise 8 is homework: not done yet")
+else:
+    emp, pred = monte_carlo(incidence_sigma)
+    if emp is None:
+        print("Exercise 8 needs the loop of Exercise 7")
+    else:
+        print(f"incidence sigma: empirical sd {emp * 1000:.2f} mm   predicted {pred * 1000:.2f} mm   ratio {pred / emp:.3f}")
 
 # %% [markdown]
 # **Lesson.** A Laplace covariance is exactly as right as the likelihood you wrote. Here the wrong
@@ -498,6 +538,8 @@ def jacobian(pts):
 
 # %%
 sig0 = incidence_sigma(pts0, bear0)
+if sig0 is None:                                     # Exercise 8 not done: use the plain 2 cm for now
+    sig0 = np.full(len(pts0), 0.02)
 manhattan = laplace(lambda th: residual(pts0)(np.array([np.pi / 2, th[0]])), [3.0], sig0,
                     prior=Gaussian([3.0], [[4.0]]))
 widths = np.deg2rad(np.logspace(-1, np.log10(30), 25))
@@ -509,11 +551,14 @@ for w in widths:
     dF.append(free.free_energy - manhattan.free_energy)
     # END SOLUTION
 
-plt.figure(figsize=(6, 3.2))
-plt.semilogx(np.degrees(widths), dF, "o-")
-plt.axhline(0, color="k", lw=0.5)
-plt.xlabel("prior sd on the wall angle, w (deg)"); plt.ylabel(r"$F_{free} - F_{Manhattan}$ (nats)")
-plt.title("the complexity price of a free parameter")
+if len(dF) != len(widths):
+    print("Exercise 9 is homework: not done yet")
+else:
+    plt.figure(figsize=(6, 3.2))
+    plt.semilogx(np.degrees(widths), dF, "o-")
+    plt.axhline(0, color="k", lw=0.5)
+    plt.xlabel("prior sd on the wall angle, w (deg)"); plt.ylabel(r"$F_{free} - F_{Manhattan}$ (nats)")
+    plt.title("the complexity price of a free parameter")
 
 # %% [markdown]
 # Above zero, the Manhattan model wins. The penalty grows like $\ln(w/\sigma_\alpha)$, with $\sigma_\alpha$ the spread of the fitted angle: it is the
