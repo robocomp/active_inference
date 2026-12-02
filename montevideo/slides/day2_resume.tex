@@ -102,6 +102,15 @@
   \end{tikzpicture}
 \end{frame}
 
+% --- 1e. the door video: estimate the door, then track its leaf (22.6 s; click once in pympress) ---
+% Made by figures/make_door_track_video.py: 6 parameters estimated, then all six tracked recursively
+% (the last belief, widened on the leaf angle, is the prior of the next scan).
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{door_track_start.png}}{media/door_track.mp4}};
+  \end{tikzpicture}
+\end{frame}
+
 % --- 2. one F, four rewritings, each term named --------------------------------------------------
 \begin{frame}{One $F$, four ways to write it}
   \centering
@@ -133,7 +142,7 @@
   \begin{tikzpicture}[
       root/.style={draw=cool!80!black, very thick, fill=cool!15, circle, minimum size=1.05cm, font=\Large},
       br/.style={draw, very thick, rounded corners, minimum width=5.3cm, minimum height=0.9cm, align=center, font=\normalsize},
-      leaf/.style={draw, thick, rounded corners=3pt, minimum width=6.3cm, text width=6.1cm, minimum height=0.92cm,
+      leaf/.style={draw, thick, rounded corners=3pt, minimum width=6.3cm, text width=6.1cm, minimum height=0.8cm,
                    align=left, inner sep=2.5pt, font=\small},
       edge/.style={-{Stealth[length=2mm]}, very thick},
       spine/.style={thick}]
@@ -144,30 +153,33 @@
     \draw[edge, accent] (F) -- (P);
     \draw[edge, good!70!black] (F) -- (A);
 
-    % perception leaves
+    % perception leaves: four under Laplace, then one that drops it
     \uncover<2->{
     \foreach \y/\name/\when [count=\i] in {
-        1.3/{Kalman filter}/{Gaussian prior, linear sensor: the bottom of $F$ in one step},
-        0.25/{Predictive coding (gradient descent)}/{any sensor $h$: the precision-weighted prediction error},
-        -0.8/{Weighted least squares, Gauss--Newton}/{one spring per reading: the wall of the lab},
-        -1.85/{Laplace covariance, $\sigma^2 = 1/\Hess$}/{$\partial F/\partial\sigma = 0$: precisions add}} {
+        1.3/{Kalman filter}/{Gaussian prior, linear sensor: one step},
+        0.43/{EKF, Gauss--Newton, least squares}/{nonlinear sensor: the wall, the chair, the door},
+        -0.44/{Predictive coding (gradient descent)}/{any sensor: precision-weighted prediction error},
+        -1.31/{SLAM (EKF-SLAM, graph SLAM)}/{the pose and the map in one state (Day 4)}} {
       \node[leaf, draw=accent!70, fill=accent!3, anchor=west] (p\i) at (-6.7,\y) {\textbf{\name}\\[-2pt]{\scriptsize\color{black!65}\when}};
       \draw[spine, accent!70] (-6.95,\y) -- (p\i.west);
     }
-    \draw[spine, accent!70] (-6.95,1.85) -- (-6.95,-1.85);
+    \node[leaf, draw=accent!70, densely dashed, fill=white, anchor=west] (p5) at (-6.7,-2.18) {\textbf{Particle filter}\\[-2pt]{\scriptsize\color{black!65}$q$ as weighted samples: any shape, many peaks}};
+    \node[font=\scriptsize\bfseries, text=accent!80!black, inner sep=1pt, anchor=north east] at ([xshift=-3pt, yshift=-3pt]p5.north east) {no Laplace};
+    \draw[spine, accent!70] (-6.95,-2.18) -- (p5.west);
+    \draw[spine, accent!70] (-6.95,1.85) -- (-6.95,-2.18);
     }
 
     % action leaves
     \uncover<3->{
     \foreach \y/\name/\when [count=\i] in {
-        1.3/{Proportional (P) controller}/{set point = the prediction $\mu$;\; gain $\eta\,\pi_o\,\partial o/\partial a$},
-        0.25/{Set-point regulation, servoing}/{a prior that holds a desire: action makes it true (Day 4)},
-        -0.8/{Active learning, experimental design}/{later actions, first term of $G$: what teaches most},
-        -1.85/{Optimal control, reward $= \ln \tilde p(o)$}/{later actions, second term of $G$: reach the goal}} {
+        1.3/{Proportional (P) controller}/{set point = the prediction $\mu$},
+        0.43/{Set-point regulation, servoing}/{a prior that holds a desire (Day 4)},
+        -0.44/{Active learning, experimental design}/{first term of $G$: what teaches most},
+        -1.31/{Optimal control, reward $= \ln \tilde p(o)$}/{second term of $G$: reach the goal}} {
       \node[leaf, draw=good!60!black, fill=good!3, anchor=west] (a\i) at (0.65,\y) {\textbf{\name}\\[-2pt]{\scriptsize\color{black!65}\when}};
       \draw[spine, good!60!black] (0.4,\y) -- (a\i.west);
     }
-    \draw[spine, good!60!black] (0.4,1.85) -- (0.4,-1.85);
+    \draw[spine, good!60!black] (0.4,1.85) -- (0.4,-1.31);
     }
   \end{tikzpicture}
 
