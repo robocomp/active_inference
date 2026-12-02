@@ -1578,7 +1578,7 @@
     \node[chk] at ($(t2.south west)+(0.1,0.05)$) {$k = 0.86$,\; area $0.40$,\; $2.52 \pm 0.19$ m};
     % A3 orderings
     \node[tile] (t3) at (0,-2.75) {};
-    \node[ttl] at (t3.north west) {3\; one joint, two orders};
+    \node[ttl] at (t3.north west) {3\; one joint, six orders};
     \begin{scope}[shift={(-1.3,-2.7)}]
       \node[vs] (a) at (-0.45,0.3) {$S$}; \node[va] (b) at (0.45,0.3) {$A$}; \node[vo] (c) at (0,-0.35) {$O$};
       \draw[ar] (a) -- (c); \draw[ar] (b) -- (c);
@@ -1587,10 +1587,10 @@
       \node[vs] (a) at (-0.45,0.3) {$S$}; \node[va] (b) at (0.45,0.3) {$A$}; \node[vo] (c) at (0,-0.35) {$O$};
       \draw[ar] (c) -- (a); \draw[ar] (c) -- (b); \draw[ar] (b) -- (a);
     \end{scope}
-    \node[chk] at ($(t3.south west)+(0.1,0.05)$) {$6$ vs $7$ numbers; new sensor: $1$ vs $3$ factors};
+    \node[chk] at ($(t3.south west)+(0.1,0.05)$) {peel $6$ orders; homework: $6$ vs $7$ numbers};
     % A4 umbrella
     \node[tile] (t4) at (5.9,-2.75) {};
-    \node[ttl] at (t4.north west) {4\; acts on what it sees};
+    \node[ttl] at (t4.north west) {4\; acts on what it sees \textmd{\footnotesize(homework)}};
     \begin{scope}[shift={(5.9,-2.65)}]
       \fill[muted!20] (-0.3,-0.45) rectangle (0.3,0.45);
       \node[vs] (a) at (-1.1,0) {$S$}; \node[vo] (b) at (0,0) {$o_1$}; \node[va] (c) at (1.1,0) {$a_2$};
@@ -1600,7 +1600,7 @@
   \end{tikzpicture}\\[0.4em]
   {\small\textbf{5}\; the Kalman filter:\; \textcolor{prob}{$1.50 \pm 0.54 \to 1.32 \pm 0.19$;\; with a hidden wheel bias, sure and wrong}\par}
   \vfill
-  \lesson{\texttt{labs/day1.ipynb}: the orange numbers are the ones to reach.}
+  \lesson{\texttt{labs/day1.ipynb}: start with warm-ups A--D, then reach the orange numbers.}
 \end{frame}
 
 \begin{frame}{Tomorrow}

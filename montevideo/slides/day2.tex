@@ -73,6 +73,63 @@
   \end{tikzpicture}
 \end{frame}
 
+% The amoeba of the video, as a schematic: a membrane with sensors and actuators, a world of things
+% around it. No symbols yet; the next frame names the same parts in Bayesian terms.
+\begin{frame}{An amoeba lives behind its membrane}
+  \centering
+  \begin{tikzpicture}[
+      sen/.style={circle, draw=good!70!black, fill=good!35, minimum size=0.26cm, inner sep=0pt},
+      act/.style={-{Stealth[length=2.4mm]}, line width=1.6pt, black!65},
+      sig/.style={-{Stealth[length=2mm]}, thick, good!60!black, densely dashed},
+      lab/.style={font=\small, align=center},
+      thing/.style={font=\scriptsize, text=cool!70!black, align=center}]
+    % the world
+    \fill[cool!8, rounded corners=8pt] (-6.6,-2.55) rectangle (6.6,2.75);
+    \node[font=\small\bfseries, text=cool!70!black, anchor=north west] at (-6.5,2.65) {the world};
+    % things in the world
+    \fill[yellow!70!orange] (-5.3,1.65) circle (0.32);
+    \foreach \a in {0,45,...,315} \draw[yellow!60!orange, thick] (-5.3,1.65) ++(\a:0.42) -- ++(\a:0.2);
+    \node[thing] at (-5.3,0.95) {light};
+    \foreach \p in {(-3.6,1.55),(-3.25,1.85),(-3.0,1.4),(-3.45,1.15),(-2.85,1.95)} \fill[good!45!cool] \p circle (0.09);
+    \node[thing] at (-3.25,0.85) {food};
+    \fill[black!30, draw=black!50] (-4.9,-1.6) -- (-4.2,-1.05) -- (-3.35,-1.25) -- (-3.15,-1.9) -- (-4.3,-2.15) -- cycle;
+    \node[thing] at (-4.1,-0.7) {a rock};
+    \draw[cool!60!black, fill=cool!20, thick] plot[smooth cycle] coordinates {(-1.3,-2.0) (-0.85,-1.75) (-0.6,-2.1) (-0.95,-2.45) (-1.45,-2.4)};
+    \node[thing] at (-0.95,-1.45) {another cell};
+    \foreach \p in {(5.2,1.9),(5.6,1.5),(5.9,2.0),(5.4,1.2)} \fill[cool!45] \p circle (0.07);
+    \node[thing] at (5.55,0.85) {chemicals};
+    \begin{scope}[shift={(2.0,0)}, xscale=1.15, yscale=0.85]
+      % the body and its membrane
+      \draw[accent!75!black, line width=2.2pt, fill=accent!8] plot[smooth cycle] coordinates
+        {(0:2.0) (35:1.7) (70:1.5) (105:1.6) (140:1.75) (175:1.9) (210:1.6) (245:1.45) (280:1.6) (315:1.75)};
+      % inside: a model of the pond, still rough
+      \draw[accent!60, densely dashed, rounded corners=6pt] (-0.95,-0.62) rectangle (0.85,0.62);
+      \fill[good!45!cool] (-0.55,0.3) circle (0.05); \fill[good!45!cool] (-0.4,0.42) circle (0.05);
+      \fill[black!30] (-0.85,-0.3) -- (-0.65,-0.15) -- (-0.5,-0.32) -- (-0.7,-0.45) -- cycle;
+      \fill[yellow!70!orange] (0.45,0.3) circle (0.09);
+      \node[font=\scriptsize, text=accent!80!black, align=center] at (0.2,-0.2) {its model\\of the pond};
+      % sensors on the membrane, facing the world
+      \foreach \a/\r in {140/1.75, 175/1.9, 210/1.6, 105/1.6, 35/1.7} \node[sen] (s\a) at (\a:\r) {};
+      % actuators: pseudopods pushing out
+      \foreach \a/\r in {0/2.0, 315/1.75, 280/1.6} \draw[act] (\a:\r) -- (\a:\r+0.75);
+    \end{scope}
+    % signals from things to sensors
+    \draw[sig] (-4.85,1.6) to[out=0, in=160] (s175);
+    \draw[sig] (-2.75,1.55) to[out=-10, in=150] (s140);
+    \draw[sig] (-0.7,-1.85) to[out=30, in=200] (s210);
+    \draw[sig] (5.15,1.75) to[out=190, in=20] (s35);
+    % labels
+    \node[lab, text=accent!80!black] at (2.0,2.2) {membrane};
+    \draw[accent!70, thin] (2.0,1.98) -- (2.0,1.42);
+    \node[lab, text=good!60!black, anchor=east] at (-0.45,-0.35) {sensors};
+    \node[lab, text=black!70, anchor=west] at (4.9,-0.95) {actuators};
+    \node[font=\scriptsize, text=black!60, anchor=west] at (4.9,-1.35) {pseudopods: move, engulf};
+  \end{tikzpicture}
+
+  \vfill
+  \lesson{It never touches the world: it feels through sensors and acts through actuators.}
+\end{frame}
+
 \begin{frame}{Active Inference is a Bayesian theory}
   \centering
   \begin{tikzpicture}[x=1.2cm, y=0.82cm, v/.style={draw, circle, minimum size=1.5cm, font=\Large},
@@ -860,7 +917,7 @@
     \end{column}
     \begin{column}{0.44\textwidth}
       \centering
-      \begin{tikzpicture}[scale=0.88, lab/.style={font=\footnotesize}]
+      \begin{tikzpicture}[ lab/.style={font=\footnotesize}]
         \draw[line width=2.5pt, black!80] (-0.3,2.2) -- (3.9,2.2);
         \node[lab, anchor=south west] at (-0.3,2.25) {wall};
         \fill[black!60] (0,0) circle (0.12) node[below=2pt, lab] {lidar};

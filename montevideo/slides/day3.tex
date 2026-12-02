@@ -518,6 +518,13 @@
   \ask{the robot's pose in the room becomes less sure. What happens to $\Sigma'$?}{It grows: room$\leftarrow$Shadow is on the path, so its covariance enters $\Sigma_T$.}
 \end{frame}
 
+% Video (15.7 s, click once): p walks up and down the RT tree; the ellipse grows edge by edge. figures/make_rt_videos.py
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{rt_path_start.png}}{media/rt_path.mp4}};
+  \end{tikzpicture}
+\end{frame}
+
 \begin{frame}{An RT edge keeps its last poses, each with its time}
   \centering
   \begin{tikzpicture}
@@ -554,6 +561,13 @@
   newest pose instead of its own is shifted by (pose age $\times$ speed). A time outside the ring, not extrapolated,
   returns the end block, marked as clamped.\par}
   \lesson{Each reading is paired with the pose the robot held when it was captured.}
+\end{frame}
+
+% Video (13.2 s, click once): the ring of poses on room<-Shadow; a sweep placed with the newest pose vs the interpolated one. figures/make_rt_videos.py
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{rt_ring_start.png}}{media/rt_ring.mp4}};
+  \end{tikzpicture}
 \end{frame}
 
 % =================================================================================================
@@ -1011,193 +1025,6 @@
 \end{frame}
 
 % =================================================================================================
-\section{One belief, cut among many agents}
-% =================================================================================================
-
-
-
-\begin{frame}{The global belief $q$ is a product of factors, each kept by one agent}
-  \centering
-  \[
-    q(\text{everything}) \;\approx\;
-    \underbrace{\colorbox{good!18}{$q(X,\mathcal R)$}}_{\text{room\_concept}}
-    \;\;\underbrace{\colorbox{cool!18}{$q(\theta_{c1})\,q(\theta_{c2})$}}_{\text{chair\_concept}}
-    \;\;\underbrace{\colorbox{accent!18}{$q(\theta_{t1})$}}_{\text{table\_concept}}
-    \;\cdots
-  \]
-  \vspace{0.2em}
-  \begin{tikzpicture}[x=1cm, y=1cm,
-      wn/.style={draw, rounded corners=2pt, font=\scriptsize, inner sep=3pt, thick}]
-    \node[draw=black, very thick, ellipse, fill=muted!10, minimum width=7.6cm, minimum height=2.5cm] at (0,0) {};
-    \node[lab, font=\scriptsize\bfseries, text=black!70] at (0,-1.45) {working memory};
-    \node[wn, draw=good, fill=good!18] (r) at (0,0.6) {room};
-    \node[wn, draw=good, fill=good!18] (rb) at (-2.1,0.1) {robot};
-    \node[wn, draw=cool, fill=cool!18] (c1) at (-1.0,-0.6) {chair\_1};
-    \node[wn, draw=cool, fill=cool!18] (c2) at (0.4,-0.75) {chair\_2};
-    \node[wn, draw=accent, fill=accent!18] (t1) at (1.9,-0.4) {table\_1};
-    \foreach \n in {rb,c1,c2,t1} \draw[muted, thick] (r) -- (\n);
-    \node[ag, draw=good, fill=good!10] (ar) at (-5.6,0.5) {room\_concept};
-    \node[ag] (ac) at (-5.6,-0.7) {chair\_concept};
-    \node[ag, draw=accent, fill=accent!10] (at) at (5.6,-0.4) {table\_concept};
-    \draw[good!70!black, thick, -{Stealth[length=2mm]}] (ar) -- (rb);
-    \draw[good!70!black, thick, -{Stealth[length=2mm]}] (ar) to[bend left=12] (r);
-    \draw[cool, thick, -{Stealth[length=2mm]}] (ac) -- (c1);
-    \draw[cool, thick, -{Stealth[length=2mm]}] (ac) to[bend right=12] (c2.south west);
-    \draw[accent, thick, -{Stealth[length=2mm]}] (at) -- (t1);
-  \end{tikzpicture}
-
-  \vspace{0.3em}
-  {\footnotesize $X$: the robot's path; $\mathcal R$: the room; $\theta_{c1}, \theta_{c2}, \theta_{t1}$: the pose and shape of
-  chair\_1, chair\_2, table\_1. Which mask belongs to which object is not a factor: each agent fixes it to its best
-  guess. Agents see each other's factors only through the graph.\par}
-  \lesson{Day 2's one $q$ becomes a product; each factor is a node one agent keeps.}
-\end{frame}
-
-\begin{frame}{Inside its factor, an agent estimates, reads, and guesses}
-  \centering
-  \begin{tikzpicture}[x=1cm, y=1cm,
-      wn/.style={draw, rounded corners=2pt, font=\scriptsize, inner sep=3pt, thick, align=center},
-      vb/.style={font=\footnotesize\bfseries}]
-    \node[ag, minimum width=2.6cm, minimum height=0.9cm] (a) at (0,0) {chair\_concept};
-    % read: the robot's factor, with its covariance
-    \node[wn, draw=good, fill=good!18] (rb) at (-4.6,0) {robot pose\\$\pm$ covariance};
-    \draw[good, thick] (-4.6,-0.75) ellipse (0.55 and 0.22);
-    \draw[good!70!black, very thick, -{Stealth[length=2.5mm]}] (rb) -- (a);
-    \node[vb, text=good!70!black] at (-2.35,0.45) {read};
-    \node[lab, align=center] at (-2.35,-0.5) {its doubt is\\carried along};
-    % estimate: its own factor
-    \node[wn, draw=cool, fill=cool!18] (c1) at (4.6,0) {chair\_1\\pose, and is it real};
-    \draw[cool, very thick, -{Stealth[length=2.5mm]}] (a) -- (c1);
-    \node[vb, text=cool] at (2.35,0.45) {estimate};
-    \node[lab, align=center] at (2.35,-0.5) {published with\\how sure};
-    % guess: the matching
-    \foreach \x/\c in {-1.1/cool, 0/muted, 1.1/cool} \node[draw=\c, thick, fill=\c!15, minimum width=0.8cm, minimum height=0.45cm, font=\tiny] at (\x,1.75) {mask};
-    \draw[muted, very thick, -{Stealth[length=2.5mm]}] (0,1.45) -- (a);
-    \node[vb, text=black!60] at (2.0,1.75) {guess};
-    \node[lab, align=left, anchor=west] at (2.6,1.75) {which mask is which chair:\\one best matching, kept};
-  \end{tikzpicture}
-
-  \vspace{0.6em}
-  {\footnotesize The guess has no principled defence: trying every matching is impossible. A SLAM system would
-  estimate objects and path together, as one factor.\par}
-  \lesson{Its own factor is estimated, the robot's is read with its doubt, the matching is guessed once.}
-\end{frame}
-
-\begin{frame}{Each agent lowers Day 2's $F$ for its own factor}
-  \centering
-  \begin{tikzpicture}[x=2.3cm, y=1.15cm,
-      fr/.style={very thick, cool, fill=cool!10}]
-    % one refrigerator, side view, in metres: front face on the left (towards the camera), back against the wall
-    \begin{scope}
-      \node[font=\footnotesize\bfseries] at (0.4,2.3) {1. misfit to the masks};
-      \draw[muted, thick] (-0.7,0) -- (1.1,0); \fill[muted!40] (0.8,0) rectangle (0.86,1.95);
-      \draw[fr] (0,0) rectangle (0.8,1.8);
-      \draw[cool] (0,1.25) -- (0.8,1.25); \draw[cool, line width=1.6pt] (0.04,1.35) -- (0.04,1.6) (0.04,0.8) -- (0.04,1.1);
-      \foreach \x/\y in {-0.18/0.2, -0.07/0.5, -0.12/0.95, -0.06/1.45, -0.2/1.7}
-        {\draw[accent, thick] (\x,\y) -- (0,\y); \fill[muted] (\x,\y) circle (1.8pt);}
-      \foreach \x/\y in {0.2/1.95, 0.45/1.68, 0.65/1.92}
-        {\draw[accent, thick] (\x,\y) -- (\x,1.8); \fill[muted] (\x,\y) circle (1.8pt);}
-      \node[lab, align=center] at (0.3,-0.4) {grey: mask points; red: each point's\\distance $r_k$ to the refrigerator};
-    \end{scope}
-    \begin{scope}[xshift=5.6cm]
-      \node[font=\footnotesize\bfseries] at (0.4,2.3) {2. distance from a typical one};
-      \draw[muted, thick] (-0.6,0) -- (1.1,0); \fill[muted!40] (0.8,0) rectangle (0.86,1.95);
-      \draw[fr] (0,0) rectangle (0.8,1.8);
-      \draw[muted, very thick, dashed] (0.2,0) rectangle (0.8,1.8);
-      \node[lab, text=muted!70!black, align=center] at (0.5,0.9) {typical\\0.60 m};
-      \node[lab, text=cool, anchor=east, align=right] at (-0.05,0.9) {this one\\0.80 m};
-      \draw[accent, very thick, |-|] (0,-0.1) -- (0.2,-0.1);
-      \node[lab, text=accent, align=center] at (0.3,-0.4) {$\theta_i - \mu$, counted in spreads $s = 0.08$ m};
-    \end{scope}
-  \end{tikzpicture}
-
-  \vspace{0.3em}
-  {\small $F_i(\theta_i) \;=\; \underbrace{\textstyle\sum_k r_k^2 / \sigma^2}_{\text{1. misfit to the masks}}
-  \;+\; \underbrace{(\theta_i - \mu)^2 / s^2}_{\text{2. distance from the class}}$\par}
-  \vspace{0.2em}
-  {\scriptsize $\theta_i$: object $i$'s pose and size (here, the depth). $r_k$: distance from mask point $k$ to the shape placed at $\theta_i$;
-  $\sigma$: a point's noise. $\mu, s$: mean and spread of the depth of refrigerators, written by us.
-  Term 1 is Day 2's accuracy (with a minus sign), term 2 its complexity. With few points term 2 decides, with many term 1.
-  The $\tfrac12$ and the constants are left out.\par}
-  \lesson{Each agent fits its own object to the masks, held near what its class is like.}
-\end{frame}
-
-\begin{frame}{Across a cut, a pose must travel with its covariance}
-  \centering
-  \begin{tikzpicture}[rb/.style={circle, draw=good, thick, fill=good!25, inner sep=0pt, minimum size=3.5mm},
-                      tc/.style={accent, very thick}]
-    % the cut: room_concept owns the robot pose, chair_concept reads it
-    \node[draw=good, thick, rounded corners=2pt, fill=good!18, font=\scriptsize] (rc) at (-1.2,2.4) {room\_concept};
-    \node[draw=cool, thick, rounded corners=2pt, fill=cool!15, font=\scriptsize] (cc) at (5.2,2.4) {chair\_concept};
-    \draw[-{Stealth}, thick, good!70!black] (rc) -- node[lab, above, pos=0.6] {robot pose: mean and covariance} (cc);
-    \draw[densely dashed, muted] (0.35,2.0) -- (0.35,2.85) node[lab, above, text=muted] {the cut};
-    % two scenes, same data: the robot's position is uncertain (green ellipse), the true chair is the red cross
-    \foreach \sx/\ttl/\ea/\eb/\nees/\col/\bh in {0/{pose taken as exact}/0.22/0.14/{5.01: five times too sure}/accent/0.13, 4.6/{pose covariance added}/0.72/0.46/{1.07: right}/good/0.3}{
-      \begin{scope}[xshift=\sx cm]
-        \node[font=\footnotesize\bfseries] at (0.9,1.75) {\ttl};
-        \draw[good, thick, dashed] (-0.4,0.3) ellipse (0.38 and 0.22);
-        \node[rb] at (-0.4,0.3) {};
-        \draw[muted, densely dotted] (-0.4,0.3) -- (1.9,1.0);
-        \draw[cool, very thick, fill=cool!12] (1.9,1.0) ellipse (\ea cm and \eb cm);
-        \fill[cool] (1.9,1.0) circle (1.4pt);
-        \draw[tc] (2.2,0.7) ++(-0.07,-0.07) -- ++(0.14,0.14) ++(-0.14,0) -- ++(0.14,-0.14);
-        % claimed spread (blue) against the real spread of the error (red, dashed)
-        \draw[muted] (0.0,-0.75) -- (1.8,-0.75);
-        \draw[cool, thick, domain=0:1.8, samples=50] plot (\x, {-0.75+0.55*exp(-((\x-0.9)^2)/(2*\bh*\bh))});
-        \draw[accent, thick, dashed, domain=0:1.8, samples=50] plot (\x, {-0.75+0.55*exp(-((\x-0.9)^2)/(2*0.3*0.3))});
-        \node[font=\footnotesize, text=\col] at (0.9,-1.0) {NEES $=$ \nees};
-      \end{scope}}
-    \node[lab, align=center] at (3.2,-1.5) {green: where the robot may be;\quad blue: where the chair claims to be;\quad red: where the chair is\\curves: the spread the chair claims (blue) and the real spread of its error (red, dashed)};
-  \end{tikzpicture}
-
-  \vspace{0.2em}
-  {\scriptsize \textbf{NEES}: the true squared error divided by the variance the belief claims, i.e.\ (width of the red curve
-  / width of the blue)$^2$. 1 means the claim is right. Numbers from a lab experiment.\par}
-  \ask{the robot's pose becomes exact. Do the two scenes still differ?}{No: the covariance added is zero. A pose crossing a cut needs its covariance exactly when it is unsure.}
-\end{frame}
-
-\begin{frame}{The cost of cutting: one pose error moves every object together}
-  \centering
-  \begin{tikzpicture}[dl/.style={-{Stealth[length=2mm]}, black, line width=1.2pt}]
-    % left: one image. The robot is wrong by delta_t, so everything it sees is placed wrong by the same delta_t
-    \begin{scope}
-      \node[font=\footnotesize\bfseries] at (2.4,2.7) {1. one image, one pose error};
-      \begin{scope}[color=good!70!black]\robot{0.5,0.9}{0}\end{scope}
-      \node[lab, below=5pt] at (0.5,0.9) {where it is};
-      \begin{scope}[opacity=0.55]\robot{1.1,1.35}{0}\end{scope}
-      \node[lab, above=5pt] at (1.1,1.35) {where it thinks};
-      \draw[dl] (0.62,0.99) -- (0.98,1.26);
-      \fill[accent!35, draw=accent, thick] (2.8,1.5) rectangle ++(0.9,0.5);
-      \draw[accent, dashed, thick] (3.4,1.95) rectangle ++(0.9,0.5);
-      \draw[dl] (3.25,1.75) -- (3.85,2.2);
-      \node[lab, below] at (3.25,1.5) {table\_1};
-      \fill[cool!35, draw=cool, thick] (3.7,0.3) rectangle ++(0.4,0.4);
-      \draw[cool, dashed, thick] (4.3,0.75) rectangle ++(0.4,0.4);
-      \draw[dl] (3.9,0.5) -- (4.5,0.95);
-      \node[lab, below] at (3.9,0.3) {chair\_1};
-      \node[lab, align=center] at (2.4,-0.45) {solid: where they are; dashed: where they are placed.\\The same arrow $\delta_t$ moves both.};
-    \end{scope}
-    % right: the two errors, many images
-    \begin{scope}[xshift=7.6cm, yshift=0.95cm]
-      \node[font=\footnotesize\bfseries] at (0,1.75) {2. the two errors, over many images};
-      \draw[->, muted] (-1.4,0) -- (1.5,0) node[right, lab] {table\_1 error};
-      \draw[->, muted] (0,-1.3) -- (0,1.4) node[left, lab] {chair\_1 error};
-      \draw[muted, very thick, fill=muted!20, rotate=45] (0,0) ellipse (1.2 and 0.35);
-      \draw[cool, very thick, dashed] (0,0) circle (0.85);
-      \node[lab, text=muted!60!black, anchor=west] at (0.75,1.05) {one $q$: tilted, they move together};
-      \node[lab, text=cool, anchor=west] at (0.55,-0.95) {product of factors: no tilt};
-    \end{scope}
-  \end{tikzpicture}
-
-  \vspace{0.3em}
-  {\small We write: object $i$, seen in image $t$, is placed at\quad
-  $z_{it} = \underbrace{\theta_i}_{\text{where it is}} + \underbrace{\delta_t}_{\substack{\text{the robot's pose error,}\\\text{shared by all}}} + \underbrace{\varepsilon_{it}}_{\text{its own noise}}$\par}
-  \vspace{0.2em}
-  {\scriptsize The tilt is the link that $\delta_t$ creates between chair\_1 and table\_1. Each factor holds one object, so the product of factors has no place for it.\par}
-  \ask{in one image chair\_1 is placed 10\,cm too far left. Where is table\_1 placed?}{Also about 10\,cm too far left: the same $\delta_t$ moves both. Cutting $q$ into factors drops this link.}
-\end{frame}
-
-% =================================================================================================
 \section{No thresholds}
 % =================================================================================================
 
@@ -1226,89 +1053,82 @@
       \footnotesize\textbf{a precision}\\every sighting counts, as much as it can be trusted
     \end{column}
     \begin{column}{0.3\textwidth}
-      \footnotesize
-      \textbf{far away:} less sure about direction\\[0.5em]
-      \textbf{moving:} the image is blurred, so a larger variance\\[0.5em]
-      \textbf{many points:} they share one error, so they stop helping
+      \centering
+      \begin{tikzpicture}[x=0.62cm, y=1.0cm]
+        \draw[-{Stealth}, muted] (0,0) -- (5.6,0) node[below left, lab, text=black] {range $\rho$ (m)};
+        \draw[-{Stealth}, muted] (0,0) -- (0,1.55) node[above, lab, text=black] {$w$};
+        \draw[accent, very thick] (0,1.1) -- (3.0,1.1) -- (3.0,0) -- (5.3,0);
+        \draw[cool, very thick, domain=0:5.3, samples=60] plot (\x, {1.1/(1+(\x/2)^2)^2});
+        \node[lab, text=accent, anchor=south west] at (0.3,1.15) {threshold: 1 or 0};
+        \node[lab, text=cool, anchor=west] at (2.2,0.55) {precision $1/\sigma(\rho)^2$};
+        \node[lab] at (3.0,-0.3) {$k$};
+      \end{tikzpicture}
     \end{column}
   \end{columns}
-  \vspace{0.7em}
+  \vspace{0.5em}
+  {\small both are a weighted average of the sightings,\quad $\hat\mu = \dfrac{\sum_t w_t\, z_t}{\sum_t w_t}$;\quad they differ only in the weights $w_t$\par}
+  {\scriptsize\color{muted} $\sigma(\rho)$: how the sensor's noise grows with range, written once from the physics (far: less sure of direction; moving: blur)\par}
+  \vspace{0.3em}
   \ask{a chair is seen at 5.1\,m. What does each version do with it?}{The threshold throws it away; the precision uses it, with a little less weight than at 4.9\,m.}
 \end{frame}
 
 \begin{frame}{A tuned threshold fails on the next pass; a sensor model does not}
-  \begin{columns}[c]
-    \begin{column}{0.5\textwidth}
+  \begin{columns}[T]
+    \begin{column}{0.4\textwidth}
+      {\small\textbf{The task.} The robot drives past an object twice, and estimates how far to the side it is
+      from the 41 sightings of each pass. The farther the sighting, the noisier:
+      $\sigma = 2.5$\,cm at 1\,m, $20$\,cm at 6\,m.\par}
+      \vspace{0.4em}
       \centering
-      \begin{tikzpicture}[x=0.33cm, y=0.33cm]
-        % the object, and the threshold circle tuned on the near pass (k = 2 m)
-        \fill[accent!12] (0,0) circle (2);
-        \draw[accent, thick, densely dashed] (0,0) circle (2);
-        \node[lab, text=accent, anchor=north] at (0,-2.05) {threshold $k = 2$ m};
-        \fill[cool] (-0.3,-0.3) rectangle (0.3,0.3);
-        \node[lab, text=cool, anchor=west] at (2.2,-0.9) {object};
-        % near pass: sightings inside the circle are used
+      \begin{tikzpicture}[x=0.25cm, y=0.27cm]
+        \fill[accent!12] (0,0) circle (2.25);
+        \draw[accent, thick, densely dashed] (0,0) circle (2.25);
+        \node[lab, text=accent, anchor=north] at (0,-2.3) {$k = 2.25$\,m};
+        \fill[cool] (-0.35,-0.35) rectangle (0.35,0.35);
+        \node[lab, text=cool, anchor=west] at (2.6,-1.0) {object};
         \foreach \x in {-8,-7,...,8} {
           \pgfmathsetmacro{\r}{sqrt(\x*\x+1)}
-          \ifdim \r pt < 2pt \fill[good] (\x,1) circle (3pt); \else \fill[muted!60] (\x,1) circle (3pt); \fi}
-        \node[lab, anchor=west] at (8.6,1) {near pass, 1 m};
-        % far pass: all outside
-        \foreach \x in {-8,-7,...,8} {\fill[muted!60] (\x,6) circle (3pt);}
-        \node[lab, anchor=west] at (8.6,6) {far pass, 6 m};
-        \node[lab, text=accent] at (0,7.2) {no sighting inside $k$: nothing is used};
-        \fill[good] (-8,-3.6) circle (3pt); \node[lab, anchor=west] at (-7.5,-3.6) {used by the threshold};
-        \fill[muted!60] (1.5,-3.6) circle (3pt); \node[lab, anchor=west] at (2,-3.6) {ignored};
-      \end{tikzpicture}\\[0.4em]
-      \raggedright\scriptsize
-      \textbf{Threshold}: average the sightings closer than $k$. Tuned on the near pass, the best is $k = 2$ m. On the far
-      pass it uses nothing, and the estimate stays at its 3 m starting guess.\\[3pt]
-      \textbf{Precision}: use every sighting, weighted by $1/\sigma(\rho)^2$, with $\sigma(\rho)$ the noise at range $\rho$,
-      written once. Nothing to tune.
+          \ifdim \r pt < 2.25pt \fill[good] (\x,1) circle (3.2pt); \else \fill[muted!55] (\x,1) circle (3.2pt); \fi}
+        \node[lab, anchor=west] at (8.7,1) {near pass, 1\,m};
+        \foreach \x in {-8,-7,...,8} {\fill[muted!55] (\x,6) circle (3.2pt);}
+        \node[lab, anchor=west] at (8.7,6) {far pass, 6\,m};
+        \draw[-{Stealth}, muted] (-9.2,1) -- (-8.4,1); \draw[-{Stealth}, muted] (-9.2,6) -- (-8.4,6);
+        \fill[good] (-8,-4.0) circle (3.2pt); \node[lab, anchor=west] at (-7.4,-4.0) {inside $k$: used};
+        \fill[muted!55] (2.0,-4.0) circle (3.2pt); \node[lab, anchor=west] at (2.6,-4.0) {outside: ignored};
+      \end{tikzpicture}
     \end{column}
-    \begin{column}{0.48\textwidth}
+    \begin{column}{0.58\textwidth}
       \centering
-      \includegraphics[width=\textwidth]{d2_gate.pdf}\\[0.2em]
-      {\scriptsize rmse: root mean square error. Dashed: the precision, 0.86 cm near and 4.22 cm far, below the
-      \emph{best} threshold of each pass (1.01 and 4.79 cm). From a lab experiment.\par}
+      {\small\textbf{Two ways to use the sightings}\par}
+      \vspace{0.2em}
+      {\footnotesize \textcolor{accent}{\textbf{threshold}}: average only those closer than $k$;\; you must choose $k$\\
+      \textcolor{cool}{\textbf{precision}}: average all of them, weighted by $1/\sigma^2$;\; nothing to choose\par}
+      \vspace{0.6em}
+      {\small error of the estimate (rms over 4000 runs)\par}
+      \vspace{0.2em}
+      \renewcommand{\arraystretch}{1.35}
+      {\footnotesize
+      \begin{tabular}{@{}l c c@{}}
+        \toprule
+         & near pass & far pass \\
+        \midrule
+        \textcolor{accent}{threshold $k = 2.25$\,m} {\scriptsize\color{muted}best on near} & \textbf{1.0\,cm} & \uncover<2->{\textcolor{accent}{\textbf{300\,cm}}} \\
+        \uncover<3->{\textcolor{accent}{threshold $k = 8.25$\,m} {\scriptsize\color{muted}best on far}} & \uncover<3->{2.7\,cm} & \uncover<3->{\textbf{4.8\,cm}} \\
+        \uncover<4->{\textcolor{cool}{precision} {\scriptsize\color{muted}nothing tuned}} & \uncover<4->{\textcolor{cool}{\textbf{0.86\,cm}}} & \uncover<4->{\textcolor{cool}{\textbf{4.25\,cm}}} \\
+        \bottomrule
+      \end{tabular}\par}
+      \vspace{0.5em}
+      {\footnotesize
+      \only<2>{\textcolor{accent}{On the far pass no sighting is closer than 2.25\,m: the threshold uses nothing, and the estimate stays at its 3\,m guess.}}%
+      \only<3>{Each $k$ is the best only on the pass it was tuned on: the far one lets in the noisy sightings of the near pass.}%
+      \only<4>{The precision beats the \emph{best} threshold of each pass, with the same rule on both.}\par}
     \end{column}
   \end{columns}
+  \vfill
   \lesson{A precision is a sensor model, written once; a threshold is a number tuned to one scene.}
 \end{frame}
 
-\begin{frame}{One threshold stays: a bias the per-frame model has no place for}
-  \begin{columns}[c]
-    \begin{column}{0.47\textwidth}
-      \centering
-      \begin{tikzpicture}[x=1cm, y=1cm, tc/.style={accent, very thick}]
-        % independent errors: scattered around the truth, the average lands on it
-        \node[font=\footnotesize\bfseries, anchor=west] at (-0.2,2.6) {independent errors};
-        \foreach \x/\y in {0.55/1.95, 1.25/2.2, 0.8/1.55, 1.5/1.7, 1.0/2.35, 0.65/2.3, 1.35/1.45}
-          {\fill[muted] (\x,\y) circle (1.6pt);}
-        \draw[tc] (0.95,1.85) ++(-0.09,-0.09) -- ++(0.18,0.18) ++(-0.18,0) -- ++(0.18,-0.18);
-        \draw[cool, thick] (0.95,1.85) circle (0.16);
-        \node[lab, anchor=west, align=left] at (1.9,1.9) {the average lands\\on the truth};
-        % shared bias: every frame shifted by the same b
-        \node[font=\footnotesize\bfseries, anchor=west] at (-0.2,1.0) {one bias shared by all frames};
-        \foreach \x/\y in {0.55/0.35, 1.25/0.6, 0.8/-0.05, 1.5/0.1, 1.0/0.75, 0.65/0.7, 1.35/-0.15}
-          {\fill[muted] ({\x+1.1},\y) circle (1.6pt);}
-        \draw[tc] (0.95,0.25) ++(-0.09,-0.09) -- ++(0.18,0.18) ++(-0.18,0) -- ++(0.18,-0.18);
-        \draw[cool, thick] (2.05,0.25) circle (0.16);
-        \draw[-{Stealth}, black, thick] (1.05,0.25) -- (1.87,0.25) node[midway, below=1pt, lab] {$b$};
-        \node[lab, anchor=west, align=left] at (2.8,0.25) {the average lands\\$b$ away};
-        \node[lab, align=center] at (1.6,-0.65) {red: the truth;\ grey: one estimate per frame;\ blue: their average};
-      \end{tikzpicture}\\[0.3em]
-      {\scriptsize Frames taken while the robot moves fast are all smeared the same way: a shared bias $b$.\par}
-    \end{column}
-    \begin{column}{0.5\textwidth}
-      \centering
-      \includegraphics[width=0.92\textwidth]{d2_bias.pdf}\\[0.2em]
-      {\scriptsize $n$: the number of smeared frames; $\alpha$: how much each one counts (1 = fully).
-      With any $\alpha > 0$, enough frames move the estimate by the whole bias. Only $\alpha = 0$, ignoring those
-      frames, keeps it at 0.\par}
-    \end{column}
-  \end{columns}
-  \lesson{Down-weighting cannot remove a shared bias; only ignoring those frames can.}
-\end{frame}
+
 
 % =================================================================================================
 \section{Lab}
@@ -1357,6 +1177,263 @@
 \end{frame}
 
 \appendix
+
+% ---- moved from the main deck (2026-12-02): the threshold that stays ----
+\begin{frame}{Backup: Why down-weighting cannot remove a bias}
+  \centering
+  {\small
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabular}{@{}r@{\quad}l@{\quad}l@{}}
+    what a precision assumes: & $z_t = \theta + \varepsilon_t$ & {\color{muted}errors independent, zero on average} \\
+    smeared frames (the robot moving fast): & $z_t = \theta + \textcolor{accent}{b} + \varepsilon_t$ & {\color{muted}every frame off by the \emph{same} $b$} \\
+    average them, with any weights: & $\hat\mu \;\to\; \theta + \textcolor{accent}{b}$ & {\color{muted}the noise averages out; $b$ does not}
+  \end{tabular}\par}
+  \vspace{0.3em}
+  \begin{columns}[c]
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}[x=1cm, y=1cm, tc/.style={accent, very thick}]
+        % independent errors: scattered around the truth, the average lands on it
+        \node[font=\footnotesize\bfseries, anchor=west] at (-0.2,2.6) {independent errors};
+        \foreach \x/\y in {0.55/1.95, 1.25/2.2, 0.8/1.55, 1.5/1.7, 1.0/2.35, 0.65/2.3, 1.35/1.45}
+          {\fill[muted] (\x,\y) circle (1.6pt);}
+        \draw[tc] (0.95,1.85) ++(-0.09,-0.09) -- ++(0.18,0.18) ++(-0.18,0) -- ++(0.18,-0.18);
+        \draw[cool, thick] (0.95,1.85) circle (0.16);
+        \node[lab, anchor=west, align=left] at (1.9,1.9) {the average lands\\on the truth};
+        % shared bias: every frame shifted by the same b
+        \node[font=\footnotesize\bfseries, anchor=west] at (-0.2,1.0) {one bias shared by all frames};
+        \foreach \x/\y in {0.55/0.35, 1.25/0.6, 0.8/-0.05, 1.5/0.1, 1.0/0.75, 0.65/0.7, 1.35/-0.15}
+          {\fill[muted] ({\x+1.1},\y) circle (1.6pt);}
+        \draw[tc] (0.95,0.25) ++(-0.09,-0.09) -- ++(0.18,0.18) ++(-0.18,0) -- ++(0.18,-0.18);
+        \draw[cool, thick] (2.05,0.25) circle (0.16);
+        \draw[-{Stealth}, black, thick] (1.05,0.25) -- (1.87,0.25) node[midway, below=1pt, lab] {$b$};
+        \node[lab, anchor=west, align=left] at (2.8,0.25) {the average lands\\$b$ away};
+        \node[lab, align=center] at (1.6,-0.65) {red: the truth;\ grey: one estimate per frame;\ blue: their average};
+      \end{tikzpicture}\\[0.3em]
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \centering
+      \includegraphics[width=0.82\textwidth]{d2_bias.pdf}\\[0.1em]
+      {\scriptsize $\alpha$: how much each smeared frame counts (1 = fully). A smaller $\alpha$ only delays it: with enough
+      frames the estimate moves by the whole $b$. Only $\alpha = 0$, ignoring those frames, keeps it at 0.\par}
+    \end{column}
+  \end{columns}
+  \lesson{A precision handles errors that average out; a bias does not average out.}
+\end{frame}
+
+\begin{frame}{Backup: Two honest answers to a bias}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{1. Model it: put $b$ in the state}
+        \small Estimate $b$ with everything else, as one more unknown. The frames are then explained, not
+        ignored, and no threshold is needed.\\[0.3em]
+        {\footnotesize\color{muted} Day 1's wheel bias, finished on Day 4. This is the Active Inference answer.}
+      \end{block}
+      \vspace{0.4em}
+      \begin{alertblock}{2. Or exclude those frames, and say so}
+        \small ``Skip frames taken faster than $v_{\max}$'': a threshold, $\alpha = 0$. It is allowed
+        \emph{only} declared, with the reason written next to it.
+      \end{alertblock}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      {\footnotesize\bfseries the rule: declare it, justify it, or remove it}\\[0.4em]
+      \begin{tikzpicture}[r/.style={rounded corners=3pt, minimum width=6.0cm, minimum height=0.95cm, align=left, font=\footnotesize, inner sep=4pt}]
+        \node[r, fill=good!15] at (0,2.2) {\textbf{ignoring smeared frames: stays}\\[-0.1em]{\scriptsize no per-frame precision can bound that bias}};
+        \node[r, fill=accent!15] at (0,1.05) {\textbf{birth after $N$ sightings: must go}\\[-0.1em]{\scriptsize a count standing in for nats}};
+        \node[r, fill=muted!18] at (0,-0.1) {\textbf{waiting a few seconds for a peer: a debt}\\[-0.1em]{\scriptsize whether a peer is alive is a belief too}};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+  \vfill
+  \lesson{Model the bias if you can; if you cannot, declare the threshold and justify it.}
+\end{frame}
+
+% ---- moved from the main deck (2026-12-02): one belief, cut among many agents ----------------------
+
+
+
+\begin{frame}{Backup: The global belief $q$ is a product of factors, each kept by one agent}
+  \centering
+  \[
+    q(\text{everything}) \;\approx\;
+    \underbrace{\colorbox{good!18}{$q(X,\mathcal R)$}}_{\text{room\_concept}}
+    \;\;\underbrace{\colorbox{cool!18}{$q(\theta_{c1})\,q(\theta_{c2})$}}_{\text{chair\_concept}}
+    \;\;\underbrace{\colorbox{accent!18}{$q(\theta_{t1})$}}_{\text{table\_concept}}
+    \;\cdots
+  \]
+  \vspace{0.2em}
+  \begin{tikzpicture}[x=1cm, y=1cm,
+      wn/.style={draw, rounded corners=2pt, font=\scriptsize, inner sep=3pt, thick}]
+    \node[draw=black, very thick, ellipse, fill=muted!10, minimum width=7.6cm, minimum height=2.5cm] at (0,0) {};
+    \node[lab, font=\scriptsize\bfseries, text=black!70] at (0,-1.45) {working memory};
+    \node[wn, draw=good, fill=good!18] (r) at (0,0.6) {room};
+    \node[wn, draw=good, fill=good!18] (rb) at (-2.1,0.1) {robot};
+    \node[wn, draw=cool, fill=cool!18] (c1) at (-1.0,-0.6) {chair\_1};
+    \node[wn, draw=cool, fill=cool!18] (c2) at (0.4,-0.75) {chair\_2};
+    \node[wn, draw=accent, fill=accent!18] (t1) at (1.9,-0.4) {table\_1};
+    \foreach \n in {rb,c1,c2,t1} \draw[muted, thick] (r) -- (\n);
+    \node[ag, draw=good, fill=good!10] (ar) at (-5.6,0.5) {room\_concept};
+    \node[ag] (ac) at (-5.6,-0.7) {chair\_concept};
+    \node[ag, draw=accent, fill=accent!10] (at) at (5.6,-0.4) {table\_concept};
+    \draw[good!70!black, thick, -{Stealth[length=2mm]}] (ar) -- (rb);
+    \draw[good!70!black, thick, -{Stealth[length=2mm]}] (ar) to[bend left=12] (r);
+    \draw[cool, thick, -{Stealth[length=2mm]}] (ac) -- (c1);
+    \draw[cool, thick, -{Stealth[length=2mm]}] (ac) to[bend right=12] (c2.south west);
+    \draw[accent, thick, -{Stealth[length=2mm]}] (at) -- (t1);
+  \end{tikzpicture}
+
+  \vspace{0.3em}
+  {\footnotesize $X$: the robot's path; $\mathcal R$: the room; $\theta_{c1}, \theta_{c2}, \theta_{t1}$: the pose and shape of
+  chair\_1, chair\_2, table\_1. Which mask belongs to which object is not a factor: each agent fixes it to its best
+  guess. Agents see each other's factors only through the graph.\par}
+  \lesson{Day 2's one $q$ becomes a product; each factor is a node one agent keeps.}
+\end{frame}
+
+\begin{frame}{Backup: Inside its factor, an agent estimates, reads, and guesses}
+  \centering
+  \begin{tikzpicture}[x=1cm, y=1cm,
+      wn/.style={draw, rounded corners=2pt, font=\scriptsize, inner sep=3pt, thick, align=center},
+      vb/.style={font=\footnotesize\bfseries}]
+    \node[ag, minimum width=2.6cm, minimum height=0.9cm] (a) at (0,0) {chair\_concept};
+    % read: the robot's factor, with its covariance
+    \node[wn, draw=good, fill=good!18] (rb) at (-4.6,0) {robot pose\\$\pm$ covariance};
+    \draw[good, thick] (-4.6,-0.75) ellipse (0.55 and 0.22);
+    \draw[good!70!black, very thick, -{Stealth[length=2.5mm]}] (rb) -- (a);
+    \node[vb, text=good!70!black] at (-2.35,0.45) {read};
+    \node[lab, align=center] at (-2.35,-0.5) {its doubt is\\carried along};
+    % estimate: its own factor
+    \node[wn, draw=cool, fill=cool!18] (c1) at (4.6,0) {chair\_1\\pose, and is it real};
+    \draw[cool, very thick, -{Stealth[length=2.5mm]}] (a) -- (c1);
+    \node[vb, text=cool] at (2.35,0.45) {estimate};
+    \node[lab, align=center] at (2.35,-0.5) {published with\\how sure};
+    % guess: the matching
+    \foreach \x/\c in {-1.1/cool, 0/muted, 1.1/cool} \node[draw=\c, thick, fill=\c!15, minimum width=0.8cm, minimum height=0.45cm, font=\tiny] at (\x,1.75) {mask};
+    \draw[muted, very thick, -{Stealth[length=2.5mm]}] (0,1.45) -- (a);
+    \node[vb, text=black!60] at (2.0,1.75) {guess};
+    \node[lab, align=left, anchor=west] at (2.6,1.75) {which mask is which chair:\\one best matching, kept};
+  \end{tikzpicture}
+
+  \vspace{0.6em}
+  {\footnotesize The guess has no principled defence: trying every matching is impossible. A SLAM system would
+  estimate objects and path together, as one factor.\par}
+  \lesson{Its own factor is estimated, the robot's is read with its doubt, the matching is guessed once.}
+\end{frame}
+
+\begin{frame}{Backup: Each agent lowers Day 2's $F$ for its own factor}
+  \centering
+  \begin{tikzpicture}[x=2.3cm, y=1.15cm,
+      fr/.style={very thick, cool, fill=cool!10}]
+    % one refrigerator, side view, in metres: front face on the left (towards the camera), back against the wall
+    \begin{scope}
+      \node[font=\footnotesize\bfseries] at (0.4,2.3) {1. misfit to the masks};
+      \draw[muted, thick] (-0.7,0) -- (1.1,0); \fill[muted!40] (0.8,0) rectangle (0.86,1.95);
+      \draw[fr] (0,0) rectangle (0.8,1.8);
+      \draw[cool] (0,1.25) -- (0.8,1.25); \draw[cool, line width=1.6pt] (0.04,1.35) -- (0.04,1.6) (0.04,0.8) -- (0.04,1.1);
+      \foreach \x/\y in {-0.18/0.2, -0.07/0.5, -0.12/0.95, -0.06/1.45, -0.2/1.7}
+        {\draw[accent, thick] (\x,\y) -- (0,\y); \fill[muted] (\x,\y) circle (1.8pt);}
+      \foreach \x/\y in {0.2/1.95, 0.45/1.68, 0.65/1.92}
+        {\draw[accent, thick] (\x,\y) -- (\x,1.8); \fill[muted] (\x,\y) circle (1.8pt);}
+      \node[lab, align=center] at (0.3,-0.4) {grey: mask points; red: each point's\\distance $r_k$ to the refrigerator};
+    \end{scope}
+    \begin{scope}[xshift=5.6cm]
+      \node[font=\footnotesize\bfseries] at (0.4,2.3) {2. distance from a typical one};
+      \draw[muted, thick] (-0.6,0) -- (1.1,0); \fill[muted!40] (0.8,0) rectangle (0.86,1.95);
+      \draw[fr] (0,0) rectangle (0.8,1.8);
+      \draw[muted, very thick, dashed] (0.2,0) rectangle (0.8,1.8);
+      \node[lab, text=muted!70!black, align=center] at (0.5,0.9) {typical\\0.60 m};
+      \node[lab, text=cool, anchor=east, align=right] at (-0.05,0.9) {this one\\0.80 m};
+      \draw[accent, very thick, |-|] (0,-0.1) -- (0.2,-0.1);
+      \node[lab, text=accent, align=center] at (0.3,-0.4) {$\theta_i - \mu$, counted in spreads $s = 0.08$ m};
+    \end{scope}
+  \end{tikzpicture}
+
+  \vspace{0.3em}
+  {\small $F_i(\theta_i) \;=\; \underbrace{\textstyle\sum_k r_k^2 / \sigma^2}_{\text{1. misfit to the masks}}
+  \;+\; \underbrace{(\theta_i - \mu)^2 / s^2}_{\text{2. distance from the class}}$\par}
+  \vspace{0.2em}
+  {\scriptsize $\theta_i$: object $i$'s pose and size (here, the depth). $r_k$: distance from mask point $k$ to the shape placed at $\theta_i$;
+  $\sigma$: a point's noise. $\mu, s$: mean and spread of the depth of refrigerators, written by us.
+  Term 1 is Day 2's accuracy (with a minus sign), term 2 its complexity. With few points term 2 decides, with many term 1.
+  The $\tfrac12$ and the constants are left out.\par}
+  \lesson{Each agent fits its own object to the masks, held near what its class is like.}
+\end{frame}
+
+\begin{frame}{Backup: Across a cut, a pose must travel with its covariance}
+  \centering
+  \begin{tikzpicture}[rb/.style={circle, draw=good, thick, fill=good!25, inner sep=0pt, minimum size=3.5mm},
+                      tc/.style={accent, very thick}]
+    % the cut: room_concept owns the robot pose, chair_concept reads it
+    \node[draw=good, thick, rounded corners=2pt, fill=good!18, font=\scriptsize] (rc) at (-1.2,2.4) {room\_concept};
+    \node[draw=cool, thick, rounded corners=2pt, fill=cool!15, font=\scriptsize] (cc) at (5.2,2.4) {chair\_concept};
+    \draw[-{Stealth}, thick, good!70!black] (rc) -- node[lab, above, pos=0.6] {robot pose: mean and covariance} (cc);
+    \draw[densely dashed, muted] (0.35,2.0) -- (0.35,2.85) node[lab, above, text=muted] {the cut};
+    % two scenes, same data: the robot's position is uncertain (green ellipse), the true chair is the red cross
+    \foreach \sx/\ttl/\ea/\eb/\nees/\col/\bh in {0/{pose taken as exact}/0.22/0.14/{5.01: five times too sure}/accent/0.13, 4.6/{pose covariance added}/0.72/0.46/{1.07: right}/good/0.3}{
+      \begin{scope}[xshift=\sx cm]
+        \node[font=\footnotesize\bfseries] at (0.9,1.75) {\ttl};
+        \draw[good, thick, dashed] (-0.4,0.3) ellipse (0.38 and 0.22);
+        \node[rb] at (-0.4,0.3) {};
+        \draw[muted, densely dotted] (-0.4,0.3) -- (1.9,1.0);
+        \draw[cool, very thick, fill=cool!12] (1.9,1.0) ellipse (\ea cm and \eb cm);
+        \fill[cool] (1.9,1.0) circle (1.4pt);
+        \draw[tc] (2.2,0.7) ++(-0.07,-0.07) -- ++(0.14,0.14) ++(-0.14,0) -- ++(0.14,-0.14);
+        % claimed spread (blue) against the real spread of the error (red, dashed)
+        \draw[muted] (0.0,-0.75) -- (1.8,-0.75);
+        \draw[cool, thick, domain=0:1.8, samples=50] plot (\x, {-0.75+0.55*exp(-((\x-0.9)^2)/(2*\bh*\bh))});
+        \draw[accent, thick, dashed, domain=0:1.8, samples=50] plot (\x, {-0.75+0.55*exp(-((\x-0.9)^2)/(2*0.3*0.3))});
+        \node[font=\footnotesize, text=\col] at (0.9,-1.0) {NEES $=$ \nees};
+      \end{scope}}
+    \node[lab, align=center] at (3.2,-1.5) {green: where the robot may be;\quad blue: where the chair claims to be;\quad red: where the chair is\\curves: the spread the chair claims (blue) and the real spread of its error (red, dashed)};
+  \end{tikzpicture}
+
+  \vspace{0.2em}
+  {\scriptsize \textbf{NEES}: the true squared error divided by the variance the belief claims, i.e.\ (width of the red curve
+  / width of the blue)$^2$. 1 means the claim is right. Numbers from a lab experiment.\par}
+  \ask{the robot's pose becomes exact. Do the two scenes still differ?}{No: the covariance added is zero. A pose crossing a cut needs its covariance exactly when it is unsure.}
+\end{frame}
+
+\begin{frame}{Backup: The cost of cutting: one pose error moves every object together}
+  \centering
+  \begin{tikzpicture}[dl/.style={-{Stealth[length=2mm]}, black, line width=1.2pt}]
+    % left: one image. The robot is wrong by delta_t, so everything it sees is placed wrong by the same delta_t
+    \begin{scope}
+      \node[font=\footnotesize\bfseries] at (2.4,2.7) {1. one image, one pose error};
+      \begin{scope}[color=good!70!black]\robot{0.5,0.9}{0}\end{scope}
+      \node[lab, below=5pt] at (0.5,0.9) {where it is};
+      \begin{scope}[opacity=0.55]\robot{1.1,1.35}{0}\end{scope}
+      \node[lab, above=5pt] at (1.1,1.35) {where it thinks};
+      \draw[dl] (0.62,0.99) -- (0.98,1.26);
+      \fill[accent!35, draw=accent, thick] (2.8,1.5) rectangle ++(0.9,0.5);
+      \draw[accent, dashed, thick] (3.4,1.95) rectangle ++(0.9,0.5);
+      \draw[dl] (3.25,1.75) -- (3.85,2.2);
+      \node[lab, below] at (3.25,1.5) {table\_1};
+      \fill[cool!35, draw=cool, thick] (3.7,0.3) rectangle ++(0.4,0.4);
+      \draw[cool, dashed, thick] (4.3,0.75) rectangle ++(0.4,0.4);
+      \draw[dl] (3.9,0.5) -- (4.5,0.95);
+      \node[lab, below] at (3.9,0.3) {chair\_1};
+      \node[lab, align=center] at (2.4,-0.45) {solid: where they are; dashed: where they are placed.\\The same arrow $\delta_t$ moves both.};
+    \end{scope}
+    % right: the two errors, many images
+    \begin{scope}[xshift=7.6cm, yshift=0.95cm]
+      \node[font=\footnotesize\bfseries] at (0,1.75) {2. the two errors, over many images};
+      \draw[->, muted] (-1.4,0) -- (1.5,0) node[right, lab] {table\_1 error};
+      \draw[->, muted] (0,-1.3) -- (0,1.4) node[left, lab] {chair\_1 error};
+      \draw[muted, very thick, fill=muted!20, rotate=45] (0,0) ellipse (1.2 and 0.35);
+      \draw[cool, very thick, dashed] (0,0) circle (0.85);
+      \node[lab, text=muted!60!black, anchor=west] at (0.75,1.05) {one $q$: tilted, they move together};
+      \node[lab, text=cool, anchor=west] at (0.55,-0.95) {product of factors: no tilt};
+    \end{scope}
+  \end{tikzpicture}
+
+  \vspace{0.3em}
+  {\small We write: object $i$, seen in image $t$, is placed at\quad
+  $z_{it} = \underbrace{\theta_i}_{\text{where it is}} + \underbrace{\delta_t}_{\substack{\text{the robot's pose error,}\\\text{shared by all}}} + \underbrace{\varepsilon_{it}}_{\text{its own noise}}$\par}
+  \vspace{0.2em}
+  {\scriptsize The tilt is the link that $\delta_t$ creates between chair\_1 and table\_1. Each factor holds one object, so the product of factors has no place for it.\par}
+  \ask{in one image chair\_1 is placed 10\,cm too far left. Where is table\_1 placed?}{Also about 10\,cm too far left: the same $\delta_t$ moves both. Cutting $q$ into factors drops this link.}
+\end{frame}
+
 
 \begin{frame}{Backup: The whole graph of a simulated run: every node has one writer}
   \begin{columns}[c]

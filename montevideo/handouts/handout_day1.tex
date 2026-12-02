@@ -333,7 +333,7 @@ If the robot drives three times without reading, it widens three times: $\sigma^
 %==================================================================
 \section{Lab guide}
 
-Open \texttt{labs/day1.ipynb}. Cells marked \emph{Exercise} contain a block for you to write; run the cell below it and compare with the numbers printed in the notebook (shown in orange on the slide \slide{Your turn: the notebook}). The notebook has five parts. Part titles are those of the notebook; the exercises are numbered 1--9 across the parts.
+Open \texttt{labs/day1.ipynb}. Cells marked \emph{Exercise} contain a block for you to write; run the cell below it and compare with the numbers printed in the notebook (shown in orange on the slide \slide{Your turn: the notebook}). The notebook opens with four warm-up exercises, A--D, for anyone new to Python or numpy: arrays and normalising, the product rule with loops, marginalising and conditioning with \texttt{sum(axis=...)}, and the Gaussian density as a function. Each explains the maths and the code before asking for two or three lines, and a \texttt{check(...)} line prints \checkmark{} or $\times$ after each step. Then come five parts. Part titles are those of the notebook; the exercises are numbered 1--9 across the parts. In class: 1, 3, 4, 5, 8. Homework: 2, 9, and 6 and 7 unless there is time in class.
 
 \subsection*{Part ``The door table'' (exercises 1, 2)}
 \textbf{Goal.} Run factorise, marginalise, condition on discrete arrays. \textbf{Slides:} \slide{The joint distribution}, \slide{Marginalisation}, \slide{Conditioning}, \slide{Factorisation}. \textbf{Given:} \texttt{p\_S}=$(0.3,0.7)$ and \texttt{p\_O\_given\_S}, where \emph{row} $s$ is $p(O\given S{=}s)$, so each row adds to 1.
@@ -385,32 +385,24 @@ The unknowns are $x,y,\theta$ (3) plus four walls with two parameters each (8): 
 \end{labhelp}
 
 \subsection*{Part ``Three variables, six orderings, one causal order'' (exercises 5, 6)}
-\textbf{Slides:} \slide{Three variables: one joint, $3!=6$ factorisations}, \slide{Causal order: one factor per mechanism}. The notebook builds the causal joint \texttt{joint3[s, o, a]} $=p(s)\,p(a)\,p(o\given s,a)$ with axes (door, reading, aim).
+\textbf{Slides:} \slide{The chain rule: $N$ variables, $N$ factors}, \slide{Three variables: one joint, $3!=6$ factorisations}, \slide{Six orders, one joint}, \slide{Causal order: one factor per mechanism}. The notebook uses the three mechanisms only to build one joint table \texttt{joint3[s, o, a]} (8 numbers), then looks at the joint alone. Two helpers are given: \texttt{marginal(j, "SA")} is $p(S,A)$, and \texttt{conditional(j, "O", "SA")} is $p(O\given S,A)=p(O,S,A)/p(S,A)$. Variables are named by letters; \texttt{keepdims=True} keeps every factor with the joint's shape $(2,2,2)$ (1 on summed axes), so any set of factors multiplies by broadcasting.
 
-\begin{labhelp}{Exercise 5: count the numbers}
-Write \texttt{n\_numbers(n\_parents)}: a binary variable with $n$ binary parents needs one free number per combination of parent values, so $2^{n}$.
-\textbf{Check:} causal $n(0)+n(0)+n(2)=1+1+4=6$; anti-causal $n(0)+n(1)+n(2)=1+2+4=7$. For $N=20$ with nothing dropped, factor $i$ has $i$ parents: $\sum_{i=0}^{19}2^i=1\,048\,575$. With at most 3 parents, the notebook prints $20\times2^3=160$ (an upper bound: the first variables have fewer than 3 parents).\\
-\textbf{Mistake:} writing $2^{n}-1$ or $n$; the counted number is per combination of parents.
+\begin{labhelp}{Exercise 5: peel the joint, in every order}
+Write \texttt{peel(j, order)}: for each position \texttt{i}, the variable \texttt{order[i]} given the ones in front of it, \texttt{order[:i]}; return the list of \texttt{(label, conditional)} pairs. This is the chain rule of the slide: peel the last variable off, $p(S,A,O)=p(O\given S,A)\,p(S,A)$, and repeat on what is left.\\
+\textbf{Check:} all six orders print \texttt{rebuilds the joint: True}, and all cost $1+2+4=7$ numbers. Nothing tells them apart yet: the chain rule holds for any joint.\\
+\textbf{Mistake:} \texttt{order[:i]} must be the variables \emph{in front} of position \texttt{i}; \texttt{order[i:]} gives the wrong factors, and the product no longer rebuilds the joint.
 \end{labhelp}
 
-\begin{labhelp}{Exercise 6: read the anti-causal factors off the joint}
-Write \texttt{anticausal\_factors(j)} with \texttt{j} of axes \texttt{[s, o, a]}. The three factors of $p(O)\,p(A\given O)\,p(S\given O,A)$ are marginals and ratios of the joint:
-\begin{enumerate}[nosep]
-\item $p(O)$: sum over $s$ and $a$, \texttt{j.sum(axis=(0, 2))}, shape $(2,)$.
-\item The pair marginal $p(O,A)$: sum over $s$ only, \texttt{j.sum(axis=0)}, shape $(2,2)$ [o, a]. Then $p(A\given O)=p(O,A)/p(O)$: divide the rows by \texttt{p\_O[:, None]}.
-\item $p(S\given O,A)=p(S,O,A)/p(O,A)$: divide \texttt{j} (shape $(2,2,2)$) by \texttt{p\_OA[None, :, :]} (shape $(1,2,2)$, line the axes up yourself).
-\end{enumerate}
-The test prints whether their product equals \texttt{joint3} (\texttt{True}).
-
-\textbf{Questions (the printed answers).}
-(1) $p(A{=}\text{towards}\given S)$ is $0.5$ for both door states: $A$ does not depend on $S$, as we wrote. $p(S{=}\text{open}\given O{=}\text{gap},A)$ is $0.659$ for ``towards'' and $0.30$ for ``away'': it does depend on $A$. A gap is evidence for an open door only if the LiDAR actually looked at the door; with the LiDAR aimed away, the probability stays at the prior $0.30$.
-(2) With the worse sensor ($0.6/0.4$ instead of $0.9/0.2$), \emph{only} the causal factor $p(O\given S,A)$ changes. All three anti-causal factors change, and none of them is something one could write from physics.
+\begin{labhelp}{Exercise 6: which variables does each factor really need? (homework)}
+Write \texttt{needed(j, var, front)}: a letter \texttt{g} of \texttt{front} is \emph{not} needed if \texttt{conditional(j, var, front)} equals \texttt{conditional(j, var, front.replace(g, ""))} (\texttt{np.allclose}); return the letters that are needed.\\
+\textbf{Check (printed):} only S A O and A S O get cheaper, $7\to6$, because $p(A\given S)=p(A)$: the robot aimed without seeing the door. This is found in the joint, not removed by hand. A new policy (aim at the door 80\% of the time) changes one factor in the causal orders and up to three elsewhere (one in A O S, where $A$ also comes first); a worse LiDAR changes one factor in the causal orders and two or three in every other order. Only the causal orders give each mechanism its own factor.\\
+\textbf{Part 2, a larger joint:} a camera $C$ with $p(C\given S)$ adds a fourth variable, $4!=24$ orders. The chain rule costs 15 numbers; the cheapest cost 8, and 8 orders tie, including C S A O with the camera before the door. Counting numbers cannot find the direction of causes; changing the camera can (one factor changes in S A O C, two in C S A O). With $N=20$ binary variables: $2^{20}-1=1\,048\,575$ numbers by the chain rule, at most $20\times2^3=160$ with at most 3 parents each.
 \end{labhelp}
 
 \subsection*{Part ``The robot acts on what it sees, not on the world'' (exercise 7)}
 \textbf{Slide:} \slide{The robot acts on what it sees, not on the world}. The sampler \texttt{run\_two\_steps} runs the world in causal order, a million times: the door \texttt{s\_} (True = open), the first reading \texttt{gap\_} (True = gap), and the second action \texttt{a2\_} (True = looks at the door again). The robot looks again with probability $1-|2\,p(\text{open}\given o_1)-1|$: $0.683$ after a gap (belief $0.659$) and $0.102$ after a wall (belief $0.051$). The more unsure it is, the more often it looks again.
 
-\begin{labhelp}{Exercise 7: the umbrella test}
+\begin{labhelp}{Exercise 7: the umbrella test (homework)}
 Estimate conditional probabilities by averaging a True/False array over the samples where a condition holds.
 \begin{enumerate}[nosep]
 \item $p(a_2=\text{look}\given S)$: for each door state \texttt{v} in (True, False), \texttt{a2\_[s\_ == v].mean()}.

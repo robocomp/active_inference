@@ -16,9 +16,9 @@ Before each session, re-check the thesis lines; the thesis is still moving.
 | 1:30–1:45 | Inference: its goal, why the posterior, Bayes as inversion, the boxed rule, why exact Bayes fails | 36–40 |
 | 1:45–1:55 | Recursion: one step, the recursion, Gaussian and linear = Kalman, the effect on the belief | 42–45 |
 | 1:55–2:10 | break | |
-| 2:10–3:00 | Lab: Exercises 1, 3, 4, 5, 6, 7, 8 in class; 2, the N = 20 count of 5, and 9 are homework | 47 |
+| 2:10–3:00 | Lab: Warm-ups A–D (Python and numpy, step by step; skip them if the room knows numpy), then Exercises 1, 3, 4, 5, 8 in class; 6 and 7 if there is time, otherwise homework with 2, the N = 20 count of 5, and 9 | 47 |
 
-The lecture is long (about 115 min). If you are behind at 1:15, go faster through frames 24–29: the lab's Exercises 5–6 rebuild the orderings by hand.
+The lecture is long (about 115 min). If you are behind at 1:15, go faster through frames 24–29: the lab's Exercise 5 peels the joint in all six orders, and Exercise 6 (homework unless there is time) finds which orders the joint itself makes cheaper and which change with a new policy or sensor.
 
 **Questions in the bottom bar.** Seven frames end with a blue question bar instead of the lesson; the next click shows the answer. Ask, wait 30 s, take one or two answers, then click. Frames: 11 conditioning (p(open | wall) = 0.03/0.59 ≈ 0.05), 20 the wall's covariance (only Σ_oo changes, to 0.50), 31 Markov (a wheel bias must join s), 42 one step (perfect wheels: still ±0.5), 43 recursion (read again: ±0.14), 44 Kalman (equal noise: halfway, 1.40 m, σ/√2 = 0.38), 45 the effect (three drives: ±0.61). The macro is `\ask{question}{answer}` in `slides/preamble.tex`.
 
@@ -55,7 +55,7 @@ The lecture is long (about 115 min). If you are behind at 1:15, go faster throug
 | 1:05–1:20 | Perception and action: lowering F, perception gradient, Kalman as the bottom of F, action, the proportional controller | 22–26 |
 | 1:20–1:30 | Planning: the timeline after now, two actions imagined, two reasons to act, how G is computed, the boxed G | 27–31 |
 | 1:30–1:45 | break | |
-| 1:45–2:50 | Lab, sections 1–4 (about 60 min); sections 5–6 are homework | 33 |
+| 1:45–2:50 | Lab (about 60 min): Exercises 1 and 2 on paper, each checked by the notebook; in code, one or two lines each for 1, 4, 5 and 6 (everything else given, ✓/✗ checks). Exercise 3 and sections 5–6 are homework. Simplified on 2026-12-01 after Day 1, when students finished 2 of 8 exercises | 33 |
 | 2:50–3:00 | Tomorrow | 34 |
 
 **Questions in the bottom bar** (same mechanics as Day 1): 12 (q equals the posterior: F is the surprise), 13 springs (LiDAR ±0.4: the belief rests at 2.37), 14 (belief at the prior: complexity 0, accuracy poor), 16 (s = ±0.6 give the same range: two humps), 24 (prior ±0.5, LiDAR ±0.4: ±0.31), 25 (predicts 2.0, reads 2.6: drive towards the wall), 29 (wall known to 1 mm: nothing to learn), 30 (σ halved: ln 2 ≈ 0.69 nats).
@@ -91,7 +91,7 @@ The lecture is long (about 115 min). If you are behind at 1:15, go faster throug
 | 1:20–1:40 | One belief, cut among many agents: the product of factors, inside a factor, each agent's F, a pose crosses a cut with its covariance, the cost of cutting | 33–37 |
 | 1:40–1:50 | No thresholds: precision against threshold, the tuned threshold that fails, the one threshold that stays | 38–40 |
 | 1:50–2:05 | break | |
-| 2:05–3:00 | Lab: Exercises 3, 4, 5, 6, 8 in class (about 55 min); 1, 2, 7, 9 at home | 41 |
+| 2:05–3:00 | Lab: Warm-ups A–C (graph read/write, `fuse`, a shared error), then Exercises 3, 4, 5, 6, 8; one or two lines each, ✓/✗ checks (simplified 2026-12-02); 1, 2, 7, 9 at home | 41 |
 | — | Tomorrow (Day 4's three blocks: the room, the chair's life, choosing a look) | 42 |
 
 **Questions in the bottom bar** (ask, wait, click): 2 (in a layered robot, where is the belief about the room: spread over layers and messages; in CORTEX one node), 6 (two agents write one node: every copy ends with one of the writes; hence one owner per node), 15 (the robot's pose becomes less sure: Σ' grows, since room←Shadow is on the path), 20 (a third chair: one more node, not another agent), 36 (the pose becomes exact: the two scenes no longer differ), 37 (chair_1 placed 10 cm too far left: table_1 too, the same δ_t moves both), 38 (a chair at 5.1 m: the threshold drops it, the precision weighs it a little less than at 4.9 m).
@@ -114,13 +114,15 @@ The lecture is long (about 115 min). If you are behind at 1:15, go faster throug
 
 **No thresholds (frames 38–40).** The rule is not "never a threshold": frame 40 shows one must stay (a bias shared across frames), and the backup "The rule is" names the three that exist and their verdicts. Say that the thesis has not finished this.
 
-**Expected lab numbers** (seed 0; r = (5 cm)², s² = (10 cm)²):
-- Exercise 1: bottle_concept's write to table_1 is refused; the sweep removes bottle_1.
-- Exercise 4 (2000 runs): NEES with the published covariance 1.07; ignoring it 5.01 (predicted (r + s²)/r = 5).
-- Exercise 5: the sum of the agents' F equals the global F (416.839925 with this draw) when s² = 0.
+**Expected lab numbers** (each exercise has its own seed; r = (5 cm)², s² = (10 cm)²):
+- Warm-ups: A, the bottle at [2.1, 1.1, 0] in the world; B, Day 2's wall 2.517 ± 0.186 m; C, one position 11.2 cm, the distance 7.2 cm, correlation 0.8.
+- Exercise 1 (home, `delete` only; `write` is given): bottle_concept's delete of table_1 is refused; the sweep removes bottle_1.
+- Exercise 3: published sd 2.50 cm for each object after 20 frames.
+- Exercise 4 (2000 runs): NEES with the published covariance 0.98; ignoring it 4.90 (predicted (r + s²)/r = 5).
+- Exercise 5: the sum of the agents' F equals the global F (574.145641 with this draw) when s² = 0.
 - Exercise 6: one object, exact sd 2.50 cm and agent 2.50 cm; the relation θ₀ − θ₁, exact 1.58 cm and agents 3.54 cm.
 - Exercise 7 (home): KL = F(agents) − F(exact) = 2.56 nats, the same at 10, 40 and 160 frames; at s²/r = 4: 1.27 / 5.12 / 11.37 nats for 2 / 5 / 10 objects.
-- Exercise 8: near pass, best threshold 2.25 m, rmse 1.02 cm against 0.84 cm with the precision; far pass, best 8.25 m, 4.78 cm against 4.20 cm (the slide's figure, from another run, shows 2 m, 1.01, 0.86, 4.79, 4.22); the near threshold used on the far pass, 300 cm.
+- Exercise 8: near pass, best threshold 2.25 m, rmse 1.02 cm against 0.86 cm with the precision; far pass, best 8.25 m, 4.80 cm against 4.25 cm (the slide's figure, from another run, shows 2 m, 1.01, 0.86, 4.79, 4.22); the near threshold used on the far pass, 300 cm.
 - Exercise 9 (home): at n = 2000 the displacement is 3.00 / 3.00 / 2.99 / 0 cm for α = 1 / 0.3 / 0.05 / 0.
 
 ## Day 4 — Lowering F, then choosing what to do (`slides/day4.pdf`, `labs/day4.ipynb`, `handouts/handout_day4.pdf`)

@@ -345,7 +345,7 @@ The free model can only fit better, so $\Delta$misfit $\le 0$; it also has one m
 \section{Lab guide}
 %=====================================================================================
 
-The notebook is \texttt{labs/day2.ipynb}. Everything you write goes between the \texttt{BEGIN SOLUTION} and \texttt{END SOLUTION} markers; the rest is given. The numbers below are what a correct solution prints (the Monte Carlo ones change slightly with the random seed's stream). See the cheat sheet for numpy (arrays, \texttt{sum}, \texttt{mean}, broadcasting, \texttt{argmin}) and for the Gaussian formulas.
+The notebook is \texttt{labs/day2.ipynb}. \textbf{In class: Exercises 1, 2, 4, 5 and 6.} Exercises 1 and 2 are derivations on paper, each checked by the notebook; in the code you write \textbf{one or two lines} per exercise (Exercise 1: one line, F on the grid; Exercise 2: nothing, just run the check; Exercise 4: the gradient; Exercise 5: \texttt{F\_wall}; Exercise 6: $\Hess$ and $\mu$). Everything else is given, and each cell prints \checkmark{} or $\times$ as you go. \textbf{Homework:} Exercise 3 and Exercises 7--10. The numbers below are what a correct solution prints (the Monte Carlo ones change slightly with the random seed's stream). See the cheat sheet for numpy (arrays, \texttt{sum}, \texttt{mean}, broadcasting, \texttt{argmin}) and for the Gaussian formulas.
 
 \subsection*{Section 1: three derivations by hand (in class: the checks; the derivations of Exercises 1 and 3 at home)}
 Pen and paper first, then the numerical check. The setup cell defines the wall: \texttt{m, sigma\_p = 2.0, 0.5}; \texttt{o, sigma\_o = 2.6, 0.2}; a grid \texttt{s} with step \texttt{ds}; the joint \texttt{joint = p(o|s) p(s)} on the grid; \texttt{p\_o = joint.sum()*ds}; and \texttt{posterior = joint/p\_o}. It prints $p(o) = 0.398$ and the surprise $0.921$ nats.
@@ -369,7 +369,7 @@ Pen and paper first, then the numerical check. The setup cell defines the wall: 
 \textbf{Common mistakes.} Writing $\sigma$ where $\sigma^2$ belongs in $\tfrac12\Hess\sigma^2$. Forgetting that $\partial/\partial\sigma$ of $-\tfrac12\ln\sigma^2$ is $-1/\sigma$, not $-1/\sigma^2$. Looking for the minimum at the edge of the grid: if it is there, the grid does not contain the minimum.
 \end{labhelp}
 
-\begin{labhelp}{Exercise 3: splitting the expected free energy}
+\begin{labhelp}{Exercise 3: splitting the expected free energy (homework)}
 \textbf{Goal.} Show $G(a) = -\E[\KL{q(s\given o,a)}{q(s\given a)}] - \E[\ln\tilde p(o)]$, then compute the learning term by imagination.\\
 \textbf{Slide.} ``How the robot computes $G$: imagine, update, score, average''; ``To choose an action, score the readings it would bring''. Full derivation: Section~1.5.\\
 \textbf{Steps (derivation).} (1) Insert $\tilde p(o,s)\approx q(s\given o,a)\tilde p(o)$. (2) The log of a product is a sum. (3) Regroup the two beliefs into $-[\ln q(s\given o,a)-\ln q(s\given a)]$. (4) Write the average over $q(o,s\given a)$ as an average over $o$ of an average over $s$ given $o$. (5) The inner average is a KL. (6) Say where the minus sign comes from (a choice; Millidge et al., 2021).\\

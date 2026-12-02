@@ -5,9 +5,16 @@ within reach, and only what they touch enters the model drawn inside the cell. T
 coarser than the pond, sharp where the amoeba has been, and fades back to grey where it has not
 been for a while. In the last part the amoeba heads for the places its model knows least.
 
+Inside the cell, under the model, a trace of its free energy F: the prediction error of what it is
+sensing now plus how much of the pond it still does not know. F falls as the model fits the pond. At
+T_NEW a new object (violet) drops into the pond ahead of the amoeba: the model still says water there,
+so when the sensors reach it F peaks; the model takes it in, and F falls again.
+
 Writes media/amoeba_pond.mp4 and figures/amoeba_pond_poster.png (run from slides/).
 Usage: python3 figures/make_amoeba_video.py [--preview]   (--preview: low resolution)
 """
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -20,10 +27,15 @@ from matplotlib.patches import FancyBboxPatch, Polygon
 from scipy.ndimage import gaussian_filter
 
 HERE = Path(__file__).resolve().parent.parent          # slides/
+OUT = Path(os.environ.get("AMOEBA_OUT", HERE))         # write media/ and figures/ under here
 PREVIEW = "--preview" in sys.argv
 FPS = 30
 DURATION = 42.0
-W_IN, H_IN, DPI = (12.8, 7.2, 50) if PREVIEW else (12.8, 7.2, 150)   # 1920x1080 in full
+W_IN, H_IN, DPI = (12.8, 7.2, 50) if PREVIEW else (12.8, 7.2, 100)   # 1280x720 in full (light to play)
+FFMPEG = shutil.which("ffmpeg")
+if FFMPEG is None:
+    import imageio_ffmpeg
+    FFMPEG = imageio_ffmpeg.get_ffmpeg_exe()
 LX, LY = 16.0, 9.0                                     # pond size, in world units
 rng = np.random.default_rng(7)
 
@@ -79,6 +91,15 @@ mxs = (np.arange(MX) + 0.5) / MX * LX
 mys = (np.arange(MY) + 0.5) / MY * LY
 MXg, MYg = np.meshgrid(mxs, mys)
 conf = np.zeros((MY, MX))                              # how sure the model is of each cell
+belief = np.ones((MY, MX, 3)) * UNKNOWN                # what the model says each cell looks like
+
+# ---- the new object, and the free energy -----------------------------------------------------------
+T_NEW = 17.0                                           # a violet clump drops into the pond
+NEW_COL = np.array([0.56, 0.30, 0.72])
+NEW_R = 0.75
+new_pos = None
+F_hist = []
+F_ema = None
 
 # ---- particles drifting in a slow current ----------------------------------------------------------
 NP = 160
@@ -130,20 +151,30 @@ veil = ax.imshow(np.ones((2, 2, 4)), extent=(0, LX, 0, LY), zorder=8, alpha=0.0)
 panel = FancyBboxPatch((0, 0), 1, 1, boxstyle="round,pad=0.12,rounding_size=0.25", facecolor="white",
                        edgecolor=ACCENT, lw=3, zorder=9, alpha=0.0)
 ax.add_patch(panel)
+from matplotlib.patches import Rectangle
+F_box = Rectangle((0, 0), 1, 1, facecolor=(1, 1, 1, 0.75), edgecolor=ACCENT * 0.5 + 0.5, lw=0.8, zorder=6)
+ax.add_patch(F_box)
+ripple = Polygon(np.zeros((3, 2)), closed=True, fill=False, edgecolor=NEW_COL, lw=2.5, zorder=2, alpha=0.0)
+ax.add_patch(ripple)
+F_base, = ax.plot([], [], color=ACCENT * 0.4 + 0.6, lw=0.8, ls=(0, (2, 2)), zorder=6)
+F_line, = ax.plot([], [], color=ACCENT * 0.8, lw=3.0, zorder=6, solid_capstyle="round")
+F_dot = ax.scatter([0], [0], s=40, c=[ACCENT * 0.8], zorder=6, linewidths=0)
+F_lab = ax.text(0, 0, "F", color=ACCENT * 0.8, fontsize=13, fontstyle="italic", fontweight="bold",
+                ha="left", va="bottom", zorder=6)
 big = ax.imshow(np.ones((MY, MX, 3)), origin="lower", interpolation="nearest", zorder=10, alpha=0.0, extent=(0, 1, 0, 1))
 
 
 def model_image(opaque=False):
     if opaque:                                         # the large panel: unknown is grey
         k = conf[..., None]
-        return UNKNOWN * (1 - k) + model_rgb * k
-    return np.dstack([model_rgb * 0.92, np.clip(conf * 1.15, 0, 1)])  # inside the cell: it grows
+        return UNKNOWN * (1 - k) + belief * k
+    return np.dstack([belief * 0.92, np.clip(conf * 1.15, 0, 1)])  # inside the cell: it grows
 
 
-ff = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba",
+ff = subprocess.Popen([FFMPEG, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba",
                        "-s", f"{int(W_IN * DPI)}x{int(H_IN * DPI)}", "-r", str(FPS), "-i", "-",
                        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20",
-                       str(HERE / "media" / ("amoeba_pond_preview.mp4" if PREVIEW else "amoeba_pond.mp4"))],
+                       str(OUT / "media" / ("amoeba_pond_preview.mp4" if PREVIEW else "amoeba_pond.mp4"))],
                       stdin=subprocess.PIPE)
 
 dt = 1.0 / FPS
@@ -183,8 +214,22 @@ for f in range(n_frames):
     # -- sensing: the model learns what is within reach; elsewhere it slowly forgets
     d = np.hypot(MXg - c[0], MYg - c[1])
     gain = 0.10 * np.exp(-(d / SENSE) ** 4)
-    conf = conf + gain * (1 - conf)
+    # -- the new object drops in, ahead of the amoeba
+    if t >= T_NEW and new_pos is None:
+        ahead = v / max(np.linalg.norm(v), 1e-6)
+        new_pos = np.clip(c + 3.4 * ahead, [NEW_R + 0.3, NEW_R + 0.3], [LX - NEW_R - 0.3, LY - NEW_R - 0.3])
+        new_mask = blob(new_pos[0], new_pos[1], NEW_R, wob=0.3, seed=55)
+        world_rgb = world_rgb * (1 - new_mask[..., None]) + NEW_COL * new_mask[..., None]
+        feature = np.maximum(feature, new_mask)
+        model_rgb = world_rgb[NY // MY // 2::NY // MY, NX // MX // 2::NX // MX][:MY, :MX]
+    err = np.sum((model_rgb - belief) ** 2, axis=2)    # what the model predicts vs what is there
+    surprised = np.exp(-(d / SENSE) ** 4)               # the cells the senses reach now
+    conf = conf + gain * (1 - conf) - 0.5 * gain * np.clip(err * 3, 0, 1) * conf   # a wrong cell loses trust
+    belief = belief + 0.35 * gain[..., None] * (model_rgb - belief)   # the model learns slower than it senses
     conf *= 0.9993
+    F_now = (surprised * (8.0 * err + 0.3 * (1 - conf))).sum() / surprised.sum() + 0.3 * (1 - conf).mean()
+    F_ema = F_now if F_ema is None else F_ema + 0.12 * (F_now - F_ema)
+    F_hist.append(F_ema)
     # -- water, particles
     shimmer = 0.025 * (np.sin(0.7 * t) * tex_a + np.cos(0.45 * t) * tex_b)
     bg.set_data(np.clip(world_rgb + shimmer[..., None], 0, 1))
@@ -206,11 +251,29 @@ for f in range(n_frames):
     glows.set_facecolors([(*GOOD, 0.45 * tk) for tk in touch])
     glows.set_sizes(250 + 150 * touch * (1 + 0.3 * np.sin(8 * t)))
     # -- the model inside the cell: the whole pond, shrunk, clipped by the membrane
-    w_in = 2.0 * R; h_in = w_in * LY / LX
-    ext = (c[0] - w_in / 2, c[0] + w_in / 2, c[1] - h_in / 2, c[1] + h_in / 2)
+    w_in = 1.75 * R; h_in = w_in * LY / LX
+    ext = (c[0] - w_in / 2, c[0] + w_in / 2, c[1] - h_in / 2 + 0.22, c[1] + h_in / 2 + 0.22)   # a little up: F below
     inner.set_data(model_image()); inner.set_extent(ext); inner.set_clip_path(cell)
     inner_frame.set_clip_path(cell); inner_frame.set_xy([(ext[0], ext[2]), (ext[1], ext[2]), (ext[1], ext[3]), (ext[0], ext[3])])
     self_dot.set_offsets([[ext[0] + c[0] / LX * w_in, ext[2] + c[1] / LY * h_in]])
+    # -- the free energy, as a trace inside the cell under the model
+    fx0, fx1 = c[0] - 0.95, c[0] + 0.95
+    fy0, fh = c[1] - 1.38, 0.62
+    F_SCALE = 0.48                                     # the start runs off the top; dips and the peak fill the box
+    xs_f = fx0 + (fx1 - fx0) * np.arange(len(F_hist)) / (n_frames - 1)
+    ys_f = fy0 + fh * np.clip(np.array(F_hist) / F_SCALE, 0, 1)
+    F_line.set_data(xs_f, ys_f); F_base.set_data([fx0, fx1], [fy0, fy0])
+    F_dot.set_offsets([[xs_f[-1], ys_f[-1]]])
+    F_lab.set_position((fx0 - 0.04, fy0 + fh + 0.07))
+    F_box.set_bounds(fx0 - 0.06, fy0 - 0.06, fx1 - fx0 + 0.12, fh + 0.12)
+    for art in (F_line, F_base, F_dot, F_lab, F_box): art.set_clip_path(cell)
+    if new_pos is not None and t < T_NEW + 1.6:        # a ripple where the new object fell
+        rr_ = NEW_R + 1.4 * (t - T_NEW)
+        ripple.set_xy(np.column_stack([new_pos[0] + rr_ * np.cos(th_r), new_pos[1] + rr_ * np.sin(th_r)]))
+        ripple.set_alpha(max(0.0, 1 - (t - T_NEW) / 1.6))
+    else:
+        ripple.set_alpha(0.0)
+    bg.set_data(np.clip(world_rgb + shimmer[..., None], 0, 1))
     # -- the end: the model, large, next to the pond
     if t > T_REVEAL:
         a = min(1.0, (t - T_REVEAL) / 1.5)
@@ -221,11 +284,11 @@ for f in range(n_frames):
             py = LY - ph - 0.5 if c[1] < LY / 2 else 0.5
         panel.set_bounds(px, py, pw, ph); panel.set_alpha(a)
         big.set_data(model_image(opaque=True)); big.set_extent((px, px + pw, py, py + ph)); big.set_alpha(a)
-    if f % 60 == 0 and '--debug' in sys.argv: print(f'{t:5.1f} c={c.round(2)} v={v.round(2)} target={target}')
+    if f % 30 == 0 and '--debug' in sys.argv: print(f'{t:5.1f} c={c.round(2)} F={F_ema:.3f} new={new_pos}')
     fig.canvas.draw()
     ff.stdin.write(np.asarray(fig.canvas.buffer_rgba()).tobytes())
     if f == n_frames - 1 and not PREVIEW:
-        fig.savefig(HERE / "figures" / "amoeba_pond_poster.png", dpi=100)
+        fig.savefig(OUT / "figures" / "amoeba_pond_poster.png", dpi=100)
 
 ff.stdin.close(); ff.wait()
 print("done:", n_frames, "frames")
