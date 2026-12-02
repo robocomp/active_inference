@@ -36,6 +36,39 @@
   \lesson{The robot never sees $s$; it lowers $F$, which it can compute from its belief and its model.}
 \end{frame}
 
+% --- 1b. from F_Laplace to the new belief: mu* by least squares, then sigma* by the curvature ---
+\begin{frame}{From $F_{\text{Laplace}}$ to the new belief: first $\mu^*$, then $\sigma^*$}
+  \centering
+  {\small prior $\textcolor{cool!80!black}{p(\mu) = \N(m,\, 1/\pi_p)}$,\quad
+   likelihood $\textcolor{good!70!black}{p(o\given\mu) = \N\big(o;\, h(\mu),\, 1/\pi_o\big)}$\quad
+   {\color{muted}($\pi$: precision)}\par}
+  \vspace{0.3em}
+  {\small the misfit, the only term in $\mu$:\quad
+   $E(\mu) = -\ln\big[\textcolor{good!70!black}{p(o\given\mu)}\,\textcolor{cool!80!black}{p(\mu)}\big]
+    = \tfrac12\,\textcolor{good!70!black}{\pi_o}\,\big(o - h(\mu)\big)^2 + \tfrac12\,\textcolor{cool!80!black}{\pi_p}\,(\mu - m)^2 + \text{const}$\par}
+  \vspace{0.5em}
+  \begin{tikzpicture}[stepbox/.style={draw, very thick, rounded corners, text width=6.6cm, minimum height=2.9cm,
+                                       align=left, inner sep=5pt, anchor=north, font=\footnotesize}]
+    \node[stepbox, draw=accent, fill=accent!4] at (-3.6,0) {%
+      {\small\bfseries\color{accent!85!black} 1.\; the mean $\mu^*$: minimise the misfit}\par\smallskip
+      weighted least squares; a Gauss--Newton step ($J = h'$):\par\smallskip
+      \hfil$\displaystyle \mu \;\leftarrow\; \mu + \frac{\textcolor{good!70!black}{\pi_o}\,J\,\big(o - h(\mu)\big) - \textcolor{cool!80!black}{\pi_p}\,(\mu - m)}{\textcolor{good!70!black}{\pi_o}\,J^2 + \textcolor{cool!80!black}{\pi_p}}$\hfil\par\smallskip
+      repeat until the step is zero: $\partial E/\partial\mu = 0$ at $\mu^*$.\par\smallskip
+      {\color{black!65} linear sensor $h(\mu) = \mu$: one step, Kalman's update.\\ Any optimiser works: gradient descent, Levenberg--Marquardt.}};
+    \node[stepbox, draw=cool!80!black, fill=cool!4] at (3.6,0) {%
+      {\small\bfseries\color{cool!80!black} 2.\; the spread $\sigma^*$: the curvature at $\mu^*$}\par\smallskip
+      how sharp is the bowl at its bottom?\par\smallskip
+      \hfil$\displaystyle \Hess = \frac{\partial^2 E}{\partial\mu^2}\Big|_{\mu^*} \approx\; \textcolor{good!70!black}{\pi_o}\,h'(\mu^*)^2 + \textcolor{cool!80!black}{\pi_p}$\hfil\par\smallskip
+      \hfil{\normalsize $\boxed{\sigma^{*2} = 1/\Hess}$}\quad precisions add\hfil\par\smallskip
+      {\color{black!65} many readings and states:\par
+       \hfil$\Sigma^* = \big(J^\top \textcolor{good!70!black}{R^{-1}} J + \textcolor{cool!80!black}{\Sigma_p^{-1}}\big)^{-1}$\hfil\par
+       ($\approx$: drops the term in $h''$, as Gauss--Newton does)}};
+  \end{tikzpicture}
+
+  \vfill
+  \lesson{First the bottom of the bowl, then its curvature: the new mean and the new spread.}
+\end{frame}
+
 % --- 2. one F, four rewritings, each term named --------------------------------------------------
 \begin{frame}{One $F$, four ways to write it}
   \centering
