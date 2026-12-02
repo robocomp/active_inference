@@ -91,7 +91,7 @@ The lecture is long (about 115 min). If you are behind at 1:15, go faster throug
 | 1:20–1:40 | One belief, cut among many agents: the product of factors, inside a factor, each agent's F, a pose crosses a cut with its covariance, the cost of cutting | 33–37 |
 | 1:40–1:50 | No thresholds: precision against threshold, the tuned threshold that fails, the one threshold that stays | 38–40 |
 | 1:50–2:05 | break | |
-| 2:05–3:00 | Lab: Exercises 3, 4, 5, 6, 8 in class (about 55 min); 1, 2, 7, 9 at home | 41 |
+| 2:05–3:00 | Lab: Warm-ups A–C (graph read/write, `fuse`, a shared error), then Exercises 3, 4, 5, 6, 8; one or two lines each, ✓/✗ checks (simplified 2026-12-02); 1, 2, 7, 9 at home | 41 |
 | — | Tomorrow (Day 4's three blocks: the room, the chair's life, choosing a look) | 42 |
 
 **Questions in the bottom bar** (ask, wait, click): 2 (in a layered robot, where is the belief about the room: spread over layers and messages; in CORTEX one node), 6 (two agents write one node: every copy ends with one of the writes; hence one owner per node), 15 (the robot's pose becomes less sure: Σ' grows, since room←Shadow is on the path), 20 (a third chair: one more node, not another agent), 36 (the pose becomes exact: the two scenes no longer differ), 37 (chair_1 placed 10 cm too far left: table_1 too, the same δ_t moves both), 38 (a chair at 5.1 m: the threshold drops it, the precision weighs it a little less than at 4.9 m).
@@ -114,13 +114,15 @@ The lecture is long (about 115 min). If you are behind at 1:15, go faster throug
 
 **No thresholds (frames 38–40).** The rule is not "never a threshold": frame 40 shows one must stay (a bias shared across frames), and the backup "The rule is" names the three that exist and their verdicts. Say that the thesis has not finished this.
 
-**Expected lab numbers** (seed 0; r = (5 cm)², s² = (10 cm)²):
-- Exercise 1: bottle_concept's write to table_1 is refused; the sweep removes bottle_1.
-- Exercise 4 (2000 runs): NEES with the published covariance 1.07; ignoring it 5.01 (predicted (r + s²)/r = 5).
-- Exercise 5: the sum of the agents' F equals the global F (416.839925 with this draw) when s² = 0.
+**Expected lab numbers** (each exercise has its own seed; r = (5 cm)², s² = (10 cm)²):
+- Warm-ups: A, the bottle at [2.1, 1.1, 0] in the world; B, Day 2's wall 2.517 ± 0.186 m; C, one position 11.2 cm, the distance 7.2 cm, correlation 0.8.
+- Exercise 1 (home, `delete` only; `write` is given): bottle_concept's delete of table_1 is refused; the sweep removes bottle_1.
+- Exercise 3: published sd 2.50 cm for each object after 20 frames.
+- Exercise 4 (2000 runs): NEES with the published covariance 0.98; ignoring it 4.90 (predicted (r + s²)/r = 5).
+- Exercise 5: the sum of the agents' F equals the global F (574.145641 with this draw) when s² = 0.
 - Exercise 6: one object, exact sd 2.50 cm and agent 2.50 cm; the relation θ₀ − θ₁, exact 1.58 cm and agents 3.54 cm.
 - Exercise 7 (home): KL = F(agents) − F(exact) = 2.56 nats, the same at 10, 40 and 160 frames; at s²/r = 4: 1.27 / 5.12 / 11.37 nats for 2 / 5 / 10 objects.
-- Exercise 8: near pass, best threshold 2.25 m, rmse 1.02 cm against 0.84 cm with the precision; far pass, best 8.25 m, 4.78 cm against 4.20 cm (the slide's figure, from another run, shows 2 m, 1.01, 0.86, 4.79, 4.22); the near threshold used on the far pass, 300 cm.
+- Exercise 8: near pass, best threshold 2.25 m, rmse 1.02 cm against 0.86 cm with the precision; far pass, best 8.25 m, 4.80 cm against 4.25 cm (the slide's figure, from another run, shows 2 m, 1.01, 0.86, 4.79, 4.22); the near threshold used on the far pass, 300 cm.
 - Exercise 9 (home): at n = 2000 the displacement is 3.00 / 3.00 / 2.99 / 0 cm for α = 1 / 0.3 / 0.05 / 0.
 
 ## Day 4 — Lowering F, then choosing what to do (`slides/day4.pdf`, `labs/day4.ipynb`, `handouts/handout_day4.pdf`)
