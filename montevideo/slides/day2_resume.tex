@@ -36,7 +36,32 @@
   \lesson{The robot never sees $s$; it lowers $F$, which it can compute from its belief and its model.}
 \end{frame}
 
-% --- 2. the tree: classic algorithms out of lowering F in s and in a ----------------------------
+% --- 2. one F, four rewritings, each term named --------------------------------------------------
+\begin{frame}{One $F$, four ways to write it}
+  \centering
+  \vspace{0pt plus 1filll}
+  {\normalsize
+  \renewcommand{\arraystretch}{1.0}
+  $\begin{array}{@{}r@{\;}l@{\quad}l@{}}
+    F[q, o] & = \displaystyle\int q(s)\,\ln\frac{q(s)}{\textcolor{good!70!black}{p(o\given s)}\,\textcolor{cool!80!black}{p(s)}}\,\mathrm{d}s
+      & \text{\footnotesize\color{muted} definition} \\[1.7em]
+    & = \underbrace{\E_q\big[-\ln p(o, s)\big]}_{\text{\small energy: misfit to the model}}
+      \;-\; \underbrace{\Big(-\E_q\big[\ln q(s)\big]\Big)}_{\text{\small entropy of } q}
+      & \text{\footnotesize\color{muted} energy $-$ entropy} \\[2.3em]
+    & = \underbrace{\textcolor{cool!80!black}{\KL{q(s)}{p(s)}}}_{\text{\small complexity: off the prior}}
+      \;-\; \underbrace{\textcolor{good!70!black}{\E_q\big[\ln p(o\given s)\big]}}_{\text{\small accuracy: fits the reading}}
+      & \text{\footnotesize\color{muted} complexity $-$ accuracy} \\[2.3em]
+    & = \underbrace{\textcolor{accent}{\KL{q(s)}{p(s\given o)}}}_{\text{\small divergence from the posterior}}
+      \;+\; \underbrace{\big(-\ln p(o)\big)}_{\text{\small surprise: fixed by } o}
+      & \text{\footnotesize\color{muted} divergence $+$ surprise}
+  \end{array}$\par}
+  \vspace{1.0em}
+  {\small\color{muted} the same number in every line: each rewriting answers a different question\par}
+  \vspace{0pt plus 1filll}
+  \lesson{Lowering $F$ lowers the divergence: the belief moves towards the posterior.}
+\end{frame}
+
+% --- 3. the tree: classic algorithms out of lowering F in s and in a ----------------------------
 \begin{frame}{Classic algorithms fall out of lowering $F$}
   \centering
   \begin{tikzpicture}[
