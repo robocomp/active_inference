@@ -68,6 +68,16 @@ def check(name, value, expected, tol=1e-3):
 # `mu=2.05`; and ask the graph where the bottle is in the world, into `bottle_world`. (The bottle sits
 # on the table, at $(0.1, 0.1)$ in the table's frame.)
 
+# %% [markdown]
+# > **Your task — Warm-up A** (three lines, in the cell below, replacing the `...` after `# TODO`):
+# > 1. Create `mu_table`: the table's `mu`, read from the graph. Get the node with `wg.node("table_1")`, then its
+# >    dictionary `.attrs`, then the key `"mu"`.
+# > 2. Change the table's `mu` to `2.05`, with `wg.update(...)`: the node's name first, then `mu=2.05`.
+# > 3. Create `bottle_world`: where the bottle is in the world, with `wg.world_pose("bottle_1")`.
+# >
+# > **You are done when** the cell prints three `✓`. The graph printed above the checks shows the tree: the
+# > bottle hangs from the table, so its world pose is the table's pose plus $(0.1, 0.1)$.
+
 # %%
 wg = Graph()
 wg.add_node("table_1", "object", parent="world", pose=[2.0, 1.0, 0.0], owner="table_concept", mu=2.0)
@@ -99,6 +109,16 @@ check("bottle in the world", bottle_world, [2.1, 1.1, 0.0])
 #
 # The check uses Day 2's wall: prior $2.0 \pm 0.5$ m, reading $2.6 \pm 0.2$ m. You should get
 # $2.517 \pm 0.186$ m.
+
+# %% [markdown]
+# > **Your task — Warm-up B** (two lines, inside `fuse`, replacing the `...`):
+# > 1. `info = ...`: the new precision, one over the old variance plus one over the reading's variance.
+# >    The variables are `var` and `R` (both variances, not standard deviations).
+# > 2. `mu_new = ...`: the old mean over `var`, plus the reading `z` over `R`, all divided by `info`.
+# >
+# > Do not touch the last lines: they return `(mu_new, 1 / info)`.
+# > **You are done when** the cell prints `✓ Day 2's wall: mean, sd = [2.5172 0.1857]`.
+# > If you get `2.2` or `2.3` instead, check that you divided by the *variances*, not multiplied.
 
 # %%
 def fuse(mu, var, z, R):
@@ -133,6 +153,14 @@ else:
 #
 # **The Python.** The cell simulates 10 000 frames. `np.std(x)` is the standard deviation of an
 # array. Write two lines: `sd_one`, the spread of `z0`; and `sd_diff`, the spread of `z1 - z0`.
+
+# %% [markdown]
+# > **Your task — Warm-up C** (two lines, replacing the `...`):
+# > 1. `sd_one = ...`: the standard deviation of the array `z0`, with `np.std`.
+# > 2. `sd_diff = ...`: the standard deviation of the difference `z1 - z0`.
+# >
+# > **You are done when** both checks print `✓` (about 0.112 m and 0.071 m), and the scatter plot shows the
+# > points lying along a diagonal: the two sightings move together. Then answer the question below the plot.
 
 # %%
 wrng = np.random.default_rng(10)
@@ -178,6 +206,17 @@ ax.set_xlabel("$z_0$ (m)"); ax.set_ylabel("$z_1$ (m)"); ax.set_aspect("equal"); 
 #
 # Complete `delete`, following `write`: refuse anyone but the owner with a `PermissionError`, then
 # remove the node and log a structural change.
+
+# %% [markdown]
+# > **Your task — Exercise 1 (homework)**. In the class below, only `delete` is yours; run the cell anyway in
+# > class, because section 2 uses `OwnedGraph`. Inside `delete`, following `write` just above it:
+# > 1. Get the node: `n = self.node(key)`.
+# > 2. If `n.owner` is not `writer`, `raise PermissionError(...)` with a message saying who may not delete what.
+# > 3. Keep the name (`name = n.name`) *before* removing it, then `self.remove(key)`.
+# > 4. Append `("structural", writer, name)` to `self.log`, and `return True`.
+# >
+# > **You are done when** the cell prints `✓ refused: bottle_concept may not delete table_1, ...`. Until then it
+# > prints `Exercise 1 is homework: not done yet` and the notebook carries on.
 
 # %%
 class OwnedGraph(Graph):
@@ -248,6 +287,15 @@ print("bottle in the table's frame:", g.transform("table_1", "bottle_1"))
 # Write `sweep(g, alive)`: a survivor removes every node whose owner is not in the set `alive`.
 # Nodes with no owner (the root) stay. Mind that removing a node also removes its subtree.
 
+# %% [markdown]
+# > **Your task — Exercise 2 (homework)**. Inside `sweep`, loop over the nodes and remove the dead ones:
+# > 1. Loop over a *copy* of the nodes: `for n in list(g.nodes.values()):` (you remove while looping).
+# > 2. Skip a node that is already gone (`n.id not in g.nodes`: removing a parent removes its subtree) and a
+# >    node with no owner (the root, `n.owner == ""`).
+# > 3. If `n.owner` is not in the set `alive`: append `n.name` to `removed`, then `g.remove(n.id)`.
+# >
+# > **You are done when** it prints `swept: ['bottle_1']` and `✓ objects left = 1.0`.
+
 # %%
 def sweep(g, alive):
     """Remove nodes whose owner is dead. Returns the names removed."""
@@ -291,6 +339,19 @@ else:
 # 1. `R = ...`: `self.r + var_x` if `self.use_cov`, else `self.r`. In Python, a choice in one line is
 #    `a if condition else b`.
 # 2. Write the new belief to the agent's **own** node: `self.g.write(self.owner, self.node, mu=mu, var=var)`.
+
+# %% [markdown]
+# > **Your task — Exercise 3** (two lines in `ObjectAgent.step`, at the two `# TODO`):
+# > 1. First `# TODO`: `R = ...`. If the agent uses the published covariance (`self.use_cov` is True), the noise
+# >    of its sighting is `self.r + var_x`; otherwise just `self.r`. Write it in one line with
+# >    `value_if_true if condition else value_if_false`.
+# > 2. Second `# TODO`: write the new belief to the agent's **own** node:
+# >    `self.g.write(self.owner, self.node, mu=mu, var=var)`. `mu` and `var` were computed for you by `fuse`.
+# >
+# > Everything else in the cell is given: read it, do not change it. It needs your `fuse` from Warm-up B.
+# > **You are done when** it prints the three published means close to `[1, 2.5, 4]` and
+# > `✓ published sd (cm), 20 frames = [2.5 2.5 2.5]`. If it prints "the beliefs did not move", one of the two
+# > lines (or Warm-up B) is missing.
 
 # %%
 R_SIGHT, S_FRAME = 0.05 ** 2, 0.10 ** 2        # sighting noise r, frame error s^2 (m^2)
@@ -372,6 +433,15 @@ else:
 #
 # Before running: **how far off do you expect the agent that ignores the published covariance to be?**
 
+# %% [markdown]
+# > **Your task — Exercise 4** (one line inside the loop of `mean_nees`, at the `# TODO`):
+# > - Append to the list `vals` this run's NEES: `(mu - THETA) ** 2 / var`. All three are arrays of 3 objects,
+# >   so this is an array of 3 numbers; the function then averages everything.
+# >
+# > Before you run it, write down your guess for the agent that ignores the covariance. The cell runs 2000
+# > trials twice (a few seconds). **You are done when** you get two `✓`: about **1** with the covariance and about
+# > **5** without. Compare with your guess, and read the answer cell below.
+
 # %%
 def mean_nees(rng, use_cov, trials=2000):
     vals = []
@@ -420,6 +490,16 @@ else:
 #
 # **What to look for.** With **no** shared error ($s^2 = 0$), the cell checks that the sum of the
 # three agents' $F_i$ is exactly the global $F$, for any belief.
+
+# %% [markdown]
+# > **Your task — Exercise 5** (one line inside `F_agent`, at the `# TODO`):
+# > - `data = ...`: the sum over the frames of $\frac12\big[\frac{(z_{it}-\mu_i)^2+v_i}{R} + \ln 2\pi R\big]$.
+# >   In Python: `0.5 * np.sum(((z_i - mu_i) ** 2 + v_i) / R + np.log(2 * np.pi * R))`; write it yourself,
+# >   term by term, from the formula above. The complexity (the KL) is added for you after your line.
+# >
+# > **You are done when** the two printed numbers are equal and the cell prints
+# > `✓ sum of the agents' F equals the global F (s2 = 0)`. If they differ, check: `np.log` of `2 * np.pi * R`
+# > (not of `R` alone), and `v_i` inside the sum.
 
 # %%
 def kl_gauss_diag(mu, v, m0, p0):
@@ -482,6 +562,17 @@ else:
 # **The Python.** Write **two lines**: `info` and `mu`. `z.shape[0]` is $T$, the number of frames,
 # and `z.sum(axis=0)` adds over the frames, giving one sum per object.
 
+# %% [markdown]
+# > **Your task — Exercise 6** (two lines inside `agent_optimum`, at the `# TODO`):
+# > 1. `info = ...`: the prior's precision `1 / p0` plus one `1 / R` per frame. The number of frames is
+# >    `z.shape[0]`, so the second term is `z.shape[0] / R`.
+# > 2. `mu = ...`: the prior mean over `p0` (`m0 / p0`), plus the sum of each object's sightings over `R`
+# >    (`z.sum(axis=0) / R`), all divided by `info`. `z.sum(axis=0)` gives one sum per object.
+# >
+# > `exact_posterior` above it is given; do not change it. **You are done when** you see two `✓`: one object
+# > 2.50 cm (agent and exact agree) and the relation 3.54 cm for the agents, against 1.58 cm exact.
+# > Then explain, in one sentence, why the exact relation is sharper (think of Warm-up C).
+
 # %%
 def exact_posterior(z, r, s2, m0=M0, p0=P0):
     n, frames = z.shape[1], z.shape[0]
@@ -530,6 +621,16 @@ else:
 # The price of a factorised belief is $\mathrm{KL}[q\,\|\,p(\theta\mid z)]$. It should also equal the
 # difference of global free energies (Day 2's identity). Check that, then plot the price against
 # $s^2/r$ for $n=2,5,10$ objects. What does it depend on, and what does it not depend on?
+
+# %% [markdown]
+# > **Your task — Exercise 7 (homework)**. Inside `price`, three lines:
+# > 1. The exact posterior for these data: `mu_x, Sig_x = exact_posterior(z, r, ratio * r)`.
+# > 2. The agents' beliefs: `mu_a, v_a = agent_optimum(z, r, ratio * r)`.
+# > 3. Return the KL from the agents' product to the exact posterior:
+# >    `kl_gauss(mu_a, np.diag(v_a), mu_x, Sig_x)` (the agents' belief comes first: the KL has an order).
+# >
+# > **You are done when** `✓ the KL is the difference of free energies` appears, and the plot shows the price
+# > growing with $s^2/r$ and with the number of objects. Then answer the question above the cell.
 
 # %%
 def kl_gauss(mu1, S1, mu2, S2):
@@ -591,6 +692,17 @@ else:
 #   columns; average them along each row with `.mean(axis=1)`.
 # - `weighted`: the precisions `w` are written for you. The weighted average of each row is
 #   `(y * w).sum(axis=1) / w.sum()`.
+
+# %% [markdown]
+# > **Your task — Exercise 8** (one line in each estimator, at each `# TODO`):
+# > 1. In `gated`: `est = ...`, the average of the kept columns of each row: `y[:, m].mean(axis=1)`.
+# >    `m` is already the mask of the frames closer than `k`.
+# > 2. In `weighted`: `est = ...`, the weighted average of each row: `(y * w).sum(axis=1) / w.sum()`.
+# >    `w` is already the precision $1/\sigma(\rho)^2$ of each frame.
+# >
+# > **You are done when** the plot appears and both checks print `✓`: on each pass the precision beats the
+# > *best* threshold. Read the printed lines: the threshold tuned on the near pass gives **300 cm** on the far
+# > pass. Then answer the three questions below.
 
 # %%
 T_FRAMES, X_PATH = 41, np.linspace(-8.0, 8.0, 41)
@@ -674,6 +786,14 @@ else:
 #
 # **Exercise 9.** Complete `displacement`, then check it by running the recursive update on biased frames. Plot it
 # for $\alpha = 1, 0.3, 0.05, 0$. What does attenuation change, and what does it not change?
+
+# %% [markdown]
+# > **Your task — Exercise 9 (homework)**. One line inside `displacement`:
+# > - `return` the formula above: `n * alpha * lam / (lam0 + n * alpha * lam) * b`. It must work when `n` is an
+# >   array (it does, with these operators).
+# >
+# > **You are done when** three `✓` show the formula equal to the recursion, and the plot shows every curve with
+# > $\alpha > 0$ climbing to the whole bias, 3 cm. Then answer: what does a smaller $\alpha$ change, and what not?
 
 # %%
 LAM0, LAM, BIAS = 1.0 / 0.10 ** 2, 1.0 / 0.05 ** 2, 0.03
