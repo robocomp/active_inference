@@ -1,5 +1,6 @@
 \documentclass[10pt, aspectratio=169]{beamer}
 \input{preamble}
+\usepackage{multimedia}
 
 \title{A robot that acts to know}
 \subtitle{Day 2 in two formulas and one tree}
@@ -80,16 +81,25 @@
        faster: divide by $\Hess$ instead (Gauss--Newton).}};
     \node[stepbox, draw=cool!80!black, fill=cool!4, text width=7.1cm] at (3.45,0) {%
       {\small\bfseries\color{cool!80!black} 2.\; the spread $\sigma^*$: compute $\Hess$ at $\mu^*$}\par\smallskip
-      differentiate $E$ twice:\par\smallskip
-      \hfil$\dfrac{\partial E}{\partial\mu} = -\textcolor{good!70!black}{\pi_o}\,h'\,\big(o - h\big) + \textcolor{cool!80!black}{\pi_p}\,(\mu - m)$\hfil\par\smallskip
-      \hfil$\dfrac{\partial^2 E}{\partial\mu^2} = \textcolor{good!70!black}{\pi_o}\,h'^2
-        \;-\; \underbrace{\textcolor{good!70!black}{\pi_o}\,h''\,\big(o - h\big)}_{\approx\, 0 \text{ at } \mu^*}
+      differentiate $E$ twice ($J = h'(\mu)$, as in box 1):\par\smallskip
+      \hfil$\dfrac{\partial E}{\partial\mu} = -\textcolor{good!70!black}{\pi_o}\,J\,\big(o - h(\mu)\big) + \textcolor{cool!80!black}{\pi_p}\,(\mu - m)$
+        \;{\color{black!65}$= -\,[\text{box 1}]$}\hfil\par\smallskip
+      \hfil$\dfrac{\partial^2 E}{\partial\mu^2} = \textcolor{good!70!black}{\pi_o}\,J^2
+        \;-\; \underbrace{\textcolor{good!70!black}{\pi_o}\,h''(\mu)\,\big(o - h(\mu)\big)}_{\approx\, 0 \text{ at } \mu^*}
         \;+\; \textcolor{cool!80!black}{\pi_p}$\hfil\par\smallskip
-      so\; $\Hess = \textcolor{good!70!black}{\pi_o}\,h'(\mu^*)^2 + \textcolor{cool!80!black}{\pi_p}$\quad and\quad {\normalsize$\boxed{\sigma^{*2} = 1/\Hess}$}};
+      so\; $\Hess = \textcolor{good!70!black}{\pi_o}\,J(\mu^*)^2 + \textcolor{cool!80!black}{\pi_p}$\quad and\quad {\normalsize$\boxed{\sigma^{*2} = 1/\Hess}$}};
   \end{tikzpicture}
 
   \vfill
   \lesson{First the bottom of the bowl, then its curvature: the new mean and the new spread.}
+\end{frame}
+
+% --- 1d. the chair video: a model lowering F on a LiDAR cloud (12.5 s; click once in pympress) ---
+% Made by figures/make_chair_fit_video.py: 7 parameters, damped Gauss--Newton, F falls from 1.2e5 to 404.
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{chair_fit_start.png}}{media/chair_fit.mp4}};
+  \end{tikzpicture}
 \end{frame}
 
 % --- 2. one F, four rewritings, each term named --------------------------------------------------
