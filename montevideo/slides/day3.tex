@@ -518,6 +518,13 @@
   \ask{the robot's pose in the room becomes less sure. What happens to $\Sigma'$?}{It grows: room$\leftarrow$Shadow is on the path, so its covariance enters $\Sigma_T$.}
 \end{frame}
 
+% Video (15.7 s, click once): p walks up and down the RT tree; the ellipse grows edge by edge. figures/make_rt_videos.py
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{rt_path_start.png}}{media/rt_path.mp4}};
+  \end{tikzpicture}
+\end{frame}
+
 \begin{frame}{An RT edge keeps its last poses, each with its time}
   \centering
   \begin{tikzpicture}
@@ -554,6 +561,13 @@
   newest pose instead of its own is shifted by (pose age $\times$ speed). A time outside the ring, not extrapolated,
   returns the end block, marked as clamped.\par}
   \lesson{Each reading is paired with the pose the robot held when it was captured.}
+\end{frame}
+
+% Video (13.2 s, click once): the ring of poses on room<-Shadow; a sweep placed with the newest pose vs the interpolated one. figures/make_rt_videos.py
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{rt_ring_start.png}}{media/rt_ring.mp4}};
+  \end{tikzpicture}
 \end{frame}
 
 % =================================================================================================
