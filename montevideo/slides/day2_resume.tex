@@ -157,7 +157,7 @@
     \uncover<2->{
     \foreach \y/\name/\when [count=\i] in {
         1.3/{Kalman filter}/{Gaussian prior, linear sensor: one step},
-        0.43/{EKF, Gauss--Newton, least squares}/{nonlinear sensor: the wall, the chair, the door},
+        0.43/{EKF, Gauss--Newton, ICP, least squares}/{nonlinear sensor: the wall, the chair, the door},
         -0.44/{Predictive coding (gradient descent)}/{any sensor: precision-weighted prediction error},
         -1.31/{SLAM (EKF-SLAM, graph SLAM)}/{the pose and the map in one state (Day 4)}} {
       \node[leaf, draw=accent!70, fill=accent!3, anchor=west] (p\i) at (-6.7,\y) {\textbf{\name}\\[-2pt]{\scriptsize\color{black!65}\when}};
@@ -175,16 +175,52 @@
         1.3/{Proportional (P) controller}/{set point = the prediction $\mu$},
         0.43/{Set-point regulation, servoing}/{a prior that holds a desire (Day 4)},
         -0.44/{Active learning, experimental design}/{first term of $G$: what teaches most},
-        -1.31/{Optimal control, reward $= \ln \tilde p(o)$}/{second term of $G$: reach the goal}} {
+        -1.31/{Optimal control, reward $= \ln \tilde p(o)$}/{second term of $G$: reach the goal},
+        -2.18/{LQR, MPC}/{quadratic preferences; re-planned over a horizon}} {
       \node[leaf, draw=good!60!black, fill=good!3, anchor=west] (a\i) at (0.65,\y) {\textbf{\name}\\[-2pt]{\scriptsize\color{black!65}\when}};
       \draw[spine, good!60!black] (0.4,\y) -- (a\i.west);
     }
-    \draw[spine, good!60!black] (0.4,1.85) -- (0.4,-1.31);
+    \draw[spine, good!60!black] (0.4,1.85) -- (0.4,-2.18);
     }
   \end{tikzpicture}
 
   \vfill
   \lesson{One quantity, two handles: each classic algorithm is $F$ lowered under one more assumption.}
+\end{frame}
+
+
+% --- 7. the third handle: lowering F in the model's parameters is learning ----------------------
+\definecolor{learn}{HTML}{7D3C98}
+\begin{frame}{A third handle: the model's parameters}
+  \centering
+  \begin{tikzpicture}[
+      root/.style={draw=cool!80!black, very thick, fill=cool!15, circle, minimum size=1.05cm, font=\Large},
+      small/.style={draw, thick, rounded corners, minimum width=3.6cm, minimum height=0.75cm, align=center, font=\footnotesize, text=black!55},
+      br/.style={draw=learn, very thick, fill=learn!8, rounded corners, minimum width=7.2cm, minimum height=0.9cm, align=center, font=\normalsize},
+      leaf/.style={draw=learn!70, thick, fill=learn!3, rounded corners=3pt, minimum width=9.6cm, text width=9.4cm, minimum height=0.76cm,
+                   align=left, inner sep=2.5pt, font=\small},
+      edge/.style={-{Stealth[length=2mm]}, very thick}]
+    \node[root] (F) at (0,2.35) {$F$};
+    \node[small, draw=accent!50, fill=accent!3] (P) at (-5.0,2.35) {in the belief $q(s)$: perception\\{\scriptsize seconds: every reading}};
+    \node[small, draw=good!50, fill=good!3] (A) at (5.0,2.35) {in the action $a$: action\\{\scriptsize now: every command}};
+    \draw[edge, accent!50] (F) -- (P); \draw[edge, good!50] (F) -- (A);
+    \node[br] (L) at (0,1.15) {\textbf{in the model's parameters} $\theta$: \textbf{learning}\quad{\footnotesize $\theta \leftarrow \theta - \eta\,\partial F/\partial\theta$, slowly}};
+    \draw[edge, learn] (F) -- (L);
+    \uncover<2->{
+    \foreach \y/\name/\when [count=\i] in {
+        0.22/{EM (expectation--maximisation)}/{E-step lowers $F$ in $q$, M-step in $\theta$: coordinate descent on one $F$},
+        -0.68/{Calibration: learning the body}/{wheel radius, camera mounts: one $\theta$ shared by every reading (Day 1)},
+        -1.58/{Bayesian model selection (Occam's razor)}/{compare $F$ across models: an extra parameter must pay (the lab's wall)},
+        -2.48/{Variational autoencoder}/{an encoder outputs $q$ in one pass; its loss is $F$, the negative ELBO}} {
+      \node[leaf, anchor=west] (l\i) at (-4.6,\y) {\textbf{\name}\\[-2pt]{\scriptsize\color{black!65}\when}};
+      \draw[thick, learn!70] (-4.85,\y) -- (l\i.west);
+    }
+    \draw[thick, learn!70] (-4.85,0.7) -- (-4.85,-2.48);
+    }
+  \end{tikzpicture}
+
+  \vfill
+  \lesson{Three handles on one $F$: the belief, the action and, slowly, the model.}
 \end{frame}
 
 \end{document}
