@@ -36,17 +36,39 @@
   \lesson{The robot never sees $s$; it lowers $F$, which it can compute from its belief and its model.}
 \end{frame}
 
-% --- 1b. from F_Laplace to the new belief: mu* by least squares, then sigma* by the curvature ---
+% --- 1b. the misfit term: logs of the two Gaussians, and what the constant is -------------------
+\begin{frame}{The misfit term: the logs of two Gaussians}
+  \centering
+  \vspace{0pt plus 1filll}
+  {\normalsize
+  \renewcommand{\arraystretch}{1.25}
+  $\begin{array}{@{}r@{\;}l@{}}
+    \text{prior:} & \textcolor{cool!80!black}{p(\mu) = \N(m,\, 1/\pi_p) = \sqrt{\tfrac{\pi_p}{2\pi}}\; e^{-\frac12 \pi_p (\mu - m)^2}} \\[0.6em]
+    \text{likelihood:} & \textcolor{good!70!black}{p(o\given\mu) = \N\big(o;\, h(\mu),\, 1/\pi_o\big) = \sqrt{\tfrac{\pi_o}{2\pi}}\; e^{-\frac12 \pi_o (o - h(\mu))^2}}
+  \end{array}$\par}
+  \vspace{0.3em}
+  {\small\color{muted} $\pi$: precision $= 1/$variance;\quad $h(\mu)$: the reading the sensor would give if the state were $\mu$\par}
+  \vspace{0.9em}
+  {\small take $-\ln$: the exponential goes, its exponent stays; the factor in front becomes a constant\par}
+  \vspace{0.5em}
+  {\small
+  $E(\mu) = -\ln\big[\textcolor{good!70!black}{p(o\given\mu)}\,\textcolor{cool!80!black}{p(\mu)}\big]
+   = \underbrace{\tfrac12\,\textcolor{good!70!black}{\pi_o}\,\big(o - h(\mu)\big)^2}_{\text{\small the reading's spring}}
+   + \underbrace{\tfrac12\,\textcolor{cool!80!black}{\pi_p}\,(\mu - m)^2}_{\text{\small the prior's spring}}
+   + \underbrace{\tfrac12\ln\tfrac{2\pi}{\textcolor{good!70!black}{\pi_o}} + \tfrac12\ln\tfrac{2\pi}{\textcolor{cool!80!black}{\pi_p}}}_{\text{\small const: the two normalisers}}$\par}
+  \vspace{1.0em}
+  {\small the constant has no $\mu$ in it: it moves neither the bottom $\mu^*$ nor the curvature $\Hess$.\\
+   It changes only the \emph{value} of $F$, which matters when two models are compared.\par}
+  \vspace{0pt plus 1filll}
+  \lesson{With Gaussians, the misfit is two springs: a weighted sum of squared errors, plus a constant.}
+\end{frame}
+
+% --- 1c. from F_Laplace to the new belief: mu* by least squares, then sigma* by the curvature ---
 \begin{frame}{From $F_{\text{Laplace}}$ to the new belief: first $\mu^*$, then $\sigma^*$}
   \centering
-  {\small prior $\textcolor{cool!80!black}{p(\mu) = \N(m,\, 1/\pi_p)}$,\quad
-   likelihood $\textcolor{good!70!black}{p(o\given\mu) = \N\big(o;\, h(\mu),\, 1/\pi_o\big)}$\quad
-   {\color{muted}($\pi$: precision)}\par}
-  \vspace{0.3em}
-  {\small the misfit, the only term in $\mu$:\quad
-   $E(\mu) = -\ln\big[\textcolor{good!70!black}{p(o\given\mu)}\,\textcolor{cool!80!black}{p(\mu)}\big]
-    = \tfrac12\,\textcolor{good!70!black}{\pi_o}\,\big(o - h(\mu)\big)^2 + \tfrac12\,\textcolor{cool!80!black}{\pi_p}\,(\mu - m)^2 + \text{const}$\par}
-  \vspace{0.5em}
+  {\small the misfit, the only term of $F_{\text{Laplace}}$ in $\mu$:\quad
+   $E(\mu) = \tfrac12\,\textcolor{good!70!black}{\pi_o}\,\big(o - h(\mu)\big)^2 + \tfrac12\,\textcolor{cool!80!black}{\pi_p}\,(\mu - m)^2 + \text{const}$\par}
+  \vspace{0.8em}
   \begin{tikzpicture}[stepbox/.style={draw, very thick, rounded corners, text width=6.6cm, minimum height=2.9cm,
                                        align=left, inner sep=5pt, anchor=north, font=\footnotesize}]
     \node[stepbox, draw=accent, fill=accent!4] at (-3.6,0) {%
