@@ -51,9 +51,9 @@
                                        align=left, inner sep=5pt, anchor=north, font=\footnotesize}]
     \node[stepbox, draw=accent, fill=accent!4] at (-3.6,0) {%
       {\small\bfseries\color{accent!85!black} 1.\; the mean $\mu^*$: minimise the misfit}\par\smallskip
-      weighted least squares; a Gauss--Newton step ($J = h'$):\par\smallskip
+      weighted least squares, one Gauss--Newton step:\par\smallskip
       \hfil$\displaystyle \mu \;\leftarrow\; \mu + \frac{\textcolor{good!70!black}{\pi_o}\,J\,\big(o - h(\mu)\big) - \textcolor{cool!80!black}{\pi_p}\,(\mu - m)}{\textcolor{good!70!black}{\pi_o}\,J^2 + \textcolor{cool!80!black}{\pi_p}}$\hfil\par\smallskip
-      repeat until the step is zero: $\partial E/\partial\mu = 0$ at $\mu^*$.\par\smallskip
+      $J = h'(\mu)$;\; repeat until $\partial E/\partial\mu = 0$: that is $\mu^*$.\par\smallskip
       {\color{black!65} linear sensor $h(\mu) = \mu$: one step, Kalman's update.\\ Any optimiser works: gradient descent, Levenberg--Marquardt.}};
     \node[stepbox, draw=cool!80!black, fill=cool!4] at (3.6,0) {%
       {\small\bfseries\color{cool!80!black} 2.\; the spread $\sigma^*$: the curvature at $\mu^*$}\par\smallskip
