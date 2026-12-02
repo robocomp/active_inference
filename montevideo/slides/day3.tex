@@ -1073,113 +1073,62 @@
 \end{frame}
 
 \begin{frame}{A tuned threshold fails on the next pass; a sensor model does not}
-  \begin{columns}[c]
-    \begin{column}{0.5\textwidth}
+  \begin{columns}[T]
+    \begin{column}{0.4\textwidth}
+      {\small\textbf{The task.} The robot drives past an object twice, and estimates how far to the side it is
+      from the 41 sightings of each pass. The farther the sighting, the noisier:
+      $\sigma = 2.5$\,cm at 1\,m, $20$\,cm at 6\,m.\par}
+      \vspace{0.4em}
       \centering
-      \begin{tikzpicture}[x=0.33cm, y=0.33cm]
-        % the object, and the threshold circle tuned on the near pass (k = 2 m)
-        \fill[accent!12] (0,0) circle (2);
-        \draw[accent, thick, densely dashed] (0,0) circle (2);
-        \node[lab, text=accent, anchor=north] at (0,-2.05) {threshold $k = 2$ m};
-        \fill[cool] (-0.3,-0.3) rectangle (0.3,0.3);
-        \node[lab, text=cool, anchor=west] at (2.2,-0.9) {object};
-        % near pass: sightings inside the circle are used
+      \begin{tikzpicture}[x=0.25cm, y=0.27cm]
+        \fill[accent!12] (0,0) circle (2.25);
+        \draw[accent, thick, densely dashed] (0,0) circle (2.25);
+        \node[lab, text=accent, anchor=north] at (0,-2.3) {$k = 2.25$\,m};
+        \fill[cool] (-0.35,-0.35) rectangle (0.35,0.35);
+        \node[lab, text=cool, anchor=west] at (2.6,-1.0) {object};
         \foreach \x in {-8,-7,...,8} {
           \pgfmathsetmacro{\r}{sqrt(\x*\x+1)}
-          \ifdim \r pt < 2pt \fill[good] (\x,1) circle (3pt); \else \fill[muted!60] (\x,1) circle (3pt); \fi}
-        \node[lab, anchor=west] at (8.6,1) {near pass, 1 m};
-        % far pass: all outside
-        \foreach \x in {-8,-7,...,8} {\fill[muted!60] (\x,6) circle (3pt);}
-        \node[lab, anchor=west] at (8.6,6) {far pass, 6 m};
-        \node[lab, text=accent] at (0,7.2) {no sighting inside $k$: nothing is used};
-        \fill[good] (-8,-3.6) circle (3pt); \node[lab, anchor=west] at (-7.5,-3.6) {used by the threshold};
-        \fill[muted!60] (1.5,-3.6) circle (3pt); \node[lab, anchor=west] at (2,-3.6) {ignored};
-      \end{tikzpicture}\\[0.4em]
-      \raggedright\scriptsize
-      \textbf{Threshold}: average the sightings closer than $k$. Tuned on the near pass, the best is $k = 2$ m. On the far
-      pass it uses nothing, and the estimate stays at its 3 m starting guess.\\[3pt]
-      \textbf{Precision}: use every sighting, weighted by $1/\sigma(\rho)^2$, with $\sigma(\rho)$ the noise at range $\rho$,
-      written once. Nothing to tune.
-    \end{column}
-    \begin{column}{0.48\textwidth}
-      \centering
-      \includegraphics[width=\textwidth]{d2_gate.pdf}\\[0.2em]
-      {\scriptsize rmse: root mean square error. Dashed: the precision, 0.86 cm near and 4.22 cm far, below the
-      \emph{best} threshold of each pass (1.01 and 4.79 cm). From a lab experiment.\par}
-    \end{column}
-  \end{columns}
-  \lesson{A precision is a sensor model, written once; a threshold is a number tuned to one scene.}
-\end{frame}
-
-\begin{frame}{Why down-weighting cannot remove a bias}
-  \centering
-  {\small
-  \renewcommand{\arraystretch}{1.3}
-  \begin{tabular}{@{}r@{\quad}l@{\quad}l@{}}
-    what a precision assumes: & $z_t = \theta + \varepsilon_t$ & {\color{muted}errors independent, zero on average} \\
-    smeared frames (the robot moving fast): & $z_t = \theta + \textcolor{accent}{b} + \varepsilon_t$ & {\color{muted}every frame off by the \emph{same} $b$} \\
-    average them, with any weights: & $\hat\mu \;\to\; \theta + \textcolor{accent}{b}$ & {\color{muted}the noise averages out; $b$ does not}
-  \end{tabular}\par}
-  \vspace{0.3em}
-  \begin{columns}[c]
-    \begin{column}{0.47\textwidth}
-      \centering
-      \begin{tikzpicture}[x=1cm, y=1cm, tc/.style={accent, very thick}]
-        % independent errors: scattered around the truth, the average lands on it
-        \node[font=\footnotesize\bfseries, anchor=west] at (-0.2,2.6) {independent errors};
-        \foreach \x/\y in {0.55/1.95, 1.25/2.2, 0.8/1.55, 1.5/1.7, 1.0/2.35, 0.65/2.3, 1.35/1.45}
-          {\fill[muted] (\x,\y) circle (1.6pt);}
-        \draw[tc] (0.95,1.85) ++(-0.09,-0.09) -- ++(0.18,0.18) ++(-0.18,0) -- ++(0.18,-0.18);
-        \draw[cool, thick] (0.95,1.85) circle (0.16);
-        \node[lab, anchor=west, align=left] at (1.9,1.9) {the average lands\\on the truth};
-        % shared bias: every frame shifted by the same b
-        \node[font=\footnotesize\bfseries, anchor=west] at (-0.2,1.0) {one bias shared by all frames};
-        \foreach \x/\y in {0.55/0.35, 1.25/0.6, 0.8/-0.05, 1.5/0.1, 1.0/0.75, 0.65/0.7, 1.35/-0.15}
-          {\fill[muted] ({\x+1.1},\y) circle (1.6pt);}
-        \draw[tc] (0.95,0.25) ++(-0.09,-0.09) -- ++(0.18,0.18) ++(-0.18,0) -- ++(0.18,-0.18);
-        \draw[cool, thick] (2.05,0.25) circle (0.16);
-        \draw[-{Stealth}, black, thick] (1.05,0.25) -- (1.87,0.25) node[midway, below=1pt, lab] {$b$};
-        \node[lab, anchor=west, align=left] at (2.8,0.25) {the average lands\\$b$ away};
-        \node[lab, align=center] at (1.6,-0.65) {red: the truth;\ grey: one estimate per frame;\ blue: their average};
-      \end{tikzpicture}\\[0.3em]
-    \end{column}
-    \begin{column}{0.5\textwidth}
-      \centering
-      \includegraphics[width=0.82\textwidth]{d2_bias.pdf}\\[0.1em]
-      {\scriptsize $\alpha$: how much each smeared frame counts (1 = fully). A smaller $\alpha$ only delays it: with enough
-      frames the estimate moves by the whole $b$. Only $\alpha = 0$, ignoring those frames, keeps it at 0.\par}
-    \end{column}
-  \end{columns}
-  \lesson{A precision handles errors that average out; a bias does not average out.}
-\end{frame}
-
-\begin{frame}{Two honest answers to a bias}
-  \begin{columns}[T]
-    \begin{column}{0.48\textwidth}
-      \begin{block}{1. Model it: put $b$ in the state}
-        \small Estimate $b$ with everything else, as one more unknown. The frames are then explained, not
-        ignored, and no threshold is needed.\\[0.3em]
-        {\footnotesize\color{muted} Day 1's wheel bias, finished on Day 4. This is the Active Inference answer.}
-      \end{block}
-      \vspace{0.4em}
-      \begin{alertblock}{2. Or exclude those frames, and say so}
-        \small ``Skip frames taken faster than $v_{\max}$'': a threshold, $\alpha = 0$. It is allowed
-        \emph{only} declared, with the reason written next to it.
-      \end{alertblock}
-    \end{column}
-    \begin{column}{0.48\textwidth}
-      \centering
-      {\footnotesize\bfseries the rule: declare it, justify it, or remove it}\\[0.4em]
-      \begin{tikzpicture}[r/.style={rounded corners=3pt, minimum width=6.0cm, minimum height=0.95cm, align=left, font=\footnotesize, inner sep=4pt}]
-        \node[r, fill=good!15] at (0,2.2) {\textbf{ignoring smeared frames: stays}\\[-0.1em]{\scriptsize no per-frame precision can bound that bias}};
-        \node[r, fill=accent!15] at (0,1.05) {\textbf{birth after $N$ sightings: must go}\\[-0.1em]{\scriptsize a count standing in for nats}};
-        \node[r, fill=muted!18] at (0,-0.1) {\textbf{waiting a few seconds for a peer: a debt}\\[-0.1em]{\scriptsize whether a peer is alive is a belief too}};
+          \ifdim \r pt < 2.25pt \fill[good] (\x,1) circle (3.2pt); \else \fill[muted!55] (\x,1) circle (3.2pt); \fi}
+        \node[lab, anchor=west] at (8.7,1) {near pass, 1\,m};
+        \foreach \x in {-8,-7,...,8} {\fill[muted!55] (\x,6) circle (3.2pt);}
+        \node[lab, anchor=west] at (8.7,6) {far pass, 6\,m};
+        \draw[-{Stealth}, muted] (-9.2,1) -- (-8.4,1); \draw[-{Stealth}, muted] (-9.2,6) -- (-8.4,6);
+        \fill[good] (-8,-4.0) circle (3.2pt); \node[lab, anchor=west] at (-7.4,-4.0) {inside $k$: used};
+        \fill[muted!55] (2.0,-4.0) circle (3.2pt); \node[lab, anchor=west] at (2.6,-4.0) {outside: ignored};
       \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.58\textwidth}
+      \centering
+      {\small\textbf{Two ways to use the sightings}\par}
+      \vspace{0.2em}
+      {\footnotesize \textcolor{accent}{\textbf{threshold}}: average only those closer than $k$;\; you must choose $k$\\
+      \textcolor{cool}{\textbf{precision}}: average all of them, weighted by $1/\sigma^2$;\; nothing to choose\par}
+      \vspace{0.6em}
+      {\small error of the estimate (rms over 4000 runs)\par}
+      \vspace{0.2em}
+      \renewcommand{\arraystretch}{1.35}
+      {\footnotesize
+      \begin{tabular}{@{}l c c@{}}
+        \toprule
+         & near pass & far pass \\
+        \midrule
+        \textcolor{accent}{threshold $k = 2.25$\,m} {\scriptsize\color{muted}best on near} & \textbf{1.0\,cm} & \uncover<2->{\textcolor{accent}{\textbf{300\,cm}}} \\
+        \uncover<3->{\textcolor{accent}{threshold $k = 8.25$\,m} {\scriptsize\color{muted}best on far}} & \uncover<3->{2.7\,cm} & \uncover<3->{\textbf{4.8\,cm}} \\
+        \uncover<4->{\textcolor{cool}{precision} {\scriptsize\color{muted}nothing tuned}} & \uncover<4->{\textcolor{cool}{\textbf{0.86\,cm}}} & \uncover<4->{\textcolor{cool}{\textbf{4.25\,cm}}} \\
+        \bottomrule
+      \end{tabular}\par}
+      \vspace{0.5em}
+      {\footnotesize
+      \only<2>{\textcolor{accent}{On the far pass no sighting is closer than 2.25\,m: the threshold uses nothing, and the estimate stays at its 3\,m guess.}}%
+      \only<3>{Each $k$ is the best only on the pass it was tuned on: the far one lets in the noisy sightings of the near pass.}%
+      \only<4>{The precision beats the \emph{best} threshold of each pass, with the same rule on both.}\par}
     \end{column}
   \end{columns}
   \vfill
-  \lesson{Model the bias if you can; if you cannot, declare the threshold and justify it.}
+  \lesson{A precision is a sensor model, written once; a threshold is a number tuned to one scene.}
 \end{frame}
+
+
 
 % =================================================================================================
 \section{Lab}
@@ -1228,6 +1177,77 @@
 \end{frame}
 
 \appendix
+
+% ---- moved from the main deck (2026-12-02): the threshold that stays ----
+\begin{frame}{Backup: Why down-weighting cannot remove a bias}
+  \centering
+  {\small
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabular}{@{}r@{\quad}l@{\quad}l@{}}
+    what a precision assumes: & $z_t = \theta + \varepsilon_t$ & {\color{muted}errors independent, zero on average} \\
+    smeared frames (the robot moving fast): & $z_t = \theta + \textcolor{accent}{b} + \varepsilon_t$ & {\color{muted}every frame off by the \emph{same} $b$} \\
+    average them, with any weights: & $\hat\mu \;\to\; \theta + \textcolor{accent}{b}$ & {\color{muted}the noise averages out; $b$ does not}
+  \end{tabular}\par}
+  \vspace{0.3em}
+  \begin{columns}[c]
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}[x=1cm, y=1cm, tc/.style={accent, very thick}]
+        % independent errors: scattered around the truth, the average lands on it
+        \node[font=\footnotesize\bfseries, anchor=west] at (-0.2,2.6) {independent errors};
+        \foreach \x/\y in {0.55/1.95, 1.25/2.2, 0.8/1.55, 1.5/1.7, 1.0/2.35, 0.65/2.3, 1.35/1.45}
+          {\fill[muted] (\x,\y) circle (1.6pt);}
+        \draw[tc] (0.95,1.85) ++(-0.09,-0.09) -- ++(0.18,0.18) ++(-0.18,0) -- ++(0.18,-0.18);
+        \draw[cool, thick] (0.95,1.85) circle (0.16);
+        \node[lab, anchor=west, align=left] at (1.9,1.9) {the average lands\\on the truth};
+        % shared bias: every frame shifted by the same b
+        \node[font=\footnotesize\bfseries, anchor=west] at (-0.2,1.0) {one bias shared by all frames};
+        \foreach \x/\y in {0.55/0.35, 1.25/0.6, 0.8/-0.05, 1.5/0.1, 1.0/0.75, 0.65/0.7, 1.35/-0.15}
+          {\fill[muted] ({\x+1.1},\y) circle (1.6pt);}
+        \draw[tc] (0.95,0.25) ++(-0.09,-0.09) -- ++(0.18,0.18) ++(-0.18,0) -- ++(0.18,-0.18);
+        \draw[cool, thick] (2.05,0.25) circle (0.16);
+        \draw[-{Stealth}, black, thick] (1.05,0.25) -- (1.87,0.25) node[midway, below=1pt, lab] {$b$};
+        \node[lab, anchor=west, align=left] at (2.8,0.25) {the average lands\\$b$ away};
+        \node[lab, align=center] at (1.6,-0.65) {red: the truth;\ grey: one estimate per frame;\ blue: their average};
+      \end{tikzpicture}\\[0.3em]
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \centering
+      \includegraphics[width=0.82\textwidth]{d2_bias.pdf}\\[0.1em]
+      {\scriptsize $\alpha$: how much each smeared frame counts (1 = fully). A smaller $\alpha$ only delays it: with enough
+      frames the estimate moves by the whole $b$. Only $\alpha = 0$, ignoring those frames, keeps it at 0.\par}
+    \end{column}
+  \end{columns}
+  \lesson{A precision handles errors that average out; a bias does not average out.}
+\end{frame}
+
+\begin{frame}{Backup: Two honest answers to a bias}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{1. Model it: put $b$ in the state}
+        \small Estimate $b$ with everything else, as one more unknown. The frames are then explained, not
+        ignored, and no threshold is needed.\\[0.3em]
+        {\footnotesize\color{muted} Day 1's wheel bias, finished on Day 4. This is the Active Inference answer.}
+      \end{block}
+      \vspace{0.4em}
+      \begin{alertblock}{2. Or exclude those frames, and say so}
+        \small ``Skip frames taken faster than $v_{\max}$'': a threshold, $\alpha = 0$. It is allowed
+        \emph{only} declared, with the reason written next to it.
+      \end{alertblock}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      {\footnotesize\bfseries the rule: declare it, justify it, or remove it}\\[0.4em]
+      \begin{tikzpicture}[r/.style={rounded corners=3pt, minimum width=6.0cm, minimum height=0.95cm, align=left, font=\footnotesize, inner sep=4pt}]
+        \node[r, fill=good!15] at (0,2.2) {\textbf{ignoring smeared frames: stays}\\[-0.1em]{\scriptsize no per-frame precision can bound that bias}};
+        \node[r, fill=accent!15] at (0,1.05) {\textbf{birth after $N$ sightings: must go}\\[-0.1em]{\scriptsize a count standing in for nats}};
+        \node[r, fill=muted!18] at (0,-0.1) {\textbf{waiting a few seconds for a peer: a debt}\\[-0.1em]{\scriptsize whether a peer is alive is a belief too}};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+  \vfill
+  \lesson{Model the bias if you can; if you cannot, declare the threshold and justify it.}
+\end{frame}
 
 % ---- moved from the main deck (2026-12-02): one belief, cut among many agents ----------------------
 
