@@ -861,6 +861,14 @@
   \ask{Why does the memory not put chair\_22 back on the graph itself?}{Only the chair agent owns chairs (one owner per node), and the chair may have moved: only a detection can say it is there.}
 \end{frame}
 
+% The repertory's own thumbnails (ltom_agent/etc/ltom_repertory.json), drawn by figures/make_ltom_views.py.
+\begin{frame}{The memory keeps how each chair looks, from 12 directions}
+  \centering
+  \includegraphics[width=0.9\textwidth]{d3_ltom_views.png}\\[0.1em]
+  {\footnotesize each wedge: 30$^\circ$ around the chair, in its own frame; the best view from there is kept. Grey: not seen yet.\par}
+  \lesson{The memory keeps the looks; recall still uses only where the chair was.}
+\end{frame}
+
 \begin{frame}{The object memory as a graph: each room, and what was last seen in it}
   \centering
   \begin{tikzpicture}
@@ -1072,60 +1080,61 @@
   \ask{a chair is seen at 5.1\,m. What does each version do with it?}{The threshold throws it away; the precision uses it, with a little less weight than at 4.9\,m.}
 \end{frame}
 
-\begin{frame}{A tuned threshold fails on the next pass; a sensor model does not}
+\begin{frame}{Two jobs a threshold does badly: estimating a number, and choosing an answer}
   \begin{columns}[T]
-    \begin{column}{0.4\textwidth}
-      {\small\textbf{The task.} The robot drives past an object twice, and estimates how far to the side it is
-      from the 41 sightings of each pass. The farther the sighting, the noisier:
-      $\sigma = 2.5$\,cm at 1\,m, $20$\,cm at 6\,m.\par}
-      \vspace{0.4em}
+    \begin{column}{0.47\textwidth}
       \centering
-      \begin{tikzpicture}[x=0.25cm, y=0.27cm]
-        \fill[accent!12] (0,0) circle (2.25);
-        \draw[accent, thick, densely dashed] (0,0) circle (2.25);
-        \node[lab, text=accent, anchor=north] at (0,-2.3) {$k = 2.25$\,m};
-        \fill[cool] (-0.35,-0.35) rectangle (0.35,0.35);
-        \node[lab, text=cool, anchor=west] at (2.6,-1.0) {object};
-        \foreach \x in {-8,-7,...,8} {
-          \pgfmathsetmacro{\r}{sqrt(\x*\x+1)}
-          \ifdim \r pt < 2.25pt \fill[good] (\x,1) circle (3.2pt); \else \fill[muted!55] (\x,1) circle (3.2pt); \fi}
-        \node[lab, anchor=west] at (8.7,1) {near pass, 1\,m};
-        \foreach \x in {-8,-7,...,8} {\fill[muted!55] (\x,6) circle (3.2pt);}
-        \node[lab, anchor=west] at (8.7,6) {far pass, 6\,m};
-        \draw[-{Stealth}, muted] (-9.2,1) -- (-8.4,1); \draw[-{Stealth}, muted] (-9.2,6) -- (-8.4,6);
-        \fill[good] (-8,-4.0) circle (3.2pt); \node[lab, anchor=west] at (-7.4,-4.0) {inside $k$: used};
-        \fill[muted!55] (2.0,-4.0) circle (3.2pt); \node[lab, anchor=west] at (2.6,-4.0) {outside: ignored};
-      \end{tikzpicture}
-    \end{column}
-    \begin{column}{0.58\textwidth}
-      \centering
-      {\small\textbf{Two ways to use the sightings}\par}
+      {\normalsize\bfseries 1. Estimating: weight, do not cut\par}
       \vspace{0.2em}
-      {\footnotesize \textcolor{accent}{\textbf{threshold}}: average only those closer than $k$;\; you must choose $k$\\
-      \textcolor{cool}{\textbf{precision}}: average all of them, weighted by $1/\sigma^2$;\; nothing to choose\par}
-      \vspace{0.6em}
-      {\small error of the estimate (rms over 4000 runs)\par}
-      \vspace{0.2em}
-      \renewcommand{\arraystretch}{1.35}
-      {\footnotesize
-      \begin{tabular}{@{}l c c@{}}
-        \toprule
-         & near pass & far pass \\
-        \midrule
-        \textcolor{accent}{threshold $k = 2.25$\,m} {\scriptsize\color{muted}best on near} & \textbf{1.0\,cm} & \uncover<2->{\textcolor{accent}{\textbf{300\,cm}}} \\
-        \uncover<3->{\textcolor{accent}{threshold $k = 8.25$\,m} {\scriptsize\color{muted}best on far}} & \uncover<3->{2.7\,cm} & \uncover<3->{\textbf{4.8\,cm}} \\
-        \uncover<4->{\textcolor{cool}{precision} {\scriptsize\color{muted}nothing tuned}} & \uncover<4->{\textcolor{cool}{\textbf{0.86\,cm}}} & \uncover<4->{\textcolor{cool}{\textbf{4.25\,cm}}} \\
-        \bottomrule
-      \end{tabular}\par}
+      {\footnotesize where is the object? 17 sightings on a pass 6\,m away\par}
       \vspace{0.5em}
-      {\footnotesize
-      \only<2>{\textcolor{accent}{On the far pass no sighting is closer than 2.25\,m: the threshold uses nothing, and the estimate stays at its 3\,m guess.}}%
-      \only<3>{Each $k$ is the best only on the pass it was tuned on: the far one lets in the noisy sightings of the near pass.}%
-      \only<4>{The precision beats the \emph{best} threshold of each pass, with the same rule on both.}\par}
+      \begin{tikzpicture}[x=0.24cm, y=1cm]
+        \pgfmathsetmacro{\sf}{0.02*(1+(6/2)^2)}
+        \foreach \x in {-8,-7,...,8} {\draw[muted!60, thick] (\x,1.2) circle (4pt);}
+        \foreach \x in {-8,-7,...,8} {
+          \pgfmathsetmacro{\r}{sqrt(\x*\x+36)}
+          \pgfmathsetmacro{\s}{0.02*(1+(\r/2)^2)}
+          \pgfmathsetmacro{\o}{0.08+0.92*(\sf/\s)^2}
+          \fill[cool, opacity=\o] (\x,0) circle (4pt); \draw[cool!40] (\x,0) circle (4pt);}
+        \node[font=\footnotesize\bfseries, text=accent, anchor=south] at (0,1.45) {threshold: only those closer than $k$};
+        \node[font=\footnotesize\bfseries, text=cool, anchor=south] at (0,0.25) {precision: all, weighted by $1/\sigma^2$};
+        \node[font=\normalsize\bfseries, text=accent, anchor=west] at (8.8,1.2) {300\,cm};
+        \node[font=\normalsize\bfseries, text=cool, anchor=west] at (8.8,0) {4.25\,cm};
+        \node[lab, text=muted, anchor=west] at (8.8,2.05) {error};
+      \end{tikzpicture}\\[0.4em]
+      {\footnotesize $k = 2.25$\,m, tuned on a near pass: here no sighting is inside it.\par}
+    \end{column}
+    \begin{column}{0.51\textwidth}
+      \centering
+      {\normalsize\bfseries 2. Choosing: compare, do not cut\par}
+      \vspace{0.2em}
+      {\footnotesize a chair is born $r$ metres from where the memory left one:\\the same chair, or a new one?\par}
+      \vspace{0.3em}
+      \begin{tikzpicture}[x=4.6cm, y=0.36cm]
+        \draw[-{Stealth}, muted] (0,-5) -- (1.15,-5) node[right, lab, text=black] {$r$ (m)};
+        \draw[-{Stealth}, muted] (0,-5) -- (0,2.3) node[above, lab, text=black] {evidence (log)};
+        \foreach \x in {0,0.5,1} \node[lab, below] at (\x,-5) {\x};
+        % the new chair: flat
+        \draw[muted!80!black, very thick] (0,-3.0) -- (1.1,-3.0);
+        % remembered: sure memory and unsure memory
+        \draw[good!70!black, very thick, domain=0:0.654, samples=40] plot (\x, {1.589 - \x*\x/0.065});
+        \draw[good!70!black, very thick, densely dashed, domain=0:1.05, samples=40] plot (\x, {0.465 - \x*\x/0.2});
+        % legend
+        \draw[good!70!black, very thick] (0.66,1.9) -- (0.76,1.9) node[right, lab, text=black] {same chair, memory sure};
+        \draw[good!70!black, very thick, densely dashed] (0.66,0.9) -- (0.76,0.9) node[right, lab, text=black] {same chair, memory unsure};
+        \draw[muted!80!black, very thick] (0.66,-0.1) -- (0.76,-0.1) node[right, lab, text=black] {a new chair};
+        % where each answer wins
+        \draw[good!70!black, densely dotted] (0.546,-3.0) -- (0.546,-5);
+        \draw[good!70!black, densely dotted] (0.832,-3.0) -- (0.832,-5);
+        \fill[good!70!black] (0.546,-3.0) circle (1.6pt); \fill[good!70!black] (0.832,-3.0) circle (1.6pt);
+        % a fixed threshold
+        \draw[accent, thick, densely dashed] (0.5,-5) -- (0.5,-3.6) node[pos=0, below=9pt, lab, text=accent] {fixed $k$};
+      \end{tikzpicture}\\[0.2em]
+      {\footnotesize the answer flips where both are equally likely: 0.55\,m (sure), 0.83\,m (unsure)\par}
     \end{column}
   \end{columns}
   \vfill
-  \lesson{A precision is a sensor model, written once; a threshold is a number tuned to one scene.}
+  \lesson{To estimate, weight by precision; to choose, compare the evidence.}
 \end{frame}
 
 
