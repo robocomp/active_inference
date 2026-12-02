@@ -209,17 +209,19 @@
     \uncover<2->{
     \foreach \y/\name/\when [count=\i] in {
         0.22/{EM (expectation--maximisation)}/{E-step lowers $F$ in $q$, M-step in $\theta$: coordinate descent on one $F$},
-        -0.68/{Calibration: learning the body}/{wheel radius, camera mounts: one $\theta$ shared by every reading (Day 1)},
-        -1.58/{Bayesian model selection (Occam's razor)}/{compare $F$ across models: an extra parameter must pay (the lab's wall)},
-        -2.48/{Variational autoencoder}/{an encoder outputs $q$ in one pass; its loss is $F$, the negative ELBO}} {
+        -0.62/{Calibration: learning the body}/{wheel radius, camera mounts: one $\theta$ shared by every reading (Day 1)},
+        -1.46/{Bayesian model selection (Occam's razor)}/{compare $F$ across models: an extra parameter must pay (the lab's wall)},
+        -2.30/{Variational autoencoder}/{an encoder outputs $q$ in one pass; its loss is $F$, the negative ELBO}} {
       \node[leaf, anchor=west] (l\i) at (-4.6,\y) {\textbf{\name}\\[-2pt]{\scriptsize\color{black!65}\when}};
       \draw[thick, learn!70] (-4.85,\y) -- (l\i.west);
     }
-    \draw[thick, learn!70] (-4.85,0.7) -- (-4.85,-2.48);
+    \draw[thick, learn!70] (-4.85,0.7) -- (-4.85,-2.30);
     }
   \end{tikzpicture}
 
   \vfill
+  {\scriptsize\color{black!60} $s$: one value per moment;\; $\theta$: shared by every reading, slow.\; Put a $\theta$ in the state and learning becomes inference (Day 4).\par}
+  \vspace{0.2em}
   \lesson{Three handles on one $F$: the belief, the action and, slowly, the model.}
 \end{frame}
 
