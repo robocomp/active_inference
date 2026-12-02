@@ -68,24 +68,26 @@
   \centering
   {\small the misfit, the only term of $F_{\text{Laplace}}$ in $\mu$:\quad
    $E(\mu) = \tfrac12\,\textcolor{good!70!black}{\pi_o}\,\big(o - h(\mu)\big)^2 + \tfrac12\,\textcolor{cool!80!black}{\pi_p}\,(\mu - m)^2 + \text{const}$\par}
-  \vspace{0.8em}
+  \vspace{0.4em}
   \begin{tikzpicture}[stepbox/.style={draw, very thick, rounded corners, text width=6.6cm, minimum height=2.9cm,
                                        align=left, inner sep=5pt, anchor=north, font=\footnotesize}]
-    \node[stepbox, draw=accent, fill=accent!4] at (-3.6,0) {%
+    \node[stepbox, draw=accent, fill=accent!4, text width=6.15cm] at (-3.75,0) {%
       {\small\bfseries\color{accent!85!black} 1.\; the mean $\mu^*$: minimise the misfit}\par\smallskip
       gradient descent: step against the slope of $E$:\par\smallskip
       \hfil$\displaystyle \mu \;\leftarrow\; \mu + \eta\,\Big[\underbrace{\textcolor{good!70!black}{\pi_o}\,J\,\big(o - h(\mu)\big)}_{\text{\scriptsize prediction error}} - \underbrace{\textcolor{cool!80!black}{\pi_p}\,(\mu - m)}_{\text{\scriptsize pull of the prior}}\Big]$\hfil\par\smallskip
       $J = h'(\mu)$;\; repeat until the bracket is $0$: $\mu^*$.\par\smallskip
       {\color{black!65} the bracket is $-\partial E/\partial\mu$;\; keep $\eta < 2/\Hess$.\\
        faster: divide by $\Hess$ instead (Gauss--Newton).}};
-    \node[stepbox, draw=cool!80!black, fill=cool!4] at (3.6,0) {%
-      {\small\bfseries\color{cool!80!black} 2.\; the spread $\sigma^*$: the curvature at $\mu^*$}\par\smallskip
-      how sharp is the bowl at its bottom?\par\smallskip
-      \hfil$\displaystyle \Hess = \frac{\partial^2 E}{\partial\mu^2}\Big|_{\mu^*} \approx\; \textcolor{good!70!black}{\pi_o}\,h'(\mu^*)^2 + \textcolor{cool!80!black}{\pi_p}$\hfil\par\smallskip
-      \hfil{\normalsize $\boxed{\sigma^{*2} = 1/\Hess}$}\quad precisions add\hfil\par\smallskip
-      {\color{black!65} many readings and states:\par
-       \hfil$\Sigma^* = \big(J^\top \textcolor{good!70!black}{R^{-1}} J + \textcolor{cool!80!black}{\Sigma_p^{-1}}\big)^{-1}$\hfil\par
-       ($\approx$: drops the term in $h''$, as Gauss--Newton does)}};
+    \node[stepbox, draw=cool!80!black, fill=cool!4, text width=7.1cm] at (3.45,0) {%
+      {\small\bfseries\color{cool!80!black} 2.\; the spread $\sigma^*$: compute $\Hess$ at $\mu^*$}\par\smallskip
+      differentiate $E$ twice:\par\smallskip
+      \hfil$\dfrac{\partial E}{\partial\mu} = -\textcolor{good!70!black}{\pi_o}\,h'\,\big(o - h\big) + \textcolor{cool!80!black}{\pi_p}\,(\mu - m)$\hfil\par\smallskip
+      \hfil$\dfrac{\partial^2 E}{\partial\mu^2} = \textcolor{good!70!black}{\pi_o}\,h'^2 + \textcolor{cool!80!black}{\pi_p}
+        \;-\; \underbrace{\textcolor{good!70!black}{\pi_o}\,h''\,\big(o - h\big)}_{\approx\, 0 \text{ at } \mu^*}$\hfil\par\smallskip
+      so\; $\Hess = \textcolor{good!70!black}{\pi_o}\,h'(\mu^*)^2 + \textcolor{cool!80!black}{\pi_p}$\quad and\quad {\normalsize$\boxed{\sigma^{*2} = 1/\Hess}$}\par\smallskip
+      {\color{black!65} or numerically, as in the lab (Ex.~5):\par
+       \hfil$\Hess \approx \big[E(\mu^*{+}\delta) - 2E(\mu^*) + E(\mu^*{-}\delta)\big]/\delta^2$\hfil\par
+       the wall, $h(\mu) = \mu$:\; $\Hess = 25 + 4 = 29$,\; $\sigma^* = 0.19$\,m}};
   \end{tikzpicture}
 
   \vfill
