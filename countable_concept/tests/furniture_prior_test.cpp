@@ -52,7 +52,11 @@ int main()
     CHECK(std::abs(y1) < 2.0f);          // aligned with the room axis
     CHECK(std::abs(g1) < 0.05f);         // back on the wall
     CHECK(std::abs(f1) < 5.0f);          // FRONT faces the room (yaw 0), not the wall (yaw 180)
-    CHECK(std::abs(std::abs(f0) - 180.0f) < 5.0f);   // without the priors this case ends front-to-the-wall
+    // Without the priors this case does NOT reach the correct box (front to the room AND back on the wall): a single face fits a box
+    // on either side of it, facing either way. Which wrong solution it ends in is incidental: before the "any face parallel" ruling
+    // (WD1 fix round 2, 12-03) it ended front-to-the-wall (yaw 180°, back gap 0); since then, yaw 0 with the box BEHIND the seen face
+    // (back gap 0.51 m). Asserted: not the correct one.
+    CHECK(not (std::abs(f0) < 5.0f and std::abs(g0) < 0.05f));
     CHECK(std::abs(s1.H - 0.62f) < 0.05f and std::abs(s1.cy + 0.255f) < 0.03f);
     std::printf("furniture_prior_test: %s\n", bad ? "FAILED" : "OK");
     return bad ? 1 : 0;
