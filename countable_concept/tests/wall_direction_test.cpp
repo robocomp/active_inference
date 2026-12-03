@@ -37,12 +37,14 @@
 //  (4) CONTAINMENT UNDER A TURNED EDGE. A footprint corner INSIDE the staged edge but OUTSIDE the latent's mean line (φ̄ turns the edge
 //      under it): the term is active (E > 0) with φ̄ and exactly 0 at φ̄ = 0; its gradient equals the finite difference of E(θ) (the
 //      s-dependent variance's ∂λ term included, within float resolution); with φ̄ = v_φ = c = 0 the value equals the CW1 1-D form's.
-//  (5) fix round 1 (review I1): a box SIDE-ON to the staged wall (parallel term ON), seen from the front: AFTER converges at least as
-//      often as BASE and φ̂ stays within 3σ_φ. (The data-holds-yaw side-on case, where φ runs, is wall_identity_test's known failure.)
+//  (5) fix round 1 (review I1), fix round 2 (owner ruling 12-03 "any face parallel"): a box SIDE-ON to the staged wall (parallel term
+//      ON), seen from the front: no quarter turn (AFTER and σ_dir = 0) and φ̂ within 3σ_φ, active. GN convergence on every update is
+//      the known failure side_on_conv (review I7).
 // Run: ./wall_direction_test
 #include <cmath>
 #include <cstdio>
 #include <random>
+#include <string>
 #include <vector>
 #include "countable_belief.h"
 #include "countable_containment.h"
@@ -175,10 +177,8 @@ constexpr double kZ99 = 2.5758;   // the standard normal's 0.995 quantile
 // (5) A box SIDE-ON to the staged wall: the right wall x = 2 (edge 1, (2, −3) → (2, 0), n = (−1, 0), L = 3), the box's width axis
 // along n (yaw 0: ux·n = −1, the parallel residual at its maximum, review M5), its side 3 cm off the wall, seen from the front only
 // (so the flush weight is the class π_flush = 1: the case of a chair or nightstand beside a wall). No wall error is drawn: the
-// staged wall is the truth. sigma_dir = 0 is BASE (the W = 1 engine within roundoff, engine_golden_test --base). Fix round 1
-// (review I1). Here the data's yaw is weak against the parallel energy, so BASE and AFTER both turn the body a quarter turn through
-// YAW (M5) and φ stays small; the case where the data HOLD the yaw and φ runs instead is wall_identity_test's side-on record
-// (--known-failure b_side_on).
+// staged wall is the truth. sigma_dir = 0 is the W = 1 engine within roundoff (engine_golden_test --base). Fix round 1 (review I1)
+// recorded both runs turning the body a quarter turn (M5); since the ruling of 12-03 the 90°-periodic parallel term holds it side-on.
 struct SideOn { int updates = 0, conv = 0; double max_phi_z = 0.0, max_yaw_err = 0.0; };
 SideOn side_on(float sigma_off, float sigma_dir, std::uint64_t seed, int n_updates)
 {
@@ -216,8 +216,16 @@ SideOn side_on(float sigma_off, float sigma_dir, std::uint64_t seed, int n_updat
     return r;
 }
 
-int main()
+// --known-failure side_on_conv (review I7, parked; WD1 fix round 2): the ruling requires GN convergence on every update of the
+// side-on case (5); it fails today because the attachment's stand-off acts through back_centre of a side-on body (I7): its energy's
+// θ-gradient differs from the one the GN uses (measured at update 0 of run 300: ∂E/∂cx −420 analytic vs −318 finite difference, ∂/∂h
+// 1.1 vs 5.6, ∂/∂yaw 174 vs 154 — the flush weight's state dependence, held fixed in G), so steps near the mode are rejected and
+// the update caps. With the stand-off off, or the containment off, every update converges. The ctest entry passes only on the
+// "still failing as recorded" line; any failure of cases (1)–(5) makes the program exit 1 before that line is accepted.
+static bool g_known_failure_side_on_conv = false;
+int main(int argc, char** argv)
 {
+    g_known_failure_side_on_conv = argc > 2 and std::string(argv[1]) == "--known-failure" and std::string(argv[2]) == "side_on_conv";
     const WallLinePrior lp02 = wall_line_prior(double(kSigmaM) * kSigmaM, double(kSigmaM) * kSigmaM, kL);
     const float sigma_par = kSigmaM / kL;
     std::printf("wall_direction_test: stand-in corner sigma %.3f m, L %.1f m -> sigma_off %.4f m, sigma_dir %.5f rad; parallel scale %.5f rad\n",
@@ -399,7 +407,7 @@ int main()
         CHECK(std::abs(E1 - E1_cw1) <= 1e-4 * E1_cw1);
     }
 
-    // ── (5) side-on to the staged wall, the parallel term ON (fix round 1, review I1) ─────────────────────────────────────────────
+    // ── (5) side-on to the staged wall, the parallel term ON (fix round 1, review I1; fix round 2, owner ruling 12-03) ─────────────
     {
         const WallLinePrior lp3 = wall_line_prior(double(kSigmaM) * kSigmaM, double(kSigmaM) * kSigmaM, 3.0);
         constexpr int kRuns = 20, kUpd = 5;
@@ -413,13 +421,27 @@ int main()
             B.updates += bb.updates; B.conv += bb.conv; B.max_yaw_err = std::max(B.max_yaw_err, bb.max_yaw_err);
         }
         kSigmaN = sn;
-        std::printf(" (5) side-on to the staged wall, parallel ON, %d runs x %d updates: GN converged AFTER %d/%d, BASE %d/%d; "
-                    "max |phi_hat|/sigma_phi %.1f; max |yaw err| (mod pi) AFTER %.3f, BASE %.3f rad\n",
+        std::printf(" (5) side-on to the staged wall, parallel ON, %d runs x %d updates: GN converged AFTER %d/%d, sigma_dir = 0 %d/%d; "
+                    "max |phi_hat|/sigma_phi %.2f; max |yaw err| (mod pi) AFTER %.3f, sigma_dir = 0 %.3f rad\n",
                     kRuns, kUpd, A.conv, A.updates, B.conv, B.updates, A.max_phi_z, A.max_yaw_err, B.max_yaw_err);
-        // stated before the run: φ adds no capping where BASE converges, and φ̂ stays inside its prior's 3σ. Both quarter-turn the
-        // side-on body (the yaw error is π/2 mod π): that is review M5 (parked), BASE's behaviour, recorded here, not WD1's.
-        CHECK(A.conv >= B.conv);
+        // Stated before the run (owner ruling 12-03): the side-on body is NOT turned a quarter turn (before the ruling both runs ended
+        // π/2 away: M5) and φ̂ stays inside its prior's 3σ. Active.
+        constexpr double kQuarter = M_PI / 4.0;
+        CHECK(A.max_yaw_err < kQuarter);
+        CHECK(B.max_yaw_err < kQuarter);
         CHECK(A.max_phi_z <= 3.0);
+        // The ruling's third requirement, "GN converges on every update", is a KNOWN FAILURE (review I7, parked): see
+        // known_failure_side_on_conv below. Recorded here as the count, so a change shows.
+        if (g_known_failure_side_on_conv)
+        {
+            // "still failing as recorded" is printed ONLY when this is the sole failure: an unrelated failure in (1)–(5) (bad > 0) or a
+            // fix each print another line, which the ctest PASS_REGULAR_EXPRESSION does not accept (re-review minors)
+            const bool fails = A.conv < A.updates;
+            if (bad) std::printf("known failure side_on_conv: %d OTHER checks failed above — not the recorded failure\n", bad);
+            else if (fails) std::printf("known failure side_on_conv (review I7): still failing as recorded (AFTER %d/%d converged)\n", A.conv, A.updates);
+            else std::printf("known failure side_on_conv: PASSES (AFTER %d/%d) — I7 fixed? make it an active assert\n", A.conv, A.updates);
+            return (bad == 0 and fails) ? 0 : 1;
+        }
     }
 
     std::printf(bad ? "wall_direction_test: %d FAILED\n" : "wall_direction_test: OK\n", bad);

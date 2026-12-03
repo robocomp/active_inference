@@ -39,12 +39,13 @@
 //  (h) fix round 2 (N1, the reviewer's case): back-on flush objects whose points put the back D past the staged wall, the
 //      attachment's entry converged on update 1 (the θ–δ correlation live), 200 updates, δ̂ at 1e-6: the support's own step does not
 //      move δ (below 10 % of the review's leak κ·push, plus the solver's resolution), and δ̂ converges (no ratchet).
-//  (m5) a known-failure record of review M5 (parked): asserts the recorded quarter turn of a side-on chair once the attachment's
-//      entry is absorbed (fails loudly if M5 changes). (a), (e) and (f) run with the parallel term off so that they test CW1 and not
-//      M5; the brief's side-on asserts on (a) are the WILL_FAIL entries a_isolated (I7) and a_production (I7 + M5) — see below.
+//  (m5) review M5, RESOLVED by the owner's ruling of 12-03 ("any face parallel", WD1 fix round 2): the side-on chair with the
+//      parallel term ON stays side-on (active). (a), (e) and (f) still run with the parallel term off, as they were written to test CW1
+//      alone; the brief's side-on asserts on (a) are the known failures a_isolated and a_production (both review I7) — see below.
 // Run: ./containment_test
 #include <cmath>
 #include <cstdio>
+#include <set>
 #include <string>
 #include <vector>
 #include "countable_belief.h"
@@ -228,34 +229,43 @@ void print(const char* name, const Result& r)
 }
 }   // namespace
 
-// ── KNOWN (EXPECTED) FAILURES — the brief's side-on requirement (ii), parked for the owner (fix round 3) ───────────────────────────
-// Each is its own ctest entry with WILL_FAIL TRUE (tests/CMakeLists.txt): it asserts what the BRIEF requires, fails today, and so
-// shows as passing-by-failing; the day the parked item is fixed it exits 0 and that ctest entry FAILS, loudly. Run one with
+// ── KNOWN (EXPECTED) FAILURES — the brief's side-on requirement (ii), parked for the owner (fix round 3; WD1 fix round 2) ──────────
+// Each is its own ctest entry (tests/CMakeLists.txt). It asserts what the BRIEF requires through NAMED checks and compares the set of
+// failing names with the RECORDED set: equal ⇒ it prints "still failing as recorded" (the ctest PASS_REGULAR_EXPRESSION); empty ⇒
+// "PASSES — the parked item is fixed"; any other set ⇒ "FAILS DIFFERENTLY". So a crash, an unrelated failure or a fix are all
+// visible as a failing ctest — not swallowed by WILL_FAIL's "any non-zero exit" (WD1 re-review minor). Run one with
 //   ./containment_test --known-failure NAME
 //  a_isolated    (review I7) the side-on chair of (a), parallel term OFF (containment isolated), with the brief's original asserts:
 //                no corner past the true wall beyond σ_s, and the side not pulled flush (side gap ≥ 0.05 − 2σ_s). Fails since N2: the
 //                once-entered stand-off acts through back_centre of a side-on body and pulls its side toward the wall.
-//  a_production  (review I7 + M5) the same chair in the production configuration (parallel term ON), the same asserts plus "still
-//                side-on". Fails: the parallel term at its maximum turns it a quarter turn to back-on (M5), and the stand-off pull (I7).
+//                Recorded failing: {min_true, side_gap}.
+//  a_production  (review I7; M5 RESOLVED by the owner's ruling of 12-03, "any face parallel") the same chair in the production
+//                configuration (parallel term ON), the same asserts plus "still side-on". Before the ruling the parallel term turned it a
+//                quarter turn (M5); now it stays side-on, and only the stand-off pull (I7) remains. Recorded failing: {side_gap}.
 static int known_failure(const std::string& name)
 {
     const float sig_s = CountableBeliefParams{}.model_sigma_m;
     constexpr float kQuarter = 0.7853982f, kHalfPi = 1.5707963f;
     const Truth t{-1.5f, -(0.05f + 0.5f * kW), kW, kD, -kHalfPi};
     Opts o;
-    if (name == "a_isolated") o.parallel = false;
-    else if (name != "a_production") { std::printf("unknown known-failure '%s'\n", name.c_str()); return 2; }
+    std::set<std::string> recorded;
+    if (name == "a_isolated") { o.parallel = false; recorded = {"min_true", "side_gap"}; }
+    else if (name == "a_production") recorded = {"side_gap"};
+    else { std::printf("unknown known-failure '%s'\n", name.c_str()); return 2; }
     const Result on = run(t, kW, kD, true, true, o);
     const float side_gap = -(on.s.cy + 0.5f * on.s.w * std::abs(std::sin(on.s.yaw)) + 0.5f * on.s.h * std::abs(std::cos(on.s.yaw)));
-    std::printf("containment_test --known-failure %s (EXPECTED to fail: review %s)\n", name.c_str(), name == "a_isolated" ? "I7" : "I7 + M5");
+    std::printf("containment_test --known-failure %s (EXPECTED to fail: review I7)\n", name.c_str());
     print("AFTER", on);
     std::printf("      side gap %+.4f (brief: >= %.4f), |sin yaw| %.4f\n", side_gap, 0.05f - 2.0f * sig_s, std::abs(std::sin(on.s.yaw)));
-    CHECK(on.min_true >= -sig_s);
-    CHECK(side_gap >= 0.05f - 2.0f * sig_s);
-    if (name == "a_production") CHECK(std::abs(std::sin(on.s.yaw)) > std::cos(kQuarter));
-    std::printf(bad ? "known failure %s: still failing (%d checks), as recorded\n" : "known failure %s: PASSES — the parked item is fixed; "
-                "remove WILL_FAIL and this record\n", name.c_str(), bad);
-    return bad != 0;
+    std::set<std::string> failed;
+    const auto kcheck = [&](const char* n, bool c) { if (not c) { failed.insert(n); std::printf("  check '%s' fails\n", n); } };
+    kcheck("min_true", on.min_true >= -sig_s);
+    kcheck("side_gap", side_gap >= 0.05f - 2.0f * sig_s);
+    if (name == "a_production") kcheck("side_on", std::abs(std::sin(on.s.yaw)) > std::cos(kQuarter));
+    if (failed == recorded) std::printf("known failure %s: still failing as recorded (%zu checks)\n", name.c_str(), failed.size());
+    else if (failed.empty()) std::printf("known failure %s: PASSES — the parked item is fixed; make it an active test\n", name.c_str());
+    else std::printf("known failure %s: FAILS DIFFERENTLY from the record — investigate\n", name.c_str());
+    return failed == recorded ? 0 : 1;
 }
 
 int main(int argc, char** argv)
@@ -285,7 +295,7 @@ int main(int argc, char** argv)
         // Here: what the containment term itself guarantees — no corner past the true wall beyond its own profiled scale σ_c =
         // √(σ_s² + v) (countable_containment.h, the profile derivation; v = the staged σ² stand-in), and the one-sided term never pulls
         // toward the wall (AFTER's side gap ≥ BASE's). The BRIEF's assert on this chair (σ_s, side gap ≥ 0.05 − 2σ_s) is the known
-        // failure `a_isolated` (review I7), registered with WILL_FAIL.
+        // failure `a_isolated` (review I7), a recorded known failure (see known_failure()).
         CHECK(on.min_true >= -sig_c);
         CHECK(side_gap(on) >= side_gap(off));
     }
@@ -300,8 +310,15 @@ int main(int argc, char** argv)
         print("BASE (containment off)", off);
         print("AFTER", on);
         std::printf("      near (seen) face y: BASE %+.4f AFTER %+.4f (truth %+.4f)\n", near_face(off), near_face(on), t.cy - 0.5f * kW);
-        CHECK(on.min_true >= -sig_s);
-        CHECK(std::abs(near_face(on) - near_face(off)) <= 2.0f * sig_s);
+        // WD1 fix round 2 (the ruling, "any face parallel"): the chair now STAYS side-on (before, the parallel term's maximum relabelled
+        // it back-on in BASE and AFTER alike). Side-on, it meets the stand-off's pull through back_centre (review I7, parked) as (a)
+        // does: BASE goes 13 cm through the wall, and the round-0 assert "the containment does not move the seen face" no longer
+        // describes the case (BASE's seen face is pulled 3.7 cm off the truth by I7 and the containment puts it back). Asserted: it
+        // stays side-on; no corner past the true wall beyond the term's profiled scale σ_c (as (a), fix round 3); the seen face is
+        // within 2σ_s of the TRUTH (the points hold it once the support holds the far side). The round-0 σ_s bound is I7's, as a_isolated.
+        CHECK(std::abs(std::sin(on.s.yaw)) > std::sin(kQuarter));
+        CHECK(on.min_true >= -sig_c);
+        CHECK(std::abs(near_face(on) - (t.cy - 0.5f * kW)) <= 2.0f * sig_s);
     }
     // (b) back-on at the stand-off: yaw 0, depth axis +y = toward the wall, back face 5 cm off
     {
@@ -501,22 +518,18 @@ int main(int argc, char** argv)
             CHECK(on.gap.back() >= -c.D);
         }
     }
-    // (m5) REVIEW M5, parked for the owner, a known-failure record (fix round 3): the chair of (a) with the attachment's parallel term ON. Since N2 the
-    //      attachment's entry is no longer lost when update 1 caps, so the parallel residual par = ux·n, at its MAXIMUM for a
-    //      side-on body (|par| = 1, energy ≈ ½·f·(L/σ_w)² ≈ 7760 nats, zero gradient exactly there), turns the chair a quarter turn
-    //      to back-on as soon as the yaw is off the exact maximum. BASE (no CW1) does the same: this is the attachment, not the
-    //      containment. Before N2 the cap had hidden it here.
+    // (m5) REVIEW M5, RESOLVED by the owner's ruling of 12-03 ("any face parallel", WD1 fix round 2): the chair of (a) with the
+    //      attachment's parallel term ON. Before the ruling the residual par = u_x·n was at its MAXIMUM on a side-on body and turned it a
+    //      quarter turn to back-on (recorded here as a known behaviour); the 90°-periodic par = (u_x·n)(u_x·t) has a minimum there.
+    //      Asserted (active): both runs stay side-on (|sin yaw| > sin 45°, i.e. no quarter turn).
     {
         const Truth t{-1.5f, -(0.05f + 0.5f * kW), kW, kD, -kHalfPi};
         const Result off = run(t, kW, kD, false, true), on = run(t, kW, kD, true, true);
-        std::printf(" (m5) the side-on chair of (a) with the parallel term ON (recorded known behaviour; review M5, parked)\n");
+        std::printf(" (m5) the side-on chair of (a) with the parallel term ON (M5 resolved: no quarter turn)\n");
         print("BASE (containment off)", off);
         print("AFTER", on);
-        // KNOWN-FAILURE RECORD (M5): assert the RECORDED behaviour — both runs end a quarter turn away, back-on (|sin yaw| < sin 45°).
-        // If this check fails, M5's behaviour changed (or was fixed): update this record and the WILL_FAIL entry a_production.
-        const bool turned = std::abs(std::sin(off.s.yaw)) < std::sin(kQuarter) and std::abs(std::sin(on.s.yaw)) < std::sin(kQuarter);
-        if (not turned) std::printf("      M5 record: the quarter turn did NOT happen — M5 changed; update the known-failure records\n");
-        CHECK(turned);
+        CHECK(std::abs(std::sin(off.s.yaw)) > std::sin(kQuarter));
+        CHECK(std::abs(std::sin(on.s.yaw)) > std::sin(kQuarter));
     }
     // (d) mid-room
     {

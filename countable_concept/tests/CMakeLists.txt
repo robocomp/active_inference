@@ -258,12 +258,16 @@ add_test(NAME birth_footprint_test COMMAND birth_footprint_test)
 add_executable(engine_golden_test engine_golden_test.cpp ../src/countable_belief.cpp)
 target_include_directories(engine_golden_test PRIVATE ../src ../../common ../../common/media_transport)
 target_compile_definitions(engine_golden_test PRIVATE GOLDEN_FILE="${CMAKE_CURRENT_LIST_DIR}/golden/engine_golden.bin"
-                           BASE_GOLDEN_FILE="${CMAKE_CURRENT_LIST_DIR}/golden/engine_golden_base_bafca781.bin")
+                           BASE_GOLDEN_FILE="${CMAKE_CURRENT_LIST_DIR}/golden/engine_golden_base_w1_ruling.bin"
+                           PRE_RULING_GOLDEN_FILE="${CMAKE_CURRENT_LIST_DIR}/golden/engine_golden_pre_ruling_2fc860c1.bin")
 target_compile_options(engine_golden_test PRIVATE -O2)
 target_link_libraries(engine_golden_test PRIVATE Eigen3::Eigen)
 add_test(NAME engine_golden_test COMMAND engine_golden_test)
-# WD1 (3): the σ_φ → 0 limit is BASE's trajectory (golden/engine_golden_base_bafca781.bin, never re-recorded) within 1e-9.
+# WD1 (3): the σ_φ → 0 limit is the W = 1 engine's trajectory within 1e-9 — the reference golden/engine_golden_base_w1_ruling.bin
+# was recorded by bafca781's engine with only the 12-03 ruling's parallel residual applied (engine_golden_test.cpp header).
 add_test(NAME engine_golden_base_continuity COMMAND engine_golden_test --base)
+# WD1 fix round 2 (iii): the ruling leaves back-on and side-on trajectories unchanged within the parallel term's FD resolution.
+add_test(NAME engine_golden_pre_ruling COMMAND engine_golden_test --pre-ruling)
 
 # The flag-on fitter's persistent latent inputs (rc::persistent_latent_inputs, countable_latent_inputs.h): sig2_cam = the
 # common-mode stds squared at every range / obliquity, the chain carried by e, not here (shared-engine Task 5). Run: ./latent_inputs_test
@@ -343,12 +347,17 @@ target_include_directories(wall_direction_test PRIVATE ../src ../../common ../..
 target_compile_options(wall_direction_test PRIVATE -O2)
 target_link_libraries(wall_direction_test PRIVATE Eigen3::Eigen)
 add_test(NAME wall_direction_test COMMAND wall_direction_test)
-# CW1 fix round 3: the brief's side-on requirement (ii) on the parked items, registered as EXPECTED failures — each passes while it
-# fails and FAILS loudly once the parked item is fixed (then remove WILL_FAIL). a_isolated: review I7; a_production: I7 + M5.
+# WD1 fix round 2: the owner ruling's "GN converges on every update" on the side-on case (5), a recorded known failure (review I7:
+# the stand-off acting through back_centre of a side-on body). Passes only on the program's "still failing as recorded" line.
+add_test(NAME wall_direction_known_failure_side_on_conv COMMAND wall_direction_test --known-failure side_on_conv)
+set_tests_properties(wall_direction_known_failure_side_on_conv PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
+# CW1 fix round 3: the brief's side-on requirement (ii) on the parked items, registered as EXPECTED failures. WD1 fix round 2: they
+# pass only on the program's own "still failing as recorded" line (the exact set of named checks that fails), so a crash, a different
+# failure or a fix each FAIL the ctest entry — not WILL_FAIL's "any non-zero exit". Both are review I7 now (M5 resolved, 12-03).
 add_test(NAME containment_known_failure_a_isolated COMMAND containment_test --known-failure a_isolated)
-set_tests_properties(containment_known_failure_a_isolated PROPERTIES WILL_FAIL TRUE)
+set_tests_properties(containment_known_failure_a_isolated PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
 add_test(NAME containment_known_failure_a_production COMMAND containment_test --known-failure a_production)
-set_tests_properties(containment_known_failure_a_production PROPERTIES WILL_FAIL TRUE)
+set_tests_properties(containment_known_failure_a_production PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
 
 # F1 round 6.2: the birth seed's H is the class-prior MAP with the top of the points the BOX explains (box-vs-headboard shares),
 # not the p95 of a cloud holding the headboard. Run: ./birth_seed_headboard_test
@@ -368,10 +377,6 @@ target_include_directories(wall_identity_test PRIVATE ../src ../../common ../../
 target_compile_options(wall_identity_test PRIVATE -O2)
 target_link_libraries(wall_identity_test PRIVATE Eigen3::Eigen)
 add_test(NAME wall_identity_test COMMAND wall_identity_test)
-# WD1 fix round 1 (review I1): the identity alternation with the parallel term ON, and the side-on wall alone. φ absorbs the parallel
-# term's side-on energy (review M5) and the side-on updates cap / φ̂ runs past its prior: a recorded known failure, M5 + WD1.
-add_test(NAME wall_identity_known_failure_b_side_on COMMAND wall_identity_test --known-failure b_side_on)
-set_tests_properties(wall_identity_known_failure_b_side_on PROPERTIES WILL_FAIL TRUE)
 
 # P1 follow-up (shared-engine plan rev 2): the engine's offer gain at a GIVEN standpoint — at the planner's own standpoint it is
 # the proposal's promised_nats bit for bit; a seen standpoint promises less than an unseen one; request lines parse locale-free.

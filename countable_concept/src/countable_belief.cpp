@@ -384,13 +384,26 @@ float CountableBelief::flush_posterior(const CountableBeliefState& s, const Coun
 }
 
 // ─── The back face against a staged wall: ONE source for every wall term (F1 round 6.4, review I3) ─────────────────────────────
-// gap = (back_centre − wall.p)·n (> 0 on the room side), par = (local +X)·n (the back face's misalignment), and their central
+// gap = (back_centre − wall.p)·n (> 0 on the room side), par = (u_x·n)(u_x·t) (the sides' misalignment, 90°-periodic: see wall_par), and their central
 // finite-difference Jacobians in θ (fd_eps), slope-clamped at jac_slope_clamp when `clamp` (the GN terms; flush_weight takes the
 // raw slope). Used by flush_weight, accumulate_wall (legacy), accumulate_no_cross (legacy) and accumulate_wall_prior (the wall
 // latent's priors), which each carried their own copy.
 float CountableBelief::wall_gap(const CountableBeliefState& st, const WallRef& w) const { return (back_centre(st) - w.p).dot(w.n); }
+// ★ANY FACE PARALLEL (owner ruling 12-03 on review M5, WD1 fix round 2). The parallel term says the body's SIDES line up with the
+// wall, whichever face faces it; which face faces the wall is the front/back mode prior's and the attachment's (CB1, door clearance),
+// not this term's. The residual is therefore 90°-periodic:
+//     par = (u_x·n)(u_x·t) = ½ sin 2α,   t = (n_y, −n_x), α the angle from the wall's direction t to the width axis u_x,
+// zero at back-on, front-on AND side-on, with slope ∂par/∂ψ = (u_x·t)² − (u_x·n)² = cos 2α = ±1 at every one of them, so the same
+// λ_par is the same angular precision at each (no new constant). The wall direction φ enters through ψ' = ψ − φ (∂par/∂φ = −cos 2α).
+// Before the ruling par = u_x·n = sin α had its MAXIMUM at side-on (zero gradient, ½λ_par of energy, concave): the quarter turn of
+// M5 and, with the 2-D wall latent, the concave φ direction of curvature 1/σ_φ² − λ_par = −λ_par/2 (WD1 fix round 1). Now a side-on
+// body sits at a minimum, and the curvature along φ there is 1/σ_φ² + λ_par. Near back-on par differs from the old sin α by
+// O(α³): ½ sin 2α = α − 2α³/3 against α − α³/6.
 float CountableBelief::wall_par(const CountableBeliefState& st, const WallRef& w) const
-{ return Eigen::Vector2f(std::cos(st.yaw), std::sin(st.yaw)).dot(w.n); }
+{
+    const Eigen::Vector2f ux(std::cos(st.yaw), std::sin(st.yaw)), t(w.n.y(), -w.n.x());
+    return ux.dot(w.n) * ux.dot(t);
+}
 CountableBelief::WallTerms CountableBelief::wall_terms(const CountableBeliefState& s, const WallRef& w, bool clamp) const
 {
     WallTerms t;
@@ -479,10 +492,11 @@ void CountableBelief::accumulate_wall(const CountableBeliefState& s, const Count
         // and the room model already carries both — a 3 m wall known to 2 cm is known to 0.0066 rad, i.e.
         // lambda ~22800 against the constant's 200. DERIVED, not picked.
         //
-        // The residual is sin(misalignment), so a precision on it is a precision on the angle. Still scaled
+        // The residual is ½ sin(2·misalignment) (owner ruling 12-03, see wall_par), slope 1 at each of its four zeros, so a
+        // precision on it is a precision on the angle. Still scaled
         // by the flush posterior, which is the point: ADJACENCY is what earns the alignment, and a
         // free-standing object (a mid-room bed, a kitchen island) has wgt -> 0 and keeps its data-driven
-        // yaw. Both 180-degree solutions satisfy it, so the front/back resolution is untouched.
+        // yaw. All four quarter-turn solutions satisfy it, so the front/back/side resolution is untouched.
         const float lam_par = wgt * wall_parallel_lambda(f.wall);   // same mixture weight
         const float rp = wt.par;
         Id.noalias() += lam_par * (Jp * Jp.transpose());

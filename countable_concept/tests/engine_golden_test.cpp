@@ -48,14 +48,29 @@
 // Re-recorded for WD1 (11-28): the wall latent is 2-D (δ, φ: one more latent, P is 47×47), its prior derived from the two
 // corners of the staged edge (each the 0.02 m stand-in, kRoomCornerSigmaStandInM): δ's σ at the edge's midpoint 0.0141, φ's
 // √2·0.02/L; the wall priors and the containment predict through (δ, φ). Records move from 0.
+// Re-recorded for WD1 fix round 2 (owner ruling 12-03, "any face parallel": the parallel residual is (u_x·n)(u_x·t) = ½ sin 2α):
+// every record moves at the finite-difference level only (--pre-ruling: |Δθ| ≤ 8.3e-7, P_θθ ≤ 6.7e-5 relative).
 // WD1 acceptance (3), CONTINUITY: --base runs the same sequence with the fixture's wall stating sigma_off_m = sigma_m (BASE's δ
-// prior) and sigma_dir_rad = 0 (no direction latent, φ ≡ 0) and compares θ, P's first 46 diagonal entries (BASE's layout: φ is
-// the 47th), the steps and the GnTrace rows against golden/engine_golden_base_bafca781.bin, the golden as recorded at BASE
-// (bafca781) and never re-recorded: the σ_φ → 0 limit of this engine must be BASE's within roundoff (1e-9 relative).
+// prior) and sigma_dir_rad = 0 (no direction latent, φ ≡ 0) and compares θ, P's first 46 diagonal entries (the W = 1 layout: φ is
+// the 47th), the steps and the GnTrace rows against golden/engine_golden_base_w1_ruling.bin within 1e-9 relative.
+// WHAT IT PINS (re-recorded for WD1 fix round 2, the owner ruling of 12-03 "any face parallel"): that reference was recorded by the
+// engine of bafca781 (BASE: the W = 1, offset-only wall latent) with ONLY the ruling's parallel residual applied
+// (CountableBelief::wall_par = (u_x·n)(u_x·t)), built from `git archive bafca781` in scratch. So it pins "the σ_φ = 0 limit of this
+// 2-D engine is the 1-D engine with the same parallel term", independently of this engine's code; the ruling itself is pinned by
+// --pre-ruling below and by the synthetic side-on tests. (Before fix round 2 the reference was BASE's own golden, recorded at
+// bafca781 and never re-recorded: 6.5e-12.)
+// WD1 fix round 2 (iii), BACK-ON / SIDE-ON UNCHANGED: --pre-ruling compares θ and P's θθ diagonal of every record against
+// golden/engine_golden_pre_ruling_2fc860c1.bin (this sequence recorded at 2fc860c1, the code just before the ruling): the residual
+// changes from sin α to ½ sin 2α, which differ by O(α³) at the back-on fit (α ~ 1e-4 rad here), so the trajectory may move only by
+// the parallel term's finite-difference resolution in float: its Jacobian is a central difference at fd_eps = 1e-3 of a float of
+// magnitude ≲ 1 (≈ 6e-8 / 1e-3 ≈ 6e-5 relative on λ_par·J_pJ_pᵀ), hence P_θθ within 1e-4 relative and θ within 1e-6 (the float
+// state's resolution at the 1 m scale times a few GN steps), and the step counts equal. Measured: |Δθ| ≤ 8.3e-7, P_θθ ≤ 6.7e-5.
+// Front-on is back-on turned by π, under which both residuals' energies are invariant.
 //
 // Run: ./engine_golden_test            (compare against golden/engine_golden.bin)
 //      ./engine_golden_test --record   (rewrite the golden file; only for a change that is MEANT to move the trajectory)
-//      ./engine_golden_test --base     (WD1 continuity: σ_φ = 0 against BASE's golden)
+//      ./engine_golden_test --base     (WD1 continuity: σ_φ = 0 against the W = 1 engine with the ruling's parallel term)
+//      ./engine_golden_test --pre-ruling   (WD1 fix round 2 (iii): back-on / side-on unchanged by the ruling within FD resolution)
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -75,7 +90,7 @@ namespace ts = rc::test;
 static constexpr float ty = -0.255f, tH = 0.62f, tw = 0.51f;
 static float tx = 0.30f;                   // the box centre x; the last stretch moves the box
 static constexpr int kDiagRecorded = 47;   // N + K: θ, e, b_cam, b_L, u_cam, u_L, s_cam, s_L, δ_wall (F1.4), φ_wall (WD1)
-static constexpr int kDiagBase = 46;       // BASE's (bafca781) N + K: no φ_wall
+static constexpr int kDiagBase = 46;       // the W = 1 engine's N + K: no φ_wall
 static bool g_base_wall = false;           // --base: the fixture's wall states BASE's prior (σ_off = σ_m, σ_dir = 0)
 
 static CountableBeliefParams params()
@@ -320,6 +335,24 @@ int main(int argc, char** argv)
 {
     const bool record = argc > 1 and std::strcmp(argv[1], "--record") == 0;
     g_base_wall = argc > 1 and std::strcmp(argv[1], "--base") == 0;
+    if (argc > 1 and std::strcmp(argv[1], "--pre-ruling") == 0)
+    {
+        const std::vector<Record> now = run_sequence();
+        std::vector<Record> pre;
+        if (not read_records(PRE_RULING_GOLDEN_FILE, pre) or pre.size() != now.size())
+        { std::printf("FAIL: cannot read %s or record count differs\n", PRE_RULING_GOLDEN_FILE); return 1; }
+        double wt = 0.0, wp = 0.0;
+        int bad = 0;
+        for (std::size_t i = 0; i < now.size(); ++i)
+        {
+            if (now[i].steps != pre[i].steps or now[i].tag != pre[i].tag) { std::printf("FAIL record %zu: steps %d/%d\n", i, now[i].steps, pre[i].steps); ++bad; }
+            for (std::size_t k = 0; k < now[i].theta.size(); ++k) wt = std::max(wt, std::abs(now[i].theta[k] - pre[i].theta[k]));
+            for (int k = 0; k < 6; ++k) wp = std::max(wp, std::abs(now[i].pdiag[k] - pre[i].pdiag[k]) / std::abs(pre[i].pdiag[k]));
+        }
+        std::printf("engine_golden_test --pre-ruling: %zu records vs 2fc860c1: max |dtheta| %.3e (bound 1e-6), max rel dP_theta %.3e (bound 1e-4), %d step mismatches\n",
+                    now.size(), wt, wp, bad);
+        return (bad == 0 and wt <= 1e-6 and wp <= 1e-4) ? 0 : 1;
+    }
     const char* golden = g_base_wall ? BASE_GOLDEN_FILE : GOLDEN_FILE;
     const int n_diag = g_base_wall ? kDiagBase : kDiagRecorded;
     const std::vector<Record> got = run_sequence();
@@ -369,6 +402,6 @@ int main(int argc, char** argv)
     int traced = 0;
     for (const auto& r : got) traced += r.n_trace > 0;
     std::printf("engine_golden_test%s: %zu records (%d updates, %d with GnTrace rows), worst relative deviation %.3e, %d failing\n",
-                g_base_wall ? " --base (sigma_phi = 0 vs BASE bafca781)" : "", got.size(), updates, traced, worst, bad);
+                g_base_wall ? " --base (sigma_phi = 0 vs the W = 1 engine + the ruling)" : "", got.size(), updates, traced, worst, bad);
     return bad == 0 ? 0 : 1;
 }
