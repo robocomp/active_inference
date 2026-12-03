@@ -279,9 +279,98 @@ $\\[1.2em]
 
   \vspace{0.2em}
   {\scriptsize\color{muted} $q_n$: return $n$ in the robot's frame;\; $u_t$: the wheels' reading;\; $Q$: its noise;\; $J$, $J_u$: how the predicted pose moves with $X_{t-1}$ and $u_t$.\;
-   A return on a chair is far from every wall: its pull is bounded, not cut off ($\delta = 15$\,cm). The lab uses a wall-or-clutter mixture instead. Lab Exercise 12 writes steps 2--3.\par}
+   Lab Exercise 12 writes steps 2--3.\par}
   \vspace{0pt plus 1filll}
   \ask{a chair stands between the robot and a wall. What do its returns do to the pose?}{Little: Huber bounds their pull on $X$; they are weighed, never thrown away.}
+\end{frame}
+
+\begin{frame}{Huber: a far return pulls, but never more than a near one}
+  \centering
+  \vspace{0pt plus 1filll}
+  \begin{tikzpicture}[x=0.42cm, y=0.31cm, >=stealth, lab/.style={font=\scriptsize, fill=white, inner sep=1pt}]
+    % ---- left: the cost of one return ----
+    \draw[->, muted] (-4.2,0) -- (4.4,0) node[right, font=\scriptsize] {$d_n$};
+    \draw[->, muted] (0,-0.2) -- (0,4.6);
+    \node[font=\small\bfseries, anchor=south] at (0,4.7) {the cost of one return};
+    \draw[cool, very thick, domain=-2.95:2.95, samples=60] plot (\x, {0.5*\x*\x});
+    \draw[accent, very thick, domain=-1:1, samples=30] plot (\x, {0.5*\x*\x});
+    \draw[accent, very thick] (1,0.5) -- (4,3.5);  \draw[accent, very thick] (-1,0.5) -- (-4,3.5);
+    \node[font=\scriptsize, below] at (1,0) {$\delta$};  \node[font=\scriptsize, below] at (-1,0) {$-\delta$};
+    \node[lab, text=cool, anchor=west] at (2.0,4.3) {plain: $\tfrac12 d_n^2$};
+    \node[lab, text=accent, anchor=west] at (3.4,2.3) {Huber: a straight line beyond $\delta$};
+    % ---- right: the pull of one return ----
+    \begin{scope}[xshift=7.2cm]
+      \draw[->, muted] (-4.2,0) -- (4.4,0) node[right, font=\scriptsize] {$d_n$};
+      \draw[->, muted] (0,-3.4) -- (0,4.6);
+      \node[font=\small\bfseries, anchor=south] at (0,4.7) {its pull on the pose};
+      \draw[cool, very thick] (-3.4,-3.4) -- (3.4,3.4);
+      \draw[accent, very thick] (-4,-1) -- (-1,-1) -- (1,1) -- (4,1);
+      \draw[muted, dashed] (1,0) -- (1,1);
+      \node[font=\scriptsize, below] at (1,0) {$\delta$};
+      \node[lab, text=cool, anchor=west] at (2.4,3.2) {plain: grows with $d_n$};
+      \node[lab, text=accent, anchor=west] at (4.3,1) {Huber: at most $\delta$};
+    \end{scope}
+  \end{tikzpicture}
+
+  \vspace{0.3em}
+  \begin{tikzpicture}[>=stealth, scale=1.0]
+    % ---- the worked example: a wall seen with a chair in front ----
+    \fill[muted!35] (0,0) rectangle (0.14,1.7);  \node[font=\scriptsize, muted, anchor=south] at (0.07,1.7) {wall};
+    \foreach \y in {0.08,0.2,...,1.62} \fill[cool!60!black] (0.0,\y) circle (1.1pt);
+    \node[font=\scriptsize, anchor=north, align=center] at (0.07,-0.04) {100 returns\\on the wall};
+    \draw[fill=good!20, draw=good!60!black] (-2.3,0.45) rectangle (-1.9,1.2);
+    \foreach \y in {0.52,0.65,...,1.15} \fill[good!50!black] (-1.9,\y) circle (1.1pt);
+    \node[font=\scriptsize, anchor=north, align=center] at (-2.1,0.4) {a chair, 1\,m in front:\\30 returns};
+    \draw[cool, very thick] (-0.23,-0.05) -- (-0.23,1.75);
+    \draw[accent, very thick] (-0.045,-0.05) -- (-0.045,1.75);
+    \draw[<->, muted] (-1.9,1.45) -- node[above, font=\scriptsize] {1\,m} (0,1.45);
+    \node[font=\footnotesize, anchor=west, align=left] at (0.75,0.85) {%
+      where the fit puts the wall:\\[3pt]
+      {\color{cool}plain:}\; the mean, $\tfrac{30\times 1\,\text{m}}{130} =$ {\color{cool}\textbf{23\,cm}} towards the chair\\[3pt]
+      {\color{accent}Huber:}\; the pulls balance, $100\,x = 30\,\delta$, \;$x =$ {\color{accent}\textbf{4.5\,cm}}\quad{\scriptsize\color{muted}($\delta = 15$\,cm)}};
+  \end{tikzpicture}
+  \vspace{0pt plus 1filll}
+  \lesson{Within $\delta$ a return pulls like a square; beyond it, every return pulls the same bounded amount.}
+\end{frame}
+
+\begin{frame}{The walls work like a GPS fix; the wheels fill in between}
+  \centering
+  \vspace{0pt plus 1filll}
+  \begin{tikzpicture}[>=stealth, pose/.style={circle, draw=black, fill=muted!25, minimum size=0.62cm, inner sep=0pt, font=\scriptsize},
+      fix/.style={rounded corners=2pt, draw=cool, fill=cool!10, font=\scriptsize, minimum width=1.5cm, minimum height=0.5cm}]
+    \foreach \i/\x in {1/0, 2/2.3, 3/4.6, 4/6.9} {
+      \node[pose] (x\i) at (\x,0) {$X_{\i}$};
+      \node[fix] (f\i) at (\x,1.45) {room fit};
+      \draw[->, cool, very thick] (f\i) -- (x\i);
+    }
+    \foreach \a/\b in {1/2, 2/3, 3/4} \draw[->, muted, very thick] (x\a) -- node[below, font=\scriptsize, text=black] {wheels} (x\b);
+    \node[font=\footnotesize, text=cool, anchor=west, align=left] at (7.9,1.45) {\textbf{absolute}: each scan against\\the room says where the\\robot is; no drift};
+    \node[font=\footnotesize, text=muted!60!black, anchor=west, align=left] at (7.9,-0.05) {\textbf{relative}: how far it\\moved; drifts if nothing\\corrects it};
+  \end{tikzpicture}
+
+  \vspace{1.0em}
+  \begin{tikzpicture}[>=stealth]
+    % a long wall: the fix pins one direction only
+    \begin{scope}
+      \fill[muted!40] (-2.2,0.9) rectangle (2.2,1.05);
+      \foreach \x in {-1.6,-1.2,...,1.6} \fill[cool] (\x,0.88) circle (1.3pt);
+      \draw[accent, thick, fill=accent!15] (0,0) ellipse (1.25 and 0.12);
+      \fill[black] (0,0) circle (1.6pt);
+      \node[font=\footnotesize, align=center] at (0,-0.65) {one long wall: the fix pins the distance,\\not the position \emph{along} it};
+    \end{scope}
+    % a corner: the fix pins both
+    \begin{scope}[xshift=6.6cm]
+      \fill[muted!40] (-1.6,0.9) rectangle (0.9,1.05);  \fill[muted!40] (0.75,-0.7) rectangle (0.9,1.05);
+      \foreach \x in {-1.3,-0.9,...,0.5} \fill[cool] (\x,0.88) circle (1.3pt);
+      \foreach \y in {-0.5,-0.1,...,0.7} \fill[cool] (0.73,\y) circle (1.3pt);
+      \fill[good!60!black] (0.82,0.97) circle (3pt);
+      \draw[good!60!black, thick, fill=good!15] (-0.3,0.1) circle (0.14);
+      \fill[black] (-0.3,0.1) circle (1.6pt);
+      \node[font=\footnotesize, align=center] at (-0.35,-0.95) {a corner pins both directions,\\and it can be seen again from the next poses};
+    \end{scope}
+  \end{tikzpicture}
+  \vspace{0pt plus 1filll}
+  \lesson{Walls give a GPS-like fix, fused with the wheels; adding corners pins what one wall cannot.}
 \end{frame}
 
 \begin{frame}{The full loss: walls now, corners from the last poses, wheels between them}
@@ -395,8 +484,9 @@ $\\[1.2em]
     \end{scope}
   \end{tikzpicture}
 
-  \vspace{0.6em}
-  \small Two worlds compared by $F$: the unexplained points, with and without a new object.\\[0.2em]
+  \vspace{0.1em}
+  \small Two worlds compared by $F$: the unexplained points, with and without a new object.\\[0.15em]
+  {\footnotesize one detection 5\,cm off: as clutter $\ln 24 = 3.2$\,nats, as the chair $-3.9$\,nats; 7\,nats explained per point\par}\vspace{0.1em}
   {\footnotesize\color{black!70} the running agent counts instead: a chair is born after 8 observations, each weighted by the detector's confidence and its range (backup ``What the robot actually computes'')\par}
   \lesson{An object is born when what it explains outweighs what it costs, both in nats.}
 \end{frame}
@@ -495,6 +585,12 @@ $\\[1.2em]
     \end{column}
   \end{columns}
   \lesson{Only absence weighted by visibility, with walls in the line of sight, removes just the vase.}
+\end{frame}
+
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{absence_tour_start.png}}{media/absence_tour.mp4}};
+  \end{tikzpicture}
 \end{frame}
 
 \begin{frame}{A fixed amount of doubt per frame forgets at one rate}
@@ -638,68 +734,23 @@ $\\[1.2em]
 
 
 
-\begin{frame}{A chair offers two things: a look, and an approach}
+\begin{frame}{Yesterday's offers, now scored by $G$}
+  \[
+    a^\star = \argmin_a\big[\underbrace{-P(\text{detect})\,\Delta H(a)}_{\text{the look: epistemic}} + \underbrace{\text{pragmatic}(a)}_{\text{a goal, if asked}} + \lambda\,\mathrm{dist}(a)\big]
+  \]
+  \vspace{-0.4em}
   \begin{columns}[c]
-    \begin{column}{0.44\textwidth}
+    \begin{column}{0.45\textwidth}
       \centering
-      \begin{tikzpicture}[x=1cm, y=1cm]
-        \fill[cool!15, draw=cool, very thick] (-0.6,-0.55) rectangle (0.6,0.55);
-        \fill[cool, draw=cool] (-0.6,0.45) rectangle (0.6,0.6);
-        \node[lab] at (0,0) {chair};
-        \foreach \a/\n in {0/right, 90/back, 180/left}
-          {\draw[densely dashed, muted] (\a:0.65) -- (\a:1.55); \fill[muted] (\a:1.55) circle (2.5pt);
-           \node[lab, text=muted] at (\a:1.9) {\n};}
-        \fill[accent!20, draw=accent, thick] (0,-1.6) -- (-0.45,-0.6) -- (0.45,-0.6) -- cycle;
-        \fill[accent] (0,-1.6) circle (2.5pt);
-        \node[lab, text=accent, anchor=west, align=left] at (0.2,-1.75) {front: the best face\\to look from};
-        \draw[accent, very thick, -{Stealth}] (-2.0,-2.3) -- (-0.15,-1.7);
-        \fill[accent!50, draw=black] (-2.1,-2.35) circle (5pt);
-        \node[lab] at (-2.1,-2.75) {robot};
-      \end{tikzpicture}
+      \includegraphics[width=\textwidth]{affordances_start.png}\\[0.2em]
+      {\scriptsize\color{muted} Day~3: objects offer looks; the controller takes the best; a look uses up its offer\par}
     \end{column}
     \begin{column}{0.53\textwidth}
       \small
-      \textbf{Look} (epistemic): the face from which a view would shrink the chair's covariance most,
-      worth $P(\text{detect}\given\mathbf v)\,\Delta H$ nats. A face the detector cannot see from is worth
-      almost nothing.\\[0.5em]
-      \textbf{Approach} (pragmatic): front, left, back or right; the front (the seat side) first, once the
-      heading is known. It counts only when a person or a mission asks for this chair.\\[0.5em]
-      {\footnotesize Both are graph nodes, children of the chair. $\mathbf v$: where the robot would stand;
-      $\Delta H$: the entropy the look would remove.\par}
-    \end{column}
-  \end{columns}
-  \lesson{The chair prices what a look would teach it; where to drive is the controller's choice.}
-\end{frame}
-
-\begin{frame}{The controller picks the offer with the lowest $G$, every cycle}
-  \[
-    a^\star = \argmin_a\big[-\Delta H(a) + \text{pragmatic}(a) + \lambda\cdot\mathrm{dist}(a)\big],
-    \qquad \lambda = 0.2\ \text{nats/m}
-  \]
-  \begin{columns}[c]
-    \begin{column}{0.56\textwidth}
-      \centering
-      \begin{tikzpicture}[x=3.0cm, y=0.95cm, lab/.style={font=\scriptsize}]
-        \draw[muted] (0,-0.3) -- (0,2.1);
-        \foreach \y/\n/\g/\c in {1.5/table long face/0.8/0.6, 0.3/room's wall/0.3/0.2} {
-          \fill[good!40] (0,\y) rectangle (-\g,\y+0.5);
-          \fill[accent!45] (0,\y) rectangle (\c,\y+0.5);
-          \node[lab, above] at (-0.4,\y+0.5) {\n};
-          \node[lab] at (-\g/2,\y+0.25) {gain $\g$};
-        }
-        \node[lab, right] at (0.6,1.75) {3 m: cost 0.6};
-        \node[lab, right] at (0.2,0.55) {1 m: cost 0.2};
-        \node[lab, align=center] at (0,-0.75) {$G_{\text{table}} = -0.2$ \quad beats \quad $G_{\text{wall}} = -0.1$};
-      \end{tikzpicture}
-    \end{column}
-    \begin{column}{0.4\textwidth}
-      \small
-      Illustrative gains.\\[0.3em]
-      Already driving to the wall? The table must win by a \textbf{switching margin},
-      $0.5$ nats. Here it wins by only 0.1, so the robot keeps the wall.
       \begin{itemize}
-        \item It is inside $G$, not a gate on it.
-        \item The offer in hand is re-scored with the rest.
+        \item The chair prices the look; the controller prices the trip ($\lambda = 0.2$\,nats/m).
+        \item An approach counts only when a person or a mission asks for this chair.
+        \item The offer in hand keeps a \textbf{switching margin}, 0.5\,nats: inside $G$, not a gate on it.
       \end{itemize}
     \end{column}
   \end{columns}
@@ -763,6 +814,74 @@ $\\[1.2em]
 \end{frame}
 
 \appendix
+
+\begin{frame}{Backup: A chair offers two things: a look, and an approach}
+  \begin{columns}[c]
+    \begin{column}{0.44\textwidth}
+      \centering
+      \begin{tikzpicture}[x=1cm, y=1cm]
+        \fill[cool!15, draw=cool, very thick] (-0.6,-0.55) rectangle (0.6,0.55);
+        \fill[cool, draw=cool] (-0.6,0.45) rectangle (0.6,0.6);
+        \node[lab] at (0,0) {chair};
+        \foreach \a/\n in {0/right, 90/back, 180/left}
+          {\draw[densely dashed, muted] (\a:0.65) -- (\a:1.55); \fill[muted] (\a:1.55) circle (2.5pt);
+           \node[lab, text=muted] at (\a:1.9) {\n};}
+        \fill[accent!20, draw=accent, thick] (0,-1.6) -- (-0.45,-0.6) -- (0.45,-0.6) -- cycle;
+        \fill[accent] (0,-1.6) circle (2.5pt);
+        \node[lab, text=accent, anchor=west, align=left] at (0.2,-1.75) {front: the best face\\to look from};
+        \draw[accent, very thick, -{Stealth}] (-2.0,-2.3) -- (-0.15,-1.7);
+        \fill[accent!50, draw=black] (-2.1,-2.35) circle (5pt);
+        \node[lab] at (-2.1,-2.75) {robot};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.53\textwidth}
+      \small
+      \textbf{Look} (epistemic): the face from which a view would shrink the chair's covariance most,
+      worth $P(\text{detect}\given\mathbf v)\,\Delta H$ nats. A face the detector cannot see from is worth
+      almost nothing.\\[0.5em]
+      \textbf{Approach} (pragmatic): front, left, back or right; the front (the seat side) first, once the
+      heading is known. It counts only when a person or a mission asks for this chair.\\[0.5em]
+      {\footnotesize Both are graph nodes, children of the chair. $\mathbf v$: where the robot would stand;
+      $\Delta H$: the entropy the look would remove.\par}
+    \end{column}
+  \end{columns}
+  \lesson{The chair prices what a look would teach it; where to drive is the controller's choice.}
+\end{frame}
+
+\begin{frame}{Backup: The controller picks the offer with the lowest $G$, every cycle}
+  \[
+    a^\star = \argmin_a\big[-\Delta H(a) + \text{pragmatic}(a) + \lambda\cdot\mathrm{dist}(a)\big],
+    \qquad \lambda = 0.2\ \text{nats/m}
+  \]
+  \begin{columns}[c]
+    \begin{column}{0.56\textwidth}
+      \centering
+      \begin{tikzpicture}[x=3.0cm, y=0.95cm, lab/.style={font=\scriptsize}]
+        \draw[muted] (0,-0.3) -- (0,2.1);
+        \foreach \y/\n/\g/\c in {1.5/table long face/0.8/0.6, 0.3/room's wall/0.3/0.2} {
+          \fill[good!40] (0,\y) rectangle (-\g,\y+0.5);
+          \fill[accent!45] (0,\y) rectangle (\c,\y+0.5);
+          \node[lab, above] at (-0.4,\y+0.5) {\n};
+          \node[lab] at (-\g/2,\y+0.25) {gain $\g$};
+        }
+        \node[lab, right] at (0.6,1.75) {3 m: cost 0.6};
+        \node[lab, right] at (0.2,0.55) {1 m: cost 0.2};
+        \node[lab, align=center] at (0,-0.75) {$G_{\text{table}} = -0.2$ \quad beats \quad $G_{\text{wall}} = -0.1$};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.4\textwidth}
+      \small
+      Illustrative gains.\\[0.3em]
+      Already driving to the wall? The table must win by a \textbf{switching margin},
+      $0.5$ nats. Here it wins by only 0.1, so the robot keeps the wall.
+      \begin{itemize}
+        \item It is inside $G$, not a gate on it.
+        \item The offer in hand is re-scored with the rest.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \lesson{One comparison every cycle, priced in nats; not yet shown to beat a hand-tuned heuristic.}
+\end{frame}
 
 \begin{frame}{Backup: What is not established: the derived objective has not beaten the heuristic}
   \begin{columns}[T]
