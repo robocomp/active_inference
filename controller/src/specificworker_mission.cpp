@@ -960,9 +960,9 @@ std::vector<rc::explore::DoorCand> SpecificWorker::explore_doors(const std::stri
 	std::vector<rc::explore::DoorCand> doors;
 	for (const auto &f : door_facts())
 	{
-		const bool believed = [&] { const auto n = G->get_node(f.name); return n.has_value() and rc::explore::door_believed(G->get_attrib_by_name<obj_exist_prob_att>(n.value())); }();
+		const double p_exists = [&] { const auto n = G->get_node(f.name); return n.has_value() ? rc::explore::door_exists_p(G->get_attrib_by_name<obj_exist_prob_att>(n.value())) : 0.0; }();
 		doors.push_back({.door = f.name, .found = G->get_node("aff_" + f.name + "_approach").has_value(),
-		                 .crossed = f.crossed or remembered.contains(f.name), .dist_m = f.dist, .believed = believed,
+		                 .crossed = f.crossed or remembered.contains(f.name), .dist_m = f.dist, .p_exists = p_exists,
 		                 .evidence = explore_evidence(f.name)});
 	}
 	return doors;
