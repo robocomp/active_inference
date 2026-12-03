@@ -102,6 +102,23 @@ def integration():
         F.labelled(lines.append, True, 'reported')('x')
         F.labelled(lines.append, False, 'within')('y')
         check('labels: opt-in statistics prefix every line, the default none', lines == ['[' + F.COUNTERFACTUAL_LABEL + '; ' + F.REPORTED_YAW_LABEL + '] x', 'y'], str(lines))
+        # --draw=birth: first and last update differ (dump rows: theta 2 cm off in cx at the first update, exact at the last)
+        def two_draws(n):
+            rows_ = replay_rows(3, theta, sd, 1)[0]
+            for r_ in rows_[1:]: r_.update({c: v for c, v in zip(F.DOFS, est)})
+            return rows_, 0, ''
+        r_l = go(two_draws)['NIGHTSTAND_R']
+        r_b = {x['key']: x for x in F.score_tour(run, wbt, 'replay', tmp + '/c', False, {'nightstand'}, runner=stub(two_draws), draw='birth')}['NIGHTSTAND_R']
+        check('birth draw: the default draw is the last update (NEES 0)', r_l['status'] == 'ok' and abs(r_l['nees']) < 1e-12 and r_l['t_draw'] == ups[-1][0], f"{r_l.get('nees')} {r_l.get('t_draw')}")
+        check('birth draw: --draw=birth picks the FIRST update (NEES 1/6)', r_b['status'] == 'ok' and abs(r_b['nees'] - 1 / 6) < 1e-6 and r_b['t_draw'] == ups[0][0], f"{r_b.get('nees')} {r_b.get('t_draw')}")
+        out = []
+        F.report([r_b], ('nightstand',), say=F.labelled(out.append, False, 'within', 'birth'), draw='birth')
+        check('birth draw: every line labelled, summary says reported not graded, no PASS/FAIL',
+              out and all(l.startswith('[' + F.BIRTH_LABEL + '] ') for l in out) and any('reported, not graded' in l and 'mean NEES/DOF' in l for l in out)
+              and not any(' PASS' in l or ' FAIL' in l for l in out), '\n'.join(out))
+        out = []
+        F.report([r_l], ('nightstand',), say=F.labelled(out.append, False, 'within'))
+        check('birth draw: the default output carries no birth label', out and not any('birth' in l or 'reported, not graded' in l for l in out))
         r = go(lambda n: replay_rows(2, theta, sd, 1))['NIGHTSTAND_R']
         check('integration: alignment gate, row count', r['status'] == 'no full P' and 'updates' in r['why'], r['why'])
         r = go(lambda n: replay_rows(3, theta, sd, 5))['NIGHTSTAND_R']

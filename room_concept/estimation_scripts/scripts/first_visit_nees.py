@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """AuRo test (a), shared-engine part 1 grading: first-visit 6-DOF full-covariance NEES over tours.
     python3 -I first_visit_nees.py <tour_run_dir>... [--wbt W] [--replay BIN] [--cache DIR] [--smoke] [--classes a,b]
-                                    [--counterfactual] [--yaw-var=reported]
+                                    [--counterfactual] [--yaw-var=reported] [--draw=birth]
 Definitions pre-registered in .superpowers/sdd/2026-11-23-shared-engine/task-G1a-scorer-brief.md (not to be changed after a result is seen):
 
   statistic   per class, the mean over first visits of NEES/DOF = e^T P^-1 e / 6, e = graded quantity - mesh truth (6 DOF: cx cy H w h yaw),
@@ -45,6 +45,11 @@ Opt-in, NOT the registered grade (task-F1; the default output is unchanged):
   --counterfactual     grade a COUNTERFACTUAL replay (a replay binary that re-stages the frames with a changed rule, e.g. the replay
                        tool's --f1-restage): skips ONLY the bit-identity gate (dth_live = dP_live = 0), which correctly rejects such a
                        replay; every other gate stays. Every output line is prefixed "COUNTERFACTUAL replay — not the registered grade".
+  --draw=birth         REPORTED, NOT GRADED (owner 2026-12-03, SC1): the draw is the matched node's FIRST update that has a dump row (the first
+                       published posterior after birth) instead of the last inside the stay. Same tours, instances, node match, frames
+                       (truth taken at the stay's end), full-P recovery and bit-identity gate. Every output line is prefixed
+                       "birth draw — reported, not graded"; the summary prints the mean NEES/DOF and the chi-square band for information
+                       and no PASS/FAIL. The default (--draw=last) is the registered first-visit draw and is unchanged.
   --yaw-var=reported   grade the engine's PUBLISHED covariance: the full 6x6 theta block with its yaw diagonal replaced by the
                        reported marginal yaw variance (the replay's std_yaw column squared = yaw_marginal_var(), the S(5,5) of
                        covariance_reported()), recomputed as a FULL-covariance NEES. The registered statistic uses the within-mode
@@ -245,10 +250,11 @@ def instances(wbt):
     return out
 
 
-def score_tour(run, wbt, replay_bin, cache, smoke=False, only=None, runner=None, say=print, counterfactual=False, yaw_var='within'):
+def score_tour(run, wbt, replay_bin, cache, smoke=False, only=None, runner=None, say=print, counterfactual=False, yaw_var='within', draw='last'):
     """[dict]: one record per instance of the tour: status 'ok' | 'unmatched' | 'no full P' | 'duplicate' | 'not visited' | 'no room'.
     runner(dump, replay_bin, cache) -> (rows, rc, stderr) is injectable (tests). counterfactual / yaw_var: the opt-in statistics of
-    the module docstring (defaults = the registered grade)."""
+    the module docstring (defaults = the registered grade). draw='birth': the reported first-update draw (module docstring)."""
+    assert draw in ('last', 'birth'), draw
     runner = runner or replay_rows
     run = R.run_path(run)
     series = room_series(read_gt_pose(run), polygons(wbt))
@@ -274,7 +280,7 @@ def score_tour(run, wbt, replay_bin, cache, smoke=False, only=None, runner=None,
         ups = R.updates(rows, node)
         inside = [u for u in ups if u['t'] <= t_out]
         if not inside: rec.update(status='no full P', why=f'{node} has no update up to the end of the stay'); continue
-        k = len(inside) - 1; d = inside[k]
+        k = 0 if draw == 'birth' else len(inside) - 1; d = inside[k]
         rec.update(t_first=inside[0]['t'], t_draw=d['t'], n_updates=len(inside))
         px, py, pyaw = fr.world_to_pub(T['cx'], T['cy'], T['yaw_theta_world'], t_out)
         truth_pub = (px, py, pyaw)
@@ -300,7 +306,7 @@ def score_tour(run, wbt, replay_bin, cache, smoke=False, only=None, runner=None,
                         ks = [j for j in range(len(inside)) if al[j] is not None]
                         if not ks: why = f'{node}: no logged update inside the stay has a dump row'
                         else:
-                            k = ks[-1]; d = inside[k]; cyc_k = cyc[k]; k_dump = al[k]; r = rr[k_dump]
+                            k = ks[0] if draw == 'birth' else ks[-1]; d = inside[k]; cyc_k = cyc[k]; k_dump = al[k]; r = rr[k_dump]
                             rec.update(t_draw=d['t'], n_updates=len(ks), log_rows_without_update=sum(a is None for a in al))
             if r is not None:
                 dth, dP = float(r['dth_live']), float(r['dP_live'])
@@ -428,14 +434,22 @@ def summarise(recs, cls):
                 no_room=sum(r['cls'] == cls and r['status'] == 'no room' for r in recs))
 
 
-def report(recs, classes=CLASSES, say=print):
-    say('first-visit NEES/DOF, 6-DOF, full theta covariance (AuRo test a)   registered pass: n >= 10 and mean in the 95 % chi-square interval for 6n DOF')
+def band_text(s):
+    """The birth summary's tail: the chi-square band for information and the words 'reported, not graded' (no verdict)."""
+    band = pass_band(s['graded']) if s['graded'] else (math.nan, math.nan)
+    return f"chi-square 95 % band for n={s['graded']} [{band[0]:.3f}, {band[1]:.3f}] (information only)  reported, not graded"
+
+
+def report(recs, classes=CLASSES, say=print, draw='last'):
+    birth = draw == 'birth'
+    say('birth NEES/DOF (the first published posterior), 6-DOF, full theta covariance: reported, not graded' if birth else
+        'first-visit NEES/DOF, 6-DOF, full theta covariance (AuRo test a)   registered pass: n >= 10 and mean in the 95 % chi-square interval for 6n DOF')
     for c in classes:
         s = summarise(recs, c)
         if s['visits'] == 0 and not s['not_visited'] and not s['no_room']: continue
         say(f"{c:13s} visits {s['visits']:3d}  matched {s['matched']:3d}  graded {s['graded']:3d}  mean NEES/DOF {s['mean']:7.3f}  "
-            f"95% CI [{s['lo']:.3f}, {s['hi']:.3f}]  {'PASS' if s['passed'] else 'FAIL'}"
-            + (f"  [{s['label']}]" if s['label'] else '') + (f"  ({'; '.join(s['why'])})" if s['why'] else '')
+            f"95% CI [{s['lo']:.3f}, {s['hi']:.3f}]  " + (band_text(s) if birth else 'PASS' if s['passed'] else 'FAIL')
+            + (f"  [{s['label']}]" if s['label'] else '') + (f"  ({'; '.join(s['why'])})" if s['why'] and not birth else '')
             + (f"  not visited {s['not_visited']}" if s['not_visited'] else '') + (f"  no room {s['no_room']}" if s['no_room'] else ''))
         say('              per-DOF mean e^2/P_kk  ' + '  '.join(f'{d} {v:.3f}' for d, v in zip(DOFS, s['perdof'])))
         f = s['frame']
@@ -454,11 +468,12 @@ def report(recs, classes=CLASSES, say=print):
 
 COUNTERFACTUAL_LABEL = 'COUNTERFACTUAL replay — not the registered grade'
 REPORTED_YAW_LABEL = 'engine-reported yaw variance — NOT the registered statistic'
+BIRTH_LABEL = 'birth draw — reported, not graded'
 
 
-def labelled(say, counterfactual, yaw_var):
+def labelled(say, counterfactual, yaw_var, draw='last'):
     """say() with the opt-in statistics' labels prefixed to every line (identity when both are off)."""
-    tags = ([COUNTERFACTUAL_LABEL] if counterfactual else []) + ([REPORTED_YAW_LABEL] if yaw_var == 'reported' else [])
+    tags = ([COUNTERFACTUAL_LABEL] if counterfactual else []) + ([REPORTED_YAW_LABEL] if yaw_var == 'reported' else []) + ([BIRTH_LABEL] if draw == 'birth' else [])
     if not tags: return say
     pre = '[' + '; '.join(tags) + '] '
     return lambda line: say(pre + line)
@@ -466,7 +481,7 @@ def labelled(say, counterfactual, yaw_var):
 
 def main(argv):
     wbt, replay_bin, cache, smoke, only, runs = DEFAULT_WBT, DEFAULT_REPLAY, os.path.expanduser('~/.cache/first_visit_nees'), False, None, []
-    counterfactual, yaw_var = False, 'within'
+    counterfactual, yaw_var, draw = False, 'within', 'last'
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -474,6 +489,9 @@ def main(argv):
         elif a.startswith('--yaw-var='):
             yaw_var = a.split('=', 1)[1]
             if yaw_var not in ('within', 'reported'): print(f'--yaw-var must be within or reported, not {yaw_var}'); return 2
+        elif a.startswith('--draw='):
+            draw = a.split('=', 1)[1]
+            if draw not in ('last', 'birth'): print(f'--draw must be last or birth, not {draw}'); return 2
         elif a == '--wbt': wbt = argv[i + 1]; i += 1
         elif a == '--replay': replay_bin = argv[i + 1]; i += 1
         elif a == '--cache': cache = argv[i + 1]; i += 1
@@ -482,11 +500,11 @@ def main(argv):
         else: runs.append(a)
         i += 1
     if not runs: print(__doc__); return 2
-    say = labelled(print, counterfactual, yaw_var)
+    say = labelled(print, counterfactual, yaw_var, draw)
     say(replay_identity(replay_bin))
     recs = []
-    for run in runs: recs += score_tour(run, wbt, replay_bin, cache, smoke, only, counterfactual=counterfactual, yaw_var=yaw_var)
-    report(recs, tuple(c for c in CLASSES if not only or c in only), say=say)
+    for run in runs: recs += score_tour(run, wbt, replay_bin, cache, smoke, only, counterfactual=counterfactual, yaw_var=yaw_var, draw=draw)
+    report(recs, tuple(c for c in CLASSES if not only or c in only), say=say, draw=draw)
     return 0
 
 
