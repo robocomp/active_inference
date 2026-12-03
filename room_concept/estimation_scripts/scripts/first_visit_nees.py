@@ -5,7 +5,8 @@
 Definitions pre-registered in .superpowers/sdd/2026-11-23-shared-engine/task-G1a-scorer-brief.md (not to be changed after a result is seen):
 
   statistic   per class, the mean over first visits of NEES/DOF = e^T P^-1 e / 6, e = graded quantity - mesh truth (6 DOF: cx cy H w h yaw),
-              P = the full 6x6 theta block of the node's posterior. Pass if the mean is in [0.5, 2] and n >= 10 graded visits.
+              P = the full 6x6 theta block of the node's posterior. Pass if n >= 10 graded visits and the mean is in the registered
+              two-sided 95 % chi-square interval for 6n DOF (REGISTERED_TESTS.md (a); n = 10 -> [0.675, 1.388]).
   instances   every instance of the seven classes in the world file (mesh_extents.world_nodes); truth = aba_geometry.object_truth, the
               code that writes aba_plan_<DEF>.json (bed h an interval, chair yaw in the countable convention). The error is
               aba_runlog.graded_errors (bed interval, c2v minimum over a table's group images). For a c2v class P is permuted
@@ -35,7 +36,7 @@ Definitions pre-registered in .superpowers/sdd/2026-11-23-shared-engine/task-G1a
   no room     an instance whose centre is in no room polygon is skipped, listed as "no room" (not a visit).
   output      per class: visits, matched, graded, mean NEES/DOF, bootstrap 95 % CI over visits (percentile, 10000 resamples of the
               graded visits, fixed seed: a computation, not a bound), per-DOF mean e^2/P_kk, PASS/FAIL. No other statistic, no
-              outlier removal. PASS needs: n graded >= 10, no unmatched visit, no 'no full P' visit, mean in [0.5, 2].
+              outlier removal. PASS needs: n graded >= 10, no unmatched visit, no 'no full P' visit, mean in pass_band(n).
 Every number is read with python float()/int() or struct-free text parsing, which does not read the locale.
 
 Opt-in, NOT the registered grade (task-F1; the default output is unchanged):
@@ -62,7 +63,16 @@ CLASSES = ('nightstand', 'bed', 'toilet', 'chair', 'table', 'refrigerator', 'hoo
 DOFS = ('cx', 'cy', 'H', 'w', 'h', 'yaw')
 DEFAULT_WBT = os.environ.get('WBT_PATH', '/home/pbustos/robocomp/components/webots-shadow/worlds/piso/threerooms-piso.wbt')
 DEFAULT_REPLAY = os.path.normpath(os.path.join(HERE, '..', '..', '..', 'countable_concept', 'tests', 'build', 'replay'))
-PASS_LO, PASS_HI, N_MIN = 0.5, 2.0, 10
+N_MIN, DOF_PER_VISIT = 10, 6
+
+
+def pass_band(n):
+    """Registered pass band for the mean NEES/DOF of n graded visits (REGISTERED_TESTS.md (a)): the two-sided 95 %
+    chi-square interval for 6n DOF, divided by 6n. Replaces the [0.5, 2] used for batch 1 (owner 2026-12-03: the
+    registry wins)."""
+    from scipy.stats import chi2
+    k = DOF_PER_VISIT * n
+    return float(chi2.ppf(0.025, k) / k), float(chi2.ppf(0.975, k) / k)
 BOOT_N, BOOT_SEED = 10000, 0
 COV_COLS = [f'S_{i}_{j}' for i in range(6) for j in range(i, 6)]
 
@@ -358,7 +368,9 @@ def summarise(recs, cls):
     if n_un: why.append(f'{n_un} unmatched')
     if n_nop: why.append(f'{n_nop} no full P')
     if n_dup: why.append(f'{n_dup} duplicate draw')
-    if not (PASS_LO <= mean <= PASS_HI): why.append(f'mean {mean:.2f} outside [{PASS_LO}, {PASS_HI}]')
+    if ok:
+        band_lo, band_hi = pass_band(len(ok))
+        if not (band_lo <= mean <= band_hi): why.append(f'mean {mean:.2f} outside [{band_lo:.3f}, {band_hi:.3f}] (chi-square 95 %, {DOF_PER_VISIT * len(ok)} DOF)')
     labels = sorted({r.get('label', '') for r in ok} - {''})
     fit = [r for r in ok if r.get('fit_rms') is not None and math.isfinite(r['fit_rms'])]
     frame = dict(fit_rms2=float(np.mean([r['fit_rms'] ** 2 for r in fit])) if fit else math.nan,
@@ -370,7 +382,7 @@ def summarise(recs, cls):
 
 
 def report(recs, classes=CLASSES, say=print):
-    say('first-visit NEES/DOF, 6-DOF, full theta covariance (AuRo test a)   registered pass: n >= 10 and mean in [0.5, 2]')
+    say('first-visit NEES/DOF, 6-DOF, full theta covariance (AuRo test a)   registered pass: n >= 10 and mean in the 95 % chi-square interval for 6n DOF')
     for c in classes:
         s = summarise(recs, c)
         if s['visits'] == 0 and not s['not_visited'] and not s['no_room']: continue

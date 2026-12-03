@@ -9,6 +9,10 @@
 > - **(a)** The registry's pass band is the two-sided 95 % χ² interval for 6n DOF (n = 10: [0.675, 1.388]), narrower than the
 >   [0.5, 2] used below; the verdicts are the same. A class with n < 10 is "not graded (n = k)", not failed. The registry also
 >   registers a **last-visit** statistic with the same rule; it is computed in "Test (a), last visit" below.
+>   **Re-label, 2026-12-03 (owner: the registry wins).** `first_visit_nees.py` now computes the registered band for the
+>   actual n (`pass_band(n)`), not [0.5, 2]. Batch 1 first visits against it: nightstand 4.51, n 17, band [0.745, 1.293]
+>   FAIL; bed 3.06, n 11, band [0.688, 1.369] FAIL; chair 6751, n 30, band [0.804, 1.217] FAIL; toilet (n 9), refrigerator
+>   (n 4), hood (n 1), table (n 2): **not graded (n < 10)**, where the tables below say FAIL. No verdict moves to PASS.
 > - **(b)** The registry's test is the median ratio of promise to delivery in [0.5, 2] plus a pooled slope (delivery on
 >   promise) whose 95 % interval contains 1, applied only to classes that pass (a). No class passes (a), so **(b) is not
 >   graded**. The Spearman ρ below (from the spec's table, §1) is reported, not graded.

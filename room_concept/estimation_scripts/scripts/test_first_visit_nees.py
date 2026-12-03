@@ -217,6 +217,13 @@ def main():
     check('FAIL: one unmatched visit', not F.summarise(recs + [dict(run='r', key='u', name='u', cls='bed', room='room_1', status='unmatched', why='x')], 'bed')['passed'])
     check('FAIL: one visit with no full P', not F.summarise(recs + [dict(run='r', key='u', name='u', cls='bed', room='room_1', status='no full P', why='x')], 'bed')['passed'])
     check('FAIL: mean 2.5', not F.summarise([dict(r, nees=2.5) for r in recs], 'bed')['passed'])
+    # 9. the registered band (REGISTERED_TESTS.md (a)): chi-square 95 % for 6n DOF, n = 10 -> [0.675, 1.388], n = 15 -> [0.729, 1.313]
+    lo10, hi10 = F.pass_band(10); lo15, hi15 = F.pass_band(15)
+    check('band n=10 is the registered [0.675, 1.388]', round(lo10, 3) == 0.675 and round(hi10, 3) == 1.388, f'{lo10:.4f} {hi10:.4f}')
+    check('band n=15 is the registered [0.729, 1.313]', round(lo15, 3) == 0.729 and round(hi15, 3) == 1.313, f'{lo15:.4f} {hi15:.4f}')
+    check('FAIL: mean 1.6 (inside the old [0.5, 2], outside the registered band)', not F.summarise([dict(r, nees=1.6) for r in recs], 'bed')['passed'])
+    check('FAIL: mean 0.6 (inside the old [0.5, 2], outside the registered band)', not F.summarise([dict(r, nees=0.6) for r in recs], 'bed')['passed'])
+    check('PASS: mean 1.3 at n = 10', F.summarise([dict(r, nees=1.3) for r in recs], 'bed')['passed'])
     integration()
     print('\n' + ('ALL PASS' if not FAILS else f'FAILED: {FAILS}'))
     return 1 if FAILS else 0
