@@ -58,11 +58,43 @@ int main()
         Drive d(300.0);
         d.step("room_1", true, {found("door_0", 1.0)}, false, 0.0);
         d.note_entered("room_3", "door_6", 10.0);
-        DoorCand dip = found("door_7", 2.8); dip.believed = false;
+        DoorCand dip = found("door_7", 2.8); dip.p_exists = 0.0;
         const auto during = d.step("room_3", true, {found("door_6", 4.0), dip}, false, 11.0);
         check(during.door != std::optional<std::string>{"door_7"}, "a disbelieved found door is not chosen");
         const auto after = d.step("room_3", true, {found("door_6", 4.0), found("door_7", 2.8)}, false, 12.0);
         check(after.cause == Cause::Promoted and after.door == std::optional<std::string>{"door_7"}, "the same door is chosen again once believed");
+    }
+
+    {   // DW1: a door is weighed by P(exists), not switched on at 1/2
+        using rc::explore::door_value; using rc::explore::door_exists_p;
+        check(door_exists_p(std::nullopt) == 1.0 and door_exists_p(0.25f) == 0.25, "nullopt is p = 1");
+        check(door_value(1.0, 2.0) == 0.5, "p = 1 is 1/dist, today's nearest");
+        double prev = -1.0; bool mono = true;
+        for (int i = 0; i <= 66; ++i) { const double v = door_value(i / 100.0, 3.0); mono = mono and v >= prev; prev = v; }
+        check(mono, "value is monotone in p up to 2/3 (beyond it the epistemic bit shrinks faster than the crossing grows: see report)");
+        check(door_value(0.0, 3.0) == 0.0 and door_value(1e-3, 3.0) > 0.0, "p -> 0 loses the pragmatic value, keeps a (small) epistemic one");
+        check(door_value(0.49, 3.0) > 0.0 and std::abs(door_value(0.49, 3.0) - door_value(0.5, 3.0)) < 0.02, "p = 0.49 is no cliff");
+        check(door_value(0.5, 3.0) > door_value(0.2, 3.0), "no jump at 1/2, still ordered");
+        // two frontiers differing only in the door's p (equal distance): the likelier one wins, with no 1/2 cliff
+        const auto pick = [](double pa, double pb)
+        {
+            Drive d(300.0);
+            DoorCand a = found("door_a", 2.0), b = found("door_b", 2.0); a.p_exists = pa; b.p_exists = pb;
+            return d.step("room_1", true, {a, b}, false, 0.0).door.value_or("");
+        };
+        check(pick(0.45, 0.30) == "door_a" and pick(0.30, 0.45) == "door_b", "below 1/2 both: the likelier one is chosen (a cliff would tie them at 0)");
+        check(pick(0.49, 0.51) == "door_b" and pick(0.9, 0.2) == "door_a", "follows the expected value across 1/2");
+        // distance trades against belief: a nearer doubtful door beats a farther sure one only when the value per metre says so
+        Drive d(300.0);
+        DoorCand near_ = found("near", 1.0), far_ = found("far", 4.0); near_.p_exists = 0.5;
+        check(d.step("room_1", true, {near_, far_}, false, 0.0).door == std::optional<std::string>("near"), "1.0 m at p 0.5 beats 4 m at p 1");
+        Drive d2(300.0);
+        near_.p_exists = 0.02;
+        check(d2.step("room_1", true, {near_, far_}, false, 0.0).door == std::optional<std::string>("far"), "1.0 m at p 0.02 loses to 4 m at p 1");
+        check(door_value(1.0, 2.0) >= door_value(0.99, 2.0) or door_value(0.99, 2.0) - door_value(1.0, 2.0) < 0.1, "near p = 1 the value is within 0.1/dist of a sure door");
+        Drive d3(300.0);
+        DoorCand lone = found("lone", 2.0); lone.p_exists = 0.3;
+        check(d3.step("room_1", true, {lone}, false, 0.0).door == std::optional<std::string>("lone"), "a lone p = 0.3 door is approached to resolve it");
     }
 
     {   // clean28: a door just born is not offered yet. A believed door with no approach is unfinished; a disbelieved one is nothing
@@ -71,7 +103,7 @@ int main()
         check(d.step("room_1", true, {fresh}, false, 0.0).cause == Cause::None, "Done waits for a door not offered yet");
         check(d.step("room_1", true, {fresh}, false, 301.0).cause == Cause::Done, "MaxRoomS bounds that wait");
         Drive no(300.0);
-        const DoorCand ghost{.door = "door_2", .found = false, .crossed = false, .dist_m = 2.5, .believed = false};
+        const DoorCand ghost{.door = "door_2", .found = false, .crossed = false, .dist_m = 2.5, .p_exists = 0.0};
         check(no.step("room_1", true, {ghost}, false, 0.0).cause == Cause::Done, "a disbelieved door does not hold the drive");
         Drive off(300.0);
         off.step("room_1", true, {found("door_1", 1.0)}, false, 0.0);

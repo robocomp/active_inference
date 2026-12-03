@@ -47,7 +47,8 @@ struct DoorCand
     bool found = false;     ///< door_concept offers aff_<door>_approach
     bool crossed = false;   ///< a crossing fact names it, or the LTSM holds a passage through it with crossings >= 1
     double dist_m = std::numeric_limits<double>::infinity();
-    bool believed = true;   ///< P(exists) >= 1/2 (door_believed)
+    double p_exists = 1.0;  ///< P(exists) of the door (door_exists_p; no published belief = 1)
+    [[nodiscard]] bool believed() const { return p_exists >= 0.5; }   ///< the MAP only: for the two binary decisions left (see door_believed)
     DoorEvidence evidence{};///< the door's discrete belief now (a failed door is retried once this changes)
 };
 
@@ -82,7 +83,26 @@ struct Decision
     return *std::ranges::max_element(posterior.first(posterior.size() - 1)) >= posterior.back();
 }
 
-/// Is this door believed (P > 1/2)? A door with no published belief (an older door agent, a door restored this cycle) is taken as believed.
+/// P(exists) of a door; a door with no published belief (an older door agent, a door restored this cycle) is p = 1, explicitly.
+[[nodiscard]] inline double door_exists_p(std::optional<float> p_exists) { return p_exists.has_value() ? static_cast<double>(p_exists.value()) : 1.0; }
+
+/// The value of approaching a door that exists with probability p, per metre of path (dist_m, the controller's path cost):
+///   p * 1   the pragmatic term: with probability p the crossing happens and the room behind it is reached (the drive's one
+///           intrinsic reward, a crossing = 1);  with probability 1-p the approach is wasted, value 0, and its cost (dist) is paid
+///           either way, so it stays the denominator;
+///   H(p)    the epistemic term: the Bernoulli entropy in BITS, what approaching resolves (one bit at most, the same unit scale as one
+///           crossing; no gain constant). 0 at p = 0 and p = 1.
+/// Continuous in p; p = 1 gives 1/dist (today's "nearest"), p = 0 gives 0 (nothing left to resolve or reach).
+[[nodiscard]] inline double door_value(double p, double dist_m)
+{
+    p = std::clamp(p, 0.0, 1.0);
+    const auto h = [](double q) { return q > 0.0 and q < 1.0 ? -q * std::log2(q) : 0.0; };
+    const double gain = p + h(p) + h(1.0 - p);
+    return gain / std::max(dist_m, 1e-6);
+}
+
+/// Is this door's MAP "exists" (P >= 1/2)? Kept ONLY for the discrete things that are binary by nature: DoorEvidence.exists_map (a
+/// model EVENT: the MAP flipped), the "a door is about to be found: wait" hold, and cancelling a passage in flight. Door CHOICE uses door_value.
 [[nodiscard]] inline bool door_believed(std::optional<float> p_exists) { return not p_exists.has_value() or p_exists.value() >= 0.5f; }
 
 /// door_concept's statement (node `door_questions`): the room it speaks about and "open" | "settled".
@@ -116,7 +136,7 @@ public:
             return {.cause = promoted ? Cause::Promoted : Cause::MaxTime, .door = best->door, .is_return = false};
         // a believed door whose approach is not offered yet is a door about to be found (clean28: born, Done, offered 0.3 s later)
         const bool door_coming = std::ranges::any_of(doors, [&](const DoorCand& d)
-                                 { return d.believed and not d.found and not d.crossed and not crossed_.contains(d.door)
+                                 { return d.believed() and not d.found and not d.crossed and not crossed_.contains(d.door)
                                           and d.door != entry.value_or("") and not still_failed(room, d); });
         if ((remembered_uncrossed > 0 or not doors_are_settled or door_coming) and not timed_out) return {};   // an open door question: leaving for good waits, MaxRoomS bounds it
         // ★ THE START ROOM WITH NO DOOR AT ALL is not evidence of a house with one room (clean43, 2026-11-11: the robot started in
@@ -200,18 +220,19 @@ public:
     }
 
 private:
-    /// The nearest door of `room` that is found, believed, not crossed, not the room's entry and not failed this visit (nullptr = none).
+    /// The most valuable door (door_value: expected crossing + entropy of its existence, per metre) of `room` that is found, not crossed, not the room's entry and not failed this visit (nullptr = none).
     /// ★ BELIEVED is read HERE, each decision, not frozen into `failed_` (clean46, 2026-11-11: door_7 = DOOR_0 dipped to P 0.41 for a
     ///   few seconds, was marked failed for the visit, recovered to 0.97 and was never taken again — the tour ended DONE at 2/3 doors).
-    ///   A door below 1/2 is skipped while it stays there, and comes back when its belief does.
+    ///   A door is weighed by its belief each decision (door_value), so a dip lowers it smoothly and recovery restores it.
     [[nodiscard]] const DoorCand* best_door(const std::string& room, const std::vector<DoorCand>& doors)
     {
         const auto entry = entry_door(room);
         const DoorCand* best = nullptr;
+        double best_v = 0.0;   // a door worth exactly nothing (p = 0) is no candidate
         for (const auto& d : doors)
         {
-            if (not d.found or not d.believed or d.crossed or crossed_.contains(d.door) or (entry.has_value() and d.door == *entry) or still_failed(room, d)) continue;
-            if (best == nullptr or d.dist_m < best->dist_m) best = &d;
+            if (not d.found or d.crossed or crossed_.contains(d.door) or (entry.has_value() and d.door == *entry) or still_failed(room, d)) continue;
+            if (const double v = door_value(d.p_exists, d.dist_m); v > best_v) { best = &d; best_v = v; }
         }
         return best;
     }
