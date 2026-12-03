@@ -13,6 +13,11 @@
 >   actual n (`pass_band(n)`), not [0.5, 2]. Batch 1 first visits against it: nightstand 4.51, n 17, band [0.745, 1.293]
 >   FAIL; bed 3.06, n 11, band [0.688, 1.369] FAIL; chair 6751, n 30, band [0.804, 1.217] FAIL; toilet (n 9), refrigerator
 >   (n 4), hood (n 1), table (n 2): **not graded (n < 10)**, where the tables below say FAIL. No verdict moves to PASS.
+>   **Scorer fix, 2026-12-03 (owner go).** The two "no full P" visits (S11 bed_14, S12 nightstand_18) were a log row written on a
+>   cycle that did not update (a re-presented LiDAR scan: npts 0, same pkt_ts as the previous update; the dump correctly holds
+>   no row). The scorer now pairs log updates with dump rows by cycle, skipping only such rows (`align_log_to_dump`); the
+>   bit-identity gate is unchanged. Re-scored from the bit-identical batch-1 replays: nightstand 4.51 (n 17) → **5.10 (n 18)**,
+>   band [0.751, 1.284]; bed 3.06 (n 11) → **2.96 (n 12)**, band [0.700, 1.352]; toilet unchanged. All still FAIL.
 > - **(b)** The registry's test is the median ratio of promise to delivery in [0.5, 2] plus a pooled slope (delivery on
 >   promise) whose 95 % interval contains 1, applied only to classes that pass (a). No class passes (a), so **(b) is not
 >   graded**. The Spearman ρ below (from the spec's table, §1) is reported, not graded.

@@ -105,7 +105,7 @@ def integration():
         r = go(lambda n: replay_rows(2, theta, sd, 1))['NIGHTSTAND_R']
         check('integration: alignment gate, row count', r['status'] == 'no full P' and 'updates' in r['why'], r['why'])
         r = go(lambda n: replay_rows(3, theta, sd, 5))['NIGHTSTAND_R']
-        check('integration: alignment gate, cycle', r['status'] == 'no full P' and 'differ' in r['why'], r['why'])
+        check('integration: alignment gate, cycle', r['status'] == 'no full P' and 'do not align by cycle' in r['why'], r['why'])
         rows = replay_rows(3, theta, sd, 1)[0]; rows[2]['upd'] = 7
         r = go(lambda n: (rows, 0, ''))['NIGHTSTAND_R']
         check('integration: alignment gate, upd index', r['status'] == 'no full P' and 'differ' in r['why'], r['why'])
@@ -217,6 +217,13 @@ def main():
     check('FAIL: one unmatched visit', not F.summarise(recs + [dict(run='r', key='u', name='u', cls='bed', room='room_1', status='unmatched', why='x')], 'bed')['passed'])
     check('FAIL: one visit with no full P', not F.summarise(recs + [dict(run='r', key='u', name='u', cls='bed', room='room_1', status='no full P', why='x')], 'bed')['passed'])
     check('FAIL: mean 2.5', not F.summarise([dict(r, nees=2.5) for r in recs], 'bed')['passed'])
+    # 10. log-to-dump alignment: only a RE-PRESENTED log row (npts 0, same pkt_ts as the previous update) may lack a dump row
+    check('align: identical sequences', F.align_log_to_dump([2, 3, 4], [2, 3, 4], [False] * 3) == [0, 1, 2])
+    check('align: a re-presented row is skipped (S11 bed_14 cycle 5)', F.align_log_to_dump([3, 4, 5, 6], [3, 4, 6], [False, False, True, False]) == [0, 1, None, 2])
+    check('align: a real update missing from the dump fails', F.align_log_to_dump([3, 4, 5, 6], [3, 4, 6], [False] * 4) is None)
+    check('align: a truncated dump (last update missing) fails', F.align_log_to_dump([3, 4, 5], [3, 4], [False] * 3) is None)
+    check('align: a dump row the log lacks fails', F.align_log_to_dump([3, 4], [3, 4, 5], [False] * 2) is None)
+    check('align: two updates in one cycle pair in order', F.align_log_to_dump([12, 13, 13, 14], [12, 13, 13, 14], [False] * 4) == [0, 1, 2, 3])
     # 9. the registered band (REGISTERED_TESTS.md (a)): chi-square 95 % for 6n DOF, n = 10 -> [0.675, 1.388], n = 15 -> [0.729, 1.313]
     lo10, hi10 = F.pass_band(10); lo15, hi15 = F.pass_band(15)
     check('band n=10 is the registered [0.675, 1.388]', round(lo10, 3) == 0.675 and round(hi10, 3) == 1.388, f'{lo10:.4f} {hi10:.4f}')

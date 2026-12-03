@@ -21,7 +21,9 @@ Definitions pre-registered in .superpowers/sdd/2026-11-23-shared-engine/task-G1a
               stay, gauge at the stay's end), so e and P are in the same frame and no rotation of P is needed.
   full P      NOT in the dump (it stores diag P only): recovered by driving the replay tool with --theta-cov (the engine's own
               covariance(), bit-identical on the build that wrote the dump). The draw is the k-th update of the node in the ai2 log
-              (aba_runlog.updates) = the k-th update of its dump; the cycle, gated and lidar_only of the two must agree.
+              (aba_runlog.updates), paired with its dump row by cycle (align_log_to_dump: the log may hold a row on a cycle that did
+              not update, e.g. a re-presented LiDAR scan with the same pkt_ts and npts 0; the dump never holds a row the log lacks);
+              the draw is the last logged update inside the stay that has a dump row; cycle, gated and lidar_only must agree.
               Valid only if the tool exits 0 and the draw's dth_live and dP_live are exactly 0 (bit-identical to the live run), else
               the visit is "no full P" (--smoke waives that, for runs whose dumps predate the engine in the tool).
   table       the legacy binary writes no dumps (and a different ai2 header: no lidar_only / beam_qsum / rho_* / spose_* / lever_*, so
@@ -250,7 +252,7 @@ def score_tour(run, wbt, replay_bin, cache, smoke=False, only=None, runner=None,
     runner = runner or replay_rows
     run = R.run_path(run)
     series = room_series(read_gt_pose(run), polygons(wbt))
-    rows_by_cls, cycles_by_cls, recs = {}, {}, []
+    rows_by_cls, cycles_by_cls, rep_by_cls, recs = {}, {}, {}, []
     for key, name, cls in instances(wbt):
         if only and cls not in only: continue
         rec = dict(run=run.name, key=key, name=name, cls=cls, status='', why='', room='?')
@@ -280,26 +282,38 @@ def score_tour(run, wbt, replay_bin, cache, smoke=False, only=None, runner=None,
         P = None; why = ''; est = sig = None
         if len(dumps) == 1:
             rr, rc, err = runner(dumps[0], replay_bin, cache)
-            if len(rr) != len(ups): why = f'the dump has {len(rr)} updates, the ai2 log {len(ups)} for {node}'
+            r = None
+            if legacy:
+                if len(rr) != len(ups): why = f'the dump has {len(rr)} updates, the ai2 log {len(ups)} for {node}'
+                else: r, cyc_k, k_dump = rr[k], d['cycle'], k
             else:
-                r = rr[k]
-                if legacy: cyc_k, ok_cyc = d['cycle'], True
+                if cls not in cycles_by_cls: cycles_by_cls[cls] = update_cycles(run, cls)
+                cyc = cycles_by_cls[cls].get(node, [])
+                if len(cyc) != len(ups): why = 'the ai2 cycle column does not align with its updates'
                 else:
-                    if cls not in cycles_by_cls: cycles_by_cls[cls] = update_cycles(run, cls)
-                    cyc = cycles_by_cls[cls].get(node, []); ok_cyc = len(cyc) == len(ups); cyc_k = cyc[k] if ok_cyc else None
-                if not ok_cyc: why = 'the ai2 cycle column does not align with its updates'
-                else:
-                    dth, dP = float(r['dth_live']), float(r['dP_live'])
-                    rec.update(dth_live=dth, dP_live=dP, replay_rc=rc, dtheta_vs_ai2=max(abs(float(r[c]) - e) for c, e in zip(DOFS, d['est'])))
-                    if not (int(r['upd']) == k and int(r['cycle']) == cyc_k and int(r['gated']) == d['gated'] and int(r['lidar_only']) == d['lidar_only']):
-                        why = f'update {k}: replay upd/cycle/gated/lidar_only differ from the ai2 log'
-                    elif not smoke and rc != 0: why = f'replay tool exit {rc}: ' + (err.strip().splitlines() or ['?'])[-1][:120]
-                    elif not smoke and not counterfactual and not (dth == 0.0 and dP == 0.0): why = f'replay not bit-identical to the live run at the draw (dth_live {dth:.3g}, dP_live {dP:.3g})'
+                    if cls not in rep_by_cls: rep_by_cls[cls] = represented_updates(run, cls)
+                    al = align_log_to_dump(cyc, [int(r_['cycle']) for r_ in rr], rep_by_cls[cls].get(node, [False] * len(cyc)))
+                    if al is None: why = f'the dump has {len(rr)} updates, the ai2 log {len(ups)} for {node}, and they do not align by cycle'
                     else:
-                        est = [float(r[c]) for c in DOFS]; P = cov_from_row(r)
-                        if yaw_var == 'reported':
-                            rec['yaw_var_within'] = float(P[5, 5]); P[5, 5] = float(r['std_yaw']) ** 2
-                        sig = [math.sqrt(P[i, i]) for i in range(6)]
+                        # the draw = the last LOGGED update inside the stay that the engine performed (has a dump row); a log row with no
+                        # dump row is a cycle that logged without updating (2026-12-03: a re-presented LiDAR scan, same pkt_ts, npts 0)
+                        ks = [j for j in range(len(inside)) if al[j] is not None]
+                        if not ks: why = f'{node}: no logged update inside the stay has a dump row'
+                        else:
+                            k = ks[-1]; d = inside[k]; cyc_k = cyc[k]; k_dump = al[k]; r = rr[k_dump]
+                            rec.update(t_draw=d['t'], n_updates=len(ks), log_rows_without_update=sum(a is None for a in al))
+            if r is not None:
+                dth, dP = float(r['dth_live']), float(r['dP_live'])
+                rec.update(dth_live=dth, dP_live=dP, replay_rc=rc, dtheta_vs_ai2=max(abs(float(r[c]) - e) for c, e in zip(DOFS, d['est'])))
+                if not (int(r['upd']) == k_dump and int(r['cycle']) == cyc_k and int(r['gated']) == d['gated'] and int(r['lidar_only']) == d['lidar_only']):
+                    why = f'update {k}: replay upd/cycle/gated/lidar_only differ from the ai2 log'
+                elif not smoke and rc != 0: why = f'replay tool exit {rc}: ' + (err.strip().splitlines() or ['?'])[-1][:120]
+                elif not smoke and not counterfactual and not (dth == 0.0 and dP == 0.0): why = f'replay not bit-identical to the live run at the draw (dth_live {dth:.3g}, dP_live {dP:.3g})'
+                else:
+                    est = [float(r[c]) for c in DOFS]; P = cov_from_row(r)
+                    if yaw_var == 'reported':
+                        rec['yaw_var_within'] = float(P[5, 5]); P[5, 5] = float(r['std_yaw']) ** 2
+                    sig = [math.sqrt(P[i, i]) for i in range(6)]
         else:
             why = f'{len(dumps)} replay dumps for {node}' if dumps else f'no replay dump for {node}'
         if P is None and cls == 'table' and not dumps:
@@ -325,6 +339,19 @@ def score_tour(run, wbt, replay_bin, cache, smoke=False, only=None, runner=None,
     return recs
 
 
+def align_log_to_dump(log_cycles, dump_cycles, represented):
+    """[dump index or None] per logged update, or None if they do not align. The dump's cycle sequence must be the log's with
+    only RE-PRESENTED rows removed: represented[i] is True when logged update i has npts 0 and the same pkt_ts as the node's
+    previous logged update (the same LiDAR scan logged again on a cycle that did not update; S11 bed_14 cycle 5, 2026-12-03).
+    Any other log row missing from the dump, or a dump row the log lacks, fails the alignment. Equal cycles pair in order."""
+    out, j = [], 0
+    for c, rep in zip(log_cycles, represented):
+        if j < len(dump_cycles) and dump_cycles[j] == c: out.append(j); j += 1
+        elif rep: out.append(None)
+        else: return None
+    return out if j == len(dump_cycles) else None
+
+
 def update_cycles(run, cls):
     """{node: [ai2 `cycle` of each update, in aba_runlog.updates order]}: aba_runlog.ai2_rows drops that column, so the file is read
     again with the same update rule (camera: gated 0, lidar_only 0, npts > 0; LiDAR: beam_qsum > 0 and (gated 0 or lidar_only 1))
@@ -342,6 +369,26 @@ def update_cycles(run, cls):
     out.sort(key=lambda x: x[0])
     d = {}
     for _, node, cyc in out: d.setdefault(node, []).append(cyc)
+    return d
+
+
+def represented_updates(run, cls):
+    """{node: [bool per logged update, in update_cycles order]}: npts 0 and the same pkt_ts as the node's previous logged update
+    (a re-presented LiDAR scan; see align_log_to_dump). Same row rule and stable sort as update_cycles."""
+    out = []
+    with open(run / f'{cls}_ai2_log.csv') as fh:
+        for r in csv.DictReader(fh):
+            try:
+                g, lo, n, q = int(float(r['gated'])), int(float(r['lidar_only'])), int(float(r['npts'])), float(r['beam_qsum'])
+                t, node = int(r['pkt_ts']), r['node']
+                float(r['rho_cam']); [float(r[k]) for k in R.SIG + R.EST]
+            except (KeyError, ValueError):
+                continue
+            if (g == 0 and lo == 0 and n > 0) or (q > 0 and (g == 0 or lo == 1)): out.append((t, node, n))
+    out.sort(key=lambda x: x[0])
+    d, last = {}, {}
+    for t, node, n in out:
+        d.setdefault(node, []).append(n == 0 and last.get(node) == t); last[node] = t
     return d
 
 
