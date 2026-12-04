@@ -41,6 +41,7 @@
 #include "local_policy/cross_through.h"    // Task 3f (a): `through` as a posterior past the room switch
 #include "local_policy/unseen_contact.h"
 #include "chain_monitor/chain_monitor.h"   // the chain's monitors (shared with the 2-D mock)
+#include "room_look.h"                   // LA1: the room look (what of the room boundary the camera has not faced this stay)
 #include "controller_status_snapshot.h"    // status_snapshot(): the status column's read-only copy
 
 class ControllerSession
@@ -505,6 +506,22 @@ private:
     bool target_contract_known_ = false;
     std::uint64_t contract_for_node_id_ = 0;     // which affordance target_contract_ belongs to
     [[nodiscard]] bool wants_final_facing(const ControllerTargetInfo &target) const;
+    // ── LA1: THE ROOM LOOK (room_look.h; controller_session.cpp sync_room_look / room_look_for) ─────────────────────────────
+    // Every cycle's camera pose is credited to the stay's coverage of the room boundary (motion covers what its headings face);
+    // at the room's OWN place (an affordance hanging from the room, with no facing of its own: afford_room) the terminal facing
+    // becomes the look's gaze step, so the robot turns in place over what is still unseen from there, and arrives when nothing is.
+    rc::look::Coverage room_look_;
+    std::uint64_t room_look_room_id_ = 0;              ///< the stay's room (a new id resets the coverage)
+    std::optional<rc::look::P> room_look_mount_;       ///< zed optical centre in the robot frame (x right, y forward), read once
+    double room_look_mount_yaw_ = 0.0;                 ///< zed axis heading relative to the robot's forward
+    rc::look::Gaze room_look_gaze_;                    ///< the held gaze step (room_look.h Gaze)
+    std::uint64_t room_look_node_ = 0;                 ///< the place the look is running at (0 = none): logs start / end once
+    void sync_room_look(const ControllerWorldModel &world_model, std::uint64_t timestamp_ms,
+                        const std::optional<std::vector<Eigen::Vector2f>> &polygon);
+    /// The look's facing for `target` from `robot_pose` this cycle: nullopt = not the room's place, or nothing left to see here.
+    [[nodiscard]] std::optional<float> room_look_for(const ControllerTargetInfo &target, const ControllerRobotPose &robot_pose, float tol_yaw);
+    [[nodiscard]] bool is_room_place(const ControllerTargetInfo &target) const;
+    [[nodiscard]] rc::look::CamPose room_look_cam(const ControllerRobotPose &robot_pose) const;
     // Is a standpoint chosen earlier still usable against the map as it stands NOW? The residual field
     // fills in as the robot approaches, so an answer computed once is an answer frozen at the moment of
     // least information.

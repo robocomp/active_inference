@@ -1134,8 +1134,13 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
         policy_reset();
         return false;
     }
+    // LA1: at the room's own place (inside the place's own tol_xy, so the goal's yaw does not move during the approach) the
+    // arrival takes the room look's held gaze step as its facing (controller_session.cpp sync_room_look / room_look_for)
+    bool room_look = false;
+    if ((cpose.pos - place_t.room_pos).norm() <= gp.tol_xy)
+        if (const auto look = room_look_for(place_t, cpose, gp.tol_yaw); look.has_value()) { place_t.yaw_rad = *look; room_look = true; }
     const auto spec = rc::policy::goal_for_target(place_t, cpose, std::nullopt, rc::policy::GoalMode::Place,
-                                                  wants_final_facing(place_t), gp, place_pre);
+                                                  wants_final_facing(place_t) or room_look, gp, place_pre);
     if (not spec.has_value()) { stop_here(rc::why::Cause::PolicyHold, "no goal could be built"); return false; }
     const std::string who = place_t.node_name.empty() ? std::string("target") : place_t.node_name;
     // ── PORT STEP 5: THE HYBRID. A plain Place is the CHAIN's (planner -> spline -> PLAIN tracker, with the monitors); the policy
