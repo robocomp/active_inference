@@ -1,0 +1,16 @@
+id	start_room	x	y	yaw	legs
+P01	room_1	-3.147	6.503	0.00	room_3 room_1
+P02	room_1	-2.373	5.681	1.57	room_3 room_1
+P03	room_1	-2.776	3.597	3.14	room_3 room_1
+P04	room_1	-5.106	2.298	-1.57	room_3 room_1
+D01	room_1	-3.539	1.487	0.79	room_3 room_2 room_1
+D02	room_1	-6.044	4.658	2.36	room_2 room_3 room_1
+D03	room_1	-7.747	0.890	-2.36	room_3 room_2 room_3 room_1
+D04	room_1	-0.701	5.154	-0.79	room_2 room_3 room_2 room_1
+D05	room_1	-0.742	3.719	0.00	room_3 room_2 room_1
+D06	room_1	-5.360	7.475	1.57	room_2 room_3 room_1
+D07	room_1	-6.150	3.250	3.14	room_3 room_2 room_3 room_1
+D08	room_1	-5.805	1.015	-1.57	room_2 room_3 room_2 room_1
+D09	room_1	-4.270	3.155	0.79	room_3 room_2 room_1
+D10	room_1	-1.011	1.332	2.36	room_2 room_3 room_1
+D11	room_1	-1.812	6.539	-2.36	room_3 room_2 room_3 room_1
