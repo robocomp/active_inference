@@ -5,11 +5,15 @@
 # - **B. A toy language agent.** Tools that read beliefs, a check that refuses any claim no tool
 #   returned, and a plan whose condition reads a belief when it runs.
 #
-# About two hours. **Start with Warm-ups A and B.** Every exercise asks for **one or two lines**; everything
-# else is written for you. A **Your task** box before each code cell says where to write, what each line
-# must compute and what "done" looks like; the `check(...)` lines print `✓` when your numbers are right.
-# A cell whose exercise is not done yet prints "not done yet" and lets the notebook carry on, so *Run All*
-# always reaches the end. If time runs short, do A, then B up to the claim check (Exercise 6).
+# **About 30 minutes, then use the rest of the lab to finish Days 3 and 4.**
+#
+# - **Warm-ups A and B:** two lines each.
+# - **Part A is read and run:** the code is written; you predict a table, then run it (Exercises 3–4).
+# - **Part B has three one-line exercises:** 5 (a tool), 6 (the claim check), 7 (a plan that reads a belief).
+#
+# A **Your task** box before each code cell says where to write and what "done" looks like; the `check(...)`
+# lines print `✓` when your numbers are right. A cell whose exercise is not done yet prints "not done yet" and
+# lets the notebook carry on, so *Run All* always reaches the end.
 
 # %%
 import sys
@@ -114,24 +118,14 @@ check("about door_2's P(open)", about_door_2, True)
 # wins. A candidate must be strictly better than "new"; a tie goes to "new". This toy is cleaner than
 # the robot: its look vectors are made up, and the robot's acting recall today uses **position only**.
 #
-# **Exercise 1.** Complete `log_location`: where it is.
+# **Read this cell, then run it** (Exercises 1–2 are written for you today):
+# - `log_location` is the first equation: `stayed` + `moved`, added with `np.logaddexp` (Warm-up A);
+# - `log_app_ratio` is $r_k$: this chair's log-density of the view minus the class's;
+# - `decide` scores every remembered chair, takes the highest, and answers "new" unless that score is
+#   strictly above $\ln(1/A)$.
 #
-# > **Your task — Exercise 1** (two lines inside `log_location`, replacing the `...`; the sum is written):
-# > 1. `stayed = ...`: $\ln(1-\pi) + \ln\mathcal N(x;\mu,2\sigma_p^2 I)$, i.e.
-# >    `np.log(1 - PI_MOVE) + log_gauss_iso(x, mu, 2 * SIG_P ** 2)`.
-# > 2. `moved = ...`: $\ln(\pi/A)$, i.e. `np.log(PI_MOVE) - np.log(ROOM_A)`.
-# >
-# > The function returns `np.logaddexp(stayed, moved)`: Warm-up A.
-#
-# **Exercise 2.** Complete `log_app_ratio`: what it looks like.
-#
-# > **Your task — Exercise 2** (one line): `return` this chair's log-density of the view minus the class's:
-# > `log_gauss_iso(a, m, SIG_A ** 2) - log_gauss_iso(a, CLASS_LOOK, TAU ** 2 + SIG_A ** 2)`.
-#
-# `decide` is written for you: it scores every remembered chair, takes the highest, and answers "new"
-# unless that score is strictly above $\ln(1/A)$. **You are done when** the checks below print `✓`: a
-# detection 10 cm from a remembered chair scores +0.47 (it stayed), one 4.5 m away scores −3.87, below
-# "new" at −3.18.
+# The checks show what the equations say: a detection 10 cm from a remembered chair scores +0.47 (it stayed);
+# one 4.5 m away scores −3.87, **below** "new" at −3.18. On position alone, a moved chair loses to "new".
 
 # %%
 ROOM_W, ROOM_H, ROOM_A = 6.0, 4.0, 24.0
@@ -146,22 +140,14 @@ def log_gauss_iso(x, mu, var):
 
 def log_location(x, mu):
     """ln p(x | k): stayed near mu, or moved and uniform over the room."""
-    stayed = moved = None
-    # BEGIN SOLUTION
-    stayed = np.log(1 - PI_MOVE) + log_gauss_iso(x, mu, 2 * SIG_P ** 2)
-    moved = np.log(PI_MOVE) - np.log(ROOM_A)
-    # END SOLUTION
-    if stayed is None or moved is None:
-        return None
+    stayed = np.log(1 - PI_MOVE) + log_gauss_iso(x, mu, 2 * SIG_P ** 2)   # it stayed: near its old place
+    moved = np.log(PI_MOVE) - np.log(ROOM_A)                              # it was moved: anywhere in the room
     return np.logaddexp(stayed, moved)
 
 
 def log_app_ratio(a, m):
     """r_k: nats by which this chair's look explains the view better than the class does."""
-    # BEGIN SOLUTION
     return log_gauss_iso(a, m, SIG_A ** 2) - log_gauss_iso(a, CLASS_LOOK, TAU ** 2 + SIG_A ** 2)
-    # END SOLUTION
-    return None
 
 
 def decide(x, a, mus, looks, use_look=True, allow_new=True):
@@ -173,7 +159,7 @@ def decide(x, a, mus, looks, use_look=True, allow_new=True):
     return len(mus)
 
 
-EX12_DONE = log_location(np.zeros(2), np.zeros(2)) is not None and log_app_ratio(np.zeros(DIM), np.zeros(DIM)) is not None
+EX12_DONE = True                                  # written for you today
 if log_location(np.zeros(2), np.zeros(2)) is None:
     print("✗ Exercise 1: write the two lines in log_location")
 else:
@@ -299,15 +285,13 @@ print(graph)
 # - `find(cls)`: the names of every node of that type whose existence belief is above one half,
 #   attribute `"found"`. A chair at $P(\text{exists}) = 0.41$ is not reported as seen.
 #
-# `where_is` is written for you, as the example to copy.
+# `where_is` and `find` are written for you; read them, they are the examples to copy.
 #
-# > **Your task — Exercise 5** (one `return` in each of the two other tools, replacing the `...`):
-# > 1. `door_open`: `return record(name, "p_open", graph.node(name).attrs["p_open"])`.
-# > 2. `find`: a list of the names of the nodes of type `cls` whose `p_exists` is above one half,
-# >    `[n.name for n in graph.by_type(cls) if n.attrs.get("p_exists", 1.0) > 0.5]`, wrapped as
-# >    `record(cls, "found", ...)`.
+# > **Your task — Exercise 5** (one line in `door_open`, replacing the `...`):
+# > - `return record(name, "p_open", graph.node(name).attrs["p_open"])`: the door agent's belief, with its source.
 # >
-# > **You are done when** the three checks print `✓`: door_2 at 0.15, and only two chairs found.
+# > **You are done when** the three checks print `✓`: door_2 at 0.15, and only two chairs found (chair_34 is at
+# > $P(\text{exists}) = 0.41$, so the robot does not believe it is there).
 
 # %%
 def record(node, attr, value):
@@ -329,11 +313,9 @@ def door_open(name):
 
 
 def find(cls):
-    # BEGIN SOLUTION
+    """Written for you: the nodes of this type the robot believes in (existence above one half)."""
     seen = [n.name for n in graph.by_type(cls) if n.attrs.get("p_exists", 1.0) > 0.5]
     return record(cls, "found", seen)
-    # END SOLUTION
-    return None
 
 
 TOOLS = {"where_is": where_is, "door_open": door_open, "find": find}
