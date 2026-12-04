@@ -41,6 +41,8 @@
 //      ON), seen from the front: no quarter turn (AFTER and σ_dir = 0) and φ̂ within 3σ_φ, active. GN convergence on every update is
 //      the known failure side_on_conv (review I7).
 // Run: ./wall_direction_test
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <random>
@@ -179,7 +181,21 @@ constexpr double kZ99 = 2.5758;   // the standard normal's 0.995 quantile
 // (so the flush weight is the class π_flush = 1: the case of a chair or nightstand beside a wall). No wall error is drawn: the
 // staged wall is the truth. sigma_dir = 0 is the W = 1 engine within roundoff (engine_golden_test --base). Fix round 1 (review I1)
 // recorded both runs turning the body a quarter turn (M5); since the ruling of 12-03 the 90°-periodic parallel term holds it side-on.
-struct SideOn { int updates = 0, conv = 0; double max_phi_z = 0.0, max_yaw_err = 0.0; };
+// "turned a quarter" as a statement about the BOX (WD1 fix round 3): the fitted footprint's corners are closer to the truth's than to
+// the truth physically turned by π/2 (w, h kept). A mode relabel (w ↔ h with yaw + π/2) is the same box and passes.
+bool box_not_quartered(const CountableBeliefState& s, float cx, float cy, float w, float h, float yaw)
+{
+    const auto a = containment::corners(s.cx, s.cy, s.w, s.h, s.yaw);
+    const auto t0 = containment::corners(cx, cy, w, h, yaw), t9 = containment::corners(cx, cy, w, h, yaw + 0.5f * float(M_PI));
+    const auto d = [&](const std::array<containment::Corner, 4>& ref)
+    {
+        float sum = 0.0f;
+        for (const auto& c : a) { float m = 1e30f; for (const auto& r : ref) m = std::min(m, (c.p - r.p).norm()); sum += m; }
+        return sum;
+    };
+    return d(t0) < d(t9);
+}
+struct SideOn { int updates = 0, conv = 0; double max_phi_z = 0.0, max_yaw_err = 0.0; bool quartered = false; };
 SideOn side_on(float sigma_off, float sigma_dir, std::uint64_t seed, int n_updates)
 {
     const WallLinePrior lp = wall_line_prior(double(kSigmaM) * kSigmaM, double(kSigmaM) * kSigmaM, 3.0);
@@ -211,6 +227,7 @@ SideOn side_on(float sigma_off, float sigma_dir, std::uint64_t seed, int n_updat
         const double phi = b.latent_mean()(CountableBelief::Engine::kWall + 1);
         if (sigma_dir > 0.0f) r.max_phi_z = std::max(r.max_phi_z, std::abs(phi) / double(sigma_dir));
         r.max_yaw_err = std::max(r.max_yaw_err, std::abs(std::remainder(double(b.state().yaw) - t.yaw, M_PI)));
+        r.quartered = r.quartered or not box_not_quartered(b.state(), t.cx, t.cy, kW, kD, t.yaw);
     }
     (void)lp;
     return r;
@@ -419,16 +436,18 @@ int main(int argc, char** argv)
             const SideOn a = side_on(lp3.sigma_off, lp3.sigma_dir, 300u + i, kUpd), bb = side_on(kSigmaM, 0.0f, 300u + i, kUpd);
             A.updates += a.updates; A.conv += a.conv; A.max_phi_z = std::max(A.max_phi_z, a.max_phi_z); A.max_yaw_err = std::max(A.max_yaw_err, a.max_yaw_err);
             B.updates += bb.updates; B.conv += bb.conv; B.max_yaw_err = std::max(B.max_yaw_err, bb.max_yaw_err);
+            A.quartered = A.quartered or a.quartered; B.quartered = B.quartered or bb.quartered;
         }
         kSigmaN = sn;
         std::printf(" (5) side-on to the staged wall, parallel ON, %d runs x %d updates: GN converged AFTER %d/%d, sigma_dir = 0 %d/%d; "
-                    "max |phi_hat|/sigma_phi %.2f; max |yaw err| (mod pi) AFTER %.3f, sigma_dir = 0 %.3f rad\n",
-                    kRuns, kUpd, A.conv, A.updates, B.conv, B.updates, A.max_phi_z, A.max_yaw_err, B.max_yaw_err);
+                    "max |phi_hat|/sigma_phi %.2f; max |yaw err| (mod pi, labels) AFTER %.3f, sigma_dir = 0 %.3f rad; box quartered AFTER %d, sigma_dir = 0 %d\n",
+                    kRuns, kUpd, A.conv, A.updates, B.conv, B.updates, A.max_phi_z, A.max_yaw_err, B.max_yaw_err, int(A.quartered), int(B.quartered));
         // Stated before the run (owner ruling 12-03): the side-on body is NOT turned a quarter turn (before the ruling both runs ended
         // π/2 away: M5) and φ̂ stays inside its prior's 3σ. Active.
-        constexpr double kQuarter = M_PI / 4.0;
-        CHECK(A.max_yaw_err < kQuarter);
-        CHECK(B.max_yaw_err < kQuarter);
+        // Fix round 3: the BOX is not turned (the four-face mode prior may relabel which face is "back", w ↔ h: the same box; the
+        // label is its decision, (6)); the yaw error column mod π is printed for the labels.
+        CHECK(not A.quartered);
+        CHECK(not B.quartered);
         CHECK(A.max_phi_z <= 3.0);
         // The ruling's third requirement, "GN converges on every update", is a KNOWN FAILURE (review I7, parked): see
         // known_failure_side_on_conv below. Recorded here as the count, so a change shows.
@@ -442,6 +461,67 @@ int main(int argc, char** argv)
             else std::printf("known failure side_on_conv: PASSES (AFTER %d/%d) — I7 fixed? make it an active assert\n", A.conv, A.updates);
             return (bad == 0 and fails) ? 0 : 1;
         }
+    }
+
+    // ── (6) WD1 fix round 3 (four-face wall mode prior): a wall-adjacent body seeded QUARTER-TURNED returns to back-on ─────────────
+    //  The truth is back-on to the y = 0 wall, 3 cm off (yaw 0, a front-only view); the birth seed is a quarter turn off:
+    //   (a) the same box relabelled (w ↔ h, yaw + π/2): the class size prior and the wall prior both favour turning back;
+    //   (b) a SQUARE class (w̄ = h̄ = 0.5) seeded at yaw + π/2: only the wall prior decides (the nightstand_6 case in-sample).
+    //  Asserted: after the first update the labels are back-on (|yaw − 0| ≤ 3σ_yaw, mod 2π) and the box is the truth's.
+    {
+        struct Case { const char* name; float w, h, seed_w, seed_h; };
+        for (const Case c : {Case{"(6a) relabelled seed, class 0.50 x 0.40", kW, kD, kD, kW}, Case{"(6b) square class 0.50 x 0.50", 0.5f, 0.5f, 0.5f, 0.5f}})
+        {
+            CountableBeliefParams p = params();
+            p.prior_footprint_m = c.w; p.prior_depth_m = c.h;
+            const float cy = -(kStandoff + 0.5f * c.h);
+            std::mt19937_64 rng(4242u);
+            std::normal_distribution<float> nz(0.0f, 0.02f);
+            CountableBelief b(CountableBeliefState{0.02f, cy - 0.02f, kH, c.seed_w, c.seed_h, 0.5f * float(M_PI) + 0.02f}, p);
+            b.set_room_interior(kInterior);
+            for (int k = 0; k < 3; ++k)
+            {
+                CountableFrame f;
+                for (int i = 0; i < 6; ++i) for (int j = 0; j < 5; ++j)
+                    f.points.emplace_back(c.w * ((i + 0.5f) / 6.0f - 0.5f) + nz(rng), cy - 0.5f * c.h + nz(rng), kH * (j + 0.5f) / 5.0f + nz(rng));
+                f.R.assign(f.points.size(), 0.02f * 0.02f);
+                f.z_top_obs = kH;
+                f.wall = staged_wall(Eigen::Vector2f(std::clamp(b.state().cx, -2.0f, 2.0f), 0.0f), lp02.sigma_off, lp02.sigma_dir);
+                f.room_polygon = kRoom;
+                f.sigma_pose = Eigen::Vector3d(1e-10, 1e-10, 0.0).asDiagonal();
+                f.robot_xy = Eigen::Vector2f(0.0f, cy - 2.0f); f.camera_xy = f.robot_xy;
+                b.update(f);
+            }
+            const auto st = b.state();
+            const double e = std::remainder(double(st.yaw), 2.0 * M_PI), sd = std::sqrt(double(b.covariance()(5, 5)));
+            std::printf(" %s: seeded yaw %.3f -> yaw %.4f (sd %.4f), w %.3f h %.3f\n", c.name, 0.5 * M_PI + 0.02, e, sd, st.w, st.h);
+            CHECK(std::abs(e) <= 3.0 * sd);
+            if (c.w != c.h) CHECK(box_not_quartered(st, 0.0f, cy, c.w, c.h, 0.0f));   // (undefined for a square truth: not run there)
+        }
+    }
+    // ── (7) WD1 fix round 3: mid-room, the wall prior vanishes with f (continuity) ────────────────────────────────────────────────
+    //  The four-face door prior's magnitude max_k |lp_k| for a square body seeded a quarter off, moved away from the wall: monotone
+    //  down to below 1e-6 nats at 2 m (f = e^{−(gap/reach)²}); mid-room the seed's labels are then kept by the wall prior.
+    {
+        CountableBeliefParams p = params();
+        p.prior_footprint_m = 0.5f; p.prior_depth_m = 0.5f;
+        double prev = 1e30, last = 0.0;
+        bool mono = true;
+        std::printf(" (7) four-face prior magnitude off the wall:");
+        for (const float gap : {0.03f, 0.15f, 0.3f, 0.6f, 1.0f, 2.0f})
+        {
+            CountableBelief b(CountableBeliefState{0.0f, -(gap + 0.25f), kH, 0.5f, 0.5f, 0.5f * float(M_PI)}, p);
+            b.set_room_interior(kInterior);
+            b.set_frame_wall_for_test(staged_wall(Eigen::Vector2f(0.0f, 0.0f), lp02.sigma_off, lp02.sigma_dir));
+            const auto lp = b.door_clearance_logprior();
+            const double m = std::max({std::abs(lp[0]), std::abs(lp[1]), std::abs(lp[2]), std::abs(lp[3])});
+            std::printf(" %.2f m %.3g;", gap, m);
+            mono = mono and m <= prev;
+            prev = m; last = m;
+        }
+        std::printf("\n");
+        CHECK(mono);
+        CHECK(last < 1e-6);
     }
 
     std::printf(bad ? "wall_direction_test: %d FAILED\n" : "wall_direction_test: OK\n", bad);

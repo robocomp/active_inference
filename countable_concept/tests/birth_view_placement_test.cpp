@@ -252,20 +252,28 @@ int main()
             std::printf(" -> after adoption %.2f\n", back_dot(b));
             CHECK(back_dot(b) > 0.99f);
         }
-        {   // fix round 1 (I2): a chair held correctly SIDE-ON to a wall (its side 5 cm off, its back along the wall) keeps its mode:
-            // the prior decides only the 180° pair, and the quarter turns are the point fit's
+        {   // WD1 fix round 3 (controller ruling, under the owner's 12-03 "any face parallel"): a chair held SIDE-ON to a wall (its side
+            // 5 cm off) is no longer kept in its mode by construction (CB1 fix round 1, I2: lp[1] = lp[3] = 0). The four-face prior
+            // scores the quarter turn that puts its back to the wall at +gain·π·f, the side at 0, and the class size prior adds the
+            // w ↔ h relabel's log-ratio; the adoption turns it back-on when their sum is positive (the same box, relabelled).
             const rc::CountableBeliefState s{0.f, gap0 + 0.5f * w_bar, H_bar, w_bar, d_bar,
                                              std::remainder(yaw_w + 0.5f * float(M_PI), float(2.0 * M_PI))};
             rc::CountableBelief b(s, p);
             b.set_room_interior({0.f, 3.f});
             b.set_frame_wall_for_test(wall);
             const auto lp = b.door_clearance_logprior();
-            const float yaw0 = b.state().yaw;
-            std::printf("  (c) side-on chair 5 cm off the wall: lp [%.3g %.3g %.3g %.3g]", lp[0], lp[1], lp[2], lp[3]);
-            CHECK(lp[1] == 0.f and lp[3] == 0.f);
-            CHECK(not b.resolve_front_geometric());
-            std::printf(" -> yaw %.3f kept (%.3f)\n", b.state().yaw, yaw0);
-            CHECK(b.state().yaw == yaw0);
+            const auto ls = b.size_label_logprior();
+            const auto ml = b.mode_logprior();
+            std::printf("  (c) side-on chair 5 cm off the wall: lp [%.3g %.3g %.3g %.3g], size-label [%.3g %.3g]", lp[0], lp[1], lp[2], lp[3], ls[1], ls[3]);
+            const int kb = int(std::distance(ml.begin(), std::max_element(ml.begin(), ml.end())));
+            CHECK(std::abs(lp[0]) < 1e-5f and std::abs(lp[2]) < 1e-5f);      // the side faces the wall: the held pair is neutral
+            CHECK(std::abs(lp[1] + lp[3]) < 1e-6f and std::max(lp[1], lp[3]) > 0.f);   // one quarter turn puts the back to the wall
+            const bool turned = b.resolve_front_geometric();
+            std::printf(" -> mode %d, back.(-n) %.2f\n", kb, back_dot(b));
+            // the chair's class footprint makes the relabel free here (size-label 0, printed), so the back-to-wall turn wins
+            CHECK(ml[std::size_t(kb)] > ml[0]);
+            CHECK(turned);
+            CHECK(back_dot(b) > 0.99f);
         }
         {   // fix round 1 (I3): a chair born FREE (its birth posterior is 0, case (b)) that is later held 180° wrong at a wall gets the
             // prior: π is the CLASS p_against_wall, f the current pose's flush weight — nothing is frozen at birth

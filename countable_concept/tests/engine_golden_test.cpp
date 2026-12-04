@@ -48,6 +48,8 @@
 // Re-recorded for WD1 (11-28): the wall latent is 2-D (δ, φ: one more latent, P is 47×47), its prior derived from the two
 // corners of the staged edge (each the 0.02 m stand-in, kRoomCornerSigmaStandInM): δ's σ at the edge's midpoint 0.0141, φ's
 // √2·0.02/L; the wall priors and the containment predict through (δ, φ). Records move from 0.
+// Re-recorded for WD1 fix round 3 (the four-face wall mode prior): records 0–32 unchanged bit for bit; from 33 the side-on label the
+// sequence relabels to at record 32 is turned back to back-on by the wall prior (yaw 0.0004 instead of −1.5704).
 // Re-recorded for WD1 fix round 2 (owner ruling 12-03, "any face parallel": the parallel residual is (u_x·n)(u_x·t) = ½ sin 2α):
 // every record moves at the finite-difference level only (--pre-ruling: |Δθ| ≤ 8.3e-7, P_θθ ≤ 6.7e-5 relative).
 // WD1 acceptance (3), CONTINUITY: --base runs the same sequence with the fixture's wall stating sigma_off_m = sigma_m (BASE's δ
@@ -58,7 +60,12 @@
 // (CountableBelief::wall_par = (u_x·n)(u_x·t)), built from `git archive bafca781` in scratch. So it pins "the σ_φ = 0 limit of this
 // 2-D engine is the 1-D engine with the same parallel term", independently of this engine's code; the ruling itself is pinned by
 // --pre-ruling below and by the synthetic side-on tests. (Before fix round 2 the reference was BASE's own golden, recorded at
-// bafca781 and never re-recorded: 6.5e-12.)
+// bafca781 and never re-recorded: 6.5e-12.) Re-recorded for WD1 fix round 3: bafca781's engine with the ruling's wall_par AND the
+// four-face wall mode prior (door_clearance_logprior over four faces, size_label_logprior, the birth adoption) patched in the same
+// way, so it still pins only "the 2-D latent at σ_φ = 0 is the 1-D latent".
+// WD1 fix round 3: --pre-ruling covers records 0–32 only — the back-on nightstand up to and including the sequence's deliberate
+// quarter relabel (record 32, apply_mode_rotation_for_test(1)). From record 33 the four-face wall prior turns that side-on label back
+// to back-on (yaw 0.0004), which is the round-3 ruling's intended behaviour; records 0–32 are bit-identical to round 2.
 // WD1 fix round 2 (iii), BACK-ON / SIDE-ON UNCHANGED: --pre-ruling compares θ and P's θθ diagonal of every record against
 // golden/engine_golden_pre_ruling_2fc860c1.bin (this sequence recorded at 2fc860c1, the code just before the ruling): the residual
 // changes from sin α to ½ sin 2α, which differ by O(α³) at the back-on fit (α ~ 1e-4 rad here), so the trajectory may move only by
@@ -343,14 +350,15 @@ int main(int argc, char** argv)
         { std::printf("FAIL: cannot read %s or record count differs\n", PRE_RULING_GOLDEN_FILE); return 1; }
         double wt = 0.0, wp = 0.0;
         int bad = 0;
-        for (std::size_t i = 0; i < now.size(); ++i)
+        constexpr std::size_t kBeforeRelabel = 33;   // records 0..32 (fix round 3, see the header)
+        for (std::size_t i = 0; i < std::min(now.size(), kBeforeRelabel); ++i)
         {
             if (now[i].steps != pre[i].steps or now[i].tag != pre[i].tag) { std::printf("FAIL record %zu: steps %d/%d\n", i, now[i].steps, pre[i].steps); ++bad; }
             for (std::size_t k = 0; k < now[i].theta.size(); ++k) wt = std::max(wt, std::abs(now[i].theta[k] - pre[i].theta[k]));
             for (int k = 0; k < 6; ++k) wp = std::max(wp, std::abs(now[i].pdiag[k] - pre[i].pdiag[k]) / std::abs(pre[i].pdiag[k]));
         }
-        std::printf("engine_golden_test --pre-ruling: %zu records vs 2fc860c1: max |dtheta| %.3e (bound 1e-6), max rel dP_theta %.3e (bound 1e-4), %d step mismatches\n",
-                    now.size(), wt, wp, bad);
+        std::printf("engine_golden_test --pre-ruling: records 0..%zu of %zu vs 2fc860c1: max |dtheta| %.3e (bound 1e-6), max rel dP_theta %.3e (bound 1e-4), %d step mismatches\n",
+                    std::min(now.size(), kBeforeRelabel) - 1, now.size(), wt, wp, bad);
         return (bad == 0 and wt <= 1e-6 and wp <= 1e-4) ? 0 : 1;
     }
     const char* golden = g_base_wall ? BASE_GOLDEN_FILE : GOLDEN_FILE;

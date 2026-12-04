@@ -976,6 +976,10 @@ public:
     // Per-mode log-prior from door CLEARANCE: a door cannot open into the wall the bed is attached to.
     // Recomputed from current geometry wherever the mode is scored — a PRIOR, never accumulated.
     std::array<float, 4> door_clearance_logprior() const;
+    // WD1 fix round 3: the class size prior's log-ratio for the w ↔ h relabel of each quarter-turn mode, and the mode prior the
+    // resolvers and front_posterior score with: door_clearance_logprior (four faces) + size_label_logprior.
+    std::array<float, 4> size_label_logprior() const;
+    std::array<float, 4> mode_logprior() const;
     // Posterior over the 4 discrete front modes = softmax(front_acc_) with disallowed modes zeroed (see
     // allowed_modes). Front diagnostics: the winning mode's posterior mass (→1 once resolved) and its index.
     std::array<float, 4> front_posterior() const;
@@ -1076,17 +1080,14 @@ private:
     float wall_component_frac() const;
     float wall_component(const Eigen::Vector3f& p, float R, float pw) const;
 
-    // Which of the 4 discrete door modes {0,90,180,270} the current footprint leaves open. A rectangular
-    // footprint (|w−h|/(w+h) > kRectAspect) allows only {0,180} (a 90° swap would fight the fitted w↔h);
-    // a near-square one allows all four. Shared by resolve_front and yaw_marginal_var so both agree.
-    std::array<bool, 4> allowed_modes() const;
+    // (WD1 fix round 3: allowed_modes(), the fitted-aspect switch |w−h|/(w+h) > kRectAspect that forbade the quarter turns, is
+    // replaced by the class size prior's label term size_label_logprior(), continuous, in mode_logprior.)
     // Adopt door mode k: rotate yaw by k·π/2 and, for k∈{1,3}, swap w↔h in the state AND swap Σ rows/cols 3↔4
     // (and prior_mean_ 3↔4) so the covariance stays consistent with the relabelled axes.
     void apply_mode_rotation(int k);
 
     // Door-facing accumulator: per-candidate accumulated appearance evidence (higher = more door-evidence),
     // relative to the current mode (front_acc_[0] re-baselined to the max on each adoption). All-zero = undecided.
-    static constexpr float kRectAspect  = 0.10f;   // |w−h|/(w+h) above which the footprint is treated rectangular
     std::array<float, 4>   front_acc_ = {0.0f, 0.0f, 0.0f, 0.0f};
     // Mode-evidence budget already spent per observer-bearing bin, exactly as ChairBelief does for its
     // 4-way yaw modes. Without it front_acc_ SUMS the same static appearance evidence every frame, so the

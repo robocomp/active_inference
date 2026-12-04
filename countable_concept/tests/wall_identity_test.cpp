@@ -143,7 +143,9 @@ int main()
         CHECK(std::ranges::count(after.entered, 1) == 2);
         CHECK(std::ranges::count(after.conv, 1) == 6);
         CHECK(after.max_phi_z <= 3.0);
-        for (std::size_t k = 0; k < after.yaw.size(); ++k) CHECK(std::abs(std::remainder(after.yaw[k], M_PI)) <= 3.0 * after.sd_yaw[k]);
+        // the box's ORIENTATION (yaw mod π/2): the four-face mode prior (fix round 3) may relabel the square box's faces between the
+        // A and the B updates (a quarter mode turn with w ↔ h, the same box); what must not happen is a physical turn
+        for (std::size_t k = 0; k < after.yaw.size(); ++k) CHECK(std::abs(std::remainder(after.yaw[k], 0.5 * M_PI)) <= 3.0 * after.sd_yaw[k]);
     }
     std::printf(bad ? "wall_identity_test: %d FAILED\n" : "wall_identity_test: OK\n", bad);
     return bad != 0;

@@ -43,6 +43,7 @@
 //      parallel term ON stays side-on (active). (a), (e) and (f) still run with the parallel term off, as they were written to test CW1
 //      alone; the brief's side-on asserts on (a) are the known failures a_isolated and a_production (both review I7) — see below.
 // Run: ./containment_test
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <set>
@@ -74,6 +75,10 @@ struct Opts
     float standoff_m = 0.05f, standoff_std_m = 0.05f;   // [prior.attachment] (chair by default)
     float p_against_wall = 0.5f;                         // [prior.placement] (chair; −1 = the class declares none)
     bool  parallel = true;     // the attachment's parallel term (wall_parallel_precision); off isolates CW1 from review M5 (parked)
+    // WD1 fix round 3: the four-face wall mode prior (door_clearance_gain). Off in the SIDE-ON cases (a), (a2), (e), (f), (m5) and the
+    // known failures, whose truth is side-on and whose subject is the containment / the parallel term: with it on, the prior relabels
+    // the side-on chair back-on (the same box; its decision, tested in wall_direction_test (6) and birth_view_placement_test).
+    bool  mode_prior = true;
 };
 const Eigen::Vector2f kInterior(-1.5f, -1.5f);
 
@@ -95,6 +100,7 @@ CountableBeliefParams params(float prior_w, float prior_d, const Opts& o = {})
     p.wall_standoff_m = o.standoff_m; p.wall_standoff_std_m = o.standoff_std_m;   // [prior.attachment] (chair by default)
     p.placement_p_against_wall = o.p_against_wall;                                // [prior.placement] (chair by default)
     if (not o.parallel) p.wall_parallel_precision = 0.0f;
+    if (not o.mode_prior) p.door_clearance_gain = 0.0f;
     return p;
 }
 
@@ -146,6 +152,23 @@ WallRef nearest_wall(const Eigen::Vector2f& q, const std::vector<Eigen::Vector2f
         }
     }
     return w;
+}
+
+// WD1 fix round 3: "not turned a quarter" as a statement about the BOX, not its labels. A mode adoption k = 1, 3 relabels w ↔ h
+// and turns yaw by π/2 — the same box — so |sin yaw| no longer says whether the body physically turned. Here: the fitted footprint's
+// corners are closer to the truth's than to the truth physically turned a quarter (w, h kept), summed nearest-corner distances.
+// Defined for a non-square truth (kW ≠ kD).
+bool not_physically_quartered(const CountableBeliefState& s, const Truth& t)
+{
+    const auto a = containment::corners(s.cx, s.cy, s.w, s.h, s.yaw);
+    const auto t0 = containment::corners(t.cx, t.cy, t.w, t.h, t.yaw), t9 = containment::corners(t.cx, t.cy, t.w, t.h, t.yaw + 1.5707963f);
+    const auto d = [&](const std::array<containment::Corner, 4>& ref)
+    {
+        float sum = 0.0f;
+        for (const auto& c : a) { float m = 1e30f; for (const auto& r : ref) m = std::min(m, (c.p - r.p).norm()); sum += m; }
+        return sum;
+    };
+    return d(t0) < d(t9);
 }
 
 CountableFrame frame(const Truth& t, const CountableBelief& b, bool with_polygon, float shift = 0.0f)
@@ -248,6 +271,7 @@ static int known_failure(const std::string& name)
     constexpr float kQuarter = 0.7853982f, kHalfPi = 1.5707963f;
     const Truth t{-1.5f, -(0.05f + 0.5f * kW), kW, kD, -kHalfPi};
     Opts o;
+    o.mode_prior = false;   // the requirement is about a side-on chair (WD1 fix round 3, see Opts)
     std::set<std::string> recorded;
     if (name == "a_isolated") { o.parallel = false; recorded = {"min_true", "side_gap"}; }
     else if (name == "a_production") recorded = {"side_gap"};
@@ -280,7 +304,7 @@ int main(int argc, char** argv)
     // (a) side-on, 5 cm off y = 0: yaw −π/2 puts the local x (width w) along the wall normal, the depth (back) along the wall
     {
         const Truth t{-1.5f, -(0.05f + 0.5f * kW), kW, kD, -kHalfPi};
-        Opts oa; oa.parallel = false;   // M5 isolated: see (m5) below
+        Opts oa; oa.parallel = false; oa.mode_prior = false;   // M5 isolated: see (m5) below; the mode prior: see Opts
         const Result off = run(t, kW, kD, false, true, oa), on = run(t, kW, kD, true, true, oa);
         std::printf(" (a) side-on chair, side 5 cm off the wall y = 0 (truth cy %+.4f)\n", t.cy);
         print("BASE (containment off)", off);
@@ -303,7 +327,8 @@ int main(int argc, char** argv)
     {
         Truth t{-1.5f, -(0.05f + 0.5f * kW), kW, kD, -kHalfPi};
         t.clip_y = -0.25f;
-        const Result off = run(t, kW + 0.10f, kD + 0.10f, false, true), on = run(t, kW + 0.10f, kD + 0.10f, true, true);
+        Opts o2; o2.mode_prior = false;   // side-on (see Opts)
+        const Result off = run(t, kW + 0.10f, kD + 0.10f, false, true, o2), on = run(t, kW + 0.10f, kD + 0.10f, true, true, o2);
         const auto near_face = [](const Result& r)   // the y of the face toward the camera (the box's extent along y, room side)
         { return r.s.cy - 0.5f * r.s.w * std::abs(std::sin(r.s.yaw)) - 0.5f * r.s.h * std::abs(std::cos(r.s.yaw)); };
         std::printf(" (a2) chair 5 cm off y = 0, class size +0.10 m over the truth, its part next to the wall unseen\n");
@@ -316,7 +341,7 @@ int main(int argc, char** argv)
         // describes the case (BASE's seen face is pulled 3.7 cm off the truth by I7 and the containment puts it back). Asserted: it
         // stays side-on; no corner past the true wall beyond the term's profiled scale σ_c (as (a), fix round 3); the seen face is
         // within 2σ_s of the TRUTH (the points hold it once the support holds the far side). The round-0 σ_s bound is I7's, as a_isolated.
-        CHECK(std::abs(std::sin(on.s.yaw)) > std::sin(kQuarter));
+        CHECK(not_physically_quartered(on.s, t));                         // (WD1 fix round 3: the box, not its labels)
         CHECK(on.min_true >= -sig_c);
         CHECK(std::abs(near_face(on) - (t.cy - 0.5f * kW)) <= 2.0f * sig_s);
     }
@@ -347,7 +372,7 @@ int main(int argc, char** argv)
     {
         Truth t{-1.5f, -(0.05f + 0.5f * kW), kW, kD, -kHalfPi};
         t.clip_y = -0.25f;
-        Opts o; o.yaw_std = 0.05f; o.parallel = false;   // M5 isolated: see (m5)
+        Opts o; o.yaw_std = 0.05f; o.parallel = false; o.mode_prior = false;   // M5 isolated: see (m5); side-on (see Opts)
         const Result off = run(t, kW + 0.10f, kD, false, true, o), on = run(t, kW + 0.10f, kD, true, true, o);
         const auto near_face = [](const Result& r)
         { return r.s.cy - 0.5f * r.s.w * std::abs(std::sin(r.s.yaw)) - 0.5f * r.s.h * std::abs(std::cos(r.s.yaw)); };
@@ -357,7 +382,7 @@ int main(int argc, char** argv)
         const float sd_cy = std::sqrt(on.S(1, 1));
         std::printf("      near (seen) face y: BASE %+.4f AFTER %+.4f (truth %+.4f); |sin yaw| %.4f; |cy - truth| %.4f (sd_cy %.4f)\n",
                     near_face(off), near_face(on), t.cy - 0.5f * kW, std::abs(std::sin(on.s.yaw)), std::abs(on.s.cy - t.cy), sd_cy);
-        CHECK(std::abs(std::sin(on.s.yaw)) > std::cos(kQuarter));        // still side-on: the side, not the back, faces the wall
+        CHECK(not_physically_quartered(on.s, t));                         // still side-on as a BOX (WD1 fix round 3: not its labels)
         CHECK(off.min_true < -sig_c);                                     // BASE: the size prior puts it through the wall
         CHECK(on.min_true >= -sig_c);
         CHECK(std::abs(near_face(on) - (t.cy - 0.5f * kW)) <= 2.0f * sig_s);
@@ -369,6 +394,7 @@ int main(int argc, char** argv)
         constexpr float kD3 = 0.03f;
         const Truth t{-1.5f, -0.5f * kW, kW, kD, -kHalfPi};
         Opts o; o.yaw_std = 0.05f; o.volatility = true; o.shift = kD3; o.n = 200; o.trace = true; o.parallel = false;   // M5 isolated
+        o.mode_prior = false;   // side-on (see Opts)
         std::printf(" (f) side-on chair pushed %.2f m past the staged wall by its points, parked %d updates (move statistic on)\n", kD3, o.n);
         std::printf("    BASE (containment off):\n");
         const Result off = run(t, kW, kD, false, true, o);
@@ -521,15 +547,16 @@ int main(int argc, char** argv)
     // (m5) REVIEW M5, RESOLVED by the owner's ruling of 12-03 ("any face parallel", WD1 fix round 2): the chair of (a) with the
     //      attachment's parallel term ON. Before the ruling the residual par = u_x·n was at its MAXIMUM on a side-on body and turned it a
     //      quarter turn to back-on (recorded here as a known behaviour); the 90°-periodic par = (u_x·n)(u_x·t) has a minimum there.
-    //      Asserted (active): both runs stay side-on (|sin yaw| > sin 45°, i.e. no quarter turn).
+    //      Asserted (active): neither run turns the BOX a quarter (fix round 3: a w ↔ h relabel is the same box, not a turn).
     {
         const Truth t{-1.5f, -(0.05f + 0.5f * kW), kW, kD, -kHalfPi};
-        const Result off = run(t, kW, kD, false, true), on = run(t, kW, kD, true, true);
+        Opts om; om.mode_prior = false;   // the parallel term's own behaviour on a side-on body (see Opts)
+        const Result off = run(t, kW, kD, false, true, om), on = run(t, kW, kD, true, true, om);
         std::printf(" (m5) the side-on chair of (a) with the parallel term ON (M5 resolved: no quarter turn)\n");
         print("BASE (containment off)", off);
         print("AFTER", on);
-        CHECK(std::abs(std::sin(off.s.yaw)) > std::sin(kQuarter));
-        CHECK(std::abs(std::sin(on.s.yaw)) > std::sin(kQuarter));
+        CHECK(not_physically_quartered(off.s, t));                        // (WD1 fix round 3: the box, not its labels — the class
+        CHECK(not_physically_quartered(on.s, t));                         //  size prior may relabel w ↔ h, the same box)
     }
     // (d) mid-room
     {

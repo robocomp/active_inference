@@ -1245,6 +1245,11 @@ float CountableBelief::update_persistent_cycle(const CountableFrame& frame)
     // The camera mixture's wall component reads the wall shifted by the wall latent's current mean (F1.4, option A); WD1: and
     // turned by its direction mean (the door-clearance prior reads the same wall).
     point_wall_ = true_wall(frame.wall);
+    // WD1 fix round 3 (birth): the four-face mode prior on the BIRTH seed, before the first update's GN. A seed born from a free
+    // placement takes the cloud's principal axis, a quarter turn off on a near-square footprint as often as not; the first update's
+    // GN does not cross between modes (a quarter turn is a different basin), so the prior that decides the face toward the wall
+    // must act before it, as it does after every update (the MAP adoption at the end of this function). No-op without a wall.
+    if (point_wall_.ok and not first_update_done()) resolve_front_geometric();
     sanitize_covariance();
     const Eigen::Matrix<float, 6, 1> before = state_.vec();
     rc::ai::engine::FrameLatents<N> fl = frame_latents(frame);
@@ -1301,15 +1306,6 @@ FootprintMoment CountableBelief::footprint_moment(const std::vector<Eigen::Vecto
 
 // ─── FRONT (door) yaw resolver — sequential Bayes over the discrete door-facing modes ────────────
 
-// Which discrete yaw offsets the footprint leaves open (see the header): a clearly rectangular footprint is only
-// 180°-ambiguous; a near-square one leaves all four modes.
-std::array<bool, 4> CountableBelief::allowed_modes() const
-{
-    const float sum_wh = state_.w + state_.h;
-    const bool rect = sum_wh > 1e-4f and std::abs(state_.w - state_.h) / sum_wh > kRectAspect;
-    return {true, not rect, true, not rect};
-}
-
 // ─── Door CLEARANCE prior over the 4 modes (a door cannot open into a wall) ──────────────────────
 //
 // A bed stands with its BACK against a wall, so its door faces the room — it physically cannot face
@@ -1339,30 +1335,68 @@ std::array<float, 4> CountableBelief::door_clearance_logprior() const
         return lp;                                   // no room polygon ⇒ nothing to say about clearance
     constexpr float kHalfPi = 0.5f * static_cast<float>(M_PI);
     const auto wrap = [](float a) { return std::remainder(a, 2.0f * static_cast<float>(M_PI)); };
-    // ★CB1 (fix round 1, owner ruling 11-27): the wall prior decides ONLY between the held mode and its half-turn — front vs
-    // back — because only that pair is the same body to the points (a half-turn about the centre moves nothing the camera can
-    // separate on a symmetric body seen without its back). The quarter turns relabel w ↔ h, which the point fit CAN separate, so
-    // the prior says nothing about them (lp[1] = lp[3] = 0): a side-on body near a wall keeps its mode.
-    // The flush weight f is that of the pair's back faces: the larger of the held back face's and the half-turn's (back_centre()
-    // already picks the face away from the room interior, so with an interior the two coincide and f is BASE's; without one, a
-    // body held 180° wrong would otherwise read its front's gap). f is recomputed here from the CURRENT pose and staged wall.
+    // ★FOUR FACES (WD1 fix round 3; controller ruling under the owner's 12-03 "any face parallel"). The 90°-periodic parallel
+    // term no longer says which face is toward the wall, so this prior does, over all FOUR modes: mode k is the body turned
+    // k·π/2 (its w ↔ h relabelled on the quarter turns: the SAME box, apply_mode_rotation), and its door faces front_k:
+    //     lp_k = gain · weight · (front_k · n),   weight = π · f,
+    // i.e. the categorical over which face is toward the wall: BACK (front_k·n = +1, the CB1 mass), FRONT (−1, the clearance
+    // factor's penalty) and the two SIDES (front_k·n = 0: the neutral mass, between the two, of the same cosine — no new constant).
+    // The class p_against_wall (π, [prior.placement]; a class without one keeps f) and the clearance gain are the existing ones.
+    // Before this round (CB1, 11-27) lp[1] = lp[3] = 0 and only {held, half-turn} were scored, because the old parallel residual's
+    // side-on MAXIMUM decided the quarter turn; with the ruling nothing else does.
+    // f is the continuous proximity of the body to the staged wall: the largest flush weight over the four modes' back faces
+    // (CB1 took it over the held mode and its half-turn), recomputed from the CURRENT pose; → 0 mid-room, so a free-standing body
+    // gets no wall-derived preference among the four (no gate).
     const auto flush_of = [&](const CountableBeliefState& st)
     {
         const float rel = (back_centre(st) - point_wall_.p).dot(point_wall_.n) / std::max(1e-3f, params_.wall_reach_m);
         return std::exp(-rel * rel);                 // same mixture weight the wall-flush factor uses
     };
-    CountableBeliefState half = state_;
-    half.yaw = wrap(state_.yaw + 2.0f * kHalfPi);
-    const float flush = std::max(flush_of(state_), flush_of(half));
-    // The weight P(back toward the wall) = π · f: the class prior P(against a wall) ([prior.placement] p_against_wall, the chair's
-    // 0.5) times the continuous wall-proximity weight, → 0 as f → 0 (no gate). A class without a placement mixture keeps f (BASE).
+    float flush = 0.0f;
+    for (int k = 0; k < 4; ++k)
+    {
+        CountableBeliefState st = state_;
+        st.yaw = wrap(state_.yaw + static_cast<float>(k) * kHalfPi);
+        if (k % 2) std::swap(st.w, st.h);
+        flush = std::max(flush, flush_of(st));
+    }
     const float pi = params_.placement_p_against_wall;
     const float weight = pi >= 0.0f ? pi * flush : flush;
-    // the half-turn's front is exactly the held front reversed: one cosine, so lp[2] = −lp[0] with no rounding asymmetry
-    const Eigen::Vector2f front_dir(std::sin(state_.yaw), -std::cos(state_.yaw));   // door = local −Y
-    lp[0] = params_.door_clearance_gain * weight * front_dir.dot(point_wall_.n);
+    const float g = params_.door_clearance_gain * weight;
+    // front_k: the held front (door = local −Y) turned by k·π/2; the half-turn is exactly −front_0 and the quarter turns ±its
+    // perpendicular, written so that lp[2] = −lp[0] and lp[3] = −lp[1] with no rounding asymmetry
+    const Eigen::Vector2f front_dir(std::sin(state_.yaw), -std::cos(state_.yaw));
+    const Eigen::Vector2f front_q(-front_dir.y(), front_dir.x());   // front turned by +π/2
+    lp[0] = g * front_dir.dot(point_wall_.n);
+    lp[1] = g * front_q.dot(point_wall_.n);
     lp[2] = -lp[0];
+    lp[3] = -lp[1];
     return lp;
+}
+
+// WD1 fix round 3: the class SIZE prior's say on the quarter turns. A quarter turn relabels w ↔ h (the same box), so the data are
+// indifferent between mode k and the held one; what separates them is which extent the class calls the width:
+//     ls_k = log N(w_k; w̄, σ_w²) + log N(h_k; h̄, σ_h²) − (the same for the held labels),  (w_k, h_k) = (h, w) for odd k, 0 for even k,
+// the class means and stds of the size prior (prior_footprint_m / _std, depth_mean() / depth_std()). It replaces the fitted-aspect
+// switch allowed_modes() (|w − h|/(w + h) > kRectAspect ⇒ quarter turns forbidden), a THRESHOLD on the fitted state: a bed's 0.4 m
+// relabel costs hundreds of nats, so it never turns (as before), while a near-square class (nightstand 0.51 × 0.51) is free to.
+std::array<float, 4> CountableBelief::size_label_logprior() const
+{
+    std::array<float, 4> ls{0.0f, 0.0f, 0.0f, 0.0f};
+    const float sw = params_.prior_footprint_std, sh = params_.depth_std();
+    if (not (sw > 0.0f and sh > 0.0f)) return ls;
+    const float mw = params_.prior_footprint_m, mh = params_.depth_mean();
+    const auto nll = [&](float w, float h) { return 0.5f * ((w - mw) * (w - mw) / (sw * sw) + (h - mh) * (h - mh) / (sh * sh)); };
+    const float d = nll(state_.w, state_.h) - nll(state_.h, state_.w);
+    ls[1] = ls[3] = d;
+    return ls;
+}
+
+std::array<float, 4> CountableBelief::mode_logprior() const
+{
+    const auto lp = door_clearance_logprior();
+    const auto ls = size_label_logprior();
+    return {lp[0] + ls[0], lp[1] + ls[1], lp[2] + ls[2], lp[3] + ls[3]};
 }
 
 // Adopt whichever door mode the accumulated appearance evidence PLUS the clearance prior favours, with no new
@@ -1371,12 +1405,11 @@ std::array<float, 4> CountableBelief::door_clearance_logprior() const
 bool CountableBelief::resolve_front_geometric()
 {
     if (params_.symmetric) return false;   // K2c: every mode is the same body — nothing to resolve
-    const auto lp = door_clearance_logprior();
-    const std::array<bool, 4> allowed = allowed_modes();
+    const auto lp = mode_logprior();   // WD1 fix round 3: the four-face wall prior + the size prior's label term (no allowed-mode switch)
     int kbest = 0;
     float best = front_acc_[0] + lp[0];
     for (int k = 1; k < 4; ++k)
-        if (allowed[k] and front_acc_[k] + lp[k] > best) { best = front_acc_[k] + lp[k]; kbest = k; }
+        if (front_acc_[k] + lp[k] > best) { best = front_acc_[k] + lp[k]; kbest = k; }
     if (kbest == 0)
         return false;
     apply_mode_rotation(kbest);
@@ -1580,7 +1613,6 @@ bool CountableBelief::resolve_front(const FrontCue& cue, float evidence_weight)
     const float novelty   = remaining / (remaining + budget);
     const float w_eff     = w * novelty;
     front_view_spent_[bin] += w_eff;   // charge the bin what this frame actually contributed
-    const std::array<bool, 4> allowed = allowed_modes();
 
     // Accumulate evidence for EVERY candidate: the alignment of that mode's door normal (local −Y rotated by the
     // candidate yaw ψ_k) with the observed door bearing. Door local −Y ⇒ room dir R(ψ)·(0,−1)=(sinψ,−cosψ).
@@ -1614,11 +1646,11 @@ bool CountableBelief::resolve_front(const FrontCue& cue, float evidence_weight)
     // Score = accumulated APPEARANCE evidence + the geometric CLEARANCE prior (a door cannot open into the wall
     // this bed is attached to). Same currency (nats), so they simply add; the prior is recomputed here rather
     // than accumulated, so it never saturates.
-    const auto lp = door_clearance_logprior();
+    const auto lp = mode_logprior();   // WD1 fix round 3: the four-face wall prior + the size prior's label term
     int kbest = 0;
     float best = front_acc_[0] + lp[0];
     for (int k = 1; k < 4; ++k)
-        if (allowed[k] and front_acc_[k] + lp[k] > best) { best = front_acc_[k] + lp[k]; kbest = k; }
+        if (front_acc_[k] + lp[k] > best) { best = front_acc_[k] + lp[k]; kbest = k; }
     if (kbest == 0)
         return false;   // current believed door direction still best-explained by appearance + clearance
 
@@ -1633,16 +1665,13 @@ bool CountableBelief::resolve_front(const FrontCue& cue, float evidence_weight)
 std::array<float, 4> CountableBelief::front_posterior() const
 {
     if (params_.symmetric) return {1.0f, 0.0f, 0.0f, 0.0f};   // K2c: the four modes are one body (a point mass on the held one)
-    const std::array<bool, 4> allowed = allowed_modes();
-    const auto lp = door_clearance_logprior();   // the SAME score resolve_front decides on (evidence + prior)
+    const auto lp = mode_logprior();   // the SAME score resolve_front decides on (evidence + the four-face prior + size labels)
     std::array<float, 4> s{};
     for (int k = 0; k < 4; ++k) s[k] = front_acc_[k] + lp[k];
     std::array<float, 4> p{};
-    float mx = -std::numeric_limits<float>::infinity();
-    for (int k = 0; k < 4; ++k) if (allowed[k]) mx = std::max(mx, s[k]);
+    const float mx = *std::max_element(s.begin(), s.end());
     float sum = 0.0f;
-    for (int k = 0; k < 4; ++k) { p[k] = allowed[k] ? std::exp(s[k] - mx) : 0.0f; sum += p[k]; }
-    if (sum <= 0.0f) { for (int k = 0; k < 4; ++k) p[k] = allowed[k] ? 0.5f : 0.0f; return p; }
+    for (int k = 0; k < 4; ++k) { p[k] = std::exp(s[k] - mx); sum += p[k]; }
     for (float& v : p) v /= sum;
     return p;
 }

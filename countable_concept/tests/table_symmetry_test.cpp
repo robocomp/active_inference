@@ -169,6 +169,9 @@ int main()
     {
         rc::CountableBeliefParams p;
         p.symmetric = sym;
+        // WD1 fix round 3: the quarter turns are scored by the CLASS size prior (size_label_logprior), not the fitted aspect, so the
+        // fixture states the class it is: a 1.60 x 0.90 rectangle (std 0.05) — the w ↔ h relabel then costs ~1.6e3 nats
+        p.prior_footprint_m = 1.60f; p.prior_depth_m = 0.90f; p.prior_footprint_std = 0.05f;
         rc::CountableBelief b(rc::CountableBeliefState{0.7f, -0.4f, 0.74f, 1.60f, 0.90f, 0.3f}, p);
         const auto post = b.front_posterior();
         const float within = b.covariance()(5, 5), reported = b.yaw_marginal_var();
@@ -187,7 +190,7 @@ int main()
             CHECK(not b.resolve_front_geometric());
         }
         else
-        {   // rectangle (|w−h|/(w+h) = 0.28): modes {0, π} undecided at ½ each ⇒ + (π/2)² = π²/4 (float rounding of ~2.47 ≪ 1e-5)
+        {   // rectangle class: modes {0, π} undecided at ½ each, the quarter turns at e^(−1.6e3) ⇒ + (π/2)² = π²/4 (float rounding ≪ 1e-5)
             CHECK(std::abs((reported - within) - std::numbers::pi_v<float> * std::numbers::pi_v<float> / 4.0f) < 1e-5f);
             CHECK(rotated);
         }
