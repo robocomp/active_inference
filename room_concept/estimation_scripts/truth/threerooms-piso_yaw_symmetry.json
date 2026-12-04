@@ -1,0 +1,9 @@
+{
+ "world": "worlds/piso/threerooms-piso.wbt",
+ "world_sha256": "e6982bb525abf17f1e1ba03b0ace81ad7585477bb70e4bce043017e6b73e3337",
+ "meaning": "yaw graded modulo period_deg for these objects (registered list; not inferred from results). Every other object: full 360.",
+ "objects": {
+  "TABLE_1": 180,
+  "TABLE_1B": 180
+ }
+}

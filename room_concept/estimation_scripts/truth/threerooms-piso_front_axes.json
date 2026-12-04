@@ -1,0 +1,134 @@
+{
+ "world": "worlds/piso/threerooms-piso.wbt",
+ "world_sha256": "e6982bb525abf17f1e1ba03b0ace81ad7585477bb70e4bce043017e6b73e3337",
+ "world_note": "the working copy on disk 2026-12-04 (uncommitted DEF additions over webots-shadow HEAD c7f96bd3...): the file batch 1 was graded on",
+ "meaning": "back_local = the object's LOCAL axis (node frame, before yaw) on which its class's back face lies: chair backrest, bed headboard, toilet tank, nightstand back panel, fridge/hood the side away from the door/opening. Tables: a convention axis (symmetric class). key = the DEF when the world has one, else the Webots name.",
+ "objects": [
+  {
+   "key": "TABLE_1",
+   "def": "TABLE_1",
+   "name": "Table1",
+   "cls": "table",
+   "back_local": "-x",
+   "old_nearest_wall_rule": "-x",
+   "source": "convention only: symmetric class (table, c2v); = the old rule, so the base grade is unchanged"
+  },
+  {
+   "key": "TABLE_1B",
+   "def": "TABLE_1B",
+   "name": "Table1(1)",
+   "cls": "table",
+   "back_local": "+x",
+   "old_nearest_wall_rule": "+x",
+   "source": "convention only: symmetric class (table, c2v); = the old rule, so the base grade is unchanged"
+  },
+  {
+   "key": "FRIDGE_0",
+   "def": "FRIDGE_0",
+   "name": "Fridge",
+   "cls": "refrigerator",
+   "back_local": "+x",
+   "old_nearest_wall_rule": "+x",
+   "source": "renders of the base world (door/drawer face toward the room; back against the wall)"
+  },
+  {
+   "key": "HOOD_0",
+   "def": "HOOD_0",
+   "name": "KitchenHood",
+   "cls": "hood",
+   "back_local": "-x",
+   "old_nearest_wall_rule": "-x",
+   "source": "renders of the base world (door/drawer face toward the room; back against the wall)"
+  },
+  {
+   "key": "CHAIR_0",
+   "def": "CHAIR_0",
+   "name": "Chair",
+   "cls": "chair",
+   "back_local": "-x",
+   "old_nearest_wall_rule": "-x",
+   "source": "PROTO mesh: the side of the vertices in the top quarter of the height (backrest / headboard / tank)"
+  },
+  {
+   "key": "CHAIR_4",
+   "def": "CHAIR_4",
+   "name": "chair(4)",
+   "cls": "chair",
+   "back_local": "-x",
+   "old_nearest_wall_rule": "-x",
+   "source": "PROTO mesh: the side of the vertices in the top quarter of the height (backrest / headboard / tank)"
+  },
+  {
+   "key": "CHAIR_1",
+   "def": "CHAIR_1",
+   "name": "chair(1)",
+   "cls": "chair",
+   "back_local": "-x",
+   "old_nearest_wall_rule": "-x",
+   "source": "PROTO mesh: the side of the vertices in the top quarter of the height (backrest / headboard / tank)"
+  },
+  {
+   "key": "CHAIR_3",
+   "def": "CHAIR_3",
+   "name": "chair(3)",
+   "cls": "chair",
+   "back_local": "-x",
+   "old_nearest_wall_rule": "-x",
+   "source": "PROTO mesh: the side of the vertices in the top quarter of the height (backrest / headboard / tank)"
+  },
+  {
+   "key": "CHAIR_5",
+   "def": "CHAIR_5",
+   "name": "chair(5)",
+   "cls": "chair",
+   "back_local": "-x",
+   "old_nearest_wall_rule": "-x",
+   "source": "PROTO mesh: the side of the vertices in the top quarter of the height (backrest / headboard / tank)"
+  },
+  {
+   "key": "CHAIR_2",
+   "def": "CHAIR_2",
+   "name": "chair(2)",
+   "cls": "chair",
+   "back_local": "-x",
+   "old_nearest_wall_rule": "-x",
+   "source": "PROTO mesh: the side of the vertices in the top quarter of the height (backrest / headboard / tank)"
+  },
+  {
+   "key": "BED_1",
+   "def": "BED_1",
+   "name": "bed(1)",
+   "cls": "bed",
+   "back_local": "-x",
+   "old_nearest_wall_rule": "-x",
+   "source": "PROTO mesh: the side of the vertices in the top quarter of the height (backrest / headboard / tank)"
+  },
+  {
+   "key": "NIGHTSTAND_L",
+   "def": "NIGHTSTAND_L",
+   "name": "nightstand_bed1_left",
+   "cls": "nightstand",
+   "back_local": "+y",
+   "old_nearest_wall_rule": "+y",
+   "source": "renders of the base world (door/drawer face toward the room; back against the wall)"
+  },
+  {
+   "key": "NIGHTSTAND_R",
+   "def": "NIGHTSTAND_R",
+   "name": "nightstand_bed1_right",
+   "cls": "nightstand",
+   "back_local": "+y",
+   "old_nearest_wall_rule": "+y",
+   "source": "renders of the base world (door/drawer face toward the room; back against the wall)"
+  },
+  {
+   "key": "TOILET_1",
+   "def": "TOILET_1",
+   "name": "Toilet",
+   "cls": "toilet",
+   "back_local": "-x",
+   "old_nearest_wall_rule": "-x",
+   "source": "PROTO mesh: the side of the vertices in the top quarter of the height (backrest / headboard / tank)"
+  }
+ ]
+}
