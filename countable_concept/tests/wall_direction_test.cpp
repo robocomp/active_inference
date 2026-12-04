@@ -27,7 +27,8 @@
 //  (1) YAW SELF-CONSISTENCY AT FIRST SIGHTING (WD3; OC1's synthetic moved into the suite as a CONSISTENCY test, not as evidence).
 //      N = 200 seeds, the true alignment ε ~ N(0, σ_a²) at the class prior, φ ~ N(0, σ_φ²) and δ ~ N(0, σ_off²) from the room's prior.
 //      Yaw NEES/DOF (1 DOF: e²/P_yy) inside the two-sided 99 % χ² interval of an N-sample mean, for (i) the stand-in corner σ 0.02 m
-//      and (ii) the 0.06 m publish bar. σ_dir = 0 (the W = 1 latent) on the same draws is printed.
+//      and (ii) the 0.06 m publish bar — both asserted: the room-axis prior marginalises the staged wall's φ (WD3 fix round 1,
+//      review I2). σ_dir = 0 (the W = 1 latent) on the same draws is printed.
 //  (1r) THE REVERSE: the same with ε at 0.29° (σ_m/L, a world aligned tighter than the 3° prior): yaw NEES/DOF < 1 (the model is
 //      under-confident there; asserted < 1 and reported).
 //  (2) COMMON MODE. Two boxes on the same wall at s = ±1.2 m, each its own belief (the latent is per instance), the SAME δ, φ per seed:
@@ -65,8 +66,8 @@ constexpr float kW = 0.50f, kD = 0.40f, kH = 0.60f, kL = 4.0f;
 float kSigmaN = 0.05f;   // per-point noise std of the graded scene (set per scene in main)
 int   kUpdates = 1;      // parked updates of the graded scene
 bool  g_no_wall = false; // the data channel alone: no wall staged (diagnostic)
-constexpr float kStandoff = 0.03f, kStandoffStd = 0.02f, kSigmaM = 0.02f;
-constexpr float kSigmaAlign = 3.0f * float(M_PI) / 180.0f;   // [prior.alignment] std_deg = 3.0 (nightstand manifest; uncited, flagged)   // nightstand [prior.attachment]; the corner stand-in
+constexpr float kStandoff = 0.03f, kStandoffStd = 0.02f, kSigmaM = 0.02f;   // nightstand [prior.attachment]; the corner stand-in
+constexpr float kSigmaAlign = 3.0f * float(M_PI) / 180.0f;   // [prior.alignment] std_deg = 3.0 (nightstand manifest; uncited, flagged)
 const std::vector<Eigen::Vector2f> kRoom{{-2.0f, -3.0f}, {2.0f, -3.0f}, {2.0f, 0.0f}, {-2.0f, 0.0f}};
 const Eigen::Vector2f kN(0.0f, -1.0f), kT(-1.0f, 0.0f), kRef(0.0f, 0.0f), kInterior(0.0f, -1.5f);
 
@@ -310,9 +311,9 @@ int main(int argc, char** argv)
                     c.name, c.sigma_dir, kSeeds, r.after, r.base, lo, hi);
         std::printf("     rms yaw error %.5f rad; rms reported sigma_yaw AFTER %.5f, BASE %.5f; AFTER GN converged %d/%d; data alone (no wall) NEES %.3f\n",
                     r.rms, r.sd_after, r.sd_base, r.conv, kSeeds, r.data_only);
-        // (i) asserted. (ii) printed: since WD3 the room-axis prior's axis is the STAGED outline's, whose direction error φ the prior does
-        // not carry; at the publish-bar σ_φ (1.2°, against the class 3°) that unmodelled share shows (measured 1.31). Reported.
-        if (&c == &cfgs[0]) CHECK(r.after >= lo and r.after <= hi);
+        // Both asserted. WD3 fix round 1 (review I2): the room-axis prior is evaluated through the wall direction latent (its axis is
+        // the staged outline's, which carries φ), so its yaw variance is σ_a² + var φ; before that, (ii) read 1.31 (φ unmodelled).
+        CHECK(r.after >= lo and r.after <= hi);
         CHECK(r.conv == kSeeds);                                             // (review M3) every graded update reached its mode
     }
     {   // (1r) the reverse: the world aligned TIGHTER than the prior (ε at σ_m/L = 0.29°, the retired parallel term's stand-in)
@@ -388,9 +389,10 @@ int main(int argc, char** argv)
             const double dP = std::abs(double(o.Pyy) - ref.Pyy) / ref.Pyy;
             const double d = std::max(dth, dP);
             std::printf("  sigma_dir %.0e: |dtheta| %.2e |dPyy|/Pyy %.2e;", double(sd), dth, dP);
-            // O(σ²) below the nonlinear range, down to the solver's resolution (the GN stop rule accepts θ within tol_sigma·σ; 1e-5 is
-            // the bound the header states). WD3: without the parallel term σ_dir barely reaches θ (1.7e-4 at σ_dir 1e-2), so the
-            // sequence reaches that floor at once.
+            // O(σ²) below the nonlinear range, down to the solver's resolution. The floor is 1e-5 (the bound the header states), not
+            // 1e-6 (review M5, justified): at σ_dir → 0 the measured remainder is θ ~1e-6 and |ΔP_yy|/P_yy 2.7e-6 — the GN stop rule
+            // (θ accepted within tol_sigma·σ) and the float covariance mirror. Since WD3 fix round 1 σ_dir reaches yaw through the
+            // room-axis prior again, so the per-decade fall is exercised on 1e-2 → 1e-3 → 1e-4 (measured ×96, ×14) before the floor.
             if (prev < 1e-3 and not (d <= 0.1 * prev or d < 1e-5)) monotone = false;
             prev = d; last = d;
         }

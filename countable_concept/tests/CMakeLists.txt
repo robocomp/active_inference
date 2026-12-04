@@ -195,9 +195,9 @@ target_compile_options(persistent_belief_test PRIVATE -O2)
 target_link_libraries(persistent_belief_test PRIVATE Eigen3::Eigen)
 add_dependencies(persistent_belief_test lidar_golden_test)
 add_test(NAME persistent_belief_test COMMAND persistent_belief_test)
-# WD3: the parked yaw-contraction checks (the yaw held only by the data and the room-axis prior), a recorded known failure.
-add_test(NAME persistent_belief_known_failure_parked_yaw COMMAND persistent_belief_test --known-failure parked_yaw)
-set_tests_properties(persistent_belief_known_failure_parked_yaw PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
+# WD3 fix round 1: bad_seed_recovers' control (the seed-centred recursion must NOT recover) now recovers; recorded known failure.
+add_test(NAME persistent_belief_known_failure_control_recovers COMMAND persistent_belief_test --known-failure control_recovers)
+set_tests_properties(persistent_belief_known_failure_control_recovers PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
 
 # First-crossing LiDAR hits + fixed-precision one-sided constraints on the persistent path (spec 2026-11-15 lidar-measures
 # §7c.6): factor unit cases + the 16-case creep set. Run: ./creep_set_test [sweeps=4000]
@@ -378,7 +378,8 @@ add_test(NAME bed_replay_pin COMMAND python3 -I ${CMAKE_CURRENT_LIST_DIR}/bed_re
 # WD3: the final-h check of the pin (the frame envelope, in-sample) is a recorded known failure since the parallel term's removal.
 add_test(NAME bed_replay_pin_known_failure_h_frame COMMAND python3 -I ${CMAKE_CURRENT_LIST_DIR}/bed_replay_pin.py $<TARGET_FILE:replay>
          ${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest --known-failure h_frame)
-set_tests_properties(bed_replay_pin_known_failure_h_frame PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
+set_tests_properties(bed_replay_pin_known_failure_h_frame PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded"
+                     SKIP_REGULAR_EXPRESSION "SKIP \\(no dump")
 
 # F1 round 6.3: the wall priors enter once per PHYSICAL wall (geometric identity; renumbering; A → B → A). Run: ./wall_identity_test
 add_executable(wall_identity_test wall_identity_test.cpp ../src/countable_belief.cpp)

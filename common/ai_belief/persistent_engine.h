@@ -470,6 +470,14 @@ public:
                                                   VecNf& b, double* E) {
         cm.accumulate_containment(s, f, wo, I, b, E);
     };
+    // WD3 fix round 1 (review I2): the model's ROOM-AXIS prior, a channel on yaw measured relative to the staged wall's TRUE direction,
+    // i.e. at θ + B_axis b with B_axis the wall direction latent's yaw entry only (−1 on (kYaw, φ); zero without a direction latent or a
+    // staged wall). Its axis is read from the staged outline, which carries the staged wall's direction error φ, so the prior's yaw
+    // marginal is σ_axis² + var φ — the reported yaw carries the wall-direction error again, with no new constant. Information kept in
+    // P (a class prior entered once, as the model decides). Absent ⇒ the model keeps the room axis in its θ-only channel.
+    static constexpr bool kAxis = requires(const M& cm, const State& s, const Frame& f, MatNf& I, VecNf& b, double* E) {
+        cm.accumulate_axis_prior(s, f, I, b, E);
+    };
     // A sensor channel's information on q (NP > 0): the (u, q) cross block, the q block, and the q gradient (bd's sign convention).
     struct QInfo
     {
@@ -849,6 +857,7 @@ public:
         bool wall_enter = false;
         WallAnchor wall_pending;                                           // N2: the wall whose priors this update enters
         Eigen::Matrix<double, N, K> B_w = Eigen::Matrix<double, N, K>::Zero();
+        Eigen::Matrix<double, N, K> B_axis = Eigen::Matrix<double, N, K>::Zero();   // WD3 I2 (see kAxis)
         if constexpr (W > 0)
         {
             const WallAnchor a = m.wall_anchor(f);
@@ -899,6 +908,7 @@ public:
             }
             if (wall_set_)
             {
+                if constexpr (W == 2 and kYaw >= 0) B_axis(kYaw, kWall + 1) = -1.0;   // WD3 I2: the room axis turns with φ
                 B_w(0, kWall) = -wall_.n.x(); B_w(1, kWall) = -wall_.n.y();
                 if constexpr (W == 2)
                 {   // WD1: φ turns the object about the reference point, the inverse rigid motion (see the header): (v_y, −v_x, …, −1)
@@ -980,6 +990,13 @@ public:
                     m.accumulate_wall_prior(S(th + B_w * bb), f, Iw, bw, nullptr);
                     Chan c; c.info = pu::marginalise_fresh<N>(Iw, bw, MatN::Zero()); c.B = B_w; channels.push_back(c);
                 }
+            if constexpr (kAxis)
+            {   // WD3 I2: the room-axis prior on yaw relative to the staged wall's true direction (see kAxis)
+                MatN Ia = MatN::Zero(); VecN ba = VecN::Zero();
+                m.accumulate_axis_prior(S(th + B_axis * bb), f, Ia, ba, nullptr);
+                if (not Ia.isZero(0.0f) or not ba.isZero(0.0f))
+                { Chan c; c.info = pu::marginalise_fresh<N>(Ia, ba, MatN::Zero()); c.B = B_axis; channels.push_back(c); }
+            }
             n_info = channels.size();                                      // the channels whose information the posterior keeps
             if constexpr (kContainment)
             {   // CW1: the prior's support on θ, LAST, so chans_info() can leave it out of P (see the hook's note and Step 4).
@@ -1035,6 +1052,11 @@ public:
                     MatN Iw = MatN::Zero(); VecN bw = VecN::Zero();
                     m.accumulate_wall_prior(S(th + B_w * bb), f, Iw, bw, &E);
                 }
+            if constexpr (kAxis)
+            {
+                MatN Ia = MatN::Zero(); VecN ba = VecN::Zero();
+                m.accumulate_axis_prior(S(th + B_axis * bb), f, Ia, ba, &E);
+            }
             if constexpr (kContainment)
             {   // at the decoupled state of the current linearisation (κ of the last build, see there)
                 MatN Ic = MatN::Zero(); VecN bc = VecN::Zero();

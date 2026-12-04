@@ -18,7 +18,9 @@ DUMP = '/home/pbustos/robocomp/components/active_inference/room_concept/estimati
 replay, mdir = sys.argv[1], sys.argv[2]
 dump = sys.argv[3] if len(sys.argv) > 3 and not sys.argv[3].startswith('--') else DUMP
 if not os.path.exists(dump):
-    print(f'bed_replay_pin: SKIP (no dump at {dump})'); sys.exit(0)
+    # IN-SAMPLE pin: gated on a recorded dump (objects_replay1). Without it both the pin and its h_frame known failure SKIP (ctest
+    # SKIP_REGULAR_EXPRESSION), rather than the known failure failing on a machine that has no dump (WD3 review M4).
+    print(f'bed_replay_pin: SKIP (no dump at {dump}; in-sample pin)'); sys.exit(0)
 
 std_so = None
 for line in open(os.path.join(mdir, 'bed.concept.toml')):

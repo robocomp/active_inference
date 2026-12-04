@@ -752,10 +752,20 @@ void CountableEngineModel::accumulate_camera_extra(const State& s, const Frame& 
 // (accumulate_wall_prior, F1.4) — the no-cross hinge re-entered here on every update pinned a parked toilet to the millimetre.
 void CountableEngineModel::accumulate_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
 {
+    b->accumulate_short_height(s, Id, bd, /*fixed_precision*/ true, E);
+}
+
+// WD3 fix round 1 (review I2): the room axis (once per anchor, T6-1, on an admissible camera frame), as the engine's axis channel —
+// evaluated at θ + B_axis b, i.e. on yaw relative to the staged wall's TRUE direction (persistent_engine.h kAxis). The axis comes from
+// the staged outline, which carries the staged wall's direction error φ; marginalising φ makes the prior's yaw variance σ_axis² + var φ,
+// so the reported yaw carries the wall-direction error that the retired parallel term used to carry (no new constant). ⚠ The axis is
+// the whole outline's, read here as the staged wall's direction: exact for a room whose walls share one direction error, an
+// over-statement of the axis error when the edges' errors are independent (the axis then averages them).
+void CountableEngineModel::accumulate_axis_prior(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
+{
     const bool admissible = not f.points.empty() and not f.lidar_only;
     if (admissible and not b->size_prior_off_ and f.room_axis_ok and not b->axis_prior_added_)
         b->accumulate_room_axis(s, f, Id, bd, E);
-    b->accumulate_short_height(s, Id, bd, /*fixed_precision*/ true, E);
 }
 
 namespace
@@ -963,6 +973,8 @@ void CountableEngineModel::accumulate_containment(const State& s, const Frame& f
 static_assert(rc::ai::engine::PersistentEngine<CountableEngineModel>::kContainment
               and rc::ai::engine::PersistentEngine<CountableEngineModelBox>::kContainment,
               "CW1: the countable model's accumulate_containment no longer matches the engine's hook (it would silently switch off)");
+static_assert(rc::ai::engine::PersistentEngine<CountableEngineModel>::kAxis and rc::ai::engine::PersistentEngine<CountableEngineModelBox>::kAxis,
+              "WD3 I2: the countable model's accumulate_axis_prior no longer matches the engine's hook (the room axis would vanish)");
 
 // Test hook (set_first_crossing_for_test): the 7c.6 first-crossing factor of f.lidar / f.lidar_extra in place of the beam set.
 bool CountableEngineModel::accumulate_lidar_override(const State& s, const Frame& f, Mat6* Id, Vec6* bd, double* E) const

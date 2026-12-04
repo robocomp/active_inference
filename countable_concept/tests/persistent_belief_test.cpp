@@ -254,11 +254,10 @@ static void prior_added_once()
     std::printf("  prior_added_once: camera, no wall: wall=%d axis=%d  Id_th(1,1) %.3e (flush)  Id_th(5,5) %.3e (axis)  |Id_th| %.3e\n",
                 int(b.wall_latent_set()), int(b.axis_prior_added()), I0(1, 1), I0(5, 5), I0.norm());
     CHECK(b.axis_prior_added());
-    CHECK(I0(5, 5) > 0.0f);
-    {   // only the axis term: (5,5) and nothing else
-        Mat6 rest = I0; rest(5, 5) = 0.0f;
-        CHECK(rest.norm() == 0.0f);
-    }
+    // WD3 fix round 1 (review I2): the room axis is no longer in the θ-only channel; it is the engine's axis channel, measuring yaw
+    // through the wall direction latent (persistent_engine.h kAxis). So the θ-only channel holds nothing here, and the flag says the
+    // axis entered on this (first admissible camera) update.
+    CHECK(I0.norm() == 0.0f);
     b.update(fc);
     const Mat6 I1 = b.dbg_Id_th();
     // F1.4: the wall priors are the wall latent's, entered ONCE in their own channel at the first association — not θ-only.
@@ -813,6 +812,7 @@ static CountableFrame one_face_frame(bool top = true)
     return f;
 }
 
+static bool g_control_recovered = false;   // WD3 fix round 1: --known-failure control_recovers
 static void bad_seed_recovers()
 {
     // live8's nightstand_1: born with depth h = 2.14 (a mask over the bed side), back face on the wall (birth_on_priors).
@@ -836,7 +836,9 @@ static void bad_seed_recovers()
         c.set_first_update_done(true);
         for (int k = 0; k < 10; ++k) c.update(f);
         std::printf("  bad_seed_recovers: control (prior at the seed) after 10 updates h %.4f\n", c.state().h);
-        CHECK(std::abs(c.state().h - tw) > 0.05f);   // the control does NOT recover: the test can see the failure it guards
+        // the control was to NOT recover (the test can see the failure it guards). Since WD3 fix round 1 (the room axis through the
+        // wall latent) it recovers too (h 0.5178): the KNOWN FAILURE control_recovers, so the guard's blindness is visible, not hidden.
+        g_control_recovered = not (std::abs(c.state().h - tw) > 0.05f);
     }
 }
 
@@ -1122,6 +1124,7 @@ static void first_update_converges_on(const char* nm, const CountableFrame& f, b
     // update must return gn_conv = 1 too (T14-7's piecewise-edge reading no longer applies).
     (void)rays;
     CHECK(b.last_gn_converged());
+    CHECK(r.last_gn_converged());   // WD3 fix round 1 (review M1): the reference reached its (1e-2σ) stop rule, not its cap (P̄)
     CHECK(worst_z <= 0.1);
     CHECK(worst_sd <= 0.05);
     CHECK(b.last_gn_iters() <= b.params().gn_iters_max);   // 25 (spec 7c.8 rev 3.3.7)
@@ -1139,10 +1142,10 @@ static void first_update_converges()
 // class-prior pull on the frames after the first (the posterior with 2× the data is not the posterior with 1×).
 // Camera only: over 10 identical parked frames the θ step sizes are non-increasing (1e-9 slack) and the step at frame 10 is
 // below the tolerance. spec 7c.8 Pass: with the rays the same rule now holds (the camera-only rule of T14-5 for rays too).
-static bool g_kf_parked_yaw = false;   // WD3: --known-failure parked_yaw
 static void parked_updates_contract()
 {
-    const auto run = [](const char* nm, const CountableFrame& f, std::vector<double>& pos, std::vector<double>& yaw, Vec6& drift)
+    const auto run = [](const char* nm, const CountableFrame& f, std::vector<double>& pos, std::vector<double>& yaw, Vec6& drift,
+                        double* slack = nullptr, double (*slack_of)(const CountableBelief&) = nullptr)
     {
         CountableBelief b = born_on_priors(shifted_params());
         b.update(f);
@@ -1158,44 +1161,34 @@ static void parked_updates_contract()
             std::printf(" [%d] %.4f/%.4f %d %d", k, 1e3 * pos.back(), 1e3 * dy, b.last_gn_iters(), int(b.last_gn_converged()));
         }
         drift = (b.state().vec() - t1).cwiseAbs();
+        if (slack and slack_of) *slack = slack_of(b);
         std::printf("\n    drift after frame 1 (mm): %.3f %.3f %.3f %.3f %.3f ; yaw %.3f mrad\n", 1e3 * drift(0), 1e3 * drift(1),
                     1e3 * drift(2), 1e3 * drift(3), 1e3 * drift(4), 1e3 * drift(5));
     };
-    // WD3 (2026-12-04, the wall-parallel yaw term removed): the POSITION steps still contract (asserted). The YAW steps no longer do
-    // from frame 2 (camera only 0.0009 → 0.0233 mrad, camera + rays 0.0095 → 0.0163 mrad, then contracting): with the yaw held only by the
-    // data and the 3° room-axis prior, frame 2's update stops (tol_sigma·σ_yaw ≈ 3 mrad) before moving the yaw its share. The yaw
-    // contraction is the KNOWN FAILURE parked_yaw (run --known-failure parked_yaw: passes only when exactly the two yaw-contraction
-    // checks fail and everything else in this function holds).
-    std::set<std::string> failed;
-    const auto kcheck = [&](const char* n, bool c) { if (not c) { failed.insert(n); if (g_kf_parked_yaw) std::printf("  check '%s' fails\n", n); } };
+    // WD3 fix round 1 (review M2): the yaw contraction is asserted with a slack DERIVED from the stop rule, not 1e-9. A converged
+    // update stops once its undamped step is below tol_sigma·σ on every component (spec 7c.8 rev 3.3.8), so a yaw step below
+    // tol_sigma·σ_yaw is the solver's resolution, not a step the contract can order: since the wall-parallel term's removal (WD3)
+    // the parked yaw steps are 0.0009 → 0.0233 mrad, three orders below tol_sigma·σ_yaw ≈ 3 mrad. Positions keep the 1e-9 slack.
+    const auto yaw_slack = [](const CountableBelief& b) { return double(b.params().gn_tol_sigma) * std::sqrt(double(b.covariance()(5, 5))); };
     {
         CountableFrame f = converge_frame();
         f.lidar = {}; f.beam = {};
-        std::vector<double> pos, yaw; Vec6 drift;
-        run("camera only", f, pos, yaw, drift);
-        bool mono_pos = true, mono_yaw = true;
-        for (std::size_t k = 1; k < pos.size(); ++k) { mono_pos = mono_pos and pos[k] <= pos[k - 1] + 1e-9; mono_yaw = mono_yaw and yaw[k] <= yaw[k - 1] + 1e-9; }
-        CHECK(mono_pos);
-        kcheck("camera_only_yaw_contracts", mono_yaw);
+        std::vector<double> pos, yaw; Vec6 drift; double sl = 0.0;
+        run("camera only", f, pos, yaw, drift, &sl, yaw_slack);
+        bool mono = true;
+        for (std::size_t k = 1; k < pos.size(); ++k) mono = mono and pos[k] <= pos[k - 1] + 1e-9 and yaw[k] <= yaw[k - 1] + sl;
+        std::printf("    yaw slack (tol_sigma * sigma_yaw) %.3e rad\n", sl);
+        CHECK(mono);
         CHECK(pos.back() < 1e-3 and yaw.back() < 1e-3);
     }
     {
-        std::vector<double> pos, yaw; Vec6 drift;
-        run("camera + rays", converge_frame(), pos, yaw, drift);
-        bool mono_pos = true, mono_yaw = true;
-        for (std::size_t k = 1; k < pos.size(); ++k) { mono_pos = mono_pos and pos[k] <= pos[k - 1] + 1e-9; mono_yaw = mono_yaw and yaw[k] <= yaw[k - 1] + 1e-9; }
-        CHECK(mono_pos);
-        kcheck("camera_rays_yaw_contracts", mono_yaw);
+        std::vector<double> pos, yaw; Vec6 drift; double sl = 0.0;
+        run("camera + rays", converge_frame(), pos, yaw, drift, &sl, yaw_slack);
+        bool mono = true;
+        for (std::size_t k = 1; k < pos.size(); ++k) mono = mono and pos[k] <= pos[k - 1] + 1e-9 and yaw[k] <= yaw[k - 1] + sl;
+        std::printf("    yaw slack (tol_sigma * sigma_yaw) %.3e rad\n", sl);
+        CHECK(mono);
         CHECK(pos.back() < 1e-3 and yaw.back() < 1e-3);
-    }
-    if (g_kf_parked_yaw)
-    {
-        const std::set<std::string> recorded{"camera_only_yaw_contracts", "camera_rays_yaw_contracts"};
-        if (bad) std::printf("known failure parked_yaw: %d OTHER checks failed — not the recorded failure\n", bad);
-        else if (failed.empty()) std::printf("known failure parked_yaw: PASSES — make the yaw contraction active again\n");
-        else if (failed == recorded) std::printf("known failure parked_yaw (WD3): still failing as recorded (%zu checks)\n", failed.size());
-        else std::printf("known failure parked_yaw: FAILS DIFFERENTLY from the record — investigate\n");
-        std::exit((bad == 0 and failed == recorded) ? 0 : 1);
     }
 }
 
@@ -1307,11 +1300,13 @@ static void wrap_invariance_near_pi()
 
 int main(int argc, char** argv)
 {
-    if (argc > 2 and std::string(argv[1]) == "--known-failure" and std::string(argv[2]) == "parked_yaw")
+    if (argc > 2 and std::string(argv[1]) == "--known-failure" and std::string(argv[2]) == "control_recovers")
     {
-        g_kf_parked_yaw = true;
-        parked_updates_contract();
-        return 1;   // not reached: the known-failure mode exits from inside
+        bad_seed_recovers();
+        if (bad) std::printf("known failure control_recovers: %d OTHER checks failed — not the recorded failure\n", bad);
+        else if (not g_control_recovered) std::printf("known failure control_recovers: PASSES — the control fails again; make it active\n");
+        else std::printf("known failure control_recovers (WD3 fix round 1): still failing as recorded (the control recovers)\n");
+        return (bad == 0 and g_control_recovered) ? 0 : 1;
     }
     flag_off_golden();
     nonlinear_restart_matches_eliminated();

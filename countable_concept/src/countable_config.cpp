@@ -72,6 +72,15 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     if (not rc::manifest::provenance_ok(manifest_path, out.concept_class))   // it has printed why
         throw CountableConfigError(std::format("{}: ★ the class manifest {} fails its provenance check — refusing to start\n",
                                                out.agent_name, manifest_path));
+    // WD3 (review M6): a manifest that still declares the retired wall-parallel precision is refused too, not silently ignored.
+    try
+    {
+        if (rc::manifest::parse_manifest(manifest_path).at_path("prior.attachment.parallel_precision"))
+            throw CountableConfigError(std::format("{}: the class manifest {} declares [prior.attachment] parallel_precision, a retired key (WD3: "
+                                                   "the wall-parallel yaw term was removed) — remove it\n", out.agent_name, manifest_path));
+    }
+    catch (const CountableConfigError&) { throw; }
+    catch (const std::exception&) {}   // an unreadable manifest is reported by the checks that need it
 
     const auto getf = [&](std::string_view k, float def, std::string_view what,
                           rc::cfg::Opts o = {}) { return reader.f(k, def, what, o); };

@@ -537,6 +537,8 @@ struct CountableEngineModel
     void accumulate_camera_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const;
     // the θ-only channel
     void accumulate_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E = nullptr) const;
+    // WD3 I2: the room axis, entered once, through the wall direction latent (persistent_engine.h kAxis)
+    void accumulate_axis_prior(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E = nullptr) const;
     // the wall latent (F1.4): one per (room, edge), and the wall priors it carries, entered once at s = θ + B_w b
     static constexpr int kWallLatents = 2;          // WD1: (δ, φ), the staged wall's offset and direction errors
     rc::ai::engine::WallAnchor wall_anchor(const Frame& f) const;

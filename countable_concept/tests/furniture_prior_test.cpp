@@ -65,10 +65,11 @@ int main(int argc, char** argv)
     std::set<std::string> failed;
     const auto kcheck = [&](const char* n, bool c) { if (not c) { failed.insert(n); if (kf) std::printf("  check '%s' fails\n", n); } };
     kcheck("front_faces_room", std::abs(f1) < 5.0f);
-    kcheck("height_and_cy", std::abs(s1.H - 0.62f) < 0.05f and std::abs(s1.cy + 0.255f) < 0.03f);
+    CHECK(std::abs(s1.H - 0.62f) < 0.05f);   // the height stays active (review M3: not bundled into the known failure)
+    kcheck("cy_in_front_of_wall", std::abs(s1.cy + 0.255f) < 0.03f);
     if (kf)
     {
-        const std::set<std::string> recorded{"front_faces_room", "height_and_cy"};
+        const std::set<std::string> recorded{"front_faces_room", "cy_in_front_of_wall"};
         if (bad) std::printf("known failure legacy_side_on: %d OTHER checks failed — not the recorded failure\n", bad);
         else if (failed.empty()) std::printf("known failure legacy_side_on: PASSES — I7 fixed? make it active again\n");
         else if (failed == recorded) std::printf("known failure legacy_side_on (review I7): still failing as recorded (%zu checks)\n", failed.size());
