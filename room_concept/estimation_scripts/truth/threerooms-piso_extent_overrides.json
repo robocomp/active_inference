@@ -1,0 +1,17 @@
+{
+ "world": "worlds/piso/threerooms-piso.wbt",
+ "world_sha256": "e6982bb525abf17f1e1ba03b0ace81ad7585477bb70e4bce043017e6b73e3337",
+ "meaning": "The graded box of an object where the registered rule is NOT the mesh layer box. Per object (key = the DEF, else the Webots name; the name is an alias). w = extent along the wall (the object's axis perpendicular to the back face), h = depth (an interval [lo, hi]: the scorer's existing h-interval rule scores an estimate inside it as zero error), H = the top above the floor. A class that REQUIRES an override (aba_geometry.OVERRIDE_CLASSES: the bed) is an error without an entry; any other class never reads this file.",
+ "objects": [
+  {
+   "key": "BED_1",
+   "def": "BED_1",
+   "name": "bed(1)",
+   "cls": "bed",
+   "w": 1.766,
+   "h": [2.09, 2.12],
+   "H": 0.72,
+   "source": "AuRo A3 (spec 2026-11-23 shared-engine, Graded quantities): w = frame union blanket outer, h = frame incl. headboard (an interval), H = blanket top. The mattress layer box of this node is 1.5712 x 1.9710, top 0.6087 (mesh_extents.layer_box): not the registered rule."
+  }
+ ]
+}

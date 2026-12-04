@@ -54,10 +54,6 @@ FRONT_CLEARANCE_M = 1.5                 # the brief: A is 1.5 m in front of the 
 B_ANGLE_RAD = math.pi / 4               # the brief: B is 45 deg round the object at the same range
 GRID_M = 0.01
 
-# AuRo A3 (spec "Graded quantities", 11-25): the bed's graded box is NOT the mattress mesh.
-BED_A3 = dict(w=1.766, h=(2.09, 2.12), H=0.72)
-
-
 def wrap(a):
     return (a + math.pi) % (2 * math.pi) - math.pi
 
@@ -103,6 +99,49 @@ def back_axis(wbt, key, front=None):
         except (OSError, ValueError, KeyError) as e: raise FrontAxisError(f'{wbt}: {type(e).__name__}: {e}') from e
     if key not in front: raise FrontAxisError(f'{key}: not in the front-axis registry of {wbt} (an object without an entry has no back face)')
     return _AXES[front[key]]
+
+
+# AuRo A3 (spec "Graded quantities", 11-25): the bed's graded box is NOT the mattress mesh. It is a REGISTERED OVERRIDE per world and per
+# node (truth/<stem>_extent_overrides.json, world_truth.extent_overrides), never a class constant: a constant would reach every bed of every world.
+OVERRIDE_CLASSES = ('bed',)         # the classes whose graded box REQUIRES an override entry; any other class never reads the file
+
+
+class ExtentOverrideError(LookupError):
+    """A class that requires a registered extent override has none for this object (no file, or no entry)."""
+
+
+def extent_override(wbt, keys, cls):
+    """dict(w, h=(lo, hi), H) for an object of a class in OVERRIDE_CLASSES, from world_truth.extent_overrides(wbt), looked up under each of
+    `keys` (DEF, then Webots name). None for any other class (the file is not even opened). A missing file or entry is an
+    ExtentOverrideError, not a fallback to the mesh."""
+    if cls not in OVERRIDE_CLASSES: return None
+    import world_truth as WT
+    try: ov = WT.extent_overrides(wbt)
+    except (OSError, ValueError, KeyError) as e: raise ExtentOverrideError(f'{wbt}: class {cls} requires an extent override: {type(e).__name__}: {e}') from e
+    for k in keys:
+        if k in ov: return ov[k]
+    raise ExtentOverrideError(f'{keys}: class {cls} requires an extent override and the registry of {wbt} has no entry for it')
+
+
+class YawSymmetryError(LookupError):
+    """The world has no registered yaw-symmetry file, or it names a period the scorers have no group for."""
+
+
+def yaw_symmetry_of(wbt, defn, nm):
+    """The [shape] symmetry of one object FROM THE REGISTRY (world_truth.yaw_symmetry: {key: period_deg}; keys are DEFs), not from the class
+    manifest: 180 -> 'c2v' (a rectangle: yaw modulo 180, the w<->h image at 90 included in the scorers' c2v), absent -> 'none' (full 360).
+    The object is looked up under its `defn`, its Webots name `nm`, and the DEF of any graded-class node of that name."""
+    import mesh_extents as M, world_truth as WT
+    try: reg = WT.yaw_symmetry(wbt)
+    except (OSError, ValueError, KeyError) as e: raise YawSymmetryError(f'{wbt}: {type(e).__name__}: {e}') from e
+    txt = open(wbt).read()
+    # the DEFs of the node(s) called `nm`: candidates are the DEF chunks that mention the name, confirmed by parsing the node itself
+    cands = [m.group(1) for m in re.finditer(r'DEF (\w+) \w+ \{', txt) if f'name "{nm}"' in txt[m.start():m.start() + 6000]]
+    keys = {defn, nm} | {d for d in cands if (lambda n: n is not None and M._name(n) == nm)(M.def_node(wbt, d))}
+    per = {reg[k] for k in keys if k in reg}
+    if not per: return 'none'
+    if per == {180.0}: return 'c2v'
+    raise YawSymmetryError(f'{defn}: registered yaw period {sorted(per)} deg has no symmetry group here (only 180 -> c2v)')
 
 
 # ------------------------------------------------------------------------------------------------ the room and its furniture
@@ -157,7 +196,8 @@ def footprints(wbt):
         try:
             cls = M.classify(n)
             if cls == 'bed':
-                g = box(-BED_A3['h'][1] / 2, -BED_A3['w'] / 2, BED_A3['h'][1] / 2, BED_A3['w'] / 2)   # local x = length
+                ov = extent_override(wbt, (nm,), 'bed')
+                g = box(-ov['h'][1] / 2, -ov['w'] / 2, ov['h'][1] / 2, ov['w'] / 2)   # local x = length
                 out.append((nm, F.place(g, x, y, yaw))); return
             if cls is not None:
                 b = M.layer_box(cls, n, wbt)
@@ -237,7 +277,8 @@ def object_truth(wbt, defn, live=False, front=None):
     along_x = abs(float(lx_dir @ back)) >= abs(float(np.array([-math.sin(yaw), math.cos(yaw)]) @ back))
     h_mesh, w_mesh = (b[0], b[1]) if along_x else (b[1], b[0])
     if cls == 'bed':
-        w, h, H, src = BED_A3['w'], BED_A3['h'], BED_A3['H'], 'AuRo A3 (spec Graded quantities): frame u blanket w, frame+headboard h, blanket top H'
+        ov = extent_override(wbt, (defn, nm), 'bed')
+        w, h, H, src = ov['w'], ov['h'], ov['H'], 'registered extent override (AuRo A3, spec Graded quantities): frame u blanket w, frame+headboard h, blanket top H'
     else:
         w, h, H, src = w_mesh, (h_mesh, h_mesh), z + b[3], f'mesh layer ({M.__name__}.layer_box)'
     # vertical span as the engine publishes it (countable_vertical_span.h): H = the body's TOP above the floor for every class;
@@ -249,13 +290,8 @@ def object_truth(wbt, defn, live=False, front=None):
         # the table stands on the floor: z0 = 0; its graded layer is the TOP slab (mesh_extents: the vertices above the largest
         # z gap), so H = the top surface and the slab's underside gives the top_under proportion the engine infers (context)
         extra['top'] = dict(z_under=z + b[2], top_under=(z + b[2]) / (z + b[3]))
-    # [shape] symmetry from the class manifest (the table: "c2v" — the reports score the minimum over its four descriptions)
-    try:
-        import tomllib
-        with open(os.path.join(HERE, '..', '..', '..', 'common', 'concept_manifest', f'{cls}.concept.toml'), 'rb') as fh:
-            sym = tomllib.load(fh).get('shape', {}).get('symmetry', 'none')
-    except (OSError, ValueError):
-        sym = 'none'
+    # [shape] symmetry from the world's registry (world_truth.yaw_symmetry), not the class manifest (SC2 follow-up 12-04)
+    sym = yaw_symmetry_of(wbt, defn, nm)
     extra['symmetry'] = sym
     return dict(defn=defn, name=nm, cls=cls, room_poly=room, pose_src=pose_src, origin=[x, y, yaw, z], z0=z0, cx=cx, cy=cy,
                 back=[float(back[0]), float(back[1])], yaw_theta_world=math.atan2(-back[0], back[1]),

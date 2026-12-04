@@ -5,6 +5,7 @@
     doors(wbt)         {DOOR_k: {'c': (x, y), 'width': w}}
     front_axes(wbt)    {key: '+x' | '-x' | '+y' | '-y'}  the LOCAL axis of each object's back face (registered file)
     yaw_symmetry(wbt)  {key: period_deg}                 objects whose yaw is graded modulo period_deg (registered file)
+    extent_overrides(wbt) {key: {'w','h':(lo,hi),'H'}}   registered graded boxes where the rule is not the mesh layer (SC2; DEF + name alias)
 
 Where the truth comes from, per world:
   - a world with a sealed ground-truth file next to it (<stem>_gt.json, e.g. worlds/heldout/heldout-1_gt.json): rooms and
@@ -77,6 +78,18 @@ def front_axes(wbt):
     for o in d['objects']:
         if o['back_local'] not in ('+x', '-x', '+y', '-y'): raise ValueError(f'{p}: {o["key"]}: bad back_local {o["back_local"]!r}')
         for k in {o['key'], o.get('def'), o.get('name')} - {None}: out[k] = o['back_local']
+    return out
+
+
+def extent_overrides(wbt):
+    """{key: dict(w, h=(lo, hi), H)} from <stem>_extent_overrides.json, keyed by DEF with the Webots name as alias. A missing file raises
+    FileNotFoundError like the others; whether that is an error for a given world is the caller's: a class that does not require an
+    override never calls this (aba_geometry.OVERRIDE_CLASSES)."""
+    d, p = _registered(wbt, 'extent_overrides')
+    out = {}
+    for o in d['objects']:
+        h = o['h']; v = dict(w=float(o['w']), h=(float(h[0]), float(h[-1])), H=float(o['H']))
+        for k in {o['key'], o.get('def'), o.get('name')} - {None}: out[k] = v
     return out
 
 

@@ -136,6 +136,7 @@ def front_axes():
     with tempfile.TemporaryDirectory() as t:
         w = world(t, f'DEF NIGHTSTAND_A Solid {{ translation 5 5 0 rotation 0 0 1 {math.pi / 2} children [ {SHAPE} ] name "nightstand_a" }}')
         G.world_rooms = lambda wbt=None: {'room_1': sq}
+        registry_files(t, 'syn', yaw_symmetry={'objects': {}})
         T = G.object_truth(w, 'NIGHTSTAND_A', front={'NIGHTSTAND_A': '+y'})
         # yaw pi/2: local +y -> world -x. The object stands at the room's CENTRE: no nearest wall could name it.
         check('front axis: the back is the registered local axis taken into the world', close(T['back'], (-1.0, 0.0), 1e-12), str(T['back']))
@@ -147,6 +148,50 @@ def front_axes():
             check(f'front axis: {what} is an error, not a fallback', ok)
         import world_truth as WT
         check('front axis: the registry is read through world_truth (one reader)', G.back_axis.__globals__.get('_AXES') is not None and WT.front_axes.__module__ == 'world_truth')
+
+
+def registry_files(tmp, stem, **files):
+    os.makedirs(os.path.join(tmp, 'registry'), exist_ok=True)
+    for what, d in files.items():
+        with open(os.path.join(tmp, 'registry', f'{stem}_{what}.json'), 'w') as f: json.dump(d, f)
+
+
+def extent_overrides_and_yaw_registry():
+    sq = np.array([[0, 0], [10, 0], [10, 10], [0, 10]], float)
+    G.world_rooms = lambda wbt=None: {'room_1': sq}
+    with tempfile.TemporaryDirectory() as t:
+        body = ('DEF BED_X Bed { translation 3 3 0 name "bed_x" }\nDEF BED_Y Bed { translation 7 7 0 name "bed_y" }\n'
+                f'DEF NIGHTSTAND_A Solid {{ translation 5 5 0 children [ {SHAPE} ] name "nightstand_a" }}\n'
+                'DEF TABLE_X Solid { translation 2 8 0 children [ Shape { geometry Mesh { url [ "tab.obj" ] } } ] name "Table1" }')
+        w = world(t, body)
+        with open(os.path.join(t, 'tab.obj'), 'w') as f:
+            f.write('o t\n' + ''.join(f'v {x} {y} {z}\n' for x in (0, 1) for y in (0, 1) for z in (0.0, 0.1, 0.2, 1.0, 1.05)))
+        front = {k: '+x' for k in ('BED_X', 'BED_Y', 'NIGHTSTAND_A', 'TABLE_X', 'Table1')}
+        # no registry files at all: the bed (requires an override) is an error; the nightstand (does not) is not
+        try: G.object_truth(w, 'BED_X', front=front); ok = False
+        except G.ExtentOverrideError: ok = True
+        check('override: a bed without a registered override is an error (no file)', ok)
+        try: G.object_truth(w, 'NIGHTSTAND_A', front=front); ok = False
+        except G.YawSymmetryError: ok = True      # the only thing it needs is the yaw registry, never the override file
+        check('override: a nightstand never opens the override file (its first missing registry is the yaw one)', ok)
+        registry_files(t, 'syn', extent_overrides={'objects': [dict(key='BED_X', w=1.5, h=[2.0, 2.2], H=0.6)]},
+                       yaw_symmetry={'objects': {'TABLE_X': 180}})
+        T = G.object_truth(w, 'BED_X', front=front)
+        check('override: the bed truth is the registered w, h interval, H', (T['w'], T['h'], T['H']) == (1.5, [2.0, 2.2], 0.6), str((T['w'], T['h'], T['H'])))
+        try: G.object_truth(w, 'BED_Y', front=front); ok = False
+        except G.ExtentOverrideError: ok = True
+        check('override: a second bed with no entry is an error, not the first bed\'s numbers (no class constant)', ok)
+        check('override: a nightstand with the file present ignores it', G.object_truth(w, 'NIGHTSTAND_A', front=front)['symmetry'] == 'none')
+        check('yaw registry: a listed period-180 object is c2v; the manifest is not read',
+              G.object_truth(w, 'TABLE_X', front=front)['symmetry'] == 'c2v' and G.object_truth(w, 'Table1', front=front)['symmetry'] == 'c2v')
+        registry_files(t, 'syn', yaw_symmetry={'objects': {'TABLE_X': 90}})
+        try: G.object_truth(w, 'TABLE_X', front=front); ok = False
+        except G.YawSymmetryError: ok = True
+        check('yaw registry: a period with no group here (90) is an error', ok)
+        os.remove(os.path.join(t, 'registry', 'syn_yaw_symmetry.json'))
+        try: G.object_truth(w, 'TABLE_X', front=front); ok = False
+        except G.YawSymmetryError: ok = True
+        check('yaw registry: no file is an error', ok)
 
 
 def registry_equals_old_rule():
@@ -164,5 +209,5 @@ def rooms_single_call_site():
 
 
 if __name__ == '__main__':
-    scale_routes(); proto_routes(); front_axes(); registry_equals_old_rule(); rooms_single_call_site()
+    scale_routes(); proto_routes(); front_axes(); extent_overrides_and_yaw_registry(); registry_equals_old_rule(); rooms_single_call_site()
     print(f'{len(FAILS)} failed'); sys.exit(1 if FAILS else 0)

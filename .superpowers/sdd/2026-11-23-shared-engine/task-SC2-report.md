@@ -62,3 +62,48 @@ The scorer still grades the bed against the A3 constants (BED_A3 in aba_geometry
 - yaw_symmetry registry (TABLE_1, TABLE_1B: 180) is not consumed by anything in SC2; truth['symmetry'] still comes from the class manifest.
 - crossing/g1x_tour_last_nees.txt (main checkout) still carries "HEAD ?"; I did not edit it. regress_batch1.sh carries the pinned recipe.
 - The base world file is the uncommitted working copy (sha e6982bb5...); not touched.
+
+# SC2 follow-up (auro, 2026-12-04): A3 as a registered override, sbs_compare cause, yaw symmetry from the registry
+
+## 1. Bed reference = registered override
+- File: room_concept/estimation_scripts/truth/threerooms-piso_extent_overrides.json, sha256
+  48cbf9181cdb804ead8b8ae66e642391383a43a4ffaaf2eb9826127f5b784593. One entry: BED_1 (alias bed(1)): w 1.766, h [2.09, 2.12], H 0.72.
+- Reader: world_truth.extent_overrides(wbt) (added to this worktree's copy of world_truth.py; it sits beside front_axes, same lookup
+  <world_dir>/registry/ then truth/, same DEF + name alias, missing file raises FileNotFoundError). NOTE this edits the file I copied
+  from feat/world-truth: room must take the same function (or tell me to move it) so the two do not diverge.
+- BED_A3 is deleted. aba_geometry.OVERRIDE_CLASSES = ('bed',): only a class in that tuple opens the file. A bed with no file or no
+  entry is an ExtentOverrideError (a LookupError, never caught by the scorers); any other class never reads it, so a world without
+  the file is fine unless it contains a bed. footprints() takes the bed box from the same entry (by the node's name alias).
+  The h interval rule is unchanged (graded_errors, h inside [lo, hi] is zero error).
+- Did batch 1 already use A3? YES. aba_geometry used BED_A3 {w 1.766, h (2.09, 2.12), H 0.72} for every bed since 11-25 and the
+  batch-1 scorer imports it, so the override formalises it. Check: the first/last-visit tables through the new path are
+  byte-identical to the committed ones (0 changed lines each, bed rows included), and all 28 truth keys are equal field by field.
+- Registered verdict, bed, test (a), batch-1 replays, through the override: first visit n = 11 graded of 12 (1 no full P):
+  mean NEES/DOF 3.060, 95% CI [2.171, 4.066]; last visit n = 11: 2.620, CI [1.823, 3.585]. FAIL on both (registered band for
+  n = 11 is [0.688, 1.369]; also one visit has no full P). Per-DOF e^2/P: first cx 0.978 cy 2.454 H 3.241 w 2.467 h 1.476 yaw 7.641;
+  last cx 0.972 cy 2.147 H 3.718 w 1.399 h 0.863 yaw 6.734.
+- Beside it, the same visits graded against the mattress LAYER box (w 1.5712, h 1.9710 as a point, H 0.6087), same code with the
+  override replaced: first 10.802 (CI [7.244, 14.877]), last 11.156 (CI [7.601, 15.133]); per-DOF first H 6.849 w 10.769 h 34.880,
+  last H 5.568 w 12.086 h 38.861. The A3 box is the rule; the layer box is shown for the comparison auro asked for.
+- Tests (test_world_agnostic_truth.py): a bed with no file is an error; a second bed with no entry is an error and does not get the
+  first bed's numbers; a nightstand never opens the override file.
+
+## 2. sbs_compare: 7 of 48 lines, identified (not attributed)
+Both directions, byte for byte:
+- NEW code, stored plans (no --wbt): identical to g1x_aba_scores.txt (cmp).
+- OLD code (HEAD before SC2, old aba_geometry with the nearest-wall rule), plans' truth recomputed from the .wbt: identical to the NEW
+  code's --wbt output (cmp), and shows the same 7 differing lines against g1x_aba_scores.txt.
+So the difference does not come from SC2. Cause: the stored plans were written `--live`; their origin is the Webots read rounded to 4
+decimals (BED_1: x -5.1825, yaw -1.5707941172651394) while the .wbt holds x -5.18246, yaw -1.5707953071795862: |dx| up to 4e-5 m, |dyaw|
+up to 1.2e-6 rad (table in the earlier numbers); w/h/H and the back are identical. That moves d2 by 0.01 and e/sigma by 0.01 in
+7 lines.
+
+## 3. Yaw symmetry from the registry
+aba_geometry.yaw_symmetry_of(wbt, defn, nm): world_truth.yaw_symmetry(wbt) ({DEF: period}); period 180 -> 'c2v', absent -> 'none',
+any other period or a missing file -> YawSymmetryError. The object is looked up under its key, its Webots name and the DEF of the node
+with that name (so the name key 'Table1' finds TABLE_1). The class-manifest read (tomllib) is removed.
+Base world: all 28 keys have identical truth (every value) before and after; only the bed `source` text differs (it now says
+"registered extent override"). The tables are unchanged: 0 changed lines in the first- and last-visit tables. So the registry gives
+c2v to Table1/Table1(1)/TABLE_1/TABLE_1B and 'none' to everything else, exactly what the manifest gave in effect (the hood manifest's
+c2v line is not under [shape], so it never applied). Tests: period 180 -> c2v with the manifest not read, period 90 -> error, no file -> error.
+Tests after the follow-up: test_world_agnostic_truth 0 failed, test_aba_model OK, test_first_visit_nees ALL PASS, test_mesh_extents 0 failed.
