@@ -101,9 +101,10 @@ def back_axis(wbt, key, front=None):
     return _AXES[front[key]]
 
 
-# AuRo A3 (spec "Graded quantities", 11-25): the bed's graded box is NOT the mattress mesh. It is a REGISTERED OVERRIDE per world and per
-# node (truth/<stem>_extent_overrides.json, world_truth.extent_overrides), never a class constant: a constant would reach every bed of every world.
-OVERRIDE_CLASSES = ('bed',)         # the classes whose graded box REQUIRES an override entry; any other class never reads the file
+# AuRo A3 (spec "Graded quantities", 11-25) is COMPUTED per node by mesh_extents.bed_a3 from the node's own PROTO meshes and scale (SC3). The
+# per-world registered override file (truth/<stem>_extent_overrides.json, world_truth.extent_overrides) is kept as a CROSS-CHECK of that rule
+# on the base bed, not read by the truth: OVERRIDE_CLASSES names the classes whose graded box would REQUIRE an entry (none today).
+OVERRIDE_CLASSES = ()
 
 
 class ExtentOverrideError(LookupError):
@@ -196,8 +197,9 @@ def footprints(wbt):
         try:
             cls = M.classify(n)
             if cls == 'bed':
-                ov = extent_override(wbt, (nm,), 'bed')
-                g = box(-ov['h'][1] / 2, -ov['w'] / 2, ov['h'][1] / 2, ov['w'] / 2)   # local x = length
+                A = M.bed_a3(n, wbt)
+                ex, ey = max(A['union'][0], A['env'][0]), max(A['union'][1], A['env'][1])
+                g = box(-ex / 2, -ey / 2, ex / 2, ey / 2)
                 out.append((nm, F.place(g, x, y, yaw))); return
             if cls is not None:
                 b = M.layer_box(cls, n, wbt)
@@ -277,8 +279,11 @@ def object_truth(wbt, defn, live=False, front=None):
     along_x = abs(float(lx_dir @ back)) >= abs(float(np.array([-math.sin(yaw), math.cos(yaw)]) @ back))
     h_mesh, w_mesh = (b[0], b[1]) if along_x else (b[1], b[0])
     if cls == 'bed':
-        ov = extent_override(wbt, (defn, nm), 'bed')
-        w, h, H, src = ov['w'], ov['h'], ov['H'], 'registered extent override (AuRo A3, spec Graded quantities): frame u blanket w, frame+headboard h, blanket top H'
+        # AuRo A3 rule, per node from its own PROTO meshes with its scale (mesh_extents.bed_a3): w = outer width of frame u blanket,
+        # h = frame depth incl. the headboard (mesh extent .. the PROTO's collision envelope), H = blanket top; depth = the back axis
+        A = M.bed_a3(node, wbt); d = 0 if along_x else 1
+        w, h, H = A['union'][1 - d], tuple(sorted((A['frame'][d], A['env'][d]))), z + A['top']
+        src = 'AuRo A3 rule from the node\'s PROTO meshes (mesh_extents.bed_a3)'
     else:
         w, h, H, src = w_mesh, (h_mesh, h_mesh), z + b[3], f'mesh layer ({M.__name__}.layer_box)'
     # vertical span as the engine publishes it (countable_vertical_span.h): H = the body's TOP above the floor for every class;

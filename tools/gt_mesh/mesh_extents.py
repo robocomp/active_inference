@@ -33,7 +33,7 @@ exactly, so every number it produced before is unchanged bit for bit.
 PROTO sources are read per node: the node's type is looked up in the world's EXTERNPROTO lines (a URL under projects/objects/ -> the
 asset cache, a local path -> that file); only a call with no node (known_extents, the unit tests) uses the Webots default proto.
 """
-import hashlib, math, os, re, sys
+import hashlib, math, os, posixpath, re, sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -111,11 +111,14 @@ def box_of(v):
     return (float(hi[0] - lo[0]), float(hi[1] - lo[1]), float(lo[2]), float(hi[2]), float((hi[0] + lo[0]) / 2), float((hi[1] + lo[1]) / 2))
 
 
-def _first_ifs(node):
-    """Points of the first IndexedFaceSet under a parsed node, with the `scale` of every Transform between the node and the
-    IndexedFaceSet applied (the node's own scale is the caller's: instance_scale)."""
-    r = _first_ifs_scaled(node, np.ones(3), True)
-    return None if r is None else r
+class LayerError(Exception):
+    """A graded layer could not be built for a node: the node is named in the message. Never swallowed into None (SC3): a node form
+    this module does not handle is an error the caller must see, not a missing number."""
+
+
+def _who(node, cls):
+    if not isinstance(node, dict): return f'class {cls}, no node (the Webots default PROTO)'
+    return f"{node.get('_type', '?')} '{_name(node)}' (class {cls})"
 
 
 def _scale_of(n):
@@ -130,19 +133,55 @@ def _scale_of(n):
     return s
 
 
-def _first_ifs_scaled(node, s, root):
+def _rot(n):
+    """3x3 rotation of a parsed node's `rotation` (axis-angle; absent -> identity)."""
+    v = n.get('rotation') if isinstance(n, dict) else None
+    if not (isinstance(v, list) and len(v) == 4 and not isinstance(v[0], dict)): return np.eye(3)
+    ax, an = np.array([float(x) for x in v[:3]]), float(v[3])
+    nrm = np.linalg.norm(ax)
+    if nrm == 0.0 or an == 0.0: return np.eye(3)
+    k = ax / nrm; K = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + math.sin(an) * K + (1 - math.cos(an)) * (K @ K)
+
+
+def _place(n, v):
+    """Vertices (N, 3) of the children of a nested Transform / Pose node `n`, into n's parent frame: scale, then rotate, then translate."""
+    if n.get('_type') == 'Transform': v = v * _scale_of(n)
+    if n.get('_type') in ('Transform', 'Pose'):
+        t = n.get('translation')
+        if isinstance(t, list) and len(t) == 3 and not isinstance(t[0], dict): v = v @ _rot(n).T + np.array([float(x) for x in t])
+        elif isinstance(n.get('rotation'), list): v = v @ _rot(n).T
+    return v
+
+
+def _find_geometry(node, root=True):
+    """The first graded geometry under a node, in the node's own frame: ('ifs', (N,3) points) for an IndexedFaceSet, ('mesh', (url, lift))
+    for a Mesh with an .obj/.dae url, where lift maps the mesh's vertices through every Transform / Pose between the Mesh and the
+    node (the root's own pose and scale are the caller's). None if there is none. Depth first in field order."""
     if isinstance(node, dict):
-        if not root and node.get('_type') == 'Transform': s = s * _scale_of(node)
-        if node.get('_type') == 'IndexedFaceSet':
-            return np.array(node['coord']['point'], float).reshape(-1, 3) * s
-        for v in node.values():
-            r = _first_ifs_scaled(v, s, False)
-            if r is not None: return r
+        t = node.get('_type')
+        if t == 'IndexedFaceSet':
+            return 'ifs', np.array(node['coord']['point'], float).reshape(-1, 3), (lambda v: v)
+        if t == 'Mesh':
+            for u in _flat(node.get('url', [])):
+                if u.endswith(('.obj', '.dae')): return 'mesh', u, (lambda v: v)
+        for k, v in node.items():
+            r = _find_geometry(v, False)
+            if r is not None:
+                kind, payload, lift = r
+                if not root and t in ('Transform', 'Pose'): inner = lift; lift = (lambda v, inner=inner, n=node: _place(n, inner(v)))
+                return kind, payload, lift
     elif isinstance(node, list):
         for v in node:
-            r = _first_ifs_scaled(v, s, False)
+            r = _find_geometry(v, False)
             if r is not None: return r
     return None
+
+
+def _first_ifs(node):
+    """Points of the first IndexedFaceSet under a parsed node, lifted through the Transforms between them (None if there is none)."""
+    r = _find_geometry(node)
+    return None if r is None or r[0] != 'ifs' else r[2](r[1])
 
 
 def _urls(n):
@@ -160,42 +199,46 @@ def _flat(v):
         for e in v: yield from _flat(e)
 
 
-def _first_mesh_url(node, s, root):
-    """(url, composed Transform scale) of the first .obj/.dae url under a node, scale of the Transforms below the root only."""
-    if isinstance(node, dict):
-        if not root and node.get('_type') == 'Transform': s = s * _scale_of(node)
-        for k, v in node.items():
-            if k == 'url':
-                for u in _flat(v):
-                    if u.endswith(('.obj', '.dae')): return u, s
-            else:
-                r = _first_mesh_url(v, s, False)
-                if r is not None: return r
-    elif isinstance(node, list):
-        for v in node:
-            r = _first_mesh_url(v, s, False)
-            if r is not None: return r
-    return None
-
-
 def _mesh_of(node, wbt):
-    """Vertices of the world mesh (.obj / .dae) a node draws, in the object frame (the Transform scales below the node applied)."""
-    r = _first_mesh_url(node, np.ones(3), True)
-    if r is None: raise ValueError('node draws no .obj/.dae mesh')
-    return file_vertices(os.path.join(os.path.dirname(wbt), r[0])) * r[1]
+    """Vertices of the world mesh (.obj / .dae) a node draws, in the object frame (every Transform below the node applied)."""
+    r = _find_geometry(node)
+    if r is None or r[0] != 'mesh': raise LayerError('the node draws no .obj/.dae Mesh')
+    return r[2](file_vertices(os.path.join(os.path.dirname(wbt), r[1])))
 
 
 # ---------------------------------------------------------------- the PROTO behind a node, and the node's own scale
-def proto_path(node, wbt, default_rel):
-    """Local path of the PROTO file that defines `node`: its type's EXTERNPROTO line in the world (a URL under projects/objects/ ->
-    the asset cache, a local path -> itself). With no node / no world, or a type the world does not declare, the Webots default
-    `default_rel` (the cached R2025a file)."""
+class Proto:
+    """A PROTO file: its text, and where its relative resources (meshes) live. A stock PROTO sits in the Webots asset cache under its
+    URL (its meshes are cache entries of the sibling URLs); a local copy sits on disk next to its meshes."""
+    def __init__(self, path, rel=None):
+        self.path, self.rel = path, rel
+        self.text = open(path).read()
+
+    def res(self, url):
+        if self.rel is not None: return asset(posixpath.normpath(posixpath.join(posixpath.dirname(self.rel), url)))
+        return os.path.join(os.path.dirname(self.path), url)
+
+
+def proto_of(node, wbt, default_rel):
+    """The Proto that defines `node`: its type's EXTERNPROTO line in the world (a URL under projects/objects/ -> the asset cache, a local
+    path -> that file). With no node / no world, or a type the world does not declare, the Webots default `default_rel` (R2025a)."""
     if node is not None and wbt is not None:
         for u in re.findall(r'EXTERNPROTO\s+"([^"]+)"', open(wbt).read()):
             if os.path.basename(u) == node['_type'] + '.proto':
-                if '/projects/objects/' in u: return asset(u.split('/projects/objects/', 1)[1])
-                return u if os.path.isabs(u) else os.path.join(os.path.dirname(wbt), u)
-    return asset(default_rel)
+                if '/projects/objects/' in u:
+                    rel = u.split('/projects/objects/', 1)[1]; return Proto(asset(rel), rel)
+                return Proto(u if os.path.isabs(u) else os.path.join(os.path.dirname(wbt), u))
+    return Proto(asset(default_rel), default_rel)
+
+
+def obj_named(path, name):
+    """The vertices of `o <name>` in a .obj; if the file has no such object (a local copy renamed it), every vertex of the file."""
+    v = obj_vertices(path, name)
+    return v if len(v) else obj_vertices(path)
+
+
+def proto_path(node, wbt, default_rel):
+    return proto_of(node, wbt, default_rel).path
 
 
 def instance_scale(node, wbt=None, proto=None):
@@ -209,42 +252,109 @@ def instance_scale(node, wbt=None, proto=None):
     return np.ones(3)
 
 
+def _field(node, proto, name, n):
+    """A vector field of a node (n numbers): the instance's value, else the PROTO's declared default."""
+    v = node.get(name) if isinstance(node, dict) else None
+    if isinstance(v, list) and len(v) == n and not isinstance(v[0], dict): return np.array([float(x) for x in v])
+    m = re.search(r'field\s+SF\w+\s+' + name + r'\s+([-+0-9.eE ]+?)\s*(?:#|\n)', proto)
+    if not m or len(m.group(1).split()) != n: raise LayerError(f'no {name} in the node and no declared default in its PROTO')
+    return np.array([float(x) for x in m.group(1).split()])
+
+
 # ---------------------------------------------------------------- the graded layers
 def layer_vertices(cls, node=None, wbt=None):
-    """Vertices (N, 3), object frame, scaled, of the graded layer of a class; None when the class has no mesh layer here."""
+    """Vertices (N, 3), object frame, scaled, of the graded layer of a class. Raises LayerError when the node's form is not handled."""
     return layer(cls, node, wbt)[0]
 
 
-PROTO_OF = {'bed': 'bedroom/protos/Bed.proto', 'toilet': 'bathroom/protos/Toilet.proto', 'chair': 'chairs/protos/Chair.proto'}
+PROTO_OF = {'bed': 'bedroom/protos/Bed.proto', 'toilet': 'bathroom/protos/Toilet.proto', 'chair': 'chairs/protos/Chair.proto',
+            'Table': 'tables/protos/Table.proto', 'Desk': 'tables/protos/Desk.proto', 'WoodenTable': 'tables/protos/WoodenTable.proto',
+            'RoundTable': 'tables/protos/RoundTable.proto'}
+TABLE_PROTOS = ('Table', 'Desk', 'WoodenTable', 'RoundTable')       # Webots-library PROTOs a `table` may be
 
 
 def layer(cls, node=None, wbt=None):
-    """(vertices or None, gaps) in the object frame AFTER scale: gaps = (largest, second) z gaps (scaled) when the layer was cut by a
-    z split, else None."""
-    v, gaps = _layer_unscaled(cls, node, wbt)
-    if v is None: return v, gaps
-    proto = open(proto_path(node, wbt, PROTO_OF[cls])).read() if cls in PROTO_OF else None
-    s = instance_scale(node, wbt, proto)
+    """(vertices, gaps) in the object frame AFTER scale: gaps = (largest, second) z gaps (scaled) when the layer was cut by a z split,
+    else None. Never returns None vertices: a form that is not handled raises LayerError naming the node."""
+    try:
+        v, gaps, proto = _layer_unscaled(cls, node, wbt)
+        if v is None: raise LayerError('no graded layer')
+        s = instance_scale(node, wbt, proto)
+    except LayerError as e: raise LayerError(f'{_who(node, cls)}: {e}') from e
+    except (ValueError, KeyError, IndexError, AttributeError, TypeError, OSError) as e:
+        raise LayerError(f'{_who(node, cls)}: {type(e).__name__}: {e}') from e
     if gaps: gaps = tuple((g0 * s[2], g1 * s[2], dg * s[2]) for g0, g1, dg in gaps)
     return v * s, gaps
 
 
+def _proto_points(proto):
+    return np.vstack([np.array(m.split(), float).reshape(-1, 3) for m in re.findall(r'coord Coordinate \{\s*point \[([^\]]*)\]', proto.text)])
+
+
 def _layer_unscaled(cls, node, wbt):
+    """(vertices, gaps, PROTO text or None). The forms: a PROTO node (stock or a local copy, found per node), a world Solid whose Mesh /
+    IndexedFaceSet sits anywhere under nested Shape / Transform / Pose nodes."""
     if cls == 'bed':
-        return obj_vertices(asset('bedroom/protos/Bed/meshes/mattress.obj'), 'mattress'), None
+        P = proto_of(node, wbt, PROTO_OF['bed'])
+        return obj_named(P.res(_proto_mesh(P, 'MATTRESS')), 'mattress'), None, P.text
     if cls == 'toilet':
-        t = open(proto_path(node, wbt, PROTO_OF['toilet'])).read()
+        P = proto_of(node, wbt, PROTO_OF['toilet']); t = P.text
         i = t.index('Transform {'); s = float(re.match(r'Transform \{\s*scale ([-0-9.e]+)', t[i:]).group(1))
-        return points_of(t[i:]) * s, None
+        return points_of(t[i:]) * s, None, t
     if cls == 'chair':
-        t = open(proto_path(node, wbt, PROTO_OF['chair'])).read()
+        P = proto_of(node, wbt, PROTO_OF['chair']); t = P.text
         i = t.index('DEF SEAT')
         seat = np.array(re.search(r'coord Coordinate \{\s*point \[([^\]]*)\]', t[i:]).group(1).split(), float).reshape(-1, 3)
-        return split_at_largest_z_gap(seat, 'low')
-    if cls in ('nightstand', 'refrigerator'): return _mesh_of(node, wbt), None
-    if cls == 'table': return split_at_largest_z_gap(_mesh_of(node, wbt), 'high') if list(_urls(node)) else (None, None)
-    if cls == 'hood': return _first_ifs(node), None
-    return None, None
+        v, g = split_at_largest_z_gap(seat, 'low'); return v, g, t
+    if cls in ('nightstand', 'refrigerator'): return _mesh_of(node, wbt), None, None
+    if cls == 'hood':
+        v = _first_ifs(node)
+        if v is None: raise LayerError('no IndexedFaceSet under the node (the hood layer is its canopy frustum)')
+        return v, None, None
+    if cls == 'table':
+        ty = node['_type'] if isinstance(node, dict) else None
+        if ty == 'Table':           # the Webots Table PROTO is parametric: its tray is a box of `size` x frameThickness at the top
+            P = proto_of(node, wbt, PROTO_OF['Table'])
+            size, ft = _field(node, P.text, 'size', 3), float(_field(node, P.text, 'frameThickness', 1)[0])
+            return np.array([[sx * size[0] / 2, sy * size[1] / 2, z] for sx in (-1, 1) for sy in (-1, 1) for z in (size[2] - ft, size[2])]), None, P.text
+        if ty in TABLE_PROTOS:      # Desk, RoundTable, WoodenTable: the PROTO's own IndexedFaceSets, the top slab above the largest z gap
+            P = proto_of(node, wbt, PROTO_OF[ty])
+            v, g = split_at_largest_z_gap(_proto_points(P), 'high'); return v, g, P.text
+        if list(_urls(node)):       # a world Solid whose mesh sits under nested Shape / Transform
+            v, g = split_at_largest_z_gap(_mesh_of(node, wbt), 'high'); return v, g, None
+        raise LayerError('a table form with no Mesh url and not one of ' + ', '.join(TABLE_PROTOS))
+    raise LayerError(f'class {cls} has no graded layer here')
+
+
+def _proto_mesh(P, defname):
+    """The .obj url of `DEF <defname> Shape` in a PROTO's text (the chunk up to the next DEF)."""
+    m = re.search(r'DEF\s+' + defname + r'\b', P.text)
+    if not m: raise LayerError(f'its PROTO has no DEF {defname}')
+    chunk = P.text[m.end():]; n = re.search(r'\bDEF\s', chunk)
+    u = re.search(r'url\s+\[?\s*"([^"]+\.obj)"', chunk[:n.start()] if n else chunk)
+    if not u: raise LayerError(f'its PROTO\'s DEF {defname} draws no .obj Mesh')
+    return u.group(1)
+
+
+def bed_a3(node=None, wbt=None):
+    """The registered A3 bed rule (AuRo 2026-12-04), per node, from the node's own PROTO meshes with its scale applied:
+        w  = the OUTER WIDTH of the union of the frame and the blanket,
+        h  = the frame's DEPTH including the headboard, as an interval (frame mesh extent, the PROTO's collision envelope of the frame),
+        H  = the blanket's top.
+    Returns dict(union=(x, y), frame=(x, y), env=(x, y), top): extents along the node's local x and y (the caller picks the depth axis
+    from the back face), `top` the blanket's top above the node's origin. No number in this function: all of it is read."""
+    P = proto_of(node, wbt, PROTO_OF['bed'])
+    try:
+        frame = obj_named(P.res(_proto_mesh(P, 'FRAME')), 'frame'); blanket = obj_named(P.res(_proto_mesh(P, 'BLANKET')), 'blanket')
+        boxes = re.findall(r'translation\s+(\S+)\s+(\S+)\s+(\S+)\s+children\s*\[\s*Box\s*\{\s*size\s+(\S+)\s+(\S+)\s+(\S+)', P.text[P.text.index('boundingObject'):])
+        if not boxes: raise LayerError('its PROTO has no boundingObject boxes (the frame envelope)')
+    except LayerError as e: raise LayerError(f'{_who(node, "bed")}: {e}') from e
+    s = instance_scale(node, wbt, P.text)
+    f, b = frame * s, blanket * s
+    u = np.vstack([f, b]); box = np.array([[float(x) for x in q] for q in boxes])
+    env = [(float((box[:, k] - box[:, 3 + k] / 2).min() * s[k]), float((box[:, k] + box[:, 3 + k] / 2).max() * s[k])) for k in (0, 1)]
+    ext = lambda v, k: float(v[:, k].max() - v[:, k].min())
+    return dict(union=(ext(u, 0), ext(u, 1)), frame=(ext(f, 0), ext(f, 1)), env=(env[0][1] - env[0][0], env[1][1] - env[1][0]), top=float(b[:, 2].max()))
 
 
 def layer_box(cls, node=None, wbt=None):
@@ -325,7 +435,7 @@ def graded(wbt, key):
     import furniture as F
     n = def_node(wbt, key)
     if n is not None:
-        c = classify(n) or ('table' if n['_type'] == 'Desk' else None)
+        c = classify(n) or ('table' if n['_type'] in TABLE_PROTOS else None)
         nm = _name(n) or n['_type']
     else:
         hit = [(nm, c, n) for _, nm, c, n in world_nodes(wbt) if nm == key]
@@ -346,9 +456,7 @@ def world_layers(wbt):
     import furniture as F
     out = {}
     for d, nm, c, n in world_nodes(wbt):
-        try: b = layer_box(c, n, wbt)
-        except (ValueError, KeyError): b = None
-        if b is None: continue
+        b = layer_box(c, n, wbt)                      # a form the layers do not handle raises LayerError, naming the node
         x, y, _, yaw = F.T(n)
         cx, cy = to_world(x, y, yaw, b[4], b[5])
         out[nm] = dict(cls=c, x=x, y=y, yaw=yaw, box=b, cx=cx, cy=cy)

@@ -107,3 +107,54 @@ Base world: all 28 keys have identical truth (every value) before and after; onl
 c2v to Table1/Table1(1)/TABLE_1/TABLE_1B and 'none' to everything else, exactly what the manifest gave in effect (the hood manifest's
 c2v line is not under [shape], so it never applied). Tests: period 180 -> c2v with the manifest not read, period 90 -> error, no file -> error.
 Tests after the follow-up: test_world_agnostic_truth 0 failed, test_aba_model OK, test_first_visit_nees ALL PASS, test_mesh_extents 0 failed.
+
+# SC3 (auro, relayed by room 2026-12-04/05): truth reader fixes, base world only
+
+## (c) Hood H: STATEMENT (no hood code changed; waiting for auro's answer)
+Read-only from common/concept_manifest/hood.concept.toml, countable_vertical_span.h, countable_shape_parts.h and the world's HOOD_0.
+- The model: `[model.geometry] support = "hangs", z_top_m 2.05, extent_m 0.50` (nominal): a solid box spanning [H - 0.50, H], H = its top;
+  "extent IS A PARAMETER, NOT A DOF": the underside is a crisp LiDAR edge, the top "merges into the wall or leaves the frame". The 0.50 is
+  described as "the canopy plus the visible lower chimney". The manifest has NO [[shape.parts]] for the hood (the part-box machinery in
+  countable_shape_parts.h is unused by it), and [shape] layer_spread says the camera mask takes the canopy LIP (widest) and the Helios rings
+  strike the underside and the sloped faces.
+- The world's hood (HOOD_0, node z = 1.6): canopy frustum IndexedFaceSet z 1.6 .. 1.9 (lip 0.5 x 1.296), and a chimney Box 0.16 x 0.475 x 0.55 at
+  z 1.875 .. 2.425 (the Shape under the Pose).
+- So the surfaces the likelihood fits: the canopy lip box (footprint) and underside, plus the chimney only through the lower part that falls inside
+  the model's fixed window; nothing in the model resolves the chimney's top. Three candidate registered H values, same rule as A3 (top of the fitted surfaces):
+    (i)   canopy only: 1.900 (what the scorer grades today: H 1.9, z0 1.6, span 0.30);
+    (ii)  canopy + whole chimney: 2.425 (span 0.825, ignores that the model's span is 0.50);
+    (iii) the model's own window above the canopy's underside: 1.6 + extent_m = 2.100 (span [1.6, 2.1] = canopy + the lowest 0.20 m of chimney).
+- Recommendation: (iii), because the data identify the UNDERSIDE (crisp edge) and the model puts its top at underside + extent_m; with truth (i) the
+  model's box [H - 0.5, H] = [1.4, 1.9] would sit 0.2 m below the real underside, so a perfect estimate would be scored as a z error. The only number is
+  `extent_m`, read from the manifest at grading time, not a scorer constant. (ii) is right only if the owner declares the chimney part of the fitted
+  object, in which case extent_m itself (0.50, nominal) is wrong for this hood (0.825).
+- Needs auro's ruling before any hood change.
+
+## (a) Bed: the A3 rule, computed per node (mesh_extents.bed_a3; used by aba_geometry.object_truth and footprints)
+- w = outer width of the union of the frame and blanket meshes; h = the frame's depth incl. the headboard, as an interval [frame mesh extent, the
+  PROTO's collision envelope of the frame (its boundingObject boxes)]; H = the blanket's top; depth axis = the back axis from the front-axis registry.
+  All read from the node's own PROTO (stock from the asset cache, or a local copy: its mesh urls resolve next to it), the node's scale and the PROTO's
+  scale field applied. No number in the code.
+- One honest remark: the upper end of h (2.12) is NOT a mesh: the frame mesh gives 2.0895, and 2.12 is the frame envelope of the PROTO's collision
+  boxes (-1.06 .. 1.06). A3's interval is therefore [visual frame, collision frame]; implemented as such.
+- Base bed: w 1.765536, h [2.0895, 2.1200], H 0.722048 (A3 registered 1.766 / 2.09..2.12 / 0.72: equal to within half the registered file's last digit;
+  asserted in the test against truth/threerooms-piso_extent_overrides.json, which is kept as the cross-check, not deleted and not read by the truth).
+- Consequence: the registered numbers were rounded, the rule is exact, so the bed's truth moved by w -0.00046, h_lo -0.0005, H +0.00205 m. Batch-1 bed grade
+  through the rule (f2d456a3 scorer, bit-identical replays, only the truth differs): first visit mean NEES/DOF 3.060 -> 3.097 (CI [2.171, 4.066] -> [2.210, 4.100]),
+  last visit 2.620 -> 2.665 ([1.823, 3.585] -> [1.864, 3.637]); both still FAIL. Per visit, 11 of 12 bed lines change (S11 is "no full P"), by +0.0 .. +0.07:
+  first S01 1.035->1.083, S02 2.879->2.906, S03 2.332->2.398, S04 6.581->6.639, S05 5.178->5.150, S06 2.526->2.583, S07 3.315->3.387, S08 2.027->2.088,
+  S09 3.615->3.649, S10 0.698->0.699, S12 3.468->3.482; last: same except S01 1.002->1.050, S05 1.415->1.479, S09 2.573->2.607. No other class line changes
+  (0 changed lines outside the bed), and all 26 non-bed truth keys are identical to the pre-SC3 truth.
+
+## (b) Layer forms (mesh_extents.layer): every node form is handled or named in an error
+- LayerError(Exception) names the node (type, Webots name, class); `layer`/`layer_box` never return None. world_layers no longer swallows errors.
+- Forms: stock PROTO (cache) and local PROTO copy (per node, `proto_of`: EXTERNPROTO url or path; mesh urls resolve beside it; own `scale` field default
+  vs instance scale) for bed, toilet, chair; a Solid whose Mesh / IndexedFaceSet sits under nested Shape/Transform/Pose, now placed by the FULL transform
+  (scale, rotation, translation; before only scale) for nightstand, refrigerator, table, hood; table library PROTOs by type: `Table` (parametric tray from its
+  size and frameThickness fields, instance or declared default), `Desk` and `RoundTable` (the PROTO's own IndexedFaceSets, top slab above the largest z
+  gap), `WoodenTable` (named LayerError: not in the asset cache here). classify() is unchanged (so first_visit's instance list is unchanged); graded()
+  now accepts those four PROTO types as class table. Base world: Desk gives a top slab 0.7 x 1.2, z 0.69..0.71 (previously None).
+- Base world: all 14 world layers + default chair + known_extents are == to the pre-SC3 module.
+- Tests: test_world_agnostic_truth 42 checks 0 failed (bed rule on a synthetic local PROTO with scale field default / instance scale, unit-bed x2,
+  Table/Desk/nested-Transform forms, unhandled forms naming the node, WoodenTable uncached); test_aba_model OK; test_first_visit_nees ALL PASS;
+  test_mesh_extents 0 failed.
