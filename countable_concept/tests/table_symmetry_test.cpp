@@ -89,7 +89,7 @@ static rc::CountableBeliefParams table_params()
     p.prior_height_m = c.ai2_prior_height_m; p.prior_height_std = c.ai2_prior_height_std;
     p.plaus_height_min = c.plaus_height_min; p.plaus_height_soft = c.plaus_height_soft;
     p.wall_flush_prior = c.ai2_wall_flush_prior;
-    p.wall_precision = c.ai2_wall_precision; p.wall_parallel_precision = c.ai2_wall_parallel_precision;
+    p.wall_precision = c.ai2_wall_precision;
     p.wall_reach_m = c.ai2_wall_reach_m; p.wall_no_cross_precision = c.ai2_wall_no_cross_precision;
     p.wall_explain_frac = c.ai2_wall_explain_frac; p.wall_explain_sigma_m = c.ai2_wall_explain_sigma_m;
     p.symmetric = c.shape_symmetric;

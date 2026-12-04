@@ -312,7 +312,7 @@ Eigen::Matrix<float, 6, 1> CountableBelief::common_mode_inv_diag(const Countable
     return (Eigen::Matrix<float, 6, 1>() << inv_x, inv_y, inv_s, inv_s, inv_s, inv_yaw).finished();
 }
 
-// ─── Back face + wall-flush / wall-parallel structural factor (ported from cabinet_concept) ──────────
+// ─── Back face + wall-flush structural factor (ported from cabinet_concept; WD3: the wall-parallel part retired) ──────────
 
 // Centre of the BACK face: (cx,cy) + (h/2)·outward, where outward = the depth (local-Y) axis chosen to
 // point AWAY from the room interior. The box's local-Y axis (the depth h axis) is (−sin yaw, cos yaw); the
@@ -327,7 +327,7 @@ Eigen::Vector2f CountableBelief::back_centre(const CountableBeliefState& s) cons
     return c + sgn * 0.5f * s.h * depth_axis;
 }
 
-// Posterior weight of the "flush against this wall" component (shared by the flush + parallel terms). With a
+// Posterior weight of the "flush against this wall" component (the flush term; WD3: the parallel term it once shared is retired). With a
 // Gaussian on the back-face-to-wall gap, the flush component's posterior weight is exp(−(gap/reach)²), so
 // marginalising the discrete {flush, free-standing} component multiplies the factor precision by exactly it —
 // a continuous covariance, not a proximity gate. Fades to ~0 for a genuine mid-room bed (depth stays wide).
@@ -384,31 +384,22 @@ float CountableBelief::flush_posterior(const CountableBeliefState& s, const Coun
 }
 
 // ─── The back face against a staged wall: ONE source for every wall term (F1 round 6.4, review I3) ─────────────────────────────
-// gap = (back_centre − wall.p)·n (> 0 on the room side), par = (u_x·n)(u_x·t) (the sides' misalignment, 90°-periodic: see wall_par), and their central
-// finite-difference Jacobians in θ (fd_eps), slope-clamped at jac_slope_clamp when `clamp` (the GN terms; flush_weight takes the
-// raw slope). Used by flush_weight, accumulate_wall (legacy), accumulate_no_cross (legacy) and accumulate_wall_prior (the wall
-// latent's priors), which each carried their own copy.
+// gap = (back_centre − wall.p)·n (> 0 on the room side) and its central finite-difference Jacobian in θ (fd_eps), slope-clamped at
+// jac_slope_clamp when `clamp` (the GN terms; flush_weight takes the raw slope). Used by flush_weight, accumulate_wall (legacy),
+// accumulate_no_cross (legacy) and accumulate_wall_prior (the wall latent's priors), which each carried their own copy.
+// ★WD3 (owner 2026-12-04, "Remove it"). The wall-PARALLEL yaw term that lived here (par = (u_x·n)(u_x·t) = ½ sin 2α at
+// λ_par = (L/σ_wall)², and sin α before the 12-03 ruling) is retired, on the MODEL argument: its σ, σ_wall/L, is the wall-CORNER
+// error divided by the wall's length — a statement about how well the room knows the wall's direction, not about how furniture
+// is aligned to walls. As a yaw prior it was a second, unsourced alignment prior on top of the class's room-axis prior (¼ sin 4Δ,
+// [prior.alignment]), ~300× tighter. The class's alignment spread is ONE prior and must carry a source (each class manifest's
+// [prior.alignment] source; today every one is flagged "uncited convention"). Yaw relative to the room is now that room-axis prior
+// alone; which face is toward the wall is the four-face mode prior's (door_clearance_logprior); the wall itself still enters through
+// the stand-off and the containment.
 float CountableBelief::wall_gap(const CountableBeliefState& st, const WallRef& w) const { return (back_centre(st) - w.p).dot(w.n); }
-// ★ANY FACE PARALLEL (owner ruling 12-03 on review M5, WD1 fix round 2). The parallel term says the body's SIDES line up with the
-// wall, whichever face faces it; which face faces the wall is the front/back mode prior's and the attachment's (CB1, door clearance),
-// not this term's. The residual is therefore 90°-periodic:
-//     par = (u_x·n)(u_x·t) = ½ sin 2α,   t = (n_y, −n_x), α the angle from the wall's direction t to the width axis u_x,
-// zero at back-on, front-on AND side-on, with slope ∂par/∂ψ = (u_x·t)² − (u_x·n)² = cos 2α = ±1 at every one of them, so the same
-// λ_par is the same angular precision at each (no new constant). The wall direction φ enters through ψ' = ψ − φ (∂par/∂φ = −cos 2α).
-// Before the ruling par = u_x·n = sin α had its MAXIMUM at side-on (zero gradient, ½λ_par of energy, concave): the quarter turn of
-// M5 and, with the 2-D wall latent, the concave φ direction of curvature 1/σ_φ² − λ_par = −λ_par/2 (WD1 fix round 1). Now a side-on
-// body sits at a minimum, and the curvature along φ there is 1/σ_φ² + λ_par. Near back-on par differs from the old sin α by
-// O(α³): ½ sin 2α = α − 2α³/3 against α − α³/6.
-float CountableBelief::wall_par(const CountableBeliefState& st, const WallRef& w) const
-{
-    const Eigen::Vector2f ux(std::cos(st.yaw), std::sin(st.yaw)), t(w.n.y(), -w.n.x());
-    return ux.dot(w.n) * ux.dot(t);
-}
 CountableBelief::WallTerms CountableBelief::wall_terms(const CountableBeliefState& s, const WallRef& w, bool clamp) const
 {
     WallTerms t;
     t.gap = wall_gap(s, w);
-    t.par = wall_par(s, w);
     const float eps = params_.fd_eps;
     const float g   = params_.jac_slope_clamp;
     const Eigen::Matrix<float, 6, 1> v = s.vec();
@@ -418,17 +409,9 @@ CountableBelief::WallTerms CountableBelief::wall_terms(const CountableBeliefStat
         vp(k) += eps; vm(k) -= eps;
         const auto sp = CountableBeliefState::from_vec(vp), sm = CountableBeliefState::from_vec(vm);
         const float jg = (wall_gap(sp, w) - wall_gap(sm, w)) / (2.0f * eps);
-        const float jp = (wall_par(sp, w) - wall_par(sm, w)) / (2.0f * eps);
         t.Jg(k) = clamp ? std::clamp(jg, -g, g) : jg;
-        t.Jp(k) = clamp ? std::clamp(jp, -g, g) : jp;
     }
     return t;
-}
-// The parallel term's precision: a segment of length L localised to σ_wall is known angularly to σ_wall/L (see accumulate_wall).
-float CountableBelief::wall_parallel_lambda(const WallRef& w) const
-{
-    const float sigma_theta = (w.length_m > 0.1f) ? w.sigma_m / w.length_m : 0.0f;
-    return (sigma_theta > 1e-4f) ? 1.0f / (sigma_theta * sigma_theta) : params_.wall_parallel_precision;
 }
 
 float CountableBelief::flush_weight(const CountableBeliefState& s, const CountableFrame& f) const
@@ -447,12 +430,11 @@ float CountableBelief::flush_weight(const CountableBeliefState& s, const Countab
     return std::exp(-gap * gap / (reach * reach + 2.0f * var_gap));
 }
 
-// Drive the BACK-face centre onto the nearest wall line (gap→0) and the back face PARALLEL to the wall
-// (width-axis · wall-normal → 0). Both precisions are scaled by the flush mixture weight, so an island
-// feels ~nothing. Finite-difference Jacobians (slope-clamped), mirroring cabinet_concept::accumulate_wall.
+// Drive the BACK-face centre onto the nearest wall line (gap→0), scaled by the flush mixture weight, so an island feels ~nothing.
+// Finite-difference Jacobians (slope-clamped), mirroring cabinet_concept::accumulate_wall. (WD3: no parallel term any more.)
 void CountableBelief::accumulate_wall(const CountableBeliefState& s, const CountableFrame& f,
                                          Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd,
-                                         bool base, bool boost, bool parallel, double* E) const
+                                         bool base, bool boost, double* E) const
 {
     dbg_wall_gap_ = 0.0f; dbg_wall_lambda_ = 0.0f;
     if (not f.wall.ok or params_.wall_precision <= 0.0f) return;
@@ -476,33 +458,10 @@ void CountableBelief::accumulate_wall(const CountableBeliefState& s, const Count
 
     const WallTerms wt = wall_terms(s, f.wall, /*clamp*/ true);
     const Eigen::Matrix<float, 6, 1>& Jg = wt.Jg;
-    const Eigen::Matrix<float, 6, 1>& Jp = wt.Jp;
     Id.noalias() += lam_flush * (Jg * Jg.transpose());
     bd.noalias() += -lam_flush * Jg * gap;
     if (E) *E += 0.5 * double(lam_flush) * double(gap) * double(gap);
 
-    if (parallel and params_.wall_parallel_precision > 0.0f)
-    {
-        // ★★AN OBJECT ADJACENT TO A WALL IS ALIGNED TO IT, WHATEVER POSE THE MASKS CAME FROM. The yaw was
-        // decided by a flat constant of 200 against thousands of mask points seen obliquely, and the points
-        // won — hood_concept sat 9 degrees off the wall it is bolted to, drifting. That is not a tuning
-        // problem, it is the wrong quantity in the precision: a single oblique face gives a poor surface
-        // normal, the WALL's direction is known far better, and how much better is not a number anyone
-        // needs to choose. A segment of length L localised to sigma_m has angular uncertainty ~ sigma_m/L,
-        // and the room model already carries both — a 3 m wall known to 2 cm is known to 0.0066 rad, i.e.
-        // lambda ~22800 against the constant's 200. DERIVED, not picked.
-        //
-        // The residual is ½ sin(2·misalignment) (owner ruling 12-03, see wall_par), slope 1 at each of its four zeros, so a
-        // precision on it is a precision on the angle. Still scaled
-        // by the flush posterior, which is the point: ADJACENCY is what earns the alignment, and a
-        // free-standing object (a mid-room bed, a kitchen island) has wgt -> 0 and keeps its data-driven
-        // yaw. All four quarter-turn solutions satisfy it, so the front/back/side resolution is untouched.
-        const float lam_par = wgt * wall_parallel_lambda(f.wall);   // same mixture weight
-        const float rp = wt.par;
-        Id.noalias() += lam_par * (Jp * Jp.transpose());
-        bd.noalias() += -lam_par * Jp * rp;
-        if (E) *E += 0.5 * double(lam_par) * double(rp) * double(rp);
-    }
 }
 
 // ─── Extra GN factors: wall-flush + footprint prior + YOLO-independent LiDAR first-hit range ─────────
@@ -510,12 +469,12 @@ void CountableBelief::accumulate_wall(const CountableBeliefState& s, const Count
 void CountableBelief::accumulate_extra(const CountableBeliefState& s, const CountableFrame& f,
                                           Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd) const
 {
-    // (1) Wall-flush + wall-parallel structural term (supplies the missing back-face/depth information).
+    // (1) Wall-flush structural term (supplies the missing back-face/depth information; WD3: no parallel term).
     //     It is the class's FURNITURE prior ("a bed stands against a wall", π_flush), not data: in the likelihood-only
     //     size summary (size_prior_off_) it contributes nothing, or it re-adds the depth pin through lam_flush
     //     (depth_unobs_precision·depth_unobs) and the π_flush fallback of flush_posterior, and the summary's depth
     //     becomes the front-to-wall distance (final review C2, 2026-11-14).
-    // A LiDAR-only frame (f.lidar_only) skips every Gaussian class anchor — flush/parallel, room axis, (2) footprint, (2a)
+    // A LiDAR-only frame (f.lidar_only) skips every Gaussian class anchor — flush, room axis, (2) footprint, (2a)
     // height: the predicted belief already contains them, and re-adding them each frame counts the prior as a measurement
     // (spec lidar-measures §7b, C1 = A). The one-sided constraints (2b), (2c) and the rays stay: zero unless violated.
     // This is the FLAG-OFF path (params.persistent = false); the persistent path routes the same blocks to its channels in
@@ -789,7 +748,7 @@ void CountableEngineModel::accumulate_camera_extra(const State& s, const Frame& 
 }
 
 // θ-ONLY, unsaturated: the room axis (once per anchor, T6-1, on an admissible camera frame) and the short-height prior. The
-// wall terms (flush / stand-off, parallel, no-cross) are NOT here any more: they are the wall latent's priors, entered once
+// wall terms (flush / stand-off, no-cross; WD3: no parallel) are NOT here any more: they are the wall latent's priors, entered once
 // (accumulate_wall_prior, F1.4) — the no-cross hinge re-entered here on every update pinned a parked toilet to the millimetre.
 void CountableEngineModel::accumulate_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
 {
@@ -882,10 +841,7 @@ WallRef CountableBelief::true_wall(const WallRef& w) const
 //  · flush / stand-off: the back-face gap minus δ is N(standoff_m, standoff_std_m²) — the class manifest's typical real
 //    placement — weighted by the flush posterior (adjacency earns it, as before). σ_wall is NOT in its variance any more:
 //    it is δ's marginal. standoff_std_m ≤ 0 keeps the old flush form (mean 0, precision wall_precision).
-//  · parallel: the back face parallel to the wall, λ = 1/(σ_wall/L)², flush-weighted (as accumulate_wall). WD1: the WALL's direction
-//    error is now φ's marginal (the 2-D wall latent, √2·σ_corner/L), so this λ is the object's own alignment to the TRUE wall;
-//    ⚠ STAND-IN, flagged: no class declares an alignment spread, and σ_wall/L is kept so that σ_φ → 0 is BASE exactly (the
-//    wall's direction error then enters the reported yaw twice in part: σ_yaw² ≈ (σ_wall/L)² + σ_φ², conservative).
+//  · (WD3, 2026-12-04: the parallel term — the back face parallel to the wall at λ = 1/(σ_wall/L)² — is retired; see wall_terms.)
 //  · NO separate no-cross term (coordinator ruling 11-24, option 1). The stand-off prior N(gap − δ; μ ≥ 0, σ) already carries
 //    the class knowledge "the back stands at or off the wall"; a one-sided probit on top (−log Φ(gap/σ_wall), tried in the first
 //    F1.4 commit) counted σ_wall twice (δ's marginal AND its scale) and pushed a FLUSH box ~2 cm into the room on its one entry
@@ -899,7 +855,6 @@ void CountableEngineModel::accumulate_wall_prior(const State& s, const Frame& f,
     if (not f.wall.ok) return;
     const CountableBelief::WallTerms wt = b->wall_terms(s, f.wall, /*clamp*/ true);
     const Vec6& Jg = wt.Jg;
-    const Vec6& Jp = wt.Jp;
     const float gap = wt.gap;
     if (not b->size_prior_off_ and P.wall_precision > 0.0f)
     {
@@ -910,13 +865,6 @@ void CountableEngineModel::accumulate_wall_prior(const State& s, const Frame& f,
         Id.noalias() += lam * (Jg * Jg.transpose());
         bd.noalias() += -lam * Jg * r;
         if (E) *E += 0.5 * double(lam) * double(r) * double(r);
-        if (P.wall_parallel_precision > 0.0f)
-        {
-            const float lp = wgt * b->wall_parallel_lambda(f.wall), rp = wt.par;
-            Id.noalias() += lp * (Jp * Jp.transpose());
-            bd.noalias() += -lp * Jp * rp;
-            if (E) *E += 0.5 * double(lp) * double(rp) * double(rp);
-        }
     }
 }
 
@@ -1335,15 +1283,16 @@ std::array<float, 4> CountableBelief::door_clearance_logprior() const
         return lp;                                   // no room polygon ⇒ nothing to say about clearance
     constexpr float kHalfPi = 0.5f * static_cast<float>(M_PI);
     const auto wrap = [](float a) { return std::remainder(a, 2.0f * static_cast<float>(M_PI)); };
-    // ★FOUR FACES (WD1 fix round 3; controller ruling under the owner's 12-03 "any face parallel"). The 90°-periodic parallel
-    // term no longer says which face is toward the wall, so this prior does, over all FOUR modes: mode k is the body turned
+    // ★FOUR FACES (WD1 fix round 3; controller ruling under the owner's 12-03 "any face parallel"; since WD3 there is no parallel
+    // term at all, and the room-axis prior is 4-fold). Nothing else says which face is toward the wall, so this prior does, over all
+    // FOUR modes: mode k is the body turned
     // k·π/2 (its w ↔ h relabelled on the quarter turns: the SAME box, apply_mode_rotation), and its door faces front_k:
     //     lp_k = gain · weight · (front_k · n),   weight = π · f,
     // i.e. the categorical over which face is toward the wall: BACK (front_k·n = +1, the CB1 mass), FRONT (−1, the clearance
     // factor's penalty) and the two SIDES (front_k·n = 0: the neutral mass, between the two, of the same cosine — no new constant).
     // The class p_against_wall (π, [prior.placement]; a class without one keeps f) and the clearance gain are the existing ones.
     // Before this round (CB1, 11-27) lp[1] = lp[3] = 0 and only {held, half-turn} were scored, because the old parallel residual's
-    // side-on MAXIMUM decided the quarter turn; with the ruling nothing else does.
+    // side-on MAXIMUM decided the quarter turn; since the ruling (and WD3's removal of the term) nothing else does.
     // f is the continuous proximity of the body to the staged wall: the largest flush weight over the four modes' back faces
     // (CB1 took it over the held mode and its half-turn), recomputed from the CURRENT pose; → 0 mid-room, so a free-standing body
     // gets no wall-derived preference among the four (no gate).

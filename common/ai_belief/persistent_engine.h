@@ -259,8 +259,8 @@ concept HasOfferContext =
 // ── The wall latent (plan rev 2 F1.4; Fable order review §2.2; coordinator rulings 11-24) ──────────────────────────────────────
 // A model with M::kWallLatents = 1 carries ONE more ρ = 1 latent δ: the error of the staged wall line along its inward normal n
 // (the true wall is the staged line + δ·n), marginal σ_wall² from the room, born when the instance first associates with a wall
-// edge. Moving the wall by δ·n equals moving the object by −δ·n relative to it, so the model's wall PRIORS (flush / stand-off,
-// parallel; NO separate no-cross probit: a stand-off prior N(gap − δ; μ ≥ 0, σ) already says "at or off the wall", and a
+// edge. Moving the wall by δ·n equals moving the object by −δ·n relative to it, so the model's wall PRIORS (flush / stand-off;
+// the parallel term until WD3 retired it, 2026-12-04; NO separate no-cross probit: a stand-off prior N(gap − δ; μ ≥ 0, σ) already says "at or off the wall", and a
 // probit on top counted σ_wall twice — coordinator ruling 11-24) read it through the selector column (−n_x, −n_y, 0, …) on
 // (cx, cy): they are evaluated at θ + B_w b. They enter ONCE, into the joint prior, at that first association (re-linearised by that update's GN, then frozen
 // in P); afterwards only data (points, rays) update θ and δ. A fixed relation re-entered as a measurement on every update is
@@ -287,8 +287,12 @@ concept HasOfferContext =
 // Moving the wall by (δ, φ) equals moving the object by the inverse rigid motion relative to it: c' = c − δ·n − φ·ẑ×(c − r),
 // ψ' = ψ − φ. Linearised at the update's predicted centre c̄ (fixed over the update, like the lever of B_chain) that is the
 // selector column (v_y, −v_x, 0, …, −1 on yaw), v = c̄ − r; the error of freezing c̄ is O(|c − c̄|·φ), second order. So EVERY term
-// evaluated at θ + B_w b (the attachment's stand-off and parallel, the flush weight inside them) predicts through (δ, φ): a direction
-// error turns n and moves the far end of the edge. σ_dir = 0 keeps φ at exactly 0 with zero variance: the W = 1 engine within
+// evaluated at θ + B_w b (the attachment's stand-off, the flush weight inside it; the parallel term until WD3) predicts through (δ, φ): a direction
+// error turns n and moves the far end of the edge. ★WD3 (2026-12-04): the countable model's wall-PARALLEL yaw term is retired, and
+// with it φ's direct coupling to yaw. What φ still reaches: the stand-off's gap at the back centre (through the lever, offset δ + s·φ
+// there, and the back centre's small dependence on ψ), the containment (the staged edge's mean line and its s-dependent variance),
+// and the camera mixture / beam wall read at the mean line (option A). Yaw relative to the room is the class room-axis prior's.
+// σ_dir = 0 keeps φ at exactly 0 with zero variance: the W = 1 engine within
 // roundoff (its row and column of P stay 0; every solve is in the (𝟙 + P̄W) form, which never inverts P̄).
 // Scope of the sharing: ONE instance's engine — the latent is a copy per object, born from the room's prior when the instance
 // first associates with the edge. Two objects on the same wall do not fuse their (δ, φ); their errors are correlated through the
@@ -325,7 +329,7 @@ inline double wall_identity_chi2_gate(int dof)
 
 // The same physical wall (see above): same room (when both are known), facing the same way, within 3σ in offset and angle.
 // ⚠ THRESHOLD (flagged, CLAUDE.md; final review I2). WHAT IT DECIDES: a YES transports δ (its mean shifted by the staged line's
-// move, no information) and, for walls_entered_, means the attachment priors (flush / stand-off, parallel) do NOT re-enter; a NO
+// move, no information) and, for walls_entered_, means the attachment priors (flush / stand-off) do NOT re-enter; a NO
 // starts a new δ source (the old one marginalised out) and, for a wall not yet entered, enters the priors again. WHY KEPT: the
 // model-level alternative — a mixture over "same wall / another wall" with the identity's posterior weighting both the transport
 // and the priors — needs a per-update hypothesis over the wall set that the ρ = 1 δ latent does not carry; post-12-02.

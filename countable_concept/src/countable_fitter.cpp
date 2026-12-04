@@ -1282,7 +1282,6 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         p.top_no_float_precision = cfg_.ai2_top_no_float_precision;
         p.top_no_float_margin_m  = cfg_.ai2_top_no_float_margin_m;
         p.wall_precision          = cfg_.ai2_wall_precision;
-        p.wall_parallel_precision = cfg_.ai2_wall_parallel_precision;
         p.wall_reach_m            = cfg_.ai2_wall_reach_m;
         p.wall_no_cross_precision = cfg_.ai2_wall_no_cross_precision;
         p.wall_no_cross_margin_m  = cfg_.ai2_wall_no_cross_margin_m;

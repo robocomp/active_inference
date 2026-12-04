@@ -86,7 +86,6 @@ why  = "a floor-anchored box's top is a free boundary, so it ratchets up on mask
 kind = "wall_flush"
 face = "back"
 precision = 400.0
-parallel_precision = 200.0
 reach_m = 0.15
 no_cross_precision = 2000.0
 why  = "the back rests against a room wall; the mixture weight decays to 0 for a genuine mid-room fridge"
@@ -117,6 +116,13 @@ weight = 0.25
 sigma_m = 0.05
 one_sided = true
 why  = "a mask point on a wall is already explained; one_sided ⇒ at/beyond the wall the exterior explains it fully, which also stops births outside the layout"
+
+[prior.alignment]
+kind = "room_axis"
+fold = 4
+std_deg = 3.0
+why  = "an appliance stands square to the room; 4-fold, so it never decides front/back"
+source = "uncited convention (WD3 flag): furniture stands square to the room within a few degrees; 3 deg is the owner's 2026-11-14 furniture prior, not measured and no source read. Not from the Webots world. Since WD3 this is the ONLY yaw prior relative to the room (the wall-parallel term is retired)."
 
 [prior.permanence]
 # The volatility's hyperprior (countable persistent path, F1 round 6; K1): Q is inferred around q0 = rate * dt * scale^2.

@@ -134,7 +134,6 @@ SingletonInhibition = 1.0   # mutual-inhibition: a STRONGER refrigerator subtrac
 # Precision = marginal of a {flush, free-standing} mixture keyed on the back-to-wall gap ⇒ decays CONTINUOUSLY to 0
 # for a genuine mid-room refrigerator (no proximity gate). 0 = OFF.
 AI2WallPrecision = 400.0         # 1/m² at zero gap (back face → wall line)
-AI2WallParallelPrecision = 200.0 # back face parallel to the wall (width-axis · wall-normal → 0)
 AI2WallReachM = 0.15             # gap scale (m) over which the flush hypothesis loses its weight
 WallFlushPrior = 0.0   # K1 refrigerator: manifest [prior.attachment] class_prior — commonly against a wall, not definitionally
                         # holds it; was 0 (the fridge parent never assumed a wall), so front-only views felt no wall at all

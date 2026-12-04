@@ -97,6 +97,13 @@ standoff_m = 0.0                   # K1 (countable class, F1.4 persistent path):
 standoff_std_m = 0.01
 standoff_source = "uncited convention: a chimney hood hangs on a wall bracket with its back panel against the wall; the bracket and the wall's flatness leave at most ~1 cm. Not measured; not from the Webots world."
 
+[prior.alignment]
+kind = "room_axis"
+fold = 4
+std_deg = 3.0
+why  = "a hood is mounted square to its wall, i.e. to the room's axes; 4-fold, so it never decides front/back"
+source = "uncited convention (WD3 flag): furniture stands square to the room within a few degrees; 3 deg is the owner's 2026-11-14 furniture prior, not measured and no source read. Not from the Webots world. Since WD3 this is the ONLY yaw prior relative to the room (the wall-parallel term is retired)."
+
 [prior.permanence]
 # The volatility's hyperprior (countable persistent path, F1 round 6; K1).
 from = "nominal"

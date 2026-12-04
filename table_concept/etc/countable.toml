@@ -136,7 +136,6 @@ SingletonInhibition = 1.0   # mutual-inhibition: a STRONGER table subtracts this
 # Precision = marginal of a {flush, free-standing} mixture keyed on the back-to-wall gap ⇒ decays CONTINUOUSLY to 0
 # for a genuine mid-room table (no proximity gate). 0 = OFF.
 AI2WallPrecision = 0.0   # K2c table (fix 1): OFF, REQUIRED by symmetry c2v (the flush acts on the +y face); a table is free-standing and the manifest declares no attachment
-AI2WallParallelPrecision = 0.0   # K2c table (fix 1): OFF, REQUIRED by symmetry c2v (the +y face parallel to a wall); a table is free-standing and the manifest declares no attachment
 AI2WallReachM = 0.15   # K2c table (fix 1): inert (no flush term runs: the precisions above are 0 and a symmetric belief's flush posterior is 0); kept at the default
 WallFlushPrior = 0.0   # K2c table: OFF, REQUIRED by symmetry c2v (the flush puts the +y face on a wall); the manifest declares no attachment: a table is free-standing
                         # holds it; was 0 (the fridge parent never assumed a wall), so front-only views felt no wall at all

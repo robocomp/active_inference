@@ -131,7 +131,6 @@ struct CountableConfig
     // cabinet_concept). Precision is the marginal of a {flush, free-standing} mixture keyed on the back-to-wall
     // gap, so it decays CONTINUOUSLY to 0 for a genuine mid-room bed (no proximity gate). 0 = OFF.
     float ai2_wall_precision          = 400.0f;   // 1/m² at zero gap (back face → wall)
-    float ai2_wall_parallel_precision = 200.0f;   // back face parallel to the wall (width-axis · wall-normal → 0)
     float ai2_wall_reach_m            = 0.15f;    // gap scale over which the flush hypothesis loses its weight
     // WALL as a competing per-point explanation (explaining away — see CountableBeliefParams). π_wall and the
     // extra wall-plane std. 0 = OFF (mixture stays box+clutter, i.e. the pre-existing behaviour).
@@ -551,7 +550,7 @@ bool verify_countable_manifest(const CountableConfig& out, const std::string& pa
 // it identifies stop being one body (the plain chart then needs the quotient chart). Returns the first offending key ("" = none):
 // the w/h size priors must be one distribution (AI2PriorDepthM / AI2PriorDepthStd unset or equal to the footprint's; the class
 // box-fit errors fit_error_w_m = fit_error_h_m), and no channel may read a front or a back: the wall terms of the back face
-// (WallFlushPrior, AI2WallPrecision, AI2WallParallelPrecision, WallNoCrossPrecision, a [prior.attachment] stand-off), the front cue
+// (WallFlushPrior, AI2WallPrecision, WallNoCrossPrecision, a [prior.attachment] stand-off), the front cue
 // (FrontDetectEnabled), the fronted approach (ApproachEnabled) and the yaw-binned thumbnails (ThumbnailsEnabled). The flush reach
 // (AI2WallReachM) is inert once those are off (and flush_posterior is 0 for a symmetric belief), so it is not refused.
 std::string symmetric_config_violation(const CountableConfig& c);

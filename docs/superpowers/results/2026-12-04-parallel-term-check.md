@@ -6,6 +6,30 @@ This is a measurement only, at HEAD f595d067 (WD1 round 3). No engine edits.
 seed by a scratch copy of `tools/replay/replay.cpp`. The synthetic part sets it in its own params. Everything else, including the class
 room-axis prior (`[prior.alignment] room_axis`, std 3°), is unchanged.
 
+## Correction (2026-12-04, after the independent check `oc1-independent-check.md`)
+
+**Part B is circular and is not evidence for the removal.**
+- Its "class 3°" world is drawn from exactly the prior the term-off model carries, and its "stand-in" world from exactly the prior
+  the term-on model carries.
+- Each model is calibrated on its own world and miscalibrated on the other's: 1.158 vs 36.4, and 0.928 vs 0.282 (the term-off model
+  on the 0.29° world is under-confident).
+- Part B shows only that the engine is self-consistent. It says nothing about which alignment spread is true. Neither the 3° nor the
+  σ_m/L is measured.
+
+**The owner's removal (WD3) stands on the MODEL argument.**
+- The term's σ, σ_wall/L, is the wall-corner error divided by the wall's length. That describes how well the room knows the wall's
+  direction, not how furniture is aligned.
+- As a yaw prior, it was a second, unsourced alignment prior on top of the class room-axis prior.
+- The class's alignment spread is one prior and must be sourced. Every class manifest now carries `[prior.alignment] source`, flagged
+  "uncited convention".
+
+**In-sample (part A).**
+- With the term on, every class shares a ≈ −0.5° yaw bias. That points at the staged wall's direction or a frame offset, not at object
+  alignment.
+- Removing the term inflates P_yy rather than improving accuracy: nightstand yaw rms 0.84° → 3.59°.
+
+The verdict below is superseded by this note where they differ.
+
 ## Verdict
 
 **Synthetically: YES. In-sample: PARTLY.**

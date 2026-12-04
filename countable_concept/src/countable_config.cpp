@@ -35,6 +35,7 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     // ── A config written for a pre-countable clone ([BedModel], [NightstandConcept], …) is refused before anything is
     // read: every key here is optional, so it would otherwise start on code defaults with every tuned value ignored.
     rc::refuse_pre_countable_config(cfg);
+    rc::refuse_retired_keys(cfg);      // WD3: keys whose term was removed (Model.AI2WallParallelPrecision, …)
     rc::refuse_bad_beam_config(cfg);   // eps_px in (0,1/2) and p0 c^2 > 1 when LidarMeasuresOnGated is on
 
     // ── Identity first: the object class is a run-time string (Concept.Class), and everything below that
@@ -273,8 +274,6 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "R inflation (σ per m) for points ABOVE the robust top — fades the");
     out.ai2_wall_precision          = getf("Model.AI2WallPrecision", 400.0f,
             "1/m² at zero gap (back face → wall)");
-    out.ai2_wall_parallel_precision = getf("Model.AI2WallParallelPrecision", 200.0f,
-            "back face parallel to the wall (width-axis · wall-normal → 0)");
     out.ai2_wall_reach_m            = getf("Model.AI2WallReachM", 0.15f,
             "gap scale over which the flush hypothesis loses its weight");
     out.ai2_door_clearance_gain     = getf("Model.AI2DoorClearanceGain", 3.0f,
@@ -647,8 +646,6 @@ std::string symmetric_config_violation(const CountableConfig& c)
     if (c.ai2_wall_flush_prior > 0.0f) return std::format("Model.WallFlushPrior = {} (the flush puts the +y face on a wall)", c.ai2_wall_flush_prior);
     if (c.ai2_wall_precision > 0.0f)
         return std::format("Model.AI2WallPrecision = {} (the wall flush / stand-off acts on the +y face)", c.ai2_wall_precision);
-    if (c.ai2_wall_parallel_precision > 0.0f)
-        return std::format("Model.AI2WallParallelPrecision = {} (the +y face parallel to the wall)", c.ai2_wall_parallel_precision);
     if (c.ai2_wall_no_cross_precision > 0.0f)
         return std::format("Model.WallNoCrossPrecision = {} (the +y face may not cross the wall)", c.ai2_wall_no_cross_precision);
     if (c.wall_standoff_std_m > 0.0f)
@@ -699,7 +696,7 @@ bool verify_countable_manifest(const CountableConfig& out, const std::string& pa
     chk("prior.top.precision",                 out.ai2_top_no_float_precision, "top no-float anchor");
     chk("prior.top.margin_m",                  out.ai2_top_no_float_margin_m,  "top anchor margin");
     chk("prior.attachment.precision",          out.ai2_wall_precision,         "wall flush");
-    chk("prior.attachment.parallel_precision", out.ai2_wall_parallel_precision,"wall parallel");
+    chk("prior.alignment.std_deg",             out.ai2_room_axis_std_deg,      "room-axis alignment std (deg; WD3: the only yaw prior relative to the room)");
     chk("prior.attachment.reach_m",            out.ai2_wall_reach_m,           "flush reach");
     chk("prior.attachment.no_cross_precision", out.ai2_wall_no_cross_precision,"wall no-cross");
     chk("prior.identity.aspect_scale",         out.plaus_aspect_scale,         "identity aspect");

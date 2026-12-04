@@ -256,6 +256,12 @@ lo = 0.883
 hi = 0.975
 source = "table top thickness 3/4 to 1 3/4 in (TableLegs.com, A Guide to Table Top Thickness); table height 15 in (lowest coffee table, Bassett guide) to 30 in (dining, Raymour & Flanigan via a search summary). lo = 1 - 0.044/0.381, hi = 1 - 0.019/0.762."
 
+[prior.alignment]
+kind = "none"
+std_deg = 0.0                       # 0 = no room-axis prior (Model.RoomAxisStdDeg = 0): the class declares that it has none
+why  = "a table is c2v-symmetric and free-standing; the 4-fold room-axis term would be invariant under c2v, so having none is a choice (K2c)"
+source = "uncited convention (WD3 flag): no source read; the table declares NO room-axis prior (K2c's choice, unchanged by WD3)."
+
 [prior.permanence]
 # The volatility's hyperprior (countable persistent path): Q is inferred around q0 = rate * dt * scale^2 (spike-and-slab).
 from = "nominal"

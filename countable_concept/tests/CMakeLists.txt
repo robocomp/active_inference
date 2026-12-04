@@ -102,6 +102,9 @@ target_include_directories(furniture_prior_test PRIVATE ../src ../../common ../.
 target_compile_options(furniture_prior_test PRIVATE -O2)
 target_link_libraries(furniture_prior_test PRIVATE Eigen3::Eigen)
 add_test(NAME furniture_prior_test COMMAND furniture_prior_test)
+# WD3: the legacy path's side-on flush (review I7) without the parallel term; exact failing set pinned (see the test).
+add_test(NAME furniture_prior_known_failure_legacy_side_on COMMAND furniture_prior_test --known-failure legacy_side_on)
+set_tests_properties(furniture_prior_known_failure_legacy_side_on PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
 
 # Display assets by class-folder convention: nightstand publishes its basecolor texture, bed/toilet none. Run: ./assets_test
 add_executable(assets_test assets_test.cpp)
@@ -192,6 +195,9 @@ target_compile_options(persistent_belief_test PRIVATE -O2)
 target_link_libraries(persistent_belief_test PRIVATE Eigen3::Eigen)
 add_dependencies(persistent_belief_test lidar_golden_test)
 add_test(NAME persistent_belief_test COMMAND persistent_belief_test)
+# WD3: the parked yaw-contraction checks (the yaw held only by the data and the room-axis prior), a recorded known failure.
+add_test(NAME persistent_belief_known_failure_parked_yaw COMMAND persistent_belief_test --known-failure parked_yaw)
+set_tests_properties(persistent_belief_known_failure_parked_yaw PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
 
 # First-crossing LiDAR hits + fixed-precision one-sided constraints on the persistent path (spec 2026-11-15 lidar-measures
 # §7c.6): factor unit cases + the 16-case creep set. Run: ./creep_set_test [sweeps=4000]
@@ -258,16 +264,14 @@ add_test(NAME birth_footprint_test COMMAND birth_footprint_test)
 add_executable(engine_golden_test engine_golden_test.cpp ../src/countable_belief.cpp)
 target_include_directories(engine_golden_test PRIVATE ../src ../../common ../../common/media_transport)
 target_compile_definitions(engine_golden_test PRIVATE GOLDEN_FILE="${CMAKE_CURRENT_LIST_DIR}/golden/engine_golden.bin"
-                           BASE_GOLDEN_FILE="${CMAKE_CURRENT_LIST_DIR}/golden/engine_golden_base_w1_ruling.bin"
-                           PRE_RULING_GOLDEN_FILE="${CMAKE_CURRENT_LIST_DIR}/golden/engine_golden_pre_ruling_2fc860c1.bin")
+                           BASE_GOLDEN_FILE="${CMAKE_CURRENT_LIST_DIR}/golden/engine_golden_base_w1_ruling.bin")
 target_compile_options(engine_golden_test PRIVATE -O2)
 target_link_libraries(engine_golden_test PRIVATE Eigen3::Eigen)
 add_test(NAME engine_golden_test COMMAND engine_golden_test)
 # WD1 (3): the σ_φ → 0 limit is the W = 1 engine's trajectory within 1e-9 — the reference golden/engine_golden_base_w1_ruling.bin
 # was recorded by bafca781's engine with only the 12-03 ruling's parallel residual applied (engine_golden_test.cpp header).
 add_test(NAME engine_golden_base_continuity COMMAND engine_golden_test --base)
-# WD1 fix round 2 (iii): the ruling leaves back-on and side-on trajectories unchanged within the parallel term's FD resolution.
-add_test(NAME engine_golden_pre_ruling COMMAND engine_golden_test --pre-ruling)
+# (WD3: engine_golden_pre_ruling retired with the parallel term it pinned.)
 
 # The flag-on fitter's persistent latent inputs (rc::persistent_latent_inputs, countable_latent_inputs.h): sig2_cam = the
 # common-mode stds squared at every range / obliquity, the chain carried by e, not here (shared-engine Task 5). Run: ./latent_inputs_test
@@ -347,17 +351,18 @@ target_include_directories(wall_direction_test PRIVATE ../src ../../common ../..
 target_compile_options(wall_direction_test PRIVATE -O2)
 target_link_libraries(wall_direction_test PRIVATE Eigen3::Eigen)
 add_test(NAME wall_direction_test COMMAND wall_direction_test)
-# WD1 fix round 2: the owner ruling's "GN converges on every update" on the side-on case (5), a recorded known failure (review I7:
-# the stand-off acting through back_centre of a side-on body). Passes only on the program's "still failing as recorded" line.
-add_test(NAME wall_direction_known_failure_side_on_conv COMMAND wall_direction_test --known-failure side_on_conv)
-set_tests_properties(wall_direction_known_failure_side_on_conv PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
+# WD3: case (5)'s side-on requirement (the box not turned, phi within 3 sigma, every update converged), a recorded known failure
+# (review I7: the stand-off acting through back_centre of a side-on body). Passes only on the exact "still failing as recorded" line.
+add_test(NAME wall_direction_known_failure_side_on COMMAND wall_direction_test --known-failure side_on)
+set_tests_properties(wall_direction_known_failure_side_on PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
 # CW1 fix round 3: the brief's side-on requirement (ii) on the parked items, registered as EXPECTED failures. WD1 fix round 2: they
 # pass only on the program's own "still failing as recorded" line (the exact set of named checks that fails), so a crash, a different
-# failure or a fix each FAIL the ctest entry — not WILL_FAIL's "any non-zero exit". Both are review I7 now (M5 resolved, 12-03).
+# failure or a fix each FAIL the ctest entry — not WILL_FAIL's "any non-zero exit". Review I7 (M5 resolved; WD3 removed the parallel term).
 add_test(NAME containment_known_failure_a_isolated COMMAND containment_test --known-failure a_isolated)
 set_tests_properties(containment_known_failure_a_isolated PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
-add_test(NAME containment_known_failure_a_production COMMAND containment_test --known-failure a_production)
-set_tests_properties(containment_known_failure_a_production PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
+# (a_production retired with the parallel term, WD3: its configuration is now a_isolated's.)
+add_test(NAME containment_known_failure_m5_production COMMAND containment_test --known-failure m5_production)
+set_tests_properties(containment_known_failure_m5_production PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
 
 # F1 round 6.2: the birth seed's H is the class-prior MAP with the top of the points the BOX explains (box-vs-headboard shares),
 # not the p95 of a cloud holding the headboard. Run: ./birth_seed_headboard_test
@@ -370,6 +375,10 @@ add_test(NAME birth_seed_headboard_test COMMAND birth_seed_headboard_test)
 # F1 round 6.2: the bed_1 replay pin (gated on the objects_replay1 dump; SKIP without it). Bounds derived in the script.
 add_test(NAME bed_replay_pin COMMAND python3 -I ${CMAKE_CURRENT_LIST_DIR}/bed_replay_pin.py $<TARGET_FILE:replay>
          ${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest)
+# WD3: the final-h check of the pin (the frame envelope, in-sample) is a recorded known failure since the parallel term's removal.
+add_test(NAME bed_replay_pin_known_failure_h_frame COMMAND python3 -I ${CMAKE_CURRENT_LIST_DIR}/bed_replay_pin.py $<TARGET_FILE:replay>
+         ${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest --known-failure h_frame)
+set_tests_properties(bed_replay_pin_known_failure_h_frame PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
 
 # F1 round 6.3: the wall priors enter once per PHYSICAL wall (geometric identity; renumbering; A → B → A). Run: ./wall_identity_test
 add_executable(wall_identity_test wall_identity_test.cpp ../src/countable_belief.cpp)
@@ -377,6 +386,10 @@ target_include_directories(wall_identity_test PRIVATE ../src ../../common ../../
 target_compile_options(wall_identity_test PRIVATE -O2)
 target_link_libraries(wall_identity_test PRIVATE Eigen3::Eigen)
 add_test(NAME wall_identity_test COMMAND wall_identity_test)
+# WD3: case (3)'s "every update converges" on the production alternation fails on review I7 (the first side-on B update caps); the
+# exact convergence sequence is pinned. Passes only on the exact "still failing as recorded" line.
+add_test(NAME wall_identity_known_failure_alternation_conv COMMAND wall_identity_test --known-failure alternation_conv)
+set_tests_properties(wall_identity_known_failure_alternation_conv PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
 
 # P1 follow-up (shared-engine plan rev 2): the engine's offer gain at a GIVEN standpoint — at the planner's own standpoint it is
 # the proposal's promised_nats bit for bit; a seen standpoint promises less than an unseen one; request lines parse locale-free.

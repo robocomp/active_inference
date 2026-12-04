@@ -11,6 +11,9 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <locale>
+#include <iterator>
+#include <fstream>
 #include <string>
 
 #include "countable_config.h"
@@ -128,9 +131,8 @@ int main()
         v = *c; v.approach_enabled = true;             CHECK(rc::symmetric_config_violation(v).contains("ApproachEnabled"));
         v = *c; v.thumbnails_enabled = true;           CHECK(rc::symmetric_config_violation(v).contains("ThumbnailsEnabled"));
         // fix round 1 (I1): the back face's wall terms and the class box-fit errors
-        CHECK(c->ai2_wall_precision == 0.0f and c->ai2_wall_parallel_precision == 0.0f and c->ai2_wall_no_cross_precision == 0.0f);
+        CHECK(c->ai2_wall_precision == 0.0f and c->ai2_wall_no_cross_precision == 0.0f);
         v = *c; v.ai2_wall_precision = 400.0f;          CHECK(rc::symmetric_config_violation(v).contains("AI2WallPrecision"));
-        v = *c; v.ai2_wall_parallel_precision = 200.0f; CHECK(rc::symmetric_config_violation(v).contains("AI2WallParallelPrecision"));
         v = *c; v.ai2_wall_no_cross_precision = 2000.0f; CHECK(rc::symmetric_config_violation(v).contains("WallNoCrossPrecision"));
         v = *c; v.wall_standoff_std_m = 0.05f;          CHECK(rc::symmetric_config_violation(v).contains("standoff_std_m"));
         v = *c; v.class_fit_w_m = 0.04f;                CHECK(rc::symmetric_config_violation(v).contains("fit_error_w_m"));
@@ -140,6 +142,27 @@ int main()
     for (const char* cls : {"bed", "nightstand", "toilet"})   // the other classes stay asymmetric
         if (const auto c = load(cls, "etc/config.toml"); c) CHECK(not c->shape_symmetric);
     if (const auto c = load("chair", "etc/countable.toml"); c) CHECK(not c->shape_symmetric);
+    // WD3 (owner 2026-12-04, "Remove it"): a config that still sets the retired wall-parallel key is REFUSED, naming the key — not
+    // read as if the term still acted. The nightstand's own config with the key put back into [Model].
+    {
+        std::filesystem::current_path(std::filesystem::path(REPO_DIR) / "nightstand_concept");
+        std::ifstream in("etc/config.toml");
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto at = text.find("[Model]\n");
+        CHECK(at != std::string::npos);
+        text.insert(at + 8, "AI2WallParallelPrecision = 200.0\n");
+        const auto tmp = std::filesystem::temp_directory_path() / "wd3_retired_key_config.toml";
+        { std::ofstream out(tmp); out.imbue(std::locale::classic()); out << text; }
+        ConfigLoader cl;
+        cl.load(tmp.string());
+        std::string why;
+        try { (void) rc::load_countable_config(cl); }
+        catch (const std::exception& e) { why = e.what(); }
+        std::printf("retired key: %s\n", why.empty() ? "NOT refused" : why.c_str());
+        CHECK(why.find("AI2WallParallelPrecision") != std::string::npos and why.find("retired") != std::string::npos);
+        std::filesystem::remove(tmp);
+        // and the shipped configs no longer set it (each loaded above without a refusal)
+    }
     std::printf(bad ? "config_load_test FAILED (%d)\n" : "config_load_test OK\n", bad);
     return bad ? 1 : 0;
 }

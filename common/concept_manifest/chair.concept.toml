@@ -219,6 +219,12 @@ standoff_m = 0.05                   # the gap between the backrest and the wall 
 standoff_std_m = 0.05
 standoff_source = "uncited convention: [prior.placement] wall_gap_mean_m / wall_gap_sigma_m (nominal, 2026-10-31: a guess from how rooms are furnished). Not from the Webots world."
 
+[prior.alignment]
+kind = "none"
+std_deg = 0.0                       # 0 = no room-axis prior (Model.RoomAxisStdDeg = 0): the class declares that it has none
+why  = "dining chairs stand turned round their tables, not square to the room; the legacy chair had no alignment prior"
+source = "uncited convention (WD3 flag): no source read; the chair declares NO room-axis prior rather than invent a spread. Since WD3 (the wall-parallel term retired) a chair's yaw relative to the room is its data's, plus the four-face wall mode prior on which face is toward a wall. A spread, if the owner wants one, needs a source."
+
 [prior.permanence]
 # The volatility's hyperprior (countable persistent path): Q is inferred around q0 = rate * dt * scale^2 (spike-and-slab).
 from = "nominal"

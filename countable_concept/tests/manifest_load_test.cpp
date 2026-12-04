@@ -26,6 +26,7 @@
 #include "wall_standoff.h"
 #include "shape_parts.h"
 #include "class_prior.h"
+#include "manifest_toml.h"   // rc::manifest::parse_manifest
 
 #ifndef REPO_DIR
 #error "REPO_DIR must name the repository root"
@@ -76,6 +77,22 @@ int main()
         CHECK(rc::manifest::load_back_panel(path).has_value() == c.panel);
         std::printf("%s: geometry %s, z_top %.3f, span from %s, layer spread %zu values\n", c.name,
                     g.valid ? "LOADED" : "NOT loaded", g.z_top_m, span.from_manifest ? "manifest" : "FALLBACK", ls.delta_m.size());
+    }
+    // WD3 (owner 2026-12-04, the wall-parallel yaw term removed): every countable class DECLARES its alignment spread relative to the
+    // room — [prior.alignment] std_deg (0 = it declares none) with a source that cites or flags "uncited convention" — since the
+    // room-axis prior is now the only yaw prior relative to the room. The chair and the table declare none (kind "none", std_deg 0).
+    for (const char* c : {"bed", "nightstand", "toilet", "refrigerator", "hood", "chair", "table"})
+    {
+        const std::string path = std::string(REPO_DIR) + "/common/concept_manifest/" + c + ".concept.toml";
+        const toml::table m = rc::manifest::parse_manifest(path);
+        const auto sd = m.at_path("prior.alignment.std_deg").value<double>();
+        const auto src = m.at_path("prior.alignment.source").value<std::string>();
+        const auto kind = m.at_path("prior.alignment.kind").value<std::string>();
+        std::printf("%s: alignment %s std_deg %s, source %s\n", c, kind ? kind->c_str() : "MISSING", sd ? std::to_string(*sd).c_str() : "MISSING",
+                    src ? (src->contains("uncited convention") ? "flagged uncited" : "cited") : "MISSING");
+        CHECK(sd.has_value() and *sd >= 0.0);
+        CHECK(src.has_value() and not src->empty());
+        CHECK(kind.has_value() and ((*kind == "none") == (sd.value_or(-1.0) == 0.0)));
     }
     std::printf(bad ? "manifest_load_test FAILED (%d)\n" : "manifest_load_test OK\n", bad);
     return bad ? 1 : 0;

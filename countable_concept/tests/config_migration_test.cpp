@@ -146,7 +146,8 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
     // Shared-engine Task 5 (sig2_cam = the constant common-mode stds): the range growth on yaw / size is read only by the
     // flag-off path now, at the loader's defaults, so the class configs drop it.
     const std::set<std::string> removed = {"Model.PlausClamp", "Model.PlausToExistenceGain", "Model.AltSizeScale",
-                                           "Model.AI2RangeNoiseYawPerM", "Model.AI2RangeNoiseSizePerM"};
+                                           "Model.AI2RangeNoiseYawPerM", "Model.AI2RangeNoiseSizePerM",
+                                           "Model.AI2WallParallelPrecision"};   // WD3: the wall-parallel yaw term retired (refused)
     int moved = 0, same = 0, renamed = 0;
     for (const auto& [ok, ov] : old_v)
     {

@@ -31,17 +31,15 @@
 //      centre within its σ of the truth.
 //  (f) fix round 1 (I1/I2): a side-on chair whose points push it 3 cm past the staged wall, parked 200 updates, the move statistic on:
 //      δ̂ does not travel toward D after the attachment's entry, the move statistic gives no evidence of moving (max jump_p ≤ the
-//      prior P(moved)), the term holds it. Fix round 2: run with the parallel term off (M5). With it ON, update 1 caps (the
-//      parallel residual at its maximum on a side-on body, with the active term: a concave energy the Gauss–Newton model cannot
-//      follow) and, since N2, the attachment's entry is committed on update 2 instead of being lost.
+//      prior P(moved)), the term holds it. (Fix round 2 ran it with the parallel term off, M5; WD3 removed that term.)
 //  (g) finite differences: the corner Jacobian, the polygon gradient, and (fix round 2, M-a) the FULL term E(θ) against −bd at a
 //      convex room vertex where λ varies with θ.
 //  (h) fix round 2 (N1, the reviewer's case): back-on flush objects whose points put the back D past the staged wall, the
 //      attachment's entry converged on update 1 (the θ–δ correlation live), 200 updates, δ̂ at 1e-6: the support's own step does not
 //      move δ (below 10 % of the review's leak κ·push, plus the solver's resolution), and δ̂ converges (no ratchet).
-//  (m5) review M5, RESOLVED by the owner's ruling of 12-03 ("any face parallel", WD1 fix round 2): the side-on chair with the
-//      parallel term ON stays side-on (active). (a), (e) and (f) still run with the parallel term off, as they were written to test CW1
-//      alone; the brief's side-on asserts on (a) are the known failures a_isolated and a_production (both review I7) — see below.
+//  (m5) review M5 (the parallel term's quarter turn), RESOLVED: WD3 (owner 2026-12-04) removed the parallel term. The side-on chair in
+//      the PRODUCTION configuration (the four-face mode prior on) is required not to turn as a box; that now fails on review I7 and is
+//      the known failure m5_production. The brief's side-on asserts on (a) are the known failure a_isolated (review I7) — see below.
 // Run: ./containment_test
 #include <array>
 #include <cmath>
@@ -74,9 +72,8 @@ struct Opts
     bool  trace = false;       // print δ̂, the corner gap and jump_p at a few updates
     float standoff_m = 0.05f, standoff_std_m = 0.05f;   // [prior.attachment] (chair by default)
     float p_against_wall = 0.5f;                         // [prior.placement] (chair; −1 = the class declares none)
-    bool  parallel = true;     // the attachment's parallel term (wall_parallel_precision); off isolates CW1 from review M5 (parked)
-    // WD1 fix round 3: the four-face wall mode prior (door_clearance_gain). Off in the SIDE-ON cases (a), (a2), (e), (f), (m5) and the
-    // known failures, whose truth is side-on and whose subject is the containment / the parallel term: with it on, the prior relabels
+    // WD1 fix round 3: the four-face wall mode prior (door_clearance_gain). Off in the SIDE-ON cases (a), (a2), (e), (f) and the
+    // known failure, whose truth is side-on and whose subject is the containment: with it on, the prior relabels
     // the side-on chair back-on (the same box; its decision, tested in wall_direction_test (6) and birth_view_placement_test).
     bool  mode_prior = true;
 };
@@ -99,7 +96,6 @@ CountableBeliefParams params(float prior_w, float prior_d, const Opts& o = {})
     p.persistent = true;
     p.wall_standoff_m = o.standoff_m; p.wall_standoff_std_m = o.standoff_std_m;   // [prior.attachment] (chair by default)
     p.placement_p_against_wall = o.p_against_wall;                                // [prior.placement] (chair by default)
-    if (not o.parallel) p.wall_parallel_precision = 0.0f;
     if (not o.mode_prior) p.door_clearance_gain = 0.0f;
     return p;
 }
@@ -258,23 +254,44 @@ void print(const char* name, const Result& r)
 // "PASSES — the parked item is fixed"; any other set ⇒ "FAILS DIFFERENTLY". So a crash, an unrelated failure or a fix are all
 // visible as a failing ctest — not swallowed by WILL_FAIL's "any non-zero exit" (WD1 re-review minor). Run one with
 //   ./containment_test --known-failure NAME
-//  a_isolated    (review I7) the side-on chair of (a), parallel term OFF (containment isolated), with the brief's original asserts:
+//  a_isolated    (review I7) the side-on chair of (a) (the mode prior off: see Opts), with the brief's original asserts:
 //                no corner past the true wall beyond σ_s, and the side not pulled flush (side gap ≥ 0.05 − 2σ_s). Fails since N2: the
 //                once-entered stand-off acts through back_centre of a side-on body and pulls its side toward the wall.
 //                Recorded failing: {min_true, side_gap}.
-//  a_production  (review I7; M5 RESOLVED by the owner's ruling of 12-03, "any face parallel") the same chair in the production
-//                configuration (parallel term ON), the same asserts plus "still side-on". Before the ruling the parallel term turned it a
-//                quarter turn (M5); now it stays side-on, and only the stand-off pull (I7) remains. Recorded failing: {side_gap}.
+//  (a_production, the same chair with the parallel term ON, is retired with the term (WD3): its configuration is now a_isolated's.)
+//  m5_production (review I7; WD3) the side-on chair of (m5) in the PRODUCTION configuration (the mode prior on): the requirement is
+//                that neither run (containment off / on) turns the BOX a quarter. Since WD3 removed the parallel term, the stand-off acting
+//                through back_centre (I7) — after the four-face prior relabels the chair back-on — stretches the depth toward the wall
+//                and the fitted box ends a near-square 0.469 × 0.480 closer to the quartered truth. Recorded failing:
+//                {off_not_quartered, on_not_quartered}.
+static int known_failure_m5()
+{
+    constexpr float kHalfPi = 1.5707963f;
+    const Truth t{-1.5f, -(0.05f + 0.5f * kW), kW, kD, -kHalfPi};
+    const Result off = run(t, kW, kD, false, true), on = run(t, kW, kD, true, true);
+    std::printf("containment_test --known-failure m5_production (EXPECTED to fail: review I7)\n");
+    print("BASE (containment off)", off);
+    print("AFTER", on);
+    std::set<std::string> failed;
+    const auto kcheck = [&](const char* n, bool c) { if (not c) { failed.insert(n); std::printf("  check '%s' fails\n", n); } };
+    kcheck("off_not_quartered", not_physically_quartered(off.s, t));
+    kcheck("on_not_quartered", not_physically_quartered(on.s, t));
+    const std::set<std::string> recorded{"off_not_quartered", "on_not_quartered"};
+    if (failed == recorded) std::printf("known failure m5_production: still failing as recorded (%zu checks)\n", failed.size());
+    else if (failed.empty()) std::printf("known failure m5_production: PASSES — I7 fixed? make (m5) active again\n");
+    else std::printf("known failure m5_production: FAILS DIFFERENTLY from the record — investigate\n");
+    return failed == recorded ? 0 : 1;
+}
 static int known_failure(const std::string& name)
 {
     const float sig_s = CountableBeliefParams{}.model_sigma_m;
-    constexpr float kQuarter = 0.7853982f, kHalfPi = 1.5707963f;
+    constexpr float kHalfPi = 1.5707963f;
     const Truth t{-1.5f, -(0.05f + 0.5f * kW), kW, kD, -kHalfPi};
     Opts o;
     o.mode_prior = false;   // the requirement is about a side-on chair (WD1 fix round 3, see Opts)
     std::set<std::string> recorded;
-    if (name == "a_isolated") { o.parallel = false; recorded = {"min_true", "side_gap"}; }
-    else if (name == "a_production") recorded = {"side_gap"};
+    if (name == "m5_production") return known_failure_m5();
+    if (name == "a_isolated") recorded = {"min_true", "side_gap"};
     else { std::printf("unknown known-failure '%s'\n", name.c_str()); return 2; }
     const Result on = run(t, kW, kD, true, true, o);
     const float side_gap = -(on.s.cy + 0.5f * on.s.w * std::abs(std::sin(on.s.yaw)) + 0.5f * on.s.h * std::abs(std::cos(on.s.yaw)));
@@ -285,7 +302,6 @@ static int known_failure(const std::string& name)
     const auto kcheck = [&](const char* n, bool c) { if (not c) { failed.insert(n); std::printf("  check '%s' fails\n", n); } };
     kcheck("min_true", on.min_true >= -sig_s);
     kcheck("side_gap", side_gap >= 0.05f - 2.0f * sig_s);
-    if (name == "a_production") kcheck("side_on", std::abs(std::sin(on.s.yaw)) > std::cos(kQuarter));
     if (failed == recorded) std::printf("known failure %s: still failing as recorded (%zu checks)\n", name.c_str(), failed.size());
     else if (failed.empty()) std::printf("known failure %s: PASSES — the parked item is fixed; make it an active test\n", name.c_str());
     else std::printf("known failure %s: FAILS DIFFERENTLY from the record — investigate\n", name.c_str());
@@ -304,7 +320,7 @@ int main(int argc, char** argv)
     // (a) side-on, 5 cm off y = 0: yaw −π/2 puts the local x (width w) along the wall normal, the depth (back) along the wall
     {
         const Truth t{-1.5f, -(0.05f + 0.5f * kW), kW, kD, -kHalfPi};
-        Opts oa; oa.parallel = false; oa.mode_prior = false;   // M5 isolated: see (m5) below; the mode prior: see Opts
+        Opts oa; oa.mode_prior = false;   // the mode prior: see Opts
         const Result off = run(t, kW, kD, false, true, oa), on = run(t, kW, kD, true, true, oa);
         std::printf(" (a) side-on chair, side 5 cm off the wall y = 0 (truth cy %+.4f)\n", t.cy);
         print("BASE (containment off)", off);
@@ -372,7 +388,7 @@ int main(int argc, char** argv)
     {
         Truth t{-1.5f, -(0.05f + 0.5f * kW), kW, kD, -kHalfPi};
         t.clip_y = -0.25f;
-        Opts o; o.yaw_std = 0.05f; o.parallel = false; o.mode_prior = false;   // M5 isolated: see (m5); side-on (see Opts)
+        Opts o; o.yaw_std = 0.05f; o.mode_prior = false;   // side-on (see Opts)
         const Result off = run(t, kW + 0.10f, kD, false, true, o), on = run(t, kW + 0.10f, kD, true, true, o);
         const auto near_face = [](const Result& r)
         { return r.s.cy - 0.5f * r.s.w * std::abs(std::sin(r.s.yaw)) - 0.5f * r.s.h * std::abs(std::cos(r.s.yaw)); };
@@ -393,7 +409,7 @@ int main(int argc, char** argv)
     {
         constexpr float kD3 = 0.03f;
         const Truth t{-1.5f, -0.5f * kW, kW, kD, -kHalfPi};
-        Opts o; o.yaw_std = 0.05f; o.volatility = true; o.shift = kD3; o.n = 200; o.trace = true; o.parallel = false;   // M5 isolated
+        Opts o; o.yaw_std = 0.05f; o.volatility = true; o.shift = kD3; o.n = 200; o.trace = true;
         o.mode_prior = false;   // side-on (see Opts)
         std::printf(" (f) side-on chair pushed %.2f m past the staged wall by its points, parked %d updates (move statistic on)\n", kD3, o.n);
         std::printf("    BASE (containment off):\n");
@@ -544,20 +560,9 @@ int main(int argc, char** argv)
             CHECK(on.gap.back() >= -c.D);
         }
     }
-    // (m5) REVIEW M5, RESOLVED by the owner's ruling of 12-03 ("any face parallel", WD1 fix round 2): the chair of (a) with the
-    //      attachment's parallel term ON. Before the ruling the residual par = u_x·n was at its MAXIMUM on a side-on body and turned it a
-    //      quarter turn to back-on (recorded here as a known behaviour); the 90°-periodic par = (u_x·n)(u_x·t) has a minimum there.
-    //      Asserted (active): neither run turns the BOX a quarter (fix round 3: a w ↔ h relabel is the same box, not a turn).
-    {
-        const Truth t{-1.5f, -(0.05f + 0.5f * kW), kW, kD, -kHalfPi};
-        Opts om; om.mode_prior = false;   // the parallel term's own behaviour on a side-on body (see Opts)
-        const Result off = run(t, kW, kD, false, true, om), on = run(t, kW, kD, true, true, om);
-        std::printf(" (m5) the side-on chair of (a) with the parallel term ON (M5 resolved: no quarter turn)\n");
-        print("BASE (containment off)", off);
-        print("AFTER", on);
-        CHECK(not_physically_quartered(off.s, t));                        // (WD1 fix round 3: the box, not its labels — the class
-        CHECK(not_physically_quartered(on.s, t));                         //  size prior may relabel w ↔ h, the same box)
-    }
+    // (m5) REVIEW M5 (the parallel term's quarter turn), RESOLVED by WD3 (the term removed). Its requirement in the production
+    //      configuration — the side-on chair's BOX not turned — now fails on review I7 (the stand-off through back_centre): it is the
+    //      recorded known failure m5_production (see known_failure_m5).
     // (d) mid-room
     {
         const Truth t{-1.5f, -1.5f, kW, kD, 0.3f, Eigen::Vector2f(-2.7f, -2.6f)};

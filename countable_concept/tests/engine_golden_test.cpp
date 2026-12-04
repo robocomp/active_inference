@@ -48,6 +48,11 @@
 // Re-recorded for WD1 (11-28): the wall latent is 2-D (δ, φ: one more latent, P is 47×47), its prior derived from the two
 // corners of the staged edge (each the 0.02 m stand-in, kRoomCornerSigmaStandInM): δ's σ at the edge's midpoint 0.0141, φ's
 // √2·0.02/L; the wall priors and the containment predict through (δ, φ). Records move from 0.
+// Re-recorded for WD3 (owner 2026-12-04, "Remove it": the wall-parallel yaw term retired; yaw relative to the room is the class
+// room-axis prior, which this fixture stages at 3°). The --base reference is re-recorded too: bafca781's engine with the 12-03 ruling,
+// the four-face prior AND the parallel term switched off (its guards skip it at wall_parallel_precision 0), so --base still pins only
+// "σ_φ = 0 ⇔ the W = 1 latent". The --pre-ruling mode (back-on unchanged by the 12-03 ruling, vs 2fc860c1) is retired with the term
+// it pinned (its golden removed).
 // Re-recorded for WD1 fix round 3 (the four-face wall mode prior): records 0–32 unchanged bit for bit; from 33 the side-on label the
 // sequence relabels to at record 32 is turned back to back-on by the wall prior (yaw 0.0004 instead of −1.5704).
 // Re-recorded for WD1 fix round 2 (owner ruling 12-03, "any face parallel": the parallel residual is (u_x·n)(u_x·t) = ½ sin 2α):
@@ -77,7 +82,6 @@
 // Run: ./engine_golden_test            (compare against golden/engine_golden.bin)
 //      ./engine_golden_test --record   (rewrite the golden file; only for a change that is MEANT to move the trajectory)
 //      ./engine_golden_test --base     (WD1 continuity: σ_φ = 0 against the W = 1 engine with the ruling's parallel term)
-//      ./engine_golden_test --pre-ruling   (WD1 fix round 2 (iii): back-on / side-on unchanged by the ruling within FD resolution)
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -342,25 +346,6 @@ int main(int argc, char** argv)
 {
     const bool record = argc > 1 and std::strcmp(argv[1], "--record") == 0;
     g_base_wall = argc > 1 and std::strcmp(argv[1], "--base") == 0;
-    if (argc > 1 and std::strcmp(argv[1], "--pre-ruling") == 0)
-    {
-        const std::vector<Record> now = run_sequence();
-        std::vector<Record> pre;
-        if (not read_records(PRE_RULING_GOLDEN_FILE, pre) or pre.size() != now.size())
-        { std::printf("FAIL: cannot read %s or record count differs\n", PRE_RULING_GOLDEN_FILE); return 1; }
-        double wt = 0.0, wp = 0.0;
-        int bad = 0;
-        constexpr std::size_t kBeforeRelabel = 33;   // records 0..32 (fix round 3, see the header)
-        for (std::size_t i = 0; i < std::min(now.size(), kBeforeRelabel); ++i)
-        {
-            if (now[i].steps != pre[i].steps or now[i].tag != pre[i].tag) { std::printf("FAIL record %zu: steps %d/%d\n", i, now[i].steps, pre[i].steps); ++bad; }
-            for (std::size_t k = 0; k < now[i].theta.size(); ++k) wt = std::max(wt, std::abs(now[i].theta[k] - pre[i].theta[k]));
-            for (int k = 0; k < 6; ++k) wp = std::max(wp, std::abs(now[i].pdiag[k] - pre[i].pdiag[k]) / std::abs(pre[i].pdiag[k]));
-        }
-        std::printf("engine_golden_test --pre-ruling: records 0..%zu of %zu vs 2fc860c1: max |dtheta| %.3e (bound 1e-6), max rel dP_theta %.3e (bound 1e-4), %d step mismatches\n",
-                    std::min(now.size(), kBeforeRelabel) - 1, now.size(), wt, wp, bad);
-        return (bad == 0 and wt <= 1e-6 and wp <= 1e-4) ? 0 : 1;
-    }
     const char* golden = g_base_wall ? BASE_GOLDEN_FILE : GOLDEN_FILE;
     const int n_diag = g_base_wall ? kDiagBase : kDiagRecorded;
     const std::vector<Record> got = run_sequence();

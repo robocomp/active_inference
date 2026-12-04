@@ -279,7 +279,8 @@ struct CountableBeliefParams
     // ROOM-AXIS ALIGNMENT (furniture prior, owner 2026-11-14): yaw prefers the room's axes, 4-fold, so it never
     // decides front/back. Residual ¼·sin(4Δ) ≈ Δ near alignment ⇒ this is the angle's std (rad). ≤0 = OFF.
     float room_axis_std           = 0.0f;
-    float wall_parallel_precision = 200.0f;   // on (width-axis · wall-normal): back face parallel to the wall — 0 = OFF
+    // (WD3, owner 2026-12-04 "Remove it": the wall-parallel yaw term and its wall_parallel_precision are retired. Yaw relative to the
+    // room is the class room-axis prior above; the config key Model.AI2WallParallelPrecision is refused by the loader.)
     // WALL NO-CROSS (one-sided): resist the back face penetrating PAST the wall into the wall/exterior. Active only
     // when the gap goes negative (crossed) or within wall_no_cross_margin_m; precision GROWS with penetration
     // (λ = wall_no_cross_precision · how-far-past), leaving flush (gap≈0) untouched. Strong; continuous, no clamp.
@@ -645,12 +646,9 @@ public:
     // sign pointing AWAY from the room interior. Public so the fitter can query the nearest wall at it.
     Eigen::Vector2f back_centre(const CountableBeliefState& s) const;
     // The back face against a staged wall, ONE source for every wall term (F1 round 6.4; countable_belief.cpp)
-    struct WallTerms { float gap = 0.0f, par = 0.0f; Eigen::Matrix<float, 6, 1> Jg = Eigen::Matrix<float, 6, 1>::Zero(),
-                       Jp = Eigen::Matrix<float, 6, 1>::Zero(); };
+    struct WallTerms { float gap = 0.0f; Eigen::Matrix<float, 6, 1> Jg = Eigen::Matrix<float, 6, 1>::Zero(); };
     float     wall_gap(const CountableBeliefState& s, const WallRef& w) const;
-    float     wall_par(const CountableBeliefState& s, const WallRef& w) const;
     WallTerms wall_terms(const CountableBeliefState& s, const WallRef& w, bool clamp) const;
-    float     wall_parallel_lambda(const WallRef& w) const;
 
     // ── Inference (delegated to the shared engine) ────────────────────────────
     // Stash this frame's wall BEFORE the engine runs: the per-point mixture's wall component (explaining away)
@@ -1024,12 +1022,12 @@ public:
     static bool self_test();
 
 private:
-    // Wall-flush + wall-parallel structural factor (ported from cabinet_concept). Inert if f.wall.ok==false. The flush
-    // precision is wgt·(lam_base + depth_unobs_precision·depth_unobs): `base` keeps the anchor share, `boost` the
-    // depth-unobservability share, `parallel` the wall-parallel term (all true = the flag-off factor, bit for bit).
+    // Wall-flush structural factor (ported from cabinet_concept). Inert if f.wall.ok==false. The flush precision is
+    // wgt·(lam_base + depth_unobs_precision·depth_unobs): `base` keeps the anchor share, `boost` the depth-unobservability share.
+    // (WD3: the wall-parallel yaw term it carried is retired; yaw relative to the room is the room-axis prior.)
     void accumulate_wall(const CountableBeliefState& s, const CountableFrame& f,
                          Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd,
-                         bool base = true, bool boost = true, bool parallel = true, double* E = nullptr) const;
+                         bool base = true, bool boost = true, double* E = nullptr) const;
     // The blocks of accumulate_extra, each adding its term into (Id, bd); accumulate_extra calls them in its historic order
     // (bit-identical), the persistent path routes them to channels.
     // E (persistent path, spec 7c.7 d): when non-null each block ALSO adds its own energy ½λr² (λ, r as it builds them) — the
