@@ -119,12 +119,12 @@ int main()
             check(e.step("room_1", true, {z}, false, 0.0).cause == Cause::Done, "p = 0 (before deletion) is worth nothing: Done is reachable");
             Drive h(300.0);   // the hold weighs a not-yet-offered door by p in the same comparison
             DoorCand nf = found("door_n", 2.0); nf.found = false; nf.p_exists = 0.3;
-            check(h.step("room_1", true, {nf}, false, 0.0).cause == Cause::None, "a not-yet-offered door with P > 0 holds the start room (way out worth 0)");
+            check(h.step("room_1", true, {nf}, false, 0.0).cause == Cause::None, "a not-yet-offered door with P > 0 holds the room (way out worth 0)");
             Drive h2(300.0);
             (void)h2.step("room_1", true, {}, true, 0.0);
             h2.note_entered("room_2", "door_in", 10.0);
             DoorCand far_ = found("door_f", 9.0); far_.found = false; far_.p_exists = 0.3;
-            check(h2.step("room_2", true, {in, far_}, false, 20.0).cause == Cause::Return, "...but not against a sure near exit (0.033 < 0.5)");
+            check(h2.step("room_2", true, {in, far_}, false, 20.0).cause == Cause::None, "...in every room: a Return earns no crossing, the way out is worth 0");
         }
     }
 
@@ -252,23 +252,70 @@ int main()
         check(d.step("room_1", true, {}, false, 330.0, 1).cause == Cause::Done, "the wait is bounded by MaxRoomS");
         check(d.step("room_1", true, {found("door_9", 2.0)}, false, 31.0, 1).door == "door_9", "a re-found door is taken at once");
     }
-    {   // explore_tour11: a door found AFTER a Return was decided (room_3 promoted, DOOR_0 born 2.6 s later) re-decides the leave
+    {   // explore_tour11: a door found AFTER a Return was decided (room_3 promoted, DOOR_0 born 2.6 s later) re-decides the leave.
+        //   A Return earns no crossing, so the newcomer wins even when FARTHER than the entry door (the original intent).
         Drive d(300.0);
         (void)d.step("room_1", true, {}, true, 0.0);
         d.note_entered("room_3", "door_5", 10.0);
         const auto r = d.step("room_3", true, {found("door_5", 2.0)}, false, 40.0);
         check(r.cause == Cause::Return and r.door == "door_5", "late door: the first decision is the Return");
-        const auto late = d.reconsider("room_3", "door_5", {found("door_5", 2.0), found("door_6", 1.5)});
+        check(not d.reconsider("room_3", "door_5", {found("door_5", 0.5)}).has_value(), "late door: no event, the Return stands");
+        const auto late = d.reconsider("room_3", "door_5", {found("door_5", 0.5), found("door_6", 6.0)});
         check(late.has_value() and late->door == "door_6" and late->cause == Cause::Promoted and not late->is_return,
-              "late door: a strictly better (nearer, equally sure) uncrossed door supersedes the Return");
-        check(not d.reconsider("room_3", "door_5", {found("door_5", 2.0)}).has_value(), "late door: nothing new, the Return stands");
-        check(not d.reconsider("room_3", "door_5", {found("door_5", 2.0), found("door_6", 2.5)}).has_value(), "late door: a farther equally sure door does not supersede (equal rule)");
+              "late door: a newly found uncrossed door supersedes the Return, though farther than the entry");
         d.note_failed("door_6");
-        check(not d.reconsider("room_3", "door_5", {found("door_5", 2.0), found("door_6", 1.5)}).has_value(),
-              "late door: a door that failed this visit never supersedes");
-        d.note_crossed("door_7");
-        check(not d.reconsider("room_3", "door_5", {found("door_5", 2.0), found("door_7", 1.0)}).has_value(),
-              "late door: a crossed door never supersedes");
+        Drive e(300.0);
+        (void)e.step("room_1", true, {}, true, 0.0);
+        e.note_entered("room_3", "door_5", 10.0);
+        (void)e.step("room_3", true, {found("door_5", 2.0)}, false, 40.0);
+        e.note_failed("door_6");
+        check(not e.reconsider("room_3", "door_5", {found("door_5", 2.0), found("door_6", 1.5)}).has_value(), "late door: a door that failed this visit never supersedes");
+        e.note_crossed("door_7");
+        check(not e.reconsider("room_3", "door_5", {found("door_5", 2.0), found("door_7", 1.0)}).has_value(), "late door: a crossed door never supersedes");
+    }
+    {   // clean14: a phantom that stays at P 0.31 for ever, its step never offered. The passage ends through ITS OWN failure
+        //   (DoorPassage::bound_offer_wait: one hand-back, then "<step>_not_offered" after the second Mission.DoorCloseOfferWaitS span —
+        //   pre-existing, proven in test_door_passage clean58) -> the session calls note_failed(door, evidence). No door_concept deletion.
+        Drive d(300.0);
+        (void)d.step("room_1", true, {}, true, 0.0);
+        d.note_entered("room_2", "door_in", 10.0);
+        DoorCand ph = found("door_ph", 3.0); ph.p_exists = 0.31;
+        const DoorCand in = found("door_in", 2.0);
+        check(d.step("room_2", true, {in, ph}, false, 20.0).door == std::optional<std::string>("door_ph"), "the p 0.31 door is chosen");
+        for (int i = 0; i < 20; ++i) check(not d.reconsider("room_2", "door_ph", {in, ph}).has_value(), "waiting at it: no churn");
+        d.note_failed("door_ph", ph.evidence);                       // the passage failed (never offered), p and evidence unchanged
+        for (double t = 21.0; t < 25.0; t += 1.0)
+        {
+            const auto after = d.step("room_2", true, {in, ph}, false, t);
+            check(after.cause == Cause::Return and after.door == std::optional<std::string>("door_in"), "failed through the passage, not retaken at the same P: Return");
+        }
+        check(d.take_retried().empty(), "no evidence, no retry loop");
+    }
+    {   // an unknown distance is not silently dropped
+        Drive d(300.0);
+        DoorCand u = found("door_u", std::numeric_limits<double>::infinity());
+        check(d.step("room_1", true, {u}, false, 0.0).door == std::optional<std::string>("door_u"), "a lone found door at unknown distance is still the last resort");
+        Drive e(300.0);
+        DoorCand v = found("door_v", std::numeric_limits<double>::infinity()), m = found("door_m", 4.0);
+        check(e.step("room_1", true, {m, v}, false, 0.0).door == std::optional<std::string>("door_m"), "an unknown distance is valued as the farthest known: it ties with it, never beats a nearer door (ties: first listed)");
+    }
+    {   // events only: two doors' distances cross while the robot drives; no switch without an event, jitter included
+        Drive d(300.0);
+        DoorCand a = found("door_a", 2.0), b = found("door_b", 2.02);
+        const auto c = d.step("room_1", true, {a, b}, false, 0.0);
+        check(c.door == std::optional<std::string>("door_a"), "the nearer of two equally sure doors is chosen");
+        int switches = 0;
+        for (int i = 0; i < 50; ++i)   // b becomes the nearer, then jitters +-1 %, all the while a is in flight
+        {
+            a.dist_m = 2.0 + 0.01 * i; b.dist_m = 2.02 - 0.02 * i + ((i % 2) ? 0.02 : -0.02);
+            a.p_exists = 0.96 + ((i % 2) ? 0.01 : 0.0);
+            if (d.reconsider("room_1", "door_a", {a, b}).has_value()) ++switches;
+        }
+        check(switches == 0, "distances cross and p drifts: no switch without an event");
+        DoorCand n = found("door_n", 0.5);
+        const auto ev = d.reconsider("room_1", "door_a", {a, b, n});
+        check(ev.has_value() and ev->door == std::optional<std::string>("door_n"), "a newly found, strictly better door is an event and wins");
+        check(not d.reconsider("room_1", "door_n", {a, b, n}).has_value(), "and the event is consumed: nothing more without another");
     }
     {   // clean58 (2026-11-12): a passage FAILED because door_concept never offered door_3's cross. The drive must DO something else —
         //   another door, else the way back — and must not take door_3 again until there is NEW EVIDENCE about it (a model event).
