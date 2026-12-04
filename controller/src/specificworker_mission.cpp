@@ -343,6 +343,15 @@ LeafStatus SpecificWorker::MissionHost::poll(const rc::mission::Step &leaf)
 		if (v.failed) return {.state = LeafState::Failed, .detail = v.last_outcome.empty() ? std::string("failed") : v.last_outcome};
 		if (v.step == rc::DoorPassage::Step::Done)
 		{
+			// ★ LA1: THE ENTRY LOOK RUNS BEFORE THE CROSS IS SUCCEEDED (fix round 1). The leg's next step (the close behind) and the
+			//   next leg the tour issues on completion wait for it: a short in-place turn over what the crossing's driving did not
+			//   face (controller_session.cpp "LA1: THE ROOM LOOK"). It ends by itself (geometric completion, no progress, or a full
+			//   turn) or yields to anything that cancels its turn; either way the cross then completes as before.
+			if (op == "cross")
+			{
+				w_.owe_entry_look("mission cross");
+				if (w_.step_entry_look("mission cross")) return {};
+			}
 			// ★ A NEW ROOM IS SURVEYED BEFORE IT IS LEFT (user 2026-10-31: "until the room is established the robot must follow
 			//   the affordances drawn by the epistemic planner"). pingpong13 leg 1 stood 18 s in the provisional room_2 and
 			//   left it unpromoted; ltsm archived that half-seen layout and every re-entry relocalised against it. So a cross
@@ -447,6 +456,7 @@ void SpecificWorker::MissionHost::cancel(const rc::mission::Step &leaf)
 	if (relation_hold_.holding()) { relation_hold_.clear(); return; }
 	if (op == "cross" or op == "open" or op == "close")
 	{
+		if (op == "cross") w_.cancel_entry_look("the mission's cross step ended");
 		if (w_.session_.door_passage().view().door == door_) w_.session_.door_passage().stop();
 		if (std::exchange(chain_target_, false))
 		{
@@ -1093,6 +1103,7 @@ void SpecificWorker::service_explore_tour()
 					explore_last_cross_ = ExploreLastCross{.door = explore_in_flight_, .entry = entry, .from_room = explore_from_room_, .into_room = gs.room_name, .into_id = gs.room_id};
 				std::println("[explore-tour] entered '{}' through '{}' (entry door '{}')", gs.room_name, explore_in_flight_,
 				             entry.empty() ? "not resolved yet — no guess" : entry);
+				owe_entry_look("explore-tour");   // LA1: the look runs before the drive's next decision (below)
 			}
 			else
 			{
@@ -1108,6 +1119,10 @@ void SpecificWorker::service_explore_tour()
 			session_.mission().set_mode(rc::DriveMode::AffordancesOnly);
 		}
 	}
+	// ★ LA1: THE ENTRY LOOK RUNS BEFORE THE DRIVE DECIDES (fix round 1). Right after a crossing, with no passage in flight: while
+	//   its in-place turn owns the base the drive takes no decision (no door choice, Return or hold changes); it ends by itself or
+	//   yields (anything that cancels its turn), and the drive decides on the next poll. The room's MaxRoomS clock keeps running.
+	if (explore_in_flight_.empty() and not passage.active() and step_entry_look("explore-tour")) return;
 	// an entry face not resolved at the crossing: the LTSM summary names the passage's face in view once it catches up
 	if (explore_in_flight_.empty() and not explore_pending_crossed_.empty())
 	{

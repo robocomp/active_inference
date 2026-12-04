@@ -14,16 +14,18 @@
 // pose of the stay has covered: `uncovered_from(c)`. The look is DONE at c when that set is empty — geometric completion, no
 // fraction, no angle constant: a full turn at c covers everything visible from c, so it always ends.
 //
-// WHICH WAY. The uncovered set, seen from c, is a set of bearing intervals outside the current wedge. Turning CCW by R and CW by L
+// WHICH WAY. The reachable uncovered set (Coverage::reachable_from: seen from the camera centre of the heading that faces it, and
+// resolvable under the pose covariance) is, from c, a set of bearing intervals outside the current wedge. Turning CCW by R and CW by L
 // covers them iff each lies within the wedge swept; the cost of the turn is min(2R+L, R+2L) (one way, then back). Exact over the
-// splits of the sorted intervals. The answer is a GAZE STEP along the cheaper first leg: the heading at most half a FoV ahead
-// (hfov/2), or the farthest uncovered bearing of that leg if nearer. Half a FoV because (1) every aligner turns the SHORT way to a
-// heading, so an aim more than pi away would be turned toward the other way (a measured flip in the first version of this test),
-// and hfov/2 < pi for any camera; (2) consecutive wedges then overlap, so no sliver is skipped; (3) while anything is left on the
-// leg the aim stays >= hfov/2 beyond the axis — far outside any aligner tolerance — so the aligner never declares the turn done
-// before the coverage does. The plan is re-derived from the coverage every cycle: turning along the chosen leg lowers its cost by
-// the angle turned and leaves the other's unchanged (the wedge's trailing edge only re-covers covered boundary), so the choice never
-// flips mid-leg. When a leg's side is covered, the next cycle's plan is the other leg; when nothing is left, nullopt.
+// splits of the sorted intervals (Coverage::plan). Two executors:
+//   · the ENTRY look (EntryLook): one explicit in-place turn per leg (RelativeMotion accumulates the turn, so a leg > pi is turned
+//     the planned way), far enough that the leading edge passes the leg's end even when the pivot stops its tolerance short;
+//   · the PLACE look (an aligner handed a facing, turned the SHORT way): a held gaze step (Gaze) of at most
+//     Coverage::aligner_step_max = min(hfov, pi) - tol (M4: derived — overlap and short-way).
+// Turning along the chosen leg lowers its cost by the angle turned and leaves the other's unchanged, so the choice never flips mid-leg.
+// TERMINATION (review I1): plans are made from the pose that was CREDITED; the camera centre moves with the turn (Rig::cam, the ZED
+// sits 7.5 cm behind the rotation centre); a piece counts only if resolvable at the pose covariance and the camera's 1/fx; and
+// every look carries a 2*pi TurnBudget (a full turn has faced every heading) — the bound that holds whatever the noise.
 //
 // THE POLYGON ARRIVING LATE OR CHANGING. Coverage is not stored against the polygon: the stay keeps the camera POSES that added
 // coverage (key poses) and re-derives the covered intervals whenever the polygon differs from the one they were computed on.
@@ -33,6 +35,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <format>
+#include <string>
 #include <limits>
 #include <numbers>
 #include <optional>
@@ -51,6 +55,49 @@ inline bool operator==(P a, P b) { return a.x == b.x and a.y == b.y; }
 /// A camera pose in the room frame: the optical centre and the heading of the optical axis (atan2 convention; the controller's
 /// forward heading = theta + pi/2, the camera mounted along it).
 struct CamPose { P c; double heading = 0.0; };
+
+/// The camera rig on the base: rotation centre (base position), base theta (the controller's: forward = theta + pi/2), the
+/// optical centre in the robot frame (x right, y forward — the ZED: (0, -0.075), ROBOT_GEOMETRY.md) and the axis's heading
+/// relative to the robot's forward. cam(theta) is the camera pose at base heading theta: the centre MOVES as the base turns.
+struct Rig
+{
+    P base;
+    double theta = 0.0;
+    P mount;
+    double mount_yaw = 0.0;
+    [[nodiscard]] CamPose cam(double th) const
+    {
+        const double c = std::cos(th), s = std::sin(th);
+        return {{base.x + c * mount.x - s * mount.y, base.y + s * mount.x + c * mount.y}, th + std::numbers::pi / 2.0 + mount_yaw};
+    }
+    /// a rig whose camera sits on the rotation centre (the exact, fixed-centre geometry)
+    [[nodiscard]] static Rig at(const CamPose &cp) { return {cp.c, cp.heading - std::numbers::pi / 2.0, {}, 0.0}; }
+};
+
+/// What localises a boundary point from the camera: the pose posterior's position and yaw standard deviations (the localiser's
+/// published covariance) and the camera's angular resolution (1/fx rad per pixel at the image centre). All 0 = exact.
+struct Sigma
+{
+    double xy = 0.0, yaw = 0.0, pixel = 0.0;
+    [[nodiscard]] double angular() const { return std::hypot(yaw, pixel); }
+};
+
+/// ★ THE TURN BUDGET — the bound that ends every look whatever the geometry, the pose noise or the plan (review I1): a camera
+///   turned through a full 2*pi from one spot has faced every heading there, so nothing a further turn could add exists in the
+///   model's own terms. Fed the heading actually held each cycle (accumulated, unwrapped).
+struct TurnBudget
+{
+    double turned = 0.0;
+    std::optional<double> last;
+    void observe(double heading)
+    {
+        if (last.has_value()) turned += std::abs(std::remainder(heading - *last, 2.0 * std::numbers::pi));
+        last = heading;
+    }
+    [[nodiscard]] bool spent() const { return turned >= 2.0 * std::numbers::pi; }
+    [[nodiscard]] double left() const { return std::max(0.0, 2.0 * std::numbers::pi - turned); }
+    void reset() { turned = 0.0; last.reset(); }
+};
 
 using Span = std::pair<double, double>;   ///< [a, b] on an edge's parameter t in [0, 1]
 using Spans = std::vector<Span>;
@@ -180,10 +227,24 @@ public:
     }
     [[nodiscard]] bool has_polygon() const { return poly_.size() >= 3; }
 
-    /// A camera pose of this stay. Kept only if it adds coverage (or there is no polygon yet to judge it against).
-    void add(const CamPose &cp)
+    /// A camera pose of this stay. Kept only if it adds coverage. With no polygon yet to judge it against (M7), kept only if it
+    /// differs from the last kept one by more than the pose's own standard deviation — in position (sigma.xy) or in heading
+    /// (sigma.angular(), the pose's yaw std combined with the camera's angular resolution): a pose the localiser cannot tell apart
+    /// from the last one adds no view. sigma 0 (no claim) keeps every distinct pose.
+    void add(const CamPose &cp, const Sigma &sigma = {})
     {
-        if (not valid()) { poses_.push_back(cp); return; }
+        if (not valid())
+        {
+            if (not poses_.empty())
+            {
+                const CamPose &l = poses_.back();
+                const P d = cp.c - l.c;
+                if (not (std::hypot(d.x, d.y) > sigma.xy) and not (std::abs(std::remainder(cp.heading - l.heading, kTwoPi)) > sigma.angular()))
+                    return;
+            }
+            poses_.push_back(cp);
+            return;
+        }
         if (credit(cp)) poses_.push_back(cp);
     }
 
@@ -194,6 +255,45 @@ public:
         if (not valid()) return out;
         for (std::size_t i = 0; i < poly_.size(); ++i)
             for (const auto &[a, b] : subtract(line_of_sight(c, poly_, i), covered_[i])) out.push_back({i, a, b});
+        return out;
+    }
+
+    /// ★ WHAT THE TURN CAN STILL ADD, judged as the turn will really see it (review I1):
+    ///   (1) the camera centre MOVES with the turn — c(theta) = base + R(theta)·mount (the ZED is 7.5 cm behind the rotation
+    ///       centre) — so a piece counts only where it is in line of sight from the camera centre of the heading that FACES it;
+    ///   (2) a piece counts only if it is RESOLVABLE under the pose posterior: its length along the wall must exceed the standard
+    ///       deviation with which a point on it is located from there, sqrt(sigma_xy^2 + r^2 (sigma_yaw^2 + pixel^2)) / |sin(incidence)|
+    ///       (sigma_xy, sigma_yaw: the localiser's pose covariance; pixel: the camera's angular resolution 1/fx; incidence: the
+    ///       angle between the ray and the wall — a wall seen edge-on is located nowhere). A gap the localiser cannot tell apart from
+    ///       covered boundary carries no weight. One standard deviation, no multiplier; sigma 0 = the exact geometry.
+    [[nodiscard]] std::vector<Piece> reachable_from(const Rig &rig, const Sigma &sigma) const
+    {
+        std::vector<Piece> out;
+        if (not valid()) return out;
+        const CamPose now = rig.cam(rig.theta);
+        for (const auto &pc : uncovered_from(now.c))
+        {
+            const P a = poly_[pc.edge], d = poly_[(pc.edge + 1) % poly_.size()] - a;
+            const double len = std::hypot(d.x, d.y);
+            if (not (len > 0.0)) continue;
+            const P mid = a + (0.5 * (pc.a + pc.b)) * d;
+            // the base heading that puts the optical axis on the piece (bearing from the rotation centre; the mount's lateral
+            // offset is zero on this robot and its fore-aft offset does not change the bearing to first order)
+            const double facing = std::atan2(mid.y - rig.base.y, mid.x - rig.base.x);
+            const CamPose then = rig.cam(facing - std::numbers::pi / 2.0 - rig.mount_yaw);
+            const Spans there = subtract(line_of_sight(then.c, poly_, pc.edge), covered_[pc.edge]);
+            for (const auto &[x0, x1] : there)
+            {
+                const double lo = std::max(x0, pc.a), hi = std::min(x1, pc.b);
+                if (not (lo < hi)) continue;
+                const P q = a + (0.5 * (lo + hi)) * d, v = q - then.c;
+                const double r = std::hypot(v.x, v.y);
+                const double sin_inc = r > 0.0 ? std::abs(cross(d, v)) / (len * r) : 0.0;
+                const double loc = std::sqrt(sigma.xy * sigma.xy + r * r * (sigma.yaw * sigma.yaw + sigma.pixel * sigma.pixel));
+                if (not (sin_inc > 0.0)) continue;   // edge-on: not located at all
+                if ((hi - lo) * len > loc / sin_inc) out.push_back({pc.edge, lo, hi});
+            }
+        }
         return out;
     }
 
@@ -211,17 +311,27 @@ public:
     }
     [[nodiscard]] std::size_t kept_poses() const { return poses_.size(); }
 
-    /// The heading to put the optical axis on, from camera pose `now`, to cover what is still uncovered from there (header: WHICH
-    /// WAY). nullopt = the look is done here (or there is no polygon / no FoV to judge it with). `now` must have been add()ed.
-    [[nodiscard]] std::optional<double> look_heading(const CamPose &now) const
+    /// The turn that covers what is still reachable from `rig` (header: WHICH WAY). nullopt = nothing reachable is left (or no
+    /// polygon / no FoV to judge it with). Planned from the same pose that was last add()ed (review I1: credit and plan agree).
+    struct Leg
     {
-        const auto pieces = uncovered_from(now.c);
+        int dir = 0;              ///< +1 CCW (left), -1 CW
+        double to_edge = 0.0;     ///< turn that brings the wedge's leading edge onto the leg's farthest reachable bearing
+        double to_axis = 0.0;     ///< turn that puts the optical axis on it (to_edge + hfov/2)
+        double unseen_m = 0.0;    ///< resolvable boundary length still reachable (the progress measure)
+    };
+    [[nodiscard]] std::optional<Leg> plan(const Rig &rig, const Sigma &sigma) const
+    {
+        const auto pieces = reachable_from(rig, sigma);
         if (pieces.empty()) return std::nullopt;
+        const CamPose now = rig.cam(rig.theta);
+        double unseen = 0.0;
         // each piece as a CCW bearing interval [lo, hi] relative to the current axis, in [0, 2pi)
         std::vector<Span> iv;
         for (const auto &pc : pieces)
         {
             const P a = poly_[pc.edge], d = poly_[(pc.edge + 1) % poly_.size()] - a;
+            unseen += (pc.b - pc.a) * std::hypot(d.x, d.y);
             const P qa = a + pc.a * d - now.c, qb = a + pc.b * d - now.c;
             const double ta = std::atan2(qa.y, qa.x), tb = std::atan2(qb.y, qb.x);
             const double span = std::remainder(tb - ta, kTwoPi);
@@ -230,23 +340,42 @@ public:
             else { iv.emplace_back(lo, kTwoPi); iv.emplace_back(0.0, hi - kTwoPi); }
         }
         iv = unite(std::move(iv));
-        if (iv.empty()) return std::nullopt;
         const double half = 0.5 * hfov_;
         // split k: the first k intervals (lowest CCW bearing) by a CCW leg of R, the rest by a CW leg of L; a two-leg turn pays its
         // first leg twice (there and back)
         double best = std::numeric_limits<double>::infinity();
-        std::optional<double> aim;
-        const auto consider = [&](double cost, double heading) { if (cost < best) { best = cost; aim = heading; } };
+        std::optional<Leg> leg;
+        const auto consider = [&](double cost, Leg l) { if (cost < best) { best = cost; leg = l; } };
         for (std::size_t k = 0; k <= iv.size(); ++k)
         {
             const double R = k == 0 ? 0.0 : std::max(0.0, iv[k - 1].second - half);
             const double L = k == iv.size() ? 0.0 : std::max(0.0, kTwoPi - iv[k].first - half);
-            if (R > 0.0) consider(L > 0.0 ? 2.0 * R + L : R, now.heading + std::min(iv[k - 1].second, half));
-            if (L > 0.0) consider(R > 0.0 ? R + 2.0 * L : L, now.heading - std::min(kTwoPi - iv[k].first, half));
+            if (R > 0.0) consider(L > 0.0 ? 2.0 * R + L : R, {.dir = +1, .to_edge = R, .to_axis = iv[k - 1].second, .unseen_m = unseen});
+            if (L > 0.0) consider(R > 0.0 ? R + 2.0 * L : L, {.dir = -1, .to_edge = L, .to_axis = kTwoPi - iv[k].first, .unseen_m = unseen});
         }
-        if (not aim.has_value()) return std::nullopt;   // everything uncovered is already inside the wedge (not after add())
-        return std::remainder(*aim, kTwoPi);
+        return leg;   // nullopt: everything reachable is already inside the wedge (not after add())
     }
+
+    /// The gaze step for an ALIGNER (a facing goal turned the short way): along the planned leg, at most `step_max` ahead of the
+    /// axis. nullopt = nothing reachable is left.
+    [[nodiscard]] std::optional<double> look_heading(const Rig &rig, const Sigma &sigma, double step_max) const
+    {
+        const auto leg = plan(rig, sigma);
+        if (not leg.has_value()) return std::nullopt;
+        const double h = rig.cam(rig.theta).heading;
+        return std::remainder(h + leg->dir * std::min(leg->to_axis, step_max), kTwoPi);
+    }
+    /// Exact, fixed-centre form (mount at the rotation centre, sigma 0) — the geometry tests' entry point.
+    [[nodiscard]] std::optional<double> look_heading(const CamPose &now) const
+    {
+        return look_heading(Rig::at(now), Sigma{}, aligner_step_max(hfov_, 0.0));
+    }
+
+    /// ★ M4 — THE LARGEST GAZE STEP AN ALIGNER CAN BE HANDED: the new wedge must overlap the last one even when the aligner stops
+    ///   `tol` short (step <= hfov - tol), and the aim must be turned the way it was planned, i.e. less than half a turn away
+    ///   (step < pi; aligners take the short way). Any step in (tol, min(hfov, pi) - tol] ends and leaves no gap; the largest
+    ///   halves the re-aims (and the local policy's re-plans) of the old hfov/2 choice. Derived, not chosen.
+    [[nodiscard]] static double aligner_step_max(double hfov, double tol) { return std::min(hfov, std::numbers::pi) - tol; }
 
 private:
     [[nodiscard]] bool valid() const { return poly_.size() >= 3 and hfov_ > 0.0; }
@@ -308,5 +437,36 @@ public:
 
 private:
     std::optional<double> aim_;
+};
+
+/// ★ THE ENTRY LOOK'S ORDERS (fix round 1, review I2): right after a crossing the look is a short sequence of explicit in-place
+///   turns ("turn <deg>", controller_relative_motion.h — it accumulates the turn, so a leg longer than pi is turned the way it was
+///   planned, and it refuses a pivot whose swept footprint is not free). One order per planned leg: far enough that the wedge's
+///   leading edge passes the leg's farthest reachable bearing even when the pivot stops its own tolerance short (to_edge + tol,
+///   tol = RelativeMotion's yaw_tol_rad). After each order the plan is re-derived from the coverage the turn really produced.
+///   It ENDS, whichever comes first:
+///     · nothing reachable and resolvable is left (the geometric completion);
+///     · the last order did not reduce the resolvable unseen length (the plan's prediction failed: what is left is not reachable
+///       from here — a model event, not a count);
+///     · the turn budget is spent (2*pi turned: every heading faced).
+class EntryLook
+{
+public:
+    /// The next order (signed rad, + = CCW/left) or why the look ends. `budget` = TurnBudget of the headings actually held.
+    [[nodiscard]] std::optional<double> next(const std::optional<Coverage::Leg> &leg, double tol, const TurnBudget &budget, std::string &why)
+    {
+        if (not leg.has_value()) { why = "everything reachable from here has been faced"; return std::nullopt; }
+        if (last_unseen_.has_value() and not (leg->unseen_m < *last_unseen_))
+        { why = std::format("the last turn added nothing resolvable ({:.2f} m left, not reachable from here)", leg->unseen_m); return std::nullopt; }
+        if (not (budget.left() > tol)) { why = "a full turn: every heading has been faced"; return std::nullopt; }
+        last_unseen_ = leg->unseen_m;
+        ++orders_;
+        return leg->dir * std::min(leg->to_edge + tol, budget.left());
+    }
+    [[nodiscard]] int orders() const { return orders_; }
+
+private:
+    std::optional<double> last_unseen_;
+    int orders_ = 0;
 };
 }  // namespace rc::look

@@ -2465,6 +2465,77 @@ bool SpecificWorker::step_base_probe(std::uint64_t now_ms)
 	return true;
 }
 
+// ── LA1 fix round 1: THE ENTRY LOOK ──────────────────────────────────────────────────────────────────────────────────────────
+// (controller_session.cpp "LA1: THE ROOM LOOK" has where it sits and why.) Owed -> Running (one RelativeMotion turn per planned leg)
+// -> Done. Ends when ControllerSession::room_entry_next says so, when a turn is refused or ends other than Done (yield), or on a room
+// switch. Called at the callers' poll rates (mission 10 Hz, drive 5 Hz); the turn itself runs every control cycle in compute().
+void SpecificWorker::owe_entry_look(const char *who)
+{
+	const auto &gs = world_model_.graph_state();
+	if (gs.room_id == 0 or entry_look_.room_id == gs.room_id) return;
+	entry_look_ = {.room_id = gs.room_id, .state = EntryLookState::Owed};
+	std::println("[room-look] {}: crossed into '{}' — an entry look is owed ({:.1f} m of its boundary not faced yet)", who, gs.room_name,
+	             session_.room_look_unseen_m());
+}
+
+bool SpecificWorker::step_entry_look(const char *who)
+{
+	const auto &gs = world_model_.graph_state();
+	if (entry_look_.room_id != gs.room_id or entry_look_.state == EntryLookState::Idle or entry_look_.state == EntryLookState::Done)
+		return false;
+	const auto finish = [&](const std::string &why)
+	{
+		entry_look_.state = EntryLookState::Done;
+		session_.room_entry_end();
+		std::println("[room-look] {}: entry look in '{}' ended after {} turn(s) — {} ({:.1f} m of the room's boundary still unfaced)", who,
+		             gs.room_name, entry_look_.orders, why, session_.room_look_unseen_m());
+		return false;
+	};
+	if (entry_look_.state == EntryLookState::Running)
+	{
+		const auto v = relative_motion_.view();
+		if (v.id == entry_look_.motion_id and relative_motion_.active()) return true;
+		if (v.id != entry_look_.motion_id or v.phase != rc::RelativeMotion::Phase::Done)
+			return finish(std::format("yielded: its turn ended {} ({})", rc::RelativeMotion::phase_name(v.phase), v.last_event));
+	}
+	std::string why;
+	const auto turn = session_.room_entry_next(relative_motion_.params.yaw_tol_rad, entry_look_.state == EntryLookState::Owed, why);
+	if (not turn.has_value()) return finish(why);
+	if (const auto refused = start_look_turn(*turn); refused.has_value()) return finish("the turn was refused: " + *refused);
+	entry_look_.state = EntryLookState::Running;
+	entry_look_.motion_id = relative_motion_.view().id;
+	++entry_look_.orders;
+	std::println("[room-look] {}: entry look in '{}' — turn {:.0f} deg in place over what the drive did not face ({:.1f} m unfaced)", who,
+	             gs.room_name, *turn * 180.0 / std::numbers::pi, session_.room_look_unseen_m());
+	return true;
+}
+
+void SpecificWorker::cancel_entry_look(const char *why)
+{
+	if (entry_look_.state != EntryLookState::Owed and entry_look_.state != EntryLookState::Running) return;
+	if (entry_look_.state == EntryLookState::Running and relative_motion_.view().id == entry_look_.motion_id) cancel_relative_motion(why);
+	entry_look_.state = EntryLookState::Done;
+	session_.room_entry_end();
+	std::println("[room-look] entry look cancelled: {}", why);
+}
+
+std::optional<std::string> SpecificWorker::start_look_turn(double rad)
+{
+	const auto steps = rc::RelativeMotion::parse(std::format("turn {:.2f}", rad * 180.0 / std::numbers::pi));
+	if (not steps.has_value()) return steps.error();
+	const auto now = current_time_ms();
+	const auto pose = world_model_.read_robot_pose_latest(now);
+	const auto &grid = session_.grid_planner();
+	const auto &room = session_.room_polygon();
+	if (not pose.has_value()) return std::string("the robot's pose in the room is not known");
+	if (not grid.has_world() or room.size() < 3) return std::string("there is no map of the room yet to check the turn is clear");
+	if (not motion_commander_.output_enabled() or not driving_enabled_ or paused_) return std::string("the base is disarmed or paused");
+	const auto free = [&grid](const Eigen::Vector2f &p, float yaw) { return grid.pose_free(p, yaw); };
+	const auto inside = [&room](const Eigen::Vector2f &p) { return rc::corner_visibility::point_in_polygon(p, room); };
+	cancel_relative_motion("superseded by the entry look");
+	return relative_motion_.start(*steps, pose->pos, pose->theta, now, free, inside);
+}
+
 void SpecificWorker::cancel_relative_motion(const char *why)
 {
 	if (not relative_motion_.active()) return;
