@@ -1052,7 +1052,7 @@ void SpecificWorker::service_explore_tour()
 	// (the same rule for a door in flight: another door supersedes it only when its door_value is strictly greater)
 	if (not explore_in_flight_.empty() and gs.room_name == explore_from_room_)
 		if (const auto st = passage.view().step; st == rc::DoorPassage::Step::Look or st == rc::DoorPassage::Step::Approach)
-			if (const auto late = explore_drive_->reconsider(gs.room_name, explore_in_flight_, explore_doors(topo_json)); late.has_value())
+			if (const auto late = explore_drive_->reconsider(gs.room_name, explore_in_flight_, explore_doors(topo_json), explore_in_flight_return_); late.has_value())
 			{
 				const std::string was = explore_in_flight_;
 				passage.stop();
