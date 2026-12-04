@@ -529,6 +529,7 @@ namespace rc
         last_wall_status_.clear();
         std::scoped_lock lk(wall_map_mutex_);
         derived_polygon_.clear();
+        derived_wall_cov_.clear();
     }
 
     void RoomConcept::begin_room_estimation(std::string_view why)

@@ -3,6 +3,7 @@
  *    This file is part of RoboComp — see room_scene_graph.h.
  */
 #include "proposal_adoption.h"
+#include "wall_map.h"   // wallmap::Params::corner_model_sigma, the outline covariance's model term
 
 #include <dsr/api/dsr_rt_api.h>
 #include <dsr/core/types/type_checking/dsr_attr_name.h>
@@ -261,6 +262,8 @@ std::vector<Proposal> pending(DSR::DSRGraph& G)
         const auto pp = G.get_attrib_by_name<recall_pose_prior_att>(n);
         if (px.has_value() and py.has_value() and px->get().size() == py->get().size())
             for (std::size_t i = 0; i < px->get().size(); ++i) p.outline_K.emplace_back(px->get()[i], py->get()[i]);
+        if (const auto pc = G.get_attrib_by_name<delimiting_polygon_cov_att>(n); pc.has_value())
+            p.outline_cov_K = pc->get();
         if (pp.has_value()) p.pose_prior = pp->get();
         const auto rtp = p.parent != 0 ? planar_rt(G, *rt, p.parent, n.id()) : std::nullopt;
         if (rtp.has_value())
@@ -340,6 +343,23 @@ Adoption adopt_in_place(DSR::DSRGraph& G, const Proposal& p, std::uint64_t robot
     for (const auto& v : p.outline_K) { xs.push_back(v.x()); ys.push_back(v.y()); }
     G.add_or_modify_attrib_local<delimiting_polygon_x_att>(P.value(), std::move(xs));
     G.add_or_modify_attrib_local<delimiting_polygon_y_att>(P.value(), std::move(ys));
+    {   // the outline's per-edge covariance (frame-invariant): the proposal's own when it carries one for THESE
+        // vertices, else the corner model term (wall_map.h corner_model_sigma) — never a stale one from P's last outline
+        std::vector<float> cov = p.outline_cov_K;
+        if (cov.size() != 3 * p.outline_K.size())
+        {   // per EDGE i (vertex i → i+1): (σ_off², σ_off·φ, σ_φ²) about the midpoint, model term alone
+            const float sm = wallmap::Params{}.corner_model_sigma, s2 = sm * sm;
+            const std::size_t n = p.outline_K.size();
+            cov.clear();
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                const float L = (p.outline_K[(i + 1) % n] - p.outline_K[i]).norm();
+                cov.push_back(s2); cov.push_back(0.f);
+                cov.push_back(L > 0.f ? 2.f * s2 / (L * L) : std::numeric_limits<float>::infinity());
+            }
+        }
+        G.add_or_modify_attrib_local<delimiting_polygon_cov_att>(P.value(), std::move(cov));
+    }
     try
     {
         if (not G.update_node(P.value())) { a.why = "cortex refused the rename to " + p.live_name; return a; }

@@ -710,6 +710,18 @@ namespace rc::wallmap
                     if ((nv[k] - out.verts[m]).norm() < 1e-6f and m < out.wall_of_edge.size())
                     { trial.wall_of_edge[k] = out.wall_of_edge[m]; if (m < out.corners.size()) trial.corners[k] = out.corners[m]; break; }
             }
+            // An edge keeps its wall's covariance only if it still lies ON that wall: it starts at a surviving vertex
+            // and runs along the original edge. A step edge has no wall of its own (NaN: the model term is published).
+            trial.wall_cov.assign(nv.size(), Eigen::Matrix2f::Constant(std::numeric_limits<float>::quiet_NaN()));
+            for (size_t k = 0; k < nv.size(); ++k)
+                for (size_t m = 0; m < E and m < out.wall_cov.size(); ++m)
+                    if ((nv[k] - out.verts[m]).norm() < 1e-6f)
+                    {
+                        const Eigen::Vector2f dk = nv[(k + 1) % nv.size()] - nv[k], dm = out.verts[(m + 1) % E] - out.verts[m];
+                        const float cr = dk.x() * dm.y() - dk.y() * dm.x();
+                        if (std::abs(cr) <= 1e-6f * dk.norm() * dm.norm() and dk.dot(dm) > 0.f) trial.wall_cov[k] = out.wall_cov[m];
+                        break;
+                    }
             out = trial;
             ++accepted;
         }
@@ -3845,6 +3857,12 @@ namespace rc::wallmap
                 poly.wall_of_edge.push_back(ord[static_cast<size_t>(i)]);
             }
             poly.corners = corners;
+            for (int i = 0; i < n; ++i)
+            {
+                const auto* W = find(ord[static_cast<size_t>(i)]);
+                const auto c = W != nullptr ? cov_of(W->information) : std::nullopt;
+                poly.wall_cov.push_back(c ? *c : Eigen::Matrix2f::Constant(std::numeric_limits<float>::quiet_NaN()));
+            }
             for (int i = 0; i < n and closed; ++i)
                 for (int j = i + 2; j < n; ++j)
                 {

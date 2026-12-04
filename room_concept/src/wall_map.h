@@ -55,6 +55,7 @@
 
 #include <Eigen/Dense>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -593,6 +594,10 @@ namespace rc::wallmap
         std::vector<Eigen::Vector2f> verts;      // CCW; edge i runs from verts[i] to verts[i+1]
         std::vector<std::uint64_t>   wall_of_edge;
         std::vector<Corner>          corners;    // corners[i] is verts[i]
+        /// Per EDGE i (verts[i] → verts[i+1]): the covariance of its wall's (φ, d), STATISTICAL part only (the model
+        /// term is added where it is published). NaN when the edge has no wall of its own (a level-2 step edge) or the
+        /// wall's information is not positive definite. Published, moved to the edge midpoint, as delimiting_polygon_cov.
+        std::vector<Eigen::Matrix2f> wall_cov;
         bool closed = false;
         bool publishable = false;
         std::vector<int> crossing_edges;         // edge indices involved in self-crossings (repair input)

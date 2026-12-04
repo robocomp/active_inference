@@ -199,6 +199,10 @@ namespace rc
             if (pub.closed and pub.verts.size() >= 3)
             {
                 derived_polygon_ = pub.verts;
+                derived_wall_cov_.clear();
+                if (pub.wall_cov.size() == pub.verts.size())
+                    derived_wall_cov_ = pub.wall_cov;
+                derived_corner_model_sigma_ = wall_map_.params.corner_model_sigma;
                 projection_failed_logged_ = false;
             }
             else if (not projection_failed_logged_)
@@ -373,6 +377,7 @@ namespace rc
             if (map_layout_.size() >= 3)
             {
                 derived_polygon_ = map_layout_;
+                derived_wall_cov_.clear();   // a raster outline: no wall-map covariance (model term only)
                 wallmap::Polygon P;
                 P.verts = map_layout_;
                 P.closed = true;

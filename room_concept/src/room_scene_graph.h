@@ -297,6 +297,12 @@ private:
     bool sweep_foreign_rooms();           ///< leftover room nodes while the start-up proto is the room
     void resolve_lidar_origin();          ///< helios position in the robot frame (the beams' origin)
     std::vector<Eigen::Vector2f> published_polygon() const;   ///< nominal polygon mapped to the published frame
+    /// delimiting_polygon_cov for a polygon about to be written: 3 floats per EDGE i (vertex i → i+1), the covariance
+    /// of the edge's (offset along the inward normal, CCW angle) about its midpoint: (σ_off², σ_off·φ, σ_φ²) in m², m·rad,
+    /// rad². `written` = the vertices as written; `T` = internal → their frame. When they ARE room_concept's nominal
+    /// polygon, each edge carries its wall's estimate (RoomConcept::nominal_room_polygon_with_cov); any other outline
+    /// (a raster ring, a refined or recalled layout) carries the model term alone.
+    std::vector<float> polygon_cov_attr(const std::vector<Eigen::Vector2f>& written, const Eigen::Affine2f& T) const;
     bool          startup_proto_    = false;   ///< dsr_room_id_ IS the start-up proto (promoted or not)
     bool          startup_promoted_ = false;
     Eigen::Affine2f T_pub_int_ = Eigen::Affine2f::Identity();   ///< internal → published (see accessor)

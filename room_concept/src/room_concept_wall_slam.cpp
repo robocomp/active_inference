@@ -430,7 +430,7 @@ namespace rc
         {
             std::scoped_lock lk(wall_map_mutex_);
             L = map_layout_;
-            if (L.size() >= 3) derived_polygon_ = L;
+            if (L.size() >= 3) { derived_polygon_ = L; derived_wall_cov_.clear(); }
         }
         if (L.size() < 3) return;
         map_layout_adopted_ = true;
@@ -463,6 +463,7 @@ namespace rc
             std::scoped_lock lk(wall_map_mutex_);
             map_layout_ = L;
             derived_polygon_ = L;
+            derived_wall_cov_.clear();
         }
         init_polygon_vertices_ = L;
         corner_detector_.set_model_corners(init_polygon_vertices_);

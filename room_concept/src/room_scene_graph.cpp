@@ -358,9 +358,11 @@ void RoomSceneGraph::update(const rc::RoomConcept::UpdateResult& res, float adv,
                 if (auto rn = G_->get_node(target); rn.has_value())
                 {
                     std::vector<float> px, py;
-                    for (const auto& v0 : poly_int) { const Eigen::Vector2f v = T * v0; px.push_back(v.x()); py.push_back(v.y()); }
+                    std::vector<Eigen::Vector2f> written; written.reserve(poly_int.size());
+                    for (const auto& v0 : poly_int) { const Eigen::Vector2f v = T * v0; written.push_back(v); px.push_back(v.x()); py.push_back(v.y()); }
                     rn->attrs()[delimiting_polygon_x_str.data()] = DSR::Attribute{px, 0, 0};
                     rn->attrs()[delimiting_polygon_y_str.data()] = DSR::Attribute{py, 0, 0};
+                    G_->add_or_modify_attrib_local<delimiting_polygon_cov_att>(rn.value(), polygon_cov_attr(written, T));
                     G_->update_node(rn.value());
                     qInfo() << "[room][wall-slam] structure change: republished delimiting_polygon on"
                             << QString::fromStdString(rn->name()) << "with"
@@ -1529,6 +1531,20 @@ void RoomSceneGraph::absorb_reanchor(const Eigen::Affine2f& int_now)
                              .arg(angle_of(T_new_old) * 180.f / static_cast<float>(M_PI), 0, 'f', 2);
 }
 
+std::vector<float> RoomSceneGraph::polygon_cov_attr(const std::vector<Eigen::Vector2f>& written, const Eigen::Affine2f& T) const
+{
+    const auto pc = room_concept_->nominal_room_polygon_with_cov();
+    // Is `written` that polygon? Same vertex count, and each vertex where T puts it (1 mm: float round-off only).
+    bool same = pc.verts.size() == written.size();
+    for (std::size_t i = 0; same and i < written.size(); ++i)
+        same = ((T * pc.verts[i]) - written[i]).norm() < 1e-3f;
+    // (offset, angle) about the midpoint is invariant under the rigid T: no rotation to apply.
+    const auto C = same ? pc.edge_cov : rc::RoomConcept::edge_covariances(written, {}, pc.model_sigma);
+    std::vector<float> out; out.reserve(3 * C.size());
+    for (const auto& c : C) { out.push_back(c(0, 0)); out.push_back(0.5f * (c(0, 1) + c(1, 0))); out.push_back(c(1, 1)); }
+    return out;
+}
+
 std::vector<Eigen::Vector2f> RoomSceneGraph::published_polygon() const
 {
     auto poly = room_concept_->nominal_room_polygon();
@@ -2140,6 +2156,7 @@ void RoomSceneGraph::step_startup_proto(const rc::RoomConcept::UpdateResult& res
     for (const auto& v : ring) { px.push_back(v.x()); py.push_back(v.y()); }
     rn->attrs()[delimiting_polygon_x_str.data()] = DSR::Attribute{px, 0, 0};
     rn->attrs()[delimiting_polygon_y_str.data()] = DSR::Attribute{py, 0, 0};
+    G_->add_or_modify_attrib_local<delimiting_polygon_cov_att>(rn.value(), polygon_cov_attr(ring, T_pub_int_));
     if (not G_->update_node(rn.value())) { reason = "update_node_failed"; return; }
     const bool first = fs_published_.empty();
     fs_published_ = std::move(ring);
@@ -2346,6 +2363,7 @@ void RoomSceneGraph::promote_startup_proto(std::string& reason, bool recalled)
     for (const auto& v : poly_pub) { px.push_back(v.x()); py.push_back(v.y()); }
     rn->attrs()[delimiting_polygon_x_str.data()] = DSR::Attribute{px, 0, 0};
     rn->attrs()[delimiting_polygon_y_str.data()] = DSR::Attribute{py, 0, 0};
+    G_->add_or_modify_attrib_local<delimiting_polygon_cov_att>(rn.value(), polygon_cov_attr(poly_pub, T_pub_int_));
     if (not G_->update_node(rn.value())) { reason = "promote_update_failed"; return; }
     // PROMOTION IN PLACE: same node id, same frame, the `proto` self-edge removed. No identity question at
     // start-up (it is the robot's first room); ltsm_agent's identity authority concerns crossings.
@@ -2807,6 +2825,7 @@ void RoomSceneGraph::dsr_create_room_and_reparent(const rc::RoomConcept::UpdateR
             {
                 rn.attrs()[delimiting_polygon_x_str.data()] = DSR::Attribute{polygon_x, 0, 0};
                 rn.attrs()[delimiting_polygon_y_str.data()] = DSR::Attribute{polygon_y, 0, 0};
+                G_->add_or_modify_attrib_local<delimiting_polygon_cov_att>(rn, polygon_cov_attr(room_polygon, Eigen::Affine2f::Identity()));
                 G_->update_node(rn);
                 qWarning() << "RoomSceneGraph: authored missing delimiting_polygon on adopted room node"
                            << dsr_room_id_ << "(" << static_cast<int>(polygon_x.size()) << "verts)";
@@ -2829,6 +2848,7 @@ void RoomSceneGraph::dsr_create_room_and_reparent(const rc::RoomConcept::UpdateR
     G_->add_or_modify_attrib_local<room_id_att>(room_node, static_cast<std::uint64_t>(1));
     room_node.attrs()[delimiting_polygon_x_str.data()] = DSR::Attribute{polygon_x, 0, 0};
     room_node.attrs()[delimiting_polygon_y_str.data()] = DSR::Attribute{polygon_y, 0, 0};
+    G_->add_or_modify_attrib_local<delimiting_polygon_cov_att>(room_node, polygon_cov_attr(room_polygon, Eigen::Affine2f::Identity()));
     // THE CEILING, MEASURED WHEN WE HAVE ONE. Six agents read this attribute and nothing wrote it
     // but this line, from a hand-typed scenario constant. The LiDAR locates the ceiling plane at
     // startup and while running (annulus vs wall-top likelihood, no threshold) and measured 3.01 m
@@ -4863,6 +4883,7 @@ void RoomSceneGraph::step_layout_refiner(const rc::RoomConcept::UpdateResult& re
     for (const auto& v : R.polygon) { px.push_back(v.x()); py.push_back(v.y()); }
     rn->attrs()[delimiting_polygon_x_str.data()] = DSR::Attribute{px, 0, 0};
     rn->attrs()[delimiting_polygon_y_str.data()] = DSR::Attribute{py, 0, 0};
+    G_->add_or_modify_attrib_local<delimiting_polygon_cov_att>(rn.value(), polygon_cov_attr(R.polygon, T_pub_int_));
     if (G_->update_node(rn.value()))
     {
         fs_published_ = R.polygon; published_polygon_verts_ = R.polygon.size();

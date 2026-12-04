@@ -450,6 +450,7 @@ namespace rc
             std::scoped_lock lk(wall_map_mutex_);
             h.map_layout = map_layout_;
             h.derived_polygon = derived_polygon_;
+            h.derived_wall_cov = derived_wall_cov_;
         }
         h.init_polygon = init_polygon_vertices_;
         h.model_polygon = model_->polygon_vertices;
@@ -485,6 +486,7 @@ namespace rc
             std::scoped_lock lk(wall_map_mutex_);
             map_layout_ = h.map_layout;
             derived_polygon_ = h.derived_polygon;
+            derived_wall_cov_ = h.derived_wall_cov;
         }
         init_polygon_vertices_ = h.init_polygon;
         corner_detector_.set_model_corners(init_polygon_vertices_);
