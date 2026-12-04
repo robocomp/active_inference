@@ -195,6 +195,7 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
     current_room_name_ = world_model.graph_state().room_name;   // Task 18: the frame the gap line is carried in
 
     const auto room_polygon = world_model.read_room_polygon();
+    sync_room_look(world_model, timestamp_ms, room_polygon);   // LA1: every cycle's camera pose, polygon or not (room_look.h)
     if (!room_polygon.has_value() || room_polygon->size() < 3)
     {
         room_polygon_.clear();
@@ -4952,6 +4953,107 @@ void ControllerSession::recheck_standpoint_on_approach(ControllerPlanningStep &s
     }
 }
 
+// ── LA1: THE ROOM LOOK ───────────────────────────────────────────────────────────────────────────────────────────────────────
+// (room_look.h has the model.) WHERE IT SITS: below the exploration drive (exploration_drive.h, DW1) and inside the execution of
+// ONE affordance — the room's own place. The drive decides door / Return / hold on events; while it holds, the base is with the
+// affordances, and when the room's place (afford_room) is the one being executed, its arrival is a turn in place over what the
+// camera has not faced this stay. A passage the drive starts takes the selector to a door affordance: that target is not the
+// room's place, so the look is simply not asked for (the coverage is kept for the stay). Nothing here reads or writes the drive.
+// WHY A TURN AT THE PLACE AND NOT A HEADING WHILE DRIVING: both regimes drive the base as a unicycle along the path — the chain's
+// PLAIN tracker steers the heading onto the spline's tangent (trajectory_controller.cpp, carrot + MPPI around the nominal seed),
+// the policy sends (v, w) (controller_policy_drive.cpp header) — so the heading while driving IS the path, and a different one
+// is a different path, at a cost their objectives (route length + curvature + clearance, route_optimizer.h; the policy's
+// progress-per-risk) do not pay for. What the driven headings face is credited, every cycle, so the look never repeats what motion
+// covered. What motion could not cover costs no path at all at the place: a Reach's arrival is position only, and a terminal turn
+// in place is the action the controller already takes for Servo/Orient contracts (the tracker's align branch, the policy's
+// facing goal). So the look adds only that turn, only where the body can turn (grid_planner can_turn_here), no new weight.
+void ControllerSession::sync_room_look(const ControllerWorldModel &world_model, std::uint64_t timestamp_ms,
+                                       const std::optional<std::vector<Eigen::Vector2f>> &polygon)
+{
+    const auto &gs = world_model.graph_state();
+    if (gs.room_id != room_look_room_id_)   // a new stay: nothing seen yet (a rename keeps the id, and the stay)
+    {
+        if (room_look_room_id_ != 0)
+            std::println("[room-look] left the room ({:.1f} m of its boundary never faced by the camera)", room_look_.uncovered_length());
+        room_look_.reset();
+        room_look_gaze_.reset();
+        room_look_node_ = 0;
+        room_look_room_id_ = gs.room_id;
+    }
+    if (graph_ == nullptr or gs.room_id == 0) return;
+    // the camera model from the zed node: hfov = 2 atan(W / 2 fx) (the sensor's published intrinsics), the mount from robot->zed
+    if (const auto zed = graph_->get_node("zed"); zed.has_value())
+    {
+        const auto fx = graph_->get_attrib_by_name<cam_rgb_focalx_att>(zed.value());
+        const auto w = graph_->get_attrib_by_name<cam_rgb_width_att>(zed.value());
+        if (fx.has_value() and w.has_value() and fx.value() > 0 and w.value() > 0)
+            room_look_.set_hfov(2.0 * std::atan(0.5 * static_cast<double>(w.value()) / static_cast<double>(fx.value())));
+        if (not room_look_mount_.has_value() and world_model.inner_eigen() != nullptr and not gs.robot_name.empty())
+            if (const auto T = world_model.inner_eigen()->get_transformation_matrix(gs.robot_name, "zed", 0); T.has_value())
+            {
+                const auto &M = T->matrix();
+                room_look_mount_ = rc::look::P{M(0, 3), M(1, 3)};
+                // the zed frame's y is its optical axis (ROBOT_GEOMETRY.md); its heading in the robot frame, relative to forward (+y)
+                room_look_mount_yaw_ = std::atan2(M(1, 1), M(0, 1)) - std::numbers::pi / 2.0;
+            }
+    }
+    if (polygon.has_value() and polygon->size() >= 3)
+    {
+        std::vector<rc::look::P> poly;
+        poly.reserve(polygon->size());
+        for (const auto &v : *polygon) poly.push_back({v.x(), v.y()});
+        room_look_.set_polygon(poly);
+    }
+    // no camera model: no pose is credited (coverage without a frustum would be invented)
+    if (not room_look_mount_.has_value() or not (room_look_.hfov() > 0.0)) return;
+    if (const auto rp = world_model.read_robot_pose_latest(timestamp_ms); rp.has_value())
+        room_look_.add(room_look_cam(*rp));
+}
+
+rc::look::CamPose ControllerSession::room_look_cam(const ControllerRobotPose &robot_pose) const
+{
+    const rc::look::P m = room_look_mount_.value_or(rc::look::P{});
+    const double c = std::cos(robot_pose.theta), s = std::sin(robot_pose.theta);
+    return {.c = {robot_pose.pos.x() + c * m.x - s * m.y, robot_pose.pos.y() + s * m.x + c * m.y},
+            .heading = robot_pose.theta + std::numbers::pi / 2.0 + room_look_mount_yaw_};
+}
+
+// The room's own place: an affordance hanging from the room the robot is in, whose contract designs no facing of its own
+// (afford_room, a Reach). A target that does design one keeps it: the look never overrides a contract's facing.
+bool ControllerSession::is_room_place(const ControllerTargetInfo &target) const
+{
+    return target.from_affordance and room_look_room_id_ != 0 and target.parent_node_id == room_look_room_id_
+           and not wants_final_facing(target);
+}
+
+std::optional<float> ControllerSession::room_look_for(const ControllerTargetInfo &target, const ControllerRobotPose &robot_pose,
+                                                      float tol_yaw)
+{
+    const auto end = [&](const char *why) -> std::optional<float>
+    {
+        if (room_look_node_ == target.node_id and room_look_node_ != 0)
+            std::println("[room-look] '{}': look ended — {} ({:.1f} m of the room's boundary still unfaced, not visible from here)",
+                         target.node_name, why, room_look_.uncovered_length());
+        if (room_look_node_ == target.node_id) room_look_node_ = 0;
+        room_look_gaze_.reset();
+        return std::nullopt;
+    };
+    if (not is_room_place(target)) return std::nullopt;
+    if (params_ != nullptr and not params_->goal_facing_yaw_enabled) return end("GoalFacingYawEnabled=false");   // the kill switch over every terminal turn
+    if (not room_look_mount_.has_value()) return end("no camera model");
+    if (not grid_planner_.can_turn_here(target.room_pos)) return end("the body cannot turn at the place");
+    const auto cam = room_look_cam(robot_pose);
+    const auto aim = room_look_gaze_.step(room_look_.look_heading(cam), cam.heading, tol_yaw);
+    if (not aim.has_value()) return end("everything visible from here has been faced");
+    if (room_look_node_ != target.node_id)
+    {
+        room_look_node_ = target.node_id;
+        std::println("[room-look] '{}': look pending at the place — its arrival turns in place over what the camera has not faced this stay ({:.1f} m of boundary unfaced)",
+                     target.node_name, room_look_.uncovered_length());
+    }
+    return static_cast<float>(std::remainder(*aim - room_look_mount_yaw_, 2.0 * std::numbers::pi));   // the BASE's forward heading
+}
+
 bool ControllerSession::wants_final_facing(const ControllerTargetInfo &target) const
 {
     if (not target.from_affordance) return false;                       // a clicked point has no facing
@@ -6228,6 +6330,10 @@ void ControllerSession::execute_plan(const ControllerRobotPose &robot_pose,
     // the right argument for the whole call, not merely tolerable for half of it.
     // Everything else in this function keeps `robot_pose`, the scan-aligned one.
     const auto &control_pose = tracker_pose_.has_value() ? *tracker_pose_ : robot_pose;
+    // LA1: at the room's own place the terminal facing is the room look's gaze step (sync_room_look / room_look_for), judged on the
+    // same pose and with the same tolerance the align branch is about to use; nullopt = the Reach's own (no facing)
+    if (last_target_info_.has_value() and is_room_place(*last_target_info_))
+        path_controller.set_goal_facing_yaw(room_look_for(*last_target_info_, control_pose, path_controller.params.align_yaw_tol_rad));
     const auto control_output = path_controller.compute(control_pose.as_transform());
     // the chain's monitors: judge and log (port step 2); step 3: a plan-first verdict (or a cleared mark the route went around)
     // re-plans on map + marks — the plan is dropped and the next cycle routes again. The base is NOT stopped: this cycle's
