@@ -109,7 +109,7 @@ struct Decision
 
 /// Is this door's MAP "exists" (P >= 1/2)? Used ONLY for DoorEvidence.exists_map: an EVENT (the MAP flipped) that lifts a failure record.
 /// It must be discrete: a continuous p would differ from its value at the failure on every cycle and retry the door on every flicker
-/// (clean58). Choosing, continuing and holding all use door_value instead.
+/// (clean58). Choosing and continuing use door_value instead; the one hold that still reads P >= 1/2 is Drive::step's door_coming (pre-existing, flagged there).
 [[nodiscard]] inline bool door_believed(std::optional<float> p_exists) { return not p_exists.has_value() or p_exists.value() >= 0.5f; }
 
 /// door_concept's statement (node `door_questions`): the room it speaks about and "open" | "settled".
@@ -142,11 +142,18 @@ public:
         const auto entry = entry_door(room);
         if (const DoorCand* best = best_door(room, doors); best != nullptr)
             return {.cause = promoted ? Cause::Promoted : Cause::MaxTime, .door = best->door, .is_return = false};
-        // A door about to be offered (clean28: born, Done, offered 0.3 s later) is door_concept's open question, and door_concept
-        // decides it: `doors_are_settled` is its own statement (`door_questions`). The drive waits while it is not settled and stops
-        // waiting once it is, whatever any single door's P (a disproved P 0.05 door must not stall a room); waiting has no cost in the
-        // model, so no per-door gate of our own. MaxRoomS bounds it.
-        if ((remembered_uncrossed > 0 or not doors_are_settled) and not timed_out) return {};   // an open door question: leaving for good waits, MaxRoomS bounds it
+        // An open door question holds the drive: door_concept's own statement (`door_questions` -> `doors_are_settled`) about doors
+        // not found yet, and the LTSM's remembered passages. MaxRoomS bounds it.
+        // A believed door whose approach is not offered yet is a door about to be found (clean28: born, Done, offered 0.3 s later).
+        // door_concept's "settled" does NOT cover it: its question is about doors NOT FOUND yet, and a just-born door already counts
+        // as found there while its aff_<door>_approach is still pending here.
+        // ⚠ THRESHOLD — the one left in this drive, PRE-EXISTING at 62f23ead and kept exactly: "believed" = P(exists) >= 1/2. It is
+        //   also why a disproved P 0.05 door does not stall a room. The model-level replacement is for door_concept to publish "open"
+        //   while any born door of the room has no approach decision yet; then this term goes and `doors_are_settled` alone holds.
+        const bool door_coming = std::ranges::any_of(doors, [&](const DoorCand& d)
+                                 { return d.p_exists >= 0.5 and not d.found and not d.crossed and not crossed_.contains(d.door)
+                                          and d.door != entry.value_or("") and not still_failed(room, d); });
+        if ((remembered_uncrossed > 0 or not doors_are_settled or door_coming) and not timed_out) return {};   // an open door question: leaving for good waits, MaxRoomS bounds it
         // ★ THE START ROOM WITH NO DOOR AT ALL is not evidence of a house with one room (clean43, 2026-11-11: the robot started in
         //   room_2, a small room whose shape converged — promoted — before it moved; every door was shut at the start and none was
         //   born yet; the drive read "no uncrossed door anywhere" and ended the tour DONE 5 s in). Every other room has at least the
