@@ -117,7 +117,7 @@ int main()
             Drive e(300.0);
             DoorCand z = found("door_z", 2.0); z.p_exists = 0.0;
             check(e.step("room_1", true, {z}, false, 0.0).cause == Cause::Done, "p = 0 (before deletion) is worth nothing: Done is reachable");
-            // the hold is door_concept's statement (doors_settled), not any one door's P
+            // a disbelieved (P 0.05) door not offered does not hold; door_concept's doors_settled does
             Drive h(300.0);
             DoorCand nf = found("door_n", 2.0); nf.found = false; nf.p_exists = 0.05;
             check(h.step("room_1", true, {nf}, false, 0.0, 0, true).cause == Cause::Done, "a P 0.05 door with doors settled: no hold");
@@ -135,11 +135,11 @@ int main()
     {   // clean28: a door just born is not offered yet. A believed door with no approach is unfinished; a disbelieved one is nothing
         Drive d(300.0);
         const DoorCand fresh{.door = "door_1", .found = false, .crossed = false, .dist_m = 2.5};
-        check(d.step("room_1", true, {fresh}, false, 0.0, 0, false).cause == Cause::None, "Done waits while door_concept has the door as an open question");
-        check(d.step("room_1", true, {fresh}, false, 301.0, 0, false).cause == Cause::Done, "MaxRoomS bounds that wait");
+        check(d.step("room_1", true, {fresh}, false, 0.0).cause == Cause::None, "Done waits for a door not offered yet");
+        check(d.step("room_1", true, {fresh}, false, 301.0).cause == Cause::Done, "MaxRoomS bounds that wait");
         Drive no(300.0);
         const DoorCand ghost{.door = "door_2", .found = false, .crossed = false, .dist_m = 2.5, .p_exists = 0.0};
-        check(no.step("room_1", true, {ghost}, false, 0.0).cause == Cause::Done, "a settled room with a disbelieved door: Done");
+        check(no.step("room_1", true, {ghost}, false, 0.0).cause == Cause::Done, "a disbelieved door does not hold the drive");
         Drive off(300.0);
         off.step("room_1", true, {found("door_1", 1.0)}, false, 0.0);
         off.note_failed("door_1");
