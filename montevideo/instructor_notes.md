@@ -198,57 +198,61 @@ The lecture is long (about 115 min). If you are behind at 1:15, go faster throug
 - Exercises 15–17: who held the robot B B B T B B B B T T T D D D D D D; table error 0.7 cm, bottle 1.8 cm; both offers withdrawn at the end.
 - Exercises 18–22 (optional final activity): θ₀ = −17.19° (truth −17.19°); band ±6.7 cm = 3.37σ; a point on the line brings 5.69 nats; walls to ≤ 5 mm and ≤ 0.16°; IoU 0.994, area 23.99 m²; L_edge = 7.56 nats; the table face earns about 82 nats.
 
-## Day 5 — Action (`slides/day5.pdf`, `labs/day5.ipynb`)
+## Day 5 — Language reads and changes the beliefs (`slides/day5.pdf`, `labs/day5.ipynb`, `handouts/handout_day5.pdf`)
 
-Frame numbers are the slide footers (n/31). The session is 3 h.
+**Rewritten 2026-12-04** for the current deck (the version on action, explorer and path tracking is in `slides/day5_before_rework.tex`). 40 numbered frames plus one full-screen video; frame numbers are the footers (n/40). The session is 3 h. Sources: `slides/day5_plan.md` (outline and decisions) and `slides/day5_examples.md` (the 29 chat examples; 24 from logs, 5 not, each with its log file and where it ran). Days 1–4 built the beliefs; today adds a vision-language model (VLM) and a language agent on top of them, shows real queries and commands with what the robot answered or did, and opens a discussion.
 
 | time | block | frames |
 |---|---|---|
-| 0:00–0:05 | The loop of the day: belief, offer, selection, route, look | 1 |
-| 0:05–0:25 | Why action needs a second functional: flat ∂F/∂a, G derived, two terms, three names for one number, where to look, ln 2 and its assumption | 2–7 |
-| 0:25–0:45 | Affordances: who computes which term, the split of knowledge, the price of a view, selecting, hand-off without a rule, the trap, what is not established | 8–14 |
-| 0:45–1:10 | From a choice to a motion: obstacles in the geometry, routes as optimisation, Frenet, the law, pole assignment, decay in metres, no obstacle term, two depths | 15–22 |
-| 1:10–1:40 | Talking to the robot: plans not driving, questions as queries, imagining, claims backed by tools, inner voice (proposal, marked work in progress), what is measured | 23–29 |
-| — | break | |
-| 1:45–3:00 | Lab 5 (parts A–D; the body part was removed 2026-11-21) | 30–31 |
+| 0:00–0:10 | Opening: language adds no belief of its own; the graph built this week | 1–2 |
+| 0:10–0:20 | The first concept, the robot itself: the primal concept, its body θ; **the self-calibration video** (42 s); it calibrates while it works and asks for a spin only when needed | 3–5 |
+| 0:20–0:40 | Seeing with a VLM: the language agent on top of CORTEX (the Vygotskian Machine figure); a close-up of what it reads and how it acts; how to read the examples; a picture and a question become words; the picture holds what the beliefs do not (the bed); a colour from one frame depends on the question; hypotheses, not beliefs; the model describes, the beliefs measure | 6–13 |
+| 0:40–1:25 | The language agent: tools only; the digest every 0.5 s; questions answered from a belief, routed to the agent that holds it; the past repeated verbatim; an empty memory said so; the confirmation gate; proposes / the controller acts; one request, two reports; a mission card; a condition that reads a belief; imagining; a "what if" needs a place; a name that lived only in the chat | 14–28 |
+| 1:25–1:35 | Claims and failures: "the crossing is complete" with no tool; every claim from a tool; three failures stopped, three not; what is measured | 29–33 |
+| 1:35–1:45 | break | |
+| 1:45–2:35 | Lab 5 (about 50 min) | 34 |
+| 2:35–2:55 | Discussion: what a language model gives, what it cannot, where the beliefs must stay grounded | 35–37 |
+| 2:55–3:00 | Open directions, the week in five lines, the last result | 38–40 |
 
-**The inner-voice frames (27–28) are a proposal from the Vygotskian Machine draft: nothing is built or run.** The
-example on frame 28 is illustrative. Only the wake turn (`allowed_in_wake`) exists in code.
+**Questions in the bottom bar** (ask, wait, click): 2 (which beliefs could the robot already answer in numbers: all; what was missing was a way to ask), 12 (what to do with "a yellow chair": a hypothesis; look there and let the chair agent measure), 10 (the picture's answer or the beliefs'? the beliefs': none holds a bed), 13 (who says the table is 0.80 × 0.74 m: the belief; the model only repeats it), 19 (what to say when the memory holds nothing about today: that it holds nothing), 26 (why P = 0.00 once and 0.97 once: the imagined chairs stood elsewhere, out of view once, 2.5 m ahead once), 29 (which tool says the crossing is complete: none ran), 35 (which of the three the beliefs could not give: common sense from outside), 36 (where a wrong sentence came out: where no tool stood behind it), 37 (if the model could write a belief directly: a wrong sentence would become a belief every agent acts on). The other frames end with a lesson line.
 
-**Do the pole derivation on the board** (frame 19): substitute the law into ė = vφ, φ̇ = ω − vκ and let the
-characteristic polynomial factorise in front of them. Then change variable to arc length and let the v
-cancel (frame 20). Those two lines are the whole reason L is a length and not a gain.
+**The first concept: the robot itself (frames 3–5, new 2026-12-04).** Frame 3, the primal concept: every belief on the graph is placed through the robot's pose, and the pose through the body's parameters θ (wheel scale, gyro scale, gyro bias, camera mount). An error in θ is shared by every belief and never averages away (Day 4's ceiling), so θ goes in the state and calibrating is lowering F over θ while the robot works (the Day 2 summary's third handle: learning becomes inference). **Self-calibration video** (`media/selfcalib.mp4`, 42 s, `figures/make_selfcalib_video.py`, illustrative, errors exaggerated: wheels −6 %, gyro +7 %): an ordinary tour; the odometry path, re-read with the current θ̂, drifts from the true path; straights teach the wheel scale, turns the gyro scale; on a long straight corridor the gyro learns nothing and "what a spin would teach" stays at 3.1 nats; the robot spins two whole turns back to its heading (exactly 4π, no map in that number), the offer drops to 0.3 and the odometry snaps onto the truth. Frame 4, measured (`SELF_CALIBRATION.md` in the repository): a spin would teach 3.46 nats cold, 0.01 after 400 s of ordinary turning, 3.70 after 400 s of straight driving; the free data is most of the data; the spin is an offer priced in nats, competing in G, and fades as the body is learnt; the closure certifies itself. If asked: a closure at rate ω measures k + b/ω (scale plus gyro bias over the rate); two rates separate them, unit-tested (+2.92 % ± 0.06 against +3.00 % true), not yet run on the robot.
 
-**Frame 14 is the honesty frame.** It says the derived explorer did not beat the hand-tuned one, and
-that the explorer running now is a coverage rule. Do not soften it. The earlier version of this frame quoted
-594 layouts and IoU 0.9794 / 0.9806; those numbers are no longer in the thesis, so the frame now follows
-`active_inference.tex` l.876–897, which is qualitative. If tesis-12 restores them, put them back with a source.
+Frame 5, one body parameter worked through, the gyro scale k: the model Δθ = k·Δθ_gyro + ε with prior k ~ N(1, σ₀²); F(k) = (k−1)²/2σ₀² + Σ(Δθᵢ − k·Δθ_gyro,ᵢ)²/2σ²; its bottom is k̂ and its curvature the precision 1/σ_k² = 1/σ₀² + Σ Δθ_gyro,ᵢ²/σ²: every radian turned adds precision, a straight adds none. One spin: true turn 4π = 720° (exact), the gyro said 774°, so k̂ ≈ 0.930, and σ_k goes from 0.06 to 0.002 (σ = 0.02 rad). Its price before spinning, ΔH = ½ ln(1 + (4π)²σ_k²/σ²) = 3.6 nats, is the offer at the start of the video; once σ_k is small the same spin is worth almost nothing. If asked what "certifies itself" means: the true turn is known without the map, the walls or the localiser, because stopping on the starting heading after N whole turns means exactly N·360°; the turns are counted (rounded from the measured heading), never assumed.
 
-**Frame 21's caveat is the thesis's own**: no comparison with the re-solved window disabled has been run
-(`action.tex` l.1005–1007, l.1459–1464). The toy shows the division of labour, not that it wins.
+**Introducing the language agent (frames 6–8, new 2026-12-04).** Frame 6 is the extended CORTEX figure of the Vygotskian Machine draft (`figures/d5_cortex_vygotsky.pdf`, built from `vygotskian_machine/paper/figures/cortex-architecture-overview.tex`): the language level on top of the cognitive level; outer speech (chat, missions, approval) exists and is drawn solid; the inner voice and the cultural plane are proposals, dashed. It reads the memories through tools and acts only through the command gate, deterministic code. Point also at self-calibration at the top of the cognitive level (frames 3–5). Frame 7, the close-up: the concept agents write beliefs; the language agent reads them as a text digest every 0.5 s; the model (gemma4:26b on the Orin; qwen3-vl:8b in October) answers through tools: ask an agent, `look` (one camera frame from the media plane, on request: the newest ZED or Ricoh frame, shrunk to 640 px, about 133 tokens and 1.8 s, attached for one request and then dropped), or post an intention for the controller. It never writes a belief. Frame 8, how to read the examples: blue the person, dashed a tool, green the robot; every chat is from the logs, all in the simulated apartment (Webots), none on the physical robot; the picture beside a chat is a comparable frame, not the exact one.
 
-**Frame 11's gains are illustrative** (the thesis says so at `action.tex` l.42). λ = 0.2 nats/m and the 0.5 nat
-margin are the deployed values.
+**The bed (frame 10), if asked whether the VLM would have answered "one or two":** it was never asked. "what do you see" called `look`; "is the bed for one or for two people?" called no tool, so the model answered from the digest, which holds no bed. In the comparable frame the bed has two pillows and two bedside tables, so a VLM would very likely say "a double bed": a guess from appearance, not a measurement. The best answer keeps the two apart: "the beliefs hold no bed; the image suggests a double bed; shall I go and look?"
 
-**Material that came from Day 1** (block A of the lab, frames 2–7, `slides/day5_efe.tex`). The key question comes
-at the end of exercise 3: *what does ln 2 assume?* Don't let students skip it. The answer (independent errors
-across looks) links back to Day 4's common-mode ceiling and to the thread of the whole course. Post-thesis claim
-in that answer: the layout explorer's precision term is inert because the map keeps one point per voxel
-(memory note `efe-objective-misfit-carries-it`), marked as work in progress.
+**The thread to repeat all day:** the language model never holds a belief. It reads a text digest and calls tools; every number in its answers is a belief's; anything it says that no tool returned is not kept. The failures that reached the person (frames 29, 26) were exactly the ones where it spoke without a tool.
 
-**The lab was reordered to follow the slides.** A (old block B0), B (new: offers), C (old B: explorer), D (new:
-tracking). Part E (the body) was removed on 2026-11-21 to make room for the language section. Exercises
-run 1–14. If short of time, skip 2 and 13.
-In part B the sensor sees only within ±45° of the object being served; with a 360° sensor one object learns
-the other's worth on the way and the hand-offs disappear. That is worth a sentence.
+**Seeing with a VLM (frames 9–13).** The frames use real ZED crops (`figures/d5_look_frame_crop.jpg`, `d5_bed_frame_crop.jpg`, `d5_colour_frame_crop.jpg`). Frame 10: the picture shows a bed the beliefs do not hold; the robot answers from the beliefs. Frame 11: one frame gave "yellow", another "black and grey": a reading of one frame is a hypothesis. Frame 13: the model describes, the beliefs measure; the 0.80 × 0.74 m comes from the table agent, as the log of 10-18 shows.
 
-**Part B, the margin.** I expected margin = 0 to cause dithering; it does not, in this toy (4 hand-offs either
-way). What it changes is that the door overtakes the table's last small gain, so in most seeds the robot
-leaves with the table's offer still open. The answer cell says this.
+**The language agent (frames 14–28).**
+- Frame 15: the real digest of 11-10 (shortened): P(open) is the door agent's; remembered rooms come from the long-term map; only this room is perceived.
+- Frames 16–17: the number in the answer (0.03, 0.80) is the belief's; the model only chose which agent to ask (the table of who holds what, with P(see | v)).
+- Frame 18: a fact about the past is sent verbatim: when the tool's text already answers, the code sends it as is. Before the fix the model reworded it, lost "may have moved", and moved chair_39 to another room. The rule is in code, not in the prompt.
+- Frame 20: the confirmation gate is in code, not in the prompt: a short move runs at once; a crossing or a long move waits for a yes (a card with a Run button).
+- Frames 21–23: the model writes a plan; the controller runs it and reports. The second report, the controller's, corrects the first ("arrived; no chair seen; two steps skipped").
+- Frame 24: "if it is shut" is P(open) < 0.5 read from the door agent **when the mission reaches that step**: the lab's Exercise 7. The mission cards are the planner's examples, not a log; the sim result is one line.
+- Frames 25–27: imagining is running the same model on a changed copy of the world (Day 4's look-ahead). Each answer states where the imagined chair was placed; without a room the robot says it cannot imagine.
+- Frame 28: a name given in words ("the front door") lived only in the chat: the gate refused it. The design on the right is designed, not built for use.
 
-**Expected lab numbers** (seed 0; students' numbers differ slightly with other seeds):
-- A: gains stay 0.693, under the wall 0.705, far west 0.949, behind the table 0.543, east corner 0.587; β switch ≈ 0.07 nats/m; predicted vs realised ΔH for far west 0.949 vs 0.951;
-- B: holders B B B T B B B B T T T D D D D D D (17 cycles, 4 hand-offs); table error 0.7 cm, bottle 1.8 cm; both offers withdrawn at Σ*; at λ = 1 the robot stops after 2 cycles;
-- C: first look at an unknown cell 0.369 nats, after two misses 0.051; honest explorer stops after 11 looks with 307 nats left, 220 of them inside the table; through matter: 15 looks and never stops, promised 5516 / collected 3764 against honest 3291 / 3737;
-- D: at s = L, e/e₀ = 0.732 / 0.731 / 0.729 for v = 0.15 / 0.35 / 0.7 (predict 0.736); mis-aimed peak 3.66 cm at s/L = 1.00 (predict 3.68); no feedforward: e = −11.8 cm on a radius-2 m circle (predict −12.5); overshoot 0 / 0 / 0.5 / 255% at delay 0 / 0.42 / 0.7 / 1.0 s; gains frozen at 0.35 m/s: 0.651 and 0.819 against 0.736; clearance −39.6 → +23.1 cm; tracking rms 20.0 mm;
-- E: NEES 8.30 → 1.57; s_v 0.9615 ± 0.0020 (truth 0.9615), s_ω 0.9686 ± 0.0038 (0.9709), b 0.0122 ± 0.0003 (0.0120); parked teaches b only (σ ratio 0.039); straight teaches s_v (0.113); spin: s_ω 0.435 marginal, 0.099 conditional; spin then park 0.142 / 0.139; recovery at n = 8: 0.591 against 0.585 from σ alone; 1000× slower drift gives 5.43× tighter; re-solving the same data takes the sd from 3.99 to 1.63 ×10⁻³ over 6 solves.
+**Claims and failures (frames 29–33).** Frame 29: after a crossing, "go" moved the robot back 0.35 m and the model said "the crossing is complete": no tool said so. Frame 31: three failures stopped, each by a different part (the controller refused a target with no approach affordance; door_21 was not in the graph, so it asked to replan; the model server stopped and nothing moved). Frame 32: three that nothing stopped (a stale "not moving", a frame rate with no source, a confirmation typed into the chat); for each, say what code could have caught it. Frame 33, what is measured: the right tool in 307 of 315 calls (105 requests × 3 runs, 0.9 s per call) and the right mission in 99 of 102 (34 requests × 3 runs); the plan file dates this evaluation 10-30. Say what it does not measure.
+
+**Lab 5 (frame 34).** `labs/day5.ipynb`, about 50 minutes. **Simplified 2026-12-04**, as Days 2–4: Warm-ups A (adding probabilities held as logs, `np.logaddexp`) and B (a tool's record is a dictionary), then every exercise is one or two lines with a "Your task" box and `check(...)`; blank cells print "not done yet" so Run All reaches the end.
+- Part A, second sight (Exercises 1–4): is this the chair I saw, or a new one? Ex 1 writes `stayed` and `moved` in `log_location`; Ex 2 the one-line `log_app_ratio`; `decide` is given. Ex 3 and 4 are run-and-predict. **Note:** the second-sight frames are now backups, so part A is not on today's slides; introduce it with one sentence (Day 3's long-term memory asked the same question) or skip to part B.
+- Part B, a toy language agent (Exercises 5–7): Ex 5, two one-line tools (`door_open`, `find`; `where_is` is the example); Ex 6, one line in `supports` (the claim check); Ex 7, one line, the branch that reads P(open) when the step runs. B5 (a local model through `ollama`) is optional and does nothing without a server.
+- Short of time: part B up to Exercise 6.
+
+**Expected lab numbers** (from `labs/solutions/day5_solution.ipynb`):
+- Warm-ups: ln(0.02 + 0.001) = −3.863; the record's value 0.15.
+- Exercise 1: 10 cm from a remembered chair, ln p = +0.47; 4.5 m from it, −3.87 = ln(π/A), below "new" at ln(1/A) = −3.18. Exercise 2: a view of the chair scores 14.73 nats over the class.
+- Exercise 3 (4000 trials): chairs that look different: stayed 98.4 / 98.4 / 100 %, moved 32.8 / 6.4 / 100 %, new 0 / 80.8 / 99.7 % (nearest / position / position + look). Three chairs of one model: moved 32.6 / 5.9 / 32.6 %, new 0 / 80.2 / 0.1 %: a new chair of the same model is confidently taken for an old one.
+- Exercise 4 (view noise × 1, 1.5, 2, 3): stayed 100 / 91.0 / 41.9 / 1.9 %, moved 100 / 77.8 / 25.8 / 0.8 %: at twice the assumed scatter the look throws away chairs that never moved.
+- Exercise 5: door_2 P(open) 0.15; chairs found chair_22 and chair_23 (chair_34 is at P(exists) = 0.41). Exercise 6: the careful model is never refused; the sloppy one twice ("door_2 is open", "I see 3 chairs"). Exercise 7: ['door_1', 'kitchen'] at 0.15, ['door_2', 'kitchen'] at 0.85.
+
+**Discussion (frames 35–37).** Let the room answer before clicking. Frame 35: a way to ask, a way to compose, common sense from outside; only the third is something the beliefs cannot give. Frame 36: it cannot measure, remember, know the present or decide; the wrong sentences of the day all came where no tool stood behind them. Frame 37: reading is open; writing goes through a check and a yes.
+
+**Backups.** Second sight (two frames) and the inner voice (two frames: a proposal from the Vygotskian Machine draft; nothing is built or run; only the wake turn, `allowed_in_wake`, exists in code).
+

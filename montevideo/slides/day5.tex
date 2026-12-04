@@ -1,6 +1,7 @@
 \documentclass[10pt, aspectratio=169]{beamer}
 \input{preamble}
 \usepackage{appendixnumberbeamer}
+\usepackage{multimedia}
 
 \title{A robot that acts to know}
 \subtitle{Day 5 --- A vision-language model and a language agent on the same beliefs}
@@ -72,27 +73,172 @@
 \end{frame}
 
 % =================================================================================================
-\section{Seeing with a vision-language model}
-% =================================================================================================
+\section{The first concept: the robot itself}
 
-\begin{frame}{A vision-language model gives the robot hypotheses, not beliefs}
+\begin{frame}{The primal concept: the robot's own body}
   \centering
-  \begin{tikzpicture}[s/.style={box4, minimum height=1.0cm, font=\small},
-                      o/.style={box4, text width=3.3cm, minimum height=1.05cm, font=\small, align=center}]
-    \node[inner sep=0pt] (img) at (0,0) {\includegraphics[width=3.2cm]{d5_look_frame_crop.jpg}};
-    \node[s, fill=cool!10, minimum width=1.9cm, minimum height=1.5cm, align=center] (m) at (3.1,0) {vision-\\language\\model};
-    \draw[arr4] (img) -- (m);
-    \node[o, draw=good, fill=good!8] (w) at (7.2,1.45) {\textbf{where to look}\\\scriptsize ``something yellow, there''};
-    \node[o, draw=good, fill=good!8] (n) at (7.2,0) {\textbf{new words}\\\scriptsize ``a bedroom'', ``a mirror''};
-    \node[o, draw=good, fill=good!8] (c) at (7.2,-1.45) {\textbf{common sense}\\\scriptsize what rooms and things are for};
-    \foreach \x in {w,n,c} \draw[arr4] (m.east) -- (\x.west);
-    \node[o, draw=cool, fill=cool!10, text width=2.9cm, minimum height=3.9cm] (g) at (11.3,0) {\textbf{an agent tests it}\\[0.3em]\scriptsize goes and looks,\\measures over many frames,\\with its own model\\[0.3em]\normalsize$\Downarrow$\\[0.2em]\small a belief, or nothing};
-    \foreach \x in {w,n,c} \draw[arr4] (\x.east) -- (\x.east -| g.west);
-    \node[o, draw=accent, fill=accent!8, text width=3.6cm] (x) at (1.9,-2.5) {\textbf{not a measurement}\\\scriptsize size, colour, ``is it open?'', ``since when?''};
-    \draw[arr4, accent, densely dashed] (m) -- (x);
+  \begin{tikzpicture}[s/.style={box4, minimum width=2.6cm, minimum height=0.9cm}, >=stealth]
+    \node[s, draw=cool, fill=cool!10] (r) at (-4.2,2.2) {the room};
+    \node[s, draw=cool, fill=cool!10] (d) at (-1.4,2.2) {the doors};
+    \node[s, draw=cool, fill=cool!10] (o) at (1.4,2.2) {chairs, tables};
+    \node[s, draw=cool, fill=cool!10] (m) at (4.2,2.2) {the memories};
+    \node[s, draw=black!70, fill=black!8, minimum width=4.2cm] (p) at (0,0.6) {the robot's pose};
+    \node[draw=accent, very thick, rounded corners=4pt, fill=accent!10, align=center, font=\small, minimum width=7.6cm, minimum height=1.1cm] (b) at (0,-1.0)
+      {\textbf{the robot's body}, $\theta$: wheel scale, gyro scale, gyro bias, camera mount};
+    \foreach \x in {r,d,o,m} \draw[->, thick, black!55] (p.north) -- (\x.south);
+    \draw[->, very thick, accent] (b.north) -- node[right, font=\scriptsize, text=accent] {every reading passes through $\theta$} (p.south);
   \end{tikzpicture}
-  \ask{The model says ``a yellow chair''. What should the robot do with that sentence?}{Treat it as a hypothesis: look there, and let the chair agent measure. Only the agent's belief may answer.}
+
+  \vspace{0.5em}
+  \begin{columns}[T]
+    \begin{column}{0.47\textwidth}
+      \small An error in $\theta$ is shared by every belief: it never averages away (Day~4's ceiling).
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \small So $\theta$ goes in the state: calibrating is lowering $F$ over $\theta$, while the robot works (Day~2: learning becomes inference).
+    \end{column}
+  \end{columns}
+  \lesson{Before any chair or door, the robot holds a belief about itself.}
 \end{frame}
+
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{selfcalib_start.png}}{media/selfcalib.mp4}};
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}{It calibrates while it works, and asks for a spin only when needed}
+  \begin{columns}[c]
+    \begin{column}{0.52\textwidth}
+      \centering
+      \begin{tikzpicture}[x=0.62cm, y=0.62cm]
+        \foreach \y/\v/\t/\c in {3/3.46/{cold: nothing measured yet}/accent, 2/0.01/{after 400\,s of ordinary turning}/good, 1/3.70/{after 400\,s of straight driving}/accent} {
+          \fill[\c!55] (0,\y-0.3) rectangle (\v*1.1,\y+0.3);
+          \node[font=\scriptsize, anchor=west] at (\v*1.1+0.08,\y) {\v\ nats};
+          \node[font=\scriptsize, anchor=east] at (-0.1,\y) {\t};
+        }
+        \draw[thick] (0,0.5) -- (0,3.5);
+        \node[font=\footnotesize\bfseries, align=center] at (0.5,4.2) {what one spin would teach the robot};
+      \end{tikzpicture}\\[0.4em]
+      {\scriptsize measured on the robot (\texttt{SELF\_CALIBRATION.md})\par}
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \small
+      \textbf{The free data is most of the data:} every metre and every turn of ordinary work calibrates.\\[0.5em]
+      \textbf{When it is not enough, it asks:} the spin is an \emph{offer} priced in nats, competing in $G$ with every other offer. It fades as the body is learnt.\\[0.5em]
+      \textbf{The spin certifies itself:} $N$ whole turns back to the start heading is exactly $N\cdot2\pi$, with no map in the number.
+    \end{column}
+  \end{columns}
+  \lesson{No calibration procedure: the body is one more belief, kept by the same $F$ and the same $G$.}
+\end{frame}
+
+\begin{frame}{One body parameter, worked through: the gyro scale $k$}
+  \small\setlength{\abovedisplayskip}{3pt}\setlength{\belowdisplayskip}{3pt}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \textbf{\color{cool}1. The model:} the true turn is $k$ times what the gyro reads
+      \[ \Delta\theta = k\,\Delta\theta_{\text{gyro}} + \varepsilon,\quad \varepsilon\sim\N(0,\sigma^2);\qquad k\sim\N(1,\sigma_0^2) \]
+      {\footnotesize the prior: the factory value, with its doubt\par}
+      \vspace{0.5em}
+      \textbf{\color{cool}2. Its $F$, and the update}
+      \[ F(k) = \frac{(k-1)^2}{2\sigma_0^2} + \sum_i \frac{\big(\Delta\theta_i - k\,\Delta\theta_{\text{gyro},i}\big)^2}{2\sigma^2} \]
+      {\footnotesize the bottom gives $\hat k$; the curvature, how sure:\par}
+      \[ \frac{1}{\sigma_k^2} = \frac{1}{\sigma_0^2} + \sum_i \frac{\Delta\theta_{\text{gyro},i}^2}{\sigma^2} \]
+      {\footnotesize every radian turned adds precision; a straight adds none.\par}
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \textbf{\color{accent}3. One spin}\\[0.2em]
+      \begin{tabular}{@{}l l@{}}
+        true turn & $4\pi$ = 720°, exact \\
+        the gyro said & 774° \\
+        so & $\hat k \approx 720/774 = 0.930$ \\
+        $\sigma_k$ & $0.06 \;\to\; 0.002$ \\
+      \end{tabular}\\[0.6em]
+      \textbf{\color{accent}Its price, before spinning}
+      \[ \Delta H = \tfrac12\ln\!\Big(1 + \frac{(4\pi)^2\,\sigma_k^2}{\sigma^2}\Big) = 3.6\ \text{nats} \]
+      {\footnotesize at $\sigma_k = 0.06$, $\sigma = 0.02$\,rad: the offer at the start of the video. Once $\sigma_k$ is small, the same spin is worth almost nothing.\par}
+    \end{column}
+  \end{columns}
+  \lesson{Calibrating the body is the same $F$: a prior, a residual per turn, a precision that only grows.}
+\end{frame}
+
+\section{Seeing with a vision-language model}
+
+\begin{frame}{The language agent sits on top of CORTEX, as one more agent}
+  \begin{columns}[c]
+    \begin{column}{0.52\textwidth}
+      \centering
+      \includegraphics[height=0.8\textheight]{d5_cortex_vygotsky.pdf}
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \small
+      \textbf{Cognitive level} (Days 3--4): the working memory, the concept agents, the memories, the controller.\\[0.5em]
+      \textbf{Language level} (today): the language agent, with a vision-language model on the robot's computer.\\[0.5em]
+      \textbf{Solid, it exists:} outer speech, the chat, missions, approval.\\
+      \textbf{Dashed, proposed:} an inner voice and a cultural plane (Vygotskian Machine draft).\\[0.5em]
+      It \textbf{reads} the memories through tools, and it \textbf{acts} only through the command gate: deterministic code, not the model.
+    \end{column}
+  \end{columns}
+  \lesson{Language is added on top: it proposes, and the robot's models dispose.}
+\end{frame}
+
+\begin{frame}{The language agent, close up: what it reads, and how it acts}
+  \centering
+  \begin{tikzpicture}[>=stealth, scale=0.86, transform shape, n/.style={box4, minimum height=0.85cm, font=\scriptsize, align=center},
+      lbl/.style={font=\scriptsize, align=center, fill=white, inner sep=1pt}]
+    % left: what the week built
+    \node[n, fill=muted!10, minimum width=2.6cm] (sens) at (-5.4,1.6) {sensors\\ZED, Ricoh, LiDAR};
+    \node[n, fill=cool!10, minimum width=2.6cm] (ag) at (-5.4,-0.2) {concept agents\\room, doors, chairs, memories};
+    \node[n, fill=muted!5, minimum width=2.6cm] (media) at (-1.9,1.6) {media plane\\camera frames};
+    \node[n, draw=good, fill=good!10, minimum width=2.6cm, minimum height=1.1cm] (g) at (-1.9,-0.2) {\textbf{shared graph}\\the beliefs};
+    \draw[->, thick] (sens) -- (media);
+    \draw[->, thick] (sens) -- (ag);
+    \draw[->, thick] (ag) -- node[lbl, above] {write} (g);
+    % the language agent
+    \node[draw=accent, very thick, rounded corners=4pt, fill=accent!5, minimum width=4.3cm, minimum height=3.5cm] (la) at (2.6,0.5) {};
+    \node[font=\small\bfseries, text=accent, anchor=north] at (la.north) {language\_agent};
+    \node[n, fill=white, minimum width=3.6cm] (dg) at (2.6,0.75) {a text digest of the beliefs\\every 0.5\,s};
+    \node[n, fill=white, minimum width=3.6cm] (tl) at (2.6,-0.55) {tools: ask an agent,\\\texttt{look}, post an intention};
+    \draw[->, thick] (g) -- node[lbl, above] {read} (dg.west);
+    \draw[->, thick, densely dashed] (media) -- node[lbl, above, sloped] {one frame, on request} (tl.north west);
+    % model, person, controller
+    \node[n, fill=cool!10, minimum width=3.0cm] (m) at (7.1,1.4) {local model\\reads text and pictures};
+    \node[n, fill=muted!10, minimum width=3.0cm] (p) at (7.1,-0.05) {the person\\types in a chat};
+    \node[n, fill=muted!10, minimum width=3.0cm] (c) at (7.1,-1.5) {the controller\\moves the robot};
+    \draw[<->, thick] (la.east |- m) -- (m);
+    \draw[<->, thick] (la.east |- p) -- (p);
+    \draw[->, thick] (tl.south) |- node[lbl, pos=0.75, below] {an intention} (c.west);
+    % never
+    \draw[->, very thick, accent, densely dashed] (la.south west) to[bend left=20] node[lbl, text=accent, below] {never writes a belief} ([xshift=6pt]g.south);
+  \end{tikzpicture}
+  \lesson{The language agent is one more agent: it reads the beliefs and the cameras, and acts only through tools.}
+\end{frame}
+
+\begin{frame}{How to read the examples}
+  \begin{columns}[c]
+    \begin{column}{0.5\textwidth}
+      \begin{tikzpicture}
+        \setlength{\cwid}{6.6cm}\setlength{\bw}{5.6cm}
+        \chatstart
+        \youb{u1}{c0}{the person types}
+        \toolb{t1}{u1}{a tool the model called: look(camera: front)}
+        \botb{b1}{t1}{the robot's answer, written by the model from what the tools returned}
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \small
+      \begin{itemize}
+        \item Every chat is quoted from the robot's logs, shortened with [\dots].
+        \item They ran in the \textbf{simulated apartment} (Webots); none on the physical robot.
+        \item Each frame says the date and the model: \texttt{qwen3-vl:8b} in October, \texttt{gemma4:26b} on the robot's computer from November.
+        \item The picture beside a chat is a comparable frame from the same apartment, not the exact one.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \lesson{Blue: the person. Dashed: a tool. Green: the robot. Every number in green should come from a dashed line.}
+\end{frame}
+
+% =================================================================================================
 
 \begin{frame}{A vision-language model turns a picture and a question into words}
   \begin{columns}[T]
@@ -120,8 +266,8 @@
       \end{tikzpicture}
 
       \vspace{0.6em}\centering
-      \includegraphics[width=0.78\linewidth]{d5_look_frame_crop.jpg}\par
-      {\scriptsize the frame \texttt{look} sends: what the front camera sees (simulation, a comparable frame)\par}
+      \includegraphics[width=0.68\linewidth]{d5_look_frame_crop.jpg}\par
+      {\scriptsize the frame \texttt{look} sends (a comparable frame). Log of 10-12, \texttt{qwen3-vl:8b}: the robot in room\_1, facing the door to room\_2\par}
     \end{column}
   \end{columns}
   \lesson{The model reads the picture; nothing it says is a belief yet.}
@@ -144,6 +290,7 @@
     \centering
     \includegraphics[width=\linewidth]{d5_bed_frame_crop.jpg}\par
     {\scriptsize a comparable frame (simulation): the bed is in the picture, but no agent holds a bed belief\par}
+    {\scriptsize\color{muted} log of 10-22, \texttt{qwen3-vl:8b}, a bedroom of the simulated apartment. The first answer comes from \texttt{look}; the second from the digest, which holds no bed: no tool asked the picture again\par}
   \end{column}
   \end{columns}
   \ask{whose answer should the robot give: the picture's, or the beliefs'?}{The beliefs': none holds a bed, so it says so. The picture only suggests what to look for.}
@@ -168,9 +315,29 @@
     \centering
     \includegraphics[width=\linewidth]{d5_colour_frame_crop.jpg}\par
     {\scriptsize a comparable frame (simulation): a magenta chair in front of a yellow one; which one is ``the chair'' depends on the question\par}
+    {\scriptsize\color{muted} log of 11-10, \texttt{gemma4:26b}: the chair agent held chair\_34 and chair\_35, which were magenta and pink; no agent held a colour then\par}
   \end{column}
   \end{columns}
   \lesson{A reading of one frame is a hypothesis; a colour belief needs measurements over many looks.}
+\end{frame}
+
+\begin{frame}{A vision-language model gives the robot hypotheses, not beliefs}
+  \centering
+  \begin{tikzpicture}[s/.style={box4, minimum height=1.0cm, font=\small},
+                      o/.style={box4, text width=3.3cm, minimum height=1.05cm, font=\small, align=center}]
+    \node[inner sep=0pt] (img) at (0,0) {\includegraphics[width=3.2cm]{d5_look_frame_crop.jpg}};
+    \node[s, fill=cool!10, minimum width=1.9cm, minimum height=1.5cm, align=center] (m) at (3.1,0) {vision-\\language\\model};
+    \draw[arr4] (img) -- (m);
+    \node[o, draw=good, fill=good!8] (w) at (7.2,1.45) {\textbf{where to look}\\\scriptsize ``something yellow, there''};
+    \node[o, draw=good, fill=good!8] (n) at (7.2,0) {\textbf{new words}\\\scriptsize ``a bedroom'', ``a mirror''};
+    \node[o, draw=good, fill=good!8] (c) at (7.2,-1.45) {\textbf{common sense}\\\scriptsize what rooms and things are for};
+    \foreach \x in {w,n,c} \draw[arr4] (m.east) -- (\x.west);
+    \node[o, draw=cool, fill=cool!10, text width=2.9cm, minimum height=3.9cm] (g) at (11.3,0) {\textbf{an agent tests it}\\[0.3em]\scriptsize goes and looks,\\measures over many frames,\\with its own model\\[0.3em]\normalsize$\Downarrow$\\[0.2em]\small a belief, or nothing};
+    \foreach \x in {w,n,c} \draw[arr4] (\x.east) -- (\x.east -| g.west);
+    \node[o, draw=accent, fill=accent!8, text width=3.6cm] (x) at (1.9,-2.5) {\textbf{not a measurement}\\\scriptsize size, colour, ``is it open?'', ``since when?''};
+    \draw[arr4, accent, densely dashed] (m) -- (x);
+  \end{tikzpicture}
+  \ask{The model says ``a yellow chair''. What should the robot do with that sentence?}{Treat it as a hypothesis: look there, and let the chair agent measure. Only the agent's belief may answer.}
 \end{frame}
 
 \begin{frame}{The model describes; the beliefs measure}
@@ -717,7 +884,7 @@
     \end{column}
   \end{columns}
   \vspace{0.6em}
-  \small Short of time: B up to the claim check.
+  \small First: Warm-ups A and B. Every exercise is one or two lines; \texttt{check} prints \checkmark{} when it is right. Short of time: B up to the claim check.
   \lesson{The rule ``say only what a tool returned'' becomes a test you can run.}
 \end{frame}
 
