@@ -195,9 +195,6 @@ target_compile_options(persistent_belief_test PRIVATE -O2)
 target_link_libraries(persistent_belief_test PRIVATE Eigen3::Eigen)
 add_dependencies(persistent_belief_test lidar_golden_test)
 add_test(NAME persistent_belief_test COMMAND persistent_belief_test)
-# WD3 fix round 1: bad_seed_recovers' control (the seed-centred recursion must NOT recover) now recovers; recorded known failure.
-add_test(NAME persistent_belief_known_failure_control_recovers COMMAND persistent_belief_test --known-failure control_recovers)
-set_tests_properties(persistent_belief_known_failure_control_recovers PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
 
 # First-crossing LiDAR hits + fixed-precision one-sided constraints on the persistent path (spec 2026-11-15 lidar-measures
 # §7c.6): factor unit cases + the 16-case creep set. Run: ./creep_set_test [sweeps=4000]

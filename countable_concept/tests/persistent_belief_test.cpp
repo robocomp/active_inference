@@ -812,7 +812,6 @@ static CountableFrame one_face_frame(bool top = true)
     return f;
 }
 
-static bool g_control_recovered = false;   // WD3 fix round 1: --known-failure control_recovers
 static void bad_seed_recovers()
 {
     // live8's nightstand_1: born with depth h = 2.14 (a mask over the bed side), back face on the wall (birth_on_priors).
@@ -829,16 +828,25 @@ static void bad_seed_recovers()
     std::printf("  bad_seed_recovers: after 10 updates h %.4f cy %.4f w %.4f H %.4f yaw %.4f ; sigma_h %.4f ; Q_h exp(omega) %.3e\n",
                 s.h, s.cy, s.w, s.H, s.yaw, std::sqrt(b.covariance()(4, 4)), std::exp(b.log_volatility()(4)));
     CHECK(std::abs(h1 - tw) < 0.10f);
+    // recovery is of the FOOTPRINT, not of h alone: depth h, width w and the depth-axis centre cy (the back face on the wall)
+    const auto foot_err = [](const CountableBeliefState& q)
+    { return std::max({std::abs(q.h - tw), std::abs(q.w - tw), std::abs(q.cy - ty)}); };
     CHECK(std::abs(s.h - tw) < 0.05f);
+    CHECK(foot_err(s) < 0.05f);
     {   // control: the same seed with the class prior centred on the seed (the recursion from the start) does not recover
         CountableBelief c(CountableBeliefState{tx, -0.5f * h0, tH, tw, h0, 0.0f}, params());
         c.set_room_interior(Eigen::Vector2f(0.0f, -3.0f));
         c.set_first_update_done(true);
         for (int k = 0; k < 10; ++k) c.update(f);
-        std::printf("  bad_seed_recovers: control (prior at the seed) after 10 updates h %.4f\n", c.state().h);
-        // the control was to NOT recover (the test can see the failure it guards). Since WD3 fix round 1 (the room axis through the
-        // wall latent) it recovers too (h 0.5178): the KNOWN FAILURE control_recovers, so the guard's blindness is visible, not hidden.
-        g_control_recovered = not (std::abs(c.state().h - tw) > 0.05f);
+        const auto cs = c.state();
+        std::printf("  bad_seed_recovers: control (prior at the seed) after 10 updates h %.4f w %.4f cy %.4f ; footprint err %.4f "
+                    "(treatment %.4f)\n", cs.h, cs.w, cs.cy, foot_err(cs), foot_err(s));
+        // WD3 fix round 2: the control used to be judged on h alone, and since fix round 1 its h lands at 0.518 — NOT a recovery:
+        // the box sits on the ROOM side of the observed face (cy -0.760, faces at -1.019 / -0.501: the front-face points read as
+        // its back face, 0.50 m off the wall) with w 0.659. h alone could not see that. Judged on the footprint the control fails
+        // in every ablation probed (room axis off: w 0.728; no wall latent: h 0.676; flush prior 0: h 0.697 — errors 0.14-0.53 m)
+        // while the treatment's error is 0.007 m, so the test again shows the failure the class-mean prior guards against.
+        CHECK(foot_err(cs) > 0.05f);
     }
 }
 
@@ -1298,16 +1306,8 @@ static void wrap_invariance_near_pi()
     CHECK(dP <= 1e-5);
 }
 
-int main(int argc, char** argv)
+int main()
 {
-    if (argc > 2 and std::string(argv[1]) == "--known-failure" and std::string(argv[2]) == "control_recovers")
-    {
-        bad_seed_recovers();
-        if (bad) std::printf("known failure control_recovers: %d OTHER checks failed — not the recorded failure\n", bad);
-        else if (not g_control_recovered) std::printf("known failure control_recovers: PASSES — the control fails again; make it active\n");
-        else std::printf("known failure control_recovers (WD3 fix round 1): still failing as recorded (the control recovers)\n");
-        return (bad == 0 and g_control_recovered) ? 0 : 1;
-    }
     flag_off_golden();
     nonlinear_restart_matches_eliminated();
     rho0_regression_zero_pose_cov(true);   // camera-only frames only (spec 7c.8: frames with rays differ by design)

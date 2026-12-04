@@ -14,7 +14,10 @@
 # WHICH BINARY (shared-engine part 1, final fix wave 2026-11-26) — two switches, OPT-IN to the countable engine per class:
 #   * nightstand, bed, toilet: bin/<agent> IS a link to countable_concept (they have no legacy binary) -> countable, always.
 #   * chair, table, hood, refrigerator: have BOTH a legacy bin/<agent> and a countable link <agent>/countable/<agent>.
-#     DEFAULT = LEGACY (bin/<agent> + etc/config.toml), as on main.
+#     DEFAULT = LEGACY (bin/<agent> + etc/config.toml) for chair and table; COUNTABLE for hood and refrigerator (WD3 fix round 2,
+#     controller ruling 2026-12-05: their countable.toml is the configuration batch 1 was graded with, and the legacy HoodBelief /
+#     RefrigeratorBelief still carry the retired wall-parallel yaw term — kept there with a loud startup notice, no longer default).
+#     The default applies only when COUNTABLE_AGENTS is UNSET; an explicit COUNTABLE_AGENTS (even empty) replaces it.
 #     COUNTABLE_AGENTS="chair_concept hood_concept refrigerator_concept" turns a class onto its countable link
 #     (<agent>/countable/<agent> + etc/countable.toml), where that link exists in the checkout.
 #     LEGACY_AGENTS="…" is an OVERRIDE: a class it names runs legacy even if COUNTABLE_AGENTS also names it.
@@ -31,6 +34,7 @@ B=/home/pbustos/robocomp/components/active_inference
 # overrode this default — objects_live1 ran with NO concept agent ("NO BINARY … skipped") and nobody saw them.
 WT=${CONCEPT_WT:-/home/pbustos/robocomp/components/active_inference.worktrees/phase0}
 CONCEPT_AGENTS=${CONCEPT_AGENTS:-"chair_concept table_concept bottle_concept hood_concept refrigerator_concept cabinet_concept nightstand_concept bed_concept toilet_concept"}
+COUNTABLE_AGENTS=${COUNTABLE_AGENTS-"hood_concept refrigerator_concept"}   # WD3 fix round 2: hood + fridge default to countable (see above)
 ALL="$CONCEPT_AGENTS"; [ -n "$LTOM" ] && ALL="$ALL ltom_agent"
 comm_of() { echo "${1:0:15}"; }   # the kernel's process name is the first 15 characters (pgrep/pkill -x match it)
 
