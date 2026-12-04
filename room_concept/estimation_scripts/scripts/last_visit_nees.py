@@ -6,6 +6,7 @@ the replay tool and its bit-identity gate, the draw = the node's last update up 
 the bootstrap) is the first-visit scorer's own code.
     python3 -I last_visit_nees.py [--scorer PATH] <first_visit_nees.py arguments>...
 --scorer: the first_visit_nees.py to use (default: the one next to this file). Batch 1 was scored with the f2d456a3 version.
+To reproduce batch 1 from the repo alone (the replay binary's build recipe included): regress_batch1.sh.
 
 last stay   the last maximal run of samples inside the room (samples in no polygon, a doorway, are neutral): t_in = its first sample
             inside, t_out = its last sample inside. open = the log ended inside the room. None if the robot was never inside.

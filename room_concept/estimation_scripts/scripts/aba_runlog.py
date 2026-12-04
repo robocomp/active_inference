@@ -274,9 +274,15 @@ def predicted_sigmas(views, prm):
     return {h: [math.sqrt(Mdl.theta_var(views, k, prm, h)) for k in range(6)] for h in Mdl.HYPS}
 
 
-def plan_of(run, defn):
+def plan_of(run, defn, wbt=None):
+    """The visit plan of a run: the stored aba_plan_<DEF>.json (what the run was planned with), or, with `wbt`, a plan whose truth is
+    RECOMPUTED from that world by aba_geometry.object_truth (the world-agnostic truth: the registered front-axis file, per-node chair
+    box, scale), so an old run can be graded under today's truth. Only the 'truth' key is recomputed; the standpoints stay the run's."""
     p = run / f'aba_plan_{defn}.json'
-    return json.loads(p.read_text()) if p.exists() else None
+    plan = json.loads(p.read_text()) if p.exists() else None
+    if wbt is None or plan is None: return plan
+    import aba_geometry as G
+    return dict(plan, truth=G.object_truth(wbt, defn))
 
 
 def parked_runs(ups):

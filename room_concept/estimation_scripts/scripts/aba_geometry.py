@@ -21,8 +21,9 @@ likelihood fits. Nightstand = body box, toilet = footprint of bowl + tank (tools
 union blanket), h (depth) 2.09-2.12 (frame incl. headboard: an interval), H 0.72 (blanket top), centred on the mattress centre
 (the frame envelope is +-1.06 about it: docs/superpowers/results/2026-11-25-bed-depth-diagnosis.md section 0).
 theta = (cx, cy, H, w, h, yaw): w along the wall, h = depth away from it, R(yaw)·y = the direction front -> back (spec "State
-naming"). The BACK direction is the outward normal of the room-polygon edge nearest the object's centre (the wall it stands
-against), so no per-class orientation table is needed.
+naming"). The BACK direction is READ, per object, from the world's registered FRONT-AXIS file (world_truth.front_axes; room writes it): the object's
+own local axis of the class's back face. SC2 (2026-12-04) removed the earlier rule "the local axis nearest the outward normal of the
+nearest room-polygon edge": it assumed every object stands against a wall, which is false in a world we have not seen.
 
 STANDPOINTS (the rule, stated in docs/superpowers/results/2026-11-25-p1-predictions.md):
   * nominal: A is 1.5 m in front of the object's FRONT face, on the front normal through the centre, so its range to the centre
@@ -83,11 +84,37 @@ def robot_pose():
     return float(out[0]), float(out[1]), float(out[out.index('yaw') + 1])
 
 
+# ------------------------------------------------------------------------------------------------ the front-axis registry
+class FrontAxisError(LookupError):
+    """The world has no registered front-axis file, or it has no entry for this object. Never caught by the scorers: a truth with a
+    guessed back face grades every yaw error of that object against the wrong label."""
+
+
+_AXES = {'+x': (1.0, 0.0), '-x': (-1.0, 0.0), '+y': (0.0, 1.0), '-y': (0.0, -1.0)}
+
+
+def back_axis(wbt, key, front=None):
+    """The object's LOCAL back axis (ax, ay), node frame before yaw. Read from world_truth.front_axes(wbt) (room's registered
+    <stem>_front_axes.json; keyed by DEF with the Webots name as alias), or from `front` ({key: '+x'|'-x'|'+y'|'-y'}, for tests).
+    A missing file or a missing key is a FrontAxisError: there is no fallback rule."""
+    if front is None:
+        import world_truth as WT
+        try: front = WT.front_axes(wbt)
+        except (OSError, ValueError, KeyError) as e: raise FrontAxisError(f'{wbt}: {type(e).__name__}: {e}') from e
+    if key not in front: raise FrontAxisError(f'{key}: not in the front-axis registry of {wbt} (an object without an entry has no back face)')
+    return _AXES[front[key]]
+
+
 # ------------------------------------------------------------------------------------------------ the room and its furniture
-def room_polygons():
-    import wbt_rooms as W
-    rooms, _, _ = W.rooms()
-    return {k: np.asarray(v['poly'], float) for k, v in rooms.items()}
+def world_rooms(wbt=None):
+    """{room: (N, 2) polygon}: THE single call site of the room reader, now world_truth.rooms(wbt) (array-equal to wbt_rooms.rooms()
+    on the base world). A world with a sealed <stem>_gt.json is read from it."""
+    import world_truth as WT
+    return WT.rooms(wbt)
+
+
+def room_polygons(wbt=None):
+    return {k: np.asarray(v, float) for k, v in world_rooms(wbt).items()}
 
 
 def _point_in(poly, p):
@@ -163,26 +190,32 @@ def footprints(wbt):
 
 
 # ------------------------------------------------------------------------------------------------ ground truth
-def chair_geometry():
-    """The Webots Chair.proto as the countable chair grades it (K2b): the OVERALL box of its visual coordinates (seat, legs,
+def chair_geometry(node=None, wbt=None):
+    """The chair PROTO of `node` as the countable chair grades it (K2b): the OVERALL box of its visual coordinates (seat, legs,
     backrest: (lx, ly, z0, z1, ox, oy) in the object frame, mesh_extents.box_of), the backrest's side as a local unit axis
-    (the side of the vertices above the seat top, snapped to the nearest of ±x, ±y: derived from the mesh, not a table), and
-    the seat layer box (mesh_extents' chair layer: the spec's graded seat)."""
+    (the side of the vertices above the seat top, snapped to the nearest of +-x, +-y: derived from the mesh, a cross-check of the
+    front-axis file, not a source of truth), and the seat layer box (mesh_extents' chair layer: the spec's graded seat).
+    PER NODE (SC2): the PROTO is the one the node's type names in the world's EXTERNPROTO lines, and the node's own scale
+    (mesh_extents.instance_scale) is applied to all three; with no node it is the Webots R2025a Chair.proto at unit scale."""
     import mesh_extents as M
-    t = open(M.asset('chairs/protos/Chair.proto')).read()
-    v = np.vstack([np.array(m.split(), float).reshape(-1, 3) for m in re.findall(r'coord Coordinate \{\s*point \[([^\]]*)\]', t)])
+    t = open(M.proto_path(node, wbt, M.PROTO_OF['chair'])).read()
+    s = M.instance_scale(node, wbt, t)
+    v = np.vstack([np.array(m.split(), float).reshape(-1, 3) for m in re.findall(r'coord Coordinate \{\s*point \[([^\]]*)\]', t)]) * s
     box = M.box_of(v)
-    seat = M.layer_box('chair')
+    seat = M.layer_box('chair', node, wbt)
     above = v[v[:, 2] > seat[3]]
     d = above[:, :2].mean(0) - np.array([box[4], box[5]])
     back_local = max(([1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]), key=lambda a: float(np.dot(a, d)))
     return box, back_local, seat
 
 
-def object_truth(wbt, defn, live=False):
+def object_truth(wbt, defn, live=False, front=None):
+    """The graded truth of one object. The back face comes from the world's registered front-axis file (world_truth.front_axes), keyed
+    by `defn` (the DEF, else the Webots name); `front` replaces that dict (tests)."""
     import furniture as F
     import mesh_extents as M
     nm, cls, x, y, z, yaw, node = M.graded(wbt, defn)
+    la = back_axis(wbt, defn, front)        # first: an object with no registered back face stops here, before any geometry
     pose_src = 'wbt'
     if live:
         x, y, yaw, z = webots_pose(defn); pose_src = 'webots'
@@ -191,32 +224,16 @@ def object_truth(wbt, defn, live=False):
     if cls == 'chair':
         # the countable chair's theta is the OVERALL footprint box (K2b, 03e44148: w, h overall), so its truth is the whole
         # chair; the seat layer (the spec's graded quantity) is kept as a second field
-        b, back_local, seat_b = chair_geometry()
+        b, _, seat_b = chair_geometry(node, wbt)
         sx, sy = M.to_world(x, y, yaw, seat_b[4], seat_b[5])
         seat = dict(cx=sx, cy=sy, top=z + seat_b[3], w=seat_b[1], h=seat_b[0])
     cx, cy = M.to_world(x, y, yaw, b[4], b[5])
-    polys = room_polygons()
+    polys = room_polygons(wbt)
     room = next((k for k, p in polys.items() if _point_in(p, (cx, cy))), None)
     if room is None: raise ValueError(f'{defn}: centre ({cx:.3f}, {cy:.3f}) is in no room polygon')
-    poly = polys[room]
-    # back = outward normal of the nearest polygon edge (the wall it stands against)
-    best = None
-    for a, c in zip(poly, np.roll(poly, -1, axis=0)):
-        d = c - a; L2 = float(d @ d)
-        if L2 == 0.0: continue                                   # degenerate edge (repeated vertex)
-        s = min(max(float((np.array([cx, cy]) - a) @ d) / L2, 0.0), 1.0)
-        q = a + s * d; dist = math.hypot(q[0] - cx, q[1] - cy)
-        if best is None or dist < best[0]: best = (dist, q)
-    wall_n = np.array([best[1][0] - cx, best[1][1] - cy]); wall_n /= np.linalg.norm(wall_n)
-    # the BACK is the object's own axis (±local x, ±local y) nearest that wall normal: the object's axes are the truth's
-    # orientation; the rasterised, simplified room polygon tilts its edges by a degree or so (the kitchen's west wall: 1.0°)
+    # the BACK is the object's own local axis the front-axis file names for it (no wall is consulted), taken into the world
+    back = np.array([math.cos(yaw) * la[0] - math.sin(yaw) * la[1], math.sin(yaw) * la[0] + math.cos(yaw) * la[1]])
     lx_dir = np.array([math.cos(yaw), math.sin(yaw)])
-    axes = [lx_dir, -lx_dir, np.array([-math.sin(yaw), math.cos(yaw)]), np.array([math.sin(yaw), -math.cos(yaw)])]
-    back = max(axes, key=lambda a: float(a @ wall_n))
-    if cls == 'chair':
-        # a chair's back is its BACKREST (backrest on +y in the countable convention), wherever the walls are
-        back = np.array([math.cos(yaw) * back_local[0] - math.sin(yaw) * back_local[1],
-                         math.sin(yaw) * back_local[0] + math.cos(yaw) * back_local[1]])
     along_x = abs(float(lx_dir @ back)) >= abs(float(np.array([-math.sin(yaw), math.cos(yaw)]) @ back))
     h_mesh, w_mesh = (b[0], b[1]) if along_x else (b[1], b[0])
     if cls == 'bed':
@@ -242,7 +259,7 @@ def object_truth(wbt, defn, live=False):
     extra['symmetry'] = sym
     return dict(defn=defn, name=nm, cls=cls, room_poly=room, pose_src=pose_src, origin=[x, y, yaw, z], z0=z0, cx=cx, cy=cy,
                 back=[float(back[0]), float(back[1])], yaw_theta_world=math.atan2(-back[0], back[1]),
-                w=w, h=list(h), H=H, wall_gap=best[0], source=src if seat is None else 'Chair.proto visual coordinates (overall box)',
+                w=w, h=list(h), H=H, back_local=[la[0], la[1]], source=src if seat is None else 'Chair.proto visual coordinates (overall box)',
                 **extra)
 
 
@@ -251,7 +268,7 @@ def plan(wbt, defn, live=False):
     from shapely.geometry import Point, Polygon
     T = object_truth(wbt, defn, live)
     r = ROBOT_CIRCUMSCRIBED_M + route_safety_margin()
-    room = Polygon(room_polygons()[T['room_poly']])
+    room = Polygon(room_polygons(wbt)[T['room_poly']])
     inner = room.buffer(-r)
     fps, failed = footprints(wbt)
     obst = [(n, g) for n, g in fps if g.intersects(room.buffer(0.5))]

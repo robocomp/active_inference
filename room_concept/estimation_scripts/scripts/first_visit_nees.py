@@ -41,6 +41,9 @@ Definitions pre-registered in .superpowers/sdd/2026-11-23-shared-engine/task-G1a
               outlier removal. PASS needs: n graded >= 10, no unmatched visit, no 'no full P' visit, mean in pass_band(n).
 Every number is read with python float()/int() or struct-free text parsing, which does not read the locale.
 
+  front axes  SC2: the truth's BACK face is read from the world's front-axis file (world_truth.front_axes: the registered
+              <stem>_front_axes.json), keyed by the instance key above. A missing file or a missing key stops the run (FrontAxisError).
+
 Opt-in, NOT the registered grade (task-F1; the default output is unchanged):
   --counterfactual     grade a COUNTERFACTUAL replay (a replay binary that re-stages the frames with a changed rule, e.g. the replay
                        tool's --f1-restage): skips ONLY the bit-identity gate (dth_live = dP_live = 0), which correctly rejects such a
@@ -165,8 +168,8 @@ def polygons(wbt):
     import wbt_rooms as W
     if os.path.abspath(wbt) != os.path.abspath(W.WBT):
         W.WBT = wbt; W.MESH_DIR = os.path.join(os.path.dirname(wbt), 'meshes'); W.parse_wbt.__defaults__ = (wbt,)
-    polys = G.room_polygons()
-    G.room_polygons = lambda: polys
+    polys = G.room_polygons(wbt)
+    G.room_polygons = lambda wbt=None: polys
     return polys
 
 

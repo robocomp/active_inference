@@ -23,6 +23,15 @@ inside a Group is placed with its own translation, with NO offset from the Group
 in threerooms-piso.wbt is an identity grouping).
 A class with no mesh layer here (Desk, WoodenTable, RoundTable) has
 no entry: callers keep their boundingObject number for it and say so.
+
+SCALE (SC2, 2026-12-04: the scorers must not assume a unit-scale world). Every layer box is in the OBJECT frame AFTER scale, which comes
+from three routes, multiplied: (1) the node's own `scale` field (an SFVec3f, or the SFFloat of a PROTO that exposes one; a PROTO that
+declares `field SFFloat scale <d>` and is not given one uses <d>); (2) every Transform `scale` between the node and the mesh it draws
+(world meshes: nightstand, refrigerator, table, hood), composed down the tree; (3) the Transform scale inside the PROTO's own file
+(toilet). A non-positive scale component is refused (a mirrored object has no graded box here). A world with no scale anywhere gets 1.0
+exactly, so every number it produced before is unchanged bit for bit.
+PROTO sources are read per node: the node's type is looked up in the world's EXTERNPROTO lines (a URL under projects/objects/ -> the
+asset cache, a local path -> that file); only a call with no node (known_extents, the unit tests) uses the Webots default proto.
 """
 import hashlib, math, os, re, sys
 import numpy as np
@@ -103,16 +112,35 @@ def box_of(v):
 
 
 def _first_ifs(node):
-    """Points of the first IndexedFaceSet under a parsed node."""
+    """Points of the first IndexedFaceSet under a parsed node, with the `scale` of every Transform between the node and the
+    IndexedFaceSet applied (the node's own scale is the caller's: instance_scale)."""
+    r = _first_ifs_scaled(node, np.ones(3), True)
+    return None if r is None else r
+
+
+def _scale_of(n):
+    """The `scale` field of a parsed node as a 3-vector: absent -> ones; one number -> uniform; three -> per axis."""
+    v = n.get('scale') if isinstance(n, dict) else None
+    if not (isinstance(v, list) and v and not isinstance(v[0], dict)): return np.ones(3)
+    f = [float(x) for x in v]
+    if len(f) == 1: f = f * 3
+    if len(f) != 3: raise ValueError(f'scale with {len(f)} numbers')
+    s = np.array(f)
+    if (s <= 0).any(): raise ValueError(f'scale {f}: a non-positive component (mirrored or collapsed) has no graded box')
+    return s
+
+
+def _first_ifs_scaled(node, s, root):
     if isinstance(node, dict):
+        if not root and node.get('_type') == 'Transform': s = s * _scale_of(node)
         if node.get('_type') == 'IndexedFaceSet':
-            return np.array(node['coord']['point'], float).reshape(-1, 3)
+            return np.array(node['coord']['point'], float).reshape(-1, 3) * s
         for v in node.values():
-            r = _first_ifs(v)
+            r = _first_ifs_scaled(v, s, False)
             if r is not None: return r
     elif isinstance(node, list):
         for v in node:
-            r = _first_ifs(v)
+            r = _first_ifs_scaled(v, s, False)
             if r is not None: return r
     return None
 
@@ -132,29 +160,84 @@ def _flat(v):
         for e in v: yield from _flat(e)
 
 
+def _first_mesh_url(node, s, root):
+    """(url, composed Transform scale) of the first .obj/.dae url under a node, scale of the Transforms below the root only."""
+    if isinstance(node, dict):
+        if not root and node.get('_type') == 'Transform': s = s * _scale_of(node)
+        for k, v in node.items():
+            if k == 'url':
+                for u in _flat(v):
+                    if u.endswith(('.obj', '.dae')): return u, s
+            else:
+                r = _first_mesh_url(v, s, False)
+                if r is not None: return r
+    elif isinstance(node, list):
+        for v in node:
+            r = _first_mesh_url(v, s, False)
+            if r is not None: return r
+    return None
+
+
 def _mesh_of(node, wbt):
-    """Vertices of the world mesh (.obj / .dae) a node draws, in the object frame."""
-    us = [u for u in _urls(node) if u.endswith(('.obj', '.dae'))]
-    if not us: raise ValueError('node draws no .obj/.dae mesh')
-    return file_vertices(os.path.join(os.path.dirname(wbt), us[0]))
+    """Vertices of the world mesh (.obj / .dae) a node draws, in the object frame (the Transform scales below the node applied)."""
+    r = _first_mesh_url(node, np.ones(3), True)
+    if r is None: raise ValueError('node draws no .obj/.dae mesh')
+    return file_vertices(os.path.join(os.path.dirname(wbt), r[0])) * r[1]
+
+
+# ---------------------------------------------------------------- the PROTO behind a node, and the node's own scale
+def proto_path(node, wbt, default_rel):
+    """Local path of the PROTO file that defines `node`: its type's EXTERNPROTO line in the world (a URL under projects/objects/ ->
+    the asset cache, a local path -> itself). With no node / no world, or a type the world does not declare, the Webots default
+    `default_rel` (the cached R2025a file)."""
+    if node is not None and wbt is not None:
+        for u in re.findall(r'EXTERNPROTO\s+"([^"]+)"', open(wbt).read()):
+            if os.path.basename(u) == node['_type'] + '.proto':
+                if '/projects/objects/' in u: return asset(u.split('/projects/objects/', 1)[1])
+                return u if os.path.isabs(u) else os.path.join(os.path.dirname(wbt), u)
+    return asset(default_rel)
+
+
+def instance_scale(node, wbt=None, proto=None):
+    """The node's own scale (route 1): its `scale` field, else the default of the `scale` field its PROTO declares (`proto` = the
+    PROTO text, when the caller has read it), else 1."""
+    if node is None: return np.ones(3)
+    if isinstance(node, dict) and node.get('scale') is not None: return _scale_of(node)
+    if proto is not None:
+        m = re.search(r'field\s+(?:SFFloat|SFVec3f)\s+scale\s+([-+0-9.eE ]+)', proto)
+        if m: return _scale_of({'scale': m.group(1).split()})
+    return np.ones(3)
 
 
 # ---------------------------------------------------------------- the graded layers
 def layer_vertices(cls, node=None, wbt=None):
-    """Vertices (N, 3), object frame, of the graded layer of a class; None when the class has no mesh layer here."""
+    """Vertices (N, 3), object frame, scaled, of the graded layer of a class; None when the class has no mesh layer here."""
     return layer(cls, node, wbt)[0]
 
 
+PROTO_OF = {'bed': 'bedroom/protos/Bed.proto', 'toilet': 'bathroom/protos/Toilet.proto', 'chair': 'chairs/protos/Chair.proto'}
+
+
 def layer(cls, node=None, wbt=None):
-    """(vertices or None, gaps): gaps = (largest, second) z gaps when the layer was cut by a z split, else None."""
+    """(vertices or None, gaps) in the object frame AFTER scale: gaps = (largest, second) z gaps (scaled) when the layer was cut by a
+    z split, else None."""
+    v, gaps = _layer_unscaled(cls, node, wbt)
+    if v is None: return v, gaps
+    proto = open(proto_path(node, wbt, PROTO_OF[cls])).read() if cls in PROTO_OF else None
+    s = instance_scale(node, wbt, proto)
+    if gaps: gaps = tuple((g0 * s[2], g1 * s[2], dg * s[2]) for g0, g1, dg in gaps)
+    return v * s, gaps
+
+
+def _layer_unscaled(cls, node, wbt):
     if cls == 'bed':
         return obj_vertices(asset('bedroom/protos/Bed/meshes/mattress.obj'), 'mattress'), None
     if cls == 'toilet':
-        t = open(asset('bathroom/protos/Toilet.proto')).read()
+        t = open(proto_path(node, wbt, PROTO_OF['toilet'])).read()
         i = t.index('Transform {'); s = float(re.match(r'Transform \{\s*scale ([-0-9.e]+)', t[i:]).group(1))
         return points_of(t[i:]) * s, None
     if cls == 'chair':
-        t = open(asset('chairs/protos/Chair.proto')).read()
+        t = open(proto_path(node, wbt, PROTO_OF['chair'])).read()
         i = t.index('DEF SEAT')
         seat = np.array(re.search(r'coord Coordinate \{\s*point \[([^\]]*)\]', t[i:]).group(1).split(), float).reshape(-1, 3)
         return split_at_largest_z_gap(seat, 'low')

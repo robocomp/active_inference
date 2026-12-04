@@ -2,7 +2,9 @@
 """LIVE A/B: old countable engine (main) vs the shared engine, on the same scripted A/B/A visit of the same object in the same
 Webots world (owner choice 2026-11-25: the replay dumps cannot feed the old engine the same evidence, task-SBS-report.md).
 Not bit-identical inputs: the same scenario, two live runs.
-    sbs_compare.py <run_dir> [<run_dir> ...]        (run dirs of parked_test.sh; one object per run)
+    sbs_compare.py [--wbt W] <run_dir> [<run_dir> ...]   (run dirs of parked_test.sh; one object per run)
+  --wbt W   grade under the world-agnostic truth recomputed from the world file W (aba_geometry.object_truth: the registered
+            front-axis file, per-node chair box, scale) instead of the truth stored in each run's aba_plan_<DEF>.json
 Per run, metrics fixed before any old-engine result was seen (task-SBS-brief.md step 2, live form):
   node     the class node nearest the truth by aba_runlog.match_node_to_truth (d2 printed even when > chi2_2(99 %))
   final    error vs truth per DOF at the end of the A2 dwell (published room frame of the visit; bed h is an interval) and
@@ -27,11 +29,11 @@ def errors(est, sig, T, fr, t):
     return e, s
 
 
-def one(run):
+def one(run, wbt=None):
     run = Path(run)
     S = R.segments(run)
     for defn, segs in S.items():
-        plan = R.plan_of(run, defn)
+        plan = R.plan_of(run, defn, wbt)
         if plan is None or any(s not in segs for s in R.SEGS):
             print(f'{run.name} {defn}: incomplete visit'); continue
         T = plan['truth']; cls = T['cls']
@@ -58,4 +60,6 @@ def one(run):
 
 
 if __name__ == '__main__':
-    for a in sys.argv[1:]: one(a)
+    args, wbt = sys.argv[1:], None
+    if args[:1] == ['--wbt']: wbt, args = args[1], args[2:]
+    for a in args: one(a, wbt)
