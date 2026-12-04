@@ -494,6 +494,23 @@
   \lesson{A tool is a typed verb: the model chooses it and fills it in; code runs it.}
 \end{frame}
 
+\newcommand{\tg}[3]{\begin{tikzpicture}\node[draw=#1, fill=#1!7, rounded corners=4pt, very thick, text width=3.75cm, inner sep=3pt, align=left, font=\scriptsize] {{\color{#1}\textbf{#2}}\\[1pt]#3};\end{tikzpicture}}
+\begin{frame}{All the tools: 31 always offered, 2 when available}
+  \centering
+  \begin{tabular}{@{}c@{\hspace{4pt}}c@{\hspace{4pt}}c@{}}
+    \tg{accent}{act, at once (6)}{\texttt{cross\_door}, \texttt{move\_relative}, \texttt{approach\_object}, \texttt{go\_around\_object}, \texttt{stop}, \texttt{cancel\_passage}} &
+    \tg{orange}{propose, wait for a yes (2)}{\texttt{plan\_mission}: steps, conditions, a return\\ \texttt{human\_claim}: ``my name is\ldots'', ``that's my chair''} &
+    \tg{cool}{read the world now (8)}{\texttt{find\_objects}, \texttt{where\_is}, \texttt{known\_rooms}, \texttt{route\_to}, \texttt{can\_see}, \texttt{inspect}, \texttt{graph\_summary}, \texttt{look}} \\[1pt]
+    \tg{violet}{imagine (2)}{\texttt{imagine}: would it fit, see, get there?\\ \texttt{imagine\_view}: a class, as the sensors would see it} &
+    \tg{good}{remember the past (6)}{\texttt{episodes}, \texttt{episode}, \texttt{last\_episode}, \texttt{outcome\_stats}, \texttt{where\_was}, \texttt{what\_i\_learned}} &
+    \tg{teal}{about itself (3)}{\texttt{agents}, \texttt{agent\_control}, \texttt{sensors}} \\[1pt]
+    \tg{gray}{show the person (4)}{\texttt{show}, \texttt{draw}, \texttt{table}, \texttt{hide\_canvas}} &
+    \tg{gray}{when available (2)}{\texttt{sim\_door}: the simulator moves doors\\ \texttt{use\_skill}: read a skill's text} &
+    \tg{black}{a robot event's turn}{only reading, \texttt{stop}, \texttt{cancel\_passage}, proposing and the canvas: \textbf{no act tool}} \\
+  \end{tabular}
+  \lesson{Most tools read; the few that act start one bounded action; anything longer waits for a yes.}
+\end{frame}
+
 \begin{frame}{How the tools are designed, and how they relate to MCP}
   \centering
   \begin{tikzpicture}[>=stealth, yscale=1.35, st/.style={box4, font=\scriptsize, align=center, text width=2.2cm, minimum height=1.3cm},
