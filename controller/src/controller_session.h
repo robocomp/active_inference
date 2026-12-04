@@ -506,22 +506,37 @@ private:
     bool target_contract_known_ = false;
     std::uint64_t contract_for_node_id_ = 0;     // which affordance target_contract_ belongs to
     [[nodiscard]] bool wants_final_facing(const ControllerTargetInfo &target) const;
-    // ── LA1: THE ROOM LOOK (room_look.h; controller_session.cpp sync_room_look / room_look_for) ─────────────────────────────
-    // Every cycle's camera pose is credited to the stay's coverage of the room boundary (motion covers what its headings face);
-    // at the room's OWN place (an affordance hanging from the room, with no facing of its own: afford_room) the terminal facing
-    // becomes the look's gaze step, so the robot turns in place over what is still unseen from there, and arrives when nothing is.
+    // ── LA1: THE ROOM LOOK (room_look.h; controller_session.cpp sync_room_look / room_entry_next / room_look_for) ────────────
+    // Every cycle's camera pose is credited to the stay's coverage of the room boundary (motion covers what its headings face).
+    // Two looks read it: the ENTRY look (fix round 1: right after a crossing, explicit in-place turns ordered by SpecificWorker
+    // step_entry_look through RelativeMotion) and the PLACE look (afford_room's arrival facing becomes the held gaze step).
     rc::look::Coverage room_look_;
     std::uint64_t room_look_room_id_ = 0;              ///< the stay's room (a new id resets the coverage)
     std::optional<rc::look::P> room_look_mount_;       ///< zed optical centre in the robot frame (x right, y forward), read once
     double room_look_mount_yaw_ = 0.0;                 ///< zed axis heading relative to the robot's forward
-    rc::look::Gaze room_look_gaze_;                    ///< the held gaze step (room_look.h Gaze)
+    std::optional<rc::look::Rig> room_look_rig_;       ///< the rig at the pose CREDITED this cycle — every plan is made from it (I1)
+    rc::look::Sigma room_look_sigma_;                  ///< pose covariance (xy, yaw std) + the zed's angular resolution 1/fx
+    bool room_look_warned_ = false;                    ///< M3: "no camera model" said once per stay
+    rc::look::Gaze room_look_gaze_;                    ///< the place look's held gaze step
+    rc::look::TurnBudget room_look_place_budget_;      ///< the place look's turn budget (2 pi)
     std::uint64_t room_look_node_ = 0;                 ///< the place the look is running at (0 = none): logs start / end once
+    std::optional<rc::look::EntryLook> room_look_entry_;   ///< the entry look in progress (nullopt = none)
+    rc::look::TurnBudget room_look_entry_budget_;      ///< the entry look's turn budget (2 pi)
     void sync_room_look(const ControllerWorldModel &world_model, std::uint64_t timestamp_ms,
                         const std::optional<std::vector<Eigen::Vector2f>> &polygon);
-    /// The look's facing for `target` from `robot_pose` this cycle: nullopt = not the room's place, or nothing left to see here.
-    [[nodiscard]] std::optional<float> room_look_for(const ControllerTargetInfo &target, const ControllerRobotPose &robot_pose, float tol_yaw);
     [[nodiscard]] bool is_room_place(const ControllerTargetInfo &target) const;
-    [[nodiscard]] rc::look::CamPose room_look_cam(const ControllerRobotPose &robot_pose) const;
+    [[nodiscard]] rc::look::Rig room_look_rig_at(const ControllerRobotPose &robot_pose) const;
+public:
+    /// The place look's facing for `target` this cycle (the base's forward heading): nullopt = not afford_room, not at it yet
+    /// (`tol_xy`, the place's own arrival tolerance), or nothing reachable left. `tol_yaw` = the aligner's own tolerance.
+    [[nodiscard]] std::optional<float> room_look_for(const ControllerTargetInfo &target, const Eigen::Vector2f &robot_pos,
+                                                     float tol_xy, float tol_yaw);
+    /// The ENTRY look's next in-place turn (rad, + = CCW), or nullopt with `why` it ends. `first` starts a new entry look.
+    /// `tol` = the pivot's own completion tolerance (RelativeMotion::Params::yaw_tol_rad).
+    [[nodiscard]] std::optional<double> room_entry_next(double tol, bool first, std::string &why);
+    void room_entry_end() { room_look_entry_.reset(); }
+    [[nodiscard]] double room_look_unseen_m() const { return room_look_.uncovered_length(); }
+private:
     // Is a standpoint chosen earlier still usable against the map as it stands NOW? The residual field
     // fills in as the robot approaches, so an answer computed once is an answer frozen at the moment of
     // least information.

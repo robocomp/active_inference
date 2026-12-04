@@ -1134,11 +1134,10 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
         policy_reset();
         return false;
     }
-    // LA1: at the room's own place (inside the place's own tol_xy, so the goal's yaw does not move during the approach) the
-    // arrival takes the room look's held gaze step as its facing (controller_session.cpp sync_room_look / room_look_for)
+    // LA1: at afford_room, inside the place's own tol_xy (= the chain's goal_threshold, M6; so the goal's yaw does not move during the
+    // approach), the arrival takes the place look's held gaze step as its facing (controller_session.cpp room_look_for)
     bool room_look = false;
-    if ((cpose.pos - place_t.room_pos).norm() <= gp.tol_xy)
-        if (const auto look = room_look_for(place_t, cpose, gp.tol_yaw); look.has_value()) { place_t.yaw_rad = *look; room_look = true; }
+    if (const auto look = room_look_for(place_t, cpose.pos, gp.tol_xy, gp.tol_yaw); look.has_value()) { place_t.yaw_rad = *look; room_look = true; }
     const auto spec = rc::policy::goal_for_target(place_t, cpose, std::nullopt, rc::policy::GoalMode::Place,
                                                   wants_final_facing(place_t) or room_look, gp, place_pre);
     if (not spec.has_value()) { stop_here(rc::why::Cause::PolicyHold, "no goal could be built"); return false; }

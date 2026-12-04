@@ -11,6 +11,7 @@
 #include <map>
 #include <numbers>
 #include <print>
+#include <random>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -76,6 +77,62 @@ LookRun simulate_look(Coverage &cov, CamPose cp, std::optional<P> target = std::
         r.turned += std::abs(step);
     }
     return r;
+}
+
+
+// ── fix round 1: the LIVE loop — camera centre on the 7.5 cm mount, pose noise at the localiser's sigma, credit and plan from
+//    (optionally) DIFFERENT noisy samples, the pivot stopping up to its tolerance short ─────────────────────────────────────────
+constexpr double kRelTol = 0.035;                       // RelativeMotion::Params::yaw_tol_rad (its own pivot tolerance)
+const rc::look::P kMount{0.0, -kBack};                  // zed in the robot frame (x right, y forward), ROBOT_GEOMETRY.md
+// the localiser's relative pose sigma (config.toml [Policy] SigmaRelXyM 0.011 m / SigmaRelYawRad 0.013 rad) and the ZED's
+// angular resolution 1/fx (shadow.json cam_rgb_focalx 448 px)
+const rc::look::Sigma kSigma{.xy = 0.011, .yaw = 0.013, .pixel = 1.0 / 448.0};
+
+struct EntryRun { bool ended = false; int orders = 0; double turned = 0.0; bool saw_target = false; std::string why; };
+EntryRun simulate_entry(Coverage &cov, rc::look::Rig truth, const rc::look::Sigma &sg, double noise_scale, bool mismatch,
+                        std::mt19937 &rng, std::optional<P> target = std::nullopt, const std::vector<P> *poly = nullptr,
+                        const rc::look::Sigma &noise_sigma = kSigma)
+{
+    std::normal_distribution<double> n01(0.0, 1.0);
+    std::uniform_real_distribution<double> u01(0.0, 1.0);
+    const auto noisy = [&](rc::look::Rig r)
+    {
+        r.base.x += noise_scale * noise_sigma.xy * n01(rng);
+        r.base.y += noise_scale * noise_sigma.xy * n01(rng);
+        r.theta += noise_scale * noise_sigma.yaw * n01(rng);
+        return r;
+    };
+    EntryRun out;
+    rc::look::EntryLook el;
+    rc::look::TurnBudget budget;
+    const auto credit = [&]
+    {
+        const auto m = noisy(truth);                    // the pose the controller reads and credits this cycle
+        cov.add(m.cam(m.theta), sg);
+        budget.observe(m.cam(m.theta).heading);
+        if (target and poly and in_view(truth.cam(truth.theta), *target, *poly)) out.saw_target = true;
+        return m;
+    };
+    for (int guard = 0; guard < 200; ++guard)
+    {
+        const auto credited = credit();
+        const auto planned_from = mismatch ? noisy(truth) : credited;
+        const auto order = el.next(cov.plan(planned_from, sg), kRelTol, budget, out.why);
+        if (not order) { out.ended = true; out.orders = el.orders(); return out; }
+        // the pivot: kTurnStep per cycle, stopping up to its own tolerance short
+        const double goal = *order - std::copysign(kRelTol * u01(rng), *order);
+        double done = 0.0;
+        while (std::abs(goal - done) > 1e-9)
+        {
+            const double st = std::clamp(goal - done, -kTurnStep, kTurnStep);
+            truth.theta += st;
+            done += st;
+            out.turned += std::abs(st);   // what the base really turned (the budget itself reads the noisy measured heading)
+            credit();
+        }
+    }
+    out.orders = el.orders();
+    return out;
 }
 
 std::vector<P> rect(double x0, double y0, double x1, double y1) { return {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}; }
@@ -256,6 +313,109 @@ int main(int argc, char **argv)
                                  poses.size(), saw, los);
                 }
             }
+    }
+    {   // fix round 1 (review I1): termination in the LIVE loop — mount 7.5 cm off the rotation centre, pose noise at the
+        // localiser's sigma, credit and plan from different noisy samples, the pivot stopping short — in the L (non-convex) room,
+        // the bathroom polygon, and a convex room; every look must end within the turn budget (2 pi + one pivot tolerance)
+        std::mt19937 rng(7);
+        const auto d = load(argc > 1 ? argv[1] : "tests/data/room_look_bathroom_stays.txt");
+        std::vector<std::pair<std::string, std::vector<P>>> rooms{{"L", ell()}, {"convex", rect(0, 0, 6, 4)}};
+        if (d.has_value()) rooms.emplace_back("bathroom", d->poly);
+        std::map<std::string, int> why;
+        int looks = 0, bad = 0, worst_orders = 0;
+        double worst_turn = 0.0;
+        for (const auto &[name, poly] : rooms)
+        {
+            // poses: a grid inside the room's bounding box, those inside the polygon (a ray-cast via in_view's wall test)
+            double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+            for (const auto &v : poly) { x0 = std::min(x0, v.x); y0 = std::min(y0, v.y); x1 = std::max(x1, v.x); y1 = std::max(y1, v.y); }
+            for (int i = 1; i < 8; ++i)
+                for (int j = 1; j < 8; ++j)
+                {
+                    const P at{x0 + (x1 - x0) * i / 8.0, y0 + (y1 - y0) * j / 8.0};
+                    int crossings = 0;   // point in polygon: crossings of a ray to the right
+                    for (std::size_t k = 0; k < poly.size(); ++k)
+                    {
+                        const P a = poly[k], b = poly[(k + 1) % poly.size()];
+                        if ((a.y > at.y) != (b.y > at.y) and at.x < a.x + (at.y - a.y) * (b.x - a.x) / (b.y - a.y)) ++crossings;
+                    }
+                    if (crossings % 2 == 0) continue;
+                    for (const bool mismatch : {false, true})
+                        for (const double noise : {0.0, 1.0, 3.0})
+                            for (const bool exact : {false, true})   // exact: judged with sigma 0 though the pose is noisy
+                        {
+                            Coverage c; c.set_hfov(kHfov); c.set_polygon(poly);
+                            const rc::look::Rig rig{at, (i * 7 + j) * 0.7, kMount, 0.0};
+                            const auto r = simulate_entry(c, rig, exact ? rc::look::Sigma{} : kSigma, noise, mismatch, rng);
+                            ++looks;
+                            ++why[r.why.substr(0, r.why.find(" ("))];
+                            worst_orders = std::max(worst_orders, r.orders);
+                            worst_turn = std::max(worst_turn, r.turned);
+                            if (not r.ended or r.turned > 2.0 * std::numbers::pi + kRelTol) ++bad;
+                        }
+                }
+        }
+        check(bad == 0, std::format("live loop: every one of {} looks ended within the turn budget ({} did not)", looks, bad));
+        std::println("  live loop: {} looks, worst {} orders, worst {:.2f} rad turned; ended by:", looks, worst_orders, worst_turn);
+        for (const auto &[w, n] : why) std::println("    {:4d}  {}", n, w);
+        check(worst_orders <= 6, std::format("a handful of orders per look at most (worst {})", worst_orders));
+
+        // the bathroom: the entry look under the live loop (mount, sigma-scale noise, mismatched poses) still brings the toilet
+        // into view from every S-run entry pose
+        if (d.has_value())
+            for (const auto &[tag, poses] : d->runs)
+                for (const bool mismatch : {false, true})
+                {
+                    Coverage c; c.set_hfov(kHfov); c.set_polygon(d->poly);
+                    const auto &[x, y, yaw] = poses.front();
+                    const auto r = simulate_entry(c, {{x, y}, yaw, kMount, 0.0}, kSigma, 1.0, mismatch, rng, d->target, &d->poly);
+                    check(r.ended and r.saw_target, std::format("{} live entry look{}: toilet seen ({} orders, {:.2f} rad, ended: {})", tag,
+                                                                mismatch ? " (plan and credit from different samples)" : "", r.orders, r.turned, r.why));
+                    if (not mismatch)
+                        std::println("  {} live entry look: {} orders, {:.2f} rad, toilet seen {}, ended: {}", tag, r.orders, r.turned, r.saw_target, r.why);
+                }
+    }
+    {   // the place look's aligner loop under the same live conditions: the held gaze step (step <= min(hfov,pi) - tol, M4) and
+        // the turn budget end it
+        std::mt19937 rng(11);
+        std::normal_distribution<double> n01(0.0, 1.0);
+        int bad = 0, looks = 0;
+        for (const auto &poly : {ell(), rect(0, 0, 6, 4)})
+            for (int k = 0; k < 16; ++k)
+            {
+                rc::look::Rig truth{{1.0 + 0.25 * k, 1.0 + 0.1 * k}, k * 0.9, kMount, 0.0};
+                Coverage c; c.set_hfov(kHfov); c.set_polygon(poly);
+                rc::look::Gaze gaze;
+                rc::look::TurnBudget budget;
+                bool ended = false;
+                for (int step = 0; step < 2000 and not ended; ++step)
+                {
+                    auto m = truth;
+                    m.base.x += kSigma.xy * n01(rng); m.base.y += kSigma.xy * n01(rng); m.theta += kSigma.yaw * n01(rng);
+                    c.add(m.cam(m.theta), kSigma);
+                    budget.observe(m.cam(m.theta).heading);
+                    const double h = m.cam(m.theta).heading;
+                    const auto aim = budget.spent() ? std::nullopt
+                                                    : gaze.step(c.look_heading(m, kSigma, Coverage::aligner_step_max(kHfov, kAlignTol)), h, kAlignTol);
+                    if (not aim) { ended = true; break; }
+                    const double err = std::remainder(*aim - h, 2.0 * std::numbers::pi);
+                    if (std::abs(err) <= kAlignTol) { ended = true; ++aligner_ended_early; break; }
+                    truth.theta += std::clamp(err, -kTurnStep, kTurnStep);
+                }
+                ++looks;
+                if (not ended or budget.turned > 2.0 * std::numbers::pi + kTurnStep + 4.0 * kSigma.yaw) ++bad;
+            }
+        check(bad == 0, std::format("place look, live loop: all {} looks ended within the budget ({} did not)", looks, bad));
+    }
+    {   // M7: before the polygon, a parked robot's jitter (inside its sigma) keeps ONE pose; a turning one keeps its headings
+        Coverage c; c.set_hfov(kHfov);
+        std::mt19937 rng(3);
+        std::normal_distribution<double> n(0.0, 0.3);   // well inside one sigma
+        for (int k = 0; k < 500; ++k) c.add({{2.0 + kSigma.xy * n(rng), 2.0 + kSigma.xy * n(rng)}, 0.0 + kSigma.yaw * n(rng)}, kSigma);
+        check(c.kept_poses() < 50, std::format("parked, no polygon: 500 jittering poses keep {} (bounded by the pose sigma)", c.kept_poses()));
+        for (int k = 0; k < 64; ++k) c.add({{2, 2}, k * 2.0 * std::numbers::pi / 64.0}, kSigma);
+        c.set_polygon(rect(0, 0, 4, 4));
+        check(c.uncovered_length() == 0.0, "and the kept turning poses still cover the room once it arrives");
     }
     check(aligner_ended_early == 0, std::format("no look was ended by the aligner before the coverage ({} were)", aligner_ended_early));
     std::println("test_room_look: {}/{} checks passed", checks - fails, checks);
