@@ -1014,10 +1014,13 @@ void SpecificWorker::service_explore_tour()
 	// misassociated mask; the passage then waited for ever for affordances of a node that no longer existed). A door that
 	// is gone cannot be crossed: retarget the passage to the live door now standing for the same passage, else end it as a
 	// failure so the drive decides again (a failed Return ends in a logged Stuck, never a loop).
-	// ... or when the door is still there but no longer believed (clean14: phantom door_3 disproved by failed opens to P 0.31, its `open` withdrawn, the passage waiting for ever)
+	// ... or when the door is still there but worth exactly nothing (P = 0: door_value 0). A door with 0 < P < 1 is NOT cancelled: the
+	// passage continues unless another door's door_value is strictly better (reconsider, below) — the one rule of choosing, continuing
+	// and holding. A phantom is ended by the model: door_concept's failed opens lower P until it deletes the node (the vanished
+	// branch: note_failed, node_id 0), after which Return / Done are reachable (test_exploration_drive: phantom decays and is deleted).
 	const auto in_flight_node = explore_in_flight_.empty() ? std::nullopt : G->get_node(explore_in_flight_);
 	const bool in_flight_disbelieved = in_flight_node.has_value()
-	                                   and not rc::explore::door_believed(G->get_attrib_by_name<obj_exist_prob_att>(in_flight_node.value()));
+	                                   and rc::explore::door_exists_p(G->get_attrib_by_name<obj_exist_prob_att>(in_flight_node.value())) <= 0.0;
 	if (not explore_in_flight_.empty() and gs.room_name == explore_from_room_ and (not in_flight_node.has_value() or in_flight_disbelieved))
 	{
 		std::string topo_now;
@@ -1036,19 +1039,20 @@ void SpecificWorker::service_explore_tour()
 		}
 		else
 		{
-			// ★ DISBELIEF IS A STATE, NOT A VERDICT (clean46): a door below 1/2 ends this passage but is NOT failed for the visit —
-			//   the drive's best_door skips it while P(exists) < 1/2 and takes it again if the belief recovers. A vanished node is gone.
-			if (not in_flight_disbelieved) { explore_drive_->note_failed(gone, explore_evidence(gone)); explore_after_failure_ = gone; }
+			// a door worth nothing (P = 0) or a vanished node is failed through the same path as any failed passage: skipped until new
+			// evidence (re-born, MAP flip, an offered step). best_door also gives P = 0 value 0, so it is no candidate either way.
+			explore_drive_->note_failed(gone, explore_evidence(gone)); explore_after_failure_ = gone;
 			session_.mission().set_mode(rc::DriveMode::AffordancesOnly);
-			std::println("[explore-tour] '{}' {}", gone, in_flight_disbelieved ? "is no longer believed to be a door (P < 1/2) — passage ended; the drive takes it again if its belief recovers"
+			std::println("[explore-tour] '{}' {}", gone, in_flight_disbelieved ? "has P(exists) = 0 — worth nothing, passage ended and the door failed"
 			                                                                    : "vanished before the crossing and no live door stands for its passage — failed");
 		}
 	}
 	// a door found AFTER a Return was decided supersedes it while the Return has not committed to its doorway (explore_tour11:
 	// room_3 promoted, the drive returned 0.2 s later, DOOR_0 born 2.6 s after that while the robot drove to the entry door)
-	if (not explore_in_flight_.empty() and explore_in_flight_return_ and gs.room_name == explore_from_room_)
+	// (the same rule for a door in flight: another door supersedes it only when its door_value is strictly greater)
+	if (not explore_in_flight_.empty() and gs.room_name == explore_from_room_)
 		if (const auto st = passage.view().step; st == rc::DoorPassage::Step::Look or st == rc::DoorPassage::Step::Approach)
-			if (const auto late = explore_drive_->reconsider_return(gs.room_name, explore_doors(topo_json)); late.has_value())
+			if (const auto late = explore_drive_->reconsider(gs.room_name, explore_in_flight_, explore_doors(topo_json)); late.has_value())
 			{
 				const std::string was = explore_in_flight_;
 				passage.stop();

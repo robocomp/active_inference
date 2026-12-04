@@ -4,8 +4,8 @@
 //
 // Doors are the curiosity (door_concept's looks find them); crossing is the intrinsic motivation. In a room:
 //   explore (the open contest: afford_room + door looks) until the room is PROMOTED, or MaxRoomS has passed (the one
-//   deliberate time limit, decision 5 — every leave says which); then cross the NEAREST door that is found and not yet
-//   crossed; if there is none, return through the door the room was FIRST entered by (a depth-first search whose root is
+//   deliberate time limit, decision 5 — every leave says which); then cross the door of greatest door_value (P(exists)/distance:
+//   the nearest when all are certain) that is found and not yet crossed; if there is none, return through the door the room was FIRST entered by (a depth-first search whose root is
 //   the start room, which has no entry door); in the start room with nothing left: Done.
 // A door whose passage failed is skipped for the rest of that visit (re-entering the room clears it) — UNLESS there is NEW
 // EVIDENCE about it (DoorEvidence below): a model event, never a timer (clean58, 2026-11-12).
@@ -28,7 +28,7 @@ namespace rc::explore
 ///   passage skips the door; it may be retried only once this differs from what it was at the failure — every field a DISCRETE model
 ///   event, no level of our own:
 ///     node_id      the door node re-born (door_concept deleted it and made another under the same name: a new hypothesis);
-///     exists_map   its MAP on existence flipped (door_believed: P(exists) >= 1/2);
+///     exists_map   its MAP on existence flipped (door_believed: P(exists) >= 1/2) — discrete ON PURPOSE, an event that lifts a record;
 ///     step_offered door_concept now offers a step it did not (`open` or `cross` on offer: the very thing a failed passage waited for).
 ///   NOT evidence here: a geometry refit (model_generation — door_concept bumps it every 3 mm, it would retry the door at once) and
 ///   the open/shut MAP (clean58's door_3 sat at P(passable) 0.54: noise around 1/2 would retake the door on every flicker). Both
@@ -48,7 +48,6 @@ struct DoorCand
     bool crossed = false;   ///< a crossing fact names it, or the LTSM holds a passage through it with crossings >= 1
     double dist_m = std::numeric_limits<double>::infinity();
     double p_exists = 1.0;  ///< P(exists) of the door (door_exists_p; no published belief = 1)
-    [[nodiscard]] bool believed() const { return p_exists >= 0.5; }   ///< the MAP only: for the two binary decisions left (see door_believed)
     DoorEvidence evidence{};///< the door's discrete belief now (a failed door is retried once this changes)
 };
 
@@ -87,22 +86,16 @@ struct Decision
 [[nodiscard]] inline double door_exists_p(std::optional<float> p_exists) { return p_exists.has_value() ? static_cast<double>(p_exists.value()) : 1.0; }
 
 /// The value of approaching a door that exists with probability p, per metre of path (dist_m, the controller's path cost):
-///   p * 1   the pragmatic term: with probability p the crossing happens and the room behind it is reached (the drive's one
-///           intrinsic reward, a crossing = 1);  with probability 1-p the approach is wasted, value 0, and its cost (dist) is paid
-///           either way, so it stays the denominator;
-///   H(p)    the epistemic term: the Bernoulli entropy in BITS, what approaching resolves (one bit at most, the same unit scale as one
-///           crossing; no gain constant). 0 at p = 0 and p = 1.
-/// Continuous in p; p = 1 gives 1/dist (today's "nearest"), p = 0 gives 0 (nothing left to resolve or reach).
-[[nodiscard]] inline double door_value(double p, double dist_m)
-{
-    p = std::clamp(p, 0.0, 1.0);
-    const auto h = [](double q) { return q > 0.0 and q < 1.0 ? -q * std::log2(q) : 0.0; };
-    const double gain = p + h(p) + h(1.0 - p);
-    return gain / std::max(dist_m, 1e-6);
-}
+///   p / dist.  With probability p the crossing happens (the drive's one intrinsic reward, a crossing, taken as the unit); with
+///   probability 1-p the approach is wasted (value 0). The approach costs dist either way, so it is the shared denominator.
+/// Pure expectation, no epistemic bonus: resolving a door's existence is door_concept's job (its looks, during the room's open
+/// contest), and the value of information of a single-option choice is zero. Continuous and monotone in p on [0, 1]; p = 1 is
+/// 1/dist (the drive's former "nearest"); p = 0 is 0. dist_m is a path length (> 0; a door at dist 0 and p 0 compares false, so is no candidate).
+[[nodiscard]] inline double door_value(double p, double dist_m) { return std::clamp(p, 0.0, 1.0) / dist_m; }
 
-/// Is this door's MAP "exists" (P >= 1/2)? Kept ONLY for the discrete things that are binary by nature: DoorEvidence.exists_map (a
-/// model EVENT: the MAP flipped), the "a door is about to be found: wait" hold, and cancelling a passage in flight. Door CHOICE uses door_value.
+/// Is this door's MAP "exists" (P >= 1/2)? Used ONLY for DoorEvidence.exists_map: an EVENT (the MAP flipped) that lifts a failure record.
+/// It must be discrete: a continuous p would differ from its value at the failure on every cycle and retry the door on every flicker
+/// (clean58). Choosing, continuing and holding all use door_value instead.
 [[nodiscard]] inline bool door_believed(std::optional<float> p_exists) { return not p_exists.has_value() or p_exists.value() >= 0.5f; }
 
 /// door_concept's statement (node `door_questions`): the room it speaks about and "open" | "settled".
@@ -134,10 +127,13 @@ public:
         const auto entry = entry_door(room);
         if (const DoorCand* best = best_door(room, doors); best != nullptr)
             return {.cause = promoted ? Cause::Promoted : Cause::MaxTime, .door = best->door, .is_return = false};
-        // a believed door whose approach is not offered yet is a door about to be found (clean28: born, Done, offered 0.3 s later)
+        // a door whose approach is not offered yet is a door that may be about to be found (clean28: born, Done, offered 0.3 s later).
+        // The same comparison as the choice: wait for it only when its door_value beats the way out (the entry door's, 0 in the start room)
+        const double way_out = entry.has_value() ? entry_value(*entry, doors) : 0.0;
         const bool door_coming = std::ranges::any_of(doors, [&](const DoorCand& d)
-                                 { return d.believed() and not d.found and not d.crossed and not crossed_.contains(d.door)
-                                          and d.door != entry.value_or("") and not still_failed(room, d); });
+                                 { return not d.found and not d.crossed and not crossed_.contains(d.door)
+                                          and d.door != entry.value_or("") and not still_failed(room, d)
+                                          and door_value(d.p_exists, d.dist_m) > way_out; });
         if ((remembered_uncrossed > 0 or not doors_are_settled or door_coming) and not timed_out) return {};   // an open door question: leaving for good waits, MaxRoomS bounds it
         // ★ THE START ROOM WITH NO DOOR AT ALL is not evidence of a house with one room (clean43, 2026-11-11: the robot started in
         //   room_2, a small room whose shape converged — promoted — before it moved; every door was shut at the start and none was
@@ -158,15 +154,18 @@ public:
         return it == entered_s_.end() or now_s - it->second <= max_room_s_;
     }
 
-    /// A Return is a conclusion drawn from the doors KNOWN when it was decided; a door found while the robot is still in the
-    /// room is new evidence against it (explore_tour11: room_3 promoted, the drive returned 0.2 s later, DOOR_0 was born
-    /// 2.6 s after that, while the robot was still driving to the entry door). The caller asks this while its Return
-    /// passage has not yet committed to the doorway; a found, uncrossed, not-failed door supersedes it, nearest first.
-    [[nodiscard]] std::optional<Decision> reconsider_return(const std::string& room, const std::vector<DoorCand>& doors)
+    /// A passage in flight (a Return or a door) is not committed to its doorway yet: another door is new evidence against it when its
+    /// door_value is STRICTLY greater than the in-flight door's (the one rule of choosing, continuing and holding). A Return's value is
+    /// the entry door's own p/dist, so a doubtful or far newcomer does not supersede a sure near exit (explore_tour11: room_3 promoted,
+    /// the drive returned 0.2 s later, DOOR_0 was born 2.6 s after that). No other change of mind: equal value continues (no churn).
+    [[nodiscard]] std::optional<Decision> reconsider(const std::string& room, const std::string& in_flight, const std::vector<DoorCand>& doors)
     {
-        if (const DoorCand* best = best_door(room, doors); best != nullptr)
-            return Decision{.cause = Cause::Promoted, .door = best->door, .is_return = false};
-        return std::nullopt;
+        const DoorCand* best = best_door(room, doors);
+        if (best == nullptr or best->door == in_flight) return std::nullopt;
+        const auto cur = std::ranges::find(doors, in_flight, &DoorCand::door);
+        const double v_cur = cur == doors.end() ? 0.0 : door_value(cur->p_exists, cur->dist_m);
+        if (not (door_value(best->p_exists, best->dist_m) > v_cur)) return std::nullopt;
+        return Decision{.cause = Cause::Promoted, .door = best->door, .is_return = false};
     }
 
     /// After a crossing into `room` through `via_door` (the door of `room` the robot came in by).
@@ -235,6 +234,13 @@ private:
             if (const double v = door_value(d.p_exists, d.dist_m); v > best_v) { best = &d; best_v = v; }
         }
         return best;
+    }
+
+    /// The value of leaving through the entry door `entry`: its own p/dist; a door not among the candidates is worth nothing.
+    [[nodiscard]] static double entry_value(const std::string& entry, const std::vector<DoorCand>& doors)
+    {
+        const auto c = std::ranges::find(doors, entry, &DoorCand::door);
+        return c == doors.end() ? 0.0 : door_value(c->p_exists, c->dist_m);
     }
 
     /// Is this door's failure in `room` still standing? NEW EVIDENCE (its DoorEvidence now differs from the one at the failure) lifts

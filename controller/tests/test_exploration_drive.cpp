@@ -70,11 +70,10 @@ int main()
         check(door_exists_p(std::nullopt) == 1.0 and door_exists_p(0.25f) == 0.25, "nullopt is p = 1");
         check(door_value(1.0, 2.0) == 0.5, "p = 1 is 1/dist, today's nearest");
         double prev = -1.0; bool mono = true;
-        for (int i = 0; i <= 66; ++i) { const double v = door_value(i / 100.0, 3.0); mono = mono and v >= prev; prev = v; }
-        check(mono, "value is monotone in p up to 2/3 (beyond it the epistemic bit shrinks faster than the crossing grows: see report)");
-        check(door_value(0.0, 3.0) == 0.0 and door_value(1e-3, 3.0) > 0.0, "p -> 0 loses the pragmatic value, keeps a (small) epistemic one");
-        check(door_value(0.49, 3.0) > 0.0 and std::abs(door_value(0.49, 3.0) - door_value(0.5, 3.0)) < 0.02, "p = 0.49 is no cliff");
-        check(door_value(0.5, 3.0) > door_value(0.2, 3.0), "no jump at 1/2, still ordered");
+        for (int i = 0; i <= 100; ++i) { const double v = door_value(i / 100.0, 3.0); mono = mono and v >= prev; prev = v; }
+        check(mono, "value is monotone in p over the whole [0, 1]");
+        check(door_value(0.0, 3.0) == 0.0 and door_value(1e-3, 3.0) > 0.0, "p -> 0 loses the value continuously");
+        check(door_value(0.49, 3.0) > 0.0 and std::abs(door_value(0.49, 3.0) - door_value(0.5, 3.0)) < 0.01, "p = 0.49 is no cliff");
         // two frontiers differing only in the door's p (equal distance): the likelier one wins, with no 1/2 cliff
         const auto pick = [](double pa, double pb)
         {
@@ -84,17 +83,49 @@ int main()
         };
         check(pick(0.45, 0.30) == "door_a" and pick(0.30, 0.45) == "door_b", "below 1/2 both: the likelier one is chosen (a cliff would tie them at 0)");
         check(pick(0.49, 0.51) == "door_b" and pick(0.9, 0.2) == "door_a", "follows the expected value across 1/2");
+        check(pick(1.0, 0.6) == "door_a" and pick(0.6, 1.0) == "door_b", "a sure door beats a doubtful one at equal distance");
         // distance trades against belief: a nearer doubtful door beats a farther sure one only when the value per metre says so
         Drive d(300.0);
         DoorCand near_ = found("near", 1.0), far_ = found("far", 4.0); near_.p_exists = 0.5;
         check(d.step("room_1", true, {near_, far_}, false, 0.0).door == std::optional<std::string>("near"), "1.0 m at p 0.5 beats 4 m at p 1");
         Drive d2(300.0);
-        near_.p_exists = 0.02;
-        check(d2.step("room_1", true, {near_, far_}, false, 0.0).door == std::optional<std::string>("far"), "1.0 m at p 0.02 loses to 4 m at p 1");
-        check(door_value(1.0, 2.0) >= door_value(0.99, 2.0) or door_value(0.99, 2.0) - door_value(1.0, 2.0) < 0.1, "near p = 1 the value is within 0.1/dist of a sure door");
+        near_.p_exists = 0.2;
+        check(d2.step("room_1", true, {near_, far_}, false, 0.0).door == std::optional<std::string>("far"), "1.0 m at p 0.2 loses to 4 m at p 1");
         Drive d3(300.0);
         DoorCand lone = found("lone", 2.0); lone.p_exists = 0.3;
-        check(d3.step("room_1", true, {lone}, false, 0.0).door == std::optional<std::string>("lone"), "a lone p = 0.3 door is approached to resolve it");
+        check(d3.step("room_1", true, {lone}, false, 0.0).door == std::optional<std::string>("lone"), "a lone p = 0.3 door is approached (its expected crossing)");
+        {   // one rule for choosing, continuing and holding: a p < 1/2 door is chosen, p drops, no start/stop churn; the phantom decays and is deleted
+            Drive d(300.0);
+            (void)d.step("room_1", true, {}, true, 0.0);
+            d.note_entered("room_2", "door_in", 10.0);
+            DoorCand in = found("door_in", 2.0), ph = found("door_ph", 3.0); ph.p_exists = 0.4;
+            const auto c = d.step("room_2", true, {in, ph}, false, 20.0);
+            check(c.door == std::optional<std::string>("door_ph") and not c.is_return, "a p 0.4 door is chosen while it is the best option (the entry is crossed)");
+            int churn = 0;
+            for (const double p : {0.35, 0.3, 0.2, 0.1, 0.02})
+            {
+                ph.p_exists = p;
+                if (d.reconsider("room_2", "door_ph", {in, ph}).has_value()) ++churn;   // a continuing passage is asked each poll
+            }
+            check(churn == 0, "p dropping alone never ends the passage: it continues while no other option is strictly better");
+            const auto out = d.step("room_2", true, {in, ph}, false, 21.0);
+            check(out.door == std::optional<std::string>("door_ph"), "and the decision after the drop is the same door (no flip)");
+            // door_concept's failed opens take p to 0 and delete the node: the vanished branch calls note_failed, the node is gone
+            d.note_failed("door_ph", rc::explore::DoorEvidence{.node_id = 0});
+            const auto after = d.step("room_2", true, {in}, false, 22.0);
+            check(after.cause == Cause::Return and after.door == std::optional<std::string>("door_in"), "once the phantom is deleted, Return is reachable");
+            Drive e(300.0);
+            DoorCand z = found("door_z", 2.0); z.p_exists = 0.0;
+            check(e.step("room_1", true, {z}, false, 0.0).cause == Cause::Done, "p = 0 (before deletion) is worth nothing: Done is reachable");
+            Drive h(300.0);   // the hold weighs a not-yet-offered door by p in the same comparison
+            DoorCand nf = found("door_n", 2.0); nf.found = false; nf.p_exists = 0.3;
+            check(h.step("room_1", true, {nf}, false, 0.0).cause == Cause::None, "a not-yet-offered door with P > 0 holds the start room (way out worth 0)");
+            Drive h2(300.0);
+            (void)h2.step("room_1", true, {}, true, 0.0);
+            h2.note_entered("room_2", "door_in", 10.0);
+            DoorCand far_ = found("door_f", 9.0); far_.found = false; far_.p_exists = 0.3;
+            check(h2.step("room_2", true, {in, far_}, false, 20.0).cause == Cause::Return, "...but not against a sure near exit (0.033 < 0.5)");
+        }
     }
 
     {   // clean28: a door just born is not offered yet. A believed door with no approach is unfinished; a disbelieved one is nothing
@@ -227,15 +258,16 @@ int main()
         d.note_entered("room_3", "door_5", 10.0);
         const auto r = d.step("room_3", true, {found("door_5", 2.0)}, false, 40.0);
         check(r.cause == Cause::Return and r.door == "door_5", "late door: the first decision is the Return");
-        const auto late = d.reconsider_return("room_3", {found("door_5", 2.0), found("door_6", 2.5)});
+        const auto late = d.reconsider("room_3", "door_5", {found("door_5", 2.0), found("door_6", 1.5)});
         check(late.has_value() and late->door == "door_6" and late->cause == Cause::Promoted and not late->is_return,
-              "late door: a newly found uncrossed door supersedes the Return");
-        check(not d.reconsider_return("room_3", {found("door_5", 2.0)}).has_value(), "late door: nothing new, the Return stands");
+              "late door: a strictly better (nearer, equally sure) uncrossed door supersedes the Return");
+        check(not d.reconsider("room_3", "door_5", {found("door_5", 2.0)}).has_value(), "late door: nothing new, the Return stands");
+        check(not d.reconsider("room_3", "door_5", {found("door_5", 2.0), found("door_6", 2.5)}).has_value(), "late door: a farther equally sure door does not supersede (equal rule)");
         d.note_failed("door_6");
-        check(not d.reconsider_return("room_3", {found("door_5", 2.0), found("door_6", 2.5)}).has_value(),
+        check(not d.reconsider("room_3", "door_5", {found("door_5", 2.0), found("door_6", 1.5)}).has_value(),
               "late door: a door that failed this visit never supersedes");
         d.note_crossed("door_7");
-        check(not d.reconsider_return("room_3", {found("door_5", 2.0), found("door_7", 1.0)}).has_value(),
+        check(not d.reconsider("room_3", "door_5", {found("door_5", 2.0), found("door_7", 1.0)}).has_value(),
               "late door: a crossed door never supersedes");
     }
     {   // clean58 (2026-11-12): a passage FAILED because door_concept never offered door_3's cross. The drive must DO something else —
