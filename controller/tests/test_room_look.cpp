@@ -8,6 +8,7 @@
 #include <clocale>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <numbers>
 #include <print>
@@ -88,10 +89,21 @@ const rc::look::P kMount{0.0, -kBack};                  // zed in the robot fram
 // angular resolution 1/fx (shadow.json cam_rgb_focalx 448 px)
 const rc::look::Sigma kSigma{.xy = 0.011, .yaw = 0.013, .pixel = 1.0 / 448.0};
 
-struct EntryRun { bool ended = false; int orders = 0; double turned = 0.0; bool saw_target = false; std::string why; };
+struct EntryRun { bool ended = false; int orders = 0; double turned = 0.0; bool saw_target = false; std::string why;
+                  std::optional<double> target_at;   ///< base turn accumulated when the target first entered the FoV
+                  std::optional<double> first_order;  ///< the first order the executor ACCEPTED (signed rad)
+                  int refused = 0, failed = 0; };
+/// The turn executor's world: `clear(start_theta, turn)` = the largest clear prefix of a pivot from `start_theta` (the swept-footprint
+/// test start() applies); `fails_after(turn)` = how far a started turn really gets before the executor gives up (the local policy's
+/// "cannot continue"), nullopt = it completes.
+struct Executor
+{
+    std::function<double(double, double)> clear = [](double, double turn) { return turn; };
+    std::function<std::optional<double>(double, double)> fails_after = [](double, double) -> std::optional<double> { return std::nullopt; };
+};
 EntryRun simulate_entry(Coverage &cov, rc::look::Rig truth, const rc::look::Sigma &sg, double noise_scale, bool mismatch,
                         std::mt19937 &rng, std::optional<P> target = std::nullopt, const std::vector<P> *poly = nullptr,
-                        const rc::look::Sigma &noise_sigma = kSigma)
+                        const rc::look::Sigma &noise_sigma = kSigma, const Executor &ex = {})
 {
     std::normal_distribution<double> n01(0.0, 1.0);
     std::uniform_real_distribution<double> u01(0.0, 1.0);
@@ -105,23 +117,32 @@ EntryRun simulate_entry(Coverage &cov, rc::look::Rig truth, const rc::look::Sigm
     EntryRun out;
     rc::look::EntryLook el;
     rc::look::TurnBudget budget;
+    bool turning = false;
     const auto credit = [&]
     {
         const auto m = noisy(truth);                    // the pose the controller reads and credits this cycle
         cov.add(m.cam(m.theta), sg);
-        budget.observe(m.cam(m.theta).heading);
-        if (target and poly and in_view(truth.cam(truth.theta), *target, *poly)) out.saw_target = true;
+        if (turning) budget.observe(m.cam(m.theta).heading);   // m2: only while an order runs
+        if (target and poly and not out.saw_target and in_view(truth.cam(truth.theta), *target, *poly))
+        { out.saw_target = true; out.target_at = out.turned; }
         return m;
     };
     for (int guard = 0; guard < 200; ++guard)
     {
         const auto credited = credit();
         const auto planned_from = mismatch ? noisy(truth) : credited;
-        const auto order = el.next(cov.plan(planned_from, sg), kRelTol, budget, out.why);
+        const double th0 = truth.theta;
+        const auto order = el.next(cov.options(planned_from, sg), cov.covered_length(), [&](double t) { return ex.clear(th0, t); }, kRelTol,
+                                   budget, out.why);
         if (not order) { out.ended = true; out.orders = el.orders(); return out; }
-        // the pivot: kTurnStep per cycle, stopping up to its own tolerance short
-        const double goal = *order - std::copysign(kRelTol * u01(rng), *order);
+        if (std::abs(ex.clear(th0, *order)) < std::abs(*order)) { ++out.refused; el.ended(*order, false); continue; }   // start() refuses
+        if (not out.first_order) out.first_order = *order;
+        // the pivot: kTurnStep per cycle, stopping up to its own tolerance short — or failing part way
+        const auto fail = ex.fails_after(th0, *order);
+        const double goal = fail ? std::copysign(*fail, *order) : *order - std::copysign(kRelTol * u01(rng), *order);
         double done = 0.0;
+        turning = true;
+        budget.last.reset();
         while (std::abs(goal - done) > 1e-9)
         {
             const double st = std::clamp(goal - done, -kTurnStep, kTurnStep);
@@ -130,6 +151,9 @@ EntryRun simulate_entry(Coverage &cov, rc::look::Rig truth, const rc::look::Sigm
             out.turned += std::abs(st);   // what the base really turned (the budget itself reads the noisy measured heading)
             credit();
         }
+        turning = false;
+        if (fail) ++out.failed;
+        el.ended(*order, not fail.has_value());
     }
     out.orders = el.orders();
     return out;
@@ -351,7 +375,9 @@ int main(int argc, char **argv)
                             ++why[r.why.substr(0, r.why.find(" ("))];
                             worst_orders = std::max(worst_orders, r.orders);
                             worst_turn = std::max(worst_turn, r.turned);
-                            if (not r.ended or r.turned > 2.0 * std::numbers::pi + kRelTol) ++bad;
+                            // the budget reads the MEASURED heading at each order's two ends: the true turn may pass 2 pi by that noise (test slack: 3 sigma
+                            // per end per order, for the injected noise only)
+                            if (not r.ended or r.turned > 2.0 * std::numbers::pi + kRelTol + 2.0 * r.orders * 3.0 * noise * kSigma.yaw) ++bad;
                         }
                 }
         }
@@ -416,6 +442,77 @@ int main(int argc, char **argv)
         for (int k = 0; k < 64; ++k) c.add({{2, 2}, k * 2.0 * std::numbers::pi / 64.0}, kSigma);
         c.set_polygon(rect(0, 0, 4, 4));
         check(c.uncovered_length() == 0.0, "and the kept turning poses still cover the room once it arrives");
+    }
+    {   // fix round 2: the BATHROOM ENTRY of diag_look2 S02/S05/S06 (graph room_3 = the world's bathroom). Drive-in and stop poses from
+        // crossing/diag_look2_S0x/gt_pose.tsv (first bathroom stay, until the look); clips from logs/controller.log:
+        //   S02: "turning -241 deg would bring the body into a wall or obstacle at about -8 deg"   (refused)
+        //   S06: "turning -240 deg would bring the body into a wall or obstacle at about -26 deg"  (refused)
+        //   S05: "turn -242 ... the local policy cannot continue ... (turned 117 of 242 deg)"       (failed part way)
+        // The toilet is ~90 deg LEFT of the stop heading, 2.1-2.3 m away. It must come into the FoV in the first arc the executor
+        // accepts (S02/S06: the refused right turn falls back to the left), or — S05, the right turn failing part way — in the
+        // arc taken after the failure. And with nothing refused, within the first arc.
+        const auto d = load(argc > 1 ? argv[1] : "tests/data/room_look_bathroom_stays.txt");
+        struct Case { const char *tag; std::vector<std::array<double, 3>> drive; double clip_deg; std::optional<double> fail_deg; };
+        const std::vector<Case> cases{
+            {"S02", {{-1.27, 10.78, 5.1}, {-0.84, 10.81, 5.1}, {-0.41, 10.85, 5.1}, {-0.32, 10.86, 5.1}}, 8.0, std::nullopt},
+            {"S05", {{-1.21, 10.68, -2.1}, {-0.67, 10.66, -2.1}, {-0.32, 10.64, -8.9}}, 360.0, 117.0},
+            {"S06", {{-1.57, 10.83, 2.1}, {-1.06, 10.85, 2.1}, {-0.58, 10.87, 2.1}, {-0.31, 10.88, 2.1}}, 26.0, std::nullopt}};
+        const double sweep = 0.15;   // RelativeMotion::Params::sweep_rad: the swept-footprint test's sampling
+        std::mt19937 rng(5);
+        if (d.has_value())
+            for (const auto &c : cases)
+                for (const bool obstacles : {true, false})
+                {
+                    Coverage cov; cov.set_hfov(kHfov); cov.set_polygon(d->poly);
+                    const auto rig_of = [](double x, double y, double h_deg)
+                    { return rc::look::Rig{{x, y}, h_deg * std::numbers::pi / 180.0 - std::numbers::pi / 2.0, kMount, 0.0}; };
+                    // the drive in, credited at the control rate (gt samples ~1.17 s apart, ~15 Hz between them)
+                    for (std::size_t i = 0; i + 1 < c.drive.size(); ++i)
+                        for (int k = 0; k < 18; ++k)
+                        {
+                            const double t = k / 18.0;
+                            const auto &a = c.drive[i], &b = c.drive[i + 1];
+                            const auto r = rig_of(a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2]));
+                            cov.add(r.cam(r.theta), kSigma);
+                        }
+                    const auto &e = c.drive.back();
+                    const auto stop = rig_of(e[0], e[1], e[2]);
+                    const double th_stop = stop.theta;
+                    Executor ex;
+                    if (obstacles)
+                    {
+                        // the RIGHT side of the stop pose is blocked from clip_deg on (RelativeMotion's own sampling); left is clear
+                        ex.clear = [&, th_stop](double th0, double turn)
+                        {
+                            const int n = std::max(1, static_cast<int>(std::ceil(std::abs(turn) / sweep)));
+                            for (int k = 1; k <= n; ++k)
+                            {
+                                const double h = th0 + turn * k / n - th_stop;   // heading relative to the stop heading
+                                if (std::remainder(h, 2 * std::numbers::pi) < -c.clip_deg * std::numbers::pi / 180.0 and turn < 0.0)
+                                    return turn * (k - 1) / n;
+                            }
+                            return turn;
+                        };
+                        if (c.fail_deg)
+                            ex.fails_after = [&](double, double turn) -> std::optional<double>
+                            { return turn < 0.0 and std::abs(turn) > *c.fail_deg * std::numbers::pi / 180.0
+                                         ? std::optional<double>(*c.fail_deg * std::numbers::pi / 180.0) : std::nullopt; };
+                    }
+                    const auto r = simulate_entry(cov, stop, kSigma, 1.0, false, rng, d->target, &d->poly, kSigma, ex);
+                    const double first = r.first_order ? std::abs(*r.first_order) : 0.0;
+                    std::println("  {} bathroom entry{}: first accepted turn {:.0f} deg, toilet in view after {:.0f} deg turned, {} refused, {} failed, "
+                                 "{} orders — {}", c.tag, obstacles ? " (logged clips)" : " (no obstacle)",
+                                 r.first_order.value_or(0) * 180 / std::numbers::pi, r.target_at.value_or(-1) * 180 / std::numbers::pi, r.refused,
+                                 r.failed, r.orders, r.why);
+                    check(r.ended and r.saw_target, std::format("{} bathroom entry{}: the toilet comes into view", c.tag, obstacles ? " (clips)" : ""));
+                    if (not c.fail_deg or not obstacles)
+                        check(r.target_at and *r.target_at <= first + 1e-9,
+                              std::format("{}{}: within the first arc the executor accepted ({:.0f} of {:.0f} deg)", c.tag, obstacles ? " (refused right)" : "",
+                                          r.target_at.value_or(-1) * 180 / std::numbers::pi, first * 180 / std::numbers::pi));
+                    else
+                        check(r.target_at and r.failed == 1 and *r.target_at <= *c.fail_deg * std::numbers::pi / 180.0 + first,
+                              std::format("{} (right fails at {:.0f}): in the arc taken after the failure", c.tag, *c.fail_deg));
+                }
     }
     check(aligner_ended_early == 0, std::format("no look was ended by the aligner before the coverage ({} were)", aligner_ended_early));
     std::println("test_room_look: {}/{} checks passed", checks - fails, checks);

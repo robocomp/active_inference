@@ -308,7 +308,7 @@ private:
 	// cross leaf when its passage is Done, the exploration drive's crossing); a short sequence of in-place turns through
 	// relative_motion_, started WITHOUT the side effects of a move order (no passage/mission stop, no drive-mode change). ──
 	enum class EntryLookState { Idle, Owed, Running, Done };
-	struct EntryLook { std::uint64_t room_id = 0; EntryLookState state = EntryLookState::Idle; std::uint64_t motion_id = 0; int orders = 0; };
+	struct EntryLook { std::uint64_t room_id = 0; EntryLookState state = EntryLookState::Idle; std::uint64_t motion_id = 0; double order = 0.0; };
 	EntryLook entry_look_;
 	/// A crossing into the current room completed: a look is owed for this entry (idempotent within the entry).
 	void owe_entry_look(const char *who);

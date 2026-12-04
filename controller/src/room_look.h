@@ -36,6 +36,7 @@
 #include <cmath>
 #include <cstddef>
 #include <format>
+#include <functional>
 #include <string>
 #include <limits>
 #include <numbers>
@@ -239,6 +240,7 @@ public:
             {
                 const CamPose &l = poses_.back();
                 const P d = cp.c - l.c;
+                // ⚠ THRESHOLD (flagged, review m5/M7): the same 1-sigma cut, here only bounding memory before the polygon exists
                 if (not (std::hypot(d.x, d.y) > sigma.xy) and not (std::abs(std::remainder(cp.heading - l.heading, kTwoPi)) > sigma.angular()))
                     return;
             }
@@ -291,6 +293,10 @@ public:
                 const double sin_inc = r > 0.0 ? std::abs(cross(d, v)) / (len * r) : 0.0;
                 const double loc = std::sqrt(sigma.xy * sigma.xy + r * r * (sigma.yaw * sigma.yaw + sigma.pixel * sigma.pixel));
                 if (not (sin_inc > 0.0)) continue;   // edge-on: not located at all
+                // ⚠ THRESHOLD (flagged, review m5): a keep/drop at ONE standard deviation (an implicit k = 1). Termination does not
+                //   rest on it (TurnBudget and EntryLook's progress / clear-turn ends do); it only stops the look aiming at slivers
+                //   the localiser cannot resolve. Model-level replacement: weight each piece by P(genuinely unseen | pose posterior)
+                //   and plan on the expected unseen length sum(len * P) instead of a set; then this cut goes.
                 if ((hi - lo) * len > loc / sin_inc) out.push_back({pc.edge, lo, hi});
             }
         }
@@ -318,20 +324,26 @@ public:
         int dir = 0;              ///< +1 CCW (left), -1 CW
         double to_edge = 0.0;     ///< turn that brings the wedge's leading edge onto the leg's farthest reachable bearing
         double to_axis = 0.0;     ///< turn that puts the optical axis on it (to_edge + hfov/2)
-        double unseen_m = 0.0;    ///< resolvable boundary length still reachable (the progress measure)
+        double unseen_m = 0.0;    ///< resolvable boundary length still reachable
+        double cost = 0.0;        ///< the whole sweep this first leg belongs to: min over the plan of 2R+L / R+2L
     };
-    [[nodiscard]] std::optional<Leg> plan(const Rig &rig, const Sigma &sigma) const
+    /// Every way to sweep what is reachable: one per split of the sorted bearing intervals and per first direction, CHEAPEST FIRST
+    /// (the sweep length). The executor takes the first whose turn is clear and falls back along the list (fix round 2: a refused
+    /// direction is not a veto). Also the turn each direction needs before its leading edge reaches ANY unfaced bearing
+    /// (`near_ccw` / `near_cw`): a partial turn shorter than that adds nothing. Empty `legs` = nothing reachable is left.
+    struct Options { std::vector<Leg> legs; double near_ccw = 0.0, near_cw = 0.0, unseen_m = 0.0; };
+    [[nodiscard]] Options options(const Rig &rig, const Sigma &sigma) const
     {
+        Options out;
         const auto pieces = reachable_from(rig, sigma);
-        if (pieces.empty()) return std::nullopt;
+        if (pieces.empty()) return out;
         const CamPose now = rig.cam(rig.theta);
-        double unseen = 0.0;
         // each piece as a CCW bearing interval [lo, hi] relative to the current axis, in [0, 2pi)
         std::vector<Span> iv;
         for (const auto &pc : pieces)
         {
             const P a = poly_[pc.edge], d = poly_[(pc.edge + 1) % poly_.size()] - a;
-            unseen += (pc.b - pc.a) * std::hypot(d.x, d.y);
+            out.unseen_m += (pc.b - pc.a) * std::hypot(d.x, d.y);
             const P qa = a + pc.a * d - now.c, qb = a + pc.b * d - now.c;
             const double ta = std::atan2(qa.y, qa.x), tb = std::atan2(qb.y, qb.x);
             const double span = std::remainder(tb - ta, kTwoPi);
@@ -340,20 +352,40 @@ public:
             else { iv.emplace_back(lo, kTwoPi); iv.emplace_back(0.0, hi - kTwoPi); }
         }
         iv = unite(std::move(iv));
+        if (iv.empty()) { out.unseen_m = 0.0; return out; }   // only zero-width pieces: nothing to turn for
         const double half = 0.5 * hfov_;
+        out.near_ccw = std::max(0.0, iv.front().first - half);
+        out.near_cw = std::max(0.0, kTwoPi - iv.back().second - half);
         // split k: the first k intervals (lowest CCW bearing) by a CCW leg of R, the rest by a CW leg of L; a two-leg turn pays its
         // first leg twice (there and back)
-        double best = std::numeric_limits<double>::infinity();
-        std::optional<Leg> leg;
-        const auto consider = [&](double cost, Leg l) { if (cost < best) { best = cost; leg = l; } };
         for (std::size_t k = 0; k <= iv.size(); ++k)
         {
             const double R = k == 0 ? 0.0 : std::max(0.0, iv[k - 1].second - half);
             const double L = k == iv.size() ? 0.0 : std::max(0.0, kTwoPi - iv[k].first - half);
-            if (R > 0.0) consider(L > 0.0 ? 2.0 * R + L : R, {.dir = +1, .to_edge = R, .to_axis = iv[k - 1].second, .unseen_m = unseen});
-            if (L > 0.0) consider(R > 0.0 ? R + 2.0 * L : L, {.dir = -1, .to_edge = L, .to_axis = kTwoPi - iv[k].first, .unseen_m = unseen});
+            if (R > 0.0) out.legs.push_back({.dir = +1, .to_edge = R, .to_axis = iv[k - 1].second, .unseen_m = out.unseen_m, .cost = L > 0.0 ? 2.0 * R + L : R});
+            if (L > 0.0) out.legs.push_back({.dir = -1, .to_edge = L, .to_axis = kTwoPi - iv[k].first, .unseen_m = out.unseen_m, .cost = R > 0.0 ? R + 2.0 * L : L});
         }
-        return leg;   // nullopt: everything reachable is already inside the wedge (not after add())
+        std::ranges::stable_sort(out.legs, {}, &Leg::cost);
+        return out;
+    }
+    /// The cheapest leg (nullopt: everything reachable is already inside the wedge, or nothing is left).
+    [[nodiscard]] std::optional<Leg> plan(const Rig &rig, const Sigma &sigma) const
+    {
+        auto o = options(rig, sigma);
+        if (o.legs.empty()) return std::nullopt;
+        return o.legs.front();
+    }
+    /// Boundary length covered in this stay (sigma-free: the progress measure, review m1).
+    [[nodiscard]] double covered_length() const
+    {
+        double m = 0.0;
+        if (not valid()) return m;
+        for (std::size_t i = 0; i < poly_.size(); ++i)
+        {
+            const P e = poly_[(i + 1) % poly_.size()] - poly_[i];
+            m += std::hypot(e.x, e.y) * measure(covered_[i]);
+        }
+        return m;
     }
 
     /// The gaze step for an ALIGNER (a facing goal turned the short way): along the planned leg, at most `step_max` ahead of the
@@ -439,34 +471,77 @@ private:
     std::optional<double> aim_;
 };
 
-/// ★ THE ENTRY LOOK'S ORDERS (fix round 1, review I2): right after a crossing the look is a short sequence of explicit in-place
-///   turns ("turn <deg>", controller_relative_motion.h — it accumulates the turn, so a leg longer than pi is turned the way it was
-///   planned, and it refuses a pivot whose swept footprint is not free). One order per planned leg: far enough that the wedge's
-///   leading edge passes the leg's farthest reachable bearing even when the pivot stops its own tolerance short (to_edge + tol,
-///   tol = RelativeMotion's yaw_tol_rad). After each order the plan is re-derived from the coverage the turn really produced.
+/// ★ THE ENTRY LOOK'S ORDERS (fix rounds 1-2): right after a crossing the look is a short sequence of explicit in-place turns
+///   ("turn <deg>", controller_relative_motion.h — it accumulates the turn, so a leg longer than pi is turned the way it was planned,
+///   and it refuses a pivot whose swept footprint is not free). Each order is the cheapest planned leg WHOSE TURN IS CLEAR (`clear`:
+///   the largest prefix of a signed turn the executor's own swept-footprint test passes), far enough that the wedge's leading edge
+///   passes the leg's farthest reachable bearing even when the pivot stops its tolerance short (to_edge + tol). A REFUSED or FAILED
+///   direction is not a veto (fix round 2: S02/S06 lost the bathroom look over a clip 8-26 deg into a right turn while the left was
+///   the way to the toilet): it is blocked from this spot and the other legs are tried — the cheapest clear one, else the longest clear
+///   PARTIAL arc that still reaches an unfaced bearing. After each order the plan is re-derived from the coverage the turn produced.
 ///   It ENDS, whichever comes first:
 ///     · nothing reachable and resolvable is left (the geometric completion);
-///     · the last order did not reduce the resolvable unseen length (the plan's prediction failed: what is left is not reachable
-///       from here — a model event, not a count);
-///     · the turn budget is spent (2*pi turned: every heading faced).
+///     · no clear turn, in either direction, reaches an unfaced bearing (every reachable arc tried);
+///     · a COMPLETED order did not increase the covered boundary (its prediction failed; measured sigma-free, review m1);
+///     · the turn budget is spent (2*pi actually turned, observed only while an order runs — review m2).
 class EntryLook
 {
 public:
-    /// The next order (signed rad, + = CCW/left) or why the look ends. `budget` = TurnBudget of the headings actually held.
-    [[nodiscard]] std::optional<double> next(const std::optional<Coverage::Leg> &leg, double tol, const TurnBudget &budget, std::string &why)
+    using ClearFn = std::function<double(double)>;   ///< signed turn wanted -> the largest clear prefix (same sign, |.| <= |wanted|)
+    /// The next order (signed rad, + = CCW/left) or why the look ends.
+    [[nodiscard]] std::optional<double> next(const Coverage::Options &o, double covered_m, const ClearFn &clear, double tol,
+                                             const TurnBudget &budget, std::string &why)
     {
-        if (not leg.has_value()) { why = "everything reachable from here has been faced"; return std::nullopt; }
-        if (last_unseen_.has_value() and not (leg->unseen_m < *last_unseen_))
-        { why = std::format("the last turn added nothing resolvable ({:.2f} m left, not reachable from here)", leg->unseen_m); return std::nullopt; }
+        if (o.legs.empty()) { why = "everything reachable from here has been faced"; return std::nullopt; }
+        if (completed_ and not (covered_m > last_covered_))
+        { why = std::format("the last turn added no coverage ({:.2f} m left, not reachable from here)", o.unseen_m); return std::nullopt; }
+        completed_ = false;
         if (not (budget.left() > tol)) { why = "a full turn: every heading has been faced"; return std::nullopt; }
-        last_unseen_ = leg->unseen_m;
-        ++orders_;
-        return leg->dir * std::min(leg->to_edge + tol, budget.left());
+        const auto blocked = [&](int dir) { return dir > 0 ? blocked_ccw_ : blocked_cw_; };
+        attempts_.clear();
+        for (const auto &leg : o.legs)   // cheapest first: the first whose whole turn is clear
+        {
+            if (blocked(leg.dir)) continue;
+            const double want = leg.dir * std::min(leg.to_edge + tol, budget.left());
+            const double c = clear(want);
+            if (std::abs(c) >= std::abs(want)) return issue(want, covered_m);
+            attempts_ += std::format("{}{:.0f} deg clear only to {:.0f}; ", leg.dir > 0 ? "left " : "right ", std::abs(want) * 180.0 / std::numbers::pi,
+                                     c * 180.0 / std::numbers::pi);
+        }
+        // no whole leg is clear: the longest clear partial arc that still reaches an unfaced bearing
+        std::optional<double> best;
+        double best_gain = 0.0;
+        for (const int dir : {+1, -1})
+        {
+            if (blocked(dir)) continue;
+            const double near = dir > 0 ? o.near_ccw : o.near_cw;
+            const double c = std::abs(clear(dir * budget.left()));
+            if (c - near > best_gain) { best_gain = c - near; best = dir * c; }
+        }
+        if (best.has_value()) return issue(*best, covered_m);
+        why = "no clear turn in either direction reaches an unfaced part of the room from here" +
+              (attempts_.empty() ? std::string{} : " (" + attempts_.substr(0, attempts_.size() - 2) + ")");
+        return std::nullopt;
+    }
+    /// The order just issued ended: completed (Done) or not (refused at start / failed / timed out — its direction is blocked here).
+    void ended(double order, bool completed)
+    {
+        if (completed) { completed_ = true; return; }
+        (order > 0.0 ? blocked_ccw_ : blocked_cw_) = true;
     }
     [[nodiscard]] int orders() const { return orders_; }
+    [[nodiscard]] const std::string &attempts() const { return attempts_; }
 
 private:
-    std::optional<double> last_unseen_;
+    double issue(double order, double covered_m)
+    {
+        last_covered_ = covered_m;
+        ++orders_;
+        return order;
+    }
+    double last_covered_ = 0.0;
+    bool completed_ = false, blocked_ccw_ = false, blocked_cw_ = false;
     int orders_ = 0;
+    std::string attempts_;
 };
 }  // namespace rc::look
