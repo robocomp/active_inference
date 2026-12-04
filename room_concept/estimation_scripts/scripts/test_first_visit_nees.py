@@ -213,7 +213,23 @@ def main():
     # 8. the verdict: honest draws pass at n = 10; one unmatched visit fails the class whatever the mean
     recs = [dict(run='r', key=f'k{i}', name='k', cls='bed', room='room_1', status='ok', nees=1.0, perdof=[1.0] * 6, why='') for i in range(10)]
     check('PASS: 10 draws at 1', F.summarise(recs, 'bed')['passed'])
-    check('FAIL: 9 draws', not F.summarise(recs[:9], 'bed')['passed'])
+    s9 = F.summarise(recs[:9], 'bed')
+    check('n = 9: not graded (n < 10), not FAIL', not s9['passed'] and s9['verdict'] == 'not graded (n < 10)', s9['verdict'])
+    s10 = F.summarise(recs, 'bed')
+    check('PASS verdict string at n = 10', s10['verdict'] == 'PASS')
+    # 8b. the registered band: two-sided 95 % chi-square interval for the mean at 6n DOF (REGISTERED_TESTS.md quotes n = 10, 15)
+    b10, b15 = F.pass_band(10), F.pass_band(15)
+    check('band n = 10 is [0.675, 1.388]', round(b10[0], 3) == 0.675 and round(b10[1], 3) == 1.388, f'{b10}')
+    check('band n = 15 is [0.729, 1.313]', round(b15[0], 3) == 0.729 and round(b15[1], 3) == 1.313, f'{b15}')
+    # closed forms: chi2_2 cdf = 1 - e^{-x/2}, so its median is 2 ln 2; the band narrows with n and always contains 1
+    check('chi2_2 median = 2 ln 2', abs(F.chi2_ppf(0.5, 2) - 2 * math.log(2)) < 1e-12, f'{F.chi2_ppf(0.5, 2)}')
+    check('band contains 1 and narrows with n', all(F.pass_band(n)[0] < 1 < F.pass_band(n)[1] for n in (1, 10, 100, 1000))
+          and F.pass_band(100)[1] - F.pass_band(100)[0] < b10[1] - b10[0])
+    # Monte Carlo: honest means of 6n chi-square draws land in the band ~95 % of the time (4 standard errors of the binomial)
+    mc = np.random.default_rng(7).chisquare(60, size=20000) / 60
+    cov = float(np.mean((mc >= b10[0]) & (mc <= b10[1])))
+    check('band covers 95 % of honest n = 10 means', abs(cov - 0.95) < 4 * math.sqrt(0.95 * 0.05 / len(mc)), f'{cov:.4f}')
+    check('FAIL: mean 1.5 at n = 10 (inside the old [0.5, 2], outside the band)', not F.summarise([dict(r, nees=1.5) for r in recs], 'bed')['passed'])
     check('FAIL: one unmatched visit', not F.summarise(recs + [dict(run='r', key='u', name='u', cls='bed', room='room_1', status='unmatched', why='x')], 'bed')['passed'])
     check('FAIL: one visit with no full P', not F.summarise(recs + [dict(run='r', key='u', name='u', cls='bed', room='room_1', status='no full P', why='x')], 'bed')['passed'])
     check('FAIL: mean 2.5', not F.summarise([dict(r, nees=2.5) for r in recs], 'bed')['passed'])

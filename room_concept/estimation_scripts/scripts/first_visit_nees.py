@@ -5,7 +5,10 @@
 Definitions pre-registered in .superpowers/sdd/2026-11-23-shared-engine/task-G1a-scorer-brief.md (not to be changed after a result is seen):
 
   statistic   per class, the mean over first visits of NEES/DOF = e^T P^-1 e / 6, e = graded quantity - mesh truth (6 DOF: cx cy H w h yaw),
-              P = the full 6x6 theta block of the node's posterior. Pass if the mean is in [0.5, 2] and n >= 10 graded visits.
+              P = the full 6x6 theta block of the node's posterior. Pass if n >= 10 graded visits and the mean lies in the
+              two-sided 95 % chi-square interval for the mean at 6n DOF, n = the actual number graded (REGISTERED_TESTS.md (a);
+              [0.675, 1.388] at n = 10, [0.729, 1.313] at n = 15). It replaces the brief's fixed [0.5, 2] (owner ruling 12-03,
+              option a). n < 10 is "not graded (n < 10)", not FAIL: the class has no verdict yet.
   instances   every instance of the seven classes in the world file (mesh_extents.world_nodes); truth = aba_geometry.object_truth, the
               code that writes aba_plan_<DEF>.json (bed h an interval, chair yaw in the countable convention). The error is
               aba_runlog.graded_errors (bed interval, c2v minimum over a table's group images). For a c2v class P is permuted
@@ -34,8 +37,9 @@ Definitions pre-registered in .superpowers/sdd/2026-11-23-shared-engine/task-G1a
   duplicates  one node matched to two instances of a tour: both are "duplicate", fail the class, and give no draw.
   no room     an instance whose centre is in no room polygon is skipped, listed as "no room" (not a visit).
   output      per class: visits, matched, graded, mean NEES/DOF, bootstrap 95 % CI over visits (percentile, 10000 resamples of the
-              graded visits, fixed seed: a computation, not a bound), per-DOF mean e^2/P_kk, PASS/FAIL. No other statistic, no
-              outlier removal. PASS needs: n graded >= 10, no unmatched visit, no 'no full P' visit, mean in [0.5, 2].
+              graded visits, fixed seed: a computation, not a bound), per-DOF mean e^2/P_kk, PASS / FAIL / not graded (n < 10). No other
+              statistic, no outlier removal. PASS needs: n graded >= 10, no unmatched visit, no 'no full P' visit, mean in the
+              chi-square band for that n.
 Every number is read with python float()/int() or struct-free text parsing, which does not read the locale.
 
 Opt-in, NOT the registered grade (task-F1; the default output is unchanged):
@@ -62,7 +66,38 @@ CLASSES = ('nightstand', 'bed', 'toilet', 'chair', 'table', 'refrigerator', 'hoo
 DOFS = ('cx', 'cy', 'H', 'w', 'h', 'yaw')
 DEFAULT_WBT = os.environ.get('WBT_PATH', '/home/pbustos/robocomp/components/webots-shadow/worlds/piso/threerooms-piso.wbt')
 DEFAULT_REPLAY = os.path.normpath(os.path.join(HERE, '..', '..', '..', 'countable_concept', 'tests', 'build', 'replay'))
-PASS_LO, PASS_HI, N_MIN = 0.5, 2.0, 10
+N_MIN = 10
+BAND_P = 0.95                                       # the registered two-sided coverage of the band
+
+
+def chi2_cdf(x, k):
+    """P(chi2_k <= x) for an EVEN k (6n always is): 1 - e^{-x/2} sum_{j<k/2} (x/2)^j / j!, exact, summed in logs (k up to the
+    thousands)."""
+    if k % 2: raise ValueError(f'chi2_cdf: k = {k} is not even')
+    if x <= 0.0: return 0.0
+    h = x / 2.0; term = 0.0; acc = -math.inf                 # acc = log of the sum
+    for j in range(k // 2):
+        term = -h + (j * math.log(h) - math.lgamma(j + 1))
+        acc = max(acc, term) + math.log1p(math.exp(-abs(acc - term))) if acc > -math.inf else term
+    return max(0.0, -math.expm1(acc))
+
+
+def chi2_ppf(p, k):
+    """The p-quantile of chi2_k (even k), by bisection on chi2_cdf to machine precision."""
+    lo, hi = 0.0, float(k)
+    while chi2_cdf(hi, k) < p: hi *= 2.0
+    for _ in range(200):
+        mid = 0.5 * (lo + hi)
+        if chi2_cdf(mid, k) < p: lo = mid
+        else: hi = mid
+    return 0.5 * (lo + hi)
+
+
+def pass_band(n, dof=6, p=BAND_P):
+    """The registered band for the mean NEES/DOF of n independent draws: the two-sided p chi-square interval for 6n DOF, / 6n."""
+    k = dof * n
+    a = (1.0 - p) / 2.0
+    return chi2_ppf(a, k) / k, chi2_ppf(1.0 - a, k) / k
 BOOT_N, BOOT_SEED = 10000, 0
 COV_COLS = [f'S_{i}_{j}' for i in range(6) for j in range(i, 6)]
 
@@ -354,28 +389,31 @@ def summarise(recs, cls):
     n_un = sum(r['status'] == 'unmatched' for r in rs); n_nop = sum(r['status'] == 'no full P' for r in rs)
     n_dup = sum(r['status'] == 'duplicate' for r in rs)
     why = []
-    if len(ok) < N_MIN: why.append(f'n graded {len(ok)} < {N_MIN}')
+    band = pass_band(len(ok)) if ok else (math.nan, math.nan)
     if n_un: why.append(f'{n_un} unmatched')
     if n_nop: why.append(f'{n_nop} no full P')
     if n_dup: why.append(f'{n_dup} duplicate draw')
-    if not (PASS_LO <= mean <= PASS_HI): why.append(f'mean {mean:.2f} outside [{PASS_LO}, {PASS_HI}]')
+    if ok and not (band[0] <= mean <= band[1]): why.append(f'mean {mean:.2f} outside the chi-square band [{band[0]:.3f}, {band[1]:.3f}] at n = {len(ok)}')
+    graded_ok = len(ok) >= N_MIN
+    verdict = ('PASS' if not why else 'FAIL') if graded_ok else f'not graded (n < {N_MIN})'
     labels = sorted({r.get('label', '') for r in ok} - {''})
     fit = [r for r in ok if r.get('fit_rms') is not None and math.isfinite(r['fit_rms'])]
     frame = dict(fit_rms2=float(np.mean([r['fit_rms'] ** 2 for r in fit])) if fit else math.nan,
                  pcx=float(np.mean([r['pcx'] for r in fit])) if fit else math.nan, pcy=float(np.mean([r['pcy'] for r in fit])) if fit else math.nan)
     return dict(cls=cls, visits=len(rs), matched=sum(r['status'] not in ('unmatched',) for r in rs), graded=len(ok), mean=mean, lo=lo, hi=hi,
-                perdof=perdof, passed=not why, why=why, label='; '.join(labels), frame=frame,
+                perdof=perdof, passed=graded_ok and not why, verdict=verdict, band=band, why=why, label='; '.join(labels), frame=frame,
                 not_visited=sum(r['cls'] == cls and r['status'] == 'not visited' for r in recs),
                 no_room=sum(r['cls'] == cls and r['status'] == 'no room' for r in recs))
 
 
 def report(recs, classes=CLASSES, say=print):
-    say('first-visit NEES/DOF, 6-DOF, full theta covariance (AuRo test a)   registered pass: n >= 10 and mean in [0.5, 2]')
+    say('first-visit NEES/DOF, 6-DOF, full theta covariance (AuRo test a)   registered pass: n >= 10 and mean in the two-sided 95 % '
+        'chi-square band for 6n DOF (n < 10: not graded)')
     for c in classes:
         s = summarise(recs, c)
         if s['visits'] == 0 and not s['not_visited'] and not s['no_room']: continue
         say(f"{c:13s} visits {s['visits']:3d}  matched {s['matched']:3d}  graded {s['graded']:3d}  mean NEES/DOF {s['mean']:7.3f}  "
-            f"95% CI [{s['lo']:.3f}, {s['hi']:.3f}]  {'PASS' if s['passed'] else 'FAIL'}"
+            f"95% CI [{s['lo']:.3f}, {s['hi']:.3f}]  band [{s['band'][0]:.3f}, {s['band'][1]:.3f}]  {s['verdict']}"
             + (f"  [{s['label']}]" if s['label'] else '') + (f"  ({'; '.join(s['why'])})" if s['why'] else '')
             + (f"  not visited {s['not_visited']}" if s['not_visited'] else '') + (f"  no room {s['no_room']}" if s['no_room'] else ''))
         say('              per-DOF mean e^2/P_kk  ' + '  '.join(f'{d} {v:.3f}' for d, v in zip(DOFS, s['perdof'])))
