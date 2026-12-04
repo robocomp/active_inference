@@ -10,20 +10,23 @@
 # 3. **Forgetting** (at home: Exercises 5–6). Replace a constant process noise by an inferred volatility.
 #
 # **Geometry: what a belief stands on.**
-# 4. **The room** (optional, not in the lecture: Exercises 7–11). Find the room's walls in a scan, with no labels and no map.
-# 5. **The pose** (in class: Exercise 12; Exercise 13 at home). Drive, and keep a calibrated belief about where you are.
-# 6. **Symmetry** (optional: Exercise 14). Find the place where gradient descent cannot help.
-# 7. **The common-mode ceiling** (optional: Exercise 15). See how little a thousand points teach when they share one error.
-# 8. **Two regimes** (reading). The thesis calls 4 the **acquisition** regime, where the room is a variable,
-#    and 5 the **operating** regime, where the room is a constant.
+# 4. **The pose** (in class: Exercise 7; Exercise 8 at home). Drive, and keep a calibrated belief about where you are.
+# 5. **Symmetry** (optional: Exercise 9). Find the place where gradient descent cannot help.
+# 6. **The common-mode ceiling** (optional: Exercise 10). See how little a thousand points teach when they share one error.
+# 7. **Two regimes** (reading). The thesis calls building the room the **acquisition** regime, where the room is
+#    a variable, and section 4 the **operating** regime, where the room is a constant.
 #
 # **Action: what a belief offers.**
-# 9. **Where to look** (in class: Exercises 16 and 18; 17 and 19 at home). One belief, a few candidate
+# 8. **Where to look** (in class: Exercises 11 and 13; 12 and 14 at home). One belief, a few candidate
 #    viewpoints, expected information against the price of a trip.
-# 10. **Priced offers** (at home: Exercises 20–22). Many beliefs on the shared graph, one body. Producers
+# 9. **Priced offers** (at home: Exercises 15–17). Many beliefs on the shared graph, one body. Producers
 #    publish, the controller chooses, and hand-offs happen without a rule.
 #
-# **In class: Warm-ups A–C, then Exercises 1, 3, 4, 12, 16 and 18** (about 55 minutes). Each asks for
+# **Optional final activity.**
+# 10. **The room's shape** (Exercises 18–22). Find the room's walls in a scan, with no labels and no map: the
+#    acquisition regime. Everything before runs without it.
+#
+# **In class: Warm-ups A–C, then Exercises 1, 3, 4, 7, 11 and 13** (about 55 minutes). Each asks for
 # **one or two lines**; everything else is written for you. A **Your task** box before each code cell says
 # where to write, what each line must compute, and what "done" looks like; the `check(...)` lines print
 # `✓` when your numbers are right. Everything else is homework or optional.
@@ -128,7 +131,7 @@ check("L for p = 0.9", L_of_90, 2.197)
 #
 # $$\Delta H = \tfrac12 \ln\frac{\sigma_b^2}{\sigma_a^2}\ \text{nats}.$$
 #
-# That is the value of a look, known **before** looking: section 9 does the same for a wall, and
+# That is the value of a look, known **before** looking: section 8 does the same for a wall, and
 # yesterday's affordance video drew it as the bars.
 #
 # > **Your task — Warm-up C** (two lines, replacing the `...`):
@@ -608,269 +611,7 @@ for name, infer in (("constant Q", False), ("inferred Q", True)):
 # bias, unlike a symmetric error, must be gated rather than down-weighted.
 
 # %% [markdown]
-# ## 4. The first belief born: acquiring the room (optional)
-#
-# The room is a belief with a birth of its own: nothing in the first scan says how many walls there
-# are. Yesterday the robot was told which points belonged to the wall, and knew its pose; here it
-# knows neither.
-#
-# ### 4.1 Whose frame?
-#
-# The robot has no map, so there is no "world" frame it could report a pose in. The only frame
-# available is its own frame at the moment it starts. That choice is a **gauge**: a convention
-# that no measurement could ever fix, because the data would be identical in any other frame.
-# From here on, the **map frame is the robot's frame at t = 0**. The true starting pose `TRUE0`
-# is used only for grading.
-
-# %%
-scan0 = lidar.scan(world, TRUE0, rng)
-P0 = scan0.points()                      # robot frame at t=0  ==  map frame
-
-fig, ax = plt.subplots(figsize=(5, 4))
-ax.plot(P0[:, 0], P0[:, 1], ".", ms=3, color="crimson")
-draw.robot([0, 0, 0], ax)
-ax.set_aspect("equal"); ax.set_title("what the robot has: one scan, in its own frame")
-
-# %% [markdown]
-# ### 4.2 Which way is the room?
-#
-# Rooms are mostly rectilinear. Each scan point has a local surface normal, which you can estimate
-# from its neighbours. If the room has a dominant direction $\theta_0$, every normal is
-# $\theta_0 + k\pi/2$ for some $k$. Multiplying the angle by 4 maps all four of those onto the same
-# angle, $4\theta_0$, so a **circular mean of $4\varphi_i$** votes for the room's direction without
-# knowing which wall each point is on.
-#
-# **Exercise 7.** Compute $\theta_0 = \tfrac14 \arg \sum_i e^{4 i \varphi_i}$ from the normals
-# provided.
-#
-# > **Your task — Exercise 7 (optional)** (one line): `theta0 = ...`, one quarter of the angle (`np.angle`)
-# > of the sum of `np.exp(4j * phi0[ok0])`. Sections 4.3–4.5 need it; section 5 does not (it falls back on
-# > the true room).
-
-# %%
-def scan_normals(P, max_gap=0.3):
-    """Normal angle at each point, from its angular neighbours. `ok` is False across depth jumps."""
-    order = np.argsort(np.arctan2(P[:, 1], P[:, 0]))
-    Q = P[order]
-    tangent = np.roll(Q, -1, axis=0) - np.roll(Q, 1, axis=0)
-    ok = np.linalg.norm(tangent, axis=1) < max_gap
-    phi = np.arctan2(tangent[:, 1], tangent[:, 0]) + np.pi / 2
-    return Q, phi, ok
-
-
-Q0, phi0, ok0 = scan_normals(P0)
-theta0 = None
-# BEGIN SOLUTION
-theta0 = np.angle(np.sum(np.exp(4j * phi0[ok0]))) / 4
-# END SOLUTION
-if theta0 is None:
-    print("Section 4 is optional: Exercise 7 not done yet")
-else:
-    print(f"theta0 = {np.degrees(theta0):.2f}°   (truth, for grading: the room axes sit at "
-          f"{np.degrees(se2.wrap(-TRUE0[2])):.2f}° mod 90° in the robot frame)")
-
-# %% [markdown]
-# **Question.** The thesis found that this direction must be **voted over all frames**, never taken
-# from the first scan. Why might the first scan be a bad place to take a gauge from?
-
-# %% [markdown] solution
-# *Answer.* The first scan is one noisy, partial view. If it happens to see mostly one wall, or a
-# piece of oblique furniture, $\theta_0$ is biased, and every wall's Manhattan class inherits that
-# bias. Worse, nothing downstream can correct it: a frame is part of an estimator's *output*, so a
-# wrong frame makes a good fit look like a wrong shape. (A real case, work in progress: a fit with area 23.88 m²
-# against 24.00 true, but aspect ratio 1.344 against 1.500, was a frame error, not a fit error.)
-
-# %% [markdown]
-# ### 4.3 Which points belong to a wall? A band that is derived, not chosen
-#
-# A point belongs to a line when the line explains it better than clutter does. Clutter is uniform
-# over the scan's area $A$. A wall concentrates its points in a strip $L$ long and about $\sigma$
-# wide. The density ratio for a point at distance $r$ from the line is
-#
-# $$ \frac{p_\text{wall}}{p_\text{clutter}} = \frac{A}{L\sqrt{2\pi}\,\sigma}\, e^{-r^2/2\sigma^2}. $$
-#
-# The point is an inlier when this ratio exceeds 1, and it brings $\ln$(ratio) nats of evidence.
-#
-# **Exercise 8.** Write the band half-width $r_\text{max}$ (where the ratio equals 1) and the
-# evidence per point, $\mathrm{gain}(r)$. Evaluate both for $A$ = the scan's bounding area,
-# $L = 4$ m and $\sigma = 2$ cm. Then plot $r_\text{max}$ against $L$ from 0.5 to 20 m.
-#
-# > **Your task — Exercise 8 (optional)** (one `return` in each function): `band_halfwidth`, the $r$ where
-# > the ratio is 1 (solve $\ln(\text{ratio}) = 0$ for $r$); `gain`, $\ln$ of the ratio. The cell prints a
-# > band of about $\pm 3.4\sigma$.
-
-# %%
-A_scan = np.ptp(P0[:, 0]) * np.ptp(P0[:, 1])
-
-
-def band_halfwidth(A, L, sigma=SIGMA):
-    """Where the density ratio is 1."""
-    # BEGIN SOLUTION
-    return np.sqrt(2 * sigma ** 2 * np.log(A / (L * np.sqrt(2 * np.pi) * sigma)))
-    # END SOLUTION
-
-
-def gain(r, A, L, sigma=SIGMA):
-    """Nats of evidence a point at distance r brings to the line (negative: clutter explains it better)."""
-    # BEGIN SOLUTION
-    return np.log(A / (L * np.sqrt(2 * np.pi) * sigma)) - r ** 2 / (2 * sigma ** 2)
-    # END SOLUTION
-
-
-EX8_DONE = band_halfwidth(A_scan, 4.0) is not None and gain(0.0, A_scan, 4.0) is not None
-if not EX8_DONE:
-    print("Section 4 is optional: Exercise 8 not done yet")
-else:
-    print(f"A = {A_scan:.1f} m²;  L = 4 m:  band = ±{band_halfwidth(A_scan, 4.0) * 100:.1f} cm "
-          f"= {band_halfwidth(A_scan, 4.0) / SIGMA:.2f} σ;  a point on the line brings {gain(0, A_scan, 4.0):.2f} nats")
-    Ls = np.linspace(0.5, 20, 100)
-    plt.figure(figsize=(5, 3))
-    plt.plot(Ls, band_halfwidth(A_scan, Ls) / SIGMA)
-    plt.xlabel("wall length L (m)"); plt.ylabel("band half-width (σ)")
-    plt.title("a longer wall must fit each point more closely")
-
-# %% [markdown]
-# The band comes out at about $3\sigma$, close to what anyone would have picked by hand. The
-# derivation adds two things a tuned constant cannot:
-# - the band **narrows as $L$ grows**, because a long wall is a more expensive explanation of any
-#   one point;
-# - each point arrives with its evidence in **nats**, the currency every structural decision will
-#   be priced in.
-#
-# ### 4.4 Four walls
-#
-# **Exercise 9.** For each Manhattan class $k = 0..3$, with normal angle $a_k = \theta_0 + k\pi/2$:
-# 1. initialise $d_k$ as the median of $n(a_k)^\top p$ over the points whose normal is within 15° of
-#    $\pm a_k$ and which lie in front of the robot ($n^\top p > 0$);
-# 2. refine $(\alpha, d)$ with a Laplace fit in which every point is weighted by its
-#    **responsibility** $w = \rho/(1+\rho)$, where $\rho$ is the density ratio. A point with weight
-#    $w$ enters with standard deviation $\sigma/\sqrt{w}$. Re-weight and refit a few times.
-#
-# > **Your task — Exercise 9 (optional)**: in `fit_wall`, two lines, `rho` (the density ratio of each
-# > residual `r`) and `w`; in the loop, two lines, `d0` (the median of `proj[same_class]`) and
-# > `belief, w = fit_wall(Q0, a, d0, A_scan)`. It needs Exercise 7.
-
-# %%
-def line_residual(P):
-    return lambda th: np.cos(th[0]) * P[:, 0] + np.sin(th[0]) * P[:, 1] - th[1]
-
-
-def fit_wall(P, alpha, d, A, iters=5):
-    L = 4.0
-    for _ in range(iters):
-        r = line_residual(P)([alpha, d])
-        w = None
-        # BEGIN SOLUTION
-        rho = A / (L * np.sqrt(2 * np.pi) * SIGMA) * np.exp(-r ** 2 / (2 * SIGMA ** 2))
-        w = rho / (1 + rho)
-        # END SOLUTION
-        if w is None:
-            return None, None
-        use = w > 1e-3
-        fit = laplace(line_residual(P[use]), [alpha, d], SIGMA / np.sqrt(w[use]))
-        alpha, d = fit.belief.mu
-        inl = P[w > 0.5]
-        along = inl @ np.array([-np.sin(alpha), np.cos(alpha)])
-        L = max(np.ptp(along), 0.5) if len(inl) > 2 else L   # the wall's observed length
-    return fit.belief, w
-
-
-walls = [] if theta0 is not None else None
-for k in range(4 if theta0 is not None else 0):
-    a = theta0 + k * np.pi / 2
-    n = np.array([np.cos(a), np.sin(a)])
-    proj = Q0 @ n
-    same_class = ok0 & (np.abs(se2.wrap(2 * (phi0 - a))) < np.deg2rad(30)) & (proj > 0)
-    belief = w = None
-    # BEGIN SOLUTION
-    d0 = np.median(proj[same_class])
-    belief, w = fit_wall(Q0, a, d0, A_scan)
-    # END SOLUTION
-    if belief is None:
-        walls = None
-        break
-    walls.append(belief)
-    print(f"wall {k}: alpha = {np.degrees(belief.mu[0]):8.3f}° ± {np.degrees(belief.sd[0]):.3f}°,"
-          f"  d = {belief.mu[1]:.3f} ± {belief.sd[1] * 1000:.1f} mm,  inliers {int((w > 0.5).sum())}")
-if walls is None:
-    print("Section 4 is optional: Exercise 9 not done yet (it needs Exercise 7)")
-
-# %% [markdown]
-# **Exercise 10.** The polygon is the walls intersected in cyclic order. Build it, map it into the
-# world with the grading-only `TRUE0`, and compute the IoU against the true living room.
-#
-# > **Your task — Exercise 10 (optional)** (one line): `room = ...`, an array of the 4 corners,
-# > `intersect(walls[k], walls[(k + 1) % 4])` for `k` in `range(4)`. It needs Exercise 9. The IoU should be
-# > about 0.99.
-
-# %%
-def intersect(w1, w2):
-    A = np.array([[np.cos(w1.mu[0]), np.sin(w1.mu[0])], [np.cos(w2.mu[0]), np.sin(w2.mu[0])]])
-    return np.linalg.solve(A, [w1.mu[1], w2.mu[1]])
-
-
-room = None
-if walls is not None:
-    # BEGIN SOLUTION
-    room = np.array([intersect(walls[k], walls[(k + 1) % 4]) for k in range(4)])
-    # END SOLUTION
-truth_room = world.room("living").polygon
-if room is None:
-    print("Section 4 is optional: Exercise 10 not done yet (section 5 will use the true room)")
-else:
-    print(f"IoU = {polygon_iou(se2.transform_points(TRUE0, room), truth_room):.4f},  area {polygon_area(room):.3f} m² (truth 24)")
-    fig, ax = plt.subplots(figsize=(5.5, 4))
-    ax.plot(Q0[:, 0], Q0[:, 1], ".", ms=2, color="crimson")
-    ax.fill(*np.vstack([room, room[:1]]).T, fc="royalblue", alpha=0.15, ec="royalblue")
-    draw.robot([0, 0, 0], ax); ax.set_aspect("equal"); ax.set_title("the room, from one scan, in the map frame")
-
-# %% [markdown]
-# ### 4.5 The price of a shape
-#
-# Real rooms are not always four walls. The thesis prices every extra edge by **minimum
-# description length**. To transmit an edge you must say which of the four Manhattan directions it
-# takes ($\ln 4$ nats), and where its offset lies among $2R/c$ distinguishable positions, with $R$
-# the sensor range and $c$ the resolution:
-#
-# $$ L_\text{edge} = \ln 4 + \ln(2R/c). $$
-#
-# **Exercise 11.** Compute $L_\text{edge}$ for $R = 12$ m and $c = 5$ cm. Then compute the evidence
-# the **table's south face** would bring if it were proposed as a wall: the sum of `gain(r)` over the
-# points on it (use the true labels this once). Does the MDL price stop the table from becoming a
-# wall?
-#
-# > **Your task — Exercise 11 (optional)**: fit a line to `table_pts` with `laplace` (start from the
-# > direction `theta0 + np.pi / 2`), take the residuals of its points, and sum the positive part of
-# > `gain(r, A_scan, 1.2)` into `evidence`. It needs Exercises 7 and 8. About 82 nats against 7.6.
-
-# %%
-L_edge = np.log(4) + np.log(2 * 12.0 / 0.05)
-table_pts = P0[scan0.labels[scan0.hit] == "table"]
-evidence = None
-if theta0 is not None and EX8_DONE:
-    # BEGIN SOLUTION
-    face = laplace(line_residual(table_pts), [theta0 + np.pi / 2, np.median(table_pts @ [-np.sin(theta0), np.cos(theta0)])], SIGMA)
-    r_face = line_residual(table_pts)(face.belief.mu)
-    evidence = gain(r_face, A_scan, 1.2).clip(min=0).sum()
-    # END SOLUTION
-if evidence is None:
-    print(f"L_edge = {L_edge:.2f} nats.  Section 4 is optional: Exercise 11 not done yet (it needs 7 and 8)")
-else:
-    print(f"L_edge = {L_edge:.2f} nats;  the table face would earn {evidence:.0f} nats from {len(table_pts)} points")
-
-# %% [markdown]
-# **Question.** The table face pays the MDL price many times over, so the price cannot be what
-# keeps furniture out of the room's outline. What evidence *does* tell a table face from a wall?
-
-# %% [markdown] solution
-# *Answer.* **Free space.** Beams pass beside and beyond the table and hit the real wall behind it,
-# so the region behind the "wall" is observed to be empty. A room is a region the robot can see
-# into, not just a set of surfaces. That is why the thesis draws the outline from a grid that
-# counts, per cell, the beams that pass through as well as the beams that stop, and why free floor
-# beyond an edge counts as evidence against that edge.
-
-# %% [markdown]
-# ## 5. Localising in the room (in class: Exercise 12)
+# ## 4. Localising in the room (in class: Exercise 7)
 #
 # Now the room is a constant (the operating regime) and the robot drives. Each step has two
 # parts:
@@ -881,14 +622,14 @@ else:
 #   distance field. Here each point is weighted by a wall-or-clutter mixture; the robot's running
 #   localiser uses Huber weights instead, $w = \min(1, \delta/|d|)$: both bound the pull of a stray point.
 #
-# **Exercise 12.** Write the pose residual: map the robot-frame points through a candidate pose $X$,
+# **Exercise 7.** Write the pose residual: map the robot-frame points through a candidate pose $X$,
 # then take their distance to the polygon.
 #
 # **The idea.** If the robot really stood at $X$, every scan point, carried from the robot's frame into the
 # room with $X$, would land on a wall: its distance to the polygon would be 0. The fit moves $X$ until those
 # distances are as small as the noise allows. The residual is that list of distances.
 #
-# > **Your task — Exercise 12** (one line, replacing the `...`):
+# > **Your task — Exercise 7** (one line, replacing the `...`):
 # > - `return lambda X: ...`: a function of a candidate pose `X` that returns
 # >   `distance_to_polygon(se2.transform_points(X, P_robot), polygon)`. The `lambda X:` makes it a function
 # >   of `X`, which is what `laplace` needs.
@@ -897,10 +638,9 @@ else:
 # > the belief following the truth.
 
 # %%
-# the room in the map frame: the one you built in section 4, or the true one if you skipped it
+# the room in the map frame (the robot's frame at t = 0); the optional final section builds it from one scan
 truth_room = world.room("living").polygon
-if room is None:
-    room = se2.to_frame(TRUE0, truth_room)
+room = se2.to_frame(TRUE0, truth_room)
 
 
 def pose_residual(P_robot, polygon):
@@ -954,7 +694,7 @@ def nees(truths, beliefs):
 EX12_DONE = pose_residual(np.zeros((1, 2)), room) is not None
 truths = beliefs = None
 if not EX12_DONE:
-    print("✗ Exercise 12: write the line in pose_residual")
+    print("✗ Exercise 7: write the line in pose_residual")
 else:
     truths, beliefs = drive(room, seed=1)
     err = np.array([t - b.mu for t, b in zip(truths, beliefs)])
@@ -970,20 +710,19 @@ else:
     ax.plot(mus[:, 0], mus[:, 1], ".", color="crimson", ms=3, label="belief")
     for b in beliefs[::6]:
         draw.covariance(b.mu, b.Sigma * 400, ax)   # 2σ ellipses, ×20 so they are visible
-    ax.set_aspect("equal"); ax.legend(); ax.set_title("localising against the estimated room (ellipses ×20)")
+    ax.set_aspect("equal"); ax.legend(); ax.set_title("localising against the room (ellipses ×20)")
 
 # %% [markdown]
 # **Is the belief's spread right?** The normalised estimation error squared (NEES),
 # $e^\top\Sigma^{-1}e$, averages to the state dimension (3) when the covariance is right. It is
 # larger when the belief is over-confident, and smaller when it is pessimistic.
 #
-# **Exercise 13.** Compute the mean NEES over 4 seeds for three maps:
+# **Exercise 8.** Compute the mean NEES over 4 seeds for two maps:
 # - the true polygon;
-# - the one-scan estimate from section 4 (or the true room again, if you skipped it);
 # - the true polygon with its east wall moved 1.5 cm.
 #
-# > **Your task — Exercise 13 (homework)** (one line in the loop): `score = ...`, the mean over
-# > `seed in range(4)` of `nees(*drive(poly, seed)).mean()`. It needs Exercise 12. About 2, 4 and 90:
+# > **Your task — Exercise 8 (homework)** (one line in the loop): `score = ...`, the mean over
+# > `seed in range(4)` of `nees(*drive(poly, seed)).mean()`. It needs Exercise 7. About 2 and 90:
 # > the wall moved 1.5 cm makes the localiser confidently wrong.
 
 # %%
@@ -991,17 +730,17 @@ true_room = se2.to_frame(TRUE0, truth_room)
 bad_room = true_room.copy()
 east = np.argsort(true_room @ np.array([np.cos(-0.3), np.sin(-0.3)]))[-2:]   # the two east corners
 bad_room[east] += 0.015 * np.array([np.cos(-0.3), np.sin(-0.3)])
-for name, poly in ((("true room", true_room), ("estimated (sec. 4)", room), ("east wall +1.5 cm", bad_room)) if EX12_DONE else ()):
+for name, poly in ((("true room", true_room), ("east wall +1.5 cm", bad_room)) if EX12_DONE else ()):
     score = None
     # BEGIN SOLUTION
     score = np.mean([nees(*drive(poly, seed)).mean() for seed in range(4)])
     # END SOLUTION
     if score is None:
-        print("Exercise 13 is homework: not done yet")
+        print("Exercise 8 is homework: not done yet")
         break
     print(f"{name:20s} mean NEES = {score:6.2f}   (3 = right)")
 if not EX12_DONE:
-    print("Exercise 13 needs Exercise 12")
+    print("Exercise 8 needs Exercise 7")
 
 # %% [markdown]
 # **Lesson.** A wall 1.5 cm out of place makes the localiser **confidently wrong**: its error
@@ -1012,17 +751,17 @@ if not EX12_DONE:
 # else, the acquisition regime, must be right, or know when it is not.
 
 # %% [markdown]
-# ## 6. The room's symmetry (optional)
+# ## 5. The room's symmetry (optional)
 #
 # A 6 × 4 m rectangle looks the same after a half-turn about its centre. Take the robot's final
 # scan and evaluate the Laplace free energy at the true pose and at its half-turn image, with a weak
 # prior and no odometry.
 #
-# **Exercise 14.** Compute both $F$ values.
+# **Exercise 9.** Compute both $F$ values.
 #
-# > **Your task — Exercise 14 (optional)**: for each starting pose, `localise` from it with a broad prior,
+# > **Your task — Exercise 9 (optional)**: for each starting pose, `localise` from it with a broad prior,
 # > then compute the Laplace free energy at the result (the mixture weights as in `localise`). It needs
-# > Exercise 12. Both come out at about $-787$ nats.
+# > Exercise 7. Both come out at about $-787$ nats.
 
 # %%
 r_ = np.random.default_rng(7)
@@ -1031,7 +770,7 @@ P_last = lidar.scan(world, se2.compose(TRUE0, X_true), r_).points()
 centre = true_room.mean(axis=0)
 X_flip = np.array([*(2 * centre - X_true[:2]), se2.wrap(X_true[2] + np.pi)])
 if not EX12_DONE:
-    print("Section 6 is optional; it needs Exercise 12")
+    print("Section 5 is optional; it needs Exercise 7")
 for name, X0 in ((("true pose", X_true), ("half-turn", X_flip)) if EX12_DONE else ()):
     F = None
     b = Gaussian(X0, np.eye(3))
@@ -1044,7 +783,7 @@ for name, X0 in ((("true pose", X_true), ("half-turn", X_flip)) if EX12_DONE els
                 prior=Gaussian(X0, np.eye(3))).free_energy
     # END SOLUTION
     if F is None:
-        print("Section 6 is optional: Exercise 14 not done yet")
+        print("Section 5 is optional: Exercise 9 not done yet")
         break
     print(f"{name:10s} pose {np.round(b.mu, 3)}   F = {F:.2f} nats")
 
@@ -1066,7 +805,7 @@ for name, X0 in ((("true pose", X_true), ("half-turn", X_flip)) if EX12_DONE els
 #   later uses the fridge as a room landmark for exactly this purpose.
 
 # %% [markdown]
-# ## 7. The common-mode ceiling (optional)
+# ## 6. The common-mode ceiling (optional)
 #
 # Before there is a room to localise against, the robot only has odometry, and its pose
 # uncertainty grows. Suppose it maps the **table's south face** from there, using a dense sensor
@@ -1082,11 +821,11 @@ for name, X0 in ((("true pose", X_true), ("half-turn", X_flip)) if EX12_DONE els
 #
 # where $j = \partial y_\text{map} / \partial X$, averaged over the points.
 #
-# **Exercise 15.** Over 60 runs, dead-reckon the first leg, estimate the face's offset along its normal from
+# **Exercise 10.** Over 60 runs, dead-reckon the first leg, estimate the face's offset along its normal from
 # $N$ = 1 … 32 points, and compare the true rms error with two predictions: independent points
 # only (with Day 2's per-point $\sigma_i = \sigma|u_i^\top n|$), and the Woodbury formula.
 #
-# > **Your task — Exercise 15 (optional)**: inside the inner loop, compute this run's error in the face's
+# > **Your task — Exercise 10 (optional)**: inside the inner loop, compute this run's error in the face's
 # > offset, the independent-points prediction and the Woodbury prediction, and append the three to
 # > `rows[N]`. The plot then shows the actual error stopping at about 7 mm while the naive prediction keeps
 # > falling.
@@ -1124,7 +863,7 @@ for seed in range(60):
         # END SOLUTION
 
 if not rows[Ns[0]]:
-    print("Section 7 is optional: Exercise 15 not done yet")
+    print("Section 6 is optional: Exercise 10 not done yet")
 else:
     rms = [np.sqrt(np.mean([e ** 2 for e, _, _ in rows[N]])) for N in Ns]
     naive = [np.mean([n for _, n, _ in rows[N]]) for N in Ns]
@@ -1143,9 +882,9 @@ else:
 # under a millimetre while being off by about seven. That is the over-confidence every concept agent in
 # the thesis must guard against, and the reason the agents carry this term explicitly.
 #
-# ## 8. Why the two regimes are kept apart (reading)
+# ## 7. Why the two regimes are kept apart (reading)
 #
-# You have now run both regimes. A natural question is why not estimate the room and the pose
+# Section 4 ran the operating regime (the optional final section runs the acquisition regime). A natural question is why not estimate the room and the pose
 # together all the time, as SLAM does. The thesis answers that a room changes over years and a pose
 # changes every cycle. Estimating them jointly at frame rate tracks a constant at great expense. So
 # the room is estimated jointly only until it is settled, and then handed over as a constant.
@@ -1154,7 +893,7 @@ else:
 # and the dragged pose would confirm the wrong wall. So the pose comes from plain scan-to-map SLAM,
 # which knows nothing about walls, and the outline is drawn from a map filled at that pose: the
 # outline depends on the pose, and never feeds back into it.
-# Exercise 13 is the small version of that lesson: **a factor inherits the errors of whatever it is
+# Exercise 8 is the small version of that lesson: **a factor inherits the errors of whatever it is
 # estimated through.**
 
 # %% [markdown]
@@ -1176,7 +915,7 @@ room = world.room("living").polygon     # today the room is given: the operating
 START = np.array([1.0, 0.8, 0.0])
 
 # %% [markdown]
-# ## 9. Where to look at one wall (in class: Exercises 16 and 18)
+# ## 8. Where to look at one wall (in class: Exercises 11 and 13)
 #
 # The smallest case of choosing a viewpoint: Day 2's north wall, held as a Laplace
 # belief after one scan. The cell below rebuilds that belief exactly as Day 2 left it (90° LiDAR,
@@ -1228,17 +967,17 @@ print(f"Day 2's wall: alpha = {np.degrees(wall0.mu[0]):.3f}° ± {np.degrees(wal
 # $$ \Delta H(v) = \tfrac12 \ln\frac{|\Lambda + J_v^\top R_v^{-1} J_v|}{|\Lambda|}. $$
 #
 # `info_gain(Lambda, J, R)` computes this. To predict *which* points a viewpoint $v$ would see we
-# cheat: we ray-cast the true world (with zero noise). In section 10 the robot predicts it from its
+# cheat: we ray-cast the true world (with zero noise). In section 9 the robot predicts it from its
 # own beliefs instead.
 #
-# **Exercise 16.** Compute $\Delta H$ for each candidate below and rank them. Before running, guess
+# **Exercise 11.** Compute $\Delta H$ for each candidate below and rank them. Before running, guess
 # which wins.
 #
 # **The idea.** Warm-up C did this for one number: $\frac12\ln(\sigma_b^2/\sigma_a^2)$. With two unknowns
 # (the wall's angle and distance) variances become matrices and the ratio becomes a ratio of determinants.
 # What a viewpoint teaches depends on which wall points it would see (their $J$) and how noisy each is ($R$).
 #
-# > **Your task — Exercise 16** (two lines inside `predicted_gain`, replacing the `...`; `J` is given):
+# > **Your task — Exercise 11** (two lines inside `predicted_gain`, replacing the `...`; `J` is given):
 # > 1. `R = ...`: a diagonal matrix of the squared noise of each point: `np.diag(incidence_sigma(p, b, belief.mu[0]) ** 2)`.
 # > 2. `gain = ...`: `info_gain(belief.precision, J, R)`.
 # >
@@ -1271,7 +1010,7 @@ def predicted_gain(belief, view):
 
 EX16_DONE = predicted_gain(wall0, views["stay here"])[0] is not None
 if not EX16_DONE:
-    print("✗ Exercise 16: write the two lines in predicted_gain")
+    print("✗ Exercise 11: write the two lines in predicted_gain")
 else:
     fig, ax = plt.subplots(figsize=(9, 3.6))
     draw.world(world, ax)
@@ -1298,10 +1037,10 @@ else:
 #   is already known, not on how many points there are.
 
 # %% [markdown]
-# **Exercise 17 (diminishing returns).** If the robot stays and scans again and again, what is the
+# **Exercise 12 (diminishing returns).** If the robot stays and scans again and again, what is the
 # $k$-th look worth? Compute it with `info_gain` and compare with $\ln\frac{k+1}{k}$.
 #
-# > **Your task — Exercise 17 (homework)** (one line): `gains_k = ...`, the list of
+# > **Your task — Exercise 12 (homework)** (one line): `gains_k = ...`, the list of
 # > `info_gain(k * L1, J1, R1)` for `k` in `ks`: before the $k$-th look the robot already holds $k$ looks'
 # > information. The dots should sit on the curve.
 
@@ -1317,7 +1056,7 @@ gains_k = None
 gains_k = [info_gain(k * L1, J1, R1) for k in ks]
 # END SOLUTION
 if gains_k is None:
-    print("Exercise 17 is homework: not done yet")
+    print("Exercise 12 is homework: not done yet")
 else:
     plt.figure(figsize=(5, 3))
     plt.plot(ks, gains_k, "o", label="info_gain")
@@ -1330,22 +1069,22 @@ else:
 # The expected free energy has a **pragmatic** term too. The simplest one is a preference for not
 # driving far: $G(v) = \lambda\,\lVert v - x\rVert - \Delta H(v)$, with $\lambda$ in nats per metre.
 #
-# **Exercise 18.** For $\lambda \in [0, 0.2]$ nats/m, which candidate minimises $G$? Find the $\lambda$
+# **Exercise 13.** For $\lambda \in [0, 0.2]$ nats/m, which candidate minimises $G$? Find the $\lambda$
 # at which the robot stops moving and simply scans again.
 #
-# > **Your task — Exercise 18** (two lines inside the loop, replacing the `...`; `gains` and `dists` are given
+# > **Your task — Exercise 13** (two lines inside the loop, replacing the `...`; `gains` and `dists` are given
 # > dictionaries, one entry per candidate):
 # > 1. `G = ...`: a dictionary, for every `name` in `views`, of `lam * dists[name] - gains[name]`
 # >    (a *dict comprehension*: `{name: ... for name in views}`).
 # > 2. `best = ...`: the name with the smallest `G`: `min(G, key=G.get)`.
 # >
 # > **You are done when** the table prints "far west" for small $\lambda$ and "stay here" from about 0.07, and
-# > the checks show `✓`. It needs Exercise 16. Then answer the key question below.
+# > the checks show `✓`. It needs Exercise 11. Then answer the key question below.
 
 # %%
 choices = {}
 if not EX16_DONE:
-    print("✗ Exercise 18 needs Exercise 16")
+    print("✗ Exercise 13 needs Exercise 11")
 else:
     gains = {name: predicted_gain(wall0, v)[0] for name, v in views.items()}
     dists = {name: np.hypot(v[0] - pose0[0], v[1] - pose0[1]) for name, v in views.items()}
@@ -1356,7 +1095,7 @@ else:
         best = min(G, key=G.get)
         # END SOLUTION
         if best is None:
-            print("✗ Exercise 18: write the two lines in the loop")
+            print("✗ Exercise 13: write the two lines in the loop")
             break
         choices[round(lam, 2)] = best
         print(f"lambda = {lam:.2f} nats/m  ->  {best}")
@@ -1373,7 +1112,7 @@ else:
 # *Answer.* The value $\ln 2$ assumes the second scan's errors are **independent** of the first's.
 # On a real robot, both scans share the same pose error, the same sensor-mount error and the same
 # calibration error. Those common-mode errors do not average away, so the second look is worth far
-# less than $\ln 2$. Averaging removes independent error, not shared error. Section 7 puts a number on
+# less than $\ln 2$. Averaging removes independent error, not shared error. Section 6 puts a number on
 # this (the common-mode ceiling). The robot's real layout explorer takes the opposite extreme: its
 # map keeps one point per voxel, so a repeat look adds nothing at all, and its "precision" term
 # turned out to be inert. What carries that explorer is credit for what a viewpoint can *resolve*,
@@ -1382,13 +1121,13 @@ else:
 # %% [markdown]
 # ### 9.3 Go there and look (at home)
 #
-# **Exercise 19.** Move to "far west", scan, and update the belief. The update is another Laplace
+# **Exercise 14.** Move to "far west", scan, and update the belief. The update is another Laplace
 # fit, with the current belief as the **prior**. Compare the realised entropy drop with the
 # prediction.
 #
-# > **Your task — Exercise 19 (homework)** (two lines): `fit1 = laplace(...)` with the new points, starting
+# > **Your task — Exercise 14 (homework)** (two lines): `fit1 = laplace(...)` with the new points, starting
 # > from `wall0.mu`, with `prior=wall0`; then `wall1 = fit1.belief`. Predicted and realised $\Delta H$ should
-# > agree (about 0.95 nats). It needs Exercise 16.
+# > agree (about 0.95 nats). It needs Exercise 11.
 
 # %%
 view = np.asarray(views["far west"])
@@ -1400,7 +1139,7 @@ fit1 = laplace(residual(p), wall0.mu, incidence_sigma(p, b, wall0.mu[0]), jacobi
 wall1 = fit1.belief
 # END SOLUTION
 if wall1 is None or not EX16_DONE:
-    print("Exercise 19 is homework: not done yet (it also needs Exercise 16)")
+    print("Exercise 14 is homework: not done yet (it also needs Exercise 11)")
 else:
     print(f"predicted ΔH = {predicted_gain(wall0, views['far west'])[0]:.3f} nats,  realised ΔH = {wall0.entropy() - wall1.entropy():.3f} nats")
     print(f"alpha sd: {np.degrees(wall0.sd[0]):.4f}° -> {np.degrees(wall1.sd[0]):.4f}°")
@@ -1411,9 +1150,9 @@ else:
 # be computed before the robot moves. That is what makes an expected free energy computable.
 
 # %% [markdown]
-# ## 10. Priced offers on the shared graph (at home)
+# ## 9. Priced offers on the shared graph (at home)
 #
-# Section 9 let one belief choose. A real robot has many beliefs, and a single body to serve them. Each
+# Section 8 let one belief choose. A real robot has many beliefs, and a single body to serve them. Each
 # concept agent knows what *it* would gain from a look; only the controller knows what a trip costs.
 # So the agents publish **offers** in the shared graph and the controller compares them. No agent
 # calls another. The currency is the nat.
@@ -1438,11 +1177,11 @@ else:
 #
 # too small to segment on one side, truncated on the other.
 #
-# **Exercise 20.** Write `view_gain`: the expected entropy drop of one look,
+# **Exercise 15.** Write `view_gain`: the expected entropy drop of one look,
 # $\mathbb E[\Delta H] = P(\text{detect})\cdot\tfrac12\ln\big(|\Lambda+R^{-1}|/|\Lambda|\big)$.
 #
-# > **Your task — Exercise 20 (homework)** (one `return`): `p_detect(size / (2 * r))` times
-# > `info_gain(belief.precision, np.eye(2), sensor_R(c, belief.mu))`. Section 10 needs it: until it is done,
+# > **Your task — Exercise 15 (homework)** (one `return`): `p_detect(size / (2 * r))` times
+# > `info_gain(belief.precision, np.eye(2), sensor_R(c, belief.mu))`. Section 9 needs it: until it is done,
 # > the run in 10.4 prints "not done yet".
 
 # %%
@@ -1465,7 +1204,7 @@ def sensor_R(c, mu):
 
 def view_gain(belief, c, size):
     r = np.hypot(*(np.asarray(c) - belief.mu))
-    # (Exercise 20)
+    # (Exercise 15)
     # BEGIN SOLUTION
     return p_detect(size / (2 * r)) * info_gain(belief.precision, np.eye(2), sensor_R(c, belief.mu))
     # END SOLUTION
@@ -1537,9 +1276,9 @@ class Producer:
 # The offer in hand is re-scored with everything else, every cycle. A challenger takes over only if
 # it is better by more than a **switching margin** $m$, the price of abandoning work under way.
 #
-# **Exercise 21.** Complete `select`: score every feasible offer, find the best, and apply the margin.
+# **Exercise 16.** Complete `select`: score every feasible offer, find the best, and apply the margin.
 #
-# > **Your task — Exercise 21 (homework)**, two places:
+# > **Your task — Exercise 16 (homework)**, two places:
 # > 1. Inside the loop over an affordance's standpoints: `G = LAMBDA * distance - gain + aff.attrs["pragmatic"]`,
 # >    and keep the smallest as `best = (G, c)`.
 # > 2. After the loop: `name`, the affordance with the smallest G; but if the `incumbent` is still among
@@ -1601,12 +1340,12 @@ def select(g, x, incumbent):
 # being served, takes one look at whatever falls within ±45° of that direction. The door's offer is one standpoint
 # in front of it, worth 1.0 nat of preference. Reaching it ends the run.
 #
-# **Exercise 22.** Run the loop. Then, in one plot, trace each affordance's best $\mathbb E[\Delta H]$
+# **Exercise 17.** Run the loop. Then, in one plot, trace each affordance's best $\mathbb E[\Delta H]$
 # against the cycle, and mark who held the robot on each cycle. Find the moment each hand-off happens.
 # What in the code decided it?
 #
-# > **Your task — Exercise 22 (homework)**: run the cell, then plot each affordance's best offer (`trace`
-# > holds one dictionary per cycle) and mark who held the robot. It needs Exercises 20 and 21.
+# > **Your task — Exercise 17 (homework)**: run the cell, then plot each affordance's best offer (`trace`
+# > holds one dictionary per cycle) and mark who held the robot. It needs Exercises 15 and 16.
 
 # %%
 def run_offers(seed=0, lam=None, margin=None, door_value=1.0, max_cycles=60):
@@ -1651,11 +1390,11 @@ def run_offers(seed=0, lam=None, margin=None, door_value=1.0, max_cycles=60):
 
 trace = []
 if view_gain(Gaussian([0.0, 0.0], np.eye(2)), [1.0, 0.0], 0.2) is None:
-    print("Section 10 is homework: Exercise 20 not done yet")
+    print("Section 9 is homework: Exercise 15 not done yet")
 else:
     g_offers, prods_offers, trace = run_offers()
     if not trace:
-        print("Section 10 is homework: Exercise 21 not done yet")
+        print("Section 9 is homework: Exercise 16 not done yet")
     else:
         holders = [tr["holder"] for tr in trace]
         print("who held the robot:", " ".join(h.replace("aff_", "")[0].upper() for h in holders))
@@ -1695,6 +1434,268 @@ ax.set_xlabel("cycle"); ax.set_ylabel("best offer (nats)"); ax.legend(frameon=Fa
 # - Negotiate. A world pose may be infeasible and leaves no vocabulary to say so. An object-relative
 #   request has many resolutions, and the executor can pick one it can actually reach. The thesis puts
 #   the split of knowledge in those words.
+
+# %% [markdown]
+# ## 10. Optional final activity: acquiring the room's shape
+#
+# The room is a belief with a birth of its own: nothing in the first scan says how many walls there
+# are. Yesterday the robot was told which points belonged to the wall, and knew its pose; here it
+# knows neither. (Optional: everything before runs without it.)
+#
+# ### 10.1 Whose frame?
+#
+# The robot has no map, so there is no "world" frame it could report a pose in. The only frame
+# available is its own frame at the moment it starts. That choice is a **gauge**: a convention
+# that no measurement could ever fix, because the data would be identical in any other frame.
+# From here on, the **map frame is the robot's frame at t = 0**. The true starting pose `TRUE0`
+# is used only for grading.
+
+# %%
+rng = np.random.default_rng(0)           # the same scan as always
+scan0 = lidar.scan(world, TRUE0, rng)
+P0 = scan0.points()                      # robot frame at t=0  ==  map frame
+
+fig, ax = plt.subplots(figsize=(5, 4))
+ax.plot(P0[:, 0], P0[:, 1], ".", ms=3, color="crimson")
+draw.robot([0, 0, 0], ax)
+ax.set_aspect("equal"); ax.set_title("what the robot has: one scan, in its own frame")
+
+# %% [markdown]
+# ### 10.2 Which way is the room?
+#
+# Rooms are mostly rectilinear. Each scan point has a local surface normal, which you can estimate
+# from its neighbours. If the room has a dominant direction $\theta_0$, every normal is
+# $\theta_0 + k\pi/2$ for some $k$. Multiplying the angle by 4 maps all four of those onto the same
+# angle, $4\theta_0$, so a **circular mean of $4\varphi_i$** votes for the room's direction without
+# knowing which wall each point is on.
+#
+# **Exercise 18.** Compute $\theta_0 = \tfrac14 \arg \sum_i e^{4 i \varphi_i}$ from the normals
+# provided.
+#
+# > **Your task — Exercise 18 (optional)** (one line): `theta0 = ...`, one quarter of the angle (`np.angle`)
+# > of the sum of `np.exp(4j * phi0[ok0])`. Sections 10.3–10.5 need it.
+
+# %%
+def scan_normals(P, max_gap=0.3):
+    """Normal angle at each point, from its angular neighbours. `ok` is False across depth jumps."""
+    order = np.argsort(np.arctan2(P[:, 1], P[:, 0]))
+    Q = P[order]
+    tangent = np.roll(Q, -1, axis=0) - np.roll(Q, 1, axis=0)
+    ok = np.linalg.norm(tangent, axis=1) < max_gap
+    phi = np.arctan2(tangent[:, 1], tangent[:, 0]) + np.pi / 2
+    return Q, phi, ok
+
+
+Q0, phi0, ok0 = scan_normals(P0)
+theta0 = None
+# BEGIN SOLUTION
+theta0 = np.angle(np.sum(np.exp(4j * phi0[ok0]))) / 4
+# END SOLUTION
+if theta0 is None:
+    print("Section 10 is optional: Exercise 18 not done yet")
+else:
+    print(f"theta0 = {np.degrees(theta0):.2f}°   (truth, for grading: the room axes sit at "
+          f"{np.degrees(se2.wrap(-TRUE0[2])):.2f}° mod 90° in the robot frame)")
+
+# %% [markdown]
+# **Question.** The thesis found that this direction must be **voted over all frames**, never taken
+# from the first scan. Why might the first scan be a bad place to take a gauge from?
+
+# %% [markdown] solution
+# *Answer.* The first scan is one noisy, partial view. If it happens to see mostly one wall, or a
+# piece of oblique furniture, $\theta_0$ is biased, and every wall's Manhattan class inherits that
+# bias. Worse, nothing downstream can correct it: a frame is part of an estimator's *output*, so a
+# wrong frame makes a good fit look like a wrong shape. (A real case, work in progress: a fit with area 23.88 m²
+# against 24.00 true, but aspect ratio 1.344 against 1.500, was a frame error, not a fit error.)
+
+# %% [markdown]
+# ### 10.3 Which points belong to a wall? A band that is derived, not chosen
+#
+# A point belongs to a line when the line explains it better than clutter does. Clutter is uniform
+# over the scan's area $A$. A wall concentrates its points in a strip $L$ long and about $\sigma$
+# wide. The density ratio for a point at distance $r$ from the line is
+#
+# $$ \frac{p_\text{wall}}{p_\text{clutter}} = \frac{A}{L\sqrt{2\pi}\,\sigma}\, e^{-r^2/2\sigma^2}. $$
+#
+# The point is an inlier when this ratio exceeds 1, and it brings $\ln$(ratio) nats of evidence.
+#
+# **Exercise 19.** Write the band half-width $r_\text{max}$ (where the ratio equals 1) and the
+# evidence per point, $\mathrm{gain}(r)$. Evaluate both for $A$ = the scan's bounding area,
+# $L = 4$ m and $\sigma = 2$ cm. Then plot $r_\text{max}$ against $L$ from 0.5 to 20 m.
+#
+# > **Your task — Exercise 19 (optional)** (one `return` in each function): `band_halfwidth`, the $r$ where
+# > the ratio is 1 (solve $\ln(\text{ratio}) = 0$ for $r$); `gain`, $\ln$ of the ratio. The cell prints a
+# > band of about $\pm 3.4\sigma$.
+
+# %%
+A_scan = np.ptp(P0[:, 0]) * np.ptp(P0[:, 1])
+
+
+def band_halfwidth(A, L, sigma=SIGMA):
+    """Where the density ratio is 1."""
+    # BEGIN SOLUTION
+    return np.sqrt(2 * sigma ** 2 * np.log(A / (L * np.sqrt(2 * np.pi) * sigma)))
+    # END SOLUTION
+
+
+def gain(r, A, L, sigma=SIGMA):
+    """Nats of evidence a point at distance r brings to the line (negative: clutter explains it better)."""
+    # BEGIN SOLUTION
+    return np.log(A / (L * np.sqrt(2 * np.pi) * sigma)) - r ** 2 / (2 * sigma ** 2)
+    # END SOLUTION
+
+
+EX8_DONE = band_halfwidth(A_scan, 4.0) is not None and gain(0.0, A_scan, 4.0) is not None
+if not EX8_DONE:
+    print("Section 10 is optional: Exercise 19 not done yet")
+else:
+    print(f"A = {A_scan:.1f} m²;  L = 4 m:  band = ±{band_halfwidth(A_scan, 4.0) * 100:.1f} cm "
+          f"= {band_halfwidth(A_scan, 4.0) / SIGMA:.2f} σ;  a point on the line brings {gain(0, A_scan, 4.0):.2f} nats")
+    Ls = np.linspace(0.5, 20, 100)
+    plt.figure(figsize=(5, 3))
+    plt.plot(Ls, band_halfwidth(A_scan, Ls) / SIGMA)
+    plt.xlabel("wall length L (m)"); plt.ylabel("band half-width (σ)")
+    plt.title("a longer wall must fit each point more closely")
+
+# %% [markdown]
+# The band comes out at about $3\sigma$, close to what anyone would have picked by hand. The
+# derivation adds two things a tuned constant cannot:
+# - the band **narrows as $L$ grows**, because a long wall is a more expensive explanation of any
+#   one point;
+# - each point arrives with its evidence in **nats**, the currency every structural decision will
+#   be priced in.
+#
+# ### 10.4 Four walls
+#
+# **Exercise 20.** For each Manhattan class $k = 0..3$, with normal angle $a_k = \theta_0 + k\pi/2$:
+# 1. initialise $d_k$ as the median of $n(a_k)^\top p$ over the points whose normal is within 15° of
+#    $\pm a_k$ and which lie in front of the robot ($n^\top p > 0$);
+# 2. refine $(\alpha, d)$ with a Laplace fit in which every point is weighted by its
+#    **responsibility** $w = \rho/(1+\rho)$, where $\rho$ is the density ratio. A point with weight
+#    $w$ enters with standard deviation $\sigma/\sqrt{w}$. Re-weight and refit a few times.
+#
+# > **Your task — Exercise 20 (optional)**: in `fit_wall`, two lines, `rho` (the density ratio of each
+# > residual `r`) and `w`; in the loop, two lines, `d0` (the median of `proj[same_class]`) and
+# > `belief, w = fit_wall(Q0, a, d0, A_scan)`. It needs Exercise 18.
+
+# %%
+def line_residual(P):
+    return lambda th: np.cos(th[0]) * P[:, 0] + np.sin(th[0]) * P[:, 1] - th[1]
+
+
+def fit_wall(P, alpha, d, A, iters=5):
+    L = 4.0
+    for _ in range(iters):
+        r = line_residual(P)([alpha, d])
+        w = None
+        # BEGIN SOLUTION
+        rho = A / (L * np.sqrt(2 * np.pi) * SIGMA) * np.exp(-r ** 2 / (2 * SIGMA ** 2))
+        w = rho / (1 + rho)
+        # END SOLUTION
+        if w is None:
+            return None, None
+        use = w > 1e-3
+        fit = laplace(line_residual(P[use]), [alpha, d], SIGMA / np.sqrt(w[use]))
+        alpha, d = fit.belief.mu
+        inl = P[w > 0.5]
+        along = inl @ np.array([-np.sin(alpha), np.cos(alpha)])
+        L = max(np.ptp(along), 0.5) if len(inl) > 2 else L   # the wall's observed length
+    return fit.belief, w
+
+
+walls = [] if theta0 is not None else None
+for k in range(4 if theta0 is not None else 0):
+    a = theta0 + k * np.pi / 2
+    n = np.array([np.cos(a), np.sin(a)])
+    proj = Q0 @ n
+    same_class = ok0 & (np.abs(se2.wrap(2 * (phi0 - a))) < np.deg2rad(30)) & (proj > 0)
+    belief = w = None
+    # BEGIN SOLUTION
+    d0 = np.median(proj[same_class])
+    belief, w = fit_wall(Q0, a, d0, A_scan)
+    # END SOLUTION
+    if belief is None:
+        walls = None
+        break
+    walls.append(belief)
+    print(f"wall {k}: alpha = {np.degrees(belief.mu[0]):8.3f}° ± {np.degrees(belief.sd[0]):.3f}°,"
+          f"  d = {belief.mu[1]:.3f} ± {belief.sd[1] * 1000:.1f} mm,  inliers {int((w > 0.5).sum())}")
+if walls is None:
+    print("Section 10 is optional: Exercise 20 not done yet (it needs Exercise 18)")
+
+# %% [markdown]
+# **Exercise 21.** The polygon is the walls intersected in cyclic order. Build it, map it into the
+# world with the grading-only `TRUE0`, and compute the IoU against the true living room.
+#
+# > **Your task — Exercise 21 (optional)** (one line): `room_est = ...`, an array of the 4 corners,
+# > `intersect(walls[k], walls[(k + 1) % 4])` for `k` in `range(4)`. It needs Exercise 20. The IoU should be
+# > about 0.99.
+
+# %%
+def intersect(w1, w2):
+    A = np.array([[np.cos(w1.mu[0]), np.sin(w1.mu[0])], [np.cos(w2.mu[0]), np.sin(w2.mu[0])]])
+    return np.linalg.solve(A, [w1.mu[1], w2.mu[1]])
+
+
+room_est = None
+if walls is not None:
+    # BEGIN SOLUTION
+    room_est = np.array([intersect(walls[k], walls[(k + 1) % 4]) for k in range(4)])
+    # END SOLUTION
+truth_room = world.room("living").polygon
+if room_est is None:
+    print("Section 10 is optional: Exercise 21 not done yet")
+else:
+    print(f"IoU = {polygon_iou(se2.transform_points(TRUE0, room_est), truth_room):.4f},  area {polygon_area(room_est):.3f} m² (truth 24)")
+    fig, ax = plt.subplots(figsize=(5.5, 4))
+    ax.plot(Q0[:, 0], Q0[:, 1], ".", ms=2, color="crimson")
+    ax.fill(*np.vstack([room_est, room_est[:1]]).T, fc="royalblue", alpha=0.15, ec="royalblue")
+    draw.robot([0, 0, 0], ax); ax.set_aspect("equal"); ax.set_title("the room, from one scan, in the map frame")
+
+# %% [markdown]
+# ### 10.5 The price of a shape
+#
+# Real rooms are not always four walls. The thesis prices every extra edge by **minimum
+# description length**. To transmit an edge you must say which of the four Manhattan directions it
+# takes ($\ln 4$ nats), and where its offset lies among $2R/c$ distinguishable positions, with $R$
+# the sensor range and $c$ the resolution:
+#
+# $$ L_\text{edge} = \ln 4 + \ln(2R/c). $$
+#
+# **Exercise 22.** Compute $L_\text{edge}$ for $R = 12$ m and $c = 5$ cm. Then compute the evidence
+# the **table's south face** would bring if it were proposed as a wall: the sum of `gain(r)` over the
+# points on it (use the true labels this once). Does the MDL price stop the table from becoming a
+# wall?
+#
+# > **Your task — Exercise 22 (optional)**: fit a line to `table_pts` with `laplace` (start from the
+# > direction `theta0 + np.pi / 2`), take the residuals of its points, and sum the positive part of
+# > `gain(r, A_scan, 1.2)` into `evidence`. It needs Exercises 18 and 19. About 82 nats against 7.6.
+
+# %%
+L_edge = np.log(4) + np.log(2 * 12.0 / 0.05)
+table_pts = P0[scan0.labels[scan0.hit] == "table"]
+evidence = None
+if theta0 is not None and EX8_DONE:
+    # BEGIN SOLUTION
+    face = laplace(line_residual(table_pts), [theta0 + np.pi / 2, np.median(table_pts @ [-np.sin(theta0), np.cos(theta0)])], SIGMA)
+    r_face = line_residual(table_pts)(face.belief.mu)
+    evidence = gain(r_face, A_scan, 1.2).clip(min=0).sum()
+    # END SOLUTION
+if evidence is None:
+    print(f"L_edge = {L_edge:.2f} nats.  Section 10 is optional: Exercise 22 not done yet (it needs 18 and 19)")
+else:
+    print(f"L_edge = {L_edge:.2f} nats;  the table face would earn {evidence:.0f} nats from {len(table_pts)} points")
+
+# %% [markdown]
+# **Question.** The table face pays the MDL price many times over, so the price cannot be what
+# keeps furniture out of the room's outline. What evidence *does* tell a table face from a wall?
+
+# %% [markdown] solution
+# *Answer.* **Free space.** Beams pass beside and beyond the table and hit the real wall behind it,
+# so the region behind the "wall" is observed to be empty. A room is a region the robot can see
+# into, not just a set of surfaces. That is why the thesis draws the outline from a grid that
+# counts, per cell, the beams that pass through as well as the beams that stop, and why free floor
+# beyond an edge counts as evidence against that edge.
 
 # %% [markdown]
 # ## Today's lesson
