@@ -142,14 +142,11 @@ public:
         const auto entry = entry_door(room);
         if (const DoorCand* best = best_door(room, doors); best != nullptr)
             return {.cause = promoted ? Cause::Promoted : Cause::MaxTime, .door = best->door, .is_return = false};
-        // a door whose approach is not offered yet is a door that may be about to be found (clean28: born, Done, offered 0.3 s later).
-        // A Return earns no crossing (going back to a known room has no exploration value), so the way out is worth 0 in EVERY room:
-        // any not-yet-offered door with P > 0 beats it (the same comparison as the choice). MaxRoomS bounds the wait.
-        const bool door_coming = std::ranges::any_of(doors, [&](const DoorCand& d)
-                                 { return not d.found and not d.crossed and not crossed_.contains(d.door)
-                                          and d.door != entry.value_or("") and not still_failed(room, d)
-                                          and door_value(d, doors) > 0.0; });
-        if ((remembered_uncrossed > 0 or not doors_are_settled or door_coming) and not timed_out) return {};   // an open door question: leaving for good waits, MaxRoomS bounds it
+        // A door about to be offered (clean28: born, Done, offered 0.3 s later) is door_concept's open question, and door_concept
+        // decides it: `doors_are_settled` is its own statement (`door_questions`). The drive waits while it is not settled and stops
+        // waiting once it is, whatever any single door's P (a disproved P 0.05 door must not stall a room); waiting has no cost in the
+        // model, so no per-door gate of our own. MaxRoomS bounds it.
+        if ((remembered_uncrossed > 0 or not doors_are_settled) and not timed_out) return {};   // an open door question: leaving for good waits, MaxRoomS bounds it
         // ★ THE START ROOM WITH NO DOOR AT ALL is not evidence of a house with one room (clean43, 2026-11-11: the robot started in
         //   room_2, a small room whose shape converged — promoted — before it moved; every door was shut at the start and none was
         //   born yet; the drive read "no uncrossed door anywhere" and ended the tour DONE 5 s in). Every other room has at least the
@@ -171,19 +168,18 @@ public:
 
     /// ★ EVENT-DRIVEN, one rule. A passage in flight (a Return or a door) that has not committed to its doorway is reconsidered ONLY when
     /// a door EVENT happened since the last decision/reconsideration: a door newly found (offered), re-born (new node id), or newly
-    /// offering a step. Drift of p or of a distance is not evidence about which door to take (the straight-line distance even grows
+    /// offering a step (a step withdrawn and offered again counts: door_concept changed its offer, the same event DoorEvidence.step_offered
+    /// uses to lift a failure; a near-tie can flip on such a poll, rarely, and only toward a strictly better door). Drift of p or of a distance is not evidence about which door to take (the straight-line distance even grows
     /// while the route bends; a poll-level comparison would flip between near-equal doors on pose jitter). No switching constant.
     /// On an event: a Return is worth 0 (no crossing), so any candidate door with p > 0 supersedes it (explore_tour11: DOOR_0 born
     /// 2.6 s after the Return was decided); a door in flight is superseded only by a STRICTLY greater door_value.
-    [[nodiscard]] std::optional<Decision> reconsider(const std::string& room, const std::string& in_flight, const std::vector<DoorCand>& doors)
+    [[nodiscard]] std::optional<Decision> reconsider(const std::string& room, const std::string& in_flight, const std::vector<DoorCand>& doors, bool in_flight_is_return)
     {
         if (not observe(room, doors)) return std::nullopt;
         const DoorCand* best = best_door(room, doors);
         if (best == nullptr or best->door == in_flight) return std::nullopt;
-        const auto entry = entry_door(room);
         const auto cur = std::ranges::find(doors, in_flight, &DoorCand::door);
-        const bool is_return = entry.has_value() and in_flight == *entry;
-        const double v_cur = (is_return or cur == doors.end()) ? 0.0 : door_value(*cur, doors);
+        const double v_cur = (in_flight_is_return or cur == doors.end()) ? 0.0 : door_value(*cur, doors);
         if (not (door_value(*best, doors) > v_cur)) return std::nullopt;
         return Decision{.cause = Cause::Promoted, .door = best->door, .is_return = false};
     }
