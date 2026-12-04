@@ -522,6 +522,8 @@ private:
     std::uint64_t room_look_node_ = 0;                 ///< the place the look is running at (0 = none): logs start / end once
     std::optional<rc::look::EntryLook> room_look_entry_;   ///< the entry look in progress (nullopt = none)
     rc::look::TurnBudget room_look_entry_budget_;      ///< the entry look's turn budget (2 pi)
+    bool room_look_entry_turning_ = false;             ///< an entry-look order is running (the budget observes only then)
+    std::uint64_t room_look_refused_node_ = 0;         ///< m4: the place whose look was refused before it started (logged once)
     void sync_room_look(const ControllerWorldModel &world_model, std::uint64_t timestamp_ms,
                         const std::optional<std::vector<Eigen::Vector2f>> &polygon);
     [[nodiscard]] bool is_room_place(const ControllerTargetInfo &target) const;
@@ -533,8 +535,13 @@ public:
                                                      float tol_xy, float tol_yaw);
     /// The ENTRY look's next in-place turn (rad, + = CCW), or nullopt with `why` it ends. `first` starts a new entry look.
     /// `tol` = the pivot's own completion tolerance (RelativeMotion::Params::yaw_tol_rad).
-    [[nodiscard]] std::optional<double> room_entry_next(double tol, bool first, std::string &why);
-    void room_entry_end() { room_look_entry_.reset(); }
+    [[nodiscard]] std::optional<double> room_entry_next(double tol, bool first, const rc::look::EntryLook::ClearFn &clear, std::string &why);
+    /// The order last issued ended: completed, or refused / failed (its direction is then blocked from this spot).
+    void room_entry_ended(double order, bool completed) { if (room_look_entry_.has_value()) room_look_entry_->ended(order, completed); room_look_entry_turning_ = false; }
+    /// An order is running: the turn budget observes the held heading only now (review m2).
+    void room_entry_turning() { room_look_entry_turning_ = true; }
+    void room_entry_end() { room_look_entry_.reset(); room_look_entry_turning_ = false; }
+    [[nodiscard]] int room_entry_orders() const { return room_look_entry_.has_value() ? room_look_entry_->orders() : 0; }
     [[nodiscard]] double room_look_unseen_m() const { return room_look_.uncovered_length(); }
 private:
     // Is a standpoint chosen earlier still usable against the map as it stands NOW? The residual field

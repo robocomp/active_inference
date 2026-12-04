@@ -5039,7 +5039,7 @@ void ControllerSession::sync_room_look(const ControllerWorldModel &world_model, 
         room_look_rig_ = room_look_rig_at(*rp);
         const auto cam = room_look_rig_->cam(room_look_rig_->theta);
         room_look_.add(cam, room_look_sigma_);
-        if (room_look_entry_.has_value()) room_look_entry_budget_.observe(cam.heading);
+        if (room_look_entry_.has_value() and room_look_entry_turning_) room_look_entry_budget_.observe(cam.heading);   // m2: only while turning
         if (room_look_node_ != 0) room_look_place_budget_.observe(cam.heading);
     }
 }
@@ -5058,18 +5058,20 @@ bool ControllerSession::is_room_place(const ControllerTargetInfo &target) const
            and target.parent_node_id == room_look_room_id_ and not wants_final_facing(target);
 }
 
-std::optional<double> ControllerSession::room_entry_next(double tol, bool first, std::string &why)
+std::optional<double> ControllerSession::room_entry_next(double tol, bool first, const rc::look::EntryLook::ClearFn &clear, std::string &why)
 {
     if (first)
     {
         room_look_entry_.emplace();
         room_look_entry_budget_.reset();
-        if (room_look_rig_.has_value()) room_look_entry_budget_.observe(room_look_rig_->cam(room_look_rig_->theta).heading);
+        room_look_entry_turning_ = false;
     }
     if (not room_look_entry_.has_value()) { why = "no entry look in progress"; return std::nullopt; }
     if (not room_look_rig_.has_value()) { why = "no camera model or no pose this cycle"; return std::nullopt; }
     if (not room_look_.has_polygon()) { why = "the room has no polygon yet"; return std::nullopt; }
-    return room_look_entry_->next(room_look_.plan(*room_look_rig_, room_look_sigma_), tol, room_look_entry_budget_, why);
+    room_look_entry_budget_.last.reset();   // the next order's turning is measured from where it starts
+    return room_look_entry_->next(room_look_.options(*room_look_rig_, room_look_sigma_), room_look_.covered_length(), clear, tol,
+                                  room_look_entry_budget_, why);
 }
 
 std::optional<float> ControllerSession::room_look_for(const ControllerTargetInfo &target, const Eigen::Vector2f &robot_pos,
@@ -5087,9 +5089,19 @@ std::optional<float> ControllerSession::room_look_for(const ControllerTargetInfo
     };
     if (not is_room_place(target)) return std::nullopt;
     if ((robot_pos - target.room_pos).norm() > tol_xy) return std::nullopt;   // M6: both regimes, the place's own arrival distance
-    if (params_ != nullptr and not params_->goal_facing_yaw_enabled) return end("GoalFacingYawEnabled=false");   // the kill switch over every terminal turn
-    if (not room_look_rig_.has_value()) return end("no camera model");
-    if (not grid_planner_.can_turn_here(target.room_pos)) return end("the body cannot turn at the place");
+    // m4: a look refused before it starts is said once per place
+    const auto refused = [&](const std::string &why) -> std::optional<float>
+    {
+        if (room_look_node_ != target.node_id and std::exchange(room_look_refused_node_, target.node_id) != target.node_id)
+        {
+            std::println("[room-look] '{}': no place look — {}", target.node_name, why);
+            return std::nullopt;
+        }
+        return end(why);
+    };
+    if (params_ != nullptr and not params_->goal_facing_yaw_enabled) return refused("GoalFacingYawEnabled=false");   // the kill switch over every terminal turn
+    if (not room_look_rig_.has_value()) return refused("no camera model");
+    if (not grid_planner_.can_turn_here(target.room_pos)) return refused("the body cannot turn at the place");
     if (room_look_place_budget_.spent()) return end("a full turn: every heading has been faced");
     const auto cam = room_look_rig_->cam(room_look_rig_->theta);
     const auto aim = room_look_gaze_.step(room_look_.look_heading(*room_look_rig_, room_look_sigma_,
