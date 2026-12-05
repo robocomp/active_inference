@@ -240,6 +240,88 @@ SideOn side_on(float sigma_off, float sigma_dir, std::uint64_t seed, int n_updat
     return r;
 }
 
+// --known-failure gn_cap_axis_loss (WD3 re-review 1, Important; the "GN-cap axis loss", to be fixed TOGETHER WITH the GN-capping work
+// on the post-12-02 owner list). The room-axis prior enters ONCE per instance (CountableBelief::axis_prior_added_), but the flag is
+// set after the first admissible camera update WHETHER OR NOT that update converged. A capped update keeps P = P̄ (the engine discards
+// the information it carried), so the axis never reaches P and, the flag being set, never re-enters: for the instance's life its yaw
+// has no room-relative prior (WD3 removed the parallel term, so the axis is the only one). In-sample this is S08 nightstand_12
+// (WD3 fix round 2: its first update caps; yaw e²/P 14.3 → 39.3). The N2 bookkeeping ("committed only when absorbed") covers the wall
+// priors and not the axis; its obvious port was probed and flips nightstand_13 by 132° (the re-entry counts the axis pull on the mean
+// twice), so it is NOT applied here.
+// Scene: the side-on body of case (5) with the room axis staged (axis 0, 4-fold), whose FIRST update caps (I7's mismatch; a
+// precondition, checked). Twin: a copy of the instance taken after that capped update with the flag cleared, so the axis re-enters on
+// its next CONVERGED update (the scene caps intermittently, case (5)); both then see the same frames, 6 updates. Requirement (one
+// named check, axis_in_P_after_cap): the instance holds the axis's yaw information, its P_yy equals the twin's within 1e-2 relative.
+// Today the instance's is 73 % larger: σ_yaw 0.0441 vs 0.0336 rad, and 0.0336 = (0.0441⁻² + σ_axis⁻²)^(−1/2), the axis exactly.
+// Preconditions (any failure ⇒ "FAILS DIFFERENTLY"): the recorded seed is the first to cap its first update; the flag reads set after
+// it; the instance converges at least once and the twin absorbs the axis; the twin's P_yy is smaller by > 1e-2 (the axis informs).
+#define GN_CAP_AXIS_RECORDED_SET "axis_in_P_after_cap"
+#define GN_CAP_AXIS_RECORDED_SEED 300u   // the first capping seed (recorded: sigma_yaw 0.04411 instance vs 0.03357 twin = 1/sqrt(1/0.0441^2 + 1/sigma_axis^2))
+static int gn_cap_axis_loss(bool known_failure)
+{
+    const Truth t{2.0f - 0.03f - 0.5f * kW, -1.0f, 0.0f};
+    const auto mk = [&](const CountableBelief& b, std::mt19937_64& rng)
+    {
+        CountableFrame f;
+        f.points = front_points(t, rng);
+        f.R.assign(f.points.size(), kSigmaN * kSigmaN);
+        f.z_top_obs = kH;
+        WallRef w;
+        w.ok = true; w.p = Eigen::Vector2f(2.0f, b.state().cy); w.n = Eigen::Vector2f(-1.0f, 0.0f); w.sigma_m = kSigmaM; w.length_m = 3.0f;
+        w.room = 1; w.edge = 1;
+        w.along_m = (w.p - Eigen::Vector2f(2.0f, -1.5f)).dot(Eigen::Vector2f(w.n.y(), -w.n.x()));
+        f.wall = w;
+        f.room_polygon = kRoom;
+        f.room_axis_ok = true; f.room_axis = 0.0f;
+        f.sigma_pose = Eigen::Vector3d(1e-10, 1e-10, 0.0).asDiagonal();
+        f.robot_xy = Eigen::Vector2f(t.cx, t.cy - 2.0f);
+        f.camera_xy = f.robot_xy;
+        return f;
+    };
+    // the first seed (from 300, as case (5)) whose first update caps; none in 64 ⇒ the precondition is lost
+    for (std::uint64_t seed = 300; seed < 364; ++seed)
+    {
+        std::mt19937_64 rng(seed);
+        CountableBelief b(CountableBeliefState{t.cx + 0.02f, t.cy - 0.02f, kH, kW, kD, 0.035f}, params());
+        b.set_room_interior(kInterior);
+        b.update(mk(b, rng));
+        if (b.last_gn_converged()) continue;
+        const bool flag_after_cap = b.axis_prior_added();
+        // the twin: the same instance with the flag cleared until one of its updates CONVERGES (then the axis is in its P, entered
+        // once); both then see the same frames. 6 more updates (the scene caps intermittently, case (5): 72/100 converge).
+        CountableBelief twin = b;
+        twin.set_axis_prior_added(false);
+        bool twin_absorbed = false;
+        int conv_b = 0;
+        for (int k = 0; k < 6; ++k)
+        {
+            std::mt19937_64 rng_t = rng;
+            b.update(mk(b, rng));
+            if (not twin_absorbed) twin.set_axis_prior_added(false);
+            twin.update(mk(twin, rng_t));
+            twin_absorbed = twin_absorbed or (twin.last_gn_converged() and twin.axis_prior_added());
+            conv_b += b.last_gn_converged();
+        }
+        const double Pb = b.covariance()(5, 5), Pt = twin.covariance()(5, 5);
+        const bool conv2 = twin_absorbed and conv_b > 0;
+        std::printf("  gn_cap_axis_loss: seed %llu: first update CAPPED, axis flag after it %d; 6 more updates (instance %d converged, "
+                    "twin absorbed the axis %d): sigma_yaw instance %.5f rad, twin %.5f rad (rel %.3e); yaw %.4f / %.4f\n",
+                    (unsigned long long)seed, int(flag_after_cap), conv_b, int(twin_absorbed), std::sqrt(Pb), std::sqrt(Pt), (Pb - Pt) / Pt,
+                    b.state().yaw, twin.state().yaw);
+        std::set<std::string> failed;
+        if (not (std::abs(Pb - Pt) <= 1e-2 * Pt)) { failed.insert("axis_in_P_after_cap"); std::printf("  check 'axis_in_P_after_cap' fails\n"); }
+        const bool pre = flag_after_cap and conv2 and Pt < Pb * (1.0 - 1e-2) and seed == GN_CAP_AXIS_RECORDED_SEED;
+        const std::set<std::string> recorded{GN_CAP_AXIS_RECORDED_SET};
+        if (not known_failure) return 0;
+        if (failed.empty()) std::printf("known failure gn_cap_axis_loss: PASSES — the axis survives a capped update; make it active\n");
+        else if (not pre) std::printf("known failure gn_cap_axis_loss: FAILS DIFFERENTLY (a precondition no longer holds, or the capping seed moved) — investigate\n");
+        else if (failed == recorded) std::printf("known failure gn_cap_axis_loss (GN-cap axis loss): still failing as recorded\n");
+        return (pre and failed == recorded) ? 0 : 1;
+    }
+    std::printf("known failure gn_cap_axis_loss: FAILS DIFFERENTLY (no seed in 300..363 caps its first update) — investigate\n");
+    return 1;
+}
+
 // --known-failure side_on (review I7, parked; WD3 — it replaces fix round 2's side_on_conv): the requirement of case (5) on a side-on
 // body. It fails today because the attachment's stand-off acts through back_centre of a SIDE-ON body (I7): it turns the box a quarter
 // (nothing resists it since WD3 removed the parallel term), and its energy's θ-gradient differs from the one the GN uses (measured
@@ -254,6 +336,8 @@ static bool g_known_failure_side_on = false;
 int main(int argc, char** argv)
 {
     g_known_failure_side_on = argc > 2 and std::string(argv[1]) == "--known-failure" and std::string(argv[2]) == "side_on";
+    if (argc > 2 and std::string(argv[1]) == "--known-failure" and std::string(argv[2]) == "gn_cap_axis_loss")
+        return gn_cap_axis_loss(true);
     const WallLinePrior lp02 = wall_line_prior(double(kSigmaM) * kSigmaM, double(kSigmaM) * kSigmaM, kL);
     const float sigma_a = kSigmaAlign;
     std::printf("wall_direction_test: stand-in corner sigma %.3f m, L %.1f m -> sigma_off %.4f m, sigma_dir %.5f rad; class alignment %.5f rad\n",

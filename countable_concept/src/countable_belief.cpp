@@ -760,7 +760,10 @@ void CountableEngineModel::accumulate_extra(const State& s, const Frame& f, Mat6
 // the staged outline, which carries the staged wall's direction error φ; marginalising φ makes the prior's yaw variance σ_axis² + var φ,
 // so the reported yaw carries the wall-direction error that the retired parallel term used to carry (no new constant). ⚠ The axis is
 // the whole outline's, read here as the staged wall's direction: exact for a room whose walls share one direction error, an
-// over-statement of the axis error when the edges' errors are independent (the axis then averages them).
+// over-statement of the axis error when the edges' errors are independent (the axis then averages them). It also over-states the
+// COUPLING (WD3 re-review 1): tied to ONE wall's φ, anything that moves φ̂ (the stand-off through its lever, the containment) turns
+// the inferred axis, and so the yaw, by that wall's whole move; an averaged axis would move by that wall's share only. Bounded by σ_φ
+// (≈ 0.4° at the corner stand-in), a note, not a defect — the plausible route of the in-sample nightstand rms 3.59° → 4.15°.
 void CountableEngineModel::accumulate_axis_prior(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
 {
     const bool admissible = not f.points.empty() and not f.lidar_only;

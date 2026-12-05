@@ -163,6 +163,34 @@ int main()
         std::filesystem::remove(tmp);
         // and the shipped configs no longer set it (each loaded above without a refusal)
     }
+    // WD3 fix round 3 (re-review 1, M6): a class MANIFEST that still declares [prior.attachment] parallel_precision is refused too,
+    // naming the key. A temp tree <tmp>/nightstand_concept (cwd) + <tmp>/common/concept_manifest/nightstand.concept.toml = the shipped
+    // manifest with the key put back into [prior.attachment]; the nightstand's own config (it names the class). The shipped manifest
+    // loads (above) without a refusal.
+    {
+        const auto root = std::filesystem::temp_directory_path() / "wd3_retired_manifest_key";
+        std::filesystem::remove_all(root);
+        std::filesystem::create_directories(root / "nightstand_concept" / "etc");
+        std::filesystem::create_directories(root / "common" / "concept_manifest");
+        const auto repo = std::filesystem::path(REPO_DIR);
+        std::ifstream in(repo / "common" / "concept_manifest" / "nightstand.concept.toml");
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto at = text.find("[prior.attachment]\n");
+        CHECK(at != std::string::npos);
+        text.insert(at + 19, "parallel_precision = 200.0\n");
+        { std::ofstream out(root / "common" / "concept_manifest" / "nightstand.concept.toml"); out.imbue(std::locale::classic()); out << text; }
+        std::filesystem::copy_file(repo / "nightstand_concept" / "etc" / "config.toml", root / "nightstand_concept" / "etc" / "config.toml");
+        std::filesystem::current_path(root / "nightstand_concept");
+        ConfigLoader cl;
+        cl.load("etc/config.toml");
+        std::string why;
+        try { (void) rc::load_countable_config(cl); }
+        catch (const std::exception& e) { why = e.what(); }
+        std::printf("retired manifest key: %s\n", why.empty() ? "NOT refused" : why.c_str());
+        CHECK(why.find("parallel_precision") != std::string::npos and why.find("retired") != std::string::npos);
+        std::filesystem::current_path(repo / "nightstand_concept");
+        std::filesystem::remove_all(root);
+    }
     std::printf(bad ? "config_load_test FAILED (%d)\n" : "config_load_test OK\n", bad);
     return bad ? 1 : 0;
 }

@@ -352,6 +352,10 @@ add_test(NAME wall_direction_test COMMAND wall_direction_test)
 # (review I7: the stand-off acting through back_centre of a side-on body). Passes only on the exact "still failing as recorded" line.
 add_test(NAME wall_direction_known_failure_side_on COMMAND wall_direction_test --known-failure side_on)
 set_tests_properties(wall_direction_known_failure_side_on PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
+# WD3 fix round 3 (re-review 1, Important): the GN-cap axis loss — a capped first update loses the room-axis prior for the instance's
+# life (axis_prior_added_ set regardless of convergence). Owner list: fix together with the GN-capping work.
+add_test(NAME wall_direction_known_failure_gn_cap_axis_loss COMMAND wall_direction_test --known-failure gn_cap_axis_loss)
+set_tests_properties(wall_direction_known_failure_gn_cap_axis_loss PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
 # CW1 fix round 3: the brief's side-on requirement (ii) on the parked items, registered as EXPECTED failures. WD1 fix round 2: they
 # pass only on the program's own "still failing as recorded" line (the exact set of named checks that fails), so a crash, a different
 # failure or a fix each FAIL the ctest entry — not WILL_FAIL's "any non-zero exit". Review I7 (M5 resolved; WD3 removed the parallel term).

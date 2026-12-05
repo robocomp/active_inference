@@ -229,11 +229,13 @@ HoodConfig load_hood_config(const ConfigLoader& cfg)
             "back face parallel to the wall (width-axis · wall-normal → 0)");
     // WD3 (owner 2026-12-04 "Remove it"; WD3 fix round 1, review I1): countable_concept removed this term and its yaw is now the class
     // room-axis prior. THIS legacy agent has no room-axis prior, so removing the term here would leave its yaw with no room-relative
-    // prior at all (the hood once sat 9° off its wall, drifting, without it). That is the structural reason it was NOT removed here;
-    // an owner ruling is pending (port the room-axis prior, or run the class on countable_concept). Until then it is never silent:
+    // prior at all (the hood once sat 9° off its wall, drifting, without it). That is the structural reason it was NOT removed here.
+    // DECIDED (controller ruling, WD3 fix round 2): this legacy binary is NOT launched by default — concept_agents.sh runs the class on
+    // countable_concept (etc/countable.toml); it keeps the term, and is deleted in the one-code-path step. When it does run, it says so:
     if (out.ai2_wall_parallel_precision > 0.0f)
         std::print("[WD3] ★ hood_concept (legacy agent): the wall-parallel yaw term is STILL ACTIVE (HoodModel.AI2WallParallelPrecision = {}, "
-                   "λ = (L/σ_wall)²) — retired in countable_concept; kept here pending an owner ruling (no room-axis prior to replace it)\n",
+                   "λ = (L/σ_wall)²) — retired in countable_concept; this legacy binary keeps it (no room-axis prior), is NOT launched by default "
+                   "(the class runs on countable_concept), and is deleted in the one-code-path step\n",
                    out.ai2_wall_parallel_precision);
     out.ai2_wall_reach_m            = getf("HoodModel.AI2WallReachM", 0.15f,
             "gap scale over which the flush hypothesis loses its weight");

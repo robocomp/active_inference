@@ -249,7 +249,10 @@ static void prior_added_once()
     std::printf("  prior_added_once: after LiDAR-only wall latent=%d axis=%d  |Id_th| %.3e\n", int(b.wall_latent_set()), int(b.axis_prior_added()), n0);
     CHECK(b.wall_latent_set() and not b.axis_prior_added());
     CHECK(n0 == 0.0f);
+    CountableBelief nx = b;                            // the twin: the same frame with no room axis staged
+    CountableFrame fn_noaxis = fn; fn_noaxis.room_axis_ok = false;
     b.update(fn);
+    nx.update(fn_noaxis);
     const Mat6 I0 = b.dbg_Id_th();
     std::printf("  prior_added_once: camera, no wall: wall=%d axis=%d  Id_th(1,1) %.3e (flush)  Id_th(5,5) %.3e (axis)  |Id_th| %.3e\n",
                 int(b.wall_latent_set()), int(b.axis_prior_added()), I0(1, 1), I0(5, 5), I0.norm());
@@ -258,6 +261,13 @@ static void prior_added_once()
     // through the wall direction latent (persistent_engine.h kAxis). So the θ-only channel holds nothing here, and the flag says the
     // axis entered on this (first admissible camera) update.
     CHECK(I0.norm() == 0.0f);
+    // WD3 fix round 3 (re-review 1, minor): and the axis channel DID put information on yaw: the posterior yaw variance is below the
+    // twin's (the same update without the room axis), both converged.
+    const double pyy_axis = b.covariance()(5, 5), pyy_none = nx.covariance()(5, 5);
+    std::printf("  prior_added_once: posterior sigma_yaw with the axis %.5f rad, without %.5f rad (conv %d/%d)\n", std::sqrt(pyy_axis),
+                std::sqrt(pyy_none), int(b.last_gn_converged()), int(nx.last_gn_converged()));
+    CHECK(b.last_gn_converged() and nx.last_gn_converged());
+    CHECK(pyy_axis < pyy_none * (1.0 - 1e-2));
     b.update(fc);
     const Mat6 I1 = b.dbg_Id_th();
     // F1.4: the wall priors are the wall latent's, entered ONCE in their own channel at the first association — not θ-only.
