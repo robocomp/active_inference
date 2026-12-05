@@ -18,6 +18,7 @@
 
 #pragma once
 #include <cstdint>
+#include "../capture_clock/capture_clock.h"   // rc::capture::SceneTime (ET1)
 
 #include <algorithm>
 #include <chrono>
@@ -59,7 +60,7 @@ inline void fill_cov(BeliefCard& c, const Matrix& S, int N)
 // otherwise the ages in one pass disagree with each other by the time the loop takes.
 template <class Instance>
 inline void fill_scalars(BeliefCard& c, const Instance& inst,
-                         std::chrono::steady_clock::time_point now, std::uint64_t capture_now_ms = 0)
+                         std::chrono::steady_clock::time_point now, const rc::capture::SceneTime* scene = nullptr)
 {
     // Two instance shapes for the FE readout. bottle keeps `prev_free_energy`, seeded to FLT_MAX rather than 0:
     // pass NaN before the first fit so the gauge reads "-" instead of a nonsense 3.4e38.
@@ -85,12 +86,14 @@ inline void fill_scalars(BeliefCard& c, const Instance& inst,
         c.s.p_exists = inst.existence.p_exists();
     }
     // A belief never touched has no age — reported as -1 rather than as "now", which would read as fresh.
-    // ET1 (countable_concept): an instance with a CAPTURE-time belief clock reports its age in capture time (the scene's latest
-    // capture, `capture_now_ms`, minus the instant the belief was last predicted to); the others keep their wall-clock touch.
-    if constexpr (requires { inst.belief_clock.ms; })
-        c.s.age_s = (inst.belief_clock.ms == 0 or capture_now_ms == 0)
-                  ? -1.0f
-                  : float(double(capture_now_ms > inst.belief_clock.ms ? capture_now_ms - inst.belief_clock.ms : 0) * 1e-3);
+    // ET1 (countable_concept): an instance with a scene-time belief clock reports its age in scene time (its raw stamp to the newest
+    // stamp of any stream, through the current mapping; −1 when unknown); the others keep their wall-clock touch.
+    if constexpr (requires { inst.belief_clock.wall; })
+    {
+        const double a = (scene and inst.belief_clock.wall != 0 and inst.belief_clock.epoch == scene->epoch)
+                       ? scene->since(inst.belief_clock.wall) : -1.0;
+        c.s.age_s = float(a);
+    }
     else
         c.s.age_s = inst.last_belief_touch.time_since_epoch().count() == 0
                   ? -1.0f

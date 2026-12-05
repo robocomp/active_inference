@@ -357,7 +357,8 @@ private:
     Eigen::Vector3f prev_cam_pos_  = Eigen::Vector3f::Zero();
     Eigen::Vector3f prev_cam_fwd_  = Eigen::Vector3f::UnitY();
     bool            have_prev_cam_ = false;
-    std::uint64_t   prev_cam_ms_ = 0;          // ET1: the capture-time instant of the previous ego-motion sample
+    std::uint64_t   prev_cam_ms_ = 0;          // ET1: the RAW stamp (scene's newest) of the previous ego-motion sample
+    std::uint32_t   prev_cam_epoch_ = 0;       // ... and its scene-time epoch
     rc::capture::SceneTime scene_;             // ET1: scene time (the producer's sim rate + the scene's "now"; set_scene_clock)
 
     std::unordered_map<std::uint64_t, CountableInstance> instances_;

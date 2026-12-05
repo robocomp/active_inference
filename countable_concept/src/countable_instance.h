@@ -213,7 +213,8 @@ struct CountableInstance
     // ── Consumers' channels beyond the common set (K2b: what the legacy chair agent published) ───────────────────────────
     rc::pragmatic::ObjectApproach approach;                    // aff_<name>_approach (Concept.ApproachEnabled)
     rc::appearance::AppearanceBelief appearance;               // colour (Concept.AppearanceEnabled); never read by the fit
-    std::uint64_t last_appearance_ms = 0;   // ET1: capture time (ms) the colour was last aged to (K2b drift)
+    std::uint64_t last_appearance_ms = 0;   // ET1: RAW stamp the colour was last aged to (K2b drift; interval via scene time)
+    std::uint32_t last_appearance_epoch = 0;
     rc::thumbs::ThumbSet thumbs;                               // the best crop per viewing angle (Concept.ThumbnailsEnabled)
     // The identity link (changed object, Concept.ChangedObjectEnabled): "I believe this is <remembered object>, p". 0 = none.
     std::uint64_t link_uid = 0;

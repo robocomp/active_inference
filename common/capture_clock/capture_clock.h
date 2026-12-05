@@ -1,6 +1,6 @@
 // common/capture_clock/capture_clock.h — ONE time base for every elapsed-time quantity of an agent: SCENE time. SHARED, DSR-free.
 //
-// ET1 (shared-engine; owner rulings 12-05, fix rounds 1-2). Every per-step quantity of the object engine — process noise, the
+// ET1 (shared-engine; owner rulings 12-05, fix rounds 1-3). Every per-step quantity of the object engine — process noise, the
 // permanence jump probability, the volatility memory, stale aging, birth and removal evidence, the settled run and the cooldown —
 // runs on the time of the SCENE, never on the agent's steady clock.
 //
@@ -8,14 +8,16 @@
 // robot node's robot_current_speed_timestamp) are the PRODUCER's WALL clock — under Webots, not sim time. The producer ships the sim
 // clock beside the twist (robot_current_speed_sim_timestamp, robot_current_speed_simulated), so scene time is the wall stamp mapped
 // through SimClockRate (consecutive (wall, sim) samples; the identity on real hardware). Every duration below is taken between
-// MAPPED stamps (SceneTime::map); the raw stamps stay what RT pinning reads.
+// two RAW stamps through the CURRENT mapping (SceneTime::interval_s — never a stored mapped stamp, the try68 rule); the raw stamps
+// are also what RT pinning reads.
 //
 // Pieces, small on purpose, read by the engine plumbing, the shared tracker's birth evidence and PMB alike:
 //   SimClockRate  — wall → producer sim clock by consecutive twist samples (moved here from common/rt_twist, which aliases it).
-//   StreamClock   — ONE stream's raw scene Δt (its own last stamp). A repeat (the same stamp) and an out-of-order stamp (older than
-//                   the last) both return 0 and are COUNTED separately — a channel never reads another channel's stamps (N1).
-//   SceneClock    — the latest scene stamp of any stream (frames, sweeps, odometry): scene time's "now" for the sites with no fresh
-//                   frame of their own (stale aging, agent-side timeouts). Advances only with stamps: a paused simulator ages nothing.
+//   SceneTime     — the mapping's state (unknown / hardware / simulated, an epoch per (re)start) and scene time's "now" (the newest
+//                   RAW stamp of any stream: frames, sweeps, odometry). Stamps are stored RAW; every interval goes through the CURRENT
+//                   mapping (fix round 3, C-a: the try68 rule). Unknown ⇒ no interval at all. A paused simulator ages nothing.
+//   StreamClock   — ONE stream's scene Δt between its own captures. A repeat and an out-of-order stamp both return 0 and are COUNTED
+//                   separately — a channel never reads another channel's stamps (N1).
 //   LookAcf       — the detector's MEASURED within-cell autocorrelation of its detect/miss verdicts, r(Δt), by scene time
 //                   (common/concept_manifest/mask_acf_by_time.csv; mask_detection_table.h loads it).
 //   LookHistory   — one object's looks on ONE channel: what each new look is worth (N_eff, see below).
@@ -36,6 +38,17 @@
 // re-entry pairs that would measure longer gaps are 0-4 per class (unmeasurable), and holding is the reading that claims no
 // decorrelation the data does not show. The equal-weight N_eff can dip when a look is nearly a repeat; the span is then 0 (a look
 // never subtracts) and the nominal-look count resumes from the highest u reached.
+// Fix round 3 (I-a): every counted threshold is ALSO a threshold in effective independent looks — at unit weight, accumulating
+// nominal looks to `count` is exactly reaching N_eff* = LookAcf::n_nom(count) (u is N_nom⁻¹ of N_eff), so the agents log N_eff* per
+// class and keep accumulating `span`. The weighted accumulations (birth quality, the debounce's p_detect) stay in nominal looks: a
+// weighted sum of independent looks Σ w·d_eff against N_eff* is UNREACHABLE on the persistent classes (N_eff saturates near 1/r_∞,
+// so N_eff*/w can exceed it — table, quality 0.8: never born), while Σ w·span reaches count/w as BASE did. `d_eff` is exposed for a
+// consumer (PMB) that works in independent looks.
+// ⚠ What the measured ACFs then imply, per class (the ET1 report's table): where r is FLAT beyond the first bin (table, hood,
+// nightstand, refrigerator: r(0.1) ≈ r(0.2) ≈ … ), N_eff ≈ n / (1 + (n − 1)·c) depends on the NUMBER of looks, not on their spacing —
+// the measured ACF says each frame carries an independent (nugget) part, so a slower stream reaches a threshold later. That is the
+// measurement's answer, not rate invariance. Above 10 Hz everything rests on r BELOW 0.1 s, which is NOT measured (the first bin is
+// centred at 0.1 s; r(0) = 1 and linear to it is an interpolation): behaviour above ~10 Hz is unmeasured.
 #pragma once
 
 #include <algorithm>
@@ -44,34 +57,46 @@
 #include <deque>
 #include <limits>
 #include <vector>
+#include <algorithm>
 
 namespace rc::capture
 {
 
-// ── wall → producer sim clock (verbatim from common/rt_twist, Task 9; rt_twist.h now aliases this) ─────────────────────────────
+// ── wall → producer sim clock (moved from common/rt_twist, Task 9; rt_twist.h aliases this) ─────────────────────────────────────
 // sim_at(wall) maps a WALL instant onto the producer's sim clock by the last two samples: sim_last + (wall − wall_last)·r, r = Δsim/Δwall
-// between those two CONSECUTIVE samples (a pause is Δsim = 0, so nothing is integrated). Unobserved (real hardware) ⇒ the identity.
-// A restart (sim stepping back) re-anchors.
+// between those two CONSECUTIVE samples (Task 9 fix round 1: a trailing 30 s rate kept integrating at 0.94 through a PAUSED simulator,
+// whose last twist sample still says the robot is moving; between consecutive samples a pause is Δsim = 0, so nothing is integrated).
+// Unobserved (real hardware) ⇒ the identity. A restart (sim stepping back) re-anchors; observe() returns true on it (ET1, additive).
+// ★interval_s maps BOTH ends by the CURRENT samples, so it is never negative and never frozen by when the earlier instant was mapped
+// (fix round 2, try68: an anchor created before the first sample stored its stamp mapped by the identity, on the WALL epoch, and every
+// later interval against the sim clock came out 0 — the anchor was never predicted). ★Never store a MAPPED stamp: store the raw wall
+// stamp and take intervals through interval_s (ET1 fix round 3 re-learned this: SceneTime stored mapped stamps and froze its clock, or
+// aged Σ by ~1.7e9 s, whenever a stamp was mapped before the first twist sample or across a simulator restart).
 class SimClockRate
 {
 public:
-    void observe(std::int64_t wall_ms, std::int64_t sim_ms)
+    bool observe(std::int64_t wall_ms, std::int64_t sim_ms)
     {
-        if (wall_ms <= 0 or sim_ms <= 0 or (n_ > 0 and wall_ms <= wall_[1])) return;   // the same sample again, or out of order
-        if (n_ > 0 and sim_ms < sim_[1]) n_ = 0;                                         // the simulator restarted
+        if (wall_ms <= 0 or sim_ms <= 0 or (n_ > 0 and wall_ms <= wall_[1])) return false;   // the same sample again, or out of order
+        bool restarted = false;
+        if (n_ > 0 and sim_ms < sim_[1]) { n_ = 0; restarted = true; }                       // the simulator restarted
         wall_[0] = wall_[1]; sim_[0] = sim_[1];
         wall_[1] = wall_ms; sim_[1] = sim_ms;
         n_ = std::min(n_ + 1, 2);
+        return restarted;
     }
+    // Δsim/Δwall between the last two samples; 1 until two exist (and on real hardware).
     [[nodiscard]] double rate() const
     {
         return n_ < 2 ? 1.0 : double(sim_[1] - sim_[0]) / double(wall_[1] - wall_[0]);
     }
+    // The producer's sim clock at a wall instant (ms). Identity when unobserved.
     [[nodiscard]] double sim_at(std::int64_t wall_ms) const
     {
         if (n_ == 0) return double(wall_ms);
         return double(sim_[1]) + double(wall_ms - wall_[1]) * rate();
     }
+    // The producer-time interval (s) between two WALL instants, both mapped by the CURRENT samples (see above).
     [[nodiscard]] double interval_s(std::int64_t wall_then, std::int64_t wall_now) const
     {
         return std::max(0.0, sim_at(wall_now) - sim_at(wall_then)) * 1e-3;
@@ -82,55 +107,70 @@ private:
     int n_ = 0;
 };
 
-// The latest scene stamp of any stream (scene ms) — scene time's "now".
-struct SceneClock
-{
-    std::uint64_t now_ms = 0;
-    void observe(std::uint64_t scene_ms) { now_ms = std::max(now_ms, scene_ms); }
-    // Scene time elapsed since `then_ms` (s); −1 when either is unknown, 0 when `then_ms` is not in the past.
-    float since(std::uint64_t then_ms) const
-    {
-        if (now_ms == 0 or then_ms == 0) return -1.0f;
-        return now_ms > then_ms ? float(double(now_ms - then_ms) * 1e-3) : 0.0f;
-    }
-};
-
-// The agent's scene time: the producer's sim rate and the scene clock. map() turns a producer wall stamp into scene ms.
+// The agent's scene time (ET1 fix round 3, review C-a). Every stamp is kept RAW (the producer's wall ms); every interval is taken
+// between two raw stamps through the CURRENT mapping:
+//   - hardware (the producer says its twist is not simulated): the wall interval;
+//   - simulated: SimClockRate::interval_s, both ends mapped by the current (wall, sim) samples;
+//   - unknown (no twist sample yet, or the producer has not said): NO interval — −1, "do nothing rather than guess".
+// `epoch` counts the mapping's (re)starts — the first time it becomes known, and every simulator restart (sim time stepping back:
+// the world was reset). A holder that stored a stamp under an earlier epoch treats it as gone (its next stamp is a first one), so
+// nothing ever spans an epoch boundary. `now_wall` is the newest raw stamp of any stream observed in the current epoch.
 struct SceneTime
 {
-    SimClockRate rate;
-    SceneClock   clock;
-    std::uint64_t map(std::uint64_t wall_ms) const
+    enum class Mode { unknown, hardware, simulated };
+    SimClockRate  rate;
+    Mode          mode = Mode::unknown;
+    std::uint32_t epoch = 0;
+    std::uint64_t now_wall = 0;
+
+    bool known() const { return mode != Mode::unknown; }
+    void set_hardware()
     {
-        if (wall_ms == 0) return 0;
-        const double s = rate.sim_at(static_cast<std::int64_t>(wall_ms));
-        return s > 0.0 ? static_cast<std::uint64_t>(std::llround(s)) : 0;
+        if (mode == Mode::hardware) return;
+        mode = Mode::hardware; ++epoch; now_wall = 0;
     }
-    void observe_wall(std::uint64_t wall_ms) { if (const auto s = map(wall_ms); s) clock.observe(s); }
+    void observe_twist(std::int64_t wall_ms, std::int64_t sim_ms)
+    {
+        const bool restarted = rate.observe(wall_ms, sim_ms);
+        if (not rate.observed()) return;
+        if (mode != Mode::simulated or restarted) { mode = Mode::simulated; ++epoch; now_wall = 0; }
+    }
+    // Any producer stamp read this tick (frames, sweeps, odometry). Ignored while the mapping is unknown.
+    void observe_wall(std::uint64_t wall_ms) { if (known() and wall_ms != 0) now_wall = std::max(now_wall, wall_ms); }
+    // Scene seconds from wall_then to wall_now (both raw, this epoch); −1 when unknown, 0 when wall_now is not later.
+    double interval_s(std::uint64_t wall_then, std::uint64_t wall_now) const
+    {
+        if (not known() or wall_then == 0 or wall_now == 0) return -1.0;
+        if (wall_now <= wall_then) return 0.0;
+        if (mode == Mode::hardware) return double(wall_now - wall_then) * 1e-3;
+        return rate.interval_s(static_cast<std::int64_t>(wall_then), static_cast<std::int64_t>(wall_now));
+    }
+    double since(std::uint64_t wall_then) const { return interval_s(wall_then, now_wall); }
 };
 
-// One stream's raw scene interval. advance() once per capture of THIS stream (scene ms): the interval (s) since its previous
-// capture, −1 when there is none (the first capture, an unstamped producer), 0 for a repeat (counted) or an out-of-order stamp
-// (counted; the stream keeps its newest stamp). A caller that must not lose an out-of-order capture reads `last_out_of_order`.
+// One stream's scene interval between its own consecutive captures. advance() once per capture of THIS stream, with its RAW wall
+// stamp: the scene interval (s) since the stream's previous capture through the current mapping; −1 when there is none (the first
+// capture, an unstamped producer, unknown scene time, a new epoch); 0 for a repeat or an out-of-order stamp, each COUNTED separately
+// (the stream keeps its newest stamp). A channel never reads another channel's stamps (review N1).
 struct StreamClock
 {
-    std::uint64_t last_ms = 0;
-    float         dt_s    = -1.0f;
+    std::uint64_t last_wall = 0;
+    std::uint32_t epoch = 0;
+    float         dt_s = -1.0f;
     long          n_repeat = 0, n_out_of_order = 0;
     bool          last_out_of_order = false;
 
-    float advance(std::uint64_t stamp_ms)
+    float advance(std::uint64_t wall_ms, const SceneTime& st)
     {
         last_out_of_order = false;
-        if (stamp_ms == 0) return dt_s = -1.0f;
-        if (last_ms == 0) { last_ms = stamp_ms; return dt_s = -1.0f; }
-        if (stamp_ms == last_ms) { ++n_repeat; return dt_s = 0.0f; }
-        if (stamp_ms < last_ms) { ++n_out_of_order; last_out_of_order = true; return dt_s = 0.0f; }
-        dt_s = float(double(stamp_ms - last_ms) * 1e-3);
-        last_ms = stamp_ms;
+        if (wall_ms == 0 or not st.known()) return dt_s = -1.0f;
+        if (last_wall == 0 or epoch != st.epoch) { last_wall = wall_ms; epoch = st.epoch; return dt_s = -1.0f; }
+        if (wall_ms == last_wall) { ++n_repeat; return dt_s = 0.0f; }
+        if (wall_ms < last_wall) { ++n_out_of_order; last_out_of_order = true; return dt_s = 0.0f; }
+        dt_s = float(st.interval_s(last_wall, wall_ms));
+        last_wall = wall_ms;
         return dt_s;
     }
-    void reset() { *this = StreamClock{}; }
 };
 
 // The detector's measured within-cell ACF r(Δt) (see the header) and the nominal-look map for one nominal period T₀.
@@ -231,30 +271,43 @@ struct LookAcf
     }
 };
 
-// One object's looks on ONE channel (scene seconds). add() returns the look's worth in nominal looks (see the header).
+// One object's looks on ONE channel. add() takes the look's RAW wall stamp and the scene time; pairwise intervals go through the
+// current mapping (SceneTime::interval_s — never stored mapped stamps). It returns the look's worth in NOMINAL looks (`span`, the
+// N_nom inverse of the N_eff, for evidence calibrated per nominal frame) and sets `d_eff`, the independent looks it added (for
+// thresholds converted once to N_eff, LookAcf::n_nom(count)). Unknown scene time: no look (0, "do nothing rather than guess"). A
+// stamp equal to a stored one is the same capture (raw ms equality — no tolerance). A new epoch (restart) starts a new history.
 struct LookHistory
 {
-    std::deque<double> recent;       // look times within the ACF's support of the newest, ascending
-    double t_max = -std::numeric_limits<double>::infinity();
-    long   n = 0, n_old = 0;         // all looks; those pruned out of `recent` (beyond the support: r = r_inf with every new look)
-    double S = 0.0;                  // Σ_ij r(|t_i − t_j|)
-    double u = 0.0;                  // the nominal looks reached
-    float  span = 0.0f;              // the last add()'s value
+    std::deque<std::uint64_t> recent;   // raw wall stamps of the looks within the ACF's support of the newest, ascending
+    std::uint64_t wall_max = 0;
+    std::uint32_t epoch = 0;
+    long   n = 0, n_old = 0;            // all looks; those pruned out of `recent` (beyond the support: r = r_inf with every new look)
+    double S = 0.0;                     // Σ_ij r(|t_i − t_j|)
+    double u = 0.0;                     // the nominal looks reached
+    double n_eff_max = 0.0;             // the highest N_eff reached
+    float  span = 0.0f, d_eff = 0.0f;   // the last add()'s values
 
     double n_eff() const { return S > 0.0 ? double(n) * double(n) / S : 0.0; }
 
-    float add(double t_s, const LookAcf& acf)
+    float add(std::uint64_t wall_ms, const SceneTime& st, const LookAcf& acf)
     {
-        for (const double t : recent) if (std::abs(t - t_s) < 5e-4) return span = 0.0f;   // the same capture again: no new look
+        span = 0.0f; d_eff = 0.0f;
+        if (not st.known() or wall_ms == 0) return 0.0f;
+        if (epoch != st.epoch) { *this = LookHistory{}; epoch = st.epoch; }
+        if (std::ranges::find(recent, wall_ms) != recent.end()) return 0.0f;   // the same capture again: no new look
+        const auto dt = [&](std::uint64_t a, std::uint64_t b) { return a < b ? st.interval_s(a, b) : st.interval_s(b, a); };
         double c = 0.0;
-        for (const double t : recent) c += acf(t_s - t);
+        for (const auto t : recent) c += acf(dt(t, wall_ms));
         c += double(n_old) * acf.r_inf;
         S += 1.0 + 2.0 * c;
         ++n;
-        recent.insert(std::upper_bound(recent.begin(), recent.end(), t_s), t_s);
-        t_max = std::max(t_max, t_s);
-        while (not recent.empty() and recent.front() < t_max - acf.support()) { recent.pop_front(); ++n_old; }
-        const double un = acf.nominal_looks(n_eff());
+        recent.insert(std::upper_bound(recent.begin(), recent.end(), wall_ms), wall_ms);
+        wall_max = std::max(wall_max, wall_ms);
+        while (not recent.empty() and dt(recent.front(), wall_max) >= acf.support()) { recent.pop_front(); ++n_old; }
+        const double ne = n_eff();
+        d_eff = float(std::max(0.0, ne - n_eff_max));
+        n_eff_max = std::max(n_eff_max, ne);
+        const double un = acf.nominal_looks(ne);
         span = float(std::max(0.0, un - u));
         u = std::max(u, un);
         return span;

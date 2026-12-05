@@ -336,7 +336,7 @@ private:
     // ET1 (one clock): the agent's capture-time base — the scene's latest capture, the tick span (KStable, cooldown) and the mask
     // stream's look span (birth evidence, the changed-object ghosts). countable_elapsed.h.
     rc::AgentClocks clocks_;
-    std::uint64_t mask_new_scene_ms_ = 0;   // this tick's NEW mask capture in scene ms (0 = the packet is not a new capture)
+    std::uint64_t mask_new_wall_ms_ = 0;    // this tick's NEW mask capture, RAW stamp (0 = the packet is not a new capture)
     std::uint64_t robot_id_clock_ = 0;      // the robot node, for the odometry stamps the scene clock observes (ET1 (e))
     void observe_odometry_clock();          // feed the scene time with the robot twist's (wall, sim) stamps
     // WALL clock, deliberately: these measure the AGENT (display throttle, compute-rate report), not the scene — ET1 keeps them apart.

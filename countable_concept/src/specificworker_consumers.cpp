@@ -190,7 +190,7 @@ void SpecificWorker::update_identity_links()
         const float before = rc::recall::left_spot_prob(g.belief.logodds(), g.L0);
         if (robot) g.belief.note_viewpoint(robot->x(), robot->y(), c.cand.mu.x(), c.cand.mu.y(), half);
         // ET1: one look per new mask capture, worth the N_eff it raises for THIS spot (its own history); no new capture adds 0
-        g.belief.set_look_span(mask_new_scene_ms_ != 0 ? g.looks.add(double(mask_new_scene_ms_) * 1e-3, cfg_.look_acf) : 0.0f);
+        g.belief.set_look_span(mask_new_wall_ms_ != 0 ? g.looks.add(mask_new_wall_ms_, clocks_.scene, cfg_.look_acf) : 0.0f);
         g.belief.integrate(ev.p_vis, ev.ratio);
         const float after = rc::recall::left_spot_prob(g.belief.logodds(), g.L0);
         if ((before > 0.5f) != (after > 0.5f))

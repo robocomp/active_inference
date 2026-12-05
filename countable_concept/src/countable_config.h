@@ -187,6 +187,9 @@ struct CountableConfig
     // T₀ (common/capture_clock: LookAcf; mask_detection_table.h loads it from common/concept_manifest/mask_acf_by_time.csv). ⚠ In-sample
     // sensor measurement. A look's worth is the N_eff it raises (rc::capture::LookHistory). The agent refuses to start without it.
     rc::capture::LookAcf look_acf;
+    // ET1 fix round 3 (I-a): a count set in frames at T₀, converted ONCE to effective independent looks under this class's ACF —
+    // N_eff* = n_nom(count). Birth, removal and warm-up compare accumulated independent looks (LookHistory::d_eff) to it.
+    float neff_of(float count) const { return look_acf.valid() ? float(look_acf.n_nom(double(count))) : count; }
     // Per-frame COMMON-MODE error (shared by all points of a mask → doesn't average out). The frame's
     // information saturates here, so N≈10⁴ correlated points can't collapse σ → calibrated posterior.
     float ai2_common_mode_pos_std  = 0.03f;  // shared position error (m); pose-chain cov adds to it

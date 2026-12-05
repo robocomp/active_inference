@@ -124,7 +124,7 @@ void SpecificWorker::refresh_belief_inspector()
         for (int k = 0; k < 4; ++k)
             c.modes.push_back({"front", kFrontLabels[k], fp[k]});
 
-        rc::dashboard::fill_scalars(c, inst, now, clocks_.scene.clock.now_ms);   // ET1: the belief's age in capture time
+        rc::dashboard::fill_scalars(c, inst, now, &clocks_.scene);   // ET1: the belief's age in capture time
         cards.push_back(std::move(c));
     }
     belief_inspector_->update_view(cards);

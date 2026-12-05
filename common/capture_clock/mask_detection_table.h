@@ -174,7 +174,8 @@ inline std::optional<DetectionTable> load_detection_table(const std::string& pat
 
 
 // ── the within-cell ACF by scene time (kind acf) ────────────────────────────────────────────────────────────────────────
-// The class's measured bins (centre = the bin's midpoint, value, pairs) made into a LookAcf for the nominal period T₀. A class whose
+// The class's measured bins (centre = the bin's midpoint, value, pairs), each shrunk toward the pooled bin by its sampling precision
+// (fix round 3, see the loader), made into a LookAcf for the nominal period T₀. A class whose
 // own ACF is unmeasurable (every within-cell verdict the same: bed was never missed; toilet's 47 within-cell pairs were all detections
 // or persisted misses, so phi is undefined) takes the POOLED ACF: per bin, the pairs-weighted mean of the measured classes. ⚠ Flagged:
 // for bed there is no evidence about its persistence at all (never missed), and for toilet it is weak — within cells a miss was always
@@ -208,22 +209,37 @@ inline std::optional<LookAcfLoad> load_look_acf(const std::string& path, const s
         b.lo = lo * 1e-3; b.hi = hi * 1e-3;
         b.by_cls[std::string(c[0])] = {v, pairs};
     }
+    // ET1 fix round 3 (review I-a, hood's 26-pair r = 1.000): each class's bin is SHRUNK toward the pooled bin by its own sampling
+    // precision — empirical Bayes, no free constant. Per bin: r̄ = the pairs-weighted mean over the measured classes; a class's
+    // sampling variance σ²_c = (1 − r̄²)² / n_c (the large-sample variance of a correlation estimate); the between-class variance
+    // τ² = max(0, the pairs-weighted variance of r_c − the pairs-weighted mean σ²_c) (method of moments); r_c ← r̄ + τ²/(τ² + σ²_c)·(r_c − r̄).
+    // A thin bin moves toward the pool, a thick one barely moves; τ² = 0 (the classes do not differ beyond sampling) pools fully.
     std::vector<double> centre, value, pairs;
     bool own = false;
     for (const auto& [k, b] : bins) if (b.by_cls.contains(cls)) own = true;
     for (const auto& [k, b] : bins)
     {
-        double v = 0.0, w = 0.0;
+        double sv = 0.0, sw = 0.0;
+        for (const auto& [cn, vp] : b.by_cls) { sv += vp.first * vp.second; sw += vp.second; }
+        if (not (sw > 0.0)) continue;
+        const double rbar = sv / sw;
+        const double sig_unit = (1.0 - rbar * rbar) * (1.0 - rbar * rbar);   // σ² × n
+        double var_w = 0.0, sig_w = 0.0;
+        for (const auto& [cn, vp] : b.by_cls)
+        {
+            var_w += vp.second * (vp.first - rbar) * (vp.first - rbar);
+            sig_w += vp.second * (sig_unit / vp.second);
+        }
+        const double tau2 = std::max(0.0, var_w / sw - sig_w / sw);
         if (own)
         {
             const auto it = b.by_cls.find(cls);
             if (it == b.by_cls.end()) continue;
-            v = it->second.first * it->second.second; w = it->second.second;
+            const double n_c = it->second.second, s2 = sig_unit / n_c;
+            const double w = (tau2 + s2) > 0.0 ? tau2 / (tau2 + s2) : 0.0;
+            centre.push_back(0.5 * (b.lo + b.hi)); value.push_back(rbar + w * (it->second.first - rbar)); pairs.push_back(n_c);
         }
-        else
-            for (const auto& [cn, vp] : b.by_cls) { v += vp.first * vp.second; w += vp.second; }
-        if (not (w > 0.0)) continue;
-        centre.push_back(0.5 * (b.lo + b.hi)); value.push_back(v / w); pairs.push_back(w);
+        else { centre.push_back(0.5 * (b.lo + b.hi)); value.push_back(rbar); pairs.push_back(sw); }
     }
     if (centre.empty()) { if (why) *why = "no acf rows in " + path; return std::nullopt; }
     LookAcfLoad out;

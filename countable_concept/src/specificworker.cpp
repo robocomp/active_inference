@@ -779,15 +779,17 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     // CAPTURE time, the scene's latest capture, not the steady clock.
     if (cfg_.appearance_enabled)
     {
-        const std::uint64_t now_ms = clocks_.scene.clock.now_ms;
-        if (inst.last_appearance_ms != 0 and now_ms > inst.last_appearance_ms)
-            inst.appearance.inflate_for_age(float(double(now_ms - inst.last_appearance_ms) * 1e-3));
-        if (now_ms != 0) inst.last_appearance_ms = std::max(inst.last_appearance_ms, now_ms);
+        const std::uint64_t now_ms = clocks_.scene.now_wall;   // raw; the interval through the current mapping (fix round 3)
+        if (inst.last_appearance_ms != 0 and inst.last_appearance_epoch == clocks_.scene.epoch)
+            if (const double dt = clocks_.scene.interval_s(inst.last_appearance_ms, now_ms); dt > 0.0)
+                inst.appearance.inflate_for_age(float(dt));
+        if (now_ms != 0 and (inst.last_appearance_epoch != clocks_.scene.epoch or now_ms > inst.last_appearance_ms))
+        { inst.last_appearance_ms = now_ms; inst.last_appearance_epoch = clocks_.scene.epoch; }
     }
     if (fresh_frame and fresh_capture)
     {
         // ET1: this capture's worth in nominal looks for THIS instance — the N_eff it raises under the measured detector ACF
-        inst.fit_looks.add(double(clocks_.scene.map(pkt.timestamp_ms)) * 1e-3, cfg_.look_acf);
+        inst.fit_looks.add(pkt.timestamp_ms, clocks_.scene, cfg_.look_acf);
         // The FRONT camera's verdict on this mask frame (K2b): a ZED slice assigned to this instance. Once per new frame.
         inst.front_seen = std::ranges::any_of(inst.assigned_mask_idxs, [&](int idx)
             { return idx >= 0 and idx < static_cast<int>(pkt.slices.size()) and pkt.slices[idx].is_zed(); });
@@ -1189,8 +1191,12 @@ void SpecificWorker::observe_odometry_clock()
     if (robot_id_clock_ == 0)
         if (const auto robots = G->get_nodes_by_type("robot"); not robots.empty()) robot_id_clock_ = robots.front().id();
     if (robot_id_clock_ == 0) return;
+    // simulated ⇒ the (wall, sim) pair maps scene time; explicitly NOT simulated ⇒ hardware (wall intervals); attribute absent ⇒ the
+    // mapping stays unknown and nothing ages or counts (fix round 3: do nothing rather than guess)
     if (const auto st = rc::rt::robot_twist_sim_stamps(*G, robot_id_clock_); st.has_value())
-        clocks_.scene.rate.observe(st->first, st->second);
+        clocks_.scene.observe_twist(st->first, st->second);
+    else if (const auto sim = G->get_attrib_by_name<robot_current_speed_simulated_att>(robot_id_clock_); sim.has_value() and not sim.value())
+        clocks_.scene.set_hardware();
     if (const auto tw = rc::rt::robot_body_twist(*G, robot_id_clock_); tw.has_value() and tw->stamp_ms != 0)
         clocks_.scene.observe_wall(tw->stamp_ms);
 }

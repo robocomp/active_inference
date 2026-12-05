@@ -156,6 +156,8 @@ void SpecificWorker::run_instance_tracker()
     tp.gate_mahalanobis = cfg_.tracker_gate_mahalanobis;
     tp.gate_fallback_m  = cfg_.tracker_gate_fallback_m;
     tp.detection_noise_m = cfg_.tracker_detection_noise_m;
+    // ET1: BirthFrames in NOMINAL looks: at unit quality, u ≥ 8 ⇔ N_eff ≥ N_eff*(8) = cfg_.neff_of(8) under this class's ACF (logged at
+    // startup); the quality weights keep it reachable only in this form (fix round 3; the ET1 report)
     tp.birth_frames     = cfg_.tracker_birth_frames;
     // ET1 review M3: not a timeout of this agent — tracks are never retired by the tracker (removal is the existence belief's), and
     // a pending candidate expires on the first tracker cycle whose packet holds no matching detection: an event, not a count.
@@ -163,6 +165,7 @@ void SpecificWorker::run_instance_tracker()
     tp.birth_min_sep_m  = cfg_.tracker_birth_min_sep_m;
     tp.multi_det_per_track = true;   // fuse multiple ZED slices of one bed (one belief update per slice)
     tp.look_acf = &cfg_.look_acf;     // ET1: births on N_eff under the measured detector ACF
+    tp.scene    = &clocks_.scene;     // ... with intervals through the current scene-time mapping
     tracker_.set_params(tp);
 
     // Tracks ← live instances: centre from the fit, XY cov from the belief's position covariance Σ.
@@ -229,7 +232,7 @@ void SpecificWorker::run_instance_tracker()
     // ET1 fix round 2: a new observation carries its capture in SCENE ms; the tracker weighs each candidate's look by the N_eff it
     // raises under the measured detector ACF (tp.look_acf), so BirthFrames is reached at the same N_eff at any rate, jitter or gap.
     // A repeat frame is not stamped (and its quality is 0 anyway).
-    mask_new_scene_ms_ = new_observation ? clocks_.scene.map(pkt.timestamp_ms) : 0;   // the changed-object ghosts read the same look
+    mask_new_wall_ms_ = new_observation ? pkt.timestamp_ms : 0;   // RAW stamp (fix round 3); the changed-object ghosts read the same look
 
     // This sensor's detectability, the ONLY thing the shared birth policy needs from the agent. Deliberately the
     // same numbers the removal side weights absence by: an object the ZED cannot resolve well enough to DELETE
@@ -354,7 +357,7 @@ void SpecificWorker::run_instance_tracker()
             const rc::birth::MaskQuality mq{sl.confidence, sl.range};
             const float quality = rc::birth::evidence(mq, birth_detectability, new_observation, admissible);
             dv.birth_evidence *= quality;
-            dv.scene_ms = mask_new_scene_ms_;
+            dv.wall_ms = mask_new_wall_ms_;
 
             if (cfg_.countable_filter_log)
                 std::print("[{}-filter] birth cand slice={} weight={:.3f} (conf={:.2f} range={:.1f}m){}{} → birth_ev={:.3f}\n",
@@ -609,7 +612,7 @@ void SpecificWorker::apply_class_factor()
     rc::exist::RemovalPolicy policy;
     policy.logodds_max   = cfg_.existence_logodds_max;
     policy.removal_prob  = cfg_.existence_removal_prob;
-    policy.remove_frames = static_cast<float>(cfg_.existence_remove_frames);
+    policy.remove_frames = static_cast<float>(cfg_.existence_remove_frames);   // nominal looks (≡ N_eff* at unit weight)
 
     std::vector<std::uint64_t> doomed;
     for (std::size_t k = 0; k < ids.size(); ++k)
@@ -620,7 +623,7 @@ void SpecificWorker::apply_class_factor()
         // A freshly-born instance gets the belief's warm-up grace, so a young genuine one is never retired before it
         // has accrued its own shape evidence. A channel may only EXECUTE a removal it has ARGUED for (argued_against).
         // ET1: warm-up and the debounce in nominal looks (MatchedFramesBeforeAging, ExistenceRemoveFrames), not frames
-        const bool warm = inst.matched_looks >= static_cast<float>(cfg_.matched_frames_before_aging);
+        const bool warm = inst.matched_looks >= static_cast<float>(cfg_.matched_frames_before_aging);   // nominal looks ≡ N_eff*
         const bool doom = rc::countable::apply_class_step(inst.class_belief, inst.class_debounce, inst.class_lambda,
                                                           measured[k] != 0, warm, lambda[k], steps[k], policy,
                                                           inst.fit_looks.span);

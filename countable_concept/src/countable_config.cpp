@@ -651,6 +651,11 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
                                                    "no time base; refusing to start\n", out.agent_name, path, why));
         out.look_acf = la->acf;
         std::print("[manifest] {} mask detector ACF: {}\n", out.concept_class, la->note);
+        // the counts in effective independent looks (fix round 3, I-a): reaching `count` nominal looks ⇔ reaching this N_eff
+        std::print("[manifest] {} N_eff*: BirthFrames {} = {:.3f}, ExistenceRemoveFrames {} = {:.3f}, MatchedFramesBeforeAging {} = {:.3f} "
+                   "independent looks (sup {:.3f})\n", out.concept_class, out.tracker_birth_frames, out.neff_of(out.tracker_birth_frames),
+                   out.existence_remove_frames, out.neff_of(float(out.existence_remove_frames)), out.matched_frames_before_aging,
+                   out.neff_of(float(out.matched_frames_before_aging)), out.look_acf.r_inf > 0.0 ? 1.0 / out.look_acf.r_inf : 0.0);
     }
     return out;
 }

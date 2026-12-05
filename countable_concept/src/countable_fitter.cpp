@@ -98,8 +98,10 @@ CountableFitter::CountableFitter(std::shared_ptr<DSR::DSRGraph> graph,
 void CountableFitter::update_ego_motion()
 {
     const auto M = projection_->room_T_zed_matrix(0);   // camera→room (ts=0 = current robot pose)
-    // ET1 (one clock): the speeds are per CAPTURE second (sim time under Webots) — the motion smear they feed is the scene's.
-    const std::uint64_t now_ms = scene_.clock.now_ms;
+    // ET1 (one clock): the speeds are per SCENE second (sim time under Webots) — the motion smear they feed is the scene's. Raw stamps,
+    // intervals through the current mapping (fix round 3); a new scene-time epoch drops the baseline.
+    const std::uint64_t now_ms = scene_.now_wall;
+    if (have_prev_cam_ and prev_cam_epoch_ != scene_.epoch) have_prev_cam_ = false;
     if (cfg_.lidar_measures_on_gated) read_odometry_and_pose(M);   // lidar-measures §7c.2: odometry + pose for ρ
     if (not M.has_value())
     {
@@ -113,18 +115,18 @@ void CountableFitter::update_ego_motion()
                               static_cast<float>(M->coeff(1, 1)),
                               static_cast<float>(M->coeff(2, 1)));
     // No capture time elapsed since the last sample (no new frame on any stream): hold the speeds and the baseline.
-    if (have_prev_cam_ and (now_ms == 0 or now_ms <= prev_cam_ms_))
+    if (not scene_.known() or now_ms == 0 or (have_prev_cam_ and now_ms <= prev_cam_ms_))
         return;
     if (have_prev_cam_)
     {
-        const float dt = float(double(now_ms - prev_cam_ms_) * 1e-3);
+        const float dt = float(scene_.interval_s(prev_cam_ms_, now_ms));
         ego_lin_mps_ = (pos - prev_cam_pos_).norm() / dt;
         const float fa = prev_cam_fwd_.norm(), fb = fwd.norm();
         const float cang = (fa > 1e-6f and fb > 1e-6f)
             ? std::clamp(prev_cam_fwd_.dot(fwd) / (fa * fb), -1.0f, 1.0f) : 1.0f;
         ego_ang_radps_ = std::acos(cang) / dt;
     }
-    prev_cam_pos_ = pos; prev_cam_fwd_ = fwd; prev_cam_ms_ = now_ms; have_prev_cam_ = true;
+    prev_cam_pos_ = pos; prev_cam_fwd_ = fwd; prev_cam_ms_ = now_ms; prev_cam_epoch_ = scene_.epoch; have_prev_cam_ = true;
 }
 
 // ─── Camera attributes, LiDAR measures (Model.LidarMeasuresOnGated; spec 2026-11-15 lidar-measures §7c) ────────────
@@ -1389,7 +1391,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     if (not observation.has_fresh_data)
     {
         if (cfg_.ai2_age_nominal_dt_s > 0.0f)
-            if (const float dt = inst.belief_clock.on_stale(scene_.clock); dt > 0.0f)
+            if (const float dt = inst.belief_clock.on_stale(scene_); dt > 0.0f)
             {
                 if (inst.replay) inst.replay->inflate(dt, cfg_.ai2_age_nominal_dt_s);
                 inst.ai2_belief.inflate_for_age(dt, cfg_.ai2_age_nominal_dt_s);
@@ -1400,7 +1402,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     }
     // ET1: the capture time this frame's predict spans — this mask's capture stamp minus the belief's clock (the previous
     // capture, or as far as a stale cycle aged it). Unknown (first frame, unstamped producer) ⇒ −1, one nominal period.
-    const float belief_dt_s = inst.belief_clock.on_capture(scene_.map(inst.last_mask_timestamp_ms));   // scene ms (sim under Webots)
+    const float belief_dt_s = inst.belief_clock.on_capture(inst.last_mask_timestamp_ms, scene_);   // raw stamp; scene interval
 
     // Static range weighting (motion-free). Even at zero camera motion, deprojection noise grows with
     // distance AND a far mask subtends a tiny angle, so pose — orientation most of all — becomes
@@ -1888,7 +1890,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     // is not another look (review M3; matched_frames keeps its per-slice count, as before)
     if (inst.last_mask_timestamp_ms != inst.matched_looks_stamp_ms)
     {
-        inst.matched_looks += inst.fit_looks.span;
+        inst.matched_looks += inst.fit_looks.span;   // nominal looks (≡ N_eff* of MatchedFramesBeforeAging at unit weight)
         inst.matched_looks_stamp_ms = inst.last_mask_timestamp_ms;
     }
     // ET1: DetectionAliveMaxFrames re-expressed as TIME, × T₀ (40 → 4 s): the capture time since the last fresh detection.
