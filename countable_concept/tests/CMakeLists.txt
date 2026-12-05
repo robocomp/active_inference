@@ -274,7 +274,8 @@ add_test(NAME engine_golden_base_continuity COMMAND engine_golden_test --base)
 # same time; span 1 and dt_s = T0 are BASE bit for bit. Synthetic. Run: ./elapsed_time_test
 add_executable(elapsed_time_test elapsed_time_test.cpp ../src/countable_belief.cpp)
 target_include_directories(elapsed_time_test PRIVATE ../src ../../common ../../common/media_transport)
-target_compile_definitions(elapsed_time_test PRIVATE ACF_CSV="${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest/mask_acf_by_time.csv")
+target_compile_definitions(elapsed_time_test PRIVATE ACF_CSV="${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest/mask_acf_by_time.csv"
+                           LIDAR_ACF_CSV="${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest/lidar_acf_by_time.csv")
 target_compile_options(elapsed_time_test PRIVATE -O2)
 target_link_libraries(elapsed_time_test PRIVATE Eigen3::Eigen)
 add_test(NAME elapsed_time_test COMMAND elapsed_time_test)
@@ -482,4 +483,7 @@ target_link_libraries(pmb_test PRIVATE Eigen3::Eigen)
 # passes ONLY while exactly that set fails; a crash, another failing row or a fix fails it. Lifted by the posterior-decision /
 # long-memory task: then re-record the set or replace this entry with a plain `pmb_test --quick`. Runs ~20 min (1000 visits × 7 classes).
 add_test(NAME pmb_calibration_known_failure COMMAND pmb_test --known-failure calibration)
-set_tests_properties(pmb_calibration_known_failure PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded" TIMEOUT 3600)
+# FX2: LABELS slow — it runs ~14-20 min, so the everyday run is `ctest -LE slow` (every other test, minutes); the full suite is
+# plain `ctest` (or `ctest -L slow` for this one alone).
+set_tests_properties(pmb_calibration_known_failure PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded" TIMEOUT 3600
+                     LABELS slow)

@@ -219,11 +219,15 @@ public:
     // YOLO-independent LiDAR range channel: stage this cycle's sweep (room frame) + sensor origin for the
     // range factor. clear_lidar_sweep() each cycle first so a stale sweep never leaks into a frame with no
     // fresh LiDAR. Set/cleared from the compute() main thread by SpecificWorker (fed by ConceptLidarIngestor).
-    void set_lidar_sweep(const std::vector<Eigen::Vector3f>& sweep_room, const Eigen::Vector3f& origin_room)
-    { lidar_channel_.set_sweep(sweep_room, origin_room); }
+    // stamp_ms (FX2): the sweep's capture stamp (raw producer wall ms; 0 = unstamped), for the beam channel's look weight
+    void set_lidar_sweep(const std::vector<Eigen::Vector3f>& sweep_room, const Eigen::Vector3f& origin_room, std::uint64_t stamp_ms = 0)
+    { lidar_channel_.set_sweep(sweep_room, origin_room); lidar_sweep_stamp_ms_ = stamp_ms; }
     void set_lidar_sweep_bpearl(const std::vector<Eigen::Vector3f>& sweep_room, const Eigen::Vector3f& origin_room)
     { lidar_channel_.set_sweep_bpearl(sweep_room, origin_room); }
-    void clear_lidar_sweep() { lidar_channel_.clear(); }
+    void clear_lidar_sweep() { lidar_channel_.clear(); lidar_sweep_stamp_ms_ = 0; }
+    // FX2: this cycle's Helios sweep's weight for the instance's beam channel (rc::FitLook on fit_lidar_looks, the LiDAR's own ACF)
+    float lidar_look_weight(CountableInstance& inst)
+    { return inst.fit_lidar_w.weigh(inst.fit_lidar_looks, lidar_sweep_stamp_ms_, scene_, cfg_.lidar_look_acf); }
 
     // ZED RGB frame for appearance-based FRONT (door) detection. The worker pushes the newest decoded BGR frame
     // (rc::RgbIngestor, shared) each cycle a NEW one arrived; run_inference then projects the fitted box into it
@@ -363,6 +367,7 @@ private:
     bool            have_prev_cam_ = false;
     std::uint64_t   prev_cam_ms_ = 0;          // ET1: the RAW stamp (scene's newest) of the previous ego-motion sample
     std::uint32_t   prev_cam_epoch_ = 0;       // ... and its scene-time epoch
+    std::uint64_t lidar_sweep_stamp_ms_ = 0;   // FX2: the staged Helios sweep's capture stamp (0 = none / unstamped)
     rc::capture::SceneTime scene_;             // ET1: scene time (the producer's sim rate + the scene's "now"; set_scene_clock)
 
     std::unordered_map<std::uint64_t, CountableInstance> instances_;

@@ -460,6 +460,8 @@ struct CountableFrame
     // the measured ACF): the camera channel's likelihood enters raised to this power (FrameLatents::camera_weight; the size summary
     // the same). 1 at the nominal rate and for every frame that does not set it (a test, a replay dump recorded before FX1) = BASE.
     float look_weight = 1.0f;
+    // FX2 (FX1 review M2): the same for the LiDAR beam channel — this sweep's nominal looks under the LiDAR channel's own ACF.
+    float lidar_look_weight = 1.0f;
 
     // ── Persistent shared errors (spec lidar-measures §7c.2). READ ONLY WHEN params.persistent; the defaults (ρ = 0, zero
     //    variances) are never read on the flag-off path. Order of the 6-vectors: θ's [cx, cy, H, w, h, yaw]. ──────────────

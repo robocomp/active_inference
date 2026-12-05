@@ -508,7 +508,8 @@ void SpecificWorker::compute()
         {
             if (lidar_ingestor_->helios_robot_stamp_ms() > 0)
                 clocks_.scene.observe_wall(static_cast<std::uint64_t>(lidar_ingestor_->helios_robot_stamp_ms()));
-            fitter_->set_lidar_sweep(lidar_ingestor_->sweep_room(), lidar_ingestor_->origin_room());
+            fitter_->set_lidar_sweep(lidar_ingestor_->sweep_room(), lidar_ingestor_->origin_room(),
+                                     static_cast<std::uint64_t>(std::max<std::int64_t>(0, lidar_ingestor_->helios_robot_stamp_ms())));
             fresh_sweep = true;
         }
         if (lidar_ingestor_->bpearl_fresh())   // low LiDAR as a SEPARATE ray-set (own origin) — sees the legs
@@ -800,7 +801,7 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     if (fresh_frame and fresh_capture)
     {
         // ET1: this capture's worth in nominal looks for THIS instance — the N_eff it raises under the measured detector ACF
-        inst.fit_looks.add(pkt.timestamp_ms, clocks_.scene, cfg_.look_acf);
+        inst.fit_cam_w.weigh(inst.fit_looks, pkt.timestamp_ms, clocks_.scene, cfg_.look_acf);   // FX2: and keep its span
         // The FRONT camera's verdict on this mask frame (K2b): a ZED slice assigned to this instance. Once per new frame.
         inst.front_seen = std::ranges::any_of(inst.assigned_mask_idxs, [&](int idx)
             { return idx >= 0 and idx < static_cast<int>(pkt.slices.size()) and pkt.slices[idx].is_zed(); });
@@ -841,6 +842,15 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     inst.detection_alive = rc::detection_alive_at(clocks_.scene, inst.last_detection_ms, inst.last_detection_epoch,
                                                   double(cfg_.detection_alive_max_frames) * double(cfg_.nominal_period_s()),
                                                   inst.detection_alive);
+    // FX2 (M3): the age since detection on the same clock (frames_since_detection in nominal periods, 0 only on a detection tick)
+    {
+        const bool detected_this_tick = inst.frames_since_detection == 0;   // the fitter reset it this tick
+        const auto age = rc::detection_age_at(clocks_.scene, inst.last_detection_ms, inst.last_detection_epoch, detected_this_tick,
+                                              double(cfg_.nominal_period_s()),
+                                              rc::DetectionAge{inst.since_detection_s, inst.frames_since_detection});
+        inst.frames_since_detection = age.periods;
+        inst.since_detection_s      = age.since_s;
+    }
     publish_countable_cycle(inst, node, last_obs, free_energy);
 }
 

@@ -104,6 +104,10 @@ struct FrameLatents
     // rate, so the unit of information is the NOMINAL look: 1 at T₀ (bit-identical), < 1 for a closer-spaced frame, more after
     // a gap. 1 = BASE (and every caller that does not set it).
     float camera_weight = 1.0f;
+    // FX2 (FX1 review M2): the same for the LiDAR beam channel — this sweep's worth in nominal looks under the LiDAR channel's OWN
+    // measured ACF (CountableConfig::lidar_look_acf). The beam's information, gradient, proportions block and energy enter ×
+    // lidar_weight. 1 = BASE (one nominal sweep; every caller that does not set it).
+    float lidar_weight = 1.0f;
     // G3 (spec shared-engine, "Answers to the builder check" 5): the neighbours' boxes, a FIXED foreign density for this update
     // built from their previous-cycle published beliefs. Each camera point's membership compares this object's mixture with
     // them: an ordinary mixture, (1 − ε)·L_model(p) + ε·Σ_k g_k(p) (foreign_box.h), ε = mask_error_rate, the camera's
@@ -772,6 +776,12 @@ public:
             }
         }
         if (bb and lidar) set_q_channel(m, *bb, false);                  // the rays measure q + b_q,L
+        // FX2: the tempered LiDAR channel (FrameLatents::lidar_weight) — every LiDAR term below, the override's included
+        struct LidarW
+        {
+            const float w; MatNf& I; VecNf& b; QInfo* q;
+            ~LidarW() { if (w != 1.0f) { I *= w; b *= w; if (q) { q->Iuq *= double(w); q->Iqq *= double(w); q->gq *= double(w); } } }
+        } lidar_w{lid_w_, Id_L, bd_L, qL};
         if (not lidar_override(m, s_L, f, &Id_L, &bd_L, nullptr) and lidar)
         {
             if constexpr (NP == 0)
@@ -840,8 +850,12 @@ public:
             E += cam_w_ != 1.0f ? double(cam_w_) * Ec : Ec;             // FX1: the tempered camera energy
         }
         if (bb and lidar) set_q_channel(m, *bb, false);
-        if (not lidar_override(m, s_L, f, nullptr, nullptr, &E) and lidar)
-            E += beam_.accumulate(key_of(m, s_L), [&] { return m.beam_parts(s_L); }, m.beam_rays(f), m.beam_config(), nullptr, nullptr);
+        // FX2: the tempered LiDAR energy; at weight 1 summed into E in place, exactly as before (bit-identical)
+        double El = 0.0;
+        double* const Ep = lid_w_ != 1.0f ? &El : &E;
+        if (not lidar_override(m, s_L, f, nullptr, nullptr, Ep) and lidar)
+            *Ep += beam_.accumulate(key_of(m, s_L), [&] { return m.beam_parts(s_L); }, m.beam_rays(f), m.beam_config(), nullptr, nullptr);
+        if (lid_w_ != 1.0f) E += double(lid_w_) * El;
         m.accumulate_extra(s_th, f, Id, bd, &E);
         return E;
     }
@@ -864,6 +878,7 @@ public:
         predict(m, fl.q_scale);                                            // step 1, θ (ET1: over the elapsed interval)
         // FX1: the camera channel's tempering for this update only (accumulate_channels / data_energy read it); restored on exit
         struct CamW { float& w; explicit CamW(float& x, float v) : w(x) { w = v; } ~CamW() { w = 1.0f; } } cam_w_scope(cam_w_, fl.camera_weight);
+        CamW lid_w_scope(lid_w_, fl.lidar_weight);                          // FX2: and the LiDAR channel's
         dbg_iterates_.clear();
         dbg_gn_energy_.clear();
         dbg_gn_steps_.clear(); dbg_gn_fd_.clear(); ++gn_update_serial_;   // GnTrace (diagnostic)
@@ -2050,6 +2065,7 @@ private:
     Eigen::Matrix2f birth_pos_excess_ = Eigen::Matrix2f::Zero();
     rc::ai::beam::BeamChannel<NC> beam_;
     float cam_w_ = 1.0f;                              // FX1: this update's camera tempering (FrameLatents::camera_weight)
+    float lid_w_ = 1.0f;                              // FX2: this update's LiDAR tempering (FrameLatents::lidar_weight)
     mutable bool beam_unready_logged_ = false;       // "beam not ready" printed (once per engine)
     mutable bool beam_inconsistent_logged_ = false;  // "beam ray-set refused" printed (once per engine)
     mutable std::vector<ForeignBox> nb_;              // G3: this update's usable neighbours (NeighbourScope)

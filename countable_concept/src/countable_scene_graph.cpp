@@ -226,13 +226,16 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
     // K2b: the family is the class's (Concept.LookAttrs). The controller's chair contract waits on chair_front_seen +
     // chair_detection_confidence (affordance_protocol.h) and counts looks by chair_front_seen_frame (controller_session.cpp),
     // the attributes the legacy chair agent wrote; every other class keeps table_*.
+    // FX2 (FX1 review M3): _detection_confidence is the confidence of a LIVE detection — the last mask's while detection_alive holds
+    // (the same scene-time horizon), 0 after; _frames_since_detection is NOMINAL PERIODS since it on the scene clock
+    // (rc::detection_age_at). Neither is a latched per-frame value any more.
     if (cfg_.look_attrs == "chair")
     {
         G_->add_or_modify_attrib_local<chair_roi_offset_att>(node, std::vector<float>{inst.roi_offset_x, inst.roi_offset_y});
         G_->add_or_modify_attrib_local<chair_roi_fill_att>(node, inst.roi_fill);
         G_->add_or_modify_attrib_local<chair_roi_valid_att>(node, inst.roi_valid);
         G_->add_or_modify_attrib_local<chair_detection_alive_att>(node, inst.detection_alive);
-        G_->add_or_modify_attrib_local<chair_detection_confidence_att>(node, inst.last_mask_confidence);
+        G_->add_or_modify_attrib_local<chair_detection_confidence_att>(node, inst.detection_alive ? inst.last_mask_confidence : 0.0f);   // FX2
         G_->add_or_modify_attrib_local<chair_frames_since_detection_att>(node, inst.frames_since_detection);
         G_->add_or_modify_attrib_local<chair_front_seen_att>(node, inst.front_seen);
         G_->add_or_modify_attrib_local<chair_front_seen_frame_att>(node, inst.front_seen_frame);
@@ -244,7 +247,7 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
         G_->add_or_modify_attrib_local<table_roi_fill_att>(node, inst.roi_fill);
         G_->add_or_modify_attrib_local<table_roi_valid_att>(node, inst.roi_valid);
         G_->add_or_modify_attrib_local<table_detection_alive_att>(node, inst.detection_alive);
-        G_->add_or_modify_attrib_local<table_detection_confidence_att>(node, inst.last_mask_confidence);
+        G_->add_or_modify_attrib_local<table_detection_confidence_att>(node, inst.detection_alive ? inst.last_mask_confidence : 0.0f);   // FX2
         G_->add_or_modify_attrib_local<table_frames_since_detection_att>(node, inst.frames_since_detection);
     }
 

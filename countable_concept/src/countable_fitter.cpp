@@ -1657,6 +1657,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                 lidar_channel_.feed(inst, frame, anchor, membership);        // the instruments (endpoint-in-box subset)
                 lidar_channel_.feed_beam(inst, frame, anchor, persistent_label);   // the persistent path's rays (spec 7c.8 a0)
             }
+            frame.lidar_look_weight = lidar_look_weight(inst);   // FX2: the sweep's nominal looks (its own ACF)
             if (rays_usable(frame))
             {
                 lidar_updated = true;
@@ -1680,8 +1681,8 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         // FX1: this capture's worth in nominal looks on the instance's camera history (added by the worker for THIS capture; every
         // slice of it shares the value). A frame whose capture the history did not count (unknown scene time, an unstamped producer)
         // keeps 1, one nominal look (BASE).
-        if (inst.fit_looks.wall_max != 0 and inst.fit_looks.wall_max == inst.last_mask_timestamp_ms)
-            frame.look_weight = inst.fit_looks.span;
+        // FX2 (M4): the span the history gave THIS capture (rc::FitLook), so an out-of-order capture keeps its own
+        frame.look_weight = inst.fit_cam_w.of(inst.last_mask_timestamp_ms, scene_);
         frame.points.reserve(static_cast<std::size_t>(npts));
         frame.points.insert(frame.points.end(), observation.candidate_pts.begin(), observation.candidate_pts.end());
         frame.points.insert(frame.points.end(), observation.residual_pts.begin(), observation.residual_pts.end());
@@ -1802,6 +1803,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
             // camera update below runs as usual.
             if (cfg_.lidar_measures_on_gated) lidar_channel_.feed_beam(inst, frame, frame.points, persistent_label);
         }
+        frame.lidar_look_weight = lidar_look_weight(inst);   // FX2: the sweep's nominal looks (its own ACF)
         inst.dbg_ray_n = ray_count(frame);
 
         // Stage 1 (PRECISION_AS_INFORMATION.md): replace the scalar per-point R with the anisotropic deprojection

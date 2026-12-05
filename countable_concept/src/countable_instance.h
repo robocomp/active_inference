@@ -133,6 +133,10 @@ struct CountableInstance
     // detector ACF (rc::capture::LookHistory): the fresh captures assigned to it (matched_looks, the class debounce), and the
     // existence channels — the mask silhouette, the RGB/depth contour, the LiDAR carve — each on its own capture stamps.
     rc::capture::LookHistory fit_looks, ex_mask_looks, ex_rgb_looks, ex_lidar_looks;
+    // FX2: the fit's LiDAR beam channel's own history (the Helios sweeps that reached this belief), and each fit channel's weight per
+    // capture (rc::FitLook: the span add() returned for it — M4, an out-of-order capture keeps its own)
+    rc::capture::LookHistory fit_lidar_looks;
+    rc::FitLook fit_cam_w, fit_lidar_w;
     // ET1: capture stamp (ms) of the last fresh detection — detection_alive is a TIME since it (DetectionAliveMaxFrames × T₀)
     std::uint64_t last_detection_ms = 0;
     std::uint32_t last_detection_epoch = 0;   // FX1: the scene-time epoch of that stamp (another epoch: no detection in this one)
@@ -202,7 +206,11 @@ struct CountableInstance
     // ── Active-perception aids for the controller's local lock-on search ──────────────────────────
     // Detection aliveness: how recently YOLO produced a "bed" mask for this instance, and the confidence
     // of the last one. The controller hill-climbs these during the micro-search.
-    int   frames_since_detection = 100000;   // cycles since last fresh bed mask (0 = just detected)
+    // FX2 (M3): NOMINAL PERIODS since the last fresh detection on the SCENE clock (rc::detection_age_at; 0 only on a detection tick,
+    // 100000 = never), and the same in scene seconds. Within a tick, before the per-tick evaluation, the fitter's reset to 0 still
+    // marks "detected this tick".
+    int   frames_since_detection = 100000;
+    float since_detection_s      = -1.0f;
     float last_mask_confidence   = 0.0f;     // YOLO confidence of the last bed detection
     bool  detection_alive        = false;    // frames_since_detection < threshold
     // The FRONT camera's verdict on the newest mask frame (K2b, from the legacy chair): was a ZED slice assigned to this instance

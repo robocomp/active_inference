@@ -16,6 +16,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include "../../common/capture_clock/capture_clock.h"
 
@@ -74,6 +75,26 @@ struct AgentClocks
     }
 };
 
+// FX2 (FX1 review M2/M4): a channel's frame weight for the fit — the nominal looks THIS capture adds on the instance's history for
+// that channel, cached per capture so every use of the same capture (a second slice, the beam staged twice in a cycle) gets the same
+// span, and an out-of-order capture gets ITS OWN span (what add() returned for it), never a guessed 1. Not countable (unknown scene
+// time, an unstamped producer): 1, one nominal look (BASE).
+struct FitLook
+{
+    std::uint64_t stamp = 0;     // the capture last weighed (raw wall ms); 0 = none
+    std::uint32_t epoch = 0;
+    float         span  = 1.0f;  // its weight
+    float weigh(capture::LookHistory& h, std::uint64_t stamp_ms, const capture::SceneTime& st, const capture::LookAcf& acf)
+    {
+        if (stamp_ms == 0 or not st.known()) { h.add(stamp_ms, st, acf); return 1.0f; }   // add() only resets the history's span: nothing counts
+        if (stamp_ms == stamp and epoch == st.epoch) return span;
+        span = h.add(stamp_ms, st, acf); stamp = stamp_ms; epoch = st.epoch;
+        return span;
+    }
+    float of(std::uint64_t stamp_ms, const capture::SceneTime& st) const   // the weight already recorded for this capture, else 1
+    { return (stamp_ms != 0 and stamp_ms == stamp and epoch == st.epoch and st.known()) ? span : 1.0f; }
+};
+
 // FX1 (ET1 owner list, the detection_alive latch): "is the detector firing on this object" as a function of the SCENE time since its
 // last fresh detection, evaluated EVERY tick (it used to be written only on a fresh update, where that time is 0, so it latched
 // true). horizon_s = DetectionAliveMaxFrames × T₀ (⚠ a frame count at the nominal rate re-expressed as capture seconds, 40 → 4 s;
@@ -88,6 +109,25 @@ inline bool detection_alive_at(const capture::SceneTime& st, std::uint64_t last_
     const double since = st.since(last_detection_ms);
     if (since < 0.0) return previous;   // no scene "now" yet in this epoch
     return since < horizon_s;
+}
+
+// FX2 (FX1 review M3): the time since the last fresh detection, on the SCENE clock, consistently with detection_alive_at. since_s:
+// 0 on the tick a detection arrived, else the scene seconds since its capture (−1: none in this epoch). periods: the same in NOMINAL
+// periods, the unit the int attribute <class>_frames_since_detection and its readers (room_concept's freshness-as-precision scale in
+// frames; the dashboard's staleness tint; fit_envelope's `fresh` label = 0) were written in — 0 ONLY on a detection tick, else
+// ⌈since/T₀⌉ ≥ 1; 100000 (the old "never") when there is none. Scene time unknown: the previous values are held.
+struct DetectionAge { float since_s = -1.0f; int periods = 100000; };
+inline DetectionAge detection_age_at(const capture::SceneTime& st, std::uint64_t last_detection_ms, std::uint32_t last_detection_epoch,
+                                     bool detected_this_tick, double nominal_s, DetectionAge previous)
+{
+    if (last_detection_ms == 0) return {};
+    if (not st.known()) return previous;
+    if (last_detection_epoch != st.epoch) return {};
+    if (detected_this_tick) return {0.0f, 0};
+    const double since = st.since(last_detection_ms);
+    if (since < 0.0) return previous;
+    const double p = nominal_s > 0.0 ? std::ceil(since / nominal_s - 1e-9) : 1.0;   // −1e-9: a since of exactly k·T₀ is k periods
+    return {float(since), int(std::clamp(p, 1.0, 100000.0))};
 }
 
 }  // namespace rc

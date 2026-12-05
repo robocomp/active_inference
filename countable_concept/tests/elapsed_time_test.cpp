@@ -22,6 +22,8 @@
 //       flat ACFs' rate dependence is the measurement's answer, reported; and why the weighted accumulations stay in nominal looks.
 //   (l) EPOCHS (C-a): frames before the first twist sample, a twist arriving late, a simulator restart mid-run: nothing freezes,
 //       nothing jumps (the largest single interval is one frame).
+//   (b2) LIDAR-ONLY POSTERIOR (FX2): the parked case on LiDAR-only sweeps, the beam tempered by the LiDAR's own ACF; the same bound.
+//   (n) FIT WEIGHTS (FX2): an out-of-order capture keeps its own span. (o) DETECTION AGE (FX2): nominal periods on the scene clock.
 //   (m) DETECTION_ALIVE (FX1): false DetectionAliveMaxFrames × T₀ of scene time after the last detection, at RTF 1 and 0.5.
 //   (f) NOMINAL RATE = BASE: span 1 is the integer existence form bit for bit; dt_s = T₀ predicts as one nominal period; at steady
 //       T₀ every look is one nominal look under the measured ACF.
@@ -46,6 +48,7 @@
 #include "../../common/capture_clock/mask_detection_table.h"
 #include "../../common/existence_belief/existence_belief.h"
 #include "../../common/instance_tracker/instance_tracker.h"
+#include "beam_fixture.h"   // FX2: the LiDAR-only parked case (the beam belief tests' Helios sweep)
 
 using namespace rc;
 static int g_fail = 0;
@@ -650,6 +653,110 @@ static void test_nominal_is_base()
     CHECK(worst < 1e-4, "(f) a nominal-rate look worth 1 +- %.3g nominal looks", worst);
 }
 
+// (b2) LIDAR-ONLY POSTERIOR (FX2, FX1 review M2): the same parked nightstand, established by one camera frame, then 3 s of LiDAR-only
+// Helios sweeps (the beam belief tests' front sweep, hand labels) at 5/10/20 Hz, each sweep's beam likelihood tempered by its span
+// under the LiDAR channel's OWN measured ACF (nightstand row of lidar_acf_by_time.csv). Tolerance from the model, as (b): the beam's
+// information over the window is U_L nominal sweeps × one sweep's, the latents and anchors rate-free, so |ln(σ₅/σ₂₀)| ≤
+// ½|ln(U_L,20/U_L,5)|. Printed beside it: the same run untempered (every sweep weight 1), the defect M2 named.
+static void test_lidar_posterior()
+{
+    std::string why;
+    const auto la = capture::load_look_acf(LIDAR_ACF_CSV, "nightstand", kT0, &why);
+    if (not la or la->acf.pooled) { std::printf("FATAL: no own nightstand LiDAR ACF (%s)\n", why.c_str()); std::exit(2); }
+    const capture::LookAcf& acf = la->acf;
+    CountableBeliefParams p = params(true);
+    p.beam = rc::test::test_beam_config();
+    const rc::test::SceneBox box{Eigen::Vector2f(tx, ty), 0.0f, tw, tw, tH};
+    const float wy = ty + 0.5f * tw + 1.0f;
+    const std::vector<rc::test::SceneWall> walls{{Eigen::Vector2f(-4.0f, wy), Eigen::Vector2f(4.0f, wy), 2.5f}};
+    const Eigen::Vector3f helios(tx, ty - 0.5f * tw - 1.5f, 1.1075f);
+    const std::vector<rc::test::SceneBox> boxes{box};
+    const auto rays = rc::test::helios_beam(helios, boxes, walls, box, 0.10f, rc::test::hand_labels({box}), 1.0);
+    double lr_t[6], lr_u[6], U[3];
+    for (const bool tempered : {true, false})
+    {
+        Eigen::Matrix<float, 6, 1> sdv[3];
+        for (int r = 0; r < 3; ++r)
+        {
+            Lcg rng;
+            CountableBelief b(CountableBeliefState{tx + 0.05f, ty - 0.04f, tH + 0.03f, tw + 0.02f, tw - 0.01f, 0.03f}, p);
+            b.set_room_interior(Eigen::Vector2f(0.0f, -3.0f));
+            b.update(camera_frame(rng, -1.0f));                     // established by one camera frame
+            const float dt = 1.0f / kRates[r];
+            const int n = int(std::lround(3.0f * kRates[r]));
+            capture::SceneTime st; st.set_hardware();
+            capture::LookHistory h;
+            for (int k = 0; k < n; ++k)
+            {
+                CountableFrame f = camera_frame(rng, dt);
+                f.points.clear(); f.R.clear(); f.z_top_obs = -1.0f;
+                f.beam = rays; f.lidar_only = true;
+                f.robot_xy = Eigen::Vector2f(helios.x(), helios.y());
+                const float w = h.add(2'000'000 + std::uint64_t(std::lround(1000.0 * (k + 1) / kRates[r])), st, acf);
+                f.lidar_look_weight = tempered ? w : 1.0f;
+                b.update(f);
+            }
+            if (tempered) U[r] = h.u;
+            sdv[r] = b.covariance().diagonal().cwiseSqrt();
+        }
+        for (int i = 0; i < 6; ++i) (tempered ? lr_t : lr_u)[i] = std::log(double(sdv[0](i)) / double(sdv[2](i)));
+    }
+    const double tol = 0.5 * std::abs(std::log(U[2] / U[0]));
+    std::printf("(b2) LiDAR-only: nominal sweeps over the window 5/10/20 Hz %.3f / %.3f / %.3f -> tolerance %.4f\n", U[0], U[1], U[2], tol);
+    for (int i = 0; i < 6; ++i)
+    {
+        std::printf("(b2) DOF %d: ln(sd_5/sd_20) tempered %+.4f, untempered %+.4f\n", i, lr_t[i], lr_u[i]);
+        CHECK(std::abs(lr_t[i]) <= tol, "(b2) DOF %d: |ln(sd_5/sd_20)| = %.4f beyond the tempered model's %.4f", i, std::abs(lr_t[i]), tol);
+    }
+    // the test can fail: untempered, the sweeps counted as fresh exceed the bound on some DOF
+    CHECK(*std::max_element(lr_u, lr_u + 6) > tol, "(b2) the untempered run is inside the bound too: the test does not discriminate");
+}
+
+// (n) FIT WEIGHTS PER CAPTURE (FX2, FX1 review M4): rc::FitLook gives each capture the span add() returned for IT — an out-of-order
+// capture its own, not 1; the same capture again (a second slice, the beam staged twice) the same span; not countable: 1.
+static void test_fit_look()
+{
+    const capture::LookAcf& acf = acf_of("nightstand");
+    capture::SceneTime st; st.set_hardware();
+    capture::LookHistory h, ref;
+    rc::FitLook fl;
+    for (const std::uint64_t t : {1'000'000ull, 1'000'100ull, 1'000'200ull}) fl.weigh(h, t, st, acf);
+    const float w_oo = fl.weigh(h, 1'000'150ull, st, acf);      // out of order: older than the newest
+    for (const std::uint64_t t : {1'000'000ull, 1'000'100ull, 1'000'200ull}) ref.add(t, st, acf);
+    const float want = ref.add(1'000'150ull, st, acf);
+    std::printf("(n) out-of-order capture: weight %.4f (its own span %.4f; FX1 gave 1)\n", w_oo, want);
+    CHECK(w_oo == want and w_oo != 1.0f, "(n) out-of-order capture weighed %.4f, its span is %.4f", w_oo, want);
+    CHECK(fl.of(1'000'150ull, st) == want and fl.weigh(h, 1'000'150ull, st, acf) == want, "(n) the same capture again changed its weight");
+    capture::SceneTime unknown;
+    CHECK(fl.weigh(h, 1'000'300ull, unknown, acf) == 1.0f, "(n) unknown scene time did not weigh 1 (BASE)");
+}
+
+// (o) DETECTION AGE (FX2, FX1 review M3): frames_since_detection in NOMINAL periods on the scene clock — 0 only on a detection tick,
+// ⌈since/T₀⌉ after, the same in scene seconds at RTF 1 and 0.5; none/other epoch: the "never" value.
+static void test_detection_age()
+{
+    for (const double rtf : {1.0, 0.5})
+    {
+        capture::SceneTime st;
+        const std::uint64_t W0 = 1'700'000'000'000ull;
+        st.observe_twist(std::int64_t(W0), 0); st.observe_twist(std::int64_t(W0 + 50), std::int64_t(std::llround(50 * rtf)));
+        const std::uint64_t det = W0 + 100;
+        st.observe_wall(det);
+        rc::DetectionAge a = rc::detection_age_at(st, det, st.epoch, true, kT0, {});
+        CHECK(a.periods == 0 and a.since_s == 0.0f, "(o) RTF %.1f: a detection tick is not age 0", rtf);
+        a = rc::detection_age_at(st, det, st.epoch, false, kT0, a);
+        CHECK(a.periods == 1, "(o) RTF %.1f: a tick with no new detection reads %d periods (want >= 1)", rtf, a.periods);
+        const std::uint64_t later = det + std::uint64_t(std::llround(1000.0 / rtf));   // 1 scene-s later
+        st.observe_twist(std::int64_t(later), std::int64_t(std::llround(double(later - W0) * rtf))); st.observe_wall(later);
+        a = rc::detection_age_at(st, det, st.epoch, false, kT0, a);
+        std::printf("(o) RTF %.1f: 1 scene-s after a detection: %.3f s, %d nominal periods\n", rtf, a.since_s, a.periods);
+        CHECK(std::abs(a.since_s - 1.0f) < 2e-3f and a.periods == 10, "(o) RTF %.1f: age %.4f s / %d periods (want 1 s / 10)", rtf,
+              a.since_s, a.periods);
+        CHECK(rc::detection_age_at(st, 0, st.epoch, false, kT0, a).periods == 100000, "(o) no detection is not 'never'");
+        CHECK(rc::detection_age_at(st, det, st.epoch + 1, false, kT0, a).periods == 100000, "(o) another epoch's detection counted");
+    }
+}
+
 // (m) DETECTION_ALIVE (FX1): a function of the SCENE time since the last fresh detection, evaluated every tick — not a latch. A
 // detection at scene 0, then nothing: alive while < DetectionAliveMaxFrames × T₀ (40 × 0.1 = 4 s), false after, within one agent
 // tick (25 ms of wall = 25·RTF ms of scene), at RTF 1 and 0.5; a fresh detection re-arms it; a simulator restart clears it.
@@ -698,6 +805,9 @@ static void test_detection_alive()
 int main()
 {
     test_detection_alive();
+    test_detection_age();
+    test_fit_look();
+    test_lidar_posterior();
     test_process_noise();
     test_nominal_is_base();
     test_streams();
