@@ -87,6 +87,12 @@
 // 12-03 ruling + the four-face prior, parallel term off; it reproduced the previous reference at 0.0) with ET1's volatility memory
 // (λ^k, weight k, the interval unfloored) and Poisson jump probability patched in — so --base still pins only "σ_φ = 0 ⇔ the
 // W = 1 latent", now under ET1's memory, with no test hook in the production structs.
+// Re-recorded for the beam front-share fix (c7166441, from feat/mc1-mode-compare 56fda939; FX2 "Beam fix"): the edge information's
+// front share o takes π on the panel rule B was integrated with, so o ≤ 1. The fixture's Helios sweep carries far-tail rays where the
+// old o exceeded 1, so the beam INFORMATION (not the energy or the gradient) changes from record 0: |Δθ| ≤ 7.8e-7 m/rad, P's
+// diagonal ≤ 1.5e-4 relative, the same GN step counts on every record. The W = 1 reference was re-recorded from the same scratch
+// engine as ET1 round 1 (bafca781 + the 12-03 ruling + the four-face prior + ET1's memory; it reproduced the previous reference at
+// 0.0) with the same beam_ray.h change patched in; --base passes at 2.6e-13. lidar_golden_test is bit-identical (unchanged).
 //
 // Run: ./engine_golden_test            (compare against golden/engine_golden.bin)
 //      ./engine_golden_test --record   (rewrite the golden file; only for a change that is MEANT to move the trajectory)
