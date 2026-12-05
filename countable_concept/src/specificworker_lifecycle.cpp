@@ -664,6 +664,8 @@ std::vector<rc::countable::pmb::Promotion> SpecificWorker::pmb_step(const std::v
     const float dt_s = pmb_mask_clock_.advance(stamp_ms, clocks_.scene);
     if (not clocks_.scene.known() or pmb_mask_clock_.last_out_of_order)
         return {};
+    // cfg_.look_acf IS the MASK channel's ACF (mask_acf_by_time.csv); FX1's lidar_look_acf / rgb_look_acf belong to the carve and the
+    // contour channels and are never read here — pmb's evidence is the mask detector's alone.
     rates.acf = &cfg_.look_acf;
     rates.rho = (dt_s > 0.0f and cfg_.look_acf.valid()) ? float(cfg_.look_acf(dt_s)) : 0.0f;   // −1 (first frame) ⇒ no previous: independent
     pmb_last_look_[room_node_id_] = ++pmb_look_seq_;
