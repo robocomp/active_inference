@@ -331,7 +331,6 @@ struct CountableBeliefParams
     float volatility_lr      = 0.02f;   // gradient step on ω per MEASURED cycle
     float volatility_sigma   = 2.0f;    // hyperprior width σ_ω: how far evidence may pull ω from ω₀
     float volatility_omega_min = -18.0f; // numerical floor on ω (exp(−18) ≈ 1.5e-8 m²) — not a tuning knob
-    bool  volatility_per_update_for_test = false;   // TEST HOOK (ET1): BASE's per-update memory (VolatilityConfig); never in production
     float wall_explain_frac  = 0.25f;   // π_wall: prior weight of "this point belongs to a known room wall"
     float wall_explain_sigma_m = 0.05f; // extra std (m) on the wall plane: room-polygon + localization slack
 
@@ -706,7 +705,12 @@ public:
         // repetition-is-not-independence error that has bitten this codebase four times.
         // A LiDAR-only frame does not update ω either (spec lidar-measures §7b): its shift is the rays' correction of a
         // belief the camera cycles built, not a measurement of how much the object moves.
-        if (not frame.lidar_only) update_volatility(state_.vec() - before, qs);
+        // ET1 review M4: the step δθ spans the whole interval since the previous measured update (the predict-only steps in
+        // between hold the mean), so its k is every period predicted since then, this update's included — as the engine's
+        // steps_since_update_.
+        vol_steps_ += qs;
+        if (not frame.lidar_only) update_volatility(state_.vec() - before, vol_steps_);
+        vol_steps_ = 0.0f;
         return fe;
     }
     // The engine runs a point-free frame as a measurement when this says it carries data: a LiDAR-only frame with rays of
@@ -761,13 +765,17 @@ public:
         sanitize_covariance();
         const float qs = q_scale_of(dt_s);
         if (params_.persistent) predict_theta_joint(qs);
-        else ai::predict<N>(*this, Sigma_, state_, prior_mean_, qs);
+        else { ai::predict<N>(*this, Sigma_, state_, prior_mean_, qs); vol_steps_ += qs; }
         predict_size_likelihood(qs);
     }
     void  inflate_for_age(float dt_s, float dt_nominal_s)
     {
         if (params_.persistent) predict_theta_joint(dt_nominal_s > 1e-6f ? dt_s / dt_nominal_s : 1.0f);   // ai::inflate_for_age's q_scale
-        else ai::inflate_for_age<N>(*this, Sigma_, state_, prior_mean_, dt_s, dt_nominal_s);
+        else
+        {
+            ai::inflate_for_age<N>(*this, Sigma_, state_, prior_mean_, dt_s, dt_nominal_s);
+            vol_steps_ += dt_nominal_s > 1e-6f ? dt_s / dt_nominal_s : 1.0f;   // the legacy volatility's interval (M4)
+        }
         predict_size_likelihood(dt_nominal_s > 1e-6f ? dt_s / dt_nominal_s : 1.0f);   // same q_scale as inflate_for_age
     }
     Eigen::Matrix<float, 6, 6> predicted_information(const std::vector<Eigen::Vector3f>& pts, float R) const
@@ -1135,6 +1143,7 @@ private:
     float                      vol_n_ = 0.0f;
     Eigen::Matrix<float, 6, 1> vol_s_ = Eigen::Matrix<float, 6, 1>::Zero();
     void update_volatility(const Eigen::Matrix<float, 6, 1>& dtheta, float q_scale = 1.0f);
+    float vol_steps_ = 0.0f;   // legacy path (ET1 M4): predict periods since the last measured update (its δθ's interval)
 public:
     // self_test only: drive one volatility step directly, so the test exercises the production update.
     void update_volatility_for_test(const Eigen::Matrix<float, 6, 1>& d) { update_volatility(d); }

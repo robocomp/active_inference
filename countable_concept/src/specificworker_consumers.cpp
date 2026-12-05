@@ -189,6 +189,8 @@ void SpecificWorker::update_identity_links()
         if (ev.p_vis <= 0.f) continue;   // not in view: HOLD
         const float before = rc::recall::left_spot_prob(g.belief.logodds(), g.L0);
         if (robot) g.belief.note_viewpoint(robot->x(), robot->y(), c.cand.mu.x(), c.cand.mu.y(), half);
+        // ET1: one look per new mask capture, worth its share of N_eff (the same span as birth); a tick with no new capture adds 0
+        g.belief.set_look_span(mask_tick_span_);
         g.belief.integrate(ev.p_vis, ev.ratio);
         const float after = rc::recall::left_spot_prob(g.belief.logodds(), g.L0);
         if ((before > 0.5f) != (after > 0.5f))

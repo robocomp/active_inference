@@ -34,7 +34,7 @@ namespace rc {
 // Carve the LiDAR sweep(s) + silhouette against every bed footprint, integrate the per-instance existence
 // log-odds, and remove the beds whose volume is demonstrably empty (debounced). See countable_existence.h.
 void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidarIngestor* lidar,
-                                       bool fresh_masks, bool fresh_sweep, EvidenceGlobals& ev_g,
+                                       bool fresh_masks, bool fresh_sweep, std::uint64_t eval_stamp_ms, EvidenceGlobals& ev_g,
                                        const std::function<void(std::uint64_t, const CountableInstance&)>& on_remove)
 {
     // Decoupled cadence: the SILHOUETTE/mask channel integrates on a fresh MASK frame (camera clock), the LiDAR
@@ -59,12 +59,10 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
     }
     if (not fresh_masks and sweep == nullptr and sweep_bp == nullptr)   // no new evidence on any channel this cycle
         return;
-    // ET1: this evaluation's worth in nominal looks — the agent's elapsed time since the previous evaluation over T₀ (the
-    // evaluations follow the fresh frames of either channel, so this is the time those frames cover; ⚠ the agent's clock, not a
-    // capture stamp: the two channels have different capture clocks, and a span must not mix them).
-    const float look_span = eval_span_.advance(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                                   std::chrono::steady_clock::now().time_since_epoch()).count()),
-                                               cfg_.nominal_period_s());
+    // ET1 (one clock): this evaluation's worth in nominal looks — the mask detector's AR(1) correlation (T_c measured, in-sample;
+    // cfg_.mask_corr) over the CAPTURE time since the previous evaluation. ⚠ The LiDAR channel's own correlation time is not
+    // measured; its looks are weighted by the mask detector's (flagged in the ET1 report).
+    const float look_span = eval_look_.advance(eval_stamp_ms, cfg_.mask_corr, cfg_.nominal_period_s());
 
     rc::exist::SensorModel sm;
     sm.sensor_sigma_m = cfg_.existence_sensor_sigma_m;

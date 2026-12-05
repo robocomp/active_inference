@@ -123,16 +123,14 @@ struct CountableInstance
     float frames_converged     = 0.0f;   // settled time with |Δstate| < state_eps, in nominal periods (ET1; was consecutive frames)
     int  last_masks_frame_seen = -1;  // last masks packet frame consumed
     std::uint64_t last_mask_timestamp_ms = 0;  // capture stamp of the last consumed mask (chain-cov pinning)
-    // Wall-clock (agent's own steady clock) of the last belief touch — measured on EVERY inference cycle, not
-    // just fresh ones — so a stale cycle can inflate Σ by the real elapsed time (measurement-age → covariance).
-    std::chrono::steady_clock::time_point last_belief_touch{};
-    // ET1: the belief's clock on the CAPTURE stamps (ms): the instant its predict has covered up to (countable_elapsed.h). 0 = not
-    // started (the first frame's predict is one nominal period).
-    std::uint64_t belief_clock_ms = 0;
-    // ET1: matched_frames re-expressed as evidence — the nominal looks (Σ span) of the fresh frames that updated this belief.
+    // ET1 (one clock): the belief's clock on CAPTURE time (countable_elapsed.h) — the instant its predict has covered up to; fresh
+    // captures and stale aging (by the scene's latest capture) both move it, so no interval is counted twice.
+    rc::BeliefClock belief_clock;
+    // ET1: matched_frames re-expressed as evidence — the nominal looks (Σ look span, once per capture) that updated this belief.
     float matched_looks = 0.0f;
-    // ET1: this instance's fresh-frame look span (advanced once per new capture assigned to it; countable_elapsed.h)
-    rc::EvidenceSpan look_span;
+    std::uint64_t matched_looks_stamp_ms = 0;   // the capture last counted into matched_looks
+    // ET1: this instance's fresh-capture look span (the mask detector's AR(1) correlation; countable_elapsed.h)
+    rc::LookSpan look_span;
     // ET1: capture stamp (ms) of the last fresh detection — detection_alive is a TIME since it (DetectionAliveMaxFrames × T₀)
     std::uint64_t last_detection_ms = 0;
     float chain_cov_xx = 0.0f, chain_cov_yy = 0.0f;  // Part B localization/chain cov (m²), added to the RT cov
@@ -213,7 +211,7 @@ struct CountableInstance
     // ── Consumers' channels beyond the common set (K2b: what the legacy chair agent published) ───────────────────────────
     rc::pragmatic::ObjectApproach approach;                    // aff_<name>_approach (Concept.ApproachEnabled)
     rc::appearance::AppearanceBelief appearance;               // colour (Concept.AppearanceEnabled); never read by the fit
-    std::chrono::steady_clock::time_point last_appearance_tp{};   // wall stamp of the last drift step (drift tracks real time)
+    std::uint64_t last_appearance_ms = 0;   // ET1: capture time (ms) the colour was last aged to (K2b drift)
     rc::thumbs::ThumbSet thumbs;                               // the best crop per viewing angle (Concept.ThumbnailsEnabled)
     // The identity link (changed object, Concept.ChangedObjectEnabled): "I believe this is <remembered object>, p". 0 = none.
     std::uint64_t link_uid = 0;

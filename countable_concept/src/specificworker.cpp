@@ -440,11 +440,7 @@ void SpecificWorker::compute()
     const rc::RtMemoTickScope rt_memo_scope(rt_memo_);   // one consistent pose per tick; off again on every return
     rc::g_tick_timing = &timing_;   // sub-stage timers + rt_calls in projection/fitter/existence
     const auto tick_t0 = std::chrono::steady_clock::now();
-    // ET1: this tick's elapsed time in nominal periods (the agent's clock; the first tick is one period). The timeouts that are
-    // about TIME (KStable's settled run, EpistemicCooldownCycles) count it down instead of counting ticks.
-    tick_span_ = last_tick_tp_.time_since_epoch().count() == 0
-               ? 1.0f : std::chrono::duration<float>(tick_t0 - last_tick_tp_).count() / cfg_.nominal_period_s();
-    last_tick_tp_ = tick_t0;
+
 
     // Push the room polygon + interior centroid into the fitter (wall-flush factor). Cheap; room_concept refines it.
     refresh_room_geometry();
@@ -462,6 +458,8 @@ void SpecificWorker::compute()
         const rc::StageTimer t(&timing_.mask_refresh);   // [timing] mask refresh
         fresh_masks = mask_ingestor_->refresh();
     }
+    // ET1 (one clock): every capture stamp read this tick feeds the scene's capture-time "now"
+    if (mask_ingestor_->packet().valid) clocks_.scene.observe(mask_ingestor_->packet().timestamp_ms);
 
     // EvidenceMonitor per-cycle counters (cumulative *_cum fields persist across cycles). The producers below
     // (tracker / merge / removal) add to these; the snapshot is pushed at the end of the cycle.
@@ -505,11 +503,15 @@ void SpecificWorker::compute()
         lidar_ingestor_->pump();   // pumps BOTH planes (helios primary; bpearl if LidarBpearlPrecision>0)
         if (lidar_ingestor_->helios_fresh())
         {
+            if (lidar_ingestor_->helios_robot_stamp_ms() > 0)
+                clocks_.scene.observe(static_cast<std::uint64_t>(lidar_ingestor_->helios_robot_stamp_ms()));
             fitter_->set_lidar_sweep(lidar_ingestor_->sweep_room(), lidar_ingestor_->origin_room());
             fresh_sweep = true;
         }
         if (lidar_ingestor_->bpearl_fresh())   // low LiDAR as a SEPARATE ray-set (own origin) — sees the legs
         {
+            if (lidar_ingestor_->bpearl_robot_stamp_ms() > 0)
+                clocks_.scene.observe(static_cast<std::uint64_t>(lidar_ingestor_->bpearl_robot_stamp_ms()));
             fitter_->set_lidar_sweep_bpearl(lidar_ingestor_->sweep_bpearl_room(), lidar_ingestor_->origin_bpearl_room());
             fresh_sweep = true;
         }
@@ -533,6 +535,10 @@ void SpecificWorker::compute()
 
     // Robot/camera ego-motion (transform chain) → the "be-still-to-update" confirm-only gate. Once per cycle,
     // BEFORE the instance loop so every run_inference this cycle reads the current robot speed (matches chair).
+    // ET1 (one clock): this tick's capture time (KStable, cooldown), and capture time's "now" for the fitter's stale aging and
+    // ego-motion speeds — after every stream of this tick has been observed.
+    clocks_.tick(cfg_.nominal_period_s());
+    fitter_->set_scene_clock(clocks_.scene);
     {
         const rc::StageTimer t(&timing_.ego_motion);   // [timing] ego-motion
         fitter_->update_ego_motion();
@@ -585,7 +591,12 @@ void SpecificWorker::compute()
                                       : (depth_ingestor_ ? depth_ingestor_->stamp_ms() : 0);
         existence_->set_camera_frames(rgb_f, depth_f, cam_stamp, cam_fresh);
         const rc::StageTimer t_ex(&timing_.existence);   // [timing] existence evaluation (+removal)
-        existence_->update_and_remove(*fitter_, lidar_ingestor_.get(), fresh_masks, fresh_sweep, ev_g_,
+        // ET1: the evaluation's capture stamp — the newest capture among the channels fresh this tick
+        std::uint64_t eval_stamp = fresh_masks ? mask_ingestor_->packet().timestamp_ms : 0;
+        if (fresh_sweep and lidar_ingestor_)
+            eval_stamp = std::max({eval_stamp, static_cast<std::uint64_t>(std::max<std::int64_t>(0, lidar_ingestor_->helios_robot_stamp_ms())),
+                                   static_cast<std::uint64_t>(std::max<std::int64_t>(0, lidar_ingestor_->bpearl_robot_stamp_ms()))});
+        existence_->update_and_remove(*fitter_, lidar_ingestor_.get(), fresh_masks, fresh_sweep, eval_stamp, ev_g_,
             [this](std::uint64_t id, const rc::CountableInstance& inst)
             {   // shadow-mode death record (§4.2) — p_detect here says whether this was a CONFIDENT
                 // disconfirmation (a real phantom) or a weak one (more likely our own removal bug)
@@ -759,19 +770,20 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     // frame. timestamp_ms==0 (older producer with no capture stamp) ⇒ fall back to the frame_id gate alone.
     const bool fresh_frame   = pkt.valid and pkt.frame_id > inst.last_masks_frame_seen;
     const bool fresh_capture = pkt.timestamp_ms == 0 or pkt.timestamp_ms > inst.last_mask_timestamp_ms;
-    // Colour drift (K2b, Concept.AppearanceEnabled; DISPLAY + names only): every cycle, seen or not, on wall-clock time —
-    // an unobserved object's colour genuinely becomes less certain as lighting and viewpoint move on (as in the legacy chair).
+    // Colour drift (K2b, Concept.AppearanceEnabled; DISPLAY + names only): every cycle, seen or not — an unobserved object's
+    // colour genuinely becomes less certain as lighting and viewpoint move on (as in the legacy chair). ET1 (one clock): on
+    // CAPTURE time, the scene's latest capture, not the steady clock.
     if (cfg_.appearance_enabled)
     {
-        const auto tp_now = std::chrono::steady_clock::now();
-        if (inst.last_appearance_tp.time_since_epoch().count() != 0)
-            inst.appearance.inflate_for_age(std::chrono::duration<float>(tp_now - inst.last_appearance_tp).count());
-        inst.last_appearance_tp = tp_now;
+        const std::uint64_t now_ms = clocks_.scene.now_ms;
+        if (inst.last_appearance_ms != 0 and now_ms > inst.last_appearance_ms)
+            inst.appearance.inflate_for_age(float(double(now_ms - inst.last_appearance_ms) * 1e-3));
+        if (now_ms != 0) inst.last_appearance_ms = std::max(inst.last_appearance_ms, now_ms);
     }
     if (fresh_frame and fresh_capture)
     {
         // ET1: this capture's worth in nominal looks for THIS instance (Δt since its previous fresh capture / T₀)
-        inst.look_span.advance(pkt.timestamp_ms, cfg_.nominal_period_s());
+        inst.look_span.advance(pkt.timestamp_ms, cfg_.mask_corr, cfg_.nominal_period_s());
         // The FRONT camera's verdict on this mask frame (K2b): a ZED slice assigned to this instance. Once per new frame.
         inst.front_seen = std::ranges::any_of(inst.assigned_mask_idxs, [&](int idx)
             { return idx >= 0 and idx < static_cast<int>(pkt.slices.size()) and pkt.slices[idx].is_zed(); });
@@ -947,7 +959,7 @@ void SpecificWorker::step_convergence(rc::CountableInstance& inst,
     const float model_uncertainty = rc::geom::belief_uncertainty(inst);
     const bool stable_edge = rc::converge::step(*G, node, state_delta, model_uncertainty,
                                                 inst.frames_converged, inst.model_stable,
-                                                {cfg_.state_eps, cfg_.K_stable}, tick_span_);
+                                                {cfg_.state_eps, cfg_.K_stable}, clocks_.tick_span);
     if (fitter_->should_log(inst))
         std::print("[{}] convergence: Δstate={:.4f} stable={}/{} U(Σ)={:.3f}m\n",
                    inst.node_name, state_delta, inst.frames_converged, cfg_.K_stable, model_uncertainty);
@@ -1070,7 +1082,7 @@ void SpecificWorker::step_epistemic(rc::CountableInstance& inst, DSR::Node& node
 
     rc::epistemic::step(inst, *G,
                         {.cooldown_cycles   = cfg_.epistemic_cooldown_cycles,
-                         .tick_span         = tick_span_,   // ET1: the cooldown counts nominal periods of time
+                         .tick_span         = clocks_.tick_span,   // ET1: the cooldown counts nominal periods of CAPTURE time
                          // Verification pull: absence never deletes a bed the robot hasn't properly looked
                          // at — it sends the robot to look.
                          .verify_gain_floor = inst.wants_verification ? cfg_.existence_verify_gain : 0.0f},

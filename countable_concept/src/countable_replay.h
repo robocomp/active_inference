@@ -102,7 +102,6 @@ template <class V> void fields(V& v, CountableBeliefParams& x)
     v("door_clearance_gain", x.door_clearance_gain); v("placement_p_against_wall", x.placement_p_against_wall);
     v("volatility_infer", x.volatility_infer); v("volatility_lr", x.volatility_lr);
     v("volatility_sigma", x.volatility_sigma); v("volatility_omega_min", x.volatility_omega_min);
-    v("volatility_per_update_for_test", x.volatility_per_update_for_test);
     v("wall_explain_frac", x.wall_explain_frac); v("wall_explain_sigma_m", x.wall_explain_sigma_m);
     v("process_std_m", x.process_std_m); v("process_std_yaw", x.process_std_yaw);
     v("common_mode_pos_std", x.common_mode_pos_std); v("common_mode_size_std", x.common_mode_size_std);

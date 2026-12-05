@@ -332,9 +332,11 @@ private:
     // — otherwise BirthFrames counts compute cycles, not evidence, and one mask frame re-presented at 10 Hz
     // matures a phantom in well under a second. See [[bed-birth-tightening]].
     long last_tracker_mask_frame_ = -1;
-    rc::EvidenceSpan birth_span_;
-    std::chrono::steady_clock::time_point last_tick_tp_{};   // ET1: the previous compute tick
-    float tick_span_ = 1.0f;                                 // ET1: this tick's elapsed time / T₀   // ET1: the mask stream's look span for birth evidence (countable_elapsed.h)
+    // ET1 (one clock): the agent's capture-time base — the scene's latest capture, the tick span (KStable, cooldown) and the mask
+    // stream's look span (birth evidence, the changed-object ghosts). countable_elapsed.h.
+    rc::AgentClocks clocks_;
+    float mask_tick_span_ = 0.0f;   // this tick's mask look span (0 when the packet is not a new capture)
+    // WALL clock, deliberately: these measure the AGENT (display throttle, compute-rate report), not the scene — ET1 keeps them apart.
     std::chrono::steady_clock::time_point last_monitor_tp_{};   // ~5 Hz throttle
     std::chrono::steady_clock::time_point last_compute_tp_{};   // compute-rate EMA
     FPSCounter fps_counter_;   // per-cycle "[countable_concept Compute] Period/Fps/cpu%/mem" heartbeat (std::cout)

@@ -1,34 +1,43 @@
-// elapsed_time_test — ET1: every per-step quantity of the object engine runs on elapsed time, not on a cycle count.
+// elapsed_time_test — ET1: every per-step quantity of the object engine runs on CAPTURE time, not on a cycle count.
 //
-// The same physical scene observed at 5, 10 and 20 Hz (the same total time; frames sampled accordingly) must give:
-//   (a) PROCESS NOISE: the same predicted covariance after the same elapsed time, whatever the step count (Q is a diffusion,
-//       Σ += q̇·dt), on the persistent engine and on the legacy path — to float roundoff;
-//   (b) POSTERIOR: the persistent belief parked in front of a static nightstand for 3 s. The camera points carry a common-mode
-//       latent b_cam carried at ρ = 1 while parked, so repeated frames do NOT count as independent looks at the shared error;
-//       only the per-point noise averages. The model therefore promises that 4× the frames shrink σ far LESS than independent
-//       evidence would (σ ∝ 1/√N, a factor 2 between 5 and 20 Hz). Asserted: ln(σ_5/σ_20) < ½·ln 2 on every θ DOF (less than
-//       half of the independent-evidence shrink, in log), and the means agree within σ_20. Printed: the measured ratios.
-//   (c) VOLATILITY: the time-weighted running estimate (λ^k memory, weight k) of a static object after the same time at 5 and 20 Hz;
-//       asserted to depend on the rate no more than BASE's per-update memory does (the test hook), both printed.
-//   (d) EXISTENCE: a run of absence looks integrated with span = Δt/T₀ reaches the same log-odds after the same time at every rate
-//       (N_eff telescopes over the run in nominal looks), and the removal debounce fires at the same TIME, within one frame interval.
-//   (e) BIRTH: a tracker candidate accrues birth_evidence × span and is born at the same time (0.8 s = BirthFrames 8 × T₀ = 0.1 s)
-//       within one frame interval, at every rate; a frame after a 2 s stall is worth one ordinary frame (EvidenceSpan's bound).
-//   (f) NOMINAL RATE = BASE: with span 1 every existence weight is the integer form bit for bit; a frame with dt_s = T₀ predicts
-//       exactly as a frame with no elapsed time (dt_s = −1, one nominal period).
+// Fix round 1 (owner rulings 12-05): one clock (capture time, sim time under Webots at any real-time factor); a look is worth its
+// share of N_eff under the mask detector's MEASURED frame correlation (AR(1), T_c = −Δt_m / ln ρ; common/capture_clock); the
+// first look counts by the same model. Cases:
+//   (a) PROCESS NOISE: the same predicted covariance after the same capture time at 5/10/20 Hz, persistent and legacy paths.
+//   (b) POSTERIOR: a parked static nightstand for 3 s at 5/10/20 Hz. The tolerance, stated (review M2): the model splits a frame's
+//       information into the common-mode latent b_cam (carried at ρ = 1 while parked: repeated frames add NOTHING to it) and the
+//       per-point noise (independent per frame: it DOES count frames — the posterior's per-point part is NOT yet on elapsed time,
+//       an open model inconsistency recorded in the ET1 report). The two hypotheses predict ln(σ₅/σ₂₀) = 0 (all saturated) and
+//       ln 2 (all independent); the check is which one the model is nearer, ln(σ₅/σ₂₀) < ½ ln 2 — a decision between the two
+//       hypotheses, not a fitted bound. The means agree within σ₂₀.
+//   (c) VOLATILITY: ω after the same time at 5 and 20 Hz. The rate-free memory predicts Δω = 0, a per-update memory ln 4 (the step
+//       ratio); the check is the same decision, |Δω| < ½ ln 4.
+//   (d) EXISTENCE / (e) BIRTH: the worker's own per-tick plumbing (countable_elapsed.h: AgentClocks, LookSpan) at 5/10/20 Hz,
+//       ±20 % jitter, alternating 50/150 ms, a 2 s stall and a real-time factor of 0.5: birth (one threshold) and removal (two in
+//       sequence: L's boundary, then the debounce) happen at the same CAPTURE time as the steady 10 Hz stream within one capture
+//       interval of the stream under test per threshold (an event can only fall on a frame), and exactly the same at
+//       RTF 0.5; the cooldown (200 nominal periods) expires at 20 capture-seconds at both RTFs. The look after a stall is worth
+//       more than an ordinary frame and less than one independent look.
+//   (g) STALE AGING (review M5): BeliefClock + SceneClock with 10 Hz frames, 50 ms latency, 20 Hz ticks, 20 Hz LiDAR stamps and a
+//       1 s mask stall, at RTF 1 and 0.5: the predicted + aged capture time equals the elapsed capture time (nothing counted twice
+//       or lost), and a persistent belief aged through the same sequence has the covariance of one predict over the total.
+//   (f) NOMINAL RATE = BASE: span 1 is the integer existence form bit for bit; dt_s = T₀ predicts as one nominal period.
 // Synthetic only (no worlds/, no dumps). Run: ./elapsed_time_test
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
+#include <optional>
 #include <vector>
 #include <Eigen/Dense>
 #include "countable_belief.h"
 #include "countable_elapsed.h"
+#include "../../common/capture_clock/capture_clock.h"
 #include "../../common/existence_belief/existence_belief.h"
 #include "../../common/instance_tracker/instance_tracker.h"
 
 using namespace rc;
-
 static int g_fail = 0;
 #define CHECK(c, ...) do { if (not (c)) { ++g_fail; std::printf("FAIL %s:%d: ", __FILE__, __LINE__); std::printf(__VA_ARGS__); std::printf("\n"); } } while (0)
 
@@ -129,19 +138,8 @@ static void test_process_noise()
 }
 
 // (b) + (c): the parked posterior and the volatility after 3 s
-// BASE's per-update volatility memory (the test hook), for the comparison (c) prints: ω after 3 s parked at each rate
-static Eigen::Matrix<float, 6, 1> omega_per_update(float rate)
-{
-    Lcg rng;
-    CountableBeliefParams p = params(true);
-    p.volatility_per_update_for_test = true;
-    CountableBelief b(CountableBeliefState{tx + 0.05f, ty - 0.04f, tH + 0.03f, tw + 0.02f, tw - 0.01f, 0.03f}, p);
-    b.set_room_interior(Eigen::Vector2f(0.0f, -3.0f));
-    const int n = int(std::lround(3.0f * rate));
-    for (int k = 0; k < n; ++k) b.update(camera_frame(rng, k == 0 ? -1.0f : 1.0f / rate));
-    return b.log_volatility();
-}
 
+// (b) + (c): the parked posterior and the volatility after 3 s
 static void test_posterior()
 {
     Eigen::Matrix<float, 6, 1> mean[3], sd[3], omega[3];
@@ -155,152 +153,203 @@ static void test_posterior()
         mean[r] = b.state().vec();
         sd[r] = b.covariance().diagonal().cwiseSqrt();
         omega[r] = b.log_volatility();
-        std::printf("(b) %2.0f Hz (%2d frames): cx %.4f cy %.4f H %.4f w %.4f h %.4f yaw %+.4f | sd %.4f %.4f %.4f %.4f %.4f %.4f | "
-                    "omega_cx %.3f omega_yaw %.3f\n", kRates[r], n, mean[r](0), mean[r](1), mean[r](2), mean[r](3), mean[r](4),
-                    mean[r](5), sd[r](0), sd[r](1), sd[r](2), sd[r](3), sd[r](4), sd[r](5), omega[r](0), omega[r](5));
+        std::printf("(b) %2.0f Hz (%2d frames): cx %.4f cy %.4f H %.4f w %.4f h %.4f yaw %+.4f | sd %.4f %.4f %.4f %.4f %.4f %.4f\n",
+                    kRates[r], n, mean[r](0), mean[r](1), mean[r](2), mean[r](3), mean[r](4), mean[r](5), sd[r](0), sd[r](1),
+                    sd[r](2), sd[r](3), sd[r](4), sd[r](5));
     }
-    const double half_indep = 0.5 * std::log(2.0);   // independent evidence: σ_5/σ_20 = 2
+    const double half_indep = 0.5 * std::log(2.0);
     for (int i = 0; i < 6; ++i)
     {
         const double lr = std::log(double(sd[0](i)) / double(sd[2](i)));
-        std::printf("(b) DOF %d: ln(sd_5/sd_20) = %+.4f (independent evidence: %.4f)\n", i, lr, std::log(2.0));
-        CHECK(lr < half_indep, "(b) DOF %d: 4x frames shrank sd like independent evidence (ln ratio %.4f >= %.4f)", i, lr, half_indep);
+        std::printf("(b) DOF %d: ln(sd_5/sd_20) = %+.4f (saturated 0, independent %.4f)\n", i, lr, std::log(2.0));
+        CHECK(lr < half_indep, "(b) DOF %d: nearer the independent-evidence hypothesis (ln ratio %.4f >= %.4f)", i, lr, half_indep);
         for (int r : {0, 1})
             CHECK(std::abs(mean[r](i) - mean[2](i)) < sd[2](i), "(b) DOF %d: mean at %.0f Hz %.5f vs 20 Hz %.5f (> sd %.5f)", i,
                   kRates[r], mean[r](i), mean[2](i), sd[2](i));
     }
-    // (c) the volatility after the same time: compared in log Q (ω), against the spread the per-update statistic itself has —
-    // the difference between consecutive rates must not exceed the difference between the slowest and the fastest's own runs
-    // with the step count doubled (an independent-evidence count would move ω by ln of the step ratio, ln 4 ≈ 1.39).
-    const Eigen::Matrix<float, 6, 1> w5 = omega_per_update(5.0f), w20 = omega_per_update(20.0f);
     for (int i : {0, 5})
     {
         const double d = std::abs(double(omega[0](i)) - double(omega[2](i)));
-        const double d_base = std::abs(double(w5(i)) - double(w20(i)));
-        std::printf("(c) omega DOF %d: 5 Hz %.4f, 10 Hz %.4f, 20 Hz %.4f (|5-20| %.4f); BASE's per-update memory: 5 Hz %.4f, 20 Hz %.4f "
-                    "(|5-20| %.4f)\n", i, omega[0](i), omega[1](i), omega[2](i), d, w5(i), w20(i), d_base);
-        CHECK(d <= d_base, "(c) omega DOF %d: the time-weighted memory depends on the rate MORE than the per-update one (%.4f > %.4f)",
-              i, d, d_base);
+        std::printf("(c) omega DOF %d: 5 Hz %.4f, 10 Hz %.4f, 20 Hz %.4f (|5-20| %.4f; rate-free 0, per-update ln 4 = %.4f)\n",
+                    i, omega[0](i), omega[1](i), omega[2](i), d, std::log(4.0));
+        CHECK(d < 0.5 * std::log(4.0), "(c) omega DOF %d nearer the per-update hypothesis (%.4f)", i, d);
     }
 }
 
-// (d) existence: the same looking time, the same log-odds and the same removal time
-static void test_existence()
+// ── (d) (e): the worker's per-tick plumbing on a capture schedule ─────────────────────────────────────────────────────────────
+static const capture::LookCorrelation kChair = capture::LookCorrelation::from_lag(0.7106f, 0.159f);   // the measured chair ρ
+
+struct Outcome { double t_birth = -1, t_remove = -1, t_cooldown = -1; float max_interval = 0; double looks_3s = 0; };
+
+// Captures at `cap` (capture seconds, increasing). The agent ticks at 40 Hz of WALL time (faster than every stream); capture time = wall · rtf; a frame is in
+// the packet once its capture time has passed (no latency here: (g) has it). Per tick, as the worker: the scene clock observes the
+// packet's stamp; a NEW packet advances the mask look (birth evidence, existence evaluation); the tick span counts the cooldown.
+static Outcome simulate(const std::vector<double>& cap, double rtf, const capture::LookCorrelation& corr)
 {
-    for (const float rho : {0.0f, 0.477f})
+    Outcome o;
+    for (std::size_t i = 1; i < cap.size(); ++i) o.max_interval = std::max(o.max_interval, float(cap[i] - cap[i - 1]));
+    AgentClocks clocks;
+    LookSpan eval_look;
+    rc::InstanceTracker tr;
+    rc::TrackerParams tp; tp.birth_frames = 8.0f; tp.death_frames = 1 << 30; tr.set_params(tp);
+    rc::exist::ExistenceBelief ex(4.0f, 4.0f);
+    rc::exist::RemovalDebounce deb;
+    rc::exist::RemovalPolicy pol; pol.remove_frames = 15.0f;
+    rc::exist::arm(ex, pol);
+    float cooldown = 200.0f;
+    double looks = 0;
+    std::uint64_t last_pkt = 0;
+    const std::uint64_t base_ms = 1'000'000;
+    std::size_t next = 0;
+    std::optional<std::uint64_t> pkt;
+    for (int tick = 0; tick < 400000; ++tick)
     {
-        float L_end[3], t_remove[3];
-        for (int r = 0; r < 3; ++r)
+        const double now = tick * 0.025 * rtf;   // capture seconds
+        while (next < cap.size() and cap[next] <= now + 1e-9) pkt = base_ms + std::uint64_t(std::llround(cap[next++] * 1000.0));
+        if (pkt) clocks.scene.observe(*pkt);
+        const bool fresh = pkt and *pkt != last_pkt;
+        clocks.tick(kT0);
+        if (cooldown > 0.0f) { cooldown = std::max(0.0f, cooldown - clocks.tick_span); if (cooldown == 0.0f and o.t_cooldown < 0) o.t_cooldown = (clocks.scene.now_ms - base_ms) * 1e-3; }
+        if (pkt)
         {
-            rc::exist::ExistenceBelief b(4.0f, 4.0f);
-            rc::exist::RemovalDebounce d;
-            rc::exist::RemovalPolicy pol;
-            pol.frame_correlation = rho;
-            pol.remove_frames = 15.0f;
-            rc::exist::arm(b, pol);
-            rc::EvidenceSpan es;
-            const float dt = 1.0f / kRates[r];
-            t_remove[r] = -1.0f;
-            float L_at_1s = 0.0f;
-            for (int k = 0; k < int(std::lround(6.0f * kRates[r])); ++k)
+            const float span = fresh ? clocks.mask_look.advance(*pkt, corr, kT0) : 0.0f;
+            const double t = (*pkt - base_ms) * 1e-3;
+            if (fresh and t <= 3.0 + 1e-9) looks += span;
+            if (o.t_birth < 0)
             {
-                const auto ms = std::uint64_t(1000000 + std::lround(1000.0 * k * dt));
-                b.set_look_span(es.advance(ms, kT0));
-                b.integrate(0.8f, -0.5f);                       // a resolving absence look
-                if (std::abs((k + 1) * dt - 1.0f) < 1e-4f) L_at_1s = b.logodds();
-                const auto v = rc::exist::decide_removal(b, d, pol, 0.8f, b.look_span());
-                if (v.remove and t_remove[r] < 0.0f) t_remove[r] = (k + 1) * dt;
+                rc::DetectionView dv; dv.xy = Eigen::Vector2f(1.0f, 2.0f); dv.slice_index = 0; dv.birth_evidence = span;
+                if (not tr.update({}, {dv}).births.empty()) o.t_birth = t;
             }
-            L_end[r] = L_at_1s;
-        }
-        std::printf("(d) rho %.3f: L after 1 s 5/10/20 Hz = %.5f / %.5f / %.5f; removal at %.2f / %.2f / %.2f s\n", rho, L_end[0],
-                    L_end[1], L_end[2], t_remove[0], t_remove[1], t_remove[2]);
-        for (int r : {0, 2})
-        {
-            // the first look of a run is one nominal look at any rate (no previous interval): at 5 Hz that is half a frame's
-            // worth too little, at 20 Hz half too much — the only difference, bounded by one nominal look's increment
-            CHECK(std::abs(L_end[r] - L_end[1]) <= 0.8f * 0.5f * 1.0f + 1e-4f, "(d) rho %.3f: L at %.0f Hz %.5f vs 10 Hz %.5f", rho,
-                  kRates[r], L_end[r], L_end[1]);
-            // removed at the same time within one 5 Hz interval — or not removed within 6 s at every rate (with ρ the run's
-            // absence evidence saturates at 1/ρ_eff looks, a property of the correlation model, the same at every rate)
-            const bool none = t_remove[0] < 0.0f and t_remove[1] < 0.0f and t_remove[2] < 0.0f;
-            CHECK(none or (t_remove[r] > 0.0f and t_remove[1] > 0.0f and std::abs(t_remove[r] - t_remove[1]) <= 1.0f / kRates[0] + 1e-4f),
-                  "(d) rho %.3f: removal at %.0f Hz %.3f s vs 10 Hz %.3f s", rho, kRates[r], t_remove[r], t_remove[1]);
-        }
-    }
-    // (f) span 1: the integer form bit for bit
-    for (const float rho : {0.0f, 0.477f})
-    {
-        rc::exist::ExistenceBelief a(0.0f, 4.0f), b(0.0f, 4.0f);
-        a.set_frame_correlation(rho); b.set_frame_correlation(rho);
-        b.set_look_span(1.0f);
-        float La[12], Lb[12];
-        for (int k = 0; k < 12; ++k)
-        {
-            const float lr = (k < 8) ? -0.6f : 0.4f;
-            a.integrate(0.7f, lr); b.integrate(0.7f, lr);
-            La[k] = a.logodds(); Lb[k] = b.logodds();
-            CHECK(La[k] == Lb[k], "(f) span 1 differs from the default at look %d: %.9g vs %.9g", k, La[k], Lb[k]);
-        }
-        // and against the closed form of the old integer weights N_eff(k) − N_eff(k−1), ambiguity (1 − 0.7)
-        float L = 0.0f; int run = 0, sign = 0;
-        for (int k = 0; k < 12; ++k)
-        {
-            const float lr = (k < 8) ? -0.6f : 0.4f;
-            const int s = lr > 0.0f ? 1 : -1;
-            run = (s == sign) ? run + 1 : 1; sign = s;
-            const float rr = rho * 0.3f;
-            float w = 1.0f;
-            if (not (rr <= 1e-4f or run <= 1))
+            if (fresh and o.t_remove < 0)
             {
-                const auto ne = [&](int n) { return n <= 0 ? 0.0f : static_cast<float>(n) / (1.0f + (n - 1) * rr); };
-                w = std::max(0.0f, ne(run) - ne(run - 1));
+                const float es = eval_look.advance(*pkt, corr, kT0);
+                ex.set_look_span(es);
+                ex.integrate(0.8f, -0.5f);
+                if (rc::exist::decide_removal(ex, deb, pol, 0.8f, es).remove) o.t_remove = t;
             }
-            L = std::clamp(L + 0.7f * lr * w, -4.0f, 4.0f);
-            CHECK(L == La[k], "(f) rho %.3f look %d: %.9g vs the integer form %.9g", rho, k, La[k], L);
+            last_pkt = *pkt;
         }
+        if (o.t_birth >= 0 and o.t_remove >= 0 and o.t_cooldown >= 0 and next >= cap.size()) break;
+        if (next >= cap.size() and now > cap.back() + 30.0) break;
     }
+    o.looks_3s = looks;
+    return o;
 }
 
-// (e) birth: the tracker candidate matures after the same looking time
-static void test_birth()
+static std::vector<double> steady(double hz, double T) { std::vector<double> c; for (int k = 0; k * (1.0 / hz) <= T + 1e-9; ++k) c.push_back(k / hz); return c; }
+
+static void test_streams()
 {
-    float t_birth[3];
-    for (int r = 0; r < 3; ++r)
-    {
-        rc::InstanceTracker tr;
-        rc::TrackerParams tp;
-        tp.birth_frames = 8.0f;
-        tp.death_frames = 1 << 30;
-        tr.set_params(tp);
-        rc::EvidenceSpan es;
-        const float dt = 1.0f / kRates[r];
-        t_birth[r] = -1.0f;
-        for (int k = 0; k < int(std::lround(3.0f * kRates[r])) and t_birth[r] < 0.0f; ++k)
-        {
-            const auto ms = std::uint64_t(5000000 + std::lround(1000.0 * k * dt));
-            rc::DetectionView dv;
-            dv.xy = Eigen::Vector2f(1.0f, 2.0f);
-            dv.slice_index = 0;
-            dv.birth_evidence = es.advance(ms, kT0);
-            const auto res = tr.update({}, {dv});
-            if (not res.births.empty()) t_birth[r] = k * dt;   // seconds since the first look
-        }
+    const double T = 40.0;
+    const Outcome ref = simulate(steady(10.0, T), 1.0, kChair);
+    struct Case { const char* name; std::vector<double> cap; double rtf; };
+    std::vector<Case> cases;
+    cases.push_back({"5 Hz", steady(5.0, T), 1.0});
+    cases.push_back({"20 Hz", steady(20.0, T), 1.0});
+    {   // ±20 % uniform jitter around 10 Hz
+        Lcg rng; std::vector<double> c{0.0};
+        while (c.back() < T) c.push_back(c.back() + 0.1 * (1.0 + double(rng.uniform(0.2f))));
+        cases.push_back({"10 Hz +-20% jitter", c, 1.0});
     }
-    std::printf("(e) birth after %.2f / %.2f / %.2f s at 5/10/20 Hz (BirthFrames 8 x T0 = 0.8 s, less the first look's nominal span)\n",
-                t_birth[0], t_birth[1], t_birth[2]);
-    for (int r : {0, 2})
-        CHECK(t_birth[r] >= 0.0f and std::abs(t_birth[r] - t_birth[1]) <= 1.0f / kRates[0] + 1e-4f,
-              "(e) birth at %.0f Hz %.3f s vs 10 Hz %.3f s", kRates[r], t_birth[r], t_birth[1]);
-    // a stall: 10 Hz, then 2 s of nothing, then a frame — worth one ordinary frame, not 20
-    rc::EvidenceSpan es;
-    es.advance(1000, kT0); es.advance(1100, kT0); es.advance(1200, kT0);
-    const float after_stall = es.advance(3200, kT0);
-    std::printf("(e) a frame after a 2 s stall is worth %.3f nominal looks\n", after_stall);
-    CHECK(std::abs(after_stall - 1.0f) < 1e-5f, "(e) stall frame worth %.4f looks (want 1)", after_stall);
+    {   // alternating 50 / 150 ms
+        std::vector<double> c{0.0}; bool a = true;
+        while (c.back() < T) { c.push_back(c.back() + (a ? 0.05 : 0.15)); a = not a; }
+        cases.push_back({"alternating 50/150 ms", c, 1.0});
+    }
+    cases.push_back({"10 Hz at RTF 0.5", steady(10.0, T), 0.5});
+    std::printf("(d/e) chair T_c = %.3f s (rho 0.7106 at 159 ms, in-sample); t0 = tanh(T0/2Tc) = %.4f\n", kChair.tc_s,
+                std::tanh(kT0 / (2.0f * kChair.tc_s)));
+    std::printf("(d/e) %-24s birth %.3f s  removal %.3f s  cooldown %.3f s  nominal looks in 3 s %.3f\n", "steady 10 Hz", ref.t_birth,
+                ref.t_remove, ref.t_cooldown, ref.looks_3s);
+    for (const auto& c : cases)
+    {
+        const Outcome o = simulate(c.cap, c.rtf, kChair);
+        std::printf("(d/e) %-24s birth %.3f s  removal %.3f s  cooldown %.3f s  nominal looks in 3 s %.3f (%+.2f%%)\n", c.name, o.t_birth,
+                    o.t_remove, o.t_cooldown, o.looks_3s, 100.0 * (o.looks_3s / ref.looks_3s - 1.0));
+        const double tol = std::max(o.max_interval, 0.1f) + 1e-6;   // one capture interval of the stream under test
+        CHECK(o.t_birth >= 0 and std::abs(o.t_birth - ref.t_birth) <= tol, "(e) %s: birth at %.3f s vs %.3f s", c.name, o.t_birth, ref.t_birth);
+        // removal is TWO thresholds in sequence (L crosses the boundary, then the debounce fills), each reached only on a frame of the
+        // stream: up to one capture interval each
+        CHECK(o.t_remove >= 0 and std::abs(o.t_remove - ref.t_remove) <= 2.0 * tol, "(d) %s: removal at %.3f s vs %.3f s", c.name, o.t_remove, ref.t_remove);
+        CHECK(std::abs(o.t_cooldown - 20.0) <= tol, "(cooldown) %s: expired at %.3f capture-s (want 20)", c.name, o.t_cooldown);
+        if (c.rtf != 1.0)
+            CHECK(o.t_birth == ref.t_birth and o.t_remove == ref.t_remove, "(RTF) %s: birth/removal in capture time differ from RTF 1", c.name);
+    }
+    // the stall: 10 Hz, 2 s of nothing, then a frame — more than an ordinary frame, less than one independent look
+    LookSpan ls;
+    ls.advance(1'000'000, kChair, kT0); ls.advance(1'000'100, kChair, kT0);
+    const float ordinary = ls.advance(1'000'200, kChair, kT0);
+    const float after = ls.advance(1'002'200, kChair, kT0);
+    const float one_independent = 1.0f / std::tanh(kT0 / (2.0f * kChair.tc_s));
+    std::printf("(e) stall: an ordinary frame %.3f nominal looks, the frame after a 2 s stall %.3f, one independent look %.3f\n", ordinary,
+                after, one_independent);
+    CHECK(std::abs(ordinary - 1.0f) < 1e-6f, "(e) a frame at T0 is worth %.6f nominal looks (want 1)", ordinary);
+    CHECK(after > ordinary and after < one_independent, "(e) stall frame worth %.3f (want in (1, %.3f))", after, one_independent);
+    // and a stalled stream's birth/removal still lands within the stall of the steady stream (the stall is the interval)
+    std::vector<double> c = steady(10.0, 0.3);
+    for (const double t : steady(10.0, T)) if (t >= 2.3) c.push_back(t);
+    const Outcome o = simulate(c, 1.0, kChair);
+    std::printf("(d/e) %-24s birth %.3f s  removal %.3f s\n", "2 s stall at 0.3 s", o.t_birth, o.t_remove);
+    CHECK(o.t_birth >= 0 and o.t_birth <= ref.t_birth + 2.0 + 1e-6, "(e) stall: birth at %.3f s", o.t_birth);
 }
 
-// (f) a frame whose elapsed time is exactly T₀ predicts exactly like one with no elapsed time (one nominal period)
+// (g) stale aging plumbing: BeliefClock + SceneClock, frames late by 50 ms, ticks at 20 Hz, LiDAR stamps at 20 Hz, a 1 s mask stall
+static void test_stale_plumbing()
+{
+    for (const double rtf : {1.0, 0.5})
+    {
+        BeliefClock bc;
+        capture::SceneClock scene;
+        CountableBeliefParams p = params(true); p.move_rate_per_day = 2000.0f; p.volatility_infer = false;   // visible diffusion
+        CountableBelief b(CountableBeliefState{tx + 0.05f, ty - 0.04f, tH + 0.03f, tw + 0.02f, tw - 0.01f, 0.03f}, p);
+        b.set_room_interior(Eigen::Vector2f(0.0f, -3.0f));
+        Lcg rng;
+        for (int k = 0; k < 5; ++k) b.update(camera_frame(rng, -1.0f));
+        CountableBelief ref = b;
+        const std::uint64_t base = 2'000'000;
+        double predicted = 0.0, aged = 0.0, first = -1.0;
+        std::uint64_t last_mask = 0;
+        bool negative = false;
+        for (int tick = 0; tick < int(4.0 / (0.05 * rtf)); ++tick)
+        {
+            const double now = tick * 0.05 * rtf;                                     // capture seconds
+            scene.observe(base + std::uint64_t(std::llround(std::floor(now / 0.05) * 50.0)));   // LiDAR at 20 Hz
+            // the newest mask captured ≥ 50 ms ago, 10 Hz, none captured in [1.5, 2.5)
+            double cap = std::floor((now - 0.05) / 0.1) * 0.1;
+            while (cap >= 1.5 - 1e-9 and cap < 2.5 - 1e-9) cap -= 0.1;
+            const std::uint64_t mask = cap >= 0.0 ? base + std::uint64_t(std::llround(cap * 1000.0)) : 0;
+            if (mask) scene.observe(mask);
+            if (mask and mask != last_mask)
+            {   // fresh path
+                const float dt = bc.on_capture(mask);
+                if (first < 0.0) first = cap;
+                if (dt < -0.5f) {}                       // the first: one nominal period (not part of the elapsed sum)
+                else { predicted += dt; negative = negative or dt < 0.0f; if (dt > 0.0f) b.predict(dt); }
+                last_mask = mask;
+            }
+            else
+            {   // stale path
+                const float dt = bc.on_stale(scene);
+                if (dt > 0.0f) { aged += dt; b.inflate_for_age(dt, kT0); }
+                negative = negative or (dt < 0.0f and bc.ms != 0);
+            }
+        }
+        const double elapsed = (bc.ms - base) * 1e-3 - first;
+        std::printf("(g) RTF %.1f: predicted %.3f s + aged %.3f s = %.3f s; the belief clock covered %.3f s of capture time\n", rtf,
+                    predicted, aged, predicted + aged, elapsed);
+        CHECK(not negative, "(g) RTF %.1f: a negative interval", rtf);
+        CHECK(std::abs(predicted + aged - elapsed) < 1e-3, "(g) RTF %.1f: predicted+aged %.4f vs elapsed %.4f", rtf, predicted + aged, elapsed);
+        CHECK(bc.ms <= scene.now_ms, "(g) RTF %.1f: the belief clock ran ahead of the scene", rtf);
+        ref.predict(float(elapsed));
+        const float rel = std::abs(b.covariance()(0, 0) - ref.covariance()(0, 0)) / ref.covariance()(0, 0);
+        std::printf("(g) RTF %.1f: var cx aged through the sequence %.6g vs one predict over the total %.6g (rel %.2g)\n", rtf,
+                    b.covariance()(0, 0), ref.covariance()(0, 0), rel);
+        CHECK(rel < 1e-4f, "(g) RTF %.1f: the aged covariance differs from one predict over the total (rel %.3g)", rtf, rel);
+    }
+}
+
+// (f) a frame whose elapsed time is exactly T₀ predicts exactly like one with no elapsed time (one nominal period), and span 1
+// is the integer existence form bit for bit
 static void test_nominal_is_base()
 {
     for (const bool persistent : {true, false})
@@ -317,14 +366,44 @@ static void test_nominal_is_base()
         std::printf("(f) %-10s dt_s = T0 vs unknown (one nominal period): %s\n", persistent ? "persistent" : "legacy",
                     same ? "bit-identical" : "DIFFERENT");
     }
+    for (const float rho : {0.0f, 0.477f})
+    {
+        rc::exist::ExistenceBelief a(0.0f, 4.0f), b(0.0f, 4.0f);
+        a.set_frame_correlation(rho); b.set_frame_correlation(rho);
+        b.set_look_span(1.0f);
+        float L = 0.0f; int run = 0, sign = 0;
+        for (int k = 0; k < 12; ++k)
+        {
+            const float lr = (k < 8) ? -0.6f : 0.4f;
+            a.integrate(0.7f, lr); b.integrate(0.7f, lr);
+            CHECK(a.logodds() == b.logodds(), "(f) span 1 differs from the default at look %d", k);
+            const int s = lr > 0.0f ? 1 : -1;
+            run = (s == sign) ? run + 1 : 1; sign = s;
+            const float rr = rho * 0.3f;
+            float w = 1.0f;
+            if (not (rr <= 1e-4f or run <= 1))
+            {
+                const auto ne = [&](int n) { return n <= 0 ? 0.0f : static_cast<float>(n) / (1.0f + (n - 1) * rr); };
+                w = std::max(0.0f, ne(run) - ne(run - 1));
+            }
+            L = std::clamp(L + 0.7f * lr * w, -4.0f, 4.0f);
+            CHECK(L == a.logodds(), "(f) rho %.3f look %d: %.9g vs the integer form %.9g", rho, k, a.logodds(), L);
+        }
+    }
+    // the look span at Δt = T₀ is exactly 1 for every T_c, and T_c → 0 counts frames
+    for (const float tc : {0.05f, 0.5f, 2.0f})
+    {
+        capture::LookCorrelation c; c.tc_s = tc;
+        CHECK(c.nominal_span(kT0, kT0) == 1.0f, "(f) T_c %.2f: span at T0 = %.9g", tc, c.nominal_span(kT0, kT0));
+    }
 }
 
 int main()
 {
     test_process_noise();
     test_nominal_is_base();
-    test_existence();
-    test_birth();
+    test_streams();
+    test_stale_plumbing();
     test_posterior();
     std::printf("elapsed_time_test: %s (%d failures)\n", g_fail == 0 ? "PASS" : "FAIL", g_fail);
     return g_fail == 0 ? 0 : 1;

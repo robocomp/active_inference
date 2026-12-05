@@ -63,8 +63,9 @@ struct StepInputs
     // what made affordances vanish from the graph); it keeps refreshing and only its GAIN is suppressed,
     // so the controller's EFE selection simply stops picking it.
     int   cooldown_cycles = 0;
-    // ET1: the elapsed time of THIS cycle in nominal cycles (agent elapsed time / its nominal period), so cooldown_cycles counts down
-    // in nominal periods of time at any cycle rate. Agents whose epistemic_cooldown is an int pass nothing: 1 per call, as before.
+    // ET1: the elapsed time of THIS cycle in nominal cycles (the agent's CAPTURE time since its previous cycle / its nominal
+    // period — countable_concept), so cooldown_cycles counts down in nominal periods of scene time at any cycle rate or real-time
+    // factor. Agents whose epistemic_cooldown is an int pass nothing: 1 per call, as before.
     float tick_span = 1.0f;
 
     // Verification pull, or 0 for none. An object whose predicted absence could NOT be resolved from recent

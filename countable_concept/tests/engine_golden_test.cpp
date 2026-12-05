@@ -82,7 +82,11 @@
 // by λ^k and enters with weight k (it was λ and 1 per update, k floored at 1). The only k ≠ 1 interval of the sequence is the
 // update after inflate_for_age(2.0, 0.5) (record 9: 4 aged periods + the update's own), so records 0–9 are BASE's bit for bit and
 // from record 10 Q, hence P and the steps, move (worst 5.6e-2 relative). Verified: with the weighting switched back (ET1's dt
-// plumbing and Poisson jump probability kept) the sequence matched the old golden at 0.0. --base keeps BASE's per-update memory.
+// plumbing and Poisson jump probability kept) the sequence matched the old golden at 0.0.
+// ET1 fix round 1 (review M1): the W = 1 continuity reference re-recorded from the same scratch engine as before (bafca781 + the
+// 12-03 ruling + the four-face prior, parallel term off; it reproduced the previous reference at 0.0) with ET1's volatility memory
+// (λ^k, weight k, the interval unfloored) and Poisson jump probability patched in — so --base still pins only "σ_φ = 0 ⇔ the
+// W = 1 latent", now under ET1's memory, with no test hook in the production structs.
 //
 // Run: ./engine_golden_test            (compare against golden/engine_golden.bin)
 //      ./engine_golden_test --record   (rewrite the golden file; only for a change that is MEANT to move the trajectory)
@@ -122,9 +126,6 @@ static CountableBeliefParams params()
     p.persistent       = true;
     p.beam             = ts::test_beam_config();
     p.layer_spread_m   = {0.025f, 0.025f, 0.0f, 0.04f, 0.05f, 0.0f};   // nightstand.concept.toml [shape].layer_spread_m (Task 5)
-    // ET1: the W = 1 reference predates the time-weighted volatility memory; --base runs BASE's per-update memory so it still pins
-    // only the wall latent's continuity (the default mode runs ET1's, re-recorded)
-    p.volatility_per_update_for_test = g_base_wall;
     return p;
 }
 

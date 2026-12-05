@@ -157,6 +157,8 @@ void SpecificWorker::run_instance_tracker()
     tp.gate_fallback_m  = cfg_.tracker_gate_fallback_m;
     tp.detection_noise_m = cfg_.tracker_detection_noise_m;
     tp.birth_frames     = cfg_.tracker_birth_frames;
+    // ET1 review M3: not a timeout of this agent — tracks are never retired by the tracker (removal is the existence belief's), and
+    // a pending candidate expires on the first tracker cycle whose packet holds no matching detection: an event, not a count.
     tp.death_frames     = std::numeric_limits<int>::max();   // never retire by occlusion (see countable_config.h)
     tp.birth_min_sep_m  = cfg_.tracker_birth_min_sep_m;
     tp.multi_det_per_track = true;   // fuse multiple ZED slices of one bed (one belief update per slice)
@@ -223,10 +225,12 @@ void SpecificWorker::run_instance_tracker()
     const bool new_observation = pkt.valid and static_cast<long>(pkt.frame_id) > last_tracker_mask_frame_;
     if (new_observation)
         last_tracker_mask_frame_ = static_cast<long>(pkt.frame_id);
-    // ET1: what this new observation is worth in nominal looks (Δt between captures / T₀, countable_elapsed.h), so BirthFrames is
-    // LOOKING TIME (8 nominal looks = 0.8 s at T₀ = 0.1 s) at any mask rate, not a count of frames. A repeat frame is worth 0
-    // (quality below already zeroes it).
-    const float birth_span = new_observation ? birth_span_.advance(pkt.timestamp_ms, cfg_.nominal_period_s()) : 0.0f;
+    // ET1: what this new observation is worth in nominal looks — the mask detector's AR(1) correlation (T_c measured, in-sample;
+    // cfg_.mask_corr) over the CAPTURE time since the previous one: its share of N_eff (common/capture_clock/capture_clock.h), so
+    // BirthFrames (8 nominal frames: N_eff = 1 + 7·tanh(T₀/2T_c)) is reached at the same N_eff at any rate, jitter or stall. A
+    // repeat frame is worth 0 (quality below already zeroes it).
+    const float birth_span = new_observation ? clocks_.mask_look.advance(pkt.timestamp_ms, cfg_.mask_corr, cfg_.nominal_period_s()) : 0.0f;
+    mask_tick_span_ = birth_span;   // the changed-object ghosts read the same look
 
     // This sensor's detectability, the ONLY thing the shared birth policy needs from the agent. Deliberately the
     // same numbers the removal side weights absence by: an object the ZED cannot resolve well enough to DELETE

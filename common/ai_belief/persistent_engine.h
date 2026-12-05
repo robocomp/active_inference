@@ -141,10 +141,6 @@ struct VolatilityConfig
     // statistic below (item 2), for models with no permanence prior.
     std::vector<double> jump_var;
     double jump_prob = 0.0;
-    // TEST HOOK (ET1): BASE's per-UPDATE memory (λ and weight 1 per measured update, the interval floored at one period). Only
-    // engine_golden_test --base sets it, so that reference keeps pinning "σ_φ = 0 ⇔ the W = 1 latent" against an engine that
-    // predates ET1; no model sets it in production.
-    bool per_update_memory_for_test = false;
 };
 
 // GnTrace (diagnostic): one row per GN step of the last update, and the finite-difference check.
@@ -1775,7 +1771,7 @@ private:
         const bool jumps = static_cast<int>(vc.jump_var.size()) == N;
         // ET1: the interval in predict periods, the update's own predict included (Σ q_scale: elapsed time / T₀, not a count of
         // updates). A zero interval (a second update at the same capture instant) carries no statistic of the motion: nothing to learn.
-        const double k_steps = vc.per_update_memory_for_test ? std::max(1.0, steps_since_update_) : steps_since_update_;
+        const double k_steps = steps_since_update_;
         if (not (k_steps > 0.0)) return;
         // P(at least one move in the interval) = 1 − (1 − π)^k
         const double pi_int = jumps ? -std::expm1(k_steps * std::log1p(-std::min(vc.jump_prob, 1.0))) : 0.0;
@@ -1795,9 +1791,8 @@ private:
         // ET1: the running mean is over TIME, not over updates. The memory decays by λ^k over the interval, and the interval's
         // per-step statistic enters with weight k (its share of the elapsed time), so n∞ ≈ 1/(1 − λ) and the estimate do not depend
         // on how often the updates come. k = 1 (one nominal period) is BASE bit for bit.
-        const double w_k   = vc.per_update_memory_for_test ? 1.0 : k_steps;
-        const double lam_k = (w_k == 1.0) ? vc.memory : std::pow(vc.memory, w_k);
-        vol_n_ = lam_k * vol_n_ + w_k;
+        const double lam_k = (k_steps == 1.0) ? vc.memory : std::pow(vc.memory, k_steps);
+        vol_n_ = lam_k * vol_n_ + k_steps;
         for (int i = 0; i < N; ++i)
         {
             double dth = theta_post(i) - theta_pred(i);
@@ -1808,13 +1803,12 @@ private:
             {   // (unreachable for the countable classes: CountableEngineModel::volatility() always sets jump_var, so `jumps` holds)
                 // Gaussian random walk (item 2): over the interval's variance q_int = k·q, E[w_int²] = q_int + (q_int/Σ̄)²(δθ² − (Σ̄ − Σ⁺)),
                 // per step ÷ k (ET1; k = 1 is the old form)
-                const double kg = vc.per_update_memory_for_test ? 1.0 : k_steps;
-                const double qi = q * kg;
+                const double qi = q * k_steps;
                 const double k = qi / sbar;
-                ew2 = (qi + k * k * (dth * dth - (sbar - spost))) / kg;
+                ew2 = (qi + k * k * (dth * dth - (sbar - spost))) / k_steps;
             }
             else ew2 = ew2_jump(i);
-            vol_s_(i) = lam_k * vol_s_(i) + w_k * ew2;
+            vol_s_(i) = lam_k * vol_s_(i) + k_steps * ew2;
             vol_omega_(i) = std::log((n0 * q0(i) + vol_s_(i)) / (n0 + vol_n_));
         }
     }

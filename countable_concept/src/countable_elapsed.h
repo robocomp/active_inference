@@ -1,66 +1,77 @@
-// countable_elapsed.h — ET1: every per-step quantity of the object engine runs on ELAPSED TIME, not on a count of cycles.
+// countable_elapsed.h — ET1: the agent's elapsed-time plumbing, ALL on capture time (common/capture_clock/capture_clock.h).
 //
-// Two clocks, two different questions:
+// Fix round 1 (owner ruling 12-05, review I1): one clock. Every elapsed-time quantity runs on the sensors' capture stamps — sim
+// time under Webots at any real-time factor — never on the agent's steady clock:
+//   - the belief's predict (process noise, jump probability, volatility memory)      BeliefClock::on_capture
+//   - stale aging with no fresh frame: by the latest capture-time estimate           BeliefClock::on_stale(SceneClock)
+//   - birth evidence, the per-instance look span, the existence evaluation span      LookSpan (the detector's AR(1) correlation)
+//   - the agent-side timeouts in time (KStable's settled run, the epistemic cooldown) AgentClocks::tick (raw capture Δt / T₀)
+// Nothing here reads a wall clock. (The CPU/tick timing reports, [timing], stay on the steady clock: they measure the agent, not
+// the scene — kept separate, in tick_timing.h.)
 //
-//   1. advance_belief_clock — "how much time has the belief's process noise to cover?" The belief diffuses (Σ += q̇·dt, the
-//      permanence Poisson process moves it at rate r), so its predict must span the capture time that actually elapsed, whatever
-//      the frame rate. The belief keeps its own clock on the CAPTURE stamps (pinned to capture time, not arrival), and a stale
-//      cycle that ages it on the agent's clock advances that clock by what it aged, so no interval is ever counted twice.
-//
-//   2. EvidenceSpan — "how much is this look worth?" The counts the agent was calibrated with (Tracker.BirthFrames 8,
-//      Model.ExistenceRemoveFrames 15, the existence log-odds per look) were set at the nominal stream period T₀
-//      (Model.AI2AgeNominalDtS, 0.1 s). The mask detector's verdicts are strongly correlated frame to frame (measured
-//      2026-12-05, feat/model-birth docs/superpowers/results/2026-12-05-mask-correlation.md, in-sample: lag-1 ρ 0.64–0.90 at the
-//      159 ms dump spacing, still 0.37–0.78 at 1.6 s), so every frame interval the agent runs at (5–20 Hz) lies far inside the
-//      detector's correlation time: two frames 50 ms apart are not two looks. Inside the correlation time the effective number of
-//      independent looks grows with the TIME looked, not with the frames taken, so a look's weight is its span in nominal periods,
-//      span = Δt / T₀ — and the old counts are re-expressed unchanged in nominal periods (8 → 0.8 s of looking, 15 → 1.5 s).
-//      ⚠ Converted, not re-derived: the counts themselves were hand-set at T₀ and stay so; an effective-independent-looks model
-//      (span = tanh(Δt/2T_c)/tanh(T₀/2T_c)) would need the detector's correlation time T_c as a configured quantity, which this
-//      branch does not carry — flagged, PMB (feat/model-birth) replaces birth with that model later.
-//      A look cannot claim more time than the stream showed it samples at: the span is min(Δt, previous Δt) / T₀, so one frame
-//      after a stall is worth one ordinary frame, not the whole stall (⚠ a min, flagged: no constant enters, the bound is the
-//      stream's own last interval, and at a steady rate of any frequency it is the identity Δt).
+// These are the functions the worker and the fitter call, kept free of DSR so elapsed_time_test drives the same code at any rate,
+// any real-time factor, with latency and stalls (review M5).
 #pragma once
 
-#include <algorithm>
-#include <cmath>
 #include <cstdint>
+#include "../../common/capture_clock/capture_clock.h"
 
 namespace rc
 {
 
-// The belief's clock (capture ms). Returns the capture time (s) this frame's predict spans: −1 when unknown (no previous stamp, or
-// an unstamped producer: one nominal period, the BASE predict); 0 for a capture at or before the clock (a second slice of the same
-// frame, or time a stale cycle already aged in). Advances the clock to the capture.
-inline float advance_belief_clock(std::uint64_t& clock_ms, std::uint64_t capture_ms)
+// The belief's clock (capture ms): the instant its predict has covered up to.
+struct BeliefClock
 {
-    if (capture_ms == 0) return -1.0f;
-    if (clock_ms == 0) { clock_ms = capture_ms; return -1.0f; }
-    const float dt = capture_ms > clock_ms ? float(double(capture_ms - clock_ms) * 1e-3) : 0.0f;
-    clock_ms = std::max(clock_ms, capture_ms);
-    return dt;
-}
+    std::uint64_t ms = 0;   // 0 = not started
 
-// A look's worth in nominal periods (see 2. above). advance() once per NEW observation of the stream (a new capture stamp);
-// a repeat of the same capture is worth 0.
-struct EvidenceSpan
-{
-    std::uint64_t last_ms = 0;     // capture stamp of the previous observation
-    double        prev_dt_s = -1;  // the stream's previous interval (s); < 0 ⇒ none yet
-    float         span = 1.0f;     // the last advance()'s value
-
-    // `nominal_s` = T₀. First observation (no previous stamp) or an unstamped producer (0): one nominal look, as BASE counted it.
-    float advance(std::uint64_t capture_ms, float nominal_s)
+    // A fresh capture: the capture time its predict spans. −1 when unknown (the first capture, an unstamped producer: one nominal
+    // period, as BASE); 0 for a capture at or before the clock (a second slice of the same frame, or time stale aging already
+    // covered). The clock moves to the capture.
+    float on_capture(std::uint64_t capture_ms)
     {
-        if (capture_ms == 0 or not (nominal_s > 0.0f)) return span = 1.0f;
-        if (last_ms == 0) { last_ms = capture_ms; return span = 1.0f; }
-        if (capture_ms <= last_ms) return span = 0.0f;                         // the same capture again: no new look
-        const double dt = double(capture_ms - last_ms) * 1e-3;
-        const double used = prev_dt_s > 0.0 ? std::min(dt, prev_dt_s) : dt;   // a stall's frame is one ordinary frame
-        last_ms = capture_ms;
-        prev_dt_s = dt;
-        return span = float(used / double(nominal_s));
+        if (capture_ms == 0) return -1.0f;
+        if (ms == 0) { ms = capture_ms; return -1.0f; }
+        const float dt = capture_ms > ms ? float(double(capture_ms - ms) * 1e-3) : 0.0f;
+        if (capture_ms > ms) ms = capture_ms;
+        return dt;
+    }
+    // A cycle with no fresh frame of this belief's own: the capture time elapsed since the clock by the latest capture of ANY stream
+    // (the scene's "now"), and the clock moves there. 0 when nothing new was captured (a paused simulator ages nothing); −1 when the
+    // clock has not started (nothing to age).
+    float on_stale(const capture::SceneClock& scene)
+    {
+        if (ms == 0) return -1.0f;
+        const float dt = scene.since(ms);
+        if (dt > 0.0f) ms = scene.now_ms;
+        return dt;
+    }
+};
+
+// A correlated detector's look, in NOMINAL looks (capture_clock.h, LookCorrelation::nominal_span): 1 for the stream's first look,
+// tanh(Δt/2T_c)/tanh(T₀/2T_c) after, 0 for a repeated capture.
+struct LookSpan
+{
+    capture::StreamClock clock;
+    float span = 0.0f;   // the last advance()'s value
+    float advance(std::uint64_t capture_ms, const capture::LookCorrelation& corr, float nominal_s)
+    {
+        return span = corr.nominal_span(clock.advance(capture_ms), nominal_s);
+    }
+};
+
+// The worker's per-tick spans, one capture time base.
+struct AgentClocks
+{
+    capture::SceneClock scene;   // the latest capture stamp of any stream (observe() every stamp read this tick)
+    capture::StreamClock tick_clock;
+    LookSpan mask_look;          // the mask stream (birth evidence, the changed-object ghosts)
+    float tick_span = 0.0f;      // this tick's capture time / T₀ (KStable, cooldown); 0 when no new capture
+
+    // Once per tick, after every stream has been observed: the capture time since the previous tick, in nominal periods.
+    float tick(float nominal_s)
+    {
+        const float dt = tick_clock.advance(scene.now_ms);
+        return tick_span = (dt > 0.0f and nominal_s > 0.0f) ? dt / nominal_s : 0.0f;
     }
 };
 

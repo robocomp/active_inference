@@ -98,7 +98,8 @@ CountableFitter::CountableFitter(std::shared_ptr<DSR::DSRGraph> graph,
 void CountableFitter::update_ego_motion()
 {
     const auto M = projection_->room_T_zed_matrix(0);   // camera→room (ts=0 = current robot pose)
-    const auto now = std::chrono::steady_clock::now();
+    // ET1 (one clock): the speeds are per CAPTURE second (sim time under Webots) — the motion smear they feed is the scene's.
+    const std::uint64_t now_ms = scene_.now_ms;
     if (cfg_.lidar_measures_on_gated) read_odometry_and_pose(M);   // lidar-measures §7c.2: odometry + pose for ρ
     if (not M.has_value())
     {
@@ -111,16 +112,19 @@ void CountableFitter::update_ego_motion()
     const Eigen::Vector3f fwd(static_cast<float>(M->coeff(0, 1)),   // zed +y is the depth/forward axis
                               static_cast<float>(M->coeff(1, 1)),
                               static_cast<float>(M->coeff(2, 1)));
+    // No capture time elapsed since the last sample (no new frame on any stream): hold the speeds and the baseline.
+    if (have_prev_cam_ and (now_ms == 0 or now_ms <= prev_cam_ms_))
+        return;
     if (have_prev_cam_)
     {
-        const float dt = std::max(1e-3f, std::chrono::duration<float>(now - prev_cam_tp_).count());
+        const float dt = float(double(now_ms - prev_cam_ms_) * 1e-3);
         ego_lin_mps_ = (pos - prev_cam_pos_).norm() / dt;
         const float fa = prev_cam_fwd_.norm(), fb = fwd.norm();
         const float cang = (fa > 1e-6f and fb > 1e-6f)
             ? std::clamp(prev_cam_fwd_.dot(fwd) / (fa * fb), -1.0f, 1.0f) : 1.0f;
         ego_ang_radps_ = std::acos(cang) / dt;
     }
-    prev_cam_pos_ = pos; prev_cam_fwd_ = fwd; prev_cam_tp_ = now; have_prev_cam_ = true;
+    prev_cam_pos_ = pos; prev_cam_fwd_ = fwd; prev_cam_ms_ = now_ms; have_prev_cam_ = true;
 }
 
 // ─── Camera attributes, LiDAR measures (Model.LidarMeasuresOnGated; spec 2026-11-15 lidar-measures §7c) ────────────
@@ -1375,35 +1379,28 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     inst.dbg_itr_cam = 0.0f; inst.dbg_itr_L = 0.0f;
     if (cfg_.lidar_measures_on_gated) integrate_odometry(inst);
 
-    const auto now = std::chrono::steady_clock::now();
-
     // Freeze-vs-age on stale: no fresh mask this cycle. Historically the belief just froze (Σ held —
     // information-filter axiom), so a dead mask/ZED feed read downstream as a confident-but-stale bed.
-    // With AI2AgeNominalDtS>0 we instead AGE it: run the predict-only step on the AGENT's clock so Σ grows
-    // by Q·(dt/dt_nominal) for as long as the stream is silent, and the propagated RT covariance reflects
-    // how old the evidence is. No gate, no emergency flag — the generative-model form of a stale sensor.
+    // With AI2AgeNominalDtS>0 we instead AGE it: a predict-only step so Σ grows by Q·(dt/dt_nominal) for as long as the stream
+    // is silent, and the propagated RT covariance reflects how old the evidence is. No gate, no emergency flag — the
+    // generative-model form of a stale sensor. ET1 fix round 1 (one clock): dt is CAPTURE time — the scene's "now" (the latest
+    // capture of any stream) minus the belief's clock, which then moves there, so the next fresh frame's predict spans only what
+    // is left of its capture interval and no time is counted twice. A paused simulator (no capture anywhere) ages nothing.
     if (not observation.has_fresh_data)
     {
-        if (cfg_.ai2_age_nominal_dt_s > 0.0f and inst.last_belief_touch.time_since_epoch().count() != 0)
-        {
-            const float dt = std::chrono::duration<float>(now - inst.last_belief_touch).count();
-            if (inst.replay) inst.replay->inflate(dt, cfg_.ai2_age_nominal_dt_s);
-            inst.ai2_belief.inflate_for_age(dt, cfg_.ai2_age_nominal_dt_s);
-            // ET1: the belief's clock advances by the time it was aged, so the next fresh frame's predict spans only what is
-            // left of its capture interval (a capture older than this clock spans 0: that time is already in Σ).
-            if (inst.belief_clock_ms != 0 and dt > 0.0f)
-                inst.belief_clock_ms += static_cast<std::uint64_t>(std::llround(double(dt) * 1000.0));
-        }
-        inst.last_belief_touch = now;
+        if (cfg_.ai2_age_nominal_dt_s > 0.0f)
+            if (const float dt = inst.belief_clock.on_stale(scene_); dt > 0.0f)
+            {
+                if (inst.replay) inst.replay->inflate(dt, cfg_.ai2_age_nominal_dt_s);
+                inst.ai2_belief.inflate_for_age(dt, cfg_.ai2_age_nominal_dt_s);
+            }
         inst.dbg_gate_fresh = false;   // no mask reached the fit ⇒ the gate verdict below is STALE this cycle
         projection_->compute_projected_roi(inst);
         return inst.dbg_energy;   // HOLD the last free energy — no new mask ≠ FE 0 (the fit is unchanged)
     }
-    // Fresh path: update()/predict() below carry their own Q over the elapsed capture interval (ET1), so reset the age clock here.
-    inst.last_belief_touch = now;
     // ET1: the capture time this frame's predict spans — this mask's capture stamp minus the belief's clock (the previous
     // capture, or as far as a stale cycle aged it). Unknown (first frame, unstamped producer) ⇒ −1, one nominal period.
-    const float belief_dt_s = rc::advance_belief_clock(inst.belief_clock_ms, inst.last_mask_timestamp_ms);
+    const float belief_dt_s = inst.belief_clock.on_capture(inst.last_mask_timestamp_ms);
 
     // Static range weighting (motion-free). Even at zero camera motion, deprojection noise grows with
     // distance AND a far mask subtends a tiny angle, so pose — orientation most of all — becomes
@@ -1887,7 +1884,13 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     inst.model.set_state(ms);
 
     ++inst.matched_frames;
-    inst.matched_looks += inst.look_span.span;   // ET1: the same, in nominal looks (Σ Δt/T₀ of the fresh frames)
+    // ET1: the same, in nominal looks (Σ of the fresh captures' look spans) — ONCE per capture: a second slice of the same frame
+    // is not another look (review M3; matched_frames keeps its per-slice count, as before)
+    if (inst.last_mask_timestamp_ms != inst.matched_looks_stamp_ms)
+    {
+        inst.matched_looks += inst.look_span.span;
+        inst.matched_looks_stamp_ms = inst.last_mask_timestamp_ms;
+    }
     // ET1: DetectionAliveMaxFrames re-expressed as TIME, × T₀ (40 → 4 s): the capture time since the last fresh detection.
     // ⚠ Found, not changed: this is the ONLY place detection_alive is written, on a fresh update where that time is 0 — so it latches
     // true after the first detection and the timeout never bites (the frames-form had the same latch). Flagged in the ET1 report.

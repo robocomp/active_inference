@@ -1044,7 +1044,6 @@ rc::ai::engine::VolatilityConfig CountableEngineModel::volatility() const
     rc::ai::engine::VolatilityConfig v;
     v.infer = P.volatility_infer;
     v.sigma_omega = P.volatility_sigma;
-    v.per_update_memory_for_test = P.volatility_per_update_for_test;
     const Vec6 M = jump_var();
     v.jump_var.assign(M.data(), M.data() + 6);
     v.jump_prob = jump_prob();
