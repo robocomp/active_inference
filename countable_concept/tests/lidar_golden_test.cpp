@@ -6,6 +6,10 @@
 // else update with points only. After each frame: state vec (6), covariance diagonal (6), log_volatility (6).
 // BIT-EXACT FOR THIS COMPILER AT -O2 ONLY (the tables are hex floats): a different compiler/flags may legitimately
 // differ in the last ulp; re-record then, at a commit where the change under test is not yet applied.
+// Re-recorded for ET1 fix round 1 (review M4, 12-05): the flag-off (legacy) volatility's interval k now spans every period
+// predicted since the last measured update — the δθ it learns from covers them — so the update after each predict() frame (k = 2)
+// forgets by λ² and adds 2 to n. Frames 0–4 are bit-identical; from frame 5 ω moves, then θ and Σ from frame 6 (worst 1.5e-1
+// relative). Verified: with only that accumulation switched off the old rows passed unchanged.
 // Run: ./lidar_golden_test          Re-record: ./lidar_golden_test --print > rows.inc
 #include <cmath>
 #include <cstdio>
