@@ -61,8 +61,8 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
     if (not fresh_masks and sweep == nullptr and sweep_bp == nullptr)   // no new evidence on any channel this cycle
         return;
     // ET1 fix round 2 (N1): each channel's looks on each instance's OWN history for that channel, at that channel's scene time
-    // (rc::capture::LookHistory, the measured detector ACF). ⚠ The LiDAR carve and the RGB contour have no measured ACF of their own:
-    // their looks are weighed by the mask detector's (flagged in the ET1 report).
+    // (rc::capture::LookHistory). FX1: each on its OWN measured ACF — the mask detector's, the LiDAR carve's, the RGB contour's
+    // (CountableConfig::lidar_look_acf / rgb_look_acf); a class a channel's table does not measure borrows the mask's (logged).
     // (raw stamps; each history takes its intervals through the current scene-time mapping — fix round 3, C-a)
 
     rc::exist::SensorModel sm;
@@ -116,9 +116,10 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
                 == rc::room::BirthVerdict::Suppress)
         {
             // the containment look rides the channel that triggered this evaluation (the mask if fresh, else the LiDAR)
-            auto& oor_h = fresh_masks and mask_stamp_ms ? inst.ex_mask_looks : inst.ex_lidar_looks;
-            const std::uint64_t oor_stamp = fresh_masks and mask_stamp_ms ? mask_stamp_ms : sweep_stamp_ms;
-            oor_h.add(oor_stamp, scene_, cfg_.look_acf);
+            const bool oor_mask = fresh_masks and mask_stamp_ms;
+            auto& oor_h = oor_mask ? inst.ex_mask_looks : inst.ex_lidar_looks;
+            const std::uint64_t oor_stamp = oor_mask ? mask_stamp_ms : sweep_stamp_ms;
+            oor_h.add(oor_stamp, scene_, oor_mask ? cfg_.look_acf : cfg_.lidar_look_acf);   // each channel's own ACF (FX1)
             inst.existence.set_look_span(oor_h.span);
             inst.existence.integrate(1.0f, rc::room::out_of_room_logodds(false, cfg_.existence_out_of_room_gain));
             inst.occ_delta_cycle += inst.existence.last_increment();
@@ -358,7 +359,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
             inst.dbg_ex_contour_dL = ev_c.log_odds_delta;
             if (ev_c.n_reached > 0)
             {
-                inst.existence.set_look_span(inst.ex_rgb_looks.add(frame_stamp_ms_, scene_, cfg_.look_acf));   // ET1: the RGB channel
+                inst.existence.set_look_span(inst.ex_rgb_looks.add(frame_stamp_ms_, scene_, cfg_.rgb_look_acf));   // ET1/FX1: the RGB channel
                 inst.existence.integrate(ev_c, 1.0f);
                 inst.occ_delta_cycle += inst.existence.last_increment();
                 integrated = true;
@@ -377,6 +378,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
         if (sweep)
         {
             const auto t_lc = rc::sub_stage(&rc::TickTiming::ex_lidar_carve);   // [timing] LiDAR carve channel
+            inst.dbg_ex_lidar_sweep_ms = sweep_stamp_ms; inst.dbg_ex_lidar_dL = 0.0f; inst.dbg_ex_lidar_interior = 0.0f;   // FX1 log
             // Model.ExistenceCarveParts: carve the class's composed parts (headboard, legs, tank, …) instead of the
             // one solid fitted box. The parts depend on this cycle's fitted state, so they are laid out per instance.
             std::vector<rc::exist::BoxPart> carve_parts;
@@ -417,6 +419,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
                 }
             }
             inst.dbg_ex_lidar_occ = ev.e_occ; inst.dbg_ex_lidar_free = ev.e_free; inst.dbg_ex_lidar_n = ev.n_reached;
+            inst.dbg_ex_lidar_interior = ev.e_interior;   // FX1: before the observed-guard below zeroes it
             if (ev.n_reached > 0)                                                    // 0 ⇒ not probed ⇒ HOLD
             {
                 // ── P(detect) for the LiDAR, exactly as the silhouette has one ────────────────────────
@@ -496,7 +499,8 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
                 inst.dbg_ex_lidar_free_eff = (ev.e_free + ev.e_interior) * p_detect_lidar;
                 // Same correction as the silhouette channel above: interpolate from ZERO.
                 ev.log_odds_delta = p_detect_lidar * l_full;
-                inst.existence.set_look_span(inst.ex_lidar_looks.add(sweep_stamp_ms, scene_, cfg_.look_acf));   // ET1: LiDAR's
+                inst.dbg_ex_lidar_dL = ev.log_odds_delta;   // FX1: the channel's own verdict, logged (its sign is the event)
+                inst.existence.set_look_span(inst.ex_lidar_looks.add(sweep_stamp_ms, scene_, cfg_.lidar_look_acf));   // ET1/FX1: LiDAR's
                 inst.existence.integrate(ev, p_detect_lidar);   // see the note at the silhouette integrate
                 inst.occ_delta_cycle += inst.existence.last_increment();
                 integrated = true;

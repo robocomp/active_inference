@@ -94,6 +94,16 @@ struct FrameLatents
     // process noise is a diffusion, Σ += q̇·dt with q̇ = Q/T₀, so the predict adds q_scale·Q. 1 = one nominal period (BASE, and
     // the fallback when the frame carries no elapsed time); 0 = a second update at the same capture instant (no time passed).
     float q_scale = 1.0f;
+    // FX1 (ET1 owner list: "the per-point likelihood counts frames"): the camera channel's TEMPERING exponent — this capture's
+    // worth in nominal looks (rc::capture::LookHistory::span under the measured ACF). The camera's information, gradient and energy
+    // (points, the model's camera extras, its proportions block) enter × camera_weight, i.e. the channel's likelihood is raised to
+    // that power, the Gaussian equivalent of R/w for the white per-point part. Why tempering and not the common-mode cap: the cap
+    // (b_cam, carried with ρ_cam) is the error SHARED by a frame's points and already persists across frames; what counted frames
+    // is the residual each frame adds as if its errors were fresh, and consecutive frames' residuals are not fresh — they come
+    // from the same view and the same detector state. The engine's per-point R is BASE's, calibrated per frame at the nominal
+    // rate, so the unit of information is the NOMINAL look: 1 at T₀ (bit-identical), < 1 for a closer-spaced frame, more after
+    // a gap. 1 = BASE (and every caller that does not set it).
+    float camera_weight = 1.0f;
     // G3 (spec shared-engine, "Answers to the builder check" 5): the neighbours' boxes, a FIXED foreign density for this update
     // built from their previous-cycle published beliefs. Each camera point's membership compares this object's mixture with
     // them: an ordinary mixture, (1 − ε)·L_model(p) + ε·Σ_k g_k(p) (foreign_box.h), ε = mask_error_rate, the camera's
@@ -755,6 +765,11 @@ public:
             if (bb) set_q_channel(m, *bb, true);                       // the camera measures q + b_q,cam
             accumulate_points(m, s_cam, f, Id_cam, bd_cam, qc);
             camera_extra(m, s_cam, f, Id_cam, bd_cam, nullptr);
+            if (cam_w_ != 1.0f)                                         // FX1: the tempered camera channel (FrameLatents::camera_weight)
+            {
+                Id_cam *= cam_w_; bd_cam *= cam_w_;
+                if (qc) { qc->Iuq *= double(cam_w_); qc->Iqq *= double(cam_w_); qc->gq *= double(cam_w_); }
+            }
         }
         if (bb and lidar) set_q_channel(m, *bb, false);                  // the rays measure q + b_q,L
         if (not lidar_override(m, s_L, f, &Id_L, &bd_L, nullptr) and lidar)
@@ -815,12 +830,14 @@ public:
         {
             if (bb) set_q_channel(m, *bb, true);
             const float sig2 = m.sigma2();
+            double Ec = 0.0;
             for (std::size_t i = 0; i < f.points.size(); ++i)
             {
                 const float R = R_of(f, i, sig2);
-                E += neighbour_mix(m.point_energy(f.points[i], s_cam, R), f.points[i], R, nullptr);
+                Ec += neighbour_mix(m.point_energy(f.points[i], s_cam, R), f.points[i], R, nullptr);
             }
-            camera_extra(m, s_cam, f, Id, bd, &E);
+            camera_extra(m, s_cam, f, Id, bd, &Ec);
+            E += cam_w_ != 1.0f ? double(cam_w_) * Ec : Ec;             // FX1: the tempered camera energy
         }
         if (bb and lidar) set_q_channel(m, *bb, false);
         if (not lidar_override(m, s_L, f, nullptr, nullptr, &E) and lidar)
@@ -845,6 +862,8 @@ public:
         last_delivered_nats_ = std::numeric_limits<double>::quiet_NaN();   // NaN until an update measures
 
         predict(m, fl.q_scale);                                            // step 1, θ (ET1: over the elapsed interval)
+        // FX1: the camera channel's tempering for this update only (accumulate_channels / data_energy read it); restored on exit
+        struct CamW { float& w; explicit CamW(float& x, float v) : w(x) { w = v; } ~CamW() { w = 1.0f; } } cam_w_scope(cam_w_, fl.camera_weight);
         dbg_iterates_.clear();
         dbg_gn_energy_.clear();
         dbg_gn_steps_.clear(); dbg_gn_fd_.clear(); ++gn_update_serial_;   // GnTrace (diagnostic)
@@ -2030,6 +2049,7 @@ private:
     bool first_update_done_ = false;                 // the class prior at the class mean has entered
     Eigen::Matrix2f birth_pos_excess_ = Eigen::Matrix2f::Zero();
     rc::ai::beam::BeamChannel<NC> beam_;
+    float cam_w_ = 1.0f;                              // FX1: this update's camera tempering (FrameLatents::camera_weight)
     mutable bool beam_unready_logged_ = false;       // "beam not ready" printed (once per engine)
     mutable bool beam_inconsistent_logged_ = false;  // "beam ray-set refused" printed (once per engine)
     mutable std::vector<ForeignBox> nb_;              // G3: this update's usable neighbours (NeighbourScope)

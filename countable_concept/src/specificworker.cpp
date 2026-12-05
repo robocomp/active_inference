@@ -827,6 +827,10 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
         cam_data = last_obs.has_fresh_data;
     }
 
+    // FX1: detection_alive on the scene clock, every tick (not only on a fresh update, where it latched)
+    inst.detection_alive = rc::detection_alive_at(clocks_.scene, inst.last_detection_ms, inst.last_detection_epoch,
+                                                  double(cfg_.detection_alive_max_frames) * double(cfg_.nominal_period_s()),
+                                                  inst.detection_alive);
     publish_countable_cycle(inst, node, last_obs, free_energy);
 }
 

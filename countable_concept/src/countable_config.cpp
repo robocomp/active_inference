@@ -98,7 +98,7 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     out.K_stable                 = geti("Concept.KStable", 30,
             "consecutive converged cycles before model_stable");
     out.detection_alive_max_frames = geti("Concept.DetectionAliveMaxFrames", 40,
-            "cycles without a fresh mask before detection_alive=false");
+            "nominal periods (× AI2AgeNominalDtS = capture seconds, FX1) without a fresh mask before detection_alive=false");
     out.matched_frames_before_aging = geti("Concept.MatchedFramesBeforeAging", 5,
             "a barely-born belief (fewer matched frames than this) is NOT");
     out.central_region_frac      = getf("Concept.CentralRegionFrac", 0.25f,
@@ -656,6 +656,23 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
                    "independent looks (sup {:.3f})\n", out.concept_class, out.tracker_birth_frames, out.neff_of(out.tracker_birth_frames),
                    out.existence_remove_frames, out.neff_of(float(out.existence_remove_frames)), out.matched_frames_before_aging,
                    out.neff_of(float(out.matched_frames_before_aging)), out.look_acf.r_inf > 0.0 ? 1.0 / out.look_acf.r_inf : 0.0);
+        // FX1: the LiDAR and RGB-contour channels' OWN ACFs; a class a table does not measure borrows the mask ACF, loudly
+        const auto channel = [&](const char* name, const std::string& p) -> rc::capture::LookAcf
+        {
+            std::string w;
+            const auto c = rc::capture::load_look_acf(p, out.concept_class, out.nominal_period_s(), &w);
+            if (c and not c->acf.pooled)
+            {
+                std::print("[manifest] {} {} channel ACF (its own): {}\n", out.concept_class, name, c->note);
+                return c->acf;
+            }
+            std::print(stderr, "[manifest] {} ⚠⚠ the {} channel BORROWS THE MASK DETECTOR'S ACF: {} — its looks are weighed by the mask's "
+                       "persistence, not its own\n", out.concept_class, name,
+                       c ? std::string("this class is unmeasured in ") + p + " (every bin undefined)" : w);
+            return out.look_acf;
+        };
+        out.lidar_look_acf = channel("LiDAR carve", "../common/concept_manifest/lidar_acf_by_time.csv");
+        out.rgb_look_acf   = channel("RGB contour", "../common/concept_manifest/rgb_acf_by_time.csv");
     }
     return out;
 }

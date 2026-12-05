@@ -1120,6 +1120,7 @@ rc::ai::engine::FrameLatents<CountableBelief::N> CountableBelief::frame_latents(
     fl.foreign_boxes   = f.foreign_boxes;
     fl.mask_error_rate = f.mask_error_rate;
     fl.q_scale         = q_scale_of(f.dt_s);   // ET1: the θ predict spans the elapsed capture time
+    fl.camera_weight   = f.look_weight;        // FX1: the camera channel tempered by this capture's nominal looks
     return fl;
 }
 
@@ -1526,6 +1527,8 @@ void CountableBelief::update_size_likelihood(const CountableFrame& frame)
         const Vec3d ev = es.eigenvalues().cwiseMax(0.0);
         J = es.eigenvectors() * ev.asDiagonal() * es.eigenvectors().transpose();
     }
+    // FX1: the frame's information in nominal looks, as the engine's camera channel (CountableFrame::look_weight; 1 = BASE)
+    if (frame.look_weight != 1.0f) J *= double(frame.look_weight);
     Mat3d info = size_lik_.info.cast<double>();
     const Vec3d eta = info * size_lik_.mean.cast<double>() + J * mean_frame;
     info += J;

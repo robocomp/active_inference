@@ -4,24 +4,25 @@
 // (common/capture_clock: SceneTime); a look is worth the N_eff it raises under the mask detector's MEASURED within-cell ACF
 // (LookAcf/LookHistory; the ACF is not exponential, so no tanh); one history per object per channel. Cases:
 //   (a) PROCESS NOISE: the same predicted covariance after the same scene time at 5/10/20 Hz, persistent and legacy paths.
-//   (b) POSTERIOR: a parked static nightstand for 3 s at 5/10/20 Hz; ln(σ₅/σ₂₀) < ½ ln 2 (the decision between "repeats add nothing"
-//       and "every frame independent"); the means agree within σ₂₀. The w/h ratios are PINNED at their recorded values: the
-//       per-point likelihood still counts frames — an open inconsistency on the owner list.
+//   (b) POSTERIOR: a parked static nightstand for 3 s at 5/10/20 Hz, each frame's camera likelihood tempered by its nominal-look
+//       span (FX1); |ln(σ₅/σ₂₀)| ≤ ½|ln(U₂₀/U₅)|, the share of the information the measured ACF assigns differently to the two
+//       rates; the means agree within σ₂₀.
 //   (c) VOLATILITY: |Δω| between 5 and 20 Hz < ½ ln 4 (rate-free 0 vs a per-update memory's ln 4).
 //   (d/e) EXISTENCE / BIRTH through the worker's own clocks and the shared tracker (per-candidate looks), on the chair's OWN measured
 //       (unshrunk) ACF — a mechanism fixture since fix round 4, see chair_raw_acf — at 5/10/20 Hz, ±20 % jitter, alternating
-//       50/150 ms, a 2 s stall, and RTF 0.5 (producer wall stamps, (wall, sim) twist samples): birth within one capture interval
-//       and removal within two (two thresholds) of steady 10 Hz; identical in scene time at RTF 0.5; the cooldown expires at 20
-//       scene-s.
+//       50/150 ms, a 2 s stall, and RTF 0.5 (producer wall stamps, (wall, sim) twist samples): at the SAME mean rate (jitter,
+//       alternation) birth within one capture interval and removal within two of steady 10 Hz; identical in scene time at RTF 0.5;
+//       the cooldown expires at 20 scene-s. Steady 5/20 Hz against 10 Hz is the ACF's property: pinned per class in (k) (FX1).
 //   (j) SPARSE LOOKS: chair looks 1 s apart are not born on the second look (round 1's AR(1) did); the look they are born on printed.
 //   (h) PER-CHANNEL (N1): mask (150 ms latency) and LiDAR (20 ms) interleaved in arrival order: the mask channel's evidence equals
 //       the mask-only run; StreamClock tells a repeat from an out-of-order stamp.
 //   (g) STALE AGING: BeliefClock + SceneTime, 50 ms latency, 20 Hz ticks, a 1 s stall, RTF 1 and 0.5: predicted + aged = elapsed
 //       scene time; (i) the mask dead with the LiDAR down: odometry stamps alone keep scene time, and Σ, moving.
-//   (k) EVERY CLASS: birth/removal at 5/10/20 Hz on each class's ACF (bins shrunk to the pool by their EFFECTIVE pairs) and the pooled one, printed — the
+//   (k) EVERY CLASS: birth/removal at 5/10/20 Hz on each class's ACF (bins shrunk to the pool by their EFFECTIVE pairs), PINNED, and the pooled one, printed — the
 //       flat ACFs' rate dependence is the measurement's answer, reported; and why the weighted accumulations stay in nominal looks.
 //   (l) EPOCHS (C-a): frames before the first twist sample, a twist arriving late, a simulator restart mid-run: nothing freezes,
 //       nothing jumps (the largest single interval is one frame).
+//   (m) DETECTION_ALIVE (FX1): false DetectionAliveMaxFrames × T₀ of scene time after the last detection, at RTF 1 and 0.5.
 //   (f) NOMINAL RATE = BASE: span 1 is the integer existence form bit for bit; dt_s = T₀ predicts as one nominal period; at steady
 //       T₀ every look is one nominal look under the measured ACF.
 // Synthetic, plus the in-sample ACF table (common/concept_manifest/mask_acf_by_time.csv). No worlds/. Run: ./elapsed_time_test
@@ -34,6 +35,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <string_view>
 #include <cstdlib>
 #include <optional>
 #include <vector>
@@ -145,19 +147,42 @@ static void test_process_noise()
     }
 }
 
-// (b) + (c): the parked posterior and the volatility after 3 s
+// A class's MEASURED within-cell ACF (common/concept_manifest/mask_acf_by_time.csv, in-sample, thin bins shrunk to the pool), as the
+// agent loads it. An unknown class name gives the POOLED ACF.
+static const capture::LookAcf& acf_of(const std::string& cls)
+{
+    static std::map<std::string, capture::LookAcf> cache;
+    if (const auto it = cache.find(cls); it != cache.end()) return it->second;
+    std::string why;
+    const auto la = capture::load_look_acf(ACF_CSV, cls, kT0, &why);
+    if (not la) { std::printf("FATAL: %s\n", why.c_str()); std::exit(2); }
+    std::printf("%s ACF: %s\n", cls.c_str(), la->note.c_str());
+    return cache.emplace(cls, la->acf).first->second;
+}
 
 // (b) + (c): the parked posterior and the volatility after 3 s
 static void test_posterior()
 {
     Eigen::Matrix<float, 6, 1> mean[3], sd[3], omega[3];
+    double U[3] = {0, 0, 0};   // FX1: the nominal looks the camera history reached over the window
+    // FX1: each frame's camera likelihood tempered by its nominal-look span under the class's measured ACF, as the fitter does
+    // (CountableFrame::look_weight = the instance's camera LookHistory span)
+    const capture::LookAcf& acf = acf_of("nightstand");
     for (int r = 0; r < 3; ++r)
     {
         Lcg rng;
         CountableBelief b = born(true);
         const float dt = 1.0f / kRates[r];
         const int n = int(std::lround(3.0f * kRates[r]));
-        for (int k = 0; k < n; ++k) b.update(camera_frame(rng, k == 0 ? -1.0f : dt));
+        capture::SceneTime st; st.set_hardware();
+        capture::LookHistory h;
+        for (int k = 0; k < n; ++k)
+        {
+            CountableFrame f = camera_frame(rng, k == 0 ? -1.0f : dt);
+            f.look_weight = h.add(1'000'000 + std::uint64_t(std::lround(1000.0 * k / kRates[r])), st, acf);
+            b.update(f);
+        }
+        U[r] = h.u;
         mean[r] = b.state().vec();
         sd[r] = b.covariance().diagonal().cwiseSqrt();
         omega[r] = b.log_volatility();
@@ -166,15 +191,19 @@ static void test_posterior()
                     sd[r](2), sd[r](3), sd[r](4), sd[r](5));
     }
     const double half_indep = 0.5 * std::log(2.0);
+    // FX1: the tolerance the model implies. Tempered, the camera's information over the window is Σ span = U (the nominal looks the
+    // history reached) times one nominal look's; the shared parts (the latents, the class anchors) do not depend on the rate. So a
+    // DOF's σ can differ between 5 and 20 Hz by at most the white part's share, ½·|ln(U₂₀/U₅)|, the whole of it only for a DOF the
+    // white residual alone decides. (Before FX1 the per-point likelihood counted frames: w 0.1330, h 0.1277.)
+    const double tol_u = 0.5 * std::abs(std::log(U[2] / U[0]));
+    std::printf("(b) nominal looks over the window: 5 Hz %.3f, 10 Hz %.3f, 20 Hz %.3f -> tolerance 1/2|ln(U20/U5)| = %.4f\n", U[0], U[1],
+                U[2], tol_u);
     for (int i = 0; i < 6; ++i)
     {
         const double lr = std::log(double(sd[0](i)) / double(sd[2](i)));
-        std::printf("(b) DOF %d: ln(sd_5/sd_20) = %+.4f (saturated 0, independent %.4f)\n", i, lr, std::log(2.0));
+        std::printf("(b) DOF %d: ln(sd_5/sd_20) = %+.4f (rate-free 0, every frame independent %.4f)\n", i, lr, std::log(2.0));
         CHECK(lr < half_indep, "(b) DOF %d: nearer the independent-evidence hypothesis (ln ratio %.4f >= %.4f)", i, lr, half_indep);
-        // ⚠ OPEN INCONSISTENCY, pinned (owner list; ET1 fix round 2 (d)): the per-point likelihood still counts frames, so w and h
-        // shrink with the frame rate. Recorded values, exact to the print; a change in EITHER direction must show here.
-        if (i == 3) CHECK(std::abs(lr - 0.1330) < 5e-4, "(b) PINNED w: ln(sd_5/sd_20) moved to %.4f (recorded 0.1330)", lr);
-        if (i == 4) CHECK(std::abs(lr - 0.1277) < 5e-4, "(b) PINNED h: ln(sd_5/sd_20) moved to %.4f (recorded 0.1277)", lr);
+        CHECK(std::abs(lr) <= tol_u, "(b) DOF %d: |ln(sd_5/sd_20)| = %.4f beyond the tempered model's %.4f", i, std::abs(lr), tol_u);
         for (int r : {0, 1})
             CHECK(std::abs(mean[r](i) - mean[2](i)) < sd[2](i), "(b) DOF %d: mean at %.0f Hz %.5f vs 20 Hz %.5f (> sd %.5f)", i,
                   kRates[r], mean[r](i), mean[2](i), sd[2](i));
@@ -189,18 +218,6 @@ static void test_posterior()
 }
 
 // ── (d) (e): the worker's per-tick plumbing on a capture schedule ─────────────────────────────────────────────────────────────
-// A class's MEASURED within-cell ACF (common/concept_manifest/mask_acf_by_time.csv, in-sample, thin bins shrunk to the pool), as the
-// agent loads it. An unknown class name gives the POOLED ACF.
-static const capture::LookAcf& acf_of(const std::string& cls)
-{
-    static std::map<std::string, capture::LookAcf> cache;
-    if (const auto it = cache.find(cls); it != cache.end()) return it->second;
-    std::string why;
-    const auto la = capture::load_look_acf(ACF_CSV, cls, kT0, &why);
-    if (not la) { std::printf("FATAL: %s\n", why.c_str()); std::exit(2); }
-    std::printf("%s ACF: %s\n", cls.c_str(), la->note.c_str());
-    return cache.emplace(cls, la->acf).first->second;
-}
 static const capture::LookAcf& chair_acf() { return acf_of("chair"); }
 // The chair's OWN measured bins, NOT shrunk (fix round 4): the (d/e) MECHANISM fixture. With each bin's precision taken as its
 // effective pairs (pairs / block length, re-review 3 I-b) the deployed chair ACF shrinks to near the pool, whose flat early bins make
@@ -334,9 +351,17 @@ static void test_streams()
         std::printf("(d/e) chair %-24s birth %.3f s  removal %.3f s  cooldown %.3f s  nominal looks in 3 s %.3f (%+.2f%%)\n", c.name,
                     o.t_birth, o.t_remove, o.t_cooldown, o.looks_3s, 100.0 * (o.looks_3s / ref.looks_3s - 1.0));
         const double tol = std::max(o.max_interval, 0.1f) + 1e-3;   // one capture interval of the stream under test (+ ms stamps)
-        CHECK(o.t_birth >= 0 and std::abs(o.t_birth - ref.t_birth) <= tol, "(e) %s: birth at %.3f s vs %.3f s", c.name, o.t_birth, ref.t_birth);
-        // removal is TWO thresholds in sequence (L crosses the boundary, then the debounce fills), each reached only on a frame
-        CHECK(o.t_remove >= 0 and std::abs(o.t_remove - ref.t_remove) <= 2.0 * tol, "(d) %s: removal at %.3f s vs %.3f s", c.name, o.t_remove, ref.t_remove);
+        // FX1 (re-review 4, c): a steady 5 or 20 Hz stream against 10 Hz compares two RATES, and what that gives is the ACF's property,
+        // not the clocks' — pinned per deployed class in (k). Here only the clock mechanism is compared: jitter and alternation
+        // around 10 Hz (the same mean rate) and RTF 0.5 (the same scene schedule); the steady-rate cases keep the cooldown check.
+        const bool same_rate = std::string_view(c.name).find("10 Hz") != std::string_view::npos or std::string_view(c.name).find("50/150") != std::string_view::npos;
+        if (same_rate)
+        {
+            CHECK(o.t_birth >= 0 and std::abs(o.t_birth - ref.t_birth) <= tol, "(e) %s: birth at %.3f s vs %.3f s", c.name, o.t_birth, ref.t_birth);
+            // removal is TWO thresholds in sequence (L crosses the boundary, then the debounce fills), each reached only on a frame
+            CHECK(o.t_remove >= 0 and std::abs(o.t_remove - ref.t_remove) <= 2.0 * tol, "(d) %s: removal at %.3f s vs %.3f s", c.name, o.t_remove, ref.t_remove);
+        }
+        else CHECK(o.t_birth >= 0 and o.t_remove >= 0, "(d/e) %s: no birth or no removal", c.name);
         CHECK(std::abs(o.t_cooldown - 20.0) <= tol, "(cooldown) %s: expired at %.3f scene-s (want 20)", c.name, o.t_cooldown);
         if (c.rtf != 1.0)
             CHECK(std::abs(o.t_birth - ref.t_birth) < 2e-3 and std::abs(o.t_remove - ref.t_remove) < 2e-3,
@@ -377,6 +402,25 @@ static void test_all_classes()
         for (int r = 0; r < 3; ++r)
             CHECK(o[r].t_birth >= 0 and o[r].t_remove >= 0, "(k) %s at %.0f Hz: no birth (%.2f) or no removal (%.2f)", cls.c_str(), kRates[r],
                   o[r].t_birth, o[r].t_remove);
+        // FX1 (re-review 4, c): the DEPLOYED rate behaviour, PINNED — recorded values (FX1, the three CSVs with class-level block
+        // lengths). Times fall on the capture grid (≥ 50 ms apart at 20 Hz), so 1 ms tolerance is the stamps' resolution, not a
+        // margin: any change of an ACF, a count or the look weighting that moves a birth or a removal by one frame shows here.
+        struct Pin { const char* cls; double birth[3], remove[3]; };
+        static constexpr Pin kPins[] = {
+            {"chair",        {1.00, 0.70, 0.75}, {3.20, 3.20, 3.30}},
+            {"nightstand",   {1.00, 0.70, 0.75}, {3.40, 3.20, 3.30}},
+            {"refrigerator", {1.00, 0.70, 0.75}, {3.40, 3.20, 3.30}},
+            {"table",        {1.00, 0.70, 0.75}, {3.80, 3.20, 3.30}},
+            {"hood",         {1.00, 0.70, 0.75}, {3.80, 3.20, 3.30}},
+            {"bed",          {1.00, 0.70, 0.75}, {3.40, 3.20, 3.30}},
+            {"toilet",       {1.00, 0.70, 0.75}, {3.40, 3.20, 3.30}},
+            {"(pooled)",     {1.00, 0.70, 0.75}, {3.40, 3.20, 3.30}}};
+        for (const auto& pin : kPins)
+            if (cls == pin.cls)
+                for (int r = 0; r < 3; ++r)
+                    CHECK(std::abs(o[r].t_birth - pin.birth[r]) < 1e-3 and std::abs(o[r].t_remove - pin.remove[r]) < 1e-3,
+                          "(k) PINNED %s at %.0f Hz: birth %.3f (recorded %.2f), removal %.3f (recorded %.2f)", pin.cls, kRates[r],
+                          o[r].t_birth, pin.birth[r], o[r].t_remove, pin.remove[r]);
     }
     // the weighted form (fix round 3): at birth quality 0.8, Σ w·d_eff against N_eff*(8) vs Σ w·span against 8, on the table ACF
     const capture::LookAcf& tab = acf_of("table");
@@ -606,8 +650,54 @@ static void test_nominal_is_base()
     CHECK(worst < 1e-4, "(f) a nominal-rate look worth 1 +- %.3g nominal looks", worst);
 }
 
+// (m) DETECTION_ALIVE (FX1): a function of the SCENE time since the last fresh detection, evaluated every tick — not a latch. A
+// detection at scene 0, then nothing: alive while < DetectionAliveMaxFrames × T₀ (40 × 0.1 = 4 s), false after, within one agent
+// tick (25 ms of wall = 25·RTF ms of scene), at RTF 1 and 0.5; a fresh detection re-arms it; a simulator restart clears it.
+static void test_detection_alive()
+{
+    const double horizon = 40.0 * double(kT0);
+    for (const double rtf : {1.0, 0.5})
+    {
+        capture::SceneTime st;
+        const std::uint64_t W0 = 1'700'000'000'000ull;
+        const auto twist = [&](std::uint64_t wall) { st.observe_twist(std::int64_t(wall), std::int64_t(std::llround(double(wall - W0) * rtf))); };
+        twist(W0); twist(W0 + 50);
+        const std::uint64_t det_wall = W0 + 100;   // the mask capture (raw wall stamp) of the detection, scene 0.05·rtf… s
+        const std::uint32_t det_epoch = st.epoch;
+        bool alive = false, was_true = false;
+        double t_false = -1.0;
+        for (std::uint64_t wall = det_wall; wall < det_wall + std::uint64_t(3.0 * horizon / rtf * 1000.0); wall += 25)
+        {
+            if ((wall - W0) % 50 == 0) twist(wall);
+            st.observe_wall(wall);
+            alive = rc::detection_alive_at(st, det_wall, det_epoch, horizon, alive);
+            if (alive) was_true = true;
+            if (not alive and t_false < 0.0) t_false = st.since(det_wall);
+        }
+        std::printf("(m) RTF %.1f: detection_alive true from the detection, false at %.3f scene-s after it (horizon %.1f s)\n", rtf,
+                    t_false, horizon);
+        CHECK(was_true, "(m) RTF %.1f: never alive after a detection", rtf);
+        CHECK(t_false >= horizon and t_false <= horizon + 0.025 * rtf + 1e-6, "(m) RTF %.1f: alive cleared at %.4f scene-s (want %.1f + one tick)",
+              rtf, t_false, horizon);
+        CHECK(not alive, "(m) RTF %.1f: alive latched", rtf);
+        // a fresh detection re-arms it
+        const std::uint64_t det2 = det_wall + std::uint64_t(3.0 * horizon / rtf * 1000.0);
+        st.observe_wall(det2);
+        CHECK(rc::detection_alive_at(st, det2, st.epoch, horizon, alive), "(m) RTF %.1f: a fresh detection did not re-arm", rtf);
+        // a simulator restart (sim time steps back): the old detection belongs to the previous epoch
+        st.observe_twist(std::int64_t(det2 + 50), 0); st.observe_twist(std::int64_t(det2 + 100), std::int64_t(50 * rtf));
+        st.observe_wall(det2 + 100);
+        CHECK(not rc::detection_alive_at(st, det2, det_epoch, horizon, true), "(m) RTF %.1f: alive across a restart", rtf);
+    }
+    // unknown scene time: held, not guessed
+    capture::SceneTime unknown;
+    CHECK(rc::detection_alive_at(unknown, 123, 0, horizon, true) and not rc::detection_alive_at(unknown, 123, 0, horizon, false),
+          "(m) unknown scene time did not hold the previous value");
+}
+
 int main()
 {
+    test_detection_alive();
     test_process_noise();
     test_nominal_is_base();
     test_streams();

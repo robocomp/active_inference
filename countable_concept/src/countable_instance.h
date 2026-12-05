@@ -135,6 +135,7 @@ struct CountableInstance
     rc::capture::LookHistory fit_looks, ex_mask_looks, ex_rgb_looks, ex_lidar_looks;
     // ET1: capture stamp (ms) of the last fresh detection — detection_alive is a TIME since it (DetectionAliveMaxFrames × T₀)
     std::uint64_t last_detection_ms = 0;
+    std::uint32_t last_detection_epoch = 0;   // FX1: the scene-time epoch of that stamp (another epoch: no detection in this one)
     float chain_cov_xx = 0.0f, chain_cov_yy = 0.0f;  // Part B localization/chain cov (m²), added to the RT cov
     // Per-frame ROBOT-frame observation z_o (x,y,yaw) for the room localizer's object-anchor factor.
     // Computed by the fitter (gated), published by the scene-graph writer. See common/object_anchor.
@@ -324,6 +325,11 @@ struct CountableInstance
     float dbg_ex_depth_verdict = 0.0f;  int dbg_ex_depth_n = 0;   // depth: signed, [-1,+1]
     float dbg_ex_depth_bias_m  = 0.0f;                            // mean (observed − predicted) depth, SIGNED
     float dbg_ex_contour_dL    = 0.0f;                            // what the two together contributed
+    // FX1 (the LiDAR ACF measurement's missing columns, 2026-12-05-lidar-rgb-acf.md "Missing"): per FRESH sweep, the LiDAR channel's
+    // own verdict — its log_odds_delta (0 = not probed, HOLD), e_interior BEFORE the observed-guard zeroes it, and the sweep's
+    // capture stamp (a new value marks a new sweep, as pkt_ts does for the camera). Held between sweeps.
+    float dbg_ex_lidar_dL = 0.0f, dbg_ex_lidar_interior = 0.0f;
+    std::uint64_t dbg_ex_lidar_sweep_ms = 0;
 
     // ── Predicted in-image bed ROI (current model projected through the camera extrinsic) ───────
     // Normalised so the controller is resolution-agnostic: drive offset→0 (centre the bed in the frame)

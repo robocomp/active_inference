@@ -74,4 +74,20 @@ struct AgentClocks
     }
 };
 
+// FX1 (ET1 owner list, the detection_alive latch): "is the detector firing on this object" as a function of the SCENE time since its
+// last fresh detection, evaluated EVERY tick (it used to be written only on a fresh update, where that time is 0, so it latched
+// true). horizon_s = DetectionAliveMaxFrames × T₀ (⚠ a frame count at the nominal rate re-expressed as capture seconds, 40 → 4 s;
+// the count itself was a hand choice). No detection yet, or the last one in an earlier epoch (a simulator restart): false. Scene
+// time unknown: the previous value is HELD (do nothing rather than guess; the worker logs the unknown mode loudly).
+inline bool detection_alive_at(const capture::SceneTime& st, std::uint64_t last_detection_ms, std::uint32_t last_detection_epoch,
+                               double horizon_s, bool previous)
+{
+    if (last_detection_ms == 0) return false;
+    if (not st.known()) return previous;
+    if (last_detection_epoch != st.epoch) return false;
+    const double since = st.since(last_detection_ms);
+    if (since < 0.0) return previous;   // no scene "now" yet in this epoch
+    return since < horizon_s;
+}
+
 }  // namespace rc

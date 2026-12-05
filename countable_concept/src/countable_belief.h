@@ -456,6 +456,10 @@ struct CountableFrame
     // spans dt_s / predict_period_s periods (process noise is a diffusion: Σ += q̇·dt). < 0 ⇒ unknown (a frame built by a test,
     // or a replay dump recorded before ET1): ONE nominal period, the BASE behaviour. 0 ⇒ a second slice of the same capture.
     float dt_s = -1.0f;
+    // FX1 (ET1 owner list): this capture's worth in NOMINAL looks (rc::capture::LookHistory::span of the instance's camera history,
+    // the measured ACF): the camera channel's likelihood enters raised to this power (FrameLatents::camera_weight; the size summary
+    // the same). 1 at the nominal rate and for every frame that does not set it (a test, a replay dump recorded before FX1) = BASE.
+    float look_weight = 1.0f;
 
     // ── Persistent shared errors (spec lidar-measures §7c.2). READ ONLY WHEN params.persistent; the defaults (ρ = 0, zero
     //    variances) are never read on the flag-off path. Order of the 6-vectors: θ's [cx, cy, H, w, h, yaw]. ──────────────

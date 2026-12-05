@@ -954,6 +954,7 @@ CountableFitter::CountableObservation CountableFitter::observe_slice(CountableIn
     // A slice assigned to this bed ⇒ detection is alive; latch its per-slice R inputs.
     inst.frames_since_detection = 0;
     inst.last_detection_ms      = masks_packet.timestamp_ms;   // ET1: detection_alive is a time since this capture
+    inst.last_detection_epoch   = scene_.epoch;                // FX1: ... in this scene-time epoch (a restart starts over)
     inst.last_mask_confidence   = slice.confidence;
     inst.dbg_pkt_frame_id       = masks_packet.frame_id;       // provenance of THIS fit (instrumentation)
     inst.dbg_pkt_ts_ms          = masks_packet.timestamp_ms;
@@ -1667,6 +1668,11 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     {
         CountableFrame frame;
         frame.dt_s = belief_dt_s;
+        // FX1: this capture's worth in nominal looks on the instance's camera history (added by the worker for THIS capture; every
+        // slice of it shares the value). A frame whose capture the history did not count (unknown scene time, an unstamped producer)
+        // keeps 1, one nominal look (BASE).
+        if (inst.fit_looks.wall_max != 0 and inst.fit_looks.wall_max == inst.last_mask_timestamp_ms)
+            frame.look_weight = inst.fit_looks.span;
         frame.points.reserve(static_cast<std::size_t>(npts));
         frame.points.insert(frame.points.end(), observation.candidate_pts.begin(), observation.candidate_pts.end());
         frame.points.insert(frame.points.end(), observation.residual_pts.begin(), observation.residual_pts.end());
@@ -1893,14 +1899,8 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         inst.matched_looks += inst.fit_looks.span;   // nominal looks (≡ N_eff* of MatchedFramesBeforeAging at unit weight)
         inst.matched_looks_stamp_ms = inst.last_mask_timestamp_ms;
     }
-    // ET1: DetectionAliveMaxFrames re-expressed as TIME, × T₀ (40 → 4 s): the capture time since the last fresh detection.
-    // ⚠ Found, not changed: this is the ONLY place detection_alive is written, on a fresh update where that time is 0 — so it latches
-    // true after the first detection and the timeout never bites (the frames-form had the same latch). Flagged in the ET1 report.
-    {
-        const double since_s = (inst.last_detection_ms != 0 and inst.last_mask_timestamp_ms >= inst.last_detection_ms)
-                             ? double(inst.last_mask_timestamp_ms - inst.last_detection_ms) * 1e-3 : 0.0;
-        inst.detection_alive = since_s < double(cfg_.detection_alive_max_frames) * double(cfg_.nominal_period_s());
-    }
+    // FX1: detection_alive is no longer written here (it latched: written only on a fresh update, where the time since detection is
+    // 0). The worker evaluates it EVERY tick on the scene clock (rc::detection_alive_at, countable_elapsed.h).
 
     projection_->compute_projected_roi(inst);
     // (chain cov already computed above, before the belief update)
@@ -2015,6 +2015,10 @@ void CountableFitter::log_ai2_csv(const CountableInstance& inst, int npts, float
                  // limit 1); beam_qsum = Σ q over the staged rays (rev 3.3.11: the LiDAR channel measured ⇔ staged and
                  // beam_qsum > 0). All 0 with the flag off.
                  << "beam_staged,beam_nolabel,beam_kappa,nomem_cycle,gap_rays,beam_qsum,"
+                 // FX1: the LiDAR existence channel's own verdict per fresh sweep (ex_lidar_dL: its log_odds_delta, 0 = HOLD;
+                 // ex_lidar_int: e_interior before the observed-guard) and that sweep's capture stamp (sweep_stamp_ms; a new value =
+                 // a new sweep) — what the LiDAR ACF measurement lacked (2026-12-05-lidar-rgb-acf.md, "Missing")
+                 << "ex_lidar_dL,ex_lidar_int,sweep_stamp_ms,"
                  // K2b: the wall clock (epoch ms) last, as the legacy chair's log had it (AuRo C3 tooling, c3b_timeline.py)
                  << "t_ms\n";
     }
@@ -2095,6 +2099,7 @@ void CountableFitter::log_ai2_csv(const CountableInstance& inst, int npts, float
                  << ',' << inst.ai2_belief.last_lambda()
                  << ',' << inst.beam_log.staged << ',' << inst.beam_log.nolabel << ',' << inst.beam_log.kappa
                  << ',' << inst.beam_log.nomem_cycle << ',' << inst.beam_log.gap_rays << ',' << inst.beam_log.qsum
+                 << ',' << inst.dbg_ex_lidar_dL << ',' << inst.dbg_ex_lidar_interior << ',' << inst.dbg_ex_lidar_sweep_ms
                  << ',' << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()
                  << '\n';
     }
