@@ -78,6 +78,11 @@
 // magnitude ≲ 1 (≈ 6e-8 / 1e-3 ≈ 6e-5 relative on λ_par·J_pJ_pᵀ), hence P_θθ within 1e-4 relative and θ within 1e-6 (the float
 // state's resolution at the 1 m scale times a few GN steps), and the step counts equal. Measured: |Δθ| ≤ 8.3e-7, P_θθ ≤ 6.7e-5.
 // Front-on is back-on turned by π, under which both residuals' energies are invariant.
+// Re-recorded for ET1 (12-05, elapsed time): the volatility's running mean is over TIME — an interval of k predict periods forgets
+// by λ^k and enters with weight k (it was λ and 1 per update, k floored at 1). The only k ≠ 1 interval of the sequence is the
+// update after inflate_for_age(2.0, 0.5) (record 9: 4 aged periods + the update's own), so records 0–9 are BASE's bit for bit and
+// from record 10 Q, hence P and the steps, move (worst 5.6e-2 relative). Verified: with the weighting switched back (ET1's dt
+// plumbing and Poisson jump probability kept) the sequence matched the old golden at 0.0. --base keeps BASE's per-update memory.
 //
 // Run: ./engine_golden_test            (compare against golden/engine_golden.bin)
 //      ./engine_golden_test --record   (rewrite the golden file; only for a change that is MEANT to move the trajectory)
