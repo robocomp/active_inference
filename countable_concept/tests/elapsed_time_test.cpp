@@ -8,16 +8,17 @@
 //       and "every frame independent"); the means agree within σ₂₀. The w/h ratios are PINNED at their recorded values: the
 //       per-point likelihood still counts frames — an open inconsistency on the owner list.
 //   (c) VOLATILITY: |Δω| between 5 and 20 Hz < ½ ln 4 (rate-free 0 vs a per-update memory's ln 4).
-//   (d/e) EXISTENCE / BIRTH through the worker's own clocks and the shared tracker (per-candidate looks), on the chair's measured
-//       ACF, at 5/10/20 Hz, ±20 % jitter, alternating 50/150 ms, a 2 s stall, and RTF 0.5 (producer wall stamps, (wall, sim) twist
-//       samples): birth within one capture interval and removal within two (two thresholds) of steady 10 Hz; identical in scene
-//       time at RTF 0.5; the cooldown expires at 20 scene-s.
+//   (d/e) EXISTENCE / BIRTH through the worker's own clocks and the shared tracker (per-candidate looks), on the chair's OWN measured
+//       (unshrunk) ACF — a mechanism fixture since fix round 4, see chair_raw_acf — at 5/10/20 Hz, ±20 % jitter, alternating
+//       50/150 ms, a 2 s stall, and RTF 0.5 (producer wall stamps, (wall, sim) twist samples): birth within one capture interval
+//       and removal within two (two thresholds) of steady 10 Hz; identical in scene time at RTF 0.5; the cooldown expires at 20
+//       scene-s.
 //   (j) SPARSE LOOKS: chair looks 1 s apart are not born on the second look (round 1's AR(1) did); the look they are born on printed.
 //   (h) PER-CHANNEL (N1): mask (150 ms latency) and LiDAR (20 ms) interleaved in arrival order: the mask channel's evidence equals
 //       the mask-only run; StreamClock tells a repeat from an out-of-order stamp.
 //   (g) STALE AGING: BeliefClock + SceneTime, 50 ms latency, 20 Hz ticks, a 1 s stall, RTF 1 and 0.5: predicted + aged = elapsed
 //       scene time; (i) the mask dead with the LiDAR down: odometry stamps alone keep scene time, and Σ, moving.
-//   (k) EVERY CLASS: birth/removal at 5/10/20 Hz on each class's ACF (thin bins shrunk to the pool) and the pooled one, printed — the
+//   (k) EVERY CLASS: birth/removal at 5/10/20 Hz on each class's ACF (bins shrunk to the pool by their EFFECTIVE pairs) and the pooled one, printed — the
 //       flat ACFs' rate dependence is the measurement's answer, reported; and why the weighted accumulations stay in nominal looks.
 //   (l) EPOCHS (C-a): frames before the first twist sample, a twist arriving late, a simulator restart mid-run: nothing freezes,
 //       nothing jumps (the largest single interval is one frame).
@@ -28,6 +29,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <charconv>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <string>
@@ -199,6 +202,33 @@ static const capture::LookAcf& acf_of(const std::string& cls)
     return cache.emplace(cls, la->acf).first->second;
 }
 static const capture::LookAcf& chair_acf() { return acf_of("chair"); }
+// The chair's OWN measured bins, NOT shrunk (fix round 4): the (d/e) MECHANISM fixture. With each bin's precision taken as its
+// effective pairs (pairs / block length, re-review 3 I-b) the deployed chair ACF shrinks to near the pool, whose flat early bins make
+// 5 Hz count fewer looks than 10 Hz — a property of the ACF, reported per class in (k), not of the clocks. (d/e) tests the clocks
+// (jitter, alternation, stall, RTF) and needs an ACF that DECAYS over the rates compared, which the chair's own measurement does.
+static const capture::LookAcf& chair_raw_acf()
+{
+    static const capture::LookAcf acf = []
+    {
+        std::ifstream f(ACF_CSV);
+        std::vector<double> centre, value, pairs;
+        std::string line;
+        while (std::getline(f, line))
+        {
+            if (not line.starts_with("chair,acf,")) continue;
+            std::vector<std::string> c; std::size_t p = 0;
+            for (;;) { const auto q = line.find(',', p); c.push_back(line.substr(p, q - p)); if (q == std::string::npos) break; p = q + 1; }
+            long lo = 0, hi = 0; double n = 0, v = 0, blk = 1;
+            const auto num = [](const std::string& s, auto& out) { return std::from_chars(s.data(), s.data() + s.size(), out).ec == std::errc{}; };
+            if (c.size() < 7 or not num(c[2], lo) or not num(c[3], hi) or not num(c[5], n) or c[6].empty() or not num(c[6], v)) continue;
+            if (c.size() >= 8 and not c[7].empty()) num(c[7], blk);
+            centre.push_back(0.5e-3 * double(lo + hi)); value.push_back(v); pairs.push_back(n / std::max(blk, 1.0));
+        }
+        if (centre.empty()) { std::printf("FATAL: no chair rows in %s\n", ACF_CSV); std::exit(2); }
+        return capture::LookAcf::from_bins(centre, value, pairs, kT0);
+    }();
+    return acf;
+}
 
 struct Outcome { double t_birth = -1, t_remove = -1, t_cooldown = -1; float max_interval = 0; double looks_3s = 0; };
 
@@ -282,7 +312,7 @@ static std::vector<double> steady(double hz, double T) { std::vector<double> c; 
 
 static void test_streams()
 {
-    const capture::LookAcf& acf = chair_acf();
+    const capture::LookAcf& acf = chair_raw_acf();   // the mechanism fixture (see chair_raw_acf); the deployed per-class ACFs: (k)
     const double T = 40.0;
     const Outcome ref = simulate(steady(10.0, T), 1.0, acf);
     struct Case { const char* name; std::vector<double> cap; double rtf; };

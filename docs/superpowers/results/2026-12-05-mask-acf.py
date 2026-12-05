@@ -108,10 +108,11 @@ def main():
     P = out.append
     P(f'IN-SAMPLE (base world, the two FD1 dump runs; route-dependent). Frames {len(frames)}, median dump spacing dt_m = '
       f'{dt_m * 1000:.0f} ms. Never reads worlds/heldout/.\n')
-    lagtab, timetab, reent, rho1 = {}, {}, {}, {}
+    lagtab, timetab, reent, rho1, blk = {}, {}, {}, {}, {}
     for c in FD.CLASSES:
         bylag = {k: [] for k in range(1, 21)}
         bytime = defaultdict(list)
+        bytime_t = defaultdict(list)   # the same pairs with (run, capture time, instance, later event), for the block length
         rbins = defaultdict(list)
         for nm, s in series[c].items():
             idx = sorted(s)
@@ -131,6 +132,7 @@ def main():
                         tb = int(np.searchsorted(TBINS, dt, side='right')) - 1
                         if 0 <= tb < len(TBINS) - 1:
                             bytime[tb].append((ce0, e0, e1))
+                            bytime_t[tb].append((ds0, t0, nm, e1))
                 # re-entry: the next eligible frame after a gap in eligibility
                 if a_i + 1 < len(idx):
                     j = idx[a_i + 1]
@@ -141,6 +143,10 @@ def main():
                             rbins[0 if gap < 1 else 1 if gap < 5 else 2].append((ce0, e0, e1))
         lagtab[c] = {k: centred_phi(v) for k, v in bylag.items()}
         timetab[c] = {b: centred_phi(v) for b, v in bytime.items()}
+        # ET1 fix round 4 (re-review 3, I-b): the bin's pairs are serially dependent (overlapping windows of one time-ordered series),
+        # so its sampling precision is pairs / L, not pairs. L = FD1's moving-block rule (block_len: the first autocorrelation lag
+        # inside +-2/sqrt(n)) over the bin's pairs in capture order -- the rule the PMB bootstrap (2026-12-05-mask-correlation.py) uses.
+        blk[c] = {b: FD.block_len([q[3] for q in sorted(v, key=lambda q: (q[0], q[1], q[2]))]) for b, v in bytime_t.items()}
         reent[c] = {b: centred_phi(v) for b, v in rbins.items()}
         rho1[c] = lagtab[c][1][0]
 
@@ -176,13 +182,15 @@ def main():
             fo.write('# ET1 fix round 2 (N2): the ZED mask detector\'s WITHIN-CELL autocorrelation of its detect/miss verdicts, by the CAPTURE\n'
                      '# time between the two frames (continuous view, same visibility cell, each event centred by its cell mean). MEASURED,\n'
                      '# IN-SAMPLE (base world, the two FD1 dump runs, route-dependent). Same schema as mask_pd_by_visibility.csv: kind acf,\n'
-                     '# fov_bin = the bin\'s lower edge (ms), range_bin = its upper edge (ms), E = pairs, value = phi (empty: unmeasurable).\n'
+                     '# fov_bin = the bin\'s lower edge (ms), range_bin = its upper edge (ms), E = pairs, value = phi (empty: unmeasurable),\n'
+                     '# L = the moving-block length of the bin\'s pairs in capture order (FD1\'s block_len; effective pairs = E / L).\n'
                      f'# Written by docs/superpowers/results/2026-12-05-mask-acf.py --csv. dt_m_ms {dt_m * 1000:.1f}\n')
-            fo.write('class,kind,fov_bin,range_bin,D,E,value\n')
+            fo.write('class,kind,fov_bin,range_bin,D,E,value,L\n')
             for c in FD.CLASSES:
                 for b in range(len(TBINS) - 1):
                     v, n = timetab[c].get(b, (float('nan'), 0))
-                    fo.write(f'{c},acf,{TBINS[b] * 1000:.0f},{TBINS[b + 1] * 1000:.0f},,{n},{"" if math.isnan(v) else f"{v:.4f}"}\n')
+                    fo.write(f'{c},acf,{TBINS[b] * 1000:.0f},{TBINS[b + 1] * 1000:.0f},,{n},{"" if math.isnan(v) else f"{v:.4f}"},'
+                             f'{blk[c].get(b, 1)}\n')
 
     txt = '\n'.join(out)
     print(txt)

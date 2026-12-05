@@ -339,6 +339,9 @@ private:
     std::uint64_t mask_new_wall_ms_ = 0;    // this tick's NEW mask capture, RAW stamp (0 = the packet is not a new capture)
     std::uint64_t robot_id_clock_ = 0;      // the robot node, for the odometry stamps the scene clock observes (ET1 (e))
     void observe_odometry_clock();          // feed the scene time with the robot twist's (wall, sim) stamps
+    void report_unknown_scene_time(bool fresh_frame);   // loud once while scene time is unknown and frames arrive (ET1 fix round 4)
+    bool scene_unknown_warned_ = false;
+    std::uint64_t scene_unknown_frames_ = 0;
     // WALL clock, deliberately: these measure the AGENT (display throttle, compute-rate report), not the scene — ET1 keeps them apart.
     std::chrono::steady_clock::time_point last_monitor_tp_{};   // ~5 Hz throttle
     std::chrono::steady_clock::time_point last_compute_tp_{};   // compute-rate EMA

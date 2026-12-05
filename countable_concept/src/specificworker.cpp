@@ -462,6 +462,7 @@ void SpecificWorker::compute()
     // time), then every capture stamp read this tick feeds scene time's "now"
     observe_odometry_clock();
     if (mask_ingestor_->packet().valid) clocks_.scene.observe_wall(mask_ingestor_->packet().timestamp_ms);
+    report_unknown_scene_time(fresh_masks);
 
     // EvidenceMonitor per-cycle counters (cumulative *_cum fields persist across cycles). The producers below
     // (tracker / merge / removal) add to these; the snapshot is pushed at the end of the cycle.
@@ -1199,4 +1200,38 @@ void SpecificWorker::observe_odometry_clock()
         clocks_.scene.set_hardware();
     if (const auto tw = rc::rt::robot_body_twist(*G, robot_id_clock_); tw.has_value() and tw->stamp_ms != 0)
         clocks_.scene.observe_wall(tw->stamp_ms);
+}
+
+// ET1 fix round 4 (re-review 3, minor 1): unknown scene time is "do nothing rather than guess" — nothing ages, ticks or births — and
+// it must not be SILENT. Logged once, loudly, at the first fresh mask frame that arrives while the mapping is unknown, with the reason
+// read off the graph; and once more when the mapping becomes known, with the number of frames that did not count. No wait or tick
+// threshold: a transient startup window (frames before the robot node syncs) shows up as a warning followed at once by its resolution.
+void SpecificWorker::report_unknown_scene_time(bool fresh_frame)
+{
+    if (clocks_.scene.known())
+    {
+        if (scene_unknown_warned_)
+            std::print(stderr, "{}: scene time now KNOWN ({}); {} mask frame(s) before it did not age, tick or birth anything\n",
+                       log_name(), clocks_.scene.mode == rc::capture::SceneTime::Mode::hardware ? "hardware: wall intervals"
+                                                                                                 : "simulated: the producer's sim rate",
+                       scene_unknown_frames_);
+        scene_unknown_warned_ = false; scene_unknown_frames_ = 0;
+        return;
+    }
+    if (not fresh_frame) return;
+    ++scene_unknown_frames_;
+    if (scene_unknown_warned_) return;
+    scene_unknown_warned_ = true;
+    std::string why;
+    if (robot_id_clock_ == 0) why = "there is no node of type 'robot' in the graph";
+    else if (const auto sim = G->get_attrib_by_name<robot_current_speed_simulated_att>(robot_id_clock_); not sim.has_value())
+        why = "the robot node does not carry 'robot_current_speed_simulated' (robot_concept writes it with the pose; another bridge or "
+              "an old graph may not), so neither hardware nor simulated time can be chosen";
+    else if (sim.value())
+        why = "the robot node says SIMULATED but its twist (wall, sim) stamps are missing or have not advanced yet, so the sim rate "
+              "is unknown";
+    else why = "the robot node says hardware but scene time was not set (unexpected)";
+    std::print(stderr, "\n{0}: ⚠⚠⚠ SCENE TIME UNKNOWN — mask frames are arriving but NOTHING AGES, TICKS OR BIRTHS: {1}. The engine "
+                       "does nothing rather than guess the clock. (Logged once; a 'scene time now KNOWN' line follows if it resolves.)\n\n",
+               log_name(), why);
 }

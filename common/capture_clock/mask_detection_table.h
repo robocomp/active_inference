@@ -6,7 +6,8 @@
 //   common/concept_manifest/mask_pd_by_visibility.csv   P_D by visibility, lag-1 within-cell rho, clutter, confusions
 //                                                       (docs/superpowers/results/2026-12-05-mask-correlation.py --csv, feat/model-birth)
 //   common/concept_manifest/mask_acf_by_time.csv        the within-cell ACF by scene time (kind acf; fov_bin/range_bin = the bin's
-//                                                       edges in ms; E = pairs) (docs/superpowers/results/2026-12-05-mask-acf.py --csv)
+//                                                       edges in ms; E = pairs; an 8th column L = the bin's moving-block length)
+//                                                       (docs/superpowers/results/2026-12-05-mask-acf.py --csv)
 // ⚠ IN-SAMPLE SENSOR MEASUREMENTS (base world, the two FD1 dump runs, route-dependent), not tuned constants.
 // DetectionTable / load_detection_table below are VERBATIM from countable_pmb.h (f8965eb2), moved to namespace rc::capture.
 // Locale: numbers through std::from_chars only (CLAUDE.md).
@@ -191,8 +192,9 @@ inline std::optional<LookAcfLoad> load_look_acf(const std::string& path, const s
     std::ifstream f(path);
     if (not f) { if (why) *why = "cannot open " + path; return std::nullopt; }
     const auto num = [](std::string_view s, auto& out) { return std::from_chars(s.data(), s.data() + s.size(), out).ec == std::errc{}; };
-    struct Bin { double lo, hi; std::map<std::string, std::pair<double, double>> by_cls; };   // class -> (value, pairs)
+    struct Bin { double lo, hi; std::map<std::string, std::pair<double, double>> by_cls; };   // class -> (value, effective pairs)
     std::map<std::pair<long, long>, Bin> bins;
+    bool have_blk = false;
     std::string line;
     while (std::getline(f, line))
     {
@@ -205,15 +207,27 @@ inline std::optional<LookAcfLoad> load_look_acf(const std::string& path, const s
         long lo, hi; double pairs, v;
         if (not num(c[2], lo) or not num(c[3], hi) or not num(c[5], pairs)) continue;
         if (c[6].empty() or not num(c[6], v) or not std::isfinite(v)) continue;
+        // fix round 4 (re-review 3, I-b): the bin's pairs are serially dependent, so its sampling precision is the EFFECTIVE pair
+        // count pairs / L, L the moving-block length the measurement writes per class and bin (column 8). A table without it (an
+        // older CSV) counts every pair as independent — the round-3 behaviour — and says so in the note.
+        double blk = 1.0;
+        if (c.size() >= 8 and not c[7].empty() and num(c[7], blk) and blk >= 1.0) have_blk = true; else blk = 1.0;
         auto& b = bins[{lo, hi}];
         b.lo = lo * 1e-3; b.hi = hi * 1e-3;
-        b.by_cls[std::string(c[0])] = {v, pairs};
+        b.by_cls[std::string(c[0])] = {v, pairs / blk};
     }
     // ET1 fix round 3 (review I-a, hood's 26-pair r = 1.000): each class's bin is SHRUNK toward the pooled bin by its own sampling
-    // precision — empirical Bayes, no free constant. Per bin: r̄ = the pairs-weighted mean over the measured classes; a class's
+    // precision — empirical Bayes, no free constant. Per bin: r̄ = the n-weighted mean over the measured classes; a class's
     // sampling variance σ²_c = (1 − r̄²)² / n_c (the large-sample variance of a correlation estimate); the between-class variance
-    // τ² = max(0, the pairs-weighted variance of r_c − the pairs-weighted mean σ²_c) (method of moments); r_c ← r̄ + τ²/(τ² + σ²_c)·(r_c − r̄).
+    // τ² = max(0, the n-weighted variance of r_c − the n-weighted mean σ²_c) (method of moments); r_c ← r̄ + τ²/(τ² + σ²_c)·(r_c − r̄).
     // A thin bin moves toward the pool, a thick one barely moves; τ² = 0 (the classes do not differ beyond sampling) pools fully.
+    // Fix round 4 (re-review 3, I-b): n_c is the EFFECTIVE pair count, pairs / L_c (the bin's moving-block length, measured), not the
+    // raw pair count — the pairs come from overlapping windows of one time-ordered series. The same n weights the PAV in from_bins.
+    // Measured effect (2026-12-05 CSV): every class keeps 5-30 effective pairs per bin, so τ² is 0 or near it in most bins and every
+    // class's ACF lands on (or near) the pooled one: the dumps cannot tell the classes' persistence apart once the serial dependence
+    // is counted. ⚠ The block rule (FD1's block_len) cannot return more than n/4, so a thin bin's L is under-estimated (hood's 26-pair
+    // first bin: L = 2, 13 effective pairs, r 1.000 → 0.862 against a pool of 0.800). The bootstrap variance would be worse there:
+    // a bin whose every pair agrees resamples to the same r, variance 0, no shrinkage — hence the analytic σ² at the pooled r̄.
     std::vector<double> centre, value, pairs;
     bool own = false;
     for (const auto& [k, b] : bins) if (b.by_cls.contains(cls)) own = true;
@@ -245,7 +259,8 @@ inline std::optional<LookAcfLoad> load_look_acf(const std::string& path, const s
     LookAcfLoad out;
     out.acf = LookAcf::from_bins(centre, value, pairs, nominal_s);
     out.acf.pooled = not own;
-    out.note = std::string(own ? "" : "POOLED (the class's own ACF is unmeasurable) ") + "r(0.1 s) " + std::to_string(out.acf(0.1))
+    out.note = std::string(own ? "" : "POOLED (the class's own ACF is unmeasurable) ")
+             + (have_blk ? "" : "⚠ NO block lengths in the table: pairs counted as independent, thin bins under-shrunk; ") + "r(0.1 s) " + std::to_string(out.acf(0.1))
              + ", r(1 s) " + std::to_string(out.acf(1.0)) + ", held beyond " + std::to_string(out.acf.support()) + " s at "
              + std::to_string(out.acf.r_inf) + " (in-sample, " + path + ")";
     return out;
