@@ -225,9 +225,15 @@ inline std::optional<LookAcfLoad> load_look_acf(const std::string& path, const s
     // raw pair count — the pairs come from overlapping windows of one time-ordered series. The same n weights the PAV in from_bins.
     // Measured effect (2026-12-05 CSV): every class keeps 5-30 effective pairs per bin, so τ² is 0 or near it in most bins and every
     // class's ACF lands on (or near) the pooled one: the dumps cannot tell the classes' persistence apart once the serial dependence
-    // is counted. ⚠ The block rule (FD1's block_len) cannot return more than n/4, so a thin bin's L is under-estimated (hood's 26-pair
-    // first bin: L = 2, 13 effective pairs, r 1.000 → 0.862 against a pool of 0.800). The bootstrap variance would be worse there:
-    // a bin whose every pair agrees resamples to the same r, variance 0, no shrinkage — hence the analytic σ² at the pooled r̄.
+    // is counted. FX1 (re-review 4, b): a thin bin's own block length is the rule's low power, not a measurement (FD1's block_len
+    // declares independence at the first lag inside ±2/√n — 0.39 on hood's 26 pairs, so it returned L = 2; round 4 wrongly blamed the
+    // n/4 cap, which no bin of the three tables hits). The measurement now writes L never below the CLASS-level block length (and
+    // the class's alone where a bin's hits the cap); hood's first bin is L = 24, ~1 effective pair. The bootstrap variance would be
+    // worse there: a bin whose every pair agrees resamples to the same r, variance 0, no shrinkage — hence the analytic σ² at r̄.
+    // FX1 (re-review 4, a): (1 − ρ²)²/n is the large-sample variance of a Pearson r under bivariate NORMALITY. These are φ coefficients
+    // of BINARY verdicts, whose sampling variance also depends on the marginals and grows as P(miss) moves away from ½; the analytic
+    // form therefore UNDER-states σ²_c, so the shrinkage it gives is if anything too weak (conservative in the direction that keeps a
+    // class's own estimate). Not corrected: the exact φ variance needs each bin's marginals, which the table does not carry.
     std::vector<double> centre, value, pairs;
     bool own = false;
     for (const auto& [k, b] : bins) if (b.by_cls.contains(cls)) own = true;

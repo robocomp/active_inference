@@ -2,11 +2,13 @@
 # time between the two frames (continuous view, same visibility cell, each event centred by its cell mean). MEASURED,
 # IN-SAMPLE (base world, the two FD1 dump runs, route-dependent). Same schema as mask_pd_by_visibility.csv: kind acf,
 # fov_bin = the bin's lower edge (ms), range_bin = its upper edge (ms), E = pairs, value = phi (empty: unmeasurable),
-# L = the moving-block length of the bin's pairs in capture order (FD1's block_len; effective pairs = E / L).
+# L = the moving-block length of the bin's pairs in capture order (FD1's block_len; effective pairs = E / L), and
+# never below the class-level L (FD1's rule on the class's within-cell lag-1 series; the class's alone where the bin's
+# hit the rule's n/4 cap): a thin bin's own estimate is the rule's low power, not a measurement (FX1).
 # Written by docs/superpowers/results/2026-12-05-mask-acf.py --csv. dt_m_ms 159.0
 class,kind,fov_bin,range_bin,D,E,value,L
 chair,acf,50,150,,487,0.7399,43
-chair,acf,150,250,,586,0.6817,19
+chair,acf,150,250,,586,0.6817,31
 chair,acf,250,400,,784,0.6384,98
 chair,acf,400,600,,940,0.5859,143
 chair,acf,600,800,,824,0.5467,112
@@ -15,42 +17,42 @@ chair,acf,1000,1500,,1536,0.5030,214
 chair,acf,1500,2000,,1194,0.3377,142
 chair,acf,2000,3000,,1489,0.2592,74
 chair,acf,3000,4000,,798,0.1700,44
-table,acf,50,150,,102,0.8654,8
-table,acf,150,250,,191,0.8702,19
-table,acf,250,400,,203,0.9068,20
-table,acf,400,600,,223,0.8630,26
-table,acf,600,800,,191,0.8735,23
-table,acf,800,1000,,165,0.8422,20
+table,acf,50,150,,102,0.8654,32
+table,acf,150,250,,191,0.8702,32
+table,acf,250,400,,203,0.9068,32
+table,acf,400,600,,223,0.8630,32
+table,acf,600,800,,191,0.8735,32
+table,acf,800,1000,,165,0.8422,32
 table,acf,1000,1500,,319,0.8821,38
-table,acf,1500,2000,,233,0.9011,28
+table,acf,1500,2000,,233,0.9011,32
 table,acf,2000,3000,,308,0.8371,32
-table,acf,3000,4000,,163,,3
-refrigerator,acf,50,150,,34,0.6698,3
-refrigerator,acf,150,250,,82,0.6652,8
-refrigerator,acf,250,400,,89,0.6845,8
-refrigerator,acf,400,600,,110,0.5330,10
-refrigerator,acf,600,800,,99,0.5963,10
-refrigerator,acf,800,1000,,102,0.5389,10
+table,acf,3000,4000,,163,,32
+refrigerator,acf,50,150,,34,0.6698,13
+refrigerator,acf,150,250,,82,0.6652,13
+refrigerator,acf,250,400,,89,0.6845,13
+refrigerator,acf,400,600,,110,0.5330,13
+refrigerator,acf,600,800,,99,0.5963,13
+refrigerator,acf,800,1000,,102,0.5389,13
 refrigerator,acf,1000,1500,,203,0.3431,23
 refrigerator,acf,1500,2000,,171,0.3467,18
 refrigerator,acf,2000,3000,,250,0.6126,40
 refrigerator,acf,3000,4000,,133,0.7267,21
-hood,acf,50,150,,26,1.0000,2
-hood,acf,150,250,,98,0.7826,15
-hood,acf,250,400,,99,1.0000,16
-hood,acf,400,600,,121,1.0000,19
-hood,acf,600,800,,107,1.0000,16
-hood,acf,800,1000,,105,1.0000,15
+hood,acf,50,150,,26,1.0000,24
+hood,acf,150,250,,98,0.7826,24
+hood,acf,250,400,,99,1.0000,24
+hood,acf,400,600,,121,1.0000,24
+hood,acf,600,800,,107,1.0000,24
+hood,acf,800,1000,,105,1.0000,24
 hood,acf,1000,1500,,220,0.9717,35
 hood,acf,1500,2000,,171,0.9667,27
 hood,acf,2000,3000,,234,1.0000,38
 hood,acf,3000,4000,,139,1.0000,28
-nightstand,acf,50,150,,238,0.7092,17
-nightstand,acf,150,250,,285,0.7904,21
-nightstand,acf,250,400,,399,0.6910,29
-nightstand,acf,400,600,,456,0.6544,34
-nightstand,acf,600,800,,387,0.5278,24
-nightstand,acf,800,1000,,371,0.6361,30
+nightstand,acf,50,150,,238,0.7092,35
+nightstand,acf,150,250,,285,0.7904,35
+nightstand,acf,250,400,,399,0.6910,35
+nightstand,acf,400,600,,456,0.6544,35
+nightstand,acf,600,800,,387,0.5278,35
+nightstand,acf,800,1000,,371,0.6361,35
 nightstand,acf,1000,1500,,716,0.5193,47
 nightstand,acf,1500,2000,,532,0.4917,35
 nightstand,acf,2000,3000,,672,0.5092,75
@@ -65,13 +67,13 @@ bed,acf,1000,1500,,160,,1
 bed,acf,1500,2000,,84,,1
 bed,acf,2000,3000,,50,,1
 bed,acf,3000,4000,,18,,1
-toilet,acf,50,150,,34,,1
-toilet,acf,150,250,,25,,1
-toilet,acf,250,400,,44,,1
-toilet,acf,400,600,,51,,1
-toilet,acf,600,800,,42,,1
-toilet,acf,800,1000,,38,,1
-toilet,acf,1000,1500,,73,,1
+toilet,acf,50,150,,34,,2
+toilet,acf,150,250,,25,,2
+toilet,acf,250,400,,44,,2
+toilet,acf,400,600,,51,,2
+toilet,acf,600,800,,42,,2
+toilet,acf,800,1000,,38,,2
+toilet,acf,1000,1500,,73,,2
 toilet,acf,1500,2000,,42,,3
-toilet,acf,2000,3000,,17,,1
+toilet,acf,2000,3000,,17,,2
 toilet,acf,3000,4000,,0,,1

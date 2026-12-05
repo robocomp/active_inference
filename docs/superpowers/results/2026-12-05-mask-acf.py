@@ -108,11 +108,12 @@ def main():
     P = out.append
     P(f'IN-SAMPLE (base world, the two FD1 dump runs; route-dependent). Frames {len(frames)}, median dump spacing dt_m = '
       f'{dt_m * 1000:.0f} ms. Never reads worlds/heldout/.\n')
-    lagtab, timetab, reent, rho1, blk = {}, {}, {}, {}, {}
+    lagtab, timetab, reent, rho1, blk, blk_cls = {}, {}, {}, {}, {}, {}
     for c in FD.CLASSES:
         bylag = {k: [] for k in range(1, 21)}
         bytime = defaultdict(list)
         bytime_t = defaultdict(list)   # the same pairs with (run, capture time, instance, later event), for the block length
+        lag1_t = []                    # the within-cell lag-1 pairs (frame, cell, event, next event): the class-level block length
         rbins = defaultdict(list)
         for nm, s in series[c].items():
             idx = sorted(s)
@@ -128,6 +129,8 @@ def main():
                         break
                     if ce1 == ce0:
                         bylag[k].append((ce0, e0, e1))
+                        if k == 1:
+                            lag1_t.append((i, ce0, e0, e1))
                         dt = (t1 - t0) / 1000.0
                         tb = int(np.searchsorted(TBINS, dt, side='right')) - 1
                         if 0 <= tb < len(TBINS) - 1:
@@ -146,7 +149,21 @@ def main():
         # ET1 fix round 4 (re-review 3, I-b): the bin's pairs are serially dependent (overlapping windows of one time-ordered series),
         # so its sampling precision is pairs / L, not pairs. L = FD1's moving-block rule (block_len: the first autocorrelation lag
         # inside +-2/sqrt(n)) over the bin's pairs in capture order -- the rule the PMB bootstrap (2026-12-05-mask-correlation.py) uses.
-        blk[c] = {b: FD.block_len([q[3] for q in sorted(v, key=lambda q: (q[0], q[1], q[2]))]) for b, v in bytime_t.items()}
+        blk_bin = {b: FD.block_len([q[3] for q in sorted(v, key=lambda q: (q[0], q[1], q[2]))]) for b, v in bytime_t.items()}
+        # FX1 (re-review 4, minor b): the CLASS-level block length -- FD1's rule over the class's within-cell lag-1 pairs in frame
+        # order, the series and rule of the PMB doc's "within-cell ... block L" column (2026-12-05-mask-correlation.py; hood 24).
+        # A bin's pairs are drawn from that same event series, so its dependence is not shorter than the series' own; a bin's own
+        # estimate below it is the rule's low power on a thin bin (it declares independence at the first lag inside +-2/sqrt(n),
+        # 0.39 on hood's 26 pairs), not a measurement. And a bin whose L hit the rule's n/4 cap carries no estimate at all.
+        # So: L = the class's when the bin's is capped, else max(bin's, class's). Conservative: more dependence, more shrinkage.
+        l1 = sorted(lag1_t)
+        Lc = FD.block_len([q[3] for q in l1]) if l1 else 1
+        blk_cls[c] = Lc
+        blk[c] = {}
+        for b, v in bytime_t.items():
+            nb_ = len(v)
+            capped = nb_ >= 8 and blk_bin[b] >= nb_ // 4
+            blk[c][b] = Lc if capped else max(blk_bin[b], Lc)
         reent[c] = {b: centred_phi(v) for b, v in rbins.items()}
         rho1[c] = lagtab[c][1][0]
 
@@ -183,7 +200,9 @@ def main():
                      '# time between the two frames (continuous view, same visibility cell, each event centred by its cell mean). MEASURED,\n'
                      '# IN-SAMPLE (base world, the two FD1 dump runs, route-dependent). Same schema as mask_pd_by_visibility.csv: kind acf,\n'
                      '# fov_bin = the bin\'s lower edge (ms), range_bin = its upper edge (ms), E = pairs, value = phi (empty: unmeasurable),\n'
-                     '# L = the moving-block length of the bin\'s pairs in capture order (FD1\'s block_len; effective pairs = E / L).\n'
+                     '# L = the moving-block length of the bin\'s pairs in capture order (FD1\'s block_len; effective pairs = E / L), and\n'
+                     '# never below the class-level L (FD1\'s rule on the class\'s within-cell lag-1 series; the class\'s alone where the bin\'s\n'
+                     '# hit the rule\'s n/4 cap): a thin bin\'s own estimate is the rule\'s low power, not a measurement (FX1).\n'
                      f'# Written by docs/superpowers/results/2026-12-05-mask-acf.py --csv. dt_m_ms {dt_m * 1000:.1f}\n')
             fo.write('class,kind,fov_bin,range_bin,D,E,value,L\n')
             for c in FD.CLASSES:

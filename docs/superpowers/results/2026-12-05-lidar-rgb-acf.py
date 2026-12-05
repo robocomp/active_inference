@@ -290,6 +290,7 @@ def main():
                                 a_by_bin[tb].append(e[i]); b_by_bin[tb].append(e[j]); c_by_bin[tb].append(cid)
                         j += 1
             nl = len(allev)
+            L = 1
             if nl:
                 L = block_len(allev)
                 lo, hi = boot_rate(allev, L, rng)
@@ -303,7 +304,11 @@ def main():
                     acf[cls][tb] = (float('nan'), len(a), 1, (float('nan'), float('nan')))
                     continue
                 v = phi_centred(c, a, b)
-                Lb = block_len(b)
+                # FX1 (re-review 4, minor b): never below the class's run block length (FD1's rule on the class's whole look series):
+                # a bin's pairs are drawn from that series, so a shorter bin estimate is the rule's low power on a thin bin; the
+                # class's alone where the bin's hit the rule's n/4 cap (as 2026-12-05-mask-acf.py)
+                Lb0 = block_len(b)
+                Lb = L if (len(b) >= 8 and Lb0 >= len(b) // 4) else max(Lb0, L)
                 ci = boot_phi(c, a, b, Lb, rng)
                 acf[cls][tb] = (v, len(a), Lb, ci)
             cellrate[cls] = {k: (len(v), float(np.mean(v))) for k, v in cellev.items()}
@@ -344,7 +349,8 @@ def main():
                          '# the two looks (same visibility cell, each event centred by its cell mean). MEASURED, IN-SAMPLE (base world, the\n'
                          '# g1x_tour_S01..S12 runs, route-dependent). Same schema as mask_acf_by_time.csv: kind acf, fov_bin = the bin\'s lower\n'
                          '# edge (ms), range_bin = its upper edge (ms), E = pairs, value = phi (empty: unmeasurable), L = the moving-block length\n'
-                         '# of the bin\'s pairs in time order (FD1\'s block_len; effective pairs = E / L).\n'
+                         '# of the bin\'s pairs in time order (FD1\'s block_len; effective pairs = E / L), never below the class\'s run block\n'
+                         '# length (the class\'s alone where the bin\'s hit the rule\'s n/4 cap; FX1).\n'
                          '# Written by docs/superpowers/results/2026-12-05-lidar-rgb-acf.py --csv-dir. The time axis of the lidar rows is the ai2\n'
                          '# log row time (the sweep stamp is not logged); the contour rows use the ZED capture stamp.\n'
                          f'# look_spacing_median_ms {dt_med * 1000:.1f}\n')

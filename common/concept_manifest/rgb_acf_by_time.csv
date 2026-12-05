@@ -2,7 +2,8 @@
 # the two looks (same visibility cell, each event centred by its cell mean). MEASURED, IN-SAMPLE (base world, the
 # g1x_tour_S01..S12 runs, route-dependent). Same schema as mask_acf_by_time.csv: kind acf, fov_bin = the bin's lower
 # edge (ms), range_bin = its upper edge (ms), E = pairs, value = phi (empty: unmeasurable), L = the moving-block length
-# of the bin's pairs in time order (FD1's block_len; effective pairs = E / L).
+# of the bin's pairs in time order (FD1's block_len; effective pairs = E / L), never below the class's run block
+# length (the class's alone where the bin's hit the rule's n/4 cap; FX1).
 # Written by docs/superpowers/results/2026-12-05-lidar-rgb-acf.py --csv-dir. The time axis of the lidar rows is the ai2
 # log row time (the sweep stamp is not logged); the contour rows use the ZED capture stamp.
 # look_spacing_median_ms 103.0
@@ -27,8 +28,8 @@ table,acf,1000,1500,,232,,1
 table,acf,1500,2000,,187,,1
 table,acf,2000,3000,,244,,1
 table,acf,3000,4000,,55,,1
-refrigerator,acf,50,150,,225,,44
-refrigerator,acf,150,250,,233,,47
+refrigerator,acf,50,150,,225,,54
+refrigerator,acf,150,250,,233,,54
 refrigerator,acf,250,400,,345,,70
 refrigerator,acf,400,600,,448,,95
 refrigerator,acf,600,800,,428,,86
@@ -37,8 +38,8 @@ refrigerator,acf,1000,1500,,965,,196
 refrigerator,acf,1500,2000,,865,,159
 refrigerator,acf,2000,3000,,1508,,234
 refrigerator,acf,3000,4000,,1224,,81
-hood,acf,50,150,,270,0.7798,66
-hood,acf,150,250,,277,0.7620,64
+hood,acf,50,150,,270,0.7798,70
+hood,acf,150,250,,277,0.7620,70
 hood,acf,250,400,,419,0.7741,99
 hood,acf,400,600,,555,0.7566,130
 hood,acf,600,800,,525,0.7259,124
@@ -48,7 +49,7 @@ hood,acf,1500,2000,,1166,0.6475,287
 hood,acf,2000,3000,,2109,0.6650,521
 hood,acf,3000,4000,,1853,0.6328,438
 nightstand,acf,50,150,,396,0.7239,50
-nightstand,acf,150,250,,407,0.6922,45
+nightstand,acf,150,250,,407,0.6922,48
 nightstand,acf,250,400,,592,0.6397,69
 nightstand,acf,400,600,,753,0.6335,102
 nightstand,acf,600,800,,690,0.6194,96
@@ -57,8 +58,8 @@ nightstand,acf,1000,1500,,1456,0.5433,208
 nightstand,acf,1500,2000,,1223,0.4937,165
 nightstand,acf,2000,3000,,1971,0.4726,283
 nightstand,acf,3000,4000,,1440,0.4068,195
-bed,acf,50,150,,186,0.4342,10
-bed,acf,150,250,,186,0.1075,14
+bed,acf,50,150,,186,0.4342,17
+bed,acf,150,250,,186,0.1075,17
 bed,acf,250,400,,244,0.0042,29
 bed,acf,400,600,,274,0.0639,33
 bed,acf,600,800,,248,0.0934,36
@@ -66,12 +67,12 @@ bed,acf,800,1000,,207,0.0757,29
 bed,acf,1000,1500,,451,-0.0935,72
 bed,acf,1500,2000,,353,-0.1180,53
 bed,acf,2000,3000,,501,-0.1339,76
-bed,acf,3000,4000,,285,-0.2217,2
-toilet,acf,50,150,,620,0.6065,33
-toilet,acf,150,250,,621,0.4701,29
-toilet,acf,250,400,,841,0.3765,35
+bed,acf,3000,4000,,285,-0.2217,17
+toilet,acf,50,150,,620,0.6065,42
+toilet,acf,150,250,,621,0.4701,42
+toilet,acf,250,400,,841,0.3765,42
 toilet,acf,400,600,,1043,0.3547,45
-toilet,acf,600,800,,931,0.2786,37
+toilet,acf,600,800,,931,0.2786,42
 toilet,acf,800,1000,,844,0.2242,42
 toilet,acf,1000,1500,,1801,0.2399,114
 toilet,acf,1500,2000,,1464,0.0816,152
