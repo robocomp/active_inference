@@ -6,7 +6,7 @@
 #   pass 2 "recall": a FRESH fleet + agents + ltom_agent with pass 1's repertory; the same tour. On each known room the
 #                    agents' tracker births should RESURRECT pass-1 objects (same uid) instead of issuing new ones.
 #   graded by ltom_recall_report.py (per class: stored, re-seen, resurrected with a pass-1 uid, new, first-birth latency).
-# usage: ltom_recall_test.sh <name> [fixture_dir] [look_s=45]      env CONCEPT_AGENTS, CONCEPT_WT (concept agents; default main), WT / WT_AGENTS (fleet), PASSES ("1 2")
+# usage: ltom_recall_test.sh <name> [fixture_dir] [look_s=45]      env LTOM_SEED (warm start, below), CONCEPT_AGENTS, CONCEPT_WT (concept agents; default main), WT / WT_AGENTS (fleet), PASSES ("1 2")
 # Webots is SHARED: claim it from the other sessions before running, release it after.
 NAME=${1:?usage: ltom_recall_test.sh <name> [fixture_dir] [look_s]}
 S=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -23,7 +23,29 @@ cd $E; mkdir -p crossing/$NAME
 # The memory as it was before the test: archived, kept in the run dir, and PUT BACK at the end (the test's objects do not stay).
 [ -f $REP ] && cp $REP crossing/$NAME/repertory_before.json
 mkdir -p crossing/ltom_archive; [ -f $REP ] && cp $REP crossing/ltom_archive/ltom_repertory_before_${NAME}_$(date +%Y%m%d_%H%M%S).json
-trap 'LTOM=1 bash $S/concept_agents.sh stop; [ -f $REP ] && cp $REP crossing/$NAME/repertory_at_exit.json; [ -f crossing/$NAME/repertory_before.json ] && cp crossing/$NAME/repertory_before.json $REP && echo "ltom repertory restored to its pre-test state"' EXIT
+# LTOM_SEED=<objects fixture> (make_objects_fixture.sh): WARM START — no store pass; the fixture's objects stand in for pass 1's
+# (the owner's "humans" are kept from the memory as it was), and each concept agent's identity counter comes from the fixture so
+# new births never reuse a stored uid. Counters go into the checkout the agents run from (CONCEPT_WT) and are put back at exit.
+SEED=${LTOM_SEED:+$(readlink -f "$LTOM_SEED")}
+CWT=${CONCEPT_WT:-$B}
+unseed() { :; }
+if [ -n "$SEED" ]; then
+  (cd $SEED && sha256sum --quiet -c SHA256SUMS) || { echo "LTOM_SEED $SEED: checksum mismatch — refusing"; exit 1; }
+  python3 -I - "$SEED/ltom_repertory.json" crossing/$NAME/repertory_before.json crossing/$NAME/repertory_after_p1.json <<'PY'
+import json, os, sys
+seed = json.load(open(sys.argv[1]))
+before = json.load(open(sys.argv[2])) if os.path.exists(sys.argv[2]) else {}
+json.dump({"entries": seed["entries"], "humans": before.get("humans", seed.get("humans", [])), "version": seed.get("version", 1)}, open(sys.argv[3], "w"))
+print(f"LTOM_SEED: {len(seed['entries'])} objects seeded")
+PY
+  for f in $SEED/identity/*.csv; do a=$(basename $f .csv); t=$CWT/$a/etc/instance_identity.csv
+    [ -d $CWT/$a/etc ] || { echo "LTOM_SEED: no $CWT/$a/etc"; exit 1; }
+    [ -f $t ] && cp $t $t.seedbak; cp $f $t; done
+  unseed() { for f in $SEED/identity/*.csv; do t=$CWT/$(basename $f .csv)/etc/instance_identity.csv
+    if [ -f $t.seedbak ]; then mv -f $t.seedbak $t; else rm -f $t; fi; done; echo "LTOM_SEED: identity counters restored"; }
+  PASSES=${PASSES:-2}
+fi
+trap 'LTOM=1 bash $S/concept_agents.sh stop; unseed; [ -f $REP ] && cp $REP crossing/$NAME/repertory_at_exit.json; [ -f crossing/$NAME/repertory_before.json ] && cp crossing/$NAME/repertory_before.json $REP && echo "ltom repertory restored to its pre-test state"' EXIT
 for pass in ${PASSES:-1 2}; do
   RUN=${NAME}_p$pass
   if [ $pass = 1 ]; then

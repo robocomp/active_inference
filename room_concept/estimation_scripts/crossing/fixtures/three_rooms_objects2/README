@@ -1,0 +1,6 @@
+objects warm-start fixture three_rooms_objects2, made 2026-11-22T17:24:36+01:00
+  from run: calib1 (pass 1 store, nothing moved), room fixture: fixtures/three_rooms_door0
+  11 entries: {'bed': 1, 'chair': 4, 'hood': 1, 'nightstand': 2, 'table': 2, 'toilet': 1}
+  beliefs dropped (unconfirmed links, permanence): see stripped.txt
+  install: LTOM_SEED=/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_objects2 (ltom_recall_test.sh) — the repertory AND identity/<agent>.csv into the checkout each agent runs from; restored at exit
+  identity counters: copied from three_rooms_objects1 (taken right after calib1; the checkout's counters had since advanced)

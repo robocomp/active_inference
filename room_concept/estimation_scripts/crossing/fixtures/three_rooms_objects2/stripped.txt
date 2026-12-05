@@ -1,0 +1,8 @@
+table_1: perm_t_ms dropped
+hood_1: perm_t_ms dropped
+chair_1: unconfirmed link -> 21990232555523 dropped
+chair_2: perm_t_ms dropped
+nightstand_5: perm_t_ms dropped
+nightstand_6: perm_t_ms dropped
+bed_3: perm_t_ms dropped
+chair_3: dangling 'continues' dropped
