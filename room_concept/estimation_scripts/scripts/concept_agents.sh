@@ -55,8 +55,17 @@ resolve() {
     # K1/K2b (shared-engine): an agent that ALSO has a legacy binary (chair, hood, refrigerator) runs as a countable class through
     # <a>/countable/<a> (a link to countable_concept, same basename so comm stays <a>) with <a>/etc/countable.toml ONLY when
     # COUNTABLE_AGENTS names it and LEGACY_AGENTS does not; otherwise its own bin/<a> and etc/config.toml. Never the table.
-    if [ -L "$r/$a/countable/$a" ] && [ $a != table_concept ] && in_list $a "$COUNTABLE_AGENTS" && ! in_list $a "$LEGACY_AGENTS"; then
-      l=$r/$a/countable/$a; c=$r/$a/etc/countable.toml
+    if [ $a != table_concept ] && in_list $a "$COUNTABLE_AGENTS" && ! in_list $a "$LEGACY_AGENTS"; then
+      if [ -L "$r/$a/countable/$a" ] && [ -f "$r/$a/etc/countable.toml" ]; then
+        l=$r/$a/countable/$a; c=$r/$a/etc/countable.toml
+      elif [ -x "$l" ] || [ -L "$l" ]; then
+        # WD3 closing item (controller ruling 2026-12-05): a class COUNTABLE_AGENTS names (by default: hood, refrigerator) whose
+        # checkout lacks the countable link or etc/countable.toml (the phase0 default CONCEPT_WT has neither) falls back to its
+        # legacy binary — LOUDLY, never silently.
+        local miss=""; [ -L "$r/$a/countable/$a" ] || miss="$a/countable/$a"
+        [ -f "$r/$a/etc/countable.toml" ] || miss="${miss:+$miss and }$a/etc/countable.toml"
+        echo "★★ $a: COUNTABLE_AGENTS names it but $r has no $miss — FALLING BACK to the LEGACY binary $l ($c)" >&2
+      fi
     fi
     if [ -L "$l" ]; then
       if [ -e "$l" ] && [ -x "$l" ]; then exe=$l; cfg=$c; src=$r

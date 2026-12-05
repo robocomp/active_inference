@@ -1,7 +1,7 @@
 #!/bin/bash
 # Print-only test of concept_agents.sh's binary choice (shared-engine final fix wave F1): which binary each class resolves to
 # under the defaults, COUNTABLE_AGENTS and LEGACY_AGENTS. Builds a fake checkout (no agent runs): legacy bin/<a> for
-# bottle/chair/table/hood/refrigerator, a countable link <a>/countable/<a> for chair/table/hood/refrigerator, and bin/<a> as a
+# bottle/chair/table/hood/refrigerator, a countable link <a>/countable/<a> + etc/countable.toml for chair/table/hood/refrigerator, and bin/<a> as a
 # countable link for nightstand/bed/toilet.  Usage: bash test_concept_agents_resolve.sh   (exit 0 = all pass)
 S=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 T=$(mktemp -d); trap 'rm -rf $T' EXIT
@@ -10,7 +10,7 @@ for a in bottle_concept chair_concept table_concept hood_concept refrigerator_co
   mkdir -p $T/$a/bin $T/$a/etc; printf '#!/bin/sh\n' > $T/$a/bin/$a; chmod +x $T/$a/bin/$a
 done
 for a in chair_concept table_concept hood_concept refrigerator_concept; do
-  mkdir -p $T/$a/countable; ln -s ../../countable_concept/bin/countable_concept $T/$a/countable/$a
+  mkdir -p $T/$a/countable; ln -s ../../countable_concept/bin/countable_concept $T/$a/countable/$a; : > $T/$a/etc/countable.toml
 done
 for a in nightstand_concept bed_concept toilet_concept; do
   mkdir -p $T/$a/bin $T/$a/etc; ln -s ../../countable_concept/bin/countable_concept $T/$a/bin/$a
@@ -44,5 +44,13 @@ grep -q "CUT from part 1" $T/err || { echo "  FAIL: no loud refusal for the coun
 check "COUNTABLE_AGENTS=chair hood fridge + LEGACY_AGENTS=hood (override)" \
   "$DEF chair_concept=countable hood_concept=legacy refrigerator_concept=countable table_concept=legacy" \
   COUNTABLE_AGENTS="chair_concept hood_concept refrigerator_concept" LEGACY_AGENTS="hood_concept"
+# WD3 closing item: a checkout WITHOUT the hood/fridge countable links (as phase0) falls back to legacy LOUDLY, naming the class
+# and the fallback; one with the link but no countable.toml (the fridge here) too.
+rm $T/hood_concept/countable/hood_concept $T/refrigerator_concept/etc/countable.toml 2>/dev/null
+check "no hood link, no fridge countable.toml (loud legacy fallback)" "$DEF chair_concept=legacy hood_concept=legacy refrigerator_concept=legacy"
+grep -q "★★ hood_concept: COUNTABLE_AGENTS names it but .* has no hood_concept/countable/hood_concept .*FALLING BACK to the LEGACY binary .*hood_concept/bin/hood_concept" $T/err \
+  || { echo "  FAIL: no loud fallback line for hood_concept"; fail=1; }
+grep -q "★★ refrigerator_concept: COUNTABLE_AGENTS names it but .* has no refrigerator_concept/etc/countable.toml .*FALLING BACK" $T/err \
+  || { echo "  FAIL: no loud fallback line for refrigerator_concept"; fail=1; }
 [ $fail = 0 ] && echo "ALL PASS" || echo "FAILED"
 exit $fail
