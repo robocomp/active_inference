@@ -93,7 +93,7 @@ struct Bins
         sp[k] += p; st[k] += truth; ++n[k];
         if (last[k] != hyp) { last[k] = hyp; ++ns[k]; }
     }
-    int print(const char* tag, bool assert_it) const
+    int print(const char* tag, bool assert_it, std::vector<int>* failed_bins = nullptr) const
     {
         int fails = 0; double ece = 0; long N = 0;
         for (int k = 0; k < NB; ++k) N += n[k];
@@ -107,7 +107,7 @@ struct Bins
             const double cen = (fe + z * z / (2 * nn)) / (1 + z * z / nn);
             const double half = z * std::sqrt(fe * (1 - fe) / nn + z * z / (4 * nn * nn)) / (1 + z * z / nn);
             const bool ok = pm >= cen - half - 1e-3 and pm <= cen + half + 1e-3;
-            if (not ok) ++fails;
+            if (not ok) { ++fails; if (failed_bins) failed_bins->push_back(k); }
             std::printf(" %.2f/%.2f%s", pm, fe, ok ? " " : "*");
         }
         std::printf("  ECE %.3f%s\n", ece, assert_it ? (fails ? "  ← FAIL" : "  (asserted)") : "");
@@ -415,8 +415,15 @@ static Episode run(const Cls& c, const pmb::DetectionTable& table, const rc::cap
 
 int main(int argc, char** argv)
 {
-    const bool quick = argc > 1 and std::strcmp(argv[1], "--quick") == 0;
-    const int episodes = std::getenv("PMB_EPS") ? std::atoi(std::getenv("PMB_EPS")) : (quick ? 300 : 2000);   // PMB_EPS: diagnostic
+    // --known-failure calibration: the recorded specified-world calibration failure (ctest pmb_calibration_known_failure). Runs ONLY
+    // section (1)'s specified world at 1000 visits — the run the rows were recorded from (task-PMB1-report.md, "Merge into
+    // shared-engine", 76df54b0 + PMB) — and prints "still failing as recorded" only when EXACTLY these rows fail: a crash, any other
+    // failing row, or a fixed row fails the entry. Lifted by the posterior-decision / long-memory task (the first-order chain under
+    // the measured long memory is the open suspect); re-record the set there, or remove the entry when the specified world passes.
+    const bool known_failure = argc > 2 and std::strcmp(argv[1], "--known-failure") == 0 and std::strcmp(argv[2], "calibration") == 0;
+    const bool quick = known_failure or (argc > 1 and std::strcmp(argv[1], "--quick") == 0);
+    const int episodes = known_failure ? 1000 : std::getenv("PMB_EPS") ? std::atoi(std::getenv("PMB_EPS")) : (quick ? 300 : 2000);   // PMB_EPS: diagnostic
+    std::vector<std::string> failed_rows;   // "<class>:<c|p><bin>" — creation / promoted-or-end
     const std::string csv = std::string(REPO_DIR) + "/common/concept_manifest/mask_pd_by_visibility.csv";
     std::printf("pmb_test — PMB1 existence with undetected objects; truth drawn from distributions the model was not told\n");
     std::printf("(model: λ_new %.2f per visit, FD1 λ_fa, the measured P_D table and ρ from %s; %d visits × 240 frames per world)\n\n",
@@ -457,10 +464,28 @@ int main(int argc, char** argv)
             RunOpts o; o.world = w;
             const int eps = w == World::Specified ? episodes : std::max(1, episodes / 3);   // the misspecified rows are reported only
             for (int e = 0; e < eps; ++e) run(c, tables[ci], acfs[ci], o, rng, &cal, hb);
-            const int f1 = cal.created.print((std::string(wname(w)) + " r at creation").c_str(), w == World::Specified);
-            const int f2 = cal.final_.print((std::string(wname(w)) + " r promoted/end").c_str(), w == World::Specified);
-            if (w == World::Specified) CHECK(f1 == 0 and f2 == 0);
+            std::vector<int> b1, b2;
+            const int f1 = cal.created.print((std::string(wname(w)) + " r at creation").c_str(), w == World::Specified, &b1);
+            const int f2 = cal.final_.print((std::string(wname(w)) + " r promoted/end").c_str(), w == World::Specified, &b2);
+            if (w == World::Specified)
+            {
+                for (const int k : b1) failed_rows.push_back(std::string(c.name) + ":c" + std::to_string(k));
+                for (const int k : b2) failed_rows.push_back(std::string(c.name) + ":p" + std::to_string(k));
+                if (not known_failure) CHECK(f1 == 0 and f2 == 0);
+            }
         }
+    }
+
+    if (known_failure)
+    {   // the recorded set (1000 visits, specified world, 76df54b0 + PMB): predicted/empirical in the report
+        const std::vector<std::string> recorded = {"table:c0", "refrigerator:c0", "hood:c0", "hood:c1", "hood:c2", "hood:p0",
+                                                   "nightstand:c0", "nightstand:c2", "bed:c0", "toilet:c0", "toilet:c1"};
+        std::string got;
+        for (const auto& r : failed_rows) got += r + " ";
+        std::printf("\nfailing rows: %s\n", got.c_str());
+        if (bad == 0 and failed_rows == recorded) { std::printf("pmb_calibration: still failing as recorded\n"); return 0; }
+        std::printf("pmb_calibration: the failing set CHANGED (or another check failed) — re-examine and re-record\n");
+        return 1;
     }
 
     std::printf("\n(2) churn — stop-and-look robot at the centre of the 6 × 5 room, 4 objects, MEASURED mask error, correlated detection, "

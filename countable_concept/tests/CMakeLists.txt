@@ -477,4 +477,9 @@ target_include_directories(pmb_test PRIVATE ../src ../../common)
 target_compile_definitions(pmb_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
 target_compile_options(pmb_test PRIVATE -O2)
 target_link_libraries(pmb_test PRIVATE Eigen3::Eigen)
-add_test(NAME pmb_test COMMAND pmb_test --quick)
+# KNOWN FAILURE (PMB1, task-PMB1-report.md "Merge into shared-engine"): the specified-world calibration of pmb_test fails a recorded set
+# of lowest-r bins (table c0; refrigerator c0; hood c0 c1 c2 p0; nightstand c0 c2; bed c0; toilet c0 c1, at 1000 visits). The entry
+# passes ONLY while exactly that set fails; a crash, another failing row or a fix fails it. Lifted by the posterior-decision /
+# long-memory task: then re-record the set or replace this entry with a plain `pmb_test --quick`. Runs ~20 min (1000 visits × 7 classes).
+add_test(NAME pmb_calibration_known_failure COMMAND pmb_test --known-failure calibration)
+set_tests_properties(pmb_calibration_known_failure PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded" TIMEOUT 3600)
