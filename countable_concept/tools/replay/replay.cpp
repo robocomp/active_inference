@@ -444,7 +444,23 @@ int main(int argc, char** argv)
         });
     flush(std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN());
 
-    print_set("missing (default kept)", reader.diag().missing);
+    // ET1: a dump recorded before ET1 carries no elapsed time (frame.dt_s, the predict's dt_s). The belief then predicts ONE nominal
+    // period per call (dt_s = −1), which is exactly what the live run did at the time: not a default that changes the replay, so
+    // it is a warning, not a FAIL.
+    std::set<std::string> missing = reader.diag().missing;
+    {
+        bool no_dt = false;
+        for (auto it = missing.begin(); it != missing.end();)
+        {
+            const std::string& n = *it;
+            if (n == "dt_s" or (n.size() > 5 and n.ends_with(".dt_s"))) { no_dt = true; it = missing.erase(it); }
+            else ++it;
+        }
+        if (no_dt)
+            std::fprintf(stderr, "replay: WARNING — the dump predates ET1 (no elapsed time per frame): every predict spans one nominal "
+                         "period (predict_period_s), as the recording run did\n");
+    }
+    print_set("missing (default kept)", missing);
     print_set("unknown (skipped)", reader.diag().unknown);
     print_set("BAD (size mismatch, default kept)", reader.diag().bad);
     if (reader.skipped_events() > 0) std::fprintf(stderr, "replay: %d events of unknown type skipped\n", reader.skipped_events());
@@ -471,7 +487,7 @@ int main(int argc, char** argv)
     if (neighbours_without_class > 0)
         std::fprintf(stderr, "replay: %ld recorded neighbours carry no class (a dump older than ForeignBox::cls): their size std "
                      "left as recorded\n", neighbours_without_class);
-    const bool defaults = not reader.diag().missing.empty() or not reader.diag().bad.empty();
+    const bool defaults = not missing.empty() or not reader.diag().bad.empty();
     if (defaults and not allow_defaults)
         std::fprintf(stderr, "replay: FAIL — fields ran at their defaults (missing/bad above); pass --allow-defaults if intended\n");
     std::fprintf(stderr, "replay: %ld updates; against the %ld live results: max dth_live %.3g, max dP_live %.3g%s\n", upd + 1,

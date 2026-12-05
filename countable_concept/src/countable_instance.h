@@ -20,6 +20,7 @@
 
 #include "countable_model.h"        // CountableModel / CountableState
 #include "countable_belief.h"       // AI2 full-covariance belief (COUNTABLE.md)
+#include "countable_elapsed.h"      // ET1: belief clock + evidence span
 #include "countable_beam_staging.h" // rc::BeamLog (lidar-measures §7c.8 a0)
 #include "countable_viewpoint.h"    // rc::ViewpointPath (lidar-measures §7c.2: ρ from odometry)
 #include "countable_class_evidence.h"   // class factor + existence_product
@@ -119,12 +120,21 @@ struct CountableInstance
 
     // ── Convergence / association bookkeeping ─────────────────────────────────────────────────────
     int  matched_frames        = 0;   // frames with fresh sensing data
-    int  frames_converged      = 0;   // consecutive frames with |Δstate| < state_eps
+    float frames_converged     = 0.0f;   // settled time with |Δstate| < state_eps, in nominal periods (ET1; was consecutive frames)
     int  last_masks_frame_seen = -1;  // last masks packet frame consumed
     std::uint64_t last_mask_timestamp_ms = 0;  // capture stamp of the last consumed mask (chain-cov pinning)
     // Wall-clock (agent's own steady clock) of the last belief touch — measured on EVERY inference cycle, not
     // just fresh ones — so a stale cycle can inflate Σ by the real elapsed time (measurement-age → covariance).
     std::chrono::steady_clock::time_point last_belief_touch{};
+    // ET1: the belief's clock on the CAPTURE stamps (ms): the instant its predict has covered up to (countable_elapsed.h). 0 = not
+    // started (the first frame's predict is one nominal period).
+    std::uint64_t belief_clock_ms = 0;
+    // ET1: matched_frames re-expressed as evidence — the nominal looks (Σ span) of the fresh frames that updated this belief.
+    float matched_looks = 0.0f;
+    // ET1: this instance's fresh-frame look span (advanced once per new capture assigned to it; countable_elapsed.h)
+    rc::EvidenceSpan look_span;
+    // ET1: capture stamp (ms) of the last fresh detection — detection_alive is a TIME since it (DetectionAliveMaxFrames × T₀)
+    std::uint64_t last_detection_ms = 0;
     float chain_cov_xx = 0.0f, chain_cov_yy = 0.0f;  // Part B localization/chain cov (m²), added to the RT cov
     // Per-frame ROBOT-frame observation z_o (x,y,yaw) for the room localizer's object-anchor factor.
     // Computed by the fitter (gated), published by the scene-graph writer. See common/object_anchor.
@@ -148,7 +158,7 @@ struct CountableInstance
 
     // ── Epistemic affordance state (Schmitt-trigger hysteresis, anti-oscillation) ─────────────────
     bool epistemic_pending   = false;
-    int  epistemic_cooldown  = 0;   // cycles remaining before a satisfied bed may re-arm
+    float epistemic_cooldown = 0.0f;   // nominal periods of time remaining before a satisfied bed may re-arm (ET1; was cycles)
     // The offer, computed once per persistent update serial / standing-world version and held through a cooldown (plan rev 2
     // F1.1; the engine1 bed paid ~25 ms per tick recomputing an unchanged offer).
     rc::epistemic::OfferCache<rc::EpistemicProposal> offer_cache;

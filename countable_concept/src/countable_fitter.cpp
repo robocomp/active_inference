@@ -947,6 +947,7 @@ CountableFitter::CountableObservation CountableFitter::observe_slice(CountableIn
     observation.slice_index = slice_index;   // its pixels attribute the LiDAR returns (lidar-measures G2)
     // A slice assigned to this bed ⇒ detection is alive; latch its per-slice R inputs.
     inst.frames_since_detection = 0;
+    inst.last_detection_ms      = masks_packet.timestamp_ms;   // ET1: detection_alive is a time since this capture
     inst.last_mask_confidence   = slice.confidence;
     inst.dbg_pkt_frame_id       = masks_packet.frame_id;       // provenance of THIS fit (instrumentation)
     inst.dbg_pkt_ts_ms          = masks_packet.timestamp_ms;
@@ -1388,14 +1389,21 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
             const float dt = std::chrono::duration<float>(now - inst.last_belief_touch).count();
             if (inst.replay) inst.replay->inflate(dt, cfg_.ai2_age_nominal_dt_s);
             inst.ai2_belief.inflate_for_age(dt, cfg_.ai2_age_nominal_dt_s);
+            // ET1: the belief's clock advances by the time it was aged, so the next fresh frame's predict spans only what is
+            // left of its capture interval (a capture older than this clock spans 0: that time is already in Σ).
+            if (inst.belief_clock_ms != 0 and dt > 0.0f)
+                inst.belief_clock_ms += static_cast<std::uint64_t>(std::llround(double(dt) * 1000.0));
         }
         inst.last_belief_touch = now;
         inst.dbg_gate_fresh = false;   // no mask reached the fit ⇒ the gate verdict below is STALE this cycle
         projection_->compute_projected_roi(inst);
         return inst.dbg_energy;   // HOLD the last free energy — no new mask ≠ FE 0 (the fit is unchanged)
     }
-    // Fresh path: update()/predict() below carry their own one-step Q, so just reset the age clock here.
+    // Fresh path: update()/predict() below carry their own Q over the elapsed capture interval (ET1), so reset the age clock here.
     inst.last_belief_touch = now;
+    // ET1: the capture time this frame's predict spans — this mask's capture stamp minus the belief's clock (the previous
+    // capture, or as far as a stale cycle aged it). Unknown (first frame, unstamped producer) ⇒ −1, one nominal period.
+    const float belief_dt_s = rc::advance_belief_clock(inst.belief_clock_ms, inst.last_mask_timestamp_ms);
 
     // Static range weighting (motion-free). Even at zero camera motion, deprojection noise grows with
     // distance AND a far mask subtends a tiny angle, so pose — orientation most of all — becomes
@@ -1586,9 +1594,9 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         {
             std::print("[{}] AI2 step-bound REJECT: state moved {:.2f}m (>{:.2f}){} — outlier frame dropped (w={:.2f} h={:.2f})\n",
                        inst.node_name, step, cfg_.max_step_m, bad ? " [non-finite]" : "", ns.w, ns.h);
-            if (inst.replay) { inst.replay->restore(); inst.replay->predict(); }
+            if (inst.replay) { inst.replay->restore(); inst.replay->predict(belief_dt_s); }
             inst.ai2_belief = pre_belief;     // reject the corrupted update (restore state + Σ)
-            inst.ai2_belief.predict();        // widen Σ so the next good frame re-associates
+            inst.ai2_belief.predict(belief_dt_s);   // widen Σ over the elapsed interval so the next good frame re-associates
             energy = inst.dbg_energy;         // HOLD last FE — a rejected outlier frame took no valid measurement
             ++inst.frames_diverged;
             return false;
@@ -1622,6 +1630,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         if (cfg_.lidar_measures_on_gated and membership)
         {
             CountableFrame frame;
+            frame.dt_s = belief_dt_s;
             frame.lidar_only = true;
             frame.foreign_boxes   = neighbours_of(inst.node_id);   // G3: before feed_beam stages p_f
             frame.mask_error_rate = cfg_.mask_pixel_error_rate;
@@ -1651,13 +1660,14 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         }
         if (not lidar_updated)
         {
-            if (inst.replay) inst.replay->predict();
-            inst.ai2_belief.predict();   // Σ inflates, mean unchanged
+            if (inst.replay) inst.replay->predict(belief_dt_s);
+            inst.ai2_belief.predict(belief_dt_s);   // Σ inflates over the elapsed interval (ET1), mean unchanged
         }
     }
     else
     {
         CountableFrame frame;
+        frame.dt_s = belief_dt_s;
         frame.points.reserve(static_cast<std::size_t>(npts));
         frame.points.insert(frame.points.end(), observation.candidate_pts.begin(), observation.candidate_pts.end());
         frame.points.insert(frame.points.end(), observation.residual_pts.begin(), observation.residual_pts.end());
@@ -1877,7 +1887,15 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     inst.model.set_state(ms);
 
     ++inst.matched_frames;
-    inst.detection_alive = inst.frames_since_detection < cfg_.detection_alive_max_frames;
+    inst.matched_looks += inst.look_span.span;   // ET1: the same, in nominal looks (Σ Δt/T₀ of the fresh frames)
+    // ET1: DetectionAliveMaxFrames re-expressed as TIME, × T₀ (40 → 4 s): the capture time since the last fresh detection.
+    // ⚠ Found, not changed: this is the ONLY place detection_alive is written, on a fresh update where that time is 0 — so it latches
+    // true after the first detection and the timeout never bites (the frames-form had the same latch). Flagged in the ET1 report.
+    {
+        const double since_s = (inst.last_detection_ms != 0 and inst.last_mask_timestamp_ms >= inst.last_detection_ms)
+                             ? double(inst.last_mask_timestamp_ms - inst.last_detection_ms) * 1e-3 : 0.0;
+        inst.detection_alive = since_s < double(cfg_.detection_alive_max_frames) * double(cfg_.nominal_period_s());
+    }
 
     projection_->compute_projected_roi(inst);
     // (chain cov already computed above, before the belief update)

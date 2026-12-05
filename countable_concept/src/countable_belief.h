@@ -331,6 +331,7 @@ struct CountableBeliefParams
     float volatility_lr      = 0.02f;   // gradient step on ω per MEASURED cycle
     float volatility_sigma   = 2.0f;    // hyperprior width σ_ω: how far evidence may pull ω from ω₀
     float volatility_omega_min = -18.0f; // numerical floor on ω (exp(−18) ≈ 1.5e-8 m²) — not a tuning knob
+    bool  volatility_per_update_for_test = false;   // TEST HOOK (ET1): BASE's per-update memory (VolatilityConfig); never in production
     float wall_explain_frac  = 0.25f;   // π_wall: prior weight of "this point belongs to a known room wall"
     float wall_explain_sigma_m = 0.05f; // extra std (m) on the wall plane: room-polygon + localization slack
 
@@ -343,7 +344,9 @@ struct CountableBeliefParams
     float move_rate_per_day = 0.0f;
     float move_scale_m      = 0.0f;
     float move_scale_rad    = 0.0f;
-    float predict_period_s  = 0.1f;   // the agent's predict period (Model.AI2AgeNominalDtS, the mask stream's nominal period)
+    // The period Q is stated per (Model.AI2AgeNominalDtS, the mask stream's nominal period; default 0.1 s). ET1: every predict
+    // spans elapsed_time / predict_period_s of these, so it is a UNIT, not the rate the agent happens to run at.
+    float predict_period_s  = 0.1f;
     float process_std_m   = 0.005f;  // cx,cy,H,w,h per-frame process std (m)
     float process_std_yaw = 0.01f;   // yaw per-frame process std (rad)
 
@@ -448,6 +451,12 @@ struct CountableFrame
     // no-cross on the flag-off path only — the persistent path's is CW1's containment, every measured frame). The Gaussian class anchors (flush/parallel, room axis, footprint, height) are NOT added: the predicted
     // belief already contains them, and re-adding them each frame would count the prior as a measurement.
     bool lidar_only = false;
+
+    // ET1 (elapsed time): the capture time (s) since the belief was last predicted — this frame's capture stamp minus the instant
+    // the belief's clock stood at (the previous frame's capture, or as far as a stale cycle aged it). The update's θ predict
+    // spans dt_s / predict_period_s periods (process noise is a diffusion: Σ += q̇·dt). < 0 ⇒ unknown (a frame built by a test,
+    // or a replay dump recorded before ET1): ONE nominal period, the BASE behaviour. 0 ⇒ a second slice of the same capture.
+    float dt_s = -1.0f;
 
     // ── Persistent shared errors (spec lidar-measures §7c.2). READ ONLY WHEN params.persistent; the defaults (ρ = 0, zero
     //    variances) are never read on the flag-off path. Order of the 6-vectors: θ's [cx, cy, H, w, h, yaw]. ──────────────
@@ -675,22 +684,29 @@ public:
         std::printf("CountableBelief: DEGENERATE Σ (non-finite or non-positive diagonal) — re-seeded from prior\n");
     }
 
+    // ET1: the predict periods an elapsed time spans (dt_s / predict_period_s); unknown (dt_s < 0) ⇒ one period (BASE).
+    float q_scale_of(float dt_s) const
+    {
+        if (not (dt_s >= 0.0f) or not (params_.predict_period_s > 0.0f)) return 1.0f;
+        return dt_s / params_.predict_period_s;
+    }
     float update(const CountableFrame& frame)
     {
         if (params_.persistent) return update_persistent_cycle(frame);
         point_wall_ = frame.wall;
         sanitize_covariance();
         const Eigen::Matrix<float, 6, 1> before = state_.vec();
-        const float fe = ai::update<N>(*this, state_, Sigma_, prior_mean_, frame);
+        const float qs = q_scale_of(frame.dt_s);
+        const float fe = ai::update<N>(*this, state_, Sigma_, prior_mean_, frame, qs);
         sanitize_covariance();
-        predict_size_likelihood(1.0f);                                 // ai::update predicted first, even with no points
+        predict_size_likelihood(qs);                                   // ai::update predicted first, even with no points
         if (not frame.points.empty()) update_size_likelihood(frame);   // BEFORE update_volatility: same Q as the filter used
         // ω is inferred ONLY on a cycle that actually took a measurement. A predict-only cycle has δθ = 0,
         // which under the update below would read as "this object never moves" and drive ω down — the same
         // repetition-is-not-independence error that has bitten this codebase four times.
         // A LiDAR-only frame does not update ω either (spec lidar-measures §7b): its shift is the rays' correction of a
         // belief the camera cycles built, not a measurement of how much the object moves.
-        if (not frame.lidar_only) update_volatility(state_.vec() - before);
+        if (not frame.lidar_only) update_volatility(state_.vec() - before, qs);
         return fe;
     }
     // The engine runs a point-free frame as a measurement when this says it carries data: a LiDAR-only frame with rays of
@@ -739,12 +755,14 @@ public:
     Eigen::Matrix<float, 6, 1> log_volatility() const;
     // Retention time constant per DOF: τ = Σ_ii / exp(ω_i) frames — "how long this DOF remembers".
     Eigen::Matrix<float, 6, 1> retention_frames() const;
-    void  predict()
+    // A predict-only step over dt_s of elapsed capture time (ET1); dt_s < 0 (unknown) ⇒ one nominal period, the BASE predict.
+    void  predict(float dt_s = -1.0f)
     {
         sanitize_covariance();
-        if (params_.persistent) predict_theta_joint(1.0f);
-        else ai::predict<N>(*this, Sigma_, state_, prior_mean_);
-        predict_size_likelihood(1.0f);
+        const float qs = q_scale_of(dt_s);
+        if (params_.persistent) predict_theta_joint(qs);
+        else ai::predict<N>(*this, Sigma_, state_, prior_mean_, qs);
+        predict_size_likelihood(qs);
     }
     void  inflate_for_age(float dt_s, float dt_nominal_s)
     {
@@ -1116,7 +1134,7 @@ private:
     // discounted sum of squared steps. Q = (n₀·Q₀ + S)/(n₀ + n) — a weighted average, so it cannot diverge.
     float                      vol_n_ = 0.0f;
     Eigen::Matrix<float, 6, 1> vol_s_ = Eigen::Matrix<float, 6, 1>::Zero();
-    void update_volatility(const Eigen::Matrix<float, 6, 1>& dtheta);
+    void update_volatility(const Eigen::Matrix<float, 6, 1>& dtheta, float q_scale = 1.0f);
 public:
     // self_test only: drive one volatility step directly, so the test exercises the production update.
     void update_volatility_for_test(const Eigen::Matrix<float, 6, 1>& d) { update_volatility(d); }

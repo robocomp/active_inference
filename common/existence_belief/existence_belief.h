@@ -561,6 +561,14 @@ public:
 
     int   run_length() const { return run_k_; }   // consecutive same-sign observations (diagnostic)
 
+    // ★ELAPSED TIME (ET1, countable_concept): what ONE look is worth, in nominal looks. The per-look log-ratios and the run's
+    // correlation (rho per nominal look) were calibrated at the agent's nominal period; a look taken 50 ms after the previous one
+    // is not a second look (the detector's verdicts are correlated over seconds), so an agent that knows the elapsed time sets
+    // span = Δt / T₀ before integrating, and both the increment and the run length N_eff reads advance by it. Default 1 (every
+    // agent that never calls this): every call is one look, bit for bit the previous behaviour.
+    void  set_look_span(float span) { span_ = (std::isfinite(span) and span > 0.0f) ? span : 0.0f; }
+    float look_span() const { return span_; }
+
     // Fold one modality's per-cycle evidence. HOLD (no change) when the instance wasn't probed this cycle.
     // `p_detect` = P(the detector could have fired | the object is there) at THIS observation, i.e. how
     // unambiguous the conditions were. Pass it whenever the caller has it; the default of 1 means
@@ -604,10 +612,10 @@ public:
         const int sign = (delta > 0.0f) - (delta < 0.0f);
         if (sign != 0)
         {
-            if (sign == run_sign_) ++run_k_;
+            if (sign == run_sign_) { ++run_k_; run_n_ += span_; }
             else
             {
-                run_sign_ = sign; run_k_ = 1;
+                run_sign_ = sign; run_k_ = 1; run_n_ = span_;
                 // A new run re-anchors the viewpoint: novelty is only meaningful relative to where this
                 // run started, so the next note_viewpoint() takes a fresh anchor.
                 have_anchor_ = false; stationarity_ = 0.0f;
@@ -615,7 +623,7 @@ public:
         }
         // The correlation weighting reads the CONDITIONS, and p_vis is exactly "how unambiguous was this
         // look" — the same quantity, so it is passed straight through rather than asked for twice.
-        last_increment_ = delta * marginal_weight(run_k_, pv);
+        last_increment_ = delta * marginal_weight(run_n_, span_, pv);
         L_ = std::clamp(L_ + last_increment_, -L_max_, L_max_);
     }
     // The log-odds the last integrate() call MEANT to add, before the ±L_max clamp (0 on a HOLD). An agent that keeps
@@ -664,21 +672,25 @@ private:
     //     was staring straight at could never be removed at all. That was a real regression, seen live.
     //   · p_detect -> 0 (a look that could never have resolved it): rho_eff -> rho, fully damped — though
     //     there the charge is already ~0, since ΔL is p_detect-weighted upstream.
-    float marginal_weight(int k, float p_detect) const
+    // ET1: the run length n is in nominal looks (Σ span) and the k-th look's worth is N_eff(n) − N_eff(n − span); N_eff is linear
+    // below one look (N_eff(n) = n for n ≤ 1, continuous with n/(1+(n−1)ρ) at 1). span = 1 is the integer form above, bit for bit.
+    float marginal_weight(float n, float span, float p_detect) const
     {
         const float ambiguity  = std::clamp(1.0f - p_detect, 0.0f, 1.0f);
         const float rho = rho_ * std::max(ambiguity, std::clamp(stationarity_, 0.0f, 1.0f));
-        if (rho <= 1e-4f or k <= 1) return 1.0f;
-        const auto n_eff = [&](int n) { return n <= 0 ? 0.0f
-                                                      : static_cast<float>(n) / (1.0f + (n - 1) * rho); };
-        return std::max(0.0f, n_eff(k) - n_eff(k - 1));
+        if (rho <= 1e-4f or n <= 1.0f) return span;
+        const auto n_eff = [&](float m) { return m <= 1.0f ? std::max(0.0f, m)
+                                                           : m / (1.0f + (m - 1.0f) * rho); };
+        return std::max(0.0f, n_eff(n) - n_eff(n - span));
     }
 
     float L_, L_max_;
     float last_increment_ = 0.0f;   // see last_increment()
     float rho_      = 0.0f;   // frame-to-frame correlation of same-sign observations; 0 ⇒ independent
     int   run_sign_ = 0;      // +1 confirming run, −1 absence run, 0 = none yet
-    int   run_k_    = 0;      // length of the current same-sign run
+    int   run_k_    = 0;      // length of the current same-sign run (calls)
+    float run_n_    = 0.0f;   // ... in nominal looks (Σ span; = run_k_ when every span is 1)
+    float span_     = 1.0f;   // the worth of the next look, in nominal looks (set_look_span; ET1)
     // Viewpoint novelty since the current run began. 1 = the observer has not moved ⇒ every further
     // observation in this run is the SAME observation. Defaults to 0 so an agent that never calls
     // note_viewpoint keeps exactly the previous behaviour.
@@ -833,8 +845,10 @@ inline void arm(ExistenceBelief& b, const RemovalPolicy& p)
 // cycles before the run ended and simply vanished from the record while remaining on screen. Calling this
 // unconditionally is a no-op on the streak (a non-resolving cycle adds 0; a belief above the boundary is
 // already reset), and it is what lets `starved` see the stall.
+// `span` (ET1): what this cycle's look is worth in nominal looks (elapsed time / the agent's nominal period); `remove_frames` is in
+// those units, so the debounce is the same LOOKING TIME at any cycle rate. Default 1: every cycle one look, as before.
 inline RemovalVerdict decide_removal(const ExistenceBelief& b, RemovalDebounce& d, const RemovalPolicy& p,
-                                     float cycle_p_detect)
+                                     float cycle_p_detect, float span = 1.0f)
 {
     RemovalVerdict v;
     v.condemned = b.should_remove(p.removal_prob);
@@ -856,7 +870,7 @@ inline RemovalVerdict decide_removal(const ExistenceBelief& b, RemovalDebounce& 
                       and d.starved % p.stall_warn_cycles == 0;
         return v;
     }
-    d.streak += look;
+    d.streak += span == 1.0f ? look : look * (std::isfinite(span) ? std::max(0.0f, span) : 0.0f);
     v.required = required_observations(b.logodds(), p);
     v.remove   = d.streak >= v.required;
     // A frozen debounce must not be silent: condemned-but-unexecutable is not a steady state, it is a REQUEST

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <optional>
@@ -58,6 +59,12 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
     }
     if (not fresh_masks and sweep == nullptr and sweep_bp == nullptr)   // no new evidence on any channel this cycle
         return;
+    // ET1: this evaluation's worth in nominal looks — the agent's elapsed time since the previous evaluation over T₀ (the
+    // evaluations follow the fresh frames of either channel, so this is the time those frames cover; ⚠ the agent's clock, not a
+    // capture stamp: the two channels have different capture clocks, and a span must not mix them).
+    const float look_span = eval_span_.advance(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                   std::chrono::steady_clock::now().time_since_epoch()).count()),
+                                               cfg_.nominal_period_s());
 
     rc::exist::SensorModel sm;
     sm.sensor_sigma_m = cfg_.existence_sensor_sigma_m;
@@ -94,6 +101,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
         if (not inst.ai2_initialized) continue;
         inst.occ_delta_cycle = 0.0f;   // this cycle's pre-clamp existence increment (sum over every integrate below)
         rc::exist::arm(inst.existence, policy);
+        inst.existence.set_look_span(look_span);   // ET1: every integrate below is worth look_span nominal looks
         const auto& bs = inst.ai2_belief.state();
         const auto  span = inst.ai2_belief.params().span();   // the body's z-band: [0, H] or, hanging, [H − e, H]
         const auto& S  = inst.ai2_belief.covariance();
@@ -110,7 +118,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
             if (fitter.should_log(inst))
                 std::print("[{}] [existence] OUTSIDE room at ({:.2f},{:.2f}) L={:.2f}\n",
                            inst.node_name, bs.cx, bs.cy, inst.existence.logodds());
-            if (rc::exist::decide_removal(inst.existence, inst.existence_debounce, policy, 1.0f).remove)
+            if (rc::exist::decide_removal(inst.existence, inst.existence_debounce, policy, 1.0f, look_span).remove)
                 doomed.push_back(id);
             continue;   // outside the room → no sensor evidence can rescue it; skip the normal channels
         }
@@ -500,7 +508,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
         // with confidence (see rc::exist::required_observations).
         const auto t_dec = rc::sub_stage(&rc::TickTiming::ex_decide);   // [timing] removal decision + per-cycle log (to end of body)
         const auto verdict = rc::exist::decide_removal(
-                inst.existence, inst.existence_debounce, policy, cycle_p_detect);
+                inst.existence, inst.existence_debounce, policy, cycle_p_detect, look_span);
         doomed_now = verdict.remove;
         if (verdict.stalled)
             std::print("{}: {}\n", cfg_.agent_name, rc::exist::stall_note(inst.node_name, inst.existence,

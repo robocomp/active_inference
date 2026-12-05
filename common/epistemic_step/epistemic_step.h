@@ -1,4 +1,5 @@
 #pragma once
+#include <type_traits>
 /*
  * common/epistemic_step/epistemic_step.h — the per-instance epistemic cycle, run once.
  *
@@ -62,6 +63,9 @@ struct StepInputs
     // what made affordances vanish from the graph); it keeps refreshing and only its GAIN is suppressed,
     // so the controller's EFE selection simply stops picking it.
     int   cooldown_cycles = 0;
+    // ET1: the elapsed time of THIS cycle in nominal cycles (agent elapsed time / its nominal period), so cooldown_cycles counts down
+    // in nominal periods of time at any cycle rate. Agents whose epistemic_cooldown is an int pass nothing: 1 per call, as before.
+    float tick_span = 1.0f;
 
     // Verification pull, or 0 for none. An object whose predicted absence could NOT be resolved from recent
     // views (far / peripheral / edge-on "I don't see it") must not be deleted — it should be LOOKED at. A
@@ -103,7 +107,13 @@ template <class Inst, class Proposal, class Graph>
 void step(Inst& inst, Graph& G, const StepInputs& in, const StepHooks<Proposal>& hooks)
 {
     if (inst.epistemic_cooldown > 0)
-        --inst.epistemic_cooldown;
+    {
+        using C = std::remove_cvref_t<decltype(inst.epistemic_cooldown)>;
+        if constexpr (std::is_floating_point_v<C>)
+            inst.epistemic_cooldown = std::max(C{0}, inst.epistemic_cooldown - static_cast<C>(std::max(0.0f, in.tick_span)));
+        else
+            --inst.epistemic_cooldown;
+    }
 
     // Controller-completion hold. `active` false AND `epistemic_pending` false is the controller saying it
     // finished with this look; the default for `pending` is TRUE so a node we have not read yet is never

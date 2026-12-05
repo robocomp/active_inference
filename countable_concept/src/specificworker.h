@@ -332,6 +332,9 @@ private:
     // — otherwise BirthFrames counts compute cycles, not evidence, and one mask frame re-presented at 10 Hz
     // matures a phantom in well under a second. See [[bed-birth-tightening]].
     long last_tracker_mask_frame_ = -1;
+    rc::EvidenceSpan birth_span_;
+    std::chrono::steady_clock::time_point last_tick_tp_{};   // ET1: the previous compute tick
+    float tick_span_ = 1.0f;                                 // ET1: this tick's elapsed time / T₀   // ET1: the mask stream's look span for birth evidence (countable_elapsed.h)
     std::chrono::steady_clock::time_point last_monitor_tp_{};   // ~5 Hz throttle
     std::chrono::steady_clock::time_point last_compute_tp_{};   // compute-rate EMA
     FPSCounter fps_counter_;   // per-cycle "[countable_concept Compute] Period/Fps/cpu%/mem" heartbeat (std::cout)

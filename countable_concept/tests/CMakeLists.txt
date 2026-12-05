@@ -270,6 +270,14 @@ add_test(NAME engine_golden_test COMMAND engine_golden_test)
 add_test(NAME engine_golden_base_continuity COMMAND engine_golden_test --base)
 # (WD3: engine_golden_pre_ruling retired with the parallel term it pinned.)
 
+# ET1: every per-step quantity on elapsed time — process noise, posterior, volatility, existence and birth at 5 / 10 / 20 Hz over the
+# same time; span 1 and dt_s = T0 are BASE bit for bit. Synthetic. Run: ./elapsed_time_test
+add_executable(elapsed_time_test elapsed_time_test.cpp ../src/countable_belief.cpp)
+target_include_directories(elapsed_time_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(elapsed_time_test PRIVATE -O2)
+target_link_libraries(elapsed_time_test PRIVATE Eigen3::Eigen)
+add_test(NAME elapsed_time_test COMMAND elapsed_time_test)
+
 # The flag-on fitter's persistent latent inputs (rc::persistent_latent_inputs, countable_latent_inputs.h): sig2_cam = the
 # common-mode stds squared at every range / obliquity, the chain carried by e, not here (shared-engine Task 5). Run: ./latent_inputs_test
 add_executable(latent_inputs_test latent_inputs_test.cpp)

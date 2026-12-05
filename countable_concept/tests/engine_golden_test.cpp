@@ -117,6 +117,9 @@ static CountableBeliefParams params()
     p.persistent       = true;
     p.beam             = ts::test_beam_config();
     p.layer_spread_m   = {0.025f, 0.025f, 0.0f, 0.04f, 0.05f, 0.0f};   // nightstand.concept.toml [shape].layer_spread_m (Task 5)
+    // ET1: the W = 1 reference predates the time-weighted volatility memory; --base runs BASE's per-update memory so it still pins
+    // only the wall latent's continuity (the default mode runs ET1's, re-recorded)
+    p.volatility_per_update_for_test = g_base_wall;
     return p;
 }
 

@@ -68,4 +68,31 @@ inline bool step(DSR::DSRGraph& G, DSR::Node& node,
     return true;
 }
 
+// ET1 (countable_concept): the same rule with the settled run measured in TIME — `converged_steps` accumulates `span`, the elapsed
+// time of this cycle over the agent's nominal period, so k_stable means k_stable nominal periods (30 → 3 s at 0.1 s) at any cycle
+// rate. state_eps stays a per-cycle bound (⚠ flagged in the ET1 report: Δstate between cycles is mostly update jitter, not a
+// rate, so it is not rescaled). span = 1 every cycle is the int form above.
+inline bool step(DSR::DSRGraph& G, DSR::Node& node,
+                 float state_delta, float model_uncertainty,
+                 float& converged_steps, bool& model_stable, const Params& p, float span)
+{
+    if (state_delta < p.state_eps)
+        converged_steps = std::min(converged_steps + std::max(0.0f, span), static_cast<float>(p.k_stable));
+    else
+    {
+        converged_steps = 0.0f;
+        model_stable    = false;
+    }
+
+    G.add_or_modify_attrib_local<model_uncertainty_att>(node, model_uncertainty);
+
+    const bool want = converged_steps >= static_cast<float>(p.k_stable);
+    if (want == model_stable)
+        return false;
+    model_stable = want;
+    G.add_or_modify_attrib_local<model_stable_att>(node, want);
+    G.update_node(node);
+    return true;
+}
+
 }  // namespace rc::converge

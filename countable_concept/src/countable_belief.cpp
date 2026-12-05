@@ -235,7 +235,7 @@ Eigen::Matrix<float, 6, 1> CountableBelief::process_noise_diag() const
 // while multiplying it by e^{−ω} (units 1/θ²). That is dimensionally inconsistent — the quantity whose
 // variance is being inferred is the STEP itself, so the per-DOF squared step δθ_i² (m², rad²) is what pairs
 // with e^{−ω_i}. With the group reduced to one DOF, k/2 becomes the ½ above. Same behaviour, correct units.
-void CountableBelief::update_volatility(const Eigen::Matrix<float, 6, 1>& dtheta)
+void CountableBelief::update_volatility(const Eigen::Matrix<float, 6, 1>& dtheta, float q_scale)
 {
     if (not params_.volatility_infer)
         return;
@@ -266,14 +266,19 @@ void CountableBelief::update_volatility(const Eigen::Matrix<float, 6, 1>& dtheta
     // λ < 1 gives a finite memory, which is what lets ω RISE again when the object genuinely moves; n₀ is the
     // hyperprior's strength in pseudo-observations, doing the job the (ω−ω₀)/σ² pull-back did. No learning
     // rate, no exponent to overflow, and recoverability is structural exactly as before.
-    constexpr float kLambda = 0.995f;   // ~200-observation memory: long enough to earn stiffness, short enough to recant
+    // ET1: λ per predict period (a time constant τ ≈ T₀/(1 − λ) ≈ 20 s at T₀ = 0.1 s; ⚠ 0.995 was a hand choice). The step δθ
+    // spans k = q_scale periods, so δθ² estimates k·Q: the interval adds k to n and δθ² to S (Q = S/n stays per period), and the
+    // memory decays by λ^k. k = 1 is BASE bit for bit; k = 0 (no time passed) teaches nothing.
+    constexpr float kLambda = 0.995f;
+    if (not (q_scale > 0.0f)) return;
+    const float lam_k = q_scale == 1.0f ? kLambda : std::pow(kLambda, q_scale);
     const float n0 = 1.0f / std::max(1e-3f, params_.volatility_sigma * params_.volatility_sigma);
-    vol_n_ = kLambda * vol_n_ + 1.0f;
+    vol_n_ = lam_k * vol_n_ + q_scale;
     for (int i = 0; i < 6; ++i)
     {
         const float d2 = dtheta(i) * dtheta(i);
         if (not std::isfinite(d2)) continue;                       // never let a bad frame poison the estimate
-        vol_s_(i) = kLambda * vol_s_(i) + d2;
+        vol_s_(i) = lam_k * vol_s_(i) + d2;
         const float q0 = std::exp(omega0_(i));
         const float q  = (n0 * q0 + vol_s_(i)) / (n0 + vol_n_);    // bounded by construction
         omega_(i) = std::clamp(std::log(std::max(1e-12f, q)), params_.volatility_omega_min, 4.0f);
@@ -1016,18 +1021,30 @@ CountableEngineModel::Vec6 CountableEngineModel::jump_var() const
     const float d2 = P.depth_std() * P.depth_std();
     return (Vec6() << m2, m2, H2, f2, d2, r2).finished();
 }
+// ET1: the moves are a Poisson process of rate r = move_rate_per_day / 86400 per second (the manifest's [prior.permanence]; ⚠ the
+// rates there are owner-stated guesses, not measured). Over one predict period T₀ = predict_period_s:
+//   jump_prob = P(at least one move) = 1 − exp(−r·T₀), so the engine's 1 − (1 − π)^k over an interval of k periods is exactly
+//               1 − exp(−r·k·T₀) — a rate, not a per-cycle probability;
+//   Q₀ = E[#moves]·M = r·T₀·M — the compound-Poisson variance, i.e. the diffusion q̇ = r·M per second, which the engine scales by
+//        the elapsed k = dt/T₀ (FrameLatents::q_scale).
+// (BASE used r·T₀ for both: the same to first order in r·T₀ ≈ 1e-7.)
 double CountableEngineModel::jump_prob() const
 {
     const CountableBeliefParams& P = b->params_;
-    return double(P.move_rate_per_day) * double(P.predict_period_s) / 86400.0;
+    return -std::expm1(-double(P.move_rate_per_day) * double(P.predict_period_s) / 86400.0);
 }
-CountableEngineModel::Vec6 CountableEngineModel::process_noise_diag() const { return (float(jump_prob()) * jump_var()); }
+CountableEngineModel::Vec6 CountableEngineModel::process_noise_diag() const
+{
+    const CountableBeliefParams& P = b->params_;
+    return float(double(P.move_rate_per_day) * double(P.predict_period_s) / 86400.0) * jump_var();
+}
 rc::ai::engine::VolatilityConfig CountableEngineModel::volatility() const
 {
     const CountableBeliefParams& P = b->params_;
     rc::ai::engine::VolatilityConfig v;
     v.infer = P.volatility_infer;
     v.sigma_omega = P.volatility_sigma;
+    v.per_update_memory_for_test = P.volatility_per_update_for_test;
     const Vec6 M = jump_var();
     v.jump_var.assign(M.data(), M.data() + 6);
     v.jump_prob = jump_prob();
@@ -1103,6 +1120,7 @@ rc::ai::engine::FrameLatents<CountableBelief::N> CountableBelief::frame_latents(
     fl.lidar_measured  = lidar_measured(f);
     fl.foreign_boxes   = f.foreign_boxes;
     fl.mask_error_rate = f.mask_error_rate;
+    fl.q_scale         = q_scale_of(f.dt_s);   // ET1: the θ predict spans the elapsed capture time
     return fl;
 }
 
@@ -1225,7 +1243,7 @@ float CountableBelief::update_persistent_cycle(const CountableFrame& frame)
         if (frame.room_axis_ok) axis_prior_added_ = true;
     }
     sanitize_covariance();
-    predict_size_likelihood(1.0f);
+    predict_size_likelihood(fl.q_scale);                               // ET1: the size summary forgets over the same interval
     if (not frame.points.empty()) update_size_likelihood(frame);
     // CB1: hold the MAP mode. The clearance prior (with the placement mixture) is recomputed from the staged wall every update
     // (front_posterior reports it), but nothing ADOPTED it unless an appearance cue arrived (resolve_front, FrontDetectEnabled):

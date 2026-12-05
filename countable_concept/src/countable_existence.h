@@ -27,6 +27,7 @@
 #include <dsr/api/dsr_api.h>
 
 #include "countable_config.h"      // rc::CountableConfig
+#include "countable_elapsed.h"     // rc::EvidenceSpan (ET1)
 
 namespace rc {
 
@@ -82,6 +83,9 @@ private:
 
     std::shared_ptr<DSR::DSRGraph> G_;
     const CountableConfig&             cfg_;
+    // ET1: what one existence evaluation is worth in nominal looks (elapsed agent time since the previous evaluation / T₀;
+    // countable_elapsed.h). The per-look log-ratios and Model.ExistenceRemoveFrames were set at the nominal period.
+    rc::EvidenceSpan                   eval_span_;
 };
 
 }  // namespace rc

@@ -440,6 +440,11 @@ void SpecificWorker::compute()
     const rc::RtMemoTickScope rt_memo_scope(rt_memo_);   // one consistent pose per tick; off again on every return
     rc::g_tick_timing = &timing_;   // sub-stage timers + rt_calls in projection/fitter/existence
     const auto tick_t0 = std::chrono::steady_clock::now();
+    // ET1: this tick's elapsed time in nominal periods (the agent's clock; the first tick is one period). The timeouts that are
+    // about TIME (KStable's settled run, EpistemicCooldownCycles) count it down instead of counting ticks.
+    tick_span_ = last_tick_tp_.time_since_epoch().count() == 0
+               ? 1.0f : std::chrono::duration<float>(tick_t0 - last_tick_tp_).count() / cfg_.nominal_period_s();
+    last_tick_tp_ = tick_t0;
 
     // Push the room polygon + interior centroid into the fitter (wall-flush factor). Cheap; room_concept refines it.
     refresh_room_geometry();
@@ -765,6 +770,8 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     }
     if (fresh_frame and fresh_capture)
     {
+        // ET1: this capture's worth in nominal looks for THIS instance (Δt since its previous fresh capture / T₀)
+        inst.look_span.advance(pkt.timestamp_ms, cfg_.nominal_period_s());
         // The FRONT camera's verdict on this mask frame (K2b): a ZED slice assigned to this instance. Once per new frame.
         inst.front_seen = std::ranges::any_of(inst.assigned_mask_idxs, [&](int idx)
             { return idx >= 0 and idx < static_cast<int>(pkt.slices.size()) and pkt.slices[idx].is_zed(); });
@@ -794,7 +801,8 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     {
         // No mask associated this cycle: legacy node-attrib path, else a stale observation → age the belief.
         last_obs = fitter_->observe(inst, node);
-        if (not last_obs.has_fresh_data and inst.matched_frames < cfg_.matched_frames_before_aging)
+        // ET1: "barely born" in nominal looks (MatchedFramesBeforeAging × T₀ of looking), not frames
+        if (not last_obs.has_fresh_data and inst.matched_looks < static_cast<float>(cfg_.matched_frames_before_aging))
             return;
         free_energy = fitter_->run_inference(inst, last_obs);
         cam_data = last_obs.has_fresh_data;
@@ -939,7 +947,7 @@ void SpecificWorker::step_convergence(rc::CountableInstance& inst,
     const float model_uncertainty = rc::geom::belief_uncertainty(inst);
     const bool stable_edge = rc::converge::step(*G, node, state_delta, model_uncertainty,
                                                 inst.frames_converged, inst.model_stable,
-                                                {cfg_.state_eps, cfg_.K_stable});
+                                                {cfg_.state_eps, cfg_.K_stable}, tick_span_);
     if (fitter_->should_log(inst))
         std::print("[{}] convergence: Δstate={:.4f} stable={}/{} U(Σ)={:.3f}m\n",
                    inst.node_name, state_delta, inst.frames_converged, cfg_.K_stable, model_uncertainty);
@@ -1062,6 +1070,7 @@ void SpecificWorker::step_epistemic(rc::CountableInstance& inst, DSR::Node& node
 
     rc::epistemic::step(inst, *G,
                         {.cooldown_cycles   = cfg_.epistemic_cooldown_cycles,
+                         .tick_span         = tick_span_,   // ET1: the cooldown counts nominal periods of time
                          // Verification pull: absence never deletes a bed the robot hasn't properly looked
                          // at — it sends the robot to look.
                          .verify_gain_floor = inst.wants_verification ? cfg_.existence_verify_gain : 0.0f},

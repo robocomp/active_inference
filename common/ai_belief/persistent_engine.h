@@ -89,6 +89,11 @@ struct FrameLatents
     rc::ai::view::ViewState view;
     bool camera_measured = false;        // the camera channel measures this update
     bool lidar_measured  = false;        // the LiDAR channel measures this update
+    // ET1 (elapsed time): the interval this update's θ predict spans, in the model's predict periods — elapsed capture time since
+    // the belief was last predicted, divided by the period its Q is stated per (CountableBeliefParams::predict_period_s). The
+    // process noise is a diffusion, Σ += q̇·dt with q̇ = Q/T₀, so the predict adds q_scale·Q. 1 = one nominal period (BASE, and
+    // the fallback when the frame carries no elapsed time); 0 = a second update at the same capture instant (no time passed).
+    float q_scale = 1.0f;
     // G3 (spec shared-engine, "Answers to the builder check" 5): the neighbours' boxes, a FIXED foreign density for this update
     // built from their previous-cycle published beliefs. Each camera point's membership compares this object's mixture with
     // them: an ordinary mixture, (1 − ε)·L_model(p) + ε·Σ_k g_k(p) (foreign_box.h), ε = mask_error_rate, the camera's
@@ -122,9 +127,12 @@ struct VolatilityConfig
 {
     bool   infer = false;
     double sigma_omega = 2.0;            // the hyperprior's width; its strength n₀ = 1/σ_ω² in pseudo-observations
-    double memory = 0.995;               // λ per measured update (~200 updates): long enough to earn stiffness, short to recant
+    // λ per predict period (ET1: the memory is a time constant, τ_v = T₀/(−ln λ) ≈ 20 s at T₀ = 0.1 s; an update interval of k
+    // periods forgets by λ^k and is weighted k). ⚠ 0.995 was a hand choice ("~200 updates"), never measured.
+    double memory = 0.995;
     // PERMANENCE (owner ruling 11-25; MODEL_HISTORY.md §3, CONCEPT_AGENT_LIFECYCLE.md §4.1 "stiffness is never a lock"). A passive
-    // object of the class is MOVED now and then: per predict step with probability jump_prob, by a step of variance jump_var(i)
+    // object of the class is MOVED now and then: per predict step with probability jump_prob (ET1: a Poisson process of rate r,
+    // jump_prob = 1 − exp(−r·T₀), so an interval of k steps has P(moved) = 1 − exp(−r·k·T₀) exactly), by a step of variance jump_var(i)
     // per θ component (a spike-and-slab process noise, the class manifest's [prior.permanence]). Its mean per-step variance is
     // the hyperprior mean q₀ = jump_prob · jump_var (= the model's process_noise_diag). When jump_var has N entries the EM
     // statistic is the spike-and-slab one (learn_volatility): each update weighs "moved in this interval" against "stayed" by
@@ -133,6 +141,10 @@ struct VolatilityConfig
     // statistic below (item 2), for models with no permanence prior.
     std::vector<double> jump_var;
     double jump_prob = 0.0;
+    // TEST HOOK (ET1): BASE's per-UPDATE memory (λ and weight 1 per measured update, the interval floored at one period). Only
+    // engine_golden_test --base sets it, so that reference keeps pinning "σ_φ = 0 ⇔ the W = 1 latent" against an engine that
+    // predates ET1; no model sets it in production.
+    bool per_update_memory_for_test = false;
 };
 
 // GnTrace (diagnostic): one row per GN step of the last update, and the finite-difference check.
@@ -836,7 +848,7 @@ public:
         const double H_before = half_logdet_theta(P_);                     // G5: the published Σθ this update starts from
         last_delivered_nats_ = std::numeric_limits<double>::quiet_NaN();   // NaN until an update measures
 
-        predict(m, 1.0f);                                                  // step 1, θ
+        predict(m, fl.q_scale);                                            // step 1, θ (ET1: over the elapsed interval)
         dbg_iterates_.clear();
         dbg_gn_energy_.clear();
         dbg_gn_steps_.clear(); dbg_gn_fd_.clear(); ++gn_update_serial_;   // GnTrace (diagnostic)
@@ -1761,7 +1773,10 @@ private:
         }
         const double n0 = 1.0 / (vc.sigma_omega * vc.sigma_omega);
         const bool jumps = static_cast<int>(vc.jump_var.size()) == N;
-        const double k_steps = std::max(1.0, steps_since_update_);      // the update's own predict is always one
+        // ET1: the interval in predict periods, the update's own predict included (Σ q_scale: elapsed time / T₀, not a count of
+        // updates). A zero interval (a second update at the same capture instant) carries no statistic of the motion: nothing to learn.
+        const double k_steps = vc.per_update_memory_for_test ? std::max(1.0, steps_since_update_) : steps_since_update_;
+        if (not (k_steps > 0.0)) return;
         // P(at least one move in the interval) = 1 − (1 − π)^k
         const double pi_int = jumps ? -std::expm1(k_steps * std::log1p(-std::min(vc.jump_prob, 1.0))) : 0.0;
         // Spike-and-slab, JOINT over θ (one move moves the object as a whole): the data of this update as a factor (Λ, η) on the
@@ -1777,7 +1792,12 @@ private:
             for (int i = 0; i < N; ++i) ew2_jump(i) = je.p * (je.v_mean(i) * je.v_mean(i) + je.v_cov(i, i)) / k_steps;
             last_jump_log_bf_ = je.log_bf; last_jump_p_ = je.p;
         }
-        vol_n_ = vc.memory * vol_n_ + 1.0;
+        // ET1: the running mean is over TIME, not over updates. The memory decays by λ^k over the interval, and the interval's
+        // per-step statistic enters with weight k (its share of the elapsed time), so n∞ ≈ 1/(1 − λ) and the estimate do not depend
+        // on how often the updates come. k = 1 (one nominal period) is BASE bit for bit.
+        const double w_k   = vc.per_update_memory_for_test ? 1.0 : k_steps;
+        const double lam_k = (w_k == 1.0) ? vc.memory : std::pow(vc.memory, w_k);
+        vol_n_ = lam_k * vol_n_ + w_k;
         for (int i = 0; i < N; ++i)
         {
             double dth = theta_post(i) - theta_pred(i);
@@ -1786,12 +1806,15 @@ private:
             double ew2;
             if (not jumps)
             {   // (unreachable for the countable classes: CountableEngineModel::volatility() always sets jump_var, so `jumps` holds)
-                // Gaussian random walk (item 2): E[w²] = q + (q/Σ̄)²(δθ² − (Σ̄ − Σ⁺))
-                const double k = q / sbar;
-                ew2 = q + k * k * (dth * dth - (sbar - spost));
+                // Gaussian random walk (item 2): over the interval's variance q_int = k·q, E[w_int²] = q_int + (q_int/Σ̄)²(δθ² − (Σ̄ − Σ⁺)),
+                // per step ÷ k (ET1; k = 1 is the old form)
+                const double kg = vc.per_update_memory_for_test ? 1.0 : k_steps;
+                const double qi = q * kg;
+                const double k = qi / sbar;
+                ew2 = (qi + k * k * (dth * dth - (sbar - spost))) / kg;
             }
             else ew2 = ew2_jump(i);
-            vol_s_(i) = vc.memory * vol_s_(i) + ew2;
+            vol_s_(i) = lam_k * vol_s_(i) + w_k * ew2;
             vol_omega_(i) = std::log((n0 * q0(i) + vol_s_(i)) / (n0 + vol_n_));
         }
     }

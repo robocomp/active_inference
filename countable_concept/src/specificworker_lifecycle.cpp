@@ -223,6 +223,10 @@ void SpecificWorker::run_instance_tracker()
     const bool new_observation = pkt.valid and static_cast<long>(pkt.frame_id) > last_tracker_mask_frame_;
     if (new_observation)
         last_tracker_mask_frame_ = static_cast<long>(pkt.frame_id);
+    // ET1: what this new observation is worth in nominal looks (Δt between captures / T₀, countable_elapsed.h), so BirthFrames is
+    // LOOKING TIME (8 nominal looks = 0.8 s at T₀ = 0.1 s) at any mask rate, not a count of frames. A repeat frame is worth 0
+    // (quality below already zeroes it).
+    const float birth_span = new_observation ? birth_span_.advance(pkt.timestamp_ms, cfg_.nominal_period_s()) : 0.0f;
 
     // This sensor's detectability, the ONLY thing the shared birth policy needs from the agent. Deliberately the
     // same numbers the removal side weights absence by: an object the ZED cannot resolve well enough to DELETE
@@ -346,7 +350,7 @@ void SpecificWorker::run_instance_tracker()
             const bool admissible = fitter_->frame_admissible(sl);
             const rc::birth::MaskQuality mq{sl.confidence, sl.range};
             const float quality = rc::birth::evidence(mq, birth_detectability, new_observation, admissible);
-            dv.birth_evidence *= quality;
+            dv.birth_evidence *= quality * birth_span;
 
             if (cfg_.countable_filter_log)
                 std::print("[{}-filter] birth cand slice={} weight={:.3f} (conf={:.2f} range={:.1f}m){}{} → birth_ev={:.3f}\n",
@@ -611,9 +615,11 @@ void SpecificWorker::apply_class_factor()
         auto& inst = it->second;
         // A freshly-born instance gets the belief's warm-up grace, so a young genuine one is never retired before it
         // has accrued its own shape evidence. A channel may only EXECUTE a removal it has ARGUED for (argued_against).
-        const bool warm = inst.matched_frames >= cfg_.matched_frames_before_aging;
+        // ET1: warm-up and the debounce in nominal looks (MatchedFramesBeforeAging, ExistenceRemoveFrames), not frames
+        const bool warm = inst.matched_looks >= static_cast<float>(cfg_.matched_frames_before_aging);
         const bool doom = rc::countable::apply_class_step(inst.class_belief, inst.class_debounce, inst.class_lambda,
-                                                          measured[k] != 0, warm, lambda[k], steps[k], policy);
+                                                          measured[k] != 0, warm, lambda[k], steps[k], policy,
+                                                          inst.look_span.span);
         if (measured[k] and cfg_.countable_filter_log)
             std::print("[{}-class] {} occL={:.2f} clsL={:.2f} Λ={:+.2f} p={:.2f} streak={:.1f}\n",
                        cfg_.concept_class, inst.node_name, inst.existence.logodds(), inst.class_belief.logodds(),

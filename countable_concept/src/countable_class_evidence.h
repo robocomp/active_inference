@@ -165,12 +165,13 @@ inline std::vector<ClassStep> class_factor_step(const std::vector<float>& lambda
 // the SAME RemovalPolicy as the occupancy debounce. Returns "remove".
 inline bool apply_class_step(rc::exist::ExistenceBelief& class_belief, rc::exist::RemovalDebounce& class_debounce,
                              float& class_lambda, bool measured, bool warm, float lambda, const ClassStep& step,
-                             const rc::exist::RemovalPolicy& policy)
+                             const rc::exist::RemovalPolicy& policy, float span = 1.0f)
 {
     if (not measured) return false;
     class_lambda = lambda;
     class_belief.set(step.L_cls);
-    return rc::exist::decide_removal(class_belief, class_debounce, policy, (warm and step.argued_against) ? 1.0f : 0.0f).remove;
+    // span (ET1): the measured look's worth in nominal looks (elapsed time / T₀), so the debounce is looking time, not cycles
+    return rc::exist::decide_removal(class_belief, class_debounce, policy, (warm and step.argued_against) ? 1.0f : 0.0f, span).remove;
 }
 
 // p(exists) = p(occupied) · p(is this class): the two factors are independent questions about one object.

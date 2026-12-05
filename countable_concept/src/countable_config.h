@@ -177,6 +177,11 @@ struct CountableConfig
     // while the sensor is silent (rc::ai::inflate_for_age). <=0 DISABLES it → the belief simply freezes on
     // stale (historic information-filter behaviour). A dead ZED/mask feed then reads as a growing Σ downstream.
     float ai2_age_nominal_dt_s = 0.0f;
+    // ET1: T₀, the period every per-step quantity of the engine is stated per — Q, the jump probability, the volatility memory,
+    // and the frame/cycle counts (BirthFrames, ExistenceRemoveFrames, DetectionAliveMaxFrames, MatchedFramesBeforeAging, KStable,
+    // EpistemicCooldownCycles), which ET1 reads as NOMINAL PERIODS of looking or of time, not as cycles. AI2AgeNominalDtS when set,
+    // else the belief's default predict period (CountableBeliefParams::predict_period_s, 0.1 s — the 10 Hz the counts were set at).
+    float nominal_period_s() const { return ai2_age_nominal_dt_s > 0.0f ? ai2_age_nominal_dt_s : 0.1f; }
     // Per-frame COMMON-MODE error (shared by all points of a mask → doesn't average out). The frame's
     // information saturates here, so N≈10⁴ correlated points can't collapse σ → calibrated posterior.
     float ai2_common_mode_pos_std  = 0.03f;  // shared position error (m); pose-chain cov adds to it

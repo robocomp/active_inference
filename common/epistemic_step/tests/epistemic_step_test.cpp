@@ -29,7 +29,20 @@ struct ProposalWith { float epistemic_target_x_m = 1, epistemic_target_y_m = 2, 
                       bool valid = true; float p_stand = 1.0f; };
 struct ProposalWithout { float epistemic_target_x_m = 1, epistemic_target_y_m = 2, epistemic_target_yaw_rad = 0.5f, epistemic_gain = 0.0f;
                          bool valid = true; };
-
+// ET1: an instance whose cooldown is a TIME in nominal periods (countable_concept)
+struct FakeInstF { float epistemic_cooldown = 0.0f; bool epistemic_pending = false; std::string node_name = "fakeF"; FakeAffordance affordance; };
+// calls of step() at tick_span until the cooldown has run out
+template <class I>
+int calls_to_expire(I& inst, float cooldown, float span)
+{
+    inst.epistemic_cooldown = cooldown;
+    rc::epistemic::StepInputs in; in.tick_span = span;
+    rc::epistemic::StepHooks<ProposalWithout> hooks; hooks.compute = []() -> std::optional<ProposalWithout> { return std::nullopt; };
+    FakeGraph graph;
+    int n = 0;
+    while (inst.epistemic_cooldown > 0 and n < 10000) { rc::epistemic::step(inst, graph, in, hooks); ++n; }
+    return n;
+}
 template <class P>
 float run(float gain, float floor_gain, float p, FakeInst& inst)
 {
@@ -55,6 +68,10 @@ int main()
     // K3: p_stand is a probability; it scales the published gain once, floored or not
     { FakeInst i; CHECK(run<ProposalWith>(0.3f, 5.0f, 0.25f, i) == 1.25f, "K3: P(stand) 0.25 under a floor of 5: published 1.25"); }
     { FakeInst i; CHECK(run<ProposalWith>(0.8f, 0.0f, 0.25f, i) == 0.2f, "K3: P(stand) 0.25, no floor: published 0.8 x 0.25 once"); }
+    // ET1: a float cooldown counts down by tick_span (time in nominal periods); an int one by 1 per call, as before
+    { FakeInstF f; CHECK(calls_to_expire(f, 200.0f, 2.0f) == 100, "ET1: 200 nominal periods at 5 Hz (span 2): 100 calls"); }
+    { FakeInstF f; CHECK(calls_to_expire(f, 200.0f, 0.5f) == 400, "ET1: 200 nominal periods at 20 Hz (span 0.5): 400 calls"); }
+    { FakeInst i;  CHECK(calls_to_expire(i, 200, 2.0f) == 200, "ET1: an int cooldown ignores tick_span (1 per call)"); }
     std::printf("%s (%d failed)\n", fails ? "FAIL" : "PASS", fails);
     return fails ? 1 : 0;
 }

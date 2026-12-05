@@ -154,13 +154,14 @@ saturate(const Eigen::Matrix<float, N, N>& Id,
 // Returns the mean per-point data energy (NLL proxy).
 template <int N, class Model>
 float update(Model& m, typename Model::State& state, Eigen::Matrix<float, N, N>& Sigma,
-             Eigen::Matrix<float, N, 1>& prior_mean, const typename Model::Frame& frame)
+             Eigen::Matrix<float, N, 1>& prior_mean, const typename Model::Frame& frame, float q_scale = 1.0f)
 {
     using State = typename Model::State;
     using VecN  = Eigen::Matrix<float, N, 1>;
     using MatN  = Eigen::Matrix<float, N, N>;
 
-    predict<N>(m, Sigma, state, prior_mean);
+    // q_scale (ET1): the predict periods elapsed since the last predict (elapsed time / the period Q is stated per); 1 = BASE.
+    predict<N>(m, Sigma, state, prior_mean, q_scale);
     // A frame with no points is predict-only — unless the model says the frame still carries data (the countable belief's
     // LiDAR-only frame: rays, no camera points). Detected via C++23 requires, so a model without the hook is unchanged.
     if (frame.points.empty())

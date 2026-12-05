@@ -102,6 +102,7 @@ template <class V> void fields(V& v, CountableBeliefParams& x)
     v("door_clearance_gain", x.door_clearance_gain); v("placement_p_against_wall", x.placement_p_against_wall);
     v("volatility_infer", x.volatility_infer); v("volatility_lr", x.volatility_lr);
     v("volatility_sigma", x.volatility_sigma); v("volatility_omega_min", x.volatility_omega_min);
+    v("volatility_per_update_for_test", x.volatility_per_update_for_test);
     v("wall_explain_frac", x.wall_explain_frac); v("wall_explain_sigma_m", x.wall_explain_sigma_m);
     v("process_std_m", x.process_std_m); v("process_std_yaw", x.process_std_yaw);
     v("common_mode_pos_std", x.common_mode_pos_std); v("common_mode_size_std", x.common_mode_size_std);
@@ -163,6 +164,7 @@ template <class V> void fields(V& v, CountableFrame& x)
     v("chain_dr", x.chain_dr); v("robot_xy", x.robot_xy); v("camera_xy", x.camera_xy); v("view", x.view);
     v("sig2_cam", x.sig2_cam); v("sig2_L", x.sig2_L); v("fresh_cam", x.fresh_cam); v("fresh_L", x.fresh_L);
     v("beam", x.beam); v("foreign_boxes", x.foreign_boxes); v("mask_error_rate", x.mask_error_rate);
+    v("dt_s", x.dt_s);   // ET1; a dump recorded before ET1 lacks it ⇒ −1, one nominal period (the replay tool warns)
 }
 
 template <class V> void fields(V& v, FrontCue& x)
@@ -178,7 +180,7 @@ struct UpdateEv      { std::int64_t cycle = 0; bool gated = false; CountableFram
 // What the LIVE update left: θ, the joint P's diagonal, the GN step count and update()'s return. Not an input: the replay
 // tool compares against it (a self-check that the stream holds every call), the test asserts on it.
 struct ResultEv      { CountableBeliefState theta; std::vector<double> p_diag; std::int32_t gn_it = 0; float fe = 0.0f; };
-struct PredictEv     {};                                                       // predict()
+struct PredictEv     { float dt_s = -1.0f; };                                  // predict(dt_s) (ET1; absent in older dumps ⇒ −1)
 struct InflateEv     { float dt_s = 0.0f, dt_nominal_s = 0.0f; };             // inflate_for_age(dt_s, dt_nominal_s)
 struct RestoreEv     {};   // the step bound rejected the last update: the belief goes back to its state before it
 struct ResolveFrontEv{ FrontCue cue; float weight = 1.0f; };                   // resolve_front(cue, weight)
@@ -188,7 +190,7 @@ template <class V> void fields(V& v, BirthPosCovEv& x)  { v("excess", x.excess);
 template <class V> void fields(V& v, RoomInteriorEv& x) { v("c", x.c); }
 template <class V> void fields(V& v, UpdateEv& x)       { v("cycle", x.cycle); v("gated", x.gated); v("frame", x.frame); }
 template <class V> void fields(V& v, ResultEv& x)       { v("theta", x.theta); v("p_diag", x.p_diag); v("gn_it", x.gn_it); v("fe", x.fe); }
-template <class V> void fields(V&, PredictEv&)          {}
+template <class V> void fields(V& v, PredictEv& x)      { v("dt_s", x.dt_s); }
 template <class V> void fields(V& v, InflateEv& x)      { v("dt_s", x.dt_s); v("dt_nominal_s", x.dt_nominal_s); }
 template <class V> void fields(V&, RestoreEv&)          {}
 template <class V> void fields(V& v, ResolveFrontEv& x) { v("cue", x.cue); v("weight", x.weight); }
@@ -450,7 +452,7 @@ public:
         r.fe = fe;
         put(r);
     }
-    void predict() { put(PredictEv{}); }
+    void predict(float dt_s = -1.0f) { put(PredictEv{dt_s}); }
     void inflate(float dt_s, float dt_nominal_s) { put(InflateEv{dt_s, dt_nominal_s}); }
     void restore() { put(RestoreEv{}); }
     void resolve_front(const FrontCue& cue, float weight) { put(ResolveFrontEv{cue, weight}); }
@@ -610,7 +612,7 @@ bool play(Reader& reader, CountableBelief& b, OnUpdate&& on_update, OnResult&& o
                 on_update(ev, std::as_const(b), fe);
             }
             else if constexpr (std::is_same_v<E, ResultEv>) on_result(ev, std::as_const(b));
-            else if constexpr (std::is_same_v<E, PredictEv>) b.predict();
+            else if constexpr (std::is_same_v<E, PredictEv>) b.predict(ev.dt_s);
             else if constexpr (std::is_same_v<E, InflateEv>) b.inflate_for_age(ev.dt_s, ev.dt_nominal_s);
             else if constexpr (std::is_same_v<E, RestoreEv>) { b = pre; on_restore(std::as_const(b)); }
             else if constexpr (std::is_same_v<E, ResolveFrontEv>) b.resolve_front(ev.cue, ev.weight);
