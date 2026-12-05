@@ -58,6 +58,7 @@
 #include "../../common/birth_fragment/birth_fragment.h"       // rc::BirthFragment — the probation burst
 #include "countable_scene_graph.h" // rc::CountableSceneGraph (DSR node/RT I/O)
 #include "countable_fitter.h"
+#include "countable_pmb.h"   // PMB1: undetected intensity + candidate Bernoullis
 #include "../../common/phantom_log/phantom_log.h"   // rc::history::PhantomLog (shadow-mode birth/death record)      // rc::CountableFitter (active-inference core)
 #include "../../common/phantom_log/observer_pose.h"   // rc::history::note_observer (SHARED)
 #include "../../common/agent_exit/terminal_exit.h"   // rc::agent::terminal_exit (SHARED)
@@ -189,6 +190,11 @@ private:
     // nothing writes, so it silently returned an empty list on every call; see that header for both defects.
     rc::nbv::Sensor zed_sensor_model() const;   // real FoVs + mount height for the NBV
     void run_instance_tracker();   // called every cycle from compute()
+    // PMB1 (countable_pmb.h): one NEW mask frame of the undetected intensity + candidate Bernoullis over the masks no node explains;
+    // returns the candidates promoted this frame (r > ½).
+    std::vector<rc::countable::pmb::Promotion> pmb_step(const std::vector<rc::DetectionView>& dets, const std::vector<int>& assignment,
+                                                        const std::vector<rc::TrackView>& tracks, bool new_observation, std::uint64_t stamp_ms);
+    void pmb_return_mass(const rc::CountableInstance& inst);
     void retire_instance(std::uint64_t id);   // shared teardown: affordance + fitter forget + graph delete
     // Physical-exclusion invariant: two beds cannot share space. Collapse any pair of instances whose
     // oriented footprints overlap beyond Tracker.MergeOverlap, keeping the more-observed one.
@@ -250,6 +256,17 @@ private:
     struct Ghost { rc::exist::ExistenceBelief belief{0.0f, 4.0f}; float L0 = 0.f;
                    rc::capture::LookHistory looks; };   // ET1: the spot's looks (one per new mask capture), worth their N_eff
     std::map<std::uint64_t, Ghost> ghosts_;     // recall uid -> its old spot's belief "still there"
+    std::unordered_map<std::uint64_t, int> birth_slices_;   // newborn id → its birth mask slice (fitted in the birth cycle)
+    // PMB1: the undetected intensity per room (kept across visits: a room re-entered keeps what was learned and receives λ_new
+    // again), the candidates of the CURRENT room, and the room they belong to.
+    std::map<std::uint64_t, rc::countable::pmb::UndetectedGrid> pmb_grids_;
+    rc::countable::pmb::CandidateStore pmb_store_;
+    std::uint64_t pmb_room_ = 0;
+    long pmb_frames_ = 0;
+    rc::capture::StreamClock pmb_mask_clock_;      // the pmb mask channel's own clock (raw stamps; ET1 conventions)
+    std::map<std::uint64_t, long> pmb_last_look_;   // room → sequence number of the last mask frame evaluated there (visits, M2)
+    long pmb_look_seq_ = 0;
+    std::optional<rc::countable::pmb::DetectionTable> pmb_table_;   // the measured P_D table (loaded once)
     std::set<std::uint64_t> born_new_ids_;      // node ids born this run without a resurrection (identity-link candidates)
     std::atomic<bool> shutting_down_{false};
     // The presence protocol AND the gate state it owns (operating_since_ms / stall_reported /

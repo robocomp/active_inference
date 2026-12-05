@@ -919,6 +919,15 @@ bool CountableFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_
                            rc::pragmatic::ObjectApproach::Sides::Fronted);
     inst.subtype = cfg_.concept_class;
     inst.class_belief = rc::exist::ExistenceBelief(rc::countable::logit(cfg_.class_p_label_true), cfg_.existence_logodds_max);   // L_cls starts at logit(π_cls)
+    inst.label_prior_L = rc::countable::logit(cfg_.class_p_label_true);
+    // BM1: a tracker-born instance starts its occupancy existence at the log-odds it was published with (prior + first mask).
+    // An instance not born by this tracker (restart, external) keeps the neutral 0.
+    if (const auto it = birth_logodds_.find(node.id()); it != birth_logodds_.end())
+    {
+        inst.existence = rc::exist::ExistenceBelief(it->second, cfg_.existence_logodds_max);
+        inst.label_in_occupancy = true;   // PMB1 round 2: r already holds the label confusion (countable_instance.h)
+        birth_logodds_.erase(it);
+    }
 
     instances_.emplace(node.id(), std::move(inst));
     std::print("{}: created instance for node '{}' id={}\n", cfg_.agent_name, node.name(), node.id());

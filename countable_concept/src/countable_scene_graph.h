@@ -48,7 +48,8 @@ public:
     using Resurrect = rc::Resurrect;
     std::uint64_t create_instance_from_detection(const Eigen::Vector3f& centroid_room,
                                                  std::uint64_t room_node_id,
-                                                 std::optional<Resurrect> r = std::nullopt);
+                                                 std::optional<Resurrect> r,
+                                                 float p_exists);   // BM1: P(exists) at publication (obj_exist_prob)
 
     // Publish the instance's fitted model to its DSR node (geometry + FE + mesh + RFE/support-bank) and
     // the room→bed RT edge. persist_* resolves the node by id first; both no-op if the node is gone.

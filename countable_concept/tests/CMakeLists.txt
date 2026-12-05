@@ -469,3 +469,12 @@ target_include_directories(size_std_test PRIVATE ../src ../../common ../../commo
 target_compile_options(size_std_test PRIVATE -O2)
 target_link_libraries(size_std_test PRIVATE Eigen3::Eigen)
 add_test(NAME size_std_test COMMAND size_std_test)
+
+# PMB1: existence with undetected objects (countable_pmb.h) on synthetic rooms drawn from distributions the model was NOT
+# told (misspecified density, false rate x2 and x1/2, sizes, unseen objects): reliability of r, churn vs BASE and BM1, latency. Run: ./pmb_test
+add_executable(pmb_test pmb_test.cpp)
+target_include_directories(pmb_test PRIVATE ../src ../../common)
+target_compile_definitions(pmb_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(pmb_test PRIVATE -O2)
+target_link_libraries(pmb_test PRIVATE Eigen3::Eigen)
+add_test(NAME pmb_test COMMAND pmb_test --quick)

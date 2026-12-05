@@ -139,7 +139,8 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
                                       "Model.ReplayDump",                  // replay tap (shared-engine plan rev 2, Task R1)
                                       "Model.MaskPixelErrorRate",          // eps_px itself (spec 7c.8 a0), measured per class
                                       "Model.FloorSigmaM",                 // the floor's known-surface sigma (spec 7c.8 rev 3.3.8)
-                                      "Model.LidarMeasuresOnGated"};       // lidar-measures (spec 2026-11-15 §7c), no old key
+                                      "Model.LidarMeasuresOnGated",        // lidar-measures (spec 2026-11-15 §7c), no old key
+                                      "Tracker.BirthModel"};               // PMB1: the birth A/B (base | pmb)
     // keys removed by the class factor (spec 2026-11-14 countable class existence): the plaus_evidence accumulator's
     // clamp, its tanh gain into the existence log-odds, and the shape LLR's alternative footprint (class_log_evidence
     // reads the manifest's class prior and Model.ClassAltStdM instead). Present in the old config, ABSENT in the new.

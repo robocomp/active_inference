@@ -49,7 +49,7 @@ int CountableSceneGraph::identity_last()
 
 std::uint64_t CountableSceneGraph::create_instance_from_detection(const Eigen::Vector3f& centroid_room,
                                                               std::uint64_t room_node_id,
-                                                              std::optional<Resurrect> r)
+                                                              std::optional<Resurrect> r, float p_exists)
 {
     auto room_opt = G_->get_node(room_node_id);
     if (not room_opt.has_value())
@@ -103,6 +103,9 @@ std::uint64_t CountableSceneGraph::create_instance_from_detection(const Eigen::V
         G_->add_or_modify_attrib_local<pos_y_att>(countable_node, rpy +  50.f);
     }
 
+    // PMB1: published WITH its P(exists) (the promoted candidate's r × the class factor) — consumers can weigh it from the start.
+    if (std::isfinite(p_exists))
+        G_->add_or_modify_attrib_local<obj_exist_prob_att>(countable_node, p_exists);
     rc::provenance::stamp_creation(*G_, countable_node);   // birth stamp: epoch ms + local ISO-8601
     // Persistent identity (common/instance_identity): written once at birth, never changed, key for ltom/atlas/EM.
     G_->add_or_modify_attrib_local<object_uid_att>(countable_node, rc::identity::make_uid(static_cast<std::uint32_t>(G_->get_agent_id()), n_issued));
@@ -263,7 +266,8 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
         }
     // P(this object is really there) = occupancy x class (K2b, Concept.PublishExistProb): ltom keeps the last value as what the
     // memory is worth, and a recalled candidate's prior is this number (recall_match.h).
-    if (cfg_.publish_exist_prob and inst.ai2_initialized)
+    // pmb birth: every node carries its P(exists) (consumers weigh it). base: Concept.PublishExistProb, as before.
+    if ((cfg_.publish_exist_prob or cfg_.pmb_birth()) and inst.ai2_initialized)
         if (const float p = inst.p_exists(); std::isfinite(p))
             G_->add_or_modify_attrib_local<obj_exist_prob_att>(node, p);
     // The identity link (changed object, K2b, Concept.ChangedObjectEnabled): the node's name never changes; ltom joins the

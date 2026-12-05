@@ -44,8 +44,8 @@ int main()
         CHECK(c.has_value());
         if (c) CHECK(c->concept_class == cls and c->vertical_extent_m <= 0.0f and c->ai2_prior_depth_std <= 0.0f);
         // K2b: every other class keeps the pre-K2b channels (the defaults)
-        if (c) CHECK(c->look_attrs == "table" and not c->appearance_enabled and not c->publish_exist_prob and not c->thumbnails_enabled
-                     and not c->approach_enabled and c->epistemic_offer_enabled and not c->changed_object_enabled and c->mesh_path.empty());
+        if (c) CHECK(c->look_attrs == "table" and not c->appearance_enabled and not c->thumbnails_enabled
+                     and not c->publish_exist_prob and not c->approach_enabled and c->epistemic_offer_enabled and not c->changed_object_enabled and c->mesh_path.empty());
     }
     if (const auto c = load("refrigerator", "etc/countable.toml"); c)
     {
@@ -89,11 +89,12 @@ int main()
         CHECK(near(c->move_rate_per_day, 3.0f) and near(c->wall_standoff_m, 0.05f) and near(c->wall_standoff_std_m, 0.05f));
         CHECK(near(c->layer_spread_m[3], 0.055f) and near(c->layer_spread_m[4], 0.045f) and c->layer_spread_m[2] == 0.0f);
         // the consumers' channels the legacy chair published, all on (K2b spike)
-        CHECK(c->look_attrs == "chair" and c->appearance_enabled and c->publish_exist_prob and c->thumbnails_enabled);
+        CHECK(c->look_attrs == "chair" and c->appearance_enabled and c->thumbnails_enabled);
         CHECK(c->approach_enabled and c->epistemic_offer_enabled and c->changed_object_enabled);
         CHECK(c->mesh_path == "chair_concept/meshes/chair_back_plus_y.obj");
         CHECK(near(c->link_pi_move, 0.10f) and near(c->link_pi_gone, 0.10f) and near(c->link_lambda_new, 0.10f) and near(c->ghost_evidence_gain, 0.15f));
         CHECK(near(c->recall_pi_move, 0.5f) and near(c->tracker_birth_min_sep_m, 0.70f));
+        CHECK(c->birth_model == "base" and c->tracker_birth_frames == 8);   // PMB1 A/B: base by default
         std::printf("chair: LOADED, floor-anchored, %zu parts on '%s', H %.3f\n", c->shape_parts.size(),
                     c->shape_proportions.empty() ? "-" : c->shape_proportions[0].name.c_str(), c->ai2_prior_height_m);
     }
@@ -116,7 +117,7 @@ int main()
         CHECK(near(c->layer_spread_m[3], 0.10f) and near(c->layer_spread_m[4], 0.10f) and c->layer_spread_m[0] == 0.0f and c->layer_spread_m[5] == 0.0f);
         CHECK(near(c->mask_pixel_error_rate, 0.118f));
         // the consumers' channels the legacy table published (K2c spike); front-reading channels off (symmetry)
-        CHECK(c->look_attrs == "table" and c->appearance_enabled and not c->publish_exist_prob and not c->thumbnails_enabled);
+        CHECK(c->look_attrs == "table" and c->appearance_enabled and not c->thumbnails_enabled);
         CHECK(not c->approach_enabled and c->epistemic_offer_enabled and not c->changed_object_enabled and c->mesh_path.empty());
         CHECK(near(c->recall_pi_move, 0.5f) and near(c->tracker_birth_min_sep_m, 0.60f));
         CHECK(rc::symmetric_config_violation(*c).empty());

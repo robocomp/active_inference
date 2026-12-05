@@ -442,6 +442,8 @@ GateFallbackM = 0.40   # K2b chair: the legacy chair tracker's value
 DetectionNoiseM = 0.20   # K2b chair: the legacy chair tracker's value
                           # vs fitted-centre offset of a partially-viewed chair (~0.2–0.5 m), else the
                           # overconfident fit rejects its own detection. Beds are far apart → safe.
+# BirthModel = "base" (the default, the graded tree): the evidence below accrues to BirthFrames. "pmb" (countable_pmb.h, PMB1):
+# no count; the per-frame weight below is the mask's w there. See countable_config.h.
 # Evidence a mask must accumulate, while staying unexplained, before spawning a chair. The unit is ONE
 # ideal observation: a perfect mask (confidence 1, untruncated, centred, within AI2PriorFootprint range) is worth
 # 1.0, and every real mask is worth less in proportion to its measured quality (see the birth-quality block in
@@ -455,11 +457,12 @@ DetectionNoiseM = 0.20   # K2b chair: the legacy chair tracker's value
 #   anything at 7 m (q_range = (2.5/7)² = 0.13) → ~0.11/frame ⇒ ~73 frames — a distant blob cannot birth
 RecallPiMove = 0.5   # K2b chair: the legacy chair's value: chairs get moved (a GUESS, as there)
 RecallLogPriorNew = 0.0  # ltom recall: log prior of "a NEW chair" vs one recalled candidate (0 = equal); the newborn takes a candidate only if it is the strict MAP
+BirthFrames = 8
+BirthModel = "base"   # base | pmb (PMB1 A/B; base until the live pilot proves pmb)
 LinkPiMove = 0.10        # K2b chair: identity link: per-visit P(a remembered chair was moved). A GUESS (the legacy chair's value)
 LinkPiGone = 0.10        # K2b chair: identity link: per-visit P(a remembered chair left the room). A GUESS (the legacy chair's value)
 LinkLambdaNew = 0.10     # K2b chair: identity link: per-visit rate of a NEW chair arriving. A GUESS (the legacy chair's value)
 GhostEvidenceGain = 0.15 # K2b chair: |ΔL| per look at a ghost's spot (the legacy chair's Existence.EvidenceGain, ported unchanged)
-BirthFrames = 8
 # NO ADMISSION GATE (final review I1, 2026-11-14). The burst plausibility read as a decision (code default 0.35) is now a
 # two-sided HEIGHT gate on the class probability: a chair taller or shorter than the class would be refused forever. The class
 # factor of existence (existence = occupancy x class) removes what its shape argues against, continuously; no gate

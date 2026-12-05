@@ -422,6 +422,8 @@ GateFallbackM = 0.50      # metric XY gate (m) before an instance has a usable c
 DetectionNoiseM = 0.35    # det-noise std R added to fit cov in the gate (S=P+R²I): covers the mask-centroid
                           # vs fitted-centre offset of a partially-viewed toilet (~0.2–0.5 m), else the
                           # overconfident fit rejects its own detection. Toilets are far apart → safe.
+# BirthModel = "base" (the default, the graded tree): the evidence below accrues to BirthFrames. "pmb" (countable_pmb.h, PMB1):
+# no count; the per-frame weight below is the mask's w there. See countable_config.h.
 # Evidence a mask must accumulate, while staying unexplained, before spawning a toilet. The unit is ONE
 # ideal observation: a perfect mask (confidence 1, untruncated, centred, within AI2PriorFootprint range) is worth
 # 1.0, and every real mask is worth less in proportion to its measured quality (see the birth-quality block in
@@ -436,6 +438,7 @@ DetectionNoiseM = 0.35    # det-noise std R added to fit cov in the gate (S=P+R�
 RecallPiMove = 0.05      # ltom recall: weight of "the remembered toilet was moved" (a GUESS - toilets almost never move; learned permanence replaces it in step 4). 1 = location says nothing
 RecallLogPriorNew = 0.0  # ltom recall: log prior of "a NEW toilet" vs one recalled candidate (0 = equal); the newborn takes a candidate only if it is the strict MAP
 BirthFrames = 8
+BirthModel = "base"   # base | pmb (PMB1 A/B; base until the live pilot proves pmb)
 # NO ADMISSION GATE (final review I1, 2026-11-14). The burst plausibility read as a decision (code default 0.35) is now a
 # two-sided HEIGHT gate on the class probability: a toilet taller or shorter than the class would be refused forever. The class
 # factor of existence (existence = occupancy x class) removes what its shape argues against, continuously; no gate

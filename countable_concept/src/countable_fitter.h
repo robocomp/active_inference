@@ -179,7 +179,11 @@ public:
     // A candidate's probation burst was tried as a richer seed and measurably hurt — see the ★ note in
     // run_inference. The burst is still collected, but it is used only to REFUSE implausible births
     // (specificworker_lifecycle.cpp), never to seed geometry.
+    // BM1: also the occupancy existence log-odds the candidate is published with (PMB1: logit r of the promoted candidate, countable_pmb.h); ensure_instance
+    // starts inst.existence there instead of at 0.
     void note_birth(std::uint64_t id, const Eigen::Vector2f& xy) { birth_seeds_[id] = xy; }
+    void note_birth(std::uint64_t id, const Eigen::Vector2f& xy, float L_birth)
+    { birth_seeds_[id] = xy; birth_logodds_[id] = L_birth; }
     bool should_log(const CountableInstance& inst) const;
 
     // Emit a CSV row for an OUT-OF-VIEW instance whose EXISTENCE evidence integrated this cycle (LiDAR/silhouette
@@ -362,6 +366,7 @@ private:
     rc::capture::SceneTime scene_;             // ET1: scene time (the producer's sim rate + the scene's "now"; set_scene_clock)
 
     std::unordered_map<std::uint64_t, CountableInstance> instances_;
+    std::unordered_map<std::uint64_t, float> birth_logodds_;   // BM1: tracker-provided birth existence log-odds (see note_birth)
     std::unordered_map<std::uint64_t, Eigen::Vector2f> birth_seeds_;   // tracker-provided birth XY (see note_birth)
     std::uint64_t                  room_node_id_ = 0;   // latched per ensure_instance call
     std::ofstream                  ai2_csv_;            // per-cycle AI2 belief log (optional)

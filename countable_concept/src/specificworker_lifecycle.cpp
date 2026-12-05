@@ -16,6 +16,7 @@
 #include "../../common/existence_belief/existence_belief.h"   // rc::exist — peripheral CONFIRM-ONLY
 #include "countable_geometry.h"   // rc::geom::footprint_overlap_ratio
 #include "../../common/track/merge_instances.h"   // rc::track::merge_overlapping — the SHARED merge sweep
+#include "countable_pmb.h"   // PMB1: undetected intensity + candidate Bernoullis
 #include "../../common/instance_tracker/birth_evidence.h"   // rc::birth — the SHARED CREATE policy
 #include "../../common/exclusion/exclusion.h"               // rc::exclusion — the SHARED no-two-objects rule
 #include "../../common/robot_footprint/robot_footprint.h"   // rc::RobotFootprint — the robot's own silhouette
@@ -151,6 +152,7 @@ void SpecificWorker::merge_overlapping_instances()
 void SpecificWorker::run_instance_tracker()
 {
     merge_overlapping_instances();   // enforce physical exclusion before associating/birthing this cycle
+    birth_slices_.clear();           // BM1: a birth slice indexes THIS cycle's packet only
 
     rc::TrackerParams tp;
     tp.gate_mahalanobis = cfg_.tracker_gate_mahalanobis;
@@ -161,6 +163,7 @@ void SpecificWorker::run_instance_tracker()
     tp.birth_frames     = cfg_.tracker_birth_frames;
     // ET1 review M3: not a timeout of this agent — tracks are never retired by the tracker (removal is the existence belief's), and
     // a pending candidate expires on the first tracker cycle whose packet holds no matching detection: an event, not a count.
+    // Birth A/B (Tracker.BirthModel): base = the tracker's streak to BirthFrames (above); pmb = countable_pmb.h, the tracker only associates.
     tp.death_frames     = std::numeric_limits<int>::max();   // never retire by occlusion (see countable_config.h)
     tp.birth_min_sep_m  = cfg_.tracker_birth_min_sep_m;
     tp.multi_det_per_track = true;   // fuse multiple ZED slices of one bed (one belief update per slice)
@@ -289,10 +292,13 @@ void SpecificWorker::run_instance_tracker()
             {
                 const auto cloud = slice_cloud(pkt, i);
                 const float cand_plaus = rc::CountableBelief::candidate_plausibility(cloud, plaus_p);
-                dv.birth_evidence *= cand_plaus;
+                // pmb: the shape (height) evidence and the label prior are NOT in a candidate's r — FD1's false rate holds the label
+                // confusion, and the class factor carries the shape after birth (review I6: counted once). base keeps its weighting.
+                if (not cfg_.pmb_birth())
+                    dv.birth_evidence *= cand_plaus;
                 if (cfg_.countable_filter_log)
-                    std::print("[{}-filter] birth cand slice={} plaus={:.3f} → birth_ev={:.3f}\n",
-                               cfg_.concept_class, i, cand_plaus, dv.birth_evidence);
+                    std::print("[{}-filter] birth cand slice={} plaus={:.3f} → birth_ev={:.3f}{}\n",
+                               cfg_.concept_class, i, cand_plaus, dv.birth_evidence, cfg_.pmb_birth() ? " (pmb: not applied)" : "");
             }
             // ROOM ENVELOPE. A bed occupies room INTERIOR; a detection at or beyond the layout boundary is
             // already accounted for by the room model (masonry / the space beyond), so it must not read as
@@ -378,7 +384,7 @@ void SpecificWorker::run_instance_tracker()
         std::print("{}: [tracker] births {} — room {} {}\n", cfg_.agent_name, hold ? "HELD" : "released", room_node_id_,
                    hold ? "has no outline yet (or is still a proto)" : "outline arrived");
     births_held_ = hold;
-    const auto res = tracker_.update(tracks, dets, hold);
+    const auto res = tracker_.update(tracks, dets, cfg_.pmb_birth() or hold);   // pmb: the tracker only associates
 
     // ── BIRTH FRAGMENT: bank this observation's cloud against the candidate it fed ────────────────────
     // Runs BEFORE the birth loop below, so a candidate promoted this cycle has the promoting frame in its
@@ -404,8 +410,11 @@ void SpecificWorker::run_instance_tracker()
     ev_g_.class_dets    = static_cast<int>(dets.size());
     ev_g_.assigned      = n_assigned;
     ev_g_.discarded     = static_cast<int>(dets.size()) - n_assigned;
-    ev_g_.births       += static_cast<int>(res.births.size());
-    ev_g_.births_cum   += static_cast<long>(res.births.size());
+    if (not cfg_.pmb_birth())
+    {   // base: the births metric keeps its old meaning, tracker promotions (review N3); pmb counts the nodes it creates (below)
+        ev_g_.births     += static_cast<int>(res.births.size());
+        ev_g_.births_cum += static_cast<long>(res.births.size());
+    }
     if (++dbg % 30 == 0 or not res.births.empty() or not res.deaths.empty())
     {
         std::print("[tracker] instances={} countable_dets={} assigned={} unassigned={} births={} deaths={}\n",
@@ -437,8 +446,30 @@ void SpecificWorker::run_instance_tracker()
     // decision; the model is seeded with the detection XY alone, because cold-start geometry is owned by
     // run_inference's lazy snap and seeding it from the burst measurably hurt (see the ★ note there).
     // ltom recall candidates, read once per cycle; a candidate taken by a birth leaves the list (take once).
+    // The births of this cycle, either arm. pmb (countable_pmb.h): the masks no node explains update the undetected intensity and the
+    // candidate Bernoullis; a candidate whose r passes ½ (★the flagged Bayes decision) is born at its mean. base: the tracker's streak.
+    struct BirthReq { int det; Eigen::Vector3f c; std::optional<rc::countable::pmb::Promotion> pmb; std::uint64_t cand_id = 0; };
+    std::vector<BirthReq> births;
+    if (cfg_.pmb_birth())
+    {
+        if (not hold)
+            for (const auto& pb : pmb_step(dets, res.assignment, tracks, new_observation, pkt.timestamp_ms))
+                births.push_back({pb.det, Eigen::Vector3f(pb.xy.x(), pb.xy.y(), pkt.slices[dets[pb.det].slice_index].centroid.z()), pb});
+    }
+    else
+        for (std::size_t k = 0; k < res.births.size(); ++k)
+            births.push_back({res.births[k], pkt.slices[dets[res.births[k]].slice_index].centroid, std::nullopt,
+                              k < res.birth_cand_ids.size() ? res.birth_cand_ids[k] : 0});
+    // A pmb promotion that does not become a node returns its mass to the room's intensity (review M4).
+    const auto give_back = [&](const BirthReq& b)
+    {
+        if (b.pmb)
+            if (const auto g = pmb_grids_.find(room_node_id_); g != pmb_grids_.end())
+                rc::countable::pmb::CandidateStore::give_back(g->second, *b.pmb);
+    };
+
     std::vector<rc::RecallCand> recall_cands;
-    if (not res.births.empty())
+    if (not births.empty())
     {
         std::set<std::string> live_names;
         for (const auto& n : G->get_nodes_by_type("object"))
@@ -448,15 +479,16 @@ void SpecificWorker::run_instance_tracker()
             recall_cands = rc::recall_candidates(*G, *room, cfg_.concept_class, static_cast<std::uint32_t>(G->get_agent_id()),
                                                  scene_graph_->identity_last(), live_names);
     }
-    for (std::size_t k = 0; k < res.births.size(); ++k)
+    for (const auto& b : births)
     {
-        const int d = res.births[k];
-        const Eigen::Vector3f& c = pkt.slices[dets[d].slice_index].centroid;
+        const int d = b.det;
+        const Eigen::Vector3f& c = b.c;
 
+        // base: the probation burst (pmb has none — its evidence is the candidate's r).
         std::optional<rc::Burst> burst;
-        if (cfg_.birth_frag_enabled and k < res.birth_cand_ids.size())
+        if (not b.pmb and cfg_.birth_frag_enabled and b.cand_id != 0)
         {
-            burst = birth_frag_.take(res.birth_cand_ids[k]);
+            burst = birth_frag_.take(b.cand_id);
             // LOCAL CONSISTENCY δ: observations too far apart in time are not one view of one object, so the
             // union is not a surface. The birth still stands (the streak matured) — only the cloud is dropped.
             if (burst and not rc::BirthFragment::span_ok(*burst, cfg_.birth_frag_delta_ms))
@@ -476,7 +508,7 @@ void SpecificWorker::run_instance_tracker()
             std::print("{}: [tracker] birth at ({:.2f},{:.2f}) room {} — {}\n", cfg_.agent_name, c.x(), c.y(), room_node_id_,
                        verdict == rc::room::BirthVerdict::Admit ? "inside"
                      : verdict == rc::room::BirthVerdict::Suppress ? "OUTSIDE — suppressed" : "no outline — deferred");
-            if (verdict != rc::room::BirthVerdict::Admit) continue;
+            if (verdict != rc::room::BirthVerdict::Admit) { give_back(b); continue; }
         }
 
         // ADMISSION on the whole burst. The same plausibility already applied per-frame as an evidence
@@ -521,7 +553,14 @@ void SpecificWorker::run_instance_tracker()
                 resurrect_p = pick->p;
             }
         }
-        const auto new_id = scene_graph_->create_instance_from_detection(c, room_node_id_, resurrect);
+        // pmb: the node is published with the candidate's r as its occupancy existence and as obj_exist_prob (the label prior is not
+        // multiplied in again); the first fit (this same cycle: the birth slice is assigned below) brings the prior-only covariance.
+        // base: as before (L = 0, no P at creation).
+        const float L_birth = b.pmb ? std::clamp(std::log(b.pmb->r / (1.0f - b.pmb->r)), -cfg_.existence_logodds_max, cfg_.existence_logodds_max) : 0.0f;
+        const float p_birth = b.pmb ? b.pmb->r : std::numeric_limits<float>::quiet_NaN();
+        const auto new_id = scene_graph_->create_instance_from_detection(c, room_node_id_, resurrect, p_birth);
+        if (new_id == 0) give_back(b);
+        else if (b.pmb) { ++ev_g_.births; ++ev_g_.births_cum; }   // pmb: counted once the node exists (review M4, N3)
         if (new_id != 0 and resurrect)
         {
             const auto what = std::format("uid={} p={:.3f}", resurrect->uid, resurrect_p);
@@ -531,7 +570,15 @@ void SpecificWorker::run_instance_tracker()
         if (new_id != 0 and not resurrect) born_new_ids_.insert(new_id);   // K2b: a candidate for the identity link
         if (new_id != 0)
         {
-            fitter_->note_birth(new_id, Eigen::Vector2f(c.x(), c.y()));
+            if (b.pmb)
+            {
+                fitter_->note_birth(new_id, Eigen::Vector2f(c.x(), c.y()), L_birth);
+                birth_slices_[new_id] = dets[d].slice_index;   // the first fit runs on the birth mask THIS cycle
+                std::print("{}: [pmb] BIRTH {} id={} r={:.3f} (> 1/2, the Bayes decision) L={:.2f} published P(exists)={:.3f}\n",
+                           cfg_.agent_name, cfg_.concept_class, new_id, b.pmb->r, L_birth, p_birth);
+            }
+            else
+                fitter_->note_birth(new_id, Eigen::Vector2f(c.x(), c.y()));
             // ★SENIORITY IS OBSERVED AT BIRTH, not inferred later (common/exclusion). Birth is the only moment
             // at which "who was here first" is actually seen; resolving it on some later cycle would have a
             // real bed, standing legitimately beside a real cabinet, wake up after a RESTART, find the
@@ -553,6 +600,141 @@ void SpecificWorker::run_instance_tracker()
         inst.dbg_n_zed_slices = static_cast<int>(inst.assigned_mask_idxs.size());
 }
 
+
+// A removed node's remaining existence goes back to the undetected intensity (review N5): removal is a decision, and the mass it
+// leaves (P ≈ the removal boundary) is still a belief about that place. pmb only; its PHD r·N(x̂, Σ_xy).
+void SpecificWorker::pmb_return_mass(const rc::CountableInstance& inst)
+{
+    if (not cfg_.pmb_birth() or not inst.ai2_initialized) return;
+    const auto g = pmb_grids_.find(room_node_id_);
+    if (g == pmb_grids_.end()) return;
+    const auto& st = inst.model.state();
+    const auto& S = inst.ai2_belief.covariance();
+    Eigen::Matrix2f P; P << S(0, 0), S(0, 1), S(1, 0), S(1, 1);
+    const float r = inst.p_exists();
+    if (std::isfinite(r)) g->second.add_mass({st.cx, st.cy}, P, r);
+}
+
+// ─── PMB1: existence with undetected objects (countable_pmb.h) ─────────────────────────────────────────────────────────
+// One NEW mask frame: the masks that no node explains and that sit beyond Tracker.BirthMinSepM of every node (the existing
+// anti-duplicate separation, still a gate — see the PMB1 report) feed the candidate Bernoullis; the room's undetected intensity
+// decays wherever the camera resolves it. Returns the candidates whose r passed ½ this frame.
+std::vector<rc::countable::pmb::Promotion> SpecificWorker::pmb_step(const std::vector<rc::DetectionView>& dets,
+                                                                    const std::vector<int>& assignment,
+                                                                    const std::vector<rc::TrackView>& tracks, bool new_observation,
+                                                                    std::uint64_t stamp_ms)
+{
+    namespace pmb = rc::countable::pmb;
+    if (room_node_id_ == 0 or not fitter_->has_room_polygon())
+        return {};
+    // The class's prior box and the grid's resolution (★a numerical resolution, flagged in countable_pmb.h: the prior's short side).
+    const auto [bz0, bz1] = birth_band();
+    const float prior_d = cfg_.ai2_prior_depth_m > 0.0f ? cfg_.ai2_prior_depth_m : cfg_.ai2_prior_footprint_m;   // ≤0 = square
+    const pmb::ClassBox box{cfg_.ai2_prior_footprint_m, prior_d, bz0, bz1};
+    const float cell = std::min(cfg_.ai2_prior_footprint_m, prior_d);
+    auto& grid = pmb_grids_[room_node_id_];
+    grid.set_polygon(fitter_->room_polygon(), cell);
+    if (not pmb_table_)
+    {
+        std::string why;
+        pmb_table_ = pmb::load_detection_table(cfg_.mask_pd_table_path, cfg_.concept_class, &why);   // checked at load: present
+        if (not pmb_table_) { std::print(stderr, "{}: [pmb] {}\n", cfg_.agent_name, why); return {}; }
+    }
+    pmb::Rates rates;
+    rates.pd = *pmb_table_; rates.lambda_fa = pmb_table_->clutter_rate; rates.lambda_new = cfg_.link_lambda_new;
+    if (room_node_id_ != pmb_room_)
+    {   // The old room's candidates go back into the old room's intensity (review M2). A VISIT — λ_new objects of the class arriving,
+        // the rate's own unit — is counted only when the robot has LOOKED at some other room since it last looked at this one: a
+        // latch that flaps at a door, with no mask frame evaluated elsewhere, is not a visit (review M2, fixed; no time constant).
+        if (const auto old = pmb_grids_.find(pmb_room_); old != pmb_grids_.end()) pmb_store_.recycle_all(old->second);
+        else pmb_store_.recycle_all(grid);
+        const auto seen = pmb_last_look_.find(room_node_id_);
+        const bool visit = seen == pmb_last_look_.end() or std::ranges::any_of(pmb_last_look_, [&](const auto& kv)
+                           { return kv.first != room_node_id_ and kv.second > seen->second; });
+        if (visit) grid.arrive(rates.lambda_new);
+        pmb_room_ = room_node_id_;
+        std::print("{}: [pmb] room {} entered — undetected {} expected {:.3f} (λ_new {:.2f} per visit, a GUESS) over {:.1f} m²\n",
+                   cfg_.agent_name, room_node_id_, cfg_.concept_class, grid.total(), rates.lambda_new, grid.area());
+    }
+    if (not new_observation)
+        return {};   // no new mask frame: no evidence of any kind (a repeated frame is not a new look)
+    // Elapsed time (review N1; ET1): the mask channel's own StreamClock on RAW capture stamps, intervals through the current scene-time
+    // mapping (rc::capture::SceneTime, the agent's clocks_.scene). Unknown scene time ⇒ no evidence this frame ("do nothing rather than
+    // guess", ET1). The detector correlation between this frame and the previous one is the class's MEASURED ACF at that interval.
+    const float dt_s = pmb_mask_clock_.advance(stamp_ms, clocks_.scene);
+    if (not clocks_.scene.known() or pmb_mask_clock_.last_out_of_order)
+        return {};
+    rates.acf = &cfg_.look_acf;
+    rates.rho = (dt_s > 0.0f and cfg_.look_acf.valid()) ? float(cfg_.look_acf(dt_s)) : 0.0f;   // −1 (first frame) ⇒ no previous: independent
+    pmb_last_look_[room_node_id_] = ++pmb_look_seq_;
+
+    // The camera this frame (room frame; ts 0 on the main thread, the InnerEigen ownership rule in CLAUDE.md).
+    pmb::View v;
+    const auto sensor = zed_sensor_model();
+    if (not sensor.complete() or not inner_eigen_)
+        return {};
+    v.hfov = sensor.hfov_rad;
+    // The known furniture blocks the line of sight (occlusion HOLDS, review I7): this class's own instances and every other
+    // concept's claims, with their vertical bands (a claim with no height blocks every band).
+    for (const auto& [id, inst] : fitter_->instances())
+    {
+        const auto& st = inst.model.state();
+        const rc::geom::Footprint fp{st.cx, st.cy, st.w, st.h, st.yaw};
+        const auto cn = rc::geom::corners(fp);
+        const auto span = inst.ai2_belief.params().span();
+        v.occluders.push_back({{cn[0], cn[1], cn[2], cn[3]}, span.z0(st.countable_height), st.countable_height});
+    }
+    std::vector<pmb::Confuser> confusers;
+    for (const auto& cl : foreign_claims_)
+    {
+        const auto cn = rc::geom::corners(cl.fp);
+        v.occluders.push_back({{cn[0], cn[1], cn[2], cn[3]}, cl.z0, cl.z1});
+        // The class-confusion term: another concept's object this detector reads as this class (FD1's counts, in the table). The
+        // claim's class is its node-name prefix (the fleet's naming, "<class>_<n>"). A mask on it lands anywhere on its footprint.
+        const auto us = cl.node.rfind('_');
+        if (us == std::string::npos) continue;
+        const auto it = pmb_table_->confusion.find(cl.node.substr(0, us));
+        if (it == pmb_table_->confusion.end()) continue;
+        const float c = std::cos(cl.fp.yaw), sn = std::sin(cl.fp.yaw);
+        Eigen::Matrix2f Rm; Rm << c, -sn, sn, c;
+        const Eigen::Matrix2f S = Rm * Eigen::Vector2f(cl.fp.w * cl.fp.w / 12.0f, cl.fp.h * cl.fp.h / 12.0f).asDiagonal() * Rm.transpose();
+        confusers.push_back({cl.id, {cl.fp.cx, cl.fp.cy}, S, cl.fp.w, cl.fp.h, cl.z0, cl.z1, it->second.p, it->second.rho});
+    }
+    const auto T = rc::cached_rt(inner_eigen_, rc::room::current_room_frame(*G), "zed", 0);
+    if (not T.has_value())
+        return {};
+    v.cam = {static_cast<float>((*T)(0, 3)), static_cast<float>((*T)(1, 3))};
+    v.heading = static_cast<float>(std::atan2((*T)(1, 1), (*T)(0, 1)));   // the camera's +Y is its optical axis (countable_projection.cpp)
+
+    std::vector<pmb::Det> pd;
+    std::vector<int> det_of;
+    const float var = cfg_.tracker_detection_noise_m * cfg_.tracker_detection_noise_m;
+    for (int d = 0; d < static_cast<int>(dets.size()); ++d)
+    {
+        // pmb: no BirthMinSepM gate (review M6, Fable Q11): a mask the tracker's gate left unassigned competes in the association
+        // likelihood, where every node explains it in proportion to r P_D N (Known below) — not dropped while the intensity decays.
+        if (assignment[d] >= 0 or not dets[d].birthable) continue;
+        pd.push_back({dets[d].xy, dets[d].xy_var >= 0.0f ? dets[d].xy_var : var, dets[d].birth_evidence, dets[d].slice_index});
+        det_of.push_back(d);
+    }
+    const float before = grid.total();
+    // Every node competes for the masks its gate left out (countable_pmb.h, Known): its cov from the tracker's view, its P(exists).
+    std::vector<pmb::Known> known;
+    for (const auto& t : tracks)
+    {
+        float r = 1.0f;
+        if (const auto it = fitter_->instances().find(t.id); it != fitter_->instances().end()) r = it->second.p_exists();
+        known.push_back({t.xy, t.has_cov ? t.cov : Eigen::Matrix2f::Zero(), std::isfinite(r) ? std::clamp(r, 0.0f, 1.0f) : 1.0f});
+    }
+    auto res = pmb_store_.step(pd, grid, v, box, rates, cfg_.tracker_gate_mahalanobis, known, confusers, dt_s);
+    for (auto& p : res.promoted) p.det = det_of[p.det];   // back to the caller's detection index
+    ++pmb_frames_;
+    if (not res.promoted.empty() or res.created > 0 or pmb_frames_ % 50 == 0)
+        std::print("{}: [pmb] room {} undetected {} {:.3f} -> {:.3f} | view {:.1f} m² κ {:.4f}/m² | masks {} candidates {} (+{} new, {} recycled) | births {}\n",
+                   cfg_.agent_name, room_node_id_, cfg_.concept_class, before, grid.total(), res.view_area, res.kappa,
+                   pd.size(), pmb_store_.candidates().size(), res.created, res.recycled, res.promoted.size());
+    return res.promoted;
+}
 
 // ─── The class factor of existence: "is this really a <class>?" ────────────────────────────────────
 
@@ -641,6 +823,7 @@ void SpecificWorker::apply_class_factor()
     {
         std::print("{}: [{}-class] removing id={} — its shape is argued against as a {} "
                    "(or it is out-competed by a stronger one)\n", cfg_.agent_name, cfg_.concept_class, id, cfg_.concept_class);
+        if (const auto it = fitter_->instances().find(id); it != fitter_->instances().end()) pmb_return_mass(it->second);
         retire_instance(id);
     }
 }

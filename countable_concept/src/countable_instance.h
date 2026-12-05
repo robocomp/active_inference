@@ -247,7 +247,18 @@ struct CountableInstance
     rc::exist::RemovalDebounce class_debounce;
     float class_lambda       = 0.0f;
     int   class_seen_frames  = -1;
-    float p_exists() const { return rc::countable::existence_product(existence, class_belief); }   // the product
+    // PMB1 round 2: a node born by countable_pmb.h carries the detector's per-class label confusion in its occupancy already (FD1's
+    // false rate counts a mask of class c on a non-c object as false), so the class factor contributes only its EVIDENCE, the
+    // shift of L_cls from its prior logit(π_cls): P = σ(L_occ + L_cls − logit π). At birth that is exactly r. An instance not born
+    // here (restart, external node) keeps the product. label_prior_L is logit(π_cls), set with class_belief.
+    bool  label_in_occupancy = false;
+    float label_prior_L      = 0.0f;
+    float p_exists() const
+    {
+        if (label_in_occupancy)
+            return 1.0f / (1.0f + std::exp(-(existence.logodds() + class_belief.logodds() - label_prior_L)));
+        return rc::countable::existence_product(existence, class_belief);   // the product
+    }
     // Verification-gated removal (active-inference): a predicted-visible-but-absent observation from a view that
     // CANNOT resolve the bed (far / peripheral / edge-on) does NOT vote removal — it raises this decayed
     // go-VERIFY surprise. When it crosses existence_verify_surprise, wants_verification arms the epistemic planner

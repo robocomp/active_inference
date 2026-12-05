@@ -468,7 +468,7 @@ struct CountableConfig
     std::string mesh_path;
     std::string look_attrs = "table";   // Concept.LookAttrs: the typed attribute family of the controller's look contract (table | chair)
     bool  appearance_enabled = false;   // Concept.AppearanceEnabled: colour belief → mesh_color_rgb, color_name, color_prob
-    bool  publish_exist_prob = false;   // Concept.PublishExistProb: obj_exist_prob = P(exists) (ltom, language_agent, controller)
+    bool  publish_exist_prob = false;   // Concept.PublishExistProb: obj_exist_prob = P(exists) (always on with BirthModel pmb)
     bool  thumbnails_enabled = false;   // Concept.ThumbnailsEnabled: the best crop per viewing angle on "<class>_thumbs" (ltom)
     bool  approach_enabled = false;     // Concept.ApproachEnabled: the pragmatic aff_<name>_approach (object_approach.h)
     bool  epistemic_offer_enabled = true;   // Concept.EpistemicOfferEnabled: false = no viewpoint offer (AuRo C3(b) comparison arm)
@@ -477,7 +477,14 @@ struct CountableConfig
     float link_pi_gone = 0.10f;         // Tracker.LinkPiGone — per-visit P(a remembered object left the room)
     float link_lambda_new = 0.10f;      // Tracker.LinkLambdaNew — per-visit rate of a NEW object arriving
     float ghost_evidence_gain = 0.15f;  // Tracker.GhostEvidenceGain — |ΔL| per look at a ghost's spot (the legacy chair's Existence.EvidenceGain, ported unchanged)
-    int   tracker_birth_frames      = 8;      // frames a mask must stay unexplained before spawning a bed
+    // BIRTH A/B (Tracker.BirthModel, default "base"). base: the tracker's streak to tracker_birth_frames. pmb (countable_pmb.h): a
+    // candidate's r from the undetected intensity (Tracker.LinkLambdaNew per visit, decayed by looking) against the MEASURED detector
+    // (Model.MaskDetectionTable: the P_D-by-visibility table, ρ, the residual clutter and the class confusions; no default), node
+    // at r > ½. Both rates are in-sample, flagged.
+    std::string birth_model = "base";
+    int   tracker_birth_frames      = 8;      // base: frames a mask must stay unexplained before spawning an instance
+    std::string mask_pd_table_path;           // pmb: Model.MaskDetectionTable
+    bool pmb_birth() const { return birth_model == "pmb"; }
     // FUSED BIRTH (EXPERIMENTAL, off by default): let residual-grid SURPRISE MASS under a detection accelerate its
     // birth. Per frame a detection contributes birth_evidence = 1 + gain·(m/(m+ref)) toward the birth_frames
     // boundary, where m = residual mass within radius of the detection (birth_surprise_probe.h). A CORROBORATED

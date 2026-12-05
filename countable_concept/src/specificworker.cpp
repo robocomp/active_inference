@@ -603,7 +603,8 @@ void SpecificWorker::compute()
         existence_->set_scene_time(clocks_.scene);
         existence_->update_and_remove(*fitter_, lidar_ingestor_.get(), fresh_masks, fresh_sweep, mask_stamp, sweep_stamp, ev_g_,
             [this](std::uint64_t id, const rc::CountableInstance& inst)
-            {   // shadow-mode death record (§4.2) — p_detect here says whether this was a CONFIDENT
+            {   pmb_return_mass(inst);   // pmb: the removed node's mass back to the undetected intensity (review N5)
+                // shadow-mode death record (§4.2) — p_detect here says whether this was a CONFIDENT
                 // disconfirmation (a real phantom) or a weak one (more likely our own removal bug)
                 log_phantom_event("DEATH", id, inst.node_name,
                                   inst.model.state().cx, inst.model.state().cy, &inst,
@@ -743,6 +744,15 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
             G->add_or_modify_attrib_local<pos_y_att>(n_mut, rpy +  50.f);
             G->update_node(n_mut);
         }
+    }
+
+    // BM1: a node born this cycle takes its birth mask now, so it is published with the prior-only covariance (class priors +
+    // this first mask through the birth placement) in the same cycle as its P(exists). Consumed once.
+    if (const auto bs = birth_slices_.find(node.id()); bs != birth_slices_.end())
+    {
+        if (std::ranges::find(inst.assigned_mask_idxs, bs->second) == inst.assigned_mask_idxs.end())
+            inst.assigned_mask_idxs.push_back(bs->second);
+        birth_slices_.erase(bs);
     }
 
     ++inst.processed_cycles;

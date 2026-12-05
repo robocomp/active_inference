@@ -8,6 +8,7 @@
 #include "countable_config.h"
 #include "countable_belief.h"   // CountableEngineModel::kProportions (K2a-L)
 #include "countable_sections.h"   // rc::refuse_pre_countable_config
+#include "countable_pmb.h"   // rc::countable::pmb::rates_valid, load_detection_table (PMB1)
 #include "countable_config_error.h"   // rc::CountableConfigError — every refusal below throws it (main exits non-zero)
 
 #include "../../common/config_report/config_read.h"   // rc::cfg::Reader (SHARED)
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <format>
 #include <print>
 
@@ -429,7 +431,7 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
                                                out.agent_name, out.look_attrs));
     out.appearance_enabled = getb("Concept.AppearanceEnabled", false,
             "colour belief from the assigned ZED masks → mesh_color_rgb, color_name, color_prob (display + names; never the fit)");
-    out.publish_exist_prob = getb("Concept.PublishExistProb", false, "publish obj_exist_prob = P(exists) = occupancy x class");
+    out.publish_exist_prob = getb("Concept.PublishExistProb", false, "publish obj_exist_prob = P(exists) = occupancy x class (always on with Tracker.BirthModel = pmb)");
     out.thumbnails_enabled = getb("Concept.ThumbnailsEnabled", false,
             "keep the best retina crop per viewing angle and publish them on the <class>_thumbs node (ltom)");
     out.approach_enabled = getb("Concept.ApproachEnabled", false, "offer the pragmatic approach affordance aff_<name>_approach");
@@ -442,8 +444,34 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     out.link_lambda_new = getf("Tracker.LinkLambdaNew", 0.10f, "identity link: per-visit rate of a NEW object arriving (a GUESS)");
     out.ghost_evidence_gain = getf("Tracker.GhostEvidenceGain", 0.15f,
             "changed object: |dL| per look at a remembered spot's ghost (the legacy chair's Existence.EvidenceGain, ported unchanged)");
+    // BIRTH A/B (review fix round 1, owner: merge before the live pilot proves PMB). base = the classic tracker streak to
+    // Tracker.BirthFrames (the graded tree); pmb = existence with undetected objects (countable_pmb.h). Default base.
+    out.birth_model = gets("Tracker.BirthModel", "base", "birth: base (tracker streak to BirthFrames) | pmb (undetected intensity, node at r > 1/2)");
+    if (out.birth_model != "base" and out.birth_model != "pmb")
+        throw CountableConfigError(std::format("{}: ★ Tracker.BirthModel = \"{}\": base or pmb — refusing to start\n", out.agent_name, out.birth_model));
     out.tracker_birth_frames     = geti("Tracker.BirthFrames", 8,
-            "frames a mask must stay unexplained before spawning a bed");
+            "base birth only: frames a mask must stay unexplained before spawning an instance");
+    // ★The table's default location is INSTALL-relative (review N6): next to the binary, <exe>/../../common/concept_manifest/, so a
+    // pmb agent finds it whatever its cwd. A configured path is taken as given.
+    out.mask_pd_table_path = gets("Model.MaskDetectionTable", "",
+            "pmb birth only — the measured P_D-by-visibility table, ρ, residual clutter and class confusions (round 3; IN-SAMPLE); empty = next to the binary");
+    if (out.mask_pd_table_path.empty())
+    {
+        std::error_code ec;
+        const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+        out.mask_pd_table_path = (ec ? std::filesystem::path("..") : exe.parent_path() / ".." / "..")
+                                 / "common" / "concept_manifest" / "mask_pd_by_visibility.csv";
+    }
+    if (out.birth_model == "pmb")
+    {
+        std::string why;
+        const auto t = rc::countable::pmb::load_detection_table(out.mask_pd_table_path, out.concept_class, &why);
+        if (not t)
+            throw CountableConfigError(std::format("{}: ★ PMB birth needs the measured detection table: {} — refusing to start\n", out.agent_name, why));
+        if (not rc::countable::pmb::rates_valid(t->clutter_rate))
+            throw CountableConfigError(std::format("{}: ★ the detection table {} has no residual clutter rate for '{}' — refusing to start\n",
+                                                   out.agent_name, out.mask_pd_table_path, out.concept_class));
+    }
     out.birth_fusion             = getb("Tracker.BirthFusion", false,
             "FUSED BIRTH (EXPERIMENTAL, off by default): let residual-grid SURPRISE MASS under a detection accelerate its birth");
     out.birth_fusion_gain        = getf("Tracker.BirthFusionGain", 6.0f,
