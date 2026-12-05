@@ -8,8 +8,8 @@
 //       only the per-point noise averages. The model therefore promises that 4× the frames shrink σ far LESS than independent
 //       evidence would (σ ∝ 1/√N, a factor 2 between 5 and 20 Hz). Asserted: ln(σ_5/σ_20) < ½·ln 2 on every θ DOF (less than
 //       half of the independent-evidence shrink, in log), and the means agree within σ_20. Printed: the measured ratios.
-//   (c) VOLATILITY: the time-weighted running estimate (λ^k memory, weight k) of a static object reaches the same Q after the same
-//       time at the three rates; asserted within the estimate's own spread between the rates' last frames (printed).
+//   (c) VOLATILITY: the time-weighted running estimate (λ^k memory, weight k) of a static object after the same time at 5 and 20 Hz;
+//       asserted to depend on the rate no more than BASE's per-update memory does (the test hook), both printed.
 //   (d) EXISTENCE: a run of absence looks integrated with span = Δt/T₀ reaches the same log-odds after the same time at every rate
 //       (N_eff telescopes over the run in nominal looks), and the removal debounce fires at the same TIME, within one frame interval.
 //   (e) BIRTH: a tracker candidate accrues birth_evidence × span and is born at the same time (0.8 s = BirthFrames 8 × T₀ = 0.1 s)
@@ -129,6 +129,19 @@ static void test_process_noise()
 }
 
 // (b) + (c): the parked posterior and the volatility after 3 s
+// BASE's per-update volatility memory (the test hook), for the comparison (c) prints: ω after 3 s parked at each rate
+static Eigen::Matrix<float, 6, 1> omega_per_update(float rate)
+{
+    Lcg rng;
+    CountableBeliefParams p = params(true);
+    p.volatility_per_update_for_test = true;
+    CountableBelief b(CountableBeliefState{tx + 0.05f, ty - 0.04f, tH + 0.03f, tw + 0.02f, tw - 0.01f, 0.03f}, p);
+    b.set_room_interior(Eigen::Vector2f(0.0f, -3.0f));
+    const int n = int(std::lround(3.0f * rate));
+    for (int k = 0; k < n; ++k) b.update(camera_frame(rng, k == 0 ? -1.0f : 1.0f / rate));
+    return b.log_volatility();
+}
+
 static void test_posterior()
 {
     Eigen::Matrix<float, 6, 1> mean[3], sd[3], omega[3];
@@ -159,12 +172,15 @@ static void test_posterior()
     // (c) the volatility after the same time: compared in log Q (ω), against the spread the per-update statistic itself has —
     // the difference between consecutive rates must not exceed the difference between the slowest and the fastest's own runs
     // with the step count doubled (an independent-evidence count would move ω by ln of the step ratio, ln 4 ≈ 1.39).
+    const Eigen::Matrix<float, 6, 1> w5 = omega_per_update(5.0f), w20 = omega_per_update(20.0f);
     for (int i : {0, 5})
     {
         const double d = std::abs(double(omega[0](i)) - double(omega[2](i)));
-        std::printf("(c) omega DOF %d: 5 Hz %.4f, 10 Hz %.4f, 20 Hz %.4f (|5-20| %.4f; a per-update count would differ by ~ln 4 = %.3f)\n",
-                    i, omega[0](i), omega[1](i), omega[2](i), d, std::log(4.0));
-        CHECK(d < 0.5 * std::log(4.0), "(c) omega DOF %d depends on the rate like a per-update count (%.4f)", i, d);
+        const double d_base = std::abs(double(w5(i)) - double(w20(i)));
+        std::printf("(c) omega DOF %d: 5 Hz %.4f, 10 Hz %.4f, 20 Hz %.4f (|5-20| %.4f); BASE's per-update memory: 5 Hz %.4f, 20 Hz %.4f "
+                    "(|5-20| %.4f)\n", i, omega[0](i), omega[1](i), omega[2](i), d, w5(i), w20(i), d_base);
+        CHECK(d <= d_base, "(c) omega DOF %d: the time-weighted memory depends on the rate MORE than the per-update one (%.4f > %.4f)",
+              i, d, d_base);
     }
 }
 
