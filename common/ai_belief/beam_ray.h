@@ -1019,6 +1019,7 @@ inline bool beam_ray_term(std::span<const BeamPart> parts, std::span<const doubl
     const double zd = d / sigma, pi = Phi_upper(zd), F0 = Phi_upper(s0 / sigma);
     const double St0 = st.pdf(-rho), G0 = st.cdf(-rho);
     double A = St0 * F0, B = G0 * F0;
+    double pi_rule = F0;   // the hit mass ON THE RULE A and B are integrated with (the atom here, each panel's rule mass below)
     VecT dA = VecT::Zero(), dB = VecT::Zero();
     if constexpr (Deriv)
     {
@@ -1209,6 +1210,7 @@ inline bool beam_ray_term(std::span<const BeamPart> parts, std::span<const doubl
                 g0 = g1 + 1;
             }
         }
+        pi_rule += mass;
         if (diag)
         {
             diag->panel_mass_rule.push_back(mass);
@@ -1263,7 +1265,14 @@ inline bool beam_ray_term(std::span<const BeamPart> parts, std::span<const doubl
         const double eb = tbar - rho, c2 = st.c * st.c;
         const double V = (1.0 + eb * eb / c2) / st.p0 + var_t;
         const double p = a_ref * pa;
-        const double r_member = m * A / p, o_front = a_ref * B / (m * A + a_ref * pi);
+        // o = (1 − m)p_pass·B/(m·A + (1 − m)p_pass·π) is the front share of the hit mass, in [0, 1] because G ≤ 1 makes B ≤ π —
+        // on ONE measure. B is the panel quadrature of G·φ·μ while π here was the exact Φ̄(z_d): in the far tail (π ~ 1e-5) the rule
+        // overshoots the exact mass by up to 50 %, o reached 1.48, (1 − o)·I_d went NEGATIVE and the channel information turned
+        // indefinite (733 rays on one nightstand replay; the joint P lost positive-definiteness and the belief re-seeded:
+        // "DEGENERATE joint P", MC1 round 3). The share is taken on the rule that integrated B: π_rule = the atom + Σ the panels'
+        // rule masses, so B ≤ π_rule holds term by term and the curvature is PSD as the spec states. B = 0 (the rule saw no front
+        // mass, π_rule possibly 0 too) is o = 0, the value the exact-π form gave there (no 0/0). Energy and gradient untouched.
+        const double r_member = m * A / p, o_front = B > 0.0 ? a_ref * B / (m * A + a_ref * pi_rule) : 0.0;
         // the edge information, fully observed form (spec 7c.8 rev 3.3.9): I_d = (φ(z_d)/σ_s)²·[1/π + 1/(1 − π)], the Fisher
         // information of the hit/miss outcome. π = Φ̄(z_d) and 1 − π = Φ̄(−z_d), both from the log upper tail, so neither
         // 1/π nor 1/(1 − π) is formed by cancellation (π near 0 or 1).

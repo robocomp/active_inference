@@ -1156,6 +1156,59 @@ static void largest_curvature_printed()
     CHECK(std::isfinite(best));
 }
 
+// ─── the far tail is PSD (MC1 round 3 step 1, 56fda939; FX2 "Beam fix") ───────────────────────────────────────────────────
+// Rays that pass OUTSIDE the body in the far tail (here mostly OVER the top of the golden nightstand, 2.6-5.2 σ_s, labelled off).
+// There π = Φ̄(z_d) is tiny and the panel quadrature of B overshot the EXACT π: the front share o = (1 − m)p_pass·B/(m·A + (1 −
+// m)p_pass·π) went above 1, (1 − o)·I_d negative, the single-ray information INDEFINITE — the "DEGENERATE joint P" re-seed on the
+// nightstand replays. With π on the same rule as B (π_rule), o ≤ 1 term by term and every single-ray information matrix is PSD.
+// Five rays found by a random search against the pre-fix header (λ_min/λ_max −3.4e-3 … −1.4e-2 there), then a seeded random scan
+// of 40000 draws about the same body, the ~10800 that pass outside it kept (pre-fix: 11 indefinite; post-fix: none).
+static void far_tail_is_psd()
+{
+    const Vec6 th(0.30, -0.255, 0.62, 0.51, 0.51, 0.0);   // the golden nightstand
+    const auto P = parts_of(th);
+    const auto cfg = make_cfg();
+    const auto rel_min_eig = [&](const Eigen::Vector3d& o, const Eigen::Vector3d& e, double m)
+    {
+        bm::BeamRays R; R.origin = o; R.endpoints = {e}; R.m = {m};
+        Mat6 W = Mat6::Zero(); Vec6 g = Vec6::Zero(); double E = 0.0;
+        bm::accumulate_beam_rays<6>(P, R, cfg, W, g, &E);
+        const Eigen::SelfAdjointEigenSolver<Mat6> es(0.5 * (W + W.transpose()));
+        return es.eigenvalues().minCoeff() / std::max(1.0, es.eigenvalues().maxCoeff());
+    };
+    const std::array<std::array<double, 6>, 5> found{{
+        {-2.5319, 1.5380, 0.8608, 0.1175, -0.0193, 0.6769}, {0.4982, 0.3586, 1.0090, 0.1475, 0.0672, 0.7570},
+        {0.4526, -2.1042, 1.1976, 0.0579, -0.2393, 0.6977}, {0.6463, 1.4346, 0.8025, 0.3778, -0.1024, 0.6821},
+        {-1.2362, -0.5130, 1.0314, -0.0319, -0.1207, 0.7637}}};
+    double worst = 0.0;
+    for (const auto& r : found)
+    {
+        const double rel = rel_min_eig({r[0], r[1], r[2]}, {r[3], r[4], r[5]}, kMOff);
+        worst = std::min(worst, rel);
+        CHECK(rel >= -1e-9);
+    }
+    std::mt19937_64 rng(7);
+    std::uniform_real_distribution<double> U(0.0, 1.0);
+    int n = 0, n_bad = 0;
+    for (int k = 0; k < 40000; ++k)
+    {
+        const double az = U(rng) * 2.0 * std::numbers::pi, r0 = 0.5 + 3.5 * U(rng);
+        const Eigen::Vector3d o(th(0) + r0 * std::cos(az), th(1) + r0 * std::sin(az), 0.2 + U(rng));
+        const Eigen::Vector3d tgt(th(0) + (U(rng) - 0.5) * (th(3) + 0.2), th(1) + (U(rng) - 0.5) * (th(4) + 0.2), U(rng) * (th(2) + 0.15));
+        const Eigen::Vector3d u = (tgt - o).normalized();
+        if (bm::closest_approach(P[0], o, u, kRhoMax, nullptr) <= 0.0) continue;   // passes OUTSIDE only
+        const double rho = std::min((tgt - o).norm() + (U(rng) < 0.5 ? 0.0 : 3.0 * U(rng)), kRhoMax - 0.1);
+        const double rel = rel_min_eig(o, o + rho * u, U(rng) < 0.5 ? kMOn : kMOff);
+        ++n;
+        if (rel < -1e-9) ++n_bad;
+        worst = std::min(worst, rel);
+    }
+    std::printf("far_tail_is_psd  5 found rays + %d scanned rays outside the nightstand: %d indefinite (worst lambda_min/lambda_max "
+                "%.3e)\n", n, n_bad, worst);
+    CHECK(n > 0);
+    CHECK(n_bad == 0);
+}
+
 // ─── cost ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 static void cost_one(const char* name, const Vec6& th, const BedSpec& b, bm::BeamRays R)
 {
@@ -1266,6 +1319,7 @@ int main(int argc, char** argv)
     sensor_inside_part_is_finite();
     parallel_ray_is_finite();
     largest_curvature_printed();
+    far_tail_is_psd();
     cost();
     continuity_box();
     headboard_continuity();
