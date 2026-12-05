@@ -1,39 +1,39 @@
-// elapsed_time_test — ET1: every per-step quantity of the object engine runs on CAPTURE time, not on a cycle count.
+// elapsed_time_test — ET1: every per-step quantity of the object engine runs on SCENE time, not on a cycle count.
 //
-// Fix round 1 (owner rulings 12-05): one clock (capture time, sim time under Webots at any real-time factor); a look is worth its
-// share of N_eff under the mask detector's MEASURED frame correlation (AR(1), T_c = −Δt_m / ln ρ; common/capture_clock); the
-// first look counts by the same model. Cases:
-//   (a) PROCESS NOISE: the same predicted covariance after the same capture time at 5/10/20 Hz, persistent and legacy paths.
-//   (b) POSTERIOR: a parked static nightstand for 3 s at 5/10/20 Hz. The tolerance, stated (review M2): the model splits a frame's
-//       information into the common-mode latent b_cam (carried at ρ = 1 while parked: repeated frames add NOTHING to it) and the
-//       per-point noise (independent per frame: it DOES count frames — the posterior's per-point part is NOT yet on elapsed time,
-//       an open model inconsistency recorded in the ET1 report). The two hypotheses predict ln(σ₅/σ₂₀) = 0 (all saturated) and
-//       ln 2 (all independent); the check is which one the model is nearer, ln(σ₅/σ₂₀) < ½ ln 2 — a decision between the two
-//       hypotheses, not a fitted bound. The means agree within σ₂₀.
-//   (c) VOLATILITY: ω after the same time at 5 and 20 Hz. The rate-free memory predicts Δω = 0, a per-update memory ln 4 (the step
-//       ratio); the check is the same decision, |Δω| < ½ ln 4.
-//   (d) EXISTENCE / (e) BIRTH: the worker's own per-tick plumbing (countable_elapsed.h: AgentClocks, LookSpan) at 5/10/20 Hz,
-//       ±20 % jitter, alternating 50/150 ms, a 2 s stall and a real-time factor of 0.5: birth (one threshold) and removal (two in
-//       sequence: L's boundary, then the debounce) happen at the same CAPTURE time as the steady 10 Hz stream within one capture
-//       interval of the stream under test per threshold (an event can only fall on a frame), and exactly the same at
-//       RTF 0.5; the cooldown (200 nominal periods) expires at 20 capture-seconds at both RTFs. The look after a stall is worth
-//       more than an ordinary frame and less than one independent look.
-//   (g) STALE AGING (review M5): BeliefClock + SceneClock with 10 Hz frames, 50 ms latency, 20 Hz ticks, 20 Hz LiDAR stamps and a
-//       1 s mask stall, at RTF 1 and 0.5: the predicted + aged capture time equals the elapsed capture time (nothing counted twice
-//       or lost), and a persistent belief aged through the same sequence has the covariance of one predict over the total.
-//   (f) NOMINAL RATE = BASE: span 1 is the integer existence form bit for bit; dt_s = T₀ predicts as one nominal period.
-// Synthetic only (no worlds/, no dumps). Run: ./elapsed_time_test
+// Rulings 12-05 (fix rounds 1-2): one clock — scene time, the producer's WALL capture stamps mapped through its sim rate
+// (common/capture_clock: SceneTime); a look is worth the N_eff it raises under the mask detector's MEASURED within-cell ACF
+// (LookAcf/LookHistory; the ACF is not exponential, so no tanh); one history per object per channel. Cases:
+//   (a) PROCESS NOISE: the same predicted covariance after the same scene time at 5/10/20 Hz, persistent and legacy paths.
+//   (b) POSTERIOR: a parked static nightstand for 3 s at 5/10/20 Hz; ln(σ₅/σ₂₀) < ½ ln 2 (the decision between "repeats add nothing"
+//       and "every frame independent"); the means agree within σ₂₀. The w/h ratios are PINNED at their recorded values: the
+//       per-point likelihood still counts frames — an open inconsistency on the owner list.
+//   (c) VOLATILITY: |Δω| between 5 and 20 Hz < ½ ln 4 (rate-free 0 vs a per-update memory's ln 4).
+//   (d/e) EXISTENCE / BIRTH through the worker's own clocks and the shared tracker (per-candidate looks), on the chair's measured
+//       ACF, at 5/10/20 Hz, ±20 % jitter, alternating 50/150 ms, a 2 s stall, and RTF 0.5 (producer wall stamps, (wall, sim) twist
+//       samples): birth within one capture interval and removal within two (two thresholds) of steady 10 Hz; identical in scene
+//       time at RTF 0.5; the cooldown expires at 20 scene-s.
+//   (j) SPARSE LOOKS: chair looks 1 s apart are not born on the second look (round 1's AR(1) did); the look they are born on printed.
+//   (h) PER-CHANNEL (N1): mask (150 ms latency) and LiDAR (20 ms) interleaved in arrival order: the mask channel's evidence equals
+//       the mask-only run; StreamClock tells a repeat from an out-of-order stamp.
+//   (g) STALE AGING: BeliefClock + SceneTime, 50 ms latency, 20 Hz ticks, a 1 s stall, RTF 1 and 0.5: predicted + aged = elapsed
+//       scene time; (i) the mask dead with the LiDAR down: odometry stamps alone keep scene time, and Σ, moving.
+//   (f) NOMINAL RATE = BASE: span 1 is the integer existence form bit for bit; dt_s = T₀ predicts as one nominal period; at steady
+//       T₀ every look is one nominal look under the measured ACF.
+// Synthetic, plus the in-sample ACF table (common/concept_manifest/mask_acf_by_time.csv). No worlds/. Run: ./elapsed_time_test
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <string>
+#include <cstdlib>
 #include <optional>
 #include <vector>
 #include <Eigen/Dense>
 #include "countable_belief.h"
 #include "countable_elapsed.h"
 #include "../../common/capture_clock/capture_clock.h"
+#include "../../common/capture_clock/mask_detection_table.h"
 #include "../../common/existence_belief/existence_belief.h"
 #include "../../common/instance_tracker/instance_tracker.h"
 
@@ -163,6 +163,10 @@ static void test_posterior()
         const double lr = std::log(double(sd[0](i)) / double(sd[2](i)));
         std::printf("(b) DOF %d: ln(sd_5/sd_20) = %+.4f (saturated 0, independent %.4f)\n", i, lr, std::log(2.0));
         CHECK(lr < half_indep, "(b) DOF %d: nearer the independent-evidence hypothesis (ln ratio %.4f >= %.4f)", i, lr, half_indep);
+        // ⚠ OPEN INCONSISTENCY, pinned (owner list; ET1 fix round 2 (d)): the per-point likelihood still counts frames, so w and h
+        // shrink with the frame rate. Recorded values, exact to the print; a change in EITHER direction must show here.
+        if (i == 3) CHECK(std::abs(lr - 0.1330) < 5e-4, "(b) PINNED w: ln(sd_5/sd_20) moved to %.4f (recorded 0.1330)", lr);
+        if (i == 4) CHECK(std::abs(lr - 0.1277) < 5e-4, "(b) PINNED h: ln(sd_5/sd_20) moved to %.4f (recorded 0.1277)", lr);
         for (int r : {0, 1})
             CHECK(std::abs(mean[r](i) - mean[2](i)) < sd[2](i), "(b) DOF %d: mean at %.0f Hz %.5f vs 20 Hz %.5f (> sd %.5f)", i,
                   kRates[r], mean[r](i), mean[2](i), sd[2](i));
@@ -177,21 +181,35 @@ static void test_posterior()
 }
 
 // ── (d) (e): the worker's per-tick plumbing on a capture schedule ─────────────────────────────────────────────────────────────
-static const capture::LookCorrelation kChair = capture::LookCorrelation::from_lag(0.7106f, 0.159f);   // the measured chair ρ
+// The chair's MEASURED within-cell ACF (common/concept_manifest/mask_acf_by_time.csv, in-sample), as the agent loads it.
+static const capture::LookAcf& chair_acf()
+{
+    static const capture::LookAcf a = []
+    {
+        std::string why;
+        const auto la = capture::load_look_acf(ACF_CSV, "chair", kT0, &why);
+        if (not la) { std::printf("FATAL: %s\n", why.c_str()); std::exit(2); }
+        std::printf("chair ACF: %s\n", la->note.c_str());
+        return la->acf;
+    }();
+    return a;
+}
 
 struct Outcome { double t_birth = -1, t_remove = -1, t_cooldown = -1; float max_interval = 0; double looks_3s = 0; };
 
-// Captures at `cap` (capture seconds, increasing). The agent ticks at 40 Hz of WALL time (faster than every stream); capture time = wall · rtf; a frame is in
-// the packet once its capture time has passed (no latency here: (g) has it). Per tick, as the worker: the scene clock observes the
-// packet's stamp; a NEW packet advances the mask look (birth evidence, existence evaluation); the tick span counts the cooldown.
-static Outcome simulate(const std::vector<double>& cap, double rtf, const capture::LookCorrelation& corr)
+// Frames captured at SCENE times `cap` (s). The producer stamps them with its WALL clock: wall = scene / rtf (a simulator running at
+// rtf of real time), and ships (wall, sim) twist samples at 20 Hz of wall time, which the agent's SceneTime maps back. The agent ticks
+// at 40 Hz of WALL time. Per tick, as the worker: the newest frame captured is the packet; a NEW packet is a look — the tracker's
+// candidate weighs it by its own N_eff (TrackerParams::look_acf, DetectionView::scene_ms), the existence mask channel by the
+// instance's own history; the tick span counts the cooldown. Times are reported in SCENE seconds.
+static Outcome simulate(const std::vector<double>& cap, double rtf, const capture::LookAcf& acf)
 {
     Outcome o;
     for (std::size_t i = 1; i < cap.size(); ++i) o.max_interval = std::max(o.max_interval, float(cap[i] - cap[i - 1]));
     AgentClocks clocks;
-    LookSpan eval_look;
+    capture::LookHistory ex_looks;
     rc::InstanceTracker tr;
-    rc::TrackerParams tp; tp.birth_frames = 8.0f; tp.death_frames = 1 << 30; tr.set_params(tp);
+    rc::TrackerParams tp; tp.birth_frames = 8.0f; tp.death_frames = 1 << 30; tp.look_acf = &acf; tr.set_params(tp);
     rc::exist::ExistenceBelief ex(4.0f, 4.0f);
     rc::exist::RemovalDebounce deb;
     rc::exist::RemovalPolicy pol; pol.remove_frames = 15.0f;
@@ -199,38 +217,52 @@ static Outcome simulate(const std::vector<double>& cap, double rtf, const captur
     float cooldown = 200.0f;
     double looks = 0;
     std::uint64_t last_pkt = 0;
-    const std::uint64_t base_ms = 1'000'000;
+    const double wall0 = 1'700'000'000.0;    // producer wall epoch (s)
+    const double sim0  = 1'000.0;            // its sim clock at wall0 (s)
+    const auto wall_ms = [&](double scene_s) { return std::uint64_t(std::llround((wall0 + scene_s / rtf) * 1000.0)); };
     std::size_t next = 0;
     std::optional<std::uint64_t> pkt;
     for (int tick = 0; tick < 400000; ++tick)
     {
-        const double now = tick * 0.025 * rtf;   // capture seconds
-        while (next < cap.size() and cap[next] <= now + 1e-9) pkt = base_ms + std::uint64_t(std::llround(cap[next++] * 1000.0));
-        if (pkt) clocks.scene.observe(*pkt);
+        const double wall_now = tick * 0.025;                 // wall seconds since wall0
+        const double scene_now = wall_now * rtf;
+        if (tick % 2 == 0)                                    // 20 Hz twist samples: (wall, sim)
+            clocks.scene.rate.observe(std::int64_t(std::llround((wall0 + wall_now) * 1000.0)), std::int64_t(std::llround((sim0 + scene_now) * 1000.0)));
+        while (next < cap.size() and cap[next] <= scene_now + 1e-9) pkt = wall_ms(cap[next++]);
+        if (pkt) clocks.scene.observe_wall(*pkt);
         const bool fresh = pkt and *pkt != last_pkt;
         clocks.tick(kT0);
-        if (cooldown > 0.0f) { cooldown = std::max(0.0f, cooldown - clocks.tick_span); if (cooldown == 0.0f and o.t_cooldown < 0) o.t_cooldown = (clocks.scene.now_ms - base_ms) * 1e-3; }
+        const auto scene_t = [&](std::uint64_t w) { return (double(clocks.scene.map(w)) * 1e-3) - sim0; };
+        if (cooldown > 0.0f)
+        {
+            cooldown = std::max(0.0f, cooldown - clocks.tick_span);
+            if (cooldown == 0.0f and o.t_cooldown < 0) o.t_cooldown = double(clocks.scene.clock.now_ms) * 1e-3 - sim0;
+        }
         if (pkt)
         {
-            const float span = fresh ? clocks.mask_look.advance(*pkt, corr, kT0) : 0.0f;
-            const double t = (*pkt - base_ms) * 1e-3;
-            if (fresh and t <= 3.0 + 1e-9) looks += span;
+            const double t = scene_t(*pkt);
+            const std::uint64_t smap = fresh ? clocks.scene.map(*pkt) : 0;
             if (o.t_birth < 0)
             {
-                rc::DetectionView dv; dv.xy = Eigen::Vector2f(1.0f, 2.0f); dv.slice_index = 0; dv.birth_evidence = span;
+                rc::DetectionView dv; dv.xy = Eigen::Vector2f(1.0f, 2.0f); dv.slice_index = 0;
+                dv.birth_evidence = fresh ? 1.0f : 0.0f; dv.scene_ms = smap;
                 if (not tr.update({}, {dv}).births.empty()) o.t_birth = t;
             }
-            if (fresh and o.t_remove < 0)
+            if (fresh)
             {
-                const float es = eval_look.advance(*pkt, corr, kT0);
-                ex.set_look_span(es);
-                ex.integrate(0.8f, -0.5f);
-                if (rc::exist::decide_removal(ex, deb, pol, 0.8f, es).remove) o.t_remove = t;
+                const float es = ex_looks.add(double(smap) * 1e-3, acf);
+                if (t <= 3.0 + 1e-6) looks += es;
+                if (o.t_remove < 0)
+                {
+                    ex.set_look_span(es);
+                    ex.integrate(0.8f, -0.5f);
+                    if (rc::exist::decide_removal(ex, deb, pol, 0.8f, es).remove) o.t_remove = t;
+                }
             }
             last_pkt = *pkt;
         }
         if (o.t_birth >= 0 and o.t_remove >= 0 and o.t_cooldown >= 0 and next >= cap.size()) break;
-        if (next >= cap.size() and now > cap.back() + 30.0) break;
+        if (next >= cap.size() and scene_now > cap.back() + 30.0) break;
     }
     o.looks_3s = looks;
     return o;
@@ -240,111 +272,171 @@ static std::vector<double> steady(double hz, double T) { std::vector<double> c; 
 
 static void test_streams()
 {
+    const capture::LookAcf& acf = chair_acf();
     const double T = 40.0;
-    const Outcome ref = simulate(steady(10.0, T), 1.0, kChair);
+    const Outcome ref = simulate(steady(10.0, T), 1.0, acf);
     struct Case { const char* name; std::vector<double> cap; double rtf; };
     std::vector<Case> cases;
     cases.push_back({"5 Hz", steady(5.0, T), 1.0});
     cases.push_back({"20 Hz", steady(20.0, T), 1.0});
-    {   // ±20 % uniform jitter around 10 Hz
-        Lcg rng; std::vector<double> c{0.0};
+    {   Lcg rng; std::vector<double> c{0.0};
         while (c.back() < T) c.push_back(c.back() + 0.1 * (1.0 + double(rng.uniform(0.2f))));
-        cases.push_back({"10 Hz +-20% jitter", c, 1.0});
-    }
-    {   // alternating 50 / 150 ms
-        std::vector<double> c{0.0}; bool a = true;
+        cases.push_back({"10 Hz +-20% jitter", c, 1.0}); }
+    {   std::vector<double> c{0.0}; bool a = true;
         while (c.back() < T) { c.push_back(c.back() + (a ? 0.05 : 0.15)); a = not a; }
-        cases.push_back({"alternating 50/150 ms", c, 1.0});
-    }
+        cases.push_back({"alternating 50/150 ms", c, 1.0}); }
     cases.push_back({"10 Hz at RTF 0.5", steady(10.0, T), 0.5});
-    std::printf("(d/e) chair T_c = %.3f s (rho 0.7106 at 159 ms, in-sample); t0 = tanh(T0/2Tc) = %.4f\n", kChair.tc_s,
-                std::tanh(kT0 / (2.0f * kChair.tc_s)));
     std::printf("(d/e) %-24s birth %.3f s  removal %.3f s  cooldown %.3f s  nominal looks in 3 s %.3f\n", "steady 10 Hz", ref.t_birth,
                 ref.t_remove, ref.t_cooldown, ref.looks_3s);
     for (const auto& c : cases)
     {
-        const Outcome o = simulate(c.cap, c.rtf, kChair);
+        const Outcome o = simulate(c.cap, c.rtf, acf);
         std::printf("(d/e) %-24s birth %.3f s  removal %.3f s  cooldown %.3f s  nominal looks in 3 s %.3f (%+.2f%%)\n", c.name, o.t_birth,
                     o.t_remove, o.t_cooldown, o.looks_3s, 100.0 * (o.looks_3s / ref.looks_3s - 1.0));
-        const double tol = std::max(o.max_interval, 0.1f) + 1e-6;   // one capture interval of the stream under test
+        const double tol = std::max(o.max_interval, 0.1f) + 1e-3;   // one capture interval of the stream under test (+ ms stamps)
         CHECK(o.t_birth >= 0 and std::abs(o.t_birth - ref.t_birth) <= tol, "(e) %s: birth at %.3f s vs %.3f s", c.name, o.t_birth, ref.t_birth);
-        // removal is TWO thresholds in sequence (L crosses the boundary, then the debounce fills), each reached only on a frame of the
-        // stream: up to one capture interval each
+        // removal is TWO thresholds in sequence (L crosses the boundary, then the debounce fills), each reached only on a frame
         CHECK(o.t_remove >= 0 and std::abs(o.t_remove - ref.t_remove) <= 2.0 * tol, "(d) %s: removal at %.3f s vs %.3f s", c.name, o.t_remove, ref.t_remove);
-        CHECK(std::abs(o.t_cooldown - 20.0) <= tol, "(cooldown) %s: expired at %.3f capture-s (want 20)", c.name, o.t_cooldown);
+        CHECK(std::abs(o.t_cooldown - 20.0) <= tol, "(cooldown) %s: expired at %.3f scene-s (want 20)", c.name, o.t_cooldown);
         if (c.rtf != 1.0)
-            CHECK(o.t_birth == ref.t_birth and o.t_remove == ref.t_remove, "(RTF) %s: birth/removal in capture time differ from RTF 1", c.name);
+            CHECK(std::abs(o.t_birth - ref.t_birth) < 2e-3 and std::abs(o.t_remove - ref.t_remove) < 2e-3,
+                  "(RTF) %s: birth/removal in scene time differ from RTF 1", c.name);
     }
-    // the stall: 10 Hz, 2 s of nothing, then a frame — more than an ordinary frame, less than one independent look
-    LookSpan ls;
-    ls.advance(1'000'000, kChair, kT0); ls.advance(1'000'100, kChair, kT0);
-    const float ordinary = ls.advance(1'000'200, kChair, kT0);
-    const float after = ls.advance(1'002'200, kChair, kT0);
-    const float one_independent = 1.0f / std::tanh(kT0 / (2.0f * kChair.tc_s));
-    std::printf("(e) stall: an ordinary frame %.3f nominal looks, the frame after a 2 s stall %.3f, one independent look %.3f\n", ordinary,
-                after, one_independent);
-    CHECK(std::abs(ordinary - 1.0f) < 1e-6f, "(e) a frame at T0 is worth %.6f nominal looks (want 1)", ordinary);
-    CHECK(after > ordinary and after < one_independent, "(e) stall frame worth %.3f (want in (1, %.3f))", after, one_independent);
-    // and a stalled stream's birth/removal still lands within the stall of the steady stream (the stall is the interval)
+    // the stall: 10 Hz, 2 s of nothing, then a frame — what the measured ACF makes of it
+    capture::LookHistory h;
+    h.add(0.0, acf); h.add(0.1, acf);
+    const float ordinary = h.add(0.2, acf);
+    const float after = h.add(2.2, acf);
+    std::printf("(e) stall: an ordinary frame %.3f nominal looks; the frame after a 2 s stall %.3f (N_eff %.3f after 4 looks)\n", ordinary,
+                after, h.n_eff());
+    CHECK(std::abs(ordinary - 1.0f) < 1e-4f, "(e) a frame at T0 is worth %.6f nominal looks (want 1)", ordinary);
+    CHECK(after > ordinary, "(e) the frame after a stall worth %.3f (want > an ordinary frame)", after);
     std::vector<double> c = steady(10.0, 0.3);
     for (const double t : steady(10.0, T)) if (t >= 2.3) c.push_back(t);
-    const Outcome o = simulate(c, 1.0, kChair);
+    const Outcome o = simulate(c, 1.0, acf);
     std::printf("(d/e) %-24s birth %.3f s  removal %.3f s\n", "2 s stall at 0.3 s", o.t_birth, o.t_remove);
-    CHECK(o.t_birth >= 0 and o.t_birth <= ref.t_birth + 2.0 + 1e-6, "(e) stall: birth at %.3f s", o.t_birth);
+    CHECK(o.t_birth >= 0, "(e) stall: no birth");
 }
 
-// (g) stale aging plumbing: BeliefClock + SceneClock, frames late by 50 ms, ticks at 20 Hz, LiDAR stamps at 20 Hz, a 1 s mask stall
+// (j) sparse looks: two (three, …) chair looks 1 s apart — does a candidate get born, and on which look? What the ACF implies.
+static void test_sparse_birth()
+{
+    const capture::LookAcf& acf = chair_acf();
+    rc::InstanceTracker tr;
+    rc::TrackerParams tp; tp.birth_frames = 8.0f; tp.death_frames = 1 << 30; tp.look_acf = &acf; tr.set_params(tp);
+    int born_on = -1;
+    double neff_at = 0.0;
+    capture::LookHistory mirror;
+    for (int k = 0; k < 20 and born_on < 0; ++k)
+    {
+        rc::DetectionView dv; dv.xy = Eigen::Vector2f(1.0f, 2.0f); dv.slice_index = 0; dv.birth_evidence = 1.0f;
+        dv.scene_ms = 5'000'000 + std::uint64_t(k) * 1000;
+        mirror.add(double(dv.scene_ms) * 1e-3, acf);
+        if (not tr.update({}, {dv}).births.empty()) { born_on = k + 1; neff_at = mirror.n_eff(); }
+    }
+    const double need = acf.n_nom(8.0);
+    std::printf("(j) chair looks 1 s apart: BirthFrames 8 at T0 = N_eff %.3f; born on look %d (N_eff %.3f). AR(1) (round 1) gave look 2.\n",
+                need, born_on, neff_at);
+    CHECK(born_on > 2, "(j) two chair looks 1 s apart still birth (look %d) — the measured ACF says they are not enough", born_on);
+}
+
+// (h) N1: per-channel clocks. Mask at 10 Hz with 150 ms latency, LiDAR at 10 Hz with 20 ms latency: evaluations in ARRIVAL order. Each
+// channel's own history must count every one of its looks (the mask total equals the mask-only run); one shared clock fed both
+// channels' stamps would drop the mask looks that arrive after a newer sweep.
+static void test_per_channel()
+{
+    const capture::LookAcf& acf = chair_acf();
+    struct Ev { double arrive; double cap; int ch; };
+    std::vector<Ev> evs;
+    for (int k = 0; k < 50; ++k) { evs.push_back({k * 0.1 + 0.150, k * 0.1, 0}); evs.push_back({k * 0.1 + 0.05 + 0.020, k * 0.1 + 0.05, 1}); }
+    std::ranges::sort(evs, {}, &Ev::arrive);
+    capture::LookHistory mask_h, lidar_h, mask_only;
+    capture::StreamClock shared;   // the round-1 defect: one clock for both channels
+    double mask_sum = 0, mask_only_sum = 0;
+    long dropped_shared = 0;
+    for (const auto& e : evs)
+    {
+        if (e.ch == 0)
+        {
+            mask_sum += mask_h.add(e.cap, acf);
+            const float dt = shared.advance(std::uint64_t(std::llround(e.cap * 1000.0)) + 1);
+            if (dt == 0.0f) ++dropped_shared;
+        }
+        else
+        {
+            lidar_h.add(e.cap, acf);
+            shared.advance(std::uint64_t(std::llround(e.cap * 1000.0)) + 1);
+        }
+    }
+    for (int k = 0; k < 50; ++k) mask_only_sum += mask_only.add(k * 0.1, acf);
+    std::printf("(h) per-channel: mask looks %.4f vs mask-only run %.4f; a shared clock would have zeroed %ld of 50 mask looks "
+                "(out-of-order %ld)\n", mask_sum, mask_only_sum, dropped_shared, shared.n_out_of_order);
+    CHECK(std::abs(mask_sum - mask_only_sum) < 1e-6, "(h) per-channel mask evidence %.6f differs from the mask-only run %.6f", mask_sum, mask_only_sum);
+    // StreamClock tells a repeat from an out-of-order stamp
+    capture::StreamClock sc;
+    sc.advance(1000); sc.advance(1100); sc.advance(1100); sc.advance(1050);
+    CHECK(sc.n_repeat == 1 and sc.n_out_of_order == 1 and sc.last_out_of_order, "(h) StreamClock: repeat %ld, out-of-order %ld", sc.n_repeat, sc.n_out_of_order);
+}
+
+// (g) stale aging plumbing: BeliefClock + SceneTime, producer WALL stamps mapped to scene time, frames late by 50 ms, ticks at 20 Hz,
+// LiDAR stamps at 20 Hz, a 1 s mask stall, at RTF 1 and 0.5; (i) the same with the LiDAR DOWN and the mask dead: odometry stamps alone
+// advance scene time, and Σ still ages.
 static void test_stale_plumbing()
 {
+    for (const bool lidar_down : {false, true})
     for (const double rtf : {1.0, 0.5})
     {
         BeliefClock bc;
-        capture::SceneClock scene;
+        capture::SceneTime scene;
         CountableBeliefParams p = params(true); p.move_rate_per_day = 2000.0f; p.volatility_infer = false;   // visible diffusion
         CountableBelief b(CountableBeliefState{tx + 0.05f, ty - 0.04f, tH + 0.03f, tw + 0.02f, tw - 0.01f, 0.03f}, p);
         b.set_room_interior(Eigen::Vector2f(0.0f, -3.0f));
         Lcg rng;
         for (int k = 0; k < 5; ++k) b.update(camera_frame(rng, -1.0f));
         CountableBelief ref = b;
-        const std::uint64_t base = 2'000'000;
-        double predicted = 0.0, aged = 0.0, first = -1.0;
-        std::uint64_t last_mask = 0;
+        const double wall0 = 1'700'000'000.0, sim0 = 2'000.0;
+        const auto wall_ms = [&](double scene_s) { return std::uint64_t(std::llround((wall0 + scene_s / rtf) * 1000.0)); };
+        double predicted = 0.0, aged = 0.0;
+        std::uint64_t last_mask = 0, first_scene = 0;
         bool negative = false;
         for (int tick = 0; tick < int(4.0 / (0.05 * rtf)); ++tick)
         {
-            const double now = tick * 0.05 * rtf;                                     // capture seconds
-            scene.observe(base + std::uint64_t(std::llround(std::floor(now / 0.05) * 50.0)));   // LiDAR at 20 Hz
-            // the newest mask captured ≥ 50 ms ago, 10 Hz, none captured in [1.5, 2.5)
+            const double now = tick * 0.05 * rtf;   // scene seconds
+            scene.rate.observe(std::int64_t(std::llround((wall0 + now / rtf) * 1000.0)), std::int64_t(std::llround((sim0 + now) * 1000.0)));
+            scene.observe_wall(wall_ms(now));        // the odometry stamp, every tick
+            if (not lidar_down) scene.observe_wall(wall_ms(std::floor(now / 0.05) * 0.05));   // LiDAR at 20 Hz
+            // the newest mask captured ≥ 50 ms ago, 10 Hz; none in [1.5, 2.5) — and with the LiDAR down, none after 1.5 s at all
             double cap = std::floor((now - 0.05) / 0.1) * 0.1;
-            while (cap >= 1.5 - 1e-9 and cap < 2.5 - 1e-9) cap -= 0.1;
-            const std::uint64_t mask = cap >= 0.0 ? base + std::uint64_t(std::llround(cap * 1000.0)) : 0;
-            if (mask) scene.observe(mask);
+            while (cap >= 1.5 - 1e-9 and (lidar_down or cap < 2.5 - 1e-9)) cap -= 0.1;
+            const std::uint64_t mask = cap >= 0.0 ? wall_ms(cap) : 0;
+            if (mask) scene.observe_wall(mask);
             if (mask and mask != last_mask)
-            {   // fresh path
-                const float dt = bc.on_capture(mask);
-                if (first < 0.0) first = cap;
-                if (dt < -0.5f) {}                       // the first: one nominal period (not part of the elapsed sum)
-                else { predicted += dt; negative = negative or dt < 0.0f; if (dt > 0.0f) b.predict(dt); }
+            {
+                const std::uint64_t ms = scene.map(mask);
+                const float dt = bc.on_capture(ms);
+                if (first_scene == 0) first_scene = ms;
+                if (dt >= 0.0f) { predicted += dt; if (dt > 0.0f) b.predict(dt); }
                 last_mask = mask;
             }
             else
-            {   // stale path
-                const float dt = bc.on_stale(scene);
+            {
+                const float dt = bc.on_stale(scene.clock);
                 if (dt > 0.0f) { aged += dt; b.inflate_for_age(dt, kT0); }
                 negative = negative or (dt < 0.0f and bc.ms != 0);
             }
         }
-        const double elapsed = (bc.ms - base) * 1e-3 - first;
-        std::printf("(g) RTF %.1f: predicted %.3f s + aged %.3f s = %.3f s; the belief clock covered %.3f s of capture time\n", rtf,
-                    predicted, aged, predicted + aged, elapsed);
+        const double elapsed = double(bc.ms - first_scene) * 1e-3;
+        std::printf("(%s) RTF %.1f%s: predicted %.3f s + aged %.3f s = %.3f s; the belief clock covered %.3f s of scene time\n",
+                    lidar_down ? "i" : "g", rtf, lidar_down ? " (LiDAR down, mask dead after 1.5 s, odometry only)" : "", predicted, aged,
+                    predicted + aged, elapsed);
         CHECK(not negative, "(g) RTF %.1f: a negative interval", rtf);
-        CHECK(std::abs(predicted + aged - elapsed) < 1e-3, "(g) RTF %.1f: predicted+aged %.4f vs elapsed %.4f", rtf, predicted + aged, elapsed);
-        CHECK(bc.ms <= scene.now_ms, "(g) RTF %.1f: the belief clock ran ahead of the scene", rtf);
+        CHECK(std::abs(predicted + aged - elapsed) < 2e-3, "(g) RTF %.1f: predicted+aged %.4f vs elapsed %.4f", rtf, predicted + aged, elapsed);
+        CHECK(bc.ms <= scene.clock.now_ms, "(g) RTF %.1f: the belief clock ran ahead of the scene", rtf);
+        CHECK(elapsed > 3.8, "(%s) RTF %.1f: scene time stopped (covered %.3f s of 4)", lidar_down ? "i" : "g", rtf, elapsed);
         ref.predict(float(elapsed));
         const float rel = std::abs(b.covariance()(0, 0) - ref.covariance()(0, 0)) / ref.covariance()(0, 0);
-        std::printf("(g) RTF %.1f: var cx aged through the sequence %.6g vs one predict over the total %.6g (rel %.2g)\n", rtf,
-                    b.covariance()(0, 0), ref.covariance()(0, 0), rel);
         CHECK(rel < 1e-4f, "(g) RTF %.1f: the aged covariance differs from one predict over the total (rel %.3g)", rtf, rel);
+        if (lidar_down) CHECK(aged > 2.0, "(i) RTF %.1f: with the mask dead and the LiDAR down Σ aged only %.3f s", rtf, aged);
     }
 }
 
@@ -390,12 +482,12 @@ static void test_nominal_is_base()
             CHECK(L == a.logodds(), "(f) rho %.3f look %d: %.9g vs the integer form %.9g", rho, k, a.logodds(), L);
         }
     }
-    // the look span at Δt = T₀ is exactly 1 for every T_c, and T_c → 0 counts frames
-    for (const float tc : {0.05f, 0.5f, 2.0f})
-    {
-        capture::LookCorrelation c; c.tc_s = tc;
-        CHECK(c.nominal_span(kT0, kT0) == 1.0f, "(f) T_c %.2f: span at T0 = %.9g", tc, c.nominal_span(kT0, kT0));
-    }
+    // at the nominal rate every look is one nominal look (u = k), for the measured ACF
+    capture::LookHistory h;
+    double worst = 0.0;
+    for (int k = 0; k < 200; ++k) worst = std::max(worst, std::abs(double(h.add(k * double(kT0), chair_acf())) - 1.0));
+    std::printf("(f) the measured chair ACF at steady T0: every look worth 1 nominal look to %.2g\n", worst);
+    CHECK(worst < 1e-4, "(f) a nominal-rate look worth 1 +- %.3g nominal looks", worst);
 }
 
 int main()
@@ -403,6 +495,8 @@ int main()
     test_process_noise();
     test_nominal_is_base();
     test_streams();
+    test_sparse_birth();
+    test_per_channel();
     test_stale_plumbing();
     test_posterior();
     std::printf("elapsed_time_test: %s (%d failures)\n", g_fail == 0 ? "PASS" : "FAIL", g_fail);

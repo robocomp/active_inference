@@ -247,7 +247,8 @@ private:
     std::uint64_t last_thumb_frame_ = 0;
     bool thumbs_dirty_ = false;
     std::chrono::steady_clock::time_point last_thumb_publish_{};
-    struct Ghost { rc::exist::ExistenceBelief belief{0.0f, 4.0f}; float L0 = 0.f; };
+    struct Ghost { rc::exist::ExistenceBelief belief{0.0f, 4.0f}; float L0 = 0.f;
+                   rc::capture::LookHistory looks; };   // ET1: the spot's looks (one per new mask capture), worth their N_eff
     std::map<std::uint64_t, Ghost> ghosts_;     // recall uid -> its old spot's belief "still there"
     std::set<std::uint64_t> born_new_ids_;      // node ids born this run without a resurrection (identity-link candidates)
     std::atomic<bool> shutting_down_{false};
@@ -335,7 +336,9 @@ private:
     // ET1 (one clock): the agent's capture-time base — the scene's latest capture, the tick span (KStable, cooldown) and the mask
     // stream's look span (birth evidence, the changed-object ghosts). countable_elapsed.h.
     rc::AgentClocks clocks_;
-    float mask_tick_span_ = 0.0f;   // this tick's mask look span (0 when the packet is not a new capture)
+    std::uint64_t mask_new_scene_ms_ = 0;   // this tick's NEW mask capture in scene ms (0 = the packet is not a new capture)
+    std::uint64_t robot_id_clock_ = 0;      // the robot node, for the odometry stamps the scene clock observes (ET1 (e))
+    void observe_odometry_clock();          // feed the scene time with the robot twist's (wall, sim) stamps
     // WALL clock, deliberately: these measure the AGENT (display throttle, compute-rate report), not the scene — ET1 keeps them apart.
     std::chrono::steady_clock::time_point last_monitor_tp_{};   // ~5 Hz throttle
     std::chrono::steady_clock::time_point last_compute_tp_{};   // compute-rate EMA

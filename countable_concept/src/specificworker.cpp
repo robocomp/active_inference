@@ -458,8 +458,10 @@ void SpecificWorker::compute()
         const rc::StageTimer t(&timing_.mask_refresh);   // [timing] mask refresh
         fresh_masks = mask_ingestor_->refresh();
     }
-    // ET1 (one clock): every capture stamp read this tick feeds the scene's capture-time "now"
-    if (mask_ingestor_->packet().valid) clocks_.scene.observe(mask_ingestor_->packet().timestamp_ms);
+    // ET1 (one clock): the producer's sim rate and its odometry stamp first (a dead camera with the LiDAR down still advances scene
+    // time), then every capture stamp read this tick feeds scene time's "now"
+    observe_odometry_clock();
+    if (mask_ingestor_->packet().valid) clocks_.scene.observe_wall(mask_ingestor_->packet().timestamp_ms);
 
     // EvidenceMonitor per-cycle counters (cumulative *_cum fields persist across cycles). The producers below
     // (tracker / merge / removal) add to these; the snapshot is pushed at the end of the cycle.
@@ -504,14 +506,14 @@ void SpecificWorker::compute()
         if (lidar_ingestor_->helios_fresh())
         {
             if (lidar_ingestor_->helios_robot_stamp_ms() > 0)
-                clocks_.scene.observe(static_cast<std::uint64_t>(lidar_ingestor_->helios_robot_stamp_ms()));
+                clocks_.scene.observe_wall(static_cast<std::uint64_t>(lidar_ingestor_->helios_robot_stamp_ms()));
             fitter_->set_lidar_sweep(lidar_ingestor_->sweep_room(), lidar_ingestor_->origin_room());
             fresh_sweep = true;
         }
         if (lidar_ingestor_->bpearl_fresh())   // low LiDAR as a SEPARATE ray-set (own origin) — sees the legs
         {
             if (lidar_ingestor_->bpearl_robot_stamp_ms() > 0)
-                clocks_.scene.observe(static_cast<std::uint64_t>(lidar_ingestor_->bpearl_robot_stamp_ms()));
+                clocks_.scene.observe_wall(static_cast<std::uint64_t>(lidar_ingestor_->bpearl_robot_stamp_ms()));
             fitter_->set_lidar_sweep_bpearl(lidar_ingestor_->sweep_bpearl_room(), lidar_ingestor_->origin_bpearl_room());
             fresh_sweep = true;
         }
@@ -591,12 +593,14 @@ void SpecificWorker::compute()
                                       : (depth_ingestor_ ? depth_ingestor_->stamp_ms() : 0);
         existence_->set_camera_frames(rgb_f, depth_f, cam_stamp, cam_fresh);
         const rc::StageTimer t_ex(&timing_.existence);   // [timing] existence evaluation (+removal)
-        // ET1: the evaluation's capture stamp — the newest capture among the channels fresh this tick
-        std::uint64_t eval_stamp = fresh_masks ? mask_ingestor_->packet().timestamp_ms : 0;
+        // ET1 fix round 2 (N1): each channel's OWN capture stamp — a channel's looks are never weighed by another channel's clock
+        const std::uint64_t mask_stamp = fresh_masks ? mask_ingestor_->packet().timestamp_ms : 0;
+        std::uint64_t sweep_stamp = 0;
         if (fresh_sweep and lidar_ingestor_)
-            eval_stamp = std::max({eval_stamp, static_cast<std::uint64_t>(std::max<std::int64_t>(0, lidar_ingestor_->helios_robot_stamp_ms())),
-                                   static_cast<std::uint64_t>(std::max<std::int64_t>(0, lidar_ingestor_->bpearl_robot_stamp_ms()))});
-        existence_->update_and_remove(*fitter_, lidar_ingestor_.get(), fresh_masks, fresh_sweep, eval_stamp, ev_g_,
+            sweep_stamp = static_cast<std::uint64_t>(std::max<std::int64_t>(0, lidar_ingestor_->helios_fresh() ? lidar_ingestor_->helios_robot_stamp_ms()
+                                                                                                            : lidar_ingestor_->bpearl_robot_stamp_ms()));
+        existence_->set_scene_time(clocks_.scene);
+        existence_->update_and_remove(*fitter_, lidar_ingestor_.get(), fresh_masks, fresh_sweep, mask_stamp, sweep_stamp, ev_g_,
             [this](std::uint64_t id, const rc::CountableInstance& inst)
             {   // shadow-mode death record (§4.2) — p_detect here says whether this was a CONFIDENT
                 // disconfirmation (a real phantom) or a weak one (more likely our own removal bug)
@@ -775,15 +779,15 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     // CAPTURE time, the scene's latest capture, not the steady clock.
     if (cfg_.appearance_enabled)
     {
-        const std::uint64_t now_ms = clocks_.scene.now_ms;
+        const std::uint64_t now_ms = clocks_.scene.clock.now_ms;
         if (inst.last_appearance_ms != 0 and now_ms > inst.last_appearance_ms)
             inst.appearance.inflate_for_age(float(double(now_ms - inst.last_appearance_ms) * 1e-3));
         if (now_ms != 0) inst.last_appearance_ms = std::max(inst.last_appearance_ms, now_ms);
     }
     if (fresh_frame and fresh_capture)
     {
-        // ET1: this capture's worth in nominal looks for THIS instance (Δt since its previous fresh capture / T₀)
-        inst.look_span.advance(pkt.timestamp_ms, cfg_.mask_corr, cfg_.nominal_period_s());
+        // ET1: this capture's worth in nominal looks for THIS instance — the N_eff it raises under the measured detector ACF
+        inst.fit_looks.add(double(clocks_.scene.map(pkt.timestamp_ms)) * 1e-3, cfg_.look_acf);
         // The FRONT camera's verdict on this mask frame (K2b): a ZED slice assigned to this instance. Once per new frame.
         inst.front_seen = std::ranges::any_of(inst.assigned_mask_idxs, [&](int idx)
             { return idx >= 0 and idx < static_cast<int>(pkt.slices.size()) and pkt.slices[idx].is_zed(); });
@@ -1177,3 +1181,16 @@ int SpecificWorker::startup_check()
 
 
 
+
+// ET1 fix round 2 (e): the robot twist's stamps feed the scene time — its (wall, sim) pair sets the producer's sim rate, its wall
+// stamp advances scene time's "now". So a dead camera with the LiDAR down still ages Σ (stale aging reads the scene clock).
+void SpecificWorker::observe_odometry_clock()
+{
+    if (robot_id_clock_ == 0)
+        if (const auto robots = G->get_nodes_by_type("robot"); not robots.empty()) robot_id_clock_ = robots.front().id();
+    if (robot_id_clock_ == 0) return;
+    if (const auto st = rc::rt::robot_twist_sim_stamps(*G, robot_id_clock_); st.has_value())
+        clocks_.scene.rate.observe(st->first, st->second);
+    if (const auto tw = rc::rt::robot_body_twist(*G, robot_id_clock_); tw.has_value() and tw->stamp_ms != 0)
+        clocks_.scene.observe_wall(tw->stamp_ms);
+}

@@ -21,7 +21,7 @@
 #include "../../common/concept_manifest/concept_manifest.h"
 #include "../../common/concept_manifest/class_prior.h"   // rc::manifest (SHARED)
 #include "../../common/concept_manifest/wall_standoff.h"   // rc::manifest::wall_standoff (F1.4)
-#include "../../common/capture_clock/mask_correlation.h"   // ET1: T_c per class (measured)
+#include "../../common/capture_clock/mask_detection_table.h"   // ET1: the measured detector ACF (one parser)
 #include "../../common/concept_manifest/permanence.h"      // rc::manifest::permanence (F1 round 6)
 #include <string>
 
@@ -183,15 +183,6 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     std::print("[manifest] {} shape: {} part(s); the model's solid is {}{}\n", out.concept_class, out.shape_parts.size(),
                out.solid_parts ? "the parts" : "the whole box (the parts are the carve's)",
                out.shape_symmetric ? "; symmetry c2v (no front: the four yaw modes are one body)" : "");
-    {   // ET1 fix round 1: the mask detector's frame correlation time, MEASURED (in-sample), per class — what a look is worth.
-        const std::string path = "../common/concept_manifest/mask_pd_by_visibility.csv";
-        const auto mc = rc::capture::load_mask_correlation(path, out.concept_class);
-        if (not mc)
-            throw CountableConfigError(std::format("{}: ★ {} carries no measured mask frame correlation (rho rows + rho_dt_ms) — the "
-                                                   "look spans of birth/removal have no time base; refusing to start\n", out.agent_name, path));
-        out.mask_corr = mc->corr;
-        std::print("[manifest] {} mask frame correlation: {}\n", out.concept_class, mc->note);
-    }
     try
     {   // The permanence prior (F1 round 6): how often a real object of the class is moved — the volatility's hyperprior.
         if (const auto pm = rc::manifest::permanence(manifest_path))
@@ -650,6 +641,17 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             std::print("[manifest] {} ✓ every derived z-band contains the declared body\n", out.concept_class);
     }
 
+    {   // ET1 fix round 2 (N2): the mask detector's MEASURED within-cell autocorrelation by scene time, per class — what a look is
+        // worth (common/capture_clock). Loaded last: its nominal-look map is built for T₀ = nominal_period_s().
+        const std::string path = "../common/concept_manifest/mask_acf_by_time.csv";
+        std::string why;
+        const auto la = rc::capture::load_look_acf(path, out.concept_class, out.nominal_period_s(), &why);
+        if (not la)
+            throw CountableConfigError(std::format("{}: ★ {} — no measured mask-detector ACF ({}); the look spans of birth and removal have "
+                                                   "no time base; refusing to start\n", out.agent_name, path, why));
+        out.look_acf = la->acf;
+        std::print("[manifest] {} mask detector ACF: {}\n", out.concept_class, la->note);
+    }
     return out;
 }
 

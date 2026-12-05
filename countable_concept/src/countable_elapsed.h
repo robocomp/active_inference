@@ -1,10 +1,11 @@
 // countable_elapsed.h — ET1: the agent's elapsed-time plumbing, ALL on capture time (common/capture_clock/capture_clock.h).
 //
-// Fix round 1 (owner ruling 12-05, review I1): one clock. Every elapsed-time quantity runs on the sensors' capture stamps — sim
-// time under Webots at any real-time factor — never on the agent's steady clock:
+// Fix round 1 (owner ruling 12-05, review I1): one clock. Every elapsed-time quantity runs on SCENE time — the producer's capture
+// stamps mapped through its sim rate (rc::capture::SceneTime: the stamps are the producer's wall clock; sim time under Webots at any
+// real-time factor, the identity on hardware) — never on the agent's steady clock. Every stamp handed to these is a SCENE ms:
 //   - the belief's predict (process noise, jump probability, volatility memory)      BeliefClock::on_capture
 //   - stale aging with no fresh frame: by the latest capture-time estimate           BeliefClock::on_stale(SceneClock)
-//   - birth evidence, the per-instance look span, the existence evaluation span      LookSpan (the detector's AR(1) correlation)
+//   - birth evidence, the per-instance look span, the existence channels' looks     rc::capture::LookHistory (the measured ACF)
 //   - the agent-side timeouts in time (KStable's settled run, the epistemic cooldown) AgentClocks::tick (raw capture Δt / T₀)
 // Nothing here reads a wall clock. (The CPU/tick timing reports, [timing], stay on the steady clock: they measure the agent, not
 // the scene — kept separate, in tick_timing.h.)
@@ -47,30 +48,18 @@ struct BeliefClock
     }
 };
 
-// A correlated detector's look, in NOMINAL looks (capture_clock.h, LookCorrelation::nominal_span): 1 for the stream's first look,
-// tanh(Δt/2T_c)/tanh(T₀/2T_c) after, 0 for a repeated capture.
-struct LookSpan
-{
-    capture::StreamClock clock;
-    float span = 0.0f;   // the last advance()'s value
-    float advance(std::uint64_t capture_ms, const capture::LookCorrelation& corr, float nominal_s)
-    {
-        return span = corr.nominal_span(clock.advance(capture_ms), nominal_s);
-    }
-};
-
-// The worker's per-tick spans, one capture time base.
+// The worker's per-tick scene time: the producer's sim rate, the scene clock (frames, sweeps AND odometry stamps, mapped), and the tick
+// span (KStable, cooldown). The look weights live per object and per channel (rc::capture::LookHistory), not here.
 struct AgentClocks
 {
-    capture::SceneClock scene;   // the latest capture stamp of any stream (observe() every stamp read this tick)
+    capture::SceneTime   scene;      // observe_wall() every producer stamp read this tick; rate.observe() every (wall, sim) twist sample
     capture::StreamClock tick_clock;
-    LookSpan mask_look;          // the mask stream (birth evidence, the changed-object ghosts)
-    float tick_span = 0.0f;      // this tick's capture time / T₀ (KStable, cooldown); 0 when no new capture
+    float tick_span = 0.0f;          // this tick's scene time / T₀; 0 when no new stamp arrived
 
-    // Once per tick, after every stream has been observed: the capture time since the previous tick, in nominal periods.
+    // Once per tick, after every stream has been observed: the scene time since the previous tick, in nominal periods.
     float tick(float nominal_s)
     {
-        const float dt = tick_clock.advance(scene.now_ms);
+        const float dt = tick_clock.advance(scene.clock.now_ms);
         return tick_span = (dt > 0.0f and nominal_s > 0.0f) ? dt / nominal_s : 0.0f;
     }
 };

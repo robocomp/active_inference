@@ -129,8 +129,10 @@ struct CountableInstance
     // ET1: matched_frames re-expressed as evidence — the nominal looks (Σ look span, once per capture) that updated this belief.
     float matched_looks = 0.0f;
     std::uint64_t matched_looks_stamp_ms = 0;   // the capture last counted into matched_looks
-    // ET1: this instance's fresh-capture look span (the mask detector's AR(1) correlation; countable_elapsed.h)
-    rc::LookSpan look_span;
+    // ET1 fix round 2: this instance's looks, ONE history per channel (N1), each worth the N_eff it raises under the measured
+    // detector ACF (rc::capture::LookHistory): the fresh captures assigned to it (matched_looks, the class debounce), and the
+    // existence channels — the mask silhouette, the RGB/depth contour, the LiDAR carve — each on its own capture stamps.
+    rc::capture::LookHistory fit_looks, ex_mask_looks, ex_rgb_looks, ex_lidar_looks;
     // ET1: capture stamp (ms) of the last fresh detection — detection_alive is a TIME since it (DetectionAliveMaxFrames × T₀)
     std::uint64_t last_detection_ms = 0;
     float chain_cov_xx = 0.0f, chain_cov_yy = 0.0f;  // Part B localization/chain cov (m²), added to the RT cov

@@ -99,7 +99,7 @@ void CountableFitter::update_ego_motion()
 {
     const auto M = projection_->room_T_zed_matrix(0);   // camera→room (ts=0 = current robot pose)
     // ET1 (one clock): the speeds are per CAPTURE second (sim time under Webots) — the motion smear they feed is the scene's.
-    const std::uint64_t now_ms = scene_.now_ms;
+    const std::uint64_t now_ms = scene_.clock.now_ms;
     if (cfg_.lidar_measures_on_gated) read_odometry_and_pose(M);   // lidar-measures §7c.2: odometry + pose for ρ
     if (not M.has_value())
     {
@@ -1389,7 +1389,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     if (not observation.has_fresh_data)
     {
         if (cfg_.ai2_age_nominal_dt_s > 0.0f)
-            if (const float dt = inst.belief_clock.on_stale(scene_); dt > 0.0f)
+            if (const float dt = inst.belief_clock.on_stale(scene_.clock); dt > 0.0f)
             {
                 if (inst.replay) inst.replay->inflate(dt, cfg_.ai2_age_nominal_dt_s);
                 inst.ai2_belief.inflate_for_age(dt, cfg_.ai2_age_nominal_dt_s);
@@ -1400,7 +1400,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     }
     // ET1: the capture time this frame's predict spans — this mask's capture stamp minus the belief's clock (the previous
     // capture, or as far as a stale cycle aged it). Unknown (first frame, unstamped producer) ⇒ −1, one nominal period.
-    const float belief_dt_s = inst.belief_clock.on_capture(inst.last_mask_timestamp_ms);
+    const float belief_dt_s = inst.belief_clock.on_capture(scene_.map(inst.last_mask_timestamp_ms));   // scene ms (sim under Webots)
 
     // Static range weighting (motion-free). Even at zero camera motion, deprojection noise grows with
     // distance AND a far mask subtends a tiny angle, so pose — orientation most of all — becomes
@@ -1888,7 +1888,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     // is not another look (review M3; matched_frames keeps its per-slice count, as before)
     if (inst.last_mask_timestamp_ms != inst.matched_looks_stamp_ms)
     {
-        inst.matched_looks += inst.look_span.span;
+        inst.matched_looks += inst.fit_looks.span;
         inst.matched_looks_stamp_ms = inst.last_mask_timestamp_ms;
     }
     // ET1: DetectionAliveMaxFrames re-expressed as TIME, × T₀ (40 → 4 s): the capture time since the last fresh detection.

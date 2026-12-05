@@ -51,6 +51,7 @@ public:
     // ⚠BORROWED, NOT OWNED, and only for the duration of the call. The ingestors outlive it and this all
     // runs on the main thread; a cv::Mat handed across a thread boundary would have to be DEEP-COPIED
     // (a cv::Mat copy is a refcounted shallow handle — see CLAUDE.md). Nothing here writes to them.
+    void set_scene_time(const rc::capture::SceneTime& s) { scene_ = s; }
     void set_camera_frames(const cv::Mat* rgb, const cv::Mat* depth, std::uint64_t stamp_ms, bool fresh)
     { rgb_frame_ = rgb; depth_frame_ = depth; frame_stamp_ms_ = stamp_ms; frames_fresh_ = fresh; }
 
@@ -65,10 +66,12 @@ public:
     // Integrate each existence channel on its own sensor clock (silhouette on a fresh mask frame, LiDAR carve
     // on a fresh sweep) and delete the demonstrably-empty beds. Removed ids are forgotten in the fitter and
     // deleted from the graph; removal counters are accrued into ev_g. No-op when no channel has fresh evidence.
-    // eval_stamp_ms (ET1, one clock): the newest CAPTURE stamp among the channels that are fresh this cycle — the evaluation's
-    // look span is the detector's correlation over the capture time since the previous evaluation.
+    // mask_stamp_ms / sweep_stamp_ms (ET1 fix round 2, N1): EACH channel's own capture stamp (producer wall ms; mapped to scene time
+    // by set_scene_time). A channel's looks are weighed on that channel's own history per instance — never on another channel's
+    // clock, so a mask frame evaluated after a newer sweep is still a new mask look.
     void update_and_remove(CountableFitter& fitter, ConceptLidarIngestor* lidar,
-                           bool fresh_masks, bool fresh_sweep, std::uint64_t eval_stamp_ms, EvidenceGlobals& ev_g,
+                           bool fresh_masks, bool fresh_sweep, std::uint64_t mask_stamp_ms, std::uint64_t sweep_stamp_ms,
+                           EvidenceGlobals& ev_g,
                            // on_remove (optional) fires for each doomed instance BEFORE teardown, so the caller can
                            // record the death while the existence state that justified it is still readable. Shadow-mode
                            // phantom log (CONCEPT_AGENT_LIFECYCLE.md §4.2) — a SINK, never a veto: it cannot alter removal.
@@ -85,9 +88,7 @@ private:
 
     std::shared_ptr<DSR::DSRGraph> G_;
     const CountableConfig&             cfg_;
-    // ET1: what one existence evaluation is worth in nominal looks — the detector's AR(1) correlation over the CAPTURE time since
-    // the previous evaluation (countable_elapsed.h). The per-look log-ratios and Model.ExistenceRemoveFrames were set at T₀.
-    rc::LookSpan                       eval_look_;
+    rc::capture::SceneTime             scene_;   // ET1: the worker's scene time (the producer's sim rate), set each evaluation
 };
 
 }  // namespace rc

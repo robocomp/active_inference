@@ -162,6 +162,7 @@ void SpecificWorker::run_instance_tracker()
     tp.death_frames     = std::numeric_limits<int>::max();   // never retire by occlusion (see countable_config.h)
     tp.birth_min_sep_m  = cfg_.tracker_birth_min_sep_m;
     tp.multi_det_per_track = true;   // fuse multiple ZED slices of one bed (one belief update per slice)
+    tp.look_acf = &cfg_.look_acf;     // ET1: births on N_eff under the measured detector ACF
     tracker_.set_params(tp);
 
     // Tracks ← live instances: centre from the fit, XY cov from the belief's position covariance Σ.
@@ -225,12 +226,10 @@ void SpecificWorker::run_instance_tracker()
     const bool new_observation = pkt.valid and static_cast<long>(pkt.frame_id) > last_tracker_mask_frame_;
     if (new_observation)
         last_tracker_mask_frame_ = static_cast<long>(pkt.frame_id);
-    // ET1: what this new observation is worth in nominal looks — the mask detector's AR(1) correlation (T_c measured, in-sample;
-    // cfg_.mask_corr) over the CAPTURE time since the previous one: its share of N_eff (common/capture_clock/capture_clock.h), so
-    // BirthFrames (8 nominal frames: N_eff = 1 + 7·tanh(T₀/2T_c)) is reached at the same N_eff at any rate, jitter or stall. A
-    // repeat frame is worth 0 (quality below already zeroes it).
-    const float birth_span = new_observation ? clocks_.mask_look.advance(pkt.timestamp_ms, cfg_.mask_corr, cfg_.nominal_period_s()) : 0.0f;
-    mask_tick_span_ = birth_span;   // the changed-object ghosts read the same look
+    // ET1 fix round 2: a new observation carries its capture in SCENE ms; the tracker weighs each candidate's look by the N_eff it
+    // raises under the measured detector ACF (tp.look_acf), so BirthFrames is reached at the same N_eff at any rate, jitter or gap.
+    // A repeat frame is not stamped (and its quality is 0 anyway).
+    mask_new_scene_ms_ = new_observation ? clocks_.scene.map(pkt.timestamp_ms) : 0;   // the changed-object ghosts read the same look
 
     // This sensor's detectability, the ONLY thing the shared birth policy needs from the agent. Deliberately the
     // same numbers the removal side weights absence by: an object the ZED cannot resolve well enough to DELETE
@@ -354,7 +353,8 @@ void SpecificWorker::run_instance_tracker()
             const bool admissible = fitter_->frame_admissible(sl);
             const rc::birth::MaskQuality mq{sl.confidence, sl.range};
             const float quality = rc::birth::evidence(mq, birth_detectability, new_observation, admissible);
-            dv.birth_evidence *= quality * birth_span;
+            dv.birth_evidence *= quality;
+            dv.scene_ms = mask_new_scene_ms_;
 
             if (cfg_.countable_filter_log)
                 std::print("[{}-filter] birth cand slice={} weight={:.3f} (conf={:.2f} range={:.1f}m){}{} → birth_ev={:.3f}\n",
@@ -623,7 +623,7 @@ void SpecificWorker::apply_class_factor()
         const bool warm = inst.matched_looks >= static_cast<float>(cfg_.matched_frames_before_aging);
         const bool doom = rc::countable::apply_class_step(inst.class_belief, inst.class_debounce, inst.class_lambda,
                                                           measured[k] != 0, warm, lambda[k], steps[k], policy,
-                                                          inst.look_span.span);
+                                                          inst.fit_looks.span);
         if (measured[k] and cfg_.countable_filter_log)
             std::print("[{}-class] {} occL={:.2f} clsL={:.2f} Λ={:+.2f} p={:.2f} streak={:.1f}\n",
                        cfg_.concept_class, inst.node_name, inst.existence.logodds(), inst.class_belief.logodds(),

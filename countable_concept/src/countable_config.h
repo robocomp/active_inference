@@ -14,7 +14,7 @@
 #include <vector>
 #include "../../common/concept_manifest/shape_parts.h"
 #include "../../common/concept_manifest/layer_spread.h"
-#include "../../common/capture_clock/capture_clock.h"   // rc::capture::LookCorrelation (ET1)
+#include "../../common/capture_clock/capture_clock.h"   // rc::capture::LookAcf (ET1)
 
 class ConfigLoader;   // RoboComp config façade (defined in genericworker.h)
 
@@ -183,10 +183,10 @@ struct CountableConfig
     // EpistemicCooldownCycles), which ET1 reads as NOMINAL PERIODS of looking or of time, not as cycles. AI2AgeNominalDtS when set,
     // else the belief's default predict period (CountableBeliefParams::predict_period_s, 0.1 s — the 10 Hz the counts were set at).
     float nominal_period_s() const { return ai2_age_nominal_dt_s > 0.0f ? ai2_age_nominal_dt_s : 0.1f; }
-    // ET1 fix round 1: the mask detector's frame correlation time T_c for this class (common/capture_clock/mask_correlation.h), from
-    // the MEASURED lag-1 ρ in common/concept_manifest/mask_pd_by_visibility.csv. ⚠ In-sample sensor measurement, not a constant.
-    // A look's worth is its share of N_eff (rc::capture::LookCorrelation). Loaded at startup; the agent refuses to start without it.
-    rc::capture::LookCorrelation mask_corr;
+    // ET1 fix round 2 (N2): the mask detector's MEASURED within-cell ACF by scene time for this class, with its nominal-look map for
+    // T₀ (common/capture_clock: LookAcf; mask_detection_table.h loads it from common/concept_manifest/mask_acf_by_time.csv). ⚠ In-sample
+    // sensor measurement. A look's worth is the N_eff it raises (rc::capture::LookHistory). The agent refuses to start without it.
+    rc::capture::LookAcf look_acf;
     // Per-frame COMMON-MODE error (shared by all points of a mask → doesn't average out). The frame's
     // information saturates here, so N≈10⁴ correlated points can't collapse σ → calibrated posterior.
     float ai2_common_mode_pos_std  = 0.03f;  // shared position error (m); pose-chain cov adds to it

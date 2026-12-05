@@ -274,6 +274,7 @@ add_test(NAME engine_golden_base_continuity COMMAND engine_golden_test --base)
 # same time; span 1 and dt_s = T0 are BASE bit for bit. Synthetic. Run: ./elapsed_time_test
 add_executable(elapsed_time_test elapsed_time_test.cpp ../src/countable_belief.cpp)
 target_include_directories(elapsed_time_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_definitions(elapsed_time_test PRIVATE ACF_CSV="${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest/mask_acf_by_time.csv")
 target_compile_options(elapsed_time_test PRIVATE -O2)
 target_link_libraries(elapsed_time_test PRIVATE Eigen3::Eigen)
 add_test(NAME elapsed_time_test COMMAND elapsed_time_test)

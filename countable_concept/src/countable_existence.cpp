@@ -34,7 +34,8 @@ namespace rc {
 // Carve the LiDAR sweep(s) + silhouette against every bed footprint, integrate the per-instance existence
 // log-odds, and remove the beds whose volume is demonstrably empty (debounced). See countable_existence.h.
 void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidarIngestor* lidar,
-                                       bool fresh_masks, bool fresh_sweep, std::uint64_t eval_stamp_ms, EvidenceGlobals& ev_g,
+                                       bool fresh_masks, bool fresh_sweep, std::uint64_t mask_stamp_ms, std::uint64_t sweep_stamp_ms,
+                                       EvidenceGlobals& ev_g,
                                        const std::function<void(std::uint64_t, const CountableInstance&)>& on_remove)
 {
     // Decoupled cadence: the SILHOUETTE/mask channel integrates on a fresh MASK frame (camera clock), the LiDAR
@@ -59,10 +60,12 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
     }
     if (not fresh_masks and sweep == nullptr and sweep_bp == nullptr)   // no new evidence on any channel this cycle
         return;
-    // ET1 (one clock): this evaluation's worth in nominal looks — the mask detector's AR(1) correlation (T_c measured, in-sample;
-    // cfg_.mask_corr) over the CAPTURE time since the previous evaluation. ⚠ The LiDAR channel's own correlation time is not
-    // measured; its looks are weighted by the mask detector's (flagged in the ET1 report).
-    const float look_span = eval_look_.advance(eval_stamp_ms, cfg_.mask_corr, cfg_.nominal_period_s());
+    // ET1 fix round 2 (N1): each channel's looks on each instance's OWN history for that channel, at that channel's scene time
+    // (rc::capture::LookHistory, the measured detector ACF). ⚠ The LiDAR carve and the RGB contour have no measured ACF of their own:
+    // their looks are weighed by the mask detector's (flagged in the ET1 report).
+    const double mask_t  = double(scene_.map(mask_stamp_ms)) * 1e-3;
+    const double sweep_t = double(scene_.map(sweep_stamp_ms)) * 1e-3;
+    const double rgb_t   = double(scene_.map(frame_stamp_ms_)) * 1e-3;
 
     rc::exist::SensorModel sm;
     sm.sensor_sigma_m = cfg_.existence_sensor_sigma_m;
@@ -99,7 +102,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
         if (not inst.ai2_initialized) continue;
         inst.occ_delta_cycle = 0.0f;   // this cycle's pre-clamp existence increment (sum over every integrate below)
         rc::exist::arm(inst.existence, policy);
-        inst.existence.set_look_span(look_span);   // ET1: every integrate below is worth look_span nominal looks
+        float mask_span = 0.0f;   // this evaluation's mask-channel look (the silhouette; the debounce reads it with its p_detect)
         const auto& bs = inst.ai2_belief.state();
         const auto  span = inst.ai2_belief.params().span();   // the body's z-band: [0, H] or, hanging, [H − e, H]
         const auto& S  = inst.ai2_belief.covariance();
@@ -111,12 +114,16 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
             and rc::room::birth_verdict(fitter.room_polygon(), Eigen::Vector2f(bs.cx, bs.cy), 0.5f * std::min(bs.w, bs.h))
                 == rc::room::BirthVerdict::Suppress)
         {
+            // the containment look rides the channel that triggered this evaluation (the mask if fresh, else the LiDAR)
+            const float oor_span = fresh_masks and mask_stamp_ms ? inst.ex_mask_looks.add(mask_t, cfg_.look_acf)
+                                 : (sweep_stamp_ms ? inst.ex_lidar_looks.add(sweep_t, cfg_.look_acf) : 1.0f);
+            inst.existence.set_look_span(oor_span);
             inst.existence.integrate(1.0f, rc::room::out_of_room_logodds(false, cfg_.existence_out_of_room_gain));
             inst.occ_delta_cycle += inst.existence.last_increment();
             if (fitter.should_log(inst))
                 std::print("[{}] [existence] OUTSIDE room at ({:.2f},{:.2f}) L={:.2f}\n",
                            inst.node_name, bs.cx, bs.cy, inst.existence.logodds());
-            if (rc::exist::decide_removal(inst.existence, inst.existence_debounce, policy, 1.0f, look_span).remove)
+            if (rc::exist::decide_removal(inst.existence, inst.existence_debounce, policy, 1.0f, oor_span).remove)
                 doomed.push_back(id);
             continue;   // outside the room → no sensor evidence can rescue it; skip the normal channels
         }
@@ -256,6 +263,8 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
                 // also what the frame-correlation weighting reads (rho_eff = rho*(1-p_detect)). Defaulting it
                 // to 1.0 tells the belief every miss was a maximally unambiguous look, so correlated misses
                 // count as independent. Inert while ExistenceFrameCorrelation is 0; wrong once it is measured.
+                mask_span = mask_stamp_ms ? inst.ex_mask_looks.add(mask_t, cfg_.look_acf) : 1.0f;   // ET1: the mask channel's look
+                inst.existence.set_look_span(mask_span);
                 inst.existence.integrate(ev_sil, p_confirm);
                 inst.occ_delta_cycle += inst.existence.last_increment();
                 integrated = true;
@@ -346,6 +355,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
             inst.dbg_ex_contour_dL = ev_c.log_odds_delta;
             if (ev_c.n_reached > 0)
             {
+                inst.existence.set_look_span(frame_stamp_ms_ ? inst.ex_rgb_looks.add(rgb_t, cfg_.look_acf) : 1.0f);   // ET1: the RGB channel
                 inst.existence.integrate(ev_c, 1.0f);
                 inst.occ_delta_cycle += inst.existence.last_increment();
                 integrated = true;
@@ -483,6 +493,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
                 inst.dbg_ex_lidar_free_eff = (ev.e_free + ev.e_interior) * p_detect_lidar;
                 // Same correction as the silhouette channel above: interpolate from ZERO.
                 ev.log_odds_delta = p_detect_lidar * l_full;
+                inst.existence.set_look_span(sweep_stamp_ms ? inst.ex_lidar_looks.add(sweep_t, cfg_.look_acf) : 1.0f);   // ET1: LiDAR's
                 inst.existence.integrate(ev, p_detect_lidar);   // see the note at the silhouette integrate
                 inst.occ_delta_cycle += inst.existence.last_increment();
                 integrated = true;
@@ -506,7 +517,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
         // with confidence (see rc::exist::required_observations).
         const auto t_dec = rc::sub_stage(&rc::TickTiming::ex_decide);   // [timing] removal decision + per-cycle log (to end of body)
         const auto verdict = rc::exist::decide_removal(
-                inst.existence, inst.existence_debounce, policy, cycle_p_detect, look_span);
+                inst.existence, inst.existence_debounce, policy, cycle_p_detect, mask_span);   // the silhouette's look (its p_detect)
         doomed_now = verdict.remove;
         if (verdict.stalled)
             std::print("{}: {}\n", cfg_.agent_name, rc::exist::stall_note(inst.node_name, inst.existence,

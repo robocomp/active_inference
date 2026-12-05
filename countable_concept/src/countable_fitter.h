@@ -112,7 +112,7 @@ public:
     void  update_ego_motion();
     // ET1 fix round 1 (one clock): the agent's capture-time "now" (the latest capture stamp of any stream), set once per tick
     // BEFORE update_ego_motion and the instance loop. Stale aging and the ego-motion speeds run on it, never on the steady clock.
-    void  set_scene_clock(const rc::capture::SceneClock& s) { scene_ = s; }
+    void  set_scene_clock(const rc::capture::SceneTime& s) { scene_ = s; }
     float ego_lin_mps() const   { return ego_lin_mps_; }
     float ego_ang_radps() const { return ego_ang_radps_; }
     // Robust combined ego-motion speed (m/s): max(|motion_dotd|, ego_lin + ai2_ang_lever_m·ego_ang). Works even if
@@ -358,7 +358,7 @@ private:
     Eigen::Vector3f prev_cam_fwd_  = Eigen::Vector3f::UnitY();
     bool            have_prev_cam_ = false;
     std::uint64_t   prev_cam_ms_ = 0;          // ET1: the capture-time instant of the previous ego-motion sample
-    rc::capture::SceneClock scene_;            // ET1: capture time's "now" (set_scene_clock)
+    rc::capture::SceneTime scene_;             // ET1: scene time (the producer's sim rate + the scene's "now"; set_scene_clock)
 
     std::unordered_map<std::uint64_t, CountableInstance> instances_;
     std::unordered_map<std::uint64_t, Eigen::Vector2f> birth_seeds_;   // tracker-provided birth XY (see note_birth)
