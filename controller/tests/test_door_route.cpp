@@ -111,8 +111,27 @@ int main()
         CHECK(shut.s_pre >= kBandNear and shut.s_pre <= kBandFar and on_axis(shut.pre));
         // a bed foot inside the band is still moved along the axis by the grid, never by the robot's position
         const auto bed = [](const Eigen::Vector2f& p, float) { return p.y() < 1.5f or p.y() > 1.75f; };
+        const auto plan_s = [&](const dr::Target& t, const dr::Params& pp, const Eigen::Vector2f& r)
+        { return dr::plan(t, std::nullopt, kCentre, r, false, pp, free_all, dr::Axis{kCentre, Eigen::Vector2f(0.f, 1.f)}).s_pre; };
         const auto sb = dr::plan(kAppr, std::nullopt, kCentre, close_out, false, prm, bed);
         CHECK(sb.why.empty() and sb.pre_moved and sb.s_pre < 1.5f);
+        // off-axis shut-door case: 0.9 m beside the door's axis and 0.74 m out; the vantage is still ON the axis, in the band
+        const auto oa = dr::plan(kAppr, std::nullopt, kCentre, Eigen::Vector2f(2.9f, 0.74f), false, prm, free_all);
+        CHECK(oa.why.empty() and on_axis(oa.pre) and oa.s_pre >= kBandNear and oa.s_pre <= kBandFar);
+        // ABSENT standpoint (door_concept's approach node withdrawn: the leg holds only the cached one): the previous capped vantage
+        auto prm_absent = prm; prm_absent.standpoint_live = false;
+        const auto ab = dr::plan(kAppr, std::nullopt, kCentre, close_out, false, prm_absent, free_all);
+        CHECK(ab.why.empty() and std::abs(ab.s_pre - 0.74f) < 1e-4f);
+        // STALE standpoint (belongs to the door's previous pose): behind the hole, or beside the opening beyond its half-width
+        auto prm_w = prm; prm_w.opening_half_m = 0.45f;
+        const dr::Target behind{{2.f, -1.6f}, 0.f}, aside{{3.5f, 1.6f}, -std::numbers::pi_v<float> / 2.f};
+        const dr::Axis seen{kCentre, Eigen::Vector2f(0.f, 1.f)};   // the perceived opening: the door as it is NOW
+        const auto st1 = dr::plan(behind, std::nullopt, kCentre, close_out, false, prm_w, free_all, seen);
+        const auto st2 = dr::plan(aside, std::nullopt, kCentre, close_out, false, prm_w, free_all, seen);
+        CHECK(std::abs(st1.s_pre - 0.74f) < 1e-4f and std::abs(st2.s_pre - 0.74f) < 1e-4f);
+        // ...while a live standpoint inside the opening's span is trusted
+        const dr::Target near_axis{{2.3f, 1.6f}, -std::numbers::pi_v<float> / 2.f};
+        CHECK(plan_s(near_axis, prm_w, close_out) >= kBandNear);
     }
 
     std::println("5. P_pre is never farther from the hole than the robot (no corridor gate)");

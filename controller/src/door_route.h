@@ -143,6 +143,10 @@ struct Params
     /// route's smoothing length (the scale over which the curve bends). Never farther from the hole than the robot; the first
     /// free pose toward P_pre; 0 = none.
     float lead_m = 0.f;
+    /// CD1 round 1: is door_concept's approach standpoint currently PUBLISHED (its affordance node is in the graph)? false = withdrawn /
+    /// never seen: the leg's `approach` is only the last cached one, and a shut door's vantage falls back to the capped one (never
+    /// farther from the hole than the robot), as before CD1.
+    bool standpoint_live = true;
 };
 
 /// The door route's waypoints. through = the door is open and a cross target is published.
@@ -165,7 +169,11 @@ struct Params
         const float face = std::atan2(-ax->n.y(), -ax->n.x());   // facing the door = the travel direction through it
         // the published standoff (along this axis), capped by the robot's own distance to the hole
         const float s_robot = (robot - ax->c).norm();
-        const float s_pub = (approach.p - ax->c).dot(ax->n);
+        const float s_pub_raw = (approach.p - ax->c).dot(ax->n);
+        const float lat_pub = (approach.p - ax->c).dot(Eigen::Vector2f(-ax->n.y(), ax->n.x()));
+        const bool pub_belongs = s_pub_raw > 0.f and (prm.opening_half_m <= 0.f or std::abs(lat_pub) <= prm.opening_half_m);
+        // a standpoint that does not belong to this door's pose is no vantage at all: the robot's own distance stands in for it
+        const float s_pub = (out.through or pub_belongs) ? s_pub_raw : s_robot;   // (through legs: unchanged)
         // ★ CD1 (bedpilot_P01): the cap serves a door that reads OPEN (its `cross` needs only the body within reach of the hole). A
         //   SHUT door is waited on for `open`, which door_concept offers only inside its actuation band (1.47-2.0 m): a robot nearer
         //   than the band had its vantage at its own 0.74 m, "was at the vantage", and open_not_offered failed the leg. For a shut door
@@ -174,7 +182,10 @@ struct Params
         out.s_pre = std::min(s_pub, s_robot);
         auto s = first_free_standoff(*ax, out.s_pre, prm.body_reach_m, prm.step_m, face, is_free);
         // (a robot standing IN the doorway - no free pose between it and the body's reach - has no vantage in front of it, as before)
-        if (not out.through and s.has_value() and s_pub > out.s_pre)
+        // The published standpoint is trusted for a shut door only if it is live AND belongs to this door's current pose: in front of the
+        // hole (s > 0) and within the opening's own half-width of the axis (the same span a sideways vantage may take; unknown width =
+        // cannot judge, accepted). A standpoint of the door's previous pose (re-sited / re-fitted since) fails and the capped vantage stands.
+        if (not out.through and prm.standpoint_live and pub_belongs and s.has_value() and s_pub > out.s_pre)
             if (const auto sp = first_free_standoff(*ax, s_pub, out.s_pre, prm.step_m, face, is_free); sp.has_value())
                 { s = sp; out.s_pre = s_pub; }   // a shut door: from the published standpoint, not from the robot's own distance
         float lateral = 0.f;   // the vantage's sideways offset along the wall (0 = on the axis)

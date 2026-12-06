@@ -178,6 +178,18 @@ struct ReAimGoal { Eigen::Vector2f p_robot = Eigen::Vector2f::Zero(); float yaw_
     return (robot - door_centre).dot(d / s_v) <= s_v + arrival_tol;
 }
 
+// THE ROUTE'S PROGRESS AFTER THE BODY LEFT ITS VANTAGE (CD1 round 1; the one decision, so a mock can run it). A route that has reached its vantage
+// (index >= vantage_goals) while the body no longer holds it goes back to the vantage goal. TERMINATION: that goal is the point
+// door_route_vantage_ itself, handed to the policy as a Place goal with tol_xy = path_controller.goal_threshold() (controller_policy_drive.cpp
+// l.694), and the policy reports Arrived only inside tol_xy of it. The caller tests `vantage_held` with 2 tol_xy (the slack the cross's goal line
+// already uses, gp.past_m), so arrival (<= tol_xy, whatever the door centre or axis: (r-c).d = s_v + (r-v).d <= s_v + |r-v|) is strictly inside
+// the held region: no boundary flip-flop, no new number.
+[[nodiscard]] inline int vantage_rewind_index(int index, int vantage_goals, bool route_has_no_vantage, bool held)
+{
+    if (route_has_no_vantage or vantage_goals <= 0 or index < vantage_goals or held) return index;
+    return vantage_goals - 1;
+}
+
 // Loop time constants (s). Control-loop gains, not decision thresholds. Chosen on the differential base, where the
 // heading must turn toward d and back while e closes: the lateral loop must be slow against the rate-limited turn
 // (w_max = 1 rad/s) or the robot arrives on the line still pointing across it and overshoots. On a kinematic

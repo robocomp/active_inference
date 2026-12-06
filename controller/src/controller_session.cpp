@@ -2972,6 +2972,7 @@ bool ControllerSession::build_door_route(const ControllerRobotPose &robot_pose, 
             if (const auto w = graph_->get_attrib_by_name<width_m_att>(dn.value()); w.has_value() and w.value() > 0.f)
                 prm.opening_half_m = 0.5f * w.value();
     // ★The hole the robot PERCEIVES (its interaction anchor) is the axis when there is one (door_route.h).
+    prm.standpoint_live = graph_ != nullptr and graph_->get_node("aff_" + leg.door + "_approach").has_value();   // CD1: door_route.h
     const auto seen = perceived_door(leg.door, robot_pose);
     door_route_anchor_id_ = seen.has_value() ? seen->anchor_id : 0;
     auto plan = rc::door_route::plan(appr, cross, passage_door_centre_, robot_pose.pos, leg.through, prm,
@@ -3234,14 +3235,19 @@ bool ControllerSession::drive_door_route(const ControllerPlanningStep &step, rc:
     // ★ CD1: the route's progress is a latch; the body must also still BE there (vantage_held). A body that left the vantage after
     //   arriving (the cross handed back, the passage repositioned, a push) goes back to the route's vantage goal and drives to it
     //   again, instead of "at the vantage" for ever with nothing driving (bedpilot2_P03: 8m31s).
-    if (leg_has_route and door_route_active_ and door_route_leg_->through and not door_route_no_vantage_ and not door_passage_.servo()
-        and door_route_goal_index_ >= door_route_vantage_goals_ and door_route_vantage_goals_ > 0 and passage_door_centre_.has_value()
-        and not rc::vantage_held(step.robot_pose.pos, *passage_door_centre_, vantage, path_controller.goal_threshold()))
+    if (leg_has_route and door_route_active_ and door_route_leg_->through and not door_passage_.servo() and passage_door_centre_.has_value())
     {
-        door_route_goal_index_ = door_route_vantage_goals_ - 1;
-        door_face_turning_key_.clear();
-        std::println("[door-route] {}: the body left the vantage it had reached ({:.2f} m from the door, the vantage {:.2f} m) — driving back to it",
-                     leg.door, (step.robot_pose.pos - *passage_door_centre_).norm(), (vantage - *passage_door_centre_).norm());
+        // the pose the policy judges Arrived on (tracker_pose_), twice tol_xy of slack: see vantage_rewind_index
+        const ControllerRobotPose &cp = tracker_pose_.has_value() ? *tracker_pose_ : step.robot_pose;
+        const bool held = rc::vantage_held(cp.pos, *passage_door_centre_, vantage, 2.f * path_controller.goal_threshold());
+        const int idx = rc::vantage_rewind_index(door_route_goal_index_, door_route_vantage_goals_, door_route_no_vantage_, held);
+        if (idx != door_route_goal_index_)
+        {
+            door_route_goal_index_ = idx;
+            door_face_turning_key_.clear();
+            std::println("[door-route] {}: the body left the vantage it had reached ({:.2f} m from the door, the vantage {:.2f} m) — driving back to it",
+                         leg.door, (cp.pos - *passage_door_centre_).norm(), (vantage - *passage_door_centre_).norm());
+        }
     }
     const bool at_vantage = leg_has_route
                             ? rc::route_reached_vantage(door_route_goal_index_, door_route_vantage_goals_, door_route_no_vantage_)
