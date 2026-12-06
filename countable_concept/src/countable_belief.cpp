@@ -22,6 +22,7 @@
 #include <limits>
 #include <random>
 #include <utility>
+#include <cstdlib>
 
 namespace rc
 {
@@ -403,8 +404,8 @@ float CountableBelief::two_sided_fraction(const CountableBeliefState& s, const C
 //     robot-pose error (the chain latent e) to make data fit a wall (RC1 B.2: 36 nats of pull bought e at 3σ).
 //   · π = 1 (the hood): "not this wall" is still π(1 − L_k/P) — attached to ANOTHER wall — so a hood staged at the wrong wall is not
 //     pinned to it.
-// ⚠ No room polygon (a fixture or a pre-CW1 dump that stages only a wall line): the alternative has no support stated (an unbounded
-// half-plane, A/P → ∞), so r = 1 for π > 0 and the segment is the infinite line — the attached-only limit, flagged.
+// ⚠ No room polygon (a fixture or a pre-CW1 dump that stages only a wall line): the square room on the staged wall (see the staging
+// below; round 1, review I1 — the first version's r = 1 there was an unbounded pull).
 // π = 0 (the refrigerator's class_prior): never attached. Before WF1 a π = 0 class still took the gap's weight two_sided·exp(−gap²/…).
 CountableBelief::Attachment CountableBelief::attachment(const CountableBeliefState& s, const CountableFrame& f) const
 {
@@ -422,14 +423,25 @@ CountableBelief::Attachment CountableBelief::attachment(const CountableBeliefSta
     pr.standoff_std = standoff ? double(params_.wall_standoff_std_m) : 1.0 / std::sqrt(double(params_.wall_precision));
     // (a) the staged wall's segment: the outline edge's endpoints moved onto the staged line (the line the wall latent δ is referred
     // to — its offset uncertainty is the engine's latent, offset_in_state), each with the corner stand-in σ (WallRef::sigma_m, flagged
-    // at its definition) isotropic. No outline: the infinite line (ends a kilometre out), and the room unknown.
+    // at its definition) isotropic.
+    // ⚠ NO OUTLINE (round 1, review I1; a fixture, or a dump recorded before CW1 staged the polygon): the room extent the factor needs
+    // is stated, not dropped — the SQUARE ROOM ON THE STAGED WALL: the segment of the wall's own length L (WallRef::length_m) centred
+    // at its line-prior reference point, area L², perimeter 4L. A flagged stand-in for the unknown outline (an L × L room is the
+    // least-informative rectangle the one known wall implies), bounded like any room: the energy never exceeds −log((1 − π/4)/L²).
+    // L unknown (≤ 0): no room is stated, and the factor sends no message (r = 0).
     at::WallSegment w;
     const Eigen::Vector2d n = f.wall.n.cast<double>(), p0 = f.wall.p.cast<double>();
     const Eigen::Vector2d t(-n.y(), n.x());
     const double var_end = double(f.wall.sigma_m) * double(f.wall.sigma_m);
     w.n = n; w.cov_a = w.cov_b = var_end * Eigen::Matrix2d::Identity(); w.offset_in_state = true;
-    w.a = p0 - 1e3 * t; w.b = p0 + 1e3 * t;
     at::RoomExtent room;
+    {
+        const double L = double(f.wall.length_m);
+        const Eigen::Vector2d ref = wall_prior_of(f.wall).ref.cast<double>();
+        const Eigen::Vector2d c = p0 + (ref - p0).dot(t) * t;   // the reference point on the staged line
+        w.a = c - 0.5 * std::max(L, 0.0) * t; w.b = c + 0.5 * std::max(L, 0.0) * t;
+        if (L > 0.0) { room.area = L * L; room.perimeter = 4.0 * L; }
+    }
     const std::size_t np = f.room_polygon.size();
     if (np >= 3)
     {
@@ -1409,6 +1421,11 @@ std::array<float, 4> CountableBelief::door_clearance_logprior() const
     // f is the continuous proximity of the body to the staged wall: the largest flush weight over the four modes' back faces
     // (CB1 took it over the held mode and its half-turn), recomputed from the CURRENT pose; → 0 mid-room, so a free-standing body
     // gets no wall-derived preference among the four (no gate).
+    // ⚠ WF1 round 1 (review I2, measured): this proximity is NOT the attachment factor's r. With the mode prior weighted by r
+    // (max_k r_k in place of π·max_k exp(−(gap_k/reach)²)) the in-sample chairs got WORSE, S01–S12 with the staged outline and today's
+    // staging: NEES reg 72 → 141, rep 14 → 79, yaw rms 22° → 39° (task-WF1-report.md, Round 1). So two attachment weights remain, flagged:
+    // the four-face prior asks "is SOME face of this body at the wall" (max over the modes), r "is THIS back face attached", and the
+    // reach scale here is not derived.
     const auto flush_of = [&](const CountableBeliefState& st)
     {
         const float rel = (back_centre(st) - point_wall_.p).dot(point_wall_.n) / std::max(1e-3f, params_.wall_reach_m);
@@ -1894,6 +1911,8 @@ bool CountableBelief::self_test()
     // depth to ≈0.60 and pull the back face flush to y=0, WITHOUT any point ever touching the back face.
     // WF1: the back is the state's local +Y face, so a box backed onto the wall y = 0 (room on +y) is held at yaw π.
     constexpr float kPiWall = static_cast<float>(M_PI);
+    // WF1 round 1 (review minor): the wall cases exercise the attachment factor — a bed-like class with π = 0.9 (π = 0 sends no message)
+    P.wall_flush_prior = 0.90f;
     const auto front_only_cloud = [&](const CountableBeliefState& g)
     {
         std::vector<Eigen::Vector3f> cl;

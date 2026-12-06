@@ -184,6 +184,10 @@ void SpecificWorker::run_instance_tracker()
     tp.death_frames     = std::numeric_limits<int>::max();   // never retire by occlusion (see countable_config.h)
     tp.birth_min_sep_m  = cfg_.tracker_birth_min_sep_m;
     tp.multi_det_per_track = true;   // fuse multiple ZED slices of one bed (one belief update per slice)
+    // WF1 round 1 (review I3): the assignment cost is the detection's negative log-likelihood under each instance, ½(m² + ln|S|) — the
+    // association's own model — not the raw m², under which a wide instance (a capped update's honest P̄ + ΔΔᵀ) out-bids a settled
+    // neighbour for the neighbour's detections because it is wide (wall_attachment_test (f)). The gate stays m² ≤ 9.
+    tp.nll_cost         = true;
     tp.look_acf = &cfg_.look_acf;     // ET1: births on N_eff under the measured detector ACF
     tp.scene    = &clocks_.scene;     // ... with intervals through the current scene-time mapping
     tracker_.set_params(tp);

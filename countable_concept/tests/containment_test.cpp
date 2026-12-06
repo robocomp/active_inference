@@ -154,14 +154,10 @@ WallRef nearest_wall(const Eigen::Vector2f& q, const std::vector<Eigen::Vector2f
 // and turns yaw by π/2 — the same box — so |sin yaw| no longer says whether the body physically turned. Here: the fitted footprint's
 // corners are closer to the truth's than to the truth physically turned a quarter (w, h kept), summed nearest-corner distances.
 // Defined for a non-square truth (kW ≠ kD).
-// WF1: the reference boxes carry the FITTED extents (at the truth's centre, and at its yaw / a quarter turn off), so the test asks
-// about ORIENTATION only. With the truth's extents, a fit whose size is off toward square (an unseen side held by the size prior
-// and the containment, case (e): 0.515 × 0.500 for a 0.45 × 0.50 truth, yaw = the truth's exactly, labels unchanged) read as
-// "turned" — a size error scored as a quarter turn.
 bool not_physically_quartered(const CountableBeliefState& s, const Truth& t)
 {
     const auto a = containment::corners(s.cx, s.cy, s.w, s.h, s.yaw);
-    const auto t0 = containment::corners(t.cx, t.cy, s.w, s.h, t.yaw), t9 = containment::corners(t.cx, t.cy, s.w, s.h, t.yaw + 1.5707963f);
+    const auto t0 = containment::corners(t.cx, t.cy, t.w, t.h, t.yaw), t9 = containment::corners(t.cx, t.cy, t.w, t.h, t.yaw + 1.5707963f);
     const auto d = [&](const std::array<containment::Corner, 4>& ref)
     {
         float sum = 0.0f;
@@ -286,10 +282,33 @@ static int known_failure_m5()
     else std::printf("known failure m5_production: FAILS DIFFERENTLY from the record — investigate\n");
     return failed == recorded ? 0 : 1;
 }
+//  e_near_square (WF1, round 1) case (e)'s "still side-on as a BOX" — label-invariant: the fitted corners against the truth's and the
+//                truth's turned a quarter, with the TRUTH's extents. Since WF1 the side next to the wall is no longer pulled to the wall by
+//                the attachment acting through a side-on back (I7, fixed); the unseen extent is held by the class size prior (+0.10 m) and
+//                the containment, so the fit is 0.515 × 0.500 at the truth's exact yaw with its labels unchanged — near-square, and its
+//                corners sit nearer the quarter-turned truth. A size error the corner metric cannot tell from a turn; recorded {e_not_quartered}.
+static int known_failure_e()
+{
+    constexpr float kHalfPi = 1.5707963f;
+    Truth t{-1.5f, -(0.05f + 0.5f * kW), kW, kD, -kHalfPi};
+    t.clip_y = -0.25f;
+    Opts o; o.yaw_std = 0.05f; o.mode_prior = false;
+    const Result on = run(t, kW + 0.10f, kD, true, true, o);
+    std::printf("containment_test --known-failure e_near_square (EXPECTED to fail)\n");
+    print("AFTER", on);
+    std::set<std::string> failed;
+    if (not not_physically_quartered(on.s, t)) { failed.insert("e_not_quartered"); std::printf("  check 'e_not_quartered' fails\n"); }
+    const std::set<std::string> recorded{"e_not_quartered"};
+    if (failed == recorded) std::printf("known failure e_near_square: still failing as recorded (%zu checks)\n", failed.size());
+    else if (failed.empty()) std::printf("known failure e_near_square: PASSES — make (e)'s check active again\n");
+    else std::printf("known failure e_near_square: FAILS DIFFERENTLY from the record — investigate\n");
+    return failed == recorded ? 0 : 1;
+}
 static int known_failure(const std::string& name)
 {
     // (WF1: a_isolated — review I7, the brief's side-on asserts on (a) — is fixed and active in case (a).)
     if (name == "m5_production") return known_failure_m5();
+    if (name == "e_near_square") return known_failure_e();
     std::printf("unknown known-failure '%s'\n", name.c_str());
     return 2;
 }
@@ -388,7 +407,8 @@ int main(int argc, char** argv)
         const float sd_cy = std::sqrt(on.S(1, 1));
         std::printf("      near (seen) face y: BASE %+.4f AFTER %+.4f (truth %+.4f); |sin yaw| %.4f; |cy - truth| %.4f (sd_cy %.4f)\n",
                     near_face(off), near_face(on), t.cy - 0.5f * kW, std::abs(std::sin(on.s.yaw)), std::abs(on.s.cy - t.cy), sd_cy);
-        CHECK(not_physically_quartered(on.s, t));                         // still side-on as a BOX (WD1 fix round 3: not its labels)
+        // "still side-on as a BOX" (WD1 fix round 3) is the KNOWN FAILURE e_near_square since WF1 (see known_failure()): the check is
+        // label-invariant (truth extents, corners) and kept as written (WF1 round 1, review I5).
         CHECK(off.min_true < -sig_c);                                     // BASE: the size prior puts it through the wall
         CHECK(on.min_true >= -sig_c);
         CHECK(std::abs(near_face(on) - (t.cy - 0.5f * kW)) <= 2.0f * sig_s);

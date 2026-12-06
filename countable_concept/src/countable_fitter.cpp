@@ -1158,6 +1158,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         const auto& m = inst.model.state();
         CountableBeliefState s0{m.cx, m.cy, m.countable_height, m.w, m.h, m.yaw};
         std::optional<Eigen::Matrix2f> birth_pos_cov;   // spec 7c.8 rev 3.3.14: the cloud's excess position covariance
+        Eigen::Vector4f birth_mode_logodds = Eigen::Vector4f::Zero();   // WF1 r1: the first view's evidence on the four face modes
 
         // The cold-start cloud is THIS FRAME's mask only.
         //
@@ -1255,7 +1256,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                     view.room_id = room_id_;
                     birth_pos_cov = rc::seed_birth(s0, pts, z_lo, z_hi, cfg_, have_room_geometry_,
                                                    [this](const Eigen::Vector2f& q) { return nearest_wall(q); }, inst.node_name,
-                                                   &view);
+                                                   &view, nullptr, &birth_mode_logodds);
                 }
             }
         }
@@ -1349,9 +1350,15 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
             std::print("[{}] birth seed H: p95 of the cloud {:.3f} → box-explained top ⊕ class prior {:.3f}\n", inst.node_name, H_p95, s0.H);
         }
         if (birth_pos_cov) inst.ai2_belief.set_birth_position_cov(*birth_pos_cov);   // spec 7c.8 rev 3.3.14
+        const bool mode_say = not birth_mode_logodds.isZero(0.0f);
+        if (mode_say) inst.ai2_belief.set_birth_mode_logodds(birth_mode_logodds);   // WF1 r1: the wall hypotheses' yaw rivals
         inst.replay.reset();                                                           // a new birth starts a new stream
         inst.offer_cache.reset();                                                      // a new belief: its update serial restarts
-        if (cfg_.replay_dump and p.persistent) open_replay(inst, s0, p, birth_pos_cov);
+        if (cfg_.replay_dump and p.persistent)
+        {
+            open_replay(inst, s0, p, birth_pos_cov);
+            if (mode_say and inst.replay) inst.replay->mode_prior(birth_mode_logodds);
+        }
         inst.ai2_initialized = true;
         std::print("[{}] cold-start state: cx={:.2f} cy={:.2f} H={:.2f} w={:.2f} h={:.2f} yaw={:.2f}\n",
                    inst.node_name, s0.cx, s0.cy, s0.H, s0.w, s0.h, s0.yaw);

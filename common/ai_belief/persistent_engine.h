@@ -477,6 +477,10 @@ public:
     static constexpr int NC = N + NP;                                 // a sensor channel's coordinates: θ + B b, then q
     static constexpr int kChain = 0, kCam = 3, kL = 3 + N, kFc = 3 + 2 * N, kFL = 3 + 3 * N, kSc = 3 + 4 * N, kSL = 3 + 5 * N;
     static constexpr int kYaw = M::kYaw;
+    // WF1 round 1 (review I3): the period over which the model's yaw is ONE body in another mode (M::kYawModePeriod; 2π when the
+    // model declares none). A capped update's kept move is reported modulo it (see update(), the capped covariance).
+    static constexpr double kYawModePeriod = []{ if constexpr (requires { M::kYawModePeriod; }) return double(M::kYawModePeriod);
+                                                  else return 2.0 * M_PI; }();
     using State = typename M::State;
     using Frame = typename M::Frame;
     using MatNf = Eigen::Matrix<float, N, N>;
@@ -1328,7 +1332,13 @@ public:
         if (not converged)
         {
             VecXd x_hat; x_hat << theta_post, (consistent ? b_post : b_);
-            const VecXd dx = wrapped(x_hat - x_bar);
+            VecXd dx = wrapped(x_hat - x_bar);
+            // Round 1 (review I3): yaw lives on a circle and, for a model with modes, within a mode cell. A yaw move larger than half
+            // the mode period is the same body in a neighbouring mode — which the model's discrete mode posterior carries (the
+            // four-face prior / front evidence), not the within-mode σ. So the yaw component of the move is taken modulo the period:
+            // |Δψ| ≤ period/2, and the reported within-mode variance grows by at most (period/2)² (π/4 for the countable's four faces).
+            // Derived from the mode structure, not a constant. bed_18 (P04): Δψ 2.4 rad → 0.83 rad, σ_ψ 2.9 → ≤ 1.0 rad.
+            if constexpr (kYaw >= 0) dx(kYaw) = std::remainder(dx(kYaw), kYawModePeriod);
             P_ = P_bar + dx * dx.transpose();
         }
         // Fix round 2 (N2): the attachment priors' ONE entry is committed only when this update absorbed it. An unconverged update

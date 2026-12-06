@@ -26,6 +26,12 @@ struct OneStepBox : toy::ToyBox
 {
     rc::ai::engine::SolverConfig solver() const { rc::ai::engine::SolverConfig c; c.iters_max = 1; return c; }
 };
+// the same, with the countable's four-face mode structure: yaw is one body modulo a quarter turn (WF1 round 1)
+struct FewStepBox : toy::ToyBox
+{
+    rc::ai::engine::SolverConfig solver() const { rc::ai::engine::SolverConfig c; c.iters_max = 5; return c; }
+};
+struct FewStepModeBox : FewStepBox { static constexpr double kYawModePeriod = M_PI / 2.0; };
 constexpr int N = toy::ToyBox::N;
 
 static rc::ai::engine::FrameLatents<N> cam_latents()
@@ -101,6 +107,71 @@ int main()
         CHECK(std::abs(sd - want) <= 1e-4 * want);
         // ... so the reported covariance covers the move it kept and the error left (truth cx = 1.0)
         CHECK((cx - 1.25) * (cx - 1.25) / (sd * sd) <= 1.0);
+    }
+    // (3) WF1 round 1 (review I3), DISCRIMINATING: the capped update of a first update whose seed was rendered far off (the live
+    //     bed_18 case: the class prior centred on a wrong seed, P̄ σ 0.3 m about a seed 1.5 m from the truth), one GN step taken.
+    //     The truth is the data's (the toy's surface points), not the prior's. Under P̄ (BASE's report) the error is many σ; under
+    //     P̄ + ΔΔᵀ the error left lies along the move that was kept, and is covered. Asserted: BASE's NEES_cx > χ²₁ 99 % (6.63), ours ≤.
+    struct CapR { double cx, sd, sdp, yaw, sdy, sdyp; bool conv; };
+    const auto capped_from = [&](float seed_cx) -> CapR
+    {
+        using Box = OneStepBox;
+        toy::ToyBox base;
+        base.s = toy::ToyState{seed_cx, 2.0f, 0.8f, 0.6f, 0.4f, 0.3f};
+        base.prior_mean << 0.f, 0.f, 0.8f, 0.6f, 0.4f, 0.f;
+        base.Sigma = base.prior_diag.asDiagonal();
+        base.q_diag.setConstant(1e-10f);
+        Box m; static_cast<toy::ToyBox&>(m) = base;
+        rc::ai::engine::PersistentEngine<Box> e;
+        e.update(m, f0, cam_latents());
+        e.set_first_update_done(true);
+        m.s = base.s;
+        e.P_for_test().topRows(6).setZero(); e.P_for_test().leftCols(6).setZero();
+        for (int i = 0; i < 6; ++i) e.P_for_test()(i, i) = double(base.prior_diag(i));
+        m.set_covariance(e.Sigma_theta());
+        e.update(m, f0, cam_latents());
+        return CapR{double(m.state().cx), std::sqrt(e.P()(0, 0)), std::sqrt(double(e.dbg_Pbar_tt()(0, 0))), double(m.state().yaw),
+                 std::sqrt(e.P()(5, 5)), std::sqrt(double(e.dbg_Pbar_tt()(5, 5))), e.last_gn_converged()};
+    };
+    {
+        const auto r = capped_from(2.5f);
+        const double err = r.cx - 1.0, nees = err * err / (r.sd * r.sd), nees_base = err * err / (r.sdp * r.sdp);
+        std::printf("  (3) seed 1.5 m off, capped after one step: cx 2.50 -> %.4f (conv %d); NEES_cx %.2f under P-bar + dd^T (sd %.3f), %.2f under "
+                    "P-bar (BASE, sd %.3f); chi2_1 99%% 6.63\n", r.cx, int(r.conv), nees, r.sd, nees_base, r.sdp);
+        CHECK(not r.conv);
+        CHECK(nees_base > 6.63);
+        CHECK(nees <= 6.63);
+    }
+    // (4) WF1 round 1 (review I3): over-inflation on the circle. A capped move's yaw component is taken modulo the model's mode period
+    //     (persistent_engine.h): with the four-face period (π/2) the reported yaw variance grows by at most (π/4)² whatever the move;
+    //     with no declared modes (2π) by the move itself. Same frame, same seed yaw 1.0 rad off the data, capped after 5 steps. The
+    //     toy's capped moves stay inside a quarter turn (0.57 rad here), so this pins the bound and the agreement below it; the
+    //     discriminating case is bed_18 (P04 replay: Δψ 2.4 rad → σ_ψ 2.9 rad before, ≤ 1.0 rad now — the report's table).
+    {
+        constexpr float kYawOff = 1.0f;
+        struct YawR { double dyaw, sdy, sdyp; bool conv; };
+        const auto yaw_run = [&](auto tag) -> YawR
+        {
+            using Box = decltype(tag);
+            toy::ToyBox base;
+            base.s = toy::ToyState{1.0f, 2.0f, 0.8f, 0.6f, 0.4f, 0.3f + kYawOff};
+            base.prior_mean << 0.f, 0.f, 0.8f, 0.6f, 0.4f, 0.f;
+            base.prior_diag(5) = 1.0f;                                         // a wide yaw prior: the step can be large
+            base.Sigma = base.prior_diag.asDiagonal();
+            base.q_diag.setConstant(1e-10f);
+            Box m; static_cast<toy::ToyBox&>(m) = base;
+            rc::ai::engine::PersistentEngine<Box> e;
+            e.update(m, f0, cam_latents());
+            return YawR{double(m.state().yaw) - double(base.s.yaw), std::sqrt(e.P()(5, 5)), std::sqrt(double(e.dbg_Pbar_tt()(5, 5))),
+                     e.last_gn_converged()};
+        };
+        const auto a = yaw_run(FewStepBox{}), b = yaw_run(FewStepModeBox{});
+        const double bound = std::sqrt(b.sdyp * b.sdyp + (M_PI / 4.0) * (M_PI / 4.0));
+        std::printf("  (4) capped first update, yaw moved %.3f rad: sd_yaw %.3f with no modes (P-bar %.3f), %.3f with the four-face period "
+                    "(bound sqrt(P-bar + (pi/4)^2) = %.3f)\n", a.dyaw, a.sdy, a.sdyp, b.sdy, bound);
+        CHECK(not a.conv and not b.conv);
+        CHECK(b.sdy <= bound + 1e-6);
+        CHECK(std::abs(std::remainder(a.dyaw, M_PI / 2.0)) > M_PI / 4.0 - 1e-9 or std::abs(a.sdy - b.sdy) <= 1e-9);   // agree below a quarter
     }
     std::printf(bad ? "engine_cap_cov_test: %d FAILED\n" : "engine_cap_cov_test: OK\n", bad);
     return bad != 0;

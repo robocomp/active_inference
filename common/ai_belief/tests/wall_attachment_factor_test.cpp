@@ -5,7 +5,10 @@
 //      (rel ≤ 1e-4), for a chair-wide face and a narrow one;
 //  (2) r for a back centre (point support) at the stand-off on the segment = the mixture's closed form (0.82 at π 0.5 in an 18 m-perimeter, 20 m² room); r < 1e-3 at 0.4 m off (class σ_s 5 cm) and 0.3 m past the segment's end;
 //  (3) the energy never exceeds −log((1 − π L/P)/A) anywhere (the bound that keeps the factor from buying errors elsewhere);
-//  (4) π = 0 ⇒ r = 0, energy 0; the room unknown ⇒ r = 1 (the flagged attached-only limit);
+//  (4) π = 0 ⇒ r = 0, energy 0; the room unknown ⇒ no message (round 1, I1: never an unbounded pull);
+//  (6) the curvature: hess_exact = the central difference of the gradient (everywhere); the GN's curvature (the EM majoriser's) is
+//      PSD and exceeds the exact one by a PSD amount (the stated overstatement r(1 − r)∇log a∇log aᵀ plus the clipped part); deep in the
+//      support's tail the message is finite;
 //  (5) offset_in_state = false widens the gap's variance by the line's own (endpoints' n-variances) — r rises at a 15 cm gap.
 // Run: ./wall_attachment_factor_test
 #include <cmath>
@@ -78,8 +81,8 @@ int main()
     {
         ObjectBack ob; ob.p = {0.3, 0.05}; ob.J = Eigen::MatrixXd::Identity(2, 2);
         const Message z = message(w, room, AttachmentPrior{0.0, 0.05, 0.05}, ob), u = message(w, RoomExtent{}, pr, ob);
-        std::printf("  (4) pi = 0: r %.1f energy %.1f; room unknown: r %.1f\n", z.r, z.energy, u.r);
-        CHECK(z.r == 0.0 and z.energy == 0.0 and z.grad.isZero(0.0)); CHECK(u.r == 1.0);
+        std::printf("  (4) pi = 0: r %.1f energy %.1f; room unknown: r %.1f (no message without the extent that bounds it)\n", z.r, z.energy, u.r);
+        CHECK(z.r == 0.0 and z.energy == 0.0 and z.grad.isZero(0.0)); CHECK(u.r == 0.0 and u.grad.isZero(0.0));
     }
     // (5)
     {
@@ -88,6 +91,35 @@ int main()
         const double r_state = at(0.3, 0.20, ws, true).r, r_line = at(0.3, 0.20, wl, true).r;
         std::printf("  (5) gap 0.20, endpoints sd 0.10: r %.3g with the offset in the state, %.3g with the line's own variance\n", r_state, r_line);
         CHECK(r_line > r_state);
+    }
+    {   // (6)
+        double worst_exact = 0.0, worst_neg = 0.0, worst_major = 0.0;
+        for (const auto& q : {Eigen::Vector3d(0.3, 0.06, 0.45), Eigen::Vector3d(0.3, 0.15, 0.45), Eigen::Vector3d(0.62, 0.05, 0.45),
+                              Eigen::Vector3d(0.58, 0.09, 0.30), Eigen::Vector3d(-0.1, 0.05, 0.45), Eigen::Vector3d(0.3, 0.12, 0.10)})
+        {
+            const Message m = atw(q(0), q(1), q(2), w);
+            Eigen::Matrix3d Hfd;
+            for (int k = 0; k < 3; ++k)
+            {
+                const double e = 1e-5;
+                Eigen::Vector3d xp = q, xm = q; xp(k) += e; xm(k) -= e;
+                Hfd.col(k) = (atw(xp(0), xp(1), xp(2), w).grad - atw(xm(0), xm(1), xm(2), w).grad) / (2.0 * e);
+            }
+            Hfd = 0.5 * (Hfd + Hfd.transpose());
+            worst_exact = std::max(worst_exact, (m.hess_exact - Hfd).norm() / std::max(1.0, Hfd.norm()));
+            worst_neg = std::min(worst_neg, Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>(m.hess).eigenvalues().minCoeff());
+            // the majoriser's overstatement is the mixture term and the clipped part: H − H_exact is PSD
+            worst_major = std::min(worst_major, Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>(m.hess - m.hess_exact).eigenvalues().minCoeff()
+                                                    / std::max(1.0, Hfd.norm()));
+        }
+        std::printf("  (6) curvature: exact vs FD of the gradient worst rel %.2e; the GN's (majoriser) min eigenvalue %.2e; H - H_exact min eig %.2e\n",
+                    worst_exact, worst_neg, worst_major);
+        CHECK(worst_exact <= 1e-3); CHECK(worst_neg >= -1e-9); CHECK(worst_major >= -1e-6);
+        // deep in the support's tail (S ~ 1e-175: S² underflows) the message stays finite (round 1: a 0/0 there capped every update)
+        bool finite = true;
+        for (const double x : {1.2, 1.5, 2.0, -0.9}) { const Message t = atw(x, 0.35, 0.49, w); finite = finite and t.hess.allFinite() and t.grad.allFinite(); }
+        std::printf("      deep tail (0.6–1.4 m past the end): message finite %d\n", int(finite));
+        CHECK(finite);
     }
     std::printf(bad ? "wall_attachment_factor_test: %d FAILED\n" : "wall_attachment_factor_test: OK\n", bad);
     return bad != 0;

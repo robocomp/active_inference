@@ -185,6 +185,7 @@ struct PredictEv     { float dt_s = -1.0f; };                                  /
 struct InflateEv     { float dt_s = 0.0f, dt_nominal_s = 0.0f; };             // inflate_for_age(dt_s, dt_nominal_s)
 struct RestoreEv     {};   // the step bound rejected the last update: the belief goes back to its state before it
 struct ResolveFrontEv{ FrontCue cue; float weight = 1.0f; };                   // resolve_front(cue, weight)
+struct ModePriorEv   { Eigen::Vector4f logodds = Eigen::Vector4f::Zero(); };  // set_birth_mode_logodds (WF1 round 1)
 
 template <class V> void fields(V& v, SeedEv& x)         { v("node", x.node); v("state", x.state); v("params", x.params); }
 template <class V> void fields(V& v, BirthPosCovEv& x)  { v("excess", x.excess); }
@@ -195,9 +196,10 @@ template <class V> void fields(V& v, PredictEv& x)      { v("dt_s", x.dt_s); }
 template <class V> void fields(V& v, InflateEv& x)      { v("dt_s", x.dt_s); v("dt_nominal_s", x.dt_nominal_s); }
 template <class V> void fields(V&, RestoreEv&)          {}
 template <class V> void fields(V& v, ResolveFrontEv& x) { v("cue", x.cue); v("weight", x.weight); }
+template <class V> void fields(V& v, ModePriorEv& x)    { v("logodds", x.logodds); }
 
 using Event = std::variant<SeedEv, BirthPosCovEv, RoomInteriorEv, UpdateEv, ResultEv, PredictEv, InflateEv, RestoreEv,
-                           ResolveFrontEv>;
+                           ResolveFrontEv, ModePriorEv>;
 // The on-disk event type is the variant index + 1 (0 is never written). Append new events at the END only.
 template <class E, std::size_t I = 0> constexpr std::uint32_t event_type()
 {
@@ -411,6 +413,7 @@ public:
     }
     void seed(const std::string& node, const CountableBeliefState& s, const CountableBeliefParams& p) { put(SeedEv{node, s, p}); }
     void birth_pos_cov(const Eigen::Matrix2f& excess) { put(BirthPosCovEv{excess}); }
+    void mode_prior(const Eigen::Vector4f& lo) { put(ModePriorEv{lo}); }
     void room_interior(const Eigen::Vector2f& c)
     {
         if (room_ and *room_ == c) return;   // unchanged: the belief's state is the same with or without the call
@@ -617,6 +620,7 @@ bool play(Reader& reader, CountableBelief& b, OnUpdate&& on_update, OnResult&& o
             else if constexpr (std::is_same_v<E, InflateEv>) b.inflate_for_age(ev.dt_s, ev.dt_nominal_s);
             else if constexpr (std::is_same_v<E, RestoreEv>) { b = pre; on_restore(std::as_const(b)); }
             else if constexpr (std::is_same_v<E, ResolveFrontEv>) b.resolve_front(ev.cue, ev.weight);
+            else if constexpr (std::is_same_v<E, ModePriorEv>) b.set_birth_mode_logodds(ev.logodds);
             if constexpr (not std::is_same_v<E, ResultEv>) on_change(std::as_const(b));
         }, e);
     }

@@ -23,6 +23,8 @@
 #include "countable_config.h"
 #include "countable_vertical_span.h"
 #include "countable_room_walls.h"
+#include "countable_containment.h"
+#include <array>
 #include "../../common/ai_belief/parts_geometry.h"
 
 namespace rc {
@@ -44,7 +46,13 @@ using NearestWall = std::function<WallRef(const Eigen::Vector2f&)>;
 //    with the top of the points the box explains, box-vs-headboard shares at this born pose).
 // Not a gate on the fit: the belief starts here and the data then moves and sizes it.
 // The wall seed's ingredients: the banded cloud's moment centre, the wall nearest it, and the footprint on that wall.
-struct WallSeed { rc::BirthFootprint bf; WallRef w; Eigen::Vector2f c = Eigen::Vector2f::Zero(); };
+struct WallSeed
+{
+    rc::BirthFootprint bf; WallRef w; Eigen::Vector2f c = Eigen::Vector2f::Zero();
+    // WF1 round 1 (review I4): the first view's say on the four face modes relative to this seed (log P(mode m)/P(mode 0), mode m = the
+    // seed turned m·π/2), from the wall hypotheses' posterior; zeros = no say (BASE's nearest wall)
+    Eigen::Vector4f mode_logodds = Eigen::Vector4f::Zero();
+};
 inline std::optional<WallSeed> wall_seed(const std::vector<Eigen::Vector3f>& pts, float z_lo, float z_hi, const CountableConfig& cfg,
                                          const NearestWall& nearest_wall)
 {
@@ -193,7 +201,10 @@ inline RenderedMiddle render_middle(const std::vector<Eigen::Vector3f>& pts, con
 //   · S_k the share of the body's back face on the wall segment (ends soft by the corner σ, the attachment factor's face_support):
 //     a stub carries a body beside it, not one beyond its end;
 //   · the camera inside the hypothesised body is impossible (the body would occlude its own sensor) — a support fact, not a cutoff;
-//   · rays that miss the body (render with no hit) leave the observed points unexplained: the hypothesis predicts nothing seen.
+//   · (round 1, review I4) the middle is a mixture: the body's render (1 − π_c) or a false return (π_c = Model.AI2ClutterFrac, the
+//     per-point mixture's clutter weight) uniform over the room's span along the normal; rays that miss the body leave only the second;
+//   · (round 1) the body inside the room: Σ_corners log Φ(d/σ_c), d each footprint corner's signed distance to the outline;
+//   · (round 1) the rivals' yaw: their posterior mass per four-face mode (relative to the MAP seed) is returned as mode log odds.
 // The walls' prior is uniform: P(wall k) ∝ its length L_k and the along density on it is 1/L_k, so the product is the same for
 // every wall (the attachment mixture's own form, CountableBelief::attachment). The seed is the MAP wall; the hypotheses' spread
 // is CARRIED, not dropped: the first update's position covariance gains Σ_k p_k (c_k − c̄)(c_k − c̄)ᵀ (moment-matched).
@@ -225,6 +236,27 @@ inline std::optional<WallSeed> wall_seed_viewed(const std::vector<Eigen::Vector3
     const auto T = solid.table(cfg);
     const float s0 = cfg.wall_standoff_m, ss = cfg.wall_standoff_std_m;
     const float H_bar = cfg.ai2_prior_height_m;
+    const double pi_c = std::clamp(double(cfg.ai2_clutter_frac), 1e-12, 1.0 - 1e-12);   // the clutter weight, a probability's domain
+    const double sig_c = std::sqrt(double(CountableBeliefParams{}.model_sigma_m) * double(CountableBeliefParams{}.model_sigma_m)
+                                   + double(kRoomCornerSigmaStandInM) * double(kRoomCornerSigmaStandInM));
+    const auto norm_cdf_d = [](double z) { return 0.5 * std::erfc(-z * M_SQRT1_2); };
+    // the room's extent along a wall's inward normal from its foot (CountableFitter::room_span's rule on this outline)
+    const auto span_along = [&](const WallRef& w) -> double
+    {
+        double best = std::numeric_limits<double>::infinity();
+        const std::size_t m = poly.size();
+        for (std::size_t i = 0; i < m; ++i)
+        {
+            if (w.edge >= 0 and (i == std::size_t(w.edge) or i == (std::size_t(w.edge) + 1) % m or (i + 1) % m == std::size_t(w.edge))) continue;
+            const Eigen::Vector2f a = poly[i], ab = poly[(i + 1) % m] - a;
+            const float den = w.n.x() * ab.y() - w.n.y() * ab.x();
+            if (den == 0.0f) continue;
+            const Eigen::Vector2f ap = a - w.p;
+            const float tt = (ap.x() * ab.y() - ap.y() * ab.x()) / den, uu = (ap.x() * w.n.y() - ap.y() * w.n.x()) / den;
+            if (tt > 0.0f and uu >= 0.0f and uu <= 1.0f) best = std::min(best, double(tt));
+        }
+        return std::isfinite(best) ? best : 0.0;
+    };
     struct Hyp { WallSeed ws; double logL = -std::numeric_limits<double>::infinity(); Eigen::Vector2f centre; };
     std::vector<Hyp> hyps;
     for (int k = 0; k < int(poly.size()); ++k)
@@ -244,7 +276,16 @@ inline std::optional<WallSeed> wall_seed_viewed(const std::vector<Eigen::Vector3
         };
         const CountableBeliefState th = body(s0, bf.h);
         h.centre = Eigen::Vector2f(th.cx, th.cy);
-        // the camera inside the body: impossible
+        // the hypothesised body inside the room (review I4): the prior has no mass outside the outline. Each footprint corner's
+        // signed distance to the outline is known to the corner's σ (the outline's corner stand-in and the body's model σ, the
+        // containment's σ_c): log P(inside) = Σ_corners log Φ(d/σ_c) — a soft support, no cutoff
+        double log_in = 0.0;
+        for (const auto& k4 : rc::containment::corners(th.cx, th.cy, th.w, th.h, th.yaw))
+        {
+            const auto sd = rc::containment::signed_distance(k4.p, poly, false, {}, {});
+            log_in += std::log(std::max(std::numeric_limits<double>::min(), norm_cdf_d(double(sd.d) / sig_c)));
+        }
+        // the camera inside the body: impossible (the body would occlude its own sensor)
         {
             const Eigen::Vector2f d = view.cam.head<2>() - h.centre;
             const float cy = std::cos(th.yaw), sy = std::sin(th.yaw);
@@ -259,8 +300,13 @@ inline std::optional<WallSeed> wall_seed_viewed(const std::vector<Eigen::Vector3
         if (not std::isfinite(logS)) { hyps.push_back(h); continue; }
         const auto render = [&](const CountableBeliefState& b)
         { return render_middle(rays, view.cam, b, T, span, w, z_lo, z_hi, cfg.ai2_sigma_base_m, n_obs); };
+        // the room's span along this wall's normal from its foot: the support of a false return's across-wall position
+        const double D = std::max(double(bf.h), span_along(w));
+        const double l_clutter = std::log(pi_c) - std::log(D);
         const RenderedMiddle rw = render(th);
-        if (not rw.ok) { hyps.push_back(h); continue; }
+        // rays that miss the body (review I4): the hypothesis explains none of the observed points — every one is a false return, the
+        // per-point mixture's clutter component (Model.AI2ClutterFrac), its across-wall middle uniform over the room's span
+        if (not rw.ok) { h.logL = logS + log_in + l_clutter; hyps.push_back(h); continue; }
         double var_pose = 0.0;
         if (view.have_pose)
         {
@@ -273,7 +319,10 @@ inline std::optional<WallSeed> wall_seed_viewed(const std::vector<Eigen::Vector3
         const double dd = half(render(body(s0, bf.h + sd_d)), render(body(s0, bf.h - sd_d)));
         const double ds = ss > 0.0f ? half(render(body(s0 + ss, bf.h)), render(body(s0 - ss, bf.h))) : 0.0;
         V += dd * dd + ds * ds;
-        h.logL = logS + log_normal_1d(double(bf.mid_n) - rw.mid, V);
+        // the middle under the hypothesis: the body's rendered middle, or (π_c) a false-return middle — the same mixture as above
+        const double l_body = std::log1p(-pi_c) + log_normal_1d(double(bf.mid_n) - rw.mid, V);
+        const double hi = std::max(l_body, l_clutter);
+        h.logL = logS + log_in + hi + std::log(std::exp(l_body - hi) + std::exp(l_clutter - hi));
         hyps.push_back(h);
     }
     double best = -std::numeric_limits<double>::infinity();
@@ -296,11 +345,27 @@ inline std::optional<WallSeed> wall_seed_viewed(const std::vector<Eigen::Vector3
         if (p[k] > 0.0) { const Eigen::Vector2d d = hyps[k].centre.cast<double>() - cbar; spread += p[k] * d * d.transpose(); }
     WallSeed out = hyps[kb].ws;
     out.bf.pos_cov += spread.cast<float>();
+    {   // the rivals' YAW (review I4): a hypothesis on a perpendicular / opposite wall is the MAP body turned m·π/2 — the four-face mode
+        // m relative to the seed. Their posterior mass is the first view's evidence on the modes, carried as log odds against the seed's
+        // mode (the front evidence's own [−6, 6] range, CountableBelief::resolve_front_geometric's re-baseline).
+        std::array<double, 4> pm{0.0, 0.0, 0.0, 0.0};
+        for (std::size_t k = 0; k < hyps.size(); ++k)
+        {
+            if (not (p[k] > 0.0)) continue;
+            const double dm = std::remainder(double(hyps[k].ws.bf.yaw) - double(out.bf.yaw), 2.0 * M_PI);
+            const int m = int(((std::lround(dm / (0.5 * M_PI)) % 4) + 4) % 4);
+            pm[std::size_t(m)] += p[k];
+        }
+        for (int m = 0; m < 4; ++m)
+            out.mode_logodds(m) = pm[std::size_t(m)] > 0.0 ? float(std::clamp(std::log(pm[std::size_t(m)] / pm[0]), -6.0, 6.0)) : -6.0f;
+        out.mode_logodds(0) = 0.0f;
+    }
     std::string which;
     for (std::size_t k = 0; k < hyps.size(); ++k)
         if (p[k] > 1e-3) which += std::format(" e{}:{:.3f}", hyps[k].ws.w.edge, p[k]);
-    std::print("[{}] birth wall hypotheses (view): MAP edge {} (p {:.3f}) of {}; p>1e-3:{}; hypothesis spread std ({:.3f}, {:.3f})\n", name,
-               out.w.edge, p[kb], hyps.size(), which, std::sqrt(spread(0, 0)), std::sqrt(spread(1, 1)));
+    std::print("[{}] birth wall hypotheses (view): MAP edge {} (p {:.3f}) of {}; p>1e-3:{}; hypothesis spread std ({:.3f}, {:.3f}); "
+               "mode log odds ({:.2f}, {:.2f}, {:.2f}, {:.2f})\n", name, out.w.edge, p[kb], hyps.size(), which, std::sqrt(spread(0, 0)),
+               std::sqrt(spread(1, 1)), out.mode_logodds(0), out.mode_logodds(1), out.mode_logodds(2), out.mode_logodds(3));
     return out;
 }
 
@@ -315,11 +380,13 @@ inline std::optional<WallSeed> choose_wall_seed(const std::vector<Eigen::Vector3
 
 inline std::optional<Eigen::Matrix2f> birth_on_priors(CountableBeliefState& s0, const std::vector<Eigen::Vector3f>& pts, float z_lo,
                                                       float z_hi, const CountableConfig& cfg, const NearestWall& nearest_wall,
-                                                      const std::string& name, const BirthView* view = nullptr)
+                                                      const std::string& name, const BirthView* view = nullptr,
+                                                      Eigen::Vector4f* mode_logodds = nullptr)
 {
     const auto ws = choose_wall_seed(pts, z_lo, z_hi, cfg, nearest_wall, view, name);
     if (not ws) return std::nullopt;
     apply_wall_seed(s0, *ws, name);
+    if (mode_logodds) *mode_logodds = ws->mode_logodds;
     return ws->bf.pos_cov;
 }
 
@@ -478,14 +545,16 @@ inline bool placement_map_on_wall(const WallSeed& ws, const CountableBeliefState
 inline std::optional<Eigen::Matrix2f> seed_birth(CountableBeliefState& s0, const std::vector<Eigen::Vector3f>& pts, float z_lo,
                                                  float z_hi, const CountableConfig& cfg, bool have_room_geometry,
                                                  const NearestWall& nearest_wall, const std::string& name,
-                                                 const BirthView* view = nullptr, float* p_wall = nullptr)
+                                                 const BirthView* view = nullptr, float* p_wall = nullptr,
+                                                 Eigen::Vector4f* mode_logodds = nullptr)
 {
     if (not (have_room_geometry and birth_on_wall(cfg))) return std::nullopt;
-    if (not cfg.placement_p_against_wall) return birth_on_priors(s0, pts, z_lo, z_hi, cfg, nearest_wall, name, view);
+    if (not cfg.placement_p_against_wall) return birth_on_priors(s0, pts, z_lo, z_hi, cfg, nearest_wall, name, view, mode_logodds);
     const auto ws = choose_wall_seed(pts, z_lo, z_hi, cfg, nearest_wall, view, name);
     if (not ws) return std::nullopt;
     if (not placement_map_on_wall(*ws, s0, cfg, *cfg.placement_p_against_wall, name, &pts, z_lo, z_hi, view, p_wall)) return std::nullopt;
     apply_wall_seed(s0, *ws, name);
+    if (mode_logodds) *mode_logodds = ws->mode_logodds;
     return ws->bf.pos_cov;
 }
 

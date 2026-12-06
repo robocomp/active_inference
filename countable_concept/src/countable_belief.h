@@ -514,6 +514,7 @@ struct CountableEngineModel
 {
     static constexpr int N = 6;
     static constexpr int kYaw = 5;                 // θ = [cx, cy, H, w, h, yaw]
+    static constexpr double kYawModePeriod = M_PI / 2.0;   // WF1 r1: the four-face modes (a quarter turn is the same box relabelled)
     static constexpr int kHeight = 2;              // H: the DOF the LiDAR's top-grazing ring decorrelates (ρ_L height)
     using State = CountableBeliefState;
     using Frame = CountableFrame;
@@ -651,6 +652,10 @@ public:
     // disagreed with the one the birth attached (task-RC1-report A.5). The back is now the state's own local +Y face (see
     // back_centre). Kept so a replay dump's RoomInteriorEv still loads.
     void set_room_interior(const Eigen::Vector2f& c) { room_interior_ = c; has_room_interior_ = true; }
+    // WF1 round 1 (review I4): the birth's first-view evidence on the four face modes (log P(mode m)/P(mode 0), m = the seed turned m·π/2;
+    // countable_birth_seed.h wall_seed_viewed), entered as the mode evidence it is, in the front evidence's own [−6, 6] range.
+    void set_birth_mode_logodds(const Eigen::Vector4f& lo)
+    { for (int m = 0; m < 4; ++m) front_acc_[std::size_t(m)] = std::clamp(lo(m) - lo(0), -6.0f, 6.0f); }
 
     // Monitor instrumentation for the wall factor.
     float last_wall_gap()    const { return dbg_wall_gap_; }     // back face → wall signed gap (m)

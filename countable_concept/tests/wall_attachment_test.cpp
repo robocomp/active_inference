@@ -20,6 +20,7 @@
 //  (e) two overlapping instances: A displaced 1 m with σ 7 cm and 40 matched frames, B on the data with σ 0.3 m and 2: the merge key
 //      keeps B on a detection rendered from the truth (its visible-surface centroid); with no detection it falls back to A (BASE).
 // Run: LANG=es_ES.UTF-8 ./wall_attachment_test
+#include <chrono>
 #include <clocale>
 #include <cmath>
 #include <cstdio>
@@ -35,6 +36,7 @@
 #include "countable_containment.h"
 #include "countable_merge_explain.h"
 #include "countable_room_walls.h"
+#include "instance_tracker/instance_tracker.h"
 
 using namespace rc;
 static int bad = 0;
@@ -273,7 +275,12 @@ int main()
         rc::BirthView view;
         view.have_cam = true; view.cam = cam;
         view.room_polygon = kLRoom; view.room_id = 1;
-        const auto cov = rc::seed_birth(s0, pts, z_lo, z_hi, bc, true, nw, "wf1_bed", &view, nullptr);
+        Eigen::Vector4f mode_lo = Eigen::Vector4f::Zero();
+        const auto tb = std::chrono::steady_clock::now();
+        const auto cov = rc::seed_birth(s0, pts, z_lo, z_hi, bc, true, nw, "wf1_bed", &view, nullptr, &mode_lo);
+        const double birth_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tb).count();
+        std::printf("  (c) birth cost (review I4): %.1f ms for %zu edges, %zu points (-O2, this machine); mode log odds (%.2f, %.2f, %.2f, %.2f)\n",
+                    birth_ms, kLRoom.size(), pts.size(), mode_lo(0), mode_lo(1), mode_lo(2), mode_lo(3));
         CHECK(cov.has_value());
         const float sp = CountableBeliefParams{}.prior_pos_std;
         Eigen::Matrix2d S = (sp * sp) * Eigen::Matrix2d::Identity();
@@ -388,6 +395,34 @@ int main()
                     "no detection → keep %s\n", det.x(), det.y(), kA.first, kB.first, kB >= kA ? "B" : "A", nA >= nB ? "A" : "B");
         CHECK(kB > kA);
         CHECK(nA > nB);
+    }
+
+    // ── (f) WF1 round 1 (review I3): an inflated capped instance must not steal its neighbour's detections ──────────────────────
+    // A: an instance whose capped first update reported P̄ + ΔΔᵀ (σ 0.88 / 0.82 m, bed_18's), 0.8 m from B toward the camera.
+    // B: a settled instance (σ 5 cm) on its object. The detection is B's object's visible-surface centroid: biased 0.25 m toward the
+    // camera (a chair's half depth). The tracker's own gate (m² ≤ 9) passes both; the ASSIGNMENT decides. With the raw m² cost
+    // (BASE's countable setting) the wide A wins — its m² is small because it is wide; with the Gaussian NLL ½(m² + ln|S|), the
+    // likelihood of the detection under each instance, B wins. The countable tracker now uses the NLL (specificworker_lifecycle.cpp).
+    {
+        const auto assign = [](bool nll)
+        {
+            rc::InstanceTracker tr;
+            rc::TrackerParams tp;
+            tp.gate_mahalanobis = 9.0f; tp.detection_noise_m = 0.2f; tp.multi_det_per_track = true; tp.nll_cost = nll;
+            tp.birth_frames = 1000;
+            tr.set_params(tp);
+            rc::TrackView A, B;
+            A.id = 1; A.xy = {0.0f, -0.8f}; A.cov = Eigen::Vector2f(0.88f * 0.88f, 0.82f * 0.82f).asDiagonal(); A.has_cov = true;
+            B.id = 2; B.xy = {0.0f, 0.0f};  B.cov = 0.05f * 0.05f * Eigen::Matrix2f::Identity();               B.has_cov = true;
+            rc::DetectionView d; d.xy = {0.0f, -0.25f}; d.slice_index = 0;
+            const auto res = tr.update({A, B}, {d}, true);
+            return res.assignment[0];
+        };
+        const int with_m2 = assign(false), with_nll = assign(true);
+        std::printf("  (f) detection of B's object (0.25 m toward the camera): assigned to %s with the m² cost, to %s with the NLL cost\n",
+                    with_m2 == 0 ? "A (stolen)" : with_m2 == 1 ? "B" : "none", with_nll == 0 ? "A (stolen)" : with_nll == 1 ? "B" : "none");
+        CHECK(with_nll == 1);
+        CHECK(with_m2 == 0);   // the defect the NLL removes (the test bites)
     }
 
     std::printf(bad ? "wall_attachment_test: %d FAILED\n" : "wall_attachment_test: OK\n", bad);

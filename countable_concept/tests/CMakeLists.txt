@@ -372,6 +372,9 @@ set_tests_properties(wall_direction_known_failure_gn_cap_axis_loss PROPERTIES PA
 # (WF1: the known failure a_isolated — review I7 — is fixed; its checks are active in containment_test case (a).)
 # (a_production retired with the parallel term, WD3: its configuration is now a_isolated's.)
 add_test(NAME containment_known_failure_m5_production COMMAND containment_test --known-failure m5_production)
+# WF1 round 1 (review I5): case (e)'s label-invariant "not quartered", kept as written; see containment_test known_failure_e.
+add_test(NAME containment_known_failure_e_near_square COMMAND containment_test --known-failure e_near_square)
+set_tests_properties(containment_known_failure_e_near_square PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
 set_tests_properties(containment_known_failure_m5_production PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
 
 # F1 round 6.2: the birth seed's H is the class-prior MAP with the top of the points the BOX explains (box-vs-headboard shares),

@@ -54,6 +54,8 @@
 //   origin = the staged beam's origin (on a frame without beam rays, the last one shifted with the camera); GAP = the Helios max ring
 //   gap the run logged ("[lidar-measures] Helios SensorModel: max ring gap"). A rejected update (RestoreEv) commits no anchor. The
 //   result is a COUNTERFACTUAL replay — not the live run — so dth_live / dP_live then measure the change. Off: frames as recorded.
+//   --outline FILE (WF1 round 1, COUNTERFACTUAL) stages the room outline in FILE ("x y" per line, the dump's room frame) on every
+//   frame recorded without one, and implies --restage-wall (the staged wall's edge index must refer to that outline).
 //   --restage-wall (WF1, COUNTERFACTUAL) re-stages every frame's wall by today's rule (CountableFitter::stage_room: the polygon edge
 //   nearest the belief's back centre, the state's +Y face; normal by the polygon's orientation) from the frame's recorded outline.
 //   The beam's foreign density stays as recorded. Off: the recorded wall (staged by the dump's rule).
@@ -124,6 +126,7 @@ int main(int argc, char** argv)
     bool seed_h_rule = false, theta_cov = false, wall_geom = false;
     bool f1_restage = false;
     bool restage_wall = false;   // WF1: re-stage each frame's wall by today's rule (COUNTERFACTUAL)
+    std::string outline_file;    // WF1 round 1: a room outline for frames recorded without one (COUNTERFACTUAL)
     float f1_gap = 0.0f;
     long neighbours_without_class = 0;
     for (int i = 2; i < argc; ++i)
@@ -141,6 +144,7 @@ int main(int argc, char** argv)
         if (k == "--theta-cov") { theta_cov = true; continue; }
         if (k == "--wall-geom") { wall_geom = true; continue; }
         if (k == "--restage-wall") { restage_wall = true; continue; }
+        if (k == "--outline" and i + 1 < argc) { outline_file = argv[++i]; restage_wall = true; continue; }
         if (k == "--f1-restage" and i + 1 < argc)
         {
             const std::string_view a = argv[++i];
@@ -163,6 +167,26 @@ int main(int argc, char** argv)
     }
 
     rc::replay::Reader reader;
+    std::vector<Eigen::Vector2f> outline;
+    if (not outline_file.empty())
+    {   // "x y" per line, decimal points, std::from_chars (locale-independent)
+        std::ifstream of(outline_file);
+        std::string line;
+        while (std::getline(of, line))
+        {
+            const char* b = line.data(); const char* e = b + line.size();
+            float x = 0.0f, y = 0.0f;
+            auto r1 = std::from_chars(b, e, x);
+            if (r1.ec != std::errc{}) continue;
+            const char* q = r1.ptr; while (q < e and *q == ' ') ++q;
+            auto r2 = std::from_chars(q, e, y);
+            if (r2.ec != std::errc{}) continue;
+            outline.emplace_back(x, y);
+        }
+        std::fprintf(stderr, "replay: outline %s: %zu vertices (COUNTERFACTUAL: staged on frames recorded without one; walls re-staged)\n",
+                     outline_file.c_str(), outline.size());
+        if (outline.size() < 3) { std::fprintf(stderr, "replay: bad --outline %s\n", outline_file.c_str()); return 2; }
+    }
     if (not reader.open(argv[1]))
     {
         std::fprintf(stderr, "replay: %s\n", reader.error().c_str());
@@ -381,7 +405,23 @@ int main(int argc, char** argv)
         [&](rc::CountableFrame& f)
         {
             if (f1_restage) f1_frame(f);
-            if (restage_wall and f.wall.ok and f.room_polygon.size() >= 3)
+            const bool inject = not outline.empty() and f.room_polygon.size() < 3;
+            if (inject)
+            {   // what CountableFitter::stage_room stages from an outline: the polygon, its principal axis (room_axis), the wall below
+                f.room_polygon = outline;
+                if (not f.room_axis_ok)
+                {
+                    double sx = 0.0, sy = 0.0;
+                    for (std::size_t i = 0; i < outline.size(); ++i)
+                    {
+                        const Eigen::Vector2f e = outline[(i + 1) % outline.size()] - outline[i];
+                        const double len = e.norm(), th = std::atan2(e.y(), e.x());
+                        sx += len * std::cos(4.0 * th); sy += len * std::sin(4.0 * th);
+                    }
+                    if (sx * sx + sy * sy > 1e-12) { f.room_axis_ok = true; f.room_axis = float(0.25 * std::atan2(sy, sx)); }
+                }
+            }
+            if (restage_wall and (f.wall.ok or inject) and f.room_polygon.size() >= 3)
             {   // WF1: CountableFitter::stage_room's rule today — the polygon edge nearest the belief's BACK centre (the state's +Y
                 // face; a symmetric class's centre), its normal from the polygon's orientation. The beam's foreign density in the
                 // dump was staged with the recorded wall and is left as recorded.
