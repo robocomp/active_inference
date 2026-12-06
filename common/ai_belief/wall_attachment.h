@@ -1,0 +1,165 @@
+/*
+ * common/ai_belief/wall_attachment.h — the WALL-ATTACHMENT FACTOR (WF1, owner 12-06): a separable factor between ONE wall segment
+ * and ONE object's back face. Pure (Eigen + std only): no concept, no engine, no DSR.
+ *
+ * ★DESIGN INTENT (owner amendment 12-06). This is a factor of a factor graph, written so it can leave the object agent:
+ *   inputs   (a) the wall SEGMENT's posterior, as the room publishes it — the two endpoints, each with its 2×2 covariance — and the
+ *                room's extent (floor area, perimeter of the outline);
+ *            (b) the object's side: its back-face centre and that point's Jacobian in the object's state (any parameterisation);
+ *            (c) the class's attachment prior: π = P(against a wall), the stand-off mean and std.
+ *   output   a MESSAGE TO THE OBJECT: the factor's energy −log p, its gradient and Gauss–Newton Hessian in the object's state, and the
+ *            attachment probability r (the posterior responsibility of "attached to THIS wall").
+ *   Later it is meant to (1) move to a room/relation agent that owns the object↔wall relations, and (2) also send the REVERSE
+ *   message, to the wall (the same energy differentiated in the endpoints, weighted by r). The reverse message is NOT implemented
+ *   here; nothing in the factor assumes which side calls it. Today the countable belief calls it (CountableBelief::attachment) with the
+ *   staged wall's line moved onto the wall latent's frame, so the wall's OFFSET uncertainty is carried by the engine's latent δ and
+ *   is not added again here (WallSegment::offset_in_state = true); with offset_in_state = false the factor adds the line's own
+ *   variance along n at the foot to the gap's variance (the room-agent use).
+ *
+ * The model. Two hypotheses about where the back-face centre p is (2-D densities over the floor):
+ *   · attached to this wall k: wall k is chosen in proportion to its length (P(k) = π L_k / P), along it p is uniform over the segment
+ *     (1/L_k) with soft ends (σ_a, σ_b the endpoints' std along the wall), and across it the gap
+ *     g = (p − a)·n stands off by the class stand-off, N(g; s̄, σ_s² [+ σ_line²]). Density: π S N(g) / P, S the share of the back FACE (width w) on the
+ *     segment (face_support).
+ *   · not attached to this wall — free (1 − π) or attached to another wall (π (1 − L_k/P)): 1 − π L_k/P, spread over the floor, 1/A.
+ *     ⚠ APPROXIMATION (flagged): the other walls' attachment bands are folded into a uniform density over the floor.
+ *   r = the first's share; energy E = −log(sum); gradient r·(g − s̄)/v·∂g − r·∂log S/∂u·∂u; Hessian r/v·∂g∂gᵀ + r(∂log S/∂u)²·∂u∂uᵀ.
+ * Nothing is a threshold: no reach, no gate. The energy is bounded above by −log((1 − π L_k/P)/A), so the factor can never pay more
+ * than a few nats to attach — it cannot buy a several-σ error elsewhere in the object's state (task-RC1-report B.2).
+ * Room unknown (area ≤ 0): the alternative has no stated support, r = 1 — the attached-only limit, flagged.
+ */
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+#include <Eigen/Dense>
+
+namespace rc::ai::attach
+{
+
+// ψ(z) = ∫_{−∞}^{z} Φ = zΦ(z) + φ(z), finite and accurate in the lower tail (the series φ(z)/z²·(1 − 3/z² + 15/z⁴) below −8,
+// where the direct form cancels).
+inline double norm_cdf(double z) { return 0.5 * std::erfc(-z * M_SQRT1_2); }
+inline double norm_pdf(double z) { return std::exp(-0.5 * z * z) / std::sqrt(2.0 * M_PI); }
+inline double psi(double z)
+{
+    if (z < -8.0) { const double i2 = 1.0 / (z * z); return norm_pdf(z) * i2 * (1.0 - 3.0 * i2 + 15.0 * i2 * i2); }
+    return z * norm_cdf(z) + norm_pdf(z);
+}
+
+// THE BACK FACE ON THE SEGMENT. "Attached" means the object's back face rests on the wall: the fraction of a face of width w,
+// centred at along-coordinate u, that lies on the segment [0, L] whose ends are known to σa, σb (the endpoints' std along it):
+//     S(u, w) = (1/w) ∫_{u−w/2}^{u+w/2} [Φ(x/σa) − Φ((x − L)/σb)] dx,
+// a trapezoid with ramps of the face's width, its corners softened by the ends' σ. A face wholly past a stub's end has S ≈ 0; one
+// wholly on a long wall S ≈ 1. w → 0 is the back centre's point support. Evaluated on the side of the segment's middle the face is
+// on (the mirrored form past the middle), so S stays accurate (relative) far into either tail. Returned with ∂S/∂u, ∂S/∂w.
+struct FaceSupport { double S = 1.0, dS_du = 0.0, dS_dw = 0.0; };
+inline FaceSupport face_support(double u, double w, double L, double sa, double sb)
+{
+    const double a = sa > 0.0 ? sa : 1e-6, b = sb > 0.0 ? sb : 1e-6;
+    FaceSupport o;
+    // near side: F(x) = Φ(x/a) − Φ((x − L)/b); far side (mirrored): F(x) = Φ((L − x)/b) − Φ(−x/a)
+    const bool near = u <= 0.5 * L;
+    const auto F = [&](double x) { return near ? norm_cdf(x / a) - norm_cdf((x - L) / b) : norm_cdf((L - x) / b) - norm_cdf(-x / a); };
+    if (not (w > 0.0))
+    {
+        o.S = F(u);
+        o.dS_du = norm_pdf(u / a) / a - norm_pdf((u - L) / b) / b;
+        return o;
+    }
+    const double lo = u - 0.5 * w, hi = u + 0.5 * w;
+    const double I = near ? a * (psi(hi / a) - psi(lo / a)) - b * (psi((hi - L) / b) - psi((lo - L) / b))
+                          : b * (psi((L - lo) / b) - psi((L - hi) / b)) - a * (psi(-lo / a) - psi(-hi / a));
+    o.S = std::max(0.0, I / w);
+    const double Fh = F(hi), Fl = F(lo);
+    o.dS_du = (Fh - Fl) / w;
+    o.dS_dw = -o.S / w + 0.5 * (Fh + Fl) / w;
+    return o;
+}
+
+// (a) the wall segment's posterior: endpoints a, b with their covariances; n the unit normal INTO the room.
+struct WallSegment
+{
+    Eigen::Vector2d a = Eigen::Vector2d::Zero(), b = Eigen::Vector2d::UnitX(), n = Eigen::Vector2d::UnitY();
+    Eigen::Matrix2d cov_a = Eigen::Matrix2d::Zero(), cov_b = Eigen::Matrix2d::Zero();
+    bool offset_in_state = true;   // the caller's state carries the line's offset (the engine's wall latent): not added to the gap
+};
+struct RoomExtent { double area = 0.0, perimeter = 0.0; };   // area ≤ 0: unknown
+struct AttachmentPrior { double pi = 0.0, standoff_mean = 0.0, standoff_std = 0.05; };
+// (b) the object's back-face centre and its Jacobian in the object's state (2 × n_state), and the back face's width with its
+// Jacobian (1 × n_state; empty = the width is not a state variable). width 0 = the centre's point support.
+struct ObjectBack { Eigen::Vector2d p = Eigen::Vector2d::Zero(); Eigen::MatrixXd J; double width = 0.0; Eigen::RowVectorXd Jw; };
+
+struct Message
+{
+    double r = 0.0;                 // P(attached to this wall | the object's back face here)
+    double energy = 0.0;            // −log of the mixture density (constant offsets included)
+    Eigen::VectorXd grad;           // ∂E/∂x (n_state)
+    Eigen::MatrixXd hess;           // Gauss–Newton Hessian (n_state × n_state)
+    double gap = 0.0, along = 0.0, res = 0.0, var = 0.0, S = 1.0, log_S = 0.0;   // diagnostics
+};
+
+inline Message message(const WallSegment& w, const RoomExtent& room, const AttachmentPrior& pr, const ObjectBack& ob)
+{
+    const int ns = int(ob.J.cols());
+    Message m;
+    m.grad = Eigen::VectorXd::Zero(ns);
+    m.hess = Eigen::MatrixXd::Zero(ns, ns);
+    const double pi = std::clamp(pr.pi, 0.0, 1.0);   // a probability's domain
+    if (not (pi > 0.0)) return m;
+    const Eigen::Vector2d ab = w.b - w.a;
+    const double L = ab.norm();
+    const Eigen::Vector2d t = L > 0.0 ? Eigen::Vector2d(ab / L) : Eigen::Vector2d(-w.n.y(), w.n.x());
+    m.gap = (ob.p - w.a).dot(w.n);
+    m.along = (ob.p - w.a).dot(t);
+    m.res = m.gap - pr.standoff_mean;
+    m.var = pr.standoff_std * pr.standoff_std;
+    if (not w.offset_in_state and L > 0.0)
+    {   // the line's own variance along n at the foot (the endpoints' n-variances, linearly interpolated, independent ends)
+        const double f = std::clamp(m.along / L, 0.0, 1.0);
+        m.var += (1.0 - f) * (1.0 - f) * w.n.dot(w.cov_a * w.n) + f * f * w.n.dot(w.cov_b * w.n);
+    }
+    const double la_gap = -0.5 * m.res * m.res / m.var - 0.5 * std::log(2.0 * M_PI * m.var);
+    const Eigen::RowVectorXd Jg = w.n.transpose() * ob.J, Ju = t.transpose() * ob.J;
+    // the support's direction in the state: ∂S/∂x = ∂S/∂u·∂u/∂x + ∂S/∂w·∂w/∂x
+    Eigen::RowVectorXd dS = Eigen::RowVectorXd::Zero(ns);
+    if (L > 0.0)
+    {
+        const FaceSupport fs = face_support(m.along, ob.width, L, std::sqrt(std::max(0.0, t.dot(w.cov_a * t))),
+                                            std::sqrt(std::max(0.0, t.dot(w.cov_b * t))));
+        m.S = fs.S;
+        m.log_S = fs.S > 0.0 ? std::log(fs.S) : -std::numeric_limits<double>::infinity();
+        dS = fs.dS_du * Ju;
+        if (ob.Jw.size() == ns) dS += fs.dS_dw * ob.Jw;
+    }
+    double lf = -std::numeric_limits<double>::infinity(), log_P = 0.0;
+    if (room.area > 0.0 and room.perimeter > 0.0)
+    {
+        log_P = std::log(room.perimeter);
+        const double q = 1.0 - pi * std::min(1.0, L / room.perimeter);
+        lf = q > 0.0 ? std::log(q) - std::log(room.area) : -std::numeric_limits<double>::infinity();
+    }
+    const double la = std::log(pi) - log_P + m.log_S + la_gap;
+    if (not std::isfinite(la)) { m.r = 0.0; m.energy = std::isfinite(lf) ? -lf : 0.0; return m; }
+    if (not std::isfinite(lf)) { m.r = 1.0; m.energy = -la; }
+    else
+    {
+        const double hi = std::max(la, lf);
+        const double lse = hi + std::log(std::exp(la - hi) + std::exp(lf - hi));
+        m.r = std::exp(la - lse);
+        m.energy = -lse;
+    }
+    m.grad = (m.r * m.res / m.var) * Jg.transpose();
+    m.hess = (m.r / m.var) * (Jg.transpose() * Jg);
+    if (m.S > 0.0)
+    {   // the support's term: −∂E/∂x ∋ r·∂log S/∂x, Gauss–Newton information r·(∂log S/∂x)ᵀ(∂log S/∂x)
+        const Eigen::RowVectorXd dlogS = dS / m.S;
+        m.grad -= m.r * dlogS.transpose();
+        m.hess += m.r * (dlogS.transpose() * dlogS);
+    }
+    return m;
+}
+
+}  // namespace rc::ai::attach

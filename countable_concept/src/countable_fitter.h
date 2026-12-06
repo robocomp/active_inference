@@ -301,7 +301,7 @@ private:
     CountableSceneGraph*               scene_graph_   = nullptr;
     std::unique_ptr<CountableProjection> projection_;   // camera-projection unit (owns the ZED CameraAPI)
 
-    Eigen::Vector2f                room_interior_ = Eigen::Vector2f::Zero();   // polygon centroid: picks the BACK face
+    Eigen::Vector2f                room_interior_ = Eigen::Vector2f::Zero();   // vertex mean: logged to the replay only (WF1: no longer picks the back face or a normal)
     std::vector<Eigen::Vector2f>   room_polygon_;                              // room walls: wall-flush factor
     bool                           have_room_geometry_ = false;
 

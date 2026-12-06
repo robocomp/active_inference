@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <algorithm>
+#include <format>
 #include <print>
 #include <string>
 #include <vector>
@@ -21,6 +22,7 @@
 #include "countable_birth_footprint.h"
 #include "countable_config.h"
 #include "countable_vertical_span.h"
+#include "countable_room_walls.h"
 #include "../../common/ai_belief/parts_geometry.h"
 
 namespace rc {
@@ -71,16 +73,6 @@ inline void apply_wall_seed(CountableBeliefState& s0, const WallSeed& ws, const 
                std::sqrt(bf.var_t), std::sqrt(bf.var_n));
 }
 
-inline std::optional<Eigen::Matrix2f> birth_on_priors(CountableBeliefState& s0, const std::vector<Eigen::Vector3f>& pts, float z_lo,
-                                                      float z_hi, const CountableConfig& cfg, const NearestWall& nearest_wall,
-                                                      const std::string& name)
-{
-    const auto ws = wall_seed(pts, z_lo, z_hi, cfg, nearest_wall);
-    if (not ws) return std::nullopt;
-    apply_wall_seed(s0, *ws, name);
-    return ws->bf.pos_cov;
-}
-
 // log N(r; 0, v). v = 0 is a point mass (+inf at r = 0, −inf elsewhere): the arithmetic of a degenerate variance, not a cutoff.
 inline double log_normal_1d(double r, double v)
 {
@@ -101,6 +93,10 @@ struct BirthView
     Eigen::Vector2f robot_xy = Eigen::Vector2f::Zero();
     // the room's extent along a wall's inward normal (the fitter's room polygon); empty or ≤ 0 ⇒ unknown (BASE's free term)
     std::function<float(const WallRef&)> room_span;
+    // WF1: the room's outline (room frame) and id — every edge is a wall hypothesis for the attachment (wall_seed_viewed). Empty ⇒
+    // the nearest wall to the cloud (BASE).
+    std::vector<Eigen::Vector2f> room_polygon;
+    std::uint64_t room_id = 0;
 };
 
 // The class's MODEL solid (the manifest's [[shape.part]] union for solid = "parts", else the whole box, ∪ the back panel), at the
@@ -182,6 +178,149 @@ inline RenderedMiddle render_middle(const std::vector<Eigen::Vector3f>& pts, con
     out.var_stat = 0.25 * (0.05 * 0.95 / (n * f5 * f5) + 0.05 * 0.95 / (n * f95 * f95));
     out.ok = true;
     return out;
+}
+
+// ── WF1 (owner 12-06): WHICH wall is an attachment HYPOTHESIS, scored by the first view — not an argmin ─────────────────────────
+// BASE took the wall nearest the banded cloud's centroid. A partial view's centroid is biased toward the viewer, so a front-only
+// view of a bed from its doorway put its back on the DOOR wall, 0.11 m nearer than its real headboard wall, with the robot inside
+// the box and zero across-wall variance (task-RC1-report A.4: a 1.98 m, 6.6 σ error). Here every edge k of the room's outline is a
+// hypothesis "the class body stands with its back on wall k" (back at the class stand-off s̄, the class-mean body centred along the
+// wall on the cloud's middle, as birth_footprint places it), and the first view scores it:
+//     log L_k = log S_k(u) + log N(m_k − m̂_k; 0, V_k)     (−inf if the camera stands inside the body)
+//   · m_k the cloud's middle across wall k, m̂_k the middle RENDERED along the view's own rays on the body (render_middle — the
+//     visible surface only, so a partial view predicts a partial middle), V_k = its sampling variance + σ_wall² + the robot pose's
+//     across-wall share + the depth's and the stand-off's ±1σ render responses (as placement_map_on_wall's V_w);
+//   · S_k the share of the body's back face on the wall segment (ends soft by the corner σ, the attachment factor's face_support):
+//     a stub carries a body beside it, not one beyond its end;
+//   · the camera inside the hypothesised body is impossible (the body would occlude its own sensor) — a support fact, not a cutoff;
+//   · rays that miss the body (render with no hit) leave the observed points unexplained: the hypothesis predicts nothing seen.
+// The walls' prior is uniform: P(wall k) ∝ its length L_k and the along density on it is 1/L_k, so the product is the same for
+// every wall (the attachment mixture's own form, CountableBelief::attachment). The seed is the MAP wall; the hypotheses' spread
+// is CARRIED, not dropped: the first update's position covariance gains Σ_k p_k (c_k − c̄)(c_k − c̄)ᵀ (moment-matched).
+// No view or no outline ⇒ BASE's nearest wall.
+// ⚠ NUMERICAL (not a model constant): each render traces at most kRenderRays of the observed rays (a fixed stride); the middle's
+// sampling variance still uses every observed point (n_obs). 14 edges × 5 renders × 30 000 rays was seconds on the compute thread.
+inline constexpr std::size_t kRenderRays = 2048;
+inline std::optional<WallSeed> wall_seed_viewed(const std::vector<Eigen::Vector3f>& pts, float z_lo, float z_hi, const CountableConfig& cfg,
+                                                const BirthView& view, const std::string& name)
+{
+    const auto& poly = view.room_polygon;
+    std::vector<Eigen::Vector2f> xy;
+    std::vector<Eigen::Vector3f> rays;
+    int n_obs = 0;
+    for (const auto& p : pts) if (p.z() >= z_lo and p.z() <= z_hi) { xy.emplace_back(p.x(), p.y()); ++n_obs; }
+    if (xy.size() < 10) return std::nullopt;
+    {
+        const std::size_t stride = std::max<std::size_t>(1, (pts.size() + kRenderRays - 1) / kRenderRays);
+        for (std::size_t i = 0; i < pts.size(); i += stride) rays.push_back(pts[i]);
+    }
+    Eigen::Vector2f c = Eigen::Vector2f::Zero();
+    for (const auto& q : xy) c += q;
+    c /= static_cast<float>(xy.size());
+    const float prior_d = cfg.ai2_prior_depth_m > 0.0f ? cfg.ai2_prior_depth_m : cfg.ai2_prior_footprint_m;
+    const float sd_d = cfg.ai2_prior_depth_std > 0.0f ? cfg.ai2_prior_depth_std : cfg.ai2_prior_footprint_std;
+    const rc::countable::VerticalSpan span{cfg.vertical_extent_m};
+    BirthSolid solid;
+    for (const auto& pr : cfg.shape_proportions) solid.q.push_back(0.5 * (double(pr.lo) + double(pr.hi)));
+    const auto T = solid.table(cfg);
+    const float s0 = cfg.wall_standoff_m, ss = cfg.wall_standoff_std_m;
+    const float H_bar = cfg.ai2_prior_height_m;
+    struct Hyp { WallSeed ws; double logL = -std::numeric_limits<double>::infinity(); Eigen::Vector2f centre; };
+    std::vector<Hyp> hyps;
+    for (int k = 0; k < int(poly.size()); ++k)
+    {
+        const WallRef w = polygon_edge_wall(poly, k, edge_line_foot(poly, k, c), view.room_id);
+        if (not w.ok) continue;
+        const rc::BirthFootprint bf = rc::birth_footprint(xy, w.p, w.n, cfg.ai2_prior_footprint_m, prior_d, 0.0f);
+        if (not bf.ok) continue;
+        Hyp h;
+        h.ws = WallSeed{bf, w, c};
+        const Eigen::Vector2f n = w.n, t(-n.y(), n.x());
+        const double along = (bf.centre - w.p).dot(t);
+        const auto body = [&](float s, float hh)
+        {
+            const Eigen::Vector2f cc = w.p + t * float(along) + n * (s + 0.5f * hh);
+            return CountableBeliefState{cc.x(), cc.y(), H_bar, bf.w, hh, bf.yaw};
+        };
+        const CountableBeliefState th = body(s0, bf.h);
+        h.centre = Eigen::Vector2f(th.cx, th.cy);
+        // the camera inside the body: impossible
+        {
+            const Eigen::Vector2f d = view.cam.head<2>() - h.centre;
+            const float cy = std::cos(th.yaw), sy = std::sin(th.yaw);
+            const float lx = cy * d.x() + sy * d.y(), ly = -sy * d.x() + cy * d.y();
+            if (std::abs(lx) <= 0.5f * th.w and std::abs(ly) <= 0.5f * th.h) { hyps.push_back(h); continue; }
+        }
+        // the segment's support at the back centre's along coordinate (from the edge's first vertex)
+        const Eigen::Vector2f e0 = poly[std::size_t(k)], e1 = poly[(std::size_t(k) + 1) % poly.size()];
+        const Eigen::Vector2f back = h.centre - n * (0.5f * th.h);
+        const double L = (e1 - e0).norm();
+        const double logS = log_segment_support(double((back - e0).dot((e1 - e0) / float(L))), double(th.w), L, double(w.sigma_m));
+        if (not std::isfinite(logS)) { hyps.push_back(h); continue; }
+        const auto render = [&](const CountableBeliefState& b)
+        { return render_middle(rays, view.cam, b, T, span, w, z_lo, z_hi, cfg.ai2_sigma_base_m, n_obs); };
+        const RenderedMiddle rw = render(th);
+        if (not rw.ok) { hyps.push_back(h); continue; }
+        double var_pose = 0.0;
+        if (view.have_pose)
+        {
+            const Eigen::Vector2f lever = c - view.robot_xy;
+            const Eigen::Vector3d g(n.x(), n.y(), double(n.dot(Eigen::Vector2f(-lever.y(), lever.x()))));
+            var_pose = std::max(0.0, g.dot(view.sigma_pose * g));
+        }
+        double V = rw.var_stat + double(w.sigma_m) * double(w.sigma_m) + var_pose;
+        const auto half = [](const RenderedMiddle& a, const RenderedMiddle& b) { return (a.ok and b.ok) ? 0.5 * (a.mid - b.mid) : 0.0; };
+        const double dd = half(render(body(s0, bf.h + sd_d)), render(body(s0, bf.h - sd_d)));
+        const double ds = ss > 0.0f ? half(render(body(s0 + ss, bf.h)), render(body(s0 - ss, bf.h))) : 0.0;
+        V += dd * dd + ds * ds;
+        h.logL = logS + log_normal_1d(double(bf.mid_n) - rw.mid, V);
+        hyps.push_back(h);
+    }
+    double best = -std::numeric_limits<double>::infinity();
+    std::size_t kb = hyps.size();
+    for (std::size_t k = 0; k < hyps.size(); ++k) if (hyps[k].logL > best) { best = hyps[k].logL; kb = k; }
+    if (kb == hyps.size())
+    {
+        std::print("[{}] birth wall hypotheses (view): none explains the first view ({} edges) → the nearest wall (BASE)\n", name,
+                   poly.size());
+        return std::nullopt;
+    }
+    double z = 0.0;
+    for (const auto& h : hyps) if (std::isfinite(h.logL)) z += std::exp(h.logL - best);
+    Eigen::Vector2d cbar = Eigen::Vector2d::Zero();
+    std::vector<double> p(hyps.size(), 0.0);
+    for (std::size_t k = 0; k < hyps.size(); ++k)
+        if (std::isfinite(hyps[k].logL)) { p[k] = std::exp(hyps[k].logL - best) / z; cbar += p[k] * hyps[k].centre.cast<double>(); }
+    Eigen::Matrix2d spread = Eigen::Matrix2d::Zero();
+    for (std::size_t k = 0; k < hyps.size(); ++k)
+        if (p[k] > 0.0) { const Eigen::Vector2d d = hyps[k].centre.cast<double>() - cbar; spread += p[k] * d * d.transpose(); }
+    WallSeed out = hyps[kb].ws;
+    out.bf.pos_cov += spread.cast<float>();
+    std::string which;
+    for (std::size_t k = 0; k < hyps.size(); ++k)
+        if (p[k] > 1e-3) which += std::format(" e{}:{:.3f}", hyps[k].ws.w.edge, p[k]);
+    std::print("[{}] birth wall hypotheses (view): MAP edge {} (p {:.3f}) of {}; p>1e-3:{}; hypothesis spread std ({:.3f}, {:.3f})\n", name,
+               out.w.edge, p[kb], hyps.size(), which, std::sqrt(spread(0, 0)), std::sqrt(spread(1, 1)));
+    return out;
+}
+
+// The wall seed the birth uses: the first view's MAP wall when the view and the outline are known (WF1), else BASE's nearest wall.
+inline std::optional<WallSeed> choose_wall_seed(const std::vector<Eigen::Vector3f>& pts, float z_lo, float z_hi, const CountableConfig& cfg,
+                                                const NearestWall& nearest_wall, const BirthView* view, const std::string& name)
+{
+    if (view and view->have_cam and view->room_polygon.size() >= 3)
+        if (auto ws = wall_seed_viewed(pts, z_lo, z_hi, cfg, *view, name); ws) return ws;
+    return wall_seed(pts, z_lo, z_hi, cfg, nearest_wall);
+}
+
+inline std::optional<Eigen::Matrix2f> birth_on_priors(CountableBeliefState& s0, const std::vector<Eigen::Vector3f>& pts, float z_lo,
+                                                      float z_hi, const CountableConfig& cfg, const NearestWall& nearest_wall,
+                                                      const std::string& name, const BirthView* view = nullptr)
+{
+    const auto ws = choose_wall_seed(pts, z_lo, z_hi, cfg, nearest_wall, view, name);
+    if (not ws) return std::nullopt;
+    apply_wall_seed(s0, *ws, name);
+    return ws->bf.pos_cov;
 }
 
 // log of the standard normal's mass over [a, b] (a < b), in the tail-safe form.
@@ -342,8 +481,8 @@ inline std::optional<Eigen::Matrix2f> seed_birth(CountableBeliefState& s0, const
                                                  const BirthView* view = nullptr, float* p_wall = nullptr)
 {
     if (not (have_room_geometry and birth_on_wall(cfg))) return std::nullopt;
-    if (not cfg.placement_p_against_wall) return birth_on_priors(s0, pts, z_lo, z_hi, cfg, nearest_wall, name);
-    const auto ws = wall_seed(pts, z_lo, z_hi, cfg, nearest_wall);
+    if (not cfg.placement_p_against_wall) return birth_on_priors(s0, pts, z_lo, z_hi, cfg, nearest_wall, name, view);
+    const auto ws = choose_wall_seed(pts, z_lo, z_hi, cfg, nearest_wall, view, name);
     if (not ws) return std::nullopt;
     if (not placement_map_on_wall(*ws, s0, cfg, *cfg.placement_p_against_wall, name, &pts, z_lo, z_hi, view, p_wall)) return std::nullopt;
     apply_wall_seed(s0, *ws, name);

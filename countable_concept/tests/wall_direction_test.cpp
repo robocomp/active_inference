@@ -282,9 +282,15 @@ static int gn_cap_axis_loss(bool known_failure)
     for (std::uint64_t seed = 300; seed < 364; ++seed)
     {
         std::mt19937_64 rng(seed);
-        CountableBelief b(CountableBeliefState{t.cx + 0.02f, t.cy - 0.02f, kH, kW, kD, 0.035f}, params());
+        // WF1: the scene's first update no longer caps by itself (I7 fixed: nothing pulls the side-on body's side), so the cap the
+        // defect needs is FORCED — the first update runs with gn_iters_max = 2, the rest with the class's 25. The defect is the same: a
+        // capped update sets the axis flag although P holds none of the axis (P̄ + ΔΔᵀ since WF1, still not the axis's information).
+        CountableBeliefParams p_cap = params();
+        p_cap.gn_iters_max = 2;
+        CountableBelief b(CountableBeliefState{t.cx + 0.02f, t.cy - 0.02f, kH, kW, kD, 0.035f}, p_cap);
         b.set_room_interior(kInterior);
         b.update(mk(b, rng));
+        b.set_params(params());
         if (b.last_gn_converged()) continue;
         const bool flag_after_cap = b.axis_prior_added();
         // the twin: the same instance with the flag cleared until one of its updates CONVERGES (then the axis is in its P, entered
@@ -330,8 +336,11 @@ static int gn_cap_axis_loss(bool known_failure)
 // updates converge and the box is not turned; with the containment off 100/100 and not turned; with the mode prior off 52/100 and
 // turned. So it is the stand-off on a side-on back centre (I7) acting against the containment. The ctest entry passes only on the exact "still failing as recorded" line: the same SET of failing named checks and the
 // same convergence count (the scene is deterministic); a fix, a different set or count, a crash, or any failure of (1)–(5) fails it.
-#define SIDE_ON_RECORDED_SET "after_not_quartered", "w1_not_quartered", "phi_within_3sigma", "all_converged"
-#define SIDE_ON_CONV_RECORDED 72
+// WF1 (12-06): I7 is fixed (the back is the state's +Y face; the attachment factor weighs the gap on the staged segment): the box is
+// not quartered and φ̂ stays inside 3σ, AFTER and W = 1. One of the 100 updates still caps (99/100) — the count measured here before
+// WF1 with the attachment OFF (see case (5)), so it is not I7's; re-recorded: {all_converged}, 99.
+#define SIDE_ON_RECORDED_SET "all_converged"
+#define SIDE_ON_CONV_RECORDED 99
 static bool g_known_failure_side_on = false;
 int main(int argc, char** argv)
 {

@@ -1315,7 +1315,22 @@ public:
         // This switch: bed_11 d² 3.81 → 0.04, NEES 3.49 → 1.82; nightstand, fridge and chair bit-identical (they never cap).
         // The cap binds at most 5 times per graded dump. ROOT FIX (post-12-02 owner list): remove why fits cap at all —
         // kinked energies (mixture / beam panel boundaries) and λ escalation in the damped GN.
-        if (not converged) P_ = P_bar;
+        // WF1 (owner 12-06): ... and the prior moment ABOUT THE POINT KEPT. The update keeps x̂, so the honest spread it reports is
+        // the prior's second moment about x̂, not about x̄: under N(x̄, P̄), E[(x − x̂)(x − x̂)ᵀ] = P̄ + (x̂ − x̄)(x̂ − x̄)ᵀ — exact,
+        // no constant. P̄ alone reported the class σ (0.3 m) around a mean the cap had moved 1.1 m / 2.4 rad (bed_18, P04,
+        // task-RC1-report A.3), and the tracker's gate then rejected the bed's own detections (m² 11–19 > 9). The taken step is not
+        // the remaining one F1 r9 measured and rejected (δ₀, the local quadratic's extrapolation at a non-mode, metres): the taken
+        // step is bounded by the energy descent the GN accepted. The switch itself (converged ⇒ Laplace, capped ⇒ prior moment)
+        // stays the flagged one above.
+        // First update: no step bound is added (update_guarded exempts it, T6c-1). With this term a capped first update reports a
+        // covariance that covers its own move, and with WF1's bounded attachment energy no class prior can pull it far; a bound
+        // would be a threshold on the move that this covariance now states continuously.
+        if (not converged)
+        {
+            VecXd x_hat; x_hat << theta_post, (consistent ? b_post : b_);
+            const VecXd dx = wrapped(x_hat - x_bar);
+            P_ = P_bar + dx * dx.transpose();
+        }
         // Fix round 2 (N2): the attachment priors' ONE entry is committed only when this update absorbed it. An unconverged update
         // keeps P = P̄ (above), so the priors it carried in its energy are not in P; recording the wall as entered anyway lost them
         // for the instance's life (same_physical_wall never re-enters it). This is bookkeeping, not a gate: it decides nothing about

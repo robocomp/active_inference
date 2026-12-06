@@ -39,7 +39,7 @@
 //      move δ (below 10 % of the review's leak κ·push, plus the solver's resolution), and δ̂ converges (no ratchet).
 //  (m5) review M5 (the parallel term's quarter turn), RESOLVED: WD3 (owner 2026-12-04) removed the parallel term. The side-on chair in
 //      the PRODUCTION configuration (the four-face mode prior on) is required not to turn as a box; that now fails on review I7 and is
-//      the known failure m5_production. The brief's side-on asserts on (a) are the known failure a_isolated (review I7) — see below.
+//      the known failure m5_production. The brief's side-on asserts on (a) were the known failure a_isolated (review I7); WF1 fixed it and they are active.
 // Run: ./containment_test
 #include <array>
 #include <cmath>
@@ -154,10 +154,14 @@ WallRef nearest_wall(const Eigen::Vector2f& q, const std::vector<Eigen::Vector2f
 // and turns yaw by π/2 — the same box — so |sin yaw| no longer says whether the body physically turned. Here: the fitted footprint's
 // corners are closer to the truth's than to the truth physically turned a quarter (w, h kept), summed nearest-corner distances.
 // Defined for a non-square truth (kW ≠ kD).
+// WF1: the reference boxes carry the FITTED extents (at the truth's centre, and at its yaw / a quarter turn off), so the test asks
+// about ORIENTATION only. With the truth's extents, a fit whose size is off toward square (an unseen side held by the size prior
+// and the containment, case (e): 0.515 × 0.500 for a 0.45 × 0.50 truth, yaw = the truth's exactly, labels unchanged) read as
+// "turned" — a size error scored as a quarter turn.
 bool not_physically_quartered(const CountableBeliefState& s, const Truth& t)
 {
     const auto a = containment::corners(s.cx, s.cy, s.w, s.h, s.yaw);
-    const auto t0 = containment::corners(t.cx, t.cy, t.w, t.h, t.yaw), t9 = containment::corners(t.cx, t.cy, t.w, t.h, t.yaw + 1.5707963f);
+    const auto t0 = containment::corners(t.cx, t.cy, s.w, s.h, t.yaw), t9 = containment::corners(t.cx, t.cy, s.w, s.h, t.yaw + 1.5707963f);
     const auto d = [&](const std::array<containment::Corner, 4>& ref)
     {
         float sum = 0.0f;
@@ -284,28 +288,10 @@ static int known_failure_m5()
 }
 static int known_failure(const std::string& name)
 {
-    const float sig_s = CountableBeliefParams{}.model_sigma_m;
-    constexpr float kHalfPi = 1.5707963f;
-    const Truth t{-1.5f, -(0.05f + 0.5f * kW), kW, kD, -kHalfPi};
-    Opts o;
-    o.mode_prior = false;   // the requirement is about a side-on chair (WD1 fix round 3, see Opts)
-    std::set<std::string> recorded;
+    // (WF1: a_isolated — review I7, the brief's side-on asserts on (a) — is fixed and active in case (a).)
     if (name == "m5_production") return known_failure_m5();
-    if (name == "a_isolated") recorded = {"min_true", "side_gap"};
-    else { std::printf("unknown known-failure '%s'\n", name.c_str()); return 2; }
-    const Result on = run(t, kW, kD, true, true, o);
-    const float side_gap = -(on.s.cy + 0.5f * on.s.w * std::abs(std::sin(on.s.yaw)) + 0.5f * on.s.h * std::abs(std::cos(on.s.yaw)));
-    std::printf("containment_test --known-failure %s (EXPECTED to fail: review I7)\n", name.c_str());
-    print("AFTER", on);
-    std::printf("      side gap %+.4f (brief: >= %.4f), |sin yaw| %.4f\n", side_gap, 0.05f - 2.0f * sig_s, std::abs(std::sin(on.s.yaw)));
-    std::set<std::string> failed;
-    const auto kcheck = [&](const char* n, bool c) { if (not c) { failed.insert(n); std::printf("  check '%s' fails\n", n); } };
-    kcheck("min_true", on.min_true >= -sig_s);
-    kcheck("side_gap", side_gap >= 0.05f - 2.0f * sig_s);
-    if (failed == recorded) std::printf("known failure %s: still failing as recorded (%zu checks)\n", name.c_str(), failed.size());
-    else if (failed.empty()) std::printf("known failure %s: PASSES — the parked item is fixed; make it an active test\n", name.c_str());
-    else std::printf("known failure %s: FAILS DIFFERENTLY from the record — investigate\n", name.c_str());
-    return failed == recorded ? 0 : 1;
+    std::printf("unknown known-failure '%s'\n", name.c_str());
+    return 2;
 }
 
 int main(int argc, char** argv)
@@ -338,6 +324,10 @@ int main(int argc, char** argv)
         // failure `a_isolated` (review I7), a recorded known failure (see known_failure()).
         CHECK(on.min_true >= -sig_c);
         CHECK(side_gap(on) >= side_gap(off));
+        // WF1: the brief's asserts, the known failure a_isolated (review I7) until WF1, ACTIVE: the back is the state's +Y face, so a
+        // side-on body's side is not attached as its back.
+        CHECK(on.min_true >= -sig_s);
+        CHECK(side_gap(on) >= 0.05f - 2.0f * sig_s);
     }
     // (a2) see the header
     {

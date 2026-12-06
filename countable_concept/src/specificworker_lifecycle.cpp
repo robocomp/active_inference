@@ -16,6 +16,7 @@
 #include "../../common/existence_belief/existence_belief.h"   // rc::exist — peripheral CONFIRM-ONLY
 #include "countable_geometry.h"   // rc::geom::footprint_overlap_ratio
 #include "../../common/track/merge_instances.h"   // rc::track::merge_overlapping — the SHARED merge sweep
+#include "countable_merge_explain.h"   // WF1: keep the instance the latest look is more probable under
 #include "countable_pmb.h"   // PMB1: undetected intensity + candidate Bernoullis
 #include "../../common/instance_tracker/birth_evidence.h"   // rc::birth — the SHARED CREATE policy
 #include "../../common/exclusion/exclusion.h"               // rc::exclusion — the SHARED no-two-objects rule
@@ -116,6 +117,20 @@ void SpecificWorker::retire_instance(std::uint64_t id)
 }
 
 
+// The tracker's position covariance of an instance: the belief's (cx, cy) block's diagonal + the localisation chain's share (flag
+// on: + 0, Σ already integrates e, spec 7c.7 b). ONE definition for the association gate and the merge's explanation key (WF1).
+// An instance not yet initialised has no belief covariance: zero (the detection noise R alone).
+Eigen::Matrix2f SpecificWorker::track_xy_cov(const rc::CountableInstance& inst) const
+{
+    Eigen::Matrix2f c = Eigen::Matrix2f::Zero();
+    if (not inst.ai2_initialized) return c;
+    const auto& S = inst.ai2_belief.covariance();   // Σ over [cx,cy,H,w,h,yaw]
+    const Eigen::Vector2f chain_var = inst.ai2_belief.published_chain_var(inst.chain_cov_xx, inst.chain_cov_yy);
+    c(0, 0) = S(0, 0) + chain_var.x();
+    c(1, 1) = S(1, 1) + chain_var.y();
+    return c;
+}
+
 // Data-driven multi-instance lifecycle (mirrors bottle_concept::run_instance_tracker). Beds are large
 // static furniture, so birth_min_sep is wide, death is off, and overlaps merge. The only path that
 // creates/associates bed instances (the prior-scaffold + greedy nearest-mask were removed in Stage 2).
@@ -137,7 +152,9 @@ void SpecificWorker::merge_overlapping_instances()
             const float ratio = rc::geom::footprint_overlap_ratio(a.model.state(), b.model.state());
             return ratio >= cfg_.tracker_merge_overlap ? std::optional{ratio} : std::nullopt;
         },
-        [](const auto& in) { return in.matched_frames; },      // keep the more-observed instance
+        // WF1: keep the instance the latest look is more probable under (countable_merge_explain.h); matched frames only break a tie
+        [&](const auto& in) { return rc::merge_keep_key({in.model.state().cx, in.model.state().cy}, track_xy_cov(in),
+                                                         last_countable_dets_xy_, cfg_.tracker_detection_noise_m, in.matched_frames); },
         [&](std::uint64_t keep, std::uint64_t drop, auto&, const auto&, float ratio)
         {
             std::print("{}: [tracker] MERGE id={} into id={} (footprint overlap {:.2f})\n", cfg_.agent_name,
@@ -184,11 +201,7 @@ void SpecificWorker::run_instance_tracker()
         {
             // Gate on the belief's position covariance (+ localization chain) so association uses the
             // Mahalanobis innovation S = P + R²I, not the Euclidean fallback (matters for multi-instance).
-            const auto& S = inst.ai2_belief.covariance();   // Σ over [cx,cy,H,w,h,yaw]
-            t.cov = Eigen::Matrix2f::Zero();
-            const Eigen::Vector2f chain_var = inst.ai2_belief.published_chain_var(inst.chain_cov_xx, inst.chain_cov_yy);
-            t.cov(0, 0) = S(0, 0) + chain_var.x();   // flag on: + 0, Σ already integrates e (spec 7c.7 b)
-            t.cov(1, 1) = S(1, 1) + chain_var.y();
+            t.cov = track_xy_cov(inst);
             t.has_cov = true;
         }
         tracks.push_back(t);

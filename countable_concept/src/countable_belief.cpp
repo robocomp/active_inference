@@ -12,6 +12,8 @@
 
 #include "countable_belief.h"
 #include "countable_containment.h"
+#include "countable_room_walls.h"   // WF1: polygon edges as walls
+#include "../../common/ai_belief/wall_attachment.h"   // WF1: the wall-attachment factor
 
 #include <algorithm>
 #include <chrono>
@@ -319,17 +321,17 @@ Eigen::Matrix<float, 6, 1> CountableBelief::common_mode_inv_diag(const Countable
 
 // ─── Back face + wall-flush structural factor (ported from cabinet_concept; WD3: the wall-parallel part retired) ──────────
 
-// Centre of the BACK face: (cx,cy) + (h/2)·outward, where outward = the depth (local-Y) axis chosen to
-// point AWAY from the room interior. The box's local-Y axis (the depth h axis) is (−sin yaw, cos yaw); the
-// back face is the one whose outward normal aims away from the interior — that is the face put against a wall.
+// Centre of the BACK face: (cx,cy) + (h/2)·R(yaw)·ŷ. WF1 (owner 12-06): the back is the state's local +Y face, always — the face
+// the birth attached (R(yaw)·ŷ = −n of its wall, countable_birth_footprint.h) and the one opposite the mode prior's front (local −Y,
+// door_clearance_logprior). It used to be whichever depth face pointed away from room_interior_, the polygon's VERTEX MEAN: outside
+// the room's body in an L-shaped room, and on the wrong side of a box born between the mean and a wall (bed_18, P04: the birth put
+// the back on the door wall, the belief took the opposite face and staged the north wall, task-RC1-report A.5). Which face is
+// toward a wall is now the state's (the four-face mode prior turns it), not a recomputation from the room.
 Eigen::Vector2f CountableBelief::back_centre(const CountableBeliefState& s) const
 {
     const Eigen::Vector2f c(s.cx, s.cy);
-    const Eigen::Vector2f depth_axis(-std::sin(s.yaw), std::cos(s.yaw));   // local +Y (the depth h axis)
-    float sgn = 1.0f;
-    if (has_room_interior_)
-        sgn = (depth_axis.dot(c - room_interior_) >= 0.0f) ? 1.0f : -1.0f;   // outward = away from interior
-    return c + sgn * 0.5f * s.h * depth_axis;
+    const Eigen::Vector2f depth_axis(-std::sin(s.yaw), std::cos(s.yaw));   // local +Y (the depth h axis): the back
+    return c + 0.5f * s.h * depth_axis;
 }
 
 // Posterior weight of the "flush against this wall" component (the flush term; WD3: the parallel term it once shared is retired). With a
@@ -370,22 +372,121 @@ float CountableBelief::two_sided_fraction(const CountableBeliefState& s, const C
             return (tot > 0) ? (2.0f * std::min(nplus, nminus) / static_cast<float>(tot)) : 0.0f;
         }
 
-// flush_weight MARGINALISED over whether the data can discriminate {flush, free-standing} at all — see
-// hood_concept, where this was found. With the depth axis unobserved the gap cannot tell them apart, so the
-// posterior falls back to the CLASS prior π_flush.
-//
-// ★A COUNTABLE'S π_flush IS 0, DELIBERATELY. Its own manifest says "the mixture weight decays to 0 for a
-// genuine mid-room bed" — a bed is COMMONLY against a wall, not DEFINITIONALLY, and asserting
-// otherwise would pin a free-standing one to the nearest wall. Only a class that is wall-mounted by
-// definition (a range hood) declares 1.0. Default 0 ⇒ this is exactly flush_weight() and nothing changes.
+// ─── WF1: the attachment MIXTURE {attached to the staged wall, free in the room} (owner 12-06) ─────────────────────────────────────
+// The factor itself is common/ai_belief/wall_attachment.h (separable: the wall segment's posterior and the object's back face in, a
+// message out); this function only stages its inputs from the frame and the state. The model, restated for this object:
+// What WallFlushPrior is. π = P(this object stands against a wall), the class's placement prior (bed 0.9, nightstand 0.9, toilet
+// 0.95, hood 1, chair 0.5 = its [prior.placement] p_against_wall, refrigerator 0, table 0 / off). The two hypotheses are densities
+// over WHERE the back face is in the room (2-D: along a wall, across it):
+//   · attached: one of the room's walls, chosen in proportion to its length (a wall twice as long holds twice the furniture), so the
+//     staged wall k has prior π·L_k/P (P the polygon's perimeter); along it the back face lies on the SEGMENT (1/L_k, times S = the
+//     share of the back face — width w — on the segment, its ends soft by the corner σ_c, face_support); across it the back stands
+//     off the wall by the class's stand-off, N(g; s̄, σ_s²). Together: π · S · N(g; s̄, σ_s²) / P.
+//   · not attached to THIS wall: free (1 − π) or attached to another wall (π (1 − L_k/P)), together 1 − π L_k/P, spread over the
+//     floor, 1/A (A the polygon's area). ⚠ APPROXIMATION (flagged): the other walls' attachment bands are folded into a uniform
+//     density over the floor; staging only the nearest wall makes it the one that matters.
+// So r = π S N / P / (π S N / P + (1 − π L_k/P) / A), and the GN's term is −log of the mixture (energy) with the responsibility-
+// weighted Gaussian's gradient and information (the Gauss–Newton form of a mixture), plus the support's gradient r·∂log S/∂θ
+// (along the wall and through the width; S = 0 only by underflow, where r = 0 and the term is skipped).
+// Every quantity is the class prior, the stand-off ([prior.attachment]), the room's published outline or the corner stand-in
+// σ_c = WallRef::sigma_m (kRoomCornerSigmaStandInM, flagged at its definition). No reach constant, no gate.
+//   · The unseen depth is marginalised by the joint, not here: g is the BACK face's gap, back = front + h along the depth axis, and
+//     h is a state variable carrying its class prior. Attaching a front-only view whose front face is 0.9 m off the wall needs the
+//     depth 0.43 m longer than the class says (12 σ for a chair) — the joint energy refuses it, and at the iterate the
+//     responsibility is ~0 (task-RC1-report B.2: a chair 0.9 m out got 400·0.5 /m² from the old gap-free (1 − two_sided)·π term).
+//   · r is evaluated AT THE ITERATE, with no JΣJᵀ term: inside the GN θ is already conditioned on this frame's data. The old
+//     flush_weight added 2·JΣ̄Jᵀ with Σ̄ the class prior on a first update (σ 0.3 m), which made a 0.6–0.9 m gap look flush (RC1 B.2).
+//   · The segment is finite: a 0.6 m wall stub supports an object whose back face lies along it, not one beyond its end (RC1 B.2,
+//     edge 11 of P03: the old gap used the infinite line). The back FACE, not its centre: an object half on a wall's end is half
+//     supported by it, and the support's slope is set by the face's width, not by the corner's 2 cm σ alone.
+//   · The attachment energy is BOUNDED: −log of the mixture never exceeds −log((1 − π L_k/P)/A), so no attachment can buy a few-σ
+//     robot-pose error (the chain latent e) to make data fit a wall (RC1 B.2: 36 nats of pull bought e at 3σ).
+//   · π = 1 (the hood): "not this wall" is still π(1 − L_k/P) — attached to ANOTHER wall — so a hood staged at the wrong wall is not
+//     pinned to it.
+// ⚠ No room polygon (a fixture or a pre-CW1 dump that stages only a wall line): the alternative has no support stated (an unbounded
+// half-plane, A/P → ∞), so r = 1 for π > 0 and the segment is the infinite line — the attached-only limit, flagged.
+// π = 0 (the refrigerator's class_prior): never attached. Before WF1 a π = 0 class still took the gap's weight two_sided·exp(−gap²/…).
+CountableBelief::Attachment CountableBelief::attachment(const CountableBeliefState& s, const CountableFrame& f) const
+{
+    namespace at = rc::ai::attach;
+    Attachment a;
+    // K2c: a symmetric class (no front) has no BACK face to stand flush with
+    if (params_.symmetric or not f.wall.ok or not (params_.wall_precision > 0.0f)) return a;
+    // π: the class's P(against a wall). A class declaring a placement mixture ([prior.placement] p_against_wall, the chair's 0.5)
+    // states it there — ONE number for the birth's placement, the mode prior and this factor; any other class through
+    // WallFlushPrior ([prior.attachment] flush_prior / class_prior). (The chair's config sets the two equal.)
+    at::AttachmentPrior pr;
+    pr.pi = double(params_.placement_p_against_wall >= 0.0f ? params_.placement_p_against_wall : params_.wall_flush_prior);
+    const bool standoff = params_.wall_standoff_std_m > 0.0f;
+    pr.standoff_mean = standoff ? double(params_.wall_standoff_m) : 0.0;
+    pr.standoff_std = standoff ? double(params_.wall_standoff_std_m) : 1.0 / std::sqrt(double(params_.wall_precision));
+    // (a) the staged wall's segment: the outline edge's endpoints moved onto the staged line (the line the wall latent δ is referred
+    // to — its offset uncertainty is the engine's latent, offset_in_state), each with the corner stand-in σ (WallRef::sigma_m, flagged
+    // at its definition) isotropic. No outline: the infinite line (ends a kilometre out), and the room unknown.
+    at::WallSegment w;
+    const Eigen::Vector2d n = f.wall.n.cast<double>(), p0 = f.wall.p.cast<double>();
+    const Eigen::Vector2d t(-n.y(), n.x());
+    const double var_end = double(f.wall.sigma_m) * double(f.wall.sigma_m);
+    w.n = n; w.cov_a = w.cov_b = var_end * Eigen::Matrix2d::Identity(); w.offset_in_state = true;
+    w.a = p0 - 1e3 * t; w.b = p0 + 1e3 * t;
+    at::RoomExtent room;
+    const std::size_t np = f.room_polygon.size();
+    if (np >= 3)
+    {
+        double area2 = 0.0, perim = 0.0;
+        for (std::size_t k = 0; k < np; ++k)
+        {
+            const Eigen::Vector2d q0 = f.room_polygon[k].cast<double>(), q1 = f.room_polygon[(k + 1) % np].cast<double>();
+            area2 += q0.x() * q1.y() - q1.x() * q0.y();
+            perim += (q1 - q0).norm();
+        }
+        room.area = 0.5 * std::abs(area2); room.perimeter = perim;
+        if (f.wall.edge >= 0 and std::size_t(f.wall.edge) < np)
+        {
+            const Eigen::Vector2d e0 = f.room_polygon[std::size_t(f.wall.edge)].cast<double>();
+            const Eigen::Vector2d e1 = f.room_polygon[(std::size_t(f.wall.edge) + 1) % np].cast<double>();
+            w.a = e0 - (e0 - p0).dot(n) * n;
+            w.b = e1 - (e1 - p0).dot(n) * n;
+        }
+    }
+    // (b) the object's back-face centre (the state's +Y face) and its Jacobian in θ = (cx, cy, H, w, h, yaw), exact
+    at::ObjectBack ob;
+    ob.p = back_centre(s).cast<double>();
+    const double sy = std::sin(double(s.yaw)), cy = std::cos(double(s.yaw)), hh = 0.5 * double(s.h);
+    ob.J = Eigen::MatrixXd::Zero(2, 6);
+    ob.J(0, 0) = 1.0; ob.J(1, 1) = 1.0;
+    ob.J(0, 4) = -0.5 * sy; ob.J(1, 4) = 0.5 * cy;
+    ob.J(0, 5) = -hh * cy;  ob.J(1, 5) = -hh * sy;
+    ob.width = double(s.w);                                  // the back face's width: the state's w (index 3)
+    ob.Jw = Eigen::RowVectorXd::Zero(6); ob.Jw(3) = 1.0;
+    const at::Message m = at::message(w, room, pr, ob);
+    a.r = m.r; a.energy = m.energy; a.res = m.res; a.var = m.var; a.S = m.S;
+    a.grad = m.grad.cast<float>();
+    a.hess = m.hess.cast<float>();
+    return a;
+}
+
 float CountableBelief::flush_posterior(const CountableBeliefState& s, const CountableFrame& f) const
 {
-    // K2c: a symmetric class (no front) has no BACK face to stand flush with — "flush" would single out the +y face and tell
-    // the c2v sheets apart (the wall prior and the footprint's depth hand-over both read this weight).
+    return float(attachment(s, f).r);
+}
+
+// The depth hand-over weight: how much of the per-frame unobserved-depth boost (depth_unobs_precision) the footprint prior hands to
+// the wall (accumulate_footprint) and the legacy flush factor's boost share (accumulate_wall). ⚠ KEPT AT BASE'S FORM ON PURPOSE (WF1,
+// flagged): two_sided·exp(−gap²/(reach² + 2JΣJᵀ)) + (1 − two_sided)·π. Handing the boost over with the attachment factor's r was
+// tried and measured in-sample (S01–S12 counterfactual replay): r → 1 on a front-only view of a flush bed removes the per-frame depth
+// pin while the wall's own information entered ONCE (persistent path), so the depth floated (S02 bed_3: h 2.09 → 2.64 m over 120
+// updates). The per-frame boost is itself a re-counted prior on the persistent path; it should be re-derived with the hand-over, not
+// patched here — an open item, not a fix. Not the wall prior: that is the attachment factor alone (accumulate_wall_prior).
+float CountableBelief::depth_handover_weight(const CountableBeliefState& s, const CountableFrame& f) const
+{
     if (params_.symmetric or not f.wall.ok) return 0.0f;
     const float two_sided = two_sided_along(s, f, false);
-    return two_sided * flush_weight(s, f)
-         + (1.0f - two_sided) * std::clamp(params_.wall_flush_prior, 0.0f, 1.0f);
+    const WallTerms wt = wall_terms(s, f.wall, /*clamp*/ false);
+    const float var_gap = std::max(0.0f, wt.Jg.dot(Sigma_ * wt.Jg));
+    const float reach = std::max(1e-3f, params_.wall_reach_m);
+    const float fw = std::exp(-wt.gap * wt.gap / (reach * reach + 2.0f * var_gap));
+    return two_sided * fw + (1.0f - two_sided) * std::clamp(params_.wall_flush_prior, 0.0f, 1.0f);
 }
 
 // ─── The back face against a staged wall: ONE source for every wall term (F1 round 6.4, review I3) ─────────────────────────────
@@ -417,22 +518,6 @@ CountableBelief::WallTerms CountableBelief::wall_terms(const CountableBeliefStat
         t.Jg(k) = clamp ? std::clamp(jg, -g, g) : jg;
     }
     return t;
-}
-
-float CountableBelief::flush_weight(const CountableBeliefState& s, const CountableFrame& f) const
-{
-    if (not f.wall.ok) return 0.0f;
-    // ★THE GAP IS UNCERTAIN TOO (2026-11-14). exp(−(gap/reach)²) treats the gap as known exactly, so a young
-    // belief whose back face sits 0.5 m off the wall — because its POSE is still uncertain by that much — got
-    // weight ~0 and was never drawn to the wall it stands against. The flush hypothesis predicts gap = 0 up to
-    // the reach; what it is compared with is the belief's gap, whose variance is J Σ Jᵀ. Adding the two is the
-    // marginal likelihood of the flush component: wide while the pose is uncertain, the bare reach once settled.
-    const WallTerms wt = wall_terms(s, f.wall, /*clamp*/ false);
-    const float gap = wt.gap;
-    const Eigen::Matrix<float, 6, 1>& J = wt.Jg;
-    const float var_gap = std::max(0.0f, J.dot(Sigma_ * J));
-    const float reach   = std::max(1e-3f, params_.wall_reach_m);
-    return std::exp(-gap * gap / (reach * reach + 2.0f * var_gap));
 }
 
 // Drive the BACK-face centre onto the nearest wall line (gap→0), scaled by the flush mixture weight, so an island feels ~nothing.
@@ -548,7 +633,7 @@ void CountableBelief::accumulate_footprint(const CountableBeliefState& s, const 
         // would float on lam_wd alone. It moves in proportion to that posterior — continuously, and to
         // nothing at all when the bed is genuinely free-standing.
         const float depth_unobs = 1.0f - this->two_sided_along(s, f, false);
-        const float w_flush     = flush_posterior(s, f);              // 0 when no wall is staged
+        const float w_flush     = depth_handover_weight(s, f);        // 0 when no wall is staged (WF1: BASE's form, flagged)
         const float lam_w = lam_wd + params_.depth_unobs_precision * (1.0f - two_sided_along(true));
         const float lam_h = lam_dd + params_.depth_unobs_precision * depth_unobs * (1.0f - w_flush);
         Id(3, 3) += lam_w;  bd(3) += lam_w * (params_.prior_footprint_m - s.w);   // w      (index 3)
@@ -871,18 +956,12 @@ void CountableEngineModel::accumulate_wall_prior(const State& s, const Frame& f,
 {
     const CountableBeliefParams& P = b->params_;
     if (not f.wall.ok) return;
-    const CountableBelief::WallTerms wt = b->wall_terms(s, f.wall, /*clamp*/ true);
-    const Vec6& Jg = wt.Jg;
-    const float gap = wt.gap;
     if (not b->size_prior_off_ and P.wall_precision > 0.0f)
-    {
-        const float wgt = b->flush_posterior(s, f);
-        const bool standoff = P.wall_standoff_std_m > 0.0f;
-        const float lam = standoff ? wgt / (P.wall_standoff_std_m * P.wall_standoff_std_m) : wgt * P.wall_precision;
-        const float r = standoff ? gap - P.wall_standoff_m : gap;
-        Id.noalias() += lam * (Jg * Jg.transpose());
-        bd.noalias() += -lam * Jg * r;
-        if (E) *E += 0.5 * double(lam) * double(r) * double(r);
+    {   // WF1: the attachment mixture (CountableBelief::attachment): −log of {attached, free}, its Gauss–Newton form
+        const CountableBelief::Attachment at = b->attachment(s, f);   // the factor's message: energy, gradient, GN Hessian
+        Id.noalias() += at.hess;
+        bd.noalias() += -at.grad;
+        if (E) *E += at.energy;
     }
 }
 
@@ -1813,28 +1892,30 @@ bool CountableBelief::self_test()
     // floor) — so depth `h` is unconstrained by points. The seed has the front face on the data but a too-deep
     // box whose back is buried 0.25 m INSIDE the wall. The wall-flush factor (+ footprint prior) must shrink
     // depth to ≈0.60 and pull the back face flush to y=0, WITHOUT any point ever touching the back face.
+    // WF1: the back is the state's local +Y face, so a box backed onto the wall y = 0 (room on +y) is held at yaw π.
+    constexpr float kPiWall = static_cast<float>(M_PI);
     const auto front_only_cloud = [&](const CountableBeliefState& g)
     {
         std::vector<Eigen::Vector3f> cl;
         const float cy = std::cos(g.yaw), sy = std::sin(g.yaw);
         const auto W = [&](float lx, float ly, float lz) -> Eigen::Vector3f
         { return {g.cx + cy * lx - sy * ly, g.cy + sy * lx + cy * ly, lz}; };
-        for (int i = 0; i < 1600; ++i)                       // FRONT face only: local y = +h/2
+        for (int i = 0; i < 1600; ++i)                       // FRONT face only: local y = −h/2 (WF1: the front is local −Y)
         {
             const float lx = (U01(rng) - 0.5f) * g.w, z = U01(rng) * g.H;
-            cl.push_back(W(lx + noise(rng), 0.5f * g.h + noise(rng), z + noise(rng)));
+            cl.push_back(W(lx + noise(rng), -0.5f * g.h + noise(rng), z + noise(rng)));
         }
         return cl;
     };
 
-    const CountableBeliefState gtw{0.50f, 0.30f, 1.70f, 0.60f, 0.60f, 0.0f};   // back face flush at y=0
+    const CountableBeliefState gtw{0.50f, 0.30f, 1.70f, 0.60f, 0.60f, kPiWall};   // back face flush at y=0
     CountableFrame fw;
     fw.points = front_only_cloud(gtw);
     fw.R.assign(fw.points.size(), P.sigma_base_m * P.sigma_base_m);
     fw.wall.ok = true; fw.wall.p = {0.0f, 0.0f}; fw.wall.n = {0.0f, 1.0f}; fw.wall.sigma_m = 0.02f;
 
     // Seed: front face correct (cy+h/2 = 0.60) but depth too big ⇒ back face 0.25 m behind the wall.
-    CountableBeliefState sw{0.50f, 0.175f, 1.70f, 0.60f, 0.85f, 0.0f};
+    CountableBeliefState sw{0.50f, 0.175f, 1.70f, 0.60f, 0.85f, kPiWall};
     CountableBelief bw(sw, P);
     bw.set_room_interior({0.5f, 5.0f});                      // interior on +y ⇒ back face is the −y (wall) face
     for (int it = 0; it < 60; ++it) bw.update(fw);
@@ -1853,7 +1934,7 @@ bool CountableBelief::self_test()
     // wall to make its back flush at y=−5.
     CountableFrame ff = fw;
     ff.wall.p = {0.0f, -5.0f};                               // wall 5 m behind (out of reach)
-    CountableBeliefState sf{0.50f, 0.30f, 1.70f, 0.60f, 0.60f, 0.0f};
+    CountableBeliefState sf{0.50f, 0.30f, 1.70f, 0.60f, 0.60f, kPiWall};
     CountableBelief bf(sf, P);
     bf.set_room_interior({0.5f, 5.0f});
     for (int it = 0; it < 60; ++it) bf.update(ff);
@@ -1873,12 +1954,12 @@ bool CountableBelief::self_test()
     // grows with penetration) the back is driven back to the interior side (gap ≥ ~0). As with the short-height
     // prior above, the test engages a FIRM precision to demonstrate the mechanism cleanly; the shipped default
     // (2000) is gentler (it strongly reduces, but does not fully null, a deep forced penetration).
-    const CountableBeliefState gtc{0.50f, -0.10f, 1.70f, 0.60f, 0.60f, 0.0f};   // front face at y=+0.20
+    const CountableBeliefState gtc{0.50f, -0.10f, 1.70f, 0.60f, 0.60f, kPiWall};   // front face at y=+0.20
     CountableFrame fc;
     fc.points = front_only_cloud(gtc);
     fc.R.assign(fc.points.size(), P.sigma_base_m * P.sigma_base_m);
     fc.wall.ok = true; fc.wall.p = {0.0f, 0.0f}; fc.wall.n = {0.0f, 1.0f}; fc.wall.sigma_m = 0.02f;
-    const CountableBeliefState sc{0.50f, -0.10f, 1.70f, 0.60f, 0.60f, 0.0f};    // seed already crossing (back at −0.40)
+    const CountableBeliefState sc{0.50f, -0.10f, 1.70f, 0.60f, 0.60f, kPiWall};    // seed already crossing (back at −0.40)
 
     CountableBeliefParams Poff = P; Poff.wall_no_cross_precision = 0.0f;         // constraint OFF (baseline)
     CountableBelief boff(sc, Poff); boff.set_room_interior({0.5f, 5.0f});
@@ -1891,7 +1972,7 @@ bool CountableBelief::self_test()
     const float back_on = bon.back_centre(bon.state()).y();                         // expect ≥ ~0 (does not cross)
 
     // A bed genuinely IN FRONT of the wall (back at y≈+0.30) must be UNAFFECTED (no-cross residual = 0 there).
-    const CountableBeliefState gtf{0.50f, 0.60f, 1.70f, 0.60f, 0.60f, 0.0f};     // front face at y=+0.90, back at +0.30
+    const CountableBeliefState gtf{0.50f, 0.60f, 1.70f, 0.60f, 0.60f, kPiWall};     // front face at y=+0.90, back at +0.30
     CountableFrame fcf; fcf.points = front_only_cloud(gtf);
     fcf.R.assign(fcf.points.size(), P.sigma_base_m * P.sigma_base_m);
     fcf.wall.ok = true; fcf.wall.p = {0.0f, 0.0f}; fcf.wall.n = {0.0f, 1.0f}; fcf.wall.sigma_m = 0.02f;

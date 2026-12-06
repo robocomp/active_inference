@@ -5,7 +5,8 @@
 // only, never again (CW1 fix round 2: on the first update of each that converged, since an entry is committed only when absorbed).
 // (3) the alternation of (2) in the PRODUCTION configuration (the four-face wall mode prior on): the faces may be relabelled between
 // the A and B updates, but the box does not turn and its front always faces into the room from one of the two walls (WD3: the
-// wall-parallel term is retired; (2) runs with the mode prior off so that it tests identity alone).
+// wall-parallel term is retired; (2) runs with the mode prior off so that it tests identity alone). WF1: (3) stages the room's outline,
+// as production does (CW1), and asserts that every update converges (the known failure alternation_conv, review I7, fixed by WF1).
 // Run: ./wall_identity_test
 #include <algorithm>
 #include <cmath>
@@ -32,13 +33,16 @@ static WallRef wall(float px, float py, float nx, float ny, int edge)
     WallRef w; w.ok = true; w.p = {px, py}; w.n = {nx, ny}; w.sigma_m = 0.02f; w.length_m = 3.0f; w.room = 1; w.edge = edge;
     return w;
 }
-static CountableFrame frame(const WallRef& w)
+static CountableFrame frame(const WallRef& w, bool outline = false)
 {
     CountableFrame f;
     for (int i = 0; i < 10; ++i) for (int j = 0; j < 8; ++j)      // the front face of a 0.5 box centred at (0.7, −0.28)
         f.points.emplace_back(0.45f + 0.5f * (i + 0.5f) / 10.0f, -0.53f, 0.6f * (j + 0.5f) / 8.0f);
     f.R.assign(f.points.size(), 0.03f * 0.03f);
     f.wall = w;
+    // WF1: the production staging carries the room's outline (CW1); A = edge 0 (y = 0), B = edge 1 (x = 1), the room [−3, 1] × [−3, 0].
+    // Without it the attachment factor has no alternative support stated (its flagged attached-only limit, r = 1).
+    if (outline) f.room_polygon = {{-3.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, -3.0f}, {-3.0f, -3.0f}};
     f.room_axis_ok = true; f.room_axis = 0.0f;
     const float c2 = 0.0289f * 0.0289f;
     f.sig2_cam = {c2, c2, c2, c2, c2, 9e-4f}; f.sig2_L = f.sig2_cam;
@@ -62,7 +66,7 @@ static Run alternate(bool base)
     for (int k = 0; k < 6; ++k)
     {
         const WallRef& w = (k % 2) ? B : A;
-        b.update(frame(w));
+        b.update(frame(w, /*outline*/ true));
         r.entered.push_back(b.last_wall_entered() ? 1 : 0);
         r.conv.push_back(b.last_gn_converged() ? 1 : 0);
         r.yaw.push_back(b.state().yaw);
@@ -144,18 +148,11 @@ int main(int argc, char** argv)
                 if (after.conv[std::size_t(k)]) { expect[std::size_t(k)] = 1; break; }
         CHECK(after.entered == expect);
         CHECK(std::ranges::count(after.entered, 1) == 2);
-        // "every update converges" is the KNOWN FAILURE alternation_conv (review I7, WD3): the first update side-on to B caps (the
-        // stand-off through a side-on back centre, nothing resisting it since the parallel term's removal); the exact sequence is pinned.
-        if (kf_conv)
-        {
-            const std::vector<int> recorded{1, 0, 1, 1, 1, 1};
-            const bool other = bad > 0;
-            if (other) std::printf("known failure alternation_conv: %d OTHER checks failed above — not the recorded failure\n", bad);
-            else if (std::ranges::count(after.conv, 1) == 6) std::printf("known failure alternation_conv: PASSES — I7 fixed? assert it again\n");
-            else if (after.conv == recorded) std::printf("known failure alternation_conv (review I7): still failing as recorded (converged 1 0 1 1 1 1)\n");
-            else std::printf("known failure alternation_conv: FAILS DIFFERENTLY from the record — investigate\n");
-            return (not other and after.conv == recorded) ? 0 : 1;
-        }
+        // WF1: "every update converges", the known failure alternation_conv (review I7, WD3) until WF1, is ACTIVE again: the first update
+        // side-on to B capped because the stand-off acted through a side-on body's back centre (the face away from the room's interior);
+        // the back is now the state's own +Y face and the attachment factor weighs the gap on B's segment, so nothing pulls the side.
+        CHECK(std::ranges::count(after.conv, 1) == 6);
+        (void)kf_conv;
         CHECK(after.max_phi_z <= 3.0);
         const Eigen::Vector2f nA(0.0f, -1.0f), nB(-1.0f, 0.0f);
         for (std::size_t k = 0; k < after.yaw.size(); ++k)

@@ -369,8 +369,7 @@ set_tests_properties(wall_direction_known_failure_gn_cap_axis_loss PROPERTIES PA
 # CW1 fix round 3: the brief's side-on requirement (ii) on the parked items, registered as EXPECTED failures. WD1 fix round 2: they
 # pass only on the program's own "still failing as recorded" line (the exact set of named checks that fails), so a crash, a different
 # failure or a fix each FAIL the ctest entry — not WILL_FAIL's "any non-zero exit". Review I7 (M5 resolved; WD3 removed the parallel term).
-add_test(NAME containment_known_failure_a_isolated COMMAND containment_test --known-failure a_isolated)
-set_tests_properties(containment_known_failure_a_isolated PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
+# (WF1: the known failure a_isolated — review I7 — is fixed; its checks are active in containment_test case (a).)
 # (a_production retired with the parallel term, WD3: its configuration is now a_isolated's.)
 add_test(NAME containment_known_failure_m5_production COMMAND containment_test --known-failure m5_production)
 set_tests_properties(containment_known_failure_m5_production PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
@@ -398,10 +397,7 @@ target_include_directories(wall_identity_test PRIVATE ../src ../../common ../../
 target_compile_options(wall_identity_test PRIVATE -O2)
 target_link_libraries(wall_identity_test PRIVATE Eigen3::Eigen)
 add_test(NAME wall_identity_test COMMAND wall_identity_test)
-# WD3: case (3)'s "every update converges" on the production alternation fails on review I7 (the first side-on B update caps); the
-# exact convergence sequence is pinned. Passes only on the exact "still failing as recorded" line.
-add_test(NAME wall_identity_known_failure_alternation_conv COMMAND wall_identity_test --known-failure alternation_conv)
-set_tests_properties(wall_identity_known_failure_alternation_conv PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded")
+# (WF1: the known failure alternation_conv — review I7, case (3)'s first side-on B update capped — is fixed and its check active.)
 
 # P1 follow-up (shared-engine plan rev 2): the engine's offer gain at a GIVEN standpoint — at the planner's own standpoint it is
 # the proposal's promised_nats bit for bit; a seen standpoint promises less than an unseen one; request lines parse locale-free.
@@ -487,3 +483,16 @@ add_test(NAME pmb_calibration_known_failure COMMAND pmb_test --known-failure cal
 # plain `ctest` (or `ctest -L slow` for this one alone).
 set_tests_properties(pmb_calibration_known_failure PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded" TIMEOUT 3600
                      LABELS slow)
+
+# WF1 (owner 12-06): the staged-wall flush prior as the {attached, free} mixture on the wall SEGMENT, one back face (the state's),
+# the birth's wall hypotheses scored by the first view (an L-shaped room), the capped update's honest covariance and merge by
+# explanation — synthetic, truth from geometry. Run: LANG=es_ES.UTF-8 ./wall_attachment_test
+add_executable(wall_attachment_test wall_attachment_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(wall_attachment_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(wall_attachment_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(wall_attachment_test PRIVATE -O2)
+target_link_libraries(wall_attachment_test PRIVATE Eigen3::Eigen)
+add_test(NAME wall_attachment_test COMMAND wall_attachment_test)
+set_tests_properties(wall_attachment_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")

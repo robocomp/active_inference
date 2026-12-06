@@ -199,6 +199,7 @@ private:
     // Physical-exclusion invariant: two beds cannot share space. Collapse any pair of instances whose
     // oriented footprints overlap beyond Tracker.MergeOverlap, keeping the more-observed one.
     void merge_overlapping_instances();
+    Eigen::Matrix2f track_xy_cov(const rc::CountableInstance& inst) const;   // WF1: the gate's and the merge key's position covariance
     void apply_class_factor();        // the class factor of existence: soft singleton + "is this really a <class>?" retire
 
     // ── Presence protocol ────────────────────────────────────────────────────

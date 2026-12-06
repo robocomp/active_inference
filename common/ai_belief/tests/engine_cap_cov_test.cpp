@@ -5,8 +5,8 @@
 // PRIOR moment: the covariance it returns is the predicted P̄ (the engine's dbg_Pbar_tt mirror), to the float mirror's rounding.
 // A converged update of the same state and frame does shrink it (the data are informative), so the check is not vacuous.
 // Before the fix the capped update returned the Laplace Σ: σ_cx ~ 1 mm against a predicted 0.30 m.
-// (2) Steps accepted, then the cap (one GN step per update), the mean moved: the moved x̂ is kept and Σ = P̄ (the flagged
-// threshold at persistent_engine.h, F1 round 9 fix round 2).
+// (2) Steps accepted, then the cap (one GN step per update), the mean moved: the moved x̂ is kept and (WF1, owner 12-06) Σ is the
+// prior's second moment ABOUT x̂, P̄ + (x̂ − x̄)(x̂ − x̄)ᵀ (it was P̄ about a moved mean: bed_18, task-RC1-report A.3).
 // Run: ./engine_cap_cov_test
 #include <cmath>
 #include <cstdio>
@@ -75,7 +75,7 @@ int main()
     CHECK(sd_post[0] < 0.5 * sd_prior[0]);                             // the data are informative: a converged update shrinks Σ
     const double rel = 4.0 * std::numeric_limits<float>::epsilon();   // the predicted Σ is read back through the float mirror
     CHECK(std::abs(sd_post[1] - sd_prior[1]) <= rel * sd_prior[1]);
-    {   // (2) steps accepted, then the cap (iters_max = 1), the mean moved: the moved x̂ is kept and Σ = P̄ (the flagged switch)
+    {   // (2) steps accepted, then the cap (iters_max = 1), the mean moved: the moved x̂ is kept, Σ = P̄ + ΔΔᵀ (WF1)
         toy::ToyBox base;
         base.s = toy::ToyState{1.25f, 2.0f, 0.8f, 0.6f, 0.4f, 0.3f};
         base.prior_mean << 0.f, 0.f, 0.8f, 0.6f, 0.4f, 0.f;
@@ -95,7 +95,12 @@ int main()
                     int(e.last_gn_converged()), sdp, sd);
         CHECK(not e.last_gn_converged());
         CHECK(std::abs(cx - 1.25) > 0.0);                               // the GN's step is kept
-        CHECK(std::abs(sd - sdp) <= 4.0 * std::numeric_limits<float>::epsilon() * sdp);   // Σ = P̄ (the float mirror's rounding)
+        // WF1: Σ = P̄ + (x̂ − x̄)(x̂ − x̄)ᵀ, the prior's second moment about the point kept (θθ: x̄_cx = 1.25 here, b's step on top)
+        const double want = std::sqrt(sdp * sdp + (cx - 1.25) * (cx - 1.25));
+        std::printf("  capped: sigma_cx %.6f, want sqrt(P-bar + dcx^2) = %.6f (P-bar alone %.6f)\n", sd, want, sdp);
+        CHECK(std::abs(sd - want) <= 1e-4 * want);
+        // ... so the reported covariance covers the move it kept and the error left (truth cx = 1.0)
+        CHECK((cx - 1.25) * (cx - 1.25) / (sd * sd) <= 1.0);
     }
     std::printf(bad ? "engine_cap_cov_test: %d FAILED\n" : "engine_cap_cov_test: OK\n", bad);
     return bad != 0;

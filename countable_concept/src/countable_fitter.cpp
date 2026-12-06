@@ -11,6 +11,7 @@
 
 #include "countable_fitter.h"
 #include "countable_birth_seed.h"
+#include "countable_room_walls.h"   // WF1: a polygon edge as a wall (orientation normal)
 #include "../../common/detectability/detectability.h"   // rc::detect::p_detect (K2b ghost_p_vis)
 
 #include "../../common/exclusion/exclusion.h"   // rc::exclusion — the SHARED no-two-objects rule
@@ -1041,7 +1042,7 @@ bool CountableFitter::should_log(const CountableInstance& inst) const
 
 // Nearest room-polygon edge to a room-frame point q, as a WallRef {foot on the edge, UNIT normal pointing
 // INTO the room, wall sigma}. Returns ok=false when no room polygon is known ⇒ the wall factor is inert
-// (the bed is treated as free-standing). The inward normal is the one that points toward room_interior_.
+// (the bed is treated as free-standing). WF1: the inward normal is the polygon orientation's (countable_room_walls.h).
 // The room's principal axis: the length-weighted circular mean of the edge directions on the 4-fold circle
 // (4θ), so walls at 0°, 90°, 180°, 270° all vote for the same axis. nullopt without a polygon.
 std::optional<float> CountableFitter::room_axis() const
@@ -1102,28 +1103,11 @@ WallRef CountableFitter::nearest_wall(const Eigen::Vector2f& q) const
         if (dist2 < best) { best = dist2; best_i = i; best_foot = foot; }
     }
     if (best_i >= n) return w;
-    const Eigen::Vector2f& a = room_polygon_[best_i];
-    const Eigen::Vector2f  ab = room_polygon_[(best_i + 1) % n] - a;
-    Eigen::Vector2f nrm(-ab.y(), ab.x());
-    nrm.normalize();
-    if (nrm.dot(room_interior_ - best_foot) < 0.0f) nrm = -nrm;   // point INTO the room
-    // WD1: σ_wall from the room's corners, not a literal. Each end of the edge is a published corner whose error along n has the
-    // ⚠ stand-in std kRoomCornerSigmaStandInM (room_concept publishes no corner covariance; see countable_belief.h). The two ends'
-    // errors give the line's offset and direction priors (wall_line_prior), referred to the point where they are uncorrelated (the
-    // midpoint, as both ends carry the same stand-in); along_m places the staged foot relative to it.
-    w.ok = true; w.p = best_foot; w.n = nrm; w.sigma_m = kRoomCornerSigmaStandInM;
-    w.room = room_id_; w.edge = static_cast<int>(best_i);   // the edge's identity as room_concept publishes the outline (F1.4)
-    w.length_m = ab.norm();   // the segment's length ⇒ how well its DIRECTION is known (see WallRef)
-    {
-        const double va = double(kRoomCornerSigmaStandInM) * double(kRoomCornerSigmaStandInM), vb = va;
-        const WallLinePrior lp = wall_line_prior(va, vb, double(w.length_m));
-        const Eigen::Vector2f t(nrm.y(), -nrm.x());
-        const Eigen::Vector2f ref = a + 0.5f * ab + lp.s_star * t;
-        w.sigma_off_m = lp.sigma_off;
-        w.sigma_dir_rad = lp.sigma_dir;
-        w.along_m = (best_foot - ref).dot(t);
-    }
-    return w;
+    // WF1: the edge as a wall by the shared rule (countable_room_walls.h): inward normal from the polygon's ORIENTATION (BASE
+    // pointed it toward room_interior_, the vertex mean, which is outside an L-shaped room's body), σ_wall the corner stand-in, the
+    // WD1 line prior (offset / direction at the midpoint), the edge's identity as room_concept publishes the outline (F1.4).
+    if (n < 3) return w;
+    return rc::polygon_edge_wall(room_polygon_, static_cast<int>(best_i), best_foot, room_id_);
 }
 
 // Continuous interior support at q (see the header). Even-odd containment test against the room polygon, then a
@@ -1267,6 +1251,8 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                     if (const PoseAtStamp ps = pose_at_stamp(inst.last_mask_timestamp_ms); ps.ok)
                     { view.sigma_pose = ps.sigma; view.robot_xy = ps.robot_xy; view.have_pose = true; }
                     view.room_span = [this](const WallRef& w) { return room_span(w); };
+                    view.room_polygon = room_polygon_;   // WF1: every edge is an attachment hypothesis the first view scores
+                    view.room_id = room_id_;
                     birth_pos_cov = rc::seed_birth(s0, pts, z_lo, z_hi, cfg_, have_room_geometry_,
                                                    [this](const Eigen::Vector2f& q) { return nearest_wall(q); }, inst.node_name,
                                                    &view);

@@ -1,0 +1,94 @@
+// wall_attachment_factor_test — WF1: the wall-attachment factor (common/ai_belief/wall_attachment.h) in isolation, no engine.
+// The object is a back face: its centre p and width are the state (J = [I 0], J_w = (0 0 1)): the factor's message must be the derivative of its energy,
+// the attachment must follow the gap and the SEGMENT, and the energy must be bounded.
+//  (1) gradient = central difference of the energy in (back centre, face width) on the segment, past its end and at a corner region
+//      (rel ≤ 1e-4), for a chair-wide face and a narrow one;
+//  (2) r for a back centre (point support) at the stand-off on the segment = the mixture's closed form (0.82 at π 0.5 in an 18 m-perimeter, 20 m² room); r < 1e-3 at 0.4 m off (class σ_s 5 cm) and 0.3 m past the segment's end;
+//  (3) the energy never exceeds −log((1 − π L/P)/A) anywhere (the bound that keeps the factor from buying errors elsewhere);
+//  (4) π = 0 ⇒ r = 0, energy 0; the room unknown ⇒ r = 1 (the flagged attached-only limit);
+//  (5) offset_in_state = false widens the gap's variance by the line's own (endpoints' n-variances) — r rises at a 15 cm gap.
+// Run: ./wall_attachment_factor_test
+#include <cmath>
+#include <cstdio>
+#include "ai_belief/wall_attachment.h"
+
+using namespace rc::ai::attach;
+static int bad = 0;
+#define CHECK(c) do { if (not (c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++bad; } } while (0)
+
+int main()
+{
+    std::printf("wall_attachment_factor_test\n");
+    WallSegment w;                                   // a 0.6 m stub along x, room on +y
+    w.a = {0.0, 0.0}; w.b = {0.6, 0.0}; w.n = {0.0, 1.0};
+    w.cov_a = w.cov_b = 0.02 * 0.02 * Eigen::Matrix2d::Identity();
+    const RoomExtent room{20.0, 18.0};
+    const AttachmentPrior pr{0.5, 0.05, 0.05};
+    // state x = (px, py, width): the back centre and the back face's width (0.45 m, a chair's)
+    const auto atw = [&](double x, double y, double wd, const WallSegment& ws)
+    {
+        ObjectBack ob; ob.p = {x, y}; ob.J = Eigen::MatrixXd::Zero(2, 3); ob.J(0, 0) = 1.0; ob.J(1, 1) = 1.0;
+        ob.width = wd; ob.Jw = Eigen::RowVectorXd::Zero(3); ob.Jw(2) = 1.0;
+        return message(ws, room, pr, ob);
+    };
+    const auto at = [&](double x, double y, const WallSegment& ws = WallSegment{}, bool use = false) { return atw(x, y, 0.45, use ? ws : w); };
+    // (1)
+    double worst = 0.0;
+    for (const auto& q : {Eigen::Vector2d(0.3, 0.06), Eigen::Vector2d(0.3, 0.2), Eigen::Vector2d(0.62, 0.05), Eigen::Vector2d(0.75, 0.04),
+                          Eigen::Vector2d(-0.03, 0.08), Eigen::Vector2d(0.9, 0.3)})
+    {
+        for (const double wd : {0.45, 0.10})
+        {
+            const Message m = atw(q.x(), q.y(), wd, w);
+            const Eigen::Vector3d x0(q.x(), q.y(), wd);
+            for (int k = 0; k < 3; ++k)
+            {
+                const double e = 1e-6;
+                Eigen::Vector3d xp = x0, xm = x0; xp(k) += e; xm(k) -= e;
+                const double fd = (atw(xp(0), xp(1), xp(2), w).energy - atw(xm(0), xm(1), xm(2), w).energy) / (2.0 * e);
+                const double rel = std::abs(fd - m.grad(k)) / std::max(1e-3, std::abs(fd));
+                worst = std::max(worst, rel);
+                if (rel > 1e-4) std::printf("  grad mismatch at (%.2f, %.2f, w %.2f) dim %d: fd %.6g factor %.6g (r %.3g)\n", q.x(), q.y(), wd, k, fd, m.grad(k), m.r);
+            }
+        }
+    }
+    std::printf("  (1) gradient vs central difference: worst rel %.2e\n", worst);
+    CHECK(worst <= 1e-4);
+    // (2)
+    const double r_on = atw(0.3, 0.05, 0.0, w).r, r_off = at(0.3, 0.45).r, r_past = at(0.9, 0.05).r;
+    std::printf("  (2) r on the segment at the stand-off %.3f; 0.4 m off %.2e; 0.3 m past the end %.2e\n", r_on, r_off, r_past);
+    // the back CENTRE's point support (width 0) at the segment's middle: S = 1 to 1e-40: r is the closed form of the stated mixture, π N(0)/P vs (1 − π L/P)/A
+    const double la = std::log(pr.pi / room.perimeter) - std::log(pr.standoff_std * std::sqrt(2.0 * M_PI));
+    const double lf = std::log((1.0 - pr.pi * 0.6 / room.perimeter) / room.area);
+    const double r_closed = 1.0 / (1.0 + std::exp(lf - la));
+    std::printf("      closed form at the stand-off %.6f\n", r_closed);
+    CHECK(std::abs(r_on - r_closed) <= 1e-9); CHECK(r_on > 0.5); CHECK(r_off < 1e-3); CHECK(r_past < 1e-3);
+    {   // the FACE's share: centred on the stub's end, half the 0.45 m face is on it (S = 1/2 to the ends' σ); wholly on it, S → 1
+        const Message half = atw(0.6, 0.05, 0.45, w), full = atw(0.3, 0.05, 0.45, w);
+        std::printf("      face 0.45 m: S %.4f centred on the end, %.4f centred on the stub\n", half.S, full.S);
+        CHECK(std::abs(half.S - 0.5) <= 1e-3); CHECK(full.S > 0.999);
+    }
+    // (3)
+    const double bound = -std::log((1.0 - pr.pi * 0.6 / room.perimeter) / room.area);
+    double emax = -1e30;
+    for (int i = -20; i <= 40; ++i) for (int j = -5; j <= 40; ++j) emax = std::max(emax, at(0.05 * i, 0.05 * j).energy);
+    std::printf("  (3) max energy %.4f, bound %.4f\n", emax, bound);
+    CHECK(emax <= bound + 1e-9);
+    // (4)
+    {
+        ObjectBack ob; ob.p = {0.3, 0.05}; ob.J = Eigen::MatrixXd::Identity(2, 2);
+        const Message z = message(w, room, AttachmentPrior{0.0, 0.05, 0.05}, ob), u = message(w, RoomExtent{}, pr, ob);
+        std::printf("  (4) pi = 0: r %.1f energy %.1f; room unknown: r %.1f\n", z.r, z.energy, u.r);
+        CHECK(z.r == 0.0 and z.energy == 0.0 and z.grad.isZero(0.0)); CHECK(u.r == 1.0);
+    }
+    // (5)
+    {
+        WallSegment wl = w; wl.offset_in_state = false; wl.cov_a = wl.cov_b = 0.10 * 0.10 * Eigen::Matrix2d::Identity();
+        WallSegment ws = wl; ws.offset_in_state = true;
+        const double r_state = at(0.3, 0.20, ws, true).r, r_line = at(0.3, 0.20, wl, true).r;
+        std::printf("  (5) gap 0.20, endpoints sd 0.10: r %.3g with the offset in the state, %.3g with the line's own variance\n", r_state, r_line);
+        CHECK(r_line > r_state);
+    }
+    std::printf(bad ? "wall_attachment_factor_test: %d FAILED\n" : "wall_attachment_factor_test: OK\n", bad);
+    return bad != 0;
+}

@@ -646,8 +646,10 @@ public:
         params_ = p;
     }
 
-    // Room interior reference (polygon centroid). Used ONLY to pick which of the two depth faces is the
-    // BACK face (the one whose outward normal points AWAY from the interior) — the face driven onto the wall.
+    // Room interior reference (the fitter's polygon vertex mean). WF1 (owner 12-06): NO LONGER READ. It picked which depth face
+    // was the BACK one, and the vertex mean is outside the room's body for a non-convex (L-shaped) room, so the belief's back
+    // disagreed with the one the birth attached (task-RC1-report A.5). The back is now the state's own local +Y face (see
+    // back_centre). Kept so a replay dump's RoomInteriorEv still loads.
     void set_room_interior(const Eigen::Vector2f& c) { room_interior_ = c; has_room_interior_ = true; }
 
     // Monitor instrumentation for the wall factor.
@@ -658,9 +660,21 @@ public:
     // Stage the wall the per-point mixture explains with, WITHOUT running an update. Only self_test needs this
     // (production stages it via update(frame)); it lets the test score clouds against a known wall directly.
     void set_frame_wall_for_test(const WallRef& w) { point_wall_ = w; }
-    // Centre of the BACK face (the one against the wall): (cx,cy) + (h/2)·outward, outward = the depth axis
-    // sign pointing AWAY from the room interior. Public so the fitter can query the nearest wall at it.
+    // Centre of the BACK face: (cx,cy) + (h/2)·R(yaw)·ŷ, the state's local +Y face — the face the birth put on its wall
+    // (R(yaw)·ŷ = −n, countable_birth_footprint.h) and the one the mode prior's front (local −Y) is opposite to. WF1: carried by
+    // the state, not recomputed from the room. Public so the fitter can query the nearest wall at it.
     Eigen::Vector2f back_centre(const CountableBeliefState& s) const;
+    // WF1: the wall-attachment factor's message at a state (countable_belief.cpp, attachment(); the factor itself is
+    // common/ai_belief/wall_attachment.h): the staged wall's segment, the room's extent and the class prior in, r and the energy term out.
+    // The attachment FACTOR's message to this object (common/ai_belief/wall_attachment.h): r, energy, ∂E/∂θ and its Gauss–Newton Hessian.
+    struct Attachment
+    {
+        double r = 0.0, energy = 0.0;
+        double res = 0.0, var = 1.0, S = 1.0;   // diagnostics: gap − stand-off, its variance, the back face's share on the segment
+        Eigen::Matrix<float, 6, 1> grad = Eigen::Matrix<float, 6, 1>::Zero();
+        Eigen::Matrix<float, 6, 6> hess = Eigen::Matrix<float, 6, 6>::Zero();
+    };
+    Attachment attachment(const CountableBeliefState& s, const CountableFrame& f) const;
     // The back face against a staged wall, ONE source for every wall term (F1 round 6.4; countable_belief.cpp)
     struct WallTerms { float gap = 0.0f; Eigen::Matrix<float, 6, 1> Jg = Eigen::Matrix<float, 6, 1>::Zero(); };
     float     wall_gap(const CountableBeliefState& s, const WallRef& w) const;
@@ -1099,13 +1113,16 @@ private:
     rc::ai::engine::FrameLatents<N> frame_latents(const CountableFrame& f) const;
     std::vector<rc::ai::beam::BeamPart> beam_parts(const CountableBeliefState& s) const;
     float update_persistent_cycle(const CountableFrame& frame);   // update() under persistent (size summary, ω as today)
-    // Posterior weight of the "flush against this wall" mixture component: exp(−(gap/reach)²). 0 ⇒ inert.
+    // Two-sided fraction of one footprint axis behind the fit's switches (1 = claim nothing).
     float two_sided_along(const CountableBeliefState& s, const CountableFrame& f, bool along_x) const;
     // The same identifiability statistic with no feature switch: fraction in [0, 1] of the cloud that spans the extent
     // along one footprint axis (0 = one face only or no points). two_sided_along = this behind the fit's switches.
     float two_sided_fraction(const CountableBeliefState& s, const CountableFrame& f, bool along_x) const;
+    // WF1: the attachment factor's responsibility, attachment(s, f).r — the flush weight of the wall prior and of the legacy flush
+    // factor. (The footprint's per-frame depth-boost hand-over keeps BASE's form, depth_handover_weight — flagged, see there.)
     float flush_posterior(const CountableBeliefState& s, const CountableFrame& f) const;
-    float flush_weight(const CountableBeliefState& s, const CountableFrame& f) const;
+    // WF1: the footprint's per-frame depth-boost hand-over to the wall — BASE's flush-weight form, kept and flagged (see the definition)
+    float depth_handover_weight(const CountableBeliefState& s, const CountableFrame& f) const;
 
     // Per-point WALL mixture component (explaining away): its available prior weight this frame, and its
     // un-normalised density at p. Both 0 when no room polygon is known ⇒ the mixture is box+clutter as before.
@@ -1134,7 +1151,7 @@ private:
     Eigen::Matrix<float, 6, 6> Sigma_ = Eigen::Matrix<float, 6, 6>::Identity();  // posterior covariance
     Eigen::Matrix<float, 6, 1> prior_mean_ = Eigen::Matrix<float, 6, 1>::Zero(); // transition prior mean
 
-    Eigen::Vector2f room_interior_     = Eigen::Vector2f::Zero();   // polygon centroid: picks the BACK face
+    Eigen::Vector2f room_interior_     = Eigen::Vector2f::Zero();   // WF1: not read (see set_room_interior)
     bool            has_room_interior_ = false;
     // This frame's nearest wall, stashed by update() so the const mixture hook can use it as a competing
     // explanation. ok==false (no room polygon) ⇒ the wall component is inert and the mixture is box+clutter.

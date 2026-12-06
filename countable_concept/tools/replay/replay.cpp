@@ -54,6 +54,9 @@
 //   origin = the staged beam's origin (on a frame without beam rays, the last one shifted with the camera); GAP = the Helios max ring
 //   gap the run logged ("[lidar-measures] Helios SensorModel: max ring gap"). A rejected update (RestoreEv) commits no anchor. The
 //   result is a COUNTERFACTUAL replay — not the live run — so dth_live / dP_live then measure the change. Off: frames as recorded.
+//   --restage-wall (WF1, COUNTERFACTUAL) re-stages every frame's wall by today's rule (CountableFitter::stage_room: the polygon edge
+//   nearest the belief's back centre, the state's +Y face; normal by the polygon's orientation) from the frame's recorded outline.
+//   The beam's foreign density stays as recorded. Off: the recorded wall (staged by the dump's rule).
 //   --theta-cov appends, after dP_live, the 21 upper-triangle entries S_i_j (i <= j, i, j = 0..5 in the order cx cy H w h yaw) of the
 //   FULL 6x6 theta covariance the update left (b.covariance(); the yaw entry is the within-mode Sigma(5,5)), %.9g. Off by default: the
 //   default output is byte-identical to before. --wall-geom (CW1) appends, after dP_live and before the covariance, corner_gap = the
@@ -89,6 +92,7 @@
 #include "../../common/concept_manifest/shape_parts.h"
 #include "countable_replay.h"
 #include "countable_containment.h"
+#include "countable_room_walls.h"
 
 namespace
 {
@@ -119,6 +123,7 @@ int main(int argc, char** argv)
     std::string neighbour_manifests, standoff_manifests, permanence_manifests, parts_manifests, placement_manifests, rebirth_file;
     bool seed_h_rule = false, theta_cov = false, wall_geom = false;
     bool f1_restage = false;
+    bool restage_wall = false;   // WF1: re-stage each frame's wall by today's rule (COUNTERFACTUAL)
     float f1_gap = 0.0f;
     long neighbours_without_class = 0;
     for (int i = 2; i < argc; ++i)
@@ -135,6 +140,7 @@ int main(int argc, char** argv)
         if (k == "--seed-h-rule") { seed_h_rule = true; continue; }
         if (k == "--theta-cov") { theta_cov = true; continue; }
         if (k == "--wall-geom") { wall_geom = true; continue; }
+        if (k == "--restage-wall") { restage_wall = true; continue; }
         if (k == "--f1-restage" and i + 1 < argc)
         {
             const std::string_view a = argv[++i];
@@ -375,6 +381,25 @@ int main(int argc, char** argv)
         [&](rc::CountableFrame& f)
         {
             if (f1_restage) f1_frame(f);
+            if (restage_wall and f.wall.ok and f.room_polygon.size() >= 3)
+            {   // WF1: CountableFitter::stage_room's rule today — the polygon edge nearest the belief's BACK centre (the state's +Y
+                // face; a symmetric class's centre), its normal from the polygon's orientation. The beam's foreign density in the
+                // dump was staged with the recorded wall and is left as recorded.
+                const auto& s = belief.state();
+                const Eigen::Vector2f q = belief.params().symmetric ? Eigen::Vector2f(s.cx, s.cy) : belief.back_centre(s);
+                const auto& poly = f.room_polygon;
+                float best = std::numeric_limits<float>::max();
+                int bi = -1;
+                Eigen::Vector2f bf = Eigen::Vector2f::Zero();
+                for (std::size_t i = 0; i < poly.size(); ++i)
+                {
+                    const Eigen::Vector2f a = poly[i], ab = poly[(i + 1) % poly.size()] - a;
+                    if (not (ab.squaredNorm() > 1e-8f)) continue;
+                    const Eigen::Vector2f foot = a + std::clamp((q - a).dot(ab) / ab.squaredNorm(), 0.0f, 1.0f) * ab;
+                    if ((q - foot).squaredNorm() < best) { best = (q - foot).squaredNorm(); bi = int(i); bf = foot; }
+                }
+                if (bi >= 0) f.wall = rc::polygon_edge_wall(poly, bi, bf, f.wall.room);
+            }
             if (sig2_cam_measured)
             {
                 const float yaw_std = std::sqrt(std::max(0.0f, f.sig2_cam[5]));
