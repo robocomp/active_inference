@@ -13,6 +13,8 @@
 // Re-recorded for WF1 (owner 12-06): the flag-off flush factor's weight is the wall-attachment factor's r (no outline staged: its
 // flagged attached-only limit, r = 1, against BASE's two_sided·fw + (1 − two_sided)·0.9). Only the wall-coupled columns move: cy ≤ 2.3e-6
 // m, h ≤ 4.1e-6 m, yaw ≤ 1.7e-8 rad, P_cy ≤ 0.65 % and P_h ≤ 3.4 % relative, ω_cy / ω_h ≤ 7e-5 relative; cx, H, w unchanged.
+// Re-recorded for WF1 round 1: the no-outline factor states the square room on the staged wall (L 4 m) instead of r = 1, and
+// carries the EM majoriser's curvature. Against round 0's rows: cy ≤ 3.0e-6 m, h ≤ 5.5e-6 m, P_h ≤ 4.6 % relative.
 // Run: ./lidar_golden_test          Re-record: ./lidar_golden_test --print > rows.inc
 #include <cmath>
 #include <cstdio>

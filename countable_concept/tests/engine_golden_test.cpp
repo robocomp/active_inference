@@ -103,6 +103,10 @@
 // keeps BASE's weight.) Records move from 0 (worst relative 0.79, on the wall-coupled entries). The --base reference is re-recorded as
 // before: the W = 1 engine tree (bafca781 + the ruling + ET1 + the beam fix, scratch) with WF1's belief and engine changes patched in;
 // --base passes at 1.9e-13.
+// Re-recorded for WF1 round 1 (review I1 and minor): no outline is staged, so the factor now states the SQUARE ROOM ON THE STAGED
+// WALL (L = 4 m: A = 16 m², P = 16 m) instead of the unbounded r = 1; its information is the EM majoriser's curvature (PSD part)
+// with the exact support curvature; a capped update's yaw move is taken modulo the four-face period. Records move from 0 (worst
+// relative 0.77 against round 0's); the --base reference re-built the same way (W = 1 tree + WF1 r1), --base passes at 3.1e-13.
 //      ./engine_golden_test --record   (rewrite the golden file; only for a change that is MEANT to move the trajectory)
 //      ./engine_golden_test --base     (WD1 continuity: σ_φ = 0 against the W = 1 engine with the ruling's parallel term)
 #include <algorithm>
