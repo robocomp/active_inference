@@ -3231,6 +3231,18 @@ bool ControllerSession::drive_door_route(const ControllerPlanningStep &step, rc:
     // standpoint is all there is, as a distance.
     const bool leg_has_route = door_route_key_ == leg.key and door_route_vantage_.has_value();
     const Eigen::Vector2f vantage = leg_has_route ? *door_route_vantage_ : leg.approach;
+    // ★ CD1: the route's progress is a latch; the body must also still BE there (vantage_held). A body that left the vantage after
+    //   arriving (the cross handed back, the passage repositioned, a push) goes back to the route's vantage goal and drives to it
+    //   again, instead of "at the vantage" for ever with nothing driving (bedpilot2_P03: 8m31s).
+    if (leg_has_route and door_route_active_ and door_route_leg_->through and not door_route_no_vantage_ and not door_passage_.servo()
+        and door_route_goal_index_ >= door_route_vantage_goals_ and door_route_vantage_goals_ > 0 and passage_door_centre_.has_value()
+        and not rc::vantage_held(step.robot_pose.pos, *passage_door_centre_, vantage, path_controller.goal_threshold()))
+    {
+        door_route_goal_index_ = door_route_vantage_goals_ - 1;
+        door_face_turning_key_.clear();
+        std::println("[door-route] {}: the body left the vantage it had reached ({:.2f} m from the door, the vantage {:.2f} m) — driving back to it",
+                     leg.door, (step.robot_pose.pos - *passage_door_centre_).norm(), (vantage - *passage_door_centre_).norm());
+    }
     const bool at_vantage = leg_has_route
                             ? rc::route_reached_vantage(door_route_goal_index_, door_route_vantage_goals_, door_route_no_vantage_)
                             : (not passage_door_centre_.has_value()

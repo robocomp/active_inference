@@ -99,6 +99,22 @@ int main()
         CHECK(dr::plan(kAppr, kCross, kCentre, robot_far, true, prm, all_leaf).why.empty());   // no "no free point past"
     }
 
+    std::println("5b. CD1 (bedpilot_P01): a SHUT door's vantage is door_concept's standpoint, even when the robot stands nearer");
+    {
+        // door_concept offers `open` only in the actuation band, 1.47-2.0 m from the aperture (its geometry, not this agent's):
+        // the robot 0.74 m out used to get P_pre at ITS OWN distance (0.74 m) -> 'at the vantage' outside the band -> open_not_offered
+        constexpr float kBandNear = 1.47f, kBandFar = 2.0f;
+        const Eigen::Vector2f close_out(2.f, 0.74f);
+        const auto shut = dr::plan(kAppr, std::nullopt, kCentre, close_out, false, prm, free_all);
+        std::println("    shut door, robot 0.74 m out: pre s={:.2f}", shut.s_pre);
+        CHECK(shut.why.empty() and not shut.pre_omitted and shut.waypoints.size() == 1);
+        CHECK(shut.s_pre >= kBandNear and shut.s_pre <= kBandFar and on_axis(shut.pre));
+        // a bed foot inside the band is still moved along the axis by the grid, never by the robot's position
+        const auto bed = [](const Eigen::Vector2f& p, float) { return p.y() < 1.5f or p.y() > 1.75f; };
+        const auto sb = dr::plan(kAppr, std::nullopt, kCentre, close_out, false, prm, bed);
+        CHECK(sb.why.empty() and sb.pre_moved and sb.s_pre < 1.5f);
+    }
+
     std::println("5. P_pre is never farther from the hole than the robot (no corridor gate)");
     {
         // at the vantage (an open-wait there): P_pre is where it stands, the route goes on through

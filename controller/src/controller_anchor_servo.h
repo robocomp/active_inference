@@ -163,6 +163,21 @@ struct ReAimGoal { Eigen::Vector2f p_robot = Eigen::Vector2f::Zero(); float yaw_
     return route_has_no_vantage or goal_index >= vantage_goals;
 }
 
+// DOES THE BODY STILL HOLD THE VANTAGE THE ROUTE REACHED (CD1, bedpilot2_P03). route_reached_vantage is the route's PROGRESS, and progress
+// is a latch: the passage handed the cross back, the body backed 5 m out, and the latch still said "at the vantage" - the doorway law
+// would not start (not in front of the opening), the route had nothing left to drive, the policy waited for a precondition that could
+// not come: 8.5 min of nothing. Being at the vantage is also geometry: not farther from the door, ALONG ITS AXIS, than the vantage by
+// the arrival tolerance (the one the route's own goals use). Along the axis, not radially: the re-aim and the face-turn slide the body
+// along the wall at constant s and must not read as leaving. Nearer than the vantage counts as held (as passage_at_vantage).
+[[nodiscard]] inline bool vantage_held(const Eigen::Vector2f& robot, const Eigen::Vector2f& door_centre,
+                                       const Eigen::Vector2f& vantage, float arrival_tol)
+{
+    const Eigen::Vector2f d = vantage - door_centre;
+    const float s_v = d.norm();
+    if (s_v < 1e-6f) return true;   // the vantage IS the door centre: no axis to measure along
+    return (robot - door_centre).dot(d / s_v) <= s_v + arrival_tol;
+}
+
 // Loop time constants (s). Control-loop gains, not decision thresholds. Chosen on the differential base, where the
 // heading must turn toward d and back while e closes: the lateral loop must be slow against the rate-limited turn
 // (w_max = 1 rad/s) or the robot arrives on the line still pointing across it and overshoots. On a kinematic

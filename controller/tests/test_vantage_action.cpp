@@ -115,6 +115,20 @@ int main()
     CHECK(rc::face_decision(VantageAction::RouteDrives, true, 0.f, 3.f, false, true).kind == FaceKind::Report);
     CHECK(rc::face_decision(VantageAction::RouteDrives, true, 0.f, 1.7f, true, true).kind == FaceKind::Report);
 
+    // CD1 (bedpilot2_P03): the route's progress says "arrived at the vantage" for ever, even after the passage handed the cross back and
+    // the body backed 5 m away: the servo (not in front of the opening), the route (index past its vantage) and the policy ("at the
+    // vantage - waiting") all waited. Whether the body still HOLDS the vantage is geometry: its distance ALONG the door's axis.
+    {
+        const Eigen::Vector2f door(0.f, 0.f), vantage(0.f, 1.75f);
+        const float tol = 0.25f;
+        CHECK(rc::vantage_held(Eigen::Vector2f(0.f, 1.80f), door, vantage, tol));        // standing on it
+        CHECK(rc::vantage_held(Eigen::Vector2f(0.2f, 1.75f), door, vantage, tol));       // 0.2 m off to the side
+        CHECK(rc::vantage_held(Eigen::Vector2f(1.2f, 1.75f), door, vantage, tol));       // re-aim slide along the wall: s unchanged
+        CHECK(rc::vantage_held(Eigen::Vector2f(0.f, 0.9f), door, vantage, tol));         // nearer than the vantage: held (as before)
+        CHECK(not rc::vantage_held(Eigen::Vector2f(-0.19f, 5.05f), door, vantage, tol)); // the logged state: s 5.05 m, e -2.24 m
+        CHECK(not rc::vantage_held(Eigen::Vector2f(0.f, 2.1f), door, vantage, tol));
+    }
+
     std::println("{}/{} checks passed", checks - failures, checks);
     return failures == 0 ? 0 : 1;
 }
