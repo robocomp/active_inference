@@ -107,6 +107,10 @@
 // WALL (L = 4 m: A = 16 m², P = 16 m) instead of the unbounded r = 1; its information is the EM majoriser's curvature (PSD part)
 // with the exact support curvature; a capped update's yaw move is taken modulo the four-face period. Records move from 0 (worst
 // relative 0.77 against round 0's); the --base reference re-built the same way (W = 1 tree + WF1 r1), --base passes at 3.1e-13.
+// Re-recorded for WF1 round 2 (rulings c, I-A, I-B, I-D, I-E): the fixture stages NO outline, so the attachment factor now sends no
+// message (round 1's square-room stand-in removed) and the mode prior has no wall; a capped update keeps b̄ and takes its kept move
+// modulo the box's symmetry group; the LiDAR beam's hit density is the down-crossing one. Records move from 0 (worst relative 1.19
+// against round 1's); --base: the W = 1 tree with WF1 r2 patched in, passes at 2.2e-13.
 //      ./engine_golden_test --record   (rewrite the golden file; only for a change that is MEANT to move the trajectory)
 //      ./engine_golden_test --base     (WD1 continuity: σ_φ = 0 against the W = 1 engine with the ruling's parallel term)
 #include <algorithm>

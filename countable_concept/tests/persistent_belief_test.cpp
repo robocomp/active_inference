@@ -68,6 +68,10 @@ static void stage_wall(CountableFrame& f)
 {
     f.wall.ok = true; f.wall.p = Eigen::Vector2f(0, 0); f.wall.n = Eigen::Vector2f(0, -1);
     f.wall.sigma_m = 0.02f; f.wall.length_m = 4.0f;
+    // WF1 round 2: the outline the wall belongs to, staged with it as production does (edge 0 = the wall y = 0, the room at y < 0);
+    // the wall-attachment factor sends no message without the room that bounds it
+    f.wall.room = 1; f.wall.edge = 0;
+    f.room_polygon = {{2.0f, 0.0f}, {-2.0f, 0.0f}, {-2.0f, -4.0f}, {2.0f, -4.0f}};
     f.room_axis_ok = true; f.room_axis = 0.0f;
 }
 // Golden camera frame: 200 noise-free points on the front and left faces of the truth box.

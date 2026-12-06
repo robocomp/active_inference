@@ -15,6 +15,9 @@
 // m, h ≤ 4.1e-6 m, yaw ≤ 1.7e-8 rad, P_cy ≤ 0.65 % and P_h ≤ 3.4 % relative, ω_cy / ω_h ≤ 7e-5 relative; cx, H, w unchanged.
 // Re-recorded for WF1 round 1: the no-outline factor states the square room on the staged wall (L 4 m) instead of r = 1, and
 // carries the EM majoriser's curvature. Against round 0's rows: cy ≤ 3.0e-6 m, h ≤ 5.5e-6 m, P_h ≤ 4.6 % relative.
+// Re-recorded for WF1 round 2: no outline is staged, so the attachment factor sends no message (the square-room stand-in is gone)
+// and the hit density is the down-crossing one. Against round 1's rows: cy ≤ 9.9e-5 m, h ≤ 1.7e-4 m, P_cy +27 %, P_h ×2.96 relative
+// (the wall no longer holds the depth); cx, w unchanged to 1e-7.
 // Run: ./lidar_golden_test          Re-record: ./lidar_golden_test --print > rows.inc
 #include <cmath>
 #include <cstdio>

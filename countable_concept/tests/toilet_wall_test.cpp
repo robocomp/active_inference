@@ -64,6 +64,9 @@ static CountableFrame front_frame(float truth_cy = kTruthCy)
     f.wall.ok = true; f.wall.p = Eigen::Vector2f(0, 0); f.wall.n = Eigen::Vector2f(0, -1);
     f.wall.sigma_m = 0.02f; f.wall.length_m = 3.0f;
     [](auto& w) { if constexpr (requires { w.edge; }) { w.room = 1; w.edge = 0; } }(f.wall);
+    // WF1 round 2: the outline the wall belongs to, staged with it as production does (edge 0 = the y = 0 wall, the room at y < 0);
+    // without it the attachment factor sends no message
+    f.room_polygon = {{1.5f, 0.0f}, {-1.5f, 0.0f}, {-1.5f, -3.0f}, {1.5f, -3.0f}};
     f.room_axis_ok = true; f.room_axis = 0.0f;
     const float c2 = kSigmaC * kSigmaC;
     f.sig2_cam = {c2, c2, c2, c2, c2, 0.03f * 0.03f};
@@ -98,7 +101,12 @@ static Run parked(float truth_cy, const char* name)
 int main()
 {
     std::printf("toilet_wall_test (F1.4)\n");
-    constexpr double kPredSigma = 0.0214, kPredErr = 0.072;
+    // WF1 (round 2): the prediction under the wall-ATTACHMENT FACTOR. Fact 3 is no longer "flush weight 1 whatever the gap": the
+    // factor's responsibility for "attached to this wall" at the observed gap (back 17 cm off, the stand-off 0.03 ± 0.02: 7σ) is
+    // ~1e-10, so the wall adds nothing and facts 1, 2, 4 remain: c = front + h/2, var 1.044e-3 + 0.10²/4 = 3.544e-3, with the class
+    // position prior 0.30² ⇒ σ_n = 0.0584 m, and no pull toward the wall (the error is the class depth's, 0 here up to the fit).
+    // (Before WF1: σ_n 0.0214 m and a +0.072 m pull — the flush weight 1 attached a toilet the data place 17 cm off its wall.)
+    constexpr double kPredSigma = 0.0584, kPredErr = 0.0;
     const Run a = parked(kTruthCy, "17 cm off");
     std::printf("  predicted sigma_n %.4f m, error %+.3f m ; got sigma_n %.4f m (ratio to update 10: %.3f), error %+.4f m\n",
                 kPredSigma, kPredErr, a.s128, a.s128 / a.s10, a.err);
