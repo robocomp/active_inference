@@ -1421,11 +1421,13 @@ std::array<float, 4> CountableBelief::door_clearance_logprior() const
     // f is the continuous proximity of the body to the staged wall: the largest flush weight over the four modes' back faces
     // (CB1 took it over the held mode and its half-turn), recomputed from the CURRENT pose; → 0 mid-room, so a free-standing body
     // gets no wall-derived preference among the four (no gate).
-    // ⚠ WF1 round 1 (review I2, measured): this proximity is NOT the attachment factor's r. With the mode prior weighted by r
-    // (max_k r_k in place of π·max_k exp(−(gap_k/reach)²)) the in-sample chairs got WORSE, S01–S12 with the staged outline and today's
-    // staging: NEES reg 72 → 141, rep 14 → 79, yaw rms 22° → 39° (task-WF1-report.md, Round 1). So two attachment weights remain, flagged:
-    // the four-face prior asks "is SOME face of this body at the wall" (max over the modes), r "is THIS back face attached", and the
-    // reach scale here is not derived.
+    // ⚠ WF1 round 1 (review I2, measured, NOT adopted): this proximity is not the attachment factor's r — two attachment weights
+    // remain, flagged. Weighting the mode prior by max_k r_k (π inside r) was run in-sample twice (S01–S12, the world's outline
+    // staged, today's staging; task-WF1-report Round 1): with the capped update's ΔΔᵀ on the full joint it made chairs WORSE (NEES reg
+    // 72 → 141, yaw rms 22° → 39°); with ΔΔᵀ on θ only (the committed engine) slightly BETTER (75 vs 87; |yaw err| > 1 rad 2 vs 5) — a
+    // sign that flips with a few chairs' mode decisions — and it broke the bed_1 replay pin (objects_replay1, no outline: the square-
+    // room fallback; final |cy − truth| 0.04 → 4.28 m). The reach scale here is not derived; replacing it needs the mode decision
+    // modelled with the outline it reads, not a swap of weights.
     const auto flush_of = [&](const CountableBeliefState& st)
     {
         const float rel = (back_centre(st) - point_wall_.p).dot(point_wall_.n) / std::max(1e-3f, params_.wall_reach_m);
