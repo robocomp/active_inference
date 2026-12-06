@@ -1162,19 +1162,28 @@ static void largest_curvature_printed()
 // m)p_pass·π) went above 1, (1 − o)·I_d negative, the single-ray information INDEFINITE — the "DEGENERATE joint P" re-seed on the
 // nightstand replays. With π on the same rule as B (π_rule), o ≤ 1 term by term and every single-ray information matrix is PSD.
 // Five rays found by a random search against the pre-fix header (λ_min/λ_max −3.4e-3 … −1.4e-2 there), then a seeded random scan
-// of 40000 draws about the same body, the ~10800 that pass outside it kept (pre-fix: 11 indefinite; post-fix: none).
+// of 40000 draws about the same body, the ~10800 that pass outside it kept (pre-fix: 15 indefinite; post-fix: none).
 static void far_tail_is_psd()
 {
     const Vec6 th(0.30, -0.255, 0.62, 0.51, 0.51, 0.0);   // the golden nightstand
     const auto P = parts_of(th);
     const auto cfg = make_cfg();
+    // The PSD bound, from the eigensolver's backward error. SelfAdjointEigenSolver (Householder tridiagonalisation + implicit
+    // symmetric QR) is backward stable: the computed eigenvalues are the exact ones of A + E with ‖E‖₂ ≤ c·n·ε·‖A‖₂ (Golub & Van
+    // Loan §8.3), so by Weyl a PSD A has λ̂_min ≥ −c·n·ε·λ_max. n = 6, ε = 2⁻⁵² ≈ 2.22e-16 (double), c = 10 — a conservative constant
+    // for the two stages, which also covers the O(ε) relative rounding in forming one ray's W from a few rank-1 terms and the
+    // ½(W + Wᵀ) symmetrisation. Bound: λ̂_min / λ̂_max ≥ −10·6·2.22e-16 = −1.33e-14, RELATIVE TO λ_max (the error scales with ‖A‖,
+    // so no max(1, ·)). λ_max = 0 (a ray carrying no information) is the zero matrix, PSD. Measured post-fix: −3.9e-16; pre-fix
+    // the five found rays and 15 scanned ones lie beyond the bound (from −1.4e-2 down to −1.4e+6 where λ_max is small).
+    constexpr double kPsdTol = 10.0 * 6.0 * std::numeric_limits<double>::epsilon();
     const auto rel_min_eig = [&](const Eigen::Vector3d& o, const Eigen::Vector3d& e, double m)
     {
         bm::BeamRays R; R.origin = o; R.endpoints = {e}; R.m = {m};
         Mat6 W = Mat6::Zero(); Vec6 g = Vec6::Zero(); double E = 0.0;
         bm::accumulate_beam_rays<6>(P, R, cfg, W, g, &E);
         const Eigen::SelfAdjointEigenSolver<Mat6> es(0.5 * (W + W.transpose()));
-        return es.eigenvalues().minCoeff() / std::max(1.0, es.eigenvalues().maxCoeff());
+        const double lmax = es.eigenvalues().maxCoeff(), lmin = es.eigenvalues().minCoeff();
+        return lmax > 0.0 ? lmin / lmax : (lmin >= 0.0 ? 0.0 : -1.0);   // no positive eigenvalue: PSD only if all are 0
     };
     const std::array<std::array<double, 6>, 5> found{{
         {-2.5319, 1.5380, 0.8608, 0.1175, -0.0193, 0.6769}, {0.4982, 0.3586, 1.0090, 0.1475, 0.0672, 0.7570},
@@ -1185,7 +1194,7 @@ static void far_tail_is_psd()
     {
         const double rel = rel_min_eig({r[0], r[1], r[2]}, {r[3], r[4], r[5]}, kMOff);
         worst = std::min(worst, rel);
-        CHECK(rel >= -1e-9);
+        CHECK(rel >= -kPsdTol);
     }
     std::mt19937_64 rng(7);
     std::uniform_real_distribution<double> U(0.0, 1.0);
@@ -1200,7 +1209,7 @@ static void far_tail_is_psd()
         const double rho = std::min((tgt - o).norm() + (U(rng) < 0.5 ? 0.0 : 3.0 * U(rng)), kRhoMax - 0.1);
         const double rel = rel_min_eig(o, o + rho * u, U(rng) < 0.5 ? kMOn : kMOff);
         ++n;
-        if (rel < -1e-9) ++n_bad;
+        if (rel < -kPsdTol) ++n_bad;
         worst = std::min(worst, rel);
     }
     std::printf("far_tail_is_psd  5 found rays + %d scanned rays outside the nightstand: %d indefinite (worst lambda_min/lambda_max "
