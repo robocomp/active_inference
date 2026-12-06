@@ -257,6 +257,7 @@ private:
         std::vector<Eigen::Vector2f> poly_pub;     ///< outline in the remembered room's own (published) frame
         Eigen::Affine2f T_int_recall = Eigen::Affine2f::Identity();
         std::optional<float> explored_p;           ///< room_explored_p, if memory carried it onto the recall (room_explored.h)
+        std::vector<float> info;                   ///< delimiting_polygon_info, if memory carried it (outline_information.h)
     };
     /// ln P(K)/P(new) on ltsm's `recognition` node (recog_room_ids / recog_posterior, P(new) last) for room_id K; 0 when the
     /// node, the entry or the attributes are absent (no recognition evidence = an even prior for the adoption test).
@@ -303,6 +304,24 @@ private:
     /// polygon, each edge carries its wall's estimate (RoomConcept::nominal_room_polygon_with_cov); any other outline
     /// (a raster ring, a refined or recalled layout) carries the model term alone.
     std::vector<float> polygon_cov_attr(const std::vector<Eigen::Vector2f>& written, const Eigen::Affine2f& T) const;
+    // ── THE OUTLINE'S OWN POSTERIOR AFTER ADOPTION (2026-12-05, outline_information.h) ──────────────────────────────
+    // Raw per-edge information of (offset, angle) about the midpoints, in the PUBLISHED frame, for the ring
+    // outline_info_ring_: what memory restored (prior; zero on a room surveyed from scratch) plus what this visit's
+    // shadow-SLAM evidence says (live, recomputed every refine period). Empty ring = not adopted: the wall-map path.
+    std::vector<Eigen::Vector2f>  outline_info_ring_;
+    std::vector<Eigen::Matrix2f>  outline_info_prior_, outline_info_live_;
+    /// prior + live, when `written` is outline_info_ring_ placed by T relative to T_pub_int_ (1 mm); nullopt otherwise.
+    [[nodiscard]] std::optional<std::vector<Eigen::Matrix2f>> outline_information(const std::vector<Eigen::Vector2f>& written,
+                                                                                  const Eigen::Affine2f& T) const;
+    /// The room has just adopted the remembered outline `ring_mem` (memory's frame): its stored information becomes the
+    /// prior on the PUBLISHED ring, when that is the same ring edge for edge (else none, with a warning).
+    void set_outline_prior(const std::vector<Eigen::Vector2f>& ring_mem, const std::vector<float>& packed_info);
+    /// delimiting_polygon_info for `written` (packed prior + live), or empty when the information path does not apply.
+    /// Follow `ring_pub` (carry the prior through an edit), recompute the live information from this evidence, and
+    /// when `publish`, write delimiting_polygon_cov + delimiting_polygon_info on the room node (one update_node).
+    void update_outline_information(const std::vector<Eigen::Vector2f>& ring_pub, const std::vector<Eigen::Vector2f>& surf,
+                                    const std::vector<float>& cs, bool publish);
+    [[nodiscard]] std::vector<float> polygon_info_attr(const std::vector<Eigen::Vector2f>& written, const Eigen::Affine2f& T) const;
     bool          startup_proto_    = false;   ///< dsr_room_id_ IS the start-up proto (promoted or not)
     bool          startup_promoted_ = false;
     Eigen::Affine2f T_pub_int_ = Eigen::Affine2f::Identity();   ///< internal → published (see accessor)

@@ -3,6 +3,7 @@
  *    This file is part of RoboComp — see room_scene_graph.h.
  */
 #include "proposal_adoption.h"
+#include "outline_information.h"
 #include "wall_map.h"   // wallmap::Params::corner_model_sigma, the outline covariance's model term
 
 #include <dsr/api/dsr_rt_api.h>
@@ -264,6 +265,8 @@ std::vector<Proposal> pending(DSR::DSRGraph& G)
             for (std::size_t i = 0; i < px->get().size(); ++i) p.outline_K.emplace_back(px->get()[i], py->get()[i]);
         if (const auto pc = G.get_attrib_by_name<delimiting_polygon_cov_att>(n); pc.has_value())
             p.outline_cov_K = pc->get();
+        if (const auto pi = G.get_attrib_by_name<delimiting_polygon_info_att>(n); pi.has_value())
+            p.outline_info_K = pi->get();
         if (pp.has_value()) p.pose_prior = pp->get();
         const auto rtp = p.parent != 0 ? planar_rt(G, *rt, p.parent, n.id()) : std::nullopt;
         if (rtp.has_value())
@@ -346,7 +349,25 @@ Adoption adopt_in_place(DSR::DSRGraph& G, const Proposal& p, std::uint64_t robot
     {   // the outline's per-edge covariance (frame-invariant): the proposal's own when it carries one for THESE
         // vertices, else the corner model term (wall_map.h corner_model_sigma) — never a stale one from P's last outline
         std::vector<float> cov = p.outline_cov_K;
-        if (cov.size() != 3 * p.outline_K.size())
+        const bool has_info = p.outline_info_K.size() == 3 * p.outline_K.size();
+        if (has_info)
+        {   // remembered information (outline_information.h): the statistical part with the whole-room rotation projected
+            // out, plus the model term; an edge memory never saw publishes the model term alone
+            const float sm = wallmap::Params{}.corner_model_sigma, s2 = sm * sm;
+            const auto C = rc::outline::covariance_without_rotation(p.outline_K, rc::outline::unpack(p.outline_info_K));
+            const std::size_t n = p.outline_K.size();
+            cov.clear();
+            for (std::size_t i = 0; i < n; ++i)
+            {
+                const float L = (p.outline_K[(i + 1) % n] - p.outline_K[i]).norm();
+                Eigen::Matrix2f M = Eigen::Matrix2f::Zero();
+                M(0, 0) = s2; M(1, 1) = L > 0.f ? 2.f * s2 / (L * L) : std::numeric_limits<float>::infinity();
+                if (C[i].allFinite()) M += C[i];
+                cov.push_back(M(0, 0)); cov.push_back(0.5f * (M(0, 1) + M(1, 0))); cov.push_back(M(1, 1));
+            }
+            G.add_or_modify_attrib_local<delimiting_polygon_info_att>(P.value(), std::vector<float>(p.outline_info_K));
+        }
+        else if (cov.size() != 3 * p.outline_K.size())
         {   // per EDGE i (vertex i → i+1): (σ_off², σ_off·φ, σ_φ²) about the midpoint, model term alone
             const float sm = wallmap::Params{}.corner_model_sigma, s2 = sm * sm;
             const std::size_t n = p.outline_K.size();
@@ -359,6 +380,8 @@ Adoption adopt_in_place(DSR::DSRGraph& G, const Proposal& p, std::uint64_t robot
             }
         }
         G.add_or_modify_attrib_local<delimiting_polygon_cov_att>(P.value(), std::move(cov));
+        if (not has_info)   // never P's own information from its last outline: K's edges, none observed in memory
+            G.add_or_modify_attrib_local<delimiting_polygon_info_att>(P.value(), std::vector<float>(3 * p.outline_K.size(), 0.f));
     }
     try
     {

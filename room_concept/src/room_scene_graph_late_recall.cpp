@@ -168,6 +168,7 @@ bool RoomSceneGraph::accept_proposal(const rc::RoomConcept::UpdateResult& res)
     promote_startup_proto(reason, true);       // K's walls on K's outline (published frame now K's), planner re-seeded
     sync_walls_to_polygon(p.outline_K);        // rule 1: walls that already exist follow K's outline in place
     recalled_visit_ = true;                    // the remembered outline is not re-refined on this visit
+    set_outline_prior(p.outline_K, p.outline_info_K);   // K's per-edge information from memory (outline_information.h)
     Recall r;
     r.name = p.live_name; r.room_index = p.room_index; r.poly_pub = p.outline_K;
     note_recall_memory(r);                     // P(explored) from what memory restores (room_explored.h)

@@ -79,6 +79,10 @@ std::uint64_t RoomRecall::post_late(std::uint64_t anchor_id, const std::string &
     live_->add_or_modify_attrib_local<room_id_att>(node.value(), mem_->get_attrib_by_name<room_id_att>(mroom.value()).value_or(0));
     live_->add_or_modify_attrib_local<delimiting_polygon_x_att>(node.value(), std::vector<float>(px->get()));
     live_->add_or_modify_attrib_local<delimiting_polygon_y_att>(node.value(), std::vector<float>(py->get()));
+    // the outline's per-edge information: the prior of the recalled room's live wall sigma (room_concept
+    // outline_information.h); absent on rooms remembered before 2026-12-05
+    if (const auto pi = mem_->get_attrib_by_name<delimiting_polygon_info_att>(mroom.value()); pi.has_value())
+        live_->add_or_modify_attrib_local<delimiting_polygon_info_att>(node.value(), std::vector<float>(pi->get()));
     live_->add_or_modify_attrib_local<pos_x_att>(node.value(), live_->get_attrib_by_name<pos_x_att>(anchor.value()).value_or(0.f) + 60.f);
     live_->add_or_modify_attrib_local<pos_y_att>(node.value(), live_->get_attrib_by_name<pos_y_att>(anchor.value()).value_or(0.f) + 60.f);
     std::uint64_t id = node->id();
@@ -233,6 +237,10 @@ int RoomRecall::step()
                 mem_->get_attrib_by_name<room_id_att>(mroom.value()).value_or(0));
         live_->add_or_modify_attrib_local<delimiting_polygon_x_att>(node.value(), std::vector<float>(px->get()));
         live_->add_or_modify_attrib_local<delimiting_polygon_y_att>(node.value(), std::vector<float>(py->get()));
+        // the outline's per-edge information: the prior of the recalled room's live wall sigma (room_concept
+        // outline_information.h); absent on rooms remembered before 2026-12-05
+        if (const auto pi = mem_->get_attrib_by_name<delimiting_polygon_info_att>(mroom.value()); pi.has_value())
+            live_->add_or_modify_attrib_local<delimiting_polygon_info_att>(node.value(), std::vector<float>(pi->get()));
         live_->add_or_modify_attrib_local<pos_x_att>(node.value(), live_->get_attrib_by_name<pos_x_att>(door).value_or(0.f) + 60.f);
         live_->add_or_modify_attrib_local<pos_y_att>(node.value(), live_->get_attrib_by_name<pos_y_att>(door).value_or(0.f) + 60.f);
         // The remembered LEAF SIDE for the live door this recall hangs under: the near face's (the one the live door matches),
@@ -321,6 +329,10 @@ std::uint64_t RoomRecall::post_startup(const std::string &live_room)
     live_->add_or_modify_attrib_local<room_id_att>(n, mem_->get_attrib_by_name<room_id_att>(mroom.value()).value_or(0));
     live_->add_or_modify_attrib_local<delimiting_polygon_x_att>(n, std::vector<float>(px->get()));
     live_->add_or_modify_attrib_local<delimiting_polygon_y_att>(n, std::vector<float>(py->get()));
+    // the outline's per-edge information: the prior of the recalled room's live wall sigma (room_concept
+    // outline_information.h); absent on rooms remembered before 2026-12-05
+    if (const auto pi = mem_->get_attrib_by_name<delimiting_polygon_info_att>(mroom.value()); pi.has_value())
+        live_->add_or_modify_attrib_local<delimiting_polygon_info_att>(n, std::vector<float>(pi->get()));
     live_->add_or_modify_attrib_local<pos_x_att>(n, live_->get_attrib_by_name<pos_x_att>(robot).value_or(0.f) + 60.f);
     live_->add_or_modify_attrib_local<pos_y_att>(n, live_->get_attrib_by_name<pos_y_att>(robot).value_or(0.f) - 60.f);
     const auto id = live_->insert_node(n);

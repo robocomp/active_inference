@@ -50,6 +50,7 @@
 // (sdfloc, 28 verts: the promoted layout had cut the kitchen wing 60 cm short), .932→.96 (slam1), .954→.97 (walhit).
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════════════
 #include "free_space_polygon.h"
+#include "outline_information.h"
 #include <Eigen/Dense>
 #include <boost/geometry.hpp>
 #include <boost/geometry/geometries/point_xy.hpp>
@@ -138,6 +139,24 @@ public:
         return last_;
     }
     [[nodiscard]] const Result& last() const { return last_; }
+
+    /// Per-edge statistical information of (offset, angle) about each edge's midpoint, for the CCW ring `poly` (map
+    /// frame), from this evidence (outline_information.h). The noise (sigma, eps, ell) is fitted on the ring exactly as
+    /// propose() fits it, so the information is that of the likelihood the refiner judges edits by. Zero = no evidence.
+    [[nodiscard]] std::vector<Eigen::Matrix2f> edge_information(const std::vector<Eigen::Vector2f>& poly,
+                                                                const std::vector<Eigen::Vector2f>& surf,
+                                                                const std::vector<float>& conf_surf = {}) const
+    {
+        if (poly.size() < 4 or surf.size() < 20 or freespace::signed_area(poly) <= 0.f)
+            return std::vector<Eigen::Matrix2f>(poly.size(), Eigen::Matrix2f::Zero());
+        const float th = dominant_theta(poly);
+        const auto S = rot(surf, -th);
+        const std::vector<Eigen::Vector2f> none;
+        const auto cs = conf_surf.size() == surf.size() ? conf_surf : std::vector<float>(surf.size(), 1.f);
+        Scorer sc(S, none, p_, cs, {}, {});
+        sc.fit(snap_axes(rot(poly, -th)));
+        return outline::edge_information(poly, surf, cs, sc.sigma, sc.eps, sc.w);
+    }
 
     /// Description length (nats) of each candidate layout on ONE evidence set: weighted NLL + kappa |V|, the same
     /// two terms an edit is judged by in propose(). The nuisances (sigma, eps, ell, kappa) are fitted once on `ref`
@@ -579,8 +598,20 @@ private:
                     if (nn >= 10) { acs[lag] += acc / nn / var; ++acn[lag]; }
                 }
             }
-            double tau = 0; for (int lag = 1; lag < 12; ++lag) if (acn[lag]) tau += std::max(0.0, acs[lag] / acn[lag]);
-            ell = p.cell * static_cast<float>(1 + 2 * tau); w = p.cell / ell;
+            // Integrated autocorrelation time 1 + 2 sum_k rho_k by Geyer's initial positive sequence (2026-12-05): pairs
+            // Gamma_m = rho_2m + rho_2m+1 (rho_0 = 1) summed while positive, 1 + 2 tau = -1 + 2 sum Gamma_m. The old sum of
+            // max(0, rho_k) over 11 lags added every positive NOISE lag: +0.3 on independent cells, sigma 13 % too large
+            // (outline_information_test mc_iid NEES 0.77). The pair sum is the standard consistent estimator, no new constant.
+            double iat = -1.0;
+            for (int m = 0; 2 * m + 1 < 12; ++m)
+            {
+                if (not acn[2 * m] or not acn[2 * m + 1]) break;
+                const double g = acs[2 * m] / acn[2 * m] + acs[2 * m + 1] / acn[2 * m + 1];
+                if (not (g > 0.0)) break;
+                iat += 2.0 * g;
+            }
+            if (not (iat > 0.0)) iat = 1.0;   // no wall long enough to measure it: cells independent (the old tau = 0)
+            ell = p.cell * static_cast<float>(iat); w = p.cell / ell;
             float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
             for (const auto& v : V) { x0 = std::min(x0, v.x()); x1 = std::max(x1, v.x()); y0 = std::min(y0, v.y()); y1 = std::max(y1, v.y()); }
             L = std::max(x1 - x0, y1 - y0); kappa = std::log(L / sigma);

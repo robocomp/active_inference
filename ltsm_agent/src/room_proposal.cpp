@@ -51,6 +51,10 @@ std::uint64_t RoomProposal::post(std::uint64_t P, const std::string &K_mem, cons
     live_->add_or_modify_attrib_local<room_id_att>(n, mem_->get_attrib_by_name<room_id_att>(K.value()).value_or(0));
     live_->add_or_modify_attrib_local<delimiting_polygon_x_att>(n, std::vector<float>(px->get()));
     live_->add_or_modify_attrib_local<delimiting_polygon_y_att>(n, std::vector<float>(py->get()));
+    // the outline's per-edge information: the prior of the recalled room's live wall sigma (room_concept
+    // outline_information.h); absent on rooms remembered before 2026-12-05
+    if (const auto pi = mem_->get_attrib_by_name<delimiting_polygon_info_att>(K.value()); pi.has_value())
+        live_->add_or_modify_attrib_local<delimiting_polygon_info_att>(n, std::vector<float>(pi->get()));
     if (not prior.empty()) live_->add_or_modify_attrib_local<recall_pose_prior_att>(n, std::vector<float>(prior));
     live_->add_or_modify_attrib_local<pos_x_att>(n, live_->get_attrib_by_name<pos_x_att>(Pn.value()).value_or(0.f) + 60.f);
     live_->add_or_modify_attrib_local<pos_y_att>(n, live_->get_attrib_by_name<pos_y_att>(Pn.value()).value_or(0.f) + 60.f);

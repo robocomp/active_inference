@@ -1539,10 +1539,64 @@ std::vector<float> RoomSceneGraph::polygon_cov_attr(const std::vector<Eigen::Vec
     for (std::size_t i = 0; same and i < written.size(); ++i)
         same = ((T * pc.verts[i]) - written[i]).norm() < 1e-3f;
     // (offset, angle) about the midpoint is invariant under the rigid T: no rotation to apply.
-    const auto C = same ? pc.edge_cov : rc::RoomConcept::edge_covariances(written, {}, pc.model_sigma);
+    auto C = same ? pc.edge_cov : rc::RoomConcept::edge_covariances(written, {}, pc.model_sigma);
+    // After adoption the outline's statistical part is the refiner's per-edge information (prior from memory + this
+    // visit's evidence), whole-room rotation projected out; the model term stays (outline_information.h).
+    if (const auto I = outline_information(written, T); I.has_value())
+    {
+        C = rc::RoomConcept::edge_covariances(written, {}, pc.model_sigma);
+        const auto S = rc::outline::covariance_without_rotation(written, *I);
+        for (std::size_t i = 0; i < C.size() and i < S.size(); ++i)
+            if (S[i].allFinite()) C[i] += S[i];
+    }
     std::vector<float> out; out.reserve(3 * C.size());
     for (const auto& c : C) { out.push_back(c(0, 0)); out.push_back(0.5f * (c(0, 1) + c(1, 0))); out.push_back(c(1, 1)); }
     return out;
+}
+
+std::optional<std::vector<Eigen::Matrix2f>> RoomSceneGraph::outline_information(const std::vector<Eigen::Vector2f>& written,
+                                                                                const Eigen::Affine2f& T) const
+{
+    const std::size_t n = outline_info_ring_.size();
+    if (n < 3 or written.size() != n or outline_info_prior_.size() != n or outline_info_live_.size() != n) return std::nullopt;
+    const Eigen::Affine2f T_w_pub = T * T_pub_int_.inverse();   // published → the written polygon's frame
+    for (std::size_t i = 0; i < n; ++i)
+        if (((T_w_pub * outline_info_ring_[i]) - written[i]).norm() >= 1e-3f) return std::nullopt;
+    std::vector<Eigen::Matrix2f> I(n);
+    for (std::size_t i = 0; i < n; ++i) I[i] = outline_info_prior_[i] + outline_info_live_[i];
+    return I;
+}
+
+std::vector<float> RoomSceneGraph::polygon_info_attr(const std::vector<Eigen::Vector2f>& written, const Eigen::Affine2f& T) const
+{
+    const auto I = outline_information(written, T);
+    return I.has_value() ? rc::outline::pack(*I) : std::vector<float>{};
+}
+
+void RoomSceneGraph::set_outline_prior(const std::vector<Eigen::Vector2f>& ring_mem, const std::vector<float>& packed_info)
+{
+    // The information is per edge and frame-invariant (offset, angle about the midpoint), so it attaches to the ring as
+    // PUBLISHED (the frame may be the crossed aperture's, not memory's) — provided it is the same ring, edge for edge.
+    const auto ring_pub = published_polygon();
+    bool same = ring_pub.size() == ring_mem.size() and packed_info.size() == 3 * ring_mem.size();
+    for (std::size_t i = 0; same and i < ring_mem.size(); ++i)
+    {
+        const std::size_t j = (i + 1) % ring_mem.size();
+        same = std::abs((ring_pub[j] - ring_pub[i]).norm() - (ring_mem[j] - ring_mem[i]).norm()) < 1e-2f;
+    }
+    if (not same and not packed_info.empty())
+        qWarning().noquote() << QString("[room][outline-info] the remembered information does not match the adopted ring "
+                                        "(%1 vs %2 vertices, or edge lengths differ): dropped, model term until this visit's evidence")
+                                    .arg(ring_mem.size()).arg(ring_pub.size());
+    outline_info_ring_ = ring_pub;
+    outline_info_prior_ = same ? rc::outline::unpack(packed_info)
+                               : std::vector<Eigen::Matrix2f>(ring_pub.size(), Eigen::Matrix2f::Zero());
+    outline_info_live_.assign(ring_pub.size(), Eigen::Matrix2f::Zero());
+    std::size_t seen = 0;
+    for (const auto& m : outline_info_prior_) seen += m(0, 0) > 0.f ? 1 : 0;
+    qInfo().noquote() << QString("[room][outline-info] prior from memory: %1 of %2 edges carry information%3")
+                             .arg(seen).arg(ring_pub.size())
+                             .arg(packed_info.empty() ? " (memory stored none: model term until this visit's evidence)" : "");
 }
 
 std::vector<Eigen::Vector2f> RoomSceneGraph::published_polygon() const
@@ -1755,6 +1809,7 @@ std::optional<RoomSceneGraph::Recall> RoomSceneGraph::find_recall(const rc::Door
         rc_.name = n.name().starts_with("recall_") ? n.name().substr(7) : n.name();
         rc_.room_index = static_cast<std::uint64_t>(G_->get_attrib_by_name<room_id_att>(n).value_or(0));
         if (const auto ep = G_->get_attrib_by_name<room_explored_p_att>(n); ep.has_value()) rc_.explored_p = ep.value();
+        if (const auto pi = G_->get_attrib_by_name<delimiting_polygon_info_att>(n); pi.has_value()) rc_.info = pi->get();
         for (std::size_t i = 0; i < xs.size(); ++i) rc_.poly_pub.emplace_back(xs[i], ys[i]);
         // door <- recalled room, planar part of the RT edge (yaw from the rotated x axis, robust to Euler aliasing).
         const auto& rv = r->get();
@@ -1953,6 +2008,7 @@ void RoomSceneGraph::rearm_after_crossing(std::uint64_t new_room_id, const std::
         std::string reason;
         promote_startup_proto(reason, true);
         recalled_visit_ = true;   // the remembered outline is not re-refined on this visit: see step_layout_refiner
+        set_outline_prior(recall->poly_pub, recall->info);   // its per-edge information from memory (outline_information.h)
         note_recall_memory(*recall);   // P(explored) starts from what memory restored (room_explored.h)
         startup_event_ = "recalled";
         qInfo().noquote() << QString("[room][recall] %1 RE-ENTERED through %2 (node id %3): remembered outline (%4 vertices) "
@@ -2009,6 +2065,7 @@ void RoomSceneGraph::arm_startup_proto(std::uint64_t room_id, const Eigen::Affin
     startup_proto_     = true;
     startup_promoted_  = false;
     recalled_visit_    = false;
+    outline_info_ring_.clear(); outline_info_prior_.clear(); outline_info_live_.clear();
     explored_.reset();          // a re-entry restores its memory (note_recall_memory) after this
     layout_pool_.clear();
     pool_regions_.clear();
@@ -4791,6 +4848,27 @@ void RoomSceneGraph::check_init_graph_is_valid()
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════════════
 // LAYOUT REFINEMENT AFTER PROMOTION (2026-10-10, layout_refiner.h)
 // ═══════════════════════════════════════════════════════════════════════════════════════════════════════════
+void RoomSceneGraph::update_outline_information(const std::vector<Eigen::Vector2f>& ring_pub, const std::vector<Eigen::Vector2f>& surf,
+                                                const std::vector<float>& cs, bool publish)
+{
+    if (ring_pub.size() < 4) return;
+    bool same = ring_pub.size() == outline_info_ring_.size();
+    for (std::size_t i = 0; same and i < ring_pub.size(); ++i) same = (ring_pub[i] - outline_info_ring_[i]).norm() < 1e-3f;
+    if (not same)   // a surveyed room's first period (no prior), or an edit: unmoved edges keep their prior
+    {
+        outline_info_prior_ = rc::outline::carry_through_edit(outline_info_ring_, outline_info_prior_, ring_pub);
+        outline_info_ring_ = ring_pub;
+    }
+    outline_info_live_ = refiner_.edge_information(ring_pub, surf, cs);
+    if (not publish) return;
+    auto rn = G_->get_node(dsr_room_id_);
+    if (not rn.has_value()) return;
+    G_->add_or_modify_attrib_local<delimiting_polygon_cov_att>(rn.value(), polygon_cov_attr(ring_pub, T_pub_int_));
+    if (const auto info = polygon_info_attr(ring_pub, T_pub_int_); not info.empty())
+        G_->add_or_modify_attrib_local<delimiting_polygon_info_att>(rn.value(), info);
+    G_->update_node(rn.value());
+}
+
 void RoomSceneGraph::step_layout_refiner(const rc::RoomConcept::UpdateResult& res)
 {
     if (room_concept_->crossing()) return;   // the room left is frozen while one of its doors is crossed (v4, step 4)
@@ -4820,11 +4898,15 @@ void RoomSceneGraph::step_layout_refiner(const rc::RoomConcept::UpdateResult& re
     //   was then seated 2.1 m inside the room, the through-door returns became a 1.4 m misfit, and the localiser
     //   searched itself 6 m away. Evidence still accumulates (it costs nothing and is the record a later survey
     //   would start from); the remembered outline is just not edited on this visit.
-    if (recalled_visit_) return;
     std::vector<Eigen::Vector2f> surf, fr, fo; std::vector<float> cs, cf;
     free_space_->evidence_cells(surf, fr, &cs, &cf, &fo);
     const auto poly_pub = published_polygon();
     if (poly_pub.size() < 4) return;
+    // ★ THE OUTLINE'S POSTERIOR IS UPDATED ON EVERY VISIT, EDITED OR NOT (2026-12-05, outline_information.h): what this
+    //   visit's evidence says about each edge is added to what memory restored. Only the EDIT is withheld on a recalled
+    //   visit (below); the information about where the remembered walls are is exactly what that evidence measures.
+    update_outline_information(poly_pub, surf, cs, true);
+    if (recalled_visit_) return;
     {   // the refiner's EXACT inputs, so a refinement can be replayed offline without re-deriving the evidence
         // (a replay rebuilt from the LiDAR recording did not reproduce the live edits on synthetic room 2)
         if (not refine_in_bin_.is_open()) refine_in_bin_.open("tmp/refine_input.bin", std::ios::binary | std::ios::trunc);
@@ -4883,7 +4965,10 @@ void RoomSceneGraph::step_layout_refiner(const rc::RoomConcept::UpdateResult& re
     for (const auto& v : R.polygon) { px.push_back(v.x()); py.push_back(v.y()); }
     rn->attrs()[delimiting_polygon_x_str.data()] = DSR::Attribute{px, 0, 0};
     rn->attrs()[delimiting_polygon_y_str.data()] = DSR::Attribute{py, 0, 0};
+    update_outline_information(R.polygon, surf, cs, false);   // edited edges lose their prior (outline_information.h)
     G_->add_or_modify_attrib_local<delimiting_polygon_cov_att>(rn.value(), polygon_cov_attr(R.polygon, T_pub_int_));
+    if (const auto info = polygon_info_attr(R.polygon, T_pub_int_); not info.empty())
+        G_->add_or_modify_attrib_local<delimiting_polygon_info_att>(rn.value(), info);
     if (G_->update_node(rn.value()))
     {
         fs_published_ = R.polygon; published_polygon_verts_ = R.polygon.size();

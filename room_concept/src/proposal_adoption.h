@@ -43,6 +43,7 @@ struct Proposal
     std::string   live_name;             ///< K's live name (the node name without "proposal_")
     std::vector<Eigen::Vector2f> outline_K;                    ///< K's outline in K's own frame
     std::vector<float> outline_cov_K;                          ///< its delimiting_polygon_cov when the proposal carries one (3 per edge)
+    std::vector<float> outline_info_K;                         ///< its delimiting_polygon_info (raw per-edge information, 3 per edge), when remembered
     Eigen::Affine2f T_P_K = Eigen::Affine2f::Identity();       ///< K's frame in P's published frame (RT P→proposal)
     std::vector<float> pose_prior;       ///< packed robot-in-K modes, 10 floats each
     bool well_formed = false;            ///< outline ≥ 3, prior non-empty and %10, RT edge readable
