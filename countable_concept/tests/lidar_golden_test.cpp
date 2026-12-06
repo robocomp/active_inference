@@ -10,6 +10,9 @@
 // predicted since the last measured update — the δθ it learns from covers them — so the update after each predict() frame (k = 2)
 // forgets by λ² and adds 2 to n. Frames 0–4 are bit-identical; from frame 5 ω moves, then θ and Σ from frame 6 (worst 1.5e-1
 // relative). Verified: with only that accumulation switched off the old rows passed unchanged.
+// Re-recorded for WF1 (owner 12-06): the flag-off flush factor's weight is the wall-attachment factor's r (no outline staged: its
+// flagged attached-only limit, r = 1, against BASE's two_sided·fw + (1 − two_sided)·0.9). Only the wall-coupled columns move: cy ≤ 2.3e-6
+// m, h ≤ 4.1e-6 m, yaw ≤ 1.7e-8 rad, P_cy ≤ 0.65 % and P_h ≤ 3.4 % relative, ω_cy / ω_h ≤ 7e-5 relative; cx, H, w unchanged.
 // Run: ./lidar_golden_test          Re-record: ./lidar_golden_test --print > rows.inc
 #include <cmath>
 #include <cstdio>

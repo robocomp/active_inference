@@ -95,6 +95,14 @@
 // 0.0) with the same beam_ray.h change patched in; --base passes at 2.6e-13. lidar_golden_test is bit-identical (unchanged).
 //
 // Run: ./engine_golden_test            (compare against golden/engine_golden.bin)
+// Re-recorded for WF1 (owner 12-06): the wall prior is the wall-attachment factor (common/ai_belief/wall_attachment.h) instead of
+// the flush weight two_sided·exp(−gap²/…) + (1 − two_sided)·π times the stand-off Gaussian; the fixture stages no room outline, so
+// the factor is in its flagged attached-only limit (r = 1, the stand-off Gaussian at full weight) where BASE's weight was < 1 on
+// two-sided frames; its Jacobian is the back centre's exact one (BASE: a slope-clamped central difference); the back face is the
+// state's +Y face (here the face BASE's interior rule chose too); a capped update reports P̄ + ΔΔᵀ. (The footprint's depth hand-over
+// keeps BASE's weight.) Records move from 0 (worst relative 0.79, on the wall-coupled entries). The --base reference is re-recorded as
+// before: the W = 1 engine tree (bafca781 + the ruling + ET1 + the beam fix, scratch) with WF1's belief and engine changes patched in;
+// --base passes at 1.9e-13.
 //      ./engine_golden_test --record   (rewrite the golden file; only for a change that is MEANT to move the trajectory)
 //      ./engine_golden_test --base     (WD1 continuity: σ_φ = 0 against the W = 1 engine with the ruling's parallel term)
 #include <algorithm>
