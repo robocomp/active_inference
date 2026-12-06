@@ -53,8 +53,16 @@ inline void refuse_pre_countable_config(const ConfigLoader& cfg)
 // Keys whose model term was REMOVED, refused rather than silently ignored (every key is optional, so a stale one would otherwise
 // read as if it still acted). WD3 (owner 2026-12-04, "Remove it"): the wall-parallel yaw term; yaw relative to the room is the
 // class room-axis prior (Model.RoomAxisStdDeg / [prior.alignment]).
-inline constexpr std::array<std::pair<std::string_view, std::string_view>, 1> kRetiredKeys{{
+// BB2 (2026-12-06): the binary "be-still-to-update" gate; ego-motion is the continuous fresh common-mode (countable_motion.h).
+inline constexpr std::string_view kBb2Gate =
+    "the binary moving-frame gate was removed (BB2); ego-motion is the continuous MotionCm* common-mode, in the update and the birth weight";
+inline constexpr std::array<std::pair<std::string_view, std::string_view>, 6> kRetiredKeys{{
     {"Model.AI2WallParallelPrecision", "the wall-parallel yaw term was removed (WD3); yaw relative to the room is Model.RoomAxisStdDeg"},
+    {"Model.AI2MotionConfirmOnly", kBb2Gate},
+    {"Model.AI2MovingUpdateCenterRadius", kBb2Gate},
+    {"Model.AI2StillLinMps", kBb2Gate},
+    {"Model.AI2StillAngRadps", kBb2Gate},
+    {"Model.AI2StillDotd", kBb2Gate},
 }};
 inline std::optional<std::string> retired_key(const ConfigLoader& cfg)
 {

@@ -602,62 +602,42 @@ void CountableFitter::dump_labels(const CountableInstance& inst, std::span<const
     label_csv_.flush();
 }
 
+// The motion view of an instance's latest mask / of a raw slice, and the engine's motion gains (countable_motion.h).
+rc::motion_cm::Gains CountableFitter::motion_gains() const
+{
+    return {cfg_.motion_cm_pos_gain, cfg_.motion_cm_size_gain, cfg_.motion_cm_yaw_gain, cfg_.ai2_ang_lever_m, cfg_.ai2_periph_ref};
+}
+
 // Robust combined ego-motion magnitude (m/s): the per-mask corruption speed OR'd with the robot's own measured
 // speed (linear + a lever-arm conversion of angular), so it works whether or not the producer populated motion_dotd.
 float CountableFitter::motion_magnitude(const CountableInstance& inst) const
 {
-    return std::max(std::abs(inst.last_motion_dotd),
-                    ego_lin_mps_ + cfg_.ai2_ang_lever_m * ego_ang_radps_);
+    return rc::motion_cm::magnitude({inst.last_motion_dotd, inst.last_centroid_radius, ego_lin_mps_, ego_ang_radps_},
+                                    motion_gains());
 }
 
-// Off-axis penalty ∈ [0,1]: 0 on the optical axis (a centred mask has no peripheral smear/distortion), → 1 at
-// centroid radius ai2_periph_ref. This is the "well-centred masks stay trustworthy" lever, expressed continuously.
+// Off-axis factor ∈ [0,1]: 0 on the optical axis, → 1 at centroid radius ai2_periph_ref (continuous; countable_motion.h).
 float CountableFitter::periphery_penalty(const CountableInstance& inst) const
 {
-    const float ref = std::max(1e-6f, cfg_.ai2_periph_ref);
-    const float r = std::max(0.0f, inst.last_centroid_radius) / ref;
-    return std::clamp(r * r, 0.0f, 1.0f);
+    return rc::motion_cm::periphery(inst.last_centroid_radius, motion_gains());
 }
 
-// "Be-still-to-update": true ⇒ this frame may only CONFIRM (predict-only), never move/reshape the geometry mean.
-// Robot linear/angular speed above the still-level, OR the mask's own ego-motion corruption (motion_dotd) above
-// its still-level. EXCEPTION: a well-centred mask (near the principal point) is trustworthy even while moving.
-// Is THIS raw mask good enough to move geometry? Byte-for-byte the admissibility the UPDATE path applies to an
-// existing instance (the trunc gate + confirm_only), but evaluated on a slice that has no instance yet — every
-// input is already on the slice (motion_dotd, centroid_radius, trunc_frac) plus this cycle's ego speeds.
-//
-// ★A frame that may not MOVE an existing belief must not CREATE one. Birth used to admit frames the fit itself
-// would refuse — a smeared mask taken while the robot drives past, or one clipped at the image border — which is
-// how furniture appeared in passing. One rule, defined once, applied to both ends of the lifecycle.
-bool CountableFitter::frame_admissible(const rc::MaskIngestor::MaskSlice& sl) const
+// BB2: how much of a still frame's information THIS raw mask carries — the birth-side twin of the update's fresh ego-motion
+// common-mode. ★A frame is worth, toward CREATING a belief, what it is worth toward MOVING one: the share of its position
+// information the motion variance leaves, s/(s + σ²_mot), with s the camera's static shared position variance the update stages
+// (persistent path: the measured ZED boundary std kZedYoloBoundaryStdM; flag-off: AI2CommonModePosStd). Still ⇒ exactly 1 (the
+// gate's still branch, bit for bit); moving ⇒ smoothly less, never exactly 0, no cliff at any radius (the binary
+// AI2MovingUpdateCenterRadius = 0.35 cut-off this replaces zeroed a low bed seen from < 1.55 m: task-BB1-report.md).
+// The truncation gate is kept as it was (a clipped silhouette is a lower bound on the extent ⇒ 0), and is the only zero.
+float CountableFitter::frame_weight(const rc::MaskIngestor::MaskSlice& sl) const
 {
     if (sl.trunc_frac > cfg_.ai2_trunc_gate_frac)
-        return false;                                   // truncated ⇒ extent is a lower bound ⇒ never births
-    if (not cfg_.ai2_motion_confirm_only)
-        return true;
-    const bool moving = ego_lin_mps_   > cfg_.ai2_still_lin_mps
-                     or ego_ang_radps_ > cfg_.ai2_still_ang_radps
-                     or std::abs(sl.motion_dotd) > cfg_.ai2_still_dotd;
-    if (not moving)
-        return true;                                    // robot still ⇒ admissible
-    // Moving: only a well-CENTRED mask is trusted (the robot is looking AT it), exactly as in confirm_only.
-    return cfg_.ai2_moving_update_center_radius >= 0.0f
-       and sl.centroid_radius <= cfg_.ai2_moving_update_center_radius;
-}
-
-bool CountableFitter::confirm_only(const CountableInstance& inst) const
-{
-    if (not cfg_.ai2_motion_confirm_only)
-        return false;
-    const bool moving = ego_lin_mps_   > cfg_.ai2_still_lin_mps
-                     or ego_ang_radps_ > cfg_.ai2_still_ang_radps
-                     or std::abs(inst.last_motion_dotd) > cfg_.ai2_still_dotd;
-    if (not moving)
-        return false;
-    if (cfg_.ai2_moving_update_center_radius >= 0.0f
-        and inst.last_centroid_radius <= cfg_.ai2_moving_update_center_radius)
-        return false;   // well-centred mask → trust it even while moving
-    return true;        // moving AND the mask is off-centre → confirmation only
+        return 0.0f;                                    // truncated ⇒ extent is a lower bound ⇒ never births (kept, flagged)
+    const auto mv = rc::motion_cm::common_mode_vars({sl.motion_dotd, sl.centroid_radius, ego_lin_mps_, ego_ang_radps_},
+                                                    motion_gains());
+    const float s = cfg_.lidar_measures_on_gated ? rc::kZedYoloBoundaryStdM * rc::kZedYoloBoundaryStdM
+                                                 : cfg_.ai2_common_mode_pos_std * cfg_.ai2_common_mode_pos_std;
+    return rc::motion_cm::frame_information_fraction(s, mv.pos);
 }
 
 // ─── Appearance FRONT (door) resolver ───────────────────────────────────────────────────────────────
@@ -1434,33 +1414,27 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     // read this). motion_dotd = Z·‖ṡ‖ (m/s) from the retina. CONTINUOUS, no gate: at dotd→0 the term
     // vanishes (a still frame updates fully); the gains are ~effective-lag (s), 0 disables a channel.
     // Use the ROBUST combined motion signal (motion_magnitude = max(|motion_dotd|, ego_lin + lever·ego_ang)),
-    // scaled by the off-axis periphery penalty — the SAME signal the discrete confirm_only gate reads, so the
-    // continuous common-mode and the discrete gate share one motion measure (matches chair_concept). A still OR
-    // well-centred mask ⇒ ~0 common-mode (full authority); moving AND peripheral ⇒ large common-mode (confirm only).
-    const float mot_mag     = motion_magnitude(inst);
-    const float mot_periph  = periphery_penalty(inst);
-    const float mot_pos_var = std::pow(cfg_.motion_cm_pos_gain  * mot_mag, 2.0f) * mot_periph;   // m²  (cx,cy)
-    const float mot_size_var= std::pow(cfg_.motion_cm_size_gain * mot_mag, 2.0f) * mot_periph;   // m²  (w,h,H)
-    const float mot_yaw_var = std::pow(cfg_.motion_cm_yaw_gain  * mot_mag, 2.0f) * mot_periph;   // rad² (yaw)
+    // scaled by the off-axis periphery factor (countable_motion.h, matches chair_concept). A still frame ⇒ exactly 0 (full
+    // authority); moving and peripheral ⇒ a large common-mode, so the frame mostly CONFIRMS — continuously, never a cut-off.
+    const auto mot = rc::motion_cm::common_mode_vars({inst.last_motion_dotd, inst.last_centroid_radius, ego_lin_mps_,
+                                                      ego_ang_radps_}, motion_gains());
+    const float mot_pos_var = mot.pos;    // m²  (cx,cy)
+    const float mot_size_var= mot.size;   // m²  (w,h,H)
+    const float mot_yaw_var = mot.yaw;    // rad² (yaw)
 
-    // Gate → CONFIRMATION-ONLY (predict only; age Σ, hold the geometry mean; association ran upstream). Two causes:
-    //  (1) TRUNCATION: a mask clipped by the image border has a chopped silhouette that biases the fit.
-    //  (2) "BE-STILL-TO-UPDATE" (confirm_only): the robot is MOVING and the mask is off-centre — a moving frame's
-    //      mask is a shared smear whose centroid is unreliable, so it may only CONFIRM the bed, not move/reshape
-    //      it (a well-centred mask is trusted even while moving — the exception). The continuous common-mode above
-    //      is the graceful backstop; this discrete gate concentrates geometry updates at stillness (matches chair).
-    // GATE AUDIT (plan rev 2 F1.8, persistent path; .superpowers/sdd/2026-11-23-shared-engine/task-F1-report.md): both gates
-    // are KEPT, each with its reason, neither replaced on hope.
-    //  - truncation (AI2TruncGateFrac 0.10): fired on 0 of 1034 bed and 0 of 2448 nightstand rows in objects_replay1. Under the
-    //    point-to-surface likelihood a clipped mask gives fewer, not biased, surface points; what IS biased is z_top_obs (the
+    // Gate → CONFIRMATION-ONLY (predict only; age Σ, hold the geometry mean; association ran upstream). One cause:
+    //  TRUNCATION: a mask clipped by the image border has a chopped silhouette that biases the fit.
+    // BB2 (2026-12-06): the second cause, "BE-STILL-TO-UPDATE" (confirm_only: moving AND centroid radius > 0.35), is GONE. It
+    // refused the frames the fresh common-mode above already down-weights — the two counted one ego-motion smear twice (F1.8
+    // audit) — and as a binary cut-off it starved a low bed seen from < 1.55 m of every update and every birth look while the
+    // robot moved (task-BB1-report.md). The audit's named replacement, u_cam alone, now carries it: a moving frame's authority
+    // to move the mean is capped by Woodbury on σ²_mot, smoothly in speed and radius.
+    // GATE AUDIT (plan rev 2 F1.8, persistent path; .superpowers/sdd/2026-11-23-shared-engine/task-F1-report.md):
+    //  - truncation (AI2TruncGateFrac 0.10): KEPT. Fired on 0 of 1034 bed and 0 of 2448 nightstand rows in objects_replay1. Under
+    //    the point-to-surface likelihood a clipped mask gives fewer, not biased, surface points; what IS biased is z_top_obs (the
     //    p97 top of a cloud clipped at the top border) and the birth extent (F1.3 handles birth). Model replacement: z_top_obs
     //    as a censored observation when the clip is at the top. Not done: no recorded frame exercises it.
-    //  - confirm_only (moving AND off-centre): 959 of 1034 bed rows gated, 324 of them with a mask (LiDAR-only instead). The
-    //    fresh latent u_cam models the same ego-motion smear, so the two count it twice. Model replacement: u_cam alone.
-    //    Not done: the replay cannot see it (a gated cycle records only its LiDAR-only frame, not the camera frame it skipped)
-    //    and u_cam's MotionCm gains are unmeasured (τ, T5 ruling) — removing the gate would hand the smear to an unmeasured
-    //    term. Next: record the skipped camera frame in the replay tap, and measure τ_eff (Fable review 2.8).
-    const bool gated = inst.last_trunc_frac > cfg_.ai2_trunc_gate_frac or confirm_only(inst);
+    const bool gated = inst.last_trunc_frac > cfg_.ai2_trunc_gate_frac;
 
     // Pose-chain covariance at the bed centre (cx,cy) — the per-frame SHARED localization error. Fed
     // into the belief as part of the common-mode so the frame's information saturates (calibrated σ).
@@ -2280,13 +2254,13 @@ CountableModelParams CountableFitter::make_model_params() const
     return p;
 }
 
-// ─── One-shot fitter self-check: motion_magnitude robustness + the "be-still-to-update" confirm_only gate ─────
+// ─── One-shot fitter self-check: motion_magnitude robustness + the continuous frame weight (BB2) ─────
 // Pure: builds a fitter with a LOCAL default config and a null graph (update_ego_motion is not called, so no DSR is
 // needed) and drives ego speeds directly. Mirrors chair_concept's ported policy 1:1.
 bool CountableFitter::self_test()
 {
     bool all = true;
-    CountableConfig cfg;   // defaults: AI2MotionConfirmOnly=true, still-levels, ang-lever=2.0, center-radius=0.35
+    CountableConfig cfg;   // defaults: ang-lever=2.0, periph-ref=0.50, MotionCm gains 0.10/0.20/0.12
     CountableFitter f(nullptr, nullptr, cfg, nullptr, nullptr);
 
     // (1) motion_magnitude returns the ROBOT-TWIST term when the producer never populated motion_dotd (=0), and
@@ -2306,21 +2280,32 @@ bool CountableFitter::self_test()
                ok_mm ? "PASS" : "FAIL", mm_lin, mm_ang, mm_dotd);
     all = all and ok_mm;
 
-    // (2) confirm_only ("only update if the robot is still"): MOVING+off-centre ⇒ true; STILL ⇒ false;
-    //     MOVING+well-centred ⇒ false (the trusted-centre exception).
-    CountableInstance ci; ci.last_motion_dotd = 0.0f;
-    f.ego_lin_mps_ = 0.30f; f.ego_ang_radps_ = 0.0f; ci.last_centroid_radius = 0.60f;   // moving & off-centre
-    const bool co_move_off = f.confirm_only(ci);
-    f.ego_lin_mps_ = 0.0f;  f.ego_ang_radps_ = 0.0f; ci.last_motion_dotd = 0.0f;         // still
-    const bool co_still = f.confirm_only(ci);
-    f.ego_lin_mps_ = 0.30f; ci.last_centroid_radius = 0.20f;                              // moving & well-centred
-    const bool co_move_centre = f.confirm_only(ci);
-    const bool ok_co = co_move_off and not co_still and not co_move_centre;
-    std::print("CountableFitter::self_test [confirm_only]       {}  move_off={} still={} move_centre={}\n",
-               ok_co ? "PASS" : "FAIL", co_move_off, co_still, co_move_centre);
+    // (2) BB2 frame_weight (the continuous replacement of the confirm_only / frame_admissible pair): STILL ⇒ exactly 1;
+    //     MOVING ⇒ in (0, 1), falling with the centroid radius and with speed; NO step across the retired 0.35 cut-off.
+    rc::MaskIngestor::MaskSlice sl;
+    sl.motion_dotd = 0.0f; sl.trunc_frac = 0.0f;
+    f.ego_lin_mps_ = 0.0f; f.ego_ang_radps_ = 0.0f; sl.centroid_radius = 0.60f;
+    const float w_still = f.frame_weight(sl);
+    f.ego_lin_mps_ = 0.30f; sl.centroid_radius = 0.20f;
+    const float w_centre = f.frame_weight(sl);
+    sl.centroid_radius = 0.3499f;
+    const float w_below = f.frame_weight(sl);
+    sl.centroid_radius = 0.3501f;
+    const float w_above = f.frame_weight(sl);
+    sl.centroid_radius = 0.60f;
+    const float w_off = f.frame_weight(sl);
+    f.ego_lin_mps_ = 0.60f;
+    const float w_fast = f.frame_weight(sl);
+    sl.trunc_frac = 1.0f;
+    const float w_trunc = f.frame_weight(sl);
+    const bool ok_co = w_still == 1.0f and w_centre < 1.0f and w_centre > w_off and w_off > w_fast and w_fast > 0.0f
+                   and std::abs(w_below - w_above) < 1e-3f and w_trunc == 0.0f;
+    std::print("CountableFitter::self_test [frame_weight]       {}  still={:.3f} centre={:.3f} r.3499={:.4f} r.3501={:.4f} "
+               "off={:.3f} fast={:.3f} trunc={:.1f}\n", ok_co ? "PASS" : "FAIL", w_still, w_centre, w_below, w_above, w_off,
+               w_fast, w_trunc);
     all = all and ok_co;
 
-    // (3) The gate's EFFECT: confirm_only ⇒ predict-only ⇒ the geometry MEAN is HELD, whereas a still frame's
+    // (3) The truncation gate's EFFECT: gated ⇒ predict-only ⇒ the geometry MEAN is HELD, whereas a still frame's
     //     update MOVES it toward the cloud. This is exactly run_inference's branch: if (gate) predict(); else update().
     CountableBeliefParams P;
     const CountableBeliefState s0{0.0f, 0.0f, 1.70f, 0.60f, 0.60f, 0.0f};
@@ -2338,7 +2323,7 @@ bool CountableFitter::self_test()
     }
     fr.R.assign(fr.points.size(), P.sigma_base_m * P.sigma_base_m);
     CountableBelief bpred(s0, P);
-    bpred.predict();                                              // confirm-only branch → mean unchanged
+    bpred.predict();                                              // gated (truncated) branch → mean unchanged
     const auto mp = bpred.state();
     const float d_pred = std::hypot(mp.cx - s0.cx, mp.cy - s0.cy);
     CountableBelief bupd(s0, P);
@@ -2346,7 +2331,7 @@ bool CountableFitter::self_test()
     const auto mu = bupd.state();
     const float d_upd = std::hypot(mu.cx - s0.cx, mu.cy - s0.cy);
     const bool ok_branch = d_pred < 1e-4f and d_upd > 0.05f;
-    std::print("CountableFitter::self_test [confirm-only hold]  {}  |dPredict|={:.4f} |dUpdate|={:.4f}\n",
+    std::print("CountableFitter::self_test [gated hold]         {}  |dPredict|={:.4f} |dUpdate|={:.4f}\n",
                ok_branch ? "PASS" : "FAIL", d_pred, d_upd);
     all = all and ok_branch;
 

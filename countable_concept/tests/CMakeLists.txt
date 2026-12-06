@@ -343,6 +343,17 @@ target_compile_options(toilet_wall_test PRIVATE -O2)
 target_link_libraries(toilet_wall_test PRIVATE Eigen3::Eigen)
 add_test(NAME toilet_wall_test COMMAND toilet_wall_test)
 
+# BB2: the binary moving-frame gate replaced by the fresh ego-motion common-mode (countable_motion.h) in the update and the birth
+# weight. Synthetic acceptance: drive-and-turn and fast-spin routes at the bedpilot2 logged speeds, a low bed and a chair, birth +
+# per-DOF NEES, NEW vs OLD (gate) vs NOMOT (no motion variance). Run: ./motion_weight_test [--quick]
+add_executable(motion_weight_test motion_weight_test.cpp ../src/countable_belief.cpp)
+target_include_directories(motion_weight_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(motion_weight_test PRIVATE -O2)
+target_link_libraries(motion_weight_test PRIVATE Eigen3::Eigen)
+add_test(NAME motion_weight_test COMMAND motion_weight_test)
+set_tests_properties(motion_weight_test PROPERTIES LABELS slow)
+add_test(NAME motion_weight_test_quick COMMAND motion_weight_test --quick)
+
 # CW1: the persistent containment (no footprint corner past a room wall; countable_containment.h) — side-on, back-on, room corner,
 # mid-room, each with the term off (= BASE) and on. Run: ./containment_test
 add_executable(containment_test containment_test.cpp ../src/countable_belief.cpp)

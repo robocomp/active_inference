@@ -209,24 +209,16 @@ struct CountableConfig
     float motion_cm_pos_gain  = 0.10f;   // position (cx,cy) shared-error std per m/s of motion_dotd
     float motion_cm_size_gain = 0.20f;   // extent (w,h,H) shared-error std per m/s — the anti-RESHAPE lever
     float motion_cm_yaw_gain  = 0.12f;   // yaw shared-error std (rad) per m/s      — the anti-ROTATE lever
-    // ── Robust ego-motion magnitude + discrete "be-still-to-update" confirm-only gate (ported 1:1 from
-    // chair_concept). motion_magnitude(inst) = max(|motion_dotd|, ego_lin_mps + ai2_ang_lever_m·ego_ang_radps):
-    // a producer-INDEPENDENT motion signal (works even if the mask packet never populated motion_dotd), built from
-    // the robot's OWN camera linear/angular speed via the transform chain. It feeds BOTH the continuous common-mode
-    // above (motion_cm_* · motion_magnitude · periphery) AND the discrete confirm-only gate below.
+    // ── Robust ego-motion magnitude (ported 1:1 from chair_concept). motion_magnitude(inst) = max(|motion_dotd|,
+    // ego_lin_mps + ai2_ang_lever_m·ego_ang_radps): a producer-INDEPENDENT motion signal (works even if the mask packet never
+    // populated motion_dotd), built from the robot's OWN camera linear/angular speed via the transform chain. It feeds the
+    // continuous common-mode above (motion_cm_* · motion_magnitude · periphery) and, through it, the birth frame weight.
     float ai2_ang_lever_m   = 2.0f;    // rad/s → m/s lever (tangential speed of a bed ~this far away) for ego-motion
     float ai2_periph_ref    = 0.50f;   // centroid radius (focal-norm) at which the off-axis periphery penalty → 1
     float ai2_motion_ref_mps = 0.60f;  // motion magnitude (m/s) at which a fully-peripheral frame is fully unreliable
-    // Discrete confirm-only gate ("only update if the robot is still"): true ⇒ the fitter CONFIRMS but does NOT move
-    // the geometry mean (predict-only branch, ages Σ) when the robot is MOVING (ego lin/ang OR motion_dotd above its
-    // still-level) AND the mask is off-centre. EXCEPTION: a well-centred mask (centroid radius ≤ the center radius)
-    // is trusted even while moving → still updates. Geometry updates thus concentrate at stillness, with the
-    // continuous common-mode as the graceful backstop. Default true (matches chair's requested policy).
-    bool  ai2_motion_confirm_only = true;
-    float ai2_still_lin_mps       = 0.05f;  // camera linear speed (m/s) below which the robot counts as "still"
-    float ai2_still_ang_radps     = 0.10f;  // camera angular speed (rad/s) below which the robot counts as "still"
-    float ai2_still_dotd          = 0.05f;  // per-mask ego-motion corruption speed (m/s) still-level
-    float ai2_moving_update_center_radius = 0.35f;  // mask centroid radius below which a moving update is still allowed
+    // BB2 (2026-12-06): the discrete confirm-only gate (AI2MotionConfirmOnly, AI2StillLinMps / AngRadps / Dotd,
+    // AI2MovingUpdateCenterRadius) is RETIRED — the fresh common-mode above carries ego-motion continuously, in the update and
+    // in the birth weight (countable_motion.h). The keys are refused (countable_sections.h kRetiredKeys).
     // STATIC range weighting (motion-free): the common-mode error grows with view distance, so a far, vague
     // mask cannot resolve pose — orientation least of all (a far view confirms existence, can't rotate the
     // bed). Continuous, no gate. lat feeds R + position common-mode (m per m of range); yaw feeds the yaw

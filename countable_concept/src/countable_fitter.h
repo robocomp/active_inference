@@ -39,6 +39,7 @@
 
 #include "countable_config.h"        // rc::CountableConfig
 #include "countable_latent_inputs.h" // rc::LatentInputs, persistent_latent_inputs
+#include "countable_motion.h"        // rc::motion_cm — the fresh ego-motion common-mode (BB2)
 #include "countable_instance.h"      // rc::CountableInstance, CountableState
 #include "countable_model.h"         // CountableModel / CountableModelParams
 #include "countable_mask_membership.h"   // rc::MembershipComponents
@@ -116,20 +117,17 @@ public:
     float ego_lin_mps() const   { return ego_lin_mps_; }
     float ego_ang_radps() const { return ego_ang_radps_; }
     // Robust combined ego-motion speed (m/s): max(|motion_dotd|, ego_lin + ai2_ang_lever_m·ego_ang). Works even if
-    // the producer never populated motion_dotd. Feeds the continuous common-mode AND the discrete confirm_only gate.
+    // the producer never populated motion_dotd. Feeds the continuous fresh common-mode (countable_motion.h).
     float motion_magnitude(const CountableInstance& inst) const;
-    // Off-axis penalty ∈ [0,1]: 0 on the optical axis (a centred mask has no peripheral smear), → 1 at ai2_periph_ref.
+    // Off-axis factor ∈ [0,1]: 0 on the optical axis, → 1 at ai2_periph_ref (continuous).
     float periphery_penalty(const CountableInstance& inst) const;
-    // CONFIRMATION-ONLY (no geometry-mean change) when the robot is MOVING (ego lin/ang OR motion_dotd above the
-    // still-level) AND the mask is off-centre; a well-centred mask updates even while moving (the exception).
-    // Gated behind cfg_.ai2_motion_confirm_only. True ⇒ run_inference takes the predict-only branch (like the
-    // truncation gate). Ported 1:1 from chair_concept.
-    bool  confirm_only(const CountableInstance& inst) const;
-    // The SAME admissibility, evaluated on a raw mask slice that has no instance yet: may this frame move
-    // geometry? The tracker gates BIRTH on it, so a frame the fit would refuse can never create an object.
-    bool  frame_admissible(const rc::MaskIngestor::MaskSlice& sl) const;
+    // BB2: the share of a still frame's information this raw mask slice carries ∈ [0, 1] — 1 when still, smoothly less while
+    // moving (the update's own fresh motion common-mode, s/(s + σ²_mot)), 0 only when truncated. The tracker weighs BIRTH by it.
+    // Replaces the binary frame_admissible / confirm_only pair (AI2MovingUpdateCenterRadius, retired).
+    float frame_weight(const rc::MaskIngestor::MaskSlice& sl) const;
+    rc::motion_cm::Gains motion_gains() const;
 
-    // One-shot unit self-check (motion_magnitude robustness, the confirm_only gate + its predict-only mean-hold).
+    // One-shot unit self-check (motion_magnitude robustness, the continuous frame weight, the predict-only mean-hold).
     // Pure — builds a fitter with a local config and null graph (no DSR needed). Returns true on all-PASS.
     static bool self_test();
 

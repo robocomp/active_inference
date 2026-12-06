@@ -375,21 +375,21 @@ void SpecificWorker::run_instance_tracker()
             // this agent only supplies its sensor's detectability, built once above. A birth used to count every
             // mask equally, so the marginal `bed 0.53` blob on a wall in countable_1.png matured exactly as
             // fast as a clean 0.90 detection of the real bed, and a 7 m detection as fast as a 1.5 m one.
-            // ★Birth is admitted by the UPDATE rule: the very same predicate that decides whether this frame may
-            // move an EXISTING bed's geometry (untruncated + robot still, or the mask well centred). A frame
-            // the fit would refuse can never create an object — no second, weaker birth-only notion of "good
-            // enough". On top of that the observation is worth its reliability (confidence · range).
-            const bool admissible = fitter_->frame_admissible(sl);
+            // ★Birth is weighed by the UPDATE rule: a frame is worth, toward CREATING an object, the share of its information
+            // the update itself would keep — fitter_->frame_weight (BB2): 1 when still, smoothly less while moving (the fresh
+            // ego-motion common-mode), 0 only when truncated. No second, birth-only notion of "good enough", and no cut-off: the
+            // binary moving-frame admissibility (AI2MovingUpdateCenterRadius) it replaces never let a low bed seen from near
+            // accrue a look while the robot moved (task-BB1-report.md). On top: the observation's reliability (confidence · range).
+            const float frame_w = fitter_->frame_weight(sl);
             const rc::birth::MaskQuality mq{sl.confidence, sl.range};
-            const float quality = rc::birth::evidence(mq, birth_detectability, new_observation, admissible);
+            const float quality = rc::birth::evidence(mq, birth_detectability, new_observation, frame_w);
             dv.birth_evidence *= quality;
             dv.wall_ms = mask_new_wall_ms_;
 
             if (cfg_.countable_filter_log)
-                std::print("[{}-filter] birth cand slice={} weight={:.3f} (conf={:.2f} range={:.1f}m){}{} → birth_ev={:.3f}\n",
-                           cfg_.concept_class, i, quality, sl.confidence, sl.range,
-                           new_observation ? "" : " STALE(0)",
-                           admissible ? "" : " INADMISSIBLE(0)", dv.birth_evidence);
+                std::print("[{}-filter] birth cand slice={} weight={:.3f} (conf={:.2f} range={:.1f}m frame_w={:.3f} r={:.3f}){} → birth_ev={:.3f}\n",
+                           cfg_.concept_class, i, quality, sl.confidence, sl.range, frame_w, sl.centroid_radius,
+                           new_observation ? "" : " STALE(0)", dv.birth_evidence);
             dets.push_back(dv);
         }
 

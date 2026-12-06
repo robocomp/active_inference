@@ -148,7 +148,10 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
     // flag-off path now, at the loader's defaults, so the class configs drop it.
     const std::set<std::string> removed = {"Model.PlausClamp", "Model.PlausToExistenceGain", "Model.AltSizeScale",
                                            "Model.AI2RangeNoiseYawPerM", "Model.AI2RangeNoiseSizePerM",
-                                           "Model.AI2WallParallelPrecision"};   // WD3: the wall-parallel yaw term retired (refused)
+                                           "Model.AI2WallParallelPrecision",    // WD3: the wall-parallel yaw term retired (refused)
+                                           // BB2: the binary moving-frame gate retired (refused); the MotionCm common-mode carries it
+                                           "Model.AI2MotionConfirmOnly", "Model.AI2MovingUpdateCenterRadius", "Model.AI2StillLinMps",
+                                           "Model.AI2StillAngRadps", "Model.AI2StillDotd"};
     int moved = 0, same = 0, renamed = 0;
     for (const auto& [ok, ov] : old_v)
     {
