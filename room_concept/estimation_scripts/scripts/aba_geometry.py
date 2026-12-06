@@ -32,6 +32,11 @@ STANDPOINTS (the rule, stated in docs/superpowers/results/2026-11-25-p1-predicti
   * feasible(p): the robot's disc of radius r = circumscribed body radius 0.3252 m (ROBOT_GEOMETRY.md: it must turn in place to
     face the object) + the controller's RouteSafetyMargin (controller/etc/config.toml) lies inside the room polygon and clear
     of every footprint in the room, the object's own included. A geometric feasibility test, not a tuning threshold.
+  * feasible(p), A5 (auro ruling 2026-12-06): the disc ALSO clears the wall segments at each door opening of the object's room (the
+    jambs: door_jambs). Its radius is the CONTROLLER'S OWN for turning in place, the check behind "turning N deg would bring the body
+    into a wall or obstacle" (controller_relative_motion.h:349, free = GridPlanner::pose_free): the footprint swept over every heading
+    = circumscribed radius 0.3252 (robot_footprint, Shadow) + FootprintSafetyMarginM (controller_runtime_types.h:73, 0.05 m; not set
+    in controller/etc/config.toml) = turn_radius(). That is SMALLER than the room/furniture r above (0.3252 + RouteSafetyMargin 0.10).
   * chosen range: z = the feasible range nearest z0 (1 cm grid, ties to the smaller) at which A AND one B side are both
     feasible; B's side is the feasible one, and when both are, the one with more clearance. No view-change threshold: rho is
     whatever the logged path gives; the planned values are reported for the registered prediction.
@@ -63,6 +68,50 @@ def route_safety_margin(cfg=f'{B}/controller/etc/config.toml'):
         m = re.match(r'\s*RouteSafetyMargin\s*=\s*([-+0-9.eE]+)', line)
         if m: return float(m.group(1))
     raise KeyError(f'RouteSafetyMargin not in {cfg}')
+
+
+def footprint_safety_margin(cfg=f'{B}/controller/etc/config.toml', header=f'{B}/controller/src/controller_runtime_types.h'):
+    """The controller's FootprintSafetyMarginM: the config's `Controller.FootprintSafetyMarginM`/`FootprintSafetyMarginM` if set, else the
+    default compiled into controller_runtime_types.h (`float footprint_safety_margin_m = 0.05f;`, line 73). Returns (value, source)."""
+    for line in open(cfg):
+        m = re.match(r'\s*(?:Controller\.)?FootprintSafetyMarginM\s*=\s*([-+0-9.eE]+)', line)
+        if m: return float(m.group(1)), cfg
+    for i, line in enumerate(open(header), 1):
+        m = re.search(r'footprint_safety_margin_m\s*=\s*([-+0-9.eE]+)f?\s*;', line)
+        if m: return float(m.group(1)), f'{header}:{i}'
+    raise KeyError(f'FootprintSafetyMarginM neither in {cfg} nor as a default in {header}')
+
+
+def turn_radius():
+    """The radius the controller needs free to TURN IN PLACE: the circumscribed body radius (the footprint swept over every heading) plus
+    FootprintSafetyMarginM; the controller's pose_free test (controller_relative_motion.h:349) at every swept heading."""
+    return ROBOT_CIRCUMSCRIBED_M + footprint_safety_margin()[0]
+
+
+def door_jambs(wbt, polys, room, reach=None):
+    """[shapely LineString] the wall segments at each door opening of `room` (a shapely Polygon of the object's room): for every door of the
+    world (world_truth.doors: centre + width, the sealed json's or the base world's) within 0.5 m of the room, the wall line runs along the
+    nearest room-polygon edge's direction through the door centre; the two jambs are the segments from c +- w/2 outward along it, `reach`
+    long (default 2 turn radii: farther than that a wall is the room polygon's business). Nothing is keyed by door name or coordinates."""
+    import world_truth as WT
+    from shapely.geometry import LineString, Point
+    reach = 2 * turn_radius() if reach is None else reach
+    out = []
+    for name, d in WT.doors(wbt).items():
+        c = np.array(d['c'], float); w = float(d['width'])
+        if room.distance(Point(*c)) > 0.5: continue
+        best = None                                   # the polygon edge nearest the door centre gives the wall direction
+        for P in polys.values():
+            for a, b in zip(P, np.roll(P, -1, axis=0)):
+                e = b - a; L = float(np.hypot(*e))
+                if L < 1e-9: continue
+                t = min(max(float((c - a) @ e) / (L * L), 0.0), 1.0)
+                dist = float(np.hypot(*(a + t * e - c)))
+                if (best is None or dist < best[0] - 1e-9 or (abs(dist - best[0]) <= 1e-9 and L > best[2])): best = (dist, e / L, L)
+        u = best[1]
+        for s in (+1, -1):
+            out.append(LineString([tuple(c + s * (w / 2) * u), tuple(c + s * (w / 2 + reach) * u)]))
+    return out
 
 
 def webots_pose(defn):
@@ -305,12 +354,25 @@ def object_truth(wbt, defn, live=False, front=None):
 
 
 # ------------------------------------------------------------------------------------------------ standpoints
+def standpoint_clearance(p, room, inner, obst, jambs, r, r_turn):
+    """Clearance (m, >= 0 feasible; -1 infeasible) of a standpoint disc: inside the room shrunk by r, clear of every footprint by r, and
+    (A5) at least r_turn (turn_radius) from every door jamb. `obst` = [(name, polygon)], `jambs` = door_jambs()."""
+    from shapely.geometry import Point
+    P = Point(*p)
+    if not inner.contains(P): return -1.0
+    if any(j.distance(P) < r_turn for j in jambs): return -1.0
+    return min([room.exterior.distance(P) - r] + [g.distance(P) - r for _, g in obst])
+
+
 def plan(wbt, defn, live=False):
     from shapely.geometry import Point, Polygon
     T = object_truth(wbt, defn, live)
     r = ROBOT_CIRCUMSCRIBED_M + route_safety_margin()
-    room = Polygon(room_polygons(wbt)[T['room_poly']])
+    polys = room_polygons(wbt)
+    room = Polygon(polys[T['room_poly']])
     inner = room.buffer(-r)
+    r_turn = turn_radius()
+    jambs = door_jambs(wbt, polys, room)
     fps, failed = footprints(wbt)
     obst = [(n, g) for n, g in fps if g.intersects(room.buffer(0.5))]
     c = np.array([T['cx'], T['cy']]); f = -np.array(T['back'])
@@ -319,10 +381,7 @@ def plan(wbt, defn, live=False):
 
     def rot(v, a): return np.array([math.cos(a) * v[0] - math.sin(a) * v[1], math.sin(a) * v[0] + math.cos(a) * v[1]])
 
-    def clearance(p):
-        P = Point(*p)
-        if not inner.contains(P): return -1.0
-        return min([room.exterior.distance(P) - r] + [g.distance(P) - r for _, g in obst])
+    def clearance(p): return standpoint_clearance(p, room, inner, obst, jambs, r, r_turn)
 
     cands = []
     for k in range(int(round((max(z0 * 2.5, 4.0)) / GRID_M)) + 1):
@@ -346,7 +405,7 @@ def plan(wbt, defn, live=False):
     # unreadable node far from both changes nothing; a near one makes the plan suspect)
     unread = [dict(name=n, why=w, origin=o, dist_to_standpoint_m=round(min(math.hypot(o[0] - p[0], o[1] - p[1]) for p in (A, Bp)), 2))
               for n, w, o in failed]
-    return dict(truth=T, feasible=True, r_clear=r, z0=z0, z=z, moved_m=z - z0, side=s,
+    return dict(truth=T, feasible=True, r_clear=r, r_turn=r_turn, n_jambs=len(jambs), z0=z0, z=z, moved_m=z - z0, side=s,
                 A=[float(A[0]), float(A[1]), face(A)], B=[float(Bp[0]), float(Bp[1]), face(Bp)],
                 planned_rho=plan_rho, obstacles=[n for n, _ in obst], footprints_failed=unread)
 
