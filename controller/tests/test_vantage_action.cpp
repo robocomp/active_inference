@@ -138,7 +138,7 @@ int main()
     // (inside door_concept's 1.47-2.0 band), body left 5.05 m out (bedpilot2_P03).
     {
         const Eigen::Vector2f door(0.f, 0.f), vantage(0.f, 1.75f);
-        const float tol = 0.25f;                            // goal_threshold: the Place goal's tol_xy AND the held test's unit (2 tol)
+        const float tol = 0.25f;                            // goal_threshold: the Place goal's tol_xy AND the held test's tolerance
         std::vector<rc::policy::RouteWaypoint> goals;
         for (float y = 3.5f; y > 1.75f; y -= 0.5f) goals.push_back({Eigen::Vector2f(0.f, y), std::nullopt});
         goals.push_back({vantage, 1.5f});
@@ -150,7 +150,7 @@ int main()
             int index = vg;                                  // the latch: the route had arrived before the passage repositioned
             for (int cycle = 0; cycle < 400; ++cycle)
             {
-                const bool held = rc::vantage_held(body, door, vantage, 2.f * tol);
+                const bool held = rc::vantage_held(body, door, vantage, tol);
                 if (fixed) index = rc::vantage_rewind_index(index, vg, false, held);
                 const bool at_vantage = index >= vg;        // route_reached_vantage
                 if (at_vantage) { if (cycle > 0 and held) return {true, body}; continue; }   // at the vantage: the servo/policy take it from here
@@ -168,6 +168,8 @@ int main()
         CHECK(after.first);
         CHECK(rc::vantage_held(after.second, door, vantage, tol));        // termination: arrival (<= tol_xy) implies held, even at 1 tol
         CHECK((after.second - vantage).norm() <= tol + 1e-4f);
+        // at exactly tol (r = tol) included; strictly beyond rewinds:
+        CHECK(not rc::vantage_held(Eigen::Vector2f(0.f, 1.75f + 1.001f * tol), door, vantage, tol));
         // the implication for ANY pose inside the arrival disc, centre and axis arbitrary (Cauchy-Schwarz): sweep the disc
         for (const Eigen::Vector2f c : {Eigen::Vector2f(0.f, 0.f), Eigen::Vector2f(0.45f, -0.3f)})
             for (int k = 0; k < 360; ++k)
@@ -175,7 +177,6 @@ int main()
                 {
                     const Eigen::Vector2f p = vantage + r * Eigen::Vector2f(std::cos(k * 0.0174533f), std::sin(k * 0.0174533f));
                     CHECK(rc::vantage_held(p, c, vantage, tol));
-                    CHECK(rc::vantage_held(p, c, vantage, 2.f * tol));
                 }
         // no rewind when held, when the route has no vantage, or before it arrived
         CHECK(rc::vantage_rewind_index(vg, vg, false, true) == vg);

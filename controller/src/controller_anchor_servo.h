@@ -175,15 +175,18 @@ struct ReAimGoal { Eigen::Vector2f p_robot = Eigen::Vector2f::Zero(); float yaw_
     const Eigen::Vector2f d = vantage - door_centre;
     const float s_v = d.norm();
     if (s_v < 1e-6f) return true;   // the vantage IS the door centre: no axis to measure along
-    return (robot - door_centre).dot(d / s_v) <= s_v + arrival_tol;
+    // rewind only when STRICTLY beyond s_v + tol (the inequality's direction). Floating point only: arrival at |r-v| = tol exactly can round
+    // a hair past the bound, so the bound carries 4 float epsilons of its own magnitude (arithmetic slack, not a tuning choice).
+    const float bound = s_v + arrival_tol;
+    return (robot - door_centre).dot(d / s_v) <= bound + 4.f * std::numeric_limits<float>::epsilon() * bound;
 }
 
 // THE ROUTE'S PROGRESS AFTER THE BODY LEFT ITS VANTAGE (CD1 round 1; the one decision, so a mock can run it). A route that has reached its vantage
 // (index >= vantage_goals) while the body no longer holds it goes back to the vantage goal. TERMINATION: that goal is the point
 // door_route_vantage_ itself, handed to the policy as a Place goal with tol_xy = path_controller.goal_threshold() (controller_policy_drive.cpp
-// l.694), and the policy reports Arrived only inside tol_xy of it. The caller tests `vantage_held` with 2 tol_xy (the slack the cross's goal line
-// already uses, gp.past_m), so arrival (<= tol_xy, whatever the door centre or axis: (r-c).d = s_v + (r-v).d <= s_v + |r-v|) is strictly inside
-// the held region: no boundary flip-flop, no new number.
+// l.694), and the policy reports Arrived only inside tol_xy of it. The caller tests `vantage_held` with that same goal_threshold: arrival
+// (|r-v| <= tol, whatever the door centre or axis: (r-c).d = s_v + (r-v).d <= s_v + |r-v| <= s_v + tol) implies held, and the body rewinds only
+// when strictly beyond s_v + tol. No second tolerance; the float-epsilon slack in vantage_held only covers rounding at exact equality.
 [[nodiscard]] inline int vantage_rewind_index(int index, int vantage_goals, bool route_has_no_vantage, bool held)
 {
     if (route_has_no_vantage or vantage_goals <= 0 or index < vantage_goals or held) return index;

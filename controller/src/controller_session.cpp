@@ -3237,9 +3237,9 @@ bool ControllerSession::drive_door_route(const ControllerPlanningStep &step, rc:
     //   again, instead of "at the vantage" for ever with nothing driving (bedpilot2_P03: 8m31s).
     if (leg_has_route and door_route_active_ and door_route_leg_->through and not door_passage_.servo() and passage_door_centre_.has_value())
     {
-        // the pose the policy judges Arrived on (tracker_pose_), twice tol_xy of slack: see vantage_rewind_index
+        // the pose the policy judges Arrived on (tracker_pose_), the same goal_threshold as the arrival: see vantage_rewind_index
         const ControllerRobotPose &cp = tracker_pose_.has_value() ? *tracker_pose_ : step.robot_pose;
-        const bool held = rc::vantage_held(cp.pos, *passage_door_centre_, vantage, 2.f * path_controller.goal_threshold());
+        const bool held = rc::vantage_held(cp.pos, *passage_door_centre_, vantage, path_controller.goal_threshold());
         const int idx = rc::vantage_rewind_index(door_route_goal_index_, door_route_vantage_goals_, door_route_no_vantage_, held);
         if (idx != door_route_goal_index_)
         {
