@@ -565,7 +565,8 @@ def main(argv):
         # lines alone (x > DOOR_2) put a kitchen point east of x = -1.705 (CHAIR_1, -1.449) in the bathroom.
         x, y = float(argv[1]), float(argv[2])
         graph = {'room_1': 'room_1', 'room_3': 'room_2', 'room_2': 'room_3'}
-        polys = room_polygons()
+        import wbt_rooms as W
+        polys = room_polygons(W.WBT)   # the base world (WBT_PATH overrides); SC2 made wbt required by world_truth.rooms
         r = next((k for k, p in polys.items() if _point_in(p, (x, y))), None)
         print(graph.get(r, 'none')); return 0 if r else 1
     if cmd == 'choose_chair':
