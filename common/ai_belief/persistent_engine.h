@@ -380,6 +380,41 @@ inline bool same_physical_wall(const WallAnchor& a, const WallAnchor& b)
     return d2 <= wall_identity_chi2_gate(dof);
 }
 
+// ── WF1 round 2 (review I-B): the kept move of a capped update, modulo the body's symmetry group ─────────────────────────────────
+// A box's state (…, w, h, ψ) and its image (…, h, w, ψ + π/2) — the quarter turn TOGETHER WITH the w ↔ h relabel — are the same
+// body; so is ψ + π alone. A capped update keeps θ̂, and the honest second moment of the prior about it is taken against the image
+// of θ̄ the move actually reached: over the group elements g_k (ψ + k·period, the relabel for odd k when the model declares one),
+// the one with the smallest Mahalanobis distance (θ̂ − g_k θ̄)ᵀ (g_k P̄ g_kᵀ)⁻¹ (θ̂ − g_k θ̄). Returned: k, the move in θ̂'s labels and
+// whether the relabel applies (the caller then relabels P̄ and b̄ with it). No constant: the group is the model's.
+template <int N> struct KeptMove { int k = 0; bool relabel = false; Eigen::Matrix<double, N, 1> d = Eigen::Matrix<double, N, 1>::Zero(); double m2 = 0.0; };
+template <int N>
+KeptMove<N> kept_move(const Eigen::Matrix<double, N, 1>& theta_hat, const Eigen::Matrix<double, N, 1>& theta_bar,
+                      const Eigen::Matrix<double, N, N>& P_tt, int k_yaw, double period, const std::array<int, N>* quarter_perm)
+{
+    KeptMove<N> best;
+    best.m2 = std::numeric_limits<double>::infinity();
+    const int nk = k_yaw >= 0 ? std::max(1, int(std::lround(2.0 * M_PI / period))) : 1;
+    for (int k = 0; k < nk; ++k)
+    {
+        const bool relabel = quarter_perm != nullptr and (k % 2) == 1 and std::abs(period - 0.5 * M_PI) < 1e-12;
+        Eigen::Matrix<double, N, 1> img = theta_bar;
+        Eigen::Matrix<double, N, N> Pk = P_tt;
+        if (relabel)
+            for (int i = 0; i < N; ++i)
+            {
+                img(i) = theta_bar((*quarter_perm)[i]);
+                for (int j = 0; j < N; ++j) Pk(i, j) = P_tt((*quarter_perm)[i], (*quarter_perm)[j]);
+            }
+        if (k_yaw >= 0) img(k_yaw) += double(k) * period;
+        Eigen::Matrix<double, N, 1> d = theta_hat - img;
+        if (k_yaw >= 0) d(k_yaw) = std::remainder(d(k_yaw), 2.0 * M_PI);
+        const Eigen::LDLT<Eigen::Matrix<double, N, N>> ldlt(Pk);
+        const double m2 = d.dot(ldlt.solve(d));
+        if (std::isfinite(m2) and m2 < best.m2) { best.k = k; best.relabel = relabel; best.d = d; best.m2 = m2; }
+    }
+    return best;
+}
+
 namespace detail
 {
 // The move evidence of one update (F1 round 6c; round 7 A2: information form). The data of the update are a Gaussian factor on x
@@ -481,6 +516,9 @@ public:
     // model declares none). A capped update's kept move is reported modulo it (see update(), the capped covariance).
     static constexpr double kYawModePeriod = []{ if constexpr (requires { M::kYawModePeriod; }) return double(M::kYawModePeriod);
                                                   else return 2.0 * M_PI; }();
+    // round 2 (I-B): the θ permutation of the odd quarter turn (w ↔ h), when the model declares one (M::kQuarterPerm)
+    static constexpr const std::array<int, N>* quarter_perm()
+    { if constexpr (requires { M::kQuarterPerm; }) return &M::kQuarterPerm; else return nullptr; }
     using State = typename M::State;
     using Frame = typename M::Frame;
     using MatNf = Eigen::Matrix<float, N, N>;
@@ -1257,6 +1295,9 @@ public:
             undamped_checked = false;
         }
         last_gn_iters_ = steps; last_gn_converged_ = converged; last_lambda_ = lambda; last_gn_step_ = d_last;
+        // WF1 round 2 (review I-E): a capped update keeps θ̂ but not the latents' move — b stays at b̄, so the covariance it reports
+        // (the prior's second moment about the kept point, below) is about the same point as the mean.
+        if (not converged) b_post = x_bar.template tail<K>();
         State s = State::from_vec(theta.template cast<float>());
         m.apply_constraints(s);
         m.canonicalize(s);
@@ -1266,7 +1307,11 @@ public:
         // Step 4 at the returned θ (consistent: at θ + B b_post; restart: b̄), plus the last ACCEPTED step's outer product on θθ
         // (zero if none): a frame that stopped while still moving carries its last move as uncertainty. Unconverged: the prior
         // moment (F1 round 9 b, below).
+        // WF1 round 2 (review I-D): the information the posterior REPORTS may differ from the step's metric — a mixture factor steps with
+        // its EM majoriser (descent) but must not report more information than it has (the model's report curvature, when declared).
+        if constexpr (requires { m.set_report_curvature(true); }) m.set_report_curvature(true);
         build(theta_post, consistent ? b_post : b_);
+        if constexpr (requires { m.set_report_curvature(false); }) m.set_report_curvature(false);
         // The jump statistic's view of this update's data (learn_volatility, F1 round 7 A1): the data as a Gaussian factor on the
         // joint x, LINEARISED AT THE STAYED POSTERIOR MODE x̂ = (θ̂, b̂) — the Laplace point of the stayed evidence — and written as a
         // factor about x̄: information Λ̂ and gradient η̂ + Λ̂(x̂ − x̄). For data that are quadratic in x this is the factor at x̄ bit
@@ -1331,20 +1376,26 @@ public:
         // would be a threshold on the move that this covariance now states continuously.
         if (not converged)
         {
-            VecXd x_hat; x_hat << theta_post, (consistent ? b_post : b_);
-            VecXd dx = wrapped(x_hat - x_bar);
-            // Round 1 (review I3): yaw lives on a circle and, for a model with modes, within a mode cell. A yaw move larger than half
-            // the mode period is the same body in a neighbouring mode — which the model's discrete mode posterior carries (the
-            // four-face prior / front evidence), not the within-mode σ. So the yaw component of the move is taken modulo the period:
-            // |Δψ| ≤ period/2, and the reported within-mode variance grows by at most (period/2)² (π/4 for the countable's four faces).
-            // Derived from the mode structure, not a constant. bed_18 (P04): Δψ 2.4 rad → 0.83 rad, σ_ψ 2.9 → ≤ 1.0 rad.
-            if constexpr (kYaw >= 0) dx(kYaw) = std::remainder(dx(kYaw), kYawModePeriod);
-            // Round 1: on θ only. The latents' marginals are re-staged every frame (predict_latents replaces their variances), so a
-            // cross-covariance between them and θ from the kept move cannot be carried consistently: with the full joint ΔΔᵀ, four
-            // capped updates of S09 nightstand_13 (outline staged) left an indefinite joint P (latent diagonals −0.84, −3.4) and a
-            // re-seed. The kept move's honest spread is the instance's; the latents keep P̄.
+            // Round 2 (I-B, I-E): the latents are at b̄ (above), so the kept point is (θ̂, b̄) and the prior's second moment about it is
+            // P̄ + (θ̂ − g θ̄)(θ̂ − g θ̄)ᵀ on θθ, with g the symmetry image of θ̄ nearest θ̂ (kept_move): its relabel, when odd, carried to P̄
+            // and b̄ (the same permutation as a mode adoption). Round 1's "yaw modulo π/2 alone" left Δw, Δh as if no relabel had
+            // happened (review I-B); its comment's arithmetic was wrong too (remainder(2.4, π/2) = −0.74: bed_18's was a half turn).
+            const KeptMove<N> km = kept_move<N>(theta_post, x_bar.template head<N>(), P_bar.template topLeftCorner<N, N>(), kYaw,
+                                                 kYawModePeriod, quarter_perm());
             P_ = P_bar;
-            P_.template topLeftCorner<N, N>() += dx.template head<N>() * dx.template head<N>().transpose();
+            if (km.relabel)
+            {
+                std::array<int, N + K> full{};
+                for (int i = 0; i < N + K; ++i) full[i] = i;
+                for (const int off : {0, N + kCam, N + kL, N + kFc, N + kFL, N + kSc, N + kSL})
+                    for (int i = 0; i < N; ++i) full[off + i] = off + (*quarter_perm())[i];
+                for (int r = 0; r < N + K; ++r)
+                    for (int c = 0; c < N + K; ++c) P_(r, c) = P_bar(full[r], full[c]);
+                const VecKd bb = b_post, sp = sig_prev_;
+                for (int j = 0; j < K; ++j) { b_post(j) = bb(full[N + j] - N); sig_prev_(j) = sp(full[N + j] - N); }
+            }
+            P_.template topLeftCorner<N, N>() += km.d * km.d.transpose();
+            last_kept_move_k_ = km.k;
         }
         // Fix round 2 (N2): the attachment priors' ONE entry is committed only when this update absorbed it. An unconverged update
         // keeps P = P̄ (above), so the priors it carried in its energy are not in P; recording the wall as entered anyway lost them
@@ -2087,6 +2138,7 @@ private:
 
     MatJd P_ = MatJd::Zero();
     VecKd b_ = VecKd::Zero();
+    int last_kept_move_k_ = 0;   // round 2: the symmetry element of the last capped update's kept move (diagnostic)
     VecKd sig_prev_ = VecKd::Zero();                 // σ each latent was last predicted at (0 ⇒ the next predict is a new source)
     rc::ai::view::ChainLever lever_;
     Eigen::Matrix3d last_sigma_pose_ = Eigen::Matrix3d::Zero();

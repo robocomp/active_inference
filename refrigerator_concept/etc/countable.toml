@@ -136,9 +136,9 @@ SingletonInhibition = 1.0   # mutual-inhibition: a STRONGER refrigerator subtrac
 AI2WallPrecision = 400.0         # 1/m² at zero gap (back face → wall line)
 AI2WallReachM = 0.15             # gap scale (m) over which the flush hypothesis loses its weight
 WallFlushPrior = 0.0   # K1 refrigerator: manifest [prior.attachment] class_prior — commonly against a wall, not definitionally
-# ⚠ WF1 (flagged, needs a SOURCE): under the wall-attachment factor this is π = P(against a wall); 0 means NEVER attached, while the
-# manifest's own words are "commonly against a wall". A sourced value belongs in common/concept_manifest/refrigerator.concept.toml.
                         # holds it; was 0 (the fridge parent never assumed a wall), so front-only views felt no wall at all
+# ⚠ WF1 (flagged, needs a SOURCE): under the wall-attachment factor WallFlushPrior is π = P(against a wall); 0 means NEVER attached,
+# while the manifest's own words are "commonly against a wall". A sourced value belongs in common/concept_manifest/refrigerator.concept.toml.
 RoomAxisStdDeg = 3.0   # K1 refrigerator: the countable furniture prior (owner 2026-11-14), as for every countable class: an appliance is square to the room
 # WALL AS A COMPETING EXPLANATION (per-point mixture component) — the principled form of "don't detect a refrigerator
 # where a wall already is". NOT an exclusion zone: the room's already-inferred wall surface joins the SAME

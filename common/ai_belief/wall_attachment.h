@@ -99,7 +99,11 @@ struct RoomExtent { double area = 0.0, perimeter = 0.0; };   // area ≤ 0: unkn
 struct AttachmentPrior { double pi = 0.0, standoff_mean = 0.0, standoff_std = 0.05; };
 // (b) the object's back-face centre and its Jacobian in the object's state (2 × n_state), and the back face's width with its
 // Jacobian (1 × n_state; empty = the width is not a state variable). width 0 = the centre's point support.
-struct ObjectBack { Eigen::Vector2d p = Eigen::Vector2d::Zero(); Eigen::MatrixXd J; double width = 0.0; Eigen::RowVectorXd Jw; };
+// var_gap_rest (round 2, I-D): the variance of the back face's gap under everything EXCEPT this factor (the object's predicted
+// covariance through ∂g/∂x); > 0 makes the factor report the moment-matched information (Message::hess_report), else the PSD part of
+// its local curvature.
+struct ObjectBack { Eigen::Vector2d p = Eigen::Vector2d::Zero(); Eigen::MatrixXd J; double width = 0.0; Eigen::RowVectorXd Jw;
+                    double var_gap_rest = -1.0; };
 
 struct Message
 {
@@ -107,7 +111,10 @@ struct Message
     double energy = 0.0;            // −log of the mixture density (constant offsets included)
     Eigen::VectorXd grad;           // ∂E/∂x (n_state)
     Eigen::MatrixXd hess;           // the EM majoriser's curvature, PSD (n_state × n_state; see message()) — what the GN takes
-    Eigen::MatrixXd hess_exact;     // the energy's exact curvature (indefinite in general; diagnostics and tests)
+    Eigen::MatrixXd hess_exact;     // the energy's curvature in the factor's LOCAL coordinates (p, w): the Jacobians' own second
+                                    // derivatives (∂²p/∂ψ²) are dropped; indefinite in general (diagnostics, tests, the report fallback)
+    Eigen::MatrixXd hess_report;    // round 2 (I-D): the information the posterior REPORTS (see message()); may be negative along ∂g
+    double var_post_gap = -1.0;     // round 2: the moment-matched posterior variance of the gap it implies (when var_gap_rest > 0)
     double gap = 0.0, along = 0.0, res = 0.0, var = 0.0, S = 1.0, log_S = 0.0;   // diagnostics
 };
 
@@ -118,6 +125,7 @@ inline Message message(const WallSegment& w, const RoomExtent& room, const Attac
     m.grad = Eigen::VectorXd::Zero(ns);
     m.hess = Eigen::MatrixXd::Zero(ns, ns);
     m.hess_exact = Eigen::MatrixXd::Zero(ns, ns);
+    m.hess_report = Eigen::MatrixXd::Zero(ns, ns);
     const double pi = std::clamp(pr.pi, 0.0, 1.0);   // a probability's domain
     if (not (pi > 0.0)) return m;
     const Eigen::Vector2d ab = w.b - w.a;
@@ -188,6 +196,30 @@ inline Message message(const WallSegment& w, const RoomExtent& room, const Attac
     const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(0.5 * (Hneg + Hneg.transpose()));
     m.hess = m.r * (es.eigenvectors() * es.eigenvalues().cwiseMax(0.0).asDiagonal() * es.eigenvectors().transpose());
     m.hess_exact = m.r * Hneg - m.r * (1.0 - m.r) * (glog * glog.transpose());
+    // ── What the posterior REPORTS (round 2, review I-D). The majoriser above is the step's metric; it overstates the information by
+    // r(1 − r)∇log a∇log aᵀ (×2 in variance at r = ½), and beyond the inflection the exact curvature is negative (bimodal). The
+    // reported information is the one that makes the posterior's variance along the gap equal to the MOMENT-MATCHED variance of the
+    // two-component posterior: with everything else on the gap N(g; ĝ, V_r) (ĝ the gap here, V_r = var_gap_rest),
+    //   attached: N(ĝ; s̄, V_r + v)·πS/P → mean μ_a = (ĝ v + s̄ V_r)/(V_r + v), var V_a = V_r v/(V_r + v), weight w;
+    //   not:      (1 − πL/P)/A        → mean ĝ, var V_r, weight 1 − w;
+    //   V_post = w V_a + (1 − w) V_r + w(1 − w)(μ_a − ĝ)²,   λ = 1/V_post − 1/V_r  (along ∂g; negative when ambiguity widens it).
+    // Exact for a Gaussian rest and the segment's middle (wall_attachment_factor_test (7), quadrature). No information is reported
+    // along the wall (the support's term): dropping information never overstates it. No V_r ⇒ the PSD part of hess_exact.
+    if (ob.var_gap_rest > 0.0)
+    {
+        const double Vr = ob.var_gap_rest, v = m.var;
+        const double la_m = std::log(pi) - log_P + m.log_S - 0.5 * m.res * m.res / (Vr + v) - 0.5 * std::log(2.0 * M_PI * (Vr + v));
+        const double wa = std::isfinite(lf) ? 1.0 / (1.0 + std::exp(lf - la_m)) : 1.0;
+        const double Va = Vr * v / (Vr + v), dmu = (m.gap * v + pr.standoff_mean * Vr) / (Vr + v) - m.gap;
+        m.var_post_gap = wa * Va + (1.0 - wa) * Vr + wa * (1.0 - wa) * dmu * dmu;
+        const double lam = 1.0 / m.var_post_gap - 1.0 / Vr;
+        m.hess_report = lam * (Jg.transpose() * Jg);
+    }
+    else
+    {
+        const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> ee(0.5 * (m.hess_exact + m.hess_exact.transpose()));
+        m.hess_report = ee.eigenvectors() * ee.eigenvalues().cwiseMax(0.0).asDiagonal() * ee.eigenvectors().transpose();
+    }
     return m;
 }
 

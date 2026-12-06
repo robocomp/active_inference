@@ -404,8 +404,7 @@ float CountableBelief::two_sided_fraction(const CountableBeliefState& s, const C
 //     robot-pose error (the chain latent e) to make data fit a wall (RC1 B.2: 36 nats of pull bought e at 3σ).
 //   · π = 1 (the hood): "not this wall" is still π(1 − L_k/P) — attached to ANOTHER wall — so a hood staged at the wrong wall is not
 //     pinned to it.
-// ⚠ No room polygon (a fixture or a pre-CW1 dump that stages only a wall line): the square room on the staged wall (see the staging
-// below; round 1, review I1 — the first version's r = 1 there was an unbounded pull).
+// No room outline (a fixture or a pre-CW1 dump that stages only a wall line): no message (round 2, ruling c; see the staging below).
 // π = 0 (the refrigerator's class_prior): never attached. Before WF1 a π = 0 class still took the gap's weight two_sided·exp(−gap²/…).
 CountableBelief::Attachment CountableBelief::attachment(const CountableBeliefState& s, const CountableFrame& f) const
 {
@@ -423,27 +422,18 @@ CountableBelief::Attachment CountableBelief::attachment(const CountableBeliefSta
     pr.standoff_std = standoff ? double(params_.wall_standoff_std_m) : 1.0 / std::sqrt(double(params_.wall_precision));
     // (a) the staged wall's segment: the outline edge's endpoints moved onto the staged line (the line the wall latent δ is referred
     // to — its offset uncertainty is the engine's latent, offset_in_state), each with the corner stand-in σ (WallRef::sigma_m, flagged
-    // at its definition) isotropic.
-    // ⚠ NO OUTLINE (round 1, review I1; a fixture, or a dump recorded before CW1 staged the polygon): the room extent the factor needs
-    // is stated, not dropped — the SQUARE ROOM ON THE STAGED WALL: the segment of the wall's own length L (WallRef::length_m) centred
-    // at its line-prior reference point, area L², perimeter 4L. A flagged stand-in for the unknown outline (an L × L room is the
-    // least-informative rectangle the one known wall implies), bounded like any room: the energy never exceeds −log((1 − π/4)/L²).
-    // L unknown (≤ 0): no room is stated, and the factor sends no message (r = 0).
+    // at its definition) isotropic, and the room's extent (area, perimeter) from the same outline.
+    // WF1 round 2 (ruling c): NO OUTLINE ⇒ NO MESSAGE. The factor is bounded only by the room it is told about; a frame that stages a
+    // wall line without the outline it came from (a fixture, a dump recorded before CW1) has no room, so nothing is attached. Live
+    // stages the two together (CountableFitter::stage_room); replays of older dumps take `replay --outline`. Round 1's "square room on
+    // the staged wall" stand-in (A = L²) is removed. The same with an edge index outside the outline (no segment).
+    const std::size_t np = f.room_polygon.size();
+    if (np < 3 or f.wall.edge < 0 or std::size_t(f.wall.edge) >= np) return a;
     at::WallSegment w;
     const Eigen::Vector2d n = f.wall.n.cast<double>(), p0 = f.wall.p.cast<double>();
-    const Eigen::Vector2d t(-n.y(), n.x());
     const double var_end = double(f.wall.sigma_m) * double(f.wall.sigma_m);
     w.n = n; w.cov_a = w.cov_b = var_end * Eigen::Matrix2d::Identity(); w.offset_in_state = true;
     at::RoomExtent room;
-    {
-        const double L = double(f.wall.length_m);
-        const Eigen::Vector2d ref = wall_prior_of(f.wall).ref.cast<double>();
-        const Eigen::Vector2d c = p0 + (ref - p0).dot(t) * t;   // the reference point on the staged line
-        w.a = c - 0.5 * std::max(L, 0.0) * t; w.b = c + 0.5 * std::max(L, 0.0) * t;
-        if (L > 0.0) { room.area = L * L; room.perimeter = 4.0 * L; }
-    }
-    const std::size_t np = f.room_polygon.size();
-    if (np >= 3)
     {
         double area2 = 0.0, perim = 0.0;
         for (std::size_t k = 0; k < np; ++k)
@@ -453,13 +443,10 @@ CountableBelief::Attachment CountableBelief::attachment(const CountableBeliefSta
             perim += (q1 - q0).norm();
         }
         room.area = 0.5 * std::abs(area2); room.perimeter = perim;
-        if (f.wall.edge >= 0 and std::size_t(f.wall.edge) < np)
-        {
-            const Eigen::Vector2d e0 = f.room_polygon[std::size_t(f.wall.edge)].cast<double>();
-            const Eigen::Vector2d e1 = f.room_polygon[(std::size_t(f.wall.edge) + 1) % np].cast<double>();
-            w.a = e0 - (e0 - p0).dot(n) * n;
-            w.b = e1 - (e1 - p0).dot(n) * n;
-        }
+        const Eigen::Vector2d e0 = f.room_polygon[std::size_t(f.wall.edge)].cast<double>();
+        const Eigen::Vector2d e1 = f.room_polygon[(std::size_t(f.wall.edge) + 1) % np].cast<double>();
+        w.a = e0 - (e0 - p0).dot(n) * n;
+        w.b = e1 - (e1 - p0).dot(n) * n;
     }
     // (b) the object's back-face centre (the state's +Y face) and its Jacobian in θ = (cx, cy, H, w, h, yaw), exact
     at::ObjectBack ob;
@@ -471,10 +458,16 @@ CountableBelief::Attachment CountableBelief::attachment(const CountableBeliefSta
     ob.J(0, 5) = -hh * cy;  ob.J(1, 5) = -hh * sy;
     ob.width = double(s.w);                                  // the back face's width: the state's w (index 3)
     ob.Jw = Eigen::RowVectorXd::Zero(6); ob.Jw(3) = 1.0;
+    {   // round 2 (I-D): the gap's variance under everything but this factor — the predicted covariance (the engine sets it before
+        // the update; P̄ on the first one), through ∂g/∂θ. ⚠ The wall latent's own offset variance (≤ the corner σ²) is not added.
+        const Eigen::RowVectorXd Jg = n.transpose() * ob.J;
+        ob.var_gap_rest = (Jg * Sigma_.cast<double>() * Jg.transpose())(0, 0);
+    }
     const at::Message m = at::message(w, room, pr, ob);
     a.r = m.r; a.energy = m.energy; a.res = m.res; a.var = m.var; a.S = m.S;
     a.grad = m.grad.cast<float>();
     a.hess = m.hess.cast<float>();
+    a.hess_report = m.hess_report.cast<float>();
     return a;
 }
 
@@ -964,6 +957,8 @@ WallRef CountableBelief::true_wall(const WallRef& w) const
 //    only for a class declaring no stand-off; every class on this binary (bed, nightstand, toilet) declares one, so it is
 //    deleted. A class without a stand-off gets the old flush form once (mean 0, precision wall_precision) and no no-cross.
 //    The legacy path keeps its own no-cross hinge (wall_no_cross_precision).
+void CountableEngineModel::set_report_curvature(bool on) const { b->report_curvature_ = on; }
+
 void CountableEngineModel::accumulate_wall_prior(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
 {
     const CountableBeliefParams& P = b->params_;
@@ -971,7 +966,8 @@ void CountableEngineModel::accumulate_wall_prior(const State& s, const Frame& f,
     if (not b->size_prior_off_ and P.wall_precision > 0.0f)
     {   // WF1: the attachment mixture (CountableBelief::attachment): −log of {attached, free}, its Gauss–Newton form
         const CountableBelief::Attachment at = b->attachment(s, f);   // the factor's message: energy, gradient, GN Hessian
-        Id.noalias() += at.hess;
+        // round 2 (I-D): the GN steps with the EM majoriser (at.hess); the posterior reports the moment-matched gap information
+        Id.noalias() += b->report_curvature_ ? at.hess_report : at.hess;
         bd.noalias() += -at.grad;
         if (E) *E += at.energy;
     }
@@ -1318,6 +1314,7 @@ float CountableBelief::update_persistent_cycle(const CountableFrame& frame)
     // The camera mixture's wall component reads the wall shifted by the wall latent's current mean (F1.4, option A); WD1: and
     // turned by its direction mean (the door-clearance prior reads the same wall).
     point_wall_ = true_wall(frame.wall);
+    point_polygon_ = frame.room_polygon;
     // WD1 fix round 3 (birth): the four-face mode prior on the BIRTH seed, before the first update's GN. A seed born from a free
     // placement takes the cloud's principal axis, a quarter turn off on a near-square footprint as often as not; the first update's
     // GN does not cross between modes (a quarter turn is a different basin), so the prior that decides the face toward the wall
@@ -1388,14 +1385,9 @@ FootprintMoment CountableBelief::footprint_moment(const std::vector<Eigen::Vecto
 // camera-facing faces and never scores the back one, so for a wall-flush bed viewed head-on it emits
 // nothing at all. See [[bed-door-clearance-prior]].
 //
-// Per candidate mode k: how much its door direction points INTO the room, measured against the wall's inward
-// normal, scaled by how strongly we believe this bed is flush against that wall in the first place:
-//
-//     logprior_k = gain · flush_weight · (front_dir_k · wall_inward_normal)
-//
-// (front_dir·n) ∈ [−1,1] is +1 for a door facing straight into the room and −1 for one facing into the wall.
-// flush_weight is the EXISTING {flush, free-standing} mixture weight, so a genuine mid-room bed finds no
-// wall in range, the weight decays to 0, and the prior vanishes on its own — continuous, no proximity gate.
+// Per candidate mode k (WF1 round 2): the wall-attachment factor's log density of that mode's back face (see below) — the back on
+// the wall at the stand-off is the attached density, any other face toward the wall the alternative's. A mid-room bed: every mode
+// gets the alternative, and the prior vanishes on its own — continuous, no proximity gate.
 //
 // ★This is a PRIOR, not evidence: it is recomputed from current geometry wherever the mode is scored and is
 // never accumulated into front_acc_. Adding it per cycle would be the same static-evidence repetition that has
@@ -1408,50 +1400,29 @@ std::array<float, 4> CountableBelief::door_clearance_logprior() const
         return lp;                                   // no room polygon ⇒ nothing to say about clearance
     constexpr float kHalfPi = 0.5f * static_cast<float>(M_PI);
     const auto wrap = [](float a) { return std::remainder(a, 2.0f * static_cast<float>(M_PI)); };
-    // ★FOUR FACES (WD1 fix round 3; controller ruling under the owner's 12-03 "any face parallel"; since WD3 there is no parallel
-    // term at all, and the room-axis prior is 4-fold). Nothing else says which face is toward the wall, so this prior does, over all
-    // FOUR modes: mode k is the body turned
-    // k·π/2 (its w ↔ h relabelled on the quarter turns: the SAME box, apply_mode_rotation), and its door faces front_k:
-    //     lp_k = gain · weight · (front_k · n),   weight = π · f,
-    // i.e. the categorical over which face is toward the wall: BACK (front_k·n = +1, the CB1 mass), FRONT (−1, the clearance
-    // factor's penalty) and the two SIDES (front_k·n = 0: the neutral mass, between the two, of the same cosine — no new constant).
-    // The class p_against_wall (π, [prior.placement]; a class without one keeps f) and the clearance gain are the existing ones.
-    // Before this round (CB1, 11-27) lp[1] = lp[3] = 0 and only {held, half-turn} were scored, because the old parallel residual's
-    // side-on MAXIMUM decided the quarter turn; since the ruling (and WD3's removal of the term) nothing else does.
-    // f is the continuous proximity of the body to the staged wall: the largest flush weight over the four modes' back faces
-    // (CB1 took it over the held mode and its half-turn), recomputed from the CURRENT pose; → 0 mid-room, so a free-standing body
-    // gets no wall-derived preference among the four (no gate).
-    // ⚠ WF1 round 1 (review I2, measured, NOT adopted): this proximity is not the attachment factor's r — two attachment weights
-    // remain, flagged. Weighting the mode prior by max_k r_k (π inside r) was run in-sample twice (S01–S12, the world's outline
-    // staged, today's staging; task-WF1-report Round 1): with the capped update's ΔΔᵀ on the full joint it made chairs WORSE (NEES reg
-    // 72 → 141, yaw rms 22° → 39°); with ΔΔᵀ on θ only (the committed engine) slightly BETTER (75 vs 87; |yaw err| > 1 rad 2 vs 5) — a
-    // sign that flips with a few chairs' mode decisions — and it broke the bed_1 replay pin (objects_replay1, no outline: the square-
-    // room fallback; final |cy − truth| 0.04 → 4.28 m). The reach scale here is not derived; replacing it needs the mode decision
-    // modelled with the outline it reads, not a swap of weights.
-    const auto flush_of = [&](const CountableBeliefState& st)
-    {
-        const float rel = (back_centre(st) - point_wall_.p).dot(point_wall_.n) / std::max(1e-3f, params_.wall_reach_m);
-        return std::exp(-rel * rel);                 // same mixture weight the wall-flush factor uses
-    };
-    float flush = 0.0f;
+    // ★FOUR FACES (WD1 fix round 3). Mode k is the body turned k·π/2 (its w ↔ h relabelled on the quarter turns: the SAME box,
+    // apply_mode_rotation); which of its faces is the BACK is what the modes differ in.
+    // ★WF1 round 2 (review I-A, ruling): ONE coupling, ONE weight. The mode's log prior is the wall-attachment factor's log density of
+    // THAT mode's back face — the same factor, segment, room extent and π the wall prior enters (CountableBelief::attachment):
+    //     lp_k = −E_k + E_0,   E_k = −log(π S_k N(g_k; s̄, σ_s²)/P + (1 − π L/P)/A)   (the mixture's energy at mode k's back face),
+    // in nats, π entering once (inside the mixture). A mode whose back face rests on the segment at the stand-off gets the attached
+    // density; every other mode — front to the wall, a side to it, or a back past a stub's end — the alternative's 1/A, equally. So a
+    // free-standing body and a body beside a stub's extension get no preference (S → 0, the RC1 B.2 case), and nothing here has a reach
+    // scale. Before: gain·π·max_k exp(−(gap_k/reach)²)·cos(front_k, n) on the infinite staged line, reach = AI2WallReachM (0.15 m, hand-set).
+    // door_clearance_gain is read only as the on/off switch it is in the fixtures (> 0 on); its magnitude no longer scales nats (flagged).
+    // No outline staged (point_polygon_ empty): the factor sends no message — no mode preference from the wall.
+    CountableFrame wf;
+    wf.wall = point_wall_;
+    wf.room_polygon = point_polygon_;
+    std::array<double, 4> E{0.0, 0.0, 0.0, 0.0};
     for (int k = 0; k < 4; ++k)
     {
         CountableBeliefState st = state_;
         st.yaw = wrap(state_.yaw + static_cast<float>(k) * kHalfPi);
         if (k % 2) std::swap(st.w, st.h);
-        flush = std::max(flush, flush_of(st));
+        E[std::size_t(k)] = attachment(st, wf).energy;
     }
-    const float pi = params_.placement_p_against_wall;
-    const float weight = pi >= 0.0f ? pi * flush : flush;
-    const float g = params_.door_clearance_gain * weight;
-    // front_k: the held front (door = local −Y) turned by k·π/2; the half-turn is exactly −front_0 and the quarter turns ±its
-    // perpendicular, written so that lp[2] = −lp[0] and lp[3] = −lp[1] with no rounding asymmetry
-    const Eigen::Vector2f front_dir(std::sin(state_.yaw), -std::cos(state_.yaw));
-    const Eigen::Vector2f front_q(-front_dir.y(), front_dir.x());   // front turned by +π/2
-    lp[0] = g * front_dir.dot(point_wall_.n);
-    lp[1] = g * front_q.dot(point_wall_.n);
-    lp[2] = -lp[0];
-    lp[3] = -lp[1];
+    for (int k = 0; k < 4; ++k) lp[std::size_t(k)] = static_cast<float>(E[0] - E[std::size_t(k)]);
     return lp;
 }
 

@@ -95,7 +95,14 @@ int main()
         e.P_for_test().row(0).setZero(); e.P_for_test().col(0).setZero();
         e.P_for_test()(0, 0) = 0.30 * 0.30;
         m.set_covariance(e.Sigma_theta());
+        const auto b_before = e.latent_mean();
         e.update(m, f0, cam_latents());
+        // WF1 round 2 (review I-E): the capped update keeps θ̂ but not the latents' move: b stays at b̄ (the predicted one, which with
+        // no process noise between the two updates is the value before), so P (the prior's moment about the kept point) and the mean
+        // are about the same point
+        const double db = (e.latent_mean() - b_before).cwiseAbs().maxCoeff();
+        std::printf("  capped: latents |b - b_bar| max %.3g\n", db);
+        CHECK(db <= 1e-9);
         const double cx = double(m.state().cx), sd = std::sqrt(e.P()(0, 0)), sdp = std::sqrt(double(e.dbg_Pbar_tt()(0, 0)));
         std::printf("  one step then the cap: cx 1.2500 -> %.4f (gn %d, converged %d), sigma_cx %.4f -> %.4f\n", cx, e.last_gn_iters(),
                     int(e.last_gn_converged()), sdp, sd);
@@ -146,7 +153,7 @@ int main()
     //     (persistent_engine.h): with the four-face period (π/2) the reported yaw variance grows by at most (π/4)² whatever the move;
     //     with no declared modes (2π) by the move itself. Same frame, same seed yaw 1.0 rad off the data, capped after 5 steps. The
     //     toy's capped moves stay inside a quarter turn (0.57 rad here), so this pins the bound and the agreement below it; the
-    //     discriminating case is bed_18 (P04 replay: Δψ 2.4 rad → σ_ψ 2.9 rad before, ≤ 1.0 rad now — the report's table).
+    //     group rule itself (the quarter turn WITH the w ↔ h relabel, round 2) is tested on a non-square class in (5).
     {
         constexpr float kYawOff = 1.0f;
         struct YawR { double dyaw, sdy, sdyp; bool conv; };
@@ -172,6 +179,34 @@ int main()
         CHECK(not a.conv and not b.conv);
         CHECK(b.sdy <= bound + 1e-6);
         CHECK(std::abs(std::remainder(a.dyaw, M_PI / 2.0)) > M_PI / 4.0 - 1e-9 or std::abs(a.sdy - b.sdy) <= 1e-9);   // agree below a quarter
+    }
+    // (5) WF1 round 2 (review I-B): the kept move modulo the BODY's symmetry group (rc::ai::engine::kept_move), on a NON-square class
+    //     (a bed-like 1.4 × 2.0 box, P̄ σ (0.3, 0.3, 0.1, 0.2, 0.2, 0.6)). The truth here is geometry: (a) a θ̂ that is the SAME box as θ̄
+    //     quarter-turned and relabelled (w ↔ h, ψ + π/2 − 0.07): the move is the 0.07 rad, not a 0.6 m extent change — round 1's yaw-only
+    //     modulo reported Δw = +0.6, Δh = −0.6; (b) a θ̂ physically turned by 1.5 rad WITHOUT the relabel (a different box): the element is
+    //     the identity and the move is the full 1.5 rad; (c) a half turn alone (ψ + π − 0.1, ψ's own symmetry): the 0.1.
+    {
+        using V6 = Eigen::Matrix<double, 6, 1>;
+        Eigen::Matrix<double, 6, 6> Pt = Eigen::Matrix<double, 6, 6>::Zero();
+        const V6 sd = (V6() << 0.3, 0.3, 0.1, 0.2, 0.2, 0.6).finished();
+        Pt.diagonal() = sd.cwiseProduct(sd);
+        const std::array<int, 6> perm{0, 1, 2, 4, 3, 5};
+        const V6 bar = (V6() << 0.0, 0.0, 0.5, 1.4, 2.0, 0.1).finished();
+        const V6 hat_a = (V6() << 0.02, -0.01, 0.5, 2.0, 1.4, 0.1 + M_PI / 2.0 - 0.07).finished();
+        const V6 hat_b = (V6() << 0.0, 0.0, 0.5, 1.4, 2.0, 0.1 + 1.5).finished();
+        const V6 hat_c = (V6() << 0.0, 0.0, 0.5, 1.4, 2.0, 0.1 + M_PI - 0.1).finished();
+        const auto a = rc::ai::engine::kept_move<6>(hat_a, bar, Pt, 5, M_PI / 2.0, &perm);
+        const auto b = rc::ai::engine::kept_move<6>(hat_b, bar, Pt, 5, M_PI / 2.0, &perm);
+        const auto c = rc::ai::engine::kept_move<6>(hat_c, bar, Pt, 5, M_PI / 2.0, &perm);
+        // round 1's rule on (a): ψ alone modulo π/2, w and h as if no relabel
+        const double r1_dw = hat_a(3) - bar(3), r1_dh = hat_a(4) - bar(4), r1_dyaw = std::remainder(hat_a(5) - bar(5), M_PI / 2.0);
+        std::printf("  (5) symmetry group: (a) relabelled quarter turn -> k %d, relabel %d, d = (%.2f %.2f %.2f %.2f %.2f %.3f) [round 1: dw %.1f dh %.1f dyaw %.3f]; "
+                    "(b) turned box -> k %d, dyaw %.3f; (c) half turn -> k %d, dyaw %.3f\n", a.k, int(a.relabel), a.d(0), a.d(1), a.d(2), a.d(3),
+                    a.d(4), a.d(5), r1_dw, r1_dh, r1_dyaw, b.k, b.d(5), c.k, c.d(5));
+        CHECK(a.k == 1 and a.relabel and std::abs(a.d(3)) < 1e-12 and std::abs(a.d(4)) < 1e-12 and std::abs(a.d(5) + 0.07) < 1e-9);
+        CHECK(std::abs(r1_dw) > 0.5);                          // the defect round 1 had (the test bites)
+        CHECK(b.k == 0 and std::abs(b.d(5) - 1.5) < 1e-9);
+        CHECK(c.k == 2 and not c.relabel and std::abs(c.d(5) + 0.1) < 1e-9);
     }
     std::printf(bad ? "engine_cap_cov_test: %d FAILED\n" : "engine_cap_cov_test: OK\n", bad);
     return bad != 0;

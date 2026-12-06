@@ -2,11 +2,13 @@
 # WF1 round 1 (review I1): S01–S12 first-visit dumps carry NO room outline (recorded before CW1 staged it). This writes, per dump, the
 # wbt room outline of the visit in the dump's published room frame (aba_geometry.Frames at the visit's t_out, the transform
 # first_visit_nees.py maps the truth with), one "x y" per line, for `replay --outline FILE` (COUNTERFACTUAL: the world's outline
-# stands in for the room_concept outline the live agent would have staged). Run: python3 -I wf1_outlines.py OUT_DIR
+# stands in for the room_concept outline the live agent would have staged). Run: python3 -I wf1_outlines.py OUT_DIR [CROSSING_DIR]
 import sys, os
-sys.path.insert(0, '/home/pbustos/robocomp/components/active_inference.worktrees/shared-engine/room_concept/estimation_scripts/scripts')
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, '..', '..', '..', 'room_concept', 'estimation_scripts', 'scripts'))
 import first_visit_nees as F, aba_geometry as G
-CROSS = '/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing'
+# the tour runs (S01–S12): argv[2], else the scorer's own default location
+CROSS = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(F.__file__), '..', 'crossing')
 OUT = sys.argv[1]
 polys = G.room_polygons(F.DEFAULT_WBT)
 cap = {}

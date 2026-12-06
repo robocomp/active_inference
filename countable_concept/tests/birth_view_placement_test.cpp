@@ -43,8 +43,10 @@ constexpr float kZed = 0.0325f + 0.945f;   // ROBOT_GEOMETRY.md: the ZED above t
 // The wall: y = 0, normal +y into the room; along it is −x (t = (−n.y, n.x)).
 rc::WallRef the_wall()
 {
-    rc::WallRef w; w.ok = true; w.p = {0.f, 0.f}; w.n = {0.f, 1.f}; w.length_m = 6.f; w.sigma_m = 0.02f; return w;
+    rc::WallRef w; w.ok = true; w.p = {0.f, 0.f}; w.n = {0.f, 1.f}; w.length_m = 6.f; w.sigma_m = 0.02f; w.room = 1; w.edge = 0; return w;
 }
+// WF1 round 2: the room the wall belongs to (edge 0 = the wall y = 0, the room at y > 0), staged with it as production does
+const std::vector<Eigen::Vector2f> kRoom6{{-3.f, 0.f}, {3.f, 0.f}, {3.f, 6.f}, {-3.f, 6.f}};
 float back_to_wall_yaw(const rc::WallRef& w) { return std::atan2(w.n.x(), -w.n.y()); }   // as rc::birth_footprint
 
 // A synthetic first view: the hits of rays from `cam` through a grid over the body's bounding box (the mask's silhouette) on the
@@ -238,7 +240,7 @@ int main()
                                        std::remainder(yaw_w + yaw_off, float(2.0 * M_PI))};
             rc::CountableBelief b(s, p);
             b.set_room_interior({0.f, 3.f});
-            b.set_frame_wall_for_test(wall);
+            b.set_frame_wall_for_test(wall, kRoom6);
             return b;
         };
         const auto back_dot = [&](const rc::CountableBelief& b)
@@ -260,14 +262,16 @@ int main()
                                              std::remainder(yaw_w + 0.5f * float(M_PI), float(2.0 * M_PI))};
             rc::CountableBelief b(s, p);
             b.set_room_interior({0.f, 3.f});
-            b.set_frame_wall_for_test(wall);
+            b.set_frame_wall_for_test(wall, kRoom6);
             const auto lp = b.door_clearance_logprior();
             const auto ls = b.size_label_logprior();
             const auto ml = b.mode_logprior();
             std::printf("  (c) side-on chair 5 cm off the wall: lp [%.3g %.3g %.3g %.3g], size-label [%.3g %.3g]", lp[0], lp[1], lp[2], lp[3], ls[1], ls[3]);
             const int kb = int(std::distance(ml.begin(), std::max_element(ml.begin(), ml.end())));
-            CHECK(std::abs(lp[0]) < 1e-5f and std::abs(lp[2]) < 1e-5f);      // the side faces the wall: the held pair is neutral
-            CHECK(std::abs(lp[1] + lp[3]) < 1e-6f and std::max(lp[1], lp[3]) > 0.f);   // one quarter turn puts the back to the wall
+            // WF1 round 2: lp_k = E_0 − E_k (the attachment factor per mode). The held side-on mode and its half turn put no back face on the
+            // wall (both the alternative's density: equal); ONE quarter turn puts the back on it and is the only preferred mode.
+            CHECK(std::abs(lp[0]) < 1e-5f and std::abs(lp[2]) < 1e-5f);
+            CHECK(std::max(lp[1], lp[3]) > 0.f and std::min(lp[1], lp[3]) < 1e-5f);
             const bool turned = b.resolve_front_geometric();
             std::printf(" -> mode %d, back.(-n) %.2f\n", kb, back_dot(b));
             // the chair's class footprint makes the relabel free here (size-label 0, printed), so the back-to-wall turn wins
@@ -283,10 +287,10 @@ int main()
             rc::CountableBeliefState s{0.f, gap0 + 0.5f * d_bar, H_bar, w_bar, d_bar, std::remainder(yaw_w + float(M_PI), float(2.0 * M_PI))};
             rc::CountableBelief b(s, q);
             b.set_room_interior({0.f, 3.f});
-            b.set_frame_wall_for_test(wall);
+            b.set_frame_wall_for_test(wall, kRoom6);
             const auto lp = b.door_clearance_logprior();
             std::printf("  (c) born-free chair now at the wall, held 180 deg wrong: lp [%.3g %.3g %.3g %.3g]", lp[0], lp[1], lp[2], lp[3]);
-            CHECK(lp[2] > 0.f and lp[0] < 0.f);
+            CHECK(lp[2] > 0.f and lp[2] > lp[1] and lp[2] > lp[3]);   // WF1 r2: the half turn puts the back on the wall
             CHECK(b.resolve_front_geometric());
             std::printf(" -> back.(-n) %.2f\n", back_dot(b));
             CHECK(back_dot(b) > 0.99f);
@@ -312,7 +316,9 @@ int main()
             CHECK(mono);
             CHECK(last < 1e-6f);
         }
-        {   // a body held correctly: no placement declared (−1) gives BASE's gain·f·cos, π gives π times it (ω = π·f)
+        {   // a body held correctly (WF1 round 2, review I-A): lp_k = E_0 − E_k, E_k the wall-attachment factor's energy at mode k's back
+            // face (π, the stand-off, the segment, the room) — one coupling, one weight, π once. No placement declared and WallFlushPrior
+            // 0, or π = 0: no attached component, lp ≡ 0.
             for (const float pi : {-1.0f, 0.5f, 1.0f, 0.0f})
             {
                 rc::CountableBeliefParams q = p;
@@ -321,19 +327,24 @@ int main()
                 rc::CountableBeliefState s{0.f, g + 0.5f * d_bar, H_bar, w_bar, d_bar, yaw_w};
                 rc::CountableBelief b(s, q);
                 b.set_room_interior({0.f, 3.f});
-                b.set_frame_wall_for_test(wall);
+                b.set_frame_wall_for_test(wall, kRoom6);
                 const auto lp = b.door_clearance_logprior();
-                const float rel = g / q.wall_reach_m, f = std::exp(-rel * rel);
+                rc::CountableFrame wf; wf.wall = wall; wf.room_polygon = kRoom6;
                 float worst = 0.f;
+                double E0 = 0.0;
                 for (int k = 0; k < 4; ++k)
                 {
-                    const float psi = std::remainder(s.yaw + float(k) * float(M_PI_2), float(2.0 * M_PI));
-                    const float base = (k % 2 ? 0.f : 1.f) * (pi >= 0.f ? pi : 1.f) * q.door_clearance_gain * f
-                                       * Eigen::Vector2f(std::sin(psi), -std::cos(psi)).dot(wall.n);
-                    worst = std::max(worst, std::abs(lp[std::size_t(k)] - base));
+                    rc::CountableBeliefState st = s;
+                    st.yaw = std::remainder(s.yaw + float(k) * float(M_PI_2), float(2.0 * M_PI));
+                    if (k % 2) std::swap(st.w, st.h);
+                    const double Ek = b.attachment(st, wf).energy;
+                    if (k == 0) E0 = Ek;
+                    worst = std::max(worst, std::abs(lp[std::size_t(k)] - float(E0 - Ek)));
                 }
-                std::printf("  (c) held correctly, pi %.1f: |lp - BASE| max %.2e\n", pi, worst);
-                CHECK(worst <= 1e-6f);
+                std::printf("  (c) held correctly, pi %.1f: lp (%.3f %.3f %.3f %.3f), |lp - (E_0 - E_k)| max %.2e\n", pi, lp[0], lp[1], lp[2], lp[3], worst);
+                CHECK(worst <= 1e-5f);
+                if (not (pi > 0.f)) CHECK(lp[0] == 0.f and lp[1] == 0.f and lp[2] == 0.f and lp[3] == 0.f);
+                else CHECK(lp[0] > lp[1] and lp[0] > lp[2] and lp[0] > lp[3]);   // the back on the wall is the preferred face
             }
         }
     }

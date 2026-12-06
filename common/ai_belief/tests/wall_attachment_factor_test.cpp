@@ -121,6 +121,44 @@ int main()
         std::printf("      deep tail (0.6–1.4 m past the end): message finite %d\n", int(finite));
         CHECK(finite);
     }
+    // (7) round 2 (review I-D): the REPORTED variance along the gap is the true posterior's (≥ it, never less). A long wall (S = 1 at
+    //     its middle), everything else on the gap N(g; g0, V_r), the factor's mixture as the likelihood; the true posterior variance by
+    //     quadrature. Gaps from the stand-off to past the exact curvature's inflection, rest σ from σ_s to 3σ_s, including r ≈ ½.
+    {
+        WallSegment wl; wl.a = {-5.0, 0.0}; wl.b = {5.0, 0.0}; wl.n = {0.0, 1.0}; wl.cov_a = wl.cov_b = 0.02 * 0.02 * Eigen::Matrix2d::Identity();
+        const RoomExtent rm{20.0, 18.0};
+        double worst_under = 0.0, worst_rel = 0.0, r_half = 1.0;
+        int n_cases = 0;
+        for (const double pi_c : {0.5, 0.05})
+            for (const double k_rest : {1.0, 3.0})
+                for (const double g0 : {0.05, 0.10, 0.15, 0.20, 0.30})
+                {
+                    const AttachmentPrior pr2{pi_c, 0.05, 0.05};
+                    const double Vr = (k_rest * 0.05) * (k_rest * 0.05);
+                    ObjectBack ob; ob.p = {0.0, g0}; ob.J = Eigen::MatrixXd::Identity(2, 2); ob.var_gap_rest = Vr;
+                    const Message m = message(wl, rm, pr2, ob);
+                    const double v_rep = 1.0 / (1.0 / Vr + m.hess_report(1, 1));
+                    // quadrature of N(g; g0, Vr)·[π/P N(g; s̄, v) + (1 − πL/P)/A] (S = 1 at the middle, 10 m of 18 m perimeter)
+                    double z = 0.0, m1 = 0.0, m2 = 0.0;
+                    for (int i = -40000; i <= 40000; ++i)
+                    {
+                        const double g = g0 + 12.0 * std::sqrt(Vr) * double(i) / 40000.0;
+                        const double pr = std::exp(-0.5 * (g - g0) * (g - g0) / Vr);
+                        const double lik = pi_c / rm.perimeter * std::exp(-0.5 * (g - 0.05) * (g - 0.05) / 0.0025) / std::sqrt(2.0 * M_PI * 0.0025)
+                                         + (1.0 - pi_c * 10.0 / rm.perimeter) / rm.area;
+                        z += pr * lik; m1 += pr * lik * g; m2 += pr * lik * g * g;
+                    }
+                    const double mean = m1 / z, v_true = m2 / z - mean * mean;
+                    worst_under = std::max(worst_under, (v_true - v_rep) / v_true);
+                    worst_rel = std::max(worst_rel, std::abs(v_rep - v_true) / v_true);
+                    if (std::abs(m.r - 0.5) < std::abs(r_half - 0.5)) r_half = m.r;
+                    ++n_cases;
+                }
+        std::printf("  (7) reported gap variance vs quadrature, %d cases (r nearest 1/2: %.3f): worst |rel| %.2e, worst under-report %.2e\n",
+                    n_cases, r_half, worst_rel, worst_under);
+        CHECK(worst_under <= 1e-4);        // never reports less variance than the posterior has (quadrature resolution)
+        CHECK(std::abs(r_half - 0.5) < 0.15);
+    }
     std::printf(bad ? "wall_attachment_factor_test: %d FAILED\n" : "wall_attachment_factor_test: OK\n", bad);
     return bad != 0;
 }

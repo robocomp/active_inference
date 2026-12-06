@@ -187,6 +187,9 @@ void SpecificWorker::run_instance_tracker()
     // WF1 round 1 (review I3): the assignment cost is the detection's negative log-likelihood under each instance, ½(m² + ln|S|) — the
     // association's own model — not the raw m², under which a wide instance (a capped update's honest P̄ + ΔΔᵀ) out-bids a settled
     // neighbour for the neighbour's detections because it is wide (wall_attachment_test (f)). The gate stays m² ≤ 9.
+    // ⚠ (re-review M6) the tracker's documented mixed scale: a track not yet ai2_initialized has no covariance and is costed by the
+    // metric fallback r² ≥ 0, while a cov-bearing track's NLL can be negative, so on a contested detection every initialised track
+    // outranks an uninitialised one. An instance is uninitialised only until its first fit (one cycle), so this is transient.
     tp.nll_cost         = true;
     tp.look_acf = &cfg_.look_acf;     // ET1: births on N_eff under the measured detector ACF
     tp.scene    = &clocks_.scene;     // ... with intervals through the current scene-time mapping

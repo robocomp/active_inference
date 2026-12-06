@@ -1167,6 +1167,13 @@ inline bool beam_ray_term(std::span<const BeamPart> parts, std::span<const doubl
                 const double ph = phi_s(e.s);
                 if (sig) sig->push_back(e.piece);
                 if (ph == 0.0) continue;   // underflow: the term and all its derivatives are exactly 0
+                // WF1 round 2 (review I-E, the real source of the indefinite joint P): a hit is a DOWN-crossing of the level, so its density
+                // along the ray is φ_σ(s)·(−∂_t s)⁺ (Rice), not φ_σ(s)·(−∂_t s). On a panel ∂_t s is meant to be negative, but at its ends and
+                // on the parts' corners it reaches small positive values; the signed form then put NEGATIVE mass into A, B and π_rule (−3e-9
+                // … −1.3e-6 on S09 nightstand_13), r_member = m·A/p went negative, and one ray's −2.9e-4·J̄J̄ᵀ/V (V 0.018, |J̄| ~ 15 through the
+                // chain lever) gave the LiDAR channel an eigenvalue −3.6 — the joint P lost definiteness once a capped update's ΔΔᵀ widened
+                // the latent it lay along. Up-crossing nodes add nothing (and their derivatives are those of the zero side).
+                if (not (e.st < 0.0)) continue;
                 const double mu = -e.st, x = t - rho, fS = st.pdf(x), fG = st.cdf(x);
                 const double hM = ph * mu, hS = fS * hM, hG = fG * hM;
                 A += L * wq * hS; B += L * wq * hG; mass += L * wq * hM;

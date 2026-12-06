@@ -52,6 +52,7 @@ struct WallSeed
     // WF1 round 1 (review I4): the first view's say on the four face modes relative to this seed (log P(mode m)/P(mode 0), mode m = the
     // seed turned m·π/2), from the wall hypotheses' posterior; zeros = no say (BASE's nearest wall)
     Eigen::Vector4f mode_logodds = Eigen::Vector4f::Zero();
+    float map_p = 1.0f;   // WF1 r2: the MAP wall's posterior among the hypotheses (1 = nearest wall, BASE)
 };
 inline std::optional<WallSeed> wall_seed(const std::vector<Eigen::Vector3f>& pts, float z_lo, float z_hi, const CountableConfig& cfg,
                                          const NearestWall& nearest_wall)
@@ -201,8 +202,9 @@ inline RenderedMiddle render_middle(const std::vector<Eigen::Vector3f>& pts, con
 //   · S_k the share of the body's back face on the wall segment (ends soft by the corner σ, the attachment factor's face_support):
 //     a stub carries a body beside it, not one beyond its end;
 //   · the camera inside the hypothesised body is impossible (the body would occlude its own sensor) — a support fact, not a cutoff;
-//   · (round 1, review I4) the middle is a mixture: the body's render (1 − π_c) or a false return (π_c = Model.AI2ClutterFrac, the
-//     per-point mixture's clutter weight) uniform over the room's span along the normal; rays that miss the body leave only the second;
+//   · (round 1, review I4; round 2, I-C) the middle is a mixture: the body's render (1 − π_c^n) or the whole cloud false returns
+//     (π_c^n, π_c = Model.AI2ClutterFrac per point, n the banded points) uniform over the room's span along the normal; rays that
+//     miss the body leave only the second;
 //   · (round 1) the body inside the room: Σ_corners log Φ(d/σ_c), d each footprint corner's signed distance to the outline;
 //   · (round 1) the rivals' yaw: their posterior mass per four-face mode (relative to the MAP seed) is returned as mode log odds.
 // The walls' prior is uniform: P(wall k) ∝ its length L_k and the along density on it is 1/L_k, so the product is the same for
@@ -300,9 +302,12 @@ inline std::optional<WallSeed> wall_seed_viewed(const std::vector<Eigen::Vector3
         if (not std::isfinite(logS)) { hyps.push_back(h); continue; }
         const auto render = [&](const CountableBeliefState& b)
         { return render_middle(rays, view.cam, b, T, span, w, z_lo, z_hi, cfg.ai2_sigma_base_m, n_obs); };
-        // the room's span along this wall's normal from its foot: the support of a false return's across-wall position
+        // WF1 round 2 (review I-C): the alternative "the whole cloud is false returns" under the per-point mixture's clutter model:
+        // each of the n_obs banded points is a false return with probability π_c (Model.AI2ClutterFrac), independently as the per-
+        // point mixture treats them, so the cloud is π_c^n (its middle then uniform over the room's span along the normal). Round 1
+        // used π_c for the WHOLE cloud — a floor independent of n that let unrelated walls take mass from a well-fitting one.
         const double D = std::max(double(bf.h), span_along(w));
-        const double l_clutter = std::log(pi_c) - std::log(D);
+        const double l_clutter = double(n_obs) * std::log(pi_c) - std::log(D);
         const RenderedMiddle rw = render(th);
         // rays that miss the body (review I4): the hypothesis explains none of the observed points — every one is a false return, the
         // per-point mixture's clutter component (Model.AI2ClutterFrac), its across-wall middle uniform over the room's span
@@ -320,7 +325,7 @@ inline std::optional<WallSeed> wall_seed_viewed(const std::vector<Eigen::Vector3
         const double ds = ss > 0.0f ? half(render(body(s0 + ss, bf.h)), render(body(s0 - ss, bf.h))) : 0.0;
         V += dd * dd + ds * ds;
         // the middle under the hypothesis: the body's rendered middle, or (π_c) a false-return middle — the same mixture as above
-        const double l_body = std::log1p(-pi_c) + log_normal_1d(double(bf.mid_n) - rw.mid, V);
+        const double l_body = std::log1p(-std::exp(l_clutter + std::log(D))) + log_normal_1d(double(bf.mid_n) - rw.mid, V);
         const double hi = std::max(l_body, l_clutter);
         h.logL = logS + log_in + hi + std::log(std::exp(l_body - hi) + std::exp(l_clutter - hi));
         hyps.push_back(h);
@@ -345,6 +350,7 @@ inline std::optional<WallSeed> wall_seed_viewed(const std::vector<Eigen::Vector3
         if (p[k] > 0.0) { const Eigen::Vector2d d = hyps[k].centre.cast<double>() - cbar; spread += p[k] * d * d.transpose(); }
     WallSeed out = hyps[kb].ws;
     out.bf.pos_cov += spread.cast<float>();
+    out.map_p = float(p[kb]);
     {   // the rivals' YAW (review I4): a hypothesis on a perpendicular / opposite wall is the MAP body turned m·π/2 — the four-face mode
         // m relative to the seed. Their posterior mass is the first view's evidence on the modes, carried as log odds against the seed's
         // mode (the front evidence's own [−6, 6] range, CountableBelief::resolve_front_geometric's re-baseline).

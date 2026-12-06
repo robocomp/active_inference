@@ -425,6 +425,107 @@ int main()
         CHECK(with_m2 == 0);   // the defect the NLL removes (the test bites)
     }
 
+    // ── (g) WF1 round 2 (review I-A): the four-face mode prior IS the attachment factor's per-mode log density ──────────────────────
+    // Truth from geometry: an object 1.0 m wide (a stub of 0.6 m is SHORTER than its back face), its back toward the stub of the
+    // notch room (edge 5, x = −3.857, y ∈ [−4.02, −3.42]), at gaps 0.05 (the class stand-off), 0.10, 0.30, 0.60; and the same object
+    // centred 0.6 m PAST the stub's end at the stand-off. Preference = how much the held (back-to-stub) mode beats the best other
+    // mode, in nats, min_k≠0 (lp_0 − lp_k). Physically: a back resting on the stub (most of the stub under it) is evidence for that
+    // mode; a back 0.3 m and more off it, or beside its extension, is not. The round-1 weight (gain·π·exp(−(gap/0.15)²)·cos on the
+    // infinite line) is printed beside it.
+    {
+        CountableBeliefParams p = chair_params();
+        p.prior_footprint_m = 1.0f;
+        const WallRef stub = polygon_edge_wall(kNotchRoom, 5, Eigen::Vector2f(-3.857f, -3.72f), 1);
+        const auto pref = [&](float gap, float y)
+        {
+            const CountableBeliefState s{-3.857f + gap + 0.5f * kD, y, kH, 1.0f, kD, 1.5707963f};   // back (+Y) toward −x
+            CountableBelief b(s, p);
+            b.set_frame_wall_for_test(stub, kNotchRoom);
+            const auto lp = b.door_clearance_logprior();
+            float best_other = -1e30f;
+            for (int k = 1; k < 4; ++k) best_other = std::max(best_other, lp[std::size_t(k)]);
+            const float rel = (gap) / 0.15f;
+            const float r1 = p.door_clearance_gain * 0.5f * std::exp(-rel * rel);   // round 1's lp_0 − lp_2 / 2 (cos = 1 vs −1)
+            return std::pair<float, float>{lp[0] - best_other, r1};
+        };
+        std::printf("  (g) mode preference (nats) for the back-to-stub mode, object 1.0 m wide, stub 0.6 m:");
+        float on05 = 0.f, on30 = 0.f, on60 = 0.f;
+        for (const float g : {0.05f, 0.10f, 0.30f, 0.60f})
+        {
+            const auto [pr, r1] = pref(g, -3.72f);
+            std::printf(" gap %.2f: %.3f (round 1 %.3f);", g, pr, r1);
+            if (g == 0.05f) on05 = pr; if (g == 0.30f) on30 = pr; if (g == 0.60f) on60 = pr;
+        }
+        const auto [past, past_r1] = pref(0.05f, -3.42f + 0.6f);
+        std::printf(" past the end at the stand-off: %.3g (round 1 %.3f)\n", past, past_r1);
+        CHECK(on05 > 1.0f);                       // resting on the stub: the back-to-wall mode is preferred
+        CHECK(on30 < 1e-2f and on60 < 1e-2f);     // well off it: no preference
+        CHECK(std::abs(past) < 1e-2f);            // beside the stub's extension: none (round 1's infinite line gave the full weight)
+        // a free-standing object 0.30 m off a LONG wall (edge 3, x = −4.23): no preference either
+        const WallRef longw = polygon_edge_wall(kNotchRoom, 3, Eigen::Vector2f(-4.23f, -1.5f), 1);
+        const CountableBeliefState sf{-4.23f + 0.30f + 0.5f * kD, -1.5f, kH, 1.0f, kD, 1.5707963f};
+        CountableBelief bf(sf, p);
+        bf.set_frame_wall_for_test(longw, kNotchRoom);
+        const auto lpf = bf.door_clearance_logprior();
+        const float free_pref = lpf[0] - std::max({lpf[1], lpf[2], lpf[3]});
+        std::printf("      free-standing 0.30 m off a long wall: preference %.3g; no outline staged: lp = (%.1f %.1f %.1f %.1f)\n", free_pref,
+                    [&]{ CountableBelief bn(sf, p); bn.set_frame_wall_for_test(longw); return bn.door_clearance_logprior()[0]; }(), 0.f, 0.f, 0.f);
+        CHECK(std::abs(free_pref) < 1e-2f);
+    }
+
+    // ── (h) WF1 round 2 (review I-C): many walls, one right one ──────────────────────────────────────────────────────────────────
+    // A 14-edge room (a rectangle with two notches and a bay), a bed against its north wall with a MODEST misfit (its back 8 cm off,
+    // against the class stand-off 2 ± 2 cm, and its depth 2.20 m against the class 2.10), seen from the doorway. The posterior over the
+    // 14 wall hypotheses must sit on the true edge: unrelated walls (render misses: the cloud as false returns, π_c^n) take no mass.
+    {
+        const rc::CountableConfig bc = load("bed_concept", "etc/config.toml");
+        const std::vector<Eigen::Vector2f> room{{-3.5f, -0.5f}, {-1.2f, -0.5f}, {-1.2f, 0.0f}, {1.2f, 0.0f}, {1.2f, -0.5f}, {3.0f, -0.5f},
+                                                {3.0f, 1.5f}, {3.6f, 1.5f}, {3.6f, 2.8f}, {3.0f, 2.8f}, {3.0f, 4.2f}, {-3.5f, 4.2f},
+                                                {-3.5f, 2.6f}, {-3.9f, 2.6f}};
+        // close the outline back to the first vertex through a west notch
+        std::vector<Eigen::Vector2f> R = room; R.push_back({-3.9f, 1.4f}); R.push_back({-3.5f, 1.4f});
+        const int north = 10;   // (3.0, 4.2) → (−3.5, 4.2)
+        const WallRef nw = polygon_edge_wall(R, north, Eigen::Vector2f(-0.3f, 4.2f), 1);
+        const float hb = 2.20f, gap_b = 0.08f;
+        const CountableBeliefState truth{-0.3f, 4.2f - gap_b - 0.5f * hb, 0.72f, 1.75f, hb, std::atan2(nw.n.x(), -nw.n.y())};
+        const Eigen::Vector3f cam(0.0f, 0.6f, 1.1f);
+        rc::BirthSolid so;
+        for (const auto& pr : bc.shape_proportions) so.q.push_back(0.5 * (double(pr.lo) + double(pr.hi)));
+        const auto T = so.table(bc);
+        const rc::countable::VerticalSpan span{bc.vertical_extent_m};
+        std::normal_distribution<float> nz(0.0f, 0.01f);
+        std::vector<Eigen::Vector3f> pts;
+        for (int i = 0; i <= 50; ++i) for (int j = 0; j <= 30; ++j) for (int k = 0; k <= 15; ++k)
+        {
+            const Eigen::Vector3f tgt(truth.cx - 0.9f + 1.8f * float(i) / 50.f, 1.9f + 1.2f * float(j) / 30.f, truth.H * float(k) / 15.f);
+            Eigen::Vector3f d = (tgt - cam).normalized();
+            float t = 0.f;
+            for (int it = 0; it < 200 and t < 10.f; ++it)
+            {
+                const Eigen::Vector3f x = cam + t * d;
+                const float sdf = rc::ai::parts::sdf(x, truth.cx, truth.cy, truth.H, truth.w, truth.h, truth.yaw, T, span);
+                if (sdf < 1e-4f) { if (x.y() <= 3.15f) pts.emplace_back(x.x() + nz(rng), x.y() + nz(rng), x.z() + nz(rng)); break; }
+                t += sdf;
+            }
+        }
+        std::vector<float> zs;
+        for (const auto& q : pts) zs.push_back(q.z());
+        std::nth_element(zs.begin(), zs.begin() + std::ptrdiff_t(0.95f * float(zs.size() - 1)), zs.end());
+        const float Hs = zs[std::size_t(0.95f * float(zs.size() - 1))];
+        const float z_hi = Hs + 3.f * bc.ai2_sigma_base_m, z_lo = span.z0(Hs) + 3.f * bc.ai2_sigma_base_m;
+        rc::BirthView view; view.have_cam = true; view.cam = cam; view.room_polygon = R; view.room_id = 1;
+        const auto ws = rc::wall_seed_viewed(pts, z_lo, z_hi, bc, view, "wf1_many");
+        CHECK(ws.has_value());
+        if (ws)
+        {
+            std::printf("  (h) %zu-edge room, bed 8 cm off the north wall, depth 2.20: MAP edge %d (true %d), p %.4f; mode log odds (%.1f %.1f %.1f %.1f); "
+                        "spread std (%.3f, %.3f)\n", R.size(), ws->w.edge, north, ws->map_p, ws->mode_logodds(0), ws->mode_logodds(1),
+                        ws->mode_logodds(2), ws->mode_logodds(3), std::sqrt(ws->bf.pos_cov(0, 0)), std::sqrt(ws->bf.pos_cov(1, 1)));
+            CHECK(ws->w.edge == north);
+            CHECK(ws->map_p >= 0.99f);
+        }
+    }
+
     std::printf(bad ? "wall_attachment_test: %d FAILED\n" : "wall_attachment_test: OK\n", bad);
     return bad != 0;
 }

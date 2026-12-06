@@ -515,6 +515,10 @@ struct CountableEngineModel
     static constexpr int N = 6;
     static constexpr int kYaw = 5;                 // θ = [cx, cy, H, w, h, yaw]
     static constexpr double kYawModePeriod = M_PI / 2.0;   // WF1 r1: the four-face modes (a quarter turn is the same box relabelled)
+    static constexpr std::array<int, 6> kQuarterPerm{0, 1, 2, 4, 3, 5};   // WF1 r2 (I-B): the relabel that goes with it (w ↔ h)
+    // WF1 r2 (I-D): the engine asks for the information the posterior REPORTS (the attachment factor's moment-matched gap information)
+    // around the final linearisation; the GN steps keep the factor's EM majoriser
+    void set_report_curvature(bool on) const;
     static constexpr int kHeight = 2;              // H: the DOF the LiDAR's top-grazing ring decorrelates (ρ_L height)
     using State = CountableBeliefState;
     using Frame = CountableFrame;
@@ -664,7 +668,7 @@ public:
                                                                  // →1 ⇒ the cloud is a wall, not a bed
     // Stage the wall the per-point mixture explains with, WITHOUT running an update. Only self_test needs this
     // (production stages it via update(frame)); it lets the test score clouds against a known wall directly.
-    void set_frame_wall_for_test(const WallRef& w) { point_wall_ = w; }
+    void set_frame_wall_for_test(const WallRef& w, std::vector<Eigen::Vector2f> outline = {}) { point_wall_ = w; point_polygon_ = std::move(outline); }
     // Centre of the BACK face: (cx,cy) + (h/2)·R(yaw)·ŷ, the state's local +Y face — the face the birth put on its wall
     // (R(yaw)·ŷ = −n, countable_birth_footprint.h) and the one the mode prior's front (local −Y) is opposite to. WF1: carried by
     // the state, not recomputed from the room. Public so the fitter can query the nearest wall at it.
@@ -678,6 +682,7 @@ public:
         double res = 0.0, var = 1.0, S = 1.0;   // diagnostics: gap − stand-off, its variance, the back face's share on the segment
         Eigen::Matrix<float, 6, 1> grad = Eigen::Matrix<float, 6, 1>::Zero();
         Eigen::Matrix<float, 6, 6> hess = Eigen::Matrix<float, 6, 6>::Zero();
+        Eigen::Matrix<float, 6, 6> hess_report = Eigen::Matrix<float, 6, 6>::Zero();   // r2 (I-D): what the posterior reports
     };
     Attachment attachment(const CountableBeliefState& s, const CountableFrame& f) const;
     // The back face against a staged wall, ONE source for every wall term (F1 round 6.4; countable_belief.cpp)
@@ -1161,6 +1166,8 @@ private:
     // This frame's nearest wall, stashed by update() so the const mixture hook can use it as a competing
     // explanation. ok==false (no room polygon) ⇒ the wall component is inert and the mixture is box+clutter.
     WallRef         point_wall_;
+    std::vector<Eigen::Vector2f> point_polygon_;   // WF1 r2 (I-A): the outline staged with point_wall_ (the mode prior's attachment factor)
+    mutable bool    report_curvature_ = false;     // WF1 r2 (I-D): see CountableEngineModel::set_report_curvature
     // Inferred per-DOF log-volatility and its hyperprior mean. omega_ starts AT omega0_, so with
     // volatility_infer off the model is bit-identical to the constant-Q original.
     Eigen::Matrix<float, 6, 1> omega_  = Eigen::Matrix<float, 6, 1>::Zero();
