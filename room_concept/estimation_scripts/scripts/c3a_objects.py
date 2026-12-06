@@ -11,9 +11,11 @@ here, so every definition below is ours and is printed with the result:
   POSITION    an instance's last keyframe, taken from its room's frame to the world by a rigid fit per graph room of
               room_concept's pose estimate (gt_error.csv est_x, est_y) to the Webots pose (gt_x_world, gt_y_world).
               The samples come from the time windows in which the robot was in that room (legs.tsv), trimmed by 3 s.
-  SEEN        a ground-truth object is in view when it is within RANGE_M of the robot, within +-HFOV_DEG/2 of its heading
-              (Webots yaw 0 faces +y) and no wall lies on the line between them (walls of the .wbt, doors open).
-              "Seen enough to count" = in view for SEEN_S seconds or more in total.
+  SEEN        (12-05, scene3d.py) at each instant the VISIBLE FRACTION of the object: the share of its bounding geometry
+              (5 cm voxels, the part under the floor included) that is above the floor, inside the ZED's field of view and
+              within RANGE_M, with no wall and no other object on the line from the ZED. "Seen enough to count" = the
+              fraction integrated over time reaches SEEN_S seconds (3 s of full view). C3A_VIS=2d restores the old rule: the
+              object CENTRE within RANGE_M, within +-HFOV_DEG/2 of the heading (Webots yaw 0 faces +y), no wall on the line.
   MATCH       instance -> the nearest ground-truth object of its OWN class within R[class] m; else the nearest object of
               ANOTHER class within that radius (wrong class); else nothing behind it (phantom).
   HELD        a seen object with at least one matched instance whose last life did not end in a death WHILE PRESENT
@@ -177,6 +179,17 @@ def main(run, wbt):
             x = a[0] + (b[0] - a[0]) * i / n; y = a[1] + (b[1] - a[1]) * i / n
             if occ[int((y - y0) / W.RES), int((x - x0) / W.RES)]: return True
         return False
+    # 12-05 3-D IN VIEW (scene3d.py): the share of the object's bounding geometry the ZED sees (above the floor, in the
+    # 110 x 77.5 deg field, no wall or other object on the line), integrated over time. The 2-D test above counted
+    # CHAIR_1 / CHAIR_2 (sunk 0.30 m, under / beside a table) as seen. C3A_VIS=2d grades with the 2-D rule; both are written.
+    import scene3d as S3
+    scene = S3.Scene(wbt)
+    sj = [scene.index(nm) for nm, _, _, _ in objs]
+    for j, (nm, _, ox, oy) in enumerate(objs):
+        if sj[j] is not None and nm in POSE_OVERRIDE: scene.move(sj[j], ox, oy)
+    no3d = [objs[j][0] for j in range(len(objs)) if sj[j] is None]
+    if no3d: print(f'  ⚠ no 3-D geometry for {", ".join(no3d)}: graded with the 2-D rule')
+    seen3 = [0.0] * len(objs); first3 = [None] * len(objs); fmax = [0.0] * len(objs)
     seen_s = [0.0] * len(objs); first_seen = [None] * len(objs)
     def samples():   # the GT pose is logged every ~1.5 s; a turning robot sweeps its field of view between rows
         for a, b in zip(gt, gt[1:]):
@@ -191,11 +204,21 @@ def main(run, wbt):
         fwd = yaw + math.pi / 2
         for j, (_, _, ox, oy) in enumerate(objs):
             d = math.hypot(ox - x, oy - y)
+            if sj[j] is not None and d <= RANGE_M + 2.5:   # 2.5 m > the largest object's half-diagonal (bed 1.4 m): a quick skip only
+                f = scene.visible_fraction(sj[j], x, y, yaw, RANGE_M)
+                if f > 0:
+                    seen3[j] += f * dt; fmax[j] = max(fmax[j], f)
+                    if first3[j] is None: first3[j] = t
             if d > RANGE_M: continue
             if abs(math.remainder(math.atan2(oy - y, ox - x) - fwd, 2 * math.pi)) > math.radians(HFOV_DEG / 2): continue
             if blocked((x, y), (ox, oy)): continue
             seen_s[j] += dt
             if first_seen[j] is None: first_seen[j] = t
+    seen2, first2 = seen_s[:], first_seen[:]
+    VIS = os.environ.get('C3A_VIS', '3d')
+    if VIS != '2d':
+        for j in range(len(objs)):
+            if sj[j] is not None: seen_s[j], first_seen[j] = seen3[j], first3[j]
 
     rep = json.load(open(f'{run}/ltom_repertory_end.json'))
     inst = []
@@ -289,17 +312,18 @@ def main(run, wbt):
         born = min((i['born'] for i in mine), default=None)
         delay = (born - first_seen[j]) / 1000 if born is not None and first_seen[j] is not None else None
         rows.append(dict(name=nm, cls=c, x=ox, y=oy, seen_s=seen_s[j], seen=seen_s[j] >= SEEN_S, n_inst=len(mine),
+                         seen2=seen2[j], seen3=seen3[j] if sj[j] is not None else None, fmax=fmax[j],
                          lives=sum(len(i['lives']) for i in mine), deaths=sum(i['deaths'].count('present') for i in mine),
                          deaths_exit=sum(i['deaths'].count('at_exit') for i in mine), deaths_away=sum(i['deaths'].count('away') for i in mine),
                          held=held, delay=delay, errs=[i['err'] for i in mine]))
     with open(f'{run}/c3a_objects.csv', 'w', newline='') as f:
         w = csv.writer(f)
         w.writerow(['gt_object', 'class', 'x', 'y', 'seen_s', 'seen_enough', 'instances', 'lives', 'deaths', 'held_at_end',
-                    'deaths_at_exit', 'deaths_away', 'delay_to_birth_s', 'planar_error_m'])
+                    'deaths_at_exit', 'deaths_away', 'delay_to_birth_s', 'planar_error_m', 'seen_s_2d', 'seen_s_3d', 'max_visible_fraction'])
         for r in rows:
             w.writerow([r['name'], r['cls'], f"{r['x']:.3f}", f"{r['y']:.3f}", f"{r['seen_s']:.1f}", int(r['seen']), r['n_inst'],
                         r['lives'], r['deaths'], int(r['held']), r['deaths_exit'], r['deaths_away'], '' if r['delay'] is None else f"{r['delay']:.1f}",
-                        '|'.join(f'{e:.3f}' for e in r['errs'])])
+                        '|'.join(f'{e:.3f}' for e in r['errs']), f"{r['seen2']:.1f}", '' if r['seen3'] is None else f"{r['seen3']:.1f}", f"{r['fmax']:.2f}"])
 
     seen = [r for r in rows if r['seen']]; held = [r for r in seen if r['held']]
     med = lambda v: f'{statistics.median(v):.2f}' if v else 'n/a'
@@ -307,6 +331,11 @@ def main(run, wbt):
     print(f'  visit fits (est->world): ' + ', '.join(f'{f[0]} rms {f[5]:.3f} m' for f in fits))
     if stale: print(f'  ⚠ {stale} ltom entries had no life in this run (memory did not start empty) — ignored')
     print(f'  definitions: range {RANGE_M} m, HFOV {HFOV_DEG} deg, seen >= {SEEN_S} s, match radius by class {R}')
+    print(f'  in view: ' + ('2-D (object centre in range and HFOV, no wall)  [C3A_VIS=2d]' if VIS == '2d' else
+          f'3-D visible fraction x time (ZED {math.degrees(S3.HFOV):.0f} x {math.degrees(S3.VFOV):.1f} deg at {S3.CAM[2]} m, '
+          f'{S3.VOX * 100:.0f} cm voxels, walls + other objects occlude; not occluders: {", ".join(scene.unmodelled)})'))
+    flip = [r for r in rows if (r['seen2'] >= SEEN_S) != (r['seen3'] is not None and r['seen3'] >= SEEN_S)]
+    if flip: print('  seen differs 2-D vs 3-D: ' + ', '.join(f"{r['name']} {r['seen2']:.1f}s -> {r['seen3'] or 0:.1f}s (max fraction {r['fmax']:.2f})" for r in flip))
     print(f'  objects seen enough to count     {len(seen)} (of {len(rows)} modelled ground-truth objects)')
     print(f'  objects held at the end          {len(held)} ({len(held) / max(1, len(seen)):.2f})')
     print(f'  instances per held object        {statistics.mean(r["n_inst"] for r in held):.2f}' if held else '  instances per held object        n/a')
