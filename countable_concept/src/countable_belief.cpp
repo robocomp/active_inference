@@ -458,10 +458,12 @@ CountableBelief::Attachment CountableBelief::attachment(const CountableBeliefSta
     ob.J(0, 5) = -hh * cy;  ob.J(1, 5) = -hh * sy;
     ob.width = double(s.w);                                  // the back face's width: the state's w (index 3)
     ob.Jw = Eigen::RowVectorXd::Zero(6); ob.Jw(3) = 1.0;
-    {   // round 2 (I-D): the gap's variance under everything but this factor — the predicted covariance (the engine sets it before
-        // the update; P̄ on the first one), through ∂g/∂θ. ⚠ The wall latent's own offset variance (≤ the corner σ²) is not added.
+    {   // round 2 (I-D) / round 3 (re-review N1): the gap's variance under everything but this factor, in the coordinate the factor
+        // measures: the engine's prior covariance of θ + B_w b (the wall latent δ, φ and their cross terms included; set for the report's
+        // build only). Elsewhere (the GN steps, the mode prior, the tests; their energy and gradient do not read it): the predicted θθ Σ.
         const Eigen::RowVectorXd Jg = n.transpose() * ob.J;
-        ob.var_gap_rest = (Jg * Sigma_.cast<double>() * Jg.transpose())(0, 0);
+        const Eigen::Matrix<double, 6, 6> Sv = has_wall_chan_cov_ ? wall_chan_cov_ : Eigen::Matrix<double, 6, 6>(Sigma_.cast<double>());
+        ob.var_gap_rest = (Jg * Sv * Jg.transpose())(0, 0);
     }
     const at::Message m = at::message(w, room, pr, ob);
     a.r = m.r; a.energy = m.energy; a.res = m.res; a.var = m.var; a.S = m.S;
@@ -957,7 +959,9 @@ WallRef CountableBelief::true_wall(const WallRef& w) const
 //    only for a class declaring no stand-off; every class on this binary (bed, nightstand, toilet) declares one, so it is
 //    deleted. A class without a stand-off gets the old flush form once (mean 0, precision wall_precision) and no no-cross.
 //    The legacy path keeps its own no-cross hinge (wall_no_cross_precision).
-void CountableEngineModel::set_report_curvature(bool on) const { b->report_curvature_ = on; }
+void CountableEngineModel::set_report_curvature(bool on) const { b->report_curvature_ = on; if (not on) b->has_wall_chan_cov_ = false; }
+void CountableEngineModel::set_wall_channel_cov(const Eigen::Matrix<double, 6, 6>& S) const { b->wall_chan_cov_ = S; b->has_wall_chan_cov_ = true; }
+void CountableEngineModel::relabel_for_capped_move(int k) const { b->relabel_labels(k); }
 
 void CountableEngineModel::accumulate_wall_prior(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
 {
@@ -1469,6 +1473,22 @@ bool CountableBelief::resolve_front_geometric()
     for (int m = 0; m < 4; ++m)
         front_acc_[m] = std::clamp(old[(m + kbest) % 4] - old[kbest], -6.0f, 6.0f);
     return true;
+}
+
+// WF1 r3 (re-review M4): relabel what carries the labels when the engine's capped update kept a move against the prior's k-th
+// symmetry image — the front evidence re-baselined to the new held mode (as resolve_front_geometric after an adoption) and, on a
+// quarter turn, the size summary's w ↔ h. The state, Σ and the engine's joint are already in the new labels (the engine did them).
+void CountableBelief::relabel_labels(int k)
+{
+    const std::array<float, 4> old = front_acc_;    // the same re-baseline as an adoption (resolve_front_geometric, its clamp)
+    for (int m = 0; m < 4; ++m) front_acc_[std::size_t(m)] = std::clamp(old[std::size_t((m + k) % 4)] - old[std::size_t(k % 4)], -6.0f, 6.0f);
+    if (k % 2)
+    {   // as apply_mode_rotation: the class prior's mean and the data summary relabel w ↔ h with the state
+        std::swap(prior_mean_(3), prior_mean_(4));
+        size_lik_.mean.tail<2>().reverseInPlace();
+        size_lik_.info.row(1).swap(size_lik_.info.row(2));
+        size_lik_.info.col(1).swap(size_lik_.info.col(2));
+    }
 }
 
 // Adopt door mode k: rotate yaw + (for a 90°/270° swap) relabel w↔h and swap the matching Σ / prior rows+cols.

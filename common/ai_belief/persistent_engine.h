@@ -386,7 +386,7 @@ inline bool same_physical_wall(const WallAnchor& a, const WallAnchor& b)
 // of θ̄ the move actually reached: over the group elements g_k (ψ + k·period, the relabel for odd k when the model declares one),
 // the one with the smallest Mahalanobis distance (θ̂ − g_k θ̄)ᵀ (g_k P̄ g_kᵀ)⁻¹ (θ̂ − g_k θ̄). Returned: k, the move in θ̂'s labels and
 // whether the relabel applies (the caller then relabels P̄ and b̄ with it). No constant: the group is the model's.
-template <int N> struct KeptMove { int k = 0; bool relabel = false; Eigen::Matrix<double, N, 1> d = Eigen::Matrix<double, N, 1>::Zero(); double m2 = 0.0; };
+template <int N> struct KeptMove { int k = 0; bool relabel = false; Eigen::Matrix<double, N, 1> d = Eigen::Matrix<double, N, 1>::Zero(), img = Eigen::Matrix<double, N, 1>::Zero(); double m2 = 0.0; };
 template <int N>
 KeptMove<N> kept_move(const Eigen::Matrix<double, N, 1>& theta_hat, const Eigen::Matrix<double, N, 1>& theta_bar,
                       const Eigen::Matrix<double, N, N>& P_tt, int k_yaw, double period, const std::array<int, N>* quarter_perm)
@@ -410,7 +410,16 @@ KeptMove<N> kept_move(const Eigen::Matrix<double, N, 1>& theta_hat, const Eigen:
         if (k_yaw >= 0) d(k_yaw) = std::remainder(d(k_yaw), 2.0 * M_PI);
         const Eigen::LDLT<Eigen::Matrix<double, N, N>> ldlt(Pk);
         const double m2 = d.dot(ldlt.solve(d));
-        if (std::isfinite(m2) and m2 < best.m2) { best.k = k; best.relabel = relabel; best.d = d; best.m2 = m2; }
+        if (std::isfinite(m2) and m2 < best.m2) { best.k = k; best.relabel = relabel; best.d = d; best.img = img; best.m2 = m2; }
+    }
+    if (not std::isfinite(best.m2))
+    {   // round 3 (re-review M3): no element has a finite distance (a singular P̄): the identity's move, never d = 0 (that would report
+        // P̄ alone about a moved mean, round 0's defect)
+        best = KeptMove<N>{};
+        best.img = theta_bar;
+        best.d = theta_hat - theta_bar;
+        if (k_yaw >= 0) best.d(k_yaw) = std::remainder(best.d(k_yaw), 2.0 * M_PI);
+        best.m2 = std::numeric_limits<double>::infinity();
     }
     return best;
 }
@@ -526,6 +535,7 @@ public:
     using VecNd = Eigen::Matrix<double, N, 1>;
     using MatJd = Eigen::Matrix<double, N + K, N + K>;
     using VecKd = Eigen::Matrix<double, K, 1>;
+    using MatNd = Eigen::Matrix<double, N, N>;
     using VecXd = Eigen::Matrix<double, N + K, 1>;
     using VecPd = Eigen::Matrix<double, NP, 1>;
     using Chan  = rc::ai::persistent::Channel<N, K, NP>;
@@ -1303,6 +1313,33 @@ public:
         m.canonicalize(s);
         m.set_state(s);
         const VecNd theta_post = m.state().vec().template cast<double>();
+        // WF1 round 2 (I-B) / round 3 (re-review M4): a capped update's kept move is taken against the image of the prior mean under the
+        // body's symmetry group nearest θ̂ (kept_move). The prior (x̄, P̄) is put in θ̂'s labels HERE, before anything reads it — the move
+        // statistic (η about x̄, learn_volatility) and the capped covariance below — and the belief relabels what carries the labels
+        // (its front evidence and size summary: the model's relabel hook, the same relabel as a mode adoption).
+        KeptMove<N> km;
+        if (not converged)
+        {
+            km = kept_move<N>(theta_post, x_bar.template head<N>(), P_bar.template topLeftCorner<N, N>(), kYaw, kYawModePeriod, quarter_perm());
+            if (km.relabel)
+            {
+                std::array<int, N + K> full{};
+                for (int i = 0; i < N + K; ++i) full[i] = i;
+                for (const int off : {0, N + kCam, N + kL, N + kFc, N + kFL, N + kSc, N + kSL})
+                    for (int i = 0; i < N; ++i) full[off + i] = off + (*quarter_perm())[i];
+                const MatJd P0 = P_bar;
+                const VecXd x0 = x_bar;
+                const VecKd sp = sig_prev_;
+                for (int r = 0; r < N + K; ++r)
+                    for (int c = 0; c < N + K; ++c) P_bar(r, c) = P0(full[r], full[c]);
+                for (int j = 0; j < K; ++j) { x_bar(N + j) = x0(full[N + j]); sig_prev_(j) = sp(full[N + j] - N); }
+                b_post = x_bar.template tail<K>();
+            }
+            x_bar.template head<N>() = km.img;                             // the image (its yaw shift for k ≠ 0, the relabel for odd k)
+            if constexpr (requires { m.relabel_for_capped_move(km.k); })
+                if (km.k != 0) m.relabel_for_capped_move(km.k);
+            last_kept_move_k_ = km.k;
+        }
 
         // Step 4 at the returned θ (consistent: at θ + B b_post; restart: b̄), plus the last ACCEPTED step's outer product on θθ
         // (zero if none): a frame that stopped while still moving carries its last move as uncertainty. Unconverged: the prior
@@ -1310,6 +1347,15 @@ public:
         // WF1 round 2 (review I-D): the information the posterior REPORTS may differ from the step's metric — a mixture factor steps with
         // its EM majoriser (descent) but must not report more information than it has (the model's report curvature, when declared).
         if constexpr (requires { m.set_report_curvature(true); }) m.set_report_curvature(true);
+        if constexpr (W > 0 and requires (const MatNd& X) { m.set_wall_channel_cov(X); })
+            if (wall_enter)
+            {   // round 3 (re-review N1): the report's rest variance is that of the wall channel's coordinate θ + B_w b under the prior
+                // (the wall latent δ, φ and their cross terms with θ included), in θ̂'s labels (P̄ relabelled above on a capped move)
+                const MatNd Ptt = P_bar.template topLeftCorner<N, N>();
+                const Eigen::Matrix<double, N, K> Ptb = P_bar.template topRightCorner<N, K>();
+                const Eigen::Matrix<double, K, K> Pbb = P_bar.template bottomRightCorner<K, K>();
+                m.set_wall_channel_cov(MatNd(Ptt + Ptb * B_w.transpose() + B_w * Ptb.transpose() + B_w * Pbb * B_w.transpose()));
+            }
         build(theta_post, consistent ? b_post : b_);
         if constexpr (requires { m.set_report_curvature(false); }) m.set_report_curvature(false);
         // The jump statistic's view of this update's data (learn_volatility, F1 round 7 A1): the data as a Gaussian factor on the
@@ -1344,8 +1390,10 @@ public:
         // point is the energy's minimum (the stop rule's condition, `converged`). At an unconverged point (the iteration cap) it
         // is the curvature on a slope, and it collapsed Σ around a fit the solver had not finished: k2c_table's table_2 ran 25
         // steps unconverged and took σ_cx 0.30 → 0.033 and σ_h 0.572 → 0.036, after which same-view frames (ρ ≈ 1) added
-        // almost nothing and the bad fit froze. The update therefore keeps the point it reached (x̂ is lower in energy than x̄:
-        // every accepted step lowered J, so it is the better start for the next frame) and the predicted covariance P̄: the
+        // almost nothing and the bad fit froze. The update therefore keeps the θ it reached (the last accepted iterate x̂ is lower in
+        // energy than x̄: every accepted step lowered J, so its θ is the better start for the next frame — since WF1 round 2 the latents
+        // go back to b̄, so the kept point (θ̂, b̄) is not itself an iterate and that claim holds for θ̂'s iterate, not strictly for the
+        // kept point; re-review M8: accepted under "capped ⇒ the prior's moment") and the predicted covariance P̄: the
         // frame's information is not counted as absorbed until a frame's fit reaches its mode, and the next frame of the same
         // view can still move the estimate. Measured alternative, rejected: P + δ₀δ₀ᵀ with δ₀ the remaining undamped step (the
         // local quadratic's second moment about x̂) — at a non-mode δ₀ is the quadratic's extrapolation, metres on p1r8_bed's
@@ -1376,26 +1424,12 @@ public:
         // would be a threshold on the move that this covariance now states continuously.
         if (not converged)
         {
-            // Round 2 (I-B, I-E): the latents are at b̄ (above), so the kept point is (θ̂, b̄) and the prior's second moment about it is
-            // P̄ + (θ̂ − g θ̄)(θ̂ − g θ̄)ᵀ on θθ, with g the symmetry image of θ̄ nearest θ̂ (kept_move): its relabel, when odd, carried to P̄
-            // and b̄ (the same permutation as a mode adoption). Round 1's "yaw modulo π/2 alone" left Δw, Δh as if no relabel had
-            // happened (review I-B); its comment's arithmetic was wrong too (remainder(2.4, π/2) = −0.74: bed_18's was a half turn).
-            const KeptMove<N> km = kept_move<N>(theta_post, x_bar.template head<N>(), P_bar.template topLeftCorner<N, N>(), kYaw,
-                                                 kYawModePeriod, quarter_perm());
+            // Round 2 (I-B, I-E) / round 3: the latents are at b̄ (above), so the kept point is (θ̂, b̄) and the prior's second moment about
+            // it is P̄ + (θ̂ − g θ̄)(θ̂ − g θ̄)ᵀ on θθ, with g the symmetry image of θ̄ nearest θ̂ — x̄ and P̄ are already that image (above).
+            // Round 1's "yaw modulo π/2 alone" left Δw, Δh as if no relabel had happened (review I-B); remainder(2.4, π/2) = −0.74:
+            // bed_18's was a half turn.
             P_ = P_bar;
-            if (km.relabel)
-            {
-                std::array<int, N + K> full{};
-                for (int i = 0; i < N + K; ++i) full[i] = i;
-                for (const int off : {0, N + kCam, N + kL, N + kFc, N + kFL, N + kSc, N + kSL})
-                    for (int i = 0; i < N; ++i) full[off + i] = off + (*quarter_perm())[i];
-                for (int r = 0; r < N + K; ++r)
-                    for (int c = 0; c < N + K; ++c) P_(r, c) = P_bar(full[r], full[c]);
-                const VecKd bb = b_post, sp = sig_prev_;
-                for (int j = 0; j < K; ++j) { b_post(j) = bb(full[N + j] - N); sig_prev_(j) = sp(full[N + j] - N); }
-            }
             P_.template topLeftCorner<N, N>() += km.d * km.d.transpose();
-            last_kept_move_k_ = km.k;
         }
         // Fix round 2 (N2): the attachment priors' ONE entry is committed only when this update absorbed it. An unconverged update
         // keeps P = P̄ (above), so the priors it carried in its energy are not in P; recording the wall as entered anyway lost them

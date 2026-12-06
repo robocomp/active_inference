@@ -9,10 +9,13 @@
 //  (6) the curvature: hess_exact = the central difference of the gradient (everywhere); the GN's curvature (the EM majoriser's) is
 //      PSD and exceeds the exact one by a PSD amount (the stated overstatement r(1 − r)∇log a∇log aᵀ plus the clipped part); deep in the
 //      support's tail the message is finite;
+//  (7) the reported second moment about each posterior maximum = quadrature's (round 3, N1), bimodal cases included;
 //  (5) offset_in_state = false widens the gap's variance by the line's own (endpoints' n-variances) — r rises at a 15 cm gap.
 // Run: ./wall_attachment_factor_test
 #include <cmath>
 #include <cstdio>
+#include <vector>
+#include <algorithm>
 #include "ai_belief/wall_attachment.h"
 
 using namespace rc::ai::attach;
@@ -121,43 +124,108 @@ int main()
         std::printf("      deep tail (0.6–1.4 m past the end): message finite %d\n", int(finite));
         CHECK(finite);
     }
-    // (7) round 2 (review I-D): the REPORTED variance along the gap is the true posterior's (≥ it, never less). A long wall (S = 1 at
-    //     its middle), everything else on the gap N(g; g0, V_r), the factor's mixture as the likelihood; the true posterior variance by
-    //     quadrature. Gaps from the stand-off to past the exact curvature's inflection, rest σ from σ_s to 3σ_s, including r ≈ ½.
+    // (7) round 2 (review I-D) / round 3 (re-review N1): the REPORTED second moment along the gap about the point the engine reports
+    //     (a stationary point of the posterior WITH the factor: the MAP, or the other local mode when bimodal) is the true posterior's.
+    //     Truth, independent of the factor's report: a long wall (S = 1 at its middle), everything else on the gap N(g; g_r, V_r), the
+    //     factor's stated mixture π/P·N(g; s̄, σ_s²) + (1 − πL/P)/A as the likelihood, the posterior by quadrature, its local maxima
+    //     located on the quadrature grid and refined by bisection of d log p/dg. The factor is called with ob.p AT that maximum and
+    //     must return M₂ = E[(g − ĝ)²] (NEES ratio M₂_true / M₂_reported = 1).
+    //     Grid: σ_s 2 cm and 5 cm, π 0.5 and 0.05, rest σ 3–30 cm, rest mean 0–40 cm (the ambiguous band r ≈ ½ and bimodal posteriors
+    //     included). TOLERANCE, and where it comes from: the derivation is EXACT for a Gaussian rest at S constant (wall_attachment.h),
+    //     so the only error is numerical — the quadrature (80001 nodes over ±12σ of a smooth integrand: its error is far below 1e-9) and
+    //     the bisection of the mode (to 1e-13 m, entering M₂ through (μ − ĝ)² at second order). The bound is 1e-6 on |ratio − 1|,
+    //     three orders above that numerical floor, not a fit to a measured value.
+    //     Bite: round 2's rule (the rest centred at ĝ, the variance about the mixture mean) evaluated at the same maxima fails the same
+    //     tolerance (the re-review's NEES ×8 / ×19); and V_r taken SMALLER than the rest's (as the wall latent's variance left out)
+    //     reports less variance (anti-conservative: the ratio rises above 1), and V_r taken LARGER (P̄'s, as the engine passes) never
+    //     reports less — the two directions the header states.
     {
         WallSegment wl; wl.a = {-5.0, 0.0}; wl.b = {5.0, 0.0}; wl.n = {0.0, 1.0}; wl.cov_a = wl.cov_b = 0.02 * 0.02 * Eigen::Matrix2d::Identity();
         const RoomExtent rm{20.0, 18.0};
-        double worst_under = 0.0, worst_rel = 0.0, r_half = 1.0;
-        int n_cases = 0;
-        for (const double pi_c : {0.5, 0.05})
-            for (const double k_rest : {1.0, 3.0})
-                for (const double g0 : {0.05, 0.10, 0.15, 0.20, 0.30})
-                {
-                    const AttachmentPrior pr2{pi_c, 0.05, 0.05};
-                    const double Vr = (k_rest * 0.05) * (k_rest * 0.05);
-                    ObjectBack ob; ob.p = {0.0, g0}; ob.J = Eigen::MatrixXd::Identity(2, 2); ob.var_gap_rest = Vr;
-                    const Message m = message(wl, rm, pr2, ob);
-                    const double v_rep = 1.0 / (1.0 / Vr + m.hess_report(1, 1));
-                    // quadrature of N(g; g0, Vr)·[π/P N(g; s̄, v) + (1 − πL/P)/A] (S = 1 at the middle, 10 m of 18 m perimeter)
-                    double z = 0.0, m1 = 0.0, m2 = 0.0;
-                    for (int i = -40000; i <= 40000; ++i)
+        constexpr double kTol = 1e-6;
+        double worst_new = 0.0, worst_old = 0.0, r_half = 1.0, half_ratio_small_vr = 1.0, worst_big_vr = 0.0;
+        int n_cases = 0, n_bimodal = 0, n_maxima = 0;
+        for (const double ss : {0.02, 0.05})
+            for (const double pi_c : {0.5, 0.05})
+                for (const double sr : {0.03, 0.05, 0.10, 0.15, 0.20, 0.30})
+                    for (const double gr : {0.0, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40})
                     {
-                        const double g = g0 + 12.0 * std::sqrt(Vr) * double(i) / 40000.0;
-                        const double pr = std::exp(-0.5 * (g - g0) * (g - g0) / Vr);
-                        const double lik = pi_c / rm.perimeter * std::exp(-0.5 * (g - 0.05) * (g - 0.05) / 0.0025) / std::sqrt(2.0 * M_PI * 0.0025)
-                                         + (1.0 - pi_c * 10.0 / rm.perimeter) / rm.area;
-                        z += pr * lik; m1 += pr * lik * g; m2 += pr * lik * g * g;
+                        const AttachmentPrior pr2{pi_c, 0.05, ss};
+                        const double Vr = sr * sr, v = ss * ss;
+                        const double a_c = pi_c / rm.perimeter, b_c = (1.0 - pi_c * 10.0 / rm.perimeter) / rm.area;
+                        const auto lik = [&](double g) { return a_c * std::exp(-0.5 * (g - 0.05) * (g - 0.05) / v) / std::sqrt(2.0 * M_PI * v) + b_c; };
+                        const auto dlogp = [&](double g)
+                        {
+                            const double a = a_c * std::exp(-0.5 * (g - 0.05) * (g - 0.05) / v) / std::sqrt(2.0 * M_PI * v);
+                            return -(g - gr) / Vr - (a / (a + b_c)) * (g - 0.05) / v;
+                        };
+                        // quadrature on a grid wide enough for both the rest and the stand-off
+                        const double lo = std::min(gr - 12.0 * sr, 0.05 - 12.0 * ss), hi = std::max(gr + 12.0 * sr, 0.05 + 12.0 * ss);
+                        constexpr int kN = 80000;
+                        const double h = (hi - lo) / kN;
+                        std::vector<double> lp(kN + 1);
+                        double z = 0.0, m1 = 0.0;
+                        for (int i = 0; i <= kN; ++i)
+                        {
+                            const double g = lo + h * i;
+                            lp[std::size_t(i)] = std::exp(-0.5 * (g - gr) * (g - gr) / Vr) * lik(g);
+                            z += lp[std::size_t(i)]; m1 += lp[std::size_t(i)] * g;
+                        }
+                        const double mean = m1 / z;
+                        const double lpmax = *std::max_element(lp.begin(), lp.end());
+                        double vtrue = 0.0;
+                        for (int i = 0; i <= kN; ++i) { const double g = lo + h * i; vtrue += lp[std::size_t(i)] * (g - mean) * (g - mean); }
+                        vtrue /= z;
+                        int nmax_here = 0;
+                        for (int i = 1; i < kN; ++i)
+                        {
+                            if (not (lp[std::size_t(i)] >= lp[std::size_t(i - 1)] and lp[std::size_t(i)] > lp[std::size_t(i + 1)])) continue;
+                            if (lp[std::size_t(i)] < 1e-12 * lpmax) continue;       // underflow ripple deep in a tail, not a mode
+                            double a = lo + h * (i - 1), b = lo + h * (i + 1);       // d log p > 0 at a, < 0 at b
+                            for (int it = 0; it < 200 and b - a > 1e-13; ++it) { const double c = 0.5 * (a + b); (dlogp(c) > 0.0 ? a : b) = c; }
+                            const double gh = 0.5 * (a + b);
+                            const double m2true = vtrue + (mean - gh) * (mean - gh);
+                            ObjectBack ob; ob.p = {0.0, gh}; ob.J = Eigen::MatrixXd::Identity(2, 2); ob.var_gap_rest = Vr;
+                            const Message m = message(wl, rm, pr2, ob);
+                            const double m2rep = 1.0 / (1.0 / Vr + m.hess_report(1, 1));
+                            worst_new = std::max(worst_new, std::abs(m2true / m2rep - 1.0));
+                            // round 2's rule at the same point: the rest centred at ĝ, the variance about the mixture mean
+                            {
+                                const double la_m = std::log(pi_c) - std::log(rm.perimeter) + m.log_S - 0.5 * m.res * m.res / (Vr + v) - 0.5 * std::log(2.0 * M_PI * (Vr + v));
+                                const double wa = 1.0 / (1.0 + std::exp(std::log(b_c) - la_m));
+                                const double Va = Vr * v / (Vr + v), dmu = (gh * v + 0.05 * Vr) / (Vr + v) - gh;
+                                const double vold = wa * Va + (1.0 - wa) * Vr + wa * (1.0 - wa) * dmu * dmu;
+                                worst_old = std::max(worst_old, m2true / vold - 1.0);
+                            }
+                            // V_r twice the rest's (P̄ in place of the data-conditioned rest): never under-reports
+                            {
+                                ObjectBack o3 = ob; o3.var_gap_rest = 2.0 * Vr;
+                                const Message m_b = message(wl, rm, pr2, o3);
+                                worst_big_vr = std::max(worst_big_vr, m2true / (1.0 / (1.0 / (2.0 * Vr) + m_b.hess_report(1, 1))));
+                            }
+                            // V_r half the rest's (a left-out variance): the report shrinks, the ratio rises
+                            if (std::abs(m.r - 0.5) < std::abs(r_half - 0.5))
+                            {
+                                r_half = m.r;
+                                ObjectBack o2 = ob; o2.var_gap_rest = 0.5 * Vr;
+                                const Message m_s = message(wl, rm, pr2, o2);
+                                half_ratio_small_vr = m2true / (1.0 / (1.0 / (0.5 * Vr) + m_s.hess_report(1, 1)));
+                            }
+                            ++nmax_here; ++n_maxima;
+                        }
+                        n_bimodal += nmax_here > 1;
+                        ++n_cases;
                     }
-                    const double mean = m1 / z, v_true = m2 / z - mean * mean;
-                    worst_under = std::max(worst_under, (v_true - v_rep) / v_true);
-                    worst_rel = std::max(worst_rel, std::abs(v_rep - v_true) / v_true);
-                    if (std::abs(m.r - 0.5) < std::abs(r_half - 0.5)) r_half = m.r;
-                    ++n_cases;
-                }
-        std::printf("  (7) reported gap variance vs quadrature, %d cases (r nearest 1/2: %.3f): worst |rel| %.2e, worst under-report %.2e\n",
-                    n_cases, r_half, worst_rel, worst_under);
-        CHECK(worst_under <= 1e-4);        // never reports less variance than the posterior has (quadrature resolution)
+        std::printf("  (7) reported M2 about each posterior maximum vs quadrature: %d cases, %d maxima (%d bimodal cases), r nearest 1/2: %.3f\n"
+                    "      worst |NEES ratio − 1| %.2e (tolerance %.0e)   round 2's rule at the same maxima: worst NEES ratio − 1 = %.2f\n"
+                    "      V_r halved (a left-out variance) at r ≈ ½: NEES ratio %.3f (> 1: anti-conservative); V_r doubled: worst NEES ratio %.3f\n",
+                    n_cases, n_maxima, n_bimodal, r_half, worst_new, kTol, worst_old, half_ratio_small_vr, worst_big_vr);
+        CHECK(worst_new <= kTol);
+        CHECK(worst_old > kTol);           // the test bites: round 2's report fails it
+        CHECK(n_bimodal > 0);              // the grid reaches bimodal posteriors
         CHECK(std::abs(r_half - 0.5) < 0.15);
+        CHECK(half_ratio_small_vr > 1.0);
+        CHECK(worst_big_vr <= 1.0 + kTol);   // a larger V_r (P̄'s, the data left out of the rest) is conservative on this grid
     }
     std::printf(bad ? "wall_attachment_factor_test: %d FAILED\n" : "wall_attachment_factor_test: OK\n", bad);
     return bad != 0;

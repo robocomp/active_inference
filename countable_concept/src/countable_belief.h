@@ -519,6 +519,12 @@ struct CountableEngineModel
     // WF1 r2 (I-D): the engine asks for the information the posterior REPORTS (the attachment factor's moment-matched gap information)
     // around the final linearisation; the GN steps keep the factor's EM majoriser
     void set_report_curvature(bool on) const;
+    // WF1 r3 (re-review N1): the prior covariance of the wall channel's coordinate θ + B_w b (the engine sets it for the report's build;
+    // set_report_curvature(false) clears it)
+    void set_wall_channel_cov(const Eigen::Matrix<double, 6, 6>& S) const;
+    // WF1 r3 (re-review M4): a capped update's kept move was taken against the prior's k-th symmetry image: relabel the belief's
+    // label-carrying state (the front evidence, the size summary) as a mode adoption by k does
+    void relabel_for_capped_move(int k) const;
     static constexpr int kHeight = 2;              // H: the DOF the LiDAR's top-grazing ring decorrelates (ρ_L height)
     using State = CountableBeliefState;
     using Frame = CountableFrame;
@@ -723,6 +729,7 @@ public:
     {
         if (params_.persistent) return update_persistent_cycle(frame);
         point_wall_ = frame.wall;
+        point_polygon_ = frame.room_polygon;                 // WF1 r3 (re-review M2): the mode prior needs the outline on this path too
         sanitize_covariance();
         const Eigen::Matrix<float, 6, 1> before = state_.vec();
         const float qs = q_scale_of(frame.dt_s);
@@ -1114,6 +1121,7 @@ private:
     // Persistent path (params.persistent): the update runs on engine_ (shared-engine Task 3); these are the model-side
     // pieces around it.
     friend struct CountableEngineModel;
+    void relabel_labels(int k);         // WF1 r3 (M4): see countable_belief.cpp
     CountableEngineModel model() const { return CountableEngineModel{const_cast<CountableBelief*>(this)}; }
    // the engine's view; the const
                                                                                                    // engine paths take it const
@@ -1168,6 +1176,8 @@ private:
     WallRef         point_wall_;
     std::vector<Eigen::Vector2f> point_polygon_;   // WF1 r2 (I-A): the outline staged with point_wall_ (the mode prior's attachment factor)
     mutable bool    report_curvature_ = false;     // WF1 r2 (I-D): see CountableEngineModel::set_report_curvature
+    mutable Eigen::Matrix<double, 6, 6> wall_chan_cov_ = Eigen::Matrix<double, 6, 6>::Zero();   // WF1 r3 (N1)
+    mutable bool    has_wall_chan_cov_ = false;
     // Inferred per-DOF log-volatility and its hyperprior mean. omega_ starts AT omega0_, so with
     // volatility_infer off the model is bit-identical to the constant-Q original.
     Eigen::Matrix<float, 6, 1> omega_  = Eigen::Matrix<float, 6, 1>::Zero();

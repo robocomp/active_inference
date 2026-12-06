@@ -111,6 +111,13 @@ int main()
     std::printf("  predicted sigma_n %.4f m, error %+.3f m ; got sigma_n %.4f m (ratio to update 10: %.3f), error %+.4f m\n",
                 kPredSigma, kPredErr, a.s128, a.s128 / a.s10, a.err);
     CHECK(std::abs(a.s128 - kPredSigma) <= 0.15 * kPredSigma);
+    // ⚠ KNOWN FAILURE since WF1 round 3 (re-review N1), left red on purpose (no bound moved): the GN sits at the ATTACHED mode
+    // (error +0.072 m — round 2 too; the "adds nothing" above holds for the data's mode, not for where the birth-on-the-wall GN
+    // stops) and the report is now the bimodal posterior's second moment about it (rest mean recovered at 0.24 m, attached weight
+    // 0.38: λ −53 along the back gap), so σ_n(1) = 0.0616. The wall is entered once (one report, converged), yet same-view updates
+    // contract it to 0.0547 by update ~10 (σ_h 0.104 → 0.089), flat after (128/10 0.994). With the wall's information zeroed σ_n is
+    // flat at 0.0585, with π = 0 flat at 0.0584: the contraction is the joint's re-linearisation acting on a negative-information
+    // entry, which the linear-Gaussian count above (and the 0.99 argument) does not contain. Mechanism not identified: ledgered.
     CHECK(a.s128 >= 0.99 * a.s1);
     const Run p = parked(0.005f - 0.5f * kD, "5 mm past");
     std::printf("  5 mm past the staged wall: sigma_n %.4f (update 1) %.4f (10) %.4f (128), ratio 128/1 %.3f\n", p.s1, p.s10,

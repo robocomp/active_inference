@@ -208,6 +208,19 @@ int main()
         CHECK(b.k == 0 and std::abs(b.d(5) - 1.5) < 1e-9);
         CHECK(c.k == 2 and not c.relabel and std::abs(c.d(5) + 0.1) < 1e-9);
     }
+    // (6) WF1 round 3 (re-review M3): no group element has a finite Mahalanobis distance (P̄ singular to NaN): the kept move is the
+    //     identity's (θ̂ − θ̄, yaw wrapped), never d = 0 — round 2 returned d = 0 there, i.e. P̄ alone about a moved mean (round 0's defect).
+    {
+        using V6 = Eigen::Matrix<double, 6, 1>;
+        Eigen::Matrix<double, 6, 6> Pt = Eigen::Matrix<double, 6, 6>::Constant(std::numeric_limits<double>::quiet_NaN());
+        const std::array<int, 6> perm{0, 1, 2, 4, 3, 5};
+        const V6 bar = (V6() << 0.0, 0.0, 0.5, 1.4, 2.0, 0.1).finished();
+        const V6 hat = (V6() << 0.3, -0.2, 0.5, 1.4, 2.0, 0.1 + 2.0 * M_PI + 0.4).finished();
+        const auto km = rc::ai::engine::kept_move<6>(hat, bar, Pt, 5, M_PI / 2.0, &perm);
+        std::printf("  (6) singular P-bar: kept move k %d, d = (%.2f %.2f ... %.3f) (round 2: d = 0)\n", km.k, km.d(0), km.d(1), km.d(5));
+        CHECK(km.k == 0 and not km.relabel and std::abs(km.d(0) - 0.3) < 1e-12 and std::abs(km.d(1) + 0.2) < 1e-12 and std::abs(km.d(5) - 0.4) < 1e-9);
+        CHECK((km.img - bar).norm() == 0.0);
+    }
     std::printf(bad ? "engine_cap_cov_test: %d FAILED\n" : "engine_cap_cov_test: OK\n", bad);
     return bad != 0;
 }

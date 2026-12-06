@@ -1223,6 +1223,10 @@ static void far_tail_is_psd()
 // at panel ends and part corners: negative hit mass, a negative r_member and an indefinite single-ray information (S09 nightstand_13's
 // LiDAR channel, eigenvalue −3.6). A seeded scan of rays through and around a two-part body (a bed with its headboard panel) at
 // grazing angles: every single-ray W is PSD to the eigensolver's backward error (far_tail_is_psd's bound).
+// ⚠ (WF1 round 3, re-review M6) the scan is a NON-REGRESSION check only: on the pre-fix beam it also reports 0 negative masses and 0
+// indefinite rays of 30000 (non-degenerate geometry puts every up-crossing ≥ the part's depth ≫ σ_s from the level). The check that
+// bites is the found ray below (λ_min −4.91 pre-fix). The masses are now sums of non-negative terms by construction, so their count
+// is printed, not asserted (asserting it would be a tautology).
 static void hit_mass_nonnegative()
 {
     const Vec6 th(0.0, 0.0, 0.60, 1.60, 2.00, 0.3);
@@ -1262,7 +1266,6 @@ static void hit_mass_nonnegative()
     }
     std::printf("hit_mass_nonnegative  %d rays through and around a bed with its headboard: %d with a negative hit mass (worst %.3e), "
                 "%d indefinite (worst lambda_min/lambda_max %.3e)\n", n, n_neg_mass, worst_mass, n_bad, worst);
-    CHECK(n_neg_mass == 0);
     CHECK(n_bad == 0);
     // The ray FOUND on S09 nightstand_13 (outline staged, a capped update's ΔΔᵀ on the full joint): the part had drifted to a NEGATIVE
     // depth (half.y −0.036, a degenerate box whose SDF increases along the ray inside a panel), the LiDAR config p0 1250, c 0.05,

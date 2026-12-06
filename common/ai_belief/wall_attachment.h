@@ -99,9 +99,10 @@ struct RoomExtent { double area = 0.0, perimeter = 0.0; };   // area ≤ 0: unkn
 struct AttachmentPrior { double pi = 0.0, standoff_mean = 0.0, standoff_std = 0.05; };
 // (b) the object's back-face centre and its Jacobian in the object's state (2 × n_state), and the back face's width with its
 // Jacobian (1 × n_state; empty = the width is not a state variable). width 0 = the centre's point support.
-// var_gap_rest (round 2, I-D): the variance of the back face's gap under everything EXCEPT this factor (the object's predicted
-// covariance through ∂g/∂x); > 0 makes the factor report the moment-matched information (Message::hess_report), else the PSD part of
-// its local curvature.
+// var_gap_rest (round 2, I-D; round 3, N1): the variance of the back face's gap under everything EXCEPT this factor, in the
+// coordinate the factor measures (for the engine: θ + B_w b, so the wall latent's variance and its cross terms included); > 0 makes
+// the factor report the moment-matched second moment (Message::hess_report), else the PSD part of its local curvature. p must be the
+// point the caller reports about (a stationary point of the posterior along the gap: the MAP).
 struct ObjectBack { Eigen::Vector2d p = Eigen::Vector2d::Zero(); Eigen::MatrixXd J; double width = 0.0; Eigen::RowVectorXd Jw;
                     double var_gap_rest = -1.0; };
 
@@ -114,7 +115,7 @@ struct Message
     Eigen::MatrixXd hess_exact;     // the energy's curvature in the factor's LOCAL coordinates (p, w): the Jacobians' own second
                                     // derivatives (∂²p/∂ψ²) are dropped; indefinite in general (diagnostics, tests, the report fallback)
     Eigen::MatrixXd hess_report;    // round 2 (I-D): the information the posterior REPORTS (see message()); may be negative along ∂g
-    double var_post_gap = -1.0;     // round 2: the moment-matched posterior variance of the gap it implies (when var_gap_rest > 0)
+    double var_post_gap = -1.0;     // round 3: the posterior's second moment of the gap about the reported point (var_gap_rest > 0)
     double gap = 0.0, along = 0.0, res = 0.0, var = 0.0, S = 1.0, log_S = 0.0;   // diagnostics
 };
 
@@ -157,9 +158,8 @@ inline Message message(const WallSegment& w, const RoomExtent& room, const Attac
         dS = fs.dS_du * Ju + fs.dS_dw * Jw;
         d2S = fs.d2S_uu * (Ju.transpose() * Ju) + fs.d2S_uw * (Ju.transpose() * Jw + Jw.transpose() * Ju) + fs.d2S_ww * (Jw.transpose() * Jw);
     }
-    // The room's extent is what bounds the factor: the alternative's density (1 − π L/P)/A. WF1 round 1 (review I1): a room with no
-    // stated extent gives NO message (r = 0) — never an unbounded pull. The caller states one (CountableBelief::attachment: the
-    // outline, else the square room on the staged wall, flagged there).
+    // The room's extent is what bounds the factor: the alternative's density (1 − π L/P)/A. A room with no stated extent gives NO
+    // message (r = 0) — never an unbounded pull (WF1 round 2, ruling c: the caller passes the outline's, or nothing).
     if (not (room.area > 0.0 and room.perimeter > 0.0)) return m;
     const double log_P = std::log(room.perimeter);
     const double q = 1.0 - pi * std::min(1.0, L / room.perimeter);
@@ -182,8 +182,8 @@ inline Message message(const WallSegment& w, const RoomExtent& room, const Attac
     // ∇²E = ∇²Q − r(1 − r)·∇log a ∇log aᵀ is smaller by the mixture's term — the majoriser overstates the information by exactly
     // r(1 − r)(∇log a)(∇log a)ᵀ, which is 0 at r ∈ {0, 1} and at the stand-off. Handing the GN the exact curvature (its PSD part, since
     // it is indefinite between the two basins) made the damped GN stall: wall_direction_test (1)(ii) capped 44 of 200 first updates
-    // (σ_yaw 0.28 rad reported against 0.05 rad error). The majoriser is the curvature whose steps provably lower E (MM), and it is the
-    // posterior's information under the attachment the update converged to — the overstatement is flagged, not hidden.
+    // (σ_yaw 0.28 rad reported against 0.05 rad error). The majoriser is the curvature whose steps provably lower E (MM); it is the
+    // STEP's metric only — what the posterior reports is hess_report below (round 2), which does not overstate.
     Eigen::VectorXd glog = (-m.res / m.var) * Jg.transpose();
     Eigen::MatrixXd Hneg = (1.0 / m.var) * (Jg.transpose() * Jg);
     if (m.S > 0.0)
@@ -196,22 +196,34 @@ inline Message message(const WallSegment& w, const RoomExtent& room, const Attac
     const Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> es(0.5 * (Hneg + Hneg.transpose()));
     m.hess = m.r * (es.eigenvectors() * es.eigenvalues().cwiseMax(0.0).asDiagonal() * es.eigenvectors().transpose());
     m.hess_exact = m.r * Hneg - m.r * (1.0 - m.r) * (glog * glog.transpose());
-    // ── What the posterior REPORTS (round 2, review I-D). The majoriser above is the step's metric; it overstates the information by
-    // r(1 − r)∇log a∇log aᵀ (×2 in variance at r = ½), and beyond the inflection the exact curvature is negative (bimodal). The
-    // reported information is the one that makes the posterior's variance along the gap equal to the MOMENT-MATCHED variance of the
-    // two-component posterior: with everything else on the gap N(g; ĝ, V_r) (ĝ the gap here, V_r = var_gap_rest),
-    //   attached: N(ĝ; s̄, V_r + v)·πS/P → mean μ_a = (ĝ v + s̄ V_r)/(V_r + v), var V_a = V_r v/(V_r + v), weight w;
-    //   not:      (1 − πL/P)/A        → mean ĝ, var V_r, weight 1 − w;
-    //   V_post = w V_a + (1 − w) V_r + w(1 − w)(μ_a − ĝ)²,   λ = 1/V_post − 1/V_r  (along ∂g; negative when ambiguity widens it).
-    // Exact for a Gaussian rest and the segment's middle (wall_attachment_factor_test (7), quadrature). No information is reported
-    // along the wall (the support's term): dropping information never overstates it. No V_r ⇒ the PSD part of hess_exact.
+    // ── What the posterior REPORTS (round 2, review I-D; round 3, review N1). The majoriser above is the step's metric; it overstates
+    // the information by r(1 − r)∇log a∇log aᵀ (×2 in variance at r = ½), and beyond the inflection the exact curvature is negative
+    // (bimodal). The reported information makes the posterior's SECOND MOMENT about the point the caller reports (the MAP ĝ: the
+    // engine linearises at θ_post, the posterior mode WITH this factor) equal to the two-component posterior's, with everything else
+    // on the gap Gaussian, N(g; ĝ_r, V_r) (V_r = var_gap_rest):
+    //   · the rest's mean from the MAP's stationarity: at ĝ the rest's pull (ĝ_r − ĝ)/V_r balances the factor's ∂E/∂g = r·res/v, so
+    //     ĝ_r = ĝ + V_r·r·res/v. (Round 2 centred the rest at ĝ: where the factor had pulled the body toward the wall that inflated the
+    //     attached weight and under-reported — NEES ×8 at σ_s 5 cm, ×19 at 2 cm, re-review N1.)
+    //   · attached: N(ĝ_r; s̄, V_r + v)·πS/P → mean μ_a = (ĝ_r v + s̄ V_r)/(V_r + v), var V_a = V_r v/(V_r + v), weight w;
+    //     not:      (1 − πL/P)/A             → mean ĝ_r, var V_r, weight 1 − w;
+    //   · μ_post = w μ_a + (1 − w) ĝ_r, V_post = w V_a + (1 − w) V_r + w(1 − w)(μ_a − ĝ_r)², the second moment about the MAP
+    //     M₂ = V_post + (μ_post − ĝ)², and λ = 1/M₂ − 1/V_r along ∂g (negative when the ambiguity widens it).
+    // Exact for a Gaussian rest at any stationary point ĝ (the MAP or another local mode), at the segment's middle (S constant in g):
+    // wall_attachment_factor_test (7) against quadrature. No information is reported along the wall (the support's term): dropping
+    // information never overstates it. No V_r ⇒ the PSD part of hess_exact.
+    // V_r must be the variance of the gap of the CHANNEL's coordinate (θ + B_w b: the wall latent δ included) — the caller's job. A
+    // smaller V_r than the true one reports LESS variance (anti-conservative), a larger one more (conservative).
     if (ob.var_gap_rest > 0.0)
     {
         const double Vr = ob.var_gap_rest, v = m.var;
-        const double la_m = std::log(pi) - log_P + m.log_S - 0.5 * m.res * m.res / (Vr + v) - 0.5 * std::log(2.0 * M_PI * (Vr + v));
+        const double g_r = m.gap + Vr * m.r * m.res / v;                       // the rest's mean, from the MAP's stationarity
+        const double res_r = g_r - pr.standoff_mean;
+        const double la_m = std::log(pi) - log_P + m.log_S - 0.5 * res_r * res_r / (Vr + v) - 0.5 * std::log(2.0 * M_PI * (Vr + v));
         const double wa = std::isfinite(lf) ? 1.0 / (1.0 + std::exp(lf - la_m)) : 1.0;
-        const double Va = Vr * v / (Vr + v), dmu = (m.gap * v + pr.standoff_mean * Vr) / (Vr + v) - m.gap;
-        m.var_post_gap = wa * Va + (1.0 - wa) * Vr + wa * (1.0 - wa) * dmu * dmu;
+        const double Va = Vr * v / (Vr + v), mu_a = (g_r * v + pr.standoff_mean * Vr) / (Vr + v);
+        const double mu_post = wa * mu_a + (1.0 - wa) * g_r;
+        const double V_post = wa * Va + (1.0 - wa) * Vr + wa * (1.0 - wa) * (mu_a - g_r) * (mu_a - g_r);
+        m.var_post_gap = V_post + (mu_post - m.gap) * (mu_post - m.gap);
         const double lam = 1.0 / m.var_post_gap - 1.0 / Vr;
         m.hess_report = lam * (Jg.transpose() * Jg);
     }
