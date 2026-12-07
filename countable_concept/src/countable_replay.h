@@ -162,6 +162,7 @@ template <class V> void fields(V& v, CountableFrame& x)
     v("rho_cam", x.rho_cam); v("rho_L", x.rho_L); v("rho_chain", x.rho_chain); v("sigma_pose", x.sigma_pose);
     v("chain_dr", x.chain_dr); v("robot_xy", x.robot_xy); v("camera_xy", x.camera_xy); v("view", x.view);
     v("sig2_cam", x.sig2_cam); v("sig2_L", x.sig2_L); v("fresh_cam", x.fresh_cam); v("fresh_L", x.fresh_L);
+    v("fresh_cam_xy", x.fresh_cam_xy);
     v("beam", x.beam); v("foreign_boxes", x.foreign_boxes); v("mask_error_rate", x.mask_error_rate);
     v("dt_s", x.dt_s);   // ET1; a dump recorded before ET1 lacks it ⇒ −1, one nominal period (the replay tool warns)
     v("look_weight", x.look_weight);   // FX1; a dump recorded before FX1 lacks it ⇒ 1, one nominal look (BASE)

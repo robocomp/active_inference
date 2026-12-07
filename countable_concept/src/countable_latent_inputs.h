@@ -23,6 +23,7 @@ namespace rc {
 struct LatentInputs
 {
     std::array<float, 6> sig2_cam{}, sig2_L{}, fresh{};
+    float fresh_xy = 0.0f;   // BB2 r2 (N2): cov(cx, cy) of the fresh timing block (rank one, τ²·u_x·u_y)
 };
 
 struct CommonModeStds { float pos = 0.0f, size = 0.0f, yaw = 0.0f; };   // AI2CommonMode{Pos,Size,Yaw}Std
@@ -44,7 +45,8 @@ struct LatentView
     float obliquity_cos = 1.0f;    // |cos| of the camera → top ray's incidence
     float chain_var_xx = 0.0f;     // the pose chain's position variance at the object (carried by e, not here)
     float chain_var_yy = 0.0f;
-    float mot_pos_var_xx = 0.0f, mot_pos_var_yy = 0.0f;   // ego-motion (fresh) variances: centre x, y (the timing model's marginals)
+    float mot_pos_var_xx = 0.0f, mot_pos_var_yy = 0.0f;   // ego-motion (fresh) variances: centre x, y
+    float mot_pos_cov_xy = 0.0f;                          // and their covariance: the timing block is rank one, τ²·u uᵀ (N2)
     float mot_size_var = 0.0f, mot_yaw_var = 0.0f;
 };
 
@@ -56,6 +58,7 @@ inline LatentInputs persistent_latent_inputs(const CommonModeStds& cm, const Lat
     li.sig2_cam = {b2, b2, b2, b2, b2, y2};
     li.sig2_L   = {p2, p2, s2, s2, s2, y2};
     li.fresh    = {v.mot_pos_var_xx, v.mot_pos_var_yy, v.mot_size_var, v.mot_size_var, v.mot_size_var, v.mot_yaw_var};
+    li.fresh_xy = v.mot_pos_cov_xy;
     return li;
 }
 

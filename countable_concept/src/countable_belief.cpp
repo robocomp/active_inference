@@ -1199,7 +1199,7 @@ rc::ai::engine::FrameLatents<CountableBelief::N> CountableBelief::frame_latents(
     rc::ai::engine::FrameLatents<N> fl;
     fl.rho_cam = f.rho_cam;   fl.rho_L = f.rho_L;
     fl.sig2_cam = f.sig2_cam; fl.sig2_L = f.sig2_L;
-    fl.fresh_c = f.fresh_cam; fl.fresh_L = f.fresh_L;
+    fl.fresh_c = f.fresh_cam; fl.fresh_L = f.fresh_L; fl.fresh_c_01 = f.fresh_cam_xy;
     fl.rho_chain  = f.rho_chain;
     fl.sigma_pose = f.sigma_pose;
     fl.chain_dr   = f.chain_dr;

@@ -129,6 +129,8 @@ public:
     // moving (the update's own fresh timing common-mode, s/(s + σ²_mot) per axis), 0 only when truncated. Weighs BIRTH.
     // Replaces the binary frame_admissible / confirm_only pair (AI2MovingUpdateCenterRadius, retired).
     float frame_weight(const rc::MaskIngestor::MaskSlice& sl) const;
+    // The slice centroid in the room frame (BB2 r2, M-e: a point-free slice carries a camera-frame one).
+    Eigen::Vector3f centroid_room(const rc::MaskIngestor::MaskSlice& sl) const;
     // BB2: does this frame update the geometry (false) or only predict (true)? Truncation alone — motion never gates.
     bool update_gated(const CountableInstance& inst) const;
 
@@ -373,6 +375,7 @@ private:
     bool            have_prev_cam_ = false;
     std::uint64_t   prev_cam_ms_ = 0;          // ET1: the RAW stamp (scene's newest) of the previous ego-motion sample
     std::uint32_t   prev_cam_epoch_ = 0;       // ... and its scene-time epoch
+    std::uint64_t   prev_cam_room_id_ = 0;     // ... and the room frame it was expressed in (BB2 r2, M-a)
     std::uint64_t lidar_sweep_stamp_ms_ = 0;   // FX2: the staged Helios sweep's capture stamp (0 = none / unstamped)
     rc::capture::SceneTime scene_;             // ET1: scene time (the producer's sim rate + the scene's "now"; set_scene_clock)
 

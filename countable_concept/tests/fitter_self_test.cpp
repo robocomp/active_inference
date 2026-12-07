@@ -22,6 +22,9 @@ int main()
     const float s = cfg.lidar_measures_on_gated ? rc::kZedYoloBoundaryStdM * rc::kZedYoloBoundaryStdM
                                                 : cfg.ai2_common_mode_pos_std * cfg.ai2_common_mode_pos_std;
     const Eigen::Vector3f cam(1.0f, -2.0f, 0.945f);
+    // the timing std the weight carries: the jitter about a run's mean and the run means' spread, added in variance (review N4)
+    const float tau_eff = std::sqrt(rc::motion_cm::kZedMaskJitterS * rc::motion_cm::kZedMaskJitterS
+                                    + rc::motion_cm::kZedMaskLagRunStdS * rc::motion_cm::kZedMaskLagRunStdS);
     int n = 0, moving_offcentre = 0;
     double max_err = 0.0;
     for (const float speed : {0.0f, 0.05f, 0.3f, 0.55f, 1.0f})
@@ -33,12 +36,12 @@ int main()
                         const Eigen::Vector3f v(speed * std::cos(heading), speed * std::sin(heading), 0.0f);
                         f.set_ego_motion({v, wz}, cam);
                         rc::MaskIngestor::MaskSlice sl;
-                        sl.trunc_frac = 0.0f;
+                        sl.trunc_frac = 0.0f; sl.centroid_in_target = true;
                         sl.centroid = cam + Eigen::Vector3f(range * std::cos(heading + bearing), range * std::sin(heading + bearing), -0.4f);
                         sl.centroid_radius = std::abs(std::tan(bearing));
                         const float w_fit = f.frame_weight(sl);
                         const float w_ref = motion_weight_reference::weight(v.head<2>(), wz, (sl.centroid - cam).head<2>(),
-                                                                            rc::motion_cm::kZedMaskJitterS, s, false);
+                                                                            tau_eff, s, false);
                         max_err = std::max(max_err, double(std::abs(w_fit - w_ref)));
                         CHECK(std::abs(w_fit - w_ref) <= 1e-5f);
                         if ((speed > 0.0f or wz != 0.0f) and sl.centroid_radius > 0.35f) ++moving_offcentre;
@@ -46,6 +49,17 @@ int main()
                     }
     std::printf("frame_weight vs reference: %d cases (%d moving and off-centre beyond the retired 0.35), max |diff| %.2e\n", n,
                 moving_offcentre, max_err);
+
+    {   // review M-e: a point-free slice's camera-frame centroid is never read as a room point. Without a room_T_zed (this test
+        // fitter has no projection) the lever is the camera itself: the weight is the reference's at a zero lever.
+        f.set_ego_motion({Eigen::Vector3f(0.4f, 0.1f, 0.0f), 0.7f}, cam);
+        rc::MaskIngestor::MaskSlice sl;
+        sl.trunc_frac = 0.0f; sl.centroid_in_target = false;
+        sl.centroid = Eigen::Vector3f(0.3f, 2.0f, 0.1f);   // camera-frame numbers
+        const float w_ref = motion_weight_reference::weight(Eigen::Vector2f(0.4f, 0.1f), 0.7f, Eigen::Vector2f::Zero(), tau_eff, s,
+                                                            false);
+        CHECK(std::abs(f.frame_weight(sl) - w_ref) <= 1e-6f);
+    }
 
     rc::CountableInstance inst;
     inst.last_trunc_frac = 0.0f; inst.last_centroid_radius = 0.9f; inst.last_motion_dotd = 3.0f;

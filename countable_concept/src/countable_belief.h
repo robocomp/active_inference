@@ -489,6 +489,7 @@ struct CountableFrame
     std::array<float, 6> sig2_L{};
     // Per-frame FRESH (ego-motion) variances of each channel, marginalised inside the channel (ρ = 0 by construction).
     std::array<float, 6> fresh_cam{};
+    float fresh_cam_xy = 0.0f;           // BB2 r2 (N2): cov(cx, cy) of fresh_cam — the timing block is rank one (0 = diagonal)
     std::array<float, 6> fresh_L{};
     // The persistent path's ray-set (spec 7c.8 a0): every return whose ray crosses the select box, with its persistent label m
     // and the set's Σq (rc::lidar_select::select_rays_beam; the caller sets sigma_s = model_sigma_m). READ ONLY WHEN

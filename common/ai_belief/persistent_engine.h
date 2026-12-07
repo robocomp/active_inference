@@ -77,6 +77,9 @@ struct FrameLatents
     std::array<float, N> sig2_L{};       // b_L's
     std::array<float, N> fresh_c{};      // the camera's fresh (ego-motion) variance: u_cam's, re-drawn every update
     std::array<float, N> fresh_L{};      // the LiDAR's
+    // BB2 round 2 (review N2): cov(u_cam[0], u_cam[1]) — the camera's ego-motion share is a rank-one move of the centre along the
+    // motion, τ²·u uᵀ, so its (0, 1) block is not diagonal. 0 = the diagonal block (every model and test that does not set it).
+    float fresh_c_01 = 0.0f;
     float           rho_chain  = 0.0f;   // e's correlation with its last update (exp(−½cᵀΣ_pose⁻¹c))
     Eigen::Matrix3d sigma_pose = Eigen::Matrix3d::Zero();   // the robot's pose covariance in the room (x, y, ψ)
     Eigen::Vector2f chain_dr   = Eigen::Vector2f::Zero();   // the robot's room displacement since the last update
@@ -718,15 +721,22 @@ public:
         if (lidar)  block(kL,   fl.rho_L.data(),   fl.sig2_L.data());
         // u_cam, u_L (rev 3.3.13): re-drawn every update as a new source (ρ = 0 marginalises the last frame's u out exactly):
         // mean 0, covariance diag(fresh_c) when channel c measures this update, else 0 (inert), cross terms 0.
-        const auto fresh_block = [&](int off, const std::array<float, N>& fr, bool on)
+        // BB2 round 2 (N2): the camera's block carries its (0, 1) cross term fl.fresh_c_01, kept inside the Cauchy–Schwarz bound
+        // of the staged marginals (a rank-one block sits ON it; float rounding must not push it past).
+        const auto fresh_block = [&](int off, const std::array<float, N>& fr, bool on, double c01)
         {
             Eigen::VectorXd sv(N);
             for (int j = 0; j < N; ++j) sv(j) = on ? std::max(0.0, double(fr[j])) : 0.0;
-            pu::predict_block<N, K>(P_, x, off, N, Eigen::MatrixXd::Identity(N, N), Eigen::VectorXd::Zero(N),
-                                    sv.asDiagonal().toDenseMatrix(), /*new_source*/ true);
+            Eigen::MatrixXd S = sv.asDiagonal().toDenseMatrix();
+            if (on and N >= 2 and c01 != 0.0)
+            {
+                const double bound = std::sqrt(sv(0) * sv(1));
+                S(0, 1) = S(1, 0) = std::clamp(c01, -bound, bound);
+            }
+            pu::predict_block<N, K>(P_, x, off, N, Eigen::MatrixXd::Identity(N, N), Eigen::VectorXd::Zero(N), S, /*new_source*/ true);
         };
-        fresh_block(kFc, fl.fresh_c, camera);
-        fresh_block(kFL, fl.fresh_L, lidar);
+        fresh_block(kFc, fl.fresh_c, camera, double(fl.fresh_c_01));
+        fresh_block(kFL, fl.fresh_L, lidar, 0.0);
         // s_cam, s_L (shape misfit, spec shared-engine G4): the layer a sensor sees lies anywhere in the class's layer range
         // Δ = shape_spread(), uniformly, so the latent is born at Δ²/12 (a new source while σ_prev = 0) and carried with ρ = 1:
         // the view never changes which layer the object has. Once born its marginal is the one carried (σ_prev), so a
