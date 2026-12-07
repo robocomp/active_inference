@@ -9,9 +9,11 @@ Q := /usr/include/x86_64-linux-gnu/qt5
 QT := -I$(Q) -I$(Q)/QtCore -I$(Q)/QtGui -I$(Q)/QtWidgets -fPIC
 QT6C := $(shell pkg-config --cflags Qt6Core)
 QT6L := $(shell pkg-config --libs Qt6Core)
-all: mission_interpreter_test mission_text_test mission_ir_test mission_progress_test test_stall_giveup test_door_route test_vantage_action test_anchor_servo test_door_passage
+all: mission_interpreter_test mission_text_test mission_ir_test mission_progress_test test_stall_giveup test_door_route test_vantage_action test_anchor_servo test_door_passage test_tracker_identity
 test_stall_giveup: $(C)/tests/test_stall_giveup.cpp
 	g++ $(DEP) -std=c++23 -O2 -Wall -Wextra -I$(C)/src $< -o $@
+test_tracker_identity: $(C)/tests/test_tracker_identity.cpp
+	g++ $(DEP) -std=c++23 -O2 -Wall -Wextra -Wno-missing-field-initializers -I$(C)/src -I$(C)/../common $< -o $@
 test_door_route: $(C)/tests/test_door_route.cpp
 	g++ $(DEP) -std=c++23 -O1 -I/usr/include/eigen3 $< -o $@
 test_vantage_action: $(C)/tests/test_vantage_action.cpp
