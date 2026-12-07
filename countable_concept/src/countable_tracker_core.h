@@ -208,7 +208,8 @@ inline void bank_observation(rc::BirthFragment& frag, const CycleIn& in, const s
 
 // The association gate's position covariance of an initialised instance (SpecificWorker::track_xy_cov): the belief's (cx, cy)
 // variances + the localisation chain's share (zero on the persistent path, spec 7c.7 b); diagonal, as it always was.
-inline Eigen::Matrix2f track_cov(const CountableBelief& b, float chain_xx, float chain_yy)
+// B: CountableBelief, or the replay's view of a recorded covariance (covariance(), published_chain_var()).
+template <class B> Eigen::Matrix2f track_cov(const B& b, float chain_xx, float chain_yy)
 {
     Eigen::Matrix2f c = Eigen::Matrix2f::Zero();
     const auto& S = b.covariance();   // Σ over [cx,cy,H,w,h,yaw]
@@ -238,6 +239,7 @@ struct BirthDecision
     float burst_plaus = -1.0f;              // the admission's plausibility (< 0: not evaluated)
     std::optional<rc::Resurrect> resurrect;
     float resurrect_p = 0.0f;
+    bool  recall_area_defaulted = false;    // recall was weighed with no room area (no outline): the default area (a log)
 };
 
 // The birth loop's decisions, in order (run_instance_tracker's BIRTH block without its side effects: the agent creates the
@@ -286,6 +288,7 @@ inline std::vector<BirthDecision> decide_births(rc::BirthFragment& frag, const s
             const float area = has_polygon ? rc::polygon_area(polygon) : 0.f;
             rc::recall::Params rp{p.recall_pi_move, p.recall_log_prior_new};
             if (area > 0.f) rp.room_area_m2 = area;
+            else dcs.recall_area_defaulted = true;
             if (const auto pick = rc::choose_recall(Eigen::Vector2f(c.x(), c.y()), p.detection_noise_m, recall, rp))
             {
                 dcs.resurrect = pick->who;

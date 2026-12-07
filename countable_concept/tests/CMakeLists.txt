@@ -311,8 +311,14 @@ target_link_libraries(replay PRIVATE Eigen3::Eigen)
 # replay bit for bit, a moved slice must not, old records decode by name. With TR1_FIXTURE set (a tape cut from a live run, dumps
 # beside it) the fixture must reproduce too. -O3 as the agent. LABELS slow (the brief); it takes seconds.
 # Run: ./tracker_replay_test [TAPE.bin [DUMP_DIR]]
+set(RC_BUILD_ID_DIR "${CMAKE_CURRENT_BINARY_DIR}/rc_build_id")
+add_custom_target(rc_build_id ALL
+  COMMAND ${CMAKE_COMMAND} -DREPO=${CMAKE_CURRENT_LIST_DIR}/../.. -DOUT=${RC_BUILD_ID_DIR}/rc_build_id.h
+          -P ${CMAKE_CURRENT_LIST_DIR}/../cmake/build_id.cmake
+  BYPRODUCTS ${RC_BUILD_ID_DIR}/rc_build_id.h)
 add_executable(tracker_replay_test tracker_replay_test.cpp ../src/countable_belief.cpp)
-target_include_directories(tracker_replay_test PRIVATE ../src ../../common ../../common/media_transport)
+add_dependencies(tracker_replay_test rc_build_id)
+target_include_directories(tracker_replay_test PRIVATE ../src ../../common ../../common/media_transport ${RC_BUILD_ID_DIR})
 target_compile_options(tracker_replay_test PRIVATE -O3)
 target_link_libraries(tracker_replay_test PRIVATE Eigen3::Eigen)
 set(TR1_FIXTURE "${CMAKE_CURRENT_LIST_DIR}/fixtures/tr1/tracker.bin")
@@ -325,7 +331,8 @@ set_tests_properties(tracker_replay_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-
 
 # TR1: replay a live run's tracker tape. Run: ./tracker_replay <bed_concept/etc/replay/tracker_bed_<run>.bin> [DUMP_DIR] [--verbose]
 add_executable(tracker_replay ../tools/replay/tracker_replay.cpp ../src/countable_belief.cpp)
-target_include_directories(tracker_replay PRIVATE ../src ../../common ../../common/media_transport)
+add_dependencies(tracker_replay rc_build_id)
+target_include_directories(tracker_replay PRIVATE ../src ../../common ../../common/media_transport ${RC_BUILD_ID_DIR})
 target_compile_options(tracker_replay PRIVATE -O3)
 target_link_libraries(tracker_replay PRIVATE Eigen3::Eigen)
 

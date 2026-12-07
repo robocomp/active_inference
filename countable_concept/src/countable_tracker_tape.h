@@ -53,7 +53,9 @@ template <class V> void fields(V& v, SimClockRate::Samples& x)
 namespace rc::countable::trk
 {
 inline constexpr char          kTapeMagic[8] = {'R', 'C', 'T', 'R', 'A', 'C', 'K', '\0'};
-inline constexpr std::uint32_t kTapeVersion  = 1;
+// v2 (TR1 round 1): ParamsEv carries the recording build's id (build_id; a v1 tape has none ⇒ unknown build), InstIn the
+// localisation chain's variances (chain_xx/yy; v1 ⇒ 0, exact on the persistent path). v1 tapes stay readable.
+inline constexpr std::uint32_t kTapeVersion  = 2;
 
 struct SceneSnap
 {
@@ -84,6 +86,7 @@ struct InstIn
     std::int32_t  matched_frames = 0;
     rc::geom::Footprint fp;              // model.state() (cx, cy, w, h, yaw): the merge's footprint and the track centre
     Eigen::Matrix2f cov = Eigen::Matrix2f::Zero();   // track_xy_cov: the association gate's P
+    float chain_xx = 0.0f, chain_yy = 0.0f;          // inst.chain_cov_xx/yy (review I2): the gate's chain share when not persistent
 };
 
 struct RecallRec
@@ -145,7 +148,7 @@ struct CycleOut
     std::vector<RecallRec> recall;            // the ltom recall candidates offered (birth cycles only)
 };
 
-struct ParamsEv { std::string agent; std::int64_t run = 0; CoreParams params; };
+struct ParamsEv { std::string agent; std::int64_t run = 0; CoreParams params; std::string build_id; };   // build_id: git sha[-dirty]
 struct CycleEv  { CycleIn in; SceneSnap scene; bool points_repeat = false; std::vector<InstIn> insts; CycleOut out; };
 
 template <class V> void fields(V& v, CoreParams& x)
@@ -181,7 +184,7 @@ template <class V> void fields(V& v, SceneSnap& x) { v("mode", x.mode); v("epoch
 template <class V> void fields(V& v, InstIn& x)
 {
     v("id", x.id); v("node", x.node); v("dump", x.dump); v("dump_events", x.dump_events); v("initialized", x.initialized);
-    v("matched_frames", x.matched_frames); v("fp", x.fp); v("cov", x.cov);
+    v("matched_frames", x.matched_frames); v("fp", x.fp); v("cov", x.cov); v("chain_xx", x.chain_xx); v("chain_yy", x.chain_yy);
 }
 template <class V> void fields(V& v, RecallRec& x)
 {
@@ -199,7 +202,7 @@ template <class V> void fields(V& v, CycleOut& x)
     v("merge_keep", x.merge_keep); v("merge_drop", x.merge_drop); v("track_ids", x.track_ids); v("assignment", x.assignment);
     v("cand_of_det", x.cand_of_det); v("hold", x.hold); v("births", x.births); v("recall", x.recall);
 }
-template <class V> void fields(V& v, ParamsEv& x) { v("agent", x.agent); v("run", x.run); v("params", x.params); }
+template <class V> void fields(V& v, ParamsEv& x) { v("agent", x.agent); v("run", x.run); v("params", x.params); v("build_id", x.build_id); }
 template <class V> void fields(V& v, CycleEv& x)
 { v("in", x.in); v("scene", x.scene); v("points_repeat", x.points_repeat); v("insts", x.insts); v("out", x.out); }
 
@@ -279,6 +282,7 @@ public:
         f_.read(reinterpret_cast<char*>(&ver), sizeof ver);
         if (not f_ or std::memcmp(magic, kTapeMagic, sizeof kTapeMagic) != 0) { err_ = path + " is not a tracker tape"; return false; }
         if (ver < 1 or ver > kTapeVersion) { err_ = path + " has tape version " + std::to_string(ver); return false; }
+        version_ = ver;
         return true;
     }
     // The next whole event (a truncated last event ends the stream; error() says so). Unknown event types are skipped.
@@ -312,8 +316,10 @@ public:
     const rc::replay::Diag& diag() const { return diag_; }
     const std::string& error() const { return err_; }
     int skipped_events() const { return skipped_; }
+    std::uint32_t version() const { return version_; }
 
 private:
+    std::uint32_t version_ = 0;
     std::ifstream f_;
     std::string buf_, err_;
     rc::replay::Diag diag_;

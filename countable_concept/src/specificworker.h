@@ -55,7 +55,7 @@
 #include "../../common/rgb_ingestor/rgb_ingestor.h"                 // rc::RgbIngestor  — the SHARED ZED RGB consumer
 #include "../../common/rgb_ingestor/depth_ingestor.h"               // rc::DepthIngestor — its metric sibling
 #include "../../common/instance_tracker/instance_tracker.h"   // rc::InstanceTracker (birth/associate/death)
-#include "countable_tracker_tape.h"   // TR1: the lifecycle decisions (countable_tracker_core.h) + their tape
+#include "countable_tracker_cycle.h"     // TR1: the tracker cycle (countable_tracker_core.h decisions) + its tape
 #include "../../common/birth_fragment/birth_fragment.h"       // rc::BirthFragment — the probation burst
 #include "countable_scene_graph.h" // rc::CountableSceneGraph (DSR node/RT I/O)
 #include "countable_fitter.h"
@@ -172,19 +172,16 @@ private:
 
     // Multi-instance birth/associate/merge (shared rc::InstanceTracker; the only instance-lifecycle path).
     // Associates "bed" masks to instances, spawns a bed from an unexplained mask, merges overlaps.
-    rc::InstanceTracker tracker_;
-    // Probation bursts of the tracker's pending births, keyed by candidate id. A candidate matures over
-    // Tracker.BirthFrames observations; this keeps those observations so the instance can be seeded from
-    // measured geometry — and refused if the union does not read as a bed — instead of being created from
-    // one frame's centroid and retracted later. See common/birth_fragment/birth_fragment.h.
-    rc::BirthFragment birth_frag_;
-    // TR1: the lifecycle decisions' class config (countable_tracker_core.h; rebuilt each cycle, tracker_ points at its look ACF)
-    // and the tracker tape (countable_tracker_tape.h; written beside the instance dumps when Model.ReplayDump is on).
+    // TR1: the lifecycle's cross-cycle state (rc::InstanceTracker, the probation bursts of its pending births keyed by candidate
+    // id — common/birth_fragment/birth_fragment.h — and the last detections), driven by trk::run_cycle (countable_tracker_cycle.h),
+    // the same cycle the replay and the test run. The class config the decisions read (built once: the config is fixed after
+    // start) and the tracker tape (written beside the instance dumps when Model.ReplayDump is on).
+    rc::countable::trk::CycleState lifecycle_;
     rc::countable::trk::CoreParams core_params_;
+    bool core_params_filled_ = false;
     std::unique_ptr<rc::countable::trk::TapeWriter> tracker_tape_;
     bool tracker_tape_tried_ = false;
     std::int64_t tracker_cycle_ = 0;
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> cycle_merges_;   // (keep, drop) of this cycle's merge sweep
     void fill_core_params();
     // One mask slice's room-frame support points (bounds-checked). Shared by the per-frame candidate score
     // and the burst banking so both see exactly the same cloud.
@@ -207,7 +204,6 @@ private:
     void retire_instance(std::uint64_t id);   // shared teardown: affordance + fitter forget + graph delete
     // Physical-exclusion invariant: two beds cannot share space. Collapse any pair of instances whose
     // oriented footprints overlap beyond Tracker.MergeOverlap, keeping the more-observed one.
-    void merge_overlapping_instances();
     Eigen::Matrix2f track_xy_cov(const rc::CountableInstance& inst) const;   // WF1: the gate's and the merge key's position covariance
     void apply_class_factor();        // the class factor of existence: soft singleton + "is this really a <class>?" retire
 

@@ -1,28 +1,37 @@
-// tracker_replay_test — the tracker tape and its replay (TR1; src/countable_tracker_tape.h, src/countable_tracker_replay.h).
+// tracker_replay_test — the tracker tape and its replay (TR1; src/countable_tracker_cycle.h, _tape.h, _replay.h).
 //
-// 1. Closed loop, bit for bit. A "live" run drives the agent's lifecycle sequence (run_instance_tracker's order: instances
-//    snapshot → merge sweep → tracks → build_detections → InstanceTracker → bank → decide_births → nodes; then the engine: a
-//    persistent CountableBelief per instance, seeded at its first association and updated on each NEW observation of its
-//    assigned slices, with a Model.ReplayDump writer, exactly as the fitter calls it) over a synthetic scene: two objects (one
-//    appearing late), a short-lived phantom, stale repeat frames, a foreign claim. It writes the tracker tape and the dumps.
-//    replay_tape() must reproduce every decision (births, their times and positions, assignment, candidates, merges) and every
-//    engine result bit for bit, with every track taken from the REPLAYED engine.
-// 2. Teeth. The same tape with ONE slice moved before the first birth must NOT reproduce (the replay compares, it does not echo).
-// 3. Compatibility. A slice record from an older writer (a field missing, an unknown one present) decodes by name with the
-//    default kept and both reported; a tape of a newer version is refused.
+// 1. Closed loop, bit for bit. The "live" run IS the agent's cycle: trk::run_cycle (what SpecificWorker::run_instance_tracker
+//    calls), with the agent's own snapshot / track / merge helpers (trk::inst_in, track_view, merge_sweep) instantiated on an
+//    instance type with rc::CountableInstance's member names, in the agent's container (unordered_map); only the hooks' graph
+//    side effects are replaced (a birth makes a map entry, not a node). After each cycle, the engine: a CountableBelief per
+//    instance, seeded at its first association and updated on each NEW observation of its assigned slices, with a Model.ReplayDump
+//    writer, as the fitter calls it; the localisation chain's variance varies per cycle and the engine is off the persistent path,
+//    so the chain's share of the gate counts (review I2). Scene: two objects (one appearing late), a short-lived phantom, stale
+//    repeat frames, a foreign claim, no outline for the first cycles (births held). replay_tape() must reproduce every decision
+//    (births, their times and positions, assignment, candidates, merges, the hold) and every engine result bit for bit, every
+//    track taken from the REPLAYED engine — and, the tape naming this build, say REPRODUCED.
+// 2. Teeth. (a) one slice moved before the first birth; (b) the CODE changed after recording: a gate of the core altered (birth
+//    streak, association gate, burst admission) — each must make the live-vs-tape comparison fail (review I1); (c) the chain
+//    variances dropped from the tape (I2); (d) another build replaying the same tape is a COUNTERFACTUAL, never REPRODUCED (I3).
+// 3. Compatibility. A slice record from an older writer decodes by name; a tape of a newer version is refused; a genuine v1 tape
+//    (no build id, no chain variances) still reads and is labelled a counterfactual.
 // 4. Fixture (optional): with a path argument, replay that tape (cut from a live run; tools/replay/tracker_replay.cpp) and
 //    require REPRODUCED. ctest passes the committed fixture when one exists (none can yet: see task-TR1-report).
 // Speed: the replay's scene seconds per wall second is printed.
-// Run: ./tracker_replay_test [TAPE.bin [DUMP_DIR]]
+// Run: ./tracker_replay_test [--keep] [TAPE.bin [DUMP_DIR]]
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <functional>
 #include <map>
+#include <unordered_map>
 #include <string>
 #include <vector>
 #include <Eigen/Dense>
 #include "countable_tracker_replay.h"
 #include "beam_fixture.h"
+#include "rc_build_id.h"
 
 using namespace rc;
 namespace trk = rc::countable::trk;
@@ -49,7 +58,7 @@ static CountableBeliefParams engine_params()
     CountableBeliefParams p;
     p.prior_footprint_m = kW; p.prior_footprint_std = 0.06f; p.prior_height_m = kH; p.prior_height_std = 0.10f;
     p.plaus_height_min = 0.40f; p.plaus_height_soft = 0.08f;
-    p.persistent = true;
+    p.persistent = false;   // the localisation chain enters the gate only off the persistent path (review I2 needs it to count)
     p.beam = ts::test_beam_config();
     p.layer_spread_m = {0.025f, 0.025f, 0.0f, 0.04f, 0.05f, 0.0f};
     return p;
@@ -108,17 +117,25 @@ static CountableFrame frame_of(const trk::SliceIn& s)
     return f;
 }
 
-struct LiveInst
+// The test's instance: the members of rc::CountableInstance the agent's cycle helpers (trk::inst_in, trk::track_view,
+// trk::merge_sweep) read, under the same names — so this run exercises the agent's own snapshot / track / merge code.
+struct TestInst
 {
-    std::string node;
-    CountableBelief b;
-    std::shared_ptr<replay::Writer> w;
-    bool init = false;
-    int matched = 0;
-    geom::Footprint fp;
+    struct Model
+    {
+        CountableBeliefState s;
+        const CountableBeliefState& state() const { return s; }
+    } model;
+    std::string node_name;
+    std::shared_ptr<replay::Writer> replay;
+    CountableBelief ai2_belief;
+    bool ai2_initialized = false;
+    int matched_frames = 0;
+    float chain_cov_xx = 0.0f, chain_cov_yy = 0.0f;
+    std::vector<int> assigned_mask_idxs;
 };
 
-// The live run (see 1). Returns the tape path; births/assignments go to the tape.
+// The live run (see 1): the agent's cycle, trk::run_cycle, with hooks doing what the agent's do minus the graph. Returns the tape.
 static std::string live_run(const fs::path& dir, int& births_out)
 {
     fs::create_directories(dir);
@@ -126,14 +143,12 @@ static std::string live_run(const fs::path& dir, int& births_out)
     auto tape = trk::TapeWriter::open(tape_path);
     CHECK(tape != nullptr);
     const trk::CoreParams P = core_params();
-    tape->params({"nightstand_test", 1, P});
+    tape->params({"nightstand_test", 1, P, RC_BUILD_ID});
 
     rc::capture::SceneTime scene;
     scene.set_hardware();
-    InstanceTracker tracker;
-    BirthFragment frag;
-    std::map<std::uint64_t, LiveInst> insts;
-    std::vector<Eigen::Vector2f> last_dets_xy;
+    trk::CycleState st;
+    std::unordered_map<std::uint64_t, TestInst> insts;   // the agent's container (iteration order matters: M9)
     std::uint64_t next_id = 100;
     int serial = 0;
     Lcg rng;
@@ -142,13 +157,59 @@ static std::string live_run(const fs::path& dir, int& births_out)
     std::vector<trk::SliceIn> last_slices;
     births_out = 0;
 
+    struct Hooks
+    {
+        std::unordered_map<std::uint64_t, TestInst>& insts;
+        const trk::CoreParams& P;
+        std::uint64_t& next_id;
+        int& births;
+        std::vector<trk::InstIn> snapshot()
+        {
+            std::vector<trk::InstIn> v;
+            for (const auto& [id, inst] : insts) v.push_back(trk::inst_in(id, inst));
+            return v;
+        }
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last)
+        { return trk::merge_sweep(insts, last, P, [&](std::uint64_t, std::uint64_t drop, float) { insts.erase(drop); }); }
+        std::vector<TrackView> tracks()
+        {
+            std::vector<TrackView> t;
+            for (auto& [id, inst] : insts) { t.push_back(trk::track_view(id, inst)); inst.assigned_mask_idxs.clear(); }
+            return t;
+        }
+        void on_hold(bool) {}
+        void on_tracked(const trk::CycleIn&, const std::vector<DetectionView>& dets, const TrackerResult& res,
+                        const std::vector<TrackView>& tracks)
+        {
+            for (int d = 0; d < int(dets.size()); ++d)
+                if (res.assignment[d] >= 0)
+                    if (auto it = insts.find(tracks[res.assignment[d]].id); it != insts.end())
+                        it->second.assigned_mask_idxs.push_back(dets[d].slice_index);
+        }
+        std::vector<trk::BirthReq> pmb_births(const trk::CycleIn&, const std::vector<DetectionView>&, const TrackerResult&,
+                                              const std::vector<TrackView>&) { return {}; }
+        std::vector<RecallCand> recall() { return {}; }
+        std::uint64_t birth(const trk::BirthDecision& d, std::size_t, const std::vector<DetectionView>&)
+        {
+            if (d.fate != trk::BirthFate::born) return 0;
+            const std::uint64_t id = next_id++;
+            TestInst t;
+            t.node_name = "nightstand_" + std::to_string(id);
+            t.model.s = {d.req.c.x(), d.req.c.y(), kH, kW, kW, 0.0f};
+            insts.emplace(id, std::move(t));
+            ++births;
+            return id;
+        }
+    } hooks{insts, P, next_id, births_out};
+
     for (int k = 1; k <= 160; ++k)
     {
         const std::uint64_t stamp = 1'000'000 + 100ull * std::uint64_t(k);
         const bool repeat = k % 7 == 0;   // the compute tick outran the camera: the same packet again
         trk::CycleIn in;
-        in.cycle = k; in.pkt_valid = true; in.room_id = 1; in.has_polygon = true;
-        in.polygon = {{-3, -3}, {3, -3}, {3, 3}, {-3, 3}};
+        in.cycle = k; in.pkt_valid = true; in.room_id = 1;
+        in.has_polygon = k > 4;           // the first cycles: no outline yet ⇒ births HELD (the WAIT)
+        if (in.has_polygon) in.polygon = {{-3, -3}, {3, -3}, {3, 3}, {-3, 3}};
         in.claims.push_back({"cabinet_1", 7, {-2.4f, -2.4f, 0.8f, 0.5f, 0.0f}, 0.0f, 0.9f});
         if (repeat and not last_slices.empty()) { in.frame_id = frame; in.stamp_ms = stamp - 100; in.new_observation = false; in.slices = last_slices; }
         else
@@ -162,80 +223,36 @@ static std::string live_run(const fs::path& dir, int& births_out)
         }
         scene.observe_wall(in.stamp_ms);
 
-        trk::CycleEv ev;
-        for (const auto& [id, li] : insts)
-            ev.insts.push_back({id, li.node, li.w ? li.w->path() : std::string{}, li.w ? li.w->events() : 0, li.init, li.matched, li.fp,
-                                li.init ? trk::track_cov(li.b, 0.0f, 0.0f) : Eigen::Matrix2f::Zero()});
-        track::merge_overlapping_sweep(insts,
-            [&](const LiveInst& a, const LiveInst& b) { return trk::merge_decide(a.fp, b.fp, P.merge_overlap); },
-            [&](const LiveInst& in2) { return merge_keep_key({in2.fp.cx, in2.fp.cy}, in2.init ? trk::track_cov(in2.b, 0.0f, 0.0f)
-                                                                                                : Eigen::Matrix2f::Zero(),
-                                                             last_dets_xy, P.detection_noise_m, in2.matched); },
-            [&](std::uint64_t keep, std::uint64_t drop, auto&, const auto&, float)
-            { ev.out.merge_keep.push_back(keep); ev.out.merge_drop.push_back(drop); insts.erase(drop); });
+        trk::CycleEv rec = trk::run_cycle(st, std::move(in), P, scene, hooks, true);
 
-        std::vector<TrackView> tracks;
-        for (const auto& [id, li] : insts)
+        // the engine, after the tracker as in the agent's compute(): each instance fuses its assigned slices on a NEW observation
+        // (the fitter's frame_id gate); the localisation chain's variance (I2) follows the robot's pose uncertainty, here a
+        // made-up sawtooth so that the gate's share of it is never constant
+        for (auto& [id, inst] : insts)
         {
-            TrackView t; t.id = id; t.xy = {li.fp.cx, li.fp.cy};
-            if (li.init) { t.cov = trk::track_cov(li.b, 0.0f, 0.0f); t.has_cov = true; }
-            tracks.push_back(t);
-        }
-        tracker.set_params(trk::tracker_params(P, &scene));
-        const auto dets = trk::build_detections(in, P, true);
-        last_dets_xy.clear();
-        for (const auto& d : dets) last_dets_xy.push_back(d.xy);
-        const auto res = tracker.update(tracks, dets, not in.has_polygon);
-        trk::bank_observation(frag, in, dets, res, P);
-        std::vector<trk::BirthReq> reqs;
-        for (std::size_t j = 0; j < res.births.size(); ++j)
-            reqs.push_back({res.births[j], trk::slice_of(in, dets[res.births[j]].slice_index)->centroid, false, res.birth_cand_ids[j]});
-        std::vector<RecallCand> recall;
-        const auto dec = trk::decide_births(frag, reqs, in.polygon, in.has_polygon, recall, P);
-        for (const auto& d : dec)
-        {
-            auto rec = trk::BirthRec::of(d);
-            if (d.fate == trk::BirthFate::born)
+            if (not rec.in.new_observation) continue;
+            for (const int si : inst.assigned_mask_idxs)
             {
-                rec.new_id = next_id++;
-                LiveInst li;
-                li.node = "nightstand_" + std::to_string(rec.new_id);
-                li.fp = {d.req.c.x(), d.req.c.y(), kW, kW, 0.0f};
-                insts.emplace(rec.new_id, std::move(li));
-                ++births_out;
+                const trk::SliceIn* s = trk::slice_of(rec.in, si);
+                if (not inst.ai2_initialized)
+                {
+                    inst.ai2_belief = CountableBelief(inst.model.s, engine_params());
+                    inst.replay = replay::Writer::open((dir / std::format("{}_1_{:04d}.bin", inst.node_name, ++serial)).string());
+                    CHECK(inst.replay != nullptr);
+                    inst.replay->seed(inst.node_name, inst.model.s, engine_params());
+                    inst.ai2_initialized = true;
+                }
+                const CountableFrame f = frame_of(*s);
+                inst.replay->update(k, false, f);
+                const float fe = inst.ai2_belief.update(f);
+                inst.replay->result(inst.ai2_belief, fe);
+                ++inst.matched_frames;
+                inst.model.s = inst.ai2_belief.state();
             }
-            ev.out.births.push_back(rec);
+            inst.chain_cov_xx = 0.004f * float(1 + k % 5);
+            inst.chain_cov_yy = 0.002f * float(1 + k % 3);
         }
-        // the engine: each instance fuses its assigned slices on a NEW observation (the fitter's frame_id gate)
-        for (int d = 0; d < int(dets.size()); ++d)
-        {
-            if (res.assignment[d] < 0 or not in.new_observation) continue;
-            auto& li = insts.at(tracks[res.assignment[d]].id);
-            const trk::SliceIn* s = trk::slice_of(in, dets[d].slice_index);
-            if (not li.init)
-            {
-                const CountableBeliefState s0{li.fp.cx, li.fp.cy, kH, kW, kW, 0.0f};
-                li.b = CountableBelief(s0, engine_params());
-                li.w = replay::Writer::open((dir / std::format("{}_1_{:04d}.bin", li.node, ++serial)).string());
-                CHECK(li.w != nullptr);
-                li.w->seed(li.node, s0, engine_params());
-                li.init = true;
-            }
-            const CountableFrame f = frame_of(*s);
-            li.w->update(k, false, f);
-            const float fe = li.b.update(f);
-            li.w->result(li.b, fe);
-            ++li.matched;
-            const auto& st = li.b.state();
-            li.fp = {st.cx, st.cy, st.w, st.h, st.yaw};
-        }
-        for (const auto& t : tracks) ev.out.track_ids.push_back(t.id);
-        ev.out.assignment.assign(res.assignment.begin(), res.assignment.end());
-        ev.out.cand_of_det = res.cand_of_det;
-        ev.out.hold = not in.has_polygon;
-        ev.in = std::move(in);
-        ev.scene = trk::SceneSnap::of(scene);
-        tape->cycle(std::move(ev));
+        tape->cycle(std::move(rec));
     }
     return tape_path;
 }
@@ -244,10 +261,75 @@ namespace rc::countable::trk::testing
 {
 struct SliceV0 { std::int32_t index = 3; float confidence = 0.7f; float retired = 1.0f; };
 template <class V> void fields(V& v, SliceV0& x) { v("index", x.index); v("confidence", x.confidence); v("retired", x.retired); }
+// The v1 records (777050db): no build id, no chain variances.
+struct InstInV1
+{
+    std::uint64_t id = 0; std::string node, dump; std::uint64_t dump_events = 0; bool initialized = false; std::int32_t matched_frames = 0;
+    rc::geom::Footprint fp; Eigen::Matrix2f cov = Eigen::Matrix2f::Zero();
+    static InstInV1 of(const InstIn& x) { return {x.id, x.node, x.dump, x.dump_events, x.initialized, x.matched_frames, x.fp, x.cov}; }
+};
+template <class V> void fields(V& v, InstInV1& x)
+{
+    v("id", x.id); v("node", x.node); v("dump", x.dump); v("dump_events", x.dump_events); v("initialized", x.initialized);
+    v("matched_frames", x.matched_frames); v("fp", x.fp); v("cov", x.cov);
+}
+struct ParamsEvV1 { std::string agent; std::int64_t run = 0; CoreParams params; };
+template <class V> void fields(V& v, ParamsEvV1& x) { v("agent", x.agent); v("run", x.run); v("params", x.params); }
+struct CycleEvV1 { CycleIn in; SceneSnap scene; bool points_repeat = false; std::vector<InstInV1> insts; CycleOut out; };
+template <class V> void fields(V& v, CycleEvV1& x)
+{ v("in", x.in); v("scene", x.scene); v("points_repeat", x.points_repeat); v("insts", x.insts); v("out", x.out); }
+}
+
+// Rewrite a tape event by event (edit may change a cycle); returns false if the source cannot be read.
+template <class Edit> static bool rewrite(const std::string& src, const std::string& dst, Edit&& edit)
+{
+    trk::TapeReader rd;
+    if (not rd.open(src)) return false;
+    auto w = trk::TapeWriter::open(dst);
+    if (not w) return false;
+    trk::TapeEvent e;
+    while (rd.next(e))
+    {
+        if (auto* p = std::get_if<trk::ParamsEv>(&e)) { w->params(*p); continue; }
+        auto& c = std::get<trk::CycleEv>(e);
+        edit(c);
+        w->cycle(c);
+    }
+    return true;
+}
+// Write a genuine v1 tape (the v1 records, version 1 in the header) with the same content.
+static bool to_v1(const std::string& src, const std::string& dst)
+{
+    trk::TapeReader rd;
+    if (not rd.open(src)) return false;
+    std::ofstream f(dst, std::ios::binary | std::ios::trunc);
+    const std::uint32_t v1 = 1;
+    f.write(trk::kTapeMagic, sizeof trk::kTapeMagic);
+    f.write(reinterpret_cast<const char*>(&v1), sizeof v1);
+    const auto put = [&](std::uint32_t type, const std::string& payload)
+    {
+        const std::uint64_t len = payload.size();
+        f.write(reinterpret_cast<const char*>(&type), sizeof type);
+        f.write(reinterpret_cast<const char*>(&len), sizeof len);
+        f.write(payload.data(), std::streamsize(len));
+    };
+    trk::TapeEvent e;
+    while (rd.next(e))
+    {
+        if (auto* p = std::get_if<trk::ParamsEv>(&e)) { put(1, replay::encode(trk::testing::ParamsEvV1{p->agent, p->run, p->params})); continue; }
+        const auto& c = std::get<trk::CycleEv>(e);
+        trk::testing::CycleEvV1 o{c.in, c.scene, false, {}, c.out};
+        for (const auto& i : c.insts) o.insts.push_back(trk::testing::InstInV1::of(i));
+        put(2, replay::encode(o));
+    }
+    return bool(f);
 }
 
 int main(int argc, char** argv)
 {
+    // --keep: leave the tape and dumps in the temp dir (to replay them with tools/replay/tracker_replay, e.g. after a code change)
+    const bool keep = argc > 1 and std::string(argv[1]) == "--keep";
+    if (keep) { --argc; ++argv; }
     const fs::path dir = fs::temp_directory_path() / "countable_tracker_replay_test";
     fs::remove_all(dir);
 
@@ -255,45 +337,72 @@ int main(int argc, char** argv)
     int births = 0;
     const std::string tape = live_run(dir, births);
     CHECK(births == 2);   // A and B; the 3-frame phantom never matures
-    const auto r = trk::replay_tape(tape, dir.string());
+    const auto r = trk::replay_tape(tape, dir.string(), RC_BUILD_ID);
     for (const auto& m : r.mismatches) std::printf("  %s\n", m.c_str());
     std::printf("tracker_replay_test: %d cycles, births live %d replay %d, %d tracks from the replayed engine (%d recorded), "
-                "engine %d/%d results bit-identical, max fp diff %.3g cov diff %.3g; speed %.2f scene s in %.4f wall s = %.0fx real time\n",
+                "engine %d/%d results bit-identical, max fp diff %.3g cov diff %.3g; speed %.2f scene s in %.4f wall s = %.0fx real time; "
+                "build %s: %s\n",
                 r.cycles, r.births_live, r.births_replay, r.replayed_tracks, r.recorded_tracks, r.engine_results - r.engine_result_mismatches,
-                r.engine_results, r.max_fp_diff, r.max_cov_diff, r.scene_span_s, r.wall_s, r.wall_s > 0 ? r.scene_span_s / r.wall_s : 0.0);
+                r.engine_results, r.max_fp_diff, r.max_cov_diff, r.scene_span_s, r.wall_s, r.wall_s > 0 ? r.scene_span_s / r.wall_s : 0.0,
+                r.tape_build.c_str(), r.verdict().c_str());
     CHECK(r.error.empty());
     CHECK(r.cycles == 160);
+    CHECK(r.tape_version == trk::kTapeVersion);
     CHECK(r.births_live == 2 and r.births_replay == 2);
     CHECK(r.replayed_tracks > 200 and r.engine_results > 200);
-    CHECK(r.reproduced());
+    CHECK(r.reproduced() and r.verdict() == "REPRODUCED");
 
-    // 2. teeth: one slice of A moved 0.5 m in the cycle that would have been its birth's last look
+    // 2. teeth
+    // 2a. the input: one slice of A moved 0.5 m in the cycle of the first birth
     {
         const std::string bad = (dir / "tracker_nightstand_bad.bin").string();
-        trk::TapeReader rd;
-        CHECK(rd.open(tape));
-        auto w = trk::TapeWriter::open(bad);
-        trk::TapeEvent e;
         bool moved = false;
-        while (rd.next(e))
+        CHECK(rewrite(tape, bad, [&](trk::CycleEv& c)
         {
-            if (auto* p = std::get_if<trk::ParamsEv>(&e)) { w->params(*p); continue; }
-            auto& c = std::get<trk::CycleEv>(e);
-            if (not moved and not c.out.births.empty())
-            {
-                for (auto& pt : c.in.slices[0].points) pt.x() += 0.5f;
-                c.in.slices[0].centroid.x() += 0.5f;
-                moved = true;
-            }
-            w->cycle(c);
-        }
-        w.reset();
+            if (moved or c.out.births.empty()) return;
+            for (auto& pt : c.in.slices[0].points) pt.x() += 0.5f;
+            c.in.slices[0].centroid.x() += 0.5f;
+            moved = true;
+        }));
         CHECK(moved);
-        const auto rb = trk::replay_tape(bad, dir.string());
+        const auto rb = trk::replay_tape(bad, dir.string(), RC_BUILD_ID);
         CHECK(not rb.reproduced());
         CHECK(rb.birth_mismatches + rb.assign_mismatches + rb.cand_mismatches > 0);
         std::printf("tracker_replay_test: a moved slice is caught (%d birth, %d assignment mismatching cycles)\n", rb.birth_mismatches,
                     rb.assign_mismatches);
+    }
+    // 2b. the CODE (review I1): the tape was recorded before a change to a gate of the core; replaying it through the changed core
+    //     must not reproduce. The change is made through the params the core reads (the replay's tweak hook), one gate at a time:
+    //     the birth streak (BirthFrames), the association gate (m² and its metric fallback) and the burst admission (plausibility).
+    {
+        const std::pair<const char*, std::function<void(trk::CoreParams&)>> changes[] = {
+            {"BirthFrames 6 -> 7", [](trk::CoreParams& p) { p.birth_frames += 1.0f; }},
+            {"association gate m2 -> 1/100 of it", [](trk::CoreParams& p) { p.gate_mahalanobis *= 0.01f; p.gate_fallback_m *= 0.1f; }},
+            {"admission plausibility -> 1", [](trk::CoreParams& p) { p.admit_plausibility = 1.0f; }},
+        };
+        for (const auto& [what, tweak] : changes)
+        {
+            const auto rc_ = trk::replay_tape(tape, dir.string(), RC_BUILD_ID, false, tweak);
+            std::printf("tracker_replay_test: gate changed after recording (%s): %s (births %d replay %d; mismatching cycles: births %d, "
+                        "assignment %d, candidates %d)\n", what, rc_.verdict().c_str(), rc_.births_live, rc_.births_replay,
+                        rc_.birth_mismatches, rc_.assign_mismatches, rc_.cand_mismatches);
+            CHECK(not rc_.decisions_equal() and not rc_.reproduced());
+        }
+    }
+    // 2c. the chain variances (review I2): a tape whose instances carry no chain variance must not reproduce the live gate
+    {
+        const std::string nochain = (dir / "tracker_nightstand_nochain.bin").string();
+        CHECK(rewrite(tape, nochain, [](trk::CycleEv& c) { for (auto& i : c.insts) i.chain_xx = i.chain_yy = 0.0f; }));
+        const auto rn = trk::replay_tape(nochain, dir.string(), RC_BUILD_ID);
+        std::printf("tracker_replay_test: chain variances dropped: max cov diff %.3g -> %s\n", rn.max_cov_diff, rn.verdict().c_str());
+        CHECK(rn.max_cov_diff > 0.0 and not rn.reproduced());
+    }
+
+    // 2d. the build (review I3): the same tape replayed by another build is a counterfactual, even when every decision agrees
+    {
+        const auto ro = trk::replay_tape(tape, dir.string(), "000000000000-other");
+        std::printf("tracker_replay_test: replayed by another build: %s\n", ro.verdict().c_str());
+        CHECK(ro.decisions_equal() and not ro.reproduced() and ro.verdict() == "COUNTERFACTUAL, AGREES");
     }
 
     // 3. compatibility
@@ -314,19 +423,29 @@ int main(int argc, char** argv)
         }
         trk::TapeReader rd;
         CHECK(not rd.open(newer));
+        // a genuine v1 tape (777050db's records: no build id, no chain variances) still reads, names no build ⇒ a counterfactual;
+        // its gate lacks the chain share, so here (non-persistent engine) it also differs — the reason v2 records it
+        const std::string v1 = (dir / "tracker_nightstand_v1.bin").string();
+        CHECK(to_v1(tape, v1));
+        const auto r1 = trk::replay_tape(v1, dir.string(), RC_BUILD_ID);
+        std::printf("tracker_replay_test: v1 tape: version %u, %d cycles, build %s: %s\n", r1.tape_version, r1.cycles,
+                    r1.tape_build.c_str(), r1.verdict().c_str());
+        CHECK(r1.error.empty() and r1.tape_version == 1 and r1.cycles == 160 and r1.tape_build == "unknown");
+        CHECK(not r1.reproduced() and r1.verdict().starts_with("COUNTERFACTUAL"));
     }
 
     // 4. a tape cut from a live run
     if (argc > 1)
     {
-        const auto rf = trk::replay_tape(argv[1], argc > 2 ? argv[2] : "");
+        const auto rf = trk::replay_tape(argv[1], argc > 2 ? argv[2] : "", RC_BUILD_ID);
         for (const auto& m : rf.mismatches) std::printf("  %s\n", m.c_str());
         std::printf("tracker_replay_test: fixture %s: %d cycles, births live %d replay %d, %s\n", argv[1], rf.cycles, rf.births_live,
-                    rf.births_replay, rf.reproduced() ? "REPRODUCED" : ("NOT REPRODUCED " + rf.error).c_str());
+                    rf.births_replay, (rf.verdict() + " " + rf.error).c_str());
         CHECK(rf.reproduced());
     }
 
-    fs::remove_all(dir);
+    if (not keep) fs::remove_all(dir);
+    else std::printf("tracker_replay_test: kept %s\n", dir.c_str());
     std::printf("tracker_replay_test: %s\n", g_fail == 0 ? "PASS" : "FAIL");
     return g_fail == 0 ? 0 : 1;
 }
