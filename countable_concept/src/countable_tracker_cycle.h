@@ -1,0 +1,154 @@
+// countable_tracker_cycle.h — ONE tracker cycle, orchestrated with no graph in it (TR1 fix round 1, review I1).
+//
+// run_cycle() is the body of SpecificWorker::run_instance_tracker: snapshot the instances → merge sweep → tracks → detections →
+// InstanceTracker → bank the bursts → birth requests → recall → decide_births → the nodes; it returns the cycle's tape record
+// (CycleEv) filled as it goes. The agent, the replay (countable_tracker_replay.h) and the test (tracker_replay_test.cpp) all call
+// it; what differs between them is only what the HOOKS do:
+//   h.snapshot()                → std::vector<InstIn>     the instances before the merge, in the caller's map order
+//   h.merge(last_dets_xy)       → vector<pair<keep,drop>> the merge sweep (merge_sweep below) and its retirements
+//   h.tracks()                  → std::vector<TrackView>  the instances after the merge (track_view below)
+//   h.on_hold(bool)             →                         a WAIT episode began / ended (a log)
+//   h.on_tracked(in, dets, res, tracks)                   logs, counters, and routing each assigned slice to its instance
+//   h.pmb_births(in, dets, res, tracks) → vector<BirthReq> the PMB arm's promotions (pmb only; the replay refuses pmb)
+//   h.recall()                  → vector<RecallCand>      the ltom recall candidates (asked only when a birth is requested)
+//   h.birth(decision, k, dets)  → uint64 node id          the side effects of one decided birth (0 = no node)
+// The per-instance helpers (inst_in, track_view, merge_sweep) are templates over the AGENT's instance fields (node_name, replay,
+// ai2_initialized, matched_frames, model.state(), ai2_belief, chain_cov_xx/yy), so the test instantiates them on a type with the
+// same members and the agent's snapshot / track / merge code is exercised off-line.
+#pragma once
+
+#include <utility>
+#include <vector>
+
+#include "countable_tracker_tape.h"
+#include "../../common/track/merge_sweep.h"
+
+namespace rc::countable::trk
+{
+
+// The lifecycle state that persists across cycles.
+struct CycleState
+{
+    rc::InstanceTracker tracker;
+    rc::BirthFragment frag;
+    std::vector<Eigen::Vector2f> last_dets_xy;   // the previous cycle's detection centroids (the merge's keep key reads them)
+};
+
+template <class Inst> InstIn inst_in(std::uint64_t id, const Inst& inst)
+{
+    const auto& s = inst.model.state();
+    InstIn r;
+    r.id = id;
+    r.node = inst.node_name;
+    r.dump = inst.replay ? inst.replay->path() : std::string{};
+    r.dump_events = inst.replay ? inst.replay->events() : 0;
+    r.initialized = inst.ai2_initialized;
+    r.matched_frames = inst.matched_frames;
+    r.fp = {s.cx, s.cy, s.w, s.h, s.yaw};
+    r.chain_xx = inst.chain_cov_xx;
+    r.chain_yy = inst.chain_cov_yy;
+    r.cov = inst.ai2_initialized ? track_cov(inst.ai2_belief, inst.chain_cov_xx, inst.chain_cov_yy) : Eigen::Matrix2f::Zero();
+    return r;
+}
+
+// Tracks ← live instances: centre from the fit, XY cov from the belief's position covariance Σ (+ the localisation chain) so
+// association uses the Mahalanobis innovation S = P + R²I, not the Euclidean fallback (matters for multi-instance).
+template <class Inst> rc::TrackView track_view(std::uint64_t id, const Inst& inst)
+{
+    rc::TrackView t;
+    t.id = id;
+    const auto& s = inst.model.state();
+    t.xy = {s.cx, s.cy};
+    if (inst.ai2_initialized)
+    {
+        t.cov = track_cov(inst.ai2_belief, inst.chain_cov_xx, inst.chain_cov_yy);
+        t.has_cov = true;
+    }
+    return t;
+}
+
+// The merge sweep (common/track): two instances whose footprints overlap beyond Tracker.MergeOverlap are one object; WF1: keep
+// the one the latest look is more probable under (countable_merge_explain.h), matched frames only break a tie. retire(keep, drop,
+// ratio) does what retiring means to the caller (it must remove `drop` from `insts`). Returns the (keep, drop) pairs in order.
+template <class Insts, class Retire>
+std::vector<std::pair<std::uint64_t, std::uint64_t>> merge_sweep(Insts& insts, const std::vector<Eigen::Vector2f>& last_dets_xy,
+                                                                  const CoreParams& p, Retire&& retire)
+{
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> out;
+    if (p.merge_overlap <= 0.0f) return out;
+    rc::track::merge_overlapping_sweep(insts,
+        [&](const auto& a, const auto& b) -> std::optional<float>
+        {
+            const auto& sa = a.model.state();
+            const auto& sb = b.model.state();
+            return merge_decide({sa.cx, sa.cy, sa.w, sa.h, sa.yaw}, {sb.cx, sb.cy, sb.w, sb.h, sb.yaw}, p.merge_overlap);
+        },
+        [&](const auto& in)
+        {
+            const Eigen::Matrix2f P = in.ai2_initialized ? track_cov(in.ai2_belief, in.chain_cov_xx, in.chain_cov_yy)
+                                                         : Eigen::Matrix2f::Zero();
+            return rc::merge_keep_key({in.model.state().cx, in.model.state().cy}, P, last_dets_xy, p.detection_noise_m,
+                                      in.matched_frames);
+        },
+        [&](std::uint64_t keep, std::uint64_t drop, auto&, const auto&, float ratio)
+        {
+            out.emplace_back(keep, drop);
+            retire(keep, drop, ratio);
+        });
+    return out;
+}
+
+// One tracker cycle (see the header). `scene` is the scene-time mapping the looks are weighed with; it is snapshotted into the
+// record at the tracker update (review M8).
+template <class Hooks>
+CycleEv run_cycle(CycleState& st, CycleIn in, const CoreParams& p, const rc::capture::SceneTime& scene, Hooks& h, bool quiet = false)
+{
+    CycleEv ev;
+    ev.insts = h.snapshot();
+    for (const auto& [k, d] : h.merge(st.last_dets_xy)) { ev.out.merge_keep.push_back(k); ev.out.merge_drop.push_back(d); }
+    const std::vector<rc::TrackView> tracks = h.tracks();
+    st.tracker.set_params(tracker_params(p, &scene));
+    const std::vector<rc::DetectionView> dets = build_detections(in, p, quiet);
+    st.last_dets_xy.clear();
+    for (const auto& d : dets) st.last_dets_xy.push_back(d.xy);
+    // WAIT: no usable outline for the working room ⇒ hold births (candidates keep their evidence; InstanceTracker).
+    const bool hold = not in.has_polygon;
+    h.on_hold(hold);
+    const rc::TrackerResult res = st.tracker.update(tracks, dets, p.pmb or hold);   // pmb: the tracker only associates
+    ev.scene = SceneSnap::of(scene);
+    // BIRTH FRAGMENT: bank this observation's cloud against the candidate it fed — BEFORE the births, so a candidate promoted
+    // this cycle has the promoting frame in its burst too; only new observations; expiry unconditional.
+    bank_observation(st.frag, in, dets, res, p);
+    h.on_tracked(in, dets, res, tracks);
+
+    std::vector<BirthReq> reqs;
+    if (p.pmb)
+    {
+        if (not hold) reqs = h.pmb_births(in, dets, res, tracks);
+    }
+    else
+        for (std::size_t k = 0; k < res.births.size(); ++k)
+        {
+            const SliceIn* s = slice_of(in, dets[res.births[k]].slice_index);
+            reqs.push_back({res.births[k], s ? s->centroid : Eigen::Vector3f::Zero(), false,
+                            k < res.birth_cand_ids.size() ? res.birth_cand_ids[k] : 0});
+        }
+    std::vector<rc::RecallCand> recall;
+    if (not reqs.empty()) recall = h.recall();
+    for (const auto& r : recall) ev.out.recall.push_back(RecallRec::of(r));
+    const auto decisions = decide_births(st.frag, reqs, in.polygon, in.has_polygon, recall, p);
+    for (std::size_t k = 0; k < decisions.size(); ++k)
+    {
+        BirthRec rec = BirthRec::of(decisions[k]);
+        rec.new_id = h.birth(decisions[k], k, dets);
+        ev.out.births.push_back(rec);
+    }
+    for (const auto& t : tracks) ev.out.track_ids.push_back(t.id);
+    ev.out.assignment.assign(res.assignment.begin(), res.assignment.end());
+    ev.out.cand_of_det = res.cand_of_det;
+    ev.out.hold = hold;
+    ev.in = std::move(in);
+    return ev;
+}
+
+}   // namespace rc::countable::trk

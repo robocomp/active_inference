@@ -469,6 +469,9 @@ public:
     int failure_logs() const { return failure_logs_; }
     std::uint64_t bytes_written() const { return bytes_; }
     std::uint64_t last_event_bytes() const { return last_; }
+    // Whole events written so far (the seed included): the tracker tape records it per cycle, so a replay steps this stream to
+    // exactly the point the live tracker saw (countable_tracker_tape.h, TR1). A count, not a format change.
+    std::uint64_t events() const { return events_; }
 
 private:
     Writer() = default;
@@ -484,6 +487,7 @@ private:
         if (not check()) return;
         last_ = sizeof type + sizeof len + len;
         bytes_ += last_;
+        ++events_;
     }
     // After every write + flush: on a stream failure go inert and log ONCE (path, errno), so a truncated dump is visible in
     // the agent's log and cannot pass for a complete one.
@@ -502,7 +506,7 @@ private:
     std::ofstream f_;
     std::string path_;
     std::optional<Eigen::Vector2f> room_;
-    std::uint64_t bytes_ = 0, last_ = 0;
+    std::uint64_t bytes_ = 0, last_ = 0, events_ = 0;
     bool dead_ = false;
     std::string failure_;
     int failure_logs_ = 0;
@@ -626,6 +630,59 @@ bool play(Reader& reader, CountableBelief& b, OnUpdate&& on_update, OnResult&& o
     }
     return seeded and reader.error().empty();
 }
+
+// One stream stepped event by event (the tracker replay, TR1: tools/replay/tracker_replay.cpp): play()'s calls without its
+// callbacks, so the belief can be read at any recorded point of the stream (Writer::events()). Each live ResultEv is checked
+// against the replayed belief bit for bit (result_mismatches).
+class Stepper
+{
+public:
+    bool open(const std::string& path) { return reader_.open(path); }
+    // Read and apply events until `n` whole events have been read (the seed is the first). false when the stream ends or fails
+    // before that (reader().error()) or an event precedes the seed.
+    bool advance_to(std::uint64_t n)
+    {
+        Event e;
+        while (at_ < n)
+        {
+            if (not reader_.next(e)) return false;
+            ++at_;
+            if (auto* s = std::get_if<SeedEv>(&e)) { b_ = CountableBelief(s->state, s->params); seeded_ = true; continue; }
+            if (not seeded_) return false;
+            std::visit([&]<class E>(E& ev)
+            {
+                if constexpr (std::is_same_v<E, BirthPosCovEv>) b_.set_birth_position_cov(ev.excess);
+                else if constexpr (std::is_same_v<E, RoomInteriorEv>) b_.set_room_interior(ev.c);
+                else if constexpr (std::is_same_v<E, UpdateEv>) { pre_ = b_; b_.update(ev.frame); ++updates_; }
+                else if constexpr (std::is_same_v<E, ResultEv>)
+                {
+                    if (std::memcmp(&ev.theta, &b_.state(), sizeof ev.theta) != 0) ++result_mismatches_;
+                    ++results_;
+                }
+                else if constexpr (std::is_same_v<E, PredictEv>) b_.predict(ev.dt_s);
+                else if constexpr (std::is_same_v<E, InflateEv>) b_.inflate_for_age(ev.dt_s, ev.dt_nominal_s);
+                else if constexpr (std::is_same_v<E, RestoreEv>) b_ = pre_;
+                else if constexpr (std::is_same_v<E, ResolveFrontEv>) b_.resolve_front(ev.cue, ev.weight);
+                else if constexpr (std::is_same_v<E, ModePriorEv>) b_.set_birth_mode_logodds(ev.logodds);
+            }, e);
+        }
+        return true;
+    }
+    bool seeded() const { return seeded_; }
+    const CountableBelief& belief() const { return b_; }
+    std::uint64_t at() const { return at_; }
+    int updates() const { return updates_; }
+    int results() const { return results_; }
+    int result_mismatches() const { return result_mismatches_; }
+    const Reader& reader() const { return reader_; }
+
+private:
+    Reader reader_;
+    CountableBelief b_, pre_;
+    bool seeded_ = false;
+    std::uint64_t at_ = 0;
+    int updates_ = 0, results_ = 0, result_mismatches_ = 0;
+};
 
 // The first camera frame's points of a dump (a stand-in for the birth cloud, which the dump does not record: the birth happens
 // before the stream opens). Empty when the dump has none. F1 round 6.2's seed-H rule replays through it.

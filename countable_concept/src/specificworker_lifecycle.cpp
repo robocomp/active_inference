@@ -2,13 +2,14 @@
  * specificworker_lifecycle.cpp — SpecificWorker's instance-lifecycle + ricoh-attention methods.
  *
  * Split from specificworker.cpp (same class, separate translation unit) to keep the orchestrator lean. Owns:
- *  - merge_overlapping_instances : physical-exclusion collapse of two instances fitted to one bed,
- *  - run_instance_tracker        : the ONLY birth/associate/merge path (shared rc::InstanceTracker),
+ *  - run_instance_tracker        : the ONLY birth/associate/merge path — gathers the inputs and supplies the graph hooks of
+ *                                  rc::countable::trk::run_cycle (countable_tracker_cycle.h: merge sweep, InstanceTracker, births),
  *  - process_ricoh_bearings      : ricoh-360 bearing-only PERIPHERAL ATTENTION (never births/fits).
  */
 
 #include <limits>
 #include "specificworker.h"
+#include "rc_build_id.h"   // RC_BUILD_ID: generated at build time (cmake/build_id.cmake; TR1 review I3) — only this TU sees it
 
 #include "../../common/peripheral_channel/peripheral_channel.h"   // THE shared ricoh path
 #include "../../common/detect_probe/detect_probe.h"   // rc::probe — the detector's truth table (SHARED)
@@ -24,8 +25,11 @@
 #include "../../common/self_body/self_body.h"                                // rc::self_body — a point on the robot is not a bed
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
+#include <format>
 #include <print>
 #include <string>
 #include <unordered_map>
@@ -122,109 +126,45 @@ void SpecificWorker::retire_instance(std::uint64_t id)
 // An instance not yet initialised has no belief covariance: zero (the detection noise R alone).
 Eigen::Matrix2f SpecificWorker::track_xy_cov(const rc::CountableInstance& inst) const
 {
-    Eigen::Matrix2f c = Eigen::Matrix2f::Zero();
-    if (not inst.ai2_initialized) return c;
-    const auto& S = inst.ai2_belief.covariance();   // Σ over [cx,cy,H,w,h,yaw]
-    const Eigen::Vector2f chain_var = inst.ai2_belief.published_chain_var(inst.chain_cov_xx, inst.chain_cov_yy);
-    c(0, 0) = S(0, 0) + chain_var.x();
-    c(1, 1) = S(1, 1) + chain_var.y();
-    return c;
+    if (not inst.ai2_initialized) return Eigen::Matrix2f::Zero();
+    return rc::countable::trk::track_cov(inst.ai2_belief, inst.chain_cov_xx, inst.chain_cov_yy);   // TR1: the replay's own
 }
 
 // Data-driven multi-instance lifecycle (mirrors bottle_concept::run_instance_tracker). Beds are large
 // static furniture, so birth_min_sep is wide, death is off, and overlaps merge. The only path that
-// creates/associates bed instances (the prior-scaffold + greedy nearest-mask were removed in Stage 2).
-// Collapse instances whose footprints overlap (same physical bed fitted twice): keep the one with more
-// integrated fresh evidence, retire the other (affordance + node). Runs before tracking so a duplicate is
-// gone before it is fed a mask. v1 keeps-best; precision-weighted DOF pooling is a later refinement.
-void SpecificWorker::merge_overlapping_instances()
+// creates/associates bed instances. The merge sweep (physical exclusion) runs inside the cycle: trk::merge_sweep.
+
+// TR1: the class config the lifecycle decisions read (countable_tracker_core.h), from cfg_ — the numbers run_instance_tracker
+// read inline before (tracker params, the birth gate's plausibility params, detectability, the claim box, the burst, recall).
+void SpecificWorker::fill_core_params()
 {
-    if (cfg_.tracker_merge_overlap <= 0.0f)
-        return;
-
-    // The sweep is SHARED (common/track); only the two per-object questions stay here — when are two
-    // fitted rectangles the same bed, and what does retiring one mean. The counter is filled by the
-    // sweep itself, because three agents proved a call-site counter gets forgotten.
-    rc::track::merge_overlapping(
-        fitter_->instances(), ev_g_,
-        [&](const auto& a, const auto& b) -> std::optional<float>
-        {
-            const float ratio = rc::geom::footprint_overlap_ratio(a.model.state(), b.model.state());
-            return ratio >= cfg_.tracker_merge_overlap ? std::optional{ratio} : std::nullopt;
-        },
-        // WF1: keep the instance the latest look is more probable under (countable_merge_explain.h); matched frames only break a tie
-        [&](const auto& in) { return rc::merge_keep_key({in.model.state().cx, in.model.state().cy}, track_xy_cov(in),
-                                                         last_countable_dets_xy_, cfg_.tracker_detection_noise_m, in.matched_frames); },
-        [&](std::uint64_t keep, std::uint64_t drop, auto&, const auto&, float ratio)
-        {
-            std::print("{}: [tracker] MERGE id={} into id={} (footprint overlap {:.2f})\n", cfg_.agent_name,
-                       drop, keep, ratio);
-            retire_instance(drop);
-        });
-}
-
-// One tracker cycle: merge overlaps, build tracks from live instances (Mahalanobis gate on belief Σ) and
-// detections from this frame's ZED "bed" slices, then apply the result (death / associate / birth). Ricoh
-// slices are excluded here (bearing-only). This is the ONLY path that creates/associates bed instances.
-void SpecificWorker::run_instance_tracker()
-{
-    merge_overlapping_instances();   // enforce physical exclusion before associating/birthing this cycle
-    birth_slices_.clear();           // BM1: a birth slice indexes THIS cycle's packet only
-
-    rc::TrackerParams tp;
-    tp.gate_mahalanobis = cfg_.tracker_gate_mahalanobis;
-    tp.gate_fallback_m  = cfg_.tracker_gate_fallback_m;
-    tp.detection_noise_m = cfg_.tracker_detection_noise_m;
+    auto& p = core_params_;
+    p.concept_class = cfg_.concept_class;
+    p.gate_mahalanobis = cfg_.tracker_gate_mahalanobis;
+    p.gate_fallback_m = cfg_.tracker_gate_fallback_m;
+    p.detection_noise_m = cfg_.tracker_detection_noise_m;
     // ET1: BirthFrames in NOMINAL looks: at unit quality, u ≥ 8 ⇔ N_eff ≥ N_eff*(8) = cfg_.neff_of(8) under this class's ACF (logged at
     // startup); the quality weights keep it reachable only in this form (fix round 3; the ET1 report)
-    tp.birth_frames     = cfg_.tracker_birth_frames;
     // ET1 review M3: not a timeout of this agent — tracks are never retired by the tracker (removal is the existence belief's), and
     // a pending candidate expires on the first tracker cycle whose packet holds no matching detection: an event, not a count.
-    // Birth A/B (Tracker.BirthModel): base = the tracker's streak to BirthFrames (above); pmb = countable_pmb.h, the tracker only associates.
-    tp.death_frames     = std::numeric_limits<int>::max();   // never retire by occlusion (see countable_config.h)
-    tp.birth_min_sep_m  = cfg_.tracker_birth_min_sep_m;
-    tp.multi_det_per_track = true;   // fuse multiple ZED slices of one bed (one belief update per slice)
+    // Birth A/B (Tracker.BirthModel): base = the tracker's streak to BirthFrames; pmb = countable_pmb.h, the tracker only associates.
     // WF1 round 1 (review I3): the assignment cost is the detection's negative log-likelihood under each instance, ½(m² + ln|S|) — the
     // association's own model — not the raw m², under which a wide instance (a capped update's honest P̄ + ΔΔᵀ) out-bids a settled
     // neighbour for the neighbour's detections because it is wide (wall_attachment_test (f)). The gate stays m² ≤ 9.
     // ⚠ (re-review M6) the tracker's documented mixed scale: a track not yet ai2_initialized has no covariance and is costed by the
     // metric fallback r² ≥ 0, while a cov-bearing track's NLL can be negative, so on a contested detection every initialised track
     // outranks an uninitialised one. An instance is uninitialised only until its first fit (one cycle), so this is transient.
-    tp.nll_cost         = true;
-    tp.look_acf = &cfg_.look_acf;     // ET1: births on N_eff under the measured detector ACF
-    tp.scene    = &clocks_.scene;     // ... with intervals through the current scene-time mapping
-    tracker_.set_params(tp);
-
-    // Tracks ← live instances: centre from the fit, XY cov from the belief's position covariance Σ.
-    std::vector<rc::TrackView> tracks;
-    tracks.reserve(fitter_->instances().size());
-    for (auto& [id, inst] : fitter_->instances())
-    {
-        rc::TrackView t;
-        t.id = id;
-        const auto& s = inst.model.state();
-        t.xy = {s.cx, s.cy};
-        if (inst.ai2_initialized)
-        {
-            // Gate on the belief's position covariance (+ localization chain) so association uses the
-            // Mahalanobis innovation S = P + R²I, not the Euclidean fallback (matters for multi-instance).
-            t.cov = track_xy_cov(inst);
-            t.has_cov = true;
-        }
-        tracks.push_back(t);
-        inst.assigned_mask_idxs.clear();   // cleared; re-filled below with every slice associated this cycle
-    }
-
-    // Detections ← the current "bed" mask slices (carry the slice index for the assignment). Built EVERY
-    // cycle from the packet (even a stale one): the tracker needs continuous detections so its birth CANDIDATES
-    // mature over birth_frames consecutive cycles and so association stays live — gating this on mask freshness
-    // wiped the candidates every stale cycle and NOTHING ever birthed. Re-fitting a stale mask is prevented
-    // separately, in process_countable_node (per-instance frame_id gate), NOT here.
-    // Only ZED-depth slices (depth_var==0) reach the tracker; ricoh (depth_var>0) is bearing-only and drives
-    // the attention path (process_ricoh_bearings), never birth/associate/fit. Every ZED det is birthable.
-    std::vector<rc::DetectionView> dets;
-    const auto& pkt = mask_ingestor_->packet();
-    // Plausibility params for the BIRTH-GATE (candidate-cloud "is this really a bed?" score). Built once.
+    p.birth_frames = cfg_.tracker_birth_frames;
+    p.birth_min_sep_m = cfg_.tracker_birth_min_sep_m;
+    p.look_acf = cfg_.look_acf;   // ET1: births on N_eff under the measured detector ACF
+    p.birth_fusion = cfg_.birth_fusion;
+    p.birth_fusion_gain = cfg_.birth_fusion_gain;
+    p.birth_fusion_mass_ref = cfg_.birth_fusion_mass_ref;
+    p.filter_enabled = cfg_.countable_filter_enabled;
+    p.filter_log = cfg_.countable_filter_log;
+    p.pmb = cfg_.pmb_birth();
+    p.self_body = cfg_.birth_self_body;
+    // Plausibility params for the BIRTH-GATE (candidate-cloud "is this really a bed?" score).
     rc::CountableBeliefParams plaus_p;
     plaus_p.plaus_aspect_scale = cfg_.plaus_aspect_scale;
     plaus_p.plaus_size_scale   = cfg_.plaus_size_scale;
@@ -239,14 +179,73 @@ void SpecificWorker::run_instance_tracker()
     plaus_p.prior_footprint_std = cfg_.ai2_prior_footprint_std;
     plaus_p.headboard_h_m      = cfg_.ai2_headboard_h_m;
     set_class_prior(plaus_p, cfg_);
+    p.plaus = plaus_p;
+    // This sensor's detectability, the ONLY thing the shared birth policy needs from the agent. Deliberately the
+    // same numbers the removal side weights absence by: an object the ZED cannot resolve well enough to DELETE
+    // is one it cannot resolve well enough to CREATE.
+    p.periph_ref = cfg_.ai2_periph_ref;
+    p.absence_range_ref_m = cfg_.existence_absence_range_ref_m;
+    p.absence_range_power = cfg_.existence_absence_range_power;
+    p.birth_width_m = cfg_.tracker_birth_width_m;
+    p.birth_depth_m = cfg_.tracker_birth_depth_m;
+    const auto [bz0, bz1] = birth_band();
+    p.band_z0 = bz0; p.band_z1 = bz1;
+    p.frag_enabled = cfg_.birth_frag_enabled;
+    p.frag_cell_m = cfg_.birth_frag_cell_m;
+    p.frag_max_pts = cfg_.birth_frag_max_pts;
+    p.frag_delta_ms = cfg_.birth_frag_delta_ms;
+    p.admit_plausibility = cfg_.birth_admit_plausibility;
+    p.prior_footprint_m = cfg_.ai2_prior_footprint_m;
+    p.prior_depth_m = cfg_.ai2_prior_depth_m;
+    p.recall_pi_move = cfg_.recall_pi_move;
+    p.recall_log_prior_new = cfg_.recall_log_prior_new;
+    p.merge_overlap = cfg_.tracker_merge_overlap;
+}
+
+// One tracker cycle: merge overlaps, build tracks from live instances (Mahalanobis gate on belief Σ) and
+// detections from this frame's ZED "bed" slices, then apply the result (death / associate / birth). Ricoh
+// slices are excluded here (bearing-only). This is the ONLY path that creates/associates bed instances.
+// TR1: the cycle itself is rc::countable::trk::run_cycle (countable_tracker_cycle.h) — the same orchestration the replay and the
+// test run; this function gathers the cycle's inputs (what needs the graph is computed here, per slice) and supplies the hooks
+// (the graph side effects); with Model.ReplayDump on, the record run_cycle returns goes to the tracker tape.
+void SpecificWorker::run_instance_tracker()
+{
+    namespace trk = rc::countable::trk;
+    if (not core_params_filled_) { fill_core_params(); core_params_filled_ = true; }   // the config is fixed after start (M1, M7)
+    if (cfg_.replay_dump and not tracker_tape_tried_)
+    {
+        tracker_tape_tried_ = true;
+        std::error_code ec;
+        std::filesystem::create_directories("etc/replay", ec);
+        const std::int64_t run = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const std::string path = std::format("etc/replay/tracker_{}_{}.bin", cfg_.concept_class, run);
+        tracker_tape_ = trk::TapeWriter::open(path);
+        if (tracker_tape_)
+        {
+            tracker_tape_->params({cfg_.agent_name, run, core_params_, RC_BUILD_ID});
+            std::print("{}: Model.ReplayDump: tracker tape {} (build {})\n", cfg_.agent_name, path, RC_BUILD_ID);
+        }
+        else
+            std::print("{}: Model.ReplayDump: cannot create the tracker tape {} — running without it\n", cfg_.agent_name, path);
+    }
+    birth_slices_.clear();           // BM1: a birth slice indexes THIS cycle's packet only
+
+    // Detections ← the current "bed" mask slices (carry the slice index for the assignment). Built EVERY
+    // cycle from the packet (even a stale one): the tracker needs continuous detections so its birth CANDIDATES
+    // mature over birth_frames consecutive cycles and so association stays live — gating this on mask freshness
+    // wiped the candidates every stale cycle and NOTHING ever birthed. Re-fitting a stale mask is prevented
+    // separately, in process_countable_node (per-instance frame_id gate), NOT here.
+    // Only ZED-depth slices (depth_var==0) reach the tracker; ricoh (depth_var>0) is bearing-only and drives
+    // the attention path (process_ricoh_bearings), never birth/associate/fit. Every ZED det is birthable.
+    const auto& pkt = mask_ingestor_->packet();
     // ── Is this cycle a genuinely NEW observation? ────────────────────────────────────────────────────
-    // The detections below are rebuilt EVERY cycle on purpose: a pending birth candidate that finds no matching
+    // The detections are rebuilt EVERY cycle on purpose: a pending birth candidate that finds no matching
     // detection expires (instance_tracker.h swaps next_cand in), so skipping stale cycles would wipe every
     // candidate and nothing would ever birth. But PERSISTING a candidate and ACCRUING evidence into it are two
     // different things, and the old code did both — so `BirthFrames` counted COMPUTE CYCLES. At 10 Hz compute
     // against a ~9.5 Hz mask stream that meant one mask frame could be counted several times, and 8 "frames" was
     // well under a second of a single unchanging view. A YOLO false positive on a wall panel or a door easily
-    // survives that. Below, a stale cycle contributes birth_evidence 0: the candidate is still matched and kept
+    // survives that. A stale cycle contributes birth_evidence 0: the candidate is still matched and kept
     // alive, its streak simply does not grow. BirthFrames now means N distinct observations.
     // This is the birth-side instance of "repetition is not independence" — see [[existence-policy-unification]].
     const bool new_observation = pkt.valid and static_cast<long>(pkt.frame_id) > last_tracker_mask_frame_;
@@ -257,367 +256,263 @@ void SpecificWorker::run_instance_tracker()
     // A repeat frame is not stamped (and its quality is 0 anyway).
     mask_new_wall_ms_ = new_observation ? pkt.timestamp_ms : 0;   // RAW stamp (fix round 3); the changed-object ghosts read the same look
 
-    // This sensor's detectability, the ONLY thing the shared birth policy needs from the agent. Deliberately the
-    // same numbers the removal side weights absence by: an object the ZED cannot resolve well enough to DELETE
-    // is one it cannot resolve well enough to CREATE.
-    const rc::birth::Detectability birth_detectability{cfg_.ai2_periph_ref,
-                                                       cfg_.existence_absence_range_ref_m,
-                                                       cfg_.existence_absence_range_power};
-
+    // The cycle's inputs. The per-slice numbers that need the graph or the fitter are computed HERE, only for a slice the
+    // detection loop keeps (the core re-applies the same filters first), exactly where run_instance_tracker computed them:
+    //  · ROOM ENVELOPE (interior_support): a detection at or beyond the layout boundary is explained by the room model, not by a new
+    //    object; continuous support ∈[0,1], 1 with no polygon. [[bed-room-envelope-birth]]
+    //  · SELF-BODY (world_fraction): the fraction of the slice's points NOT on the robot (common/self_body/self_body.h).
+    //  · ADMISSIBILITY: the UPDATE rule — a frame the fit would refuse can never create an object.
+    //  · FUSED BIRTH (residual_mass): residual surprise mass under the detection (birth_surprise_probe.h), when fusion is on and the
+    //    field was read this cycle.
+    // The ★comments on each factor (★ONLY THE FRONT RGB-D CAMERA MAY CREATE OR UPDATE AN OBJECT; ★MUTUAL EXCLUSION; the BIRTH GATE;
+    // MASK QUALITY) sit with the code that applies them, rc::countable::trk::build_detections.
+    trk::CycleIn in;
+    in.cycle = ++tracker_cycle_;
+    in.pkt_valid = pkt.valid;
+    in.frame_id = static_cast<std::int64_t>(pkt.frame_id);
+    in.stamp_ms = pkt.timestamp_ms;
+    in.new_observation = new_observation;
+    in.room_id = room_node_id_;
+    in.has_polygon = fitter_->has_room_polygon();
+    in.polygon = fitter_->room_polygon();
+    in.claims = foreign_claims_;
     if (pkt.valid)
         for (int i = 0; i < static_cast<int>(pkt.slices.size()); ++i)
         {
             const auto& sl = pkt.slices[i];
-                // ★★ONLY THE FRONT RGB-D CAMERA MAY CREATE OR UPDATE AN OBJECT. `has_depth` is NOT that
-                // question: once the producer began depth-filling ricoh masks from reprojected LiDAR it
-                // publishes them as full 3D slices with has_depth = 1, so a 360° detection from BEHIND the
-                // robot passed every guard written as `if (has_depth)`. Reported live on bottle_concept —
-                // moving and cloning with the robot facing away, 3 m off. mask_source says which camera,
-                // unambiguously, and the retina has been publishing it all along. A ricoh slice may
-                // still CONFIRM a live instance or raise a proto-object to go and look
-                // at; it may not move one. ★THE MECHANISM HERE IS THIS AGENT'S OWN
-                // process_ricoh_bearings. (It used to say "NOT common/bearing_confirm"; that module was DELETED on
-                // 2026-08-17 with no caller left — the pointer itself had become the wild goose chase it warned
-                // about. The shared path is common/peripheral_channel.) The distinction that remains is
-                // bottle/chair/door, which consume BEARING-ONLY slices (has_depth=false, azimuth).
-                // This agent instead consumes ricoh slices that carry 3D points from the LiDAR
-                // depth-fill. Both are the same channel; naming the wrong one sent an audit
-                // which SLICE KIND each agent consumes — see peripheral_channel.h.
-                // See MaskIngestor::MaskSlice::may_fit_geometry.
-            if (sl.label != cfg_.concept_class or sl.support_end <= sl.support_begin or not sl.may_fit_geometry())
-                continue;
-            if (sl.depth_var > 0.0f)   // RICOH is BEARING-ONLY: never births/associates/fits — the tracker sees
-                continue;              // ZED masks only. Ricoh drives the attention path (process_ricoh_bearings).
-            rc::DetectionView dv;
-            dv.xy = {sl.centroid.x(), sl.centroid.y()};
-            dv.slice_index = i;
-            dv.birthable = true;       // ZED only reaches here → always birthable
-            // FUSED BIRTH: raise this detection's per-frame birth evidence by the residual SURPRISE MASS under it
-            // (independent geometric corroboration). Saturating m/(m+ref) ∈ [0,1) → a real, unexplained-occupancy
-            // detection matures in ~1-2 frames; a phantom (m≈0 → evidence 1.0) still serves the full debounce.
-            // Off unless cfg_.birth_fusion AND the residual field was read this cycle. See birth_surprise_probe.h.
-            if (cfg_.birth_fusion and residual_field_.valid())
+            if (sl.label != cfg_.concept_class) continue;
+            trk::SliceIn s;
+            s.index = i;
+            s.label = sl.label;
+            s.confidence = sl.confidence;
+            s.range = sl.range;
+            s.depth_var = sl.depth_var;
+            s.support_ok = sl.support_end > sl.support_begin;
+            s.may_fit = sl.may_fit_geometry();
+            s.centroid = sl.centroid;
+            if (s.support_ok and s.may_fit and not (sl.depth_var > 0.0f))
             {
-                const float m = rc::BirthSurpriseProbe::residual_mass_near(residual_field_, dv.xy.x(), dv.xy.y(),
-                                                                           cfg_.birth_fusion_radius_m);
-                const float s = m / (m + std::max(1e-3f, cfg_.birth_fusion_mass_ref));   // half-saturated at ref
-                dv.birth_evidence = 1.0f + cfg_.birth_fusion_gain * s;
+                s.points = slice_cloud(pkt, i);
+                s.admissible = fitter_->frame_admissible(sl);
+                s.interior_support = fitter_->interior_support({sl.centroid.x(), sl.centroid.y()});
+                if (cfg_.birth_self_body) s.world_fraction = slice_world_fraction(pkt, i);
+                if (cfg_.birth_fusion and residual_field_.valid())
+                    s.residual_mass = rc::BirthSurpriseProbe::residual_mass_near(residual_field_, sl.centroid.x(), sl.centroid.y(),
+                                                                                 cfg_.birth_fusion_radius_m);
             }
-            // BIRTH GATE — "is this really a bed?" on the raw candidate cloud. Scale the per-frame birth evidence
-            // by the candidate's CLASS PROBABILITY: logit(π_cls) + the class evidence of the cloud's robust height
-            // (z quantile 0.97 − 0.03), two-sided against "some other furniture". So a 70 cm cabinet or a 1.9 m
-            // blackboard cloud accumulates slowly / never births, while a bed-shaped one births normally. It is a
-            // probability (max ≈ 0.92, not 1), not a gate. See CountableBelief::candidate_plausibility.
-            if (cfg_.countable_filter_enabled)
-            {
-                const auto cloud = slice_cloud(pkt, i);
-                const float cand_plaus = rc::CountableBelief::candidate_plausibility(cloud, plaus_p);
-                // pmb: the shape (height) evidence and the label prior are NOT in a candidate's r — FD1's false rate holds the label
-                // confusion, and the class factor carries the shape after birth (review I6: counted once). base keeps its weighting.
-                if (not cfg_.pmb_birth())
-                    dv.birth_evidence *= cand_plaus;
-                if (cfg_.countable_filter_log)
-                    std::print("[{}-filter] birth cand slice={} plaus={:.3f} → birth_ev={:.3f}{}\n",
-                               cfg_.concept_class, i, cand_plaus, dv.birth_evidence, cfg_.pmb_birth() ? " (pmb: not applied)" : "");
-            }
-            // ROOM ENVELOPE. A bed occupies room INTERIOR; a detection at or beyond the layout boundary is
-            // already accounted for by the room model (masonry / the space beyond), so it must not read as
-            // unexplained evidence for a new object. Continuous support ∈[0,1] — 0 outside, →1 once a bed's
-            // centre could physically stand there — multiplied into the birth evidence exactly like the shape
-            // plausibility above, so it delays/denies maturation rather than hard-vetoing the detection. This is
-            // the birth-side twin of the belief's one-sided wall mixture component; 1.0 when no room polygon is
-            // known. Fixes beds being born OUTSIDE the layout. See [[bed-room-envelope-birth]].
-            const float support = fitter_->interior_support(dv.xy);
-            dv.birth_evidence *= support;
-
-            // ★MUTUAL EXCLUSION — no two objects occupy the same space (SHARED, common/exclusion). The room
-            // envelope above asks "could a bed stand here at all"; this asks "is somebody else ALREADY
-            // standing here". Both are continuous supports multiplied into the birth evidence, so a candidate
-            // condensing onto another concept's object simply never accrues enough to mature — it is not
-            // vetoed, it is unsupported. This is the defect that produced countable_2 on top of door_3
-            // (16 cm apart, same width, same yaw): every agent refused to fit two of its OWN instances to one
-            // object and none of them ever asked what a DIFFERENT concept had claimed.
-            if (not foreign_claims_.empty())
-            {
-                const rc::geom::Footprint cand{dv.xy.x(), dv.xy.y(),
-                                               cfg_.tracker_birth_width_m, cfg_.tracker_birth_depth_m, 0.0f};
-                const rc::exclusion::Claim* who = nullptr;
-                // A bed is born standing on the floor, so its band is [0, birth height]. A hood or a wall
-                // unit above the candidate shares its footprint and none of its volume. A hanging class is born
-                // in its class band [H − e, H] (birth_band).
-                const auto [bz0, bz1] = birth_band();
-                const float unclaimed = rc::exclusion::p_unclaimed(cand, foreign_claims_, &who, bz0, bz1);
-                dv.birth_evidence *= unclaimed;
-                if (unclaimed < 0.99f)
-                    std::print("[{}-filter] birth cand slice={} CLAIMED by '{}' ({:.0f}%): birth_ev x{:.2f} -> {:.3f}\n",
-                               cfg_.concept_class, i, who ? who->node : "?", 100.0f * (1.0f - unclaimed), unclaimed, dv.birth_evidence);
-            }
-            if (support < 0.99f and cfg_.countable_filter_log)
-                std::print("[{}-filter] birth cand slice={} OUTSIDE/at layout edge: interior_support={:.3f} → birth_ev={:.3f}\n",
-                           cfg_.concept_class, i, support, dv.birth_evidence);
-
-            // ★SELF-BODY — the robot is an object too (common/self_body/self_body.h). Room envelope and foreign claims ask who
-            // else stands here; neither knew the robot does. A mask on the robot's own top plate (the ZED's
-            // bottom rows graze it) was born as countable_5, 0.19 m in front of the robot's centre. Continuous world
-            // fraction of the slice's points, multiplied in like the two supports above.
-            if (cfg_.birth_self_body)
-            {
-                const float world = slice_world_fraction(pkt, i);
-                dv.birth_evidence *= world;
-                if (world < 0.99f and cfg_.countable_filter_log)   // per-frame: behind the same log switch as the other filter prints
-                    std::print("[{}-filter] birth cand slice={} ON THE ROBOT ({:.0f}% of points on the body): "
-                               "birth_ev x{:.2f} -> {:.3f}\n",
-                               cfg_.concept_class, i, 100.0f * (1.0f - world), world, dv.birth_evidence);
-            }
-
-            // MASK QUALITY → how much this ONE observation is worth toward creating an instance. The policy is
-            // shared (common/instance_tracker/birth_evidence.h) so every concept agent births on the same terms;
-            // this agent only supplies its sensor's detectability, built once above. A birth used to count every
-            // mask equally, so the marginal `bed 0.53` blob on a wall in countable_1.png matured exactly as
-            // fast as a clean 0.90 detection of the real bed, and a 7 m detection as fast as a 1.5 m one.
-            // ★Birth is admitted by the UPDATE rule: the very same predicate that decides whether this frame may
-            // move an EXISTING bed's geometry (untruncated + robot still, or the mask well centred). A frame
-            // the fit would refuse can never create an object — no second, weaker birth-only notion of "good
-            // enough". On top of that the observation is worth its reliability (confidence · range).
-            const bool admissible = fitter_->frame_admissible(sl);
-            const rc::birth::MaskQuality mq{sl.confidence, sl.range};
-            const float quality = rc::birth::evidence(mq, birth_detectability, new_observation, admissible);
-            dv.birth_evidence *= quality;
-            dv.wall_ms = mask_new_wall_ms_;
-
-            if (cfg_.countable_filter_log)
-                std::print("[{}-filter] birth cand slice={} weight={:.3f} (conf={:.2f} range={:.1f}m){}{} → birth_ev={:.3f}\n",
-                           cfg_.concept_class, i, quality, sl.confidence, sl.range,
-                           new_observation ? "" : " STALE(0)",
-                           admissible ? "" : " INADMISSIBLE(0)", dv.birth_evidence);
-            dets.push_back(dv);
+            in.slices.push_back(std::move(s));
         }
 
-    // Snapshot the ZED bed-detection centroids (room frame) for the birth-surprise fusion probe (read at the
-    // compute() tail in log_birth_surprise). Cheap; only used when cfg_.birth_surprise_probe is on.
-    last_countable_dets_xy_.clear();
-    for (const auto& d : dets) last_countable_dets_xy_.push_back(d.xy);
-
-    // WAIT: no usable outline for the working room ⇒ hold births (candidates keep their evidence; InstanceTracker).
-    const bool hold = not fitter_->has_room_polygon();
-    if (hold != births_held_)
-        std::print("{}: [tracker] births {} — room {} {}\n", cfg_.agent_name, hold ? "HELD" : "released", room_node_id_,
-                   hold ? "has no outline yet (or is still a proto)" : "outline arrived");
-    births_held_ = hold;
-    const auto res = tracker_.update(tracks, dets, cfg_.pmb_birth() or hold);   // pmb: the tracker only associates
-
-    // ── BIRTH FRAGMENT: bank this observation's cloud against the candidate it fed ────────────────────
-    // Runs BEFORE the birth loop below, so a candidate promoted this cycle has the promoting frame in its
-    // burst too. Only genuinely new observations are banked: on a repeat frame_id the same cloud would be
-    // re-added (harmless — it dedups) but n_obs/span would count our compute cadence instead of the sensor's,
-    // which is exactly the confusion birth_evidence.h rule 1 exists to prevent.
-    if (cfg_.birth_frag_enabled and pkt.valid and new_observation)
-        for (int d = 0; d < static_cast<int>(dets.size()); ++d)
-            if (res.cand_of_det[d] != 0)
-                birth_frag_.accumulate(res.cand_of_det[d], slice_cloud(pkt, dets[d].slice_index),
-                                       pkt.timestamp_ms, cfg_.birth_frag_cell_m,
-                                       static_cast<std::size_t>(std::max(1, cfg_.birth_frag_max_pts)));
-    birth_frag_.expire(res.expired_candidates);   // unconditional: frees bursts even if banking is disabled
-
-    // Diagnostic (throttled, plus on any birth/death): reveals "1 slice" (upstream) vs "N slices, no birth".
-    static int dbg = 0;
-    const int n_assigned = static_cast<int>(std::count_if(res.assignment.begin(), res.assignment.end(),
-                                                          [](int a){ return a >= 0; }));
-
-    // EvidenceMonitor mask/tracker counters (merges are added in merge_overlapping_instances above).
-    ev_g_.mask_frame_id = pkt.valid ? pkt.frame_id : -1;
-    ev_g_.total_slices  = pkt.valid ? static_cast<int>(pkt.slices.size()) : 0;
-    ev_g_.class_dets    = static_cast<int>(dets.size());
-    ev_g_.assigned      = n_assigned;
-    ev_g_.discarded     = static_cast<int>(dets.size()) - n_assigned;
-    if (not cfg_.pmb_birth())
-    {   // base: the births metric keeps its old meaning, tracker promotions (review N3); pmb counts the nodes it creates (below)
-        ev_g_.births     += static_cast<int>(res.births.size());
-        ev_g_.births_cum += static_cast<long>(res.births.size());
-    }
-    if (++dbg % 30 == 0 or not res.births.empty() or not res.deaths.empty())
+    // The graph side of the cycle. A local class has the member function's access (its private members).
+    struct Hooks
     {
-        std::print("[tracker] instances={} countable_dets={} assigned={} unassigned={} births={} deaths={}\n",
-                   tracks.size(), dets.size(), n_assigned,
-                   static_cast<int>(dets.size()) - n_assigned, res.births.size(), res.deaths.size());
-        for (const auto& t : tracks)
-            std::print("[tracker]   track id={} xy=({:.2f},{:.2f}) has_cov={}\n",
-                       t.id, t.xy.x(), t.xy.y(), t.has_cov);
-        for (const auto& d : dets)
-            std::print("[tracker]   det slice={} xy=({:.2f},{:.2f})\n", d.slice_index, d.xy.x(), d.xy.y());
-    }
+        SpecificWorker& w;
+        const rc::MaskIngestor::MasksPacket& pkt;
+        std::vector<rc::countable::pmb::Promotion> pmb_of;   // parallel to the birth requests (pmb only)
+        std::vector<rc::RecallCand> recall_offered;
+        int dbg_n = 0;
 
-    // DEATH: a bed is rigid, persistent furniture, so a long occlusion (no mask for many frames) is NOT
-    // absence and must never retire it. The ONLY way a bed is removed is the MERGE operator (two beds
-    // cannot share space) or the existence-removal channel. res.deaths is deliberately ignored.
-
-    // ASSOCIATE: route every matched detection's mask slice to its instance (read in observe_slice()). With
-    // multi_det_per_track a track may collect SEVERAL ZED slices → fused as sequential updates.
-    for (int d = 0; d < static_cast<int>(dets.size()); ++d)
-        if (res.assignment[d] >= 0)
-        {
-            const std::uint64_t id = tracks[res.assignment[d]].id;
-            if (auto it = fitter_->instances().find(id); it != fitter_->instances().end())
-                it->second.assigned_mask_idxs.push_back(dets[d].slice_index);
+        std::vector<trk::InstIn> snapshot()
+        {   // the instances BEFORE the merge, in map order, with each engine stream's position (only when taping: it costs a walk)
+            std::vector<trk::InstIn> v;
+            if (w.tracker_tape_ and not w.tracker_tape_->dead())
+                for (const auto& [id, inst] : w.fitter_->instances()) v.push_back(trk::inst_in(id, inst));
+            return v;
         }
-
-    // BIRTH: spawn an instance from each promoted (persistently-unexplained) detection — but only if its
-    // accumulated probation burst still reads as a bed once seen whole. The burst is used ONLY for that
-    // decision; the model is seeded with the detection XY alone, because cold-start geometry is owned by
-    // run_inference's lazy snap and seeding it from the burst measurably hurt (see the ★ note there).
-    // ltom recall candidates, read once per cycle; a candidate taken by a birth leaves the list (take once).
-    // The births of this cycle, either arm. pmb (countable_pmb.h): the masks no node explains update the undetected intensity and the
-    // candidate Bernoullis; a candidate whose r passes ½ (★the flagged Bayes decision) is born at its mean. base: the tracker's streak.
-    struct BirthReq { int det; Eigen::Vector3f c; std::optional<rc::countable::pmb::Promotion> pmb; std::uint64_t cand_id = 0; };
-    std::vector<BirthReq> births;
-    if (cfg_.pmb_birth())
-    {
-        if (not hold)
-            for (const auto& pb : pmb_step(dets, res.assignment, tracks, new_observation, pkt.timestamp_ms))
-                births.push_back({pb.det, Eigen::Vector3f(pb.xy.x(), pb.xy.y(), pkt.slices[dets[pb.det].slice_index].centroid.z()), pb});
-    }
-    else
-        for (std::size_t k = 0; k < res.births.size(); ++k)
-            births.push_back({res.births[k], pkt.slices[dets[res.births[k]].slice_index].centroid, std::nullopt,
-                              k < res.birth_cand_ids.size() ? res.birth_cand_ids[k] : 0});
-    // A pmb promotion that does not become a node returns its mass to the room's intensity (review M4).
-    const auto give_back = [&](const BirthReq& b)
-    {
-        if (b.pmb)
-            if (const auto g = pmb_grids_.find(room_node_id_); g != pmb_grids_.end())
-                rc::countable::pmb::CandidateStore::give_back(g->second, *b.pmb);
-    };
-
-    std::vector<rc::RecallCand> recall_cands;
-    if (not births.empty())
-    {
-        std::set<std::string> live_names;
-        for (const auto& n : G->get_nodes_by_type("object"))
-            if (n.name().starts_with(cfg_.concept_class + "_")) live_names.insert(n.name());
-        // Only when the birth parent (latched room) IS the current room ltom publishes under (rc::recall_room).
-        if (const auto room = rc::recall_room(room_node_id_, rc::room::current_room(*G)))
-            recall_cands = rc::recall_candidates(*G, *room, cfg_.concept_class, static_cast<std::uint32_t>(G->get_agent_id()),
-                                                 scene_graph_->identity_last(), live_names);
-    }
-    for (const auto& b : births)
-    {
-        const int d = b.det;
-        const Eigen::Vector3f& c = b.c;
-
-        // base: the probation burst (pmb has none — its evidence is the candidate's r).
-        std::optional<rc::Burst> burst;
-        if (not b.pmb and cfg_.birth_frag_enabled and b.cand_id != 0)
+        // Physical-exclusion invariant: two beds cannot share space (the merge sweep, SHARED common/track; the counter is the
+        // dashboard's, filled here as rc::track::merge_overlapping did).
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last)
         {
-            burst = birth_frag_.take(b.cand_id);
-            // LOCAL CONSISTENCY δ: observations too far apart in time are not one view of one object, so the
-            // union is not a surface. The birth still stands (the streak matured) — only the cloud is dropped.
-            if (burst and not rc::BirthFragment::span_ok(*burst, cfg_.birth_frag_delta_ms))
+            auto m = trk::merge_sweep(w.fitter_->instances(), last, w.core_params_, [&](std::uint64_t keep, std::uint64_t drop, float ratio)
             {
+                std::print("{}: [tracker] MERGE id={} into id={} (footprint overlap {:.2f})\n", w.cfg_.agent_name, drop, keep, ratio);
+                w.retire_instance(drop);
+            });
+            w.ev_g_.merges += static_cast<int>(m.size());
+            w.ev_g_.merges_cum += static_cast<long>(m.size());
+            return m;
+        }
+        std::vector<rc::TrackView> tracks()
+        {
+            std::vector<rc::TrackView> t;
+            t.reserve(w.fitter_->instances().size());
+            for (auto& [id, inst] : w.fitter_->instances())
+            {
+                t.push_back(trk::track_view(id, inst));
+                inst.assigned_mask_idxs.clear();   // cleared; re-filled in on_tracked with every slice associated this cycle
+            }
+            return t;
+        }
+        void on_hold(bool hold)
+        {
+            if (hold != w.births_held_)
+                std::print("{}: [tracker] births {} — room {} {}\n", w.cfg_.agent_name, hold ? "HELD" : "released", w.room_node_id_,
+                           hold ? "has no outline yet (or is still a proto)" : "outline arrived");
+            w.births_held_ = hold;
+        }
+        void on_tracked(const trk::CycleIn&, const std::vector<rc::DetectionView>& dets, const rc::TrackerResult& res,
+                        const std::vector<rc::TrackView>& tracks)
+        {
+            // Snapshot the ZED detection centroids (room frame) for the birth-surprise probe (compute() tail).
+            w.last_countable_dets_xy_ = w.lifecycle_.last_dets_xy;
+            // Diagnostic (throttled, plus on any birth/death): reveals "1 slice" (upstream) vs "N slices, no birth".
+            static int dbg = 0;
+            const int n_assigned = static_cast<int>(std::count_if(res.assignment.begin(), res.assignment.end(),
+                                                                  [](int a){ return a >= 0; }));
+            // EvidenceMonitor mask/tracker counters (merges are added in merge above).
+            w.ev_g_.mask_frame_id = pkt.valid ? pkt.frame_id : -1;
+            w.ev_g_.total_slices  = pkt.valid ? static_cast<int>(pkt.slices.size()) : 0;
+            w.ev_g_.class_dets    = static_cast<int>(dets.size());
+            w.ev_g_.assigned      = n_assigned;
+            w.ev_g_.discarded     = static_cast<int>(dets.size()) - n_assigned;
+            if (not w.cfg_.pmb_birth())
+            {   // base: the births metric keeps its old meaning, tracker promotions (review N3); pmb counts the nodes it creates
+                w.ev_g_.births     += static_cast<int>(res.births.size());
+                w.ev_g_.births_cum += static_cast<long>(res.births.size());
+            }
+            if (++dbg % 30 == 0 or not res.births.empty() or not res.deaths.empty())
+            {
+                std::print("[tracker] instances={} countable_dets={} assigned={} unassigned={} births={} deaths={}\n",
+                           tracks.size(), dets.size(), n_assigned,
+                           static_cast<int>(dets.size()) - n_assigned, res.births.size(), res.deaths.size());
+                for (const auto& t : tracks)
+                    std::print("[tracker]   track id={} xy=({:.2f},{:.2f}) has_cov={}\n", t.id, t.xy.x(), t.xy.y(), t.has_cov);
+                for (const auto& d : dets)
+                    std::print("[tracker]   det slice={} xy=({:.2f},{:.2f})\n", d.slice_index, d.xy.x(), d.xy.y());
+            }
+            // DEATH: a bed is rigid, persistent furniture, so a long occlusion (no mask for many frames) is NOT
+            // absence and must never retire it. The ONLY way a bed is removed is the MERGE operator (two beds
+            // cannot share space) or the existence-removal channel. res.deaths is deliberately ignored.
+            // ASSOCIATE: route every matched detection's mask slice to its instance (read in observe_slice()). With
+            // multi_det_per_track a track may collect SEVERAL ZED slices → fused as sequential updates.
+            for (int d = 0; d < static_cast<int>(dets.size()); ++d)
+                if (res.assignment[d] >= 0)
+                {
+                    const std::uint64_t id = tracks[res.assignment[d]].id;
+                    if (auto it = w.fitter_->instances().find(id); it != w.fitter_->instances().end())
+                        it->second.assigned_mask_idxs.push_back(dets[d].slice_index);
+                }
+        }
+        // pmb (countable_pmb.h): the masks no node explains update the undetected intensity and the candidate Bernoullis; a
+        // candidate whose r passes ½ (★the flagged Bayes decision) is born at its mean.
+        std::vector<trk::BirthReq> pmb_births(const trk::CycleIn& in, const std::vector<rc::DetectionView>& dets,
+                                              const rc::TrackerResult& res, const std::vector<rc::TrackView>& tracks)
+        {
+            std::vector<trk::BirthReq> r;
+            for (const auto& pb : w.pmb_step(dets, res.assignment, tracks, in.new_observation, pkt.timestamp_ms))
+            {
+                r.push_back({pb.det, Eigen::Vector3f(pb.xy.x(), pb.xy.y(), pkt.slices[dets[pb.det].slice_index].centroid.z()), true, 0});
+                pmb_of.push_back(pb);
+            }
+            return r;
+        }
+        // ltom recall candidates, read once per cycle with a birth; a candidate taken by a birth leaves the list (take once).
+        std::vector<rc::RecallCand> recall()
+        {
+            std::vector<rc::RecallCand> rc_;
+            std::set<std::string> live_names;
+            for (const auto& n : w.G->get_nodes_by_type("object"))
+                if (n.name().starts_with(w.cfg_.concept_class + "_")) live_names.insert(n.name());
+            // Only when the birth parent (latched room) IS the current room ltom publishes under (rc::recall_room).
+            if (const auto room = rc::recall_room(w.room_node_id_, rc::room::current_room(*w.G)))
+                rc_ = rc::recall_candidates(*w.G, *room, w.cfg_.concept_class, static_cast<std::uint32_t>(w.G->get_agent_id()),
+                                            w.scene_graph_->identity_last(), live_names);
+            return rc_;
+        }
+        // BIRTH: the side effects of one decided birth (the decisions — burst, LOCAL CONSISTENCY δ, room containment at birth,
+        // ADMISSION on the whole burst, RESURRECTION — are decide_births', explained at its code). The model is seeded with the
+        // detection XY alone: cold-start geometry is owned by run_inference's lazy snap (see the ★ note there).
+        std::uint64_t birth(const trk::BirthDecision& dcs, std::size_t k, const std::vector<rc::DetectionView>& dets)
+        {
+            const int d = dcs.req.det;
+            const Eigen::Vector3f& c = dcs.req.c;
+            const auto give_back = [&]   // a pmb promotion that does not become a node returns its mass (review M4)
+            {
+                if (dcs.req.pmb)
+                    if (const auto g = w.pmb_grids_.find(w.room_node_id_); g != w.pmb_grids_.end())
+                        rc::countable::pmb::CandidateStore::give_back(g->second, pmb_of[k]);
+            };
+            if (dcs.burst_span_dropped)
                 std::print("[{}-filter] burst SPAN {} ms > delta {} ms → not locally consistent, "
                            "falling back to default birth geometry\n",
-                           cfg_.concept_class, burst->span_ms(), cfg_.birth_frag_delta_ms);
-                burst.reset();
-            }
-        }
-
-        // Room containment at BIRTH (shared rule). A bed stands against a wall: tolerance = half its prior
-        // footprint (a physical dimension). After the burst take, so a refused candidate's banked cloud is released.
-        {
-            const auto verdict = rc::room::birth_verdict(fitter_->room_polygon(), Eigen::Vector2f(c.x(), c.y()),
-                                                         0.5f * std::max(cfg_.ai2_prior_footprint_m, cfg_.ai2_prior_depth_m));
-            std::print("{}: [tracker] birth at ({:.2f},{:.2f}) room {} — {}\n", cfg_.agent_name, c.x(), c.y(), room_node_id_,
-                       verdict == rc::room::BirthVerdict::Admit ? "inside"
-                     : verdict == rc::room::BirthVerdict::Suppress ? "OUTSIDE — suppressed" : "no outline — deferred");
-            if (verdict != rc::room::BirthVerdict::Admit) { give_back(b); continue; }
-        }
-
-        // ADMISSION on the whole burst. The same plausibility already applied per-frame as an evidence
-        // multiplier, but re-run on the union — where the z-range finally spans the object instead of one
-        // partial view, so it stops penalising real beds — and read as a DECISION. A refused birth never
-        // reaches DSR; without this the mis-detection is created and must be retracted later by
-        // apply_class_factor, and in this agent `res.deaths` is ignored so that is the only way back out.
-        if (burst and cfg_.countable_filter_enabled and cfg_.birth_admit_plausibility > 0.0f)
-        {
-            const float plaus = rc::CountableBelief::candidate_plausibility(burst->pts, plaus_p);
-            if (plaus < cfg_.birth_admit_plausibility)
+                           w.cfg_.concept_class, dcs.burst_span_ms, w.cfg_.birth_frag_delta_ms);
+            std::print("{}: [tracker] birth at ({:.2f},{:.2f}) room {} — {}\n", w.cfg_.agent_name, c.x(), c.y(), w.room_node_id_,
+                       dcs.fate == trk::BirthFate::suppressed ? "OUTSIDE — suppressed"
+                     : dcs.fate == trk::BirthFate::deferred ? "no outline — deferred" : "inside");
+            if (dcs.fate == trk::BirthFate::suppressed or dcs.fate == trk::BirthFate::deferred) { give_back(); return 0; }
+            if (dcs.fate == trk::BirthFate::refused)
             {
                 std::print("[{}-filter] BIRTH REFUSED at ({:.2f},{:.2f}): burst plaus={:.3f} < {:.3f} "
                            "({} pts over {} obs, {} ms)\n",
-                           cfg_.concept_class, c.x(), c.y(), plaus, cfg_.birth_admit_plausibility,
-                           burst->pts.size(), burst->n_obs, burst->span_ms());
-                ++ev_g_.births_refused;
-                ++ev_g_.births_refused_cum;
+                           w.cfg_.concept_class, c.x(), c.y(), dcs.burst_plaus, w.cfg_.birth_admit_plausibility,
+                           dcs.burst->pts.size(), dcs.burst->n_obs, dcs.burst->span_ms());
+                ++w.ev_g_.births_refused;
+                ++w.ev_g_.births_refused_cum;
                 // Recorded like a birth so a refusal is attributable to the same place + viewpoint.
-                log_phantom_event("BIRTH_REFUSED", 0, "", c.x(), c.y(), nullptr, "");
-                continue;
+                w.log_phantom_event("BIRTH_REFUSED", 0, "", c.x(), c.y(), nullptr, "");
+                return 0;
             }
+            if (dcs.recall_area_defaulted and not w.warned_recall_area_)
+            {
+                w.warned_recall_area_ = true;
+                std::print(stderr, "{}: [recall] no room polygon — using the default room area {} m2\n", w.cfg_.agent_name,
+                           rc::recall::Params{}.room_area_m2);
+            }
+            const auto& resurrect = dcs.resurrect;
+            // pmb: the node is published with the candidate's r as its occupancy existence and as obj_exist_prob (the label prior is
+            // not multiplied in again); the first fit (this same cycle: the birth slice is assigned below) brings the prior-only
+            // covariance. base: as before (L = 0, no P at creation).
+            const float pmb_r = dcs.req.pmb ? pmb_of[k].r : 0.0f;
+            const float L_birth = dcs.req.pmb ? std::clamp(std::log(pmb_r / (1.0f - pmb_r)), -w.cfg_.existence_logodds_max,
+                                                           w.cfg_.existence_logodds_max) : 0.0f;
+            const float p_birth = dcs.req.pmb ? pmb_r : std::numeric_limits<float>::quiet_NaN();
+            const auto new_id = w.scene_graph_->create_instance_from_detection(c, w.room_node_id_, resurrect, p_birth);
+            if (new_id == 0) give_back();
+            else if (dcs.req.pmb) { ++w.ev_g_.births; ++w.ev_g_.births_cum; }   // pmb: counted once the node exists (review M4, N3)
+            if (new_id != 0 and resurrect)
+            {
+                const auto what = std::format("uid={} p={:.3f}", resurrect->uid, dcs.resurrect_p);
+                std::print("{}: [tracker] RESURRECT {}_{} {}\n", w.cfg_.agent_name, w.cfg_.concept_class, resurrect->n, what);
+                w.log_phantom_event("RESURRECT", new_id, "", c.x(), c.y(), nullptr, what);
+            }
+            if (new_id != 0 and not resurrect) w.born_new_ids_.insert(new_id);   // K2b: a candidate for the identity link
+            if (new_id != 0)
+            {
+                if (dcs.req.pmb)
+                {
+                    w.fitter_->note_birth(new_id, Eigen::Vector2f(c.x(), c.y()), L_birth);
+                    w.birth_slices_[new_id] = dets[d].slice_index;   // the first fit runs on the birth mask THIS cycle
+                    std::print("{}: [pmb] BIRTH {} id={} r={:.3f} (> 1/2, the Bayes decision) L={:.2f} published P(exists)={:.3f}\n",
+                               w.cfg_.agent_name, w.cfg_.concept_class, new_id, pmb_r, L_birth, p_birth);
+                }
+                else
+                    w.fitter_->note_birth(new_id, Eigen::Vector2f(c.x(), c.y()));
+                // ★SENIORITY IS OBSERVED AT BIRTH, not inferred later (common/exclusion). Birth is the only moment at which
+                // "who was here first" is actually seen; resolving it on some later cycle would have a real bed, standing
+                // legitimately beside a real cabinet, wake up after a RESTART, find the cabinet already present, and declare
+                // ITSELF the junior. An instance we did not create this run stays senior by default — the rule can fail to catch
+                // a collision, never invent one.
+                if (auto it = w.fitter_->instances().find(new_id); it != w.fitter_->instances().end())
+                    it->second.exclusion.resolve_at_birth({c.x(), c.y(), w.cfg_.tracker_birth_width_m,
+                                                           w.cfg_.tracker_birth_depth_m, 0.0f}, w.foreign_claims_,
+                                                          w.birth_band().first, w.birth_band().second);
+                // Shadow-mode birth record (CONCEPT_AGENT_LIFECYCLE.md §4.2): captures the place AND the
+                // viewpoint that produced it, so a phantom that dies young is attributable to both.
+                w.log_phantom_event("BIRTH", new_id, "", c.x(), c.y(), nullptr, "");
+            }
+            return new_id;
         }
+    } hooks{*this, pkt, {}, {}, 0};
 
-        // RESURRECTION: only chooses which identity the newborn takes (birth stays tracker-only). MAP over
-        // {recalled candidates, new} on position alone; measurement cov = DetectionNoiseM^2 I (the tracker's R).
-        std::optional<rc::Resurrect> resurrect;
-        float resurrect_p = 0.f;
-        if (not recall_cands.empty())
-        {
-            const float area = (fitter_->has_room_polygon() ? rc::polygon_area(fitter_->room_polygon()) : 0.f);
-            rc::recall::Params rp{cfg_.recall_pi_move, cfg_.recall_log_prior_new};
-            if (area > 0.f) rp.room_area_m2 = area;
-            else if (not warned_recall_area_)
-            {
-                warned_recall_area_ = true;
-                std::print(stderr, "{}: [recall] no room polygon — using the default room area {} m2\n", cfg_.agent_name, rp.room_area_m2);
-            }
-            if (const auto pick = rc::choose_recall(Eigen::Vector2f(c.x(), c.y()), cfg_.tracker_detection_noise_m, recall_cands, rp))
-            {
-                resurrect = pick->who;
-                resurrect_p = pick->p;
-            }
-        }
-        // pmb: the node is published with the candidate's r as its occupancy existence and as obj_exist_prob (the label prior is not
-        // multiplied in again); the first fit (this same cycle: the birth slice is assigned below) brings the prior-only covariance.
-        // base: as before (L = 0, no P at creation).
-        const float L_birth = b.pmb ? std::clamp(std::log(b.pmb->r / (1.0f - b.pmb->r)), -cfg_.existence_logodds_max, cfg_.existence_logodds_max) : 0.0f;
-        const float p_birth = b.pmb ? b.pmb->r : std::numeric_limits<float>::quiet_NaN();
-        const auto new_id = scene_graph_->create_instance_from_detection(c, room_node_id_, resurrect, p_birth);
-        if (new_id == 0) give_back(b);
-        else if (b.pmb) { ++ev_g_.births; ++ev_g_.births_cum; }   // pmb: counted once the node exists (review M4, N3)
-        if (new_id != 0 and resurrect)
-        {
-            const auto what = std::format("uid={} p={:.3f}", resurrect->uid, resurrect_p);
-            std::print("{}: [tracker] RESURRECT {}_{} {}\n", cfg_.agent_name, cfg_.concept_class, resurrect->n, what);
-            log_phantom_event("RESURRECT", new_id, "", c.x(), c.y(), nullptr, what);
-        }
-        if (new_id != 0 and not resurrect) born_new_ids_.insert(new_id);   // K2b: a candidate for the identity link
-        if (new_id != 0)
-        {
-            if (b.pmb)
-            {
-                fitter_->note_birth(new_id, Eigen::Vector2f(c.x(), c.y()), L_birth);
-                birth_slices_[new_id] = dets[d].slice_index;   // the first fit runs on the birth mask THIS cycle
-                std::print("{}: [pmb] BIRTH {} id={} r={:.3f} (> 1/2, the Bayes decision) L={:.2f} published P(exists)={:.3f}\n",
-                           cfg_.agent_name, cfg_.concept_class, new_id, b.pmb->r, L_birth, p_birth);
-            }
-            else
-                fitter_->note_birth(new_id, Eigen::Vector2f(c.x(), c.y()));
-            // ★SENIORITY IS OBSERVED AT BIRTH, not inferred later (common/exclusion). Birth is the only moment
-            // at which "who was here first" is actually seen; resolving it on some later cycle would have a
-            // real bed, standing legitimately beside a real cabinet, wake up after a RESTART, find the
-            // cabinet already present, and declare ITSELF the junior. An instance we did not create this run
-            // stays senior by default — the rule can fail to catch a collision, never invent one.
-            if (auto it = fitter_->instances().find(new_id); it != fitter_->instances().end())
-                it->second.exclusion.resolve_at_birth({c.x(), c.y(), cfg_.tracker_birth_width_m,
-                                                       cfg_.tracker_birth_depth_m, 0.0f}, foreign_claims_,
-                                                      birth_band().first, birth_band().second);
-            // Shadow-mode birth record (CONCEPT_AGENT_LIFECYCLE.md §4.2): captures the place AND the
-            // viewpoint that produced it, so a phantom that dies young is attributable to both.
-            log_phantom_event("BIRTH", new_id, "", c.x(), c.y(), nullptr, "");
-        }
-    }
+    trk::CycleEv rec = trk::run_cycle(lifecycle_, std::move(in), core_params_, clocks_.scene, hooks);
 
     // Per-instance ZED-slice count for the EvidenceMonitor. Every assigned slice is a ZED detection now
     // (ricoh is bearing-only and never reaches assigned_mask_idxs), so this is just the assignment count.
     for (auto& [id, inst] : fitter_->instances())
         inst.dbg_n_zed_slices = static_cast<int>(inst.assigned_mask_idxs.size());
+
+    if (tracker_tape_ and not tracker_tape_->dead())
+        tracker_tape_->cycle(std::move(rec));
 }
 
 
