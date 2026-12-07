@@ -16,7 +16,7 @@ WHAT A STALL IS HERE (the controller's own signal, not ground truth)
   This is the same signal controller/src/stall_giveup.h feeds on, so the hazard is estimated on what the rule sees.
 
 DURATIONS come from the log's own clock: "(was X for D)" closes the previous episode; the last episode before a
-mission end is known only to its last "still STOPPED ... for D" heartbeat (10 s resolution, a lower bound).
+mission end is known only to its last "still STOPPED|MOVING ... for D" heartbeat (10 s resolution, a lower bound).
 """
 import math, os, re, sys
 
@@ -34,7 +34,7 @@ TYPE_OF = {"WAITING": "WAITING", "ANCHOR STALE": "WAITING", "CROSS HANDED BACK":
 
 RE_CHANGE = re.compile(r"^\[why\] (MOVING|STOPPED) (.*?) — ")
 RE_WAS = re.compile(r"\(was (.+?) for ([0-9hms. ]+)\)\s*$")
-RE_STILL = re.compile(r"^\[why\] still STOPPED (.*?) for ([0-9hms. ]+?) — ")
+RE_STILL = re.compile(r"^\[why\] still (?:STOPPED|MOVING) (.*?) for ([0-9hms. ]+?) — ")
 RE_MSTART = re.compile(r"^\[mission\] mission '(.+?)': started")
 RE_MEND = re.compile(r"^\[mission\] mission '(.+?)': (completed|failed|aborted)")
 RE_STEP_OK = re.compile(r"^\[mission\] step .*: (satisfied|until|budget)$")   # every way a step ends satisfied
