@@ -760,6 +760,8 @@ bool verify_countable_manifest(const CountableConfig& out, const std::string& pa
     chk("prior.footprint.std_m",               out.ai2_prior_footprint_std,    "footprint prior std");
     if (out.ai2_prior_depth_m > 0.0f)
         chk("prior.footprint.depth_mean_m",    out.ai2_prior_depth_m,          "footprint depth mean");
+    if (out.ai2_prior_depth_std > 0.0f)
+        chk("prior.footprint.depth_std_m",     out.ai2_prior_depth_std,        "footprint depth std");   // PR1c: one source for the depth spread too
     chk("prior.height.mean_m",                 out.ai2_prior_height_m,         "height anchor mean");
     chk("prior.height.std_m",                  out.ai2_prior_height_std,       "height anchor std");
     chk("prior.depth_observability.precision", out.ai2_depth_unobs_precision,  "depth-unobserved precision");

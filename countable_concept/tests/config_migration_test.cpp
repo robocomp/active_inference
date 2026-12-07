@@ -149,6 +149,13 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
     const std::set<std::string> removed = {"Model.PlausClamp", "Model.PlausToExistenceGain", "Model.AltSizeScale",
                                            "Model.AI2RangeNoiseYawPerM", "Model.AI2RangeNoiseSizePerM",
                                            "Model.AI2WallParallelPrecision"};   // WD3: the wall-parallel yaw term retired (refused)
+    // PR1c (2026-12-06): the toilet's size priors were DELIBERATELY replaced by the manufacturer spec sheets
+    // (docs/superpowers/results/2026-12-05-manufacturer-sizes.md); these are the only values allowed to differ from the migration base,
+    // each pinned to its sourced value. The depth std is a key the old config did not carry.
+    const std::map<std::string, std::string> sourced = obj != "toilet" ? std::map<std::string, std::string>{} : std::map<std::string, std::string>{
+        {"Model.AI2PriorFootprintM", "0.494"}, {"Model.AI2PriorFootprintStd", "0.035"}, {"Model.AI2PriorDepthM", "0.738"},
+        {"Model.AI2PriorHeightM", "0.778"}, {"Model.AI2PriorHeightStd", "0.031"}, {"Tracker.BirthWidthM", "0.494"}, {"Tracker.BirthDepthM", "0.738"}};
+    if (obj == "toilet") produced.insert("Model.AI2PriorDepthStd");
     int moved = 0, same = 0, renamed = 0;
     for (const auto& [ok, ov] : old_v)
     {
@@ -168,7 +175,7 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
         }
         const auto it = new_v.find(nk);
         if (it == new_v.end()) { std::printf("  %s: %s -> %s MISSING\n", obj.c_str(), ok.c_str(), nk.c_str()); ++bad; continue; }
-        if (it->second != ov)
+        if (it->second != ov and not (sourced.contains(nk) and it->second == sourced.at(nk)))
         { std::printf("  %s: %s = %s  but  %s = %s\n", obj.c_str(), ok.c_str(), ov.c_str(), nk.c_str(), it->second.c_str()); ++bad; }
         ++moved; if (nk == ok) ++same;
     }

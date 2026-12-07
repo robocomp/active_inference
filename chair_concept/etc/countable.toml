@@ -96,12 +96,12 @@ AI2ClutterScaleM = 0.12     # a point further than ~this from EVERY surface is e
 AI2PriorSizeStd = 0.30      # (legacy; the size prior is now split into footprint vs height below)
 # FOOTPRINT + HEIGHT prior: a standard chair footprint ≈ 0.60×0.60 (TIGHT std → strong pull on w,h≡depth so a
 # partial front-only view can't float the unobserved depth); HEIGHT varies a lot (BROAD std → data-driven).
-AI2PriorFootprintM = 0.50   # K2b chair (fix 1): θ.w = the OVERALL width (manifest): uniform over chair width 0.45–0.55 m (Lakeland) ⇒ mean 0.50
-AI2PriorFootprintStd = 0.029   # K2b chair (fix 1): (0.55 − 0.45)/√12, the same uniform. The seat layer is the manifest's G4 layer spread, not this prior
-AI2PriorDepthM = 0.465   # K2b chair (fix 1): θ.h = the OVERALL depth (manifest): uniform over overall depth 0.42–0.51 m (IKEA) ⇒ mean 0.465
-AI2PriorDepthStd = 0.026   # K2b chair (fix 1): (0.51 − 0.42)/√12, the same uniform (the depth's own std, K1 key)
-AI2PriorHeightM = 0.905   # K2b chair: H = the backrest top: uniform over 0.75 (Lakeland) to 1.06 m (A2Z high back) ⇒ mean 0.905
-AI2PriorHeightStd = 0.089   # K2b chair: (1.06 − 0.75)/√12, the same uniform
+AI2PriorFootprintM = 0.486   # PR1c: θ.w = OVERALL width, mean of the 4 sheets that state one [common/concept_manifest/chair.concept.toml header, chair-part-dims.md]; was 0.50 (Lakeland). n=4, FLAGGED
+AI2PriorFootprintStd = 0.067   # PR1c: sample SD of those 4 overall widths (chair-part-dims.md); was 0.029 (a uniform of Lakeland 45-55 cm)
+AI2PriorDepthM = 0.480   # PR1c: θ.h = OVERALL depth, mean of the 4 sheets that state one (chair-part-dims.md); was 0.465 (IKEA)
+AI2PriorDepthStd = 0.028   # PR1c: sample SD of those 4 overall depths; was 0.026
+AI2PriorHeightM = 0.80   # PR1c: H = the backrest top, 0.80 +- 0.06 over 11 sheets (chair-part-dims.md); was 0.905 (Lakeland/A2Z uniform)
+AI2PriorHeightStd = 0.06   # PR1c: the sample SD of the same 11; was 0.089
 # DEPTH-OBSERVABILITY prior (front-only-view depth-collapse fix): depth (h) is identifiable only when the cloud spans
 # the depth extent (front AND back seen). A front-only view is a thin ly-slab; its many points still drag depth to the
 # 0.10 clamp (the size common-mode caps σ, not the mean). Extra depth precision applied ∝ (1 − observed_depth_extent /
@@ -479,9 +479,9 @@ BirthSelfBody = true # SELF-BODY: birth evidence × fraction of the mask's point
                      # rows see the robot's top plate; YOLOE called it "chair" 0.34 → bed_5, 2026-11-14). false only for A/B.
 MergeOverlap = 0.05       # physical exclusion: collapse two instances whose oriented footprints overlap by
                           # ≥ this fraction of the smaller footprint (two chairs cannot share space). 0=off.
-BirthWidthM = 0.50   # K2b chair: = AI2PriorFootprintM
-BirthDepthM = 0.465   # K2b chair: = AI2PriorDepthM
-BirthHeightM = 0.905   # K2b chair: = AI2PriorHeightM; also the LiDAR select band top (floor case), so the band covers the whole chair
+BirthWidthM = 0.486   # PR1c: = AI2PriorFootprintM (was 0.50)
+BirthDepthM = 0.480   # PR1c: = AI2PriorDepthM (was 0.465)
+BirthHeightM = 0.80   # PR1c: = AI2PriorHeightM (was 0.905; FLAG: the select band top now sits at the mean, a +2 sigma chair 0.92 m relies on the select margin); also the LiDAR select band top (floor case), so the band covers the whole chair
 # Ricoh-360 ATTENTION gate. A slice with depth_var>0 is a peripheral 360-RGB YOLO detection (dense ZED slices
 # have depth_var==0). It is bearing-only: it never births/associates/fits, it only raises attention
 # (process_ricoh_bearings) so the robot seeks a good ZED view.

@@ -21,25 +21,26 @@ opens          = "front"            # the bowl; the tank stands against the wall
 
 [model.geometry]
 support   = "floor_anchored"
-z_top_m   = 0.90
-extent_m  = 0.90
-from      = "measured"
-why       = "Webots threerooms-piso: Toilet.proto bounding boxes: plan 0.58 wide x 0.73 deep, bowl top 0.46, tank top 1.02"
+z_top_m   = 0.778   # PR1c: tank-lid height 0.778 +- 0.031 (n=5) [docs/superpowers/results/2026-12-05-manufacturer-sizes.md]; was 0.90 (Webots)
+extent_m  = 0.778
+from      = "nominal"
+why       = "PR1c: five TOTO / Gerber / FGI spec sheets (manufacturer-sizes.md, Toilet): tank-lid height 0.778 +- 0.031. Replaces the Webots threerooms-piso Toilet.proto numbers (plan 0.58 x 0.73, tank top 1.02). North-American close-coupled pans only."
 
 [prior.footprint]
 kind = "gaussian"
 dims = ["w", "h"]
-mean_m = 0.58
-depth_mean_m = 0.73
-std_m = 0.08
-why  = "measured on the Webots model. Plan is NOT square: mean_m is the width (local X), depth_mean_m the front-to-back depth (local Y)."
+mean_m = 0.494      # PR1c: the TANK is the widest part (envelope w): 0.494 +- 0.035, n=4 [manufacturer-sizes.md]; was 0.58
+depth_mean_m = 0.738 # PR1c: bowl front from wall 0.716 +- 0.011 + tank-to-wall gap 0.022 +- 0.006 (n=5); was 0.73
+std_m = 0.035
+depth_std_m = 0.0125 # sqrt(0.011^2 + 0.006^2)
+why  = "PR1c: manufacturer spec sheets (TOTO Drake/Nexus/Dartmouth, Gerber G0020311, FGI Easley), manufacturer-sizes.md. Plan is NOT square: mean_m is the width (local X, the tank), depth_mean_m the front-to-back depth (local Y). Bowl alone is 0.361 x 0.74. Replaces the Webots 0.58 x 0.73."
 
 [prior.height]
 kind = "gaussian"
 dims = ["H"]
-mean_m = 0.90
-std_m = 0.15
-why  = "the mask's robust top (the tallest part the detector covers), measured on the Webots model"
+mean_m = 0.778     # PR1c: tank lid 0.778 +- 0.031, n=5 [manufacturer-sizes.md]; was 0.90
+std_m = 0.031      # was 0.15
+why  = "the mask's robust top (the tallest part the detector covers): PR1c, five manufacturer spec sheets; replaces the Webots 0.90 +- 0.15"
 
 [prior.depth_observability]
 kind = "conditional_precision"
@@ -64,12 +65,12 @@ reach_m = 0.25
 no_cross_precision = 2000.0
 class_prior = 0.95                  # P(against a wall): the concept holds it (owner 2026-11-14)
 why  = "the back rests against a room wall — a toilet's tank is plumbed into a wall"
-standoff_m = 0.03                   # F1.4: the tank's back off the finished wall
-standoff_std_m = 0.02
+standoff_m = 0.022                  # PR1c: tank-to-wall gap 0.022 +- 0.006 (n=5 drawings' own callouts) [manufacturer-sizes.md]; was 0.03
+standoff_std_m = 0.006              # was 0.02
 # Persistent path: this stand-off IS the no-cross knowledge ("the back stands at or off the wall"); no separate no-cross term is
 # entered for a class that declares it (coordinator ruling 11-24: a probit on top counted sigma_wall twice). no_cross_precision
 # above is the legacy path's hinge only.
-standoff_source = "weak: rough-in note and forum reports. Convention for a two-piece toilet on its matching rough-in (the drain 12 in / 305 mm from the finished wall, the US norm): the tank clears the wall by roughly 0.5-2 in (13-50 mm) depending on the model; a 12 in toilet on a 14 in rough-in leaves about 2 in (TOTO, 'Toilet rough-ins and the cleverness of TOTO's Unifit rough-in', totousa.com); 1-2 in reported on 12 in toilets and ~0.5 in preferred so the lid lifts clear (alt.home.repair; forum.heatinghelp.com); no manufacturer spec sheet read. Not from the Webots world (its toilet stands 17-18 cm off: about 7 sigma, reported, not fitted)."
+standoff_source = "PR1c: five manufacturer drawings' gap callouts, 0.022 +- 0.006 (manufacturer-sizes.md, Toilet). Earlier, weaker note: rough-in note and forum reports. Convention for a two-piece toilet on its matching rough-in (the drain 12 in / 305 mm from the finished wall, the US norm): the tank clears the wall by roughly 0.5-2 in (13-50 mm) depending on the model; a 12 in toilet on a 14 in rough-in leaves about 2 in (TOTO, 'Toilet rough-ins and the cleverness of TOTO's Unifit rough-in', totousa.com); 1-2 in reported on 12 in toilets and ~0.5 in preferred so the lid lifts clear (alt.home.repair; forum.heatinghelp.com); no manufacturer spec sheet read. Not from the Webots world (its toilet stands 17-18 cm off: about 7 sigma, reported, not fitted)."
 
 [prior.permanence]
 # The volatility's hyperprior (persistent path, F1 round 6): Q is inferred around q0 = rate * dt * scale^2 (spike-and-slab).
@@ -174,21 +175,21 @@ layer_spread_source = "plumbing-fixture dimension conventions for a real two-pie
 name = "bowl"
 x_f = 0.0
 y_f = 0.0
-w_f = 0.76
+w_f = 0.73
 h_f = 1.0
 z0_f = 0.0
 z1_f = "bowl_top"   # the class proportion (K2a-L)
-why = "class knowledge: Kohler K-3519 / K-3979 spec sheets; the top is the proportion bowl_top (see the blocks above)"
+why = "PR1c: bowl width / tank width = 0.361/0.494 = 0.73 (manufacturer-sizes.md; was 0.76 from Kohler/convention); the top is the proportion bowl_top (see the blocks above)"
 
 [[shape.part]]
 name = "tank"
 x_f = 0.0
-y_f = 0.355
+y_f = 0.364
 w_f = 1.0
-h_f = 0.29
+h_f = 0.272
 z0_f = "bowl_top"   # the class proportion (K2a-L)
 z1_f = 1.0
-why = "class knowledge: Kohler K-3519 / K-3979 spec sheets (see the block above)"
+why = "PR1c: tank depth 0.201 / footprint depth 0.738 = 0.272, back-anchored (y_f = 0.5 - 0.136) (manufacturer-sizes.md, n=4; was 0.29 from Kohler)"
 
 # ── Proportion latents (K2a-L, owner-approved model-level fix; spec G4): the fractions whose real-world value is uncertain ──
 # Each [[shape.proportion]] is a ρ = 1 latent of the class: mean the midpoint of [lo, hi], variance Δ²/12 (Δ = hi − lo, a uniform
