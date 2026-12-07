@@ -86,11 +86,12 @@ AI2ClutterScaleM = 0.12     # a point further than ~this from EVERY surface is e
 AI2PriorSizeStd = 0.30      # (legacy; the size prior is now split into footprint vs height below)
 # FOOTPRINT + HEIGHT prior: a standard toilet footprint ≈ 0.60×0.60 (TIGHT std → strong pull on w,h≡depth so a
 # partial front-only view can't float the unobserved depth); HEIGHT varies a lot (BROAD std → data-driven).
-AI2PriorFootprintM = 0.58   # toilet (Webots threerooms-piso); was 0.60 — mean of the w & h(depth) prior (m)
-AI2PriorFootprintStd = 0.08   # toilet (Webots threerooms-piso); was 0.08 — TIGHT → strong footprint prior (m); λ = 1/std²
-AI2PriorDepthM = 0.73   # toilet (Webots threerooms-piso): depth (local Y, front-to-back) mean; the footprint mean above is the width
-AI2PriorHeightM = 0.9   # toilet (Webots threerooms-piso); was 1.90 — mean of the H (vertical) STATIC anchor (m) — a standard tall toilet
-AI2PriorHeightStd = 0.15   # toilet (Webots threerooms-piso); was 0.30 — anchor std (m); λ = 1/std² stops the box TOP floating above the cloud (points on a side face never pull H down). Data still sets the LOWER bound (H ≥ cloud-top)
+AI2PriorFootprintM = 0.496   # PR1c: theta.w = the tank, mean of 6 sheets [docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md]; was 0.58 (Webots)
+AI2PriorFootprintStd = 0.0517   # PR1c: Student-t predictive sd, n=6 (NA close-coupled only); was 0.08
+AI2PriorDepthStd = 0.0453   # PR1c: Student-t predictive sd, n=7; was the footprint std
+AI2PriorDepthM = 0.713   # PR1c: tank back to bowl front, 7 sheets (bowl front from wall MINUS the tank gap, 5; + 2 Kohler lengths) [docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md]; was 0.73 (Webots)
+AI2PriorHeightM = 0.782   # PR1c: tank-lid height, mean of 7 sheets [docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md]; was 0.9 (Webots)
+AI2PriorHeightStd = 0.0348   # PR1c: Student-t predictive sd, n=7; was 0.15
 # DEPTH-OBSERVABILITY prior (front-only-view depth-collapse fix): depth (h) is identifiable only when the cloud spans
 # the depth extent (front AND back seen). A front-only view is a thin ly-slab; its many points still drag depth to the
 # 0.10 clamp (the size common-mode caps σ, not the mean). Extra depth precision applied ∝ (1 − observed_depth_extent /
@@ -453,9 +454,10 @@ BirthFusionRadiusM = 0.50  # window (m) for the residual-mass sample under the d
 BirthMinSepM = 0.5   # toilet (Webots threerooms-piso); was 0.60 — a birth must be ≥ this (m) from every existing toilet (anti-duplicate)
 MergeOverlap = 0.05       # physical exclusion: collapse two instances whose oriented footprints overlap by
                           # ≥ this fraction of the smaller footprint (two toilets cannot share space). 0=off.
-BirthWidthM = 0.55   # toilet (Webots threerooms-piso); was 1.0 — default geometry for a toilet BORN from a mask (the fit refines from here)
-BirthDepthM = 0.65   # toilet (Webots threerooms-piso); was 0.6
-BirthHeightM = 0.55   # toilet (Webots threerooms-piso); was 0.75
+BirthWidthM = 0.496   # PR1c: = AI2PriorFootprintM (checked by countable_manifest_drift_test)
+BirthDepthM = 0.713   # PR1c: = AI2PriorDepthM
+BirthHeightM = 0.782   # PR1c: the CLASS-MEAN birth height (PMB class box, exclusion band, published height_m, RT z) = manifest [prior.height] mean_m; was 0.55 (Webots)
+SelectBandTopM = 0.93   # PR1c: LiDAR select-band top, a COMPUTE BAND at a CHOSEN coverage level (the 0.999 t-quantile of the H predictive, nu=6: 0.782 + 5.208*0.0284; 0.999 is a choice, not derived from n); the old 0.55 cut the tank. Checked by countable_manifest_drift_test
 # Ricoh-360 ATTENTION gate. A slice with depth_var>0 is a peripheral 360-RGB YOLO detection (dense ZED slices
 # have depth_var==0). It is bearing-only: it never births/associates/fits, it only raises attention
 # (process_ricoh_bearings) so the robot seeks a good ZED view.

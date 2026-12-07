@@ -96,12 +96,12 @@ AI2ClutterScaleM = 0.12     # a point further than ~this from EVERY surface is e
 AI2PriorSizeStd = 0.30      # (legacy; the size prior is now split into footprint vs height below)
 # FOOTPRINT + HEIGHT prior: a standard chair footprint ≈ 0.60×0.60 (TIGHT std → strong pull on w,h≡depth so a
 # partial front-only view can't float the unobserved depth); HEIGHT varies a lot (BROAD std → data-driven).
-AI2PriorFootprintM = 0.50   # K2b chair (fix 1): θ.w = the OVERALL width (manifest): uniform over chair width 0.45–0.55 m (Lakeland) ⇒ mean 0.50
-AI2PriorFootprintStd = 0.029   # K2b chair (fix 1): (0.55 − 0.45)/√12, the same uniform. The seat layer is the manifest's G4 layer spread, not this prior
-AI2PriorDepthM = 0.465   # K2b chair (fix 1): θ.h = the OVERALL depth (manifest): uniform over overall depth 0.42–0.51 m (IKEA) ⇒ mean 0.465
-AI2PriorDepthStd = 0.026   # K2b chair (fix 1): (0.51 − 0.42)/√12, the same uniform (the depth's own std, K1 key)
-AI2PriorHeightM = 0.905   # K2b chair: H = the backrest top: uniform over 0.75 (Lakeland) to 1.06 m (A2Z high back) ⇒ mean 0.905
-AI2PriorHeightStd = 0.089   # K2b chair: (1.06 − 0.75)/√12, the same uniform
+AI2PriorFootprintM = 0.483   # PR1c: theta.w = OVERALL width, 4 sheets pooled with the W x D order UNKNOWN (n_eff 4); manifest [prior.footprint] [docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md]
+AI2PriorFootprintStd = 0.0926   # PR1c: Student-t predictive sd (n_eff 4); was 0.029 (a Lakeland uniform)
+AI2PriorDepthM = 0.483   # PR1c: theta.h = OVERALL depth, same pooled sample as the width
+AI2PriorDepthStd = 0.0926   # PR1c: same
+AI2PriorHeightM = 0.80   # PR1c: H = the backrest top, 11 sheets [docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md]; was 0.905
+AI2PriorHeightStd = 0.070   # PR1c: Student-t predictive sd (sample 0.0596, n=11); was 0.089
 # DEPTH-OBSERVABILITY prior (front-only-view depth-collapse fix): depth (h) is identifiable only when the cloud spans
 # the depth extent (front AND back seen). A front-only view is a thin ly-slab; its many points still drag depth to the
 # 0.10 clamp (the size common-mode caps σ, not the mean). Extra depth precision applied ∝ (1 − observed_depth_extent /
@@ -479,9 +479,10 @@ BirthSelfBody = true # SELF-BODY: birth evidence × fraction of the mask's point
                      # rows see the robot's top plate; YOLOE called it "chair" 0.34 → bed_5, 2026-11-14). false only for A/B.
 MergeOverlap = 0.05       # physical exclusion: collapse two instances whose oriented footprints overlap by
                           # ≥ this fraction of the smaller footprint (two chairs cannot share space). 0=off.
-BirthWidthM = 0.50   # K2b chair: = AI2PriorFootprintM
-BirthDepthM = 0.465   # K2b chair: = AI2PriorDepthM
-BirthHeightM = 0.905   # K2b chair: = AI2PriorHeightM; also the LiDAR select band top (floor case), so the band covers the whole chair
+BirthWidthM = 0.483   # PR1c: = AI2PriorFootprintM (countable_manifest_drift_test)
+BirthDepthM = 0.483   # PR1c: = AI2PriorDepthM
+BirthHeightM = 0.80   # PR1c: the CLASS-MEAN birth height (PMB class box, exclusion band, published height_m, RT z) = manifest [prior.height] mean_m; was 0.905
+SelectBandTopM = 1.06   # PR1c: LiDAR select-band top, a COMPUTE BAND at a CHOSEN coverage level (the 0.999 t-quantile of the H predictive; 0.999 is a choice, not derived from n), manifest [prior.height] band_top_m; was 0.905 (BirthHeightM)
 # Ricoh-360 ATTENTION gate. A slice with depth_var>0 is a peripheral 360-RGB YOLO detection (dense ZED slices
 # have depth_var==0). It is bearing-only: it never births/associates/fits, it only raises attention
 # (process_ricoh_bearings) so the robot seeks a good ZED view.

@@ -82,9 +82,9 @@ int main()
         const auto T = rc::countable::carve_parts_for(0.58f, 0.733f, 1.02f, ts, std::nullopt);
         CHECK(T.size() == 2);
         if (T.size() == 2)
-        {   // bowl: full length, 0.76 of the width, floor to q·H; tank: full width, back 0.29 of the length, q·H to H; q = the
+        {   // bowl: full length, 0.73 of the width, floor to q·H; tank: full width, back 0.29 of the length, q·H to H; q = the
         // proportion bowl_top, here at its midpoint 0.561 (K2a-L: no q given to the carve ⇒ the row's stored midpoint)
-            CHECK(near(T[0].cy, 0.0f, 0.001f) and near(T[0].sx, 0.76f * 0.58f, 0.001f) and near(T[0].sy, 0.733f, 0.001f));
+            CHECK(near(T[0].cy, 0.0f, 0.001f) and near(T[0].sx, 0.73f * 0.58f, 0.001f) and near(T[0].sy, 0.733f, 0.001f));
             CHECK(T[0].z0 == 0.0f and near(T[0].z1, 0.561f * 1.02f, 0.001f));
             CHECK(near(T[1].cy, 0.355f * 0.733f, 0.001f) and near(T[1].sx, 0.58f, 0.001f) and near(T[1].sy, 0.29f * 0.733f, 0.001f));
             CHECK(near(T[1].z0, 0.561f * 1.02f, 0.001f) and near(T[1].z1, 1.02f, 0.001f));
@@ -100,7 +100,7 @@ int main()
             // the seat slab: both boundaries name seat_top, the lower one 0.066 below it; midpoint (0.377 + 0.667)/2 = 0.522
             CHECK(cs[0].name == "seat" and cs[0].z0_ref == 0 and cs[0].z1_ref == 0);
             CHECK(near(cs[0].z0_off, -0.066f, 1e-6f) and cs[0].z1_off == 0.0f);
-            CHECK(near(cs[0].z0_f, 0.522f - 0.066f, 1e-6f) and near(cs[0].z1_f, 0.522f, 1e-6f));
+            CHECK(near(cs[0].z0_f, 0.588f - 0.066f, 1e-6f) and near(cs[0].z1_f, 0.588f, 1e-6f));
             CHECK(cs[1].name == "back" and cs[1].z0_ref == 0 and cs[1].z1_ref == -1 and cs[1].z1_f == 1.0f);
             for (int k = 2; k < 6; ++k)
                 CHECK(cs[k].z0_ref == -1 and cs[k].z1_ref == 0 and near(cs[k].z1_off, -0.066f, 1e-6f));
@@ -109,7 +109,7 @@ int main()
             CHECK(C.size() == 6);
             if (C.size() == 6)
             {
-                const float seat_top = 0.522f * 0.905f, under = (0.522f - 0.066f) * 0.905f;
+                const float seat_top = 0.588f * 0.905f, under = (0.588f - 0.066f) * 0.905f;
                 CHECK(near(C[0].z0, under, 1e-4f) and near(C[0].z1, seat_top, 1e-4f));
                 CHECK(near(C[1].z0, seat_top, 1e-4f) and near(C[1].z1, 0.905f, 1e-4f));
                 for (int k = 2; k < 6; ++k) CHECK(C[k].z0 == 0.0f and near(C[k].z1, under, 1e-4f));

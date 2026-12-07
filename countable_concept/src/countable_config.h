@@ -507,6 +507,10 @@ struct CountableConfig
     float tracker_birth_width_m  = 1.0f;
     float tracker_birth_depth_m  = 0.6f;
     float tracker_birth_height_m = 0.75f;
+    // The LiDAR select-band TOP, a compute band (PR1c): it must not cut the body, so it sits at a chosen upper predictive
+    // quantile of H, which is NOT the class height. <= 0 = absent: the band top is tracker_birth_height_m (every other class).
+    // tracker_birth_height_m stays the class-mean birth height (PMB class box, exclusion band, published height_m, RT z).
+    float lidar_select_top_m = -1.0f;
 
     // ── BIRTH FRAGMENT: keep the probation burst (common/birth_fragment/birth_fragment.h) ─────────────
     // A candidate matures over tracker_birth_frames observations; until now every mask cloud seen on the way
@@ -572,6 +576,11 @@ inline std::string countable_manifest_path(const std::string& concept_class)
 // Cross-check common/concept_manifest/<class>.concept.toml against the priors etc/config.toml actually
 // produced. Read-only, startup-only: the manifest is NOT authoritative yet — this measures whether it could be.
 bool verify_countable_manifest(const CountableConfig& out, const std::string& path);
+
+// PR1c: the size prior's single source, as a CHECK. Compares the config's footprint / depth / height priors and the three Tracker.Birth*
+// defaults (the width and depth ARE the footprint prior, the height is the select band's top, manifest [prior.height] band_top_m) with the
+// manifest. Returns the number of keys that DIFFER or are MISSING (0 = in step); each is printed. countable_manifest_drift_test fails on != 0.
+int countable_size_prior_drift(const CountableConfig& out, const std::string& path);
 // K2c: a class whose manifest declares [shape] symmetry = "c2v" must run only model terms invariant under that group, or the sheets
 // it identifies stop being one body (the plain chart then needs the quotient chart). Returns the first offending key ("" = none):
 // the w/h size priors must be one distribution (AI2PriorDepthM / AI2PriorDepthStd unset or equal to the footprint's; the class

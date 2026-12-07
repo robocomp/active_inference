@@ -32,7 +32,8 @@ CountableLidarRangeChannel::SelectBox CountableLidarRangeChannel::select_box() c
     const auto b = span.hangs()
         ? countable_select_box(cfg_.tracker_birth_width_m, cfg_.tracker_birth_depth_m, cfg_.ai2_prior_height_m,
                                cfg_.lidar_select_margin_m, span.z0(cfg_.ai2_prior_height_m))
-        : countable_select_box(cfg_.tracker_birth_width_m, cfg_.tracker_birth_depth_m, cfg_.tracker_birth_height_m,
+        : countable_select_box(cfg_.tracker_birth_width_m, cfg_.tracker_birth_depth_m,
+                               cfg_.lidar_select_top_m > 0.0f ? cfg_.lidar_select_top_m : cfg_.tracker_birth_height_m,
                                cfg_.lidar_select_margin_m);
     return {b.radius_xy, b.z_lo, b.z_hi};
 }

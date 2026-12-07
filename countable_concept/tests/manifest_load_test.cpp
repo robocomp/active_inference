@@ -42,7 +42,7 @@ int main()
     using S = rc::manifest::Support; using F = rc::manifest::From;
     const Cls classes[] = {{"bed", 0.65f, true, S::floor_anchored, 0.65f, F::measured},
                            {"nightstand", 0.62f, false, S::floor_anchored, 0.62f, F::measured},
-                           {"toilet", 0.90f, false, S::floor_anchored, 0.90f, F::measured},
+                           {"toilet", 0.782f, false, S::floor_anchored, 0.782f, F::nominal}   /* PR1c: tank lid 0.778, manufacturer sheets; no longer the Webots measurement */,
                            {"refrigerator", 1.90f, false, S::floor_anchored, 1.90f, F::nominal},
                            {"hood", 2.05f, false, S::hangs, 0.50f, F::nominal}};
     for (const auto& c : classes)

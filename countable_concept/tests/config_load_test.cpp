@@ -42,7 +42,8 @@ int main()
     {
         const auto c = load(cls, "etc/config.toml");
         CHECK(c.has_value());
-        if (c) CHECK(c->concept_class == cls and c->vertical_extent_m <= 0.0f and c->ai2_prior_depth_std <= 0.0f);
+        // PR1c: the toilet carries its own depth std (0.0125, manufacturer sheets); bed and nightstand do not
+        if (c) CHECK(c->concept_class == cls and c->vertical_extent_m <= 0.0f and (cls == std::string("toilet") ? near(c->ai2_prior_depth_std, 0.0453f) : c->ai2_prior_depth_std <= 0.0f));
         // K2b: every other class keeps the pre-K2b channels (the defaults)
         if (c) CHECK(c->look_attrs == "table" and not c->appearance_enabled and not c->thumbnails_enabled
                      and not c->publish_exist_prob and not c->approach_enabled and c->epistemic_offer_enabled and not c->changed_object_enabled and c->mesh_path.empty());
@@ -79,15 +80,15 @@ int main()
         CHECK(c->vertical_extent_m <= 0.0f);
         CHECK(c->solid_parts and c->shape_parts.size() == 6 and c->shape_proportions.size() == 1);
         if (c->shape_proportions.size() == 1)
-            CHECK(c->shape_proportions[0].name == "seat_top" and near(c->shape_proportions[0].lo, 0.377f) and near(c->shape_proportions[0].hi, 0.667f));
-        // θ.w, θ.h are the OVERALL width and depth (fix round 1): uniforms over 0.45–0.55 (Lakeland) and 0.42–0.51 (IKEA)
-        CHECK(near(c->ai2_prior_footprint_m, 0.50f) and near(c->ai2_prior_footprint_std, 0.029f));
-        CHECK(near(c->ai2_prior_depth_m, 0.465f) and near(c->ai2_prior_depth_std, 0.026f));
-        CHECK(near(c->tracker_birth_width_m, 0.50f) and near(c->tracker_birth_depth_m, 0.465f));
-        CHECK(near(c->ai2_prior_height_m, 0.905f) and near(c->ai2_prior_height_std, 0.089f));
+            CHECK(c->shape_proportions[0].name == "seat_top" and near(c->shape_proportions[0].lo, 0.500f) and near(c->shape_proportions[0].hi, 0.676f));
+        // θ.w, θ.h are the OVERALL width and depth (PR1c round 1): four sheets, order unknown, pooled for both, Student-t predictive
+        CHECK(near(c->ai2_prior_footprint_m, 0.483f) and near(c->ai2_prior_footprint_std, 0.0926f));
+        CHECK(near(c->ai2_prior_depth_m, 0.483f) and near(c->ai2_prior_depth_std, 0.0926f));
+        CHECK(near(c->tracker_birth_width_m, 0.483f) and near(c->tracker_birth_depth_m, 0.483f));
+        CHECK(near(c->ai2_prior_height_m, 0.80f) and near(c->ai2_prior_height_std, 0.070f));
         CHECK(near(c->ai2_wall_flush_prior, 0.5f) and c->ai2_room_axis_std_deg <= 0.0f and not c->front_detect_enabled);
         CHECK(near(c->move_rate_per_day, 3.0f) and near(c->wall_standoff_m, 0.05f) and near(c->wall_standoff_std_m, 0.05f));
-        CHECK(near(c->layer_spread_m[3], 0.055f) and near(c->layer_spread_m[4], 0.045f) and c->layer_spread_m[2] == 0.0f);
+        CHECK(near(c->layer_spread_m[3], 0.029f) and near(c->layer_spread_m[4], 0.056f) and c->layer_spread_m[2] == 0.0f);
         // the consumers' channels the legacy chair published, all on (K2b spike)
         CHECK(c->look_attrs == "chair" and c->appearance_enabled and c->thumbnails_enabled);
         CHECK(c->approach_enabled and c->epistemic_offer_enabled and c->changed_object_enabled);

@@ -529,3 +529,26 @@ target_compile_options(wall_attachment_test PRIVATE -O2)
 target_link_libraries(wall_attachment_test PRIVATE Eigen3::Eigen)
 add_test(NAME wall_attachment_test COMMAND wall_attachment_test)
 set_tests_properties(wall_attachment_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# PR1c: the sourced chair and toilet priors against truths DRAWN FROM THE SOURCED SPREAD (not the prior mean), including the +-2 sigma
+# tails and both seat-slab modes: per-DOF NEES and coverage. Run: LANG=es_ES.UTF-8 ./sourced_prior_acceptance_test
+add_executable(sourced_prior_acceptance_test sourced_prior_acceptance_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(sourced_prior_acceptance_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(sourced_prior_acceptance_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(sourced_prior_acceptance_test PRIVATE -O2)
+target_link_libraries(sourced_prior_acceptance_test PRIVATE Eigen3::Eigen)
+add_test(NAME sourced_prior_acceptance_test COMMAND sourced_prior_acceptance_test)
+set_tests_properties(sourced_prior_acceptance_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# PR1c review I6: the chair's and the toilet's size priors (and Tracker.Birth*) equal the manifest's, or this fails.
+add_executable(countable_manifest_drift_test countable_manifest_drift_test.cpp ../src/countable_config.cpp
+               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(countable_manifest_drift_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(countable_manifest_drift_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(countable_manifest_drift_test PRIVATE -O2)
+target_link_libraries(countable_manifest_drift_test PRIVATE Eigen3::Eigen)
+add_test(NAME countable_manifest_drift_test COMMAND countable_manifest_drift_test)
+set_tests_properties(countable_manifest_drift_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")

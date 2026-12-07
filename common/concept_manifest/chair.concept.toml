@@ -49,6 +49,27 @@ numbers: the old ChairModel.AI2PriorSizeStd (a single 0.15 m) was never read by 
 it, and it was far wider than any real chair; the imagined observations sample from these four sigmas instead.
 """
 
+# PR1c: the OVERALL envelope the countable binary fits (theta.w, theta.h, H) and its spreads, so the countable config has ONE source
+# (countable_manifest_drift_test fails on any drift, Birth* keys included). Spreads are the Student-t predictive for a NEW chair drawn from
+# n sheets: sd * sqrt(1 + 1/n) * sqrt(nu/(nu - 2)), nu = n - 1 (docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md).
+# Overall width and depth: the W x D order of Domino, Casale and CH33T is NOT recorded in the source and the PDFs are not in the repo, so it
+# is treated as UNKNOWN: the eight numbers of the four sheets (Fenri's 0.53 x 0.465 is the only labelled pair) are pooled for BOTH w and h
+# (mean 0.483, s 0.048), with n_eff = 4 chairs (the two numbers of one sheet are not independent): predictive sd 0.0926.
+[prior.footprint]
+mean_m = 0.483
+std_m = 0.0926
+depth_mean_m = 0.483
+depth_std_m = 0.0926
+from = "nominal"
+why = "overall width and depth of four sheets, order unknown (pooled, n_eff = 4), Student-t predictive, docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md"
+
+[prior.height]
+mean_m = 0.80
+std_m = 0.070
+band_top_m = 1.06   # COMPUTE BAND at a CHOSEN coverage level (0.999 is a choice, not derived from n): the 0.999 t-quantile of the H predictive (nu = 10: 0.8005 + 4.144*0.0622 = 1.058); the LiDAR select-band top (Tracker.SelectBandTopM). Tracker.BirthHeightM = mean_m
+from = "nominal"
+why = "overall height (top of backrest) over 11 manufacturer spec sheets, Student-t predictive sd 0.0696 (sample 0.0596), docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md"
+
 [prior.placement]
 p_free           = 0.5             # weight of "stands free in the room" (the two weights are normalised by the reader)
 p_against_wall   = 0.5             # weight of "pushed against a wall"
@@ -111,105 +132,110 @@ below the very template they were born with. NOMINAL: a generous envelope for do
 #           wooden seat is thinner (no source found); the slab is the upholstered seat.
 #   [LEG]   Stavros Decor, "wooden legs for a chair" (stavrosdecor.com/articles/…): hardwood dining-chair leg, square section,
 #           "32 mm" minimum, "36–40 mm" optimal ⇒ 38 mm.
-# Mid values used to turn absolute sizes into fractions of θ: w = 0.50 m (chair width 45–55 cm [LAKE]), h = 0.465 m (overall
-# depth 42–51 cm [IKEA]), H = 0.905 m (overall height 0.75–1.06 m [LAKE], [A2Z]).
+# PR1c (2026-12-06) REPLACES the mid values above with the 11 spec sheets of docs/superpowers/results/2026-12-05-chair-part-dims.md [SPEC]:
+#   H (top of backrest) 0.80 (n=11, predictive sd 0.070); seat top 0.469, seat_top/H 0.588 +- 0.043 (n=11, predictive sd 0.0507); seat width 0.454,
+#   seat depth 0.427; leg section 0.04 (n=3); slab 0.052 pooled, bimodal. OVERALL width / depth: 0.483 for both, the order of three of the four
+#   sheets being unknown (see [prior.footprint]). Spreads: the Student-t predictive for a new chair, docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md.
+#   [IKEA]/[LAKE]/[A2Z]/[CUSH]/[LEG] above are now background only, no value below is taken from them.
+# Mid values used to turn absolute sizes into fractions of θ: w = h = 0.483 m, H = 0.80 m [SPEC].
 
 [shape]
 from = "nominal"
 solid = "parts"   # the [[shape.part]] rows below ARE the model's solid (camera SDF, beam parts, carve): seat, backrest, four legs
 layer_spread_m = [
-    0.02,   # cx: the layers share the backrest's back, so the narrower seat-depth layer sits about half of Δ_h forward; room-frame cx/cy
-    0.02,   # cy: as cx
+    0.028,  # cx: the layers share the backrest's back, so the narrower seat-depth layer sits about half of Δ_h (0.056) forward; room-frame cx/cy [SPEC]
+    0.028,  # cy: as cx
     0.0,    # H: not a layer DOF: the backrest top is the top every sensor sees
-    0.055,  # w: overall chair width (45–55 cm, mid 0.50 [LAKE]) vs seat width (39–50 cm, mid 0.445 [IKEA])
-    0.045,  # h: overall depth (42–51 cm, mid 0.465 [IKEA]) vs seat depth to the backrest (39–45 cm, mid 0.42 [IKEA])
+    0.029,  # w: overall width 0.483 minus seat width 0.454 [SPEC]. UNRESOLVED: a difference of means of different samples (n_eff 4 vs 10), its SE (~0.04) exceeds it
+    0.056,  # h: overall depth 0.483 minus seat depth 0.427 [SPEC]; same caveat
     0.0,    # yaw: every layer shares the chair's axes
 ]
-layer_spread_source = "dining-chair size guides: IKEA (seat width 39–50 cm, seat depth to the backrest 39–45 cm, overall depth 42–51 cm) and Lakeland Furniture (chair width 45–55 cm); Δ = the difference of the mid values of the outer and the seat layer. Not from the Webots SimpleChair."
+layer_spread_source = "PR1c: 11 manufacturer spec sheets (docs/superpowers/results/2026-12-05-chair-part-dims.md): overall 0.483 (order unknown, pooled) minus seat width 0.454 / depth 0.427; Δ = the difference of the means. Not from the Webots SimpleChair."
 
 # ── The parts (fractions of θ; a z boundary named "seat_top" is the class proportion below, *_off_f a fixed fraction added to it) ──
-#   seat slab : full width; depth from the front to the backrest's front face (h_f 1 − 0.097 = 0.903, y_f = −0.097/2);
-#               z from seat_top − 0.066 to seat_top. 0.066 = 6 cm [CUSH] / 0.905 m.
-#   backrest  : full width; depth 0.097 = (0.465 − 0.42)/0.465, the overall depth minus the seat depth [IKEA] mid values, at the back
-#               (y_f = 0.5 − 0.097/2 = 0.4515); z from seat_top to H. Its uprights / back legs are inside it.
-#   legs      : 38 mm square [LEG]: w_f = 0.038/0.50 = 0.076, h_f = 0.038/0.465 = 0.082, at the corners
-#               (x_f = ±(0.5 − 0.038), y_f = ±(0.5 − 0.041)); z from the floor to the seat's underside (seat_top − 0.066).
+#   seat slab : full width; depth from the front to the backrest's front face (h_f 1 − 0.116 = 0.884, y_f = −0.116/2);
+#               z from seat_top − 0.066 to seat_top. 0.066·H = 0.053 at H = 0.80 = the pooled slab mean 0.052 [SPEC]; the slab is BIMODAL (cushion 0.059, bare wood 0.016–0.04, SD 0.026) and this branch has NO slab latent, so the spread is UNMODELLED (flagged).
+#   backrest  : full width; depth 0.116 = (0.483 − 0.427)/0.483, the overall depth minus the seat depth [SPEC] means, at the back
+#               (y_f = 0.5 − 0.116/2 = 0.442); z from seat_top to H. Its uprights / back legs are inside it. (was 0.097: the IKEA mids)
+#   legs      : 0.04 m square [SPEC] (0.04 +- 0.007, n=3): w_f = h_f = 0.04/0.483 = 0.083, at the corners
+#               (x_f = y_f = ±(0.5 − 0.0415)); z from the floor to the seat's underside (seat_top − 0.066).
+#               The leg INSET (outer edge flush with the box) is UNSOURCED and kept from the previous template (FLAGGED).
 
 [[shape.part]]
 name = "seat"
 x_f = 0.0
-y_f = -0.0485
+y_f = -0.058
 w_f = 1.0
-h_f = 0.903
+h_f = 0.884
 z0_f = "seat_top"
 z0_off_f = -0.066
 z1_f = "seat_top"
-why = "upholstered seat slab, 5–7 cm [CUSH]; depth to the backrest [IKEA]"
+why = "seat slab: 0.066·H = 0.053 at H 0.80 = pooled mean 0.052 (bimodal, spread unmodelled) and depth to the backrest, both [SPEC]"
 
 [[shape.part]]
 name = "back"
 x_f = 0.0
-y_f = 0.4515
+y_f = 0.442
 w_f = 1.0
-h_f = 0.097
+h_f = 0.116
 z0_f = "seat_top"
 z1_f = 1.0
-why = "backrest: overall depth minus seat depth [IKEA]; from the seat top to the chair's top (H, the listed height [IKEA])"
+why = "backrest: overall depth 0.483 minus seat depth 0.427 [SPEC]; from the seat top to the chair's top (H, the sheets' overall height)"
 
 [[shape.part]]
 name = "leg_front_left"
-x_f = -0.462
-y_f = -0.459
-w_f = 0.076
-h_f = 0.082
+x_f = -0.4585
+y_f = -0.4585
+w_f = 0.083
+h_f = 0.083
 z0_f = 0.0
 z1_f = "seat_top"
 z1_off_f = -0.066
-why = "38 mm square hardwood leg [LEG]"
+why = "0.04 m square leg [SPEC]; inset UNSOURCED (kept)"
 
 [[shape.part]]
 name = "leg_front_right"
-x_f = 0.462
-y_f = -0.459
-w_f = 0.076
-h_f = 0.082
+x_f = 0.4585
+y_f = -0.4585
+w_f = 0.083
+h_f = 0.083
 z0_f = 0.0
 z1_f = "seat_top"
 z1_off_f = -0.066
-why = "38 mm square hardwood leg [LEG]"
+why = "0.04 m square leg [SPEC]; inset UNSOURCED (kept)"
 
 [[shape.part]]
 name = "leg_back_left"
-x_f = -0.462
-y_f = 0.459
-w_f = 0.076
-h_f = 0.082
+x_f = -0.4585
+y_f = 0.4585
+w_f = 0.083
+h_f = 0.083
 z0_f = 0.0
 z1_f = "seat_top"
 z1_off_f = -0.066
-why = "38 mm square hardwood leg [LEG]"
+why = "0.04 m square leg [SPEC]; inset UNSOURCED (kept)"
 
 [[shape.part]]
 name = "leg_back_right"
-x_f = 0.462
-y_f = 0.459
-w_f = 0.076
-h_f = 0.082
+x_f = 0.4585
+y_f = 0.4585
+w_f = 0.083
+h_f = 0.083
 z0_f = 0.0
 z1_f = "seat_top"
 z1_off_f = -0.066
-why = "38 mm square hardwood leg [LEG]"
+why = "0.04 m square leg [SPEC]; inset UNSOURCED (kept)"
 
 # ── The proportion (spec G4, K2a-L): the seat top as a fraction of H. It sets the seat AND the backrest's height (back = H − seat_top),
-# the two boundaries a chair genuinely varies on. Uniform over the class range ⇒ mean (lo + hi)/2, σ = (hi − lo)/√12.
-#   seat top 0.40–0.50 m (IKEA 40–48 cm, Lakeland 45–50 cm); overall height 0.75 m (Lakeland's low end) to 1.06 m (A2Z high back)
-#   ⇒ lo = 0.40 / 1.06 = 0.377 (lowest seat on the tallest chair), hi = 0.50 / 0.75 = 0.667 (highest seat on the shortest chair).
-#   Δ = 0.290, σ = 0.084, midpoint 0.522.
+# the two boundaries a chair genuinely varies on. The 11 sheets give seat_top/H = 0.588, s 0.0434 (range 0.526–0.675); the Student-t predictive
+# for a new chair has sd 0.0434*sqrt(1+1/11)*sqrt(10/8) = 0.0507. The engine takes a proportion as a Gaussian latent with mean (lo+hi)/2 and
+# sd (hi−lo)/√12 (nothing is truncated), so lo/hi = 0.588 -+ 0.0507*sqrt(3) = 0.500, 0.676. 0.588 * 0.80 = 0.470 ≈ the seat height 0.469.
+# (was 0.377–0.667 from IKEA/Lakeland seat heights over the A2Z / Lakeland overall heights, sd 0.084.)
 [[shape.proportion]]
 name = "seat_top"
-lo = 0.377
-hi = 0.667
-source = "dining-chair seat height 40–48 cm (IKEA dining chair size guide) and 45–50 cm (Lakeland Furniture guide); overall height 75–95 cm (Lakeland) to 106 cm (A2Z Dexter high-back listing). lo = 0.40/1.06, hi = 0.50/0.75."
+lo = 0.500
+hi = 0.676
+source = "PR1c: 11 manufacturer spec sheets (chair-part-dims.md): seat top / overall H = 0.588, s 0.0434; Student-t predictive sd 0.0507 (docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md); lo/hi = mean -+ sd*sqrt(3), the Gaussian latent the engine carries has mean (lo+hi)/2 and sd (hi-lo)/sqrt(12)."
 
 [prior.attachment]
 kind = "wall_flush"

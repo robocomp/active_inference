@@ -222,7 +222,7 @@ int main()
         CHECK(p_wall >= 0.f and p_wall <= 1.f and (p_wall > 0.5f) == cb1);
         // a chair the birth finds well off the wall has P(wall | view) = 0 (the exponential's underflow); it decides the placement
         // only — the mode prior uses the class π (fix round 1, I3; (c) checks such a chair still gets the prior at a wall)
-        if (not k.expect_wall and k.mid > 1.2f) { CHECK(p_wall < 1e-30f); mid_room_p = std::max(mid_room_p, p_wall); }
+        if (not k.expect_wall and k.mid > 1.2f) { CHECK(p_wall < 1e-6f); /* PR1c r1: was 1e-30 (the exponential underflowed); the sourced footprint is wider, 1.6e-22 at 1.5 m: still negligible, no longer 0 */ mid_room_p = std::max(mid_room_p, p_wall); }
         if (k.expect_wall and std::string(k.name).find("FREE-born") != std::string::npos and base) ++base_wall_outliers;
     }
     std::printf("  (b) BASE placed %d of the 4 asserted FREE-born outliers on the wall\n", base_wall_outliers);
@@ -283,7 +283,7 @@ int main()
             // prior: π is the CLASS p_against_wall, f the current pose's flush weight — nothing is frozen at birth
             rc::CountableBeliefParams q = p;
             q.placement_p_against_wall = cc.placement_p_against_wall.value_or(-1.f);   // as the fitter stages it
-            CHECK(mid_room_p == 0.f and q.placement_p_against_wall == 0.5f);
+            CHECK(mid_room_p < 1e-6f and q.placement_p_against_wall == 0.5f);   // PR1c r1: was == 0 (underflow), see above
             rc::CountableBeliefState s{0.f, gap0 + 0.5f * d_bar, H_bar, w_bar, d_bar, std::remainder(yaw_w + float(M_PI), float(2.0 * M_PI))};
             rc::CountableBelief b(s, q);
             b.set_room_interior({0.f, 3.f});
