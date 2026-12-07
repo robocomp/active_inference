@@ -116,19 +116,25 @@ public:
     void  set_scene_clock(const rc::capture::SceneTime& s) { scene_ = s; }
     float ego_lin_mps() const   { return ego_lin_mps_; }
     float ego_ang_radps() const { return ego_ang_radps_; }
-    // Robust combined ego-motion speed (m/s): max(|motion_dotd|, ego_lin + ai2_ang_lever_m·ego_ang). Works even if
-    // the producer never populated motion_dotd. Feeds the continuous fresh common-mode (countable_motion.h).
-    float motion_magnitude(const CountableInstance& inst) const;
-    // Off-axis factor ∈ [0,1]: 0 on the optical axis, → 1 at ai2_periph_ref (continuous).
-    float periphery_penalty(const CountableInstance& inst) const;
+    // BB2 round 1: the camera's planar twist in the room frame (origin velocity, signed yaw rate) and its position, from the same
+    // pose deltas as the speeds above. The timing model (countable_motion.h) reads them.
+    const rc::motion_cm::Twist& ego_twist() const { return ego_twist_; }
+    // Test / replay hook: set the camera twist and position directly (what update_ego_motion measures from the chain).
+    void set_ego_motion(const rc::motion_cm::Twist& t, const Eigen::Vector3f& cam_pos)
+    { ego_twist_ = t; ego_cam_pos_ = cam_pos; ego_lin_mps_ = t.v.norm(); ego_ang_radps_ = std::abs(t.wz); }
+    // The fresh timing common-mode of a frame whose object centre is at `centre_room` (countable_motion.h): measured jitter τ,
+    // the camera twist, the centre relative to the camera; `blur_var` the retina's per-mask exposure blur (extent only).
+    rc::motion_cm::Vars motion_vars(const Eigen::Vector3f& centre_room, float blur_var) const;
     // BB2: the share of a still frame's information this raw mask slice carries ∈ [0, 1] — 1 when still, smoothly less while
-    // moving (the update's own fresh motion common-mode, s/(s + σ²_mot)), 0 only when truncated. The tracker weighs BIRTH by it.
+    // moving (the update's own fresh timing common-mode, s/(s + σ²_mot) per axis), 0 only when truncated. Weighs BIRTH.
     // Replaces the binary frame_admissible / confirm_only pair (AI2MovingUpdateCenterRadius, retired).
     float frame_weight(const rc::MaskIngestor::MaskSlice& sl) const;
-    rc::motion_cm::Gains motion_gains() const;
+    // BB2: does this frame update the geometry (false) or only predict (true)? Truncation alone — motion never gates.
+    bool update_gated(const CountableInstance& inst) const;
 
-    // One-shot unit self-check (motion_magnitude robustness, the continuous frame weight, the predict-only mean-hold).
-    // Pure — builds a fitter with a local config and null graph (no DSR needed). Returns true on all-PASS.
+    // One-shot unit self-check (the timing model's physics, the continuous frame weight, the update gate, the predict-only
+    // mean-hold). Pure — builds a fitter with a local config and null graph (no DSR needed). Returns true on all-PASS.
+    // fitter_self_test (ctest) runs it.
     static bool self_test();
 
     std::unordered_map<std::uint64_t, CountableInstance>& instances() { return instances_; }
@@ -360,6 +366,8 @@ private:
     // (Ported 1:1 from chair_concept — the "be-still-to-update" signal source.)
     float           ego_lin_mps_   = 0.0f;
     float           ego_ang_radps_ = 0.0f;
+    rc::motion_cm::Twist ego_twist_;                               // BB2 round 1: signed planar twist (room frame)
+    Eigen::Vector3f ego_cam_pos_   = Eigen::Vector3f::Zero();      // ... and the camera origin it was measured at
     Eigen::Vector3f prev_cam_pos_  = Eigen::Vector3f::Zero();
     Eigen::Vector3f prev_cam_fwd_  = Eigen::Vector3f::UnitY();
     bool            have_prev_cam_ = false;

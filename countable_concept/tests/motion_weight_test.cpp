@@ -11,13 +11,18 @@
 //
 // THE ERRORS DRAWN (physics, not the model's form):
 //  - per point: isotropic N(0, σ_n²), σ_n = 0.02 m; the frame's per-point R = σ_n² (the model is told it);
-//  - per frame, shared: the camera boundary error, a shift N(0, b²) per axis, b = kZedYoloBoundaryStdM, and a turn N(0, 0.03²) about
-//    the object — the static sig2_cam the model stages (ρ = 0: a new draw each frame, as staged);
-//  - per frame, ego-motion: the image was exposed at t + δ but registered with the pose at t, δ ~ N(0, τ²). The whole cloud is then
-//    moved RIGIDLY by C(t)·Δ(δ)⁻¹·C(t)⁻¹, Δ the camera's own motion over δ (v·δ forward, ω·δ turn). This is NOT the model's
-//    MotionCm form (gain · max(dotd, v + lever·ω) · √periphery); NEES says whether the model covers it. τ is unmeasured (step 0,
-//    Step 5: tau_cam_s NOT MEASURED; rt_lag_s, stamp alignment, 5-95 % −0.043..+0.034 s ⇒ ~0.025 s std). Graded at τ = 0.025 s;
-//    τ = 0 (no timing error) and τ = 0.10 s (the MotionCmPosGain read as a lag) are printed, not graded.
+//  - per RUN, shared: the camera boundary error, a shift N(0, b²) per axis, b = kZedYoloBoundaryStdM, and a turn N(0, 0.03²) about
+//    the object — the static sig2_cam the model stages, PERSISTENT (ρ_cam = 1 staged; one draw per run). BB2 round 1: this was a
+//    fresh draw per frame with ρ_cam = 0 staged, and the engine is over-confident on that combination with NO motion at all
+//    (parked, --static 2.5: NEES cx 1.39 cy 1.84 bed, 1.53 / 1.33 chair, band [0.67, 1.40]; persistent + ρ = 1: 0.98 / 0.96 and
+//    1.12 / 1.03) — a ρ_cam = 0 finding about the latent, outside the motion model, reported in task-BB2-report.md. In Webots a
+//    still camera renders the same image and YOLO the same mask (camera_timing.py: 80 % of still triples identical), so a
+//    persistent boundary error is also the physical case. These static terms are drawn from what the model stages: they are not
+//    under test;
+//  - per frame, ego-motion: the image was exposed at t + δ but registered with the pose at t, δ ~ N(δ̄, τ²) with the MEASURED
+//    δ̄ = 6.4 ms, τ = 5.1 ms (docs/superpowers/results/2026-12-07-camera-timing.md). The whole cloud is moved RIGIDLY by the exact
+//    C(t)·Δ(δ)⁻¹·C(t)⁻¹, Δ the camera's own motion over δ (v·δ forward, ω·δ turn) — the engine's model is its first-order form.
+//    The engine is graded with the measured τ, and printed with τ misspecified × ½ and × 2.
 //
 // THE ROUTES (bedpilot2 P01/P02 gt_error.csv, the bedroom windows, read in task-BB2-report.md):
 //  (A) DRIVE-AND-TURN, from P01's room latch (BB1 §3.3: 1.14 m short of the foot face, 0.43 m off the bed's axis — the first frame
@@ -30,23 +35,27 @@
 // model's own position prior (prior_pos_std), the class prior sizes and the room axis — the seed error is what P0 states.
 //
 // THE ENGINES compared on the same draws:
-//  NEW   (BB2)    every untruncated frame updates with fresh_cam = the MotionCm common-mode; birth weight s/(s + σ²_mot).
+//  NEW   (BB2 r1) every untruncated frame updates; the points are lag-compensated (δ̄) and fresh_cam = the timing common-mode
+//                 (countable_motion.h at the engine's τ); birth weight = motion_weight_reference.h (the fitter's frame_weight is
+//                 checked against it in fitter_self_test).
 //  OLD   (BASE)   moving (v > 0.05 or ω > 0.10 or dotd > 0.05) and radius > 0.35 ⇒ predict-only and birth evidence 0; the frames
-//                 it admits carry the same MotionCm common-mode (BASE's update path).
-//  NOMOT (control) every untruncated frame updates, fresh_cam = 0 — what the motion variance protects against.
+//                 it admits carry the old tuned MotionCm common-mode, written out below; no lag compensation.
+//  NOMOT (control) every untruncated frame updates, no lag compensation, fresh_cam = 0 — what the timing model protects against.
 // Birth: rc::InstanceTracker (BirthFrames 8, the bed's gates), evidence per look = rc::birth::evidence(conf 0.8, Z, weight); the
 // residual-grid fusion, the plausibility and the look ACF are off (each only multiplies; a stricter birth than live).
 //
-// ACCEPTANCE (stated before running; N = 100 seeds):
-//  (1) route A, τ = 0.025: NEW births the bed in ≥ 95 of 100 seeds, from moving frames only (every frame of route A moves). OLD's
-//      count printed (BB1: P01/P02 never born).
-//  (2) route A and B, τ = 0.025, bed and chair: NEW's per-DOF NEES (cx, cy, yaw) at the end ≤ the 99 % upper bound of the mean of N
-//      χ²₁ (Wilson–Hilferty). Under-confidence (NEES < 1) is reported, not failed.
-//  (3) route B, τ = 0.025: NEW's position NEES ≤ the same bound (a fast spin gives no confident-wrong pose). NOMOT printed beside it.
+// ACCEPTANCE (stated before running; N = 100 seeds; the measured δ̄, τ in the truth AND the engine):
+//  (1) route A: NEW births the bed and the chair in ≥ 95 of 100 seeds each, from moving frames only (every frame of route A moves).
+//  (2) routes A and B, bed and chair: NEW's per-DOF NEES (cx, cy, yaw) inside the TWO-SIDED 99 % band of the mean of N χ²₁
+//      (Wilson–Hilferty) — under-confidence fails as over-confidence does (review I3). Route B is the fast spin: no
+//      confident-wrong pose.
+//  (3) the test bites: OLD fails (1) and NOMOT leaves the band of (2) somewhere (CHECKed, not just printed).
+//  τ × ½ and × 2 are printed, not graded. --no-clipped is a DIAGNOSTIC (frames whose object is cut by the image edge predict only).
 // Cost printed: camera updates per run (NEW vs OLD) and the mean update time.
 // Run: ./motion_weight_test   (--quick: 20 seeds)
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -62,6 +71,7 @@
 #include "instance_tracker/instance_tracker.h"
 #include "instance_tracker/birth_evidence.h"
 #include "motion_corruption/motion_corruption.h"
+#include "motion_weight_reference.h"
 
 using namespace rc;
 static int bad = 0;
@@ -131,7 +141,10 @@ Eigen::Vector3f timing_error(const Eigen::Vector3f& p, const Pose& c, float delt
     return {c.x + std::cos(c.th) * f2 - std::sin(c.th) * l2, c.y + std::sin(c.th) * f2 + std::cos(c.th) * l2, p.z()};
 }
 
-Obs observe(const Box& b, const std::vector<Sample>& surf, const Pose& c, float tau, std::mt19937_64& rng)
+// The camera's static shared error of this run: a boundary shift and a turn about the object (one draw per run, see THE ERRORS).
+struct StaticErr { Eigen::Vector2f shift; float turn; };
+Obs observe(const Box& b, const std::vector<Sample>& surf, const Pose& c, float lag, float tau, const StaticErr& se,
+            std::mt19937_64& rng)
 {
     Obs o;
     const Eigen::Vector3f cam(c.x, c.y, kCamZ);
@@ -161,9 +174,8 @@ Obs observe(const Box& b, const std::vector<Sample>& surf, const Pose& c, float 
     o.dotd = rc::motion::mask_corruption(tw, o.xn, o.yn, o.Z, {}).dot_d;
     // errors: per point, the static boundary error (shift + turn about the TRUE centre), the pose-timing error (rigid)
     std::normal_distribution<float> N01(0.0f, 1.0f);
-    const float bs = rc::kZedYoloBoundaryStdM;
-    const Eigen::Vector2f shift(bs * N01(rng), bs * N01(rng));
-    const float turn = kYawCm * N01(rng), delta = tau * N01(rng);
+    const Eigen::Vector2f shift = se.shift;
+    const float turn = se.turn, delta = lag + tau * N01(rng);
     std::shuffle(in.begin(), in.end(), rng);
     if (in.size() > std::size_t(kMaxPts)) in.resize(kMaxPts);
     const float ct = std::cos(turn), st = std::sin(turn);
@@ -215,10 +227,24 @@ std::vector<Pose> route_spin(const Box& obj, float standoff, float phase)
 }
 
 // ── the engines ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
-const rc::motion_cm::Gains kGains{};   // MotionCm 0.10/0.20/0.12, lever 2.0, periph_ref 0.50 (bed/chair configs)
-rc::motion_cm::Vars model_vars(const Obs& o, const Pose& c)
+rc::motion_cm::Twist twist(const Pose& c) { return {Eigen::Vector3f(c.v * std::cos(c.th), c.v * std::sin(c.th), 0.0f), c.om}; }
+Eigen::Vector3f cam_pos(const Pose& c) { return {c.x, c.y, kCamZ}; }
+Eigen::Vector3f centre3(const Obs& o) { return {o.centroid.x(), o.centroid.y(), 0.0f}; }
+// NEW: the engine's measured timing model (countable_motion.h) at the jitter the engine is told (g_tau_model).
+float g_tau_model = rc::motion_cm::kZedMaskJitterS;
+rc::motion_cm::Vars new_vars(const Obs& o, const Pose& c)
 {
-    return rc::motion_cm::common_mode_vars({o.dotd, o.radius, std::abs(c.v), std::abs(c.om)}, kGains);
+    Eigen::Vector3f lever = centre3(o) - cam_pos(c); lever.z() = 0.0f;
+    return rc::motion_cm::common_mode_vars(twist(c), lever, g_tau_model, 0.0f);
+}
+// OLD (BASE, 902a59a4): the tuned MotionCm form, written out here as the control it now is — gain · max(dotd, v + 2.0·ω) ·
+// √min(1, (r/0.5)²) per channel, gains 0.10 / 0.20 / 0.12 — behind the binary gate, with no lag compensation.
+struct OldVars { float pos, size, yaw; };
+OldVars old_vars(const Obs& o, const Pose& c)
+{
+    const float mag = std::max(std::abs(o.dotd), std::abs(c.v) + 2.0f * std::abs(c.om));
+    const float per = std::clamp((o.radius / 0.5f) * (o.radius / 0.5f), 0.0f, 1.0f);
+    return {std::pow(0.10f * mag, 2.0f) * per, std::pow(0.20f * mag, 2.0f) * per, std::pow(0.12f * mag, 2.0f) * per};
 }
 bool old_gated(const Obs& o, const Pose& c)
 {
@@ -230,8 +256,9 @@ float frame_w(Engine e, const Obs& o, const Pose& c)
     if (o.trunc > 0.10f) return 0.0f;
     if (e == Engine::OLD) return old_gated(o, c) ? 0.0f : 1.0f;
     if (e == Engine::NOMOT) return 1.0f;
-    const auto m = model_vars(o, c);
-    return rc::motion_cm::frame_information_fraction(rc::kZedYoloBoundaryStdM * rc::kZedYoloBoundaryStdM, m.pos);
+    const Eigen::Vector2f v(c.v * std::cos(c.th), c.v * std::sin(c.th));
+    return motion_weight_reference::weight(v, c.om, o.centroid - Eigen::Vector2f(c.x, c.y), g_tau_model,
+                                           rc::kZedYoloBoundaryStdM * rc::kZedYoloBoundaryStdM, false);
 }
 
 CountableBeliefParams params(const Cls& k)
@@ -260,13 +287,21 @@ CountableFrame make_frame(const Obs& o, const Pose& c, Engine e)
     f.dt_s = kDt;
     rc::LatentView v;
     v.range_m = o.Z;
-    if (e != Engine::NOMOT)   // OLD: the frames its gate admits carry the same MotionCm common-mode (BASE)
+    if (e == Engine::NEW)
     {
-        const auto m = model_vars(o, c);
-        v.mot_pos_var = m.pos; v.mot_size_var = m.size; v.mot_yaw_var = m.yaw;
+        // the mean lag compensated on the points (the fitter does it at ingest), the jitter as the fresh common-mode
+        for (auto& p : f.points) p += rc::motion_cm::lag_shift(twist(c), p - cam_pos(c), rc::motion_cm::kZedMaskLagS);
+        const auto m = new_vars(o, c);
+        v.mot_pos_var_xx = m.pos_x; v.mot_pos_var_yy = m.pos_y; v.mot_size_var = m.size; v.mot_yaw_var = m.yaw;
+    }
+    else if (e == Engine::OLD)   // the frames its gate admits carry the old MotionCm common-mode (BASE's update path)
+    {
+        const auto m = old_vars(o, c);
+        v.mot_pos_var_xx = m.pos; v.mot_pos_var_yy = m.pos; v.mot_size_var = m.size; v.mot_yaw_var = m.yaw;
     }
     const auto li = rc::persistent_latent_inputs({0.03f, 0.02f, kYawCm}, v);
     f.sig2_cam = li.sig2_cam; f.sig2_L = li.sig2_L; f.fresh_cam = li.fresh; f.fresh_L = li.fresh;
+    f.rho_cam.fill(1.0f);   // the static shared error b_cam is persistent over the run, as drawn (THE ERRORS)
     return f;
 }
 
@@ -280,7 +315,8 @@ struct RunOut
 // Route → birth (tracker) → updates. The belief is seeded at the birth frame's cloud centroid with the class prior sizes and the
 // room axis (yaw 0); the truth's yaw is ~N(0, 3°) about the room axis.
 bool g_trace = false;
-RunOut run(const Cls& k, const Box& truth, const std::vector<Pose>& route, float tau, Engine e, std::uint64_t seed,
+bool g_no_clipped = false;   // --no-clipped (DIAGNOSTIC, never graded as acceptance): frames whose object is cut by the image edge predict only
+RunOut run(const Cls& k, const Box& truth, const std::vector<Pose>& route, float lag, float tau, Engine e, std::uint64_t seed,
            bool birth_needed)
 {
     std::mt19937_64 rng(seed);
@@ -291,9 +327,14 @@ RunOut run(const Cls& k, const Box& truth, const std::vector<Pose>& route, float
     rc::InstanceTracker tracker; tracker.set_params(tp);
     const rc::birth::Detectability det{0.50f, 2.5f, 2.0f};
     std::optional<CountableBelief> b;
+    std::normal_distribution<float> N01(0.0f, 1.0f);
+    const float bs = rc::kZedYoloBoundaryStdM;
+    StaticErr se;
+    se.shift = Eigen::Vector2f(bs * N01(rng), bs * N01(rng));
+    se.turn = kYawCm * N01(rng);
     for (std::size_t i = 0; i < route.size(); ++i)
     {
-        const auto o = observe(truth, surf, route[i], tau, rng);
+        const auto o = observe(truth, surf, route[i], lag, tau, se, rng);
         if (not o.ok) { if (b) b->predict(kDt); continue; }
         ++r.frames;
         const float w = frame_w(e, o, route[i]);
@@ -314,7 +355,8 @@ RunOut run(const Cls& k, const Box& truth, const std::vector<Pose>& route, float
             }
             continue;
         }
-        if (o.trunc > 0.10f or (e == Engine::OLD and old_gated(o, route[i]))) { b->predict(kDt); continue; }
+        if (o.trunc > 0.10f or (e == Engine::OLD and old_gated(o, route[i])) or (g_no_clipped and o.clipped > 0.0f))
+        { b->predict(kDt); continue; }
         const auto f = make_frame(o, route[i], e);
         const auto t0 = std::chrono::steady_clock::now();
         b->update(f);
@@ -355,21 +397,54 @@ struct Agg { int born = 0, n = 0, upd = 0, frames = 0; std::array<double, 6> nee
 int main(int argc, char** argv)
 {
     const bool quick = argc > 1 and std::strcmp(argv[1], "--quick") == 0;
+    for (int a = 1; a < argc; ++a) if (std::strcmp(argv[a], "--no-clipped") == 0) g_no_clipped = true;
+    const float lag = rc::motion_cm::kZedMaskLagS, tau = rc::motion_cm::kZedMaskJitterS;   // the truth: the MEASURED timing
     if (argc > 1 and std::strcmp(argv[1], "--trace") == 0)
-    {   // one seed of route A (bed), τ = 0.025: what each frame looked like, its NEW weight, and the OLD gate's verdict
+    {   // one seed of route A (bed): what each frame looked like, its NEW weight, and the OLD gate's verdict
         g_trace = true;
         std::mt19937_64 wr(1000);
         const Box truth = draw_box(kBed, wr, Eigen::Vector2f(0.0f, 0.0f));
-        const auto r = run(kBed, truth, route_drive_turn(truth), 0.025f, Engine::NEW, 77, true);
+        const auto r = run(kBed, truth, route_drive_turn(truth), lag, tau, Engine::NEW, 77, true);
         std::printf("born=%d at frame %d, %d updates\n", int(r.born), r.birth_frame, r.updates);
+        return 0;
+    }
+    if (argc > 1 and std::strcmp(argv[1], "--static") == 0)
+    {   // DIAGNOSTIC: parked, looking at the object from `standoff`, no motion at all (the timing model is exactly inert)
+        float standoff = 2.5f;
+        if (argc > 2) std::from_chars(argv[2], argv[2] + std::strlen(argv[2]), standoff);
+        const int Nd = 100;
+        for (const Cls* k : {&kBed, &kChair})
+        {
+            Agg a{};
+            for (int s = 0; s < Nd; ++s)
+            {
+                std::mt19937_64 wr(1000 + s);
+                const Box truth = draw_box(*k, wr, Eigen::Vector2f(0.0f, 0.0f));
+                std::uniform_real_distribution<float> ph(-float(M_PI), float(M_PI));
+                const float phase = ph(wr);
+                const Eigen::Vector2f at = truth.c + standoff * Eigen::Vector2f(std::cos(phase), std::sin(phase));
+                std::vector<Pose> rt(30, Pose{at.x(), at.y(), phase + float(M_PI), 0.0f, 0.0f});
+                const auto r = run(*k, truth, rt, 0.0f, 0.0f, Engine::NEW, 77 + s, false);
+                if (not r.born) continue;
+                ++a.born; for (int d = 0; d < 6; ++d) a.nees[d] += r.nees[d];
+            }
+            std::printf("static %s standoff %.1f: n %d  NEES cx %.2f cy %.2f H %.2f w %.2f h %.2f yaw %.2f\n", k->tag, standoff, a.born,
+                        a.nees[0] / a.born, a.nees[1] / a.born, a.nees[2] / a.born, a.nees[3] / a.born, a.nees[4] / a.born,
+                        a.nees[5] / a.born);
+        }
         return 0;
     }
     const int N = quick ? 20 : 100;
     const auto [lo, hi] = chi2_mean_interval(N, kZ99);
-    std::printf("N=%d seeds; 99%% band of the mean of N chi2_1: [%.3f, %.3f]\n", N, lo, hi);
+    std::printf("N=%d seeds; truth: timing lag %.1f ms, jitter %.1f ms (measured); 99%% band of the mean of N chi2_1: [%.3f, %.3f]\n",
+                N, 1e3 * lag, 1e3 * tau, lo, hi);
     const char* dof[6] = {"cx", "cy", "H", "w", "h", "yaw"};
-    std::array<Agg, 3> keep{};   // route A bed τ=0.025, per engine (acceptance 1, 2)
-    for (const float tau : {0.0f, 0.025f, 0.10f})
+    const auto in_band = [&](const Agg& a, int d) { const double m = a.nees[d] / a.born; return m >= lo and m <= hi; };
+    std::array<Agg, 3> keep{};          // route A bed at the measured τ, per engine (the cost line)
+    bool old_fails_1 = false, nomot_fails = false;
+    for (const float k_tau : {1.0f, 0.5f, 2.0f})   // the engine's τ = k × the measured τ (graded at k = 1; ½ and 2 printed)
+    {
+        g_tau_model = k_tau * tau;
         for (const int route : {0, 1})
             for (const Cls* k : {&kBed, &kChair})
             {
@@ -384,7 +459,7 @@ int main(int argc, char** argv)
                     {
                         if (k == &kBed) rt = route_drive_turn(truth);
                         else
-                        {   // the chair 1 m beside the bed's route: the same route, a chair placed 1 m off its first leg
+                        {   // the chair beside the bed's route: the same route, a chair placed 1.6 m ahead and 1 m to the left
                             Box bed = draw_box(kBed, wr, Eigen::Vector2f(0.0f, 0.0f));
                             rt = route_drive_turn(bed);
                             const Eigen::Vector2f fw(std::cos(rt[0].th), std::sin(rt[0].th)), lf(-fw.y(), fw.x());
@@ -395,8 +470,9 @@ int main(int argc, char** argv)
                     else rt = route_spin(truth, k == &kBed ? 3.0f : 1.6f, ph(wr));
                     for (const Engine e : {Engine::NEW, Engine::OLD, Engine::NOMOT})
                     {
+                        if (k_tau != 1.0f and e != Engine::NEW) continue;   // the controls do not read the engine's τ
                         // birth on route A only; route B grades the update (the object is seeded on its first view)
-                        const auto r = run(*k, truth, rt, tau, e, 77 + s, route == 0);
+                        const auto r = run(*k, truth, rt, lag, tau, e, 77 + s, route == 0);
                         auto& a = agg[int(e)];
                         ++a.n; a.frames += r.frames;
                         if (not r.born) continue;
@@ -404,10 +480,12 @@ int main(int argc, char** argv)
                         for (int d = 0; d < 6; ++d) a.nees[d] += r.nees[d];
                     }
                 }
-                std::printf("\n== route %s  %-5s  tau=%.3f s\n", route == 0 ? "A drive+turn" : "B fast spin ", k->tag, tau);
+                std::printf("\n== route %s  %-5s  engine tau = %.1f x measured\n", route == 0 ? "A drive+turn" : "B fast spin ", k->tag,
+                            k_tau);
                 for (const Engine e : {Engine::NEW, Engine::OLD, Engine::NOMOT})
                 {
                     const auto& a = agg[int(e)];
+                    if (a.n == 0) continue;
                     std::printf("  %-5s born %3d/%d  updates/run %.1f (of %.1f detected frames)  update %.0f us",
                                 name(e), a.born, a.n, a.born ? double(a.upd) / a.born : 0.0, double(a.frames) / a.n,
                                 a.upd ? a.us / a.upd : 0.0);
@@ -415,15 +493,30 @@ int main(int argc, char** argv)
                     for (int d = 0; d < 6; ++d) std::printf(" %s %.2f", dof[d], a.born ? a.nees[d] / a.born : 0.0);
                     std::printf("\n");
                 }
+                if (k_tau != 1.0f) continue;
                 const auto& nw = agg[int(Engine::NEW)];
-                if (tau == 0.025f)
-                {
-                    if (route == 0 and k == &kBed) { CHECK(nw.born >= (95 * N) / 100); keep = agg; }
-                    for (const int d : {0, 1, 5})
-                        if (nw.born > 0) CHECK(nw.nees[d] / nw.born <= hi);
-                }
+                const auto& ol = agg[int(Engine::OLD)];
+                const auto& nm = agg[int(Engine::NOMOT)];
+                if (route == 0) CHECK(nw.born >= (95 * N) / 100);                 // (1) NEW births from moving frames
+                if (route == 0 and k == &kBed) { keep = agg; old_fails_1 = ol.born < (95 * N) / 100; }
+                // ⚠ KNOWN FAILURE (BB2 round 1, left red on purpose, no bound moved): route B (fast spin) fails (2) on cx / w for the
+                // bed and the chair — a few runs end confidently wrong. NOT the timing model: with the frames whose object is cut by
+                // the image's SIDE edge made predict-only (--no-clipped, diagnostic) route B bed reads cx 1.27 cy 1.11 yaw 0.87, in
+                // the band, while NOMOT stays out (1.62). A side-clipped mask passes the truncation gate (border-pixel share < 0.10
+                // on a large mask) and its chopped silhouette drags the fit; the tuned periphery factor this round removed used to
+                // hide it by inflating every off-centre frame. The model fix is the truncation one (review M2 / F1.8: a clipped
+                // silhouette as a censored observation), queued in task-BB2-report.md Round 1.
+                for (const int d : {0, 1, 5})                                     // (2) NEW calibrated, BOTH sides
+                    CHECK(nw.born > 0 and in_band(nw, d));
+                for (const int d : {0, 1, 5})                                     // (3) the controls: NOMOT out of the band
+                    if (nm.born > 0 and not in_band(nm, d)) nomot_fails = true;
             }
-    std::printf("\ncost (route A bed, tau 0.025): camera updates/run NEW %.1f vs OLD %.1f\n",
+    }
+    // The test bites: the old gate fails acceptance (1), and dropping the motion variance fails acceptance (2)/(3).
+    CHECK(old_fails_1);
+    CHECK(nomot_fails);
+    std::printf("\ncontrols: OLD fails (1) %s; NOMOT leaves the band %s\n", old_fails_1 ? "yes" : "NO", nomot_fails ? "yes" : "NO");
+    std::printf("cost (route A bed, measured tau): camera updates/run NEW %.1f vs OLD %.1f\n",
                 keep[0].born ? double(keep[0].upd) / keep[0].born : 0.0, keep[1].born ? double(keep[1].upd) / keep[1].born : 0.0);
     std::printf(bad ? "FAILED (%d)\n" : "ALL PASS\n", bad);
     return bad ? 1 : 0;

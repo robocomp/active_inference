@@ -58,12 +58,14 @@ struct CountableInstance
     std::shared_ptr<rc::replay::Writer> replay;
 
     // ── Per-frame mask corruption / range (from the selected mask slice) ──────────────────────────
-    // motion_var inflates the observation precision R (downweight); trunc_frac gates the update (truncated →
-    // biased mask); dotd is the motion-corruption speed, kept for diagnostics (see MASK_MOTION_CORRUPTION.md).
+    // motion_var is the retina's per-mask blur + timing-jitter variance (BB2 round 1: no longer in per-point R — the timing is the
+    // fitter's measured common-mode; kept for the footprint path and the logs); trunc_frac gates the update (truncated → biased
+    // mask); dotd is the motion-corruption speed (diagnostics, footprint path).
     float last_motion_var      = 0.0f;
     float last_motion_dotd     = 0.0f;
     float last_trunc_frac      = 0.0f;
     float last_centroid_radius = 0.0f;
+    Eigen::Vector3f last_centroid_room = Eigen::Vector3f::Zero();   // the mask centroid (room frame): the timing model's lever
     float last_range           = 0.0f;   // mean camera→mask depth Z (m), this frame — static range weighting
     // Depth-uncertainty of the mask (common/depth_projection): σ_range² (m²) added to R, sibling to
     // last_motion_var. 0 for dense-depth zed masks; the scored range variance for lidar-depth ricoh masks.

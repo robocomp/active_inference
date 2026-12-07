@@ -322,16 +322,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "shared size error w,h,H (m)");
     out.ai2_common_mode_yaw_std  = getf("Model.AI2CommonModeYawStd", 0.03f,
             "shared yaw error (rad)");
-    out.motion_cm_pos_gain       = getf("Model.MotionCmPosGain", 0.10f,
-            "position (cx,cy) shared-error std per m/s of motion_dotd");
-    out.motion_cm_size_gain      = getf("Model.MotionCmSizeGain", 0.20f,
-            "extent (w,h,H) shared-error std per m/s — the anti-RESHAPE lever");
-    out.motion_cm_yaw_gain       = getf("Model.MotionCmYawGain", 0.12f,
-            "yaw shared-error std (rad) per m/s — the anti-ROTATE lever");
-    out.ai2_ang_lever_m           = getf("Model.AI2AngLeverM", 2.0f,
-            "rad/s → m/s lever (tangential speed of a bed ~this far away) for ego-motion");
     out.ai2_periph_ref            = getf("Model.AI2PeriphRef", 0.50f,
-            "centroid radius (focal-norm) at which the off-axis periphery penalty → 1");
+            "centroid radius (focal-norm) of the birth detectability's off-axis term");
     out.ai2_motion_ref_mps        = getf("Model.AI2MotionRefMps", 0.60f,
             "motion magnitude (m/s) at which a fully-peripheral frame is fully unreliable");
     out.ai2_range_noise_lat_per_m = getf("Model.AI2RangeNoiseLatPerM", 0.02f,

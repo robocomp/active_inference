@@ -24,13 +24,13 @@ int main()
             rc::LatentView v;
             v.range_m = range; v.obliquity_cos = oblq;
             v.chain_var_xx = 4e-4f; v.chain_var_yy = 9e-4f;
-            v.mot_pos_var = 1e-4f; v.mot_size_var = 2e-4f; v.mot_yaw_var = 3e-4f;
+            v.mot_pos_var_xx = 1e-4f; v.mot_pos_var_yy = 1.5e-4f; v.mot_size_var = 2e-4f; v.mot_yaw_var = 3e-4f;
             const rc::LatentInputs li = rc::persistent_latent_inputs(cm, v);
             const float b2 = rc::kZedYoloBoundaryStdM * rc::kZedYoloBoundaryStdM;
             const std::array<float, 6> want_cam = {b2, b2, b2, b2, b2, y2}, want_L = {p2, p2, s2, s2, s2, y2};
             CHECK(li.sig2_cam == want_cam);
             CHECK(li.sig2_L == want_L);
-            const std::array<float, 6> fresh = {1e-4f, 1e-4f, 2e-4f, 2e-4f, 2e-4f, 3e-4f};
+            const std::array<float, 6> fresh = {1e-4f, 1.5e-4f, 2e-4f, 2e-4f, 2e-4f, 3e-4f};
             CHECK(li.fresh == fresh);
             std::printf("range %.0f m, |cos| %.1f: sig2_cam = (%.6g, %.6g, %.6g, %.6g, %.6g, %.6g)\n", range, oblq,
                         li.sig2_cam[0], li.sig2_cam[1], li.sig2_cam[2], li.sig2_cam[3], li.sig2_cam[4], li.sig2_cam[5]);

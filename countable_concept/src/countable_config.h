@@ -201,23 +201,12 @@ struct CountableConfig
     float ai2_common_mode_pos_std  = 0.03f;  // shared position error (m); pose-chain cov adds to it
     float ai2_common_mode_size_std = 0.02f;  // shared size error w,h,H (m)
     float ai2_common_mode_yaw_std  = 0.03f;  // shared yaw error (rad)
-    // Ego-motion → COMMON-MODE ("be still to UPDATE, else CONFIRM" — the VOR/fixation term). Routes the per-mask
-    // ego-motion smear (a SHARED error) into the per-frame common-mode so Woodbury caps the frame's authority to
-    // move the GEOMETRY MEAN: a moving frame confirms but can't reshape/reposition/rotate the bed; geometry
-    // updates concentrate at stillness. Std growth per unit motion_dotd (m/s), CONTINUOUS (0 at stillness, no
-    // gate). Reshape (w,h≡size) is the worst offender while rotating → size gain is largest. 0 disables a channel.
-    float motion_cm_pos_gain  = 0.10f;   // position (cx,cy) shared-error std per m/s of motion_dotd
-    float motion_cm_size_gain = 0.20f;   // extent (w,h,H) shared-error std per m/s — the anti-RESHAPE lever
-    float motion_cm_yaw_gain  = 0.12f;   // yaw shared-error std (rad) per m/s      — the anti-ROTATE lever
-    // ── Robust ego-motion magnitude (ported 1:1 from chair_concept). motion_magnitude(inst) = max(|motion_dotd|,
-    // ego_lin_mps + ai2_ang_lever_m·ego_ang_radps): a producer-INDEPENDENT motion signal (works even if the mask packet never
-    // populated motion_dotd), built from the robot's OWN camera linear/angular speed via the transform chain. It feeds the
-    // continuous common-mode above (motion_cm_* · motion_magnitude · periphery) and, through it, the birth frame weight.
-    float ai2_ang_lever_m   = 2.0f;    // rad/s → m/s lever (tangential speed of a bed ~this far away) for ego-motion
-    float ai2_periph_ref    = 0.50f;   // centroid radius (focal-norm) at which the off-axis periphery penalty → 1
+    // BB2 round 1 (2026-12-07): the tuned ego-motion common-mode (MotionCm{Pos,Size,Yaw}Gain, AI2AngLeverM, the periphery factor)
+    // is RETIRED — the fresh common-mode is the measured camera timing model (countable_motion.h: τ‖v + ω×c‖, τ|ω|, blur on size).
+    float ai2_periph_ref    = 0.50f;   // centroid radius (focal-norm) of the birth detectability's off-axis term (birth_evidence.h)
     float ai2_motion_ref_mps = 0.60f;  // motion magnitude (m/s) at which a fully-peripheral frame is fully unreliable
     // BB2 (2026-12-06): the discrete confirm-only gate (AI2MotionConfirmOnly, AI2StillLinMps / AngRadps / Dotd,
-    // AI2MovingUpdateCenterRadius) is RETIRED — the fresh common-mode above carries ego-motion continuously, in the update and
+    // AI2MovingUpdateCenterRadius) is RETIRED — the fresh timing common-mode carries ego-motion continuously, in the update and
     // in the birth weight (countable_motion.h). The keys are refused (countable_sections.h kRetiredKeys).
     // STATIC range weighting (motion-free): the common-mode error grows with view distance, so a far, vague
     // mask cannot resolve pose — orientation least of all (a far view confirms existence, can't rotate the

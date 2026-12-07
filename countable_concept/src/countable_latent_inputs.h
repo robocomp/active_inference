@@ -9,7 +9,7 @@
  *              camera's detector, and nothing measured its shared error yet.
  *   Neither has the range growth or the obliquity yaw term, nor the pose chain: the chain's share is the latent e, whose
  *   marginal Σ_pose stage_persistent stages separately — adding it here as well would count it twice.
- *   fresh             = the ego-motion variances (MotionCm* · motion_magnitude · periphery), re-drawn every frame.
+ *   fresh             = the ego-motion variances (the measured timing common-mode, countable_motion.h), re-drawn every frame.
  *
  * The frame's view (range, obliquity, chain variance) is passed in on purpose: it is what the fitter holds when it stages
  * the latents, and latent_inputs_test checks that none of it leaks into the marginals.
@@ -44,7 +44,8 @@ struct LatentView
     float obliquity_cos = 1.0f;    // |cos| of the camera → top ray's incidence
     float chain_var_xx = 0.0f;     // the pose chain's position variance at the object (carried by e, not here)
     float chain_var_yy = 0.0f;
-    float mot_pos_var = 0.0f, mot_size_var = 0.0f, mot_yaw_var = 0.0f;   // ego-motion (fresh) variances
+    float mot_pos_var_xx = 0.0f, mot_pos_var_yy = 0.0f;   // ego-motion (fresh) variances: centre x, y (the timing model's marginals)
+    float mot_size_var = 0.0f, mot_yaw_var = 0.0f;
 };
 
 inline LatentInputs persistent_latent_inputs(const CommonModeStds& cm, const LatentView& v)
@@ -54,7 +55,7 @@ inline LatentInputs persistent_latent_inputs(const CommonModeStds& cm, const Lat
     LatentInputs li;
     li.sig2_cam = {b2, b2, b2, b2, b2, y2};
     li.sig2_L   = {p2, p2, s2, s2, s2, y2};
-    li.fresh    = {v.mot_pos_var, v.mot_pos_var, v.mot_size_var, v.mot_size_var, v.mot_size_var, v.mot_yaw_var};
+    li.fresh    = {v.mot_pos_var_xx, v.mot_pos_var_yy, v.mot_size_var, v.mot_size_var, v.mot_size_var, v.mot_yaw_var};
     return li;
 }
 

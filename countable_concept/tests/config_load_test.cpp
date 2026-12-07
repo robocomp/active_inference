@@ -167,7 +167,9 @@ int main()
     }
     // BB2 (2026-12-06): the binary moving-frame gate's keys are refused the same way (the bed's own config, each key put back).
     for (const char* key : {"AI2MotionConfirmOnly = true", "AI2MovingUpdateCenterRadius = 0.35", "AI2StillLinMps = 0.05",
-                            "AI2StillAngRadps = 0.10", "AI2StillDotd = 0.05"})
+                            "AI2StillAngRadps = 0.10", "AI2StillDotd = 0.05",
+                            // BB2 round 1: the tuned motion common-mode
+                            "MotionCmPosGain = 0.10", "MotionCmSizeGain = 0.20", "MotionCmYawGain = 0.12", "AI2AngLeverM = 2.0"})
     {
         std::filesystem::current_path(std::filesystem::path(REPO_DIR) / "bed_concept");
         std::ifstream in("etc/config.toml");

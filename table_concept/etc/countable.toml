@@ -215,21 +215,17 @@ AI2CommonModePosStd  = 0.03  # shared position (cx,cy) error floor (m)
 AI2CommonModeSizeStd = 0.02  # shared size (w,h,H) error floor (m)
 AI2CommonModeYawStd  = 0.03  # shared yaw error floor (rad)
 
-# ── Ego-motion "be-still-to-update" (ported 1:1 from table_concept) ────────────────────────────────────────────
-# motion_magnitude = max(|motion_dotd|, ego_lin_mps + AI2AngLeverM·ego_ang_radps): a producer-INDEPENDENT motion
-# signal built from the robot's OWN camera speed (transform chain). It scales the continuous common-mode (MotionCm*)
-# and, through it, the birth frame weight (BB2: the binary confirm-only gate is retired; countable_motion.h).
-MotionCmPosGain  = 0.10      # position (cx,cy) shared-error std per m/s of motion — anti-DRIFT
-MotionCmSizeGain = 0.20      # extent (w,h,H) shared-error std per m/s — the anti-RESHAPE lever
-MotionCmYawGain  = 0.12      # yaw shared-error std (rad) per m/s — the anti-ROTATE lever
-AI2AngLeverM = 2.0           # rad/s → m/s lever (tangential speed of a table ~this far away) for ego-motion
-AI2PeriphRef = 0.50          # centroid radius (focal-norm) at which the off-axis periphery penalty → 1
+# ── Ego-motion: the MEASURED camera timing model (BB2 round 1; countable_motion.h) ───────────────────────────
+# A mask exposed at t + δ is registered with the pose at t: the mean lag δ̄ is compensated on the points and the jitter τ
+# is the fresh common-mode τ‖v + ω×c‖ (centre), τ|ω| (yaw), blur only on size — measured, not configured
+# (docs/superpowers/results/2026-12-07-camera-timing.md). MotionCm{Pos,Size,Yaw}Gain and AI2AngLeverM are RETIRED.
+AI2PeriphRef = 0.50          # centroid radius (focal-norm) of the birth detectability's off-axis term
 ClassAltStdM = 1.0            # 'some other furniture' size std (m) per variable, about the class mean (class evidence; pi_cls is in the manifest [prior.class])
 BirthHeightNoiseM = 0.05      # birth height noise sigma_z (m): robust cloud z-extent measures the object height with this std
 BirthHeightOutlierFrac = 0.05 # birth mask-bleed outlier fraction (person / wall above the object)
 AI2MotionRefMps = 0.60       # motion magnitude (m/s) at which a fully-peripheral frame is fully unreliable
 # BB2 (2026-12-06): AI2MotionConfirmOnly / AI2Still* / AI2MovingUpdateCenterRadius are RETIRED (refused by the loader):
-# a moving frame is down-weighted continuously by the MotionCm* common-mode above, never cut off at a radius.
+# a moving frame is down-weighted continuously by the timing common-mode above, never cut off at a radius.
 
 # ── YOLO-INDEPENDENT LiDAR first-hit range channel (common/ai_belief/lidar_ray_factor.h) ──────────────────
 # Second, sensor-INDEPENDENT evidence: lidar3D returns on the table's LEGS + RIM pin the extent/centre in

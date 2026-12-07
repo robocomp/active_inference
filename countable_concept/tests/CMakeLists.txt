@@ -354,6 +354,29 @@ add_test(NAME motion_weight_test COMMAND motion_weight_test)
 set_tests_properties(motion_weight_test PROPERTIES LABELS slow)
 add_test(NAME motion_weight_test_quick COMMAND motion_weight_test --quick)
 
+# BB2 review I1: the FITTER itself under ctest (its new code ran only at agent startup): countable_fitter.cpp and the agent sources
+# it links, against libdsr + Qt (the agent's own deps; no Ice, no main). Runs CountableFitter::self_test and checks frame_weight
+# against motion_weight_reference.h (a binary gate put back into the fitter turns it red). Run: ./fitter_self_test
+find_package(Qt6 COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets REQUIRED)
+find_package(OpenCV REQUIRED)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../common ${CMAKE_CURRENT_BINARY_DIR}/ai_common EXCLUDE_FROM_ALL)
+add_executable(fitter_self_test fitter_self_test.cpp
+  ../src/countable_fitter.cpp ../src/countable_projection.cpp ../src/countable_mask_membership.cpp
+  ../src/countable_lidar_range_channel.cpp ../src/countable_model.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp
+  ../../common/rgb_ingestor/rgb_ingestor.cpp ../../common/rgb_ingestor/depth_ingestor.cpp
+  ../../common/contour_edge/contour_edge_check.cpp ../../common/contour_edge/contour_edge_project.cpp
+  ../../common/contour_edge/contour_depth_check.cpp
+  $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(fitter_self_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ${OpenCV_INCLUDE_DIRS} $ENV{ROBOCOMP}/classes)
+target_compile_options(fitter_self_test PRIVATE -O2 -fno-char8_t)   # the agent's flags; NO -march=native (libdsr alignment)
+target_link_libraries(fitter_self_test PRIVATE ai_common::media ai_common::perception ai_common::core ai_common::affordance
+                      ai_common::geometry dsr_core dsr_api fastcdr fastdds Qt6::Core Qt6::Gui Qt6::Widgets ${OpenCV_LIBS}
+                      Eigen3::Eigen)
+add_test(NAME fitter_self_test COMMAND fitter_self_test)
+set_tests_properties(fitter_self_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8;QT_QPA_PLATFORM=offscreen")
+
 # CW1: the persistent containment (no footprint corner past a room wall; countable_containment.h) — side-on, back-on, room corner,
 # mid-room, each with the term off (= BASE) and on. Run: ./containment_test
 add_executable(containment_test containment_test.cpp ../src/countable_belief.cpp)
