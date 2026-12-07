@@ -99,8 +99,9 @@ struct RoomExtent { double area = 0.0, perimeter = 0.0; };   // area ≤ 0: unkn
 struct AttachmentPrior { double pi = 0.0, standoff_mean = 0.0, standoff_std = 0.05; };
 // (b) the object's back-face centre and its Jacobian in the object's state (2 × n_state), and the back face's width with its
 // Jacobian (1 × n_state; empty = the width is not a state variable). width 0 = the centre's point support.
-// var_gap_rest (round 2, I-D; round 3, N1): the variance of the back face's gap under everything EXCEPT this factor, in the
-// coordinate the factor measures (for the engine: θ + B_w b, so the wall latent's variance and its cross terms included); > 0 makes
+// var_gap_rest (round 2, I-D; round 3, N1; round 4, N2): the variance of the back face's gap under everything EXCEPT this factor —
+// for the engine the same update's data included — in the coordinate the factor measures (θ + B_w b, so the wall latent's variance
+// and its cross terms included); > 0 makes
 // the factor report the moment-matched second moment (Message::hess_report), else the PSD part of its local curvature. p must be the
 // point the caller reports about (a stationary point of the posterior along the gap: the MAP).
 struct ObjectBack { Eigen::Vector2d p = Eigen::Vector2d::Zero(); Eigen::MatrixXd J; double width = 0.0; Eigen::RowVectorXd Jw;
@@ -211,8 +212,11 @@ inline Message message(const WallSegment& w, const RoomExtent& room, const Attac
     // Exact for a Gaussian rest at any stationary point ĝ (the MAP or another local mode), at the segment's middle (S constant in g):
     // wall_attachment_factor_test (7) against quadrature. No information is reported along the wall (the support's term): dropping
     // information never overstates it. No V_r ⇒ the PSD part of hess_exact.
-    // V_r must be the variance of the gap of the CHANNEL's coordinate (θ + B_w b: the wall latent δ included) — the caller's job. A
-    // smaller V_r than the true one reports LESS variance (anti-conservative), a larger one more (conservative).
+    // V_r must be the variance of the gap of the CHANNEL's coordinate (θ + B_w b: the wall latent δ included) under EVERYTHING ELSE the
+    // caller's posterior holds — for the engine the data-conditioned rest of the same update, P̄ ⊕ every other channel (round 4,
+    // re-review 3 N2): the caller adds λ to a joint that already holds those data, so its variance along the gap is 1/(1/V_rest + λ),
+    // and that equals M₂ only when V_r = V_rest. Any other V_r misreports, in EITHER direction: P̄'s in place of the data-conditioned
+    // rest was ×5 anti-conservative and ×3.6 over-wide on the birth regime (engine_wall_report_test). Not "larger is conservative".
     if (ob.var_gap_rest > 0.0)
     {
         const double Vr = ob.var_gap_rest, v = m.var;
