@@ -279,8 +279,10 @@ LeafStatus SpecificWorker::MissionHost::poll(const rc::mission::Step &leaf)
 	// missions (the fitted domain); the clock must already be on THIS step (it learns a new step one pass late).
 	{
 		const std::string prog = w_.interpreter_.progress();
+		// The stake is the CALLER's: Mission::replan_s (absent = it does not replan ⇒ G = 0, stake = the leg's V).
 		if (const auto d = rc::stall::check(w_.stall_clock_, w_.interpreter_.title(), op, prog.substr(0, prog.find('|')),
-		                                    hold_clock_ms());
+		                                    hold_clock_ms(), rc::stall::Hazard::measured(),
+		                                    rc::stall::at_stake_s(w_.interpreter_.replan_s()));
 		    d.has_value())
 		{
 			std::println("[why] GIVE UP {} — {} · {}", rc::why::cause_name(w_.stall_clock_.cause()), d->reason,

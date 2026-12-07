@@ -51,6 +51,9 @@ namespace rc::mission
 
 enum class LeafState { Running, Succeeded, Failed };
 
+/// A leaf outcome that starts with this is a host's GIVE-UP (controller/src/stall_giveup.h): never retried.
+inline constexpr std::string_view kNoRetryPrefix = "deadlock:";
+
 struct LeafStatus
 {
     LeafState state = LeafState::Running;
@@ -143,6 +146,7 @@ public:
         if (state_ == State::Running) cancel("superseded", now_ms);
         ++mission_;
         title_ = std::move(m.title);
+        replan_s_ = m.replan_s;
         anchors_ = std::move(m.anchors);
         captured_.clear();
         vars_.clear();
@@ -233,6 +237,8 @@ public:
 
     [[nodiscard]] State state() const { return state_; }
     [[nodiscard]] const std::string& title() const { return title_; }
+    /// The caller's replan time (Mission::replan_s); nullopt = the caller does not replan.
+    [[nodiscard]] std::optional<double> replan_s() const { return replan_s_; }
     /// Which start() this is: 1, 2, … (0 = none yet). The mission serial everything the controller publishes carries.
     [[nodiscard]] std::uint64_t serial() const { return mission_; }
     /// The mission's first tick · its end (0 while it runs).
@@ -344,6 +350,7 @@ private:
     Host& host_;
     State state_ = State::Idle;
     std::string title_, abort_outcome_, last_event_;
+    std::optional<double> replan_s_;
     std::map<std::string, Pose, std::less<>> anchors_, captured_;
     std::map<std::string, std::string, std::less<>> vars_;   ///< `bind=NAME` → the room name; cleared in start()
     Step root_step_{};
@@ -510,7 +517,11 @@ private:
     void on_fail(Run& r, std::uint64_t now)
     {
         const OnFail& f = r.step->on_fail;
-        if (f.kind == OnFail::Kind::Retry and r.attempt <= f.retries)
+        // ★ A GIVE-UP IS NOT RETRIED (CD2 round 2): a host that failed a step "deadlock: …" has judged, from the
+        //   evidence of THIS step's stall, that waiting longer is not worth it. Retrying the same step at the same door
+        //   would throw that evidence away and wait again from zero (3 x t* with retry=2). It goes straight to what the
+        //   step does on failure beyond retrying: skipped where a skip applies, else the failure propagates.
+        if (f.kind == OnFail::Kind::Retry and r.attempt <= f.retries and not r.outcome.starts_with(kNoRetryPrefix))
         {
             event(std::format("step {}: retry {}/{} after {}", label(*r.step), r.attempt + 1, f.retries + 1, r.outcome));
             close(r, now);   // this attempt ends Failed; the next one opens in advance()

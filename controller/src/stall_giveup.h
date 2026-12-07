@@ -1,12 +1,15 @@
 #pragma once
 /*
- * stall_giveup.h — WHEN A STALLED DOOR STEP GIVES UP (CD2, 2026-12-06; round 1 2026-12-07). A measured recovery hazard
+ * stall_giveup.h — WHEN A STALLED DOOR STEP GIVES UP (CD2, 2026-12-06; rounds 1-2 2026-12-07). A measured recovery hazard
  * against the value at stake. ⚑ IN EFFECT A FIXED GIVE-UP AGE TODAY (see "WHAT THIS IS TODAY") — read that first.
  *
  * THE SITUATION. While the binding [why] cause (motion_verdict.h) says the controller has NO ELIGIBLE ACTION — the door
  * passage waits for an offer, no route, the policy holds, nothing eligible — the robot is waiting for the WORLD to
  * change: a door to open, a blocker to leave, a belief to recover. Only the controller knows this, so it ends its own
- * step: "mission 'leg N': failed at step K: deadlock: …". The leg runners already record a failed mission and replan.
+ * step: "mission 'leg N': failed at step K: deadlock: …". What the CALLER does next is the caller's business: today's
+ * leg runners (gold_tour / three_rooms_tour / warm_start_tour) END THE TOUR on a failed leg — none replans. A
+ * `deadlock:` outcome is NOT retried by the step's own retry=N (mission_interpreter.h, round 2 N2): it goes straight to
+ * the step's skip, or the failure propagates. The clock therefore never restarts from zero on the same door.
  *
  * THE DOMAIN (review C1). Only the cross / open / close steps of `leg` missions: the steps the hazard was fitted on.
  * An explore's budget expiry is SUCCESS and its NO TARGET is idling, not a stall; look/lookround/chat explores,
@@ -26,33 +29,44 @@
  *
  * THE DECISION, with the value of giving up (review I1). Per second of robot time (c = 1 robot-second per second):
  *   waiting dt more:  with prob h dt the stall resolves into a success worth V; otherwise we are where we were;
- *   giving up now:    the step fails and the caller replans, which is worth G.
+ *   giving up now:    the step fails; what the CALLER then makes of the freed time is worth G.
  *   Continue iff  h dt V + (1 - h dt) G - c dt  >  G   ⇔   h(t) · (V − G) > c.          Give up when h(t)·(V−G) < 1.
- * G, the value of the alternative, is MEASURED: failing and replanning returns the robot to its ordinary production of
- * successful legs, one OK leg per 1/ρ = 73.09 s of leg time over the same runs (951 OK legs in 69 510 leg-seconds). So
- * the alternative delivers the leg's value V at an expected cost of 1/ρ seconds:  G = V − 1/ρ  (floored at 0 when V < 1/ρ),
- * and the value at stake in waiting is  V − G = min(V, 1/ρ) = 73.09 s.  V itself cancels while V > 1/ρ. (This is the
- * marginal-value theorem: leave the patch when its yield rate h falls to the environment's rate ρ.)
+ * G IS THE CALLER'S, a per-mission parameter (round 2, N1): Mission::replan_s (text `replan 73s`, JSON "replan_s").
+ *   ABSENT (every caller today): the caller does not replan — the tour ends — so failing is worth nothing beyond the
+ *     time it frees: G = 0, the stake is V = 600 s and t* = 115.7 s (below).
+ *   PRESENT: a caller that really replans says "after a failure I get a success some replan_s robot-seconds later";
+ *     that alternative delivers V at a cost of replan_s, G = V − replan_s (floored at 0), V − G = min(V, replan_s).
+ *     For a replan that draws from the leg population, replan_s = 1/ρ = 73.09 s (951 OK legs in 69 510 leg-seconds),
+ *     giving t* = 75.4 s (the marginal-value theorem: leave the patch when h falls to the environment's rate ρ). Kept
+ *     and tested for a future replanning runner, with two cautions (re-review N1): a replan of the SAME blocked door is
+ *     conditional on that door having just deadlocked, and a leg that follows a failed cross starts in the wrong room —
+ *     both make the true replan_s larger than 1/ρ. Measure it on re-issued legs after a deadlock before using 73 s.
  *   The rule is evaluated as an optimal-stopping LOOK-AHEAD, not myopically (review I3): give up at t iff no later
  *   stopping age s pays,  max_s ∫_t^s S(u)/S(t)·[h(u)(V−G) − 1] du ≤ 0.  For a DFR hazard (this mixture) that is exactly
  *   h(t)(V−G) < 1; for a hazard that RISES (a door on a timer) it keeps waiting where the myopic rule would quit.
- *   The scan ends without any horizon constant: the remaining gain is bounded by (V−G)·S(s)/S(t).
+ *   The scan ends on a bound, the remaining gain ≤ (V−G)·S(s)/S(t); its 1e7 s loop cap is numerical and never reached.
+ *   It does not see the runners' 600 s leg deadline (the test oracle does): irrelevant while t* ≪ 600 s, but a hazard
+ *   that rose late could make it wait past the point where the deadline makes waiting worthless (re-review m3).
  *
  * ⚑ WHAT THIS IS TODAY (review I2). h depends only on the stall's age, ρ is one measured number and V is the flagged
- *   600 s interim. So the runtime behaviour is A DATA-DERIVED FIXED GIVE-UP AGE: t* = 75.4 s of no eligible action,
- *   95 % cluster-bootstrap interval [71.0, 81.2] s (400 resamples of runs, mixture and ρ refitted together). It stops being
+ *   600 s interim. So the runtime behaviour is A DATA-DERIVED FIXED GIVE-UP AGE: for today's callers (G = 0)
+ *   t* = 115.7 s of no eligible action, 95 % cluster-bootstrap interval [107.3, 129.6] s (400 resamples of runs, the
+ *   mixture refitted on each); for a replanning caller at replan_s = 1/ρ, 75.4 s [71.0, 81.2] (ρ refitted with it). It stops being
  *   a fixed age only when a covariate feeds h (the door's own evidence: P(passable), clear span) or a live ρ / mission
  *   value feeds G. The owner's ruling on legs like warm66 should be made on that basis.
  *
  * ⚑ HOW MUCH RESTS ON THE TAIL (review I4). t* rests on the tail's EXISTENCE, not its size: remove the deadlock
- *   component and h never falls below 1/15 s (never give up); send its mean m_4 → ∞ and t* moves 75.4 → 74.2 s. m_4 itself
+ *   component and h never falls below 1/15 s (never give up); send its mean m_4 → ∞ and t* moves 115.7 → 108.8 s
+ *   (G = 0; 75.4 → 74.2 s for a replanning caller). m_4 itself
  *   (fit 1831 s, bootstrap [933, 9018] s) is barely identified beyond the 600 s window, so nothing here rests on it.
- *   Cross-check, piecewise-constant hazard of OK recoveries: [60,120) s 6.8e-3/s [4.1e-3, 1.1e-2], h·(V−G) = 0.50
- *   [0.30, 0.77]; [120,300) s 3.2e-4/s, 0.02 [0.00, 0.13]; [300,600) s 8.0e-4/s, 0.06 [0.01, 0.17] — waiting does not pay
- *   anywhere past one minute, consistent with t* inside [60,120).
+ *   Cross-check, piecewise-constant hazard of OK recoveries: [60,120) s 6.8e-3/s [4.1e-3, 1.1e-2], h·V = 4.07
+ *   [2.45, 6.35] at G = 0; [120,300) s 3.2e-4/s, 0.19 [0.00, 1.05]; [300,600) s 8.0e-4/s, 0.48 [0.10, 1.40] — with G = 0
+ *   waiting pays up to about two minutes and not after (t* = 115.7 s at the bin edge); the [300,600) upper bound
+ *   reaches 1.40, so the late tail is NOT excluded by the bins — it rests on the mixture's shape (3 events in 3750 s).
  *
- * ⚑ FLAGGED CONSTANTS. (1) kLegValueS = 600 s: the runners' leg timeout read as the leg's worth; with V > 1/ρ it only
- *   decides that G > 0 — t* does not depend on it. (2) kReplanSecondsPerSuccess = 73.09 s and the hazard parameters:
+ * ⚑ FLAGGED CONSTANTS. (1) kLegValueS = 600 s: the runners' leg timeout read as the leg's worth. With G = 0 (today) t*
+ *   DOES depend on it — it is the stake; for a replanning caller with replan_s < V it cancels. (2) kReplanSecondsPerSuccess
+ *   = 73.09 s (only what a caller would pass as replan_s; nothing in the controller uses it) and the hazard parameters:
  *   MEASURED (stall_hazard.py), data like a calibration. They hold for the host load and real-time factor of the recorded
  *   tours (review M3: at RTF < 1 the world-side recoveries stretch in wall time); refit when either changes.
  * ⚑ THE TYPE SPLIT IS NOT SUPPORTED: past 1 min the KM survival of WAITING (28 at risk) and NO TARGET (58) agree
@@ -173,15 +187,17 @@ struct Hazard
 };
 
 /// ⚑ FLAGGED INTERIM: a leg's worth V, in robot-seconds = the runners' 600 s leg timeout (the caller's own price for a
-/// leg). With V > 1/ρ it only makes G positive; the give-up age does not depend on it (header).
+/// leg). With G = 0 (no replanning caller — today) it IS the stake (header).
 inline constexpr double kLegValueS = 600.0;
-/// ⚑ MEASURED: 1/ρ — leg-seconds per OK leg over the crossing runs (951 OK legs in 69 510 s, stall_hazard.py).
+/// ⚑ MEASURED: 1/ρ — leg-seconds per OK leg over the crossing runs (951 OK legs in 69 510 s, stall_hazard.py). The
+/// population value a replanning caller MIGHT pass as replan_s; not used by the controller itself.
 inline constexpr double kReplanSecondsPerSuccess = 73.09;
 
-/// V − G: the value at stake in waiting, robot-seconds. G = max(0, V − 1/ρ), the value of failing and replanning.
-[[nodiscard]] constexpr double at_stake_s(double value_s = kLegValueS, double replan_s = kReplanSecondsPerSuccess)
+/// V − G: the value at stake in waiting, robot-seconds. `replan_s` is the CALLER's (Mission::replan_s): absent = the
+/// caller does not replan, G = 0, stake V; present = G = max(0, V − replan_s), stake min(V, replan_s).
+[[nodiscard]] constexpr double at_stake_s(std::optional<double> replan_s = std::nullopt, double value_s = kLegValueS)
 {
-    return std::min(value_s, replan_s);
+    return replan_s.has_value() ? std::min(value_s, *replan_s) : value_s;
 }
 
 /// The optimal-stopping test at stall age t: is there a later stopping age s with
@@ -291,7 +307,7 @@ template <class H = Hazard>
     Decision d = decide(*age, h, stake_s);
     if (not d.give_up) return std::nullopt;
     d.reason = std::format("deadlock: no eligible action for {} ({}{}) — the chance of a recovery, {:.2e}/s, times the "
-                           "{:.0f} s at stake is below the cost of waiting; failing lets the caller replan",
+                           "{:.0f} s at stake is below the cost of waiting",
                            why::format_duration(std::uint64_t(*age * 1000.0)), why::cause_name(clock.cause()),
                            clock.first_cause() != clock.cause()
                                ? std::format(", began as {}", why::cause_name(clock.first_cause()))

@@ -189,6 +189,23 @@ def leg_rates(root):
     return out
 
 
+def write_legs(root, path):
+    """Every leg of every run with a controller.log, in tour order: "run  mission  status" — so a replay can count the
+    LATER legs a give-up would cut off (the runners end the tour on a failed leg; re-review N4)."""
+    with open(path, "w") as out:
+        out.write("run\tmission\tstatus\n")
+        for d in sorted(os.listdir(root)):
+            if "heldout" in d: continue
+            p = os.path.join(root, d, "legs.tsv")
+            if not os.path.isfile(p) or not os.path.isfile(os.path.join(root, d, "logs", "controller.log")): continue
+            with open(p) as f:
+                head = f.readline().rstrip("\n").split("\t")
+                if not {"leg", "status"} <= set(head): continue
+                for line in f:
+                    a = dict(zip(head, line.rstrip("\n").split("\t")))
+                    out.write(f"{d}\tleg {a['leg'].strip()}\t{a.get('status', '').strip()}\n")
+
+
 def km(rows):
     """Kaplan–Meier for the recovery time; returns [(t, n_at_risk, d_events, S_after)]."""
     ts = sorted({r["dur_s"] for r in rows if r["event"] == "recovered"})
@@ -260,9 +277,10 @@ def t_star(pi, means, worth_s, limit=3600.0):
     return math.inf
 
 
-def worth_of(rho):
-    """V - G of stall_giveup.h: the value at stake in waiting, in robot-seconds = min(V, 1/rho)."""
-    return min(V_LEG_S, 1.0 / rho)
+def worth_of(rho=None):
+    """V - G of stall_giveup.h, robot-seconds. rho=None: the caller does not replan (today's runners end the tour on a
+    failed leg), G = 0, stake = V. rho given: a replanning caller, G = V - 1/rho, stake = min(V, 1/rho)."""
+    return V_LEG_S if rho is None else min(V_LEG_S, 1.0 / rho)
 
 
 def piecewise(rows, cuts=(60, 120, 300, 600)):
@@ -291,6 +309,7 @@ def main():
     arg = lambda k, d=None: sys.argv[sys.argv.index(k) + 1] if k in sys.argv else d
     rows = collect(root)
     if arg("--tsv"): write_tsv(rows, arg("--tsv"))
+    if arg("--legs"): write_legs(root, arg("--legs"))
     print(f"stalls in the door steps (cross/open/close) of 'leg' missions: {len(rows)} from "
           f"{len({r['run'] for r in rows})} runs; recovered {sum(r['event'] == 'recovered' for r in rows)}, "
           f"censored {sum(r['event'] == 'censored' for r in rows)}")
@@ -309,12 +328,15 @@ def main():
     ok, tot = sum(v[0] for v in rates.values()), sum(v[1] for v in rates.values())
     rho = ok / tot
     print(f"\nreplan alternative: {ok:.0f} OK legs in {tot:.0f} leg-seconds = one OK leg per {1 / rho:.2f} s "
-          f"-> V - G = min({V_LEG_S:.0f}, {1 / rho:.2f}) = {worth_of(rho):.2f} s")
+          f"-> a replanning caller's V - G = min({V_LEG_S:.0f}, {1 / rho:.2f}) = {worth_of(rho):.2f} s; today's callers "
+          f"(no replan) V - G = {worth_of():.0f} s")
     kn = known(rows)
-    print("\npiecewise-constant hazard of OK recoveries (events / exposure, exact Poisson 95 % CI), and the rule's test:")
+    print("\npiecewise-constant hazard of OK recoveries (events / exposure, exact Poisson 95 % CI), and the rule's test "
+          "h·(V-G) for G = 0 and for a replanning caller:")
     for a, b, ev, ex, h, lo, hi in piecewise(kn):
-        print(f"  [{a:3},{b:3}) s: {ev:3} events / {ex:8.0f} s = {h:.2e}/s  [{lo:.2e}, {hi:.2e}]   h·(V-G) = {h * worth_of(rho):.2f}"
-              f"  [{lo * worth_of(rho):.2f}, {hi * worth_of(rho):.2f}]")
+        print(f"  [{a:3},{b:3}) s: {ev:3} events / {ex:8.0f} s = {h:.2e}/s  [{lo:.2e}, {hi:.2e}]   G=0: {h * worth_of():.2f}"
+              f" [{lo * worth_of():.2f}, {hi * worth_of():.2f}]   replan: {h * worth_of(rho):.2f}"
+              f" [{lo * worth_of(rho):.2f}, {hi * worth_of(rho):.2f}]")
     if "--fit" in sys.argv:
         print(f"\nmixture fits, event = recovered AND leg OK, n={len(kn)} known-status stalls, "
               f"events={sum(ok_event(r) for r in kn)}")
@@ -324,30 +346,46 @@ def main():
             print(f" K={K} BIC={bic:.1f} pi={pi!r} mean_s={means!r}")
             print(f"     x0={[float(v) for v in x]!r}")
             print("     h(t)/s: " + "  ".join(f"{t}s:{hazard(pi, means, t):.2e}" for t in (10, 30, 60, 90, 120, 300, 600)))
-            ts = t_star(pi, means, worth_of(rho))
-            tail_inf = t_star(pi, means[:-1] + [1e12], worth_of(rho))
-            no_tail = t_star([p / (1 - pi[-1]) for p in pi[:-1]], means[:-1], worth_of(rho)) if K > 1 else math.nan
-            print(f"     t*(V-G={worth_of(rho):.1f} s) = {ts:.1f} s;  slowest mean -> inf: {tail_inf:.1f} s;  "
-                  f"slowest component removed: {no_tail:.1f} s;  t*(V-G=600 s, i.e. G=0) = {t_star(pi, means, 600.0):.1f} s")
+            for label, w in (("G=0", worth_of()), ("replan", worth_of(rho))):
+                ts = t_star(pi, means, w)
+                tail_inf = t_star(pi, means[:-1] + [1e12], w)
+                no_tail = t_star([p / (1 - pi[-1]) for p in pi[:-1]], means[:-1], w) if K > 1 else math.nan
+                print(f"     {label:6} V-G={w:6.1f} s: t* = {ts:.1f} s;  slowest mean -> inf: {tail_inf:.1f} s;  "
+                      f"slowest component removed: {no_tail:.1f} s")
     if arg("--boot"):
-        # Cluster bootstrap over RUNS (stalls of one run are not independent): refit the K=4 mixture (warm start from the
-        # full-data fit given by --x0) and rho on each resample, append "seed  t*  rho  slow_mean" to --out.
+        # Cluster bootstrap over RUNS (stalls of one run are not independent): refit the K=4 mixture and rho on each
+        # resample (warm start from the full-data fit --x0; with --restarts R also R random starts, best likelihood
+        # wins) and write "seed  t*(G=0)  t*(replan, G=V-1/rho)  rho  slow_mean" to --out (TRUNCATED unless --append).
         import random
         x0 = [float(v) for v in arg("--x0").split(",")]
-        n, seed0 = int(arg("--boot")), int(arg("--seed", "0"))
+        n, seed0, restarts = int(arg("--boot")), int(arg("--seed", "0")), int(arg("--restarts", "0"))
         byrun = {}
         for r in kn: byrun.setdefault(r["run"], []).append(r)
         runs = sorted(set(byrun) | set(rates))
-        with open(arg("--out"), "a") as f:
+        with open(arg("--out"), "a" if "--append" in sys.argv else "w") as f:
             for b in range(seed0, seed0 + n):
                 rng = random.Random(b)
                 pick = [rng.choice(runs) for _ in runs]
                 sub = [r for u in pick for r in byrun.get(u, [])]
                 okb = sum(rates.get(u, (0, 0))[0] for u in pick); totb = sum(rates.get(u, (0, 0))[1] for u in pick)
-                pi, means, _, _ = mixture_fit(sub, lambda r: r["leg_status"] == "OK", 4, x0=x0, maxfev=6000)
+                fit = mixture_fit(sub, lambda r: r["leg_status"] == "OK", 4, x0=x0, maxfev=6000)
+                if restarts:
+                    alt = mixture_fit(sub, lambda r: r["leg_status"] == "OK", 4, starts=restarts)
+                    if alt[2] < fit[2] - 1e-6:
+                        print(f"  resample {b}: random restarts beat the warm start by {fit[2] - alt[2]:.3f} nats")
+                        fit = alt
+                pi, means = fit[0], fit[1]
                 rhob = okb / totb
-                f.write(f"{b}\t{t_star(pi, means, worth_of(rhob)):.1f}\t{rhob:.6f}\t{means[-1]:.1f}\n")
+                f.write(f"{b}\t{t_star(pi, means, worth_of()):.1f}\t{t_star(pi, means, worth_of(rhob)):.1f}\t{rhob:.6f}"
+                        f"\t{means[-1]:.1f}\n")
                 f.flush()
+    if arg("--summary"):
+        # Percentile intervals of a --boot file.
+        cols = list(zip(*[[float(x) for x in line.split()] for line in open(arg("--summary"))]))
+        q = lambda v, p: sorted(v)[min(len(v) - 1, int(p * len(v)))]
+        for name, i in (("t*(G=0)", 1), ("t*(replan)", 2), ("1/rho", 3), ("slow mean", 4)):
+            v = [1.0 / x for x in cols[i]] if name == "1/rho" else list(cols[i])
+            print(f"  {name:11} n={len(v)} median {q(v, .5):.1f}  95 % [{q(v, .025):.1f}, {q(v, .975):.1f}]")
 
 
 if __name__ == "__main__":

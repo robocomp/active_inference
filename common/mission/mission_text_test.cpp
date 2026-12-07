@@ -88,6 +88,23 @@ int main()
         CHECK(again.has_value() and again.value() == from_json.value());
     }
 
+    // ── `replan` (CD2 round 2): the caller's replan time, a mission header; absent by default ──────────────────────
+    {
+        const auto m = parse_text("mission \"leg 1\"\nreplan 73.09s\n  cross door_19\n");
+        CHECK(m.has_value() and m->replan_s == 73.09);
+        if (m.has_value())
+        {
+            CHECK(parse_text(print_text(*m)) == *m);
+            CHECK(decode_json(encode_json(*m)) == *m);
+            CHECK(encode_json(*m).find("\"replan_s\":73.09") != std::string::npos);
+        }
+        const auto none = parse_text("mission \"leg 1\"\n  cross door_19\n");
+        CHECK(none.has_value() and not none->replan_s.has_value());
+        CHECK(not parse_text("mission\nreplan 0s\n  stop\n").has_value());
+        CHECK(not parse_text("mission\nreplan 5m\n  stop\n").has_value());
+        CHECK(not decode_json(R"({"v":1,"replan_s":-1,"steps":[{"id":"1","op":"stop"}]})").has_value());
+    }
+
     // ── Every op in the registry survives print → parse and JSON, and the two agree ─────────────────────────────
     {
         const char* all = R"(mission "every op"

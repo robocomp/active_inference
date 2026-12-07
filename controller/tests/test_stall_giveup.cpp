@@ -1,7 +1,12 @@
-// test_stall_giveup.cpp — the stalled-door-step give-up rule (src/stall_giveup.h, CD2 + round 1).
+// test_stall_giveup.cpp — the stalled-door-step give-up rule (src/stall_giveup.h, CD2 + rounds 1-2).
 // Build + run (from controller/; header-only, no Qt/DSR):
-//   g++ -std=c++23 -O2 -Wall -Wextra -Isrc tests/test_stall_giveup.cpp -o <out> && <out> [stalls.tsv]
-// stalls.tsv = tools/stall_hazard.py <crossing_root> --tsv stalls.tsv (the recorded history; optional, IN-SAMPLE replay).
+//   g++ -std=c++23 -O2 -Wall -Wextra -Isrc -I../common tests/test_stall_giveup.cpp -o <out> && <out> [stalls.tsv legs.tsv]
+// stalls.tsv / legs.tsv = tools/stall_hazard.py <crossing_root> --tsv stalls.tsv --legs legs.tsv (the recorded history;
+// optional, IN-SAMPLE replay).
+//
+// THE STAKE (round 2, N1) is the CALLER's: a mission without `replan` (every caller today: the runners end the tour on a
+// failed leg) has G = 0, stake V = 600 s; a mission with `replan 73.09s` (a future replanning runner, replan_s = 1/ρ)
+// has stake min(V, replan_s). Sections B and C run the rule at BOTH stakes.
 //
 // What is checked, and against what:
 //  A. the clock, the domain (review C1), the hazard's numerics;
@@ -13,9 +18,11 @@
 //     plus a cycle-by-cycle Monte Carlo through the real StallClock + check() that must agree with the exact value
 //     within its own confidence interval (the clock path computes what the integral says);
 //  D. the integration path (review I5): the real mission Interpreter + a host whose poll() calls rc::stall::check exactly
-//     as MissionHost::poll does — a stalled leg ends "mission 'leg 1': failed at step 1: deadlock: …", and explore /
-//     look missions (budget 15 s, 90 s, 300 s) never fail by give-up;
-//  E. the IN-SAMPLE replay of the recorded history.
+//     as MissionHost::poll does — a stalled leg ends "mission 'leg 1': failed at step 1: deadlock: …" (the runners grep
+//     the failure and END THE TOUR; none replans), a mission's `replan` sets the stake, a `deadlock:` outcome is NOT
+//     retried by retry=2 (round 2, N2) while an ordinary failure still is, and explore / look missions (budget 15 s,
+//     90 s, 300 s) never fail by give-up;
+//  E. the IN-SAMPLE replay of the recorded history, at both stakes, with the later legs a truncated tour loses (N4).
 #include <charconv>
 #include <clocale>
 #include <cmath>
@@ -26,6 +33,8 @@
 #include <print>
 #include <random>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "../src/stall_giveup.h"
@@ -156,7 +165,7 @@ static double run_cycles(double T, double D, double stake)
         if (t >= T and T < D) return stake - T;
         if (t >= D) return -D;
         clock.observe(t < 30.0 ? Cause::PassageWaiting : Cause::NoTarget, "2:cross room_2", "waiting", t0 + ms);
-        if (check(clock, "leg 1", "cross", "2:cross room_2", t0 + ms).has_value()) return -t;
+        if (check(clock, "leg 1", "cross", "2:cross room_2", t0 + ms, Hazard::measured(), stake).has_value()) return -t;
     }
 }
 
@@ -168,15 +177,24 @@ struct LegHost final : rc::mission::Host
     std::uint64_t now = 0;
     double until_after_s = 1e9;   // an explore's `until` holds after this long
     std::uint64_t started_ms = 0;
+    std::optional<std::string> ordinary_failure;   // fail the first poll of every attempt with this (not a give-up)
+    int starts = 0;
+    bool fresh = false;
     std::optional<std::string> start(const rc::mission::Step &) override
     {
         started_ms = now;
+        ++starts;
+        fresh = true;
         return std::nullopt;
     }
     rc::mission::LeafStatus poll(const rc::mission::Step &leaf) override
     {
-        const std::string prog = interp->progress();   // exactly MissionHost::poll
-        if (const auto d = check(*clock, interp->title(), leaf.op, prog.substr(0, prog.find('|')), now); d.has_value())
+        if (ordinary_failure.has_value() and std::exchange(fresh, false))
+            return {.state = rc::mission::LeafState::Failed, .detail = *ordinary_failure};
+        const std::string prog = interp->progress();   // exactly MissionHost::poll, the caller's stake included
+        if (const auto d = check(*clock, interp->title(), leaf.op, prog.substr(0, prog.find('|')), now, Hazard::measured(),
+                                 at_stake_s(interp->replan_s()));
+            d.has_value())
         {
             clock->reset();
             return {.state = rc::mission::LeafState::Failed, .detail = d->reason};
@@ -199,8 +217,10 @@ struct MissionRun
     std::vector<std::string> events;
     std::string status;
     double seconds = 0.0;
+    int starts = 0;   // leaf starts (a retry starts the leaf again)
 };
-static MissionRun run_mission(const std::string &text, double until_after_s = 1e9, double max_s = 1200.0)
+static MissionRun run_mission(const std::string &text, double until_after_s = 1e9, double max_s = 1200.0,
+                              std::optional<std::string> ordinary_failure = std::nullopt)
 {
     MissionRun out;
     auto m = rc::mission::parse_text(text);
@@ -215,6 +235,7 @@ static MissionRun run_mission(const std::string &text, double until_after_s = 1e
     host.interp = &in;
     host.clock = &clock;
     host.until_after_s = until_after_s;
+    host.ordinary_failure = std::move(ordinary_failure);
     std::uint64_t now = 1'000'000;
     host.now = now;
     host.started_ms = now;   // an `until` is checked before its step starts
@@ -237,6 +258,7 @@ static MissionRun run_mission(const std::string &text, double until_after_s = 1e
     for (auto &e : in.take_events()) out.events.push_back(std::move(e));
     out.status = in.status();
     out.seconds = double(now - 1'000'000) / 1000.0;
+    out.starts = host.starts;
     return out;
 }
 static bool any_has(const std::vector<std::string> &v, const std::string &s)
@@ -248,7 +270,8 @@ int main(int argc, char **argv)
 {
     std::setlocale(LC_ALL, "");   // agents run under es_ES: the replay's from_chars must not care
     const Hazard H = Hazard::measured();
-    const double stake = at_stake_s();
+    const double stake = at_stake_s();                               // today's callers: no replan, G = 0
+    const double stake_r = at_stake_s(kReplanSecondsPerSuccess);     // a replanning caller at replan_s = 1/ρ
     const double D = kLegValueS;   // the runners' leg timeout: the end of every leg that does not end itself
 
     // ── A. clock, domain, numerics ──────────────────────────────────────────────────────────────────────────────────
@@ -261,7 +284,9 @@ int main(int argc, char **argv)
     check(not in_domain("leg 1", "explore") and not in_domain("look1", "cross") and not in_domain("lookround2", "explore") and
               not in_domain("chat", "cross") and not in_domain("leg 1", "go_to") and not in_domain("leg 1", "approach"),
           "explore / look / chat / go_to / approach are out (C1)");
-    check(stake == std::min(kLegValueS, kReplanSecondsPerSuccess), "V - G = min(V, 1/rho)");
+    check(stake == kLegValueS, "no replanning caller: G = 0, the stake is the leg's V (N1)");
+    check(stake_r == kReplanSecondsPerSuccess and at_stake_s(5000.0) == kLegValueS,
+          "a replanning caller: V - G = min(V, replan_s), G floored at 0");
     {
         double w = 0.0;
         for (const auto &c : H.c) w += c.weight;
@@ -292,49 +317,61 @@ int main(int argc, char **argv)
         check(not k.age_s(30000).has_value(), "no mission, no stall");
     }
 
-    // ── B. the rule against the independent oracle ─────────────────────────────────────────────────────────────────
-    const double t_rule = give_up_age(H, stake, D);
+    // ── B. the rule against the independent oracle, at both stakes ─────────────────────────────────────────────────
+    const double t_rule = give_up_age(H, stake, D), t_rule_r = give_up_age(H, stake_r, D);
+    for (const auto &[stk, tr_age, who] : {std::tuple{stake, t_rule, "no replan (G = 0)"}, std::tuple{stake_r, t_rule_r, "replan_s = 1/rho"}})
     {
-        const auto o = oracle(of(H, "measured"), stake, D);
-        std::println("rule: V - G = {:.2f} s -> gives up after {:.1f} s of no eligible action; independent oracle: {:.1f} s",
-                     stake, t_rule, o.s_star);
-        check(std::abs(t_rule - o.s_star) <= 0.2, "under its own model the rule stops where the independent oracle does");
+        const auto o = oracle(of(H, "measured"), stk, D);
+        std::println("rule, {}: V - G = {:.2f} s -> gives up after {:.1f} s of no eligible action; independent oracle: {:.1f} s",
+                     who, stk, tr_age, o.s_star);
+        check(std::abs(tr_age - o.s_star) <= 0.2, std::format("{}: under its own model the rule stops where the independent oracle does", who));
         bool early = false;   // bite: never give up while the oracle says continuing still pays
-        for (double t = 0.0; t < o.s_star - 0.2; t += 0.5) early = early or decide(t, H, stake).give_up;
-        check(not early, "the rule never gives up while the fast components still pay (oracle-checked, not a window)");
+        for (double t = 0.0; t < o.s_star - 0.2; t += 0.5) early = early or decide(t, H, stk).give_up;
+        check(not early, std::format("{}: the rule never gives up while the fast components still pay (oracle-checked)", who));
         bool same = true;     // the myopic test h·stake < 1 agrees for this DFR model
         for (double t = 0.0; t < 300.0; t += 0.5)
-            if (std::abs(H(t) * stake - 1.0) > 0.01) same = same and (decide(t, H, stake).give_up == (H(t) * stake < 1.0));
-        check(same, "for a DFR hazard the look-ahead equals the one-step rule");
+            if (std::abs(H(t) * stk - 1.0) > 0.01) same = same and (decide(t, H, stk).give_up == (H(t) * stk < 1.0));
+        check(same, std::format("{}: for a DFR hazard the look-ahead equals the one-step rule", who));
     }
-    // Other SHAPES as the rule's own model: the look-ahead must still be the optimal stopping rule.
-    for (const auto &[hz, expect_never] : std::vector<std::pair<AnyHazard, bool>>{
-             {weibull(2.0, 60.0), true},      // rising, E[T] = 53 s < stake: waiting only gets better
-             {weibull(2.0, 100.0), false},    // rising, E[T] = 89 s > stake: the oracle quits at once
-             {lognormal(120.0, 0.5), false},  // low hazard first, a bump at ~2-3 min, then falling
-             {lognormal(40.0, 0.8), false}})
-    {
-        const double horizon = 1e4;   // no deadline: the rule's own model has none
-        const auto o = oracle(hz, stake, horizon);
-        const double g = give_up_age(hz, stake, horizon - 1.0);
-        const bool oracle_never = o.s_star >= horizon - 0.05;
-        std::println("  rule model {:<28}: rule gives up at {:>7.1f} s, oracle {:>7.1f} s; myopic h(0)·stake = {:.3f}", hz.name, g,
-                     oracle_never ? INFINITY : o.s_star, hz(0.0) * stake);
-        if (expect_never)
-            check(std::isinf(g) and oracle_never,
-                  std::format("{}: a hazard rising past 1/stake never gives up (the one-step rule would quit at t=0)", hz.name));
-        else
-            check(std::abs((std::isinf(g) ? horizon : g) - o.s_star) <= 0.3,
-                  std::format("{}: the look-ahead stops where the independent oracle does", hz.name));
-    }
+    check(t_rule > t_rule_r, "a caller that replans is less patient than one that does not");
+    // Other SHAPES as the rule's own model: the look-ahead must still be the optimal stopping rule, at both stakes.
+    for (const double stk : {stake_r, stake})
+        for (const auto &[hz, expect_never] : std::vector<std::pair<AnyHazard, bool>>{
+                 {weibull(2.0, 60.0), true},      // rising, E[T] = 53 s < both stakes: waiting only gets better
+                 {weibull(2.0, 100.0), false},    // rising, E[T] = 89 s: > 73 s (the oracle quits at once), < 600 s
+                 {lognormal(120.0, 0.5), false},  // low hazard first, a bump at ~2-3 min, then falling
+                 {lognormal(40.0, 0.8), false}})
+        {
+            const double horizon = 1e4;   // no deadline: the rule's own model has none
+            const auto o = oracle(hz, stk, horizon);
+            const double g = give_up_age(hz, stk, horizon - 1.0);
+            const bool oracle_never = o.s_star >= horizon - 0.05;
+            std::println("  stake {:5.1f} s, rule model {:<28}: rule gives up at {:>7.1f} s, oracle {:>7.1f} s; myopic h(0)·stake = {:.3f}",
+                         stk, hz.name, g, oracle_never ? INFINITY : o.s_star, hz(0.0) * stk);
+            if (expect_never)
+                check(std::isinf(g) and oracle_never,
+                      std::format("{} @ {:.0f} s: a hazard rising past 1/stake never gives up (the one-step rule would quit at t=0)", hz.name, stk));
+            else
+            {
+                // Same age, or a numerical PLATEAU: once S < 1e-6 the oracle's J is flat to its 1e-9 tie tolerance and
+                // its last arg-max runs to the horizon; then the rule must lose nothing (regret against J*).
+                const double gg = std::isinf(g) ? horizon : g;
+                const bool same_age = std::abs(gg - o.s_star) <= 0.3;
+                const bool plateau = std::exp(hz.log_survival(std::min(gg, o.s_star))) < 1e-6 and o.j_star - o.at(gg) <= 1e-6;
+                check(same_age or plateau, std::format("{} @ {:.0f} s: the look-ahead stops where the independent oracle does "
+                                                       "(or on its flat tail, regret 0)", hz.name, stk));
+            }
+        }
     {
         const auto w = weibull(2.0, 60.0);
-        check(not decide(1.0, w, stake).give_up and w(1.0) * stake < 1.0,
+        check(not decide(1.0, w, stake_r).give_up and w(1.0) * stake_r < 1.0,
               "a rising hazard makes the rule WAIT where the one-step rule h·stake < 1 would quit");
     }
 
     // ── C. misspecified truths: the measured rule (t_rule) against each truth's oracle ─────────────────────────────
-    std::println("\nmisspecified truths (rule = measured hazard, stops at {:.1f} s); per 1000 stalls; D = {} s:", t_rule, D);
+    for (const auto &[stake, t_rule, who] : {std::tuple{stake, t_rule, "no replan (G = 0)"}, std::tuple{stake_r, t_rule_r, "replan_s = 1/rho"}})
+    {
+    std::println("\nmisspecified truths, {} (rule = measured hazard, stops at {:.1f} s); per 1000 stalls; D = {} s:", who, t_rule, D);
     std::println("  {:<30} {:>9} {:>11} {:>13} {:>10} {:>16} {:>12}   MC(clock) vs exact", "truth", "oracle_t*", "regret_s",
                  "rule-never_s", "good_lost", "stalled_s_saved", "P(T>t_rule)");
     for (const auto &tr : {of(H, "measured"), proportional(H, 2.0), proportional(H, 0.5), of(H.scaled(2.0), "time-scale x2"),
@@ -362,8 +399,9 @@ int main(int argc, char **argv)
                      mean, exact, se);
         // The clock path (100 ms cycles; the give-up lands on the first cycle at or past t_rule — < 0.1 s late, which
         // costs at most 0.1·P(T > t_rule) per stall) computes what the integral says.
-        check(std::abs(mean - exact) <= 4.0 * se + 0.1 * S_r, std::format("{}: the clock path reproduces the exact value", tr.name));
+        check(std::abs(mean - exact) <= 4.0 * se + 0.1 * S_r, std::format("{} @ {:.0f} s: the clock path reproduces the exact value", tr.name, stake));
         if (tr.name == "measured") check(regret <= 0.01, "measured truth: the rule's regret is nil (to the 0.1 s grid)");
+    }
     }
 
     // ── D. the integration path, real interpreter (review I5 + C1) ─────────────────────────────────────────────────
@@ -376,6 +414,30 @@ int main(int argc, char **argv)
               "a stalled leg ends \"mission 'leg 1': failed at step 1: deadlock: …\" (what the runners grep)");
         check(std::abs(leg.seconds - t_rule) <= 0.5, "…at the rule's age, through the real interpreter");
         check(leg.status.find('|', std::string("failed|1|").size()) == std::string::npos, "no '|' inside the outcome");
+        check(not any_has(leg.events, "replan"), "the outcome claims nothing about what the caller does next (N1)");
+
+        // N1: the caller's stake travels with the mission.
+        const auto rep = run_mission("mission \"leg 1\"\nreplan 73.09s\n  open room_2\n  cross room_2\n");
+        std::println("leg 1 with `replan 73.09s`: {} after {:.1f} s", rep.status, rep.seconds);
+        check(rep.status.starts_with("failed|1|deadlock: ") and std::abs(rep.seconds - t_rule_r) <= 0.5,
+              "a mission that says it replans gives up at the replanning age");
+
+        // N2: a give-up is NOT retried: retry=2 does not triple the wait.
+        const auto rt = run_mission("mission \"leg 3\"\n  cross room_2 retry=2\n  close room_1\n");
+        std::println("leg 3 (cross retry=2, never offered): {} after {:.1f} s, {} leaf start(s)", rt.status, rt.seconds, rt.starts);
+        check(rt.status.starts_with("failed|1|deadlock: ") and std::abs(rt.seconds - t_rule) <= 0.5 and rt.starts == 1 and
+                  not any_has(rt.events, "retry"),
+              "a deadlock: outcome is not retried: one attempt, failed at the rule's age (N2)");
+        const auto sk = run_mission("mission \"leg 4\"\n  open room_2 on_fail=skip\n  cross room_2 retry=2\n");
+        std::println("leg 4 (open on_fail=skip, cross retry=2): {} after {:.1f} s", sk.status, sk.seconds);
+        check(any_has(sk.events, "step 1:open room_2: skipped after deadlock: ") and sk.status.starts_with("failed|2|deadlock: ") and
+                  std::abs(sk.seconds - 2.0 * t_rule) <= 1.0,
+              "a step whose on_fail is skip is skipped on a give-up; the next step gets its own clock (N2)");
+        const auto ord = run_mission("mission \"leg 5\"\n  cross room_2 retry=2\n", 1e9, 1200.0, "blocked: no passage");
+        std::println("leg 5 (cross retry=2, an ORDINARY failure every attempt): {} after {:.1f} s, {} leaf starts", ord.status,
+                     ord.seconds, ord.starts);
+        check(ord.starts == 3 and any_has(ord.events, "retry 3/3 after blocked") and ord.status.starts_with("failed|1|blocked"),
+              "an ordinary failure is still retried (retry=2 = 3 attempts)");
 
         // gold_tour's leg: explore (until holds after 100 s — longer than t_rule, all of it NO TARGET), then cross.
         const auto gold = run_mission("mission \"leg 2\"\n  explore room_1 until=explored(room_1)>=0.9 budget_s=300s\n"
@@ -428,41 +490,80 @@ int main(int argc, char **argv)
             if (not legs.contains(key)) order.push_back(key);
             legs[key].push_back({d, a[6] == "recovered", a[8]});
         }
-        int stalls = 0, given = 0, good_lost = 0;
-        double stalled = 0.0, saved = 0.0;
-        std::vector<std::string> lost_names;
-        for (const auto &key : order)
+        // All legs of every run, in tour order (N4): a good leg lost also cuts off every later leg of its tour.
+        std::map<std::string, std::vector<std::pair<std::string, std::string>>> tours;   // run -> (mission, status)
+        if (argc > 2)
         {
-            bool gone = false;
-            for (const auto &s : legs[key])
+            std::ifstream g(argv[2]);
+            std::getline(g, line);   // run mission status
+            while (std::getline(g, line))
             {
-                ++stalls;
-                stalled += s.dur;
-                if (gone)
+                const auto t1 = line.find('\t'), t2 = line.find('\t', t1 + 1);
+                if (t1 == std::string::npos or t2 == std::string::npos) continue;
+                tours[line.substr(0, t1)].push_back({line.substr(t1 + 1, t2 - t1 - 1), line.substr(t2 + 1)});
+            }
+        }
+        for (const auto &[stake, t_rule, who] : {std::tuple{stake, t_rule, "no replan (G = 0)"}, std::tuple{stake_r, t_rule_r, "replan_s = 1/rho"}})
+        {
+            int stalls = 0, given = 0, good_lost = 0, later_ok_lost = 0;
+            double stalled = 0.0, saved = 0.0, cut_off = 0.0;
+            std::vector<std::string> lost_names;
+            std::map<std::string, bool> truncated;   // runs whose tour a lost good leg ended
+            for (const auto &key : order)
+            {
+                const std::string run = key.substr(0, key.find('/'));
+                if (truncated[run])   // this leg never runs: counted in later_ok_lost, its stalls are not "saved"
                 {
-                    saved += s.dur;   // after a give-up the leg's later stalls never happen
+                    for (const auto &s : legs[key]) ++stalls, stalled += s.dur, cut_off += s.dur;
                     continue;
                 }
-                if (s.dur > t_rule)
+                bool gone = false;
+                for (const auto &s : legs[key])
                 {
-                    gone = true;
-                    ++given;
-                    saved += s.dur - t_rule;
-                    // A GOOD LEG LOST = this stall would have recovered and the leg ended OK. A stall the mission ended
-                    // anyway (a failed close step after a good crossing, a timeout) only ends sooner.
-                    if (s.recovered and s.status == "OK")
+                    ++stalls;
+                    stalled += s.dur;
+                    if (gone)
                     {
-                        ++good_lost;
-                        lost_names.push_back(std::format("{} ({:.0f} s)", key, s.dur));
+                        saved += s.dur;   // after a give-up the leg's later stalls never happen
+                        continue;
+                    }
+                    if (s.dur > t_rule)
+                    {
+                        gone = true;
+                        ++given;
+                        saved += s.dur - t_rule;
+                        // A GOOD LEG LOST = this stall would have recovered and the leg ended OK. A stall the mission
+                        // ended anyway (a failed close step after a good crossing, a timeout) only ends sooner.
+                        if (s.recovered and s.status == "OK")
+                        {
+                            ++good_lost;
+                            // …and the runner then ENDS THE TOUR: every later OK leg of that run is lost too.
+                            truncated[run] = true;
+                            const std::string mission = key.substr(key.find('/') + 1);
+                            int later = 0;
+                            if (const auto it = tours.find(run); it != tours.end())
+                            {
+                                // after the LAST leg of that name (warm_start re-issues a leg under the same number)
+                                const auto &v = it->second;
+                                const auto last = std::ranges::find_last_if(v, [&](const auto &e) { return e.first == mission; });
+                                if (not last.empty())
+                                    later = int(std::ranges::count_if(std::ranges::subrange(std::next(last.begin()), v.end()),
+                                                                      [](const auto &e) { return e.second == "OK"; }));
+                            }
+                            later_ok_lost += later;
+                            lost_names.push_back(std::format("{} ({:.0f} s, +{} later OK legs)", key, s.dur, later));
+                        }
                     }
                 }
             }
+            std::println("\nhistory replay (IN-SAMPLE), {}, give-up at {:.1f} s: {} door-step stalls in {} legs; the rule gives up "
+                         "{} legs, {} of them legs that ended OK (= tours truncated), +{} later OK legs of those tours never run; "
+                         "stalled time saved {:.0f} s of {:.0f} s ({:.1f} %; the cut-off legs' {:.0f} s of stalls not counted)",
+                         who, t_rule, stalls, order.size(), given, good_lost, later_ok_lost, saved, stalled,
+                         100.0 * saved / std::max(stalled, 1.0), cut_off);
+            for (const auto &n : lost_names) std::println("  good leg lost: {}", n);
         }
-        std::println("\nhistory replay (IN-SAMPLE): {} door-step stalls in {} legs; the rule gives up {} legs, {} of them legs "
-                     "that ended OK; stalled time saved {:.0f} s of {:.0f} s ({:.1f} %)",
-                     stalls, order.size(), given, good_lost, saved, stalled, 100.0 * saved / std::max(stalled, 1.0));
-        for (const auto &n : lost_names) std::println("  good leg lost: {}", n);
-        check(stalls > 0, "the history file was read");
+        check(not order.empty(), "the history file was read");
     }
 
     std::println("\n{} checks, {} failures", checks, failures);
