@@ -13,12 +13,22 @@
  *   - the mean δ̄ is a BIAS: compensate it, p ← p + δ̄·u(p − camera) (lag_shift);
  *   - what we do NOT know of the lag is a VARIANCE (review N4): the jitter τ about a run's mean, and the run's mean itself, which
  *     moves between runs (sd 4.3 ms over bedpilot3's four) — a lag we cannot tell for the next run is not a bias to subtract.
- *     The timing variance is τ_eff² = τ² + var(δ̄_run) (kZedMaskTimingStdS). ⚠ Staged as a FRESH common-mode, as the ruling
- *     states: the run's share is really persistent within a run (ρ = 1 between its frames), so a long parked run of frames
- *     over-counts it; it matters only while moving (it multiplies u), where consecutive frames see different u.
+ *     The per-frame timing variance is τ_eff² = τ² + var(δ̄_run) (kZedMaskTimingStdS). The two shares are staged DIFFERENTLY
+ *     in the update (BB2 round 3, review I-C): the jitter τ is the fresh common-mode (re-drawn every frame); the run share is ONE
+ *     draw per run with loading −u_k on frame k, which does not average down over a run's frames — staged as a variance that
+ *     only GROWS on the persistent camera bias b_cam (run_share_vars → FrameLatents::run_cam: the engine adds the excess of
+ *     σ_run²‖u_k‖² over what it already carries, isotropic on the centre). Round 2 staged it fresh, which was OVER-confident
+ *     when u is steady (an in-place spin, a straight drive: N frames averaged it to σ_run²u uᵀ/N; ~1.2 cm left out on the bed
+ *     spin). ⚠ FLAGGED, the exact form is a scalar persistent latent e_run with loading −u_k (one more engine latent); the
+ *     non-averaging growth is its conservative stand-in: isotropic (≥ σ_run²u uᵀ in every direction) and ratcheted to the
+ *     largest ‖u‖ so far (≥ every frame's share), i.e. never over-confident, up to ×(‖u‖max/‖u‖)² under-confident.
+ *     The birth weight, a per-frame quantity, reads the per-frame marginal τ_eff.
  *   - the timing common-mode is the full rank-one block Var(centre) = τ_eff²·u uᵀ in (cx, cy) (review N2: the per-axis marginals
- *     made the weight depend on the room's orientation), Var(yaw) = τ_eff²ω² (staged on its own, as the ruling gives it — the
- *     centre–yaw cross terms of the same δ are left out, flagged), Var(size) = 0 from timing. The only motion term on extent is exposure blur, (dot_d·T_exp)²/12:
+ *     made the weight depend on the room's orientation), Var(yaw) = τ_eff²ω² (staged on its own, as the ruling gives it), Var(size)
+ *     = 0 from timing. ⚠ FLAGGED (review m3): the centre–yaw cross terms of the same δ are an OMISSION, not a bound — the true
+ *     block is τ²[u; ω][u; ω]ᵀ, the staged one blockdiag(τ²u uᵀ, τ²ω²), their difference indefinite: along a direction where
+ *     a·u and b·ω share a sign the staged variance is down to ½ of the true one (up to ×2 under). A PSD bound needing no engine
+ *     term is 2·blockdiag; the exact form a 3×3 fresh block. The only motion term on extent is exposure blur, (dot_d·T_exp)²/12:
  *     common_mode_vars takes it as `blur_var`. The fitter passes 0, flagged: the retina publishes only the SUM of its blur and
  *     its own (unmeasured, σ_t = 10 ms) timing jitter as motion_var, so routing motion_var would bring back a second timing
  *     model; Webots renders no blur, and on the ZED at T_exp of a few ms it is ≤ 1 mm at 0.5 m/s, far under the 2.9 cm boundary
@@ -47,9 +57,9 @@ namespace rc::motion_cm
 
 // The ZED mask timing error relative to the localisation pose (see the header): mean lag and zero-mean jitter, seconds.
 inline constexpr float kZedMaskLagS       = 0.0075f;   // δ̄, pooled
-inline constexpr float kZedMaskJitterS    = 0.0054f;   // τ, about a run's mean (reported; the model reads kZedMaskTimingStdS)
-inline constexpr float kZedMaskLagRunStdS = 0.0043f;   // sd of the run means δ̄_run
-// τ_eff = (τ² + var(δ̄_run))^½: the whole timing uncertainty the fresh common-mode carries (6.9 ms from the rounded parts; the
+inline constexpr float kZedMaskJitterS    = 0.0054f;   // τ, about a run's mean: the update's FRESH share (round 3)
+inline constexpr float kZedMaskLagRunStdS = 0.0043f;   // sd of the run means δ̄_run: the update's PERSISTENT share (round 3)
+// τ_eff = (τ² + var(δ̄_run))^½: the whole per-frame timing uncertainty (the birth weight's) (6.9 ms from the rounded parts; the
 // script's unrounded 7.0 ms).
 inline const float kZedMaskTimingStdS = std::sqrt(kZedMaskJitterS * kZedMaskJitterS + kZedMaskLagRunStdS * kZedMaskLagRunStdS);
 
@@ -86,17 +96,31 @@ inline Vars common_mode_vars(const Twist& t, const Eigen::Vector3f& c, float jit
 
 // The share of a frame's position information the timing common-mode leaves, relative to the same frame taken still. A frame of
 // N points whose shared error has covariance s·I carries, as N grows, information (s·I)⁻¹; the rank-one timing block M = τ²u uᵀ
-// makes it (s·I + M)⁻¹. Relative to still, s·(s·I + M)⁻¹ has eigenvalue 1 across u and s/(s + τ²‖u‖²) along it; the frame's
-// share is their mean, ½(1 + s/(s + m)), m = tr M = τ²‖u‖² ∈ (½, 1]: exactly 1 still, smooth in speed, range and bearing, and
-// independent of how the room's axes are turned (review N2 — the per-axis form was not). It never falls below ½: timing blurs the
-// centre along the motion only, and the frame still fixes it across. s ≤ 0 (no static shared error staged) ⇒ the limit s → 0⁺,
-// ½ when moving, 1 still: a degenerate-input guard, not a threshold.
+// makes it (s·I + M)⁻¹. Relative to still, s·(s·I + M)⁻¹ has eigenvalue 1 across u and s/(s + τ²‖u‖²) along it.
+// A CHOICE (review m2), not "the" information share: the weight is the normalised TRACE of that ratio over the CENTRE block,
+// ½(1 + s/(s + m)), m = tr M = τ²‖u‖², because birth's association is on (cx, cy) — the centre is what a birth look must fix.
+// Yaw is left out (association does not read it). The determinant form, s/(s + m) here, is rejected: it counts the one blurred
+// direction as the whole frame lost, so a fast pass would weigh nearly 0 although it still fixes the centre across the motion.
+// The ½ MINIMUM is the count of the two centre DOFs: timing is rank one, it can take at most one of the two (the one along u),
+// and the trace over two DOFs keeps the other's 1. So the weight lies in (½, 1]: exactly 1 still, smooth in speed, range and
+// bearing, and independent of how the room's axes are turned (review N2 — the per-axis form was not). s ≤ 0 (no static shared
+// error staged) ⇒ the limit s → 0⁺, ½ when moving, 1 still: a degenerate-input guard, not a threshold.
 inline float frame_information_fraction(float static_var, const Vars& m)
 {
     const float tr = std::max(0.0f, m.pos_x) + std::max(0.0f, m.pos_y);
     if (tr == 0.0f) return 1.0f;
     if (not (static_var > 0.0f)) return 0.5f;
     return 0.5f * (1.0f + static_var / (static_var + tr));
+}
+
+// The run-persistent share of the lag (review I-C): its variance at a frame whose object centre sits at c — σ_run²‖u(c)‖² on the
+// centre (isotropic, see the header), σ_run²ω² on yaw. Exactly 0 at zero twist.
+struct RunVars { float pos = 0.0f, yaw = 0.0f; };
+inline RunVars run_share_vars(const Twist& t, const Eigen::Vector3f& c, float run_std_s)
+{
+    const Eigen::Vector3f u = point_rate(t, c);
+    const float r2 = run_std_s * run_std_s;
+    return {r2 * (u.x() * u.x() + u.y() * u.y()), r2 * t.wz * t.wz};
 }
 
 }   // namespace rc::motion_cm

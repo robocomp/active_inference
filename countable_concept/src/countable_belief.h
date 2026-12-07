@@ -491,6 +491,7 @@ struct CountableFrame
     std::array<float, 6> fresh_cam{};
     float fresh_cam_xy = 0.0f;           // BB2 r2 (N2): cov(cx, cy) of fresh_cam — the timing block is rank one (0 = diagonal)
     std::array<float, 6> fresh_L{};
+    std::array<float, 6> run_cam{};      // BB2 r3 (I-C): the camera lag's run share — FrameLatents::run_cam (non-averaging on b_cam)
     // The persistent path's ray-set (spec 7c.8 a0): every return whose ray crosses the select box, with its persistent label m
     // and the set's Σq (rc::lidar_select::select_rays_beam; the caller sets sigma_s = model_sigma_m). READ ONLY WHEN
     // params.persistent, in place of `lidar` / `lidar_extra` (which the flag-off path and the instruments keep reading). The

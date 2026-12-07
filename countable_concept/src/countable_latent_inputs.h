@@ -9,7 +9,14 @@
  *              camera's detector, and nothing measured its shared error yet.
  *   Neither has the range growth or the obliquity yaw term, nor the pose chain: the chain's share is the latent e, whose
  *   marginal Σ_pose stage_persistent stages separately — adding it here as well would count it twice.
- *   fresh             = the ego-motion variances (the measured timing common-mode, countable_motion.h), re-drawn every frame.
+ *   fresh             = the CAMERA's ego-motion variances (the measured ZED mask timing jitter, countable_motion.h), re-drawn every
+ *                       frame;
+ *   fresh_L           = the LiDAR's: ZERO (BB2 round 3, review I-D). The Helios rays are registered at their own sweep stamp (FX2);
+ *                       the ZED mask timing is the wrong sensor's error, and the LiDAR's own registration timing is UNMEASURED.
+ *                       ⚠ FLAGGED: 0 until it is measured (an omission, so the LiDAR channel is not down-weighted by motion);
+ *   run_cam           = the run-persistent share of the camera lag (BB2 round 3, review I-C): ONE draw per run with loading −u_k,
+ *                       which does not average down over a run's frames, staged by the engine as a non-averaging growth of the
+ *                       camera bias latent b_cam (FrameLatents::run_cam), not as fresh noise.
  *
  * The frame's view (range, obliquity, chain variance) is passed in on purpose: it is what the fitter holds when it stages
  * the latents, and latent_inputs_test checks that none of it leaks into the marginals.
@@ -23,6 +30,8 @@ namespace rc {
 struct LatentInputs
 {
     std::array<float, 6> sig2_cam{}, sig2_L{}, fresh{};
+    std::array<float, 6> fresh_L{};   // the LiDAR's fresh block: 0, its timing unmeasured (I-D, flagged)
+    std::array<float, 6> run_cam{};   // the run-persistent lag share's variance at this frame (I-C): σ_run²‖u‖² on cx, cy; σ_run²ω² on yaw
     float fresh_xy = 0.0f;   // BB2 r2 (N2): cov(cx, cy) of the fresh timing block (rank one, τ²·u_x·u_y)
 };
 
@@ -48,6 +57,7 @@ struct LatentView
     float mot_pos_var_xx = 0.0f, mot_pos_var_yy = 0.0f;   // ego-motion (fresh) variances: centre x, y
     float mot_pos_cov_xy = 0.0f;                          // and their covariance: the timing block is rank one, τ²·u uᵀ (N2)
     float mot_size_var = 0.0f, mot_yaw_var = 0.0f;
+    float run_pos_var = 0.0f, run_yaw_var = 0.0f;         // the run-persistent lag share (I-C): σ_run²‖u‖², σ_run²ω²
 };
 
 inline LatentInputs persistent_latent_inputs(const CommonModeStds& cm, const LatentView& v)
@@ -59,6 +69,7 @@ inline LatentInputs persistent_latent_inputs(const CommonModeStds& cm, const Lat
     li.sig2_L   = {p2, p2, s2, s2, s2, y2};
     li.fresh    = {v.mot_pos_var_xx, v.mot_pos_var_yy, v.mot_size_var, v.mot_size_var, v.mot_size_var, v.mot_yaw_var};
     li.fresh_xy = v.mot_pos_cov_xy;
+    li.run_cam  = {v.run_pos_var, v.run_pos_var, 0.0f, 0.0f, 0.0f, v.run_yaw_var};   // isotropic on the centre: rotation-invariant
     return li;
 }
 

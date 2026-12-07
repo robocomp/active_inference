@@ -353,14 +353,19 @@ target_link_libraries(motion_weight_test PRIVATE Eigen3::Eigen)
 add_test(NAME motion_weight_test COMMAND motion_weight_test)
 set_tests_properties(motion_weight_test PROPERTIES LABELS slow)
 add_test(NAME motion_weight_test_quick COMMAND motion_weight_test --quick)
-# BB2 round 2: KNOWN-FAILING, out of the everyday set (labels slow + known_failing; no bound moved). Route B (the fast spin, with
-# and without the image edge) ends confidently wrong in 1-9 runs of 100 for NEW and NOMOT alike: the clipped cloud's free far end
-# (no visibility term in the camera channel) and a GN step that runs off (task-BB2-report.md Round 2, N1).
-add_test(NAME motion_weight_spin_known_failing COMMAND motion_weight_test --spin)
+# BB2 round 3: the default above is the SHIPPED split (continuous birth weight, the OLD gate on moving frames' updates), graded
+# one-sided; the continuous update path (Model.BB2ContinuousUpdate, default OFF) is graded two-sided here, and the split on the spin.
+add_test(NAME motion_weight_continuous_quick COMMAND motion_weight_test --quick --continuous)
+add_test(NAME motion_weight_split_spin COMMAND motion_weight_test --spin)
+set_tests_properties(motion_weight_split_spin PROPERTIES LABELS slow)
+# BB2 round 2/3: KNOWN-FAILING, out of the everyday set (labels slow + known_failing; no bound moved). Route B (the fast spin) under
+# the CONTINUOUS update path ends confidently wrong in 4-5 runs of 100 (round 3, after the ledger-3 energy fix): the clipped cloud's
+# free far end; a camera visibility term was tried and rejected (task-BB2-report.md Round 3).
+add_test(NAME motion_weight_spin_known_failing COMMAND motion_weight_test --spin --continuous)
 set_tests_properties(motion_weight_spin_known_failing PROPERTIES LABELS "slow;known_failing")
 # ... and ρ_cam = 0 (the static error fresh every frame, as staged): over-confident even parked (--static 2.5 --rho0), an engine
 # latent-model item (task-BB2-report.md Round 2, N3).
-add_test(NAME motion_weight_rho0_known_failing COMMAND motion_weight_test --rho0)
+add_test(NAME motion_weight_rho0_known_failing COMMAND motion_weight_test --rho0 --continuous)
 set_tests_properties(motion_weight_rho0_known_failing PROPERTIES LABELS "slow;known_failing")
 
 # BB2 review I1: the FITTER itself under ctest (its new code ran only at agent startup): countable_fitter.cpp and the agent sources

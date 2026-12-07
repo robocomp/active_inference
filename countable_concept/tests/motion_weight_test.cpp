@@ -140,12 +140,17 @@ struct Obs
     Eigen::Vector2f centroid = Eigen::Vector2f::Zero();
 };
 
+bool g_print_wild = false;       // --print-wild (REPORT ONLY): one line per wild run
+bool g_run_fresh = false;        // --run-fresh (DIAGNOSTIC): round 2's staging of the lag's run share (fresh)
+bool g_continuous = false;       // --continuous: NEW's update path is the continuous one (Model.BB2ContinuousUpdate = true);
+                                 // default = the SHIPPED split (BB2 round 3): NEW birth weight, the OLD gate on moving frames' updates
 bool g_unbounded_fov = false;   // --unbounded-fov (DIAGNOSTIC): see observe()
 // The footprint's one-face precision boost. 0 as in round 1 (graded basis). ⚠ The bed and chair agents run 20000
 // (AI2DepthUnobsPrecision, bed_concept/etc/config.toml, chair_concept/etc/countable.toml): --depth-unobs 20000 reproduces it, and
 // there the chair's w is over-confident on route A (a class-mean pull counted per frame) — ledgered in task-BB2-report.md Round 2.
 float g_depth_unobs = 0.0f;
 bool g_no_top = false;          // --no-top (DIAGNOSTIC): z_top_obs off
+bool g_no_cross = false;        // --no-cross (DIAGNOSTIC): the fresh block's (cx, cy) cross term off
 bool g_spin = false;            // --spin: route B only (the KNOWN-FAILING ctest; see ACCEPTANCE)
 bool g_rho0 = false;            // --rho0: fresh static error per frame, ρ_cam = 0 staged (review N3; graded, see main)
 int g_diag_latent = 0;
@@ -263,12 +268,19 @@ std::vector<Pose> route_spin(const Box& obj, float standoff, float phase)
 rc::motion_cm::Twist twist(const Pose& c) { return {Eigen::Vector3f(c.v * std::cos(c.th), c.v * std::sin(c.th), 0.0f), c.om}; }
 Eigen::Vector3f cam_pos(const Pose& c) { return {c.x, c.y, kCamZ}; }
 Eigen::Vector3f centre3(const Obs& o) { return {o.centroid.x(), o.centroid.y(), 0.0f}; }
-// NEW: the engine's measured timing model (countable_motion.h) at the jitter the engine is told (g_tau_model).
+// NEW: the engine's measured timing model (countable_motion.h) at the timing the engine is told: g_tau_model = k·τ_eff (the birth
+// weight's per-frame marginal); the update splits it as the fitter does (round 3, I-C) — fresh k·τ (jitter), run share k·σ_run.
 float g_tau_model = rc::motion_cm::kZedMaskTimingStdS;
+float tau_scale() { return g_tau_model / rc::motion_cm::kZedMaskTimingStdS; }
 rc::motion_cm::Vars new_vars(const Obs& o, const Pose& c)
 {
     Eigen::Vector3f lever = centre3(o) - cam_pos(c); lever.z() = 0.0f;
-    return rc::motion_cm::common_mode_vars(twist(c), lever, g_tau_model, 0.0f);
+    return rc::motion_cm::common_mode_vars(twist(c), lever, tau_scale() * rc::motion_cm::kZedMaskJitterS, 0.0f);
+}
+rc::motion_cm::RunVars new_run(const Obs& o, const Pose& c)
+{
+    Eigen::Vector3f lever = centre3(o) - cam_pos(c); lever.z() = 0.0f;
+    return rc::motion_cm::run_share_vars(twist(c), lever, tau_scale() * rc::motion_cm::kZedMaskLagRunStdS);
 }
 // OLD (BASE, 902a59a4): the tuned MotionCm form, written out here as the control it now is — gain · max(dotd, v + 2.0·ω) ·
 // √min(1, (r/0.5)²) per channel, gains 0.10 / 0.20 / 0.12 — behind the binary gate, with no lag compensation.
@@ -327,6 +339,14 @@ CountableFrame make_frame(const Obs& o, const Pose& c, Engine e)
         for (auto& p : f.points) p += rc::motion_cm::lag_shift(twist(c), p - cam_pos(c), rc::motion_cm::kZedMaskLagS);
         const auto m = new_vars(o, c);
         v.mot_pos_var_xx = m.pos_x; v.mot_pos_var_yy = m.pos_y; v.mot_pos_cov_xy = m.pos_xy; v.mot_size_var = m.size; v.mot_yaw_var = m.yaw;
+        const auto rs = new_run(o, c);
+        if (not g_run_fresh) { v.run_pos_var = rs.pos; v.run_yaw_var = rs.yaw; }
+        else
+        {   // --run-fresh (DIAGNOSTIC, round 2's staging): the run share re-drawn every frame, folded into the fresh block
+            const float k2 = (rc::motion_cm::kZedMaskLagRunStdS * rc::motion_cm::kZedMaskLagRunStdS)
+                           / (rc::motion_cm::kZedMaskJitterS * rc::motion_cm::kZedMaskJitterS);
+            v.mot_pos_var_xx *= 1.0f + k2; v.mot_pos_var_yy *= 1.0f + k2; v.mot_pos_cov_xy *= 1.0f + k2; v.mot_yaw_var *= 1.0f + k2;
+        }
     }
     else if (e == Engine::OLD)   // the frames its gate admits carry the old MotionCm common-mode (BASE's update path)
     {
@@ -334,9 +354,10 @@ CountableFrame make_frame(const Obs& o, const Pose& c, Engine e)
         v.mot_pos_var_xx = m.pos; v.mot_pos_var_yy = m.pos; v.mot_size_var = m.size; v.mot_yaw_var = m.yaw;
     }
     const auto li = rc::persistent_latent_inputs({0.03f, 0.02f, kYawCm}, v);
-    f.sig2_cam = li.sig2_cam; f.sig2_L = li.sig2_L; f.fresh_cam = li.fresh; f.fresh_L = li.fresh;
+    f.sig2_cam = li.sig2_cam; f.sig2_L = li.sig2_L; f.fresh_cam = li.fresh; f.fresh_L = li.fresh_L;
+    f.run_cam = li.run_cam;
     f.rho_cam.fill(g_rho0 ? 0.0f : 1.0f);   // persistent b_cam, as drawn (THE ERRORS); --rho0: fresh, as drawn
-    f.fresh_cam_xy = li.fresh_xy;            // the timing block is rank one in (cx, cy) (review N2)
+    f.fresh_cam_xy = g_no_cross ? 0.0f : li.fresh_xy;   // the timing block is rank one in (cx, cy) (review N2); --no-cross: diag
     if (g_diag_latent == 1) { f.sig2_cam.fill(0.0f); }                         // DIAGNOSTIC --no-cam-latent
     if (g_diag_latent == 2) { f.sig2_cam[2] = f.sig2_cam[3] = f.sig2_cam[4] = 0.0f; }   // DIAGNOSTIC --no-size-latent
     return f;
@@ -347,13 +368,15 @@ struct RunOut
     bool born = false; int birth_frame = -1, updates = 0, frames = 0;
     std::array<double, 6> nees{};   // cx, cy, H, w, h, yaw (relabelled to the truth's quarter)
     double upd_us = 0.0;
+    double max_step = 0.0; int max_step_k = -1, max_gn = 0; bool j_negative = false;   // REPORT ONLY (I-B)
 };
 
 // Route → birth (tracker) → updates. The belief is seeded at the birth frame's cloud centroid with the class prior sizes and the
 // room axis (yaw 0); the truth's yaw is ~N(0, 3°) about the room axis.
 bool g_trace = false;
 bool g_no_clipped = false;
-bool g_trace_b = false;   // --trace-b (DIAGNOSTIC): per-update trace of route B   // --no-clipped (DIAGNOSTIC, never graded as acceptance): frames whose object is cut by the image edge predict only
+// --no-clipped (DIAGNOSTIC, never graded as acceptance): frames whose object is cut by the image edge predict only
+bool g_trace_b = false;   // --trace-b (DIAGNOSTIC): per-update trace of route B
 RunOut run(const Cls& k, const Box& truth, const std::vector<Pose>& route, bool timing, Engine e, std::uint64_t seed,
            bool birth_needed)
 {
@@ -404,7 +427,8 @@ RunOut run(const Cls& k, const Box& truth, const std::vector<Pose>& route, bool 
             }
             continue;
         }
-        if (o.trunc > 0.10f or (e == Engine::OLD and old_gated(o, route[i])) or (g_no_clipped and o.clipped > 0.0f))
+        if (o.trunc > 0.10f or (e == Engine::OLD and old_gated(o, route[i])) or (g_no_clipped and o.clipped > 0.0f)
+            or (e == Engine::NEW and not g_continuous and old_gated(o, route[i])))   // the split: the old update gate (round 3)
         { b->predict(kDt); continue; }
         const auto f = make_frame(o, route[i], e);
         const auto t0 = std::chrono::steady_clock::now();
@@ -437,9 +461,20 @@ RunOut run(const Cls& k, const Box& truth, const std::vector<Pose>& route, bool 
                         "  h %.3f yaw %.3f\n", i, o.clipped, o.trunc, o.pts.size(), o.xn, s_before.cx, sa.cx, truth.c.x(),
                         std::sqrt(P(0, 0)), s_before.w, sa.w, truth.w, std::sqrt(P(3, 3)), sa.h, sa.yaw);
             std::printf("    before H %.3f w %.3f h %.3f | after H %.3f w %.3f h %.3f | gn %d\n", s_before.H, s_before.w, s_before.h, sa.H, sa.w, sa.h, b->last_gn_iters());
+            const auto& J = b->dbg_gn_energy();
+            if (not J.empty()) std::printf("    J: first %.6g  last %.6g  (%zu accepted values)\n", J.front(), J.back(), J.size());
         }
         r.upd_us += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
         ++r.updates;
+        {   // REPORT ONLY (re-review 2, I-B): the largest single-update move and GN iteration count of the run
+            const auto sa = b->state();
+            const double mv = std::max({std::abs(double(sa.cx - s_before.cx)), std::abs(double(sa.cy - s_before.cy)),
+                                        std::abs(double(sa.w - s_before.w)), std::abs(double(sa.h - s_before.h))});
+            if (mv > r.max_step) { r.max_step = mv; r.max_step_k = int(i); }
+            r.max_gn = std::max(r.max_gn, b->last_gn_iters());
+            const auto& J = b->dbg_gn_energy();
+            if (not J.empty() and J.back() < 0.0) r.j_negative = true;
+        }
     }
     if (not b) return r;
     // errors, the box relabelled to the truth's quarter (w ↔ h with yaw + π/2 is the same box)
@@ -485,8 +520,12 @@ int main(int argc, char** argv)
     {
         if (std::strcmp(argv[a], "--no-clipped") == 0) g_no_clipped = true;
         if (std::strcmp(argv[a], "--unbounded-fov") == 0) g_unbounded_fov = true;
+        if (std::strcmp(argv[a], "--continuous") == 0) g_continuous = true;
+        if (std::strcmp(argv[a], "--run-fresh") == 0) g_run_fresh = true;
+        if (std::strcmp(argv[a], "--print-wild") == 0) g_print_wild = true;
         if (std::strcmp(argv[a], "--no-top") == 0) g_no_top = true;
         if (std::strcmp(argv[a], "--rho0") == 0) g_rho0 = true;
+        if (std::strcmp(argv[a], "--no-cross") == 0) g_no_cross = true;
         if (std::strcmp(argv[a], "--spin") == 0) g_spin = true;
         if (std::strcmp(argv[a], "--depth-unobs") == 0 and a + 1 < argc) std::from_chars(argv[a + 1], argv[a + 1] + std::strlen(argv[a + 1]), g_depth_unobs);
     }
@@ -509,15 +548,18 @@ int main(int argc, char** argv)
             if (std::strcmp(argv[a], "--no-cam-latent") == 0) g_diag_latent = 1;
             if (std::strcmp(argv[a], "--no-size-latent") == 0) g_diag_latent = 2;
         }
+        bool chair = false;
+        for (int a = 1; a < argc; ++a) if (std::strcmp(argv[a], "--chair") == 0) chair = true;
+        const Cls& K = chair ? kChair : kBed;
         int s0 = 0, s1 = 10;
         if (argc > 2) std::from_chars(argv[2], argv[2] + std::strlen(argv[2]), s0), s1 = s0 + 1;
         for (int s = s0; s < s1; ++s)
         {
             std::mt19937_64 wr(1000 + s);
-            Box truth = draw_box(kBed, wr, Eigen::Vector2f(0.0f, 0.0f));
+            Box truth = draw_box(K, wr, Eigen::Vector2f(0.0f, 0.0f));
             std::uniform_real_distribution<float> ph(-float(M_PI), float(M_PI));
-            const auto rt = route_spin(truth, 3.0f, ph(wr));
-            const auto r = run(kBed, truth, rt, true, Engine::NEW, 77 + s, false);
+            const auto rt = route_spin(truth, chair ? 1.6f : 3.0f, ph(wr));
+            const auto r = run(K, truth, rt, true, Engine::NEW, 77 + s, false);
             std::printf("seed %d: NEES cx %.2f cy %.2f w %.2f h %.2f yaw %.2f\n", s, r.nees[0], r.nees[1], r.nees[3], r.nees[4], r.nees[5]);
         }
         return 0;
@@ -589,6 +631,20 @@ int main(int argc, char** argv)
         std::printf("(4) birth weight under a turn of the room: max |dw| %.2e (round-1 per-axis form: %.2e)\n", max_new, max_r1);
         CHECK(max_new <= 16.0 * double(std::numeric_limits<float>::epsilon()));
         CHECK(max_r1 > 16.0 * double(std::numeric_limits<float>::epsilon()));   // the bite: the round-1 form fails the same check
+
+        // (5) LEDGER 3 REGRESSION (round 3): route B0 bed, seed 51, the continuous update path. With the rank-one timing block
+        //     staged as a dense (singular) 2×2 the joint energy was unbounded below (J 254 → −6.6e53 in one accepted update) and the
+        //     box was sent 8.7 m away (NEES cx 1e4); staged in its eigenbasis it stays a well-posed update.
+        const bool c_was = g_continuous, f_was = g_unbounded_fov;
+        g_continuous = true; g_unbounded_fov = true;
+        std::mt19937_64 wr(1000 + 51);
+        const Box truth = draw_box(kBed, wr, Eigen::Vector2f(0.0f, 0.0f));
+        std::uniform_real_distribution<float> ph(-float(M_PI), float(M_PI));
+        const auto r51 = run(kBed, truth, route_spin(truth, 3.0f, ph(wr)), true, Engine::NEW, 77 + 51, false);
+        g_continuous = c_was; g_unbounded_fov = f_was;
+        const double worst = *std::ranges::max_element(r51.nees);
+        std::printf("(5) ledger-3 regression (B0 bed seed 51, continuous): worst NEES %.2f\n", worst);
+        CHECK(r51.born and worst < 10.83);
     }
 
     std::array<Agg, 3> keep{};          // route A bed at the measured τ, per engine (the cost line)
@@ -644,7 +700,14 @@ int main(int argc, char** argv)
                         if (not r.born) continue;
                         ++a.born; a.upd += r.updates; a.us += r.upd_us;
                         for (int d = 0; d < 6; ++d) { a.nees[d] += r.nees[d]; a.all[d].push_back(r.nees[d]); }
-                        if (std::ranges::any_of(r.nees, [](double x) { return x > 10.83; })) ++a.wild;
+                        if (std::ranges::any_of(r.nees, [](double x) { return x > 10.83; }))
+                        {
+                            ++a.wild;
+                            if (g_print_wild)   // --print-wild (REPORT ONLY, I-B): which seed, how it ran away
+                                std::printf("    wild %s %s %s seed %d: NEES cx %.1f cy %.1f w %.1f h %.1f yaw %.1f | largest move %.3f m at k=%d, "
+                                            "max GN iters %d, J<0 %s\n", rname[route], k->tag, name(e), s, r.nees[0], r.nees[1], r.nees[3],
+                                            r.nees[4], r.nees[5], r.max_step, r.max_step_k, r.max_gn, r.j_negative ? "yes" : "no");
+                        }
                     }
                 }
                 g_unbounded_fov = fov_was;
@@ -659,6 +722,15 @@ int main(int argc, char** argv)
                     std::printf("  NEES/DOF:");
                     for (int d = 0; d < 6; ++d) std::printf(" %s %.2f", dof[d], a.born ? a.nees[d] / a.born : 0.0);
                     std::printf("   runs with a NEES > 10.83: %d", a.wild);
+                    // re-review 2 (I-B): the MEDIAN beside the mean — a mean carried by a few runaways is not a bias
+                    std::printf("   median:");
+                    for (int d = 0; d < 6; ++d)
+                    {
+                        auto v = a.all[d];
+                        if (v.empty()) { std::printf(" -"); continue; }
+                        std::ranges::nth_element(v, v.begin() + v.size() / 2);
+                        std::printf(" %s %.2f", dof[d], v[v.size() / 2]);
+                    }
                     std::printf("\n");
                 }
                 if (k_tau != 1.0f) continue;
@@ -669,7 +741,10 @@ int main(int argc, char** argv)
                 if (route == 0 and k == &kBed) { keep = agg; old_fails_1 = ol.born < (95 * N) / 100; }
                 // ⚠ route B (--spin) is the KNOWN-FAILING ctest (BB2 round 2, no bound moved): task-BB2-report.md Round 2, N1.
                 for (const int d : {0, 1, 5})                                     // (2) NEW calibrated, BOTH sides
-                    CHECK(nw.born > 0 and in_band(nw, d));
+                    CHECK(nw.born > 0 and (g_continuous ? in_band(nw, d) : not_over(nw, d)));
+                // ⚠ the SHIPPED split (default, round 3) keeps the OLD update gate, which starves the update on moving frames and is
+                //   UNDER-confident by design (route A chair yaw 0.03): the split is graded one-sided — never over-confident. The
+                //   two-sided band grades the continuous path (--continuous, ctest motion_weight_continuous_test).
                 for (const int d : {3, 4})                                        // (2') size: never over-confident (review N1)
                     CHECK(nw.born > 0 and not_over(nw, d));
                 for (const int d : {0, 1, 5})                                     // (3) the controls: NOMOT out of the band

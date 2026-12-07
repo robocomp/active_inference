@@ -124,7 +124,11 @@ public:
     { ego_twist_ = t; ego_cam_pos_ = cam_pos; ego_lin_mps_ = t.v.norm(); ego_ang_radps_ = std::abs(t.wz); }
     // The fresh timing common-mode of a frame whose object centre is at `centre_room` (countable_motion.h): measured jitter τ,
     // the camera twist, the centre relative to the camera; `blur_var` the retina's per-mask exposure blur (extent only).
-    rc::motion_cm::Vars motion_vars(const Eigen::Vector3f& centre_room, float blur_var) const;
+    // tau_s: the per-frame marginal τ_eff by default (the birth weight); the update passes the jitter τ alone (round 3, I-C)
+    rc::motion_cm::Vars motion_vars(const Eigen::Vector3f& centre_room, float blur_var,
+                                    float tau_s = rc::motion_cm::kZedMaskTimingStdS) const;
+    // the run-persistent lag share at the object centre (round 3, I-C; countable_motion.h run_share_vars)
+    rc::motion_cm::RunVars run_vars(const Eigen::Vector3f& centre_room) const;
     // BB2: the share of a still frame's information this raw mask slice carries ∈ [0, 1] — 1 when still, smoothly less while
     // moving (the update's own fresh timing common-mode, s/(s + σ²_mot) per axis), 0 only when truncated. Weighs BIRTH.
     // Replaces the binary frame_admissible / confirm_only pair (AI2MovingUpdateCenterRadius, retired).

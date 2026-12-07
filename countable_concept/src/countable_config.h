@@ -205,9 +205,18 @@ struct CountableConfig
     // is RETIRED — the fresh common-mode is the measured camera timing model (countable_motion.h: τ‖v + ω×c‖, τ|ω|, blur on size).
     float ai2_periph_ref    = 0.50f;   // centroid radius (focal-norm) of the birth detectability's off-axis term (birth_evidence.h)
     float ai2_motion_ref_mps = 0.60f;  // motion magnitude (m/s) at which a fully-peripheral frame is fully unreliable
-    // BB2 (2026-12-06): the discrete confirm-only gate (AI2MotionConfirmOnly, AI2StillLinMps / AngRadps / Dotd,
-    // AI2MovingUpdateCenterRadius) is RETIRED — the fresh timing common-mode carries ego-motion continuously, in the update and
-    // in the birth weight (countable_motion.h). The keys are refused (countable_sections.h kRetiredKeys).
+    // BB2 round 3 (2026-12-07) — THE SPLIT. Birth: the continuous frame weight (countable_motion.h), no motion gate. Update: the
+    // OLD discrete confirm-only gate is BACK for moving frames (moving AND mask centroid radius > AI2MovingUpdateCenterRadius ⇒
+    // predict-only), because the continuous update path is over-confident on the fast spin (task-BB2-report.md Round 3: the clipped
+    // cloud's free far end; a camera visibility term was tried and rejected). The old gate is UNDER-confident there, which is
+    // safe. The continuous update path stays, behind bb2_continuous_update (default OFF), LEDGERED pending a visibility term.
+    // The four gate constants are the BASE (902a59a4) values, restored, not new. AI2MotionConfirmOnly stays retired: the switch
+    // is Model.BB2ContinuousUpdate (its inverse).
+    bool  bb2_continuous_update  = false;  // true ⇒ moving frames update through the timing common-mode alone (no gate)
+    float ai2_still_lin_mps      = 0.05f;  // camera linear speed (m/s) below which the robot counts as "still"   (BASE)
+    float ai2_still_ang_radps    = 0.10f;  // camera angular speed (rad/s) below which the robot counts as "still" (BASE)
+    float ai2_still_dotd         = 0.05f;  // per-mask ego-motion corruption speed (m/s) still-level              (BASE)
+    float ai2_moving_update_center_radius = 0.35f;  // mask centroid radius below which a moving update is allowed (BASE)
     // STATIC range weighting (motion-free): the common-mode error grows with view distance, so a far, vague
     // mask cannot resolve pose — orientation least of all (a far view confirms existence, can't rotate the
     // bed). Continuous, no gate. lat feeds R + position common-mode (m per m of range); yaw feeds the yaw

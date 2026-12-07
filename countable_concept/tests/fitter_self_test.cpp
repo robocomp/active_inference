@@ -4,7 +4,8 @@
 //  (b) CountableFitter::frame_weight equals the harness's weight (motion_weight_reference.h, written from the physics, which
 //      motion_weight_test's NEW engine births with) on a grid of camera twists and object positions — on BOTH sides of the retired
 //      0.35 radius. Putting a binary moving-frame gate back into the fitter (a moving, off-centre frame → 0) turns this red.
-//  (c) CountableFitter::update_gated is truncation alone: a fast, off-centre, untruncated frame updates.
+//  (c) CountableFitter::update_gated (round 3, the split): by default a fast, off-centre, untruncated frame is GATED (the old
+//      confirm-only rule on the update); with Model.BB2ContinuousUpdate it updates; truncation gates both.
 #include <cmath>
 #include <cstdio>
 #include "countable_fitter.h"
@@ -64,9 +65,14 @@ int main()
     rc::CountableInstance inst;
     inst.last_trunc_frac = 0.0f; inst.last_centroid_radius = 0.9f; inst.last_motion_dotd = 3.0f;
     f.set_ego_motion({Eigen::Vector3f(1.0f, 0.0f, 0.0f), 1.0f}, cam);
-    CHECK(not f.update_gated(inst));
+    CHECK(f.update_gated(inst));                       // the split: moving AND off-centre ⇒ predict-only
+    rc::CountableConfig cfg_c = cfg;
+    cfg_c.bb2_continuous_update = true;
+    rc::CountableFitter fc(nullptr, nullptr, cfg_c, nullptr, nullptr);
+    fc.set_ego_motion({Eigen::Vector3f(1.0f, 0.0f, 0.0f), 1.0f}, cam);
+    CHECK(not fc.update_gated(inst));                  // continuous: it updates
     inst.last_trunc_frac = 1.0f;
-    CHECK(f.update_gated(inst));
+    CHECK(f.update_gated(inst) and fc.update_gated(inst));
 
     std::printf(bad ? "fitter_self_test FAILED (%d)\n" : "fitter_self_test OK\n", bad);
     return bad ? 1 : 0;

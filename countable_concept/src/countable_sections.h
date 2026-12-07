@@ -53,19 +53,16 @@ inline void refuse_pre_countable_config(const ConfigLoader& cfg)
 // Keys whose model term was REMOVED, refused rather than silently ignored (every key is optional, so a stale one would otherwise
 // read as if it still acted). WD3 (owner 2026-12-04, "Remove it"): the wall-parallel yaw term; yaw relative to the room is the
 // class room-axis prior (Model.RoomAxisStdDeg / [prior.alignment]).
-// BB2 (2026-12-06): the binary "be-still-to-update" gate; ego-motion is the continuous fresh common-mode (countable_motion.h).
+// BB2 (2026-12-06): the binary "be-still-to-update" gate's ON switch. Round 3 restored the gate in the UPDATE path (the split; its
+// AI2Still* / AI2MovingUpdateCenterRadius keys are live again); its switch is now Model.BB2ContinuousUpdate (the inverse).
 inline constexpr std::string_view kBb2Gate =
-    "the binary moving-frame gate was removed (BB2); ego-motion is the continuous timing common-mode, in the update and the birth weight";
+    "replaced by Model.BB2ContinuousUpdate (its inverse; default false = the gate on moving frames' updates, BB2 round 3)";
 // BB2 round 1 (2026-12-07): the tuned motion common-mode; the fresh common-mode is the MEASURED camera timing model.
 inline constexpr std::string_view kBb2Timing =
     "the tuned motion common-mode was removed (BB2 round 1); ego-motion is the measured camera timing model (countable_motion.h)";
-inline constexpr std::array<std::pair<std::string_view, std::string_view>, 10> kRetiredKeys{{
+inline constexpr std::array<std::pair<std::string_view, std::string_view>, 6> kRetiredKeys{{
     {"Model.AI2WallParallelPrecision", "the wall-parallel yaw term was removed (WD3); yaw relative to the room is Model.RoomAxisStdDeg"},
     {"Model.AI2MotionConfirmOnly", kBb2Gate},
-    {"Model.AI2MovingUpdateCenterRadius", kBb2Gate},
-    {"Model.AI2StillLinMps", kBb2Gate},
-    {"Model.AI2StillAngRadps", kBb2Gate},
-    {"Model.AI2StillDotd", kBb2Gate},
     {"Model.MotionCmPosGain", kBb2Timing},
     {"Model.MotionCmSizeGain", kBb2Timing},
     {"Model.MotionCmYawGain", kBb2Timing},

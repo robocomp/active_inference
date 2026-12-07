@@ -149,7 +149,8 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
     const std::set<std::string> removed = {"Model.PlausClamp", "Model.PlausToExistenceGain", "Model.AltSizeScale",
                                            "Model.AI2RangeNoiseYawPerM", "Model.AI2RangeNoiseSizePerM",
                                            "Model.AI2WallParallelPrecision",    // WD3: the wall-parallel yaw term retired (refused)
-                                           // BB2: the binary moving-frame gate retired (refused); the timing common-mode carries it
+                                           // BB2: the binary moving-frame gate's keys left the class configs (round 3: the switch is
+                                           // refused, the four gate keys are live again at their BASE defaults, unset here)
                                            "Model.AI2MotionConfirmOnly", "Model.AI2MovingUpdateCenterRadius", "Model.AI2StillLinMps",
                                            "Model.AI2StillAngRadps", "Model.AI2StillDotd",
                                            // BB2 round 1: the tuned motion common-mode retired (refused); the measured timing model
