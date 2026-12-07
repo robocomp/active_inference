@@ -1,26 +1,30 @@
-// sourced_prior_acceptance_test — PR1c synthetic acceptance (round 1 rewrite after review I4/I5): the sourced chair and toilet priors against
-// truths that are NOT the prior mean, in the regime where the prior matters, with the OLD prior as a control.
+// sourced_prior_acceptance_test — PR1c acceptance, round 2 (re-review C-R1, I-R1, I-R2): LEAVE-ONE-SOURCE-OUT.
 //
-// Truth. Drawn from the Student-t predictive of the sources (docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md), NO +-2 sigma clamp
-// (only a physical floor: a side must exceed 0.2 m, counted and reported). The chair's part layout is drawn too: the backrest gap from the drawn
-// footprint depth minus a drawn seat depth, the leg inset 0 or 0.033 m (the only sourced inset, Four Hands), the slab 0.059 or 0.025 (both modes).
+// Truth. Every truth is a PRODUCT SHEET the prior did not see: for each sheet s the prior is rebuilt from the OTHER sheets (the Student-t
+// predictive of docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md, same procedure as the shipped numbers) and the engine is run on a
+// scene built from sheet s's own dimensions. Nothing is drawn from the prior's own model, so a prior cannot win by construction.
+//   chair : 11 sheets (chair-part-dims.md). H and the seat-top proportion q = seat_h/H are scored for all 11. w and h (overall footprint) only for the 4
+//           sheets that give OVERALL W x D (Domino, Fenri, Casale, CH33T): n = 4 per DOF. The other sheets are rendered with their seat W x D + 0.04 m
+//           (a rendering choice, not scored). The printed W x D order of Domino/Casale/CH33T is unlabelled in the source (see the spreads note): w, h are
+//           scored in the order printed.
+//   toilet: 7 products (5 manufacturer sheets of manufacturer-sizes.md + the 2 Kohler lengths): w = tank width (6 of 7), h = body depth (7), H = lid height (7).
+//   LEAKAGE named: the part FRACTIONS (backrest h_f, tank y_f, ...) are the shipped ones, derived from the all-sheet means; only the size priors
+//   (footprint, depth, height, q) are rebuilt leave-one-out. The shipped footprint uses n_eff = 4 chairs (nu = 3); a leave-one-out pool has 3 chairs
+//   (nu = 2: undefined variance), so the held-in footprint uses n = the pooled NUMBERS (6, nu = 5), a LESS conservative prior than shipped.
 //
-// Cases (per class, NEW prior and the OLD control read from tests/fixtures/pr1c_old = the manifest and config of 902a59a4):
-//   A  all-sides view: data dominate. 40 draws.                                   (calibration under a correct prior; old control reported)
-//   B  PRIOR-DOMINATED view: the front face only, every 7th point, the observed top is the points' own (H, w, h, q are mostly the prior).
-//   C  another population: scale x1.5 and the mean shifted +-1 predictive sd (alternating) (the prior must still cover), and one excluded row (Ruge low-back chair
-//      0.511 x 0.48, H 0.711, seat/H 0.675 / a Duravit-like 0.355 x 0.65 toilet) as a fixed truth.
-//   D  legs-only view (MC1's known failure, below_seat_adopts): NEW vs OLD template, reported not asserted.
-// Scored per DOF: mean NEES (z^2 with z = (est - truth)/sd from the belief's covariance), and for the chair the seat_top proportion q (its own sd).
+// Views. A = all-sides (data dominate); B = front face only, every 7th point (the prior governs what is unseen). Slab: A uses each sheet's own cushion
+//   where read (Lancaster 0.064/0.051/0.016/0.064), A0 fixes the model's own 0.053 (the slab confound for q).
 //
-// Pass criteria. FIRST VERSION (before the first run): every DOF of the NEW prior <= chi2(40, .975)/40 = 1.48 in A and B, |z| <= 3 in C. The first run
-// FAILED B and C and q in A, and the cause is not the prior: the engine's own terms set those posteriors (the observed-top anchor pins H to the
-// points' top, sd 0.005, and the unobserved-depth boost holds h near its mean with a small sd; the slab's bimodality has no latent so q misses). The
-// OLD prior fails the same cells, worse. So the criteria below are the REVISED ones, with the reason in the open and NO numeric bound moved:
-//   A (data dominate): NEW mean NEES of w, h, H <= 1.48 (overconfidence fails). q is REPORTED (slab spread unmodelled, see A0).
-//   B, C (prior dominated / another population): the prior's own effect is judged COMPARATIVELY: NEW mean NEES of w (both classes) and of the chair h <= OLD's.
-//       H and q are REPORTED (anchor-dominated, a known engine failure: see the legs-only case D too); the toilet h is REPORTED as KNOWN (it is worse).
-//   Control: the OLD chair prior must have mean NEES > 1.48 on at least one DOF of A or B, otherwise this test cannot tell the two priors apart.
+// Statistic and bound, SET BEFORE THE RUN. Calibration = INTERVAL COVERAGE: the number of held-out truths inside the engine's 95% interval
+//   (estimate +- 1.96 sd from the belief's covariance), per cell (class x view x slab x DOF). No mean NEES, no Gaussian bound: coverage has its stated
+//   null Binomial(n, 0.95) for ANY truth distribution. A cell FAILS (too narrow) when P(Bin(n, 0.95) <= c) <= alpha = 0.05, i.e. c < k_min(n); k_min is
+//   computed below. Too-wide is not a failure (the mean sd is printed). n <= 5 cells can reject but cannot establish calibration: say so, do not claim it.
+//   ASSERTED cells (NEW prior): view A and A0: w, h, H (chair, toilet); view B: w. NOT asserted, REPORTED as KNOWN: chair q (the slab bimodality has no latent
+//   in the model; A0 removes only part of it), B's h and H (an engine term sets those posterior sds, not the prior: AI2TopNoFloatPrecision pins H to the
+//   observed top, AI2DepthUnobsPrecision pins h near its mean; out of PR1c's scope, see the re-review).
+//   CONTROL, per cell and able to fail: every cell is also run with the OLD prior (902a59a4) and a WRONG prior (the NEW means shifted +4 predictive sd).
+//   A cell is DISCRIMINATING when WRONG fails it. The test fails if NEW fails an asserted cell, or if WRONG fails NO asserted cell of a class (then
+//   no cell can tell a right prior from a wrong one). OLD is compared per cell, not asserted.
 // Run: LANG=es_ES.UTF-8 ./sourced_prior_acceptance_test
 #include <algorithm>
 #include <array>
@@ -177,135 +181,158 @@ static Fit run(const CountableBeliefParams& p, const std::vector<Box>& bs, float
     return r;
 }
 
-static std::array<double, 4> nees(const std::vector<Fit>& v)
+
+// ── Student-t predictive from a sample (the shipped procedure) ──
+struct Pr { float m, sd; };
+static Pr tpred(const std::vector<float>& v, int n_eff = -1)
 {
-    std::array<double, 4> m{}; std::array<int, 4> n{};
-    for (const auto& r : v) for (int d = 0; d < 4; ++d) if (r.ok[d]) { m[d] += double(r.z[d]) * r.z[d]; ++n[d]; }
-    for (int d = 0; d < 4; ++d) m[d] = n[d] ? m[d] / n[d] : std::nan("");
-    return m;
+    const int n = n_eff > 0 ? n_eff : int(v.size()), nu = n - 1;
+    double m = 0; for (float x : v) m += x; m /= double(v.size());
+    double ss = 0; for (float x : v) ss += (x - m) * (x - m);
+    const double s = std::sqrt(ss / double(v.size() - 1)), scale = s * std::sqrt(1.0 + 1.0 / n);
+    CHECK(nu > 2);
+    return {float(m), float(scale * std::sqrt(double(nu) / double(nu - 2)))};
 }
-static std::array<double, 4> meanabs(const std::vector<Fit>& v)
+
+// smallest coverage count c such that P(Bin(n, 0.95) <= c-1) <= alpha: below it the cell fails
+static int k_min(int n, double alpha = 0.05)
 {
-    std::array<double, 4> m{}; std::array<int, 4> n{};
-    for (const auto& r : v) for (int d = 0; d < 4; ++d) if (r.ok[d]) { m[d] += std::abs(r.z[d]); ++n[d]; }
-    for (int d = 0; d < 4; ++d) m[d] = n[d] ? m[d] / n[d] : std::nan("");
-    return m;
+    double cdf = 0.0;
+    for (int c = 0; c <= n; ++c)
+    {
+        cdf += std::exp(std::lgamma(n + 1.0) - std::lgamma(c + 1.0) - std::lgamma(n - c + 1.0) + c * std::log(0.95) + (n - c) * std::log(0.05));
+        if (cdf > alpha) return c;   // P(X <= c) > alpha: c is still acceptable, c-1 was not
+    }
+    return n;
 }
-static void print(const char* cls, const char* tag, const char* prior, const std::vector<Fit>& v)
+
+struct Cell { int c = 0, n = 0; double sd = 0; };   // coverage count, trials, summed sd
+static void score(Cell& cell, const Fit& r, int d)
 {
-    const auto m = nees(v);
-    std::printf("  %-6s %-3s %-4s NEES  w %6.3f  h %6.3f  H %6.3f  q %6.3f   (sd w %.3f h %.3f H %.3f)\n", cls, tag, prior, m[0], m[1], m[2], m[3],
-                v.front().sd[0], v.front().sd[1], v.front().sd[2]);
+    if (not r.ok[d]) return;
+    ++cell.n; cell.c += std::abs(r.z[d]) <= 1.96f; cell.sd += r.sd[d];
 }
+
+struct CSheet { const char* name; float H, seat_h, W, D, seat_w, seat_d, slab; };   // W, D < 0: overall footprint not on the sheet
+struct TSheet { const char* name; float w, depth, H, bowl_w, tank_d, rim; };       // < 0 = not on the sheet
 
 int main()
 {
     std::setlocale(LC_ALL, "");
     const fs::path repo = fs::path(REPO_DIR);
     const fs::path oroot = old_root(repo);
-    std::mt19937 rng(20261207);
-    int floored = 0;
-    const auto T = [&](float loc, float scale, int nu, float shift_sd = 0.0f, float spread = 1.0f) {   // Student-t predictive draw, no clamp
-        std::student_t_distribution<float> t{float(nu)};
-        const float sdt = scale * std::sqrt(float(nu) / float(nu - 2));
-        return loc + shift_sd * sdt + spread * scale * t(rng);
-    };
-    const auto side = [&](float loc, float scale, int nu, float shift, float spread) {   // physical floor: a side exceeds 0.2 m
-        for (;;) { const float v = T(loc, scale, nu, shift, spread); if (v > 0.2f) return v; ++floored; }
-    };
-    const auto chair_draw = [&](float shift, float spread) {
-        Truth t;
-        t.w = side(0.4829f, 0.0535f, 3, shift, spread); t.h = side(0.4829f, 0.0535f, 3, shift, spread);
-        t.H = side(0.8005f, 0.0622f, 10, shift, spread); t.q = std::clamp(T(0.5881f, 0.0453f, 10, shift, spread), 0.3f, 0.85f);
-        const float seat_d = side(0.427f, 0.0314f, 10, shift, spread);
-        t.gap = std::clamp(t.h - seat_d, 0.02f, 0.2f);
-        t.slab = (rng() & 1) ? 0.059f : 0.025f; t.inset = (rng() & 1) ? 0.033f : 0.0f;
-        return t;
-    };
-    const auto toilet_draw = [&](float shift, float spread) {
-        TTruth t;
-        t.w = side(0.4958f, 0.0401f, 5, shift, spread); t.h = side(0.7129f, 0.0370f, 6, shift, spread); t.H = side(0.7824f, 0.0284f, 6, shift, spread);
-        t.bowl_w = std::min(side(0.3608f, 0.0082f, 4, shift, spread), t.w); t.tank_d = side(0.2066f, 0.0153f, 4, shift, spread);
-        t.bowl_top = std::min(T(0.443f, 0.0112f, 3, shift, spread), t.H - 0.1f);
-        return t;
-    };
+    const float cx = 0.4f, cy = -0.3f;
     const auto all = [](const Eigen::Vector3f&) { return true; };
     const auto front = [](float y0) { return [y0](const Eigen::Vector3f& p) { return p.y() < y0 + 0.03f; }; };
-    const double bound = 59.34 / 40.0;
-    const float cx = 0.4f, cy = -0.3f;
-    std::printf("mean NEES per DOF (bound %.2f). NEW = the sourced prior, OLD = 902a59a4's\n", bound);
+
+    // chair-part-dims.md, the 11 sheets (slab: cushion read where given, else 0.053 = the model's own)
+    const std::vector<CSheet> cs = {
+        {"Lancaster 164CWWNVBKAS", 0.905f, 0.495f, -1, -1, 0.445f, 0.432f, 0.064f}, {"Lancaster 164CINDWHTAN", 0.813f, 0.451f, -1, -1, 0.386f, 0.386f, 0.053f},
+        {"Lancaster 164KDCMCMFVCG", 0.857f, 0.451f, -1, -1, 0.508f, 0.419f, 0.051f}, {"Lancaster 164CMCMVCVBKD", 0.826f, 0.483f, -1, -1, 0.4175f, 0.432f, 0.016f},
+        {"Lancaster 164CBSMVLBKD", 0.851f, 0.470f, -1, -1, 0.413f, 0.419f, 0.064f}, {"Crack Domino", 0.740f, 0.460f, 0.405f, 0.455f, 0.41f, 0.41f, 0.053f},
+        {"Hammel Fenri", 0.750f, 0.460f, 0.530f, 0.465f, 0.53f, 0.43f, 0.053f}, {"Ethnicraft Casale", 0.800f, 0.460f, 0.457f, 0.521f, 0.457f, 0.427f, 0.053f},
+        {"Ethnicraft Unda", 0.813f, 0.508f, -1, -1, 0.470f, 0.460f, 0.053f}, {"Carl Hansen CH33T", 0.740f, 0.440f, 0.550f, 0.480f, 0.55f, 0.427f, 0.053f},
+        {"Ruge 110990", 0.711f, 0.480f, -1, -1, 0.511f, 0.480f, 0.053f}};
+    // manufacturer-sizes.md (5, depth = front-from-wall minus gap) + the Kohler K-3519 / K-3979 lengths, widths, heights, tank depth
+    const std::vector<TSheet> ts = {
+        {"TOTO Drake", 0.494f, 0.680f, 0.775f, 0.355f, -1, 0.420f}, {"TOTO Nexus", -1, 0.690f, 0.814f, 0.368f, 0.185f, 0.410f},
+        {"TOTO Dartmouth", 0.524f, 0.700f, 0.781f, 0.355f, 0.205f, 0.410f}, {"Gerber G0020311", 0.512f, 0.684f, 0.729f, 0.370f, -1, -1},
+        {"FGI Easley", 0.445f, 0.715f, 0.790f, 0.356f, 0.205f, 0.432f}, {"Kohler K-3519", 0.540f, 0.765f, 0.794f, -1, 0.219f, -1},
+        {"Kohler K-3979", 0.460f, 0.756f, 0.794f, -1, 0.219f, -1}};
+
+    // per-cell tallies: [class][view A/A0/B][prior NEW/OLD/WRONG][dof w,h,H,q]
+    enum { NEW, OLD, WRONG };
+    Cell tally[2][3][3][4];
+    const auto shifted = [](CountableBeliefParams p, float k, bool chair) {   // WRONG: every size mean moved +k predictive sd
+        p.prior_footprint_m += k * p.prior_footprint_std; p.prior_depth_m += k * (p.prior_depth_std > 0.0f ? p.prior_depth_std : p.prior_footprint_std);
+        p.prior_height_m += k * p.prior_height_std;
+        if (chair and not p.shape_proportions.empty()) { auto& q = p.shape_proportions[0]; const float sd = (q.hi - q.lo) / std::sqrt(12.0f); q.lo += k * sd; q.hi += k * sd; }
+        return p;
+    };
 
     // ── chair ──
-    const auto pn = params(repo, "chair", "etc/countable.toml");
+    const auto pn0 = params(repo, "chair", "etc/countable.toml");
     const auto po = params(oroot, "chair", "etc/countable.toml");
-    std::vector<Fit> An, Ao, Bn, Bo, Cn, Co, Dn, Do;
-    for (int i = 0; i < 40; ++i)
+    std::vector<float> nums_all;   // the pooled overall numbers, 4 chairs x 2
+    for (const auto& s : cs) if (s.W > 0.0f) { nums_all.push_back(s.W); nums_all.push_back(s.D); }
+    for (std::size_t i = 0; i < cs.size(); ++i)
     {
-        const Truth t = chair_draw(0.0f, 1.0f); const auto bs = chair_boxes(t, cx, cy);
-        An.push_back(run(pn, bs, cx, cy, t.w, t.h, t.H, t.q, all, 1));  Ao.push_back(run(po, bs, cx, cy, t.w, t.h, t.H, t.q, all, 1));
-        const auto fr = front(cy - 0.5f * t.h);
-        Bn.push_back(run(pn, bs, cx, cy, t.w, t.h, t.H, t.q, fr, 7));   Bo.push_back(run(po, bs, cx, cy, t.w, t.h, t.H, t.q, fr, 7));
-        const Truth u = chair_draw((i & 1) ? 1.0f : -1.0f, 1.5f); const auto bu = chair_boxes(u, cx, cy);
-        const auto fu = front(cy - 0.5f * u.h);
-        Cn.push_back(run(pn, bu, cx, cy, u.w, u.h, u.H, u.q, fu, 7));   Co.push_back(run(po, bu, cx, cy, u.w, u.h, u.H, u.q, fu, 7));
-    }
-    {   // one excluded row: the Ruge low-back chair (chair-part-dims.md row 11, kept out of the means): 0.511 x 0.48, H 0.711, q 0.675
-        Truth r{0.511f, 0.480f, 0.711f, 0.675f, 0.059f, 0.05f, 0.0f}; const auto bs = chair_boxes(r, cx, cy);
-        const auto fr = front(cy - 0.5f * r.h);
-        Cn.push_back(run(pn, bs, cx, cy, r.w, r.h, r.H, r.q, fr, 7)); Co.push_back(run(po, bs, cx, cy, r.w, r.h, r.H, r.q, fr, 7));
-    }
-    std::vector<Fit> A0n;   // A0: A with the model's own slab (0.053) so q is not confounded by the unmodelled bimodal slab
-    for (int i = 0; i < 40; ++i) { Truth t = chair_draw(0.0f, 1.0f); t.slab = 0.053f; A0n.push_back(run(pn, chair_boxes(t, cx, cy), cx, cy, t.w, t.h, t.H, t.q, all, 1)); }
-    for (int i = 0; i < 12; ++i)   // D: legs only
-    {
-        const Truth t = chair_draw(0.0f, 1.0f); auto bs = chair_boxes(t, cx, cy); const std::vector<Box> legs(bs.begin() + 2, bs.end());
-        Dn.push_back(run(pn, legs, cx, cy, t.w, t.h, t.H, t.q, all, 1)); Do.push_back(run(po, legs, cx, cy, t.w, t.h, t.H, t.q, all, 1));
-    }
-    std::printf("chair (floored draws so far: %d)\n", floored);
-    print("chair", "A", "NEW", An); print("chair", "A", "OLD", Ao); print("chair", "B", "NEW", Bn); print("chair", "B", "OLD", Bo);
-    print("chair", "C", "NEW", Cn); print("chair", "C", "OLD", Co); print("chair", "A0", "NEW", A0n);
-    {
-        int hn = 0, ho = 0, sn = 0, so = 0;
-        for (std::size_t i = 0; i < Dn.size(); ++i)
+        const auto& t = cs[i];
+        std::vector<float> Hs, qs, nums;
+        for (std::size_t j = 0; j < cs.size(); ++j) if (j != i) { Hs.push_back(cs[j].H); qs.push_back(cs[j].seat_h / cs[j].H); }
+        for (std::size_t j = 0; j < cs.size(); ++j) if (j != i and cs[j].W > 0.0f) { nums.push_back(cs[j].W); nums.push_back(cs[j].D); }
+        const Pr fp = t.W > 0.0f ? tpred(nums) : tpred(nums_all, 4), hp = tpred(Hs), qp = tpred(qs);
+        auto pn = pn0;
+        pn.prior_footprint_m = fp.m; pn.prior_footprint_std = fp.sd; pn.prior_depth_m = fp.m; pn.prior_depth_std = fp.sd;
+        pn.prior_height_m = hp.m; pn.prior_height_std = hp.sd;
+        if (not pn.shape_proportions.empty()) { pn.shape_proportions[0].lo = qp.m - std::sqrt(3.0f) * qp.sd; pn.shape_proportions[0].hi = qp.m + std::sqrt(3.0f) * qp.sd; }
+        const auto pw = shifted(pn, 4.0f, true);
+        const float w = t.W > 0.0f ? t.W : t.seat_w + 0.04f, h = t.W > 0.0f ? t.D : t.seat_d + 0.04f, q = t.seat_h / t.H;
+        for (int vi = 0; vi < 3; ++vi)   // 0 = A (own slab), 1 = A0 (0.053), 2 = B
         {
-            hn += std::abs(Dn[i].H - Dn[i].Htrue) <= 3 * Dn[i].sd[2]; ho += std::abs(Do[i].H - Do[i].Htrue) <= 3 * Do[i].sd[2];
-            sn += std::abs(Dn[i].seat - Dn[i].seat_true) <= 3 * std::max(Dn[i].seat_sd, 1e-6f); so += std::abs(Do[i].seat - Do[i].seat_true) <= 3 * std::max(Do[i].seat_sd, 1e-6f);
+            Truth tr{w, h, t.H, q, vi == 0 ? t.slab : 0.053f, h - t.seat_d, 0.0f};
+            const auto bs = chair_boxes(tr, cx, cy);
+            const auto fr = vi == 2 ? front(cy - 0.5f * h) : std::function<bool(const Eigen::Vector3f&)>(all);
+            const int thin = vi == 2 ? 7 : 1;
+            const CountableBeliefParams* ps[3] = {&pn, &po, &pw};
+            for (int k = 0; k < 3; ++k)
+            {
+                const Fit r = run(*ps[k], bs, cx, cy, w, h, t.H, q, fr, thin);
+                for (int d = 0; d < 4; ++d) if (d >= 2 or t.W > 0.0f) score(tally[0][vi][k][d], r, d);   // w, h only where the sheet gives overall W x D
+            }
         }
-        std::printf("  chair  D legs-only (known failure equivalent, reported): H within 3 sd NEW %d/12 OLD %d/12; seat top within 3 sd NEW %d/12 OLD %d/12\n", hn, ho, sn, so);
     }
-    for (int d = 0; d < 3; ++d) CHECK(nees(An)[d] <= bound);
-    for (int d = 0; d < 2; ++d) { CHECK(nees(Bn)[d] <= nees(Bo)[d]); CHECK(nees(Cn)[d] <= nees(Co)[d]); }
-    {   // the control must be able to tell the priors apart: the OLD chair prior is overconfident somewhere in A or B
-        const auto a = nees(Ao), b = nees(Bo); bool over = false; for (int d = 0; d < 4; ++d) over = over or a[d] > bound or b[d] > bound;
-        CHECK(over);
+    // ── toilet ──
+    const auto tn0 = params(repo, "toilet", "etc/config.toml");
+    const auto to = params(oroot, "toilet", "etc/config.toml");
+    for (std::size_t i = 0; i < ts.size(); ++i)
+    {
+        const auto& t = ts[i];
+        std::vector<float> ws, ds, Hs;
+        for (std::size_t j = 0; j < ts.size(); ++j) if (j != i) { if (ts[j].w > 0.0f) ws.push_back(ts[j].w); ds.push_back(ts[j].depth); Hs.push_back(ts[j].H); }
+        const Pr wp = tpred(ws), dp = tpred(ds), hp = tpred(Hs);
+        auto pn = tn0;
+        pn.prior_footprint_m = wp.m; pn.prior_footprint_std = wp.sd; pn.prior_depth_m = dp.m; pn.prior_depth_std = dp.sd;
+        pn.prior_height_m = hp.m; pn.prior_height_std = hp.sd;
+        const auto pw = shifted(pn, 4.0f, false);
+        const float w = t.w > 0.0f ? t.w : 0.496f;
+        const TTruth tr{w, t.depth, t.H, t.bowl_w > 0.0f ? t.bowl_w : 0.361f, t.tank_d > 0.0f ? t.tank_d : 0.2066f, std::min(t.rim > 0.0f ? t.rim : 0.418f, t.H - 0.1f)};
+        const auto bs = toilet_boxes(tr, cx, cy);
+        for (int vi : {0, 2})   // A and B (the slab is a chair notion: A0 = A for the toilet and is not run)
+        {
+            const auto fr = vi == 2 ? front(cy - 0.5f * t.depth) : std::function<bool(const Eigen::Vector3f&)>(all);
+            const CountableBeliefParams* ps[3] = {&pn, &to, &pw};
+            for (int k = 0; k < 3; ++k)
+            {
+                const Fit r = run(*ps[k], bs, cx, cy, w, t.depth, t.H, -1.0f, fr, vi == 2 ? 7 : 1);
+                for (int d = 0; d < 3; ++d) if (d > 0 or t.w > 0.0f) score(tally[1][vi][k][d], r, d);   // w only where the sheet gives the tank width
+            }
+        }
     }
 
-    // ── toilet ──
-    const auto tn = params(repo, "toilet", "etc/config.toml");
-    const auto to = params(oroot, "toilet", "etc/config.toml");
-    std::vector<Fit> tAn, tAo, tBn, tBo, tCn, tCo;
-    for (int i = 0; i < 40; ++i)
+    // ── report and assert ──
+    const char* cls[2] = {"chair", "toilet"}; const char* vn[3] = {"A ", "A0", "B "}; const char* dn[4] = {"w", "h", "H", "q"};
+    std::printf("INTERVAL COVERAGE of held-out truths in the engine's 95%% interval (count/n; PASS needs >= k_min(n), alpha 0.05 one-sided); mean sd in cm\n");
+    std::printf("%-7s %-3s %-2s | %-17s | %-17s | %-17s | note\n", "class", "view", "dof", "NEW c/n  kmin  sd", "OLD c/n       sd", "WRONG c/n     sd");
+    int asserted_wrong_fail[2] = {0, 0}, asserted_cells[2] = {0, 0}, asserted_new_pass[2] = {0, 0};
+    for (int c = 0; c < 2; ++c) for (int vi = 0; vi < 3; ++vi) for (int d = 0; d < 4; ++d)
     {
-        const TTruth t = toilet_draw(0.0f, 1.0f); const auto bs = toilet_boxes(t, cx, cy);
-        tAn.push_back(run(tn, bs, cx, cy, t.w, t.h, t.H, -1.0f, all, 1)); tAo.push_back(run(to, bs, cx, cy, t.w, t.h, t.H, -1.0f, all, 1));
-        const auto fr = front(cy - 0.5f * t.h);
-        tBn.push_back(run(tn, bs, cx, cy, t.w, t.h, t.H, -1.0f, fr, 7));  tBo.push_back(run(to, bs, cx, cy, t.w, t.h, t.H, -1.0f, fr, 7));
-        const TTruth u = toilet_draw((i & 1) ? 1.0f : -1.0f, 1.5f); const auto bu = toilet_boxes(u, cx, cy); const auto fu = front(cy - 0.5f * u.h);
-        tCn.push_back(run(tn, bu, cx, cy, u.w, u.h, u.H, -1.0f, fu, 7));  tCo.push_back(run(to, bu, cx, cy, u.w, u.h, u.H, -1.0f, fu, 7));
+        const Cell &n = tally[c][vi][NEW][d], &o = tally[c][vi][OLD][d], &w = tally[c][vi][WRONG][d];
+        if (n.n == 0) continue;
+        const bool asserted = d < 3 and (vi != 2 or d == 0);
+        const int km = k_min(n.n);
+        const bool pass = n.c >= km, owf = o.c < k_min(o.n), wf = w.c < k_min(w.n);
+        const char* note = d == 3 ? "reported, not asserted: q (slab bimodality unmodelled; A0 removes only part)" : (vi == 2 and d > 0) ? "reported, not asserted: an engine term sets this sd (AI2TopNoFloatPrecision / AI2DepthUnobsPrecision)" : "";
+        std::printf("%-7s %-3s %-2s | %2d/%-2d %s k%-2d %5.1f | %2d/%-2d %s  %5.1f | %2d/%-2d %s  %5.1f | %s%s%s\n", cls[c], vn[vi], dn[d], n.c, n.n, pass ? "ok  " : "FAIL", km,
+                    100 * n.sd / n.n, o.c, o.n, owf ? "FAIL" : "ok  ", 100 * o.sd / o.n, w.c, w.n, wf ? "FAIL" : "ok  ", 100 * w.sd / w.n,
+                    asserted ? "ASSERTED " : "", (asserted and wf) ? "discriminating " : "", note);
+        if (asserted) { ++asserted_cells[c]; asserted_new_pass[c] += pass; asserted_wrong_fail[c] += wf; CHECK(pass); }
     }
-    {   // an excluded population: a Duravit-like 0.355 x 0.65 pan, its H unknown here (the class mean)
-        TTruth d{0.355f, 0.650f, 0.782f, 0.34f, 0.19f, 0.443f}; const auto bs = toilet_boxes(d, cx, cy); const auto fr = front(cy - 0.5f * d.h);
-        tCn.push_back(run(tn, bs, cx, cy, d.w, d.h, d.H, -1.0f, fr, 7)); tCo.push_back(run(to, bs, cx, cy, d.w, d.h, d.H, -1.0f, fr, 7));
+    for (int c = 0; c < 2; ++c)
+    {
+        std::printf("%s: %d asserted cells, NEW passes %d, WRONG fails %d (discriminating)\n", cls[c], asserted_cells[c], asserted_new_pass[c], asserted_wrong_fail[c]);
+        CHECK(asserted_wrong_fail[c] > 0);   // the control can fail: some asserted cell tells a wrong prior from a right one
     }
-    std::printf("toilet (floored draws so far: %d)\n", floored);
-    print("toilet", "A", "NEW", tAn); print("toilet", "A", "OLD", tAo); print("toilet", "B", "NEW", tBn); print("toilet", "B", "OLD", tBo);
-    print("toilet", "C", "NEW", tCn); print("toilet", "C", "OLD", tCo);
-    for (int d = 0; d < 3; ++d) CHECK(nees(tAn)[d] <= bound);
-    CHECK(nees(tBn)[0] <= nees(tBo)[0]); CHECK(nees(tCn)[0] <= nees(tCo)[0]);   // width: the prior's own effect
-    // KNOWN (reported, not asserted): the toilet DEPTH is worse with the NEW prior than the OLD in B and C (2.75 vs 1.73, 9.4 vs 7.5): the unobserved-depth
-    // boost (AI2DepthUnobsPrecision) fixes the posterior sd near 0.03 whatever the prior's, and the NEW mean 0.713 sits farther than the OLD 0.73 from
-    // the alternating-shift truths. The prior cannot fix a posterior sd that an engine term sets.
-    std::printf("  KNOWN toilet depth B: NEW %.2f vs OLD %.2f; C: NEW %.2f vs OLD %.2f (engine's unobserved-depth boost sets the sd)\n", nees(tBn)[1], nees(tBo)[1], nees(tCn)[1], nees(tCo)[1]);
     fs::remove_all(oroot);
     std::printf(bad ? "sourced_prior_acceptance_test FAILED (%d)\n" : "sourced_prior_acceptance_test OK\n", bad);
     return bad ? 1 : 0;

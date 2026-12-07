@@ -456,7 +456,8 @@ MergeOverlap = 0.05       # physical exclusion: collapse two instances whose ori
                           # ≥ this fraction of the smaller footprint (two toilets cannot share space). 0=off.
 BirthWidthM = 0.496   # PR1c: = AI2PriorFootprintM (checked by countable_manifest_drift_test)
 BirthDepthM = 0.713   # PR1c: = AI2PriorDepthM
-BirthHeightM = 0.93   # PR1c: COMPUTE BAND, not a model term: the 0.999 quantile of the H predictive (t, nu=6: 0.782 + 5.208*0.0284); was 0.55 (Webots), which cut the tank. Checked by countable_manifest_drift_test
+BirthHeightM = 0.782   # PR1c: the CLASS-MEAN birth height (PMB class box, exclusion band, published height_m, RT z) = manifest [prior.height] mean_m; was 0.55 (Webots)
+SelectBandTopM = 0.93   # PR1c: LiDAR select-band top, a COMPUTE BAND at a CHOSEN coverage level (the 0.999 t-quantile of the H predictive, nu=6: 0.782 + 5.208*0.0284; 0.999 is a choice, not derived from n); the old 0.55 cut the tank. Checked by countable_manifest_drift_test
 # Ricoh-360 ATTENTION gate. A slice with depth_var>0 is a peripheral 360-RGB YOLO detection (dense ZED slices
 # have depth_var==0). It is bearing-only: it never births/associates/fits, it only raises attention
 # (process_ricoh_bearings) so the robot seeks a good ZED view.

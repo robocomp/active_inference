@@ -66,7 +66,7 @@ why = "overall width and depth of four sheets, order unknown (pooled, n_eff = 4)
 [prior.height]
 mean_m = 0.80
 std_m = 0.070
-band_top_m = 1.06   # COMPUTE BAND, not a model term: the 0.999 t-quantile of the H predictive (nu = 10: 0.8005 + 4.144*0.0622 = 1.058)
+band_top_m = 1.06   # COMPUTE BAND at a CHOSEN coverage level (0.999 is a choice, not derived from n): the 0.999 t-quantile of the H predictive (nu = 10: 0.8005 + 4.144*0.0622 = 1.058); the LiDAR select-band top (Tracker.SelectBandTopM). Tracker.BirthHeightM = mean_m
 from = "nominal"
 why = "overall height (top of backrest) over 11 manufacturer spec sheets, Student-t predictive sd 0.0696 (sample 0.0596), docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md"
 

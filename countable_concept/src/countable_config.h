@@ -507,6 +507,10 @@ struct CountableConfig
     float tracker_birth_width_m  = 1.0f;
     float tracker_birth_depth_m  = 0.6f;
     float tracker_birth_height_m = 0.75f;
+    // The LiDAR select-band TOP, a compute band (PR1c): it must not cut the body, so it sits at a chosen upper predictive
+    // quantile of H, which is NOT the class height. <= 0 = absent: the band top is tracker_birth_height_m (every other class).
+    // tracker_birth_height_m stays the class-mean birth height (PMB class box, exclusion band, published height_m, RT z).
+    float lidar_select_top_m = -1.0f;
 
     // ── BIRTH FRAGMENT: keep the probation burst (common/birth_fragment/birth_fragment.h) ─────────────
     // A candidate matures over tracker_birth_frames observations; until now every mask cloud seen on the way

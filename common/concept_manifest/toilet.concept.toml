@@ -40,7 +40,7 @@ kind = "gaussian"
 dims = ["H"]
 mean_m = 0.782     # PR1c: tank lid, mean of 7 sheets, predictive sd 0.0348 [docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md]; was 0.90
 std_m = 0.0348     # was 0.15 (a 4x tightening from 7 NA close-coupled pans; the class beyond them is not covered)
-band_top_m = 0.93      # COMPUTE BAND, not a model term: the 0.999 t-quantile of the H predictive (nu = 6: 0.7824 + 5.208*0.0284 = 0.930); the LiDAR select-band top (Tracker.BirthHeightM)
+band_top_m = 0.93      # COMPUTE BAND at a CHOSEN coverage level (0.999 is a choice, not derived from n): the 0.999 t-quantile of the H predictive (nu = 6: 0.7824 + 5.208*0.0284 = 0.930); the LiDAR select-band top (Tracker.SelectBandTopM). Tracker.BirthHeightM = mean_m
 why  = "the mask's robust top (the tallest part the detector covers): PR1c, seven manufacturer spec sheets, Student-t predictive; replaces the Webots 0.90 +- 0.15"
 
 [prior.depth_observability]

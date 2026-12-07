@@ -3,7 +3,7 @@
 Why. A class prior built from n products is used for the NEXT product. If the class mean and variance are unknown, the predictive for a
 new instance is a Student-t with nu = n - 1 degrees of freedom, location the sample mean and scale s*sqrt(1 + 1/n). The engine carries a
 Gaussian, so it needs a variance: the t's own, s*sqrt(1 + 1/n)*sqrt(nu/(nu - 2)) (finite for nu > 2). Where a range or a band is used, the
-t quantile enters: the select band is mean + t_{nu,0.999} * scale. No number here is fitted; each follows from n. The samples are
+t quantile enters: the select band is mean + t_{nu,0.999} * scale. Every number follows from n except the 0.999 coverage level of the select-band top, which is a CHOSEN level. The samples are
 non-random products, so these are a LOWER bound on the honest spread of the class.
 
 Reproduce: `python3 -I tools/pr1c_predictive_spreads.py` (scipy). Inputs: chair-part-dims.md and manufacturer-sizes.md tables, and the Kohler K-3519 / K-3979

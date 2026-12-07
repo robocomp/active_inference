@@ -492,6 +492,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "");
     out.tracker_birth_height_m   = getf("Tracker.BirthHeightM", 0.75f,
             "");
+    out.lidar_select_top_m       = getf("Tracker.SelectBandTopM", -1.0f,
+            "LiDAR select-band top (a compute band at a chosen upper quantile of H); absent = BirthHeightM");
     // Birth fragment: keep the probation burst and admit the birth on it (see countable_config.h).
     out.birth_frag_enabled       = getb("Tracker.BirthFragment", true,
             "A candidate matures over tracker_birth_frames observations; until now every mask cloud seen on the way was discarded and the instance was seeded from…");
@@ -810,7 +812,8 @@ int countable_size_prior_drift(const CountableConfig& out, const std::string& pa
     chk("prior.height.std_m",           out.ai2_prior_height_std,    "height std");
     chk("prior.footprint.mean_m",       out.tracker_birth_width_m,   "Tracker.BirthWidthM = the footprint prior");
     chk("prior.footprint.depth_mean_m", out.tracker_birth_depth_m,   "Tracker.BirthDepthM = the depth prior");
-    chk("prior.height.band_top_m",      out.tracker_birth_height_m,  "Tracker.BirthHeightM = the select band top (a compute band)");
+    chk("prior.height.mean_m",          out.tracker_birth_height_m,  "Tracker.BirthHeightM = the class-mean birth height (PMB box, exclusion band, published height)");
+    chk("prior.height.band_top_m",      out.lidar_select_top_m,      "Tracker.SelectBandTopM = the select band top (a compute band, chosen 0.999 coverage)");
     return bad;
 }
 

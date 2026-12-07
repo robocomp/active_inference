@@ -140,6 +140,7 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
                                       "Model.MaskPixelErrorRate",          // eps_px itself (spec 7c.8 a0), measured per class
                                       "Model.FloorSigmaM",                 // the floor's known-surface sigma (spec 7c.8 rev 3.3.8)
                                       "Model.LidarMeasuresOnGated",        // lidar-measures (spec 2026-11-15 §7c), no old key
+                                      "Tracker.SelectBandTopM",            // PR1c: the select-band top split from BirthHeightM
                                       "Tracker.BirthModel"};               // PMB1: the birth A/B (base | pmb)
     // keys removed by the class factor (spec 2026-11-14 countable class existence): the plaus_evidence accumulator's
     // clamp, its tanh gain into the existence log-odds, and the shape LLR's alternative footprint (class_log_evidence
@@ -155,7 +156,7 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
     const std::map<std::string, std::string> sourced = obj != "toilet" ? std::map<std::string, std::string>{} : std::map<std::string, std::string>{
         {"Model.AI2PriorFootprintM", "0.496"}, {"Model.AI2PriorFootprintStd", "0.0517"}, {"Model.AI2PriorDepthM", "0.713"},
         {"Model.AI2PriorHeightM", "0.782"}, {"Model.AI2PriorHeightStd", "0.0348"}, {"Tracker.BirthWidthM", "0.496"}, {"Tracker.BirthDepthM", "0.713"},
-        {"Tracker.BirthHeightM", "0.93"}};
+        {"Tracker.BirthHeightM", "0.782"}};
     if (obj == "toilet") produced.insert("Model.AI2PriorDepthStd");
     int moved = 0, same = 0, renamed = 0;
     for (const auto& [ok, ov] : old_v)
