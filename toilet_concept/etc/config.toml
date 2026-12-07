@@ -86,12 +86,12 @@ AI2ClutterScaleM = 0.12     # a point further than ~this from EVERY surface is e
 AI2PriorSizeStd = 0.30      # (legacy; the size prior is now split into footprint vs height below)
 # FOOTPRINT + HEIGHT prior: a standard toilet footprint ≈ 0.60×0.60 (TIGHT std → strong pull on w,h≡depth so a
 # partial front-only view can't float the unobserved depth); HEIGHT varies a lot (BROAD std → data-driven).
-AI2PriorFootprintM = 0.494   # PR1c: θ.w = the WIDEST part = the tank, 0.494 +- 0.035 (n=4) [docs/superpowers/results/2026-12-05-manufacturer-sizes.md, Toilet]; was 0.58 (Webots Toilet.proto). Bowl 0.361 +- 0.008 is the bowl part's w_f in the manifest
-AI2PriorFootprintStd = 0.035   # PR1c: sample SD of the 4 tank widths [docs/superpowers/results/2026-12-05-manufacturer-sizes.md]; was 0.08. North-American close-coupled pans only (n=4): FLAGGED
-AI2PriorDepthStd = 0.0125   # PR1c: sqrt(0.011^2 + 0.006^2) of bowl-front 0.716 +- 0.011 and gap 0.022 +- 0.006 [docs/superpowers/results/2026-12-05-manufacturer-sizes.md]; n=5, NA pans only: tight, FLAGGED. Was the footprint std 0.08
-AI2PriorDepthM = 0.738   # PR1c: θ.h = tank back to bowl front = bowl-front-from-wall 0.716 + tank-to-wall gap 0.022 [docs/superpowers/results/2026-12-05-manufacturer-sizes.md, n=5]; was 0.73 (Webots)
-AI2PriorHeightM = 0.778   # PR1c: tank-lid height 0.778 +- 0.031 (n=5) [docs/superpowers/results/2026-12-05-manufacturer-sizes.md]; was 0.9 (Webots)
-AI2PriorHeightStd = 0.031   # PR1c: sample SD of the 5 tank-lid heights [docs/superpowers/results/2026-12-05-manufacturer-sizes.md]; was 0.15
+AI2PriorFootprintM = 0.496   # PR1c: theta.w = the tank, mean of 6 sheets [docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md]; was 0.58 (Webots)
+AI2PriorFootprintStd = 0.0517   # PR1c: Student-t predictive sd, n=6 (NA close-coupled only); was 0.08
+AI2PriorDepthStd = 0.0453   # PR1c: Student-t predictive sd, n=7; was the footprint std
+AI2PriorDepthM = 0.713   # PR1c: tank back to bowl front, 7 sheets (bowl front from wall MINUS the tank gap, 5; + 2 Kohler lengths) [docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md]; was 0.73 (Webots)
+AI2PriorHeightM = 0.782   # PR1c: tank-lid height, mean of 7 sheets [docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md]; was 0.9 (Webots)
+AI2PriorHeightStd = 0.0348   # PR1c: Student-t predictive sd, n=7; was 0.15
 # DEPTH-OBSERVABILITY prior (front-only-view depth-collapse fix): depth (h) is identifiable only when the cloud spans
 # the depth extent (front AND back seen). A front-only view is a thin ly-slab; its many points still drag depth to the
 # 0.10 clamp (the size common-mode caps σ, not the mean). Extra depth precision applied ∝ (1 − observed_depth_extent /
@@ -454,9 +454,9 @@ BirthFusionRadiusM = 0.50  # window (m) for the residual-mass sample under the d
 BirthMinSepM = 0.5   # toilet (Webots threerooms-piso); was 0.60 — a birth must be ≥ this (m) from every existing toilet (anti-duplicate)
 MergeOverlap = 0.05       # physical exclusion: collapse two instances whose oriented footprints overlap by
                           # ≥ this fraction of the smaller footprint (two toilets cannot share space). 0=off.
-BirthWidthM = 0.494   # PR1c: = AI2PriorFootprintM, the tank width (manufacturer-sizes.md); was 0.55 (Webots)
-BirthDepthM = 0.738   # PR1c: = AI2PriorDepthM (manufacturer-sizes.md); was 0.65 (Webots)
-BirthHeightM = 0.55   # toilet (Webots threerooms-piso); was 0.75
+BirthWidthM = 0.496   # PR1c: = AI2PriorFootprintM (checked by countable_manifest_drift_test)
+BirthDepthM = 0.713   # PR1c: = AI2PriorDepthM
+BirthHeightM = 0.93   # PR1c: COMPUTE BAND, not a model term: the 0.999 quantile of the H predictive (t, nu=6: 0.782 + 5.208*0.0284); was 0.55 (Webots), which cut the tank. Checked by countable_manifest_drift_test
 # Ricoh-360 ATTENTION gate. A slice with depth_var>0 is a peripheral 360-RGB YOLO detection (dense ZED slices
 # have depth_var==0). It is bearing-only: it never births/associates/fits, it only raises attention
 # (process_ricoh_bearings) so the robot seeks a good ZED view.

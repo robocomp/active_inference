@@ -153,8 +153,9 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
     // (docs/superpowers/results/2026-12-05-manufacturer-sizes.md); these are the only values allowed to differ from the migration base,
     // each pinned to its sourced value. The depth std is a key the old config did not carry.
     const std::map<std::string, std::string> sourced = obj != "toilet" ? std::map<std::string, std::string>{} : std::map<std::string, std::string>{
-        {"Model.AI2PriorFootprintM", "0.494"}, {"Model.AI2PriorFootprintStd", "0.035"}, {"Model.AI2PriorDepthM", "0.738"},
-        {"Model.AI2PriorHeightM", "0.778"}, {"Model.AI2PriorHeightStd", "0.031"}, {"Tracker.BirthWidthM", "0.494"}, {"Tracker.BirthDepthM", "0.738"}};
+        {"Model.AI2PriorFootprintM", "0.496"}, {"Model.AI2PriorFootprintStd", "0.0517"}, {"Model.AI2PriorDepthM", "0.713"},
+        {"Model.AI2PriorHeightM", "0.782"}, {"Model.AI2PriorHeightStd", "0.0348"}, {"Tracker.BirthWidthM", "0.496"}, {"Tracker.BirthDepthM", "0.713"},
+        {"Tracker.BirthHeightM", "0.93"}};
     if (obj == "toilet") produced.insert("Model.AI2PriorDepthStd");
     int moved = 0, same = 0, renamed = 0;
     for (const auto& [ok, ov] : old_v)

@@ -572,6 +572,11 @@ inline std::string countable_manifest_path(const std::string& concept_class)
 // Cross-check common/concept_manifest/<class>.concept.toml against the priors etc/config.toml actually
 // produced. Read-only, startup-only: the manifest is NOT authoritative yet — this measures whether it could be.
 bool verify_countable_manifest(const CountableConfig& out, const std::string& path);
+
+// PR1c: the size prior's single source, as a CHECK. Compares the config's footprint / depth / height priors and the three Tracker.Birth*
+// defaults (the width and depth ARE the footprint prior, the height is the select band's top, manifest [prior.height] band_top_m) with the
+// manifest. Returns the number of keys that DIFFER or are MISSING (0 = in step); each is printed. countable_manifest_drift_test fails on != 0.
+int countable_size_prior_drift(const CountableConfig& out, const std::string& path);
 // K2c: a class whose manifest declares [shape] symmetry = "c2v" must run only model terms invariant under that group, or the sheets
 // it identifies stop being one body (the plain chart then needs the quotient chart). Returns the first offending key ("" = none):
 // the w/h size priors must be one distribution (AI2PriorDepthM / AI2PriorDepthStd unset or equal to the footprint's; the class

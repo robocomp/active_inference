@@ -788,4 +788,30 @@ bool verify_countable_manifest(const CountableConfig& out, const std::string& pa
     return differ == 0 and missing == 0;
 }
 
+int countable_size_prior_drift(const CountableConfig& out, const std::string& path)
+{
+    toml::table man;
+    try { man = rc::manifest::parse_manifest(path); }
+    catch (const std::exception& e) { std::print("[drift] cannot read {}: {}\n", path, e.what()); return 1; }
+    int bad = 0;
+    const auto chk = [&](const char* key, float live, const char* what) {
+        const auto v = man.at_path(key).value<double>();
+        if (not v) { ++bad; std::print("[drift] MISSING {} ({}, live {})\n", key, what, live); return; }
+        if (std::abs(static_cast<float>(*v) - live) > 1e-4f * std::max(1.0f, std::abs(live)))
+        { ++bad; std::print("[drift] DIFFERS {} ({}): manifest {} live {}\n", key, what, *v, live); }
+    };
+    const float dstd = out.ai2_prior_depth_std > 0.0f ? out.ai2_prior_depth_std : out.ai2_prior_footprint_std;
+    const float dm   = out.ai2_prior_depth_m > 0.0f ? out.ai2_prior_depth_m : out.ai2_prior_footprint_m;
+    chk("prior.footprint.mean_m",       out.ai2_prior_footprint_m,   "footprint mean");
+    chk("prior.footprint.std_m",        out.ai2_prior_footprint_std, "footprint std");
+    chk("prior.footprint.depth_mean_m", dm,                          "depth mean");
+    chk("prior.footprint.depth_std_m",  dstd,                        "depth std");
+    chk("prior.height.mean_m",          out.ai2_prior_height_m,      "height mean");
+    chk("prior.height.std_m",           out.ai2_prior_height_std,    "height std");
+    chk("prior.footprint.mean_m",       out.tracker_birth_width_m,   "Tracker.BirthWidthM = the footprint prior");
+    chk("prior.footprint.depth_mean_m", out.tracker_birth_depth_m,   "Tracker.BirthDepthM = the depth prior");
+    chk("prior.height.band_top_m",      out.tracker_birth_height_m,  "Tracker.BirthHeightM = the select band top (a compute band)");
+    return bad;
+}
+
 }  // namespace rc
