@@ -226,7 +226,6 @@ AI2MotionRefMps = 0.60       # motion magnitude (m/s) at which a fully-periphera
 # Discrete confirm-only gate ("only update if the robot is still"): true ⇒ CONFIRM but do NOT move the geometry mean
 # (predict-only) when MOVING (ego lin/ang OR motion_dotd above its still-level) AND the mask is off-centre. A
 # well-centred mask (centroid radius ≤ AI2MovingUpdateCenterRadius) is trusted even while moving → still updates.
-AI2MotionConfirmOnly = true
 AI2StillLinMps = 0.05        # camera linear speed (m/s) below which the robot counts as "still"
 AI2StillAngRadps = 0.10      # camera angular speed (rad/s) below which the robot counts as "still"
 AI2StillDotd = 0.05          # per-mask ego-motion corruption speed (m/s) still-level
