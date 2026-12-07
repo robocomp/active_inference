@@ -102,6 +102,10 @@ public:
         return std::max(0.0, sim_at(wall_now) - sim_at(wall_then)) * 1e-3;
     }
     [[nodiscard]] bool observed() const { return n_ > 0; }
+    // The two samples, for a recorder (countable_tracker_tape.h, TR1): a replay restores the mapping a live cycle used.
+    struct Samples { std::int64_t wall0 = 0, wall1 = 0, sim0 = 0, sim1 = 0; std::int32_t n = 0; };
+    [[nodiscard]] Samples samples() const { return {wall_[0], wall_[1], sim_[0], sim_[1], n_}; }
+    void restore(const Samples& s) { wall_[0] = s.wall0; wall_[1] = s.wall1; sim_[0] = s.sim0; sim_[1] = s.sim1; n_ = s.n; }
 private:
     std::int64_t wall_[2] = {0, 0}, sim_[2] = {0, 0};
     int n_ = 0;

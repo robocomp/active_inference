@@ -1,0 +1,306 @@
+// countable_tracker_core.h — the instance lifecycle's decisions (birth / associate / merge) as code with no graph in it (TR1).
+//
+// ★WHY. The replay tap (countable_replay.h) starts at an instance's birth, so the stages before it — which masks become a
+// candidate, which candidate is born, which detection feeds which instance, which duplicate is merged away — could be tested
+// only live. Those stages are where the live failures were (missed and phantom births, 61 chair rebirths in P03, a bed never
+// re-associated in P04). This header holds the part of SpecificWorker::run_instance_tracker that DECIDES, as functions of
+// recorded inputs, so the agent and the offline replay (tools/replay/tracker_replay.cpp) run the same code:
+//   · build_detections : one detection per admissible ZED slice of the class, with its per-frame birth evidence
+//                        (fusion × plausibility × room envelope × foreign claims × self-body × mask quality);
+//   · tracker_params   : rc::TrackerParams from the class config;
+//   · merge_decide / merge_footprint : the merge sweep's decision (footprint overlap) on two instances' footprints;
+//   · bank_observation : the probation burst (common/birth_fragment) fed by the candidates the tracker reported;
+//   · decide_births    : per promoted candidate, its burst, the room-containment verdict, the burst admission and the ltom
+//                        resurrection choice.
+// What still needs the graph is computed by the agent and handed in per slice as a number (SliceIn): the update-admissibility
+// of the frame (ego motion), the self-body world fraction (body←zed), the room-envelope support (the fitter's wall model) and
+// the residual mass under the detection (residual_concept's field). The tape (countable_tracker_tape.h) records those numbers;
+// the replay does not recompute them.
+// No new constants: every number below is the class config's (CoreParams), as it was in run_instance_tracker.
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <print>
+#include <string>
+#include <vector>
+#include <Eigen/Dense>
+
+#include "countable_belief.h"                                   // CountableBelief::candidate_plausibility, CountableBeliefParams
+#include "countable_merge_explain.h"                            // rc::merge_keep_key (WF1)
+#include "../../common/instance_tracker/instance_tracker.h"     // rc::InstanceTracker / TrackView / DetectionView
+#include "../../common/instance_tracker/birth_evidence.h"       // rc::birth::evidence
+#include "../../common/exclusion/claims.h"                      // rc::exclusion::Claim / p_unclaimed (the pure half)
+#include "../../common/birth_fragment/birth_fragment.h"         // rc::BirthFragment / Burst
+#include "../../common/room_resolve/room_containment.h"         // rc::room::birth_verdict
+#include "../../common/recall_match/recall_match.h"             // rc::RecallCand / choose_recall
+#include "../../common/capture_clock/capture_clock.h"           // rc::capture::LookAcf / SceneTime
+#include "../../common/footprint/footprint.h"                   // rc::geom::Footprint / overlap_ratio
+
+namespace rc::countable::trk
+{
+
+// Everything the decisions read from the class config (the agent fills it once from CountableConfig; the tape records it).
+struct CoreParams
+{
+    std::string concept_class;
+    // rc::TrackerParams
+    float gate_mahalanobis = 9.0f, gate_fallback_m = 0.5f, detection_noise_m = 0.35f, birth_frames = 8.0f, birth_min_sep_m = 0.6f;
+    rc::capture::LookAcf look_acf;
+    // per-detection birth evidence
+    bool  birth_fusion = false;
+    float birth_fusion_gain = 0.0f, birth_fusion_mass_ref = 0.0f;
+    bool  filter_enabled = true, filter_log = false, pmb = false, self_body = true;
+    CountableBeliefParams plaus;                       // the birth gate's plausibility params (run_instance_tracker's plaus_p)
+    float periph_ref = 0.5f, absence_range_ref_m = 2.5f, absence_range_power = 2.0f;   // rc::birth::Detectability
+    float birth_width_m = 1.0f, birth_depth_m = 0.6f, band_z0 = 0.0f, band_z1 = 0.75f;  // the candidate box for the claims
+    // birth admission
+    bool  frag_enabled = true;
+    float frag_cell_m = 0.03f;
+    std::int32_t frag_max_pts = 20000;
+    std::uint64_t frag_delta_ms = 4000;
+    float admit_plausibility = 0.0f;
+    float prior_footprint_m = 0.6f, prior_depth_m = -1.0f;
+    float recall_pi_move = 0.05f, recall_log_prior_new = 0.0f;
+    // merge
+    float merge_overlap = 0.05f;
+};
+
+// One mask slice of the class as the tracker sees it, plus the graph-dependent numbers the agent computed for it.
+struct SliceIn
+{
+    std::int32_t index = -1;                 // its index in the mask packet (the assignment maps back to it)
+    std::string  label;
+    float confidence = 0.0f, range = 0.0f, depth_var = 0.0f;
+    bool  support_ok = false;                // support_end > support_begin
+    bool  may_fit = false;                   // MaskSlice::may_fit_geometry()
+    Eigen::Vector3f centroid = Eigen::Vector3f::Zero();
+    std::vector<Eigen::Vector3f> points;     // slice_cloud(pkt, index): the room-frame support points
+    float frame_weight = -1.0f;              // CountableFitter::frame_weight ∈ [0,1] (BB2: the update rule's share of a still frame); < 0 ⇒ a v1/v2 tape
+    bool  admissible = false;                // v1/v2 tapes only: the binary CountableFitter::frame_admissible they recorded
+    float world_fraction = 1.0f;             // slice_world_fraction (body←zed); 1 when Tracker.BirthSelfBody is off
+    float interior_support = 1.0f;           // CountableFitter::interior_support (the room envelope)
+    float residual_mass = -1.0f;             // residual mass under it (birth fusion); < 0 ⇒ the field was not read
+};
+
+// One tracker cycle's inputs.
+struct CycleIn
+{
+    std::int64_t  cycle = 0;
+    bool          pkt_valid = false;
+    std::int64_t  frame_id = -1;
+    std::uint64_t stamp_ms = 0;
+    bool          new_observation = false;
+    std::uint64_t room_id = 0;
+    bool          has_polygon = false;
+    std::vector<Eigen::Vector2f>     polygon;
+    std::vector<rc::exclusion::Claim> claims;
+    std::vector<SliceIn>             slices;   // the class's slices only (every other label is skipped first)
+};
+
+inline rc::TrackerParams tracker_params(const CoreParams& p, const rc::capture::SceneTime* scene)
+{
+    rc::TrackerParams tp;
+    tp.gate_mahalanobis = p.gate_mahalanobis;
+    tp.gate_fallback_m  = p.gate_fallback_m;
+    tp.detection_noise_m = p.detection_noise_m;
+    tp.birth_frames     = p.birth_frames;
+    tp.death_frames     = std::numeric_limits<int>::max();   // never retire by occlusion (see countable_config.h)
+    tp.birth_min_sep_m  = p.birth_min_sep_m;
+    tp.multi_det_per_track = true;
+    tp.nll_cost         = true;
+    tp.look_acf = &p.look_acf;
+    tp.scene    = scene;
+    return tp;
+}
+
+// The detections of one cycle, in packet order (run_instance_tracker's loop; its comments explain each factor).
+inline std::vector<rc::DetectionView> build_detections(const CycleIn& in, const CoreParams& p, bool quiet = false)
+{
+    std::vector<rc::DetectionView> dets;
+    if (not in.pkt_valid) return dets;
+    const rc::birth::Detectability detectability{p.periph_ref, p.absence_range_ref_m, p.absence_range_power};
+    for (const auto& sl : in.slices)
+    {
+        const int i = sl.index;
+        if (sl.label != p.concept_class or not sl.support_ok or not sl.may_fit) continue;
+        if (sl.depth_var > 0.0f) continue;   // ricoh is bearing-only
+        rc::DetectionView dv;
+        dv.xy = {sl.centroid.x(), sl.centroid.y()};
+        dv.slice_index = i;
+        dv.birthable = true;
+        if (p.birth_fusion and sl.residual_mass >= 0.0f)
+        {
+            const float m = sl.residual_mass;
+            const float s = m / (m + std::max(1e-3f, p.birth_fusion_mass_ref));
+            dv.birth_evidence = 1.0f + p.birth_fusion_gain * s;
+        }
+        if (p.filter_enabled)
+        {
+            const float cand_plaus = rc::CountableBelief::candidate_plausibility(sl.points, p.plaus);
+            if (not p.pmb) dv.birth_evidence *= cand_plaus;
+            if (p.filter_log and not quiet)
+                std::print("[{}-filter] birth cand slice={} plaus={:.3f} → birth_ev={:.3f}{}\n",
+                           p.concept_class, i, cand_plaus, dv.birth_evidence, p.pmb ? " (pmb: not applied)" : "");
+        }
+        const float support = sl.interior_support;
+        dv.birth_evidence *= support;
+        if (not in.claims.empty())
+        {
+            const rc::geom::Footprint cand{dv.xy.x(), dv.xy.y(), p.birth_width_m, p.birth_depth_m, 0.0f};
+            const rc::exclusion::Claim* who = nullptr;
+            const float unclaimed = rc::exclusion::p_unclaimed(cand, in.claims, &who, p.band_z0, p.band_z1);
+            dv.birth_evidence *= unclaimed;
+            if (unclaimed < 0.99f and not quiet)
+                std::print("[{}-filter] birth cand slice={} CLAIMED by '{}' ({:.0f}%): birth_ev x{:.2f} -> {:.3f}\n",
+                           p.concept_class, i, who ? who->node : "?", 100.0f * (1.0f - unclaimed), unclaimed, dv.birth_evidence);
+        }
+        if (support < 0.99f and p.filter_log and not quiet)
+            std::print("[{}-filter] birth cand slice={} OUTSIDE/at layout edge: interior_support={:.3f} → birth_ev={:.3f}\n",
+                       p.concept_class, i, support, dv.birth_evidence);
+        if (p.self_body)
+        {
+            const float world = sl.world_fraction;
+            dv.birth_evidence *= world;
+            if (world < 0.99f and p.filter_log and not quiet)
+                std::print("[{}-filter] birth cand slice={} ON THE ROBOT ({:.0f}% of points on the body): "
+                           "birth_ev x{:.2f} -> {:.3f}\n",
+                           p.concept_class, i, 100.0f * (1.0f - world), world, dv.birth_evidence);
+        }
+        const rc::birth::MaskQuality mq{sl.confidence, sl.range};
+        // BB2: the frame's weight toward CREATING an object is the update rule's (continuous). A v1/v2 tape recorded the binary
+        // predicate instead (frame_weight < 0): it replays as 1/0, exactly what that build decided.
+        const float frame_w = sl.frame_weight >= 0.0f ? sl.frame_weight : (sl.admissible ? 1.0f : 0.0f);
+        const float quality = rc::birth::evidence(mq, detectability, in.new_observation, frame_w);
+        dv.birth_evidence *= quality;
+        dv.wall_ms = in.new_observation ? in.stamp_ms : 0;
+        if (p.filter_log and not quiet)
+            std::print("[{}-filter] birth cand slice={} weight={:.3f} (conf={:.2f} range={:.1f}m frame_w={:.3f}){} → birth_ev={:.3f}\n",
+                       p.concept_class, i, quality, sl.confidence, sl.range, frame_w,
+                       in.new_observation ? "" : " STALE(0)", dv.birth_evidence);
+        dets.push_back(dv);
+    }
+    return dets;
+}
+
+// The slice a detection came from (its recorded cloud); nullptr when the index is not in this cycle's slices.
+inline const SliceIn* slice_of(const CycleIn& in, int slice_index)
+{
+    for (const auto& s : in.slices) if (s.index == slice_index) return &s;
+    return nullptr;
+}
+
+// Bank this NEW observation's cloud against the candidate each detection fed, then free the expired candidates' bursts
+// (run_instance_tracker's BIRTH FRAGMENT block).
+inline void bank_observation(rc::BirthFragment& frag, const CycleIn& in, const std::vector<rc::DetectionView>& dets,
+                             const rc::TrackerResult& res, const CoreParams& p)
+{
+    if (p.frag_enabled and in.pkt_valid and in.new_observation)
+        for (int d = 0; d < static_cast<int>(dets.size()); ++d)
+            if (res.cand_of_det[d] != 0)
+            {
+                const SliceIn* s = slice_of(in, dets[d].slice_index);
+                static const std::vector<Eigen::Vector3f> none;
+                frag.accumulate(res.cand_of_det[d], s ? s->points : none, in.stamp_ms, p.frag_cell_m,
+                                static_cast<std::size_t>(std::max(1, p.frag_max_pts)));
+            }
+    frag.expire(res.expired_candidates);
+}
+
+// The association gate's position covariance of an initialised instance (SpecificWorker::track_xy_cov): the belief's (cx, cy)
+// variances + the localisation chain's share (zero on the persistent path, spec 7c.7 b); diagonal, as it always was.
+// B: CountableBelief, or the replay's view of a recorded covariance (covariance(), published_chain_var()).
+template <class B> Eigen::Matrix2f track_cov(const B& b, float chain_xx, float chain_yy)
+{
+    Eigen::Matrix2f c = Eigen::Matrix2f::Zero();
+    const auto& S = b.covariance();   // Σ over [cx,cy,H,w,h,yaw]
+    const Eigen::Vector2f chain_var = b.published_chain_var(chain_xx, chain_yy);
+    c(0, 0) = S(0, 0) + chain_var.x();
+    c(1, 1) = S(1, 1) + chain_var.y();
+    return c;
+}
+
+// The merge decision on two instances' footprints (cx, cy, w, h, yaw): their overlap ratio when it reaches Tracker.MergeOverlap.
+inline std::optional<float> merge_decide(const rc::geom::Footprint& a, const rc::geom::Footprint& b, float merge_overlap)
+{
+    const float ratio = rc::geom::overlap_ratio(a, b);
+    return ratio >= merge_overlap ? std::optional{ratio} : std::nullopt;
+}
+
+// One promoted candidate, as the birth loop decides it.
+enum class BirthFate : std::int32_t { born = 0, suppressed = 1, deferred = 2, refused = 3 };
+struct BirthReq { int det = -1; Eigen::Vector3f c = Eigen::Vector3f::Zero(); bool pmb = false; std::uint64_t cand_id = 0; };
+struct BirthDecision
+{
+    BirthReq req;
+    BirthFate fate = BirthFate::born;
+    bool  burst_span_dropped = false;       // the burst was too long to be one view (the birth stands, the cloud is dropped)
+    std::int64_t burst_span_ms = 0;
+    std::optional<rc::Burst> burst;
+    float burst_plaus = -1.0f;              // the admission's plausibility (< 0: not evaluated)
+    std::optional<rc::Resurrect> resurrect;
+    float resurrect_p = 0.0f;
+    bool  recall_area_defaulted = false;    // recall was weighed with no room area (no outline): the default area (a log)
+};
+
+// The birth loop's decisions, in order (run_instance_tracker's BIRTH block without its side effects: the agent creates the
+// nodes, logs and counts). `recall` is consumed take-once, as there; `polygon` is the fitter's room outline.
+inline std::vector<BirthDecision> decide_births(rc::BirthFragment& frag, const std::vector<BirthReq>& reqs,
+                                                const std::vector<Eigen::Vector2f>& polygon, bool has_polygon,
+                                                std::vector<rc::RecallCand>& recall, const CoreParams& p)
+{
+    std::vector<BirthDecision> out;
+    out.reserve(reqs.size());
+    for (const auto& b : reqs)
+    {
+        BirthDecision dcs;
+        dcs.req = b;
+        const Eigen::Vector3f& c = b.c;
+        if (not b.pmb and p.frag_enabled and b.cand_id != 0)
+        {
+            dcs.burst = frag.take(b.cand_id);
+            if (dcs.burst and not rc::BirthFragment::span_ok(*dcs.burst, p.frag_delta_ms))
+            {
+                dcs.burst_span_dropped = true;
+                dcs.burst_span_ms = static_cast<std::int64_t>(dcs.burst->span_ms());
+                dcs.burst.reset();
+            }
+        }
+        const auto verdict = rc::room::birth_verdict(polygon, Eigen::Vector2f(c.x(), c.y()),
+                                                     0.5f * std::max(p.prior_footprint_m, p.prior_depth_m));
+        if (verdict != rc::room::BirthVerdict::Admit)
+        {
+            dcs.fate = verdict == rc::room::BirthVerdict::Suppress ? BirthFate::suppressed : BirthFate::deferred;
+            out.push_back(std::move(dcs));
+            continue;
+        }
+        if (dcs.burst and p.filter_enabled and p.admit_plausibility > 0.0f)
+        {
+            dcs.burst_plaus = rc::CountableBelief::candidate_plausibility(dcs.burst->pts, p.plaus);
+            if (dcs.burst_plaus < p.admit_plausibility)
+            {
+                dcs.fate = BirthFate::refused;
+                out.push_back(std::move(dcs));
+                continue;
+            }
+        }
+        if (not recall.empty())
+        {
+            const float area = has_polygon ? rc::polygon_area(polygon) : 0.f;
+            rc::recall::Params rp{p.recall_pi_move, p.recall_log_prior_new};
+            if (area > 0.f) rp.room_area_m2 = area;
+            else dcs.recall_area_defaulted = true;
+            if (const auto pick = rc::choose_recall(Eigen::Vector2f(c.x(), c.y()), p.detection_noise_m, recall, rp))
+            {
+                dcs.resurrect = pick->who;
+                dcs.resurrect_p = pick->p;
+            }
+        }
+        out.push_back(std::move(dcs));
+    }
+    return out;
+}
+
+}   // namespace rc::countable::trk

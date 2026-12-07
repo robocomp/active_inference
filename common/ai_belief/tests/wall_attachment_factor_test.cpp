@@ -137,8 +137,8 @@ int main()
     //     three orders above that numerical floor, not a fit to a measured value.
     //     Bite: round 2's rule (the rest centred at ĝ, the variance about the mixture mean) evaluated at the same maxima fails the same
     //     tolerance (the re-review's NEES ×8 / ×19); and V_r taken SMALLER than the rest's (as the wall latent's variance left out)
-    //     reports less variance (anti-conservative: the ratio rises above 1), and V_r taken LARGER (P̄'s, as the engine passes) never
-    //     reports less — the two directions the header states.
+    //     reports less variance (anti-conservative: the ratio rises above 1). V_r taken LARGER is printed only, for the factor in
+    //     isolation; what the engine composes is engine_wall_report_test's (round 4, re-review 3 N2/m2).
     {
         WallSegment wl; wl.a = {-5.0, 0.0}; wl.b = {5.0, 0.0}; wl.n = {0.0, 1.0}; wl.cov_a = wl.cov_b = 0.02 * 0.02 * Eigen::Matrix2d::Identity();
         const RoomExtent rm{20.0, 18.0};
@@ -218,14 +218,16 @@ int main()
                     }
         std::printf("  (7) reported M2 about each posterior maximum vs quadrature: %d cases, %d maxima (%d bimodal cases), r nearest 1/2: %.3f\n"
                     "      worst |NEES ratio − 1| %.2e (tolerance %.0e)   round 2's rule at the same maxima: worst NEES ratio − 1 = %.2f\n"
-                    "      V_r halved (a left-out variance) at r ≈ ½: NEES ratio %.3f (> 1: anti-conservative); V_r doubled: worst NEES ratio %.3f\n",
+                    "      V_r halved (a left-out variance) at r ≈ ½: NEES ratio %.3f (> 1: anti-conservative); V_r doubled (factor in isolation, not asserted): worst NEES ratio %.3f\n",
                     n_cases, n_maxima, n_bimodal, r_half, worst_new, kTol, worst_old, half_ratio_small_vr, worst_big_vr);
         CHECK(worst_new <= kTol);
         CHECK(worst_old > kTol);           // the test bites: round 2's report fails it
         CHECK(n_bimodal > 0);              // the grid reaches bimodal posteriors
         CHECK(std::abs(r_half - 0.5) < 0.15);
         CHECK(half_ratio_small_vr > 1.0);
-        CHECK(worst_big_vr <= 1.0 + kTol);   // a larger V_r (P̄'s, the data left out of the rest) is conservative on this grid
+        // (round 4, re-review 3 m2: the former CHECK "a larger V_r is conservative" is removed. It gave the joint the same wrong rest,
+        // 1/(1/(2V_r) + λ(2V_r)), which is not what the engine combines: the engine adds λ to a joint that holds the data, so the
+        // posterior is 1/(1/V_true + λ(V_r)). That composition is engine_wall_report_test's, where P̄'s V_r fails. Printed only.)
     }
     std::printf(bad ? "wall_attachment_factor_test: %d FAILED\n" : "wall_attachment_factor_test: OK\n", bad);
     return bad != 0;

@@ -1115,7 +1115,11 @@ public:
         pu::FreshInfo<N> theta_only;
         MatN Id_cam, Id_L, Id_th; VecN bd_cam, bd_L, bd_th;
         QInfo q_cam, q_L;
-        const auto build = [&](const VecNd& th, const VecKd& bb)
+        // round 4 (re-review 3, N2): rest_report = the Step-4 report build. The wall channel's report then needs the gap's variance under
+        // the REST of this update — P̄ with every information channel of this linearisation except the wall channel — so it is built
+        // after the others, from their joint covariance (one more joint_cov, on the one update per wall that enters the priors).
+        std::size_t wall_idx = 0;
+        const auto build = [&](const VecNd& th, const VecKd& bb, bool rest_report = false)
         {
             accumulate_channels(m, S(th), S(th + B_cam * bb), S(th + B_L * bb), f, camera, lidar, Id_cam, bd_cam, Id_L, bd_L, Id_th, bd_th,
                                 &q_cam, &q_L, &bb);
@@ -1124,12 +1128,23 @@ public:
             if (lidar)  { Chan c; c.info = pu::marginalise_fresh<N>(Id_L,   bd_L,   Sf_L);   c.B = B_L;   add_q(c, q_L, false);  channels.push_back(c); }
             theta_only.I = Id_th.template cast<double>();
             theta_only.g = bd_th.template cast<double>();
-            if constexpr (W > 0)
-                if (wall_enter)
-                {   // the wall priors, ONCE: a channel measuring θ + B_w b (the object relative to the TRUE wall)
+            const auto wall_chan = [&]
+            {   // the wall priors, ONCE: a channel measuring θ + B_w b (the object relative to the TRUE wall)
+                Chan c;
+                if constexpr (W > 0)
+                {
                     MatN Iw = MatN::Zero(); VecN bw = VecN::Zero();
                     m.accumulate_wall_prior(S(th + B_w * bb), f, Iw, bw, nullptr);
-                    Chan c; c.info = pu::marginalise_fresh<N>(Iw, bw, MatN::Zero()); c.B = B_w; channels.push_back(c);
+                    c.info = pu::marginalise_fresh<N>(Iw, bw, MatN::Zero()); c.B = B_w;
+                }
+                return c;
+            };
+            constexpr bool kRestCov = W > 0 and requires (const MatNd& X) { m.set_wall_channel_cov(X); };
+            if constexpr (W > 0)
+                if (wall_enter)
+                {
+                    wall_idx = channels.size();
+                    channels.push_back(rest_report and kRestCov ? Chan{} : wall_chan());   // report build: filled below, from the rest
                 }
             if constexpr (kAxis)
             {   // WD3 I2: the room-axis prior on yaw relative to the staged wall's true direction (see kAxis)
@@ -1138,6 +1153,27 @@ public:
                 if (not Ia.isZero(0.0f) or not ba.isZero(0.0f))
                 { Chan c; c.info = pu::marginalise_fresh<N>(Ia, ba, MatN::Zero()); c.B = B_axis; channels.push_back(c); }
             }
+            if constexpr (kRestCov)
+                if (wall_enter and rest_report)
+                {   // round 4 (re-review 3, N2). The factor's report is a moment match against a Gaussian rest, λ = 1/M₂ − 1/V_r, and the
+                    // engine adds λ to a joint that ALSO holds this update's data: the posterior variance along the gap is then
+                    // 1/(1/V_rest + λ), V_rest = c(P̄⁻¹ + W_data)⁻¹cᵀ. So V_r must be THAT rest: the joint covariance of P̄ and every
+                    // information channel of this linearisation but the wall channel, on the wall channel's coordinate θ + B_w b
+                    // (c = [𝟙 B_w]: the wall latent and its cross terms included), in θ̂'s labels (P̄ relabelled on a capped move).
+                    // Round 3 used P̄'s (the rest before the data): at a first association P̄ is the class prior and the data are
+                    // strong, V_P̄/V_rest ≈ 8 for the toilet, and the report came out ×5 anti-conservative or ×3.6 over-wide
+                    // (re-review 3, compose.py). engine_wall_report_test checks the composition against quadrature.
+                    std::vector<Chan> rest;
+                    rest.reserve(channels.size());
+                    for (std::size_t i = 0; i < channels.size(); ++i)
+                        if (i != wall_idx) rest.push_back(channels[i]);
+                    const MatJd Pr = pu::joint_cov<N, K, NP>(P_bar, std::span<const Chan>(rest), theta_only);
+                    const MatNd Ptt = Pr.template topLeftCorner<N, N>();
+                    const Eigen::Matrix<double, N, K> Ptb = Pr.template topRightCorner<N, K>();
+                    const Eigen::Matrix<double, K, K> Pbb = Pr.template bottomRightCorner<K, K>();
+                    m.set_wall_channel_cov(MatNd(Ptt + Ptb * B_w.transpose() + B_w * Ptb.transpose() + B_w * Pbb * B_w.transpose()));
+                    channels[wall_idx] = wall_chan();
+                }
             n_info = channels.size();                                      // the channels whose information the posterior keeps
             if constexpr (kContainment)
             {   // CW1: the prior's support on θ, LAST, so chans_info() can leave it out of P (see the hook's note and Step 4).
@@ -1396,16 +1432,9 @@ public:
         // WF1 round 2 (review I-D): the information the posterior REPORTS may differ from the step's metric — a mixture factor steps with
         // its EM majoriser (descent) but must not report more information than it has (the model's report curvature, when declared).
         if constexpr (requires { m.set_report_curvature(true); }) m.set_report_curvature(true);
-        if constexpr (W > 0 and requires (const MatNd& X) { m.set_wall_channel_cov(X); })
-            if (wall_enter)
-            {   // round 3 (re-review N1): the report's rest variance is that of the wall channel's coordinate θ + B_w b under the prior
-                // (the wall latent δ, φ and their cross terms with θ included), in θ̂'s labels (P̄ relabelled above on a capped move)
-                const MatNd Ptt = P_bar.template topLeftCorner<N, N>();
-                const Eigen::Matrix<double, N, K> Ptb = P_bar.template topRightCorner<N, K>();
-                const Eigen::Matrix<double, K, K> Pbb = P_bar.template bottomRightCorner<K, K>();
-                m.set_wall_channel_cov(MatNd(Ptt + Ptb * B_w.transpose() + B_w * Ptb.transpose() + B_w * Pbb * B_w.transpose()));
-            }
-        build(theta_post, consistent ? b_post : b_);
+        // Round 3 (re-review N1) / round 4 (re-review 3, N2): the wall channel's report reads the rest's variance of its coordinate
+        // θ + B_w b, the data-conditioned rest of THIS update, set inside the report build (see build, rest_report).
+        build(theta_post, consistent ? b_post : b_, true);
         if constexpr (requires { m.set_report_curvature(false); }) m.set_report_curvature(false);
         // The jump statistic's view of this update's data (learn_volatility, F1 round 7 A1): the data as a Gaussian factor on the
         // joint x, LINEARISED AT THE STAYED POSTERIOR MODE x̂ = (θ̂, b̂) — the Laplace point of the stayed evidence — and written as a

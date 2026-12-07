@@ -33,10 +33,11 @@ add_test(NAME viewpoint_rho_test COMMAND viewpoint_rho_test)
 # task-F1 review I2: the offer promises the ρ the update then applies (staged view -> update -> predicted_gain).
 # Run: ./engine_offer_f1_test
 # WF1: the wall-attachment factor in isolation (no engine): r, energy, gradient vs FD, the segment, the bound. Run: ./wall_attachment_factor_test
+# WF1 round 4 (re-review 3 N2): what the engine combines when the factor enters (first update), against quadrature. Run: ./engine_wall_report_test
 # F1 round 6c: the move evidence is continuous in an uninformed direction (a biased gradient there is not a move). Run: ./jump_evidence_test
 foreach(t engine_no_beam_test engine_predict_only_test engine_shape_latent_test parked_synthetic_test engine_neighbour_test
           offer_return_view_test engine_volatility_test jump_evidence_test engine_cap_cov_test engine_offer_f1_test
-          wall_attachment_factor_test)
+          wall_attachment_factor_test engine_wall_report_test)
     add_executable(${t} ${t}.cpp)
     target_include_directories(${t} PRIVATE ../..)
     target_compile_options(${t} PRIVATE -O2)

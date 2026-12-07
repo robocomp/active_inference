@@ -459,8 +459,9 @@ CountableBelief::Attachment CountableBelief::attachment(const CountableBeliefSta
     ob.width = double(s.w);                                  // the back face's width: the state's w (index 3)
     ob.Jw = Eigen::RowVectorXd::Zero(6); ob.Jw(3) = 1.0;
     {   // round 2 (I-D) / round 3 (re-review N1): the gap's variance under everything but this factor, in the coordinate the factor
-        // measures: the engine's prior covariance of θ + B_w b (the wall latent δ, φ and their cross terms included; set for the report's
-        // build only). Elsewhere (the GN steps, the mode prior, the tests; their energy and gradient do not read it): the predicted θθ Σ.
+        // measures: the covariance of θ + B_w b under the REST of the entering update — P̄ and every channel but this one (round 4,
+        // re-review 3 N2: the data-conditioned rest, not P̄'s); the wall latent δ, φ and their cross terms included; set for the report's
+        // build only. Elsewhere (the GN steps, the mode prior, the tests; their energy and gradient do not read it): the predicted θθ Σ.
         const Eigen::RowVectorXd Jg = n.transpose() * ob.J;
         const Eigen::Matrix<double, 6, 6> Sv = has_wall_chan_cov_ ? wall_chan_cov_ : Eigen::Matrix<double, 6, 6>(Sigma_.cast<double>());
         ob.var_gap_rest = (Jg * Sv * Jg.transpose())(0, 0);
