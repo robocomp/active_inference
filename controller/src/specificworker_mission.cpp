@@ -274,18 +274,19 @@ std::optional<rc::chain::NextGoal> SpecificWorker::MissionHost::next_goal_of(con
 LeafStatus SpecificWorker::MissionHost::poll(const rc::mission::Step &leaf)
 {
 	const std::string &op = leaf.op;
-	// ── CD2: NO ELIGIBLE ACTION FOR LONGER THAN THE MISSION IS WORTH ⇒ FAIL IT (stall_giveup.h) ──────────────────────
-	// The controller alone knows it has nothing to do but wait for the world; it ends its own step when the measured
-	// hazard of a successful recovery, times the step's value (its budget_s, else the flagged default), falls below 1.
+	// ── CD2: A DOOR STEP OF A LEG WITH NO ELIGIBLE ACTION FOR LONGER THAN WAITING IS WORTH ⇒ FAIL IT (stall_giveup.h) ──
+	// The controller alone knows it has nothing to do but wait for the world. Only the cross/open/close steps of `leg`
+	// missions (the fitted domain); the clock must already be on THIS step (it learns a new step one pass late).
 	{
-		const double value_s = leaf.number("budget_s").value_or(rc::stall::kDefaultValueS);
-		if (const auto d = rc::stall::decide(w_.stall_clock_, rc::stall::Hazard::measured(), value_s, hold_clock_ms());
-		    d.give_up)
+		const std::string prog = w_.interpreter_.progress();
+		if (const auto d = rc::stall::check(w_.stall_clock_, w_.interpreter_.title(), op, prog.substr(0, prog.find('|')),
+		                                    hold_clock_ms());
+		    d.has_value())
 		{
-			std::println("[why] GIVE UP {} — {} · {}", rc::why::cause_name(w_.stall_clock_.cause()), d.reason,
+			std::println("[why] GIVE UP {} — {} · {}", rc::why::cause_name(w_.stall_clock_.cause()), d->reason,
 			             w_.stall_clock_.detail());
 			w_.stall_clock_.reset();
-			return {.state = LeafState::Failed, .detail = d.reason};
+			return {.state = LeafState::Failed, .detail = d->reason};
 		}
 	}
 	if (relation_hold_.holding())
