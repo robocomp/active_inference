@@ -47,8 +47,8 @@ int main(int argc, char**)
     CHECK(p.terms.size() == want.size());
     for (std::size_t i = 0; i < want.size() and i < p.terms.size(); ++i) CHECK(p.terms[i].name == want[i]);
     CHECK(near(p.terms[0].params.at("max_fill"), 0.60f) and near(p.terms[0].params.at("axes"), 1.0f));
-    CHECK(near(c.geometry.w, 0.60f) and near(c.geometry.d, 0.52f) and near(c.geometry.h, 1.25f));   // manifest [prior.template]
-    CHECK(near(c.geometry.z0, 0.0f) and near(c.geometry.z1, 1.25f));
+    CHECK(near(c.geometry.w, 0.454f) and near(c.geometry.d, 0.427f) and near(c.geometry.h, 0.809f));   // manifest [prior.template]
+    CHECK(near(c.geometry.z0, 0.0f) and near(c.geometry.z1, 0.809f));
     CHECK(c.calibration == "prior" and c.instance_terms.empty());
     CHECK(c.walls and near(c.walls->own_wall_skip_m, rc::occlusion::kOwnWallSkipM) and near(c.walls->own_wall_skip_m, 0.15f));
     CHECK(c.walls and c.walls->own_wall_plane_m < 0.0f and near(c.walls->wall_thickness_m, 0.0f));
@@ -57,7 +57,7 @@ int main(int argc, char**)
     // the generative vars carry the four per-variable sigmas, and with them the truncated mean stays at the template
     CHECK(c.generative and c.generative->vars.size() == 4);
     if (not c.generative) return 1;
-    const float want_sigma[4] = {0.05f, 0.04f, 0.03f, 0.06f}, want_mean[4] = {0.60f, 0.52f, 0.595f, 0.655f};
+    const float want_sigma[4] = {0.046f, 0.030f, 0.021f, 0.05f}, want_mean[4] = {0.454f, 0.427f, 0.469f, 0.34f};
     const float want_lo[4] = {0.30f, 0.30f, 0.38f, 0.30f}, want_hi[4] = {0.65f, 0.65f, 0.70f, 0.80f};
     for (std::size_t i = 0; i < c.generative->vars.size() and i < 4; ++i)
     {
