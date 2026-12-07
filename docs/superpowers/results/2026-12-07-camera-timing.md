@@ -1,8 +1,14 @@
-# Camera timing: the ZED mask's lag and jitter (BB2 round 1, 2026-12-07)
+# Camera timing: the ZED mask's lag and jitter (BB2 rounds 1–2, 2026-12-07)
+
+**Round 2 (review N4) changed three things, and every number below is the round-2 value:** the ZED mount offset is 7.5 cm
+*behind* the robot centre on the forward axis (round 1 applied it laterally); the intervals come from a bootstrap *by run* (runs,
+then tracks inside each run), not by track; and the between-run spread of the mean lag enters the model as variance,
+τ_eff² = τ² + var(δ̄_run).
 
 This document measures the constants of the countable engine's ego-motion model (`countable_concept/src/countable_motion.h`):
 - the **mean lag δ̄**, between a mask's exposure and the pose it is registered with, which the engine compensates as a bias;
-- the **jitter τ** around that mean, which becomes the fresh common-mode.
+- the **jitter τ** around a run's mean, and the **spread of the run means**, which together become the fresh common-mode
+  (τ_eff). A lag we cannot tell for the next run is a variance, not a bias to subtract.
 
 | | |
 |---|---|
@@ -12,13 +18,19 @@ This document measures the constants of the countable engine's ego-motion model 
 
 ## Result
 
-| pose the mask is registered against | mean lag δ̄ (95 % CI) | jitter τ (95 % CI) | still-frame noise σ_n |
-|---|---|---|---|
-| **localisation estimate** (`est_*`, what the engine uses) | **+6.4 ms [+2.9, +10.3]** | **5.1 ms [4.0, 6.1]** | 2.0 mrad |
-| Webots ground truth (`gt_*`, the camera alone) | +2.8 ms [+0.2, +5.7] | 6.4 ms [4.2, 7.8] | 2.4 mrad |
+| pose the mask is registered against | mean lag δ̄ (95 % CI) | jitter τ (95 % CI) | run means (ms) | sd of run means | τ_eff = (τ² + var δ̄_run)^½ | σ_n |
+|---|---|---|---|---|---|---|
+| **localisation estimate** (`est_*`, what the engine uses) | **+7.5 ms [+2.3, +12.7]** | **5.4 ms [3.1, 7.1]** | +7.9 / +1.7 / +9.3 / +12.0 | **4.3 ms** | **7.0 ms [4.7, 11.5]** | 1.9 mrad |
+| Webots ground truth (`gt_*`, the camera alone) | +2.1 ms [−0.6, +7.2] | 6.6 ms [0.0, 9.4] | +7.5 / +2.5 / +0.2 / +1.8 | 3.1 ms | 7.3 ms [3.2, 11.0] | 2.4 mrad |
 
-CIs come from 400 bootstrap resamples over tracks. 598 tracks were used. The mean-lag fit used 1140 (est) and 2138 (gt) frame pairs
-whose |Δω| > 0.05 rad/s.
+CIs come from 400 resamples of a run-level bootstrap (the four runs resampled, then the tracks inside each drawn run). 598 tracks
+in 4 runs. The mean-lag fit used the frame pairs whose |Δω| > 0.05 rad/s: 1140 (est) and 2138 (gt). With four runs the run-level
+intervals are wide; they are the honest ones (round 1's track-level intervals were narrower because they treated 598 tracks as
+independent when the lag varies by run).
+
+**What the engine uses** (`countable_concept/src/countable_motion.h`): δ̄ = 7.5 ms (subtracted, the pooled estimate), and a fresh
+common-mode with τ_eff = (5.4² + 4.3²)^½ = 6.9 ms (the script's unrounded value is 7.0 ms). ⚠ The run share of τ_eff is really
+persistent within a run, not fresh; staged as fresh, as ruled, it is over-counted only on long runs of frames with the same u.
 
 **The engine uses the estimate-referenced pair.** It registers each mask with the localisation pose at the capture stamp. The
 error of an object's estimated room position is therefore the mismatch between that pose and the exposure, and the
@@ -32,8 +44,9 @@ image.
 
 1. **Select pure rotation.** Keep a mask row when the planar speed of the interpolated ground-truth pose is under 0.02 m/s. The
    robot centre is then fixed, so a static object's bearing *from the robot centre* is constant:
-   φ = θ(t) − atan2(x_r, y_r), with (x_r, y_r) = (xn·Z − 0.075, Z) the mask centroid in the body frame. The −0.075 is the ZED's
-   lateral mount offset (ROBOT_GEOMETRY.md).
+   φ = θ(t) − atan2(x_r, y_r), with (x_r, y_r) = (xn·Z, Z − 0.075) the mask centroid in the body frame (x right, y forward).
+   The ZED sits 7.5 cm **behind** the robot centre on the forward axis (body (0, −0.075), ROBOT_GEOMETRY.md). Round 1 put the
+   offset on the lateral axis by mistake.
    - If the mask was exposed at t + δ, then φ_k = a − ω_k·δ_k + noise.
    - The sign of atan2 was checked against the data: the other sign gives a residual 3× larger.
 2. **Build tracks.** A track is one label that occurs once per frame, is untruncated, and runs over consecutive frames, with the
@@ -50,13 +63,14 @@ image.
 
 ## Cross-checks
 
-- **Run by run** (gt-referenced): δ̄ = +8.7 / +2.2 / −0.0 / +1.9 ms and τ = 4.9 / 7.3 / 3.9 / 8.4 ms. Est-referenced:
-  δ̄ = +9.1 / +1.4 / +6.1 / +12.2 ms and τ = 3.1 / 6.0 / 4.9 / 5.9 ms. Every run's δ̄ interval contains the pooled δ̄. Two τ
-  intervals do not contain the pooled τ: P03 gt (upper end 5.1 against 6.4) and P01 est (upper end 4.7 against 5.1). The spread
-  across runs is the uncertainty quoted above.
-- **Dependence on |xn|** (distortion would show here):
+- **Run by run** (each run alone, track bootstrap inside it). Est-referenced: δ̄ = +7.9 / +1.7 / +9.3 / +12.0 ms and
+  τ = 1.9 / 7.3 / 5.2 / 5.8 ms. Gt-referenced: δ̄ = +7.5 / +2.5 / +0.2 / +1.8 ms and τ = 3.0 / 7.4 / 3.8 / 7.9 ms. The run means
+  differ by more than their own intervals allow on some pairs (est P02 [−6.0, +9.9] against P04 [+6.3, +21.3]), which is why the
+  run is the bootstrap unit and why the spread of the run means enters the model as variance. These four (δ̄_run, τ_run) pairs are
+  also the law the BB2 harness draws its TRUTH from (motion_weight_test, review N3) — not the engine's Gaussian.
+- **Dependence on |xn|** (distortion would show here; round-1 geometry and track bootstrap, not re-run in round 2):
   - gt-referenced: lag 1.5 ms on centred tracks (|xn| < 0.3) against 3.3 ms off-centre. These agree within their intervals.
-  - est-referenced: −0.6 ms against +8.5 ms. That is a split of about 2σ. It may be noise, or something of the estimate's that
+  - est-referenced (round-1 geometry): −0.6 ms against +8.5 ms. That is a split of about 2σ. It may be noise, or something of the estimate's that
     depends on bearing. ⚠ It is flagged: the est-referenced δ̄ is the less certain of the two numbers.
   - τ is 7.6 / 4.7 ms (gt) and 6.1 / 4.6 ms (est), centred / off-centre, with no growth off-centre. The tuned periphery factor
     assumed the opposite: zero on the optical axis.

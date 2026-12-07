@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""camera_timing.py ROOT RUN [RUN ...] [--pose gt|est] [--boot N] — measure the ZED mask timing error (BB2 round 1, I2+I4).
+"""camera_timing.py ROOT RUN [RUN ...] [--pose gt|est] [--boot N] — measure the ZED mask timing error (BB2 rounds 1-2).
 
 What is measured. The countable engine registers a mask against the robot pose at the mask's CAPTURE STAMP t_k. If the pixels
 were really exposed at t_k + delta_k, every point of the mask is displaced by the camera's own motion over delta_k — one error
@@ -11,8 +11,9 @@ gt_error.csv (Webots ground-truth pose gt_x, gt_y, gt_theta, and the localisatio
 
 Method (docs/superpowers/results/2026-12-07-camera-timing.md):
   1. Pure rotation: keep mask rows whose interpolated ground-truth planar speed is < 0.02 m/s. The robot centre is then fixed, so a
-     static object's bearing FROM THE ROBOT CENTRE, phi = theta(t) - atan2(x_r, y_r), with (x_r, y_r) = (xn*Z + mount_x, Z) the
-     mask centroid in the body frame (x-right, y-forward; zed mount x = -0.075 m, ROBOT_GEOMETRY.md), is constant in time.
+     static object's bearing FROM THE ROBOT CENTRE, phi = theta(t) - atan2(x_r, y_r), with (x_r, y_r) = (xn*Z, Z + mount_y) the
+     mask centroid in the body frame (x-right, y-forward; the zed sits 7.5 cm BEHIND the centre on the forward axis, mount_y =
+     -0.075 m, ROBOT_GEOMETRY.md; round 1 applied it laterally, review N4), is constant in time.
      A lag delta gives phi_k = a - omega_k*delta_k (+ segmentation noise).
   2. Tracks: one label that occurs once per frame, untruncated (trunc == 0), consecutive frames, the robot at one station.
   3. Mean lag: first differences d1 = phi_k - phi_{k-1} against omega_k - omega_{k-1} (the track constant a and any slowly
@@ -20,7 +21,10 @@ Method (docs/superpowers/results/2026-12-07-camera-timing.md):
   4. Jitter: second differences d2 = phi_{k+1} - 2 phi_k + phi_{k-1} on triples at nearly constant omega remove the mean lag and
      the smooth view drift; for iid delta_k, var(d2)/6 = sigma_n^2 + tau^2 * omega^2. A robust (MAD) variance per |omega| bin,
      then a weighted least-squares line in omega^2: slope = tau^2, intercept = the still-frame segmentation noise.
-  5. Bootstrap over tracks (resample tracks with replacement) for 95% intervals; each run separately for the spread across runs.
+  5. Hierarchical bootstrap BY RUN (review N4): resample the runs, then the tracks inside each drawn run — the run is the unit
+     the lag varies over, so a track-level bootstrap of the pool understates the interval. Each run is also fitted alone, and the
+     between-run variance of the run means var(lag_run) is reported with tau_eff^2 = tau^2 + var(lag_run): a lag we do not know
+     for the next run is a variance, not a bias to subtract.
 Only pure numbers from files; floats parsed with float() (Python is locale-independent). Never point it at worlds/heldout/ data.
 """
 import bisect
@@ -31,7 +35,7 @@ import statistics as st
 import sys
 from collections import Counter
 
-MOUNT_X = -0.075      # zed on body: x-right offset (ROBOT_GEOMETRY.md / robot_concept/shadow.json)
+MOUNT_Y = -0.075      # zed on body: 7.5 cm BEHIND the centre on the forward (y) axis (ROBOT_GEOMETRY.md / robot_concept/shadow.json)
 V_STILL = 0.02        # m/s: "pure rotation" selection (the review's selection rule; data selection, not a model constant)
 OMEGA_DT_MS = 50.0    # central difference half-width for omega from the ~16 Hz pose series
 
@@ -89,7 +93,7 @@ def tracks_of_run(run_dir, which):
         if not v < V_STILL:
             continue
         w = (pb - pa) / (2e-3 * OMEGA_DT_MS)
-        phi = p0[2] - math.atan2(xn * Z + MOUNT_X, Z)
+        phi = p0[2] - math.atan2(xn * Z, Z + MOUNT_Y)
         pts.append(dict(label=r['label'], frame=int(r['frame']), t=q, gx=g0[0], gy=g0[1], w=w, phi=phi, xn=xn, Z=Z))
     tracks = {}
     for p in sorted(pts, key=lambda p: (p['label'], p['frame'])):
@@ -121,8 +125,7 @@ def mean_lag(tracks):
         sc = 1.4826 * st.median([abs(e - m) for e in r]) or 1e-9
         wts = [1.0 if abs(e) <= 1.345 * sc else 1.345 * sc / abs(e) for e in r]
         k = sum(w * x * y for w, x, y in zip(wts, xs, ys)) / sum(w * x * x for w, x in zip(wts, xs))
-    sxx = sum(x * x for x in xs if abs(x) > 0.05)
-    return -k, sum(1 for x in xs if abs(x) > 0.05)
+    return -k, sum(1 for x in xs if abs(x) > 0.05)   # the count is the pairs with |d omega| > 0.05 (the ones that carry the slope)
 
 
 def jitter(tracks, bins=(0.05, 0.2, 0.4, 0.6, 0.8, 1.2)):
@@ -166,19 +169,40 @@ def still_identical_fraction(tracks):
     return z / n if n else float('nan'), n
 
 
-def summarize(tracks, boot, rng):
-    lag, n_lag = mean_lag(tracks)
-    tau2, sn2, pts = jitter(tracks)
-    lags, taus = [], []
+def ci(a):
+    a = sorted(x for x in a if x == x)
+    return (a[int(0.025 * len(a))], a[int(0.975 * len(a)) - 1]) if a else (float('nan'),) * 2
+
+
+def run_spread(per_run):
+    """The run means' sample variance and tau_eff^2 = mean-run tau^2 + that variance, from per-run (lag, tau2) pairs."""
+    lags = [l for l, _ in per_run if l == l]
+    var_lag = st.variance(lags) if len(lags) >= 2 else float('nan')
+    return var_lag
+
+
+def summarize(runs, boot, rng):
+    """runs: a list of per-run track lists. Point estimates on the pool; intervals from the run-level bootstrap."""
+    pooled = [t for r in runs for t in r]
+    lag, n_lag = mean_lag(pooled)
+    tau2, sn2, pts = jitter(pooled)
+    per_run = [(mean_lag(r)[0], jitter(r)[0]) for r in runs]
+    var_lag = run_spread(per_run)
+    lags, taus, teffs = [], [], []
     for _ in range(boot):
-        smp = [rng.choice(tracks) for _ in tracks]
+        drawn = [rng.choice(runs) for _ in runs]                          # the runs
+        drawn = [[rng.choice(r) for _ in r] for r in drawn]               # the tracks inside each drawn run
+        smp = [t for r in drawn for t in r]
         lags.append(mean_lag(smp)[0])
-        taus.append(math.sqrt(max(0.0, jitter(smp)[0])))
-    lags.sort()
-    taus.sort()
-    ci = lambda a: (a[int(0.025 * len(a))], a[int(0.975 * len(a)) - 1]) if a else (float('nan'),) * 2
+        t2 = max(0.0, jitter(smp)[0])
+        taus.append(math.sqrt(t2))
+        if len(runs) >= 2:
+            v = run_spread([(mean_lag(r)[0], 0.0) for r in drawn])
+            teffs.append(math.sqrt(t2 + v) if v == v else float('nan'))
     return dict(lag=lag, lag_ci=ci(lags), n_lag=n_lag, tau=math.sqrt(max(0.0, tau2)), tau2=tau2, tau_ci=ci(taus),
-                sigma_n=math.sqrt(max(0.0, sn2)), bins=pts, n_tracks=len(tracks))
+                var_lag_run=var_lag, tau_eff=math.sqrt(max(0.0, tau2) + var_lag) if var_lag == var_lag else float('nan'),
+                tau_eff_ci=ci(teffs), per_run=per_run,
+                sigma_n=math.sqrt(max(0.0, sn2)), bins=pts, n_tracks=len(pooled))
 
 
 def main():
@@ -193,18 +217,21 @@ def main():
     if any('heldout' in r for r in [root] + runs):
         sys.exit('refusing heldout data')
     rng = random.Random(0)
-    pooled = []
+    per = []
     for run in runs:
         tr = tracks_of_run(f'{root}/{run}', which)
-        pooled += tr
-        s = summarize(tr, boot // 4, rng)
+        per.append(tr)
+        s = summarize([tr], boot // 4, rng)   # one run: the bootstrap is over its tracks
         print(f'{run:16s} tracks {s["n_tracks"]:4d}  mean lag {1e3*s["lag"]:+7.1f} ms [{1e3*s["lag_ci"][0]:+6.1f},'
               f'{1e3*s["lag_ci"][1]:+6.1f}]  tau {1e3*s["tau"]:6.1f} ms [{1e3*s["tau_ci"][0]:5.1f},{1e3*s["tau_ci"][1]:5.1f}]'
               f'  sigma_n {1e3*s["sigma_n"]:.1f} mrad')
-    s = summarize(pooled, boot, rng)
+    s = summarize(per, boot, rng)
+    pooled = [t for r in per for t in r]
     print(f'{"POOLED (" + which + ")":16s} tracks {s["n_tracks"]:4d}  mean lag {1e3*s["lag"]:+7.1f} ms [{1e3*s["lag_ci"][0]:+6.1f},'
           f'{1e3*s["lag_ci"][1]:+6.1f}]  tau {1e3*s["tau"]:6.1f} ms [{1e3*s["tau_ci"][0]:5.1f},{1e3*s["tau_ci"][1]:5.1f}]'
-          f'  sigma_n {1e3*s["sigma_n"]:.1f} mrad  (lag pairs with |d omega|>0.05: {s["n_lag"]})')
+          f'  sigma_n {1e3*s["sigma_n"]:.1f} mrad  (lag pairs with |d omega|>0.05: {s["n_lag"]})  [CIs: run-level bootstrap]')
+    print(f'  run means: {" / ".join(f"{1e3*l:+.1f}" for l, _ in s["per_run"])} ms   between-run sd {1e3*math.sqrt(s["var_lag_run"]):.1f} ms'
+          f'   tau_eff = sqrt(tau^2 + var(lag_run)) = {1e3*s["tau_eff"]:.1f} ms [{1e3*s["tau_eff_ci"][0]:.1f},{1e3*s["tau_eff_ci"][1]:.1f}]')
     f, n = still_identical_fraction(pooled)
     print(f'  still triples (|omega| < 0.05): {n}, identical (d2 == 0): {100*f:.0f}%  -> excluded from the jitter fit')
     print('  |omega| bins: mean omega^2, var(d2)/6 [rad^2], n')
