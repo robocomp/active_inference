@@ -9,9 +9,11 @@
  *              camera's detector, and nothing measured its shared error yet.
  *   Neither has the range growth or the obliquity yaw term, nor the pose chain: the chain's share is the latent e, whose
  *   marginal Σ_pose stage_persistent stages separately — adding it here as well would count it twice.
- *   fresh             = the CAMERA's ego-motion variances (the measured ZED mask timing jitter, countable_motion.h), re-drawn every
- *                       frame;
- *   fresh_L           = the LiDAR's: ZERO (BB2 round 3, review I-D). The Helios rays are registered at their own sweep stamp (FX2);
+ *   fresh             = the CAMERA's ego-motion variances, re-drawn every frame: on the fitter's DEFAULT path BASE's tuned
+ *                       MotionCm* · motion_magnitude · periphery (and the fitter stages the LiDAR's fresh block = this too, as BASE
+ *                       did — BB2 round 4); on the flagged path (Model.BB2ContinuousUpdate) the measured ZED mask timing jitter
+ *                       (countable_motion.h);
+ *   fresh_L           = the LiDAR's on the FLAGGED path: ZERO (BB2 round 3, review I-D). The Helios rays are registered at their own sweep stamp (FX2);
  *                       the ZED mask timing is the wrong sensor's error, and the LiDAR's own registration timing is UNMEASURED.
  *                       ⚠ FLAGGED: 0 until it is measured (an omission, so the LiDAR channel is not down-weighted by motion);
  *   run_cam           = the run-persistent share of the camera lag (BB2 round 3, review I-C): ONE draw per run with loading −u_k,

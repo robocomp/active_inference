@@ -201,9 +201,24 @@ struct CountableConfig
     float ai2_common_mode_pos_std  = 0.03f;  // shared position error (m); pose-chain cov adds to it
     float ai2_common_mode_size_std = 0.02f;  // shared size error w,h,H (m)
     float ai2_common_mode_yaw_std  = 0.03f;  // shared yaw error (rad)
-    // BB2 round 1 (2026-12-07): the tuned ego-motion common-mode (MotionCm{Pos,Size,Yaw}Gain, AI2AngLeverM, the periphery factor)
-    // is RETIRED — the fresh common-mode is the measured camera timing model (countable_motion.h: τ‖v + ω×c‖, τ|ω|, blur on size).
-    float ai2_periph_ref    = 0.50f;   // centroid radius (focal-norm) of the birth detectability's off-axis term (birth_evidence.h)
+    // Ego-motion → COMMON-MODE ("be still to UPDATE, else CONFIRM" — the VOR/fixation term). Routes the per-mask
+    // ego-motion smear (a SHARED error) into the per-frame common-mode so Woodbury caps the frame's authority to
+    // move the GEOMETRY MEAN: a moving frame confirms but can't reshape/reposition/rotate the bed; geometry
+    // updates concentrate at stillness. Std growth per unit motion_dotd (m/s), CONTINUOUS (0 at stillness, no
+    // gate). Reshape (w,h≡size) is the worst offender while rotating → size gain is largest. 0 disables a channel.
+    // BB2 round 4: BASE's (902a59a4) tuned form, restored for the DEFAULT update path (bb2_continuous_update = false). The
+    // flagged continuous path uses the measured camera timing model instead (countable_motion.h); the birth weight always does.
+    // ⚠ The gains are not measured (an effective lag); ledgered, as in BASE.
+    float motion_cm_pos_gain  = 0.10f;   // position (cx,cy) shared-error std per m/s of motion_dotd
+    float motion_cm_size_gain = 0.20f;   // extent (w,h,H) shared-error std per m/s — the anti-RESHAPE lever
+    float motion_cm_yaw_gain  = 0.12f;   // yaw shared-error std (rad) per m/s      — the anti-ROTATE lever
+    // ── Robust ego-motion magnitude (BASE, ported 1:1 from chair_concept). motion_magnitude(inst) =
+    // max(|motion_dotd|, ego_lin_mps + ai2_ang_lever_m·ego_ang_radps): a producer-INDEPENDENT motion signal built from
+    // the robot's OWN camera linear/angular speed via the transform chain. It feeds the continuous common-mode above
+    // (motion_cm_* · motion_magnitude · periphery) on the default path.
+    float ai2_ang_lever_m   = 2.0f;    // rad/s → m/s lever (tangential speed of a bed ~this far away) for ego-motion
+    float ai2_periph_ref    = 0.50f;   // centroid radius (focal-norm) at which the off-axis periphery penalty → 1 (also the
+                                       // birth detectability's off-axis term, birth_evidence.h)
     float ai2_motion_ref_mps = 0.60f;  // motion magnitude (m/s) at which a fully-peripheral frame is fully unreliable
     // BB2 round 3 (2026-12-07) — THE SPLIT. Birth: the continuous frame weight (countable_motion.h), no motion gate. Update: the
     // OLD discrete confirm-only gate is BACK for moving frames (moving AND mask centroid radius > AI2MovingUpdateCenterRadius ⇒

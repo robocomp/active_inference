@@ -58,9 +58,9 @@ struct CountableInstance
     std::shared_ptr<rc::replay::Writer> replay;
 
     // ── Per-frame mask corruption / range (from the selected mask slice) ──────────────────────────
-    // motion_var is the retina's per-mask blur + timing-jitter variance (BB2 round 1: no longer in per-point R — the timing is the
-    // fitter's measured common-mode; kept for the footprint path and the logs); trunc_frac gates the update (truncated → biased
-    // mask); dotd is the motion-corruption speed (diagnostics, footprint path).
+    // motion_var is the retina's per-mask blur + timing-jitter variance: it inflates per-point R on the DEFAULT path (BASE); the
+    // flagged continuous path (Model.BB2ContinuousUpdate) leaves it out of R (the timing is the fitter's measured common-mode).
+    // trunc_frac gates the update (truncated → biased mask); dotd is the motion-corruption speed (motion_magnitude, the gate).
     float last_motion_var      = 0.0f;
     float last_motion_dotd     = 0.0f;
     float last_trunc_frac      = 0.0f;

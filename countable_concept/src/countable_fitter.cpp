@@ -114,8 +114,9 @@ void CountableFitter::update_ego_motion()
     const std::uint64_t now_ms = scene_.now_wall;
     if (have_prev_cam_ and prev_cam_epoch_ != scene_.epoch) have_prev_cam_ = false;
     // BB2 round 2 (review M-a): a new room frame makes the two poses incomparable — their difference is the change of frame, not
-    // the camera's motion, and the timing model would shift the next mask's points by δ̄ times it. Drop the baseline.
-    if (have_prev_cam_ and prev_cam_room_id_ != room_id_) have_prev_cam_ = false;
+    // the camera's motion. Round 4: only the TWIST the timing model reads (birth weight; the flagged update) skips that one sample;
+    // the gate's speeds below are BASE's, bit for bit (the default path is BASE + the birth weight, nothing else).
+    const bool same_room = prev_cam_room_id_ == room_id_;
     if (cfg_.lidar_measures_on_gated) read_odometry_and_pose(M);   // lidar-measures §7c.2: odometry + pose for ρ
     if (not M.has_value())
     {
@@ -140,11 +141,14 @@ void CountableFitter::update_ego_motion()
             ? std::clamp(prev_cam_fwd_.dot(fwd) / (fa * fb), -1.0f, 1.0f) : 1.0f;
         ego_ang_radps_ = std::acos(cang) / dt;
         // BB2 round 1: the SIGNED planar twist the timing model needs (countable_motion.h) — the origin's velocity vector and
-        // the yaw rate about room z (the turn of the forward axis's horizontal part).
-        ego_twist_.v  = (pos - prev_cam_pos_) / dt;
-        const float cz = prev_cam_fwd_.x() * fwd.y() - prev_cam_fwd_.y() * fwd.x();
-        const float dz = prev_cam_fwd_.x() * fwd.x() + prev_cam_fwd_.y() * fwd.y();
-        ego_twist_.wz = std::atan2(cz, dz) / dt;
+        // the yaw rate about room z (the turn of the forward axis's horizontal part). Not across a room change (held instead).
+        if (same_room)
+        {
+            ego_twist_.v  = (pos - prev_cam_pos_) / dt;
+            const float cz = prev_cam_fwd_.x() * fwd.y() - prev_cam_fwd_.y() * fwd.x();
+            const float dz = prev_cam_fwd_.x() * fwd.x() + prev_cam_fwd_.y() * fwd.y();
+            ego_twist_.wz = std::atan2(cz, dz) / dt;
+        }
     }
     // BB2 round 2 (review M-a): where the robot's measured odometry twist is read (the persistent path), the timing model takes
     // ITS twist, not the difference of localised poses: a relocalisation jump inside one room frame moves the pose without the
@@ -369,8 +373,12 @@ void CountableFitter::stage_persistent(CountableInstance& inst, CountableFrame& 
     frame.sig2_L     = li.sig2_L;
     frame.fresh_cam  = li.fresh;
     frame.fresh_cam_xy = li.fresh_xy;
-    frame.fresh_L    = li.fresh_L;   // 0: the LiDAR's own timing is unmeasured; the ZED's is the wrong sensor's (round 3, I-D)
-    frame.run_cam    = li.run_cam;   // the camera lag's run share, non-averaging on b_cam (round 3, I-C)
+    // The LiDAR's fresh block. DEFAULT path: BASE's — the same MotionCm variances as the camera (li.fresh), which is what makes
+    // the LiDAR-only update a gated moving frame becomes nearly inert (BB2 round 4, re-review 3 I-1: BASE's wrong-sensor
+    // variance stays, ledgered). FLAGGED path: 0 — the LiDAR's own timing is unmeasured and the ZED's is the wrong sensor's
+    // (round 3, I-D; ⚠ an omission until measured).
+    frame.fresh_L    = cfg_.bb2_continuous_update ? li.fresh_L : li.fresh;
+    frame.run_cam    = li.run_cam;   // the camera lag's run share, non-averaging on b_cam (round 3, I-C); 0 on the default path
 }
 
 // After an ACCEPTED persistent update: the viewpoints become this frame's and the measuring channels' anchors move (F1), and
@@ -636,6 +644,24 @@ void CountableFitter::dump_labels(const CountableInstance& inst, std::span<const
                    << (c.in_image ? 1 : 0) << ',' << c.s_px << ',' << c.sigma_px << ',' << c.pi_mask << ',' << c.q << ',' << dist_box << '\n';
     }
     label_csv_.flush();
+}
+
+// ── BASE's ego-motion common-mode (902a59a4, restored verbatim in BB2 round 4): the DEFAULT update path's, flag off ──
+// Robust combined ego-motion magnitude (m/s): the per-mask corruption speed OR'd with the robot's own measured
+// speed (linear + a lever-arm conversion of angular), so it works whether or not the producer populated motion_dotd.
+float CountableFitter::motion_magnitude(const CountableInstance& inst) const
+{
+    return std::max(std::abs(inst.last_motion_dotd),
+                    ego_lin_mps_ + cfg_.ai2_ang_lever_m * ego_ang_radps_);
+}
+
+// Off-axis penalty ∈ [0,1]: 0 on the optical axis (a centred mask has no peripheral smear/distortion), → 1 at
+// centroid radius ai2_periph_ref. This is the "well-centred masks stay trustworthy" lever, expressed continuously.
+float CountableFitter::periphery_penalty(const CountableInstance& inst) const
+{
+    const float ref = std::max(1e-6f, cfg_.ai2_periph_ref);
+    const float r = std::max(0.0f, inst.last_centroid_radius) / ref;
+    return std::clamp(r * r, 0.0f, 1.0f);
 }
 
 // BB2 round 1: the fresh timing common-mode of a frame (countable_motion.h): the MEASURED jitter τ times the camera-attached
@@ -1020,11 +1046,14 @@ CountableFitter::CountableObservation CountableFitter::observe_slice(CountableIn
     observation.residual_pts.reserve(end > begin ? end - begin : 0);
     for (std::size_t i = begin; i < end; ++i)
     {
-        // BB2 round 1: the measured MEAN timing lag is a bias, compensated here, where the update's measurement enters: the point
-        // registered at the capture stamp is moved to where the camera's own motion over δ̄ puts it (countable_motion.h). Still
-        // (zero twist) ⇒ + 0 exactly, bit-identical.
-        const Eigen::Vector3f p = masks_packet.support_points[i]
-            + rc::motion_cm::lag_shift(ego_twist_, masks_packet.support_points[i] - ego_cam_pos_, rc::motion_cm::kZedMaskLagS);
+        // BB2 round 1 (FLAGGED PATH ONLY since round 4, Model.BB2ContinuousUpdate): the measured MEAN timing lag is a bias,
+        // compensated here, where the update's measurement enters: the point registered at the capture stamp is moved to where the
+        // camera's own motion over δ̄ puts it (countable_motion.h). Default path: the point as registered (BASE).
+        const Eigen::Vector3f p = cfg_.bb2_continuous_update
+            ? Eigen::Vector3f(masks_packet.support_points[i]
+                              + rc::motion_cm::lag_shift(ego_twist_, masks_packet.support_points[i] - ego_cam_pos_,
+                                                         rc::motion_cm::kZedMaskLagS))
+            : Eigen::Vector3f(masks_packet.support_points[i]);
         // ★A POINT ANOTHER OBJECT ALREADY EXPLAINS IS NOT EVIDENCE FOR THIS ONE (SHARED, common/exclusion).
         // Occam, stated locally: growing this object's extent to cover it buys no likelihood and costs
         // complexity, so the fit stops there of its own accord — no clamp, no arbitration, and an ABUTTING
@@ -1460,41 +1489,68 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     const float range_yaw_var = yaw_std * yaw_std;
     const float range_size_var = size_std * size_std;
 
-    // BB2 round 1 (review I2): the retina's motion_var is NO LONGER added to per-point R. Its timing part was the same per-frame
-    // timing error the common-mode below carries — one δ shared by every point of the mask, which per-point R averages away over
-    // N points, i.e. the wrong channel counted a second time. Its blur part (an extent error of the whole mask, ≤ 1 mm here) is not
-    // separable from it as published (countable_motion.h). A still frame has motion_var = 0, so R is bit-identical there.
-    const float R = cfg_.ai2_sigma_base_m * cfg_.ai2_sigma_base_m
-                  + std::max(0.0f, inst.last_depth_var) + range_lat_var;
+    // DEFAULT (BASE): the retina's motion_var inflates per-point R. FLAGGED (Model.BB2ContinuousUpdate; BB2 round 1, review I2):
+    // it does NOT — its timing part is the same per-frame timing error the continuous common-mode below carries (one δ shared by
+    // every point, which per-point R averages away over N points: the wrong channel counted a second time), and its blur part is
+    // not separable from it as published (countable_motion.h). A still frame has motion_var = 0, so both agree there.
+    const float R = cfg_.bb2_continuous_update
+        ? cfg_.ai2_sigma_base_m * cfg_.ai2_sigma_base_m
+              + std::max(0.0f, inst.last_depth_var) + range_lat_var
+        : cfg_.ai2_sigma_base_m * cfg_.ai2_sigma_base_m
+              + std::max(0.0f, inst.last_motion_var) + std::max(0.0f, inst.last_depth_var) + range_lat_var;
 
-    // ── Ego-motion → the TIMING COMMON-MODE (BB2 round 1, countable_motion.h). The mask was exposed at t + δ but is registered
-    // with the pose at t; the mean δ̄ was compensated on the points at ingest, the measured jitter τ remains: the object centre is
-    // displaced by τ·(v + ω ẑ × c), c the centre from the camera, and turned by τω — one error per frame, SHARED by all N points,
-    // so it lives in the per-frame fresh common-mode (ρ = 0), where the Woodbury marginalisation caps how far one moving frame
-    // can move the geometry mean. Continuous in the twist and the lever, no gate; a still frame ⇒ exactly 0 (full authority).
-    // Extent: exposure blur only (timing moves an object rigidly, it does not resize it), passed as 0 — the retina publishes blur
-    // only summed with its own timing jitter (motion_var), which must not come back as a second timing model (countable_motion.h).
-    // BB2 round 3 (I-C): the FRESH share is the jitter τ alone; the run mean's share (one draw per run, loading −u_k) does not
-    // average down over the run's frames and goes to the persistent camera bias as a non-averaging growth (run below).
-    const auto mot = motion_vars(inst.last_centroid_room, 0.0f, rc::motion_cm::kZedMaskJitterS);
-    const auto run = run_vars(inst.last_centroid_room);
-    const float mot_pos_var_x = mot.pos_x;   // m²  (cx)
-    const float mot_pos_var_y = mot.pos_y;   // m²  (cy)
-    const float mot_size_var  = mot.size;    // m²  (w,h,H)
-    const float mot_yaw_var   = mot.yaw;     // rad² (yaw)
+    // ── Ego-motion → COMMON-MODE. TWO PATHS since BB2 round 4 (the split, task-BB2-report.md):
+    // DEFAULT (Model.BB2ContinuousUpdate = false) — BASE (902a59a4), bit for bit: the "be still to UPDATE, else CONFIRM"
+    // fixation term (like the VOR / an animal taking in detail only during fixations). A moving frame's mask is
+    // smeared/displaced by ego-motion by ≈ effective-lag · motion-speed — a per-mask SHARED error that per-point R averages
+    // away (N points collapse it). Route it into the per-frame COMMON-MODE instead: the engine's Woodbury marginalisation then
+    // caps the frame's authority to move the GEOMETRY MEAN (size/pose/yaw). motion_magnitude = max(|motion_dotd|, ego_lin +
+    // lever·ego_ang), scaled by the off-axis periphery penalty — the SAME signal the discrete confirm-only gate reads. The
+    // LiDAR-only update a gated moving frame becomes stages the same variances (fresh_L = fresh, as in BASE; see
+    // stage_persistent). ⚠ The MotionCm gains are tuned, not measured (an effective lag) — ledgered.
+    // FLAGGED (BB2 rounds 1–3, countable_motion.h): the measured timing common-mode. The mask was exposed at t + δ but is
+    // registered with the pose at t; the mean δ̄ was compensated on the points at ingest, the measured jitter τ remains: the
+    // object centre is displaced by τ·(v + ω ẑ × c) and turned by τω — one error per frame, SHARED by all N points, staged as the
+    // rank-one fresh block τ²u uᵀ; the run mean's share goes to b_cam as a non-averaging growth (run_cam); extent gets blur only
+    // (passed as 0, flagged in countable_motion.h).
+    float mot_pos_var_x = 0.0f, mot_pos_var_y = 0.0f, mot_pos_cov_xy = 0.0f;   // m²  (cx, cy, their covariance)
+    float mot_size_var = 0.0f;                                                 // m²  (w,h,H)
+    float mot_yaw_var = 0.0f;                                                  // rad² (yaw)
+    float mot_membership_var = 0.0f;                                           // m²: the membership's per-frame motion blur
+    rc::motion_cm::RunVars run{};
+    if (cfg_.bb2_continuous_update)
+    {
+        const auto mot = motion_vars(inst.last_centroid_room, 0.0f, rc::motion_cm::kZedMaskJitterS);
+        run = run_vars(inst.last_centroid_room);
+        mot_pos_var_x = mot.pos_x; mot_pos_var_y = mot.pos_y; mot_pos_cov_xy = mot.pos_xy;
+        mot_size_var = mot.size; mot_yaw_var = mot.yaw;
+        mot_membership_var = mot.pos_x + mot.pos_y;
+    }
+    else
+    {
+        const float mot_mag     = motion_magnitude(inst);
+        const float mot_periph  = periphery_penalty(inst);
+        const float mot_pos_var = std::pow(cfg_.motion_cm_pos_gain  * mot_mag, 2.0f) * mot_periph;   // m²  (cx,cy)
+        mot_size_var            = std::pow(cfg_.motion_cm_size_gain * mot_mag, 2.0f) * mot_periph;   // m²  (w,h,H)
+        mot_yaw_var             = std::pow(cfg_.motion_cm_yaw_gain  * mot_mag, 2.0f) * mot_periph;   // rad² (yaw)
+        mot_pos_var_x = mot_pos_var; mot_pos_var_y = mot_pos_var;
+        mot_membership_var = mot_pos_var;
+    }
 
-    // Gate → CONFIRMATION-ONLY (predict only; age Σ, hold the geometry mean; association ran upstream). One cause:
-    //  TRUNCATION: a mask clipped by the image border has a chopped silhouette that biases the fit.
-    // BB2 (2026-12-06): the second cause, "BE-STILL-TO-UPDATE" (confirm_only: moving AND centroid radius > 0.35), is GONE. It
-    // refused the frames the fresh common-mode above already down-weights — the two counted one ego-motion smear twice (F1.8
-    // audit) — and as a binary cut-off it starved a low bed seen from < 1.55 m of every update and every birth look while the
-    // robot moved (task-BB1-report.md). The audit's named replacement, u_cam alone, now carries it: a moving frame's authority
-    // to move the mean is capped by Woodbury on σ²_mot, smoothly in speed and radius.
+    // Gate → CONFIRMATION-ONLY (predict only; age Σ, hold the geometry mean; association ran upstream). Two causes:
+    //  (1) TRUNCATION: a mask clipped by the image border has a chopped silhouette that biases the fit.
+    //  (2) DEFAULT PATH ONLY — BASE's "BE-STILL-TO-UPDATE" (confirm_only): the robot is MOVING and the mask is off-centre. ⚠
+    //      THRESHOLD, restored and FLAGGED (BB2 round 3, the split): the continuous update (the timing common-mode alone) is
+    //      over-confident on a fast spin; the gate is under-confident there, which is safe. Birth does NOT read it (frame_weight).
+    //      On the gated frame the agent still runs the LiDAR-only update below, with BASE's motion variances.
     // GATE AUDIT (plan rev 2 F1.8, persistent path; .superpowers/sdd/2026-11-23-shared-engine/task-F1-report.md):
-    //  - truncation (AI2TruncGateFrac 0.10): KEPT. Fired on 0 of 1034 bed and 0 of 2448 nightstand rows in objects_replay1. Under
-    //    the point-to-surface likelihood a clipped mask gives fewer, not biased, surface points; what IS biased is z_top_obs (the
+    //  - truncation (AI2TruncGateFrac 0.10): fired on 0 of 1034 bed and 0 of 2448 nightstand rows in objects_replay1. Under the
+    //    point-to-surface likelihood a clipped mask gives fewer, not biased, surface points; what IS biased is z_top_obs (the
     //    p97 top of a cloud clipped at the top border) and the birth extent (F1.3 handles birth). Model replacement: z_top_obs
     //    as a censored observation when the clip is at the top. Not done: no recorded frame exercises it.
+    //  - confirm_only (moving AND off-centre): 959 of 1034 bed rows gated, 324 of them with a mask (LiDAR-only instead). The
+    //    fresh latent u_cam models the same ego-motion smear, so the two count it twice. Model replacement: u_cam alone — tried
+    //    as BB2's continuous path (flagged OFF: it needs a camera visibility term, task-BB2-report.md Round 3).
     const bool gated = update_gated(inst);
 
     // Pose-chain covariance at the bed centre (cx,cy) — the per-frame SHARED localization error. Fed
@@ -1535,8 +1591,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     if (cfg_.lidar_measures_on_gated and lidar_channel_.has_sweep())
     {
         const rc::StageTimer t_mem(timing_ ? &timing_->membership : nullptr);
-        membership = build_membership(inst, observation.slice_index, zed_T_room, have_cam, mot_pos_var_x + mot_pos_var_y,
-                                      &persistent_label);
+        membership = build_membership(inst, observation.slice_index, zed_T_room, have_cam, mot_membership_var, &persistent_label);
     }
     // The latents' marginals (§7c.2; shared-engine G1, controller ruling for Task 5): b_L = the constant metric common-mode stds
     // squared (AI2CommonMode{Pos,Size,Yaw}Std); b_cam = the measured ZED YOLO-seg boundary std on position and size (plan rev 2
@@ -1545,14 +1600,15 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     // error is shape-dominated and neither pixel- nor metre-constant (step 0, docs/superpowers/results/2026-11-24-step0.md),
     // so no measured sensor row replaces them yet and they are dropped from the persistent path rather than kept as patch.
     // The pose-chain share is e (marginal Σ_pose, staged by stage_persistent, §7c.7), as before. The ego-motion terms
-    // (the measured timing common-mode, countable_motion.h) are FRESH every frame (ρ = 0): u_cam / u_L (rev 3.3.13).
+    // (default: BASE's MotionCm* · motion_magnitude · periphery; flagged: the measured timing common-mode, countable_motion.h)
+    // are FRESH every frame (ρ = 0): u_cam / u_L (rev 3.3.13).
     // The computation is rc::persistent_latent_inputs (countable_latent_inputs.h), tested by latent_inputs_test.
     const auto latent_inputs = [&]
     {
         rc::LatentView v;
         v.range_m = range; v.obliquity_cos = inst.dbg_obliquity_cos;
         v.chain_var_xx = inst.chain_cov_xx; v.chain_var_yy = inst.chain_cov_yy;
-        v.mot_pos_var_xx = mot_pos_var_x; v.mot_pos_var_yy = mot_pos_var_y; v.mot_pos_cov_xy = mot.pos_xy;
+        v.mot_pos_var_xx = mot_pos_var_x; v.mot_pos_var_yy = mot_pos_var_y; v.mot_pos_cov_xy = mot_pos_cov_xy;
         v.mot_size_var = mot_size_var; v.mot_yaw_var = mot_yaw_var;
         v.run_pos_var = run.pos; v.run_yaw_var = run.yaw;
         return rc::persistent_latent_inputs({cfg_.ai2_common_mode_pos_std, cfg_.ai2_common_mode_size_std,
@@ -2330,6 +2386,25 @@ bool CountableFitter::self_test()
     const float tau = mc::kZedMaskTimingStdS;
     const Eigen::Vector3f cam(0.0f, 0.0f, 0.945f);
 
+    // (0) BASE's motion_magnitude (restored in BB2 round 4 for the default update path; BASE's self-test, verbatim): the
+    //     ROBOT-TWIST term when the producer never populated motion_dotd (=0), the |motion_dotd| term when THAT dominates.
+    {
+        CountableInstance inst;
+        inst.last_motion_dotd = 0.0f;                                  // producer gave nothing
+        f.ego_lin_mps_ = 0.30f; f.ego_ang_radps_ = 0.0f;
+        const float mm_lin = f.motion_magnitude(inst);                 // = ego_lin
+        f.ego_lin_mps_ = 0.0f;  f.ego_ang_radps_ = 0.10f;
+        const float mm_ang = f.motion_magnitude(inst);                 // = ang_lever · ego_ang
+        f.ego_lin_mps_ = 0.0f;  f.ego_ang_radps_ = 0.0f; inst.last_motion_dotd = 0.50f;
+        const float mm_dotd = f.motion_magnitude(inst);                // = |motion_dotd|
+        const bool ok_mm = std::abs(mm_lin  - 0.30f) < 1e-4f
+                       and std::abs(mm_ang  - cfg.ai2_ang_lever_m * 0.10f) < 1e-4f
+                       and std::abs(mm_dotd - 0.50f) < 1e-4f;
+        std::print("CountableFitter::self_test [motion_magnitude]   {}  lin={:.3f} ang={:.3f} dotd={:.3f}\n",
+                   ok_mm ? "PASS" : "FAIL", mm_lin, mm_ang, mm_dotd);
+        all = all and ok_mm;
+    }
+
     // (1) The timing common-mode is the physics (countable_motion.h): still ⇒ 0 on every channel; a pure turn ω with the object
     //     ON THE OPTICAL AXIS at range Z still displaces it by τωZ (the periphery factor this replaces zeroed it); yaw is τ|ω| at
     //     any range; timing never resizes (size = the blur passed in, nothing else); a forward drive moves the centre by τ|v|.
@@ -2405,28 +2480,49 @@ bool CountableFitter::self_test()
                w_rot45, moving_updates, centred_updates, trunc_gated);
     all = all and ok_co;
 
-    // (2b) BB2 round 3: what stage_persistent hands the engine while MOVING. I-D: the LiDAR's fresh block is 0 (its timing is
-    //      unmeasured; the ZED mask timing is the wrong sensor's) while the camera's carries the jitter; I-C: the camera lag's run
-    //      share goes to run_cam (the non-averaging growth of b_cam), isotropic on the centre.
+    // (2b) What stage_persistent hands the engine while MOVING, per path (BB2 round 4, re-review 3 I-1).
+    //      DEFAULT: BASE — the LiDAR's fresh block IS the camera's (the MotionCm variances), so the LiDAR-only update a gated
+    //      moving frame becomes is as nearly inert as in BASE; no run share, no cross term.
+    //      FLAGGED: I-D, the LiDAR's fresh block is 0 (its timing unmeasured; the ZED mask timing is the wrong sensor's) while the
+    //      camera's carries the jitter; I-C, the camera lag's run share goes to run_cam, isotropic on the centre.
     {
-        f.set_ego_motion({Eigen::Vector3f(0.4f, 0.1f, 0.0f), 0.9f}, cam);
         const Eigen::Vector3f obj = cam + Eigen::Vector3f(0.5f, 2.0f, -0.4f);
-        const auto mv = f.motion_vars(obj, 0.0f, mc::kZedMaskJitterS);
-        const auto rv = f.run_vars(obj);
+        // default: BASE's variances, as run_inference computes them for a fast, off-centre frame
+        f.set_ego_motion({Eigen::Vector3f(0.4f, 0.1f, 0.0f), 0.9f}, cam);
+        CountableInstance di; di.last_motion_dotd = 0.3f; di.last_centroid_radius = 0.6f;
+        const float mag = f.motion_magnitude(di), per = f.periphery_penalty(di);
+        LatentView dv;
+        dv.mot_pos_var_xx = dv.mot_pos_var_yy = std::pow(cfg.motion_cm_pos_gain * mag, 2.0f) * per;
+        dv.mot_size_var = std::pow(cfg.motion_cm_size_gain * mag, 2.0f) * per;
+        dv.mot_yaw_var  = std::pow(cfg.motion_cm_yaw_gain * mag, 2.0f) * per;
+        const LatentInputs dli = persistent_latent_inputs({0.03f, 0.02f, 0.03f}, dv);
+        CountableInstance dsi;
+        CountableFrame dsf;
+        f.stage_persistent(dsi, dsf, dli);
+        const bool base_ok = dsf.fresh_L == dli.fresh and dsf.fresh_cam == dli.fresh and dsf.fresh_cam[0] > 0.0f
+                         and dsf.fresh_cam_xy == 0.0f and std::ranges::all_of(dsf.run_cam, [](float x) { return x == 0.0f; });
+        // flagged: the timing model
+        CountableConfig cfg_f = cfg;
+        cfg_f.bb2_continuous_update = true;
+        CountableFitter ff(nullptr, nullptr, cfg_f, nullptr, nullptr);
+        ff.set_ego_motion({Eigen::Vector3f(0.4f, 0.1f, 0.0f), 0.9f}, cam);
+        const auto mv = ff.motion_vars(obj, 0.0f, mc::kZedMaskJitterS);
+        const auto rv = ff.run_vars(obj);
         LatentView lv;
         lv.mot_pos_var_xx = mv.pos_x; lv.mot_pos_var_yy = mv.pos_y; lv.mot_pos_cov_xy = mv.pos_xy;
         lv.mot_size_var = mv.size; lv.mot_yaw_var = mv.yaw; lv.run_pos_var = rv.pos; lv.run_yaw_var = rv.yaw;
         const LatentInputs li = persistent_latent_inputs({0.03f, 0.02f, 0.03f}, lv);
         CountableInstance si;
         CountableFrame sf;
-        f.stage_persistent(si, sf, li);
+        ff.stage_persistent(si, sf, li);
         const bool lidar_zero = std::ranges::all_of(sf.fresh_L, [](float x) { return x == 0.0f; });
         const bool cam_moving = sf.fresh_cam[0] + sf.fresh_cam[1] > 0.0f and sf.fresh_cam == li.fresh;
         const bool run_ok = sf.run_cam == li.run_cam and sf.run_cam[0] > 0.0f and sf.run_cam[0] == sf.run_cam[1]
                         and sf.run_cam[5] > 0.0f and sf.run_cam[2] == 0.0f;
-        const bool ok_ch = lidar_zero and cam_moving and run_ok;
-        std::print("CountableFitter::self_test [channels moving]   {}  fresh_L zero={} fresh_cam moving={} run_cam=({:.3g}, {:.3g}, yaw {:.3g})\n",
-                   ok_ch ? "PASS" : "FAIL", lidar_zero, cam_moving, sf.run_cam[0], sf.run_cam[1], sf.run_cam[5]);
+        const bool ok_ch = base_ok and lidar_zero and cam_moving and run_ok;
+        std::print("CountableFitter::self_test [channels moving]   {}  default: fresh_L = fresh (BASE)={} | flagged: fresh_L zero={} "
+                   "fresh_cam moving={} run_cam=({:.3g}, {:.3g}, yaw {:.3g})\n",
+                   ok_ch ? "PASS" : "FAIL", base_ok, lidar_zero, cam_moving, sf.run_cam[0], sf.run_cam[1], sf.run_cam[5]);
         all = all and ok_ch;
     }
 

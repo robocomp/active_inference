@@ -116,6 +116,11 @@ public:
     void  set_scene_clock(const rc::capture::SceneTime& s) { scene_ = s; }
     float ego_lin_mps() const   { return ego_lin_mps_; }
     float ego_ang_radps() const { return ego_ang_radps_; }
+    // BASE (902a59a4), restored in BB2 round 4 for the DEFAULT update path (Model.BB2ContinuousUpdate = false):
+    // robust combined ego-motion speed (m/s): max(|motion_dotd|, ego_lin + ai2_ang_lever_m·ego_ang), and the off-axis
+    // penalty ∈ [0,1] (0 on the optical axis, → 1 at ai2_periph_ref). They scale the tuned MotionCm common-mode.
+    float motion_magnitude(const CountableInstance& inst) const;
+    float periphery_penalty(const CountableInstance& inst) const;
     // BB2 round 1: the camera's planar twist in the room frame (origin velocity, signed yaw rate) and its position, from the same
     // pose deltas as the speeds above. The timing model (countable_motion.h) reads them.
     const rc::motion_cm::Twist& ego_twist() const { return ego_twist_; }
@@ -131,11 +136,12 @@ public:
     rc::motion_cm::RunVars run_vars(const Eigen::Vector3f& centre_room) const;
     // BB2: the share of a still frame's information this raw mask slice carries ∈ [0, 1] — 1 when still, smoothly less while
     // moving (the update's own fresh timing common-mode, s/(s + σ²_mot) per axis), 0 only when truncated. Weighs BIRTH.
-    // Replaces the binary frame_admissible / confirm_only pair (AI2MovingUpdateCenterRadius, retired).
+    // Replaces the binary frame_admissible on the BIRTH side only (the update keeps the confirm-only gate, update_gated).
     float frame_weight(const rc::MaskIngestor::MaskSlice& sl) const;
     // The slice centroid in the room frame (BB2 r2, M-e: a point-free slice carries a camera-frame one).
     Eigen::Vector3f centroid_room(const rc::MaskIngestor::MaskSlice& sl) const;
-    // BB2: does this frame update the geometry (false) or only predict (true)? Truncation alone — motion never gates.
+    // Does this frame update the geometry (false) or only predict (true)? Truncation, and — unless Model.BB2ContinuousUpdate —
+    // BASE's confirm-only gate (moving AND off-centre). The BB2 split (round 3).
     bool update_gated(const CountableInstance& inst) const;
 
     // One-shot unit self-check (the timing model's physics, the continuous frame weight, the update gate, the predict-only

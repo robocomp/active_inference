@@ -41,9 +41,14 @@
 // model's own position prior (prior_pos_std), the class prior sizes and the room axis — the seed error is what P0 states.
 //
 // THE ENGINES compared on the same draws:
-//  NEW   (BB2) every untruncated frame updates; the points are lag-compensated (δ̄) and fresh_cam = the timing common-mode
-//                 (countable_motion.h at the engine's τ_eff: the rank-one 2×2 block in cx, cy and τ²ω² on yaw); birth weight =
-//                 motion_weight_reference.h (the fitter's frame_weight is checked against it in fitter_self_test).
+//  NEW   (BB2) birth weight = motion_weight_reference.h (the fitter's frame_weight is checked against it in fitter_self_test).
+//                 Its UPDATE path, per round 4: by DEFAULT (the shipped split, Model.BB2ContinuousUpdate = false) exactly OLD's —
+//                 the old gate, the old tuned MotionCm common-mode, no lag compensation — so NEW and OLD differ ONLY in when the
+//                 belief is born. With --continuous (the flag on): every untruncated frame updates; the points are
+//                 lag-compensated (δ̄) and fresh_cam = the timing common-mode (countable_motion.h at the engine's τ_eff: the
+//                 rank-one 2×2 block in cx, cy and τ²ω² on yaw) plus the run share on b_cam.
+//                 ⚠ The harness has no LiDAR: on a frame the gate refuses it only predicts, whereas the agents run a LiDAR-only
+//                 update there (with BASE's fresh_L = the MotionCm variances on the default path). That update is not graded here.
 //  OLD   (BASE)   moving (v > 0.05 or ω > 0.10 or dotd > 0.05) and radius > 0.35 ⇒ predict-only and birth evidence 0; the frames
 //                 it admits carry the old tuned MotionCm common-mode, written out below; no lag compensation.
 //  NOMOT (control) every untruncated frame updates, no lag compensation, fresh_cam = 0 — what the timing model protects against.
@@ -55,7 +60,8 @@
 //  (2) routes A and A45, bed and chair: NEW's per-DOF NEES (cx, cy, yaw) inside the TWO-SIDED 99 % band of the mean of N χ²₁
 //      (Wilson–Hilferty); (2') size (w, h): not above the band (over-confidence fails; the size posterior stays near the class
 //      prior on these short routes and reads far BELOW the band — under-confidence, reported, not a motion-model property).
-//  (3) the test bites: OLD fails (1) and NOMOT leaves the band of (2) somewhere (CHECKed, not just printed).
+//  (3) the test bites: OLD fails (1) (CHECKed). NOMOT leaving the band of (2) is printed only (round 4, m-3: the bite is not
+//      established — extent runaways, task-BB2-report.md R3.6).
 //  (4) the birth weight is unchanged when the room is turned about z (30°, 45°, 60°) on every frame of route A, and the round-1
 //      per-axis form is not (the bite).
 //  --quick: the same at the measured τ_eff only (the everyday ctest). The full run adds τ_eff × ½ and × 2, printed, not graded.
@@ -333,7 +339,7 @@ CountableFrame make_frame(const Obs& o, const Pose& c, Engine e)
     f.dt_s = kDt;
     rc::LatentView v;
     v.range_m = o.Z;
-    if (e == Engine::NEW)
+    if (e == Engine::NEW and g_continuous)
     {
         // the mean lag compensated on the points (the fitter does it at ingest), the jitter as the fresh common-mode
         for (auto& p : f.points) p += rc::motion_cm::lag_shift(twist(c), p - cam_pos(c), rc::motion_cm::kZedMaskLagS);
@@ -348,13 +354,14 @@ CountableFrame make_frame(const Obs& o, const Pose& c, Engine e)
             v.mot_pos_var_xx *= 1.0f + k2; v.mot_pos_var_yy *= 1.0f + k2; v.mot_pos_cov_xy *= 1.0f + k2; v.mot_yaw_var *= 1.0f + k2;
         }
     }
-    else if (e == Engine::OLD)   // the frames its gate admits carry the old MotionCm common-mode (BASE's update path)
-    {
+    else if (e == Engine::OLD or e == Engine::NEW)   // the frames the gate admits carry the old MotionCm common-mode (BASE's
+    {                                                // update path; NEW's too by default — round 4: the split is BASE + birth)
         const auto m = old_vars(o, c);
         v.mot_pos_var_xx = m.pos; v.mot_pos_var_yy = m.pos; v.mot_size_var = m.size; v.mot_yaw_var = m.yaw;
     }
     const auto li = rc::persistent_latent_inputs({0.03f, 0.02f, kYawCm}, v);
-    f.sig2_cam = li.sig2_cam; f.sig2_L = li.sig2_L; f.fresh_cam = li.fresh; f.fresh_L = li.fresh_L;
+    f.sig2_cam = li.sig2_cam; f.sig2_L = li.sig2_L; f.fresh_cam = li.fresh;
+    f.fresh_L = (e == Engine::NEW and g_continuous) ? li.fresh_L : li.fresh;   // as the fitter stages it (no rays here: inert)
     f.run_cam = li.run_cam;
     f.rho_cam.fill(g_rho0 ? 0.0f : 1.0f);   // persistent b_cam, as drawn (THE ERRORS); --rho0: fresh, as drawn
     f.fresh_cam_xy = g_no_cross ? 0.0f : li.fresh_xy;   // the timing block is rank one in (cx, cy) (review N2); --no-cross: diag
@@ -742,9 +749,9 @@ int main(int argc, char** argv)
                 // ⚠ route B (--spin) is the KNOWN-FAILING ctest (BB2 round 2, no bound moved): task-BB2-report.md Round 2, N1.
                 for (const int d : {0, 1, 5})                                     // (2) NEW calibrated, BOTH sides
                     CHECK(nw.born > 0 and (g_continuous ? in_band(nw, d) : not_over(nw, d)));
-                // ⚠ the SHIPPED split (default, round 3) keeps the OLD update gate, which starves the update on moving frames and is
+                // ⚠ the SHIPPED split (default, round 3/4) keeps BASE's update (gate + MotionCm), which starves the update on moving frames and is
                 //   UNDER-confident by design (route A chair yaw 0.03): the split is graded one-sided — never over-confident. The
-                //   two-sided band grades the continuous path (--continuous, ctest motion_weight_continuous_test).
+                //   two-sided band grades the continuous path (--continuous, ctest motion_weight_continuous_quick).
                 for (const int d : {3, 4})                                        // (2') size: never over-confident (review N1)
                     CHECK(nw.born > 0 and not_over(nw, d));
                 for (const int d : {0, 1, 5})                                     // (3) the controls: NOMOT out of the band
@@ -753,9 +760,10 @@ int main(int argc, char** argv)
     }
     if (not g_spin)
     {
-        // The test bites: the old gate fails acceptance (1), and dropping the motion variance fails acceptance (2)/(3).
+        // The test bites: the old gate fails acceptance (1) (CHECKed). NOMOT leaving the band is REPORT ONLY (re-review 3, m-3): its
+        // bite was shown to come from extent runaways at the GN iteration cap (task-BB2-report.md R3.6), not from the timing
+        // model, so it is not evidence about the motion variance and must not go red when that cap is fixed.
         CHECK(old_fails_1);
-        CHECK(nomot_fails);
         std::printf("\ncontrols: OLD fails (1) %s; NOMOT leaves the band %s\n", old_fails_1 ? "yes" : "NO", nomot_fails ? "yes" : "NO");
         std::printf("cost (route A bed, measured tau): camera updates/run NEW %.1f vs OLD %.1f\n",
                     keep[0].born ? double(keep[0].upd) / keep[0].born : 0.0, keep[1].born ? double(keep[1].upd) / keep[1].born : 0.0);

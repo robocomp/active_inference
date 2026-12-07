@@ -57,16 +57,11 @@ inline void refuse_pre_countable_config(const ConfigLoader& cfg)
 // AI2Still* / AI2MovingUpdateCenterRadius keys are live again); its switch is now Model.BB2ContinuousUpdate (the inverse).
 inline constexpr std::string_view kBb2Gate =
     "replaced by Model.BB2ContinuousUpdate (its inverse; default false = the gate on moving frames' updates, BB2 round 3)";
-// BB2 round 1 (2026-12-07): the tuned motion common-mode; the fresh common-mode is the MEASURED camera timing model.
-inline constexpr std::string_view kBb2Timing =
-    "the tuned motion common-mode was removed (BB2 round 1); ego-motion is the measured camera timing model (countable_motion.h)";
-inline constexpr std::array<std::pair<std::string_view, std::string_view>, 6> kRetiredKeys{{
+// (BB2 round 4: MotionCm{Pos,Size,Yaw}Gain and AI2AngLeverM are LIVE again — BASE's tuned common-mode is the default update
+// path's; only the flagged continuous path replaces it with the measured timing model.)
+inline constexpr std::array<std::pair<std::string_view, std::string_view>, 2> kRetiredKeys{{
     {"Model.AI2WallParallelPrecision", "the wall-parallel yaw term was removed (WD3); yaw relative to the room is Model.RoomAxisStdDeg"},
     {"Model.AI2MotionConfirmOnly", kBb2Gate},
-    {"Model.MotionCmPosGain", kBb2Timing},
-    {"Model.MotionCmSizeGain", kBb2Timing},
-    {"Model.MotionCmYawGain", kBb2Timing},
-    {"Model.AI2AngLeverM", kBb2Timing},
 }};
 inline std::optional<std::string> retired_key(const ConfigLoader& cfg)
 {

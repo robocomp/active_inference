@@ -343,8 +343,10 @@ target_compile_options(toilet_wall_test PRIVATE -O2)
 target_link_libraries(toilet_wall_test PRIVATE Eigen3::Eigen)
 add_test(NAME toilet_wall_test COMMAND toilet_wall_test)
 
-# BB2: the binary moving-frame gate replaced by the fresh ego-motion common-mode (countable_motion.h) in the update and the birth
-# weight. Synthetic acceptance: drive-and-turn and fast-spin routes at the bedpilot2 logged speeds, a low bed and a chair, birth +
+# BB2: the binary moving-frame gate replaced by a continuous weight on BIRTH (countable_motion.h); the UPDATE keeps BASE's gate and
+# MotionCm common-mode by default (the split, round 3/4), the measured timing model only behind Model.BB2ContinuousUpdate.
+# The harness has NO LiDAR: a gated frame only predicts here, while the agents run a LiDAR-only update on it (not graded).
+# Synthetic acceptance: drive-and-turn and fast-spin routes at the bedpilot2 logged speeds, a low bed and a chair, birth +
 # per-DOF NEES, NEW vs OLD (gate) vs NOMOT (no motion variance). Run: ./motion_weight_test [--quick]
 add_executable(motion_weight_test motion_weight_test.cpp ../src/countable_belief.cpp)
 target_include_directories(motion_weight_test PRIVATE ../src ../../common ../../common/media_transport)
@@ -353,8 +355,8 @@ target_link_libraries(motion_weight_test PRIVATE Eigen3::Eigen)
 add_test(NAME motion_weight_test COMMAND motion_weight_test)
 set_tests_properties(motion_weight_test PROPERTIES LABELS slow)
 add_test(NAME motion_weight_test_quick COMMAND motion_weight_test --quick)
-# BB2 round 3: the default above is the SHIPPED split (continuous birth weight, the OLD gate on moving frames' updates), graded
-# one-sided; the continuous update path (Model.BB2ContinuousUpdate, default OFF) is graded two-sided here, and the split on the spin.
+# BB2 round 3/4: the default above is the SHIPPED split (continuous birth weight; BASE's update — the OLD gate and the OLD MotionCm
+# common-mode, round 4), graded one-sided; the continuous update path (Model.BB2ContinuousUpdate, default OFF) is graded two-sided here, and the split on the spin.
 add_test(NAME motion_weight_continuous_quick COMMAND motion_weight_test --quick --continuous)
 add_test(NAME motion_weight_split_spin COMMAND motion_weight_test --spin)
 set_tests_properties(motion_weight_split_spin PROPERTIES LABELS slow)

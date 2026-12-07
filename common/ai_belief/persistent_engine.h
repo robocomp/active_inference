@@ -83,7 +83,8 @@ struct FrameLatents
     // BB2 round 3 (review I-C): a PERSISTENT share of the camera's error that does NOT average down over the frames of a run (the
     // ZED lag's run mean, loading −u_k): this frame's target variance per DOF. The engine keeps b_cam's marginal at least this —
     // it adds only the excess over what it already staged (run_staged_, decayed with b_cam's own ρ²), so a steady share is
-    // counted once, never re-drawn. 0 (every model and test that does not set it) ⇒ bit-identical.
+    // counted once, never re-drawn — at ρ_cam = 1 only (r4, I-2: at ρ_cam < 1 it averages down; see predict_latents_on).
+    // 0 (every model and test that does not set it) ⇒ bit-identical.
     std::array<float, N> run_cam{};
     float           rho_chain  = 0.0f;   // e's correlation with its last update (exp(−½cᵀΣ_pose⁻¹c))
     Eigen::Matrix3d sigma_pose = Eigen::Matrix3d::Zero();   // the robot's pose covariance in the room (x, y, ψ)
@@ -728,7 +729,11 @@ public:
             const VecKd sp_before = sig_prev_;
             block(kCam, fl.rho_cam.data(), fl.sig2_cam.data());
             // the run-persistent share (FrameLatents::run_cam): what b_cam already carries of it decays with b_cam's own ρ² (a
-            // new source ⇒ 0); only the excess of this frame's target is added — on the diagonal, P stays PSD
+            // new source ⇒ 0); only the excess of this frame's target is added — on the diagonal, P stays PSD.
+            // ⚠ A STAND-IN (BB2 r3; r4 correction, re-review 3 I-2): non-averaging only at ρ_cam = 1. At ρ_cam < 1 the carried
+            // part decorrelates at b_cam's rate and averages down along u over a steady run — over-confident there. The exact
+            // form is a scalar run latent with loading −u_k, carried with ρ = 1 (ledgered, after the freeze). run_cam = 0 (every
+            // caller but the countable fitter's flagged path) ⇒ bit-identical.
             for (int j = 0; j < N; ++j)
             {
                 const double r = (sp_before(kCam + j) == 0.0) ? 0.0 : double(fl.rho_cam[j]);

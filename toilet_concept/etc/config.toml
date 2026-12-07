@@ -199,19 +199,30 @@ AI2CommonModePosStd  = 0.03  # shared position (cx,cy) error floor (m)
 AI2CommonModeSizeStd = 0.02  # shared size (w,h,H) error floor (m)
 AI2CommonModeYawStd  = 0.03  # shared yaw error floor (rad)
 
-# ── Ego-motion: the MEASURED camera timing model (BB2 round 1; countable_motion.h) ───────────────────────────
-# A mask exposed at t + δ is registered with the pose at t: the mean lag δ̄ is compensated on the points and the jitter τ
-# is the fresh common-mode τ‖v + ω×c‖ (centre), τ|ω| (yaw), blur only on size — measured, not configured
-# (docs/superpowers/results/2026-12-07-camera-timing.md). MotionCm{Pos,Size,Yaw}Gain and AI2AngLeverM are RETIRED.
-AI2PeriphRef = 0.50          # centroid radius (focal-norm) of the birth detectability's off-axis term
+# ── Ego-motion "be-still-to-update" (ported 1:1 from chair_concept) ────────────────────────────────────────────
+# motion_magnitude = max(|motion_dotd|, ego_lin_mps + AI2AngLeverM·ego_ang_radps): a producer-INDEPENDENT motion
+# signal built from the robot's OWN camera speed (transform chain). It scales the continuous common-mode (MotionCm*)
+# AND drives the discrete confirm-only gate below. Geometry updates thus concentrate at STILLNESS.
+MotionCmPosGain  = 0.10      # position (cx,cy) shared-error std per m/s of motion — anti-DRIFT
+MotionCmSizeGain = 0.20      # extent (w,h,H) shared-error std per m/s — the anti-RESHAPE lever
+MotionCmYawGain  = 0.12      # yaw shared-error std (rad) per m/s — the anti-ROTATE lever
+AI2AngLeverM = 2.0           # rad/s → m/s lever (tangential speed of a toilet ~this far away) for ego-motion
+AI2PeriphRef = 0.50          # centroid radius (focal-norm) at which the off-axis periphery penalty → 1
 ClassAltStdM = 1.0            # 'some other furniture' size std (m) per variable, about the class mean (class evidence; pi_cls is in the manifest [prior.class])
 BirthHeightNoiseM = 0.05      # birth height noise sigma_z (m): robust cloud z-extent measures the object height with this std
 BirthHeightOutlierFrac = 0.05 # birth mask-bleed outlier fraction (person / wall above the object)
 AI2MotionRefMps = 0.60       # motion magnitude (m/s) at which a fully-peripheral frame is fully unreliable
-# BB2 round 3 (2026-12-07), THE SPLIT: BIRTH weighs a moving frame continuously (the timing common-mode above, no cut-off);
-# the UPDATE keeps the old confirm-only gate on moving, off-centre frames (AI2Still* / AI2MovingUpdateCenterRadius, BASE
-# defaults 0.05 / 0.10 / 0.05 / 0.35, unset here). BB2ContinuousUpdate = true drops that gate (ledgered: over-confident on a
-# fast spin). AI2MotionConfirmOnly stays refused.
+# Discrete confirm-only gate ("only update if the robot is still"): CONFIRM but do NOT move the geometry mean
+# (predict-only) when MOVING (ego lin/ang OR motion_dotd above its still-level) AND the mask is off-centre. A
+# well-centred mask (centroid radius ≤ AI2MovingUpdateCenterRadius) is trusted even while moving → still updates.
+# BB2 (2026-12-07), THE SPLIT: the UPDATE keeps this gate and the MotionCm common-mode above (BASE, unchanged); BIRTH weighs a
+# moving frame continuously (the measured camera timing model, countable_motion.h; no cut-off). The gate's switch
+# AI2MotionConfirmOnly is refused: its inverse is Model.BB2ContinuousUpdate (default false; true = the measured timing model
+# on the update too, ledgered: over-confident on a fast spin).
+AI2StillLinMps = 0.05        # camera linear speed (m/s) below which the robot counts as "still"
+AI2StillAngRadps = 0.10      # camera angular speed (rad/s) below which the robot counts as "still"
+AI2StillDotd = 0.05          # per-mask ego-motion corruption speed (m/s) still-level
+AI2MovingUpdateCenterRadius = 0.35  # mask centroid radius below which a moving update is still allowed
 
 # ── YOLO-INDEPENDENT LiDAR first-hit range channel (common/ai_belief/lidar_ray_factor.h) ──────────────────
 # Second, sensor-INDEPENDENT evidence: lidar3D returns on the toilet's LEGS + RIM pin the extent/centre in

@@ -20,8 +20,17 @@
  *     σ_run²‖u_k‖² over what it already carries, isotropic on the centre). Round 2 staged it fresh, which was OVER-confident
  *     when u is steady (an in-place spin, a straight drive: N frames averaged it to σ_run²u uᵀ/N; ~1.2 cm left out on the bed
  *     spin). ⚠ FLAGGED, the exact form is a scalar persistent latent e_run with loading −u_k (one more engine latent); the
- *     non-averaging growth is its conservative stand-in: isotropic (≥ σ_run²u uᵀ in every direction) and ratcheted to the
- *     largest ‖u‖ so far (≥ every frame's share), i.e. never over-confident, up to ×(‖u‖max/‖u‖)² under-confident.
+ *     non-averaging growth is its stand-in: isotropic (≥ σ_run²u uᵀ in every direction) and ratcheted to the largest ‖u‖ so far.
+ *     It is conservative — never over-confident, up to ×(‖u‖max/‖u‖)² under-confident — ONLY AT ρ_cam = 1 (re-review 3, I-2).
+ *     The run part is staged on b_cam and decays with b_cam's own ρ_cam² (predict_block: Var = ρ²P + (1 − ρ²)σ_b²; run_staged_
+ *     decays by the same ρ²), so its lag-1 correlation is ρ_cam, whereas the truth's run share has correlation 1 for the whole run
+ *     whatever the view. At ρ_cam < 1 — which stage_persistent sets whenever the camera's viewpoint separation from its anchor grows,
+ *     i.e. the MOVING case — the staged run part is an AR(1) that decorrelates at b_cam's rate and averages down along u over a long
+ *     steady-u run (toward σ_run²(1 + ρ)/(N(1 − ρ))), where isotropy adds no margin: OVER-confident along u there. The harness pins
+ *     ρ_cam = 1, so no graded number covers it. Exposure: the flagged continuous path only (the default path stages run_cam = 0),
+ *     magnitude ≤ the run share (≈ 1.2 cm on the bed spin). The fix (ledgered, after the freeze): the exact scalar latent e_run,
+ *     loading −u_k on the camera's centre and −ω_k on its yaw, carried with ρ = 1 for the run — which also loads 0 on a still
+ *     frame (the stand-in keeps its excess on b_cam into still frames while parked, re-review 3 m-2).
  *     The birth weight, a per-frame quantity, reads the per-frame marginal τ_eff.
  *   - the timing common-mode is the full rank-one block Var(centre) = τ_eff²·u uᵀ in (cx, cy) (review N2: the per-axis marginals
  *     made the weight depend on the room's orientation), Var(yaw) = τ_eff²ω² (staged on its own, as the ruling gives it), Var(size)

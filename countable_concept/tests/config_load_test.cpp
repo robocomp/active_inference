@@ -167,10 +167,8 @@ int main()
     }
     // BB2 (2026-12-06): the binary moving-frame gate's switch is refused the same way (the bed's own config, the key put back).
     // Round 3 (the split) restored the gate's AI2Still* / AI2MovingUpdateCenterRadius keys (live again, the update gate); its
-    // switch is Model.BB2ContinuousUpdate.
-    for (const char* key : {"AI2MotionConfirmOnly = true",
-                            // BB2 round 1: the tuned motion common-mode
-                            "MotionCmPosGain = 0.10", "MotionCmSizeGain = 0.20", "MotionCmYawGain = 0.12", "AI2AngLeverM = 2.0"})
+    // switch is Model.BB2ContinuousUpdate. Round 4: MotionCm* / AI2AngLeverM are live again too (the default path is BASE's).
+    for (const char* key : {"AI2MotionConfirmOnly = true"})
     {
         std::filesystem::current_path(std::filesystem::path(REPO_DIR) / "bed_concept");
         std::ifstream in("etc/config.toml");

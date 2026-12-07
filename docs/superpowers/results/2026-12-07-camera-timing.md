@@ -32,10 +32,16 @@ component may be mostly estimation noise; a random-effects estimate (var − mea
 conservative; (b) inside the bootstrap, the spread of runs drawn with replacement is biased low when duplicates are drawn, and a
 four-cluster percentile bootstrap under-covers in general, so τ_eff's lower CI end is too low. Neither moves a constant materially.
 
-**What the engine uses** (`countable_concept/src/countable_motion.h`): δ̄ = 7.5 ms (subtracted, the pooled estimate), and a fresh
+**What the engine uses** (`countable_concept/src/countable_motion.h`). BB2 round 4: the DEFAULT engine path uses these numbers for the
+BIRTH weight only; the default UPDATE is BASE's (the tuned MotionCm common-mode behind the confirm-only gate). Everything below about
+the update holds only with `Model.BB2ContinuousUpdate = true` (default false). δ̄ = 7.5 ms (subtracted, the pooled estimate), and a fresh
 common-mode with the jitter τ = 5.4 ms; the run share of the lag (sd 4.3 ms between run means) is ONE draw per run with loading
 −u_k on frame k, so it does NOT average down over a run's frames. BB2 round 3 stages it as a persistent variance on the camera's
-bias latent b_cam that only grows (σ_run²·max‖u_k‖² so far, isotropic on the centre) instead of as fresh noise. Round 2 staged it
+bias latent b_cam that only grows (σ_run²·max‖u_k‖² so far, isotropic on the centre) instead of as fresh noise. That stand-in is
+conservative (never over-confident) ONLY at ρ_cam = 1: the carried share decays with b_cam's own ρ_cam², so at ρ_cam < 1 — set
+whenever the camera's viewpoint moves away from its anchor, i.e. the moving case — it decorrelates and averages down along u over a
+long steady-u run, over-confident along u (round 4 correction of round 3's claim, re-review 3 I-2; the harness grades ρ_cam = 1
+only). The exact form, a scalar run latent with loading −u_k carried at ρ = 1, is ledgered for after the freeze. Round 2 staged it
 fresh, which was OVER-confident when u is steady (an in-place spin, a straight drive): N frames averaged it to σ²uuᵀ/N, about
 1.2 cm (4.3 ms × 2.8 m/s) left out on the bed spin. The birth weight, a per-frame quantity, still uses the per-frame marginal
 τ_eff = (5.4² + 4.3²)^½ = 6.9 ms (the script's unrounded value is 7.0 ms).
