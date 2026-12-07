@@ -285,8 +285,10 @@ LeafStatus SpecificWorker::MissionHost::poll(const rc::mission::Step &leaf)
 		                                    rc::stall::at_stake_s(w_.interpreter_.replan_s()));
 		    d.has_value())
 		{
-			std::println("[why] GIVE UP {} — {} · {}", rc::why::cause_name(w_.stall_clock_.cause()), d->reason,
-			             w_.stall_clock_.detail());
+			const auto rp = w_.interpreter_.replan_s();   // N7: say where the stake came from
+			std::println("[why] GIVE UP {} — {} · {} · stake {:.2f} s ({})", rc::why::cause_name(w_.stall_clock_.cause()),
+			             d->reason, w_.stall_clock_.detail(), d->stake_s,
+			             rp.has_value() ? std::format("mission replan {} s", *rp) : std::string("no replan: G = 0, stake = V"));
 			w_.stall_clock_.reset();
 			return {.state = LeafState::Failed, .detail = d->reason};
 		}

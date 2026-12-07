@@ -34,6 +34,9 @@
  * G IS THE CALLER'S, a per-mission parameter (round 2, N1): Mission::replan_s (text `replan 73s`, JSON "replan_s").
  *   ABSENT (every caller today): the caller does not replan — the tour ends — so failing is worth nothing beyond the
  *     time it frees: G = 0, the stake is V = 600 s and t* = 115.7 s (below).
+ *   Any positive replan_s is accepted (round 3, N7): one below 1/h(0) ≈ 0.12 s gives up on the first stalled poll, which
+ *   IS the optimum for a caller that claims a success that soon after failing; a floor would be a threshold with no
+ *   model behind it. The controller logs the stake and its source with every give-up.
  *   PRESENT: a caller that really replans says "after a failure I get a success some replan_s robot-seconds later";
  *     that alternative delivers V at a cost of replan_s, G = V − replan_s (floored at 0), V − G = min(V, replan_s).
  *     For a replan that draws from the leg population, replan_s = 1/ρ = 73.09 s (951 OK legs in 69 510 leg-seconds),

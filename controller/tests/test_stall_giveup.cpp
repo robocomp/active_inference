@@ -422,6 +422,13 @@ int main(int argc, char **argv)
         check(rep.status.starts_with("failed|1|deadlock: ") and std::abs(rep.seconds - t_rule_r) <= 0.5,
               "a mission that says it replans gives up at the replanning age");
 
+        // N7 (round 3): a tiny replan is ACCEPTED and gives up at the first stalled poll — by the model, not by accident.
+        // A caller that says "after a failure I get a success 0.01 s later" values waiting at 0.01 s; h(0)·0.01 ≈ 0.09 < 1,
+        // so not waiting is the optimal stop. A lower bound on replan_s would be a threshold with no model behind it.
+        const auto tiny = run_mission("mission \"leg 1\"\nreplan 0.01s\n  open room_2\n");
+        check(tiny.status.starts_with("failed|1|deadlock: ") and tiny.seconds <= 0.5 and H(0.0) * 0.01 < 1.0,
+              "replan 0.01s: the stake is below 1/h(0), so the rule gives up on the first stalled poll");
+
         // N2: a give-up is NOT retried: retry=2 does not triple the wait.
         const auto rt = run_mission("mission \"leg 3\"\n  cross room_2 retry=2\n  close room_1\n");
         std::println("leg 3 (cross retry=2, never offered): {} after {:.1f} s, {} leaf start(s)", rt.status, rt.seconds, rt.starts);
@@ -492,6 +499,7 @@ int main(int argc, char **argv)
         }
         // All legs of every run, in tour order (N4): a good leg lost also cuts off every later leg of its tour.
         std::map<std::string, std::vector<std::pair<std::string, std::string>>> tours;   // run -> (mission, status)
+        // Round 3 (N6): without legs.tsv the later legs a truncated tour loses CANNOT be counted — fail, don't print 0.
         if (argc > 2)
         {
             std::ifstream g(argv[2]);
@@ -503,6 +511,10 @@ int main(int argc, char **argv)
                 tours[line.substr(0, t1)].push_back({line.substr(t1 + 1, t2 - t1 - 1), line.substr(t2 + 1)});
             }
         }
+        check(not tours.empty(), std::format("the replay has its legs.tsv (argv[2] = '{}'; tools/stall_hazard.py --legs): "
+                                             "without it the later legs a truncated tour loses are not measured",
+                                             argc > 2 ? argv[2] : "MISSING"));
+        if (not tours.empty())
         for (const auto &[stake, t_rule, who] : {std::tuple{stake, t_rule, "no replan (G = 0)"}, std::tuple{stake_r, t_rule_r, "replan_s = 1/rho"}})
         {
             int stalls = 0, given = 0, good_lost = 0, later_ok_lost = 0;
@@ -541,6 +553,7 @@ int main(int argc, char **argv)
                             truncated[run] = true;
                             const std::string mission = key.substr(key.find('/') + 1);
                             int later = 0;
+                            check(tours.contains(run), std::format("replay: run {} of a lost leg is in legs.tsv", run));
                             if (const auto it = tours.find(run); it != tours.end())
                             {
                                 // after the LAST leg of that name (warm_start re-issues a leg under the same number)
