@@ -78,7 +78,8 @@ struct SliceIn
     bool  may_fit = false;                   // MaskSlice::may_fit_geometry()
     Eigen::Vector3f centroid = Eigen::Vector3f::Zero();
     std::vector<Eigen::Vector3f> points;     // slice_cloud(pkt, index): the room-frame support points
-    bool  admissible = false;                // CountableFitter::frame_admissible (ego motion)
+    float frame_weight = -1.0f;              // CountableFitter::frame_weight ∈ [0,1] (BB2: the update rule's share of a still frame); < 0 ⇒ a v1/v2 tape
+    bool  admissible = false;                // v1/v2 tapes only: the binary CountableFitter::frame_admissible they recorded
     float world_fraction = 1.0f;             // slice_world_fraction (body←zed); 1 when Tracker.BirthSelfBody is off
     float interior_support = 1.0f;           // CountableFitter::interior_support (the room envelope)
     float residual_mass = -1.0f;             // residual mass under it (birth fusion); < 0 ⇒ the field was not read
@@ -169,14 +170,16 @@ inline std::vector<rc::DetectionView> build_detections(const CycleIn& in, const 
                            p.concept_class, i, 100.0f * (1.0f - world), world, dv.birth_evidence);
         }
         const rc::birth::MaskQuality mq{sl.confidence, sl.range};
-        const float quality = rc::birth::evidence(mq, detectability, in.new_observation, sl.admissible);
+        // BB2: the frame's weight toward CREATING an object is the update rule's (continuous). A v1/v2 tape recorded the binary
+        // predicate instead (frame_weight < 0): it replays as 1/0, exactly what that build decided.
+        const float frame_w = sl.frame_weight >= 0.0f ? sl.frame_weight : (sl.admissible ? 1.0f : 0.0f);
+        const float quality = rc::birth::evidence(mq, detectability, in.new_observation, frame_w);
         dv.birth_evidence *= quality;
         dv.wall_ms = in.new_observation ? in.stamp_ms : 0;
         if (p.filter_log and not quiet)
-            std::print("[{}-filter] birth cand slice={} weight={:.3f} (conf={:.2f} range={:.1f}m){}{} → birth_ev={:.3f}\n",
-                       p.concept_class, i, quality, sl.confidence, sl.range,
-                       in.new_observation ? "" : " STALE(0)",
-                       sl.admissible ? "" : " INADMISSIBLE(0)", dv.birth_evidence);
+            std::print("[{}-filter] birth cand slice={} weight={:.3f} (conf={:.2f} range={:.1f}m frame_w={:.3f}){} → birth_ev={:.3f}\n",
+                       p.concept_class, i, quality, sl.confidence, sl.range, frame_w,
+                       in.new_observation ? "" : " STALE(0)", dv.birth_evidence);
         dets.push_back(dv);
     }
     return dets;

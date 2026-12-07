@@ -15,6 +15,7 @@
 #include <iterator>
 #include <fstream>
 #include <string>
+#include <string_view>
 
 #include "countable_config.h"
 #include <genericworker.h>   // the test stub: the real ConfigLoader (manifest_stub/)
@@ -164,6 +165,29 @@ int main()
         CHECK(why.find("AI2WallParallelPrecision") != std::string::npos and why.find("retired") != std::string::npos);
         std::filesystem::remove(tmp);
         // and the shipped configs no longer set it (each loaded above without a refusal)
+    }
+    // BB2 (2026-12-06): the binary moving-frame gate's switch is refused the same way (the bed's own config, the key put back).
+    // Round 3 (the split) restored the gate's AI2Still* / AI2MovingUpdateCenterRadius keys (live again, the update gate); its
+    // switch is Model.BB2ContinuousUpdate. Round 4: MotionCm* / AI2AngLeverM are live again too (the default path is BASE's).
+    for (const char* key : {"AI2MotionConfirmOnly = true"})
+    {
+        std::filesystem::current_path(std::filesystem::path(REPO_DIR) / "bed_concept");
+        std::ifstream in("etc/config.toml");
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto at = text.find("[Model]\n");
+        CHECK(at != std::string::npos);
+        text.insert(at + 8, std::string(key) + "\n");
+        const auto tmp = std::filesystem::temp_directory_path() / "bb2_retired_key_config.toml";
+        { std::ofstream out(tmp); out.imbue(std::locale::classic()); out << text; }
+        ConfigLoader cl;
+        cl.load(tmp.string());
+        std::string why;
+        try { (void) rc::load_countable_config(cl); }
+        catch (const std::exception& e) { why = e.what(); }
+        const std::string name(key, std::string_view(key).find(' '));
+        std::printf("retired key %s: %s\n", name.c_str(), why.empty() ? "NOT refused" : why.c_str());
+        CHECK(why.find(name) != std::string::npos and why.find("BB2") != std::string::npos);
+        std::filesystem::remove(tmp);
     }
     // WD3 fix round 3 (re-review 1, M6): a class MANIFEST that still declares [prior.attachment] parallel_precision is refused too,
     // naming the key. A temp tree <tmp>/nightstand_concept (cwd) + <tmp>/common/concept_manifest/nightstand.concept.toml = the shipped

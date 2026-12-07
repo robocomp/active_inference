@@ -17,12 +17,13 @@
  *    a repeat frame_id: the candidate stays alive, its streak does not grow. This is the CREATE-side instance of
  *    "repetition is not independence" (see existence_belief.h for the REMOVE-side one).
  *
- * 2. BIRTH IS ADMITTED BY THE UPDATE RULE. ★A frame that may not MOVE an existing belief must not CREATE one.
- *    Agents already have a strict admissibility predicate for geometric updates — untruncated mask, robot
- *    still (or the mask well centred), the fit's own trunc/confirm-only gate. Birth must pass THAT SAME
- *    predicate, not a second, weaker set of conditions invented for this path. The caller evaluates it (only
- *    the agent knows its own fit gate) and passes `admissible`; false contributes 0. This is what stops
- *    furniture appearing in passing, from a smeared mask taken while the robot drives by.
+ * 2. BIRTH IS WEIGHED BY THE UPDATE RULE. ★A frame is worth, toward CREATING a belief, what it is worth toward
+ *    MOVING one. The caller evaluates its own update rule (only the agent knows its fit) and passes it as
+ *    `update_weight` ∈ [0, 1]: the share of a still frame's information the frame carries. A binary predicate is
+ *    the special case (true = 1, false = 0: the agents with their own fitters); the countable engine passes a
+ *    continuous weight (BB2: its fresh ego-motion common-mode, s/(s + σ²_mot) — 1 still, smoothly less while
+ *    moving, 0 only when truncated). Either way a smeared mask taken while the robot drives by is worth little,
+ *    and furniture does not appear in passing — but no frame is zeroed by a cut-off on speed or radius.
  *
  * 3. AN ADMISSIBLE OBSERVATION IS STILL WORTH ONLY ITS RELIABILITY. Unit = ONE IDEAL observation. Two factors
  *    admissibility does NOT cover, both continuous, neither a cut-off:
@@ -33,8 +34,8 @@
  *                   sensor model applied symmetrically to birth and to death, not a second notion of "too far"
  *                   invented here. A mask at 7 m subtends ~8% of the pixels it would at 2.5 m; it cannot
  *                   support CREATING an object, though it still refines a known one.
- *    Truncation and centredness are deliberately NOT weighted here — they are CONDITIONS in rule 2, and
- *    weighting them again would double-count the same physics.
+ *    Truncation and motion/centredness are deliberately NOT weighted here — they are in rule 2's update weight,
+ *    and weighting them again would double-count the same physics.
  *
  * ★This scales BIRTH only. Association/refinement of an EXISTING instance keeps using every mask at full
  * weight, so a poor or distant view of a known object still updates it normally.
@@ -78,12 +79,12 @@ inline float observation_weight(const MaskQuality& q, const Detectability& d)
     return w_conf * w_range;
 }
 
-// The full CREATE-side per-frame evidence. Zero unless this is a NEW observation (rule 1) that the agent's own
-// UPDATE-admissibility predicate accepts (rule 2); otherwise the mask's reliability (rule 3). Multiply the
+// The full CREATE-side per-frame evidence. Zero unless this is a NEW observation (rule 1); otherwise the agent's own
+// UPDATE weight (rule 2, ∈ [0, 1]; a bool converts to exactly 0 or 1) times the mask's reliability (rule 3). Multiply the
 // agent's corroboration/plausibility/envelope factors into the result.
-inline float evidence(const MaskQuality& q, const Detectability& d, bool new_observation, bool admissible)
+inline float evidence(const MaskQuality& q, const Detectability& d, bool new_observation, float update_weight)
 {
-    return (new_observation and admissible) ? observation_weight(q, d) : 0.0f;
+    return new_observation ? std::clamp(update_weight, 0.0f, 1.0f) * observation_weight(q, d) : 0.0f;
 }
 
 }  // namespace rc::birth

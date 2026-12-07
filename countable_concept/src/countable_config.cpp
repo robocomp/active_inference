@@ -334,16 +334,16 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "centroid radius (focal-norm) at which the off-axis periphery penalty → 1");
     out.ai2_motion_ref_mps        = getf("Model.AI2MotionRefMps", 0.60f,
             "motion magnitude (m/s) at which a fully-peripheral frame is fully unreliable");
-    out.ai2_motion_confirm_only   = getb("Model.AI2MotionConfirmOnly", true,
-            "Discrete confirm-only gate ('only update if the robot is still'): true ⇒ the fitter CONFIRMS but does NOT move the geometry mean (predict-only…");
+    out.bb2_continuous_update     = getb("Model.BB2ContinuousUpdate", false,
+            "BB2 round 3: true ⇒ moving frames update through the timing common-mode alone; false (default) ⇒ the old confirm-only gate on moving, off-centre frames (birth is continuous either way)");
     out.ai2_still_lin_mps         = getf("Model.AI2StillLinMps", 0.05f,
-            "camera linear speed (m/s) below which the robot counts as 'still'");
+            "camera linear speed (m/s) below which the robot counts as 'still' (update gate, BB2 split)");
     out.ai2_still_ang_radps       = getf("Model.AI2StillAngRadps", 0.10f,
-            "camera angular speed (rad/s) below which the robot counts as 'still'");
+            "camera angular speed (rad/s) below which the robot counts as 'still' (update gate, BB2 split)");
     out.ai2_still_dotd            = getf("Model.AI2StillDotd", 0.05f,
-            "per-mask ego-motion corruption speed (m/s) still-level");
+            "per-mask ego-motion corruption speed (m/s) still-level (update gate, BB2 split)");
     out.ai2_moving_update_center_radius = getf("Model.AI2MovingUpdateCenterRadius", 0.35f,
-            "mask centroid radius below which a moving update is still allowed");
+            "mask centroid radius below which a moving frame still updates (update gate, BB2 split)");
     out.ai2_range_noise_lat_per_m = getf("Model.AI2RangeNoiseLatPerM", 0.02f,
             "lateral deprojection std growth (m per m of range)");
     out.ai2_range_noise_yaw_per_m = getf("Model.AI2RangeNoiseYawPerM", 0.03f,

@@ -83,7 +83,7 @@ static trk::SliceIn slice_of_box(int index, const Eigen::Vector2f& c, Lcg& rng, 
 {
     trk::SliceIn s;
     s.index = index; s.label = "nightstand"; s.confidence = conf; s.range = 2.0f + c.y(); s.support_ok = true; s.may_fit = true;
-    s.admissible = true;
+    s.frame_weight = 1.0f;
     const int g = 10;
     for (int i = 0; i < g; ++i) for (int j = 0; j < g; ++j)
     {

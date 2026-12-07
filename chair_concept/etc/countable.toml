@@ -223,10 +223,13 @@ ClassAltStdM = 1.0            # 'some other furniture' size std (m) per variable
 BirthHeightNoiseM = 0.05      # birth height noise sigma_z (m): robust cloud z-extent measures the object height with this std
 BirthHeightOutlierFrac = 0.05 # birth mask-bleed outlier fraction (person / wall above the object)
 AI2MotionRefMps = 0.60       # motion magnitude (m/s) at which a fully-peripheral frame is fully unreliable
-# Discrete confirm-only gate ("only update if the robot is still"): true ⇒ CONFIRM but do NOT move the geometry mean
+# Discrete confirm-only gate ("only update if the robot is still"): CONFIRM but do NOT move the geometry mean
 # (predict-only) when MOVING (ego lin/ang OR motion_dotd above its still-level) AND the mask is off-centre. A
 # well-centred mask (centroid radius ≤ AI2MovingUpdateCenterRadius) is trusted even while moving → still updates.
-AI2MotionConfirmOnly = true
+# BB2 (2026-12-07), THE SPLIT: the UPDATE keeps this gate and the MotionCm common-mode above (BASE, unchanged); BIRTH weighs a
+# moving frame continuously (the measured camera timing model, countable_motion.h; no cut-off). The gate's switch
+# AI2MotionConfirmOnly is refused: its inverse is Model.BB2ContinuousUpdate (default false; true = the measured timing model
+# on the update too, ledgered: over-confident on a fast spin).
 AI2StillLinMps = 0.05        # camera linear speed (m/s) below which the robot counts as "still"
 AI2StillAngRadps = 0.10      # camera angular speed (rad/s) below which the robot counts as "still"
 AI2StillDotd = 0.05          # per-mask ego-motion corruption speed (m/s) still-level

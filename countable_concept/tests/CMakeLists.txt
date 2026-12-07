@@ -373,6 +373,56 @@ target_compile_options(toilet_wall_test PRIVATE -O2)
 target_link_libraries(toilet_wall_test PRIVATE Eigen3::Eigen)
 add_test(NAME toilet_wall_test COMMAND toilet_wall_test)
 
+# BB2: the binary moving-frame gate replaced by a continuous weight on BIRTH (countable_motion.h); the UPDATE keeps BASE's gate and
+# MotionCm common-mode by default (the split, round 3/4), the measured timing model only behind Model.BB2ContinuousUpdate.
+# The harness has NO LiDAR: a gated frame only predicts here, while the agents run a LiDAR-only update on it (not graded).
+# Synthetic acceptance: drive-and-turn and fast-spin routes at the bedpilot2 logged speeds, a low bed and a chair, birth +
+# per-DOF NEES, NEW vs OLD (gate) vs NOMOT (no motion variance). Run: ./motion_weight_test [--quick]
+add_executable(motion_weight_test motion_weight_test.cpp ../src/countable_belief.cpp)
+target_include_directories(motion_weight_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(motion_weight_test PRIVATE -O2)
+target_link_libraries(motion_weight_test PRIVATE Eigen3::Eigen)
+add_test(NAME motion_weight_test COMMAND motion_weight_test)
+set_tests_properties(motion_weight_test PROPERTIES LABELS slow)
+add_test(NAME motion_weight_test_quick COMMAND motion_weight_test --quick)
+# BB2 round 3/4: the default above is the SHIPPED split (continuous birth weight; BASE's update — the OLD gate and the OLD MotionCm
+# common-mode, round 4), graded one-sided; the continuous update path (Model.BB2ContinuousUpdate, default OFF) is graded two-sided here, and the split on the spin.
+add_test(NAME motion_weight_continuous_quick COMMAND motion_weight_test --quick --continuous)
+add_test(NAME motion_weight_split_spin COMMAND motion_weight_test --spin)
+set_tests_properties(motion_weight_split_spin PROPERTIES LABELS slow)
+# BB2 round 2/3: KNOWN-FAILING, out of the everyday set (labels slow + known_failing; no bound moved). Route B (the fast spin) under
+# the CONTINUOUS update path ends confidently wrong in 4-5 runs of 100 (round 3, after the ledger-3 energy fix): the clipped cloud's
+# free far end; a camera visibility term was tried and rejected (task-BB2-report.md Round 3).
+add_test(NAME motion_weight_spin_known_failing COMMAND motion_weight_test --spin --continuous)
+set_tests_properties(motion_weight_spin_known_failing PROPERTIES LABELS "slow;known_failing")
+# ... and ρ_cam = 0 (the static error fresh every frame, as staged): over-confident even parked (--static 2.5 --rho0), an engine
+# latent-model item (task-BB2-report.md Round 2, N3).
+add_test(NAME motion_weight_rho0_known_failing COMMAND motion_weight_test --rho0 --continuous)
+set_tests_properties(motion_weight_rho0_known_failing PROPERTIES LABELS "slow;known_failing")
+
+# BB2 review I1: the FITTER itself under ctest (its new code ran only at agent startup): countable_fitter.cpp and the agent sources
+# it links, against libdsr + Qt (the agent's own deps; no Ice, no main). Runs CountableFitter::self_test and checks frame_weight
+# against motion_weight_reference.h (a binary gate put back into the fitter turns it red). Run: ./fitter_self_test
+find_package(Qt6 COMPONENTS Core Gui Widgets OpenGL OpenGLWidgets REQUIRED)
+find_package(OpenCV REQUIRED)
+add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../common ${CMAKE_CURRENT_BINARY_DIR}/ai_common EXCLUDE_FROM_ALL)
+add_executable(fitter_self_test fitter_self_test.cpp
+  ../src/countable_fitter.cpp ../src/countable_projection.cpp ../src/countable_mask_membership.cpp
+  ../src/countable_lidar_range_channel.cpp ../src/countable_model.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp
+  ../../common/rgb_ingestor/rgb_ingestor.cpp ../../common/rgb_ingestor/depth_ingestor.cpp
+  ../../common/contour_edge/contour_edge_check.cpp ../../common/contour_edge/contour_edge_project.cpp
+  ../../common/contour_edge/contour_depth_check.cpp
+  $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(fitter_self_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ${OpenCV_INCLUDE_DIRS} $ENV{ROBOCOMP}/classes)
+target_compile_options(fitter_self_test PRIVATE -O2 -fno-char8_t)   # the agent's flags; NO -march=native (libdsr alignment)
+target_link_libraries(fitter_self_test PRIVATE ai_common::media ai_common::perception ai_common::core ai_common::affordance
+                      ai_common::geometry dsr_core dsr_api fastcdr fastdds Qt6::Core Qt6::Gui Qt6::Widgets ${OpenCV_LIBS}
+                      Eigen3::Eigen)
+add_test(NAME fitter_self_test COMMAND fitter_self_test)
+set_tests_properties(fitter_self_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8;QT_QPA_PLATFORM=offscreen")
+
 # CW1: the persistent containment (no footprint corner past a room wall; countable_containment.h) — side-on, back-on, room corner,
 # mid-room, each with the term off (= BASE) and on. Run: ./containment_test
 add_executable(containment_test containment_test.cpp ../src/countable_belief.cpp)

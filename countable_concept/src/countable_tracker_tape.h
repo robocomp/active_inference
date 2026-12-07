@@ -55,7 +55,9 @@ namespace rc::countable::trk
 inline constexpr char          kTapeMagic[8] = {'R', 'C', 'T', 'R', 'A', 'C', 'K', '\0'};
 // v2 (TR1 round 1): ParamsEv carries the recording build's id (build_id; a v1 tape has none ⇒ unknown build), InstIn the
 // localisation chain's variances (chain_xx/yy; v1 ⇒ 0, exact on the persistent path). v1 tapes stay readable.
-inline constexpr std::uint32_t kTapeVersion  = 2;
+// v3 (BB2): SliceIn carries frame_weight ∈ [0,1], the continuous birth weight, in place of the binary `admissible` (a v1/v2 tape
+// still carries `admissible`; frame_weight reads -1 and the core uses 1/0, exactly what that build decided).
+inline constexpr std::uint32_t kTapeVersion  = 3;
 
 struct SceneSnap
 {
@@ -171,7 +173,7 @@ template <class V> void fields(V& v, SliceIn& x)
 {
     v("index", x.index); v("label", x.label); v("confidence", x.confidence); v("range", x.range); v("depth_var", x.depth_var);
     v("support_ok", x.support_ok); v("may_fit", x.may_fit); v("centroid", x.centroid); v("points", x.points);
-    v("admissible", x.admissible); v("world_fraction", x.world_fraction); v("interior_support", x.interior_support);
+    v("admissible", x.admissible); v("frame_weight", x.frame_weight); v("world_fraction", x.world_fraction); v("interior_support", x.interior_support);
     v("residual_mass", x.residual_mass);
 }
 template <class V> void fields(V& v, CycleIn& x)

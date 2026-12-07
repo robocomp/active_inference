@@ -149,7 +149,11 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
     // flag-off path now, at the loader's defaults, so the class configs drop it.
     const std::set<std::string> removed = {"Model.PlausClamp", "Model.PlausToExistenceGain", "Model.AltSizeScale",
                                            "Model.AI2RangeNoiseYawPerM", "Model.AI2RangeNoiseSizePerM",
-                                           "Model.AI2WallParallelPrecision"};   // WD3: the wall-parallel yaw term retired (refused)
+                                           "Model.AI2WallParallelPrecision",    // WD3: the wall-parallel yaw term retired (refused)
+                                           // BB2: the binary gate's switch is refused (its inverse is Model.BB2ContinuousUpdate).
+                                           // Round 4: every other BASE ego-motion key (the gate's four, MotionCm*, AI2AngLeverM)
+                                           // is back in the class configs at its BASE value — the default update path is BASE's.
+                                           "Model.AI2MotionConfirmOnly"};
     // PR1c (2026-12-06): the toilet's size priors were DELIBERATELY replaced by the manufacturer spec sheets
     // (docs/superpowers/results/2026-12-05-manufacturer-sizes.md); these are the only values allowed to differ from the migration base,
     // each pinned to its sourced value. The depth std is a key the old config did not carry.

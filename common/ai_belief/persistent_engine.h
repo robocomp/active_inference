@@ -77,6 +77,15 @@ struct FrameLatents
     std::array<float, N> sig2_L{};       // b_L's
     std::array<float, N> fresh_c{};      // the camera's fresh (ego-motion) variance: u_cam's, re-drawn every update
     std::array<float, N> fresh_L{};      // the LiDAR's
+    // BB2 round 2 (review N2): cov(u_cam[0], u_cam[1]) — the camera's ego-motion share is a rank-one move of the centre along the
+    // motion, τ²·u uᵀ, so its (0, 1) block is not diagonal. 0 = the diagonal block (every model and test that does not set it).
+    float fresh_c_01 = 0.0f;
+    // BB2 round 3 (review I-C): a PERSISTENT share of the camera's error that does NOT average down over the frames of a run (the
+    // ZED lag's run mean, loading −u_k): this frame's target variance per DOF. The engine keeps b_cam's marginal at least this —
+    // it adds only the excess over what it already staged (run_staged_, decayed with b_cam's own ρ²), so a steady share is
+    // counted once, never re-drawn — at ρ_cam = 1 only (r4, I-2: at ρ_cam < 1 it averages down; see predict_latents_on).
+    // 0 (every model and test that does not set it) ⇒ bit-identical.
+    std::array<float, N> run_cam{};
     float           rho_chain  = 0.0f;   // e's correlation with its last update (exp(−½cᵀΣ_pose⁻¹c))
     Eigen::Matrix3d sigma_pose = Eigen::Matrix3d::Zero();   // the robot's pose covariance in the room (x, y, ψ)
     Eigen::Vector2f chain_dr   = Eigen::Vector2f::Zero();   // the robot's room displacement since the last update
@@ -588,7 +597,7 @@ public:
         if (joint_init_) return;
         P_.setZero();
         P_.template topLeftCorner<N, N>() = Sigma0.template cast<double>();
-        b_.setZero(); sig_prev_.setZero();
+        b_.setZero(); sig_prev_.setZero(); run_staged_.setZero();
         lever_ = {};
         last_sigma_pose_.setZero();
         joint_init_ = true;
@@ -679,11 +688,12 @@ public:
     // every update (rev 3.3.13). s_cam / s_L: ρ = 1, born at diag(Δ²/12) with Δ = shape_spread(), when their channel measures.
     void predict_latents(const M& m, const FrameLatents<N>& fl)
     {
-        predict_latents_on(m, fl, P_, b_, sig_prev_, lever_, last_sigma_pose_);
+        predict_latents_on(m, fl, P_, b_, sig_prev_, lever_, last_sigma_pose_, fresh_rot_c_, run_staged_);
     }
     // The same on explicit latent state (the offer gain predicts a copy of exactly these, G5).
     static void predict_latents_on(const M& m, const FrameLatents<N>& fl, MatJd& P_, VecKd& b_, VecKd& sig_prev_,
-                                   rc::ai::view::ChainLever& lever_, Eigen::Matrix3d& last_sigma_pose_)
+                                   rc::ai::view::ChainLever& lever_, Eigen::Matrix3d& last_sigma_pose_,
+                                   Eigen::Matrix2d& fresh_rot_c_, Eigen::Matrix<double, N, 1>& run_staged_)
     {
         namespace pu = rc::ai::persistent;
         namespace vw = rc::ai::view;
@@ -714,19 +724,56 @@ public:
             pu::predict_block<N, K>(P_, x, off, N, Eigen::MatrixXd::Identity(N, N), rv, sv.asDiagonal().toDenseMatrix(), all_new);
             for (int j = 0; j < N; ++j) sig_prev_(off + j) = std::sqrt(sv(j));
         };
-        if (camera) block(kCam, fl.rho_cam.data(), fl.sig2_cam.data());
+        if (camera)
+        {
+            const VecKd sp_before = sig_prev_;
+            block(kCam, fl.rho_cam.data(), fl.sig2_cam.data());
+            // the run-persistent share (FrameLatents::run_cam): what b_cam already carries of it decays with b_cam's own ρ² (a
+            // new source ⇒ 0); only the excess of this frame's target is added — on the diagonal, P stays PSD.
+            // ⚠ A STAND-IN (BB2 r3; r4 correction, re-review 3 I-2): non-averaging only at ρ_cam = 1. At ρ_cam < 1 the carried
+            // part decorrelates at b_cam's rate and averages down along u over a steady run — over-confident there. The exact
+            // form is a scalar run latent with loading −u_k, carried with ρ = 1 (ledgered, after the freeze). run_cam = 0 (every
+            // caller but the countable fitter's flagged path) ⇒ bit-identical.
+            for (int j = 0; j < N; ++j)
+            {
+                const double r = (sp_before(kCam + j) == 0.0) ? 0.0 : double(fl.rho_cam[j]);
+                run_staged_(j) *= r * r;
+                const double grow = std::max(0.0, double(fl.run_cam[j]) - run_staged_(j));
+                if (grow == 0.0) continue;
+                P_(N + kCam + j, N + kCam + j) += grow;
+                run_staged_(j) += grow;
+                sig_prev_(kCam + j) = std::sqrt(sig_prev_(kCam + j) * sig_prev_(kCam + j) + grow);
+            }
+        }
         if (lidar)  block(kL,   fl.rho_L.data(),   fl.sig2_L.data());
         // u_cam, u_L (rev 3.3.13): re-drawn every update as a new source (ρ = 0 marginalises the last frame's u out exactly):
         // mean 0, covariance diag(fresh_c) when channel c measures this update, else 0 (inert), cross terms 0.
-        const auto fresh_block = [&](int off, const std::array<float, N>& fr, bool on)
+        // BB2 round 2 (N2): the camera's block carries its (0, 1) cross term fl.fresh_c_01. BB2 round 3: staged in its EIGENBASIS,
+        // never as a dense 2×2. The timing block is rank one (τ²·u uᵀ), so as a dense block it is exactly singular, and the joint
+        // energy built on that P was UNBOUNDED BELOW (route B0 bed, seed 51: J 254 → −6.6e53 in one accepted update, the box sent
+        // 8.7 m away; the dense staging was the cause — the diagonal one never did it). In the eigenbasis Q the block is
+        // diag(λ₀, λ₁) with λ₁ = 0, a zero-variance latent like the ones this engine already stages (a still frame, the size DOFs),
+        // and the selector carries Q (selector_at: θ_cam = θ + … + Q u′), so the staged covariance is exactly Q diag(λ) Qᵀ. c01 = 0
+        // ⇒ Q = 𝟙, bit-identical to the diagonal path.
+        const auto fresh_block = [&](int off, const std::array<float, N>& fr, bool on, double c01, Eigen::Matrix2d* rot)
         {
             Eigen::VectorXd sv(N);
             for (int j = 0; j < N; ++j) sv(j) = on ? std::max(0.0, double(fr[j])) : 0.0;
+            if (rot) rot->setIdentity();
+            if (rot and on and N >= 2 and c01 != 0.0)
+            {
+                Eigen::Matrix2d S2;
+                S2 << sv(0), c01, c01, sv(1);
+                const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> es(S2);
+                *rot = es.eigenvectors();
+                sv(0) = std::max(0.0, es.eigenvalues()(0));
+                sv(1) = std::max(0.0, es.eigenvalues()(1));
+            }
             pu::predict_block<N, K>(P_, x, off, N, Eigen::MatrixXd::Identity(N, N), Eigen::VectorXd::Zero(N),
                                     sv.asDiagonal().toDenseMatrix(), /*new_source*/ true);
         };
-        fresh_block(kFc, fl.fresh_c, camera);
-        fresh_block(kFL, fl.fresh_L, lidar);
+        fresh_block(kFc, fl.fresh_c, camera, double(fl.fresh_c_01), &fresh_rot_c_);
+        fresh_block(kFL, fl.fresh_L, lidar, 0.0, nullptr);
         // s_cam, s_L (shape misfit, spec shared-engine G4): the layer a sensor sees lies anywhere in the class's layer range
         // Δ = shape_spread(), uniformly, so the latent is born at Δ²/12 (a new source while σ_prev = 0) and carried with ρ = 1:
         // the view never changes which layer the object has. Once born its marginal is the one carried (σ_prev), so a
@@ -1369,6 +1416,8 @@ public:
                 for (int r = 0; r < N + K; ++r)
                     for (int c = 0; c < N + K; ++c) P_bar(r, c) = P0(full[r], full[c]);
                 for (int j = 0; j < K; ++j) { x_bar(N + j) = x0(full[N + j]); sig_prev_(j) = sp(full[N + j] - N); }
+                const Eigen::Matrix<double, N, 1> rs = run_staged_;
+                for (int i = 0; i < N; ++i) run_staged_(i) = rs((*quarter_perm())[i]);   // the run share moves with its DOF
                 b_post = x_bar.template tail<K>();
             }
             x_bar.template head<N>() = km.img;                             // the image (its yaw shift for k ≠ 0, the relabel for odd k)
@@ -1767,7 +1816,9 @@ public:
         fl.camera_xy = cam3.head<2>();
         fl.camera_measured = camera;
         fl.lidar_measured = lidar;
-        predict_latents_on(m, fl, P, b, sp, lev, lsp);
+        Eigen::Matrix2d rot_c = Eigen::Matrix2d::Identity();
+        Eigen::Matrix<double, N, 1> run_st = run_staged_;
+        predict_latents_on(m, fl, P, b, sp, lev, lsp, rot_c, run_st);
         set_q(m, b);                                                       // the look is linearised at the predicted proportions
 
         MatJd P_bar = P;
@@ -1779,7 +1830,7 @@ public:
             P_bar.template topLeftCorner<2, 2>() += birth_pos_excess_.template cast<double>();
         }
 
-        const Eigen::Matrix<double, N, K> B_cam = selector_at(m, true, lev), B_L = selector_at(m, false, lev);
+        const Eigen::Matrix<double, N, K> B_cam = selector_at(m, true, lev, rot_c), B_L = selector_at(m, false, lev, rot_c);
         const State s_th  = State::from_vec(th);
         const State s_cam = State::from_vec((th.template cast<double>() + B_cam * b).template cast<float>());
         const State s_L   = State::from_vec((th.template cast<double>() + B_L * b).template cast<float>());
@@ -2188,13 +2239,15 @@ private:
 
     // [B_chain(ℓ) | 𝟙 on the channel's own latents | 0]: the camera measures θ + B_chain e + b_cam + u_cam + s_cam, the rays
     // θ + B_chain e + b_L + u_L + s_L.
-    Eigen::Matrix<double, N, K> selector(const M& m, bool camera) const { return selector_at(m, camera, lever_); }
-    static Eigen::Matrix<double, N, K> selector_at(const M& m, bool camera, const rc::ai::view::ChainLever& lever)
+    Eigen::Matrix<double, N, K> selector(const M& m, bool camera) const { return selector_at(m, camera, lever_, fresh_rot_c_); }
+    static Eigen::Matrix<double, N, K> selector_at(const M& m, bool camera, const rc::ai::view::ChainLever& lever,
+                                                   const Eigen::Matrix2d& fresh_rot_c)
     {
         Eigen::Matrix<double, N, K> B = Eigen::Matrix<double, N, K>::Zero();
         B.template block<N, 3>(0, kChain) = m.chain_jacobian(m.state(), lever.l);
         B.template block<N, N>(0, camera ? kCam : kL) = Eigen::Matrix<double, N, N>::Identity();
         B.template block<N, N>(0, camera ? kFc : kFL) = Eigen::Matrix<double, N, N>::Identity();
+        if (camera and N >= 2) B.template block<2, 2>(0, kFc) = fresh_rot_c;   // the camera's fresh block in its eigenbasis (BB2 r3)
         B.template block<N, N>(0, camera ? kSc : kSL) = Eigen::Matrix<double, N, N>::Identity();
         return B;
     }
@@ -2204,6 +2257,8 @@ private:
     int last_kept_move_k_ = 0;   // round 2: the symmetry element of the last capped update's kept move (diagnostic)
     VecKd sig_prev_ = VecKd::Zero();                 // σ each latent was last predicted at (0 ⇒ the next predict is a new source)
     rc::ai::view::ChainLever lever_;
+    Eigen::Matrix2d fresh_rot_c_ = Eigen::Matrix2d::Identity();
+    Eigen::Matrix<double, N, 1> run_staged_ = Eigen::Matrix<double, N, 1>::Zero();   // BB2 r3: b_cam's run share carried (I-C)   // BB2 r3: the eigenbasis the camera's fresh (cx, cy) block is staged in
     Eigen::Matrix3d last_sigma_pose_ = Eigen::Matrix3d::Zero();
     bool joint_init_ = false;
     bool first_update_done_ = false;                 // the class prior at the class mean has entered

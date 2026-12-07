@@ -186,7 +186,7 @@ void SpecificWorker::initialize()
     // One-shot belief self-check (pure Eigen; recovers a synthetic bed pose+size from a box+clutter cloud,
     // plus the appearance FRONT door-mode resolver + reported-σ_yaw entropy).
     rc::CountableBelief::self_test();
-    // Fitter self-check (motion_magnitude robustness + the "be-still-to-update" confirm_only gate).
+    // Fitter self-check (motion_magnitude robustness + the continuous frame weight that replaced the confirm_only gate).
     rc::CountableFitter::self_test();
     // Appearance door-ness metric self-check (OpenCV; a vertical-lined patch must out-score a plain one).
     rc::CountableProjection::self_test();

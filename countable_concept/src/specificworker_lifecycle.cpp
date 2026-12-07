@@ -293,7 +293,7 @@ void SpecificWorker::run_instance_tracker()
             if (s.support_ok and s.may_fit and not (sl.depth_var > 0.0f))
             {
                 s.points = slice_cloud(pkt, i);
-                s.admissible = fitter_->frame_admissible(sl);
+                s.frame_weight = fitter_->frame_weight(sl);   // BB2: the birth is weighed by the update rule (continuous)
                 s.interior_support = fitter_->interior_support({sl.centroid.x(), sl.centroid.y()});
                 if (cfg_.birth_self_body) s.world_fraction = slice_world_fraction(pkt, i);
                 if (cfg_.birth_fusion and residual_field_.valid())

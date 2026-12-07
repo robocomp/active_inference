@@ -39,6 +39,7 @@
 
 #include "countable_config.h"        // rc::CountableConfig
 #include "countable_latent_inputs.h" // rc::LatentInputs, persistent_latent_inputs
+#include "countable_motion.h"        // rc::motion_cm — the fresh ego-motion common-mode (BB2)
 #include "countable_instance.h"      // rc::CountableInstance, CountableState
 #include "countable_model.h"         // CountableModel / CountableModelParams
 #include "countable_mask_membership.h"   // rc::MembershipComponents
@@ -115,22 +116,37 @@ public:
     void  set_scene_clock(const rc::capture::SceneTime& s) { scene_ = s; }
     float ego_lin_mps() const   { return ego_lin_mps_; }
     float ego_ang_radps() const { return ego_ang_radps_; }
-    // Robust combined ego-motion speed (m/s): max(|motion_dotd|, ego_lin + ai2_ang_lever_m·ego_ang). Works even if
-    // the producer never populated motion_dotd. Feeds the continuous common-mode AND the discrete confirm_only gate.
+    // BASE (902a59a4), restored in BB2 round 4 for the DEFAULT update path (Model.BB2ContinuousUpdate = false):
+    // robust combined ego-motion speed (m/s): max(|motion_dotd|, ego_lin + ai2_ang_lever_m·ego_ang), and the off-axis
+    // penalty ∈ [0,1] (0 on the optical axis, → 1 at ai2_periph_ref). They scale the tuned MotionCm common-mode.
     float motion_magnitude(const CountableInstance& inst) const;
-    // Off-axis penalty ∈ [0,1]: 0 on the optical axis (a centred mask has no peripheral smear), → 1 at ai2_periph_ref.
     float periphery_penalty(const CountableInstance& inst) const;
-    // CONFIRMATION-ONLY (no geometry-mean change) when the robot is MOVING (ego lin/ang OR motion_dotd above the
-    // still-level) AND the mask is off-centre; a well-centred mask updates even while moving (the exception).
-    // Gated behind cfg_.ai2_motion_confirm_only. True ⇒ run_inference takes the predict-only branch (like the
-    // truncation gate). Ported 1:1 from chair_concept.
-    bool  confirm_only(const CountableInstance& inst) const;
-    // The SAME admissibility, evaluated on a raw mask slice that has no instance yet: may this frame move
-    // geometry? The tracker gates BIRTH on it, so a frame the fit would refuse can never create an object.
-    bool  frame_admissible(const rc::MaskIngestor::MaskSlice& sl) const;
+    // BB2 round 1: the camera's planar twist in the room frame (origin velocity, signed yaw rate) and its position, from the same
+    // pose deltas as the speeds above. The timing model (countable_motion.h) reads them.
+    const rc::motion_cm::Twist& ego_twist() const { return ego_twist_; }
+    // Test / replay hook: set the camera twist and position directly (what update_ego_motion measures from the chain).
+    void set_ego_motion(const rc::motion_cm::Twist& t, const Eigen::Vector3f& cam_pos)
+    { ego_twist_ = t; ego_cam_pos_ = cam_pos; ego_lin_mps_ = t.v.norm(); ego_ang_radps_ = std::abs(t.wz); }
+    // The fresh timing common-mode of a frame whose object centre is at `centre_room` (countable_motion.h): measured jitter τ,
+    // the camera twist, the centre relative to the camera; `blur_var` the retina's per-mask exposure blur (extent only).
+    // tau_s: the per-frame marginal τ_eff by default (the birth weight); the update passes the jitter τ alone (round 3, I-C)
+    rc::motion_cm::Vars motion_vars(const Eigen::Vector3f& centre_room, float blur_var,
+                                    float tau_s = rc::motion_cm::kZedMaskTimingStdS) const;
+    // the run-persistent lag share at the object centre (round 3, I-C; countable_motion.h run_share_vars)
+    rc::motion_cm::RunVars run_vars(const Eigen::Vector3f& centre_room) const;
+    // BB2: the share of a still frame's information this raw mask slice carries ∈ [0, 1] — 1 when still, smoothly less while
+    // moving (the update's own fresh timing common-mode, s/(s + σ²_mot) per axis), 0 only when truncated. Weighs BIRTH.
+    // Replaces the binary frame_admissible on the BIRTH side only (the update keeps the confirm-only gate, update_gated).
+    float frame_weight(const rc::MaskIngestor::MaskSlice& sl) const;
+    // The slice centroid in the room frame (BB2 r2, M-e: a point-free slice carries a camera-frame one).
+    Eigen::Vector3f centroid_room(const rc::MaskIngestor::MaskSlice& sl) const;
+    // Does this frame update the geometry (false) or only predict (true)? Truncation, and — unless Model.BB2ContinuousUpdate —
+    // BASE's confirm-only gate (moving AND off-centre). The BB2 split (round 3).
+    bool update_gated(const CountableInstance& inst) const;
 
-    // One-shot unit self-check (motion_magnitude robustness, the confirm_only gate + its predict-only mean-hold).
-    // Pure — builds a fitter with a local config and null graph (no DSR needed). Returns true on all-PASS.
+    // One-shot unit self-check (the timing model's physics, the continuous frame weight, the update gate, the predict-only
+    // mean-hold). Pure — builds a fitter with a local config and null graph (no DSR needed). Returns true on all-PASS.
+    // fitter_self_test (ctest) runs it.
     static bool self_test();
 
     std::unordered_map<std::uint64_t, CountableInstance>& instances() { return instances_; }
@@ -362,11 +378,14 @@ private:
     // (Ported 1:1 from chair_concept — the "be-still-to-update" signal source.)
     float           ego_lin_mps_   = 0.0f;
     float           ego_ang_radps_ = 0.0f;
+    rc::motion_cm::Twist ego_twist_;                               // BB2 round 1: signed planar twist (room frame)
+    Eigen::Vector3f ego_cam_pos_   = Eigen::Vector3f::Zero();      // ... and the camera origin it was measured at
     Eigen::Vector3f prev_cam_pos_  = Eigen::Vector3f::Zero();
     Eigen::Vector3f prev_cam_fwd_  = Eigen::Vector3f::UnitY();
     bool            have_prev_cam_ = false;
     std::uint64_t   prev_cam_ms_ = 0;          // ET1: the RAW stamp (scene's newest) of the previous ego-motion sample
     std::uint32_t   prev_cam_epoch_ = 0;       // ... and its scene-time epoch
+    std::uint64_t   prev_cam_room_id_ = 0;     // ... and the room frame it was expressed in (BB2 r2, M-a)
     std::uint64_t lidar_sweep_stamp_ms_ = 0;   // FX2: the staged Helios sweep's capture stamp (0 = none / unstamped)
     rc::capture::SceneTime scene_;             // ET1: scene time (the producer's sim rate + the scene's "now"; set_scene_clock)
 
