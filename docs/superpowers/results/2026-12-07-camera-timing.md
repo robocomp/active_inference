@@ -25,16 +25,24 @@ This document measures the constants of the countable engine's ego-motion model 
 
 CIs come from 400 resamples of a run-level bootstrap (the four runs resampled, then the tracks inside each drawn run). 598 tracks
 in 4 runs. The mean-lag fit used the frame pairs whose |Δω| > 0.05 rad/s: 1140 (est) and 2138 (gt). With four runs the run-level
-intervals are wide; they are the honest ones (round 1's track-level intervals were narrower because they treated 598 tracks as
-independent when the lag varies by run).
+intervals are wide (round 1's track-level intervals were narrower because they treated 598 tracks as independent when the lag
+varies by run). Two caveats on the between-run spread (re-review 2, m4): (a) the sd of the four run means contains each run's own
+sampling error — P02's run interval spans about 16 ms, so its se (~4 ms) is comparable to the 4.3 ms sd, and the true between-run
+component may be mostly estimation noise; a random-effects estimate (var − mean se²) was not made, so the value as used is
+conservative; (b) inside the bootstrap, the spread of runs drawn with replacement is biased low when duplicates are drawn, and a
+four-cluster percentile bootstrap under-covers in general, so τ_eff's lower CI end is too low. Neither moves a constant materially.
 
 **What the engine uses** (`countable_concept/src/countable_motion.h`): δ̄ = 7.5 ms (subtracted, the pooled estimate), and a fresh
-common-mode with τ_eff = (5.4² + 4.3²)^½ = 6.9 ms (the script's unrounded value is 7.0 ms). ⚠ The run share of τ_eff is really
-persistent within a run, not fresh; staged as fresh, as ruled, it is over-counted only on long runs of frames with the same u.
+common-mode with the jitter τ = 5.4 ms; the run share of the lag (sd 4.3 ms between run means) is ONE draw per run with loading
+−u_k on frame k, so it does NOT average down over a run's frames. BB2 round 3 stages it as a persistent variance on the camera's
+bias latent b_cam that only grows (σ_run²·max‖u_k‖² so far, isotropic on the centre) instead of as fresh noise. Round 2 staged it
+fresh, which was OVER-confident when u is steady (an in-place spin, a straight drive): N frames averaged it to σ²uuᵀ/N, about
+1.2 cm (4.3 ms × 2.8 m/s) left out on the bed spin. The birth weight, a per-frame quantity, still uses the per-frame marginal
+τ_eff = (5.4² + 4.3²)^½ = 6.9 ms (the script's unrounded value is 7.0 ms).
 
 **The engine uses the estimate-referenced pair.** It registers each mask with the localisation pose at the capture stamp. The
 error of an object's estimated room position is therefore the mismatch between that pose and the exposure, and the
-estimate-referenced pair measures exactly that mismatch. The ground-truth pair isolates the camera: of the 6.4 ms, about 2.8 ms
+estimate-referenced pair measures exactly that mismatch. The ground-truth pair isolates the camera: of the 7.5 ms, about 2.1 ms
 is the camera and the rest is the estimate lagging the truth.
 
 **Sign convention.** δ̄ > 0 means the pixels are younger than the pose they are registered with, i.e. the pose is older than the
