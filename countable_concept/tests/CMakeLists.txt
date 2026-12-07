@@ -306,6 +306,29 @@ target_include_directories(replay PRIVATE ../src ../../common ../../common/media
 target_compile_options(replay PRIVATE -O3)
 target_link_libraries(replay PRIVATE Eigen3::Eigen)
 
+# TR1: the tracker tape (src/countable_tracker_tape.h) and its replay (src/countable_tracker_replay.h): a synthetic closed loop run
+# through the agent's lifecycle sequence (the same core functions + rc::InstanceTracker + the engine with its replay dumps) must
+# replay bit for bit, a moved slice must not, old records decode by name. With TR1_FIXTURE set (a tape cut from a live run, dumps
+# beside it) the fixture must reproduce too. -O3 as the agent. LABELS slow (the brief); it takes seconds.
+# Run: ./tracker_replay_test [TAPE.bin [DUMP_DIR]]
+add_executable(tracker_replay_test tracker_replay_test.cpp ../src/countable_belief.cpp)
+target_include_directories(tracker_replay_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(tracker_replay_test PRIVATE -O3)
+target_link_libraries(tracker_replay_test PRIVATE Eigen3::Eigen)
+set(TR1_FIXTURE "${CMAKE_CURRENT_LIST_DIR}/fixtures/tr1/tracker.bin")
+if (EXISTS ${TR1_FIXTURE})
+  add_test(NAME tracker_replay_test COMMAND tracker_replay_test ${TR1_FIXTURE})
+else()
+  add_test(NAME tracker_replay_test COMMAND tracker_replay_test)
+endif()
+set_tests_properties(tracker_replay_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" LABELS slow)
+
+# TR1: replay a live run's tracker tape. Run: ./tracker_replay <bed_concept/etc/replay/tracker_bed_<run>.bin> [DUMP_DIR] [--verbose]
+add_executable(tracker_replay ../tools/replay/tracker_replay.cpp ../src/countable_belief.cpp)
+target_include_directories(tracker_replay PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(tracker_replay PRIVATE -O3)
+target_link_libraries(tracker_replay PRIVATE Eigen3::Eigen)
+
 # CB1: the chair's birth placement from the first view (render-predicted cloud middle, derived σ, the free hypothesis's room-span
 # prior) on reconstructed G1x first views, and the yaw-mode prior's wall-side face + adoption. Run: LANG=es_ES.UTF-8 ./birth_view_placement_test
 add_executable(birth_view_placement_test birth_view_placement_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp

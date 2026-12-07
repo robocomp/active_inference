@@ -55,6 +55,7 @@
 #include "../../common/rgb_ingestor/rgb_ingestor.h"                 // rc::RgbIngestor  — the SHARED ZED RGB consumer
 #include "../../common/rgb_ingestor/depth_ingestor.h"               // rc::DepthIngestor — its metric sibling
 #include "../../common/instance_tracker/instance_tracker.h"   // rc::InstanceTracker (birth/associate/death)
+#include "countable_tracker_tape.h"   // TR1: the lifecycle decisions (countable_tracker_core.h) + their tape
 #include "../../common/birth_fragment/birth_fragment.h"       // rc::BirthFragment — the probation burst
 #include "countable_scene_graph.h" // rc::CountableSceneGraph (DSR node/RT I/O)
 #include "countable_fitter.h"
@@ -177,6 +178,14 @@ private:
     // measured geometry — and refused if the union does not read as a bed — instead of being created from
     // one frame's centroid and retracted later. See common/birth_fragment/birth_fragment.h.
     rc::BirthFragment birth_frag_;
+    // TR1: the lifecycle decisions' class config (countable_tracker_core.h; rebuilt each cycle, tracker_ points at its look ACF)
+    // and the tracker tape (countable_tracker_tape.h; written beside the instance dumps when Model.ReplayDump is on).
+    rc::countable::trk::CoreParams core_params_;
+    std::unique_ptr<rc::countable::trk::TapeWriter> tracker_tape_;
+    bool tracker_tape_tried_ = false;
+    std::int64_t tracker_cycle_ = 0;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> cycle_merges_;   // (keep, drop) of this cycle's merge sweep
+    void fill_core_params();
     // One mask slice's room-frame support points (bounds-checked). Shared by the per-frame candidate score
     // and the burst banking so both see exactly the same cloud.
     static std::vector<Eigen::Vector3f> slice_cloud(const rc::MaskIngestor::MasksPacket& pkt, int slice_index);
