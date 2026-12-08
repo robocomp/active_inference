@@ -34,6 +34,12 @@
 //       <=> the offer's chosen P(complete) > 0, and a chosen standoff with P(complete) > 0 lies inside the band (REVISED after
 //       the first run, see the sweep: where a standoff of the solver's grid lies in the band).
 //   F6  the scan-range assertion (true by construction) is dropped.
+//
+// ROUND 2 (re-review F4(c), ruling), bands stated before the run — they REPLACE round 1's F4 iff (the band was a hull over the shut and
+// open components regardless of weight, so any p_open > 0 reached below d_min, into the leaf's arc, where the arrival test cannot hold):
+//   * band ⊆ {door_reach_prob >= kApproachCompleteProb} over the same 90-case sweep (every mm of [lo, hi], the published formula);
+//   * a standoff inside the band passes the controller's own arrival predicate (door_route.h shut_approach_done at that level);
+//   * p_open in {0, .1, .3, .49} (shut dominates), σ in {.05, .1, .2}: the band is non-empty and its lower edge is >= d_min.
 #include <clocale>
 #include <cmath>
 #include <print>
@@ -42,6 +48,7 @@
 #include "../src/door_identity_table.h"
 #include "../src/door_approach_pose.h"
 #include "../src/door_passage_proof.h"   // F3: entry_hole_note over ltsm's topology
+#include "../../controller/src/door_route.h"   // F4 round 2: the controller's own arrival predicate
 
 using namespace rc::door;
 static int fails = 0;
@@ -180,8 +187,9 @@ int main()
             CHECK(llo > lhi);
         }
     }
-    // ── F4: the band under the offer's whole mixture ─────────────────────────────────────────────────────────────────────────
-    int cases = 0, nonempty = 0, narrow = 0;
+    // ── F4 round 2 (re-review ruling): the band is the set where door_reach_prob — the contract's own measurement, the mixture over the
+    //    door's state the controller's arrival test reads — is >= the contract level (kApproachCompleteProb), at the offer's σ ─────────
+    int cases = 0, nonempty = 0;
     for (const float po : {0.0f, 0.3f, 1.0f})
         for (const float sw : {0.0f, 0.05f, 0.15f})
             for (const float w : {0.75f, 1.00f})
@@ -192,27 +200,38 @@ int main()
                     pb.side = 1.0f; pb.d_min = 0.30f; pb.d_max = 2.00f; pb.sigma = sg; pb.sigma_arrival = sg;
                     pb.needed_w = 0.70f; pb.sigma_w = sw; pb.p_open = po;
                     pb.footprint_r = 0.40f; pb.s_floor = pb.footprint_r;
-                    const auto ch = choose_approach_pose(a, pb, ApproachMemory{}, 0);
                     const auto [lo, hi] = approach_band(a, pb);
                     ++cases; nonempty += lo <= hi;
-                    const bool ok_iff = (lo <= hi) == (ch.p_complete > 0.0f);
-                    // REVISED AFTER THE FIRST RUN (stated, not hidden): "the chosen standoff lies in the band" failed in 2/90 cases
-                    // (p_open 0.3 and 1.0, σ_w 0.05, σ 0.30: band [0.91,1.09], chosen 1.43 at P 0.003/0.009) — the pose solver samples
-                    // the axis on a grid of (d_max − d_min)/6 = 0.283 m and no grid standoff falls in a 0.18 m band. That is the
-                    // solver's resolution, not the band's model; the claim is kept where a grid standoff lies in the band, and the
-                    // narrower cases are counted and printed.
-                    const float step = (pb.d_max - pb.d_min) / 6.0f;
-                    bool grid_in_band = false;
-                    for (float st = pb.d_max; st >= pb.footprint_r - 1e-4f; st -= step) grid_in_band = grid_in_band or (st >= lo and st <= hi);
-                    if (lo <= hi and not grid_in_band) ++narrow;
-                    const bool ok_in = not (ch.p_complete > 0.0f and grid_in_band) or (ch.standoff >= lo and ch.standoff <= hi);
-                    if (not ok_iff or not ok_in)
-                        std::print("  F4 p_open {:.1f} σ_w {:.2f} w {:.2f} σ {:.2f}: band [{:.2f},{:.2f}] chosen {:.2f} P {:.4f}\n",
-                                   po, sw, w, sg, lo, hi, ch.standoff, ch.p_complete);
-                    CHECK(ok_iff);
-                    CHECK(ok_in);
+                    // band ⊆ {door_reach_prob >= level}: every millimetre of [lo, hi] on the axis, scored by the published formula
+                    bool inside = true;
+                    if (lo <= hi)
+                        for (float r = lo; r <= hi + 1e-6f; r += 0.001f)
+                        {
+                            const float fac = prob_facing_opening(1.0f, a.w, pb.needed_w, pb.sigma);
+                            inside = inside and door_reach_prob(r, pb.d_min, pb.d_max, pb.sigma, fac, pb.p_open) >= kApproachCompleteProb - 1e-4f;
+                        }
+                    if (not inside) std::print("  F4 p_open {:.1f} σ_w {:.2f} w {:.2f} σ {:.2f}: band [{:.3f},{:.3f}] leaves the level set\n", po, sw, w, sg, lo, hi);
+                    CHECK(inside);
+                    // a standoff inside the band passes the CONTROLLER's arrival predicate (door_route.h shut_approach_done at the level)
+                    if (lo <= hi)
+                    {
+                        const float mid = 0.5f * (lo + hi);
+                        const float fac = prob_facing_opening(1.0f, a.w, pb.needed_w, pb.sigma);
+                        const bool in_reach = door_reach_prob(mid, pb.d_min, pb.d_max, pb.sigma, fac, pb.p_open) >= kApproachCompleteProb;
+                        CHECK(rc::door_route::shut_approach_done(false, std::optional<bool>(in_reach)));
+                    }
                 }
-    std::print("F4: {} cases, {} with a non-empty band, {} of them narrower than the solver's grid\n", cases, nonempty, narrow);
+    std::print("F4: {} cases, {} with a non-empty band\n", cases, nonempty);
+    for (const float po : {0.0f, 0.1f, 0.3f, 0.49f})   // the shut component dominates: the band never reaches into the leaf's arc
+        for (const float sg : {0.05f, 0.10f, 0.20f})
+        {
+            ApproachProblem pb;
+            pb.side = 1.0f; pb.d_min = 0.30f; pb.d_max = 2.00f; pb.sigma = sg; pb.sigma_arrival = sg;
+            pb.needed_w = 0.70f; pb.p_open = po; pb.footprint_r = 0.40f; pb.s_floor = pb.footprint_r;
+            const auto [lo, hi] = approach_band(ap, pb);
+            if (lo <= hi) CHECK(lo >= pb.d_min);
+            CHECK(lo <= hi);   // a shut-dominated door 1.00 m wide at these σ has a band (the old cases did)
+        }
     if (fails) std::print("test_door_dr3: {} FAILURE(S)\n", fails); else std::print("test_door_dr3: ALL PASS\n");
     return fails != 0;
 }
