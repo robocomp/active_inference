@@ -18,6 +18,7 @@ std::optional<ClaimKind> parse_claim_kind(std::string_view s)
     if (s == "forget") return ClaimKind::forget;
     if (s == "names") return ClaimKind::names;
     if (s == "names_room") return ClaimKind::names_room;
+    if (s == "prefers") return ClaimKind::prefers;
     return std::nullopt;
 }
 
@@ -32,6 +33,7 @@ const char* claim_kind_name(ClaimKind k)
         case ClaimKind::forget: return "forget";
         case ClaimKind::names: return "names";
         case ClaimKind::names_room: return "names_room";
+        case ClaimKind::prefers: return "prefers";
     }
     return "name";
 }
@@ -69,6 +71,32 @@ std::map<std::uint64_t, std::string> HumanBook::given_names(Target t) const
             else out[g.id] = g.value;
         }
     return out;
+}
+
+std::vector<rc::pref::PlacePreference> HumanBook::active_preferences() const
+{
+    std::vector<rc::pref::PlacePreference> out;
+    for (const auto& r : human_.preferences | std::views::reverse)   // newest first: the latest per place wins
+    {
+        const bool seen = std::ranges::any_of(out, [&](const rc::pref::PlacePreference& p)
+                                              { return p.kind == r.pref.kind and p.target == r.pref.target; });
+        if (seen) continue;
+        out.push_back(r.pref);   // a retracted latest record still claims its place, so an older one does not revive
+    }
+    std::erase_if(out, [&](const rc::pref::PlacePreference& p)
+                  {
+                      const auto it = std::ranges::find_if(human_.preferences | std::views::reverse, [&](const PrefRecord& r)
+                                                           { return r.pref.kind == p.kind and r.pref.target == p.target; });
+                      return it->retracted.has_value();
+                  });
+    std::ranges::reverse(out);
+    return out;
+}
+
+void HumanBook::drop_session_preferences()
+{
+    const auto n = std::erase_if(human_.preferences, [](const PrefRecord& r) { return r.pref.scope == rc::pref::Scope::now; });
+    if (n > 0) dirty_ = true;
 }
 
 Belief& HumanBook::belief(std::string_view key)
@@ -161,8 +189,28 @@ Answer HumanBook::apply(const Claim& c, Repertory& r, std::int64_t now_ms)
             dirty_ = true;
             return answer("recorded");
         }
+        case ClaimKind::prefers:
+        {
+            auto p = rc::pref::decode_claim(c.value);
+            if (not p.has_value()) return answer("rejected: I did not understand that preference");
+            p->words = c.words;
+            p->said_ms = now_ms;
+            human_.preferences.push_back(PrefRecord{*p, said, std::nullopt});
+            dirty_ = true;
+            return answer("recorded");
+        }
         case ClaimKind::forget:
         {
+            if (c.value.starts_with("pref:"))
+            {
+                const auto it = std::ranges::find_if(human_.preferences | std::views::reverse, [&](const PrefRecord& r)
+                                                     { return rc::pref::pref_key(r.pref.kind, r.pref.target) == c.value; });
+                if (it == (human_.preferences | std::views::reverse).end() or it->retracted.has_value())
+                    return answer("rejected: I had no such preference");
+                it->retracted = said;
+                dirty_ = true;
+                return answer("recorded");
+            }
             const auto it = std::ranges::find(human_.beliefs, c.value, &Belief::key);
             if (it == human_.beliefs.end()) return answer("rejected: I had not learned that");
             it->records.clear();

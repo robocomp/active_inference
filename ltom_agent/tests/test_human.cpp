@@ -125,6 +125,7 @@ static void test_parse_claim_kind()
     CHECK(parse_claim_kind("disowns") == ClaimKind::disowns);
     CHECK(parse_claim_kind("names") == ClaimKind::names);
     CHECK(parse_claim_kind("names_room") == ClaimKind::names_room);
+    CHECK(parse_claim_kind("prefers") == ClaimKind::prefers);
     CHECK(not parse_claim_kind("own").has_value());
 }
 static void test_set_loads_without_dirty()
@@ -207,6 +208,60 @@ static void test_name_norm()
     CHECK(name_norm("theatre") == "theatre" and name_norm("reading chair") != name_norm("reading chairs"));
 }
 
+// ── Place preferences (2026-12-08): "never go into the bathroom" kept with its words; latest per place; forget ──
+static Claim prefers(std::string v, std::uint64_t stamp, std::string words = "never go into the bathroom")
+{ return Claim{ClaimKind::prefers, std::move(v), 0, std::move(words), stamp}; }
+static void test_prefers_recorded()
+{
+    auto r = repertory();
+    HumanBook b;
+    CHECK(b.apply(prefers("avoid_room|room_3|never|always", 1), r, 1000).text == "recorded");
+    const auto a = b.active_preferences();
+    CHECK(a.size() == 1 and a[0].kind == rc::pref::Kind::avoid_room and a[0].target == "room_3"
+          and a[0].level == rc::pref::Level::never and a[0].words == "never go into the bathroom" and a[0].said_ms == 1000);
+    CHECK(b.dirty());
+}
+static void test_prefers_bad_value_rejected()
+{
+    auto r = repertory();
+    HumanBook b;
+    CHECK(rejected(b.apply(prefers("avoid_house|x|never|always", 1), r, 1000)));
+    CHECK(b.active_preferences().empty());
+}
+static void test_later_preference_replaces_earlier()
+{
+    auto r = repertory();
+    HumanBook b;
+    CHECK(b.apply(prefers("avoid_room|room_3|rather|always", 1), r, 1000).text == "recorded");
+    CHECK(b.apply(prefers("avoid_room|room_3|never|always", 2), r, 2000).text == "recorded");
+    const auto a = b.active_preferences();
+    CHECK(a.size() == 1 and a[0].level == rc::pref::Level::never);
+    CHECK(b.human().preferences.size() == 2);
+    CHECK(b.apply(prefers("avoid_door|door_2|rather|always", 3), r, 3000).text == "recorded");
+    CHECK(b.active_preferences().size() == 2);   // another place: both active
+}
+static void test_forget_retracts_preference()
+{
+    auto r = repertory();
+    HumanBook b;
+    b.apply(prefers("avoid_room|room_3|never|always", 1), r, 1000);
+    CHECK(b.apply(Claim{ClaimKind::forget, "pref:avoid_room:room_3", 0, "forget that", 2}, r, 2000).text == "recorded");
+    CHECK(b.active_preferences().empty());
+    CHECK(b.human().preferences.size() == 1 and b.human().preferences[0].retracted.has_value());
+    CHECK(rejected(b.apply(Claim{ClaimKind::forget, "pref:avoid_room:room_3", 0, "forget that", 3}, r, 3000)));
+}
+static void test_session_dropped()
+{
+    auto r = repertory();
+    HumanBook b;
+    b.apply(prefers("avoid_room|room_3|never|always", 1), r, 1000);
+    b.apply(prefers("avoid_door|door_2|dont|now", 2), r, 2000);
+    CHECK(b.active_preferences().size() == 2);
+    b.drop_session_preferences();
+    const auto a = b.active_preferences();
+    CHECK(a.size() == 1 and a[0].target == "room_3");
+}
+
 int main()
 {
     test_name_is_kept_with_history();
@@ -227,6 +282,11 @@ int main()
     test_empty_name_removes_it();
     test_room_names();
     test_name_norm();
+    test_prefers_recorded();
+    test_prefers_bad_value_rejected();
+    test_later_preference_replaces_earlier();
+    test_forget_retracts_preference();
+    test_session_dropped();
     if (failures == 0) std::println("test_human: all passed");
     return failures == 0 ? 0 : 1;
 }

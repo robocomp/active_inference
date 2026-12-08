@@ -4,6 +4,8 @@
 #pragma once
 #include <cstdint>
 #include <map>
+
+#include "../../common/preferences/place_preferences.h"
 #include <optional>
 #include <string>
 #include <string_view>
@@ -31,6 +33,10 @@ struct NameRecord { std::string value; Said said; };
 // History, never deleted: the last record for (target, id) is the current name; an empty value removes it.
 enum class Target { object, room };
 struct GivenName { Target target = Target::object; std::uint64_t id = 0; std::string value; Said said; };
+// A place preference the person stated ("never go into the bathroom", 2026-12-08): history, never deleted; the latest
+// record per (kind, target) is the one in force unless retracted ("forget that"). Scope `now` records live only until
+// the chat goes away and are never saved.
+struct PrefRecord { rc::pref::PlacePreference pref; Said said; std::optional<Said> retracted; };
 struct Human
 {
     std::string id = "human_1", role = "developer";
@@ -38,10 +44,12 @@ struct Human
     std::vector<Ownership> things;
     std::vector<Belief> beliefs;
     std::vector<GivenName> given;
+    std::vector<PrefRecord> preferences;
 };
-enum class ClaimKind { name, owns, disowns, moved, forget, names, names_room };
+enum class ClaimKind { name, owns, disowns, moved, forget, names, names_room, prefers };
 // moved: value "yes|no|unknown:<question stamp>", object_uid = the memory asked about. forget: value = belief key.
 // names: value = the given name ("" removes it), object_uid = the memory. names_room: the same, object_uid = the room key.
+// prefers: value = rc::pref::encode_claim ("avoid_room|room_3|never|always"). forget "pref:<kind>:<target>" retracts one.
 struct Claim { ClaimKind kind = ClaimKind::name; std::string value; std::uint64_t object_uid = 0; std::string words; std::uint64_t stamp = 0; };
 struct Answer { std::uint64_t stamp = 0; std::string text; };   // "recorded" | "rejected: <reason>"
 
@@ -67,6 +75,8 @@ public:
     std::vector<const Ownership*> owned() const;
     std::optional<std::string> given_name(Target t, std::uint64_t id) const;
     std::map<std::uint64_t, std::string> given_names(Target t) const;   // current names only
+    std::vector<rc::pref::PlacePreference> active_preferences() const;  // latest per (kind, target), not retracted
+    void drop_session_preferences();                                    // the chat is gone: scope `now` ends
     // Repertory is written by a moved claim (the link is confirmed or cut, the question closed).
     Answer apply(const Claim& c, Repertory& r, std::int64_t now_ms);
     void set(Human h);

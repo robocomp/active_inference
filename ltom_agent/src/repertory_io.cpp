@@ -204,6 +204,16 @@ QJsonObject to_json(const Human& h)
         given.append(j);
     }
     if (not h.given.empty()) o["given"] = given;
+    QJsonArray prefs;   // scope `now` lives only while the chat is there: never written
+    for (const PrefRecord& r : h.preferences)
+    {
+        if (r.pref.scope == rc::pref::Scope::now) continue;
+        QJsonObject j = said_json(r.said);
+        j["value"] = QString::fromStdString(rc::pref::encode_claim(r.pref));
+        if (r.retracted) j["retracted"] = said_json(*r.retracted);
+        prefs.append(j);
+    }
+    if (not prefs.isEmpty()) o["preferences"] = prefs;
     return o;
 }
 
@@ -255,6 +265,17 @@ bool from_json(const QJsonObject& o, Human& h)
         g.value = j["value"].toString().toStdString();
         g.said = said_from(j);
         h.given.push_back(std::move(g));
+    }
+    for (const QJsonValue& v : o["preferences"].toArray())   // absent (older file) = none stated
+    {
+        const QJsonObject j = v.toObject();
+        auto p = rc::pref::decode_claim(j["value"].toString().toStdString());
+        if (not p.has_value()) return false;
+        PrefRecord r{*p, said_from(j), std::nullopt};
+        r.pref.words = r.said.words;
+        r.pref.said_ms = r.said.t_ms;
+        if (j.contains("retracted")) r.retracted = said_from(j["retracted"].toObject());
+        h.preferences.push_back(std::move(r));
     }
     return true;
 }
