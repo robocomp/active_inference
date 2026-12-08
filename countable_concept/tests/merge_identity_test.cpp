@@ -76,6 +76,13 @@ static constexpr float kRoom1Area = 60.4f;   // room_1's outline (RO3/GR5)
 
 static int merges(TestInst a, TestInst b, const std::vector<Eigen::Vector2f>& dets, const char* what)
 {
+    {   // the comparison itself, for the record (the sweep below decides through the same function)
+        const trk::CoreParams p = chair_params();
+        const auto o = rc::one_or_two({a.model.s.cx, a.model.s.cy}, trk::merge_cov(a, p), {b.model.s.cx, b.model.s.cy}, trk::merge_cov(b, p),
+                                      dets, p.detection_noise_m, kRoom1Area, p.prior_footprint_m, p.recall_log_prior_new);
+        std::printf("  %s: log odds(one:two) = beliefs %+.2f + look %+.2f = %+.2f, P(one) %.3f\n", what, o.log_belief, o.log_look,
+                    o.log_odds, o.p_one);
+    }
     std::unordered_map<std::uint64_t, TestInst> m{{1, a}, {2, b}};
     int n = 0;
     trk::merge_sweep(m, dets, kRoom1Area, chair_params(), [&](std::uint64_t, std::uint64_t drop, float payload)
@@ -110,6 +117,14 @@ static void part1()
         TestInst B = inst(-2.49f, -3.42f, 0.978f, 0.467f, 0.88f, 0.307f, 3);
         B.ai2_belief.S(1, 1) = 0.338f * 0.338f;
         CHECK(merges(A, B, {{-1.58f, -2.78f}, {-2.52f, -3.43f}}, "1c logged chair_1 / chair_2 (store3w p2)") == 0);
+    }
+    // 1f (NOT asserted, reported): the limit of what positions can say. B drifted (σ 30 cm, mean 0.22 m toward A) AND not detected
+    // in the latest look: the beliefs cannot separate them and one detection mildly favours one object. The model merges here;
+    // the cure is the cold-start divergence (RO3 concern 1), and own_deaths.h then offers B's uid back to its next detection.
+    {
+        const TestInst A = inst(0.0f, 0.0f, 0.486f, 0.400f, 0.0f, 0.02f, 60);
+        const TestInst B = inst(0.70f, 0.0f, 1.092f, 0.518f, 0.0f, 0.30f, 5);
+        merges(A, B, {{0.02f, 0.01f}}, "1f (reported) drifted cold-start B, B occluded");
     }
     // 1d: ONE chair at (0,0): a fitted track (5 cm) and a duplicate that drifted onto it (11 cm), one detection on the chair.
     {

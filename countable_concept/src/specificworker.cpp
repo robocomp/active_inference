@@ -605,6 +605,7 @@ void SpecificWorker::compute()
         existence_->update_and_remove(*fitter_, lidar_ingestor_.get(), fresh_masks, fresh_sweep, mask_stamp, sweep_stamp, ev_g_,
             [this](std::uint64_t id, const rc::CountableInstance& inst)
             {   pmb_return_mass(inst);   // pmb: the removed node's mass back to the undetected intensity (review N5)
+                remember_own_death(id, inst);   // RO5: a free-space removal is an in-room death
                 // shadow-mode death record (§4.2) — p_detect here says whether this was a CONFIDENT
                 // disconfirmation (a real phantom) or a weak one (more likely our own removal bug)
                 log_phantom_event("DEATH", id, inst.node_name,

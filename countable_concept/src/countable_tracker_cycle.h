@@ -67,9 +67,17 @@ template <class Inst> rc::TrackView track_view(std::uint64_t id, const Inst& ins
     return t;
 }
 
-// The merge sweep (common/track): two instances whose footprints overlap beyond Tracker.MergeOverlap are one object; WF1: keep
+// An instance's position covariance for the merge: the tracker's (belief Σ + chain); one not yet fitted knows its place only
+// from its birth detection, i.e. to the detection noise R.
+template <class Inst> Eigen::Matrix2f merge_cov(const Inst& in, const CoreParams& p)
+{
+    if (in.ai2_initialized) return track_cov(in.ai2_belief, in.chain_cov_xx, in.chain_cov_yy);
+    return Eigen::Matrix2f::Identity() * (p.detection_noise_m * p.detection_noise_m);
+}
+
+// The merge sweep (common/track): two instances are merged when ONE object is more probable than TWO (merge_decide, RO5); WF1: keep
 // the one the latest look is more probable under (countable_merge_explain.h), matched frames only break a tie. retire(keep, drop,
-// ratio) does what retiring means to the caller (it must remove `drop` from `insts`). Returns the (keep, drop) pairs in order.
+// P(one)) does what retiring means to the caller (it must remove `drop` from `insts`). Returns the (keep, drop) pairs in order.
 template <class Insts, class Retire>
 std::vector<std::pair<std::uint64_t, std::uint64_t>> merge_sweep(Insts& insts, const std::vector<Eigen::Vector2f>& last_dets_xy,
                                                                   float room_area_m2, const CoreParams& p, Retire&& retire)
@@ -79,9 +87,8 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> merge_sweep(Insts& insts, c
     rc::track::merge_overlapping_sweep(insts,
         [&](const auto& a, const auto& b) -> std::optional<float>
         {
-            const auto& sa = a.model.state();
-            const auto& sb = b.model.state();
-            return merge_decide({sa.cx, sa.cy, sa.w, sa.h, sa.yaw}, {sb.cx, sb.cy, sb.w, sb.h, sb.yaw}, p.merge_overlap);
+            return merge_decide({a.model.state().cx, a.model.state().cy}, merge_cov(a, p), {b.model.state().cx, b.model.state().cy},
+                                merge_cov(b, p), last_dets_xy, room_area_m2, p);
         },
         [&](const auto& in)
         {

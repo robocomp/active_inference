@@ -485,7 +485,7 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     out.birth_self_body          = getb("Tracker.BirthSelfBody", true,
             "SELF-BODY: scale a detection's birth evidence by the fraction of its points OUTSIDE the robot's own body (common/self_body/self_body.h)");
     out.tracker_merge_overlap    = getf("Tracker.MergeOverlap", 0.05f,
-            "Physical exclusion: collapse two instances whose oriented footprints overlap by ≥ this fraction of the SMALLER footprint (two beds cannot…");
+            "Merge sweep ON (> 0) / OFF (<= 0). RO5: its value is no longer a threshold; two instances merge when ONE object is more probable than TWO (rc::one_or_two)");
     out.tracker_birth_width_m    = getf("Tracker.BirthWidthM", 1.0f,
             "Default geometry for a bed BORN from a mask, used only when no birth burst is available (see birth_frag_* below); the belief refines from…");
     out.tracker_birth_depth_m    = getf("Tracker.BirthDepthM", 0.6f,

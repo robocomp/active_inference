@@ -8,7 +8,7 @@
 //   · build_detections : one detection per admissible ZED slice of the class, with its per-frame birth evidence
 //                        (fusion × plausibility × room envelope × foreign claims × self-body × mask quality);
 //   · tracker_params   : rc::TrackerParams from the class config;
-//   · merge_decide / merge_footprint : the merge sweep's decision (footprint overlap) on two instances' footprints;
+//   · merge_decide : the merge sweep's decision (RO5: one object vs two, rc::one_or_two in countable_merge_explain.h);
 //   · bank_observation : the probation burst (common/birth_fragment) fed by the candidates the tracker reported;
 //   · decide_births    : per promoted candidate, its burst, the room-containment verdict, the burst admission and the ltom
 //                        resurrection choice.
@@ -226,11 +226,19 @@ template <class B> Eigen::Matrix2f track_cov(const B& b, float chain_xx, float c
     return c;
 }
 
-// The merge decision on two instances' footprints (cx, cy, w, h, yaw): their overlap ratio when it reaches Tracker.MergeOverlap.
-inline std::optional<float> merge_decide(const rc::geom::Footprint& a, const rc::geom::Footprint& b, float merge_overlap)
+// The merge decision (RO5): are two instances ONE object or TWO? rc::one_or_two (countable_merge_explain.h) compares the hypotheses
+// on both position beliefs (μ, P: the belief Σ, a cold-start σ included) and the latest look's detections; the merge is the MAP
+// (P(one) > ½), and the payload is P(one). It replaced "footprint overlap ≥ Tracker.MergeOverlap", which merged two real chairs
+// 0.92 m apart because a cold start's footprint was its cloud's extent (GR5 finding 3). Tracker.MergeOverlap is now only the
+// switch (≤ 0 = no merge sweep). The exclusion disc is the class's: min(prior width, prior depth).
+inline std::optional<float> merge_decide(const Eigen::Vector2f& mu_a, const Eigen::Matrix2f& Pa, const Eigen::Vector2f& mu_b,
+                                         const Eigen::Matrix2f& Pb, std::span<const Eigen::Vector2f> last_dets_xy, float room_area_m2,
+                                         const CoreParams& p)
 {
-    const float ratio = rc::geom::overlap_ratio(a, b);
-    return ratio >= merge_overlap ? std::optional{ratio} : std::nullopt;
+    const float depth = p.prior_depth_m > 0.0f ? p.prior_depth_m : p.prior_footprint_m;
+    const auto o = rc::one_or_two(mu_a, Pa, mu_b, Pb, last_dets_xy, p.detection_noise_m, room_area_m2,
+                                  std::min(p.prior_footprint_m, depth), p.recall_log_prior_new);
+    return o.log_odds > 0.0 ? std::optional{static_cast<float>(o.p_one)} : std::nullopt;
 }
 
 // One promoted candidate, as the birth loop decides it.
