@@ -64,9 +64,14 @@ namespace rc::nbv
 // IdentifiedObstacle and its footprint arithmetic live in identified_obstacle.h (pure: door_concept's DoorCore
 // rebuilds the same obstacles from a recorded snapshot).
 
+// How many `object` / `box` nodes the walk SAW (before any footprint filter) — a free by-product of the walk, for an agent's
+// per-cycle cost line (door_concept/src/cycle_cost.h): what scales with the shared graph is exactly this.
+struct NodeCounts { std::size_t objects = 0, boxes = 0; };
+
 inline std::vector<IdentifiedObstacle> collect_graph_obstacles_identified(DSR::DSRGraph& G,
                                                                           DSR::InnerEigenAPI* inner_eigen,
-                                                                          std::uint64_t self_id)
+                                                                          std::uint64_t self_id,
+                                                                          NodeCounts* counts = nullptr)
 {
     std::vector<IdentifiedObstacle> obs;
     if (inner_eigen == nullptr)
@@ -76,6 +81,8 @@ inline std::vector<IdentifiedObstacle> collect_graph_obstacles_identified(DSR::D
     for (const char* type : {"object", "box"})
         for (const auto& n : G.get_nodes_by_type(type))
         {
+            if (counts != nullptr)
+                ++(type[0] == 'o' ? counts->objects : counts->boxes);
             if (n.id() == self_id)
                 continue;
             // An interaction anchor (`<object>@robot`) is a robot-relative COPY of an object hung from the robot
@@ -105,16 +112,31 @@ inline std::vector<IdentifiedObstacle> collect_graph_obstacles_identified(DSR::D
 // HELD. Held is the recoverable error; the honest 3-D answer raises p_detect and therefore REMOVES more,
 // and it would do so on top of a detector envelope that is still flagged UNCALIBRATED. So the geometry
 // lands correct and inert: pass true only where the result is being measured against detect_probe.
-inline std::vector<Obstacle> collect_graph_obstacles(DSR::DSRGraph& G, DSR::InnerEigenAPI* inner_eigen,
-                                                    std::uint64_t self_id, bool with_height = false)
+//
+// ★ONE WALK PER CYCLE, FILTERED PER CALLER. The self-exclusion is a pure filter on the node id, so a caller that
+// needs the set "without door X" for several X in one cycle walks the graph ONCE (collect_graph_obstacles_identified
+// with self_id = 0) and calls obstacles_excluding() per X. The result is identical to collect_graph_obstacles(G, ie, X)
+// by construction — that function is now this same pair. (PF2: the walk is get_nodes_by_type copies + an RT walk per
+// node, and was repeated per door per cycle.)
+inline std::vector<Obstacle> obstacles_excluding(const std::vector<IdentifiedObstacle>& all, std::uint64_t self_id,
+                                                 bool with_height = false)
 {
     std::vector<Obstacle> obs;
-    for (const auto& o : collect_graph_obstacles_identified(G, inner_eigen, self_id))
+    obs.reserve(all.size());
+    for (const auto& o : all)
     {
+        if (o.id == self_id)
+            continue;
         obs.push_back(o.fp);
         if (with_height) { obs.back().z0 = o.z0; obs.back().z1 = o.z1; }
     }
     return obs;
+}
+
+inline std::vector<Obstacle> collect_graph_obstacles(DSR::DSRGraph& G, DSR::InnerEigenAPI* inner_eigen,
+                                                    std::uint64_t self_id, bool with_height = false)
+{
+    return obstacles_excluding(collect_graph_obstacles_identified(G, inner_eigen, 0), self_id, with_height);
 }
 
 // ─── the camera model, read from the graph ────────────────────────────────────────────────────────────────

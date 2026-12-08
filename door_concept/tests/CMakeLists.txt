@@ -110,7 +110,7 @@ set(DOOR_HAND_BUILT_TESTS
     test_door_reach_view test_door_remembered_height test_door_restored_refuted test_door_ricoh_look test_door_ricoh_windows
     test_door_room_swap test_door_rt_publish test_door_rt_reseat test_door_stale_hinge_mask test_door_standpoint
     test_door_swing_stability test_door_wall_line test_door_width_error_diag test_input_recorder test_open_attempt_llr
-    test_place_prior test_room_door_count test_wall_base_rate)
+    test_place_prior test_room_door_count test_wall_base_rate test_scene_obstacles)
 foreach(t ${DOOR_HAND_BUILT_TESTS})
     add_executable(${t} ${t}.cpp)
     target_compile_options(${t} PRIVATE -O1 -w)

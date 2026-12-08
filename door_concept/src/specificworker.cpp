@@ -1343,8 +1343,34 @@ void SpecificWorker::log_phantom_event(std::string_view event, std::uint64_t id,
     phantom_log_.write(e);
 }
 
+const std::vector<rc::nbv::IdentifiedObstacle>& SpecificWorker::scene_obstacles()
+{
+    if (not scene_.obstacles_valid)
+    {
+        rc::door::CycleCost::Scope t(cost_, rc::door::CycleCost::Obstacles);
+        rc::nbv::NodeCounts counts;
+        scene_.obstacles = rc::nbv::collect_graph_obstacles_identified(*G, inner_eigen_.get(), 0, &counts);
+        scene_.obstacles_valid = true;
+        cost_.note_nodes(counts.objects, counts.boxes);
+    }
+    return scene_.obstacles;
+}
+
+const rc::nbv::Sensor& SpecificWorker::scene_sensor()
+{
+    if (not scene_.sensor_valid)
+    {
+        rc::door::CycleCost::Scope t(cost_, rc::door::CycleCost::Sensor);
+        scene_.sensor = rc::nbv::sensor_from_graph(*G, inner_eigen_.get());
+        scene_.sensor_valid = true;
+    }
+    return scene_.sensor;
+}
+
 void SpecificWorker::compute()
 {
+    const rc::door::CycleCost::Scope cycle_cost(cost_, rc::door::CycleCost::Total);
+    invalidate_scene();
     // Input recording: every delete this cycle causes is OURS (input_latch.h — what tells it from another agent's).
     const auto self_scope = input_snapshot_.self_scope();
     // (The SHARED mutual-exclusion rule's claim set — who else claims room space — is the DoorCore's, computed ONCE per
@@ -1426,7 +1452,11 @@ void SpecificWorker::compute()
     // The DoorCore on this cycle's input: ego-motion, merge, associate, [the existence update — old code, through
     // CoreWorld::after_association], birth — the only instance-lifecycle path — then the FIT of every door
     // (CoreWorld::fit_targets / begin_fit / after_fit = the old door loop and process_door_node) and the Phi rows.
-    run_tracker_slice();
+    {
+        rc::door::CycleCost::Scope t(cost_, rc::door::CycleCost::CoreStep);
+        run_tracker_slice();
+    }
+    invalidate_scene();
 
     // ── The three PRAGMATIC affordances: approach / open / cross ──────────────────────────────────
     // ★DELIBERATELY OUTSIDE the loop above. process_door_node() bails early on a stale or young
@@ -1438,12 +1468,18 @@ void SpecificWorker::compute()
     if (cfg_.pragmatic.enabled)
         for (auto& [door_id, inst] : fitter_->instances())
             step_pragmatic_affordances(inst);
-    for (const auto& [door_id, inst] : fitter_->instances())
-        remember_door(inst);
-    step_remembered_looks();
-    step_doorway_hypotheses();
-    step_wall_hypotheses();
-    step_candidate_looks();
+    {
+        rc::door::CycleCost::Scope t(cost_, rc::door::CycleCost::Remember);
+        for (const auto& [door_id, inst] : fitter_->instances())
+            remember_door(inst);
+    }
+    {
+        rc::door::CycleCost::Scope t(cost_, rc::door::CycleCost::Looks);
+        step_remembered_looks();
+        step_doorway_hypotheses();
+        step_wall_hypotheses();
+        step_candidate_looks();
+    }
     // The passage door hung from the robot while its approach/cross executes — AFTER the pragmatic step, so the
     // claims it reads were polled this cycle (specificworker_anchor.cpp).
     step_passage_anchor();
@@ -1468,7 +1504,10 @@ void SpecificWorker::compute()
     }
     refresh_evidence_monitor();   // throttled inside; no-ops when the dashboard was not built
 
-    fps_counter_.print("[door_concept Compute]");
+    // end_cycle counts THIS cycle in the window; the Total scope closes at return, so the last cycle's tail lands in the next
+    // window (negligible at ~10 Hz over 1 s windows).
+    cost_.end_cycle();
+    fps_counter_.print("[door_concept Compute] " + cost_.text());
 }
 
 // Retire one instance: drop its affordance node, forget it in the fitter, delete its graph node. The single
@@ -2271,6 +2310,7 @@ void SpecificWorker::step_convergence(rc::DoorInstance& inst,
 
 void SpecificWorker::step_epistemic(rc::DoorInstance& inst, DSR::Node& node)
 {
+    const rc::door::CycleCost::Scope epistemic_cost(cost_, rc::door::CycleCost::Epistemic);   // nested in `core` (the fit calls it)
     // Peripheral hypothesis (Part C-birth) — GLANCE or GO-AND-CHECK, decided by whether it has a RANGE.
     //
     //   · bearing only  → ORIENT: rotate in place down the ray. There is no trustworthy (x,y) to drive to,
@@ -2336,7 +2376,7 @@ void SpecificWorker::step_epistemic(rc::DoorInstance& inst, DSR::Node& node)
         // Every known aperture is punched out of the run, this door's included — otherwise the wall would
         // block the honest head-on views too, since the leaf sits inside the wall's own footprint. Other doors
         // are gaps as well: you really can see through a doorway across the room.
-        auto obstacles = rc::nbv::collect_graph_obstacles(*G, inner_eigen_.get(), inst.node_id);
+        auto obstacles = rc::nbv::obstacles_excluding(scene_obstacles(), inst.node_id);   // the cycle's one walk, minus this door
         if (fitter_->has_room_polygon())
         {
             std::vector<rc::nbv::WallGap> gaps;
@@ -2369,7 +2409,7 @@ void SpecificWorker::step_epistemic(rc::DoorInstance& inst, DSR::Node& node)
         const rc::ExistenceLook exist_look{inst.belief.p(), core_->detectors().zed.hit_rate, core_->detectors().zed.false_alarm};
         rc::EpistemicProposal prop =
             epistemic_planner_.compute(inst.ai2_belief, cfg_.ai2_range_noise_lat_per_m, cfg_.ai2_sigma_base_m,
-                                       rc::nbv::sensor_from_graph(*G, inner_eigen_.get()), obstacles,
+                                       scene_sensor(), obstacles,
                                        fitter_->room_polygon(), &nbv_plan, &exist_look, &site_refused);
         log_nbv_decision(inst, nbv_plan, prop);   // logs REFUSED proposals too — keep it before the check
         // ★D4: the look's offer probability is the share of its worth the hand-backs left; the same Schmitt band as the pragmatic
@@ -4622,8 +4662,8 @@ void SpecificWorker::step_remembered_looks()
                                      .prior_w_m      = cfg_.door_prior_w_m,
                                      .prior_h_m      = cfg_.door_prior_h_m,
                                      .thickness_m    = cfg_.door_thickness_m};
-    const auto sensor    = rc::nbv::sensor_from_graph(*G, inner_eigen_.get());
-    const auto furniture = rc::nbv::collect_graph_obstacles(*G, inner_eigen_.get(), 0);
+    const auto sensor    = scene_sensor();
+    const auto furniture = rc::nbv::obstacles_excluding(scene_obstacles(), 0);
     const auto cam       = fitter_->camera_in_room();
     const auto room_node = G->get_node(room_node_id_);
     if (not room_node.has_value())
@@ -4739,7 +4779,7 @@ void SpecificWorker::step_candidate_looks()
         publish_door_questions(true);
         return;
     }
-    const auto sensor = rc::nbv::sensor_from_graph(*G, inner_eigen_.get());
+    const auto sensor = scene_sensor();
     const bool can_plan = fitter_->has_room_polygon() and sensor.complete() and not core_->room_is_proto();
     const rc::door::look::Params prm{.robot_radius_m = 0.5f * cfg_.pragmatic.robot_passage_width_m,
                                      .clutter_prob   = core_->detectors().zed.false_alarm,
@@ -4751,7 +4791,7 @@ void SpecificWorker::step_candidate_looks()
     for (const auto& [id, inst] : fitter_->instances())
         if (const auto& s = inst.model.state(); inst.ai2_initialized and not inst.is_bearing_hypothesis)
             gaps.push_back({Eigen::Vector2f(s.ap_cx, s.ap_cy), 0.5f * s.w});
-    const auto furniture = can_plan ? rc::nbv::collect_graph_obstacles(*G, inner_eigen_.get(), 0) : std::vector<rc::nbv::Obstacle>{};
+    const auto furniture = can_plan ? rc::nbv::obstacles_excluding(scene_obstacles(), 0) : std::vector<rc::nbv::Obstacle>{};
 
     // ★A provisional room with no known door is open before its places exist: the drive reads the promotion and this statement separately.
     const bool no_door = std::ranges::none_of(fitter_->instances(), [](const auto& kv) { return not kv.second.is_bearing_hypothesis; });

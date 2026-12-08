@@ -45,6 +45,7 @@
 
 #include <genericworker.h>
 #include <fps/fps.h>
+#include "cycle_cost.h"
 #include <Eigen/Dense>
 #include <unordered_set>
 
@@ -767,6 +768,22 @@ private:
     // (rc::BearingHypothesisStager removed with bearing-birth — see common/peripheral_channel)
     uint64_t                                            room_node_id_ = 0;
     FPSCounter                                          fps_counter_;     // overall compute()-cycle rate
+    rc::door::CycleCost                                 cost_;            // where the cycle goes (printed on the FPS line)
+
+    // ★THE SCENE, READ ONCE PER CYCLE (PF2). The other objects' footprints and the camera model are properties of the
+    // graph at this cycle, not of the door asking: every door's epistemic hook and both look steps used to re-walk the
+    // graph for them (get_nodes_by_type copies + one RT walk per node, per door, per cycle). Lazily filled on first use,
+    // dropped at the top of compute() and again once the tracker slice has run (births and fits move the door nodes,
+    // which are themselves `object` nodes and so obstacles to the looks below).
+    struct CycleScene
+    {
+        bool obstacles_valid = false, sensor_valid = false;
+        std::vector<rc::nbv::IdentifiedObstacle> obstacles;   // self_id = 0: everything; per-door sets via obstacles_excluding()
+        rc::nbv::Sensor sensor;
+    } scene_;
+    const std::vector<rc::nbv::IdentifiedObstacle>& scene_obstacles();
+    const rc::nbv::Sensor& scene_sensor();
+    void invalidate_scene() { scene_.obstacles_valid = scene_.sensor_valid = false; }
 
 signals:
     void presenceReady();
