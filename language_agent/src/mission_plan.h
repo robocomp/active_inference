@@ -873,9 +873,11 @@ struct PrefDecision
     const auto question = preference_conflict(m, prefs, room_names);
     if (not question) return {};
     const auto* p = mission_plan_detail::first_conflict(m, prefs);
-    const std::string req = norm_name(request);
-    bool named = req.contains(norm_name(p->target));
-    if (const auto it = room_names.find(p->target); it != room_names.end()) named = named or req.contains(norm_name(it->second));
+    // a whole-word match on the normalised request (words joined by '_'): room_1 is not in "go_to_room_10"
+    const std::string req = "_" + norm_name(request) + "_";
+    const auto says = [&](std::string_view name) { return not name.empty() and req.contains("_" + norm_name(name) + "_"); };
+    bool named = says(p->target);
+    if (const auto it = room_names.find(p->target); it != room_names.end()) named = named or says(it->second);
     if (named) return {PrefDecision::Kind::ask, *question};
     const std::string_view what = p->kind == rc::pref::Kind::avoid_room ? "go into" : "use";
     return {PrefDecision::Kind::fix,

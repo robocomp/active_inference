@@ -203,11 +203,15 @@ Answer HumanBook::apply(const Claim& c, Repertory& r, std::int64_t now_ms)
         {
             if (c.value.starts_with("pref:"))
             {
-                const auto it = std::ranges::find_if(human_.preferences | std::views::reverse, [&](const PrefRecord& r)
-                                                     { return rc::pref::pref_key(r.pref.kind, r.pref.target) == c.value; });
-                if (it == (human_.preferences | std::views::reverse).end() or it->retracted.has_value())
-                    return answer("rejected: I had no such preference");
-                it->retracted = said;
+                // every record of that place: an older one must not come back when a later "for now" one ends
+                bool any = false;
+                for (auto& r : human_.preferences)
+                    if (rc::pref::pref_key(r.pref.kind, r.pref.target) == c.value and not r.retracted.has_value())
+                    {
+                        r.retracted = said;
+                        any = true;
+                    }
+                if (not any) return answer("rejected: I had no such preference");
                 dirty_ = true;
                 return answer("recorded");
             }

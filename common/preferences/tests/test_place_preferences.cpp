@@ -60,6 +60,27 @@ int main()
     assert(line.contains("room_3 (\"bathroom\")") and line.contains("door_2")); ++checks;
     assert(preferences_line({}, {}).empty()); ++checks;
 
+    // I2 (review): several prefer_room are ONE preference — zero in any preferred room, else the strongest one's precision
+    const std::vector<PlacePreference> pref12{{.kind = Kind::prefer_room, .target = "room_1", .level = Level::dont},
+                                              {.kind = Kind::prefer_room, .target = "room_2", .level = Level::rather}};
+    assert(place_cost_nats(pref12, Place{.room_key = 1}) == 0.f); ++checks;
+    assert(place_cost_nats(pref12, Place{.room_key = 2}) == 0.f); ++checks;
+    assert(place_cost_nats(pref12, Place{.room_key = 3}) == 5.f); ++checks;
+
+    // I1 (review): an offer at a door leads into the room beyond it: an avoided room there costs too
+    assert(place_cost_nats(never3, Place{.room_key = 1, .beyond = {3}}) == 20.f); ++checks;
+    assert(place_cost_nats(never3, Place{.room_key = 1, .beyond = {2}}) == 0.f); ++checks;
+    assert(place_cost_nats(never3, Place{.room_key = 3, .beyond = {3}}) == 20.f); ++checks;   // once, not twice
+
+    // I1: the room beyond a door, from the remembered passages (live door name or passage id; the far side of `near`)
+    struct Pass { std::string id, room_a, room_b; std::optional<std::string> live_door; };
+    const std::vector<Pass> ps{{"p1", "room_1", "room_3", "door_2"}, {"p2", "room_1", "room_2", std::nullopt}};
+    assert((far_room_keys(ps, {"door_2"}, 1) == std::vector<std::uint64_t>{3})); ++checks;
+    assert((far_room_keys(ps, {"door_2"}, 3) == std::vector<std::uint64_t>{1})); ++checks;
+    assert((far_room_keys(ps, {"p2"}, 1) == std::vector<std::uint64_t>{2})); ++checks;
+    assert(far_room_keys(ps, {"door_9"}, 1).empty()); ++checks;
+    assert((far_room_keys(ps, {"door_2"}, std::nullopt) == std::vector<std::uint64_t>{1, 3})); ++checks;   // near unknown: both sides
+
     std::println("test_place_preferences: {} checks passed", checks);
     return 0;
 }

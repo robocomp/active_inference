@@ -12,6 +12,7 @@
  * Header-only, stdlib only, pure (no DSR): the graph reader is preference_graph.h.
  */
 
+#include <algorithm>
 #include <charconv>
 #include <cstdint>
 #include <format>
@@ -139,31 +140,70 @@ struct Place
 {
     std::optional<std::uint64_t> room_key{};
     std::vector<std::string> doors{};
+    std::vector<std::uint64_t> beyond{};   ///< rooms on the far side of those doors: a door's offers lead into them
 };
 
-/// The preferences' cost of ending at `where`, in nats. avoid_room: its precision when the room is the avoided one.
-/// prefer_room: its precision when the room is KNOWN and another one. avoid_door: its precision per matching door.
-/// An unknown room adds nothing (no evidence of where the action ends).
+/// The preferences' cost of ending at `where`, in nats.
+/// avoid_room: its precision when the room is the avoided one, or the avoided room lies beyond a door of the action
+///   (crossing it leads there) — once per preference.
+/// prefer_room: ALL prefer_room preferences are one preference "be in one of these rooms": nothing when the room is
+///   any of them, else the strongest one's precision; nothing when the room is unknown.
+/// avoid_door: its precision per matching door.
 inline float place_cost_nats(std::span<const PlacePreference> prefs, const Place& where)
 {
     float c = 0.f;
+    bool in_preferred = false;
+    float prefer_w = 0.f;
     for (const auto& p : prefs)
     {
         const float w = precision_nats(p.level);
         switch (p.kind)
         {
             case Kind::avoid_room:
-                if (where.room_key.has_value() and room_key_of(p.target) == where.room_key) c += w;
+            {
+                const auto k = room_key_of(p.target);
+                if (not k) break;
+                const bool here = where.room_key == k;
+                const bool ahead = std::ranges::find(where.beyond, *k) != where.beyond.end();
+                if (here or ahead) c += w;
                 break;
+            }
             case Kind::prefer_room:
-                if (where.room_key.has_value() and room_key_of(p.target) != where.room_key) c += w;
+                if (room_key_of(p.target) == where.room_key and where.room_key.has_value()) in_preferred = true;
+                prefer_w = std::max(prefer_w, w);
                 break;
             case Kind::avoid_door:
                 for (const auto& d : where.doors) if (d == p.target) c += w;
                 break;
         }
     }
+    if (where.room_key.has_value() and not in_preferred) c += prefer_w;
     return c;
+}
+
+/// The keys of the rooms beyond `doors` (Place::beyond): for each remembered passage whose live door or id is one of
+/// them, its room that is not `near` (both rooms when `near` is unknown). `Passages`: a range of {id, room_a, room_b,
+/// live_door} — rc::topo::TopoPassageInfo (the LTSM topology).
+template <class Passages>
+std::vector<std::uint64_t> far_room_keys(const Passages& passages, const std::vector<std::string>& doors,
+                                         std::optional<std::uint64_t> near)
+{
+    std::vector<std::uint64_t> out;
+    const auto add = [&](const std::string& room)
+    {
+        const auto k = room_key_of(room);
+        if (k and k != near and std::ranges::find(out, *k) == out.end()) out.push_back(*k);
+    };
+    for (const auto& p : passages)
+    {
+        const bool named = std::ranges::find(doors, p.id) != doors.end()
+                        or (p.live_door and std::ranges::find(doors, *p.live_door) != doors.end());
+        if (not named) continue;
+        add(p.room_a);
+        add(p.room_b);
+    }
+    std::ranges::sort(out);
+    return out;
 }
 
 /// "never go into room_3 (\"bathroom\")" — one preference in words, for the STATE and the chat.

@@ -3,7 +3,8 @@
 #include "../../common/room_resolve/room_resolve.h"   // rc::room::current_room (proto-aware, deterministic)
 #include "controller_stage_timer.h"
 #include "rt_ring.h"
-#include "../../common/preferences/preference_graph.h"   // the person's place preferences (ltom_pref_*)                                  // rc::rt::latest_slot_from_head (cortex head-index decode)
+#include "../../common/preferences/preference_graph.h"   // the person's place preferences (ltom_pref_*)
+#include "../../common/ltsm_topology/topology_decode.h"   // which room lies beyond a door (ltsm_topology)                                  // rc::rt::latest_slot_from_head (cortex head-index decode)
 
 #include <algorithm>
 #include <print>
@@ -300,11 +301,19 @@ void ControllerWorldModel::update_pref_term() const
         affordance_manager_->clear_cost_term("pref");
         return;
     }
+    // A door's offers (approach / open / cross) hang under the door, in the room the robot is in; crossing leads into
+    // the room BEYOND it, which LTSM's remembered topology names (a passage's live door and its two rooms).
+    std::vector<rc::topo::TopoPassageInfo> passages;
+    if (const auto n = graph_->get_node("ltsm_topology"); n.has_value())
+        if (const auto json = graph_->get_attrib_by_name<ltsm_topology_att>(n.value()); json.has_value())
+            if (auto t = rc::topo::decode_topology(json.value()); t.has_value()) passages = std::move(t->passages);
     affordance_manager_->set_cost_term("pref",
-        [prefs = std::move(prefs)](DSR::DSRGraph &G, const DSR::Node &a, const rc::AffordanceManager::Target &)
+        [prefs = std::move(prefs), passages = std::move(passages)](DSR::DSRGraph &G, const DSR::Node &a,
+                                                                   const rc::AffordanceManager::Target &)
         {
-            return rc::pref::place_cost_nats(prefs, rc::pref::Place{.room_key = rc::affordance::target_room_key(G, a),
-                                                                    .doors = rc::affordance::target_doors(G, a)});
+            rc::pref::Place where{.room_key = rc::affordance::target_room_key(G, a), .doors = rc::affordance::target_doors(G, a)};
+            if (not where.doors.empty()) where.beyond = rc::pref::far_room_keys(passages, where.doors, where.room_key);
+            return rc::pref::place_cost_nats(prefs, where);
         });
 }
 

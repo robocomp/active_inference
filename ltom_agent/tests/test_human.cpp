@@ -262,6 +262,20 @@ static void test_session_dropped()
     CHECK(a.size() == 1 and a[0].target == "room_3");
 }
 
+static void test_forget_retracts_every_record_of_the_place()
+{
+    // review I3: "never room_3" (always), then "rather not room_3 for now", then "forget that": the older always one
+    // must not come back when the session ends
+    auto r = repertory();
+    HumanBook b;
+    b.apply(prefers("avoid_room|room_3|never|always", 1), r, 1000);
+    b.apply(prefers("avoid_room|room_3|rather|now", 2), r, 2000);
+    CHECK(b.apply(Claim{ClaimKind::forget, "pref:avoid_room:room_3", 0, "forget that", 3}, r, 3000).text == "recorded");
+    CHECK(b.active_preferences().empty());
+    b.drop_session_preferences();
+    CHECK(b.active_preferences().empty());
+}
+
 int main()
 {
     test_name_is_kept_with_history();
@@ -287,6 +301,7 @@ int main()
     test_later_preference_replaces_earlier();
     test_forget_retracts_preference();
     test_session_dropped();
+    test_forget_retracts_every_record_of_the_place();
     if (failures == 0) std::println("test_human: all passed");
     return failures == 0 ? 0 : 1;
 }

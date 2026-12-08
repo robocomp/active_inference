@@ -663,6 +663,12 @@ int main()
         const auto fix = preference_decision(*cross, never3, names, "find a bottle");
         CHECK(fix.kind == PrefDecision::Kind::fix and fix.text.contains("room_3") and fix.text.contains("route around"));
         CHECK(preference_decision(*elsewhere, never3, names, "find a bottle").kind == PrefDecision::Kind::none);
+        // review I4: a name matches only as a whole word — room_1 is not named by "go to room_10"
+        const std::vector<PlacePreference> never1{{.kind = Kind::avoid_room, .target = "room_1", .level = Level::never}};
+        const auto into1 = parse_planned("mission\n  cross door_1 expect=room_1\n");
+        CHECK(into1 and preference_decision(*into1, never1, {}, "go to room_10").kind == PrefDecision::Kind::fix);
+        CHECK(into1 and preference_decision(*into1, never1, {}, "go to room_1 please").kind == PrefDecision::Kind::ask);
+        CHECK(preference_decision(*cross, never3, {{"room_3", "bath"}}, "clean the bathtub").kind == PrefDecision::Kind::fix);
     }
     std::println("test_mission_plan: {} checks passed{}", checks - failures, failures ? " — FAILURES" : "");
     return failures ? 1 : 0;
