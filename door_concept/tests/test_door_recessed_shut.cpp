@@ -32,6 +32,11 @@
 //       (d_true 0.215) and the flush one (d_true 0). A model that ignored the data (K = 0) must then sit at 0 ± 0; one that over-
 //       states its information (sN small, d̂ not moved) fails it.
 //   (4) existence: L_evidence > 0 and P(exists) >= 0.6 (the live acceptance's bar for door_16) for both doors at every range.
+//   (5) re-review I-3a, PAIRED (stated before its run): the band (3) cannot tell learning from the prior, so at each range the same
+//       scene with the leaf moved 0.215 m must move the posterior the right way: Δ = d_recessed − d_flush > 0. Its significance is
+//       the model's own: z = Δ / sqrt(sN_rec² + sN_flush²) (printed), next to the z the model itself predicts from its shrinkage,
+//       z_model = K_rec·0.215 / sqrt(sN_rec² + sN_flush²). Only Δ > 0 is checked; with K ≈ 0.2–0.3 the model predicts z well below 2,
+//       so no significance level is asserted — the print says how far the data is from it.
 #include <algorithm>
 #include <chrono>
 #include <tuple>
@@ -240,6 +245,15 @@ int main()
         }
         // (2)
         CHECK(rec.phi <= 0.20f);
+        // (5)
+        {
+            const float delta = rec.d - flush.d;
+            const float sd = std::sqrt(rec.d_sd * rec.d_sd + flush.d_sd * flush.d_sd);
+            const float K = std::clamp(1.0f - (rec.d_sd * rec.d_sd) / (rec.d_sd0 * rec.d_sd0), 0.0f, 1.0f);
+            std::print("R {:.1f} paired: Δd = {:+.3f} (sd {:.3f}) z {:.2f}  | model-predicted Δ {:+.3f}, z {:.2f}\n",
+                       range, delta, sd, delta / sd, K * 0.215f, K * 0.215f / sd);
+            CHECK(delta > 0.0f);
+        }
     }
     if (fails == 0) std::print("test_door_recessed_shut: ALL PASS\n");
     else std::print("test_door_recessed_shut: {} FAIL\n", fails);

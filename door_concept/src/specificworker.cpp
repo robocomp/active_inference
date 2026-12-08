@@ -4144,6 +4144,7 @@ void SpecificWorker::enter_room_memory(std::uint64_t room_id, bool first_resolut
         : rc::door::RoomEntryPlan{};
     const bool recalled = plan.recalled;
     recalled_room_id_ = recalled ? room_id : 0;   // remembered looks are offered only in the remembered room
+    notes_topo_wait_room_ = 0;   // DR1: a new visit logs its own wait for ltsm_topology
     recall_names_seen_.clear();      // a recall is evidence about ONE crossing only
     recall_late_names_.clear();
     if (not room.has_value())
