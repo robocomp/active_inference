@@ -2,6 +2,7 @@
  * door_belief.cpp  —  AI2 door belief (single wall-anchored thin panel; state θ=[s,w,h,d] in the wall frame; d = the leaf plane's depth off the wall line, Task 5b).
  */
 
+#include <numeric>
 #include <cstdint>
 #include "door_belief.h"
 #include "door_leaf_channel.h"   // LeafChannel (leaf_mixture)
@@ -1644,28 +1645,52 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
         }
     }
 
-    // ── how many rays discriminate, at the MAP nuisance ──
+    // ── how many rays discriminate, per nuisance cell (DU1 round 2) ──
+    // n_inf sets the frame's evidence weight β = 1/(1 + (n_inf − 1)ρ) (below). It used to be counted at the MAP nuisance cell only.
+    // The slide's posterior is often multimodal (pf2diag_01 door_21: lat 0.05 vs 0.45 m, near-equal), so the argmax — and with it
+    // β, and every leaf decision downstream (swing, hinge) — jumped between modes on last-bit differences (a 1e-7 change in one
+    // float flipped the crossing-back door's swing and left it at P(exists) 0.18). n_inf is counted here for EVERY cell, and the
+    // frame's n_inf is its expectation under the nuisance posterior the frame is scored with (the β-tempered one: see the fixed
+    // point below) — continuous in the data, no argmax. ⚑ Cost: counted only on the cells the tempered posterior weighs.
+    // ninf_cell is filled LAZILY (NaN = not counted yet) by count_ninf, only for the cells the tempered posterior puts mass on.
+    std::vector<double> ninf_cell(static_cast<std::size_t>(NN), std::numeric_limits<double>::quiet_NaN());
+    const auto count_ninf = [&](const std::vector<int>& cells)
     {
-        const float depth = grid(d_lo, d_hi, dn, bd);
-        const float lat   = grid(nz.lat_lo, nz.lat_hi, ln, bl);
-        std::vector<double> vmin(static_cast<std::size_t>(M), std::numeric_limits<double>::infinity());
-        std::vector<double> vmax(static_cast<std::size_t>(M), -std::numeric_limits<double>::infinity());
+        if (cells.empty()) return;
+        const std::size_t C = cells.size();
+        std::vector<double> vmin(C * static_cast<std::size_t>(M), std::numeric_limits<double>::infinity());
+        std::vector<double> vmax(C * static_cast<std::size_t>(M), -std::numeric_limits<double>::infinity());
         for (int k = 0; k < nstep; ++k)
         {
             prepare(k);
-            for (int i = 0; i < M; ++i)
+            for (std::size_t c = 0; c < C; ++c)
             {
-                const double v = ray_term(k, bd, bl, i, depth, lat);
-                vmin[static_cast<std::size_t>(i)] = std::min(vmin[static_cast<std::size_t>(i)], v);
-                vmax[static_cast<std::size_t>(i)] = std::max(vmax[static_cast<std::size_t>(i)], v);
+                const int di = cells[c] / ln, li = cells[c] % ln;
+                const float depth = grid(d_lo, d_hi, dn, di), lat = grid(nz.lat_lo, nz.lat_hi, ln, li);
+                for (int i = 0; i < M; ++i)
+                {
+                    const double v = ray_term(k, di, li, i, depth, lat);
+                    const std::size_t x = c * static_cast<std::size_t>(M) + static_cast<std::size_t>(i);
+                    vmin[x] = std::min(vmin[x], v);
+                    vmax[x] = std::max(vmax[x], v);
+                }
             }
         }
-        double n_inf = 0.0;
-        for (int i = 0; i < M; ++i)
-            n_inf += 1.0 - std::exp(-(vmax[static_cast<std::size_t>(i)] - vmin[static_cast<std::size_t>(i)]));
-        out.n_inf = static_cast<float>(n_inf);
-        out.lat_map = lat;
-        out.depth_map = depth;
+        for (std::size_t c = 0; c < C; ++c)
+        {
+            double nc = 0.0;
+            for (int i = 0; i < M; ++i)
+            {
+                const std::size_t x = c * static_cast<std::size_t>(M) + static_cast<std::size_t>(i);
+                nc += 1.0 - std::exp(-(vmax[x] - vmin[x]));
+            }
+            ninf_cell[static_cast<std::size_t>(cells[c])] = nc;
+        }
+    };
+    count_ninf({bd * ln + bl});
+    {
+        out.lat_map = grid(nz.lat_lo, nz.lat_hi, ln, bl);   // the MAP cell, reported (diagnostics); it no longer weighs the frame
+        out.depth_map = grid(d_lo, d_hi, dn, bd);
     }
 
     // ── the common mode: rho from the nuisance grid's own quantisation, unless overridden ──
@@ -1678,7 +1703,53 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
         rho = sc2 / (sc2 + sigma * sigma);
     }
     out.rho  = rho;
-    out.beta = 1.0f / (1.0f + std::max(0.0f, out.n_inf - 1.0f) * rho);
+    // DU1 round 2: β and n_inf are ONE fixed point. The frame is scored under the β-tempered nuisance posterior
+    // p_β(d, l) ∝ Σ_{k believed} exp(β·ll_k(d, l)) · prior(d, l); n_inf = E_{p_β}[n_inf(d, l)]; β = 1/(1 + (n_inf − 1)ρ).
+    // Iterated from the MAP cell's count. ⚑ kBetaIters is a compute bound (the map is a contraction in practice: |Δβ| < 1e-6 in a
+    // few steps on the tape); the iteration stops early once β stops moving at float resolution.
+    {
+        constexpr int kBetaIters = 20;
+        const auto lpc = [&](int j) { return lprior[static_cast<std::size_t>(j % ln)] + dprior[static_cast<std::size_t>(j / ln)]; };
+        double n_inf = ninf_cell[static_cast<std::size_t>(bd * ln + bl)];
+        double beta_it = 1.0 / (1.0 + std::max(0.0, n_inf - 1.0) * double(rho));
+        std::vector<double> lw(static_cast<std::size_t>(NN));
+        for (int it = 0; it < kBetaIters; ++it)
+        {
+            double lwmax = -std::numeric_limits<double>::infinity();
+            for (int j = 0; j < NN; ++j)
+            {
+                double b = -std::numeric_limits<double>::infinity();
+                for (int k = 0; k < nstep; ++k) b = std::max(b, beta_it * ll[static_cast<std::size_t>(k) * NN + j]);
+                double acc = 0.0;
+                for (int k = 0; k < nstep; ++k) acc += std::exp(beta_it * ll[static_cast<std::size_t>(k) * NN + j] - b);
+                lw[static_cast<std::size_t>(j)] = b + std::log(acc) + lpc(j);
+                lwmax = std::max(lwmax, lw[static_cast<std::size_t>(j)]);
+            }
+            // ⚑ Numerical truncation (not a model level): a cell whose posterior weight is below kNinfWeightTol of the MAP's is
+            //   not counted (its n_inf ∈ [0, M] then moves E by < kNinfWeightTol·M·NN / Z, far below one ray).
+            constexpr double kNinfWeightTol = 1e-9;
+            std::vector<int> need;
+            for (int j = 0; j < NN; ++j)
+                if (lw[static_cast<std::size_t>(j)] - lwmax > std::log(kNinfWeightTol) and std::isnan(ninf_cell[static_cast<std::size_t>(j)]))
+                    need.push_back(j);
+            count_ninf(need);
+            double Z = 0.0, E = 0.0;
+            for (int j = 0; j < NN; ++j)
+            {
+                if (std::isnan(ninf_cell[static_cast<std::size_t>(j)])) continue;
+                const double w = std::exp(lw[static_cast<std::size_t>(j)] - lwmax);
+                Z += w; E += w * ninf_cell[static_cast<std::size_t>(j)];
+            }
+            if (not (Z > 0.0) or not std::isfinite(E)) break;
+            n_inf = E / Z;
+            const double nb = 1.0 / (1.0 + std::max(0.0, n_inf - 1.0) * double(rho));
+            const bool done = std::abs(nb - beta_it) <= 1e-6 * beta_it;
+            beta_it = nb;
+            if (done) break;
+        }
+        out.n_inf = static_cast<float>(n_inf);
+        out.beta = static_cast<float>(beta_it);
+    }
     const double beta = out.beta;
 
     // ── power likelihood, then marginalise the nuisances (log-mean-exp, uniform prior over the grid) ──

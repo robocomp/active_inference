@@ -364,14 +364,25 @@ public:
         Sigma_ = An.topLeftCorner<N, N>();
         c = An.block<N, 1>(0, N);
         Pb = std::max(0.f, An(N, N));
-        // DU1: the volatility weighs the LiDAR's along-wall evidence on s too: z = s + b with b marginalised at its prior
-        // (variance Pb₀ + R on s), tempered by the association weight β (a power likelihood, the PDA's own discount).
-        const double Rs = double(std::max(0.f, R)) + double(A(N, N));
-        if (Rs > 0.0)
+        // DU1 round 2: the volatility weighs the LiDAR's along-wall evidence JOINTLY with the offset b. z = s + b, and b is
+        // correlated with θ (c), so the measurement's factor on θ is the joint's marginal: conditioning b on θ,
+        //   E[b | θ] = b̄ + gᵀ(θ − θ̄), g = Σ⁻¹c,   Var[b | θ] = Pb − cᵀΣ⁻¹c,
+        // hence z | θ ~ N(z̄ + hᵀ(θ − θ̄), V), h = e_s + g, V = R + Pb − cᵀΣ⁻¹c, and the factor is (β·hhᵀ/V, β·h·ν/V)
+        // (β the PDA's association weight as a power likelihood). Marginalising b at its prior instead (the round-0 form, V = R +
+        // Pb, h = e_s) ignored that part of the innovation is b's, already shared with θ through c.
         {
-            Eigen::Matrix4d L = Eigen::Matrix4d::Zero(); Eigen::Vector4d eta = Eigen::Vector4d::Zero();
-            L(0, 0) = double(bw) / Rs; eta(0) = double(bw) * double(nu) / Rs;
-            finish_measurement(x0, P0, L, eta);
+            const Eigen::Matrix4d Sd = P0.cast<double>();
+            const Eigen::Vector4d cd = A.block<N, 1>(0, N).cast<double>();
+            const Eigen::LDLT<Eigen::Matrix4d> ldlt(Sd);
+            const Eigen::Vector4d g = (ldlt.info() == Eigen::Success) ? Eigen::Vector4d(ldlt.solve(cd)) : Eigen::Vector4d::Zero();
+            const double V = double(std::max(0.f, R)) + std::max(0.0, double(A(N, N)) - cd.dot(g));
+            if (V > 0.0 and g.allFinite())
+            {
+                Eigen::Vector4d h = g; h(0) += 1.0;
+                const Eigen::Matrix4d L = double(bw) * h * h.transpose() / V;
+                const Eigen::Vector4d eta = double(bw) * h * double(nu) / V;
+                finish_measurement(x0, P0, L, eta);
+            }
         }
     }
 
