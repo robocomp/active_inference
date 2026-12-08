@@ -44,7 +44,7 @@ public:
 class SimBatterySource final : public BatterySource
 {
 public:
-    SimBatterySource(const SimTruth& t, const Pad& pad) : sim_(t), pad_(pad) {}
+    SimBatterySource(const SimTruth& t, const Pad& pad, double ttg_tau_s = 300.0) : sim_(t, ttg_tau_s), pad_(pad) {}
 
     std::string_view name() const override { return "sim"; }
 

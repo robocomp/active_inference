@@ -131,6 +131,7 @@ subtrees = ["Shadow"]
 #         "real" = stub: no readout exists yet, logs once and writes NOTHING (no fake numbers); "off".
 source = "sim"
 publish_period_ms = 1000
+ttg_average_s = 300        # battery_TTG divides by the drain averaged over ~this many seconds (battery_P stays instantaneous)
 # ── SIMULATOR TRUTH ── what a later drain learner must recover from the published trace. Never published,
 # never read by any belief. Derivation of every value: src/battery_sim.h (Shadow, 2 kWh LiPo, 48 V base).
 #   P_drain = sim_p_idle_w + sim_k_v_w_per_mps·|v| + sim_k_w_w_per_radps·|ω| + sim_p_core_w·busy_cores

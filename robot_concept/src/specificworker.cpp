@@ -37,6 +37,7 @@
 #include <dsr/gui/viewers/graph_viewer/graph_viewer.h>
 #include "media_stream_viewers.h"
 #include "graph_attr_viewers.h"
+#include "battery_viewer.h"
 #include "graph_safe.h"   // rc::safe_update_node — guard update_node against exceptions
 #include <QTimer>
 #include <QLabel>
@@ -1910,6 +1911,11 @@ void SpecificWorker::open_stream_viewer(std::uint64_t node_id, const std::string
 	{
 		// Data lives in the graph node (delimiting_polygon_x/y), not the media plane → read from G.
 		viewer = new rc::viewers::RoomPolygonViewer(G, node_id, "room — delimiting polygon (graph)");
+	}
+	else if (type == "battery")
+	{
+		// battery_* attributes written by this agent (specificworker_battery.cpp) → drawn battery + values.
+		viewer = new rc::viewers::BatteryNodeViewer(G, node_id, "battery — state (graph)");
 	}
 	else if (type == "robot")
 	{

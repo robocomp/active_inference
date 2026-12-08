@@ -9,7 +9,7 @@
 //                  written (100·percentage), kept so existing readers do not change.
 //   battery_V      pack voltage, V          battery_A   current, A (+ discharging, − charging)
 //   battery_P      drain power, W (what the robot draws; not net of the charger)
-//   battery_TTG    time to empty at the current drain, s (−1 = no drain)
+//   battery_TTG    time to empty at the drain averaged over [Battery] ttg_average_s, s (−1 = no drain)
 //   battery_charging / battery_source  — NEW, present only once cortex carries them
 //                  (RC_HAVE_BATTERY_ATTRS, detected by src/CMakeLists.txt).
 // battery_CE is NOT written: its meaning is undocumented in cortex and no producer or consumer uses it.
@@ -29,6 +29,8 @@ void SpecificWorker::init_battery()
 	std::string source = "sim";
 	cfgr.opt("Battery.source", source, "battery readout: sim (Webots simulator in this agent) | real (stub, publishes nothing) | off");
 	cfgr.opt("Battery.publish_period_ms", battery_publish_period_ms_, "period of the battery node attribute writes (ms)");
+	double ttg_tau_s = 300.0;
+	cfgr.opt("Battery.ttg_average_s", ttg_tau_s, "time constant (s) of the drain average that battery_TTG divides by; battery_P stays instantaneous");
 
 	// SIMULATOR TRUTH. Read here and handed to the simulator only; never published (see battery_sim.h).
 	rc::battery::SimTruth t;
@@ -49,7 +51,7 @@ void SpecificWorker::init_battery()
 	cfgr.opt("Battery.sim_pad_size_y", pad.size_y, "charger contact pad physical length along its y (m)");
 
 	if (source == "sim")
-		battery_ = std::make_unique<rc::battery::SimBatterySource>(t, pad);
+		battery_ = std::make_unique<rc::battery::SimBatterySource>(t, pad, ttg_tau_s);
 	else if (source == "real")
 		battery_ = std::make_unique<rc::battery::RealBatterySource>();
 	else if (source != "off")
