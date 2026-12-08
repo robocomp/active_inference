@@ -14,6 +14,7 @@
 #include <vector>
 #include "../../common/concept_manifest/shape_parts.h"
 #include "../../common/concept_manifest/layer_spread.h"
+#include "../../common/concept_manifest/size_mixture.h"
 #include "../../common/capture_clock/capture_clock.h"   // rc::capture::LookAcf (ET1)
 
 class ConfigLoader;   // RoboComp config façade (defined in genericworker.h)
@@ -104,6 +105,9 @@ struct CountableConfig
     bool solid_parts = false;                           // [shape] solid = "parts": the parts ARE the model's solid (K2a)
     std::vector<rc::manifest::ShapeProportion> shape_proportions;   // [[shape.proportion]]: the class proportions (K2a-L)
     bool shape_symmetric = false;                       // [shape] symmetry = "c2v": no front, no labelled sides (K2c, a table)
+    // TB1: the manifest's [[prior.size_mixture]] expanded over (H, w, h) (swap images included for a c2v class); empty = the class
+    // size prior is the single Gaussian of AI2Prior{Footprint,Depth,Height}{M,Std}. When present those keys MUST be its moments.
+    std::vector<rc::manifest::SizeComponent> size_mixture;
     // Δ per DOF (cx, cy, H, w, h, yaw), the manifest's [shape].layer_spread_m (spec shared-engine G4): the class's layer
     // spread, the persistent path's shape latent (marginal Δ²/12, ρ = 1). Absent ⇒ zeros (no layering declared, said so).
     std::array<float, 6> layer_spread_m{};

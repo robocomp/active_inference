@@ -58,7 +58,11 @@ struct Table
     bool has_panel() const { return panel_h_m > 0.0f; }
     bool model_uses_parts() const { return solid_is_parts and not parts.empty(); }
     // The number of convex boxes in the MODEL's solid (the SDF / beam union). 1 ⇔ the solid is one convex box.
-    int  n_model_boxes() const { return (model_uses_parts() ? int(parts.size()) : 1) + (has_panel() ? 1 : 0); }
+    int  n_model_boxes() const
+    {
+        if (not model_uses_parts()) return 1 + (has_panel() ? 1 : 0);
+        return int(std::ranges::count_if(parts, [](const rc::manifest::ShapePart& P) { return not P.region; })) + (has_panel() ? 1 : 0);
+    }
 };
 
 // Box SDF given the point's distances-to-face along each axis (|local| − half extent).
@@ -101,8 +105,9 @@ inline float part_sdf(const Local& q, const rc::manifest::ShapePart& P, float w,
     const float dz = H - z0;
     const float za = z0 + T.z0_of(P) * dz, zb = z0 + T.z1_of(P) * dz;
     const float zc = 0.5f * (za + zb), hz = 0.5f * (zb - za);
-    return box_sdf(std::abs(q.lx - P.x_f * w) - 0.5f * (P.w_f * w), std::abs(q.ly - P.y_f * h) - 0.5f * (P.h_f * h),
-                   std::abs(q.z - zc) - hz);
+    const float d = box_sdf(std::abs(q.lx - P.x_f * w) - 0.5f * (P.w_f * w), std::abs(q.ly - P.y_f * h) - 0.5f * (P.h_f * h),
+                            std::abs(q.z - zc) - hz);
+    return P.region ? std::max(d, 0.0f) : d;   // TB1: a support region explains a point anywhere inside it (distance 0)
 }
 // The model solid's SDF: min over its boxes (the union).
 template <class Span>
@@ -199,7 +204,10 @@ std::vector<rc::ai::beam::BeamPart> beam_parts(double cx, double cy, double H, d
     std::vector<rc::ai::beam::BeamPart> out;
     out.reserve(std::size_t(T.n_model_boxes()));
     if (T.model_uses_parts())
-        for (const auto& S : T.parts) out.push_back(shape_beam_part(S, cx, cy, H, w, h, yaw, span, T));
+    {
+        for (const auto& S : T.parts)
+            if (not S.region) out.push_back(shape_beam_part(S, cx, cy, H, w, h, yaw, span, T));   // TB1: a region claims no solid
+    }
     else out.push_back(envelope_beam_part(cx, cy, H, w, h, yaw, span));
     if (T.has_panel()) out.push_back(panel_beam_part(cx, cy, w, h, yaw, T));
     return out;
@@ -215,7 +223,8 @@ inline std::vector<rc::exist::BoxPart> carve_parts(float w, float h, float H, co
     const float dz = H - z0;
     if (T.parts.empty()) out.push_back({0.0f, 0.0f, w, h, z0, H});
     for (const auto& p : T.parts)
-        out.push_back({p.x_f * w, p.y_f * h, p.w_f * w, p.h_f * h, z0 + T.z0_of(p) * dz, z0 + T.z1_of(p) * dz});
+        if (not p.region)   // TB1: a support region claims no solid: nothing to carve
+            out.push_back({p.x_f * w, p.y_f * h, p.w_f * w, p.h_f * h, z0 + T.z0_of(p) * dz, z0 + T.z1_of(p) * dz});
     if (T.has_panel())
     {
         const float t = std::min(T.panel_t_m, h);

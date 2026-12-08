@@ -69,7 +69,10 @@ template <class V> void fields(V& v, rc::manifest::ShapePart& x)
 {
     v("name", x.name); v("x_f", x.x_f); v("y_f", x.y_f); v("w_f", x.w_f); v("h_f", x.h_f); v("z0_f", x.z0_f); v("z1_f", x.z1_f);
     v("z0_ref", x.z0_ref); v("z1_ref", x.z1_ref); v("z0_off", x.z0_off); v("z1_off", x.z1_off);
+    v("region", x.region);   // TB1 (an older dump lacks it: a solid part, as it was)
 }
+template <class V> void fields(V& v, rc::manifest::SizeComponent& x)
+{ v("weight", x.weight); v("mean", x.mean); v("std", x.std); }
 template <class V> void fields(V& v, rc::manifest::ShapeProportion& x)
 { v("name", x.name); v("lo", x.lo); v("hi", x.hi); v("source", x.source); }
 
@@ -81,6 +84,7 @@ template <class V> void fields(V& v, CountableBeliefParams& x)
     v("prior_footprint_m", x.prior_footprint_m); v("prior_footprint_std", x.prior_footprint_std); v("prior_depth_std", x.prior_depth_std);
     v("vertical_extent_m", x.vertical_extent_m);
     v("shape_parts", x.shape_parts); v("solid_parts", x.solid_parts); v("shape_proportions", x.shape_proportions);
+    v("size_mixture", x.size_mixture);   // TB1 (an older dump lacks it: the single Gaussian size prior, as it was)
     v("prior_depth_m", x.prior_depth_m); v("prior_height_m", x.prior_height_m); v("prior_height_std", x.prior_height_std);
     v("depth_unobs_precision", x.depth_unobs_precision); v("depth_obs_band_m", x.depth_obs_band_m);
     v("headboard_h_m", x.headboard_h_m); v("headboard_t_m", x.headboard_t_m);

@@ -14,6 +14,8 @@
 #include "../../common/config_report/config_read.h"   // rc::cfg::Reader (SHARED)
 
 #include <algorithm>
+#include <array>
+#include <utility>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -614,6 +616,42 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     out.existence_verify_gain         = getf("Model.ExistenceVerifyGain", 5.0f,
             "epistemic gain (nats) a wants_verification bed gets, so the");
 
+    try
+    {   // TB1: the class size prior as a mixture over furniture types ([[prior.size_mixture]], common/concept_manifest/size_mixture.h).
+        // The engine enters the class prior as the Gaussian N(μ̄, Σ̄) of the AI2Prior* keys and the model corrects it into the mixture
+        // on that first update, so those keys MUST be the mixture's own moments (else the correction would not cancel the Gaussian),
+        // and no component may be broader than them on any coordinate (else the correction's GN information goes negative there and
+        // the LM damping on it, diag W, is ill-posed). Well-posedness checks, not tuning thresholds.
+        const auto types = rc::manifest::load_size_mixture(manifest_path);
+        if (not types.empty())
+        {
+            out.size_mixture = rc::manifest::expand_swap(types, out.shape_symmetric);
+            const auto mo = rc::manifest::moments(out.size_mixture);
+            const float dm = out.ai2_prior_depth_m > 0.0f ? out.ai2_prior_depth_m : out.ai2_prior_footprint_m;
+            const float ds = out.ai2_prior_depth_std > 0.0f ? out.ai2_prior_depth_std : out.ai2_prior_footprint_std;
+            const std::array<std::pair<const char*, std::pair<float, double>>, 6> keys{{
+                {"Model.AI2PriorHeightM", {out.ai2_prior_height_m, mo.mean[0]}}, {"Model.AI2PriorHeightStd", {out.ai2_prior_height_std, mo.std[0]}},
+                {"Model.AI2PriorFootprintM", {out.ai2_prior_footprint_m, mo.mean[1]}}, {"Model.AI2PriorFootprintStd", {out.ai2_prior_footprint_std, mo.std[1]}},
+                {"Model.AI2PriorDepthM", {dm, mo.mean[2]}}, {"Model.AI2PriorDepthStd", {ds, mo.std[2]}}}};
+            for (const auto& [k, v] : keys)   // the config prints 4 decimals: equal to the moment within 5e-4
+                if (std::abs(double(v.first) - v.second) > 5e-4)
+                    throw std::runtime_error(std::format("{}: {} = {} but the [[prior.size_mixture]] moment is {:.4f} — the class prior's "
+                                                         "Gaussian must be the mixture's moments", manifest_path, k, v.first, v.second));
+            for (const auto& c : out.size_mixture)
+                for (std::size_t i = 0; i < 3; ++i)
+                    if (c.std[i] > mo.std[i])
+                        throw std::runtime_error(std::format("{}: a [[prior.size_mixture]] component's std {} exceeds the mixture's own {:.4f} "
+                                                             "on coordinate {} of (H, w, h)", manifest_path, c.std[i], mo.std[i], i));
+            std::print("[manifest] {} size prior: a mixture of {} type(s){} = {} component(s) over (H, w, h); moments H {:.3f} ± {:.3f}, "
+                       "w {:.3f} ± {:.3f}, h {:.3f} ± {:.3f}\n", out.concept_class, types.size(),
+                       out.shape_symmetric ? " × the w↔h swap" : "", out.size_mixture.size(), mo.mean[0], mo.std[0], mo.mean[1],
+                       mo.std[1], mo.mean[2], mo.std[2]);
+        }
+    }
+    catch (const std::exception& e)
+    {
+        throw CountableConfigError(std::format("{}: ★ {} — refusing to start\n", out.agent_name, e.what()));
+    }
     if (out.shape_symmetric)
         if (const std::string v = symmetric_config_violation(out); not v.empty())
             throw CountableConfigError(std::format("{}: ★ {} declares [shape] symmetry = \"c2v\" but {} — a term that is not invariant "

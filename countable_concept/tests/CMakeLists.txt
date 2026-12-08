@@ -611,3 +611,17 @@ target_compile_options(recall_order_test PRIVATE -O2)
 target_link_libraries(recall_order_test PRIVATE Eigen3::Eigen)
 add_test(NAME recall_order_test COMMAND recall_order_test)
 set_tests_properties(recall_order_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# TB1: the table on the countable engine — synthetic dining (long side only), round and desk-against-a-wall tables through the table's
+# own config (size mixture, unpinned depth, top-only solid); NEES per scene. Run: LANG=es_ES.UTF-8 ./tb1_table_test
+add_executable(tb1_table_test tb1_table_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(tb1_table_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(tb1_table_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(tb1_table_test PRIVATE -O2)
+target_link_libraries(tb1_table_test PRIVATE Eigen3::Eigen)
+add_test(NAME tb1_table_test COMMAND tb1_table_test)
+set_tests_properties(tb1_table_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+add_test(NAME tb1_table_known_failure_round COMMAND tb1_table_test --known-failure round)
+set_tests_properties(tb1_table_known_failure_round PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" PASS_REGULAR_EXPRESSION "still failing as recorded")

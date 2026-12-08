@@ -60,6 +60,8 @@ static CountableBeliefParams params(const std::string& dir)
     p.shape_parts = c.shape_parts; p.solid_parts = c.solid_parts; p.shape_proportions = c.shape_proportions;
     p.layer_spread_m = c.layer_spread_m;
     p.persistent = c.lidar_measures_on_gated;
+    p.size_mixture = c.size_mixture;                             // TB1 (as the fitter maps them)
+    p.depth_unobs_precision = c.ai2_depth_unobs_precision;
     p.beam = rc::test::test_beam_config();
     (void)dir;
     return p;
@@ -95,7 +97,7 @@ int main(int argc, char** argv)
     std::setlocale(LC_ALL, "");
     if (argc < 2) { std::printf("usage: %s MANIFEST_DIR\n", argv[0]); return 2; }
     const CountableBeliefParams p = params(argv[1]);
-    CHECK(p.shape_parts.size() == 5 and p.solid_parts and p.shape_proportions.size() == 1 and p.persistent and p.symmetric);
+    CHECK(p.shape_parts.size() == 2 and p.solid_parts and p.shape_proportions.size() == 1 and p.persistent and p.symmetric);
 
     CountableBelief b(CountableBeliefState{tx + 0.03f, ty - 0.02f, 0.72f, 1.55f, 0.88f, 0.0f}, p);
     CHECK(b.uses_q());   // the parts on the top_under proportion: the EngineQ instantiation

@@ -851,6 +851,25 @@ void CountableEngineModel::accumulate_camera_extra(const State& s, const Frame& 
 void CountableEngineModel::accumulate_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
 {
     b->accumulate_short_height(s, Id, bd, /*fixed_precision*/ true, E);
+    // TB1: the class size MIXTURE (common/concept_manifest/size_mixture.h), on the update that enters the class prior only — the
+    // engine's first update (persistent_engine.h: x̄ = class_prior_mean, P̄ = prior_cov_diag, counted once). That Gaussian's
+    // (H, w, h) block is the mixture's moments (the config loader requires it), and this term is −log mix + log N(μ̄, Σ̄): the first
+    // update's prior on the size IS the mixture. Its information enters P (θ-only, absorbed); after that update it is never
+    // re-entered, and a recalled posterior (first_update_done set) never sees it. A class prior, so off in the likelihood-only
+    // size summary (size_prior_off_).
+    const auto& P = b->params_;
+    if (P.size_mixture.empty() or b->size_prior_off_ or b->first_update_done()) return;
+    const std::array<double, 3> z{double(s.H), double(s.w), double(s.h)};
+    const std::array<double, 3> mu{double(P.prior_height_m), double(P.prior_footprint_m), double(P.depth_mean())};
+    const std::array<double, 3> sd{double(P.prior_height_std), double(P.prior_footprint_std), double(P.depth_std())};
+    const auto c = rc::manifest::size_mixture_correction(P.size_mixture, z, mu, sd);
+    constexpr std::array<int, 3> idx{2, 3, 4};   // (H, w, h) in θ = (cx, cy, H, w, h, yaw)
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+        Id(idx[i], idx[i]) += float(c.info[i]);
+        bd(idx[i]) -= float(c.grad[i]);
+    }
+    if (E) *E += c.energy;
 }
 
 // WD3 fix round 1 (review I2): the room axis (once per anchor, T6-1, on an admissible camera frame), as the engine's axis channel —

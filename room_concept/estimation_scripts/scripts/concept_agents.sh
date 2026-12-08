@@ -14,15 +14,15 @@
 # WHICH BINARY (shared-engine part 1, final fix wave 2026-11-26) — two switches, OPT-IN to the countable engine per class:
 #   * nightstand, bed, toilet: bin/<agent> IS a link to countable_concept (they have no legacy binary) -> countable, always.
 #   * chair, table, hood, refrigerator: have BOTH a legacy bin/<agent> and a countable link <agent>/countable/<agent>.
-#     DEFAULT = LEGACY (bin/<agent> + etc/config.toml) for chair and table; COUNTABLE for hood and refrigerator (WD3 fix round 2,
+#     DEFAULT = LEGACY (bin/<agent> + etc/config.toml) for chair; COUNTABLE for hood, refrigerator and table (WD3 fix round 2,
 #     controller ruling 2026-12-05: their countable.toml is the configuration batch 1 was graded with, and the legacy HoodBelief /
-#     RefrigeratorBelief still carry the retired wall-parallel yaw term — kept there with a loud startup notice, no longer default).
+#     RefrigeratorBelief still carry the retired wall-parallel yaw term — kept there with a loud startup notice, no longer default;
+#     TB1 2026-12-08: the table joins them — swap-mixture size prior, unpinned depth, top-only solid + base support region, see
+#     table_concept/countable/README.md). LEGACY_AGENTS=table_concept is the way back to the legacy table.
 #     The default applies only when COUNTABLE_AGENTS is UNSET; an explicit COUNTABLE_AGENTS (even empty) replaces it.
 #     COUNTABLE_AGENTS="chair_concept hood_concept refrigerator_concept" turns a class onto its countable link
 #     (<agent>/countable/<agent> + etc/countable.toml), where that link exists in the checkout.
 #     LEGACY_AGENTS="…" is an OVERRIDE: a class it names runs legacy even if COUNTABLE_AGENTS also names it.
-#   * table_concept: the countable table is CUT from part 1 (K2c live: table_2 d² 263; see table_concept/countable/README.md).
-#     COUNTABLE_AGENTS naming it is refused loudly and the legacy table runs.
 #   agents.txt records which binary each agent ran.
 # Binary: $WT/<agent>/bin/<agent> when present (default WT = the phase0 worktree), else the main checkout's; a SYMLINK there
 # (a countable class) pins the agent to the worktree — a dangling one is reported and skipped, never replaced by main's.
@@ -34,7 +34,7 @@ B=/home/pbustos/robocomp/components/active_inference
 # overrode this default — objects_live1 ran with NO concept agent ("NO BINARY … skipped") and nobody saw them.
 WT=${CONCEPT_WT:-/home/pbustos/robocomp/components/active_inference.worktrees/phase0}
 CONCEPT_AGENTS=${CONCEPT_AGENTS:-"chair_concept table_concept bottle_concept hood_concept refrigerator_concept cabinet_concept nightstand_concept bed_concept toilet_concept"}
-COUNTABLE_AGENTS=${COUNTABLE_AGENTS-"hood_concept refrigerator_concept"}   # WD3 fix round 2: hood + fridge default to countable (see above)
+COUNTABLE_AGENTS=${COUNTABLE_AGENTS-"hood_concept refrigerator_concept table_concept"}   # WD3 fix round 2 + TB1: default countable (see above)
 ALL="$CONCEPT_AGENTS"; [ -n "$LTOM" ] && ALL="$ALL ltom_agent"
 comm_of() { echo "${1:0:15}"; }   # the kernel's process name is the first 15 characters (pgrep/pkill -x match it)
 
@@ -43,9 +43,6 @@ in_list() { [[ " $2 " == *" $1 "* ]]; }   # in_list <word> "<list>"
 resolve() {
   local a=$1 r l c
   exe=""; cfg=""; src=""; mode=none
-  if [ $a = table_concept ] && in_list $a "$COUNTABLE_AGENTS" && ! in_list $a "$LEGACY_AGENTS"; then
-    echo "$a: COUNTABLE_AGENTS names the table, but the countable table is CUT from part 1 (K2c live d² 263) — running LEGACY" >&2
-  fi
   # countable classes (nightstand, bed, toilet): bin/<a> is a SYMLINK to countable_concept/bin/countable_concept. Execute the LINK
   # path (never its target) so comm = <a> and pgrep -x stays per class. A link in a checkout decides for that checkout: a
   # dangling worktree link means countable_concept is not built THERE, and falling back to main's binary would silently run
@@ -54,8 +51,8 @@ resolve() {
     l=$r/$a/bin/$a; c=$r/$a/etc/config.toml
     # K1/K2b (shared-engine): an agent that ALSO has a legacy binary (chair, hood, refrigerator) runs as a countable class through
     # <a>/countable/<a> (a link to countable_concept, same basename so comm stays <a>) with <a>/etc/countable.toml ONLY when
-    # COUNTABLE_AGENTS names it and LEGACY_AGENTS does not; otherwise its own bin/<a> and etc/config.toml. Never the table.
-    if [ $a != table_concept ] && in_list $a "$COUNTABLE_AGENTS" && ! in_list $a "$LEGACY_AGENTS"; then
+    # COUNTABLE_AGENTS names it and LEGACY_AGENTS does not; otherwise its own bin/<a> and etc/config.toml.
+    if in_list $a "$COUNTABLE_AGENTS" && ! in_list $a "$LEGACY_AGENTS"; then
       if [ -L "$r/$a/countable/$a" ] && [ -f "$r/$a/etc/countable.toml" ]; then
         l=$r/$a/countable/$a; c=$r/$a/etc/countable.toml
       elif [ -x "$l" ] || [ -L "$l" ]; then

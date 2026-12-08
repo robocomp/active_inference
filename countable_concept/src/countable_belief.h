@@ -33,6 +33,7 @@
 #include "countable_vertical_span.h"                      // where the box stands: floor-anchored [0,H] or hanging [H−e,H]
 #include "../../common/ai_belief/parts_geometry.h"       // the solid from the manifest's one parts table (K2a)
 #include "../../common/concept_manifest/shape_parts.h"   // rc::manifest::ShapePart
+#include "../../common/concept_manifest/size_mixture_math.h"   // rc::manifest::SizeComponent (TB1)
 #include "../../common/ai_belief/recursive_laplace.h"   // shared predict/MAP/Woodbury engine
 #include "../../common/ai_belief/lidar_ray_factor.h"     // shared YOLO-independent LiDAR first-hit factor
 #include "../../common/ai_belief/persistent_update.h"    // persistent shared-error latents (lidar-measures §7c.2)
@@ -218,6 +219,10 @@ struct CountableBeliefParams
     // K2a-L: the class PROPORTIONS the rows may name ([[shape.proportion]]): each a ρ = 1 latent of the engine (mean the
     // midpoint, variance Δ²/12). At most CountableEngineModel::kProportions; none ⇒ the latent stays exactly 0 (Δ = 0).
     std::vector<rc::manifest::ShapeProportion> shape_proportions;
+    // TB1: the class size prior as a MIXTURE over (H, w, h) (common/concept_manifest/size_mixture.h); empty = the single Gaussian
+    // above. Persistent path only: it corrects the first update's Gaussian class prior N(μ̄, Σ̄) — whose (H, w, h) moments are the
+    // mixture's — into the mixture itself (CountableEngineModel::accumulate_extra), counted once.
+    std::vector<rc::manifest::SizeComponent> size_mixture;
     rc::ai::parts::Table parts_table() const
     { return {std::span<const rc::manifest::ShapePart>(shape_parts), solid_parts, headboard_h_m, headboard_t_m}; }
 

@@ -101,18 +101,21 @@ int main()
                     c->shape_proportions.empty() ? "-" : c->shape_proportions[0].name.c_str(), c->ai2_prior_height_m);
     }
     else CHECK(false);
-    // K2c: the table, floor-anchored, top + four legs on the top_under proportion, symmetry c2v (every term invariant)
+    // K2c: the table, floor-anchored, symmetry c2v (every term invariant). TB1: the top + the base support region on the top_under
+    // proportion, and the size prior as a type × swap mixture whose moments the Gaussian keys must equal
     if (const auto c = load("table", "etc/countable.toml"); c)
     {
         CHECK(c->concept_class == "table" and c->agent_name == "table_concept");
         CHECK(c->vertical_extent_m <= 0.0f);
-        CHECK(c->solid_parts and c->shape_parts.size() == 5 and c->shape_proportions.size() == 1 and c->shape_symmetric);
+        CHECK(c->solid_parts and c->shape_parts.size() == 2 and c->shape_proportions.size() == 1 and c->shape_symmetric);
+        CHECK(c->shape_parts.size() == 2 and not c->shape_parts[0].region and c->shape_parts[1].region);
+        CHECK(c->size_mixture.size() == 8 and near(c->ai2_depth_unobs_precision, 0.0f));   // 4 types × the w ↔ h swap; depth unpinned
         if (c->shape_proportions.size() == 1)
             CHECK(c->shape_proportions[0].name == "top_under" and near(c->shape_proportions[0].lo, 0.883f) and near(c->shape_proportions[0].hi, 0.975f));
-        // θ.w, θ.h: the top's extents, ONE unlabelled distribution (uniform 0.457–2.438 m); H uniform 0.381–0.762 m
-        CHECK(near(c->ai2_prior_footprint_m, 1.448f) and near(c->ai2_prior_footprint_std, 0.572f));
-        CHECK(near(c->ai2_prior_depth_m, 1.448f) and near(c->ai2_prior_depth_std, 0.572f));
-        CHECK(near(c->ai2_prior_height_m, 0.572f) and near(c->ai2_prior_height_std, 0.110f));
+        // θ.w, θ.h, H: the mixture's moments (tools/tb1_table_size_mixture.py)
+        CHECK(near(c->ai2_prior_footprint_m, 0.9972f) and near(c->ai2_prior_footprint_std, 0.4209f));
+        CHECK(near(c->ai2_prior_depth_m, 0.9972f) and near(c->ai2_prior_depth_std, 0.4209f));
+        CHECK(near(c->ai2_prior_height_m, 0.6628f) and near(c->ai2_prior_height_std, 0.1679f));
         CHECK(near(c->tracker_birth_width_m, 1.448f) and near(c->tracker_birth_depth_m, 1.448f) and near(c->tracker_birth_height_m, 0.762f));
         CHECK(near(c->ai2_wall_flush_prior, 0.0f) and c->ai2_room_axis_std_deg <= 0.0f and not c->front_detect_enabled);
         CHECK(near(c->move_rate_per_day, 0.14f) and c->wall_standoff_std_m <= 0.0f);
