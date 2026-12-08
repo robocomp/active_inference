@@ -5,6 +5,9 @@
 //   6. given the opening's half-width (Params::opening_half_m), a vantage may shift sideways WITHIN the opening's span
 //   4. the leaf standing on the published cross target ⇒ P_post slides OUTWARD along the axis
 //   5. the robot already at the vantage (after an open-wait) ⇒ P_pre is dropped, the route starts at the aperture
+//   8. C1: a SHUT door — door_concept already rates the robot in reach (its approach contract's own level) ⇒ no drive; out of
+//      reach ⇒ a vantage beyond the robot's own (out-of-band) distance, the drive ending where the contract holds; the band
+//      and the way to it blocked ⇒ an honest failure
 // Build + run:
 //   g++ -std=c++23 -O1 -I/usr/include/eigen3 test_door_route.cpp -o /tmp/test_door_route && /tmp/test_door_route
 #include "../src/door_route.h"
@@ -226,6 +229,90 @@ int main()
         failed.why = "no free pose";
         CHECK(not rc::door_route::approach_already_done(failed, robot, 0.05f));   // a plan that failed is not an arrival
         CHECK(not rc::door_route::approach_already_done(rc::door_route::Plan{}, robot, 0.05f));
+    }
+    // 8. C1 (bedpilot4_P01 leg 2, task-NAV1-report §4): a SHUT door's vantage is where door_concept's APPROACH CONTRACT holds.
+    //    BANDS, STATED BEFORE THE RUN: door_concept's actuation band for the shut door is [1.47, 2.00] m from the aperture
+    //    (CD1, bedpilot_P01); its published standpoint 1.60 m (kAppr) or 1.72 m (P01); the contract's level is the one on the
+    //    wire, 0.90 (door_approach_pose.h kApproachCompleteProb, carried by aff_door_N_approach's `pre:door_reach_prob` clause).
+    //    door_reach_prob below is a synthetic stand-in for door_concept's own (band x facing under sigma, door_approach_pose.h
+    //    reach_prob_at), with sigma 0.05 m and the robot on the axis (facing = 1).
+    std::println("8. C1: the shut door's vantage is where door_concept's approach contract already holds");
+    {
+        constexpr float kBandNear = 1.47f, kBandFar = 2.0f, kLevel = 0.90f, kSigma = 0.05f;
+        const auto Phi = [](float z) { return 0.5f * std::erfc(-z / std::numbers::sqrt2_v<float>); };
+        const auto reach_at = [&](float r) { return Phi((r - kBandNear) / kSigma) - Phi((r - kBandFar) / kSigma); };
+        const dr::Axis ax{kCentre, Eigen::Vector2f(0.f, 1.f)};
+
+        std::println("  8a. the contract's verdict: door_reach_prob against the level the contract states");
+        CHECK(dr::in_reach(1.00f, kLevel) == std::optional<bool>(true));
+        CHECK(dr::in_reach(0.90f, kLevel) == std::optional<bool>(true));    // GE: the level itself holds
+        CHECK(dr::in_reach(0.89f, kLevel) == std::optional<bool>(false));
+        CHECK(not dr::in_reach(-1.f, kLevel).has_value());                  // door_concept's kUnmeasured sentinel: no verdict
+        CHECK(not dr::in_reach(std::nullopt, kLevel).has_value());          // no door node / no attribute
+        CHECK(not dr::in_reach(0.95f, std::nullopt).has_value());           // no contract states a level: no verdict
+
+        std::println("  8b. P01 geometry: the 1.72 m standpoint and its turn inside the bed's inflation, robot at 1.55 m in reach");
+        {
+            const dr::Target appr_p01{{2.f, 1.72f}, -std::numbers::pi_v<float> / 2.f};
+            // the bed foot's inflated footprint: everything from 1.50 m out (the robot's own cell included, P01's free_at_robot 0)
+            const auto bed = [](const Eigen::Vector2f& p, float) { return p.y() < 1.50f; };
+            const Eigen::Vector2f robot(2.f, 1.55f);
+            auto pr = prm; pr.robot_in_reach = dr::in_reach(reach_at(1.55f), kLevel);
+            std::println("    door_reach_prob at 1.55 m = {:.3f}", reach_at(1.55f));
+            CHECK(pr.robot_in_reach == std::optional<bool>(true));
+            const auto pl = dr::plan(appr_p01, std::nullopt, kCentre, robot, false, pr, bed, ax);
+            std::println("    in_reach {} waypoints {} why '{}'", pl.in_reach, pl.waypoints.size(), pl.why);
+            CHECK(pl.why.empty() and pl.in_reach and pl.waypoints.empty());   // no drive: `open` proceeds from here
+            CHECK(dr::shut_approach_done(false, pr.robot_in_reach));
+            // the regression it removes: without door_concept's verdict (CD1 round 2) the vantage is moved off the robot
+            const auto old = dr::plan(appr_p01, std::nullopt, kCentre, robot, false, prm, bed, ax);
+            CHECK(not old.in_reach and not old.waypoints.empty());
+            // an OPEN door is not affected: its through leg is unchanged by the approach contract's verdict
+            const auto thr = dr::plan(appr_p01, kCross, kCentre, robot, true, pr, free_all, ax);
+            CHECK(thr.why.empty() and not thr.in_reach and thr.waypoints.size() == 3);
+            CHECK(not dr::shut_approach_done(true, pr.robot_in_reach));
+        }
+
+        std::println("  8c. CD1's case: robot 0.74 m out, below the band [1.47, 2.00]: it backs out INTO the band");
+        {
+            const Eigen::Vector2f robot(2.f, 0.74f);
+            auto pr = prm; pr.robot_in_reach = dr::in_reach(reach_at(0.74f), kLevel);
+            CHECK(pr.robot_in_reach == std::optional<bool>(false));
+            const auto pl = dr::plan(kAppr, std::nullopt, kCentre, robot, false, pr, free_all, ax);
+            std::println("    pre s={:.2f}, {} waypoint(s)", pl.s_pre, pl.waypoints.size());
+            CHECK(pl.why.empty() and not pl.in_reach and not pl.pre_omitted and pl.waypoints.size() == 1);
+            CHECK(pl.s_pre >= kBandNear and pl.s_pre <= kBandFar and on_axis(pl.pre));
+            // the EXECUTED search: drive from the robot toward the vantage; the approach ends at the first pose where the
+            // contract holds — the band's nearest cell from the robot's own distance outward, measured by the band's owner
+            float s_stop = -1.f;
+            for (float s = 0.74f; s <= pl.s_pre + 1e-4f; s += 0.01f)
+                if (dr::shut_approach_done(false, dr::in_reach(reach_at(s), kLevel))) { s_stop = s; break; }
+            std::println("    the drive stops at s={:.2f}", s_stop);
+            CHECK(s_stop >= kBandNear and s_stop <= kBandFar);
+            CHECK(s_stop < pl.s_pre);   // nearer the robot than door_concept's standpoint: it did not drive past the band's edge
+            // a bed foot INSIDE the band: the vantage moves along the axis, never to the robot's own (out-of-band) distance
+            const auto bed = [](const Eigen::Vector2f& p, float) { return p.y() < 1.5f or p.y() > 1.75f; };
+            const auto sb = dr::plan(kAppr, std::nullopt, kCentre, robot, false, pr, bed, ax);
+            CHECK(sb.why.empty() and sb.pre_moved and sb.s_pre > 0.74f + 1e-4f);
+        }
+
+        std::println("  8d. the band fully blocked: an honest failure, not a vantage at the robot's own distance");
+        {
+            const Eigen::Vector2f robot(2.f, 0.74f);
+            // free only up to 0.76 m out: the band [1.47, 2.0] and the whole way to it are occupied
+            const auto blocked = [](const Eigen::Vector2f& p, float) { return p.y() < 0.76f; };
+            auto pr = prm; pr.robot_in_reach = dr::in_reach(reach_at(0.74f), kLevel);
+            const auto pl = dr::plan(kAppr, std::nullopt, kCentre, robot, false, pr, blocked, ax);
+            std::println("    why: {}", pl.why);
+            CHECK(not pl.why.empty() and pl.waypoints.empty() and not pl.in_reach and not pl.pre_omitted);
+            // ...also when a vantage may shift sideways within the opening (the strip spans it)
+            auto pw = pr; pw.opening_half_m = 0.5f;
+            const auto plw = dr::plan(kAppr, std::nullopt, kCentre, robot, false, pw, blocked, ax);
+            CHECK(not plw.why.empty() and plw.waypoints.empty());
+            // without door_concept's verdict (CD1 round 2) the same grid gave a vantage at the robot's own, out-of-band 0.74 m
+            const auto old = dr::plan(kAppr, std::nullopt, kCentre, robot, false, prm, blocked, ax);
+            CHECK(old.why.empty() and old.s_pre < kBandNear);
+        }
     }
     std::println("test_door_route: {} checks, {} failures", checks, failures);
     return failures == 0 ? 0 : 1;
