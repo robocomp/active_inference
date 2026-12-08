@@ -38,7 +38,7 @@ agent_info_period_ms = 1000
 [Owns]
 # "hood*" matches every hood this agent births/scaffolds (hood_1, hood_2, …) so none survive a
 # restart as a stale node (mirrors bottle_concept owning "bottle*").
-nodes = ["hood_concept 21", "hood_*"]
+nodes = ["hood_concept 17", "hood_*"]
 
 [Period]
 Compute = 100
