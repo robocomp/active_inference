@@ -15,12 +15,14 @@
 #include <map>
 #include <optional>
 #include <queue>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "name_norm.h"
 #include "../../common/ltsm_topology/topology_decode.h"
+#include "../../common/preferences/place_preferences.h"
 
 namespace rc::chat
 {
@@ -46,9 +48,25 @@ inline double passage_cost(const TopoPassageInfo& p) { return (p.pass_alpha + p.
     return std::string(name);
 }
 
-// Cheapest route as (cost, passage ids in order); nullopt when unreachable; from == to is (0, {}).
+// The person's place preferences on crossing `p` into `entered` (nats, place_preferences.h): the room it enters, and
+// the door it uses — named by its live door or its passage id, whichever the preference names.
+// ★UNITS (flagged, plan 2026-12-08 Task 5): passage_cost is expected attempts (1/E[p]) and this is nats; they are
+// added as they are. Both are "how much worse is this way"; a principled common unit (−log p of success vs the
+// person's −log p(o)) is a later ruling for the owner.
+inline double passage_pref_cost(const TopoPassageInfo& p, std::string_view entered, std::span<const rc::pref::PlacePreference> prefs)
+{
+    if (prefs.empty()) return 0.0;
+    rc::pref::Place where{.room_key = rc::pref::room_key_of(entered), .doors = {p.id}};
+    if (p.live_door) where.doors.push_back(*p.live_door);
+    return rc::pref::place_cost_nats(prefs, where);
+}
+
+// Cheapest route as (cost, passage ids in order); nullopt when unreachable; from == to is (0, {}). With place
+// preferences, each passage also costs the preferences' nats (passage_pref_cost): an avoided room or door makes a way
+// dearer, never impossible.
 [[nodiscard]] inline std::optional<std::pair<double, std::vector<std::string>>>
-route_cost(const Topology& t, std::string_view from_given, std::string_view to_given)
+route_cost(const Topology& t, std::string_view from_given, std::string_view to_given,
+           std::span<const rc::pref::PlacePreference> prefs = {})
 {
     const std::string from_room = canon_room(t, from_given), to_room = canon_room(t, to_given);
     if (from_room == to_room) return std::pair{0.0, std::vector<std::string>{}};
@@ -69,7 +87,7 @@ route_cost(const Topology& t, std::string_view from_given, std::string_view to_g
             const auto& p = t.passages[i];
             const std::string* other = p.room_a == r ? &p.room_b : p.room_b == r ? &p.room_a : nullptr;
             if (not other) continue;
-            const double nd = d + passage_cost(p);
+            const double nd = d + passage_cost(p) + passage_pref_cost(p, *other, prefs);
             if (const auto it = dist.find(*other); it == dist.end() or nd < it->second)
             {
                 dist[*other] = nd;
@@ -88,9 +106,10 @@ route_cost(const Topology& t, std::string_view from_given, std::string_view to_g
 }
 
 // Passage ids in order from `from_room` to `to_room`; empty when unreachable (or from == to).
-inline std::vector<std::string> route(const Topology& t, std::string_view from_room, std::string_view to_room)
+inline std::vector<std::string> route(const Topology& t, std::string_view from_room, std::string_view to_room,
+                                      std::span<const rc::pref::PlacePreference> prefs = {})
 {
-    if (auto r = route_cost(t, from_room, to_room)) return std::move(r->second);
+    if (auto r = route_cost(t, from_room, to_room, prefs)) return std::move(r->second);
     return {};
 }
 
@@ -157,12 +176,13 @@ inline std::string answer_known_rooms(const Topology& t, std::string_view curren
 
 // route_to(room): the passages in order from the current room. from == to and unreachable are told apart HERE
 // because route() returns {} for both.
-inline std::string answer_route_to(const Topology& t, std::string_view current, std::string_view to)
+inline std::string answer_route_to(const Topology& t, std::string_view current, std::string_view to,
+                                   std::span<const rc::pref::PlacePreference> prefs = {})
 {
     if (to == current) return std::format("You are already in {}.", to);
     if (std::ranges::none_of(t.rooms, [&](const auto& r) { return r.name == to; }))
         return std::format("No remembered room is called '{}'. Call known_rooms to see the names.", to);
-    const auto ids = route(t, current, to);
+    const auto ids = route(t, current, to, prefs);
     if (ids.empty())
         return std::format("No remembered route from {} to {}: no chain of passages joins them.", current, to);
     std::string o = std::format("Route from {} to {}, {} passage(s) in order:", current, to, ids.size());
@@ -214,12 +234,13 @@ inline bool remembered_name(const Topology& t, std::string_view name)
 /// The legs from `current` into `room`, in order, as mission steps: "cross door_1 expect=room_2", then
 /// "cross passage:p1@room_2 expect=room_3" (the first by its live door when it has one). Empty when `room` is `current`
 /// or no route is known. ways_line is made of these; the card for going to a remembered object uses them directly.
-inline std::vector<std::string> legs_to(const Topology& t, std::string_view current, std::string_view room)
+inline std::vector<std::string> legs_to(const Topology& t, std::string_view current, std::string_view room,
+                                        std::span<const rc::pref::PlacePreference> prefs = {})
 {
     std::vector<std::string> legs;
     if (room == current) return legs;
     std::string at(current);
-    for (const auto& id : route(t, current, room))
+    for (const auto& id : route(t, current, room, prefs))
     {
         const auto it = std::ranges::find(t.passages, id, &TopoPassageInfo::id);
         const std::string next = topo_other_room(*it, at);
@@ -234,13 +255,13 @@ inline std::vector<std::string> legs_to(const Topology& t, std::string_view curr
 // legs in order as mission steps — the first by its live door when it has one (a door of the current room), every
 // later one as passage:ID@ROOM, ROOM being the room that leg starts in. Empty when no room is reachable.
 // `ways from here (each leg in order): room_2 = cross door_1 expect=room_2; room_3 = cross door_1 expect=room_2, cross passage:p1@room_2 expect=room_3`
-inline std::string ways_line(const Topology& t, std::string_view current)
+inline std::string ways_line(const Topology& t, std::string_view current, std::span<const rc::pref::PlacePreference> prefs = {})
 {
     std::string o;
     for (const auto& r : t.rooms)
     {
         if (r.name == current) continue;
-        const auto legs = legs_to(t, current, r.name);
+        const auto legs = legs_to(t, current, r.name, prefs);
         if (legs.empty()) continue;
         std::string joined;
         for (const auto& l : legs) joined += (joined.empty() ? "" : ", ") + l;

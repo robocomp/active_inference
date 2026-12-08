@@ -166,7 +166,7 @@ inline std::string names_of(const RouteOdds& o)
     if (norm_name(from_room) == norm_name(to_room)) return std::format("I am already in {}; there is no route to succeed at.", to_room);
     if (w.topology.rooms.empty() and w.topology.passages.empty())
         return "I have no remembered topology (my long-term memory of rooms is not joined, or still empty), so I cannot judge a route.";
-    const auto normal = route(w.topology, from_room, to_room);
+    const auto normal = route(w.topology, from_room, to_room, w.prefs);
     if (normal.empty()) return std::format("I know no remembered route from {} to {}.", from_room, to_room);
     const RouteOdds base = route_odds(w, normal);
     if (via.empty())

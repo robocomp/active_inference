@@ -413,6 +413,16 @@ int main()
         assert(answer_succeed(sw, "room_1", "room_2", "").contains("door_1"));
     }
 
+    // place preferences (2026-12-08): the "normal route" is the one the robot would take, preferences included
+    {
+        ImaginedWorld w;
+        TopoPassageInfo a; a.id = "p12"; a.room_a = "room_1"; a.room_b = "room_2"; a.live_door = "door_1";
+        TopoPassageInfo b; b.id = "p13"; b.room_a = "room_1"; b.room_b = "room_2"; b.live_door = "door_2"; b.pass_alpha = 1; b.pass_beta = 3;
+        w.topology.passages = {a, b};
+        assert(answer_succeed(w, "room_1", "room_2", "").contains("by door_1"));
+        w.prefs = {{.kind = rc::pref::Kind::avoid_door, .target = "door_1", .level = rc::pref::Level::never}};
+        assert(answer_succeed(w, "room_1", "room_2", "").contains("by door_2"));
+    }
     std::println("test_imagine: ok");
     return 0;
 }

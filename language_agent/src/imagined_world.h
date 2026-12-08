@@ -39,6 +39,7 @@ struct ImaginedWorld
     std::map<std::string, float> door_sigma_m;        ///< per door: 1-sigma of its centre along the wall
     std::map<std::string, float> object_sigma_m;      ///< per object instance: 1-sigma of its position
     Topology topology;
+    std::vector<rc::pref::PlacePreference> prefs;     ///< the person's place preferences: the route the robot would take pays them
     std::vector<rc::em::Record> records;              ///< today's EM records
     std::vector<std::string> notes;                   ///< assumptions made by interventions, in plain words
 };
