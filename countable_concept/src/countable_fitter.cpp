@@ -973,11 +973,10 @@ bool CountableFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_
 
     inst.model = CountableModel(init_state, make_model_params());
     inst.affordance.init(G_, node.id(), node.name(), cfg_.concept_class);
-    // K2b: the pragmatic approach (Concept.ApproachEnabled; the legacy chair's). The Schmitt band and debounce are
-    // PragmaticAffordance's defaults; Fronted: the class has a front (its −y face), named once the yaw is surely known.
+    // The generic approach every class publishes (Concept.ApproachEnabled, default on; AP1 2026-12-08). The Schmitt band and
+    // debounce are PragmaticAffordance's defaults; the sides are the class's own (rc::approach_sides).
     if (cfg_.approach_enabled)
-        inst.approach.init(G_, node.id(), node.name(), rc::pragmatic::PragmaticAffordance::Policy{},
-                           rc::pragmatic::ObjectApproach::Sides::Fronted);
+        inst.approach.init(G_, node.id(), node.name(), rc::pragmatic::PragmaticAffordance::Policy{}, rc::approach_sides(cfg_));
     inst.subtype = cfg_.concept_class;
     inst.class_belief = rc::exist::ExistenceBelief(rc::countable::logit(cfg_.class_p_label_true), cfg_.existence_logodds_max);   // L_cls starts at logit(π_cls)
     inst.label_prior_L = rc::countable::logit(cfg_.class_p_label_true);

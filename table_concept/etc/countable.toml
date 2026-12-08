@@ -379,7 +379,7 @@ LookAttrs = "table"   # K2c table: table_roi_* / table_detection_* / table_frame
 AppearanceEnabled = true   # K2c table: colour belief → mesh_color_rgb (viewer tint, as the legacy table published); ALSO color_name / color_prob, which the legacy table did not publish (additive)
 PublishExistProb = false   # K2c table: the legacy table did not publish obj_exist_prob
 ThumbnailsEnabled = false   # K2c table: the legacy table had no thumbnails; REQUIRED off by symmetry c2v (binned on the yaw, a representative)
-ApproachEnabled = false   # K2c table: the legacy table had no approach affordance; REQUIRED off by symmetry c2v (fronted)
+ApproachEnabled = true    # AP1: the generic approach; a c2v class has no front, so it offers its four box faces (xp, yp, xn, yn)
 EpistemicOfferEnabled = true   # K2c table: the viewpoint offer (epistemic_* on the node, aff_table_N), as the legacy table published
 ChangedObjectEnabled = false   # K2c table: the legacy table had no ghosts / same_as_* link
 # Convergence / cadence + a couple of tuned constants promoted here from hardcoded values (defaults unchanged).

@@ -50,35 +50,26 @@ int main()
         CHECK(not e.has_value() and e.error().find("not perceived") != std::string::npos);
     }
 
-    // ── where to stand: on the line object→robot, footprint radius + standoff from the object's centre ────────────
+    // ── no standpoint of its own: approach_object claims the object's affordance or fails (owner rule 2026-12-08) ────
     {
-        // object at (2,0), robot at (0,0), footprint radius 0.4, standoff 0.65 → stand at x = 2 - 1.05 = 0.95
-        const auto p = approach_point({2.0, 0.0}, {0.0, 0.0}, 0.4, 0.65);
-        CHECK(p.has_value() and near(p->x, 0.95) and near(p->y, 0.0));
-        CHECK(p.has_value() and near(p->yaw, 0.0));                     // facing the object (+x)
-        const auto q = approach_point({0.0, 3.0}, {0.0, 0.0}, 0.5, 0.5);
-        CHECK(q.has_value() and near(q->x, 0.0) and near(q->y, 2.0) and near(q->yaw, std::numbers::pi / 2));
-        CHECK(not approach_point({1.0, 0.0}, {0.0, 0.0}, 0.4, 0.65).has_value());   // already that close
-        CHECK(near(footprint_radius(ObjectFact{.width_m = 0.6f, .depth_m = 0.8f}), 0.5));   // half the diagonal
-        CHECK(near(footprint_radius(ObjectFact{}), 0.0));                                     // size unknown: centre
+        CHECK(near(footprint_radius(ObjectFact{.width_m = 0.6f, .depth_m = 0.8f}), 0.5));   // go_around's ring still uses it
+        CHECK(near(footprint_radius(ObjectFact{}), 0.0));
+        // (d) the object publishes no approach: a clean refusal that names the object, never a pose
+        const auto none = approach_command("sofa_1", {}, "");
+        CHECK(not none.has_value() and none.error() == "sofa_1 offers no approach");
+        CHECK(not approach_command("sofa_1", {}, "from the left").has_value());
+        // …and when it does, the command binds to ITS option: the default, or the one the person's words name
+        auto sides = *parse_sides("front,left,back,right", {2, 2, 2, 2.7}, {0.7, -0.7, -0.7, 0}, {0, 0, 0, 0});
+        label_sides(sides, {2, 0}, {0, 0});
+        const auto def = approach_command("chair_1", sides, "");
+        CHECK(def.has_value() and *def == "approach chair_1");
+        const auto back = approach_command("chair_1", sides, "from behind");
+        CHECK(back.has_value() and *back == "approach chair_1 from back");
+        const auto bad = approach_command("chair_1", sides, "upside");
+        CHECK(not bad.has_value() and bad.error().starts_with("chair_1: "));
     }
 
-    // ── the mission: one go_to to that pose, in the current room ─────────────────────────────────────────────────
-    {
-        const rc::mission::Mission m = approach_mission("table_1", "room_1", ApproachPoint{.x = 0.95, .y = -0.25, .yaw = 0.5});
-        CHECK(m.title == "approach table_1");
-        CHECK(m.steps.size() == 1 and m.steps[0].op == "go_to");
-        const auto to = m.steps[0].ref("to");
-        CHECK(to.has_value() and to->kind == rc::mission::Ref::Kind::Pose and to->pose.room == "room_1"
-              and near(to->pose.x, 0.95) and near(to->pose.y, -0.25));
-        const std::string json = rc::mission::encode_json(m);
-        CHECK(json.starts_with("{"));                                 // the controller's inbox reads '{' as a mission
-        CHECK(json.find("0.95") != std::string::npos and json.find("0,95") == std::string::npos);
-        const auto back = rc::mission::decode_json(json);
-        CHECK(back.has_value() and *back == m);                       // and its own validator accepts it
-        CHECK(display_command(json) == "mission \"approach table_1\"");   // the STATE / status lines, not the JSON
-        CHECK(display_command("cross door_1") == "cross door_1");
-    }
+    CHECK(display_command("cross door_1") == "cross door_1");
 
     // ── an object's approach SIDES (its aff_<object>_approach options): where each is, as seen from the robot ──────
     {

@@ -434,7 +434,9 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     out.publish_exist_prob = getb("Concept.PublishExistProb", false, "publish obj_exist_prob = P(exists) = occupancy x class (always on with Tracker.BirthModel = pmb)");
     out.thumbnails_enabled = getb("Concept.ThumbnailsEnabled", false,
             "keep the best retina crop per viewing angle and publish them on the <class>_thumbs node (ltom)");
-    out.approach_enabled = getb("Concept.ApproachEnabled", false, "offer the pragmatic approach affordance aff_<name>_approach");
+    out.approach_enabled = getb("Concept.ApproachEnabled", true,
+            "offer the generic approach affordance aff_<name>_approach (owner 2026-12-08: the robot acts on an object only through an "
+            "affordance its own agent publishes; every countable class offers one). false = the comparison arm only");
     out.epistemic_offer_enabled = getb("Concept.EpistemicOfferEnabled", true,
             "false = no epistemic viewpoint offer (AuRo C3(b) comparison arm); the belief still updates from what is seen");
     out.changed_object_enabled = getb("Concept.ChangedObjectEnabled", false,
@@ -726,7 +728,6 @@ std::string symmetric_config_violation(const CountableConfig& c)
     if (c.class_fit_w_m != c.class_fit_h_m)
         return std::format("[prior.class] fit_error_w_m = {} differs from fit_error_h_m = {}", c.class_fit_w_m, c.class_fit_h_m);
     if (c.front_detect_enabled) return "Concept.FrontDetectEnabled = true (a front cue)";
-    if (c.approach_enabled) return "Concept.ApproachEnabled = true (a fronted approach)";
     if (c.thumbnails_enabled) return "Concept.ThumbnailsEnabled = true (thumbnails binned on the yaw)";
     return {};
 }

@@ -47,7 +47,7 @@ int main()
         if (c) CHECK(c->concept_class == cls and c->vertical_extent_m <= 0.0f and (cls == std::string("toilet") ? near(c->ai2_prior_depth_std, 0.0453f) : c->ai2_prior_depth_std <= 0.0f));
         // K2b: every other class keeps the pre-K2b channels (the defaults)
         if (c) CHECK(c->look_attrs == "table" and not c->appearance_enabled and not c->thumbnails_enabled
-                     and not c->publish_exist_prob and not c->approach_enabled and c->epistemic_offer_enabled and not c->changed_object_enabled and c->mesh_path.empty());
+                     and not c->publish_exist_prob and c->approach_enabled and c->epistemic_offer_enabled and not c->changed_object_enabled and c->mesh_path.empty());
     }
     if (const auto c = load("refrigerator", "etc/countable.toml"); c)
     {
@@ -120,7 +120,8 @@ int main()
         CHECK(near(c->mask_pixel_error_rate, 0.118f));
         // the consumers' channels the legacy table published (K2c spike); front-reading channels off (symmetry)
         CHECK(c->look_attrs == "table" and c->appearance_enabled and not c->thumbnails_enabled);
-        CHECK(not c->approach_enabled and c->epistemic_offer_enabled and not c->changed_object_enabled and c->mesh_path.empty());
+        CHECK(c->approach_enabled and c->epistemic_offer_enabled and not c->changed_object_enabled and c->mesh_path.empty());
+        CHECK(rc::approach_sides(*c) == rc::pragmatic::ApproachSides::Frontless);   // c2v: no front, so the box faces
         CHECK(near(c->recall_pi_move, 0.5f) and near(c->tracker_birth_min_sep_m, 0.60f));
         CHECK(rc::symmetric_config_violation(*c).empty());
         std::printf("table: LOADED, floor-anchored, %zu parts on '%s', symmetric, H %.3f\n", c->shape_parts.size(),
@@ -131,7 +132,7 @@ int main()
         v = *c; v.ai2_prior_depth_m = -1.0f; v.ai2_prior_depth_std = -1.0f; CHECK(rc::symmetric_config_violation(v).empty());
         v = *c; v.ai2_wall_flush_prior = 0.5f;         CHECK(rc::symmetric_config_violation(v).contains("WallFlushPrior"));
         v = *c; v.front_detect_enabled = true;         CHECK(rc::symmetric_config_violation(v).contains("FrontDetectEnabled"));
-        v = *c; v.approach_enabled = true;             CHECK(rc::symmetric_config_violation(v).contains("ApproachEnabled"));
+        v = *c; v.approach_enabled = true;             CHECK(rc::symmetric_config_violation(v).empty());   // AP1: the box-face approach is invariant under c2v
         v = *c; v.thumbnails_enabled = true;           CHECK(rc::symmetric_config_violation(v).contains("ThumbnailsEnabled"));
         // fix round 1 (I1): the back face's wall terms and the class box-fit errors
         CHECK(c->ai2_wall_precision == 0.0f and c->ai2_wall_no_cross_precision == 0.0f);

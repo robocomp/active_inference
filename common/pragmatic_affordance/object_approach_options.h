@@ -1,0 +1,88 @@
+/*
+ * object_approach_options.h — which sides an object offers its approach from, and where each stands. PURE (Eigen only),
+ * split out of object_approach.h so a concept agent's tests can pin the geometry without a DSR graph
+ * (countable_concept/tests/approach_affordance_test.cpp). The graph side (the node, the claim, the lifecycle) stays in
+ * object_approach.h.
+ */
+
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "object_approach_geometry.h"
+
+namespace rc::pragmatic
+{
+
+enum class ApproachSides : std::uint8_t { Fronted, Frontless, DefaultOnly };
+
+struct ApproachOption
+{
+    std::string    name;
+    approach::Pose pose;
+};
+
+struct ApproachInputs
+{
+    bool known = false;                    ///< a fitted pose this cycle AND a robot pose
+    Eigen::Vector2f centre{0, 0};          ///< object centre, room frame
+    float yaw = 0.0f;                      ///< the footprint's orientation, room frame
+    float yaw_sigma = 0.0f;                ///< its σ: keeps face names from flipping near 45°
+    Eigen::Vector2f half_extent{0, 0};     ///< footprint half sizes along the object's own x, y
+    std::optional<float> front_yaw{};      ///< the object's front, room frame; nullopt = none, or not known yet
+    Eigen::Matrix2f pos_cov = Eigen::Matrix2f::Zero();   ///< object position Σ, room frame
+    Eigen::Vector2f robot{0, 0};           ///< robot, room frame
+    float robot_pos_sigma_m = 0.0f;
+    std::optional<std::vector<Eigen::Vector2f>> room_polygon{};   ///< nullopt = unknown → the offer holds
+};
+
+struct ApproachCfg
+{
+    approach::StandCfg stand{};   ///< clearance (half the body diagonal; a person's social distance) and k
+    float turn_radius_m = 0.398f; ///< an option's standpoint must be this far from every wall: half the body diagonal
+    float value = 0.3f;           ///< what the consumer ranks on before the robot arrives
+    float arrival_m = 0.25f;      ///< the controller's goal_threshold (trajectory_controller), where value halves
+};
+
+
+/// The options for these inputs, the default first; only those whose standpoint the robot can BE at (rc::nbv::is_reachable
+/// through approach::fits_in_room: inside the room, `cfg.turn_radius_m` clear of every wall). `faces` carries the box-face
+/// naming across calls (a frontless object's names must not flip on noise). Needs `in.room_polygon`.
+[[nodiscard]] inline std::vector<ApproachOption> approach_options(ApproachSides sides, approach::FaceFrame& faces,
+                                                                  const ApproachInputs& in, const ApproachCfg& cfg)
+{
+    using namespace approach;
+    std::vector<Dir> dirs;
+    std::size_t first = 0;   // the default's index in dirs
+    if (sides == ApproachSides::DefaultOnly)
+    {
+        const Vec2 to_robot = in.robot - in.centre;
+        const Vec2 d = in.front_yaw.has_value() ? Vec2{std::cos(*in.front_yaw), std::sin(*in.front_yaw)}
+                       : to_robot.norm() > 1e-6f ? Vec2(to_robot.normalized()) : Vec2{1, 0};
+        dirs.push_back({"default", d});
+    }
+    else if (sides == ApproachSides::Fronted and in.front_yaw.has_value())
+        dirs = fronted_sides(*in.front_yaw);   // "front" is first
+    else
+    {
+        dirs = faces.update(in.yaw, in.yaw_sigma);
+        const Dir& f = facing(dirs, in.centre, in.robot);
+        first = static_cast<std::size_t>(&f - dirs.data());
+    }
+
+    std::vector<ApproachOption> out;
+    const auto add = [&](const Dir& d)
+    {
+        const Pose p = standpoint(in.centre, in.yaw, in.half_extent, d.dir, in.pos_cov, in.robot_pos_sigma_m, cfg.stand);
+        if (fits_in_room(Vec2{p.x, p.y}, *in.room_polygon, cfg.turn_radius_m)) out.push_back({d.kind, p});
+    };
+    add(dirs[first]);
+    for (std::size_t i = 0; i < dirs.size(); ++i)
+        if (i != first) add(dirs[i]);
+    return out;
+}
+
+}   // namespace rc::pragmatic

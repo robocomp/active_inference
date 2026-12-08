@@ -32,6 +32,8 @@
 
 #include <Eigen/Dense>
 
+#include "../nbv/viewpoint_score.h"   // rc::nbv::is_reachable — the ONE "can the robot BE there" predicate
+
 namespace rc::pragmatic::approach
 {
 
@@ -146,21 +148,8 @@ private:
 /// body can turn there.
 [[nodiscard]] inline bool fits_in_room(const Vec2& p, const std::vector<Vec2>& polygon, float margin_m)
 {
-    if (polygon.size() < 3) return false;
-    bool inside = false;
-    float min_d = std::numeric_limits<float>::infinity();
-    for (std::size_t i = 0, j = polygon.size() - 1; i < polygon.size(); j = i++)
-    {
-        const Vec2& a = polygon[j];
-        const Vec2& b = polygon[i];
-        if ((b.y() > p.y()) != (a.y() > p.y())
-            and p.x() < (a.x() - b.x()) * (p.y() - b.y()) / (a.y() - b.y()) + b.x())
-            inside = not inside;
-        const Vec2  ab = b - a;
-        const float t  = std::clamp((p - a).dot(ab) / std::max(ab.squaredNorm(), 1e-12f), 0.0f, 1.0f);
-        min_d = std::min(min_d, (p - (a + t * ab)).norm());
-    }
-    return inside and min_d >= margin_m;
+    if (polygon.size() < 3) return false;   // is_reachable imposes nothing on an absent room; an OFFER needs one
+    return rc::nbv::is_reachable(p, polygon, margin_m);
 }
 
 /// P(d ≤ R) for a distance known to ±σ (normal CDF), as door_pragmatics.h's prob_within.

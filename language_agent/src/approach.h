@@ -2,6 +2,7 @@
 /*
  * approach.h — "approach the table": which object, where to stand, and the grounded mission that drives there
  * (2026-10-18). Pure (no DSR, no Qt beyond the mission IR); tested in tests/test_approach.cpp.
+ * Since 2026-12-08 approach_object computes NO standpoint: it claims the object's own aff_<name>_approach (approach_command).
  *
  * Before this the chat had no way to go to an object: the model sent a straight `move` at it (refused — the object
  * itself blocks the way) or claimed to be moving without calling anything. The controller already drives to a POSE in
@@ -73,28 +74,6 @@ struct ApproachPoint
 {
     if (not o.width_m.has_value() or not o.depth_m.has_value()) return 0.0;
     return 0.5 * std::hypot(double(*o.width_m), double(*o.depth_m));
-}
-
-/// The standpoint `radius + standoff` from the object's centre, towards the robot, facing the object. nullopt when
-/// the robot is already that close (nothing to drive).
-[[nodiscard]] inline std::optional<ApproachPoint> approach_point(Xy object, Xy robot, double radius, double standoff)
-{
-    const double dx = robot.x - object.x, dy = robot.y - object.y;
-    const double d = std::hypot(dx, dy);
-    const double r = radius + standoff;
-    if (d <= r) return std::nullopt;
-    const double ux = dx / d, uy = dy / d;
-    return ApproachPoint{.x = object.x + ux * r, .y = object.y + uy * r, .yaw = std::atan2(-uy, -ux)};
-}
-
-/// One go_to step to the standpoint, in the current room.
-[[nodiscard]] inline rc::mission::Mission approach_mission(const std::string& object, const std::string& room,
-                                                           const ApproachPoint& p)
-{
-    using namespace rc::mission;
-    Ref to{.kind = Ref::Kind::Pose, .pose = Pose{.room = room, .x = p.x, .y = p.y, .yaw = p.yaw}};
-    Step s{.id = "1", .op = "go_to", .args = {{"to", to}}};
-    return Mission{.title = "approach " + object, .steps = {s}};
 }
 
 // ── an object's approach SIDES (2026-10-18) ─────────────────────────────────────────────────────────────────────
@@ -219,6 +198,19 @@ inline bool has_any(const std::string& s, std::initializer_list<const char*> wor
     const std::string offered = sides.empty() ? std::string("its default side only") : sides_line(sides);
     return std::unexpected(understood ? "it cannot be approached from '" + words_raw + "' now; it offers: " + offered
                                       : "'" + words_raw + "' is not a side; it offers: " + offered);
+}
+
+/// The command that CLAIMS an object's approach affordance (owner rule 2026-12-08: the robot acts on an object only
+/// through an affordance the object's own agent publishes; the chat never computes a standpoint). `sides` are the
+/// options of aff_<object>_approach as the node lists them; none = the object offers no approach, and the answer is
+/// a refusal in words for the model, not a pose of the chat's own.
+[[nodiscard]] inline std::expected<std::string, std::string>
+approach_command(const std::string& object, const std::vector<ApproachSide>& sides, const std::string& side_words)
+{
+    if (sides.empty()) return std::unexpected(object + " offers no approach");
+    const auto side = resolve_side(sides, side_words);
+    if (not side.has_value()) return std::unexpected(object + ": " + side.error());
+    return "approach " + object + (side->empty() ? std::string{} : " from " + *side);
 }
 
 // ── "go around the table" (2026-10-19) ───────────────────────────────────────────────────────────────────────────

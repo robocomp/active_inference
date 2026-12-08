@@ -611,3 +611,12 @@ target_compile_options(recall_order_test PRIVATE -O2)
 target_link_libraries(recall_order_test PRIVATE Eigen3::Eigen)
 add_test(NAME recall_order_test COMMAND recall_order_test)
 set_tests_properties(recall_order_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# AP1: the generic approach every countable class publishes — the options for a fitted object (truth != prior): front first at the
+# true half-extent + clearance; a wall-blocked stand-point not offered; a c2v class offers its box faces. Pure, header-only.
+# Run: ./approach_affordance_test
+add_executable(approach_affordance_test approach_affordance_test.cpp)
+target_include_directories(approach_affordance_test PRIVATE ../../common)
+target_compile_options(approach_affordance_test PRIVATE -O2)
+target_link_libraries(approach_affordance_test PRIVATE Eigen3::Eigen)
+add_test(NAME approach_affordance_test COMMAND approach_affordance_test)

@@ -15,6 +15,7 @@
 #include "../../common/concept_manifest/shape_parts.h"
 #include "../../common/concept_manifest/layer_spread.h"
 #include "../../common/capture_clock/capture_clock.h"   // rc::capture::LookAcf (ET1)
+#include "../../common/pragmatic_affordance/object_approach_options.h"   // rc::pragmatic::ApproachSides (approach_sides)
 
 class ConfigLoader;   // RoboComp config façade (defined in genericworker.h)
 
@@ -475,7 +476,7 @@ struct CountableConfig
     bool  appearance_enabled = false;   // Concept.AppearanceEnabled: colour belief → mesh_color_rgb, color_name, color_prob
     bool  publish_exist_prob = false;   // Concept.PublishExistProb: obj_exist_prob = P(exists) (always on with BirthModel pmb)
     bool  thumbnails_enabled = false;   // Concept.ThumbnailsEnabled: the best crop per viewing angle on "<class>_thumbs" (ltom)
-    bool  approach_enabled = false;     // Concept.ApproachEnabled: the pragmatic aff_<name>_approach (object_approach.h)
+    bool  approach_enabled = true;      // Concept.ApproachEnabled: the generic aff_<name>_approach (object_approach.h); every class offers it
     bool  epistemic_offer_enabled = true;   // Concept.EpistemicOfferEnabled: false = no viewpoint offer (AuRo C3(b) comparison arm)
     bool  changed_object_enabled = false;   // Concept.ChangedObjectEnabled: ghosts at remembered spots + same_as identity links
     float link_pi_move = 0.10f;         // Tracker.LinkPiMove — per-visit P(a remembered object was moved)
@@ -594,6 +595,14 @@ int countable_size_prior_drift(const CountableConfig& out, const std::string& pa
 // (FrontDetectEnabled), the fronted approach (ApproachEnabled) and the yaw-binned thumbnails (ThumbnailsEnabled). The flush reach
 // (AI2WallReachM) is inert once those are off (and flush_posterior is 0 for a symmetric belief), so it is not refused.
 std::string symmetric_config_violation(const CountableConfig& c);
+
+/// The sides a class offers its approach from. A class with a front (its −y face, named once the yaw is surely known)
+/// is approached from its own front/left/back/right; a c2v-symmetric class has no front, so from its four box faces named
+/// by room axis (xp, yp, xn, yn) — invariant under its symmetry, which is why the approach is NOT refused for it.
+[[nodiscard]] inline rc::pragmatic::ApproachSides approach_sides(const CountableConfig& c)
+{
+    return c.shape_symmetric ? rc::pragmatic::ApproachSides::Frontless : rc::pragmatic::ApproachSides::Fronted;
+}
 // F1 round 9 (a): does the birth seed this class's back face on the nearest wall (CountableFitter::birth_on_priors)? Only a class
 // that DECLARES a back-face attachment — a flush prior (Model.WallFlushPrior > 0) or a stand-off ([prior.attachment]
 // standoff_std_m > 0) — and never a c2v class (it has no back face: the seed would distinguish its yaw sheets). Every other class
