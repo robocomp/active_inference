@@ -198,7 +198,15 @@ public:
     [[nodiscard]] PinnedLandmarks pinned_landmarks() const
     { std::scoped_lock lk(pinned_mutex_); return latest_pinned_; }
 
+    /// WARM START (MapMode = ltsm): the room the robot STARTS in is adopted from ltsm's start-up recall by SpecificWorker,
+    /// not through a re-entry, so nothing gave it its remembered per-edge information. Stage it here (memory's ring +
+    /// its delimiting_polygon_info); it becomes the outline prior on the first refine period that has a published ring,
+    /// whichever path created the room node. Same thread as the refiner (compute). Empty info = memory stored none.
+    void stage_outline_prior(std::vector<Eigen::Vector2f> ring_mem, std::vector<float> packed_info)
+    { staged_outline_prior_.emplace(std::move(ring_mem), std::move(packed_info)); }
+
 private:
+    std::optional<std::pair<std::vector<Eigen::Vector2f>, std::vector<float>>> staged_outline_prior_;
     void dsr_update_pose(const rc::RoomConcept::UpdateResult& res, const std::vector<RtTail>* tail = nullptr);
     // `child_override` = 0 writes robot→(this agent's room). Non-zero writes robot→that node instead, with
     // `robot_pose`/`covariance` already expressed in ITS frame — used for the proto-room, whose frame is a

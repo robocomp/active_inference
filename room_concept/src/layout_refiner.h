@@ -572,7 +572,10 @@ private:
             }
             sigma = sig; eps = std::clamp(e, 1e-3f, 0.95f);
             // residual correlation length along the walls: mean offset per along-cell bin, lag autocorrelation
-            std::vector<double> acs(12, 0.0); std::vector<int> acn(12, 0);
+            // ★NO LAG WINDOW (2026-12-08): lags run as far as the walls carry them (a lag needs >= 10 bin pairs on some
+            // wall); Geyer's pair sequence below is the only stopping rule. The old fixed 12 lags (0.55 m) truncated the
+            // live walls' ell (0.33-0.86 m): outline_information_test mc_corr_long NEES/dof 1.58 at ell 0.5 m, 1.82 at 0.8 m.
+            std::vector<double> acs; std::vector<int> acn;
             for (std::size_t m = 0; m < E.size(); ++m)
             {
                 const auto& ed = E[m]; const int nb = static_cast<int>((ed.hi - ed.lo) / p.cell) + 1;
@@ -591,7 +594,8 @@ private:
                 mean /= nok; double var = 0;
                 for (int b = 0; b < nb; ++b) if (ok[b]) { x[b] -= mean; var += x[b] * x[b]; }
                 var /= nok; if (var <= 0) continue;
-                for (int lag = 0; lag < 12; ++lag)
+                if (static_cast<int>(acs.size()) < nb) { acs.resize(nb, 0.0); acn.resize(nb, 0); }
+                for (int lag = 0; lag < nb; ++lag)
                 {
                     double acc = 0; int nn = 0;
                     for (int b = 0; b + lag < nb; ++b) if (ok[b] and ok[b + lag]) { acc += x[b] * x[b + lag]; ++nn; }
@@ -603,7 +607,7 @@ private:
             // max(0, rho_k) over 11 lags added every positive NOISE lag: +0.3 on independent cells, sigma 13 % too large
             // (outline_information_test mc_iid NEES 0.77). The pair sum is the standard consistent estimator, no new constant.
             double iat = -1.0;
-            for (int m = 0; 2 * m + 1 < 12; ++m)
+            for (int m = 0; 2 * m + 1 < static_cast<int>(acs.size()); ++m)
             {
                 if (not acn[2 * m] or not acn[2 * m + 1]) break;
                 const double g = acs[2 * m] / acn[2 * m] + acs[2 * m + 1] / acn[2 * m + 1];

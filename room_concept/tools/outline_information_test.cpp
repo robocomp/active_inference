@@ -110,6 +110,13 @@ int main()
         CHECK(nw < 0.5 * n1);            // the fitted ell removes most of it
         CHECK(nw > 0.5 and nw < 2.0);    // and lands near calibrated
     }
+    // ── mc_corr_long: the LIVE walls' ell (0.33-0.86 m, 12-06) is longer than 0.25 m; report calibration there ──
+    for (const float L : {0.5f, 0.8f})
+    {
+        const float rho = std::exp(-cell / L);
+        const auto [nw, n1] = mc(rect, 0.02f, rho, 400, 13);
+        std::println("mc_corr_long ell {:.2f} m rho {:.3f}: NEES/dof = {:.2f} (refiner w)  {:.2f} (w = 1)", L, rho, nw, n1);
+    }
     // ── unseen edge ────────────────────────────────────────────────────────────────────────────────────────
     {
         std::mt19937 rng(3);

@@ -1594,7 +1594,7 @@ void RoomSceneGraph::set_outline_prior(const std::vector<Eigen::Vector2f>& ring_
     outline_info_live_.assign(ring_pub.size(), Eigen::Matrix2f::Zero());
     std::size_t seen = 0;
     for (const auto& m : outline_info_prior_) seen += m(0, 0) > 0.f ? 1 : 0;
-    qInfo().noquote() << QString("[room][outline-info] prior from memory: %1 of %2 edges carry information%3")
+    qWarning().noquote() << QString("[room][outline-info] prior from memory: %1 of %2 edges carry information%3")   // visible: qInfo is suppressed
                              .arg(seen).arg(ring_pub.size())
                              .arg(packed_info.empty() ? " (memory stored none: model term until this visit's evidence)" : "");
 }
@@ -4852,6 +4852,11 @@ void RoomSceneGraph::update_outline_information(const std::vector<Eigen::Vector2
                                                 const std::vector<float>& cs, bool publish)
 {
     if (ring_pub.size() < 4) return;
+    if (staged_outline_prior_.has_value() and outline_info_ring_.empty())   // the warm start's room: see stage_outline_prior
+    {
+        const auto staged = std::exchange(staged_outline_prior_, std::nullopt);
+        set_outline_prior(staged->first, staged->second);
+    }
     bool same = ring_pub.size() == outline_info_ring_.size();
     for (std::size_t i = 0; same and i < ring_pub.size(); ++i) same = (ring_pub[i] - outline_info_ring_[i]).norm() < 1e-3f;
     if (not same)   // a surveyed room's first period (no prior), or an edit: unmoved edges keep their prior

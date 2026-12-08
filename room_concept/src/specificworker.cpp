@@ -479,6 +479,13 @@ bool SpecificWorker::initialize_room_model_from_recall()
         room_concept_.configure_room_from_polygon(calib_->room_polygon());
         room_initialized_from_svg_polygon_ = true;
         room_concept_.set_awaiting_layout(false);
+        // its remembered per-edge information (live wall sigma, outline_information.h) — the re-entry path gets it from
+        // its recall; the start room only gets it here. Applied at the scene graph's first refine period.
+        if (scene_graph_)
+        {
+            const auto pi = G->get_attrib_by_name<delimiting_polygon_info_att>(n);
+            scene_graph_->stage_outline_prior(*poly, pi.has_value() ? std::vector<float>(pi->get()) : std::vector<float>{});
+        }
         rc::StatusReporter::loaded("layout", n.name(), std::format("{} vertices from ltsm's start-up recall, stored frame", poly->size()));
         qWarning().noquote() << QString("[room] MapMode=ltsm: layout of '%1' (room_id %2, %3 vertices) from ltsm's start-up recall — localising")
                                  .arg(QString::fromStdString(room))
