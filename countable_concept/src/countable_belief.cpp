@@ -50,7 +50,37 @@ float CountableBelief::sdf_compound(const Eigen::Vector3f& p, const CountableBel
 
 float CountableBelief::sdf_prim(const Eigen::Vector3f& p, const CountableBeliefState& s, int) const
 {
-    return sdf_compound(p, s);   // prim == 0: the whole solid, ONE primitive (the engine's mixture is unchanged)
+    return sdf_camera(p, s);   // prim == 0: the whole solid, ONE primitive (the engine's mixture is unchanged)
+}
+
+// TB1 round 2 (review N1): the camera point's residual. WHO OWNS WHICH EVIDENCE — one likelihood per point, never two:
+//  · with Model.CameraVisibility and the update's camera origin staged (view_origin_, set by update_persistent_cycle around the
+//    engine's update only), a point whose RAY CROSSES the model's solid is scored by its RANGE along that ray against the first
+//    solid surface (parts_geometry.h camera_face / camera_face_distance: (t_c − ρ)·|n̂·u|, the LiDAR first-crossing residual in
+//    closed form). Two-sided. The nearest-face SDF does NOT also score it;
+//  · a point whose ray crosses NO solid (it lies beside the solid, or on a support region the rays reach under the top) is scored
+//    by the nearest-face SDF of the whole model (sdf_compound: a region explains a point inside it at distance 0);
+//  · otherwise (CameraVisibility off, no origin staged: the offer's synthesised looks, energies queried outside an update, the
+//    LiDAR channel, which has its own factor) the nearest-face SDF, as before.
+// The point's variance R is the camera channel's, unchanged (it is the same measurement); the residual is in the SDF's metric
+// (normal distance to the entered face's plane), so its R means what it meant.
+float CountableBelief::sdf_camera(const Eigen::Vector3f& p, const CountableBeliefState& s, rc::ai::parts::CameraFace* face) const
+{
+    if (face) *face = {};
+    if (not view_origin_) return sdf_compound(p, s);
+    const auto T = parts_table();
+    const auto span = params_.span();
+    const auto f = rc::ai::parts::camera_face(*view_origin_, p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, T, span);
+    if (f.box < 0) return sdf_compound(p, s);
+    if (face) *face = f;
+    return sdf_camera_on(f, p, s);
+}
+// The range residual on face f (its entry face frozen: the Jacobian differences this piece). A smooth entry-face form
+// (softmax over the box's slab entries, τ = σ_base along the ray) was MEASURED and rejected in TB1 round 2: it made the caps worse
+// (71 failed checks against 20; most scenes 30/30 capped at a near-true estimate) — see task-TB1-report.md, Round 2, N4.
+float CountableBelief::sdf_camera_on(const rc::ai::parts::CameraFace& f, const Eigen::Vector3f& p, const CountableBeliefState& s) const
+{
+    return rc::ai::parts::camera_face_distance(f, p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, parts_table(), params_.span());
 }
 
 // ─── Mixture responsibilities ────────────────────────────────────────────────────────────────────
@@ -74,7 +104,7 @@ float CountableBelief::mixture_unnormalized(const Eigen::Vector3f& p, const Coun
     const float eps    = std::clamp(params_.clutter_frac, 0.0f, 0.99f);
     const float pw     = wall_component_frac();
     const float inv2R  = 0.5f / std::max(1e-9f, R);
-    const float d      = sdf_compound(p, s);
+    const float d      = sdf_camera(p, s);   // the camera point's own residual (TB1 r2: its range, when its ray crosses the solid)
     u[0] = (1.0f - eps - pw) * std::exp(-d * d * inv2R);
     const float cs = params_.clutter_scale_m;
     u[1] = eps * std::exp(-cs * cs * inv2R);
@@ -162,12 +192,31 @@ Eigen::Matrix<float, 6, 1> CountableBelief::sdf_jacobian(const Eigen::Vector3f& 
     const Eigen::Matrix<float, 6, 1> base = s.vec();
     const float e = params_.fd_eps;
     const float g = params_.jac_slope_clamp;
+    // TB1 r2 (review N4): a range residual is differenced on the face its ray enters AT θ (a smooth plane distance), so the
+    // difference never straddles the kink where the entry face changes (top ↔ front) — the derivative of the active piece.
+    rc::ai::parts::CameraFace face;
+    (void)sdf_camera(p, s, &face);
+    // The OWNER is frozen too: a point whose ray misses the solid at θ is differenced on the nearest-face SDF alone, never across
+    // the switch to its range (measured: ONE leg point whose ray grazed the slab's corner within fd_eps carried a clamped slope of
+    // 5 on cy and h, information 6.9e3 — it alone pinned the unseen extent at σ 0.015).
+    // The nearest-face SDF likewise on its ACTIVE PIECE (parts_geometry.h sdf_piece): measured with 5 mm–3 cm depth noise, leg points
+    // jittering across the base region's face (its clamp max(d, 0)) got differences that cut the cy/h slope ratio (0.84 : −0.50
+    // against 1 : −0.5), information on the FAR face no point measures, which 30 same-view frames compounded to σ_h 0.04.
+    const auto T = parts_table();
+    const auto span = params_.span();
+    const auto piece = rc::ai::parts::sdf_piece(p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, T, span);
+    // Classes without Model.CameraVisibility keep the historic difference of sdf_prim, bit for bit.
+    const auto at = [&](const CountableBeliefState& t)
+    {
+        if (not params_.camera_visibility) return sdf_prim(p, t, prim);
+        if (face.box >= 0) return sdf_camera_on(face, p, t);
+        return rc::ai::parts::sdf_on_piece(piece, p, t.cx, t.cy, t.H, t.w, t.h, t.yaw, T, span);
+    };
     for (int j = 0; j < 6; ++j)
     {
         Eigen::Matrix<float, 6, 1> vp = base, vm = base;
         vp(j) += e; vm(j) -= e;
-        const float slope = (sdf_prim(p, CountableBeliefState::from_vec(vp), prim) -
-                             sdf_prim(p, CountableBeliefState::from_vec(vm), prim)) / (2.0f * e);
+        const float slope = (at(CountableBeliefState::from_vec(vp)) - at(CountableBeliefState::from_vec(vm))) / (2.0f * e);
         // CLAMP the slope: a non-smooth SDF seam can spike a per-DOF slope and blow up the information.
         J(j) = std::clamp(slope, -g, g);
     }
@@ -838,53 +887,11 @@ double CountableEngineModel::point_energy(const Eigen::Vector3f& p, const State&
 //     (sanitize, then a divergence the live step bound would have to catch). The rays do not replace it here; dropping it needs
 //     the free-space term to carry that information first (and the joint-covariance degeneracy understood).
 // The legacy path keeps both.
-// TB1 round 1 (review C1): the camera's FREE SPACE. Every camera point p says the ray from the camera to p is empty; the model's solid
-// occupying a length ℓ(θ) of it (rc::ai::parts::ray_solid_length) is a residual of ℓ at the point's own variance R — one more misfit
-// of the point, measured along its ray. One-sided by construction (ℓ ≥ 0, and ℓ = 0 where the model lets the camera see p), so a
-// point whose ray is clear adds nothing, neither gradient nor information (an inactive hinge carries no curvature: the K2c / F1
-// lesson of a re-entered hinge). Any seen point counts, the object's or not: what was seen THROUGH is empty whoever owns the
-// point. Camera channel (its latents apply); only when the frame carries the camera origin (CountableFrame::has_rays), with
-// Model.CameraVisibility. ∂ℓ/∂θ by central differences (fd_eps) on the base state's ACTIVE faces (parts_geometry.h, RaySet): a
-// plain difference straddling the entry-face kink manufactured information on the unseen extent.
-void CountableBelief::accumulate_free_space(const CountableBeliefState& s, const CountableFrame& f, Eigen::Matrix<float, 6, 6>& Id,
-                                            Eigen::Matrix<float, 6, 1>& bd, double* E) const
-{
-    if (not params_.camera_visibility or not f.has_rays or f.points.empty()) return;
-    const auto T = parts_table();
-    const auto span = params_.span();
-    const auto len = [&](const Eigen::Vector3f& p, const CountableBeliefState& t, rc::ai::parts::RaySet* rec,
-                         const rc::ai::parts::RaySet* frozen)
-    { return rc::ai::parts::ray_solid_length(f.cam_origin, p, t.cx, t.cy, t.H, t.w, t.h, t.yaw, T, span, rec, frozen); };
-    const float sig2 = params_.sigma_base_m * params_.sigma_base_m;
-    const float e = params_.fd_eps;
-    const Eigen::Matrix<float, 6, 1> base = s.vec();
-    rc::ai::parts::RaySet act;
-    for (std::size_t i = 0; i < f.points.size(); ++i)
-    {
-        act.clear();
-        const float l = len(f.points[i], s, &act, nullptr);
-        if (not (l > 0.0f)) continue;
-        const float R = (i < f.R.size() and f.R[i] > 0.0f) ? f.R[i] : sig2;
-        Eigen::Matrix<float, 6, 1> J;
-        for (int j = 0; j < 6; ++j)
-        {
-            Eigen::Matrix<float, 6, 1> vp = base, vm = base;
-            vp(j) += e; vm(j) -= e;
-            J(j) = (len(f.points[i], CountableBeliefState::from_vec(vp), nullptr, &act)
-                    - len(f.points[i], CountableBeliefState::from_vec(vm), nullptr, &act)) / (2.0f * e);
-        }
-        Id.noalias() += (J * J.transpose()) / R;
-        bd.noalias() += -J * (l / R);
-        if (E) *E += 0.5 * double(l) * double(l) / double(R);
-    }
-}
-
 void CountableEngineModel::accumulate_camera_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
 {
     b->accumulate_top(s, f, Id, bd, E);
     if (not b->size_prior_off_)
         b->accumulate_footprint(s, f, Id, bd, /*anchor*/ false, E);
-    b->accumulate_free_space(s, f, Id, bd, E);
 }
 
 // θ-ONLY, unsaturated: the room axis (once per anchor, T6-1, on an admissible camera frame) and the short-height prior. The
@@ -1447,8 +1454,19 @@ Eigen::Matrix<float, 1, 1> CountableEngineModel::sdf_jacobian_q(const Eigen::Vec
     auto& v = const_cast<std::vector<double>&>(b->q_now());
     if (v.empty()) return Eigen::Matrix<float, 1, 1>::Zero();
     const double q0 = v[0], e = double(b->params_.fd_eps);
-    v[0] = q0 + e; const float dp = b->sdf_prim(p, s, prim);
-    v[0] = q0 - e; const float dm = b->sdf_prim(p, s, prim);
+    rc::ai::parts::CameraFace face;   // TB1 r2: the entered face at the base q, as sdf_jacobian (review N4)
+    (void)b->sdf_camera(p, s, &face);
+    const auto T = b->parts_table();
+    const auto span = b->params_.span();
+    const auto piece = rc::ai::parts::sdf_piece(p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, T, span);
+    const auto at = [&]()   // owner and active piece frozen (as sdf_jacobian); the historic difference without CameraVisibility
+    {
+        if (not b->params_.camera_visibility) return b->sdf_prim(p, s, prim);
+        if (face.box >= 0) return b->sdf_camera_on(face, p, s);
+        return rc::ai::parts::sdf_on_piece(piece, p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, T, span);
+    };
+    v[0] = q0 + e; const float dp = at();
+    v[0] = q0 - e; const float dm = at();
     v[0] = q0;
     return Eigen::Matrix<float, 1, 1>(float((double(dp) - double(dm)) / (2.0 * e)));
 }
@@ -1472,7 +1490,11 @@ float CountableBelief::update_persistent_cycle(const CountableFrame& frame)
     rc::ai::engine::FrameLatents<N> fl = frame_latents(frame);
     // A point-free frame measures only as a LiDAR-only frame (spec lidar-measures §7b); otherwise it is predict-only.
     fl.lidar_measured = fl.lidar_measured and (fl.camera_measured or frame.lidar_only);
+    // TB1 r2 (N1): the camera points of THIS update are scored as ranges along their rays (sdf_camera); cleared after, so the
+    // offer's synthesised looks and energies queried outside an update use the nearest-face SDF.
+    if (params_.camera_visibility and frame.has_rays) view_origin_ = frame.cam_origin;
     const float fe = with_engine_mut([&](auto& e) { auto m = model_of(e); return e.update(m, frame, fl); });
+    view_origin_.reset();
     prior_mean_ = before;                                              // the engine's θ predict, as predict_theta_joint
     if (fl.camera_measured and not frame.lidar_only)                   // each relational anchor has entered, once
     {

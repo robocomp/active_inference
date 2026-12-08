@@ -56,6 +56,20 @@ struct FootprintMoment
     float phi = 0.0f;                            // major-axis angle (rad), atan2 in (−π/2, π/2]
 };
 
+// TB1 round 2: the seed's UNSEEN extension goes AWAY from the camera. A seed whose extent across the view (h) exceeds what the cloud
+// spans (ext_minor: the conditional seed, E[h | H, w, h ≥ ext_minor]) keeps the SEEN near face where the cloud puts it and adds
+// the rest behind: the centre moves by (h − ext_minor)/2 along the minor axis, on the side away from the camera. Centring the
+// longer box on the cloud put the near face (h − ext_minor)/2 in FRONT of the seen one (0.33 m on the 1.80×0.80 table), a start
+// from which every camera ray crosses the solid early and the first updates capped. No threshold: h ≥ ext_minor by construction.
+inline void seed_unseen_behind(float& cx, float& cy, float h, const FootprintMoment& m, const Eigen::Vector2f& cam_xy)
+{
+    Eigen::Vector2f dir(-std::sin(m.phi), std::cos(m.phi));
+    if (dir.dot(Eigen::Vector2f(m.cx, m.cy) - cam_xy) < 0.0f) dir = -dir;
+    const float delta = 0.5f * (h - m.ext_minor);
+    cx += delta * dir.x();
+    cy += delta * dir.y();
+}
+
 // The nearest room wall, as seen by THIS frame (ported from cabinet_concept, simplified — a bed is a
 // SINGLE box, so there is NO run / wall-id / collinear-merge / segment machinery). Supplied by the fitter
 // from the room polygon (room_concept's `delimiting_polygon_x/y`, a NOMINAL model — no circularity between
@@ -223,9 +237,9 @@ struct CountableBeliefParams
     // above. Persistent path only: it corrects the first update's Gaussian class prior N(μ̄, Σ̄) — whose (H, w, h) moments are the
     // mixture's — into the mixture itself (CountableEngineModel::accumulate_extra), counted once.
     std::vector<rc::manifest::SizeComponent> size_mixture;
-    // TB1 round 1 (C1): the camera's FREE SPACE (CountableBelief::accumulate_free_space): every camera ray from the frame's camera
-    // origin (CountableFrame::cam_origin, has_rays) to its point is empty, so the length the model's solid occupies of it is a
-    // residual. false ⇒ off, as before.
+    // TB1 round 2 (N1): a camera point is the first surface its ray meets — scored by its RANGE along the ray from the frame's
+    // camera origin (CountableFrame::cam_origin, has_rays) against the model's first SOLID face (CountableBelief::sdf_camera).
+    // false ⇒ the nearest-face SDF, as before.
     bool camera_visibility = false;
     rc::ai::parts::Table parts_table() const
     { return {std::span<const rc::manifest::ShapePart>(shape_parts), solid_parts, headboard_h_m, headboard_t_m}; }
@@ -982,6 +996,8 @@ public:
     // through the 7c.6 first-crossing factor with the 7c.7 (d) solver (b̄ restart, θ-only damping, ×4/÷4 λ) — "7c.7's update" —
     // instead of the beam set, so a test can compare the two on one frame.
     void    set_first_crossing_for_test(bool v) { first_crossing_for_test_ = v; }
+    // TB1 r2: stage (or clear) the camera origin outside an update, so a test can read the camera residual sdf_camera scores
+    void    stage_view_origin_for_test(std::optional<Eigen::Vector3f> o) { view_origin_ = o; }
     // CW1: switch the persistent containment off (tests only: the BASE side of a before/after comparison on one build; off = BASE)
     void    set_containment_for_test(bool on) { containment_off_for_test_ = not on; }
 
@@ -992,9 +1008,10 @@ public:
     float sdf_prim(const Eigen::Vector3f& p, const CountableBeliefState& s, int prim) const;   // prim == 0
     float sdf_headboard(const Eigen::Vector3f& p, const CountableBeliefState& s) const;   // +inf when no headboard
     float sdf_compound(const Eigen::Vector3f& p, const CountableBeliefState& s) const;
-    // TB1 r1 (C1): the camera's free space — the length of each camera ray the solid occupies, a residual at the point's R
-    void accumulate_free_space(const CountableBeliefState& s, const CountableFrame& f, Eigen::Matrix<float, 6, 6>& Id,
-                               Eigen::Matrix<float, 6, 1>& bd, double* E) const;
+    // TB1 r2 (N1): a camera point's residual — its range along its ray against the first solid face when the update staged the
+    // camera origin and the ray crosses the solid, else the nearest-face SDF (countable_belief.cpp: who owns which evidence)
+    float sdf_camera(const Eigen::Vector3f& p, const CountableBeliefState& s, rc::ai::parts::CameraFace* face = nullptr) const;
+    float sdf_camera_on(const rc::ai::parts::CameraFace& f, const Eigen::Vector3f& p, const CountableBeliefState& s) const;
     Eigen::Matrix<float, 6, 1> sdf_jacobian(const Eigen::Vector3f& p, const CountableBeliefState& s, int prim) const;
     // Soft responsibilities: [box, clutter, wall] (sum = 1) at measurement variance R. The engine reads only
     // index 0 (n_prims()==1); the rest exist so the marginal likelihood is honest about what else explains a point.
@@ -1191,6 +1208,7 @@ private:
     // This frame's nearest wall, stashed by update() so the const mixture hook can use it as a competing
     // explanation. ok==false (no room polygon) ⇒ the wall component is inert and the mixture is box+clutter.
     WallRef         point_wall_;
+    std::optional<Eigen::Vector3f> view_origin_;   // TB1 r2 (N1): the camera origin of the update running (camera_visibility only)
     std::vector<Eigen::Vector2f> point_polygon_;   // WF1 r2 (I-A): the outline staged with point_wall_ (the mode prior's attachment factor)
     mutable bool    report_curvature_ = false;     // WF1 r2 (I-D): see CountableEngineModel::set_report_curvature
     mutable Eigen::Matrix<double, 6, 6> wall_chan_cov_ = Eigen::Matrix<double, 6, 6>::Zero();   // WF1 r3 (N1)

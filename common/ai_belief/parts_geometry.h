@@ -124,6 +124,46 @@ float sdf(const Eigen::Vector3f& p, float cx, float cy, float H, float w, float 
     return std::min(d, panel_sdf(q, w, h, T));
 }
 
+// TB1 round 2 (review N4): the SDF's ACTIVE PIECE — which box of the union is nearest (a part's index, kEnvelope or kPanel) and
+// whether a region's clamp max(d, 0) binds (the point inside the region). sdf_on_piece evaluates that SAME piece at any θ, smooth
+// across the union's min and the region's clamp, so a difference Jacobian taken on it never straddles those kinks; a clamped
+// region piece is 0 at every θ near (its derivative is 0). sdf_on_piece(sdf_piece(...)) == sdf(...) at the θ it was taken.
+struct SdfPiece { int index = 0; bool clamped = false; };
+inline constexpr int kEnvelope = -1, kPanel = -2;
+template <class Span>
+SdfPiece sdf_piece(const Eigen::Vector3f& p, float cx, float cy, float H, float w, float h, float yaw, const Table& T, const Span& span)
+{
+    const Local q = to_local(p, cx, cy, yaw);
+    SdfPiece best{kEnvelope, false};
+    float d = std::numeric_limits<float>::infinity();
+    if (T.model_uses_parts())
+    {
+        const float z0 = span.z0(H);
+        for (std::size_t i = 0; i < T.parts.size(); ++i)
+        {
+            const float di = part_sdf(q, T.parts[i], w, h, z0, H, T);
+            if (di < d) { d = di; best = {int(i), T.parts[i].region and di <= 0.0f}; }
+        }
+    }
+    else d = envelope_sdf(q, w, h, H, span);
+    if (panel_sdf(q, w, h, T) < d) best = {kPanel, false};
+    return best;
+}
+template <class Span>
+float sdf_on_piece(const SdfPiece& pc, const Eigen::Vector3f& p, float cx, float cy, float H, float w, float h, float yaw, const Table& T,
+                   const Span& span)
+{
+    const Local q = to_local(p, cx, cy, yaw);
+    if (pc.index == kPanel) return panel_sdf(q, w, h, T);
+    if (pc.index == kEnvelope) return envelope_sdf(q, w, h, H, span);
+    if (pc.clamped) return 0.0f;
+    const auto& P = T.parts[std::size_t(pc.index)];
+    const float dz = H - span.z0(H);
+    const float za = span.z0(H) + T.z0_of(P) * dz, zb = span.z0(H) + T.z1_of(P) * dz;
+    return box_sdf(std::abs(q.lx - P.x_f * w) - 0.5f * (P.w_f * w), std::abs(q.ly - P.y_f * h) - 0.5f * (P.h_f * h),
+                   std::abs(q.z - 0.5f * (za + zb)) - 0.5f * (zb - za));   // unclamped: the region's outside branch, smooth
+}
+
 // The SOLID's SDF only: sdf() without the support regions (a region claims no surface a ray could stop on). For a ray marcher
 // (countable_birth_seed.h), which must not stop inside a region (TB1 round 1, review I3).
 template <class Span>
@@ -141,88 +181,101 @@ float solid_sdf(const Eigen::Vector3f& p, float cx, float cy, float H, float w, 
     return std::min(d, panel_sdf(q, w, h, T));
 }
 
-// ── TB1 round 1: camera FREE SPACE ───────────────────────────────────────────────────────────────────────────────────────
-// A camera point p seen from o says the segment [o, p) is EMPTY: the camera saw p through it. ray_solid_length is how much of that
-// segment the model's SOLID occupies (the envelope or the solid [[shape.part]] rows, ∪ the panel; a support region is not solid),
-// in metres: 0 when the model lets the camera see p. Per box, the slab-method interval [t0, t1] along the unit ray clipped to
-// [0, |p − o|], summed over the boxes (disjoint for the classes that use it). Continuous in θ, piecewise smooth: its square is a
-// usable Gauss-Newton residual. A point the model puts INSIDE its solid gets the depth along its ray at which it would be hidden —
-// the same misfit the SDF residual measures as a nearest-face distance, so such a point is scored by both (a known overlap: the
-// two agree to zero at the visible surface and nowhere pull apart).
-// Why it is needed (review C1): a top-only slab grown past the seen edge hides nothing a nearest-face SDF can measure — the edge's
-// points then lie inside the slab, ∂sdf/∂(near face) = 0. But the camera also saw the legs and the floor UNDER that edge: rays that
-// a slab over-reaching by δ would cut through, each for a length that grows from 0 as δ passes where the ray crosses the slab's band.
-// The Jacobian (CountableBelief::accumulate_free_space): ACTIVE-SET differences. At the base state each box records which faces
-// bound its interval (entry: a slab face or the camera; exit: a slab face or p) — RaySet — and the differences re-evaluate the SAME
-// faces (ray_solid_length_frozen), smooth in θ. A plain central difference straddles the kink where the entry face switches (top ↔
-// front) for every point within fd_eps of it; measured, those points pinned the UNSEEN extent (dining at H 0.73: σ_h 0.06 at d²
-// 25.8) — information the data do not have.
-struct RayFaces { int box; signed char ke, kx; };   // ke: −1 the camera (t = 0), else 2·axis + (0 min side, 1 max side); kx: −1 p
-using RaySet = std::vector<RayFaces>;
+// ── TB1 round 2: the camera point as a RANGE along its ray (review N1) ─────────────────────────────────────────────────────
+// A camera point p seen from o is the FIRST surface its ray meets. The range likelihood scores e = t_c − |p − o|, t_c the ray's
+// first crossing of the model's SOLID (the envelope or the solid [[shape.part]] rows, ∪ the panel; a support region is not solid
+// and stops no ray) — the LiDAR first-crossing factor's residual (lidar_ray_factor.h, for_each_first_crossing), here in closed
+// form, because every solid part is a box: t_c = min over boxes of the slab entry max_k a_k (tests: the two agree). Two-sided: a
+// point behind the model's surface (e < 0) and one in front of it (e > 0) pull equally, so zero-mean depth noise biases nothing.
+// In the engine's point metric: e·|u_k| = the signed distance of p to the PLANE of the face the ray enters (axis k, the side
+// facing the camera), negative beyond it. That is the SDF of a point near the face, and differs from it exactly where the SDF
+// is blind: a point the model puts under or behind its solid (the legs under a slab grown past the seen edge, the seen edge
+// itself inside an over-long slab).
+// CameraFace: which box and face the ray enters at θ (−1: the ray crosses no solid). camera_face_distance evaluates that SAME
+// face's plane distance at any θ — smooth in θ, so a difference Jacobian on it never straddles the kink where the entry face
+// changes (review N4).
+struct CameraFace { int box = -1; int axis = 0; float sgn = 1.0f; };
 namespace detail
 {
-inline float ray_box_overlap(const Local& o, const Eigen::Vector3f& u, float rho, float bx, float by, float bz, float hx, float hy,
-                             float hz, int box, RaySet* rec, const RaySet* frozen)
+struct SolidBox { float bx, by, bz, hx, hy, hz; };
+// The model's solid boxes in its local frame, in a fixed order (the parts' order, regions skipped, then the panel).
+template <class Span, class Fn>
+void for_each_solid_box(float H, float w, float h, const Table& T, const Span& span, Fn&& fn)
 {
-    const float oo[3] = {o.lx - bx, o.ly - by, o.z - bz}, hh[3] = {hx, hy, hz};
-    const auto plane = [&](int code) { const int k = code / 2; return ((code % 2 ? hh[k] : -hh[k]) - oo[k]) / u[k]; };
-    if (frozen)
-    {
-        for (const auto& f : *frozen)
-            if (f.box == box)
-                return (f.kx < 0 ? rho : plane(f.kx)) - (f.ke < 0 ? 0.0f : plane(f.ke));
-        return 0.0f;
-    }
-    float t0 = 0.0f, t1 = rho;
-    signed char ke = -1, kx = -1;
-    for (int k = 0; k < 3; ++k)
-    {
-        if (u[k] == 0.0f)
-        {
-            if (std::abs(oo[k]) > hh[k]) return 0.0f;
-            continue;
-        }
-        const float a = (-hh[k] - oo[k]) / u[k], b = (hh[k] - oo[k]) / u[k];
-        const bool amin = a < b;
-        if (std::min(a, b) > t0) { t0 = std::min(a, b); ke = static_cast<signed char>(2 * k + (amin ? 0 : 1)); }
-        if (std::max(a, b) < t1) { t1 = std::max(a, b); kx = static_cast<signed char>(2 * k + (amin ? 1 : 0)); }
-    }
-    if (not (t1 > t0)) return 0.0f;
-    if (rec) rec->push_back({box, ke, kx});
-    return t1 - t0;
-}
-}  // namespace detail
-
-// rec: record the active faces (base state); frozen: evaluate on those faces (the Jacobian's differences). Neither: the length.
-template <class Span>
-float ray_solid_length(const Eigen::Vector3f& o, const Eigen::Vector3f& p, float cx, float cy, float H, float w, float h, float yaw,
-                       const Table& T, const Span& span, RaySet* rec = nullptr, const RaySet* frozen = nullptr)
-{
-    const Local lo = to_local(o, cx, cy, yaw), lp = to_local(p, cx, cy, yaw);
-    Eigen::Vector3f u(lp.lx - lo.lx, lp.ly - lo.ly, lp.z - lo.z);
-    const float rho = u.norm();
-    if (not (rho > 0.0f)) return 0.0f;
-    u /= rho;
-    float L = 0.0f;
     int box = 0;
     if (T.model_uses_parts())
     {
         const float z0 = span.z0(H), dz = H - z0;
         for (const auto& P : T.parts)
         {
-            if (P.region) { ++box; continue; }
+            if (P.region) continue;
             const float za = z0 + T.z0_of(P) * dz, zb = z0 + T.z1_of(P) * dz;
-            L += detail::ray_box_overlap(lo, u, rho, P.x_f * w, P.y_f * h, 0.5f * (za + zb), 0.5f * P.w_f * w, 0.5f * P.h_f * h,
-                                         0.5f * (zb - za), box++, rec, frozen);
+            fn(box++, SolidBox{P.x_f * w, P.y_f * h, 0.5f * (za + zb), 0.5f * P.w_f * w, 0.5f * P.h_f * h, 0.5f * (zb - za)});
         }
     }
-    else L += detail::ray_box_overlap(lo, u, rho, 0.0f, 0.0f, span.zc(H), 0.5f * w, 0.5f * h, span.half(H), box++, rec, frozen);
+    else fn(box++, SolidBox{0.0f, 0.0f, span.zc(H), 0.5f * w, 0.5f * h, span.half(H)});
     if (T.has_panel())
     {
         const float tp = std::min(T.panel_t_m, h), hz = 0.5f * T.panel_h_m;
-        L += detail::ray_box_overlap(lo, u, rho, 0.0f, 0.5f * h - 0.5f * tp, hz, 0.5f * w, 0.5f * tp, hz, box++, rec, frozen);
+        fn(box++, SolidBox{0.0f, 0.5f * h - 0.5f * tp, hz, 0.5f * w, 0.5f * tp, hz});
     }
-    return L;
+}
+}  // namespace detail
+
+// The first solid face along the ray o → p (any range: a crossing beyond p is the model's surface behind the point), and its
+// entry parameter t_c (metres along the unit ray). The camera outside every box; a box the camera sits in is skipped.
+template <class Span>
+CameraFace camera_face(const Eigen::Vector3f& o, const Eigen::Vector3f& p, float cx, float cy, float H, float w, float h, float yaw,
+                       const Table& T, const Span& span, float* t_entry = nullptr)
+{
+    const Local lo = to_local(o, cx, cy, yaw), lp = to_local(p, cx, cy, yaw);
+    Eigen::Vector3f u(lp.lx - lo.lx, lp.ly - lo.ly, lp.z - lo.z);
+    const float rho = u.norm();
+    CameraFace best;
+    if (not (rho > 0.0f)) return best;
+    u /= rho;
+    float tbest = std::numeric_limits<float>::infinity();
+    detail::for_each_solid_box(H, w, h, T, span, [&](int box, const detail::SolidBox& B)
+    {
+        const float oo[3] = {lo.lx - B.bx, lo.ly - B.by, lo.z - B.bz}, hh[3] = {B.hx, B.hy, B.hz};
+        float t0 = -std::numeric_limits<float>::infinity(), t1 = std::numeric_limits<float>::infinity();
+        int ke = -1;
+        for (int k = 0; k < 3; ++k)
+        {
+            if (u[k] == 0.0f)
+            {
+                if (std::abs(oo[k]) > hh[k]) return;
+                continue;
+            }
+            const float sg = u[k] > 0.0f ? 1.0f : -1.0f;
+            const float a = (-sg * hh[k] - oo[k]) / u[k], b = (sg * hh[k] - oo[k]) / u[k];   // entry, exit on axis k
+            if (a > t0) { t0 = a; ke = k; }
+            t1 = std::min(t1, b);
+        }
+        if (ke < 0 or not (t0 < t1) or not (t0 > 0.0f)) return;   // missed, or the camera inside this box
+        if (t0 < tbest) { tbest = t0; best = CameraFace{box, ke, u[ke] > 0.0f ? 1.0f : -1.0f}; }
+    });
+    if (t_entry) *t_entry = tbest;
+    return best;
+}
+
+// The signed distance of p to the plane of face f (as camera_face returned it) at θ: sgn·(entry plane − p) along the face's axis,
+// > 0 in front of the face (the camera's side), < 0 beyond it. = (t_c − |p − o|)·|n̂·u| on the face's plane.
+template <class Span>
+float camera_face_distance(const CameraFace& f, const Eigen::Vector3f& p, float cx, float cy, float H, float w, float h, float yaw,
+                           const Table& T, const Span& span)
+{
+    const Local lp = to_local(p, cx, cy, yaw);
+    const float q[3] = {lp.lx, lp.ly, lp.z};
+    float d = std::numeric_limits<float>::quiet_NaN();
+    detail::for_each_solid_box(H, w, h, T, span, [&](int box, const detail::SolidBox& B)
+    {
+        if (box != f.box) return;
+        const float c[3] = {B.bx, B.by, B.bz}, hh[3] = {B.hx, B.hy, B.hz};
+        const float plane = c[f.axis] - f.sgn * hh[f.axis];
+        d = f.sgn * (plane - q[f.axis]);
+    });
+    return d;
 }
 
 // ── The beam model's parts ────────────────────────────────────────────────────────────────────────────────────────────────

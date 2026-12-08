@@ -1299,7 +1299,12 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                     // the value). An end-on view of a long table otherwise seeded h at the 0.3 m strip and the first update locked it.
                     const bool conditional_seed = cfg_.shape_symmetric and cfg_.lidar_measures_on_gated;
                     if (conditional_seed)
+                    {
                         s0.h = float(rc::manifest::conditional_unseen_extent(seed_size_components(cfg_), s0.H, s0.w, mom.ext_minor));
+                        // TB1 r2: the unseen part goes behind the seen near face, away from the camera (rc::seed_unseen_behind)
+                        if (const auto rTz = projection_->room_T_zed_matrix(inst.last_mask_timestamp_ms); rTz)
+                            rc::seed_unseen_behind(s0.cx, s0.cy, s0.h, mom, rTz->block<2, 1>(0, 3).cast<float>());
+                    }
                     // Expected: "prior". From ONE camera pose the footprint is a line, so ext_minor is mask
                     // noise (live: ~0.03 against a 0.10 band) and depth correctly defers to the prior. A birth
                     // reporting DEPTH RESOLVED from a single frame means the cloud is not one face — check

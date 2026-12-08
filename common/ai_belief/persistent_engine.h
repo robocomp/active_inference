@@ -1635,8 +1635,17 @@ public:
             const State s_L = State::from_vec((theta_post + B_L * b_post).template cast<float>());
             last_gap_rays_ = rc::ai::beam::count_gap_rays(m.beam_parts(s_L), m.beam_rays(f), m.beam_config());
         }
-        first_update_done_ = true;                                         // the class prior at the class mean has entered, once
-        birth_pos_excess_.setZero();                                       // the birth spread entered with it, once (rev 3.3.14)
+        // TB1 round 2 (review N2): the class prior has ENTERED only when this update absorbed it. A capped update keeps P = P̄ + the
+        // move (F1 round 9 (b), above): the plain Gaussian, without the model's non-Gaussian class-prior terms (the size mixture's
+        // correction, the moment-matched first covariance) — marking it entered lost them for the instance's life. So, as the wall
+        // priors' one entry above (fix round 2, N2), the record says what P holds: a capped first update leaves the class prior
+        // pending, and the next measured update enters it again at the class mean (the GN starting from the θ this one reached).
+        // Bookkeeping, not a gate. Same residual semantics as the wall's: the kept mean holds part of the prior's pull.
+        if (converged or first_update_done_)
+        {
+            first_update_done_ = true;                                     // the class prior at the class mean has entered, once
+            birth_pos_excess_.setZero();                                   // the birth spread entered with it, once (rev 3.3.14)
+        }
 
         if (not camera or f.points.empty()) return 0.0f;
         // Per-point energy at what the camera MEASURES, θ + B_cam b (posterior b), not at the state θ — the engine's surface
