@@ -494,6 +494,23 @@ void ChatSession::on_user_text(const QString& text)
             log_.write("fast_path", QJsonObject{{"kind", "remembered_goto"}, {"name", q(*name)}});
             return;
         }
+    // 1f. "go to the reading chair": a name the person gave (LTOM) for an object only the long-term memory has; the
+    //     same card as 1e. A live one is left to the model, whose approach_object argument resolves the name.
+    {
+        std::string t = text.trimmed().toLower().toStdString();
+        while (not t.empty() and (t.back() == '.' or t.back() == '!' or t.back() == '?')) t.pop_back();
+        for (const std::string_view head : {"go to ", "go back to ", "ve a ", "vuelve a "})
+            if (t.starts_with(head))
+            {
+                if (const auto g = rc::chat::resolve_given(t.substr(head.size()), human_, digest_.objects, remembered_now().objects);
+                    g.has_value() and not g->starts_with("room_") and remembered_goto_card(*g, text))
+                {
+                    log_.write("fast_path", QJsonObject{{"kind", "remembered_goto"}, {"name", q(*g)}, {"via", "given_name"}});
+                    return;
+                }
+                break;
+            }
+    }
     // 1g. "go to my chair" for an owned object only the long-term memory has: the same card as 1e.
     if (const auto mine = rc::chat::go_to_mine(text.toStdString()); mine.has_value())
         if (const auto r = resolve_mine(*mine); r.has_value() and r->has_value())
@@ -656,7 +673,9 @@ QString ChatSession::system_prompt() const
 
 QString ChatSession::state_message() const
 {
-    return QStringLiteral("STATE:\n") + q(digest_.text) + state_extra_;
+    // the names the person gave (LTOM), so the model can use and say them; tool arguments resolve them (handle_tool_calls)
+    const std::string names = rc::chat::names_line(human_, digest_.objects, remembered_now().objects);
+    return QStringLiteral("STATE:\n") + q(digest_.text) + (names.empty() ? QString{} : q(names + "\n")) + state_extra_;
 }
 
 QJsonArray ChatSession::tools_json() const
@@ -712,17 +731,25 @@ QJsonArray ChatSession::tools_json() const
         "llamo Pablo\": call it, do not just greet them), or that an object IS or is NOT theirs (\"that's my chair\", "
         "\"chair_1 is mine\", \"that is not my chair\"). It stores nothing itself: it shows them a question and keeps the "
         "fact only if they answer yes. NEVER for a request that USES what is theirs: \"go to my chair\" is approach_object "
-        "with object \"my chair\", \"where is my chair?\" is where_is. Not for naming an object (\"call it the reading chair\").",
-        QJsonObject{{"kind", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"name", "owns", "disowns", "forget"}},
+        "with object \"my chair\", \"where is my chair?\" is where_is. ALSO when they NAME an object or a room: \"call it the "
+        "reading chair\", \"this chair is grandma's chair\" (kind names), \"this room is the kitchen\", \"call room_2 the "
+        "bedroom\" (kind names_room); to drop a name, the same kind with an empty name. A name they gave works afterwards "
+        "wherever an object or room name does.",
+        QJsonObject{{"kind", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"name", "owns", "disowns", "forget", "names", "names_room"}},
                                          {"description", "name: they tell their name; owns: an object is theirs; disowns: "
                                                          "an object is not theirs; forget: they ask the robot to forget "
                                                          "something it learned (give the belief key from what_i_learned in name: "
-                                                         "moves_things, or gets_moved:<uid>)"}}},
+                                                         "moves_things, or gets_moved:<uid>); names: they give an object a name; "
+                                                         "names_room: they give a room a name"}}},
                     {"object", QJsonObject{{"type", "string"},
-                                           {"description", "for owns/disowns: the object as they said it: a name from the "
+                                           {"description", "for owns/disowns/names: the object as they said it: a name from the "
                                                            "STATE (chair_1), \"that\" / \"this\" (what the camera shows), "
-                                                           "\"that chair\", or \"my chair\""}}},
-                    {"name", QJsonObject{{"type", "string"}, {"description", "for kind name: their name, as they said it"}}}},
+                                                           "\"that chair\", or \"my chair\". For names_room: the room (room_2, "
+                                                           "or empty / \"this room\" for the room the robot is in)"}}},
+                    {"name", QJsonObject{{"type", "string"}, {"description", "for kind name: their name; for names / "
+                                                                             "names_room: the name they give, without "
+                                                                             "\"the\" (reading chair, kitchen); empty "
+                                                                             "drops the name"}}}},
         QJsonArray{"kind"}));
     tools.append(tool_def("go_around_object",
         "Drive a full loop around an object of the CURRENT room, stopping on each side facing it, and end back where "
@@ -1248,6 +1275,16 @@ bool ChatSession::handle_tool_calls(const QJsonArray& calls)
             push_history({{"role", "tool"}, {"tool_name", name}, {"content", refused}});
             continue;
         }
+        // ★ Given names (2026-12-08): a name the person gave ("the reading chair", "kitchen") is the object or room it
+        //   names in every tool's reference arguments. human_claim resolves its own (its `name` is the new name).
+        if (name != "human_claim")
+            for (const char* key : {"object", "room", "target", "to", "where", "door"})
+                if (const QString v = args.value(key).toString(); not v.isEmpty())
+                    if (const auto g = rc::chat::resolve_given(v.toStdString(), human_, digest_.objects, remembered_now().objects))
+                    {
+                        log_.write("given_name", QJsonObject{{"tool", name}, {"arg", key}, {"said", v}, {"is", q(*g)}});
+                        args[key] = q(*g);
+                    }
         QString result = answer_query(name, args);
         if (result.isEmpty())
         {
@@ -1878,6 +1915,56 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
         object_name = cands.front().name;
         described = cands.front().words;
     }
+    else if (kind == "names")
+    {
+        // a name they gave earlier is a reference too ("call the reading chair grandma's chair")
+        const std::string ref = rc::chat::resolve_given(object, human_, digest_.objects, remembered_now().objects).value_or(object);
+        const auto cands = rc::chat::claim_candidates(kind, ref, human_, digest_.objects, remembered_now().objects,
+                                                      recent_object_names(), last_approach_target_, front_half_fov_deg());
+        if (cands.empty()) return refuse("I cannot tell which object they mean: nothing I perceive or remember fits '" + object + "'");
+        if (cands.size() > 1)
+        {
+            std::vector<std::string> d;
+            for (const auto& c : cands) d.push_back(c.words);
+            log_.write("human_claim", QJsonObject{{"kind", q(kind)}, {"object", q(object)}, {"ok", false}, {"ask", static_cast<int>(cands.size())}});
+            return QStringLiteral("ASK the person, in these words: ") + q(rc::chat::which_question(d)) +
+                   QStringLiteral(" Nothing is stored; call human_claim again with the object they choose.");
+        }
+        if (cands.front().uid == 0)
+            return refuse(cands.front().name + " has no long-term memory id (its agent does not publish one), so a name for it could not be kept");
+        if (name.empty() and not human_.object_names.contains(cands.front().uid))
+            return refuse(cands.front().name + " has no name to drop");
+        if (const auto holder = rc::chat::name_holder(human_, false, cands.front().uid, name, digest_.objects, remembered_now().objects);
+            not name.empty() and holder.has_value())
+            return refuse("\"" + name + "\" is already the name of " + *holder + ": ask them for another name");
+        claim.uid = cands.front().uid;
+        claim.value = name;
+        object_name = cands.front().name;
+        described = cands.front().words;
+    }
+    else if (kind == "names_room")
+    {
+        std::string room = object;
+        const std::string n = rc::chat::norm_name(room);
+        if (n.empty() or n == "this_room" or n == "here" or n == "esta_habitación" or n == "aquí")
+            room = digest_.facts.room;
+        else if (const auto g = rc::chat::resolve_given(room, human_, digest_.objects, remembered_now().objects);
+                 g.has_value() and g->starts_with("room_"))
+            room = *g;
+        else room = n;   // "Room 2" -> room_2
+        const auto key = rc::chat::room_key(room);
+        if (not key.has_value()) return refuse("I cannot tell which room they mean by '" + object + "': use a room from the STATE (room_2)");
+        if (room != digest_.facts.room and not name_exists(room))
+            return refuse(room + " is not a room I know");
+        if (name.empty() and not human_.room_names.contains(room)) return refuse(room + " has no name to drop");
+        if (const auto holder = rc::chat::name_holder(human_, true, *key, name, digest_.objects, remembered_now().objects);
+            not name.empty() and holder.has_value())
+            return refuse("\"" + name + "\" is already the name of " + *holder + ": ask them for another name");
+        claim.uid = *key;
+        claim.value = name;
+        object_name = room;
+        described = room == digest_.facts.room ? room + ", the room I am in" : room;
+    }
     else if (kind == "forget")
     {
         if (std::ranges::find(beliefs_, name, &rc::chat::BeliefFacts::key) == beliefs_.end())
@@ -1893,7 +1980,7 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
         described = rc::chat::belief_words(name, obj);
         object_name = described;
     }
-    else return refuse("kind must be name, owns, disowns or forget");
+    else return refuse("kind must be name, owns, disowns, forget, names or names_room");
     const std::string readback = rc::chat::claim_readback(claim, described);
     pending_claim_ = ClaimCard{.claim = claim, .readback = readback, .object_name = object_name, .serial = ++card_serial_,
                                .turn = user_turn_};

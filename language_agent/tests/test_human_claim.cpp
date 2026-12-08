@@ -71,6 +71,57 @@ int main()
            == "All right: I will keep my guess that it is chair_50, moved."); ++checks;
     assert(claim_readback(HumanClaim{.kind = "forget", .value = "moves_things"}, "you move things") == "Forget that you move things?"); ++checks;
     assert(claim_recorded_words(HumanClaim{.kind = "forget", .value = "moves_things"}, "you move things") == "I have forgotten that you move things."); ++checks;
+
+    // ── Given names (2026-12-08): the card, the words after recording, the STATE line, a name used as a reference ──
+    {
+        HumanFacts h;
+        h.object_names[34] = "reading chair";
+        h.room_names["room_2"] = "kitchen";
+        ObjectFact live34{.name = "chair_34", .subtype = "chair", .room = "room_1", .in_current_room = true};
+        live34.uid = 34;
+        RememberedObject mem36{.name = "chair_36", .subtype = "chair", .room = "room_2"};
+        mem36.uid = 36;
+        h.object_names[36] = "blue stool";
+        const std::vector<ObjectFact> live{live34};
+        const std::vector<RememberedObject> rem{mem36};
+
+        assert(claim_readback(HumanClaim{.kind = "names", .value = "reading chair", .uid = 34}, "chair_34, the magenta one ahead")
+               == "Call chair_34, the magenta one ahead, \"reading chair\"?"); ++checks;
+        assert(claim_readback(HumanClaim{.kind = "names", .value = "", .uid = 34}, "chair_34") == "Forget the name of chair_34?"); ++checks;
+        assert(claim_readback(HumanClaim{.kind = "names_room", .value = "kitchen", .uid = 2}, "room_2, the room I am in")
+               == "Call room_2, the room I am in, \"kitchen\"?"); ++checks;
+        assert(claim_recorded_words(HumanClaim{.kind = "names", .value = "reading chair"}, "chair_34")
+               == "I will call chair_34 \"reading chair\"."); ++checks;
+        assert(claim_recorded_words(HumanClaim{.kind = "names_room", .value = ""}, "room_2") == "I have forgotten the name of room_2."); ++checks;
+
+        assert(given_words(34, h) == ", called \"reading chair\""); ++checks;
+        assert(given_words(35, h).empty()); ++checks;
+        std::vector<ObjectFact> marked{live34};
+        mark_owned(marked, h);
+        assert(marked[0].owner == ", called \"reading chair\""); ++checks;
+
+        // a name the person gave resolves to what it names: a live object by its uid, a remembered one, a room
+        assert(resolve_given("the Reading Chair", h, live, rem) == std::optional<std::string>("chair_34")); ++checks;
+        assert(resolve_given("blue stool", h, live, rem) == std::optional<std::string>("chair_36")); ++checks;
+        assert(resolve_given("kitchen", h, live, rem) == std::optional<std::string>("room_2")); ++checks;
+        assert(resolve_given("la cocina", h, live, rem) == std::nullopt); ++checks;   // no translation: names are as given
+        assert(resolve_given("chair_34", h, live, rem) == std::nullopt); ++checks;    // an internal name is not a given one
+
+        // the chat refuses a name another object (or room) already has, before asking (spec D6)
+        assert(name_holder(h, false, 35, "Reading chair", live, rem) == std::optional<std::string>("chair_34")); ++checks;
+        assert(name_holder(h, false, 34, "reading chair", live, rem) == std::nullopt); ++checks;   // its own name
+        assert(name_holder(h, true, 3, "the kitchen", live, rem) == std::optional<std::string>("room_2")); ++checks;
+        assert(name_holder(h, true, 3, "reading chair", live, rem) == std::nullopt); ++checks;   // rooms, objects: separate
+
+        assert(room_key("room_2") == std::optional<std::uint64_t>(2)); ++checks;
+        assert(room_key("room_x") == std::nullopt and room_key("door_2") == std::nullopt); ++checks;
+
+        const std::string line = names_line(h, live, rem);
+        assert(line.starts_with("names the person gave: ")); ++checks;
+        assert(line.contains("room_2 = \"kitchen\"") and line.contains("chair_34 = \"reading chair\"")
+               and line.contains("chair_36 = \"blue stool\"")); ++checks;
+        assert(names_line(HumanFacts{}, live, rem).empty()); ++checks;
+    }
     std::println("test_human_claim: {} checks passed", checks);
     return 0;
 }

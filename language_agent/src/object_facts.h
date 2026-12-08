@@ -90,6 +90,8 @@ struct HumanFacts
     std::set<std::uint64_t> owned_uids{};         ///< object_uids they own (retracted links are not here)
     std::optional<std::uint64_t> answer_stamp{};  ///< the stamp of the last claim LTOM answered
     std::string answer{};                         ///< "recorded" | "rejected: <reason>"
+    std::map<std::uint64_t, std::string> object_names{};   ///< names the person gave, by object_uid (2026-12-08)
+    std::map<std::string, std::string> room_names{};       ///< names the person gave, by room node name (room_2)
 };
 
 /// ", Pablo's" (", yours" when no name is known) for an object the human owns; "" otherwise. Said after the colour.
@@ -99,12 +101,20 @@ inline std::string owner_words(std::uint64_t uid, const HumanFacts& h)
     return h.name.has_value() ? std::format(", {}'s", *h.name) : std::string(", yours");
 }
 
-/// Fills `owner` on every fact (live or remembered) from the human's links.
+/// ', called "reading chair"' for an object the person named (by its uid); "" otherwise. Said after the owner words.
+inline std::string given_words(std::uint64_t uid, const HumanFacts& h)
+{
+    if (uid == 0) return {};
+    const auto it = h.object_names.find(uid);
+    return it == h.object_names.end() ? std::string{} : std::format(", called \"{}\"", it->second);
+}
+
+/// Fills `owner` on every fact (live or remembered) from the human's links, and the name they gave it.
 template <typename Facts> void mark_owned(Facts& v, const HumanFacts& h)
 {
     for (auto& o : v)
     {
-        o.owner = owner_words(o.uid, h);
+        o.owner = owner_words(o.uid, h) + given_words(o.uid, h);
         // Changed object: a live object believed (the MAP, p > 1/2) to be an owned memory that moved is theirs too.
         if constexpr (requires { o.same_as_uid; })
             if (o.owner.empty() and o.same_as_uid != 0 and o.same_as_prob > 0.5f) o.owner = owner_words(o.same_as_uid, h);

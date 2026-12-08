@@ -3,6 +3,7 @@
 // words; a name change and a retraction are kept as history, never deleted.
 #pragma once
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -26,15 +27,21 @@ struct Ownership
 struct BeliefRecord { Said said; bool yes = false; std::uint64_t object_uid = 0; };
 struct Belief { std::string key; std::vector<BeliefRecord> records; std::vector<Said> forgotten; };
 struct NameRecord { std::string value; Said said; };
+// A name the person gave to an object (id = the memory uid) or to a room (id = the room key, room_<key>) (2026-12-08).
+// History, never deleted: the last record for (target, id) is the current name; an empty value removes it.
+enum class Target { object, room };
+struct GivenName { Target target = Target::object; std::uint64_t id = 0; std::string value; Said said; };
 struct Human
 {
     std::string id = "human_1", role = "developer";
     std::vector<NameRecord> names;     // last = current; earlier = history
     std::vector<Ownership> things;
     std::vector<Belief> beliefs;
+    std::vector<GivenName> given;
 };
-enum class ClaimKind { name, owns, disowns, moved, forget };
+enum class ClaimKind { name, owns, disowns, moved, forget, names, names_room };
 // moved: value "yes|no|unknown:<question stamp>", object_uid = the memory asked about. forget: value = belief key.
+// names: value = the given name ("" removes it), object_uid = the memory. names_room: the same, object_uid = the room key.
 struct Claim { ClaimKind kind = ClaimKind::name; std::string value; std::uint64_t object_uid = 0; std::string words; std::uint64_t stamp = 0; };
 struct Answer { std::uint64_t stamp = 0; std::string text; };   // "recorded" | "rejected: <reason>"
 
@@ -48,6 +55,9 @@ inline Answer answer_after_save(Answer a, bool saved)
 
 std::optional<ClaimKind> parse_claim_kind(std::string_view s);
 const char* claim_kind_name(ClaimKind k);
+// A given name as compared (never as stored): language_agent's norm_name (name_norm.h), so the chat and the memory
+// apply one rule: "The Reading  Chair" == "reading chair", "la cocina" == "cocina".
+std::string name_norm(std::string_view s);
 
 class HumanBook
 {
@@ -55,6 +65,8 @@ public:
     const Human& human() const { return human_; }
     std::optional<std::string> name() const;
     std::vector<const Ownership*> owned() const;
+    std::optional<std::string> given_name(Target t, std::uint64_t id) const;
+    std::map<std::uint64_t, std::string> given_names(Target t) const;   // current names only
     // Repertory is written by a moved claim (the link is confirmed or cut, the question closed).
     Answer apply(const Claim& c, Repertory& r, std::int64_t now_ms);
     void set(Human h);

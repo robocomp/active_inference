@@ -144,6 +144,33 @@ void test_language_agent_reads_the_human()
     const auto mem = rc::chat::load_remembered(*f.G, 10000);
     CHECK(std::ranges::none_of(mem.objects, [](const auto& o) { return o.name == "human_1"; }));
 }
+// ── Given names (2026-12-08): on LTOM's own memory and room nodes, read back by language_agent ─────────────────
+void test_given_names_published_and_read()
+{
+    Fixture f;
+    f.claim(ltom::ClaimKind::names, uid_of(34), 1, "reading chair");
+    f.claim(ltom::ClaimKind::names_room, 1, 2, "kitchen");
+    f.human.sync(f.book, std::nullopt, &f.rep);
+    CHECK(str(f.G->get_attrib_by_name<given_name_att>(*f.G->get_node("chair_34"))) == "reading chair");
+    CHECK(not f.G->get_attrib_by_name<given_name_att>(*f.G->get_node("chair_35")).has_value());
+    CHECK(str(f.G->get_attrib_by_name<given_name_att>(*f.G->get_node("room_1"))) == "kitchen");
+    const auto h = rc::chat::load_human(*f.G);
+    CHECK(h.object_names.size() == 1 and h.object_names.at(uid_of(34)) == "reading chair");
+    CHECK(h.room_names.size() == 1 and h.room_names.at("room_1") == "kitchen");
+    // a removed name is cleared on the node, and the reader no longer sees it
+    f.claim(ltom::ClaimKind::names, uid_of(34), 3, "");
+    f.human.sync(f.book, std::nullopt, &f.rep);
+    CHECK(rc::chat::load_human(*f.G).object_names.empty());
+    // a memory node that appears after the name was given gets it
+    f.rep.insert_loaded(chair(36));
+    f.claim(ltom::ClaimKind::names, uid_of(36), 4, "blue stool");
+    f.human.sync(f.book, std::nullopt, &f.rep);
+    f.mem.sync(f.rep.entries(), {});
+    f.human.sync(f.book, std::nullopt, &f.rep);
+    CHECK(str(f.G->get_attrib_by_name<given_name_att>(*f.G->get_node("chair_36"))) == "blue stool");
+    f.mem.sync(f.rep.entries(), {});   // the memory graph's own rewrite of the node keeps the name
+    CHECK(str(f.G->get_attrib_by_name<given_name_att>(*f.G->get_node("chair_36"))) == "blue stool");
+}
 // ── Changed object (2026-11-15): questions and beliefs on the memory graph, as language_agent reads them ─────
 ltom::Sighting live57(float same, float left)
 {
@@ -206,6 +233,7 @@ int main()
     test_language_agent_reads_the_human();
     test_question_node_published_and_removed();
     test_belief_node_lines();
+    test_given_names_published_and_read();
     std::println("{}", failures == 0 ? "ALL PASS" : "FAILED");
     return failures == 0 ? 0 : 1;
 }

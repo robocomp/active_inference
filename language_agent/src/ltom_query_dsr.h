@@ -68,6 +68,13 @@ inline HumanFacts load_human(DSR::DSRGraph& G)
             if (const auto uid = G.get_attrib_by_name<object_uid_att>(*o); uid.has_value()) h.owned_uids.insert(uid.value());
     if (const auto s = G.get_attrib_by_name<human_claim_answer_stamp_att>(*n); s.has_value()) h.answer_stamp = s.value();
     h.answer = G.get_attrib_by_name<human_claim_answer_att>(*n).value_or("");
+    // Given names live on ltom's own memory and room nodes (given_name; "" = removed).
+    for (const auto& o : G.get_nodes_by_type("object"))
+        if (const auto v = G.get_attrib_by_name<given_name_att>(o); v.has_value() and not v.value().empty())
+            if (const auto uid = G.get_attrib_by_name<object_uid_att>(o); uid.has_value()) h.object_names[uid.value()] = v.value();
+    for (const auto& r : G.get_nodes_by_type("room"))
+        if (const auto v = G.get_attrib_by_name<given_name_att>(r); v.has_value() and not v.value().empty())
+            h.room_names[r.name()] = v.value();
     return h;
 }
 

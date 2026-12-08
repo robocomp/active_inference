@@ -194,6 +194,16 @@ QJsonObject to_json(const Human& h)
         beliefs.append(j);
     }
     if (not h.beliefs.empty()) o["beliefs"] = beliefs;
+    QJsonArray given;
+    for (const GivenName& g : h.given)
+    {
+        QJsonObject j = said_json(g.said);
+        j["target"] = g.target == Target::object ? "object" : "room";
+        j["id"] = QString::number(g.id);
+        j["value"] = QString::fromStdString(g.value);
+        given.append(j);
+    }
+    if (not h.given.empty()) o["given"] = given;
     return o;
 }
 
@@ -233,6 +243,18 @@ bool from_json(const QJsonObject& o, Human& h)
         }
         for (const QJsonValue& fv : j["forgotten"].toArray()) b.forgotten.push_back(said_from(fv.toObject()));
         h.beliefs.push_back(std::move(b));
+    }
+    for (const QJsonValue& v : o["given"].toArray())   // absent (older file) = nothing named yet
+    {
+        const QJsonObject j = v.toObject();
+        GivenName g;
+        const QString t = j["target"].toString();
+        if (t != "object" and t != "room") return false;
+        g.target = t == "object" ? Target::object : Target::room;
+        if (not parse_uid(j["id"].toString(), g.id)) return false;
+        g.value = j["value"].toString().toStdString();
+        g.said = said_from(j);
+        h.given.push_back(std::move(g));
     }
     return true;
 }
