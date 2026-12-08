@@ -66,7 +66,20 @@ rm -rf $R/tmp/snapshots; rm -f $R/tmp/refine_input.bin $R/tmp/promotion_select.c
       $R/tmp/layout_refine.csv $R/tmp/door_filter.csv
 # WT=<worktree> WT_AGENTS="controller door_concept ...": run those agents' binaries (and config) from a worktree,
 # still from the main agent directory so data files and controller/remote_cmd.txt stay where the scripts expect them.
+# GPU ORDER (owner 2026-12-08): retina's YOLO/semantic models must claim the shared 16 GB GPU BEFORE any ollama model
+# (gemma4:26b alone is 18 GB). Loaded first, ollama leaves retina "CUDA failure 2: out of memory" and the robot blind
+# (pf2diag_01, 12-08 17:35). Loaded after retina, ollama fits what is left on the GPU and runs the rest on the CPU.
+# So: unload every ollama model before the fleet, and start language_agent only once retina has loaded its models.
+if command -v ollama >/dev/null; then
+  for m in $(ollama ps 2>/dev/null | awk 'NR>1 {print $1}'); do ollama stop "$m" 2>/dev/null && log "GPU order: unloaded ollama model $m before the fleet"; done
+fi
+retina_models_up(){ grep -a -c -E "\] Loaded: models/|\] disabled — failed to load model" $OUT/logs/retina.log 2>/dev/null; }
 for a in $FLEET; do
+  if [[ $a == language_agent && " $FLEET " == *" retina "* ]]; then
+    for i in $(seq 1 60); do (( $(retina_models_up) >= 2 )) && break; sleep 2; done
+    grep -a -q "disabled — failed to load model" $OUT/logs/retina.log && log "WARN GPU order: retina could NOT load a model (see retina.log)"
+    log "GPU order: retina models settled ($(retina_models_up) load lines) — starting language_agent"
+  fi
   exe=bin/$a; cfg=etc/config.toml
   if [[ -n "$WT" && " $WT_AGENTS " == *" $a "* ]]; then exe=$WT/$a/bin/$a; cfg=$WT/$a/etc/config.toml; fi
   # stdbuf -oL: LINE-buffered logs (2026-11-01, warm17: stdout to a file is block-buffered, so "[mission] … failed" reached
