@@ -1415,10 +1415,17 @@ void DoorFit::estimate_phi(rc::DoorFitState& inst)
     // when both are scored. ⚑ Compute budget, as above: same stride, not a model level.
     nz.other_swing = nz.other_hinge;
     // DR1: the leaf's depth is marginalised over the belief's posterior (FieldNuisance::leaf_depth_sd), never conditioned on its point
-    // estimate. Only in the wall-registered frame: there the wall's own offset is measured (reg_sweep), so the depth cells are free to
-    // place the leaf alone; an unregistered sweep keeps the common wall + leaf offset (the wall's place is then itself unknown).
-    if (reg_sweep.reg.ok and inst.ai2_initialized)
+    // estimate, and the wall moves with it only as far as the wall's OWN offset is uncertain in this frame (wall_depth_sd): the
+    // registration's measured variance when the sweep registered to the wall, else the polygon face's placement σ (Existence.
+    // BoundarySigmaM, the σ the room walls' common mode uses), else — no polygon — the old depth grid's own spread (uniform on
+    // [depth_lo, depth_hi]: (hi − lo)/√12). Which σ is the one the wall HAS, not a switch: the field's form is the same in all three.
+    if (inst.ai2_initialized)
+    {
         nz.leaf_depth_sd = inst.ai2_belief.recess_sd();
+        nz.wall_depth_sd = reg_sweep.reg.ok ? std::sqrt(std::max(0.0f, reg_sweep.reg.depth_var))
+                         : nz.room_wall_sigma > 0.0f ? nz.room_wall_sigma
+                         : (nz.depth_hi - nz.depth_lo) / std::sqrt(12.0f);
+    }
     std::vector<std::pair<float, float>> ll_this, ll_other, ll_swing, ll_both;
     if (not rays.endpoints.empty())
     {

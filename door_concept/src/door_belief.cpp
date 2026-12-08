@@ -1063,19 +1063,23 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
 
     const auto grid = [](float lo, float hi, int n, int i)
                       { return n <= 1 ? 0.5f * (lo + hi) : lo + (hi - lo) * static_cast<float>(i) / (n - 1); };
-    // ★DR1: THE LEAF'S DEPTH IS A NUISANCE OF ITS ANGLE (FieldNuisance::leaf_depth_sd). With it the depth cells place the LEAF alone,
-    //  at d̂ + ν, ν on this grid with prior N(0, leaf_depth_sd²); the wall with its hole stays on its registered line. The grid keeps
-    //  the depth grid's own step (so the common mode it leaves, rho below, is the same) and spans at least ±3 leaf_depth_sd (quadrature
-    //  coverage of the prior, not a model level). Without it: the common wall + leaf offset, uniform over [depth_lo, depth_hi].
+    // ★DR1: THE LEAF'S DEPTH IS A NUISANCE OF ITS ANGLE (FieldNuisance::leaf_depth_sd, wall_depth_sd). With it the depth cells place
+    //  the LEAF at d̂ + ν, ν on this grid with prior N(0, σ_d² + σ_w²), and the wall with its hole at k·ν, k = σ_w²/(σ_w² + σ_d²) (its
+    //  conditional mean given ν). The grid keeps the depth grid's own step (so the common mode it leaves, rho below, is the same) and
+    //  spans at least ±3 sd of ν (quadrature coverage of the prior, not a model level). Without it: the common wall + leaf offset,
+    //  uniform over [depth_lo, depth_hi].
     //  gn / [depth_lo, depth_hi] stay the ROOM walls' offset grid (Task D-C) in both cases.
     const bool leaf_mode = nz.leaf_depth_sd > 0.0f;
     const int gn = std::max(1, nz.depth_n), ln = std::max(1, nz.lat_n);
     float d_lo = nz.depth_lo, d_hi = nz.depth_hi;
     int dn = gn;
+    const float sw2 = nz.wall_depth_sd * nz.wall_depth_sd, sd2 = nz.leaf_depth_sd * nz.leaf_depth_sd;
+    const float nu_sd = std::sqrt(sd2 + sw2);
+    const float wall_k = leaf_mode ? sw2 / (sw2 + sd2) : 1.0f;   // the wall's share of a depth cell's offset
     if (leaf_mode)
     {
         const float step = gn > 1 ? (nz.depth_hi - nz.depth_lo) / static_cast<float>(gn - 1) : 0.05f;
-        const int k = std::max((gn - 1) / 2, static_cast<int>(std::ceil(3.0f * nz.leaf_depth_sd / std::max(1e-3f, step))));
+        const int k = std::max((gn - 1) / 2, static_cast<int>(std::ceil(3.0f * nu_sd / std::max(1e-3f, step))));
         d_lo = -static_cast<float>(k) * step;
         d_hi = +static_cast<float>(k) * step;
         dn = 2 * k + 1;
@@ -1113,8 +1117,8 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
     for (int di = 0; di < dn; ++di)
     {
         const float depth = grid(d_lo, d_hi, dn, di);
-        // the wall on the polygon line (the leaf: Aperture::depth, 5b); in leaf mode the cell moves the leaf only
-        const Eigen::Vector2f wallO = ap0.wall_O + (leaf_mode ? 0.0f : depth) * n2;
+        // the wall on the polygon line (the leaf: Aperture::depth, 5b); in leaf mode the wall takes its share wall_k of the cell
+        const Eigen::Vector2f wallO = ap0.wall_O + wall_k * depth * n2;
         const Eigen::Vector3f wallP(wallO.x(), wallO.y(), 0.0f);
         for (int i = 0; i < M; ++i)
         {
@@ -1258,7 +1262,7 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
         const double lz = z + std::log(acc / static_cast<double>(ln));   // so a flat prior is exactly 0
         for (double& v : lprior) v -= lz;
     }
-    // DR1: the leaf depth's log-prior per depth cell, normalised as the slide's (a flat prior is exactly 0): N(0, leaf_depth_sd²) around
+    // DR1: the leaf offset's log-prior per depth cell, normalised as the slide's (a flat prior is exactly 0): N(0, σ_d² + σ_w²) around
     // the belief's d̂ in leaf mode, flat otherwise (the common wall + leaf offset, as before).
     std::vector<double> dprior(static_cast<std::size_t>(dn), 0.0);
     if (leaf_mode)
@@ -1266,7 +1270,7 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
         double z = -std::numeric_limits<double>::infinity();
         for (int di = 0; di < dn; ++di)
         {
-            const double r = grid(d_lo, d_hi, dn, di) / nz.leaf_depth_sd;
+            const double r = grid(d_lo, d_hi, dn, di) / nu_sd;
             dprior[static_cast<std::size_t>(di)] = -0.5 * r * r;
             z = std::max(z, dprior[static_cast<std::size_t>(di)]);
         }

@@ -638,9 +638,14 @@ public:
         //   hangs 0.215 m beyond the wall line (Webots' Door PROTO seen from the face it does not sit on) under a prior d̂ = 0 left one
         //   way to put a leaf where the returns are: open it (phi 0.44-0.61 rad, σ 0.003, on a shut DOOR_2). The masks, fitted under
         //   that open leaf, then pulled d̂ the wrong way and the two conditionals held each other. > 0 (the posterior σ of d, m): the
-        //   depth cells place the LEAF only, around d̂, with prior N(0, leaf_depth_sd²), the wall with its hole stays on its
-        //   (registered) line. 0: the common wall + leaf offset, uniform (the old field, exactly).
+        //   depth cells are the leaf's offset ν from d̂, and the wall moves with it only as far as its OWN uncertainty lets it:
+        //   leaf = wall + d, wall ~ N(0, wall_depth_sd²), d ~ N(d̂, leaf_depth_sd²) ⇒ ν ~ N(0, σ_d² + σ_w²) and E[wall | ν] = k·ν,
+        //   k = σ_w² / (σ_w² + σ_d²) (the wall's conditional spread given ν, σ_w²σ_d²/(σ_w²+σ_d²) ≤ min of the two, is not
+        //   marginalised: one axis, not two). σ_w → 0 (a wall registered by the sweep): the leaf moves alone; σ_w ≫ σ_d (a wall
+        //   whose place is unknown): wall and leaf move together, the old common mode. No switch between them.
+        //   leaf_depth_sd 0: the common wall + leaf offset, uniform (the old field, exactly).
         float leaf_depth_sd = 0.0f;
+        float wall_depth_sd = 0.0f;   // σ_w (m): the door's wall's offset uncertainty in the sweep's frame (with leaf_depth_sd > 0)
     };
     [[nodiscard]] std::vector<std::pair<float, float>>
     phi_field_likelihood(const rc::ai::LidarRays& rays, float phi_min, float phi_max, int nstep,

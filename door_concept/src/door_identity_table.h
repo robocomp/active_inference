@@ -624,15 +624,16 @@ inline constexpr double kLeafRestoreHazardPerS = 1.0 / 600.0;   // BORROWED: kLe
 
 /// THE EXISTENCE A ROW REMEMBERS IS THE EVIDENCE, NOT THE STRUCTURAL PRIOR. The prior is replaced from the place every update
 /// (PlaceBelief), so writing the full L would count it twice on every round trip. The row stores the evidence part.
+/// DR1 round 1: without a crossing's term — the crossing is the latch `crossed`, re-entered unaged at restore (PlaceBelief::memory_evidence).
 template <class Inst>
 [[nodiscard]] float remembered_logodds(const Inst& inst)
 {
-    return inst.belief.L_evidence();   // Task 8: the place belief's evidence part (spec §3.7: the row is the belief)
+    return inst.belief.memory_evidence();   // Task 8: the place belief's evidence part (spec §3.7: the row is the belief)
 }
 
 /// The part of remembered_logodds that is physical evidence (PlaceBelief::Sp): stored alongside so a restore does not saturate it (place_belief.h).
 template <class Inst>
-[[nodiscard]] float remembered_physical(const Inst& inst) { return float(inst.belief.Sp()); }
+[[nodiscard]] float remembered_physical(const Inst& inst) { return inst.belief.memory_physical(); }
 
 /// THE AGE OF WHAT A ROW REMEMBERS IS THE AGE OF ITS LAST EVIDENCE (DR1). A row's seen_ms dates its evidence for the restore's
 /// ageing (PlaceTable::age_factor); a row with none is "evidence of unknown age" and comes back as ignorance. A detection is evidence,
@@ -647,30 +648,16 @@ template <class Inst>
 
 /// ★ONE DOOR, TWO FACES (DR1, toiletpilot1_D01). A crossing is a fact about the HOLE: P(crossed | no door) = 0 whichever face the
 /// robot went in by. Yet the proof reached one face's memory only: the entry mirror is born with it, while the face of the room LEFT
-/// is archived by ltsm before the crossing stands (confirm_carried_crossing writes it to the CSV row and the place row, never to the
-/// node ltsm archives) — ltsm_20261208_005942: r1_door_1 L 5.70, physical 0, never crossed; its mirror r2_door_2 L 8.19, physical 2.48,
-/// crossed. ltsm's topology holds the fact for the PASSAGE (passage_crossings), i.e. for both faces. So a face of a passage memory
-/// says was crossed (`passage_crossed`, rc::topo::face_of_crossed_passage) is restored crossed (the latch: no delete line), and with
-/// the crossing's physical evidence `crossing_llr` (rc::door::crossing_logodds) added ONCE to its evidence and to its physical part —
-/// unless its own record already carries the crossing (crossed set: the entry mirror), which is left exactly as it is.
-/// The proof is dated as the face's record is (seen_wall_ms, unchanged) and ages with it. A record with no evidence at all (written
-/// before the notes format) takes the crossing as its whole evidence; a record whose physical part is unknown (pre look-alike, where
-/// PlaceTable::row_of saturates the whole L once) takes the latch only, since its physical part cannot be told apart.
-[[nodiscard]] inline IdentityRow with_passage_proof(IdentityRow r, bool passage_crossed, float crossing_llr)
+/// is archived by ltsm without it (confirm_carried_crossing writes it to the CSV row and the place row, never to the node ltsm
+/// archives) — ltsm_20261208_005942: r1_door_1 never crossed, its mirror r2_door_2 crossed. ltsm's topology holds the fact for the
+/// PASSAGE (passage_crossings), i.e. for both faces. So a face of a passage memory says was crossed is restored with the latch set.
+/// Its evidence is NOT touched: a memory stores the evidence without the crossing's term (PlaceBelief::memory_evidence), and the
+/// proof's evidence enters at restore from the latch, unaged (PlaceTable::restore_into) — so every face, whether its own record says
+/// crossed (the confirmed mirror), says nothing (the face left; a mirror archived while its crossing was pending) or carries no
+/// evidence at all (a record from before the notes format), comes back with exactly one crossing term.
+[[nodiscard]] inline IdentityRow with_passage_proof(IdentityRow r, bool passage_crossed)
 {
-    if (not passage_crossed or r.crossed.value_or(false))
-        return r;
-    r.crossed = true;
-    if (not r.exist_logodds.has_value())
-    {
-        r.exist_logodds = crossing_llr;
-        r.exist_physical = crossing_llr;
-    }
-    else if (r.exist_physical.has_value())
-    {
-        *r.exist_logodds += crossing_llr;
-        *r.exist_physical += crossing_llr;
-    }
+    if (passage_crossed) r.crossed = true;
     return r;
 }
 

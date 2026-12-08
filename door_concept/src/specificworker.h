@@ -63,6 +63,7 @@
 #include "door_model.h"
 #include "door_provider_faces.h"   // rc::door::ProviderFaces: one physical door, one leaf (warm34)
 #include "door_identity_table.h"   // rc::door::IdentityRow + plan_restore (etc/door_identities.csv)
+#include "door_passage_proof.h"    // DR1: rc::door::apply_passage_proofs
 #include "door_memory_rooms.h"   // rc::door::memrooms — rates + door-count prior from LTSM remembered rooms (one-model)
 #include "door_look.h"             // rc::door::look — the look-at-a-remembered-door affordance
 #include "door_anchor_open.h"       // rc::door::AnchorLostMode (Task D-B: the passage anchor's per-cycle lost check)
@@ -257,6 +258,8 @@ private:
     [[nodiscard]] bool awaiting_room_notes() const
     { return recalled_room_id_ != 0 and recalled_room_id_ == room_node_id_ and notes_read_room_ != room_node_id_; }
     std::uint64_t notes_read_room_ = 0;   ///< the recalled room whose notes a restore pass has read (or that has none coming)
+    std::uint64_t notes_topo_wait_room_ = 0;   ///< DR1: the room whose notes wait for ltsm_topology (logged once)
+    std::unordered_set<std::string> restore_unmatched_logged_;   ///< DR1: "room/face" of a crossed passage no note matched (logged once)
     void step_door_memory();                                           // adopt once, then publish on change
     void note_identity(const std::string& name, const Eigen::Vector2f& ap, float width_m = 0.0f);   // upsert by PLACE, then save
     // note_identity with the full row (pose, existence, leaf); `weight` = P(the writer is this hole's door), its P(exists)

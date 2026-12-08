@@ -4278,25 +4278,38 @@ void SpecificWorker::step_restore_from_notes()
         return;
     }
     auto all_rows = rc::door::memnote::rows_of_notes(notes, room->name());
-    // ★DR1 — ONE DOOR, TWO FACES: a face of a passage ltsm remembers as crossed comes back crossed and with the crossing's evidence, once
-    //  (door_identity_table.h with_passage_proof: the face of the room LEFT never had the proof written to its node). Before the refuted
-    //  places are dropped: a crossing refutes a refutation (drop_refuted_places keeps a crossed row).
-    if (const auto t = G->get_node("ltsm_topology"); t.has_value())
-        if (const auto j = G->get_attrib_by_name<ltsm_topology_att>(t.value()); j.has_value())
-            if (const auto topo = rc::topo::decode_topology(j.value()); topo.has_value())
-            {
-                const float dLx = rc::door::crossing_logodds(cfg_.exist_cross_passable_prior, cfg_.exist_cross_leak);
-                for (auto& r : all_rows)
-                {
-                    const bool before = r.crossed.value_or(false);
-                    const bool passage_crossed = rc::topo::face_of_crossed_passage(*topo, room->name(), r.name);
-                    r = rc::door::with_passage_proof(r, passage_crossed, dLx);
-                    if (r.crossed.value_or(false) and not before)
-                        std::print("door_concept: [restore] '{}' in '{}': its passage was crossed (ltsm topology) — restored crossed, "
-                                   "crossing evidence {:+.2f}{}\n", r.name, room->name(), dLx,
-                                   r.seen_wall_ms.has_value() ? "" : " (undated record: the latch only, no evidence survives the ageing)");
-                }
-            }
+    // ★DR1 — ONE DOOR, TWO FACES: a face of a passage ltsm remembers as crossed comes back crossed, its proof's evidence re-entered
+    //  unaged at restore (door_passage_proof.h, PlaceTable::restore_into). Before the refuted places are dropped: a crossing refutes a
+    //  refutation (drop_refuted_places keeps a crossed row). Without the topology no proof can be applied, and consuming the notes now
+    //  would restore a crossed door as uncrossed for good: the restore WAITS for it (polled every cycle) and says so, once per room.
+    std::optional<rc::topo::Topology> topo;
+    std::string topo_missing;
+    if (const auto t = G->get_node("ltsm_topology"); not t.has_value())
+        topo_missing = "no ltsm_topology node";
+    else if (const auto j = G->get_attrib_by_name<ltsm_topology_att>(t.value()); not j.has_value())
+        topo_missing = "ltsm_topology has no topology attribute";
+    else if (auto dec = rc::topo::decode_topology(j.value()); not dec.has_value())
+        topo_missing = "ltsm_topology is malformed: " + dec.error();
+    else
+        topo = std::move(*dec);
+    if (not topo.has_value())
+    {
+        if (notes_topo_wait_room_ != room_node_id_)
+        {
+            notes_topo_wait_room_ = room_node_id_;
+            std::print("door_concept: [restore] '{}': {} note(s) held: {} — a crossed passage's proof cannot be applied yet, the restore waits\n",
+                       room->name(), notes.size(), topo_missing);
+        }
+        return;
+    }
+    const auto proofs = rc::door::apply_passage_proofs(all_rows, &*topo, room->name());
+    for (const auto& nm : proofs.proved)
+        std::print("door_concept: [restore] '{}' in '{}': its passage was crossed (ltsm topology) — restored crossed, proof {:+.2f} unaged\n",
+                   nm, room->name(), rc::door::crossing_logodds(cfg_.exist_cross_passable_prior, cfg_.exist_cross_leak));
+    for (const auto& nm : proofs.unmatched)
+        if (restore_unmatched_logged_.insert(room->name() + "/" + nm).second)
+            std::print("door_concept: [restore] '{}': ltsm says its face '{}' of a crossed passage was crossed, but no note of this room "
+                       "is named so — the proof has nowhere to land (name mismatch?)\n", room->name(), nm);
     // A refuted place (a removed PlaceRow of this room, phantom-file rows included) is never restored from memory: the note is dropped
     // here and reported handled, so it is adopted and ltsm retires it.
     std::vector<rc::door::RefutedPlace> refuted;
@@ -5191,8 +5204,8 @@ void SpecificWorker::install_carried_door(std::uint64_t new_room, std::uint64_t 
                         row.xy = Eigen::Vector2f(ms.ap_cx, ms.ap_cy);
                         row.cov = Eigen::Matrix2f::Identity() * cfg_.tracker_detection_noise_m * cfg_.tracker_detection_noise_m;
                         row.yaw = ms.ap_yaw; row.width = ms.w; row.height = ms.h; row.depth = ms.thickness;
-                        row.L_evidence = dst.belief.L_evidence();
-                        row.physical = float(dst.belief.Sp());
+                        row.L_evidence = dst.belief.memory_evidence();   // DR1: the crossing is the latch, not part of the memory
+                        row.physical = dst.belief.memory_physical();
                         row.crossed = dst.belief.crossed;
                         row.last_seen_wall_ms = static_cast<std::int64_t>(rc::provenance::now_ms());
                         core_->places().upsert(std::move(row));
