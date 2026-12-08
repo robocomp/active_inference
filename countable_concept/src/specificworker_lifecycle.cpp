@@ -277,11 +277,9 @@ void SpecificWorker::run_instance_tracker()
     in.has_polygon = fitter_->has_room_polygon();
     // RO1: births wait until ltom has stated its offers for the working room. The candidates are read only in the birth cycle, so a
     // birth in the gap between "the robot is in the room" and "ltom has offered for it" would take a fresh uid and duplicate the
-    // remembered object. Known = no ltom on the graph, or its statement stands under the latched room AND that room is the one the
-    // offers are read under (rc::recall_room). No timeout: the statement is an event, and the track keeps its evidence meanwhile.
-    in.recall_known = not rc::ltom_on_graph(*G)
-                      or (rc::recall_room(room_node_id_, rc::room::current_room(*G)).has_value()
-                          and rc::recall_state_known(*G, room_node_id_));
+    // remembered object. Known = no live ltom, latched != current (no candidate is read), or its statement stands under the room
+    // (rc::births_may_proceed: bounded by ltom's poll, it states every room). No timeout: the statement is an event, and the track keeps its evidence meanwhile.
+    in.recall_known = rc::births_may_proceed(*G, room_node_id_, rc::room::current_room(*G));
     in.polygon = fitter_->room_polygon();
     in.claims = foreign_claims_;
     if (pkt.valid)

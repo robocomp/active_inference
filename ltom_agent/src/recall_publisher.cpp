@@ -80,11 +80,11 @@ void RecallPublisher::sync_link(const DSR::Node& node, const Recall& r)
     G_->update_node(n);
 }
 
-void RecallPublisher::insert(std::uint64_t room_id, const Recall& r)
+bool RecallPublisher::insert(std::uint64_t room_id, const Recall& r)
 {
     const std::string name = name_of(r.uid);
     const auto room = G_->get_node(room_id);
-    if (not room) { warn_once(name, "room node vanished"); return; }
+    if (not room) { warn_once(name, "room node vanished"); return false; }
     auto n = DSR::Node::create<metaconcept_node_type>(name);
     G_->add_or_modify_attrib_local<object_uid_att>(n, r.uid);
     G_->add_or_modify_attrib_local<object_subtype_att>(n, r.cls);
@@ -104,9 +104,10 @@ void RecallPublisher::insert(std::uint64_t room_id, const Recall& r)
         G_->add_or_modify_attrib_local<same_as_prob_att>(n, r.same_as_prob);
     }
     const auto id = G_->insert_node(n);
-    if (not id) { warn_once(name, "insert_node failed"); return; }
+    if (not id) { warn_once(name, "insert_node failed"); return false; }
     write_pose(room_id, *id, name, r);
     std::println("[ltom] recall offered {} ({}) in room {}", name, r.cls, room->name());
+    return true;
 }
 
 // The statement "my offers for this room are on the graph" (recall_resolved.h): one node under the room, present exactly while that
@@ -138,9 +139,9 @@ void RecallPublisher::sync_statement(std::optional<std::uint64_t> room_id, bool 
     std::println("[ltom] offers resolved for room {}", room->name());
 }
 
-void RecallPublisher::sync(std::optional<std::uint64_t> room_id, std::span<const Recall> want)
+void RecallPublisher::sync(std::optional<std::uint64_t> room_id, std::span<const Recall> want, std::optional<std::uint64_t> statement_room)
 {
-    sync_statement(room_id, false);   // a statement about a room we have left (or about none) goes first; the new one only after the offers
+    sync_statement(statement_room, false);   // a statement about a room we have left (or about none) goes first; the new one only after the offers
     std::map<std::string, const Recall*> wanted;
     if (room_id)
         for (const auto& r : want) wanted.emplace(name_of(r.uid), &r);
@@ -164,8 +165,9 @@ void RecallPublisher::sync(std::optional<std::uint64_t> room_id, std::span<const
     for (auto it = written_.begin(); it != written_.end();)   // forget what is no longer on the graph
         it = wanted.contains(name_of(it->first)) and kept.contains(name_of(it->first)) ? std::next(it) : written_.erase(it);
 
+    bool complete = true;   // an offer that failed to insert is no reason to vouch for the set
     for (const auto& [name, r] : wanted)
-        if (not kept.contains(name)) insert(*room_id, *r);
-    sync_statement(room_id, true);   // last: every offer for this room is on the graph
+        if (not kept.contains(name) and not insert(*room_id, *r)) complete = false;
+    sync_statement(statement_room, complete);   // last: every offer for this room is on the graph
 }
 }   // namespace ltom

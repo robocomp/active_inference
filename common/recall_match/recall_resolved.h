@@ -13,25 +13,44 @@
 #include <dsr/api/dsr_api.h>
 
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <string_view>
 
 namespace rc
 {
 inline constexpr std::string_view kRecallResolvedName = "ltom_offers_resolved";   // NOT "ltom_recall_*": that prefix is the offers'
 
-inline bool ltom_on_graph(DSR::DSRGraph& G)
+/// ltom is live when its agent node is on the graph and not Degraded or Waiting (the presence state every agent publishes; the same
+/// reading as ltom's own graph_sightings: an owner that is gone OR Degraded is absent). A node with no state yet counts as live.
+inline bool ltom_alive(DSR::DSRGraph& G)
 {
     for (const auto& n : G.get_nodes_by_type("agent"))
-        if (n.name().starts_with("ltom_agent")) return true;
+    {
+        if (not n.name().starts_with("ltom_agent")) continue;
+        const auto st = G.get_attrib_by_name<agent_presence_state_att>(n);
+        if (not st.has_value() or (st.value() != "Degraded" and st.value() != "Waiting")) return true;
+    }
     return false;
 }
 
-/// True when ltom has stated its offers for `room_id`, or there is no ltom to state them.
+/// True when ltom has stated its offers for `room_id`, or there is no live ltom to state them (a statement left behind by a dead ltom
+/// vouches for nothing).
 inline bool recall_state_known(DSR::DSRGraph& G, std::uint64_t room_id)
 {
-    if (not ltom_on_graph(G)) return true;
+    if (not ltom_alive(G)) return true;
     if (room_id == 0) return false;
     const auto marker = G.get_node(std::string(kRecallResolvedName));
     return marker.has_value() and G.get_edge(room_id, marker->id(), "RT").has_value();
+}
+
+/// May a birth in the agent's `latched` room go ahead now? A birth waits ONLY where its offers will be read, i.e. latched == current
+/// (rc::recall_room); anywhere else no candidate is read and there is nothing to be told. Where it does wait, the wait ends on an
+/// event: ltom states every room it can be in (protos and rooms with no memory key included, as an empty statement) within its poll,
+/// and a dead, Degraded or Waiting ltom is no one to wait for. So no held birth outlives a live ltom's next poll.
+inline bool births_may_proceed(DSR::DSRGraph& G, std::uint64_t latched, std::optional<std::uint64_t> current)
+{
+    if (latched == 0 or not current.has_value() or *current != latched) return true;
+    return recall_state_known(G, latched);
 }
 }   // namespace rc

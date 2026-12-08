@@ -272,12 +272,13 @@ void SpecificWorker::compute()
         const auto room = rc::room::current_room(*G);
         const auto room_node = room ? G->get_node(*room) : std::nullopt;
         const auto key = room_node ? ltom::room_key_of(*G, *room_node) : std::nullopt;
-        // RO1: a room with no memory key is still STATED (nothing offered), so a concept agent waiting on the statement is not left waiting.
-        if (const auto offer = ltom::recall_room(*G, room))
-            recall_pub_->sync(offer, key ? ltom::select_recalls(*repertory_, *key, view.present, params_.recall_classes)
-                                         : std::vector<ltom::Recall>{});
-        else
-            recall_pub_->sync(std::nullopt, {});
+        // RO1: ltom STATES every room it can be in: a proto room or one with no memory key offers nothing, and says so (a concept
+        // agent waiting on the statement is never left waiting).
+        recall_pub_->sync(ltom::recall_room(*G, room),
+                          key and ltom::recall_room(*G, room).has_value()
+                              ? ltom::select_recalls(*repertory_, *key, view.present, params_.recall_classes)
+                              : std::vector<ltom::Recall>{},
+                          room);
     }
 
     if ((repertory_->dirty() or book_.dirty()) and std::chrono::steady_clock::now() - last_save_ >= std::chrono::seconds(params_.save_period_s))
