@@ -459,6 +459,7 @@ void SpecificWorker::initialize()
 	           "publish/advertise the wheel odometry on the media plane (descriptor on the robot node)");
 	cfgr.opt("Media.data_sharing", params.MEDIA_DATA_SHARING,
 	           "DataSharing topology for true zero-copy loans; advertised in the descriptor so consumers can match it");
+	init_battery();   // [Battery]: sim | real | off (specificworker_battery.cpp)
 	// Per-sensor source selector ("auto" | "ice" | "dds"), normalized+validated by read_media_source().
 	// Forced modes seed the runtime gate up front: "dds" starts already bypassing (monitor-only),
 	// "ice"/"auto" start bridging. negotiate() then honours or re-checks it each tick.
@@ -955,6 +956,8 @@ void SpecificWorker::compute()
 	// rate readout here (unconditional qInfo, so no Verbose/DSR/DDS log flood).
 	static FPSCounter compute_fps;
 	compute_fps.print("Compute (void)", 5000);
+
+	publish_battery();   // own period, [Battery] publish_period_ms
 
 	static auto   last      = std::chrono::steady_clock::now();
 	static std::uint64_t last_rgbd = 0, last_imu = 0, last_ricoh = 0;
@@ -2294,6 +2297,14 @@ void SpecificWorker::FullPoseEstimationPub_newFullPose(RoboCompFullPoseEstimatio
 		v.rot_var  = pose.velCov.m55 >= 0.f ? std::max(pose.velCov.m55, 1e-12f) : -1.f;
 		media_.publish_odom(v);
 	}
+
+	// The battery simulator integrates the robot's own motion on the producer's clock (simulation time in
+	// Webots). The ground-truth pose is only for "is the robot on the charger pad", a simulator fact.
+	if (battery_)
+		battery_->observe_motion({.stamp_ms = pose.simulated ? static_cast<std::uint64_t>(pose.simTimestamp)
+		                                                     : static_cast<std::uint64_t>(pose.timestamp),
+		                          .v_mps = pose.adv * odom_linear_scale_, .w_radps = pose.rot,
+		                          .gt_x = pose.x, .gt_y = pose.y, .has_gt = pose.simulated});
 
 	// we do not add any noise here. It is up to the users.
 	if (auto pose_node = G->get_node(robot_name); pose_node.has_value())

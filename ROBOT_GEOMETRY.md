@@ -23,6 +23,7 @@ root  (world datum; z=0 at the FLOOR)
     └── body type "body"    T[ 0,     0,    +0.0325] R[0,   0, 0]   ← = the Webots world placement
         ├── zed   rgbd       T[ 0,   -0.075, +0.945]  R[0,   0, 0]
         ├── imu   imu        T[ 0,     0,     0    ]  R[0,   0, 0]
+        ├── battery battery  T[ 0,     0,     0.15 ]  R[0,   0, 0]   (not a sensor: the pack, see [Battery])
         ├── ricoh rgbd       T[ 0,   -0.170, +1.275]  R[0,   0, 0]
         ├── helios laser     T[ 0,   -0.155, +1.075]  R[0, 180, 0]   ← flipped 180°: fan points UP
         └── bpearl laser     T[ 0,   +0.140, +0.670]  R[0, 180, 0]   ← flipped 180°: points DOWN
@@ -120,6 +121,7 @@ its floor is all grazing, so it reads 130–170 mm depending only on where the r
 | `helios` | laser | +1.075 m, **INVERTED** (R=[0,180,0], since 2026-08-29) — fan spans **+54.5..−15.5°**, i.e. UP at the walls | High 360 spinning LiDAR. **Walls** (upper band) + floor-at-range. Media plane **id 0**. Grazing far-floor returns bias its floor estimate high (13–17 cm, and it MOVES with the robot's position because the bias grows with range) — not a mount error; use for walls, never as a floor datum or a mount check. residual_concept fits its floor plane from bpearl ONLY for this reason, and drops helios returns below `Clusterer.HeliosFloorZ0` so its own floor cannot latch as obstacle. |
 | `bpearl` | laser | +0.670 m, **pointing DOWN** (R=[0,180,0]) | Low 360° dome under the tray (spreads 360° around + ~90° solid down). Legs / low obstacles / floor. Media plane **id 1**. **Good floor-datum sensor** — but detect the floor as the EXTENDED flat plane (the low z that wraps all azimuths), NOT the densest z-bin (that's near clutter/structure), and skip the helios 0.8 m self-hit cut (it strips bpearl's floor disc). room's startup check does exactly this. |
 | `imu` | imu | at `body` | IMU. |
+| `battery` | battery | +0.15 m, nominal (the pack sits in the base; not measured) | Not a sensor: the battery state node. robot_concept writes `battery_load` (soc, %), `battery_V/A/P/TTG` from `[Battery] source` (sim = `src/battery_sim.h`; real = stub, writes nothing). |
 
 ## Media plane
 

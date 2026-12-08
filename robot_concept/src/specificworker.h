@@ -44,6 +44,7 @@
 #include "../../common/agent_state_publisher/agent_status_overlay.h"
 #include "sensor_media_publisher.h"
 #include "mount_overlay.h"
+#include "battery_source.h"
 
 /**
  * \brief Class SpecificWorker implements the core functionality of the component.
@@ -280,6 +281,15 @@ private:
 	std::atomic<bool> bridge_odom_{true};
 	// FullPose arrives on Ice dispatch threads and a media publisher is single-threaded.
 	std::mutex odom_pub_mtx_;
+	// ── Battery (specificworker_battery.cpp) ─────────────────────────────────────────────────
+	// [Battery] source = "sim" | "real"; the publisher writes whatever the source reads onto the seeded
+	// `battery` node (shadow.json) and nothing when it reads nothing. Null = [Battery] absent/disabled.
+	std::unique_ptr<rc::battery::BatterySource> battery_;
+	int battery_publish_period_ms_ = 1000;
+	std::chrono::steady_clock::time_point battery_last_publish_{};
+	std::optional<rc::battery::CpuTimes> battery_cpu_prev_;
+	void init_battery();
+	void publish_battery();
 	std::uint64_t odom_prev_stamp_ms_ = 0;   // under odom_pub_mtx_: the previous sample's own clock
 
 	// Media plane (zero-copy DDS); RGBD pixels leave the DSR graph here.
