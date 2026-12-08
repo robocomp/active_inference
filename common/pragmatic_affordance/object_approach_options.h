@@ -7,7 +7,10 @@
 
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -69,7 +72,27 @@ struct ApproachCfg
         dirs.push_back({"default", d});
     }
     else if (sides == ApproachSides::Fronted and in.front_yaw.has_value())
-        dirs = fronted_sides(*in.front_yaw);   // "front" is first
+    {
+        // ★The class's clearance face is its front. Under the yaw posterior N(front_yaw, yaw_sigma²) side k is that front with
+        // probability P_k (front_probabilities). Leading with side k is worth, in expectation,
+        //     E_k = P_k · 1  +  (1 − P_max) · n_k,   n_k = (1 + cos θ_k) / 2   (θ_k: the side's angle off the robot's bearing)
+        // i.e. the front preference where the front is the clearance face, and the robot-nearness term only for the share of
+        // belief that the leading candidate is NOT the front (1 − P_max). Tight yaw: P_max → 1 and the front leads; flat yaw:
+        // P_k → ¼ each, so the nearest side leads. Continuous in σ; no known/unknown switch. All four sides stay offered, in
+        // descending E_k (the room/body filter below then keeps the best that fits).
+        dirs = fronted_sides(*in.front_yaw);
+        const auto p = front_probabilities(in.yaw_sigma);
+        const float p_max = *std::ranges::max_element(p);
+        const Vec2 to_robot = in.robot - in.centre;
+        const Vec2 u = to_robot.norm() > 1e-6f ? Vec2(to_robot.normalized()) : Vec2{0, 0};
+        std::array<float, 4> e{};
+        for (std::size_t k = 0; k < 4; ++k) e[k] = p[k] + (1.0f - p_max) * 0.5f * (1.0f + dirs[k].dir.dot(u));
+        std::array<std::size_t, 4> order{0, 1, 2, 3};
+        std::ranges::stable_sort(order, std::greater{}, [&](std::size_t k) { return e[k]; });
+        std::vector<Dir> sorted;
+        for (const auto k : order) sorted.push_back(dirs[k]);
+        dirs = std::move(sorted);   // dirs[0] now leads; the loop below keeps the order
+    }
     else
     {
         dirs = faces.update(in.yaw, in.yaw_sigma);

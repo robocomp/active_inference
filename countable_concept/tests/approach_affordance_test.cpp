@@ -125,7 +125,42 @@ int main()
         CHECK(not near(approach_options(ApproachSides::Frontless, f2, in, cfg).front().pose.x, o.front().pose.x));
     }
 
-    // (d) a front not yet known (yaw mode unsettled) falls back to the box faces, never to a guessed front
+    // (d) AP1 round 2: the leading side is the highest expected value — P(front) plus nearness weighted by the doubt. The robot
+    // is on the object's BACK side here, so a tight yaw leads with the front anyway; a flat yaw leads with the nearest (back);
+    // and between the two the leader changes ONCE, with the offered pose of each side continuous in σ (no switch).
+    {
+        auto in = bed_truth();
+        in.yaw = 0.0f;
+        in.front_yaw = -pi / 2;                       // front towards -y
+        in.robot = V{3.0f, 4.4f};                     // on the back (+y) side
+        const auto lead = [&](float sigma)
+        {
+            rc::pragmatic::approach::FaceFrame f;
+            in.yaw_sigma = sigma;
+            const auto o = approach_options(ApproachSides::Fronted, f, in, cfg);
+            CHECK(o.size() == 4);                      // all four sides stay offered
+            return o.front().name;
+        };
+        CHECK(lead(0.02f) == "front");                // tight yaw: the clearance face leads even with the robot behind
+        CHECK(lead(50.0f) == "back");                 // flat yaw: nothing says which is the front, the nearest leads
+        int changes = 0;
+        std::string prev = lead(0.01f);
+        for (float s = 0.02f; s < 3.0f; s += 0.01f)
+        {
+            const std::string now = lead(s);
+            if (now != prev) ++changes;
+            prev = now;
+        }
+        CHECK(changes == 1);                           // one crossover, not flicker
+        // the leader's pose does not depend on σ except through WHICH side leads: the same side, the same pose
+        rc::pragmatic::approach::FaceFrame fa, fb;
+        in.yaw_sigma = 0.02f;
+        const auto a = approach_options(ApproachSides::Fronted, fa, in, cfg);
+        in.yaw_sigma = 0.05f;
+        const auto b = approach_options(ApproachSides::Fronted, fb, in, cfg);
+        CHECK(a.front().name == b.front().name and near(a.front().pose.x, b.front().pose.x) and near(a.front().pose.y, b.front().pose.y));
+    }
+    // (d2) no front given at all (a class with no clearance face is Frontless; a fronted one with no yaw yet): the box faces
     {
         rc::pragmatic::approach::FaceFrame faces;
         auto in = bed_truth();

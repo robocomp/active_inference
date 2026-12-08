@@ -599,15 +599,15 @@ int countable_size_prior_drift(const CountableConfig& out, const std::string& pa
 // (AI2WallReachM) is inert once those are off (and flush_posterior is 0 for a symmetric belief), so it is not refused.
 std::string symmetric_config_violation(const CountableConfig& c);
 
-/// The sides a class offers its approach from. A class with a front (its −y face, named once the yaw is surely known)
+/// The sides a class offers its approach from. A class with a front (its −y face)
 /// is approached from its own front/left/back/right; a c2v-symmetric class has no front, so from its four box faces named
 /// by room axis (xp, yp, xn, yn) — invariant under its symmetry, which is why the approach is NOT refused for it.
 ///
-/// ★WHY [prior.clearance]'s face is not read here (AP1 round 1): the manifest names WHICH face is the clearance face
-/// (face = "front", gain_nats) but not WHERE it points; where it points is the belief's yaw (front = the −y face). While
-/// 2σ(yaw) >= π/4 the front may be any of the four box faces (rc::pragmatic::approach::front_known), so offering "front"
-/// first then would be a guess dressed as a manifest fact. The fronted class therefore leads with its front the moment the
-/// yaw is surely known and with the box face toward the robot before that; both are offered, none is invented.
+/// ★[prior.clearance]'s face (AP1 round 2): the manifest names WHICH face is the clearance face (face = "front", gain_nats), the
+/// belief's yaw says WHERE it points (front = the −y face). The two combine as a probability, not a switch: under the yaw
+/// posterior each of the four sides is the front with P_k (approach::front_probabilities), and the side leading the offer is the
+/// one of highest expected value, P_k plus robot-nearness weighted by the doubt (object_approach_options.h). A class with no
+/// clearance face (c2v: table, hood) is Frontless and never uses these probabilities.
 [[nodiscard]] inline rc::pragmatic::ApproachSides approach_sides(const CountableConfig& c)
 {
     return c.shape_symmetric ? rc::pragmatic::ApproachSides::Frontless : rc::pragmatic::ApproachSides::Fronted;

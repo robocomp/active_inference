@@ -95,12 +95,28 @@ struct Dir
             {"right", at(front_yaw - q)}};
 }
 
-/// Is a fronted object's front known? Its sides are 90° apart, so "front" names the right side while the yaw error
-/// stays within ±45°; at 2σ (~95 %, k as above) that is 2·σ_yaw < π/4. Otherwise the front may be a side, and the
-/// object is approached by its box faces instead.
-[[nodiscard]] inline bool front_known(float yaw_sigma)
+/// P(side k is the object's true front) for the four sides of fronted_sides() (front, left, back, right), when the front's
+/// yaw is known only as N(estimate, yaw_sigma²): the Gaussian error ε is integrated over each side's 90° sector
+/// [k·π/2 − π/4, k·π/2 + π/4], wrapped on the circle (the images n·2π carry the tails past ±π). They sum to 1. A tight yaw
+/// puts all the mass on side 0; a flat one (or a non-finite σ: no information) gives ¼ each — one continuous function of σ,
+/// not a "front known / unknown" switch (σ = 0 divides to ±inf, and erfc(±inf) is exactly 0 / 2, so no floor is needed).
+[[nodiscard]] inline std::array<float, 4> front_probabilities(float yaw_sigma)
 {
-    return std::isfinite(yaw_sigma) and 2.0f * yaw_sigma < std::numbers::pi_v<float> / 4;
+    constexpr float q = std::numbers::pi_v<float> / 2;
+    if (not std::isfinite(yaw_sigma)) return {0.25f, 0.25f, 0.25f, 0.25f};
+    const auto cdf = [&](float x) { return 0.5f * std::erfc(-x / (yaw_sigma * std::numbers::sqrt2_v<float>)); };
+    // images out to 5σ of the wrapped Gaussian (numerical truncation, not a model constant), renormalised over what was summed
+    const int images = std::min(64, static_cast<int>(std::ceil(5.0f * yaw_sigma / (2.0f * std::numbers::pi_v<float>))) + 1);
+    std::array<float, 4> p{};
+    for (int k = 0; k < 4; ++k)
+        for (int n = -images; n <= images; ++n)
+        {
+            const float c = static_cast<float>(k) * q + 2.0f * std::numbers::pi_v<float> * static_cast<float>(n);
+            p[static_cast<std::size_t>(k)] += cdf(c + q / 2) - cdf(c - q / 2);
+        }
+    const float total = p[0] + p[1] + p[2] + p[3];
+    for (auto& v : p) v /= total;
+    return p;
 }
 
 /// A frontless object's four box faces, each named by the room axis its outward normal is nearest (xp, yp, xn, yn).

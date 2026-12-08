@@ -50,7 +50,7 @@ void SpecificWorker::step_approach(rc::CountableInstance& inst)
         in.yaw_sigma = yaw_sigma;
         in.half_extent = Eigen::Vector2f(0.5f * b.w, 0.5f * b.h);
         // the front = the −y face: R(yaw)·(−ŷ) points at yaw − 90° (the legacy chair's +y seat side at its yaw + 90°)
-        if (rc::pragmatic::approach::front_known(yaw_sigma)) in.front_yaw = b.yaw - std::numbers::pi_v<float> / 2;
+        in.front_yaw = b.yaw - std::numbers::pi_v<float> / 2;   // the clearance face; its certainty is yaw_sigma (front_probabilities)
         in.pos_cov = cov.block<2, 2>(0, 0);
         in.robot = *robot;
         in.robot_pos_sigma_m = std::sqrt(std::max({0.0f, inst.chain_cov_xx, inst.chain_cov_yy}));
