@@ -5,7 +5,10 @@
  * posted on chat_intention ONLY after their yes; ltom_agent records it and answers on human_1. Nothing here stores.
  */
 
+#include <cctype>
+#include <chrono>
 #include <charconv>
+#include <map>
 #include <cstdint>
 #include <format>
 #include <optional>
@@ -15,6 +18,7 @@
 #include "object_facts.h"
 #include "human_refs.h"
 #include "name_norm.h"
+#include "../../common/preferences/place_preferences.h"
 
 namespace rc::chat
 {
@@ -26,6 +30,7 @@ constexpr std::int64_t kClaimAnswerWaitMs = 5000;
 struct HumanClaim
 {
     std::string kind;            ///< "name" | "owns" | "disowns" | "moved" (answer to a moved-object question) | "forget"
+                                 ///< | "names" | "names_room" | "prefers" (value = rc::pref::encode_claim)
     std::string value{};         ///< the name, for kind name
     std::uint64_t uid = 0;       ///< object_uid, for owns / disowns
     std::string words{};         ///< the person's own words
@@ -51,6 +56,15 @@ inline std::string remembered_words(const RememberedObject& o)
 /// The card's question. Answered by a plain yes, or by anything else (which cancels it).
 inline std::string claim_readback(const HumanClaim& c, const std::string& what)
 {
+    if (c.kind == "prefers")   // what = rc::pref::preference_words; the precision is shown, so the person confirms it
+        if (const auto p = rc::pref::decode_claim(c.value))
+        {
+            std::string w = what;
+            if (not w.empty()) w[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(w[0])));
+            const float nats = rc::pref::precision_nats(p->level);
+            return std::format("{}, {}? (cost {:g} nat{})", w, p->scope == rc::pref::Scope::always ? "always" : "for now", nats,
+                               nats == 1.f ? "" : "s");
+        }
     if (c.kind == "name") return std::format("Your name is {}?", c.value);
     if (c.kind == "forget") return std::format("Forget that {}?", what);
     if (c.kind == "disowns") return std::format("{}, is NOT yours?", what);
@@ -62,6 +76,21 @@ inline std::string claim_readback(const HumanClaim& c, const std::string& what)
 /// What the chat says when LTOM answers "recorded".
 inline std::string claim_recorded_words(const HumanClaim& c, const std::string& object_name)
 {
+    if (c.kind == "prefers")
+        if (const auto p = rc::pref::decode_claim(c.value))
+        {
+            const bool firm = p->level != rc::pref::Level::rather;
+            switch (p->kind)
+            {
+                case rc::pref::Kind::avoid_room:
+                    return firm ? std::format("I will not go into {} unless you ask me to.", p->target)
+                                : std::format("I will avoid {} when I can.", p->target);
+                case rc::pref::Kind::avoid_door:
+                    return firm ? std::format("I will not use {} unless you ask me to.", p->target)
+                                : std::format("I will avoid {} when I can.", p->target);
+                case rc::pref::Kind::prefer_room: return std::format("I will stay in {} when I can.", p->target);
+            }
+        }
     if (c.kind == "name") return std::format("I will remember that your name is {}.", c.value);
     if (c.kind == "forget") return std::format("I have forgotten that {}.", object_name);
     if (c.kind == "names" or c.kind == "names_room")
@@ -141,15 +170,9 @@ inline std::vector<ClaimCandidate> claim_candidates(const std::string& kind, std
 
 // ── Given names (2026-12-08): names the person gave to objects (by uid) and rooms (by room node name), kept by LTOM ──
 
-/// The room key of "room_2" (2); nullopt for anything else. LTOM keys a room's name by it.
-inline std::optional<std::uint64_t> room_key(std::string_view room)
-{
-    if (not room.starts_with("room_") or room.size() == 5) return std::nullopt;
-    std::uint64_t k = 0;
-    const auto [p, ec] = std::from_chars(room.data() + 5, room.data() + room.size(), k);
-    if (ec != std::errc{} or p != room.data() + room.size()) return std::nullopt;
-    return k;
-}
+/// The room key of "room_2" (2); nullopt for anything else. LTOM keys a room's name by it. (One parser:
+/// place_preferences.h.)
+inline std::optional<std::uint64_t> room_key(std::string_view room) { return rc::pref::room_key_of(room); }
 
 /// The internal name of an object's uid: the live object that has it, else the remembered one; "" when neither.
 inline std::string name_of_uid(std::uint64_t uid, const std::vector<ObjectFact>& live, const std::vector<RememberedObject>& rem)
@@ -193,6 +216,43 @@ inline std::optional<std::string> name_holder(const HumanFacts& h, bool room, st
             return n.empty() ? std::string("an object I no longer remember") : n;
         }
     return std::nullopt;
+}
+
+/// The room the person's words name: "" / "this room" / "here" = the current room; a name they gave ("the bathroom");
+/// otherwise the words normalised ("Room 2" -> room_2). Not checked against the known rooms (the caller does).
+inline std::string resolve_room_words(std::string_view words, const HumanFacts& h, std::string_view current_room,
+                                      const std::vector<ObjectFact>& live, const std::vector<RememberedObject>& rem)
+{
+    const std::string n = norm_name(words);
+    if (n.empty() or n == "this_room" or n == "here" or n == "esta_habitación" or n == "aquí") return std::string(current_room);
+    if (const auto g = resolve_given(words, h, live, rem); g.has_value() and g->starts_with("room_")) return *g;
+    return n;
+}
+
+/// A door the person names, among the doors the robot knows (live doors and remembered passages' doors): its name;
+/// nullopt when none matches (the one name rule, name_norm.h).
+inline std::optional<std::string> resolve_door_words(std::string_view words, const std::vector<std::string>& doors)
+{
+    const std::string n = norm_name(words);
+    for (const auto& d : doors) if (norm_name(d) == n) return d;
+    return std::nullopt;
+}
+
+/// what_i_learned's preferences: one line each with when it was said, their words and the key that forgets it.
+/// "" when there are none.
+inline std::string preferences_learned_text(const std::vector<rc::pref::PlacePreference>& prefs,
+                                            const std::map<std::string, std::string>& room_names)
+{
+    if (prefs.empty()) return {};
+    std::string o = "Where you asked me to go or not to go (forget with the key in brackets):";
+    for (const auto& p : prefs)
+    {
+        const auto day = std::chrono::floor<std::chrono::days>(std::chrono::sys_time<std::chrono::milliseconds>(std::chrono::milliseconds(p.said_ms)));
+        o += std::format("\n- {}{}, since {:%F}{} [{}]", rc::pref::preference_words(p, room_names),
+                         p.scope == rc::pref::Scope::now ? " (for now)" : "", day,
+                         p.words.empty() ? std::string{} : std::format(": \"{}\"", p.words), rc::pref::pref_key(p.kind, p.target));
+    }
+    return o;
 }
 
 /// The STATE line: 'names the person gave: room_2 = "kitchen"; chair_34 = "reading chair"'. "" when there are none.

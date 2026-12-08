@@ -122,6 +122,57 @@ int main()
                and line.contains("chair_36 = \"blue stool\"")); ++checks;
         assert(names_line(HumanFacts{}, live, rem).empty()); ++checks;
     }
+    // ── Place preferences (2026-12-08) ──
+    {
+        using rc::pref::Kind; using rc::pref::Level; using rc::pref::Scope; using rc::pref::PlacePreference;
+        const std::map<std::string, std::string> names{{"room_3", "bathroom"}};
+        const auto card = [&](Kind k, std::string target, Level l, Scope s)
+        {
+            const PlacePreference p{.kind = k, .target = std::move(target), .level = l, .scope = s};
+            return claim_readback(HumanClaim{.kind = "prefers", .value = rc::pref::encode_claim(p)}, rc::pref::preference_words(p, names));
+        };
+        // readbacks: the strength's precision is shown
+        assert(card(Kind::avoid_room, "room_3", Level::never, Scope::always) == "Never go into room_3 (\"bathroom\"), always? (cost 20 nats)"); ++checks;
+        assert(card(Kind::avoid_room, "room_3", Level::dont, Scope::now) == "Do not go into room_3 (\"bathroom\"), for now? (cost 5 nats)"); ++checks;
+        assert(card(Kind::avoid_door, "door_2", Level::rather, Scope::always) == "Rather not use door_2, always? (cost 1 nat)"); ++checks;
+        assert(card(Kind::prefer_room, "room_1", Level::rather, Scope::always) == "Rather stay in room_1, always? (cost 1 nat)"); ++checks;
+        // recorded words
+        const auto rec = [](Kind k, std::string target, Level l)
+        {
+            return claim_recorded_words(HumanClaim{.kind = "prefers",
+                                                   .value = rc::pref::encode_claim({.kind = k, .target = std::move(target), .level = l})}, "");
+        };
+        assert(rec(Kind::avoid_room, "room_3", Level::never) == "I will not go into room_3 unless you ask me to."); ++checks;
+        assert(rec(Kind::avoid_room, "room_3", Level::dont) == "I will not go into room_3 unless you ask me to."); ++checks;
+        assert(rec(Kind::avoid_room, "room_3", Level::rather) == "I will avoid room_3 when I can."); ++checks;
+        assert(rec(Kind::avoid_door, "door_2", Level::never) == "I will not use door_2 unless you ask me to."); ++checks;
+        assert(rec(Kind::avoid_door, "door_2", Level::rather) == "I will avoid door_2 when I can."); ++checks;
+        assert(rec(Kind::prefer_room, "room_1", Level::rather) == "I will stay in room_1 when I can."); ++checks;
+        // room_target_resolves: a given name, "this room", "room 3"
+        HumanFacts h;
+        h.room_names = {{"room_3", "bathroom"}};
+        assert(resolve_room_words("the bathroom", h, "room_1", {}, {}) == "room_3"); ++checks;
+        assert(resolve_room_words("this room", h, "room_1", {}, {}) == "room_1"); ++checks;
+        assert(resolve_room_words("", h, "room_1", {}, {}) == "room_1"); ++checks;
+        assert(resolve_room_words("Room 3", h, "room_1", {}, {}) == "room_3"); ++checks;
+        // door_target_must_exist
+        const std::vector<std::string> doors{"door_1", "door_2"};
+        assert(resolve_door_words("the door 2", doors) == std::optional<std::string>("door_2")); ++checks;
+        assert(not resolve_door_words("door_7", doors).has_value()); ++checks;
+        // the forget card of a preference
+        assert(claim_readback(HumanClaim{.kind = "forget", .value = "pref:avoid_room:room_3"}, "you asked me never to go into room_3")
+               == "Forget that you asked me never to go into room_3?"); ++checks;
+        // what_i_learned lists each preference with when it was said, the person's words and its forget key
+        {
+            const std::vector<PlacePreference> ps{{.kind = Kind::avoid_room, .target = "room_3", .level = Level::never,
+                                                   .scope = Scope::always, .words = "never go into the bathroom",
+                                                   .said_ms = 1796731200000}};   // 2026-12-08 12:00 UTC
+            const std::string l = preferences_learned_text(ps, names);
+            assert(l.contains("never go into room_3 (\"bathroom\")") and l.contains("2026-12-08")
+                   and l.contains("\"never go into the bathroom\"") and l.contains("pref:avoid_room:room_3")); ++checks;
+            assert(preferences_learned_text({}, names).empty()); ++checks;
+        }
+    }
     std::println("test_human_claim: {} checks passed", checks);
     return 0;
 }
