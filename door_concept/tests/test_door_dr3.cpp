@@ -40,6 +40,9 @@
 //   * band ⊆ {door_reach_prob >= kApproachCompleteProb} over the same 90-case sweep (every mm of [lo, hi], the published formula);
 //   * a standoff inside the band passes the controller's own arrival predicate (door_route.h shut_approach_done at that level);
 //   * p_open in {0, .1, .3, .49} (shut dominates), σ in {.05, .1, .2}: the band is non-empty and its lower edge is >= d_min.
+//
+// ROUND 3 (re-review R2-1, ruling), bands stated before the run: over the same 90-case sweep the offer's chosen P(complete) > 0 <=> the
+// band is non-empty, and a chosen standoff with P(complete) > 0 lies inside the band.
 #include <clocale>
 #include <cmath>
 #include <print>
@@ -212,6 +215,16 @@ int main()
                         }
                     if (not inside) std::print("  F4 p_open {:.1f} σ_w {:.2f} w {:.2f} σ {:.2f}: band [{:.3f},{:.3f}] leaves the level set\n", po, sw, w, sg, lo, hi);
                     CHECK(inside);
+                    // ROUND 3 (R2-1): the offer's P(complete) is the Φ mass of the arrival range over the SAME level set: the offer and
+                    // the band vanish together, and the offer's standoff is chosen inside the band
+                    const auto ch = choose_approach_pose(a, pb, ApproachMemory{}, 0);
+                    const bool iff3 = (ch.p_complete > 0.0f) == (lo <= hi);
+                    const bool in3 = not (ch.p_complete > 0.0f) or (ch.standoff >= lo and ch.standoff <= hi);
+                    if (not iff3 or not in3)
+                        std::print("  R3 p_open {:.1f} σ_w {:.2f} w {:.2f} σ {:.2f}: band [{:.3f},{:.3f}] chosen {:.3f} P {:.4f}\n",
+                                   po, sw, w, sg, lo, hi, ch.standoff, ch.p_complete);
+                    CHECK(iff3);
+                    CHECK(in3);
                     // a standoff inside the band passes the CONTROLLER's arrival predicate (door_route.h shut_approach_done at the level)
                     if (lo <= hi)
                     {
