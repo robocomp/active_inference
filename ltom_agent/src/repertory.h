@@ -69,6 +69,8 @@ struct Entry
     // The owner's LAST stated P(exists): what the memory is worth (2026-11-11). A removed phantom ends low, an
     // object whose owner stopped ends high. nullopt = never stated (older file, or an owner that does not publish it).
     std::optional<float> exist_prob;
+    double exist_sum = 0.0;          // RO3: the owner's statements pooled so far (sum of P(exists)) and how many
+    std::int64_t exist_n = 0;
     std::int64_t n_sightings = 0;
     std::vector<Life> lives;
     std::vector<Keyframe> keyframes;

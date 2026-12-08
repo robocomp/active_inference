@@ -96,6 +96,12 @@ target_link_libraries(test_yaw_migration PRIVATE Qt6::Core)
 target_compile_definitions(test_yaw_migration PRIVATE TOOL_PATH="$<TARGET_FILE:chair_yaw_migrate>")
 add_dependencies(test_yaw_migration chair_yaw_migrate)
 
+# RO3: what a remembered object is worth when a newborn appears on its spot (repertory -> select_recalls -> rc::recall::decide).
+add_executable(test_recall_prior test_recall_prior.cpp ../src/repertory.cpp ../src/recall_select.cpp ../src/repertory_io.cpp ../src/human.cpp)
+set_target_properties(test_recall_prior PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_link_libraries(test_recall_prior PRIVATE Qt6::Core Eigen3::Eigen)
+
 # RO2: every agent that reads recall offers in its birth cycle feeds rc::births_may_proceed into its tracker hold (source-level guard).
 enable_testing()
 add_test(NAME recall_gate_wiring COMMAND python3 -I ${CMAKE_CURRENT_LIST_DIR}/../../common/recall_match/recall_gate_wiring_test.py)
+add_test(NAME recall_prior COMMAND test_recall_prior)
