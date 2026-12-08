@@ -1414,6 +1414,11 @@ void DoorFit::estimate_phi(rc::DoorFitState& inst)
     // Task 20: the SWING is marginalised the same way and on the same budget (rc::door::phi_leaf_marginal) — 4 hypotheses
     // when both are scored. ⚑ Compute budget, as above: same stride, not a model level.
     nz.other_swing = nz.other_hinge;
+    // DR1: the leaf's depth is marginalised over the belief's posterior (FieldNuisance::leaf_depth_sd), never conditioned on its point
+    // estimate. Only in the wall-registered frame: there the wall's own offset is measured (reg_sweep), so the depth cells are free to
+    // place the leaf alone; an unregistered sweep keeps the common wall + leaf offset (the wall's place is then itself unknown).
+    if (reg_sweep.reg.ok and inst.ai2_initialized)
+        nz.leaf_depth_sd = inst.ai2_belief.recess_sd();
     std::vector<std::pair<float, float>> ll_this, ll_other, ll_swing, ll_both;
     if (not rays.endpoints.empty())
     {

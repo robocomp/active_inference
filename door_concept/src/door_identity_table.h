@@ -634,6 +634,46 @@ template <class Inst>
 template <class Inst>
 [[nodiscard]] float remembered_physical(const Inst& inst) { return float(inst.belief.Sp()); }
 
+/// THE AGE OF WHAT A ROW REMEMBERS IS THE AGE OF ITS LAST EVIDENCE (DR1). A row's seen_ms dates its evidence for the restore's
+/// ageing (PlaceTable::age_factor); a row with none is "evidence of unknown age" and comes back as ignorance. A detection is evidence,
+/// and so is a crossing: the entry mirror is born carrying the crossed face's evidence plus the crossing (carried_belief) and may never
+/// be detected from its own room — its row had no seen_ms, so a restore threw the crossing proof away. The later of the two times;
+/// absent when neither happened.
+[[nodiscard]] inline std::optional<std::int64_t> remembered_seen_ms(std::int64_t last_detection_ms, std::int64_t last_evidence_ms)
+{
+    const std::int64_t t = std::max(last_detection_ms, last_evidence_ms);
+    return t > 0 ? std::optional<std::int64_t>(t) : std::nullopt;
+}
+
+/// ★ONE DOOR, TWO FACES (DR1, toiletpilot1_D01). A crossing is a fact about the HOLE: P(crossed | no door) = 0 whichever face the
+/// robot went in by. Yet the proof reached one face's memory only: the entry mirror is born with it, while the face of the room LEFT
+/// is archived by ltsm before the crossing stands (confirm_carried_crossing writes it to the CSV row and the place row, never to the
+/// node ltsm archives) — ltsm_20261208_005942: r1_door_1 L 5.70, physical 0, never crossed; its mirror r2_door_2 L 8.19, physical 2.48,
+/// crossed. ltsm's topology holds the fact for the PASSAGE (passage_crossings), i.e. for both faces. So a face of a passage memory
+/// says was crossed (`passage_crossed`, rc::topo::face_of_crossed_passage) is restored crossed (the latch: no delete line), and with
+/// the crossing's physical evidence `crossing_llr` (rc::door::crossing_logodds) added ONCE to its evidence and to its physical part —
+/// unless its own record already carries the crossing (crossed set: the entry mirror), which is left exactly as it is.
+/// The proof is dated as the face's record is (seen_wall_ms, unchanged) and ages with it. A record with no evidence at all (written
+/// before the notes format) takes the crossing as its whole evidence; a record whose physical part is unknown (pre look-alike, where
+/// PlaceTable::row_of saturates the whole L once) takes the latch only, since its physical part cannot be told apart.
+[[nodiscard]] inline IdentityRow with_passage_proof(IdentityRow r, bool passage_crossed, float crossing_llr)
+{
+    if (not passage_crossed or r.crossed.value_or(false))
+        return r;
+    r.crossed = true;
+    if (not r.exist_logodds.has_value())
+    {
+        r.exist_logodds = crossing_llr;
+        r.exist_physical = crossing_llr;
+    }
+    else if (r.exist_physical.has_value())
+    {
+        *r.exist_logodds += crossing_llr;
+        *r.exist_physical += crossing_llr;
+    }
+    return r;
+}
+
 /// A door with fewer matched frames than this and no fresh detection is not fitted this cycle (process_door_node). A door
 /// that is KNOWN without being seen now — the crossed door carried across, a door restored from memory — is given this
 /// many so it is fitted (its belief initialised from its node), which is also what lets the existence channel judge it

@@ -632,6 +632,15 @@ public:
         //   placement) until the leaf lay on the partition wall that meets DOOR_0's wall 7 cm from its jamb, i.e. with the
         //   hinge 0.2 m inside that partition. Non-finite ⇒ unbounded (the old prior).
         float wall_seg_lo = std::numeric_limits<float>::quiet_NaN(), wall_seg_hi = std::numeric_limits<float>::quiet_NaN();
+        // phi_field_loglik only (DR1, toiletpilot1_D01 door_16): ★THE LEAF PLANE'S DEPTH d IS A NUISANCE OF THE LEAF ANGLE, NOT A
+        //   GIVEN. d is a state of the belief with a posterior (recess(), recess_sd()); the field used to score every angle at its
+        //   point estimate d̂, and its depth axis moved the wall WITH the leaf, so the wall's own returns pinned it. A shut leaf that
+        //   hangs 0.215 m beyond the wall line (Webots' Door PROTO seen from the face it does not sit on) under a prior d̂ = 0 left one
+        //   way to put a leaf where the returns are: open it (phi 0.44-0.61 rad, σ 0.003, on a shut DOOR_2). The masks, fitted under
+        //   that open leaf, then pulled d̂ the wrong way and the two conditionals held each other. > 0 (the posterior σ of d, m): the
+        //   depth cells place the LEAF only, around d̂, with prior N(0, leaf_depth_sd²), the wall with its hole stays on its
+        //   (registered) line. 0: the common wall + leaf offset, uniform (the old field, exactly).
+        float leaf_depth_sd = 0.0f;
     };
     [[nodiscard]] std::vector<std::pair<float, float>>
     phi_field_likelihood(const rc::ai::LidarRays& rays, float phi_min, float phi_max, int nstep,

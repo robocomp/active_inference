@@ -1061,9 +1061,25 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
     if (M == 0)
         return out;
 
-    const int dn = std::max(1, nz.depth_n), ln = std::max(1, nz.lat_n);
     const auto grid = [](float lo, float hi, int n, int i)
                       { return n <= 1 ? 0.5f * (lo + hi) : lo + (hi - lo) * static_cast<float>(i) / (n - 1); };
+    // ★DR1: THE LEAF'S DEPTH IS A NUISANCE OF ITS ANGLE (FieldNuisance::leaf_depth_sd). With it the depth cells place the LEAF alone,
+    //  at d̂ + ν, ν on this grid with prior N(0, leaf_depth_sd²); the wall with its hole stays on its registered line. The grid keeps
+    //  the depth grid's own step (so the common mode it leaves, rho below, is the same) and spans at least ±3 leaf_depth_sd (quadrature
+    //  coverage of the prior, not a model level). Without it: the common wall + leaf offset, uniform over [depth_lo, depth_hi].
+    //  gn / [depth_lo, depth_hi] stay the ROOM walls' offset grid (Task D-C) in both cases.
+    const bool leaf_mode = nz.leaf_depth_sd > 0.0f;
+    const int gn = std::max(1, nz.depth_n), ln = std::max(1, nz.lat_n);
+    float d_lo = nz.depth_lo, d_hi = nz.depth_hi;
+    int dn = gn;
+    if (leaf_mode)
+    {
+        const float step = gn > 1 ? (nz.depth_hi - nz.depth_lo) / static_cast<float>(gn - 1) : 0.05f;
+        const int k = std::max((gn - 1) / 2, static_cast<int>(std::ceil(3.0f * nz.leaf_depth_sd / std::max(1e-3f, step))));
+        d_lo = -static_cast<float>(k) * step;
+        d_hi = +static_cast<float>(k) * step;
+        dn = 2 * k + 1;
+    }
     const int NN = dn * ln;
 
     const door::Aperture ap0 = aperture_at(state_);
@@ -1096,8 +1112,9 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
     std::vector<std::uint8_t> is_room(wall_nuisance ? static_cast<std::size_t>(NN) * M : 0, 0);
     for (int di = 0; di < dn; ++di)
     {
-        const float depth = grid(nz.depth_lo, nz.depth_hi, dn, di);
-        const Eigen::Vector2f wallO = ap0.wall_O + depth * n2;   // the wall on the polygon line (the leaf: Aperture::depth, 5b)
+        const float depth = grid(d_lo, d_hi, dn, di);
+        // the wall on the polygon line (the leaf: Aperture::depth, 5b); in leaf mode the cell moves the leaf only
+        const Eigen::Vector2f wallO = ap0.wall_O + (leaf_mode ? 0.0f : depth) * n2;
         const Eigen::Vector3f wallP(wallO.x(), wallO.y(), 0.0f);
         for (int i = 0; i < M; ++i)
         {
@@ -1241,6 +1258,23 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
         const double lz = z + std::log(acc / static_cast<double>(ln));   // so a flat prior is exactly 0
         for (double& v : lprior) v -= lz;
     }
+    // DR1: the leaf depth's log-prior per depth cell, normalised as the slide's (a flat prior is exactly 0): N(0, leaf_depth_sd²) around
+    // the belief's d̂ in leaf mode, flat otherwise (the common wall + leaf offset, as before).
+    std::vector<double> dprior(static_cast<std::size_t>(dn), 0.0);
+    if (leaf_mode)
+    {
+        double z = -std::numeric_limits<double>::infinity();
+        for (int di = 0; di < dn; ++di)
+        {
+            const double r = grid(d_lo, d_hi, dn, di) / nz.leaf_depth_sd;
+            dprior[static_cast<std::size_t>(di)] = -0.5 * r * r;
+            z = std::max(z, dprior[static_cast<std::size_t>(di)]);
+        }
+        double acc = 0.0;
+        for (const double v : dprior) acc += std::exp(v - z);
+        const double lz = z + std::log(acc / static_cast<double>(dn));
+        for (double& v : dprior) v -= lz;
+    }
     // Task D-C: the aperture on its own wall (FieldNuisance::wall_seg_lo/hi) — a soft support from the polygon's extent.
     if ((std::isfinite(nz.wall_seg_lo) or std::isfinite(nz.wall_seg_hi)) and nz.room_wall_sigma > 0.0f)
     {
@@ -1262,7 +1296,7 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
     // does not intercept first) contribute log Σ_m π_m Π_i p_i(δ_m). p_i(δ) does not depend on the cell or the leaf (a
     // room ray's density is its wall hit's), so LP[i][m] is computed once; S[cell][w][m] sums it over the cell's room rays,
     // and a leaf that intercepts a room ray removes that ray from its wall's product (C below) and scores it on the leaf.
-    const int G = wall_nuisance ? dn : 0;
+    const int G = wall_nuisance ? gn : 0;
     std::vector<int> wall_slot(nz.room_walls.size(), -1);
     int W = 0;
     std::vector<double> LP, S, logpi;
@@ -1275,7 +1309,7 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
         double zmax = -std::numeric_limits<double>::infinity();
         for (int m = 0; m < G; ++m)
         {
-            const double r = grid(nz.depth_lo, nz.depth_hi, dn, m) / nz.room_wall_sigma;
+            const double r = grid(nz.depth_lo, nz.depth_hi, gn, m) / nz.room_wall_sigma;
             logpi[static_cast<std::size_t>(m)] = -0.5 * r * r;
             zmax = std::max(zmax, logpi[static_cast<std::size_t>(m)]);
         }
@@ -1289,7 +1323,7 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
             if (ray_wall[si] < 0) continue;
             for (int m = 0; m < G; ++m)
             {
-                const float t = t_room[si] + ray_g[si] * grid(nz.depth_lo, nz.depth_hi, dn, m);
+                const float t = t_room[si] + ray_g[si] * grid(nz.depth_lo, nz.depth_hi, gn, m);
                 LP[si * G + m] = log_density(t > 0.0f ? t : -1.0f, -1.0f, Rr[si]);
             }
         }
@@ -1353,7 +1387,7 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
         prepare(k);
         for (int di = 0; di < dn; ++di)
         {
-            const float depth = grid(nz.depth_lo, nz.depth_hi, dn, di);
+            const float depth = grid(d_lo, d_hi, dn, di);
             for (int li = 0; li < ln; ++li)
             {
                 const float lat = grid(nz.lat_lo, nz.lat_hi, ln, li);
@@ -1363,15 +1397,15 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
                 // was marginalised: they measure how much this frame says about the ANGLE, and the other hinge's
                 // hypotheses are scored under the same tempering. Counting the rays that only separate the two
                 // hinges as well would temper the angle by evidence it never received (test (c): P 0.95 -> 0.78).
-                if (k < nstep and acc + lprior[static_cast<std::size_t>(li)] > best)
-                { best = acc + lprior[static_cast<std::size_t>(li)]; bd = di; bl = li; }
+                if (k < nstep and acc + lprior[static_cast<std::size_t>(li)] + dprior[static_cast<std::size_t>(di)] > best)
+                { best = acc + lprior[static_cast<std::size_t>(li)] + dprior[static_cast<std::size_t>(di)]; bd = di; bl = li; }
             }
         }
     }
 
     // ── how many rays discriminate, at the MAP nuisance ──
     {
-        const float depth = grid(nz.depth_lo, nz.depth_hi, dn, bd);
+        const float depth = grid(d_lo, d_hi, dn, bd);
         const float lat   = grid(nz.lat_lo, nz.lat_hi, ln, bl);
         std::vector<double> vmin(static_cast<std::size_t>(M), std::numeric_limits<double>::infinity());
         std::vector<double> vmax(static_cast<std::size_t>(M), -std::numeric_limits<double>::infinity());
@@ -1397,7 +1431,7 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
     float rho = nz.ray_icc;
     if (rho < 0.0f)
     {
-        const float dstep = dn > 1 ? (nz.depth_hi - nz.depth_lo) / static_cast<float>(dn - 1) : 0.0f;
+        const float dstep = dn > 1 ? (d_hi - d_lo) / static_cast<float>(dn - 1) : 0.0f;
         const float lstep = ln > 1 ? (nz.lat_hi - nz.lat_lo) / static_cast<float>(ln - 1) : 0.0f;
         const float sc2 = (dstep * dstep + lstep * lstep) / 12.0f;
         rho = sc2 / (sc2 + sigma * sigma);
@@ -1414,7 +1448,7 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
         const double* v = &ll[static_cast<std::size_t>(k) * NN];
         double b = -std::numeric_limits<double>::infinity();
         // The slide prior is NOT tempered: beta discounts correlated EVIDENCE, the prior is not evidence.
-        const auto lp = [&](int j) { return lprior[static_cast<std::size_t>(j % ln)]; };
+        const auto lp = [&](int j) { return lprior[static_cast<std::size_t>(j % ln)] + dprior[static_cast<std::size_t>(j / ln)]; };
         for (int j = 0; j < NN; ++j) b = std::max(b, beta * v[j] + lp(j));
         double acc = 0.0;
         for (int j = 0; j < NN; ++j) acc += std::exp(beta * v[j] + lp(j) - b);
@@ -1431,11 +1465,11 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
             double b = -std::numeric_limits<double>::infinity();
             for (int k = 0; k < KK; ++k)
                 for (int di = 0; di < dn; ++di)
-                    b = std::max(b, beta * ll[static_cast<std::size_t>(k) * NN + di * ln + li]);
+                    b = std::max(b, beta * ll[static_cast<std::size_t>(k) * NN + di * ln + li] + dprior[static_cast<std::size_t>(di)]);
             double acc = 0.0;
             for (int k = 0; k < KK; ++k)
                 for (int di = 0; di < dn; ++di)
-                    acc += std::exp(beta * ll[static_cast<std::size_t>(k) * NN + di * ln + li] - b);
+                    acc += std::exp(beta * ll[static_cast<std::size_t>(k) * NN + di * ln + li] + dprior[static_cast<std::size_t>(di)] - b);
             lv[static_cast<std::size_t>(li)] = b + std::log(std::max(1e-300, acc / static_cast<double>(KK * dn)));
             lmax = std::max(lmax, lv[static_cast<std::size_t>(li)]);
         }

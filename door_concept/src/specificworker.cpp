@@ -2019,11 +2019,10 @@ SpecificWorker::DoorIdentity SpecificWorker::identity_of(const rc::DoorInstance&
     if (inst.belief.crossed) row.crossed = true;
     if (with_ledger and not inst.belief.ledger.views().empty()) row.ledger = inst.belief.ledger.serialise();   // the views it came from (spec §3.7)
     row.visit = inst.place_visit;
+    // Task D-C: the remembered belief's age. DR1: the age of its last EVIDENCE — a detection or the crossing a carried door was born with.
+    row.seen_wall_ms = rc::door::remembered_seen_ms(inst.last_detection_wall_ms, inst.last_evidence_wall_ms);
     if (inst.last_detection_wall_ms > 0)
-    {
-        row.seen_wall_ms = inst.last_detection_wall_ms;
-        row.sighted_ms   = inst.last_detection_wall_ms;   // a SIGHTING (commands move seen_wall_ms, never this)
-    }   // Task D-C: the remembered belief's age
+        row.sighted_ms = inst.last_detection_wall_ms;   // a SIGHTING (commands move seen_wall_ms, never this)
     if (inst.ai2_initialized)
     {
         // Task D-C round 2: how well the PLACE is known — the aperture centre s + w/2 along its wall.
@@ -4278,7 +4277,26 @@ void SpecificWorker::step_restore_from_notes()
         }
         return;
     }
-    const auto all_rows = rc::door::memnote::rows_of_notes(notes, room->name());
+    auto all_rows = rc::door::memnote::rows_of_notes(notes, room->name());
+    // ★DR1 — ONE DOOR, TWO FACES: a face of a passage ltsm remembers as crossed comes back crossed and with the crossing's evidence, once
+    //  (door_identity_table.h with_passage_proof: the face of the room LEFT never had the proof written to its node). Before the refuted
+    //  places are dropped: a crossing refutes a refutation (drop_refuted_places keeps a crossed row).
+    if (const auto t = G->get_node("ltsm_topology"); t.has_value())
+        if (const auto j = G->get_attrib_by_name<ltsm_topology_att>(t.value()); j.has_value())
+            if (const auto topo = rc::topo::decode_topology(j.value()); topo.has_value())
+            {
+                const float dLx = rc::door::crossing_logodds(cfg_.exist_cross_passable_prior, cfg_.exist_cross_leak);
+                for (auto& r : all_rows)
+                {
+                    const bool before = r.crossed.value_or(false);
+                    const bool passage_crossed = rc::topo::face_of_crossed_passage(*topo, room->name(), r.name);
+                    r = rc::door::with_passage_proof(r, passage_crossed, dLx);
+                    if (r.crossed.value_or(false) and not before)
+                        std::print("door_concept: [restore] '{}' in '{}': its passage was crossed (ltsm topology) — restored crossed, "
+                                   "crossing evidence {:+.2f}{}\n", r.name, room->name(), dLx,
+                                   r.seen_wall_ms.has_value() ? "" : " (undated record: the latch only, no evidence survives the ageing)");
+                }
+            }
     // A refuted place (a removed PlaceRow of this room, phantom-file rows included) is never restored from memory: the note is dropped
     // here and reported handled, so it is adopted and ltsm retires it.
     std::vector<rc::door::RefutedPlace> refuted;
@@ -5162,6 +5180,8 @@ void SpecificWorker::install_carried_door(std::uint64_t new_room, std::uint64_t 
                     rc::door::core::PlaceRow src;
                     if (adopted_from->existence_L.has_value()) { src.L_evidence = *adopted_from->existence_L; src.physical = adopted_from->existence_physical; }
                     dst.belief = rc::door::core::carried_belief(adopted_from->existence_L.has_value() ? &src : nullptr, dLx, {}, cfg_.exist_lookalike_prob);
+                    // DR1: the carried evidence and the crossing are evidence of NOW: they date the row the mirror's memory is written as
+                    dst.last_evidence_wall_ms = static_cast<std::int64_t>(rc::provenance::now_ms());
                     carried_crossing_ = CarriedCrossing{.door_id = adopt_mirror, .room_id = new_room, .source_name = adopted_from->name, .source_room = entered_from_name_};
                     if (core_ and room_n.has_value())
                     {
