@@ -2878,6 +2878,41 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
         o.why += passable_parts(st);
         inst.aff_approach.update(o);
         log_affordance_transitions(inst, "approach", inst.aff_approach);
+        // ★ C1 (controller, bedpilot4_P01; review I2): THE BAND, PUBLISHED. door_reach_prob = P(in band)·P(facing) (with P(open)) cannot
+        //   tell the controller WHERE the contract would complete, so it publishes that set: the standoffs on the door axis (approach
+        //   side) at which reach_prob_at — this agent's own definition, at the σ door_reach_prob is published at — meets the approach
+        //   contract's level (kApproachCompleteProb, the one constant the contract carries). On the axis P(facing) is the aperture's
+        //   own (a viewing angle of 0), so the interval is the shut-door band the controller must stand in. Written on
+        //   aff_<door>_approach as aff_view_standoff_min/max (existing types; object_relative is NOT set, so no viewpoint consumer
+        //   reads them); lo > hi = the contract completes nowhere on the axis. The scan step is the interval's resolution, written
+        //   only when the interval changes.
+        if (located and G and inst.aff_approach.node_id() != 0)
+        {
+            rc::door::ApproachProblem live = apb;
+            live.sigma = st.range_sigma_m;
+            const Eigen::Vector2f c_ap = inst.aperture.centre_xy();
+            const Eigen::Vector2f n_ap = inst.aperture.across_u() * (apb.side < 0.0f ? -1.0f : 1.0f);
+            constexpr float kBandScanStepM = 0.01f;
+            float lo = 1.0f, hi = 0.0f;
+            for (int k = 1; static_cast<float>(k) * kBandScanStepM <= apb.d_max + 4.0f * live.sigma; ++k)
+            {
+                const float r = static_cast<float>(k) * kBandScanStepM;
+                if (rc::door::reach_prob_at(inst.aperture, live, c_ap + r * n_ap) < rc::door::kApproachCompleteProb) continue;
+                if (lo > hi) lo = r;
+                hi = r;
+            }
+            if (auto an = G->get_node(inst.aff_approach.node_id()); an.has_value())
+            {
+                const auto lo_old = G->get_attrib_by_name<aff_view_standoff_min_att>(an.value());
+                const auto hi_old = G->get_attrib_by_name<aff_view_standoff_max_att>(an.value());
+                if (not lo_old.has_value() or not hi_old.has_value() or lo_old.value() != lo or hi_old.value() != hi)
+                {
+                    G->add_or_modify_attrib_local<aff_view_standoff_min_att>(an.value(), lo);
+                    G->add_or_modify_attrib_local<aff_view_standoff_max_att>(an.value(), hi);
+                    G->update_node(an.value());
+                }
+            }
+        }
     }
 
     // ── open ─────────────────────────────────────────────────────────────────────────────────────

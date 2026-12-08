@@ -2946,27 +2946,6 @@ std::optional<ControllerSession::PerceivedDoor> ControllerSession::perceived_doo
     return PerceivedDoor{.axis = {g.centre, -g.normal.normalized()}, .gap = g, .anchor_id = a->anchor_id, .name = a->name};
 }
 
-// ★ C1: door_concept's own verdict on whether the robot already stands where the door's APPROACH contract completes — the value it
-//   publishes (door_reach_prob on the door node) against the level the contract itself declares on the wire (its `pre:door_reach_prob`
-//   clause on aff_<door>_approach: door_approach_pose.h kApproachCompleteProb, 0.90; `open` declares the same clause and stands in
-//   when the approach is not in the graph). No level of the controller's own.
-std::optional<bool> ControllerSession::door_robot_in_reach(const std::string &door) const
-{
-    if (graph_ == nullptr or door.empty()) return std::nullopt;
-    std::optional<float> level;
-    for (const char *kind : {"approach", "open"})
-    {
-        const auto an = graph_->get_node("aff_" + door + "_" + kind);
-        if (not an.has_value()) continue;
-        for (const auto &cl : rc::affordance::read_contract(an.value()).pre)
-            if (cl.attr == "door_reach_prob" and cl.op == rc::affordance::CompareOp::GE) { level = cl.value; break; }
-        if (level.has_value()) break;
-    }
-    std::optional<float> p;
-    if (const auto dn = graph_->get_node(door); dn.has_value()) p = graph_->get_attrib_by_name<door_reach_prob_att>(dn.value());
-    return rc::door_route::in_reach(p, level);
-}
-
 std::function<bool(const Eigen::Vector2f &)> ControllerSession::policy_free_fn() const
 {
     rc::RobotFootprint bare = approach_body_;
@@ -3010,7 +2989,20 @@ bool ControllerSession::build_door_route(const ControllerRobotPose &robot_pose, 
     // ★The hole the robot PERCEIVES (its interaction anchor) is the axis when there is one (door_route.h).
     prm.standpoint_live = graph_ != nullptr and graph_->get_node("aff_" + leg.door + "_approach").has_value();   // CD1: door_route.h
     // ★ C1 (bedpilot4_P01): a SHUT door's approach is done where door_concept's approach contract holds (door_route.h in_reach)
-    prm.robot_in_reach = leg.through ? std::nullopt : door_robot_in_reach(leg.door);
+    // (the contract's own level, `pre:door_reach_prob` on aff_<door>_approach, read once for this leg; door_concept's verdict and its
+    //  published band read now — door_reach_reading.h)
+    if (graph_ != nullptr)
+    {
+        const auto rd = shut_approach_.at_build(*graph_, leg.key, leg.door, leg.through);
+        prm.robot_in_reach = rd.in_reach;
+        prm.band = rd.band;
+        if (not leg.through)
+            std::println("[door-route] {}: shut-door approach — contract level {}, door_concept's verdict {}, band {}", leg.door,
+                         shut_approach_.level().has_value() ? std::format("{:.2f}", *shut_approach_.level()) : std::string("none"),
+                         rd.in_reach.has_value() ? (*rd.in_reach ? "in reach" : "out of reach") : "none",
+                         rd.band.has_value() ? std::format("[{:.2f}, {:.2f}] m", rd.band->first, rd.band->second)
+                                             : std::string("not published (CD1's standpoint rule)"));
+    }
     const auto seen = perceived_door(leg.door, robot_pose);
     door_route_anchor_id_ = seen.has_value() ? seen->anchor_id : 0;
     // ★ C1: a shut door's vantage must also be free in the local policy's own field, which drives it (P01: the vantage passed
@@ -3209,8 +3201,8 @@ bool ControllerSession::drive_door_route(const ControllerPlanningStep &step, rc:
     // ★ C1: a SHUT door's approach ends where door_concept's approach contract first holds, not at the route's last point: the drive
     //   from the robot toward the vantage stops at the band's nearest pose (door_route.h shut_approach_done). Reported as the route's
     //   arrival, exactly as a build that found the robot already in reach.
-    if (door_route_active_ and door_route_key_ == leg.key
-        and rc::door_route::shut_approach_done(leg.through, door_robot_in_reach(leg.door)))
+    if (graph_ != nullptr
+        and shut_approach_.done_this_cycle(*graph_, leg.key, leg.door, leg.through, door_route_active_ and door_route_key_ == leg.key))
     {
         std::println("[door-route] {}: door_concept rates the robot in reach on the way to the vantage — the approach is done here",
                      leg.door);
