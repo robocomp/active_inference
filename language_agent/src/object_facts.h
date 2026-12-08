@@ -75,8 +75,9 @@ struct RememberedObject
     std::optional<double> turn_deg{};
     std::string color_name{};         ///< as measured when it was last seen; "" = never measured
     float color_prob = 0.f;
-    /// Its agent's LAST P(it exists) (obj_exist_prob on ltom's memory node): a removed phantom ends low, a chair whose
-    /// agent stopped ends high. nullopt = not stated. Said in the line so the model weighs the memory by it.
+    /// Its agent's P(it exists) averaged by ltom over the memory's sightings (obj_exist_prob on ltom's memory node, RO3):
+    /// the fraction of observed time it was believed present. nullopt = not stated. Said in the line so the model weighs
+    /// the memory by it.
     std::optional<float> exist_prob{};
     std::uint64_t uid = 0;            ///< object_uid on ltom's memory node; 0 = not stated
     std::string owner{};              ///< ", Pablo's" | ", yours" | "" — set by mark_owned()

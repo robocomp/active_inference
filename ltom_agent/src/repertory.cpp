@@ -66,15 +66,15 @@ Changes Repertory::observe(std::span<const Sighting> alive, const std::set<std::
         }
         e.cls = s.cls; e.name = s.name; e.w = s.w; e.d = s.d; e.h = s.h;
         if (not s.color_name.empty()) { e.color_name = s.color_name; e.color_prob = s.color_prob; }   // unmeasured keeps it
-        // What the memory is worth (RO3): the POOL of every statement the owner made about it, not the last one. The
-        // owner's obj_exist_prob is a present-tense belief that forgets (its log-odds is clamped so it can recant);
-        // a real chair that is never moved flaps between the clamps and a life that ends on a dip was remembered at
-        // 0.0177 and re-born as a duplicate 0.07 m from its keyframe (store2 chair_24, chair_26, chair_27). For an
-        // object that is real or not for the whole of its observed time, P(real) = P(it existed at a moment drawn
-        // uniformly from that time) = the mean of the owner's calibrated statements over it: the linear pool. The
-        // statements are not independent (each is a filtered posterior over overlapping evidence), so they are
-        // pooled, never multiplied. A phantom the owner doubted for most of its life still ends low.
-        // Not stated this time: no statement, nothing pooled. An older file's single value is one statement.
+        // What the memory is worth (RO3): the MEAN of every statement the owner made about it, not the last one. The
+        // owner's obj_exist_prob (occupancy x class) is a present-tense belief that forgets (each factor's log-odds is
+        // clamped at +-4 so it can recant); a real chair that is never moved flaps between the clamps, and a life that
+        // ended on a dip was remembered at 0.0177 and re-born as a duplicate 0.07 m from its keyframe (store2 chair_24,
+        // chair_26, chair_27). ltom polls at a fixed period, so this mean is a TIME average: the fraction of the observed
+        // time the owner believed the object present. It is a PROXY for P(real), not a calibrated posterior: it is biased
+        // toward 1/2 (a real object's dips and a phantom's brief belief both pull it to the middle), and it is not decayed
+        // across sessions. The statements are dependent (filtered beliefs over overlapping evidence), so they are averaged,
+        // never multiplied. Not stated this time: nothing pooled. An older file's single value is one statement.
         if (s.exist_prob.has_value())
         {
             if (e.exist_n == 0 and e.exist_prob.has_value()) { e.exist_sum = *e.exist_prob; e.exist_n = 1; }

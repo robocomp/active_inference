@@ -11,6 +11,8 @@ Per removed object:
                how it ended (graph node_delete time).
   RECALL       ltom_recall_<uid> offered in its room after the return: when, and whether it was withdrawn before the robot left.
   MEMORY END   the LTOM entry at the end of the run (ltom_repertory_end.json): present?, exist_prob, number of lives, last end.
+               NOTE (RO3, 2026-12-08): exist_prob is now ltom's MEAN of the owner's statements over the memory's sightings,
+               not the last statement, so values before and after RO3 are not comparable.
 Per run, FALSE REMOVALS: LTOM uids of objects NOT removed that are missing from the end repertory, and every
 "[existence] REMOVE" an agent logged while in a room, with its time.
 """

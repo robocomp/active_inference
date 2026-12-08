@@ -66,9 +66,10 @@ struct Entry
     float w = 0, d = 0, h = 0;
     std::string color_name;   // latest measured name ("" = never measured); the owner's belief is already the fusion
     float color_prob = 0;
-    // What the memory is worth: the owner's stated P(exists) POOLED over every sighting (RO3, Repertory::observe), the
-    // mean of exist_sum over exist_n. Was the LAST statement (2026-11-11), which a present-tense belief ending on a dip
-    // made 0.0177 for real chairs. nullopt = never stated (older file, or an owner that does not publish it).
+    // What the memory is worth: the owner's stated P(exists) averaged over every sighting (RO3, Repertory::observe), the
+    // mean of exist_sum over exist_n = the fraction of observed time the owner believed it present; a proxy for P(real),
+    // biased toward 1/2, not decayed across sessions. Was the LAST statement (2026-11-11), which a present-tense belief
+    // ending on a dip made 0.0177 for real chairs. nullopt = never stated (older file, or an owner that does not publish it).
     std::optional<float> exist_prob;
     double exist_sum = 0.0;          // the statements pooled so far (sum of P(exists)) and how many; 0 = an older file's
     std::int64_t exist_n = 0;        // single exist_prob, read as one statement when the next one comes
