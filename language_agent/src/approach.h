@@ -69,13 +69,6 @@ struct ApproachPoint
     return std::unexpected("'" + name_raw + "' is not perceived in the current room");
 }
 
-/// Half the footprint diagonal: the radius of the disc the object covers on the floor. 0 when the size is unknown.
-[[nodiscard]] inline double footprint_radius(const ObjectFact& o)
-{
-    if (not o.width_m.has_value() or not o.depth_m.has_value()) return 0.0;
-    return 0.5 * std::hypot(double(*o.width_m), double(*o.depth_m));
-}
-
 // ── an object's approach SIDES (2026-10-18) ─────────────────────────────────────────────────────────────────────
 // Every object offers ONE approach affordance, aff_<object>_approach, listing the sides it can be approached from
 // (aff_option_names + aff_option_x_m/_y_m/_yaw_rad, the default first; common/pragmatic_affordance/object_approach.h).
@@ -200,43 +193,48 @@ inline bool has_any(const std::string& s, std::initializer_list<const char*> wor
                                       : "'" + words_raw + "' is not a side; it offers: " + offered);
 }
 
+/// What a claim of an object's approach affordance names: the command for the controller and the option it binds to.
+struct ApproachClaim
+{
+    std::string command;   ///< "approach <object>" or "approach <object> from <side>"
+    std::string side;      ///< the option bound (the node's default, sides.front(), when the person named none)
+};
+
 /// The command that CLAIMS an object's approach affordance (owner rule 2026-12-08: the robot acts on an object only
 /// through an affordance the object's own agent publishes; the chat never computes a standpoint). `sides` are the
 /// options of aff_<object>_approach as the node lists them; none = the object offers no approach, and the answer is
 /// a refusal in words for the model, not a pose of the chat's own.
-[[nodiscard]] inline std::expected<std::string, std::string>
+[[nodiscard]] inline std::expected<ApproachClaim, std::string>
 approach_command(const std::string& object, const std::vector<ApproachSide>& sides, const std::string& side_words)
 {
     if (sides.empty()) return std::unexpected(object + " offers no approach");
     const auto side = resolve_side(sides, side_words);
     if (not side.has_value()) return std::unexpected(object + ": " + side.error());
-    return "approach " + object + (side->empty() ? std::string{} : " from " + *side);
+    return ApproachClaim{.command = "approach " + object + (side->empty() ? std::string{} : " from " + *side),
+                         .side = side->empty() ? sides.front().name : *side};
 }
 
-// ── "go around the table" (2026-10-19) ───────────────────────────────────────────────────────────────────────────
-// A full loop: one mission of go_to steps on a ring around the object, each facing it, starting from the stop
-// nearest the robot and ending back there. The stops are the object's own approach sides when it offers at least
-// three (they are standpoints it vouches for); otherwise kRingStops points at its footprint radius + standoff. A stop
-// the controller cannot reach (against a wall, taken) is SKIPPED, not fatal: a loop with one side blocked is still the
-// loop the person asked for, and the controller's planner drives each leg around the object itself.
-// `left` = set off to the robot's left as it faces the object, i.e. clockwise seen from above.
+// ── "go around the table" (2026-10-19; AP1 2026-12-08) ───────────────────────────────────────────────────────────
+// A full loop: one mission of go_to steps over the standpoints the object ITSELF offers (its approach options), each
+// facing it, starting from the stop nearest the robot and ending back there. The chat computes no ring of its own (owner
+// rule 2026-12-08): an object that offers fewer than kMinLoopStops sides cannot be gone around, and the answer says which
+// sides it does offer. A stop the controller cannot reach (taken since) is SKIPPED, not fatal: the controller's planner
+// drives each leg around the object itself. `left` = set off to the robot's left as it faces the object, i.e. clockwise
+// seen from above.
 
-inline constexpr int kRingStops = 6;
+inline constexpr std::size_t kMinLoopStops = 3;   ///< fewer than three points do not enclose anything
 
-[[nodiscard]] inline rc::mission::Mission go_around_mission(const std::string& object, const std::string& room,
-                                                            Xy centre, Xy robot, const std::vector<ApproachSide>& sides,
-                                                            double ring_radius, bool left)
+[[nodiscard]] inline std::expected<rc::mission::Mission, std::string>
+go_around_mission(const std::string& object, const std::string& room, Xy centre, Xy robot,
+                  const std::vector<ApproachSide>& sides, bool left)
 {
     using namespace rc::mission;
+    if (sides.size() < kMinLoopStops)
+        return std::unexpected(object + " cannot be gone around: it offers " +
+                               (sides.empty() ? std::string("no sides") : "only " + sides_line(sides)) +
+                               ", and a loop needs at least " + std::to_string(kMinLoopStops));
     std::vector<ApproachPoint> stops;
-    if (sides.size() >= 3)
-        for (const auto& s : sides) stops.push_back({s.x, s.y, s.yaw});
-    else
-        for (int i = 0; i < kRingStops; ++i)
-        {
-            const double a = 2.0 * std::numbers::pi * i / kRingStops;
-            stops.push_back({centre.x + ring_radius * std::cos(a), centre.y + ring_radius * std::sin(a), a + std::numbers::pi});
-        }
+    for (const auto& s : sides) stops.push_back({s.x, s.y, s.yaw});
     const auto angle = [&](const ApproachPoint& p) { return std::atan2(p.y - centre.y, p.x - centre.x); };
     std::ranges::sort(stops, std::less{}, angle);   // counter-clockwise
     if (left) std::ranges::reverse(stops);           // clockwise

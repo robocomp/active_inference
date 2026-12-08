@@ -1776,16 +1776,15 @@ QString ChatSession::do_approach(const QJsonObject& args)
         return refuse("where '" + o->name + "' or the robot is in " + room + " cannot be resolved right now");
     label_sides(sides, {To->translation().x(), To->translation().y()}, {Tr->translation().x(), Tr->translation().y()});
     const std::string side_words = args.value("side").toString().trimmed().toStdString();
-    const auto cmd = approach_command(o->name, sides, side_words);
-    if (not cmd.has_value()) return refuse(cmd.error());
-    const auto side = resolve_side(sides, side_words);   // approach_command accepted it
+    const auto claim = approach_command(o->name, sides, side_words);
+    if (not claim.has_value()) return refuse(claim.error());
     std::string where;
     for (const auto& s : sides)
-        if (s.name == (side->empty() ? sides.front().name : *side)) where = s.view + " side as seen from here";
-    log_.write("approach", QJsonObject{{"object", q(o->name)}, {"ok", true}, {"side", q(*side)}, {"command", q(*cmd)}});
-    if (not send_command(*cmd, "llm")) return QStringLiteral("FAILED: could not write the command to the graph.");
+        if (s.name == claim->side) where = s.view + " side as seen from here";
+    log_.write("approach", QJsonObject{{"object", q(o->name)}, {"ok", true}, {"side", q(claim->side)}, {"command", q(claim->command)}});
+    if (not send_command(claim->command, "llm")) return QStringLiteral("FAILED: could not write the command to the graph.");
     return QStringLiteral("OK: '%1' sent: %2 chose where to stand%3; the controller plans the path around obstacles.")
-        .arg(q(*cmd), q(o->name), where.empty() ? QString{} : QStringLiteral(" (%1)").arg(q(where)));
+        .arg(q(claim->command), q(o->name), where.empty() ? QString{} : QStringLiteral(" (%1)").arg(q(where)));
 }
 
 // ── the human at the chat (spec 2026-11-11-human-model) ─────────────────────────────────────────────────────────
@@ -2062,19 +2061,16 @@ QString ChatSession::do_go_around(const QJsonObject& args)
         if (names.has_value() and xs.has_value() and ys.has_value() and ws.has_value())
             if (auto p = parse_sides(*names, xs->get(), ys->get(), ws->get()); p.has_value()) sides = std::move(*p);
     }
-    const double ring = footprint_radius(*o) + cfg_.robot_radius_m + cfg_.approach_clearance_m;
     auto m = go_around_mission(o->name, room, {To->translation().x(), To->translation().y()},
-                               {Tr->translation().x(), Tr->translation().y()}, sides, ring, *left);
-    m.request = last_user_text_.toStdString();
-    const bool own = sides.size() >= 3;
-    log_.write("go_around", QJsonObject{{"object", q(o->name)}, {"ok", true}, {"stops", int(m.steps.size())},
-                                        {"own_sides", own}, {"left", *left}});
-    if (not send_command(rc::mission::encode_json(m), "llm")) return QStringLiteral("FAILED: could not write the mission to the graph.");
-    return QStringLiteral("OK: mission 'go around %1' sent: %2 stops %3, setting off to the robot's %4 and ending back "
+                               {Tr->translation().x(), Tr->translation().y()}, sides, *left);
+    if (not m.has_value()) return refuse(m.error());   // no ring of its own: only the sides the object offers
+    m->request = last_user_text_.toStdString();
+    log_.write("go_around", QJsonObject{{"object", q(o->name)}, {"ok", true}, {"stops", int(m->steps.size())},
+                                        {"left", *left}});
+    if (not send_command(rc::mission::encode_json(*m), "llm")) return QStringLiteral("FAILED: could not write the mission to the graph.");
+    return QStringLiteral("OK: mission 'go around %1' sent: %2 stops at the sides it offers, setting off to the robot's %3 and ending back "
                           "at the first; a stop it cannot reach is skipped. The chat reports progress; do not say it is done.")
-        .arg(q(o->name)).arg(m.steps.size() - 1)
-        .arg(own ? QStringLiteral("at the sides it offers") : QStringLiteral("%1 m from its centre").arg(ring, 0, 'f', 2),
-             *left ? QStringLiteral("left") : QStringLiteral("right"));
+        .arg(q(o->name)).arg(m->steps.size() - 1).arg(*left ? QStringLiteral("left") : QStringLiteral("right"));
 }
 
 // ── plan_mission: the planner request, its fix rounds and the card (mission_plan.h) ──────────────────────────

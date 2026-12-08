@@ -477,6 +477,9 @@ struct CountableConfig
     bool  publish_exist_prob = false;   // Concept.PublishExistProb: obj_exist_prob = P(exists) (always on with BirthModel pmb)
     bool  thumbnails_enabled = false;   // Concept.ThumbnailsEnabled: the best crop per viewing angle on "<class>_thumbs" (ltom)
     bool  approach_enabled = true;      // Concept.ApproachEnabled: the generic aff_<name>_approach (object_approach.h); every class offers it
+    float approach_value = 0.3f;        // Concept.ApproachValue: what the consumer ranks the approach offer on before the robot arrives
+    float approach_arrival_m = 0.25f;   // Concept.ApproachArrivalM: the controller's goal_threshold, where the offer's value halves
+    float approach_sigma_k = 2.0f;      // Concept.ApproachSigmaK: stand-off margin in σ of position (2 = ~95 %, as residual_concept)
     bool  epistemic_offer_enabled = true;   // Concept.EpistemicOfferEnabled: false = no viewpoint offer (AuRo C3(b) comparison arm)
     bool  changed_object_enabled = false;   // Concept.ChangedObjectEnabled: ghosts at remembered spots + same_as identity links
     float link_pi_move = 0.10f;         // Tracker.LinkPiMove — per-visit P(a remembered object was moved)
@@ -599,6 +602,12 @@ std::string symmetric_config_violation(const CountableConfig& c);
 /// The sides a class offers its approach from. A class with a front (its −y face, named once the yaw is surely known)
 /// is approached from its own front/left/back/right; a c2v-symmetric class has no front, so from its four box faces named
 /// by room axis (xp, yp, xn, yn) — invariant under its symmetry, which is why the approach is NOT refused for it.
+///
+/// ★WHY [prior.clearance]'s face is not read here (AP1 round 1): the manifest names WHICH face is the clearance face
+/// (face = "front", gain_nats) but not WHERE it points; where it points is the belief's yaw (front = the −y face). While
+/// 2σ(yaw) >= π/4 the front may be any of the four box faces (rc::pragmatic::approach::front_known), so offering "front"
+/// first then would be a guess dressed as a manifest fact. The fronted class therefore leads with its front the moment the
+/// yaw is surely known and with the box face toward the robot before that; both are offered, none is invented.
 [[nodiscard]] inline rc::pragmatic::ApproachSides approach_sides(const CountableConfig& c)
 {
     return c.shape_symmetric ? rc::pragmatic::ApproachSides::Frontless : rc::pragmatic::ApproachSides::Fronted;

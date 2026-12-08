@@ -121,7 +121,8 @@ int main()
         // the consumers' channels the legacy table published (K2c spike); front-reading channels off (symmetry)
         CHECK(c->look_attrs == "table" and c->appearance_enabled and not c->thumbnails_enabled);
         CHECK(c->approach_enabled and c->epistemic_offer_enabled and not c->changed_object_enabled and c->mesh_path.empty());
-        CHECK(rc::approach_sides(*c) == rc::pragmatic::ApproachSides::Frontless);   // c2v: no front, so the box faces
+        CHECK(rc::approach_sides(*c) == rc::pragmatic::ApproachSides::Frontless);
+        CHECK(near(c->approach_value, 0.3f) and near(c->approach_arrival_m, 0.25f) and near(c->approach_sigma_k, 2.0f));   // the keys, with their defaults   // c2v: no front, so the box faces
         CHECK(near(c->recall_pi_move, 0.5f) and near(c->tracker_birth_min_sep_m, 0.60f));
         CHECK(rc::symmetric_config_violation(*c).empty());
         std::printf("table: LOADED, floor-anchored, %zu parts on '%s', symmetric, H %.3f\n", c->shape_parts.size(),

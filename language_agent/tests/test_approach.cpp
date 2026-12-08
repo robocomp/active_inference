@@ -52,8 +52,6 @@ int main()
 
     // ── no standpoint of its own: approach_object claims the object's affordance or fails (owner rule 2026-12-08) ────
     {
-        CHECK(near(footprint_radius(ObjectFact{.width_m = 0.6f, .depth_m = 0.8f}), 0.5));   // go_around's ring still uses it
-        CHECK(near(footprint_radius(ObjectFact{}), 0.0));
         // (d) the object publishes no approach: a clean refusal that names the object, never a pose
         const auto none = approach_command("sofa_1", {}, "");
         CHECK(not none.has_value() and none.error() == "sofa_1 offers no approach");
@@ -62,9 +60,9 @@ int main()
         auto sides = *parse_sides("front,left,back,right", {2, 2, 2, 2.7}, {0.7, -0.7, -0.7, 0}, {0, 0, 0, 0});
         label_sides(sides, {2, 0}, {0, 0});
         const auto def = approach_command("chair_1", sides, "");
-        CHECK(def.has_value() and *def == "approach chair_1");
+        CHECK(def.has_value() and def->command == "approach chair_1" and def->side == "front");   // the default is the first option
         const auto back = approach_command("chair_1", sides, "from behind");
-        CHECK(back.has_value() and *back == "approach chair_1 from back");
+        CHECK(back.has_value() and back->command == "approach chair_1 from back" and back->side == "back");
         const auto bad = approach_command("chair_1", sides, "upside");
         CHECK(not bad.has_value() and bad.error().starts_with("chair_1: "));
     }
@@ -116,29 +114,27 @@ int main()
         CHECK(sides_line(chair).starts_with("front (its own front; left side as seen from here), "));
     }
 
-    // go around: a ring when the object offers fewer than 3 sides, starting nearest the robot, back to the start
-    {
-        const auto m = go_around_mission("table_1", "room_1", {0, 0}, {3, 0}, {}, 1.0, /*left=*/true);
-        CHECK(m.title == "go around table_1");
-        CHECK(m.steps.size() == std::size_t(kRingStops + 1));
-        const auto pose = [&](std::size_t i) { return m.steps[i].ref("to")->pose; };
-        CHECK(near(pose(0).x, 1.0) and near(pose(0).y, 0.0) and near(std::abs(pose(0).yaw), std::numbers::pi));
-        // facing the table from +x, the robot's left is -y: clockwise
-        CHECK(near(pose(1).x, 0.5) and pose(1).y < -0.8);
-        CHECK(pose(kRingStops) == pose(0));
-        CHECK(std::ranges::all_of(m.steps, [](const auto& s) { return s.on_fail.kind == rc::mission::OnFail::Kind::Skip; }));
-        CHECK(std::ranges::all_of(m.steps, [](const auto& s) { return s.op == "go_to" and s.ref("to")->pose.room == "room_1"; }));
-        CHECK(rc::mission::decode_json(rc::mission::encode_json(m)).has_value());
-    }
-    // …the object's own sides when it offers 3 or more, counter-clockwise when going right
+    // go around: only the sides the object OFFERS (no ring of the chat's own, owner rule 2026-12-08)
     {
         const std::vector<ApproachSide> sides{{"xp", 1, 0, 3.14}, {"yp", 0, 1, -1.57}, {"xn", -1, 0, 0}, {"yn", 0, -1, 1.57}};
-        const auto m = go_around_mission("chair_1", "room_1", {0, 0}, {0, 3}, sides, 9.0, /*left=*/false);
-        CHECK(m.steps.size() == 5u);
+        const auto ok = go_around_mission("chair_1", "room_1", {0, 0}, {0, 3}, sides, /*left=*/false);   // counter-clockwise
+        CHECK(ok.has_value() and ok->steps.size() == 5u);
+        const auto& m = *ok;
         std::vector<std::pair<double, double>> got;
         for (const auto& s : m.steps) got.emplace_back(s.ref("to")->pose.x, s.ref("to")->pose.y);
         CHECK((got == std::vector<std::pair<double, double>>{{0, 1}, {-1, 0}, {0, -1}, {1, 0}, {0, 1}}));
         CHECK(near(m.steps[1].ref("to")->pose.yaw, 0.0));   // the side's own yaw, not a computed one
+        CHECK(std::ranges::all_of(m.steps, [](const auto& s) { return s.on_fail.kind == rc::mission::OnFail::Kind::Skip and s.op == "go_to"; }));
+        CHECK(rc::mission::decode_json(rc::mission::encode_json(m)).has_value());
+        const auto cw = go_around_mission("chair_1", "room_1", {0, 0}, {3, 0}, sides, /*left=*/true);   // set off clockwise from the nearest
+        CHECK(cw.has_value() and near(cw->steps[0].ref("to")->pose.x, 1.0) and cw->steps[1].ref("to")->pose.y < -0.8);
+        // fewer than three offered (a wall took the rest): a refusal that names the sides it does offer, never a ring
+        const std::vector<ApproachSide> two{{"xn", -1, 0, 0}, {"yp", 0, 1, -1.57, "left"}};
+        const auto no = go_around_mission("table_1", "room_1", {0, 0}, {3, 0}, two, true);
+        CHECK(not no.has_value() and no.error().find("only xn") != std::string::npos and no.error().find("yp") != std::string::npos
+              and no.error().find("at least 3") != std::string::npos);
+        const auto none = go_around_mission("table_1", "room_1", {0, 0}, {3, 0}, {}, true);
+        CHECK(not none.has_value() and none.error().find("no sides") != std::string::npos);
     }
     CHECK(parse_around_direction("") == std::optional<bool>(true));
     CHECK(parse_around_direction("por la derecha") == std::optional<bool>(false));

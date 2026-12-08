@@ -70,6 +70,9 @@ struct Pose
                                      const Eigen::Matrix2f& obj_cov, float robot_sigma_m, const StandCfg& cfg)
 {
     const Vec2  d = dir.normalized();
+    // ★PRE-EXISTING SWITCH (chair, 2026-11-11), not new in AP1: max() of two physical requirements, the body must be able to
+    // turn (clearance rule) AND the producer must see the object (min_standoff_m, its pinhole best-view distance). Whichever
+    // is farther binds; a smooth blend would stand off a distance neither requirement asks for. 0 = clearance only.
     const float D = std::max(cfg.min_standoff_m,
                              support(half_extent, yaw, d) + cfg.clearance_m + cfg.sigma_k * sigma_along(obj_cov, d, robot_sigma_m));
     const Vec2  s = centre + D * d;

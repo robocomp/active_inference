@@ -437,6 +437,15 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     out.approach_enabled = getb("Concept.ApproachEnabled", true,
             "offer the generic approach affordance aff_<name>_approach (owner 2026-12-08: the robot acts on an object only through an "
             "affordance its own agent publishes; every countable class offers one). false = the comparison arm only");
+    out.approach_value = getf("Concept.ApproachValue", 0.3f,
+            "approach offer: the value a consumer ranks it on before the robot arrives (it falls to 0 on arrival, so an approach "
+            "already satisfied is worth nothing). The legacy chair's 0.3, a ranking weight (not measured)");
+    out.approach_arrival_m = getf("Concept.ApproachArrivalM", 0.25f,
+            "approach offer: distance (m) at which the robot counts as arrived = the controller's goal_threshold "
+            "(trajectory_controller), where the value halves");
+    out.approach_sigma_k = getf("Concept.ApproachSigmaK", 2.0f,
+            "approach stand-off margin: k sigmas of the object's + robot's position along the approach (2 = ~95 %, the figure "
+            "residual_concept PublishExtentSigmaK and the controller's sigma-padding use)");
     out.epistemic_offer_enabled = getb("Concept.EpistemicOfferEnabled", true,
             "false = no epistemic viewpoint offer (AuRo C3(b) comparison arm); the belief still updates from what is seen");
     out.changed_object_enabled = getb("Concept.ChangedObjectEnabled", false,

@@ -83,6 +83,28 @@ int main()
         CHECK(approach_options(ApproachSides::Fronted, f2, tiny, cfg).empty());
     }
 
+    // (b2) a neighbouring object covering one side: that stand-point is inside it, so it is not offered
+    {
+        rc::pragmatic::approach::FaceFrame faces;
+        auto in = bed_truth();
+        in.yaw = 0.0f;
+        in.front_yaw = -pi / 2;                       // front towards -y: stand at (3, 2.5 - 1.05 - 0.398) = (3, 1.05)
+        const auto base = approach_options(ApproachSides::Fronted, faces, in, cfg);
+        CHECK(base.size() == 4 and base.front().name == "front");
+        // a 1.0 x 0.6 m cabinet (not the bed's size) whose footprint covers that stand-point
+        in.others.push_back(rc::nbv::Obstacle{.cx = 3.0f, .cy = 1.0f, .w = 1.0f, .h = 0.6f, .yaw = 0.0f});
+        rc::pragmatic::approach::FaceFrame f2;
+        const auto o = approach_options(ApproachSides::Fronted, f2, in, cfg);
+        const auto has = [&](const char* n) { return std::ranges::any_of(o, [&](const auto& x) { return x.name == n; }); };
+        CHECK(not has("front") and has("back") and has("left") and has("right"));
+        for (const auto& x : o)
+            CHECK(not rc::nbv::stands_inside(V{x.pose.x, x.pose.y}, in.others, cfg.turn_radius_m));
+        // the same cabinet far from every stand-point changes nothing
+        in.others.front().cx = 5.5f; in.others.front().cy = 0.4f;
+        rc::pragmatic::approach::FaceFrame f3;
+        CHECK(approach_options(ApproachSides::Fronted, f3, in, cfg).size() == 4);
+    }
+
     // (c) a symmetric class has no front: four box faces by room axis, the robot's side first (a table, truth 1.6 x 0.9 at 0.3 rad)
     {
         rc::pragmatic::approach::FaceFrame faces;

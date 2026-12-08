@@ -21,6 +21,7 @@
 #include <numbers>
 #include <print>
 
+#include "../../common/robot_footprint/robot_footprint.h"   // rc::RobotFootprint — the body the standpoint must leave room to turn
 #include "../../common/recall_match/recall_candidates.h"
 #include "../../common/recall_match/identity_link.h"     // rc::recall::link_posterior / ghost_evidence / left_spot_prob
 #include "../../common/appearance_belief/colour_name.h"  // rc::appearance::name_colour (the link's colour term)
@@ -54,8 +55,18 @@ void SpecificWorker::step_approach(rc::CountableInstance& inst)
         in.robot = *robot;
         in.robot_pos_sigma_m = std::sqrt(std::max({0.0f, inst.chain_cov_xx, inst.chain_cov_yy}));
         if (fitter_->has_room_polygon()) in.room_polygon = fitter_->room_polygon();
+        // The other known objects, as true footprints: no standpoint inside one (rc::nbv::stands_inside). Footprint only, as
+        // every other agent's stand-inside test (the vertical band is not consulted).
+        in.others = rc::nbv::collect_graph_obstacles(*G, inner_eigen_.get(), inst.node_id);
     }
+    // The body's own radius, from the footprint the agents already read: the approach ends with a turn in place, so a standpoint
+    // must leave the body's swept circle (the circumscribed radius) clear of walls and of other objects.
+    static const rc::RobotFootprint body = rc::RobotFootprint::shadow();
     rc::pragmatic::ApproachCfg acfg;
+    acfg.stand.clearance_m = acfg.turn_radius_m = body.circumscribed_radius();
+    acfg.stand.sigma_k = cfg_.approach_sigma_k;
+    acfg.value = cfg_.approach_value;
+    acfg.arrival_m = cfg_.approach_arrival_m;
     if (inst.ai2_initialized)
     {
         const auto& b = inst.ai2_belief.state();

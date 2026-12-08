@@ -37,8 +37,12 @@ struct ApproachInputs
     Eigen::Vector2f robot{0, 0};           ///< robot, room frame
     float robot_pos_sigma_m = 0.0f;
     std::optional<std::vector<Eigen::Vector2f>> room_polygon{};   ///< nullopt = unknown → the offer holds
+    std::vector<rc::nbv::Obstacle> others{};   ///< the OTHER known objects' true footprints (not this one): no standpoint inside one
 };
 
+// ★These defaults are the LEGACY chair_concept's literals, kept so that agent is unchanged. countable_concept overrides every
+// field from the robot's own footprint (rc::RobotFootprint::circumscribed_radius) and from [Concept] keys with a why
+// (specificworker_consumers.cpp step_approach): no constant of its approach is a hidden default.
 struct ApproachCfg
 {
     approach::StandCfg stand{};   ///< clearance (half the body diagonal; a person's social distance) and k
@@ -77,7 +81,11 @@ struct ApproachCfg
     const auto add = [&](const Dir& d)
     {
         const Pose p = standpoint(in.centre, in.yaw, in.half_extent, d.dir, in.pos_cov, in.robot_pos_sigma_m, cfg.stand);
-        if (fits_in_room(Vec2{p.x, p.y}, *in.room_polygon, cfg.turn_radius_m)) out.push_back({d.kind, p});
+        // Can the robot BE there: in the room clear of its walls (rc::nbv::is_reachable) and not inside another object, with
+        // room to turn (rc::nbv::stands_inside, the same body radius).
+        if (fits_in_room(Vec2{p.x, p.y}, *in.room_polygon, cfg.turn_radius_m)
+            and not rc::nbv::stands_inside(Vec2{p.x, p.y}, in.others, cfg.turn_radius_m))
+            out.push_back({d.kind, p});
     };
     add(dirs[first]);
     for (std::size_t i = 0; i < dirs.size(); ++i)
