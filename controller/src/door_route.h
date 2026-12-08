@@ -116,6 +116,7 @@ struct Plan
     bool through = false, pre_moved = false, post_moved = false, has_axis = false;
     bool pre_omitted = false;                 ///< the robot stands in the doorway: no free vantage between it and the hole
     bool perceived = false;                   ///< the axis is the interaction anchor's opening (else the published targets')
+    bool in_reach = false;                    ///< C1: a shut door whose approach contract already holds at the robot: no drive
     std::string why;                          ///< non-empty on failure
 };
 
@@ -147,7 +148,32 @@ struct Params
     /// never seen: the leg's `approach` is only the last cached one, and a shut door's vantage falls back to the capped one (never
     /// farther from the hole than the robot), as before CD1.
     bool standpoint_live = true;
+    /// C1 (bedpilot4_P01): door_concept's own verdict on where the robot stands NOW — its door_reach_prob against the level its
+    /// APPROACH CONTRACT states (in_reach below). true = the contract already holds; false = measured, and it does not; nullopt
+    /// = no verdict (unmeasured, no contract on the wire): CD1's rule unchanged.
+    std::optional<bool> robot_in_reach;
 };
+
+/// door_concept's verdict, from what it publishes: its door_reach_prob (on the door node) against the level its approach contract
+/// declares for that attribute (`pre:door_reach_prob` GE level on aff_<door>_approach — door_approach_pose.h kApproachCompleteProb,
+/// 0.90). No verdict when either is missing, or when the probability is door_concept's kUnmeasured sentinel (-1, outside [0, 1]):
+/// the range of a probability, not a threshold of ours.
+[[nodiscard]] inline std::optional<bool> in_reach(std::optional<float> p_reach, std::optional<float> level)
+{
+    if (not p_reach.has_value() or not level.has_value() or not std::isfinite(*p_reach) or not std::isfinite(*level)
+        or *p_reach < 0.f or *p_reach > 1.f)
+        return std::nullopt;
+    return *p_reach >= *level;
+}
+
+/// A SHUT door's approach is done when door_concept rates the robot in reach — at the build (plan() returns no waypoints) and at
+/// every cycle of the drive (the session ends the route there). So the drive from the robot toward the vantage stops at the first
+/// pose where the contract holds: the band's nearest pose from the robot's own distance outward, measured by the band's owner
+/// (the controller does not know the band's edges — door_concept does not publish them). An open door's leg is not an approach.
+[[nodiscard]] inline bool shut_approach_done(bool through, std::optional<bool> robot_in_reach)
+{
+    return not through and robot_in_reach == std::optional<bool>(true);
+}
 
 /// The door route's waypoints. through = the door is open and a cross target is published.
 /// `perceived`: the axis of the opening the robot measures (the interaction anchor, in the room frame) — preferred over the
@@ -164,6 +190,22 @@ struct Params
     out.has_axis = ax.has_value();
     out.pre = approach.p;
     out.pre_yaw = approach.yaw;
+    // ★ C1 (bedpilot4_P01 leg 2): a SHUT door's vantage is where door_concept's APPROACH CONTRACT holds — and door_concept already
+    //   says whether it holds where the robot stands. P01: P(reach) 1.00 at 1.55 m, `open` on offer, while CD1 sent the robot to the
+    //   1.72 m standpoint inside the bed's inflation (cross_unreachable). In reach ⇒ nothing to drive: `open` proceeds from here (its
+    //   orient turn does the facing). Not a distance of ours: the producer's own measure at the producer's own level.
+    if (shut_approach_done(out.through, prm.robot_in_reach))
+    {
+        out.in_reach = true;
+        out.pre = robot;
+        if (ax.has_value())
+        {
+            out.s_pre = (robot - ax->c).norm();
+            out.pre_yaw = std::atan2(-ax->n.y(), -ax->n.x());
+            out.ap = ax->c;
+        }
+        return out;
+    }
     if (ax.has_value())
     {
         const float face = std::atan2(-ax->n.y(), -ax->n.x());   // facing the door = the travel direction through it
@@ -179,8 +221,35 @@ struct Params
         //   than the band had its vantage at its own 0.74 m, "was at the vantage", and open_not_offered failed the leg. For a shut door
         //   the vantage is door_concept's published standpoint, the one place that owns the band (single source); the free-space
         //   search below still slides it along the axis for the grid's own occupancy.
+        // ★ C1 (b): door_concept MEASURED the robot out of reach, nearer the hole than its live standpoint. The band is an interval
+        //   that holds the standpoint and not the robot's distance, so its near edge lies beyond the robot: every standoff at or
+        //   inside the robot's own is out of band too, and a vantage there is a wait for an `open` nobody offers (CD1's 0.74 m).
+        //   The vantage is the first free standoff from the standpoint toward the robot, strictly beyond it (sideways within the
+        //   opening if the axis is blocked); the drive then ends where the contract first holds (shut_approach_done). Nothing free
+        //   there ⇒ the route cannot be placed: an honest failure (the passage rebuilds once, then cross_unreachable), not a hang.
+        const bool beyond_robot = not out.through and prm.robot_in_reach == std::optional<bool>(false) and prm.standpoint_live
+                                  and pub_belongs and s_robot < s_pub;
+        std::optional<float> s;
+        float lateral = 0.f;   // the vantage's sideways offset along the wall (0 = on the axis)
+        if (beyond_robot)
+        {
+            out.s_pre = s_pub;
+            const float s_lo = std::min(s_robot + prm.step_m, s_pub);   // the first grid step past the robot's own distance
+            s = first_free_standoff(*ax, s_pub, s_lo, prm.step_m, face, is_free);
+            if (not s.has_value() and prm.opening_half_m > 0.f)
+                if (const auto v = first_free_vantage(*ax, s_pub, s_lo, prm.opening_half_m, prm.step_m, face, is_free); v.has_value())
+                { s = v->first; lateral = v->second; }
+            if (not s.has_value())
+            {
+                out.why = std::format("no free standpoint on the door axis between {:.2f} m (door_concept's standpoint) and {:.2f} m (the "
+                                      "robot's own distance, out of door_concept's reach band)", s_pub, s_robot);
+                return out;
+            }
+        }
+        else
+        {
         out.s_pre = std::min(s_pub, s_robot);
-        auto s = first_free_standoff(*ax, out.s_pre, prm.body_reach_m, prm.step_m, face, is_free);
+        s = first_free_standoff(*ax, out.s_pre, prm.body_reach_m, prm.step_m, face, is_free);
         // (a robot standing IN the doorway - no free pose between it and the body's reach - has no vantage in front of it, as before)
         // The published standpoint is trusted for a shut door only if it is live AND belongs to this door's current pose: in front of the
         // hole (s > 0) and within the opening's own half-width of the axis (the same span a sideways vantage may take; unknown width =
@@ -188,11 +257,11 @@ struct Params
         if (not out.through and prm.standpoint_live and pub_belongs and s.has_value() and s_pub > out.s_pre)
             if (const auto sp = first_free_standoff(*ax, s_pub, out.s_pre, prm.step_m, face, is_free); sp.has_value())
                 { s = sp; out.s_pre = s_pub; }   // a shut door: from the published standpoint, not from the robot's own distance
-        float lateral = 0.f;   // the vantage's sideways offset along the wall (0 = on the axis)
         if (not s.has_value() and prm.opening_half_m > 0.f)
             if (const auto v = first_free_vantage(*ax, out.s_pre, prm.body_reach_m, prm.opening_half_m, prm.step_m, face, is_free);
                 v.has_value())
             { s = v->first; lateral = v->second; }
+        }
         // No free pose between the robot and the body's reach, the robot being NEARER the hole than the published vantage: it
         // stands in the doorway, and no vantage lies in front of it — a through-leg starts at the aperture (recog_proto13 leg 2:
         // 0.21 m from the hole, the jambs inside every footprint), an approach leg has nothing left to approach: no waypoints,

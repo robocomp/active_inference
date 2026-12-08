@@ -1276,6 +1276,12 @@ private:
     std::optional<bool> at_vantage_logged_;               // last logged value of the hand-over gate, to log only its changes
     float door_vantage_s_ = 0.f;                    // arc length of the vantage V along the door route
     bool build_door_route(const ControllerRobotPose &robot_pose, std::uint64_t now_ms, float tol_xy);
+    /// C1: door_concept's verdict on the robot's reach of `door` — its door_reach_prob against the level its approach contract
+    /// declares on the wire (door_route.h in_reach). nullopt = no verdict.
+    [[nodiscard]] std::optional<bool> door_robot_in_reach(const std::string &door) const;
+    /// C1: the local policy's free-space test (drive_with_policy's free_fn without the cross's also_free): the planner's distance
+    /// field, extended past its raster, against the bare body's inscribed radius. The door route's vantage must pass it too.
+    [[nodiscard]] std::function<bool(const Eigen::Vector2f &)> policy_free_fn() const;
     bool drive_door_route(const ControllerPlanningStep &step, rc::TrajectoryController &path_controller,
                           ControllerMotionCommander &motion_commander, const TimeSource &time_source);
     std::vector<std::vector<Eigen::Vector2f>> door_passages_;       // its free corridor this cycle (room frame)
