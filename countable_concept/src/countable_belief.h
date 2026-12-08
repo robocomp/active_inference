@@ -586,7 +586,7 @@ struct CountableEngineModel
     OfferContext offer_context(const Frame& f) const;
     Frame offer_frame(const OfferContext& c) const;
     void  offer_look(Frame& f, std::span<const Eigen::Vector3f> pts, std::span<const float> R) const;
-    // the camera channel's non-point terms: (2d) top and the depth_unobs_precision shares (flush boost, footprint boost)
+    // the camera channel's non-point terms: (2d) top (no class footprint prior per frame since UB1)
     void accumulate_camera_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const;
     // the θ-only channel
     void accumulate_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E = nullptr) const;
@@ -942,8 +942,8 @@ public:
         with_engine_mut([&](auto& e) { e.set_birth_position_cov(excess); });
     }
     const Eigen::Matrix2f& birth_position_excess() const { return with_engine([](const auto& e) -> decltype(auto) { return e.birth_position_excess(); }); }
-    // The persistent path's per-channel information (public so the tests can drive it): camera = points + (2d) top + the
-    // depth_unobs_precision shares (footprint w/h boost, the flush boost); LiDAR = the beam set f.beam (spec 7c.8; f.lidar is
+    // The persistent path's per-channel information (public so the tests can drive it): camera = points + (2d) top (UB1: no
+    // per-frame class footprint share); LiDAR = the beam set f.beam (spec 7c.8; f.lidar is
     // the flag-off path's and is not read here); θ-only = (2b) (no (2c) since F1.4; CW1's containment is its own channel) and,
     // on an admissible camera update whose anchor is not yet in (per-anchor flags), wall flush/parallel (1) / the room axis. Each channel
     // is linearised at its own state: s_th = θ_k, s_cam = θ_k + B_chain ē + b̄_cam, s_L = θ_k + B_chain ē + b̄_L.
@@ -972,8 +972,7 @@ public:
     double last_lambda()       const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_lambda(); }); }
     // δ_last, the last ACCEPTED θ step (zero if none; ruling T14-1, kept by T14-4): P_θθ carries δ_last δ_lastᵀ on top of the joint posterior.
     const Eigen::Matrix<double, 6, 1>& last_gn_step() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_gn_step(); }); }
-    // The data energy whose gradients accumulate_channels builds: camera (the points' mixture −log likelihood, (2d) top, the
-    // depth_unobs_precision flush / footprint boosts) at s_cam, LiDAR (the smooth beam model of f.beam, spec 7c.8: Σ E_i, κ ≡ 1 since rev 3.3.11,
+    // The data energy whose gradients accumulate_channels builds: camera (the points' mixture −log likelihood, (2d) top) at s_cam, LiDAR (the smooth beam model of f.beam, spec 7c.8: Σ E_i, κ ≡ 1 since rev 3.3.11,
     // whose gradient accumulate_channels uses exactly) at s_L, θ-only ((1) flush/parallel and the room axis when they enter, (2b),
     // and, CW1, the containment) at s_th — each term's own energy at its own linearisation point, with the per-frame gates of accumulate_channels.
     // ∇E = −(bd_cam + bd_L + bd_th) up to the state dependence of the blocks' mixture weights (flush posterior, two-sidedness,
@@ -1151,10 +1150,10 @@ private:
     // GN acceptance objective; nothing in (Id, bd) changes.
     void accumulate_room_axis(const CountableBeliefState& s, const CountableFrame& f,
                               Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd, double* E = nullptr) const;
-    // (2) footprint: anchor = the class Gaussian (λ = 1/prior_footprint_std²); the depth_unobs_precision boost always.
+    // (2) footprint, FLAG-OFF path only: the class Gaussian (λ = 1/prior_footprint_std²) + the depth_unobs_precision boost. The
+    // persistent path has no per-frame footprint term: the class prior is Σ₀, entered once (UB1).
     void accumulate_footprint(const CountableBeliefState& s, const CountableFrame& f,
-                              Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd, bool anchor,
-                              double* E = nullptr) const;
+                              Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd) const;
     void accumulate_height(const CountableBeliefState& s, Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd) const;
     void accumulate_top(const CountableBeliefState& s, const CountableFrame& f,
                         Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd, double* E = nullptr) const;
