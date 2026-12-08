@@ -76,7 +76,7 @@ target_link_libraries(door_core_lib PUBLIC Eigen3::Eigen ${OpenCV_LIBS} ${ZSTD_L
 foreach(t test_door_core_fit test_door_core_existence test_door_open_leaf test_door_visibility test_door_leaf_recess
           test_door_phi_stability test_door_phi_sides test_door_slide test_door_leaf_evidence test_door_leaf_freespace
           test_place_table test_carried_door test_door_identity_table test_door_restore_idonly
-          test_door_recessed_shut test_door_passage_proof)
+          test_door_recessed_shut test_door_passage_proof test_door_geo_view_bound)
     add_executable(${t} ${t}.cpp)
     target_compile_options(${t} PRIVATE -O1 -w)
     target_link_libraries(${t} PRIVATE door_core_lib)
