@@ -57,6 +57,7 @@ struct BuildSpec
     QString strip_label;      // belief-strip heading (usually the plural noun)
     QSize   dashboard_size{1180, 900};   // fallback when no geometry was ever saved
     float   visible_window_s = 60.0f;    // trace length on every panel
+    bool    start_minimized = false;     // [Agent] start_minimized: the strip opens iconified
 };
 
 // The widgets the agent keeps raw pointers to. All null when built with enabled = false.
@@ -185,7 +186,12 @@ inline Widgets build(const BuildSpec& spec, bool enabled)
     // which the window manager reads as "map, but do not activate". The "details ▸" toggle still activates
     // the dashboard on purpose, since that is a click the user asked for.
     w.strip_window->setAttribute(Qt::WA_ShowWithoutActivating);
-    w.strip_window->show();
+    // ★start_minimized: only the initial window state changes. "details ▸" still
+    // works: it acts on the dashboard window, not on the strip's own state.
+    if (spec.start_minimized)
+        w.strip_window->showMinimized();
+    else
+        w.strip_window->show();
     return w;
 }
 

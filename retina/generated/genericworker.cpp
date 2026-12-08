@@ -250,6 +250,10 @@ void GenericWorker::restore_window_settings()
             window->restoreState(state, kWindowStateVersion);
 
         settings.endGroup();
+
+        // [Agent] start_minimized: restoreState brings back the saved window STATE; minimise explicitly.
+        if (configLoader.exists("Agent.start_minimized") and configLoader.get<bool>("Agent.start_minimized"))
+            window->showMinimized();
     }
 }
 

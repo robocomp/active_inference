@@ -3,6 +3,7 @@
 [Agent]
 id = 29  # unique across the shared graph — see CONCEPT_AGENT_RECIPE.md agent-ID registry
 name = "nightstand_concept"
+start_minimized = true  # concept windows (DSR viewer + belief strip) start iconified
 
 # --- Single Instance Configuration ---
 # Use this if you only have one graph.

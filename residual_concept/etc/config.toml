@@ -7,6 +7,7 @@ Webots2Robocomp = "webots2robocomp:tcp -h localhost -p 10006"
 [Agent]
 id = 14  # MUST be unique across the shared graph: room=5 robot=6 table=7 controller=8 retina=9 bottle=10 kinova=11 self_calib=12 human=13 door=15 scene_graph_viewer=16 chair=20 cabinet=21 refrigerator=22 ring_metaconcept=23. A collision = CRDT actor-id clash → SIGSEGV.
 name = "residual_concept"
+start_minimized = true  # concept windows (DSR viewer + belief strip) start iconified
 
 configFile = ""
 domain = 0
