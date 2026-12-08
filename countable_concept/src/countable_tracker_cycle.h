@@ -5,7 +5,7 @@
 // (CycleEv) filled as it goes. The agent, the replay (countable_tracker_replay.h) and the test (tracker_replay_test.cpp) all call
 // it; what differs between them is only what the HOOKS do:
 //   h.snapshot()                → std::vector<InstIn>     the instances before the merge, in the caller's map order
-//   h.merge(last_dets_xy)       → vector<pair<keep,drop>> the merge sweep (merge_sweep below) and its retirements
+//   h.merge(last_dets_xy, area) → vector<pair<keep,drop>> the merge sweep (merge_sweep below) and its retirements
 //   h.tracks()                  → std::vector<TrackView>  the instances after the merge (track_view below)
 //   h.on_hold(bool)             →                         a WAIT episode began / ended (a log)
 //   h.on_tracked(in, dets, res, tracks)                   logs, counters, and routing each assigned slice to its instance
@@ -72,7 +72,7 @@ template <class Inst> rc::TrackView track_view(std::uint64_t id, const Inst& ins
 // ratio) does what retiring means to the caller (it must remove `drop` from `insts`). Returns the (keep, drop) pairs in order.
 template <class Insts, class Retire>
 std::vector<std::pair<std::uint64_t, std::uint64_t>> merge_sweep(Insts& insts, const std::vector<Eigen::Vector2f>& last_dets_xy,
-                                                                  const CoreParams& p, Retire&& retire)
+                                                                  float room_area_m2, const CoreParams& p, Retire&& retire)
 {
     std::vector<std::pair<std::uint64_t, std::uint64_t>> out;
     if (p.merge_overlap <= 0.0f) return out;
@@ -98,6 +98,14 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> merge_sweep(Insts& insts, c
     return out;
 }
 
+// The room area the merge weighs "two objects" with (each uniform over the room): the outline's, else recall's default (the same
+// fallback decide_births uses for the recall prior).
+inline float merge_room_area(const CycleIn& in)
+{
+    const float a = in.has_polygon ? rc::polygon_area(in.polygon) : 0.f;
+    return a > 0.f ? a : rc::recall::Params{}.room_area_m2;
+}
+
 // One tracker cycle (see the header). `scene` is the scene-time mapping the looks are weighed with; it is snapshotted into the
 // record at the tracker update (review M8).
 template <class Hooks>
@@ -105,7 +113,7 @@ CycleEv run_cycle(CycleState& st, CycleIn in, const CoreParams& p, const rc::cap
 {
     CycleEv ev;
     ev.insts = h.snapshot();
-    for (const auto& [k, d] : h.merge(st.last_dets_xy)) { ev.out.merge_keep.push_back(k); ev.out.merge_drop.push_back(d); }
+    for (const auto& [k, d] : h.merge(st.last_dets_xy, merge_room_area(in))) { ev.out.merge_keep.push_back(k); ev.out.merge_drop.push_back(d); }
     const std::vector<rc::TrackView> tracks = h.tracks();
     st.tracker.set_params(tracker_params(p, &scene));
     const std::vector<rc::DetectionView> dets = build_detections(in, p, quiet);

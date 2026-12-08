@@ -327,9 +327,9 @@ void SpecificWorker::run_instance_tracker()
         }
         // Physical-exclusion invariant: two beds cannot share space (the merge sweep, SHARED common/track; the counter is the
         // dashboard's, filled here as rc::track::merge_overlapping did).
-        std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last)
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last, float area)
         {
-            auto m = trk::merge_sweep(w.fitter_->instances(), last, w.core_params_, [&](std::uint64_t keep, std::uint64_t drop, float ratio)
+            auto m = trk::merge_sweep(w.fitter_->instances(), last, area, w.core_params_, [&](std::uint64_t keep, std::uint64_t drop, float ratio)
             {
                 std::print("{}: [tracker] MERGE id={} into id={} (footprint overlap {:.2f})\n", w.cfg_.agent_name, drop, keep, ratio);
                 w.retire_instance(drop);

@@ -611,3 +611,12 @@ target_compile_options(recall_order_test PRIVATE -O2)
 target_link_libraries(recall_order_test PRIVATE Eigen3::Eigen)
 add_test(NAME recall_order_test COMMAND recall_order_test)
 set_tests_properties(recall_order_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# RO5: the merge is a model comparison (one object vs two, on both tracks' beliefs and the latest look), and the owner offers its
+# own in-room deaths until ltom's offer stands. Truth = the scene (two chairs 0.92 m apart stay two; one chair seen twice merges).
+add_executable(merge_identity_test merge_identity_test.cpp ../src/countable_belief.cpp)
+target_include_directories(merge_identity_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(merge_identity_test PRIVATE -O2)
+target_link_libraries(merge_identity_test PRIVATE Eigen3::Eigen)
+add_test(NAME merge_identity_test COMMAND merge_identity_test)
+set_tests_properties(merge_identity_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")

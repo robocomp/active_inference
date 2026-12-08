@@ -1,0 +1,223 @@
+// merge_identity_test — RO5: the remaining source of duplicate objects in the warm start (GR5 finding 3, RO3 concerns 1-2).
+//
+// Part 1, the MERGE. Two instances are one object or two; the sweep must answer it by comparing the two hypotheses on both
+// tracks' evidence (their position beliefs and covariances, a cold-start sigma included, and the latest look), not by a
+// footprint-overlap fraction. The truth here is the scene (where the chairs really are), never the model's prior:
+//   1a two real chairs 0.92 m apart (GR5: Chair(0)/chair(2)). B is a resurrected cold start: its belief drifted 0.22 m toward
+//      A with sigma 30 cm (the logged RT-cov) and its cold-start footprint is the logged 1.09 x 0.52 m cloud extent, so the
+//      footprints overlap. The latest look saw both chairs. They must stay TWO.          (the old rule merges them: RED)
+//   1b the same two chairs at the birth-seed sigma (11 cm), B not detected in the latest look: TWO.
+//   1c the logged store3w p2 state at the merge (chair_1 / chair_2 and the two detections of the 619.649 cycle): TWO.
+//   1d ONE chair seen twice: two tracks 0.25 m apart on it, one detection: ONE (merged).
+//   1e ONE chair whose mask split into two detections 0.22 m apart: ONE (two chairs cannot stand 0.25 m apart).
+// Part 2, the OFFER GAP after an in-room death. The owner itself just removed the object; a birth at that spot before ltom's
+// offer arrives must still be able to take the dead uid (store2 chair_27 -> chair_28, 1.4 s; store3w chair_2 -> chair_8).
+//   2a a death recorded, ltom offers nothing yet, a birth 1 cm away: RESURRECTS the dead uid.         (stub: new uid, RED)
+//   2b ltom offers the same uid: one candidate, ltom's (no double count).
+//   2c the record is of another room: not offered.
+//   2d a phantom doubted all its life (pooled worth 0.065), a newborn 0.6 m away: stays NEW (RO3's control).
+//   2e a taken record is gone.
+// Run: ./merge_identity_test
+#include <cmath>
+#include <cstdio>
+#include <unordered_map>
+#include <vector>
+#include <Eigen/Dense>
+#include "countable_tracker_cycle.h"
+#include "../../common/recall_match/own_deaths.h"
+
+namespace trk = rc::countable::trk;
+
+static int g_fail = 0;
+#define CHECK(c) do { if (not (c)) { std::printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); ++g_fail; } } while (0)
+
+// The members of rc::CountableInstance that trk::merge_sweep reads, under the same names. The belief is a stub with the
+// position covariance the test sets (track_cov reads covariance() and published_chain_var()).
+struct StubBelief
+{
+    Eigen::Matrix<float, 6, 6> S = Eigen::Matrix<float, 6, 6>::Identity() * 1e-4f;
+    const Eigen::Matrix<float, 6, 6>& covariance() const { return S; }
+    Eigen::Vector2f published_chain_var(float, float) const { return Eigen::Vector2f::Zero(); }
+};
+struct TestInst
+{
+    struct State { float cx = 0, cy = 0, w = 0.48f, h = 0.48f, yaw = 0; };
+    struct Model { State s; const State& state() const { return s; } } model;
+    StubBelief ai2_belief;
+    bool ai2_initialized = true;
+    int matched_frames = 10;
+    float chain_cov_xx = 0.0f, chain_cov_yy = 0.0f;
+};
+
+static TestInst inst(float cx, float cy, float w, float h, float yaw, float sigma, int frames)
+{
+    TestInst t;
+    t.model.s = {cx, cy, w, h, yaw};
+    t.ai2_belief.S(0, 0) = sigma * sigma;
+    t.ai2_belief.S(1, 1) = sigma * sigma;
+    t.matched_frames = frames;
+    return t;
+}
+
+static trk::CoreParams chair_params()
+{
+    trk::CoreParams p;
+    p.concept_class = "chair";
+    p.detection_noise_m = 0.20f;        // countable.toml Tracker.DetectionNoiseM (chair)
+    p.prior_footprint_m = 0.483f;       // AI2PriorFootprintM
+    p.prior_depth_m = 0.483f;           // AI2PriorDepthM
+    p.recall_pi_move = 0.5f;            // Tracker.RecallPiMove (chair)
+    p.recall_log_prior_new = 0.0f;
+    p.merge_overlap = 0.05f;            // Tracker.MergeOverlap (chair, countable.toml)
+    return p;
+}
+
+static constexpr float kRoom1Area = 60.4f;   // room_1's outline (RO3/GR5)
+
+static int merges(TestInst a, TestInst b, const std::vector<Eigen::Vector2f>& dets, const char* what)
+{
+    std::unordered_map<std::uint64_t, TestInst> m{{1, a}, {2, b}};
+    int n = 0;
+    trk::merge_sweep(m, dets, kRoom1Area, chair_params(), [&](std::uint64_t, std::uint64_t drop, float payload)
+    {
+        std::printf("  %s: MERGE drop=%llu (payload %.3f)\n", what, static_cast<unsigned long long>(drop), payload);
+        m.erase(drop);
+        ++n;
+    });
+    std::printf("%-58s merges=%d\n", what, n);
+    return n;
+}
+
+static void part1()
+{
+    // 1a: chair A (truth (0,0)) fitted at sigma 2 cm; chair B (truth (0.92,0)) a resurrected cold start whose belief drifted to
+    // (0.70,0) with sigma 30 cm and a 1.09 x 0.52 m cloud footprint along x. Both detected (detector noise a few cm).
+    {
+        const TestInst A = inst(0.0f, 0.0f, 0.486f, 0.400f, 0.0f, 0.02f, 60);
+        const TestInst B = inst(0.70f, 0.0f, 1.092f, 0.518f, 0.0f, 0.30f, 5);
+        CHECK(merges(A, B, {{0.02f, 0.01f}, {0.90f, 0.03f}}, "1a two chairs 0.92 m, cold-start B drifted, both seen") == 0);
+    }
+    // 1b: B at the birth-seed sigma (11 cm), at its true spot, not detected in the latest look.
+    {
+        const TestInst A = inst(0.0f, 0.0f, 0.486f, 0.400f, 0.0f, 0.02f, 60);
+        const TestInst B = inst(0.92f, 0.0f, 1.092f, 0.518f, 0.0f, 0.11f, 5);
+        CHECK(merges(A, B, {{0.02f, 0.01f}}, "1b two chairs 0.92 m, B at seed sigma, B occluded") == 0);
+    }
+    // 1c: the logged state (store3w_p2 chair_concept.log): chair_1 AI2 at 620.660, chair_2 cold-start state at 619.798 with the
+    // RT-cov sigma logged at 620.684 (30.7 / 33.8 cm); the detections of the last printed cycle with both (619.649).
+    {
+        TestInst A = inst(-1.591f, -3.072f, 0.486f, 0.400f, -1.252f, 0.019f, 60);
+        TestInst B = inst(-2.49f, -3.42f, 0.978f, 0.467f, 0.88f, 0.307f, 3);
+        B.ai2_belief.S(1, 1) = 0.338f * 0.338f;
+        CHECK(merges(A, B, {{-1.58f, -2.78f}, {-2.52f, -3.43f}}, "1c logged chair_1 / chair_2 (store3w p2)") == 0);
+    }
+    // 1d: ONE chair at (0,0): a fitted track (5 cm) and a duplicate that drifted onto it (11 cm), one detection on the chair.
+    {
+        const TestInst A = inst(0.0f, 0.0f, 0.486f, 0.400f, 0.0f, 0.05f, 60);
+        const TestInst B = inst(0.25f, 0.05f, 0.483f, 0.483f, 0.3f, 0.11f, 5);
+        CHECK(merges(A, B, {{0.03f, 0.0f}}, "1d one chair seen twice, one detection") == 1);
+    }
+    // 1e: the same, but the chair's mask split in two detections 0.22 m apart.
+    {
+        const TestInst A = inst(0.0f, 0.0f, 0.486f, 0.400f, 0.0f, 0.05f, 60);
+        const TestInst B = inst(0.25f, 0.05f, 0.483f, 0.483f, 0.3f, 0.11f, 5);
+        CHECK(merges(A, B, {{0.0f, 0.0f}, {0.22f, 0.05f}}, "1e one chair, mask split in two detections") == 1);
+    }
+}
+
+// Part 2 ---------------------------------------------------------------------------------------------------------------
+static std::vector<Eigen::Vector2f> room_square()
+{
+    const float h = 0.5f * std::sqrt(kRoom1Area);
+    return {{-h, -h}, {h, -h}, {h, h}, {-h, h}};
+}
+
+static rc::RecallCand dead(std::uint64_t uid, Eigen::Vector2f mu, float sigma, float log_prior)
+{
+    rc::RecallCand c;
+    c.cand.uid = uid;
+    c.n = static_cast<int>(uid & rc::kUidNumberMask);
+    c.cand.mu = mu;
+    c.cand.cov = Eigen::Matrix2f::Identity() * sigma * sigma;
+    c.cand.log_prior = log_prior;
+    return c;
+}
+
+// decide_births, as run_cycle calls it, for one birth at xy with the given candidates.
+static std::optional<rc::Resurrect> birth_at(Eigen::Vector2f xy, std::vector<rc::RecallCand> cands)
+{
+    trk::CoreParams p = chair_params();
+    p.frag_enabled = false;
+    rc::BirthFragment frag;
+    const std::vector<trk::BirthReq> reqs{{0, Eigen::Vector3f(xy.x(), xy.y(), 0.4f), false, 0}};
+    const auto d = trk::decide_births(frag, reqs, room_square(), true, cands, p);
+    if (d.size() != 1 or d[0].fate != trk::BirthFate::born) return std::nullopt;
+    if (d[0].resurrect) std::printf("    resurrect uid=%llu p=%.3f\n", static_cast<unsigned long long>(d[0].resurrect->uid), d[0].resurrect_p);
+    return d[0].resurrect;
+}
+
+static void part2()
+{
+    constexpr std::uint64_t kRoom = 77, kOther = 78;
+    const std::uint64_t uid27 = (std::uint64_t{22} << 40) | 27;
+    // A real chair's life: the owner's statements, pooled (RO3's quantity), believed most of the time.
+    std::vector<float> life;
+    for (int i = 0; i < 40; ++i) life.push_back(i % 5 == 0 ? 0.0177f : 0.9643f);
+    double sum = 0; for (float v : life) sum += v;
+    const float lp_real = rc::pooled_log_prior(sum, static_cast<int>(life.size()));
+    std::printf("2  pooled worth of a believed life: %.3f\n", std::exp(lp_real));
+    CHECK(std::abs(std::exp(lp_real) - float(sum / life.size())) < 1e-4f);
+    CHECK(rc::pooled_log_prior(0.0, 0) == 0.f);   // nothing published = not stated (position alone), as recall_candidates reads it
+
+    // 2a: chair_27 removed by the class factor at (-1.81,-2.47); ltom has not offered it yet; chair_28's detection at 0.01 m.
+    {
+        rc::OwnDeaths own;
+        own.record(kRoom, dead(uid27, {-1.81f, -2.47f}, 0.05f, lp_real));
+        const auto r = birth_at({-1.80f, -2.47f}, own.with(kRoom, {}));
+        std::printf("2a birth 1 cm from a death ltom has not offered yet: %s\n", r ? "RESURRECT" : "new");
+        CHECK(r.has_value() and r->uid == uid27);
+    }
+    // 2b: ltom's offer of the same uid has arrived: one candidate (ltom's), not two.
+    {
+        rc::OwnDeaths own;
+        own.record(kRoom, dead(uid27, {-1.81f, -2.47f}, 0.05f, lp_real));
+        rc::RecallCand offer = dead(uid27, {-1.70f, -2.40f}, 0.08f, std::log(0.8f));
+        const auto c = own.with(kRoom, {offer});
+        std::printf("2b ltom offers the same uid: %zu candidate(s), records left %zu\n", c.size(), own.size());
+        CHECK(c.size() == 1 and c[0].cand.mu.isApprox(offer.cand.mu));
+        CHECK(own.size() == 0);
+    }
+    // 2c: the record is of another room.
+    {
+        rc::OwnDeaths own;
+        own.record(kOther, dead(uid27, {-1.81f, -2.47f}, 0.05f, lp_real));
+        const auto c = own.with(kRoom, {});
+        std::printf("2c record of another room: %zu candidate(s)\n", c.size());
+        CHECK(c.empty());
+    }
+    // 2d: a phantom doubted all its life (RO3's control, worth 0.065), a newborn 0.6 m away: new.
+    {
+        rc::OwnDeaths own;
+        own.record(kRoom, dead(uid27, {0.0f, 0.0f}, 0.05f, rc::pooled_log_prior(0.065 * 40, 40)));
+        const auto c = own.with(kRoom, {});
+        CHECK(c.size() == 1);
+        const auto r = birth_at({0.6f, 0.0f}, c);
+        std::printf("2d phantom record, newborn 0.6 m away: %s\n", r ? "RESURRECT" : "new");
+        CHECK(not r.has_value());
+    }
+    // 2e: taken once.
+    {
+        rc::OwnDeaths own;
+        own.record(kRoom, dead(uid27, {-1.81f, -2.47f}, 0.05f, lp_real));
+        own.taken(uid27);
+        CHECK(own.with(kRoom, {}).empty());
+    }
+}
+
+int main()
+{
+    part1();
+    part2();
+    std::printf(g_fail == 0 ? "ALL PASSED\n" : "%d FAILED\n", g_fail);
+    return g_fail == 0 ? 0 : 1;
+}
