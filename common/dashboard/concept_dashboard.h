@@ -180,6 +180,11 @@ inline Widgets build(const BuildSpec& spec, bool enabled)
     // The strip is small ON PURPOSE and its restore is capped — see window_geometry.h.
     restore_window_geometry(w.strip_window, spec.agent, QStringLiteral("BeliefStripWindow"),
                             QSize(520, 210), QSize(900, 420));
+    // ★Start WITHOUT taking focus: a fleet launch opens one strip per concept agent, and each one stealing the
+    // keyboard focus pulls the user out of whatever they were typing in. On X11 this sets _NET_WM_USER_TIME=0,
+    // which the window manager reads as "map, but do not activate". The "details ▸" toggle still activates
+    // the dashboard on purpose, since that is a click the user asked for.
+    w.strip_window->setAttribute(Qt::WA_ShowWithoutActivating);
     w.strip_window->show();
     return w;
 }
