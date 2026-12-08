@@ -370,6 +370,9 @@ public:
         // hence z | θ ~ N(z̄ + hᵀ(θ − θ̄), V), h = e_s + g, V = R + Pb − cᵀΣ⁻¹c, and the factor is (β·hhᵀ/V, β·h·ν/V)
         // (β the PDA's association weight as a power likelihood). Marginalising b at its prior instead (the round-0 form, V = R +
         // Pb, h = e_s) ignored that part of the innovation is b's, already shared with θ through c.
+        // ⚑ Second-order caveats (DU1 round 3 review): (i) h = e_s + Σ⁻¹c is derived under the "stayed" prior; the volatility
+        //   window reuses this factor in its "moved at j" branches, whose θ–b relation (c) differs after a move. (ii) The PDA's
+        //   β(1 − β)ν² spread term (re-grown above) is outside the factor: the factor is the power-likelihood approximation.
         {
             const Eigen::Matrix4d Sd = P0.cast<double>();
             const Eigen::Vector4d cd = A.block<N, 1>(0, N).cast<double>();

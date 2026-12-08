@@ -4,6 +4,7 @@
 #include "door_fit.h"
 #include <tuple>
 #include "door_core.h"                  // point_in_polygon — the containment rule, shared with the birth test
+#include "../door_slide_prior.h"         // DU1: the leaf field's slide prior, var(s + b)
 #include "../door_standpoint.h"
 #include "../door_body_evidence.h"     // Task C: the robot body in the aperture as evidence about the leaf
 #include "../door_phi_posterior.h"      // the phi channel as pure functions (tested offline)
@@ -1339,15 +1340,9 @@ void DoorFit::estimate_phi(rc::DoorFitState& inst)
     // DU1 round 1: the sweep sees the aperture at s + b (b = the scan's along-wall registration offset), so the slide's prior
     // is the variance of s + b (rc::door::sweep_slide_var), not Σ_ss alone — the constant Q DU1 removed was standing in for Pb.
     if (inst.ai2_initialized)
-    {
-        const Eigen::Vector2f u = inst.aperture.wall_u;
-        const float chain_s = u.x() * u.x() * inst.chain_cov_xx + 2.0f * u.x() * u.y() * inst.chain_cov_xy
-                            + u.y() * u.y() * inst.chain_cov_yy;
-        const float rl = leaf_sweep_present()
-                       ? cfg_.ai2_range_noise_lat_per_m * (inst.aperture.centre_xy() - leaf_origin.head<2>()).norm() : 0.0f;
-        nz.lat_sigma = std::sqrt(std::max(1e-8f, rc::door::sweep_slide_var(inst.ai2_belief.covariance()(0, 0), inst.along_wall,
-                                                                           chain_s + rl * rl)));   // 0 = known, never "uniform"
-    }
+        nz.lat_sigma = rc::door::field_slide_sigma(inst, leaf_sweep_present() ? std::optional<Eigen::Vector2f>(leaf_origin.head<2>())
+                                                                              : std::nullopt,
+                                                   cfg_.ai2_range_noise_lat_per_m);   // 0 = known, never "uniform"
     // try97: the room the sensor stands in is part of the scene — its walls, less the door's own (rc::door::room_walls_beside).
     // The field explains returns on them under every leaf hypothesis (so the selection keeps returns short of the doorway
     // plane: a leaf swung toward the sensor is seen, and a corridor wall is not taken for one), and the registration
