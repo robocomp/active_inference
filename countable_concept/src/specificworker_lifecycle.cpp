@@ -233,17 +233,11 @@ void SpecificWorker::fill_core_params()
     p.recall_pi_move = cfg_.recall_pi_move;
     p.recall_log_prior_new = cfg_.recall_log_prior_new;
     p.merge_overlap = cfg_.tracker_merge_overlap;
-    // RO5 round 1: the merge's clutter is the class's MEASURED residual false-mask rate, the same table and row the PMB birth reads.
-    std::string why;
-    if (const auto t = rc::countable::pmb::load_detection_table(cfg_.mask_pd_table_path, cfg_.concept_class, &why); t and t->clutter_rate > 0.0f)
-    {
-        p.merge_clutter_rate = t->clutter_rate;
-        std::print("{}: [tracker] merge clutter λ_fa = {:.4f} false masks/frame (measured, {})\n", cfg_.agent_name, p.merge_clutter_rate,
-                   cfg_.mask_pd_table_path);
-    }
-    else
-        std::print(stderr, "{}: [tracker] ★ no measured clutter for the merge ({}): the merge weighs the beliefs only\n", cfg_.agent_name,
-                   why.empty() ? std::string("no clutter row") : why);
+    p.merge_clutter_rate = cfg_.merge_clutter_rate;   // RO5: measured, loaded and required at config load (countable_config.cpp)
+    p.merge_split_prob = cfg_.tracker_merge_split_prob;
+    p.merge_log_prior_two = cfg_.tracker_merge_log_prior_two;
+    std::print("{}: [tracker] merge: clutter λ_fa = {:.4f} false masks/frame ({}), split prob {:.4f} (⚑), log prior two {:.2f}\n",
+               cfg_.agent_name, p.merge_clutter_rate, cfg_.mask_pd_table_path, p.merge_split_prob, p.merge_log_prior_two);
 }
 
 // One tracker cycle: merge overlaps, build tracks from live instances (Mahalanobis gate on belief Σ) and

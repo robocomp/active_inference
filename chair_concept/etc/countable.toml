@@ -482,6 +482,9 @@ BirthSelfBody = true # SELF-BODY: birth evidence × fraction of the mask's point
                      # rows see the robot's top plate; YOLOE called it "chair" 0.34 → bed_5, 2026-11-14). false only for A/B.
 MergeOverlap = 0.05       # merge sweep ON (> 0) / OFF (<= 0). RO5: the value is no longer a threshold: two instances merge when
                           # ONE object is more probable than TWO on both beliefs + the latest look (rc::one_or_two).
+MergeSplitProb = 0.0178   # RO5 ⚑ FLAGGED: P(a detected chair yields TWO masks). Measured crudely, in-sample, on the store3/store2 chair
+                          # logs: 4 of 252 assigned masks were a track's second mask (Jeffreys); an upper bound on splits.
+MergeLogPriorTwo = 0.0    # RO5: log prior odds of TWO objects vs ONE in the merge (0 = no preference; the evidence decides)
 BirthWidthM = 0.483   # PR1c: = AI2PriorFootprintM (countable_manifest_drift_test)
 BirthDepthM = 0.483   # PR1c: = AI2PriorDepthM
 BirthHeightM = 0.80   # PR1c: the CLASS-MEAN birth height (PMB class box, exclusion band, published height_m, RT z) = manifest [prior.height] mean_m; was 0.905

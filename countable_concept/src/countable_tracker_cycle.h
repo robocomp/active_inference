@@ -76,17 +76,23 @@ template <class Inst> rc::MergeTrack merge_track(const Inst& in, const CoreParam
     const auto& s = in.model.state();
     t.mu = {s.cx, s.cy};
     t.yaw = s.yaw;
+    t.w = s.w;
+    t.h = s.h;
     if (in.ai2_initialized)
     {
         const auto& S = in.ai2_belief.covariance();   // Σ over [cx, cy, H, w, h, yaw]
         t.P = Eigen::Matrix2f::Zero();
         t.P(0, 0) = S(0, 0);
         t.P(1, 1) = S(1, 1);
+        t.w_var = S(3, 3);
+        t.h_var = S(4, 4);
         t.yaw_var = S(5, 5);
     }
     else
-    {
+    {   // a seed: its size is the class's as far as anything is known (the prior's spread), its yaw unknown
         t.P = Eigen::Matrix2f::Identity() * (p.detection_noise_m * p.detection_noise_m);
+        t.w_var = p.plaus.prior_footprint_std * p.plaus.prior_footprint_std;
+        t.h_var = p.plaus.depth_std() * p.plaus.depth_std();
         t.yaw_var = std::numeric_limits<float>::infinity();
     }
     return t;

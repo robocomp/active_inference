@@ -73,6 +73,10 @@ static trk::CoreParams chair_params()
     p.recall_log_prior_new = 0.0f;
     p.merge_overlap = 0.05f;            // Tracker.MergeOverlap (chair, countable.toml): the switch
     p.merge_clutter_rate = (18 + 0.5f) / 1933.0f;   // mask_pd_by_visibility.csv: chair,clutter 18 / 1933 frames (Jeffreys)
+    p.merge_split_prob = 0.0178f;                   // Tracker.MergeSplitProb (chair, ⚑)
+    p.merge_log_prior_two = 0.0f;                   // Tracker.MergeLogPriorTwo
+    p.plaus.prior_footprint_std = 0.0926f;          // AI2PriorFootprintStd (chair)
+    p.plaus.prior_depth_std = 0.0926f;              // AI2PriorDepthStd (chair)
     return p;
 }
 
@@ -156,6 +160,8 @@ static trk::CoreParams bed_params()
     p.prior_footprint_m = 1.75f;    // AI2PriorFootprintM (width)
     p.prior_depth_m = 2.1f;         // AI2PriorDepthM (head to foot)
     p.merge_clutter_rate = (141 + 0.5f) / 1933.0f;  // bed,clutter
+    p.plaus.prior_footprint_std = 0.2f;             // bed_concept AI2PriorFootprintStd
+    p.plaus.prior_depth_std = 0.2f;                 // (bed declares no depth std: the footprint's)
     return p;
 }
 static trk::CoreParams hood_params()
@@ -166,6 +172,8 @@ static trk::CoreParams hood_params()
     p.prior_footprint_m = 0.90f;    // along the wall
     p.prior_depth_m = 0.50f;        // out from the wall
     p.merge_clutter_rate = (10 + 0.5f) / 1933.0f;   // hood,clutter
+    p.plaus.prior_footprint_std = 0.30f;            // hood AI2PriorFootprintStd
+    p.plaus.prior_depth_std = 0.15f;                // hood AI2PriorDepthStd
     return p;
 }
 static void part1_round1()
@@ -229,16 +237,29 @@ static void pd_sweep()
     {
         double lo = 1e9, hi = -1e9; int held = 0, n = 0;
         for (const float pd : {0.2f, 0.35f, 0.5f, 0.7f, 0.9f})
+        for (const float ps : {0.0054f, 0.0178f, 0.0373f, 0.1f})   // and the flagged split prob: its Jeffreys 95% interval, the mean, and 0.1
         {
             auto m = trk::merge_model(c.p, c.area);
             m.p_d = pd;
+            m.p_split = ps;
             const auto o = rc::one_or_two(trk::merge_track(c.a, c.p), trk::merge_track(c.b, c.p), c.d, m);
             held += (o.log_odds > 0.0) == c.one; ++n;
             lo = std::min(lo, o.log_odds); hi = std::max(hi, o.log_odds);
         }
-        std::printf("P_D sweep %-6s (%s): held %d/%d, log odds [%+.2f, %+.2f]\n", c.name, c.one ? "one" : "two", held, n, lo, hi);
+        std::printf("P_D x p_s sweep %-6s (%s): held %d/%d, log odds [%+.2f, %+.2f]\n", c.name, c.one ? "one" : "two", held, n, lo, hi);
         CHECK(held == n);
     }
+}
+
+// Reported, not asserted: with p_s = 0 (a split mask impossible) a split chair can only be "one" through clutter, and 1e's look turns.
+static void split_zero_report()
+{
+    auto p = chair_params();
+    const TestInst A = inst(0.0f, 0.0f, 0.486f, 0.400f, 0.0f, 0.05f, 60), B = inst(0.25f, 0.05f, 0.483f, 0.483f, 0.3f, 0.11f, 5);
+    auto m = trk::merge_model(p, kRoom1Area);
+    m.p_split = 0.0f;
+    const auto o = rc::one_or_two(trk::merge_track(A, p), trk::merge_track(B, p), std::vector<Eigen::Vector2f>{{0.0f, 0.0f}, {0.22f, 0.05f}}, m);
+    std::printf("reported: 1e with p_s = 0: log odds %+.2f (beliefs %+.2f, look %+.2f)\n", o.log_odds, o.log_belief, o.log_look);
 }
 
 // Round 1 (review I1): 1a and 1e must hold across the MEASURED clutter range, not at one value: λ_fa over every class's measured
@@ -375,6 +396,7 @@ int main()
     part1_round1();
     part1_round2();
     pd_sweep();
+    split_zero_report();
     kappa_sweep();
     {   // cost per pair (review minor: the disc integral was ~250 µs)
         const auto p = chair_params();

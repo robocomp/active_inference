@@ -168,6 +168,7 @@ template <class V> void fields(V& v, CoreParams& x)
     v("prior_footprint_m", x.prior_footprint_m); v("prior_depth_m", x.prior_depth_m);
     v("recall_pi_move", x.recall_pi_move); v("recall_log_prior_new", x.recall_log_prior_new);
     v("merge_overlap", x.merge_overlap); v("merge_clutter_rate", x.merge_clutter_rate);
+    v("merge_split_prob", x.merge_split_prob); v("merge_log_prior_two", x.merge_log_prior_two);   // RO5 r2; an older tape lacks them (0)
 }
 template <class V> void fields(V& v, SliceIn& x)
 {
