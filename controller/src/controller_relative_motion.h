@@ -174,6 +174,17 @@ public:
         std::string current;      ///< the step running, e.g. "turn 90 (1 of 2)" — changes only between steps
     };
 
+    /// The largest prefix of a signed pivot `turn` from (pos, theta) that the SAME swept-footprint test start() applies passes
+    /// (samples at turn*k/n, n = ceil(|turn| / sweep_rad)): `turn` itself when the whole pivot is clear, 0 when the first sample is
+    /// not. LA1's entry look plans its orders with it, so a planned order is one start() will accept.
+    [[nodiscard]] float clear_turn(const Eigen::Vector2f& pos, float theta, float turn, const FreeFn& free) const
+    {
+        const int n = std::max(1, static_cast<int>(std::ceil(std::abs(turn) / params.sweep_rad)));
+        for (int k = 1; k <= n; ++k)
+            if (not free(pos, theta + turn * k / n + std::numbers::pi_v<float> / 2)) return turn * static_cast<float>(k - 1) / n;
+        return turn;
+    }
+
     /// Check the whole chain and start it. Returns the refusal reason, or nullopt when started.
     std::optional<std::string> start(std::vector<Step> steps, const Eigen::Vector2f& pos, float theta,
                                      std::uint64_t now_ms, const FreeFn& free, const InsideFn& inside)
