@@ -64,6 +64,7 @@
 #include "door_provider_faces.h"   // rc::door::ProviderFaces: one physical door, one leaf (warm34)
 #include "door_identity_table.h"   // rc::door::IdentityRow + plan_restore (etc/door_identities.csv)
 #include "door_passage_proof.h"    // DR1: rc::door::apply_passage_proofs
+#include "door_restore_facts.h"   // DR3 F2: rc::door::live_door_facts
 #include "door_memory_rooms.h"   // rc::door::memrooms — rates + door-count prior from LTSM remembered rooms (one-model)
 #include "door_look.h"             // rc::door::look — the look-at-a-remembered-door affordance
 #include "door_anchor_open.h"       // rc::door::AnchorLostMode (Task D-B: the passage anchor's per-cycle lost check)
@@ -425,7 +426,8 @@ private:
     [[nodiscard]] bool room_has_remembered_passage(const std::string& room) const;   // ltsm_topology lists a passage of it
     void step_restore_from_notes();
     std::unordered_set<std::string> restore_failed_logged_;   ///< rows whose recreation failed (logged once, retried every cycle)
-    std::vector<std::string> restore_rows(std::uint64_t new_room, std::span<const rc::door::IdentityRow> rows);
+    std::vector<std::string> restore_rows(std::uint64_t new_room, std::span<const rc::door::IdentityRow> rows,
+                                          const rc::topo::Topology* topo);
 
     // ── ENTRY MIRRORS: the door a PROTO-ROOM was entered through ───────────────────────────────────
     // room_concept births a proto-room (a `room` with a `proto` self-edge) when the robot crosses a door into

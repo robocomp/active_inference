@@ -25,6 +25,22 @@ struct PassageProofReport
     std::vector<std::string> unmatched;   // faces in this room of crossed passages that no row matches
 };
 
+/// ★DR3 F3: the note of `room` that is the entry hole, by FACT — the face, in `room`, of the passage ltsm remembers between `from_room`'s
+/// face `entry_face` (the face the room was entered through, a live name) and `room`. nullopt when memory has no such passage (a hole
+/// never crossed before, or a face born fresh in `from_room`): the caller then falls back on the entry face's place.
+[[nodiscard]] inline std::optional<std::string> entry_hole_note(const rc::topo::Topology& t, std::string_view room, std::string_view from_room,
+                                                                std::string_view entry_face)
+{
+    for (const auto& p : t.passages)
+    {
+        if (p.room_a == from_room and p.room_b == room and rc::topo::face_live_name(p.face_a) == entry_face)
+            return rc::topo::face_live_name(p.face_b);
+        if (p.room_b == from_room and p.room_a == room and rc::topo::face_live_name(p.face_b) == entry_face)
+            return rc::topo::face_live_name(p.face_a);
+    }
+    return std::nullopt;
+}
+
 [[nodiscard]] inline PassageProofReport apply_passage_proofs(std::vector<IdentityRow>& rows, const rc::topo::Topology* topo,
                                                              std::string_view room)
 {

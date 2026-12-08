@@ -4349,7 +4349,7 @@ void SpecificWorker::step_restore_from_notes()
                              double(static_cast<int>(rc::door::SkipReason::Removed)), 0, 0, 0, room->name());
         std::print("door_concept: [restore] '{}' NOT restored: refuted place (phantom memory)\n", nm);
     }
-    auto handled = restore_rows(room_node_id_, split.kept);
+    auto handled = restore_rows(room_node_id_, split.kept, &*topo);
     handled.insert(handled.end(), split.dropped.begin(), split.dropped.end());
     for (const auto& n : notes)
         if (std::ranges::find(handled, rc::door::memnote::face_live_name(n.name)) != handled.end())
@@ -4373,7 +4373,8 @@ bool SpecificWorker::room_has_remembered_passage(const std::string& room) const
 
 /// The restore loop over `rows` (the CSV's identities_ or the notes' rows). Returns the names of the rows handled: restored (its
 /// node exists) or skipped because a live door holds the place.
-std::vector<std::string> SpecificWorker::restore_rows(std::uint64_t new_room, std::span<const rc::door::IdentityRow> rows)
+std::vector<std::string> SpecificWorker::restore_rows(std::uint64_t new_room, std::span<const rc::door::IdentityRow> rows,
+                                                     const rc::topo::Topology* topo)
 {
     std::vector<std::string> handled;
     if (not G or not fitter_ or not scene_graph_)
@@ -4385,60 +4386,85 @@ std::vector<std::string> SpecificWorker::restore_rows(std::uint64_t new_room, st
 
     // Every door node live in the graph, with its aperture in the ENTERED room's frame when that resolves (ts==0 on the
     // main-thread instance; always check the optional), whether it is a door OF that room, and whether it is the face the room
-    // was entered through. ★DR3: only those two hold a hole of this room (hole_holders); a face held in the room left behind
-    // keeps its name (the one-model adoption reads it) but blocks no place.
-    const auto entered_face = rc::exit_fact::entered_through(*G, new_room);
-    const auto parent_of = [&](std::uint64_t x) -> std::uint64_t
+    // was entered through (door_restore_facts.h). ★DR3: only those two hold a hole of this room (hole_holders); a face held in the
+    // room left behind keeps its name (the one-model adoption reads it) but blocks no place.
+    // ★One of OUR doors is placed by its BELIEF (Task 19): an adoption re-seat moved the belief and rewrote the edge this very
+    //  cycle, and the ts==0 transform cache is invalidated only by a queued slot that has not run yet — the graph read returned
+    //  door_43's P-frame place (0,0.01) and blocked room_2's door_19 at (0.07,0.12) in recog_proto6. (step_remembered_looks places
+    //  live doors the same way.)
+    const auto own_place = [&](std::uint64_t id) -> std::optional<std::optional<Eigen::Vector2f>>
     {
-        const auto xn = G->get_node(x);
-        return xn.has_value() ? G->get_attrib_by_name<parent_att>(xn.value()).value_or(0) : 0;
+        const auto it = fitter_->instances().find(id);
+        if (it == fitter_->instances().end()) return std::nullopt;
+        const auto& s = it->second.model.state();
+        if (const Eigen::Vector2f ap(s.ap_cx, s.ap_cy); ap.allFinite() and ap.norm() < rc::door::kIdentityMaxPlaceM)
+            return std::optional<Eigen::Vector2f>(ap);
+        return std::optional<Eigen::Vector2f>(std::nullopt);
     };
-    std::vector<rc::door::LiveDoorFact> facts;
-    for (const auto& n : G->get_nodes_by_type("object"))
+    const auto chain_place = [&](const std::string& name) -> std::optional<Eigen::Vector2f>
     {
-        if (not n.name().starts_with("door_")) continue;
-        rc::door::LiveDoorFact l{.name = n.name(), .of_room = rc::door::descends_from(n.id(), new_room, parent_of),
-                                 .entry_face = entered_face.has_value() and *entered_face == n.id(), .xy_in_room = std::nullopt};
-        // ★One of OUR doors is placed by its BELIEF (Task 19): an adoption re-seat moved the belief and rewrote the edge
-        //  this very cycle, and the ts==0 transform cache is invalidated only by a queued slot that has not run yet — the
-        //  graph read returned door_43's P-frame place (0,0.01) and blocked room_2's door_19 at (0.07,0.12) in recog_proto6.
-        //  (step_remembered_looks places live doors the same way.)
-        if (const auto it = fitter_->instances().find(n.id()); it != fitter_->instances().end() and l.of_room)
-        {
-            const auto& s = it->second.model.state();
-            if (const Eigen::Vector2f ap(s.ap_cx, s.ap_cy); ap.allFinite() and ap.norm() < rc::door::kIdentityMaxPlaceM)
-                l.xy_in_room = ap;
-            facts.push_back(std::move(l));
-            continue;
-        }
-        if (inner_eigen_)
-            if (const auto T = inner_eigen_->get_transformation_matrix(room->name(), n.name(), 0);
-                T.has_value() and T->matrix().allFinite() and T->translation().head<2>().norm() < rc::door::kIdentityMaxPlaceM)
-                l.xy_in_room = T->translation().head<2>().cast<float>();
-        facts.push_back(std::move(l));
+        if (not inner_eigen_) return std::nullopt;
+        if (const auto T = inner_eigen_->get_transformation_matrix(room->name(), name, 0);
+            T.has_value() and T->matrix().allFinite() and T->translation().head<2>().norm() < rc::door::kIdentityMaxPlaceM)
+            return T->translation().head<2>().cast<float>();
+        return std::nullopt;
+    };
+    const auto facts = rc::door::live_door_facts(*G, new_room, own_place, chain_place);
+    // ★DR3 F3: the entry hole BY FACT — the note of this room that ltsm's passage pairs with the entry face — so the entry hole is held
+    //  whether or not the entry face's pose resolves, and a mis-placed entry face blocks nothing else. Without the passage in memory
+    //  the entry face holds its hole by place (the fallback), and an unresolved place there is said: at most ONE second face of the
+    //  entry hole can then be restored (there is one entry face), and the room's door merge is what would have to retire it.
+    std::optional<rc::door::EntryHole> entry_hole;
+    if (const auto ef = std::ranges::find_if(facts, [](const rc::door::LiveDoorFact& f) { return f.entry_face; }); ef != facts.end())
+    {
+        if (topo != nullptr)
+            if (const auto note = rc::door::entry_hole_note(*topo, room->name(), ef->room, ef->name); note.has_value())
+                entry_hole = rc::door::EntryHole{*note, ef->name, ef->room};
+        if (not entry_hole.has_value() and not ef->of_room and not ef->xy_in_room.has_value())
+            std::print("door_concept: [restore] '{}': its entry face '{}' (in '{}') has no place in this room's frame and memory names no twin "
+                       "note — the entry hole is unheld: at most one second face of it may be restored\n", room->name(), ef->name, ef->room);
     }
-    const std::vector<rc::door::LiveDoor> live = rc::door::hole_holders(facts);
+    // ★DR3 F8: the restore of a room this agent CROSSED into relies on link 2 (exit_fact) or the mirror (link 3, a door of the room) being
+    //  in the graph by now. ltsm moves `current` only after link 3 when link 2 exists (ltsm specificworker.cpp step_promotion: LINK 4
+    //  WAITS FOR LINK 3), and room_concept writes link 2 before the robot->room RT edge that ltsm promotes on (dr2acc_01..04 graph_trace:
+    //  link 1 < link 2 < link 3 < `current`, in all 8 switches). A crossing into this room with neither is the order broken: said loudly.
+    if (((carried_crossing_.has_value() and carried_crossing_->room_id == new_room) or carry_pending_room_ == new_room) and not entry_hole.has_value()
+        and std::ranges::none_of(facts, [&](const rc::door::LiveDoorFact& f)
+            { return f.entry_face or (f.of_room and rc::exit_fact::twin_of(*G, f.id).has_value()); }))
+        std::print("door_concept: [restore] ORDER BROKEN: '{}' was entered by a crossing but neither its entry face (link 2) nor a twin "
+                   "face (link 3) is in the graph at its restore — the entry hole is unheld\n", room->name());
+    const std::vector<rc::door::LiveDoor> live = rc::door::hole_holders(facts, entry_hole.has_value());
     // ONE-MODEL (S10): no same-hole radius. A note is restored as a labelled Bernoulli unless a live door already carries its
     // responsibility (its aperture takes the note place's likelihood against a new door there); that note is adopted into the live door.
     const float rn = cfg_.tracker_detection_noise_m;
     // the doors of THIS room: instances whose node descends from it (a door being crossed into it included), by node id
     std::vector<std::uint64_t> room_doors;
-    for (const auto& [id, inst] : fitter_->instances())
-        if (rc::door::descends_from(id, new_room, parent_of)) room_doors.push_back(id);
+    for (const auto& f : facts)
+        if (f.of_room and fitter_->instances().contains(f.id)) room_doors.push_back(f.id);
     const auto d = cfg_.exist_one_model and core_
         ? rc::door::plan_restore_by_responsibility(rows, room->name(), recalled, [&](const rc::door::IdentityRow& r)
           {
               // identity is memory, not evidence: a note named like a live OR held/carried door node (one the room just left still holds,
               // not a fitter instance) IS that door: adopted, as in the old path, before the responsibility test
               if (std::ranges::any_of(live, [&](const rc::door::LiveDoor& l) { return l.name == r.name; })) return true;
+              if (entry_hole.has_value() and r.name == entry_hole->note) return true;   // DR3 F3: the entry hole, by fact
               const float sd = r.place_sd.value_or(rn);
               return core_->live_door_explains(fitter_->room_polygon(), fitter_->room_band(), rc::room::is_proto(*G, new_room), room_doors, r.xy, sd * sd);
           })
-        : rc::door::plan_restore(rows, room->name(), recalled, live, identity_radius_m());
+        : rc::door::plan_restore(rows, room->name(), recalled, live, identity_radius_m(), entry_hole);
     for (const auto& k : d.skipped)
         decision_log_.record(rc::door::DoorDecisionKind::RestoreSkip, 0, k.name, double(static_cast<int>(k.reason)), 0, 0, 0, room->name());
     for (const auto& k : d.skipped)
-        std::print("door_concept: [restore] '{}' in '{}' NOT restored: {}\n", k.name, room->name(), rc::door::to_string(k.reason));
+    {
+        // DR3 F1: name what holds the hole, so a live run proves or refutes the blocker
+        std::string by;
+        if (k.by.has_value())
+            by = k.by->by_fact ? std::format(" — held by FACT: the entry face '{}' (in '{}') is this note's twin in ltsm's passage", k.by->name, k.by->room)
+                               : std::format(" — by '{}' (in '{}') at ({:.2f},{:.2f}) in this room's frame", k.by->name,
+                                             k.by->room.empty() ? std::string("?") : k.by->room,
+                                             k.by->xy.has_value() ? k.by->xy->x() : NAN, k.by->xy.has_value() ? k.by->xy->y() : NAN);
+        std::print("door_concept: [restore] '{}' in '{}' NOT restored: {}{}\n", k.name, room->name(), rc::door::to_string(k.reason), by);
+    }
     for (const auto& k : d.skipped)
         if (k.reason == rc::door::SkipReason::PlaceLive)
             handled.push_back(k.name);
