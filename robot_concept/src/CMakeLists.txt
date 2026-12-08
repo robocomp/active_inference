@@ -30,6 +30,7 @@ LIST(APPEND SOURCES
   ../src/sensor_media_publisher.cpp
   ../src/specificworker.cpp
   ../src/specificworker_presence.cpp
+  ../src/specificworker_battery.cpp
 )
 
 # no-char8_t to avoid a problem with ICE Connection lib.
@@ -38,6 +39,27 @@ LIST(APPEND SOURCES
 # sizeof(std::optional<Eigen::Transform>) vs libdsr's 144 → get_transformation_matrix overruns the
 # caller's stack slot (stack smash) or misaligns it (SIGBUS). libdsr uses default Eigen alignment; match it.
 add_definitions(-O3 -fmax-errors=1 -fno-char8_t)
+
+# The battery's NEW attributes (battery_charging, battery_source) are written only once cortex carries them;
+# re-detected when the installed header changes, so a cortex reinstall switches them on by itself.
+find_file(RC_DSR_ATTR_NAME_H dsr/core/types/type_checking/dsr_attr_name.h)
+if(RC_DSR_ATTR_NAME_H)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${RC_DSR_ATTR_NAME_H}")
+  file(STRINGS "${RC_DSR_ATTR_NAME_H}" _rc_battery_attrs REGEX "REGISTER_TYPE\\(battery_(charging|source),")
+  list(LENGTH _rc_battery_attrs _rc_battery_n)
+  if(_rc_battery_n EQUAL 2)
+    add_definitions(-DRC_HAVE_BATTERY_ATTRS=1)
+  else()
+    message(STATUS "robot_concept: cortex has no battery_charging/battery_source yet — those two attributes OFF until cortex is reinstalled")
+  endif()
+endif()
+
+# ── battery_sim_test ──────────────────────────────────────────────────────────
+# The simulated battery's integrator, charger pad and /proc/stat parser. Header-only, no DSR.
+#   make -C build battery_sim_test && bin/battery_sim_test
+add_executable(battery_sim_test EXCLUDE_FROM_ALL ../tests/battery_sim_test.cpp)
+target_include_directories(battery_sim_test PRIVATE ${CMAKE_CURRENT_LIST_DIR})
+set_target_properties(battery_sim_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../bin)
 
 # ── mount_overlay_test ────────────────────────────────────────────────────────
 # Pure functions of the mount overlay (parse, world check, nominal∘correction, inverse, format).

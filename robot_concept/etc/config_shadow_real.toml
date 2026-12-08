@@ -128,6 +128,10 @@ stale_display_ms = 3000
 nodes = ["mind", "robot_concept 6"]
 subtrees = ["Shadow"]
 
+[Battery]
+# Real robot: no battery readout implemented yet — the stub logs once and writes nothing on the node.
+source = "real"
+
 [Camera]
 # DSR upload frame rates:
 #   >0: throttle to that rate

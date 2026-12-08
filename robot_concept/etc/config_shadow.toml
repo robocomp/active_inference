@@ -125,6 +125,33 @@ stale_display_ms = 3000
 nodes = ["mind", "robot_concept 6"]
 subtrees = ["Shadow"]
 
+[Battery]
+# The battery node (type battery, child of body) is seeded from the robot JSON; this agent writes its attributes.
+# source: "sim" = the simulator in src/battery_sim.h, integrated from the robot's own motion and machine load;
+#         "real" = stub: no readout exists yet, logs once and writes NOTHING (no fake numbers); "off".
+source = "sim"
+publish_period_ms = 1000
+# ── SIMULATOR TRUTH ── what a later drain learner must recover from the published trace. Never published,
+# never read by any belief. Derivation of every value: src/battery_sim.h (Shadow, 2 kWh LiPo, 48 V base).
+#   P_drain = sim_p_idle_w + sim_k_v_w_per_mps·|v| + sim_k_w_w_per_radps·|ω| + sim_p_core_w·busy_cores
+sim_capacity_wh     = 2000.0
+sim_initial_soc     = 1.0
+sim_p_idle_w        = 150.0
+sim_k_v_w_per_mps   = 15.0
+sim_k_w_w_per_radps = 8.0
+sim_p_core_w        = 5.0
+sim_charge_power_w  = 500.0
+sim_v_empty         = 42.9
+sim_v_full          = 54.6
+# The charger's contact pad, WEBOTS WORLD frame (the bridge's ground-truth pose), physical size in metres.
+# Charging while the robot's centre is on it. Provisional spot: Shadow's start pose in threerooms-piso.wbt
+# (known free floor) until a CHARGER_0 object is placed in the world.
+sim_pad_x      = -6.32
+sim_pad_y      = 3.69
+sim_pad_yaw    = 0.0
+sim_pad_size_x = 0.6
+sim_pad_size_y = 0.6
+
 [Camera]
 # DSR upload frame rates:
 #   >0: throttle to that rate
