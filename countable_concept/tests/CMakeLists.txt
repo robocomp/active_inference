@@ -631,3 +631,23 @@ add_test(NAME tb1_table_test COMMAND tb1_table_test)
 set_tests_properties(tb1_table_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 # (round 1: the round-table known failure retired — tb1_table_test asserts (b) like the other scenes)
 # (Round 2's tb1_table_known_failure_end_on retired 12-09: the end-on scene (d) passes since EC1 and runs in tb1_table_test.)
+
+# UB1 (owner-approved 12-09): a FACE-ON view is not information about the extent along the line of sight. Truth off the prior and not
+# square (w = μ + 1.5 sd, h = μ − 1.0 sd); the belief built by the AGENT's builder (countable_belief_params.h); three registrations
+# (a lap and a half-arc that END face-on, a lap with a random end). Gates: per-dimension ANEES in the χ² 95 % band from dof and N, the
+# line-of-sight extent moves ≤ its prior σ on every face-on update, no capped update, one birth. Run: LANG=es_ES.UTF-8 ./face_on_extent_test <manifest>
+add_executable(face_on_extent_test face_on_extent_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(face_on_extent_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(face_on_extent_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(face_on_extent_test PRIVATE -O2)
+target_link_libraries(face_on_extent_test PRIVATE Eigen3::Eigen)
+# The class is a TEST fixture (fixtures/ub1_box: one solid box, camera visibility on, truth taller than the camera), so the truth is the
+# model's own solid. (2)+(4) are the UB1 regression gate (b6984b48: 41 face-on moves > prior sd; UB1: 0). The FULL gate set is a KNOWN
+# FAILURE: ANEES ≈ 2x the band on every dim incl. H, and ~1 % capped updates, after the boost is gone (task-UB1-report.md). WILL_FAIL: the
+# suite goes red when it starts passing, so it is retired then.
+add_test(NAME face_on_extent_test COMMAND face_on_extent_test ${CMAKE_CURRENT_LIST_DIR}/fixtures/ub1_box/ub1_box.concept.toml --gates face-on)
+set_tests_properties(face_on_extent_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+add_test(NAME face_on_extent_test_known_failing COMMAND face_on_extent_test ${CMAKE_CURRENT_LIST_DIR}/fixtures/ub1_box/ub1_box.concept.toml)
+set_tests_properties(face_on_extent_test_known_failing PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WILL_FAIL TRUE LABELS "known_failing")
