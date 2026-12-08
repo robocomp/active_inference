@@ -118,3 +118,5 @@ foreach(t ${DOOR_HAND_BUILT_TESTS})
     target_link_libraries(${t} PRIVATE door_extra_lib Qt6::Core dsr_api dsr_core fastcdr fastdds ${OpenCV_LIBS})
     add_test(NAME ${t} COMMAND ${t} WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/..)
 endforeach()
+target_compile_options(test_door_anchor_update PRIVATE -O2)   # its timing bound is stated for an optimised build (header g++ line: -O2)
+set_tests_properties(test_door_anchor_update PROPERTIES RUN_SERIAL TRUE)   # wall-clock bound: not alongside the -j siblings
