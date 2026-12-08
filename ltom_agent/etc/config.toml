@@ -43,8 +43,9 @@ stale_grace_ms = 120000
 agent_info_period_ms = 1000
 
 [Owns]
-# The presence agent node and the recall nodes (metaconcept ltom_recall_<uid>). ltom never writes an object node.
-nodes = ["ltom_agent 28", "ltom_recall_*"]
+# The presence agent node, the recall nodes (metaconcept ltom_recall_<uid>) and the place-preference nodes
+# (metaconcept ltom_pref_<n>). ltom never writes an object node.
+nodes = ["ltom_agent 28", "ltom_recall_*", "ltom_pref_*"]
 
 [Period]
 # Compute = the poll period of the live graph (ms): compute() runs once per Operating step. Single source of truth.

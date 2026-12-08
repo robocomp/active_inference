@@ -1,0 +1,124 @@
+// Offline test of src/pref_publisher.h + common/preferences/preference_graph.h: a standalone DSR graph on the private
+// DDS domain 63, seeded from ltom_root.json. No fleet, no viewer.
+#include "../src/pref_publisher.h"
+#include "../src/human.h"
+#include "../src/repertory.h"
+#include "../../common/preferences/preference_graph.h"
+#include "../../common/owned_nodes/owned_nodes.h"
+
+#include <memory>
+#include <print>
+
+static int failures = 0;
+#define CHECK(c) do { if (not (c)) { std::println(stderr, "FAIL {}:{}: {}", __FILE__, __LINE__, #c); ++failures; } } while (0)
+
+using rc::pref::Kind; using rc::pref::Level; using rc::pref::Scope; using rc::pref::PlacePreference;
+
+namespace
+{
+struct Fixture
+{
+    std::shared_ptr<DSR::DSRGraph> G;
+    std::unique_ptr<ltom::PrefPublisher> pub;
+    Fixture()
+    {
+        G = std::make_shared<DSR::DSRGraph>("ltom_test", 63, std::string(LTOM_ROOT_JSON), true, static_cast<int8_t>(63), DSR::Queue);
+        pub = std::make_unique<ltom::PrefPublisher>(G);
+    }
+    int count()
+    {
+        int c = 0;
+        for (const auto& n : G->get_nodes_by_type("metaconcept")) c += n.name().starts_with("ltom_pref_");
+        return c;
+    }
+};
+const PlacePreference kNever3{.kind = Kind::avoid_room, .target = "room_3", .level = Level::never, .scope = Scope::always,
+                              .words = "never go into the bathroom", .said_ms = 1794420000000};
+const PlacePreference kDoor2{.kind = Kind::avoid_door, .target = "door_2", .level = Level::rather, .scope = Scope::now,
+                             .words = "rather not door_2", .said_ms = 1794420001000};
+}   // namespace
+
+static void test_published_and_read()
+{
+    Fixture f;
+    f.pub->sync(std::vector{kNever3, kDoor2});
+    CHECK(f.count() == 2);
+    const auto got = rc::pref::load_place_preferences(*f.G);
+    CHECK(got.size() == 2);
+    const auto it = std::ranges::find_if(got, [](const PlacePreference& p) { return p.target == "room_3"; });
+    CHECK(it != got.end());
+    if (it != got.end())
+        CHECK(it->kind == Kind::avoid_room and it->level == Level::never and it->scope == Scope::always
+              and it->words == "never go into the bathroom" and it->said_ms == 1794420000000);
+    const auto n = f.G->get_node("ltom_pref_0");
+    CHECK(n.has_value() and f.G->get_attrib_by_name<pref_precision_att>(*n) == 20.f);
+}
+static void test_retracted_removed()
+{
+    Fixture f;
+    f.pub->sync(std::vector{kNever3, kDoor2});
+    f.pub->sync(std::vector{kDoor2});
+    CHECK(f.count() == 1);
+    const auto got = rc::pref::load_place_preferences(*f.G);
+    CHECK(got.size() == 1 and got[0].target == "door_2");
+    f.pub->sync({});
+    CHECK(f.count() == 0);
+}
+static void test_repeatable_no_duplicates()
+{
+    Fixture f;
+    for (int i = 0; i < 3; ++i) f.pub->sync(std::vector{kNever3});
+    CHECK(f.count() == 1);
+    auto stronger = kNever3; stronger.level = Level::dont;   // the same place, a new level: updated in place
+    f.pub->sync(std::vector{stronger});
+    CHECK(f.count() == 1);
+    const auto got = rc::pref::load_place_preferences(*f.G);
+    CHECK(got.size() == 1 and got[0].level == Level::dont);
+}
+static void test_session_pref_removed_when_chat_gone()
+{
+    Fixture f;
+    ltom::Repertory r(3000);
+    ltom::HumanBook b;
+    b.apply(ltom::Claim{ltom::ClaimKind::prefers, "avoid_door|door_2|rather|now", 0, "rather not door_2", 1}, r, 1000);
+    f.pub->sync(b.active_preferences());
+    CHECK(f.count() == 1);
+    CHECK(not f.G->get_node("chat_intention").has_value());
+    b.drop_session_preferences();   // what the worker does while no chat_intention is on the graph
+    f.pub->sync(b.active_preferences());
+    CHECK(f.count() == 0);
+}
+static void test_pref_matches_live_room_by_room_id()
+{
+    Fixture f;
+    auto room = DSR::Node::create<room_node_type>("room_A");
+    f.G->add_or_modify_attrib_local<room_id_att>(room, std::uint64_t{3});
+    f.G->add_or_modify_attrib_local<parent_att>(room, f.G->get_node("root")->id());
+    f.G->add_or_modify_attrib_local<level_att>(room, 1);
+    const auto rid = f.G->insert_node(room);
+    CHECK(rid.has_value());
+    f.pub->sync(std::vector{kNever3});
+    const auto prefs = rc::pref::load_place_preferences(*f.G);
+    const auto key = rc::pref::live_room_key(*f.G, *rid);
+    CHECK(key == std::optional<std::uint64_t>(3));
+    CHECK(rc::pref::place_cost_nats(prefs, rc::pref::Place{.room_key = key}) == 20.f);
+}
+static void test_stale_sweep()
+{
+    Fixture f;
+    f.pub->sync(std::vector{kNever3, kDoor2});
+    CHECK(rc::owned::remove_instance_nodes(*f.G, ltom::kPrefSpec) == 2);
+    CHECK(f.count() == 0);
+}
+
+int main()
+{
+    test_published_and_read();
+    test_retracted_removed();
+    test_repeatable_no_duplicates();
+    test_session_pref_removed_when_chat_gone();
+    test_pref_matches_live_room_by_room_id();
+    test_stale_sweep();
+    if (failures == 0) std::println("test_pref_publisher: all passed");
+    return failures == 0 ? 0 : 1;
+}
