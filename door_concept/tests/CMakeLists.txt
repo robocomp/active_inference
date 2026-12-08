@@ -60,3 +60,27 @@ target_compile_definitions(test_door_memory_rooms PRIVATE SHADOW_JSON="${CMAKE_C
 target_compile_options(test_door_memory_rooms PRIVATE -O0 -w)
 target_link_libraries(test_door_memory_rooms PRIVATE Eigen3::Eigen Qt6::Core dsr_api dsr_core fastcdr fastdds)
 add_test(NAME door_memory_rooms COMMAND test_door_memory_rooms)
+
+# ── DR1 (2026-12-08): the DSR-free door core as one static library, so the core / belief / place-table tests build through
+#    CMake (mem_make) instead of the per-file g++ lines in their headers. The tests run from door_concept/ (they read tests/data).
+find_package(OpenCV REQUIRED COMPONENTS core imgproc)
+find_library(ZSTD_LIB zstd REQUIRED)
+add_library(door_core_lib STATIC
+    ../src/core/door_core.cpp ../src/core/door_fit.cpp ../src/core/door_existence.cpp ../src/core/door_visibility.cpp
+    ../src/core/existence_update.cpp ../src/core/door_cycle_io.cpp ../src/door_belief.cpp ../src/door_model.cpp
+    ../src/door_frame_evidence.cpp ../../common/contour_edge/contour_edge_check.cpp ../../common/contour_edge/contour_edge_project.cpp
+    ../../common/contour_edge/contour_depth_check.cpp)
+target_include_directories(door_core_lib PUBLIC ../src ../src/core ../../common ${OpenCV_INCLUDE_DIRS})
+target_compile_options(door_core_lib PRIVATE -O2 -w)
+target_link_libraries(door_core_lib PUBLIC Eigen3::Eigen ${OpenCV_LIBS} ${ZSTD_LIB})
+foreach(t test_door_core_fit test_door_core_existence test_door_open_leaf test_door_visibility test_door_leaf_recess
+          test_door_phi_stability test_door_phi_sides test_door_slide test_door_leaf_evidence test_door_leaf_freespace
+          test_place_table test_carried_door test_door_identity_table test_door_restore_idonly
+          test_door_recessed_shut test_door_passage_proof)
+    add_executable(${t} ${t}.cpp)
+    target_compile_options(${t} PRIVATE -O1 -w)
+    target_link_libraries(${t} PRIVATE door_core_lib)
+    add_test(NAME ${t} COMMAND ${t} WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/..)
+endforeach()
+# the passage proof reads ltsm's topology summary (QJson)
+target_link_libraries(test_door_passage_proof PRIVATE Qt6::Core)
