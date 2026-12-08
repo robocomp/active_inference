@@ -33,6 +33,7 @@
 
 #include "specificworker.h"
 #include "../../common/recall_match/recall_candidates.h"
+#include "../../common/recall_match/recall_resolved.h"    // RO2: births wait for ltom's statement of its offers
 #include "../../common/recall_match/identity_link.h"   // changed object: moved vs new, after birth
 #include "../../common/appearance_belief/colour_name.h"   // ltom recall: resurrect a remembered chair at birth
 #include "chair_card.h"   // make_card(): this agent's perception card
@@ -687,10 +688,13 @@ void SpecificWorker::run_instance_tracker()
 
     // WAIT: no usable outline for the working room ⇒ hold births (candidates keep their evidence, see
     // InstanceTracker::update). Containment off ⇒ no hold, as before.
-    const bool hold = cfg_.exist_room_prior and not fitter_->has_room_polygon();
+    // RO2: a birth also waits until ltom has stated its offers for this room (rc::births_may_proceed, bounded by ltom's poll): the
+    // candidates are read only in the birth cycle, so a birth before the statement would take a fresh uid and duplicate the memory.
+    const bool hold = (cfg_.exist_room_prior and not fitter_->has_room_polygon())
+                      or not rc::births_may_proceed(*G, room_node_id_, rc::room::current_room(*G));
     if (hold and not births_held_)
     {
-        std::print("chair_concept: [tracker] births HELD — room {} has no outline yet (or is still a proto)\n", room_node_id_);
+        std::print("chair_concept: [tracker] births HELD — room {} has no outline yet (or is still a proto), or ltom has not stated its offers for it\n", room_node_id_);
         log_tracker_event("SUPPRESS", 0, 0.f, 0.f, "defer: no outline");
     }
     else if (not hold and births_held_)
