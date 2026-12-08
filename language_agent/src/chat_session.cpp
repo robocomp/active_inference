@@ -2292,9 +2292,11 @@ bool ChatSession::remembered_goto_card(const std::string& name, const QString& t
                               .arg(q(name), q(it->room),
                                    q(it->last_seen_ms > 0 ? rc::chat::age_words(mem.now_ms - it->last_seen_ms)
                                                           : std::string("at a time I do not know")));
-    window_->append_card(text, q(shown).trimmed());
+    // no planner to route around an avoided place here: the person is asked on the card (spec §3)
+    const auto pref_q = rc::chat::preference_conflict(*m, prefs_, human_.room_names);
+    window_->append_card(text, q((pref_q ? *pref_q + "\n" : std::string{}) + shown).trimmed());
     window_->begin_assistant();
-    window_->append_token(reply);
+    window_->append_token(pref_q ? q(*pref_q) + QStringLiteral(" ") + reply : reply);
     window_->end_assistant();
     push_history({{"role", "user"}, {"content", text}});
     push_history({{"role", "assistant"}, {"content", reply}});
@@ -2388,22 +2390,26 @@ void ChatSession::on_planned(const QString& reply)
     }
     auto m = check_planned(text, [this](std::string_view n) { return name_exists(n); },
                            [this](std::string_view n) { return remembered_place(n); });
-    if (not m.has_value())
+    const auto send_back = [&](const std::string& error)
     {
-        log_.write("planner_refused", QJsonObject{{"error", q(m.error())}, {"fixes", planner_->fixes}});
+        log_.write("planner_refused", QJsonObject{{"error", q(error)}, {"fixes", planner_->fixes}});
         if (planner_->fixes >= kMaxPlanFixes)
         {
-            finish_planner(QStringLiteral("REJECTED: ") + q(m.error()));
+            finish_planner(QStringLiteral("REJECTED: ") + q(error));
             return;
         }
         ++planner_->fixes;
         planner_->rounds.append(QJsonObject{{"role", "assistant"}, {"content", reply}});
         planner_->rounds.append(QJsonObject{{"role", "user"}, {"content",
             QStringLiteral("That mission was refused: %1. Write the whole mission again, fixed. Output ONLY the mission "
-                           "text, or one ask: line.").arg(q(m.error()))}});
+                           "text, or one ask: line.").arg(q(error))}});
         QTimer::singleShot(0, &ctx_, [this]() { run_planner(); });   // after this callback, like the first request
-        return;
-    }
+    };
+    if (not m.has_value()) { send_back(m.error()); return; }
+    // The person's place preferences (spec §3): a plan into an avoided place goes back to the planner unless the request
+    // names that place; then the person is asked, on the card, and their yes runs it unchanged.
+    const auto pref = rc::chat::preference_decision(*m, prefs_, human_.room_names, planner_->request_text.toStdString());
+    if (pref.kind == rc::chat::PrefDecision::Kind::fix) { send_back(pref.text); return; }
     m->request = planner_->request_text.toStdString();
     // A plan written in answer to a failure's wake (its own turn, or the person's answer to an ASK) repairs that
     // mission: the card carries its key, and EM links the two. Any later plan is a new subject.
@@ -2419,7 +2425,14 @@ void ChatSession::on_planned(const QString& reply)
     // ★ The card shows the mission AS IT WILL RUN (printed back from the checked IR), never the model's raw reply.
     const std::string shown = rc::mission::print_text(*m);
     log_.write("mission_card", QJsonObject{{"card", static_cast<qint64>(card_serial_)}, {"text", q(shown)},
-                                           {"fixes", planner_->fixes}});
+                                           {"fixes", planner_->fixes}, {"pref_question", q(pref.text)}});
+    if (pref.kind == rc::chat::PrefDecision::Kind::ask)
+    {
+        window_->append_card(planner_->request, q(pref.text + "\n" + shown).trimmed());
+        finish_planner(QStringLiteral("OK: card shown; it asks the person, in these words: \"%1\" Say that to them; their "
+                                      "yes runs the mission (the preference stays). It shows:\n").arg(q(pref.text)) + q(shown).trimmed());
+        return;
+    }
     window_->append_card(planner_->request, q(shown).trimmed());
     finish_planner(QStringLiteral("OK: card shown; wait for the person's yes. It shows:\n") + q(shown).trimmed());
 }

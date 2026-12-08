@@ -635,6 +635,35 @@ int main()
         }
     }
 
+    // ── place preferences in plans (2026-12-08) ──
+    {
+        using rc::pref::Kind; using rc::pref::Level; using rc::pref::PlacePreference;
+        const std::map<std::string, std::string> names{{"room_3", "bathroom"}};
+        const std::vector<PlacePreference> never3{{.kind = Kind::avoid_room, .target = "room_3", .level = Level::never}};
+        const std::vector<PlacePreference> dont3{{.kind = Kind::avoid_room, .target = "room_3", .level = Level::dont}};
+        const std::vector<PlacePreference> rather3{{.kind = Kind::avoid_room, .target = "room_3", .level = Level::rather}};
+        const std::vector<PlacePreference> nodoor{{.kind = Kind::avoid_door, .target = "door_2", .level = Level::never}};
+        const auto cross = parse_planned("mission\n  cross door_2 expect=room_3\n");
+        const auto explore = parse_planned("mission\n  explore room_3 budget_s=60\n");
+        const auto elsewhere = parse_planned("mission\n  cross door_1 expect=room_2\n");
+        CHECK(cross and explore and elsewhere);
+        // conflict_detected_cross / _explore / _door
+        CHECK(preference_conflict(*cross, never3, names) == std::optional<std::string>(
+              "You asked me never to go into room_3 (\"bathroom\"). Go anyway?"));
+        CHECK(preference_conflict(*explore, dont3, names) == std::optional<std::string>(
+              "You asked me not to go into room_3 (\"bathroom\"). Go anyway?"));
+        CHECK(preference_conflict(*cross, nodoor, names) == std::optional<std::string>("You asked me never to use door_2. Go anyway?"));
+        CHECK(not preference_conflict(*elsewhere, never3, names).has_value());
+        // rather_is_no_conflict: it is a cost the plan may pay, not a question
+        CHECK(not preference_conflict(*cross, rather3, names).has_value());
+        // conflict_asks_then_runs: the request names the place (by room or given name) -> ask; else -> back to the planner
+        const auto ask = preference_decision(*cross, never3, names, "go to the bathroom");
+        CHECK(ask.kind == PrefDecision::Kind::ask and ask.text == "You asked me never to go into room_3 (\"bathroom\"). Go anyway?");
+        CHECK(preference_decision(*cross, never3, names, "explore room 3").kind == PrefDecision::Kind::ask);
+        const auto fix = preference_decision(*cross, never3, names, "find a bottle");
+        CHECK(fix.kind == PrefDecision::Kind::fix and fix.text.contains("room_3") and fix.text.contains("route around"));
+        CHECK(preference_decision(*elsewhere, never3, names, "find a bottle").kind == PrefDecision::Kind::none);
+    }
     std::println("test_mission_plan: {} checks passed{}", checks - failures, failures ? " — FAILURES" : "");
     return failures ? 1 : 0;
 }
