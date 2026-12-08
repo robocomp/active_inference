@@ -127,6 +127,6 @@ int main()
             CHECK(llo > lhi);
         }
     }
-    std::print(fails ? "test_door_dr3: {} FAILURE(S)\n" : "test_door_dr3: ALL PASS\n", fails);
+    if (fails) std::print("test_door_dr3: {} FAILURE(S)\n", fails); else std::print("test_door_dr3: ALL PASS\n");
     return fails != 0;
 }

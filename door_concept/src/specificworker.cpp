@@ -2880,7 +2880,7 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
         log_affordance_transitions(inst, "approach", inst.aff_approach);
         // ★ C1 (controller, bedpilot4_P01; review I2): THE BAND, PUBLISHED. door_reach_prob = P(in band)·P(facing) (with P(open)) cannot
         //   tell the controller WHERE the contract would complete, so it publishes that set: the standoffs on the door axis (approach
-        //   side) at which reach_prob_at — this agent's own definition, at the σ door_reach_prob is published at — meets the approach
+        //   side) at which reach_prob_at — this agent's own definition, at the σ the offer predicts it is read at on arrival (DR3) — meets the approach
         //   contract's level (kApproachCompleteProb, the one constant the contract carries). On the axis P(facing) is the aperture's
         //   own (a viewing angle of 0), so the interval is the shut-door band the controller must stand in. Written on
         //   aff_<door>_approach as aff_view_standoff_min/max (existing types; object_relative is NOT set, so no viewpoint consumer
@@ -2888,19 +2888,9 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
         //   only when the interval changes.
         if (located and G and inst.aff_approach.node_id() != 0)
         {
-            rc::door::ApproachProblem live = apb;
-            live.sigma = st.range_sigma_m;
-            const Eigen::Vector2f c_ap = inst.aperture.centre_xy();
-            const Eigen::Vector2f n_ap = inst.aperture.across_u() * (apb.side < 0.0f ? -1.0f : 1.0f);
-            constexpr float kBandScanStepM = 0.01f;
-            float lo = 1.0f, hi = 0.0f;
-            for (int k = 1; static_cast<float>(k) * kBandScanStepM <= apb.d_max + 4.0f * live.sigma; ++k)
-            {
-                const float r = static_cast<float>(k) * kBandScanStepM;
-                if (rc::door::reach_prob_at(inst.aperture, live, c_ap + r * n_ap) < rc::door::kApproachCompleteProb) continue;
-                if (lo > hi) lo = r;
-                hi = r;
-            }
+            // ★DR3: under the OFFER's problem (apb: the σ the contract is predicted to be read at on arrival), not the current
+            //   range σ — one model for the offer and its band (door_approach_pose.h approach_band).
+            const auto [lo, hi] = rc::door::approach_band(inst.aperture, apb);
             if (auto an = G->get_node(inst.aff_approach.node_id()); an.has_value())
             {
                 const auto lo_old = G->get_attrib_by_name<aff_view_standoff_min_att>(an.value());
@@ -4394,50 +4384,47 @@ std::vector<std::string> SpecificWorker::restore_rows(std::uint64_t new_room, st
     const bool recalled = true;   // only reached through enter_room_memory's recall branch
 
     // Every door node live in the graph, with its aperture in the ENTERED room's frame when that resolves (ts==0 on the
-    // main-thread instance; always check the optional). A door held in the room left behind still blocks by name.
-    std::vector<rc::door::LiveDoor> live;
+    // main-thread instance; always check the optional), whether it is a door OF that room, and whether it is the face the room
+    // was entered through. ★DR3: only those two hold a hole of this room (hole_holders); a face held in the room left behind
+    // keeps its name (the one-model adoption reads it) but blocks no place.
+    const auto entered_face = rc::exit_fact::entered_through(*G, new_room);
+    const auto parent_of = [&](std::uint64_t x) -> std::uint64_t
+    {
+        const auto xn = G->get_node(x);
+        return xn.has_value() ? G->get_attrib_by_name<parent_att>(xn.value()).value_or(0) : 0;
+    };
+    std::vector<rc::door::LiveDoorFact> facts;
     for (const auto& n : G->get_nodes_by_type("object"))
     {
         if (not n.name().starts_with("door_")) continue;
-        rc::door::LiveDoor l{n.name(), std::nullopt};
+        rc::door::LiveDoorFact l{.name = n.name(), .of_room = rc::door::descends_from(n.id(), new_room, parent_of),
+                                 .entry_face = entered_face.has_value() and *entered_face == n.id(), .xy_in_room = std::nullopt};
         // ★One of OUR doors is placed by its BELIEF (Task 19): an adoption re-seat moved the belief and rewrote the edge
         //  this very cycle, and the ts==0 transform cache is invalidated only by a queued slot that has not run yet — the
         //  graph read returned door_43's P-frame place (0,0.01) and blocked room_2's door_19 at (0.07,0.12) in recog_proto6.
         //  (step_remembered_looks places live doors the same way.)
-        const auto parent_of = [&](std::uint64_t x) -> std::uint64_t
-        {
-            const auto xn = G->get_node(x);
-            return xn.has_value() ? G->get_attrib_by_name<parent_att>(xn.value()).value_or(0) : 0;
-        };
-        if (const auto it = fitter_->instances().find(n.id());
-            it != fitter_->instances().end() and rc::door::descends_from(n.id(), new_room, parent_of))
+        if (const auto it = fitter_->instances().find(n.id()); it != fitter_->instances().end() and l.of_room)
         {
             const auto& s = it->second.model.state();
             if (const Eigen::Vector2f ap(s.ap_cx, s.ap_cy); ap.allFinite() and ap.norm() < rc::door::kIdentityMaxPlaceM)
                 l.xy_in_room = ap;
-            live.push_back(std::move(l));
+            facts.push_back(std::move(l));
             continue;
         }
         if (inner_eigen_)
             if (const auto T = inner_eigen_->get_transformation_matrix(room->name(), n.name(), 0);
                 T.has_value() and T->matrix().allFinite() and T->translation().head<2>().norm() < rc::door::kIdentityMaxPlaceM)
                 l.xy_in_room = T->translation().head<2>().cast<float>();
-        live.push_back(std::move(l));
+        facts.push_back(std::move(l));
     }
+    const std::vector<rc::door::LiveDoor> live = rc::door::hole_holders(facts);
     // ONE-MODEL (S10): no same-hole radius. A note is restored as a labelled Bernoulli unless a live door already carries its
     // responsibility (its aperture takes the note place's likelihood against a new door there); that note is adopted into the live door.
     const float rn = cfg_.tracker_detection_noise_m;
     // the doors of THIS room: instances whose node descends from it (a door being crossed into it included), by node id
     std::vector<std::uint64_t> room_doors;
     for (const auto& [id, inst] : fitter_->instances())
-    {
-        const auto parent_of = [&](std::uint64_t x) -> std::uint64_t
-        {
-            const auto xn = G->get_node(x);
-            return xn.has_value() ? G->get_attrib_by_name<parent_att>(xn.value()).value_or(0) : 0;
-        };
         if (rc::door::descends_from(id, new_room, parent_of)) room_doors.push_back(id);
-    }
     const auto d = cfg_.exist_one_model and core_
         ? rc::door::plan_restore_by_responsibility(rows, room->name(), recalled, [&](const rc::door::IdentityRow& r)
           {

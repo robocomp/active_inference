@@ -286,6 +286,33 @@ struct LiveDoor
 /// restored door takes a fresh name) and kept only so PlaceLive stays 2.
 enum class SkipReason { NoPose, NameLive, PlaceLive, Removed };
 
+/// ★DR3 (dr2acc_01/04): what the restore knows of a live door node — whether it descends from the room being restored
+/// (`of_room`), whether it is the face that room was ENTERED through (`entry_face`: the exit fact, link 2), and its aperture
+/// placed in that room's frame.
+struct LiveDoorFact
+{
+    std::string                    name;
+    bool                           of_room = false;
+    bool                           entry_face = false;
+    std::optional<Eigen::Vector2f> xy_in_room;
+};
+
+/// The live doors that can HOLD a hole of the room being restored. A face belongs to one room (a passage has one face per room),
+/// so a face of another room is never the same face as one of this room's notes, wherever the cross-room chain
+/// (room <- robot <- other room <- wall <- door, two localisations) places it: dr2acc_01 restored room_2 while room_3's faces were
+/// still held (ltsm archives the room left behind a cycle later) and room_3's DOOR_0 face, placed near door_2 through a fresh room
+/// frame, kept door_2 from coming back. The one face of another room that does hold a hole here is the one the room was entered
+/// through: that is a fact (link 2), not a place, and it covers the carry-pending case (the crossed face still held in the room
+/// left behind, its mirror not made yet). Names pass through unchanged (the one-model adoption reads them).
+[[nodiscard]] inline std::vector<LiveDoor> hole_holders(std::span<const LiveDoorFact> doors)
+{
+    std::vector<LiveDoor> out;
+    out.reserve(doors.size());
+    for (const auto& d : doors)
+        out.push_back({d.name, (d.of_room or d.entry_face) ? d.xy_in_room : std::nullopt});
+    return out;
+}
+
 struct RestoreDecision
 {
     struct Skip { std::string name; SkipReason reason; };

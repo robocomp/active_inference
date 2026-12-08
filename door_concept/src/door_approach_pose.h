@@ -158,6 +158,30 @@ struct ApproachChoice
     return band * prob_facing_opening(facing_cos(d.x(), d.y(), n.x(), n.y()), ap.w, pb.needed_w, pb.sigma);
 }
 
+// ★C1 → DR3: THE PUBLISHED BAND (aff_view_standoff_min/max): the standoffs on the door axis (approach side) at which door_reach_prob,
+// under the problem the OFFER was solved with, meets the contract's level (pb.complete_at). That problem carries the σ the contract
+// is predicted to be read at on arrival (pb.sigma, the pose σ floor) — the same σ choose_approach_pose prices P(complete) with — so
+// the band and the offer are one model: the band is non-empty exactly when the offer's own on-axis P(complete) is (at the nominal
+// width). The C1 scan used the CURRENT range σ instead: a newborn door (along-wall σ 0.40, range σ 0.37) was offered at
+// P(complete) 0.94, standoff 1.72, beside a published "completes nowhere" [1.00, 0.00], and the controller gave up the passage
+// (dr2acc_01 leg 3, cross_unreachable). Returns {lo, hi}; lo > hi ({1, 0}) = the contract completes nowhere on the axis. The scan
+// step is the interval's resolution.
+[[nodiscard]] inline std::pair<float, float> approach_band(const Aperture& ap, const ApproachProblem& pb)
+{
+    constexpr float kBandScanStepM = 0.01f;
+    const Eigen::Vector2f c = ap.centre_xy();
+    const Eigen::Vector2f n = ap.across_u() * (pb.side < 0.0f ? -1.0f : 1.0f);
+    float lo = 1.0f, hi = 0.0f;
+    for (int k = 1; static_cast<float>(k) * kBandScanStepM <= pb.d_max + 4.0f * pb.sigma; ++k)
+    {
+        const float r = static_cast<float>(k) * kBandScanStepM;
+        if (reach_prob_at(ap, pb, c + r * n) < pb.complete_at) continue;
+        if (lo > hi) lo = r;
+        hi = r;
+    }
+    return {lo, hi};
+}
+
 // P(the contract completes | the robot is sent to q), SMOOTH (fix round 2): the contract completes when the door_reach_prob it
 // measures at arrival — band(range; σ_meas)·facing — reaches complete_at. Along the ray through q that is an INTERVAL of
 // ranges [r1, r2] (the band is unimodal in range, maximal at the band's midpoint; facing is taken at q's bearing — the
