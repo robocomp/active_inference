@@ -65,6 +65,7 @@ public:
         float efe_score = 0.f;   // selection objective gain − λ·dist (+hysteresis); higher = selected
         bool  eligible = false;  // Offered or Executing (i.e. actually competing)
         std::string state;       // protocol state: Offered / Executing / Completed / … (diagnostic)
+        std::vector<std::pair<std::string, float>> terms{};   // each named cost term's value here (nats), set_cost_term
     };
     const std::vector<Candidate> &last_candidates() const { return last_candidates_; }
     // ★WHY THE LAST SELECTION CHOSE NOTHING. Set on every select_target(); "" when one was chosen.
@@ -294,6 +295,14 @@ public:
     // room origin (0,0), a real coordinate bias, not a disabled nav-cost.
     std::optional<Target> select_target(const std::shared_ptr<DSR::DSRGraph> &graph,
                                         std::optional<Eigen::Vector2f> robot_pos = std::nullopt);
+    // ★NAMED COST TERMS (2026-12-08, place preferences; the battery design's energy price uses the same hook). Each term
+    //   returns the expected cost in NATS (≥ 0) of the outcome an affordance leads to; select_target subtracts the sum
+    //   from its score: G = λ·dist − gain + Σ terms. Evaluated once per affordance per call; the values ride on
+    //   last_candidates() so the log, the EFE plot and explanations can name them. No term registered ⇒ the score is
+    //   bit-identical to before (other consumers' pins depend on it — affordance_protocol_test no_terms_unchanged).
+    using CostTerm = std::function<float(DSR::DSRGraph &, const DSR::Node &affordance, const Target &)>;
+    void set_cost_term(std::string name, CostTerm f) { cost_terms_[std::move(name)] = std::move(f); }
+    void clear_cost_term(const std::string &name) { cost_terms_.erase(name); }
     // ★ THE OUTCOME IS REQUIRED, NOT DEFAULTED. A default would let every existing call site keep
     // compiling while silently claiming "satisfied", which is exactly the conflation this parameter
     // exists to end — and it would be invisible, because the wrong value looks like a successful look.
@@ -398,6 +407,7 @@ private:
     float select_lambda_cost_ = 0.2f;
     float select_switch_margin_ = 0.5f;
     float select_room_gain_scale_ = 1.0f;   // see set_room_gain_scale
+    std::map<std::string, CostTerm> cost_terms_;   // set_cost_term
     // ★★★THE NODE IS NOT THE AFFORDANCE. "Do not immediately re-take the one that just finished" is
     // right for an object affordance, which owns its node. But room_concept publishes EVERY standpoint
     // through the single `afford_room` node, so keying this on the NODE ID blacklists ALL room
@@ -469,5 +479,14 @@ private:
     ClaimEvent describe_claim(const std::shared_ptr<DSR::DSRGraph> &graph, std::uint64_t affordance_id, int epoch) const;
     void end_claim(std::string outcome);
 };
+
+namespace affordance
+{
+/// The key (`room_id`) of the room an affordance's target is in: up its parent chain to the first room node. nullopt
+/// when the chain reaches no room or that room carries no room_id. For cost-term writers (place preferences).
+std::optional<std::uint64_t> target_room_key(DSR::DSRGraph &G, const DSR::Node &affordance);
+/// The names of the door nodes on an affordance's parent chain (a door's approach/open/cross offers hang under it).
+std::vector<std::string> target_doors(DSR::DSRGraph &G, const DSR::Node &affordance);
+}   // namespace affordance
 
 } // namespace rc

@@ -1,3 +1,4 @@
+#include <bit>
 #include "../affordance_manager.h"
 #include "../update_if_live.h"
 
@@ -604,6 +605,77 @@ void write_on_a_deleted_affordance_is_false(TestFailure &failure)
     failure.expect(not wrote, "…and must report that nothing was written");
 }
 
+
+// ── Named cost terms (2026-12-08, place preferences; the battery design reuses the hook) ──
+static const rc::AffordanceManager::Candidate *cand(const rc::AffordanceManager &m, const std::string &name)
+{
+    for (const auto &c : m.last_candidates()) if (c.node_name == name) return &c;
+    return nullptr;
+}
+void cost_term_lowers_score(TestFailure &failure)
+{
+    auto [graph, room_id] = create_graph_fixture();
+    rc::AffordanceManager a{"aff_a"}, b{"aff_b"}, controller;
+    failure.expect(a.publish_target(graph, room_id, 1.f, 1.f, 0.f, 0.9f) and b.publish_target(graph, room_id, 2.f, 2.f, 0.f, 0.9f),
+                   "publish failed");
+    const auto a_id = graph->get_node("aff_a")->id(), b_id = graph->get_node("aff_b")->id();
+    const std::string loser = a_id < b_id ? "aff_a" : "aff_b", winner = a_id < b_id ? "aff_b" : "aff_a";
+    controller.set_cost_term("pref", [loser](DSR::DSRGraph &, const DSR::Node &n, const rc::AffordanceManager::Target &)
+                             { return n.name() == loser ? 3.f : 0.f; });
+    const auto sel = controller.select_target(graph);
+    failure.expect(sel.has_value() and sel->node_name == winner, "a 3-nat term must lose the tie-break winner the contest");
+    const auto *c = cand(controller, loser);
+    failure.expect(c and c->terms.size() == 1 and c->terms[0].first == "pref" and c->terms[0].second == 3.f,
+                   "the candidate must carry its named term");
+    failure.expect(c and c->efe_score == 0.9f - 3.f, "the term is subtracted from the score");
+}
+void no_terms_unchanged(TestFailure &failure)
+{
+    // The objects session's controller (integ/dr1-c1) and the engine-v2.1 pins rely on this: with no term registered the
+    // score is BIT-IDENTICAL to gain − λ·dist (first selection: no hysteresis).
+    auto [graph, room_id] = create_graph_fixture();
+    rc::AffordanceManager a{"aff_a"}, b{"aff_b"}, controller;
+    failure.expect(a.publish_target(graph, room_id, 1.3f, -0.7f, 0.f, 0.37f) and b.publish_target(graph, room_id, 2.9f, 2.1f, 0.f, 1.13f),
+                   "publish failed");
+    const Eigen::Vector2f robot{0.21f, 0.43f};
+    (void)controller.select_target(graph, robot);
+    const auto *ca = cand(controller, "aff_a"), *cb = cand(controller, "aff_b");
+    const float lambda = 0.2f;
+    const float ea = 0.37f - lambda * (Eigen::Vector2f{1.3f, -0.7f} - robot).norm();
+    const float eb = 1.13f - lambda * (Eigen::Vector2f{2.9f, 2.1f} - robot).norm();
+    failure.expect(ca and cb and std::bit_cast<std::uint32_t>(ca->efe_score) == std::bit_cast<std::uint32_t>(ea)
+                   and std::bit_cast<std::uint32_t>(cb->efe_score) == std::bit_cast<std::uint32_t>(eb),
+                   "no terms: scores must be bit-identical to gain - lambda*dist");
+    failure.expect(ca and ca->terms.empty(), "no terms: none listed");
+}
+void term_cleared(TestFailure &failure)
+{
+    auto [graph, room_id] = create_graph_fixture();
+    rc::AffordanceManager a{"aff_a"}, b{"aff_b"}, controller;
+    failure.expect(a.publish_target(graph, room_id, 1.f, 1.f, 0.f, 0.9f) and b.publish_target(graph, room_id, 2.f, 2.f, 0.f, 0.9f),
+                   "publish failed");
+    const auto a_id = graph->get_node("aff_a")->id(), b_id = graph->get_node("aff_b")->id();
+    const std::string first = a_id < b_id ? "aff_a" : "aff_b";
+    controller.set_cost_term("pref", [first](DSR::DSRGraph &, const DSR::Node &n, const rc::AffordanceManager::Target &)
+                             { return n.name() == first ? 3.f : 0.f; });
+    controller.clear_cost_term("pref");
+    const auto sel = controller.select_target(graph);
+    failure.expect(sel.has_value() and sel->node_name == first, "a cleared term no longer counts (tie-break winner again)");
+}
+void room_key_of_target(TestFailure &failure)
+{
+    auto [graph, room_id] = create_graph_fixture();
+    auto room = graph->get_node(room_id);
+    graph->add_or_modify_attrib_local<room_id_att>(*room, std::uint64_t{3});
+    graph->update_node(*room);
+    rc::AffordanceManager a{"aff_a"};
+    failure.expect(a.publish_target(graph, room_id, 1.f, 1.f, 0.f, 0.9f), "publish failed");
+    const auto n = graph->get_node("aff_a");
+    failure.expect(n and rc::affordance::target_room_key(*graph, *n) == std::optional<std::uint64_t>(3),
+                   "the target's room key is the room_id of its room");
+    failure.expect(n and rc::affordance::target_doors(*graph, *n).empty(), "no door on the chain");
+}
+
 int main()
 {
     TestFailure failure;
@@ -623,6 +695,10 @@ int main()
         selector_release_every_filter_and_missing_node(failure);
         required_option_selects_its_pose_and_names_it_on_the_claim(failure);
         boxed_in_room_offer_is_selected_when_alone(failure);
+        cost_term_lowers_score(failure);
+        no_terms_unchanged(failure);
+        term_cleared(failure);
+        room_key_of_target(failure);
     }
     catch (const std::exception &e)
     {

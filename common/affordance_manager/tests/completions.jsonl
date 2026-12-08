@@ -1,0 +1,9 @@
+{"outcome":"satisfied","line":111,"fn":"void {anonymous}::test_multi_producer_claim_order(TestFailure&)","claimed_x":2.000,"claimed_y":2.000,"known":1}
+{"outcome":"satisfied","line":120,"fn":"void {anonymous}::test_multi_producer_claim_order(TestFailure&)","claimed_x":1.000,"claimed_y":1.000,"known":1}
+{"outcome":"satisfied","line":134,"fn":"void {anonymous}::test_republish_same_node_after_completion(TestFailure&)","claimed_x":1.000,"claimed_y":1.000,"known":1}
+{"outcome":"satisfied","line":193,"fn":"void {anonymous}::test_completion_event_is_consumed_once(TestFailure&)","claimed_x":1.000,"claimed_y":1.000,"known":1}
+{"outcome":"satisfied","line":266,"fn":"void {anonymous}::claim_observer_start_preempt_outcome(TestFailure&)","claimed_x":1.000,"claimed_y":1.000,"known":1}
+{"outcome":"satisfied","line":269,"fn":"void {anonymous}::claim_observer_start_preempt_outcome(TestFailure&)","claimed_x":1.000,"claimed_y":1.000,"known":0}
+{"outcome":"unreachable","line":276,"fn":"void {anonymous}::claim_observer_start_preempt_outcome(TestFailure&)","claimed_x":1.000,"claimed_y":1.000,"known":0}
+{"outcome":"unreachable","line":359,"fn":"void {anonymous}::hand_back_completes_the_named_claim(TestFailure&)","claimed_x":2.000,"claimed_y":1.000,"known":1}
+{"outcome":"satisfied","line":461,"fn":"void {anonymous}::complete_claim_checks_ownership(TestFailure&)","claimed_x":1.000,"claimed_y":1.000,"known":1}
