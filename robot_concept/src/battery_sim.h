@@ -96,8 +96,9 @@ inline double charge_power_w(const SimTruth& t, const Inputs& in) { return in.on
 class BatterySim
 {
 public:
-    explicit BatterySim(const SimTruth& t)
-        : t_(t), e_wh_(std::clamp(t.initial_soc, 0.0, 1.0) * t.capacity_wh) {}
+    // ttg_tau_s: time constant of the drain average that time-to-empty divides by (see reading()).
+    explicit BatterySim(const SimTruth& t, double ttg_tau_s = 300.0)
+        : t_(t), e_wh_(std::clamp(t.initial_soc, 0.0, 1.0) * t.capacity_wh), tau_s_(ttg_tau_s) {}
 
     // Advance by dt seconds with the inputs held constant. dt <= 0 is a no-op (a repeated or
     // out-of-order stamp, not elapsed time).
@@ -106,9 +107,18 @@ public:
         last_ = in;
         if (not (dt_s > 0.0))
             return;
-        const double net_w = charge_power_w(t_, in) - drain_power_w(t_, in);
+        const double pd    = drain_power_w(t_, in);
+        const double net_w = charge_power_w(t_, in) - pd;
         e_wh_ = std::clamp(e_wh_ + net_w * dt_s / 3600.0, 0.0, t_.capacity_wh);
+        // Exponential average of the drain, solved exactly for an input held over dt, so it too is
+        // independent of the sample rate. Starts at the first interval's drain, not at 0.
+        p_avg_w_ = p_avg_w_.has_value() and tau_s_ > 0.0
+                 ? pd + (*p_avg_w_ - pd) * std::exp(-dt_s / tau_s_)
+                 : pd;
     }
+
+    // The drain averaged over the last ~tau seconds; the instantaneous drain before any time elapsed.
+    double avg_drain_w() const { return p_avg_w_.value_or(drain_power_w(t_, last_)); }
 
     double energy_wh() const { return e_wh_; }
     double soc() const { return t_.capacity_wh > 0.0 ? e_wh_ / t_.capacity_wh : 0.0; }
@@ -124,7 +134,11 @@ public:
         r.voltage_v = static_cast<float>(v);
         r.current_a = v > 0.0 ? static_cast<float>((pd - pc) / v) : 0.f;
         r.drain_w   = static_cast<float>(pd);
-        r.ttg_s     = pd > 0.0 ? static_cast<float>(e_wh_ * 3600.0 / pd) : -1.f;
+        // Time to empty at the AVERAGE drain, not the instantaneous one: the instantaneous drain follows
+        // every CPU-load sample and every speed change, and dividing by it made a 10-hour estimate jump by
+        // an hour from one second to the next. drain_w stays instantaneous (the learner needs the raw value).
+        const double pa = avg_drain_w();
+        r.ttg_s     = pa > 0.0 ? static_cast<float>(e_wh_ * 3600.0 / pa) : -1.f;
         r.charging  = last_.on_pad;
         return r;
     }
@@ -132,6 +146,8 @@ public:
 private:
     SimTruth t_;
     double   e_wh_;
+    double   tau_s_;
+    std::optional<double> p_avg_w_;
     Inputs   last_{};
 };
 

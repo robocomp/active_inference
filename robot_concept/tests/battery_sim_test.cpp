@@ -5,6 +5,7 @@
 #include <clocale>
 #include <cmath>
 #include <cstdio>
+#include <tuple>
 
 using namespace rc::battery;
 static int fails = 0;
@@ -77,6 +78,32 @@ static void test_dt_invariance()
     CHECK(near(run(t, in, 1800, 10).energy_wh(), run(t, in, 1800, 50).energy_wh(), 1e-9));
 }
 
+// TTG divides by the AVERAGED drain: a load flipping every second (idle 40 W vs +20 cores = 120 W) must
+// give a steady time to empty, at the mean 80 W, and the same at 10 Hz and 50 Hz.
+static void test_ttg_uses_average_drain()
+{
+    const auto flip = [](double hz)
+    {
+        BatterySim b(truth(), 300.0);
+        Inputs idle, busy; busy.busy_cores = 20;
+        float lo = 1e9f, hi = -1e9f;
+        const int n = static_cast<int>(3600 * hz);
+        for (int i = 0; i < n; ++i)
+        {
+            b.step(1.0 / hz, (i / static_cast<int>(hz)) % 2 ? busy : idle);
+            if (i > n * 5 / 6) { const auto a = static_cast<float>(b.avg_drain_w()); lo = std::min(lo, a); hi = std::max(hi, a); }
+        }
+        return std::tuple{b, lo, hi};
+    };
+    const auto [b10, lo, hi] = flip(10);
+    const auto b50 = std::get<0>(flip(50));
+    CHECK(near(b10.avg_drain_w(), 80.0, 0.5));                 // mean of 40 and 120
+    CHECK((hi - lo) / hi < 0.01);                              // drain TTG divides by: < 1 % ripple (raw is ±50 %)
+    CHECK(near(b10.reading().ttg_s, b10.energy_wh() * 3600.0 / b10.avg_drain_w(), 1.0));
+    CHECK(near(b10.avg_drain_w(), b50.avg_drain_w(), 1e-6));   // sample-rate independent
+    CHECK(near(b10.reading().drain_w, 120.0, 1e-4) or near(b10.reading().drain_w, 40.0, 1e-4));   // battery_P raw
+}
+
 static void test_pad_geometry()
 {
     Pad p; p.x = 1; p.y = 2; p.yaw = 0.5; p.size_x = 0.6; p.size_y = 0.4;
@@ -127,6 +154,7 @@ int main()
     test_charging_on_pad();
     test_full_stays_full_empty_stays_empty();
     test_dt_invariance();
+    test_ttg_uses_average_drain();
     test_pad_geometry();
     test_source_uses_stamps_not_calls();
     test_proc_stat();
