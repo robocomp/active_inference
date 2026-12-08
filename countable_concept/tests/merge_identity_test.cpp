@@ -49,12 +49,14 @@ struct TestInst
     float chain_cov_xx = 0.0f, chain_cov_yy = 0.0f;
 };
 
-static TestInst inst(float cx, float cy, float w, float h, float yaw, float sigma, int frames)
+// yaw_sigma: the belief's yaw σ (rad). The chairs' logged RT-cov yaw σ is ~100° (1.75 rad): their orientation is unknown.
+static TestInst inst(float cx, float cy, float w, float h, float yaw, float sigma, int frames, float yaw_sigma = 1.75f)
 {
     TestInst t;
     t.model.s = {cx, cy, w, h, yaw};
     t.ai2_belief.S(0, 0) = sigma * sigma;
     t.ai2_belief.S(1, 1) = sigma * sigma;
+    t.ai2_belief.S(5, 5) = yaw_sigma * yaw_sigma;
     t.matched_frames = frames;
     return t;
 }
@@ -74,18 +76,18 @@ static trk::CoreParams chair_params()
 
 static constexpr float kRoom1Area = 60.4f;   // room_1's outline (RO3/GR5)
 
-static int merges(TestInst a, TestInst b, const std::vector<Eigen::Vector2f>& dets, const char* what)
+static int merges(TestInst a, TestInst b, const std::vector<Eigen::Vector2f>& dets, const char* what,
+                  const trk::CoreParams& p = chair_params(), float area = kRoom1Area)
 {
     {   // the comparison itself, for the record (the sweep below decides through the same function)
-        const trk::CoreParams p = chair_params();
         const auto o = rc::one_or_two({a.model.s.cx, a.model.s.cy}, trk::merge_cov(a, p), {b.model.s.cx, b.model.s.cy}, trk::merge_cov(b, p),
-                                      dets, p.detection_noise_m, kRoom1Area, p.prior_footprint_m, p.recall_log_prior_new);
+                                      dets, p.detection_noise_m, area, std::min(p.prior_footprint_m, p.prior_depth_m), p.recall_log_prior_new);
         std::printf("  %s: log odds(one:two) = beliefs %+.2f + look %+.2f = %+.2f, P(one) %.3f\n", what, o.log_belief, o.log_look,
                     o.log_odds, o.p_one);
     }
     std::unordered_map<std::uint64_t, TestInst> m{{1, a}, {2, b}};
     int n = 0;
-    trk::merge_sweep(m, dets, kRoom1Area, chair_params(), [&](std::uint64_t, std::uint64_t drop, float payload)
+    trk::merge_sweep(m, dets, area, p, [&](std::uint64_t, std::uint64_t drop, float payload)
     {
         std::printf("  %s: MERGE drop=%llu (payload %.3f)\n", what, static_cast<unsigned long long>(drop), payload);
         m.erase(drop);
@@ -137,6 +139,48 @@ static void part1()
         const TestInst A = inst(0.0f, 0.0f, 0.486f, 0.400f, 0.0f, 0.05f, 60);
         const TestInst B = inst(0.25f, 0.05f, 0.483f, 0.483f, 0.3f, 0.11f, 5);
         CHECK(merges(A, B, {{0.0f, 0.0f}, {0.22f, 0.05f}}, "1e one chair, mask split in two detections") == 1);
+    }
+}
+
+// Round 1 (review I2): ONE extended object whose two tracks sit on different parts of it must merge; the tracks are tight.
+static trk::CoreParams bed_params()
+{
+    trk::CoreParams p = chair_params();
+    p.concept_class = "bed";
+    p.detection_noise_m = 0.6f;     // bed_concept/etc/config.toml Tracker.DetectionNoiseM
+    p.prior_footprint_m = 1.75f;    // AI2PriorFootprintM (width)
+    p.prior_depth_m = 2.1f;         // AI2PriorDepthM (head to foot)
+    return p;
+}
+static trk::CoreParams hood_params()
+{
+    trk::CoreParams p = chair_params();
+    p.concept_class = "hood";
+    p.detection_noise_m = 0.35f;    // hood_concept/etc/countable.toml
+    p.prior_footprint_m = 0.90f;    // along the wall
+    p.prior_depth_m = 0.50f;        // out from the wall
+    return p;
+}
+static void part1_round1()
+{
+    // 1g: one chair at (0,0); two tracks on its two sides, 0.30 m apart, each σ 3 cm; one detection between them.
+    {
+        const TestInst A = inst(-0.15f, 0.0f, 0.30f, 0.40f, 0.0f, 0.03f, 60);
+        const TestInst B = inst(0.15f, 0.0f, 0.30f, 0.40f, 0.0f, 0.03f, 20);
+        CHECK(merges(A, B, {{0.0f, 0.02f}}, "1g one chair, tracks 0.30 m apart at sigma 3 cm") == 1);
+    }
+    // 1h: one bed (1.75 x 2.1 m, its long axis along y, yaw known to 5 deg); its head and foot halves as two tracks 1.0 m apart at
+    // σ 5 cm, each detected (a mask per half).
+    {
+        const TestInst A = inst(0.0f, -0.5f, 1.75f, 1.0f, 0.0f, 0.05f, 60, 0.09f);
+        const TestInst B = inst(0.0f, 0.5f, 1.75f, 1.0f, 0.0f, 0.05f, 20, 0.09f);
+        CHECK(merges(A, B, {{0.02f, -0.55f}, {-0.03f, 0.52f}}, "1h one bed, halves 1.0 m apart at sigma 5 cm", bed_params(), 31.8f) == 1);
+    }
+    // 1i: one hood (0.90 m along the wall = x, yaw known to 5 deg); two tracks 0.5 m apart along it at σ 5 cm, one detection.
+    {
+        const TestInst A = inst(-0.25f, 0.0f, 0.45f, 0.5f, 0.0f, 0.05f, 60, 0.09f);
+        const TestInst B = inst(0.25f, 0.0f, 0.45f, 0.5f, 0.0f, 0.05f, 20, 0.09f);
+        CHECK(merges(A, B, {{0.05f, 0.0f}}, "1i one hood, tracks 0.5 m apart at sigma 5 cm", hood_params()) == 1);
     }
 }
 
@@ -232,6 +276,7 @@ static void part2()
 int main()
 {
     part1();
+    part1_round1();
     part2();
     std::printf(g_fail == 0 ? "ALL PASSED\n" : "%d FAILED\n", g_fail);
     return g_fail == 0 ? 0 : 1;
