@@ -2814,7 +2814,7 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
         apb.sigma_arrival = rc::door::arrival_sigma(robot_pose_cov_in_room().value_or(Eigen::Matrix3f::Zero()),
                                                     0.5f * (apb.d_min + apb.d_max), pg.pose_sigma_floor_m);
         apb.needed_w = pg.robot_passage_width_m + pg.passage_margin_m;
-        apb.sigma_w = std::sqrt(std::max(0.0f, inst.ai2_belief.covariance_reported()(1, 1)));   // Task E: P(complete) marginalised over the width's reported σ
+        apb.sigma_w = std::sqrt(std::max(0.0f, inst.ai2_belief.covariance_reported()(1, 1)));   // Task E / DR3 r4: band AND P(complete) over the width nodes w, w ± √3σ_w
         apb.memory_s = pg.approach_refusal_memory_s;
         apb.footprint_r = 0.5f * pg.robot_passage_width_m + pg.passage_margin_m;
         apb.room = G ? rc::room::current_room_frame(*G) : std::string{};
@@ -2857,7 +2857,8 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
             inst.approach_claimed_valid = false;   // the claimed proposal was replaced and nobody claims the new one
         // VALUE (nats): the preference for being at the door (DoorAffordance.ValueApproach) times the chance the approach can
         // COMPLETE — p_complete_live: from where the localisation will put the robot AND under the door belief's REPORTED width σ
-        // (apb.sigma_w), so a poor estimate lowers it instead of withdrawing the offer. ★Task E: no longer × (1 − P(reach)).
+        // (apb.sigma_w, via approach_pose's width nodes — the published band below is their hull), so a poor estimate lowers it
+        // instead of withdrawing the offer. ★Task E: no longer × (1 − P(reach)).
         // That factor made the value vanish on arrival ("approaching a door you are already at is worth nothing") to stop a
         // complete→re-offer ping-pong in the OPEN contest — pragmatic offers are not in the open contest any more (they are
         // selected only when a passage names them) — and in a passage it would let the door's epistemic look (a few tenths of

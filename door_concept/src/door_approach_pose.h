@@ -38,9 +38,10 @@
 // standpoint closer than that puts the footprint in the doorway). A hand-back therefore SHORTENS the standoff along the
 // axis (the refused footprint is evidence about that stretch of axis) instead of shifting it. Far-to-near order with a
 // strictly-better replacement makes the LARGEST standoff win among equally good ones (an open door's plateau).
-// ★P(complete) IS A MIXTURE OVER THE DOOR'S STATE, as the contract's measurement is (InteractionState::p_reach =
-// P(open)·P(within reach) + P(shut)·P(in band)): a door believed open does not need the robot outside the leaf's arc, so a
-// standpoint nearer than the band's near edge can complete it; a door believed shut cannot. p_open = 0 is the old model.
+// ★P(complete) IS P(THE ARRIVAL TEST HOLDS) (DR3 rounds 3-4): the Φ mass of the predicted arrival range over the level set where the
+// contract's own measurement — door_reach_prob, the mixture P(open)·P(within reach) + P(shut)·P(in band), times P(facing)
+// (door_passability.h) — reaches the contract's level, averaged over the width's Gauss–Hermite nodes. The published band is the hull of
+// the same sets on the axis (approach_band), so the offer and the band vanish together.
 // ⚑ τ (DoorAffordance.ApproachRefusalMemoryS) is a model parameter — how long a blocked standpoint stays blocked — not
 // a gate: the evidence fades continuously and nothing switches.
 #pragma once
@@ -129,7 +130,7 @@ struct ApproachProblem
     float sigma = 0.1f;                 // NOMINAL σ (the pose σ floor): chooses the pose and sets the offer's AVAILABILITY
     float sigma_arrival = 0.1f;         // the LIVE arrival σ (arrival_sigma): only the offer's VALUE (p_complete_live)
     float needed_w = 0.7f;              // the body + margin the opening must show
-    float sigma_w = 0.0f;               // Task E: the belief's REPORTED σ of the aperture width (m): the PREDICTED P(complete) is marginalised over it
+    float sigma_w = 0.0f;               // Task E / DR3 r4: the belief's REPORTED σ of the width (m): band and P(complete) use its Gauss–Hermite nodes
     float memory_s = 60.0f;             // τ of a refusal's evidence
     float footprint_r = 0.35f;          // the robot's footprint radius
     float complete_at = kApproachCompleteProb;
@@ -204,29 +205,59 @@ struct ApproachChoice
 // σ 0.40, range σ 0.37) was offered at P(complete) 0.94, standoff 1.72, beside a published "completes nowhere" [1.00, 0.00], and the
 // controller gave up the passage (dr2acc_01 leg 3, cross_unreachable). Round 2 made it the contract's level set (round 1's hull of
 // the per-state intervals reached below d_min, into the leaf's arc). Returns {lo, hi}; lo > hi ({1, 0}) = nowhere on the axis.
+// ★DR3 round 4 (re-review round 3, ruling): Task E's width marginalisation, on BOTH sides. The width's reported σ_w is integrated by
+// 3-point Gauss–Hermite (nodes w, w ± √3σ_w; weights 2/3, 1/6, 1/6). The band is the hull over the nodes of their level sets and the
+// offer's P(complete) the node-weighted Φ mass over each node's own set, so P > 0 <=> some node's set is non-empty <=> the band is
+// non-empty, and the offer's best standoff (the widest set's) lies in it. The width only enters P(facing), so the node sets are nested
+// and none reaches the leaf's arc. The accepted cost: the band can hold standoffs where the NOMINAL-width arrival test does not hold
+// yet — the live σ_w shrinks as the robot approaches, which is what the approach is for (test_door_look_vs_approach §3).
+struct WidthNode { float w, weight; };
+[[nodiscard]] inline std::vector<WidthNode> width_nodes(const Aperture& ap, const ApproachProblem& pb)
+{
+    if (not (pb.sigma_w > 0.0f)) return {{ap.w, 1.0f}};
+    constexpr float kNode = 1.7320508f;   // √3
+    return {{ap.w, 2.0f / 3.0f}, {ap.w + kNode * pb.sigma_w, 1.0f / 6.0f}, {std::max(0.0f, ap.w - kNode * pb.sigma_w), 1.0f / 6.0f}};
+}
+
 [[nodiscard]] inline std::pair<float, float> approach_band(const Aperture& ap, const ApproachProblem& pb)
 {
-    return reach_level_set(ap, pb, ap.across_u() * (pb.side < 0.0f ? -1.0f : 1.0f), pb.sigma);
+    const Eigen::Vector2f axis = ap.across_u() * (pb.side < 0.0f ? -1.0f : 1.0f);
+    float lo = 1.0f, hi = 0.0f;
+    for (const auto& node : width_nodes(ap, pb))
+    {
+        Aperture a = ap;
+        a.w = node.w;
+        const auto [nlo, nhi] = reach_level_set(a, pb, axis, pb.sigma);
+        if (nlo > nhi) continue;
+        if (lo > hi) { lo = nlo; hi = nhi; }
+        else { lo = std::min(lo, nlo); hi = std::max(hi, nhi); }
+    }
+    return {lo, hi};
 }
 
 // P(the contract completes | the robot is sent to q) = P(the ARRIVAL TEST holds) (DR3 round 3, ruling R2-1): the robot's range at
-// arrival ~ N(|q − c|, σ_arr²), and the test holds where that range falls in the level set L(q's bearing, σ_meas), so
-//      P = Φ((hi − μ)/σ_arr) − Φ((lo − μ)/σ_arr),   0 when L is empty.
+// arrival ~ N(|q − c|, σ_arr²), and the test holds where that range falls in the level set L(q's bearing, σ_meas) at the width it will
+// be read at; that width is uncertain (σ_w), so the Φ mass is averaged over the width nodes (round 4):
+//      P = Σ_k weight_k · [Φ((hi_k − μ)/σ_arr) − Φ((lo_k − μ)/σ_arr)],   a node with an empty set contributes 0.
 // It replaces the per-state predictive mixture (Σ over open/shut of the Φ mass of each state's own interval), which stayed > 0 from
-// the open state's interval — standoffs inside the leaf's arc — where the band, read at the mixture, was empty: offered, then refused
-// by the controller as cross_unreachable. Now the offer's P goes to 0 exactly when the band is empty; no gate.
-// ⚠ Task E's marginalisation over the width's reported σ_w is DROPPED here: the arrival test reads door_reach_prob at the belief's
-// width, and the ruling asks for the same level set as the band (nominal width), so P(complete) > 0 <=> band non-empty holds exactly.
-// The offer no longer softens a width near the body's need into a gradual value (DR3 report, round 3).
+// the open state's interval — standoffs inside the leaf's arc — where the band was empty. Now P goes to 0 exactly when the band is
+// empty; no gate. σ_w = 0 is the single nominal evaluation.
 [[nodiscard]] inline float complete_prob_closed(const Aperture& ap, const ApproachProblem& pb, const Eigen::Vector2f& q,
                                                 float sigma_meas, float sigma_arr)
 {
     const Eigen::Vector2f d = q - ap.centre_xy();
-    const auto [lo, hi] = reach_level_set(ap, pb, d, sigma_meas);
-    if (lo > hi) return 0.0f;
     const float mu = d.norm(), sa = std::max(sigma_arr, 1e-3f);
     const auto Phi = [](float z) { return 0.5f * std::erfc(-z / std::numbers::sqrt2_v<float>); };
-    return std::clamp(Phi((hi - mu) / sa) - Phi((lo - mu) / sa), 0.0f, 1.0f);
+    float p = 0.0f;
+    for (const auto& node : width_nodes(ap, pb))
+    {
+        Aperture a = ap;
+        a.w = node.w;
+        const auto [lo, hi] = reach_level_set(a, pb, d, sigma_meas);
+        if (lo > hi) continue;
+        p += node.weight * (Phi((hi - mu) / sa) - Phi((lo - mu) / sa));
+    }
+    return std::clamp(p, 0.0f, 1.0f);
 }
 
 // The robot's position σ AT THE STANDPOINT from its localisation covariance (the room↔robot RT edge, (x, y, yaw) in the
