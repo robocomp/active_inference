@@ -646,6 +646,11 @@ public:
         //   leaf_depth_sd 0: the common wall + leaf offset, uniform (the old field, exactly).
         float leaf_depth_sd = 0.0f;
         float wall_depth_sd = 0.0f;   // σ_w (m): the door's wall's offset uncertainty in the sweep's frame (with leaf_depth_sd > 0)
+        // phi_field_loglik only, TESTS ONLY (PF3): the reference evaluation — every ray slab-tested against every leaf cell and
+        //   every room wall's offset marginal recomputed per (hypothesis, cell), i.e. without the two exact shortcuts (the reach
+        //   prefilter with its regrouped sum, and the per-cell wall-marginal cache). tests/test_door_phi_field_reach.cpp holds the two
+        //   equal: the per-ray counts bit for bit, the curves up to the order of the double additions.
+        bool exhaustive_leaf = false;
     };
     [[nodiscard]] std::vector<std::pair<float, float>>
     phi_field_likelihood(const rc::ai::LidarRays& rays, float phi_min, float phi_max, int nstep,

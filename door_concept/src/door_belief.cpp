@@ -1228,12 +1228,106 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
             fy[static_cast<std::size_t>(i)] = q.ey.x() * u.x() + q.ey.y() * u.y();
         }
     };
+    // ★PF3: WHICH RAYS CAN LEAF k MEET IN A BLOCK OF CELLS (2026-12-08). The cost of this function is KK x NN x M slab tests, and in
+    //  a cell most rays never come near the leaf: their density is the wall's (base[idx]). Over a block of nuisance cells (kBlockD
+    //  depth rows x kBlockL slide columns) leaf k's box moves by e_a = e0_a + depth (a·n) + lat (a·u_w) on each of its axes, so every
+    //  cell's box lies inside ONE box: half-widths + the half-range of that offset over the block's corner cells (affine ⇒ the
+    //  extremes are at corners), plus 1e-4 m of float rounding slack — a superset, never a model level. A ray that does not meet
+    //  that enclosing box from its origin forward (origin inside counts as meeting) meets the leaf in no cell of the block, so its
+    //  slab test is skipped and its density is base[idx], EXACTLY what the test would have returned (t_leaf = -1). The block size only trades the cost of the
+    //  bound (1/(kBlockD·kBlockL) of the exhaustive tests) against how tight it is.
+    constexpr int kBlockD = 4, kBlockL = 3;
+    const int BD = (dn + kBlockD - 1) / kBlockD, BL = (ln + kBlockL - 1) / kBlockL;
+    const auto block_of = [&](int k, int di, int li) -> std::size_t
+    { return ((static_cast<std::size_t>(k) * BD + static_cast<std::size_t>(di / kBlockD)) * BL + static_cast<std::size_t>(li / kBlockL)) * M; };
+    std::vector<std::uint8_t> reach(static_cast<std::size_t>(KK) * BD * BL * M, 1);
+    if (not nz.exhaustive_leaf)
+    {
+        constexpr float kSlack = 1e-4f;   // float rounding of the per-cell offsets (m); conservative
+        for (int k = 0; k < KK; ++k)
+        {
+            const LeafK& q = leaves[static_cast<std::size_t>(k)];
+            const Eigen::Vector2f d = q.c - o.head<2>();
+            const float ex0k = q.ex.dot(d), ey0k = q.ey.dot(d), ez0k = q.cz - o.z();
+            for (int bd = 0; bd < BD; ++bd)
+                for (int bl = 0; bl < BL; ++bl)
+                {
+                    const int d0 = bd * kBlockD, d1 = std::min(dn, d0 + kBlockD) - 1;
+                    const int l0 = bl * kBlockL, l1 = std::min(ln, l0 + kBlockL) - 1;
+                    const float dc[2] = {grid(d_lo, d_hi, dn, d0), grid(d_lo, d_hi, dn, d1)};
+                    const float lc[2] = {grid(nz.lat_lo, nz.lat_hi, ln, l0), grid(nz.lat_lo, nz.lat_hi, ln, l1)};
+                    float lo[2] = {std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
+                    float hi[2] = {std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest()};
+                    for (const float dd : dc)
+                        for (const float lv : lc)
+                        {
+                            const float vx = dd * q.exn + lv * q.exu, vy = dd * q.eyn + lv * q.eyu;
+                            lo[0] = std::min(lo[0], vx); hi[0] = std::max(hi[0], vx);
+                            lo[1] = std::min(lo[1], vy); hi[1] = std::max(hi[1], vy);
+                        }
+                    const float c[3] = {ex0k + 0.5f * (lo[0] + hi[0]), ey0k + 0.5f * (lo[1] + hi[1]), ez0k};
+                    const float h[3] = {q.half[0] + 0.5f * (hi[0] - lo[0]) + kSlack, q.half[1] + 0.5f * (hi[1] - lo[1]) + kSlack,
+                                        q.half[2] + kSlack};
+                    if (not (std::isfinite(c[0]) and std::isfinite(c[1]) and std::isfinite(c[2])
+                             and std::isfinite(h[0]) and std::isfinite(h[1]) and std::isfinite(h[2])))
+                        continue;   // cannot bound it: every ray stays a candidate (the exhaustive path)
+                    std::uint8_t* r = &reach[block_of(k, d0, l0)];
+                    for (int i = 0; i < M; ++i)
+                    {
+                        const Eigen::Vector3f& u = U[static_cast<std::size_t>(i)];
+                        const float f[3] = {q.ex.x() * u.x() + q.ex.y() * u.y(), q.ey.x() * u.x() + q.ey.y() * u.y(), u.z()};
+                        float tmin = 0.0f, tmax = std::numeric_limits<float>::max();
+                        bool meets = true;
+                        for (int a = 0; a < 3 and meets; ++a)
+                        {
+                            if (std::abs(f[a]) > 1e-6f)
+                            {
+                                float t1 = (c[a] - h[a]) / f[a], t2 = (c[a] + h[a]) / f[a];
+                                if (t1 > t2) std::swap(t1, t2);
+                                tmin = std::max(tmin, t1);
+                                tmax = std::min(tmax, t2);
+                                meets = tmin <= tmax;
+                            }
+                            else
+                                meets = std::abs(c[a]) <= h[a];   // parallel to the slab: inside it or never
+                        }
+                        r[i] = meets ? 1 : 0;
+                    }
+                }
+        }
+    }
+
+    // ★PF3: THE BLOCK'S CANDIDATE RAYS AS A LIST, and each cell's wall-only sum. A cell's log-likelihood is Σ_i of the ray terms;
+    //  a ray outside its block's reach contributes base[idx] under every leaf hypothesis, so the sum is the cell's base sum
+    //  (computed once per cell) plus, for the candidates only, (term − base) — 0 exactly where the slab test misses. Same
+    //  terms, regrouped: equal to the exhaustive sum up to the order of the double additions (~1e-13 of |Σ|, below the float the
+    //  curves are cast to; tests/test_door_phi_field_reach.cpp checks it against the reference path, exhaustive_leaf). Per (hypothesis, cell) the work
+    //  is now the candidates, not every ray.
+    const bool fast = not nz.exhaustive_leaf;
+    std::vector<std::uint32_t> cand_off, cand_idx;
+    if (fast)
+    {
+        const std::size_t nb = static_cast<std::size_t>(KK) * BD * BL;
+        cand_off.resize(nb + 1, 0);
+        cand_idx.reserve(reach.size() / 4);
+        for (std::size_t b = 0; b < nb; ++b)
+        {
+            cand_off[b] = static_cast<std::uint32_t>(cand_idx.size());
+            const std::uint8_t* r = &reach[b * M];
+            for (int i = 0; i < M; ++i)
+                if (r[i]) cand_idx.push_back(static_cast<std::uint32_t>(i));
+        }
+        cand_off[nb] = static_cast<std::uint32_t>(cand_idx.size());
+    }
+
     // Density of ray i under (k, di, li): the leaf's correction if it intercepts the ray before the wall,
     // otherwise the wall-with-a-hole density computed once above.
     const auto ray_term = [&](int k, int di, int li, int i, float depth, float lat) -> double
     {
         const LeafK& q = leaves[static_cast<std::size_t>(k)];
         const std::size_t si = static_cast<std::size_t>(i);
+        if (not reach[block_of(k, di, li) + si])   // PF3: leaf k cannot meet this ray in this block of cells
+            return base[static_cast<std::size_t>(di * ln + li) * M + si];
         const float e[3] = {ex0 + depth * q.exn + lat * q.exu,
                             ey0 + depth * q.eyn + lat * q.eyu,
                             ez0};
@@ -1342,23 +1436,96 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
                 }
     }
     std::vector<double> Cw(static_cast<std::size_t>(W) * G, 0.0);
+    // ★PF3: a wall whose rays the leaf intercepts NONE of in a cell has Cw = 0 there, so its offset marginal is the cell's own,
+    //  the same for every leaf hypothesis: L0[c][w], computed once per cell with the very expression below (S − 0.0 is S, bit for
+    //  bit), instead of 2·G exps per (hypothesis, cell, wall). Only the walls a leaf did touch are recomputed.
+    std::vector<double> L0(static_cast<std::size_t>(NN) * W, 0.0);
+    std::vector<std::uint8_t> touched(static_cast<std::size_t>(W), 0);
+    const auto wall_marginal = [&](std::size_t c, int w) -> double
+    {
+        double b = -std::numeric_limits<double>::infinity();
+        for (int m = 0; m < G; ++m)
+            b = std::max(b, logpi[static_cast<std::size_t>(m)] + S[(c * W + w) * G + m] - Cw[static_cast<std::size_t>(w) * G + m]);
+        double a = 0.0;
+        for (int m = 0; m < G; ++m)
+            a += std::exp(logpi[static_cast<std::size_t>(m)] + S[(c * W + w) * G + m] - Cw[static_cast<std::size_t>(w) * G + m] - b);
+        return b + std::log(a);
+    };
+    if (wall_nuisance and not nz.exhaustive_leaf)   // Cw is all zero here
+        for (int c = 0; c < NN; ++c)
+            for (int w = 0; w < W; ++w)
+                L0[static_cast<std::size_t>(c) * W + w] = wall_marginal(static_cast<std::size_t>(c), w);
     // One cell's frame log-likelihood: every ray, the room rays through their wall's offset marginal.
+    // PF3: each cell's wall-only sum over the rays it scores directly (every ray, less the room-wall rays when their offset is
+    //  marginalised: those enter through S / L0), in ray order.
+    std::vector<double> base_sum(fast ? static_cast<std::size_t>(NN) : 0, 0.0);
+    if (fast)
+        for (int c = 0; c < NN; ++c)
+        {
+            double a = 0.0;
+            const std::size_t o0 = static_cast<std::size_t>(c) * M;
+            for (int i = 0; i < M; ++i)
+                if (not wall_nuisance or not is_room[o0 + i]) a += base[o0 + i];
+            base_sum[static_cast<std::size_t>(c)] = a;
+        }
     const auto cell_loglik = [&](int k, int di, int li, float depth, float lat) -> double
     {
         double acc = 0.0;
+        const std::size_t c = static_cast<std::size_t>(di * ln + li);
+        // PF3: the cell's rows, hoisted (the same elements ray_term reads; the sum keeps its order)
+        const std::uint8_t* rb = &reach[block_of(k, di, li)];
+        const double* bc = &base[c * M];
+        if (fast)
+        {
+            const std::size_t b = block_of(k, di, li) / static_cast<std::size_t>(M);
+            const std::uint32_t* it = cand_idx.data() + cand_off[b];
+            const std::uint32_t* end = cand_idx.data() + cand_off[b + 1];
+            acc = base_sum[c];
+            if (not wall_nuisance)
+            {
+                for (; it != end; ++it)
+                    acc += ray_term(k, di, li, static_cast<int>(*it), depth, lat) - bc[*it];   // 0 where the leaf misses
+                return acc;
+            }
+            std::fill(Cw.begin(), Cw.end(), 0.0);
+            std::fill(touched.begin(), touched.end(), 0);
+            const LeafK& q = leaves[static_cast<std::size_t>(k)];
+            const std::uint8_t* ir = &is_room[c * M];
+            for (; it != end; ++it)
+            {
+                const std::size_t si = *it;
+                if (not ir[si]) { acc += ray_term(k, di, li, static_cast<int>(si), depth, lat) - bc[si]; continue; }
+                const std::size_t idx = c * M + si;
+                const float e[3] = {ex0 + depth * q.exn + lat * q.exu, ey0 + depth * q.eyn + lat * q.eyu, ez0};
+                const float f[3] = {fx[si], fy[si], U[si].z()};
+                const float t_leaf = slab(e, f, q.half);
+                if (t_leaf > 0.0f and t_leaf < t_wall_eff[idx])
+                {
+                    acc += log_density(t_leaf, t_ap_v[idx], Rr[si]);
+                    const int w = wall_slot[static_cast<std::size_t>(ray_wall[si])];
+                    for (int m = 0; m < G; ++m) Cw[static_cast<std::size_t>(w) * G + m] += LP[si * G + m];
+                    touched[static_cast<std::size_t>(w)] = 1;
+                }
+            }
+            for (int w = 0; w < W; ++w)
+                acc += touched[static_cast<std::size_t>(w)] ? wall_marginal(c, w) : L0[c * W + static_cast<std::size_t>(w)];
+            return acc;
+        }
         if (not wall_nuisance)
         {
             for (int i = 0; i < M; ++i)
-                acc += ray_term(k, di, li, i, depth, lat);
+                acc += rb[i] ? ray_term(k, di, li, i, depth, lat) : bc[i];
             return acc;
         }
         std::fill(Cw.begin(), Cw.end(), 0.0);
-        const std::size_t c = static_cast<std::size_t>(di * ln + li);
+        std::fill(touched.begin(), touched.end(), 0);
         const LeafK& q = leaves[static_cast<std::size_t>(k)];
+        const std::uint8_t* ir = &is_room[c * M];
         for (int i = 0; i < M; ++i)
         {
+            if (not ir[i]) { acc += rb[i] ? ray_term(k, di, li, i, depth, lat) : bc[i]; continue; }
+            if (not rb[i]) continue;   // PF3: no leaf here in this block (t_leaf = -1 below)
             const std::size_t idx = c * M + static_cast<std::size_t>(i);
-            if (not is_room[idx]) { acc += ray_term(k, di, li, i, depth, lat); continue; }
             const std::size_t si = static_cast<std::size_t>(i);
             const float e[3] = {ex0 + depth * q.exn + lat * q.exu, ey0 + depth * q.eyn + lat * q.eyu, ez0};
             const float f[3] = {fx[si], fy[si], U[si].z()};
@@ -1368,18 +1535,11 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
                 acc += log_density(t_leaf, t_ap_v[idx], Rr[si]);
                 const int w = wall_slot[static_cast<std::size_t>(ray_wall[si])];
                 for (int m = 0; m < G; ++m) Cw[static_cast<std::size_t>(w) * G + m] += LP[si * G + m];
+                touched[static_cast<std::size_t>(w)] = 1;
             }
         }
         for (int w = 0; w < W; ++w)
-        {
-            double b = -std::numeric_limits<double>::infinity();
-            for (int m = 0; m < G; ++m)
-                b = std::max(b, logpi[static_cast<std::size_t>(m)] + S[(c * W + w) * G + m] - Cw[static_cast<std::size_t>(w) * G + m]);
-            double a = 0.0;
-            for (int m = 0; m < G; ++m)
-                a += std::exp(logpi[static_cast<std::size_t>(m)] + S[(c * W + w) * G + m] - Cw[static_cast<std::size_t>(w) * G + m] - b);
-            acc += b + std::log(a);
-        }
+            acc += touched[static_cast<std::size_t>(w)] or nz.exhaustive_leaf ? wall_marginal(c, w) : L0[c * W + static_cast<std::size_t>(w)];
         return acc;
     };
 
