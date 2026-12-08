@@ -602,3 +602,12 @@ target_compile_options(countable_manifest_drift_test PRIVATE -O2)
 target_link_libraries(countable_manifest_drift_test PRIVATE Eigen3::Eigen)
 add_test(NAME countable_manifest_drift_test COMMAND countable_manifest_drift_test)
 set_tests_properties(countable_manifest_drift_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# RO1: a birth in a room whose recall state is UNKNOWN waits for ltom's statement; offers that arrive one cycle after the birth
+# would have happened are taken, no offers ever (a new room) is not a stall, an offer for another object does not capture.
+add_executable(recall_order_test recall_order_test.cpp ../src/countable_belief.cpp)
+target_include_directories(recall_order_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(recall_order_test PRIVATE -O2)
+target_link_libraries(recall_order_test PRIVATE Eigen3::Eigen)
+add_test(NAME recall_order_test COMMAND recall_order_test)
+set_tests_properties(recall_order_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
