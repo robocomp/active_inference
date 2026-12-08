@@ -76,6 +76,7 @@ QuotientChart = false       # C2v symmetry-quotient chart [s,a1,a2] (Stage 3): k
 LidarMeasuresOnGated = true  # camera attributes, LiDAR measures: persistent shared errors + mask-attributed LiDAR-only updates (spec docs/superpowers/specs/2026-11-15-lidar-measures-design.md §7c)
 LabelDumpEnabled = false      # measurement only (spec 7c.8 a0, plan Task 15b): true writes label_dump.csv next to ai2_log.csv; controller turns off afterwards
 LabelDumpMarginM = 0.6       # measurement only: dump region = select box grown by this many metres (far tail of eps_px); controller turns off afterwards
+ReplayDump = false            # diagnostic only (shared-engine plan rev 2, Task R1): true writes each persistent belief's seed + every update's complete input to etc/replay/<node>_<run>_<serial>.bin (~0.6 MB per bed update) for countable_concept/tests/build/replay
 MaskPixelErrorRate = 0.001     # eps_px (spec 7c.8 a0): camera mask pixel-error rate, measured for this class (owner-decided); required in (0, 1/2) with LidarMeasuresOnGated
 FloorSigmaM = 0.005           # the floor as a known surface in the beam foreign density p_f (spec 7c.8 rev 3.3.8): its sigma (m); required > 0 with LidarMeasuresOnGated
 DepthTiltStd = 0.020        # shared per-frame depth TILT prior std (m/rad) — the azimuth-odd mode that aliases into yaw
@@ -86,11 +87,12 @@ AI2ClutterScaleM = 0.12     # a point further than ~this from EVERY surface is e
 AI2PriorSizeStd = 0.30      # (legacy; the size prior is now split into footprint vs height below)
 # FOOTPRINT + HEIGHT prior: a standard toilet footprint ≈ 0.60×0.60 (TIGHT std → strong pull on w,h≡depth so a
 # partial front-only view can't float the unobserved depth); HEIGHT varies a lot (BROAD std → data-driven).
-AI2PriorFootprintM = 0.58   # toilet (Webots threerooms-piso); was 0.60 — mean of the w & h(depth) prior (m)
-AI2PriorFootprintStd = 0.08   # toilet (Webots threerooms-piso); was 0.08 — TIGHT → strong footprint prior (m); λ = 1/std²
-AI2PriorDepthM = 0.73   # toilet (Webots threerooms-piso): depth (local Y, front-to-back) mean; the footprint mean above is the width
-AI2PriorHeightM = 0.9   # toilet (Webots threerooms-piso); was 1.90 — mean of the H (vertical) STATIC anchor (m) — a standard tall toilet
-AI2PriorHeightStd = 0.15   # toilet (Webots threerooms-piso); was 0.30 — anchor std (m); λ = 1/std² stops the box TOP floating above the cloud (points on a side face never pull H down). Data still sets the LOWER bound (H ≥ cloud-top)
+AI2PriorFootprintM = 0.496   # PR1c: theta.w = the tank, mean of 6 sheets [docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md]; was 0.58 (Webots)
+AI2PriorFootprintStd = 0.0517   # PR1c: Student-t predictive sd, n=6 (NA close-coupled only); was 0.08
+AI2PriorDepthStd = 0.0453   # PR1c: Student-t predictive sd, n=7; was the footprint std
+AI2PriorDepthM = 0.713   # PR1c: tank back to bowl front, 7 sheets (bowl front from wall MINUS the tank gap, 5; + 2 Kohler lengths) [docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md]; was 0.73 (Webots)
+AI2PriorHeightM = 0.782   # PR1c: tank-lid height, mean of 7 sheets [docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md]; was 0.9 (Webots)
+AI2PriorHeightStd = 0.0348   # PR1c: Student-t predictive sd, n=7; was 0.15
 # DEPTH-OBSERVABILITY prior (front-only-view depth-collapse fix): depth (h) is identifiable only when the cloud spans
 # the depth extent (front AND back seen). A front-only view is a thin ly-slab; its many points still drag depth to the
 # 0.10 clamp (the size common-mode caps σ, not the mean). Extra depth precision applied ∝ (1 − observed_depth_extent /
@@ -120,7 +122,6 @@ SingletonInhibition = 1.0   # mutual-inhibition: a STRONGER toilet subtracts thi
 # Precision = marginal of a {flush, free-standing} mixture keyed on the back-to-wall gap ⇒ decays CONTINUOUSLY to 0
 # for a genuine mid-room toilet (no proximity gate). 0 = OFF.
 AI2WallPrecision = 400.0         # 1/m² at zero gap (back face → wall line)
-AI2WallParallelPrecision = 200.0 # back face parallel to the wall (width-axis · wall-normal → 0)
 AI2WallReachM = 0.25   # toilet (Webots threerooms-piso); was 0.15 — gap scale (m) over which the flush hypothesis loses its weight
 WallFlushPrior = 0.95   # toilet: P(stands against a wall) — a toilet's tank is plumbed into a wall. FURNITURE PRIOR (owner 2026-11-14): the concept
                         # holds it; was 0 (the fridge parent never assumed a wall), so front-only views felt no wall at all
@@ -188,12 +189,9 @@ AI2AgeNominalDtS = 0.1      # stale-belief aging: mask stream nominal period (s,
 AI2TruncGateFrac = 0.10     # skip the geometric update when >this fraction of the mask silhouette is on the image border (truncated → biased)
 # Static range weighting (motion-free): common-mode error grows with view distance so a far, vague mask
 # can confirm existence but NOT resolve pose/orientation (can't rotate a converged toilet). Continuous, no gate.
-AI2RangeNoiseLatPerM = 0.02 # lateral deprojection std growth (m per m of range) → feeds R + position common-mode
-AI2RangeNoiseYawPerM = 0.03 # yaw common-mode std growth (rad per m of range) → the binding term vs far-view rotation
-AI2RangeNoiseSizePerM = 0.08 # SIZE (w,h,H) common-mode std growth (m per m of range): the per-frame size info
-                             # SATURATES lower with range, so a distant/vague mask can't reshape or INFLATE a
-                             # converged toilet (freezes geometry afar; also caps the coverage grow-term). Raise
-                             # to freeze harder at range; the sibling of the lat/yaw range terms. 0 = off.
+AI2RangeNoiseLatPerM = 0.02 # lateral deprojection std growth (m per m of range) → feeds the per-point R (and the flag-off path's position common-mode)
+# AI2RangeNoiseYawPerM / AI2RangeNoiseSizePerM removed (shared-engine Task 5): the persistent path's camera shared error is
+# the constant AI2CommonMode* stds below; the range growth now only lives in the flag-off path, at the loader's defaults.
 AI2GnIters = 4              # Gauss-Newton iterations per frame
 # Per-frame SHARED-ERROR common-mode stds — the information-saturation FLOORS (CLAUDE.md "encode the effect as a
 # continuous covariance"): N correlated points from one frame cannot collapse Σ below these. LOAD-BEARING. They
@@ -216,10 +214,13 @@ ClassAltStdM = 1.0            # 'some other furniture' size std (m) per variable
 BirthHeightNoiseM = 0.05      # birth height noise sigma_z (m): robust cloud z-extent measures the object height with this std
 BirthHeightOutlierFrac = 0.05 # birth mask-bleed outlier fraction (person / wall above the object)
 AI2MotionRefMps = 0.60       # motion magnitude (m/s) at which a fully-peripheral frame is fully unreliable
-# Discrete confirm-only gate ("only update if the robot is still"): true ⇒ CONFIRM but do NOT move the geometry mean
+# Discrete confirm-only gate ("only update if the robot is still"): CONFIRM but do NOT move the geometry mean
 # (predict-only) when MOVING (ego lin/ang OR motion_dotd above its still-level) AND the mask is off-centre. A
 # well-centred mask (centroid radius ≤ AI2MovingUpdateCenterRadius) is trusted even while moving → still updates.
-AI2MotionConfirmOnly = true
+# BB2 (2026-12-07), THE SPLIT: the UPDATE keeps this gate and the MotionCm common-mode above (BASE, unchanged); BIRTH weighs a
+# moving frame continuously (the measured camera timing model, countable_motion.h; no cut-off). The gate's switch
+# AI2MotionConfirmOnly is refused: its inverse is Model.BB2ContinuousUpdate (default false; true = the measured timing model
+# on the update too, ledgered: over-confident on a fast spin).
 AI2StillLinMps = 0.05        # camera linear speed (m/s) below which the robot counts as "still"
 AI2StillAngRadps = 0.10      # camera angular speed (rad/s) below which the robot counts as "still"
 AI2StillDotd = 0.05          # per-mask ego-motion corruption speed (m/s) still-level
@@ -426,6 +427,8 @@ GateFallbackM = 0.50      # metric XY gate (m) before an instance has a usable c
 DetectionNoiseM = 0.35    # det-noise std R added to fit cov in the gate (S=P+R²I): covers the mask-centroid
                           # vs fitted-centre offset of a partially-viewed toilet (~0.2–0.5 m), else the
                           # overconfident fit rejects its own detection. Toilets are far apart → safe.
+# BirthModel = "base" (the default, the graded tree): the evidence below accrues to BirthFrames. "pmb" (countable_pmb.h, PMB1):
+# no count; the per-frame weight below is the mask's w there. See countable_config.h.
 # Evidence a mask must accumulate, while staying unexplained, before spawning a toilet. The unit is ONE
 # ideal observation: a perfect mask (confidence 1, untruncated, centred, within AI2PriorFootprint range) is worth
 # 1.0, and every real mask is worth less in proportion to its measured quality (see the birth-quality block in
@@ -440,6 +443,7 @@ DetectionNoiseM = 0.35    # det-noise std R added to fit cov in the gate (S=P+R�
 RecallPiMove = 0.05      # ltom recall: weight of "the remembered toilet was moved" (a GUESS - toilets almost never move; learned permanence replaces it in step 4). 1 = location says nothing
 RecallLogPriorNew = 0.0  # ltom recall: log prior of "a NEW toilet" vs one recalled candidate (0 = equal); the newborn takes a candidate only if it is the strict MAP
 BirthFrames = 8
+BirthModel = "base"   # base | pmb (PMB1 A/B; base until the live pilot proves pmb)
 # NO ADMISSION GATE (final review I1, 2026-11-14). The burst plausibility read as a decision (code default 0.35) is now a
 # two-sided HEIGHT gate on the class probability: a toilet taller or shorter than the class would be refused forever. The class
 # factor of existence (existence = occupancy x class) removes what its shape argues against, continuously; no gate
@@ -454,9 +458,10 @@ BirthFusionRadiusM = 0.50  # window (m) for the residual-mass sample under the d
 BirthMinSepM = 0.5   # toilet (Webots threerooms-piso); was 0.60 — a birth must be ≥ this (m) from every existing toilet (anti-duplicate)
 MergeOverlap = 0.05       # physical exclusion: collapse two instances whose oriented footprints overlap by
                           # ≥ this fraction of the smaller footprint (two toilets cannot share space). 0=off.
-BirthWidthM = 0.55   # toilet (Webots threerooms-piso); was 1.0 — default geometry for a toilet BORN from a mask (the fit refines from here)
-BirthDepthM = 0.65   # toilet (Webots threerooms-piso); was 0.6
-BirthHeightM = 0.55   # toilet (Webots threerooms-piso); was 0.75
+BirthWidthM = 0.496   # PR1c: = AI2PriorFootprintM (checked by countable_manifest_drift_test)
+BirthDepthM = 0.713   # PR1c: = AI2PriorDepthM
+BirthHeightM = 0.782   # PR1c: the CLASS-MEAN birth height (PMB class box, exclusion band, published height_m, RT z) = manifest [prior.height] mean_m; was 0.55 (Webots)
+SelectBandTopM = 0.93   # PR1c: LiDAR select-band top, a COMPUTE BAND at a CHOSEN coverage level (the 0.999 t-quantile of the H predictive, nu=6: 0.782 + 5.208*0.0284; 0.999 is a choice, not derived from n); the old 0.55 cut the tank. Checked by countable_manifest_drift_test
 # Ricoh-360 ATTENTION gate. A slice with depth_var>0 is a peripheral 360-RGB YOLO detection (dense ZED slices
 # have depth_var==0). It is bearing-only: it never births/associates/fits, it only raises attention
 # (process_ricoh_bearings) so the robot seeks a good ZED view.

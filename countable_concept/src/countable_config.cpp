@@ -6,7 +6,9 @@
  */
 
 #include "countable_config.h"
+#include "countable_belief.h"   // CountableEngineModel::kProportions (K2a-L)
 #include "countable_sections.h"   // rc::refuse_pre_countable_config
+#include "countable_pmb.h"   // rc::countable::pmb::rates_valid, load_detection_table (PMB1)
 #include "countable_config_error.h"   // rc::CountableConfigError — every refusal below throws it (main exits non-zero)
 
 #include "../../common/config_report/config_read.h"   // rc::cfg::Reader (SHARED)
@@ -14,11 +16,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <filesystem>
 #include <format>
 #include <print>
 
 #include "../../common/concept_manifest/concept_manifest.h"
 #include "../../common/concept_manifest/class_prior.h"   // rc::manifest (SHARED)
+#include "../../common/concept_manifest/wall_standoff.h"   // rc::manifest::wall_standoff (F1.4)
+#include "../../common/capture_clock/mask_detection_table.h"   // ET1: the measured detector ACF (one parser)
+#include "../../common/concept_manifest/permanence.h"      // rc::manifest::permanence (F1 round 6)
 #include <string>
 
 #include <genericworker.h>   // ConfigLoader
@@ -32,6 +38,7 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     // ── A config written for a pre-countable clone ([BedModel], [NightstandConcept], …) is refused before anything is
     // read: every key here is optional, so it would otherwise start on code defaults with every tuned value ignored.
     rc::refuse_pre_countable_config(cfg);
+    rc::refuse_retired_keys(cfg);      // WD3: keys whose term was removed (Model.AI2WallParallelPrecision, …)
     rc::refuse_bad_beam_config(cfg);   // eps_px in (0,1/2) and p0 c^2 > 1 when LidarMeasuresOnGated is on
 
     // ── Identity first: the object class is a run-time string (Concept.Class), and everything below that
@@ -68,6 +75,15 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     if (not rc::manifest::provenance_ok(manifest_path, out.concept_class))   // it has printed why
         throw CountableConfigError(std::format("{}: ★ the class manifest {} fails its provenance check — refusing to start\n",
                                                out.agent_name, manifest_path));
+    // WD3 (review M6): a manifest that still declares the retired wall-parallel precision is refused too, not silently ignored.
+    try
+    {
+        if (rc::manifest::parse_manifest(manifest_path).at_path("prior.attachment.parallel_precision"))
+            throw CountableConfigError(std::format("{}: the class manifest {} declares [prior.attachment] parallel_precision, a retired key (WD3: "
+                                                   "the wall-parallel yaw term was removed) — remove it\n", out.agent_name, manifest_path));
+    }
+    catch (const CountableConfigError&) { throw; }
+    catch (const std::exception&) {}   // an unreadable manifest is reported by the checks that need it
 
     const auto getf = [&](std::string_view k, float def, std::string_view what,
                           rc::cfg::Opts o = {}) { return reader.f(k, def, what, o); };
@@ -84,7 +100,7 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     out.K_stable                 = geti("Concept.KStable", 30,
             "consecutive converged cycles before model_stable");
     out.detection_alive_max_frames = geti("Concept.DetectionAliveMaxFrames", 40,
-            "cycles without a fresh mask before detection_alive=false");
+            "nominal periods (× AI2AgeNominalDtS = capture seconds, FX1) without a fresh mask before detection_alive=false");
     out.matched_frames_before_aging = geti("Concept.MatchedFramesBeforeAging", 5,
             "a barely-born belief (fewer matched frames than this) is NOT");
     out.central_region_frac      = getf("Concept.CentralRegionFrac", 0.25f,
@@ -135,6 +151,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "mean of the w & h(depth) prior (m)");
     out.ai2_prior_footprint_std = getf("Model.AI2PriorFootprintStd", 0.08f,
             "TIGHT → strong footprint prior (m)");
+    out.ai2_prior_depth_std     = getf("Model.AI2PriorDepthStd", -1.0f,
+            "depth (local Y) prior std (m) when the class declares its own ([prior.depth] std_m); <=0 = the footprint std");
     // The back panel (a bed's headboard) is a CLASS fact: it comes from the manifest's [prior.headboard], absent
     // for classes without one (nightstand, toilet) = a plain box. No config key.
     bool manifest_opened = false;
@@ -150,12 +168,75 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
         out.ai2_headboard_t_m = bp->thickness_m;
         std::print("[manifest] {} back panel: height {:.2f} m, thickness {:.2f} m\n", out.concept_class, bp->height_m, bp->thickness_m);
     }
-    try { out.shape_parts = rc::manifest::load_shape_parts(manifest_path); }
+    try
+    {
+        out.shape_parts = rc::manifest::load_shape_parts(manifest_path);
+        out.solid_parts = rc::manifest::load_solid_is_parts(manifest_path);
+        out.shape_proportions = rc::manifest::load_shape_proportions(manifest_path);
+        out.shape_symmetric = rc::manifest::load_shape_symmetry(manifest_path) == rc::manifest::Symmetry::c2v;
+        if (out.shape_proportions.size() > std::size_t(rc::CountableEngineModel::kProportions))
+            throw std::runtime_error(std::format("{}: {} [[shape.proportion]] declared; the countable engine carries {}", manifest_path,
+                                                 out.shape_proportions.size(), rc::CountableEngineModel::kProportions));
+    }
     catch (const std::exception& e)
     {
         throw CountableConfigError(std::format("{}: ★ {} — refusing to start\n", out.agent_name, e.what()));
     }
-    std::print("[manifest] {} shape: {} part(s)\n", out.concept_class, out.shape_parts.size());
+    std::print("[manifest] {} shape: {} part(s); the model's solid is {}{}\n", out.concept_class, out.shape_parts.size(),
+               out.solid_parts ? "the parts" : "the whole box (the parts are the carve's)",
+               out.shape_symmetric ? "; symmetry c2v (no front: the four yaw modes are one body)" : "");
+    try
+    {   // The permanence prior (F1 round 6): how often a real object of the class is moved — the volatility's hyperprior.
+        if (const auto pm = rc::manifest::permanence(manifest_path))
+        {
+            out.move_rate_per_day = pm->move_rate_per_day; out.move_scale_m = pm->move_scale_m; out.move_scale_rad = pm->move_scale_rad;
+            std::print("[manifest] {} permanence: {:.5f} moves/day, {:.2f} m, {:.2f} rad — {}\n", out.concept_class, pm->move_rate_per_day,
+                       pm->move_scale_m, pm->move_scale_rad, pm->source);
+        }
+        else
+            std::print("[manifest] {} declares no [prior.permanence] — q0 = 0 on the persistent path\n", out.concept_class);
+    }
+    catch (const std::exception& e)
+    {
+        throw CountableConfigError(std::format("{}: ★ {} — refusing to start\n", out.agent_name, e.what()));
+    }
+    try
+    {   // The wall stand-off (F1.4): a CLASS fact from typical real placement, no config key.
+        if (const auto so = rc::manifest::wall_standoff(manifest_path))
+        {
+            out.wall_standoff_m = so->mean_m;
+            out.wall_standoff_std_m = so->std_m;
+            std::print("[manifest] {} wall stand-off {:.3f} ± {:.3f} m — {}\n", out.concept_class, so->mean_m, so->std_m, so->source);
+        }
+        else
+            std::print("[manifest] {} declares no [prior.attachment] stand-off — the flush prior keeps its old form\n", out.concept_class);
+        out.placement_p_against_wall = rc::manifest::placement_p_against_wall(manifest_path);
+        if (out.placement_p_against_wall)
+            std::print("[manifest] {} placement mixture: P(against a wall) = {:.3f} — the birth seed is the mixture's MAP\n",
+                       out.concept_class, *out.placement_p_against_wall);
+    }
+    catch (const std::exception& e)
+    {
+        throw CountableConfigError(std::format("{}: ★ {} — refusing to start\n", out.agent_name, e.what()));
+    }
+    try
+    {   // Δ, the class's layer spread (shared-engine G4): a CLASS fact, no config key.
+        const auto ls = rc::manifest::layer_spread(manifest_path, 6);
+        if (ls.delta_m.empty())
+            std::print("[manifest] {} declares no [shape].layer_spread_m — the shape latent is ZERO (no layering)\n", out.concept_class);
+        else
+        {
+            std::ranges::copy(ls.delta_m, out.layer_spread_m.begin());
+            out.layer_spread_source = ls.source;
+            std::print("[manifest] {} layer spread Δ (cx, cy, H, w, h, yaw) = ({:.3f}, {:.3f}, {:.3f}, {:.3f}, {:.3f}, {:.3f}) — {}\n",
+                       out.concept_class, ls.delta_m[0], ls.delta_m[1], ls.delta_m[2], ls.delta_m[3], ls.delta_m[4],
+                       ls.delta_m[5], ls.source);
+        }
+    }
+    catch (const std::exception& e)
+    {
+        throw CountableConfigError(std::format("{}: ★ {} — refusing to start\n", out.agent_name, e.what()));
+    }
     {   // π_cls: a CLASS fact too. Absent ⇒ 0.8 (said so); present but outside the open (0,1) ⇒ refuse (logit is ±inf).
         const auto pl = rc::manifest::load_class_prior(manifest_path);
         if (pl)
@@ -205,8 +286,6 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "R inflation (σ per m) for points ABOVE the robust top — fades the");
     out.ai2_wall_precision          = getf("Model.AI2WallPrecision", 400.0f,
             "1/m² at zero gap (back face → wall)");
-    out.ai2_wall_parallel_precision = getf("Model.AI2WallParallelPrecision", 200.0f,
-            "back face parallel to the wall (width-axis · wall-normal → 0)");
     out.ai2_wall_reach_m            = getf("Model.AI2WallReachM", 0.15f,
             "gap scale over which the flush hypothesis loses its weight");
     out.ai2_door_clearance_gain     = getf("Model.AI2DoorClearanceGain", 3.0f,
@@ -228,7 +307,7 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     out.ai2_wall_explain_sigma_m    = getf("Model.AI2WallExplainSigmaM", 0.05f,
             "extra wall-plane std (m): room-polygon + localization slack (adds to WallRef σ)");
     out.ai2_wall_no_cross_precision = getf("Model.WallNoCrossPrecision", 2000.0f,
-            "1/m² per m of penetration past the wall (>> the flush precision); persistent path: on/off only, λ = 1/σ_wall²");
+            "1/m² per m of penetration past the wall (>> the flush precision); legacy path only (persistent: unused, see CW1 containment)");
     out.ai2_wall_no_cross_margin_m  = getf("Model.WallNoCrossMarginM", 0.0f,
             "interior offset (m) inside which the constraint activates");
     out.ai2_process_std_m    = getf("Model.AI2ProcessStdM", 0.005f,
@@ -255,22 +334,22 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "centroid radius (focal-norm) at which the off-axis periphery penalty → 1");
     out.ai2_motion_ref_mps        = getf("Model.AI2MotionRefMps", 0.60f,
             "motion magnitude (m/s) at which a fully-peripheral frame is fully unreliable");
-    out.ai2_motion_confirm_only   = getb("Model.AI2MotionConfirmOnly", true,
-            "Discrete confirm-only gate ('only update if the robot is still'): true ⇒ the fitter CONFIRMS but does NOT move the geometry mean (predict-only…");
+    out.bb2_continuous_update     = getb("Model.BB2ContinuousUpdate", false,
+            "BB2 round 3: true ⇒ moving frames update through the timing common-mode alone; false (default) ⇒ the old confirm-only gate on moving, off-centre frames (birth is continuous either way)");
     out.ai2_still_lin_mps         = getf("Model.AI2StillLinMps", 0.05f,
-            "camera linear speed (m/s) below which the robot counts as 'still'");
+            "camera linear speed (m/s) below which the robot counts as 'still' (update gate, BB2 split)");
     out.ai2_still_ang_radps       = getf("Model.AI2StillAngRadps", 0.10f,
-            "camera angular speed (rad/s) below which the robot counts as 'still'");
+            "camera angular speed (rad/s) below which the robot counts as 'still' (update gate, BB2 split)");
     out.ai2_still_dotd            = getf("Model.AI2StillDotd", 0.05f,
-            "per-mask ego-motion corruption speed (m/s) still-level");
+            "per-mask ego-motion corruption speed (m/s) still-level (update gate, BB2 split)");
     out.ai2_moving_update_center_radius = getf("Model.AI2MovingUpdateCenterRadius", 0.35f,
-            "mask centroid radius below which a moving update is still allowed");
+            "mask centroid radius below which a moving frame still updates (update gate, BB2 split)");
     out.ai2_range_noise_lat_per_m = getf("Model.AI2RangeNoiseLatPerM", 0.02f,
             "lateral deprojection std growth (m per m of range)");
     out.ai2_range_noise_yaw_per_m = getf("Model.AI2RangeNoiseYawPerM", 0.03f,
-            "yaw common-mode std growth (rad per m of range)");
+            "yaw common-mode std growth (rad per m of range); FLAG-OFF path only (shared-engine Task 5)");
     out.ai2_range_noise_size_per_m = getf("Model.AI2RangeNoiseSizePerM", 0.08f,
-            "SIZE (w,h,H) common-mode std growth (m per m of range): a distant");
+            "SIZE (w,h,H) common-mode std growth (m per m of range); FLAG-OFF path only (shared-engine Task 5)");
     out.ai2_trunc_gate_frac    = getf("Model.AI2TruncGateFrac", 0.10f,
             "mask can't reshape/inflate a converged bed (freezes geometry afar) THRESHOLD (truncation gate): skip the geometric update (predict only)…");
     out.ai2_gn_iters         = geti("Model.AI2GnIters", 4,
@@ -341,8 +420,69 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "Mixture weight of 'the remembered bed was moved' in the recall location likelihood (class prior; GUESS, beds almost never move)");
     out.recall_log_prior_new = getf("Tracker.RecallLogPriorNew", 0.0f,
             "Log prior of 'new bed' against one recalled candidate (0 = equal)");
+    // K2b: the consumers' channels the legacy chair agent published (defaults = the pre-K2b behaviour of every other class)
+    out.mesh_path = gets("Concept.MeshPath", "",
+            "display mesh (relative to the meshes root); empty = <cls>_concept/meshes/<cls>.obj (the class-folder convention)");
+    out.look_attrs = gets("Concept.LookAttrs", "table",
+            "typed attribute family of the controller's look contract: table (table_roi_*, table_detection_*) or chair "
+            "(chair_roi_*, chair_detection_*, chair_front_seen*)");
+    if (out.look_attrs != "table" and out.look_attrs != "chair")
+        throw CountableConfigError(std::format("{}: Concept.LookAttrs = \"{}\": not table or chair — refusing to start\n",
+                                               out.agent_name, out.look_attrs));
+    out.appearance_enabled = getb("Concept.AppearanceEnabled", false,
+            "colour belief from the assigned ZED masks → mesh_color_rgb, color_name, color_prob (display + names; never the fit)");
+    out.publish_exist_prob = getb("Concept.PublishExistProb", false, "publish obj_exist_prob = P(exists) = occupancy x class (always on with Tracker.BirthModel = pmb)");
+    out.thumbnails_enabled = getb("Concept.ThumbnailsEnabled", false,
+            "keep the best retina crop per viewing angle and publish them on the <class>_thumbs node (ltom)");
+    out.approach_enabled = getb("Concept.ApproachEnabled", true,
+            "offer the generic approach affordance aff_<name>_approach (owner 2026-12-08: the robot acts on an object only through an "
+            "affordance its own agent publishes; every countable class offers one). false = the comparison arm only");
+    out.approach_value = getf("Concept.ApproachValue", 0.3f,
+            "approach offer: the value a consumer ranks it on before the robot arrives (it falls to 0 on arrival, so an approach "
+            "already satisfied is worth nothing). The legacy chair's 0.3, a ranking weight (not measured)");
+    out.approach_arrival_m = getf("Concept.ApproachArrivalM", 0.25f,
+            "approach offer: distance (m) at which the robot counts as arrived = the controller's goal_threshold "
+            "(trajectory_controller), where the value halves");
+    out.approach_sigma_k = getf("Concept.ApproachSigmaK", 2.0f,
+            "approach stand-off margin: k sigmas of the object's + robot's position along the approach (2 = ~95 %, the figure "
+            "residual_concept PublishExtentSigmaK and the controller's sigma-padding use)");
+    out.epistemic_offer_enabled = getb("Concept.EpistemicOfferEnabled", true,
+            "false = no epistemic viewpoint offer (AuRo C3(b) comparison arm); the belief still updates from what is seen");
+    out.changed_object_enabled = getb("Concept.ChangedObjectEnabled", false,
+            "changed object: ghost existence at remembered spots + the same_as identity link on objects born new");
+    out.link_pi_move = getf("Tracker.LinkPiMove", 0.10f, "identity link: per-visit P(a remembered object was moved) (a GUESS)");
+    out.link_pi_gone = getf("Tracker.LinkPiGone", 0.10f, "identity link: per-visit P(a remembered object left the room) (a GUESS)");
+    out.link_lambda_new = getf("Tracker.LinkLambdaNew", 0.10f, "identity link: per-visit rate of a NEW object arriving (a GUESS)");
+    out.ghost_evidence_gain = getf("Tracker.GhostEvidenceGain", 0.15f,
+            "changed object: |dL| per look at a remembered spot's ghost (the legacy chair's Existence.EvidenceGain, ported unchanged)");
+    // BIRTH A/B (review fix round 1, owner: merge before the live pilot proves PMB). base = the classic tracker streak to
+    // Tracker.BirthFrames (the graded tree); pmb = existence with undetected objects (countable_pmb.h). Default base.
+    out.birth_model = gets("Tracker.BirthModel", "base", "birth: base (tracker streak to BirthFrames) | pmb (undetected intensity, node at r > 1/2)");
+    if (out.birth_model != "base" and out.birth_model != "pmb")
+        throw CountableConfigError(std::format("{}: ★ Tracker.BirthModel = \"{}\": base or pmb — refusing to start\n", out.agent_name, out.birth_model));
     out.tracker_birth_frames     = geti("Tracker.BirthFrames", 8,
-            "frames a mask must stay unexplained before spawning a bed");
+            "base birth only: frames a mask must stay unexplained before spawning an instance");
+    // ★The table's default location is INSTALL-relative (review N6): next to the binary, <exe>/../../common/concept_manifest/, so a
+    // pmb agent finds it whatever its cwd. A configured path is taken as given.
+    out.mask_pd_table_path = gets("Model.MaskDetectionTable", "",
+            "pmb birth only — the measured P_D-by-visibility table, ρ, residual clutter and class confusions (round 3; IN-SAMPLE); empty = next to the binary");
+    if (out.mask_pd_table_path.empty())
+    {
+        std::error_code ec;
+        const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+        out.mask_pd_table_path = (ec ? std::filesystem::path("..") : exe.parent_path() / ".." / "..")
+                                 / "common" / "concept_manifest" / "mask_pd_by_visibility.csv";
+    }
+    if (out.birth_model == "pmb")
+    {
+        std::string why;
+        const auto t = rc::countable::pmb::load_detection_table(out.mask_pd_table_path, out.concept_class, &why);
+        if (not t)
+            throw CountableConfigError(std::format("{}: ★ PMB birth needs the measured detection table: {} — refusing to start\n", out.agent_name, why));
+        if (not rc::countable::pmb::rates_valid(t->clutter_rate))
+            throw CountableConfigError(std::format("{}: ★ the detection table {} has no residual clutter rate for '{}' — refusing to start\n",
+                                                   out.agent_name, out.mask_pd_table_path, out.concept_class));
+    }
     out.birth_fusion             = getb("Tracker.BirthFusion", false,
             "FUSED BIRTH (EXPERIMENTAL, off by default): let residual-grid SURPRISE MASS under a detection accelerate its birth");
     out.birth_fusion_gain        = getf("Tracker.BirthFusionGain", 6.0f,
@@ -363,6 +503,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "");
     out.tracker_birth_height_m   = getf("Tracker.BirthHeightM", 0.75f,
             "");
+    out.lidar_select_top_m       = getf("Tracker.SelectBandTopM", -1.0f,
+            "LiDAR select-band top (a compute band at a chosen upper quantile of H); absent = BirthHeightM");
     // Birth fragment: keep the probation burst and admit the birth on it (see countable_config.h).
     out.birth_frag_enabled       = getb("Tracker.BirthFragment", true,
             "A candidate matures over tracker_birth_frames observations; until now every mask cloud seen on the way was discarded and the instance was seeded from…");
@@ -446,6 +588,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "camera attributes, LiDAR measures (spec 2026-11-15 lidar-measures §7c): persistent shared errors + class prior once, mask-attributed LiDAR-only updates on gated cycles");
     out.gn_trace                  = geti("Model.GnTrace", 0,
             "DIAGNOSTIC only, no model effect: 1 = write every persistent GN step to <AI2CsvPath stem>_gn_steps.csv and, on updates that end unconverged, a finite-difference check of each channel's gradient/curvature to <stem>_gn_fd.csv; 2 = the check on every update (slow)");
+    out.replay_dump               = getb("Model.ReplayDump", false,
+            "DIAGNOSTIC only, no model effect: with LidarMeasuresOnGated write each persistent belief's seed and every call that changes it (each update's complete frame, ~0.6 MB for a bed) to etc/replay/<node>_<run>_<serial>.bin; replay it offline with countable_concept/tests/build/replay");
     out.label_dump_enabled        = getb("Model.LabelDumpEnabled", false,
             "measurement only (spec 7c.8 a0): with LidarMeasuresOnGated write label_dump.csv, the camera label inputs of every Helios return in the select box");
     out.label_dump_margin_m       = getf("Model.LabelDumpMarginM", 0.0f,
@@ -481,6 +625,11 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     out.existence_verify_gain         = getf("Model.ExistenceVerifyGain", 5.0f,
             "epistemic gain (nats) a wants_verification bed gets, so the");
 
+    if (out.shape_symmetric)
+        if (const std::string v = symmetric_config_violation(out); not v.empty())
+            throw CountableConfigError(std::format("{}: ★ {} declares [shape] symmetry = \"c2v\" but {} — a term that is not invariant "
+                                                   "under the class's symmetry would tell its four yaw modes apart — refusing to start\n",
+                                                   out.agent_name, manifest_path, v));
     std::print("{}: configuration loaded (class '{}').\n", out.agent_name, out.concept_class);
     // Peripheral (ricoh) existence confirmation — see countable_config.h. OFF by default.
     out.ricoh_confirm_enabled        = getb("Concept.RicohConfirmEnabled", out.ricoh_confirm_enabled,
@@ -498,14 +647,31 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     // ★z_top is the AI2 HEIGHT PRIOR (1.90), NOT Tracker.BirthHeightM. Birth height is deliberately 0.75 —
     // below plaus_height_min so every real bed grows INTO its size — so it is the wrong number for a
     // class-level span. Getting that backwards would declare a body half the height of the object.
+    // The support is the manifest's (K1): floor_anchored keeps the span [0, H]; hangs takes the declared extent below the top
+    // (the hood), and every z-band the agent derives asks CountableBeliefParams::span() for it. Any other support is refused:
+    // this binary has no model for it, and running it as floor-anchored would be the clone defect the manifest exists to stop.
     {
-        const auto span = rc::manifest::adopt_span(manifest_path, out.concept_class,
-                                                  rc::manifest::Support::floor_anchored,
-                                                  out.ai2_prior_height_m, out.ai2_prior_height_m);
+        const auto g = rc::manifest::load_geometry(manifest_path, out.concept_class);
+        const auto support = g.valid ? g.support : rc::manifest::Support::floor_anchored;
+        if (support == rc::manifest::Support::hangs)
+        {
+            if (not (g.extent_m > 0.0f and g.extent_m < out.ai2_prior_height_m))
+                throw CountableConfigError(std::format("{}: ★ {} declares support = hangs with extent_m = {} — it must lie in (0, the "
+                                                       "height prior {}) — refusing to start\n", out.agent_name, manifest_path,
+                                                       g.extent_m, out.ai2_prior_height_m));
+            out.vertical_extent_m = g.extent_m;
+        }
+        else if (support != rc::manifest::Support::floor_anchored)
+            throw CountableConfigError(std::format("{}: ★ {} declares support = {} — countable_concept models floor_anchored and "
+                                                   "hangs only — refusing to start\n", out.agent_name, manifest_path,
+                                                   rc::manifest::support_name(support)));
+        const float extent = out.vertical_extent_m > 0.0f ? out.vertical_extent_m : out.ai2_prior_height_m;
+        const auto span = rc::manifest::adopt_span(manifest_path, out.concept_class, support,
+                                                  out.ai2_prior_height_m, extent);
         rc::manifest::Geometry decl;
         decl.support  = span.support;
         decl.z_top_m  = out.ai2_prior_height_m;
-        decl.extent_m = out.ai2_prior_height_m;
+        decl.extent_m = extent;
         decl.valid    = true;
         bool ok_bands = true;
         ok_bands &= rc::manifest::band_contains_body(out.concept_class + " ", "lidar_select",
@@ -516,7 +682,63 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             std::print("[manifest] {} ✓ every derived z-band contains the declared body\n", out.concept_class);
     }
 
+    {   // ET1 fix round 2 (N2): the mask detector's MEASURED within-cell autocorrelation by scene time, per class — what a look is
+        // worth (common/capture_clock). Loaded last: its nominal-look map is built for T₀ = nominal_period_s().
+        const std::string path = "../common/concept_manifest/mask_acf_by_time.csv";
+        std::string why;
+        const auto la = rc::capture::load_look_acf(path, out.concept_class, out.nominal_period_s(), &why);
+        if (not la)
+            throw CountableConfigError(std::format("{}: ★ {} — no measured mask-detector ACF ({}); the look spans of birth and removal have "
+                                                   "no time base; refusing to start\n", out.agent_name, path, why));
+        out.look_acf = la->acf;
+        std::print("[manifest] {} mask detector ACF: {}\n", out.concept_class, la->note);
+        // the counts in effective independent looks (fix round 3, I-a): reaching `count` nominal looks ⇔ reaching this N_eff
+        std::print("[manifest] {} N_eff*: BirthFrames {} = {:.3f}, ExistenceRemoveFrames {} = {:.3f}, MatchedFramesBeforeAging {} = {:.3f} "
+                   "independent looks (sup {:.3f})\n", out.concept_class, out.tracker_birth_frames, out.neff_of(out.tracker_birth_frames),
+                   out.existence_remove_frames, out.neff_of(float(out.existence_remove_frames)), out.matched_frames_before_aging,
+                   out.neff_of(float(out.matched_frames_before_aging)), out.look_acf.r_inf > 0.0 ? 1.0 / out.look_acf.r_inf : 0.0);
+        // FX1: the LiDAR and RGB-contour channels' OWN ACFs; a class a table does not measure borrows the mask ACF, loudly
+        const auto channel = [&](const char* name, const std::string& p) -> rc::capture::LookAcf
+        {
+            std::string w;
+            const auto c = rc::capture::load_look_acf(p, out.concept_class, out.nominal_period_s(), &w);
+            if (c and not c->acf.pooled)
+            {
+                std::print("[manifest] {} {} channel ACF (its own): {}\n", out.concept_class, name, c->note);
+                return c->acf;
+            }
+            std::print(stderr, "[manifest] {} ⚠⚠ the {} channel BORROWS THE MASK DETECTOR'S ACF: {} — its looks are weighed by the mask's "
+                       "persistence, not its own\n", out.concept_class, name,
+                       c ? std::string("this class is unmeasured in ") + p + " (every bin undefined)" : w);
+            return out.look_acf;
+        };
+        out.lidar_look_acf = channel("LiDAR carve", "../common/concept_manifest/lidar_acf_by_time.csv");
+        out.rgb_look_acf   = channel("RGB contour", "../common/concept_manifest/rgb_acf_by_time.csv");
+    }
     return out;
+}
+
+// The birth seed is part of this contract (F1 round 9 a): rc::birth_on_wall puts the +y face on a wall only for a class that
+// declares a flush prior or a stand-off, both refused below, and is false for every c2v class whatever it declares.
+std::string symmetric_config_violation(const CountableConfig& c)
+{
+    if (c.ai2_prior_depth_m > 0.0f and c.ai2_prior_depth_m != c.ai2_prior_footprint_m)
+        return std::format("Model.AI2PriorDepthM = {} differs from AI2PriorFootprintM = {}", c.ai2_prior_depth_m, c.ai2_prior_footprint_m);
+    if (c.ai2_prior_depth_std > 0.0f and c.ai2_prior_depth_std != c.ai2_prior_footprint_std)
+        return std::format("Model.AI2PriorDepthStd = {} differs from AI2PriorFootprintStd = {}", c.ai2_prior_depth_std,
+                           c.ai2_prior_footprint_std);
+    if (c.ai2_wall_flush_prior > 0.0f) return std::format("Model.WallFlushPrior = {} (the flush puts the +y face on a wall)", c.ai2_wall_flush_prior);
+    if (c.ai2_wall_precision > 0.0f)
+        return std::format("Model.AI2WallPrecision = {} (the wall flush / stand-off acts on the +y face)", c.ai2_wall_precision);
+    if (c.ai2_wall_no_cross_precision > 0.0f)
+        return std::format("Model.WallNoCrossPrecision = {} (the +y face may not cross the wall)", c.ai2_wall_no_cross_precision);
+    if (c.wall_standoff_std_m > 0.0f)
+        return std::format("[prior.attachment] standoff_std_m = {} (a stand-off of the back face)", c.wall_standoff_std_m);
+    if (c.class_fit_w_m != c.class_fit_h_m)
+        return std::format("[prior.class] fit_error_w_m = {} differs from fit_error_h_m = {}", c.class_fit_w_m, c.class_fit_h_m);
+    if (c.front_detect_enabled) return "Concept.FrontDetectEnabled = true (a front cue)";
+    if (c.thumbnails_enabled) return "Concept.ThumbnailsEnabled = true (thumbnails binned on the yaw)";
+    return {};
 }
 
 // ─── Concept-manifest cross-check (declarative-priors experiment, step 1½) ────────────────────────
@@ -530,15 +752,16 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
 // world fact, and one of them is wrong. A MISSING line means the manifest does not yet describe that prior.
 bool verify_countable_manifest(const CountableConfig& out, const std::string& path)
 {
-    ConfigLoader man;
-    try { man.load(path); }
-    catch (...) { std::print("[manifest] not loaded ({}) — cross-check skipped\n", path); return false; }
+    toml::table man;   // toml++, not ConfigLoader: the manifest carries arrays of tables (rc::manifest::parse_manifest)
+    try { man = rc::manifest::parse_manifest(path); }
+    catch (const std::exception& e) { std::print("[manifest] not loaded ({}) — cross-check skipped: {}\n", path, e.what()); return false; }
 
     int agree = 0, differ = 0, missing = 0;
     const auto chk = [&](const char* key, float live, const char* what) {
-        if (not man.exists(key)) { ++missing;
+        const auto v = man.at_path(key).value<double>();
+        if (not v) { ++missing;
             std::print("[manifest] MISSING  {:<42} live={:<10.4g} ({})\n", key, live, what); return; }
-        const float m = static_cast<float>(man.get<double>(key));
+        const float m = static_cast<float>(*v);
         const float tol = 1e-4f * std::max(1.0f, std::abs(live));
         if (std::abs(m - live) <= tol) { ++agree; }
         else { ++differ;
@@ -549,6 +772,8 @@ bool verify_countable_manifest(const CountableConfig& out, const std::string& pa
     chk("prior.footprint.std_m",               out.ai2_prior_footprint_std,    "footprint prior std");
     if (out.ai2_prior_depth_m > 0.0f)
         chk("prior.footprint.depth_mean_m",    out.ai2_prior_depth_m,          "footprint depth mean");
+    if (out.ai2_prior_depth_std > 0.0f)
+        chk("prior.footprint.depth_std_m",     out.ai2_prior_depth_std,        "footprint depth std");   // PR1c: one source for the depth spread too
     chk("prior.height.mean_m",                 out.ai2_prior_height_m,         "height anchor mean");
     chk("prior.height.std_m",                  out.ai2_prior_height_std,       "height anchor std");
     chk("prior.depth_observability.precision", out.ai2_depth_unobs_precision,  "depth-unobserved precision");
@@ -556,7 +781,7 @@ bool verify_countable_manifest(const CountableConfig& out, const std::string& pa
     chk("prior.top.precision",                 out.ai2_top_no_float_precision, "top no-float anchor");
     chk("prior.top.margin_m",                  out.ai2_top_no_float_margin_m,  "top anchor margin");
     chk("prior.attachment.precision",          out.ai2_wall_precision,         "wall flush");
-    chk("prior.attachment.parallel_precision", out.ai2_wall_parallel_precision,"wall parallel");
+    chk("prior.alignment.std_deg",             out.ai2_room_axis_std_deg,      "room-axis alignment std (deg; WD3: the only yaw prior relative to the room)");
     chk("prior.attachment.reach_m",            out.ai2_wall_reach_m,           "flush reach");
     chk("prior.attachment.no_cross_precision", out.ai2_wall_no_cross_precision,"wall no-cross");
     chk("prior.identity.aspect_scale",         out.plaus_aspect_scale,         "identity aspect");
@@ -573,6 +798,33 @@ bool verify_countable_manifest(const CountableConfig& out, const std::string& pa
                (differ == 0 and missing == 0) ? "reproduces the live config" : "does NOT yet reproduce the live config",
                agree, differ, missing);
     return differ == 0 and missing == 0;
+}
+
+int countable_size_prior_drift(const CountableConfig& out, const std::string& path)
+{
+    toml::table man;
+    try { man = rc::manifest::parse_manifest(path); }
+    catch (const std::exception& e) { std::print("[drift] cannot read {}: {}\n", path, e.what()); return 1; }
+    int bad = 0;
+    const auto chk = [&](const char* key, float live, const char* what) {
+        const auto v = man.at_path(key).value<double>();
+        if (not v) { ++bad; std::print("[drift] MISSING {} ({}, live {})\n", key, what, live); return; }
+        if (std::abs(static_cast<float>(*v) - live) > 1e-4f * std::max(1.0f, std::abs(live)))
+        { ++bad; std::print("[drift] DIFFERS {} ({}): manifest {} live {}\n", key, what, *v, live); }
+    };
+    const float dstd = out.ai2_prior_depth_std > 0.0f ? out.ai2_prior_depth_std : out.ai2_prior_footprint_std;
+    const float dm   = out.ai2_prior_depth_m > 0.0f ? out.ai2_prior_depth_m : out.ai2_prior_footprint_m;
+    chk("prior.footprint.mean_m",       out.ai2_prior_footprint_m,   "footprint mean");
+    chk("prior.footprint.std_m",        out.ai2_prior_footprint_std, "footprint std");
+    chk("prior.footprint.depth_mean_m", dm,                          "depth mean");
+    chk("prior.footprint.depth_std_m",  dstd,                        "depth std");
+    chk("prior.height.mean_m",          out.ai2_prior_height_m,      "height mean");
+    chk("prior.height.std_m",           out.ai2_prior_height_std,    "height std");
+    chk("prior.footprint.mean_m",       out.tracker_birth_width_m,   "Tracker.BirthWidthM = the footprint prior");
+    chk("prior.footprint.depth_mean_m", out.tracker_birth_depth_m,   "Tracker.BirthDepthM = the depth prior");
+    chk("prior.height.mean_m",          out.tracker_birth_height_m,  "Tracker.BirthHeightM = the class-mean birth height (PMB box, exclusion band, published height)");
+    chk("prior.height.band_top_m",      out.lidar_select_top_m,      "Tracker.SelectBandTopM = the select band top (a compute band, chosen 0.999 coverage)");
+    return bad;
 }
 
 }  // namespace rc

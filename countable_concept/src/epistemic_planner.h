@@ -15,6 +15,7 @@
 
 #include <array>
 #include <cmath>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,14 @@ struct EpistemicProposal
     float chosen_standoff_m = 0.0f;   // FACE-relative distance the proposal realises
     float chosen_p_detect   = 0.0f;   // P(detect) there — ~0 means we are proposing a blind spot
     float sensor_vfov_rad   = 0.0f;   // the vertical FoV actually used (0 ⇒ no proposal was made)
+    // What the winning standpoint PROMISES (nats): its raw gain given a look, before P(detect) and before the adequacy
+    // scaling — on the persistent path the engine's predicted θ-marginal entropy drop, the quantity <class>_delivered.csv
+    // logs per update (shared-engine G5, promise/delivery log).
+    float promised_nats     = 0.0f;
+    // G6: P(the body stands at the winning standpoint and turns in place there) ∈ [0, 1], from the shared standpoint oracle (K3).
+    // NOT in epistemic_gain: the step multiplies the PUBLISHED gain by it once, AFTER the verification floor, so a floor cannot
+    // re-offer a blocked standpoint.
+    float p_stand           = 1.0f;
 
     bool is_finite() const
     {
@@ -79,11 +88,18 @@ public:
     /// Each vertical face contributes the D-optimal expected entropy reduction on the belief's FULL covariance Σ:
     ///   raw(i) = ½·ln det( I₆ + Σ · ΔI(i) ),   ΔI(i) = Σₚ (1/Rᵢ) Jₚ Jₚᵀ  (belief.predicted_information)
     /// with Rᵢ = sigma_base² + (lat_rate·standoffᵢ)² — range-aware so far faces yield less information.
+    /// On the persistent path (Model.LidarMeasuresOnGated: the belief runs on the shared engine) raw(i) is instead the
+    /// engine's offer gain at face i's standpoint (CountableBelief::predicted_gain; spec shared-engine G5): the θ-marginal
+    /// entropy drop of a look from there under the same shared errors the update is capped by.
     ///
     /// That raw number is the information a detection WOULD yield; what selection needs is the information we
     /// EXPECT TO GET, so `rc::nbv` weights it by P(detect | framing) and places each face at its own stand-off.
     /// A low but finite gain is NOT withdrawn here; the controller's EFE selection simply won't pick it.
     ///
+    /// @param occupied   G6: residual's latched cells, priced by its published belief field (rc::standpoint::cells_from_xyz).
+    ///                   With the room polygon and the obstacles they give p_stand = P(the body stands and turns at an offered
+    ///                   standpoint), from the shared standpoint oracle the controller decides with (K3).
+    ///                   nullptr or no cell size ⇒ no belief, no veto.
     /// @param sensor     the camera's REAL FoVs (h = 2·atan(W/2fx), v = 2·atan(H/2fy)) and mount height above
     ///                   the floor datum. The VERTICAL channel is not optional for a bed: a 1.7 m box
     ///                   overflows the frame vertically at 1.2 m, where it still fills only a quarter of it
@@ -105,7 +121,9 @@ public:
     EpistemicProposal compute(const CountableBelief& belief, float lat_rate, float sigma_base,
                               const rc::nbv::Sensor& sensor = {},
                               const std::vector<Obstacle>& obstacles = {},
-                              const std::vector<Eigen::Vector2f>& room_polygon = {}) const;
+                              const std::vector<Eigen::Vector2f>& room_polygon = {},
+                              const std::optional<rc::ai::offer::OfferLidar>& offer_lidar = std::nullopt,
+                              const rc::OccupiedCells* occupied = nullptr) const;
 
     // The detector's operating envelope. The stand-off is the argmax of THIS, so the viewpoint we ask for is
     // the one where the detector is most likely to fire — the same model the removal channel weights absence by.
@@ -113,8 +131,27 @@ public:
     // [Agent] name for the log prefix (set once from the config by the worker).
     void set_agent_name(std::string n) { agent_name_ = std::move(n); }
 
+    /// The engine's offer gain (nats) for a look from ONE given standpoint (room frame pos, heading yaw), on the persistent
+    /// path: the same call compute() makes for each face (standpoint_gain), with the same sensor (+ this planner's detector
+    /// envelope), obstacles and Helios. At the proposal's own standpoint it equals promised_nats bit for bit. The P1 A/B/A
+    /// visit asks it at the scripted standpoints (SpecificWorker::serve_gain_queries).
+    float gain_at(const CountableBelief& belief, const Eigen::Vector2f& pos, float yaw,
+                  const rc::nbv::Sensor& sensor = {}, const std::vector<Obstacle>& obstacles = {},
+                  const std::optional<rc::ai::offer::OfferLidar>& offer_lidar = std::nullopt) const;
+
 private:
+    // The ONE per-standpoint evaluation both compute() (through raw_gain_from_standpoints, which casts to float the same way)
+    // and gain_at() use: PersistentEngine::predicted_gain, as float.
+    static float standpoint_gain(const CountableBelief& belief, const Eigen::Vector2f& pos, float yaw,
+                                 const rc::ai::offer::OfferSensors& cam)
+    { return static_cast<float>(belief.predicted_gain(rc::ai::offer::Standpoint{pos, yaw}, cam)); }
+    // The camera the planner scores with: the caller's FoVs and mount + this planner's detector envelope.
+    rc::nbv::Sensor with_envelope(const rc::nbv::Sensor& in) const { rc::nbv::Sensor s = in; s.env = det_env_; return s; }
+
     rc::detect::DetectorEnvelope det_env_{};
+    // G6: the shared standpoint oracle (K3). Reconfigured when residual's cell size changes; its world is re-rasterised only when
+    // the room, the obstacle boxes or residual's priced cells changed (bit-identical inputs skip, Oracle::set_world).
+    mutable rc::standpoint::Oracle stand_oracle_{};
     std::string                  agent_name_ = "countable_concept";
 };
 

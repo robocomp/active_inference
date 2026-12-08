@@ -31,13 +31,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <fstream>
 #include <print>
+#include <stdexcept>
 #include <vector>
 #include <string>
 #include <string_view>
 
-#include <genericworker.h>   // ConfigLoader
+#include <genericworker.h>   // ConfigLoader (resolve(), for the agents' etc/config)
+#include "manifest_toml.h"   // rc::manifest::parse_manifest (toml++; Qt-free)
 
 #include "back_panel.h"   // rc::manifest::load_back_panel (textual, Qt-free)
 #include "../config_report/config_read.h"   // rc::cfg::Reader / registry (SHARED)
@@ -137,14 +140,16 @@ struct Geometry
     }
 };
 
+// Whole-manifest reads go through rc::manifest::parse_manifest (manifest_toml.h): toml++, never ConfigLoader.
+
 // Load the [model.geometry] block. Missing file or missing block ⇒ valid = false, never a guess: an agent
 // that cannot read its manifest must fall back to its own defaults LOUDLY, not silently adopt zeros.
 inline Geometry load_geometry(const std::string& path, std::string_view concept_name = "")
 {
     Geometry g;
-    ConfigLoader m;
-    try { m.load(path); }
-    catch (...)
+    toml::table m;
+    try { m = parse_manifest(path); }
+    catch (const std::exception& e)
     {
         // ★NOT a benign note. This is the declarative layer being INERT: the agent silently keeps whatever
         // its template left behind, which for a clone is the template's geometry — the exact failure the
@@ -152,15 +157,18 @@ inline Geometry load_geometry(const std::string& path, std::string_view concept_
         // was written 2026-08-03 with a path relative to the SOURCE tree ("../../common/…", correct for
         // an #include from <agent>/src/) rather than to the agent's CWD ("../common/…", where it actually
         // runs), so it printed this line and skipped, every start, for a week. Same string, right in one
-        // place and wrong in the other, which is precisely why nobody looked twice.
+        // place and wrong in the other, which is precisely why nobody looked twice. The REASON is printed:
+        // the countable manifests failed here for a week on a parser limit, not a path (see parse_manifest).
         std::print("[manifest] ★★{} MANIFEST NOT LOADED ({}) — THE DECLARATIVE GEOMETRY IS INERT and the\n"
                    "[manifest]   agent is running on its own defaults, which for a CLONE are its template's.\n"
-                   "[manifest]   The path is relative to the agent's CWD, not to src/.\n",
-                   concept_name, path);
+                   "[manifest]   The path is relative to the agent's CWD, not to src/.\n"
+                   "[manifest]   reason: {}\n",
+                   concept_name, path, e.what());
         return g;
     }
-    const auto getf = [&](const char* k, float d) { return m.exists(k) ? static_cast<float>(m.get<double>(k)) : d; };
-    const auto gets = [&](const char* k) { return m.exists(k) ? m.get<std::string>(k) : std::string{}; };
+    const auto getf = [&](const char* k, float d)
+    { const auto v = m.at_path(k).value<double>(); return v ? static_cast<float>(*v) : d; };
+    const auto gets = [&](const char* k) { return m.at_path(k).value_or(std::string{}); };
 
     g.support  = support_from(gets("model.geometry.support"));
     g.z_top_m  = getf("model.geometry.z_top_m",  0.0f);

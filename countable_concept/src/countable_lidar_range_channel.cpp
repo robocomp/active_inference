@@ -26,8 +26,15 @@ namespace rc {
 // Birth-footprint select box (rotation-agnostic radius + floor-referenced z-band). See countable_lidar_range_channel.h.
 CountableLidarRangeChannel::SelectBox CountableLidarRangeChannel::select_box() const
 {
-    const auto b = countable_select_box(cfg_.tracker_birth_width_m, cfg_.tracker_birth_depth_m, cfg_.tracker_birth_height_m,
-                                        cfg_.lidar_select_margin_m);
+    // Floor-anchored: [0, birth height]. Hanging (the hood): the class body [H − e, H] at the height prior — the floor band
+    // would select the worktop and the hob under it and never the body (the hood_concept clone's disjoint band).
+    const rc::countable::VerticalSpan span{cfg_.vertical_extent_m};
+    const auto b = span.hangs()
+        ? countable_select_box(cfg_.tracker_birth_width_m, cfg_.tracker_birth_depth_m, cfg_.ai2_prior_height_m,
+                               cfg_.lidar_select_margin_m, span.z0(cfg_.ai2_prior_height_m))
+        : countable_select_box(cfg_.tracker_birth_width_m, cfg_.tracker_birth_depth_m,
+                               cfg_.lidar_select_top_m > 0.0f ? cfg_.lidar_select_top_m : cfg_.tracker_birth_height_m,
+                               cfg_.lidar_select_margin_m);
     return {b.radius_xy, b.z_lo, b.z_hi};
 }
 
@@ -170,6 +177,17 @@ void CountableLidarRangeChannel::feed_beam(CountableInstance& inst, CountableFra
     st.room.floor_z = 0.0;
     st.room.floor_sigma = cfg_.floor_sigma_m;
     st.room.walls = room_walls_;
+    // F1.4 (option A, mean-field): the staged wall is where the wall latent's current mean puts it, not the raw outline edge.
+    if (frame.wall.ok and frame.wall.edge >= 0 and static_cast<std::size_t>(frame.wall.edge) < st.room.walls.size())
+    {
+        // WD1: each end moved by the mean line's offset there (δ̄ + s·φ̄): a direction error turns the edge
+        const auto wm = inst.ai2_belief.wall_mean(frame.wall);
+        auto& e = st.room.walls[static_cast<std::size_t>(frame.wall.edge)];
+        const Eigen::Vector2d n = frame.wall.n.cast<double>();
+        e.a += double(wm.delta_at(e.a.cast<float>())) * n;
+        e.b += double(wm.delta_at(e.b.cast<float>())) * n;
+    }
+    st.room.neighbours = frame.foreign_boxes;   // G3: the other objects' published boxes are known surfaces of p_f too
     if (not beam_st_)
     {
         frame.beam = rc::ai::beam::BeamRays{};   // no beam density: the fitter did not build a BeamConfig (flag off)

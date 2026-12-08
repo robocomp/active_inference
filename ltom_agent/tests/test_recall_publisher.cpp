@@ -2,6 +2,7 @@
 // ltom_root.json. No fleet, no viewer.
 #include "../src/recall_publisher.h"
 #include "../../common/owned_nodes/owned_nodes.h"
+#include "../../common/recall_match/recall_resolved.h"
 
 #include <cmath>
 #include <memory>
@@ -228,6 +229,99 @@ static void test_never_touches_other_nodes(Fixture& f)
     CHECK(f.node("ltom_recall_77").has_value());
 }
 
+// RO1: ltom STATES that its offers for the room are on the graph, even when there are none, after them, and retracts the statement
+// when the room is left. A concept agent reads it with rc::recall_state_known (no ltom on the graph = nothing to wait for).
+static void set_presence(DSR::DSRGraph& G, const char* state)
+{
+    for (auto n : G.get_nodes_by_type("agent"))
+        if (n.name().starts_with("ltom_agent"))
+        {
+            G.add_or_modify_attrib_local<agent_presence_state_att>(n, std::string(state));
+            G.update_node(n);
+        }
+}
+static void test_statement_follows_the_offers(Fixture& f)
+{
+    const auto statement_room = [&]() -> std::optional<Id>
+    {
+        const auto n = f.node(std::string(rc::kRecallResolvedName));
+        if (not n) return std::nullopt;
+        for (const Id room : {f.room1, f.room2}) if (f.G->get_edge(room, n->id(), "RT")) return room;
+        return std::nullopt;
+    };
+    CHECK(not statement_room().has_value());
+    CHECK(rc::recall_state_known(*f.G, f.room1));                              // no ltom on the graph: nothing to wait for
+    add_node(*f.G, DSR::Node::create<agent_node_type>("ltom_agent 28"), f.root);
+    set_presence(*f.G, "Operating");
+    CHECK(not rc::recall_state_known(*f.G, f.room1));                          // ltom present, nothing said yet: UNKNOWN
+    f.pub->sync(f.room1, std::vector<ltom::Recall>{});
+    CHECK(statement_room() == f.room1);                                        // resolved-empty is a statement too
+    CHECK(rc::recall_state_known(*f.G, f.room1) and not rc::recall_state_known(*f.G, f.room2));
+    f.pub->sync(f.room1, std::vector{recall(kUid3, 1.0, 1.0, 0.0)});
+    CHECK(statement_room() == f.room1 and f.recall_count() == 1);              // one statement node, kept across syncs
+    int n_statements = 0;
+    for (const auto& n : f.G->get_nodes_by_type("metaconcept")) n_statements += n.name() == rc::kRecallResolvedName;
+    CHECK(n_statements == 1);
+    f.pub->sync(f.room2, std::vector{recall(kUid3, 1.0, 1.0, 0.0)});         // the room changes: the statement moves with the offers
+    CHECK(statement_room() == f.room2 and f.recall_count() == 1);
+    CHECK(rc::recall_state_known(*f.G, f.room2) and not rc::recall_state_known(*f.G, f.room1));
+    f.pub->sync(std::nullopt, {});
+    CHECK(not statement_room().has_value() and f.recall_count() == 0);
+    CHECK(not rc::recall_state_known(*f.G, f.room2));
+    f.pub->sync(f.room1, std::vector<ltom::Recall>{});
+    CHECK(rc::owned::remove_instance_nodes(*f.G, ltom::kStatementSpec) == 1);  // the stale sweep reaps it
+    CHECK(not statement_room().has_value());
+}
+
+// RO1 round 1 (I1/I2): ltom counts only while it is live: a Degraded or Waiting ltom (or a stale statement it left) is absent.
+static void test_dead_ltom_is_absent(Fixture& f)
+{
+    add_node(*f.G, DSR::Node::create<agent_node_type>("ltom_agent 28"), f.root);
+    set_presence(*f.G, "Operating");
+    f.pub->sync(f.room1, std::vector<ltom::Recall>{}, f.room1);
+    CHECK(rc::ltom_alive(*f.G) and rc::recall_state_known(*f.G, f.room1) and not rc::recall_state_known(*f.G, f.room2));
+    CHECK(rc::births_may_proceed(*f.G, f.room1, f.room1));
+    CHECK(not rc::births_may_proceed(*f.G, f.room2, f.room2));                 // room_2 is current and unstated: wait
+    set_presence(*f.G, "Degraded");
+    CHECK(not rc::ltom_alive(*f.G));
+    CHECK(rc::births_may_proceed(*f.G, f.room2, f.room2));                     // nothing to wait for, whatever the stale statement says
+    CHECK(rc::recall_state_known(*f.G, f.room2));
+    set_presence(*f.G, "Waiting");
+    CHECK(not rc::ltom_alive(*f.G) and rc::births_may_proceed(*f.G, f.room2, f.room2));
+    set_presence(*f.G, "Operating");
+    CHECK(not rc::births_may_proceed(*f.G, f.room2, f.room2));
+}
+
+// I3: the wait exists only where the offers will be read (latched room == current room) and ltom states every room it can be in.
+static void test_wait_is_bounded(Fixture& f)
+{
+    add_node(*f.G, DSR::Node::create<agent_node_type>("ltom_agent 28"), f.root);
+    set_presence(*f.G, "Operating");
+    CHECK(rc::births_may_proceed(*f.G, f.room2, f.room1));                     // latched != current: no candidate read, no wait
+    CHECK(rc::births_may_proceed(*f.G, f.room2, std::nullopt));                // no current room (a doorway): no wait
+    CHECK(rc::births_may_proceed(*f.G, 0, f.room1));
+    CHECK(not rc::births_may_proceed(*f.G, f.room1, f.room1));
+    // a proto room: no offers (recall_room is none) but ltom still STATES it, so the wait ends
+    f.G->insert_or_assign_edge(DSR::Edge::create<proto_edge_type>(f.room1, f.room1));
+    CHECK(not ltom::recall_room(*f.G, f.room1).has_value());
+    f.pub->sync(ltom::recall_room(*f.G, f.room1), std::vector<ltom::Recall>{}, f.room1);
+    CHECK(rc::births_may_proceed(*f.G, f.room1, f.room1));
+    CHECK(f.recall_count() == 0);
+    // a proto room never gets an offer even when one is wanted, yet it is stated
+    f.pub->sync(ltom::recall_room(*f.G, f.room1), std::vector{recall(kUid3, 1.0, 1.0, 0.0)}, f.room1);
+    CHECK(f.recall_count() == 0 and rc::births_may_proceed(*f.G, f.room1, f.room1));
+}
+
+// M1: an offer that failed to insert is no reason to vouch for the set.
+static void test_no_statement_when_an_offer_failed(Fixture& f)
+{
+    add_node(*f.G, DSR::Node::create<agent_node_type>("ltom_agent 28"), f.root);
+    set_presence(*f.G, "Operating");
+    const Id ghost_room = 999999999;                                          // no such node: the insert fails
+    f.pub->sync(ghost_room, std::vector{recall(kUid3, 1.0, 1.0, 0.0)}, ghost_room);
+    CHECK(not f.node(std::string(rc::kRecallResolvedName)).has_value());
+}
+
 int main()
 {
     const auto run = [](const char* name, void (*fn)(Fixture&))
@@ -247,5 +341,9 @@ int main()
     run("test_sync_cleans_leftover_from_previous_run", test_sync_cleans_leftover_from_previous_run);
     run("test_proto_room_offers_nothing", test_proto_room_offers_nothing);
     run("test_never_touches_other_nodes", test_never_touches_other_nodes);
+    run("test_statement_follows_the_offers", test_statement_follows_the_offers);
+    run("test_dead_ltom_is_absent", test_dead_ltom_is_absent);
+    run("test_wait_is_bounded", test_wait_is_bounded);
+    run("test_no_statement_when_an_offer_failed", test_no_statement_when_an_offer_failed);
     return failures ? 1 : 0;
 }

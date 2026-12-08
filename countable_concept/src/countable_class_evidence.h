@@ -121,6 +121,17 @@ inline float robust_z_extent(const std::vector<Eigen::Vector3f>& pts)      // q0
     return q(0.97) - q(0.03);
 }
 
+// The robust TOP of a cloud (q0.97 of z): a HANGING class's birth height. Its mask spans the canopy, not floor→top, so its
+// z-extent measures the class's fixed vertical extent and says nothing about H; the top above the floor is what the H prior
+// (the top above the floor, θ's H) scores.
+inline float robust_z_top(const std::vector<Eigen::Vector3f>& pts)
+{
+    if (pts.empty()) return 0.0f;
+    std::vector<float> z; z.reserve(pts.size());
+    for (const auto& p : pts) z.push_back(p.z());
+    std::ranges::sort(z);
+    return z[size_t(std::lround(0.97 * double(z.size() - 1)))];
+}
 inline float class_probability(float L) { return 1.0f / (1.0f + std::exp(-L)); }
 inline float logit(float p) { return std::log(p / (1.0f - p)); }
 
@@ -154,12 +165,13 @@ inline std::vector<ClassStep> class_factor_step(const std::vector<float>& lambda
 // the SAME RemovalPolicy as the occupancy debounce. Returns "remove".
 inline bool apply_class_step(rc::exist::ExistenceBelief& class_belief, rc::exist::RemovalDebounce& class_debounce,
                              float& class_lambda, bool measured, bool warm, float lambda, const ClassStep& step,
-                             const rc::exist::RemovalPolicy& policy)
+                             const rc::exist::RemovalPolicy& policy, float span = 1.0f)
 {
     if (not measured) return false;
     class_lambda = lambda;
     class_belief.set(step.L_cls);
-    return rc::exist::decide_removal(class_belief, class_debounce, policy, (warm and step.argued_against) ? 1.0f : 0.0f).remove;
+    // span (ET1): the measured look's worth in nominal looks (elapsed time / T₀), so the debounce is looking time, not cycles
+    return rc::exist::decide_removal(class_belief, class_debounce, policy, (warm and step.argued_against) ? 1.0f : 0.0f, span).remove;
 }
 
 // p(exists) = p(occupied) · p(is this class): the two factors are independent questions about one object.

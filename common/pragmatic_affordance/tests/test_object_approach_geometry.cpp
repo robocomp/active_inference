@@ -123,12 +123,23 @@ int main()
         CHECK(fits_in_room(V{0.5f, 3}, ell, 0.4f));
     }
 
-    // ── a front is KNOWN when the yaw is surely on the right side: 2σ inside ±45° (sides are 90° apart) ─────────
+    // ── P(side is the front) under the yaw posterior: sums to 1, tight → the front, flat → ¼ each, continuous in σ ──────
     {
-        CHECK(front_known(0.10f));
-        CHECK(front_known(pi / 8 - 0.01f));
-        CHECK(not front_known(pi / 8 + 0.01f));   // 2σ past 45°: "front" could be a side
-        CHECK(not front_known(std::numeric_limits<float>::quiet_NaN()));
+        const auto tight = front_probabilities(0.02f);
+        CHECK(tight[0] > 0.999f and tight[1] < 1e-3f and tight[2] < 1e-3f);
+        const auto flat = front_probabilities(50.0f);
+        for (const float p : flat) CHECK(std::abs(p - 0.25f) < 1e-3f);
+        CHECK(front_probabilities(0.0f)[0] == 1.0f);                         // σ = 0: exact, no floor
+        CHECK(std::abs(front_probabilities(std::numeric_limits<float>::quiet_NaN())[2] - 0.25f) < 1e-6f);   // no information
+        float prev = 1.0f;
+        for (float s = 0.01f; s < 3.0f; s += 0.01f)
+        {
+            const auto p = front_probabilities(s);
+            CHECK(std::abs(p[0] + p[1] + p[2] + p[3] - 1.0f) < 1e-4f);
+            CHECK(p[0] <= prev + 1e-5f and std::abs(p[0] - prev) < 0.05f);   // monotone, no jump (0.01 rad steps)
+            CHECK(std::abs(p[1] - p[3]) < 1e-5f);                            // symmetric about the front
+            prev = p[0];
+        }
     }
 
     // ── the value falls as the robot arrives (the door's ping-pong lesson) ───────────────────────────────────────

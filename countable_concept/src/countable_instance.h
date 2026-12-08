@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -19,12 +20,21 @@
 
 #include "countable_model.h"        // CountableModel / CountableState
 #include "countable_belief.h"       // AI2 full-covariance belief (COUNTABLE.md)
+#include "countable_elapsed.h"      // ET1: belief clock + evidence span
 #include "countable_beam_staging.h" // rc::BeamLog (lidar-measures §7c.8 a0)
 #include "countable_viewpoint.h"    // rc::ViewpointPath (lidar-measures §7c.2: ρ from odometry)
 #include "countable_class_evidence.h"   // class factor + existence_product
+#include "epistemic_planner.h"          // rc::EpistemicProposal (the held offer)
+#include "../../common/epistemic_step/offer_cache.h"   // rc::epistemic::OfferCache
 #include "../../common/object_affordance/object_affordance.h"   // rc::ObjectAffordance (SHARED)
+#include "../../common/pragmatic_affordance/object_approach.h"   // rc::pragmatic::ObjectApproach (SHARED; K2b, Concept.ApproachEnabled)
+#include "../../common/appearance_belief/appearance_belief.h"     // per-instance colour (K2b, Concept.AppearanceEnabled; DISPLAY + names only)
+#include "../../common/thumbs/thumb_select.h"                     // rc::thumbs::ThumbSet (K2b, Concept.ThumbnailsEnabled)
+#include <chrono>
 #include "../../common/existence_belief/existence_belief.h"
 #include "../../common/exclusion/exclusion.h"        // rc::exclusion::Seniority (SHARED)   // per-instance existence log-odds (removal)
+
+namespace rc::replay { class Writer; }   // countable_replay.h (Model.ReplayDump)
 
 namespace rc {
 
@@ -44,14 +54,18 @@ struct CountableInstance
     // the first cycle; its result is written back into `model` so downstream publish/viewer code is unchanged.
     CountableBelief ai2_belief;
     bool        ai2_initialized = false;
+    // Model.ReplayDump (countable_replay.h): this belief's replay stream since its birth; null when the dump is off.
+    std::shared_ptr<rc::replay::Writer> replay;
 
     // ── Per-frame mask corruption / range (from the selected mask slice) ──────────────────────────
-    // motion_var inflates the observation precision R (downweight); trunc_frac gates the update (truncated →
-    // biased mask); dotd is the motion-corruption speed, kept for diagnostics (see MASK_MOTION_CORRUPTION.md).
+    // motion_var is the retina's per-mask blur + timing-jitter variance: it inflates per-point R on the DEFAULT path (BASE); the
+    // flagged continuous path (Model.BB2ContinuousUpdate) leaves it out of R (the timing is the fitter's measured common-mode).
+    // trunc_frac gates the update (truncated → biased mask); dotd is the motion-corruption speed (motion_magnitude, the gate).
     float last_motion_var      = 0.0f;
     float last_motion_dotd     = 0.0f;
     float last_trunc_frac      = 0.0f;
     float last_centroid_radius = 0.0f;
+    Eigen::Vector3f last_centroid_room = Eigen::Vector3f::Zero();   // the mask centroid (room frame): the timing model's lever
     float last_range           = 0.0f;   // mean camera→mask depth Z (m), this frame — static range weighting
     // Depth-uncertainty of the mask (common/depth_projection): σ_range² (m²) added to R, sibling to
     // last_motion_var. 0 for dense-depth zed masks; the scored range variance for lidar-depth ricoh masks.
@@ -71,8 +85,11 @@ struct CountableInstance
 
     // ── Camera attributes, LiDAR measures (Model.LidarMeasuresOnGated; spec 2026-11-15 lidar-measures §7c.2). Read and
     //    written only when the flag is on. ───────────────────────────────────────────────────────────────────────────
-    // Odometry path of each sensor about this object since its channel last updated the instance (ρ_cam, ρ_L).
-    rc::ViewpointPath path_cam, path_L;
+    // F1 (task-F1): the sensors' viewpoints about this object at the last accepted update and the latents' anchors (ρ_cam, ρ_L
+    // from the SEPARATION of views, rc::ai::view::ViewState), and the odometry displacement since that update that will advance
+    // them (integrable steps only: a stretch the odometry cannot integrate moves no viewpoint — fails closed, ρ → 1).
+    rc::ViewState   view;
+    Eigen::Vector2f view_dr = Eigen::Vector2f::Zero();
     // The localiser's correction since the chain latent's last update (robot body centre, room frame): ρ_chain =
     // exp(−½cᵀΣ⁻¹c), c = rc::chain_correction(chain). Fails closed on a stretch whose odometry cannot be integrated.
     rc::ChainTracker chain;
@@ -105,12 +122,26 @@ struct CountableInstance
 
     // ── Convergence / association bookkeeping ─────────────────────────────────────────────────────
     int  matched_frames        = 0;   // frames with fresh sensing data
-    int  frames_converged      = 0;   // consecutive frames with |Δstate| < state_eps
+    float frames_converged     = 0.0f;   // settled time with |Δstate| < state_eps, in nominal periods (ET1; was consecutive frames)
     int  last_masks_frame_seen = -1;  // last masks packet frame consumed
     std::uint64_t last_mask_timestamp_ms = 0;  // capture stamp of the last consumed mask (chain-cov pinning)
-    // Wall-clock (agent's own steady clock) of the last belief touch — measured on EVERY inference cycle, not
-    // just fresh ones — so a stale cycle can inflate Σ by the real elapsed time (measurement-age → covariance).
-    std::chrono::steady_clock::time_point last_belief_touch{};
+    // ET1 (one clock): the belief's clock on CAPTURE time (countable_elapsed.h) — the instant its predict has covered up to; fresh
+    // captures and stale aging (by the scene's latest capture) both move it, so no interval is counted twice.
+    rc::BeliefClock belief_clock;
+    // ET1: matched_frames re-expressed as evidence — the nominal looks (Σ look span, once per capture) that updated this belief.
+    float matched_looks = 0.0f;
+    std::uint64_t matched_looks_stamp_ms = 0;   // the capture last counted into matched_looks
+    // ET1 fix round 2: this instance's looks, ONE history per channel (N1), each worth the N_eff it raises under the measured
+    // detector ACF (rc::capture::LookHistory): the fresh captures assigned to it (matched_looks, the class debounce), and the
+    // existence channels — the mask silhouette, the RGB/depth contour, the LiDAR carve — each on its own capture stamps.
+    rc::capture::LookHistory fit_looks, ex_mask_looks, ex_rgb_looks, ex_lidar_looks;
+    // FX2: the fit's LiDAR beam channel's own history (the Helios sweeps that reached this belief), and each fit channel's weight per
+    // capture (rc::FitLook: the span add() returned for it — M4, an out-of-order capture keeps its own)
+    rc::capture::LookHistory fit_lidar_looks;
+    rc::FitLook fit_cam_w, fit_lidar_w;
+    // ET1: capture stamp (ms) of the last fresh detection — detection_alive is a TIME since it (DetectionAliveMaxFrames × T₀)
+    std::uint64_t last_detection_ms = 0;
+    std::uint32_t last_detection_epoch = 0;   // FX1: the scene-time epoch of that stamp (another epoch: no detection in this one)
     float chain_cov_xx = 0.0f, chain_cov_yy = 0.0f;  // Part B localization/chain cov (m²), added to the RT cov
     // Per-frame ROBOT-frame observation z_o (x,y,yaw) for the room localizer's object-anchor factor.
     // Computed by the fitter (gated), published by the scene-graph writer. See common/object_anchor.
@@ -134,7 +165,10 @@ struct CountableInstance
 
     // ── Epistemic affordance state (Schmitt-trigger hysteresis, anti-oscillation) ─────────────────
     bool epistemic_pending   = false;
-    int  epistemic_cooldown  = 0;   // cycles remaining before a satisfied bed may re-arm
+    float epistemic_cooldown = 0.0f;   // nominal periods of time remaining before a satisfied bed may re-arm (ET1; was cycles)
+    // The offer, computed once per persistent update serial / standing-world version and held through a cooldown (plan rev 2
+    // F1.1; the engine1 bed paid ~25 ms per tick recomputing an unchanged offer).
+    rc::epistemic::OfferCache<rc::EpistemicProposal> offer_cache;
 
     // ── write_rt_pose dead-band (suppress tiny pose oscillations) ─────────────────────────────────
     float last_written_cx = std::numeric_limits<float>::max();
@@ -151,6 +185,7 @@ struct CountableInstance
     float last_pub_yaw = std::numeric_limits<float>::max();
     // Trace of the last RT-edge covariance published, so a stationary-but-still-tightening bed refreshes its
     // edge covariance on a meaningful uncertainty change (not only on a pose move).
+    bool  size_std_published = false;   // size_std_m has been written once since the belief was seeded (S1)
     float last_pub_cov_trace = std::numeric_limits<float>::quiet_NaN();
 
     // ── Countable-owned support-point memory bank (room frame), independent of per-frame uploads ──────────────
@@ -173,9 +208,29 @@ struct CountableInstance
     // ── Active-perception aids for the controller's local lock-on search ──────────────────────────
     // Detection aliveness: how recently YOLO produced a "bed" mask for this instance, and the confidence
     // of the last one. The controller hill-climbs these during the micro-search.
-    int   frames_since_detection = 100000;   // cycles since last fresh bed mask (0 = just detected)
+    // FX2 (M3): NOMINAL PERIODS since the last fresh detection on the SCENE clock (rc::detection_age_at; 0 only on a detection tick,
+    // 100000 = never), and the same in scene seconds. Within a tick, before the per-tick evaluation, the fitter's reset to 0 still
+    // marks "detected this tick".
+    int   frames_since_detection = 100000;
+    float since_detection_s      = -1.0f;
     float last_mask_confidence   = 0.0f;     // YOLO confidence of the last bed detection
     bool  detection_alive        = false;    // frames_since_detection < threshold
+    // The FRONT camera's verdict on the newest mask frame (K2b, from the legacy chair): was a ZED slice assigned to this instance
+    // on it, and on which mask_frame_id it last was — the controller's chair look contract (chair_front_seen / _frame) counts
+    // each distinct advance as one front look. Decided once per new mask frame, never latched across frames.
+    bool  front_seen          = false;
+    int   front_seen_frame    = -1;   // mask_frame_id of the last ZED win (-1 never)
+
+    // ── Consumers' channels beyond the common set (K2b: what the legacy chair agent published) ───────────────────────────
+    rc::pragmatic::ObjectApproach approach;                    // aff_<name>_approach (Concept.ApproachEnabled)
+    rc::appearance::AppearanceBelief appearance;               // colour (Concept.AppearanceEnabled); never read by the fit
+    std::uint64_t last_appearance_ms = 0;   // ET1: RAW stamp the colour was last aged to (K2b drift; interval via scene time)
+    std::uint32_t last_appearance_epoch = 0;
+    rc::thumbs::ThumbSet thumbs;                               // the best crop per viewing angle (Concept.ThumbnailsEnabled)
+    // The identity link (changed object, Concept.ChangedObjectEnabled): "I believe this is <remembered object>, p". 0 = none.
+    std::uint64_t link_uid = 0;
+    float link_prob = 0.0f;
+    float link_left_spot_prob = 0.0f;
 
     // ── Existence log-odds (removal) ──────────────────────────────────────────────────────────────
     // LiDAR free-space carve + mask-absence accrue negative evidence when the bed is demonstrably gone.
@@ -202,7 +257,18 @@ struct CountableInstance
     rc::exist::RemovalDebounce class_debounce;
     float class_lambda       = 0.0f;
     int   class_seen_frames  = -1;
-    float p_exists() const { return rc::countable::existence_product(existence, class_belief); }   // the product
+    // PMB1 round 2: a node born by countable_pmb.h carries the detector's per-class label confusion in its occupancy already (FD1's
+    // false rate counts a mask of class c on a non-c object as false), so the class factor contributes only its EVIDENCE, the
+    // shift of L_cls from its prior logit(π_cls): P = σ(L_occ + L_cls − logit π). At birth that is exactly r. An instance not born
+    // here (restart, external node) keeps the product. label_prior_L is logit(π_cls), set with class_belief.
+    bool  label_in_occupancy = false;
+    float label_prior_L      = 0.0f;
+    float p_exists() const
+    {
+        if (label_in_occupancy)
+            return 1.0f / (1.0f + std::exp(-(existence.logodds() + class_belief.logodds() - label_prior_L)));
+        return rc::countable::existence_product(existence, class_belief);   // the product
+    }
     // Verification-gated removal (active-inference): a predicted-visible-but-absent observation from a view that
     // CANNOT resolve the bed (far / peripheral / edge-on) does NOT vote removal — it raises this decayed
     // go-VERIFY surprise. When it crosses existence_verify_surprise, wants_verification arms the epistemic planner
@@ -280,6 +346,11 @@ struct CountableInstance
     float dbg_ex_depth_verdict = 0.0f;  int dbg_ex_depth_n = 0;   // depth: signed, [-1,+1]
     float dbg_ex_depth_bias_m  = 0.0f;                            // mean (observed − predicted) depth, SIGNED
     float dbg_ex_contour_dL    = 0.0f;                            // what the two together contributed
+    // FX1 (the LiDAR ACF measurement's missing columns, 2026-12-05-lidar-rgb-acf.md "Missing"): per FRESH sweep, the LiDAR channel's
+    // own verdict — its log_odds_delta (0 = not probed, HOLD), e_interior BEFORE the observed-guard zeroes it, and the sweep's
+    // capture stamp (a new value marks a new sweep, as pkt_ts does for the camera). Held between sweeps.
+    float dbg_ex_lidar_dL = 0.0f, dbg_ex_lidar_interior = 0.0f;
+    std::uint64_t dbg_ex_lidar_sweep_ms = 0;
 
     // ── Predicted in-image bed ROI (current model projected through the camera extrinsic) ───────
     // Normalised so the controller is resolution-agnostic: drive offset→0 (centre the bed in the frame)

@@ -1156,6 +1156,135 @@ static void largest_curvature_printed()
     CHECK(std::isfinite(best));
 }
 
+// ─── the far tail is PSD (MC1 round 3 step 1, 56fda939; FX2 "Beam fix") ───────────────────────────────────────────────────
+// Rays that pass OUTSIDE the body in the far tail (here mostly OVER the top of the golden nightstand, 2.6-5.2 σ_s, labelled off).
+// There π = Φ̄(z_d) is tiny and the panel quadrature of B overshot the EXACT π: the front share o = (1 − m)p_pass·B/(m·A + (1 −
+// m)p_pass·π) went above 1, (1 − o)·I_d negative, the single-ray information INDEFINITE — the "DEGENERATE joint P" re-seed on the
+// nightstand replays. With π on the same rule as B (π_rule), o ≤ 1 term by term and every single-ray information matrix is PSD.
+// Five rays found by a random search against the pre-fix header (λ_min/λ_max −3.4e-3 … −1.4e-2 there), then a seeded random scan
+// of 40000 draws about the same body, the ~10800 that pass outside it kept (pre-fix: 15 indefinite; post-fix: none).
+static void far_tail_is_psd()
+{
+    const Vec6 th(0.30, -0.255, 0.62, 0.51, 0.51, 0.0);   // the golden nightstand
+    const auto P = parts_of(th);
+    const auto cfg = make_cfg();
+    // The PSD bound, from the eigensolver's backward error. SelfAdjointEigenSolver (Householder tridiagonalisation + implicit
+    // symmetric QR) is backward stable: the computed eigenvalues are the exact ones of A + E with ‖E‖₂ ≤ c·n·ε·‖A‖₂ (Golub & Van
+    // Loan §8.3), so by Weyl a PSD A has λ̂_min ≥ −c·n·ε·λ_max. n = 6, ε = 2⁻⁵² ≈ 2.22e-16 (double), c = 10 — a conservative constant
+    // for the two stages, which also covers the O(ε) relative rounding in forming one ray's W from a few rank-1 terms and the
+    // ½(W + Wᵀ) symmetrisation. Bound: λ̂_min / λ̂_max ≥ −10·6·2.22e-16 = −1.33e-14, RELATIVE TO λ_max (the error scales with ‖A‖,
+    // so no max(1, ·)). λ_max = 0 (a ray carrying no information) is the zero matrix, PSD. Measured post-fix: −3.9e-16; pre-fix
+    // the five found rays and 15 scanned ones lie beyond the bound (from −1.4e-2 down to −1.4e+6 where λ_max is small).
+    constexpr double kPsdTol = 10.0 * 6.0 * std::numeric_limits<double>::epsilon();
+    const auto rel_min_eig = [&](const Eigen::Vector3d& o, const Eigen::Vector3d& e, double m)
+    {
+        bm::BeamRays R; R.origin = o; R.endpoints = {e}; R.m = {m};
+        Mat6 W = Mat6::Zero(); Vec6 g = Vec6::Zero(); double E = 0.0;
+        bm::accumulate_beam_rays<6>(P, R, cfg, W, g, &E);
+        const Eigen::SelfAdjointEigenSolver<Mat6> es(0.5 * (W + W.transpose()));
+        const double lmax = es.eigenvalues().maxCoeff(), lmin = es.eigenvalues().minCoeff();
+        return lmax > 0.0 ? lmin / lmax : (lmin >= 0.0 ? 0.0 : -1.0);   // no positive eigenvalue: PSD only if all are 0
+    };
+    const std::array<std::array<double, 6>, 5> found{{
+        {-2.5319, 1.5380, 0.8608, 0.1175, -0.0193, 0.6769}, {0.4982, 0.3586, 1.0090, 0.1475, 0.0672, 0.7570},
+        {0.4526, -2.1042, 1.1976, 0.0579, -0.2393, 0.6977}, {0.6463, 1.4346, 0.8025, 0.3778, -0.1024, 0.6821},
+        {-1.2362, -0.5130, 1.0314, -0.0319, -0.1207, 0.7637}}};
+    double worst = 0.0;
+    for (const auto& r : found)
+    {
+        const double rel = rel_min_eig({r[0], r[1], r[2]}, {r[3], r[4], r[5]}, kMOff);
+        worst = std::min(worst, rel);
+        CHECK(rel >= -kPsdTol);
+    }
+    std::mt19937_64 rng(7);
+    std::uniform_real_distribution<double> U(0.0, 1.0);
+    int n = 0, n_bad = 0;
+    for (int k = 0; k < 40000; ++k)
+    {
+        const double az = U(rng) * 2.0 * std::numbers::pi, r0 = 0.5 + 3.5 * U(rng);
+        const Eigen::Vector3d o(th(0) + r0 * std::cos(az), th(1) + r0 * std::sin(az), 0.2 + U(rng));
+        const Eigen::Vector3d tgt(th(0) + (U(rng) - 0.5) * (th(3) + 0.2), th(1) + (U(rng) - 0.5) * (th(4) + 0.2), U(rng) * (th(2) + 0.15));
+        const Eigen::Vector3d u = (tgt - o).normalized();
+        if (bm::closest_approach(P[0], o, u, kRhoMax, nullptr) <= 0.0) continue;   // passes OUTSIDE only
+        const double rho = std::min((tgt - o).norm() + (U(rng) < 0.5 ? 0.0 : 3.0 * U(rng)), kRhoMax - 0.1);
+        const double rel = rel_min_eig(o, o + rho * u, U(rng) < 0.5 ? kMOn : kMOff);
+        ++n;
+        if (rel < -kPsdTol) ++n_bad;
+        worst = std::min(worst, rel);
+    }
+    std::printf("far_tail_is_psd  5 found rays + %d scanned rays outside the nightstand: %d indefinite (worst lambda_min/lambda_max "
+                "%.3e)\n", n, n_bad, worst);
+    CHECK(n > 0);
+    CHECK(n_bad == 0);
+}
+
+// ─── WF1 round 2 (review I-E): the hit masses are non-negative and every ray's information PSD, rays THROUGH the body ──────────────
+// A hit is a down-crossing of the level (density φ_σ(s)·(−∂_t s)⁺). Before, the panel quadrature used −∂_t s signed, which is positive
+// at panel ends and part corners: negative hit mass, a negative r_member and an indefinite single-ray information (S09 nightstand_13's
+// LiDAR channel, eigenvalue −3.6). A seeded scan of rays through and around a two-part body (a bed with its headboard panel) at
+// grazing angles: every single-ray W is PSD to the eigensolver's backward error (far_tail_is_psd's bound).
+// ⚠ (WF1 round 3, re-review M6) the scan is a NON-REGRESSION check only: on the pre-fix beam it also reports 0 negative masses and 0
+// indefinite rays of 30000 (non-degenerate geometry puts every up-crossing ≥ the part's depth ≫ σ_s from the level). The check that
+// bites is the found ray below (λ_min −4.91 pre-fix). The masses are now sums of non-negative terms by construction, so their count
+// is printed, not asserted (asserting it would be a tautology).
+static void hit_mass_nonnegative()
+{
+    const Vec6 th(0.0, 0.0, 0.60, 1.60, 2.00, 0.3);
+    const auto P = parts_of(th, BedSpec{0.08, 1.10});
+    const auto cfg = make_cfg();
+    constexpr double kPsdTol = 10.0 * 6.0 * std::numeric_limits<double>::epsilon();
+    std::mt19937_64 rng(1206);
+    std::uniform_real_distribution<double> U(0.0, 1.0);
+    int n = 0, n_bad = 0, n_neg_mass = 0;
+    double worst = 0.0, worst_mass = 0.0;
+    for (int k = 0; k < 30000; ++k)
+    {
+        const double az = U(rng) * 2.0 * std::numbers::pi, r0 = 1.5 + 3.0 * U(rng);
+        const Eigen::Vector3d o(r0 * std::cos(az), r0 * std::sin(az), 0.1 + 1.4 * U(rng));
+        const Eigen::Vector3d tgt((U(rng) - 0.5) * 2.2, (U(rng) - 0.5) * 2.6, U(rng) * 1.3);
+        const Eigen::Vector3d u = (tgt - o).normalized();
+        const double rho = std::min((tgt - o).norm() + 0.3 * (U(rng) - 0.5), kRhoMax - 0.1);
+        bm::BeamRays R; R.origin = o; R.endpoints = {o + rho * u}; R.m = {U(rng) < 0.5 ? kMOn : kMOff};
+        {   // the masses themselves: A, B (the rule's hit masses) must be ≥ 0
+            std::vector<double> cs, sn;
+            bm::detail::part_trig(P, cs, sn);
+            bm::detail::BeamScratch S; bm::detail::BeamRayOut o2; bm::detail::BeamRayDiag dg;
+            if (bm::detail::beam_ray_term<false>(P, cs, sn, R, 0, cfg, false, S, o2, nullptr, &dg))
+            {
+                if (dg.A < 0.0 or dg.B < 0.0) ++n_neg_mass;
+                worst_mass = std::min({worst_mass, dg.A, dg.B});
+            }
+        }
+        Mat6 W = Mat6::Zero(); Vec6 g = Vec6::Zero(); double E = 0.0;
+        bm::accumulate_beam_rays<6>(P, R, cfg, W, g, &E);
+        const Eigen::SelfAdjointEigenSolver<Mat6> es(0.5 * (W + W.transpose()));
+        const double lmax = es.eigenvalues().maxCoeff(), lmin = es.eigenvalues().minCoeff();
+        const double rel = lmax > 0.0 ? lmin / lmax : (lmin >= 0.0 ? 0.0 : -1.0);
+        ++n;
+        if (rel < -kPsdTol) ++n_bad;
+        worst = std::min(worst, rel);
+    }
+    std::printf("hit_mass_nonnegative  %d rays through and around a bed with its headboard: %d with a negative hit mass (worst %.3e), "
+                "%d indefinite (worst lambda_min/lambda_max %.3e)\n", n, n_neg_mass, worst_mass, n_bad, worst);
+    CHECK(n_bad == 0);
+    // The ray FOUND on S09 nightstand_13 (outline staged, a capped update's ΔΔᵀ on the full joint): the part had drifted to a NEGATIVE
+    // depth (half.y −0.036, a degenerate box whose SDF increases along the ray inside a panel), the LiDAR config p0 1250, c 0.05,
+    // σ_s 0.01. Before the down-crossing fix this single ray's information had λ_min −4.91 against λ_max 4.5e-5.
+    {
+        const Vec6 thf(-1.847738, 4.139827, 0.669020, 0.911860, -0.071358, -0.118205);
+        const auto Pf = parts_of(thf);
+        const auto cfg_f = bm::BeamConfig::make(*bm::StudentT::make(1250.0, 0.05));
+        bm::BeamRays R; R.origin = {0.676018, 1.299916, 1.107500}; R.endpoints = {{-2.374466, 4.296840, 0.345612}}; R.m = {0.292890};
+        R.p_f = {0.00166218}; R.sigma_s = 0.01; R.rho_max = 6.0;
+        Mat6 W = Mat6::Zero(); Vec6 g = Vec6::Zero(); double E = 0.0;
+        bm::accumulate_beam_rays<6>(Pf, R, cfg_f, W, g, &E);
+        const Eigen::SelfAdjointEigenSolver<Mat6> es(0.5 * (W + W.transpose()));
+        const double lmax = es.eigenvalues().maxCoeff(), lmin = es.eigenvalues().minCoeff();
+        std::printf("hit_mass_nonnegative  the found nightstand_13 ray: lambda_min %.3e lambda_max %.3e\n", lmin, lmax);
+        CHECK(lmin >= -kPsdTol * std::max(lmax, 0.0));
+    }
+}
+
 // ─── cost ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 static void cost_one(const char* name, const Vec6& th, const BedSpec& b, bm::BeamRays R)
 {
@@ -1266,6 +1395,8 @@ int main(int argc, char** argv)
     sensor_inside_part_is_finite();
     parallel_ray_is_finite();
     largest_curvature_printed();
+    far_tail_is_psd();
+    hit_mass_nonnegative();
     cost();
     continuity_box();
     headboard_continuity();

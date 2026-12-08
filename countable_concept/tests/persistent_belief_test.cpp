@@ -6,6 +6,8 @@
 #include <chrono>
 #include <array>
 #include <cmath>
+#include <string>
+#include <set>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -34,6 +36,8 @@ static CountableBeliefParams params()
     p.wall_flush_prior = 0.90f;
     p.room_axis_std    = 3.0f * 0.017453293f;
     p.volatility_infer = true;
+    // F1 round 6: the nightstand class's permanence prior (as creep_set_test): Q is the class's q0, not 0.
+    p.move_rate_per_day = 0.011f; p.move_scale_m = 0.3f; p.move_scale_rad = 0.5f;
     p.persistent       = true;
     p.beam             = rc::test::test_beam_config();
     return p;
@@ -64,6 +68,10 @@ static void stage_wall(CountableFrame& f)
 {
     f.wall.ok = true; f.wall.p = Eigen::Vector2f(0, 0); f.wall.n = Eigen::Vector2f(0, -1);
     f.wall.sigma_m = 0.02f; f.wall.length_m = 4.0f;
+    // WF1 round 2: the outline the wall belongs to, staged with it as production does (edge 0 = the wall y = 0, the room at y < 0);
+    // the wall-attachment factor sends no message without the room that bounds it
+    f.wall.room = 1; f.wall.edge = 0;
+    f.room_polygon = {{2.0f, 0.0f}, {-2.0f, 0.0f}, {-2.0f, -4.0f}, {2.0f, -4.0f}};
     f.room_axis_ok = true; f.room_axis = 0.0f;
 }
 // Golden camera frame: 200 noise-free points on the front and left faces of the truth box.
@@ -187,10 +195,12 @@ static void rho0_regression_zero_pose_cov(bool camera)
     // legitimately live around the converged state, and it enters unsaturated here but saturated in the engine.
     p.wall_no_cross_precision = 0.0f;
     CountableBelief fx = make_belief(0.05f, -0.04f, 0.03f, p);
-    fx.set_prior_added(true, true);
+    fx.set_axis_prior_added(true);
     fx.set_first_update_done(true);   // the recursion (x̄ = the current mean), not the class-mean first update (Task 6c)
     CountableFrame f = camera ? camera_frame() : lidar_frame(two_face_rays());
     set_latents(f, 0.0f, 0.0f);
+    f.wall.sigma_m = 0.0f;   // F1.4: no wall latent (σ_wall 0 ⇒ none is born), so no one-time wall-prior channel, which the
+                             // flag-off engine compared here has no counterpart of; the wall stays staged for the point mixture
     // the marginal of what the channel measures: the channel's own latent only (e has zero variance)
     Vec6 sc;
     for (int i = 0; i < 6; ++i) sc(i) = camera ? f.sig2_cam[i] : f.sig2_L[i];
@@ -235,124 +245,79 @@ static void prior_added_once()
     CountableFrame fn = fc; fn.wall = WallRef{};       // same camera frame, no wall staged (room axis still staged)
     b.update(fl);
     const float n0 = b.dbg_Id_th().norm();
-    std::printf("  prior_added_once: after LiDAR-only wall=%d axis=%d  |Id_th| %.3e\n", int(b.wall_prior_added()), int(b.axis_prior_added()), n0);
-    CHECK(not b.wall_prior_added() and not b.axis_prior_added());
+    // F1.4: the wall priors are the wall latent's, entered ONCE at the instance's FIRST association with the wall — here the
+    // LiDAR-only frame, which stages it — in their own channel, never θ-only; the camera frames after it do not re-enter them.
+    const bool entered0 = b.last_wall_entered();
+    std::printf("  prior_added_once: wall priors entered on the first (LiDAR-only) association: %d\n", int(entered0));
+    CHECK(entered0);
+    std::printf("  prior_added_once: after LiDAR-only wall latent=%d axis=%d  |Id_th| %.3e\n", int(b.wall_latent_set()), int(b.axis_prior_added()), n0);
+    CHECK(b.wall_latent_set() and not b.axis_prior_added());
     CHECK(n0 == 0.0f);
+    CountableBelief nx = b;                            // the twin: the same frame with no room axis staged
+    CountableFrame fn_noaxis = fn; fn_noaxis.room_axis_ok = false;
     b.update(fn);
+    nx.update(fn_noaxis);
     const Mat6 I0 = b.dbg_Id_th();
     std::printf("  prior_added_once: camera, no wall: wall=%d axis=%d  Id_th(1,1) %.3e (flush)  Id_th(5,5) %.3e (axis)  |Id_th| %.3e\n",
-                int(b.wall_prior_added()), int(b.axis_prior_added()), I0(1, 1), I0(5, 5), I0.norm());
-    CHECK(not b.wall_prior_added() and b.axis_prior_added());
-    CHECK(I0(5, 5) > 0.0f);
-    {   // only the axis term: (5,5) and nothing else
-        Mat6 rest = I0; rest(5, 5) = 0.0f;
-        CHECK(rest.norm() == 0.0f);
-    }
+                int(b.wall_latent_set()), int(b.axis_prior_added()), I0(1, 1), I0(5, 5), I0.norm());
+    CHECK(b.axis_prior_added());
+    // WD3 fix round 1 (review I2): the room axis is no longer in the θ-only channel; it is the engine's axis channel, measuring yaw
+    // through the wall direction latent (persistent_engine.h kAxis). So the θ-only channel holds nothing here, and the flag says the
+    // axis entered on this (first admissible camera) update.
+    CHECK(I0.norm() == 0.0f);
+    // WD3 fix round 3 (re-review 1, minor): and the axis channel DID put information on yaw: the posterior yaw variance is below the
+    // twin's (the same update without the room axis), both converged.
+    const double pyy_axis = b.covariance()(5, 5), pyy_none = nx.covariance()(5, 5);
+    std::printf("  prior_added_once: posterior sigma_yaw with the axis %.5f rad, without %.5f rad (conv %d/%d)\n", std::sqrt(pyy_axis),
+                std::sqrt(pyy_none), int(b.last_gn_converged()), int(nx.last_gn_converged()));
+    CHECK(b.last_gn_converged() and nx.last_gn_converged());
+    CHECK(pyy_axis < pyy_none * (1.0 - 1e-2));
     b.update(fc);
     const Mat6 I1 = b.dbg_Id_th();
-    std::printf("  prior_added_once: camera, wall staged: wall=%d axis=%d  Id_th(1,1) %.3e (flush)  Id_th(5,5) %.3e (parallel)\n",
-                int(b.wall_prior_added()), int(b.axis_prior_added()), I1(1, 1), I1(5, 5));
-    CHECK(b.wall_prior_added() and b.axis_prior_added());
-    CHECK(I1(1, 1) > 0.0f);
+    // F1.4: the wall priors are the wall latent's, entered ONCE in their own channel at the first association — not θ-only.
+    const bool entered1 = b.last_wall_entered();
+    std::printf("  prior_added_once: camera, wall staged: wall=%d axis=%d  wall priors entered %d  |Id_th| %.3e\n",
+                int(b.wall_latent_set()), int(b.axis_prior_added()), int(entered1), I1.norm());
+    CHECK(b.wall_latent_set() and b.axis_prior_added());
+    CHECK(not entered1);
+    CHECK(I1.norm() == 0.0f);
     b.update(fc);
     const float n2 = b.dbg_Id_th().norm();
-    std::printf("  prior_added_once: camera, wall staged again: |Id_th| %.3e\n", n2);
+    const bool entered2 = b.last_wall_entered();
+    std::printf("  prior_added_once: camera, wall staged again: |Id_th| %.3e  wall priors entered %d\n", n2, int(entered2));
     CHECK(n2 == 0.0f);
+    CHECK(not entered2);
 }
 
-// Under persistent, (2c) wall no-cross is a θ-only term every frame: a belief whose back face is 3 cm THROUGH the wall is
-// pushed back toward the legal side, by a camera update and by a LiDAR-only update. Isolated: the relational anchors are
-// already in (flags set), the depth boost is off, and both views look at the LEFT face (x = const), which says nothing about
-// the depth direction (cy, h); control = the same update with (2c) off.
-static void no_cross_pushes_back_persistent()
-{
-    const float cy = 0.03f - 0.5f * tw;                                       // back face at y = +0.03 (wall at y = 0)
-    auto gap = [](const CountableBelief& b) { return 0.0f - (b.state().cy + 0.5f * b.state().h); };
-    CountableFrame fcam;                                                      // left face only, truth box
-    for (int i = 0; i < 8; ++i) for (int j = 0; j < 10; ++j)
-        fcam.points.emplace_back(tx - 0.5f * tw, ty - 0.5f * tw + tw * (i + 0.5f) / 8.0f, tH * (j + 0.5f) / 10.0f);
-    fcam.R.assign(fcam.points.size(), params().sigma_base_m * params().sigma_base_m);
-    stage_wall(fcam);
-    CountableFrame flid = lidar_frame(scene_rays(Eigen::Vector3f(tx - 0.5f * tw - 1.5f, ty, 1.1075f), ty, 0.10f));
-    for (const bool camera : {true, false})
-    {
-        CountableFrame f = camera ? fcam : flid; set_latents(f, 1.0f);
-        float g[2], th = 0.0f;
-        Eigen::Matrix<double, 6, 1> last_step = Eigen::Matrix<double, 6, 1>::Zero(), sig = Eigen::Matrix<double, 6, 1>::Zero();
-        float g_off = 0.0f;
-        {   // diagnostic: the flag-off path on the same update
-            CountableBeliefParams p = params(); p.persistent = false; p.depth_unobs_precision = 0.0f;
-            CountableBelief b(CountableBeliefState{tx, cy, tH, tw, tw, 0.0f}, p);
-            b.set_room_interior(Eigen::Vector2f(0.0f, -3.0f));
-            b.update(f);
-            g_off = gap(b);
-        }
-        for (const bool on : {true, false})
-        {
-            CountableBeliefParams p = params();
-            p.depth_unobs_precision = 0.0f;
-            if (not on) p.wall_no_cross_precision = 0.0f;
-            CountableBelief b(CountableBeliefState{tx, cy, tH, tw, tw, 0.0f}, p);
-            b.set_room_interior(Eigen::Vector2f(0.0f, -3.0f));
-            b.set_prior_added(true, true);
-            b.update(f);
-            g[on ? 0 : 1] = gap(b);
-            if (on)
-            {
-                th = b.dbg_Id_th().norm();
-                const auto& its = b.dbg_iterates();
-                std::printf("    iterates (gap):");
-                for (const auto& v : its) std::printf(" %+.5f", 0.0f - (v(1) + 0.5f * v(4)));
-                std::printf("\n");
-                if (its.size() >= 2) last_step = (its.back() - its[its.size() - 2]).cast<double>();
-                for (int k = 0; k < 6; ++k) sig(k) = std::sqrt(std::max(0.0, double(b.covariance()(k, k))));
-            }
-        }
-        std::printf("  no_cross (%s, %zu data): start gap -0.03000 ; after one update gap %.5f with (2c), %.5f without ; |Id_th| %.3e ; "
-                    "flag-off path %.5f\n",
-                    camera ? "camera" : "LiDAR-only", camera ? f.points.size() : f.lidar.endpoints.size(), g[0], g[1], th, g_off);
-        // spec 7c.8 rev 3.3.9 "No-cross contact": penetration ≤ ½σ_wall (σ_wall = the staged wall's sigma_m)
-        const float half_sw = 0.5f * f.wall.sigma_m;
-        std::printf("    penetration %.5f m (gap %+.5f) ; bound %.5f m (half sigma_wall %.3f)\n", std::max(0.0f, -g[0]), g[0], half_sw,
-                    f.wall.sigma_m);
-        // rev 3.3.8 stop rule, per component: |last step_k| < 0.1·σ_k, σ_k = √P_kk of the returned posterior
-        std::printf("    last GN step / sigma per DOF (cx cy H w h yaw):");
-        bool step_small = true;
-        for (int k = 0; k < 6; ++k)
-        {
-            std::printf(" %+.3e/%.3e", last_step(k), sig(k));
-            step_small = step_small and std::abs(last_step(k)) < 0.1 * sig(k);
-        }
-        std::printf("  (bound 0.1 sigma)\n");
-        // camera: the view says nothing about depth, so the whole move is (2c)'s and it is toward the legal side. LiDAR-only:
-        // this sweep's rays (left face + top, belief 3 cm off) themselves push the box deeper; (2c) must counter that push.
-        if (camera) CHECK(g[0] > -0.03f + 0.005f);
-        CHECK(g[0] - g[1] > 0.005f);          // the (2c)-attributable move toward the legal side
-        CHECK(th > 0.0f);
-        // (spec 7c.6, bounds by rev 3.3.9) the iterates converge (no half-Hessian overshoot, no wall ray switching on and off):
-        // the last step per component below 0.1σ_k; and they land at the wall: penetration ≤ ½σ_wall
-        CHECK(step_small);
-        CHECK(-g[0] <= half_sw);
-    }
-}
+// (no_cross_pushes_back_persistent removed, plan rev 2 F1.4 / coordinator ruling 11-24: the persistent path has no no-cross term
+// any more — the class stand-off prior, entered once on the wall latent, carries "the back stands at or off the wall"; a
+// separate one-sided term counted σ_wall twice. The legacy path's hinge keeps its own self-test in countable_belief.cpp.)
 
-static void aged_belief_returns_to_class_P()
+// F1 round 6 (owner ruling 11-25): on the persistent path Q is the class permanence prior's q₀ (inferred around it), so 5000
+// predicts after one update grow each θ variance by EXACTLY 5000·q (the clamp at the class P where that is reached) — a passive
+// object ages at its class's move rate, neither at a constant AI2ProcessStd* nor not at all.
+static void aged_belief_ages_by_class_q()
 {
     CountableBeliefParams p = params();
-    p.volatility_infer = false;   // the configured Q: this test is about the clamp, not about how ω learnt Q
+    p.volatility_infer = false;   // Q = the class q₀ throughout
     CountableBelief b = make_belief(0.05f, -0.04f, 0.03f, p);
     CountableFrame fc = camera_frame(); set_latents(fc, 1.0f);
     b.update(fc);
     const Vec6 th = b.state().vec();
-    const Vec6 s1 = b.covariance().diagonal();
+    const Vec6 s1 = b.covariance().diagonal(), q = b.process_noise_diag();
     for (int k = 0; k < 5000; ++k) b.predict();
     const Vec6 p0 = b.prior_cov_diag(), d = b.covariance().diagonal();
     float worst = 0.0f;
-    for (int i = 0; i < 6; ++i) worst = std::max(worst, std::abs(d(i) / p0(i) - 1.0f));
-    std::printf("  aged: |dtheta| %.3e ; diag after 1 update %.3e %.3e %.3e %.3e %.3e %.3e ; after 5000 predicts / class P worst rel %.3e\n",
-                (b.state().vec() - th).cwiseAbs().maxCoeff(), s1(0), s1(1), s1(2), s1(3), s1(4), s1(5), worst);
+    for (int i = 0; i < 6; ++i)
+    {
+        const float want = std::min(s1(i) + 5000.0f * q(i), p0(i));
+        worst = std::max(worst, std::abs(d(i) - want) / want);
+    }
+    std::printf("  aged: |dtheta| %.3e ; q %.3e %.3e %.3e %.3e %.3e %.3e ; diag after 5000 predicts vs s1 + 5000 q: worst rel %.3e\n",
+                (b.state().vec() - th).cwiseAbs().maxCoeff(), q(0), q(1), q(2), q(3), q(4), q(5), worst);
     CHECK((b.state().vec() - th).cwiseAbs().maxCoeff() < 1e-6f);
-    CHECK(worst < 0.02f);
+    CHECK(q.minCoeff() > 0.0f);   // the class prior makes no DOF a lock
+    CHECK(worst < 1e-4f);         // float accumulation of 5000 additions
 }
 
 static void wall_behind_does_not_pull()
@@ -485,7 +450,10 @@ static void mode_rotation_leaves_e()
     b.update(f);
     CountableBelief::VecKd v;
     v << 0.011, 0.012, 0.013, 0.021, 0.022, 0.023, 0.024, 0.025, 0.026, 0.031, 0.032, 0.033, 0.034, 0.035, 0.036,
-         0.041, 0.042, 0.043, 0.044, 0.045, 0.046, 0.051, 0.052, 0.053, 0.054, 0.055, 0.056;   // + u_cam, u_L (rev 3.3.13)
+         0.041, 0.042, 0.043, 0.044, 0.045, 0.046, 0.051, 0.052, 0.053, 0.054, 0.055, 0.056,    // + u_cam, u_L (rev 3.3.13)
+         0.061, 0.062, 0.063, 0.064, 0.065, 0.066, 0.071, 0.072, 0.073, 0.074, 0.075, 0.076,    // + s_cam, s_L (shared engine)
+         0.081,                                                                                  // + the wall latent δ (F1.4)
+         0.082;                                                                                  // + its direction φ (WD1)
     b.set_latent_mean_for_test(v);
     const CountableBelief::MatJd P0 = b.joint_covariance();
     const ChainLever L0 = b.chain_lever();
@@ -501,8 +469,12 @@ static void mode_rotation_leaves_e()
     CHECK(m(0) == v(0) and m(1) == v(1) and m(2) == v(2));        // e untouched
     CHECK(b.chain_lever().l == L0.l and b.chain_lever().set == L0.set);
     CHECK(m(c) == v(c) and m(c + 5) == v(c + 5) and m(l + 5) == v(l + 5));
+    CHECK(m(CountableBelief::K - 2) == v(CountableBelief::K - 2));  // the wall latent δ is a room-frame scalar: untouched
+    CHECK(m(CountableBelief::K - 1) == v(CountableBelief::K - 1));  // and so is its direction φ (WD1)
     constexpr int fc = CountableBelief::kFc, fl = CountableBelief::kFL;
     CHECK(m(fc + 3) == v(fc + 4) and m(fc + 4) == v(fc + 3) and m(fl + 3) == v(fl + 4) and m(fl + 4) == v(fl + 3));   // u_c relabels too
+    constexpr int sc = CountableBelief::kSc, sl = CountableBelief::kSL;
+    CHECK(m(sc + 3) == v(sc + 4) and m(sc + 4) == v(sc + 3) and m(sl + 3) == v(sl + 4) and m(sl + 4) == v(sl + 3));   // s_c relabels too
     CHECK(P(3, 3) == P0(4, 4) and P(4, 4) == P0(3, 3));
     CHECK(P(N + c + 3, N + c + 3) == P0(N + c + 4, N + c + 4) and P(N + l + 3, N + l + 3) == P0(N + l + 4, N + l + 4));
     CHECK(P(3, N + c + 3) == P0(4, N + c + 4));                   // θ_w–b_cam,w cross term follows both relabels
@@ -524,7 +496,7 @@ static void sanitize_reseeds_e()
     CountableFrame f = camera_frame(); set_latents(f, 1.0f); stage(f, two_face_rays());
     f.sigma_pose = full_sigma_pose();
     b.update(f);
-    CHECK(b.wall_prior_added() and b.axis_prior_added());
+    CHECK(b.wall_latent_set() and b.axis_prior_added());
     const ChainLever L0 = b.chain_lever();
     b.joint_covariance_for_test()(0, 0) = std::numeric_limits<double>::quiet_NaN();
     b.sanitize_covariance();
@@ -544,10 +516,10 @@ static void sanitize_reseeds_e()
             if (r != c and not in_e) cross_ok = cross_ok and P(r, c) == 0.0;
         }
     std::printf("  sanitize: thetatheta = P %d ; e = Sigma_pose %d ; latents = marginals %d ; cross 0 %d ; wall/axis added %d/%d ; "
-                "b = 0 %d ; lever kept %d\n", int(th_ok), int(e_ok), int(lat_ok), int(cross_ok), int(b.wall_prior_added()),
+                "b = 0 %d ; lever kept %d\n", int(th_ok), int(e_ok), int(lat_ok), int(cross_ok), int(b.wall_latent_set()),
                 int(b.axis_prior_added()), int(b.latent_mean().isZero(0.0)), int(b.chain_lever().l == L0.l));
     CHECK(th_ok and e_ok and lat_ok and cross_ok);
-    CHECK(not b.wall_prior_added() and not b.axis_prior_added());
+    CHECK(not b.wall_latent_set() and not b.axis_prior_added());
     CHECK(not b.first_update_done());
     CHECK(b.latent_mean().isZero(0.0));
     CHECK(b.chain_lever().l == L0.l and b.chain_lever().set);
@@ -641,11 +613,12 @@ static void chain_once_for_both_3x3(bool with_fresh = false)
     p.depth_unobs_precision = 0.0f;
     p.wall_no_cross_precision = 0.0f;
     CountableBelief b = make_belief(0.05f, -0.04f, 0.03f, p);
-    b.set_prior_added(true, true);
+    b.set_axis_prior_added(true);
     b.set_first_update_done(true);
     // Camera points on all four sides (a two-face view leaves cx + w/2 and cy + h/2 unobserved: a zero-information direction
     // makes the channels' combined covariance, and so the comparison, undefined).
     CountableFrame f = camera_frame(); set_latents(f, 1.0f); stage(f, two_face_rays());
+    f.wall.ok = false;   // F1.4: the wall latent's one-time prior entry (the wall priors are the wall latent's, entered at first association) is not this identity
     for (int i = 0; i < 12; ++i) for (int j = 0; j < 10; ++j)
         f.points.emplace_back(tx - 0.5f * tw + tw * (i + 0.5f) / 12.0f, ty + 0.5f * tw, tH * (j + 0.5f) / 10.0f);
     for (int i = 0; i < 8; ++i) for (int j = 0; j < 10; ++j)
@@ -869,33 +842,51 @@ static void bad_seed_recovers()
     std::printf("  bad_seed_recovers: after 10 updates h %.4f cy %.4f w %.4f H %.4f yaw %.4f ; sigma_h %.4f ; Q_h exp(omega) %.3e\n",
                 s.h, s.cy, s.w, s.H, s.yaw, std::sqrt(b.covariance()(4, 4)), std::exp(b.log_volatility()(4)));
     CHECK(std::abs(h1 - tw) < 0.10f);
+    // recovery is of the FOOTPRINT, not of h alone: depth h, width w and the depth-axis centre cy (the back face on the wall)
+    const auto foot_err = [](const CountableBeliefState& q)
+    { return std::max({std::abs(q.h - tw), std::abs(q.w - tw), std::abs(q.cy - ty)}); };
     CHECK(std::abs(s.h - tw) < 0.05f);
+    CHECK(foot_err(s) < 0.05f);
     {   // control: the same seed with the class prior centred on the seed (the recursion from the start) does not recover
         CountableBelief c(CountableBeliefState{tx, -0.5f * h0, tH, tw, h0, 0.0f}, params());
         c.set_room_interior(Eigen::Vector2f(0.0f, -3.0f));
         c.set_first_update_done(true);
         for (int k = 0; k < 10; ++k) c.update(f);
-        std::printf("  bad_seed_recovers: control (prior at the seed) after 10 updates h %.4f\n", c.state().h);
-        CHECK(std::abs(c.state().h - tw) > 0.05f);   // the control does NOT recover: the test can see the failure it guards
+        const auto cs = c.state();
+        std::printf("  bad_seed_recovers: control (prior at the seed) after 10 updates h %.4f w %.4f cy %.4f ; footprint err %.4f "
+                    "(treatment %.4f)\n", cs.h, cs.w, cs.cy, foot_err(cs), foot_err(s));
+        // WD3 fix round 2: the control used to be judged on h alone, and since fix round 1 its h lands at 0.518 — NOT a recovery:
+        // the box sits on the ROOM side of the observed face (cy -0.760, faces at -1.019 / -0.501: the front-face points read as
+        // its back face, 0.50 m off the wall) with w 0.659. h alone could not see that. Judged on the footprint the control fails
+        // in every ablation probed (room axis off: w 0.728; no wall latent: h 0.676; flush prior 0: h 0.697 — errors 0.14-0.53 m)
+        // while the treatment's error is 0.007 m, so the test again shows the failure the class-mean prior guards against.
+        CHECK(foot_err(cs) > 0.05f);
     }
 }
 
-// T6c-2: the first update does not teach ω (its step is seed → posterior, not posterior → posterior); the second does.
+// T6c-2 under the permanence prior (F1 round 6): Q starts at the class q₀; the first update (seed → posterior) teaches nothing;
+// the second, a static view, can only lower it (the spike-and-slab statistic is ≤ the prior mean π·M when the data say "not
+// moved"), and the hyperprior keeps it ≥ n₀/(n₀ + 1)·q₀.
 static void first_update_no_volatility()
 {
     const float h0 = 2.14f;
     CountableBelief b(CountableBeliefState{tx, -0.5f * h0, tH, tw, h0, 0.0f}, params());
     b.set_room_interior(Eigen::Vector2f(0.0f, -3.0f));
-    const Vec6 w0 = b.log_volatility();
+    const Vec6 q0 = b.process_noise_diag();
     const CountableFrame f = one_face_frame();
     b.update(f);
-    const Vec6 w1 = b.log_volatility();
+    const Vec6 q1 = b.process_noise_diag();
     b.update(f);
-    const Vec6 w2 = b.log_volatility();
-    std::printf("  first_update_no_volatility: |d omega| after the first update %.3e ; after the second %.3e\n",
-                (w1 - w0).cwiseAbs().maxCoeff(), (w2 - w1).cwiseAbs().maxCoeff());
-    CHECK((w1 - w0).cwiseAbs().maxCoeff() == 0.0f);
-    CHECK((w2 - w1).cwiseAbs().maxCoeff() > 0.0f);
+    const Vec6 q2 = b.process_noise_diag();
+    const float n0 = 1.0f / (params().volatility_sigma * params().volatility_sigma);
+    std::printf("  first_update_no_volatility: Q_cx %.3e -> %.3e (first) -> %.3e (second) ; omega_cx %.2f (finite)\n", q0(0), q1(0),
+                q2(0), b.log_volatility()(0));
+    CHECK(q0.minCoeff() > 0.0f);
+    CHECK((q1 - q0).cwiseAbs().maxCoeff() == 0.0f);
+    bool in = true;
+    for (int i = 0; i < 6; ++i) in = in and q2(i) <= q0(i) * (1.0f + 1e-5f) and q2(i) >= n0 / (n0 + 1.0f) * q0(i) * (1.0f - 1e-5f);
+    CHECK(in);
+    CHECK(b.log_volatility().allFinite());
 }
 
 static void good_seed_stays()
@@ -1116,7 +1107,14 @@ static void first_update_converges_on(const char* nm, const CountableFrame& f, b
     for (const auto& v : b.dbg_iterates())
         std::printf("    iterate cx %.5f cy %.5f H %.5f w %.5f h %.5f yaw %+.5f\n", v(0), v(1), v(2), v(3), v(4), v(5));
     CountableBeliefParams q = shifted_params();
-    q.gn_iters_max = 200; q.gn_tol_m = 0.0; q.gn_tol_rad = 0.0; q.gn_tol_sigma = 0.0;
+    // The reference: the fixed point, solved 100× tighter than the stop rule (undamped step ≤ 0.001σ instead of 0.1σ), so that
+    // it STOPS there. F1 round 9 (b): an update that ends at its iteration cap without meeting its stop rule carries the PRIOR
+    // moment (its Laplace Σ is not a posterior), so the old reference — tol_sigma 0, which can never be met and always ran to
+    // the 200-step cap — would now return P̄ and no longer be a reference for Σ.
+    // WD3 (2026-12-04): 1e-2σ, not 1e-3σ. Without the wall-parallel yaw term the camera-only fixture's 1e-3σ proposal (cx 1.01e-3σ,
+    // ≈ 5e-5 m) changes J by 2.4e-7, below the float energy's resolution, so every step is rejected and the reference ran to its cap
+    // (P̄, no reference). 1e-2σ is still 10× tighter than the stop rule under test (0.1σ); the asserted bounds are unchanged.
+    q.gn_iters_max = 200; q.gn_tol_m = 0.0; q.gn_tol_rad = 0.0; q.gn_tol_sigma = 1e-2;
     CountableBelief r = born_on_priors(q);
     r.update(f);
     double dyaw = 0.0;
@@ -1148,6 +1146,7 @@ static void first_update_converges_on(const char* nm, const CountableFrame& f, b
     // update must return gn_conv = 1 too (T14-7's piecewise-edge reading no longer applies).
     (void)rays;
     CHECK(b.last_gn_converged());
+    CHECK(r.last_gn_converged());   // WD3 fix round 1 (review M1): the reference reached its (1e-2σ) stop rule, not its cap (P̄)
     CHECK(worst_z <= 0.1);
     CHECK(worst_sd <= 0.05);
     CHECK(b.last_gn_iters() <= b.params().gn_iters_max);   // 25 (spec 7c.8 rev 3.3.7)
@@ -1167,7 +1166,8 @@ static void first_update_converges()
 // below the tolerance. spec 7c.8 Pass: with the rays the same rule now holds (the camera-only rule of T14-5 for rays too).
 static void parked_updates_contract()
 {
-    const auto run = [](const char* nm, const CountableFrame& f, std::vector<double>& pos, std::vector<double>& yaw, Vec6& drift)
+    const auto run = [](const char* nm, const CountableFrame& f, std::vector<double>& pos, std::vector<double>& yaw, Vec6& drift,
+                        double* slack = nullptr, double (*slack_of)(const CountableBelief&) = nullptr)
     {
         CountableBelief b = born_on_priors(shifted_params());
         b.update(f);
@@ -1183,24 +1183,32 @@ static void parked_updates_contract()
             std::printf(" [%d] %.4f/%.4f %d %d", k, 1e3 * pos.back(), 1e3 * dy, b.last_gn_iters(), int(b.last_gn_converged()));
         }
         drift = (b.state().vec() - t1).cwiseAbs();
+        if (slack and slack_of) *slack = slack_of(b);
         std::printf("\n    drift after frame 1 (mm): %.3f %.3f %.3f %.3f %.3f ; yaw %.3f mrad\n", 1e3 * drift(0), 1e3 * drift(1),
                     1e3 * drift(2), 1e3 * drift(3), 1e3 * drift(4), 1e3 * drift(5));
     };
+    // WD3 fix round 1 (review M2): the yaw contraction is asserted with a slack DERIVED from the stop rule, not 1e-9. A converged
+    // update stops once its undamped step is below tol_sigma·σ on every component (spec 7c.8 rev 3.3.8), so a yaw step below
+    // tol_sigma·σ_yaw is the solver's resolution, not a step the contract can order: since the wall-parallel term's removal (WD3)
+    // the parked yaw steps are 0.0009 → 0.0233 mrad, three orders below tol_sigma·σ_yaw ≈ 3 mrad. Positions keep the 1e-9 slack.
+    const auto yaw_slack = [](const CountableBelief& b) { return double(b.params().gn_tol_sigma) * std::sqrt(double(b.covariance()(5, 5))); };
     {
         CountableFrame f = converge_frame();
         f.lidar = {}; f.beam = {};
-        std::vector<double> pos, yaw; Vec6 drift;
-        run("camera only", f, pos, yaw, drift);
+        std::vector<double> pos, yaw; Vec6 drift; double sl = 0.0;
+        run("camera only", f, pos, yaw, drift, &sl, yaw_slack);
         bool mono = true;
-        for (std::size_t k = 1; k < pos.size(); ++k) mono = mono and pos[k] <= pos[k - 1] + 1e-9 and yaw[k] <= yaw[k - 1] + 1e-9;
+        for (std::size_t k = 1; k < pos.size(); ++k) mono = mono and pos[k] <= pos[k - 1] + 1e-9 and yaw[k] <= yaw[k - 1] + sl;
+        std::printf("    yaw slack (tol_sigma * sigma_yaw) %.3e rad\n", sl);
         CHECK(mono);
         CHECK(pos.back() < 1e-3 and yaw.back() < 1e-3);
     }
     {
-        std::vector<double> pos, yaw; Vec6 drift;
-        run("camera + rays", converge_frame(), pos, yaw, drift);
+        std::vector<double> pos, yaw; Vec6 drift; double sl = 0.0;
+        run("camera + rays", converge_frame(), pos, yaw, drift, &sl, yaw_slack);
         bool mono = true;
-        for (std::size_t k = 1; k < pos.size(); ++k) mono = mono and pos[k] <= pos[k - 1] + 1e-9 and yaw[k] <= yaw[k - 1] + 1e-9;
+        for (std::size_t k = 1; k < pos.size(); ++k) mono = mono and pos[k] <= pos[k - 1] + 1e-9 and yaw[k] <= yaw[k - 1] + sl;
+        std::printf("    yaw slack (tol_sigma * sigma_yaw) %.3e rad\n", sl);
         CHECK(mono);
         CHECK(pos.back() < 1e-3 and yaw.back() < 1e-3);
     }
@@ -1318,8 +1326,7 @@ int main()
     nonlinear_restart_matches_eliminated();
     rho0_regression_zero_pose_cov(true);   // camera-only frames only (spec 7c.8: frames with rays differ by design)
     prior_added_once();
-    no_cross_pushes_back_persistent();
-    aged_belief_returns_to_class_P();
+    aged_belief_ages_by_class_q();
     wall_behind_does_not_pull();
     physical_lidar_only_sigma_bounded();
     parked_camera_is_one_look();

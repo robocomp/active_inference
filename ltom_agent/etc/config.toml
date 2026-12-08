@@ -44,7 +44,7 @@ agent_info_period_ms = 1000
 
 [Owns]
 # The presence agent node and the recall nodes (metaconcept ltom_recall_<uid>). ltom never writes an object node.
-nodes = ["ltom_agent 28", "ltom_recall_*"]
+nodes = ["ltom_agent 28", "ltom_recall_*", "ltom_offers_resolved"]
 
 [Period]
 # Compute = the poll period of the live graph (ms): compute() runs once per Operating step. Single source of truth.

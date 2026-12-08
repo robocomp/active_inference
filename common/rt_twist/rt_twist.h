@@ -37,6 +37,7 @@
 #include <Eigen/Dense>
 
 #include <dsr/api/dsr_api.h>
+#include "../capture_clock/capture_clock.h"   // rc::capture::SimClockRate (ET1: moved there)
 
 namespace rc::rt
 {
@@ -164,40 +165,9 @@ struct Twist
 // 0.94 through a PAUSED simulator, whose last twist sample still says the robot is moving; between consecutive samples a
 // pause is Δsim = 0, so nothing is integrated). A consumer integrates a twist over sim_at(t1) − sim_at(t0). Unobserved
 // (real hardware) ⇒ the identity. A restart (sim stepping back) re-anchors.
-class SimClockRate
-{
-public:
-    void observe(std::int64_t wall_ms, std::int64_t sim_ms)
-    {
-        if (wall_ms <= 0 or sim_ms <= 0 or (n_ > 0 and wall_ms <= wall_[1])) return;   // the same sample again, or out of order
-        if (n_ > 0 and sim_ms < sim_[1]) n_ = 0;                                         // the simulator restarted
-        wall_[0] = wall_[1]; sim_[0] = sim_[1];
-        wall_[1] = wall_ms; sim_[1] = sim_ms;
-        n_ = std::min(n_ + 1, 2);
-    }
-    // Δsim/Δwall between the last two samples; 1 until two exist (and on real hardware).
-    [[nodiscard]] double rate() const
-    {
-        return n_ < 2 ? 1.0 : double(sim_[1] - sim_[0]) / double(wall_[1] - wall_[0]);
-    }
-    // The producer's sim clock at a wall instant (ms). Identity when unobserved.
-    [[nodiscard]] double sim_at(std::int64_t wall_ms) const
-    {
-        if (n_ == 0) return double(wall_ms);
-        return double(sim_[1]) + double(wall_ms - wall_[1]) * rate();
-    }
-    // The producer-time interval (s) between two WALL instants, both mapped by the CURRENT samples — so it is never
-    // negative and never frozen by when the earlier instant was mapped (fix round 2, try68: an anchor created before the
-    // first sample stored its stamp mapped by the identity, on the WALL epoch, and every later interval against the sim
-    // clock came out 0 — the anchor was never predicted).
-    [[nodiscard]] double interval_s(std::int64_t wall_then, std::int64_t wall_now) const
-    {
-        return std::max(0.0, sim_at(wall_now) - sim_at(wall_then)) * 1e-3;
-    }
-private:
-    std::int64_t wall_[2] = {0, 0}, sim_[2] = {0, 0};
-    int n_ = 0;
-};
+// ET1 fix round 2: the class moved, verbatim, to common/capture_clock/capture_clock.h (DSR-free, so the shared scene-time base can
+// carry it); this alias keeps every rc::rt::SimClockRate user unchanged.
+using SimClockRate = rc::capture::SimClockRate;
 // The robot node's (wall, sim) stamp pair of its current twist sample — only when the producer says it is SIMULATED.
 [[nodiscard]] inline std::optional<std::pair<std::int64_t, std::int64_t>> robot_twist_sim_stamps(DSR::DSRGraph &G, const DSR::Node &robot)
 {

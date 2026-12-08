@@ -71,6 +71,7 @@ BedModel.AI2VolatilityLr -> Model.AI2VolatilityLr
 BedModel.AI2VolatilitySigma -> Model.AI2VolatilitySigma
 BedModel.AI2WallExplainFrac -> Model.AI2WallExplainFrac
 BedModel.AI2WallExplainSigmaM -> Model.AI2WallExplainSigmaM
+# WD3 (2026-12-04): Model.AI2WallParallelPrecision is RETIRED — the wall-parallel yaw term was removed; the loader refuses the key.
 BedModel.AI2WallParallelPrecision -> Model.AI2WallParallelPrecision
 BedModel.AI2WallPrecision -> Model.AI2WallPrecision
 BedModel.AI2WallReachM -> Model.AI2WallReachM

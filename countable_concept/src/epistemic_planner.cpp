@@ -23,6 +23,7 @@
 #include "epistemic_planner.h"
 #include "countable_dof.h"   // kCountableDofs: names/units/σ* — shared with the dashboard
 #include "../../common/nbv/viewpoint_score.h"   // rc::nbv — the shared detection-weighted NBV core
+#include "../../common/robot_footprint/robot_footprint.h"   // rc::RobotFootprint — G6: the body the offer must fit
 
 #include <algorithm>
 #include <array>
@@ -37,7 +38,7 @@ namespace rc {
 namespace
 {
 // Samples surface points on one vertical face of the 6-DOF CountableBeliefState [cx,cy,H,w,h,yaw], for ΔI.
-std::vector<Eigen::Vector3f> sample_face_surface(const CountableBeliefState& s, int face_idx)
+std::vector<Eigen::Vector3f> sample_face_surface(const CountableBeliefState& s, int face_idx, rc::countable::VerticalSpan span)
 {
     constexpr int kTangent = 10, kVert = 6;
     const float hw = s.w * 0.5f, hh = s.h * 0.5f;
@@ -58,7 +59,7 @@ std::vector<Eigen::Vector3f> sample_face_surface(const CountableBeliefState& s, 
         const float ry = s.cy + syaw * lx + cyaw * ly;
         for (int k = 0; k < kVert; ++k)
         {
-            const float z = s.H * ((kVert > 1) ? static_cast<float>(k) / (kVert - 1) : 1.0f);
+            const float z = span.z0(s.H) + span.height(s.H) * ((kVert > 1) ? static_cast<float>(k) / (kVert - 1) : 1.0f);
             pts.emplace_back(rx, ry, z);
         }
     }
@@ -73,15 +74,19 @@ std::vector<Eigen::Vector3f> sample_face_surface(const CountableBeliefState& s, 
 EpistemicProposal EpistemicPlanner::compute(const CountableBelief& belief, float lat_rate, float sigma_base,
                                             const rc::nbv::Sensor& sensor_in,
                                             const std::vector<EpistemicPlanner::Obstacle>& obstacles,
-                                            const std::vector<Eigen::Vector2f>& room_polygon) const
+                                            const std::vector<Eigen::Vector2f>& room_polygon,
+                                            const std::optional<rc::ai::offer::OfferLidar>& offer_lidar,
+                                            const rc::OccupiedCells* occupied) const
 {
-    constexpr float kRobotRadiusM = 0.30f;   // Shadow's footprint radius — a physical dimension, not a knob
+    // The robot's own silhouette (a robot property; SHADOW's — another robot needs its own polygon). Its circumscribed radius is the
+    // wall/object clearance, replacing the 0.30 m constant this path carried (the other agents' planners keep theirs until their ports).
+    static const rc::RobotFootprint body = rc::RobotFootprint::shadow();
+    const float kRobotRadiusM = body.circumscribed_radius();
 
     // The sensor arrives from the caller with the camera's real FoVs + mount height; the detector envelope is
     // ours (the same one the removal channel weights absence by, so create and remove agree on "could we have
     // seen it?"). One model, both directions.
-    rc::nbv::Sensor sensor = sensor_in;
-    sensor.env = det_env_;
+    const rc::nbv::Sensor sensor = with_envelope(sensor_in);
 
     // ★NO SENSOR MODEL ⇒ NO PROPOSAL. A bed is a TALL box, so the VERTICAL axis is the one that binds:
     // without vfov the fill model silently reverts to horizontal-only and proposes ~0.9 m, which is precisely
@@ -127,19 +132,31 @@ EpistemicProposal EpistemicPlanner::compute(const CountableBelief& belief, float
     rc::nbv::Target target;
     target.cx = s.cx; target.cy = s.cy; target.yaw = s.yaw;
     target.w  = s.w;  target.h  = s.h;
-    target.z0 = 0.0f; target.z1 = s.H;   // the box stands on the floor; z1 is what binds the vertical framing
+    target.z0 = belief.params().span().z0(s.H); target.z1 = s.H;   // the body's band (floor or hanging); z1 binds the framing
     target.sigma_pos_m    = std::sqrt(std::max(0.0f, 0.5f * (S(0, 0) + S(1, 1))));
     target.sigma_extent_m = std::sqrt(std::max(0.0f, 0.5f * (S(3, 3) + S(4, 4))));
 
     // ── The belief half: what a detection from face i at range d would tell us ───────────────────
-    // Rᵢ = σ_base² + (lat_rate·d)² — range-aware, so the same face is worth less from further away. rc::nbv
+    // Legacy path: Rᵢ = σ_base² + (lat_rate·d)² — range-aware, so the same face is worth less from further away. Persistent
+    // path: the engine's look (below) puts every point at the model's standing_point_variance at the look's mean range — the
+    // same σ_base² + (lat_rate·d)², the fitter's R with its motion term 0 — and adds the rays and the extra terms. rc::nbv
     // calls this at each face's own stand-off, so the trade "further ⇒ detectable but less informative" is
     // resolved with the real numbers on both sides instead of one shared range.
+    // On the persistent path the belief runs on the shared engine, and so does its offer (spec shared-engine G5): face i at its
+    // stand-off is the standpoint plan_faces publishes (rc::nbv::face_viewpoint), and its raw gain is the engine's predicted
+    // θ-marginal entropy drop of a look from there — the camera the planner scores (sensor), the occluders it sees
+    // (obstacles) and the Helios as the fitter stages it (offer_lidar; absent ⇒ camera-only). The flag that selects the engine
+    // for the update selects it for the offer: one switch, one engine.
+    const rc::ai::offer::OfferSensors offer_cam{sensor, obstacles, offer_lidar};
+    const auto engine_gain = rc::nbv::raw_gain_from_standpoints(target, [&](const Eigen::Vector2f& pos, float yaw)
+    { return standpoint_gain(belief, pos, yaw, offer_cam); });
+    const bool persistent = belief.params().persistent;
     const auto raw_gain = [&](int face_idx, float standoff) -> float
     {
+        if (persistent) return engine_gain(face_idx, standoff);
         const float Ri = sigma_base * sigma_base + (lat_rate * standoff) * (lat_rate * standoff);
         const Eigen::Matrix<float, 6, 6> dI =
-            belief.predicted_information(sample_face_surface(s, face_idx), Ri).topLeftCorner<6, 6>();
+            belief.predicted_information(sample_face_surface(s, face_idx, belief.params().span()), Ri).topLeftCorner<6, 6>();
         return std::max(0.0f, rc::nbv::d_optimal_gain<6>(S, dI));   // single-view D-optimal info (nats)
     };
 
@@ -152,7 +169,26 @@ EpistemicProposal EpistemicPlanner::compute(const CountableBelief& belief, float
     // The shared core (common/nbv/countable_planner.h): plan_faces, REFUSE on no usable face (the raw argmax would
     // stand in the wall and the controller would repair it to the floor at the object), scale the winner by the
     // useful fraction of its raw information (adequacy gap to Σ*), refuse a non-finite result.
-    const rc::nbv::CountableInputs in{sensor, kRobotRadiusM, obstacles, room_polygon};
+    // G6: P(the body stands and turns at each offered standpoint) from the SHARED standpoint oracle (K3) — the controller's own
+    // rasterisation and fit (common/standpoint/standpoint_oracle.h), on the inputs this agent holds: the room polygon, the obstacle
+    // boxes, residual's cells priced by its published field. What differs from the controller is the INPUT, not the model:
+    //   · cell = residual's grid_cell_size and margin 0 — the controller's Planner.CellSize and FootprintSafetyMarginM are its own
+    //     config, not readable here (spec: no constant beyond the robot footprint), so this side is slightly more permissive;
+    //   · obstacles = the graph's object boxes; the controller's are its tracker's polygons (+ temporary/virtual obstacles);
+    //   · no passages (the controller's crossing corridor) and no live LiDAR hardening — the Planning-stage verdict the controller
+    //     makes on an offered standpoint also ignores live-only cells (persistent_only).
+    bool stand = false;
+    if (occupied != nullptr and occupied->cell_size_m > 0.0f)
+    {
+        if (stand_oracle_.cell() != occupied->cell_size_m) stand_oracle_.configure(body, occupied->cell_size_m, /*margin_m=*/0.0f);
+        std::vector<std::vector<Eigen::Vector2f>> boxes;
+        boxes.reserve(obstacles.size());
+        for (const auto& o : obstacles) boxes.push_back(rc::standpoint::box_polygon(o.cx, o.cy, o.w, o.h, o.yaw));
+        stand_oracle_.set_world(room_polygon, {}, boxes, *occupied);
+        stand = stand_oracle_.has_world();
+    }
+    rc::nbv::CountableInputs in{sensor, kRobotRadiusM, obstacles, room_polygon};
+    if (stand) in.stand = &stand_oracle_;
     // ★NO CONSUMER ⇒ NO EPISTEMIC BID (owner ruling for hood, 2026-11-13, applied to this clone 2026-11-14):
     // countable_dof.h declares no σ*, so useful = 0. The pose and the per-face ranking are still planned and
     // published; only the scalar gain is 0, so this agent never out-bids one whose gain is gap-bounded.
@@ -221,10 +257,24 @@ EpistemicProposal EpistemicPlanner::compute(const CountableBelief& belief, float
     proposal.sigma_star     = sigma_star_array<6>(kCountableDofs);   // the SAME demands the adequacy gap used
     proposal.chosen_standoff_m = plan.best_standoff_m;
     proposal.chosen_p_detect   = plan.face_p_detect[bi];
+    proposal.promised_nats     = best_raw;
+    proposal.p_stand           = res.p_stand;
     proposal.sensor_vfov_rad   = sensor.vfov_rad;
     if (not proposal.is_finite())
         return {};
     return proposal;
+}
+
+// The engine's offer gain at ONE given standpoint (shared-engine plan rev 2, P1 follow-up): the call compute() makes for every
+// face, with the same sensor (the caller's camera + this planner's detector envelope), obstacles and Helios. At the planner's own
+// winning standpoint it IS the proposal's promised_nats, bit for bit (gain_query_test).
+float EpistemicPlanner::gain_at(const CountableBelief& belief, const Eigen::Vector2f& pos, float yaw,
+                                const rc::nbv::Sensor& sensor_in, const std::vector<Obstacle>& obstacles,
+                                const std::optional<rc::ai::offer::OfferLidar>& offer_lidar) const
+{
+    const rc::nbv::Sensor sensor = with_envelope(sensor_in);
+    const rc::ai::offer::OfferSensors offer_cam{sensor, obstacles, offer_lidar};
+    return standpoint_gain(belief, pos, yaw, offer_cam);
 }
 
 }  // namespace rc

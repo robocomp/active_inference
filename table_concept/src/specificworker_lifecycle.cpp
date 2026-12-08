@@ -29,6 +29,7 @@
 #include <unordered_set>
 #include <vector>
 #include "../../common/recall_match/recall_candidates.h"   // ltom recall: resurrect a remembered table at birth
+#include "../../common/recall_match/recall_resolved.h"    // RO2: births wait for ltom's statement of its offers
 #include <set>
 #include "../../common/room_resolve/room_resolve.h"   // rc::room::current_room_frame — the room is room_1/room_2/…, never the literal "room"
 #include "../../common/room_resolve/room_containment.h"   // rc::room::birth_verdict
@@ -225,10 +226,13 @@ void SpecificWorker::run_instance_tracker()
     for (const auto& d : dets) last_table_dets_xy_.push_back(d.xy);
 
     // WAIT: no usable outline for the working room ⇒ hold births (candidates keep their evidence; InstanceTracker).
-    const bool hold = not rc::room::outline_usable(room_polygon_);
+    // RO2: a birth also waits until ltom has stated its offers for this room (rc::births_may_proceed, bounded by ltom's poll): the
+    // candidates are read only in the birth cycle, so a birth before the statement would take a fresh uid and duplicate the memory.
+    const bool hold = (not rc::room::outline_usable(room_polygon_))
+                      or not rc::births_may_proceed(*G, room_node_id_, rc::room::current_room(*G));
     if (hold != births_held_)
         std::print("table_concept: [tracker] births {} — room {} {}\n", hold ? "HELD" : "released", room_node_id_,
-                   hold ? "has no outline yet (or is still a proto)" : "outline arrived");
+                   hold ? "has no outline yet (or is still a proto), or ltom has not stated its offers for it" : "outline arrived");
     births_held_ = hold;
     const auto res = tracker_.update(tracks, dets, hold);
 

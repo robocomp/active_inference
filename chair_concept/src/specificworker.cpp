@@ -33,6 +33,7 @@
 
 #include "specificworker.h"
 #include "../../common/recall_match/recall_candidates.h"
+#include "../../common/recall_match/recall_resolved.h"    // RO2: births wait for ltom's statement of its offers
 #include "../../common/recall_match/identity_link.h"   // changed object: moved vs new, after birth
 #include "../../common/appearance_belief/colour_name.h"   // ltom recall: resurrect a remembered chair at birth
 #include "chair_card.h"   // make_card(): this agent's perception card
@@ -687,10 +688,13 @@ void SpecificWorker::run_instance_tracker()
 
     // WAIT: no usable outline for the working room ⇒ hold births (candidates keep their evidence, see
     // InstanceTracker::update). Containment off ⇒ no hold, as before.
-    const bool hold = cfg_.exist_room_prior and not fitter_->has_room_polygon();
+    // RO2: a birth also waits until ltom has stated its offers for this room (rc::births_may_proceed, bounded by ltom's poll): the
+    // candidates are read only in the birth cycle, so a birth before the statement would take a fresh uid and duplicate the memory.
+    const bool hold = (cfg_.exist_room_prior and not fitter_->has_room_polygon())
+                      or not rc::births_may_proceed(*G, room_node_id_, rc::room::current_room(*G));
     if (hold and not births_held_)
     {
-        std::print("chair_concept: [tracker] births HELD — room {} has no outline yet (or is still a proto)\n", room_node_id_);
+        std::print("chair_concept: [tracker] births HELD — room {} has no outline yet (or is still a proto), or ltom has not stated its offers for it\n", room_node_id_);
         log_tracker_event("SUPPRESS", 0, 0.f, 0.f, "defer: no outline");
     }
     else if (not hold and births_held_)
@@ -1286,9 +1290,8 @@ void SpecificWorker::publish_chair_intentions(rc::ChairInstance& inst,
 }
 
 // The chair's approach (common/pragmatic_affordance/object_approach.h): the shared standoff rule and sides, fed from the
-// belief. The FRONT is the seat side, local +y (chair_contour.h), so yaw + 90° in the room; it is named only while the
-// yaw is surely on that side (front_known: 2σ of the mode-folded yaw inside ±45°), else the chair is approached by its
-// box faces. The robot's σ is the pose-chain variance the fitter already computes for this chair.
+// belief. The FRONT is the seat side, local +y (chair_contour.h), so yaw + 90° in the room; which of its four sides leads is
+// decided by P(side is the front) under the yaw σ and robot-nearness (approach_options). The robot's σ is the pose-chain variance the fitter already computes for this chair.
 void SpecificWorker::step_approach(rc::ChairInstance& inst)
 {
     rc::pragmatic::ApproachInputs in;
@@ -1306,7 +1309,7 @@ void SpecificWorker::step_approach(rc::ChairInstance& inst)
         in.yaw = b.yaw;
         in.yaw_sigma = yaw_sigma;
         in.half_extent = Eigen::Vector2f(0.5f * inst.model.state().seat_w, 0.5f * inst.model.state().seat_d);
-        if (rc::pragmatic::approach::front_known(yaw_sigma)) in.front_yaw = b.yaw + std::numbers::pi_v<float> / 2;
+        in.front_yaw = b.yaw + std::numbers::pi_v<float> / 2;   // the front; its certainty is yaw_sigma (front_probabilities)
         in.pos_cov = cov.block<2, 2>(0, 0);
         in.robot = *robot;
         in.robot_pos_sigma_m = std::sqrt(std::max({0.0f, inst.chain_cov_xx, inst.chain_cov_yy}));

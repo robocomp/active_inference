@@ -9,6 +9,7 @@
  */
 
 #include "countable_scene_graph.h"
+#include "countable_size_std.h"
 
 #include "../../common/rt_covariance/rt_covariance.h"   // rc::rtcov::publish (SHARED)
 
@@ -22,6 +23,7 @@
 #include <QDebug>
 
 #include "countable_model.h"   // rc::CountableModel statics (TOP_THICKNESS, LEG_RADIUS)
+#include "../../common/appearance_belief/colour_name.h"   // rc::appearance::name_colour (K2b colour names)
 #include "countable_assets.h"  // rc::countable_mesh_path / countable_texture_path (class-folder conventions)
 #include "../../common/object_anchor/object_anchor_contract.h"
 #include "../../common/graph_provenance/creation_stamp.h"   // rc::provenance::stamp_creation
@@ -47,7 +49,7 @@ int CountableSceneGraph::identity_last()
 
 std::uint64_t CountableSceneGraph::create_instance_from_detection(const Eigen::Vector3f& centroid_room,
                                                               std::uint64_t room_node_id,
-                                                              std::optional<Resurrect> r)
+                                                              std::optional<Resurrect> r, float p_exists)
 {
     auto room_opt = G_->get_node(room_node_id);
     if (not room_opt.has_value())
@@ -80,14 +82,18 @@ std::uint64_t CountableSceneGraph::create_instance_from_detection(const Eigen::V
     G_->add_or_modify_attrib_local<object_subtype_att>(countable_node, cfg_.concept_class);
     // Display asset for the retina 3D viewer (relative to its meshes/ root). The agent owns its
     // appearance; the viewer loads & scales this to the fitted box (see cortex mesh_path contract).
-    G_->add_or_modify_attrib_local<mesh_path_att>(countable_node, rc::countable_mesh_path(cfg_.concept_class));
+    G_->add_or_modify_attrib_local<mesh_path_att>(countable_node, cfg_.mesh_path.empty() ? rc::countable_mesh_path(cfg_.concept_class) : cfg_.mesh_path);
     // Texture by convention (countable_assets.h): published only when the class folder ships <cls>_basecolor.jpg
     // (nightstand); bed and toilet are coloured by their .mtl, so they publish none.
     if (const auto tex = rc::countable_texture_path(cfg_.concept_class))
         G_->add_or_modify_attrib_local<mesh_texture_path_att>(countable_node, *tex);
     G_->add_or_modify_attrib_local<width_m_att> (countable_node, cfg_.tracker_birth_width_m);
     G_->add_or_modify_attrib_local<depth_m_att> (countable_node, cfg_.tracker_birth_depth_m);
-    G_->add_or_modify_attrib_local<height_m_att>(countable_node, cfg_.tracker_birth_height_m);
+    // height_m is the BODY's vertical extent above the RT origin (the fleet convention: origin = base, top = z + height_m,
+    // graph_obstacles.h). Floor-anchored: the birth height from the floor. Hanging: the class extent, its origin the underside.
+    const rc::countable::VerticalSpan span{cfg_.vertical_extent_m};
+    G_->add_or_modify_attrib_local<height_m_att>(countable_node,
+                                                 span.hangs() ? span.extent_m : cfg_.tracker_birth_height_m);
     G_->add_or_modify_attrib_local<level_att>   (countable_node, 3);
     G_->add_or_modify_attrib_local<parent_att>  (countable_node, room_node_id);
     {
@@ -97,6 +103,9 @@ std::uint64_t CountableSceneGraph::create_instance_from_detection(const Eigen::V
         G_->add_or_modify_attrib_local<pos_y_att>(countable_node, rpy +  50.f);
     }
 
+    // PMB1: published WITH its P(exists) (the promoted candidate's r × the class factor) — consumers can weigh it from the start.
+    if (std::isfinite(p_exists))
+        G_->add_or_modify_attrib_local<obj_exist_prob_att>(countable_node, p_exists);
     rc::provenance::stamp_creation(*G_, countable_node);   // birth stamp: epoch ms + local ISO-8601
     // Persistent identity (common/instance_identity): written once at birth, never changed, key for ltom/atlas/EM.
     G_->add_or_modify_attrib_local<object_uid_att>(countable_node, rc::identity::make_uid(static_cast<std::uint32_t>(G_->get_agent_id()), n_issued));
@@ -106,7 +115,7 @@ std::uint64_t CountableSceneGraph::create_instance_from_detection(const Eigen::V
     if (not id_opt.has_value())
         return 0;
 
-    const float z = cfg_.tracker_birth_height_m * 0.5f;
+    const float z = span.hangs() ? span.z0(cfg_.ai2_prior_height_m) : cfg_.tracker_birth_height_m * 0.5f;
     rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),
                                       {centroid_room.x(), centroid_room.y(), z}, {0.0f, 0.0f, 0.0f});
 
@@ -160,7 +169,8 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
     {
         G_->add_or_modify_attrib_local<width_m_att> (node, s.w);
         G_->add_or_modify_attrib_local<depth_m_att> (node, s.h);
-        G_->add_or_modify_attrib_local<height_m_att>(node, s.countable_height);
+        // the body's extent above its origin: H floor-anchored, the class extent e hanging (origin = the underside)
+        G_->add_or_modify_attrib_local<height_m_att>(node, rc::countable::VerticalSpan{cfg_.vertical_extent_m}.height(s.countable_height));
         G_->add_or_modify_attrib_local<model_generation_att>(node, ++inst.model_generation);
         write_countable_mesh(inst, node);   // mesh for the retina 3D viewer
         inst.last_pub_cx = s.cx; inst.last_pub_cy = s.cy;
@@ -213,13 +223,73 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
     //  - table_roi_fill: projected extent fraction (drive toward a sweet-spot for stand-off/scale).
     //  - table_roi_valid: model currently projects in front of the camera.
     //  - table_detection_alive / _confidence / _frames_since: is YOLO firing here, and how strongly.
-    G_->add_or_modify_attrib_local<table_roi_offset_att>(node,
-        std::vector<float>{inst.roi_offset_x, inst.roi_offset_y});
-    G_->add_or_modify_attrib_local<table_roi_fill_att>(node, inst.roi_fill);
-    G_->add_or_modify_attrib_local<table_roi_valid_att>(node, inst.roi_valid);
-    G_->add_or_modify_attrib_local<table_detection_alive_att>(node, inst.detection_alive);
-    G_->add_or_modify_attrib_local<table_detection_confidence_att>(node, inst.last_mask_confidence);
-    G_->add_or_modify_attrib_local<table_frames_since_detection_att>(node, inst.frames_since_detection);
+    // K2b: the family is the class's (Concept.LookAttrs). The controller's chair contract waits on chair_front_seen +
+    // chair_detection_confidence (affordance_protocol.h) and counts looks by chair_front_seen_frame (controller_session.cpp),
+    // the attributes the legacy chair agent wrote; every other class keeps table_*.
+    // FX2 (FX1 review M3): _detection_confidence is the confidence of a LIVE detection — the last mask's while detection_alive holds
+    // (the same scene-time horizon), 0 after; _frames_since_detection is NOMINAL PERIODS since it on the scene clock
+    // (rc::detection_age_at). Neither is a latched per-frame value any more.
+    if (cfg_.look_attrs == "chair")
+    {
+        G_->add_or_modify_attrib_local<chair_roi_offset_att>(node, std::vector<float>{inst.roi_offset_x, inst.roi_offset_y});
+        G_->add_or_modify_attrib_local<chair_roi_fill_att>(node, inst.roi_fill);
+        G_->add_or_modify_attrib_local<chair_roi_valid_att>(node, inst.roi_valid);
+        G_->add_or_modify_attrib_local<chair_detection_alive_att>(node, inst.detection_alive);
+        G_->add_or_modify_attrib_local<chair_detection_confidence_att>(node, inst.detection_alive ? inst.last_mask_confidence : 0.0f);   // FX2
+        G_->add_or_modify_attrib_local<chair_frames_since_detection_att>(node, inst.frames_since_detection);
+        G_->add_or_modify_attrib_local<chair_front_seen_att>(node, inst.front_seen);
+        G_->add_or_modify_attrib_local<chair_front_seen_frame_att>(node, inst.front_seen_frame);
+    }
+    else
+    {
+        G_->add_or_modify_attrib_local<table_roi_offset_att>(node,
+            std::vector<float>{inst.roi_offset_x, inst.roi_offset_y});
+        G_->add_or_modify_attrib_local<table_roi_fill_att>(node, inst.roi_fill);
+        G_->add_or_modify_attrib_local<table_roi_valid_att>(node, inst.roi_valid);
+        G_->add_or_modify_attrib_local<table_detection_alive_att>(node, inst.detection_alive);
+        G_->add_or_modify_attrib_local<table_detection_confidence_att>(node, inst.detection_alive ? inst.last_mask_confidence : 0.0f);   // FX2
+        G_->add_or_modify_attrib_local<table_frames_since_detection_att>(node, inst.frames_since_detection);
+    }
+
+    // Colour (K2b, Concept.AppearanceEnabled; from the legacy chair). The display tint as CHROMATICITY pre-scaled by the belief's
+    // confidence toward neutral grey (it fades in as evidence accumulates), and the palette name with its probability (what the
+    // chat says). Absent until something was measured. Reads the appearance belief only; nothing geometric depends on it.
+    if (cfg_.appearance_enabled and inst.appearance.initialized())
+    {
+        const float           c       = inst.appearance.confidence();
+        const Eigen::Vector3f neutral = Eigen::Vector3f::Constant(1.0f / 3.0f);
+        const Eigen::Vector3f tint    = neutral + c * (inst.appearance.map() - neutral);
+        G_->add_or_modify_attrib_local<mesh_color_rgb_att>(node, std::vector<float>{tint.x(), tint.y(), tint.z()});
+    }
+    if (cfg_.appearance_enabled)
+        if (const auto cn = rc::appearance::name_colour(inst.appearance); not cn.name.empty())
+        {
+            G_->add_or_modify_attrib_local<color_name_att>(node, cn.name);
+            G_->add_or_modify_attrib_local<color_prob_att>(node, cn.prob);
+        }
+    // P(this object is really there) = occupancy x class (K2b, Concept.PublishExistProb): ltom pools these values (RO3) as what the
+    // memory is worth, and a recalled candidate's prior is this number (recall_match.h).
+    // pmb birth: every node carries its P(exists) (consumers weigh it). base: Concept.PublishExistProb, as before.
+    if ((cfg_.publish_exist_prob or cfg_.pmb_birth()) and inst.ai2_initialized)
+        if (const float p = inst.p_exists(); std::isfinite(p))
+            G_->add_or_modify_attrib_local<obj_exist_prob_att>(node, p);
+    // The identity link (changed object, K2b, Concept.ChangedObjectEnabled): the node's name never changes; ltom joins the
+    // histories. Absent = no link.
+    if (cfg_.changed_object_enabled)
+    {
+        if (inst.link_uid != 0)
+        {
+            G_->add_or_modify_attrib_local<same_as_uid_att>(node, inst.link_uid);
+            G_->add_or_modify_attrib_local<same_as_prob_att>(node, inst.link_prob);
+            G_->add_or_modify_attrib_local<left_spot_prob_att>(node, inst.link_left_spot_prob);
+        }
+        else
+        {
+            G_->remove_attrib_local<same_as_uid_att>(node);
+            G_->remove_attrib_local<same_as_prob_att>(node);
+            G_->remove_attrib_local<left_spot_prob_att>(node);
+        }
+    }
 
     // Object-anchor observation z_o (raw camera-frame centroid → static body extrinsic) for the room
     // localizer's landmark factor. Position-only (single-view yaw is biased). Batched into this node
@@ -259,7 +329,10 @@ void CountableSceneGraph::write_rt_covariance(std::uint64_t room_id, CountableIn
     const auto& S = inst.ai2_belief.covariance();
     float vx   = scale * S(0, 0);          // cx
     float vy   = scale * S(1, 1);          // cy
-    float vz   = scale * 0.25f * S(2, 2);  // z = H/2 ⇒ var_z = var_H/4
+    // The RT z the edge carries: floor-anchored the box's mid-height z = H/2 ⇒ var_z = var_H/4 (as before); hanging the
+    // origin is the underside z = H − e ⇒ var_z = var_H (∂z/∂H = 1).
+    const bool hangs = rc::countable::VerticalSpan{cfg_.vertical_extent_m}.hangs();
+    float vz   = hangs ? scale * S(2, 2) : scale * 0.25f * S(2, 2);
     // MARGINAL yaw variance: within-mode Σ(5,5) + discrete-mode entropy p(1−p)(π/2)². A still-ambiguous
     // near-square bed publishes an honest ~45° (not the overconfident ~1° within-mode width) so the
     // controller's uncertainty governor + epistemic planner know yaw is unresolved. Collapses as evidence
@@ -276,12 +349,24 @@ void CountableSceneGraph::write_rt_covariance(std::uint64_t room_id, CountableIn
     // and the readout — is the SHARED publisher (common/rt_covariance/rt_covariance.h). What stays above is
     // the only part that is genuinely this object's: the mapping from its own DOF to the six variances.
     const rc::rtcov::Se3Var v{vx, vy, vz, rc::rtcov::kFlatRollPitchVar, rc::rtcov::kFlatRollPitchVar, vyaw};
-    rc::rtcov::publish(*G_, room_id, inst.node_id, v, inst.last_pub_cov_trace, force, inst.node_name);
+    const bool cov_published = rc::rtcov::publish(*G_, room_id, inst.node_id, v, inst.last_pub_cov_trace, force, inst.node_name);
+
+    // size_std_m rides the SAME gate (S1 fix round 1): the σ of the extents is the posterior at the LAST COVARIANCE PUBLISH, so it
+    // is republished whenever rt_covariance is (the trace gate in rtcov::publish — no new threshold), and once on the first call
+    // after the belief is seeded even when the geometry has settled. It is NOT tied to the extents' dead-band: Σ keeps shrinking
+    // while the extents sit inside 3 mm, and a σ frozen at its last-geometry-change value would be the largest one it ever had.
+    if (const auto sd = rc::size_std_to_publish(cov_published, inst.size_std_published, S,
+                                                rc::countable::VerticalSpan{cfg_.vertical_extent_m}); sd.has_value())
+        if (auto node = G_->get_node(inst.node_id); node.has_value())
+        {
+            G_->add_or_modify_attrib_local<size_std_m_att>(node.value(), *sd);
+            G_->update_node(node.value());
+        }
 }
 
 // ─── Mesh ────────────────────────────────────────────────────────────────────────────────────────
 
-std::vector<float> CountableSceneGraph::make_countable_mesh(const CountableState& s)
+std::vector<float> CountableSceneGraph::make_countable_mesh(const CountableState& s, rc::countable::VerticalSpan span)
 {
     // Flat triangle list (room frame): ONE solid floor-anchored box (12 tri). A bed is a single
     // cuboid — no top slab, no legs.
@@ -313,16 +398,15 @@ std::vector<float> CountableSceneGraph::make_countable_mesh(const CountableState
         push( hw,-hd,-hh); push( hw, hd, hh); push( hw,-hd, hh);
     };
 
-    // Single solid box: centred at (cx, cy, H/2), half extents (w/2, h/2, H/2) — spans floor→H.
-    const float halfH = s.countable_height * 0.5f;
-    push_box(s.cx, s.cy, halfH, s.w * 0.5f, s.h * 0.5f, halfH);
+    // Single solid box: centred at (cx, cy, zc), half extents (w/2, h/2, half) — floor→H, or [H − e, H] when it hangs.
+    push_box(s.cx, s.cy, span.zc(s.countable_height), s.w * 0.5f, s.h * 0.5f, span.half(s.countable_height));
 
     return verts;
 }
 
 void CountableSceneGraph::write_countable_mesh(CountableInstance& inst, DSR::Node& node)
 {
-    const std::vector<float> verts = make_countable_mesh(inst.model.state());
+    const std::vector<float> verts = make_countable_mesh(inst.model.state(), rc::countable::VerticalSpan{cfg_.vertical_extent_m});
     G_->add_or_modify_attrib_local<mesh_vertices_att>(node, verts);
 }
 
@@ -356,7 +440,8 @@ void CountableSceneGraph::write_rt_pose(std::uint64_t room_id, CountableInstance
     // lookup + support decision (top = origin.z + height). Publishing z=countable_height/2 put the
     // origin at mid-height → countable_top came out as 1.5·height → bottles failed the support test,
     // parented to the room and floated. Keep the base on the floor so top = 0 + height = height.
-    const float z = 0.0f;
+    // A hanging class's origin is its BODY's underside z = H − e (graph_obstacles.h: band [z, z + height_m]), not the floor.
+    const float z = rc::countable::VerticalSpan{cfg_.vertical_extent_m}.z0(s.countable_height);
     rt_api_->insert_or_assign_edge_RT(room_opt.value(), inst.node_id,
                                       {s.cx, s.cy, z},
                                       {0.0f, 0.0f, s.yaw});

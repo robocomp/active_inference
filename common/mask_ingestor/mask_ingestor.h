@@ -73,6 +73,9 @@ public:
         float class_id = -1.0f;
         float confidence = 0.0f;
         Eigen::Vector3f centroid = Eigen::Vector3f::Zero();
+        // true: centroid/bbox were recomputed from the support points in the ingest's TARGET frame; false: the slice had no
+        // support points and they are the producer's CAMERA-frame values (BB2 round 2, review M-e: a consumer must not mix them).
+        bool centroid_in_target = false;
         Eigen::Vector3f bbox_min = Eigen::Vector3f::Zero();
         Eigen::Vector3f bbox_max = Eigen::Vector3f::Zero();
         std::size_t support_begin = 0;

@@ -16,6 +16,8 @@
 #include "countable_beam_config.h"    // rc::beam_config_problem
 
 #include <algorithm>
+#include <array>
+#include <utility>
 #include <cmath>
 #include <optional>
 #include <format>
@@ -48,6 +50,30 @@ inline void refuse_pre_countable_config(const ConfigLoader& cfg)
         throw CountableConfigError(std::format("config uses pre-countable section [{}] — see countable_concept/KEYMAP.md\n", *sec));
 }
 
+// Keys whose model term was REMOVED, refused rather than silently ignored (every key is optional, so a stale one would otherwise
+// read as if it still acted). WD3 (owner 2026-12-04, "Remove it"): the wall-parallel yaw term; yaw relative to the room is the
+// class room-axis prior (Model.RoomAxisStdDeg / [prior.alignment]).
+// BB2 (2026-12-06): the binary "be-still-to-update" gate's ON switch. Round 3 restored the gate in the UPDATE path (the split; its
+// AI2Still* / AI2MovingUpdateCenterRadius keys are live again); its switch is now Model.BB2ContinuousUpdate (the inverse).
+inline constexpr std::string_view kBb2Gate =
+    "replaced by Model.BB2ContinuousUpdate (its inverse; default false = the gate on moving frames' updates, BB2 round 3)";
+// (BB2 round 4: MotionCm{Pos,Size,Yaw}Gain and AI2AngLeverM are LIVE again — BASE's tuned common-mode is the default update
+// path's; only the flagged continuous path replaces it with the measured timing model.)
+inline constexpr std::array<std::pair<std::string_view, std::string_view>, 2> kRetiredKeys{{
+    {"Model.AI2WallParallelPrecision", "the wall-parallel yaw term was removed (WD3); yaw relative to the room is Model.RoomAxisStdDeg"},
+    {"Model.AI2MotionConfirmOnly", kBb2Gate},
+}};
+inline std::optional<std::string> retired_key(const ConfigLoader& cfg)
+{
+    for (const auto& [k, why] : kRetiredKeys)
+        if (cfg.exists(std::string(k))) return std::format("{}: {}", k, why);
+    return std::nullopt;
+}
+inline void refuse_retired_keys(const ConfigLoader& cfg)
+{
+    if (const auto r = retired_key(cfg))
+        throw CountableConfigError(std::format("config sets a retired key — {}; remove it\n", *r));
+}
 // beam_config_problem (the smooth-beam config validation) lives in countable_beam_config.h (pure, shared with the belief).
 
 // The same check on a loaded config, at the Helios range sigma kHeliosRangeSigmaM (the value the fitter builds the beam density

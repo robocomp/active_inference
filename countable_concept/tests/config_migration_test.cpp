@@ -136,13 +136,32 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
                                       "Model.ExistenceCarveParts",         // carve-parts (2026-11-15), no old key
                                       "Model.LabelDumpEnabled",            // eps_px measurement (plan Task 15b), temporary
                                       "Model.LabelDumpMarginM",            // eps_px far-tail margin (plan Task 15), temporary
+                                      "Model.ReplayDump",                  // replay tap (shared-engine plan rev 2, Task R1)
                                       "Model.MaskPixelErrorRate",          // eps_px itself (spec 7c.8 a0), measured per class
                                       "Model.FloorSigmaM",                 // the floor's known-surface sigma (spec 7c.8 rev 3.3.8)
-                                      "Model.LidarMeasuresOnGated"};       // lidar-measures (spec 2026-11-15 §7c), no old key
+                                      "Model.LidarMeasuresOnGated",        // lidar-measures (spec 2026-11-15 §7c), no old key
+                                      "Tracker.SelectBandTopM",            // PR1c: the select-band top split from BirthHeightM
+                                      "Tracker.BirthModel"};               // PMB1: the birth A/B (base | pmb)
     // keys removed by the class factor (spec 2026-11-14 countable class existence): the plaus_evidence accumulator's
     // clamp, its tanh gain into the existence log-odds, and the shape LLR's alternative footprint (class_log_evidence
     // reads the manifest's class prior and Model.ClassAltStdM instead). Present in the old config, ABSENT in the new.
-    const std::set<std::string> removed = {"Model.PlausClamp", "Model.PlausToExistenceGain", "Model.AltSizeScale"};
+    // Shared-engine Task 5 (sig2_cam = the constant common-mode stds): the range growth on yaw / size is read only by the
+    // flag-off path now, at the loader's defaults, so the class configs drop it.
+    const std::set<std::string> removed = {"Model.PlausClamp", "Model.PlausToExistenceGain", "Model.AltSizeScale",
+                                           "Model.AI2RangeNoiseYawPerM", "Model.AI2RangeNoiseSizePerM",
+                                           "Model.AI2WallParallelPrecision",    // WD3: the wall-parallel yaw term retired (refused)
+                                           // BB2: the binary gate's switch is refused (its inverse is Model.BB2ContinuousUpdate).
+                                           // Round 4: every other BASE ego-motion key (the gate's four, MotionCm*, AI2AngLeverM)
+                                           // is back in the class configs at its BASE value — the default update path is BASE's.
+                                           "Model.AI2MotionConfirmOnly"};
+    // PR1c (2026-12-06): the toilet's size priors were DELIBERATELY replaced by the manufacturer spec sheets
+    // (docs/superpowers/results/2026-12-05-manufacturer-sizes.md); these are the only values allowed to differ from the migration base,
+    // each pinned to its sourced value. The depth std is a key the old config did not carry.
+    const std::map<std::string, std::string> sourced = obj != "toilet" ? std::map<std::string, std::string>{} : std::map<std::string, std::string>{
+        {"Model.AI2PriorFootprintM", "0.496"}, {"Model.AI2PriorFootprintStd", "0.0517"}, {"Model.AI2PriorDepthM", "0.713"},
+        {"Model.AI2PriorHeightM", "0.782"}, {"Model.AI2PriorHeightStd", "0.0348"}, {"Tracker.BirthWidthM", "0.496"}, {"Tracker.BirthDepthM", "0.713"},
+        {"Tracker.BirthHeightM", "0.782"}};
+    if (obj == "toilet") produced.insert("Model.AI2PriorDepthStd");
     int moved = 0, same = 0, renamed = 0;
     for (const auto& [ok, ov] : old_v)
     {
@@ -152,7 +171,7 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
         produced.insert(nk);
         if (removed.contains(nk))
         {
-            if (new_v.contains(nk)) { std::printf("  %s: %s is still in the config (removed by the class factor)\n", obj.c_str(), nk.c_str()); ++bad; }
+            if (new_v.contains(nk)) { std::printf("  %s: %s is still in the config (removed)\n", obj.c_str(), nk.c_str()); ++bad; }
             continue;
         }
         if (excluded.contains(ok))
@@ -162,7 +181,7 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
         }
         const auto it = new_v.find(nk);
         if (it == new_v.end()) { std::printf("  %s: %s -> %s MISSING\n", obj.c_str(), ok.c_str(), nk.c_str()); ++bad; continue; }
-        if (it->second != ov)
+        if (it->second != ov and not (sourced.contains(nk) and it->second == sourced.at(nk)))
         { std::printf("  %s: %s = %s  but  %s = %s\n", obj.c_str(), ok.c_str(), ov.c_str(), nk.c_str(), it->second.c_str()); ++bad; }
         ++moved; if (nk == ok) ++same;
     }

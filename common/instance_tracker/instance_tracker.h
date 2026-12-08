@@ -29,8 +29,10 @@
 #include <cstdint>
 #include <limits>
 #include <unordered_map>
+#include <map>
 #include <vector>
 
+#include "../capture_clock/capture_clock.h"   // rc::capture::LookAcf / LookHistory (ET1)
 #include <Eigen/Dense>
 
 namespace rc {
@@ -78,6 +80,14 @@ struct TrackerParams
     // it for the birth-separation test. cabinet_concept uses it so a WALL-unit mask (z≈1.7) and a BASE
     // run (z≈0.35) sharing an XY footprint become DIFFERENT tracks instead of one flip-flopping instance.
     float z_gate_m = 0.0f;
+    // ET1 fix rounds 2-3 (countable_concept; PMB reads the same primitive): the detector's MEASURED autocorrelation by scene time and
+    // the agent's scene time. When both are set, a candidate keeps its own looks per sensor (rc::capture::LookHistory) and a detection
+    // carrying its RAW capture stamp accrues birth_evidence × the look's worth in NOMINAL looks (LookHistory::span, the N_nom inverse of
+    // its N_eff): at unit evidence, streak ≥ birth_frames ⇔ N_eff ≥ LookAcf::n_nom(birth_frames). Unknown scene time ⇒ the look adds
+    // nothing.
+    // nullptr (default, every other agent) ⇒ birth_evidence per detection, exactly as before.
+    const rc::capture::LookAcf*   look_acf = nullptr;
+    const rc::capture::SceneTime* scene    = nullptr;
 };
 
 // One live instance the tracker reasons about (filled by the agent from its instances each cycle).
@@ -122,6 +132,7 @@ struct DetectionView
     // so evidence from two sensors for one object accrues to ONE candidate (e.g. a ZED centroid and a noisier 360° one).
     float           xy_var = -1.0f;
     int             sensor = 0;           // which sensor produced it; evidence from DIFFERENT sensors merges in one frame, the same sensor's duplicates do not
+    std::uint64_t   wall_ms = 0;          // ET1: the detection's RAW capture stamp (0 = unstamped: birth_evidence as is); see look_acf
     float           dbg_size_w = 1.0f;   // diagnostic passenger: a candidate observation weight that
                                         // is NOT applied, carried so the agent can log it beside the det
 };
@@ -279,7 +290,7 @@ public:
                 {
                     float sc;
                     if (next_cand[k].sensor == dets[d].sensor or (next_cand[k].var < 0.0f and dets[d].xy_var < 0.0f) or not cand_match(next_cand[k], sc)) continue;
-                    next_cand[k].streak += dets[d].birth_evidence;
+                    next_cand[k].streak += look_weight(next_cand[k], dets[d]);
                     next_cand[k].sensor = dets[d].sensor;
                     fuse(next_cand[k]);
                     out.cand_of_det[d] = next_cand[k].id;
@@ -304,7 +315,8 @@ public:
             else           { cand.id = ++next_cand_id_; cand.var = dets[d].xy_var; }   // fresh blob → new identity for its burst
             if (best >= 0) fuse(cand); else cand.xy = xy;
             cand.sensor = dets[d].sensor;
-            cand.streak = (best >= 0 ? cand.streak : 0.0f) + dets[d].birth_evidence;   // accumulate birth evidence
+            if (best < 0) { cand.streak = 0.0f; cand.looks.clear(); }
+            cand.streak += look_weight(cand, dets[d]);   // accumulate birth evidence (ET1: worth the look's N_eff when stamped)
 
             // Don't let two fresh dets seed the same birth this frame.
             bool dup = false;
@@ -349,7 +361,17 @@ private:
     // matures over. It is the key an agent banks the candidate's mask clouds under (see TrackerResult).
     struct Candidate { std::uint64_t id = 0; Eigen::Vector2f xy = Eigen::Vector2f::Zero();
                        float streak = 0.0f; bool claimed = false;
-                       float var = -1.0f; int sensor = 0; };   // var < 0 ⇒ classic candidate (no per-source variance yet)
+                       float var = -1.0f; int sensor = 0;    // var < 0 ⇒ classic candidate (no per-source variance yet)
+                       std::map<int, rc::capture::LookHistory> looks; };   // ET1: this candidate's looks, per sensor
+
+    // ET1: what this detection adds to the candidate's streak. Unstamped, no ACF / scene time, or no evidence (a stale frame's 0):
+    // birth_evidence as before. Otherwise birth_evidence × the look's nominal-look worth on the candidate's history for that sensor.
+    float look_weight(Candidate& c, const DetectionView& d) const
+    {
+        if (params_.look_acf == nullptr or params_.scene == nullptr or d.wall_ms == 0 or not (d.birth_evidence > 0.0f))
+            return d.birth_evidence;
+        return d.birth_evidence * c.looks[d.sensor].add(d.wall_ms, *params_.scene, *params_.look_acf);
+    }
 
     TrackerParams                          params_;
     std::unordered_map<std::uint64_t, int> miss_count_;   // track id → consecutive unsupported frames

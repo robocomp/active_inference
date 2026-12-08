@@ -272,10 +272,13 @@ void SpecificWorker::compute()
         const auto room = rc::room::current_room(*G);
         const auto room_node = room ? G->get_node(*room) : std::nullopt;
         const auto key = room_node ? ltom::room_key_of(*G, *room_node) : std::nullopt;
-        if (const auto offer = ltom::recall_room(*G, key ? room : std::nullopt))
-            recall_pub_->sync(offer, ltom::select_recalls(*repertory_, *key, view.present, params_.recall_classes));
-        else
-            recall_pub_->sync(std::nullopt, {});
+        // RO1: ltom STATES every room it can be in: a proto room or one with no memory key offers nothing, and says so (a concept
+        // agent waiting on the statement is never left waiting).
+        recall_pub_->sync(ltom::recall_room(*G, room),
+                          key and ltom::recall_room(*G, room).has_value()
+                              ? ltom::select_recalls(*repertory_, *key, view.present, params_.recall_classes)
+                              : std::vector<ltom::Recall>{},
+                          room);
     }
 
     if ((repertory_->dirty() or book_.dirty()) and std::chrono::steady_clock::now() - last_save_ >= std::chrono::seconds(params_.save_period_s))
@@ -303,6 +306,7 @@ void SpecificWorker::show_thumbnails(std::uint64_t id)
 void SpecificWorker::sweep_stale_recalls()
 {
     rc::owned::remove_instance_nodes(*G, ltom::kRecallSpec);
+    rc::owned::remove_instance_nodes(*G, ltom::kStatementSpec);   // RO1: a stale "offers resolved" would vouch for a dead ltom
 }
 
 void SpecificWorker::emergency() {}

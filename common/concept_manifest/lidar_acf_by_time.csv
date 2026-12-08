@@ -1,0 +1,80 @@
+# ET1: the LiDAR carve (surface-return vs through-beam majority) channel's WITHIN-CELL autocorrelation of its present/absent verdicts, by the CAPTURE time between
+# the two looks (same visibility cell, each event centred by its cell mean). MEASURED, IN-SAMPLE (base world, the
+# g1x_tour_S01..S12 runs, route-dependent). Same schema as mask_acf_by_time.csv: kind acf, fov_bin = the bin's lower
+# edge (ms), range_bin = its upper edge (ms), E = pairs, value = phi (empty: unmeasurable), L = the moving-block length
+# of the bin's pairs in time order (FD1's block_len; effective pairs = E / L), never below the class's run block
+# length (the class's alone where the bin's hit the rule's n/4 cap; FX1).
+# Written by docs/superpowers/results/2026-12-05-lidar-rgb-acf.py --csv-dir. The time axis of the lidar rows is the ai2
+# log row time (the sweep stamp is not logged); the contour rows use the ZED capture stamp.
+# look_spacing_median_ms 100.0
+class,kind,fov_bin,range_bin,D,E,value,L
+chair,acf,50,150,,9873,0.8114,270
+chair,acf,150,250,,9678,0.7640,270
+chair,acf,250,400,,14014,0.7323,331
+chair,acf,400,600,,18055,0.6946,413
+chair,acf,600,800,,17316,0.6608,388
+chair,acf,800,1000,,16003,0.6377,358
+chair,acf,1000,1500,,38466,0.6094,853
+chair,acf,1500,2000,,35374,0.5704,800
+chair,acf,2000,3000,,60897,0.5239,1409
+chair,acf,3000,4000,,50646,0.4673,1260
+table,acf,50,150,,0,,1
+table,acf,150,250,,0,,1
+table,acf,250,400,,0,,1
+table,acf,400,600,,0,,1
+table,acf,600,800,,0,,1
+table,acf,800,1000,,0,,1
+table,acf,1000,1500,,0,,1
+table,acf,1500,2000,,0,,1
+table,acf,2000,3000,,0,,1
+table,acf,3000,4000,,0,,1
+refrigerator,acf,50,150,,1149,0.7642,79
+refrigerator,acf,150,250,,1125,0.7113,79
+refrigerator,acf,250,400,,1658,0.6893,110
+refrigerator,acf,400,600,,2146,0.5903,144
+refrigerator,acf,600,800,,2110,0.5335,142
+refrigerator,acf,800,1000,,1953,0.5055,133
+refrigerator,acf,1000,1500,,4790,0.4950,347
+refrigerator,acf,1500,2000,,4392,0.4565,337
+refrigerator,acf,2000,3000,,7621,0.4886,710
+refrigerator,acf,3000,4000,,6274,0.4452,692
+hood,acf,50,150,,856,0.9071,82
+hood,acf,150,250,,869,0.8633,82
+hood,acf,250,400,,1253,0.8366,103
+hood,acf,400,600,,1649,0.8110,139
+hood,acf,600,800,,1579,0.7865,125
+hood,acf,800,1000,,1474,0.7811,117
+hood,acf,1000,1500,,3605,0.7622,299
+hood,acf,1500,2000,,3345,0.7246,286
+hood,acf,2000,3000,,6086,0.6555,552
+hood,acf,3000,4000,,5338,0.5440,678
+nightstand,acf,50,150,,2285,0.8363,81
+nightstand,acf,150,250,,2238,0.7939,81
+nightstand,acf,250,400,,3270,0.7538,101
+nightstand,acf,400,600,,4270,0.7008,134
+nightstand,acf,600,800,,4209,0.6563,130
+nightstand,acf,800,1000,,3914,0.6294,118
+nightstand,acf,1000,1500,,9797,0.6040,322
+nightstand,acf,1500,2000,,9436,0.5649,304
+nightstand,acf,2000,3000,,17498,0.5165,553
+nightstand,acf,3000,4000,,16268,0.4494,529
+bed,acf,50,150,,1231,0.9266,183
+bed,acf,150,250,,1224,0.8881,183
+bed,acf,250,400,,1779,0.8549,259
+bed,acf,400,600,,2309,0.8266,338
+bed,acf,600,800,,2255,0.7896,332
+bed,acf,800,1000,,2047,0.7635,301
+bed,acf,1000,1500,,4954,0.7635,766
+bed,acf,1500,2000,,4465,0.7787,712
+bed,acf,2000,3000,,7966,0.6838,1351
+bed,acf,3000,4000,,6784,0.6646,1041
+toilet,acf,50,150,,1641,0.6999,97
+toilet,acf,150,250,,1585,0.6610,97
+toilet,acf,250,400,,2314,0.6504,132
+toilet,acf,400,600,,3024,0.5801,171
+toilet,acf,600,800,,2905,0.5402,168
+toilet,acf,800,1000,,2694,0.5155,156
+toilet,acf,1000,1500,,6590,0.4679,392
+toilet,acf,1500,2000,,6107,0.4011,365
+toilet,acf,2000,3000,,10798,0.3554,702
+toilet,acf,3000,4000,,9324,0.2355,683

@@ -14,6 +14,7 @@
 #pragma once
 
 #include "../../common/exclusion/exclusion.h"   // rc::exclusion::Claim (SHARED)
+#include "../../common/capture_clock/capture_clock.h"   // rc::capture::SceneClock (ET1: one capture time base)
 
 #include <array>
 #include <chrono>
@@ -22,9 +23,11 @@
 #include <memory>
 #include <functional>
 #include <optional>
+#include <filesystem>
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -35,6 +38,8 @@
 #include <dsr/api/dsr_camera_api.h>
 
 #include "countable_config.h"        // rc::CountableConfig
+#include "countable_latent_inputs.h" // rc::LatentInputs, persistent_latent_inputs
+#include "countable_motion.h"        // rc::motion_cm — the fresh ego-motion common-mode (BB2)
 #include "countable_instance.h"      // rc::CountableInstance, CountableState
 #include "countable_model.h"         // CountableModel / CountableModelParams
 #include "countable_mask_membership.h"   // rc::MembershipComponents
@@ -55,6 +60,12 @@ public:
     // worker, alongside the existence channel's copy, so the FIT and the EXISTENCE belief judge the
     // same geometry. Null ⇒ the rule is inert and the fitter behaves exactly as before.
     void set_foreign_claims(const std::vector<rc::exclusion::Claim>* c) { foreign_claims_ = c; }
+
+    // G3 (spec 2026-11-23 shared-engine, mask error): read the other objects' published beliefs — every object/box node with
+    // an RT edge from the current room (any class, any agent), its box from width_m / depth_m / height_m and the RT pose, its
+    // std from the RT edge's rt_covariance — once per cycle, before the instance loop. Each instance's persistent update then
+    // takes every neighbour but itself as a fixed foreign density. Nothing is read with the flag off (no persistent path).
+    void refresh_neighbours();
 
     /// Borrowed per-tick timing record (worker-owned, same thread). Null ⇒ no timing. Diagnostic only.
     void set_timing(TickTiming* t) { timing_ = t; }
@@ -100,24 +111,42 @@ public:
     // cycle (before the instance loop); run_inference then gates the geometry update to STILLNESS ("be-still-to-
     // update"). Ported 1:1 from chair_concept. Uses the SAME room_T_zed extrinsic (CountableProjection) the fit uses.
     void  update_ego_motion();
+    // ET1 fix round 1 (one clock): the agent's capture-time "now" (the latest capture stamp of any stream), set once per tick
+    // BEFORE update_ego_motion and the instance loop. Stale aging and the ego-motion speeds run on it, never on the steady clock.
+    void  set_scene_clock(const rc::capture::SceneTime& s) { scene_ = s; }
     float ego_lin_mps() const   { return ego_lin_mps_; }
     float ego_ang_radps() const { return ego_ang_radps_; }
-    // Robust combined ego-motion speed (m/s): max(|motion_dotd|, ego_lin + ai2_ang_lever_m·ego_ang). Works even if
-    // the producer never populated motion_dotd. Feeds the continuous common-mode AND the discrete confirm_only gate.
+    // BASE (902a59a4), restored in BB2 round 4 for the DEFAULT update path (Model.BB2ContinuousUpdate = false):
+    // robust combined ego-motion speed (m/s): max(|motion_dotd|, ego_lin + ai2_ang_lever_m·ego_ang), and the off-axis
+    // penalty ∈ [0,1] (0 on the optical axis, → 1 at ai2_periph_ref). They scale the tuned MotionCm common-mode.
     float motion_magnitude(const CountableInstance& inst) const;
-    // Off-axis penalty ∈ [0,1]: 0 on the optical axis (a centred mask has no peripheral smear), → 1 at ai2_periph_ref.
     float periphery_penalty(const CountableInstance& inst) const;
-    // CONFIRMATION-ONLY (no geometry-mean change) when the robot is MOVING (ego lin/ang OR motion_dotd above the
-    // still-level) AND the mask is off-centre; a well-centred mask updates even while moving (the exception).
-    // Gated behind cfg_.ai2_motion_confirm_only. True ⇒ run_inference takes the predict-only branch (like the
-    // truncation gate). Ported 1:1 from chair_concept.
-    bool  confirm_only(const CountableInstance& inst) const;
-    // The SAME admissibility, evaluated on a raw mask slice that has no instance yet: may this frame move
-    // geometry? The tracker gates BIRTH on it, so a frame the fit would refuse can never create an object.
-    bool  frame_admissible(const rc::MaskIngestor::MaskSlice& sl) const;
+    // BB2 round 1: the camera's planar twist in the room frame (origin velocity, signed yaw rate) and its position, from the same
+    // pose deltas as the speeds above. The timing model (countable_motion.h) reads them.
+    const rc::motion_cm::Twist& ego_twist() const { return ego_twist_; }
+    // Test / replay hook: set the camera twist and position directly (what update_ego_motion measures from the chain).
+    void set_ego_motion(const rc::motion_cm::Twist& t, const Eigen::Vector3f& cam_pos)
+    { ego_twist_ = t; ego_cam_pos_ = cam_pos; ego_lin_mps_ = t.v.norm(); ego_ang_radps_ = std::abs(t.wz); }
+    // The fresh timing common-mode of a frame whose object centre is at `centre_room` (countable_motion.h): measured jitter τ,
+    // the camera twist, the centre relative to the camera; `blur_var` the retina's per-mask exposure blur (extent only).
+    // tau_s: the per-frame marginal τ_eff by default (the birth weight); the update passes the jitter τ alone (round 3, I-C)
+    rc::motion_cm::Vars motion_vars(const Eigen::Vector3f& centre_room, float blur_var,
+                                    float tau_s = rc::motion_cm::kZedMaskTimingStdS) const;
+    // the run-persistent lag share at the object centre (round 3, I-C; countable_motion.h run_share_vars)
+    rc::motion_cm::RunVars run_vars(const Eigen::Vector3f& centre_room) const;
+    // BB2: the share of a still frame's information this raw mask slice carries ∈ [0, 1] — 1 when still, smoothly less while
+    // moving (the update's own fresh timing common-mode, s/(s + σ²_mot) per axis), 0 only when truncated. Weighs BIRTH.
+    // Replaces the binary frame_admissible on the BIRTH side only (the update keeps the confirm-only gate, update_gated).
+    float frame_weight(const rc::MaskIngestor::MaskSlice& sl) const;
+    // The slice centroid in the room frame (BB2 r2, M-e: a point-free slice carries a camera-frame one).
+    Eigen::Vector3f centroid_room(const rc::MaskIngestor::MaskSlice& sl) const;
+    // Does this frame update the geometry (false) or only predict (true)? Truncation, and — unless Model.BB2ContinuousUpdate —
+    // BASE's confirm-only gate (moving AND off-centre). The BB2 split (round 3).
+    bool update_gated(const CountableInstance& inst) const;
 
-    // One-shot unit self-check (motion_magnitude robustness, the confirm_only gate + its predict-only mean-hold).
-    // Pure — builds a fitter with a local config and null graph (no DSR needed). Returns true on all-PASS.
+    // One-shot unit self-check (the timing model's physics, the continuous frame weight, the update gate, the predict-only
+    // mean-hold). Pure — builds a fitter with a local config and null graph (no DSR needed). Returns true on all-PASS.
+    // fitter_self_test (ctest) runs it.
     static bool self_test();
 
     std::unordered_map<std::uint64_t, CountableInstance>& instances() { return instances_; }
@@ -133,8 +162,9 @@ public:
     // belief's one-sided wall mixture component. 1.0 when no room polygon is known (nothing to say).
     float interior_support(const Eigen::Vector2f& q) const;
 
-    void set_room_geometry(const Eigen::Vector2f& interior, std::vector<Eigen::Vector2f> polygon)
+    void set_room_geometry(const Eigen::Vector2f& interior, std::vector<Eigen::Vector2f> polygon, std::uint64_t room_id = 0)
     { room_interior_ = interior; room_polygon_ = std::move(polygon); have_room_geometry_ = not room_polygon_.empty();
+      room_id_ = room_id;   // a staged wall's identity is (room, edge index of the outline), F1.4
       // The beam's foreign density (spec 7c.8 rev 3.3.7/3.3.8): the polygon's walls are known surfaces with the WallRef σ
       // (room_concept publishes no layout σ; the same 0.02 m the wall factors use).
       lidar_channel_.set_room_walls(room_polygon_, WallRef{}.sigma_m);
@@ -146,12 +176,9 @@ public:
     // step_epistemic() and rc::nbv::is_reachable.
     bool has_room_polygon() const { return room_polygon_.size() >= 3; }
     std::optional<float> room_axis() const;   // the room's principal axis (rad, mod 90°)
-    // Returns the cloud's EXCESS position covariance (room frame; spec 7c.8 rev 3.3.14) when it placed the seed; the belief
-    // adds it to its class σ_pos² on the first update.
-    std::optional<Eigen::Matrix2f> birth_on_priors(CountableBeliefState& s0, const std::vector<Eigen::Vector3f>& pts,
-                                                   float z_lo, float z_hi, const std::string& name) const;
     const std::vector<Eigen::Vector2f>& room_polygon() const { return room_polygon_; }
     WallRef nearest_wall(const Eigen::Vector2f& q) const;
+    float   room_span(const WallRef& w) const;   // CB1: the room's extent along w's inward normal (0 = unknown)
     // Part B (chain covariance): enable adding the localization/chain term J·Σ_chain·Jᵀ (measurement
     // frame → room, capture-stamp pinned) to each instance, read by the scene-graph's RT-cov write.
     void set_chain_cov_source(DSR::InnerGaussianAPI* gaussian, std::string source_frame);
@@ -168,7 +195,11 @@ public:
     // A candidate's probation burst was tried as a richer seed and measurably hurt — see the ★ note in
     // run_inference. The burst is still collected, but it is used only to REFUSE implausible births
     // (specificworker_lifecycle.cpp), never to seed geometry.
+    // BM1: also the occupancy existence log-odds the candidate is published with (PMB1: logit r of the promoted candidate, countable_pmb.h); ensure_instance
+    // starts inst.existence there instead of at 0.
     void note_birth(std::uint64_t id, const Eigen::Vector2f& xy) { birth_seeds_[id] = xy; }
+    void note_birth(std::uint64_t id, const Eigen::Vector2f& xy, float L_birth)
+    { birth_seeds_[id] = xy; birth_logodds_[id] = L_birth; }
     bool should_log(const CountableInstance& inst) const;
 
     // Emit a CSV row for an OUT-OF-VIEW instance whose EXISTENCE evidence integrated this cycle (LiDAR/silhouette
@@ -179,14 +210,40 @@ public:
     void log_existence_cycle(const CountableInstance& inst)
     { log_ai2_csv(inst, 0, inst.dbg_R, /*gated=*/true, inst.dbg_energy); }
 
+    // The promise/delivery log (spec shared-engine G5; persistent path, Model.LidarMeasuresOnGated, and an AI2CsvPath): one
+    // offers.csv row per published offer — the standpoint and the nats it promises — and one delivered.csv row per accepted
+    // persistent update (log_delivered) — the θ-marginal entropy drop of the published Σ, the same quantity. Both beside the
+    // ai2 log; concept_agents.sh harvest copies them as <class>_offers.csv / <class>_delivered.csv. Classic locale.
+    void log_offer(const CountableInstance& inst, float x, float y, float yaw, float promised_nats, float p_stand);
+    // The answer to one external gain query (countable_gain_query.h; P1 A/B/A visit): gain_query.csv beside offers.csv, one row per
+    // (request, instance) — the engine's gain at the requested standpoint, the instance's update serial, and, when the offer cache
+    // holds a proposal of this same serial, that proposal's promised_nats beside the gain recomputed at its standpoint (a live
+    // bit-for-bit check that the query is the offer's computation). Classic locale.
+    struct OfferCheck { long serial = 0; float x = 0.0f, y = 0.0f, yaw = 0.0f, promised = 0.0f, recomputed = 0.0f; };
+    void log_gain_query(const CountableInstance& inst, long request_id, float x, float y, float yaw, float gain_nats,
+                        const std::optional<OfferCheck>& offer);
+    // Where gain_query.txt is read from (the G5 logs' folder); empty when the G5 logs are off.
+    std::filesystem::path gain_query_request_path() const;
+
+    // The LiDAR an offer from this instance puts to work (shared-engine G5), staged as feed_beam stages a sweep: the Helios
+    // origin relative to the camera from this cycle's RT chain (room←helios vs room_T_zed), its rings' room-frame
+    // elevations (the SensorModel's device-frame table through the room←helios rotation), its azimuth step, ρ_max, the model
+    // σ, ε_px, the room's known surfaces with the neighbours, and the beam density. nullopt (⇒ a camera-only offer) on the
+    // flag-off path or while any of these is not available yet.
+    std::optional<rc::ai::offer::OfferLidar> offer_lidar(const CountableInstance& inst) const;
+
     // YOLO-independent LiDAR range channel: stage this cycle's sweep (room frame) + sensor origin for the
     // range factor. clear_lidar_sweep() each cycle first so a stale sweep never leaks into a frame with no
     // fresh LiDAR. Set/cleared from the compute() main thread by SpecificWorker (fed by ConceptLidarIngestor).
-    void set_lidar_sweep(const std::vector<Eigen::Vector3f>& sweep_room, const Eigen::Vector3f& origin_room)
-    { lidar_channel_.set_sweep(sweep_room, origin_room); }
+    // stamp_ms (FX2): the sweep's capture stamp (raw producer wall ms; 0 = unstamped), for the beam channel's look weight
+    void set_lidar_sweep(const std::vector<Eigen::Vector3f>& sweep_room, const Eigen::Vector3f& origin_room, std::uint64_t stamp_ms = 0)
+    { lidar_channel_.set_sweep(sweep_room, origin_room); lidar_sweep_stamp_ms_ = stamp_ms; }
     void set_lidar_sweep_bpearl(const std::vector<Eigen::Vector3f>& sweep_room, const Eigen::Vector3f& origin_room)
     { lidar_channel_.set_sweep_bpearl(sweep_room, origin_room); }
-    void clear_lidar_sweep() { lidar_channel_.clear(); }
+    void clear_lidar_sweep() { lidar_channel_.clear(); lidar_sweep_stamp_ms_ = 0; }
+    // FX2: this cycle's Helios sweep's weight for the instance's beam channel (rc::FitLook on fit_lidar_looks, the LiDAR's own ACF)
+    float lidar_look_weight(CountableInstance& inst)
+    { return inst.fit_lidar_w.weigh(inst.fit_lidar_looks, lidar_sweep_stamp_ms_, scene_, cfg_.lidar_look_acf); }
 
     // ZED RGB frame for appearance-based FRONT (door) detection. The worker pushes the newest decoded BGR frame
     // (rc::RgbIngestor, shared) each cycle a NEW one arrived; run_inference then projects the fitted box into it
@@ -200,6 +257,12 @@ public:
     // CountableProjection; see rc::SilhouetteExistence in countable_projection.h. Called from update_existence.
     SilhouetteExistence compute_silhouette_existence(const CountableInstance& inst)
     { return projection_->compute_silhouette_existence(inst); }
+    // K2b: where an object of this size is seen best (the approach's stand-off floor), and P(a ZED look would resolve a
+    // prior-sized object standing at xy) for a changed-object ghost — P(detect) × central, the silhouette's own frustum + occlusion
+    // (YOLO occluders and the room walls). 0 when out of view. *cam_xy (optional) receives the robot's xy for the viewpoint note.
+    std::optional<float> best_view_distance(float width_m, float height_m)
+    { return projection_->best_view_distance(width_m, height_m, cfg_.detect_min_fill, cfg_.detect_max_fill, cfg_.detect_soft); }
+    float ghost_p_vis(const Eigen::Vector2f& xy);
 
     // The classifier-free contour channel's geometry (shared construction; see countable_projection.h).
     rc::edges::ContourSet compute_contour_set(const CountableInstance& inst, std::uint64_t stamp_ms,
@@ -216,6 +279,13 @@ public:
 
 private:
     const std::vector<rc::exclusion::Claim>* foreign_claims_ = nullptr;
+    // refresh_neighbours' result: (node id, its box); and the nodes whose belief was skipped, logged once each.
+    std::uint64_t room_id_ = 0;                          // the room whose outline room_polygon_ is (wall identity, F1.4)
+    std::vector<std::pair<std::uint64_t, rc::ai::beam::ForeignBox>> neighbours_;
+    std::unordered_set<std::string> neighbour_skip_logged_;
+    std::unordered_map<std::string, std::array<float, 2>> neighbour_size_std_;   // per neighbour class: Δ_w/√12, Δ_h/√12 (F1.7)
+    // This cycle's neighbours of one instance (all but itself).
+    std::vector<rc::ai::beam::ForeignBox> neighbours_of(std::uint64_t self_id) const;
     mutable std::size_t n_explained_away_ = 0;   // points dropped this cycle (diagnostic)
     int ricoh_attention_ = 0;
     int ricoh_dets_ = 0;
@@ -247,7 +317,7 @@ private:
     CountableSceneGraph*               scene_graph_   = nullptr;
     std::unique_ptr<CountableProjection> projection_;   // camera-projection unit (owns the ZED CameraAPI)
 
-    Eigen::Vector2f                room_interior_ = Eigen::Vector2f::Zero();   // polygon centroid: picks the BACK face
+    Eigen::Vector2f                room_interior_ = Eigen::Vector2f::Zero();   // vertex mean: logged to the replay only (WF1: no longer picks the back face or a normal)
     std::vector<Eigen::Vector2f>   room_polygon_;                              // room walls: wall-flush factor
     bool                           have_room_geometry_ = false;
 
@@ -267,15 +337,15 @@ private:
     Eigen::Vector2f zed_xy_now_    = Eigen::Vector2f::Zero();
     Eigen::Vector3f helios_now_    = Eigen::Vector3f::Zero();
     float           helios_ring_gap_rad_ = 0.0f;     // max_ring_gap_rad of the Helios SensorModel; ≤ 0 ⇒ absent ⇒ ρ_L = 1
+    std::vector<float> helios_ring_elev_dev_deg_;     // its per-ring elevations, DEVICE frame (the offer's ray pattern, G5)
+    float           helios_az_step_rad_ = 0.0f;      // its azimuth step; ≤ 0 ⇒ absent ⇒ the offer is camera-only
+    float           helios_range_max_m_ = 0.0f;      // its range; ≤ 0 ⇒ absent ⇒ ρ_max (the staging's)
     void read_odometry_and_pose(const std::optional<Eigen::Matrix4d>& room_T_zed);   // fills the members above
     // Per instance, every run_inference call (stale ones included): integrate the odometry since inst.last_odo_ts into
     // the camera and LiDAR viewpoint paths and into the chain's odometry displacement.
     void integrate_odometry(CountableInstance& inst);
     // The persistent-path inputs of a frame (ρ per channel from the paths, latent marginals, fresh ego-motion variances).
-    struct LatentInputs
-    {
-        std::array<float, 6> sig2_cam{}, sig2_L{}, fresh{};
-    };
+    using LatentInputs = rc::LatentInputs;   // countable_latent_inputs.h
     void stage_persistent(CountableInstance& inst, CountableFrame& frame, const LatentInputs& li) const;
     // The robot's pose in the room at a capture stamp, from the robot→room RT edge (the robot is the RT root): the history
     // slot whose rt_timestamps entry is NEAREST the stamp (TimeQuery::Nearest; untimestamped ⇒ the single block), its pose
@@ -308,18 +378,34 @@ private:
     // (Ported 1:1 from chair_concept — the "be-still-to-update" signal source.)
     float           ego_lin_mps_   = 0.0f;
     float           ego_ang_radps_ = 0.0f;
+    rc::motion_cm::Twist ego_twist_;                               // BB2 round 1: signed planar twist (room frame)
+    Eigen::Vector3f ego_cam_pos_   = Eigen::Vector3f::Zero();      // ... and the camera origin it was measured at
     Eigen::Vector3f prev_cam_pos_  = Eigen::Vector3f::Zero();
     Eigen::Vector3f prev_cam_fwd_  = Eigen::Vector3f::UnitY();
     bool            have_prev_cam_ = false;
-    std::chrono::steady_clock::time_point prev_cam_tp_{};
+    std::uint64_t   prev_cam_ms_ = 0;          // ET1: the RAW stamp (scene's newest) of the previous ego-motion sample
+    std::uint32_t   prev_cam_epoch_ = 0;       // ... and its scene-time epoch
+    std::uint64_t   prev_cam_room_id_ = 0;     // ... and the room frame it was expressed in (BB2 r2, M-a)
+    std::uint64_t lidar_sweep_stamp_ms_ = 0;   // FX2: the staged Helios sweep's capture stamp (0 = none / unstamped)
+    rc::capture::SceneTime scene_;             // ET1: scene time (the producer's sim rate + the scene's "now"; set_scene_clock)
 
     std::unordered_map<std::uint64_t, CountableInstance> instances_;
+    std::unordered_map<std::uint64_t, float> birth_logodds_;   // BM1: tracker-provided birth existence log-odds (see note_birth)
     std::unordered_map<std::uint64_t, Eigen::Vector2f> birth_seeds_;   // tracker-provided birth XY (see note_birth)
     std::uint64_t                  room_node_id_ = 0;   // latched per ensure_instance call
     std::ofstream                  ai2_csv_;            // per-cycle AI2 belief log (optional)
     std::ofstream                  gn_steps_csv_, gn_fd_csv_;   // Model.GnTrace (diagnostic)
     void log_gn_trace(const CountableInstance& inst);
+    std::ofstream                  offers_csv_, delivered_csv_;   // the G5 promise/delivery log (log_offer, log_delivered)
+    std::ofstream                  gain_query_csv_;     // answers to external gain queries (log_gain_query)
+    void log_delivered(const CountableInstance& inst);
+    bool open_g5_csv(std::ofstream& out, std::string_view name, std::string_view header);
     std::unordered_map<std::string, long> gn_trace_serial_;   // last update written per node
+    // Model.ReplayDump (countable_replay.h): open inst.replay at a persistent belief's birth and write its seed.
+    void open_replay(CountableInstance& inst, const CountableBeliefState& s0, const CountableBeliefParams& p,
+                     const std::optional<Eigen::Matrix2f>& birth_pos_cov);
+    long long replay_run_    = 0;   // the run's start (unix seconds), in every dump name of this run
+    int       replay_serial_ = 0;   // births dumped so far this run
 
     // YOLO-independent LiDAR range channel: owns the staged per-cycle sweep + return selection (feed).
     CountableLidarRangeChannel         lidar_channel_{cfg_};

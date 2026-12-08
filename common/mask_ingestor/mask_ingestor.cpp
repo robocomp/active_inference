@@ -418,6 +418,7 @@ MaskIngestor::NodeResult MaskIngestor::ingest_node(const rc::masks::MaskNodeRef&
                 c += p; mn = mn.cwiseMin(p); mx = mx.cwiseMax(p);
             }
             slice.centroid = c / static_cast<float>(clamped_end - clamped_begin);
+            slice.centroid_in_target = true;
             slice.bbox_min = mn;
             slice.bbox_max = mx;
         }

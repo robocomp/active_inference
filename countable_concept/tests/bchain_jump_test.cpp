@@ -83,6 +83,10 @@ static CountableFrame live9_frame(float bleed, float rho_cam, float rho_L, float
     }
     f.wall.ok = true; f.wall.p = Eigen::Vector2f(0.0f, 4.145f); f.wall.n = Eigen::Vector2f(0.0f, -1.0f);
     f.wall.sigma_m = 0.02f; f.wall.length_m = 8.0f;
+    // WF1 round 2: the wall's outline, staged with it as production does (edge 0 = the back wall); the attachment factor sends no
+    // message without the room it bounds
+    f.wall.room = 1; f.wall.edge = 0;
+    f.room_polygon = {{4.0f, 4.145f}, {-4.0f, 4.145f}, {-4.0f, -1.0f}, {4.0f, -1.0f}};
     f.room_axis_ok = true; f.room_axis = 0.0f;
     // Latent marginals as the fitter stages them at range 1.65 m (latent_inputs): b_cam = floors + range, b_L = floors.
     const CountableBeliefParams p = params();

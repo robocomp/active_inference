@@ -32,6 +32,8 @@
 #define SPECIFICWORKER_H
 
 #include <atomic>
+#include <map>
+#include <set>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -53,9 +55,11 @@
 #include "../../common/rgb_ingestor/rgb_ingestor.h"                 // rc::RgbIngestor  — the SHARED ZED RGB consumer
 #include "../../common/rgb_ingestor/depth_ingestor.h"               // rc::DepthIngestor — its metric sibling
 #include "../../common/instance_tracker/instance_tracker.h"   // rc::InstanceTracker (birth/associate/death)
+#include "countable_tracker_cycle.h"     // TR1: the tracker cycle (countable_tracker_core.h decisions) + its tape
 #include "../../common/birth_fragment/birth_fragment.h"       // rc::BirthFragment — the probation burst
 #include "countable_scene_graph.h" // rc::CountableSceneGraph (DSR node/RT I/O)
 #include "countable_fitter.h"
+#include "countable_pmb.h"   // PMB1: undetected intensity + candidate Bernoullis
 #include "../../common/phantom_log/phantom_log.h"   // rc::history::PhantomLog (shadow-mode birth/death record)      // rc::CountableFitter (active-inference core)
 #include "../../common/phantom_log/observer_pose.h"   // rc::history::note_observer (SHARED)
 #include "../../common/agent_exit/terminal_exit.h"   // rc::agent::terminal_exit (SHARED)
@@ -142,17 +146,43 @@ private:
                                   const CountableObservation& observation,
                                   float free_energy);
     void step_convergence(rc::CountableInstance& inst, DSR::Node& node, float free_energy);
+    std::optional<rc::EpistemicProposal> compute_offer(rc::CountableInstance& inst);   // the planner call (F1.1: cached by the caller)
+    // What an offer of this instance is computed against (camera, the other objects, the Helios): ONE gathering for the planner
+    // call and for an external gain query, so the query cannot see a different world than the offer.
+    struct OfferInputs
+    {
+        rc::nbv::Sensor sensor;
+        std::vector<rc::EpistemicPlanner::Obstacle> obstacles;
+        std::optional<rc::ai::offer::OfferLidar> lidar;
+    };
+    OfferInputs offer_inputs(const rc::CountableInstance& inst);
+    // P1 A/B/A visit: answer <etc>/gain_query.txt (countable_gain_query.h) — the engine's offer gain at a GIVEN standpoint,
+    // EpistemicPlanner::gain_at on offer_inputs(), logged to gain_query.csv. One stat() per tick when nothing is asked.
+    void serve_gain_queries();
+    std::filesystem::file_time_type gain_query_mtime_{};
+    long gain_query_last_id_ = 0;
     void step_epistemic(rc::CountableInstance& inst, DSR::Node& node);
+    // ── K2b: the consumers' channels the legacy chair agent published (specificworker_consumers.cpp), each behind its
+    //    Concept.* switch; every other class keeps the pre-K2b behaviour ──
+    void step_approach(rc::CountableInstance& inst);   // aff_<name>_approach (Concept.ApproachEnabled)
+    void update_thumbnails();                          // "<class>_thumbs" for ltom (Concept.ThumbnailsEnabled)
+    void update_identity_links();                      // ghosts + same_as links (Concept.ChangedObjectEnabled)
+    void teardown_consumers(rc::CountableInstance& inst) { inst.affordance.remove(); inst.approach.remove(); }
     void trigger_graph_layout_twopi();   // injected into CountableSceneGraph as the relayout callback
 
     // Multi-instance birth/associate/merge (shared rc::InstanceTracker; the only instance-lifecycle path).
     // Associates "bed" masks to instances, spawns a bed from an unexplained mask, merges overlaps.
-    rc::InstanceTracker tracker_;
-    // Probation bursts of the tracker's pending births, keyed by candidate id. A candidate matures over
-    // Tracker.BirthFrames observations; this keeps those observations so the instance can be seeded from
-    // measured geometry — and refused if the union does not read as a bed — instead of being created from
-    // one frame's centroid and retracted later. See common/birth_fragment/birth_fragment.h.
-    rc::BirthFragment birth_frag_;
+    // TR1: the lifecycle's cross-cycle state (rc::InstanceTracker, the probation bursts of its pending births keyed by candidate
+    // id — common/birth_fragment/birth_fragment.h — and the last detections), driven by trk::run_cycle (countable_tracker_cycle.h),
+    // the same cycle the replay and the test run. The class config the decisions read (built once: the config is fixed after
+    // start) and the tracker tape (written beside the instance dumps when Model.ReplayDump is on).
+    rc::countable::trk::CycleState lifecycle_;
+    rc::countable::trk::CoreParams core_params_;
+    bool core_params_filled_ = false;
+    std::unique_ptr<rc::countable::trk::TapeWriter> tracker_tape_;
+    bool tracker_tape_tried_ = false;
+    std::int64_t tracker_cycle_ = 0;
+    void fill_core_params();
     // One mask slice's room-frame support points (bounds-checked). Shared by the per-frame candidate score
     // and the burst banking so both see exactly the same cloud.
     static std::vector<Eigen::Vector3f> slice_cloud(const rc::MaskIngestor::MasksPacket& pkt, int slice_index);
@@ -166,10 +196,15 @@ private:
     // nothing writes, so it silently returned an empty list on every call; see that header for both defects.
     rc::nbv::Sensor zed_sensor_model() const;   // real FoVs + mount height for the NBV
     void run_instance_tracker();   // called every cycle from compute()
+    // PMB1 (countable_pmb.h): one NEW mask frame of the undetected intensity + candidate Bernoullis over the masks no node explains;
+    // returns the candidates promoted this frame (r > ½).
+    std::vector<rc::countable::pmb::Promotion> pmb_step(const std::vector<rc::DetectionView>& dets, const std::vector<int>& assignment,
+                                                        const std::vector<rc::TrackView>& tracks, bool new_observation, std::uint64_t stamp_ms);
+    void pmb_return_mass(const rc::CountableInstance& inst);
     void retire_instance(std::uint64_t id);   // shared teardown: affordance + fitter forget + graph delete
     // Physical-exclusion invariant: two beds cannot share space. Collapse any pair of instances whose
     // oriented footprints overlap beyond Tracker.MergeOverlap, keeping the more-observed one.
-    void merge_overlapping_instances();
+    Eigen::Matrix2f track_xy_cov(const rc::CountableInstance& inst) const;   // WF1: the gate's and the merge key's position covariance
     void apply_class_factor();        // the class factor of existence: soft singleton + "is this really a <class>?" retire
 
     // ── Presence protocol ────────────────────────────────────────────────────
@@ -206,11 +241,39 @@ private:
     // window). Distinct from masks_stream_ready() (node-exists, which persists after the producer dies) —
     // admitting on node-exists causes an instant re-stall flap. Requires refresh() to be pumped while Waiting.
     bool masks_stream_live() const;
+    // A birth candidate's vertical band for the exclusion test: [0, Tracker.BirthHeightM] for a floor-anchored class, the class
+    // body [H − e, H] at the height prior for a hanging one (the hood). The class fact is CountableConfig::vertical_extent_m.
+    std::pair<float, float> birth_band() const
+    {
+        const rc::countable::VerticalSpan span{cfg_.vertical_extent_m};
+        if (span.hangs()) return {span.z0(cfg_.ai2_prior_height_m), cfg_.ai2_prior_height_m};
+        return {0.0f, cfg_.tracker_birth_height_m};
+    }
 
     // ── Members ──────────────────────────────────────────────────────────────
     bool startup_check_flag = false;
     bool owned_nodes_cleaned_ = false;
     bool warned_recall_area_ = false;   // log "no room polygon" for the recall area once
+    // K2b consumers' state
+    std::vector<rc::pragmatic::ObjectApproach> retired_approaches_;   // their object was deleted from outside: removed next tick
+    std::uint64_t last_thumb_frame_ = 0;
+    bool thumbs_dirty_ = false;
+    std::chrono::steady_clock::time_point last_thumb_publish_{};
+    struct Ghost { rc::exist::ExistenceBelief belief{0.0f, 4.0f}; float L0 = 0.f;
+                   rc::capture::LookHistory looks; };   // ET1: the spot's looks (one per new mask capture), worth their N_eff
+    std::map<std::uint64_t, Ghost> ghosts_;     // recall uid -> its old spot's belief "still there"
+    std::unordered_map<std::uint64_t, int> birth_slices_;   // newborn id → its birth mask slice (fitted in the birth cycle)
+    // PMB1: the undetected intensity per room (kept across visits: a room re-entered keeps what was learned and receives λ_new
+    // again), the candidates of the CURRENT room, and the room they belong to.
+    std::map<std::uint64_t, rc::countable::pmb::UndetectedGrid> pmb_grids_;
+    rc::countable::pmb::CandidateStore pmb_store_;
+    std::uint64_t pmb_room_ = 0;
+    long pmb_frames_ = 0;
+    rc::capture::StreamClock pmb_mask_clock_;      // the pmb mask channel's own clock (raw stamps; ET1 conventions)
+    std::map<std::uint64_t, long> pmb_last_look_;   // room → sequence number of the last mask frame evaluated there (visits, M2)
+    long pmb_look_seq_ = 0;
+    std::optional<rc::countable::pmb::DetectionTable> pmb_table_;   // the measured P_D table (loaded once)
+    std::set<std::uint64_t> born_new_ids_;      // node ids born this run without a resurrection (identity-link candidates)
     std::atomic<bool> shutting_down_{false};
     // The presence protocol AND the gate state it owns (operating_since_ms / stall_reported /
     // degraded_from_input / first_operating_done) — SHARED, common/concept_presence. The transitions set
@@ -278,8 +341,11 @@ private:
     rc::EvidenceMonitor* evidence_monitor_ = nullptr;
     rc::EvidenceGlobals  ev_g_{};                       // pipeline counters (per-cycle fields reset in compute)
     void refresh_evidence_monitor();                    // throttled build+push of the snapshot (main thread)
+    void read_occupied_cells();                         // G6: residual `grid` HARD latched cells → occupied_cells_ (stamp-keyed)
     bool read_residual_field();                         // snapshot residual_concept's `grid` node → residual_field_
     void log_birth_surprise();                          // EXPERIMENTAL read-only probe (cfg_.birth_surprise_probe)
+    rc::OccupiedCells    occupied_cells_;               // G6: residual's cells priced by its field, for the standpoint oracle
+    std::uint64_t        occupied_stamp_cells_ = 0, occupied_stamp_prob_ = 0;
     rc::GridField        residual_field_;               // this cycle's residual (surprise) field; read at compute head
     // The birth-surprise / birth-fusion probe: two CSVs and two counters, bundled so a new agent cannot
     // adopt the writer and forget a counter. SHARED — common/birth_surprise/birth_surprise_log.h.
@@ -290,6 +356,16 @@ private:
     // — otherwise BirthFrames counts compute cycles, not evidence, and one mask frame re-presented at 10 Hz
     // matures a phantom in well under a second. See [[bed-birth-tightening]].
     long last_tracker_mask_frame_ = -1;
+    // ET1 (one clock): the agent's capture-time base — the scene's latest capture, the tick span (KStable, cooldown) and the mask
+    // stream's look span (birth evidence, the changed-object ghosts). countable_elapsed.h.
+    rc::AgentClocks clocks_;
+    std::uint64_t mask_new_wall_ms_ = 0;    // this tick's NEW mask capture, RAW stamp (0 = the packet is not a new capture)
+    std::uint64_t robot_id_clock_ = 0;      // the robot node, for the odometry stamps the scene clock observes (ET1 (e))
+    void observe_odometry_clock();          // feed the scene time with the robot twist's (wall, sim) stamps
+    void report_unknown_scene_time(bool fresh_frame);   // loud once while scene time is unknown and frames arrive (ET1 fix round 4)
+    bool scene_unknown_warned_ = false;
+    std::uint64_t scene_unknown_frames_ = 0;
+    // WALL clock, deliberately: these measure the AGENT (display throttle, compute-rate report), not the scene — ET1 keeps them apart.
     std::chrono::steady_clock::time_point last_monitor_tp_{};   // ~5 Hz throttle
     std::chrono::steady_clock::time_point last_compute_tp_{};   // compute-rate EMA
     FPSCounter fps_counter_;   // per-cycle "[countable_concept Compute] Period/Fps/cpu%/mem" heartbeat (std::cout)

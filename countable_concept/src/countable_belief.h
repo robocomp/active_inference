@@ -19,16 +19,25 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <vector>
+#include <stdexcept>
+#include <variant>
 #include <limits>
+#include <optional>
 #include <Eigen/Dense>
 
 #include "countable_class_evidence.h"
+#include "countable_vertical_span.h"                      // where the box stands: floor-anchored [0,H] or hanging [H−e,H]
+#include "../../common/ai_belief/parts_geometry.h"       // the solid from the manifest's one parts table (K2a)
+#include "../../common/concept_manifest/shape_parts.h"   // rc::manifest::ShapePart
 #include "../../common/ai_belief/recursive_laplace.h"   // shared predict/MAP/Woodbury engine
 #include "../../common/ai_belief/lidar_ray_factor.h"     // shared YOLO-independent LiDAR first-hit factor
 #include "../../common/ai_belief/persistent_update.h"    // persistent shared-error latents (lidar-measures §7c.2)
 #include "../../common/ai_belief/beam_ray.h"             // the smooth beam model of the persistent rays (lidar-measures §7c.8)
+#include "../../common/ai_belief/persistent_engine.h"    // the shared persistent engine (shared-engine Task 3): this belief is its first model
 #include "countable_viewpoint.h"                          // ChainLever, chain_B, chain_transport (lidar-measures §7c.7 b)
 
 namespace rc
@@ -50,16 +59,67 @@ struct FootprintMoment
 // SINGLE box, so there is NO run / wall-id / collinear-merge / segment machinery). Supplied by the fitter
 // from the room polygon (room_concept's `delimiting_polygon_x/y`, a NOMINAL model — no circularity between
 // "the wall" and the fitted bed). ok=false ⇒ the wall factor is inert this frame (free-standing).
+// ⚠ STAND-IN (WD1, flagged): the std of a published room CORNER along each wall through it. room_concept publishes the outline
+// (delimiting_polygon_x/y) and static wall RT edges, and NO per-corner or per-edge covariance (verified 2026-11-28: no rt_covariance
+// on the wall edges, no corner node; publish_corner_sigma is a config bar, not on the graph). The value is room_concept's own
+// irreducible corner error, wall_map.h `corner_model_sigma` = 0.02 m, measured flat at ~2 cm on 594 MatterportLayout rooms (4350
+// matched corners; a FLOOR under the corner's statistical σ, which is ≤ publish_corner_sigma = 0.06 m for every published corner).
+// It was the literal 0.02f in CountableFitter::nearest_wall. What room_concept would need to publish instead: per vertex of the
+// outline a 2×2 position covariance (e.g. `delimiting_polygon_cov`, 3 floats per vertex), or per edge its (offset, direction) 2×2.
+inline constexpr float kRoomCornerSigmaStandInM = 0.02f;
+
 struct WallRef
 {
     bool            ok      = false;
-    Eigen::Vector2f p       = Eigen::Vector2f::Zero();   // any point on the wall line (room frame, m)
+    Eigen::Vector2f p       = Eigen::Vector2f::Zero();   // any point on the wall line (room frame, m); the fitter's: the staged foot
     Eigen::Vector2f n       = Eigen::Vector2f::UnitX();  // UNIT normal, pointing INTO the room
-    float           sigma_m = 0.02f;                     // wall position uncertainty (m)
+    float           sigma_m = kRoomCornerSigmaStandInM;  // wall position uncertainty (m): a corner's std along n (the stand-in above)
     // ★How long the wall segment is, because that is what says how well its DIRECTION is known: a wall
     // localised to sigma_m over a length L is known angularly to ~sigma_m/L. 0 ⇒ unknown, constant used.
     float           length_m = 0.0f;                     // polygon edge length (m)
+    // The edge's identity as room_concept publishes the outline (F1.4: one wall latent per (room, edge)); edge −1 = unknown
+    // (the engine then falls back to its unkeyed rule).
+    std::uint64_t   room = 0;
+    int             edge = -1;
+    // WD1: the wall latent's prior, offset AND direction (persistent_engine.h, "the wall latent is 2-D"). The line is referred to
+    // the point r = p − along_m·t (t = (n_y, −n_x)) at which offset and direction are uncorrelated; sigma_off_m is the line's std
+    // along n at r, sigma_dir_rad its direction's std. < 0 ⇒ derived by wall_line_prior from sigma_m (each endpoint's std) and
+    // length_m with r at the foot p (along_m = 0): a dump recorded before WD1, a fixture that sets neither. sigma_dir_rad = 0 ⇒ no
+    // direction latent (BASE's offset-only δ).
+    float           sigma_off_m   = -1.0f;
+    float           sigma_dir_rad = -1.0f;
+    float           along_m       = 0.0f;   // p's coordinate along t from r (m)
 };
+
+// WD1: an edge's line prior from its two endpoints' errors along n (variances a, b; independent; a is the end on the −t side), length L. The offset at
+// along-coordinate s from the midpoint is (e_a + e_b)/2 + s(e_b − e_a)/L and the direction (e_b − e_a)/L, so
+//   var φ = (a + b)/L²,   Cov(offset(s), φ) = ((b − a)/2 + s(a + b)/L)/L,
+// zero at s* = L(a − b)/(2(a + b)) (the midpoint when a = b), where var offset = ab/(a + b) (a/2 when a = b). Returned: s* (from
+// the midpoint, along t), the offset std at s* and the direction std. L ≤ 0 (unknown length) ⇒ no endpoint model: the offset std is
+// √a (BASE's line σ) and the direction std 0.
+struct WallLinePrior { float s_star = 0.0f, sigma_off = 0.0f, sigma_dir = 0.0f; };
+inline WallLinePrior wall_line_prior(double var_a, double var_b, double L)
+{
+    WallLinePrior w;
+    if (not (L > 0.0) or not (var_a + var_b > 0.0)) { w.sigma_off = float(std::sqrt(std::max(0.0, var_a))); return w; }
+    w.s_star = float(L * (var_a - var_b) / (2.0 * (var_a + var_b)));
+    w.sigma_off = float(std::sqrt(var_a * var_b / (var_a + var_b)));
+    w.sigma_dir = float(std::sqrt(var_a + var_b) / L);
+    return w;
+}
+// The prior a WallRef states (its own fields, or derived from sigma_m and length_m when they are < 0, see WallRef).
+struct WallPriorOf { Eigen::Vector2f ref = Eigen::Vector2f::Zero(); float sigma_off = 0.0f, sigma_dir = 0.0f; };
+inline WallPriorOf wall_prior_of(const WallRef& w)
+{
+    const Eigen::Vector2f t(w.n.y(), -w.n.x());
+    WallPriorOf o;
+    o.ref = w.p - w.along_m * t;
+    const double v = double(w.sigma_m) * double(w.sigma_m);
+    const WallLinePrior d = wall_line_prior(v, v, double(w.length_m));
+    o.sigma_off = w.sigma_off_m >= 0.0f ? w.sigma_off_m : d.sigma_off;
+    o.sigma_dir = w.sigma_dir_rad >= 0.0f ? w.sigma_dir_rad : d.sigma_dir;
+    return o;
+}
 
 // Appearance-based FRONT (door) cue: the room-frame direction the DOOR faces + a confidence in [0,1]. Emitted
 // by CountableProjection::detect_front (project the FITTED box into the live ZED RGB, score vertical-edge /
@@ -100,6 +160,7 @@ struct CountableBeliefParams
 {
     // Observation model
     float sigma_base_m    = 0.03f;   // base on-surface noise std (m); R = σ² (+ motion_var + …) per point
+    float range_noise_lat_per_m = 0.0f;   // AI2RangeNoiseLatPerM: the per-point R's lateral deprojection term, (k·range)²
     float clutter_frac    = 0.10f;   // ε: prior weight of the uniform clutter component
     float clutter_scale_m = 0.15f;   // a point further than ~this from the box surface is likely clutter
     float model_sigma_m   = 0.010f;  // residual model/surface std (m) added in quadrature (R floor)
@@ -115,6 +176,10 @@ struct CountableBeliefParams
     // split the previously-uniform size entry of prior_cov_diag() into footprint (tight) vs height (broad).
     float prior_footprint_m   = 0.60f;   // mean of the w and h (depth) prior (m)
     float prior_footprint_std = 0.08f;   // TIGHT → strong footprint prior (m); λ = 1/std² folded into accumulate_extra
+    // DEPTH std when the class declares its own ([prior.depth] std_m: a hood's depth spreads less than its width). ≤0 = the
+    // footprint std (one std for both axes, every class before the hood).
+    float prior_depth_std     = -1.0f;
+    float depth_std() const { return prior_depth_std > 0.0f ? prior_depth_std : prior_footprint_std; }
     // DEPTH mean (local Y, front-to-back) when the class is NOT square in plan — a bed is 1.75 wide and 2.1 long,
     // a toilet 0.58 × 0.73. ≤0 = the same as prior_footprint_m (the refrigerator parent's square footprint).
     // The asymmetry is also evidence about the 90° yaw mode: only one of the two w↔h assignments fits it.
@@ -140,6 +205,21 @@ struct CountableBeliefParams
     // the template is the manifest's. headboard_h_m <= 0 = a plain box (the refrigerator parent's model).
     float headboard_h_m = -1.0f;
     float headboard_t_m = 0.10f;
+    // VERTICAL SPAN (K1): the box's base. ≤0 = floor-anchored, z ∈ [0, H] (every class before the hood); > 0 = the box HANGS
+    // with this vertical extent below its top H, z ∈ [H − e, H] — the manifest's [model.geometry] support = "hangs" extent_m.
+    float vertical_extent_m = -1.0f;
+    rc::countable::VerticalSpan span() const { return {vertical_extent_m}; }
+    // THE SOLID (K2a, common/ai_belief/parts_geometry.h): the class manifest's [[shape.part]] rows and its [shape] solid key. With
+    // solid_parts the model's solid (camera SDF, beam parts) is the union of these boxes (∪ the headboard panel above); without,
+    // it is the whole fitted box (∪ the panel) and the rows are the existence carve's only — every class before K2a. The carve
+    // (countable_existence.cpp) reads the same rows through the same header.
+    std::vector<rc::manifest::ShapePart> shape_parts;
+    bool solid_parts = false;
+    // K2a-L: the class PROPORTIONS the rows may name ([[shape.proportion]]): each a ρ = 1 latent of the engine (mean the
+    // midpoint, variance Δ²/12). At most CountableEngineModel::kProportions; none ⇒ the latent stays exactly 0 (Δ = 0).
+    std::vector<rc::manifest::ShapeProportion> shape_proportions;
+    rc::ai::parts::Table parts_table() const
+    { return {std::span<const rc::manifest::ShapePart>(shape_parts), solid_parts, headboard_h_m, headboard_t_m}; }
 
     // ── CLASS EXISTENCE (spec 2026-11-14 countable class existence) ──────────────────────────────────────
     // π_cls: P(a mask carrying this class's label is really this class), from the manifest's [prior.class]. The
@@ -158,7 +238,7 @@ struct CountableBeliefParams
         rc::countable::ClassShapePrior c;
         c.H_mean = prior_height_m;   c.H_std = prior_height_std;
         c.w_mean = prior_footprint_m; c.w_std = prior_footprint_std;
-        c.h_mean = depth_mean();      c.h_std = prior_footprint_std;
+        c.h_mean = depth_mean();      c.h_std = depth_std();
         c.H_top  = headboard_h_m > prior_height_m ? headboard_h_m : prior_height_m;
         c.p_label_true = class_p_label_true;
         c.H_fit_std = class_fit_H_m; c.w_fit_std = class_fit_w_m; c.h_fit_std = class_fit_h_m;
@@ -199,15 +279,22 @@ struct CountableBeliefParams
     // ROOM-AXIS ALIGNMENT (furniture prior, owner 2026-11-14): yaw prefers the room's axes, 4-fold, so it never
     // decides front/back. Residual ¼·sin(4Δ) ≈ Δ near alignment ⇒ this is the angle's std (rad). ≤0 = OFF.
     float room_axis_std           = 0.0f;
-    float wall_parallel_precision = 200.0f;   // on (width-axis · wall-normal): back face parallel to the wall — 0 = OFF
+    // (WD3, owner 2026-12-04 "Remove it": the wall-parallel yaw term and its wall_parallel_precision are retired. Yaw relative to the
+    // room is the class room-axis prior above; the config key Model.AI2WallParallelPrecision is refused by the loader.)
     // WALL NO-CROSS (one-sided): resist the back face penetrating PAST the wall into the wall/exterior. Active only
     // when the gap goes negative (crossed) or within wall_no_cross_margin_m; precision GROWS with penetration
     // (λ = wall_no_cross_precision · how-far-past), leaving flush (gap≈0) untouched. Strong; continuous, no clamp.
-    // PERSISTENT PATH (persistent = true, spec §7c.6): the term is a one-sided Gaussian with FIXED precision
-    // λ = 1/σ_wall² (σ_wall = the staged wall's sigma_m), and wall_no_cross_precision > 0 is ONLY its on/off switch (its
-    // value is unused there); a wall with σ_wall ≤ 0 makes the term inert. The flag-off path keeps λ as above.
+    // LEGACY (flag-off) PATH ONLY. The persistent path (persistent = true) never reads these two members: its no-cross hinge was
+    // deleted (F1 amendment, coordinator ruling 11-24), and its containment is CW1's support term (CountableEngineModel::
+    // accumulate_containment, countable_containment.h): every footprint CORNER, not the back-face centre, kept inside the room
+    // polygon, scale Model.ModelSigmaM, the wall's error through the wall latent δ, in the mode only — no precision constant.
     float wall_no_cross_precision = 2000.0f;  // 1/m² per m of penetration past the wall (>> wall_precision). 0 = OFF
     float wall_no_cross_margin_m  = 0.0f;     // interior margin (m) inside which the no-cross term activates
+    // STAND-OFF (persistent path, F1.4): how far the back face of a real object of the class stands off its wall — the class
+    // manifest's [prior.attachment] standoff_m / standoff_std_m. With std > 0 the flush prior is gap − δ ~ N(standoff_m,
+    // standoff_std_m²) (δ = the wall latent), entered once; std ≤ 0 keeps the old flush form (mean 0, precision wall_precision).
+    float wall_standoff_m         = 0.0f;
+    float wall_standoff_std_m     = 0.0f;
     // ── WALL as a COMPETING EXPLANATION (per-point mixture component) ────────────────────────────────────
     // A room wall is a surface another concept (room_concept) has already inferred, so a mask point lying on it
     // is ALREADY EXPLAINED and must not be re-explained as bed surface. This is explaining-away, NOT an
@@ -222,6 +309,16 @@ struct CountableBeliefParams
     // pointing straight INTO the room over one pointing straight into the wall. Scaled by the flush mixture
     // weight, so it vanishes for a genuine mid-room bed. 0 = OFF. A precision, not a gate.
     float door_clearance_gain = 3.0f;
+    // CB1: the class's P(against a wall) ([prior.placement] p_against_wall, the chair's 0.5) when the manifest declares a placement
+    // mixture; < 0 = none (every p = 1 class). The mode prior's weight is then π · f, f the flush weight recomputed every update
+    // from the current pose and the staged wall; without one, f (BASE).
+    float placement_p_against_wall = -1.0f;
+    // SYMMETRY (K2c, manifest [shape] symmetry = "c2v"): the class has no front and no labelled sides (a table), so the four
+    // discrete yaw modes {0, π/2, π, 3π/2} of the front resolver (with the w↔h relabel on the quarter turns) are the SAME body —
+    // group elements, not hypotheses. The mode posterior is then a point mass on the held mode: the reported yaw variance is the
+    // within-sheet Σ(5,5) (no mode term), and the front resolver never rotates. The plain (w, h, yaw) chart is a local chart of the
+    // quotient (the group acts freely: every non-identity element moves yaw), so the Gaussian needs no other chart. false = as before.
+    bool  symmetric = false;
     // ── INFERRED VOLATILITY (MODEL_HISTORY.md §3): "how fast does THIS object change?" ──────────────────
     // Q stops being a per-frame constant and becomes exp(ω), a per-DOF latent inferred from how much the
     // belief actually MOVES. This is the history stage: with a fixed Q, evidence is discarded exactly as
@@ -238,6 +335,17 @@ struct CountableBeliefParams
     float wall_explain_sigma_m = 0.05f; // extra std (m) on the wall plane: room-polygon + localization slack
 
     // Temporal transition (predict): rigid + static ⇒ small process noise per frame.
+    // PERMANENCE (persistent path, owner ruling 11-25; the class manifest's [prior.permanence]): how often a real object of the
+    // class is moved, and by how much. Per predict step (predict_period_s) the object is moved with probability
+    // move_rate_per_day·dt/86400, by a step of std move_scale_m on (cx, cy) and move_scale_rad on yaw; its size jumps by the class
+    // size prior std (a different instance of the class in the slot). That spike-and-slab is the volatility's hyperprior
+    // (VolatilityConfig::jump_*), and its mean π·M is q₀ = CountableEngineModel::process_noise_diag(). rate 0 ⇒ q₀ = 0.
+    float move_rate_per_day = 0.0f;
+    float move_scale_m      = 0.0f;
+    float move_scale_rad    = 0.0f;
+    // The period Q is stated per (Model.AI2AgeNominalDtS, the mask stream's nominal period; default 0.1 s). ET1: every predict
+    // spans elapsed_time / predict_period_s of these, so it is a UNIT, not the rate the agent happens to run at.
+    float predict_period_s  = 0.1f;
     float process_std_m   = 0.005f;  // cx,cy,H,w,h per-frame process std (m)
     float process_std_yaw = 0.01f;   // yaw per-frame process std (rad)
 
@@ -256,6 +364,9 @@ struct CountableBeliefParams
     // at the first admissible camera update; the footprint (2) and height (2a) anchors never (Σ₀ = the class P carries them);
     // predict clamps Σθθ to the class P (the engine's clamp_to_prior congruence). Set from Model.LidarMeasuresOnGated (Task 9).
     bool  persistent = false;
+    // Δ per DOF (cx, cy, H, w, h, yaw): the class's layer spread (manifest [shape].layer_spread_m, spec shared-engine G4). The
+    // persistent path's shape latents s_cam / s_L are born at Δ²/12 and carried with ρ = 1. Zeros ⇒ no shape latent.
+    std::array<float, 6> layer_spread_m{};
     // The smooth beam model of the persistent path's rays (spec 7c.8 a, b): the Student-t at the sensor's precision and the
     // composite rule. Set by the fitter through rc::make_beam_config (countable_beam_config.h), never default-constructed: a
     // BeamConfig{} has no quantile levels and would integrate on the geometric breakpoints only, so the belief does not use
@@ -324,6 +435,9 @@ struct CountableFrame
     // The room's principal axis (rad, room frame; defined modulo 90°), from the room polygon's edges.
     bool  room_axis_ok = false;
     float room_axis    = 0.0f;
+    // CW1: the room polygon (room frame, the fitter's room_polygon_; the outline `wall` is the nearest edge of) — the region the
+    // persistent path's containment keeps the footprint inside (countable_containment.h). Empty: the staged `wall`'s half-plane.
+    std::vector<Eigen::Vector2f> room_polygon;
 
     // YOLO-INDEPENDENT LiDAR channel: range returns that fall on the box (room frame, sensor origin +
     // endpoints). Sphere-traced against THIS belief's own SDF by the shared factor. precision==0 ⇒ skipped.
@@ -332,10 +446,22 @@ struct CountableFrame
     std::vector<rc::ai::LidarRays> lidar_extra;
 
     // A frame that carries LiDAR rays ONLY (no camera points; spec 2026-11-15 lidar-measures §7b, C1 = A). It adds what was
-    // measured on it (the rays) plus the ONE-SIDED constraints that are zero unless violated ((2b) short height, (2c) wall
-    // no-cross). The Gaussian class anchors (flush/parallel, room axis, footprint, height) are NOT added: the predicted
+    // measured on it (the rays) plus the ONE-SIDED constraints that are zero unless violated ((2b) short height; (2c) wall
+    // no-cross on the flag-off path only — the persistent path's is CW1's containment, every measured frame). The Gaussian class anchors (flush/parallel, room axis, footprint, height) are NOT added: the predicted
     // belief already contains them, and re-adding them each frame would count the prior as a measurement.
     bool lidar_only = false;
+
+    // ET1 (elapsed time): the capture time (s) since the belief was last predicted — this frame's capture stamp minus the instant
+    // the belief's clock stood at (the previous frame's capture, or as far as a stale cycle aged it). The update's θ predict
+    // spans dt_s / predict_period_s periods (process noise is a diffusion: Σ += q̇·dt). < 0 ⇒ unknown (a frame built by a test,
+    // or a replay dump recorded before ET1): ONE nominal period, the BASE behaviour. 0 ⇒ a second slice of the same capture.
+    float dt_s = -1.0f;
+    // FX1 (ET1 owner list): this capture's worth in NOMINAL looks (rc::capture::LookHistory::span of the instance's camera history,
+    // the measured ACF): the camera channel's likelihood enters raised to this power (FrameLatents::camera_weight; the size summary
+    // the same). 1 at the nominal rate and for every frame that does not set it (a test, a replay dump recorded before FX1) = BASE.
+    float look_weight = 1.0f;
+    // FX2 (FX1 review M2): the same for the LiDAR beam channel — this sweep's nominal looks under the LiDAR channel's own ACF.
+    float lidar_look_weight = 1.0f;
 
     // ── Persistent shared errors (spec lidar-measures §7c.2). READ ONLY WHEN params.persistent; the defaults (ρ = 0, zero
     //    variances) are never read on the flag-off path. Order of the 6-vectors: θ's [cx, cy, H, w, h, yaw]. ──────────────
@@ -351,19 +477,144 @@ struct CountableFrame
     Eigen::Matrix3d sigma_pose = Eigen::Matrix3d::Zero();
     Eigen::Vector2f chain_dr   = Eigen::Vector2f::Zero();
     Eigen::Vector2f robot_xy   = Eigen::Vector2f::Zero();
+    // The camera's room position (floor plane) at this frame — where the offer gain's ρ path starts (shared-engine G5;
+    // FrameLatents::camera_xy). Absent ⇒ robot_xy.
+    std::optional<Eigen::Vector2f> camera_xy;
+    // F1 (task-F1): the sensors' viewpoints about the object at this frame and the latents' anchors BEFORE this update
+    // (rc::ai::view::view_stage) — what ρ_cam / ρ_L were computed from, and where the offer's ρ starts. off ⇒ not staged.
+    rc::ai::view::ViewState view;
     // The latents' marginal variances at THIS frame (σ_now²): b_cam = floors + range + obliquity + moments (no chain, no
     // ego-motion); b_L = the config floors. 0 = a zero-variance latent.
     std::array<float, 6> sig2_cam{};
     std::array<float, 6> sig2_L{};
     // Per-frame FRESH (ego-motion) variances of each channel, marginalised inside the channel (ρ = 0 by construction).
     std::array<float, 6> fresh_cam{};
+    float fresh_cam_xy = 0.0f;           // BB2 r2 (N2): cov(cx, cy) of fresh_cam — the timing block is rank one (0 = diagonal)
     std::array<float, 6> fresh_L{};
+    std::array<float, 6> run_cam{};      // BB2 r3 (I-C): the camera lag's run share — FrameLatents::run_cam (non-averaging on b_cam)
     // The persistent path's ray-set (spec 7c.8 a0): every return whose ray crosses the select box, with its persistent label m
     // and the set's Σq (rc::lidar_select::select_rays_beam; the caller sets sigma_s = model_sigma_m). READ ONLY WHEN
     // params.persistent, in place of `lidar` / `lidar_extra` (which the flag-off path and the instruments keep reading). The
     // LiDAR channel measured ⇔ the set is not empty and Σq > 0 (CountableBelief::lidar_measured; spec 7c.8 rev 3.3.11: the
     // energy carries no sweep weight, beam.kappa is an instrument).
     rc::ai::beam::BeamRays beam;
+    // G3 (spec shared-engine; READ ONLY WHEN params.persistent): the other objects' previous-cycle published beliefs, a fixed
+    // foreign density for this update — the camera points' neighbour mixture (FrameLatents::foreign_boxes) and, staged by
+    // feed_beam, the rays' p_f. mask_error_rate = ε, their prior weight (Model.MaskPixelErrorRate). Empty ⇒ the old path.
+    std::vector<rc::ai::beam::ForeignBox> foreign_boxes;
+    double mask_error_rate = 0.0;
+};
+
+class CountableBelief;
+
+// The countable belief as a model of the shared persistent engine (rc::ai::engine::PersistentModel; shared-engine Task 3). A
+// view on one CountableBelief: the engine calls these hooks, which read (and, for the state and its covariance mirror, write)
+// that belief. Its accumulate_extra is the PERSISTENT θ-only channel ((1) flush/parallel and the room axis while not yet in,
+// (2b); the (2c) no-cross is gone here, F1.4 — the persistent containment is accumulate_containment, CW1), not
+// CountableBelief::accumulate_extra (the flag-off path's, which the recursive-Laplace engine calls).
+struct CountableEngineModel
+{
+    static constexpr int N = 6;
+    static constexpr int kYaw = 5;                 // θ = [cx, cy, H, w, h, yaw]
+    static constexpr double kYawModePeriod = M_PI / 2.0;   // WF1 r1: the four-face modes (a quarter turn is the same box relabelled)
+    static constexpr std::array<int, 6> kQuarterPerm{0, 1, 2, 4, 3, 5};   // WF1 r2 (I-B): the relabel that goes with it (w ↔ h)
+    // WF1 r2 (I-D): the engine asks for the information the posterior REPORTS (the attachment factor's moment-matched gap information)
+    // around the final linearisation; the GN steps keep the factor's EM majoriser
+    void set_report_curvature(bool on) const;
+    // WF1 r3 (re-review N1): the prior covariance of the wall channel's coordinate θ + B_w b (the engine sets it for the report's build;
+    // set_report_curvature(false) clears it)
+    void set_wall_channel_cov(const Eigen::Matrix<double, 6, 6>& S) const;
+    // WF1 r3 (re-review M4): a capped update's kept move was taken against the prior's k-th symmetry image: relabel the belief's
+    // label-carrying state (the front evidence, the size summary) as a mode adoption by k does
+    void relabel_for_capped_move(int k) const;
+    static constexpr int kHeight = 2;              // H: the DOF the LiDAR's top-grazing ring decorrelates (ρ_L height)
+    using State = CountableBeliefState;
+    using Frame = CountableFrame;
+    using Mat6 = Eigen::Matrix<float, 6, 6>;
+    using Vec6 = Eigen::Matrix<float, 6, 1>;
+
+    CountableBelief* b = nullptr;
+
+    // camera points (recursive_laplace.h hooks) and their energy
+    float sdf_prim(const Eigen::Vector3f& p, const State& s, int prim) const;
+    Vec6  sdf_jacobian(const Eigen::Vector3f& p, const State& s, int prim) const;
+    std::array<float, 3> responsibilities(const Eigen::Vector3f& p, const State& s, float R) const;
+    int   n_prims() const;
+    float sigma2() const;
+    double point_energy(const Eigen::Vector3f& p, const State& s, float R) const;
+    // a STANDING look's per-point R at range d (the offer gain, shared-engine G5): the fitter's R without the ego-motion
+    // term — σ_base² + (AI2RangeNoiseLatPerM·d)²; mask_depth_var is 0 for the ZED masks that fit (ricoh slices never fit)
+    float standing_point_variance(float range_m) const;
+    // The offer's context (shared-engine G5; PersistentEngine's HasOfferContext): what the camera-extra and θ-only terms read
+    // from a frame besides its points — the wall (flush, no-cross, two_sided_fraction), the room axis, the robust top — and the
+    // frame's common-mode fields, kept with them. offer_frame builds a frame of only these; offer_look puts a look's points
+    // in it, and a look without points is LiDAR-only (lidar_only = points.empty()), as the fitter's frames are.
+    struct OfferContext
+    {
+        WallRef wall;
+        bool  room_axis_ok = false;
+        float room_axis = 0.0f;
+        float z_top_obs = -1.0f;
+        float chain_cov_xx = 0.0f, chain_cov_yy = 0.0f, chain_cov_yaw = 0.0f, chain_cov_size = 0.0f;
+    };
+    OfferContext offer_context(const Frame& f) const;
+    Frame offer_frame(const OfferContext& c) const;
+    void  offer_look(Frame& f, std::span<const Eigen::Vector3f> pts, std::span<const float> R) const;
+    // the camera channel's non-point terms: (2d) top and the depth_unobs_precision shares (flush boost, footprint boost)
+    void accumulate_camera_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const;
+    // the θ-only channel
+    void accumulate_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E = nullptr) const;
+    // WD3 I2: the room axis, entered once, through the wall direction latent (persistent_engine.h kAxis)
+    void accumulate_axis_prior(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E = nullptr) const;
+    // the wall latent (F1.4): one per (room, edge), and the wall priors it carries, entered once at s = θ + B_w b
+    static constexpr int kWallLatents = 2;          // WD1: (δ, φ), the staged wall's offset and direction errors
+    rc::ai::engine::WallAnchor wall_anchor(const Frame& f) const;
+    void accumulate_wall_prior(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const;
+    // CW1: the prior's support on θ (no footprint corner past a room wall), every measured update; in the mode and the move
+    // statistic, not in P; the walls' errors profiled out (wo: the staged wall latent's carried belief) — persistent_engine.h
+    void accumulate_containment(const State& s, const Frame& f, const rc::ai::engine::WallOffset& wo, Mat6& Id, Vec6& bd,
+                                double* E) const;
+    // the 7c.7 first-crossing LiDAR channel (set_first_crossing_for_test only); false = the engine's beam channel
+    bool accumulate_lidar_override(const State& s, const Frame& f, Mat6* Id, Vec6* bd, double* E) const;
+    // the beam channel
+    std::vector<rc::ai::beam::BeamPart> beam_parts(const State& s) const;
+    const rc::ai::beam::BeamRays&       beam_rays(const Frame& f) const { return f.beam; }
+    const rc::ai::beam::BeamConfig&     beam_config() const;
+    // K2a-L: the class shape proportions (persistent_engine.h kProp). ONE slot for every countable class (the engine's latent
+    // layout is fixed at compile time); a class declaring none keeps it at Δ = 0 (exactly zero, zero variance).
+    static constexpr int kProportions = 1;
+    Eigen::Matrix<double, 1, 1> proportion_mean() const;     // the midpoint (lo + hi)/2; 0 when none is declared
+    Eigen::Matrix<double, 1, 1> proportion_spread() const;   // Δ = hi − lo; 0 when none is declared
+    Eigen::Matrix<double, 1, 1> proportions() const;         // the q the model evaluates at now
+    void set_proportions(const Eigen::Matrix<double, 1, 1>& q) const;
+    Eigen::Matrix<float, 1, 1> sdf_jacobian_q(const Eigen::Vector3f& p, const State& s, int prim) const;   // ∂sdf/∂q (central FD)
+    double proportion_extent() const;   // H − z0 at the state: the band a proportion scales (the q common mode's σ maps through it)
+    // e measured through B_chain = chain_B(ℓ) (spec 7c.7 b); θ does not enter it
+    Eigen::Matrix<double, 6, 3> chain_jacobian(const State&, const Eigen::Vector2f& lever) const { return rc::ai::view::chain_B(lever); }
+    void apply_constraints(State& s) const;
+    void canonicalize(State& s) const;
+    Vec6 shape_spread() const;   // Δ, the class's layer spread (params.layer_spread_m)
+    Vec6 prior_cov_diag() const;
+    Vec6 process_noise_diag() const;
+    // the class prior at the class mean (spec 7c.1 amendment 11-17): seed cx, cy; class H, w, depth; the room axis' multiple
+    // of 90° nearest the seed yaw when f.room_axis_ok, else the seed yaw
+    Eigen::Matrix<double, 6, 1> class_prior_mean(const State& seed, const Frame& f) const;
+    const State& state() const;
+    void  set_state(const State& s);
+    Mat6  covariance() const;
+    void  set_covariance(const Mat6& S);
+    rc::ai::engine::SolverConfig solver() const;
+    rc::ai::engine::VolatilityConfig volatility() const;
+    Vec6   jump_var() const;     // the class permanence prior's move variance per DOF (F1 round 6)
+    double jump_prob() const;    // its move probability per predict step
+};
+
+// K2a-L: the same model with NO proportion slot. A class that declares no [[shape.proportion]] runs on this one, so its engine
+// is the pre-K2a-L engine exactly (K = 3 + 6N + W, every matrix the size it was: bit-identical, which a zero-variance extra
+// latent is not — the larger LU/GEMM sum in another order, 7e-12 relative on P, measured on the p1r8 toilet dump).
+struct CountableEngineModelBox : CountableEngineModel
+{
+    static constexpr int kProportions = 0;
 };
 
 // The bed generative model wired onto the shared rc::ai recursive-Laplace engine. Supplies only the
@@ -373,22 +624,50 @@ class CountableBelief
 {
 public:
     static constexpr int N = 6;
+    // K2a-L: the engine is ONE of two, chosen at construction and held in a std::variant (fix round 1, I2): Engine (no proportion
+    // slot) for a class that declares none — bit-identical to before — and EngineQ (the proportion's latents appended after the
+    // wall latent) for a class that does (the toilet). set_params refuses a change of the declared proportions (it would need
+    // the other engine, un-seeded).
+    using Engine  = rc::ai::engine::PersistentEngine<CountableEngineModelBox>;
+    using EngineQ = rc::ai::engine::PersistentEngine<CountableEngineModel>;
+    bool uses_q() const { return std::holds_alternative<EngineQ>(engine_); }
+    CountableEngineModelBox model_of(const Engine&) const { return CountableEngineModelBox{{const_cast<CountableBelief*>(this)}}; }
+    CountableEngineModel    model_of(const EngineQ&) const { return CountableEngineModel{const_cast<CountableBelief*>(this)}; }
+    // the active engine handed to f (std::visit); defined before their uses, as their return types are deduced
+    template <class F> decltype(auto) with_engine(F&& f) const { return std::visit(std::forward<F>(f), engine_); }
+    template <class F> decltype(auto) with_engine_mut(F&& f) { return std::visit(std::forward<F>(f), engine_); }
     using State = CountableBeliefState;
     using Frame = CountableFrame;
 
     CountableBelief() = default;
     CountableBelief(const CountableBeliefState& s, const CountableBeliefParams& p) : state_(s), params_(p)
-    { Sigma_.setZero(); Sigma_.diagonal() = prior_cov_diag(); }
+    {
+        Sigma_.setZero(); Sigma_.diagonal() = prior_cov_diag();
+        if (not p.shape_proportions.empty()) engine_.emplace<EngineQ>();
+    }
 
     const CountableBeliefState&     state()      const { return state_; }
     const Eigen::Matrix<float, 6, 6>&  covariance() const { return Sigma_; }
     const CountableBeliefParams&    params()     const { return params_; }
     void set_state(const CountableBeliefState& s) { state_ = s; }
-    void set_params(const CountableBeliefParams& p) { params_ = p; }
+    // Refuses (throws std::logic_error) a change in whether the class declares proportions: the engine was chosen for it.
+    void set_params(const CountableBeliefParams& p)
+    {
+        if (p.shape_proportions.empty() != params_.shape_proportions.empty())
+            throw std::logic_error("CountableBelief::set_params: the declared shape proportions changed; the engine was chosen at "
+                                   "construction for them — build a new belief");
+        params_ = p;
+    }
 
-    // Room interior reference (polygon centroid). Used ONLY to pick which of the two depth faces is the
-    // BACK face (the one whose outward normal points AWAY from the interior) — the face driven onto the wall.
+    // Room interior reference (the fitter's polygon vertex mean). WF1 (owner 12-06): NO LONGER READ. It picked which depth face
+    // was the BACK one, and the vertex mean is outside the room's body for a non-convex (L-shaped) room, so the belief's back
+    // disagreed with the one the birth attached (task-RC1-report A.5). The back is now the state's own local +Y face (see
+    // back_centre). Kept so a replay dump's RoomInteriorEv still loads.
     void set_room_interior(const Eigen::Vector2f& c) { room_interior_ = c; has_room_interior_ = true; }
+    // WF1 round 1 (review I4): the birth's first-view evidence on the four face modes (log P(mode m)/P(mode 0), m = the seed turned m·π/2;
+    // countable_birth_seed.h wall_seed_viewed), entered as the mode evidence it is, in the front evidence's own [−6, 6] range.
+    void set_birth_mode_logodds(const Eigen::Vector4f& lo)
+    { for (int m = 0; m < 4; ++m) front_acc_[std::size_t(m)] = std::clamp(lo(m) - lo(0), -6.0f, 6.0f); }
 
     // Monitor instrumentation for the wall factor.
     float last_wall_gap()    const { return dbg_wall_gap_; }     // back face → wall signed gap (m)
@@ -397,10 +676,27 @@ public:
                                                                  // →1 ⇒ the cloud is a wall, not a bed
     // Stage the wall the per-point mixture explains with, WITHOUT running an update. Only self_test needs this
     // (production stages it via update(frame)); it lets the test score clouds against a known wall directly.
-    void set_frame_wall_for_test(const WallRef& w) { point_wall_ = w; }
-    // Centre of the BACK face (the one against the wall): (cx,cy) + (h/2)·outward, outward = the depth axis
-    // sign pointing AWAY from the room interior. Public so the fitter can query the nearest wall at it.
+    void set_frame_wall_for_test(const WallRef& w, std::vector<Eigen::Vector2f> outline = {}) { point_wall_ = w; point_polygon_ = std::move(outline); }
+    // Centre of the BACK face: (cx,cy) + (h/2)·R(yaw)·ŷ, the state's local +Y face — the face the birth put on its wall
+    // (R(yaw)·ŷ = −n, countable_birth_footprint.h) and the one the mode prior's front (local −Y) is opposite to. WF1: carried by
+    // the state, not recomputed from the room. Public so the fitter can query the nearest wall at it.
     Eigen::Vector2f back_centre(const CountableBeliefState& s) const;
+    // WF1: the wall-attachment factor's message at a state (countable_belief.cpp, attachment(); the factor itself is
+    // common/ai_belief/wall_attachment.h): the staged wall's segment, the room's extent and the class prior in, r and the energy term out.
+    // The attachment FACTOR's message to this object (common/ai_belief/wall_attachment.h): r, energy, ∂E/∂θ and its Gauss–Newton Hessian.
+    struct Attachment
+    {
+        double r = 0.0, energy = 0.0;
+        double res = 0.0, var = 1.0, S = 1.0;   // diagnostics: gap − stand-off, its variance, the back face's share on the segment
+        Eigen::Matrix<float, 6, 1> grad = Eigen::Matrix<float, 6, 1>::Zero();
+        Eigen::Matrix<float, 6, 6> hess = Eigen::Matrix<float, 6, 6>::Zero();
+        Eigen::Matrix<float, 6, 6> hess_report = Eigen::Matrix<float, 6, 6>::Zero();   // r2 (I-D): what the posterior reports
+    };
+    Attachment attachment(const CountableBeliefState& s, const CountableFrame& f) const;
+    // The back face against a staged wall, ONE source for every wall term (F1 round 6.4; countable_belief.cpp)
+    struct WallTerms { float gap = 0.0f; Eigen::Matrix<float, 6, 1> Jg = Eigen::Matrix<float, 6, 1>::Zero(); };
+    float     wall_gap(const CountableBeliefState& s, const WallRef& w) const;
+    WallTerms wall_terms(const CountableBeliefState& s, const WallRef& w, bool clamp) const;
 
     // ── Inference (delegated to the shared engine) ────────────────────────────
     // Stash this frame's wall BEFORE the engine runs: the per-point mixture's wall component (explaining away)
@@ -425,22 +721,35 @@ public:
         std::printf("CountableBelief: DEGENERATE Σ (non-finite or non-positive diagonal) — re-seeded from prior\n");
     }
 
+    // ET1: the predict periods an elapsed time spans (dt_s / predict_period_s); unknown (dt_s < 0) ⇒ one period (BASE).
+    float q_scale_of(float dt_s) const
+    {
+        if (not (dt_s >= 0.0f) or not (params_.predict_period_s > 0.0f)) return 1.0f;
+        return dt_s / params_.predict_period_s;
+    }
     float update(const CountableFrame& frame)
     {
         if (params_.persistent) return update_persistent_cycle(frame);
         point_wall_ = frame.wall;
+        point_polygon_ = frame.room_polygon;                 // WF1 r3 (re-review M2): the mode prior needs the outline on this path too
         sanitize_covariance();
         const Eigen::Matrix<float, 6, 1> before = state_.vec();
-        const float fe = ai::update<N>(*this, state_, Sigma_, prior_mean_, frame);
+        const float qs = q_scale_of(frame.dt_s);
+        const float fe = ai::update<N>(*this, state_, Sigma_, prior_mean_, frame, qs);
         sanitize_covariance();
-        predict_size_likelihood(1.0f);                                 // ai::update predicted first, even with no points
+        predict_size_likelihood(qs);                                   // ai::update predicted first, even with no points
         if (not frame.points.empty()) update_size_likelihood(frame);   // BEFORE update_volatility: same Q as the filter used
         // ω is inferred ONLY on a cycle that actually took a measurement. A predict-only cycle has δθ = 0,
         // which under the update below would read as "this object never moves" and drive ω down — the same
         // repetition-is-not-independence error that has bitten this codebase four times.
         // A LiDAR-only frame does not update ω either (spec lidar-measures §7b): its shift is the rays' correction of a
         // belief the camera cycles built, not a measurement of how much the object moves.
-        if (not frame.lidar_only) update_volatility(state_.vec() - before);
+        // ET1 review M4: the step δθ spans the whole interval since the previous measured update (the predict-only steps in
+        // between hold the mean), so its k is every period predicted since then, this update's included — as the engine's
+        // steps_since_update_.
+        vol_steps_ += qs;
+        if (not frame.lidar_only) update_volatility(state_.vec() - before, vol_steps_);
+        vol_steps_ = 0.0f;
         return fe;
     }
     // The engine runs a point-free frame as a measurement when this says it carries data: a LiDAR-only frame with rays of
@@ -454,78 +763,124 @@ public:
     }
     // "The LiDAR channel measured" (spec 7c.8 a0, R6-I4). Flag off: today's rule, a ray-set with endpoints and precision > 0
     // (f.lidar or an extra set). Flag on: the beam set staged non-empty with Σq > 0 (rev 3.3.11; f.lidar is not read), AND a BeamConfig
-    // built by make (beam_ready; else logged once and not a measurement). frame_has_lidar, the b_L predict and the fitter's
+    // built by make (beam_ready; else logged once and not a measurement). frame_latents (the engine's LiDAR flag: the b_L predict, the channel) and the fitter's
     // rays_usable / record_channels read this; a sweep with Σq = 0 (the camera attributes nothing) is not a measurement (the belief stays at the prediction).
     bool lidar_measured(const CountableFrame& f) const;
     // The beam config was built by BeamConfig::make (it carries the quantile levels of the composite rule).
     bool beam_ready() const { return not params_.beam.e_levels.empty(); }
-    // The model's convex parts for the beam path (spec 7c.8 a, R6-I1): 1 (the box), or 2 with a headboard. beam_part(s, 0) is the
-    // floor-anchored box z ∈ [0, H]; beam_part(s, 1) the headboard panel as sdf_headboard (local y ∈ [h/2 − t, h/2],
+    // The model's convex parts for the beam path (spec 7c.8 a, R6-I1; K2a: common/ai_belief/parts_geometry.h): the box, or the
+    // [[shape.part]] boxes of a solid = "parts" class, then the headboard panel when there is one (local y ∈ [h/2 − t, h/2],
     // t = min(headboard_t_m, h), z ∈ [0, headboard_h_m]). J = ∂(cx, cy, cz, yaw, hx, hy, hz)/∂θ, analytic.
-    int n_beam_parts() const { return params_.headboard_h_m > 0.0f ? 2 : 1; }
-    rc::ai::beam::BeamPart beam_part(const CountableBeliefState& s, int k) const;
+    int n_beam_parts() const { return params_.parts_table().n_model_boxes(); }
+    // The solid's table AT THE CURRENT PROPORTIONS (K2a-L): what the SDF, the beam parts and the existence carve read.
+    rc::ai::parts::Table parts_table() const;
+    // The proportions' current values (the engine's posterior mean after an update; the midpoints before) and their posterior σ
+    // (the latent's marginal; 0 before it is born or when none is declared).
+    double proportion_value(int k = 0) const
+    { const auto& q = q_now(); return k < int(q.size()) ? q[std::size_t(k)] : std::numeric_limits<double>::quiet_NaN(); }
+    double proportion_std(int k = 0) const
+    { return uses_q() and k < CountableEngineModel::kProportions ? std::get<EngineQ>(engine_).latent_std()(EngineQ::kProp + k) : 0.0; }
     std::vector<rc::ai::beam::BeamPart> beam_parts_for_test(const CountableBeliefState& s) const { return beam_parts(s); }
+    float sdf_dq_for_test(const Eigen::Vector3f& p, const CountableBeliefState& s) const { return model().sdf_jacobian_q(p, s, 0)(0); }
     // The last persistent update's beam log (spec 7c.8 stated limit 1): the staged ray count of the frame (0 when the LiDAR
     // channel did not measure), and the count of rays with π_i > 0.99 and e_i < −5c at the returned θ (e at the model's
     // nominal surface; a LOG counter, nothing reads it). last_beam_ms: wall time spent in the beam terms of that update.
-    int    last_beam_staged() const { return last_beam_staged_; }
-    int    last_gap_rays()    const { return last_gap_rays_; }
-    double last_beam_ms()     const { return last_beam_ms_; }
+    int    last_beam_staged() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_beam_staged(); }); }
+    int    last_gap_rays()    const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_gap_rays(); }); }
+    double last_beam_ms()     const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_beam_ms(); }); }
     // What the DATA alone says about the size (H, w, h): the posterior already contains the class size prior (blocks 2 and
     // 2a of accumulate_extra) every frame, so scoring it against the class would count that prior twice. Zero info until
     // the first frame with points. Spec 2026-11-14 countable class existence §9.
     const rc::countable::SizeGaussian& size_likelihood() const { return size_lik_; }
 
     // Per-DOF log-volatility ω (Q = exp ω) and its hyperprior mean ω₀ — the accumulated experience.
-    const Eigen::Matrix<float, 6, 1>& log_volatility() const { return omega_; }
+    // ω = log Q per DOF: the engine's on the persistent path (F1.2), else the legacy estimate's.
+    Eigen::Matrix<float, 6, 1> log_volatility() const;
     // Retention time constant per DOF: τ = Σ_ii / exp(ω_i) frames — "how long this DOF remembers".
     Eigen::Matrix<float, 6, 1> retention_frames() const;
-    void  predict()
+    // A predict-only step over dt_s of elapsed capture time (ET1); dt_s < 0 (unknown) ⇒ one nominal period, the BASE predict.
+    void  predict(float dt_s = -1.0f)
     {
         sanitize_covariance();
-        if (params_.persistent) predict_theta_joint(1.0f);
-        else ai::predict<N>(*this, Sigma_, state_, prior_mean_);
-        predict_size_likelihood(1.0f);
+        const float qs = q_scale_of(dt_s);
+        if (params_.persistent) predict_theta_joint(qs);
+        else { ai::predict<N>(*this, Sigma_, state_, prior_mean_, qs); vol_steps_ += qs; }
+        predict_size_likelihood(qs);
     }
     void  inflate_for_age(float dt_s, float dt_nominal_s)
     {
         if (params_.persistent) predict_theta_joint(dt_nominal_s > 1e-6f ? dt_s / dt_nominal_s : 1.0f);   // ai::inflate_for_age's q_scale
-        else ai::inflate_for_age<N>(*this, Sigma_, state_, prior_mean_, dt_s, dt_nominal_s);
+        else
+        {
+            ai::inflate_for_age<N>(*this, Sigma_, state_, prior_mean_, dt_s, dt_nominal_s);
+            vol_steps_ += dt_nominal_s > 1e-6f ? dt_s / dt_nominal_s : 1.0f;   // the legacy volatility's interval (M4)
+        }
         predict_size_likelihood(dt_nominal_s > 1e-6f ? dt_s / dt_nominal_s : 1.0f);   // same q_scale as inflate_for_age
     }
     Eigen::Matrix<float, 6, 6> predicted_information(const std::vector<Eigen::Vector3f>& pts, float R) const
     { return ai::predicted_information<N>(*this, state_, pts, R); }
+    // The persistent path's offer gain (shared-engine G5): the θ-marginal entropy drop of a camera look from standpoint `s`
+    // under the engine's own joint update (PersistentEngine::predicted_gain), and what the last update delivered (the same
+    // quantity; NaN after a predict-only update).
+    double predicted_gain(const rc::ai::offer::Standpoint& s, const rc::ai::offer::OfferSensors& cam) const
+    { return with_engine([&](const auto& e) { return e.predicted_gain(model_of(e), s, cam); }); }
+    double last_delivered_nats() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_delivered_nats(); }); }
 
     // ── Persistent shared errors (params.persistent; spec lidar-measures §7c.1–7c.2) ─────────────────────────────────
-    // Joint state x = (θ, b) ∈ ℝ²¹, b = (e (δx, δy, δψ), b_cam (6), b_L (6)); covariance() is P's θθ block in float (§7c.7).
-    static constexpr int K = 27;                          // latent DOFs
-    static constexpr int kChain = 0, kCam = 3, kL = 9;    // offsets of each latent inside b (e = kChain..kChain+2)
-    // spec 7c.8 rev 3.3.13: u_cam, u_L — the channel's ego-motion share, a NEW source every persistent update (mean 0,
-    // diag(fresh_c), cross terms 0). In the state so the GN's G is ∇J (it was marginalised out of G/W but not of J).
-    static constexpr int kFc = 15, kFL = 21;
-    using MatJd = Eigen::Matrix<double, N + K, N + K>;
-    using VecKd = Eigen::Matrix<double, K, 1>;
-    const VecKd&  latent_mean() const { return b_; }
-    VecKd         latent_std()  const { return P_.diagonal().tail<K>().cwiseMax(0.0).cwiseSqrt(); }
-    const MatJd&  joint_covariance() const { return P_; }
+    // The update runs on the shared engine (rc::ai::engine::PersistentEngine, common/ai_belief/persistent_engine.h; shared-engine
+    // Task 3), this belief its model (CountableEngineModel). Joint state x = (θ, b), b = (e (δx, δy, δψ), b_cam, b_L, u_cam, u_L,
+    // s_cam, s_L) (6 each but e); covariance() is P's θθ block in float (§7c.7). u_c (spec 7c.8 rev 3.3.13): the channel's
+    // ego-motion share, a NEW source every persistent update. s_c: the shape misfit, zero variance until shared-engine Task 5.
+    static constexpr int K = Engine::K;                   // latent DOFs of a class with no proportion (40); EngineQ::K = K + 1
+    static constexpr int kChain = Engine::kChain, kCam = Engine::kCam, kL = Engine::kL;   // offsets inside b (e = kChain..+2)
+    static constexpr int kFc = Engine::kFc, kFL = Engine::kFL, kSc = Engine::kSc, kSL = Engine::kSL;
+    using MatJd = Engine::MatJd;
+    using VecKd = Engine::VecKd;
+    // K-sized views (dynamic: K + 1 for a class with a proportion, the proportion last).
+    Eigen::VectorXd latent_mean() const { return with_engine([](const auto& e) { return Eigen::VectorXd(e.latent_mean()); }); }
+    Eigen::VectorXd latent_std()  const { return with_engine([](const auto& e) { return Eigen::VectorXd(e.latent_std()); }); }
+    Eigen::MatrixXd joint_covariance() const { return with_engine([](const auto& e) { return Eigen::MatrixXd(e.P()); }); }
     // e's lever ℓ (object − robot, room frame): set when e is a new source, then moved only by the odometry (spec 7c.7 b).
-    const ChainLever&      chain_lever()      const { return lever_; }
+    const ChainLever&      chain_lever()      const { return with_engine([](const auto& e) -> decltype(auto) { return e.chain_lever(); }); }
     // The localisation share a publisher adds to covariance()'s (cx, cy) variances, given the fitter's per-frame chain cov
     // (compute_chain_cov). Flag off: that chain cov (the Woodbury path draws it afresh every frame and does not carry it).
     // Flag on: nothing — Σ_θθ is the joint's θθ marginal, which already integrates e through B_chain (spec 7c.7 b; adding
     // the chain cov again would count the robot's pose error twice, ruling T13-5).
     Eigen::Vector2f published_chain_var(float chain_xx, float chain_yy) const
     { return params_.persistent ? Eigen::Vector2f::Zero() : Eigen::Vector2f(chain_xx, chain_yy); }
-    const Eigen::Matrix3d& last_sigma_pose()  const { return last_sigma_pose_; }
-    // The relational class anchors, ONE FLAG PER ANCHOR (ruling T6-1): wall flush/parallel and room axis each enter once, on
-    // the first admissible camera update whose frame stages their context (f.wall.ok / f.room_axis_ok); the flag is set only
-    // then, so an object first seen without a wall still gets the wall prior when the wall becomes known. No recall path
-    // stores them or the latents: an LTOM recall cold-starts the belief in run_inference's lazy init, so the anchors
-    // re-enter once and every latent is a new source (the first look after a recall is new). sanitize_covariance clears
-    // both flags (the prior re-enters once). set_prior_added is a test hook.
-    bool wall_prior_added() const { return wall_prior_added_; }
+    const Eigen::Matrix3d& last_sigma_pose()  const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_sigma_pose(); }); }
+    // The relational class anchors (ruling T6-1): the room axis enters once, on the first admissible camera update whose frame
+    // stages it (axis_prior_added_). The WALL priors are the wall latent's (F1.4, F1 round 6.3): the engine enters them once per
+    // physical wall at the instance's first association with it — no countable flag (the old wall_prior_added_ was dead on this
+    // path and is gone). No recall path stores them or the latents: an LTOM recall cold-starts the belief in run_inference's lazy
+    // init, so the anchors re-enter once and every latent is a new source. sanitize_covariance clears both (the priors re-enter
+    // once). set_axis_prior_added is a test hook.
+    bool wall_latent_set() const { return with_engine([](const auto& e) -> decltype(auto) { return e.wall_latent_set(); }); }   // the wall latent exists (its priors entered, F1.4)
+    // F1.4: the wall latent's current mean for a staged wall (0 when the instance has none for that edge): the offset the
+    // camera mixture and the beam's foreign density shift that wall by (mean-field, option A).
+    float wall_offset_mean(const WallRef& w) const;
+    // WD1: the wall latent's current mean as a LINE: the true wall's offset at q along w.n is delta_at(q) = δ̄ + ((q − ref)·t)·φ̄,
+    // and its inward normal is w.n turned by φ̄. wall_offset_mean(w) = delta_at(w.p). Zero offset and turn when the instance has no
+    // latent for that edge.
+    struct WallMean
+    {
+        float delta = 0.0f, phi = 0.0f;
+        Eigen::Vector2f ref = Eigen::Vector2f::Zero(), t = Eigen::Vector2f::UnitY();
+        float delta_at(const Eigen::Vector2f& q) const { return delta + (q - ref).dot(t) * phi; }
+    };
+    WallMean wall_mean(const WallRef& w) const;
+    // The staged wall moved to the latent's mean line (p on it at the foot, n turned): what the camera mixture reads (option A).
+    WallRef true_wall(const WallRef& w) const;
+    // The birth seed's H (F1 round 6.2, the bed-depth diagnosis 11-25): the class-prior MAP N(prior_height_m, prior_height_std²)
+    // combined with the robust top (weighted p95 of z) of the points the BOX explains, each point weighted by its box-versus-
+    // headboard share under the box ∪ headboard shape at this belief's pose (exp(−d²/2R) per part, R = sigma_base²), the top's
+    // own std = sigma_top (the detector's boundary error). EM: H₀ = the class mean, then shares → top → MAP, 10 iterations.
+    // Without a headboard every share is 1. The p95 of the WHOLE cloud took the bed's headboard (1.02 against a box top 0.65).
+    float seed_height(const std::vector<Eigen::Vector3f>& pts, float sigma_top) const;
+    bool  last_wall_entered() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_wall_entered(); }); }
+    double last_jump_p() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_jump_p(); }); }   // P(moved | data) of the last update (NaN: none)
     bool axis_prior_added() const { return axis_prior_added_; }
-    void set_prior_added(bool wall, bool axis) { wall_prior_added_ = wall; axis_prior_added_ = axis; }
+    void set_axis_prior_added(bool axis) { axis_prior_added_ = axis; }
     // The CLASS prior at the class mean, counted once (spec 7c.1 amendment 11-17): the instance's FIRST measured update (camera
     // or LiDAR-only, whichever comes first) has prior mean x̄_θ = (seed cx, seed cy, class H, class w, class depth, the room
     // axis' multiple of 90° nearest the seed yaw when f.room_axis_ok else the seed yaw) and P̄_θθ = diag(prior_cov_diag()),
@@ -539,97 +894,92 @@ public:
     // `inst.ai2_belief = CountableBelief(s0, p)`), from THIS frame's cloud seed (or the tracker's birth defaults) — a data
     // seed, so the first-update class prior is correct there. A future path that restores a remembered state must call
     // set_first_update_done(true) behind params.persistent.
-    bool first_update_done() const { return first_update_done_; }
-    void set_first_update_done(bool v) { first_update_done_ = v; }
+    bool first_update_done() const { return with_engine([](const auto& e) -> decltype(auto) { return e.first_update_done(); }); }
+    void set_first_update_done(bool v) { with_engine_mut([&](auto& e) { e.set_first_update_done(v); }); }
     // spec 7c.8 rev 3.3.14: the birth cloud's EXCESS position covariance (room frame), added to σ_pos² on the (cx, cy) block of
     // the first update's class prior and of the birth Σ. Zero ⇒ today's diagonal σ_pos².
     void set_birth_position_cov(const Eigen::Matrix2f& excess)
     {
-        birth_pos_excess_ = excess;
         Sigma_.topLeftCorner<2, 2>() += excess;
-        if (joint_init_) P_.topLeftCorner<2, 2>() += excess.cast<double>();
+        with_engine_mut([&](auto& e) { e.set_birth_position_cov(excess); });
     }
-    const Eigen::Matrix2f& birth_position_excess() const { return birth_pos_excess_; }
+    const Eigen::Matrix2f& birth_position_excess() const { return with_engine([](const auto& e) -> decltype(auto) { return e.birth_position_excess(); }); }
     // The persistent path's per-channel information (public so the tests can drive it): camera = points + (2d) top + the
     // depth_unobs_precision shares (footprint w/h boost, the flush boost); LiDAR = the beam set f.beam (spec 7c.8; f.lidar is
-    // the flag-off path's and is not read here); θ-only = (2b), (2c) and,
+    // the flag-off path's and is not read here); θ-only = (2b) (no (2c) since F1.4; CW1's containment is its own channel) and,
     // on an admissible camera update whose anchor is not yet in (per-anchor flags), wall flush/parallel (1) / the room axis. Each channel
     // is linearised at its own state: s_th = θ_k, s_cam = θ_k + B_chain ē + b̄_cam, s_L = θ_k + B_chain ē + b̄_L.
     void accumulate_channels(const CountableBeliefState& s_th, const CountableBeliefState& s_cam,
                              const CountableBeliefState& s_L, const CountableFrame& f,
                              Eigen::Matrix<float, 6, 6>& Id_cam, Eigen::Matrix<float, 6, 1>& bd_cam,
                              Eigen::Matrix<float, 6, 6>& Id_L,   Eigen::Matrix<float, 6, 1>& bd_L,
-                             Eigen::Matrix<float, 6, 6>& Id_th,  Eigen::Matrix<float, 6, 1>& bd_th) const;
+                             Eigen::Matrix<float, 6, 6>& Id_th,  Eigen::Matrix<float, 6, 1>& bd_th) const
+    { with_engine([&](const auto& e) { e.accumulate_channels(model_of(e), s_th, s_cam, s_L, f, not f.points.empty(), lidar_measured(f), Id_cam, bd_cam, Id_L, bd_L, Id_th, bd_th); }); }
     // Test/diagnostic record of the last persistent update: θ after each GN iterate, the predicted θθ block, and the
     // channel information at the converged state.
-    const std::vector<Eigen::Matrix<float, 6, 1>>& dbg_iterates() const { return dbg_iterates_; }   // ACCEPTED θ iterates
+    const std::vector<Eigen::Matrix<float, 6, 1>>& dbg_iterates() const { return with_engine([](const auto& e) -> decltype(auto) { return e.dbg_iterates(); }); }   // ACCEPTED θ iterates
     // J = persistent_data_energy + prior_energy at θ₀ and after every accepted step of the last persistent update (spec 7c.7 d).
-    const std::vector<double>& dbg_gn_energy() const { return dbg_gn_energy_; }
+    const std::vector<double>& dbg_gn_energy() const { return with_engine([](const auto& e) -> decltype(auto) { return e.dbg_gn_energy(); }); }
     // Model.GnTrace (diagnostic): one row per GN step of the last persistent update, and the finite-difference check.
-    struct GnTraceStep
-    {
-        int    step = 0;             // 1-based step count (accepted + rejected, as gn_it)
-        double lambda = 0.0;         // λ the step was solved at (0 = the undamped stop-rule proposal)
-        double rho = 0.0;            // Nielsen gain ratio (−1 when the predicted decrease is ≤ 0; NaN for the λ = 0 proposal)
-        double pred = 0.0;           // the quadratic model's predicted decrease
-        double J_before = 0.0, J_after = 0.0;
-        int    accepted = 0;
-        Eigen::Matrix<double, 6, 1> d = Eigen::Matrix<double, 6, 1>::Zero();             // θ step after constraints
-        Eigen::Matrix<double, 6, 1> d0_sigma = Eigen::Matrix<double, 6, 1>::Constant(std::numeric_limits<double>::quiet_NaN());   // undamped step / σ_k at this linearisation (NaN: not computed)
-    };
-    struct GnTraceFd
-    {
-        int at = 0;                  // 0 = θ₀ (b̄), 1 = the returned θ (b_post)
-        int channel = 0;             // 0 camera, 1 LiDAR, 2 θ-only, 3 all channels along θ (b fixed)
-        int k = 0;                   // θ component (cx, cy, H, w, h, yaw)
-        double grad_an = 0.0;        // ∂E/∂θ_k the solver uses, from the raw (unmarginalised) information: −bd_k (channel 3: −G_k)
-        double grad_marg = 0.0;      // −g_k after the fresh marginalisation (channels 0, 1; = grad_an otherwise)
-        double grad_fd3 = 0.0;       // central difference at h = 1e-3
-        double grad_fd4 = 0.0;       // central difference at h = 1e-4
-        double curv_an = 0.0;        // the information's diagonal I_kk (Gauss-Newton curvature)
-        double curv_fd = 0.0;        // second difference at h = 1e-3
-    };
-    const std::vector<GnTraceStep>& dbg_gn_steps() const { return dbg_gn_steps_; }
-    const std::vector<GnTraceFd>&   dbg_gn_fd()    const { return dbg_gn_fd_; }
-    long gn_update_serial() const { return gn_update_serial_; }   // bumped by every persistent update (trace de-duplication)
+    using GnTraceStep = rc::ai::engine::GnTraceStep<N>;
+    using GnTraceFd   = rc::ai::engine::GnTraceFd;
+    const std::vector<GnTraceStep>& dbg_gn_steps() const { return with_engine([](const auto& e) -> decltype(auto) { return e.dbg_gn_steps(); }); }
+    const std::vector<GnTraceFd>&   dbg_gn_fd()    const { return with_engine([](const auto& e) -> decltype(auto) { return e.dbg_gn_fd(); }); }
+    long gn_update_serial() const { return with_engine([](const auto& e) -> decltype(auto) { return e.gn_update_serial(); }); }   // bumped by every persistent update (trace de-duplication)
     // The last persistent update's damped GN (spec 7c.7 d): steps taken (accepted + rejected), whether it converged (
     // the undamped (λ = 0) proposal from the current θ is below the tolerance, Task 19 fix round 2), and the final λ.
     // Logged (gn_it, gn_conv, gn_lambda); no gate reads them.
-    int    last_gn_iters()     const { return last_gn_iters_; }
-    bool   last_gn_converged() const { return last_gn_converged_; }
-    double last_lambda()       const { return last_lambda_; }
+    int    last_gn_iters()     const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_gn_iters(); }); }
+    bool   last_gn_converged() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_gn_converged(); }); }
+    double last_lambda()       const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_lambda(); }); }
     // δ_last, the last ACCEPTED θ step (zero if none; ruling T14-1, kept by T14-4): P_θθ carries δ_last δ_lastᵀ on top of the joint posterior.
-    const Eigen::Matrix<double, 6, 1>& last_gn_step() const { return last_gn_step_; }
+    const Eigen::Matrix<double, 6, 1>& last_gn_step() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_gn_step(); }); }
     // The data energy whose gradients accumulate_channels builds: camera (the points' mixture −log likelihood, (2d) top, the
     // depth_unobs_precision flush / footprint boosts) at s_cam, LiDAR (the smooth beam model of f.beam, spec 7c.8: Σ E_i, κ ≡ 1 since rev 3.3.11,
     // whose gradient accumulate_channels uses exactly) at s_L, θ-only ((1) flush/parallel and the room axis when they enter, (2b),
-    // (2c)) at s_th — each term's own energy at its own linearisation point, with the per-frame gates of accumulate_channels.
+    // and, CW1, the containment) at s_th — each term's own energy at its own linearisation point, with the per-frame gates of accumulate_channels.
     // ∇E = −(bd_cam + bd_L + bd_th) up to the state dependence of the blocks' mixture weights (flush posterior, two-sidedness,
     // the rays' n̂·u), which the GN information also holds fixed. The ego-motion share is the latent u_c (rev 3.3.13), so it
     // enters J through the prior term, as the step's G does (the old "zero while parked, step only" was wrong: live13trace).
     double persistent_data_energy(const CountableBeliefState& s_cam, const CountableBeliefState& s_L,
-                                  const CountableBeliefState& s_th, const CountableFrame& f) const;
-    const Eigen::Matrix<float, 6, 6>& dbg_Pbar_tt() const { return dbg_Pbar_tt_; }
-    const Eigen::Matrix<float, 6, 6>& dbg_Id_th()   const { return dbg_Id_th_; }
-    const Eigen::Matrix<float, 6, 6>& dbg_Id_cam()  const { return dbg_Id_cam_; }
-    const Eigen::Matrix<float, 6, 6>& dbg_Id_L()    const { return dbg_Id_L_; }
+                                  const CountableBeliefState& s_th, const CountableFrame& f) const
+    { return with_engine([&](const auto& e) { return e.data_energy(model_of(e), s_cam, s_L, s_th, f, not f.points.empty(), lidar_measured(f)); }); }
+    const Eigen::Matrix<float, 6, 6>& dbg_Pbar_tt() const { return with_engine([](const auto& e) -> decltype(auto) { return e.dbg_Pbar_tt(); }); }
+    const Eigen::Matrix<float, 6, 6>& dbg_Id_th()   const { return with_engine([](const auto& e) -> decltype(auto) { return e.dbg_Id_th(); }); }
+    const Eigen::Matrix<float, 6, 6>& dbg_Id_cam()  const { return with_engine([](const auto& e) -> decltype(auto) { return e.dbg_Id_cam(); }); }
+    const Eigen::Matrix<float, 6, 6>& dbg_Id_L()    const { return with_engine([](const auto& e) -> decltype(auto) { return e.dbg_Id_L(); }); }
     // Test hooks.
-    MatJd&  joint_covariance_for_test() { ensure_joint(); return P_; }
-    void    set_latent_mean_for_test(const VecKd& b) { ensure_joint(); b_ = b; }
+    // (on the ACTIVE engine; a latent vector of the wrong size throws)
+    Eigen::Ref<Eigen::MatrixXd> joint_covariance_for_test()
+    { return with_engine_mut([&](auto& e) { e.ensure_joint(Sigma_); return Eigen::Ref<Eigen::MatrixXd>(e.P_for_test()); }); }
+    void set_latent_mean_for_test(const Eigen::VectorXd& b)
+    {
+        with_engine_mut([&](auto& e)
+        {
+            using E = std::decay_t<decltype(e)>;
+            if (b.size() != E::K) throw std::invalid_argument("set_latent_mean_for_test: the latent vector has the wrong size");
+            e.ensure_joint(Sigma_);
+            e.set_latent_mean(typename E::VecKd(b));
+        });
+    }
     // The latent predict of one persistent update alone (e with its lever, and the latents of the channels f measures).
-    void    predict_latents_for_test(const CountableFrame& f) { ensure_joint(); predict_latents_persistent(f, frame_has_camera(f), lidar_measured(f)); }
+    void    predict_latents_for_test(const CountableFrame& f)
+    { with_engine_mut([&](auto& e) { e.ensure_joint(Sigma_); e.predict_latents(model_of(e), frame_latents(f)); }); }
     void    apply_mode_rotation_for_test(int k) { apply_mode_rotation(k); }
     // TEST HOOK only (spec 7c.8 Pass, "Reduction"; not in the params a fitter fills): the persistent LiDAR channel reads f.lidar
     // through the 7c.6 first-crossing factor with the 7c.7 (d) solver (b̄ restart, θ-only damping, ×4/÷4 λ) — "7c.7's update" —
     // instead of the beam set, so a test can compare the two on one frame.
     void    set_first_crossing_for_test(bool v) { first_crossing_for_test_ = v; }
+    // CW1: switch the persistent containment off (tests only: the BASE side of a before/after comparison on one build; off = BASE)
+    void    set_containment_for_test(bool on) { containment_off_for_test_ = not on; }
 
     // ── Generative-model hooks (called by the engine; also used as the SDF API) ─
+    // sdf_box: the whole fitted box (the envelope, every class); sdf_headboard: the panel; sdf_compound: the MODEL's solid
+    // (parts_geometry.h: box ∪ panel, or the [[shape.part]] boxes ∪ panel for a solid = "parts" class).
     float sdf_box(const Eigen::Vector3f& p, const CountableBeliefState& s) const;
     float sdf_prim(const Eigen::Vector3f& p, const CountableBeliefState& s, int prim) const;   // prim == 0
     float sdf_headboard(const Eigen::Vector3f& p, const CountableBeliefState& s) const;   // +inf when no headboard
-    float sdf_compound(const Eigen::Vector3f& p, const CountableBeliefState& s) const
-    { return std::min(sdf_box(p, s), sdf_headboard(p, s)); }
+    float sdf_compound(const Eigen::Vector3f& p, const CountableBeliefState& s) const;
     Eigen::Matrix<float, 6, 1> sdf_jacobian(const Eigen::Vector3f& p, const CountableBeliefState& s, int prim) const;
     // Soft responsibilities: [box, clutter, wall] (sum = 1) at measurement variance R. The engine reads only
     // index 0 (n_prims()==1); the rest exist so the marginal likelihood is honest about what else explains a point.
@@ -657,7 +1007,8 @@ public:
     int   n_prims()  const { return 1; }             // one box (clutter is the +1 mixture component)
     float sigma2()   const { return params_.sigma_base_m * params_.sigma_base_m + params_.model_sigma_m * params_.model_sigma_m; }
     Eigen::Matrix<float, 6, 6> transition() const { return Eigen::Matrix<float, 6, 6>::Identity(); }  // static
-    Eigen::Matrix<float, 6, 1> process_noise_diag() const;
+    Eigen::Matrix<float, 6, 1> process_noise_diag() const;        // the Q in force (the engine's on the persistent path)
+    Eigen::Matrix<float, 6, 1> configured_process_noise() const;  // Q₀ from the params (the volatility's prior mean)
     Eigen::Matrix<float, 6, 1> prior_cov_diag() const;
     Eigen::Matrix<float, 6, 1> common_mode_inv_diag(const CountableFrame& frame) const;
     // Extra GN factor (engine calls it via C++23 requires): the YOLO-independent LiDAR first-hit range factor.
@@ -690,6 +1041,10 @@ public:
     // Per-mode log-prior from door CLEARANCE: a door cannot open into the wall the bed is attached to.
     // Recomputed from current geometry wherever the mode is scored — a PRIOR, never accumulated.
     std::array<float, 4> door_clearance_logprior() const;
+    // WD1 fix round 3: the class size prior's log-ratio for the w ↔ h relabel of each quarter-turn mode, and the mode prior the
+    // resolvers and front_posterior score with: door_clearance_logprior (four faces) + size_label_logprior.
+    std::array<float, 4> size_label_logprior() const;
+    std::array<float, 4> mode_logprior() const;
     // Posterior over the 4 discrete front modes = softmax(front_acc_) with disallowed modes zeroed (see
     // allowed_modes). Front diagnostics: the winning mode's posterior mass (→1 once resolved) and its index.
     std::array<float, 4> front_posterior() const;
@@ -734,12 +1089,12 @@ public:
     static bool self_test();
 
 private:
-    // Wall-flush + wall-parallel structural factor (ported from cabinet_concept). Inert if f.wall.ok==false. The flush
-    // precision is wgt·(lam_base + depth_unobs_precision·depth_unobs): `base` keeps the anchor share, `boost` the
-    // depth-unobservability share, `parallel` the wall-parallel term (all true = the flag-off factor, bit for bit).
+    // Wall-flush structural factor (ported from cabinet_concept). Inert if f.wall.ok==false. The flush precision is
+    // wgt·(lam_base + depth_unobs_precision·depth_unobs): `base` keeps the anchor share, `boost` the depth-unobservability share.
+    // (WD3: the wall-parallel yaw term it carried is retired; yaw relative to the room is the room-axis prior.)
     void accumulate_wall(const CountableBeliefState& s, const CountableFrame& f,
                          Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd,
-                         bool base = true, bool boost = true, bool parallel = true, double* E = nullptr) const;
+                         bool base = true, bool boost = true, double* E = nullptr) const;
     // The blocks of accumulate_extra, each adding its term into (Id, bd); accumulate_extra calls them in its historic order
     // (bit-identical), the persistent path routes them to channels.
     // E (persistent path, spec 7c.7 d): when non-null each block ALSO adds its own energy ½λr² (λ, r as it builds them) — the
@@ -764,52 +1119,44 @@ private:
     // LidarRays::first_crossing = true and surface_sigma_m = model_sigma_m; false: the ray-sets as staged (the historic sphere-trace).
     void accumulate_rays(const CountableBeliefState& s, const CountableFrame& f,
                          Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd, bool first_crossing = false) const;
-    // The camera points' GN information, exactly as ai::update's accumulate lambda.
-    void accumulate_points(const CountableBeliefState& s, const CountableFrame& f,
-                           Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd) const;
 
-    // Persistent path (params.persistent).
-    void  ensure_joint();                                 // P_ from Sigma_ the first time (params may be set after construction)
+    // Persistent path (params.persistent): the update runs on engine_ (shared-engine Task 3); these are the model-side
+    // pieces around it.
+    friend struct CountableEngineModel;
+    void relabel_labels(int k);         // WF1 r3 (M4): see countable_belief.cpp
+    CountableEngineModel model() const { return CountableEngineModel{const_cast<CountableBelief*>(this)}; }
+   // the engine's view; the const
+                                                                                                   // engine paths take it const
     void  sanitize_joint();                               // sanitize_covariance under persistent
-    void  predict_theta_joint(float q_scale);             // θθ: +Q, then the clamp_to_prior congruence on θ's rows/cols of P_
-    float update_persistent(const CountableFrame& frame); // predict + GN with the latent restart + joint covariance
-    // Step 1 on the latents: e (lever first, then F = chain_transport(chain_dr), ρ_chain, Σ_pose) whenever a channel measures;
-    // b_cam / b_L when their channel measures (F = I, diagonal Σ_now, σ_prev = 0 ⇒ new source).
-    void  predict_latents_persistent(const CountableFrame& f, bool camera, bool lidar);
-    static bool frame_has_camera(const CountableFrame& f) { return not f.points.empty(); }
-    bool frame_has_lidar(const CountableFrame& f) const { return lidar_measured(f); }
-    // The persistent LiDAR channel (spec 7c.8): Σ E_i of f.beam (κ ≡ 1, rev 3.3.11) on the model's parts at s, its exact gradient (bd −= ∇E) and
-    // the PSD curvature (Id += W), or with Id == nullptr its energy only. Nothing unless lidar_measured(f).
-    double accumulate_beam(const CountableBeliefState& s, const CountableFrame& f, Eigen::Matrix<float, 6, 6>* Id,
-                           Eigen::Matrix<float, 6, 1>* bd) const;
+    void  predict_theta_joint(float q_scale);             // the engine's θ predict; prior_mean_ follows θ as on the flag-off path
+    // This frame's latent inputs for the engine (the channels' "measured" flags as the frame stages them).
+    rc::ai::engine::FrameLatents<N> frame_latents(const CountableFrame& f) const;
     std::vector<rc::ai::beam::BeamPart> beam_parts(const CountableBeliefState& s) const;
-    int  count_gap_rays(const CountableBeliefState& s, const CountableFrame& f) const;   // the stated-limit-1 log counter
-    Eigen::Matrix<double, N, K> chain_selector(bool camera) const;   // [B_chain(ℓ) | 𝟙 on the channel's own latent]
     float update_persistent_cycle(const CountableFrame& frame);   // update() under persistent (size summary, ω as today)
-    // Posterior weight of the "flush against this wall" mixture component: exp(−(gap/reach)²). 0 ⇒ inert.
+    // Two-sided fraction of one footprint axis behind the fit's switches (1 = claim nothing).
     float two_sided_along(const CountableBeliefState& s, const CountableFrame& f, bool along_x) const;
     // The same identifiability statistic with no feature switch: fraction in [0, 1] of the cloud that spans the extent
     // along one footprint axis (0 = one face only or no points). two_sided_along = this behind the fit's switches.
     float two_sided_fraction(const CountableBeliefState& s, const CountableFrame& f, bool along_x) const;
+    // WF1: the attachment factor's responsibility, attachment(s, f).r — the flush weight of the wall prior and of the legacy flush
+    // factor. (The footprint's per-frame depth-boost hand-over keeps BASE's form, depth_handover_weight — flagged, see there.)
     float flush_posterior(const CountableBeliefState& s, const CountableFrame& f) const;
-    float flush_weight(const CountableBeliefState& s, const CountableFrame& f) const;
+    // WF1: the footprint's per-frame depth-boost hand-over to the wall — BASE's flush-weight form, kept and flagged (see the definition)
+    float depth_handover_weight(const CountableBeliefState& s, const CountableFrame& f) const;
 
     // Per-point WALL mixture component (explaining away): its available prior weight this frame, and its
     // un-normalised density at p. Both 0 when no room polygon is known ⇒ the mixture is box+clutter as before.
     float wall_component_frac() const;
     float wall_component(const Eigen::Vector3f& p, float R, float pw) const;
 
-    // Which of the 4 discrete door modes {0,90,180,270} the current footprint leaves open. A rectangular
-    // footprint (|w−h|/(w+h) > kRectAspect) allows only {0,180} (a 90° swap would fight the fitted w↔h);
-    // a near-square one allows all four. Shared by resolve_front and yaw_marginal_var so both agree.
-    std::array<bool, 4> allowed_modes() const;
+    // (WD1 fix round 3: allowed_modes(), the fitted-aspect switch |w−h|/(w+h) > kRectAspect that forbade the quarter turns, is
+    // replaced by the class size prior's label term size_label_logprior(), continuous, in mode_logprior.)
     // Adopt door mode k: rotate yaw by k·π/2 and, for k∈{1,3}, swap w↔h in the state AND swap Σ rows/cols 3↔4
     // (and prior_mean_ 3↔4) so the covariance stays consistent with the relabelled axes.
     void apply_mode_rotation(int k);
 
     // Door-facing accumulator: per-candidate accumulated appearance evidence (higher = more door-evidence),
     // relative to the current mode (front_acc_[0] re-baselined to the max on each adoption). All-zero = undecided.
-    static constexpr float kRectAspect  = 0.10f;   // |w−h|/(w+h) above which the footprint is treated rectangular
     std::array<float, 4>   front_acc_ = {0.0f, 0.0f, 0.0f, 0.0f};
     // Mode-evidence budget already spent per observer-bearing bin, exactly as ChairBelief does for its
     // 4-way yaw modes. Without it front_acc_ SUMS the same static appearance evidence every frame, so the
@@ -824,11 +1171,15 @@ private:
     Eigen::Matrix<float, 6, 6> Sigma_ = Eigen::Matrix<float, 6, 6>::Identity();  // posterior covariance
     Eigen::Matrix<float, 6, 1> prior_mean_ = Eigen::Matrix<float, 6, 1>::Zero(); // transition prior mean
 
-    Eigen::Vector2f room_interior_     = Eigen::Vector2f::Zero();   // polygon centroid: picks the BACK face
+    Eigen::Vector2f room_interior_     = Eigen::Vector2f::Zero();   // WF1: not read (see set_room_interior)
     bool            has_room_interior_ = false;
     // This frame's nearest wall, stashed by update() so the const mixture hook can use it as a competing
     // explanation. ok==false (no room polygon) ⇒ the wall component is inert and the mixture is box+clutter.
     WallRef         point_wall_;
+    std::vector<Eigen::Vector2f> point_polygon_;   // WF1 r2 (I-A): the outline staged with point_wall_ (the mode prior's attachment factor)
+    mutable bool    report_curvature_ = false;     // WF1 r2 (I-D): see CountableEngineModel::set_report_curvature
+    mutable Eigen::Matrix<double, 6, 6> wall_chan_cov_ = Eigen::Matrix<double, 6, 6>::Zero();   // WF1 r3 (N1)
+    mutable bool    has_wall_chan_cov_ = false;
     // Inferred per-DOF log-volatility and its hyperprior mean. omega_ starts AT omega0_, so with
     // volatility_infer off the model is bit-identical to the constant-Q original.
     Eigen::Matrix<float, 6, 1> omega_  = Eigen::Matrix<float, 6, 1>::Zero();
@@ -838,7 +1189,8 @@ private:
     // discounted sum of squared steps. Q = (n₀·Q₀ + S)/(n₀ + n) — a weighted average, so it cannot diverge.
     float                      vol_n_ = 0.0f;
     Eigen::Matrix<float, 6, 1> vol_s_ = Eigen::Matrix<float, 6, 1>::Zero();
-    void update_volatility(const Eigen::Matrix<float, 6, 1>& dtheta);
+    void update_volatility(const Eigen::Matrix<float, 6, 1>& dtheta, float q_scale = 1.0f);
+    float vol_steps_ = 0.0f;   // legacy path (ET1 M4): predict periods since the last measured update (its δθ's interval)
 public:
     // self_test only: drive one volatility step directly, so the test exercises the production update.
     void update_volatility_for_test(const Eigen::Matrix<float, 6, 1>& d) { update_volatility(d); }
@@ -849,62 +1201,30 @@ private:
     void predict_size_likelihood(float q_scale);
     rc::countable::SizeGaussian size_lik_;
     mutable bool                size_prior_off_ = false;
+    // K2a-L: the proportions the model evaluates at (one per declared [[shape.proportion]]); the midpoints until the engine sets
+    // them (CountableEngineModel::set_proportions). q_now() sizes it lazily, so params set after construction are honoured.
+    mutable std::vector<double> q_;
+    const std::vector<double>& q_now() const
+    {
+        if (q_.size() != params_.shape_proportions.size())
+        {
+            q_.clear();
+            for (const auto& pr : params_.shape_proportions) q_.push_back(0.5 * (double(pr.lo) + double(pr.hi)));
+        }
+        return q_;
+    }
     mutable float   dbg_wall_gap_    = 0.0f;
     mutable float   dbg_wall_lambda_ = 0.0f;
     mutable float   dbg_wall_resp_   = 0.0f;   // mean wall responsibility over the last scored cloud
 
-    // Persistent joint state (params.persistent): P_ over x = (θ, b), b_ the latent mean (u_c re-drawn every update, rev 3.3.13), sig_prev_ the σ b_cam / b_L were
-    // last predicted at (0 ⇒ never measured: the next predict draws it as a new source; its e entries are unused),
-    // lever_ / last_sigma_pose_ = e's lever and the Σ_pose e was last predicted at (zero ⇒ e is a new source next time),
-    // wall_/axis_prior_added_ = the relational anchors have entered. Sigma_ mirrors P_'s θθ block in float for every reader of
-    // covariance(). Neither e nor ℓ is stored by any recall (a pose error is not an object property).
-    MatJd  P_ = MatJd::Zero();
-    VecKd  b_ = VecKd::Zero();
-    VecKd  sig_prev_ = VecKd::Zero();
-    ChainLever      lever_;
-    Eigen::Matrix3d last_sigma_pose_ = Eigen::Matrix3d::Zero();
-    bool   joint_init_  = false;
-    bool   wall_prior_added_ = false;   // flush + parallel have entered (T6-1)
+    // Persistent joint state (params.persistent): the engine holds P over x = (θ, b), b, the latents' last σ, e's lever, the
+    // class-prior and birth-spread flags and the GN diagnostics; wall_/axis_prior_added_ = the relational anchors have entered
+    // (model-side: the θ-only channel reads them). Sigma_ mirrors P's θθ block in float for every reader of covariance().
+    // Neither e nor ℓ is stored by any recall (a pose error is not an object property).
+    std::variant<Engine, EngineQ> engine_;   // the active engine, chosen at construction (I2)
     bool   axis_prior_added_ = false;   // the room axis has entered (T6-1)
-    Eigen::Matrix2f birth_pos_excess_ = Eigen::Matrix2f::Zero();   // spec 7c.8 rev 3.3.14
-    bool   first_update_done_ = false;  // the class prior at the class mean has entered (spec 7c.1 amendment 11-17)
-    std::vector<Eigen::Matrix<float, 6, 1>> dbg_iterates_;
-    std::vector<double> dbg_gn_energy_;
-    std::vector<GnTraceStep> dbg_gn_steps_;
-    std::vector<GnTraceFd>   dbg_gn_fd_;
-    long gn_update_serial_ = 0;
-    int    last_gn_iters_     = 0;
-    bool   last_gn_converged_ = false;
-    double last_lambda_       = 0.0;
-    Eigen::Matrix<double, 6, 1> last_gn_step_ = Eigen::Matrix<double, 6, 1>::Zero();
-    Eigen::Matrix<float, 6, 6> dbg_Pbar_tt_ = Eigen::Matrix<float, 6, 6>::Zero();
-    Eigen::Matrix<float, 6, 6> dbg_Id_th_   = Eigen::Matrix<float, 6, 6>::Zero();
-    Eigen::Matrix<float, 6, 6> dbg_Id_cam_  = Eigen::Matrix<float, 6, 6>::Zero();
-    Eigen::Matrix<float, 6, 6> dbg_Id_L_    = Eigen::Matrix<float, 6, 6>::Zero();
     bool   first_crossing_for_test_ = false;   // see set_first_crossing_for_test
-    int    last_beam_staged_ = 0;
-    int    last_gap_rays_    = 0;
-    mutable double last_beam_ms_ = 0.0;                 // accumulated by accumulate_beam over one update
-    // One persistent update's beam evaluations (on only inside update_persistent, where the frame is fixed): every beam call
-    // there builds the energy WITH its gradient and curvature and keeps the last one, keyed by the exact float state. The GN
-    // evaluates J at a candidate and, if it is accepted, linearises at that same point next: one build instead of an energy
-    // plus a build (and J₀ / the final P reuse theirs). Off (outside an update) every call computes afresh.
-    struct BeamCache
-    {
-        struct Slot
-        {
-            bool valid = false;
-            std::array<float, 6> s{};
-            double E = 0.0;
-            Eigen::Matrix<double, 6, 6> W = Eigen::Matrix<double, 6, 6>::Zero();
-            Eigen::Matrix<double, 6, 1> g = Eigen::Matrix<double, 6, 1>::Zero();
-        };
-        bool on = false;
-        std::array<Slot, 2> slot{};   // two states: the accepted iterate survives the rejected trials after it
-        int last = 0;                 // the slot used last (the other one is overwritten next)
-        void clear() { slot[0].valid = slot[1].valid = false; }
-    };
-    mutable BeamCache beam_cache_;
+    bool   containment_off_for_test_ = false;  // see set_containment_for_test
     mutable bool   beam_unready_logged_ = false;        // "BeamConfig not built by make" printed once per belief
     mutable bool   beam_inconsistent_logged_ = false;   // "ray-set refused (per-ray vectors misaligned)" printed once (N3)
 };

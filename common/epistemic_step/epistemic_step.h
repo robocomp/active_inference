@@ -1,4 +1,5 @@
 #pragma once
+#include <type_traits>
 /*
  * common/epistemic_step/epistemic_step.h — the per-instance epistemic cycle, run once.
  *
@@ -40,6 +41,7 @@
  * MAIN-THREAD ONLY: reads and writes the graph.
  */
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -61,6 +63,10 @@ struct StepInputs
     // what made affordances vanish from the graph); it keeps refreshing and only its GAIN is suppressed,
     // so the controller's EFE selection simply stops picking it.
     int   cooldown_cycles = 0;
+    // ET1: the elapsed time of THIS cycle in nominal cycles (the agent's CAPTURE time since its previous cycle / its nominal
+    // period — countable_concept), so cooldown_cycles counts down in nominal periods of scene time at any cycle rate or real-time
+    // factor. Agents whose epistemic_cooldown is an int pass nothing: 1 per call, as before.
+    float tick_span = 1.0f;
 
     // Verification pull, or 0 for none. An object whose predicted absence could NOT be resolved from recent
     // views (far / peripheral / edge-on "I don't see it") must not be deleted — it should be LOOKED at. A
@@ -97,11 +103,18 @@ struct StepHooks
  *
  * `Inst` must expose: epistemic_cooldown, epistemic_pending, node_name, affordance.
  */
-template <class Inst, class Proposal>
-void step(Inst& inst, DSR::DSRGraph& G, const StepInputs& in, const StepHooks<Proposal>& hooks)
+// `Graph` is DSR::DSRGraph in every agent; a template parameter so the step can be run against a stand-in graph in a test.
+template <class Inst, class Proposal, class Graph>
+void step(Inst& inst, Graph& G, const StepInputs& in, const StepHooks<Proposal>& hooks)
 {
     if (inst.epistemic_cooldown > 0)
-        --inst.epistemic_cooldown;
+    {
+        using C = std::remove_cvref_t<decltype(inst.epistemic_cooldown)>;
+        if constexpr (std::is_floating_point_v<C>)
+            inst.epistemic_cooldown = std::max(C{0}, inst.epistemic_cooldown - static_cast<C>(std::max(0.0f, in.tick_span)));
+        else
+            --inst.epistemic_cooldown;
+    }
 
     // Controller-completion hold. `active` false AND `epistemic_pending` false is the controller saying it
     // finished with this look; the default for `pending` is TRUE so a node we have not read yet is never
@@ -109,8 +122,8 @@ void step(Inst& inst, DSR::DSRGraph& G, const StepInputs& in, const StepHooks<Pr
     if (const auto aid = inst.affordance.node_id(); aid != 0)
         if (auto an = G.get_node(aid); an.has_value())
         {
-            const bool active  = G.get_attrib_by_name<active_att>(an.value()).value_or(false);
-            const bool pending = G.get_attrib_by_name<epistemic_pending_att>(an.value()).value_or(true);
+            const bool active  = G.template get_attrib_by_name<active_att>(an.value()).value_or(false);
+            const bool pending = G.template get_attrib_by_name<epistemic_pending_att>(an.value()).value_or(true);
             if (not active and not pending and inst.epistemic_cooldown == 0)
             {
                 inst.epistemic_cooldown = in.cooldown_cycles;
@@ -135,6 +148,12 @@ void step(Inst& inst, DSR::DSRGraph& G, const StepInputs& in, const StepHooks<Pr
         prop.epistemic_gain = 0.0f;
     if (in.verify_gain_floor > 0.0f)
         prop.epistemic_gain = std::max(prop.epistemic_gain, in.verify_gain_floor);
+    // G6: a standpoint the body cannot stand at is no offer, however much a verification floor wants the look. Applied AFTER the
+    // floor (a floor under a blocked standpoint would re-offer it at full value) and to the PUBLISHED gain: the best face is still
+    // published, at gain 0 — no offer value, not a skip. K3: p_stand is P(stand and turn) ∈ [0, 1] from the shared standpoint
+    // oracle, and this is the ONE place it multiplies the published gain (the planner's proposal gain does not carry it).
+    if constexpr (requires { prop.p_stand; })
+        prop.epistemic_gain *= prop.p_stand;
 
     if (hooks.record)
         hooks.record(prop, raw_gain);

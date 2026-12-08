@@ -14,11 +14,21 @@ LIST(APPEND LIBS
   ai_common::geometry     # rc::RobotFootprint — the robot's own silhouette (self-body birth term)
 )
 
+# TR1 round 1 (review I3): the build id (git sha [+ -dirty-<hash>]) the tracker tape records, regenerated at BUILD time.
+set(RC_BUILD_ID_DIR "${CMAKE_CURRENT_BINARY_DIR}/rc_build_id")
+add_custom_target(rc_build_id ALL
+  COMMAND ${CMAKE_COMMAND} -DREPO=${CMAKE_CURRENT_LIST_DIR}/../.. -DOUT=${RC_BUILD_ID_DIR}/rc_build_id.h
+          -P ${CMAKE_CURRENT_LIST_DIR}/../cmake/build_id.cmake
+  BYPRODUCTS ${RC_BUILD_ID_DIR}/rc_build_id.h)
+include_directories(${RC_BUILD_ID_DIR})
+cmake_language(DEFER CALL add_dependencies countable_concept rc_build_id)
+
 # Sources set
 LIST(APPEND SOURCES
   ../src/specificworker.cpp
   ../src/specificworker_presence.cpp
   ../src/specificworker_lifecycle.cpp
+  ../src/specificworker_consumers.cpp
   ../src/specificworker_dashboard.cpp
   ../src/countable_config.cpp
   ../src/countable_scene_graph.cpp
@@ -26,7 +36,6 @@ LIST(APPEND SOURCES
   ../src/countable_fitter.cpp
   ../src/countable_projection.cpp
   ../src/countable_mask_membership.cpp
-  ../src/countable_viewpoint.cpp
   ../../common/rgb_ingestor/rgb_ingestor.cpp
   ../../common/rgb_ingestor/depth_ingestor.cpp
   ../../common/contour_edge/contour_edge_check.cpp

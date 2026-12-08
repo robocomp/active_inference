@@ -29,6 +29,7 @@
  */
 
 #include "specificworker.h"
+#include "countable_gain_query.h"   // P1: external gain queries
 #include "countable_card.h"   // make_card(): this agent's perception card
 #include "../../common/perception_card/card_io.h"   // write_card_file
 #include <filesystem>
@@ -185,7 +186,7 @@ void SpecificWorker::initialize()
     // One-shot belief self-check (pure Eigen; recovers a synthetic bed pose+size from a box+clutter cloud,
     // plus the appearance FRONT door-mode resolver + reported-σ_yaw entropy).
     rc::CountableBelief::self_test();
-    // Fitter self-check (motion_magnitude robustness + the "be-still-to-update" confirm_only gate).
+    // Fitter self-check (motion_magnitude robustness + the continuous frame weight that replaced the confirm_only gate).
     rc::CountableFitter::self_test();
     // Appearance door-ness metric self-check (OpenCV; a vertical-lined patch must out-score a plain one).
     rc::CountableProjection::self_test();
@@ -375,7 +376,7 @@ void SpecificWorker::refresh_room_geometry()
         outline_room_ = room_node_id_;
         outline_n_    = poly.size();
     }
-    fitter_->set_room_geometry(centroid, std::move(poly));
+    fitter_->set_room_geometry(centroid, std::move(poly), room_node_id_);
 }
 
 // SHADOW-MODE birth/death recorder — CONCEPT_AGENT_LIFECYCLE.md §4.2, theory in MODEL_HISTORY.md §4.
@@ -440,6 +441,7 @@ void SpecificWorker::compute()
     rc::g_tick_timing = &timing_;   // sub-stage timers + rt_calls in projection/fitter/existence
     const auto tick_t0 = std::chrono::steady_clock::now();
 
+
     // Push the room polygon + interior centroid into the fitter (wall-flush factor). Cheap; room_concept refines it.
     refresh_room_geometry();
 
@@ -447,12 +449,20 @@ void SpecificWorker::compute()
     // pushed by update_node_attr_signal — see the connect block in initialize() for why that subscription
     // could starve this very loop.
     poll_affordance_protocol();
+    // K2b: approaches whose object was deleted from outside (del_node_slot) go now, on the main thread.
+    for (auto& a : retired_approaches_) a.remove();
+    retired_approaches_.clear();
 
     bool fresh_masks = false;
     {
         const rc::StageTimer t(&timing_.mask_refresh);   // [timing] mask refresh
         fresh_masks = mask_ingestor_->refresh();
     }
+    // ET1 (one clock): the producer's sim rate and its odometry stamp first (a dead camera with the LiDAR down still advances scene
+    // time), then every capture stamp read this tick feeds scene time's "now"
+    observe_odometry_clock();
+    if (mask_ingestor_->packet().valid) clocks_.scene.observe_wall(mask_ingestor_->packet().timestamp_ms);
+    report_unknown_scene_time(fresh_masks);
 
     // EvidenceMonitor per-cycle counters (cumulative *_cum fields persist across cycles). The producers below
     // (tracker / merge / removal) add to these; the snapshot is pushed at the end of the cycle.
@@ -462,11 +472,13 @@ void SpecificWorker::compute()
     // Snapshot the residual (surprise) field ONCE per cycle before the tracker, so fused birth (run_instance_
     // tracker) and the logging probe (compute() tail) share one read. No-op unless a probe/fusion flag is on.
     if (cfg_.birth_fusion or cfg_.birth_surprise_probe) read_residual_field();
+    read_occupied_cells();   // G6: residual's latched cells, for the standpoint check (re-read only when the publisher wrote)
 
     {
         const rc::StageTimer t(&timing_.tracker);   // [timing] tracker (birth/associate/merge)
         run_instance_tracker();   // data-driven birth / associate / merge (the only instance-lifecycle path)
     }
+    if (cfg_.thumbnails_enabled) update_thumbnails();   // K2b: the best crop retina offered for each instance, per viewing angle
 
     // Stage this cycle's LiDAR sweep (room frame) for the fitter's range factor. clear-then-set so the factor
     // never consumes a stale sweep; pump() is main-thread (reads the graph) + dormant while the feature is off.
@@ -482,6 +494,11 @@ void SpecificWorker::compute()
     }
     if (existence_) existence_->set_foreign_claims(&foreign_claims_);
     if (fitter_) fitter_->set_foreign_claims(&foreign_claims_);   // the FIT judges the same geometry
+    if (fitter_)
+    {   // G3: the other objects' published beliefs, the persistent fit's foreign density (inert with the flag off)
+        const rc::StageTimer t(&timing_.foreign_claims);
+        fitter_->refresh_neighbours();
+    }
 
     if (lidar_ingestor_)
     {
@@ -489,11 +506,16 @@ void SpecificWorker::compute()
         lidar_ingestor_->pump();   // pumps BOTH planes (helios primary; bpearl if LidarBpearlPrecision>0)
         if (lidar_ingestor_->helios_fresh())
         {
-            fitter_->set_lidar_sweep(lidar_ingestor_->sweep_room(), lidar_ingestor_->origin_room());
+            if (lidar_ingestor_->helios_robot_stamp_ms() > 0)
+                clocks_.scene.observe_wall(static_cast<std::uint64_t>(lidar_ingestor_->helios_robot_stamp_ms()));
+            fitter_->set_lidar_sweep(lidar_ingestor_->sweep_room(), lidar_ingestor_->origin_room(),
+                                     static_cast<std::uint64_t>(std::max<std::int64_t>(0, lidar_ingestor_->helios_robot_stamp_ms())));
             fresh_sweep = true;
         }
         if (lidar_ingestor_->bpearl_fresh())   // low LiDAR as a SEPARATE ray-set (own origin) — sees the legs
         {
+            if (lidar_ingestor_->bpearl_robot_stamp_ms() > 0)
+                clocks_.scene.observe_wall(static_cast<std::uint64_t>(lidar_ingestor_->bpearl_robot_stamp_ms()));
             fitter_->set_lidar_sweep_bpearl(lidar_ingestor_->sweep_bpearl_room(), lidar_ingestor_->origin_bpearl_room());
             fresh_sweep = true;
         }
@@ -517,6 +539,10 @@ void SpecificWorker::compute()
 
     // Robot/camera ego-motion (transform chain) → the "be-still-to-update" confirm-only gate. Once per cycle,
     // BEFORE the instance loop so every run_inference this cycle reads the current robot speed (matches chair).
+    // ET1 (one clock): this tick's capture time (KStable, cooldown), and capture time's "now" for the fitter's stale aging and
+    // ego-motion speeds — after every stream of this tick has been observed.
+    clocks_.tick(cfg_.nominal_period_s());
+    fitter_->set_scene_clock(clocks_.scene);
     {
         const rc::StageTimer t(&timing_.ego_motion);   // [timing] ego-motion
         fitter_->update_ego_motion();
@@ -527,7 +553,7 @@ void SpecificWorker::compute()
     rc::room::drop_left_behind(*G, cfg_.concept_class + "_", room_node_id_, [this](std::uint64_t id)
     {
         if (auto it = fitter_->instances().find(id); it != fitter_->instances().end())
-            it->second.affordance.remove();
+            teardown_consumers(it->second);
         fitter_->forget_node(id);
     });
     const auto object_nodes = G->get_nodes_by_type("object");
@@ -537,6 +563,7 @@ void SpecificWorker::compute()
             const rc::StageTimer t(&timing_.inst_total);   // [timing] per-instance total (summed)
             process_countable_node(node);
         }
+    serve_gain_queries();   // P1: the A/B/A visit's promise at a scripted standpoint (after the fits: this tick's beliefs)
 
     // Ricoh 360 = peripheral attention: associate ricoh detections to beds BY DIRECTION (after the ZED fits,
     // so bed positions are current); an unassigned bearing becomes a "seek a ZED view here" attention target.
@@ -568,15 +595,27 @@ void SpecificWorker::compute()
                                       : (depth_ingestor_ ? depth_ingestor_->stamp_ms() : 0);
         existence_->set_camera_frames(rgb_f, depth_f, cam_stamp, cam_fresh);
         const rc::StageTimer t_ex(&timing_.existence);   // [timing] existence evaluation (+removal)
-        existence_->update_and_remove(*fitter_, lidar_ingestor_.get(), fresh_masks, fresh_sweep, ev_g_,
+        // ET1 fix round 2 (N1): each channel's OWN capture stamp — a channel's looks are never weighed by another channel's clock
+        const std::uint64_t mask_stamp = fresh_masks ? mask_ingestor_->packet().timestamp_ms : 0;
+        std::uint64_t sweep_stamp = 0;
+        if (fresh_sweep and lidar_ingestor_)
+            sweep_stamp = static_cast<std::uint64_t>(std::max<std::int64_t>(0, lidar_ingestor_->helios_fresh() ? lidar_ingestor_->helios_robot_stamp_ms()
+                                                                                                            : lidar_ingestor_->bpearl_robot_stamp_ms()));
+        existence_->set_scene_time(clocks_.scene);
+        existence_->update_and_remove(*fitter_, lidar_ingestor_.get(), fresh_masks, fresh_sweep, mask_stamp, sweep_stamp, ev_g_,
             [this](std::uint64_t id, const rc::CountableInstance& inst)
-            {   // shadow-mode death record (§4.2) — p_detect here says whether this was a CONFIDENT
+            {   pmb_return_mass(inst);   // pmb: the removed node's mass back to the undetected intensity (review N5)
+                // shadow-mode death record (§4.2) — p_detect here says whether this was a CONFIDENT
                 // disconfirmation (a real phantom) or a weak one (more likely our own removal bug)
                 log_phantom_event("DEATH", id, inst.node_name,
                                   inst.model.state().cx, inst.model.state().cy, &inst,
                                   std::format("L {:.2f}", inst.existence.logodds()));
             });
     }
+
+    // K2b changed object: ghosts at remembered spots, the identity link of objects born new (after the fits and the removals,
+    // so the live instances are this tick's).
+    if (cfg_.changed_object_enabled) update_identity_links();
 
     // The CLASS factor of existence (existence = occupancy x class): soft SINGLETON + shape evidence → retire mis-detections. The
     // worker sees ALL instances, so mutual inhibition + the removal decision live here (not in the fitter). It
@@ -620,6 +659,35 @@ void SpecificWorker::compute()
 // Log, per cycle, the regions NOT already covered by a believed bed alongside the tracker's actual birth count,
 // so we can see whether surprise flags a real new bed cleanly (and stays quiet on phantoms) BEFORE letting it
 // drive the lifecycle. Never writes the graph; never births. See [[bed-birth-surprise-probe]].
+// G6: residual_concept's latched occupied cells (grid_occupied_cells + grid_cell_size) priced exactly as the controller prices
+// them: through the published belief field (grid_occupancy_prob / _var / _meta, via rc::read_residual_field) and the controller's
+// own residual_risk::risks_from_field (+inf = hard, finite = soft nats) — the input of the shared standpoint oracle (K3). Keyed on the publish stamps of the cells and the field, like the
+// controller's obstacle tracker: the publisher writes ~2 Hz and unchanged stamps mean what we hold is still the truth. A vanished
+// node empties it (no belief, no veto); a missing field makes every cell hard, as there. Main thread.
+void SpecificWorker::read_occupied_cells()
+{
+    const auto g = G->get_node("residual");
+    if (not g.has_value()) { occupied_cells_ = {}; occupied_stamp_cells_ = occupied_stamp_prob_ = 0; return; }
+    const auto stamp_cells = G->get_attrib_timestamp<grid_occupied_cells_att>(g.value()).value_or(0);
+    const auto stamp_prob  = G->get_attrib_timestamp<grid_occupancy_prob_att>(g.value()).value_or(0);
+    if (stamp_cells != 0 and stamp_cells == occupied_stamp_cells_ and stamp_prob == occupied_stamp_prob_) return;
+    occupied_stamp_cells_ = stamp_cells;
+    occupied_stamp_prob_  = stamp_prob;
+    occupied_cells_ = {};
+    const auto cs = G->get_attrib_by_name<grid_cell_size_att>(g.value());
+    const auto cells = G->get_attrib_by_name<grid_occupied_cells_att>(g.value());
+    if (not (cs.has_value() and cells.has_value())) return;
+    rc::GridField field;
+    rc::residual_risk::BeliefField bf;   // stays invalid (every cell hard) when the field cannot be read
+    if (rc::read_residual_field(*G, room_node_id_, field))
+    {
+        bf.prob = field.prob; bf.var = field.var;
+        bf.xmin = field.xmin; bf.ymin = field.ymin; bf.cell = field.cell;
+        bf.width = field.width; bf.height = field.height;
+    }
+    occupied_cells_ = rc::standpoint::cells_from_xyz(cells.value().get(), cs.value(), bf);
+}
+
 // Snapshot residual_concept's `grid` node (published under room ~2 Hz) into residual_field_ — the dense
 // P(occupied ∧ ¬explained) surprise field. Read-only; never mutates the graph. Called once at the compute() head
 // so BOTH the fused-birth path (run_instance_tracker) and the logging probe (log_birth_surprise) share one read.
@@ -679,6 +747,15 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
         }
     }
 
+    // BM1: a node born this cycle takes its birth mask now, so it is published with the prior-only covariance (class priors +
+    // this first mask through the birth placement) in the same cycle as its P(exists). Consumed once.
+    if (const auto bs = birth_slices_.find(node.id()); bs != birth_slices_.end())
+    {
+        if (std::ranges::find(inst.assigned_mask_idxs, bs->second) == inst.assigned_mask_idxs.end())
+            inst.assigned_mask_idxs.push_back(bs->second);
+        birth_slices_.erase(bs);
+    }
+
     ++inst.processed_cycles;
     // Detection-aliveness ages once per cycle; observe_slice() resets it to 0 when a slice is assigned.
     if (inst.frames_since_detection < 1000000)
@@ -709,8 +786,34 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     // frame. timestamp_ms==0 (older producer with no capture stamp) ⇒ fall back to the frame_id gate alone.
     const bool fresh_frame   = pkt.valid and pkt.frame_id > inst.last_masks_frame_seen;
     const bool fresh_capture = pkt.timestamp_ms == 0 or pkt.timestamp_ms > inst.last_mask_timestamp_ms;
+    // Colour drift (K2b, Concept.AppearanceEnabled; DISPLAY + names only): every cycle, seen or not — an unobserved object's
+    // colour genuinely becomes less certain as lighting and viewpoint move on (as in the legacy chair). ET1 (one clock): on
+    // CAPTURE time, the scene's latest capture, not the steady clock.
+    if (cfg_.appearance_enabled)
+    {
+        const std::uint64_t now_ms = clocks_.scene.now_wall;   // raw; the interval through the current mapping (fix round 3)
+        if (inst.last_appearance_ms != 0 and inst.last_appearance_epoch == clocks_.scene.epoch)
+            if (const double dt = clocks_.scene.interval_s(inst.last_appearance_ms, now_ms); dt > 0.0)
+                inst.appearance.inflate_for_age(float(dt));
+        if (now_ms != 0 and (inst.last_appearance_epoch != clocks_.scene.epoch or now_ms > inst.last_appearance_ms))
+        { inst.last_appearance_ms = now_ms; inst.last_appearance_epoch = clocks_.scene.epoch; }
+    }
     if (fresh_frame and fresh_capture)
     {
+        // ET1: this capture's worth in nominal looks for THIS instance — the N_eff it raises under the measured detector ACF
+        inst.fit_cam_w.weigh(inst.fit_looks, pkt.timestamp_ms, clocks_.scene, cfg_.look_acf);   // FX2: and keep its span
+        // The FRONT camera's verdict on this mask frame (K2b): a ZED slice assigned to this instance. Once per new frame.
+        inst.front_seen = std::ranges::any_of(inst.assigned_mask_idxs, [&](int idx)
+            { return idx >= 0 and idx < static_cast<int>(pkt.slices.size()) and pkt.slices[idx].is_zed(); });
+        if (inst.front_seen) inst.front_seen_frame = pkt.frame_id;
+        // Colour: both channels of every assigned slice; a slice with no colour cells (ricoh) is a no-op inside observe().
+        if (cfg_.appearance_enabled)
+            for (const int idx : inst.assigned_mask_idxs)
+                if (idx >= 0 and idx < static_cast<int>(pkt.slices.size()))
+                {
+                    const auto& sl = pkt.slices[idx];
+                    inst.appearance.observe(sl.color_chroma, sl.color_var, sl.color_neff, sl.color_lum, sl.color_lum_var, sl.color_lum_n);
+                }
         for (const int idx : inst.assigned_mask_idxs)
         {
             auto obs = fitter_->observe_slice(inst, idx);
@@ -728,12 +831,26 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     {
         // No mask associated this cycle: legacy node-attrib path, else a stale observation → age the belief.
         last_obs = fitter_->observe(inst, node);
-        if (not last_obs.has_fresh_data and inst.matched_frames < cfg_.matched_frames_before_aging)
+        // ET1: "barely born" in nominal looks (MatchedFramesBeforeAging × T₀ of looking), not frames
+        if (not last_obs.has_fresh_data and inst.matched_looks < static_cast<float>(cfg_.matched_frames_before_aging))
             return;
         free_energy = fitter_->run_inference(inst, last_obs);
         cam_data = last_obs.has_fresh_data;
     }
 
+    // FX1: detection_alive on the scene clock, every tick (not only on a fresh update, where it latched)
+    inst.detection_alive = rc::detection_alive_at(clocks_.scene, inst.last_detection_ms, inst.last_detection_epoch,
+                                                  double(cfg_.detection_alive_max_frames) * double(cfg_.nominal_period_s()),
+                                                  inst.detection_alive);
+    // FX2 (M3): the age since detection on the same clock (frames_since_detection in nominal periods, 0 only on a detection tick)
+    {
+        const bool detected_this_tick = inst.frames_since_detection == 0;   // the fitter reset it this tick
+        const auto age = rc::detection_age_at(clocks_.scene, inst.last_detection_ms, inst.last_detection_epoch, detected_this_tick,
+                                              double(cfg_.nominal_period_s()),
+                                              rc::DetectionAge{inst.since_detection_s, inst.frames_since_detection});
+        inst.frames_since_detection = age.periods;
+        inst.since_detection_s      = age.since_s;
+    }
     publish_countable_cycle(inst, node, last_obs, free_energy);
 }
 
@@ -793,8 +910,13 @@ void SpecificWorker::publish_countable_intentions(rc::CountableInstance& inst,
     // step_epistemic now owns the propose-vs-withdraw decision via the planner's ΔH (it withdraws
     // when the expected information gain falls below threshold), so it runs unconditionally rather
     // than being gated on the legacy coverage-deficit proxy.
-    if (auto node_opt = G->get_node(node_id); node_opt.has_value())
-        step_epistemic(inst, node_opt.value());
+    // Concept.EpistemicOfferEnabled = false (K2b; the legacy chair's AuRo C3(b) comparison arm): no viewpoint offer; the belief
+    // still updates from whatever the robot happens to see, and the approach is still offered.
+    if (cfg_.epistemic_offer_enabled)
+        if (auto node_opt = G->get_node(node_id); node_opt.has_value())
+            step_epistemic(inst, node_opt.value());
+    if (cfg_.approach_enabled)
+        step_approach(inst);
 }
 
 // ─── Initialisation helpers ──────────────────────────────────────────────────────────────────────
@@ -868,13 +990,75 @@ void SpecificWorker::step_convergence(rc::CountableInstance& inst,
     const float model_uncertainty = rc::geom::belief_uncertainty(inst);
     const bool stable_edge = rc::converge::step(*G, node, state_delta, model_uncertainty,
                                                 inst.frames_converged, inst.model_stable,
-                                                {cfg_.state_eps, cfg_.K_stable});
+                                                {cfg_.state_eps, cfg_.K_stable}, clocks_.tick_span);
     if (fitter_->should_log(inst))
         std::print("[{}] convergence: Δstate={:.4f} stable={}/{} U(Σ)={:.3f}m\n",
                    inst.node_name, state_delta, inst.frames_converged, cfg_.K_stable, model_uncertainty);
 
     if (stable_edge and inst.model_stable)
         std::print("{}: node '{}' STABLE (F={:.4f})\n", log_name(), inst.node_name, free_energy);
+}
+
+// One instance's offer from the planner (Σ-based D-optimal NBV; the engine's predicted gain on the persistent path).
+std::optional<rc::EpistemicProposal> SpecificWorker::compute_offer(rc::CountableInstance& inst)
+{
+    const OfferInputs in = offer_inputs(inst);
+    rc::EpistemicProposal prop =
+        epistemic_planner_.compute(inst.ai2_belief, cfg_.ai2_range_noise_lat_per_m, cfg_.ai2_sigma_base_m,
+                                   in.sensor, in.obstacles,
+                                   // The reachable region. refresh_room_geometry() already loads this
+                                   // polygon for the fit's wall factor; the NBV never saw it, so every
+                                   // viewpoint — including the ones behind the wall the bed is pushed
+                                   // against — read as reachable. Empty until room_concept publishes, and
+                                   // is_reachable then imposes no constraint (the pre-existing behaviour).
+                                   fitter_->room_polygon(),
+                                   // G5: the Helios the offer's look stages rays with (persistent path; else none)
+                                   in.lidar,
+                                   // G6: residual's latched occupied cells (the controller reads the same attribute)
+                                   &occupied_cells_);
+    // Degenerate fit, or no sensor model yet — retry next cycle.
+    if (not prop.valid or not prop.is_finite())
+        return std::nullopt;
+    return prop;
+}
+
+SpecificWorker::OfferInputs SpecificWorker::offer_inputs(const rc::CountableInstance& inst)
+{
+    return {zed_sensor_model(), rc::nbv::collect_graph_obstacles(*G, inner_eigen_.get(), inst.node_id), fitter_->offer_lidar(inst)};
+}
+
+void SpecificWorker::serve_gain_queries()
+{
+    const std::filesystem::path req = fitter_->gain_query_request_path();
+    if (req.empty()) return;
+    std::error_code ec;
+    const auto mt = std::filesystem::last_write_time(req, ec);
+    if (ec or mt == gain_query_mtime_) return;          // no file, or nothing new since the last read
+    std::ifstream f(req);
+    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    // a half-written last line is re-read next tick: remember the mtime only once the text is whole
+    if (rc::gain_query_text_complete(text)) gain_query_mtime_ = mt;
+    for (const rc::GainQuery& q : rc::new_gain_queries(text, gain_query_last_id_))
+    {
+        gain_query_last_id_ = std::max(gain_query_last_id_, q.id);
+        for (auto& [id, inst] : fitter_->instances())
+        {
+            if (q.node != "*" and q.node != inst.node_name) continue;
+            if (not inst.ai2_initialized or not inst.ai2_belief.params().persistent) continue;   // no engine offer to ask
+            const OfferInputs in = offer_inputs(inst);
+            const float g = epistemic_planner_.gain_at(inst.ai2_belief, {q.x, q.y}, q.yaw, in.sensor, in.obstacles, in.lidar);
+            std::optional<rc::CountableFitter::OfferCheck> chk;
+            if (const auto& h = inst.offer_cache.held; h.has_value() and inst.offer_cache.serial == inst.ai2_belief.gn_update_serial())
+                chk = rc::CountableFitter::OfferCheck{
+                    inst.offer_cache.serial, h->epistemic_target_x_m, h->epistemic_target_y_m, h->epistemic_target_yaw_rad,
+                    h->promised_nats,
+                    epistemic_planner_.gain_at(inst.ai2_belief, {h->epistemic_target_x_m, h->epistemic_target_y_m},
+                                               h->epistemic_target_yaw_rad, in.sensor, in.obstacles, in.lidar)};
+            fitter_->log_gain_query(inst, q.id, q.x, q.y, q.yaw, g, chk);
+            std::print("{}: [gain-query {}] {} at ({:.3f}, {:.3f}, {:.3f}) -> {:.4f} nats (serial {})\n", log_name(), q.id,
+                       inst.node_name, q.x, q.y, q.yaw, g, inst.ai2_belief.gn_update_serial());
+        }
+    }
 }
 
 // Publish/refresh the epistemic next-best-view affordance for one bed from its belief Σ (D-optimal NBV),
@@ -893,36 +1077,34 @@ void SpecificWorker::step_epistemic(rc::CountableInstance& inst, DSR::Node& node
         // the broad prior and the proposal is moot).
         if (not inst.ai2_initialized)
             return std::nullopt;
-        rc::EpistemicProposal prop =
-            epistemic_planner_.compute(inst.ai2_belief, cfg_.ai2_range_noise_lat_per_m, cfg_.ai2_sigma_base_m,
-                                       zed_sensor_model(),
-                                       rc::nbv::collect_graph_obstacles(*G, inner_eigen_.get(), inst.node_id),
-                                       // The reachable region. refresh_room_geometry() already loads this
-                                       // polygon for the fit's wall factor; the NBV never saw it, so every
-                                       // viewpoint — including the ones behind the wall the bed is pushed
-                                       // against — read as reachable. Empty until room_concept publishes, and
-                                       // is_reachable then imposes no constraint (the pre-existing behaviour).
-                                       fitter_->room_polygon());
-        // Degenerate fit, or no sensor model yet — retry next cycle.
-        if (not prop.valid or not prop.is_finite())
-            return std::nullopt;
-        return prop;
+        // Persistent path: once per engine update serial and standing-world version (the residual's latched cells and their
+        // field), held through a cooldown (common/epistemic_step/offer_cache.h). The legacy belief has no update serial, so
+        // it computes every tick as before.
+        if (inst.ai2_belief.params().persistent)
+            return inst.offer_cache.get(inst.ai2_belief.gn_update_serial(),
+                                        occupied_stamp_cells_ * 1000003ull ^ occupied_stamp_prob_,
+                                        inst.epistemic_cooldown > 0, [&] { return compute_offer(inst); });
+        return compute_offer(inst);
     };
 
-    hooks.record = [&](const rc::EpistemicProposal& published, float raw_gain)
+    hooks.record = [&](const rc::EpistemicProposal& published, float /*final gain: see nbv_gain_raw below*/)
     {
         // Mirror the proposal onto the instance so ai2_log records what was actually proposed. Without this
         // the only record was stdout, and the affordance node carries the FROZEN pose during an executing
         // claim — so "the target is too close" was unanswerable after the fact from either source.
-        // ⚠bed logs the RAW gain (pre-suppression) where bottle/cabinet/chair log the published one — see
-        // the divergence note in common/epistemic_step. Behaviour preserved here; resolve it deliberately.
+        // nbv_gain_raw = the PROMISED nats (the best face's raw ΔH before `useful`, the suppression, the floor and p_stand).
+        // step()'s raw_gain is the planner's FINAL gain, already × useful ≡ 0 here ("no consumer, no bid"), so it logged 0 on
+        // every row (engine1 diagnosis item 4; plan rev 2 F1.1).
         inst.dbg_nbv_standoff = published.chosen_standoff_m;
-        inst.dbg_nbv_gain_raw = raw_gain;                     // what the belief asked for
+        inst.dbg_nbv_gain_raw = published.promised_nats;      // what the belief asked for
         inst.dbg_nbv_gain_pub = published.epistemic_gain;     // what the controller will see
         inst.dbg_nbv_target_x = published.epistemic_target_x_m;
         inst.dbg_nbv_target_y = published.epistemic_target_y_m;
         inst.dbg_nbv_pdetect  = published.chosen_p_detect;
         inst.dbg_nbv_vfov     = published.sensor_vfov_rad;
+        // G5: the promise, beside the delivery the fitter logs per update (persistent path; offers.csv), and its p_stand (F7)
+        fitter_->log_offer(inst, published.epistemic_target_x_m, published.epistemic_target_y_m,
+                           published.epistemic_target_yaw_rad, published.promised_nats, published.p_stand);
         // Write attributes to the bed node (read by legacy consumers)
         scene_graph_->write_epistemic_proposal(node, published);
     };
@@ -931,6 +1113,7 @@ void SpecificWorker::step_epistemic(rc::CountableInstance& inst, DSR::Node& node
 
     rc::epistemic::step(inst, *G,
                         {.cooldown_cycles   = cfg_.epistemic_cooldown_cycles,
+                         .tick_span         = clocks_.tick_span,   // ET1: the cooldown counts nominal periods of CAPTURE time
                          // Verification pull: absence never deletes a bed the robot hasn't properly looked
                          // at — it sends the robot to look.
                          .verify_gain_floor = inst.wants_verification ? cfg_.existence_verify_gain : 0.0f},
@@ -988,12 +1171,18 @@ void SpecificWorker::del_node_slot(std::uint64_t id)
         return;
     // Notify affordance in case its own DSR node was deleted externally
     for (auto& [countable_id, inst] : fitter_->instances())
+    {
         if (inst.affordance.node_id() == id)
             inst.affordance.on_node_deleted(id);
+        inst.approach.on_node_deleted(id);   // K2b: its own approach node deleted from outside
+    }
 
     if (fitter_->instances().count(id))
     {
         std::print("{}: node {} removed from DSR, destroying instance\n", log_name(), id);
+        // K2b: its approach node would stay on offer for an object that no longer exists; compute() deletes it on the main
+        // thread next tick (as the legacy chair does)
+        retired_approaches_.push_back(std::move(fitter_->instances().at(id).approach));
         fitter_->instances().erase(id);
     }
 }
@@ -1019,3 +1208,54 @@ int SpecificWorker::startup_check()
 
 
 
+
+// ET1 fix round 2 (e): the robot twist's stamps feed the scene time — its (wall, sim) pair sets the producer's sim rate, its wall
+// stamp advances scene time's "now". So a dead camera with the LiDAR down still ages Σ (stale aging reads the scene clock).
+void SpecificWorker::observe_odometry_clock()
+{
+    if (robot_id_clock_ == 0)
+        if (const auto robots = G->get_nodes_by_type("robot"); not robots.empty()) robot_id_clock_ = robots.front().id();
+    if (robot_id_clock_ == 0) return;
+    // simulated ⇒ the (wall, sim) pair maps scene time; explicitly NOT simulated ⇒ hardware (wall intervals); attribute absent ⇒ the
+    // mapping stays unknown and nothing ages or counts (fix round 3: do nothing rather than guess)
+    if (const auto st = rc::rt::robot_twist_sim_stamps(*G, robot_id_clock_); st.has_value())
+        clocks_.scene.observe_twist(st->first, st->second);
+    else if (const auto sim = G->get_attrib_by_name<robot_current_speed_simulated_att>(robot_id_clock_); sim.has_value() and not sim.value())
+        clocks_.scene.set_hardware();
+    if (const auto tw = rc::rt::robot_body_twist(*G, robot_id_clock_); tw.has_value() and tw->stamp_ms != 0)
+        clocks_.scene.observe_wall(tw->stamp_ms);
+}
+
+// ET1 fix round 4 (re-review 3, minor 1): unknown scene time is "do nothing rather than guess" — nothing ages, ticks or births — and
+// it must not be SILENT. Logged once, loudly, at the first fresh mask frame that arrives while the mapping is unknown, with the reason
+// read off the graph; and once more when the mapping becomes known, with the number of frames that did not count. No wait or tick
+// threshold: a transient startup window (frames before the robot node syncs) shows up as a warning followed at once by its resolution.
+void SpecificWorker::report_unknown_scene_time(bool fresh_frame)
+{
+    if (clocks_.scene.known())
+    {
+        if (scene_unknown_warned_)
+            std::print(stderr, "{}: scene time now KNOWN ({}); {} mask frame(s) before it did not age, tick or birth anything\n",
+                       log_name(), clocks_.scene.mode == rc::capture::SceneTime::Mode::hardware ? "hardware: wall intervals"
+                                                                                                 : "simulated: the producer's sim rate",
+                       scene_unknown_frames_);
+        scene_unknown_warned_ = false; scene_unknown_frames_ = 0;
+        return;
+    }
+    if (not fresh_frame) return;
+    ++scene_unknown_frames_;
+    if (scene_unknown_warned_) return;
+    scene_unknown_warned_ = true;
+    std::string why;
+    if (robot_id_clock_ == 0) why = "there is no node of type 'robot' in the graph";
+    else if (const auto sim = G->get_attrib_by_name<robot_current_speed_simulated_att>(robot_id_clock_); not sim.has_value())
+        why = "the robot node does not carry 'robot_current_speed_simulated' (robot_concept writes it with the pose; another bridge or "
+              "an old graph may not), so neither hardware nor simulated time can be chosen";
+    else if (sim.value())
+        why = "the robot node says SIMULATED but its twist (wall, sim) stamps are missing or have not advanced yet, so the sim rate "
+              "is unknown";
+    else why = "the robot node says hardware but scene time was not set (unexpected)";
+    std::print(stderr, "\n{0}: ⚠⚠⚠ SCENE TIME UNKNOWN — mask frames are arriving but NOTHING AGES, TICKS OR BIRTHS: {1}. The engine "
+                       "does nothing rather than guess the clock. (Logged once; a 'scene time now KNOWN' line follows if it resolves.)\n\n",
+               log_name(), why);
+}
