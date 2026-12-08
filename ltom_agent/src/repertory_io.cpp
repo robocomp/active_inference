@@ -65,6 +65,11 @@ QJsonObject to_json(const Entry& e)
         o["color_prob"] = static_cast<double>(e.color_prob);
     }
     if (e.exist_prob.has_value()) o["exist_prob"] = static_cast<double>(*e.exist_prob);   // absent = never stated
+    if (e.exist_n > 0)   // the pool behind exist_prob (RO3); absent in older files
+    {
+        o["exist_sum"] = e.exist_sum;
+        o["exist_n"] = static_cast<double>(e.exist_n);
+    }
     o["n_sightings"] = static_cast<double>(e.n_sightings);
     QJsonArray lives;
     for (const Life& l : e.lives)
@@ -249,6 +254,11 @@ bool from_json(const QJsonObject& o, Entry& e)
     e.color_name = o["color_name"].toString().toStdString();   // absent (older file) = never measured
     e.color_prob = static_cast<float>(o["color_prob"].toDouble());
     if (o.contains("exist_prob")) e.exist_prob = static_cast<float>(o["exist_prob"].toDouble());   // older file: never stated
+    if (o.contains("exist_n"))   // older file: no pool, its exist_prob counts as one statement (Repertory::observe)
+    {
+        e.exist_sum = o["exist_sum"].toDouble();
+        e.exist_n = static_cast<std::int64_t>(o["exist_n"].toDouble());
+    }
     e.n_sightings = static_cast<std::int64_t>(o["n_sightings"].toDouble());
     for (const QJsonValue& v : o["lives"].toArray())
     {

@@ -21,7 +21,7 @@
 namespace rc::recall
 {
 
-// log_prior: log P(the remembered object existed), as its owner last published it (obj_exist_prob on the recall
+// log_prior: log P(the remembered object existed), the owner's statements pooled by ltom (RO3) (obj_exist_prob on the recall
 // node, 2026-11-11). 0 = not stated: the candidate is weighed by position alone, as before. A memory of a phantom
 // (removed at P 0.06) thereby needs far stronger positional evidence to be resurrected than a believed one.
 struct Candidate { std::uint64_t uid; Eigen::Vector2f mu; Eigen::Matrix2f cov; float log_prior = 0.f; };

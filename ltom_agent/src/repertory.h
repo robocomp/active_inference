@@ -66,11 +66,12 @@ struct Entry
     float w = 0, d = 0, h = 0;
     std::string color_name;   // latest measured name ("" = never measured); the owner's belief is already the fusion
     float color_prob = 0;
-    // The owner's LAST stated P(exists): what the memory is worth (2026-11-11). A removed phantom ends low, an
-    // object whose owner stopped ends high. nullopt = never stated (older file, or an owner that does not publish it).
+    // What the memory is worth: the owner's stated P(exists) POOLED over every sighting (RO3, Repertory::observe), the
+    // mean of exist_sum over exist_n. Was the LAST statement (2026-11-11), which a present-tense belief ending on a dip
+    // made 0.0177 for real chairs. nullopt = never stated (older file, or an owner that does not publish it).
     std::optional<float> exist_prob;
-    double exist_sum = 0.0;          // RO3: the owner's statements pooled so far (sum of P(exists)) and how many
-    std::int64_t exist_n = 0;
+    double exist_sum = 0.0;          // the statements pooled so far (sum of P(exists)) and how many; 0 = an older file's
+    std::int64_t exist_n = 0;        // single exist_prob, read as one statement when the next one comes
     std::int64_t n_sightings = 0;
     std::vector<Life> lives;
     std::vector<Keyframe> keyframes;

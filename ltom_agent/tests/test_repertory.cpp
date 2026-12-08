@@ -1,6 +1,7 @@
 // Offline test of src/repertory.h (pure model).
 #include "../src/repertory.h"
 
+#include <cmath>
 #include <cstdio>
 #include <numbers>
 #include <print>
@@ -198,27 +199,32 @@ static void test_colour_is_kept_and_not_erased()
     CHECK(r.entries().at(kUid).color_name == "pink" and r.entries().at(kUid).color_prob == 0.6f);
 }
 
-// 2026-11-11: the owner's existence belief, the latest stated one (a removed phantom ends low, a stopped owner high).
-static void test_existence_is_the_latest_stated()
+// The owner's existence belief, POOLED over its statements (RO3; was the latest one, 2026-11-11): one dip at the end
+// of a believed life no longer makes the memory a phantom; a life doubted throughout still ends low.
+static void test_existence_is_the_pooled_statement()
 {
     Repertory r(kGrace);
     Sighting s = mk();
-    CHECK(not r.entries().empty() or true);
     obs(r, {s}, kHere, 1000);
     CHECK(not r.entries().at(kUid).exist_prob.has_value());   // never stated
     s.exist_prob = 0.95f;
     obs(r, {s}, kHere, 2000);
     CHECK(r.entries().at(kUid).exist_prob == 0.95f);
-    obs(r, {mk()}, kHere, 3000);                               // not stated this time: keeps it
-    CHECK(r.entries().at(kUid).exist_prob == 0.95f);
+    obs(r, {mk()}, kHere, 3000);                               // not stated this time: nothing pooled
+    CHECK(r.entries().at(kUid).exist_prob == 0.95f and r.entries().at(kUid).exist_n == 1);
     s.exist_prob = 0.06f;
     obs(r, {s}, kHere, 4000);
-    CHECK(r.entries().at(kUid).exist_prob == 0.06f);
+    CHECK(std::abs(*r.entries().at(kUid).exist_prob - 0.505f) < 1e-6f);
+
+    Repertory p(kGrace);
+    Sighting ph = mk();
+    for (int i = 0; i < 10; ++i) { ph.exist_prob = 0.06f; obs(p, {ph}, kHere, 1000 + 100 * i); }
+    CHECK(std::abs(*p.entries().at(kUid).exist_prob - 0.06f) < 1e-6f);
 }
 
 int main()
 {
-    test_existence_is_the_latest_stated();
+    test_existence_is_the_pooled_statement();
     test_colour_is_kept_and_not_erased();
     test_a_bin_keeps_the_best_thumbnail_across_lives();
     test_new_uid_creates_entry_and_keyframe();

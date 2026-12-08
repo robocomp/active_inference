@@ -90,7 +90,8 @@ bool RecallPublisher::insert(std::uint64_t room_id, const Recall& r)
     G_->add_or_modify_attrib_local<object_subtype_att>(n, r.cls);
     G_->add_or_modify_attrib_local<parent_att>(n, room_id);
     G_->add_or_modify_attrib_local<level_att>(n, G_->get_attrib_by_name<level_att>(*room).value_or(1) + 1);
-    // The owner's last P(exists): the resurrecting agent takes it as this candidate's prior (recall_match.h).
+    // The owner's P(exists) pooled over the memory's sightings (RO3, Repertory::observe): the resurrecting agent takes it as
+    // this candidate's prior (recall_match.h).
     if (r.exist_prob.has_value()) G_->add_or_modify_attrib_local<obj_exist_prob_att>(n, *r.exist_prob);
     // The remembered colour (changed object, 2026-11-15): the concept agent's identity link weighs it.
     if (not r.color_name.empty())

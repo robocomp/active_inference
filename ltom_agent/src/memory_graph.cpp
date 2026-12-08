@@ -101,7 +101,7 @@ void MemoryGraph::show(const Entry& e, std::uint64_t room_id, const std::string&
             G_->add_or_modify_attrib_local<color_name_att>(n, e.color_name);
             G_->add_or_modify_attrib_local<color_prob_att>(n, e.color_prob);
         }
-        if (e.exist_prob.has_value())   // the owner's last P(exists): what this memory is worth (absent = not stated)
+        if (e.exist_prob.has_value())   // the owner's P(exists) pooled over its sightings (RO3): what this memory is worth (absent = not stated)
             G_->add_or_modify_attrib_local<obj_exist_prob_att>(n, *e.exist_prob);
         G_->add_or_modify_attrib_local<parent_att>(n, room_id);
         G_->add_or_modify_attrib_local<level_att>(n, 2);
