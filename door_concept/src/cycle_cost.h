@@ -19,8 +19,14 @@ namespace rc::door
 class CycleCost
 {
 public:
-    enum Site : std::size_t { Obstacles, Sensor, Remember, Looks, Epistemic, CoreStep, Total, kSites };
-    static constexpr std::array<const char*, kSites> kNames{"obst", "sensor", "remember", "looks", "epist", "core", "total"};
+    // PF3: `pre` = compute() before the DoorCore step (input snapshot, room following, LiDAR/mask capture); `post` = after the
+    // looks (pragmatic offers' anchor step, dashboard); the DoorCore step split by its own StepProfile (door_core.h) into the
+    // leaf/aperture inference (`c_infer`), the existence update (`c_exist`) and the world callbacks it makes (`c_world`:
+    // graph writes, dashboard series, pumps — the adapter's share of `core`).
+    enum Site : std::size_t { Obstacles, Sensor, Remember, Looks, Epistemic, CoreStep, Total, Pre, Post, CoreInfer, CoreExist,
+                              CoreWorld, kSites };
+    static constexpr std::array<const char*, kSites> kNames{"obst", "sensor", "remember", "looks", "epist", "core", "total",
+                                                            "pre", "post", "c_infer", "c_exist", "c_world"};
     using Clock = std::chrono::steady_clock;
 
     struct Scope
@@ -32,6 +38,9 @@ public:
     };
 
     void end_cycle() { ++cycles_; }
+    // A duration measured elsewhere (the DoorCore's own StepProfile), in ms, added to a site.
+    void add_ms(Site s, double ms)
+    { acc_[s] += std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(ms)); }
     // The node counts the obstacle walk saw (a free by-product of it; nothing else counts them).
     void note_nodes(std::size_t n_objects, std::size_t n_boxes) { n_obj_ = n_objects; n_box_ = n_boxes; }
     // The summary of the last COMPLETED window; rolls the window when >= 1 s has elapsed.

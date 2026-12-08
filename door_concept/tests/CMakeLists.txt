@@ -76,7 +76,8 @@ target_link_libraries(door_core_lib PUBLIC Eigen3::Eigen ${OpenCV_LIBS} ${ZSTD_L
 foreach(t test_door_core_fit test_door_core_existence test_door_open_leaf test_door_visibility test_door_leaf_recess
           test_door_phi_stability test_door_phi_sides test_door_slide test_door_leaf_evidence test_door_leaf_freespace
           test_place_table test_carried_door test_door_identity_table test_door_restore_idonly
-          test_door_recessed_shut test_door_passage_proof test_door_geo_view_bound test_view_ledger test_door_dr3 test_door_approach_pose)
+          test_door_recessed_shut test_door_passage_proof test_door_geo_view_bound test_view_ledger test_door_dr3 test_door_approach_pose
+          test_door_phi_field_reach)
     add_executable(${t} ${t}.cpp)
     target_compile_options(${t} PRIVATE -O1 -w)
     target_link_libraries(${t} PRIVATE door_core_lib)
@@ -120,3 +121,13 @@ foreach(t ${DOOR_HAND_BUILT_TESTS})
 endforeach()
 target_compile_options(test_door_anchor_update PRIVATE -O2)   # its timing bound is stated for an optimised build (header g++ line: -O2)
 set_tests_properties(test_door_anchor_update PROPERTIES RUN_SERIAL TRUE)   # wall-clock bound: not alongside the -j siblings
+# PF3: the DoorCore replay (tools/door_replay.cpp) built through CMake/mem_make, not a test. Run from door_concept/:
+#   tests/build/door_replay <door_inputs.bin> <door_decisions.bin> [--room-from-tape] [--timing FILE] ...
+add_executable(door_replay ../tools/door_replay.cpp)
+target_compile_options(door_replay PRIVATE -O2 -w)
+target_link_libraries(door_replay PRIVATE door_extra_lib ${OpenCV_LIBS})
+# PF3 bench (timing only, not a test): per-cycle graph traffic on a door node vs the number of writes it has taken. Run: ./bench_graph_write_growth [cycles]
+add_executable(bench_graph_write_growth bench_graph_write_growth.cpp)
+target_compile_options(bench_graph_write_growth PRIVATE -O2)
+target_compile_definitions(bench_graph_write_growth PRIVATE SHADOW_JSON="${CMAKE_CURRENT_LIST_DIR}/../../robot_concept/shadow.json")
+target_link_libraries(bench_graph_write_growth PRIVATE Eigen3::Eigen Qt6::Core dsr_api dsr_core fastcdr fastdds)

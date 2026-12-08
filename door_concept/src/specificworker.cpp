@@ -1370,6 +1370,7 @@ const rc::nbv::Sensor& SpecificWorker::scene_sensor()
 void SpecificWorker::compute()
 {
     const rc::door::CycleCost::Scope cycle_cost(cost_, rc::door::CycleCost::Total);
+    std::optional<rc::door::CycleCost::Scope> pre_cost(std::in_place, cost_, rc::door::CycleCost::Pre);   // PF3: until the core step
     invalidate_scene();
     // Input recording: every delete this cycle causes is OURS (input_latch.h — what tells it from another agent's).
     const auto self_scope = input_snapshot_.self_scope();
@@ -1452,9 +1453,19 @@ void SpecificWorker::compute()
     // The DoorCore on this cycle's input: ego-motion, merge, associate, [the existence update — old code, through
     // CoreWorld::after_association], birth — the only instance-lifecycle path — then the FIT of every door
     // (CoreWorld::fit_targets / begin_fit / after_fit = the old door loop and process_door_node) and the Phi rows.
+    pre_cost.reset();   // PF3: the cycle's share before the core step ends here
     {
         rc::door::CycleCost::Scope t(cost_, rc::door::CycleCost::CoreStep);
         run_tracker_slice();
+    }
+    if (core_)
+    {   // PF3: the core step's own split (diagnostic stamps, door_core.h StepProfile)
+        using P = rc::door::core::StepProfile;
+        const auto& pr = core_->profile().ms;
+        cost_.add_ms(rc::door::CycleCost::CoreInfer, pr[P::Infer]);
+        cost_.add_ms(rc::door::CycleCost::CoreExist, pr[P::Existence]);
+        cost_.add_ms(rc::door::CycleCost::CoreWorld, pr[P::WorldFit] + pr[P::WorldAssoc]);
+        core_->reset_profile();
     }
     invalidate_scene();
 
@@ -1482,6 +1493,7 @@ void SpecificWorker::compute()
     }
     // The passage door hung from the robot while its approach/cross executes — AFTER the pragmatic step, so the
     // claims it reads were polled this cycle (specificworker_anchor.cpp).
+    std::optional<rc::door::CycleCost::Scope> post_cost(std::in_place, cost_, rc::door::CycleCost::Post);   // PF3: to the cost print
     step_passage_anchor();
 
     // Overall compute()-cycle rate: counts every cycle, prints "Epoch time = …ms. Fps = N" once a
@@ -1506,6 +1518,7 @@ void SpecificWorker::compute()
 
     // end_cycle counts THIS cycle in the window; the Total scope closes at return, so the last cycle's tail lands in the next
     // window (negligible at ~10 Hz over 1 s windows).
+    post_cost.reset();
     cost_.end_cycle();
     fps_counter_.print("[door_concept Compute] " + cost_.text());
 }

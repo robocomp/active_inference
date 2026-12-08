@@ -58,6 +58,7 @@
 #include <map>
 #include <set>
 #include <print>
+#include <regex>
 #include <sstream>
 #include <iostream>
 #include <string>
@@ -214,6 +215,28 @@ public:
                 if (mirror_) make_entry_mirror();
             }
         });
+        // --room-from-tape (PF3): a tape recorded WITHOUT the decision log has no RoomSwitch rows. Follow the room the way
+        // step_room_following does from the recorded inputs: exactly one `current` edge to a room switches to it; with none,
+        // the first resolution takes rc::room::current_room. A switch releases the old room's doors (their fit stops; live
+        // they are HELD as graph nodes, not fitted) — the --mirror stand-in still applies.
+        if (room_from_tape_)
+        {
+            std::optional<std::uint64_t> to;
+            if (in.rooms.n_current_edges == 1 and in.rooms.current_edge_room.has_value()) to = in.rooms.current_edge_room;
+            else if (in.rooms.n_current_edges == 0 and room_ == 0) to = in.rooms.graph_current_room;
+            if (to.has_value() and *to != room_)
+            {
+                const bool had = room_ != 0;
+                room_ = *to;
+                polygon_.clear();
+                if (had)
+                {
+                    if (mirror_) make_entry_mirror();
+                    else live_.clear();
+                    ++room_switches_;
+                }
+            }
+        }
         // refresh_room_geometry: the room's delimiting polygon, latched while it has ≥ 3 vertices.
         if (room_ != 0)
             for (const auto& r : in.rooms.rooms)
@@ -222,6 +245,7 @@ public:
                     room_name_ = r.name;
                     if (r.polygon.size() >= 3) polygon_ = r.polygon;
                 }
+        apply_restores();
     }
 
     // ★--mirror: the live agent, on a room switch, releases the old room's doors and creates an ENTRY MIRROR of the crossed
@@ -401,6 +425,60 @@ public:
     }
 
     void set_fit(DoorFit* f) { fit_ = f; }
+    bool room_from_tape_ = false;
+    // --restores LOG (PF3): the live run's restores from ltsm notes are not on the tape (graph attributes). Stand-in: each
+    // "[restore] 'door_N' RESTORED in remembered 'room_R' at (x,y) yaw=.. w=.. h=.." line of the live log, in log order, is
+    // re-made when the replay ENTERS room_R (its polygon latched): the same node pose and size, the remembered leaf angle
+    // the next line reports; the fit is lazy-initialised from the first mask frame as a newborn's. For timing, not bit-equality.
+    struct RestoreStandIn { std::string room, name; rc::DoorState s; std::optional<float> phi, phi_sd; bool used = false; };
+    std::vector<RestoreStandIn> restores_;
+    std::uint64_t restored_entry_room_ = 0;
+    int restored_ = 0;
+    void load_restores(const std::string& path)
+    {
+        std::ifstream f(path);
+        const std::regex re(R"(\[restore\] '([^']+)' RESTORED in remembered '([^']+)' at \(([-0-9.]+),([-0-9.]+)\) yaw=([-0-9.]+) w=([-0-9.]+) h=([-0-9.]+))");
+        const std::regex leaf(R"(\[restore\] '([^']+)' leaf phi .* -> ([-0-9.]+) deg σ ([-0-9.]+) now)");
+        const auto num = [](const std::string& t) { float v = 0; std::from_chars(t.data(), t.data() + t.size(), v); return v; };
+        std::map<std::string, std::pair<float, float>> pending_leaf;
+        for (std::string line; std::getline(f, line);)
+        {
+            std::smatch m;
+            if (std::regex_search(line, m, leaf)) pending_leaf[m[1]] = {num(m[2]) / 57.2958f, num(m[3]) / 57.2958f};
+            else if (std::regex_search(line, m, re))
+            {
+                RestoreStandIn r;
+                r.name = m[1]; r.room = m[2];
+                r.s.cx = r.s.ap_cx = num(m[3]); r.s.cy = r.s.ap_cy = num(m[4]); r.s.yaw = r.s.ap_yaw = num(m[5]);
+                r.s.w = num(m[6]); r.s.h = num(m[7]); r.s.thickness = cfg_.door_thickness_m;
+                if (const auto it = pending_leaf.find(r.name); it != pending_leaf.end())
+                { r.phi = it->second.first; r.phi_sd = it->second.second; pending_leaf.erase(it); }
+                restores_.push_back(std::move(r));
+            }
+        }
+        std::println("restores: {} stand-in(s) from {}", restores_.size(), path);
+    }
+    void apply_restores()
+    {
+        if (restores_.empty() or room_ == 0 or room_ == restored_entry_room_ or room_name_.empty() or polygon_.size() < 3) return;
+        restored_entry_room_ = room_;
+        // the next contiguous run of not-yet-used lines for this room (a room entered twice restores twice)
+        auto it = std::ranges::find_if(restores_, [&](const RestoreStandIn& r) { return not r.used and r.room == room_name_; });
+        for (; it != restores_.end() and it->room == room_name_ and not it->used; ++it)
+        {
+            it->used = true;
+            rc::DoorFitState f;
+            const std::uint64_t id = 0xFFD0'0000'0000'0000ull + (++synthetic_);
+            fit_->init_instance(f, id, it->name, it->s);
+            if (it->phi.has_value()) { f.phi_est = *it->phi; f.phi_sigma = *it->phi_sd; f.phi_from_command = false;
+                                       f.phi_last_t = std::chrono::steady_clock::time_point(std::chrono::nanoseconds(in_->t_steady_ns)); }
+            live_.insert_or_assign(id, std::move(f));
+            ++restored_;
+            std::println("RESTORE cycle {} '{}' in '{}' at ({:.2f},{:.2f})", cycle_, it->name, room_name_, it->s.cx, it->s.cy);
+        }
+    }
+    int room_switches_ = 0;
+    [[nodiscard]] std::size_t n_live() const { return live_.size(); }
     int removed_ = 0, unmatched_creates_ = 0;
     [[nodiscard]] std::size_t n_identities() const { return identities_.size(); }
 
@@ -498,6 +576,8 @@ int main(int argc, char** argv)
     std::string costs_path = "etc/door_costs.csv";   // --costs FILE: C_keep / C_delete (fixed; missing => the compiled LOGGED estimate, loudly)
     bool look_log = false, ablate_hull = false;   // Task E: --look prints the look-vs-approach prices; --ablate-hull-midpoint reproduces the collapse
     bool core_stdout = false;
+    bool room_from_tape = false;   // PF3: no decision log on the tape run — follow `current` from the inputs
+    std::string timing_path, restores_path;
     bool seed_walls = true;   // --no-seeds: do not replay the agent's wall seeding (step_wall_hypotheses) under Existence.OneModel
     std::map<std::string, rc::door::hlook::LookCache> hl_caches;   // --hlook: per question, as the agent keeps them
     std::vector<double> hl_cold_ms, hl_warm_ms;                    // best_look time on a table miss / on a reuse
@@ -527,6 +607,9 @@ int main(int argc, char** argv)
         }
         else if (a == "--detectors" and i + 1 < argc) detectors_path = argv[++i];
         else if (a == "--no-seeds") seed_walls = false;
+        else if (a == "--room-from-tape") room_from_tape = true;
+        else if (a == "--restores" and i + 1 < argc) restores_path = argv[++i];
+        else if (a == "--timing" and i + 1 < argc) timing_path = argv[++i];   // PF3: cycle, step ms, live doors, candidates per stepped cycle
         else if (a == "--stdout") core_stdout = true;   // Task 8: echo the core's stdout lines (existence / candidate readouts)
         else if (a == "--recess-prior-std" and i + 1 < argc)
         {   // a SENSITIVITY probe (Task 5b): the leaf-plane depth's prior σ, overriding the recorded config
@@ -571,6 +654,7 @@ int main(int argc, char** argv)
     nbv_smoke.set_detector_envelope(rc::detect::DetectorEnvelope{cfg.door.detect_min_fill, cfg.door.detect_max_fill, cfg.door.detect_soft});
     ReplayWorld world(cfg.door, by_cycle);
     world.mirror_ = mirror;
+    world.room_from_tape_ = room_from_tape;
     DoorCore core(cfg);
     if (detectors_path.empty() and cfg.door.exist_one_model and std::filesystem::exists("etc/door_detectors_fitted.csv"))
         detectors_path = "etc/door_detectors_fitted.csv";   // the agent's own choice under the flag (specificworker.cpp)
@@ -585,6 +669,7 @@ int main(int argc, char** argv)
     { const auto c = core.costs().costs(cfg.door.exist_max_room_s);
       std::println("costs: {} -> C_keep {:.2f} s, C_delete(ordinary) {:.2f} s", costs_path, c.keep_s, c.delete_ordinary_s); }
     world.set_fit(&core.fit());
+    if (not restores_path.empty()) world.load_restores(restores_path);
     // A sink that only counts: the fit formats its stdout lines and CSV rows exactly as live (so the timing includes
     // that cost), and the tool writes no file.
     long diag_rows = 0;
@@ -633,6 +718,8 @@ int main(int argc, char** argv)
     int n_seeds = 0, n_seed_rooms = 0;
     double step_ms_sum = 0.0, step_ms_max = 0.0, copy_ms_sum = 0.0;
     std::vector<double> step_ms;
+    std::ofstream timing_out;
+    if (not timing_path.empty()) { timing_out.open(timing_path); timing_out.imbue(std::locale::classic()); }
     while (true)
     {
         auto in = read_input(f, version);
@@ -682,6 +769,14 @@ int main(int argc, char** argv)
             const auto out = core.step(*in);
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             step_ms_sum += ms; step_ms_max = std::max(step_ms_max, ms); step_ms.push_back(ms);
+            if (timing_out.is_open())
+            {   // cycle ms n_live n_cand room, then the StepProfile stages of THIS step (ms)
+                timing_out << in->cycle << ' ' << ms << ' ' << world.n_live() << ' ' << core.candidates().size() << ' ' << world.room_id();
+                for (const double v : core.profile().ms) timing_out << ' ' << v;
+                timing_out << ' ' << (in->bpearl.has_value() ? static_cast<long>(in->bpearl->pts_room.size()) : -1L);
+                timing_out << '\n';
+                core.reset_profile();
+            }
             ++stepped;
             // ★THE AGENT-SIDE PRODUCER THE CORE REACTS TO: a promoted room's walls are its door slots (SpecificWorker::step_wall_hypotheses,
             // one place per door width along every wall, once per room entry, after the cycle's step). Not on the tape, so rebuilt from the

@@ -227,7 +227,12 @@ DoorCycleOutput DoorCore::step(const DoorCycleInput& in)
     out.t_ms = in.t_ms();
     if (world_ == nullptr)
         return out;
+    using Clk = std::chrono::steady_clock;   // PF3 profile: diagnostic stamps only (StepProfile)
+    ++prof_.steps;
+    auto t0 = Clk::now();
     observe_media(in);
+    prof_.add(StepProfile::Media, t0);
+    t0 = Clk::now();
     out.room_id = world_->room_id();
     // robot/camera speed → "be-still-to-update" gate (once per cycle) — was fitter_->update_ego_motion()
     ego_.update(CameraModel::room_T_zed(in.robot), in.t_steady_ns);
@@ -289,18 +294,31 @@ DoorCycleOutput DoorCore::step(const DoorCycleInput& in)
         inst->fact_hold_leaf = crossed and at_doorway;     // LEAF + POSE frozen only while the robot is at the doorway
     }
 
+    prof_.add(StepProfile::Setup, t0);
+    t0 = Clk::now();
     merge(out);                 // enforce physical exclusion before associating/birthing this cycle
+    prof_.add(StepProfile::Merge, t0);
+    t0 = Clk::now();
     associate(in, out);
+    prof_.add(StepProfile::Associate, t0);
+    t0 = Clk::now();
     world_->after_association(info_);
+    prof_.add(StepProfile::WorldAssoc, t0);
+    t0 = Clk::now();
     // The existence update, where the old run_instance_tracker ran it (the tail of after_association): the semantic
     // field the worker refreshed there (recorded into the input by then), the frames it pumped there, then the update.
     semantic_.apply(in.semantic_state, in.semantic);
     world_->stage_images(images_);
     if (cfg_.door.exist_enabled)
         update_existence(in, out);
+    prof_.add(StepProfile::Existence, t0);
+    t0 = Clk::now();
     births(in, out);
-    fit_doors(out);
+    prof_.add(StepProfile::Births, t0);
+    fit_doors(out);   // (its own stages: Observe / Infer / WorldFit)
+    t0 = Clk::now();
     refresh_competition();
+    prof_.add(StepProfile::Compete, t0);
     return out;
 }
 
@@ -328,13 +346,20 @@ void DoorCore::fit_doors(DoorCycleOutput& out)
                     mine.push_back({states[j].second->aperture.centre_xy(), 0.5f * states[j].second->aperture.w, last_p_door_.at(states[j].first)});
         }
     }
-    for (const auto id : world_->fit_targets())
+    auto t_targets = std::chrono::steady_clock::now();
+    const auto targets = world_->fit_targets();
+    prof_.add(StepProfile::WorldFit, t_targets);
+    for (const auto id : targets)
     {
+        auto t0 = std::chrono::steady_clock::now();
         rc::DoorFitState* inst = world_->begin_fit(id);
+        prof_.add(StepProfile::WorldFit, t0);
         if (inst == nullptr)
             continue;
         ++inst->processed_cycles;
+        t0 = std::chrono::steady_clock::now();
         const auto observation = fit_.observe(*inst);
+        prof_.add(StepProfile::Observe, t0);
 
         // Stale check: skip heavy update if data hasn't moved for too long
         // ONE-MODEL (S10): no frame-count gate. The fit with no fresh data is the belief's own ageing (Sigma grows on the agent clock) and the
@@ -349,8 +374,12 @@ void DoorCore::fit_doors(DoorCycleOutput& out)
         if (inst->fact_hold_leaf and not inst->phi_cmd_active)
             continue;
 
+        t0 = std::chrono::steady_clock::now();
         const float free_energy = fit_.run_inference(*inst, observation);
+        prof_.add(StepProfile::Infer, t0);
+        t0 = std::chrono::steady_clock::now();
         world_->after_fit(id, observation, free_energy);
+        prof_.add(StepProfile::WorldFit, t0);
     }
 
     // Decision log: each instance's leaf-angle posterior as it stands after this cycle's fitting.
