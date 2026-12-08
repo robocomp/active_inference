@@ -630,7 +630,4 @@ target_link_libraries(tb1_table_test PRIVATE Eigen3::Eigen)
 add_test(NAME tb1_table_test COMMAND tb1_table_test)
 set_tests_properties(tb1_table_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 # (round 1: the round-table known failure retired — tb1_table_test asserts (b) like the other scenes)
-# Round 2 (review N3): the END-ON table's seen width is a KNOWN FAILURE until mask-silhouette free space exists (WILL_FAIL: the
-# suite goes red when it starts passing, so it is retired then).
-add_test(NAME tb1_table_known_failure_end_on COMMAND tb1_table_test --known-failure end-on)
-set_tests_properties(tb1_table_known_failure_end_on PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WILL_FAIL TRUE)
+# (Round 2's tb1_table_known_failure_end_on retired 12-09: the end-on scene (d) passes since EC1 and runs in tb1_table_test.)

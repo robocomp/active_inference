@@ -26,8 +26,8 @@
 //   the narrowest type's spread of a short side is 0.117 m). Bounds stated before the first run.
 // Round 2 (review N1–N3): every scene runs on the exact points (seed 0) AND 5 seeds of the ZED depth noise along each ray (the
 //   agent's own σ_d = DepthSigma0M + DepthSigmaRangeCoef·r², redrawn every update, R = σ_base² + σ_d²); every SEEN extent (near face,
-//   width across the line of sight, height) must have σ below its prior σ and error within 3.29 σ. (d)'s seen width is a recorded
-//   KNOWN FAILURE (--known-failure end-on, ctest WILL_FAIL): it needs mask-silhouette free space. With 6 trials × 7 scenes × ~6
+//   width across the line of sight, height) must have σ below its prior σ and error within 3.29 σ. (d)'s seen width was a recorded
+//   KNOWN FAILURE until EC1's continuous camera evidence (b6984b48); it passes since and runs in the main suite. With 6 trials × 7 scenes × ~6
 //   checks at 0.999 each, a calibrated estimator trips one check about a quarter of the time — the seeds are FIXED, so the suite
 //   is deterministic; a failure is read against that rate, not as proof.
 // Run: LANG=es_ES.UTF-8 ./tb1_table_test
@@ -369,14 +369,9 @@ static rc::CountableBelief run(const std::vector<Eigen::Vector3f>& pts, const Ei
     return b;
 }
 
-int main(int argc, char** argv)
+int main()
 {
     std::setlocale(LC_ALL, "");
-    // --known-failure end-on: ONLY scene (d), asserting its SEEN width (ctest WILL_FAIL, review N3). It fails until the camera has
-    // NEGATIVE evidence beside the object — free space from the MASK SILHOUETTE (the rays just outside the mask reach the floor or
-    // the background), which is not built: the mask points alone never say where the top ENDS laterally, so an over-wide top
-    // costs nothing and the size mixture pulls the seen 0.90 toward a dining long side.
-    const bool kf_endon = argc > 2 and std::string(argv[1]) == "--known-failure" and std::string(argv[2]) == "end-on";
     const rc::CountableConfig c = table_config();
     const rc::CountableBeliefParams p = table_params(c);
     CHECK(p.persistent and p.symmetric);
@@ -403,9 +398,7 @@ int main(int argc, char** argv)
     };
     // A rectangular table w (along x) × d (along y), top at H, seen from −y (camera 1.9 m out, 1.20 m up): the top's front edge, its
     // near 0.30 m, the two front corner legs (0.06 m square, 0.08 m in from the ends), and optionally a full-length central panel.
-    // mode: 0 = assert everything; 1 = (d) in the main suite (its seen WIDTH is the recorded known failure, not asserted here);
-    // 2 = (d) under --known-failure end-on (ONLY the seen width asserted).
-    const auto rect = [&](const char* name, float w, float d, float H, bool panel, bool check_unseen, int mode = 0)
+    const auto rect = [&](const char* name, float w, float d, float H, bool panel, bool check_unseen)
     {
         const Truth t{0.40f, -0.30f, H, w, d, 0.0f};
         const Eigen::Vector3f cam(0.40f, -0.30f - 0.5f * d - 1.90f, 1.20f);
@@ -422,28 +415,16 @@ int main(int argc, char** argv)
             const rc::CountableBelief b = run(pts, cam, c, p, seed);
             const Score r = score(b, t, 6);
             report(name, b, t, r, 6);
-            if (mode == 2)
-            {
-                const std::size_t iw = r.swapped ? 4 : 3;
-                CHECK(r.sd[iw] < prior_w_sd and std::abs(r.z[iw]) <= kZ1);   // the seen width (N3): PASSES since round 2
-                CHECK(r.d2 <= kChi6);   // the whole state calibrated: FAILS (h 0.4–0.5 m short; needs mask-silhouette free space)
-                continue;
-            }
             CHECK(r.d2 <= kChi6);
-            check_seen(r, mode == 0);
+            check_seen(r, true);
             if (check_unseen) CHECK(r.unseen_sd >= 0.05f);
         }
     };
-    if (kf_endon)
-    {
-        rect("(d)  dining 1.80x0.90 H0.76, END-ON — known failure, seen width", 0.90f, 1.80f, 0.76f, false, true, 2);
-        std::printf(bad ? "tb1_table_test --known-failure end-on: FAILS as recorded (%d)\n" : "tb1_table_test --known-failure end-on: NOW PASSES — retire it\n", bad);
-        return bad ? 1 : 0;
-    }
     rect("(a)  dining 1.80x0.80 H0.75, long side, legs + panel", 1.80f, 0.80f, 0.75f, true, true);
     rect("(a2) dining 1.80x0.80 H0.75, long side, legs", 1.80f, 0.80f, 0.75f, false, true);
     rect("(a3) dining 1.80x0.80 H0.73, long side, legs", 1.80f, 0.80f, 0.73f, false, true);
-    // (d) end-on is the KNOWN FAILURE (review N3): its own ctest, tb1_table_known_failure_end_on (WILL_FAIL), runs it alone.
+    // (d) end-on: the review-N3 known failure, retired 12-09 (UB1 step 0) — passes since EC1's continuous camera evidence.
+    rect("(d)  dining 1.80x0.90 H0.76, END-ON", 0.90f, 1.80f, 0.76f, false, true);
     rect("(e)  coffee 1.20x0.60 H0.45, long side", 1.20f, 0.60f, 0.45f, false, true);
     // (b) round, diameter 0.95, on a pedestal
     {
