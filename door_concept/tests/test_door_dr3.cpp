@@ -43,6 +43,11 @@
 //
 // ROUND 3 (re-review R2-1, ruling), bands stated before the run: over the same 90-case sweep the offer's chosen P(complete) > 0 <=> the
 // band is non-empty, and a chosen standoff with P(complete) > 0 lies inside the band.
+//
+// ROUND 4 (re-review round 3, ruling: Task E's width marginalisation restored on BOTH sides), bands stated before the run: the band is
+// the hull over the three width nodes of their level sets, so "band ⊆ level set" and the controller's arrival predicate are checked at
+// the WIDEST node (nominal at σ_w = 0); the iff and standoff ∈ band hold over the 90 cases; with p_open < 0.5 the lower edge is >= d_min
+// for σ_w in {0, .05, .15} too, and the band at σ_w > 0 contains the nominal one. test_door_look_vs_approach §2 and §3 pass (ctest).
 #include <clocale>
 #include <cmath>
 #include <print>
@@ -205,12 +210,15 @@ int main()
                     pb.footprint_r = 0.40f; pb.s_floor = pb.footprint_r;
                     const auto [lo, hi] = approach_band(a, pb);
                     ++cases; nonempty += lo <= hi;
-                    // band ⊆ {door_reach_prob >= level}: every millimetre of [lo, hi] on the axis, scored by the published formula
+                    // band ⊆ {door_reach_prob >= level} at the WIDEST width node (ROUND 4: the band is the hull over the width nodes' level
+                    // sets, nested in w because the width only enters P(facing), so the hull is the widest node's set; at σ_w = 0 it is
+                    // the nominal width, as in round 2): every millimetre of [lo, hi] on the axis, scored by the published formula
+                    const float w_top = a.w + 1.7320508f * pb.sigma_w;
                     bool inside = true;
                     if (lo <= hi)
                         for (float r = lo; r <= hi + 1e-6f; r += 0.001f)
                         {
-                            const float fac = prob_facing_opening(1.0f, a.w, pb.needed_w, pb.sigma);
+                            const float fac = prob_facing_opening(1.0f, w_top, pb.needed_w, pb.sigma);
                             inside = inside and door_reach_prob(r, pb.d_min, pb.d_max, pb.sigma, fac, pb.p_open) >= kApproachCompleteProb - 1e-4f;
                         }
                     if (not inside) std::print("  F4 p_open {:.1f} σ_w {:.2f} w {:.2f} σ {:.2f}: band [{:.3f},{:.3f}] leaves the level set\n", po, sw, w, sg, lo, hi);
@@ -229,7 +237,7 @@ int main()
                     if (lo <= hi)
                     {
                         const float mid = 0.5f * (lo + hi);
-                        const float fac = prob_facing_opening(1.0f, a.w, pb.needed_w, pb.sigma);
+                        const float fac = prob_facing_opening(1.0f, w_top, pb.needed_w, pb.sigma);   // at the widest node (σ_w = 0: nominal)
                         const bool in_reach = door_reach_prob(mid, pb.d_min, pb.d_max, pb.sigma, fac, pb.p_open) >= kApproachCompleteProb;
                         CHECK(rc::door_route::shut_approach_done(false, std::optional<bool>(in_reach)));
                     }
@@ -237,14 +245,18 @@ int main()
     std::print("F4: {} cases, {} with a non-empty band\n", cases, nonempty);
     for (const float po : {0.0f, 0.1f, 0.3f, 0.49f})   // the shut component dominates: the band never reaches into the leaf's arc
         for (const float sg : {0.05f, 0.10f, 0.20f})
-        {
-            ApproachProblem pb;
-            pb.side = 1.0f; pb.d_min = 0.30f; pb.d_max = 2.00f; pb.sigma = sg; pb.sigma_arrival = sg;
-            pb.needed_w = 0.70f; pb.p_open = po; pb.footprint_r = 0.40f; pb.s_floor = pb.footprint_r;
-            const auto [lo, hi] = approach_band(ap, pb);
-            if (lo <= hi) CHECK(lo >= pb.d_min);
-            CHECK(lo <= hi);   // a shut-dominated door 1.00 m wide at these σ has a band (the old cases did)
-        }
+            for (const float sw : {0.0f, 0.05f, 0.15f})   // ROUND 4: the width nodes change only P(facing), never the arc
+            {
+                ApproachProblem pb;
+                pb.side = 1.0f; pb.d_min = 0.30f; pb.d_max = 2.00f; pb.sigma = sg; pb.sigma_arrival = sg;
+                pb.needed_w = 0.70f; pb.p_open = po; pb.sigma_w = sw; pb.footprint_r = 0.40f; pb.s_floor = pb.footprint_r;
+                const auto [lo, hi] = approach_band(ap, pb);
+                if (lo <= hi) CHECK(lo >= pb.d_min);
+                CHECK(lo <= hi);   // a shut-dominated door 1.00 m wide at these σ has a band (the old cases did)
+                ApproachProblem nom = pb; nom.sigma_w = 0.0f;   // the width nodes only widen the band (nested sets)
+                const auto [nlo, nhi] = approach_band(ap, nom);
+                if (nlo <= nhi) CHECK(lo <= nlo + 1e-5f and hi >= nhi - 1e-5f);
+            }
     if (fails) std::print("test_door_dr3: {} FAILURE(S)\n", fails); else std::print("test_door_dr3: ALL PASS\n");
     return fails != 0;
 }

@@ -92,3 +92,29 @@ target_compile_definitions(test_door_restore_facts PRIVATE SHADOW_JSON="${CMAKE_
 target_compile_options(test_door_restore_facts PRIVATE -O0)
 target_link_libraries(test_door_restore_facts PRIVATE Eigen3::Eigen Qt6::Core dsr_api dsr_core fastcdr fastdds)
 add_test(NAME door_restore_facts COMMAND test_door_restore_facts)
+# ── DR3 round 4 (re-review: "add every hand-built door test to ctest"): the tests whose headers carried a per-file g++ line. Each links
+#    the door core, the epistemic planner, Qt Core and the DSR libraries (a superset of what any one of them needs). Tools that are not
+#    tests (replay_anchor_frames, wall_gap_replay) and test_door_config_load (it needs robocomp_core's ConfigLoader source) stay out.
+find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
+add_library(door_extra_lib STATIC ../src/epistemic_planner.cpp)
+target_include_directories(door_extra_lib PUBLIC ../src)
+target_compile_options(door_extra_lib PRIVATE -O2 -w)
+target_link_libraries(door_extra_lib PUBLIC door_core_lib)
+set(DOOR_HAND_BUILT_TESTS
+    test_bernoulli_filter test_camera_model test_claim_hold test_decision_log test_detector_model test_door_along_wall_extent
+    test_door_anchor_leaf_plane test_door_anchor_open test_door_anchor_update test_door_beyond_frontier test_door_body_evidence
+    test_door_body_wire test_door_close_clear test_door_config_retired test_door_core_tracker test_door_cross_exec test_door_cycle_io
+    test_door_decision test_door_epistemic_belief test_door_frame_evidence test_door_hull_midpoint test_door_hypothesis_look
+    test_door_leaf_birth test_door_leaf_memory test_door_lookalike test_door_look test_door_look_site test_door_look_vs_approach
+    test_door_mask_association test_door_mask_causes test_door_phi_partition test_door_proto_wall_extent test_door_provider_faces
+    test_door_reach_view test_door_remembered_height test_door_restored_refuted test_door_ricoh_look test_door_ricoh_windows
+    test_door_room_swap test_door_rt_publish test_door_rt_reseat test_door_stale_hinge_mask test_door_standpoint
+    test_door_swing_stability test_door_wall_line test_door_width_error_diag test_input_recorder test_open_attempt_llr
+    test_place_prior test_room_door_count test_wall_base_rate)
+foreach(t ${DOOR_HAND_BUILT_TESTS})
+    add_executable(${t} ${t}.cpp)
+    target_compile_options(${t} PRIVATE -O1 -w)
+    target_compile_definitions(${t} PRIVATE SHADOW_JSON="${CMAKE_CURRENT_LIST_DIR}/../../robot_concept/shadow.json")
+    target_link_libraries(${t} PRIVATE door_extra_lib Qt6::Core dsr_api dsr_core fastcdr fastdds ${OpenCV_LIBS})
+    add_test(NAME ${t} COMMAND ${t} WORKING_DIRECTORY ${CMAKE_CURRENT_LIST_DIR}/..)
+endforeach()
