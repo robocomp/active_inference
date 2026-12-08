@@ -2,10 +2,12 @@
 // taken? A standalone DSRGraph (private DDS domain): 2 door-like object nodes under a room, written every "cycle" the way
 // publish_door_cycle writes them (get_node, a handful of attributes incl. a residual cloud, update_node, the RT edge), plus the
 // reads the cycle makes (get_nodes_by_type("object"), room<-door transform at ts=0). Prints ms per cycle per block. No assertion.
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <format>
 #include <print>
+#include <string_view>
 #include <vector>
 #include <dsr/api/dsr_api.h>
 #include <dsr/core/types/type_checking/dsr_attr_name.h>
@@ -15,7 +17,8 @@
 int main(int argc, char** argv)
 {
     using Clock = std::chrono::steady_clock;
-    const int cycles = argc > 1 ? std::atoi(argv[1]) : 3000;
+    int cycles = 3000;   // from_chars (house rule), not atoi
+    if (argc > 1) { const std::string_view a = argv[1]; std::from_chars(a.data(), a.data() + a.size(), cycles); }
     DSR::DSRGraph G("graph_write_growth", 988, std::string(SHADOW_JSON), true, int8_t(88), DSR::Queue);
     auto rt = G.get_rt_api();
     auto ie = G.get_inner_eigen_api();
@@ -58,7 +61,9 @@ int main(int argc, char** argv)
         for (const auto id : doors)
         {
             if (auto p = G.get_node(room); p.has_value()) rt->insert_or_assign_edge_RT(p.value(), id, {f, 0.f, 0.f}, {0.f, 0.f, f});
-            volatile auto m = ie->get_transformation_matrix("room_1", G.get_node(id)->name(), 0); (void)m;
+            const auto dn = G.get_node(id);
+            if (not dn.has_value()) continue;
+            volatile auto m = ie->get_transformation_matrix("room_1", dn->name(), 0); (void)m;
         }
         const auto t3 = Clock::now();
         w_acc += std::chrono::duration<double, std::milli>(t1 - t0).count();

@@ -1240,8 +1240,14 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
     const int BD = (dn + kBlockD - 1) / kBlockD, BL = (ln + kBlockL - 1) / kBlockL;
     const auto block_of = [&](int k, int di, int li) -> std::size_t
     { return ((static_cast<std::size_t>(k) * BD + static_cast<std::size_t>(di / kBlockD)) * BL + static_cast<std::size_t>(li / kBlockL)) * M; };
-    std::vector<std::uint8_t> reach(static_cast<std::size_t>(KK) * BD * BL * M, 1);
-    if (not nz.exhaustive_leaf)
+    // Scratch reused across calls on this thread (PF3 review M2: no per-call allocation; each call overwrites what it reads).
+    thread_local std::vector<std::uint8_t> reach_buf, reach_ck_buf;
+    thread_local std::vector<std::uint32_t> cand_off_buf, cand_idx_buf;
+    const std::size_t n_reach = static_cast<std::size_t>(KK) * BD * BL * M;
+    // The bound itself, into `out_reach` (pre-filled with 1 = candidate). On the fast path it IS the prefilter; on the reference
+    // path (exhaustive_leaf) it is computed into a separate array only to be CHECKED against every slab test (FieldResult::
+    // n_reach_violations), while every ray stays a candidate.
+    const auto bound_reach = [&](std::uint8_t* out_reach)
     {
         constexpr float kSlack = 1e-4f;   // float rounding of the per-cell offsets (m); conservative
         for (int k = 0; k < KK; ++k)
@@ -1271,7 +1277,7 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
                     if (not (std::isfinite(c[0]) and std::isfinite(c[1]) and std::isfinite(c[2])
                              and std::isfinite(h[0]) and std::isfinite(h[1]) and std::isfinite(h[2])))
                         continue;   // cannot bound it: every ray stays a candidate (the exhaustive path)
-                    std::uint8_t* r = &reach[block_of(k, d0, l0)];
+                    std::uint8_t* r = out_reach + block_of(k, d0, l0);
                     for (int i = 0; i < M; ++i)
                     {
                         const Eigen::Vector3f& u = U[static_cast<std::size_t>(i)];
@@ -1295,7 +1301,11 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
                     }
                 }
         }
-    }
+    };
+    reach_buf.assign(n_reach, 1);
+    if (not nz.exhaustive_leaf) bound_reach(reach_buf.data());
+    else { reach_ck_buf.assign(n_reach, 1); bound_reach(reach_ck_buf.data()); }
+    const std::vector<std::uint8_t>& reach = reach_buf;
 
     // ★PF3: THE BLOCK'S CANDIDATE RAYS AS A LIST, and each cell's wall-only sum. A cell's log-likelihood is Σ_i of the ray terms;
     //  a ray outside its block's reach contributes base[idx] under every leaf hypothesis, so the sum is the cell's base sum
@@ -1304,12 +1314,13 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
     //  curves are cast to; tests/test_door_phi_field_reach.cpp checks it against the reference path, exhaustive_leaf). Per (hypothesis, cell) the work
     //  is now the candidates, not every ray.
     const bool fast = not nz.exhaustive_leaf;
-    std::vector<std::uint32_t> cand_off, cand_idx;
+    std::vector<std::uint32_t>& cand_off = cand_off_buf;
+    std::vector<std::uint32_t>& cand_idx = cand_idx_buf;
     if (fast)
     {
         const std::size_t nb = static_cast<std::size_t>(KK) * BD * BL;
-        cand_off.resize(nb + 1, 0);
-        cand_idx.reserve(reach.size() / 4);
+        cand_off.assign(nb + 1, 0);
+        cand_idx.clear();
         for (std::size_t b = 0; b < nb; ++b)
         {
             cand_off[b] = static_cast<std::uint32_t>(cand_idx.size());
@@ -1555,12 +1566,32 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
             for (int li = 0; li < ln; ++li)
             {
                 const float lat = grid(nz.lat_lo, nz.lat_hi, ln, li);
+                if (nz.exhaustive_leaf)
+                {   // PF3 review I2: the prefilter's invariant, asserted directly — a leaf the slab test meets in this cell
+                    //  (t_leaf > 0, whatever the wall) must be a candidate of the cell's block. Reference path only.
+                    const LeafK& q = leaves[static_cast<std::size_t>(k)];
+                    const std::uint8_t* ck = &reach_ck_buf[block_of(k, di, li)];
+                    const float e[3] = {ex0 + depth * q.exn + lat * q.exu, ey0 + depth * q.eyn + lat * q.eyu, ez0};
+                    for (int i = 0; i < M; ++i)
+                    {
+                        const std::size_t si = static_cast<std::size_t>(i);
+                        const float f[3] = {fx[si], fy[si], U[si].z()};
+                        const float t_leaf = slab(e, f, q.half);
+                        if (t_leaf > 0.0f)
+                        {
+                            ++out.n_reach_hits;
+                            if (not ck[i]) ++out.n_reach_violations;
+                        }
+                    }
+                }
                 const double acc = cell_loglik(k, di, li, depth, lat);
                 ll[static_cast<std::size_t>(k) * NN + di * ln + li] = acc;
                 // The MAP nuisance and n_inf below are the BELIEVED leaf's (k < nstep), exactly as before the hinge
                 // was marginalised: they measure how much this frame says about the ANGLE, and the other hinge's
                 // hypotheses are scored under the same tempering. Counting the rays that only separate the two
                 // hinges as well would temper the angle by evidence it never received (test (c): P 0.95 -> 0.78).
+                // (PF3: on the fast path `acc` is the same sum regrouped; an exact near-tie between two cells could in
+                //  principle pick the other one — not seen on the tape or the test scenes.)
                 if (k < nstep and acc + lprior[static_cast<std::size_t>(li)] + dprior[static_cast<std::size_t>(di)] > best)
                 { best = acc + lprior[static_cast<std::size_t>(li)] + dprior[static_cast<std::size_t>(di)]; bd = di; bl = li; }
             }

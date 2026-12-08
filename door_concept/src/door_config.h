@@ -498,6 +498,9 @@ struct DoorConfig
     // Task E (REPLAY ONLY, never read from a config file): switch OFF the Task-W hull-mismatch term of the sides' midpoint
     // (DoorBelief::hull_mismatch_var added to the mask's common mode) to reproduce the ab7 width collapse on a tape.
     bool  replay_ablate_hull_midpoint = false;
+    // PF3 (REPLAY ONLY, never read from a config file): score the leaf-angle field by the reference path
+    // (DoorBelief::FieldNuisance::exhaustive_leaf) — door_replay --phi-exhaustive, for tools/pf3_replay_identity.sh.
+    bool  replay_phi_exhaustive = false;
     float door_thickness_m = 0.05f;   // fixed panel thickness (m, across the wall)
     bool  tracker_nll_cost         = false;   // association cost = ½(m²+ln|S|) NLL (vs raw m²); see InstanceTracker
     // (the old ZED-only birth gate + ricoh conf/var cutoffs are gone: a ricoh slice births through the same

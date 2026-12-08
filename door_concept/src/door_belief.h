@@ -649,7 +649,9 @@ public:
         // phi_field_loglik only, TESTS ONLY (PF3): the reference evaluation — every ray slab-tested against every leaf cell and
         //   every room wall's offset marginal recomputed per (hypothesis, cell), i.e. without the two exact shortcuts (the reach
         //   prefilter with its regrouped sum, and the per-cell wall-marginal cache). tests/test_door_phi_field_reach.cpp holds the two
-        //   equal: the per-ray counts bit for bit, the curves up to the order of the double additions.
+        //   equal: the per-ray counts bit for bit, the curves up to the order of the double additions. Kept (review M3) because
+        //   two checks need the reference path: that test (which also reads FieldResult::n_reach_violations, computed only
+        //   here) and tools/pf3_replay_identity.sh (door_replay --phi-exhaustive, DoorConfig::replay_phi_exhaustive).
         bool exhaustive_leaf = false;
     };
     [[nodiscard]] std::vector<std::pair<float, float>>
@@ -695,6 +697,9 @@ public:
         float lat_map  = 0.0f;   // MAP aperture slide along the wall (m) — a placement error, if large
         float depth_map = 0.0f;  // MAP wall/leaf offset across the wall (m)
         int   n_rays   = 0;      // rays scored (after stride subsampling)
+        // FieldNuisance::exhaustive_leaf only (tests): (hypothesis, cell, ray) slab hits, and those the PF3 reach bound
+        // had excluded — the prefilter is exact iff violations == 0. Both 0 on the production path.
+        long  n_reach_hits = 0, n_reach_violations = 0;
         // FieldNuisance::other_hinge only: the same curve with the leaf on the OTHER jamb, on the SAME scale as
         // `loglik` (their joint max is 0, so log Σ exp of each is that hinge's marginal evidence up to one constant).
         // Empty when not asked for; then `loglik` alone has max 0, as before.

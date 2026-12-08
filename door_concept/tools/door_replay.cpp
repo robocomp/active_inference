@@ -58,6 +58,7 @@
 #include <map>
 #include <set>
 #include <print>
+#include <numbers>
 #include <regex>
 #include <sstream>
 #include <iostream>
@@ -437,14 +438,18 @@ public:
     void load_restores(const std::string& path)
     {
         std::ifstream f(path);
-        const std::regex re(R"(\[restore\] '([^']+)' RESTORED in remembered '([^']+)' at \(([-0-9.]+),([-0-9.]+)\) yaw=([-0-9.]+) w=([-0-9.]+) h=([-0-9.]+))");
-        const std::regex leaf(R"(\[restore\] '([^']+)' leaf phi .* -> ([-0-9.]+) deg σ ([-0-9.]+) now)");
-        const auto num = [](const std::string& t) { float v = 0; std::from_chars(t.data(), t.data() + t.size(), v); return v; };
+        // A logged number: sign, digits, point, and an exponent if std::format chose one.
+        const std::string N = R"(([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?))";
+        const std::regex re(R"(\[restore\] '([^']+)' RESTORED in remembered '([^']+)' at \()" + N + "," + N + R"(\) yaw=)" + N + " w=" + N + " h=" + N);
+        const std::regex leaf(R"(\[restore\] '([^']+)' leaf phi .* -> )" + N + " deg σ " + N + " now");
+        const auto num = [](const std::string& t)   // from_chars takes no leading '+'
+        { const std::size_t b = (not t.empty() and t[0] == '+') ? 1 : 0; float v = 0; std::from_chars(t.data() + b, t.data() + t.size(), v); return v; };
+        constexpr float kRadPerDeg = std::numbers::pi_v<float> / 180.0f;
         std::map<std::string, std::pair<float, float>> pending_leaf;
         for (std::string line; std::getline(f, line);)
         {
             std::smatch m;
-            if (std::regex_search(line, m, leaf)) pending_leaf[m[1]] = {num(m[2]) / 57.2958f, num(m[3]) / 57.2958f};
+            if (std::regex_search(line, m, leaf)) pending_leaf[m[1]] = {num(m[2]) * kRadPerDeg, num(m[3]) * kRadPerDeg};
             else if (std::regex_search(line, m, re))
             {
                 RestoreStandIn r;
@@ -574,6 +579,7 @@ int main(int argc, char** argv)
     float recess_prior_std = -2.0f;   // < -1.5: keep the recorded config's value
     bool strip_oracle = false;   // --ricoh-strip-oracle: tapes older than v3 carry no ricoh windows; stand one in (see below)
     std::string costs_path = "etc/door_costs.csv";   // --costs FILE: C_keep / C_delete (fixed; missing => the compiled LOGGED estimate, loudly)
+    bool phi_exhaustive = false;   // PF3: --phi-exhaustive scores the leaf field by the reference path (tools/pf3_replay_identity.sh)
     bool look_log = false, ablate_hull = false;   // Task E: --look prints the look-vs-approach prices; --ablate-hull-midpoint reproduces the collapse
     bool core_stdout = false;
     bool room_from_tape = false;   // PF3: no decision log on the tape run — follow `current` from the inputs
@@ -594,6 +600,7 @@ int main(int argc, char** argv)
         else if (a == "--hlook" and i + 2 < argc) { hl_from = std::strtoull(argv[++i], nullptr, 10); hl_to = std::strtoull(argv[++i], nullptr, 10); }
         else if (a == "--ricoh-strip-oracle") strip_oracle = true;
         else if (a == "--ablate-hull-midpoint") ablate_hull = true;
+        else if (a == "--phi-exhaustive") phi_exhaustive = true;
         else if (a == "--csv" and i + 1 < argc) csv_dir = argv[++i];
         else if (a == "--clock-jitter-ms" and i + 1 < argc) { const std::string_view v = argv[++i]; std::from_chars(v.data(), v.data() + v.size(), jitter_ms); }   // from_chars: locale-independent (main activates the es_ES locale, where strtod stops at the point)
         else if (a == "--trace" and i + 1 < argc) trace_door = argv[++i];
@@ -647,6 +654,7 @@ int main(int argc, char** argv)
         cfg.door.door_recess_prior_std = recess_prior_std;
         std::println("probe: Door.RecessPriorStd overridden to {}", recess_prior_std);
     }
+    if (phi_exhaustive) { cfg.door.replay_phi_exhaustive = true; std::println("probe: the leaf field is scored by its reference path (exhaustive_leaf)"); }
     if (ablate_hull) { cfg.door.replay_ablate_hull_midpoint = true; std::println("probe: the Task-W hull-mismatch term of the sides midpoint is OFF"); }
     std::println("tape: {} (DCIN v{}, agent {} '{}'); config: {} keys from the file, {} at code default, {} parse errors",
                  argv[1], version, hdr->agent_id, hdr->agent_name, eff.n_file, eff.n_default, cfg_errors);
@@ -775,8 +783,8 @@ int main(int argc, char** argv)
                 for (const double v : core.profile().ms) timing_out << ' ' << v;
                 timing_out << ' ' << (in->bpearl.has_value() ? static_cast<long>(in->bpearl->pts_room.size()) : -1L);
                 timing_out << '\n';
-                core.reset_profile();
             }
+            core.reset_profile();   // per step, as the agent does
             ++stepped;
             // ★THE AGENT-SIDE PRODUCER THE CORE REACTS TO: a promoted room's walls are its door slots (SpecificWorker::step_wall_hypotheses,
             // one place per door width along every wall, once per room entry, after the cycle's step). Not on the tape, so rebuilt from the

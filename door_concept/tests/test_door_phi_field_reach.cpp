@@ -1,12 +1,20 @@
 // PF3: DoorBelief::phi_field_loglik's REACH PREFILTER is exact. The prefilter skips the per-cell slab test of a ray that the
-// leaf hypothesis cannot meet in ANY nuisance cell (it bounds every cell's leaf box by one enclosing box); such a ray's density
-// is the wall's, which is what the skipped test would have returned. So the prefiltered result must equal the exhaustive one
-// (FieldNuisance::exhaustive_leaf = true) BIT FOR BIT — same values, same summation order — on every field of FieldResult.
+// leaf hypothesis cannot meet in ANY cell of a block of nuisance cells (it bounds every cell's leaf box by one enclosing box);
+// such a ray's density is the wall's, which is what the skipped test would have returned.
 //
-// Scenes: the synthetic doorway of test_door_phi_stability (0.11 m wall, 1.0 m doorway, a 2.1 m leaf at several angles, both
-// swings, both hinges), scanned by a bpearl-like dome from viewpoints far, near, inside the doorway and beyond it; the
+// Two checks (review I2):
+//  (1) THE INVARIANT, directly: on the reference path (FieldNuisance::exhaustive_leaf) the field counts every (hypothesis,
+//      cell, ray) whose slab test hits the leaf and those among them the bound had excluded (FieldResult::n_reach_hits /
+//      n_reach_violations). The prefilter is exact iff violations == 0. Asserted on every scene.
+//  (2) THE RESULT: the prefiltered result equals the reference — counts and MAP cells bit for bit, the curves up to the order
+//      of the double additions (the fast path sums each cell's wall terms once and adds the candidates' corrections).
+//
+// Scenes: (a) the synthetic doorway of test_door_phi_stability (0.11 m wall, 1.0 m doorway, a 2.1 m leaf at several angles,
+// both swings, both hinges), scanned by a bpearl-like dome from viewpoints far, near, inside the doorway and beyond it; the
 // nuisances as DoorFitter::estimate_phi sets them, plus the room-wall common mode and the leaf-depth nuisance (DR1); the
-// hinge/swing hypotheses on and off. Also counts how many slab tests the prefilter saved (printed, not asserted).
+// hinge/swing hypotheses on and off. (b) DETERMINISTIC GRAZING RAYS: aimed at the hinge lines (both jambs), the free edge of
+// every hypothesis angle (both hinges, both swings), the top and bottom edges and the ±thickness faces, each at sub-mm to mm
+// offsets — the rays a too-tight bound would drop. The nuisance grid places these edges at every block's boundary cells too.
 //
 // Build: CMake target test_door_phi_field_reach (tests/CMakeLists.txt). Run from door_concept/.
 #include <limits>
@@ -118,6 +126,7 @@ rc::DoorBelief make_belief(float slide, float swing, rc::door::HingeSide hinge, 
 // The fast path regroups the double sum (base sum + candidate corrections), so its values equal the reference up to the
 // order of double additions. Measured on these scenes and reported; asserted against a bound derived from double rounding:
 // |Δ| ≤ 1e-9 · (1 + |value|) on every log-likelihood (the sums are ~1e3 nats; double rounding of 400 terms is ~1e-13 of that).
+long g_hits = 0, g_viol = 0;   // reach invariant: slab hits / those outside the bound (reference path)
 double g_max_abs = 0.0;
 int g_bit_equal = 0, g_fields = 0;
 template <class A, class B> bool close_curve(const std::vector<std::pair<A, B>>& x, const std::vector<std::pair<A, B>>& y)
@@ -194,10 +203,84 @@ int main()
                         ++cases;
                         check(not fast.loglik.empty(), std::format("phi {} swing {} hinge_far {} origin ({},{}) variant {}: a curve",
                                                                    phi, swing, hinge_far, o.x(), o.y(), variant));
+                        g_hits += slow.n_reach_hits; g_viol += slow.n_reach_violations;
+                        check(slow.n_reach_violations == 0, std::format("phi {} swing {} hinge_far {} origin ({},{}) variant {}: no slab hit "
+                                                                      "outside the reach bound ({} of {})", phi, swing, hinge_far, o.x(), o.y(),
+                                                                      variant, slow.n_reach_violations, slow.n_reach_hits));
                         check(close_result(fast, slow), std::format("phi {} swing {} hinge_far {} origin ({},{}) variant {}: equal to the reference "
                                                                    "(rays {})", phi, swing, hinge_far, o.x(), o.y(), variant, fast.n_rays));
                     }
                 }
+    // ── (b) grazing rays ──
+    int graze_calls = 0;
+    long graze_hits = 0;
+    {
+        const float H = 2.1f, half_t = 0.025f;   // the belief's leaf height and half thickness (make_belief: thickness 0.05)
+        const std::vector<float> dl = {-3e-3f, -1e-3f, -3e-4f, -1e-4f, 0.0f, 1e-4f, 3e-4f, 1e-3f, 3e-3f};
+        std::vector<V3> targets;
+        for (const float xj : {0.0f, 1.0f})   // hinge lines at both jambs, across the depth span and the faces
+            for (const float y : {-0.08f, -half_t, 0.0f, half_t, 0.08f})
+                for (const float z : {0.05f, 1.0f, H})
+                    for (const float d : dl) targets.emplace_back(xj + d, y, z);
+        for (int k = 0; k < NSTEP; ++k)   // each hypothesis angle's free edge, top/bottom corners and thickness faces
+        {
+            const float phi = PHI_MIN + (PHI_MAX - PHI_MIN) * static_cast<float>(k) / static_cast<float>(NSTEP - 1);
+            for (const bool far : {false, true})
+                for (const float sw : {-1.0f, 1.0f})
+                {
+                    const V2 hinge(far ? 1.0f : 0.0f, 0.0f);
+                    const V2 a(far ? -std::cos(phi) : std::cos(phi), sw * std::sin(phi));
+                    const V2 nrm(-a.y(), a.x());
+                    for (const float along : {0.5f, 1.0f})
+                        for (const float face : {-half_t, half_t})
+                            for (const float z : {0.0f, 1.0f, H})
+                                for (const float d : {-1e-3f, 0.0f, 1e-3f})
+                                {
+                                    const V2 p = hinge + (along + d) * a + (face + d) * nrm;
+                                    targets.emplace_back(p.x(), p.y(), z + d);
+                                }
+                }
+        }
+        const std::vector<V3> g_origins = {{0.5f, 2.0f, 0.67f}, {0.5f, -0.05f, 0.67f}, {1.4f, 0.6f, 0.67f}, {0.3f, -1.5f, 0.67f}};
+        for (const float swing : {-1.0f, 1.0f})
+            for (const bool hinge_far : {false, true})
+                for (const int variant : {1, 3})
+                {
+                    const auto b = make_belief(variant == 3 ? 0.12f : 0.0f, swing, hinge_far ? rc::door::HingeSide::Far
+                                                                                              : rc::door::HingeSide::Near,
+                                               variant == 3 ? 0.08f : 0.0f);
+                    auto nz = rc::door::phi_field_nuisance(b.aperture());
+                    nz.lat_sigma = std::sqrt(std::max(1e-8f, b.covariance()(0, 0)));
+                    nz.other_hinge = nz.other_swing = true;
+                    if (variant == 3) { nz.leaf_depth_sd = 0.06f; nz.wall_depth_sd = 0.03f; }
+                    auto nz_ex = nz;
+                    nz_ex.exhaustive_leaf = true;
+                    for (const auto& o : g_origins)
+                        for (std::size_t c0 = 0; c0 < targets.size(); c0 += 400)   // max_rays: no stride inside a chunk
+                        {
+                            rc::ai::LidarRays rays;
+                            rays.origin = o;
+                            for (std::size_t j = c0; j < std::min(targets.size(), c0 + 400); ++j)
+                            {
+                                const V3 v = targets[j] - o;
+                                const float r = v.norm();
+                                if (r < 0.05f) continue;
+                                rays.endpoints.push_back(o + (r + 1.0f) / r * v);   // the return 1 m beyond the edge
+                            }
+                            const auto fast = b.phi_field_loglik(rays, PHI_MIN, PHI_MAX, NSTEP, nz);
+                            const auto slow = b.phi_field_loglik(rays, PHI_MIN, PHI_MAX, NSTEP, nz_ex);
+                            ++graze_calls; graze_hits += slow.n_reach_hits; g_viol += slow.n_reach_violations;
+                            check(slow.n_reach_violations == 0, std::format("grazing swing {} hinge_far {} variant {} origin ({},{}) chunk {}: "
+                                                                          "no slab hit outside the reach bound ({} of {})", swing, hinge_far,
+                                                                          variant, o.x(), o.y(), c0 / 400, slow.n_reach_violations, slow.n_reach_hits));
+                            check(close_result(fast, slow), std::format("grazing swing {} hinge_far {} variant {} origin ({},{}) chunk {}: "
+                                                                      "equal to the reference", swing, hinge_far, variant, o.x(), o.y(), c0 / 400));
+                        }
+                }
+        check(graze_hits > 0, "grazing rays do hit leaves (the invariant was exercised)");
+    }
+    check(g_hits > 0, "scene rays do hit leaves (the invariant was exercised)");
+    std::println("reach invariant: scenes {} slab hits, grazing {} calls {} slab hits; violations {}", g_hits, graze_calls, graze_hits, g_viol);
     std::println("test_door_phi_field_reach: {} cases, {} checks, {} failures; curve values bit-equal {}/{}, max |diff| {:.3g}; "
                  "phi_field_loglik {:.2f} ms/case fast, {:.2f} reference", cases, g_checks, g_fail, g_bit_equal, g_fields, g_max_abs,
                  t_fast / std::max(1, cases), t_slow / std::max(1, cases));

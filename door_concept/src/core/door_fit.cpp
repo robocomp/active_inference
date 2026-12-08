@@ -1323,6 +1323,7 @@ void DoorFit::estimate_phi(rc::DoorFitState& inst)
     // ★THE ALONG-WALL SLIDE IS A NUISANCE OVER ITS HONEST SUPPORT (+-w/2), and the ray selection follows it
     // (door_phi_posterior.h has the why: a carried mirror sat 0.23-0.40 m from the real doorway).
     rc::DoorBelief::FieldNuisance nz = rc::door::phi_field_nuisance(inst.aperture);
+    nz.exhaustive_leaf = cfg_.replay_phi_exhaustive;   // PF3: replay-only reference path (false in the agent)
     // ★THE SLIDE'S PRIOR IS WHERE THE BELIEF PUTS THE APERTURE (2026-10-13): N(0, var_s) from the aperture's own
     // posterior. A fitted door (σ_s ≈ 6-11 cm) cannot be "explained" by a shut leaf slid 0.55 m onto the wall beside it
     // (try44: every collapse to phi≈0 had lat = -0.55); a freshly carried mirror, whose placement IS uncertain, keeps
