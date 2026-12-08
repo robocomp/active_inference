@@ -212,6 +212,7 @@ public:
         {
             if (d.kind == static_cast<std::uint16_t>(K::RoomSwitch) and d.door_id != room_)
             {
+                from_room_ = room_;
                 room_ = d.door_id;
                 polygon_.clear();   // release_room: fitter_->set_room_geometry({}, {})
                 if (mirror_) make_entry_mirror();
@@ -229,6 +230,7 @@ public:
             if (to.has_value() and *to != room_)
             {
                 const bool had = room_ != 0;
+                from_room_ = room_;
                 room_ = *to;
                 polygon_.clear();
                 if (had)
@@ -248,7 +250,18 @@ public:
                     if (r.polygon.size() >= 3) polygon_ = r.polygon;
                 }
         apply_restores();
+        if (in.robot.room_T_body.has_value())
+        {
+            const auto& B = *in.robot.room_T_body;
+            Eigen::Matrix3f T = Eigen::Matrix3f::Identity();
+            const float a = float(std::atan2(B(1, 0), B(0, 0)));
+            T(0, 0) = std::cos(a); T(0, 1) = -std::sin(a); T(1, 0) = std::sin(a); T(1, 1) = std::cos(a);
+            T(0, 2) = float(B(0, 3)); T(1, 2) = float(B(1, 3));
+            prev_body_ = T;   // the robot in the room it was in at THIS cycle (the next switch's "before")
+        }
     }
+    std::optional<Eigen::Matrix3f> prev_body_;
+    std::uint64_t from_room_ = 0;
 
     // ★--mirror: the live agent, on a room switch, releases the old room's doors and creates an ENTRY MIRROR of the crossed
     // door in the new room (create_entry_mirror: the same door, pose (0, 0.02) yaw π in the new room frame, the source's
@@ -271,7 +284,50 @@ public:
         const auto m = old.model.state();
         live_.clear();
         rc::DoorState s;
-        s.cx = 0.0f; s.cy = 0.02f; s.yaw = -3.14159265f;
+        // DU1 round 3: THE LIVE PLACEMENT (step_entry_mirrors -> create_entry_mirror: get_transformation_matrix(new room, old face),
+        // the old face carried into the new room's frame through the graph). T_new<-door = (root<-new)^-1 · root<-old · old<-door,
+        // the door frame = the source's published aperture pose, the room frames = the tape's root_T_room. (Until DU1 round 3 every
+        // mirror was put at (0, 0.02, π), right only for a room whose frame is born at the door it was entered through; a REVISITED
+        // room got its mirror at its origin.)
+        {
+            const auto pose2 = [](float x, float y, float a) { Eigen::Matrix3f T = Eigen::Matrix3f::Identity();
+                T(0, 0) = std::cos(a); T(0, 1) = -std::sin(a); T(1, 0) = std::sin(a); T(1, 1) = std::cos(a); T(0, 2) = x; T(1, 2) = y; return T; };
+            const auto planar = [&](const auto& M) { return pose2(float(M(0, 3)), float(M(1, 3)), float(std::atan2(M(1, 0), M(0, 0)))); };
+            std::optional<Eigen::Matrix3f> root_T_old, root_T_new;
+            for (const auto& r : in_->rooms.rooms)
+            {
+                if (r.id == from_room_ and r.root_T_room.has_value()) root_T_old = planar(*r.root_T_room);
+                if (r.id == room_ and r.root_T_room.has_value()) root_T_new = planar(*r.root_T_room);
+            }
+            if (std::getenv("MIRROR_DEBUG"))
+                for (const auto& r : in_->rooms.rooms)
+                    std::println("MIRROR-DEBUG cycle {} room {} '{}' from={} to={} root_T_room {}", cycle_, r.id, r.name, r.id == from_room_,
+                                 r.id == room_, r.root_T_room.has_value() ? std::format("({:.2f},{:.2f},{:.1f})", (*r.root_T_room)(0, 3),
+                                 (*r.root_T_room)(1, 3), std::atan2((*r.root_T_room)(1, 0), (*r.root_T_room)(0, 0)) * 57.3) : std::string("none"));
+            if (std::getenv("MIRROR_DEBUG") and root_T_old and root_T_new)
+            {
+                const Eigen::Matrix3f D = pose2(m.ap_cx, m.ap_cy, m.ap_yaw);
+                const Eigen::Matrix3f A1 = root_T_new->inverse() * *root_T_old * D, A2 = *root_T_new * root_T_old->inverse() * D;
+                std::println("MIRROR-DEBUG door ap ({:.2f},{:.2f},{:.1f}) A1 ({:.2f},{:.2f},{:.1f}) A2 ({:.2f},{:.2f},{:.1f})", m.ap_cx, m.ap_cy, m.ap_yaw*57.3,
+                             A1(0,2), A1(1,2), std::atan2(A1(1,0),A1(0,0))*57.3, A2(0,2), A2(1,2), std::atan2(A2(1,0),A2(0,0))*57.3);
+            }
+            // ⚑ DU1 round 3: OPT-IN (env DU1_MIRROR_COMPOSE) — on pf2diag_01 the composition does NOT reproduce (0, 0.02, π) at 586 /
+            //   1009 (MIRROR-POSE line): the replay's source ("the live door nearest the robot") is not the crossed door there
+            //   (at 586 it picks door_21 4.8 m away; DOOR_0 is not a live instance of the replay). Until the source is the crossed
+            //   face, the composed pose is wrong and the old constant stays the default.
+            if (std::getenv("DU1_MIRROR_COMPOSE") and root_T_old.has_value() and root_T_new.has_value())
+            {
+                const Eigen::Matrix3f T = root_T_new->inverse() * *root_T_old * pose2(m.ap_cx, m.ap_cy, m.ap_yaw);
+                s.cx = T(0, 2); s.cy = T(1, 2); s.yaw = std::atan2(T(1, 0), T(0, 0));
+            }
+            else { s.cx = 0.0f; s.cy = 0.02f; s.yaw = -3.14159265f;
+                   std::println("MIRROR-POSE cycle {}: a room frame is missing on the tape — the (0, 0.02, π) stand-in", cycle_); }
+            // the check the stand-in must pass where the old constant was right (rooms born at the door entered through)
+            const float dyaw = std::remainder(s.yaw - 3.14159265f, 2.0f * 3.14159265f);
+            std::println("MIRROR-POSE cycle {} composed ({:.3f},{:.3f}, yaw {:.1f} deg); vs the born-at-door frame (0,0.02,180): "
+                         "{:.3f} m, {:.1f} deg", cycle_, s.cx, s.cy, s.yaw * 57.2958f,
+                         std::hypot(s.cx, s.cy - 0.02f), dyaw * 57.2958f);
+        }
         s.w = m.w; s.thickness = m.thickness; s.h = m.h;
         rc::DoorFitState f;
         const std::uint64_t id = 0xFFE0'0000'0000'0000ull + (++synthetic_);
@@ -290,6 +346,9 @@ public:
             const Eigen::Vector2f hinge_local = Rs.transpose() * (old.leaf_pose.hinge_xy - os);
             const Eigen::Vector2f open_local  = Rs.transpose() * (old.leaf.swing * old.aperture.across_u());
             f.leaf_side_hint = std::make_pair(Eigen::Vector2f(Rn * hinge_local + on), Eigen::Vector2f(Rn * open_local));
+            // the swing, FRAME-FREE, as live since 11-01 (specificworker.cpp em.swing_into_source → leaf_swing_hint): the room
+            // entered is on the other side of the same opening
+            f.leaf_swing_hint = -(old.leaf.swing >= 0.0f ? 1.0f : -1.0f);
         }
         f.phi_est = old.phi_est; f.phi_sigma = old.phi_sigma; f.hinge_llr = old.hinge_llr; f.swing_llr = old.swing_llr;
         f.phi_curve = old.phi_curve; f.matched_frames = old.matched_frames; f.phi_from_command = false;
@@ -313,7 +372,7 @@ public:
         f.belief.crossing = rc::door::crossing_logodds(cfg_.exist_cross_passable_prior, cfg_.exist_cross_leak);
         f.belief.crossed = f.belief.crossing > 0.f;   // as carried_belief does live: the crossing is proof
         live_.insert_or_assign(id, std::move(f));
-        std::println("MIRROR cycle {} '{}' source w {:.3f} -> mirror at (0,0.02) in the new room; robot {:.2f} {:.2f}", cycle_, old.node_name, m.w, rb.x(), rb.y());
+        std::println("MIRROR cycle {} '{}' source w {:.3f} -> mirror at ({:.2f},{:.2f}) in the new room; robot {:.2f} {:.2f}", cycle_, old.node_name, m.w, s.cx, s.cy, rb.x(), rb.y());
     }
 
     // ── after the core's step: what the old code did after run_instance_tracker (remember_door's identity upserts) ──
@@ -473,6 +532,20 @@ public:
         for (; it != restores_.end() and it->room == room_name_ and not it->used; ++it)
         {
             it->used = true;
+            // DU1 round 3: plan_restore's PlaceLive, as live — a remembered door whose hole a live door already holds (here: the
+            // entry mirror) is not restored a second time (same-hole distance = identity radius + its width, restore_same_hole_m)
+            {
+                const float same_hole = rc::door::restore_same_hole_m(radius_m(), it->s.w);
+                bool held = false;
+                for (const auto& [lid, d] : live_)
+                    held = held or (Eigen::Vector2f(d.model.state().ap_cx, d.model.state().ap_cy) - Eigen::Vector2f(it->s.cx, it->s.cy)).norm() < same_hole;
+                if (held)
+                {
+                    std::println("RESTORE-SKIP cycle {} '{}' in '{}' at ({:.2f},{:.2f}): a live door holds that hole (PlaceLive)",
+                                 cycle_, it->name, room_name_, it->s.cx, it->s.cy);
+                    continue;
+                }
+            }
             rc::DoorFitState f;
             const std::uint64_t id = 0xFFD0'0000'0000'0000ull + (++synthetic_);
             fit_->init_instance(f, id, it->name, it->s);
