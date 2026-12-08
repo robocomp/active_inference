@@ -268,6 +268,12 @@ add_test(NAME engine_golden_test COMMAND engine_golden_test)
 # WD1 (3): the σ_φ → 0 limit is the W = 1 engine's trajectory within 1e-9 — the reference golden/engine_golden_base_w1_ruling.bin
 # was recorded by bafca781's engine with only the 12-03 ruling's parallel residual applied (engine_golden_test.cpp header).
 add_test(NAME engine_golden_base_continuity COMMAND engine_golden_test --base)
+# KNOWN FAILURE since 8b36768a (coordinator ruling 12-08, TB1 round 3): the Marquardt damping by the full GN Hessian diagonal
+# (W_ii + 1/P_bar_ii) deliberately changes the DAMPED path, so the pre-v2 W = 1 base trajectory this reference holds (a scratch
+# bafca781 tree, not rebuilt by ruling) no longer applies. Bit-identity on the undamped updates was proven in 5c712d3e's isolation
+# run (the new damping only on updates with no LM step reproduced the old golden at 0.0 and --base at 2.2e-13). Pinned on the
+# test's own failure line, never on a magnitude; WILL_FAIL inverts it, so the day it passes again this entry fails: retire it.
+set_tests_properties(engine_golden_base_continuity PROPERTIES WILL_FAIL TRUE FAIL_REGULAR_EXPRESSION "FAIL record [0-9]+")
 # (WD3: engine_golden_pre_ruling retired with the parallel term it pinned.)
 
 # ET1: every per-step quantity on elapsed time — process noise, posterior, volatility, existence and birth at 5 / 10 / 20 Hz over the
