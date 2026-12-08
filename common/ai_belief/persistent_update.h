@@ -155,7 +155,13 @@ DampedStep<N, K> joint_step_damped(const Eigen::Matrix<double, N + K, 1>& x_tild
     detail::information<N, K, NQ>(channels, theta_only, W, G);
     MatD Wl = W;
     const int nd = damp_latents ? N + K : N;
-    for (int i = 0; i < nd; ++i) Wl(i, i) += lambda * W(i, i);
+    // Marquardt scaling by the diagonal of the WHOLE information, data + prior: λ·(W_ii + 1/P̄_ii). Scaling by W_ii alone left a
+    // θ component the data's Gauss-Newton curvature does not see (W_ii ≈ 0) UNDAMPED, so as λ → ∞ the step there did not shrink
+    // but went to the prior's full pull x̄ − x̃ — a fixed step no λ could shorten. Measured (TB1 r2, a 1.80 m table seeded at
+    // w 2.07 under the class prior's mean 1.59, its ends' points outliers at the seed): W_ww 51 against a true curvature of 1.1e3,
+    // d_w = −0.477 at every λ up to 1e33, all 25 steps rejected, on every update. A component with P̄_ii = 0 (a null latent) adds
+    // nothing (it has no prior pull to damp).
+    for (int i = 0; i < nd; ++i) Wl(i, i) += lambda * (W(i, i) + (P_bar(i, i) > 0.0 ? 1.0 / P_bar(i, i) : 0.0));
     const MatD A = MatD::Identity() + P_bar * Wl;
     DampedStep<N, K> s;
     s.delta = A.partialPivLu().solve(P_bar * G - (x_tilde - x_bar));
