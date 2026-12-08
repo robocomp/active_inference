@@ -191,6 +191,56 @@ static void part1_round1()
     }
 }
 
+// Round 2 (re-review N1): two REAL chairs, each fitted WHOLE (0.483 m, the class footprint, σ 3 cm), standing 0.50 and 0.60 m apart
+// as chairs round a table do. Both seen in the latest look, and neither seen: TWO, always.
+static void part1_round2()
+{
+    for (const float sep : {0.50f, 0.60f})
+    {
+        const TestInst A = inst(0.0f, 0.0f, 0.483f, 0.483f, 0.0f, 0.03f, 60), B = inst(sep, 0.0f, 0.483f, 0.483f, 0.0f, 0.03f, 60);
+        char what[96];
+        std::snprintf(what, sizeof what, "1j two whole chairs %.2f m apart, both seen", sep);
+        CHECK(merges(A, B, {{0.01f, 0.01f}, {sep - 0.01f, -0.01f}}, what) == 0);
+        std::snprintf(what, sizeof what, "1k two whole chairs %.2f m apart, none seen", sep);
+        CHECK(merges(A, B, {}, what) == 0);
+    }
+}
+
+// Round 2: P_D sweep (the flagged ½): every decision above holds for P_D in 0.2 … 0.9.
+static void pd_sweep()
+{
+    struct Case { const char* name; TestInst a, b; std::vector<Eigen::Vector2f> d; trk::CoreParams p; float area; bool one; };
+    const std::vector<Case> cs{
+        {"1a", inst(0.0f, 0.0f, 0.486f, 0.400f, 0.0f, 0.02f, 60), inst(0.70f, 0.0f, 1.092f, 0.518f, 0.0f, 0.30f, 5),
+         {{0.02f, 0.01f}, {0.90f, 0.03f}}, chair_params(), kRoom1Area, false},
+        {"1e", inst(0.0f, 0.0f, 0.486f, 0.400f, 0.0f, 0.05f, 60), inst(0.25f, 0.05f, 0.483f, 0.483f, 0.3f, 0.11f, 5),
+         {{0.0f, 0.0f}, {0.22f, 0.05f}}, chair_params(), kRoom1Area, true},
+        {"1g", inst(-0.15f, 0.0f, 0.30f, 0.40f, 0.0f, 0.03f, 60), inst(0.15f, 0.0f, 0.30f, 0.40f, 0.0f, 0.03f, 20),
+         {{0.0f, 0.02f}}, chair_params(), kRoom1Area, true},
+        {"1h", inst(0.0f, -0.5f, 1.75f, 1.0f, 0.0f, 0.05f, 60, 0.09f), inst(0.0f, 0.5f, 1.75f, 1.0f, 0.0f, 0.05f, 20, 0.09f),
+         {{0.02f, -0.55f}, {-0.03f, 0.52f}}, bed_params(), 31.8f, true},
+        {"1i", inst(-0.25f, 0.0f, 0.45f, 0.5f, 0.0f, 0.05f, 60, 0.09f), inst(0.25f, 0.0f, 0.45f, 0.5f, 0.0f, 0.05f, 20, 0.09f),
+         {{0.05f, 0.0f}}, hood_params(), kRoom1Area, true},
+        {"1j.50", inst(0.0f, 0.0f, 0.483f, 0.483f, 0.0f, 0.03f, 60), inst(0.50f, 0.0f, 0.483f, 0.483f, 0.0f, 0.03f, 60),
+         {{0.01f, 0.01f}, {0.49f, -0.01f}}, chair_params(), kRoom1Area, false},
+        {"1k.50", inst(0.0f, 0.0f, 0.483f, 0.483f, 0.0f, 0.03f, 60), inst(0.50f, 0.0f, 0.483f, 0.483f, 0.0f, 0.03f, 60),
+         {}, chair_params(), kRoom1Area, false}};
+    for (const auto& c : cs)
+    {
+        double lo = 1e9, hi = -1e9; int held = 0, n = 0;
+        for (const float pd : {0.2f, 0.35f, 0.5f, 0.7f, 0.9f})
+        {
+            auto m = trk::merge_model(c.p, c.area);
+            m.p_d = pd;
+            const auto o = rc::one_or_two(trk::merge_track(c.a, c.p), trk::merge_track(c.b, c.p), c.d, m);
+            held += (o.log_odds > 0.0) == c.one; ++n;
+            lo = std::min(lo, o.log_odds); hi = std::max(hi, o.log_odds);
+        }
+        std::printf("P_D sweep %-6s (%s): held %d/%d, log odds [%+.2f, %+.2f]\n", c.name, c.one ? "one" : "two", held, n, lo, hi);
+        CHECK(held == n);
+    }
+}
+
 // Round 1 (review I1): 1a and 1e must hold across the MEASURED clutter range, not at one value: λ_fa over every class's measured
 // residual rate (mask_pd_by_visibility.csv, k = 1 … 141 per 1933 frames) and the area in view from 5 m² to the whole room.
 static void kappa_sweep()
@@ -323,6 +373,8 @@ int main()
 {
     part1();
     part1_round1();
+    part1_round2();
+    pd_sweep();
     kappa_sweep();
     {   // cost per pair (review minor: the disc integral was ~250 µs)
         const auto p = chair_params();
