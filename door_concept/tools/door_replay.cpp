@@ -70,6 +70,7 @@
 #include "../src/core/door_core.h"
 #include "../src/door_config_fields.h"
 #include "../src/door_config_retired.h"   // the agent refuses these keys; the replay says so (see main)
+#include "../src/door_permanence.h"       // DU1: the door permanence hyperprior, as the agent loads it
 #include "../src/door_identity_table.h"
 #include "../src/door_dof.h"            // the live consumers' DOF table (dashboard, NBV adequacy)
 #include "../src/door_approach_pose.h"  // Task E: the approach offer's price (--look)
@@ -583,7 +584,7 @@ int main(int argc, char** argv)
     bool look_log = false, ablate_hull = false;   // Task E: --look prints the look-vs-approach prices; --ablate-hull-midpoint reproduces the collapse
     bool core_stdout = false;
     bool room_from_tape = false;   // PF3: no decision log on the tape run — follow `current` from the inputs
-    std::string timing_path, restores_path;
+    std::string timing_path, restores_path, recess_path;
     bool seed_walls = true;   // --no-seeds: do not replay the agent's wall seeding (step_wall_hypotheses) under Existence.OneModel
     std::map<std::string, rc::door::hlook::LookCache> hl_caches;   // --hlook: per question, as the agent keeps them
     std::vector<double> hl_cold_ms, hl_warm_ms;                    // best_look time on a table miss / on a reuse
@@ -616,7 +617,8 @@ int main(int argc, char** argv)
         else if (a == "--no-seeds") seed_walls = false;
         else if (a == "--room-from-tape") room_from_tape = true;
         else if (a == "--restores" and i + 1 < argc) restores_path = argv[++i];
-        else if (a == "--timing" and i + 1 < argc) timing_path = argv[++i];   // PF3: cycle, step ms, live doors, candidates per stepped cycle
+        else if (a == "--timing" and i + 1 < argc) timing_path = argv[++i];
+        else if (a == "--recess" and i + 1 < argc) recess_path = argv[++i];   // DU1: cycle, door, recess_sd, std_s/w/h, field cells per live door   // PF3: cycle, step ms, live doors, candidates per stepped cycle
         else if (a == "--stdout") core_stdout = true;   // Task 8: echo the core's stdout lines (existence / candidate readouts)
         else if (a == "--recess-prior-std" and i + 1 < argc)
         {   // a SENSITIVITY probe (Task 5b): the leaf-plane depth's prior σ, overriding the recorded config
@@ -649,6 +651,8 @@ int main(int argc, char** argv)
                    rc::retired_door_keys_message(stale));
     int cfg_errors = 0;
     DoorCoreConfig cfg{config_from(eff, cfg_errors)};
+    try { rc::door::apply_door_permanence(cfg.door, "../common/concept_manifest/door.concept.toml"); }   // run from door_concept/
+    catch (const std::exception& e) { std::println("door permanence: {}", e.what()); return 2; }
     if (recess_prior_std > -1.5f)
     {
         cfg.door.door_recess_prior_std = recess_prior_std;
@@ -728,6 +732,12 @@ int main(int argc, char** argv)
     std::vector<double> step_ms;
     std::ofstream timing_out;
     if (not timing_path.empty()) { timing_out.open(timing_path); timing_out.imbue(std::locale::classic()); }
+    std::ofstream recess_out;
+    if (not recess_path.empty())
+    {
+        recess_out.open(recess_path); recess_out.imbue(std::locale::classic());
+        recess_out << "cycle,door,recess,recess_sd,std_s,std_w,std_h,field_cells,field_dn,field_leaf_sd,field_wall_sd,step_ms,p_moved,omega_s,omega_d\n";
+    }
     while (true)
     {
         auto in = read_input(f, version);
@@ -784,6 +794,18 @@ int main(int argc, char** argv)
                 timing_out << ' ' << (in->bpearl.has_value() ? static_cast<long>(in->bpearl->pts_room.size()) : -1L);
                 timing_out << '\n';
             }
+            if (recess_out.is_open())
+                for (const auto& [id, st] : world.fit_states())
+                {
+                    if (st == nullptr or not st->ai2_initialized) continue;
+                    const auto& S = st->ai2_belief.covariance_full();
+                    const auto sd = [&](int i) { return std::sqrt(std::max(0.0f, S(i, i))); };
+                    recess_out << in->cycle << ',' << st->node_name << ',' << st->ai2_belief.recess() << ',' << sd(3) << ','
+                               << sd(0) << ',' << sd(1) << ',' << sd(2) << ',' << st->dbg_field_cells << ',' << st->dbg_field_dn << ','
+                               << st->dbg_field_leaf_sd << ',' << st->dbg_field_wall_sd << ',' << ms << ','
+                               << st->ai2_belief.last_jump_p() << ',' << st->ai2_belief.log_volatility()(0) << ','
+                               << st->ai2_belief.log_volatility()(3) << '\n';
+                }
             core.reset_profile();   // per step, as the agent does
             ++stepped;
             // ★THE AGENT-SIDE PRODUCER THE CORE REACTS TO: a promoted room's walls are its door slots (SpecificWorker::step_wall_hypotheses,

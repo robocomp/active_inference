@@ -481,14 +481,58 @@ Eigen::Matrix<float, 4, 1> DoorBelief::prior_cov_diag() const
             sd_d * sd_d).finished();
 }
 
-// d: no process noise — a doorway's leaf does not move in its wall (the same statement process_std_s = 0 makes for s).
+// ─── DU1: the inferred process noise (common/ai_belief/volatility.h) ────────────────────────────────────────────────────
+// M per DOF: s by the manifest's move scale; w, h and d by their class prior (a rebuilt doorway is a different door in the slot).
+rc::ai::volatility::Hyperprior<4> DoorBelief::hyperprior() const
+{
+    const double sd_d = std::max(1e-4, double(params_.recess_prior_std));
+    const Eigen::Vector4d M(double(params_.move_scale_m) * params_.move_scale_m, double(params_.prior_w_std) * params_.prior_w_std,
+                            double(params_.prior_h_std) * params_.prior_h_std, sd_d * sd_d);
+    auto h = rc::ai::volatility::Hyperprior<4>::from_rate(M, params_.move_rate_per_day, params_.predict_period_s);
+    h.sigma_omega = params_.volatility_sigma;
+    h.memory = params_.volatility_memory;
+    return h;
+}
+
+// Q over the interval the next predict integrates: k periods of the inferred per-period Q (e^ω; q₀ until the first update the
+// volatility learns from). No constant Q anywhere (CONCEPT_AGENT_LIFECYCLE.md §4.1).
 Eigen::Matrix<float, 4, 1> DoorBelief::process_noise_diag() const
 {
-    return (Eigen::Matrix<float, 4, 1>() <<
-            params_.process_std_s * params_.process_std_s,
-            params_.process_std_w * params_.process_std_w,
-            params_.process_std_h * params_.process_std_h,
-            0.0f).finished();
+    return pending_steps() * process_noise_step();
+}
+
+void DoorBelief::finish_update(const Eigen::Matrix<float, 4, 1>& x0, const Eigen::Matrix<float, 4, 4>& Sp)
+{
+    steps_since_update_ += pending_steps();
+    pending_k_ = std::numeric_limits<float>::quiet_NaN();
+    // the GN-Laplace update's data, recovered from its prior and posterior (a Laplace update only adds information)
+    const auto [L, eta] = rc::ai::volatility::data_factor<4>(x0.cast<double>(), Sp.cast<double>(), state_.vec().cast<double>(),
+                                                             Sigma_.cast<double>());
+    finish_measurement(x0, Sp, L, eta);
+}
+
+void DoorBelief::finish_measurement(const Eigen::Matrix<float, 4, 1>& x0, const Eigen::Matrix<float, 4, 4>& Sp,
+                                    const Eigen::Matrix4d& L, const Eigen::Vector4d& eta)
+{
+    if (had_posterior_ and Sigma_.allFinite() and state_.vec().allFinite() and L.allFinite() and eta.allFinite())
+    {
+        const Eigen::Vector4d xp = x0.cast<double>(), xq = state_.vec().cast<double>();
+        const Eigen::Matrix4d Pp = Sp.cast<double>(), Sq = Sigma_.cast<double>();
+        const auto r = rc::ai::volatility::learn<4>(vol_, vol_window_, hyperprior(), steps_since_update_, xp, Pp, xq, Sq, L, eta);
+        steps_since_update_ = 0.0;
+        // the belief is the mixture of "stayed" (the update's own posterior) and every "moved since j" posterior; with a vanishing
+        // P(moved) this is the update's posterior unchanged
+        if (r.mean.allFinite() and r.cov.allFinite())
+        {
+            DoorBeliefState st = DoorBeliefState::from_vec(r.mean.cast<float>());
+            apply_constraints(st);
+            state_ = st;
+            Sigma_ = r.cov.cast<float>();
+        }
+    }
+    else if (not had_posterior_)
+        steps_since_update_ = 0.0;   // the first update's interval is the seed's, not a motion interval
+    had_posterior_ = true;
 }
 
 Eigen::Matrix<float, 4, 1> DoorBelief::common_mode_inv_diag(const DoorFrame& frame) const
@@ -1085,6 +1129,8 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
         dn = 2 * k + 1;
     }
     const int NN = dn * ln;
+    out.n_cells = NN;
+    out.depth_n = dn;
 
     const door::Aperture ap0 = aperture_at(state_);
     const Eigen::Vector2f n2 = ap0.across_u();

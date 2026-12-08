@@ -68,9 +68,9 @@ int main()
                           "Existence.OutOfRoomGain", "Existence.ShortGain", "Existence.MinHeightConf", "Existence.ReacquireRadiusM",
                           "Existence.GhostMax", "Existence.CentralRegionFrac", "Existence.SensorSigmaM", "Existence.RoomPrior",
                           "Existence.RoomMarginM", "Existence.MinHeightPrior", "Existence.MinHeightM", "Existence.DetectionProb", "Existence.ClutterProb",
-                          "Tracker.BirthFrames"})
+                          "Tracker.BirthFrames", "DoorModel.AI2ProcessStdM", "DoorModel.AI2ProcessStdYaw", "DoorModel.AI2ProcessStdSize"})
         CHECK(std::ranges::contains(rc::kRetiredDoorKeys, std::string_view(k)));
-    CHECK(rc::kRetiredDoorKeys.size() == 18);
+    CHECK(rc::kRetiredDoorKeys.size() == 21);   // + DU1's three constant-Q keys
     // a file with a retired key among live ones lists exactly the retired one(s), in the table's order
     {
         std::istringstream in("[Existence]\nRemoveFrames = 15\nMaxRoomS = 300\nGhostMax = 8\n");

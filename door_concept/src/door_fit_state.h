@@ -114,6 +114,10 @@ struct DoorFitState
     float dbg_phi_ninf = 0.0f;
     float dbg_phi_beta = 1.0f;
     float dbg_phi_lat  = 0.0f;
+    // DU1 diagnostic: the phi field's last nuisance grid (cells, depth cells) and the two σ that size it (leaf depth = recess_sd,
+    // the wall's own offset σ). Read by tools/door_replay --recess; nothing in the agent consumes them.
+    int   dbg_field_cells = 0, dbg_field_dn = 0;
+    float dbg_field_leaf_sd = 0.0f, dbg_field_wall_sd = 0.0f;
     bool  phi_measured = false;     // did any channel contribute a likelihood this cycle?
     // try96 (door_opening_edges.h): the LiDAR's along-wall evidence for s — the scan registered to the wall, the opening's
     // through-span, and the registration offset b that frames of one stretch SHARE (carried here, with its clock). The

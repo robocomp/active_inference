@@ -221,12 +221,14 @@ struct DoorConfig
     float ai2_clutter_scale_m    = 0.12f;
     float ai2_clutter_structure_gain = 1.0f;  // density-aware clutter: shrink the clutter prior for seat-coplanar points (closes the escape valve → fixes seat_d collapse + its overconfidence). 0 → flat clutter
     float ai2_prior_size_std     = 0.15f;
-    float ai2_process_std_m      = 0.005f;
-    float ai2_process_std_yaw    = 0.01f;
-    float ai2_process_std_size   = 0.0005f;  // rigid size DOFs ≪ pose (Tier-1: kills the vertical random walk)
-    // Stale-belief aging (measurement-age → covariance). Nominal mask-stream period (s): with >0, when a door
-    // is unseen Σ inflates by Q·(dt/this) on the agent's own clock (rc::ai::inflate_for_age) so a dead feed reads
-    // downstream as growing uncertainty. <=0 DISABLES it → freeze-on-stale (historic). Mirrors table_concept.
+    // DU1: NO constant process noise (AI2ProcessStdM / Yaw / Size retired: door_config_retired.h). The door's Q is inferred
+    // around its class PERMANENCE prior, door.concept.toml [prior.permanence] (door_permanence.h loads it into these two):
+    float door_move_rate_per_day = 5.5e-5f;   // moves per day (= DoorBeliefParams' default; the manifest is the source)
+    float door_move_scale_m      = 0.5f;      // a move's step σ along the wall (m)
+    std::string door_permanence_source;       // the manifest's `source` (empty: not loaded, the compiled-in defaults ran)
+    // The predict period T₀ (s) an elapsed time is counted in for the inferred Q. Σ ages on the agent's own clock EVERY cycle a
+    // door is unseen (DU1: the old <=0 "freeze on stale" switch is gone — with the inferred Q a tracked door keeps the
+    // precision it earned, so ageing is honest and cheap). <=0 ⇒ the belief's 0.1 s (the countable classes' 10 Hz).
     float ai2_age_nominal_dt_s   = 0.0f;
     float ai2_floor_z            = 0.0f;     // room-frame floor; cz pinned here (Tier-1: removes cz gauge freedom)
     float ai2_floor_std          = 0.03f;    // floor-height uncertainty (m) → common-mode z

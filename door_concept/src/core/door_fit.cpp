@@ -191,10 +191,10 @@ rc::DoorBeliefParams DoorFit::make_belief_params() const
     p.floor_z            = cfg_.ai2_floor_z;
     p.floor_std          = cfg_.ai2_floor_std;
     p.thickness          = cfg_.door_thickness_m;
-    // s tracks localisation jitter (ai2_process_std_m); w,h are rigid size DOFs (ai2_process_std_size).
-    p.process_std_s      = cfg_.ai2_process_std_m;
-    p.process_std_w      = cfg_.ai2_process_std_size;
-    p.process_std_h      = cfg_.ai2_process_std_size;
+    // DU1: no constant process noise — Q is inferred around the door's permanence prior (door.concept.toml, door_permanence.h).
+    p.move_rate_per_day  = cfg_.door_move_rate_per_day;
+    p.move_scale_m       = cfg_.door_move_scale_m;
+    if (cfg_.ai2_age_nominal_dt_s > 0.0f) p.predict_period_s = cfg_.ai2_age_nominal_dt_s;
     p.common_mode_s_std  = cfg_.ai2_common_mode_pos_std;
     p.common_mode_wh_std = cfg_.ai2_common_mode_size_std;
     // Strong panel priors (w,h) + broad along-wall offset prior (s). tpl_{w,h} = the fixed non-drifting
@@ -861,13 +861,14 @@ float DoorFit::run_inference(rc::DoorFitState& inst, const DoorObservation& obse
 
     const auto now = now_;   // ★the cycle's clock (door_fit.h): was steady_clock::now(), read here mid-cycle
 
-    if (not observation.has_fresh_data)   // stale: age (Σ grows on the agent clock) unless AI2AgeNominalDtS<=0 (freeze)
+    // DU1: the time since the belief's last predict, integrated by the next predict on the INFERRED Q (k = dt / T₀ periods).
+    // Unknown (the instance's first touch) ⇒ one period.
+    const float dt_touch = inst.last_belief_touch.time_since_epoch().count() != 0
+                         ? std::chrono::duration<float>(now - inst.last_belief_touch).count() : -1.0f;
+    if (not observation.has_fresh_data)   // stale: age on the agent clock (DU1: always — the inferred Q, not a freeze switch)
     {
-        if (cfg_.ai2_age_nominal_dt_s > 0.0f and inst.last_belief_touch.time_since_epoch().count() != 0)
-        {
-            const float dt = std::chrono::duration<float>(now - inst.last_belief_touch).count();
-            inst.ai2_belief.inflate_for_age(dt, cfg_.ai2_age_nominal_dt_s);
-        }
+        if (dt_touch >= 0.0f)
+            inst.ai2_belief.inflate_for_age(dt_touch, cfg_.ai2_age_nominal_dt_s);
         inst.last_belief_touch = now;
         inst.dbg_gate_fresh = false;   // no mask reached the fit ⇒ the gate flags below are STALE this cycle
         // ★THE LEAF ANGLE IS A LIDAR QUANTITY; A MISSING CAMERA MASK MUST NOT FREEZE IT (2026-10-12).
@@ -881,7 +882,8 @@ float DoorFit::run_inference(rc::DoorFitState& inst, const DoorObservation& obse
         compute_projected_roi(inst);
         return inst.dbg_energy;   // HOLD last FE — an aged cycle took no measurement (no new energy)
     }
-    // Fresh path: update()/predict() below carry their own one-step Q, so just reset the age clock here.
+    // Fresh path: update()/predict() below integrate the inferred Q over the time since the last touch (DU1).
+    inst.ai2_belief.elapse(dt_touch);
     inst.last_belief_touch = now;
 
     // Static range weighting + ego-motion downweight (mirror table): a far / moving view widens the
@@ -1007,7 +1009,7 @@ float DoorFit::run_inference(rc::DoorFitState& inst, const DoorObservation& obse
         if (share_offset)
             frame.chain_cov_s = mot_pos_var;   // (b is ALONG the wall only: the across common mode keeps the chain)
         // ★NO FREEZE SWITCH HERE. What used to gate this update is now stated in the generative model
-        // instead: the aperture's along-wall process noise is ZERO (door_belief.h process_std_s), so its
+        // instead: the aperture carries no constant process noise (DU1: Q inferred around its permanence, door_belief.h), so its
         // precision grows with evidence and its mean stops being dragged by a swinging leaf without any
         // moment at which the code changes behaviour. A boolean freeze also had a defect this does not:
         // it keyed on model_stable, whose convergence test INCLUDES phi, so the aperture unfroze exactly
@@ -1428,12 +1430,17 @@ void DoorFit::estimate_phi(rc::DoorFitState& inst)
                          : (nz.depth_hi - nz.depth_lo) / std::sqrt(12.0f);
     }
     std::vector<std::pair<float, float>> ll_this, ll_other, ll_swing, ll_both;
+    inst.dbg_field_cells = 0; inst.dbg_field_dn = 0;   // DU1 diagnostic: this cycle's grid (0 = the field was not scored)
     if (not rays.endpoints.empty())
     {
         auto fr = field_belief.phi_field_loglik(rays, PHI_MIN, PHI_MAX, NSTEP, nz);
         inst.dbg_phi_ninf  = fr.n_inf;
         inst.dbg_phi_beta  = fr.beta;
         inst.dbg_phi_lat   = fr.lat_map;
+        inst.dbg_field_cells   = fr.n_cells;
+        inst.dbg_field_dn      = fr.depth_n;
+        inst.dbg_field_leaf_sd = nz.leaf_depth_sd;
+        inst.dbg_field_wall_sd = nz.wall_depth_sd;
         // ★try96: the field's slide marginal is NO LONGER fused into s. Task 15 fused it every cycle as an independent
         //   measurement in the room frame; under a 30-s localisation error the frames of that stretch, sharing ONE pose
         //   error, were counted as hundreds of observations and dragged the aperture 1.1 m along its wall (and, past

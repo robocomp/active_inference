@@ -61,10 +61,9 @@ AI2ClutterFrac = 0.10
 AI2ClutterScaleM = 0.12
 AI2ClutterStructureGain = 1.0    # density-aware clutter: shrink the clutter prior for seat-coplanar points (closes the escape valve → seat_d recovers with honest Σ). 0 = flat clutter
 AI2PriorSizeStd = 0.15
-AI2ProcessStdM = 0.005
-AI2ProcessStdYaw = 0.01
-AI2ProcessStdSize = 0.0005       # process noise for RIGID size DOFs (≪ pose; furniture shape doesn't drift)
-AI2AgeNominalDtS = 0.0           # stale-belief aging: mask nominal period (s). >0 ⇒ Σ inflates by Q·(dt/this) while unseen (measurement-age→covariance); 0 = freeze on stale. Try 0.1.
+# DU1: no constant process noise (AI2ProcessStdM / Yaw / Size retired — the agent refuses them). Q is inferred around
+# door.concept.toml [prior.permanence]; an unseen door ages every cycle on the inferred Q.
+AI2AgeNominalDtS = 0.0           # predict period T0 (s) an elapsed time is counted in for the inferred Q; <=0 => 0.1 s
 AI2FloorZ = 0.0                  # room-frame floor plane; cz is PINNED here (shared, view-independent)
 AI2FloorStd = 0.03               # floor-height uncertainty (m) → common-mode z
 AI2SeatAnchorStd = 0.04          # seat-layer height-anchor obs noise (m); 0 disables. Pins seat_h to the dense seat layer (gauge fix)

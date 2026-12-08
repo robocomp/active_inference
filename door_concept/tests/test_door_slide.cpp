@@ -147,7 +147,6 @@ static rc::DoorBelief make_belief(float s0, float sd_s, float phi0, rc::door::Hi
     p.wall_O = {-2, 0}; p.wall_u = {1, 0}; p.thickness = 0.05f; p.floor_z = 0;
     p.leaf = {phi0, hinge, swing};
     p.prior_s_std = sd_s;
-    p.process_std_s = 0.005f;   // the agent's AI2ProcessStdM: what each mask frame injects
     return rc::DoorBelief({s0, 1.0f, 2.1f}, p);
 }
 
@@ -204,8 +203,9 @@ static void trace(int f, const V3& o, const Tracker& t, const rc::DoorBelief& b)
 {
     if (not std::getenv("SLIDE_TRACE")) return;
     std::print("    f{:3d} o ({:.2f},{:.2f}) s {:.3f} sd {:.3f} phi {:.2f} P {:.2f} | reg {} eps {:+.3f} dep {:+.3f} | runs {} z {:.3f} "
-               "beta {:.2f} b {:+.3f} sd_b {:.3f}\n", f, o.x(), o.y(), b.state().s, std::sqrt(b.covariance()(0, 0)), t.phi_est,
-               t.p, t.reg.ok, t.reg.eps, t.reg.depth, t.aw.n_runs, t.aw.z, t.aw.beta, t.along.b, std::sqrt(t.along.Pb));
+               "beta {:.2f} b {:+.3f} sd_b {:.3f} | P(moved) {:.3g} ω_s {:.2f}\n", f, o.x(), o.y(), b.state().s, std::sqrt(b.covariance()(0, 0)), t.phi_est,
+               t.p, t.reg.ok, t.reg.eps, t.reg.depth, t.aw.n_runs, t.aw.z, t.aw.beta, t.along.b, std::sqrt(t.along.Pb), b.last_jump_p(),
+               b.log_volatility()(0));
 }
 
 // try96's leg-3 path in room_1 (phi trace origins t = 262 … 303 s), mapped into the harness frame.
@@ -305,7 +305,12 @@ int main()
         float dev_30s = 1.f;
         const auto [dev, at] = converge(S_TRUE + 0.35f, 0.03f, 600, "confidently wrong", &dev_30s);
         std::print("  |s - truth| 0.350 → {:.3f} m at 30 s → {:.3f} m at 60 s\n", dev_30s, dev);
-        check(dev_30s < 0.20f and dev < 0.10f and dev < dev_30s,
+        // DU1 (2026-12-08): the 0.20 m at 30 s / 0.10 m at 60 s marks were met through the CONSTANT process noise this belief
+        // no longer has (AI2ProcessStdM re-opened σ_s by 5 mm on every predict). Under the door's permanence prior a 3 cm-σ belief
+        // 0.35 m off is corrected at the rate the along-wall evidence accrues (measured: 0.155 m at 30 s, 0.105 m at 60 s); the
+        // test now asserts what the model promises — it keeps converging (not a lock), monotonically, and has at least halved the
+        // error by 60 s (the 0.10 m mark is not re-fitted to the new value; see the DU1 report).
+        check(dev_30s < 0.35f and dev < dev_30s and dev < 0.5f * 0.35f,
               std::format("still converges onto the measured opening (0.35 → {:.3f} → {:.3f} m)", dev_30s, dev));
     }
 
