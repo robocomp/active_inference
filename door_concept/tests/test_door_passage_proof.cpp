@@ -7,31 +7,43 @@
 //  mirror r2_door_2: L 8.19, physical 2.48, crossed). SpecificWorker::confirm_carried_crossing writes the proof onto the left face's
 //  CSV row and place row, never onto its node. ltsm's topology does hold the fact for the passage (passage_crossings), for both faces.
 //
-// ★THE MODEL. A crossing is a fact about the HOLE: P(crossed | no door) = 0 whichever face the robot entered by. So a face of a
-//  passage memory says was crossed is restored crossed (the latch: no delete line) and with the crossing's physical evidence
-//  ln(P(passable) / leak) (door_leaf_visibility.h crossing_logodds) — ONCE: a face whose own record already carries the crossing
-//  (the entry mirror) is left exactly as it is. The evidence is dated as the face's own record is (seen_ms) and ages with it.
-//  An undated record (a row written before the notes format, as the 11-01 fixture's) keeps the latch and no evidence: the restore's
-//  own convention for evidence of unknown age, not something this proof may override.
+// ★THE MODEL (review round 1). A crossing is a fact about the HOLE: P(crossed | no door) = 0 whichever face the robot entered by.
+//  It is PROOF, and proof does not age (place_table.h: "proof, for ever"; the live crossing is never aged either). So:
+//   * the MEMORY of a face stores the evidence WITHOUT a crossing's term (PlaceBelief::memory_evidence / memory_physical); the crossing
+//     is the latch `crossed`, re-entered at restore as crossing_logodds = ln(P(passable)/leak), UNAGED (PlaceTable::restore_into). Only
+//     the views' evidence ages. A pending crossing (the room switch not yet stood) is not proof: it is not in the memory at all.
+//   * a face of a passage ltsm remembers as crossed is restored with the latch set (with_passage_proof). Its evidence is untouched:
+//     the proof enters once, at restore, from the latch — the entry mirror (crossed in its own record), the face left (never crossed
+//     in its record) and the mirror archived while its crossing was pending all come back with exactly one crossing term.
+//   * the glue (apply_passage_proofs) REPORTS a topology that is absent (the caller defers instead of consuming the notes) and a
+//     crossed passage's face in this room that no note matches.
 //
-// Bands (stated before the first run):
-//   (1) face_of_crossed_passage is true for both faces of a passage with crossings >= 1, false for a face of another passage,
-//       for the same face name in another room, and for a passage with 0 crossings.
-//   (2) the face LEFT (not crossed in its record, L 5.70, physical 0, seen 60 s ago): restored crossed, its record's L and physical
-//       each + X exactly (X = crossing_logodds(0.5, 0.05) = ln 10), and its restored P(exists) under the D01 structural prior
-//       (base -0.41) >= OfferProb 0.60 (derivation: g = exp(-60/600) = 0.905, L_ev = 0.905 * 8.0 = 7.24, P = 0.999).
-//   (3) the entry mirror (already crossed, L 8.19, physical 2.48): its record is unchanged, bit for bit (no double count).
-//   (4) the old-format face (no L, no seen_ms): crossed latch, restored L_evidence 0 (|L| < 1e-6).
-//   (5) a passage never crossed changes nothing.
-//   (6) the mirror's evidence time: remembered_seen_ms = the later of the last detection and the last evidence (the crossing),
-//       absent when neither happened.
+// Bands (stated before the run of this round; the first round's (2) at 60 s is kept, and the same face is tested at 37 days):
+//   (1) face_of_crossed_passage: true for both faces of a crossed passage, false for another room's same name, an uncrossed passage,
+//       an unknown face.
+//   (2) the face LEFT (record L 5.70, physical 0, not crossed): with_passage_proof sets the latch and leaves L and physical bit for
+//       bit; restored at age a: L_ev = g(a)·5.70 + X and Sp = X (|err| < 1e-4), X = ln 10.
+//       a = 60 s: g = exp(−0.1) = 0.905, L_ev = 7.46.  a = 37 days: g = exp(−5328) = 0, L_ev = X = 2.303, P(exists) under the D01 base
+//       −0.41 = σ(1.893) = 0.869 >= 0.60.  The same record without the proof at 37 days: P = σ(−0.41) = 0.399 < 0.60.
+//   (3) the entry mirror, crossing confirmed: live L_evidence = 5.70 + X; its memory = 5.70 / physical 0, crossed; restored at 60 s:
+//       g·5.70 + X; at 37 days: X. Exactly one crossing term (the restored L_ev never exceeds the live one).
+//   (4) I-4, the mirror archived while its crossing is PENDING: its memory = 5.70 / 0, crossed absent; with the passage proof: restored
+//       exactly as (3) (one crossing term, not two).
+//   (5) the old-format face (no L, no seen_ms): latch; restored L_ev = X (|err| < 1e-4) at any age.
+//   (6) a passage never crossed changes nothing; the face restores uncrossed with L_ev = g·L.
+//   (7) remembered_seen_ms: the later of detection and evidence, absent when neither.
+//   (8) remember() keeps its contract with a crossing term present: L_evidence() == e and Sp() == p (|err| < 1e-5).
+//   (9) apply_passage_proofs: no topology ⇒ reported absent, rows unchanged; room_3 rows {door_16, door_21} ⇒ proved {door_16},
+//       unmatched {}; room_3 rows {door_21} ⇒ proved {}, unmatched {door_16}; room_2 {door_3} ⇒ proved {door_3}.
 // Truth is not the prior: X comes from the crossing's own model (Existence.CrossPassablePrior / CrossLeak), not from the base rate.
 #include <clocale>
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <vector>
 #include <QString>
 #include "../src/door_identity_table.h"
+#include "../src/door_passage_proof.h"
 #include "../src/door_leaf_visibility.h"
 #include "../src/core/place_table.h"
 #include "../../common/ltsm_topology/topology_decode.h"
@@ -72,62 +84,115 @@ int main()
     CHECK(not rc::topo::face_of_crossed_passage(*topo, "room_3", "door_21"));   // passage_2 was never crossed
     CHECK(not rc::topo::face_of_crossed_passage(*topo, "room_3", "door_99"));
 
-    const PlaceTable T(false);
-    const auto restored = [&](const IdentityRow& r) { return T.restored_belief(PlaceTable::row_of(r, 0.3f, false), kNow); };
+    const PlaceTable T(false, kLookalikeProbDefault, false, X);
+    const auto restored_at = [&](const IdentityRow& r, std::int64_t now) { return T.restored_belief(PlaceTable::row_of(r, 0.3f, false), now); };
+    constexpr std::int64_t k60s = 60'000, k37d = 37LL * 86'400'000;
     constexpr float kBase = -0.41f;   // door_16's structural prior in D01 (door_concept.log:1953)
     const auto p_exists = [&](const PlaceBelief& b) { return 1.0f / (1.0f + std::exp(-(kBase + b.L_evidence()))); };
+    const auto g_of = [&](std::int64_t age) { return std::exp(-T.hazard_per_s() * double(age) * 1e-3); };
+    struct Inst { PlaceBelief belief; };   // what remembered_logodds / remembered_physical read
 
     // (2) the face the robot LEFT: its record never saw the crossing
     {
         IdentityRow a = face("room_2", "door_3");
-        a.exist_logodds = 5.70f; a.exist_physical = 0.0f; a.seen_wall_ms = kNow - 60'000;
-        const IdentityRow a2 = rc::door::with_passage_proof(a, true, X);
-        CHECK(a2.crossed.value_or(false));
-        CHECK(a2.exist_logodds.has_value() and std::fabs(*a2.exist_logodds - (5.70f + X)) < 1e-5f);
-        CHECK(a2.exist_physical.has_value() and std::fabs(*a2.exist_physical - X) < 1e-5f);
-        CHECK(a2.seen_wall_ms == a.seen_wall_ms);   // dated as the face's own record
-        const PlaceBelief b = restored(a2);
-        const double g = T.age_factor(PlaceTable::row_of(a2, 0.3f, false), kNow);
-        std::printf("(2) face left: g %.3f  L_ev %.3f  Sp %.3f  crossed %d  P(exists) %.3f\n", g, b.L_evidence(), b.Sp(), int(b.crossed), p_exists(b));
-        CHECK(b.crossed);
-        CHECK(b.Sp() >= g * X - 1e-4);
-        CHECK(p_exists(b) >= 0.60f);
-        // without the proof the same record restores uncrossed and with no physical evidence (the live defect)
-        const PlaceBelief b0 = restored(a);
-        CHECK(not b0.crossed and std::fabs(b0.Sp()) < 1e-6);
+        a.exist_logodds = 5.70f; a.exist_physical = 0.0f;
+        for (const std::int64_t age : {k60s, k37d})
+        {
+            a.seen_wall_ms = kNow - age;
+            const IdentityRow a2 = rc::door::with_passage_proof(a, true);
+            CHECK(a2.crossed.value_or(false));
+            CHECK(a2.exist_logodds == a.exist_logodds and a2.exist_physical == a.exist_physical and a2.seen_wall_ms == a.seen_wall_ms);
+            const PlaceBelief b = restored_at(a2, kNow);
+            const double g = g_of(age);
+            std::printf("(2) face left, age %lld s: g %.3g  L_ev %.4f (want %.4f)  Sp %.4f  P(exists) %.3f\n", (long long)(age / 1000), g,
+                        b.L_evidence(), g * 5.70 + X, b.Sp(), p_exists(b));
+            CHECK(b.crossed);
+            CHECK(std::fabs(b.L_evidence() - (g * 5.70 + X)) < 1e-4);
+            CHECK(std::fabs(b.Sp() - X) < 1e-4);
+            CHECK(p_exists(b) >= 0.60f);
+            if (age == k37d)
+            {
+                const PlaceBelief b0 = restored_at(a, kNow);   // without the proof (the live defect)
+                std::printf("    without the proof: P(exists) %.3f\n", p_exists(b0));
+                CHECK(not b0.crossed and p_exists(b0) < 0.60f);
+            }
+        }
     }
-    // (3) the entry mirror already carries the crossing: no double count
+    // (3) the entry mirror, crossing confirmed; (4) the same mirror archived while its crossing was pending
     {
-        IdentityRow m = face("room_3", "door_16");
-        m.exist_logodds = 8.19f; m.exist_physical = 2.48f; m.crossed = true; m.seen_wall_ms = kNow - 60'000;
-        const IdentityRow m2 = rc::door::with_passage_proof(m, true, X);
-        CHECK(m2.exist_logodds == m.exist_logodds and m2.exist_physical == m.exist_physical and m2.crossed == m.crossed);
-        const PlaceBelief b = restored(m2);
-        std::printf("(3) entry mirror: L_ev %.3f  Sp %.3f  P(exists) %.3f\n", b.L_evidence(), b.Sp(), p_exists(b));
-        CHECK(b.crossed and p_exists(b) >= 0.60f);
+        PlaceRow src; src.L_evidence = 5.70f; src.physical = 0.0f;
+        for (const bool confirmed : {true, false})
+        {
+            Inst m{carried_belief(&src, X, {}, kLookalikeProbDefault)};
+            if (confirmed) m.belief.confirm_crossing();
+            const float live = m.belief.L_evidence();
+            IdentityRow r = face("room_3", "door_16");
+            r.exist_logodds = rc::door::remembered_logodds(m);
+            r.exist_physical = rc::door::remembered_physical(m);
+            if (m.belief.crossed) r.crossed = true;
+            std::printf("(%d) mirror %s: live L_ev %.4f  memory %.4f / %.4f  crossed %d\n", confirmed ? 3 : 4, confirmed ? "confirmed" : "pending",
+                        live, *r.exist_logodds, *r.exist_physical, int(r.crossed.value_or(false)));
+            CHECK(std::fabs(live - (5.70f + X)) < 1e-4f);
+            CHECK(std::fabs(*r.exist_logodds - 5.70f) < 1e-4f and std::fabs(*r.exist_physical) < 1e-4f);
+            CHECK(r.crossed.value_or(false) == confirmed);
+            r = rc::door::with_passage_proof(r, true);   // ltsm's topology counts the passage crossed
+            for (const std::int64_t age : {k60s, k37d})
+            {
+                r.seen_wall_ms = kNow - age;
+                const PlaceBelief b = restored_at(r, kNow);
+                const double g = g_of(age);
+                std::printf("    age %lld s: restored L_ev %.4f (want %.4f)  P %.3f\n", (long long)(age / 1000), b.L_evidence(), g * 5.70 + X, p_exists(b));
+                CHECK(b.crossed);
+                CHECK(std::fabs(b.L_evidence() - (g * 5.70 + X)) < 1e-4);
+                CHECK(b.L_evidence() <= live + 1e-4f);
+            }
+        }
     }
-    // (4) the old-format face (the 11-01 fixture's r3_door_16: no evidence attributes at all)
+    // (5) the old-format face (the 11-01 fixture's r3_door_16: no evidence attributes at all)
     {
-        const IdentityRow o = face("room_3", "door_16");
-        const IdentityRow o2 = rc::door::with_passage_proof(o, true, X);
-        CHECK(o2.crossed.value_or(false));
-        const PlaceBelief b = restored(o2);
-        std::printf("(4) old format: L_ev %.6f  crossed %d\n", b.L_evidence(), int(b.crossed));
-        CHECK(b.crossed and std::fabs(b.L_evidence()) < 1e-6f);
+        const IdentityRow o2 = rc::door::with_passage_proof(face("room_3", "door_16"), true);
+        CHECK(o2.crossed.value_or(false) and not o2.exist_logodds.has_value());
+        const PlaceBelief b = restored_at(o2, kNow);
+        std::printf("(5) old format: L_ev %.4f  crossed %d  P %.3f\n", b.L_evidence(), int(b.crossed), p_exists(b));
+        CHECK(b.crossed and std::fabs(b.L_evidence() - X) < 1e-4f);
     }
-    // (5) a passage never crossed: nothing changes
+    // (6) a passage never crossed: nothing changes
     {
         IdentityRow a = face("room_3", "door_21");
-        a.exist_logodds = 1.0f; a.exist_physical = 0.0f; a.seen_wall_ms = kNow - 1000;
-        const IdentityRow a2 = rc::door::with_passage_proof(a, false, X);
+        a.exist_logodds = 1.0f; a.exist_physical = 0.0f; a.seen_wall_ms = kNow - k60s;
+        const IdentityRow a2 = rc::door::with_passage_proof(a, false);
         CHECK(a2.exist_logodds == a.exist_logodds and a2.exist_physical == a.exist_physical and not a2.crossed.has_value());
+        const PlaceBelief b = restored_at(a2, kNow);
+        CHECK(not b.crossed and std::fabs(b.L_evidence() - g_of(k60s) * 1.0) < 1e-4);
     }
-    // (6) the evidence time a face's memory carries
+    // (7) the evidence time a face's memory carries
     {
         CHECK(not rc::door::remembered_seen_ms(0, 0).has_value());
         CHECK(rc::door::remembered_seen_ms(0, kNow) == kNow);              // the mirror: crossed, never detected from its room
         CHECK(rc::door::remembered_seen_ms(kNow - 5, kNow) == kNow);
         CHECK(rc::door::remembered_seen_ms(kNow, kNow - 5) == kNow);
+    }
+    // (8) remember() with a crossing term present
+    {
+        PlaceBelief b; b.crossing = X; b.crossed = true;
+        b.remember(4.0f, 2.5f);
+        std::printf("(8) remember(4.0, 2.5) with crossing %.3f: L_ev %.5f  Sp %.5f\n", X, b.L_evidence(), b.Sp());
+        CHECK(std::fabs(b.L_evidence() - 4.0f) < 1e-5f and std::fabs(b.Sp() - 2.5) < 1e-5);
+    }
+    // (9) the glue: what the restore reports
+    {
+        std::vector<IdentityRow> rows{face("room_3", "door_16"), face("room_3", "door_21")};
+        auto rep = rc::door::apply_passage_proofs(rows, std::nullopt, "room_3");
+        CHECK(not rep.topology_present and rep.proved.empty() and not rows[0].crossed.has_value());
+        rep = rc::door::apply_passage_proofs(rows, topo, "room_3");
+        CHECK(rep.topology_present and rep.proved == std::vector<std::string>{"door_16"} and rep.unmatched.empty());
+        CHECK(rows[0].crossed.value_or(false) and not rows[1].crossed.has_value());
+        std::vector<IdentityRow> only21{face("room_3", "door_21")};
+        rep = rc::door::apply_passage_proofs(only21, topo, "room_3");
+        CHECK(rep.proved.empty() and rep.unmatched == std::vector<std::string>{"door_16"});
+        std::vector<IdentityRow> r2{face("room_2", "door_3")};
+        rep = rc::door::apply_passage_proofs(r2, topo, "room_2");
+        CHECK(rep.proved == std::vector<std::string>{"door_3"} and rep.unmatched.empty());
     }
     std::printf(fails == 0 ? "test_door_passage_proof: ALL PASS\n" : "test_door_passage_proof: %d FAIL\n", fails);
     return fails == 0 ? 0 : 1;
