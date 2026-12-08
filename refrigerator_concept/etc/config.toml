@@ -3,6 +3,7 @@
 [Agent]
 id = 22 # unique across the shared graph (room5 robot6 table7 ctrl8 vox9 bottle10 kinova11 selfcal12 human13 residual14 chair20 cabinet21)
 name = "refrigerator_concept"
+start_minimized = true  # concept windows (DSR viewer + belief strip) start iconified
 
 # --- Single Instance Configuration ---
 # Use this if you only have one graph.

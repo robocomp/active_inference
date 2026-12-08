@@ -57,6 +57,7 @@ struct BuildSpec
     QString strip_label;      // belief-strip heading (usually the plural noun)
     QSize   dashboard_size{1180, 900};   // fallback when no geometry was ever saved
     float   visible_window_s = 60.0f;    // trace length on every panel
+    bool    start_minimized = false;     // [Agent] start_minimized: the strip opens iconified
 };
 
 // The widgets the agent keeps raw pointers to. All null when built with enabled = false.
@@ -180,7 +181,12 @@ inline Widgets build(const BuildSpec& spec, bool enabled)
     // The strip is small ON PURPOSE and its restore is capped — see window_geometry.h.
     restore_window_geometry(w.strip_window, spec.agent, QStringLiteral("BeliefStripWindow"),
                             QSize(520, 210), QSize(900, 420));
-    w.strip_window->show();
+    // ★start_minimized: only the initial window state changes. "details ▸" still
+    // works: it acts on the dashboard window, not on the strip's own state.
+    if (spec.start_minimized)
+        w.strip_window->showMinimized();
+    else
+        w.strip_window->show();
     return w;
 }
 

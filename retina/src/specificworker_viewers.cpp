@@ -573,7 +573,12 @@ void SpecificWorker::setup_custom_viewers()
         // Restore the last geometry; otherwise open at ~half the default window size.
         if (not restore_external_window_geometry(voxel3d_window_, "Voxel3DWindow"))
             voxel3d_window_->resize(450, 360);
-        voxel3d_window_->show();
+        // [Agent] start_minimized: the control panel is the only window retina shows at start (ricoh/ZED
+        // popups start hidden and open from its buttons).
+        if (configLoader.exists("Agent.start_minimized") and configLoader.get<bool>("Agent.start_minimized"))
+            voxel3d_window_->showMinimized();
+        else
+            voxel3d_window_->show();
         qInfo() << __FUNCTION__ << "Voxel3D GL viewer shown in its own window";
     }
 

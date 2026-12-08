@@ -143,6 +143,8 @@ void SpecificWorker::build_dashboard()
         .strip_title  = QStringLiteral("chair_concept — beliefs"),
         .strip_label  = QStringLiteral("chairs"),
         .dashboard_size = QSize(1180, 900),
+        .start_minimized = configLoader.exists("Agent.start_minimized")
+                           and configLoader.get<bool>("Agent.start_minimized"),
     };
     const auto w = rc::dashboard::build(spec, true);
 

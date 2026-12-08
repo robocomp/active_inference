@@ -8,6 +8,7 @@
 # (Was 21, which collided with cabinet_concept — cabinet was never entered in the registry.)
 id = 23
 name = "ring_metaconcept"
+start_minimized = true  # concept windows (DSR viewer + belief strip) start iconified
 
 # --- Single Instance Configuration ---
 # Use this if you only have one graph.

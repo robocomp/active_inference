@@ -3,6 +3,7 @@
 [Agent]
 id = 15 # unique across the shared graph: room=5 robot=6 table=7 controller=8 retina=9 bottle=10 kinova=11 self_calib=12
 name = "door_concept"
+start_minimized = true  # concept windows (DSR viewer + belief strip) start iconified
 
 # --- Single Instance Configuration ---
 # Use this if you only have one graph.

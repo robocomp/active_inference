@@ -910,7 +910,12 @@ void SpecificWorker::initialize()
     }
 
     restore_strip_geometry();
-    strip_window_->show();
+    // [Agent] start_minimized: the strip opens iconified. The only raise()/activateWindow() in this file
+    // are inside the "details" click handler, so nothing re-raises it behind the owner's back.
+    if (configLoader.exists("Agent.start_minimized") and configLoader.get<bool>("Agent.start_minimized"))
+        strip_window_->showMinimized();
+    else
+        strip_window_->show();
 
     // ── WHAT THIS AGENT IS ACTUALLY RUNNING ────────────────────────────────────────────────────
     //

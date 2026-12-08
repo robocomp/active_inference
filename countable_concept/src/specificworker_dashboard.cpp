@@ -178,6 +178,8 @@ void SpecificWorker::build_dashboard()
         .strip_title  = cls_plural + QStringLiteral(" — beliefs"),
         .strip_label  = cls_plural,
         .dashboard_size = QSize(1180, 900),
+        .start_minimized = configLoader.exists("Agent.start_minimized")
+                           and configLoader.get<bool>("Agent.start_minimized"),
     };
     const auto w = rc::dashboard::build(spec, cfg_.show_dashboard);
 

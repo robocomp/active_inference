@@ -3,6 +3,7 @@
 [Agent]
 id = 9
 name = "retina"
+start_minimized = true  # control panel + DSR viewer start iconified
 
 # --- Single Instance Configuration ---
 # Use this if you only have one graph.
