@@ -124,6 +124,107 @@ float sdf(const Eigen::Vector3f& p, float cx, float cy, float H, float w, float 
     return std::min(d, panel_sdf(q, w, h, T));
 }
 
+// The SOLID's SDF only: sdf() without the support regions (a region claims no surface a ray could stop on). For a ray marcher
+// (countable_birth_seed.h), which must not stop inside a region (TB1 round 1, review I3).
+template <class Span>
+float solid_sdf(const Eigen::Vector3f& p, float cx, float cy, float H, float w, float h, float yaw, const Table& T, const Span& span)
+{
+    const Local q = to_local(p, cx, cy, yaw);
+    float d = std::numeric_limits<float>::infinity();
+    if (T.model_uses_parts())
+    {
+        const float z0 = span.z0(H);
+        for (const auto& P : T.parts)
+            if (not P.region) d = std::min(d, part_sdf(q, P, w, h, z0, H, T));
+    }
+    else d = envelope_sdf(q, w, h, H, span);
+    return std::min(d, panel_sdf(q, w, h, T));
+}
+
+// ── TB1 round 1: camera FREE SPACE ───────────────────────────────────────────────────────────────────────────────────────
+// A camera point p seen from o says the segment [o, p) is EMPTY: the camera saw p through it. ray_solid_length is how much of that
+// segment the model's SOLID occupies (the envelope or the solid [[shape.part]] rows, ∪ the panel; a support region is not solid),
+// in metres: 0 when the model lets the camera see p. Per box, the slab-method interval [t0, t1] along the unit ray clipped to
+// [0, |p − o|], summed over the boxes (disjoint for the classes that use it). Continuous in θ, piecewise smooth: its square is a
+// usable Gauss-Newton residual. A point the model puts INSIDE its solid gets the depth along its ray at which it would be hidden —
+// the same misfit the SDF residual measures as a nearest-face distance, so such a point is scored by both (a known overlap: the
+// two agree to zero at the visible surface and nowhere pull apart).
+// Why it is needed (review C1): a top-only slab grown past the seen edge hides nothing a nearest-face SDF can measure — the edge's
+// points then lie inside the slab, ∂sdf/∂(near face) = 0. But the camera also saw the legs and the floor UNDER that edge: rays that
+// a slab over-reaching by δ would cut through, each for a length that grows from 0 as δ passes where the ray crosses the slab's band.
+// The Jacobian (CountableBelief::accumulate_free_space): ACTIVE-SET differences. At the base state each box records which faces
+// bound its interval (entry: a slab face or the camera; exit: a slab face or p) — RaySet — and the differences re-evaluate the SAME
+// faces (ray_solid_length_frozen), smooth in θ. A plain central difference straddles the kink where the entry face switches (top ↔
+// front) for every point within fd_eps of it; measured, those points pinned the UNSEEN extent (dining at H 0.73: σ_h 0.06 at d²
+// 25.8) — information the data do not have.
+struct RayFaces { int box; signed char ke, kx; };   // ke: −1 the camera (t = 0), else 2·axis + (0 min side, 1 max side); kx: −1 p
+using RaySet = std::vector<RayFaces>;
+namespace detail
+{
+inline float ray_box_overlap(const Local& o, const Eigen::Vector3f& u, float rho, float bx, float by, float bz, float hx, float hy,
+                             float hz, int box, RaySet* rec, const RaySet* frozen)
+{
+    const float oo[3] = {o.lx - bx, o.ly - by, o.z - bz}, hh[3] = {hx, hy, hz};
+    const auto plane = [&](int code) { const int k = code / 2; return ((code % 2 ? hh[k] : -hh[k]) - oo[k]) / u[k]; };
+    if (frozen)
+    {
+        for (const auto& f : *frozen)
+            if (f.box == box)
+                return (f.kx < 0 ? rho : plane(f.kx)) - (f.ke < 0 ? 0.0f : plane(f.ke));
+        return 0.0f;
+    }
+    float t0 = 0.0f, t1 = rho;
+    signed char ke = -1, kx = -1;
+    for (int k = 0; k < 3; ++k)
+    {
+        if (u[k] == 0.0f)
+        {
+            if (std::abs(oo[k]) > hh[k]) return 0.0f;
+            continue;
+        }
+        const float a = (-hh[k] - oo[k]) / u[k], b = (hh[k] - oo[k]) / u[k];
+        const bool amin = a < b;
+        if (std::min(a, b) > t0) { t0 = std::min(a, b); ke = static_cast<signed char>(2 * k + (amin ? 0 : 1)); }
+        if (std::max(a, b) < t1) { t1 = std::max(a, b); kx = static_cast<signed char>(2 * k + (amin ? 1 : 0)); }
+    }
+    if (not (t1 > t0)) return 0.0f;
+    if (rec) rec->push_back({box, ke, kx});
+    return t1 - t0;
+}
+}  // namespace detail
+
+// rec: record the active faces (base state); frozen: evaluate on those faces (the Jacobian's differences). Neither: the length.
+template <class Span>
+float ray_solid_length(const Eigen::Vector3f& o, const Eigen::Vector3f& p, float cx, float cy, float H, float w, float h, float yaw,
+                       const Table& T, const Span& span, RaySet* rec = nullptr, const RaySet* frozen = nullptr)
+{
+    const Local lo = to_local(o, cx, cy, yaw), lp = to_local(p, cx, cy, yaw);
+    Eigen::Vector3f u(lp.lx - lo.lx, lp.ly - lo.ly, lp.z - lo.z);
+    const float rho = u.norm();
+    if (not (rho > 0.0f)) return 0.0f;
+    u /= rho;
+    float L = 0.0f;
+    int box = 0;
+    if (T.model_uses_parts())
+    {
+        const float z0 = span.z0(H), dz = H - z0;
+        for (const auto& P : T.parts)
+        {
+            if (P.region) { ++box; continue; }
+            const float za = z0 + T.z0_of(P) * dz, zb = z0 + T.z1_of(P) * dz;
+            L += detail::ray_box_overlap(lo, u, rho, P.x_f * w, P.y_f * h, 0.5f * (za + zb), 0.5f * P.w_f * w, 0.5f * P.h_f * h,
+                                         0.5f * (zb - za), box++, rec, frozen);
+        }
+    }
+    else L += detail::ray_box_overlap(lo, u, rho, 0.0f, 0.0f, span.zc(H), 0.5f * w, 0.5f * h, span.half(H), box++, rec, frozen);
+    if (T.has_panel())
+    {
+        const float tp = std::min(T.panel_t_m, h), hz = 0.5f * T.panel_h_m;
+        L += detail::ray_box_overlap(lo, u, rho, 0.0f, 0.5f * h - 0.5f * tp, hz, 0.5f * w, 0.5f * tp, hz, box++, rec, frozen);
+    }
+    return L;
+}
+
 // ── The beam model's parts ────────────────────────────────────────────────────────────────────────────────────────────────
 // Rows of J: ∂(cx, cy, cz, yaw, hx, hy, hz)/∂θ, θ = (cx, cy, H, w, h, yaw).
 // The envelope: c = (cx, cy, zc), half = (w/2, h/2, hz), (zc, hz) = (H/2, H/2) floor-anchored, (H − e/2, e/2) hanging.

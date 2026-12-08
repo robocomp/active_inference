@@ -112,10 +112,16 @@ int main()
         CHECK(c->size_mixture.size() == 8 and near(c->ai2_depth_unobs_precision, 0.0f));   // 4 types × the w ↔ h swap; depth unpinned
         if (c->shape_proportions.size() == 1)
             CHECK(c->shape_proportions[0].name == "top_under" and near(c->shape_proportions[0].lo, 0.883f) and near(c->shape_proportions[0].hi, 0.975f));
-        // θ.w, θ.h, H: the mixture's moments (tools/tb1_table_size_mixture.py)
-        CHECK(near(c->ai2_prior_footprint_m, 0.9972f) and near(c->ai2_prior_footprint_std, 0.4209f));
-        CHECK(near(c->ai2_prior_depth_m, 0.9972f) and near(c->ai2_prior_depth_std, 0.4209f));
-        CHECK(near(c->ai2_prior_height_m, 0.6628f) and near(c->ai2_prior_height_std, 0.1679f));
+        // θ.w, θ.h, H: the mixture's moments, DERIVED by the loader (round 1, Q5: the config no longer carries them); weights from
+        // household ownership shares per type (round 1, Q2) — tools/tb1_table_size_mixture.py prints the same numbers
+        // (the script's 6-decimal moments; the manifest rows are rounded to 4 decimals, so 1e-4 — a rounding tolerance)
+        const auto near4 = [](float a, float b) { return std::fabs(a - b) < 1e-4f; };
+        CHECK(near4(c->ai2_prior_footprint_m, 0.967115f) and near4(c->ai2_prior_footprint_std, 0.395574f));
+        CHECK(near4(c->ai2_prior_depth_m, 0.967115f) and near4(c->ai2_prior_depth_std, 0.395574f));
+        CHECK(near4(c->ai2_prior_height_m, 0.587299f) and near4(c->ai2_prior_height_std, 0.187216f));
+        double w_coffee = 0.0; for (const auto& m : c->size_mixture) if (std::fabs(m.mean[0] - 0.3834) < 1e-6) w_coffee += m.weight;
+        CHECK(std::abs(w_coffee - 0.925 / 2.125) < 1e-5);   // coffee's ownership share, both swap images
+        CHECK(c->camera_visibility);                          // round 1, C1: the camera's free space
         CHECK(near(c->tracker_birth_width_m, 1.448f) and near(c->tracker_birth_depth_m, 1.448f) and near(c->tracker_birth_height_m, 0.762f));
         CHECK(near(c->ai2_wall_flush_prior, 0.0f) and c->ai2_room_axis_std_deg <= 0.0f and not c->front_detect_enabled);
         CHECK(near(c->move_rate_per_day, 0.14f) and c->wall_standoff_std_m <= 0.0f);

@@ -89,10 +89,45 @@ inline SizeCorrection size_mixture_correction(const std::vector<SizeComponent>& 
         // (a moment-matched 1/v_r was tried: the GN then overshoots — the curvature it reports is below the energy's — and the
         // first update never converges, tb1_table_test (a) 30/30 capped). Known limit: when the view cannot tell two types apart,
         // the reported σ is the chosen type's (task-TB1-report.md).
-        c.info[u] = I - lb;
+        // The engine already carries Λ̄ (the base Gaussian, P̄), so this term's curvature is Σ r Λ − Λ̄, which goes NEGATIVE where the
+        // responsible component is broader than the moments on u (dining_rect's long side, 0.399 vs 0.396). The step's curvature is
+        // its PSD part — the Gauss-Newton matrix must be PSD, and the solver damps by diag W — so the total it uses is max(Σ r Λ, Λ̄):
+        // at most Λ̄ − Σ r Λ (0.13 m⁻² of 6.4 here) over. The first update's covariance does not come from this matrix: it is the
+        // moment-matched one (CountableEngineModel::first_update_cov_info). A projection of an approximation, not a tuned cutoff.
+        c.info[u] = std::max(I - lb, 0.0);
     }
     c.energy = -logmix + logbase;
     return c;
+}
+
+// TB1 round 1 (review I1): the birth SEED of an extent the first view did not span. One view of a table sees its top only out to some
+// depth L from the near edge (the strip the camera resolves), so L is a LOWER BOUND on the unseen extent h, not its value; seeding
+// h = L put the GN start, and through it the first update's mode, at the strip (end-on 1.8 × 0.9: h 0.296 ± 0.035, NEES 2424).
+// The seed is the prior's conditional mean given what the view did measure: E[h | H = H_seen, w = w_seen, h ≥ L] under the mixture
+// — each component weighted by its likelihood of (H_seen, w_seen) and its mass above L, its h by its truncated mean
+// μ + σ·φ(α)/(1 − Φ(α)), α = (L − μ)/σ. No band, no switch: a strip as long as a type's whole short side leaves only the types
+// whose h can exceed it. The seed is only the GN start (the class prior enters at the class mean regardless).
+inline double conditional_unseen_extent(const std::vector<SizeComponent>& comps, double H_seen, double w_seen, double L)
+{
+    constexpr double kInvSqrt2Pi = 0.3989422804014327;
+    std::vector<double> lw(comps.size()), hm(comps.size());
+    double mx = -std::numeric_limits<double>::infinity();
+    for (std::size_t k = 0; k < comps.size(); ++k)
+    {
+        const auto& c = comps[k];
+        const double zH = (H_seen - c.mean[0]) / c.std[0], zw = (w_seen - c.mean[1]) / c.std[1];
+        const double a = (L - c.mean[2]) / c.std[2];
+        const double tail = 0.5 * std::erfc(a / std::sqrt(2.0));                    // P(h ≥ L) under the component
+        const double logtail = tail > 0.0 ? std::log(tail) : -0.5 * a * a - std::log(std::max(a, 1e-300) / kInvSqrt2Pi);   // Mills asymptote
+        lw[k] = std::log(c.weight) - 0.5 * (zH * zH + zw * zw) - std::log(c.std[0] * c.std[1]) + logtail;
+        // truncated mean; for a deep tail φ/(1 − Φ) → a, i.e. the mean tends to L from above
+        const double lam = tail > 1e-300 ? kInvSqrt2Pi * std::exp(-0.5 * a * a) / tail : a;
+        hm[k] = c.mean[2] + c.std[2] * lam;
+        mx = std::max(mx, lw[k]);
+    }
+    double num = 0.0, den = 0.0;
+    for (std::size_t k = 0; k < comps.size(); ++k) { const double w = std::exp(lw[k] - mx); num += w * hm[k]; den += w; }
+    return den > 0.0 ? num / den : L;
 }
 
 }  // namespace rc::manifest

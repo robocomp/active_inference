@@ -838,11 +838,53 @@ double CountableEngineModel::point_energy(const Eigen::Vector3f& p, const State&
 //     (sanitize, then a divergence the live step bound would have to catch). The rays do not replace it here; dropping it needs
 //     the free-space term to carry that information first (and the joint-covariance degeneracy understood).
 // The legacy path keeps both.
+// TB1 round 1 (review C1): the camera's FREE SPACE. Every camera point p says the ray from the camera to p is empty; the model's solid
+// occupying a length ℓ(θ) of it (rc::ai::parts::ray_solid_length) is a residual of ℓ at the point's own variance R — one more misfit
+// of the point, measured along its ray. One-sided by construction (ℓ ≥ 0, and ℓ = 0 where the model lets the camera see p), so a
+// point whose ray is clear adds nothing, neither gradient nor information (an inactive hinge carries no curvature: the K2c / F1
+// lesson of a re-entered hinge). Any seen point counts, the object's or not: what was seen THROUGH is empty whoever owns the
+// point. Camera channel (its latents apply); only when the frame carries the camera origin (CountableFrame::has_rays), with
+// Model.CameraVisibility. ∂ℓ/∂θ by central differences (fd_eps) on the base state's ACTIVE faces (parts_geometry.h, RaySet): a
+// plain difference straddling the entry-face kink manufactured information on the unseen extent.
+void CountableBelief::accumulate_free_space(const CountableBeliefState& s, const CountableFrame& f, Eigen::Matrix<float, 6, 6>& Id,
+                                            Eigen::Matrix<float, 6, 1>& bd, double* E) const
+{
+    if (not params_.camera_visibility or not f.has_rays or f.points.empty()) return;
+    const auto T = parts_table();
+    const auto span = params_.span();
+    const auto len = [&](const Eigen::Vector3f& p, const CountableBeliefState& t, rc::ai::parts::RaySet* rec,
+                         const rc::ai::parts::RaySet* frozen)
+    { return rc::ai::parts::ray_solid_length(f.cam_origin, p, t.cx, t.cy, t.H, t.w, t.h, t.yaw, T, span, rec, frozen); };
+    const float sig2 = params_.sigma_base_m * params_.sigma_base_m;
+    const float e = params_.fd_eps;
+    const Eigen::Matrix<float, 6, 1> base = s.vec();
+    rc::ai::parts::RaySet act;
+    for (std::size_t i = 0; i < f.points.size(); ++i)
+    {
+        act.clear();
+        const float l = len(f.points[i], s, &act, nullptr);
+        if (not (l > 0.0f)) continue;
+        const float R = (i < f.R.size() and f.R[i] > 0.0f) ? f.R[i] : sig2;
+        Eigen::Matrix<float, 6, 1> J;
+        for (int j = 0; j < 6; ++j)
+        {
+            Eigen::Matrix<float, 6, 1> vp = base, vm = base;
+            vp(j) += e; vm(j) -= e;
+            J(j) = (len(f.points[i], CountableBeliefState::from_vec(vp), nullptr, &act)
+                    - len(f.points[i], CountableBeliefState::from_vec(vm), nullptr, &act)) / (2.0f * e);
+        }
+        Id.noalias() += (J * J.transpose()) / R;
+        bd.noalias() += -J * (l / R);
+        if (E) *E += 0.5 * double(l) * double(l) / double(R);
+    }
+}
+
 void CountableEngineModel::accumulate_camera_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
 {
     b->accumulate_top(s, f, Id, bd, E);
     if (not b->size_prior_off_)
         b->accumulate_footprint(s, f, Id, bd, /*anchor*/ false, E);
+    b->accumulate_free_space(s, f, Id, bd, E);
 }
 
 // θ-ONLY, unsaturated: the room axis (once per anchor, T6-1, on an admissible camera frame) and the short-height prior. The
@@ -870,6 +912,87 @@ void CountableEngineModel::accumulate_extra(const State& s, const Frame& f, Mat6
         bd(idx[i]) -= float(c.grad[i]);
     }
     if (E) *E += c.energy;
+}
+
+// TB1 round 1 (review I2). The GN step carries the mixture as Σ_k r_k Λ_k (the curvature of the mode reached): the right local
+// model for the steps, but as the POSTERIOR covariance it is the chosen type's — a front-only 1.8 × 0.8 at H 0.73 then reported a
+// desk's short side at the desk's σ, and the prior never re-enters to revise it. Here, once, at the first update's mode z = (H, w, h):
+//   D   = Σ_z⁻¹ − Σ_k r_k Λ_k        the data's information on z (the z-marginal precision less the prior's GN share; P̄'s class
+//                                    prior is diagonal and enters J_zz only, so this is the data's Schur complement); PSD-projected;
+//   η   = D z + Σ_k r_k Λ_k (z − μ_k) the data's information vector (at the mode the data's gradient balances the prior's);
+//   per component: A_k = D + Λ_k, m_k = A_k⁻¹(η + Λ_k μ_k), and its evidence
+//   log w_k = log π_k + ½ log|Λ_k| − ½ log|A_k| − ½ (μ_kᵀΛ_kμ_k − (η + Λ_kμ_k)ᵀ A_k⁻¹ (η + Λ_kμ_k))   (Gaussian data × component k);
+//   Σ_mm = Σ_k w_k (A_k⁻¹ + (m_k − z)(m_k − z)ᵀ)   the mixture posterior's second moment ABOUT THE MODE z (the reported mean),
+// full 3 × 3: the types' spread and the w ↔ h swap's anti-coupling included. dI = Σ_mm⁻¹ − Σ_z⁻¹ on (H, w, h): adding it to the
+// information makes the z-marginal of P exactly Σ_mm. A singular D (an extent no sensor saw) is fine: the information form needs no
+// D⁻¹. The covariance only; the mode, the steps and the energy keep the exact mixture.
+bool CountableEngineModel::first_update_cov_info(const State& s, const Eigen::Matrix<double, 6, 6>& Sigma_theta,
+                                                 Eigen::Matrix<double, 6, 6>& dI) const
+{
+    const auto& P = b->params_;
+    if (P.size_mixture.empty() or b->size_prior_off_ or b->first_update_done()) return false;
+    using M3 = Eigen::Matrix3d;
+    using V3 = Eigen::Vector3d;
+    constexpr std::array<int, 3> idx{2, 3, 4};
+    const V3 z(double(s.H), double(s.w), double(s.h));
+    M3 Sz;
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) Sz(i, j) = Sigma_theta(idx[std::size_t(i)], idx[std::size_t(j)]);
+    const Eigen::LDLT<M3> Sz_ldlt(Sz);
+    if (Sz_ldlt.info() != Eigen::Success or not (Sz_ldlt.vectorD().minCoeff() > 0.0)) return false;
+    const M3 Sz_inv = Sz_ldlt.solve(M3::Identity());
+    const std::array<double, 3> mu0{double(P.prior_height_m), double(P.prior_footprint_m), double(P.depth_mean())};
+    const std::array<double, 3> sd0{double(P.prior_height_std), double(P.prior_footprint_std), double(P.depth_std())};
+    const auto c = rc::manifest::size_mixture_correction(P.size_mixture, {z(0), z(1), z(2)}, mu0, sd0);
+    M3 Lgn = M3::Zero();
+    V3 g = V3::Zero();
+    for (std::size_t k = 0; k < P.size_mixture.size(); ++k)
+        for (int i = 0; i < 3; ++i)
+        {
+            const double lam = 1.0 / (P.size_mixture[k].std[std::size_t(i)] * P.size_mixture[k].std[std::size_t(i)]);
+            Lgn(i, i) += c.r[k] * lam;
+            g(i) += c.r[k] * lam * (z(i) - P.size_mixture[k].mean[std::size_t(i)]);
+        }
+    M3 D = Sz_inv - Lgn;
+    D = 0.5 * (D + D.transpose());
+    {   // numerical hygiene, not a model term: the data's information is PSD; round-off below 0 is projected to 0
+        const Eigen::SelfAdjointEigenSolver<M3> es(D);
+        D = es.eigenvectors() * es.eigenvalues().cwiseMax(0.0).asDiagonal() * es.eigenvectors().transpose();
+    }
+    const V3 eta = D * z + g;
+    const std::size_t K = P.size_mixture.size();
+    std::vector<double> lw(K);
+    std::vector<V3> mk(K);
+    std::vector<M3> Ak_inv(K);
+    double mx = -std::numeric_limits<double>::infinity();
+    for (std::size_t k = 0; k < K; ++k)
+    {
+        const auto& ck = P.size_mixture[k];
+        const V3 m(ck.mean[0], ck.mean[1], ck.mean[2]);
+        const V3 lamv(1.0 / (ck.std[0] * ck.std[0]), 1.0 / (ck.std[1] * ck.std[1]), 1.0 / (ck.std[2] * ck.std[2]));
+        const M3 A = D + M3(lamv.asDiagonal());
+        const Eigen::LLT<M3> llt(A);
+        if (llt.info() != Eigen::Success) return false;
+        Ak_inv[k] = llt.solve(M3::Identity());
+        const V3 bk = eta + lamv.cwiseProduct(m);
+        mk[k] = Ak_inv[k] * bk;
+        const double logdetA = 2.0 * M3(llt.matrixL()).diagonal().array().log().sum();
+        lw[k] = std::log(ck.weight) + 0.5 * lamv.array().log().sum() - 0.5 * logdetA - 0.5 * (m.dot(lamv.cwiseProduct(m)) - bk.dot(mk[k]));
+        mx = std::max(mx, lw[k]);
+    }
+    double wsum = 0.0;
+    for (auto& w : lw) { w = std::exp(w - mx); wsum += w; }
+    M3 Smm = M3::Zero();
+    for (std::size_t k = 0; k < K; ++k)
+    {
+        const V3 d = mk[k] - z;
+        Smm += (lw[k] / wsum) * (Ak_inv[k] + d * d.transpose());
+    }
+    const Eigen::LLT<M3> smm(Smm);
+    if (smm.info() != Eigen::Success) return false;
+    const M3 dz = smm.solve(M3::Identity()) - Sz_inv;
+    dI.setZero();
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) dI(idx[std::size_t(i)], idx[std::size_t(j)]) = dz(i, j);
+    return true;
 }
 
 // WD3 fix round 1 (review I2): the room axis (once per anchor, T6-1, on an admissible camera frame), as the engine's axis channel —

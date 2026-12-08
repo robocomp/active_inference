@@ -46,13 +46,14 @@ namespace rc::manifest {
 struct SizeType
 {
     std::string name;
+    std::string type;   // TB1 r1 (Q2): the furniture TYPE the row belongs to (rows of one type split its weight); absent ⇒ name
     float weight = 0.0f;
     float long_mean_m = 0.0f, long_std_m = 0.0f, short_mean_m = 0.0f, short_std_m = 0.0f, height_mean_m = 0.0f, height_std_m = 0.0f;
     std::string source;
 };
 
 // Absent ⇒ {}. Malformed (a missing / non-finite / non-positive number, a blank name or source, weights not summing to 1 within
-// 1e-3 — the rows print 4 decimals) ⇒ throws std::runtime_error naming the file and the row.
+// 1e-3) ⇒ throws std::runtime_error naming the file and the row.
 inline std::vector<SizeType> load_size_mixture(const std::string& path)
 {
     const toml::table m = parse_manifest(path);
@@ -81,6 +82,7 @@ inline std::vector<SizeType> load_size_mixture(const std::string& path)
             return static_cast<float>(*v);
         };
         s.name = str("name");
+        s.type = (*t)["type"] ? str("type") : s.name;
         s.weight = num("weight");
         s.long_mean_m = num("long_mean_m");     s.long_std_m = num("long_std_m");
         s.short_mean_m = num("short_mean_m");   s.short_std_m = num("short_std_m");

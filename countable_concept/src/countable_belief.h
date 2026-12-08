@@ -223,6 +223,10 @@ struct CountableBeliefParams
     // above. Persistent path only: it corrects the first update's Gaussian class prior N(μ̄, Σ̄) — whose (H, w, h) moments are the
     // mixture's — into the mixture itself (CountableEngineModel::accumulate_extra), counted once.
     std::vector<rc::manifest::SizeComponent> size_mixture;
+    // TB1 round 1 (C1): the camera's FREE SPACE (CountableBelief::accumulate_free_space): every camera ray from the frame's camera
+    // origin (CountableFrame::cam_origin, has_rays) to its point is empty, so the length the model's solid occupies of it is a
+    // residual. false ⇒ off, as before.
+    bool camera_visibility = false;
     rc::ai::parts::Table parts_table() const
     { return {std::span<const rc::manifest::ShapePart>(shape_parts), solid_parts, headboard_h_m, headboard_t_m}; }
 
@@ -569,6 +573,9 @@ struct CountableEngineModel
     void accumulate_camera_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const;
     // the θ-only channel
     void accumulate_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E = nullptr) const;
+    // TB1 round 1 (review I2): the first update's covariance correction for the size MIXTURE (persistent_engine.h hook): the
+    // θ-information that makes the (H, w, h) marginal of P the mixture posterior's moment-matched covariance about the mode
+    bool first_update_cov_info(const State& s, const Eigen::Matrix<double, 6, 6>& Sigma_theta, Eigen::Matrix<double, 6, 6>& dI) const;
     // WD3 I2: the room axis, entered once, through the wall direction latent (persistent_engine.h kAxis)
     void accumulate_axis_prior(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E = nullptr) const;
     // the wall latent (F1.4): one per (room, edge), and the wall priors it carries, entered once at s = θ + B_w b
@@ -985,6 +992,9 @@ public:
     float sdf_prim(const Eigen::Vector3f& p, const CountableBeliefState& s, int prim) const;   // prim == 0
     float sdf_headboard(const Eigen::Vector3f& p, const CountableBeliefState& s) const;   // +inf when no headboard
     float sdf_compound(const Eigen::Vector3f& p, const CountableBeliefState& s) const;
+    // TB1 r1 (C1): the camera's free space — the length of each camera ray the solid occupies, a residual at the point's R
+    void accumulate_free_space(const CountableBeliefState& s, const CountableFrame& f, Eigen::Matrix<float, 6, 6>& Id,
+                               Eigen::Matrix<float, 6, 1>& bd, double* E) const;
     Eigen::Matrix<float, 6, 1> sdf_jacobian(const Eigen::Vector3f& p, const CountableBeliefState& s, int prim) const;
     // Soft responsibilities: [box, clutter, wall] (sum = 1) at measurement variance R. The engine reads only
     // index 0 (n_prims()==1); the rest exist so the marginal likelihood is honest about what else explains a point.

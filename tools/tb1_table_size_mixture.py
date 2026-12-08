@@ -61,8 +61,16 @@ dining_rect = [  # [IKEA-T]
 # ── dining, SQUARE or ROUND: one side / the diameter D ─────────────────────────────────────────────────────────────────────
 dining_sq = [inch(41 + 3/8), inch(33.5), inch(29 + 1/8), inch(29.5), inch(57 + 1/8), inch(29 + 1/8), inch(27 + 3/8), inch(27.5)] \
     + [1.524, 1.22, 1.52]   # [IKEA-T] DOCKSTA, GAMLARED, LERHAMN sq, MELLTORP sq, MÖRBYLÅNGA round, NORRÅKER sq, STENSELE Ø/sq; [MFR] Adams, French Urn x2
-# dining height: [MFR] 7 values + [IKEA-T] VEDBO H 29 1/2 (the only height the guide prints)
-dining_H = [0.762, 0.787, 0.787, 0.775, 0.762, 0.787, 0.762, inch(29.5)]
+# dining height (TB1 round 1, review I2): from the SAME products as the dining L and S above. The guide prints no heights; each IKEA
+# product's own page does ([IKEA-P], read 2026-12-08 through ikea.com listings; one value per product and size family, cm):
+#   EKEDALEN 75, INGATORP 74, INGO 73, JOKKMOKK 74, LANEBERG 75, LERHAMN 75, LISABO 74, MELLTORP 74, MÖCKELBY 74,
+#   MÖRBYLÅNGA 75 (140x85) and 74 (220x100), NORDVIKEN 75, NORRÅKER 74, SKOGSTA 74, TOMMARYD 75, TORSBY 75, TÄRENDÖ 74, VEDBO 75,
+#   VÄSTANBY 75, ÖVRARYD 75 (the US listing; the IE/AE listings print 72), YPPERLIG 74.
+#   Not found: BARKARBY (no current listing), TINGBY, VANGSTA — left out of H, kept in L and S.
+# plus the 7 [MFR] dining sheets (the same products as the [MFR] L and S rows). The earlier sample (7 US sheets + VEDBO) left the
+# 74-75 cm IKEA tables out and made every 0.72-0.75 m dining table look like a desk.
+dining_H_ikea = [0.75, 0.74, 0.73, 0.74, 0.75, 0.75, 0.74, 0.74, 0.74, 0.75, 0.74, 0.75, 0.74, 0.74, 0.75, 0.75, 0.74, 0.75, 0.75, 0.75, 0.74]
+dining_H = dining_H_ikea + [0.762, 0.787, 0.787, 0.775, 0.762, 0.787, 0.762]
 
 # ── coffee: (L, S); round = (D, D) ──────────────────────────────────────────────────────────────────────────────────────────
 coffee = [(0.90, 0.55), (1.18, 0.78), (0.75, 0.75), (1.80, 0.59), (0.70, 0.70), (0.88, 0.88), (0.98, 0.59), (1.07, 0.55),
@@ -90,18 +98,31 @@ print("desk")
 print(f"  H      range 0.70-0.75 uniform: mean {desk_H[0]:.4f} sd {desk_H[1]:.4f}")
 types.append(("desk", pred([l for l, s in desk], "L"), pred([s for l, s in desk], "S"), desk_H))
 
-# the swap mixture, equal type weights (no market-share source): component (w, h, H) and its swap image
-K = len(types)
+# TYPE weights (TB1 round 1, review Q2, owner's choice 2026-12-08): proportional to HOUSEHOLD OWNERSHIP shares per type —
+#   dining 0.87  — 87% of UK households have a dining table or a table used as one (Harris Poll UK,
+#                  theharrispoll.co.uk/insights/blog/is-the-dining-table-an-endangered-item-in-the-uk-or-is-it-just-evolvingnbsp);
+#   coffee 0.925 — roughly 90-95% of Danes have a couch, coffee table and TV in the living room, 2018 (Statista,
+#                  es.statista.com/statistics/1075122/distribution-of-furniture-in-the-living-room-in-denmark/), midpoint;
+#   desk   0.33  — PROXY: no desk-ownership statistic was found; 33% of surveyed people work from a dedicated home office (CIN
+#                  consumer research 2023, homenewsnow.com/blog/2023/09/21/latest-cin-research-offers-insights-into-work-at-home-trends/).
+#                  It understates desks (bedroom desks, children's desks).
+# The three surveys differ in country, year and definition: the weights are order-of-magnitude, not precise. Within dining, the
+# rectangular / square-or-round split is EQUAL — an UNCITED convention (no source found for that split).
+own = {"dining": 0.87, "coffee": 0.925, "desk": 0.33}
+tot = sum(own.values())
+weight = {"dining_rect": 0.5 * own["dining"] / tot, "dining_square_round": 0.5 * own["dining"] / tot,
+          "coffee": own["coffee"] / tot, "desk": own["desk"] / tot}
+type_of = {"dining_rect": "dining", "dining_square_round": "dining", "coffee": "coffee", "desk": "desk"}
 comps = []
 for name, L, S, H in types:
-    comps.append((1 / (2 * K), L, S, H)); comps.append((1 / (2 * K), S, L, H))
+    comps.append((weight[name] / 2, L, S, H)); comps.append((weight[name] / 2, S, L, H))
 def moment(i):
     m = sum(c[0] * c[1 + i][0] for c in comps)
     v = sum(c[0] * (c[1 + i][1] ** 2 + (c[1 + i][0] - m) ** 2) for c in comps)
     return m, math.sqrt(v)
 (mw, sw), (mh, sh), (mH, sH) = moment(0), moment(1), moment(2)
-print(f"\nmixture moments: w = h: {mw:.4f} +- {sw:.4f}   H: {mH:.4f} +- {sH:.4f}")
+print(f"\nmixture moments: w = h: {mw:.6f} +- {sw:.6f}   H: {mH:.6f} +- {sH:.6f}")
 print("\nmanifest rows:")
 for name, L, S, H in types:
-    print(f"[[prior.size_mixture]]\nname = \"{name}\"\nweight = {1 / K:.4f}\nlong_mean_m = {L[0]:.4f}\nlong_std_m = {L[1]:.4f}\n"
+    print(f"[[prior.size_mixture]]\nname = \"{name}\"\ntype = \"{type_of[name]}\"\nweight = {weight[name]:.6f}\nlong_mean_m = {L[0]:.4f}\nlong_std_m = {L[1]:.4f}\n"
           f"short_mean_m = {S[0]:.4f}\nshort_std_m = {S[1]:.4f}\nheight_mean_m = {H[0]:.4f}\nheight_std_m = {H[1]:.4f}\n")

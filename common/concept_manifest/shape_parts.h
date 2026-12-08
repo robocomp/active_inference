@@ -209,15 +209,26 @@ inline bool load_solid_is_parts(const std::string& path)
 {
     std::ifstream f(path);
     if (not f) throw std::runtime_error(std::format("{}: cannot open the manifest to read [shape].solid", path));
-    bool in_shape = false, parts = false, seen = false;
+    bool in_shape = false, parts = false, seen = false, in_part = false;
+    int n_parts = 0, n_regions = 0;   // TB1 r1 (review I3): a parts solid needs at least one SOLID row
     std::string val, line;
     while (std::getline(f, line))
     {
         std::string_view l = detail::trim(line);
         if (l.empty() or l.front() == '#') continue;
+        if (in_part and l.front() != '[')
+        {
+            const auto eq = l.find('=');
+            if (eq != std::string_view::npos and detail::trim(l.substr(0, eq)) == "kind")
+            {
+                auto v = detail::trim(l.substr(eq + 1));
+                if (v.starts_with("\"region\"")) ++n_regions;
+            }
+        }
         if (l.front() == '[')
         {
-            if (l.starts_with("[[") and detail::trim(l.substr(2, l.find(']') - 2)) == "shape.part") parts = true;
+            in_part = l.starts_with("[[") and detail::trim(l.substr(2, l.find(']') - 2)) == "shape.part";
+            if (in_part) { parts = true; ++n_parts; }
             const auto c = l.find('#');   // a header may carry a trailing comment: "[shape]   # ..."
             in_shape = detail::trim(c == std::string_view::npos ? l : l.substr(0, c)) == "[shape]";
             continue;
@@ -234,6 +245,9 @@ inline bool load_solid_is_parts(const std::string& path)
     if (not seen or val == "box") return false;
     if (val != "parts") throw std::runtime_error(std::format("{}: [shape].solid = \"{}\": not \"box\" or \"parts\"", path, val));
     if (not parts) throw std::runtime_error(std::format("{}: [shape].solid = \"parts\" without any [[shape.part]] row", path));
+    if (n_regions == n_parts)
+        throw std::runtime_error(std::format("{}: [shape].solid = \"parts\" but every [[shape.part]] row is a kind = \"region\": the class "
+                                             "would have no solid at all", path));
     return true;
 }
 

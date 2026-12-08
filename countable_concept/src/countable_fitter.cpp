@@ -1294,6 +1294,12 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                                                                        : (cfg_.ai2_prior_depth_m > 0.0f
                                                                               ? cfg_.ai2_prior_depth_m
                                                                               : cfg_.ai2_prior_footprint_m);
+                    // TB1 round 1 (review I1): a class with no front (c2v, on the persistent path) seeds the extent the view did not
+                    // span from its size prior CONDITIONED on the view: E[h | H, w, h ≥ ext_minor] (the strip is a lower bound, never
+                    // the value). An end-on view of a long table otherwise seeded h at the 0.3 m strip and the first update locked it.
+                    const bool conditional_seed = cfg_.shape_symmetric and cfg_.lidar_measures_on_gated;
+                    if (conditional_seed)
+                        s0.h = float(rc::manifest::conditional_unseen_extent(seed_size_components(cfg_), s0.H, s0.w, mom.ext_minor));
                     // Expected: "prior". From ONE camera pose the footprint is a line, so ext_minor is mask
                     // noise (live: ~0.03 against a 0.10 band) and depth correctly defers to the prior. A birth
                     // reporting DEPTH RESOLVED from a single frame means the cloud is not one face — check
@@ -1302,7 +1308,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                                "(band={:.3f}) → h={:.3f} [{}]\n",
                                inst.node_name, npts, mom.ext_major, mom.ext_minor,
                                cfg_.ai2_depth_obs_band_m, s0.h,
-                               mom.ext_minor > cfg_.ai2_depth_obs_band_m ? "DEPTH RESOLVED" : "prior");
+                               conditional_seed ? "prior | view (TB1 r1)" : mom.ext_minor > cfg_.ai2_depth_obs_band_m ? "DEPTH RESOLVED" : "prior");
                     // Only commit the orientation when the footprint is clearly anisotropic. A near-square
                     // footprint has an ill-defined principal axis (phi swings ±90° on noise), so birthing yaw
                     // from a single frame would seed a random ±90°; leave yaw at its RT/default seed and let
@@ -1347,6 +1353,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         p.shape_parts         = cfg_.shape_parts;   // the solid: one table for the SDF, the beam parts and the carve (K2a)
         p.solid_parts         = cfg_.solid_parts;
         p.shape_proportions   = cfg_.shape_proportions;   // the class proportions, ρ = 1 latents (K2a-L)
+        p.camera_visibility   = cfg_.camera_visibility;   // TB1 r1 (C1): the camera scores the surface its rays see
         p.size_mixture        = cfg_.size_mixture;        // TB1: the class size prior as a type × swap mixture (empty = one Gaussian)
         p.prior_height_m      = cfg_.ai2_prior_height_m;
         p.prior_height_std    = cfg_.ai2_prior_height_std;
@@ -1812,8 +1819,8 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                     }
                 }
         }
-        // Ray geometry (needed by the footprint residual + the anisotropic R later).
-        if (cfg_.footprint_residual and have_cam)
+        // Ray geometry (needed by the footprint residual + the anisotropic R later; TB1 r1: and by the camera's visible-surface SDF).
+        if ((cfg_.footprint_residual or cfg_.camera_visibility) and have_cam)
         { frame.cam_origin = cam_origin_room; frame.has_rays = true; }
         // Camera-frame azimuth per point (about the optical axis; ZED frame x-right, y-depth) for the N=7 depth-
         // tilt STATE — computed from the TRUE extrinsic, NOT the belief's drifting bed-centre, so a persistent

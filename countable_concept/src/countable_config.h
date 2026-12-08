@@ -265,6 +265,7 @@ struct CountableConfig
     float model_sigma_m          = 0.010f;   // residual model std floor (m)
     // a1′+a2′: weighted 2-D footprint residual + shared depth-affine nuisance (replaces the moment channel; the
     // real grazing-yaw fix). depth_bias/scale_std are the ZED depth-affine priors (physical). See belief params.
+    bool  camera_visibility      = false;   // Model.CameraVisibility (TB1 round 1, C1): CountableBeliefParams::camera_visibility
     bool  footprint_residual     = false;
     // C2v symmetry-quotient chart (PRECISION_AS_INFORMATION.md Stage 3): optimise the footprint in [s,a₁,a₂]
     // so the 4 box representatives collapse to one point — no fold/flip/mode-accumulator, no 90°/180° yaw snaps,
@@ -606,6 +607,15 @@ std::string symmetric_config_violation(const CountableConfig& c);
 inline bool birth_on_wall(const CountableConfig& c)
 {
     return (c.ai2_wall_flush_prior > 0.0f or c.wall_standoff_std_m > 0.0f) and not c.shape_symmetric;
+}
+// TB1 round 1 (I1): the class size prior as components over (H, w, h) for the birth seed's conditional extent
+// (rc::manifest::conditional_unseen_extent): the manifest's mixture, or the single Gaussian of the AI2Prior* keys.
+inline std::vector<rc::manifest::SizeComponent> seed_size_components(const CountableConfig& c)
+{
+    if (not c.size_mixture.empty()) return c.size_mixture;
+    const double dm = c.ai2_prior_depth_m > 0.0f ? c.ai2_prior_depth_m : c.ai2_prior_footprint_m;
+    const double ds = c.ai2_prior_depth_std > 0.0f ? c.ai2_prior_depth_std : c.ai2_prior_footprint_std;
+    return {{1.0, {c.ai2_prior_height_m, c.ai2_prior_footprint_m, dm}, {c.ai2_prior_height_std, c.ai2_prior_footprint_std, ds}}};
 }
 
 }  // namespace rc

@@ -5,18 +5,25 @@
 // boost (σ_h ~7 mm), a central panel latched by the corner legs.
 //
 // Scenes (camera points only, no LiDAR rays; a real camera's grazing view of the top is emulated by keeping top-surface points only
-// within REACH of the near edge, and the faces whose outward normal points at the camera):
-//   (a) DINING 1.80 x 0.80, H 0.75, seen from its LONG side only (camera 1.9 m out); the base is four corner legs AND a full-length
-//       central panel 0.15 m behind the centre line (as TABLE_1's mesh) — its front face is a vertical plane under the top;
-//   (b) ROUND, diameter 0.95, H 0.74, on a central pedestal; seen from one side. Truth for the box = its bounding square 0.95 x 0.95
-//       (yaw is not scored: a round top has none);
-//   (c) DESK 1.20 x 0.60, H 0.74, back edge 5 mm off a room wall (staged as the frame's wall), on two side panels; seen from the front.
+// within REACH of the near edge, and the faces whose outward normal points at the camera; the frame carries the camera origin):
+//   (a)  DINING 1.80 x 0.80, H 0.75, seen from its LONG side only (camera 1.9 m out); base: the two front corner legs AND a full-length
+//        central panel 0.15 m behind the centre line (as TABLE_1's mesh);
+//   (a2) the same table without the panel (round 1, review C1: the near face was 32 cm off here);
+//   (a3) the same at H 0.73 (round 1, review I2: a 0.73 m dining table between the dining and desk heights);
+//   (d)  DINING 1.80 x 0.90, H 0.76, seen END-ON from its 0.90 side only (round 1, review I1: the seed pinned the long side at 0.30);
+//   (e)  COFFEE 1.20 x 0.60, H 0.45, long side;
+//   (c)  DESK 1.40 x 0.70, H 0.74 (off the desk type's mean 1.16 x 0.60: round 1, review I4), back edge 5 mm off a room wall (staged as
+//        the frame's wall), on two side panels; seen from the front;
+//   (b)  ROUND, diameter 0.95, H 0.74, on a central pedestal; seen from one side. Truth for the box = its bounding square 0.95 x 0.95
+//        (yaw is not scored: a round top has none). Round 0's known failure, passing since round 1.
 // Scored per scene, against the truth mapped onto the estimate's c2v sheet ((w, h, yaw) or (h, w, yaw + π/2), yaw modulo π):
 //   d² = eᵀ Σ⁻¹ e over the scored DOFs (6, or 5 for the round table) — the NEES of one trial. PASS: d² ≤ χ²(0.999) of its dof
 //   (22.46 for 6, 20.52 for 5): a calibrated Gaussian exceeds it once in a thousand. One trial per scene, so this can catch a gross
 //   miscalibration (K2c's 263) and cannot establish calibration — said so, not claimed.
-//   (a) also: the UNSEEN extent is not pinned — its posterior σ ≥ 0.05 m (the K2c pin was 0.007–0.026 m; the class's own spread of a
-//   dining short side is 0.117 m, so a value below 0.05 would be information no sensor gave). Bounds stated before the first run.
+//   Every rectangular scene also: the SEEN near face is LOCATED — its posterior σ (cy − extent/2 along the line of sight) is below
+//   the prior's position σ, and its error is within χ²₁(0.999) = 3.29 of that σ (round 1, review C1: (a) had passed on σ_cy = the
+//   prior's 0.300). Single-view scenes without a wall: the UNSEEN extent is not pinned, σ ≥ 0.05 m (the K2c pin was 0.007–0.026 m;
+//   the narrowest type's spread of a short side is 0.117 m). Bounds stated before the first run.
 // Run: LANG=es_ES.UTF-8 ./tb1_table_test
 #include <array>
 #include <clocale>
@@ -91,13 +98,46 @@ static rc::CountableBeliefParams table_params(const rc::CountableConfig& c)
     p.persistent = c.lidar_measures_on_gated;
     p.beam = rc::test::test_beam_config();
     [](auto& pp, const auto& cc) { if constexpr (requires { pp.size_mixture = cc.size_mixture; }) pp.size_mixture = cc.size_mixture; }(p, c);
+    [](auto& pp, const auto& cc) { if constexpr (requires { pp.camera_visibility = cc.camera_visibility; }) pp.camera_visibility = cc.camera_visibility; }(p, c);
     return p;
 }
 
 // An axis-aligned (world) box, and the points on its faces that face the camera (2 cm grid)
 struct Box { float x0, x1, y0, y1, z0, z1; };
+static std::vector<Box> g_scene;   // every box faces() sampled, for occlusion (round 1)
+// Round 1: a camera cannot see a point another solid of the scene hides. faces() samples by outward normal only, so before the
+// free-space channel (CameraVisibility) existed a hidden point (a leg's top under the table top) was harmless; now it says "the ray
+// went through the top" — a physically impossible observation. Drop each point whose ray from the camera enters a scene box
+// (shrunk 1 mm, so the box the point lies on does not hide it) before reaching it. Clears the scene.
+static void occlude(std::vector<Eigen::Vector3f>& pts, const Eigen::Vector3f& cam)
+{
+    constexpr float e = 1e-3f;
+    const auto hidden = [&](const Eigen::Vector3f& q)
+    {
+        const Eigen::Vector3f d = q - cam;
+        const float rho = d.norm();
+        const Eigen::Vector3f u = d / rho;
+        for (const Box& b : g_scene)
+        {
+            const float lo[3] = {b.x0 + e, b.y0 + e, b.z0 + e}, hi[3] = {b.x1 - e, b.y1 - e, b.z1 - e};
+            float t0 = 0.0f, t1 = rho - e;
+            bool miss = false;
+            for (int k = 0; k < 3 and not miss; ++k)
+            {
+                if (u[k] == 0.0f) { miss = cam[k] < lo[k] or cam[k] > hi[k]; continue; }
+                const float a = (lo[k] - cam[k]) / u[k], c = (hi[k] - cam[k]) / u[k];
+                t0 = std::max(t0, std::min(a, c)); t1 = std::min(t1, std::max(a, c));
+            }
+            if (not miss and t0 < t1) return true;
+        }
+        return false;
+    };
+    std::erase_if(pts, hidden);
+    g_scene.clear();
+}
 static void faces(const Box& b, const Eigen::Vector3f& cam, std::vector<Eigen::Vector3f>& out, float top_reach_y = 1e9f)
 {
+    g_scene.push_back(b);
     constexpr float g = 0.02f;
     const auto n_of = [](float a, float b) { return std::max(2, int(std::ceil((b - a) / g))); };
     const int nx = n_of(b.x0, b.x1), ny = n_of(b.y0, b.y1), nz = n_of(b.z0, b.z1);
@@ -128,6 +168,7 @@ static rc::CountableFrame frame_of(std::vector<Eigen::Vector3f> pts, const rc::C
     f.sigma_pose = Eigen::Vector3d(1e-4, 1e-4, 0.0).asDiagonal();
     f.rho_cam.fill(1.0f); f.rho_L.fill(1.0f); f.rho_chain = 1.0f;
     f.robot_xy = cam.head<2>();
+    f.cam_origin = cam; f.has_rays = true;   // the fitter stages the camera origin (CameraVisibility)
     return f;
 }
 
@@ -143,13 +184,19 @@ static rc::CountableBeliefState seed_of(const rc::CountableFrame& f, const rc::C
     s0.cx = mom.cx; s0.cy = mom.cy;
     s0.w = std::max(0.10f, mom.ext_major);
     s0.h = mom.ext_minor > c.ai2_depth_obs_band_m ? mom.ext_minor : (c.ai2_prior_depth_m > 0.0f ? c.ai2_prior_depth_m : c.ai2_prior_footprint_m);
+#if __has_include("size_mixture_math.h")
+    if constexpr (requires { rc::seed_size_components(c); })   // TB1 r1 (I1): the fitter's c2v rule, E[h | H, w, h ≥ ext_minor]
+        if (c.shape_symmetric and c.lidar_measures_on_gated)
+            s0.h = float(rc::manifest::conditional_unseen_extent(rc::seed_size_components(c), s0.H, s0.w, mom.ext_minor));
+#endif
     const float sum = mom.ext_major + mom.ext_minor;
     if (sum > 1e-4f and (mom.ext_major - mom.ext_minor) / sum > 0.10f) s0.yaw = mom.phi;
     return s0;
 }
 
 struct Truth { float cx, cy, H, w, h, yaw; };
-struct Score { double d2 = 0; std::array<double, 6> z{}; std::array<double, 6> sd{}; float unseen_sd = 0; bool swapped = false; };
+struct Score { double d2 = 0; std::array<double, 6> z{}; std::array<double, 6> sd{}; float unseen_sd = 0; bool swapped = false;
+               double near_err = 0, near_sd = 0; };
 
 // d² against the truth on the estimate's c2v sheet (the nearer of (w, h, yaw) and (h, w, yaw + π/2), yaw mod π); `dof` = 6, or 5
 // without yaw. unseen_sd = the posterior σ of the extent ACROSS the camera's line of sight's normal (the truth's h on its sheet).
@@ -172,6 +219,10 @@ static Score score(const rc::CountableBelief& b, const Truth& t, int dof)
             best.d2 = d2; best.swapped = sw;
             for (int i = 0; i < 6; ++i) { best.sd[std::size_t(i)] = std::sqrt(std::max(0.0, S(i, i))); best.z[std::size_t(i)] = e(i) / best.sd[std::size_t(i)]; }
             best.unseen_sd = float(best.sd[sw ? 3 : 4]);
+            // the near face (the camera is on −y in every scene): cy − (extent along y)/2, its error and posterior σ
+            const int iy = sw ? 3 : 4;
+            best.near_err = (double(s.cy) - 0.5 * double(sw ? s.w : s.h)) - (double(t.cy) - 0.5 * double(t.h));
+            best.near_sd = std::sqrt(std::max(0.0, S(1, 1) + 0.25 * S(iy, iy) - S(1, iy)));
         }
     }
     return best;
@@ -185,6 +236,8 @@ static void report(const char* name, const rc::CountableBelief& b, const Truth& 
     std::printf("   sd  (%.3f %.3f %.3f %.3f %.3f %.3f)  z (%+.2f %+.2f %+.2f %+.2f %+.2f %+.2f)  NEES d² %.2f over %d dof%s\n", r.sd[0],
                 r.sd[1], r.sd[2], r.sd[3], r.sd[4], r.sd[5], r.z[0], r.z[1], r.z[2], r.z[3], r.z[4], r.z[5], r.d2, dof,
                 dof == 5 ? " (yaw not scored)" : "");
+    std::printf("   near face err %+.3f sd %.3f (z %+.2f)  sd_cy %.3f  unseen extent sd %.3f\n", r.near_err, r.near_sd,
+                r.near_sd > 0 ? r.near_err / r.near_sd : 0.0, r.sd[1], r.unseen_sd);
 }
 
 static rc::CountableBelief run(const std::vector<Eigen::Vector3f>& pts, const Eigen::Vector3f& cam, const rc::CountableConfig& c,
@@ -198,8 +251,9 @@ static rc::CountableBelief run(const std::vector<Eigen::Vector3f>& pts, const Ei
     for (int k = 0; k < 30; ++k)
     {
         b.update(f);
-        if (tr and (k < 3 or k == 29)) { const auto& s = b.state(); std::printf("  upd %d cx %.3f cy %.3f H %.3f w %.3f h %.3f yaw %.3f sd_w %.3f q %.3f sd_q %.3f\n", k, s.cx, s.cy, s.H, s.w, s.h, s.yaw, std::sqrt(b.covariance()(3,3)), b.proportion_value(0), b.proportion_std(0)); }
+        if (tr and (k < 3 or k == 29)) { const auto& s = b.state(); std::printf("  gn %d conv %d", b.last_gn_iters(), int(b.last_gn_converged())); std::printf("  upd %d cx %.3f cy %.3f H %.3f w %.3f h %.3f yaw %.3f sd_w %.3f q %.3f sd_q %.3f\n", k, s.cx, s.cy, s.H, s.w, s.h, s.yaw, std::sqrt(b.covariance()(3,3)), b.proportion_value(0), b.proportion_std(0)); }
     }
+    std::printf("  last update: %d GN steps, %s\n", b.last_gn_iters(), b.last_gn_converged() ? "converged" : "CAPPED (unconverged)");
 #if __has_include("size_mixture_math.h")   // TB1's header; absent at the base the test was first run red on
     if (tr and not p.size_mixture.empty())
     {
@@ -212,33 +266,43 @@ static rc::CountableBelief run(const std::vector<Eigen::Vector3f>& pts, const Ei
     return b;
 }
 
-int main(int argc, char** argv)
+int main()
 {
     std::setlocale(LC_ALL, "");
-    // --known-failure round: assert only (b), and print "still failing as recorded" while it fails (ctest's PASS_REGULAR_EXPRESSION)
-    const bool kf_round = argc > 2 and std::string(argv[1]) == "--known-failure" and std::string(argv[2]) == "round";
     const rc::CountableConfig c = table_config();
     const rc::CountableBeliefParams p = table_params(c);
     CHECK(p.persistent and p.symmetric);
     constexpr double kChi6 = 22.458, kChi5 = 20.515;   // χ² 0.999 quantiles, 6 and 5 dof
+    constexpr double kZ1 = 3.2905;                      // √χ²₁(0.999): one coordinate's two-sided 0.999 bound
 
-    // (a) dining 1.80 x 0.80 from the long side: centre (0.40, −0.30), w along x
+    const float prior_pos_sd = p.prior_pos_std;
+    // A rectangular table w (along x) × d (along y), top at H, seen from −y (camera 1.9 m out, 1.20 m up): the top's front edge, its
+    // near 0.30 m, the two front corner legs (0.06 m square, 0.08 m in from the ends), and optionally a full-length central panel.
+    const auto rect = [&](const char* name, float w, float d, float H, bool panel, bool check_unseen)
     {
-        const Truth t{0.40f, -0.30f, 0.75f, 1.80f, 0.80f, 0.0f};
-        const Eigen::Vector3f cam(0.40f, -0.30f - 0.40f - 1.90f, 1.20f);
-        const float x0 = t.cx - 0.9f, x1 = t.cx + 0.9f, y0 = t.cy - 0.4f, y1 = t.cy + 0.4f, tu = t.H - 0.03f;
+        const Truth t{0.40f, -0.30f, H, w, d, 0.0f};
+        const Eigen::Vector3f cam(0.40f, -0.30f - 0.5f * d - 1.90f, 1.20f);
+        const float x0 = t.cx - 0.5f * w, x1 = t.cx + 0.5f * w, y0 = t.cy - 0.5f * d, y1 = t.cy + 0.5f * d, tu = t.H - 0.03f;
         std::vector<Eigen::Vector3f> pts;
-        faces({x0, x1, y0, y1, tu, t.H}, cam, pts, y0 + 0.30f);                       // the top: front edge + the near 0.30 m of its surface
-        for (const float sx : {-1.0f, 1.0f})                                         // the FRONT corner legs (the back ones hide behind)
-        { const float lx = t.cx + sx * 0.82f; faces({lx - 0.03f, lx + 0.03f, y0 + 0.05f, y0 + 0.11f, 0.0f, tu}, cam, pts, -1e9f); }
-        faces({x0 + 0.04f, x1 - 0.04f, t.cy + 0.13f, t.cy + 0.17f, 0.02f, 0.60f}, cam, pts, -1e9f);   // the central panel's front face
+        faces({x0, x1, y0, y1, tu, t.H}, cam, pts, y0 + 0.30f);
+        for (const float sx : {-1.0f, 1.0f})
+        { const float lx = t.cx + sx * (0.5f * w - 0.08f); faces({lx - 0.03f, lx + 0.03f, y0 + 0.05f, y0 + 0.11f, 0.0f, tu}, cam, pts, -1e9f); }
+        if (panel) faces({x0 + 0.04f, x1 - 0.04f, t.cy + 0.13f, t.cy + 0.17f, 0.02f, 0.60f}, cam, pts, -1e9f);
+        (void)y1;
+        occlude(pts, cam);
         const rc::CountableBelief b = run(pts, cam, c, p);
         const Score r = score(b, t, 6);
-        report("(a) dining 1.80x0.80, long side only", b, t, r, 6);
-        std::printf("   the unseen extent's sd %.3f (not pinned: >= 0.05)\n", r.unseen_sd);
+        report(name, b, t, r, 6);
         CHECK(r.d2 <= kChi6);
-        CHECK(r.unseen_sd >= 0.05f);
-    }
+        CHECK(r.near_sd < prior_pos_sd);                           // the seen near face is located (C1)
+        CHECK(std::abs(r.near_err) <= kZ1 * r.near_sd);
+        if (check_unseen) CHECK(r.unseen_sd >= 0.05f);
+    };
+    rect("(a)  dining 1.80x0.80 H0.75, long side, legs + panel", 1.80f, 0.80f, 0.75f, true, true);
+    rect("(a2) dining 1.80x0.80 H0.75, long side, legs", 1.80f, 0.80f, 0.75f, false, true);
+    rect("(a3) dining 1.80x0.80 H0.73, long side, legs", 1.80f, 0.80f, 0.73f, false, true);
+    rect("(d)  dining 1.80x0.90 H0.76, END-ON (0.90 side) only", 0.90f, 1.80f, 0.76f, false, true);
+    rect("(e)  coffee 1.20x0.60 H0.45, long side", 1.20f, 0.60f, 0.45f, false, true);
     // (b) round, diameter 0.95, on a pedestal
     {
         const Truth t{0.40f, -0.30f, 0.74f, 0.95f, 0.95f, 0.0f};
@@ -260,37 +324,52 @@ int main(int argc, char** argv)
             const float a = -kPi + kPi * (float(i) + 0.5f) / 12.0f;
             pts.emplace_back(t.cx + 0.08f * std::cos(a), t.cy + 0.08f * std::sin(a), 0.02f + (tu - 0.02f) * (float(k) + 0.5f) / 30.0f);
         }
+        // occlusion by the disc top (round 1, as occlude() for boxes): a point whose ray crosses the slab z ∈ [tu, H] inside the
+        // radius before reaching it is hidden (the pedestal's upper part, under the top)
+        std::erase_if(pts, [&](const Eigen::Vector3f& q)
+        {
+            constexpr float e = 1e-3f;
+            const Eigen::Vector3f d = q - cam;
+            if (d.z() == 0.0f) return false;
+            float ta = (t.H - e - cam.z()) / d.z(), tb = (tu + e - cam.z()) / d.z();
+            if (ta > tb) std::swap(ta, tb);
+            ta = std::max(ta, 0.0f); tb = std::min(tb, 1.0f - e);
+            if (not (ta < tb)) return false;
+            for (int k = 0; k <= 64; ++k)   // the segment's horizontal path against the disc (a dense check; a test helper)
+            {
+                const Eigen::Vector3f x = cam + (ta + (tb - ta) * float(k) / 64.0f) * d;
+                if ((x.x() - t.cx) * (x.x() - t.cx) + (x.y() - t.cy) * (x.y() - t.cy) < (R - e) * (R - e)) return true;
+            }
+            return false;
+        });
         const rc::CountableBelief b = run(pts, cam, c, p);
         const Score r = score(b, t, 5);
-        report("(b) round 0.95", b, t, r, 5);
-        // KNOWN FAILURE (task-TB1-report.md): the countable model has no round top (the manifest's shape_variants round/square are
-        // the legacy agent's), so the half-rim seen inside a square box carries information on h that a round top does not have, and
-        // at H 0.73 the size mixture's height picks the DESK type (0.70–0.75 m) over the dining ones; h then sits at a desk's short
-        // side 0.60 ± 0.054 against 0.95. Asserted only under --known-failure round, so a fix shows up as that test failing.
-        if (kf_round)
-        {
-            if (r.d2 > kChi5) { std::printf("tb1_table_test: (b) round still failing as recorded (d² %.1f > %.1f)\n", r.d2, kChi5); return 0; }
-            std::printf("tb1_table_test: (b) round NOW PASSES (d² %.2f) — retire the known failure\n", r.d2);
-            return 1;
-        }
+        report("(b)  round 0.95", b, t, r, 5);
+        // Was a KNOWN FAILURE in round 0 (d² 46: h at a desk's short side 0.60 ± 0.054 against 0.95). Round 1's camera free space
+        // (and the hidden pedestal no longer observed) retired it: asserted like the others, on the 5 scored DOFs. The model still has
+        // no round top; the box it fits is the bounding square's estimate.
+        CHECK(r.d2 <= kChi5);
     }
-    // (c) desk 1.20 x 0.60 against a wall (back edge 5 mm off it), on two side panels
+    // (c) desk 1.40 x 0.70 against a wall (back edge 5 mm off it), on two side panels
     {
-        const Truth t{0.40f, -0.30f, 0.74f, 1.20f, 0.60f, 0.0f};
-        const Eigen::Vector3f cam(0.40f, -0.30f - 0.30f - 1.60f, 1.20f);
-        const float x0 = t.cx - 0.6f, x1 = t.cx + 0.6f, y0 = t.cy - 0.3f, y1 = t.cy + 0.3f, tu = t.H - 0.03f;
+        const Truth t{0.40f, -0.30f, 0.74f, 1.40f, 0.70f, 0.0f};
+        const Eigen::Vector3f cam(0.40f, -0.30f - 0.35f - 1.60f, 1.20f);
+        const float x0 = t.cx - 0.7f, x1 = t.cx + 0.7f, y0 = t.cy - 0.35f, y1 = t.cy + 0.35f, tu = t.H - 0.03f;
         std::vector<Eigen::Vector3f> pts;
         faces({x0, x1, y0, y1, tu, t.H}, cam, pts, y0 + 0.30f);
         for (const float sx : {-1.0f, 1.0f})
-        { const float lx = t.cx + sx * 0.57f; faces({lx - 0.02f, lx + 0.02f, y0 + 0.03f, y1 - 0.03f, 0.0f, tu}, cam, pts, -1e9f); }
+        { const float lx = t.cx + sx * 0.67f; faces({lx - 0.02f, lx + 0.02f, y0 + 0.03f, y1 - 0.03f, 0.0f, tu}, cam, pts, -1e9f); }
+        occlude(pts, cam);
         const float wall_y = y1 + 0.005f;
         const rc::CountableBelief b = run(pts, cam, c, p, [&](rc::CountableFrame& f) {
             f.wall.ok = true; f.wall.p = Eigen::Vector2f(t.cx, wall_y); f.wall.n = Eigen::Vector2f(0.0f, -1.0f);
             f.wall.sigma_m = 0.02f; f.wall.length_m = 3.0f; f.wall.room = 1; f.wall.edge = 0;
         });
         const Score r = score(b, t, 6);
-        report("(c) desk 1.20x0.60 against a wall", b, t, r, 6);
+        report("(c)  desk 1.40x0.70 against a wall", b, t, r, 6);
         CHECK(r.d2 <= kChi6);
+        CHECK(r.near_sd < prior_pos_sd);
+        CHECK(std::abs(r.near_err) <= kZ1 * r.near_sd);
     }
     std::printf(bad ? "tb1_table_test FAILED (%d)\n" : "tb1_table_test OK\n", bad);
     return bad ? 1 : 0;

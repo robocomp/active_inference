@@ -240,66 +240,69 @@ lo = 0.883
 hi = 0.975
 source = "table top thickness 3/4 to 1 3/4 in (TableLegs.com, A Guide to Table Top Thickness); table height 15 in (lowest coffee table, Bassett guide) to 30 in (dining, Raymour & Flanigan via a search summary). lo = 1 - 0.044/0.381, hi = 1 - 0.019/0.762."
 
-# ── The SIZE PRIOR as a mixture over table TYPES × the w↔h swap (TB1, 2026-12-08; task-K2c-live-diagnosis.md §Q4) ──────────────
+# ── The SIZE PRIOR as a mixture over table TYPES × the w↔h swap (TB1, 2026-12-08; round 1 same day; task-K2c-live-diagnosis.md §Q4) ─
 # Read by countable_concept (common/concept_manifest/size_mixture.h). The K2c prior gave EACH extent the same broad uniform
 # (1.448 ± 0.572: "square on average"); a front-only view then had nothing honest to hold the unseen extent, and the
 # depth-unobserved boost pinned it at the mean (h 1.45 at ±7 mm, NEES 194). A table is LONG × SHORT, and which type it is (coffee,
 # dining, desk) sets both its proportions and its height. Each row is a type's Student-t predictive (the PR1c procedure, mean ±
 # s·√(1+1/n)·√(ν/(ν−2)), ν = n − 1) from PRINTED product dimensions; the binary expands every row into (w = long, h = short) and
-# its swap image, so the prior is exactly c2v-invariant. Weights: EQUAL over the four types — no market-share source was found
-# (uncited convention, stated). Not from any Webots world. Samples (tools/tb1_table_size_mixture.py prints them):
-#   dining_rect          33 tables: 26 IKEA (buying guide, closed size of extendables) + 7 US manufacturer sheets;
-#   dining_square_round  11: 8 IKEA (square side / diameter) + 3 US (Gabby Adams, RH French Urn ×2); L and S are the same D,
-#                           carried as two independent Gaussians (the w = h tie is not modelled: a looser, not a tighter, prior);
-#   coffee               22: 17 IKEA GB listing + 5 manufacturer sheets; height n = 5 (manufacturer-sizes.md);
-#   desk                 11 adult IKEA desks (IKEA Turkey desk-size page); height = that page's "approximately 70–75 cm" RANGE,
-#                           uniform moments (no product sample) — the one row that is a range, not a predictive.
-# Dining height (all dining rows): 7 US sheets + IKEA VEDBO (29 1/2 in), n = 8.
+# its swap image, so the prior is exactly c2v-invariant. Not from any Webots world. tools/tb1_table_size_mixture.py prints the rows.
+# WEIGHTS (round 1, review Q2; owner's choice 2026-12-08): proportional to HOUSEHOLD OWNERSHIP shares per TYPE, normalised —
+#   dining 0.87 → 0.409; coffee 0.925 → 0.435; desk 0.33 → 0.155 (sources on each row). The three surveys differ in COUNTRY (UK,
+#   Denmark, US), YEAR (2018–2023) and DEFINITION (owns a table used for dining / has couch + coffee table + TV / works from a
+#   dedicated home office): the weights are ORDER-OF-MAGNITUDE, not precise. The desk share is a PROXY (no desk-ownership statistic
+#   found) and understates desks in bedrooms or for children. Dining's weight is split EQUALLY rect : square/round — an UNCITED
+#   convention, no source found for that split.
+# The binary reads `weight` per row (they must sum to 1); `type` groups rows for the report.
 # NOT covered: TV stands / consoles / side tables (a detector may call them "table"; none is in the sample) — a TV stand is closest
 # to a long, narrow coffee table here.
 [[prior.size_mixture]]
 name = "dining_rect"
-weight = 0.25
+type = "dining"
+weight = 0.204706
 long_mean_m = 1.6176
 long_std_m = 0.3988
 short_mean_m = 0.8729
 short_std_m = 0.1167
-height_mean_m = 0.7714
-height_std_m = 0.0183
-source = "IKEA US Buying guide Tables (tables_dec_2020.pdf), docs/superpowers/results/2026-12-05-manufacturer-sizes.md, IKEA GB coffee tables page, IKEA Turkey desk-dimensions page; Student-t predictive, tools/tb1_table_size_mixture.py; docs/superpowers/results/2026-12-08-tb1-table-size-mixture.md"
+height_mean_m = 0.7519
+height_std_m = 0.0164
+source = "L, S: 33 rectangular dining tables — 26 IKEA US 'Buying guide: Tables' (tables_dec_2020.pdf; closed size of extendables) + 7 US manufacturer sheets (docs/superpowers/results/2026-12-05-manufacturer-sizes.md). H: 28 — the same IKEA products' own ikea.com pages (21 values, read 2026-12-08) + the 7 sheets. Student-t predictive (tools/tb1_table_size_mixture.py). WEIGHT: half of dining's 0.87/2.125 — 87% of UK households have a dining table or a table used as one (Harris Poll UK, theharrispoll.co.uk/insights/blog/is-the-dining-table-an-endangered-item-in-the-uk-or-is-it-just-evolvingnbsp); the equal rect : square/round split is an uncited convention"
 
 [[prior.size_mixture]]
 name = "dining_square_round"
-weight = 0.25
+type = "dining"
+weight = 0.204706
 long_mean_m = 1.0218
 long_std_m = 0.4042
 short_mean_m = 1.0218
 short_std_m = 0.4042
-height_mean_m = 0.7714
-height_std_m = 0.0183
-source = "IKEA US Buying guide Tables (tables_dec_2020.pdf), docs/superpowers/results/2026-12-05-manufacturer-sizes.md, IKEA GB coffee tables page, IKEA Turkey desk-dimensions page; Student-t predictive, tools/tb1_table_size_mixture.py; docs/superpowers/results/2026-12-08-tb1-table-size-mixture.md"
+height_mean_m = 0.7519
+height_std_m = 0.0164
+source = "D (side or diameter): 11 — 8 IKEA US buying guide square/round tables + 3 US sheets (Gabby Adams, RH French Urn x2); L and S the same D carried as two independent Gaussians (the w = h tie not modelled: looser, not tighter). H: the dining sample above. Student-t predictive (tools/tb1_table_size_mixture.py). WEIGHT: the other half of dining's 0.87/2.125 (Harris Poll UK, as dining_rect); the equal split is an uncited convention"
 
 [[prior.size_mixture]]
 name = "coffee"
-weight = 0.25
+type = "coffee"
+weight = 0.435294
 long_mean_m = 0.9855
 long_std_m = 0.2611
 short_mean_m = 0.6975
 short_std_m = 0.1451
 height_mean_m = 0.3834
 height_std_m = 0.0799
-source = "IKEA US Buying guide Tables (tables_dec_2020.pdf), docs/superpowers/results/2026-12-05-manufacturer-sizes.md, IKEA GB coffee tables page, IKEA Turkey desk-dimensions page; Student-t predictive, tools/tb1_table_size_mixture.py; docs/superpowers/results/2026-12-08-tb1-table-size-mixture.md"
+source = "L, S: 22 coffee tables — 17 from the IKEA GB coffee-tables listing (W x D in the product names, read 2026-12-08) + 5 manufacturer sheets; H: n = 5 (docs/superpowers/results/2026-12-05-manufacturer-sizes.md). Student-t predictive (tools/tb1_table_size_mixture.py). WEIGHT: 0.925/2.125 — roughly 90-95% of Danes have a couch, coffee table and TV in the living room, 2018 (Statista, es.statista.com/statistics/1075122/distribution-of-furniture-in-the-living-room-in-denmark/), midpoint"
 
 [[prior.size_mixture]]
 name = "desk"
-weight = 0.25
+type = "desk"
+weight = 0.155294
 long_mean_m = 1.1645
 long_std_m = 0.3571
 short_mean_m = 0.5964
 short_std_m = 0.1444
 height_mean_m = 0.7250
 height_std_m = 0.0144
-source = "IKEA US Buying guide Tables (tables_dec_2020.pdf), docs/superpowers/results/2026-12-05-manufacturer-sizes.md, IKEA GB coffee tables page, IKEA Turkey desk-dimensions page; Student-t predictive, tools/tb1_table_size_mixture.py; docs/superpowers/results/2026-12-08-tb1-table-size-mixture.md; height = the 70-75 cm range of the IKEA Turkey page, uniform moments"
+source = "L, S: 11 adult IKEA desks linked from IKEA Turkey 'What are the standard desk dimensions?' (ikea.com.tr/en/ideas/ideal-desk-dimensions, read 2026-12-08), Student-t predictive; H: that page's 'approximately 70-75 cm' RANGE, uniform moments (no product sample). WEIGHT: 0.33/2.125 — PROXY: 33% of surveyed people work from a dedicated home office (CIN consumer research 2023, homenewsnow.com/blog/2023/09/21/latest-cin-research-offers-insights-into-work-at-home-trends/); no desk-ownership statistic found; understates bedroom and children's desks"
 
 [prior.alignment]
 kind = "none"

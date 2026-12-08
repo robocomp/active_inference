@@ -212,6 +212,7 @@ struct GnTraceFd
 //                                              uniform over it, so its marginal is Δ²/12 (0 ⇒ no layering on that DOF).
 // Optional (detected by requires-expressions; absent ⇒ the stated default):
 //   accumulate_camera_extra(s, f, I, b, E)     the camera channel's non-point terms, same energy convention (absent: none);
+//   first_update_cov_info(s, Σθ, dI) -> bool   TB1 r1: θ-information added to the FIRST update's covariance only (absent: none);
 //   solver()                                   SolverConfig (absent: SolverConfig{});
 //   volatility()                               VolatilityConfig (absent: infer = false, Q = Q₀ throughout);
 //   kWallLatents = 1, wall_anchor(f) -> WallAnchor, accumulate_wall_prior(s, f, I, b, E)   the wall latent and the wall priors
@@ -1463,6 +1464,22 @@ public:
             eta_data += Lambda_data * wrapped(x_hat - x_bar);
         }
         P_ = pu::joint_cov<N, K, NP>(P_bar, chans_info(), theta_only);
+        // TB1 round 1 (review I2): a class prior that is NOT Gaussian enters the first update as its Gauss-Newton information (the curvature
+        // of the mode the solver reached). That is right for the steps, wrong for the covariance: it drops the other modes' spread, so an
+        // ambiguous first view would leave one type's narrow σ for ever (the prior never re-enters). The model may return, at the posterior
+        // mode, the θ-information that turns the class-prior part of P into the MOMENT-MATCHED covariance of its posterior mixture
+        // (first_update_cov_info); it enters this covariance only — never the steps, the mode, the move statistic or the energy.
+        if constexpr (requires(MatNd& dI) { { m.first_update_cov_info(S(theta_post), MatNd(P_.template topLeftCorner<N, N>()), dI) } -> std::convertible_to<bool>; })
+            if (not first_update_done_)
+            {
+                MatNd dI = MatNd::Zero();
+                if (m.first_update_cov_info(S(theta_post), MatNd(P_.template topLeftCorner<N, N>()), dI))
+                {
+                    auto to = theta_only;
+                    to.I += dI;
+                    P_ = pu::joint_cov<N, K, NP>(P_bar, chans_info(), to);
+                }
+            }
         // F1 round 9 (b): an update that did NOT reach a mode carries the PRIOR moment, not the Laplace one. joint_cov's P is
         // (𝟙 + P̄W)⁻¹P̄, the inverse curvature of the energy AT THE POINT REACHED; it is a posterior covariance only where that
         // point is the energy's minimum (the stop rule's condition, `converged`). At an unconverged point (the iteration cap) it

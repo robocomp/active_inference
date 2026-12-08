@@ -84,7 +84,7 @@ template <class V> void fields(V& v, CountableBeliefParams& x)
     v("prior_footprint_m", x.prior_footprint_m); v("prior_footprint_std", x.prior_footprint_std); v("prior_depth_std", x.prior_depth_std);
     v("vertical_extent_m", x.vertical_extent_m);
     v("shape_parts", x.shape_parts); v("solid_parts", x.solid_parts); v("shape_proportions", x.shape_proportions);
-    v("size_mixture", x.size_mixture);   // TB1 (an older dump lacks it: the single Gaussian size prior, as it was)
+    v("size_mixture", x.size_mixture); v("camera_visibility", x.camera_visibility);   // TB1 (an older dump lacks it: the single Gaussian size prior, as it was)
     v("prior_depth_m", x.prior_depth_m); v("prior_height_m", x.prior_height_m); v("prior_height_std", x.prior_height_std);
     v("depth_unobs_precision", x.depth_unobs_precision); v("depth_obs_band_m", x.depth_obs_band_m);
     v("headboard_h_m", x.headboard_h_m); v("headboard_t_m", x.headboard_t_m);
