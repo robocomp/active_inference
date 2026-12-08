@@ -2597,8 +2597,8 @@ rc::door::InteractionState SpecificWorker::compute_interaction_state(const rc::D
     // posterior this cycle the door is treated as one that may need swinging: the band alone, as before.
     const float p_open_now = st.p_open_known ? std::clamp(st.p_open, 0.0f, 1.0f) : 0.0f;
     st.p_within      = rc::door::prob_within(st.robot_range_m, d_max, sigma) * st.p_facing;
-    st.p_reach       = p_open_now * st.p_within
-                     + (1.0f - p_open_now) * st.p_band;
+    // DR3 round 2: ONE definition of the contract's measurement (door_passability.h door_reach_prob), shared with the published band
+    st.p_reach       = rc::door::door_reach_prob(st.robot_range_m, d_min, d_max, sigma, st.p_facing, p_open_now);
     st.p_reach_known = true;
     st.range_sigma_m = sigma;
     // P(clear of the leaf's swing) for `close`, the swing SIDE included (door_close_clear.h): the MAP side's log-odds read as
