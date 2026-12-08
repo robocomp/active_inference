@@ -196,12 +196,12 @@ static rc::CountableBeliefState seed_of(const rc::CountableFrame& f, const rc::C
         if (c.shape_symmetric and c.lidar_measures_on_gated)
         {
             s0.h = float(rc::manifest::conditional_unseen_extent(rc::seed_size_components(c), s0.H, s0.w, mom.ext_minor));
-            if constexpr (requires { rc::seed_unseen_behind(s0.cx, s0.cy, s0.h, mom, Eigen::Vector2f()); })   // TB1 r2: the fitter's rule
-                rc::seed_unseen_behind(s0.cx, s0.cy, s0.h, mom, f.cam_origin.head<2>());
         }
 #endif
     const float sum = mom.ext_major + mom.ext_minor;
     if (sum > 1e-4f and (mom.ext_major - mom.ext_minor) / sum > 0.10f) s0.yaw = mom.phi;
+    if (c.shape_symmetric and c.lidar_measures_on_gated)   // TB1 r2/r3: the fitter's rule, along the box's depth axis at the settled yaw
+        rc::seed_unseen_behind(s0.cx, s0.cy, s0.h, s0.yaw, mom, f.cam_origin.head<2>());
     return s0;
 }
 
@@ -277,15 +277,44 @@ static rc::CountableBelief run(const std::vector<Eigen::Vector3f>& pts, const Ei
         return f;
     };
     rc::CountableFrame f = frame();
-    rc::CountableBelief b(seed_of(f, c), p);
+    rc::CountableBeliefParams pt = p; if (std::getenv("TB1_SWITCH")) pt.gn_trace = 1;   // the instrument needs the GN rows
+    rc::CountableBelief b(seed_of(f, c), pt);
     const bool tr = std::getenv("TB1_TRACE") != nullptr;   // TB1_TRACE=1: the seed, the first updates and the responsibilities
     if (tr) { const auto& s = b.state(); std::printf("  seed  cx %.3f cy %.3f H %.3f w %.3f h %.3f yaw %.3f  npts %zu\n", s.cx, s.cy, s.H, s.w, s.h, s.yaw, f.points.size()); }
     int capped = 0;
     for (int k = 0; k < 30; ++k)
     {
         if (k > 0) f = frame();
+        rc::CountableBeliefState st_before = b.state();
         b.update(f);
         capped += b.last_gn_converged() ? 0 : 1;
+        // TB1_SWITCH=k (instrument, review R2-1): for update k, between each LM proposal's θ and the iterate it was proposed from,
+        // the camera points whose entered face or owner (hit / miss) switches, and their share of the energy change.
+        if (const char* sw = std::getenv("TB1_SWITCH"); sw and k == std::atoi(sw))
+        {
+            rc::CountableBelief bb = b; bb.stage_view_origin_for_test(cam);
+            Eigen::Matrix<float, 6, 1> th = st_before.vec();
+            for (const auto& g : b.dbg_gn_steps())
+            {
+                if (g.lambda == 0.0 and not g.accepted) continue;
+                const Eigen::Matrix<float, 6, 1> pr = th + g.d.cast<float>();
+                const auto s0 = rc::CountableBeliefState::from_vec(th), s1 = rc::CountableBeliefState::from_vec(pr);
+                int n_face = 0, n_h2m = 0, n_m2h = 0; double dE_sw = 0, dE_rest = 0;
+                for (std::size_t i = 0; i < f.points.size(); ++i)
+                {
+                    const auto& q = f.points[i];
+                    rc::ai::parts::CameraFace f0, f1; bool m0 = false, m1 = false;
+                    (void)bb.sdf_camera(q, s0, &f0, &m0); (void)bb.sdf_camera(q, s1, &f1, &m1);
+                    const double dE = double(bb.mean_energy({q}, s1, f.R[i])) - double(bb.mean_energy({q}, s0, f.R[i]));
+                    const bool switched = (m0 != m1) or (not m0 and (f0.box != f1.box or f0.axis != f1.axis));
+                    if (switched) { dE_sw += dE; if (m0 and not m1) ++n_m2h; else if (m1 and not m0) ++n_h2m; else ++n_face; }
+                    else dE_rest += dE;
+                }
+                std::printf("    LM step %2d lam %.1e acc %d |d| %.4f : switches face %d hit->miss %d miss->hit %d ; dE switched %+.2f rest %+.2f (J %+.2f)\n",
+                            g.step, g.lambda, g.accepted, double(g.d.norm()), n_face, n_h2m, n_m2h, dE_sw, dE_rest, g.J_after - g.J_before);
+                if (g.accepted) th = pr;
+            }
+        }
         if (tr and (k < 6 or k == 29)) { const auto& s = b.state(); std::printf("  gn %d conv %d", b.last_gn_iters(), int(b.last_gn_converged())); std::printf("  upd %d cx %.3f cy %.3f H %.3f w %.3f h %.3f yaw %.3f sd_w %.3f sd_h %.3f q %.3f sd_q %.3f\n", k, s.cx, s.cy, s.H, s.w, s.h, s.yaw, std::sqrt(b.covariance()(3,3)), std::sqrt(b.covariance()(4,4)), b.proportion_value(0), b.proportion_std(0)); }
     }
     std::printf("  seed %u: %d of 30 updates capped (unconverged), class prior entered: %s\n", seed, capped, b.first_update_done() ? "yes" : "NO");
@@ -425,6 +454,7 @@ int main(int argc, char** argv)
             const Score r = score(b, t, 5);
             report("(b)  round 0.95", b, t, r, 5);
             CHECK(r.d2 <= kChi5);
+            CHECK(r.sd[2] < prior_H_sd and std::abs(r.z[2]) <= kZ1);   // R2-5 (round 3): the seen height, as every rectangular scene
         }
     }
     // (c) desk 1.40 x 0.70 against a wall (back edge 5 mm off it), on two side panels
@@ -471,6 +501,13 @@ int main(int argc, char** argv)
                     int(normal.first_update_done()));
         CHECK(not capped.last_gn_converged() and not capped.first_update_done());
         CHECK(normal.first_update_done() == normal.last_gn_converged());
+        // R2-2 (round 3): the step-bound exemption is for the FIRST measured update only. Before it the instance is exempt; after
+        // it, an instance that capped every update (class prior still pending) is step-bounded again.
+        rc::CountableBelief fresh(seed_of(f, c), pc);
+        CHECK(fresh.step_bound_exempt());
+        CHECK(capped.measured_updates() == 3 and not capped.first_update_done() and not capped.step_bound_exempt());
+        std::printf("R2-2: exempt before any update %d; after 3 capped updates (prior pending %d): exempt %d\n", int(fresh.step_bound_exempt()),
+                    int(not capped.first_update_done()), int(capped.step_bound_exempt()));
     }
     std::printf(bad ? "tb1_table_test FAILED (%d)\n" : "tb1_table_test OK\n", bad);
     return bad ? 1 : 0;

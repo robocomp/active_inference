@@ -278,6 +278,31 @@ float camera_face_distance(const CameraFace& f, const Eigen::Vector3f& p, float 
     return d;
 }
 
+// TB1 round 3 (review R2-1): the RANGE residual r = t_c − ρ on face f (the entry parameter of f's slab along the unit ray o → p,
+// minus the measured range). Unlike camera_face_distance's (t_c − ρ)·|u_k| it is CONTINUOUS where the entry face changes: t_c is
+// the max of the slab entries, and the max is continuous, so on either side of an edge the two faces give the same t_c. It is the
+// ZED's own noise axis (the depth error is along the ray), the LiDAR first-crossing factor's form. Differenced with f held, its
+// derivative is the derivative of t_c on the entered face.
+template <class Span>
+float camera_face_range(const CameraFace& f, const Eigen::Vector3f& o, const Eigen::Vector3f& p, float cx, float cy, float H, float w,
+                        float h, float yaw, const Table& T, const Span& span)
+{
+    const Local lo = to_local(o, cx, cy, yaw), lp = to_local(p, cx, cy, yaw);
+    Eigen::Vector3f u(lp.lx - lo.lx, lp.ly - lo.ly, lp.z - lo.z);
+    const float rho = u.norm();
+    float r = std::numeric_limits<float>::quiet_NaN();
+    if (not (rho > 0.0f)) return r;
+    u /= rho;
+    if (u[f.axis] == 0.0f) return r;
+    detail::for_each_solid_box(H, w, h, T, span, [&](int box, const detail::SolidBox& B)
+    {
+        if (box != f.box) return;
+        const float oo[3] = {lo.lx - B.bx, lo.ly - B.by, lo.z - B.bz}, hh[3] = {B.hx, B.hy, B.hz};
+        r = (-f.sgn * hh[f.axis] - oo[f.axis]) / u[f.axis] - rho;
+    });
+    return r;
+}
+
 // ── The beam model's parts ────────────────────────────────────────────────────────────────────────────────────────────────
 // Rows of J: ∂(cx, cy, cz, yaw, hx, hy, hz)/∂θ, θ = (cx, cy, H, w, h, yaw).
 // The envelope: c = (cx, cy, zc), half = (w/2, h/2, hz), (zc, hz) = (H/2, H/2) floor-anchored, (H − e/2, e/2) hanging.

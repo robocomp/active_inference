@@ -61,9 +61,11 @@ struct FootprintMoment
 // the rest behind: the centre moves by (h − ext_minor)/2 along the minor axis, on the side away from the camera. Centring the
 // longer box on the cloud put the near face (h − ext_minor)/2 in FRONT of the seen one (0.33 m on the 1.80×0.80 table), a start
 // from which every camera ray crosses the solid early and the first updates capped. No threshold: h ≥ ext_minor by construction.
-inline void seed_unseen_behind(float& cx, float& cy, float h, const FootprintMoment& m, const Eigen::Vector2f& cam_xy)
+// TB1 r3 (review minor): along the BOX's own depth axis (local +y at the seed's yaw), not the cloud's minor axis — the two differ
+// when the footprint was too square for the yaw to be taken from the moment.
+inline void seed_unseen_behind(float& cx, float& cy, float h, float yaw, const FootprintMoment& m, const Eigen::Vector2f& cam_xy)
 {
-    Eigen::Vector2f dir(-std::sin(m.phi), std::cos(m.phi));
+    Eigen::Vector2f dir(-std::sin(yaw), std::cos(yaw));
     if (dir.dot(Eigen::Vector2f(m.cx, m.cy) - cam_xy) < 0.0f) dir = -dir;
     const float delta = 0.5f * (h - m.ext_minor);
     cx += delta * dir.x();
@@ -239,6 +241,7 @@ struct CountableBeliefParams
     std::vector<rc::manifest::SizeComponent> size_mixture;
     // TB1 round 2 (N1): a camera point is the first surface its ray meets — scored by its RANGE along the ray from the frame's
     // camera origin (CountableFrame::cam_origin, has_rays) against the model's first SOLID face (CountableBelief::sdf_camera).
+    // Round 3 (R2-1): the residual is the range t_c − ρ itself; a ray that misses the solid has no box term.
     // false ⇒ the nearest-face SDF, as before.
     bool camera_visibility = false;
     rc::ai::parts::Table parts_table() const
@@ -920,6 +923,12 @@ public:
     // `inst.ai2_belief = CountableBelief(s0, p)`), from THIS frame's cloud seed (or the tracker's birth defaults) — a data
     // seed, so the first-update class prior is correct there. A future path that restores a remembered state must call
     // set_first_update_done(true) behind params.persistent.
+    // TB1 r3 (R2-2): the measured updates this instance has run (persistent path), converged or capped. The fitter's step-bound
+    // exemption is for the FIRST one only (its move is the class prior correcting the birth seed); first_update_done() can stay
+    // false across many capped updates (N2), and an exemption tied to it would leave a capping instance with no bound for life.
+    int  measured_updates() const { return measured_updates_; }
+    // The fitter's step-bound exemption (countable_fitter.cpp update_guarded): the persistent path's first measured update only.
+    bool step_bound_exempt() const { return params_.persistent and measured_updates_ == 0; }
     bool first_update_done() const { return with_engine([](const auto& e) -> decltype(auto) { return e.first_update_done(); }); }
     void set_first_update_done(bool v) { with_engine_mut([&](auto& e) { e.set_first_update_done(v); }); }
     // spec 7c.8 rev 3.3.14: the birth cloud's EXCESS position covariance (room frame), added to σ_pos² on the (cx, cy) block of
@@ -1010,7 +1019,7 @@ public:
     float sdf_compound(const Eigen::Vector3f& p, const CountableBeliefState& s) const;
     // TB1 r2 (N1): a camera point's residual — its range along its ray against the first solid face when the update staged the
     // camera origin and the ray crosses the solid, else the nearest-face SDF (countable_belief.cpp: who owns which evidence)
-    float sdf_camera(const Eigen::Vector3f& p, const CountableBeliefState& s, rc::ai::parts::CameraFace* face = nullptr) const;
+    float sdf_camera(const Eigen::Vector3f& p, const CountableBeliefState& s, rc::ai::parts::CameraFace* face = nullptr, bool* miss = nullptr) const;
     float sdf_camera_on(const rc::ai::parts::CameraFace& f, const Eigen::Vector3f& p, const CountableBeliefState& s) const;
     Eigen::Matrix<float, 6, 1> sdf_jacobian(const Eigen::Vector3f& p, const CountableBeliefState& s, int prim) const;
     // Soft responsibilities: [box, clutter, wall] (sum = 1) at measurement variance R. The engine reads only
@@ -1209,6 +1218,7 @@ private:
     // explanation. ok==false (no room polygon) ⇒ the wall component is inert and the mixture is box+clutter.
     WallRef         point_wall_;
     std::optional<Eigen::Vector3f> view_origin_;   // TB1 r2 (N1): the camera origin of the update running (camera_visibility only)
+    int measured_updates_ = 0;   // TB1 r3 (R2-2), see measured_updates()
     std::vector<Eigen::Vector2f> point_polygon_;   // WF1 r2 (I-A): the outline staged with point_wall_ (the mode prior's attachment factor)
     mutable bool    report_curvature_ = false;     // WF1 r2 (I-D): see CountableEngineModel::set_report_curvature
     mutable Eigen::Matrix<double, 6, 6> wall_chan_cov_ = Eigen::Matrix<double, 6, 6>::Zero();   // WF1 r3 (N1)

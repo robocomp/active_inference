@@ -1299,12 +1299,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                     // the value). An end-on view of a long table otherwise seeded h at the 0.3 m strip and the first update locked it.
                     const bool conditional_seed = cfg_.shape_symmetric and cfg_.lidar_measures_on_gated;
                     if (conditional_seed)
-                    {
                         s0.h = float(rc::manifest::conditional_unseen_extent(seed_size_components(cfg_), s0.H, s0.w, mom.ext_minor));
-                        // TB1 r2: the unseen part goes behind the seen near face, away from the camera (rc::seed_unseen_behind)
-                        if (const auto rTz = projection_->room_T_zed_matrix(inst.last_mask_timestamp_ms); rTz)
-                            rc::seed_unseen_behind(s0.cx, s0.cy, s0.h, mom, rTz->block<2, 1>(0, 3).cast<float>());
-                    }
                     // Expected: "prior". From ONE camera pose the footprint is a line, so ext_minor is mask
                     // noise (live: ~0.03 against a 0.10 band) and depth correctly defers to the prior. A birth
                     // reporting DEPTH RESOLVED from a single frame means the cloud is not one face — check
@@ -1321,6 +1316,11 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                     const float sum = mom.ext_major + mom.ext_minor;
                     if (sum > 1e-4f and (mom.ext_major - mom.ext_minor) / sum > 0.10f)
                         s0.yaw = mom.phi;
+                    // TB1 r2/r3: the unseen part goes behind the seen near face, away from the camera, along the box's own depth
+                    // axis at the yaw just settled (rc::seed_unseen_behind)
+                    if (conditional_seed)
+                        if (const auto rTz = projection_->room_T_zed_matrix(inst.last_mask_timestamp_ms); rTz)
+                            rc::seed_unseen_behind(s0.cx, s0.cy, s0.h, s0.yaw, mom, rTz->block<2, 1>(0, 3).cast<float>());
                     // ★BORN ON THE FURNITURE PRIORS (owner 2026-11-14): room-axis yaw, back on the nearest wall — for a class that
                     // declares a back-face attachment only (F1 round 9 a, rc::birth_on_wall); any other keeps this cold-start seed.
                     // CB1: the first view — the camera origin and the robot's pose covariance at the mask's capture stamp, and
@@ -1685,7 +1685,9 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         const auto&       ps         = pre_belief.state();
         // T6c-1: on the persistent path an instance's FIRST update starts from the birth seed, not a posterior — its move is
         // the class prior correcting the seed, so there is nothing for the step bound to protect (the finite checks stay).
-        const bool first_update = pre_belief.params().persistent and not pre_belief.first_update_done();
+        // TB1 r3 (R2-2): the FIRST MEASURED update only (a counter), not "until the class prior has entered": since N2 a capping
+        // instance keeps first_update_done() false, and the exemption then covered every update — K2c's runaway regime.
+        const bool first_update = pre_belief.step_bound_exempt();
         if (inst.replay) inst.replay->update(inst.processed_cycles, gated, frame);
         energy = inst.ai2_belief.update(frame);
         if (inst.replay) inst.replay->result(inst.ai2_belief, energy);
