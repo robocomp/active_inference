@@ -204,8 +204,8 @@ private:
     void pmb_return_mass(const rc::CountableInstance& inst);
     void retire_instance(std::uint64_t id);   // shared teardown: affordance + fitter forget + graph delete
     void remember_own_death(std::uint64_t id, const rc::CountableInstance& inst);   // RO5: offer an in-room death back at once
-    // Physical-exclusion invariant: two beds cannot share space. Collapse any pair of instances whose
-    // oriented footprints overlap beyond Tracker.MergeOverlap, keeping the more-observed one.
+    // Merge (RO5): two instances are collapsed when ONE object is more probable than TWO (rc::one_or_two: both beliefs, the class's
+    // extent and exclusion, the latest look against the measured clutter); which one is kept is WF1's model comparison.
     Eigen::Matrix2f track_xy_cov(const rc::CountableInstance& inst) const;   // WF1: the gate's and the merge key's position covariance
     void apply_class_factor();        // the class factor of existence: soft singleton + "is this really a <class>?" retire
 

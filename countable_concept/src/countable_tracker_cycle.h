@@ -67,12 +67,29 @@ template <class Inst> rc::TrackView track_view(std::uint64_t id, const Inst& ins
     return t;
 }
 
-// An instance's position covariance for the merge: the tracker's (belief Σ + chain); one not yet fitted knows its place only
-// from its birth detection, i.e. to the detection noise R.
-template <class Inst> Eigen::Matrix2f merge_cov(const Inst& in, const CoreParams& p)
+// An instance as the merge sees it: the belief's (cx, cy) covariance WITHOUT the localisation chain's share (a pose error both tracks
+// share cancels in their difference; the share is 0 on the persistent path anyway), and its yaw belief (mean, variance). One not yet
+// fitted knows its place only from its birth detection, i.e. to the detection noise R, and nothing of its yaw.
+template <class Inst> rc::MergeTrack merge_track(const Inst& in, const CoreParams& p)
 {
-    if (in.ai2_initialized) return track_cov(in.ai2_belief, in.chain_cov_xx, in.chain_cov_yy);
-    return Eigen::Matrix2f::Identity() * (p.detection_noise_m * p.detection_noise_m);
+    rc::MergeTrack t;
+    const auto& s = in.model.state();
+    t.mu = {s.cx, s.cy};
+    t.yaw = s.yaw;
+    if (in.ai2_initialized)
+    {
+        const auto& S = in.ai2_belief.covariance();   // Σ over [cx, cy, H, w, h, yaw]
+        t.P = Eigen::Matrix2f::Zero();
+        t.P(0, 0) = S(0, 0);
+        t.P(1, 1) = S(1, 1);
+        t.yaw_var = S(5, 5);
+    }
+    else
+    {
+        t.P = Eigen::Matrix2f::Identity() * (p.detection_noise_m * p.detection_noise_m);
+        t.yaw_var = std::numeric_limits<float>::infinity();
+    }
+    return t;
 }
 
 // The merge sweep (common/track): two instances are merged when ONE object is more probable than TWO (merge_decide, RO5); WF1: keep
@@ -87,8 +104,7 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> merge_sweep(Insts& insts, c
     rc::track::merge_overlapping_sweep(insts,
         [&](const auto& a, const auto& b) -> std::optional<float>
         {
-            return merge_decide({a.model.state().cx, a.model.state().cy}, merge_cov(a, p), {b.model.state().cx, b.model.state().cy},
-                                merge_cov(b, p), last_dets_xy, room_area_m2, p);
+            return merge_decide(merge_track(a, p), merge_track(b, p), last_dets_xy, room_area_m2, p);
         },
         [&](const auto& in)
         {

@@ -167,7 +167,7 @@ template <class V> void fields(V& v, CoreParams& x)
     v("frag_delta_ms", x.frag_delta_ms); v("admit_plausibility", x.admit_plausibility);
     v("prior_footprint_m", x.prior_footprint_m); v("prior_depth_m", x.prior_depth_m);
     v("recall_pi_move", x.recall_pi_move); v("recall_log_prior_new", x.recall_log_prior_new);
-    v("merge_overlap", x.merge_overlap);
+    v("merge_overlap", x.merge_overlap); v("merge_clutter_rate", x.merge_clutter_rate);
 }
 template <class V> void fields(V& v, SliceIn& x)
 {

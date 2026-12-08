@@ -65,7 +65,9 @@ struct CoreParams
     float prior_footprint_m = 0.6f, prior_depth_m = -1.0f;
     float recall_pi_move = 0.05f, recall_log_prior_new = 0.0f;
     // merge
-    float merge_overlap = 0.05f;
+    float merge_overlap = 0.05f;          // RO5: only the switch (> 0 = the sweep runs); the value is not a threshold
+    float merge_clutter_rate = 0.0f;      // RO5: the class's MEASURED residual false-mask rate λ_fa per frame (mask_pd_by_visibility.csv,
+                                          // Jeffreys); ≤ 0 = not measured ⇒ the merge weighs the beliefs only
 };
 
 // One mask slice of the class as the tracker sees it, plus the graph-dependent numbers the agent computed for it.
@@ -231,13 +233,23 @@ template <class B> Eigen::Matrix2f track_cov(const B& b, float chain_xx, float c
 // (P(one) > ½), and the payload is P(one). It replaced "footprint overlap ≥ Tracker.MergeOverlap", which merged two real chairs
 // 0.92 m apart because a cold start's footprint was its cloud's extent (GR5 finding 3). Tracker.MergeOverlap is now only the
 // switch (≤ 0 = no merge sweep). The exclusion disc is the class's: min(prior width, prior depth).
-inline std::optional<float> merge_decide(const Eigen::Vector2f& mu_a, const Eigen::Matrix2f& Pa, const Eigen::Vector2f& mu_b,
-                                         const Eigen::Matrix2f& Pb, std::span<const Eigen::Vector2f> last_dets_xy, float room_area_m2,
-                                         const CoreParams& p)
+// The class's merge model (round 1): its typical footprint (the extent of ONE object and the exclusion of TWO), the measured clutter
+// κ = λ_fa / A (⚑ A_view = A, flagged in countable_merge_explain.h), the detection noise and recall's prior of "new".
+inline rc::MergeModel merge_model(const CoreParams& p, float room_area_m2)
 {
-    const float depth = p.prior_depth_m > 0.0f ? p.prior_depth_m : p.prior_footprint_m;
-    const auto o = rc::one_or_two(mu_a, Pa, mu_b, Pb, last_dets_xy, p.detection_noise_m, room_area_m2,
-                                  std::min(p.prior_footprint_m, depth), p.recall_log_prior_new);
+    rc::MergeModel m;
+    m.R = p.detection_noise_m;
+    m.area_m2 = room_area_m2;
+    m.width_m = p.prior_footprint_m;
+    m.depth_m = p.prior_depth_m > 0.0f ? p.prior_depth_m : p.prior_footprint_m;
+    m.kappa = (p.merge_clutter_rate > 0.0f and room_area_m2 > 0.0f) ? p.merge_clutter_rate / room_area_m2 : 0.0f;
+    m.log_prior_two = p.recall_log_prior_new;
+    return m;
+}
+inline std::optional<float> merge_decide(const rc::MergeTrack& a, const rc::MergeTrack& b, std::span<const Eigen::Vector2f> last_dets_xy,
+                                         float room_area_m2, const CoreParams& p)
+{
+    const auto o = rc::one_or_two(a, b, last_dets_xy, merge_model(p, room_area_m2));
     return o.log_odds > 0.0 ? std::optional{static_cast<float>(o.p_one)} : std::nullopt;
 }
 

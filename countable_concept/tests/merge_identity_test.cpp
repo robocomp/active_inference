@@ -18,6 +18,7 @@
 //   2d a phantom doubted all its life (pooled worth 0.065), a newborn 0.6 m away: stays NEW (RO3's control).
 //   2e a taken record is gone.
 // Run: ./merge_identity_test
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <unordered_map>
@@ -70,7 +71,8 @@ static trk::CoreParams chair_params()
     p.prior_depth_m = 0.483f;           // AI2PriorDepthM
     p.recall_pi_move = 0.5f;            // Tracker.RecallPiMove (chair)
     p.recall_log_prior_new = 0.0f;
-    p.merge_overlap = 0.05f;            // Tracker.MergeOverlap (chair, countable.toml)
+    p.merge_overlap = 0.05f;            // Tracker.MergeOverlap (chair, countable.toml): the switch
+    p.merge_clutter_rate = (18 + 0.5f) / 1933.0f;   // mask_pd_by_visibility.csv: chair,clutter 18 / 1933 frames (Jeffreys)
     return p;
 }
 
@@ -80,10 +82,13 @@ static int merges(TestInst a, TestInst b, const std::vector<Eigen::Vector2f>& de
                   const trk::CoreParams& p = chair_params(), float area = kRoom1Area)
 {
     {   // the comparison itself, for the record (the sweep below decides through the same function)
-        const auto o = rc::one_or_two({a.model.s.cx, a.model.s.cy}, trk::merge_cov(a, p), {b.model.s.cx, b.model.s.cy}, trk::merge_cov(b, p),
-                                      dets, p.detection_noise_m, area, std::min(p.prior_footprint_m, p.prior_depth_m), p.recall_log_prior_new);
+        const auto o = rc::one_or_two(trk::merge_track(a, p), trk::merge_track(b, p), dets, trk::merge_model(p, area));
         std::printf("  %s: log odds(one:two) = beliefs %+.2f + look %+.2f = %+.2f, P(one) %.3f\n", what, o.log_belief, o.log_look,
                     o.log_odds, o.p_one);
+        // what the pre-RO5 rule (footprint overlap ≥ MergeOverlap 0.05 on the FITTED footprints) would have said: which cases discriminate
+        const float ov = rc::geom::overlap_ratio({a.model.s.cx, a.model.s.cy, a.model.s.w, a.model.s.h, a.model.s.yaw},
+                                                 {b.model.s.cx, b.model.s.cy, b.model.s.w, b.model.s.h, b.model.s.yaw});
+        std::printf("  %s: old overlap rule: overlap %.3f -> %s\n", what, ov, ov >= 0.05f ? "merge" : "two");
     }
     std::unordered_map<std::uint64_t, TestInst> m{{1, a}, {2, b}};
     int n = 0;
@@ -150,6 +155,7 @@ static trk::CoreParams bed_params()
     p.detection_noise_m = 0.6f;     // bed_concept/etc/config.toml Tracker.DetectionNoiseM
     p.prior_footprint_m = 1.75f;    // AI2PriorFootprintM (width)
     p.prior_depth_m = 2.1f;         // AI2PriorDepthM (head to foot)
+    p.merge_clutter_rate = (141 + 0.5f) / 1933.0f;  // bed,clutter
     return p;
 }
 static trk::CoreParams hood_params()
@@ -159,6 +165,7 @@ static trk::CoreParams hood_params()
     p.detection_noise_m = 0.35f;    // hood_concept/etc/countable.toml
     p.prior_footprint_m = 0.90f;    // along the wall
     p.prior_depth_m = 0.50f;        // out from the wall
+    p.merge_clutter_rate = (10 + 0.5f) / 1933.0f;   // hood,clutter
     return p;
 }
 static void part1_round1()
@@ -182,6 +189,45 @@ static void part1_round1()
         const TestInst B = inst(0.25f, 0.0f, 0.45f, 0.5f, 0.0f, 0.05f, 20, 0.09f);
         CHECK(merges(A, B, {{0.05f, 0.0f}}, "1i one hood, tracks 0.5 m apart at sigma 5 cm", hood_params()) == 1);
     }
+}
+
+// Round 1 (review I1): 1a and 1e must hold across the MEASURED clutter range, not at one value: λ_fa over every class's measured
+// residual rate (mask_pd_by_visibility.csv, k = 1 … 141 per 1933 frames) and the area in view from 5 m² to the whole room.
+static void kappa_sweep()
+{
+    const std::vector<int> ks{1, 2, 4, 10, 18, 20, 141};
+    const std::vector<float> views{5.0f, 15.0f, 30.0f, kRoom1Area};
+    int held_a = 0, held_e = 0, n = 0;
+    double lo_a = 1e9, hi_a = -1e9, lo_e = 1e9, hi_e = -1e9;
+    for (const int k : ks)
+        for (const float av : views)
+        {
+            trk::CoreParams p = chair_params();
+            p.merge_clutter_rate = (k + 0.5f) / 1933.0f * (kRoom1Area / av);   // κ = λ_fa / A_view, through merge_model's λ / A
+            const TestInst A1 = inst(0.0f, 0.0f, 0.486f, 0.400f, 0.0f, 0.02f, 60), B1 = inst(0.70f, 0.0f, 1.092f, 0.518f, 0.0f, 0.30f, 5);
+            const auto oa = rc::one_or_two(trk::merge_track(A1, p), trk::merge_track(B1, p), std::vector<Eigen::Vector2f>{{0.02f, 0.01f}, {0.90f, 0.03f}},
+                                           trk::merge_model(p, kRoom1Area));
+            const TestInst A2 = inst(0.0f, 0.0f, 0.486f, 0.400f, 0.0f, 0.05f, 60), B2 = inst(0.25f, 0.05f, 0.483f, 0.483f, 0.3f, 0.11f, 5);
+            const auto oe = rc::one_or_two(trk::merge_track(A2, p), trk::merge_track(B2, p), std::vector<Eigen::Vector2f>{{0.0f, 0.0f}, {0.22f, 0.05f}},
+                                           trk::merge_model(p, kRoom1Area));
+            held_a += oa.log_odds < 0.0; held_e += oe.log_odds > 0.0; ++n;
+            lo_a = std::min(lo_a, oa.log_odds); hi_a = std::max(hi_a, oa.log_odds);
+            lo_e = std::min(lo_e, oe.log_odds); hi_e = std::max(hi_e, oe.log_odds);
+        }
+    std::printf("kappa sweep (%d values): 1a two held %d/%d, log odds [%+.2f, %+.2f]; 1e one held %d/%d, log odds [%+.2f, %+.2f]\n",
+                n, held_a, n, lo_a, hi_a, held_e, n, lo_e, hi_e);
+    CHECK(held_a == n);
+    CHECK(held_e == n);
+}
+
+// Round 1 (minor): the log odds stay finite when the inside mass rounds to 1 (the bed halves sit deep inside the exclusion disc).
+static void finite_check()
+{
+    const TestInst A = inst(0.0f, -0.5f, 1.75f, 1.0f, 0.0f, 0.05f, 60, 0.09f), B = inst(0.0f, 0.5f, 1.75f, 1.0f, 0.0f, 0.05f, 20, 0.09f);
+    const auto p = bed_params();
+    const auto o = rc::one_or_two(trk::merge_track(A, p), trk::merge_track(B, p), std::vector<Eigen::Vector2f>{}, trk::merge_model(p, 31.8f));
+    std::printf("finite: bed halves log odds %+.2f\n", o.log_odds);
+    CHECK(std::isfinite(o.log_odds));
 }
 
 // Part 2 ---------------------------------------------------------------------------------------------------------------
@@ -277,6 +323,18 @@ int main()
 {
     part1();
     part1_round1();
+    kappa_sweep();
+    {   // cost per pair (review minor: the disc integral was ~250 µs)
+        const auto p = chair_params();
+        const TestInst A = inst(0.0f, 0.0f, 0.486f, 0.400f, 0.0f, 0.02f, 60), B = inst(0.70f, 0.0f, 1.092f, 0.518f, 0.0f, 0.30f, 5);
+        const std::vector<Eigen::Vector2f> d{{0.02f, 0.01f}, {0.90f, 0.03f}};
+        const auto t0 = std::chrono::steady_clock::now();
+        double acc = 0; constexpr int N = 20000;
+        for (int i = 0; i < N; ++i) acc += rc::one_or_two(trk::merge_track(A, p), trk::merge_track(B, p), d, trk::merge_model(p, kRoom1Area)).log_odds;
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / N;
+        std::printf("cost: %.2f us per pair (checksum %.1f)\n", us, acc);
+    }
+    finite_check();
     part2();
     std::printf(g_fail == 0 ? "ALL PASSED\n" : "%d FAILED\n", g_fail);
     return g_fail == 0 ? 0 : 1;

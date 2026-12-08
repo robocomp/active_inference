@@ -3,8 +3,8 @@
  *
  * Free functions in rc::geom shared by the worker's dashboard, convergence, and instance-merge paths (split
  * across specificworker*.cpp translation units): a scalar belief-uncertainty readout, and oriented-rectangle
- * footprint overlap (corners → Sutherland–Hodgman clip → overlap-area ratio) used to detect two instances
- * fitted to the same physical bed. No state, no DSR — pure math on the belief covariance + the fitted state.
+ * footprint overlap (corners → Sutherland–Hodgman clip → overlap-area ratio). RO5: countable's merge no longer reads the
+ * overlap (rc::one_or_two decides one object vs two). No state, no DSR — pure math on the belief covariance + the fitted state.
  */
 
 #pragma once

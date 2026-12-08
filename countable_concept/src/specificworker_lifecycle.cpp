@@ -138,12 +138,20 @@ void SpecificWorker::remember_own_death(std::uint64_t id, const rc::CountableIns
     c.cand.uid = uid.value();
     c.n = static_cast<int>(uid.value() & rc::kUidNumberMask);
     c.cand.mu = {inst.model.state().cx, inst.model.state().cy};
-    c.cand.cov = track_xy_cov(inst);
-    c.cand.log_prior = rc::pooled_log_prior(inst.exist_pub_sum, inst.exist_pub_n);
+    // Round 1: an instance not yet fitted is known to its birth seed (the detection noise R, as the tracker gates it), and one that died
+    // before its first published statement is worth what the owner believes of it with no evidence yet: its current P(exists), i.e.
+    // the class prior (not "unstated").
+    c.cand.cov = inst.ai2_initialized ? track_xy_cov(inst)
+                                      : Eigen::Matrix2f(Eigen::Matrix2f::Identity() * (cfg_.tracker_detection_noise_m * cfg_.tracker_detection_noise_m));
+    double sum = inst.exist_pub_sum;
+    int n = inst.exist_pub_n;
+    if (n == 0)
+        if (const float p0 = inst.p_exists(); std::isfinite(p0)) { sum = p0; n = 1; }
+    c.cand.log_prior = rc::pooled_log_prior(sum, n);
     own_deaths_.record(room_node_id_, c);
-    std::print("{}: [recall] own death {} uid={} at ({:.2f},{:.2f}) worth {:.3f} — a candidate until ltom offers it\n",
+    std::print("{}: [recall] own death {} uid={} at ({:.2f},{:.2f}) worth {:.3f}{} — a candidate until ltom offers it\n",
                cfg_.agent_name, inst.node_name, c.cand.uid, c.cand.mu.x(), c.cand.mu.y(),
-               inst.exist_pub_n > 0 ? inst.exist_pub_sum / inst.exist_pub_n : std::numeric_limits<double>::quiet_NaN());
+               n > 0 ? sum / n : std::numeric_limits<double>::quiet_NaN(), inst.exist_pub_n == 0 ? " (class prior: never published)" : "");
 }
 
 // The tracker's position covariance of an instance: the belief's (cx, cy) block's diagonal + the localisation chain's share (flag
@@ -225,6 +233,17 @@ void SpecificWorker::fill_core_params()
     p.recall_pi_move = cfg_.recall_pi_move;
     p.recall_log_prior_new = cfg_.recall_log_prior_new;
     p.merge_overlap = cfg_.tracker_merge_overlap;
+    // RO5 round 1: the merge's clutter is the class's MEASURED residual false-mask rate, the same table and row the PMB birth reads.
+    std::string why;
+    if (const auto t = rc::countable::pmb::load_detection_table(cfg_.mask_pd_table_path, cfg_.concept_class, &why); t and t->clutter_rate > 0.0f)
+    {
+        p.merge_clutter_rate = t->clutter_rate;
+        std::print("{}: [tracker] merge clutter λ_fa = {:.4f} false masks/frame (measured, {})\n", cfg_.agent_name, p.merge_clutter_rate,
+                   cfg_.mask_pd_table_path);
+    }
+    else
+        std::print(stderr, "{}: [tracker] ★ no measured clutter for the merge ({}): the merge weighs the beliefs only\n", cfg_.agent_name,
+                   why.empty() ? std::string("no clutter row") : why);
 }
 
 // One tracker cycle: merge overlaps, build tracks from live instances (Mahalanobis gate on belief Σ) and

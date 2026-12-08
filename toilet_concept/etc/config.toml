@@ -455,8 +455,8 @@ BirthFusionGain = 6.0      # max extra evidence/frame at full corroboration (0 �
 BirthFusionMassRef = 8.0   # residual mass at which corroboration is half-saturated
 BirthFusionRadiusM = 0.50  # window (m) for the residual-mass sample under the detection
 BirthMinSepM = 0.5   # toilet (Webots threerooms-piso); was 0.60 — a birth must be ≥ this (m) from every existing toilet (anti-duplicate)
-MergeOverlap = 0.05       # physical exclusion: collapse two instances whose oriented footprints overlap by
-                          # ≥ this fraction of the smaller footprint (two toilets cannot share space). 0=off.
+MergeOverlap = 0.05       # merge sweep ON (> 0) / OFF (<= 0). RO5: the value is no longer a threshold: two instances merge when
+                          # ONE object is more probable than TWO on both beliefs + the latest look (rc::one_or_two).
 BirthWidthM = 0.496   # PR1c: = AI2PriorFootprintM (checked by countable_manifest_drift_test)
 BirthDepthM = 0.713   # PR1c: = AI2PriorDepthM
 BirthHeightM = 0.782   # PR1c: the CLASS-MEAN birth height (PMB class box, exclusion band, published height_m, RT z) = manifest [prior.height] mean_m; was 0.55 (Webots)
