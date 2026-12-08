@@ -1,0 +1,10 @@
+objects warm-start fixture three_rooms_objects4_gt (cleaned copy of three_rooms_objects4), made 2026-12-08T13:00:46+01:00
+  from run: store1 (pass 1 store, nothing moved), room fixture: fixtures/three_rooms_door0
+  12 entries: {'bed': 1, 'chair': 5, 'nightstand': 2, 'refrigerator': 1, 'table': 2, 'toilet': 1}
+  install: LTOM_SEED=/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_objects4_gt (ltom_recall_test.sh) — the repertory AND identity/<agent>.csv into the checkout each agent runs from; restored at exit
+Cleaned at the owner's request 12-08 (the store tour stored 3 beds for the 1 real bed BED_1):
+- bed_34 REMOVED: a phantom — seen in room_1 at about world (-1.0, 4.6), 0.8 m from TABLE_1 (the dining table); room_1 has no bed.
+- bed_36 MERGED into bed_35: both in room_2 at (-0.33, 3.06) / (-0.40, 3.09) in room_2's frame (8 cm apart) = BED_1. bed_36 was a
+  re-birth when the robot came back into room_2 on leg 3 (pass 1), after bed_35's first life had ended; its life, keyframe and
+  sightings were appended to bed_35 (uid 32985348833315 kept). The nightstands, by contrast, were re-recognised with their own uid.
+- Identity counters unchanged (removing entries leaves the high-water mark valid). Other classes untouched and NOT re-checked vs GT.

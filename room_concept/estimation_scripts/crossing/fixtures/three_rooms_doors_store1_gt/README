@@ -1,0 +1,11 @@
+warm-start fixture three_rooms_doors_store1_gt, made 2026-12-08T13:00:09+01:00
+  ltsm generation: /tmp/claude-1000/s/113595675114/scratchpad/gtfix/ltsm_20261208_024030_478.json
+  door table: /home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_doors_store1/door_identities.csv
+  room_name_hwm: 4
+Corrected copy of three_rooms_doors_store1 (store1 pass 1, 2026-12-08), made at the owner's request 12-08 so a door failure
+can only come from code, not from what the store tour believed:
+- door leaf sides set to the ground truth recorded in three_rooms_door0 (DOOR_1 into R1, DOOR_2 into R2, DOOR_0 into R1; hinges as there).
+  Only r3_door_21 door_leaf_into_room_prob changed (1.000 -> 0.01); the other five faces already agreed (values set to 0.01/0.99 exactly).
+- phantom r1_door_22 REMOVED (remembered in room_1 at about world (-8.4, 2.5), the west wall by FRIDGE_0; no door exists there;
+  restored at P=0.50 in dr1acc_01..04) together with its one RT edge from r1_wall_13.
+- door_identities.csv unchanged (identical to three_rooms_door0's, which already carries the hand corrections). hwm 4.

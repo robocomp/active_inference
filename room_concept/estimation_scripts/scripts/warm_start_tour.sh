@@ -70,6 +70,12 @@ NORUN=1 bash $S/run_crossing.sh crossing/$1 $START >/dev/null 2>&1
 # ON_FLEET_UP="<command>" (2026-11-13, LTOM recall test): run once the fleet is up, before the start-up wait — e.g. start
 # the concept agents + ltom_agent (concept_agents.sh). Off by default.
 [ -n "$ON_FLEET_UP" ] && { echo "on fleet up: $ON_FLEET_UP"; bash -c "$ON_FLEET_UP"; }
+# CONCEPT UIs START MINIMISED, whatever checkout they run from (owner 2026-12-08: every pinned binary — engine-v2, ro*, int* —
+# predates UI1's start_minimized code, so they all opened un-minimised). Each agent window is iconified ONCE, from outside
+# (scripts/iconify_agents.py, X WM_CHANGE_STATE); a window the user restores stays restored (per-run state file).
+ICON_AGENTS="${CONCEPT_AGENTS:-nightstand_concept bed_concept toilet_concept refrigerator_concept hood_concept chair_concept table_concept} ltom_agent"
+( while [ "$(cat $LOCK 2>/dev/null)" = "$$" ]; do
+    DISPLAY=:0 python3 -I $S/iconify_agents.py --state crossing/$1/iconified.txt $ICON_AGENTS > /dev/null 2>&1; sleep 5; done ) &
 room_now() { grep -a "current room changed" $L/controller.log | tail -1 | awk '{print $NF}'; }
 nl() { wc -l < $L/$1.log 2>/dev/null || echo 0; }
 now_ms() { date +%s%3N; }
@@ -109,6 +115,11 @@ loc_gate() {   # label max_wait_s
   case "$v" in "loc OK"*) return 0;; *) return 1;; esac; }
 loc_gate start 60 || { echo "ABORT: localisation not good enough to start"; echo stop > $B/controller/remote_cmd.txt
                       bash $S/run_crossing.sh crossing/$1 collect >/dev/null 2>&1; exit 1; }
+# ── FLAT LANDING (owner 2026-12-08, NAV1): a start that landed tilted or pushed out of furniture is not a test of the stack —
+# VOID the run (not a leg failure). landing_ok.py holds the limits and why. crossing/<run>/landing.txt keeps the verdict.
+python3 -I $S/landing_ok.py "$START" | tee crossing/$1/landing.txt
+grep -q "^landing OK" crossing/$1/landing.txt || { echo "VOID: the start did not land flat (crossing/$1/landing.txt) — not graded"
+  echo stop > $B/controller/remote_cmd.txt; bash $S/run_crossing.sh crossing/$1 collect >/dev/null 2>&1; exit 3; }
 run_leg() {   # label cross_arg [close_arg]   (sets r: the crossing; c: the close)
   # THE LEG'S PLAN (user 2026-11-01): `cross X`, then — a healthy habit — `close <room just left>`: the plan claims
   # door_concept's close affordance of the door behind (mission op `close`). The leg is the CROSSING: r is OK once this leg's
