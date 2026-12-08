@@ -5,9 +5,9 @@
 //   6. given the opening's half-width (Params::opening_half_m), a vantage may shift sideways WITHIN the opening's span
 //   4. the leaf standing on the published cross target ⇒ P_post slides OUTWARD along the axis
 //   5. the robot already at the vantage (after an open-wait) ⇒ P_pre is dropped, the route starts at the aperture
-//   8. C1: a SHUT door — door_concept already rates the robot in reach (its approach contract's own level) ⇒ no drive; out of
-//      reach ⇒ a vantage beyond the robot's own (out-of-band) distance, the drive ending where the contract holds; the band
-//      and the way to it blocked ⇒ an honest failure
+//   8. C1: a SHUT door — door_concept already rates the robot in reach (its approach contract's own level) ⇒ no drive; with
+//      its band published ⇒ the nearest free cell INSIDE the band from the robot's distance outward (onto the axis when off it);
+//      nothing free in the band, or an empty band ⇒ an honest failure; no band ⇒ CD1's rule
 // Build + run:
 //   g++ -std=c++23 -O1 -I/usr/include/eigen3 test_door_route.cpp -o /tmp/test_door_route && /tmp/test_door_route
 #include "../src/door_route.h"
@@ -273,45 +273,70 @@ int main()
             CHECK(not dr::shut_approach_done(true, pr.robot_in_reach));
         }
 
-        std::println("  8c. CD1's case: robot 0.74 m out, below the band [1.47, 2.00]: it backs out INTO the band");
+        // 8c-8f, FIX ROUND 1 (task-C1-review I2): door_concept PUBLISHES its band (Params::band = aff_view_standoff_min/max on
+        //   aff_<door>_approach: the axis standoffs where its contract completes). Band stated before the run: [1.47, 2.00] m.
+        const std::pair<float, float> kBand{kBandNear, kBandFar};
+        const auto in_band = [&](float s) { return s >= kBandNear - 1e-4f and s <= kBandFar + 1e-4f; };
+
+        std::println("  8c. CD1's case: robot 0.74 m out, below the band [1.47, 2.00]: its vantage is INSIDE the band");
         {
             const Eigen::Vector2f robot(2.f, 0.74f);
-            auto pr = prm; pr.robot_in_reach = dr::in_reach(reach_at(0.74f), kLevel);
+            auto pr = prm; pr.robot_in_reach = dr::in_reach(reach_at(0.74f), kLevel); pr.band = kBand;
             CHECK(pr.robot_in_reach == std::optional<bool>(false));
             const auto pl = dr::plan(kAppr, std::nullopt, kCentre, robot, false, pr, free_all, ax);
             std::println("    pre s={:.2f}, {} waypoint(s)", pl.s_pre, pl.waypoints.size());
             CHECK(pl.why.empty() and not pl.in_reach and not pl.pre_omitted and pl.waypoints.size() == 1);
-            CHECK(pl.s_pre >= kBandNear and pl.s_pre <= kBandFar and on_axis(pl.pre));
-            // the EXECUTED search: drive from the robot toward the vantage; the approach ends at the first pose where the
-            // contract holds — the band's nearest cell from the robot's own distance outward, measured by the band's owner
-            float s_stop = -1.f;
-            for (float s = 0.74f; s <= pl.s_pre + 1e-4f; s += 0.01f)
-                if (dr::shut_approach_done(false, dr::in_reach(reach_at(s), kLevel))) { s_stop = s; break; }
-            std::println("    the drive stops at s={:.2f}", s_stop);
-            CHECK(s_stop >= kBandNear and s_stop <= kBandFar);
-            CHECK(s_stop < pl.s_pre);   // nearer the robot than door_concept's standpoint: it did not drive past the band's edge
-            // a bed foot INSIDE the band: the vantage moves along the axis, never to the robot's own (out-of-band) distance
-            const auto bed = [](const Eigen::Vector2f& p, float) { return p.y() < 1.5f or p.y() > 1.75f; };
+            CHECK(in_band(pl.s_pre) and on_axis(pl.pre));
+            CHECK(std::abs(pl.s_pre - kBandNear) < 1e-3f);   // the band's NEAREST cell from the robot's distance outward
+            // a bed foot over the band's near part [1.45, 1.80]: the nearest FREE cell inside the band, outward, on the 0.05 m grid
+            // from 1.47: 1.47 + 7 x 0.05 = 1.82 m
+            const auto bed = [](const Eigen::Vector2f& p, float) { return p.y() < 1.45f or p.y() > 1.80f; };
             const auto sb = dr::plan(kAppr, std::nullopt, kCentre, robot, false, pr, bed, ax);
-            CHECK(sb.why.empty() and sb.pre_moved and sb.s_pre > 0.74f + 1e-4f);
+            std::println("    bed over [1.45, 1.80]: pre s={:.2f}", sb.s_pre);
+            CHECK(sb.why.empty() and in_band(sb.s_pre) and std::abs(sb.s_pre - 1.82f) < 1e-3f);
+            // ...where CD1's rule (no band published) slid it to 1.40 m, BELOW the band
+            auto p_old = prm; p_old.robot_in_reach = pr.robot_in_reach;
+            const auto ob = dr::plan(kAppr, std::nullopt, kCentre, robot, false, p_old, bed, ax);
+            CHECK(ob.why.empty() and not in_band(ob.s_pre));
         }
 
-        std::println("  8d. the band fully blocked: an honest failure, not a vantage at the robot's own distance");
+        std::println("  8d. the band fully blocked, or empty: an honest failure, not a vantage outside the band");
         {
             const Eigen::Vector2f robot(2.f, 0.74f);
-            // free only up to 0.76 m out: the band [1.47, 2.0] and the whole way to it are occupied
-            const auto blocked = [](const Eigen::Vector2f& p, float) { return p.y() < 0.76f; };
-            auto pr = prm; pr.robot_in_reach = dr::in_reach(reach_at(0.74f), kLevel);
+            const auto blocked = [](const Eigen::Vector2f& p, float) { return p.y() < 0.76f; };   // free only up to 0.76 m out
+            auto pr = prm; pr.robot_in_reach = dr::in_reach(reach_at(0.74f), kLevel); pr.band = kBand;
             const auto pl = dr::plan(kAppr, std::nullopt, kCentre, robot, false, pr, blocked, ax);
             std::println("    why: {}", pl.why);
             CHECK(not pl.why.empty() and pl.waypoints.empty() and not pl.in_reach and not pl.pre_omitted);
-            // ...also when a vantage may shift sideways within the opening (the strip spans it)
-            auto pw = pr; pw.opening_half_m = 0.5f;
-            const auto plw = dr::plan(kAppr, std::nullopt, kCentre, robot, false, pw, blocked, ax);
-            CHECK(not plw.why.empty() and plw.waypoints.empty());
-            // without door_concept's verdict (CD1 round 2) the same grid gave a vantage at the robot's own, out-of-band 0.74 m
-            const auto old = dr::plan(kAppr, std::nullopt, kCentre, robot, false, prm, blocked, ax);
-            CHECK(old.why.empty() and old.s_pre < kBandNear);
+            auto pw = pr; pw.opening_half_m = 0.5f;                     // sideways within the opening: the strip spans it too
+            CHECK(not dr::plan(kAppr, std::nullopt, kCentre, robot, false, pw, blocked, ax).why.empty());
+            auto pe = pr; pe.band = std::make_pair(1.f, 0.f);          // door_concept: the contract completes nowhere on the axis
+            const auto em = dr::plan(kAppr, std::nullopt, kCentre, robot, false, pe, free_all, ax);
+            CHECK(not em.why.empty() and em.waypoints.empty());
+        }
+
+        std::println("  8e. in band by DISTANCE but off the axis (door_reach_prob's P(facing) is the viewing angle): onto the axis");
+        {
+            // 1.84 m from the hole, 0.9 m beside the axis: in [1.47, 2.0] by range, but 29 deg off the normal => out of reach
+            const Eigen::Vector2f robot(2.9f, 1.6f);
+            const float s_r = (robot - kCentre).norm();
+            auto pr = prm; pr.robot_in_reach = false; pr.band = kBand;
+            const auto pl = dr::plan(kAppr, std::nullopt, kCentre, robot, false, pr, free_all, ax);
+            std::println("    robot {:.2f} m off-axis -> pre ({:.2f},{:.2f}) s={:.2f}", s_r, pl.pre.x(), pl.pre.y(), pl.s_pre);
+            CHECK(pl.why.empty() and on_axis(pl.pre) and std::abs(pl.s_pre - s_r) < 1e-3f and pl.waypoints.size() == 1);
+            // the axis point at its own range occupied (a chair): the nearest free in-band cell, never a failure while one exists
+            const auto chair = [&](const Eigen::Vector2f& p, float) { return std::abs(p.y() - s_r) > 0.12f; };
+            const auto pc = dr::plan(kAppr, std::nullopt, kCentre, robot, false, pr, chair, ax);
+            CHECK(pc.why.empty() and in_band(pc.s_pre) and on_axis(pc.pre) and std::abs(pc.s_pre - s_r) <= 0.2f);
+        }
+
+        std::println("  8f. no band published (an older door_concept): CD1's rule, unchanged");
+        {
+            const Eigen::Vector2f robot(2.f, 0.74f);
+            auto pr = prm; pr.robot_in_reach = false;   // the verdict alone does not change the vantage
+            const auto pl = dr::plan(kAppr, std::nullopt, kCentre, robot, false, pr, free_all, ax);
+            const auto cd1 = dr::plan(kAppr, std::nullopt, kCentre, robot, false, prm, free_all, ax);
+            CHECK(pl.why.empty() and std::abs(pl.s_pre - cd1.s_pre) < 1e-4f and std::abs(pl.s_pre - 1.6f) < 1e-4f);
         }
     }
     std::println("test_door_route: {} checks, {} failures", checks, failures);
