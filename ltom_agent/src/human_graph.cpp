@@ -157,6 +157,24 @@ void HumanGraph::sync(const HumanBook& book, const std::optional<Answer>& last, 
         if (not have.contains(to))
             G_->insert_or_assign_edge(DSR::Edge::create<owns_edge_type>(human_id, to));
 
+    // Given names (2026-12-08): on LTOM's own memory nodes (`object`, by object_uid) and room nodes (`room_<key>`, by
+    // room_id); a removed name is written as "" (absent and "" both mean no name). Written only on change.
+    const auto names_obj = book.given_names(Target::object);
+    const auto names_room = book.given_names(Target::room);
+    auto set_given = [&](DSR::Node n, const std::string& v)
+    {
+        const auto cur = G_->get_attrib_by_name<given_name_att>(n);
+        if (cur.has_value() ? cur.value() == v : v.empty()) return;
+        G_->add_or_modify_attrib_local<given_name_att>(n, v);
+        G_->update_node(n);
+    };
+    for (const auto& n : G_->get_nodes_by_type("object"))
+        if (const auto uid = G_->get_attrib_by_name<object_uid_att>(n); uid.has_value())
+            set_given(n, names_obj.contains(uid.value()) ? names_obj.at(uid.value()) : std::string{});
+    for (const auto& n : G_->get_nodes_by_type("room"))
+        if (const auto key = G_->get_attrib_by_name<room_id_att>(n); key.has_value())
+            set_given(n, names_room.contains(key.value()) ? names_room.at(key.value()) : std::string{});
+
     // Beliefs learned from the person's answers: one `ltom_belief_<key>` metaconcept each, hanging from human_1 by
     // a `has` edge, with the counts and the dated evidence lines (never a bare number).
     for (const Belief& b : book.human().beliefs)

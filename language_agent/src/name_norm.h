@@ -20,8 +20,10 @@ namespace rc::chat
     for (auto& c : t) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     for (const std::string_view art : {"the ", "an ", "a ", "el ", "la ", "los ", "las ", "unas ", "unos ", "una ", "un "})
         if (t.starts_with(art)) { t.erase(0, art.size()); break; }
-    for (auto& c : t) if (c == '-' or c == ' ') c = '_';
-    return t;
+    for (auto& c : t) if (c == '-' or std::isspace(static_cast<unsigned char>(c))) c = '_';
+    std::string out;   // a run of separators is one ("reading  chair" == "reading chair")
+    for (const char c : t) if (not (c == '_' and not out.empty() and out.back() == '_')) out += c;
+    return out;
 }
 
 }   // namespace rc::chat

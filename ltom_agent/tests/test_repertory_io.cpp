@@ -257,6 +257,9 @@ static HumanBook make_book(Repertory& r)
     b.apply(Claim{ClaimKind::owns, "", kBig, "that's my chair", 3}, r, 1794420100000);
     b.apply(Claim{ClaimKind::owns, "", kSmall, "chair_2 is mine", 4}, r, 1794420200000);
     b.apply(Claim{ClaimKind::disowns, "", kSmall, "that is not my chair", 5}, r, 1794420300000);
+    b.apply(Claim{ClaimKind::names, "reading chair", kBig, "call it the reading chair", 6}, r, 1794420400000);
+    b.apply(Claim{ClaimKind::names_room, "kitchen", 2, "this room is the kitchen", 7}, r, 1794420500000);
+    b.apply(Claim{ClaimKind::names_room, "", 2, "forget that name", 8}, r, 1794420600000);
     return b;
 }
 static bool same_said(const Said& a, const Said& b) { return a.t_ms == b.t_ms and a.words == b.words; }
@@ -287,6 +290,12 @@ static void test_human_round_trip()
     }
     CHECK(not h2.things.empty() and h2.things[0].object_uid == kBig);
     CHECK(b2.name() == std::optional<std::string>("Paul"));
+    CHECK(h2.given.size() == 3 and h.given.size() == 3);
+    for (std::size_t i = 0; i < std::min(h.given.size(), h2.given.size()); ++i)
+        CHECK(h2.given[i].target == h.given[i].target and h2.given[i].id == h.given[i].id and
+              h2.given[i].value == h.given[i].value and same_said(h2.given[i].said, h.given[i].said));
+    CHECK(b2.given_name(Target::object, kBig) == std::optional<std::string>("reading chair"));
+    CHECK(not b2.given_name(Target::room, 2).has_value());
     CHECK(not b2.dirty());
 }
 static void test_file_without_humans_loads()

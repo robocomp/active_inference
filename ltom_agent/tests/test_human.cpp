@@ -123,6 +123,8 @@ static void test_parse_claim_kind()
     CHECK(parse_claim_kind("name") == ClaimKind::name);
     CHECK(parse_claim_kind("owns") == ClaimKind::owns);
     CHECK(parse_claim_kind("disowns") == ClaimKind::disowns);
+    CHECK(parse_claim_kind("names") == ClaimKind::names);
+    CHECK(parse_claim_kind("names_room") == ClaimKind::names_room);
     CHECK(not parse_claim_kind("own").has_value());
 }
 static void test_set_loads_without_dirty()
@@ -142,6 +144,69 @@ static void test_unsaved_is_not_recorded()   // I4: "I will remember" never said
     CHECK(answer_after_save(Answer{6, "rejected: it was not yours"}, false).text == "rejected: it was not yours");
 }
 
+// ── Given names (2026-12-08): the person names an object (by memory uid) or a room (by room key) ──
+static Claim names_obj(std::uint64_t uid, std::string n, std::uint64_t stamp) { return Claim{ClaimKind::names, std::move(n), uid, "call it so", stamp}; }
+static Claim names_room(std::uint64_t key, std::string n, std::uint64_t stamp) { return Claim{ClaimKind::names_room, std::move(n), key, "this room is so", stamp}; }
+static void test_object_name_is_kept_with_history()
+{
+    auto r = repertory();
+    HumanBook b;
+    CHECK(not b.given_name(Target::object, kA).has_value());
+    CHECK(b.apply(names_obj(kA, "reading chair", 1), r, 1000).text == "recorded");
+    CHECK(b.given_name(Target::object, kA) == std::optional<std::string>("reading chair"));
+    CHECK(b.apply(names_obj(kA, "grandma's chair", 2), r, 2000).text == "recorded");
+    CHECK(b.given_name(Target::object, kA) == std::optional<std::string>("grandma's chair"));
+    CHECK(b.human().given.size() == 2);
+    CHECK(b.human().given[0].said.words == "call it so" and b.human().given[1].said.t_ms == 2000);
+    CHECK(b.dirty());
+}
+static void test_object_name_needs_a_memory_entry()
+{
+    auto r = repertory();
+    HumanBook b;
+    CHECK(rejected(b.apply(names_obj(kUnknown, "reading chair", 1), r, 1000)));
+    CHECK(b.human().given.empty());
+}
+static void test_a_name_belongs_to_one_object()
+{
+    auto r = repertory();
+    HumanBook b;
+    CHECK(b.apply(names_obj(kA, "reading chair", 1), r, 1000).text == "recorded");
+    const auto a = b.apply(names_obj(kB, "The Reading Chair ", 2), r, 2000);   // same name, other object: refused
+    CHECK(rejected(a) and a.text.contains("chair_34"));
+    CHECK(not b.given_name(Target::object, kB).has_value());
+    CHECK(b.apply(names_obj(kA, "reading chair", 3), r, 3000).text == "recorded");   // the same object again: fine
+}
+static void test_empty_name_removes_it()
+{
+    auto r = repertory();
+    HumanBook b;
+    CHECK(rejected(b.apply(names_obj(kA, "", 1), r, 1000)));   // nothing to remove yet
+    CHECK(b.apply(names_obj(kA, "reading chair", 2), r, 2000).text == "recorded");
+    CHECK(b.apply(names_obj(kA, "", 3), r, 3000).text == "recorded");
+    CHECK(not b.given_name(Target::object, kA).has_value());
+    CHECK(b.human().given.size() == 2);   // the removal is history too
+    CHECK(b.apply(names_obj(kB, "reading chair", 4), r, 4000).text == "recorded");   // the name is free again
+}
+static void test_room_names()
+{
+    auto r = repertory();
+    HumanBook b;
+    CHECK(b.apply(names_room(2, "kitchen", 1), r, 1000).text == "recorded");
+    CHECK(b.given_name(Target::room, 2) == std::optional<std::string>("kitchen"));
+    CHECK(not b.given_name(Target::object, 2).has_value());   // rooms and objects are separate name spaces
+    CHECK(rejected(b.apply(names_room(3, "the kitchen", 2), r, 2000)));   // "the" is not part of the name
+    CHECK(b.apply(names_obj(kA, "kitchen", 3), r, 3000).text == "recorded");   // an object may share a room's name
+    const auto all = b.given_names(Target::room);
+    CHECK(all.size() == 1 and all.at(2) == "kitchen");
+}
+static void test_name_norm()
+{
+    CHECK(name_norm("  The Reading  Chair ") == name_norm("reading chair"));
+    CHECK(name_norm("la Cocina") == name_norm("cocina"));
+    CHECK(name_norm("theatre") == "theatre" and name_norm("reading chair") != name_norm("reading chairs"));
+}
+
 int main()
 {
     test_name_is_kept_with_history();
@@ -156,6 +221,12 @@ int main()
     test_parse_claim_kind();
     test_set_loads_without_dirty();
     test_unsaved_is_not_recorded();
+    test_object_name_is_kept_with_history();
+    test_object_name_needs_a_memory_entry();
+    test_a_name_belongs_to_one_object();
+    test_empty_name_removes_it();
+    test_room_names();
+    test_name_norm();
     if (failures == 0) std::println("test_human: all passed");
     return failures == 0 ? 0 : 1;
 }
