@@ -11,6 +11,9 @@
     aba_geometry.py choose_table <wbt>                   the K2c visit table by its rule (choose_table), every table listed
     aba_geometry.py room_of <x> <y>                      the fixture's graph room of a world point (by the room polygons)
     aba_geometry.py choose_chair <wbt>                   the K2b visit chair by its rule (choose_chair), every chair listed
+    aba_geometry.py turn_reach                           the controller's rasterised turn-in-place reach + goal tolerance (A6)
+    aba_geometry.py turn_room <wbt>                      the face step's pre-flight: clearance of the robot's pose now minus the
+                                                          turn reach (exit 1 when the controller will refuse the turn)
     aba_geometry.py heading_tol                          the controller's heading goal tolerance (deg, align_yaw_tol_rad)
     aba_geometry.py face <x> <y>                          the turn (deg, + = left) that points the robot (Webots pose now) at the
                                                           world point (x, y)
@@ -37,6 +40,14 @@ STANDPOINTS (the rule, stated in docs/superpowers/results/2026-11-25-p1-predicti
     into a wall or obstacle" (controller_relative_motion.h:349, free = GridPlanner::pose_free): the footprint swept over every heading
     = circumscribed radius 0.3252 (robot_footprint, Shadow) + FootprintSafetyMarginM (controller_runtime_types.h:73, 0.05 m; not set
     in controller/etc/config.toml) = turn_radius(). That is SMALLER than the room/furniture r above (0.3252 + RouteSafetyMargin 0.10).
+  * feasible(p), A6 (proposed 2026-12-08, awaits auro): the robot ARRIVES anywhere within the controller's goal tolerance of p
+    (goal_threshold 0.25 m: aba_runlog.controller_goal_tolerance) and must TURN IN PLACE there to face the object. The turn is
+    refused unless the controller's rasterised test (GridPlanner::pose_free) finds every heading free, and that test is coarser
+    than the disc above: the robot's position snaps to its 0.06 m cell and the footprint (+ margin) covers every cell it clips.
+    turn_reach() computes, with the controller's own hull, margin, cell and heading count, the farthest point the test can
+    reach (0.514 m on Shadow at 0.06 m, vs 0.375 for the bare disc). So the standpoint disc is r_stand = turn_reach() + goal
+    tolerance (0.764 m) against walls, footprints and jambs. Live evidence it was missing: chairaba1/2 (12-07/08) arrivals
+    0.285-0.59 m off the standpoint and face turns refused ("no motion escapes") at CHAIR_2 and CHAIR_5.
   * chosen range: z = the feasible range nearest z0 (1 cm grid, ties to the smaller) at which A AND one B side are both
     feasible; B's side is the feasible one, and when both are, the one with more clearance. No view-change threshold: rho is
     whatever the logged path gives; the planned values are reported for the registered prediction.
@@ -86,6 +97,89 @@ def turn_radius():
     """The radius the controller needs free to TURN IN PLACE: the circumscribed body radius (the footprint swept over every heading) plus
     FootprintSafetyMarginM; the controller's pose_free test (controller_relative_motion.h:349) at every swept heading."""
     return ROBOT_CIRCUMSCRIBED_M + footprint_safety_margin()[0]
+
+
+def _controller_cell_size(cfg=f'{B}/controller/etc/config.toml'):
+    """The controller planner's grid cell (m): [Planner] CellSize in controller/etc/config.toml."""
+    sect = None
+    for line in open(cfg):
+        m = re.match(r'\s*\[([^\]]+)\]', line)
+        if m: sect = m.group(1).strip(); continue
+        m = re.match(r'\s*CellSize\s*=\s*([-+0-9.eE]+)', line)
+        if m and sect == 'Planner': return float(m.group(1))
+    raise KeyError(f'[Planner] CellSize not in {cfg}')
+
+
+def _controller_hull(src=f'{B}/common/robot_footprint/robot_footprint.cpp'):
+    """[(x, y)] the compiled Shadow hull (RobotFootprint::shadow(), robot frame, x right, y forward, CCW). The live controller
+    loads shadow_footprint.obj and logs it identical to this (\"vs compiled shadow(): ... +0.0000\")."""
+    txt = open(src).read()
+    body = txt[txt.index('RobotFootprint RobotFootprint::shadow()'):]
+    body = body[body.index('f.poly_ = {'):body.index('};')]
+    return [(float(a), float(b)) for a, b in re.findall(r'\{\s*([-+0-9.]+)f?\s*,\s*([-+0-9.]+)f?\s*\}', body)]
+
+
+def _controller_headings(hdr=f'{B}/controller/src/grid_planner.h'):
+    for line in open(hdr):
+        m = re.search(r'kHeadings\s*=\s*(\d+)', line)
+        if m: return int(m.group(1))
+    raise KeyError(f'kHeadings not in {hdr}')
+
+
+def _fp_contains(poly, margin, px, py):
+    """RobotFootprint::contains: inside every edge pushed outward by the margin (CCW polygon)."""
+    n = len(poly)
+    for i in range(n):
+        ax, ay = poly[i]; bx, by = poly[(i + 1) % n]
+        ex, ey = bx - ax, by - ay; ln = math.hypot(ex, ey)
+        if ln < 1e-9: continue
+        if (ex * (py - ay) - ey * (px - ax)) / ln < -margin: return False
+    return True
+
+
+def cell_offsets_yaw(poly, margin, cs, yaw):
+    """RobotFootprint::cell_offsets_yaw, line for line: the cells (ix, iy) whose centre or any corner lies in the footprint at
+    room yaw `yaw` (the body's forward axis is +y, hence the quarter turn)."""
+    theta = yaw - 1.57079633
+    r = max(math.hypot(x, y) for x, y in poly) + margin
+    span = int(math.ceil(r / cs)) + 1
+    c, s = math.cos(-theta), math.sin(-theta)
+    out = []
+    for iy in range(-span, span + 1):
+        for ix in range(-span, span + 1):
+            for dx, dy in ((0.5, 0.5), (0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)):
+                wx, wy = (ix + dx) * cs, (iy + dy) * cs
+                if _fp_contains(poly, margin, c * wx - s * wy, s * wx + c * wy):
+                    out.append((ix, iy)); break
+    return out
+
+
+def turn_reach(n_sub=24):
+    """(m) The farthest an obstacle point can be from the robot centre and still make the controller refuse a turn in place:
+    the robot anywhere in its grid cell, over every heading bucket, the farthest point of every footprint cell. A disc of this
+    radius clear of everything GUARANTEES pose_free at every heading. Computed from the controller's own hull, margin
+    (FootprintSafetyMarginM), cell (Planner.CellSize) and heading count — nothing typed in here."""
+    poly = _controller_hull(); margin = footprint_safety_margin()[0]; cs = _controller_cell_size(); nh = _controller_headings()
+    worst = 0.0
+    for h in range(nh):
+        off = cell_offsets_yaw(poly, margin, cs, 2 * math.pi * h / nh)
+        for a in range(n_sub):
+            for b in range(n_sub):
+                px, py = (a + 0.5) / n_sub * cs, (b + 0.5) / n_sub * cs
+                for ix, iy in off:
+                    x0, y0 = ix * cs, iy * cs
+                    dx = max(abs(x0 - px), abs(x0 + cs - px)); dy = max(abs(y0 - py), abs(y0 + cs - py))
+                    d = math.hypot(dx, dy)
+                    if d > worst: worst = d
+    return worst
+
+
+def standpoint_radius():
+    """(r_stand, parts) A6: the standpoint disc = turn_reach() + the controller's goal tolerance (the arrival radius)."""
+    import aba_runlog
+    tol, tol_src = aba_runlog.controller_goal_tolerance(B)
+    reach = turn_reach()
+    return reach + tol, dict(turn_reach=reach, goal_tol=tol, goal_tol_src=tol_src)
 
 
 def door_jambs(wbt, polys, room, reach=None):
@@ -367,11 +461,13 @@ def standpoint_clearance(p, room, inner, obst, jambs, r, r_turn):
 def plan(wbt, defn, live=False):
     from shapely.geometry import Point, Polygon
     T = object_truth(wbt, defn, live)
-    r = ROBOT_CIRCUMSCRIBED_M + route_safety_margin()
+    r_drive = ROBOT_CIRCUMSCRIBED_M + route_safety_margin()
+    r_stand, stand_parts = standpoint_radius()
+    r = max(r_drive, r_stand)          # A6: the disc must hold the turn wherever the robot arrives
     polys = room_polygons(wbt)
     room = Polygon(polys[T['room_poly']])
     inner = room.buffer(-r)
-    r_turn = turn_radius()
+    r_turn = max(turn_radius(), r_stand)
     jambs = door_jambs(wbt, polys, room)
     fps, failed = footprints(wbt)
     obst = [(n, g) for n, g in fps if g.intersects(room.buffer(0.5))]
@@ -395,8 +491,8 @@ def plan(wbt, defn, live=False):
         s, Bp, cl = max(sides, key=lambda q: q[2])
         cands.append((abs(z - z0), z, A, s, Bp))
     if not cands:
-        return dict(truth=T, feasible=False, why='no range with both A and a B side feasible', r_clear=r, z0=z0,
-                    footprints_failed=failed)
+        return dict(truth=T, feasible=False, why='no range with both A and a B side feasible', r_clear=r, r_drive=r_drive,
+                    r_stand=r_stand, stand_parts=stand_parts, z0=z0, footprints_failed=failed)
     _, z, A, s, Bp = min(cands, key=lambda q: (q[0], q[1]))
     face = lambda p: math.atan2(-(c - p)[0], (c - p)[1])     # Webots/robot yaw: 0 faces +y, CCW positive
     import aba_model as V
@@ -405,7 +501,7 @@ def plan(wbt, defn, live=False):
     # unreadable node far from both changes nothing; a near one makes the plan suspect)
     unread = [dict(name=n, why=w, origin=o, dist_to_standpoint_m=round(min(math.hypot(o[0] - p[0], o[1] - p[1]) for p in (A, Bp)), 2))
               for n, w, o in failed]
-    return dict(truth=T, feasible=True, r_clear=r, r_turn=r_turn, n_jambs=len(jambs), z0=z0, z=z, moved_m=z - z0, side=s,
+    return dict(truth=T, feasible=True, r_clear=r, r_drive=r_drive, r_stand=r_stand, stand_parts=stand_parts, r_turn=r_turn, n_jambs=len(jambs), z0=z0, z=z, moved_m=z - z0, side=s,
                 A=[float(A[0]), float(A[1]), face(A)], B=[float(Bp[0]), float(Bp[1]), face(Bp)],
                 planned_rho=plan_rho, obstacles=[n for n, _ in obst], footprints_failed=unread)
 
@@ -441,8 +537,9 @@ def choose_chair(wbt):
       1. the chair stands on the floor: its node's translation z >= 0 up to the world file's roundoff (1e-6 m). The countable
          chair is floor-anchored; a chair sunk below the floor (CHAIR_1, CHAIR_2 at z = -0.3) is not the object it models;
       2. A and B are both feasible under the unchanged standpoint rule (plan());
-      3. among those, the smallest mean over A and B of the fraction of sight lines crossing a table footprint
-         (table_occlusion); ties: the smaller |moved| of the standpoint range, then the DEF order.
+      3. among those, the smallest mean over A and B of the fraction of sight lines crossing ANY other footprint (table_occlusion's
+         second term; proposed 2026-12-08, awaits auro: chairaba1 CHAIR_1 was chosen on the table term alone and its sight lines
+         ran through other chairs); ties: the smaller |moved| of the standpoint range, then the DEF order.
     Every chair is listed with its numbers; the other chairs stay in the scene (association with neighbours is tested)."""
     rows = []
     for d in CHAIR_DEFS:
@@ -453,7 +550,7 @@ def choose_chair(wbt):
         rows.append(dict(defn=d, room=T['room_poly'], z=T['origin'][3], on_floor=on_floor, feasible=p['feasible'],
                          moved=p.get('moved_m'), occ=occ, plan=p))
     ok = [r for r in rows if r['on_floor'] and r['feasible']]
-    ok.sort(key=lambda r: (0.5 * (r['occ']['A'][0] + r['occ']['B'][0]), abs(r['moved']), r['defn']))
+    ok.sort(key=lambda r: (0.5 * (r['occ']['A'][1] + r['occ']['B'][1]), abs(r['moved']), r['defn']))
     return rows, (ok[0]['defn'] if ok else None)
 
 
@@ -646,6 +743,25 @@ def main(argv):
             m = re.match(r'\s*float\s+align_yaw_tol_rad\s*=\s*([-+0-9.eE]+)f?\s*;', line)
             if m: print(f'{math.degrees(float(m.group(1))):.3f}'); return 0
         print(f'align_yaw_tol_rad not found in {hdr}', file=sys.stderr); return 1
+    if cmd == 'turn_reach':
+        r_stand, parts = standpoint_radius()
+        print(f"turn_reach {parts['turn_reach']:.4f} m (hull + FootprintSafetyMarginM {footprint_safety_margin()[0]} + cell "
+              f"{_controller_cell_size()} m x {_controller_headings()} headings) + goal tolerance {parts['goal_tol']:.3f} m "
+              f"= standpoint disc {r_stand:.4f} m")
+        return 0
+    if cmd == 'turn_room':
+        # PRE-FLIGHT for a face turn (A6): clearance (m) of the robot's CURRENT Webots pose against walls and footprints, minus
+        # turn_reach(). < 0 => the controller will refuse the turn here: skip the face step instead of retrying it.
+        from shapely.geometry import Point, Polygon
+        wbt = argv[1]; x, y, _ = robot_pose(); P = Point(x, y)
+        reach = turn_reach()
+        polys = room_polygons(wbt)
+        room = next((Polygon(p) for p in polys.values() if _point_in(p, (x, y))), None)
+        if room is None: print('nan no_room'); return 1
+        fps, _ = footprints(wbt)
+        d = min([room.exterior.distance(P)] + [g.distance(P) for _, g in fps if g.intersects(room.buffer(0.5))])
+        print(f'{d - reach:.4f} reach={reach:.4f} nearest={d:.4f}')
+        return 0 if d - reach >= 0 else 1
     if cmd == 'face':
         tx, ty = float(argv[1]), float(argv[2])
         x, y, yaw = robot_pose()

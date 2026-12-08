@@ -91,6 +91,12 @@ HEADING_TOL_DEG=$(python3 $S/aba_geometry.py heading_tol) || { log "controller h
 face_step() {
   local k turn trace="" ok=0
   TURN0=nan
+  # PRE-FLIGHT (A6, proposed 2026-12-08): where the robot stands now, the controller's rasterised turn test may already be blocked
+  # (a wall or footprint inside turn_reach). Then every attempt is refused and three retries only burn the dwell: record it once.
+  local pre
+  if ! pre=$(python3 $S/aba_geometry.py turn_room "$WBT"); then
+    TURN0=$(python3 $S/aba_geometry.py face "$CX" "$CY" 2>/dev/null || echo nan)
+    FACE="skipped[no_turn_room:${pre// /_}]"; log "$1: face $FACE (pre-flight: the controller would refuse the turn here)"; return; fi
   for k in $(seq 1 $((FACE_ATTEMPTS + 1))); do
     turn=$(python3 $S/aba_geometry.py face "$CX" "$CY") || { trace+="a$k:pose_failed;"; break; }
     [ "$TURN0" = nan ] && TURN0=$turn
