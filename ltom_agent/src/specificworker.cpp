@@ -272,8 +272,10 @@ void SpecificWorker::compute()
         const auto room = rc::room::current_room(*G);
         const auto room_node = room ? G->get_node(*room) : std::nullopt;
         const auto key = room_node ? ltom::room_key_of(*G, *room_node) : std::nullopt;
-        if (const auto offer = ltom::recall_room(*G, key ? room : std::nullopt))
-            recall_pub_->sync(offer, ltom::select_recalls(*repertory_, *key, view.present, params_.recall_classes));
+        // RO1: a room with no memory key is still STATED (nothing offered), so a concept agent waiting on the statement is not left waiting.
+        if (const auto offer = ltom::recall_room(*G, room))
+            recall_pub_->sync(offer, key ? ltom::select_recalls(*repertory_, *key, view.present, params_.recall_classes)
+                                         : std::vector<ltom::Recall>{});
         else
             recall_pub_->sync(std::nullopt, {});
     }
@@ -303,6 +305,7 @@ void SpecificWorker::show_thumbnails(std::uint64_t id)
 void SpecificWorker::sweep_stale_recalls()
 {
     rc::owned::remove_instance_nodes(*G, ltom::kRecallSpec);
+    rc::owned::remove_instance_nodes(*G, ltom::kStatementSpec);   // RO1: a stale "offers resolved" would vouch for a dead ltom
 }
 
 void SpecificWorker::emergency() {}

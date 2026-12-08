@@ -95,6 +95,10 @@ struct CycleIn
     bool          new_observation = false;
     std::uint64_t room_id = 0;
     bool          has_polygon = false;
+    // RO1: ltom has stated its offers for the working room (recall_resolved.h), or there is no ltom. false ⇒ births HOLD (the WAIT):
+    // the candidate keeps its evidence, no node is made, because a birth now could not tell "nothing remembered here" from "not
+    // told yet". Default true: a tape written before the field existed ran with the statement in.
+    bool          recall_known = true;
     std::vector<Eigen::Vector2f>     polygon;
     std::vector<rc::exclusion::Claim> claims;
     std::vector<SliceIn>             slices;   // the class's slices only (every other label is skipped first)

@@ -36,6 +36,7 @@
 #include <unordered_set>
 #include <vector>
 #include "../../common/recall_match/recall_candidates.h"   // ltom recall: resurrect a remembered bed at birth
+#include "../../common/recall_match/recall_resolved.h"    // RO1: has ltom stated its offers for this room yet?
 #include <set>
 namespace
 {   // THE one place a CountableBeliefParams gets its class-existence prior from the config (was three hand-copied blocks)
@@ -274,6 +275,13 @@ void SpecificWorker::run_instance_tracker()
     in.new_observation = new_observation;
     in.room_id = room_node_id_;
     in.has_polygon = fitter_->has_room_polygon();
+    // RO1: births wait until ltom has stated its offers for the working room. The candidates are read only in the birth cycle, so a
+    // birth in the gap between "the robot is in the room" and "ltom has offered for it" would take a fresh uid and duplicate the
+    // remembered object. Known = no ltom on the graph, or its statement stands under the latched room AND that room is the one the
+    // offers are read under (rc::recall_room). No timeout: the statement is an event, and the track keeps its evidence meanwhile.
+    in.recall_known = not rc::ltom_on_graph(*G)
+                      or (rc::recall_room(room_node_id_, rc::room::current_room(*G)).has_value()
+                          and rc::recall_state_known(*G, room_node_id_));
     in.polygon = fitter_->room_polygon();
     in.claims = foreign_claims_;
     if (pkt.valid)
@@ -347,7 +355,7 @@ void SpecificWorker::run_instance_tracker()
         {
             if (hold != w.births_held_)
                 std::print("{}: [tracker] births {} — room {} {}\n", w.cfg_.agent_name, hold ? "HELD" : "released", w.room_node_id_,
-                           hold ? "has no outline yet (or is still a proto)" : "outline arrived");
+                           hold ? "has no outline yet (or is still a proto), or ltom has not stated its offers for it" : "outline and ltom's statement arrived");
             w.births_held_ = hold;
         }
         void on_tracked(const trk::CycleIn&, const std::vector<rc::DetectionView>& dets, const rc::TrackerResult& res,

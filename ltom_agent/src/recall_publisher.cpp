@@ -109,8 +109,38 @@ void RecallPublisher::insert(std::uint64_t room_id, const Recall& r)
     std::println("[ltom] recall offered {} ({}) in room {}", name, r.cls, room->name());
 }
 
+// The statement "my offers for this room are on the graph" (recall_resolved.h): one node under the room, present exactly while that
+// holds. publish=false only retracts a stale one; publish=true (after the offers were written) also inserts it, so a reader that
+// sees it sees every offer too.
+void RecallPublisher::sync_statement(std::optional<std::uint64_t> room_id, bool publish)
+{
+    const std::string name(rc::kRecallResolvedName);
+    bool kept = false;
+    std::vector<std::uint64_t> stale;
+    for (const auto& n : G_->get_nodes_by_type("metaconcept"))
+    {
+        if (n.name() != name) continue;
+        if (room_id and G_->get_edge(*room_id, n.id(), "RT")) kept = true;
+        else stale.push_back(n.id());
+    }
+    for (const auto id : stale)
+        if (not G_->delete_node(id)) warn_once(name, "delete_node failed");
+    if (not publish or not room_id or kept) return;
+    auto room = G_->get_node(*room_id);
+    if (not room) { warn_once(name, "room node vanished"); return; }
+    auto n = DSR::Node::create<metaconcept_node_type>(name);
+    G_->add_or_modify_attrib_local<parent_att>(n, *room_id);
+    G_->add_or_modify_attrib_local<level_att>(n, G_->get_attrib_by_name<level_att>(*room).value_or(1) + 1);
+    const auto id = G_->insert_node(n);
+    if (not id) { warn_once(name, "insert_node failed"); return; }
+    rt_api_->insert_or_assign_edge_RT(*room, *id, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f});
+    if (not G_->get_edge(*room_id, *id, "RT")) { warn_once(name, "RT edge write failed"); return; }
+    std::println("[ltom] offers resolved for room {}", room->name());
+}
+
 void RecallPublisher::sync(std::optional<std::uint64_t> room_id, std::span<const Recall> want)
 {
+    sync_statement(room_id, false);   // a statement about a room we have left (or about none) goes first; the new one only after the offers
     std::map<std::string, const Recall*> wanted;
     if (room_id)
         for (const auto& r : want) wanted.emplace(name_of(r.uid), &r);
@@ -136,5 +166,6 @@ void RecallPublisher::sync(std::optional<std::uint64_t> room_id, std::span<const
 
     for (const auto& [name, r] : wanted)
         if (not kept.contains(name)) insert(*room_id, *r);
+    sync_statement(room_id, true);   // last: every offer for this room is on the graph
 }
 }   // namespace ltom

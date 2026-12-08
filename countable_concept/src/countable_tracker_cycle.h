@@ -111,8 +111,9 @@ CycleEv run_cycle(CycleState& st, CycleIn in, const CoreParams& p, const rc::cap
     const std::vector<rc::DetectionView> dets = build_detections(in, p, quiet);
     st.last_dets_xy.clear();
     for (const auto& d : dets) st.last_dets_xy.push_back(d.xy);
-    // WAIT: no usable outline for the working room ⇒ hold births (candidates keep their evidence; InstanceTracker).
-    const bool hold = not in.has_polygon;
+    // WAIT: no usable outline for the working room, or ltom has not yet said what it offers there (RO1) ⇒ hold births
+    // (candidates keep their evidence; InstanceTracker). Not knowing the recall state is not "nothing remembered".
+    const bool hold = not in.has_polygon or not in.recall_known;
     h.on_hold(hold);
     const rc::TrackerResult res = st.tracker.update(tracks, dets, p.pmb or hold);   // pmb: the tracker only associates
     ev.scene = SceneSnap::of(scene);

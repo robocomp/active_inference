@@ -179,7 +179,7 @@ template <class V> void fields(V& v, SliceIn& x)
 template <class V> void fields(V& v, CycleIn& x)
 {
     v("cycle", x.cycle); v("pkt_valid", x.pkt_valid); v("frame_id", x.frame_id); v("stamp_ms", x.stamp_ms);
-    v("new_observation", x.new_observation); v("room_id", x.room_id); v("has_polygon", x.has_polygon); v("polygon", x.polygon);
+    v("new_observation", x.new_observation); v("room_id", x.room_id); v("has_polygon", x.has_polygon); v("recall_known", x.recall_known); v("polygon", x.polygon);
     v("claims", x.claims); v("slices", x.slices);
 }
 template <class V> void fields(V& v, SceneSnap& x) { v("mode", x.mode); v("epoch", x.epoch); v("now_wall", x.now_wall); v("rate", x.rate); }

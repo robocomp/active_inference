@@ -27,7 +27,7 @@ static int g_fail = 0;
 static constexpr float kH = 0.62f, kW = 0.51f;
 
 // What the agent does with the room's recall state each cycle (countable_concept/src/specificworker_lifecycle.cpp).
-static void set_recall_known(trk::CycleIn& in, bool known) { (void)in; (void)known; }
+static void set_recall_known(trk::CycleIn& in, bool known) { in.recall_known = known; }
 
 static trk::CoreParams core_params()
 {
