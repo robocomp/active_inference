@@ -46,6 +46,7 @@
 #pragma once
 
 #include <algorithm>
+#include <functional>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -158,72 +159,19 @@ struct ApproachChoice
     return band * prob_facing_opening(facing_cos(d.x(), d.y(), n.x(), n.y()), ap.w, pb.needed_w, pb.sigma);
 }
 
-// P(the contract completes | the robot is sent to q), SMOOTH (fix round 2): the contract completes when the door_reach_prob it
-// measures at arrival — band(range; σ_meas)·facing — reaches complete_at. Along the ray through q that is an INTERVAL of
-// ranges [r1, r2] (the band is unimodal in range, maximal at the band's midpoint; facing is taken at q's bearing — the
-// lateral scatter's effect on it is second order), and the robot's range at arrival ~ N(|q − c|, σ_arr²), so
-//      P = Φ((r2 − μ)/σ_arr) − Φ((r1 − μ)/σ_arr)
-// in closed form: continuous in q and in both σ — as σ_meas widens the interval shrinks to a point and P goes to 0 with
-// it, without the 1 → 0 cliff a coarse quadrature of an indicator produced (review: o.p 1.00 → 0.00 between σ 0.14 and
-// 0.15). Empty interval (the band can never read complete_at at this σ_meas) ⇒ 0, honestly.
-// The interval of ranges [r1, r2] along the ray from the aperture's centre in direction d (any length) over which the contract
-// completes — door_reach_prob = band(range; σ_meas)·facing(d) ≥ complete_at — or nullopt when it completes nowhere on that ray.
-// ONE definition for the offer's P(complete) (below) and the published band (approach_band, DR3 F4).
-[[nodiscard]] inline std::optional<std::pair<float, float>> complete_interval(const Aperture& ap, const ApproachProblem& pb,
-                                                                              const Eigen::Vector2f& d, float sigma_meas)
+// ★DR3 round 3 (re-review R2-1, ruling): ONE level set for the band and the offer. The contract completes where door_reach_prob — its
+// own measurement, the mixture over the door's state (door_passability.h) — reaches complete_at. Along the ray from the aperture's
+// centre in direction d (any length), at measurement σ sigma_meas and the nominal width, that is the set of ranges
+//      L(d, σ) = { r : door_reach_prob(r; σ, facing(d), p_open) >= complete_at },
+// returned as its hull {lo, hi} (lo > hi = nowhere). f is evaluated on a 0.01 m grid and each edge bisected to the float's resolution;
+// a level set narrower than the grid step is not seen.
+[[nodiscard]] inline std::pair<float, float> reach_level_set(const Aperture& ap, const ApproachProblem& pb, const Eigen::Vector2f& d,
+                                                             float sigma_meas)
 {
     const Eigen::Vector2f n = ap.across_u();
     const float sm = std::max(sigma_meas, 1e-3f);
     const float fac = prob_facing_opening(facing_cos(d.x(), d.y(), n.x(), n.y()), ap.w, pb.needed_w, sm);
-    if (not (fac > 0.0f) or pb.d_max <= pb.d_min) return std::nullopt;
-    const float need = pb.complete_at / fac;              // the band must read at least this
-    if (need >= 1.0f) return std::nullopt;
-    const auto band = [&](float r) { return std::max(0.0f, prob_within(r, pb.d_max, sm) - prob_within(r, pb.d_min, sm)); };
-    const float mid = 0.5f * (pb.d_min + pb.d_max);
-    if (band(mid) < need) return std::nullopt;
-    const auto root = [&](float lo, float hi, bool rising)   // band(lo..hi) crosses `need` once
-    {
-        for (int i = 0; i < 60; ++i)
-        {
-            const float m = 0.5f * (lo + hi);
-            if ((band(m) >= need) == rising) hi = m; else lo = m;
-        }
-        return 0.5f * (lo + hi);
-    };
-    return std::pair{root(pb.d_min - 8.0f * sm, mid, true), root(mid, pb.d_max + 8.0f * sm, false)};
-}
-
-[[nodiscard]] inline float complete_prob_closed_at_width(const Aperture& ap, const ApproachProblem& pb, const Eigen::Vector2f& q,
-                                                         float sigma_meas, float sigma_arr)
-{
-    const Eigen::Vector2f d = q - ap.centre_xy();
-    const float mu = d.norm();
-    const float sa = std::max(sigma_arr, 1e-3f);
-    const auto iv = complete_interval(ap, pb, d, sigma_meas);
-    if (not iv.has_value()) return 0.0f;
-    const auto [r1, r2] = *iv;
-    const auto Phi = [](float z) { return 0.5f * std::erfc(-z / std::numbers::sqrt2_v<float>); };
-    return std::clamp(Phi((r2 - mu) / sa) - Phi((r1 - mu) / sa), 0.0f, 1.0f);
-}
-
-// ★C1 → DR3: THE PUBLISHED BAND (aff_view_standoff_min/max): the standoffs on the door axis (approach side) at which door_reach_prob,
-// under the problem the OFFER was solved with, meets the contract's level (pb.complete_at). That problem carries the σ the contract
-// is predicted to be read at on arrival (pb.sigma, the pose σ floor) — the same σ choose_approach_pose prices P(complete) with — so
-// the band is the contract's own level set (round 2, below). The C1 scan used the CURRENT range σ instead: a newborn door (along-wall σ 0.40, range σ 0.37) was offered at
-// P(complete) 0.94, standoff 1.72, beside a published "completes nowhere" [1.00, 0.00], and the controller gave up the passage
-// (dr2acc_01 leg 3, cross_unreachable). Returns {lo, hi}; lo > hi ({1, 0}) = the contract completes nowhere on the axis. ⚠ The level set
-// is published as [first, last]: a level set with a gap would be published as its hull (the tests check the 90-case sweep has none).
-[[nodiscard]] inline std::pair<float, float> approach_band(const Aperture& ap, const ApproachProblem& pb)
-{
-    // ★DR3 round 2 (re-review F4(c), ruling): THE CONTRACT'S OWN LEVEL SET. The band is { s on the axis : door_reach_prob(s) >= complete_at }
-    //  — the same mixture over the door's state (p_open: within reach, else in the band) and the same level the controller's arrival test
-    //  reads, at the σ the offer predicts it is read at on arrival (pb.sigma), at the nominal width (the measurement's own). So "in the
-    //  band" and "arrival holds" coincide by construction. (Round 1's hull of the components' intervals, whatever their weight, reached
-    //  below d_min for any p_open > 0: the robot was sent into the leaf's arc, where the arrival test cannot hold.) With p_open = 0 it
-    //  is the union of complete_interval's at the nominal width, exactly. f is evaluated on the scan's grid and each edge refined by
-    //  bisection to the float's resolution; an interval narrower than the grid step (0.005 m) is not seen (stated, DR3 report).
-    const float fac = prob_facing_opening(1.0f, ap.w, pb.needed_w, pb.sigma);   // on the axis: the viewing angle is 0
-    const auto f = [&](float r) { return door_reach_prob(r, pb.d_min, pb.d_max, pb.sigma, fac, pb.p_open); };
+    const auto f = [&](float r) { return door_reach_prob(r, pb.d_min, pb.d_max, sm, fac, pb.p_open); };
     const auto edge = [&](float in, float out)   // f(in) >= level > f(out): the crossing between them
     {
         for (int i = 0; i < 40; ++i)
@@ -233,12 +181,12 @@ struct ApproachChoice
         }
         return in;
     };
-    constexpr float kBandScanStepM = 0.005f;
+    constexpr float kBandScanStepM = 0.01f;
     float lo = 1.0f, hi = 0.0f;
     float prev_r = 0.0f;
     bool prev_in = f(0.0f) >= pb.complete_at;
     if (prev_in) lo = hi = 0.0f;
-    for (int k = 1; static_cast<float>(k) * kBandScanStepM <= pb.d_max + 4.0f * pb.sigma; ++k)
+    for (int k = 1; static_cast<float>(k) * kBandScanStepM <= pb.d_max + 4.0f * sm; ++k)
     {
         const float r = static_cast<float>(k) * kBandScanStepM;
         const bool in = f(r) >= pb.complete_at;
@@ -250,41 +198,35 @@ struct ApproachChoice
     return {lo, hi};
 }
 
-
-// ★Task E: …MARGINALISED OVER THE APERTURE WIDTH'S OWN UNCERTAINTY. The contract completes when the width, MEASURED from the
-// standpoint, admits the body; what the belief knows of that width is N(ŵ, σ_w²) with σ_w the REPORTED one (the mask's
-// disagreement with the belief included, DoorBelief::covariance_reported). So the prediction is the expectation of the
-// closed form over w, by 3-point Gauss–Hermite (nodes 0, ±√3 σ_w; weights 2/3, 1/6, 1/6). A width believed 0.75 ± 0.25
-// keeps the chance its mask will read wide enough once the robot is there — the offer's VALUE falls with that chance
-// instead of the offer vanishing at the first cliff. σ_w = 0 is the single evaluation, bit for bit. (The contract's own
-// measurement, door_reach_prob, is untouched: it is read at arrival from the then-current belief.)
-[[nodiscard]] inline float complete_prob_band(const Aperture& ap, const ApproachProblem& pb, const Eigen::Vector2f& q,
-                                              float sigma_meas, float sigma_arr)
+// ★C1 → DR3: THE PUBLISHED BAND (aff_view_standoff_min/max): the contract's level set on the door AXIS (approach side), at the σ the
+// offer predicts the contract is read at on arrival (pb.sigma, the pose σ floor) — the same set the offer's P(complete) integrates
+// over (below), so the band and the offer vanish together. The C1 scan used the CURRENT range σ instead: a newborn door (along-wall
+// σ 0.40, range σ 0.37) was offered at P(complete) 0.94, standoff 1.72, beside a published "completes nowhere" [1.00, 0.00], and the
+// controller gave up the passage (dr2acc_01 leg 3, cross_unreachable). Round 2 made it the contract's level set (round 1's hull of
+// the per-state intervals reached below d_min, into the leaf's arc). Returns {lo, hi}; lo > hi ({1, 0}) = nowhere on the axis.
+[[nodiscard]] inline std::pair<float, float> approach_band(const Aperture& ap, const ApproachProblem& pb)
 {
-    if (not (pb.sigma_w > 0.0f))
-        return complete_prob_closed_at_width(ap, pb, q, sigma_meas, sigma_arr);
-    constexpr float kNode = 1.7320508f;   // √3
-    float p = 0.0f;
-    for (const auto& [x, wt] : {std::pair{0.0f, 2.0f / 3.0f}, std::pair{kNode, 1.0f / 6.0f}, std::pair{-kNode, 1.0f / 6.0f}})
-    {
-        Aperture a = ap;
-        a.w = std::max(0.0f, ap.w + x * pb.sigma_w);
-        p += wt * complete_prob_closed_at_width(a, pb, q, sigma_meas, sigma_arr);
-    }
-    return std::clamp(p, 0.0f, 1.0f);
+    return reach_level_set(ap, pb, ap.across_u() * (pb.side < 0.0f ? -1.0f : 1.0f), pb.sigma);
 }
 
-// P(complete) under the door-state mixture (header): shut ⇒ the band [d_min, d_max]; open ⇒ anywhere within reach
-// [0, d_max] (the arc no longer matters). p_open = 0 is complete_prob_band bit for bit.
+// P(the contract completes | the robot is sent to q) = P(the ARRIVAL TEST holds) (DR3 round 3, ruling R2-1): the robot's range at
+// arrival ~ N(|q − c|, σ_arr²), and the test holds where that range falls in the level set L(q's bearing, σ_meas), so
+//      P = Φ((hi − μ)/σ_arr) − Φ((lo − μ)/σ_arr),   0 when L is empty.
+// It replaces the per-state predictive mixture (Σ over open/shut of the Φ mass of each state's own interval), which stayed > 0 from
+// the open state's interval — standoffs inside the leaf's arc — where the band, read at the mixture, was empty: offered, then refused
+// by the controller as cross_unreachable. Now the offer's P goes to 0 exactly when the band is empty; no gate.
+// ⚠ Task E's marginalisation over the width's reported σ_w is DROPPED here: the arrival test reads door_reach_prob at the belief's
+// width, and the ruling asks for the same level set as the band (nominal width), so P(complete) > 0 <=> band non-empty holds exactly.
+// The offer no longer softens a width near the body's need into a gradual value (DR3 report, round 3).
 [[nodiscard]] inline float complete_prob_closed(const Aperture& ap, const ApproachProblem& pb, const Eigen::Vector2f& q,
                                                 float sigma_meas, float sigma_arr)
 {
-    const float po = std::clamp(pb.p_open, 0.0f, 1.0f);
-    const float shut = complete_prob_band(ap, pb, q, sigma_meas, sigma_arr);
-    if (not (po > 0.0f)) return shut;
-    ApproachProblem within = pb;
-    within.d_min = 0.0f;
-    return po * complete_prob_band(ap, within, q, sigma_meas, sigma_arr) + (1.0f - po) * shut;
+    const Eigen::Vector2f d = q - ap.centre_xy();
+    const auto [lo, hi] = reach_level_set(ap, pb, d, sigma_meas);
+    if (lo > hi) return 0.0f;
+    const float mu = d.norm(), sa = std::max(sigma_arr, 1e-3f);
+    const auto Phi = [](float z) { return 0.5f * std::erfc(-z / std::numbers::sqrt2_v<float>); };
+    return std::clamp(Phi((hi - mu) / sa) - Phi((lo - mu) / sa), 0.0f, 1.0f);
 }
 
 // The robot's position σ AT THE STANDPOINT from its localisation covariance (the room↔robot RT edge, (x, y, yaw) in the
@@ -349,9 +291,19 @@ struct ApproachChoice
     {
         if (j > 0 and axis_in_room) break;
         const float alpha = (j == 0 ? 0.0f : ((j % 2) ? 1.0f : -1.0f) * kBearingStepRad * static_cast<float>((j + 1) / 2));
-        for (int k = 0; k < n; ++k)
+        // ★DR3 round 3: on the axis the band's own midpoint joins the grid (far to near), so a band narrower than the grid step is
+        //  not missed — the standoff with the largest Φ mass over the level set is its midpoint.
+        std::vector<float> standoffs;
+        for (int k = 0; k < n; ++k) standoffs.push_back(pb.d_max - step * static_cast<float>(k));
+        if (j == 0)
+            if (const auto [blo, bhi] = approach_band(ap, pb); blo <= bhi)
+                if (const float mid = 0.5f * (blo + bhi); mid >= s_lo - 1e-4f)
+                {
+                    standoffs.push_back(mid);
+                    std::ranges::sort(standoffs, std::greater<>{});
+                }
+        for (const float standoff : standoffs)
         {
-            const float standoff = pb.d_max - step * static_cast<float>(k);
             const ApproachChoice ch = eval(standoff, alpha);
             if (j == 0 and ch.p_inside >= 0.5f) axis_in_room = true;
             if (not have or ch.score > best.score)
