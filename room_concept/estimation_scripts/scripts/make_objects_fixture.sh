@@ -60,7 +60,9 @@ print(f"{len(last)} counters, {bad} problems")
 sys.exit(1 if bad else 0)
 PY
 # Webots ground truth of every tagged object (DEFs added to threerooms-piso.wbt 2026-11-22; a DEF the world lacks is skipped)
-for c in CHAIR_0 CHAIR_1 CHAIR_2 CHAIR_3 CHAIR_4 CHAIR_5 TABLE_1 TABLE_1B TABLE_ROUND FRIDGE_0 CABINET_0 CABINET_1 CABINET_2 CABINET_3 HOOD_0 NIGHTSTAND_L NIGHTSTAND_R BED_1 TOILET_1 BATHTUB_0 CLOSET_0; do p=$(timeout 10 python3 $S/webots_object.py get $c 2>/dev/null) && echo "$c $p" >> $F/gt_objects.tsv; done
+# threerooms-piso-living.wbt (webots-shadow 1dbe4ea, 2026-12-08) adds the furniture after CLOSET_0; the base world lacks them (skipped).
+for c in CHAIR_0 CHAIR_1 CHAIR_2 CHAIR_3 CHAIR_4 CHAIR_5 TABLE_1 TABLE_1B TABLE_ROUND FRIDGE_0 CABINET_0 CABINET_1 CABINET_2 CABINET_3 HOOD_0 NIGHTSTAND_L NIGHTSTAND_R BED_1 TOILET_1 BATHTUB_0 CLOSET_0 \
+         SOFA_0 ARMCHAIR_0 TV_STAND_0 TV_0 DESK_0 MONITOR_0 KEYBOARD_0 CHARGER_0 PLANT_BED PLANT_BATH SINK_0 FAUCET_0 NIGHTLAMP_L NIGHTLAMP_R; do p=$(timeout 10 python3 $S/webots_object.py get $c 2>/dev/null) && echo "$c $p" >> $F/gt_objects.tsv; done
 python3 -I -c "
 import json,collections;d=json.load(open('$F/ltom_repertory.json'))
 c=collections.Counter(e['cls'] for e in d['entries']);print(len(d['entries']),'entries:',dict(sorted(c.items())))" > $F/contents.txt
