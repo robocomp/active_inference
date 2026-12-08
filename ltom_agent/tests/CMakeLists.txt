@@ -95,3 +95,7 @@ set_target_properties(test_yaw_migration PROPERTIES CXX_STANDARD 23 CXX_STANDARD
 target_link_libraries(test_yaw_migration PRIVATE Qt6::Core)
 target_compile_definitions(test_yaw_migration PRIVATE TOOL_PATH="$<TARGET_FILE:chair_yaw_migrate>")
 add_dependencies(test_yaw_migration chair_yaw_migrate)
+
+# RO2: every agent that reads recall offers in its birth cycle feeds rc::births_may_proceed into its tracker hold (source-level guard).
+enable_testing()
+add_test(NAME recall_gate_wiring COMMAND python3 -I ${CMAKE_CURRENT_LIST_DIR}/../../common/recall_match/recall_gate_wiring_test.py)
