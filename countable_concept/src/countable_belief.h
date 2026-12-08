@@ -617,6 +617,9 @@ struct CountableEngineModel
     Eigen::Matrix<double, 1, 1> proportions() const;         // the q the model evaluates at now
     void set_proportions(const Eigen::Matrix<double, 1, 1>& q) const;
     Eigen::Matrix<float, 1, 1> sdf_jacobian_q(const Eigen::Vector3f& p, const State& s, int prim) const;   // ∂sdf/∂q (central FD)
+    // EC1: a camera point's second Gauss-Newton term (persistent_engine.h point_aux): the soft silhouette's −log Φ as a unit-variance
+    // pseudo-residual; false (no term) for every class but a CameraVisibility one inside an update
+    bool point_aux(const Eigen::Vector3f& p, const State& s, int prim, float& e, Vec6& J, Eigen::Matrix<float, 1, 1>& Jq) const;
     double proportion_extent() const;   // H − z0 at the state: the band a proportion scales (the q common mode's σ maps through it)
     // e measured through B_chain = chain_B(ℓ) (spec 7c.7 b); θ does not enter it
     Eigen::Matrix<double, 6, 3> chain_jacobian(const State&, const Eigen::Vector2f& lever) const { return rc::ai::view::chain_B(lever); }
@@ -1007,6 +1010,9 @@ public:
     void    set_first_crossing_for_test(bool v) { first_crossing_for_test_ = v; }
     // TB1 r2: stage (or clear) the camera origin outside an update, so a test can read the camera residual sdf_camera scores
     void    stage_view_origin_for_test(std::optional<Eigen::Vector3f> o) { view_origin_ = o; }
+    // EC1: set the proportions q a test evaluates the camera at (the GnTrace row's q_cam); a no-op for a class with none
+    void    set_proportions_for_test(const Eigen::VectorXd& q)
+    { auto& v = const_cast<std::vector<double>&>(q_now()); for (std::size_t k = 0; k < v.size() and int(k) < q.size(); ++k) v[k] = q(Eigen::Index(k)); }
     // CW1: switch the persistent containment off (tests only: the BASE side of a before/after comparison on one build; off = BASE)
     void    set_containment_for_test(bool on) { containment_off_for_test_ = not on; }
 
@@ -1017,10 +1023,13 @@ public:
     float sdf_prim(const Eigen::Vector3f& p, const CountableBeliefState& s, int prim) const;   // prim == 0
     float sdf_headboard(const Eigen::Vector3f& p, const CountableBeliefState& s) const;   // +inf when no headboard
     float sdf_compound(const Eigen::Vector3f& p, const CountableBeliefState& s) const;
-    // TB1 r2 (N1): a camera point's residual — its range along its ray against the first solid face when the update staged the
-    // camera origin and the ray crosses the solid, else the nearest-face SDF (countable_belief.cpp: who owns which evidence)
-    float sdf_camera(const Eigen::Vector3f& p, const CountableBeliefState& s, rc::ai::parts::CameraFace* face = nullptr, bool* miss = nullptr) const;
-    float sdf_camera_on(const rc::ai::parts::CameraFace& f, const Eigen::Vector3f& p, const CountableBeliefState& s) const;
+    // EC1: a camera point's box term under the SOFT silhouette when the update staged the camera origin (countable_belief.cpp
+    // sdf_prim: who owns which evidence), else the nearest-face SDF. The solid's one box: its ray piece (parts_geometry.h CameraBoxRay).
+    bool   camera_ray(const Eigen::Vector3f& p, const CountableBeliefState& s, rc::ai::parts::CameraBoxRay& c) const;   // false: no box
+    float  lateral_sigma_at(const Eigen::Vector3f& p) const;   // σ_lat = PixelSigmaOverF·ρ
+    double camera_log_box(const Eigen::Vector3f& p, const CountableBeliefState& s, float R,
+                          rc::ai::parts::CameraBoxRay* c = nullptr) const;   // log Φ(m/σ_lat) − r²/2R; −∞ when no box is on the ray
+    bool   camera_aux(const Eigen::Vector3f& p, const CountableBeliefState& s, float& e, Eigen::Matrix<float, 6, 1>& J, float* Jq) const;
     Eigen::Matrix<float, 6, 1> sdf_jacobian(const Eigen::Vector3f& p, const CountableBeliefState& s, int prim) const;
     // Soft responsibilities: [box, clutter, wall] (sum = 1) at measurement variance R. The engine reads only
     // index 0 (n_prims()==1); the rest exist so the marginal likelihood is honest about what else explains a point.

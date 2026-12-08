@@ -278,6 +278,8 @@ static rc::CountableBelief run(const std::vector<Eigen::Vector3f>& pts, const Ei
     };
     rc::CountableFrame f = frame();
     rc::CountableBeliefParams pt = p; if (std::getenv("TB1_SWITCH")) pt.gn_trace = 1;   // the instrument needs the GN rows
+    if (const char* it = std::getenv("EC1_ITERS")) pt.gn_iters_max = std::atoi(it);   // diagnostic: the solver's step budget
+    if (const char* sc = std::getenv("EC1_SLOPE")) pt.jac_slope_clamp = float(std::atof(sc));   // diagnostic: the FD slope clamp
     rc::CountableBelief b(seed_of(f, c), pt);
     const bool tr = std::getenv("TB1_TRACE") != nullptr;   // TB1_TRACE=1: the seed, the first updates and the responsibilities
     if (tr) { const auto& s = b.state(); std::printf("  seed  cx %.3f cy %.3f H %.3f w %.3f h %.3f yaw %.3f  npts %zu\n", s.cx, s.cy, s.H, s.w, s.h, s.yaw, f.points.size()); }
@@ -297,25 +299,62 @@ static rc::CountableBelief run(const std::vector<Eigen::Vector3f>& pts, const Ei
             for (const auto& g : b.dbg_gn_steps())
             {
                 if (g.lambda == 0.0 and not g.accepted) continue;
+                // EC1: at what the CAMERA measures (θ + B_cam b, and the camera's q) when the engine recorded it; else at θ
+                const bool at_cam = g.x_before.size() > 0;
                 const Eigen::Matrix<float, 6, 1> pr = th + g.d.cast<float>();
-                const auto s0 = rc::CountableBeliefState::from_vec(th), s1 = rc::CountableBeliefState::from_vec(pr);
+                const auto s0 = rc::CountableBeliefState::from_vec(at_cam ? Eigen::Matrix<float, 6, 1>(g.s_cam_before.cast<float>()) : th),
+                           s1 = rc::CountableBeliefState::from_vec(at_cam ? Eigen::Matrix<float, 6, 1>(g.s_cam_after.cast<float>()) : pr);
                 int n_face = 0, n_h2m = 0, n_m2h = 0; double dE_sw = 0, dE_rest = 0;
                 for (std::size_t i = 0; i < f.points.size(); ++i)
                 {
                     const auto& q = f.points[i];
-                    rc::ai::parts::CameraFace f0, f1; bool m0 = false, m1 = false;
-                    (void)bb.sdf_camera(q, s0, &f0, &m0); (void)bb.sdf_camera(q, s1, &f1, &m1);
-                    const double dE = double(bb.mean_energy({q}, s1, f.R[i])) - double(bb.mean_energy({q}, s0, f.R[i]));
-                    const bool switched = (m0 != m1) or (not m0 and (f0.box != f1.box or f0.axis != f1.axis));
+                    // EC1: a "miss" is the ray outside the leading box's silhouette (lateral margin m < 0, P(hit) < ½) — a diagnostic
+                    // label only; the model's box term is continuous in m (countable_belief.cpp sdf_prim)
+                    rc::ai::parts::CameraBoxRay c0, c1;
+                    if (g.q_cam_before.size() > 0) bb.set_proportions_for_test(g.q_cam_before);
+                    (void)bb.camera_log_box(q, s0, f.R[i], &c0);
+                    const double E0 = double(bb.mean_energy({q}, s0, f.R[i]));
+                    if (g.q_cam_after.size() > 0) bb.set_proportions_for_test(g.q_cam_after);
+                    (void)bb.camera_log_box(q, s1, f.R[i], &c1);
+                    const double dE = double(bb.mean_energy({q}, s1, f.R[i])) - E0;
+                    const bool m0 = c0.box < 0 or c0.m < 0.0f, m1 = c1.box < 0 or c1.m < 0.0f;
+                    const bool switched = (m0 != m1) or (not m0 and c0.axis != c1.axis);
                     if (switched) { dE_sw += dE; if (m0 and not m1) ++n_m2h; else if (m1 and not m0) ++n_h2m; else ++n_face; }
                     else dE_rest += dE;
                 }
                 std::printf("    LM step %2d lam %.1e acc %d |d| %.4f : switches face %d hit->miss %d miss->hit %d ; dE switched %+.2f rest %+.2f (J %+.2f)\n",
                             g.step, g.lambda, g.accepted, double(g.d.norm()), n_face, n_h2m, n_m2h, dE_sw, dE_rest, g.J_after - g.J_before);
+                // EC1 (B): the engine's own split of J by channel, at the iterate and the proposal (persistent_engine.h GnTraceStep)
+                std::printf("        dJ by channel: cam-pts %+.3f cam-extra %+.3f lidar %+.3f theta-only %+.3f prior %+.3f | J_before-check %+.2e |db| %.4f\n",
+                            g.parts_after[0] - g.parts_before[0], g.parts_after[1] - g.parts_before[1], g.parts_after[2] - g.parts_before[2],
+                            g.parts_after[3] - g.parts_before[3], g.parts_after[4] - g.parts_before[4],
+                            (g.parts_before[0] + g.parts_before[1] + g.parts_before[2] + g.parts_before[3] + g.parts_before[4]) - g.J_before, g.db_norm);
+                if (std::getenv("EC1_X") and g.x_before.size() > 0)
+                {
+                    std::printf("        x_before"); for (int i = 0; i < g.x_before.size(); ++i) std::printf(" %+.4f", g.x_before(i)); std::printf("\n");
+                    std::printf("        dx      "); for (int i = 0; i < g.x_before.size(); ++i) std::printf(" %+.4f", g.x_after(i) - g.x_before(i)); std::printf("\n");
+                    if (g.q_cam_before.size() > 0) std::printf("        q_cam %.5f -> %.5f\n", g.q_cam_before(0), g.q_cam_after(0));
+                }
                 if (g.accepted) th = pr;
             }
         }
-        if (tr and (k < 6 or k == 29)) { const auto& s = b.state(); std::printf("  gn %d conv %d", b.last_gn_iters(), int(b.last_gn_converged())); std::printf("  upd %d cx %.3f cy %.3f H %.3f w %.3f h %.3f yaw %.3f sd_w %.3f sd_h %.3f q %.3f sd_q %.3f\n", k, s.cx, s.cy, s.H, s.w, s.h, s.yaw, std::sqrt(b.covariance()(3,3)), std::sqrt(b.covariance()(4,4)), b.proportion_value(0), b.proportion_std(0)); }
+        if (tr and (k < 6 or k == 29)) { const auto& s = b.state(); std::printf("  gn %d conv %d", b.last_gn_iters(), int(b.last_gn_converged())); std::printf("  upd %d cx %.3f cy %.3f H %.3f w %.3f h %.3f yaw %.3f sd_w %.3f sd_h %.3f q %.3f sd_q %.3f\n", k, s.cx, s.cy, s.H, s.w, s.h, s.yaw, std::sqrt(b.covariance()(3,3)), std::sqrt(b.covariance()(4,4)), b.proportion_value(0), b.proportion_std(0));
+            if (std::getenv("EC1_INFO")) { const auto& I = b.dbg_Id_cam(); std::printf("      Id_cam diag"); for (int i = 0; i < 6; ++i) std::printf(" %.3g", I(i, i)); std::printf("  I(cy,h) %.3g  Id_th(h,h) %.3g", I(1, 4), b.dbg_Id_th()(4, 4));
+                const auto& P = b.covariance(); const double ncov = P(1,1) - P(1,4) + 0.25 * P(4,4);
+                std::printf("  P cy %.4f h %.4f corr %.3f  sd(cy-h/2) %.4f  sd(cy+h/2) %.4f\n", std::sqrt(P(1,1)), std::sqrt(P(4,4)), P(1,4)/std::sqrt(P(1,1)*P(4,4)), std::sqrt(ncov), std::sqrt(P(1,1) + P(1,4) + 0.25 * P(4,4)));
+                const Eigen::Matrix<double,6,6> Pb = b.dbg_Pbar_tt().cast<double>(), Pp = P.cast<double>();
+                Eigen::Matrix<double,6,1> af; af << 0, 1, 0, 0, 0.5, 0; Eigen::Matrix<double,6,1> an; an << 0, 1, 0, 0, -0.5, 0;
+                const Eigen::Matrix<double,6,6> dI = Pp.inverse() - Pb.inverse();
+                Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double,6,6>> es(0.5 * (dI + dI.transpose()));
+                std::printf("      Pbar sd far %.4f near %.4f | post sd far %.4f near %.4f | dI eig", std::sqrt(af.dot(Pb * af)), std::sqrt(an.dot(Pb * an)), std::sqrt(af.dot(Pp * af)), std::sqrt(an.dot(Pp * an)));
+                for (int i = 0; i < 6; ++i) std::printf(" %.3g", es.eigenvalues()(i));
+                std::printf("  top vec"); for (int i = 0; i < 6; ++i) std::printf(" %+.2f", es.eigenvectors()(i, 5)); std::printf("  2nd vec"); for (int i = 0; i < 6; ++i) std::printf(" %+.2f", es.eigenvectors()(i, 4));
+                { const auto c = [&](const Eigen::Matrix<float,6,6>& M, const Eigen::Matrix<double,6,1>& a) { return a.dot(M.cast<double>() * a); };
+                  std::printf("\n      far-info: marginal gain %.3g | Id_cam %.3g Id_th %.3g Id_L %.3g | near: gain %.3g Id_cam %.3g\n",
+                              1.0 / af.dot(Pp * af) - 1.0 / af.dot(Pb * af), c(b.dbg_Id_cam(), af), c(b.dbg_Id_th(), af), c(b.dbg_Id_L(), af),
+                              1.0 / an.dot(Pp * an) - 1.0 / an.dot(Pb * an), c(b.dbg_Id_cam(), an));
+                  if (std::getenv("EC1_CORR") and k < 2) for (const auto* M : {&Pb, &Pp}) { std::printf("      %s sd", M == &Pb ? "Pbar" : "post"); for (int i = 0; i < 6; ++i) std::printf(" %.4f", std::sqrt((*M)(i,i))); std::printf("  corr:");
+                      for (int i = 0; i < 6; ++i) for (int j = i + 1; j < 6; ++j) std::printf(" %d%d %+.2f", i, j, (*M)(i,j) / std::sqrt((*M)(i,i) * (*M)(j,j))); std::printf("\n"); } } } }
     }
     std::printf("  seed %u: %d of 30 updates capped (unconverged), class prior entered: %s\n", seed, capped, b.first_update_done() ? "yes" : "NO");
 #if __has_include("size_mixture_math.h")   // TB1's header; absent at the base the test was first run red on

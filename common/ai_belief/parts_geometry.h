@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <span>
 #include <vector>
 #include <Eigen/Dense>
@@ -301,6 +302,155 @@ float camera_face_range(const CameraFace& f, const Eigen::Vector3f& o, const Eig
         r = (-f.sgn * hh[f.axis] - oo[f.axis]) / u[f.axis] - rho;
     });
     return r;
+}
+
+// ── EC1: the camera point's box term under a SOFT silhouette (engine convergence, step A) ─────────────────────────────────────
+// TB1 r3 scored a point whose ray crosses the solid by its range r = t_c − ρ and gave a ray that misses it no box term. Hit/miss
+// was a step in θ: a box shrinking past a ray dropped that point's box term (≈ +10 nats) with no gradient to warn the GN, so every
+// LM proposal that shrank a face was rejected by the cliff it could not see (tb1_table_test: all rectangular scenes capped 30/30).
+// Whether a ray hits the solid is a fact about the ray's DIRECTION relative to the solid's silhouette from the camera, and that
+// direction is known only up to the point's lateral noise. So hit/miss is a probability. Per solid box b (camera outside it):
+//   • the cone from o through b is convex, the intersection of the half-spaces bounded by the planes through o and b's
+//     SILHOUETTE edges (an edge whose two faces are one front-facing, one back-facing); m_b = the signed distance of p to the
+//     nearest such plane, > 0 inside the cone: the LATERAL displacement of the point (at its own range) that moves its ray
+//     across the silhouette. Exact inside the cone; outside it is the max of the facet violations (the standard convex-polytope
+//     SDF bound), exact beside a facet, a lower bound past a vertex. Continuous in θ: the min over facets is continuous, and the
+//     silhouette set changes only when o crosses a face plane, where the planes of the edges entering and leaving the set
+//     coincide with that face's plane;
+//   • t_b = the max of b's slab entries along the unit ray — the first-crossing parameter on a hit, extended continuously to
+//     every ray (a miss has a t_b too; its weight below vanishes smoothly).
+// CameraBoxRay holds what a difference Jacobian must freeze to stay on one smooth piece: the entry axis (the max) and the binding
+// facet (the min). camera_box_ray_on evaluates that same piece at any θ.
+struct CameraBoxRay { int box = -1; int axis = 0; float sgn = 1.0f; int edge = -1; float t = 0.0f; float m = 0.0f; };
+namespace detail
+{
+// Edge id e = 4k + 2·[s_i > 0] + [s_j > 0]: the edge along axis k at (s_i h_i, s_j h_j) on the other two axes (i, j) = (k+1, k+2) mod 3.
+inline void edge_of(int e, int& k, int& i, int& j, float& si, float& sj)
+{
+    k = e / 4; i = (k + 1) % 3; j = (k + 2) % 3;
+    si = (e & 2) ? 1.0f : -1.0f; sj = (e & 1) ? 1.0f : -1.0f;
+}
+// The signed distance of p (box-centred coordinates, as oo) to the plane through o and edge e, oriented so that the box's centre is
+// on the positive side. NaN for a degenerate plane (o on the edge's line).
+inline float edge_plane_distance(int e, const float oo[3], const float pp[3], const float hh[3])
+{
+    int k, i, j; float si, sj;
+    edge_of(e, k, i, j, si, sj);
+    Eigen::Vector3f v = Eigen::Vector3f::Zero();
+    v[i] = si * hh[i] - oo[i]; v[j] = sj * hh[j] - oo[j];          // edge point − o (the k component drops out of e_k × v)
+    Eigen::Vector3f ek = Eigen::Vector3f::Zero(); ek[k] = 1.0f;
+    Eigen::Vector3f n = ek.cross(v);
+    const float nn = n.norm();
+    if (not (nn > 0.0f)) return std::numeric_limits<float>::quiet_NaN();
+    const Eigen::Vector3f o(oo[0], oo[1], oo[2]), q(pp[0], pp[1], pp[2]);
+    if (n.dot(-o) < 0.0f) n = -n;                                 // the centre (0) on the positive side
+    return n.dot(q - o) / nn;
+}
+// Box b's continuous entry (max of the slab entries; the axis that attains it) along the unit ray u from oo. false: the ray is
+// parallel to a slab it lies outside of (no finite entry) or the camera is inside the box.
+inline bool slab_entry(const float oo[3], const Eigen::Vector3f& u, const float hh[3], float& t, int& axis, float& sgn)
+{
+    bool inside = true;
+    for (int k = 0; k < 3; ++k) inside = inside and std::abs(oo[k]) < hh[k];
+    if (inside) return false;
+    t = -std::numeric_limits<float>::infinity(); axis = -1;
+    for (int k = 0; k < 3; ++k)
+    {
+        if (u[k] == 0.0f) { if (std::abs(oo[k]) > hh[k]) return false; continue; }
+        const float sg = u[k] > 0.0f ? 1.0f : -1.0f;
+        const float a = (-sg * hh[k] - oo[k]) / u[k];
+        if (a > t) { t = a; axis = k; sgn = sg; }
+    }
+    return axis >= 0;
+}
+}  // namespace detail
+
+// Every solid box's (t_b, m_b) for the ray o → p at θ, with the piece each was taken on; fn(const CameraBoxRay&).
+template <class Span, class Fn>
+void camera_box_rays(const Eigen::Vector3f& o, const Eigen::Vector3f& p, float cx, float cy, float H, float w, float h, float yaw,
+                     const Table& T, const Span& span, Fn&& fn)
+{
+    const Local lo = to_local(o, cx, cy, yaw), lp = to_local(p, cx, cy, yaw);
+    Eigen::Vector3f u(lp.lx - lo.lx, lp.ly - lo.ly, lp.z - lo.z);
+    const float rho = u.norm();
+    if (not (rho > 0.0f)) return;
+    u /= rho;
+    detail::for_each_solid_box(H, w, h, T, span, [&](int box, const detail::SolidBox& B)
+    {
+        const float oo[3] = {lo.lx - B.bx, lo.ly - B.by, lo.z - B.bz}, pp[3] = {lp.lx - B.bx, lp.ly - B.by, lp.z - B.bz};
+        const float hh[3] = {B.hx, B.hy, B.hz};
+        CameraBoxRay r; r.box = box;
+        if (not detail::slab_entry(oo, u, hh, r.t, r.axis, r.sgn)) return;
+        bool front[3][2];   // face (k, s) front-facing: o beyond its plane on its outward side
+        for (int k = 0; k < 3; ++k) { front[k][0] = -oo[k] > hh[k]; front[k][1] = oo[k] > hh[k]; }
+        r.m = std::numeric_limits<float>::infinity();
+        for (int e = 0; e < 12; ++e)
+        {
+            int k, i, j; float si, sj;
+            detail::edge_of(e, k, i, j, si, sj);
+            if (front[i][si > 0.0f] == front[j][sj > 0.0f]) continue;   // not a silhouette edge
+            const float d = detail::edge_plane_distance(e, oo, pp, hh);
+            if (d < r.m) { r.m = d; r.edge = e; }
+        }
+        if (r.edge >= 0) fn(r);
+    });
+}
+// The same piece (box, entry axis, facet) at θ: t on the held entry axis, m to the held facet's plane. false if the box is gone.
+template <class Span>
+bool camera_box_ray_on(const CameraBoxRay& c, const Eigen::Vector3f& o, const Eigen::Vector3f& p, float cx, float cy, float H, float w,
+                       float h, float yaw, const Table& T, const Span& span, float& t, float& m)
+{
+    const Local lo = to_local(o, cx, cy, yaw), lp = to_local(p, cx, cy, yaw);
+    Eigen::Vector3f u(lp.lx - lo.lx, lp.ly - lo.ly, lp.z - lo.z);
+    const float rho = u.norm();
+    if (not (rho > 0.0f) or u[c.axis] == 0.0f) return false;
+    u /= rho;
+    bool ok = false;
+    detail::for_each_solid_box(H, w, h, T, span, [&](int box, const detail::SolidBox& B)
+    {
+        if (box != c.box) return;
+        const float oo[3] = {lo.lx - B.bx, lo.ly - B.by, lo.z - B.bz}, pp[3] = {lp.lx - B.bx, lp.ly - B.by, lp.z - B.bz};
+        const float hh[3] = {B.hx, B.hy, B.hz};
+        t = (-c.sgn * hh[c.axis] - oo[c.axis]) / u[c.axis];
+        m = detail::edge_plane_distance(c.edge, oo, pp, hh);
+        ok = std::isfinite(m);
+    });
+    return ok;
+}
+
+// log Φ(z), the standard normal CDF, accurate over the whole line (double). z ≥ −20: through erfc (no cancellation on either
+// side: log1p for z > 0). z < −20: the Mills-ratio asymptotic series to 1/z¹⁰ (relative error < 1e-11 there, where erfc would
+// underflow at z ≈ −38). NUMERICAL, not a model switch: the two branches agree to ~1e-11 relative at z = −20 (flagged).
+inline double log_Phi(double z)
+{
+    if (z > 0.0) return std::log1p(-0.5 * std::erfc(z / std::numbers::sqrt2));
+    if (z >= -20.0) return std::log(0.5 * std::erfc(-z / std::numbers::sqrt2));
+    const double z2 = z * z, iz2 = 1.0 / z2;
+    const double series = 1.0 - iz2 * (1.0 - 3.0 * iz2 * (1.0 - 5.0 * iz2 * (1.0 - 7.0 * iz2 * (1.0 - 9.0 * iz2))));
+    return -0.5 * z2 - std::log(-z) - 0.5 * std::log(2.0 * std::numbers::pi) + std::log(series);
+}
+// The weight term −log Φ(z) as a Gauss-Newton pseudo-residual of unit variance in z: ψ = φ/Φ (the inverse Mills ratio), the exact
+// curvature κ = ψ(z + ψ) > 0 (Φ is log-concave), and e = −ψ/√κ so that e·√κ = −ψ = ∂(−log Φ)/∂z and (√κ)² = κ. κ → 1 and e → z as
+// z → −∞ (the Gaussian tail), κ, e → 0 as z → +∞. z < −20: the asymptotic forms of the same series as log_Phi (z + ψ is a
+// cancellation there). Returns √κ through sk.
+inline double log_Phi_pseudo_residual(double z, double& sk)
+{
+    double psi, zpsi;
+    if (z >= -20.0)
+    {
+        psi = std::exp(-0.5 * z * z - 0.5 * std::log(2.0 * std::numbers::pi) - log_Phi(z));
+        zpsi = z + psi;
+    }
+    else
+    {   // Φ(z) = φ(z)/(−z)·S, S = 1 − 1/z² + 3/z⁴ − …  ⇒ ψ = −z/S, z + ψ = z(S − 1)/S
+        const double iz2 = 1.0 / (z * z);
+        const double Sm1 = -iz2 * (1.0 - 3.0 * iz2 * (1.0 - 5.0 * iz2 * (1.0 - 7.0 * iz2 * (1.0 - 9.0 * iz2))));
+        psi = -z / (1.0 + Sm1);
+        zpsi = z * Sm1 / (1.0 + Sm1);
+    }
+    const double kappa = std::max(0.0, psi * zpsi);   // ≥ 0 exactly; max only absorbs rounding (flagged numerical)
+    sk = std::sqrt(kappa);
+    return sk > 0.0 ? -psi / sk : 0.0;
 }
 
 // ── The beam model's parts ────────────────────────────────────────────────────────────────────────────────────────────────
