@@ -66,8 +66,8 @@ void read_door_config_fields(DoorConfig& out, GetF&& getf, GetI&& geti, GetS&& g
             "density-aware clutter: shrink the clutter prior for seat-coplanar points (closes the escape valve → fixes seat_d collapse + its overconfidence). 0 → f");
     out.ai2_prior_size_std       = getf("DoorModel.AI2PriorSizeStd", 0.15f,
             "");
-    out.ai2_age_nominal_dt_s     = getf("DoorModel.AI2AgeNominalDtS", 0.0f,
-            "predict period T0 (s) for the inferred Q; <=0 => 0.1 s (DU1: an unseen door always ages)");
+    out.volatility_period_s      = getf("DoorModel.VolatilityPeriodS", 0.1f,
+            "DU1: the predict period T0 (s) the inferred volatility counts elapsed time in (an unseen door always ages; > 0 required)");
     out.ai2_floor_z              = getf("DoorModel.AI2FloorZ", 0.0f,
             "room-frame floor; cz pinned here (Tier-1: removes cz gauge freedom)");
     out.ai2_floor_std            = getf("DoorModel.AI2FloorStd", 0.03f,

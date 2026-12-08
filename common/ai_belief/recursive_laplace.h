@@ -64,8 +64,8 @@ void predict(Model& m, Eigen::Matrix<float, N, N>& Sigma,
              const typename Model::State& state, Eigen::Matrix<float, N, 1>& prior_mean,
              float q_scale = 1.0f, bool clamp_to_prior = false)
 {
-    // EXACTLY zero (an unseeded Σ), never Eigen's isZero(): that is a RELATIVE test at dummy_precision (1e-5 in float) on
-    // every entry, so a converged belief whose variances all fell below 1e-5 (σ < 3.2 mm) was silently re-seeded to its
+    // EXACTLY zero (an unseeded Σ), never Eigen's isZero(): for isZero the reference is 0, so it is an ABSOLUTE test, |Σ_ij| ≤ 1e-5
+    // (dummy_precision in float) on every entry, so a converged belief whose variances all fell below 1e-5 (σ < 3.2 mm) was silently re-seeded to its
     // PRIOR (DU1: door_concept, once its constant Q stopped holding σ above that, lost 99 % of its precision every ~140 frames).
     if ((Sigma.array() == 0.0f).all())
         Sigma.diagonal() = m.prior_cov_diag();

@@ -123,8 +123,16 @@ struct State
 // the filter's posterior to the bit. The volatility's EM statistic holds E[w_j²] = P(moved at j)·E[v² | moved at j, data] per
 // interval j, REVISED (not re-added) as the data since j accrue — a move is counted once; exactly the engine's statistic when
 // the window holds one update.
-// ⚑ The window length is the volatility's own memory n∞ = 1/(1 − λ) updates (200 at λ = 0.995): evidence older than what the
-//   EM statistic remembers is not weighed. A compute bound derived from an existing model constant, not a new level.
+// ⚑ The window spans the volatility's own memory 1/(1 − λ) PERIODS (200 × T₀ = 20 s at λ = 0.995, T₀ = 0.1 s): evidence older
+//   than what the EM statistic remembers is not weighed. A separate count cap (kMaxWindowEntries) is a pure compute bound.
+// ⚑ A ZERO-INTERVAL measurement (deviation from the engine, which never sees one): it opens no candidate (no move fits in no
+//   time, π = 0) and its data are ADDED to the newest interval's factor — exactly as if the cycle had fused both measurements
+//   in one update. It still revises the credit of the earlier intervals (it is evidence about them); it never adds to n
+//   (k = 0 periods elapse), so the EM's time base is the engine's.
+// ⚑ NOT IN THE SHARED ENGINE (owner ruling 2026-12-08): the window + GPB1 mixture is DOOR-ONLY for now; merge into
+//   persistent_engine.h later, together with the duplicated jump_evidence / learn statistic below.
+inline constexpr std::size_t kMaxWindowEntries = 400;   // ⚑ compute bound (2× the memory at one update per period)
+
 template <int N>
 struct Window
 {
@@ -176,9 +184,19 @@ inline UpdateResult<N> learn(State<N>& st, Window<N>& win, const Hyperprior<N>& 
     const double pi_int = -std::expm1(k_steps * std::log1p(-std::min(h.jump_prob(), 1.0)));   // P(a move in this interval)
     const double lam_k = (k_steps == 1.0) ? h.memory : std::pow(h.memory, k_steps);
     for (auto& e : win.entries) { e.age += k_steps; e.credit *= lam_k; }
-    win.entries.push_back({theta_pred, P_bar, Lambda, eta + Lambda * theta_pred, pi_int, pi_int});
-    const std::size_t cap = static_cast<std::size_t>(std::ceil(1.0 / std::max(1e-9, 1.0 - h.memory)));
-    while (win.entries.size() > cap) win.entries.erase(win.entries.begin());
+    if (k_steps > 0.0 or win.entries.empty())
+        win.entries.push_back({theta_pred, P_bar, Lambda, eta + Lambda * theta_pred, pi_int, pi_int});
+    else
+    {   // a zero interval joins the newest interval's data (the factors are in absolute form, so they add): it consumes no slot
+        win.entries.back().Lambda += Lambda;
+        win.entries.back().h += eta + Lambda * theta_pred;
+    }
+    // The window holds the intervals of the last 1/(1 − λ) PERIODS — the EM statistic's memory, counted in time, not in updates.
+    const double memory_periods = 1.0 / std::max(1e-9, 1.0 - h.memory);
+    while (win.entries.size() > 1 and win.entries.front().age > memory_periods) win.entries.erase(win.entries.begin());
+    // ⚑ COMPUTE BOUND (not a model level): at most kMaxWindowEntries intervals — the cost is O(K) 4×4 solves per update. Binds
+    //   only if updates come faster than one per period (each update then covers < 1 period of the memory).
+    while (win.entries.size() > kMaxWindowEntries) win.entries.erase(win.entries.begin());
 
     // every candidate start, newest first, with the suffix sums of the window's factors
     const std::size_t K = win.entries.size();

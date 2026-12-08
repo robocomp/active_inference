@@ -141,9 +141,10 @@ static Cloud scan(const Scene& s, const V3& o, std::mt19937& rng, float eps = 0.
 // ─── the model door: wall frame O = (−2, 0), u = +x ⇒ the true doorway is s ∈ [2, 3] ───────────────────────────────────
 constexpr float S_TRUE = 2.0f;
 static rc::DoorBelief make_belief(float s0, float sd_s, float phi0, rc::door::HingeSide hinge = rc::door::HingeSide::Far,
-                                  float swing = +1.0f)
+                                  float swing = +1.0f, float move_rate_per_day = -1.0f)
 {
     rc::DoorBeliefParams p;
+    if (move_rate_per_day >= 0.0f) p.move_rate_per_day = move_rate_per_day;   // DU1: 0 ⇒ the LOCK (no move can ever be inferred)
     p.wall_O = {-2, 0}; p.wall_u = {1, 0}; p.thickness = 0.05f; p.floor_z = 0;
     p.leaf = {phi0, hinge, swing};
     p.prior_s_std = sd_s;
@@ -271,10 +272,10 @@ int main()
     }
 
     // (b)/(c): the pose is good; the robot stands 2-3 m in front of the doorway, swaying.
-    const auto converge = [&](float s0, float sd0, int frames, const char* what, float* dev_half = nullptr)
+    const auto converge = [&](float s0, float sd0, int frames, const char* what, float* dev_half = nullptr, float rate = -1.0f)
     {
         Scene sc;
-        auto b = make_belief(s0, sd0, 1.5f);
+        auto b = make_belief(s0, sd0, 1.5f, rc::door::HingeSide::Far, +1.0f, rate);
         Tracker t;
         int first_ok = -1;
         for (int f = 0; f < frames; ++f)
@@ -303,15 +304,20 @@ int main()
     std::print("\n(c) a door CONFIDENTLY 0.35 m off (σ_s 3 cm), pose good, 60 s\n");
     {
         float dev_30s = 1.f;
+        const std::mt19937 rng_c = rng;   // the lock below sees the SAME scans (a paired comparison)
         const auto [dev, at] = converge(S_TRUE + 0.35f, 0.03f, 600, "confidently wrong", &dev_30s);
         std::print("  |s - truth| 0.350 → {:.3f} m at 30 s → {:.3f} m at 60 s\n", dev_30s, dev);
-        // DU1 (2026-12-08): the 0.20 m at 30 s / 0.10 m at 60 s marks were met through the CONSTANT process noise this belief
-        // no longer has (AI2ProcessStdM re-opened σ_s by 5 mm on every predict). Under the door's permanence prior a 3 cm-σ belief
-        // 0.35 m off is corrected at the rate the along-wall evidence accrues (measured: 0.155 m at 30 s, 0.105 m at 60 s); the
-        // test now asserts what the model promises — it keeps converging (not a lock), monotonically, and has at least halved the
-        // error by 60 s (the 0.10 m mark is not re-fitted to the new value; see the DU1 report).
-        check(dev_30s < 0.35f and dev < dev_30s and dev < 0.5f * 0.35f,
-              std::format("still converges onto the measured opening (0.35 → {:.3f} → {:.3f} m)", dev_30s, dev));
+        // DU1 round 1: no hand-picked mark. The old 0.20 m / 0.10 m marks were met through the CONSTANT process noise DU1
+        // removed. The baseline is the LOCK — the same belief with a move rate of 0, which can never infer a move and so
+        // converges by 1/n averaging alone (what (c2) of test_door_volatility compares against): the inferred volatility must
+        // keep converging (monotone) and be no worse than the lock at both checkpoints.
+        float lock_30s = 1.f;
+        rng = rng_c;
+        const auto [lock, lock_at] = converge(S_TRUE + 0.35f, 0.03f, 600, "the lock (move rate 0)", &lock_30s, 0.0f);
+        std::print("  lock: |s - truth| 0.350 → {:.3f} m at 30 s → {:.3f} m at 60 s\n", lock_30s, lock);
+        check(dev_30s < 0.35f and dev < dev_30s and dev_30s <= lock_30s and dev <= lock,
+              std::format("still converges onto the measured opening (0.35 → {:.3f} → {:.3f} m; the lock {:.3f} → {:.3f} m)",
+                          dev_30s, dev, lock_30s, lock));
     }
 
     std::print("\n(d) register_to_wall recovers an injected misregistration\n");

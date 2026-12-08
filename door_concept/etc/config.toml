@@ -63,7 +63,7 @@ AI2ClutterStructureGain = 1.0    # density-aware clutter: shrink the clutter pri
 AI2PriorSizeStd = 0.15
 # DU1: no constant process noise (AI2ProcessStdM / Yaw / Size retired — the agent refuses them). Q is inferred around
 # door.concept.toml [prior.permanence]; an unseen door ages every cycle on the inferred Q.
-AI2AgeNominalDtS = 0.0           # predict period T0 (s) an elapsed time is counted in for the inferred Q; <=0 => 0.1 s
+VolatilityPeriodS = 0.1         # DU1: predict period T0 (s) the inferred volatility counts elapsed time in; an unseen door always ages; must be > 0 (replaces the retired AI2AgeNominalDtS)
 AI2FloorZ = 0.0                  # room-frame floor plane; cz is PINNED here (shared, view-independent)
 AI2FloorStd = 0.03               # floor-height uncertainty (m) → common-mode z
 AI2SeatAnchorStd = 0.04          # seat-layer height-anchor obs noise (m); 0 disables. Pins seat_h to the dense seat layer (gauge fix)

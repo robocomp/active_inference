@@ -194,7 +194,7 @@ rc::DoorBeliefParams DoorFit::make_belief_params() const
     // DU1: no constant process noise — Q is inferred around the door's permanence prior (door.concept.toml, door_permanence.h).
     p.move_rate_per_day  = cfg_.door_move_rate_per_day;
     p.move_scale_m       = cfg_.door_move_scale_m;
-    if (cfg_.ai2_age_nominal_dt_s > 0.0f) p.predict_period_s = cfg_.ai2_age_nominal_dt_s;
+    p.predict_period_s = cfg_.volatility_period_s;   // > 0 (checked at load)
     p.common_mode_s_std  = cfg_.ai2_common_mode_pos_std;
     p.common_mode_wh_std = cfg_.ai2_common_mode_size_std;
     // Strong panel priors (w,h) + broad along-wall offset prior (s). tpl_{w,h} = the fixed non-drifting
@@ -868,7 +868,7 @@ float DoorFit::run_inference(rc::DoorFitState& inst, const DoorObservation& obse
     if (not observation.has_fresh_data)   // stale: age on the agent clock (DU1: always — the inferred Q, not a freeze switch)
     {
         if (dt_touch >= 0.0f)
-            inst.ai2_belief.inflate_for_age(dt_touch, cfg_.ai2_age_nominal_dt_s);
+            inst.ai2_belief.inflate_for_age(dt_touch, cfg_.volatility_period_s);
         inst.last_belief_touch = now;
         inst.dbg_gate_fresh = false;   // no mask reached the fit ⇒ the gate flags below are STALE this cycle
         // ★THE LEAF ANGLE IS A LIDAR QUANTITY; A MISSING CAMERA MASK MUST NOT FREEZE IT (2026-10-12).
@@ -1023,6 +1023,12 @@ float DoorFit::run_inference(rc::DoorFitState& inst, const DoorObservation& obse
         //   believed before this frame, so P(hinge) and σ_φ handed below are the posterior AFTER this frame's leaf evidence
         //   (phi_sigma is the four-filter mixture's width, not the MAP's). The marginalisation over the two jambs is the
         //   belief's own (p_hinge_ weights both leaf primitives). A first frame (aperture just authored) keeps the old order.
+        // ⚑ DU1 (volatility): estimate_phi's along-wall fuse (fuse_along_wall) therefore runs BEFORE this cycle's predict. It
+        //   learns against the un-predicted belief with a ZERO interval (elapse() above only announced dt; the predict inside the
+        //   mask update below integrates it), so volatility.h adds its factor to the PREVIOUS interval's window entry: its data
+        //   count as evidence for a move in any earlier interval, but not for one inside this cycle's dt — that interval opens
+        //   with the mask update after it. Known mis-attribution of one cycle (≈ 0.1-0.3 s); the move is then picked up by the
+        //   next cycle's fuse. Not reordered here: the leaf channel must step first (above).
         if (inst.matched_frames > 0 and not inst.is_bearing_hypothesis)
         {
             estimate_phi(inst);
@@ -1330,8 +1336,18 @@ void DoorFit::estimate_phi(rc::DoorFitState& inst)
     // posterior. A fitted door (σ_s ≈ 6-11 cm) cannot be "explained" by a shut leaf slid 0.55 m onto the wall beside it
     // (try44: every collapse to phi≈0 had lat = -0.55); a freshly carried mirror, whose placement IS uncertain, keeps
     // the wide support that ±w/2 was introduced for.
+    // DU1 round 1: the sweep sees the aperture at s + b (b = the scan's along-wall registration offset), so the slide's prior
+    // is the variance of s + b (rc::door::sweep_slide_var), not Σ_ss alone — the constant Q DU1 removed was standing in for Pb.
     if (inst.ai2_initialized)
-        nz.lat_sigma = std::sqrt(std::max(1e-8f, inst.ai2_belief.covariance()(0, 0)));   // 0 = known, never "uniform"
+    {
+        const Eigen::Vector2f u = inst.aperture.wall_u;
+        const float chain_s = u.x() * u.x() * inst.chain_cov_xx + 2.0f * u.x() * u.y() * inst.chain_cov_xy
+                            + u.y() * u.y() * inst.chain_cov_yy;
+        const float rl = leaf_sweep_present()
+                       ? cfg_.ai2_range_noise_lat_per_m * (inst.aperture.centre_xy() - leaf_origin.head<2>()).norm() : 0.0f;
+        nz.lat_sigma = std::sqrt(std::max(1e-8f, rc::door::sweep_slide_var(inst.ai2_belief.covariance()(0, 0), inst.along_wall,
+                                                                           chain_s + rl * rl)));   // 0 = known, never "uniform"
+    }
     // try97: the room the sensor stands in is part of the scene — its walls, less the door's own (rc::door::room_walls_beside).
     // The field explains returns on them under every leaf hypothesis (so the selection keeps returns short of the doorway
     // plane: a leaf swung toward the sensor is seen, and a corridor wall is not taken for one), and the registration

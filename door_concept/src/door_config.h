@@ -228,8 +228,10 @@ struct DoorConfig
     std::string door_permanence_source;       // the manifest's `source` (empty: not loaded, the compiled-in defaults ran)
     // The predict period T₀ (s) an elapsed time is counted in for the inferred Q. Σ ages on the agent's own clock EVERY cycle a
     // door is unseen (DU1: the old <=0 "freeze on stale" switch is gone — with the inferred Q a tracked door keeps the
-    // precision it earned, so ageing is honest and cheap). <=0 ⇒ the belief's 0.1 s (the countable classes' 10 Hz).
-    float ai2_age_nominal_dt_s   = 0.0f;
+    // precision it earned, so ageing is honest and cheap). DoorModel.VolatilityPeriodS, 0.1 s (the countable classes' 10 Hz);
+    // it replaced DoorModel.AI2AgeNominalDtS, whose 0 meant "freeze on stale" — that key is RETIRED (a config carrying it is
+    // refused), and a period <= 0 is refused at load (door_config.cpp): it has no meaning under an inferred Q.
+    float volatility_period_s    = 0.1f;
     float ai2_floor_z            = 0.0f;     // room-frame floor; cz pinned here (Tier-1: removes cz gauge freedom)
     float ai2_floor_std          = 0.03f;    // floor-height uncertainty (m) → common-mode z
     float ai2_seat_anchor_std    = 0.04f;    // seat-layer height anchor obs noise (m); 0 → off. Fixes seat_h gauge runaway
