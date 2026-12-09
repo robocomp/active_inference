@@ -12,6 +12,8 @@
  *     belief behind it, or one a live LiDAR return lands in this cycle (residual_risk.h harden_corroborated) — the last only
  *     when the caller does not ask for `persistent_only` (a cause that comes and goes).
  *     The no-belief case is a conservative default, not a belief (see "CONTINUOUS, NO THRESHOLD" below).
+ *   · OX1 (2026-12-09): an ObjectObstacle (a modelled object with its existence belief p) adds −log(1 − p) ONCE per object the
+ *     body covers (its cells share one Bernoulli); p = 1 or no stated p is the hard polygon above. Its live hits are live-hard.
  *   · The body is the robot's own footprint (RobotFootprint, a robot property) grown by the caller's margin, rasterised per
  *     heading exactly as GridPlanner always has; a footprint leaving the lattice is hard ("off the map == unsafe").
  *   This is EXACTLY GridPlanner::fit_nats_turning (and, at one heading, fit_nats_some_heading / state_risk), which now calls
@@ -55,6 +57,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 #include <unordered_set>
 #include <utility>
@@ -88,6 +91,39 @@ struct OccupiedCells
     // walking past. occ_ — routing, pose_free, the distance map — is unchanged: they stay hard there.
     std::vector<std::uint8_t> live_hard;
 };
+
+// ── OX1 (2026-12-09): A MODELLED OBJECT, WEIGHTED BY ITS EXISTENCE BELIEF ─────────────────────────────────────────────────
+// (docs/superpowers/specs/2026-12-09-ox1-existence-weighted-obstacles.md)
+//   P(cell c blocked by k) = P(k exists) · P(c ⊂ footprint_k | k exists). The second factor is the footprint's rasterisation
+//   (1 for a lattice cell whose centre is inside, as for every obstacle polygon). The cells of ONE object are not independent:
+//   they are all blocked iff k exists, so a body covering any of them touches k with probability p_k, whatever the overlap —
+//   the price is −log(1 − p_k), charged ONCE per object the body covers (common mode), and the nats of distinct objects add
+//   (independent existences). That is the planner's soft layer: a toll, never a wall, by the same rule as residual's cells.
+//   · p = 1 ⇒ +inf ⇒ the object is stamped as the HARD polygon it always was — bit-identical occupancy (tested).
+//   · p → 0 ⇒ the price → 0: the footprint is (almost) free floor.
+//   · NO STATED p (the producer does not publish obj_exist_prob) or an unusable one ⇒ +inf, HARD: residual_risk.h's rule for a
+//     cell with no belief behind it ("keep the old behaviour exactly where we have nothing better to say"). This is the absence of
+//     a belief mapped to the conservative convention, not an invented P(exists).
+//   live_hits: returns of the live LiDAR in the body's height band that land inside the footprint THIS cycle. Each is a
+//   measurement of something the body would hit, so its lattice cell is HARD for this cycle (live-only, like residual_risk.h
+//   harden_corroborated): residual collapses the cells a modelled object explains, so without this a phantom's low p would
+//   also price away a real thing inside it (bed_30 sat on a TV stand).
+struct ObjectObstacle
+{
+    std::vector<Eigen::Vector2f> polygon;                      // footprint at true extent, room frame
+    float risk_nats = std::numeric_limits<float>::infinity();  // object_existence_nats(P(exists)); +inf = hard
+    std::vector<Eigen::Vector2f> live_hits;                    // live body-band returns inside the footprint (room frame)
+};
+
+// −log(1 − P(exists)) in nats; +inf for P = 1, for no stated P, and for an unusable one (NaN, outside [0, 1]); 0 for P = 0.
+[[nodiscard]] inline float object_existence_nats(std::optional<float> p_exists)
+{
+    if (not p_exists.has_value()) return std::numeric_limits<float>::infinity();
+    const float p = p_exists.value();
+    if (not std::isfinite(p) or p < 0.f or p > 1.f) return std::numeric_limits<float>::infinity();
+    if (p >= 1.f) return std::numeric_limits<float>::infinity();
+    return static_cast<float>(-std::log1p(-static_cast<double>(p)));
+}
 
 namespace standpoint
 {
@@ -141,7 +177,11 @@ struct Raster
     std::vector<std::uint8_t> occ_nocells;   // occ before the residual stamp (room mask + polygons), for the sweep
     std::vector<std::uint8_t> live_only;     // 1 = hard only through a live-hard residual cell (or empty: none)
     std::vector<float>        risk;          // soft nats per cell (or empty: none)
-    std::vector<SourceSquare> src_squares;   // hard residual cells at their true extent
+    // OX1: soft OBJECTS, priced once per object under the body (common mode). obj_nats[k] = −log(1 − p_k); obj_mask holds
+    // ceil(K/64) planes of w*h words, bit k%64 of plane k/64 set on the cells inside object k's footprint.
+    std::vector<float>         obj_nats;
+    std::vector<std::uint64_t> obj_mask;
+    std::vector<SourceSquare> src_squares;   // hard residual cells (and live object hits) at their true extent
     int  soft_in = 0, hard_in = 0;           // residual cells handed in as soft / hard
     bool room_mask_usable = true;            // false ⇒ the room polygon was discarded (marked ≥ 95 % outside)
     long outside = 0;                        // cells the room mask marked outside (before any discard)
@@ -155,6 +195,8 @@ struct RasterView
     int   w = 0, h = 0;
     std::span<const std::uint8_t> occ, live_only;
     std::span<const float>        risk;
+    std::span<const float>         obj_nats = {};   // OX1: per soft object −log(1 − p) (Raster::obj_nats)
+    std::span<const std::uint64_t> obj_mask = {};   // OX1: its footprint planes (Raster::obj_mask)
 
     bool in_bounds(int ix, int iy) const { return ix >= 0 and ix < w and iy >= 0 and iy < h; }
     int  idx(int ix, int iy) const { return iy * w + ix; }
@@ -165,7 +207,7 @@ struct RasterView
         return in_bounds(ix, iy);
     }
 };
-inline RasterView view(const Raster& r) { return {r.xmin, r.ymin, r.cell, r.w, r.h, r.occ, r.live_only, r.risk}; }
+inline RasterView view(const Raster& r) { return {r.xmin, r.ymin, r.cell, r.w, r.h, r.occ, r.live_only, r.risk, r.obj_nats, r.obj_mask}; }
 
 inline Eigen::Vector2f cell_centre(float xmin, float ymin, float cell, int ix, int iy)
 {
@@ -185,7 +227,8 @@ inline bool inside_room_or_passage(std::span<const Eigen::Vector2f> room, std::s
 // is. `room` must have ≥ 3 vertices. `pad_m` grows the lattice beyond the room/passage bbox so a body near the boundary is
 // representable (GridPlanner: circumscribed radius + margin + cell). This is GridPlanner::set_world's rasterisation, moved.
 inline Raster rasterise(std::span<const Eigen::Vector2f> room, std::span<const std::vector<Eigen::Vector2f>> passages,
-                        std::span<const std::vector<Eigen::Vector2f>> obstacles, const OccupiedCells& cells, float cell, float pad_m)
+                        std::span<const std::vector<Eigen::Vector2f>> obstacles, const OccupiedCells& cells, float cell, float pad_m,
+                        std::span<const ObjectObstacle> objects = {})
 {
     Raster r;
     r.cell = cell;
@@ -219,9 +262,10 @@ inline Raster rasterise(std::span<const Eigen::Vector2f> room, std::span<const s
     r.room_mask_usable = r.outside < static_cast<long>(0.95 * W * H);
     if (not r.room_mask_usable) std::fill(r.occ.begin(), r.occ.end(), 0);
 
-    for (const auto& poly : obstacles)
+    // Every lattice cell whose centre is inside `poly` (the one footprint rule, hard and soft alike).
+    const auto for_cells_inside = [&](std::span<const Eigen::Vector2f> poly, auto&& fn)
     {
-        if (poly.size() < 3) continue;
+        if (poly.size() < 3) return;
         float pxn = poly[0].x(), pxx = pxn, pyn = poly[0].y(), pyx = pyn;
         for (const auto& p : poly)
         { pxn = std::min(pxn, p.x()); pxx = std::max(pxx, p.x()); pyn = std::min(pyn, p.y()); pyx = std::max(pyx, p.y()); }
@@ -230,9 +274,15 @@ inline Raster rasterise(std::span<const Eigen::Vector2f> room, std::span<const s
         to_cell({pxx, pyx}, ix1, iy1);
         for (int iy = std::max(0, iy0); iy <= std::min(H - 1, iy1); ++iy)
             for (int ix = std::max(0, ix0); ix <= std::min(W - 1, ix1); ++ix)
-                if (not at(ix, iy) and detail::point_in_polygon(poly, centre(ix, iy)))
-                    at(ix, iy) = 1;
-    }
+                if (detail::point_in_polygon(poly, centre(ix, iy))) fn(ix, iy);
+    };
+    for (const auto& poly : obstacles)
+        for_cells_inside(poly, [&](int ix, int iy) { at(ix, iy) = 1; });
+    // OX1: an object whose existence is certain — or not stated at all — is the hard polygon it always was, stamped here with the
+    // obstacles so the occupancy is bit-identical to passing it as one (ObjectObstacle).
+    for (const auto& o : objects)
+        if (not std::isfinite(o.risk_nats))
+            for_cells_inside(o.polygon, [&](int ix, int iy) { at(ix, iy) = 1; });
     r.occ_nocells = r.occ;
     if (cells.cell_size_m > 0.f and not cells.centres.empty())
     {
@@ -277,6 +327,40 @@ inline Raster rasterise(std::span<const Eigen::Vector2f> room, std::span<const s
                     if (not at(ix, iy)) { at(ix, iy) = 1; r.live_only[static_cast<std::size_t>(iy * W + ix)] = 1; }
         }
     }
+    // ── OX1: SOFT OBJECTS (finite −log(1 − p)) ────────────────────────────────────────────────────────────────────────────────
+    // Priced, never stamped: each gets one bit plane entry over its footprint, and the kernel charges its nats ONCE per body
+    // placement that covers any of its cells (body_nats / fit_nats_turning) — one Bernoulli, not one per cell. A zero price
+    // (p = 0) adds nothing. Then its live hits: hard for this cycle, live-only where nothing persistent is (as a live-hard
+    // residual cell), so a real thing inside a phantom is not priced away with the phantom.
+    {
+        const std::size_t N = static_cast<std::size_t>(W) * H;
+        std::size_t k = 0;
+        for (const auto& o : objects)
+        {
+            if (not std::isfinite(o.risk_nats) or o.risk_nats <= 0.f or o.polygon.size() < 3) continue;
+            const std::size_t plane = k / 64;
+            const std::uint64_t bit = std::uint64_t{1} << (k % 64);
+            if (r.obj_mask.size() < (plane + 1) * N) r.obj_mask.resize((plane + 1) * N, 0);
+            for_cells_inside(o.polygon, [&](int ix, int iy) { r.obj_mask[plane * N + static_cast<std::size_t>(iy * W + ix)] |= bit; });
+            r.obj_nats.push_back(o.risk_nats);
+            ++k;
+        }
+        // The layer is priced: a consumer that skips "no soft layer" by risk.empty() must see this one.
+        if (not r.obj_nats.empty() and r.risk.empty()) r.risk.assign(N, 0.f);
+        for (const auto& o : objects)
+        {
+            if (not std::isfinite(o.risk_nats)) continue;   // a hard object needs no measurement to be hard
+            for (const auto& q : o.live_hits)
+            {
+                int ix, iy;
+                if (not to_cell(q, ix, iy) or at(ix, iy)) continue;
+                if (r.live_only.empty()) r.live_only.assign(N, 0);
+                at(ix, iy) = 1;
+                r.live_only[static_cast<std::size_t>(iy * W + ix)] = 1;
+                r.src_squares.push_back({centre(ix, iy), 0.5f * r.cell});
+            }
+        }
+    }
     return r;
 }
 
@@ -296,16 +380,46 @@ inline bool body_free(const RasterView& v, const Offsets& off, int ix, int iy, i
     return true;
 }
 
-// Soft nats under the body at heading h (GridPlanner::state_risk). 0 with no soft layer.
+namespace detail
+{
+// OX1: Σ_k −log(1 − p_k) over the soft objects any visited cell belongs to, each object ONCE (its cells share one Bernoulli).
+// `visit(fn)` calls fn(cell index) for every in-bounds cell the body covers. 0 with no soft object.
+template <class Visit>
+float object_nats(const RasterView& v, Visit&& visit)
+{
+    if (v.obj_nats.empty()) return 0.f;
+    const std::size_t N = static_cast<std::size_t>(v.w) * static_cast<std::size_t>(v.h);
+    const std::size_t planes = (v.obj_nats.size() + 63) / 64;
+    if (v.obj_mask.size() != planes * N) return 0.f;
+    float r = 0.f;
+    for (std::size_t p = 0; p < planes; ++p)
+    {
+        std::uint64_t acc = 0;
+        visit([&](std::size_t i) { acc |= v.obj_mask[p * N + i]; });
+        for (; acc != 0; acc &= acc - 1) r += v.obj_nats[p * 64 + static_cast<std::size_t>(std::countr_zero(acc))];
+    }
+    return r;
+}
+}  // namespace detail
+
+// Soft nats under the body at heading h (GridPlanner::state_risk): residual's cells (independent, summed per cell) plus each
+// soft object the body touches, once (OX1). 0 with no soft layer.
 inline float body_nats(const RasterView& v, const Offsets& off, int ix, int iy, int h)
 {
-    if (v.risk.empty() or off.size() != kHeadings) return 0.f;
+    if ((v.risk.empty() and v.obj_nats.empty()) or off.size() != kHeadings) return 0.f;
+    const auto& cells = off[static_cast<std::size_t>(h)];
     float r = 0.f;
-    for (const auto& o : off[static_cast<std::size_t>(h)])
+    if (not v.risk.empty())
+        for (const auto& o : cells)
+        {
+            const int nx = ix + o.x(), ny = iy + o.y();
+            if (v.in_bounds(nx, ny)) r += v.risk[static_cast<std::size_t>(v.idx(nx, ny))];
+        }
+    r += detail::object_nats(v, [&](auto&& fn)
     {
-        const int nx = ix + o.x(), ny = iy + o.y();
-        if (v.in_bounds(nx, ny)) r += v.risk[static_cast<std::size_t>(v.idx(nx, ny))];
-    }
+        for (const auto& o : cells)
+            if (const int nx = ix + o.x(), ny = iy + o.y(); v.in_bounds(nx, ny)) fn(static_cast<std::size_t>(v.idx(nx, ny)));
+    });
     return r;
 }
 
@@ -330,15 +444,23 @@ inline float fit_nats_turning(const RasterView& v, const Offsets& off, const Eig
     if (not v.world_to_cell(p, ix, iy)) return kInf;
     for (int h = 0; h < kHeadings; ++h)
         if (not body_free(v, off, ix, iy, h, persistent_only)) return kInf;
-    if (v.risk.empty()) return 0.f;
+    if (v.risk.empty() and v.obj_nats.empty()) return 0.f;
     std::unordered_set<int> covered;
     float r = 0.f;
-    for (int h = 0; h < kHeadings; ++h)
-        for (const auto& o : off[static_cast<std::size_t>(h)])
-        {
-            const int nx = ix + o.x(), ny = iy + o.y();
-            if (v.in_bounds(nx, ny) and covered.insert(v.idx(nx, ny)).second) r += v.risk[static_cast<std::size_t>(v.idx(nx, ny))];
-        }
+    if (not v.risk.empty())
+        for (int h = 0; h < kHeadings; ++h)
+            for (const auto& o : off[static_cast<std::size_t>(h)])
+            {
+                const int nx = ix + o.x(), ny = iy + o.y();
+                if (v.in_bounds(nx, ny) and covered.insert(v.idx(nx, ny)).second) r += v.risk[static_cast<std::size_t>(v.idx(nx, ny))];
+            }
+    // OX1: an object the turn covers is counted once over the whole turn, as each cell is.
+    r += detail::object_nats(v, [&](auto&& fn)
+    {
+        for (int h = 0; h < kHeadings; ++h)
+            for (const auto& o : off[static_cast<std::size_t>(h)])
+                if (const int nx = ix + o.x(), ny = iy + o.y(); v.in_bounds(nx, ny)) fn(static_cast<std::size_t>(v.idx(nx, ny)));
+    });
     return r;
 }
 
@@ -368,7 +490,8 @@ public:
 
     // The lattice pad is GridPlanner's: the body's circumscribed radius (margin included) + the margin + one cell.
     void set_world(std::span<const Eigen::Vector2f> room, std::span<const std::vector<Eigen::Vector2f>> passages,
-                   std::span<const std::vector<Eigen::Vector2f>> obstacles, const OccupiedCells& cells)
+                   std::span<const std::vector<Eigen::Vector2f>> obstacles, const OccupiedCells& cells,
+                   std::span<const ObjectObstacle> objects = {})
     {
         if (not configured()) return;
         std::size_t k = 1469598103934665603ull;
@@ -382,9 +505,11 @@ public:
         mixf(cells.cell_size_m); mixpoly(cells.centres);
         mix(static_cast<std::uint32_t>(cells.risk_nats.size())); for (const float r : cells.risk_nats) mixf(r);
         mix(static_cast<std::uint32_t>(cells.live_hard.size())); for (const auto x : cells.live_hard) mix(x);
+        mix(static_cast<std::uint32_t>(objects.size()));
+        for (const auto& o : objects) { mixpoly(o.polygon); mixf(o.risk_nats); mixpoly(o.live_hits); }
         if (k == key_) return;
         key_ = k;
-        raster_ = rasterise(room, passages, obstacles, cells, cell_, body_.circumscribed_radius() + margin_ + cell_);
+        raster_ = rasterise(room, passages, obstacles, cells, cell_, body_.circumscribed_radius() + margin_ + cell_, objects);
     }
     bool has_world() const { return raster_.valid(); }
     const Raster& raster() const { return raster_; }
