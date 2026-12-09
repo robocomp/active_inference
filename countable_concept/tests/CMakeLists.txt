@@ -620,3 +620,12 @@ target_include_directories(approach_affordance_test PRIVATE ../../common)
 target_compile_options(approach_affordance_test PRIVATE -O2)
 target_link_libraries(approach_affordance_test PRIVATE Eigen3::Eigen)
 add_test(NAME approach_affordance_test COMMAND approach_affordance_test)
+
+# OF1 Task 4: the pure support mixture (countable_support_mixture.h) — soft footprint × class-height likelihood, HMM switching
+# hazard, moment-matched base. Synthetic cases (cup on table / floor / under the table, tray, vanishing support, huge centre
+# covariance vs brute quadrature, switch timing vs the recursion). Run: ./support_mixture_test
+add_executable(support_mixture_test support_mixture_test.cpp)
+target_include_directories(support_mixture_test PRIVATE ../src)
+target_compile_options(support_mixture_test PRIVATE -O2)
+target_link_libraries(support_mixture_test PRIVATE Eigen3::Eigen)
+add_test(NAME support_mixture_test COMMAND support_mixture_test)
