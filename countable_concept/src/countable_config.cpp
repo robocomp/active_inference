@@ -491,9 +491,13 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     if (out.birth_model == "pmb")
     {
         std::string why;
-        const auto t = rc::countable::pmb::load_detection_table(out.mask_pd_table_path, out.concept_class, &why);
+        bool generic = false;
+        const auto t = rc::capture::detection_table_or_generic(out.mask_pd_table_path, out.concept_class, &generic, &why);
         if (not t)
-            throw CountableConfigError(std::format("{}: ★ PMB birth needs the measured detection table: {} — refusing to start\n", out.agent_name, why));
+            throw CountableConfigError(std::format("{}: ★ PMB birth needs the detection table file: {} — refusing to start\n", out.agent_name, why));
+        if (generic)
+            std::print("{}: [config] class '{}' has no rows in {}: PMB birth runs on the GENERIC detection prior (Jeffreys, no data: "
+                       "P_D Beta(1/2,1/2), clutter {:.2f} false masks/frame)\n", out.agent_name, out.concept_class, out.mask_pd_table_path, t->clutter_rate);
         if (not rc::countable::pmb::rates_valid(t->clutter_rate))
             throw CountableConfigError(std::format("{}: ★ the detection table {} has no residual clutter rate for '{}' — refusing to start\n",
                                                    out.agent_name, out.mask_pd_table_path, out.concept_class));

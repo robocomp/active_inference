@@ -671,5 +671,7 @@ target_link_libraries(face_on_extent_test PRIVATE Eigen3::Eigen)
 #   task-UB1-report.md, task-NE1-brief.md.
 add_test(NAME face_on_extent_test COMMAND face_on_extent_test ${CMAKE_CURRENT_LIST_DIR}/fixtures/ub1_box/ub1_box.concept.toml --gates face-on)
 set_tests_properties(face_on_extent_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+add_test(NAME generic_pmb_prior_test COMMAND face_on_extent_test ${CMAKE_CURRENT_LIST_DIR}/fixtures/ub1_box/ub1_box.concept.toml --generic-pmb)
+set_tests_properties(generic_pmb_prior_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 add_test(NAME face_on_extent_test_known_failing COMMAND face_on_extent_test ${CMAKE_CURRENT_LIST_DIR}/fixtures/ub1_box/ub1_box.concept.toml)
 set_tests_properties(face_on_extent_test_known_failing PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WILL_FAIL TRUE LABELS "known_failing")

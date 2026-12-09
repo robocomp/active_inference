@@ -13,6 +13,7 @@
 
 #include "../../common/peripheral_channel/peripheral_channel.h"   // THE shared ricoh path
 #include "../../common/detect_probe/detect_probe.h"   // rc::probe — the detector's truth table (SHARED)
+#include "../../common/capture_clock/mask_detection_table.h"   // rc::capture::detection_table_or_generic
 
 #include "../../common/existence_belief/existence_belief.h"   // rc::exist — peripheral CONFIRM-ONLY
 #include "countable_geometry.h"   // rc::geom::footprint_overlap_ratio
@@ -599,7 +600,8 @@ std::vector<rc::countable::pmb::Promotion> SpecificWorker::pmb_step(const std::v
     if (not pmb_table_)
     {
         std::string why;
-        pmb_table_ = pmb::load_detection_table(cfg_.mask_pd_table_path, cfg_.concept_class, &why);   // checked at load: present
+        // measured rows when the class has them, else the generic Jeffreys prior (owner 12-09; logged at config load)
+        pmb_table_ = rc::capture::detection_table_or_generic(cfg_.mask_pd_table_path, cfg_.concept_class, nullptr, &why);
         if (not pmb_table_) { std::print(stderr, "{}: [pmb] {}\n", cfg_.agent_name, why); return {}; }
     }
     pmb::Rates rates;
