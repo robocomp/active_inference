@@ -14,6 +14,7 @@
 #include <vector>
 #include "../../common/concept_manifest/shape_parts.h"
 #include "../../common/concept_manifest/layer_spread.h"
+#include "../../common/concept_manifest/manifest_toml.h"   // rc::manifest::SupportBlock (OF1)
 #include "../../common/capture_clock/capture_clock.h"   // rc::capture::LookAcf (ET1)
 #include "../../common/pragmatic_affordance/object_approach_options.h"   // rc::pragmatic::ApproachSides (approach_sides)
 
@@ -94,6 +95,14 @@ struct CountableConfig
     // The body's vertical extent below its top when the class HANGS (manifest [model.geometry] support = "hangs", extent_m);
     // <= 0 = floor-anchored (z ∈ [0, H]). A class fact from the manifest, no config key (CountableBeliefParams::span()).
     float vertical_extent_m       = -1.0f;
+    // OF1: the class RESTS ON a surface (manifest [model.geometry] support = "rests_on"): its [model.support] block — the support
+    // classes and P(rests on k) for the floor / an unmodelled surface / each `on` class, the unmodelled surface's top, the object's
+    // own height, the room-area prior (manifest_toml.h, rc::manifest::SupportBlock). nullopt for every floor-anchored or hanging
+    // class, whose path is unchanged. A class fact, no config key.
+    std::optional<rc::manifest::SupportBlock> support_block;
+    // OF1: σ (m) of the contact between a rests_on object's bottom face and its support's top (the bottom face's points carry
+    // base_var + σ², Task 7). Model.SupportContactSigmaM; REQUIRED (> 0) when support_block is set, unread (−1) otherwise.
+    float support_contact_sigma_m = -1.0f;
     float ai2_headboard_h_m       = -1.0f;   // headboard panel top (m); <=0 = no headboard (plain box)
     // Class existence (spec 2026-11-14): π_cls from the manifest's [prior.class]; the rest from [Model].
     float class_p_label_true        = 0.8f;    // P(a mask with this label is really this class)

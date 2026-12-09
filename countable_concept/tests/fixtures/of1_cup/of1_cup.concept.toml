@@ -1,0 +1,133 @@
+# of1_cup.concept.toml — a TEST class (OF1 Task 5, 12-09). NOT a real concept: no agent, no graph type in use, no YOLO label.
+# ★EVERY NUMBER HERE IS A SYNTHETIC TEST VALUE, the prior the OF1 tests are written against, never a claim about real cups and
+# never measured on a graded object. The real classes' support priors belong to each class's own manifest, cited (spec
+# 2026-12-09-on-furniture-support-design.md, "What is left to the builder").
+# Shape: the UB1 one-box fixture shape (ub1_box, feat/ec1-engine-convergence 3e87177c) — ONE solid box, no [[shape.part]], no
+# headboard — so whatever a test sees is the inference, not a shape mismatch. What makes it OF1's class is `support = "rests_on"`
+# and the [model.support] block.
+[concept]
+name = "of1_cup"
+graph_type = "object"
+subtype = "of1_cup"
+agent_id = 33
+
+[model]
+shape = "solid_box"
+# ★NO `support = ...` KEY HERE (other manifests mirror [model.geometry].support in [model]): in TOML `model.support` is the
+# [model.support] TABLE below, and a string of the same name is a parse error. [model.geometry].support is authoritative anyway.
+state = ["cx", "cy", "H", "w", "h", "yaw"]
+symmetry = "c2v"
+opens = "none"
+
+[model.geometry]
+# ★rests_on has NO class-level span: the base is the top of whatever surface the object stands on, a per-instance belief (the
+# support mixture, countable_support_mixture.h). No z_top_m / extent_m / z_base_m: the own height is [model.support] below.
+support = "rests_on"
+from = "nominal"
+why = "OF1 fixture: synthetic test class (12-09); not a real one"
+
+# ★THE SUPPORT PRIOR (OF1). π_k = P(the object RESTS ON k) — a probability of resting on it, not a prior per square metre (the
+# footprint likelihood mass_k/A_k vs 1/A_room carries the area, countable_support_mixture.h). The remaining mass
+# 1 − floor_prior − unmodelled_prior is split evenly over the `on` classes; the engine matches a node by name.starts_with(cls + "_").
+[model.support]
+on = ["table", "cabinet", "nightstand", "desk"]
+floor_prior = 0.05                 # TEST VALUE: P(rests on the floor)
+unmodelled_prior = 0.15            # TEST VALUE: P(rests on a surface no agent models)
+unmodelled_mean_m = 0.80           # TEST VALUE: that surface's top above the floor, mean
+unmodelled_sd_m = 0.40             # TEST VALUE: … and its sd (broad: an object can be born before its support is known)
+own_height_mean_m = 0.10           # TEST VALUE: the object's own height (top minus base), mean
+own_height_sd_m = 0.03             # TEST VALUE: … and its sd
+room_area_prior_m2 = 20.0          # TEST VALUE: A_room when the room node's area is unknown (the 5 x 4 m room of support_mixture_test)
+switch_hazard_per_s = 0.05         # TEST VALUE: λ of step()'s HMM. UNUSED BY THE ENGINE (it calls readout(), never step())
+from = "nominal"
+why = "OF1 fixture: synthetic test values (12-09), the priors the OF1 tests are written against; not a real class"
+
+[prior.footprint]
+kind = "gaussian"
+dims = ["w", "h"]
+mean_m = 0.08
+std_m = 0.02
+depth_mean_m = 0.08
+depth_std_m = 0.02
+from = "nominal"
+why = "OF1 fixture: synthetic test value (12-09); not a real class"
+
+[prior.height]
+kind = "gaussian"
+dims = ["H"]
+mean_m = 0.10        # = [model.support] own_height_mean_m (the H prior is shifted by the base per instance, OF1 Task 7)
+std_m = 0.03
+band_top_m = 0.20
+from = "nominal"
+why = "OF1 fixture: synthetic test value (12-09); not a real class"
+
+[prior.depth_observability]
+kind = "conditional_precision"
+dim = "h"
+precision = 20000.0
+observed_band_m = 0.10
+from = "nominal"
+why = "OF1 fixture: copied from the UB1 one-box fixture (box-model constant); a test class, not a real one"
+
+[prior.top]
+kind = "two_sided_anchor"
+dim = "H"
+precision = 10000.0
+margin_m = 0.02
+target = "observed_robust_top"
+from = "nominal"
+why = "OF1 fixture: copied from the UB1 one-box fixture (box-model constant); a test class, not a real one"
+
+[prior.attachment]
+kind = "none"
+from = "nominal"
+why = "OF1 fixture: a cup is not attached to a wall; a test class, not a real one"
+
+[prior.alignment]
+kind = "none"
+std_deg = 0.0
+from = "nominal"
+why = "OF1 fixture: no room-axis alignment; a test class, not a real one"
+source = "OF1 fixture (synthetic, not a claim about any real object)"
+
+[prior.permanence]
+from = "nominal"
+move_rate_per_day = 0.011
+move_scale_m = 0.5
+move_scale_rad = 0.5
+source = "OF1 fixture (copied from the UB1 fixture, not a claim about any real object)"
+
+[prior.identity]
+kind = "shape_log_evidence_ratio"
+aspect_scale = 0.15
+size_scale = 0.12
+alt_size_scale = 0.50
+height_min_m = 0.05
+height_soft_m = 0.03
+from = "nominal"
+why = "OF1 fixture: synthetic test value (12-09); not a real class"
+
+[prior.class]
+kind = "label_reliability"
+p_label_true = 0.8
+from = "nominal"
+why = "OF1 fixture: copied from the UB1 fixture; a test class, not a real one"
+
+[prior.explaining_away]
+kind = "known_surface_mixture"
+source = "OF1 fixture (copied from the UB1 fixture, not a claim about any real object)"
+weight = 0.25
+sigma_m = 0.05
+one_sided = true
+from = "nominal"
+why = "OF1 fixture: copied from the UB1 fixture; a test class, not a real one"
+
+[sensing]
+primary = "zed.masks:cup"
+secondary = ["lidar3d.helios", "zed.rgb"]
+peripheral = "ricoh.bearing"
+
+[shape]
+from = "nominal"
+solid = "box"
+symmetry = "c2v"

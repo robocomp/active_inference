@@ -15,9 +15,11 @@
 #include <iterator>
 #include <fstream>
 #include <string>
+#include <optional>
 #include <string_view>
 
 #include "countable_config.h"
+#include "countable_config_error.h"   // rc::CountableConfigError (OF1: the refusals are this type)
 #include <genericworker.h>   // the test stub: the real ConfigLoader (manifest_stub/)
 
 #ifndef REPO_DIR
@@ -216,6 +218,73 @@ int main()
         catch (const std::exception& e) { why = e.what(); }
         std::printf("retired manifest key: %s\n", why.empty() ? "NOT refused" : why.c_str());
         CHECK(why.find("parallel_precision") != std::string::npos and why.find("retired") != std::string::npos);
+        std::filesystem::current_path(repo / "nightstand_concept");
+        std::filesystem::remove_all(root);
+    }
+    // ── OF1 Task 5: the support block. Every shipped class loads with NO support block (floor-anchored or hanging: the path they
+    // always ran) and no contact sigma; the synthetic of1_cup class (tests/fixtures/of1_cup, staged into a temp tree with the agent's
+    // relative layout) loads with it set. A counter_top manifest is refused through the agent's own loader, naming rests_on.
+    for (const char* cls : {"bed", "nightstand", "toilet"})
+        if (const auto c = load(cls, "etc/config.toml"); c) CHECK(not c->support_block.has_value() and c->support_contact_sigma_m <= 0.0f);
+    for (const char* cls : {"refrigerator", "hood", "chair", "table"})
+        if (const auto c = load(cls, "etc/countable.toml"); c) CHECK(not c->support_block.has_value() and c->support_contact_sigma_m <= 0.0f);
+    {
+        const auto repo = std::filesystem::path(REPO_DIR);
+        const auto fixture = repo / "countable_concept" / "tests" / "fixtures" / "of1_cup";
+        const auto root = std::filesystem::temp_directory_path() / "of1_cup_staged";
+        const auto stage = [&](const std::string& manifest_text, const std::string& config_text)
+        {
+            std::filesystem::remove_all(root);
+            std::filesystem::create_directories(root / "of1_cup_concept" / "etc");
+            std::filesystem::create_directories(root / "common" / "concept_manifest");
+            for (const char* shared : {"mask_acf_by_time.csv", "lidar_acf_by_time.csv", "rgb_acf_by_time.csv"})
+                std::filesystem::copy_file(repo / "common" / "concept_manifest" / shared, root / "common" / "concept_manifest" / shared);
+            { std::ofstream o(root / "common" / "concept_manifest" / "of1_cup.concept.toml"); o.imbue(std::locale::classic()); o << manifest_text; }
+            { std::ofstream o(root / "of1_cup_concept" / "etc" / "config.toml"); o.imbue(std::locale::classic()); o << config_text; }
+            std::filesystem::current_path(root / "of1_cup_concept");
+        };
+        const auto slurp = [](const std::filesystem::path& p)
+        { std::ifstream in(p); return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()); };
+        const auto replace_all = [](std::string t, const std::string& a, const std::string& b)
+        { for (auto at = t.find(a); at != std::string::npos; at = t.find(a, at + b.size())) t.replace(at, a.size(), b); return t; };
+        const auto try_load = [&](std::string& why) -> std::optional<rc::CountableConfig>
+        {
+            ConfigLoader cl;
+            cl.load("etc/config.toml");
+            try { return rc::load_countable_config(cl); }
+            catch (const rc::CountableConfigError& e) { why = e.what(); }
+            catch (const std::exception& e) { why = std::string("NOT a CountableConfigError: ") + e.what(); }
+            return std::nullopt;
+        };
+        const std::string man = slurp(fixture / "of1_cup.concept.toml"), cfg = slurp(fixture / "etc" / "config.toml");
+
+        stage(man, cfg);
+        std::string why;
+        const auto c = try_load(why);
+        if (not c) std::printf("of1_cup: REFUSED: %s\n", why.c_str());
+        CHECK(c.has_value());
+        if (c)
+        {
+            CHECK(c->concept_class == "of1_cup" and c->support_block.has_value());
+            CHECK(c->support_contact_sigma_m == 0.005f);
+            if (c->support_block)
+                CHECK(c->support_block->unmodelled_mean_m == 0.80f and c->support_block->floor_prior == 0.05f
+                      and c->support_block->own_height_mean_m == 0.10f and c->support_block->on.size() == 4);
+            std::printf("of1_cup: LOADED, rests_on %zu support classes, contact sigma %.3f m\n",
+                        c->support_block ? c->support_block->on.size() : 0, c->support_contact_sigma_m);
+        }
+        // counter_top: refused through the agent's loader as a CountableConfigError naming rests_on
+        stage(replace_all(man, "\"rests_on\"", "\"counter_top\""), cfg);
+        why.clear();
+        CHECK(not try_load(why).has_value());
+        std::printf("of1_cup as counter_top: %s\n", why.empty() ? "NOT refused" : why.c_str());
+        CHECK(why.contains("rests_on") and not why.starts_with("NOT a CountableConfigError"));
+        // rests_on without Model.SupportContactSigmaM: refused, naming the key (the bottom face's contact σ has no default)
+        stage(man, replace_all(cfg, "SupportContactSigmaM = 0.005", "# SupportContactSigmaM removed"));
+        why.clear();
+        CHECK(not try_load(why).has_value());
+        std::printf("of1_cup without SupportContactSigmaM: %s\n", why.empty() ? "NOT refused" : why.c_str());
+        CHECK(why.contains("SupportContactSigmaM") and not why.starts_with("NOT a CountableConfigError"));
         std::filesystem::current_path(repo / "nightstand_concept");
         std::filesystem::remove_all(root);
     }

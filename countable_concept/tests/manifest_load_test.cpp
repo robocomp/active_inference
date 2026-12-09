@@ -18,7 +18,12 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <locale>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "concept_manifest.h"
 #include "countable_config.h"   // countable_manifest_path
@@ -93,6 +98,81 @@ int main()
         CHECK(sd.has_value() and *sd >= 0.0);
         CHECK(src.has_value() and not src->empty());
         CHECK(kind.has_value() and ((*kind == "none") == (sd.value_or(-1.0) == 0.0)));
+    }
+    // ── OF1 Task 5: support = "rests_on" + [model.support]; counter_top retired ──────────────────────────────────────────────────
+    // The synthetic of1_cup fixture, read under es_ES (setlocale above): a locale-truncated read would give 0 for 0.80, so the value
+    // must come back EXACTLY 0.80f (Review Focus 4 — toml++ parses numbers itself, locale-free; this pins it).
+    {
+        const std::string cup = std::string(REPO_DIR) + "/countable_concept/tests/fixtures/of1_cup/of1_cup.concept.toml";
+        std::optional<rc::manifest::SupportBlock> sb;
+        try { sb = rc::manifest::load_support_block(cup); }
+        catch (const std::exception& e) { std::printf("of1_cup: REFUSED: %s\n", e.what()); }
+        CHECK(sb.has_value());
+        if (sb)
+        {
+            CHECK(sb->unmodelled_mean_m == 0.80f);
+            CHECK(sb->unmodelled_sd_m == 0.40f and sb->floor_prior == 0.05f and sb->unmodelled_prior == 0.15f);
+            CHECK(sb->own_height_mean_m == 0.10f and sb->own_height_sd_m == 0.03f and sb->switch_hazard_per_s == 0.05f);
+            CHECK(sb->room_area_prior_m2 == 20.0f);
+            CHECK((sb->on == std::vector<std::string>{"table", "cabinet", "nightstand", "desk"}));
+            CHECK(std::abs(sb->on_class_prior() - (1.0f - 0.05f - 0.15f) / 4.0f) < 1e-7f);
+            std::printf("of1_cup: [model.support] on %zu classes, floor %.2f, unmodelled %.2f at %.2f ± %.2f, own height %.2f ± %.2f\n",
+                        sb->on.size(), sb->floor_prior, sb->unmodelled_prior, sb->unmodelled_mean_m, sb->unmodelled_sd_m,
+                        sb->own_height_mean_m, sb->own_height_sd_m);
+        }
+        // rests_on has NO class-level span: the geometry is declared (support parsed) but carries no band
+        const auto g = rc::manifest::load_geometry(cup, "of1_cup");
+        CHECK(g.support == rc::manifest::Support::rests_on and not g.valid);
+        float z0 = -1.0f, z1 = -1.0f; g.z_span(z0, z1);
+        CHECK(z0 == 0.0f and z1 == 0.0f);
+        CHECK(rc::manifest::provenance_ok(cup, "of1_cup"));
+        // every shipped class declares no rests_on, so the block is absent (ignored)
+        for (const char* c : {"bed", "nightstand", "toilet", "refrigerator", "hood", "chair", "table", "bottle", "cabinet"})
+            CHECK(not rc::manifest::load_support_block(std::string(REPO_DIR) + "/common/concept_manifest/" + c + ".concept.toml").has_value());
+
+        // variants of the fixture, written to a temp file (decimal POINTS, classic locale)
+        std::ifstream in(cup);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto tmp = std::filesystem::temp_directory_path() / "of1_support_variant.concept.toml";
+        const auto variant = [&](const std::string& t)
+        { std::ofstream out(tmp); out.imbue(std::locale::classic()); out << t; };
+        const auto replace_all = [](std::string t, const std::string& a, const std::string& b)
+        { for (auto at = t.find(a); at != std::string::npos; at = t.find(a, at + b.size())) t.replace(at, a.size(), b); return t; };
+        const auto refusal = [&](auto&& f) { std::string why; try { f(); } catch (const std::exception& e) { why = e.what(); } return why; };
+
+        // (a) counter_top is RETIRED: refused, and the message names its replacement
+        variant(replace_all(text, "\"rests_on\"", "\"counter_top\""));
+        const std::string w1 = refusal([&] { (void) rc::manifest::load_geometry(tmp.string(), "of1_cup"); });
+        const std::string w2 = refusal([&] { (void) rc::manifest::load_support_block(tmp.string()); });
+        std::printf("counter_top: %s\n", w1.empty() ? "NOT refused" : w1.c_str());
+        CHECK(w1.contains("counter_top") and w1.contains("rests_on"));
+        CHECK(w2.contains("counter_top") and w2.contains("rests_on"));
+        // (b) rests_on WITHOUT [model.support]: refused, naming the block
+        {
+            const auto b = text.find("\n[model.support]\n"), e = text.find("\n[prior.footprint]\n");
+            CHECK(b != std::string::npos and e != std::string::npos);
+            variant(text.substr(0, b) + text.substr(e));
+            const std::string w = refusal([&] { (void) rc::manifest::load_support_block(tmp.string()); });
+            std::printf("rests_on without [model.support]: %s\n", w.empty() ? "NOT refused" : w.c_str());
+            CHECK(w.contains("model.support") and w.contains("rests_on"));
+        }
+        // (c) every key is required: dropping any one is refused, naming it
+        for (const char* key : {"on", "floor_prior", "unmodelled_prior", "unmodelled_mean_m", "unmodelled_sd_m", "own_height_mean_m",
+                                "own_height_sd_m", "room_area_prior_m2", "switch_hazard_per_s"})
+        {
+            const auto at = text.find(std::string("\n") + key + " ");
+            CHECK(at != std::string::npos);
+            if (at == std::string::npos) continue;
+            const auto eol = text.find('\n', at + 1);
+            variant(text.substr(0, at) + text.substr(eol));
+            const std::string w = refusal([&] { (void) rc::manifest::load_support_block(tmp.string()); });
+            if (not w.contains(key)) std::printf("missing %s: %s\n", key, w.empty() ? "NOT refused" : w.c_str());
+            CHECK(w.contains(key));
+        }
+        // (d) the block on a class that does NOT rest on anything is ignored (floor_anchored + a stray block = absent)
+        variant(replace_all(text, "\"rests_on\"", "\"floor_anchored\""));
+        CHECK(not rc::manifest::load_support_block(tmp.string()).has_value());
+        std::filesystem::remove(tmp);
     }
     std::printf(bad ? "manifest_load_test FAILED (%d)\n" : "manifest_load_test OK\n", bad);
     return bad ? 1 : 0;

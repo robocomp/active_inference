@@ -47,7 +47,7 @@ why  = "BROAD and mean-less: only breaks the empty-cloud degeneracy. Tables vary
 # none of those were present — support parsed as `unknown`, valid came back FALSE, and the declarative
 # geometry was inert while the file read as complete. A block that exists with the wrong keys is worse than
 # an absent one: the absence is visible.
-support   = "floor_anchored"       # floor_anchored | leg_supported | hangs | counter_top | resolved
+support   = "floor_anchored"       # floor_anchored | leg_supported | hangs | rests_on | resolved  (counter_top retired, OF1)
 z_top_m   = 0.75                   # prior mean of the SURFACE height — the body spans [0, table_height]
 extent_m  = 0.75                   # floor_anchored ⇒ extent == z_top, stated rather than derived so a clone
                                    # that CHANGES the support cannot keep a floor-referenced extent silently
