@@ -144,16 +144,12 @@ void CabinetExistence::update_and_remove(CabinetFitter& fitter, ConceptLidarInge
                                        * rc::card::term_central(sil.central_frac());
                 cycle_p_detect = p_detect;
                 const float sfree  = raw_free * p_detect;                 // confident absence → removal log-odds
-                const float verify = raw_free * (1.0f - p_detect);        // un-confident absence → go-verify surprise
                 inst.dbg_ex_sil_free_eff = sfree;
                 inst.dbg_ex_pdetect = p_detect; inst.dbg_ex_central = sil.central_frac();
                 inst.existence.integrate(rc::exist::mask_evidence(sil.e_occ, sfree, sil.n_detectable, sm));
                 integrated = true;
-                // Route the un-resolvable absence into an epistemic VERIFY pull (decayed accumulator). When it
-                // builds up, the cabinet is flagged for verification (the epistemic planner drives the robot to a
-                // good ZED viewpoint). Removal then only ever fires from a HIGH-p_detect view — verification-gated.
-                inst.verify_surprise = 0.9f * inst.verify_surprise + 0.1f * verify;
-                inst.wants_verification = inst.verify_surprise > cfg_.existence_verify_surprise;
+                // (EG1: the go-VERIFY accumulator and its wants_verification flag are gone. Un-resolvable absence leaves
+                // P(exists) open, and the offer prices a resolving look at I(E;Y) — existence_information.h.)
             }
         }
 

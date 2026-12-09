@@ -253,7 +253,6 @@ void TableExistence::update_and_remove(TableFitter& fitter, ConceptLidarIngestor
                     inst.dbg_bsm_az = view.az; inst.dbg_bsm_el = view.el; inst.dbg_bsm_lr = view.lr;
                 }
                 cycle_p_detect = p_detect;
-                const float verify = raw_free * (1.0f - p_detect);        // un-confident absence → go-verify surprise
                 // p_detect must scale the SATURATED per-cycle log-odds, NOT the raw pixel count. Scaling the count
                 // is a no-op in practice: e_free is thousands of pixels, so even p_detect=0.02 leaves the product
                 // far above the tanh knee and the cycle still lands at the full ±llr_occ ceiling — a 2%-resolvable
@@ -277,12 +276,8 @@ void TableExistence::update_and_remove(TableFitter& fitter, ConceptLidarIngestor
                 // can explain them. Omitting it would leave this channel undamped.
                 inst.existence.integrate(e_use, p_detect);
                 integrated = true;
-                // Route the un-resolvable absence into an epistemic VERIFY pull (decayed accumulator). When it
-                // builds up, the table is flagged for verification (the epistemic planner drives the robot to a
-                // good ZED viewpoint). Removal then only ever fires from a HIGH-p_detect view — verification-gated.
-                const float vss = cfg_.verify_surprise_smooth;
-                inst.verify_surprise = (1.0f - vss) * inst.verify_surprise + vss * verify;
-                inst.wants_verification = inst.verify_surprise > cfg_.existence_verify_surprise;
+                // (EG1: the go-VERIFY accumulator and its wants_verification flag are gone. Un-resolvable absence leaves
+                // P(exists) open, and the offer prices a resolving look at I(E;Y) — existence_information.h.)
             }
         }
 

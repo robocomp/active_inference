@@ -175,11 +175,8 @@ struct CabinetInstance
     // consecutive-starved count that makes a condemned-but-unexecutable instance visible instead of frozen.
     rc::exist::RemovalDebounce existence_debounce;
     // Verification-gated removal (active-inference): a predicted-visible-but-absent observation from a view that
-    // CANNOT resolve the cabinet (far / peripheral / edge-on) does NOT vote removal — it raises this decayed
-    // go-VERIFY surprise. When it crosses existence_verify_surprise, wants_verification arms the epistemic planner
-    // to drive the robot to a good ZED viewpoint; only a HIGH-P(detect) view can then confirm-or-remove.
-    float verify_surprise    = 0.0f;
-    bool  wants_verification = false;
+    // CANNOT resolve the cabinet (far / peripheral / edge-on) does NOT vote removal; P(exists) stays open and the
+    // epistemic offer prices a resolving look at I(E;Y) (EG1: replaced the wants_verification flag + its floor).
 
     // ── EvidenceMonitor per-cycle snapshots (persisted copies of transient fit/existence values) ──
     int   dbg_n_zed_slices = 0;   // ZED mask slices fused this cycle (ricoh is bearing-only, never fused)
@@ -204,7 +201,9 @@ struct CabinetInstance
     // opposite sides of the cooldown suppression. The same column therefore answered two different questions
     // depending on which log you opened, and during a cooldown hold the two differ by the whole gain.
     float dbg_nbv_gain_raw = 0.0f;   // ΔH the planner computed — "how uncertain is the belief?"
-    float dbg_nbv_gain_pub = 0.0f;   // after the cooldown suppression and the verification floor: the number
+    float dbg_nbv_exist_nats = 0.0f; // EG1: I(E;Y) at the offered face — the existence part of the gain (≤ ln 2)
+    float dbg_nbv_exist_p    = 0.0f; // EG1: the P(exists) that term was priced on
+    float dbg_nbv_gain_pub = 0.0f;   // after the cooldown suppression: the number
                                      // the controller actually ranks on — "why did/didn't the robot come?"
     bool  dbg_gated   = false;    // truncation-gated (predict-only, no geometric update) this frame
     // ★★AND WHETHER THAT VERDICT MEANS ANYTHING THIS CYCLE. run_inference returns EARLY when no fresh mask

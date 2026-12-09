@@ -76,7 +76,8 @@ std::vector<Eigen::Vector3f> sample_face_surface(const HoodBeliefState& s, int f
 EpistemicProposal EpistemicPlanner::compute(const HoodBelief& belief, float lat_rate, float sigma_base,
                                             const rc::nbv::Sensor& sensor_in,
                                             const std::vector<EpistemicPlanner::Obstacle>& obstacles,
-                                            const std::vector<Eigen::Vector2f>& room_polygon) const
+                                            const std::vector<Eigen::Vector2f>& room_polygon,
+                                            const std::optional<rc::exist::ExistenceLook>& existence) const
 {
     constexpr float kRobotRadiusM = 0.30f;   // Shadow's footprint radius — a physical dimension, not a knob
 
@@ -163,7 +164,8 @@ EpistemicProposal EpistemicPlanner::compute(const HoodBelief& belief, float lat_
     // would make it UNBOUNDED (5–15 nats, never falling to 0) and out-bid every agent whose gain is gap-bounded.
     // This keeps the pre-Phase-0 value (which was 0 by an unguarded gap). What an object with no consumer should
     // bid is an open question, to settle before the mirror agent (also wall-mounted, also no consumer).
-    const rc::nbv::CountableInputs in{sensor, kRobotRadiusM, obstacles, room_polygon};
+    rc::nbv::CountableInputs in{sensor, kRobotRadiusM, obstacles, room_polygon};
+    in.existence = existence;   // EG1: + I(E;Y) per face at its own P(detect), not bounded by the shape adequacy gap
     const auto useful = [](float) { return 0.0f; };
     const auto res = rc::nbv::plan_countable(target, in, raw_gain, useful);
     if (res.refused_no_usable_face)
@@ -230,6 +232,7 @@ EpistemicProposal EpistemicPlanner::compute(const HoodBelief& belief, float lat_
     proposal.chosen_standoff_m = plan.best_standoff_m;
     proposal.chosen_p_detect   = plan.face_p_detect[bi];
     proposal.sensor_vfov_rad   = sensor.vfov_rad;
+    proposal.existence_nats    = res.existence_nats;
     if (not proposal.is_finite())
         return {};
     return proposal;
