@@ -708,7 +708,7 @@ void CountableBelief::accumulate_extra(const CountableBeliefState& s, const Coun
     if (not f.lidar_only)
         accumulate_room_axis(s, f, Id, bd);
     if (not size_prior_off_ and not f.lidar_only)
-        accumulate_footprint(s, f, Id, bd);
+        accumulate_footprint(s, f, Id, bd, true);
     if (not size_prior_off_ and not f.lidar_only)
         accumulate_height(s, Id, bd);
     accumulate_top(s, f, Id, bd);
@@ -738,14 +738,15 @@ void CountableBelief::accumulate_room_axis(const CountableBeliefState& s, const 
 // (2) FOOTPRINT prior: a TIGHT Gaussian pulling w → prior_footprint_m and h(depth) → prior_footprint_m
 //     (a standard bed footprint ≈ 0.60×0.60 is very consistent), precision λ_wd = 1/prior_footprint_std².
 //     H (index 2) is anchored separately (2a) — the top-of-box float needs a static anchor too.
-//     The FLAG-OFF path only: the persistent path enters the class Gaussian once through Σ₀ and has no per-frame footprint term (UB1).
+//     anchor = false keeps only the depth_unobs_precision boost (the persistent path: the class Gaussian is Σ₀, counted once).
 void CountableBelief::accumulate_footprint(const CountableBeliefState& s, const CountableFrame& f,
-                                           Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd) const
+                                           Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd, bool anchor,
+                                           double* E) const
 {
     if (params_.prior_footprint_std > 0.0f and not size_prior_off_)
     {
-        const float lam_wd = 1.0f / (params_.prior_footprint_std * params_.prior_footprint_std);
-        const float lam_dd = 1.0f / (params_.depth_std() * params_.depth_std());   // the depth's own, if declared
+        const float lam_wd = anchor ? 1.0f / (params_.prior_footprint_std * params_.prior_footprint_std) : 0.0f;
+        const float lam_dd = anchor ? 1.0f / (params_.depth_std() * params_.depth_std()) : 0.0f;   // the depth's own, if declared
         // An extent is IDENTIFIABLE only when the cloud spans it — points on BOTH opposing faces, which is what
         // separates the extent from the centre. A one-face view puts points on a single face and its many points
         // still drag that extent outward (the size common-mode caps σ, not the mean), so the footprint prior must
@@ -771,6 +772,11 @@ void CountableBelief::accumulate_footprint(const CountableBeliefState& s, const 
         const float lam_h = lam_dd + params_.depth_unobs_precision * depth_unobs * (1.0f - w_flush);
         Id(3, 3) += lam_w;  bd(3) += lam_w * (params_.prior_footprint_m - s.w);   // w      (index 3)
         Id(4, 4) += lam_h;  bd(4) += lam_h * (params_.depth_mean() - s.h);   // h≡depth(index 4)
+        if (E)
+        {
+            const double rw = double(params_.prior_footprint_m - s.w), rh = double(params_.depth_mean() - s.h);
+            *E += 0.5 * (double(lam_w) * rw * rw + double(lam_h) * rh * rh);
+        }
     }
 }
 
@@ -948,19 +954,24 @@ double CountableEngineModel::point_energy(const Eigen::Vector3f& p, const State&
     return -std::log(std::max(1e-300, sum));
 }
 
-// CAMERA, beside the points: (2d) top. NOTHING of the class footprint prior (UB1, owner-approved 12-09).
-// The class prior enters ONCE, through Σ₀ at birth. The footprint's depth_unobs_precision share used to be re-entered here on every
-// frame — a pull of depth_unobs_precision·(1 − two_sided) toward the class mean — and a face-on view has two_sided = 0 along the line
-// of sight, so that extent was dragged to the class mean inside one update and, the pull being added as information, reported with a
-// small σ (potted plant: NEES ≈ 120 on the reported state; DIAG-wh.md, face_on_extent_test). A view that does not span an extent is
-// not information about it: what the view cannot see is the likelihood's to say — the camera-visibility point model (unseen faces
-// predict no points) and the free-space rays — and how much of the class prior to keep is decided once, by Σ₀.
-// (History: plan rev 2 F1.5 kept this share on the persistent path for objects_replay1's nightstands; that case is now the regression
-// check for this removal, not a reason to count the prior per frame. The WALL boost was already dropped from this path then.)
-// The legacy (flag-off) path keeps both boosts.
+// CAMERA, beside the points: (2d) top and — ONLY when the camera-visibility likelihood is NOT active for this update — the footprint's
+// depth_unobs_precision share (a class-mean pull counted per frame).
+// UB1 (owner ruling 12-09): that share is a STAND-IN for the visibility likelihood. A view that does not span an extent is not
+// information about it; with the solid-box nearest-face SDF a one-face cloud still drags the far extent, and this pull was added to
+// cancel that — at the price of re-counting the class prior every frame (a face-on view collapses the line-of-sight extent to the
+// class mean with a small σ: potted plant NEES ≈ 120, DIAG-wh.md; face_on_extent_test). When the soft-silhouette camera term (EC1) is
+// scoring this update, unseen faces predict no points, the far extent has no spurious pull, and the class prior has already entered
+// once through Σ₀ — so the share is dropped. The condition is the MODEL fact, not a flag: view_origin_ is set (by update()) exactly
+// when that likelihood runs for this frame (camera_visibility on, a one-box solid — it throws otherwise — and a frame with rays).
+// Where it is not active (nightstand, bed, multi-box solids, camera_visibility off, frames without rays, the offer/EIG looks) the
+// share stays exactly as before: removing it there leaves nothing holding an unseen extent (objects_replay1: nightstand_3/4 w 1.39 ±
+// 0.03 against 0.505, the bed's joint P degenerate — task-UB1-report.md), until camera visibility is extended to those solids.
+// History (plan rev 2 F1.5): the WALL boost was dropped from this path already; the legacy (flag-off) path keeps both.
 void CountableEngineModel::accumulate_camera_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
 {
     b->accumulate_top(s, f, Id, bd, E);
+    if (not b->size_prior_off_ and not b->view_origin_)
+        b->accumulate_footprint(s, f, Id, bd, /*anchor*/ false, E);
 }
 
 // θ-ONLY, unsaturated: the room axis (once per anchor, T6-1, on an admissible camera frame) and the short-height prior. The
