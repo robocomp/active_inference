@@ -56,7 +56,7 @@ std::vector<Eigen::Vector3f> view_cloud(const Eigen::Vector3f& cam, const rc::Co
     rc::BirthSolid so;
     for (const auto& pr : cfg.shape_proportions) so.q.push_back(0.5 * (double(pr.lo) + double(pr.hi)));
     const auto T = so.table(cfg);
-    const rc::countable::VerticalSpan span{cfg.vertical_extent_m};
+    const rc::countable::VerticalSpan span = cfg.birth_span();   // the class seeds the span at birth (OF1)
     std::vector<Eigen::Vector3f> out;
     const float R = 0.5f * std::sqrt(th.w * th.w + th.h * th.h);
     for (int i = 0; i <= 40; ++i) for (int j = 0; j <= 40; ++j) for (int k = 0; k <= 30; ++k)
@@ -140,7 +140,7 @@ int main()
                 const float a = bearings[b] * 0.017453293f;
                 const Eigen::Vector3f cam(-r * std::sin(a), centre + r * std::cos(a), kZed);
                 const auto pts = view_cloud(cam, th, cc);
-                const auto rm = rc::render_middle(pts, cam, th, so.table(cc), rc::countable::VerticalSpan{cc.vertical_extent_m}, wall,
+                const auto rm = rc::render_middle(pts, cam, th, so.table(cc), cc.birth_span(), wall,
                                                   3.f * cc.ai2_sigma_base_m, th.H + 3.f * cc.ai2_sigma_base_m, cc.ai2_sigma_base_m,
                                                   int(pts.size()));
                 m[b] = rm.ok ? float(rm.mid) : NAN;
@@ -157,7 +157,7 @@ int main()
         const Eigen::Vector3f cam(0.f, 3.3f, kZed);
         const auto pts = view_cloud(cam, nb, nc);
         rc::BirthSolid none;
-        const auto rm = rc::render_middle(pts, cam, nb, none.table(nc), rc::countable::VerticalSpan{nc.vertical_extent_m}, wall, 0.f,
+        const auto rm = rc::render_middle(pts, cam, nb, none.table(nc), nc.birth_span(), wall, 0.f,
                                           1.f, nc.ai2_sigma_base_m, int(pts.size()));
         std::printf("  (a) nightstand (solid %s): %d hits, rendered middle %.3f (box front face at %.3f)\n", nc.solid_parts ? "parts" : "box",
                     rm.n_hit, rm.mid, 0.3f + 0.2f);

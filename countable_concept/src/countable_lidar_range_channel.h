@@ -103,6 +103,12 @@ public:
     std::vector<DumpReturn> helios_returns_in_select_box(std::span<const Eigen::Vector3f> anchor_cloud,
                                                          const rc::countable::VerticalSpan& span, float margin_m = 0.f) const;
 
+    // Birth-footprint select box: rotation-agnostic circumscribed XY radius + the z-band the span stands on (spans the
+    // legs + rim). Fixed from the BIRTH dims (never the fitted w/h, so a blown-up extent can't explode the region).
+    // Public (OF1 Task 8) so the b > 0 band is testable; pure.
+    struct SelectBox { float rxy, z_lo, z_hi; };
+    SelectBox select_box(const rc::countable::VerticalSpan& span) const;   // span: the instance's
+
 private:
     static Eigen::Vector3f cloud_centroid(std::span<const Eigen::Vector3f> cloud);
 
@@ -114,11 +120,6 @@ private:
                     float precision_base, rc::ai::LidarRays& out, float* cov_ang = nullptr,
                     const std::function<float(const Eigen::Vector3f&)>* membership = nullptr,
                     float* m_sum = nullptr) const;
-
-    // Birth-footprint select box: rotation-agnostic circumscribed XY radius + floor-referenced z-band (spans the
-    // legs + rim). Fixed from the BIRTH dims (never the fitted w/h, so a blown-up extent can't explode the region).
-    struct SelectBox { float rxy, z_lo, z_hi; };
-    SelectBox select_box(const rc::countable::VerticalSpan& span) const;   // span: the instance's
 
     const CountableConfig&             cfg_;
     std::optional<rc::ai::beam::StudentT> beam_st_;            // the beam density (set_beam_density); unset ⇒ no beam staging

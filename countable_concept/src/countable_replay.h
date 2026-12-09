@@ -194,6 +194,9 @@ struct InflateEv     { float dt_s = 0.0f, dt_nominal_s = 0.0f; };             //
 struct RestoreEv     {};   // the step bound rejected the last update: the belief goes back to its state before it
 struct ResolveFrontEv{ FrontCue cue; float weight = 1.0f; };                   // resolve_front(cue, weight)
 struct ModePriorEv   { Eigen::Vector4f logodds = Eigen::Vector4f::Zero(); };  // set_birth_mode_logodds (WF1 round 1)
+// OF1 Task 8: a rests_on instance's staged base (the support mixture's moment match, countable_support_stager.h) — set_support_base.
+// Written when it changes, before the update that reads it; never for a floor-anchored or hanging class.
+struct SpanEv        { float base_m = 0.0f, base_var = 0.0f; };
 
 template <class V> void fields(V& v, SeedEv& x)         { v("node", x.node); v("state", x.state); v("params", x.params); }
 template <class V> void fields(V& v, BirthPosCovEv& x)  { v("excess", x.excess); }
@@ -205,9 +208,10 @@ template <class V> void fields(V& v, InflateEv& x)      { v("dt_s", x.dt_s); v("
 template <class V> void fields(V&, RestoreEv&)          {}
 template <class V> void fields(V& v, ResolveFrontEv& x) { v("cue", x.cue); v("weight", x.weight); }
 template <class V> void fields(V& v, ModePriorEv& x)    { v("logodds", x.logodds); }
+template <class V> void fields(V& v, SpanEv& x)         { v("base_m", x.base_m); v("base_var", x.base_var); }
 
 using Event = std::variant<SeedEv, BirthPosCovEv, RoomInteriorEv, UpdateEv, ResultEv, PredictEv, InflateEv, RestoreEv,
-                           ResolveFrontEv, ModePriorEv>;
+                           ResolveFrontEv, ModePriorEv, SpanEv>;
 // The on-disk event type is the variant index + 1 (0 is never written). Append new events at the END only.
 template <class E, std::size_t I = 0> constexpr std::uint32_t event_type()
 {
@@ -422,6 +426,12 @@ public:
     void seed(const std::string& node, const CountableBeliefState& s, const CountableBeliefParams& p) { put(SeedEv{node, s, p}); }
     void birth_pos_cov(const Eigen::Matrix2f& excess) { put(BirthPosCovEv{excess}); }
     void mode_prior(const Eigen::Vector4f& lo) { put(ModePriorEv{lo}); }
+    void support_base(float base_m, float base_var)
+    {
+        if (base_ and base_->first == base_m and base_->second == base_var) return;   // unchanged: the same belief either way
+        base_ = std::pair{base_m, base_var};
+        put(SpanEv{base_m, base_var});
+    }
     void room_interior(const Eigen::Vector2f& c)
     {
         if (room_ and *room_ == c) return;   // unchanged: the belief's state is the same with or without the call
@@ -514,6 +524,7 @@ private:
     std::ofstream f_;
     std::string path_;
     std::optional<Eigen::Vector2f> room_;
+    std::optional<std::pair<float, float>> base_;   // the last SpanEv written (support_base)
     std::uint64_t bytes_ = 0, last_ = 0, events_ = 0;
     bool dead_ = false;
     std::string failure_;
@@ -633,6 +644,7 @@ bool play(Reader& reader, CountableBelief& b, OnUpdate&& on_update, OnResult&& o
             else if constexpr (std::is_same_v<E, RestoreEv>) { b = pre; on_restore(std::as_const(b)); }
             else if constexpr (std::is_same_v<E, ResolveFrontEv>) b.resolve_front(ev.cue, ev.weight);
             else if constexpr (std::is_same_v<E, ModePriorEv>) b.set_birth_mode_logodds(ev.logodds);
+            else if constexpr (std::is_same_v<E, SpanEv>) b.set_support_base(ev.base_m, ev.base_var);
             if constexpr (not std::is_same_v<E, ResultEv>) on_change(std::as_const(b));
         }, e);
     }
@@ -672,6 +684,7 @@ public:
                 else if constexpr (std::is_same_v<E, RestoreEv>) b_ = pre_;
                 else if constexpr (std::is_same_v<E, ResolveFrontEv>) b_.resolve_front(ev.cue, ev.weight);
                 else if constexpr (std::is_same_v<E, ModePriorEv>) b_.set_birth_mode_logodds(ev.logodds);
+                else if constexpr (std::is_same_v<E, SpanEv>) b_.set_support_base(ev.base_m, ev.base_var);
             }, e);
         }
         return true;

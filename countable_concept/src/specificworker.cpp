@@ -474,6 +474,9 @@ void SpecificWorker::compute()
     if (cfg_.birth_fusion or cfg_.birth_surprise_probe) read_residual_field();
     read_occupied_cells();   // G6: residual's latched cells, for the standpoint check (re-read only when the publisher wrote)
 
+    // OF1 Task 8: a rests_on class reads its support candidates ONCE per cycle, before the tracker (the birth weighting) and the
+    // instance loop (each belief update stages its base from them). Main thread (ts = 0 transforms). No-op for any other class.
+    if (fitter_) fitter_->refresh_support_candidates();
     {
         const rc::StageTimer t(&timing_.tracker);   // [timing] tracker (birth/associate/merge)
         run_instance_tracker();   // data-driven birth / associate / merge (the only instance-lifecycle path)

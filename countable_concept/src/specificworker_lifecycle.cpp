@@ -282,6 +282,8 @@ void SpecificWorker::run_instance_tracker()
     in.recall_known = rc::births_may_proceed(*G, room_node_id_, rc::room::current_room(*G));
     in.polygon = fitter_->room_polygon();
     in.claims = foreign_claims_;
+    in.support_cands = fitter_->support_candidates();   // OF1 Task 8: empty unless the class rests_on (the birth's marginalised weighting)
+    in.room_area_m2 = fitter_->support_room_area_m2();
     if (pkt.valid)
         for (int i = 0; i < static_cast<int>(pkt.slices.size()); ++i)
         {
@@ -472,7 +474,8 @@ void SpecificWorker::run_instance_tracker()
             const float L_birth = dcs.req.pmb ? std::clamp(std::log(pmb_r / (1.0f - pmb_r)), -w.cfg_.existence_logodds_max,
                                                            w.cfg_.existence_logodds_max) : 0.0f;
             const float p_birth = dcs.req.pmb ? pmb_r : std::numeric_limits<float>::quiet_NaN();
-            const auto new_id = w.scene_graph_->create_instance_from_detection(c, w.room_node_id_, resurrect, p_birth);
+            const float rest_base = w.birth_base_at(Eigen::Vector2f(c.x(), c.y()));   // OF1 Task 8: 0 unless the class rests_on
+            const auto new_id = w.scene_graph_->create_instance_from_detection(c, w.room_node_id_, resurrect, p_birth, rest_base);
             if (new_id == 0) give_back();
             else if (dcs.req.pmb) { ++w.ev_g_.births; ++w.ev_g_.births_cum; }   // pmb: counted once the node exists (review M4, N3)
             if (new_id != 0 and resurrect)
@@ -501,7 +504,7 @@ void SpecificWorker::run_instance_tracker()
                 if (auto it = w.fitter_->instances().find(new_id); it != w.fitter_->instances().end())
                     it->second.exclusion.resolve_at_birth({c.x(), c.y(), w.cfg_.tracker_birth_width_m,
                                                            w.cfg_.tracker_birth_depth_m, 0.0f}, w.foreign_claims_,
-                                                          w.birth_band().first, w.birth_band().second);
+                                                          w.birth_band().first + rest_base, w.birth_band().second + rest_base);
                 // Shadow-mode birth record (CONCEPT_AGENT_LIFECYCLE.md §4.2): captures the place AND the
                 // viewpoint that produced it, so a phantom that dies young is attributable to both.
                 w.log_phantom_event("BIRTH", new_id, "", c.x(), c.y(), nullptr, "");
@@ -703,7 +706,18 @@ void SpecificWorker::apply_class_factor()
         if (m)
         {
             inst.class_seen_frames = inst.matched_frames;
-            lam = rc::countable::class_log_evidence(inst.ai2_belief.size_likelihood(), prior, cfg_.class_alt_std_m);
+            // OF1 Task 8: a RESTING instance's summary measures its TOP (H above the floor), so it is scored against THIS instance's
+            // shape prior — the own height shifted by its staged base (CountableBeliefParams::class_shape_prior reads the span). Every
+            // other class keeps the class-level prior above, unchanged (its span IS the class's).
+            if (const auto span = inst.ai2_belief.params().span(); span.rests_on())
+            {
+                rc::CountableBeliefParams ip = cp;
+                ip.set_span(span);
+                ip.support_contact_sigma_m = inst.ai2_belief.params().support_contact_sigma_m;
+                lam = rc::countable::class_log_evidence(inst.ai2_belief.size_likelihood(), ip.class_shape_prior(), cfg_.class_alt_std_m);
+            }
+            else
+                lam = rc::countable::class_log_evidence(inst.ai2_belief.size_likelihood(), prior, cfg_.class_alt_std_m);
         }
         ids.push_back(id); lambda.push_back(lam); p_product.push_back(inst.p_exists()); measured.push_back(m);
     }

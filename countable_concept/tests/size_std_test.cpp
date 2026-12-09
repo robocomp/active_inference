@@ -67,6 +67,30 @@ int main()
         CHECK(top.has_value());
         CHECK(top and std::abs(top->var - 9e-4f) <= 1e-9f);    // sqrt→square rounds by ≤ 1 ulp; was 9e-4 + 9e-4/4 before
     }
+    // OF1 Task 8: a RESTING body publishes its base b̄ as the RT z (variance σ_b², rt_var_z) and its OWN height h = H − b̄ with h's
+    // posterior σ in the generative model H = b + h, b ⟂ h a priori (σ_b² the staged base, σ_h² the own-height prior, V = σ_b² + σ_h²
+    // the belief's H prior variance, S22 its posterior):  var_h = σ_h² − σ_h⁴ (V − S22)/V².  Exact arithmetic below; no clamp.
+    {
+        const float sb2 = 9e-4f, sh2 = 9e-4f, V = sb2 + sh2;
+        const VerticalSpan rest{-1.0f, true, 0.74f, sb2};
+        Eigen::Matrix<float, 6, 6> S = Eigen::Matrix<float, 6, 6>::Zero();
+        S(2, 2) = V;                                            // no data on H yet: the prior itself
+        CHECK(rc::rt_var_z(S, rest) == sb2);                    // the RT z carries the base's variance
+        const float v0 = rc::published_size_std(S, rest, sh2)[2];
+        std::printf("  rests_on, no data: σ_h %.6f (prior %.6f)\n", v0, std::sqrt(sh2));
+        CHECK(std::abs(v0 * v0 - sh2) <= 1e-9f);                // no H data ⇒ h's prior, and a reader's σ_b² + σ_h² = V = var(top) exactly
+        S(2, 2) = 1e-4f;                                        // the data pinned the top (σ_H 1 cm) tighter than the base is known
+        const float v1 = rc::published_size_std(S, rest, sh2)[2];
+        const float expect = sh2 - sh2 * sh2 * (V - S(2, 2)) / (V * V);
+        std::printf("  rests_on, top pinned: σ_h %.6f expect %.6f; reader's top var %.3g ≥ S22 %.3g\n", v1, std::sqrt(expect),
+                    sb2 + v1 * v1, S(2, 2));
+        CHECK(std::abs(v1 * v1 - expect) <= 1e-9f);
+        CHECK(v1 * v1 > 0.0f and v1 * v1 < sh2);                // the own height is learnt, and stays a variance without a clamp
+        CHECK(sb2 + v1 * v1 >= S(2, 2));                        // the additive reader is conservative (it drops cov(b, h) ≤ 0)
+        // floor-anchored and hanging ignore the own-height argument: the pre-OF1 entries bit for bit
+        CHECK(rc::published_size_std(S, VerticalSpan{}, sh2)[2] == std::sqrt(S(2, 2)));
+        CHECK(rc::published_size_std(S, VerticalSpan{0.5f}, sh2)[2] == 0.0f);
+    }
     // neighbour height σ: size σ published ⇒ √(var_z + σ_H²) (var_z is the base's); legacy only ⇒ 2√var_z
     {
         const auto size = rc::support::size_var_from(std::vector<float>{0.05f, 0.04f, 0.03f}, std::nullopt);

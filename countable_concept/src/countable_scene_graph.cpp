@@ -49,7 +49,7 @@ int CountableSceneGraph::identity_last()
 
 std::uint64_t CountableSceneGraph::create_instance_from_detection(const Eigen::Vector3f& centroid_room,
                                                               std::uint64_t room_node_id,
-                                                              std::optional<Resurrect> r, float p_exists)
+                                                              std::optional<Resurrect> r, float p_exists, float rest_base_m)
 {
     auto room_opt = G_->get_node(room_node_id);
     if (not room_opt.has_value())
@@ -117,7 +117,9 @@ std::uint64_t CountableSceneGraph::create_instance_from_detection(const Eigen::V
     if (not id_opt.has_value())
         return 0;
 
-    const float z = span.hangs() ? span.z0(cfg_.ai2_prior_height_m) : cfg_.tracker_birth_height_m * 0.5f;
+    // OF1 Task 8: a resting body's origin is its base — the caller's expected base at the detection (the support candidates' prior-
+    // only readout there), which ensure_instance reads back as the instance's first base. Floor-anchored and hanging: as before.
+    const float z = span.hangs() ? span.z0(cfg_.ai2_prior_height_m) : span.rests_on() ? rest_base_m : cfg_.tracker_birth_height_m * 0.5f;
     rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),
                                       {centroid_room.x(), centroid_room.y(), z}, {0.0f, 0.0f, 0.0f});
 
@@ -164,7 +166,11 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
         std::abs(s.w  - inst.last_pub_w)  > kPosEps or
         std::abs(s.h  - inst.last_pub_h)  > kPosEps or
         std::abs(s.countable_height - inst.last_pub_H) > kPosEps or
-        std::abs(static_cast<float>(std::remainder(s.yaw - inst.last_pub_yaw, 2.0 * M_PI))) > kYawEps;
+        std::abs(static_cast<float>(std::remainder(s.yaw - inst.last_pub_yaw, 2.0 * M_PI))) > kYawEps or
+        // OF1 Task 8: a resting body's height_m = H − b̄ moves with its base even when H does not (same 3 mm dead-band). Floor-
+        // anchored and hanging bodies never read it (their base is the floor / H − e, already in H).
+        (inst.ai2_belief.params().span().rests_on() and
+         std::abs(inst.ai2_belief.params().span().base_m - inst.last_pub_base) > kPosEps);
 
     // Geometry attributes + mesh (gated to kill the viewer jitter once settled).
     if (geometry_changed)
@@ -179,6 +185,7 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
         inst.last_pub_cx = s.cx; inst.last_pub_cy = s.cy;
         inst.last_pub_w  = s.w;  inst.last_pub_h  = s.h;
         inst.last_pub_H  = s.countable_height; inst.last_pub_yaw = s.yaw;
+        inst.last_pub_base = inst.ai2_belief.params().span().base_m;
     }
     G_->add_or_modify_attrib_local<free_energy_att>(node, free_energy);
     // Inferred shape subtype (round/square), chosen by free-energy model evidence in CountableFitter::evaluate_shape.
@@ -359,7 +366,9 @@ void CountableSceneGraph::write_rt_covariance(std::uint64_t room_id, CountableIn
     // is republished whenever rt_covariance is (the trace gate in rtcov::publish — no new threshold), and once on the first call
     // after the belief is seeded even when the geometry has settled. It is NOT tied to the extents' dead-band: Σ keeps shrinking
     // while the extents sit inside 3 mm, and a σ frozen at its last-geometry-change value would be the largest one it ever had.
-    if (const auto sd = rc::size_std_to_publish(cov_published, inst.size_std_published, S, span); sd.has_value())
+    // OF1 Task 8: a resting body's height σ is its OWN height's (rc::own_height_var, from the own-height prior σ_h²); read only then.
+    const float own_prior_var = inst.ai2_belief.params().prior_height_std * inst.ai2_belief.params().prior_height_std;
+    if (const auto sd = rc::size_std_to_publish(cov_published, inst.size_std_published, S, span, own_prior_var); sd.has_value())
         if (auto node = G_->get_node(inst.node_id); node.has_value())
         {
             G_->add_or_modify_attrib_local<size_std_m_att>(node.value(), *sd);
@@ -430,8 +439,15 @@ void CountableSceneGraph::write_rt_pose(std::uint64_t room_id, CountableInstance
     // consumer ever saw the corrected heading. See rc::rtcov::rt_pose_moved.
     const float dx = s.cx - inst.last_written_cx;
     const float dy = s.cy - inst.last_written_cy;
-    if (not rc::rtcov::rt_pose_moved(dx, dy, s.yaw - inst.last_written_yaw,
-                                     0.5f * std::hypot(s.w, s.h)))
+    // OF1 Task 8 (Task 6 concern 2): a RESTING body's origin z is its base b̄, which moves with no xy motion (a cup lifted from the
+    // floor onto a table, or b̄ refined). Its z displacement joins the same corner-motion dead-band as a vertical translation;
+    // floor-anchored and hanging bodies keep the xy/yaw form exactly (their dz is not read).
+    const auto span = inst.ai2_belief.params().span();
+    const float z = span.z0(s.countable_height);
+    const bool z_moved = span.rests_on() and
+                         rc::rtcov::rt_pose_moved(0.0f, z - inst.last_written_z, 0.0f, 0.5f * std::hypot(s.w, s.h));
+    if (not z_moved and not rc::rtcov::rt_pose_moved(dx, dy, s.yaw - inst.last_written_yaw,
+                                                     0.5f * std::hypot(s.w, s.h)))
         return;
 
     auto room_opt = G_->get_node(room_id);
@@ -445,10 +461,10 @@ void CountableSceneGraph::write_rt_pose(std::uint64_t room_id, CountableInstance
     // parented to the room and floated. Keep the base on the floor so top = 0 + height = height.
     // A hanging class's origin is its BODY's underside z = H − e (graph_obstacles.h: band [z, z + height_m]), not the floor; a
     // resting one's is the top of its support, the instance's base b (OF1).
-    const float z = inst.ai2_belief.params().span().z0(s.countable_height);
     rt_api_->insert_or_assign_edge_RT(room_opt.value(), inst.node_id,
                                       {s.cx, s.cy, z},
                                       {0.0f, 0.0f, s.yaw});
+    inst.last_written_z = z;
     inst.last_written_cx = s.cx;
     inst.last_written_cy = s.cy;
     inst.last_written_yaw = s.yaw;

@@ -34,6 +34,7 @@
 #include <opencv2/core.hpp>                    // ZED RGB frame for appearance-based FRONT (door) detection
 #include <dsr/api/dsr_api.h>
 #include <dsr/api/dsr_inner_eigen_api.h>
+#include "countable_support_stager.h"   // OF1 Task 8: support candidates + staging
 #include <dsr/api/dsr_inner_gaussian_api.h>   // Part B: chain covariance propagation
 #include <dsr/api/dsr_camera_api.h>
 
@@ -66,6 +67,14 @@ public:
     // std from the RT edge's rt_covariance — once per cycle, before the instance loop. Each instance's persistent update then
     // takes every neighbour but itself as a fixed foreign density. Nothing is read with the flag off (no persistent path).
     void refresh_neighbours();
+
+    // OF1 Task 8 (a rests_on class only; a no-op otherwise): read the support candidates of the current room once per cycle, before
+    // the instance loop (countable_support_stager.h collect_support_candidates — floor, unmodelled surface, every `on` node), and the
+    // room's area the floor/unmodelled footprints use (the outline's, else the manifest's room-area prior, logged when defaulted).
+    void refresh_support_candidates();
+    // This cycle's candidates (empty for a floor-anchored or hanging class) and A_room (m²; 0 when not refreshed).
+    const std::vector<rc::countable::support::Candidate>& support_candidates() const { return support_cands_; }
+    double support_room_area_m2() const { return support_area_.m2; }
 
     /// Borrowed per-tick timing record (worker-owned, same thread). Null ⇒ no timing. Diagnostic only.
     void set_timing(TickTiming* t) { timing_ = t; }
@@ -293,6 +302,15 @@ private:
     // it from the measurement frame back to room with ZERO input cov; stored on the instance for the
     // RT-cov write. No-op unless set_chain_cov_source enabled it.
     void compute_chain_cov(CountableInstance& inst);
+    // OF1 Task 8: stage a rests_on instance's base (inst.support_r, the belief's span base_m/base_var) from this cycle's candidates and
+    // the belief as it stands (xy mean + covariance, H's data-only evidence): support::stage_support. Run before EVERY belief update
+    // (and before the belief is first built, as a prior-only readout), so the persistent H prior enters with the base it means.
+    // Written to the replay dump (SpanEv) when it changes. A no-op for a class without [model.rests_on].
+    // record = false: not written to the replay dump (the birth's staging, carried by the stream's seed params instead).
+    void stage_support_base(CountableInstance& inst, bool record = true);
+    std::vector<rc::countable::support::Candidate> support_cands_;
+    rc::countable::support::RoomArea support_area_;
+    bool support_area_default_logged_ = false;
     // Periodic round-vs-square shape model-selection on the accumulated support bank → inst.subtype
     // (bounded log-Bayes-factor, no threshold). Runs every cfg_.shape_eval_period cycles.
     void evaluate_shape(CountableInstance& inst);

@@ -50,6 +50,20 @@ template <class V> void fields(V& v, SimClockRate::Samples& x)
 { v("wall0", x.wall0); v("wall1", x.wall1); v("sim0", x.sim0); v("sim1", x.sim1); v("n", x.n); }
 }
 
+namespace rc::countable::support
+{
+// OF1 Task 8: a support candidate on the tape. Kind is an enum (not a raw field of the encoding): it travels as its int32 value —
+// the encoder reads `k` from x.kind, the decoder writes `k` and then x.kind from it (fields() is called once per direction).
+template <class V> void fields(V& v, Candidate& x)
+{
+    std::int32_t k = static_cast<std::int32_t>(x.kind);
+    v("kind", k);
+    x.kind = static_cast<Kind>(k);
+    v("id", x.id); v("top_mean", x.top_mean); v("top_var", x.top_var); v("centre", x.centre); v("yaw", x.yaw);
+    v("half_extent", x.half_extent); v("round", x.round); v("prior", x.prior); v("xy_cov", x.xy_cov);
+}
+}
+
 namespace rc::countable::trk
 {
 inline constexpr char          kTapeMagic[8] = {'R', 'C', 'T', 'R', 'A', 'C', 'K', '\0'};
@@ -181,6 +195,7 @@ template <class V> void fields(V& v, CycleIn& x)
     v("cycle", x.cycle); v("pkt_valid", x.pkt_valid); v("frame_id", x.frame_id); v("stamp_ms", x.stamp_ms);
     v("new_observation", x.new_observation); v("room_id", x.room_id); v("has_polygon", x.has_polygon); v("recall_known", x.recall_known); v("polygon", x.polygon);
     v("claims", x.claims); v("slices", x.slices);
+    v("support_cands", x.support_cands); v("room_area_m2", x.room_area_m2);   // OF1 Task 8 (older tapes: missing ⇒ empty, 0)
 }
 template <class V> void fields(V& v, SceneSnap& x) { v("mode", x.mode); v("epoch", x.epoch); v("now_wall", x.now_wall); v("rate", x.rate); }
 template <class V> void fields(V& v, InstIn& x)

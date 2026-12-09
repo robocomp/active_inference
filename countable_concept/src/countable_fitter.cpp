@@ -497,6 +497,49 @@ void CountableFitter::refresh_neighbours()
         }
 }
 
+// OF1 Task 8: the support candidates of the current room, once per cycle (a rests_on class only).
+void CountableFitter::refresh_support_candidates()
+{
+    support_cands_.clear();
+    if (not cfg_.support_block.has_value()) return;
+    const auto& sb = *cfg_.support_block;
+    const auto room_id = G_ ? rc::room::current_room(*G_) : std::nullopt;
+    support_cands_ = G_ ? rc::countable::support::collect_support_candidates(*G_, inner_eigen_, room_id.value_or(0), sb)
+                        : std::vector{rc::countable::support::floor_candidate(sb), rc::countable::support::unmodelled_candidate(sb)};
+    support_area_ = rc::countable::support::room_area(room_polygon_, sb);
+    // p(c | floor) = p(c | unmodelled) = 1/A_room: with no outline the manifest's documented room-area prior stands in (logged once
+    // per change into that state, so a room that never gets an outline is visible in the log, not silently a prior).
+    if (support_area_.defaulted and not support_area_default_logged_)
+        std::print("[{}] [support] room {} has no outline area (≤ 0): A_room = the manifest's room-area prior {:.1f} m² for the floor / "
+                   "unmodelled footprints\n", cfg_.concept_class, room_id.value_or(0), support_area_.m2);
+    support_area_default_logged_ = support_area_.defaulted;
+}
+
+// OF1 Task 8: stage the base of a rests_on instance from the belief as it stands (see the header).
+void CountableFitter::stage_support_base(CountableInstance& inst, bool record)
+{
+    if (not cfg_.support_block.has_value()) return;
+    namespace sup = rc::countable::support;
+    const auto& sb = *cfg_.support_block;
+    // Before the first refresh of a cycle (or with no graph): the two everywhere-surfaces, on the outline's area.
+    std::vector<sup::Candidate> local;
+    sup::RoomArea area = support_area_;
+    if (support_cands_.empty())
+    {
+        local = {sup::floor_candidate(sb), sup::unmodelled_candidate(sb)};
+        area = sup::room_area(room_polygon_, sb);
+    }
+    const std::span<const sup::Candidate> cands = support_cands_.empty() ? std::span<const sup::Candidate>(local)
+                                                                          : std::span<const sup::Candidate>(support_cands_);
+    const auto& s = inst.ai2_belief.state();
+    // The CUMULATIVE beliefs: the centre's mean and covariance, and H's data-only evidence (nullopt before the first frame: the
+    // height term is then 1 and the readout is the prior × footprint one).
+    const sup::Evidence e{Eigen::Vector2f(s.cx, s.cy), inst.ai2_belief.covariance().topLeftCorner<2, 2>(), inst.ai2_belief.height_evidence()};
+    const auto span = sup::stage_support(inst.support_r, cands, sup::class_height(sb), e, area.m2, inst.ai2_belief.params().span());
+    inst.ai2_belief.set_support_base(span.base_m, span.base_var);
+    if (record and inst.replay) inst.replay->support_base(span.base_m, span.base_var);
+}
+
 std::vector<rc::ai::beam::ForeignBox> CountableFitter::neighbours_of(std::uint64_t self_id) const
 {
     std::vector<rc::ai::beam::ForeignBox> out;
@@ -908,6 +951,7 @@ bool CountableFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_
     // underside) refines it below.
     if (cfg_.birth_span().hangs()) init_state.countable_height = cfg_.ai2_prior_height_m;
 
+    std::pair<float, float> rests_base{0.0f, 0.0f};   // OF1: a resting node's base (mean, var) read off its RT edge, else the floor
     // Read RT pose from room→bed edge
     if (room_node_id_ != 0)
     {
@@ -921,6 +965,18 @@ bool CountableFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_
                 // H = z + height_m (floor-anchored: origin z = 0 and height_m IS H, unchanged).
                 if (const auto span = cfg_.birth_span(); span.hangs())
                     init_state.countable_height = (tvec.size() >= 3 ? tvec[2] : 0.0f) + span.extent_m;
+                // OF1 Task 8: a RESTING node carries its body too: origin z = its base b̄ (the support top), height_m = H − b̄, so
+                // H = z + height_m and the instance's base is seeded from that z (Task 6 review (b)), with the RT z variance the
+                // edge publishes (rt_var_z = σ_b², scaled by rt_cov_scale on the way out) when it carries one. Restaged before the
+                // belief is built (run_inference), so this seed only places the candidate/residual split of the first frame.
+                else if (span.rests_on() and tvec.size() >= 3)
+                {
+                    init_state.countable_height = tvec[2] + init_state.countable_height;
+                    rests_base = {tvec[2], 0.0f};
+                    if (const auto cv = G_->get_attrib_by_name<rt_covariance_att>(edge.value()); cv.has_value() and cv->get().size() >= 36)
+                        if (const float vz = cv->get()[2 * 6 + 2]; std::isfinite(vz) and vz >= 0.0f)
+                            rests_base.second = vz / std::max(1e-6f, cfg_.rt_cov_scale);   // the publisher's own scale floor (numerical guard)
+                }
             }
             if (const auto rot = G_->get_attrib_by_name<rt_rotation_euler_xyz_att>(edge.value()); rot.has_value())
             {
@@ -981,7 +1037,9 @@ bool CountableFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_
     // and the full belief built at the first inference carries it forward.
     {
         CountableBeliefParams p0 = inst.ai2_belief.params();
-        p0.set_span(cfg_.birth_span());
+        auto span0 = cfg_.birth_span();
+        if (span0.rests_on()) { span0.base_m = rests_base.first; span0.base_var = rests_base.second; }   // OF1 Task 8 (see above)
+        p0.set_span(span0);
         inst.ai2_belief.set_params(p0);
     }
     inst.affordance.init(G_, node.id(), node.name(), cfg_.concept_class);
@@ -1355,6 +1413,17 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         CountableBeliefParams p = rc::countable_belief_params(cfg_, have_room_geometry_, beam_config_);
         p.set_span(inst.ai2_belief.params().span());
         inst.ai2_belief = CountableBelief(s0, p);
+        if (cfg_.support_block.has_value())
+        {   // OF1 Task 8: a resting body's base BEFORE its H prior is stated anywhere (Σ₀, the seed's MAP below, the first update's
+            // persistent prior): the PRIOR-ONLY readout at the born centre with the born covariance (no H data exists yet, so the
+            // height term is 1 — the cloud's top is not used twice). The belief is rebuilt on the staged span; floor-anchored and
+            // hanging classes never enter this block.
+            stage_support_base(inst, /*record=*/false);   // the replay stream of this birth opens below, its seed carries the span
+            p.set_span(inst.ai2_belief.params().span());
+            inst.ai2_belief = CountableBelief(s0, p);
+            std::print("[{}] [support] born base b {:.3f} ± {:.3f} m (prior-only readout over {} candidates)\n", inst.node_name,
+                       p.support_base_m, std::sqrt(p.support_base_var), support_cands_.empty() ? 2 : support_cands_.size());
+        }
         if (p.persistent and not birth_cloud.empty())
         {   // F1 round 6.2: the seed H from the model the update uses (class-prior MAP ⊕ the top of the points the BOX explains,
             // box-vs-headboard shares at the born pose), not the p95 of a cloud that holds the headboard (bed: 1.02 vs 0.65).
@@ -1614,6 +1683,11 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     // Shared by the admissible (camera + rays) and the LiDAR-only update. Returns true ⇔ the update was accepted.
     const auto update_guarded = [&](const CountableFrame& frame) -> bool
     {
+        // OF1 Task 8: a resting body's base, staged from the beliefs as they stand BEFORE this update reads it (the persistent H prior
+        // enters at the first measured update with the base it means). Staged before the snapshot, so a rejected update restores to
+        // the staged base live exactly as the replay's RestoreEv does (its snapshot is taken at the UpdateEv, after the SpanEv).
+        // A no-op for every other class: nothing is read or written.
+        stage_support_base(inst);
         const CountableBelief pre_belief = inst.ai2_belief;   // value copy (state + Σ + prior + flip_evidence)
         const auto&       ps         = pre_belief.state();
         // T6c-1: on the persistent path an instance's FIRST update starts from the birth seed, not a posterior — its move is

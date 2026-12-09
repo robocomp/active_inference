@@ -415,7 +415,7 @@ add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../common ${CMAKE_CURRENT_BINARY_D
 add_executable(fitter_self_test fitter_self_test.cpp
   ../src/countable_fitter.cpp ../src/countable_projection.cpp ../src/countable_mask_membership.cpp
   ../src/countable_lidar_range_channel.cpp ../src/countable_model.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
-  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp
+  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp ../src/countable_support_stager.cpp
   ../../common/rgb_ingestor/rgb_ingestor.cpp ../../common/rgb_ingestor/depth_ingestor.cpp
   ../../common/contour_edge/contour_edge_check.cpp ../../common/contour_edge/contour_edge_project.cpp
   ../../common/contour_edge/contour_depth_check.cpp
@@ -428,6 +428,27 @@ target_link_libraries(fitter_self_test PRIVATE ai_common::media ai_common::perce
                       Eigen3::Eigen)
 add_test(NAME fitter_self_test COMMAND fitter_self_test)
 set_tests_properties(fitter_self_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8;QT_QPA_PLATFORM=offscreen")
+
+# OF1 Task 8: the agent-side sites of a RESTING body at b > 0 (LiDAR select box, published mesh / RT origin), the tracker's marginalised
+# birth weighting and its claims expectation over the support responsibilities, the tape round trip of the support candidates, and
+# the replay's SpanEv. Same agent sources and deps as fitter_self_test. Run: LANG=es_ES.UTF-8 ./of1_wiring_test
+add_executable(of1_wiring_test of1_wiring_test.cpp
+  ../src/countable_fitter.cpp ../src/countable_projection.cpp ../src/countable_mask_membership.cpp
+  ../src/countable_lidar_range_channel.cpp ../src/countable_model.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp ../src/countable_support_stager.cpp
+  ../../common/rgb_ingestor/rgb_ingestor.cpp ../../common/rgb_ingestor/depth_ingestor.cpp
+  ../../common/contour_edge/contour_edge_check.cpp ../../common/contour_edge/contour_edge_project.cpp
+  ../../common/contour_edge/contour_depth_check.cpp
+  $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+add_dependencies(of1_wiring_test rc_build_id)
+target_include_directories(of1_wiring_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ${OpenCV_INCLUDE_DIRS} $ENV{ROBOCOMP}/classes ${RC_BUILD_ID_DIR})
+target_compile_options(of1_wiring_test PRIVATE -O2 -fno-char8_t)
+target_link_libraries(of1_wiring_test PRIVATE ai_common::media ai_common::perception ai_common::core ai_common::affordance
+                      ai_common::geometry dsr_core dsr_api fastcdr fastdds Qt6::Core Qt6::Gui Qt6::Widgets ${OpenCV_LIBS}
+                      Eigen3::Eigen)
+add_test(NAME of1_wiring_test COMMAND of1_wiring_test)
+set_tests_properties(of1_wiring_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8;QT_QPA_PLATFORM=offscreen")
 
 # CW1: the persistent containment (no footprint corner past a room wall; countable_containment.h) — side-on, back-on, room corner,
 # mid-room, each with the term off (= BASE) and on. Run: ./containment_test
@@ -631,7 +652,7 @@ add_test(NAME approach_affordance_test COMMAND approach_affordance_test)
 # hazard, moment-matched base. Synthetic cases (cup on table / floor / under the table, tray, vanishing support, huge centre
 # covariance vs brute quadrature, switch timing vs the recursion). Run: ./support_mixture_test
 add_executable(support_mixture_test support_mixture_test.cpp)
-target_include_directories(support_mixture_test PRIVATE ../src)
+target_include_directories(support_mixture_test PRIVATE ../src ../../common)
 target_compile_options(support_mixture_test PRIVATE -O2)
 target_link_libraries(support_mixture_test PRIVATE Eigen3::Eigen)
 add_test(NAME support_mixture_test COMMAND support_mixture_test)

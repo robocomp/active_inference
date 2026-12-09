@@ -175,6 +175,9 @@ struct CountableInstance
     // Last PUBLISHED yaw — the dead-band is on corner motion, so a pure rotation must republish too.
     float last_written_yaw = std::numeric_limits<float>::max();
     float last_written_cy = std::numeric_limits<float>::max();
+    // OF1: the last published RT origin z of a RESTING body (its base b̄, which moves without xy moving: a cup put from the floor on
+    // a table, or b̄ refined). Read only for a rests_on span; floor-anchored and hanging bodies keep the xy/yaw dead-band as it was.
+    float last_written_z = std::numeric_limits<float>::max();
     // Last GEOMETRY published to the graph (dims + mesh). Gates the per-cycle mesh/dim rewrite so a settled
     // bed stops jittering the retina mesh. Mirrors bottle_concept's last_pub_* publish gate.
     float last_pub_cx  = std::numeric_limits<float>::max();
@@ -183,6 +186,10 @@ struct CountableInstance
     float last_pub_h   = std::numeric_limits<float>::max();
     float last_pub_H   = std::numeric_limits<float>::max();
     float last_pub_yaw = std::numeric_limits<float>::max();
+    float last_pub_base = std::numeric_limits<float>::max();   // OF1: rests_on only — height_m = H − b̄ moves with the base
+    // OF1 Task 8: the support posterior of a rests_on instance, as last staged (countable_support_stager.h stage_support): a READOUT
+    // of the cumulative beliefs, re-evaluated before every belief update, never carried into the next one. Empty otherwise.
+    rc::countable::support::State support_r;
     // Trace of the last RT-edge covariance published, so a stationary-but-still-tightening bed refreshes its
     // edge covariance on a meaningful uncertainty change (not only on a pose move).
     bool  size_std_published = false;   // size_std_m has been written once since the belief was seeded (S1)

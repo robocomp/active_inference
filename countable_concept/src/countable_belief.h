@@ -729,6 +729,9 @@ public:
     const Eigen::Matrix<float, 6, 6>&  covariance() const { return Sigma_; }
     const CountableBeliefParams&    params()     const { return params_; }
     void set_state(const CountableBeliefState& s) { state_ = s; }
+    // OF1 Task 8: the support mixture's staged base (countable_support_stager.h) — b̄, σ_b² of THIS instance's span. Only a rests_on
+    // span reads them; the agent stages them before every update of a rests_on instance and never calls this for any other class.
+    void set_support_base(float base_m, float base_var) { params_.support_base_m = base_m; params_.support_base_var = base_var; }
     // Refuses (throws std::logic_error) a change in whether the class declares proportions: the engine was chosen for it.
     void set_params(const CountableBeliefParams& p)
     {
@@ -831,6 +834,11 @@ public:
     // prior blocks off every frame, so it holds neither the class's nor the base-shifted height prior), with w and h marginalised out
     // (the H-information's Schur complement). The support mixture's height term reads it, so the base-shifted prior is never counted
     // twice. nullopt while the data carry no information on H (before the first frame with points).
+    // "Data" includes ONE data-derived pseudo-measurement the summary keeps (Task 7 review M1): the observed-top anchor
+    // (accumulate_top) — each frame's robust cloud top (p97) + top_no_float_margin_m as a measurement of H with precision
+    // top_no_float_precision. It is what stops the top floating on a junk tail, so it stays; its consequences for a reader: the mean
+    // can sit up to that margin ABOVE the points' top where the points constrain the top weakly, and its σ shrinks as 1/√frames
+    // because successive frames' tops are treated as independent (a shared mask bias is not a common mode here).
     std::optional<std::pair<float, float>> height_evidence() const;
     float update_frame(const CountableFrame& frame)
     {

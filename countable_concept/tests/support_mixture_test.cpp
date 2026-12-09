@@ -14,6 +14,7 @@
 #include <numbers>
 #include <vector>
 #include "countable_support_mixture.h"
+#include "countable_support_stager.h"   // Task 8: stage_support, the candidate set's fixed members
 
 static int bad = 0;
 #define CHECK(c) do { if (not (c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++bad; } } while (0)
@@ -370,6 +371,57 @@ int main()
         std::printf("moment_match: b %.6f var %.8f (expect 0.375, %.8f)\n", b.mean, b.var, 0.5 * 9e-4 + 0.140625);
         CHECK(std::abs(b.mean - 0.375f) < 1e-6f);
         CHECK(std::abs(b.var - (0.5f * 9e-4f + 0.140625f)) < 1e-6f);
+    }
+
+    // ── Task 8: the pure staging step the agent runs before every belief update (countable_support_stager.h).
+    // stage_support = readout (over the cumulative beliefs, no recursion) → moment match → the proto span with its base set.
+    {
+        const auto e = ev(TABLE_C, 1e-4f, std::pair{0.855f, 1e-4f});
+        s::State st;
+        rc::countable::VerticalSpan proto{-1.0f, true, 0.0f, 0.0f};   // the rests_on birth span (base 0, var 0)
+        const auto span = s::stage_support(st, base, CUP, e, ROOM_AREA, proto);
+        const auto b = s::moment_match(s::readout(base, CUP, e, ROOM_AREA), base);
+        std::printf("stage_support cup_on_table: base %.6f var %.9g (moment match %.6f %.9g) rests %d extent %.1f\n",
+                    span.base_m, span.base_var, b.mean, b.var, int(span.rests), span.extent_m);
+        CHECK(std::abs(span.base_m - 0.74f) < 1e-3f);           // the table's published top
+        CHECK(std::abs(span.base_var - b.var) < 1e-6f);         // the moment-matched variance
+        CHECK(span.rests and span.rests_on() and span.extent_m == proto.extent_m);   // the proto's kind is kept
+        CHECK(r_of(st, TABLE) == r_of(s::readout(base, CUP, e, ROOM_AREA), TABLE));   // st holds the readout
+        // Staging twice on the same beliefs is the same span (a readout, not a filter: nothing is carried between ticks).
+        const auto again = s::stage_support(st, base, CUP, e, ROOM_AREA, span);
+        CHECK(again.base_m == span.base_m and again.base_var == span.base_var);
+        // Prior-only staging (no H data: before the first update) on the table's footprint still puts the base on the table.
+        s::State st0;
+        const auto pre = s::stage_support(st0, base, CUP, ev(TABLE_C, 1e-2f, std::nullopt), ROOM_AREA, proto);
+        std::printf("stage_support prior-only on the table: base %.4f sd %.4f r_table %.4f\n", pre.base_m, std::sqrt(pre.base_var), r_of(st0, TABLE));
+        CHECK(argmax_key(st0) == TABLE and pre.base_m > 0.5f);
+        // No candidate at all (the caller always passes the floor; stated for the degenerate input): the floor base.
+        s::State none;
+        const auto z = s::stage_support(none, std::span<const s::Candidate>{}, CUP, e, ROOM_AREA, proto);
+        CHECK(none.r.empty() and z.base_m == 0.0f and z.base_var == 0.0f);
+    }
+    // ── Task 8: the candidate set's fixed members and priors from the manifest block (the of1_cup fixture's numbers).
+    {
+        rc::manifest::SupportBlock sb;
+        sb.on = {"table", "cabinet", "nightstand", "desk"};
+        sb.floor_prior = 0.05f; sb.unmodelled_prior = 0.15f;
+        sb.unmodelled_mean_m = 0.80f; sb.unmodelled_sd_m = 0.40f;
+        sb.own_height_mean_m = 0.10f; sb.own_height_sd_m = 0.03f;
+        sb.room_area_prior_m2 = 25.0f;
+        const auto f = s::floor_candidate(sb), u = s::unmodelled_candidate(sb);
+        CHECK(f.kind == s::Kind::floor and f.top_mean == 0.0f and f.top_var == 0.0f and f.prior == 0.05f);
+        CHECK(u.kind == s::Kind::unmodelled and u.top_mean == 0.80f and std::abs(u.top_var - 0.16f) < 1e-7f and u.prior == 0.15f);
+        // P(rests on SOME table) = 0.2 = (1 − 0.05 − 0.15)/4, shared by the tables present: two tables ⇒ 0.1 each.
+        CHECK(std::abs(s::node_prior(sb, 1) - 0.2f) < 1e-7f);
+        CHECK(std::abs(s::node_prior(sb, 2) - 0.1f) < 1e-7f);
+        const auto ch = s::class_height(sb);
+        CHECK(ch.mean == 0.10f and std::abs(ch.var - 0.0009f) < 1e-9f);
+        // The room's area: the outline's (shoelace), else the manifest's documented prior, flagged as defaulted.
+        const std::vector<Vector2f> room{{0, 0}, {5, 0}, {5, 4}, {0, 4}};
+        const auto a = s::room_area(room, sb), d = s::room_area({}, sb);
+        std::printf("room_area: outline %.3f (defaulted %d) none %.3f (defaulted %d)\n", a.m2, int(a.defaulted), d.m2, int(d.defaulted));
+        CHECK(std::abs(a.m2 - 20.0) < 1e-6 and not a.defaulted);
+        CHECK(std::abs(d.m2 - 25.0) < 1e-6 and d.defaulted);
     }
 
     std::printf(bad ? "support_mixture_test: %d FAILED\n" : "support_mixture_test: all passed\n", bad);

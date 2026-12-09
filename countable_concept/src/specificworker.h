@@ -242,12 +242,24 @@ private:
     // admitting on node-exists causes an instant re-stall flap. Requires refresh() to be pumped while Waiting.
     bool masks_stream_live() const;
     // A birth candidate's vertical band for the exclusion test: [0, Tracker.BirthHeightM] for a floor-anchored class, the class
-    // body [H − e, H] at the height prior for a hanging one (the hood). The class fact is CountableConfig::vertical_extent_m.
+    // body [H − e, H] at the height prior for a hanging one (the hood). The class fact is the manifest's support (CountableConfig::
+    // birth_span). A rests_on class's band stands on its base, which depends on WHERE the candidate is: birth_base_at.
     std::pair<float, float> birth_band() const
     {
         const auto span = cfg_.birth_span();   // a candidate has no instance yet: the class's birth span
         if (span.hangs()) return {span.z0(cfg_.ai2_prior_height_m), cfg_.ai2_prior_height_m};
         return {0.0f, cfg_.tracker_birth_height_m};
+    }
+    // OF1 Task 8: a rests_on candidate's expected base at xy (the prior-only support readout, the tracker's detection noise as its
+    // position covariance — the same weighting the tracker core gives the detection); 0 for every other class.
+    float birth_base_at(const Eigen::Vector2f& xy) const
+    {
+        if (not cfg_.support_block.has_value() or fitter_ == nullptr or fitter_->support_candidates().empty()) return 0.0f;
+        const auto& sb = *cfg_.support_block;
+        rc::countable::support::State r;
+        return rc::countable::support::candidate_base(r, fitter_->support_candidates(), rc::countable::support::class_height(sb), xy,
+                                                      Eigen::Matrix2f::Identity() * (cfg_.tracker_detection_noise_m * cfg_.tracker_detection_noise_m),
+                                                      fitter_->support_room_area_m2()).mean;
     }
 
     // ── Members ──────────────────────────────────────────────────────────────
