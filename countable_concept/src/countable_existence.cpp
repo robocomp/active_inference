@@ -407,8 +407,21 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
                 const auto& bs0 = inst.ai2_belief.state();
                 // The body's band, [0, H] for a bed on the floor, [H − e, H] for a hood — which is what keeps a hood
                 // directly above a worktop (or a cabinet below a hood) from reading as a claim on its volume.
-                const float w_excl = inst.exclusion.occupancy_weight({bs0.cx, bs0.cy, bs0.w, bs0.h, bs0.yaw},
-                                                                     *claims_, span.z0(bs0.H), bs0.H);
+                // OF1 review I1: a RESTING body is weighed over its support responsibilities (the last staging's r), each
+                // hypothesis k excluding k's own claim and standing the body on k's top — the cup's table does not explain the cup.
+                // Every other class (and a resting one not yet staged) keeps the plain band test, bit for bit.
+                const rc::geom::Footprint fp0{bs0.cx, bs0.cy, bs0.w, bs0.h, bs0.yaw};
+                float w_excl = 1.0f;
+                if (span.rests_on() and not inst.support_r.r.empty())
+                {
+                    std::vector<rc::countable::support::Candidate> local;
+                    rc::countable::support::RoomArea area;
+                    const auto cands = fitter.weighing_candidates(local, area);
+                    w_excl = inst.exclusion.occupancy_weight(
+                        rc::countable::support::support_hypotheses(fp0, *claims_, cands, inst.support_r, 0.0f, bs0.H - span.base_m));
+                }
+                else
+                    w_excl = inst.exclusion.occupancy_weight(fp0, *claims_, span.z0(bs0.H), bs0.H);
                 if (w_excl < 1.0f)
                 {
                     ev.e_occ *= w_excl;

@@ -40,6 +40,7 @@
 #include "countable_belief_params.h"
 #include "countable_latent_inputs.h"
 #include "countable_support_mixture.h"
+#include "countable_support_stager.h"
 #include "ai_belief/parts_geometry.h"
 #include <genericworker.h>
 #include "beam_fixture.h"
@@ -295,6 +296,45 @@ int main()
         // floor alone, where only the outlier fraction ε explains a 0.86 m top: P = σ(logit π + log ε) to first order
         CHECK(P_mix > q.class_p_label_true);
         CHECK(P_floor < q.class_p_label_true);
+    }
+
+    // (9) review I2: the class factor scores the H data against the PRIOR-ONLY support readout (as the birth plausibility (8) does),
+    // never against the base staged from a readout weighted by that same H. Shown on the agent's fallback set {floor, unmodelled}
+    // (prior r_floor = 0.05 / 0.20; the posterior given a 0.855 top moves it to the unmodelled surface) and on the full set with a
+    // table. The value the agent computes (sup::resting_class_log_evidence) must equal the prior-only one.
+    {
+        const auto& sb = *cfg.support_block;
+        const sup::ClassHeight ch = sup::class_height(sb);
+        const double area = sb.room_area_prior_m2;
+        const Eigen::Vector2f xy(b.state().cx, b.state().cy);
+        const Eigen::Matrix2f cov = b.covariance().topLeftCorner<2, 2>();
+        rc::CountableBeliefParams cp = base_p;
+        const auto lam_on = [&](const rc::countable::VerticalSpan& sp)
+        {
+            rc::CountableBeliefParams ip = cp;
+            ip.set_span(sp);
+            ip.support_contact_sigma_m = b.params().support_contact_sigma_m;
+            return rc::countable::class_log_evidence(b.size_likelihood(), ip.class_shape_prior(), cfg.class_alt_std_m);
+        };
+        sup::Candidate tab = sup::Candidate{sup::Kind::node, 7, kPubTop, kPubSd * kPubSd, Eigen::Vector2f(0.0f, 0.0f), 0.0f,
+                                            Eigen::Vector2f(0.6f, 0.4f), false, sup::node_prior(sb, 1)};
+        const std::vector<std::vector<sup::Candidate>> sets{{sup::floor_candidate(sb), sup::unmodelled_candidate(sb)},
+                                                            {sup::floor_candidate(sb), sup::unmodelled_candidate(sb), tab}};
+        for (std::size_t i = 0; i < sets.size(); ++i)
+        {
+            const auto& cands = sets[i];
+            sup::State rp, rq;
+            const sup::Base pb = sup::candidate_base(rp, cands, ch, xy, cov, area);
+            rc::countable::VerticalSpan prior_span = b.params().span(); prior_span.base_m = pb.mean; prior_span.base_var = pb.var;
+            const rc::countable::VerticalSpan post_span = sup::stage_support(rq, cands, ch, sup::Evidence{xy, cov, b.height_evidence()}, area, b.params().span());
+            const float lam_prior = lam_on(prior_span), lam_post = lam_on(post_span);
+            const float lam_agent = sup::resting_class_log_evidence(b, cp, cands, ch, area, cfg.class_alt_std_m);
+            std::printf("(9) set %zu: base prior-only %.4f ± %.4f, data-staged %.4f ± %.4f; Λ prior-only %.4f, data-staged %.4f, agent %.4f\n",
+                        i, prior_span.base_m, std::sqrt(prior_span.base_var), post_span.base_m, std::sqrt(post_span.base_var), lam_prior,
+                        lam_post, lam_agent);
+            CHECK(lam_agent == lam_prior);
+            if (i == 0) CHECK(std::abs(lam_post - lam_prior) > 0.1f);   // the fixture discriminates: the two stagings differ
+        }
     }
 
     std::printf(bad ? "of1_belief_test: %d FAILED\n" : "of1_belief_test: all passed\n", bad);

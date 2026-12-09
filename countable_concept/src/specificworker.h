@@ -252,11 +252,12 @@ private:
     }
     // OF1 Task 8: a rests_on candidate's expected base at xy (the prior-only support readout, the tracker's detection noise as its
     // position covariance — the same weighting the tracker core gives the detection); 0 for every other class.
-    float birth_base_at(const Eigen::Vector2f& xy) const
+    // Its responsibilities land in `r` (left empty for every other class): seniority at birth is resolved over them (review I1).
+    float birth_base_at(const Eigen::Vector2f& xy, rc::countable::support::State& r) const
     {
+        r.r.clear();
         if (not cfg_.support_block.has_value() or fitter_ == nullptr or fitter_->support_candidates().empty()) return 0.0f;
         const auto& sb = *cfg_.support_block;
-        rc::countable::support::State r;
         return rc::countable::support::candidate_base(r, fitter_->support_candidates(), rc::countable::support::class_height(sb), xy,
                                                       Eigen::Matrix2f::Identity() * (cfg_.tracker_detection_noise_m * cfg_.tracker_detection_noise_m),
                                                       fitter_->support_room_area_m2()).mean;

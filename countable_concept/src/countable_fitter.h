@@ -75,6 +75,11 @@ public:
     // This cycle's candidates (empty for a floor-anchored or hanging class) and A_room (m²; 0 when not refreshed).
     const std::vector<rc::countable::support::Candidate>& support_candidates() const { return support_cands_; }
     double support_room_area_m2() const { return support_area_.m2; }
+    // The candidates and room area a rests_on instance is weighed against this cycle: the refreshed set, or — before the first refresh
+    // (no graph yet) — the two everywhere-surfaces on the outline's area, built into `local`. The one source for staging (stage_support_base),
+    // the occupancy weight's support hypotheses and the class factor's prior-only readout (review I1, I2).
+    std::span<const rc::countable::support::Candidate> weighing_candidates(std::vector<rc::countable::support::Candidate>& local,
+                                                                           rc::countable::support::RoomArea& area) const;
 
     /// Borrowed per-tick timing record (worker-owned, same thread). Null ⇒ no timing. Diagnostic only.
     void set_timing(TickTiming* t) { timing_ = t; }

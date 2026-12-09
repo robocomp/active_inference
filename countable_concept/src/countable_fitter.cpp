@@ -515,22 +515,29 @@ void CountableFitter::refresh_support_candidates()
     support_area_default_logged_ = support_area_.defaulted;
 }
 
+std::span<const rc::countable::support::Candidate> CountableFitter::weighing_candidates(std::vector<rc::countable::support::Candidate>& local,
+                                                                                      rc::countable::support::RoomArea& area) const
+{
+    namespace sup = rc::countable::support;
+    area = support_area_;
+    if (not support_cands_.empty() or not cfg_.support_block.has_value())
+        return support_cands_;
+    // Before the first refresh of a cycle (or with no graph): the two everywhere-surfaces, on the outline's area.
+    const auto& sb = *cfg_.support_block;
+    local = {sup::floor_candidate(sb), sup::unmodelled_candidate(sb)};
+    area = sup::room_area(room_polygon_, sb);
+    return local;
+}
+
 // OF1 Task 8: stage the base of a rests_on instance from the belief as it stands (see the header).
 void CountableFitter::stage_support_base(CountableInstance& inst, bool record)
 {
     if (not cfg_.support_block.has_value()) return;
     namespace sup = rc::countable::support;
     const auto& sb = *cfg_.support_block;
-    // Before the first refresh of a cycle (or with no graph): the two everywhere-surfaces, on the outline's area.
     std::vector<sup::Candidate> local;
-    sup::RoomArea area = support_area_;
-    if (support_cands_.empty())
-    {
-        local = {sup::floor_candidate(sb), sup::unmodelled_candidate(sb)};
-        area = sup::room_area(room_polygon_, sb);
-    }
-    const std::span<const sup::Candidate> cands = support_cands_.empty() ? std::span<const sup::Candidate>(local)
-                                                                          : std::span<const sup::Candidate>(support_cands_);
+    sup::RoomArea area;
+    const auto cands = weighing_candidates(local, area);
     const auto& s = inst.ai2_belief.state();
     // The CUMULATIVE beliefs: the centre's mean and covariance, and H's data-only evidence (nullopt before the first frame: the
     // height term is then 1 and the readout is the prior × footprint one).

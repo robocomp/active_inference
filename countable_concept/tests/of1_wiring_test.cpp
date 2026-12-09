@@ -218,6 +218,64 @@ int main()
         CHECK(seen_base == kPubTop and b.params().support_base_m == 0.0f and b.params().support_base_var == 0.0f);
         std::filesystem::remove(path);
     }
+    // ── (7) review I1: a cup born ON its table is not that table's junior, and its occupancy is not discounted by its own support.
+    // Seniority and the occupancy weight are taken over the support responsibilities, each hypothesis k excluding k's own claim
+    // (the per-frame claims test's rule, (4)). The old floor-referenced reading, shifted by the expected base b̄ (which sits just
+    // under the top, pulled down by the floor and unmodelled mass), is shown alongside: it stamped the cup junior and scaled its
+    // occupancy by ≈ 0.
+    {
+        const auto cands = candidates(sb);
+        rc::exclusion::Claim tc;
+        tc.node = "table_1"; tc.id = kTableId; tc.fp = {kTableC.x(), kTableC.y(), 1.8f, 0.8f, 0.2f}; tc.z0 = 0.0f; tc.z1 = kPubTop;
+        const std::vector<rc::exclusion::Claim> claims{tc};
+        const rc::geom::Footprint fp{kTableC.x(), kTableC.y(), 0.08f, 0.08f, 0.0f};
+        const float birth_h = 0.12f;   // the class's birth band [0, birth_h] above its support (synthetic)
+        constexpr double kArea = 20.0;
+        const sup::ClassHeight ch = sup::class_height(sb);
+        const Eigen::Matrix2f det_cov = 0.05f * 0.05f * Eigen::Matrix2f::Identity();
+        // At birth: the prior-only readout at the detection (the agent's birth_base_at).
+        sup::State r0;
+        const sup::Base b0 = sup::candidate_base(r0, cands, ch, kTableC, det_cov, kArea);
+        rc::exclusion::Seniority mix, old;
+        mix.resolve_at_birth(sup::support_hypotheses(fp, claims, cands, r0, 0.0f, birth_h));
+        old.resolve_at_birth(fp, claims, b0.mean, b0.mean + birth_h);
+        std::printf("(7) birth: b̄ %.4f; over the supports junior %d (claimed %.3f), floor-referenced junior %d (claimed %.3f)\n",
+                    b0.mean, int(mix.junior), mix.claimed, int(old.junior), old.claimed);
+        CHECK(not mix.junior);
+        CHECK(old.junior);                       // the defect the review found: this fixture reproduces it
+        // Later cycles, the body's top at 0.74 + 0.085: the first update (no H data yet: the staging IS the prior readout, b̄ just under
+        // the table's top) and one with the top seen. The floor-referenced reading flips on whether the staged base lands above or below
+        // the table's claimed top by millimetres; the mixture's does not.
+        const float H = kPubTop + kCupOwn;
+        float w_old_min = 1.0f;
+        for (const std::optional<std::pair<float, float>> hd : {std::optional<std::pair<float, float>>{}, std::optional{std::pair{H, 1e-4f}}})
+        {
+            sup::State r1;
+            const VerticalSpan st = sup::stage_support(r1, cands, ch, sup::Evidence{kTableC, det_cov, hd}, kArea,
+                                                       VerticalSpan{-1.0f, true, 0.0f, 0.0f});
+            const float w_mix = mix.occupancy_weight(sup::support_hypotheses(fp, claims, cands, r1, 0.0f, H - st.base_m));
+            const float w_old = old.occupancy_weight(fp, claims, st.base_m, H);
+            w_old_min = std::min(w_old_min, w_old);
+            float r_floor = 0.0f;
+            for (const auto& [k, v] : r1.r) if (k == sup::key_of(cands[0])) r_floor = v;
+            std::printf("    H data %d: occupancy weight over the supports %.4f (r_floor %.2e), floor-referenced %.4f (base %.4f)\n", int(hd.has_value()), w_mix,
+                        r_floor, w_old, st.base_m);
+            // Discounted by exactly the mass of "it stands on the floor, inside the table" (the floor band is wholly claimed; the
+            // unmodelled surface's band clears the table's top; under "on the table" the table is not a competitor).
+            CHECK(std::abs(w_mix - (1.0f - r_floor)) < 1e-6f);
+        }
+        CHECK(w_old_min < 0.5f);                 // the hinge the review found: reproduced
+        // A floor-anchored class (one hypothesis, the floor, r = 1) reads exactly the old rule: same junior, same weight.
+        const std::vector<sup::Candidate> fl{sup::floor_candidate(sb)};
+        const sup::State rf{{{sup::key_of(fl[0]), 1.0f}}};
+        rc::exclusion::Seniority a, c;
+        a.resolve_at_birth(sup::support_hypotheses(fp, claims, fl, rf, 0.0f, birth_h));
+        c.resolve_at_birth(fp, claims, 0.0f, birth_h);
+        const float wa = a.occupancy_weight(sup::support_hypotheses(fp, claims, fl, rf, 0.0f, birth_h));
+        const float wc = c.occupancy_weight(fp, claims, 0.0f, birth_h);
+        std::printf("    floor-only: junior %d/%d weight %.4f/%.4f\n", int(a.junior), int(c.junior), wa, wc);
+        CHECK(a.junior == c.junior and a.claimed == c.claimed and wa == wc);
+    }
 
     std::printf(bad ? "of1_wiring_test: %d FAILED\n" : "of1_wiring_test: all passed\n", bad);
     return bad ? 1 : 0;

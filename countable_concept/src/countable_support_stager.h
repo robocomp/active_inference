@@ -25,6 +25,9 @@
 #include "countable_vertical_span.h"
 #include "../../common/concept_manifest/manifest_toml.h"     // rc::manifest::SupportBlock
 #include "../../common/recall_match/recall_match.h"          // rc::polygon_area (the one shoelace)
+#include "../../common/exclusion/claims.h"                   // rc::exclusion::Claim, SupportHypothesis (review I1)
+#include "countable_belief.h"                                // resting_class_log_evidence (review I2)
+#include "countable_class_evidence.h"
 
 namespace DSR { class DSRGraph; class InnerEigenAPI; }
 
@@ -83,6 +86,51 @@ inline Base candidate_base(State& r, std::span<const Candidate> cands, const Cla
 {
     r = readout(cands, ch, Evidence{centre, centre_cov, std::nullopt}, room_area_m2);
     return moment_match(r, cands);
+}
+
+// Review I1: the claims a body resting on the mixture meets, per support hypothesis k. Under "rests on k" the body stands on k's top,
+// so its band is [top_k + rel_z0, top_k + rel_z1], and k's OWN claim is not a competitor (k is what it stands on, not what it is
+// inside). One entry per candidate present in `r`, carrying r_k and the claimed fraction of `fp` by every OTHER claim in that
+// band — the per-frame claims test's rule (tracker core resting_unclaimed), handed to rc::exclusion::Seniority so seniority and the
+// occupancy weight are expectations over the same responsibilities. No z-overlap switch on the expected base: a base b̄ that sits
+// millimetres under k's top no longer decides whether k's footprint swallows the body.
+inline std::vector<rc::exclusion::SupportHypothesis> support_hypotheses(const rc::geom::Footprint& fp,
+                                                                       const std::vector<rc::exclusion::Claim>& claims,
+                                                                       std::span<const Candidate> cands, const State& r,
+                                                                       float rel_z0, float rel_z1)
+{
+    std::vector<rc::exclusion::SupportHypothesis> out;
+    std::vector<rc::exclusion::Claim> others;
+    for (const auto& k : cands)
+    {
+        const auto it = std::ranges::find(r.r, key_of(k), &std::pair<std::uint64_t, float>::first);
+        if (it == r.r.end()) continue;
+        others.clear();
+        for (const auto& c : claims) if (not (k.kind == Kind::node and c.id == k.id)) others.push_back(c);
+        const rc::exclusion::Claim* w = nullptr;
+        const float f = rc::exclusion::claimed_fraction(fp, others, &w, k.top_mean + rel_z0, k.top_mean + rel_z1);
+        out.push_back({it->first, it->second, f, w ? w->node : std::string{}});
+    }
+    return out;
+}
+
+// Review I2: the class factor's Λ for a RESTING instance. The size likelihood's H is the data; its class prior is the own height
+// shifted by the base of the PRIOR-ONLY support readout at the instance's xy belief (no H evidence, as the birth plausibility and
+// candidate_base). Staging the base from a readout weighted by that same H would tilt the prior toward whichever support best
+// explains the top (an empirical-Bayes plug-in, biased by up to log 1/r_prior). `cp` is the class's params; the instance's span kind
+// and contact σ are kept.
+inline float resting_class_log_evidence(const rc::CountableBelief& b, rc::CountableBeliefParams cp, std::span<const Candidate> cands,
+                                        const ClassHeight& ch, double room_area_m2, float alt_std)
+{
+    const auto& s = b.state();
+    State r;
+    const Base pb = candidate_base(r, cands, ch, Eigen::Vector2f(s.cx, s.cy), b.covariance().topLeftCorner<2, 2>(), room_area_m2);
+    VerticalSpan span = b.params().span();
+    span.base_m = pb.mean;
+    span.base_var = pb.var;
+    cp.set_span(span);
+    cp.support_contact_sigma_m = b.params().support_contact_sigma_m;
+    return class_log_evidence(b.size_likelihood(), cp.class_shape_prior(), alt_std);
 }
 
 // The candidates in room `room_id`: the floor, the unmodelled surface, and every `object` / `box` node whose name starts with an
