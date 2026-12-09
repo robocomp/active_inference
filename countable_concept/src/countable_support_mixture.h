@@ -4,9 +4,15 @@
 // Candidates: the floor (top 0, var 0, everywhere), one broad "unmodelled surface" (top/var from the manifest, everywhere), and
 // every support node (top belief from rc::support::top_belief, footprint from its RT + width_m/depth_m + obj_shape).
 //
-// Generative model per candidate k (top μ_k ~ N(top_mean, top_var)):
-//   centre c ~ N(c_true, Sc), c_true on the support's footprint     ⇒ footprint_k = ∫_footprint N(x; c, Sc + Σ_k) dx
+// Generative model. π_k = P(the object rests on k). Given "rests on k" (top μ_k ~ N(top_mean, top_var)):
+//   contact point c_true uniform on k's top (area A_k); centre c ~ N(c_true, Sc + Σ_k)
+//       ⇒ footprint_k = p(c | k) = mass_k / A_k,   mass_k = ∫_{top of k} N(x; c, Sc + Σ_k) dx
+//     floor and the unmodelled surface: c_true uniform over the room's free area ⇒ p(c | k) = 1 / A_room
 //   own height h ~ N(h̄, σ_h²) truncated to h > 0, top H = μ_k + h   ⇒ height_k = p(H data | k)   (H's data-only evidence)
+// The 1/A_k factor is the Occam term: a small support that contains the centre explains it better than a large one, and a
+// support's π is a probability of resting on it, not a prior per square metre.
+// A_room comes from the room node; if the room's area is unknown the caller passes the class's documented room-area prior
+// (a manifest value, cited, never measured on a graded room).
 // The engine's xy and H beliefs are cumulative, so the support posterior is a READOUT of them each tick (readout()):
 // r ∝ π ⊙ footprint ⊙ height, no recursion. step() is an HMM with a switching hazard λ (re-draw from π with probability
 // p = 1 − e^(−λ·dt)) kept only for a future per-observation evidence path; it must never see cumulative evidence. Nothing here snaps to the nearest surface or gates on a distance: every term is a probability.
@@ -36,7 +42,7 @@ struct Candidate
     float yaw;                      // footprint orientation, rad (node only)
     Eigen::Vector2f half_extent;    // {width_m/2, depth_m/2}; a round support uses half_extent.x() as its radius
     bool round;                     // obj_shape round ⇒ disc footprint
-    float prior;                    // π_k (normalised over the candidate set inside step())
+    float prior;                    // π_k = P(object rests on k), normalised over the candidate set
     Eigen::Matrix2f xy_cov = Eigen::Matrix2f::Zero();   // Σ_k: the support's own xy covariance from its RT (0 if unpublished)
 };
 
@@ -88,7 +94,7 @@ inline double interval_mass(double lo, double hi, double sigma)
     if (sigma <= 0.0) return (lo < 0.0 and hi > 0.0) ? 1.0 : ((lo == 0.0 or hi == 0.0) and lo < hi ? 0.5 : 0.0);
     const double a = lo / sigma, b = hi / sigma;
     if (a >= 0.0) return std::max(0.0, Phi(-a) - Phi(-b));   // upper tail: difference of small numbers; max only absorbs rounding
-    return std::max(0.0, Phi(b) - Phi(a));
+    return std::max(0.0, Phi(b) - Phi(a));                    // numerical guard: max only absorbs rounding
 }
 
 // 1 − Q₁(d/σ, R/σ): the mass of N(0, σ² I) on a disc of radius R centred at distance d (Marcum Q₁ complement), evaluated as
@@ -121,6 +127,7 @@ inline double footprint_prob(const Candidate& k, const Eigen::Vector2f& c, const
     if (k.kind != Kind::node) return 1.0;
     const Eigen::Matrix2d S = (Sc + k.xy_cov).cast<double>();
     const Eigen::Vector2d delta = (c - k.centre).cast<double>();
+    // numerical guard (both sqrt(max(0, ·)) below): a covariance diagonal < 0 is rounding of a PSD matrix, not a variance
     if (k.round)
         return detail::disc_mass(delta.norm(), k.half_extent.x(), std::sqrt(std::max(0.0, 0.5 * S.trace())));
     const double cy = std::cos(k.yaw), sy = std::sin(k.yaw);
@@ -130,6 +137,22 @@ inline double footprint_prob(const Candidate& k, const Eigen::Vector2f& c, const
     const double mu = detail::interval_mass(-k.half_extent.x() - d.x(), k.half_extent.x() - d.x(), std::sqrt(std::max(0.0, Sr(0, 0))));
     const double mv = detail::interval_mass(-k.half_extent.y() - d.y(), k.half_extent.y() - d.y(), std::sqrt(std::max(0.0, Sr(1, 1))));
     return mu * mv;
+}
+
+// Top area A_k of a node support (rectangle 4·hx·hy, disc π R²).
+inline double top_area(const Candidate& k)
+{
+    return k.round ? std::numbers::pi * double(k.half_extent.x()) * k.half_extent.x() : 4.0 * double(k.half_extent.x()) * k.half_extent.y();
+}
+
+// log p(centre | k): log(mass_k / A_k) for a node, log(1 / A_room) for floor and unmodelled. A node with a zero top area has no
+// surface to rest on: likelihood 0 (log −inf), stated rather than computed as 0/0.
+inline double log_footprint_lik(const Candidate& k, const Eigen::Vector2f& c, const Eigen::Matrix2f& Sc, double room_area_m2)
+{
+    if (k.kind != Kind::node) return -std::log(room_area_m2);
+    const double A = top_area(k);
+    if (not (A > 0.0)) return -std::numeric_limits<double>::infinity();
+    return std::log(footprint_prob(k, c, Sc)) - std::log(A);
 }
 
 // log p(H data | k). With x = H̄_data − μ_k and s² = σ_k² + σ_H², x = h + ε with h ~ N(h̄, σ_h²) truncated to (0, ∞), ε ~ N(0, s²):
@@ -154,21 +177,26 @@ inline double height_lik(const Candidate& k, const ClassHeight& ch, const Eviden
 
 namespace detail
 {
-// r ∝ w ⊙ footprint ⊙ height over the candidates, normalised in log space. If no candidate's likelihood is representable in
-// double, w is kept (numerical guard: the evidence then carries no usable information).
-inline State posterior(std::span<const Candidate> cands, const std::vector<double>& w, const ClassHeight& ch, const Evidence& e)
+// r ∝ w ⊙ footprint ⊙ height over the candidates, normalised in log space.
+// Numerical guard: if the normaliser is not a finite positive number — every weighted likelihood underflows to 0, or a NaN /
+// +inf arrives from inputs outside the contract (a negative variance, A_room ≤ 0) — the evidence carries no usable information
+// in double, and the weights w (the priors, or step()'s prediction) are returned unchanged instead of NaN.
+inline State posterior(std::span<const Candidate> cands, const std::vector<double>& w, const ClassHeight& ch, const Evidence& e,
+                       double room_area_m2)
 {
     State out;
     const std::size_t n = cands.size();
     std::vector<double> lw(n);
     double lmax = -std::numeric_limits<double>::infinity();
+    bool usable = true;
     for (std::size_t i = 0; i < n; ++i)
     {
-        lw[i] = std::log(w[i]) + std::log(footprint_prob(cands[i], e.centre, e.centre_cov)) + log_height_lik(cands[i], ch, e);
+        lw[i] = std::log(w[i]) + log_footprint_lik(cands[i], e.centre, e.centre_cov, room_area_m2) + log_height_lik(cands[i], ch, e);
+        usable = usable and not std::isnan(lw[i]);
         lmax = std::max(lmax, lw[i]);
     }
     out.r.reserve(n);
-    if (not std::isfinite(lmax))
+    if (not usable or not std::isfinite(lmax))
     {
         for (std::size_t i = 0; i < n; ++i) out.r.emplace_back(key_of(cands[i]), float(w[i]));
         return out;
@@ -183,10 +211,10 @@ inline State posterior(std::span<const Candidate> cands, const std::vector<doubl
 inline std::vector<double> normalised_prior(std::span<const Candidate> cands)
 {
     double psum = 0.0;
-    for (const auto& k : cands) psum += std::max(0.0, double(k.prior));
+    for (const auto& k : cands) psum += std::max(0.0, double(k.prior));   // numerical guard: a negative prior is not a probability
     std::vector<double> pi(cands.size());
     for (std::size_t i = 0; i < cands.size(); ++i)
-        pi[i] = psum > 0.0 ? std::max(0.0, double(cands[i].prior)) / psum : 1.0 / double(cands.size());
+        pi[i] = psum > 0.0 ? std::max(0.0, double(cands[i].prior)) / psum : 1.0 / double(cands.size());   // same guard
     return pi;
 }
 }  // namespace detail
@@ -197,10 +225,11 @@ inline std::vector<double> normalised_prior(std::span<const Candidate> cands)
 // Nothing is carried between ticks. Chaining posteriors over cumulative evidence would count the same data once per tick and
 // drive r to certainty on data that cannot decide it (a 10 cm cup on a tray vs a 13 cm cup on the table, same top). Calling it
 // N times on the same belief returns the identical r. A vanished support is simply absent from `cands`; a new one enters at π.
-inline State readout(std::span<const Candidate> cands, const ClassHeight& ch, const Evidence& e)
+// room_area_m2: the room's free area (room node), or the class's documented room-area prior when the room's is unknown.
+inline State readout(std::span<const Candidate> cands, const ClassHeight& ch, const Evidence& e, double room_area_m2)
 {
     if (cands.empty()) return {};
-    return detail::posterior(cands, detail::normalised_prior(cands), ch, e);
+    return detail::posterior(cands, detail::normalised_prior(cands), ch, e, room_area_m2);
 }
 
 // HMM update — ONLY for a future per-observation (incremental) evidence path; NOT wired into the engine.
@@ -209,7 +238,7 @@ inline State readout(std::span<const Candidate> cands, const ClassHeight& ch, co
 // Predict: carried r over the current candidates (a vanished candidate is dropped, a new one enters at π̂_k, then renormalised),
 // r⁻ = (1 − p) r + p π̂ with p = 1 − e^(−λ·dt). Update: r ∝ r⁻ · footprint · height, in log space.
 inline State step(const State& prev, std::span<const Candidate> cands, const ClassHeight& ch, const Evidence& e,
-                  double dt_s, double hazard_per_s)
+                  double dt_s, double hazard_per_s, double room_area_m2)
 {
     const std::size_t n = cands.size();
     if (n == 0) return {};
@@ -219,16 +248,17 @@ inline State step(const State& prev, std::span<const Candidate> cands, const Cla
     for (std::size_t i = 0; i < n; ++i)
     {
         const auto it = std::ranges::find(prev.r, key_of(cands[i]), &std::pair<std::uint64_t, float>::first);
-        r[i] = it != prev.r.end() ? std::max(0.0, double(it->second)) : pi[i];
+        r[i] = it != prev.r.end() ? std::max(0.0, double(it->second)) : pi[i];   // numerical guard: a stored r < 0 is rounding
         carried += r[i];
     }
+    // numerical guard: a negative hazard or dt (clock jitter) is no time / no hazard, not a negative switch probability
     const double p = -std::expm1(-std::max(0.0, hazard_per_s) * std::max(0.0, dt_s));
     for (std::size_t i = 0; i < n; ++i)
     {
         const double ri = carried > 0.0 ? r[i] / carried : pi[i];   // every survivor at 0: restart at π (numerical guard)
         r[i] = (1.0 - p) * ri + p * pi[i];
     }
-    return detail::posterior(cands, r, ch, e);
+    return detail::posterior(cands, r, ch, e, room_area_m2);
 }
 
 // Moment-matched base over the candidates the state holds. Written as Σ r (σ² + (μ − b̄)²), which equals Σ r (σ² + μ²) − b̄²
