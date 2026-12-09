@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cmath>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -103,7 +105,25 @@ struct ApproachCfg
     std::vector<ApproachOption> out;
     const auto add = [&](const Dir& d)
     {
-        const Pose p = standpoint(in.centre, in.yaw, in.half_extent, d.dir, in.pos_cov, in.robot_pos_sigma_m, cfg.stand);
+        // ★A RESTING object (a cup on a table) has its support's footprint under its own: the body stands off the SUPPORT's
+        // edge, not the object's, or the standpoint lies on the table. The support is whatever known footprint contains the
+        // object's centre (a floor object's centre is in no other footprint, so those offers are unchanged). Standing off it
+        // is the same rule as for any object: D = exit(d) + clearance + k·σ, which binds beside the object's own D and
+        // min_standoff_m exactly as those two bind each other (the farthest requirement). Generic, no class named.
+        StandCfg stand = cfg.stand;
+        const float sig = sigma_along(in.pos_cov, d.dir, in.robot_pos_sigma_m);
+        for (const auto& o : in.others)
+        {
+            const float c = std::cos(-o.yaw), s = std::sin(-o.yaw);
+            const float cx = in.centre.x() - o.cx, cy = in.centre.y() - o.cy;
+            const float lx = c * cx - s * cy, ly = s * cx + c * cy;   // the centre, in the support's own axes
+            if (std::abs(lx) > 0.5f * o.w or std::abs(ly) > 0.5f * o.h) continue;
+            const float dx = c * d.dir.x() - s * d.dir.y(), dy = s * d.dir.x() + c * d.dir.y();
+            const float tx = std::abs(dx) > 0.0f ? (0.5f * o.w - std::copysign(lx, dx)) / std::abs(dx) : std::numeric_limits<float>::infinity();
+            const float ty = std::abs(dy) > 0.0f ? (0.5f * o.h - std::copysign(ly, dy)) / std::abs(dy) : std::numeric_limits<float>::infinity();
+            stand.min_standoff_m = std::max(stand.min_standoff_m, std::min(tx, ty) + cfg.stand.clearance_m + cfg.stand.sigma_k * sig);
+        }
+        const Pose p = standpoint(in.centre, in.yaw, in.half_extent, d.dir, in.pos_cov, in.robot_pos_sigma_m, stand);
         // Can the robot BE there: in the room clear of its walls (rc::nbv::is_reachable) and not inside another object, with
         // room to turn (rc::nbv::stands_inside, the same body radius).
         if (fits_in_room(Vec2{p.x, p.y}, *in.room_polygon, cfg.turn_radius_m)

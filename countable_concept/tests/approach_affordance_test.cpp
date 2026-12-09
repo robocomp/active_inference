@@ -15,6 +15,7 @@
 #include <numbers>
 
 #include "../../common/pragmatic_affordance/object_approach_options.h"
+#include "../src/countable_vertical_span.h"
 
 namespace
 {
@@ -167,6 +168,44 @@ int main()
         in.front_yaw.reset();
         const auto o = approach_options(ApproachSides::Fronted, faces, in, cfg);
         CHECK(o.size() == 4 and o.front().name != "front");
+    }
+
+    // (e) OF1: a cup on a table. 0.08 x 0.08 cup at 0.1 m off the centre of a 1.8 x 0.8 table at 0.2 rad (truth != the priors),
+    // robot 2 m off the long side. The cup's own box + clearance would stand INSIDE the table (its footprint is under the
+    // cup): the approach goes to the table's nearest edge instead, the body clearance off it, facing the cup. The view
+    // distance is the cup's own height (H - base = 0.10), not H = 0.85.
+    {
+        const rc::countable::VerticalSpan span{.extent_m = -1.0f, .rests = true, .base_m = 0.75f, .base_var = 1e-4f};
+        CHECK(near(span.height(0.85f), 0.10f, 1e-5f));
+        const float tyaw = 0.2f;
+        const V tdir{std::cos(tyaw), std::sin(tyaw)}, tnorm{-std::sin(tyaw), std::cos(tyaw)};
+        const V tcentre{3.0f, 2.5f};
+        ApproachInputs in;
+        in.known = true;
+        in.centre = tcentre + 0.1f * tdir;
+        in.yaw = tyaw;
+        in.yaw_sigma = 0.02f;
+        in.half_extent = V{0.04f, 0.04f};
+        in.pos_cov = Eigen::Matrix2f::Identity() * 4e-4f;       // 2 cm
+        in.robot_pos_sigma_m = 0.02f;
+        in.robot = tcentre - 2.0f * tnorm;                      // 2 m off the long (-n) side
+        in.room_polygon = kRoom;
+        in.others.push_back(rc::nbv::Obstacle{.cx = tcentre.x(), .cy = tcentre.y(), .w = 1.8f, .h = 0.8f, .yaw = tyaw});
+        rc::pragmatic::approach::FaceFrame faces;
+        const auto o = approach_options(ApproachSides::Frontless, faces, in, cfg);
+        CHECK(not o.empty());
+        if (not o.empty())
+        {
+            const V s{o.front().pose.x, o.front().pose.y};
+            const float along = (s - tcentre).dot(tnorm), lateral = (s - tcentre).dot(tdir);
+            const float sigma = std::sqrt(4e-4f + 4e-4f);
+            CHECK(along < 0.0f and std::abs(along) > 0.4f);                         // on the robot's side, outside the table
+            CHECK(std::abs(std::abs(along) - 0.4f - cfg.stand.clearance_m) < cfg.stand.sigma_k * sigma + 1e-3f);   // the clearance off the edge
+            CHECK(near(lateral, 0.1f, 0.05f));                                      // abreast of the cup
+            CHECK(not rc::nbv::stands_inside(s, in.others, cfg.turn_radius_m));
+            CHECK(near(std::remainder(o.front().pose.yaw - std::atan2(-(s.y() - in.centre.y()), -(s.x() - in.centre.x())), 2 * pi), 0.0f));
+        }
+        for (const auto& x : o) CHECK(not rc::nbv::stands_inside(V{x.pose.x, x.pose.y}, in.others, cfg.turn_radius_m));
     }
 
     std::printf(bad == 0 ? "approach_affordance_test: OK\n" : "approach_affordance_test: %d FAILURES\n", bad);

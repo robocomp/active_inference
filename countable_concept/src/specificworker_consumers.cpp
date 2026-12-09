@@ -70,7 +70,7 @@ void SpecificWorker::step_approach(rc::CountableInstance& inst)
     if (inst.ai2_initialized)
     {
         const auto& b = inst.ai2_belief.state();
-        if (const auto dv = fitter_->best_view_distance(b.w, b.H); dv.has_value()) acfg.stand.min_standoff_m = *dv;
+        if (const auto dv = fitter_->best_view_distance(b.w, inst.ai2_belief.params().span().height(b.H)); dv.has_value()) acfg.stand.min_standoff_m = *dv;
     }
     inst.approach.update(in, acfg);
 }
