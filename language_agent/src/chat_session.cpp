@@ -2731,7 +2731,11 @@ QString ChatSession::do_draw(const QString& tool, const QJsonObject& args)
     const bool live = lv.isBool() ? lv.toBool()
                       : lv.isString() ? lv.toString() == QStringLiteral("true")
                                       : (stock == "camera" or stock == "layout" or stock == "overlay");
-    const QStringList extra = args.value("args").toString().split(' ', Qt::SkipEmptyParts);
+    // show's args, without the drawing's name glued in front ("overlay:refrigerator_26", canvas_commands.h show_args)
+    const QString show_arg = tool == "show" ? q(rc::chat::show_args(stock.toLower().toStdString(),
+                                                                    args.value("args").toString().toStdString()))
+                                            : args.value("args").toString();
+    const QStringList extra = show_arg.split(' ', Qt::SkipEmptyParts);
     const auto fail = [this](const QString& why)
     {
         draw_failed_ = true;
@@ -2741,7 +2745,7 @@ QString ChatSession::do_draw(const QString& tool, const QJsonObject& args)
     {
         // One sensor only when the PERSON named it: qwen3-vl passes 'helios' for "let me see the lidar points" 5/5,
         // whatever the tool description says, and the person then sees half the robot's LiDAR without asking.
-        QString which = args.value("args").toString().trimmed().toLower();
+        QString which = show_arg.trimmed().toLower();
         QString asked;
         for (auto it = history_.rbegin(); it != history_.rend(); ++it)
             if (it->value("role").toString() == "user") { asked = it->value("content").toString().toLower(); break; }
@@ -2750,7 +2754,7 @@ QString ChatSession::do_draw(const QString& tool, const QJsonObject& args)
     }
     if (stock == "model")
     {
-        const QString res = show_model(args.value("args").toString().trimmed().toStdString());
+        const QString res = show_model(show_arg.trimmed().toStdString());
         if (res.startsWith("ERROR")) draw_failed_ = false;   // not a script to fix: the model just reports it
         return res;
     }

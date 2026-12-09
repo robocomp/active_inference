@@ -67,5 +67,16 @@ int main()
     assert(canvas_script_name("  ../../etc/passwd") == "etcpasswd"); ++checks;
     assert(canvas_script_name("---").empty()); ++checks;
 
+    // show's args with the drawing's own name glued in front (gemma4:12b live 12-09: name=overlay,
+    // args="overlay:refrigerator_26", three times in a row): the name is dropped, whatever the separator
+    assert(show_args("overlay", "overlay:refrigerator_26") == "refrigerator_26"); ++checks;
+    assert(show_args("overlay", " Overlay: refrigerator_26 ") == "refrigerator_26"); ++checks;
+    assert(show_args("overlay", "overlay=refrigerator_26") == "refrigerator_26"); ++checks;
+    assert(show_args("model", "model chair_1") == "chair_1"); ++checks;
+    assert(show_args("overlay", "refrigerator_26") == "refrigerator_26"); ++checks;
+    assert(show_args("graph", "graph_node_7") == "graph_node_7"); ++checks;   // a name that merely starts with it
+    assert(show_args("camera", "camera") == ""); ++checks;
+    assert(show_args("camera", "").empty()); ++checks;
+
     std::println("test_canvas: {} checks passed", checks);
 }
