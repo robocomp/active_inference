@@ -231,6 +231,11 @@ std::shared_ptr<DSR::DSRViewer> GenericWorker::setupViewer(std::shared_ptr<DSR::
                 window->restoreState(state, kWindowStateVersion);
 
             settings.endGroup();
+
+            // [Agent] start_minimized: restoreGeometry/restoreState bring back the saved window STATE,
+            // so minimise explicitly. Missing key = unchanged behaviour.
+            if (configLoader.exists("Agent.start_minimized") and configLoader.get<bool>("Agent.start_minimized"))
+                window->showMinimized();
         }
     }
 

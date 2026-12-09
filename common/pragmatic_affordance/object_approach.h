@@ -31,43 +31,17 @@
 #include <vector>
 
 #include "object_approach_geometry.h"
+#include "object_approach_options.h"
 #include "pragmatic_affordance.h"
 
 namespace rc::pragmatic
 {
 
-struct ApproachInputs
-{
-    bool known = false;                    ///< a fitted pose this cycle AND a robot pose
-    Eigen::Vector2f centre{0, 0};          ///< object centre, room frame
-    float yaw = 0.0f;                      ///< the footprint's orientation, room frame
-    float yaw_sigma = 0.0f;                ///< its σ: keeps face names from flipping near 45°
-    Eigen::Vector2f half_extent{0, 0};     ///< footprint half sizes along the object's own x, y
-    std::optional<float> front_yaw{};      ///< the object's front, room frame; nullopt = none, or not known yet
-    Eigen::Matrix2f pos_cov = Eigen::Matrix2f::Zero();   ///< object position Σ, room frame
-    Eigen::Vector2f robot{0, 0};           ///< robot, room frame
-    float robot_pos_sigma_m = 0.0f;
-    std::optional<std::vector<Eigen::Vector2f>> room_polygon{};   ///< nullopt = unknown → the offer holds
-};
-
-struct ApproachCfg
-{
-    approach::StandCfg stand{};   ///< clearance (half the body diagonal; a person's social distance) and k
-    float turn_radius_m = 0.398f; ///< an option's standpoint must be this far from every wall: half the body diagonal
-    float value = 0.3f;           ///< what the consumer ranks on before the robot arrives
-    float arrival_m = 0.25f;      ///< the controller's goal_threshold (trajectory_controller), where value halves
-};
-
 class ObjectApproach
 {
 public:
-    enum class Sides : std::uint8_t { Fronted, Frontless, DefaultOnly };
-
-    struct Option
-    {
-        std::string    name;
-        approach::Pose pose;
-    };
+    using Sides  = ApproachSides;
+    using Option = ApproachOption;
     struct Completion
     {
         std::string             option;    ///< the side the consumer had claimed ("" = it named none: the default)

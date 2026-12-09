@@ -117,8 +117,7 @@ struct SessionConfig
     std::string skills_dir = "etc/skills";   ///< *.md skills the model reads on demand (use_skill); missing ⇒ none
     GateLimits limits;                 ///< move_relative ranges
     double default_step_m = 0.3;       ///< "advance a bit"
-    double robot_radius_m = 0.35;      ///< approach_object: half the body width (0.70 m)
-    double approach_clearance_m = 0.30;   ///< approach_object: free space kept between the body and the object
+    double robot_radius_m = 0.35;      ///< the robot disc on the side canvas: half the body width (0.70 m)
     int objects_nearest = 6;
     /// Going to a remembered object in the robot's room: after turning to it, how long to wait for the tracker to see it
     /// again before the approach (remembered_goto.h view_steps). ★ A fixed time until `wait until=seen(NODE)` exists.

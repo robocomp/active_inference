@@ -1,0 +1,1 @@
+9 entries: {'bed': 1, 'chair': 2, 'hood': 1, 'nightstand': 2, 'refrigerator': 1, 'table': 1, 'toilet': 1}

@@ -59,19 +59,32 @@ struct GaussAgg
     // (w_i * l_i), so no frame overwrites another and no later frame re-prices an earlier one. mu0/mu1/s2 are unused then.
     bool framed = false; double sum_lg = 0;
 };
-/// ONE-MODEL (final review 2): the term a legacy (pre-flag, VL1-VL3) geometry aggregate stands for under the CURRENT geometry model:
-/// present = mu0 + mu1_sd * s (s = sqrt(s2) of the aggregate), the legacy mean-of-statistic score, clamped one-sided like the legacy branch when
-/// geometry may not refute. The old aggregate scored `mu1 = mu0 + 2 s` of ITS last frame and divided by s2: re-priced by 1/s, which is where a tiny
-/// s2 gave +-3e4 nats. With mu1_sd = 0 (a fitted "this channel carries no information") the term is exactly 0. Returns the SUM the framed form keeps
-/// (term * n: recompute divides it by n).
-[[nodiscard]] inline double rescored_legacy_geometry(const GaussAgg& g, float mu1_sd, bool geometry_may_refute)
+/// The Student-t frame term (add_geometry_t): l = −(ν+1)/2 [ln(1 + z1²/ν) − ln(1 + z0²/ν)], z0 = (x − mu0)/s, z1 = z0 − mu1_sd, ν = k − 1.
+/// Bounded in x (|l| ≤ sup_z |l|, finite for every finite ν): s is ESTIMATED from the frame's k control contours, so a frame cannot carry
+/// the unbounded evidence a Gaussian of known s would give it. 0 for mu1_sd = 0 ("no information") or a non-finite result.
+[[nodiscard]] inline double geometry_t_term(double x, double mu0, double s2, double mu1_sd, double nu)
+{
+    if (not (mu1_sd > 0.0 and nu > 0.0 and s2 > 0.0)) return 0.0;
+    const double z0 = (x - mu0) / std::sqrt(s2), z1 = z0 - mu1_sd;
+    const double l = -0.5 * (nu + 1.0) * (std::log1p(z1 * z1 / nu) - std::log1p(z0 * z0 / nu));
+    return std::isfinite(l) ? l : 0.0;
+}
+/// ★DR2 (dr1acc_01/02/04: door_2 killed by −150..−184 nats in ONE geometry cycle): the term a LEGACY geometry aggregate stands for. The
+/// legacy view term scored the view's mean x̄ with its LAST frame's controls as if s were known — w̄((x̄−mu0)² − (x̄−mu1)²)/2s² — so a
+/// frame whose 2-3 controls happened to agree (store1 r2_door_2 view 4: s 0.0185) priced the whole view at +169, and the next frame,
+/// with its own controls (s 0.154), re-priced it to +19. The aggregate keeps neither its frames nor their k: it is re-read as ONE
+/// frame at its mean under the least-informative predictive consistent with it (k = 2 controls, ν = 1: Cauchy), weighted by its mean
+/// weight; mu1_sd is the current model's (one-model) or the one it was written under, (mu1 − mu0)/s. Clamped one-sided like the legacy
+/// branch when geometry may not refute. Returns the SUM the framed form keeps (term * n: recompute divides by n).
+[[nodiscard]] inline double rescored_legacy_geometry(const GaussAgg& g, std::optional<float> mu1_sd, bool geometry_may_refute)
 {
     if (not (g.n > 0 and g.sum_w > 0 and g.s2 > 0.f)) return 0.0;
-    const float mu1 = g.mu0 + mu1_sd * std::sqrt(g.s2);
-    const float xb = float(g.sum_x / g.sum_w), wb = float(g.sum_w / g.n);
-    float lg = wb * ((xb - g.mu0) * (xb - g.mu0) - (xb - mu1) * (xb - mu1)) / (2.f * g.s2);
-    if (not geometry_may_refute) lg = std::max(0.f, lg);
-    return std::isfinite(lg) ? double(lg) * g.n : 0.0;
+    const double s = std::sqrt(double(g.s2));
+    const double d = mu1_sd.has_value() ? double(*mu1_sd) : (double(g.mu1) - g.mu0) / s;
+    const double xb = g.sum_x / g.sum_w, wb = g.sum_w / g.n;
+    double lg = wb * geometry_t_term(xb, g.mu0, g.s2, d, 1.0);
+    if (not geometry_may_refute) lg = std::max(0.0, lg);
+    return std::isfinite(lg) ? lg * g.n : 0.0;
 }
 /// The fit-support channel's per-view aggregate: the weighted mean of x over the view's frames, scored once (support_llr); the
 /// model it was scored with travels with it (as geo's mu0/mu1/s2 do), so a restored ledger recomputes without the table.
@@ -133,16 +146,10 @@ public:
         auto& g = views_[v].geo;
         if (not g.framed)
         {   // a view that held an old-style aggregate: re-scored under the CURRENT geometry model (rescored_legacy_geometry), never with the mu1 = mu0 + 2 s it was written under
-            g.sum_lg = rescored_legacy_geometry(g, mu1_sd, may_refute);
+            g.sum_lg = rescored_legacy_geometry(g, std::optional<float>(mu1_sd), may_refute);
             g.framed = true;
         }
-        double l = 0.0;
-        if (mu1_sd > 0.f and k >= 2)
-        {
-            const double nu = k - 1, z0 = (double(x) - mu0) / std::sqrt(double(s2)), z1 = z0 - mu1_sd;
-            l = -0.5 * (nu + 1.0) * (std::log1p(z1 * z1 / nu) - std::log1p(z0 * z0 / nu));
-            if (not std::isfinite(l)) l = 0.0;
-        }
+        const double l = k >= 2 ? geometry_t_term(x, mu0, s2, mu1_sd, double(k - 1)) : 0.0;
         g.n += 1; g.sum_x += double(w) * x; g.sum_w += w; g.sum_lg += double(w) * l;
     }
     /// One geometry frame: statistic x with weight w; hypotheses N(mu0,s2) (absent) vs N(mu1,s2) (present).
@@ -198,8 +205,8 @@ public:
         if (w.lid.n > 0) l += float(w.lid.sum / w.lid.n);   // the LiDAR opening: the mean of the view's sweeps, one trial per view
         const auto& g = w.geo;
         if (g.framed)
-        {
-            if (g.n > 0) l += float(g.sum_lg / g.n);
+        {   // geometry_one_sided: the legacy (flag-off) channel with GeometryMayRefute false can only push L up — on the VIEW's term, as before
+            if (g.n > 0) l += geometry_one_sided ? std::max(0.f, float(g.sum_lg / g.n)) : float(g.sum_lg / g.n);
         }
         else if (g.sum_w > 0 and g.n > 0 and g.s2 > 0.f)
         {
@@ -230,6 +237,9 @@ public:
     /// Set by the owner from cfg.exist_one_model; also passed through parse(). False = today's hits-only ricoh.
     bool ricoh_counts_misses = false;
     bool beta_hit_fraction = false;   // one-model: a view's mean frame term counts n/(n + 1), one neutral pseudo-frame (set by observe_place; not persisted)
+    /// DR2: the flag-off geometry channel with GeometryMayRefute false: a framed view's term is clamped at 0 (spec §8.5, the legacy rule). Set by the
+    /// owner (observe_place) and by parse() (flag-off, may not refute). One-model geometry is two-sided: false there.
+    bool geometry_one_sided = false;
 
     /// Every channel's sum: what the per-channel dl's of the trace are differences of. The belief does NOT add this (place_belief.h).
     [[nodiscard]] float sum() const { float s = 0.f; for (const auto& v : views_) s += v.llr; return s; }
@@ -245,7 +255,9 @@ public:
     {
         const bool lidar = std::ranges::any_of(views_, [](const View& v) { return v.lid.n > 0; });
         const bool framed = lidar or std::ranges::any_of(views_, [](const View& v) { return v.geo.framed; });
-        std::string s = std::format("VL{} {}", lidar ? 5 : framed ? 4 : 3, views_.size());   // VL4 only when a view holds one-model geometry: flag-off output is unchanged
+        // VL4/VL5: a flag-on ledger (framed geometry, Ricoh counting misses, LiDAR). DR2: VL6 = a FLAG-OFF ledger with framed geometry
+        // (hits-only Ricoh, no LiDAR) — VL3's fields + the framed pair, readable by both.
+        std::string s = std::format("VL{} {}", lidar ? 5 : framed ? (ricoh_counts_misses ? 4 : 6) : 3, views_.size());
         for (const auto& v : views_)
         {
             s += std::format(" {} {} {} {} {}", v.key.bearing, v.key.range, v.key.visit, v.actuation_llr, v.llr);
@@ -282,13 +294,15 @@ public:
             return r.ec == std::errc{} and r.ptr == t.data() + t.size();
         };
         const auto version = tok();
-        const bool vl1 = version == "VL1", vl5 = version == "VL5", vl4 = version == "VL4" or vl5, vl3 = version == "VL3" or vl4;
+        const bool vl1 = version == "VL1", vl5 = version == "VL5", vl4 = version == "VL4" or vl5, vl6 = version == "VL6",
+                   vl3 = version == "VL3" or vl4 or vl6, framed_fields = vl4 or vl6;
         if (not vl1 and not vl3 and version != "VL2") return std::nullopt;
         if (vl4 and not one_model_mu1_sd.has_value() and not ricoh_counts_misses) return ViewLedger{};   // written by a flag-on run, read by a flag-off one: empty (see above)
         std::size_t n = 0;
         if (not num(n)) return std::nullopt;
         ViewLedger L;
         L.ricoh_counts_misses = ricoh_counts_misses;
+        L.geometry_one_sided = not one_model_mu1_sd.has_value() and not geometry_may_refute;
         for (std::size_t i = 0; i < n; ++i)
         {
             View v; bool ok = num(v.key.bearing) and num(v.key.range) and num(v.key.visit)
@@ -301,7 +315,7 @@ public:
                      and num(v.sup.m.present_outlier) and num(v.sup.m.absent_a) and num(v.sup.m.absent_b) and num(v.sup.m.absent_outlier);
             if (vl3) ok = ok and num(v.sup.sum_q);
             else     v.sup.sum_q = v.sup.n;    // before the overlap existed every frame counted in full: q = 1
-            if (vl4) { int fr = 0; ok = ok and num(fr) and num(v.geo.sum_lg); v.geo.framed = fr != 0; }
+            if (framed_fields) { int fr = 0; ok = ok and num(fr) and num(v.geo.sum_lg); v.geo.framed = fr != 0; }
             if (vl5) ok = ok and num(v.lid.n) and num(v.lid.sum) and std::isfinite(v.lid.n) and std::isfinite(v.lid.sum) and v.lid.n >= 0;
             if (not ok) return std::nullopt;
             const auto fin = [](float x) { return std::isfinite(x); };
@@ -313,9 +327,10 @@ public:
                 ok = ok and fin(a.hit_c) and std::isfinite(a.n) and std::isfinite(a.sum_q) and std::isfinite(a.sum_hit_w) and std::isfinite(a.sum_f);
             if (not ok) return std::nullopt;
             v.llr = 0.f;
-            if (one_model_mu1_sd.has_value() and not v.geo.framed and v.geo.n > 0)
-            {   // a pre-flag aggregate under the flag: re-scored with the current model, and from now on a framed view
-                v.geo.sum_lg = rescored_legacy_geometry(v.geo, *one_model_mu1_sd, geometry_may_refute);
+            if (not v.geo.framed and v.geo.n > 0)
+            {   // DR2: a legacy aggregate, flag on or off, is re-read under the frame predictive (rescored_legacy_geometry) and is from now on
+                // a framed view: no later frame re-prices it.
+                v.geo.sum_lg = rescored_legacy_geometry(v.geo, one_model_mu1_sd, geometry_may_refute);
                 v.geo.framed = true;
             }
             L.views_.push_back(v);

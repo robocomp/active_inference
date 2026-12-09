@@ -5,6 +5,7 @@
  * posted on chat_intention ONLY after their yes; ltom_agent records it and answers on human_1. Nothing here stores.
  */
 
+#include <charconv>
 #include <cstdint>
 #include <format>
 #include <optional>
@@ -13,6 +14,7 @@
 
 #include "object_facts.h"
 #include "human_refs.h"
+#include "name_norm.h"
 
 namespace rc::chat
 {
@@ -52,6 +54,8 @@ inline std::string claim_readback(const HumanClaim& c, const std::string& what)
     if (c.kind == "name") return std::format("Your name is {}?", c.value);
     if (c.kind == "forget") return std::format("Forget that {}?", what);
     if (c.kind == "disowns") return std::format("{}, is NOT yours?", what);
+    if (c.kind == "names" or c.kind == "names_room")
+        return c.value.empty() ? std::format("Forget the name of {}?", what) : std::format("Call {}, \"{}\"?", what, c.value);
     return std::format("{}, is yours?", what);
 }
 
@@ -60,6 +64,9 @@ inline std::string claim_recorded_words(const HumanClaim& c, const std::string& 
 {
     if (c.kind == "name") return std::format("I will remember that your name is {}.", c.value);
     if (c.kind == "forget") return std::format("I have forgotten that {}.", object_name);
+    if (c.kind == "names" or c.kind == "names_room")
+        return c.value.empty() ? std::format("I have forgotten the name of {}.", object_name)
+                               : std::format("I will call {} \"{}\".", object_name, c.value);
     if (c.kind == "moved")   // changed object: object_name = the remembered object asked about
     {
         if (c.value.starts_with("yes:")) return std::format("Thank you. I will remember that you moved {}.", object_name);
@@ -103,7 +110,7 @@ inline std::vector<ClaimCandidate> claim_candidates(const std::string& kind, std
     };
     std::vector<ClaimCandidate> out;
     const auto cls = my_class(object);
-    if (cls.has_value() and kind == "disowns")
+    if (cls.has_value() and (kind == "disowns" or kind == "names"))   // "call my chair …": the one they own
     {
         for (const auto& c : my_candidates(*cls, h, live, remembered))
             if (auto d = describe(c.uid, c.live)) out.push_back(*d);
@@ -130,6 +137,73 @@ inline std::vector<ClaimCandidate> claim_candidates(const std::string& kind, std
     for (const auto& c : that_candidates(pool, recent_names, last_target, half_fov_deg))
         if (auto d = describe(c.uid, true)) out.push_back(*d);
     return out;
+}
+
+// ── Given names (2026-12-08): names the person gave to objects (by uid) and rooms (by room node name), kept by LTOM ──
+
+/// The room key of "room_2" (2); nullopt for anything else. LTOM keys a room's name by it.
+inline std::optional<std::uint64_t> room_key(std::string_view room)
+{
+    if (not room.starts_with("room_") or room.size() == 5) return std::nullopt;
+    std::uint64_t k = 0;
+    const auto [p, ec] = std::from_chars(room.data() + 5, room.data() + room.size(), k);
+    if (ec != std::errc{} or p != room.data() + room.size()) return std::nullopt;
+    return k;
+}
+
+/// The internal name of an object's uid: the live object that has it, else the remembered one; "" when neither.
+inline std::string name_of_uid(std::uint64_t uid, const std::vector<ObjectFact>& live, const std::vector<RememberedObject>& rem)
+{
+    if (const auto f = std::ranges::find(live, uid, &ObjectFact::uid); f != live.end()) return f->name;
+    if (const auto r = std::ranges::find(rem, uid, &RememberedObject::uid); r != rem.end()) return r->name;
+    return {};
+}
+
+/// What a name the person gave stands for: a room node name, or an object's internal name (live first, by uid).
+/// nullopt when the words are no given name. Compared with norm_name (case, articles, spaces), never translated.
+inline std::optional<std::string> resolve_given(std::string_view words, const HumanFacts& h, const std::vector<ObjectFact>& live,
+                                                const std::vector<RememberedObject>& rem)
+{
+    const std::string w = norm_name(words);
+    if (w.empty()) return std::nullopt;
+    for (const auto& [room, v] : h.room_names)
+        if (norm_name(v) == w) return room;
+    for (const auto& [uid, v] : h.object_names)
+        if (norm_name(v) == w)
+            if (std::string n = name_of_uid(uid, live, rem); not n.empty()) return n;
+    return std::nullopt;
+}
+
+/// Who already has this name (room: `room` true, id = room key; object: id = uid): its internal name, or nullopt when
+/// the name is free or already this one's. Rooms and objects are separate name spaces.
+inline std::optional<std::string> name_holder(const HumanFacts& h, bool room, std::uint64_t id, std::string_view name,
+                                              const std::vector<ObjectFact>& live, const std::vector<RememberedObject>& rem)
+{
+    const std::string w = norm_name(name);
+    if (room)
+    {
+        for (const auto& [r, v] : h.room_names)
+            if (norm_name(v) == w and room_key(r) != std::optional<std::uint64_t>(id)) return r;
+        return std::nullopt;
+    }
+    for (const auto& [uid, v] : h.object_names)
+        if (norm_name(v) == w and uid != id)
+        {
+            const std::string n = name_of_uid(uid, live, rem);
+            return n.empty() ? std::string("an object I no longer remember") : n;
+        }
+    return std::nullopt;
+}
+
+/// The STATE line: 'names the person gave: room_2 = "kitchen"; chair_34 = "reading chair"'. "" when there are none.
+inline std::string names_line(const HumanFacts& h, const std::vector<ObjectFact>& live, const std::vector<RememberedObject>& rem)
+{
+    std::string items;
+    for (const auto& [room, v] : h.room_names) items += std::format("{}{} = \"{}\"", items.empty() ? "" : "; ", room, v);
+    for (const auto& [uid, v] : h.object_names)
+        if (const std::string n = name_of_uid(uid, live, rem); not n.empty())
+            items += std::format("{}{} = \"{}\"", items.empty() ? "" : "; ", n, v);
+    return items.empty() ? std::string{} : "names the person gave: " + items;
 }
 
 /// One claim per model round: a second human_claim in the same turn would replace the first card unseen (review I3).

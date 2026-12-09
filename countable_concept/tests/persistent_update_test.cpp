@@ -300,6 +300,24 @@ static void damped_large_lambda_freezes_theta()
     CHECK((d.delta.tail<2>() - db).norm() < 1e-6);
 }
 
+// TB1 round 2: a θ component the data's GN curvature does not see (W_ii = 0) but the prior pulls (x̃_i ≠ x̄_i) is damped too
+// (Marquardt scaling by W_ii + 1/P̄_ii): λ → ∞ shrinks its step to 0. Scaled by W_ii alone it kept the full prior pull x̄ − x̃ at
+// every λ, so a step the energy rejected could never be shortened.
+static void damped_unseen_component_shrinks()
+{
+    Damped2 f;
+    for (auto& c : f.ch) { c.info.I(1, 1) = 0.0; c.info.I(0, 1) = c.info.I(1, 0) = 0.0; c.info.g(1) = 0.0; }
+    const auto sp = std::span<const pu::Channel<2, 2>>(f.ch);
+    Eigen::Matrix<double, 4, 4> W; Eigen::Matrix<double, 4, 1> G;
+    pu::detail::information<2, 2>(sp, f.none, W, G);
+    CHECK(W(1, 1) == 0.0 and f.xt(1) != f.xb(1));
+    const double d_small = pu::joint_step_damped<2, 2>(f.xt, f.xb, f.Pbar, sp, f.none, 1e-3).delta(1);
+    const double d_big   = pu::joint_step_damped<2, 2>(f.xt, f.xb, f.Pbar, sp, f.none, 1e8).delta(1);
+    CHECK(std::abs(d_small) > 0.04);          // ≈ the prior pull 0.05 at small λ
+    CHECK(std::abs(d_big) < 1e-8);
+    std::printf("  damped_unseen_component_shrinks: d at lambda 1e-3 %+.4f, at 1e8 %+.2e\n", d_small, d_big);
+}
+
 // damp_latents (spec 7c.8, Task 19): M = diag W over θ AND b. λ → ∞ freezes the WHOLE step (with θ-only damping the latents'
 // undamped step survives, damped_large_lambda_freezes_theta); λ = 0 is the joint step; a zero-variance latent keeps δ = 0;
 // the prior-energy identity x_new − x̄ = P̄y holds.
@@ -435,6 +453,7 @@ int main()
     damped_zero_variance_latent();
     damped_large_lambda_freezes_theta();
     damped_latents();
+    damped_unseen_component_shrinks();
     prior_energy_identity();
     rho1_n_sweeps_equal_one_with_n_id();
     shared_latent_position_information();

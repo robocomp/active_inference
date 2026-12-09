@@ -269,6 +269,34 @@
         "name": "imu",
         "type": "imu"
       },
+      "270": {
+        "attribute": {
+          "color": {
+            "type": 0,
+            "value": "Gold"
+          },
+          "level": {
+            "type": 1,
+            "value": 3
+          },
+          "parent": {
+            "type": 7,
+            "value": "250"
+          },
+          "pos_x": {
+            "type": 2,
+            "value": 60.0
+          },
+          "pos_y": {
+            "type": 2,
+            "value": 200.0
+          }
+        },
+        "id": "270",
+        "links": [],
+        "name": "battery",
+        "type": "battery"
+      },
       "250": {
         "attribute": {
           "color": {
@@ -347,6 +375,29 @@
                   0,
                   0,
                   0
+                ]
+              }
+            },
+            "src": "250"
+          },
+          {
+            "dst": "270",
+            "label": "RT",
+            "linkAttribute": {
+              "rt_rotation_euler_xyz": {
+                "type": 3,
+                "value": [
+                  0,
+                  0,
+                  0
+                ]
+              },
+              "rt_translation": {
+                "type": 3,
+                "value": [
+                  0,
+                  0,
+                  0.15
                 ]
               }
             },

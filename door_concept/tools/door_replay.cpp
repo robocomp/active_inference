@@ -58,6 +58,8 @@
 #include <map>
 #include <set>
 #include <print>
+#include <numbers>
+#include <regex>
 #include <sstream>
 #include <iostream>
 #include <string>
@@ -68,6 +70,7 @@
 #include "../src/core/door_core.h"
 #include "../src/door_config_fields.h"
 #include "../src/door_config_retired.h"   // the agent refuses these keys; the replay says so (see main)
+#include "../src/door_permanence.h"       // DU1: the door permanence hyperprior, as the agent loads it
 #include "../src/door_identity_table.h"
 #include "../src/door_dof.h"            // the live consumers' DOF table (dashboard, NBV adequacy)
 #include "../src/door_approach_pose.h"  // Task E: the approach offer's price (--look)
@@ -209,11 +212,35 @@ public:
         {
             if (d.kind == static_cast<std::uint16_t>(K::RoomSwitch) and d.door_id != room_)
             {
+                from_room_ = room_;
                 room_ = d.door_id;
                 polygon_.clear();   // release_room: fitter_->set_room_geometry({}, {})
                 if (mirror_) make_entry_mirror();
             }
         });
+        // --room-from-tape (PF3): a tape recorded WITHOUT the decision log has no RoomSwitch rows. Follow the room the way
+        // step_room_following does from the recorded inputs: exactly one `current` edge to a room switches to it; with none,
+        // the first resolution takes rc::room::current_room. A switch releases the old room's doors (their fit stops; live
+        // they are HELD as graph nodes, not fitted) — the --mirror stand-in still applies.
+        if (room_from_tape_)
+        {
+            std::optional<std::uint64_t> to;
+            if (in.rooms.n_current_edges == 1 and in.rooms.current_edge_room.has_value()) to = in.rooms.current_edge_room;
+            else if (in.rooms.n_current_edges == 0 and room_ == 0) to = in.rooms.graph_current_room;
+            if (to.has_value() and *to != room_)
+            {
+                const bool had = room_ != 0;
+                from_room_ = room_;
+                room_ = *to;
+                polygon_.clear();
+                if (had)
+                {
+                    if (mirror_) make_entry_mirror();
+                    else live_.clear();
+                    ++room_switches_;
+                }
+            }
+        }
         // refresh_room_geometry: the room's delimiting polygon, latched while it has ≥ 3 vertices.
         if (room_ != 0)
             for (const auto& r : in.rooms.rooms)
@@ -222,7 +249,19 @@ public:
                     room_name_ = r.name;
                     if (r.polygon.size() >= 3) polygon_ = r.polygon;
                 }
+        apply_restores();
+        if (in.robot.room_T_body.has_value())
+        {
+            const auto& B = *in.robot.room_T_body;
+            Eigen::Matrix3f T = Eigen::Matrix3f::Identity();
+            const float a = float(std::atan2(B(1, 0), B(0, 0)));
+            T(0, 0) = std::cos(a); T(0, 1) = -std::sin(a); T(1, 0) = std::sin(a); T(1, 1) = std::cos(a);
+            T(0, 2) = float(B(0, 3)); T(1, 2) = float(B(1, 3));
+            prev_body_ = T;   // the robot in the room it was in at THIS cycle (the next switch's "before")
+        }
     }
+    std::optional<Eigen::Matrix3f> prev_body_;
+    std::uint64_t from_room_ = 0;
 
     // ★--mirror: the live agent, on a room switch, releases the old room's doors and creates an ENTRY MIRROR of the crossed
     // door in the new room (create_entry_mirror: the same door, pose (0, 0.02) yaw π in the new room frame, the source's
@@ -245,7 +284,50 @@ public:
         const auto m = old.model.state();
         live_.clear();
         rc::DoorState s;
-        s.cx = 0.0f; s.cy = 0.02f; s.yaw = -3.14159265f;
+        // DU1 round 3: THE LIVE PLACEMENT (step_entry_mirrors -> create_entry_mirror: get_transformation_matrix(new room, old face),
+        // the old face carried into the new room's frame through the graph). T_new<-door = (root<-new)^-1 · root<-old · old<-door,
+        // the door frame = the source's published aperture pose, the room frames = the tape's root_T_room. (Until DU1 round 3 every
+        // mirror was put at (0, 0.02, π), right only for a room whose frame is born at the door it was entered through; a REVISITED
+        // room got its mirror at its origin.)
+        {
+            const auto pose2 = [](float x, float y, float a) { Eigen::Matrix3f T = Eigen::Matrix3f::Identity();
+                T(0, 0) = std::cos(a); T(0, 1) = -std::sin(a); T(1, 0) = std::sin(a); T(1, 1) = std::cos(a); T(0, 2) = x; T(1, 2) = y; return T; };
+            const auto planar = [&](const auto& M) { return pose2(float(M(0, 3)), float(M(1, 3)), float(std::atan2(M(1, 0), M(0, 0)))); };
+            std::optional<Eigen::Matrix3f> root_T_old, root_T_new;
+            for (const auto& r : in_->rooms.rooms)
+            {
+                if (r.id == from_room_ and r.root_T_room.has_value()) root_T_old = planar(*r.root_T_room);
+                if (r.id == room_ and r.root_T_room.has_value()) root_T_new = planar(*r.root_T_room);
+            }
+            if (std::getenv("MIRROR_DEBUG"))
+                for (const auto& r : in_->rooms.rooms)
+                    std::println("MIRROR-DEBUG cycle {} room {} '{}' from={} to={} root_T_room {}", cycle_, r.id, r.name, r.id == from_room_,
+                                 r.id == room_, r.root_T_room.has_value() ? std::format("({:.2f},{:.2f},{:.1f})", (*r.root_T_room)(0, 3),
+                                 (*r.root_T_room)(1, 3), std::atan2((*r.root_T_room)(1, 0), (*r.root_T_room)(0, 0)) * 57.3) : std::string("none"));
+            if (std::getenv("MIRROR_DEBUG") and root_T_old and root_T_new)
+            {
+                const Eigen::Matrix3f D = pose2(m.ap_cx, m.ap_cy, m.ap_yaw);
+                const Eigen::Matrix3f A1 = root_T_new->inverse() * *root_T_old * D, A2 = *root_T_new * root_T_old->inverse() * D;
+                std::println("MIRROR-DEBUG door ap ({:.2f},{:.2f},{:.1f}) A1 ({:.2f},{:.2f},{:.1f}) A2 ({:.2f},{:.2f},{:.1f})", m.ap_cx, m.ap_cy, m.ap_yaw*57.3,
+                             A1(0,2), A1(1,2), std::atan2(A1(1,0),A1(0,0))*57.3, A2(0,2), A2(1,2), std::atan2(A2(1,0),A2(0,0))*57.3);
+            }
+            // ⚑ DU1 round 3: OPT-IN (env DU1_MIRROR_COMPOSE) — on pf2diag_01 the composition does NOT reproduce (0, 0.02, π) at 586 /
+            //   1009 (MIRROR-POSE line): the replay's source ("the live door nearest the robot") is not the crossed door there
+            //   (at 586 it picks door_21 4.8 m away; DOOR_0 is not a live instance of the replay). Until the source is the crossed
+            //   face, the composed pose is wrong and the old constant stays the default.
+            if (std::getenv("DU1_MIRROR_COMPOSE") and root_T_old.has_value() and root_T_new.has_value())
+            {
+                const Eigen::Matrix3f T = root_T_new->inverse() * *root_T_old * pose2(m.ap_cx, m.ap_cy, m.ap_yaw);
+                s.cx = T(0, 2); s.cy = T(1, 2); s.yaw = std::atan2(T(1, 0), T(0, 0));
+            }
+            else { s.cx = 0.0f; s.cy = 0.02f; s.yaw = -3.14159265f;
+                   std::println("MIRROR-POSE cycle {}: a room frame is missing on the tape — the (0, 0.02, π) stand-in", cycle_); }
+            // the check the stand-in must pass where the old constant was right (rooms born at the door entered through)
+            const float dyaw = std::remainder(s.yaw - 3.14159265f, 2.0f * 3.14159265f);
+            std::println("MIRROR-POSE cycle {} composed ({:.3f},{:.3f}, yaw {:.1f} deg); vs the born-at-door frame (0,0.02,180): "
+                         "{:.3f} m, {:.1f} deg", cycle_, s.cx, s.cy, s.yaw * 57.2958f,
+                         std::hypot(s.cx, s.cy - 0.02f), dyaw * 57.2958f);
+        }
         s.w = m.w; s.thickness = m.thickness; s.h = m.h;
         rc::DoorFitState f;
         const std::uint64_t id = 0xFFE0'0000'0000'0000ull + (++synthetic_);
@@ -264,6 +346,9 @@ public:
             const Eigen::Vector2f hinge_local = Rs.transpose() * (old.leaf_pose.hinge_xy - os);
             const Eigen::Vector2f open_local  = Rs.transpose() * (old.leaf.swing * old.aperture.across_u());
             f.leaf_side_hint = std::make_pair(Eigen::Vector2f(Rn * hinge_local + on), Eigen::Vector2f(Rn * open_local));
+            // the swing, FRAME-FREE, as live since 11-01 (specificworker.cpp em.swing_into_source → leaf_swing_hint): the room
+            // entered is on the other side of the same opening
+            f.leaf_swing_hint = -(old.leaf.swing >= 0.0f ? 1.0f : -1.0f);
         }
         f.phi_est = old.phi_est; f.phi_sigma = old.phi_sigma; f.hinge_llr = old.hinge_llr; f.swing_llr = old.swing_llr;
         f.phi_curve = old.phi_curve; f.matched_frames = old.matched_frames; f.phi_from_command = false;
@@ -287,7 +372,7 @@ public:
         f.belief.crossing = rc::door::crossing_logodds(cfg_.exist_cross_passable_prior, cfg_.exist_cross_leak);
         f.belief.crossed = f.belief.crossing > 0.f;   // as carried_belief does live: the crossing is proof
         live_.insert_or_assign(id, std::move(f));
-        std::println("MIRROR cycle {} '{}' source w {:.3f} -> mirror at (0,0.02) in the new room; robot {:.2f} {:.2f}", cycle_, old.node_name, m.w, rb.x(), rb.y());
+        std::println("MIRROR cycle {} '{}' source w {:.3f} -> mirror at ({:.2f},{:.2f}) in the new room; robot {:.2f} {:.2f}", cycle_, old.node_name, m.w, s.cx, s.cy, rb.x(), rb.y());
     }
 
     // ── after the core's step: what the old code did after run_instance_tracker (remember_door's identity upserts) ──
@@ -401,6 +486,78 @@ public:
     }
 
     void set_fit(DoorFit* f) { fit_ = f; }
+    bool room_from_tape_ = false;
+    // --restores LOG (PF3): the live run's restores from ltsm notes are not on the tape (graph attributes). Stand-in: each
+    // "[restore] 'door_N' RESTORED in remembered 'room_R' at (x,y) yaw=.. w=.. h=.." line of the live log, in log order, is
+    // re-made when the replay ENTERS room_R (its polygon latched): the same node pose and size, the remembered leaf angle
+    // the next line reports; the fit is lazy-initialised from the first mask frame as a newborn's. For timing, not bit-equality.
+    struct RestoreStandIn { std::string room, name; rc::DoorState s; std::optional<float> phi, phi_sd; bool used = false; };
+    std::vector<RestoreStandIn> restores_;
+    std::uint64_t restored_entry_room_ = 0;
+    int restored_ = 0;
+    void load_restores(const std::string& path)
+    {
+        std::ifstream f(path);
+        // A logged number: sign, digits, point, and an exponent if std::format chose one.
+        const std::string N = R"(([-+]?[0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?))";
+        const std::regex re(R"(\[restore\] '([^']+)' RESTORED in remembered '([^']+)' at \()" + N + "," + N + R"(\) yaw=)" + N + " w=" + N + " h=" + N);
+        const std::regex leaf(R"(\[restore\] '([^']+)' leaf phi .* -> )" + N + " deg σ " + N + " now");
+        const auto num = [](const std::string& t)   // from_chars takes no leading '+'
+        { const std::size_t b = (not t.empty() and t[0] == '+') ? 1 : 0; float v = 0; std::from_chars(t.data() + b, t.data() + t.size(), v); return v; };
+        constexpr float kRadPerDeg = std::numbers::pi_v<float> / 180.0f;
+        std::map<std::string, std::pair<float, float>> pending_leaf;
+        for (std::string line; std::getline(f, line);)
+        {
+            std::smatch m;
+            if (std::regex_search(line, m, leaf)) pending_leaf[m[1]] = {num(m[2]) * kRadPerDeg, num(m[3]) * kRadPerDeg};
+            else if (std::regex_search(line, m, re))
+            {
+                RestoreStandIn r;
+                r.name = m[1]; r.room = m[2];
+                r.s.cx = r.s.ap_cx = num(m[3]); r.s.cy = r.s.ap_cy = num(m[4]); r.s.yaw = r.s.ap_yaw = num(m[5]);
+                r.s.w = num(m[6]); r.s.h = num(m[7]); r.s.thickness = cfg_.door_thickness_m;
+                if (const auto it = pending_leaf.find(r.name); it != pending_leaf.end())
+                { r.phi = it->second.first; r.phi_sd = it->second.second; pending_leaf.erase(it); }
+                restores_.push_back(std::move(r));
+            }
+        }
+        std::println("restores: {} stand-in(s) from {}", restores_.size(), path);
+    }
+    void apply_restores()
+    {
+        if (restores_.empty() or room_ == 0 or room_ == restored_entry_room_ or room_name_.empty() or polygon_.size() < 3) return;
+        restored_entry_room_ = room_;
+        // the next contiguous run of not-yet-used lines for this room (a room entered twice restores twice)
+        auto it = std::ranges::find_if(restores_, [&](const RestoreStandIn& r) { return not r.used and r.room == room_name_; });
+        for (; it != restores_.end() and it->room == room_name_ and not it->used; ++it)
+        {
+            it->used = true;
+            // DU1 round 3: plan_restore's PlaceLive, as live — a remembered door whose hole a live door already holds (here: the
+            // entry mirror) is not restored a second time (same-hole distance = identity radius + its width, restore_same_hole_m)
+            {
+                const float same_hole = rc::door::restore_same_hole_m(radius_m(), it->s.w);
+                bool held = false;
+                for (const auto& [lid, d] : live_)
+                    held = held or (Eigen::Vector2f(d.model.state().ap_cx, d.model.state().ap_cy) - Eigen::Vector2f(it->s.cx, it->s.cy)).norm() < same_hole;
+                if (held)
+                {
+                    std::println("RESTORE-SKIP cycle {} '{}' in '{}' at ({:.2f},{:.2f}): a live door holds that hole (PlaceLive)",
+                                 cycle_, it->name, room_name_, it->s.cx, it->s.cy);
+                    continue;
+                }
+            }
+            rc::DoorFitState f;
+            const std::uint64_t id = 0xFFD0'0000'0000'0000ull + (++synthetic_);
+            fit_->init_instance(f, id, it->name, it->s);
+            if (it->phi.has_value()) { f.phi_est = *it->phi; f.phi_sigma = *it->phi_sd; f.phi_from_command = false;
+                                       f.phi_last_t = std::chrono::steady_clock::time_point(std::chrono::nanoseconds(in_->t_steady_ns)); }
+            live_.insert_or_assign(id, std::move(f));
+            ++restored_;
+            std::println("RESTORE cycle {} '{}' in '{}' at ({:.2f},{:.2f})", cycle_, it->name, room_name_, it->s.cx, it->s.cy);
+        }
+    }
+    int room_switches_ = 0;
+    [[nodiscard]] std::size_t n_live() const { return live_.size(); }
     int removed_ = 0, unmatched_creates_ = 0;
     [[nodiscard]] std::size_t n_identities() const { return identities_.size(); }
 
@@ -496,8 +653,11 @@ int main(int argc, char** argv)
     float recess_prior_std = -2.0f;   // < -1.5: keep the recorded config's value
     bool strip_oracle = false;   // --ricoh-strip-oracle: tapes older than v3 carry no ricoh windows; stand one in (see below)
     std::string costs_path = "etc/door_costs.csv";   // --costs FILE: C_keep / C_delete (fixed; missing => the compiled LOGGED estimate, loudly)
+    bool phi_exhaustive = false;   // PF3: --phi-exhaustive scores the leaf field by the reference path (tools/pf3_replay_identity.sh)
     bool look_log = false, ablate_hull = false;   // Task E: --look prints the look-vs-approach prices; --ablate-hull-midpoint reproduces the collapse
     bool core_stdout = false;
+    bool room_from_tape = false;   // PF3: no decision log on the tape run — follow `current` from the inputs
+    std::string timing_path, restores_path, recess_path;
     bool seed_walls = true;   // --no-seeds: do not replay the agent's wall seeding (step_wall_hypotheses) under Existence.OneModel
     std::map<std::string, rc::door::hlook::LookCache> hl_caches;   // --hlook: per question, as the agent keeps them
     std::vector<double> hl_cold_ms, hl_warm_ms;                    // best_look time on a table miss / on a reuse
@@ -514,6 +674,7 @@ int main(int argc, char** argv)
         else if (a == "--hlook" and i + 2 < argc) { hl_from = std::strtoull(argv[++i], nullptr, 10); hl_to = std::strtoull(argv[++i], nullptr, 10); }
         else if (a == "--ricoh-strip-oracle") strip_oracle = true;
         else if (a == "--ablate-hull-midpoint") ablate_hull = true;
+        else if (a == "--phi-exhaustive") phi_exhaustive = true;
         else if (a == "--csv" and i + 1 < argc) csv_dir = argv[++i];
         else if (a == "--clock-jitter-ms" and i + 1 < argc) { const std::string_view v = argv[++i]; std::from_chars(v.data(), v.data() + v.size(), jitter_ms); }   // from_chars: locale-independent (main activates the es_ES locale, where strtod stops at the point)
         else if (a == "--trace" and i + 1 < argc) trace_door = argv[++i];
@@ -527,6 +688,10 @@ int main(int argc, char** argv)
         }
         else if (a == "--detectors" and i + 1 < argc) detectors_path = argv[++i];
         else if (a == "--no-seeds") seed_walls = false;
+        else if (a == "--room-from-tape") room_from_tape = true;
+        else if (a == "--restores" and i + 1 < argc) restores_path = argv[++i];
+        else if (a == "--timing" and i + 1 < argc) timing_path = argv[++i];
+        else if (a == "--recess" and i + 1 < argc) recess_path = argv[++i];   // DU1: cycle, door, recess_sd, std_s/w/h, field cells per live door   // PF3: cycle, step ms, live doors, candidates per stepped cycle
         else if (a == "--stdout") core_stdout = true;   // Task 8: echo the core's stdout lines (existence / candidate readouts)
         else if (a == "--recess-prior-std" and i + 1 < argc)
         {   // a SENSITIVITY probe (Task 5b): the leaf-plane depth's prior σ, overriding the recorded config
@@ -559,11 +724,14 @@ int main(int argc, char** argv)
                    rc::retired_door_keys_message(stale));
     int cfg_errors = 0;
     DoorCoreConfig cfg{config_from(eff, cfg_errors)};
+    try { rc::door::apply_door_permanence(cfg.door, "../common/concept_manifest/door.concept.toml"); }   // run from door_concept/
+    catch (const std::exception& e) { std::println("door permanence: {}", e.what()); return 2; }
     if (recess_prior_std > -1.5f)
     {
         cfg.door.door_recess_prior_std = recess_prior_std;
         std::println("probe: Door.RecessPriorStd overridden to {}", recess_prior_std);
     }
+    if (phi_exhaustive) { cfg.door.replay_phi_exhaustive = true; std::println("probe: the leaf field is scored by its reference path (exhaustive_leaf)"); }
     if (ablate_hull) { cfg.door.replay_ablate_hull_midpoint = true; std::println("probe: the Task-W hull-mismatch term of the sides midpoint is OFF"); }
     std::println("tape: {} (DCIN v{}, agent {} '{}'); config: {} keys from the file, {} at code default, {} parse errors",
                  argv[1], version, hdr->agent_id, hdr->agent_name, eff.n_file, eff.n_default, cfg_errors);
@@ -571,6 +739,7 @@ int main(int argc, char** argv)
     nbv_smoke.set_detector_envelope(rc::detect::DetectorEnvelope{cfg.door.detect_min_fill, cfg.door.detect_max_fill, cfg.door.detect_soft});
     ReplayWorld world(cfg.door, by_cycle);
     world.mirror_ = mirror;
+    world.room_from_tape_ = room_from_tape;
     DoorCore core(cfg);
     if (detectors_path.empty() and cfg.door.exist_one_model and std::filesystem::exists("etc/door_detectors_fitted.csv"))
         detectors_path = "etc/door_detectors_fitted.csv";   // the agent's own choice under the flag (specificworker.cpp)
@@ -585,11 +754,12 @@ int main(int argc, char** argv)
     { const auto c = core.costs().costs(cfg.door.exist_max_room_s);
       std::println("costs: {} -> C_keep {:.2f} s, C_delete(ordinary) {:.2f} s", costs_path, c.keep_s, c.delete_ordinary_s); }
     world.set_fit(&core.fit());
+    if (not restores_path.empty()) world.load_restores(restores_path);
     // A sink that only counts: the fit formats its stdout lines and CSV rows exactly as live (so the timing includes
     // that cost), and the tool writes no file.
     long diag_rows = 0;
     // --csv DIR: the fit's two logs and the existence log, as the live agent writes them (diff them against its own)
-    std::ofstream ai2_csv, phi_csv, ex_csv, views_csv, stdout_csv;
+    std::ofstream ai2_csv, phi_csv, ex_csv, views_csv, stdout_csv, swing_csv;
     std::uint64_t diag_cycle = 0;   // the cycle being stepped, to stamp the core's stdout lines in --csv's stdout_diag.csv
     if (not csv_dir.empty())
     {
@@ -598,6 +768,8 @@ int main(int argc, char** argv)
         ex_csv.open(csv_dir + "/door_existence_log.csv");
         views_csv.open(csv_dir + "/door_views_log.csv");
         views_csv << kViewsCsvHeader;
+        swing_csv.open(csv_dir + "/leaf_swing_views.csv");   // DS1: the per-view swing evidence
+        swing_csv << kSwingViewsCsvHeader;
         stdout_csv.open(csv_dir + "/stdout_diag.log");   // cycle<TAB>line: where a candidate place stood (tools/label_door_views.py)
         ai2_csv << kAi2CsvHeader;
         phi_csv << kPhiCsvHeader;
@@ -610,6 +782,7 @@ int main(int argc, char** argv)
         else if (r.stream == "ai2_log_phi.csv" and phi_csv.is_open()) phi_csv << r.line;
         else if (r.stream == "door_existence_log.csv" and ex_csv.is_open()) ex_csv << r.line;
         else if (r.stream == "door_views_log.csv" and views_csv.is_open()) views_csv << r.line;
+        else if (r.stream == "leaf_swing_views.csv" and swing_csv.is_open()) swing_csv << r.line;
         else if (r.stream == "stdout")
         {
             if (stdout_csv.is_open()) stdout_csv << diag_cycle << '\t' << r.line;
@@ -633,6 +806,14 @@ int main(int argc, char** argv)
     int n_seeds = 0, n_seed_rooms = 0;
     double step_ms_sum = 0.0, step_ms_max = 0.0, copy_ms_sum = 0.0;
     std::vector<double> step_ms;
+    std::ofstream timing_out;
+    if (not timing_path.empty()) { timing_out.open(timing_path); timing_out.imbue(std::locale::classic()); }
+    std::ofstream recess_out;
+    if (not recess_path.empty())
+    {
+        recess_out.open(recess_path); recess_out.imbue(std::locale::classic());
+        recess_out << "cycle,door,recess,recess_sd,std_s,std_w,std_h,field_cells,field_dn,field_leaf_sd,field_wall_sd,step_ms,p_moved,omega_s,omega_d\n";
+    }
     while (true)
     {
         auto in = read_input(f, version);
@@ -682,6 +863,26 @@ int main(int argc, char** argv)
             const auto out = core.step(*in);
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             step_ms_sum += ms; step_ms_max = std::max(step_ms_max, ms); step_ms.push_back(ms);
+            if (timing_out.is_open())
+            {   // cycle ms n_live n_cand room, then the StepProfile stages of THIS step (ms)
+                timing_out << in->cycle << ' ' << ms << ' ' << world.n_live() << ' ' << core.candidates().size() << ' ' << world.room_id();
+                for (const double v : core.profile().ms) timing_out << ' ' << v;
+                timing_out << ' ' << (in->bpearl.has_value() ? static_cast<long>(in->bpearl->pts_room.size()) : -1L);
+                timing_out << '\n';
+            }
+            if (recess_out.is_open())
+                for (const auto& [id, st] : world.fit_states())
+                {
+                    if (st == nullptr or not st->ai2_initialized) continue;
+                    const auto& S = st->ai2_belief.covariance_full();
+                    const auto sd = [&](int i) { return std::sqrt(std::max(0.0f, S(i, i))); };
+                    recess_out << in->cycle << ',' << st->node_name << ',' << st->ai2_belief.recess() << ',' << sd(3) << ','
+                               << sd(0) << ',' << sd(1) << ',' << sd(2) << ',' << st->dbg_field_cells << ',' << st->dbg_field_dn << ','
+                               << st->dbg_field_leaf_sd << ',' << st->dbg_field_wall_sd << ',' << ms << ','
+                               << st->ai2_belief.last_jump_p() << ',' << st->ai2_belief.log_volatility()(0) << ','
+                               << st->ai2_belief.log_volatility()(3) << '\n';
+                }
+            core.reset_profile();   // per step, as the agent does
             ++stepped;
             // ★THE AGENT-SIDE PRODUCER THE CORE REACTS TO: a promoted room's walls are its door slots (SpecificWorker::step_wall_hypotheses,
             // one place per door width along every wall, once per room entry, after the cycle's step). Not on the tape, so rebuilt from the

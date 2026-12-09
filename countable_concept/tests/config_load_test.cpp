@@ -47,7 +47,7 @@ int main()
         if (c) CHECK(c->concept_class == cls and c->vertical_extent_m <= 0.0f and (cls == std::string("toilet") ? near(c->ai2_prior_depth_std, 0.0453f) : c->ai2_prior_depth_std <= 0.0f));
         // K2b: every other class keeps the pre-K2b channels (the defaults)
         if (c) CHECK(c->look_attrs == "table" and not c->appearance_enabled and not c->thumbnails_enabled
-                     and not c->publish_exist_prob and not c->approach_enabled and c->epistemic_offer_enabled and not c->changed_object_enabled and c->mesh_path.empty());
+                     and c->approach_enabled and c->epistemic_offer_enabled and not c->changed_object_enabled and c->mesh_path.empty());
     }
     if (const auto c = load("refrigerator", "etc/countable.toml"); c)
     {
@@ -101,18 +101,27 @@ int main()
                     c->shape_proportions.empty() ? "-" : c->shape_proportions[0].name.c_str(), c->ai2_prior_height_m);
     }
     else CHECK(false);
-    // K2c: the table, floor-anchored, top + four legs on the top_under proportion, symmetry c2v (every term invariant)
+    // K2c: the table, floor-anchored, symmetry c2v (every term invariant). TB1: the top + the base support region on the top_under
+    // proportion, and the size prior as a type × swap mixture whose moments the Gaussian keys must equal
     if (const auto c = load("table", "etc/countable.toml"); c)
     {
         CHECK(c->concept_class == "table" and c->agent_name == "table_concept");
         CHECK(c->vertical_extent_m <= 0.0f);
-        CHECK(c->solid_parts and c->shape_parts.size() == 5 and c->shape_proportions.size() == 1 and c->shape_symmetric);
+        CHECK(c->solid_parts and c->shape_parts.size() == 2 and c->shape_proportions.size() == 1 and c->shape_symmetric);
+        CHECK(c->shape_parts.size() == 2 and not c->shape_parts[0].region and c->shape_parts[1].region);
+        CHECK(c->size_mixture.size() == 8 and near(c->ai2_depth_unobs_precision, 0.0f));   // 4 types × the w ↔ h swap; depth unpinned
         if (c->shape_proportions.size() == 1)
             CHECK(c->shape_proportions[0].name == "top_under" and near(c->shape_proportions[0].lo, 0.883f) and near(c->shape_proportions[0].hi, 0.975f));
-        // θ.w, θ.h: the top's extents, ONE unlabelled distribution (uniform 0.457–2.438 m); H uniform 0.381–0.762 m
-        CHECK(near(c->ai2_prior_footprint_m, 1.448f) and near(c->ai2_prior_footprint_std, 0.572f));
-        CHECK(near(c->ai2_prior_depth_m, 1.448f) and near(c->ai2_prior_depth_std, 0.572f));
-        CHECK(near(c->ai2_prior_height_m, 0.572f) and near(c->ai2_prior_height_std, 0.110f));
+        // θ.w, θ.h, H: the mixture's moments, DERIVED by the loader (round 1, Q5: the config no longer carries them); weights from
+        // household ownership shares per type (round 1, Q2) — tools/tb1_table_size_mixture.py prints the same numbers
+        // (the script's 6-decimal moments; the manifest rows are rounded to 4 decimals, so 1e-4 — a rounding tolerance)
+        const auto near4 = [](float a, float b) { return std::fabs(a - b) < 1e-4f; };
+        CHECK(near4(c->ai2_prior_footprint_m, 0.967115f) and near4(c->ai2_prior_footprint_std, 0.395574f));
+        CHECK(near4(c->ai2_prior_depth_m, 0.967115f) and near4(c->ai2_prior_depth_std, 0.395574f));
+        CHECK(near4(c->ai2_prior_height_m, 0.587299f) and near4(c->ai2_prior_height_std, 0.187216f));
+        double w_coffee = 0.0; for (const auto& m : c->size_mixture) if (std::fabs(m.mean[0] - 0.3834) < 1e-6) w_coffee += m.weight;
+        CHECK(std::abs(w_coffee - 0.925 / 2.125) < 1e-5);   // coffee's ownership share, both swap images
+        CHECK(c->camera_visibility);                          // round 1, C1: the camera's free space
         CHECK(near(c->tracker_birth_width_m, 1.448f) and near(c->tracker_birth_depth_m, 1.448f) and near(c->tracker_birth_height_m, 0.762f));
         CHECK(near(c->ai2_wall_flush_prior, 0.0f) and c->ai2_room_axis_std_deg <= 0.0f and not c->front_detect_enabled);
         CHECK(near(c->move_rate_per_day, 0.14f) and c->wall_standoff_std_m <= 0.0f);
@@ -120,7 +129,9 @@ int main()
         CHECK(near(c->mask_pixel_error_rate, 0.118f));
         // the consumers' channels the legacy table published (K2c spike); front-reading channels off (symmetry)
         CHECK(c->look_attrs == "table" and c->appearance_enabled and not c->thumbnails_enabled);
-        CHECK(not c->approach_enabled and c->epistemic_offer_enabled and not c->changed_object_enabled and c->mesh_path.empty());
+        CHECK(c->approach_enabled and c->epistemic_offer_enabled and not c->changed_object_enabled and c->mesh_path.empty());
+        CHECK(rc::approach_sides(*c) == rc::pragmatic::ApproachSides::Frontless);
+        CHECK(near(c->approach_value, 0.3f) and near(c->approach_arrival_m, 0.25f) and near(c->approach_sigma_k, 2.0f));   // the keys, with their defaults   // c2v: no front, so the box faces
         CHECK(near(c->recall_pi_move, 0.5f) and near(c->tracker_birth_min_sep_m, 0.60f));
         CHECK(rc::symmetric_config_violation(*c).empty());
         std::printf("table: LOADED, floor-anchored, %zu parts on '%s', symmetric, H %.3f\n", c->shape_parts.size(),
@@ -131,7 +142,7 @@ int main()
         v = *c; v.ai2_prior_depth_m = -1.0f; v.ai2_prior_depth_std = -1.0f; CHECK(rc::symmetric_config_violation(v).empty());
         v = *c; v.ai2_wall_flush_prior = 0.5f;         CHECK(rc::symmetric_config_violation(v).contains("WallFlushPrior"));
         v = *c; v.front_detect_enabled = true;         CHECK(rc::symmetric_config_violation(v).contains("FrontDetectEnabled"));
-        v = *c; v.approach_enabled = true;             CHECK(rc::symmetric_config_violation(v).contains("ApproachEnabled"));
+        v = *c; v.approach_enabled = true;             CHECK(rc::symmetric_config_violation(v).empty());   // AP1: the box-face approach is invariant under c2v
         v = *c; v.thumbnails_enabled = true;           CHECK(rc::symmetric_config_violation(v).contains("ThumbnailsEnabled"));
         // fix round 1 (I1): the back face's wall terms and the class box-fit errors
         CHECK(c->ai2_wall_precision == 0.0f and c->ai2_wall_no_cross_precision == 0.0f);
@@ -187,6 +198,27 @@ int main()
         const std::string name(key, std::string_view(key).find(' '));
         std::printf("retired key %s: %s\n", name.c_str(), why.empty() ? "NOT refused" : why.c_str());
         CHECK(why.find(name) != std::string::npos and why.find("BB2") != std::string::npos);
+        std::filesystem::remove(tmp);
+    }
+    // XP1 (owner 2026-12-09): the obj_exist_prob switch is retired — every class states P(exists), always. A config that still sets
+    // it, either value, is refused naming the key (a `false` must not read as "this class states nothing"). The bed's own config.
+    for (const char* key : {"PublishExistProb = false", "PublishExistProb = true"})
+    {
+        std::filesystem::current_path(std::filesystem::path(REPO_DIR) / "bed_concept");
+        std::ifstream in("etc/config.toml");
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto at = text.find("[Concept]\n");
+        CHECK(at != std::string::npos);
+        text.insert(at + 10, std::string(key) + "\n");
+        const auto tmp = std::filesystem::temp_directory_path() / "xp1_retired_key_config.toml";
+        { std::ofstream out(tmp); out.imbue(std::locale::classic()); out << text; }
+        ConfigLoader cl;
+        cl.load(tmp.string());
+        std::string why;
+        try { (void) rc::load_countable_config(cl); }
+        catch (const std::exception& e) { why = e.what(); }
+        std::printf("retired key %s: %s\n", key, why.empty() ? "NOT refused" : why.c_str());
+        CHECK(why.find("Concept.PublishExistProb") != std::string::npos and why.find("XP1") != std::string::npos);
         std::filesystem::remove(tmp);
     }
     // WD3 fix round 3 (re-review 1, M6): a class MANIFEST that still declares [prior.attachment] parallel_precision is refused too,

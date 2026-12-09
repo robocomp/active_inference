@@ -27,6 +27,7 @@
 #include "countable_config_error.h"     // rc::CountableConfigError (beam config refusal)
 #include "countable_neighbour_size.h"
 #include "countable_size_std.h"   // rc::neighbour_footprint_std (S1)
+#include "countable_belief_params.h"   // rc::countable_belief_params — the ONE builder of the belief parameters (UB1)
 #include "countable_replay.h"           // Model.ReplayDump (shared-engine plan rev 2, Task R1)
 #include "../../common/place_memory/place_map.h"   // rc::place::inv_se2 (the robot in the room from T(robot←room))
 
@@ -973,11 +974,10 @@ bool CountableFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_
 
     inst.model = CountableModel(init_state, make_model_params());
     inst.affordance.init(G_, node.id(), node.name(), cfg_.concept_class);
-    // K2b: the pragmatic approach (Concept.ApproachEnabled; the legacy chair's). The Schmitt band and debounce are
-    // PragmaticAffordance's defaults; Fronted: the class has a front (its −y face), named once the yaw is surely known.
+    // The generic approach every class publishes (Concept.ApproachEnabled, default on; AP1 2026-12-08). The Schmitt band and
+    // debounce are PragmaticAffordance's defaults; the sides are the class's own (rc::approach_sides).
     if (cfg_.approach_enabled)
-        inst.approach.init(G_, node.id(), node.name(), rc::pragmatic::PragmaticAffordance::Policy{},
-                           rc::pragmatic::ObjectApproach::Sides::Fronted);
+        inst.approach.init(G_, node.id(), node.name(), rc::pragmatic::PragmaticAffordance::Policy{}, rc::approach_sides(cfg_));
     inst.subtype = cfg_.concept_class;
     inst.class_belief = rc::exist::ExistenceBelief(rc::countable::logit(cfg_.class_p_label_true), cfg_.existence_logodds_max);   // L_cls starts at logit(π_cls)
     inst.label_prior_L = rc::countable::logit(cfg_.class_p_label_true);
@@ -1294,6 +1294,12 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                                                                        : (cfg_.ai2_prior_depth_m > 0.0f
                                                                               ? cfg_.ai2_prior_depth_m
                                                                               : cfg_.ai2_prior_footprint_m);
+                    // TB1 round 1 (review I1): a class with no front (c2v, on the persistent path) seeds the extent the view did not
+                    // span from its size prior CONDITIONED on the view: E[h | H, w, h ≥ ext_minor] (the strip is a lower bound, never
+                    // the value). An end-on view of a long table otherwise seeded h at the 0.3 m strip and the first update locked it.
+                    const bool conditional_seed = cfg_.shape_symmetric and cfg_.lidar_measures_on_gated;
+                    if (conditional_seed)
+                        s0.h = float(rc::manifest::conditional_unseen_extent(seed_size_components(cfg_), s0.H, s0.w, mom.ext_minor));
                     // Expected: "prior". From ONE camera pose the footprint is a line, so ext_minor is mask
                     // noise (live: ~0.03 against a 0.10 band) and depth correctly defers to the prior. A birth
                     // reporting DEPTH RESOLVED from a single frame means the cloud is not one face — check
@@ -1302,7 +1308,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                                "(band={:.3f}) → h={:.3f} [{}]\n",
                                inst.node_name, npts, mom.ext_major, mom.ext_minor,
                                cfg_.ai2_depth_obs_band_m, s0.h,
-                               mom.ext_minor > cfg_.ai2_depth_obs_band_m ? "DEPTH RESOLVED" : "prior");
+                               conditional_seed ? "prior | view (TB1 r1)" : mom.ext_minor > cfg_.ai2_depth_obs_band_m ? "DEPTH RESOLVED" : "prior");
                     // Only commit the orientation when the footprint is clearly anisotropic. A near-square
                     // footprint has an ill-defined principal axis (phi swings ±90° on noise), so birthing yaw
                     // from a single frame would seed a random ±90°; leave yaw at its RT/default seed and let
@@ -1310,6 +1316,11 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                     const float sum = mom.ext_major + mom.ext_minor;
                     if (sum > 1e-4f and (mom.ext_major - mom.ext_minor) / sum > 0.10f)
                         s0.yaw = mom.phi;
+                    // TB1 r2/r3: the unseen part goes behind the seen near face, away from the camera, along the box's own depth
+                    // axis at the yaw just settled (rc::seed_unseen_behind)
+                    if (conditional_seed)
+                        if (const auto rTz = projection_->room_T_zed_matrix(inst.last_mask_timestamp_ms); rTz)
+                            rc::seed_unseen_behind(s0.cx, s0.cy, s0.h, s0.yaw, mom, rTz->block<2, 1>(0, 3).cast<float>());
                     // ★BORN ON THE FURNITURE PRIORS (owner 2026-11-14): room-axis yaw, back on the nearest wall — for a class that
                     // declares a back-face attachment only (F1 round 9 a, rc::birth_on_wall); any other keeps this cold-start seed.
                     // CB1: the first view — the camera origin and the robot's pose covariance at the mask's capture stamp, and
@@ -1328,86 +1339,8 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                 }
             }
         }
-        CountableBeliefParams p;
-        p.sigma_base_m    = cfg_.ai2_sigma_base_m;
-        p.range_noise_lat_per_m = cfg_.ai2_range_noise_lat_per_m;
-        p.clutter_frac    = cfg_.ai2_clutter_frac;
-        p.clutter_scale_m = cfg_.ai2_clutter_scale_m;
-        p.prior_size_std  = cfg_.ai2_prior_size_std;
-        p.prior_footprint_m   = cfg_.ai2_prior_footprint_m;
-        p.prior_footprint_std = cfg_.ai2_prior_footprint_std;
-        p.prior_depth_std     = cfg_.ai2_prior_depth_std;
-        p.prior_depth_m       = cfg_.ai2_prior_depth_m;
-        p.vertical_extent_m   = cfg_.vertical_extent_m;   // the manifest's support: floor-anchored or hanging (K1)
-        p.wall_flush_prior    = cfg_.ai2_wall_flush_prior;
-        p.symmetric           = cfg_.shape_symmetric;   // K2c: [shape] symmetry = "c2v" (a table: the four yaw modes are one body)
-        p.room_axis_std       = cfg_.ai2_room_axis_std_deg * 0.017453293f;
-        p.headboard_h_m       = cfg_.ai2_headboard_h_m;
-        p.headboard_t_m       = cfg_.ai2_headboard_t_m;
-        p.shape_parts         = cfg_.shape_parts;   // the solid: one table for the SDF, the beam parts and the carve (K2a)
-        p.solid_parts         = cfg_.solid_parts;
-        p.shape_proportions   = cfg_.shape_proportions;   // the class proportions, ρ = 1 latents (K2a-L)
-        p.prior_height_m      = cfg_.ai2_prior_height_m;
-        p.prior_height_std    = cfg_.ai2_prior_height_std;
-        p.depth_unobs_precision = cfg_.ai2_depth_unobs_precision;
-        p.depth_obs_band_m      = cfg_.ai2_depth_obs_band_m;
-        p.top_no_float_precision = cfg_.ai2_top_no_float_precision;
-        p.top_no_float_margin_m  = cfg_.ai2_top_no_float_margin_m;
-        p.wall_precision          = cfg_.ai2_wall_precision;
-        p.wall_reach_m            = cfg_.ai2_wall_reach_m;
-        p.wall_no_cross_precision = cfg_.ai2_wall_no_cross_precision;
-        p.wall_no_cross_margin_m  = cfg_.ai2_wall_no_cross_margin_m;
-        p.wall_standoff_m         = cfg_.wall_standoff_m;       // [prior.attachment] standoff (F1.4; the persistent path's flush prior)
-        p.wall_standoff_std_m     = cfg_.wall_standoff_std_m;
-        p.move_rate_per_day       = cfg_.move_rate_per_day;     // [prior.permanence] (F1 round 6): the volatility's hyperprior
-        p.move_scale_m            = cfg_.move_scale_m;
-        p.move_scale_rad          = cfg_.move_scale_rad;
-        if (cfg_.ai2_age_nominal_dt_s > 0.0f) p.predict_period_s = cfg_.ai2_age_nominal_dt_s;
-        // The wall may only explain away mask points to the extent the room itself is trusted: with no room
-        // polygon pushed this session there is nothing to explain away with, so the component is OFF and the
-        // mixture is box+clutter exactly as before. (When room_concept publishes a map-trust scalar, multiply
-        // here — a poorly-localized room must return the bed hypothesis its freedom, not silently veto it.)
-        p.wall_explain_frac    = have_room_geometry_ ? cfg_.ai2_wall_explain_frac : 0.0f;
-        p.wall_explain_sigma_m = cfg_.ai2_wall_explain_sigma_m;
-        p.door_clearance_gain  = cfg_.ai2_door_clearance_gain;
-        // CB1: the class's P(against a wall) for the yaw-mode prior ([prior.placement]; −1 when the class declares none: BASE's weight)
-        p.placement_p_against_wall = cfg_.placement_p_against_wall.value_or(-1.0f);
-        p.volatility_infer     = cfg_.ai2_volatility_infer;
-        p.volatility_lr        = cfg_.ai2_volatility_lr;
-        p.volatility_sigma     = cfg_.ai2_volatility_sigma;
-        p.pixel_sigma_over_f     = cfg_.pixel_sigma_over_f;
-        p.depth_sigma0_m         = cfg_.depth_sigma0_m;
-        p.depth_sigma_range_coef = cfg_.depth_sigma_range_coef;
-        p.model_sigma_m          = cfg_.model_sigma_m;
-        p.footprint_residual     = cfg_.footprint_residual;   // a1′+a2′: 2-D footprint residual + shared depth-affine
-        p.depth_bias_std         = cfg_.depth_bias_std;
-        p.depth_scale_std        = cfg_.depth_scale_std;
-        p.process_std_m   = cfg_.ai2_process_std_m;
-        p.process_std_yaw = cfg_.ai2_process_std_yaw;
-        p.common_mode_pos_std  = cfg_.ai2_common_mode_pos_std;
-        p.common_mode_size_std = cfg_.ai2_common_mode_size_std;
-        p.common_mode_yaw_std  = cfg_.ai2_common_mode_yaw_std;
-        p.gn_iters        = cfg_.ai2_gn_iters;
-        p.coverage_precision  = cfg_.coverage_precision;
-        p.coverage_robust_c_m = cfg_.coverage_robust_c_m;
-        p.free_space_precision = cfg_.free_space_precision;
-        p.footprint_moment_precision = cfg_.footprint_moment_precision;
-        p.footprint_moment_completeness_gain = cfg_.footprint_moment_completeness_gain;
-        p.footprint_moment_min_completeness  = cfg_.footprint_moment_min_completeness;
-        p.top_thickness   = CountableModel::TOP_THICKNESS;
-        p.leg_radius      = CountableModel::LEG_RADIUS;
-        // "Is this really a bed?" plausibility + short-height prior parameters (mis-detection filter).
-        p.plaus_aspect_scale      = cfg_.plaus_aspect_scale;
-        p.plaus_size_scale        = cfg_.plaus_size_scale;
-        p.plaus_height_min        = cfg_.plaus_height_min;
-        p.plaus_height_soft       = cfg_.plaus_height_soft;
-        p.plaus_fe_ref            = cfg_.plaus_fe_ref;
-        p.plaus_fe_scale          = cfg_.plaus_fe_scale;
-        p.plaus_height_prior_gain = cfg_.countable_filter_enabled ? cfg_.plaus_height_prior_gain : 0.0f;
-        p.persistent = cfg_.lidar_measures_on_gated;   // persistent shared errors + class prior once (spec §7c.1–7c.2)
-        if (p.persistent) p.beam = beam_config_;       // the beam model of the persistent rays (spec 7c.8; built in the constructor)
-        p.layer_spread_m = cfg_.layer_spread_m;        // the class's layer spread Δ (manifest; the persistent path's shape latent)
-        p.gn_trace = cfg_.gn_trace;                    // diagnostic only (Model.GnTrace)
+        // The class's belief parameters: ONE builder (countable_belief_params.h), shared with the tests (UB1).
+        const CountableBeliefParams p = rc::countable_belief_params(cfg_, have_room_geometry_, beam_config_);
         inst.ai2_belief = CountableBelief(s0, p);
         if (p.persistent and not birth_cloud.empty())
         {   // F1 round 6.2: the seed H from the model the update uses (class-prior MAP ⊕ the top of the points the BOX explains,
@@ -1672,7 +1605,9 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         const auto&       ps         = pre_belief.state();
         // T6c-1: on the persistent path an instance's FIRST update starts from the birth seed, not a posterior — its move is
         // the class prior correcting the seed, so there is nothing for the step bound to protect (the finite checks stay).
-        const bool first_update = pre_belief.params().persistent and not pre_belief.first_update_done();
+        // TB1 r3 (R2-2): the FIRST MEASURED update only (a counter), not "until the class prior has entered": since N2 a capping
+        // instance keeps first_update_done() false, and the exemption then covered every update — K2c's runaway regime.
+        const bool first_update = pre_belief.step_bound_exempt();
         if (inst.replay) inst.replay->update(inst.processed_cycles, gated, frame);
         energy = inst.ai2_belief.update(frame);
         if (inst.replay) inst.replay->result(inst.ai2_belief, energy);
@@ -1811,8 +1746,8 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                     }
                 }
         }
-        // Ray geometry (needed by the footprint residual + the anisotropic R later).
-        if (cfg_.footprint_residual and have_cam)
+        // Ray geometry (needed by the footprint residual + the anisotropic R later; TB1 r1: and by the camera's visible-surface SDF).
+        if ((cfg_.footprint_residual or cfg_.camera_visibility) and have_cam)
         { frame.cam_origin = cam_origin_room; frame.has_rays = true; }
         // Camera-frame azimuth per point (about the optical axis; ZED frame x-right, y-depth) for the N=7 depth-
         // tilt STATE — computed from the TRUE extrinsic, NOT the belief's drifting bed-centre, so a persistent

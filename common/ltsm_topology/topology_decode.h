@@ -110,6 +110,17 @@ inline std::expected<Topology, std::string> decode_topology(std::string_view jso
     }
     return out;
 }
+// ONE DOOR, TWO FACES (DR1): is `face` (a live door name) of `room` one of the two faces of a passage the LTSM remembers as crossed?
+// A crossing proves the hole for both faces (door_concept's restore, door_identity_table.h with_passage_proof). The room is part of the
+// key: door names are per room, the same name in another room is another door.
+[[nodiscard]] inline bool face_of_crossed_passage(const Topology& t, std::string_view room, std::string_view face)
+{
+    return std::ranges::any_of(t.passages, [&](const TopoPassageInfo& p)
+    {
+        return p.crossings >= 1
+               and ((p.room_a == room and face_live_name(p.face_a) == face) or (p.room_b == room and face_live_name(p.face_b) == face));
+    });
+}
 // Passages of `room` the LTSM remembers, never crossed, whose door is not in view (no live_door): a re-entered room shows
 // only the face it was entered by at first, and its other remembered doors are found again by the room's looks. 0 when the
 // summary is absent or malformed.

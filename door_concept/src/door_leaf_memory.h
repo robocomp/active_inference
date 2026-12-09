@@ -69,24 +69,82 @@ struct HingeBelief { bool far = false; float llr = 0.0f; };
 [[nodiscard]] inline float other_face_into_room(float p_into) { return 1.0f - p_into; }
 [[nodiscard]] inline float other_face_hinge_plus(float p_plus, bool frames_flipped) { return frames_flipped ? 1.0f - p_plus : p_plus; }
 
-/// What a recall node (ltsm, hung under a live door) carries: the leaf attributes of the remembered face IN THE CURRENT ROOM
-/// (the face the live door matches), as {P(into), P(hinge at +x)}. A face "has" them when either attribute is present and the
-/// pair is not the unknown {0.5, 0.5}. Near face first; otherwise the FAR face's, complemented (other_face_*: the far face's
-/// frame is rotated by pi, hinge flips with it); neither -> nullopt (write nothing). A single missing attribute reads 0.5.
+/// What a recall node (ltsm, hung under a live door) carries: the leaf attributes of the remembered PASSAGE, signed for the
+/// face in the CURRENT ROOM (the face the live door matches), as {P(into), P(hinge at +x)}.
+/// ★ DS1 (2026-12-09): ONE LATENT PER PASSAGE, NOT "NEAR FACE FIRST". The hole has one binary "which side does the leaf open
+///   to" (and one hinge jamb); both faces observe it and the face is only a sign convention (into A = not into B; the far
+///   face's frame is rotated by pi, so its hinge flips with it). The old rule read the near face and used the far one only when
+///   the near had nothing: tour1w_p2 recalled DOOR_0's room_1 face at P(into)=0.11 (2.1 nats, written by correlated live views)
+///   and never looked at the far face's correct 27.6-nat record of the SAME latent. Each face's statement is now read as a
+///   statement about the passage and the two are POOLED, each attribute on its own (an absent attribute, or the unknown 0.5, is no
+///   statement). How: the log-linear pool with equal weights, l = (l_near + l_far') / 2 — the pooling rule for two statements of
+///   unknown overlap. The two faces are written from one chain of evidence (a mirror inherits its source's value, eviction
+///   writes the passage's latest value onto both faces: ltsm room_eviction.cpp sync_passage_leaf), so their overlap is up to
+///   total: summing them (naive Bayes) would count the shared part twice — exactly the double count this replaces — while the
+///   equal-weight pool is exact when they are one statement (it returns it) and never over-counts when they are not. The result
+///   is SYMMETRIC: the recall of either face of a passage is the complement of the other's, so both faces recall one swing.
 using LeafProbs = std::pair<float, float>;
 using LeafAttrs = std::pair<std::optional<float>, std::optional<float>>;
+[[nodiscard]] inline std::optional<float> pool_statements(std::optional<float> near_p, std::optional<float> far_p_signed_here)
+{
+    const auto stated = [](std::optional<float> p) { return p.has_value() and p.value() != 0.5f; };   // 0.5 = unknown by contract
+    // in double: a complement taken in float (1 - 1e-12 = 1.0f) must clamp to the same magnitude as the value it complements
+    const auto logit_d = [](float p) { constexpr double eps = 1e-6; const double q = std::clamp(double(p), eps, 1.0 - eps); return std::log(q / (1.0 - q)); };
+    if (stated(near_p) and stated(far_p_signed_here))
+        return static_cast<float>(1.0 / (1.0 + std::exp(-0.5 * (logit_d(*near_p) + logit_d(*far_p_signed_here)))));
+    if (stated(near_p)) return near_p;
+    if (stated(far_p_signed_here)) return far_p_signed_here;
+    return std::nullopt;
+}
 [[nodiscard]] inline std::optional<LeafProbs> recall_leaf_probs(const LeafAttrs& near_face, const LeafAttrs& far_face)
 {
-    const auto known = [](const LeafAttrs& a) {
-        return (a.first.has_value() or a.second.has_value()) and (a.first.value_or(0.5f) != 0.5f or a.second.value_or(0.5f) != 0.5f);
-    };
-    if (known(near_face)) return LeafProbs{near_face.first.value_or(0.5f), near_face.second.value_or(0.5f)};
-    if (known(far_face))
-    {
-        const float pi = far_face.first.value_or(0.5f), ph = far_face.second.value_or(0.5f);
-        return LeafProbs{other_face_into_room(pi), other_face_hinge_plus(ph, /*frames_flipped=*/true)};
-    }
-    return std::nullopt;
+    const auto flip = [](std::optional<float> p, auto f) { return p.has_value() ? std::optional<float>(f(*p)) : std::nullopt; };
+    const auto into = pool_statements(near_face.first, flip(far_face.first, [](float p) { return other_face_into_room(p); }));
+    const auto plus = pool_statements(near_face.second,
+                                      flip(far_face.second, [](float p) { return other_face_hinge_plus(p, /*frames_flipped=*/true); }));
+    if (not into.has_value() and not plus.has_value()) return std::nullopt;
+    return LeafProbs{into.value_or(0.5f), plus.value_or(0.5f)};
+}
+
+/// ★ DS1: THE PASSAGE RECORD IS ITS FACES, WRITTEN TOGETHER. When memory writes one face's leaf statement (an eviction archives
+/// a face, a refresh copies a live face's belief), the passage's OTHER face(s) take the same latent signed for their side —
+/// the complement of P(into), the hinge flipped with the pi-rotated frame — so every face of a passage states one swing and one
+/// hinge. The face just written is the latest posterior of the passage: a face starts from the passage's value (a recall, or
+/// its mirror source's posterior) and adds only its own new views (supersede_memory_term), so its posterior IS the passage's
+/// pooled log-odds. An attribute the written face does not state (absent, or 0.5) leaves the peer's alone. nullopt = nothing to write.
+[[nodiscard]] inline std::optional<LeafAttrs> passage_peer_leaf(const LeafAttrs& written)
+{
+    const auto stated = [](std::optional<float> p) { return p.has_value() and p.value() != 0.5f; };
+    if (not stated(written.first) and not stated(written.second)) return std::nullopt;
+    LeafAttrs out;
+    if (stated(written.first)) out.first = other_face_into_room(*written.first);
+    if (stated(written.second)) out.second = other_face_hinge_plus(*written.second, /*frames_flipped=*/true);
+    return out;
+}
+
+/// ★ DS1: A MEMORY STATEMENT ENTERS A FACE ONCE. A remembered side arriving after the belief was built (a recall posted once the room
+/// is current) is the passage's own value — the same latent the belief's CARRIED term already came from (a restored identity row,
+/// an inherited mirror value, an earlier recall). So it REPLACES that carried term and is never added to it: tour1w_p2's last room_1
+/// visit added the recall's 2.1 nats to the restored row's 2.1 (one statement counted twice, 4.21). What the face gathered LIVE
+/// since the carried term was handed in (`own_live_abs`, the leaf ledger's Σ g over this visit's viewpoints) is new evidence and
+/// stays. Absolute frame: the log-odds of "+" (swing +1 = into this room; hinge Near). `mem_abs` = nullopt (the statement is the
+/// unknown 0.5) keeps the carried term.
+[[nodiscard]] inline double supersede_memory_term(double carried_abs, double own_live_abs, std::optional<double> mem_abs)
+{
+    return (mem_abs.has_value() ? *mem_abs : carried_abs) + own_live_abs;
+}
+/// The absolute log-odds of "+" a remembered pair states: swing + = into this room; hinge + = the NEAR jamb (the belief's -x end
+/// along wall_u). `plus_is_far` as in hinge_from_plus. Unknown (0.5) -> nullopt.
+[[nodiscard]] inline std::optional<double> swing_abs_from_memory(float p_into)
+{
+    if (p_into == 0.5f) return std::nullopt;
+    return double(logit(p_into));
+}
+[[nodiscard]] inline std::optional<double> hinge_near_abs_from_memory(float p_plus, bool plus_is_far)
+{
+    if (p_plus == 0.5f) return std::nullopt;
+    const auto h = hinge_from_plus(p_plus, plus_is_far);
+    return h.far ? -double(h.llr) : double(h.llr);
 }
 
 /// A remembered side arriving AFTER the belief was built (a recall posted once the room is current): the memory is one more

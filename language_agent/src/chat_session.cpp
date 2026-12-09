@@ -494,6 +494,23 @@ void ChatSession::on_user_text(const QString& text)
             log_.write("fast_path", QJsonObject{{"kind", "remembered_goto"}, {"name", q(*name)}});
             return;
         }
+    // 1f. "go to the reading chair": a name the person gave (LTOM) for an object only the long-term memory has; the
+    //     same card as 1e. A live one is left to the model, whose approach_object argument resolves the name.
+    {
+        std::string t = text.trimmed().toLower().toStdString();
+        while (not t.empty() and (t.back() == '.' or t.back() == '!' or t.back() == '?')) t.pop_back();
+        for (const std::string_view head : {"go to ", "go back to ", "ve a ", "vuelve a "})
+            if (t.starts_with(head))
+            {
+                if (const auto g = rc::chat::resolve_given(t.substr(head.size()), human_, digest_.objects, remembered_now().objects);
+                    g.has_value() and not g->starts_with("room_") and remembered_goto_card(*g, text))
+                {
+                    log_.write("fast_path", QJsonObject{{"kind", "remembered_goto"}, {"name", q(*g)}, {"via", "given_name"}});
+                    return;
+                }
+                break;
+            }
+    }
     // 1g. "go to my chair" for an owned object only the long-term memory has: the same card as 1e.
     if (const auto mine = rc::chat::go_to_mine(text.toStdString()); mine.has_value())
         if (const auto r = resolve_mine(*mine); r.has_value() and r->has_value())
@@ -656,7 +673,9 @@ QString ChatSession::system_prompt() const
 
 QString ChatSession::state_message() const
 {
-    return QStringLiteral("STATE:\n") + q(digest_.text) + state_extra_;
+    // the names the person gave (LTOM), so the model can use and say them; tool arguments resolve them (handle_tool_calls)
+    const std::string names = rc::chat::names_line(human_, digest_.objects, remembered_now().objects);
+    return QStringLiteral("STATE:\n") + q(digest_.text) + (names.empty() ? QString{} : q(names + "\n")) + state_extra_;
 }
 
 QJsonArray ChatSession::tools_json() const
@@ -712,17 +731,25 @@ QJsonArray ChatSession::tools_json() const
         "llamo Pablo\": call it, do not just greet them), or that an object IS or is NOT theirs (\"that's my chair\", "
         "\"chair_1 is mine\", \"that is not my chair\"). It stores nothing itself: it shows them a question and keeps the "
         "fact only if they answer yes. NEVER for a request that USES what is theirs: \"go to my chair\" is approach_object "
-        "with object \"my chair\", \"where is my chair?\" is where_is. Not for naming an object (\"call it the reading chair\").",
-        QJsonObject{{"kind", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"name", "owns", "disowns", "forget"}},
+        "with object \"my chair\", \"where is my chair?\" is where_is. ALSO when they NAME an object or a room: \"call it the "
+        "reading chair\", \"this chair is grandma's chair\" (kind names), \"this room is the kitchen\", \"call room_2 the "
+        "bedroom\" (kind names_room); to drop a name, the same kind with an empty name. A name they gave works afterwards "
+        "wherever an object or room name does.",
+        QJsonObject{{"kind", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"name", "owns", "disowns", "forget", "names", "names_room"}},
                                          {"description", "name: they tell their name; owns: an object is theirs; disowns: "
                                                          "an object is not theirs; forget: they ask the robot to forget "
                                                          "something it learned (give the belief key from what_i_learned in name: "
-                                                         "moves_things, or gets_moved:<uid>)"}}},
+                                                         "moves_things, or gets_moved:<uid>); names: they give an object a name; "
+                                                         "names_room: they give a room a name"}}},
                     {"object", QJsonObject{{"type", "string"},
-                                           {"description", "for owns/disowns: the object as they said it: a name from the "
+                                           {"description", "for owns/disowns/names: the object as they said it: a name from the "
                                                            "STATE (chair_1), \"that\" / \"this\" (what the camera shows), "
-                                                           "\"that chair\", or \"my chair\""}}},
-                    {"name", QJsonObject{{"type", "string"}, {"description", "for kind name: their name, as they said it"}}}},
+                                                           "\"that chair\", or \"my chair\". For names_room: the room (room_2, "
+                                                           "or empty / \"this room\" for the room the robot is in)"}}},
+                    {"name", QJsonObject{{"type", "string"}, {"description", "for kind name: their name; for names / "
+                                                                             "names_room: the name they give, without "
+                                                                             "\"the\" (reading chair, kitchen); empty "
+                                                                             "drops the name"}}}},
         QJsonArray{"kind"}));
     tools.append(tool_def("go_around_object",
         "Drive a full loop around an object of the CURRENT room, stopping on each side facing it, and end back where "
@@ -1248,6 +1275,16 @@ bool ChatSession::handle_tool_calls(const QJsonArray& calls)
             push_history({{"role", "tool"}, {"tool_name", name}, {"content", refused}});
             continue;
         }
+        // ★ Given names (2026-12-08): a name the person gave ("the reading chair", "kitchen") is the object or room it
+        //   names in every tool's reference arguments. human_claim resolves its own (its `name` is the new name).
+        if (name != "human_claim")
+            for (const char* key : {"object", "room", "target", "to", "where", "door"})
+                if (const QString v = args.value(key).toString(); not v.isEmpty())
+                    if (const auto g = rc::chat::resolve_given(v.toStdString(), human_, digest_.objects, remembered_now().objects))
+                    {
+                        log_.write("given_name", QJsonObject{{"tool", name}, {"arg", key}, {"said", v}, {"is", q(*g)}});
+                        args[key] = q(*g);
+                    }
         QString result = answer_query(name, args);
         if (result.isEmpty())
         {
@@ -1755,51 +1792,36 @@ QString ChatSession::do_approach(const QJsonObject& args)
     const auto o = pick_object(digest_.objects, what);
     if (not o.has_value()) return refuse(o.error());
     last_approach_target_ = o->name;
-    // Both in the room frame: the object's options and the go_to pose are room poses. Optionals checked (CLAUDE.md).
-    const auto To = inner_->get_transformation_matrix(room, o->name);
-    const auto Tr = inner_->get_transformation_matrix(room, "body");
-    if (not To.has_value() or not Tr.has_value())
-        return refuse("where '" + o->name + "' or the robot is in " + room + " cannot be resolved right now");
-    const std::string side_words = args.value("side").toString().trimmed().toStdString();
-    // ★ THE OBJECT PROPOSES (2026-10-18): an object that offers its approach affordance says where to stand and from
-    //   which sides; the chat only resolves the person's words to one of those and names it to the controller.
+    // ★ THE OBJECT PROPOSES (owner rule 2026-12-08): the robot acts on an object only through the affordance its own agent
+    //   publishes. The chat resolves the person's words to one of the node's listed sides and CLAIMS it by command; it
+    //   never computes a standpoint. No node, or no side on it = the object offers no approach: the mission fails here.
+    std::vector<ApproachSide> sides;
     if (const auto aff = G_->get_node("aff_" + o->name + "_approach"); aff.has_value())
     {
         const auto names = G_->get_attrib_by_name<aff_option_names_att>(*aff);
         const auto xs = G_->get_attrib_by_name<aff_option_x_m_att>(*aff);
         const auto ys = G_->get_attrib_by_name<aff_option_y_m_att>(*aff);
         const auto ws = G_->get_attrib_by_name<aff_option_yaw_rad_att>(*aff);
-        std::vector<ApproachSide> sides;
         if (names.has_value() and xs.has_value() and ys.has_value() and ws.has_value())
             if (auto p = parse_sides(*names, xs->get(), ys->get(), ws->get()); p.has_value()) sides = std::move(*p);
-        label_sides(sides, {To->translation().x(), To->translation().y()}, {Tr->translation().x(), Tr->translation().y()});
-        const auto side = resolve_side(sides, side_words);
-        if (not side.has_value()) return refuse(o->name + ": " + side.error());
-        const std::string cmd = "approach " + o->name + (side->empty() ? "" : " from " + *side);
-        std::string where;
-        for (const auto& s : sides)
-            if (s.name == (side->empty() ? sides.front().name : *side)) where = s.view + " side as seen from here";
-        log_.write("approach", QJsonObject{{"object", q(o->name)}, {"ok", true}, {"side", q(*side)}, {"command", q(cmd)}});
-        if (not send_command(cmd, "llm")) return QStringLiteral("FAILED: could not write the command to the graph.");
-        return QStringLiteral("OK: '%1' sent: %2 chose where to stand%3; the controller plans the path around obstacles.")
-            .arg(q(cmd), q(o->name), where.empty() ? QString{} : QStringLiteral(" (%1)").arg(q(where)));
     }
-    // An object whose agent does not offer `approach` yet (only chair does, so far): the old pose path, without sides.
-    if (not side_words.empty())
-        return refuse(o->name + " does not offer approach sides yet; ask without a side to go to the side the robot is on");
-    const double standoff = cfg_.robot_radius_m + cfg_.approach_clearance_m;
-    const auto p = approach_point({To->translation().x(), To->translation().y()},
-                                  {Tr->translation().x(), Tr->translation().y()}, footprint_radius(*o), standoff);
-    if (not p.has_value())
-        return QStringLiteral("OK: the robot is already next to %1; nothing to drive.").arg(q(o->name));
-    auto am = approach_mission(o->name, room, *p);
-    am.request = last_user_text_.toStdString();
-    const std::string json = rc::mission::encode_json(am);
-    log_.write("approach", QJsonObject{{"object", q(o->name)}, {"ok", true}, {"x", p->x}, {"y", p->y}, {"yaw", p->yaw}});
-    if (not send_command(json, "llm")) return QStringLiteral("FAILED: could not write the mission to the graph.");
-    return QStringLiteral("OK: mission 'approach %1' sent: the controller drives to a spot %2 m from its centre, facing "
-                          "it, planning its path around obstacles.")
-        .arg(q(o->name)).arg(footprint_radius(*o) + standoff, 0, 'f', 2);
+    if (sides.empty()) return refuse(o->name + " offers no approach");
+    // The views ("near", "left"...) are as seen from the robot, in the room frame. Optionals checked (CLAUDE.md).
+    const auto To = inner_->get_transformation_matrix(room, o->name);
+    const auto Tr = inner_->get_transformation_matrix(room, "body");
+    if (not To.has_value() or not Tr.has_value())
+        return refuse("where '" + o->name + "' or the robot is in " + room + " cannot be resolved right now");
+    label_sides(sides, {To->translation().x(), To->translation().y()}, {Tr->translation().x(), Tr->translation().y()});
+    const std::string side_words = args.value("side").toString().trimmed().toStdString();
+    const auto claim = approach_command(o->name, sides, side_words);
+    if (not claim.has_value()) return refuse(claim.error());
+    std::string where;
+    for (const auto& s : sides)
+        if (s.name == claim->side) where = s.view + " side as seen from here";
+    log_.write("approach", QJsonObject{{"object", q(o->name)}, {"ok", true}, {"side", q(claim->side)}, {"command", q(claim->command)}});
+    if (not send_command(claim->command, "llm")) return QStringLiteral("FAILED: could not write the command to the graph.");
+    return QStringLiteral("OK: '%1' sent: %2 chose where to stand%3; the controller plans the path around obstacles.")
+        .arg(q(claim->command), q(o->name), where.empty() ? QString{} : QStringLiteral(" (%1)").arg(q(where)));
 }
 
 // ── the human at the chat (spec 2026-11-11-human-model) ─────────────────────────────────────────────────────────
@@ -1878,6 +1900,56 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
         object_name = cands.front().name;
         described = cands.front().words;
     }
+    else if (kind == "names")
+    {
+        // a name they gave earlier is a reference too ("call the reading chair grandma's chair")
+        const std::string ref = rc::chat::resolve_given(object, human_, digest_.objects, remembered_now().objects).value_or(object);
+        const auto cands = rc::chat::claim_candidates(kind, ref, human_, digest_.objects, remembered_now().objects,
+                                                      recent_object_names(), last_approach_target_, front_half_fov_deg());
+        if (cands.empty()) return refuse("I cannot tell which object they mean: nothing I perceive or remember fits '" + object + "'");
+        if (cands.size() > 1)
+        {
+            std::vector<std::string> d;
+            for (const auto& c : cands) d.push_back(c.words);
+            log_.write("human_claim", QJsonObject{{"kind", q(kind)}, {"object", q(object)}, {"ok", false}, {"ask", static_cast<int>(cands.size())}});
+            return QStringLiteral("ASK the person, in these words: ") + q(rc::chat::which_question(d)) +
+                   QStringLiteral(" Nothing is stored; call human_claim again with the object they choose.");
+        }
+        if (cands.front().uid == 0)
+            return refuse(cands.front().name + " has no long-term memory id (its agent does not publish one), so a name for it could not be kept");
+        if (name.empty() and not human_.object_names.contains(cands.front().uid))
+            return refuse(cands.front().name + " has no name to drop");
+        if (const auto holder = rc::chat::name_holder(human_, false, cands.front().uid, name, digest_.objects, remembered_now().objects);
+            not name.empty() and holder.has_value())
+            return refuse("\"" + name + "\" is already the name of " + *holder + ": ask them for another name");
+        claim.uid = cands.front().uid;
+        claim.value = name;
+        object_name = cands.front().name;
+        described = cands.front().words;
+    }
+    else if (kind == "names_room")
+    {
+        std::string room = object;
+        const std::string n = rc::chat::norm_name(room);
+        if (n.empty() or n == "this_room" or n == "here" or n == "esta_habitación" or n == "aquí")
+            room = digest_.facts.room;
+        else if (const auto g = rc::chat::resolve_given(room, human_, digest_.objects, remembered_now().objects);
+                 g.has_value() and g->starts_with("room_"))
+            room = *g;
+        else room = n;   // "Room 2" -> room_2
+        const auto key = rc::chat::room_key(room);
+        if (not key.has_value()) return refuse("I cannot tell which room they mean by '" + object + "': use a room from the STATE (room_2)");
+        if (room != digest_.facts.room and not name_exists(room))
+            return refuse(room + " is not a room I know");
+        if (name.empty() and not human_.room_names.contains(room)) return refuse(room + " has no name to drop");
+        if (const auto holder = rc::chat::name_holder(human_, true, *key, name, digest_.objects, remembered_now().objects);
+            not name.empty() and holder.has_value())
+            return refuse("\"" + name + "\" is already the name of " + *holder + ": ask them for another name");
+        claim.uid = *key;
+        claim.value = name;
+        object_name = room;
+        described = room == digest_.facts.room ? room + ", the room I am in" : room;
+    }
     else if (kind == "forget")
     {
         if (std::ranges::find(beliefs_, name, &rc::chat::BeliefFacts::key) == beliefs_.end())
@@ -1893,7 +1965,7 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
         described = rc::chat::belief_words(name, obj);
         object_name = described;
     }
-    else return refuse("kind must be name, owns, disowns or forget");
+    else return refuse("kind must be name, owns, disowns, forget, names or names_room");
     const std::string readback = rc::chat::claim_readback(claim, described);
     pending_claim_ = ClaimCard{.claim = claim, .readback = readback, .object_name = object_name, .serial = ++card_serial_,
                                .turn = user_turn_};
@@ -2076,19 +2148,16 @@ QString ChatSession::do_go_around(const QJsonObject& args)
         if (names.has_value() and xs.has_value() and ys.has_value() and ws.has_value())
             if (auto p = parse_sides(*names, xs->get(), ys->get(), ws->get()); p.has_value()) sides = std::move(*p);
     }
-    const double ring = footprint_radius(*o) + cfg_.robot_radius_m + cfg_.approach_clearance_m;
     auto m = go_around_mission(o->name, room, {To->translation().x(), To->translation().y()},
-                               {Tr->translation().x(), Tr->translation().y()}, sides, ring, *left);
-    m.request = last_user_text_.toStdString();
-    const bool own = sides.size() >= 3;
-    log_.write("go_around", QJsonObject{{"object", q(o->name)}, {"ok", true}, {"stops", int(m.steps.size())},
-                                        {"own_sides", own}, {"left", *left}});
-    if (not send_command(rc::mission::encode_json(m), "llm")) return QStringLiteral("FAILED: could not write the mission to the graph.");
-    return QStringLiteral("OK: mission 'go around %1' sent: %2 stops %3, setting off to the robot's %4 and ending back "
+                               {Tr->translation().x(), Tr->translation().y()}, sides, *left);
+    if (not m.has_value()) return refuse(m.error());   // no ring of its own: only the sides the object offers
+    m->request = last_user_text_.toStdString();
+    log_.write("go_around", QJsonObject{{"object", q(o->name)}, {"ok", true}, {"stops", int(m->steps.size())},
+                                        {"left", *left}});
+    if (not send_command(rc::mission::encode_json(*m), "llm")) return QStringLiteral("FAILED: could not write the mission to the graph.");
+    return QStringLiteral("OK: mission 'go around %1' sent: %2 stops at the sides it offers, setting off to the robot's %3 and ending back "
                           "at the first; a stop it cannot reach is skipped. The chat reports progress; do not say it is done.")
-        .arg(q(o->name)).arg(m.steps.size() - 1)
-        .arg(own ? QStringLiteral("at the sides it offers") : QStringLiteral("%1 m from its centre").arg(ring, 0, 'f', 2),
-             *left ? QStringLiteral("left") : QStringLiteral("right"));
+        .arg(q(o->name)).arg(m->steps.size() - 1).arg(*left ? QStringLiteral("left") : QStringLiteral("right"));
 }
 
 // ── plan_mission: the planner request, its fix rounds and the card (mission_plan.h) ──────────────────────────

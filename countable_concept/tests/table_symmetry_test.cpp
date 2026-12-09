@@ -140,7 +140,7 @@ int main()
 
     // (a) the manifest
     const auto table = load_shape_parts(mf("table"));
-    CHECK(table.size() == 5 and load_solid_is_parts(mf("table")));
+    CHECK(table.size() == 2 and load_solid_is_parts(mf("table")));   // TB1: the top + the base support region (kind = "region")
     CHECK(load_shape_symmetry(mf("table")) == Symmetry::c2v);
     CHECK(parts_invariant_c2v(table));
     for (const char* cls : {"chair", "bed", "nightstand", "toilet", "refrigerator", "hood"})
@@ -198,7 +198,7 @@ int main()
     // (d) equivariance of the whole update on the table's own params
     {
         const rc::CountableBeliefParams p = table_params();
-        CHECK(p.symmetric and p.persistent and p.shape_parts.size() == 5);
+        CHECK(p.symmetric and p.persistent and p.shape_parts.size() == 2);   // TB1: top + base region
         constexpr float hp = 0.5f * std::numbers::pi_v<float>;
         rc::CountableBelief A(rc::CountableBeliefState{0.43f, -0.32f, 0.72f, 1.55f, 0.88f, 0.0f}, p);
         rc::CountableBelief B(rc::CountableBeliefState{0.43f, -0.32f, 0.72f, 0.88f, 1.55f, hp}, p);   // the image under swap∘r_π/2

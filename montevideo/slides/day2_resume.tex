@@ -1,0 +1,228 @@
+\documentclass[10pt, aspectratio=169]{beamer}
+\input{preamble}
+\usepackage{multimedia}
+
+\title{A robot that acts to know}
+\subtitle{Day 2 in two formulas and one tree}
+\date{Wednesday 2 December}
+\author{Pablo Bustos}
+
+\begin{document}
+
+% --- 1. the two formulas: F, and F under Laplace -------------------------------------------------
+\begin{frame}{Yesterday in two formulas}
+  \centering
+  \vspace{0pt plus 1filll}
+  {\large
+  \tikz\node[draw=accent, very thick, rounded corners=6pt, inner sep=5pt, fill=accent!4]{$\displaystyle
+    F[q, o] \;=\; \int \underbrace{q(s)}_{\text{\normalsize belief}}\;
+      \ln\frac{q(s)}{\underbrace{\textcolor{good!70!black}{p(o\given s)}\,\textcolor{cool!80!black}{p(s)}}_{\text{\normalsize the model we wrote}}}\;\mathrm{d}s
+    \;=\; \KL{q(s)}{p(s\given o)} \;-\; \ln p(o)$};\par}
+  \vspace{0.15em}
+  {\small never below the surprise $-\ln p(o)$; equal to it when $q$ is the posterior\par}
+  \vspace{0.2em}
+  \begin{tikzpicture}
+    \draw[-{Stealth[length=3mm]}, very thick, muted] (0,0) -- (0,-0.5);
+    \node[anchor=west, font=\small, text=black!65] at (0.25,-0.25) {a Gaussian belief $q = \N(\mu, \sigma^2)$, and the parabola at its peak (Laplace)};
+  \end{tikzpicture}\par
+  \vspace{0.1em}
+  {\large
+  \tikz\node[draw=accent, very thick, rounded corners=6pt, inner sep=5pt, fill=accent!4]{$\displaystyle
+    F_{\text{Laplace}}(\mu,\sigma) \;=\; \underbrace{-\ln \big[\textcolor{good!70!black}{p(o\given\mu)}\,\textcolor{cool!80!black}{p(\mu)}\big]}_{\text{\normalsize misfit of the mean}}
+    \;+\; \underbrace{\tfrac12\,\Hess\,\sigma^2}_{\text{\normalsize cost of spreading}}
+    \;-\; \underbrace{\tfrac12\ln(2\pi e\,\sigma^2)}_{\text{\normalsize entropy of } q}$};\par}
+  \vspace{0.15em}
+  {\small lowest at $\sigma^2 = 1/\Hess$: the spread of the belief is the inverse curvature of the bowl\par}
+  \vspace{0pt plus 1filll}
+  \lesson{The robot never sees $s$; it lowers $F$, which it can compute from its belief and its model.}
+\end{frame}
+
+% --- 1b. the misfit term: logs of the two Gaussians, and what the constant is -------------------
+\begin{frame}{The misfit term: the logs of two Gaussians}
+  \centering
+  \vspace{0pt plus 1filll}
+  {\normalsize
+  \renewcommand{\arraystretch}{1.25}
+  $\begin{array}{@{}r@{\;}l@{}}
+    \text{prior:} & \textcolor{cool!80!black}{p(\mu) = \N(m,\, 1/\pi_p) = \sqrt{\tfrac{\pi_p}{2\pi}}\; e^{-\frac12 \pi_p (\mu - m)^2}} \\[0.6em]
+    \text{likelihood:} & \textcolor{good!70!black}{p(o\given\mu) = \N\big(o;\, h(\mu),\, 1/\pi_o\big) = \sqrt{\tfrac{\pi_o}{2\pi}}\; e^{-\frac12 \pi_o (o - h(\mu))^2}}
+  \end{array}$\par}
+  \vspace{0.3em}
+  {\small\color{muted} $\pi$: precision $= 1/$variance;\quad $h(\mu)$: the reading the sensor would give if the state were $\mu$\par}
+  \vspace{0.9em}
+  {\small take $-\ln$: the exponential goes, its exponent stays; the factor in front becomes a constant\par}
+  \vspace{0.5em}
+  {\small
+  $E(\mu) = -\ln\big[\textcolor{good!70!black}{p(o\given\mu)}\,\textcolor{cool!80!black}{p(\mu)}\big]
+   = \underbrace{\tfrac12\,\textcolor{good!70!black}{\pi_o}\,\big(o - h(\mu)\big)^2}_{\text{\small the reading's spring}}
+   + \underbrace{\tfrac12\,\textcolor{cool!80!black}{\pi_p}\,(\mu - m)^2}_{\text{\small the prior's spring}}
+   + \underbrace{\tfrac12\ln\tfrac{2\pi}{\textcolor{good!70!black}{\pi_o}} + \tfrac12\ln\tfrac{2\pi}{\textcolor{cool!80!black}{\pi_p}}}_{\text{\small const: the two normalisers}}$\par}
+  \vspace{1.0em}
+  {\small the constant has no $\mu$ in it: it moves neither the bottom $\mu^*$ nor the curvature $\Hess$.\\
+   It changes only the \emph{value} of $F$, which matters when two models are compared.\par}
+  \vspace{0pt plus 1filll}
+  \lesson{With Gaussians, the misfit is two springs: a weighted sum of squared errors, plus a constant.}
+\end{frame}
+
+% --- 1c. from F_Laplace to the new belief: mu* by least squares, then sigma* by the curvature ---
+\begin{frame}{From $F_{\text{Laplace}}$ to the new belief: first $\mu^*$, then $\sigma^*$}
+  \centering
+  {\small the misfit, the only term of $F_{\text{Laplace}}$ in $\mu$:\quad
+   $E(\mu) = \tfrac12\,\textcolor{good!70!black}{\pi_o}\,\big(o - h(\mu)\big)^2 + \tfrac12\,\textcolor{cool!80!black}{\pi_p}\,(\mu - m)^2 + \text{const}$\par}
+  \vspace{0.4em}
+  \begin{tikzpicture}[stepbox/.style={draw, very thick, rounded corners, text width=6.6cm, minimum height=2.9cm,
+                                       align=left, inner sep=5pt, anchor=north, font=\footnotesize}]
+    \node[stepbox, draw=accent, fill=accent!4, text width=6.15cm] at (-3.75,0) {%
+      {\small\bfseries\color{accent!85!black} 1.\; the mean $\mu^*$: minimise the misfit}\par\smallskip
+      gradient descent: step against the slope of $E$:\par\smallskip
+      \hfil$\displaystyle \mu \;\leftarrow\; \mu + \eta\,\Big[\underbrace{\textcolor{good!70!black}{\pi_o}\,J\,\big(o - h(\mu)\big)}_{\text{\scriptsize prediction error}} - \underbrace{\textcolor{cool!80!black}{\pi_p}\,(\mu - m)}_{\text{\scriptsize pull of the prior}}\Big]$\hfil\par\smallskip
+      $J = h'(\mu)$;\; repeat until the bracket is $0$: $\mu^*$.\par\smallskip
+      {\color{black!65} the bracket is $-\partial E/\partial\mu$;\; keep $\eta < 2/\Hess$.\\
+       faster: divide by $\Hess$ instead (Gauss--Newton).}};
+    \node[stepbox, draw=cool!80!black, fill=cool!4, text width=7.1cm] at (3.45,0) {%
+      {\small\bfseries\color{cool!80!black} 2.\; the spread $\sigma^*$: compute $\Hess$ at $\mu^*$}\par\smallskip
+      differentiate $E$ twice ($J = h'(\mu)$, as in box 1):\par\smallskip
+      \hfil$\dfrac{\partial E}{\partial\mu} = -\textcolor{good!70!black}{\pi_o}\,J\,\big(o - h(\mu)\big) + \textcolor{cool!80!black}{\pi_p}\,(\mu - m)$
+        \;{\color{black!65}$= -\,[\text{box 1}]$}\hfil\par\smallskip
+      \hfil$\dfrac{\partial^2 E}{\partial\mu^2} = \textcolor{good!70!black}{\pi_o}\,J^2
+        \;-\; \underbrace{\textcolor{good!70!black}{\pi_o}\,h''(\mu)\,\big(o - h(\mu)\big)}_{\approx\, 0 \text{ at } \mu^*}
+        \;+\; \textcolor{cool!80!black}{\pi_p}$\hfil\par\smallskip
+      so\; $\Hess = \textcolor{good!70!black}{\pi_o}\,J(\mu^*)^2 + \textcolor{cool!80!black}{\pi_p}$\quad and\quad {\normalsize$\boxed{\sigma^{*2} = 1/\Hess}$}};
+  \end{tikzpicture}
+
+  \vfill
+  \lesson{First the bottom of the bowl, then its curvature: the new mean and the new spread.}
+\end{frame}
+
+% --- 1d. the chair video: a model lowering F on a LiDAR cloud (12.5 s; click once in pympress) ---
+% Made by figures/make_chair_fit_video.py: 7 parameters, damped Gauss--Newton, F falls from 1.2e5 to 404.
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{chair_fit_start.png}}{media/chair_fit.mp4}};
+  \end{tikzpicture}
+\end{frame}
+
+% --- 1e. the door video: estimate the door, then track its leaf (22.6 s; click once in pympress) ---
+% Made by figures/make_door_track_video.py: 6 parameters estimated, then all six tracked recursively
+% (the last belief, widened on the leaf angle, is the prior of the next scan).
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{door_track_start.png}}{media/door_track.mp4}};
+  \end{tikzpicture}
+\end{frame}
+
+% --- 2. one F, four rewritings, each term named --------------------------------------------------
+\begin{frame}{One $F$, four ways to write it}
+  \centering
+  \vspace{0pt plus 1filll}
+  {\normalsize
+  \renewcommand{\arraystretch}{1.0}
+  $\begin{array}{@{}r@{\;}l@{\quad}l@{}}
+    F[q, o] & = \displaystyle\int q(s)\,\ln\frac{q(s)}{\textcolor{good!70!black}{p(o\given s)}\,\textcolor{cool!80!black}{p(s)}}\,\mathrm{d}s
+      & \text{\footnotesize\color{muted} definition} \\[1.7em]
+    & = \underbrace{\E_q\big[-\ln p(o, s)\big]}_{\text{\small energy: misfit to the model}}
+      \;-\; \underbrace{\Big(-\E_q\big[\ln q(s)\big]\Big)}_{\text{\small entropy of } q}
+      & \text{\footnotesize\color{muted} energy $-$ entropy} \\[2.3em]
+    & = \underbrace{\textcolor{cool!80!black}{\KL{q(s)}{p(s)}}}_{\text{\small complexity: off the prior}}
+      \;-\; \underbrace{\textcolor{good!70!black}{\E_q\big[\ln p(o\given s)\big]}}_{\text{\small accuracy: fits the reading}}
+      & \text{\footnotesize\color{muted} complexity $-$ accuracy} \\[2.3em]
+    & = \underbrace{\textcolor{accent}{\KL{q(s)}{p(s\given o)}}}_{\text{\small divergence from the posterior}}
+      \;+\; \underbrace{\big(-\ln p(o)\big)}_{\text{\small surprise: fixed by } o}
+      & \text{\footnotesize\color{muted} divergence $+$ surprise}
+  \end{array}$\par}
+  \vspace{1.0em}
+  {\small\color{muted} the same number in every line: each rewriting answers a different question\par}
+  \vspace{0pt plus 1filll}
+  \lesson{Lowering $F$ lowers the divergence: the belief moves towards the posterior.}
+\end{frame}
+
+% --- 3. the tree: classic algorithms out of lowering F in s and in a ----------------------------
+\begin{frame}{Classic algorithms fall out of lowering $F$}
+  \centering
+  \begin{tikzpicture}[
+      root/.style={draw=cool!80!black, very thick, fill=cool!15, circle, minimum size=1.05cm, font=\Large},
+      br/.style={draw, very thick, rounded corners, minimum width=5.3cm, minimum height=0.9cm, align=center, font=\normalsize},
+      leaf/.style={draw, thick, rounded corners=3pt, minimum width=6.3cm, text width=6.1cm, minimum height=0.8cm,
+                   align=left, inner sep=2.5pt, font=\small},
+      edge/.style={-{Stealth[length=2mm]}, very thick},
+      spine/.style={thick}]
+    % F, and the two handles
+    \node[root] (F) at (0,2.3) {$F$};
+    \node[br, draw=accent, fill=accent!8] (P) at (-3.85,2.3) {\textbf{in the belief} $q(s)$: \textbf{perception}\\[-1pt]{\footnotesize $\mu \leftarrow \mu - \eta\,\partial F/\partial\mu$,\quad $\partial F/\partial\sigma = 0$}};
+    \node[br, draw=good!70!black, fill=good!8] (A) at (3.85,2.3) {\textbf{in the action} $a$: \textbf{action}\\[-1pt]{\footnotesize $a \leftarrow a - \eta\,\partial F/\partial a$;\quad later actions: $G(a)$}};
+    \draw[edge, accent] (F) -- (P);
+    \draw[edge, good!70!black] (F) -- (A);
+
+    % perception leaves: four under Laplace, then one that drops it
+    \uncover<2->{
+    \foreach \y/\name/\when [count=\i] in {
+        1.3/{Kalman filter}/{Gaussian prior, linear sensor: one step},
+        0.43/{EKF, Gauss--Newton, ICP, least squares}/{nonlinear sensor: the wall, the chair, the door},
+        -0.44/{Predictive coding (gradient descent)}/{any sensor: precision-weighted prediction error},
+        -1.31/{SLAM (EKF-SLAM, graph SLAM)}/{the pose and the map in one state (Day 4)}} {
+      \node[leaf, draw=accent!70, fill=accent!3, anchor=west] (p\i) at (-6.7,\y) {\textbf{\name}\\[-2pt]{\scriptsize\color{black!65}\when}};
+      \draw[spine, accent!70] (-6.95,\y) -- (p\i.west);
+    }
+    \node[leaf, draw=accent!70, densely dashed, fill=white, anchor=west] (p5) at (-6.7,-2.18) {\textbf{Particle filter}\\[-2pt]{\scriptsize\color{black!65}$q$ as weighted samples: any shape, many peaks}};
+    \node[font=\scriptsize\bfseries, text=accent!80!black, inner sep=1pt, anchor=north east] at ([xshift=-3pt, yshift=-3pt]p5.north east) {no Laplace};
+    \draw[spine, accent!70] (-6.95,-2.18) -- (p5.west);
+    \draw[spine, accent!70] (-6.95,1.85) -- (-6.95,-2.18);
+    }
+
+    % action leaves
+    \uncover<3->{
+    \foreach \y/\name/\when [count=\i] in {
+        1.3/{Proportional (P) controller}/{set point = the prediction $\mu$},
+        0.43/{Set-point regulation, servoing}/{a prior that holds a desire (Day 4)},
+        -0.44/{Active learning, experimental design}/{first term of $G$: what teaches most},
+        -1.31/{Optimal control, reward $= \ln \tilde p(o)$}/{second term of $G$: reach the goal},
+        -2.18/{LQR, MPC}/{quadratic preferences; re-planned over a horizon}} {
+      \node[leaf, draw=good!60!black, fill=good!3, anchor=west] (a\i) at (0.65,\y) {\textbf{\name}\\[-2pt]{\scriptsize\color{black!65}\when}};
+      \draw[spine, good!60!black] (0.4,\y) -- (a\i.west);
+    }
+    \draw[spine, good!60!black] (0.4,1.85) -- (0.4,-2.18);
+    }
+  \end{tikzpicture}
+
+  \vfill
+  \lesson{One quantity, two handles: each classic algorithm is $F$ lowered under one more assumption.}
+\end{frame}
+
+
+% --- 7. the third handle: lowering F in the model's parameters is learning ----------------------
+\definecolor{learn}{HTML}{7D3C98}
+\begin{frame}{A third handle: the model's parameters}
+  \centering
+  \begin{tikzpicture}[
+      root/.style={draw=cool!80!black, very thick, fill=cool!15, circle, minimum size=1.05cm, font=\Large},
+      small/.style={draw, thick, rounded corners, minimum width=3.6cm, minimum height=0.75cm, align=center, font=\footnotesize, text=black!55},
+      br/.style={draw=learn, very thick, fill=learn!8, rounded corners, minimum width=7.2cm, minimum height=0.9cm, align=center, font=\normalsize},
+      leaf/.style={draw=learn!70, thick, fill=learn!3, rounded corners=3pt, minimum width=9.6cm, text width=9.4cm, minimum height=0.76cm,
+                   align=left, inner sep=2.5pt, font=\small},
+      edge/.style={-{Stealth[length=2mm]}, very thick}]
+    \node[root] (F) at (0,2.35) {$F$};
+    \node[small, draw=accent!50, fill=accent!3] (P) at (-5.0,2.35) {in the belief $q(s)$: perception\\{\scriptsize seconds: every reading}};
+    \node[small, draw=good!50, fill=good!3] (A) at (5.0,2.35) {in the action $a$: action\\{\scriptsize now: every command}};
+    \draw[edge, accent!50] (F) -- (P); \draw[edge, good!50] (F) -- (A);
+    \node[br] (L) at (0,1.15) {\textbf{in the model's parameters} $\theta$: \textbf{learning}\quad{\footnotesize $\theta \leftarrow \theta - \eta\,\partial F/\partial\theta$, slowly}};
+    \draw[edge, learn] (F) -- (L);
+    \uncover<2->{
+    \foreach \y/\name/\when [count=\i] in {
+        0.22/{EM (expectation--maximisation)}/{E-step lowers $F$ in $q$, M-step in $\theta$: coordinate descent on one $F$},
+        -0.62/{Calibration: learning the body}/{wheel radius, camera mounts: one $\theta$ shared by every reading (Day 1)},
+        -1.46/{Bayesian model selection (Occam's razor)}/{compare $F$ across models: an extra parameter must pay (the lab's wall)},
+        -2.30/{Variational autoencoder}/{an encoder outputs $q$ in one pass; its loss is $F$, the negative ELBO}} {
+      \node[leaf, anchor=west] (l\i) at (-4.6,\y) {\textbf{\name}\\[-2pt]{\scriptsize\color{black!65}\when}};
+      \draw[thick, learn!70] (-4.85,\y) -- (l\i.west);
+    }
+    \draw[thick, learn!70] (-4.85,0.7) -- (-4.85,-2.30);
+    }
+  \end{tikzpicture}
+
+  \vfill
+  {\scriptsize\color{black!60} $s$: one value per moment;\; $\theta$: shared by every reading, slow.\; Put a $\theta$ in the state and learning becomes inference (Day 4).\par}
+  \vspace{0.2em}
+  \lesson{Three handles on one $F$: the belief, the action and, slowly, the model.}
+\end{frame}
+
+\end{document}

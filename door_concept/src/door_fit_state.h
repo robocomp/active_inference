@@ -114,6 +114,10 @@ struct DoorFitState
     float dbg_phi_ninf = 0.0f;
     float dbg_phi_beta = 1.0f;
     float dbg_phi_lat  = 0.0f;
+    // DU1 diagnostic: the phi field's last nuisance grid (cells, depth cells) and the two σ that size it (leaf depth = recess_sd,
+    // the wall's own offset σ). Read by tools/door_replay --recess; nothing in the agent consumes them.
+    int   dbg_field_cells = 0, dbg_field_dn = 0;
+    float dbg_field_leaf_sd = 0.0f, dbg_field_wall_sd = 0.0f;
     bool  phi_measured = false;     // did any channel contribute a likelihood this cycle?
     // try96 (door_opening_edges.h): the LiDAR's along-wall evidence for s — the scan registered to the wall, the opening's
     // through-span, and the registration offset b that frames of one stretch SHARE (carried here, with its clock). The
@@ -330,6 +334,9 @@ struct DoorFitState
     // Task D-C: wall-clock ms (the cycle's t_wall_ms) of the last fresh detection; restored from the identity row's
     // seen_ms. Written to the row so a remembered belief carries its age (the place row). 0 = never.
     std::int64_t last_detection_wall_ms = 0;
+    // DR1: wall-clock ms of the last evidence that was NOT a detection — the crossing a carried door (the entry mirror) is born with.
+    // The row's seen_ms is the later of the two (door_identity_table.h remembered_seen_ms), so that evidence has an age. 0 = none.
+    std::int64_t last_evidence_wall_ms = 0;
     // last_detection_wall_ms as the RESTORE left it; -1 = not restored (door_identity_table.h restored_unseen()).
     std::int64_t restored_detection_wall_ms = -1;
     // SHARED mutual exclusion (common/exclusion): was another concept's object already standing

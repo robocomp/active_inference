@@ -8,6 +8,7 @@ Webots2Robocomp = "webots2robocomp:tcp -h localhost -p 10006"
 [Agent]
 id = 10  # Change id
 name = "bottle_concept"
+start_minimized = true  # concept windows (DSR viewer + belief strip) start iconified
 
 # --- Single Instance Configuration ---
 # Use this if you only have one graph.

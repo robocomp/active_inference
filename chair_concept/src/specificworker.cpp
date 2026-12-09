@@ -1290,9 +1290,8 @@ void SpecificWorker::publish_chair_intentions(rc::ChairInstance& inst,
 }
 
 // The chair's approach (common/pragmatic_affordance/object_approach.h): the shared standoff rule and sides, fed from the
-// belief. The FRONT is the seat side, local +y (chair_contour.h), so yaw + 90° in the room; it is named only while the
-// yaw is surely on that side (front_known: 2σ of the mode-folded yaw inside ±45°), else the chair is approached by its
-// box faces. The robot's σ is the pose-chain variance the fitter already computes for this chair.
+// belief. The FRONT is the seat side, local +y (chair_contour.h), so yaw + 90° in the room; which of its four sides leads is
+// decided by P(side is the front) under the yaw σ and robot-nearness (approach_options). The robot's σ is the pose-chain variance the fitter already computes for this chair.
 void SpecificWorker::step_approach(rc::ChairInstance& inst)
 {
     rc::pragmatic::ApproachInputs in;
@@ -1310,7 +1309,7 @@ void SpecificWorker::step_approach(rc::ChairInstance& inst)
         in.yaw = b.yaw;
         in.yaw_sigma = yaw_sigma;
         in.half_extent = Eigen::Vector2f(0.5f * inst.model.state().seat_w, 0.5f * inst.model.state().seat_d);
-        if (rc::pragmatic::approach::front_known(yaw_sigma)) in.front_yaw = b.yaw + std::numbers::pi_v<float> / 2;
+        in.front_yaw = b.yaw + std::numbers::pi_v<float> / 2;   // the front; its certainty is yaw_sigma (front_probabilities)
         in.pos_cov = cov.block<2, 2>(0, 0);
         in.robot = *robot;
         in.robot_pos_sigma_m = std::sqrt(std::max({0.0f, inst.chain_cov_xx, inst.chain_cov_yy}));

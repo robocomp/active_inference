@@ -1811,12 +1811,13 @@ void SpecificWorker::finish_why_cycle(std::uint64_t steady_ms)
 		ev.note(rc::why::Cause::Disarmed, "the base output is DISARMED — commands are computed and discarded (Stop disarms; "
 		                                  "press Run or click a target to re-arm)");
 	// The running mission step rides on every verdict, and a `wait` step is itself the cause.
+	std::string leaf;   // the running mission step ("" = none): the stall clock's notion of progress
 	{
 		std::string ctx = std::format("mode {}", rc::to_string(session_.mission().mode()));
 		if (interpreter_.state() == rc::mission::Interpreter::State::Running)
 		{
 			const std::string prog = interpreter_.progress();
-			const std::string leaf = prog.substr(0, prog.find('|'));
+			leaf = prog.substr(0, prog.find('|'));
 			ctx += " · mission step " + leaf;
 			if (leaf.find(":wait") != std::string::npos)
 				ev.note(rc::why::Cause::MissionWaiting, std::format("mission step {} holds the base by order", leaf));
@@ -1832,6 +1833,7 @@ void SpecificWorker::finish_why_cycle(std::uint64_t steady_ms)
 	                                     std::format("adv {:+.2f} m/s rot {:+.2f} rad/s from {}", lc.adv_mps, lc.rot_rps,
 	                                                 last_site));
 	const auto why_out = why_tracker_.update(verdict, steady_ms);
+	stall_clock_.observe(verdict.cause, leaf, verdict.detail, steady_ms);   // CD2: read by MissionHost::poll
 	if (not why_out.log_line.empty())
 		std::println("{}", why_out.log_line);
 	if (why_out.changed)
@@ -2463,6 +2465,106 @@ bool SpecificWorker::step_base_probe(std::uint64_t now_ms)
 	csv.flush();
 	std::println("[probe] #{} done", v.id);
 	return true;
+}
+
+// ── LA1 fix round 1: THE ENTRY LOOK ──────────────────────────────────────────────────────────────────────────────────────────
+// (controller_session.cpp "LA1: THE ROOM LOOK" has where it sits and why.) Owed -> Running (one RelativeMotion turn per planned leg)
+// -> Done. Ends when ControllerSession::room_entry_next says so, when a turn is refused or ends other than Done (yield), or on a room
+// switch. Called at the callers' poll rates (mission 10 Hz, drive 5 Hz); the turn itself runs every control cycle in compute().
+void SpecificWorker::owe_entry_look(const char *who)
+{
+	const auto &gs = world_model_.graph_state();
+	if (gs.room_id == 0 or entry_look_.room_id == gs.room_id) return;
+	entry_look_ = {.room_id = gs.room_id, .state = EntryLookState::Owed};
+	std::println("[room-look] {}: crossed into '{}' — an entry look is owed ({:.1f} m of its boundary not faced yet)", who, gs.room_name,
+	             session_.room_look_unseen_m());
+}
+
+bool SpecificWorker::step_entry_look(const char *who)
+{
+	const auto &gs = world_model_.graph_state();
+	// m3: a room switch while a look turn runs (a withdrawn crossing, a relocalisation flip) ends it — the turn is cancelled, not orphaned
+	if (entry_look_.room_id != gs.room_id)
+	{
+		if (entry_look_.state == EntryLookState::Running) cancel_entry_look("the room changed under the look");
+		return false;
+	}
+	if (entry_look_.state == EntryLookState::Idle or entry_look_.state == EntryLookState::Done) return false;
+	const auto finish = [&](const std::string &why)
+	{
+		entry_look_.state = EntryLookState::Done;
+		std::println("[room-look] {}: entry look in '{}' ended after {} turn(s) — {} ({:.1f} m of the room's boundary still unfaced)", who,
+		             gs.room_name, session_.room_entry_orders(), why, session_.room_look_unseen_m());
+		session_.room_entry_end();
+		return false;
+	};
+	if (entry_look_.state == EntryLookState::Running)
+	{
+		const auto v = relative_motion_.view();
+		if (v.id == entry_look_.motion_id and relative_motion_.active()) return true;
+		using P = rc::RelativeMotion::Phase;
+		if (v.id != entry_look_.motion_id or v.phase == P::Cancelled)
+			return finish(std::format("yielded: its turn was {} ({})", v.id != entry_look_.motion_id ? "superseded" : "cancelled", v.last_event));
+		const bool done = v.phase == P::Done;
+		session_.room_entry_ended(entry_look_.order, done);
+		// fix round 2: a FAILED turn (the policy could not continue, timed out) blocks that direction from here — not the look
+		if (not done)
+			std::println("[room-look] {}: entry look turn {:.0f} deg failed ({}) — that direction is blocked from here; trying the others", who,
+			             entry_look_.order * 180.0 / std::numbers::pi, v.last_event);
+	}
+	const auto pose = world_model_.read_robot_pose_latest(current_time_ms());
+	if (not pose.has_value()) return finish("no robot pose");
+	const auto &grid = session_.grid_planner();
+	const auto free = [&grid](const Eigen::Vector2f &p, float yaw) { return grid.pose_free(p, yaw); };
+	const auto clear = [&](double turn) { return static_cast<double>(relative_motion_.clear_turn(pose->pos, pose->theta, static_cast<float>(turn), free)); };
+	// each refusal blocks its direction, so this ends within three attempts (left, right, then nothing left)
+	for (int attempt = 0; attempt < 3; ++attempt)
+	{
+		std::string why;
+		const auto turn = session_.room_entry_next(relative_motion_.params.yaw_tol_rad, entry_look_.state == EntryLookState::Owed, clear, why);
+		entry_look_.state = EntryLookState::Running;   // a plan exists from here on (an Owed look is started once)
+		if (not turn.has_value()) return finish(why);
+		if (const auto refused = start_look_turn(*turn); refused.has_value())
+		{
+			std::println("[room-look] {}: entry look turn {:.0f} deg refused ({}) — that direction is blocked from here; trying the others", who,
+			             *turn * 180.0 / std::numbers::pi, *refused);
+			session_.room_entry_ended(*turn, false);
+			continue;
+		}
+		entry_look_.motion_id = relative_motion_.view().id;
+		entry_look_.order = *turn;
+		session_.room_entry_turning();
+		std::println("[room-look] {}: entry look in '{}' — turn {:.0f} deg in place over what the drive did not face ({:.1f} m unfaced)", who,
+		             gs.room_name, *turn * 180.0 / std::numbers::pi, session_.room_look_unseen_m());
+		return true;
+	}
+	return finish("no turn could be started");
+}
+
+void SpecificWorker::cancel_entry_look(const char *why)
+{
+	if (entry_look_.state != EntryLookState::Owed and entry_look_.state != EntryLookState::Running) return;
+	if (entry_look_.state == EntryLookState::Running and relative_motion_.view().id == entry_look_.motion_id) cancel_relative_motion(why);
+	entry_look_.state = EntryLookState::Done;
+	session_.room_entry_end();
+	std::println("[room-look] entry look cancelled: {}", why);
+}
+
+std::optional<std::string> SpecificWorker::start_look_turn(double rad)
+{
+	const auto steps = rc::RelativeMotion::parse(std::format("turn {:.2f}", rad * 180.0 / std::numbers::pi));
+	if (not steps.has_value()) return steps.error();
+	const auto now = current_time_ms();
+	const auto pose = world_model_.read_robot_pose_latest(now);
+	const auto &grid = session_.grid_planner();
+	const auto &room = session_.room_polygon();
+	if (not pose.has_value()) return std::string("the robot's pose in the room is not known");
+	if (not grid.has_world() or room.size() < 3) return std::string("there is no map of the room yet to check the turn is clear");
+	if (not motion_commander_.output_enabled() or not driving_enabled_ or paused_) return std::string("the base is disarmed or paused");
+	const auto free = [&grid](const Eigen::Vector2f &p, float yaw) { return grid.pose_free(p, yaw); };
+	const auto inside = [&room](const Eigen::Vector2f &p) { return rc::corner_visibility::point_in_polygon(p, room); };
+	cancel_relative_motion("superseded by the entry look");
+	return relative_motion_.start(*steps, pose->pos, pose->theta, now, free, inside);
 }
 
 void SpecificWorker::cancel_relative_motion(const char *why)

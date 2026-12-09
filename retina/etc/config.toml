@@ -3,6 +3,7 @@
 [Agent]
 id = 9
 name = "retina"
+start_minimized = true  # control panel + DSR viewer start iconified
 
 # --- Single Instance Configuration ---
 # Use this if you only have one graph.
@@ -79,11 +80,11 @@ use_trt =true
 # counter, countertop, kitchen island, chest of drawers, door and radiator ALSO arrive as ADE20K semantic masks
 # ([Semantic].accepted_labels), so their agents may now get TWO masks per object per frame (one YOLO, one ADE20K).
 # Left in on purpose for now; review per agent (dedupe in mask_ingestor, or drop one source) before trusting counts.
-model_path = "models/yolo26/yoloe-26x-seg-household-v3.onnx"   # v3 2026-10-23: +nightstand (v2 2026-10-22: +counter, faucet, paper towel roll, storage box, book); rollback = household-v2.onnx
+model_path = "models/yolo26/yoloe-26x-seg-household-v4.onnx"   # v4 2026-12-08: +wine glass, fork, knife, spoon (accepted_labels +sofa, armchair, glass + those four); rollback = household-v3.onnx. v3 2026-10-23: +nightstand (v2 2026-10-22: +counter, faucet, paper towel roll, storage box, book); rollback = household-v2.onnx
 conf_thresh = 0.25          # min class confidence to ACCEPT a seg detection/mask (argmax score floor); raise to reject weak masks
 iou_thresh  = 0.45          # NMS IoU: dedupe overlapping same-class boxes above this
 second_best_margin = 0.0    # if top class is NOT in accepted_labels but the runner-up IS and within this margin, adopt the runner-up (0 = off; try 0.10 to recover near-tie furniture)
-accepted_labels = ["table", "chair", "bookshelf", "cube shelf", "refrigerator", "microwave", "kettle", "radiator", "sink", "faucet", "paper towel roll", "trash can", "bottle", "cup", "plate", "book", "storage box", "potted plant", "clock", "lamp", "monitor", "tv", "laptop", "keyboard", "whiteboard", "person", "cabinet", "hood", "shelf", "door", "counter", "countertop", "kitchen island", "chest of drawers", "railing", "bannister", "bed", "nightstand", "toilet", "bathtub"]   # 2026-10-22 user household list (+tv kept: normalised to monitor); see ⚠ TO REVIEW above. +toilet, bathtub 2026-11-13 (bathroom agents; both in the household-v3 vocabulary)
+accepted_labels = ["table", "chair", "bookshelf", "cube shelf", "refrigerator", "microwave", "kettle", "radiator", "sink", "faucet", "paper towel roll", "trash can", "bottle", "cup", "plate", "book", "storage box", "potted plant", "clock", "lamp", "monitor", "tv", "laptop", "keyboard", "whiteboard", "person", "cabinet", "hood", "shelf", "door", "counter", "countertop", "kitchen island", "chest of drawers", "railing", "bannister", "bed", "nightstand", "toilet", "bathtub", "sofa", "armchair", "glass", "wine glass", "fork", "knife", "spoon"]   # 2026-10-22 user household list (+tv kept: normalised to monitor); see ⚠ TO REVIEW above. +toilet, bathtub 2026-11-13 (bathroom agents; both in the household-v3 vocabulary)
 mask_tray = true
 tray_mask_ref_width  = 1280
 tray_mask_ref_height = 720
@@ -530,6 +531,11 @@ dir          = "etc/zed_frames"
 jpeg_quality = 92
 min_move_m   = 0.05
 min_turn_deg = 3.0
+# Also write, for every KEPT frame, the ZED masks published for that same stamp: <stamp>.masks.csv (one
+# row per mask: label, id, confidence, segmenter yolo|semantic), .masks.pix.csv (silhouette pixels) and
+# .masks.pts.csv (camera-frame support points). Layout in src/mask_dump_csv.h. Needs enabled = true.
+# OFF by default; for paper figures (tools/mask_figure.py).
+dump_masks   = false
 
 # ── Door SECOND OPINION → a model trained on doors, asked only when the cheap channel is silent ────
 # WHY: the ADE20K path's posterior collapses as the robot closes on a door — median P(door) 0.995 at

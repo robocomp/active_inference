@@ -268,10 +268,11 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
                 const float before = b.ledger.sum();
                 if (v != ViewLedger::npos and s2 > 0.0f)
                 {
-                    if (fr.cfg.exist_one_model)   // each frame scored with its own controls (Student-t, k - 1 dof), two-sided
-                        b.ledger.add_geometry_t(v, x, vis * kappa, mu0, s2, fr.geo_mu1_sd, static_cast<int>(sk.size()), fr.geometry_may_refute);
-                    else
-                        b.ledger.add_geometry(v, x, vis * kappa, mu0, t.geo_mu1, s2);
+                    // ★DR2: each frame scored with ITS OWN controls (Student-t, k − 1 dof), flag on and off: the legacy aggregate re-priced the
+                    //  whole view with the last frame's s as if known (dr1acc: −150 nats in one cycle). Flag off keeps its one-sided view term
+                    //  (ViewLedger::geometry_one_sided, GeometryMayRefute false).
+                    b.ledger.geometry_one_sided = not fr.cfg.exist_one_model and not fr.geometry_may_refute;
+                    b.ledger.add_geometry_t(v, x, vis * kappa, mu0, s2, fr.geo_mu1_sd, static_cast<int>(sk.size()), fr.geometry_may_refute);
                     b.ledger.recompute(v, fr.geometry_may_refute);
                     touched.push_back(v);
                 }

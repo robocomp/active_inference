@@ -21,6 +21,7 @@
 
 \usepackage{appendixnumberbeamer}
 \usepackage{multimedia}
+\usepackage{qrcode}
 % \robot{x,y}{heading in degrees}: the robot seen from above.
 \newcommand{\robot}[2]{\fill[muted!45, draw=black] (#1) circle (5pt);
   \draw[-{Stealth[length=1.6mm]}, thick] (#1) -- ++(#2:0.42);}
@@ -39,7 +40,13 @@
   \node[font=\scriptsize, above=1pt] at ($(#1)+(0,0.42)$) {from #4};
 }
 
+\author{Pablo Bustos}
+\titlegraphic{\begin{tikzpicture}[remember picture, overlay]
+  \node[anchor=south east, inner sep=0pt] at ([xshift=-1.6cm, yshift=0.5cm]current page.south east)
+    {\includegraphics[height=1.0cm]{logo_robolab.png}\hspace{0.5cm}\includegraphics[height=1.5cm]{logo_uex.png}};
+\end{tikzpicture}}
 \begin{document}
+\metroset{subsectionpage=progressbar}
 
 \maketitle
 
@@ -50,44 +57,64 @@
 
 
 \begin{frame}{Yesterday's $F$ had one belief; a robot runs a dozen processes}
-  \begin{columns}[c]
-    \begin{column}{0.46\textwidth}
-      \centering
-      \begin{tikzpicture}
-        \node[draw=accent, very thick, rounded corners=4pt, fill=accent!10, minimum width=4.6cm,
-              minimum height=1.25cm, align=center, font=\small] (q) at (0,1.75)
-              {$q(\text{room},\ \text{pose},\ \text{every object})$\\[-0.1em]one belief, one $F$};
-        \node[font=\Large, muted] at (0,0.75) {$\downarrow$ ?};
-        \foreach \x/\n in {-1.9/room, -0.65/table, 0.65/chair, 1.9/door} {
-          \node[ag, minimum width=1.1cm] at (\x,-0.05) {\n};
-        }
-        \foreach \x/\n in {-1.9/retina, -0.65/bottle, 0.65/fridge, 1.9/control} {
-          \node[ag, minimum width=1.1cm] at (\x,-0.85) {\n};
-        }
-      \end{tikzpicture}
-    \end{column}
-    \begin{column}{0.5\textwidth}
-      A dozen processes, sensors at 30 Hz, a robot in motion.
-      \vspace{0.6em}
-      \begin{itemize}
-        \item \textbf{Where} is the objective computed?
-        \item \textbf{Who} holds the beliefs?
-        \item What happens when they must \textbf{agree} on what the world contains?
-      \end{itemize}
-      \vspace{0.4em}
-      The answer is an architecture, \textbf{CORTEX}, built out of \textbf{concepts}.
-    \end{column}
-  \end{columns}
+  \centering
+  \vspace{0pt plus 1filll}
+  \begin{tikzpicture}[x=1cm, y=1cm,
+      qn/.style={circle, fill=accent, text=white, font=\scriptsize\bfseries, inner sep=1pt, minimum size=0.42cm},
+      qt/.style={font=\small, anchor=west, align=left}]
+    \node[draw=accent, very thick, rounded corners=4pt, fill=accent!10, minimum width=5.4cm,
+          minimum height=1.1cm, align=center, font=\small] (q) at (-1.2,2.4)
+          {$q(\text{room},\ \text{pose},\ \text{every object})$\\[-0.1em]Day~2: one belief, one $F$};
+    \foreach \x/\n/\k in {-4.8/room/1, -3.6/table/2, -2.4/chair/3, -1.2/door/4, 0.0/bottle/5, 1.2/fridge/6} {
+      \node[ag, minimum width=1.05cm, minimum height=0.6cm] (a\k) at (\x,0) {\n};
+      \draw[-{Stealth[length=1.6mm]}, accent!70, densely dashed] (q.south) -- (a\k.north);
+      \node[font=\scriptsize, text=accent] at (\x,-0.62) {$q_{\text{\n}}$};
+    }
+    \foreach \x/\n in {-3.0/retina, -0.6/control} \node[ag, draw=muted, fill=muted!10, minimum width=1.05cm, minimum height=0.6cm] at (\x,-1.45) {\n};
+    \node[font=\scriptsize, text=muted, anchor=west] at (0.2,-1.45) {sensors at 30\,Hz;\; the robot moves};
+    % the three questions
+    \node[qn] (n1) at (3.1,2.4) {1}; \node[qt] at (3.4,2.4) {where is $F$ computed?};
+    \node[qn] (n2) at (3.1,0.0) {2}; \node[qt] at (3.4,0.0) {who holds each piece?};
+    \node[qn] (n3) at (3.1,-0.9) {3}; \node[qt] at (3.4,-0.9) {how do the pieces agree\\ on what the world contains?};
+    \draw[accent!60, thin] (n1.west) -- (q.east);
+    \draw[accent!60, thin] (n2.west) -- (a6.east);
+  \end{tikzpicture}
+
+  \vspace{1.0em}
+  {\normalsize the answer is an architecture, \textbf{CORTEX}, built out of \textbf{concepts}\par}
+  \vspace{0pt plus 1filll}
   \lesson{Today's claim: CORTEX is a way of splitting the one belief $q$ into pieces, one per process.}
+\end{frame}
+
+\begin{frame}{A cognitive architecture decides where knowledge lives and who may use it}
+  \centering
+  \vspace{0pt plus 1filll}
+  \begin{tikzpicture}[fam/.style={draw, thick, rounded corners=4pt, align=center, font=\footnotesize, text width=3.3cm, minimum height=2.8cm, anchor=north},
+      hd/.style={font=\small\bfseries}]
+    \node[fam, draw=muted, fill=muted!8] (a) at (0,0) {{\small\bfseries models of the mind}\\[3pt]
+      SOAR, ACT-R\\[3pt] rules fire on one\\ symbolic working memory\\[3pt]{\color{muted}cognitive science}};
+    \node[fam, draw=muted, fill=muted!8] (b) at (3.75,0) {{\small\bfseries layered robots}\\[3pt]
+      subsumption, three layers\\[3pt] each layer keeps its own\\ state; messages between\\[3pt]{\color{muted}robotics}};
+    \node[fam, draw=muted, fill=muted!8] (c) at (7.5,0) {{\small\bfseries blackboards}\\[3pt]
+      Hearsay-II\\[3pt] specialists read and write\\ one shared memory\\[3pt]{\color{muted}speech, planning}};
+    \node[draw=accent, very thick, rounded corners=4pt, fill=accent!8, align=center, font=\footnotesize, inner sep=6pt] (x) at (3.75,-3.85)
+      {{\small\bfseries CORTEX}: one shared working memory, a graph, with one agent per concept\\ every node is a belief with its uncertainty, kept by one owner};
+    \foreach \n in {a,b,c} \draw[-{Stealth[length=2mm]}, thick, muted] (\n.south) -- (\n.south |- x.north);
+  \end{tikzpicture}
+
+  \vspace{0.6em}
+  {\scriptsize\color{muted} Laird, Newell \& Rosenbloom 1987 (SOAR); Anderson 1996 (ACT-R); Brooks 1986 (subsumption); Gat 1998 (three layers); Erman et al.\ 1980 (Hearsay-II); Bustos et al.\ 2019 (CORTEX)\par}
+  \vspace{0pt plus 1filll}
+  \ask{in a layered robot, where is its belief about the room?}{Spread over the layers and the messages between them. In CORTEX it is one node in the shared graph.}
 \end{frame}
 
 \begin{frame}{CORTEX: memories as graphs, and agents attached to them}
   \begin{columns}[c]
-    \begin{column}{0.5\textwidth}
+    \begin{column}{0.56\textwidth}
       \centering
-      \includegraphics[height=0.76\textheight]{cortex_overview_nosem.png}
+      \includegraphics[height=0.83\textheight, width=\linewidth, keepaspectratio]{cortex_overview_nosem.png}
     \end{column}
-    \begin{column}{0.46\textwidth}
+    \begin{column}{0.42\textwidth}
       \small
       A cognitive architecture for autonomous robots: \alert{memories} as graphs, and
       \alert{agents} attached to them.\\[0.7em]
@@ -98,7 +125,7 @@
         \textcolor[HTML]{8B0000}{$\blacksquare$} & agents that reach the body \\
         \textcolor[HTML]{6A00FF}{$\blacksquare$} & RoboComp components: robot drivers \\
       \end{tabular}\\[0.7em]
-      \footnotesize This is the design. The procedural memory does not run in today's system.
+      \footnotesize CORTEX puts its weight on building the representation, more than on planning and executing missions.
     \end{column}
   \end{columns}
   \lesson{At the centre is the working memory: the robot's current state, as one graph.}
@@ -200,87 +227,63 @@
   \end{tikzpicture}
 
   \vspace{0.5em}
-  \small For a while agent 3 believes $2.4$: no copy may assume another sees the same instant. When two agents
-  write the same node, the CRDT keeps one write in every copy and drops the other.
-  \lesson{Copies agree once the messages arrive; one owner per node means no write is ever dropped.}
+  \small For a while agent 3 believes $2.4$: no copy may assume another sees the same instant.
+  \ask{agents 1 and 2 write the same node at once. What does agent 3 end with?}{$2.0$, like every copy: the CRDT keeps one write everywhere and drops the other. Hence one owner per node.}
 \end{frame}
 
 \begin{frame}{A protocol keeps the graph consistent: owners, presence and cleanup}
-  \begin{columns}[c]
-    \begin{column}{0.5\textwidth}
-      \centering
-      \begin{tikzpicture}
-        \node[nd, fill=accent!15] (r) at (0,1.6) {room\_1};
-        \node[nd, fill=cool!20] (t) at (-1.3,0.4) {table\_1};
-        \node[nd, fill=muted!25, text=muted, densely dashed] (b) at (1.3,0.4) {bottle\_1};
-        \draw[flow, muted] (r) -- (t); \draw[flow, muted] (r) -- (b);
-        \node[ag] (ta) at (-1.3,-0.9) {table\_concept};
-        \node[ag, draw=muted, fill=muted!10, text=muted] (ba) at (1.3,-0.9) {bottle\_concept};
-        \draw[good!70!black, thick, -{Stealth[length=2mm]}] (ta) -- node[left, lab] {owns, updates} (t);
-        \draw[accent, line width=2pt] (0.85,-1.15) -- (1.75,-0.65); \draw[accent, line width=2pt] (0.85,-0.65) -- (1.75,-1.15);
-        \node[lab, text=accent, below=2pt] at (ba.south) {crashed};
-        \node[lab, text=muted, align=center, right=2pt] at (b.east) {last value,\\nothing moves it};
-      \end{tikzpicture}
-    \end{column}
-    \begin{column}{0.46\textwidth}
-      \footnotesize
-      The graph accepts any write. A \textbf{protocol} is a set of rules every agent agrees to follow:
-      \begin{enumerate}\footnotesize
-        \item \textbf{Ownership}: only the owner changes its node.
-        \item \textbf{Presence}: each agent announces itself in the graph and sends a heartbeat every second.
-        \item \textbf{Cleanup}: an agent deletes its nodes when it stops, and at start removes any it left
-              behind.
-      \end{enumerate}
-      A crashed agent cannot clean up: its node stays, and no evidence moves it.
-    \end{column}
-  \end{columns}
+  \centering
+  \vspace{0pt plus 1filll}
+  \begin{tikzpicture}[rule/.style={draw, thick, rounded corners=3pt, align=left, font=\footnotesize, text width=5.4cm, inner sep=4pt, anchor=west}]
+    \node[nd, fill=accent!15] (r) at (0,1.6) {room\_1};
+    \node[nd, fill=cool!20] (t) at (-1.3,0.4) {table\_1};
+    \node[nd, fill=muted!25, text=muted, densely dashed] (b) at (1.3,0.4) {bottle\_1};
+    \draw[flow, muted] (r) -- (t); \draw[flow, muted] (r) -- (b);
+    \node[ag] (ta) at (-1.3,-0.9) {table\_concept};
+    \node[ag, draw=muted, fill=muted!10, text=muted] (ba) at (1.3,-0.9) {bottle\_concept};
+    \draw[good!70!black, thick, -{Stealth[length=2mm]}] (ta) -- node[left, lab] {owns, updates} (t);
+    \draw[accent, line width=2pt] (0.85,-1.15) -- (1.75,-0.65); \draw[accent, line width=2pt] (0.85,-0.65) -- (1.75,-1.15);
+    \node[lab, text=accent, below=2pt] at (ba.south) {crashed: its node stays, nothing moves it};
+    \node[rule, draw=good!70!black, fill=good!8] at (3.4,1.35) {\textbf{1 ownership}: only the owner writes its node};
+    \node[rule, draw=cool!80!black, fill=cool!8] at (3.4,0.2) {\textbf{2 presence}: every agent sends a heartbeat each second};
+    \node[rule, draw=accent, fill=accent!8] at (3.4,-0.95) {\textbf{3 cleanup}: delete your nodes on stop; at start, sweep what you left};
+  \end{tikzpicture}
+
+  \vspace{0.8em}
+  {\small the graph accepts any write: these three rules are what every agent agrees to\par}
+  \vspace{0pt plus 1filll}
   \lesson{The graph enforces nothing; the protocol keeps every node with a live owner.}
 \end{frame}
 
 \begin{frame}{Sensor data travels beside the graphs}
-  \vspace*{0.4em}
-  \begin{columns}[c]
-    \begin{column}{0.55\textwidth}
-      \centering
-      \begin{tikzpicture}[lane/.style={rounded corners=4pt, minimum width=7.2cm, minimum height=1.45cm}]
-        \node[lane, fill=cool!12] at (0,0.85) {};
-        \node[lane, fill=muted!14] at (0,-0.85) {};
-        \node[lab, anchor=north west, font=\scriptsize\bfseries, text=cool] at (-3.5,1.52) {DDS domain 7: the media plane};
-        \node[lab, anchor=north west, font=\scriptsize\bfseries, text=black!70] at (-3.5,-0.18) {DDS domain 0: the graphs};
-        \node[ag, minimum width=1.5cm] (s1) at (-2.5,0.6) {driver};
-        \node[ag, minimum width=1.5cm] (r1) at (2.5,0.6) {agents};
-        \draw[flow, cool, line width=2.4pt] (s1) -- node[above, lab, text=black] {$\approx 270$ MB/s} node[below, lab, text=black] {newest only} (r1);
-        \node[ag, minimum width=1.5cm] (s2) at (-2.5,-1.1) {agent};
-        \node[ag, minimum width=1.5cm] (r2) at (2.5,-1.1) {agents};
-        \draw[link, line width=1pt] (s2) -- node[above, lab, text=black] {$\approx 1$ MB/s} node[below, lab, text=black] {reliable, to everyone} (r2);
-      \end{tikzpicture}
-    \end{column}
-    \begin{column}{0.42\textwidth}
-      \footnotesize
-      \textbf{DDS}: publish--subscribe; a \textbf{domain} is a private channel.\\[0.35em]
-      \textbf{Shared memory}: on one computer, an image is written once; every reader maps it.
-      {\color{good}\scriptsize on}\\[0.2em]
-      \textbf{Zero-copy}: readers use it in place, with no copy.
-      {\color{good}\scriptsize on}\\[0.2em]
-      \textbf{Multicast}: one packet reaches every reader, with no separate connection per reader.
-      {\color{good}\scriptsize on}
-    \end{column}
-  \end{columns}
+  \centering
+  \vspace{0pt plus 1filll}
+  \begin{tikzpicture}[lane/.style={rounded corners=4pt, minimum width=7.2cm, minimum height=1.45cm},
+      bar/.style={anchor=west, minimum height=0.32cm, inner sep=0pt}]
+    \node[lane, fill=cool!12] at (0,0.85) {};
+    \node[lane, fill=muted!14] at (0,-0.85) {};
+    \node[lab, anchor=north west, font=\scriptsize\bfseries, text=cool] at (-3.5,1.52) {DDS domain 7: the media plane};
+    \node[lab, anchor=north west, font=\scriptsize\bfseries, text=black!70] at (-3.5,-0.18) {DDS domain 0: the graphs};
+    \node[ag, minimum width=1.5cm] (s1) at (-2.5,0.6) {driver};
+    \node[ag, minimum width=1.5cm] (r1) at (2.5,0.6) {agents};
+    \draw[flow, cool, line width=2.4pt] (s1) -- node[above, lab, text=black] {$\approx 270$ MB/s} node[below, lab, text=black] {newest only} (r1);
+    \node[ag, minimum width=1.5cm] (s2) at (-2.5,-1.1) {agent};
+    \node[ag, minimum width=1.5cm] (r2) at (2.5,-1.1) {agents};
+    \draw[link, line width=1pt] (s2) -- node[above, lab, text=black] {$\approx 1$ MB/s} node[below, lab, text=black] {reliable, to everyone} (r2);
+    % bandwidth per stream, to scale (1 cm = 50 MB/s)
+    \begin{scope}[xshift=4.6cm, yshift=0.9cm]
+      \node[lab, anchor=west, font=\scriptsize\bfseries] at (0,0.75) {MB/s, to scale};
+      \foreach \y/\w/\n/\c in {0.3/3.3/{360\textdegree{} camera, 165}/cool, -0.2/2.0/{stereo camera, 100}/cool, -0.7/0.1/{LiDAR, 5}/cool, -1.45/0.02/{the graphs, 1}/black!60} {
+        \fill[\c] (0,\y-0.13) rectangle (\w,\y+0.13);
+        \node[lab, anchor=west] at (\w+0.08,\y) {\n};
+      }
+    \end{scope}
+  \end{tikzpicture}
 
-  \vspace{0.3em}
-  {\centering\scriptsize
-  \begin{tabular}{@{}lrrr@{}}
-    \toprule
-    sensor & one frame & rate & bandwidth \\
-    \midrule
-    stereo camera, $1280{\times}720$, colour + depth & 6.5 MB & 15 Hz & $\approx 100$ MB/s \\
-    360\textdegree{} camera, $1920{\times}960$, colour & 5.5 MB & 30 Hz & $\approx 165$ MB/s \\
-    LiDAR, $900{\times}32$ points & 0.5 MB & 10 Hz & $\approx 5$ MB/s \\
-    \midrule
-    all sensors & & & $\approx 270$ MB/s \\
-    \bottomrule
-  \end{tabular}\\[0.2em]
-  {\color{muted} Estimates: simulator resolutions, uncompressed, typical rates. The graphs carry small beliefs and heartbeats.}\par}
+  \vspace{0.8em}
+  {\footnotesize\color{muted} DDS: publish--subscribe; a domain is a private channel. On one computer an image is written once
+  and every reader uses it in place (shared memory, zero-copy). Estimates: simulator resolutions, uncompressed.\par}
+  \vspace{0pt plus 1filll}
   \lesson{Images take their own channel; the working memory only says where each stream is.}
 \end{frame}
 
@@ -355,6 +358,30 @@
   \lesson{The working memory holds the scene, the robot, its offers and the agents that keep them.}
 \end{frame}
 
+\begin{frame}{The same working memory in 3-D: open it and explore the layers}
+  \begin{columns}[c]
+    \begin{column}{0.4\textwidth}
+      \centering
+      \qrcode[height=4.2cm]{https://claude.ai/artifact/3rYiv3EaG9zaKGXLuHkJB8}\\[0.6em]
+      {\footnotesize\href{https://claude.ai/artifact/3rYiv3EaG9zaKGXLuHkJB8}{\textcolor{cool}{claude.ai/artifact/3rYiv3EaG9zaKGXLuHkJB8}}\par}
+    \end{column}
+    \begin{column}{0.56\textwidth}
+      \small
+      One scene graph, in layers, bottom to top:
+      \begin{itemize}
+        \item the apartment, reconstructed;
+        \item the robot and the room it is localised in;
+        \item the objects in the room, and what they offer;
+        \item groups of objects used together (proposed).
+      \end{itemize}
+      \vspace{0.4em}
+      Solid: in the graph now.\; Dashed and hollow: no agent has perceived it yet.\\[0.5em]
+      {\footnotesize\color{black!70} orbit, zoom, click a node to inspect it, switch layers on and off\par}
+    \end{column}
+  \end{columns}
+  \lesson{The working memory is one graph in layers: robot, room, objects, offers.}
+\end{frame}
+
 \begin{frame}[t]{A belief changes in two ways: its numbers, or its structure}
   \vspace{2.5em}
   \begin{columns}[T]
@@ -389,39 +416,19 @@
 
 \begin{frame}{Nodes and edges are typed records of attributes}
   \centering
-  \begin{tikzpicture}[rec/.style={draw, thick, rounded corners=3pt, align=left, font=\scriptsize, inner sep=4pt, anchor=north},
-                      hd/.style={font=\footnotesize\bfseries}]
-    \node[rec, draw=cool, fill=cool!8, text width=4.1cm] (n) at (0,0) {%
-      \textcolor{cool}{\textbf{Node}}\\[2pt]
-      \texttt{id}\hfill uint64, unique in the graph\\
-      \texttt{name}\hfill \texttt{"chair\_1"}\\
-      \texttt{type}\hfill \texttt{"chair"}\\
-      \texttt{agent\_id}\hfill who created it\\
-      \texttt{attrs}\hfill name $\to$ Attribute\\
-      \texttt{fano}\hfill (to, type) $\to$ Edge\\[3pt]
-      \textit{e.g.} \texttt{obj\_width\_m} float,\\ \texttt{obj\_exist\_prob} float, \texttt{level} int};
-    \node[rec, draw=good, fill=good!8, text width=4.1cm] (e) at (4.75,0) {%
-      \textcolor{good!70!black}{\textbf{Edge}}\\[2pt]
-      \texttt{from}, \texttt{to}\hfill node ids\\
-      \texttt{type}\hfill \texttt{"RT"}, \texttt{"has"}, \dots\\
-      \texttt{agent\_id}\hfill who created it\\
-      \texttt{attrs}\hfill name $\to$ Attribute\\[3pt]
-      an \textbf{RT} edge (a rigid transform) holds:\\
-      \texttt{rt\_translation}, \texttt{rt\_rotation\_euler\_xyz}\\
-      \texttt{rt\_covariance}\hfill 6$\times$6\\
-      \texttt{rt\_timestamps}, \texttt{rt\_head\_index}\\
-      \hfill a ring of past poses};
-    \node[rec, draw=accent, fill=accent!8, text width=3.8cm] (a) at (9.35,0) {%
-      \textcolor{accent}{\textbf{Attribute}}\\[2pt]
-      \texttt{value}\hfill one of 14 types\\
-      \texttt{timestamp}\hfill when written\\
-      \texttt{agent\_id}\hfill who wrote it\\[3pt]
-      types: string, int32, uint32, uint64, float, double, bool, vectors of float, uint64 and bytes, float arrays of 2, 3, 4, 6};
+  \vspace{0pt plus 1filll}
+  \begin{tikzpicture}[rec/.style={draw, thick, rounded corners=3pt, align=left, font=\footnotesize, inner sep=5pt, text width=4.0cm}]
+    \node[rec, draw=accent, fill=accent!8, text width=2.1cm] (room) at (0,0) {\textbf{node} \texttt{room\_1}\\ type \texttt{room}};
+    \node[rec, draw=cool, fill=cool!8] (ch) at (7.0,0) {\textbf{node} \texttt{chair\_1}\\ type \texttt{chair}, written by \texttt{chair\_concept}\\[2pt]
+      \texttt{obj\_width\_m} = 0.52\\ \texttt{obj\_exist\_prob} = 0.97};
+    \draw[very thick, good!70!black, -{Stealth[length=3mm]}] (room) -- node[above, font=\footnotesize, text=good!50!black] {\textbf{RT edge}} node[below, font=\scriptsize, align=center, text width=3.0cm] {pose of the chair in the room, $6{\times}6$ covariance, a ring of past poses with their times} (ch);
+    \node[draw=muted, rounded corners=3pt, font=\footnotesize, align=center, inner sep=4pt, fill=muted!6] (at) at (7.0,-2.1) {every attribute: \textbf{value} $\cdot$ \textbf{time} $\cdot$ \textbf{writer}};
+    \draw[muted, densely dashed] (ch) -- (at);
   \end{tikzpicture}
 
-  \vspace{0.3em}
-  {\scriptsize A node keeps its outgoing edges inside it (\texttt{fano}). Each attribute name is declared once with its type
-  (\texttt{REGISTER\_TYPE(obj\_width\_m, float)}), so a wrong type is a compile error, not a crash at run time.\par}
+  \vspace{1.0em}
+  {\footnotesize\color{muted} each attribute name is declared once with its type, so a wrong type is a compile error, not a crash at run time\par}
+  \vspace{0pt plus 1filll}
   \lesson{Everything in the working memory is a typed attribute, stamped with its writer and time.}
 \end{frame}
 
@@ -463,6 +470,8 @@
   \end{tikzpicture}
 
   \vspace{0.3em}
+  {\small Each node is a belief: what an agent currently thinks about one thing, with how sure it is.\par}
+  \vspace{0.2em}
   {\footnotesize Every node with a place in space hangs from exactly one parent by an RT edge, back to the root.
   So between any two of them there is exactly one path of RT edges.\par}
   \lesson{Many kinds of edges link the nodes; the RT edges alone form one tree of poses.}
@@ -498,15 +507,22 @@
   \end{tikzpicture}
   \end{column}
   \begin{column}{0.4\textwidth}\small
-    Each edge stores the child's pose in its parent's frame, so going down an edge uses its inverse.
-    \[ \Sigma' = J_T\,\Sigma_T\,J_T^\top + J_p\,\Sigma_p\,J_p^\top \]
+    Each edge stores the child's pose in its parent's frame; going down an edge uses its inverse.\\[0.3em]
+    \centerline{$\Sigma' = J_T\,\Sigma_T\,J_T^\top + J_p\,\Sigma_p\,J_p^\top$}\vspace{0.3em}
     {\scriptsize
     $\Sigma_p$: the covariance of $p$ itself, in the zed's frame (from the depth noise of that pixel).\\[2pt]
     $\Sigma_T$: the covariance of $T$: each edge's 6$\times$6 covariance on the path, carried to one frame and added.\\[2pt]
     $J_T$, $J_p$: how $p'$ moves when $T$ or $p$ moves.\par}
   \end{column}
   \end{columns}
-  \lesson{The robot computes where a point is, and how sure, by composing RT edges.}
+  \ask{the robot's pose in the room becomes less sure. What happens to $\Sigma'$?}{It grows: room$\leftarrow$Shadow is on the path, so its covariance enters $\Sigma_T$.}
+\end{frame}
+
+% Video (15.7 s, click once): p walks up and down the RT tree; the ellipse grows edge by edge. figures/make_rt_videos.py
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{rt_path_start.png}}{media/rt_path.mp4}};
+  \end{tikzpicture}
 \end{frame}
 
 \begin{frame}{An RT edge keeps its last poses, each with its time}
@@ -547,6 +563,13 @@
   \lesson{Each reading is paired with the pose the robot held when it was captured.}
 \end{frame}
 
+% Video (13.2 s, click once): the ring of poses on room<-Shadow; a sweep placed with the newest pose vs the interpolated one. figures/make_rt_videos.py
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{rt_ring_start.png}}{media/rt_ring.mp4}};
+  \end{tikzpicture}
+\end{frame}
+
 % =================================================================================================
 \section{CORTEX functions: concepts}
 % =================================================================================================
@@ -554,20 +577,18 @@
 
 \begin{frame}{A concept has four dimensions, and one agent answers for all of them}
   \centering
-  \begin{tikzpicture}[x=1cm, y=1cm]
-    \chairside{-0.55,-1.05}{1.1}{0.95}{1.0}{line width=2pt, black}
-    \node[lab] at (0,-1.35) {one chair};
-    \node[dimcard=cool]   (g) at (-4.4,0.95)  {\textbf{Geometry}\\where it is, what shape it has,\\and how sure\\{\scriptsize\color{muted} Day 4}};
-    \node[dimcard=muted]  (l) at (4.4,0.95)   {\textbf{Life cycle}\\is it still there? born, missed,\\forgotten, back again\\{\scriptsize\color{muted} Day 4}};
-    \node[dimcard=good]   (a) at (-4.4,-0.95) {\textbf{Aspect}\\what it looks like,\\how you would imagine one\\{\scriptsize\color{muted} Day 4}};
-    \node[dimcard=accent] (f) at (4.4,-0.95)  {\textbf{Function}\\what it offers,\\what can be done with it\\{\scriptsize\color{muted} Day 4}};
-    \draw[flow, muted] (-0.8,0.35) -- (g.east);
-    \draw[flow, muted] (0.9,0.35) -- (l.west);
-    \draw[flow, muted] (-0.8,-0.5) -- (a.east);
-    \draw[flow, muted] (0.9,-0.5) -- (f.west);
-  \end{tikzpicture}
-
-  \vfill
+  \begin{tikzpicture}[x=1cm, y=1cm,
+      dl/.style={font=\footnotesize, align=center, text width=2.3cm}]
+    \node[inner sep=0] (g) at (-2.0,1.5)  {\includegraphics[width=3.8cm]{figures/d3_chair_geometry.png}};
+    \node[inner sep=0] (l) at (2.0,1.5)   {\includegraphics[width=3.8cm]{figures/d3_chair_lifecycle.png}};
+    \node[inner sep=0] (a) at (-2.0,-1.5) {\includegraphics[width=3.8cm]{figures/d3_mask_b.pdf}};
+    \node[inner sep=0] (f) at (2.0,-1.5)  {\includegraphics[width=3.8cm]{figures/d3_chair_function.png}};
+    \node[dl, anchor=east, text=cool!80!black] at ([xshift=-2pt]g.west) {\textbf{geometry}\\ where it is, its shape, how sure};
+    \node[dl, anchor=west, text=black!70] at ([xshift=2pt]l.east) {\textbf{life cycle}\\ born, removed, moved, recalled};
+    \node[dl, anchor=east, text=good!60!black] at ([xshift=-2pt]a.west) {\textbf{aspect}\\ what it looks like to the camera: a mask, a class, a score};
+    \node[dl, anchor=west, text=accent] at ([xshift=2pt]f.east) {\textbf{function}\\ what it offers: ``come and look at me''};
+  \end{tikzpicture}\\[0.2em]
+  {\scriptsize\color{muted} simulated (Webots): one chair's box and $2\sigma$ ellipse, its belief and memory over a tour, the robot taking its offer; masks in a kitchen\par}
   \lesson{One agent per kind of thing answers for its geometry, life cycle, aspect and function.}
 \end{frame}
 
@@ -660,7 +681,55 @@
 
   \vspace{0.6em}
   \small Day 4 explores these details for one concept, the chair.
-  \lesson{The class is a prior kept in the agent; an instance is a posterior in the working memory.}
+  \ask{a third chair comes into view. What is added: an agent, a node, or both?}{One node: the class stays a prior in one agent; each chair is a posterior node in the working memory.}
+\end{frame}
+
+% Affordances: the 'function' dimension. Mechanism: common/object_affordance (epistemic offer, has_intention edge),
+% common/pragmatic_affordance/object_approach (named options), common/affordance_protocol (the contract the controller runs).
+\begin{frame}{Function: each object offers what can be done with it}
+  \begin{columns}[c]
+    \begin{column}{0.6\textwidth}
+      \centering
+      \begin{tikzpicture}[x=1cm, y=1cm,
+          nd/.style={draw, thick, rounded corners=3pt, align=center, font=\scriptsize, inner sep=3pt},
+          ed/.style={-{Stealth[length=2mm]}, thick},
+          st/.style={draw=muted, rounded corners=2pt, font=\scriptsize, inner sep=2pt, fill=white}]
+        \node[nd, draw=cool, fill=cool!8, font=\footnotesize] (obj) at (0,2.2) {\textbf{chair\_1}\\object node};
+        \node[nd, draw=good!70!black, fill=good!8, text width=3.0cm] (look) at (-1.75,0.35)
+          {\textbf{aff\_chair\_1}: \emph{look at me}\\stand at $(x, y, \theta)$\\worth $\Delta H = 0.8$ nats};
+        \node[nd, draw=accent, fill=accent!6, text width=3.0cm] (app) at (1.75,0.35)
+          {\textbf{aff\_chair\_1\_approach}\\options: front, left,\\back, right, each a pose};
+        \draw[ed, cool] (obj) -- node[left, lab, text=cool] {has\_intention} (look);
+        \draw[ed, cool] (obj) -- node[right, lab, text=cool] {has\_intention} (app);
+        \node[lab, text=good!60!black] at (-1.75,-0.55) {epistemic: to learn};
+        \node[lab, text=accent] at (1.75,-0.55) {pragmatic: to act};
+        \node[nd, draw=black!60, fill=black!5, font=\footnotesize] (ctl) at (0,-1.6) {\textbf{controller}: claims one, drives, reports};
+        \draw[ed, muted, densely dashed] (look.south) -- (ctl.north west);
+        \draw[ed, muted, densely dashed] (app.south) -- (ctl.north east);
+        % the life cycle, written on the node
+        \node[st] (o) at (-2.2,-2.55) {offered};
+        \node[st] (e) at (0,-2.55) {executing};
+        \node[st] (d) at (2.2,-2.55) {satisfied};
+        \draw[ed, muted] (o) -- (e); \draw[ed, muted] (e) -- (d);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.38\textwidth}
+      \small
+      \textbf{The object proposes, the controller executes.} The chair agent writes the offer; the controller has no
+      chair code.\\[0.4em]
+      \textbf{Each offer carries its contract:} where to stand, how it ends (``$\sigma \le 1$\,cm for 5 cycles''), and a timeout.\\[0.4em]
+      \textbf{Which offer to take} is Day 4: the one with the lowest $G$.
+    \end{column}
+  \end{columns}
+  \lesson{An affordance is a node: what can be done with this object, and when it counts as done.}
+\end{frame}
+
+% Video (28.7 s, click once): objects and the room offer looks; the controller takes the lowest G; each look
+% uses up its offer; discovery and a moved chair bring new offers. figures/make_affordance_video.py
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{affordances_start.png}}{media/affordances.mp4}};
+  \end{tikzpicture}
 \end{frame}
 
 % =================================================================================================
@@ -694,6 +763,8 @@
   \lesson{Memories fill by watching the working memory; common sense arrives compiled from outside.}
 \end{frame}
 
+\subsection{Episodic memory: what the robot undertook}
+
 \begin{frame}{Episodic memory records what the robot undertook, and what came of it}
   \begin{columns}[c]
     \begin{column}{0.54\textwidth}
@@ -723,21 +794,23 @@
 \end{frame}
 
 \begin{frame}{One episode, as the episodic memory stores it}
-  \begin{columns}[c]
-    \begin{column}{0.62\textwidth}
-      \centering
-      \includegraphics[width=\linewidth]{d3_em.png}
-    \end{column}
-    \begin{column}{0.36\textwidth}
-      \footnotesize
-      \textbf{Start and end}: when and where the robot began and stopped; here it acted on its own, and the
-      episode closed when it entered another room.\\[0.5em]
-      \textbf{What happened}: the changes the working memory saw meanwhile, in time order.\\[0.5em]
-      \textbf{Consequences}: each instance replaced by its type, so that what is learned holds for any door
-      or chair.\\[0.5em]
-      \textbf{Meanwhile}: what changed but had nothing to do with the episode, kept apart.
-    \end{column}
-  \end{columns}
+  \centering
+  \vspace{0pt plus 1filll}
+  \begin{tikzpicture}[x=2.4cm, y=1cm, ev/.style={font=\footnotesize, align=center, text width=2.6cm}]
+    \draw[-{Stealth[length=2mm]}, thick, muted] (-0.3,0) -- (4.5,0) node[right, font=\footnotesize, text=black] {time (s)};
+    \foreach \x in {0,1,2,3,4} \draw[muted] (\x,0.08) -- (\x,-0.08) node[below, font=\scriptsize] {+\x};
+    \fill[accent] (0,0) circle (3pt); \fill[accent] (4,0) circle (3pt);
+    \node[ev, text=accent, anchor=south] at (0,0.35) {\textbf{start}\\ acting on its own,\\ in room\_2};
+    \node[ev, anchor=south] at (3,0.35) {door\_26 and room\_1 appear};
+    \node[ev, text=accent, anchor=south] at (4.15,0.35) {\textbf{end}\\ it entered room\_1};
+    \node[ev, anchor=north] at (3.85,-0.55) {door\_21, door\_22 appear; door\_25 dropped};
+    \draw[muted] (3,0) -- (3,0.35); \draw[muted] (4,0) -- (3.85,-0.55);
+    % the two other parts of the record
+    \node[draw=good!70!black, fill=good!8, rounded corners=3pt, font=\footnotesize, align=left, text width=4.6cm, inner sep=4pt] at (0.9,-2.6) {\textbf{consequences}: each instance replaced by its type, so what is learned holds for any door\\ \textcolor{muted}{(none here)}};
+    \node[draw=muted, fill=muted!8, rounded corners=3pt, font=\footnotesize, align=left, text width=4.6cm, inner sep=4pt] at (3.45,-2.6) {\textbf{meanwhile}: changes unrelated to the episode, kept apart\\ \textcolor{muted}{chair\_138, chair\_139 came and went}};
+  \end{tikzpicture}
+
+  \vspace{0pt plus 1filll}
   \lesson{An episode is one thing the robot undertook, with what changed while it lasted.}
 \end{frame}
 
@@ -756,6 +829,146 @@
   \end{tikzpicture}
   \lesson{Each thing the robot undertook is one record, hung from the root in time order.}
 \end{frame}
+
+\subsection{Long-term object memory: this chair, again}
+
+\begin{frame}{Long-term object memory recognises this chair, again}
+  \centering
+  \begin{tikzpicture}[x=1cm, y=1cm, pcap/.style={font=\scriptsize\bfseries, anchor=south}, pan/.style={draw=muted, rounded corners=3pt}]
+    \foreach \x/\t in {0/seen in room 1, 3.5/the robot leaves, 7/it comes back, 10.5/seen again} {
+      \draw[pan] (\x,0) rectangle ++(2.95,2.1);
+      \node[pcap] at (\x+1.47,2.12) {\t};
+    }
+    % 1: seen
+    \draw[thick, accent] (0.2,0.2) rectangle (2.75,1.45);
+    \robot{0.8,0.8}{0}
+    \fill[cool!45, draw=cool, thick] (2.1,0.8) circle (0.2);
+    \node[lab] at (2.1,1.2) {chair\_22};
+    \node[lab, text=muted] at (1.47,1.78) {on the working graph};
+    % 2: kept
+    \node[draw, thick, rounded corners=3pt, fill=cool!10, align=left, font=\tiny, inner sep=4pt] at (4.97,1.03)
+      {\textbf{kept in the repertory}\\identity, class, size\\its lives, how each ended\\where last seen, per room};
+    % 3: offer
+    \draw[thick, accent] (7.2,0.2) rectangle (9.75,1.45);
+    \robot{7.8,0.8}{0}
+    \draw[cool, thick, densely dashed] (9.1,0.8) circle (0.2);
+    \node[lab] at (9.0,1.2) {an offer};
+    \node[lab, text=muted, align=center] at (8.47,1.78) {nothing appears yet};
+    % 4: comparison
+    \node[lab, align=center] at (11.97,1.6) {the agent compares:};
+    \node[draw=good, very thick, rounded corners=2pt, fill=good!18, font=\tiny, align=center, minimum width=1.2cm] at (11.25,0.85) {the one\\remembered};
+    \node[draw=muted, thick, rounded corners=2pt, font=\tiny, align=center, minimum width=1.1cm] at (12.72,0.85) {a new\\one};
+    \node[lab, font=\tiny] at (11.97,0.28) {same identity};
+    \foreach \x in {3.0,6.5,10.0} \draw[flow, muted] (\x,1.05) -- (\x+0.45,1.05);
+  \end{tikzpicture}
+
+  \vspace{0.55em}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \small The memory only \textbf{offers}. The concept agent \textbf{decides}, and the object
+      appears only once it is detected. The chair's look is the missing term.
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{measured}{in simulation}
+        \small Room 1, room 2, room 1: two chairs came back with their own identities (belief 0.945
+        and 0.969). After a restart: 14 objects remembered, 11 back with their own identity, none wrong.
+      \end{measured}
+    \end{column}
+  \end{columns}
+  \lesson{The memory offers and the concept agent decides; today the comparison uses position alone.}
+\end{frame}
+
+\begin{frame}{The object memory is an agent: it watches, it keeps, it offers}
+  \centering
+  \begin{tikzpicture}[x=1cm, y=1cm,
+      bx/.style={draw=cool, thick, rounded corners=3pt, fill=cool!8, align=center, font=\scriptsize, inner sep=4pt},
+      st/.style={font=\scriptsize\bfseries, text=accent}]
+    % working memory
+    \node[bx, minimum width=2.4cm, minimum height=2.4cm] (wm) at (-0.4,0) {\textbf{working memory}\\[3pt] chair\_22 born\\seen, seen, seen\\removed: the robot left};
+    % the agent and its repertory
+    \node[bx, draw=good, fill=good!8, text width=4.6cm, align=left, minimum height=3.3cm] (rep) at (5.0,0) {%
+      \textbf{one entry in the repertory}\\[2pt]
+      identity: \texttt{chair\_22}, unique for ever\\
+      class, size, colour\\
+      its lives: born, last seen, how it ended\\
+      where it was, per room: pose and variance\\
+      the best view from each of 12 directions};
+    \draw[flow, muted] (wm.east) -- node[below, lab, align=center] {it\\watches} (rep.west);
+    % the offer
+    \node[bx, draw=accent, densely dashed, fill=white, minimum width=2.4cm, minimum height=2.4cm] (off) at (10.5,0) {\textbf{an offer}\\[3pt] a recall node\\on the working graph,\\never an object};
+    \draw[flow, muted] (rep.east) -- node[below, lab, align=center] {back in\\the room} (off.west);
+    \node[bx, minimum width=2.4cm] (ca) at (10.5,-2.45) {\textbf{chair agent}\\decides at its next birth};
+    \draw[flow, muted] (off.south) -- (ca.north);
+    \node[bx, fill=muted!8, draw=muted, minimum width=3.4cm] (la) at (5.0,-2.45) {\textbf{language agent}\\``last seen in room\_1, 15 h ago''};
+    \draw[flow, muted] (rep.south) -- (la.north);
+    \node[st] at (-0.4,1.55) {now};
+    \node[st] at (5.0,1.95) {across missions, on disk};
+  \end{tikzpicture}
+  \vspace{0.3em}
+  {\footnotesize Offered: every remembered object not on the graph now whose last place is the room just entered.\par}
+  \ask{Why does the memory not put chair\_22 back on the graph itself?}{Only the chair agent owns chairs (one owner per node), and the chair may have moved: only a detection can say it is there.}
+\end{frame}
+
+% The repertory's own thumbnails (ltom_agent/etc/ltom_repertory.json), drawn by figures/make_ltom_views.py.
+\begin{frame}{The memory keeps how each chair looks, from 12 directions}
+  \centering
+  \includegraphics[width=0.9\textwidth]{d3_ltom_views.png}\\[0.1em]
+  {\footnotesize each wedge: 30$^\circ$ around the chair, in its own frame; the best view from there is kept. Grey: not seen yet.\par}
+  \lesson{The memory keeps the looks; recall still uses only where the chair was.}
+\end{frame}
+
+\begin{frame}{The object memory as a graph: each room, and what was last seen in it}
+  \centering
+  \begin{tikzpicture}
+    \node[anchor=south west, inner sep=0pt] (im) at (0,0) {\includegraphics[width=11.2cm]{d3_ltom_graph.png}};
+    \begin{scope}[x={(im.south east)}, y={(im.north west)}]
+      \node[lab, text=cool, font=\scriptsize\bfseries, align=center] at (0.86,0.62) {one node per room};
+      \node[lab, text=cool, font=\scriptsize\bfseries, align=center] at (0.88,0.25) {the objects last\\seen in that room};
+      \node[lab, text=accent, font=\scriptsize\bfseries, align=center] at (0.06,0.30) {a person,\\told: owns a chair};
+    \end{scope}
+  \end{tikzpicture}\\[0.2em]
+  {\footnotesize A capture of the memory's own graph, in simulation, after visits to three rooms. It is a view for people and for the language agent; the robot's agents read the offers.\par}
+  \lesson{The object memory files each remembered object under the room where it was last seen.}
+\end{frame}
+
+\begin{frame}{A newborn chair is the remembered one, or a new one: Bayes decides}
+  \begin{columns}[c]
+    \begin{column}{0.52\textwidth}
+      \small
+      \centering
+      \begin{tikzpicture}[h/.style={draw, thick, rounded corners=3pt, align=center, inner sep=5pt, text width=4.5cm}]
+        \node[h, draw=good, fill=good!8] (r) at (0,0) {\textbf{the remembered chair}\\[2pt]
+          $\underbrace{(1-\pi)\,\N(x;\mu,\Sigma{+}R)}_{\text{it stayed}} + \underbrace{\pi\,\tfrac1A}_{\text{it moved}}$};
+        \node[h, draw=muted, fill=muted!8] (n) at (0,-2.0) {\textbf{a new chair}\\[2pt] $\tfrac1A$ \;{\scriptsize anywhere in the room}};
+        \node[font=\small, align=center] (x) at (-3.6,-1.0) {a chair\\at $x$};
+        \draw[flow, muted] (x.east) -- (r.west);
+        \draw[flow, muted] (x.east) -- (n.west);
+      \end{tikzpicture}\\[0.4em]
+      {\small the larger posterior wins; a tie goes to new\par}\vspace{0.3em}
+      {\footnotesize $\mu,\Sigma$: where it was remembered;\; $R$: detection noise;\; $\pi$: chance it moved;\; $A$: room area\par}
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \centering
+      \begin{tikzpicture}[x=4.2cm, y=3.0cm,
+          declare function={c(\d)=0.5*4.897*exp(-\d*\d/0.065)+0.025; P(\d)=c(\d)/(c(\d)+0.05);}]
+        \draw[->] (0,0) -- (1.25,0); \node[lab, below=10pt] at (0.6,0) {distance from where it was remembered (m)};
+        \draw[->] (0,0) -- (0,1.1) node[above, lab] {$P(\text{remembered}\given x)$};
+        \foreach \x in {0,0.5,1} \draw (\x,0.02) -- (\x,-0.02) node[below, lab] {\x};
+        \foreach \y in {0.5,1} \draw (0.02,\y) -- (-0.02,\y) node[left, lab] {\y};
+        \draw[muted, densely dashed] (0,0.5) -- (1.2,0.5);
+        \draw[very thick, cool, domain=0:1.2, samples=80, smooth] plot (\x,{P(\x)});
+        \draw[accent, thick, densely dashed] (0.546,0) -- (0.546,0.5);
+        \node[lab, text=accent, align=center] at (0.8,0.72) {beyond 0.55\,m:\\a new chair};
+        \node[lab, text=cool, align=center] at (0.95,0.22) {far away: 1/3, a chair\\that moved anywhere};
+        \fill[cool] (0,0.98) circle (1.3pt); \node[lab, anchor=west] at (0.12,1.05) {0.98 on the spot};
+      \end{tikzpicture}\\[0.2em]
+      {\scriptsize illustrative: $\Sigma = 0.15^2 I$, $R = 0.10^2 I$, $A = 20\,\text{m}^2$\par}
+    \end{column}
+  \end{columns}
+  \ask{With equal priors, does the guess $\pi$ change which hypothesis wins?}{No: remembered wins exactly where $\N(x;\mu,\Sigma+R) > 1/A$; $\pi$ only changes how sure the answer is.}
+\end{frame}
+
+\subsection{Long-term spatial memory: rooms and passages}
 
 \begin{frame}{Long-term spatial memory keeps the rooms the robot has left}
   \begin{columns}[c]
@@ -861,13 +1074,243 @@
   \lesson{After a three-room tour: three whole rooms, joined by passages.}
 \end{frame}
 
+\begin{frame}{Back to the whole architecture: every memory, and the agents that fill it}
+  \centering
+  \includegraphics[height=0.76\textheight]{cortex_overview_nosem.png}
+  \ask{Which memory would you ask ``where was chair\_22 yesterday?''}{The long-term object memory: it keeps the room and pose where chair\_22 was last seen; the episodic memory says what the robot was doing then.}
+\end{frame}
+
 % =================================================================================================
-\section{One belief, cut among many agents}
+\section{No thresholds}
 % =================================================================================================
 
 
+\begin{frame}{Replace a threshold by a precision that follows the physics}
+  \begin{columns}[c]
+    \begin{column}{0.33\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \fill[accent!18] (0,0) circle (1.25);
+        \draw[accent, very thick, densely dashed] (0,0) circle (1.25);
+        \robot{0,0}{20}
+        \foreach \a/\r in {40/0.8, 150/1.05, 260/0.7} \fill[black] (\a:\r) circle (1.6pt);
+        \foreach \a/\r in {15/1.5, 200/1.65} \draw[black] (\a:\r) circle (1.6pt);
+      \end{tikzpicture}\\[0.3em]
+      \footnotesize\textbf{a threshold}\\``ignore anything beyond 5 m''
+    \end{column}
+    \begin{column}{0.33\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \shade[inner color=cool!70, outer color=white] (0,0) circle (1.7);
+        \robot{0,0}{20}
+        \foreach \a/\r in {40/0.8, 150/1.05, 260/0.7} \fill[black] (\a:\r) circle (1.6pt);
+        \foreach \a/\r in {15/1.5, 200/1.65} \fill[black, opacity=0.35] (\a:\r) circle (1.6pt);
+      \end{tikzpicture}\\[0.3em]
+      \footnotesize\textbf{a precision}\\every sighting counts, as much as it can be trusted
+    \end{column}
+    \begin{column}{0.3\textwidth}
+      \centering
+      \begin{tikzpicture}[x=0.62cm, y=1.0cm]
+        \draw[-{Stealth}, muted] (0,0) -- (5.6,0) node[below left, lab, text=black] {range $\rho$ (m)};
+        \draw[-{Stealth}, muted] (0,0) -- (0,1.55) node[above, lab, text=black] {$w$};
+        \draw[accent, very thick] (0,1.1) -- (3.0,1.1) -- (3.0,0) -- (5.3,0);
+        \draw[cool, very thick, domain=0:5.3, samples=60] plot (\x, {1.1/(1+(\x/2)^2)^2});
+        \node[lab, text=accent, anchor=south west] at (0.3,1.15) {threshold: 1 or 0};
+        \node[lab, text=cool, anchor=west] at (2.2,0.55) {precision $1/\sigma(\rho)^2$};
+        \node[lab] at (3.0,-0.3) {$k$};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+  \vspace{0.5em}
+  {\small both are a weighted average of the sightings,\quad $\hat\mu = \dfrac{\sum_t w_t\, z_t}{\sum_t w_t}$;\quad they differ only in the weights $w_t$\par}
+  {\scriptsize\color{muted} $\sigma(\rho)$: how the sensor's noise grows with range, written once from the physics (far: less sure of direction; moving: blur)\par}
+  \vspace{0.3em}
+  \ask{a chair is seen at 5.1\,m. What does each version do with it?}{The threshold throws it away; the precision uses it, with a little less weight than at 4.9\,m.}
+\end{frame}
 
-\begin{frame}{The global belief $q$ is a product of factors, each kept by one agent}
+\begin{frame}{Two jobs a threshold does badly: estimating a number, and choosing an answer}
+  \begin{columns}[T]
+    \begin{column}{0.47\textwidth}
+      \centering
+      {\normalsize\bfseries 1. Estimating: weight, do not cut\par}
+      \vspace{0.2em}
+      {\footnotesize where is the object? 17 sightings on a pass 6\,m away\par}
+      \vspace{0.5em}
+      \begin{tikzpicture}[x=0.24cm, y=1cm]
+        \pgfmathsetmacro{\sf}{0.02*(1+(6/2)^2)}
+        \foreach \x in {-8,-7,...,8} {\draw[muted!60, thick] (\x,1.2) circle (4pt);}
+        \foreach \x in {-8,-7,...,8} {
+          \pgfmathsetmacro{\r}{sqrt(\x*\x+36)}
+          \pgfmathsetmacro{\s}{0.02*(1+(\r/2)^2)}
+          \pgfmathsetmacro{\o}{0.08+0.92*(\sf/\s)^2}
+          \fill[cool, opacity=\o] (\x,0) circle (4pt); \draw[cool!40] (\x,0) circle (4pt);}
+        \node[font=\footnotesize\bfseries, text=accent, anchor=south] at (0,1.45) {threshold: only those closer than $k$};
+        \node[font=\footnotesize\bfseries, text=cool, anchor=south] at (0,0.25) {precision: all, weighted by $1/\sigma^2$};
+        \node[font=\normalsize\bfseries, text=accent, anchor=west] at (8.8,1.2) {300\,cm};
+        \node[font=\normalsize\bfseries, text=cool, anchor=west] at (8.8,0) {4.25\,cm};
+        \node[lab, text=muted, anchor=west] at (8.8,2.05) {error};
+      \end{tikzpicture}\\[0.4em]
+      {\footnotesize $k = 2.25$\,m, tuned on a near pass: here no sighting is inside it.\par}
+    \end{column}
+    \begin{column}{0.51\textwidth}
+      \centering
+      {\normalsize\bfseries 2. Choosing: compare, do not cut\par}
+      \vspace{0.2em}
+      {\footnotesize a chair is born $r$ metres from where the memory left one:\\the same chair, or a new one?\par}
+      \vspace{0.3em}
+      \begin{tikzpicture}[x=4.6cm, y=0.36cm]
+        \draw[-{Stealth}, muted] (0,-5) -- (1.15,-5) node[right, lab, text=black] {$r$ (m)};
+        \draw[-{Stealth}, muted] (0,-5) -- (0,2.3) node[above, lab, text=black] {evidence (log)};
+        \foreach \x in {0,0.5,1} \node[lab, below] at (\x,-5) {\x};
+        % the new chair: flat
+        \draw[muted!80!black, very thick] (0,-3.0) -- (1.1,-3.0);
+        % remembered: sure memory and unsure memory
+        \draw[good!70!black, very thick, domain=0:0.654, samples=40] plot (\x, {1.589 - \x*\x/0.065});
+        \draw[good!70!black, very thick, densely dashed, domain=0:1.05, samples=40] plot (\x, {0.465 - \x*\x/0.2});
+        % legend
+        \draw[good!70!black, very thick] (0.4,1.9) -- (0.5,1.9) node[right, lab, text=black] {same chair, remembered to $\pm$15\,cm};
+        \draw[good!70!black, very thick, densely dashed] (0.4,0.9) -- (0.5,0.9) node[right, lab, text=black] {same chair, remembered to $\pm$30\,cm};
+        \draw[muted!80!black, very thick] (0.4,-0.1) -- (0.5,-0.1) node[right, lab, text=black] {a new chair, anywhere in the room};
+        % where each answer wins
+        \draw[good!70!black, densely dotted] (0.546,-3.0) -- (0.546,-5);
+        \draw[good!70!black, densely dotted] (0.832,-3.0) -- (0.832,-5);
+        \fill[good!70!black] (0.546,-3.0) circle (1.6pt); \fill[good!70!black] (0.832,-3.0) circle (1.6pt);
+        % a fixed threshold
+        \draw[accent, thick, densely dashed] (0.5,-5) -- (0.5,-3.6) node[pos=0, below=9pt, lab, text=accent] {fixed $k$};
+      \end{tikzpicture}\\[0.2em]
+      {\footnotesize it flips where both are equally likely: at 0.55\,m if remembered to $\pm$15\,cm, at 0.83\,m if only to $\pm$30\,cm\par}
+    \end{column}
+  \end{columns}
+  \vfill
+  \lesson{To estimate, weight by precision; to choose, compare the evidence.}
+\end{frame}
+
+
+
+% =================================================================================================
+\section{Lab}
+% =================================================================================================
+
+
+\begin{frame}{Lab 3: agents on a shared graph}
+  \centering
+  \begin{tikzpicture}[tile/.style={draw=muted!60, rounded corners=3pt, minimum width=3.6cm, minimum height=4.3cm, fill=muted!5},
+      ttl/.style={font=\bfseries\small, anchor=north west, align=left},
+      job/.style={font=\footnotesize, align=left, text width=3.3cm, anchor=north west},
+      chk/.style={font=\footnotesize, anchor=south west, align=left, text={rgb,255:red,224;green,142;blue,11}, text width=3.3cm}]
+    \node[tile] (t1) at (0,0) {};
+    \node[ttl] at (t1.north west) {2\; read across a cut\\[-1pt]{\mdseries\scriptsize Exercises 3--4}};
+    \node[job] at ($(t1.north west)+(0.15,-0.95)$) {an object agent reads the robot's pose from its edge; drop the covariance and measure the NEES};
+    \node[chk] at ($(t1.south west)+(0.15,0.1)$) {NEES 1.07 with it;\\ 5.01 without it};
+    \node[tile] (t2) at (4.0,0) {};
+    \node[ttl] at (t2.north west) {3\; one $F$, many owners\\[-1pt]{\mdseries\scriptsize Exercises 5--6}};
+    \node[job] at ($(t2.north west)+(0.15,-0.95)$) {write each agent's $F_i$; check that their sum is the global $F$; compare one object and the relation between two};
+    \node[chk] at ($(t2.south west)+(0.15,0.1)$) {relation: 1.58\,cm exact,\\ 3.54\,cm from the agents};
+    \node[tile] (t3) at (8.0,0) {};
+    \node[ttl] at (t3.north west) {4\; no thresholds\\[-1pt]{\mdseries\scriptsize Exercise 8}};
+    \node[job] at ($(t3.north west)+(0.15,-0.95)$) {a range threshold against a precision that falls with range, on a near and a far pass};
+    \node[chk] at ($(t3.south west)+(0.15,0.1)$) {the near threshold on the far pass: 300\,cm off};
+  \end{tikzpicture}\\[0.5em]
+  {\small at home: Exercises 1--2 (the graph's ownership rules), 7 (the price of the cut, in nats), 9 (the threshold that stays)\par}
+  \vfill
+  \lesson{\texttt{labs/day3.ipynb}: the orange lines are what you should find.}
+\end{frame}
+
+\begin{frame}{Tomorrow}
+  \centering
+  \vspace{0pt plus 1filll}
+  {\normalsize today a concept was one box; tomorrow two of them run, in simulation and on the real robot\par}
+  \vspace{1.0em}
+  \begin{tikzpicture}[bx/.style={draw, thick, rounded corners=4pt, align=center, font=\small, minimum width=3.6cm, minimum height=1.7cm}]
+    \node[bx, draw=cool!80!black, fill=cool!8] at (0,0) {\textbf{the robot in its room}\\[2pt]localising = lowering $F$\\ over the pose};
+    \node[bx, draw=accent, fill=accent!8] at (4.1,0) {\textbf{the life of a chair}\\[2pt]born, missed, forgotten:\\ each a term of $F$};
+    \node[bx, draw=good!70!black, fill=good!8] at (8.2,0) {\textbf{choosing a look}\\[2pt]the offer with\\ the lowest $G$};
+  \end{tikzpicture}
+
+  \vspace{1.2em}
+  {\footnotesize\color{muted} reading for Day 4, thesis chapters: \emph{The Life Cycle of a Concept Agent};\; \emph{The Room Concept Agent and Robot Localisation}\par}
+  \vspace{0pt plus 1filll}
+  \lesson{Tomorrow: the same $F$ builds the room and the chair, and $G$ chooses where to look.}
+\end{frame}
+
+\appendix
+
+% ---- moved from the main deck (2026-12-02): the threshold that stays ----
+\begin{frame}{Backup: Why down-weighting cannot remove a bias}
+  \centering
+  {\small
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabular}{@{}r@{\quad}l@{\quad}l@{}}
+    what a precision assumes: & $z_t = \theta + \varepsilon_t$ & {\color{muted}errors independent, zero on average} \\
+    smeared frames (the robot moving fast): & $z_t = \theta + \textcolor{accent}{b} + \varepsilon_t$ & {\color{muted}every frame off by the \emph{same} $b$} \\
+    average them, with any weights: & $\hat\mu \;\to\; \theta + \textcolor{accent}{b}$ & {\color{muted}the noise averages out; $b$ does not}
+  \end{tabular}\par}
+  \vspace{0.3em}
+  \begin{columns}[c]
+    \begin{column}{0.47\textwidth}
+      \centering
+      \begin{tikzpicture}[x=1cm, y=1cm, tc/.style={accent, very thick}]
+        % independent errors: scattered around the truth, the average lands on it
+        \node[font=\footnotesize\bfseries, anchor=west] at (-0.2,2.6) {independent errors};
+        \foreach \x/\y in {0.55/1.95, 1.25/2.2, 0.8/1.55, 1.5/1.7, 1.0/2.35, 0.65/2.3, 1.35/1.45}
+          {\fill[muted] (\x,\y) circle (1.6pt);}
+        \draw[tc] (0.95,1.85) ++(-0.09,-0.09) -- ++(0.18,0.18) ++(-0.18,0) -- ++(0.18,-0.18);
+        \draw[cool, thick] (0.95,1.85) circle (0.16);
+        \node[lab, anchor=west, align=left] at (1.9,1.9) {the average lands\\on the truth};
+        % shared bias: every frame shifted by the same b
+        \node[font=\footnotesize\bfseries, anchor=west] at (-0.2,1.0) {one bias shared by all frames};
+        \foreach \x/\y in {0.55/0.35, 1.25/0.6, 0.8/-0.05, 1.5/0.1, 1.0/0.75, 0.65/0.7, 1.35/-0.15}
+          {\fill[muted] ({\x+1.1},\y) circle (1.6pt);}
+        \draw[tc] (0.95,0.25) ++(-0.09,-0.09) -- ++(0.18,0.18) ++(-0.18,0) -- ++(0.18,-0.18);
+        \draw[cool, thick] (2.05,0.25) circle (0.16);
+        \draw[-{Stealth}, black, thick] (1.05,0.25) -- (1.87,0.25) node[midway, below=1pt, lab] {$b$};
+        \node[lab, anchor=west, align=left] at (2.8,0.25) {the average lands\\$b$ away};
+        \node[lab, align=center] at (1.6,-0.65) {red: the truth;\ grey: one estimate per frame;\ blue: their average};
+      \end{tikzpicture}\\[0.3em]
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \centering
+      \includegraphics[width=0.82\textwidth]{d2_bias.pdf}\\[0.1em]
+      {\scriptsize $\alpha$: how much each smeared frame counts (1 = fully). A smaller $\alpha$ only delays it: with enough
+      frames the estimate moves by the whole $b$. Only $\alpha = 0$, ignoring those frames, keeps it at 0.\par}
+    \end{column}
+  \end{columns}
+  \lesson{A precision handles errors that average out; a bias does not average out.}
+\end{frame}
+
+\begin{frame}{Backup: Two honest answers to a bias}
+  \begin{columns}[T]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{1. Model it: put $b$ in the state}
+        \small Estimate $b$ with everything else, as one more unknown. The frames are then explained, not
+        ignored, and no threshold is needed.\\[0.3em]
+        {\footnotesize\color{muted} Day 1's wheel bias, finished on Day 4. This is the Active Inference answer.}
+      \end{block}
+      \vspace{0.4em}
+      \begin{alertblock}{2. Or exclude those frames, and say so}
+        \small ``Skip frames taken faster than $v_{\max}$'': a threshold, $\alpha = 0$. It is allowed
+        \emph{only} declared, with the reason written next to it.
+      \end{alertblock}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \centering
+      {\footnotesize\bfseries the rule: declare it, justify it, or remove it}\\[0.4em]
+      \begin{tikzpicture}[r/.style={rounded corners=3pt, minimum width=6.0cm, minimum height=0.95cm, align=left, font=\footnotesize, inner sep=4pt}]
+        \node[r, fill=good!15] at (0,2.2) {\textbf{ignoring smeared frames: stays}\\[-0.1em]{\scriptsize no per-frame precision can bound that bias}};
+        \node[r, fill=accent!15] at (0,1.05) {\textbf{birth after $N$ sightings: must go}\\[-0.1em]{\scriptsize a count standing in for nats}};
+        \node[r, fill=muted!18] at (0,-0.1) {\textbf{waiting a few seconds for a peer: a debt}\\[-0.1em]{\scriptsize whether a peer is alive is a belief too}};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+  \vfill
+  \lesson{Model the bias if you can; if you cannot, declare the threshold and justify it.}
+\end{frame}
+
+% ---- moved from the main deck (2026-12-02): one belief, cut among many agents ----------------------
+
+
+
+\begin{frame}{Backup: The global belief $q$ is a product of factors, each kept by one agent}
   \centering
   \[
     q(\text{everything}) \;\approx\;
@@ -904,7 +1347,7 @@
   \lesson{Day 2's one $q$ becomes a product; each factor is a node one agent keeps.}
 \end{frame}
 
-\begin{frame}{Inside its factor, an agent estimates, reads, and guesses}
+\begin{frame}{Backup: Inside its factor, an agent estimates, reads, and guesses}
   \centering
   \begin{tikzpicture}[x=1cm, y=1cm,
       wn/.style={draw, rounded corners=2pt, font=\scriptsize, inner sep=3pt, thick, align=center},
@@ -934,7 +1377,7 @@
   \lesson{Its own factor is estimated, the robot's is read with its doubt, the matching is guessed once.}
 \end{frame}
 
-\begin{frame}{Each agent lowers Day 2's $F$ for its own factor}
+\begin{frame}{Backup: Each agent lowers Day 2's $F$ for its own factor}
   \centering
   \begin{tikzpicture}[x=2.3cm, y=1.15cm,
       fr/.style={very thick, cool, fill=cool!10}]
@@ -968,12 +1411,12 @@
   \vspace{0.2em}
   {\scriptsize $\theta_i$: object $i$'s pose and size (here, the depth). $r_k$: distance from mask point $k$ to the shape placed at $\theta_i$;
   $\sigma$: a point's noise. $\mu, s$: mean and spread of the depth of refrigerators, written by us.
-  Term 1 is Day 2's accuracy (with a minus sign), term 2 its complexity. The agent moves $\theta_i$ to lower $F_i$:
-  with few points term 2 decides, with many points term 1.\par}
+  Term 1 is Day 2's accuracy (with a minus sign), term 2 its complexity. With few points term 2 decides, with many term 1.
+  The $\tfrac12$ and the constants are left out.\par}
   \lesson{Each agent fits its own object to the masks, held near what its class is like.}
 \end{frame}
 
-\begin{frame}{Across a cut, a pose must travel with its covariance}
+\begin{frame}{Backup: Across a cut, a pose must travel with its covariance}
   \centering
   \begin{tikzpicture}[rb/.style={circle, draw=good, thick, fill=good!25, inner sep=0pt, minimum size=3.5mm},
                       tc/.style={accent, very thick}]
@@ -983,7 +1426,7 @@
     \draw[-{Stealth}, thick, good!70!black] (rc) -- node[lab, above, pos=0.6] {robot pose: mean and covariance} (cc);
     \draw[densely dashed, muted] (0.35,2.0) -- (0.35,2.85) node[lab, above, text=muted] {the cut};
     % two scenes, same data: the robot's position is uncertain (green ellipse), the true chair is the red cross
-    \foreach \sx/\ttl/\ea/\eb/\nees/\col/\bh in {0/{pose taken as exact}/0.22/0.14/{5.57: five times too sure}/accent/0.13, 4.6/{pose covariance added}/0.72/0.46/{1.09: right}/good/0.3}{
+    \foreach \sx/\ttl/\ea/\eb/\nees/\col/\bh in {0/{pose taken as exact}/0.22/0.14/{5.01: five times too sure}/accent/0.13, 4.6/{pose covariance added}/0.72/0.46/{1.07: right}/good/0.3}{
       \begin{scope}[xshift=\sx cm]
         \node[font=\footnotesize\bfseries] at (0.9,1.75) {\ttl};
         \draw[good, thick, dashed] (-0.4,0.3) ellipse (0.38 and 0.22);
@@ -1004,10 +1447,10 @@
   \vspace{0.2em}
   {\scriptsize \textbf{NEES}: the true squared error divided by the variance the belief claims, i.e.\ (width of the red curve
   / width of the blue)$^2$. 1 means the claim is right. Numbers from a lab experiment.\par}
-  \lesson{A pose that crosses a cut is a mean and a covariance, never a mean alone.}
+  \ask{the robot's pose becomes exact. Do the two scenes still differ?}{No: the covariance added is zero. A pose crossing a cut needs its covariance exactly when it is unsure.}
 \end{frame}
 
-\begin{frame}{The cost of cutting: one pose error moves every object together}
+\begin{frame}{Backup: The cost of cutting: one pose error moves every object together}
   \centering
   \begin{tikzpicture}[dl/.style={-{Stealth[length=2mm]}, black, line width=1.2pt}]
     % left: one image. The robot is wrong by delta_t, so everything it sees is placed wrong by the same delta_t
@@ -1045,164 +1488,9 @@
   $z_{it} = \underbrace{\theta_i}_{\text{where it is}} + \underbrace{\delta_t}_{\substack{\text{the robot's pose error,}\\\text{shared by all}}} + \underbrace{\varepsilon_{it}}_{\text{its own noise}}$\par}
   \vspace{0.2em}
   {\scriptsize The tilt is the link that $\delta_t$ creates between chair\_1 and table\_1. Each factor holds one object, so the product of factors has no place for it.\par}
-  \lesson{A shared pose error links the objects; cutting $q$ into factors drops the link.}
+  \ask{in one image chair\_1 is placed 10\,cm too far left. Where is table\_1 placed?}{Also about 10\,cm too far left: the same $\delta_t$ moves both. Cutting $q$ into factors drops this link.}
 \end{frame}
 
-% =================================================================================================
-\section{No thresholds}
-% =================================================================================================
-
-
-\begin{frame}{Replace a threshold by a precision that follows the physics}
-  \begin{columns}[c]
-    \begin{column}{0.33\textwidth}
-      \centering
-      \begin{tikzpicture}
-        \fill[accent!18] (0,0) circle (1.25);
-        \draw[accent, very thick, densely dashed] (0,0) circle (1.25);
-        \robot{0,0}{20}
-        \foreach \a/\r in {40/0.8, 150/1.05, 260/0.7} \fill[black] (\a:\r) circle (1.6pt);
-        \foreach \a/\r in {15/1.5, 200/1.65} \draw[black] (\a:\r) circle (1.6pt);
-      \end{tikzpicture}\\[0.3em]
-      \footnotesize\textbf{a threshold}\\``ignore anything beyond 5 m''
-    \end{column}
-    \begin{column}{0.33\textwidth}
-      \centering
-      \begin{tikzpicture}
-        \shade[inner color=cool!70, outer color=white] (0,0) circle (1.7);
-        \robot{0,0}{20}
-        \foreach \a/\r in {40/0.8, 150/1.05, 260/0.7} \fill[black] (\a:\r) circle (1.6pt);
-        \foreach \a/\r in {15/1.5, 200/1.65} \fill[black, opacity=0.35] (\a:\r) circle (1.6pt);
-      \end{tikzpicture}\\[0.3em]
-      \footnotesize\textbf{a precision}\\every sighting counts, as much as it can be trusted
-    \end{column}
-    \begin{column}{0.3\textwidth}
-      \footnotesize
-      \textbf{far away:} less sure about direction\\[0.5em]
-      \textbf{moving:} the image is blurred, so a larger variance\\[0.5em]
-      \textbf{many points:} they share one error, so they stop helping
-    \end{column}
-  \end{columns}
-  \vspace{0.7em}
-  \lesson{No rule on top of the inference: the behaviour falls out of the model.}
-\end{frame}
-
-\begin{frame}{A tuned threshold fails on the next pass; a sensor model does not}
-  \begin{columns}[c]
-    \begin{column}{0.5\textwidth}
-      \centering
-      \begin{tikzpicture}[x=0.33cm, y=0.33cm]
-        % the object, and the threshold circle tuned on the near pass (k = 2 m)
-        \fill[accent!12] (0,0) circle (2);
-        \draw[accent, thick, densely dashed] (0,0) circle (2);
-        \node[lab, text=accent, anchor=north] at (0,-2.05) {threshold $k = 2$ m};
-        \fill[cool] (-0.3,-0.3) rectangle (0.3,0.3);
-        \node[lab, text=cool, anchor=west] at (2.2,-0.9) {object};
-        % near pass: sightings inside the circle are used
-        \foreach \x in {-8,-7,...,8} {
-          \pgfmathsetmacro{\r}{sqrt(\x*\x+1)}
-          \ifdim \r pt < 2pt \fill[good] (\x,1) circle (3pt); \else \fill[muted!60] (\x,1) circle (3pt); \fi}
-        \node[lab, anchor=west] at (8.6,1) {near pass, 1 m};
-        % far pass: all outside
-        \foreach \x in {-8,-7,...,8} {\fill[muted!60] (\x,6) circle (3pt);}
-        \node[lab, anchor=west] at (8.6,6) {far pass, 6 m};
-        \node[lab, text=accent] at (0,7.2) {no sighting inside $k$: nothing is used};
-        \fill[good] (-8,-3.6) circle (3pt); \node[lab, anchor=west] at (-7.5,-3.6) {used by the threshold};
-        \fill[muted!60] (1.5,-3.6) circle (3pt); \node[lab, anchor=west] at (2,-3.6) {ignored};
-      \end{tikzpicture}\\[0.4em]
-      \raggedright\scriptsize
-      \textbf{Threshold}: average the sightings closer than $k$. Tuned on the near pass, the best is $k = 2$ m. On the far
-      pass it uses nothing, and the estimate stays at its 3 m starting guess.\\[3pt]
-      \textbf{Precision}: use every sighting, weighted by $1/\sigma(\rho)^2$, with $\sigma(\rho)$ the noise at range $\rho$,
-      written once. Nothing to tune.
-    \end{column}
-    \begin{column}{0.48\textwidth}
-      \centering
-      \includegraphics[width=\textwidth]{d2_gate.pdf}\\[0.2em]
-      {\scriptsize rmse: root mean square error. Dashed: the precision, 0.86 cm near and 4.22 cm far, below the
-      \emph{best} threshold of each pass (1.01 and 4.79 cm). From a lab experiment.\par}
-    \end{column}
-  \end{columns}
-  \lesson{A precision is a sensor model, written once; a threshold is a number tuned to one scene.}
-\end{frame}
-
-\begin{frame}{One threshold stays: a bias the per-frame model has no place for}
-  \begin{columns}[c]
-    \begin{column}{0.47\textwidth}
-      \centering
-      \begin{tikzpicture}[x=1cm, y=1cm, tc/.style={accent, very thick}]
-        % independent errors: scattered around the truth, the average lands on it
-        \node[font=\footnotesize\bfseries, anchor=west] at (-0.2,2.6) {independent errors};
-        \foreach \x/\y in {0.55/1.95, 1.25/2.2, 0.8/1.55, 1.5/1.7, 1.0/2.35, 0.65/2.3, 1.35/1.45}
-          {\fill[muted] (\x,\y) circle (1.6pt);}
-        \draw[tc] (0.95,1.85) ++(-0.09,-0.09) -- ++(0.18,0.18) ++(-0.18,0) -- ++(0.18,-0.18);
-        \draw[cool, thick] (0.95,1.85) circle (0.16);
-        \node[lab, anchor=west, align=left] at (1.9,1.9) {the average lands\\on the truth};
-        % shared bias: every frame shifted by the same b
-        \node[font=\footnotesize\bfseries, anchor=west] at (-0.2,1.0) {one bias shared by all frames};
-        \foreach \x/\y in {0.55/0.35, 1.25/0.6, 0.8/-0.05, 1.5/0.1, 1.0/0.75, 0.65/0.7, 1.35/-0.15}
-          {\fill[muted] ({\x+1.1},\y) circle (1.6pt);}
-        \draw[tc] (0.95,0.25) ++(-0.09,-0.09) -- ++(0.18,0.18) ++(-0.18,0) -- ++(0.18,-0.18);
-        \draw[cool, thick] (2.05,0.25) circle (0.16);
-        \draw[-{Stealth}, black, thick] (1.05,0.25) -- (1.87,0.25) node[midway, below=1pt, lab] {$b$};
-        \node[lab, anchor=west, align=left] at (2.8,0.25) {the average lands\\$b$ away};
-        \node[lab, align=center] at (1.6,-0.65) {red: the truth;\ grey: one estimate per frame;\ blue: their average};
-      \end{tikzpicture}\\[0.3em]
-      {\scriptsize Frames taken while the robot moves fast are all smeared the same way: a shared bias $b$.\par}
-    \end{column}
-    \begin{column}{0.5\textwidth}
-      \centering
-      \includegraphics[width=0.92\textwidth]{d2_bias.pdf}\\[0.2em]
-      {\scriptsize $n$: the number of smeared frames; $\alpha$: how much each one counts (1 = fully).
-      With any $\alpha > 0$, enough frames move the estimate by the whole bias. Only $\alpha = 0$, ignoring those
-      frames, keeps it at 0.\par}
-    \end{column}
-  \end{columns}
-  \lesson{Down-weighting cannot remove a shared bias; only ignoring those frames can.}
-\end{frame}
-
-% =================================================================================================
-\section{Lab}
-% =================================================================================================
-
-
-\begin{frame}{Lab 3: agents on a shared graph}
-  \texttt{labs/day3.ipynb}, about two hours.
-  \begin{enumerate}\small
-    \item \textbf{The graph}: an ownership contract, and a sweep for the nodes of dead processes.
-    \item \textbf{Agents that only read and write}: an object agent that reads the robot's belief
-          from the edge. Then remove the covariance and measure the NEES.
-    \item \textbf{One $F$, many owners}: when the sum of $F_i$ is the global $F$; the marginal
-          against the relation; the price of the boundary in nats.
-    \item \textbf{No thresholds}: a range threshold against a precision, on two passes.
-    \item \textbf{The threshold that stays}: a bias no precision can bound.
-  \end{enumerate}
-\end{frame}
-
-\begin{frame}{Tomorrow}
-  \begin{columns}[c]
-    \begin{column}{0.55\textwidth}
-      Today a concept was one box. Tomorrow we open it:
-      \begin{itemize}
-        \item \textbf{geometry}: the room, the pose, the objects;
-        \item \textbf{life cycle}: birth as model comparison, absence as evidence, forgetting as
-              a rate of change the robot infers;
-        \item \textbf{aspect}: what a thing looks like, and why it matters on a second sight.
-      \end{itemize}
-    \end{column}
-    \begin{column}{0.4\textwidth}
-      \begin{block}{Reading for Day 4}\small
-        Thesis chapters:
-        \begin{itemize}
-          \item \emph{The Life Cycle of a Concept Agent};
-          \item \emph{The Room Concept Agent and Robot Localisation}.
-        \end{itemize}
-      \end{block}
-    \end{column}
-  \end{columns}
-\end{frame}
-
-\appendix
 
 \begin{frame}{Backup: The whole graph of a simulated run: every node has one writer}
   \begin{columns}[c]
@@ -1219,87 +1507,6 @@
     \end{column}
   \end{columns}
   \lesson{Every agent writes its own nodes; colour shows who wrote each one.}
-\end{frame}
-
-\begin{frame}{Backup: Every agent holds a copy of the graph and sends its changes}
-  \begin{columns}[c]
-    \begin{column}{0.5\textwidth}
-      \centering
-      \begin{tikzpicture}
-        \foreach \a/\n/\l in {90/A/room, 210/B/table, 330/C/retina} {
-          \node[mem, minimum size=1.2cm, font=\scriptsize, align=center] (\n) at (\a:1.75) {copy of\\the graph};
-          \node[lab, font=\scriptsize\bfseries, text=cool] at (\a:2.85) {\l};
-        }
-        \draw[flow, accent] (A) to[bend left=12] node[right, lab, text=black] {a change} (C);
-        \draw[flow, accent] (A) to[bend right=12] node[left, lab, text=black] {a change} (B);
-        \draw[link] (B) -- (C);
-      \end{tikzpicture}
-    \end{column}
-    \begin{column}{0.48\textwidth}
-      No central server, and nobody waits for a lock. Changes merge by themselves. Two consequences:
-      \vspace{0.5em}
-      \begin{itemize}\small
-        \item Changes are signed by their writer, so \alert{two agents with one name corrupt the
-              graph}.
-        \item Your copy may be a moment behind mine. Nothing may assume we see the same instant.
-      \end{itemize}
-    \end{column}
-  \end{columns}
-  \lesson{Changes merge by themselves; no copy may assume it sees the same instant as another.}
-\end{frame}
-
-\begin{frame}{Backup: Same changes, any order, same result: a fixed rule decides}
-  \begin{columns}[c]
-    \begin{column}{0.62\textwidth}
-      \centering
-      \begin{tikzpicture}[x=1cm, y=1cm,
-          disp/.style={draw, very thick, rounded corners=3pt, fill=white, minimum width=1.05cm, minimum height=0.8cm, font=\normalsize\bfseries},
-          final/.style={disp, draw=good, fill=good!20},
-          stp/.style={-{Stealth[length=2mm]}, thick, color=muted}]
-        \node[lab, anchor=west, font=\footnotesize\bfseries] at (-0.55,2.72) {One copy receives agent 2's letter first};
-        \node[disp] (a0) at (0,1.65) {1.0};
-        \letter{1.75,1.65}{good}{2.4}{agent 2}
-        \node[disp] (a1) at (3.5,1.65) {2.4};
-        \letter{5.25,1.65}{cool}{2.0}{agent 1}
-        \node[final] (a2) at (7,1.65) {2.0};
-        \draw[stp] (a0) -- (1.1,1.65); \draw[stp] (2.4,1.65) -- (a1);
-        \draw[stp] (a1) -- (4.6,1.65); \draw[stp] (5.9,1.65) -- (a2);
-        \node[lab, text=cool!80!black] at (5.25,0.98) {1 outranks 2: it replaces};
-
-        \node[lab, anchor=west, font=\footnotesize\bfseries] at (-0.55,0.35) {Another copy receives agent 1's letter first};
-        \node[disp] (b0) at (0,-0.72) {1.0};
-        \letter{1.75,-0.72}{cool}{2.0}{agent 1}
-        \node[disp] (b1) at (3.5,-0.72) {2.0};
-        \letter{5.25,-0.72}{good}{2.4}{agent 2}
-        \draw[accent, line width=2pt] (4.7,-1.1) -- (5.8,-0.34);
-        \draw[accent, line width=2pt] (4.7,-0.34) -- (5.8,-1.1);
-        \node[final] (b2) at (7,-0.72) {2.0};
-        \draw[stp] (b0) -- (1.1,-0.72); \draw[stp] (2.4,-0.72) -- (b1);
-        \draw[stp] (b1) -- (4.6,-0.72); \draw[stp] (5.9,-0.72) -- (b2);
-        \node[lab, text=accent] at (5.25,-1.39) {2 does not outrank 1: dropped};
-      \end{tikzpicture}\\[0.5em]
-      \small\raggedright Each wrote before receiving the other's change, so a fixed rule decides, the same in
-      every copy: \textbf{the lower id wins}. A writer that had already received the other's change
-      simply replaces it.
-    \end{column}
-    \begin{column}{0.34\textwidth}
-      \small\textbf{But the ids are arbitrary!}\\[0.4em]
-      \centering
-      \begin{tikzpicture}[c/.style={draw, thick, rounded corners=2pt, fill=white, minimum width=0.72cm, minimum height=0.5cm, font=\scriptsize\bfseries}]
-        \node[lab, anchor=east] at (-0.55,0.75) {ids as given};
-        \node[lab, anchor=east] at (-0.55,0) {ids swapped};
-        \foreach \x in {0,0.85,1.7} {
-          \node[c, draw=good, fill=good!20] at (\x,0.75) {2.0};
-          \node[c, draw=good, fill=good!20] at (\x,0) {2.4};
-        }
-        \node[lab] at (0.85,1.22) {three copies};
-      \end{tikzpicture}\\[0.5em]
-      \raggedright\footnotesize
-      The id picks \emph{who} wins, never \emph{whether} the copies agree: every copy ranks the same
-      two letters the same way. The rule gives agreement, not the better value.
-    \end{column}
-  \end{columns}
-  \lesson{One of two colliding writes is always lost, so each node has a single owner.}
 \end{frame}
 
 \begin{frame}{Backup: On one computer: pass the place, not the image}
@@ -1349,104 +1556,6 @@
   \end{columns}
   \lesson{Every reader shares one copy of the image: the cost does not grow with readers.}
 \end{frame}
-
-\begin{frame}{Backup: Long-term object memory recognises this chair, again \wip}
-  \centering
-  \begin{tikzpicture}[x=1cm, y=1cm, pcap/.style={font=\scriptsize\bfseries, anchor=south}, pan/.style={draw=muted, rounded corners=3pt}]
-    \foreach \x/\t in {0/seen in room 1, 3.5/the robot leaves, 7/it comes back, 10.5/seen again} {
-      \draw[pan] (\x,0) rectangle ++(2.95,2.1);
-      \node[pcap] at (\x+1.47,2.12) {\t};
-    }
-    % 1: seen
-    \draw[thick, accent] (0.2,0.2) rectangle (2.75,1.45);
-    \robot{0.8,0.8}{0}
-    \fill[cool!45, draw=cool, thick] (2.1,0.8) circle (0.2);
-    \node[lab] at (2.1,1.2) {chair\_22};
-    \node[lab, text=muted] at (1.47,1.78) {on the working graph};
-    % 2: kept
-    \node[draw, thick, rounded corners=3pt, fill=cool!10, align=left, font=\tiny, inner sep=4pt] at (4.97,1.03)
-      {\textbf{kept in the repertory}\\identity, class, size\\its lives, how each ended\\where last seen, per room};
-    % 3: offer
-    \draw[thick, accent] (7.2,0.2) rectangle (9.75,1.45);
-    \robot{7.8,0.8}{0}
-    \draw[cool, thick, densely dashed] (9.1,0.8) circle (0.2);
-    \node[lab] at (9.0,1.2) {an offer};
-    \node[lab, text=muted, align=center] at (8.47,1.78) {nothing appears yet};
-    % 4: comparison
-    \node[lab, align=center] at (11.97,1.6) {the agent compares:};
-    \node[draw=good, very thick, rounded corners=2pt, fill=good!18, font=\tiny, align=center, minimum width=1.2cm] at (11.25,0.85) {the one\\remembered};
-    \node[draw=muted, thick, rounded corners=2pt, font=\tiny, align=center, minimum width=1.1cm] at (12.72,0.85) {a new\\one};
-    \node[lab, font=\tiny] at (11.97,0.28) {same identity};
-    \foreach \x in {3.0,6.5,10.0} \draw[flow, muted] (\x,1.05) -- (\x+0.45,1.05);
-  \end{tikzpicture}
-
-  \vspace{0.55em}
-  \begin{columns}[T]
-    \begin{column}{0.5\textwidth}
-      \small The memory only \textbf{offers}. The concept agent \textbf{decides}, and the object
-      appears only once it is detected. The chair's look is the missing term.
-    \end{column}
-    \begin{column}{0.44\textwidth}
-      \begin{measured}{chairs only, so far}
-        \small Room 1, room 2, room 1: two chairs came back with their own identities, with belief
-        0.945 and 0.969 that each is the same chair.
-      \end{measured}
-    \end{column}
-  \end{columns}
-  \lesson{The memory offers and the concept agent decides; today the comparison uses position alone.}
-\end{frame}
-
-\begin{frame}{Backup: Still to build: a habit distilled from past missions (amortisation)}
-  \centering
-  \begin{tikzpicture}[x=1cm, y=1cm]
-    \node[lab, anchor=west, font=\footnotesize\bfseries] at (-1.4,1.95) {today: worked out afresh, every cycle};
-    \node[lanebox=cool] (b1) at (0,1) {the beliefs};
-    \node[lanebox=accent] (c1) at (4.2,1) {compare every offer\\(the EFE of Day 5)};
-    \node[lanebox=muted] (a1) at (8.4,1) {act};
-    \draw[flow] (b1) -- (c1); \draw[flow] (c1) -- (a1);
-    \node[lab, anchor=west, font=\footnotesize\bfseries, text=muted] at (-1.4,-0.1) {to do: distilled from what already worked};
-    \node[lanebox=cool] (e) at (0,-1) {episodic records\\missions, outcomes};
-    \node[lanebox=accent, densely dashed] (p) at (4.2,-1) {a procedure\\$p(a\mid o)$};
-    \node[lanebox=muted, densely dashed] (a2) at (8.4,-1) {act};
-    \draw[flow, densely dashed] (e) -- node[above, lab] {amortise} (p); \draw[flow, densely dashed] (p) -- (a2);
-  \end{tikzpicture}
-
-  \vspace{0.7em}
-  \small Missions run today, and their results are kept. Nothing generalises from them yet.\\[0.2em]
-  $p(a\mid o)$ is the factor from Day 1 that control and RL learn directly.
-  \lesson{The open problem: a learned habit must also know when it no longer applies.}
-\end{frame}
-
-\begin{frame}{Backup: One belief about everything asks four questions at once}
-  \centering
-  \begin{tikzpicture}[card/.style={rounded corners=4pt, minimum width=2.9cm, minimum height=2.7cm}]
-    \foreach \x/\c/\q/\o in {0/cool/{What objects\\are here?}/object agents,
-                              3.15/good/{Where am I,\\in what room?}/room\_concept,
-                              6.3/muted/{Whose mask\\is whose?}/the matching,
-                              9.45/accent/{How do surfaces\\become pixels?}/where they meet} {
-      \node[card, fill=\c!14] at (\x,0) {};
-      \node[align=center, font=\footnotesize\bfseries] at (\x,0.95) {\q};
-      \node[lab, text=\c!70!black] at (\x,-1.1) {\textbf{\o}};
-    }
-    \fill[cool!35, draw=cool, thick] (-0.55,-0.5) rectangle (0.55,0.15);
-    \node[font=\small\bfseries, text=cool] at (0,-0.18) {?};
-    \draw[very thick, muted] (2.55,-0.65) rectangle (3.75,0.3);
-    \robot{3.05,-0.25}{30}
-    \draw[accent, thick, fill=accent!25] (6.3,-0.45) ellipse (0.3 and 0.15);
-    \draw[flow] (6.1,-0.28) -- (5.65,0.2); \draw[flow] (6.5,-0.28) -- (6.95,0.2);
-    \node[lab] at (6.3,0.2) {?};
-    \draw[muted, thick] (8.85,-0.25) -- (9.55,0.15) -- (9.55,-0.65) -- cycle;
-    \fill[accent!35, draw=accent, thick] (9.75,-0.45) rectangle (10.15,-0.05);
-  \end{tikzpicture}
-
-  \vspace{0.7em}
-  \small Before any data, the objects and the robot's pose are independent: objects do not know where the
-  robot is. The matching and the masks depend on both.\\[0.2em]
-  Once data arrive, objects and pose are tangled: the scan that locates the wall also hits the
-  refrigerator standing against it.
-  \lesson{Objects and pose start independent and become tangled by the data: splitting them has a price.}
-\end{frame}
-
 
 
 \begin{frame}{Backup: the whole scene, in causal order}
@@ -1498,22 +1607,6 @@
     A1 objects as landmarks\ \ $\cdot$\ \ A2 pose error integrates per frame\ \ $\cdot$\ \ A3 hard matching\ \ $\cdot$\ \
     A4 classes apart\ \ $\cdot$\ \ A5 instances apart\ \ $\cdot$\ \ A6 geometry / existence\ \ $\cdot$\ \ A7 Markov time
   \end{center}
-\end{frame}
-
-\begin{frame}{Backup: the factorised belief, and one agent's objective}
-  \[
-    q(\theta,\ell,M,X,\mathcal R) =
-    \underbrace{q(X,\mathcal R)}_{\text{foreign}}\;
-    \underbrace{\mathbf 1[M=\hat M]}_{\text{degenerate}}\;
-    \prod_{c}\prod_{i}
-    \underbrace{q(\theta_i)}_{\N(\mu_i,\Sigma_i)}\;
-    \underbrace{q(\ell_i)}_{\text{log-odds}}
-  \]
-  \[
-    F_i = \underbrace{\E_q\!\big[-\ln P(\bar Z_i\given\theta_i,\hat X)\big]}_{\text{misfit} \,=\, -\text{accuracy}}
-    + \underbrace{\KL{q(\theta_i)}{P(\theta_i\given\ell_i)}}_{\text{complexity}}
-  \]
-  \small The localisation block is held fixed; the matching contributes nothing to $F$.
 \end{frame}
 
 \begin{frame}{Backup: the shared error, as a matrix}

@@ -557,6 +557,13 @@ void SpecificWorker::initialize()
                                                  f << rc::door::core::kViewsCsvHeader; return f; }();
                 if (v_csv) { v_csv << r.line; v_csv.flush(); }
             }
+            else if (r.stream == "leaf_swing_views.csv")
+            {
+                // DS1: the per-view swing evidence (rc::door::core::kSwingViewsCsvHeader), beside the fit's ai2 logs.
+                static std::ofstream s_csv = []{ std::ofstream f; rc::diag::open_rotating(f, "etc/leaf_swing_views.csv");
+                                                 f << rc::door::core::kSwingViewsCsvHeader; return f; }();
+                if (s_csv) { s_csv << r.line; s_csv.flush(); }
+            }
             else if (r.stream == "ai2_log.csv" or r.stream == "ai2_log_phi.csv")
             {
                 // The fit's two per-cycle logs (DoorModel.AI2CsvPath and its _phi twin): rows formatted by the core,
@@ -910,7 +917,12 @@ void SpecificWorker::initialize()
     }
 
     restore_strip_geometry();
-    strip_window_->show();
+    // [Agent] start_minimized: the strip opens iconified. The only raise()/activateWindow() in this file
+    // are inside the "details" click handler, so nothing re-raises it behind the owner's back.
+    if (configLoader.exists("Agent.start_minimized") and configLoader.get<bool>("Agent.start_minimized"))
+        strip_window_->showMinimized();
+    else
+        strip_window_->show();
 
     // ── WHAT THIS AGENT IS ACTUALLY RUNNING ────────────────────────────────────────────────────
     //
@@ -1343,8 +1355,35 @@ void SpecificWorker::log_phantom_event(std::string_view event, std::uint64_t id,
     phantom_log_.write(e);
 }
 
+const std::vector<rc::nbv::IdentifiedObstacle>& SpecificWorker::scene_obstacles()
+{
+    if (not scene_.obstacles_valid)
+    {
+        rc::door::CycleCost::Scope t(cost_, rc::door::CycleCost::Obstacles);
+        rc::nbv::NodeCounts counts;
+        scene_.obstacles = rc::nbv::collect_graph_obstacles_identified(*G, inner_eigen_.get(), 0, &counts);
+        scene_.obstacles_valid = true;
+        cost_.note_nodes(counts.objects, counts.boxes);
+    }
+    return scene_.obstacles;
+}
+
+const rc::nbv::Sensor& SpecificWorker::scene_sensor()
+{
+    if (not scene_.sensor_valid)
+    {
+        rc::door::CycleCost::Scope t(cost_, rc::door::CycleCost::Sensor);
+        scene_.sensor = rc::nbv::sensor_from_graph(*G, inner_eigen_.get());
+        scene_.sensor_valid = true;
+    }
+    return scene_.sensor;
+}
+
 void SpecificWorker::compute()
 {
+    const rc::door::CycleCost::Scope cycle_cost(cost_, rc::door::CycleCost::Total);
+    std::optional<rc::door::CycleCost::Scope> pre_cost(std::in_place, cost_, rc::door::CycleCost::Pre);   // PF3: until the core step
+    invalidate_scene();
     // Input recording: every delete this cycle causes is OURS (input_latch.h — what tells it from another agent's).
     const auto self_scope = input_snapshot_.self_scope();
     // (The SHARED mutual-exclusion rule's claim set — who else claims room space — is the DoorCore's, computed ONCE per
@@ -1401,6 +1440,8 @@ void SpecificWorker::compute()
 
     // Hang a mirror of the crossed door from every proto-room (and drop mirrors whose room or source is gone).
     step_entry_mirrors();
+    // DN1: a face waiting for its remembered name takes it once no live node wears it (rename on archive).
+    step_face_names();
 
     // Controller-owned affordance flags (claim / completion / epistemic_pending). Polled here rather than
     // pushed by update_node_attr_signal — see the connect block in initialize().
@@ -1426,7 +1467,21 @@ void SpecificWorker::compute()
     // The DoorCore on this cycle's input: ego-motion, merge, associate, [the existence update — old code, through
     // CoreWorld::after_association], birth — the only instance-lifecycle path — then the FIT of every door
     // (CoreWorld::fit_targets / begin_fit / after_fit = the old door loop and process_door_node) and the Phi rows.
-    run_tracker_slice();
+    pre_cost.reset();   // PF3: the cycle's share before the core step ends here
+    {
+        rc::door::CycleCost::Scope t(cost_, rc::door::CycleCost::CoreStep);
+        run_tracker_slice();
+    }
+    if (core_)
+    {   // PF3: the core step's own split (diagnostic stamps, door_core.h StepProfile)
+        using P = rc::door::core::StepProfile;
+        const auto& pr = core_->profile().ms;
+        cost_.add_ms(rc::door::CycleCost::CoreInfer, pr[P::Infer]);
+        cost_.add_ms(rc::door::CycleCost::CoreExist, pr[P::Existence]);
+        cost_.add_ms(rc::door::CycleCost::CoreWorld, pr[P::WorldFit] + pr[P::WorldAssoc]);
+        core_->reset_profile();
+    }
+    invalidate_scene();
 
     // ── The three PRAGMATIC affordances: approach / open / cross ──────────────────────────────────
     // ★DELIBERATELY OUTSIDE the loop above. process_door_node() bails early on a stale or young
@@ -1438,14 +1493,21 @@ void SpecificWorker::compute()
     if (cfg_.pragmatic.enabled)
         for (auto& [door_id, inst] : fitter_->instances())
             step_pragmatic_affordances(inst);
-    for (const auto& [door_id, inst] : fitter_->instances())
-        remember_door(inst);
-    step_remembered_looks();
-    step_doorway_hypotheses();
-    step_wall_hypotheses();
-    step_candidate_looks();
+    {
+        rc::door::CycleCost::Scope t(cost_, rc::door::CycleCost::Remember);
+        for (const auto& [door_id, inst] : fitter_->instances())
+            remember_door(inst);
+    }
+    {
+        rc::door::CycleCost::Scope t(cost_, rc::door::CycleCost::Looks);
+        step_remembered_looks();
+        step_doorway_hypotheses();
+        step_wall_hypotheses();
+        step_candidate_looks();
+    }
     // The passage door hung from the robot while its approach/cross executes — AFTER the pragmatic step, so the
     // claims it reads were polled this cycle (specificworker_anchor.cpp).
+    std::optional<rc::door::CycleCost::Scope> post_cost(std::in_place, cost_, rc::door::CycleCost::Post);   // PF3: to the cost print
     step_passage_anchor();
 
     // Overall compute()-cycle rate: counts every cycle, prints "Epoch time = …ms. Fps = N" once a
@@ -1468,7 +1530,11 @@ void SpecificWorker::compute()
     }
     refresh_evidence_monitor();   // throttled inside; no-ops when the dashboard was not built
 
-    fps_counter_.print("[door_concept Compute]");
+    // end_cycle counts THIS cycle in the window; the Total scope closes at return, so the last cycle's tail lands in the next
+    // window (negligible at ~10 Hz over 1 s windows).
+    post_cost.reset();
+    cost_.end_cycle();
+    fps_counter_.print("[door_concept Compute] " + cost_.text());
 }
 
 // Retire one instance: drop its affordance node, forget it in the fitter, delete its graph node. The single
@@ -2019,11 +2085,10 @@ SpecificWorker::DoorIdentity SpecificWorker::identity_of(const rc::DoorInstance&
     if (inst.belief.crossed) row.crossed = true;
     if (with_ledger and not inst.belief.ledger.views().empty()) row.ledger = inst.belief.ledger.serialise();   // the views it came from (spec §3.7)
     row.visit = inst.place_visit;
+    // Task D-C: the remembered belief's age. DR1: the age of its last EVIDENCE — a detection or the crossing a carried door was born with.
+    row.seen_wall_ms = rc::door::remembered_seen_ms(inst.last_detection_wall_ms, inst.last_evidence_wall_ms);
     if (inst.last_detection_wall_ms > 0)
-    {
-        row.seen_wall_ms = inst.last_detection_wall_ms;
-        row.sighted_ms   = inst.last_detection_wall_ms;   // a SIGHTING (commands move seen_wall_ms, never this)
-    }   // Task D-C: the remembered belief's age
+        row.sighted_ms = inst.last_detection_wall_ms;   // a SIGHTING (commands move seen_wall_ms, never this)
     if (inst.ai2_initialized)
     {
         // Task D-C round 2: how well the PLACE is known — the aperture centre s + w/2 along its wall.
@@ -2272,6 +2337,7 @@ void SpecificWorker::step_convergence(rc::DoorInstance& inst,
 
 void SpecificWorker::step_epistemic(rc::DoorInstance& inst, DSR::Node& node)
 {
+    const rc::door::CycleCost::Scope epistemic_cost(cost_, rc::door::CycleCost::Epistemic);   // nested in `core` (the fit calls it)
     // Peripheral hypothesis (Part C-birth) — GLANCE or GO-AND-CHECK, decided by whether it has a RANGE.
     //
     //   · bearing only  → ORIENT: rotate in place down the ray. There is no trustworthy (x,y) to drive to,
@@ -2337,7 +2403,7 @@ void SpecificWorker::step_epistemic(rc::DoorInstance& inst, DSR::Node& node)
         // Every known aperture is punched out of the run, this door's included — otherwise the wall would
         // block the honest head-on views too, since the leaf sits inside the wall's own footprint. Other doors
         // are gaps as well: you really can see through a doorway across the room.
-        auto obstacles = rc::nbv::collect_graph_obstacles(*G, inner_eigen_.get(), inst.node_id);
+        auto obstacles = rc::nbv::obstacles_excluding(scene_obstacles(), inst.node_id);   // the cycle's one walk, minus this door
         if (fitter_->has_room_polygon())
         {
             std::vector<rc::nbv::WallGap> gaps;
@@ -2370,7 +2436,7 @@ void SpecificWorker::step_epistemic(rc::DoorInstance& inst, DSR::Node& node)
         const rc::ExistenceLook exist_look{inst.belief.p(), core_->detectors().zed.hit_rate, core_->detectors().zed.false_alarm};
         rc::EpistemicProposal prop =
             epistemic_planner_.compute(inst.ai2_belief, cfg_.ai2_range_noise_lat_per_m, cfg_.ai2_sigma_base_m,
-                                       rc::nbv::sensor_from_graph(*G, inner_eigen_.get()), obstacles,
+                                       scene_sensor(), obstacles,
                                        fitter_->room_polygon(), &nbv_plan, &exist_look, &site_refused);
         log_nbv_decision(inst, nbv_plan, prop);   // logs REFUSED proposals too — keep it before the check
         // ★D4: the look's offer probability is the share of its worth the hand-backs left; the same Schmitt band as the pragmatic
@@ -2598,8 +2664,8 @@ rc::door::InteractionState SpecificWorker::compute_interaction_state(const rc::D
     // posterior this cycle the door is treated as one that may need swinging: the band alone, as before.
     const float p_open_now = st.p_open_known ? std::clamp(st.p_open, 0.0f, 1.0f) : 0.0f;
     st.p_within      = rc::door::prob_within(st.robot_range_m, d_max, sigma) * st.p_facing;
-    st.p_reach       = p_open_now * st.p_within
-                     + (1.0f - p_open_now) * st.p_band;
+    // DR3 round 2: ONE definition of the contract's measurement (door_passability.h door_reach_prob), shared with the published band
+    st.p_reach       = rc::door::door_reach_prob(st.robot_range_m, d_min, d_max, sigma, st.p_facing, p_open_now);
     st.p_reach_known = true;
     st.range_sigma_m = sigma;
     // P(clear of the leaf's swing) for `close`, the swing SIDE included (door_close_clear.h): the MAP side's log-odds read as
@@ -2815,7 +2881,7 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
         apb.sigma_arrival = rc::door::arrival_sigma(robot_pose_cov_in_room().value_or(Eigen::Matrix3f::Zero()),
                                                     0.5f * (apb.d_min + apb.d_max), pg.pose_sigma_floor_m);
         apb.needed_w = pg.robot_passage_width_m + pg.passage_margin_m;
-        apb.sigma_w = std::sqrt(std::max(0.0f, inst.ai2_belief.covariance_reported()(1, 1)));   // Task E: P(complete) marginalised over the width's reported σ
+        apb.sigma_w = std::sqrt(std::max(0.0f, inst.ai2_belief.covariance_reported()(1, 1)));   // Task E / DR3 r4: band AND P(complete) over the width nodes w, w ± √3σ_w
         apb.memory_s = pg.approach_refusal_memory_s;
         apb.footprint_r = 0.5f * pg.robot_passage_width_m + pg.passage_margin_m;
         apb.room = G ? rc::room::current_room_frame(*G) : std::string{};
@@ -2858,7 +2924,8 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
             inst.approach_claimed_valid = false;   // the claimed proposal was replaced and nobody claims the new one
         // VALUE (nats): the preference for being at the door (DoorAffordance.ValueApproach) times the chance the approach can
         // COMPLETE — p_complete_live: from where the localisation will put the robot AND under the door belief's REPORTED width σ
-        // (apb.sigma_w), so a poor estimate lowers it instead of withdrawing the offer. ★Task E: no longer × (1 − P(reach)).
+        // (apb.sigma_w, via approach_pose's width nodes — the published band below is their hull), so a poor estimate lowers it
+        // instead of withdrawing the offer. ★Task E: no longer × (1 − P(reach)).
         // That factor made the value vanish on arrival ("approaching a door you are already at is worth nothing") to stop a
         // complete→re-offer ping-pong in the OPEN contest — pragmatic offers are not in the open contest any more (they are
         // selected only when a passage names them) — and in a passage it would let the door's epistemic look (a few tenths of
@@ -2879,6 +2946,31 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
         o.why += passable_parts(st);
         inst.aff_approach.update(o);
         log_affordance_transitions(inst, "approach", inst.aff_approach);
+        // ★ C1 (controller, bedpilot4_P01; review I2): THE BAND, PUBLISHED. door_reach_prob = P(in band)·P(facing) (with P(open)) cannot
+        //   tell the controller WHERE the contract would complete, so it publishes that set: the standoffs on the door axis (approach
+        //   side) at which reach_prob_at — this agent's own definition, at the σ the offer predicts it is read at on arrival (DR3) — meets the approach
+        //   contract's level (kApproachCompleteProb, the one constant the contract carries). On the axis P(facing) is the aperture's
+        //   own (a viewing angle of 0), so the interval is the shut-door band the controller must stand in. Written on
+        //   aff_<door>_approach as aff_view_standoff_min/max (existing types; object_relative is NOT set, so no viewpoint consumer
+        //   reads them); lo > hi = the contract completes nowhere on the axis. The scan step is the interval's resolution, written
+        //   only when the interval changes.
+        if (located and G and inst.aff_approach.node_id() != 0)
+        {
+            // ★DR3: under the OFFER's problem (apb: the σ the contract is predicted to be read at on arrival), not the current
+            //   range σ — one model for the offer and its band (door_approach_pose.h approach_band).
+            const auto [lo, hi] = rc::door::approach_band(inst.aperture, apb);
+            if (auto an = G->get_node(inst.aff_approach.node_id()); an.has_value())
+            {
+                const auto lo_old = G->get_attrib_by_name<aff_view_standoff_min_att>(an.value());
+                const auto hi_old = G->get_attrib_by_name<aff_view_standoff_max_att>(an.value());
+                if (not lo_old.has_value() or not hi_old.has_value() or lo_old.value() != lo or hi_old.value() != hi)
+                {
+                    G->add_or_modify_attrib_local<aff_view_standoff_min_att>(an.value(), lo);
+                    G->add_or_modify_attrib_local<aff_view_standoff_max_att>(an.value(), hi);
+                    G->update_node(an.value());
+                }
+            }
+        }
     }
 
     // ── open ─────────────────────────────────────────────────────────────────────────────────────
@@ -3592,9 +3684,23 @@ void SpecificWorker::step_entry_mirrors()
                                     static_cast<float>(std::asin(std::clamp(R(0, 2), -1.0, 1.0))),
                                     static_cast<float>(std::atan2(-R(0, 1), R(0, 0))));
         const Eigen::Vector3f t = best_T.translation().cast<float>();
+        // ★DN1: THE FACE ASKS FOR THE NAME MEMORY HOLDS FOR IT. ltsm's passage pairs the crossed face with this room's face of the
+        //   same hole (a name from an earlier visit or tour); a face memory has never seen takes a fresh name. A remembered name a live
+        //   node still wears (the source itself, when memory named both faces alike) is taken once that node is gone.
+        const auto from_room = [&]() -> std::string
+        {
+            if (const auto r = rc::exit_fact::room_of(*G, best->id()); r != 0)
+                if (const auto rn = G->get_node(r); rn.has_value()) return rn->name();
+            return current_room_name();
+        }();
+        const auto topo = read_topology();
+        const auto plan = rc::door::facename::mirror_name_plan(topo.has_value() ? &*topo : nullptr, room.name(), from_room,
+                                                               best->name(), live_door_names());
         const auto counter_before = next_door_index_;
-        const auto id = scene_graph_->create_entry_mirror(room, best.value(), t, euler, next_door_index_);
+        const auto id = scene_graph_->create_entry_mirror(room, best.value(), t, euler, next_door_index_, plan.preferred);
         persist_door_counter(counter_before);
+        if (id != 0)
+            note_face_name(id, plan, room.name());
         if (id != 0)
         {
             EntryMirror em{id, best->id()};
@@ -3668,6 +3774,103 @@ void SpecificWorker::step_entry_mirrors()
         if (changed)
             G->update_node(dst.value());
     }
+}
+
+// ═══ DN1 — A DOOR FACE KEEPS THE NAME MEMORY HOLDS FOR IT ══════════════════════════════════════════════════════════════
+// The owner (12-09): names that change from tour to tour are confusing. ltsm's memory already archives each face by PLACE onto the
+// face it knows ("door_26 is the hole memory already knows as r2_door_2"), so memory's names were stable while the live ones were
+// not: every crossing's mirror took a fresh counter name. The mirror now asks for memory's name of its face (door_face_names.h); when
+// a live node still wears that name (memory named both faces of a passage alike, or a namesake is still held in the room left), the
+// face takes a fresh name now and is RENAMED in place once that node is gone (cortex keeps the id on a rename: every edge, ltsm's
+// passage `match` included, follows the id). Names stay unique in the live graph at every step.
+
+std::optional<rc::topo::Topology> SpecificWorker::read_topology() const
+{
+    if (not G) return std::nullopt;
+    const auto t = G->get_node("ltsm_topology");
+    if (not t.has_value()) return std::nullopt;
+    const auto j = G->get_attrib_by_name<ltsm_topology_att>(t.value());
+    if (not j.has_value()) return std::nullopt;
+    auto dec = rc::topo::decode_topology(j.value());
+    if (not dec.has_value()) return std::nullopt;
+    return std::move(*dec);
+}
+
+std::vector<std::string> SpecificWorker::live_door_names() const
+{
+    std::vector<std::string> out;
+    if (not G) return out;
+    for (const auto& n : G->get_nodes_by_type("object"))
+        if (n.name().starts_with("door_"))
+            out.push_back(n.name());
+    return out;
+}
+
+void SpecificWorker::note_face_name(std::uint64_t id, const rc::door::facename::NamePlan& plan, const std::string& room)
+{
+    if (not plan.rename_to.has_value() or not G) return;
+    const auto n = G->get_node(id);
+    if (not n.has_value() or n->name() == *plan.rename_to) return;
+    pending_face_names_[id] = PendingFaceName{*plan.rename_to, room};
+    std::print("door_concept: [names] '{}' in '{}' is the face memory names '{}', a name a live node still wears: it takes it when "
+               "that node is gone\n", n->name(), room, *plan.rename_to);
+}
+
+void SpecificWorker::step_face_names()
+{
+    if (pending_face_names_.empty() or not G) return;
+    const auto live = live_door_names();
+    const auto targets = executing_target_names();
+    for (auto it = pending_face_names_.begin(); it != pending_face_names_.end();)
+    {
+        const auto n = G->get_node(it->first);
+        if (not n.has_value()) { it = pending_face_names_.erase(it); continue; }   // the face itself is gone: nothing to name
+        if (n->name() == it->second.name) { it = pending_face_names_.erase(it); continue; }
+        // The ownership contract decides when: the name is free (its holder was reaped with its archived room, or deleted), no claim
+        // executes on this door (REAP_HOLD's rule: a consumer holds an affordance named after it), and no passage anchor names it.
+        const bool held = std::ranges::contains(live, it->second.name);
+        const bool claimed = rc::door::claim_executes_on(n->name(), targets);
+        const bool anchored = passage_anchor_.has_value() and (passage_anchor_->door_id == it->first or passage_anchor_->door_name == n->name());
+        if (held or claimed or anchored) { ++it; continue; }
+        const std::string old = n->name();
+        if (rename_door(it->first, it->second.name))
+            std::print("door_concept: [names] '{}' in '{}' RENAMED '{}' — memory's name for this face, free now\n", old, it->second.room,
+                       it->second.name);
+        else
+            std::print("door_concept: [names] could not rename '{}' to '{}' (cortex refused the update)\n", old, it->second.name);
+        it = pending_face_names_.erase(it);
+    }
+}
+
+bool SpecificWorker::rename_door(std::uint64_t id, const std::string& name)
+{
+    auto n = G->get_node(id);
+    if (not n.has_value()) return false;
+    const std::string old = n->name();
+    n->name(name);
+    if (not G->update_node(n.value())) return false;
+    // Everything this agent keeps by NAME follows the node. The affordances are named after the door (aff_<door>_<kind>): they are
+    // withdrawn (no claim executes on them, checked by the caller) and re-offered under the new name by the next cycle.
+    if (fitter_)
+        if (auto f = fitter_->instances().find(id); f != fitter_->instances().end())
+        {
+            auto& inst = f->second;
+            inst.affordance.remove();
+            inst.aff_approach.remove();
+            inst.aff_open.remove();
+            inst.aff_cross.remove();
+            inst.aff_close.remove();
+            inst.pragmatic_inited = false;
+            inst.node_name = name;
+            inst.affordance.init(G, id, name, "door");
+        }
+    if (auto m = door_memo_.find(id); m != door_memo_.end()) m->second.name = name;
+    for (auto& r : identities_)
+        if (r.name == old and std::ranges::none_of(identities_, [&](const DoorIdentity& o) { return o.room == r.room and o.name == name; }))
+            if (const auto rn = rc::exit_fact::room_of(*G, id); rn != 0)
+                if (const auto room = G->get_node(rn); room.has_value() and room->name() == r.room)
+                    r.name = name;
+    return true;
 }
 
 // ─── LINK 5: THE OWNER DELETES ITS DOORS UNDER AN ARCHIVED ROOM ────────────────────────────────────────────────────────
@@ -3782,7 +3985,8 @@ void SpecificWorker::release_room(std::uint64_t old_room, std::uint64_t new_room
                     if (const auto Tx = inner_eigen_->get_transformation_matrix(room_n->name(), m->second.name, 0);
                         Tx.has_value() and Tx->matrix().allFinite())
                         m->second.T_in_room[new_room] = Eigen::Affine3d(Tx->matrix());
-    // (No rename of the adopted mirror, 2026-10-29: door names are opaque — the mirror keeps the name it was born with.)
+    // (Door names are opaque to every consumer, 2026-10-29. DN1, 12-09: the mirror is BORN with memory's name of its face when that
+    //  name is free; a held one is taken by step_face_names once its holder is gone — never here, mid-crossing.)
     remember_live_identities();   // the room we are leaving, under ITS name: room_node_id_ has not moved yet
     const std::string left_room_name = current_room_name();   // cached: the left room may already be deleted
     entered_from_name_ = left_room_name;       // the carried door's source room, if a door is carried below
@@ -4145,6 +4349,7 @@ void SpecificWorker::enter_room_memory(std::uint64_t room_id, bool first_resolut
         : rc::door::RoomEntryPlan{};
     const bool recalled = plan.recalled;
     recalled_room_id_ = recalled ? room_id : 0;   // remembered looks are offered only in the remembered room
+    notes_topo_wait_room_ = 0;   // DR1: a new visit logs its own wait for ltsm_topology
     recall_names_seen_.clear();      // a recall is evidence about ONE crossing only
     recall_late_names_.clear();
     if (not room.has_value())
@@ -4278,7 +4483,39 @@ void SpecificWorker::step_restore_from_notes()
         }
         return;
     }
-    const auto all_rows = rc::door::memnote::rows_of_notes(notes, room->name());
+    auto all_rows = rc::door::memnote::rows_of_notes(notes, room->name());
+    // ★DR1 — ONE DOOR, TWO FACES: a face of a passage ltsm remembers as crossed comes back crossed, its proof's evidence re-entered
+    //  unaged at restore (door_passage_proof.h, PlaceTable::restore_into). Before the refuted places are dropped: a crossing refutes a
+    //  refutation (drop_refuted_places keeps a crossed row). Without the topology no proof can be applied, and consuming the notes now
+    //  would restore a crossed door as uncrossed for good: the restore WAITS for it (polled every cycle) and says so, once per room.
+    std::optional<rc::topo::Topology> topo;
+    std::string topo_missing;
+    if (const auto t = G->get_node("ltsm_topology"); not t.has_value())
+        topo_missing = "no ltsm_topology node";
+    else if (const auto j = G->get_attrib_by_name<ltsm_topology_att>(t.value()); not j.has_value())
+        topo_missing = "ltsm_topology has no topology attribute";
+    else if (auto dec = rc::topo::decode_topology(j.value()); not dec.has_value())
+        topo_missing = "ltsm_topology is malformed: " + dec.error();
+    else
+        topo = std::move(*dec);
+    if (not topo.has_value())
+    {
+        if (notes_topo_wait_room_ != room_node_id_)
+        {
+            notes_topo_wait_room_ = room_node_id_;
+            std::print("door_concept: [restore] '{}': {} note(s) held: {} — a crossed passage's proof cannot be applied yet, the restore waits\n",
+                       room->name(), notes.size(), topo_missing);
+        }
+        return;
+    }
+    const auto proofs = rc::door::apply_passage_proofs(all_rows, &*topo, room->name());
+    for (const auto& nm : proofs.proved)
+        std::print("door_concept: [restore] '{}' in '{}': its passage was crossed (ltsm topology) — restored crossed, proof {:+.2f} unaged\n",
+                   nm, room->name(), rc::door::crossing_logodds(cfg_.exist_cross_passable_prior, cfg_.exist_cross_leak));
+    for (const auto& nm : proofs.unmatched)
+        if (restore_unmatched_logged_.insert(room->name() + "/" + nm).second)
+            std::print("door_concept: [restore] '{}': ltsm says its face '{}' of a crossed passage was crossed, but no note of this room "
+                       "is named so — the proof has nowhere to land (name mismatch?)\n", room->name(), nm);
     // A refuted place (a removed PlaceRow of this room, phantom-file rows included) is never restored from memory: the note is dropped
     // here and reported handled, so it is adopted and ltsm retires it.
     std::vector<rc::door::RefutedPlace> refuted;
@@ -4292,7 +4529,7 @@ void SpecificWorker::step_restore_from_notes()
                              double(static_cast<int>(rc::door::SkipReason::Removed)), 0, 0, 0, room->name());
         std::print("door_concept: [restore] '{}' NOT restored: refuted place (phantom memory)\n", nm);
     }
-    auto handled = restore_rows(room_node_id_, split.kept);
+    auto handled = restore_rows(room_node_id_, split.kept, &*topo);
     handled.insert(handled.end(), split.dropped.begin(), split.dropped.end());
     for (const auto& n : notes)
         if (std::ranges::find(handled, rc::door::memnote::face_live_name(n.name)) != handled.end())
@@ -4316,7 +4553,8 @@ bool SpecificWorker::room_has_remembered_passage(const std::string& room) const
 
 /// The restore loop over `rows` (the CSV's identities_ or the notes' rows). Returns the names of the rows handled: restored (its
 /// node exists) or skipped because a live door holds the place.
-std::vector<std::string> SpecificWorker::restore_rows(std::uint64_t new_room, std::span<const rc::door::IdentityRow> rows)
+std::vector<std::string> SpecificWorker::restore_rows(std::uint64_t new_room, std::span<const rc::door::IdentityRow> rows,
+                                                     const rc::topo::Topology* topo)
 {
     std::vector<std::string> handled;
     if (not G or not fitter_ or not scene_graph_)
@@ -4327,64 +4565,86 @@ std::vector<std::string> SpecificWorker::restore_rows(std::uint64_t new_room, st
     const bool recalled = true;   // only reached through enter_room_memory's recall branch
 
     // Every door node live in the graph, with its aperture in the ENTERED room's frame when that resolves (ts==0 on the
-    // main-thread instance; always check the optional). A door held in the room left behind still blocks by name.
-    std::vector<rc::door::LiveDoor> live;
-    for (const auto& n : G->get_nodes_by_type("object"))
+    // main-thread instance; always check the optional), whether it is a door OF that room, and whether it is the face the room
+    // was entered through (door_restore_facts.h). ★DR3: only those two hold a hole of this room (hole_holders); a face held in the
+    // room left behind keeps its name (the one-model adoption reads it) but blocks no place.
+    // ★One of OUR doors is placed by its BELIEF (Task 19): an adoption re-seat moved the belief and rewrote the edge this very
+    //  cycle, and the ts==0 transform cache is invalidated only by a queued slot that has not run yet — the graph read returned
+    //  door_43's P-frame place (0,0.01) and blocked room_2's door_19 at (0.07,0.12) in recog_proto6. (step_remembered_looks places
+    //  live doors the same way.)
+    const auto own_place = [&](std::uint64_t id) -> std::optional<std::optional<Eigen::Vector2f>>
     {
-        if (not n.name().starts_with("door_")) continue;
-        rc::door::LiveDoor l{n.name(), std::nullopt};
-        // ★One of OUR doors is placed by its BELIEF (Task 19): an adoption re-seat moved the belief and rewrote the edge
-        //  this very cycle, and the ts==0 transform cache is invalidated only by a queued slot that has not run yet — the
-        //  graph read returned door_43's P-frame place (0,0.01) and blocked room_2's door_19 at (0.07,0.12) in recog_proto6.
-        //  (step_remembered_looks places live doors the same way.)
-        const auto parent_of = [&](std::uint64_t x) -> std::uint64_t
-        {
-            const auto xn = G->get_node(x);
-            return xn.has_value() ? G->get_attrib_by_name<parent_att>(xn.value()).value_or(0) : 0;
-        };
-        if (const auto it = fitter_->instances().find(n.id());
-            it != fitter_->instances().end() and rc::door::descends_from(n.id(), new_room, parent_of))
-        {
-            const auto& s = it->second.model.state();
-            if (const Eigen::Vector2f ap(s.ap_cx, s.ap_cy); ap.allFinite() and ap.norm() < rc::door::kIdentityMaxPlaceM)
-                l.xy_in_room = ap;
-            live.push_back(std::move(l));
-            continue;
-        }
-        if (inner_eigen_)
-            if (const auto T = inner_eigen_->get_transformation_matrix(room->name(), n.name(), 0);
-                T.has_value() and T->matrix().allFinite() and T->translation().head<2>().norm() < rc::door::kIdentityMaxPlaceM)
-                l.xy_in_room = T->translation().head<2>().cast<float>();
-        live.push_back(std::move(l));
+        const auto it = fitter_->instances().find(id);
+        if (it == fitter_->instances().end()) return std::nullopt;
+        const auto& s = it->second.model.state();
+        if (const Eigen::Vector2f ap(s.ap_cx, s.ap_cy); ap.allFinite() and ap.norm() < rc::door::kIdentityMaxPlaceM)
+            return std::optional<Eigen::Vector2f>(ap);
+        return std::optional<Eigen::Vector2f>(std::nullopt);
+    };
+    const auto chain_place = [&](const std::string& name) -> std::optional<Eigen::Vector2f>
+    {
+        if (not inner_eigen_) return std::nullopt;
+        if (const auto T = inner_eigen_->get_transformation_matrix(room->name(), name, 0);
+            T.has_value() and T->matrix().allFinite() and T->translation().head<2>().norm() < rc::door::kIdentityMaxPlaceM)
+            return T->translation().head<2>().cast<float>();
+        return std::nullopt;
+    };
+    const auto facts = rc::door::live_door_facts(*G, new_room, own_place, chain_place);
+    // ★DR3 F3: the entry hole BY FACT — the note of this room that ltsm's passage pairs with the entry face — so the entry hole is held
+    //  whether or not the entry face's pose resolves, and a mis-placed entry face blocks nothing else. Without the passage in memory
+    //  the entry face holds its hole by place (the fallback), and an unresolved place there is said: at most ONE second face of the
+    //  entry hole can then be restored (there is one entry face), and the room's door merge is what would have to retire it.
+    std::optional<rc::door::EntryHole> entry_hole;
+    if (const auto ef = std::ranges::find_if(facts, [](const rc::door::LiveDoorFact& f) { return f.entry_face; }); ef != facts.end())
+    {
+        if (topo != nullptr)
+            if (const auto note = rc::door::entry_hole_note(*topo, room->name(), ef->room, ef->name); note.has_value())
+                entry_hole = rc::door::EntryHole{*note, ef->name, ef->room};
+        if (not entry_hole.has_value() and not ef->of_room and not ef->xy_in_room.has_value())
+            std::print("door_concept: [restore] '{}': its entry face '{}' (in '{}') has no place in this room's frame and memory names no twin "
+                       "note — the entry hole is unheld: at most one second face of it may be restored\n", room->name(), ef->name, ef->room);
     }
+    // ★DR3 F8: the restore of a room this agent CROSSED into relies on link 2 (exit_fact) or the mirror (link 3, a door of the room) being
+    //  in the graph by now. ltsm moves `current` only after link 3 when link 2 exists (ltsm specificworker.cpp step_promotion: LINK 4
+    //  WAITS FOR LINK 3), and room_concept writes link 2 before the robot->room RT edge that ltsm promotes on (dr2acc_01..04 graph_trace:
+    //  link 1 < link 2 < link 3 < `current`, in all 8 switches). A crossing into this room with neither is the order broken: said loudly.
+    if (((carried_crossing_.has_value() and carried_crossing_->room_id == new_room) or carry_pending_room_ == new_room) and not entry_hole.has_value()
+        and std::ranges::none_of(facts, [&](const rc::door::LiveDoorFact& f)
+            { return f.entry_face or (f.of_room and rc::exit_fact::twin_of(*G, f.id).has_value()); }))
+        std::print("door_concept: [restore] ORDER BROKEN: '{}' was entered by a crossing but neither its entry face (link 2) nor a twin "
+                   "face (link 3) is in the graph at its restore — the entry hole is unheld\n", room->name());
+    const std::vector<rc::door::LiveDoor> live = rc::door::hole_holders(facts, entry_hole.has_value());
     // ONE-MODEL (S10): no same-hole radius. A note is restored as a labelled Bernoulli unless a live door already carries its
     // responsibility (its aperture takes the note place's likelihood against a new door there); that note is adopted into the live door.
     const float rn = cfg_.tracker_detection_noise_m;
     // the doors of THIS room: instances whose node descends from it (a door being crossed into it included), by node id
     std::vector<std::uint64_t> room_doors;
-    for (const auto& [id, inst] : fitter_->instances())
-    {
-        const auto parent_of = [&](std::uint64_t x) -> std::uint64_t
-        {
-            const auto xn = G->get_node(x);
-            return xn.has_value() ? G->get_attrib_by_name<parent_att>(xn.value()).value_or(0) : 0;
-        };
-        if (rc::door::descends_from(id, new_room, parent_of)) room_doors.push_back(id);
-    }
+    for (const auto& f : facts)
+        if (f.of_room and fitter_->instances().contains(f.id)) room_doors.push_back(f.id);
     const auto d = cfg_.exist_one_model and core_
         ? rc::door::plan_restore_by_responsibility(rows, room->name(), recalled, [&](const rc::door::IdentityRow& r)
           {
               // identity is memory, not evidence: a note named like a live OR held/carried door node (one the room just left still holds,
               // not a fitter instance) IS that door: adopted, as in the old path, before the responsibility test
               if (std::ranges::any_of(live, [&](const rc::door::LiveDoor& l) { return l.name == r.name; })) return true;
+              if (entry_hole.has_value() and r.name == entry_hole->note) return true;   // DR3 F3: the entry hole, by fact
               const float sd = r.place_sd.value_or(rn);
               return core_->live_door_explains(fitter_->room_polygon(), fitter_->room_band(), rc::room::is_proto(*G, new_room), room_doors, r.xy, sd * sd);
           })
-        : rc::door::plan_restore(rows, room->name(), recalled, live, identity_radius_m());
+        : rc::door::plan_restore(rows, room->name(), recalled, live, identity_radius_m(), entry_hole);
     for (const auto& k : d.skipped)
         decision_log_.record(rc::door::DoorDecisionKind::RestoreSkip, 0, k.name, double(static_cast<int>(k.reason)), 0, 0, 0, room->name());
     for (const auto& k : d.skipped)
-        std::print("door_concept: [restore] '{}' in '{}' NOT restored: {}\n", k.name, room->name(), rc::door::to_string(k.reason));
+    {
+        // DR3 F1: name what holds the hole, so a live run proves or refutes the blocker
+        std::string by;
+        if (k.by.has_value())
+            by = k.by->by_fact ? std::format(" — held by FACT: the entry face '{}' (in '{}') is this note's twin in ltsm's passage", k.by->name, k.by->room)
+                               : std::format(" — by '{}' (in '{}') at ({:.2f},{:.2f}) in this room's frame", k.by->name,
+                                             k.by->room.empty() ? std::string("?") : k.by->room,
+                                             k.by->xy.has_value() ? k.by->xy->x() : NAN, k.by->xy.has_value() ? k.by->xy->y() : NAN);
+        std::print("door_concept: [restore] '{}' in '{}' NOT restored: {}{}\n", k.name, room->name(), rc::door::to_string(k.reason), by);
+    }
     for (const auto& k : d.skipped)
         if (k.reason == rc::door::SkipReason::PlaceLive)
             handled.push_back(k.name);
@@ -4422,6 +4682,9 @@ std::vector<std::string> SpecificWorker::restore_rows(std::uint64_t new_room, st
         }
         restore_failed_logged_.erase(r.name);
         handled.push_back(r.name);
+        // DN1: a plain remembered name a live node still wears (another room's face of the same name) is taken once that node is gone
+        if (rc::door::memnote::is_plain_door_name(r.name))
+            note_face_name(id, rc::door::facename::NamePlan{r.name, r.name}, room->name());
         const auto n = G->get_node(id);
         if (not n.has_value())
             continue;
@@ -4541,8 +4804,8 @@ void SpecificWorker::step_remembered_looks()
                                      .prior_w_m      = cfg_.door_prior_w_m,
                                      .prior_h_m      = cfg_.door_prior_h_m,
                                      .thickness_m    = cfg_.door_thickness_m};
-    const auto sensor    = rc::nbv::sensor_from_graph(*G, inner_eigen_.get());
-    const auto furniture = rc::nbv::collect_graph_obstacles(*G, inner_eigen_.get(), 0);
+    const auto sensor    = scene_sensor();
+    const auto furniture = rc::nbv::obstacles_excluding(scene_obstacles(), 0);
     const auto cam       = fitter_->camera_in_room();
     const auto room_node = G->get_node(room_node_id_);
     if (not room_node.has_value())
@@ -4658,7 +4921,7 @@ void SpecificWorker::step_candidate_looks()
         publish_door_questions(true);
         return;
     }
-    const auto sensor = rc::nbv::sensor_from_graph(*G, inner_eigen_.get());
+    const auto sensor = scene_sensor();
     const bool can_plan = fitter_->has_room_polygon() and sensor.complete() and not core_->room_is_proto();
     const rc::door::look::Params prm{.robot_radius_m = 0.5f * cfg_.pragmatic.robot_passage_width_m,
                                      .clutter_prob   = core_->detectors().zed.false_alarm,
@@ -4670,7 +4933,7 @@ void SpecificWorker::step_candidate_looks()
     for (const auto& [id, inst] : fitter_->instances())
         if (const auto& s = inst.model.state(); inst.ai2_initialized and not inst.is_bearing_hypothesis)
             gaps.push_back({Eigen::Vector2f(s.ap_cx, s.ap_cy), 0.5f * s.w});
-    const auto furniture = can_plan ? rc::nbv::collect_graph_obstacles(*G, inner_eigen_.get(), 0) : std::vector<rc::nbv::Obstacle>{};
+    const auto furniture = can_plan ? rc::nbv::obstacles_excluding(scene_obstacles(), 0) : std::vector<rc::nbv::Obstacle>{};
 
     // ★A provisional room with no known door is open before its places exist: the drive reads the promotion and this statement separately.
     const bool no_door = std::ranges::none_of(fitter_->instances(), [](const auto& kv) { return not kv.second.is_bearing_hypothesis; });
@@ -5162,6 +5425,8 @@ void SpecificWorker::install_carried_door(std::uint64_t new_room, std::uint64_t 
                     rc::door::core::PlaceRow src;
                     if (adopted_from->existence_L.has_value()) { src.L_evidence = *adopted_from->existence_L; src.physical = adopted_from->existence_physical; }
                     dst.belief = rc::door::core::carried_belief(adopted_from->existence_L.has_value() ? &src : nullptr, dLx, {}, cfg_.exist_lookalike_prob);
+                    // DR1: the carried evidence and the crossing are evidence of NOW: they date the row the mirror's memory is written as
+                    dst.last_evidence_wall_ms = static_cast<std::int64_t>(rc::provenance::now_ms());
                     carried_crossing_ = CarriedCrossing{.door_id = adopt_mirror, .room_id = new_room, .source_name = adopted_from->name, .source_room = entered_from_name_};
                     if (core_ and room_n.has_value())
                     {
@@ -5171,8 +5436,8 @@ void SpecificWorker::install_carried_door(std::uint64_t new_room, std::uint64_t 
                         row.xy = Eigen::Vector2f(ms.ap_cx, ms.ap_cy);
                         row.cov = Eigen::Matrix2f::Identity() * cfg_.tracker_detection_noise_m * cfg_.tracker_detection_noise_m;
                         row.yaw = ms.ap_yaw; row.width = ms.w; row.height = ms.h; row.depth = ms.thickness;
-                        row.L_evidence = dst.belief.L_evidence();
-                        row.physical = float(dst.belief.Sp());
+                        row.L_evidence = dst.belief.memory_evidence();   // DR1: the crossing is the latch, not part of the memory
+                        row.physical = dst.belief.memory_physical();
                         row.crossed = dst.belief.crossed;
                         row.last_seen_wall_ms = static_cast<std::int64_t>(rc::provenance::now_ms());
                         core_->places().upsert(std::move(row));
@@ -5468,6 +5733,7 @@ void SpecificWorker::remember_door(const rc::DoorInstance& inst)
     if (const auto v = G->get_attrib_by_name<door_open_prob_att>(node.value()); v.has_value()) em.open_prob = v.value();
     if (const auto v = G->get_attrib_by_name<door_phi_rad_att>(node.value()); v.has_value())   em.phi_rad = v.value();
     em.name = node->name();
+    em.room = current_room_name();   // DN1: the face's room, the key (with its name) of memory's passage
     for (const auto& r : G->get_nodes_by_type("room"))
         if (r.id() != room_node_id_)
             if (const auto Tx = inner_eigen_->get_transformation_matrix(r.name(), node->name(), 0);
@@ -5508,13 +5774,19 @@ std::optional<std::pair<std::uint64_t, SpecificWorker::EntryMirror>> SpecificWor
     const Eigen::Vector3f euler(static_cast<float>(std::atan2(-R(1, 2), R(2, 2))),
                                 static_cast<float>(std::asin(std::clamp(R(0, 2), -1.0, 1.0))),
                                 static_cast<float>(std::atan2(-R(0, 1), R(0, 0))));
+    // DN1: the face of this room asks for memory's name of it, as an entry mirror does; with no passage in memory it asks for the
+    // crossed face's own name (that face is gone, so the hole keeps one name, as before DN1).
+    const auto topo = read_topology();
+    const auto plan = rc::door::facename::mirror_name_plan(topo.has_value() ? &*topo : nullptr, room->name(), best->room, best->name,
+                                                           live_door_names());
     const auto counter_before = next_door_index_;
     const auto id = scene_graph_->create_door_copy(room.value(), best->width, best->depth, best->height, best->open_prob,
                                                    best->phi_rad, T.translation().cast<float>(), euler, next_door_index_,
                                                    std::format("'{}' (deleted with the room left behind)", best->name),
-                                                   best->name);
+                                                   plan.preferred);
     persist_door_counter(counter_before);
     if (id == 0) return std::nullopt;
+    note_face_name(id, plan, room->name());
     std::print("door_concept: [room] recreated the door just crossed ('{}', {:.2f} m from the robot) in '{}'\n",
                best->name, (best->T_root_door.translation().head<2>() - robot).norm(), room->name());
     return std::make_pair(id, *best);

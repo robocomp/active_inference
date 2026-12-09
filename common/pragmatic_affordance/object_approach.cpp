@@ -20,36 +20,7 @@ void ObjectApproach::init(std::shared_ptr<DSR::DSRGraph> G, std::uint64_t object
 
 std::vector<ObjectApproach::Option> ObjectApproach::compute_options(const ApproachInputs& in, const ApproachCfg& cfg)
 {
-    using namespace approach;
-    std::vector<Dir> dirs;
-    std::size_t first = 0;   // the default's index in dirs
-    if (sides_ == Sides::DefaultOnly)
-    {
-        const Vec2 to_robot = in.robot - in.centre;
-        const Vec2 d = in.front_yaw.has_value() ? Vec2{std::cos(*in.front_yaw), std::sin(*in.front_yaw)}
-                       : to_robot.norm() > 1e-6f ? Vec2(to_robot.normalized()) : Vec2{1, 0};
-        dirs.push_back({"default", d});
-    }
-    else if (sides_ == Sides::Fronted and in.front_yaw.has_value())
-        dirs = fronted_sides(*in.front_yaw);   // "front" is first
-    else
-    {
-        dirs = faces_.update(in.yaw, in.yaw_sigma);
-        const Dir& f = facing(dirs, in.centre, in.robot);
-        first = static_cast<std::size_t>(&f - dirs.data());
-    }
-
-    std::vector<Option> out;
-    const auto add = [&](const Dir& d)
-    {
-        const Pose p = standpoint(in.centre, in.yaw, in.half_extent, d.dir, in.pos_cov, in.robot_pos_sigma_m, cfg.stand);
-        if (fits_in_room(Vec2{p.x, p.y}, *in.room_polygon, cfg.turn_radius_m)) out.push_back({d.kind, p});
-    };
-    add(dirs[first]);
-    for (std::size_t i = 0; i < dirs.size(); ++i)
-        if (i != first) add(dirs[i]);
-    // The default did not fit (against a wall): the options are still ordered, and the first that fits leads.
-    return out;
+    return approach_options(sides_, faces_, in, cfg);
 }
 
 void ObjectApproach::update(const ApproachInputs& in, const ApproachCfg& cfg)

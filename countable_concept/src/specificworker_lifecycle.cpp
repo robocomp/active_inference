@@ -460,7 +460,7 @@ void SpecificWorker::run_instance_tracker()
             if (const auto room = rc::recall_room(w.room_node_id_, rc::room::current_room(*w.G)))
             {
                 rc_ = rc::recall_candidates(*w.G, *room, w.cfg_.concept_class, static_cast<std::uint32_t>(w.G->get_agent_id()),
-                                            w.scene_graph_->identity_last(), live_names);
+                                            w.scene_graph_->identity_last(), live_names, w.cfg_.class_p_label_true);   // XP1: unstated = π_cls
                 rc_ = w.own_deaths_.with(*room, std::move(rc_));   // RO5: + this room's own deaths ltom does not offer yet
             }
             return rc_;

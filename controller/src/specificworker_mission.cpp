@@ -274,6 +274,25 @@ std::optional<rc::chain::NextGoal> SpecificWorker::MissionHost::next_goal_of(con
 LeafStatus SpecificWorker::MissionHost::poll(const rc::mission::Step &leaf)
 {
 	const std::string &op = leaf.op;
+	// ── CD2: A DOOR STEP OF A LEG WITH NO ELIGIBLE ACTION FOR LONGER THAN WAITING IS WORTH ⇒ FAIL IT (stall_giveup.h) ──
+	// The controller alone knows it has nothing to do but wait for the world. Only the cross/open/close steps of `leg`
+	// missions (the fitted domain); the clock must already be on THIS step (it learns a new step one pass late).
+	{
+		const std::string prog = w_.interpreter_.progress();
+		// The stake is the CALLER's: Mission::replan_s (absent = it does not replan ⇒ G = 0, stake = the leg's V).
+		if (const auto d = rc::stall::check(w_.stall_clock_, w_.interpreter_.title(), op, prog.substr(0, prog.find('|')),
+		                                    hold_clock_ms(), rc::stall::Hazard::measured(),
+		                                    rc::stall::at_stake_s(w_.interpreter_.replan_s()));
+		    d.has_value())
+		{
+			const auto rp = w_.interpreter_.replan_s();   // N7: say where the stake came from
+			std::println("[why] GIVE UP {} — {} · {} · stake {:.2f} s ({})", rc::why::cause_name(w_.stall_clock_.cause()),
+			             d->reason, w_.stall_clock_.detail(), d->stake_s,
+			             rp.has_value() ? std::format("mission replan {} s", *rp) : std::string("no replan: G = 0, stake = V"));
+			w_.stall_clock_.reset();
+			return {.state = LeafState::Failed, .detail = d->reason};
+		}
+	}
 	if (relation_hold_.holding())
 	{
 		const auto door = w_.resolve_door(*leaf.ref("door"));
@@ -343,6 +362,15 @@ LeafStatus SpecificWorker::MissionHost::poll(const rc::mission::Step &leaf)
 		if (v.failed) return {.state = LeafState::Failed, .detail = v.last_outcome.empty() ? std::string("failed") : v.last_outcome};
 		if (v.step == rc::DoorPassage::Step::Done)
 		{
+			// ★ LA1: THE ENTRY LOOK RUNS BEFORE THE CROSS IS SUCCEEDED (fix round 1). The leg's next step (the close behind) and the
+			//   next leg the tour issues on completion wait for it: a short in-place turn over what the crossing's driving did not
+			//   face (controller_session.cpp "LA1: THE ROOM LOOK"). It ends by itself (geometric completion, no progress, or a full
+			//   turn) or yields to anything that cancels its turn; either way the cross then completes as before.
+			if (op == "cross")
+			{
+				w_.owe_entry_look("mission cross");
+				if (w_.step_entry_look("mission cross")) return {};
+			}
 			// ★ A NEW ROOM IS SURVEYED BEFORE IT IS LEFT (user 2026-10-31: "until the room is established the robot must follow
 			//   the affordances drawn by the epistemic planner"). pingpong13 leg 1 stood 18 s in the provisional room_2 and
 			//   left it unpromoted; ltsm archived that half-seen layout and every re-entry relocalised against it. So a cross
@@ -447,6 +475,7 @@ void SpecificWorker::MissionHost::cancel(const rc::mission::Step &leaf)
 	if (relation_hold_.holding()) { relation_hold_.clear(); return; }
 	if (op == "cross" or op == "open" or op == "close")
 	{
+		if (op == "cross") w_.cancel_entry_look("the mission's cross step ended");
 		if (w_.session_.door_passage().view().door == door_) w_.session_.door_passage().stop();
 		if (std::exchange(chain_target_, false))
 		{
@@ -960,9 +989,9 @@ std::vector<rc::explore::DoorCand> SpecificWorker::explore_doors(const std::stri
 	std::vector<rc::explore::DoorCand> doors;
 	for (const auto &f : door_facts())
 	{
-		const bool believed = [&] { const auto n = G->get_node(f.name); return n.has_value() and rc::explore::door_believed(G->get_attrib_by_name<obj_exist_prob_att>(n.value())); }();
+		const double p_exists = [&] { const auto n = G->get_node(f.name); return n.has_value() ? rc::explore::door_exists_p(G->get_attrib_by_name<obj_exist_prob_att>(n.value())) : 0.0; }();
 		doors.push_back({.door = f.name, .found = G->get_node("aff_" + f.name + "_approach").has_value(),
-		                 .crossed = f.crossed or remembered.contains(f.name), .dist_m = f.dist, .believed = believed,
+		                 .crossed = f.crossed or remembered.contains(f.name), .dist_m = f.dist, .p_exists = p_exists,
 		                 .evidence = explore_evidence(f.name)});
 	}
 	return doors;
@@ -1014,10 +1043,13 @@ void SpecificWorker::service_explore_tour()
 	// misassociated mask; the passage then waited for ever for affordances of a node that no longer existed). A door that
 	// is gone cannot be crossed: retarget the passage to the live door now standing for the same passage, else end it as a
 	// failure so the drive decides again (a failed Return ends in a logged Stuck, never a loop).
-	// ... or when the door is still there but no longer believed (clean14: phantom door_3 disproved by failed opens to P 0.31, its `open` withdrawn, the passage waiting for ever)
+	// ... or when the door is still there but worth exactly nothing (P = 0: door_value 0). A door with 0 < P < 1 is NOT cancelled: the
+	// passage continues unless another door's door_value is strictly better (reconsider, below) — the one rule of choosing, continuing
+	// and holding. A phantom is ended by the model: door_concept's failed opens lower P until it deletes the node (the vanished
+	// branch: note_failed, node_id 0), after which Return / Done are reachable (test_exploration_drive: phantom decays and is deleted).
 	const auto in_flight_node = explore_in_flight_.empty() ? std::nullopt : G->get_node(explore_in_flight_);
 	const bool in_flight_disbelieved = in_flight_node.has_value()
-	                                   and not rc::explore::door_believed(G->get_attrib_by_name<obj_exist_prob_att>(in_flight_node.value()));
+	                                   and rc::explore::door_exists_p(G->get_attrib_by_name<obj_exist_prob_att>(in_flight_node.value())) <= 0.0;
 	if (not explore_in_flight_.empty() and gs.room_name == explore_from_room_ and (not in_flight_node.has_value() or in_flight_disbelieved))
 	{
 		std::string topo_now;
@@ -1036,19 +1068,20 @@ void SpecificWorker::service_explore_tour()
 		}
 		else
 		{
-			// ★ DISBELIEF IS A STATE, NOT A VERDICT (clean46): a door below 1/2 ends this passage but is NOT failed for the visit —
-			//   the drive's best_door skips it while P(exists) < 1/2 and takes it again if the belief recovers. A vanished node is gone.
-			if (not in_flight_disbelieved) { explore_drive_->note_failed(gone, explore_evidence(gone)); explore_after_failure_ = gone; }
+			// a door worth nothing (P = 0) or a vanished node is failed through the same path as any failed passage: skipped until new
+			// evidence (re-born, MAP flip, an offered step). best_door also gives P = 0 value 0, so it is no candidate either way.
+			explore_drive_->note_failed(gone, explore_evidence(gone)); explore_after_failure_ = gone;
 			session_.mission().set_mode(rc::DriveMode::AffordancesOnly);
-			std::println("[explore-tour] '{}' {}", gone, in_flight_disbelieved ? "is no longer believed to be a door (P < 1/2) — passage ended; the drive takes it again if its belief recovers"
+			std::println("[explore-tour] '{}' {}", gone, in_flight_disbelieved ? "has P(exists) = 0 — worth nothing, passage ended and the door failed"
 			                                                                    : "vanished before the crossing and no live door stands for its passage — failed");
 		}
 	}
 	// a door found AFTER a Return was decided supersedes it while the Return has not committed to its doorway (explore_tour11:
 	// room_3 promoted, the drive returned 0.2 s later, DOOR_0 born 2.6 s after that while the robot drove to the entry door)
-	if (not explore_in_flight_.empty() and explore_in_flight_return_ and gs.room_name == explore_from_room_)
+	// (the same rule for a door in flight: another door supersedes it only when its door_value is strictly greater)
+	if (not explore_in_flight_.empty() and gs.room_name == explore_from_room_)
 		if (const auto st = passage.view().step; st == rc::DoorPassage::Step::Look or st == rc::DoorPassage::Step::Approach)
-			if (const auto late = explore_drive_->reconsider_return(gs.room_name, explore_doors(topo_json)); late.has_value())
+			if (const auto late = explore_drive_->reconsider(gs.room_name, explore_in_flight_, explore_doors(topo_json), explore_in_flight_return_); late.has_value())
 			{
 				const std::string was = explore_in_flight_;
 				passage.stop();
@@ -1089,6 +1122,7 @@ void SpecificWorker::service_explore_tour()
 					explore_last_cross_ = ExploreLastCross{.door = explore_in_flight_, .entry = entry, .from_room = explore_from_room_, .into_room = gs.room_name, .into_id = gs.room_id};
 				std::println("[explore-tour] entered '{}' through '{}' (entry door '{}')", gs.room_name, explore_in_flight_,
 				             entry.empty() ? "not resolved yet — no guess" : entry);
+				owe_entry_look("explore-tour");   // LA1: the look runs before the drive's next decision (below)
 			}
 			else
 			{
@@ -1104,6 +1138,10 @@ void SpecificWorker::service_explore_tour()
 			session_.mission().set_mode(rc::DriveMode::AffordancesOnly);
 		}
 	}
+	// ★ LA1: THE ENTRY LOOK RUNS BEFORE THE DRIVE DECIDES (fix round 1). Right after a crossing, with no passage in flight: while
+	//   its in-place turn owns the base the drive takes no decision (no door choice, Return or hold changes); it ends by itself or
+	//   yields (anything that cancels its turn), and the drive decides on the next poll. The room's MaxRoomS clock keeps running.
+	if (explore_in_flight_.empty() and not passage.active() and step_entry_look("explore-tour")) return;
 	// an entry face not resolved at the crossing: the LTSM summary names the passage's face in view once it catches up
 	if (explore_in_flight_.empty() and not explore_pending_crossed_.empty())
 	{

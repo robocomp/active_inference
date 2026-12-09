@@ -14,7 +14,9 @@
 #include <vector>
 #include "../../common/concept_manifest/shape_parts.h"
 #include "../../common/concept_manifest/layer_spread.h"
+#include "../../common/concept_manifest/size_mixture.h"
 #include "../../common/capture_clock/capture_clock.h"   // rc::capture::LookAcf (ET1)
+#include "../../common/pragmatic_affordance/object_approach_options.h"   // rc::pragmatic::ApproachSides (approach_sides)
 
 class ConfigLoader;   // RoboComp config façade (defined in genericworker.h)
 
@@ -104,6 +106,9 @@ struct CountableConfig
     bool solid_parts = false;                           // [shape] solid = "parts": the parts ARE the model's solid (K2a)
     std::vector<rc::manifest::ShapeProportion> shape_proportions;   // [[shape.proportion]]: the class proportions (K2a-L)
     bool shape_symmetric = false;                       // [shape] symmetry = "c2v": no front, no labelled sides (K2c, a table)
+    // TB1: the manifest's [[prior.size_mixture]] expanded over (H, w, h) (swap images included for a c2v class); empty = the class
+    // size prior is the single Gaussian of AI2Prior{Footprint,Depth,Height}{M,Std}. When present those keys MUST be its moments.
+    std::vector<rc::manifest::SizeComponent> size_mixture;
     // Δ per DOF (cx, cy, H, w, h, yaw), the manifest's [shape].layer_spread_m (spec shared-engine G4): the class's layer
     // spread, the persistent path's shape latent (marginal Δ²/12, ρ = 1). Absent ⇒ zeros (no layering declared, said so).
     std::array<float, 6> layer_spread_m{};
@@ -167,7 +172,7 @@ struct CountableConfig
     float wall_standoff_m     = 0.0f;
     float wall_standoff_std_m = 0.0f;   // 0 ⇒ none declared: the flush prior keeps its old form
     // [prior.placement] (manifest; final fix wave F2): the placement mixture's P(against a wall), normalised. nullopt ⇒ not
-    // declared: a class that declares a flush prior or a stand-off is against its wall with p = 1 implied (rc::seed_birth).
+    // declared: the birth's placement mixture takes WallFlushPrior instead (rc::placement_prior; XP1 — no longer p = 1 implied).
     std::optional<float> placement_p_against_wall;
     // [prior.permanence] (manifest; F1 round 6): the volatility's hyperprior on the persistent path
     float move_rate_per_day = 0.0f, move_scale_m = 0.0f, move_scale_rad = 0.0f;
@@ -261,6 +266,7 @@ struct CountableConfig
     float model_sigma_m          = 0.010f;   // residual model std floor (m)
     // a1′+a2′: weighted 2-D footprint residual + shared depth-affine nuisance (replaces the moment channel; the
     // real grazing-yaw fix). depth_bias/scale_std are the ZED depth-affine priors (physical). See belief params.
+    bool  camera_visibility      = false;   // Model.CameraVisibility (TB1 round 1, C1): CountableBeliefParams::camera_visibility
     bool  footprint_residual     = false;
     // C2v symmetry-quotient chart (PRECISION_AS_INFORMATION.md Stage 3): optimise the footprint in [s,a₁,a₂]
     // so the 4 box representatives collapse to one point — no fold/flip/mode-accumulator, no 90°/180° yaw snaps,
@@ -473,9 +479,11 @@ struct CountableConfig
     std::string mesh_path;
     std::string look_attrs = "table";   // Concept.LookAttrs: the typed attribute family of the controller's look contract (table | chair)
     bool  appearance_enabled = false;   // Concept.AppearanceEnabled: colour belief → mesh_color_rgb, color_name, color_prob
-    bool  publish_exist_prob = false;   // Concept.PublishExistProb: obj_exist_prob = P(exists) (always on with BirthModel pmb)
     bool  thumbnails_enabled = false;   // Concept.ThumbnailsEnabled: the best crop per viewing angle on "<class>_thumbs" (ltom)
-    bool  approach_enabled = false;     // Concept.ApproachEnabled: the pragmatic aff_<name>_approach (object_approach.h)
+    bool  approach_enabled = true;      // Concept.ApproachEnabled: the generic aff_<name>_approach (object_approach.h); every class offers it
+    float approach_value = 0.3f;        // Concept.ApproachValue: what the consumer ranks the approach offer on before the robot arrives
+    float approach_arrival_m = 0.25f;   // Concept.ApproachArrivalM: the controller's goal_threshold, where the offer's value halves
+    float approach_sigma_k = 2.0f;      // Concept.ApproachSigmaK: stand-off margin in σ of position (2 = ~95 %, as residual_concept)
     bool  epistemic_offer_enabled = true;   // Concept.EpistemicOfferEnabled: false = no viewpoint offer (AuRo C3(b) comparison arm)
     bool  changed_object_enabled = false;   // Concept.ChangedObjectEnabled: ghosts at remembered spots + same_as identity links
     float link_pi_move = 0.10f;         // Tracker.LinkPiMove — per-visit P(a remembered object was moved)
@@ -597,6 +605,20 @@ int countable_size_prior_drift(const CountableConfig& out, const std::string& pa
 // (FrontDetectEnabled), the fronted approach (ApproachEnabled) and the yaw-binned thumbnails (ThumbnailsEnabled). The flush reach
 // (AI2WallReachM) is inert once those are off (and flush_posterior is 0 for a symmetric belief), so it is not refused.
 std::string symmetric_config_violation(const CountableConfig& c);
+
+/// The sides a class offers its approach from. A class with a front (its −y face)
+/// is approached from its own front/left/back/right; a c2v-symmetric class has no front, so from its four box faces named
+/// by room axis (xp, yp, xn, yn) — invariant under its symmetry, which is why the approach is NOT refused for it.
+///
+/// ★[prior.clearance]'s face (AP1 round 2): the manifest names WHICH face is the clearance face (face = "front", gain_nats), the
+/// belief's yaw says WHERE it points (front = the −y face). The two combine as a probability, not a switch: under the yaw
+/// posterior each of the four sides is the front with P_k (approach::front_probabilities), and the side leading the offer is the
+/// one of highest expected value, P_k plus robot-nearness weighted by the doubt (object_approach_options.h). A class with no
+/// clearance face (c2v: table, hood) is Frontless and never uses these probabilities.
+[[nodiscard]] inline rc::pragmatic::ApproachSides approach_sides(const CountableConfig& c)
+{
+    return c.shape_symmetric ? rc::pragmatic::ApproachSides::Frontless : rc::pragmatic::ApproachSides::Fronted;
+}
 // F1 round 9 (a): does the birth seed this class's back face on the nearest wall (CountableFitter::birth_on_priors)? Only a class
 // that DECLARES a back-face attachment — a flush prior (Model.WallFlushPrior > 0) or a stand-off ([prior.attachment]
 // standoff_std_m > 0) — and never a c2v class (it has no back face: the seed would distinguish its yaw sheets). Every other class
@@ -605,6 +627,15 @@ std::string symmetric_config_violation(const CountableConfig& c);
 inline bool birth_on_wall(const CountableConfig& c)
 {
     return (c.ai2_wall_flush_prior > 0.0f or c.wall_standoff_std_m > 0.0f) and not c.shape_symmetric;
+}
+// TB1 round 1 (I1): the class size prior as components over (H, w, h) for the birth seed's conditional extent
+// (rc::manifest::conditional_unseen_extent): the manifest's mixture, or the single Gaussian of the AI2Prior* keys.
+inline std::vector<rc::manifest::SizeComponent> seed_size_components(const CountableConfig& c)
+{
+    if (not c.size_mixture.empty()) return c.size_mixture;
+    const double dm = c.ai2_prior_depth_m > 0.0f ? c.ai2_prior_depth_m : c.ai2_prior_footprint_m;
+    const double ds = c.ai2_prior_depth_std > 0.0f ? c.ai2_prior_depth_std : c.ai2_prior_footprint_std;
+    return {{1.0, {c.ai2_prior_height_m, c.ai2_prior_footprint_m, dm}, {c.ai2_prior_height_std, c.ai2_prior_footprint_std, ds}}};
 }
 
 }  // namespace rc

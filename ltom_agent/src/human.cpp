@@ -1,7 +1,9 @@
 #include "human.h"
 #include "repertory.h"
+#include "../../language_agent/src/name_norm.h"   // ONE rule for names the person uses (chat and memory)
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <ranges>
 
@@ -14,6 +16,8 @@ std::optional<ClaimKind> parse_claim_kind(std::string_view s)
     if (s == "disowns") return ClaimKind::disowns;
     if (s == "moved") return ClaimKind::moved;
     if (s == "forget") return ClaimKind::forget;
+    if (s == "names") return ClaimKind::names;
+    if (s == "names_room") return ClaimKind::names_room;
     return std::nullopt;
 }
 
@@ -26,6 +30,8 @@ const char* claim_kind_name(ClaimKind k)
         case ClaimKind::disowns: return "disowns";
         case ClaimKind::moved: return "moved";
         case ClaimKind::forget: return "forget";
+        case ClaimKind::names: return "names";
+        case ClaimKind::names_room: return "names_room";
     }
     return "name";
 }
@@ -41,6 +47,27 @@ std::vector<const Ownership*> HumanBook::owned() const
     std::vector<const Ownership*> out;
     for (const auto& o : human_.things)
         if (not o.retracted.has_value()) out.push_back(&o);
+    return out;
+}
+
+std::string name_norm(std::string_view s) { return rc::chat::norm_name(s); }
+
+std::optional<std::string> HumanBook::given_name(Target t, std::uint64_t id) const
+{
+    for (const auto& g : human_.given | std::views::reverse)
+        if (g.target == t and g.id == id) return g.value.empty() ? std::nullopt : std::optional<std::string>(g.value);
+    return std::nullopt;
+}
+
+std::map<std::uint64_t, std::string> HumanBook::given_names(Target t) const
+{
+    std::map<std::uint64_t, std::string> out;
+    for (const auto& g : human_.given)
+        if (g.target == t)
+        {
+            if (g.value.empty()) out.erase(g.id);
+            else out[g.id] = g.value;
+        }
     return out;
 }
 
@@ -106,6 +133,31 @@ Answer HumanBook::apply(const Claim& c, Repertory& r, std::int64_t now_ms)
                 r.cut_link(c.object_uid, now_ms, c.words.empty() ? std::string("no") : c.words);
                 belief("moves_things").records.push_back(BeliefRecord{said, false, c.object_uid});
             }
+            dirty_ = true;
+            return answer("recorded");
+        }
+        case ClaimKind::names:
+        case ClaimKind::names_room:
+        {
+            const Target t = c.kind == ClaimKind::names ? Target::object : Target::room;
+            const auto e = r.entries().find(c.object_uid);
+            if (t == Target::object and e == r.entries().end()) return answer("rejected: I have no memory of that object");
+            const std::string what = t == Target::object ? e->second.name : "room_" + std::to_string(c.object_uid);
+            if (c.value.empty())
+            {
+                if (not given_name(t, c.object_uid).has_value()) return answer("rejected: " + what + " has no name to forget");
+            }
+            else
+                for (const auto& [id, v] : given_names(t))
+                    if (id != c.object_uid and name_norm(v) == name_norm(c.value))
+                    {
+                        std::string other = "room_" + std::to_string(id);
+                        if (t == Target::object)
+                            if (const auto o = r.entries().find(id); o != r.entries().end()) other = o->second.name;
+                        return answer("rejected: \"" + v + "\" is already the name of " + other);
+                    }
+            if (given_name(t, c.object_uid) == std::optional<std::string>(c.value)) return answer("recorded");
+            human_.given.push_back(GivenName{t, c.object_uid, c.value, said});
             dirty_ = true;
             return answer("recorded");
         }

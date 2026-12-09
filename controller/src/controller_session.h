@@ -35,12 +35,14 @@
 #include "mission_door_relation.h"
 #include "local_policy/goal_adapter.h"
 #include "door_route.h"                 // rc::door_route::Axis (the perceived door axis)
+#include "door_reach_reading.h"         // C1: the shut door's approach as door_concept publishes it
 #include "local_policy/doorway_hypotheses.h"   // Task 3e: the MAP goal line, the anchor re-init test
 #include "local_policy/navigator.h"
 #include "local_policy/field_extent.h"     // Task 3f (b): the field over extent ∪ goals; unseen cells at the prior
 #include "local_policy/cross_through.h"    // Task 3f (a): `through` as a posterior past the room switch
 #include "local_policy/unseen_contact.h"
 #include "chain_monitor/chain_monitor.h"   // the chain's monitors (shared with the 2-D mock)
+#include "room_look.h"                   // LA1: the room look (what of the room boundary the camera has not faced this stay)
 #include "controller_status_snapshot.h"    // status_snapshot(): the status column's read-only copy
 
 class ControllerSession
@@ -505,6 +507,44 @@ private:
     bool target_contract_known_ = false;
     std::uint64_t contract_for_node_id_ = 0;     // which affordance target_contract_ belongs to
     [[nodiscard]] bool wants_final_facing(const ControllerTargetInfo &target) const;
+    // ── LA1: THE ROOM LOOK (room_look.h; controller_session.cpp sync_room_look / room_entry_next / room_look_for) ────────────
+    // Every cycle's camera pose is credited to the stay's coverage of the room boundary (motion covers what its headings face).
+    // Two looks read it: the ENTRY look (fix round 1: right after a crossing, explicit in-place turns ordered by SpecificWorker
+    // step_entry_look through RelativeMotion) and the PLACE look (afford_room's arrival facing becomes the held gaze step).
+    rc::look::Coverage room_look_;
+    std::uint64_t room_look_room_id_ = 0;              ///< the stay's room (a new id resets the coverage)
+    std::optional<rc::look::P> room_look_mount_;       ///< zed optical centre in the robot frame (x right, y forward), read once
+    double room_look_mount_yaw_ = 0.0;                 ///< zed axis heading relative to the robot's forward
+    std::optional<rc::look::Rig> room_look_rig_;       ///< the rig at the pose CREDITED this cycle — every plan is made from it (I1)
+    rc::look::Sigma room_look_sigma_;                  ///< pose covariance (xy, yaw std) + the zed's angular resolution 1/fx
+    bool room_look_warned_ = false;                    ///< M3: "no camera model" said once per stay
+    rc::look::Gaze room_look_gaze_;                    ///< the place look's held gaze step
+    rc::look::TurnBudget room_look_place_budget_;      ///< the place look's turn budget (2 pi)
+    std::uint64_t room_look_node_ = 0;                 ///< the place the look is running at (0 = none): logs start / end once
+    std::optional<rc::look::EntryLook> room_look_entry_;   ///< the entry look in progress (nullopt = none)
+    rc::look::TurnBudget room_look_entry_budget_;      ///< the entry look's turn budget (2 pi)
+    bool room_look_entry_turning_ = false;             ///< an entry-look order is running (the budget observes only then)
+    std::uint64_t room_look_refused_node_ = 0;         ///< m4: the place whose look was refused before it started (logged once)
+    void sync_room_look(const ControllerWorldModel &world_model, std::uint64_t timestamp_ms,
+                        const std::optional<std::vector<Eigen::Vector2f>> &polygon);
+    [[nodiscard]] bool is_room_place(const ControllerTargetInfo &target) const;
+    [[nodiscard]] rc::look::Rig room_look_rig_at(const ControllerRobotPose &robot_pose) const;
+public:
+    /// The place look's facing for `target` this cycle (the base's forward heading): nullopt = not afford_room, not at it yet
+    /// (`tol_xy`, the place's own arrival tolerance), or nothing reachable left. `tol_yaw` = the aligner's own tolerance.
+    [[nodiscard]] std::optional<float> room_look_for(const ControllerTargetInfo &target, const Eigen::Vector2f &robot_pos,
+                                                     float tol_xy, float tol_yaw);
+    /// The ENTRY look's next in-place turn (rad, + = CCW), or nullopt with `why` it ends. `first` starts a new entry look.
+    /// `tol` = the pivot's own completion tolerance (RelativeMotion::Params::yaw_tol_rad).
+    [[nodiscard]] std::optional<double> room_entry_next(double tol, bool first, const rc::look::EntryLook::ClearFn &clear, std::string &why);
+    /// The order last issued ended: completed, or refused / failed (its direction is then blocked from this spot).
+    void room_entry_ended(double order, bool completed) { if (room_look_entry_.has_value()) room_look_entry_->ended(order, completed); room_look_entry_turning_ = false; }
+    /// An order is running: the turn budget observes the held heading only now (review m2).
+    void room_entry_turning() { room_look_entry_turning_ = true; }
+    void room_entry_end() { room_look_entry_.reset(); room_look_entry_turning_ = false; }
+    [[nodiscard]] int room_entry_orders() const { return room_look_entry_.has_value() ? room_look_entry_->orders() : 0; }
+    [[nodiscard]] double room_look_unseen_m() const { return room_look_.uncovered_length(); }
+private:
     // Is a standpoint chosen earlier still usable against the map as it stands NOW? The residual field
     // fills in as the robot approaches, so an answer computed once is an answer frozen at the moment of
     // least information.
@@ -1237,6 +1277,11 @@ private:
     std::optional<bool> at_vantage_logged_;               // last logged value of the hand-over gate, to log only its changes
     float door_vantage_s_ = 0.f;                    // arc length of the vantage V along the door route
     bool build_door_route(const ControllerRobotPose &robot_pose, std::uint64_t now_ms, float tol_xy);
+    /// C1: door_concept's verdict / band for a shut door's approach, the contract's level cached per leg (door_reach_reading.h)
+    rc::door_route::ShutApproach shut_approach_;
+    /// C1: the local policy's free-space test (drive_with_policy's free_fn without the cross's also_free): the planner's distance
+    /// field, extended past its raster, against the bare body's inscribed radius. The door route's vantage must pass it too.
+    [[nodiscard]] std::function<bool(const Eigen::Vector2f &)> policy_free_fn() const;
     bool drive_door_route(const ControllerPlanningStep &step, rc::TrajectoryController &path_controller,
                           ControllerMotionCommander &motion_commander, const TimeSource &time_source);
     std::vector<std::vector<Eigen::Vector2f>> door_passages_;       // its free corridor this cycle (room frame)

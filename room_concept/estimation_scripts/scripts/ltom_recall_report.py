@@ -91,9 +91,16 @@ def ltom_checks(root, name):
                 m = RESURRECT.search(line)
                 if m: p2_res.add(m.group(3))
     stored2 = {e["uid"] for e in ((reps["after_p2"] or {}).get("entries", []))}
+    stored1_uids = {e["uid"] for e in ((reps["after_p1"] or {}).get("entries", []))}
     for hm in (base or []):
         for t in hm.get("things", []):
             u = t.get("object_uid")
+            if u not in stored1_uids:
+                bef = next((e for e in ((reps["before"] or {}).get("entries", [])) if e["uid"] == u), None)
+                why = (f"it was in repertory_before (P(exists) {bef.get('exist_prob', '?')}) and pruned during pass 1, so the pass-1 fixture does not contain it"
+                       if bef else "it is in neither repertory_before nor the pass-1 store")
+                print(f"    {hm.get('id')} owns {t.get('name_when_said')} uid={u}: NOT GRADED, uid not in the pass-1 fixture ({why}); pass 2 cannot recall what was never carried in")
+                continue
             print(f"    {hm.get('id')} owns {t.get('name_when_said')} uid={u}: in memory after p2: {u in stored2}; "
                   f"resurrected in p2: {u in p2_res}; still listed after p2: "
                   f"{any(x.get('object_uid') == u for h2 in ((reps['after_p2'] or {}).get('humans') or []) for x in h2.get('things', []))}")

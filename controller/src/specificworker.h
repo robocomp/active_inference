@@ -31,6 +31,7 @@
 #include "mission_room_hold.h"
 #include "mission_approach_hold.h"
 #include "mission_door_relation.h"
+#include "stall_giveup.h"
 #include <set>
 #include <genericworker.h>
 #include <Eigen/Dense>
@@ -304,6 +305,20 @@ private:
 	bool step_relative_motion(std::uint64_t now_ms);
 	/// Cancel a running relative motion (no-op otherwise), logging who superseded it.
 	void cancel_relative_motion(const char *why);
+	// ── LA1 fix round 1: THE ENTRY LOOK (room_look.h EntryLook; ControllerSession::room_entry_next). Owed at a crossing (the mission's
+	// cross leaf when its passage is Done, the exploration drive's crossing); a short sequence of in-place turns through
+	// relative_motion_, started WITHOUT the side effects of a move order (no passage/mission stop, no drive-mode change). ──
+	enum class EntryLookState { Idle, Owed, Running, Done };
+	struct EntryLook { std::uint64_t room_id = 0; EntryLookState state = EntryLookState::Idle; std::uint64_t motion_id = 0; double order = 0.0; };
+	EntryLook entry_look_;
+	/// A crossing into the current room completed: a look is owed for this entry (idempotent within the entry).
+	void owe_entry_look(const char *who);
+	/// Step the entry look; true while it owns the base (the caller waits: the mission's cross leaf, the exploration drive).
+	bool step_entry_look(const char *who);
+	/// End the entry look now (its turn cancelled if running); it is not restarted for this entry.
+	void cancel_entry_look(const char *why);
+	/// Start one look turn (rad, + = left) with the move order's safety and arming checks; the refusal reason, or nullopt.
+	std::optional<std::string> start_look_turn(double rad);
 	// ── `probe <v> <w> <s>` (controller_base_probe.h, Task 7): the open-loop measuring command of
 	// tools/measure_deadband.py. Owns the base while active, like a relative motion; one base_probe.csv row per probe. ──
 	rc::BaseProbe base_probe_;
@@ -451,6 +466,9 @@ private:
 		// knows (presence, the LiDAR watchdog, Run/Pause, the output arm). Shown in the toolbar, logged `[why]` on
 		// change (+ every 10 s while stopped), appended to why_log.jsonl beside base_commands.jsonl (same steady clock).
 		rc::why::Tracker why_tracker_;
+		// CD2 (stall_giveup.h): how long the running mission step has had no eligible action, fed by the verdict above;
+		// MissionHost::poll fails the step "deadlock: …" once the measured recovery hazard says waiting is worth less.
+		rc::stall::StallClock stall_clock_;
 		std::ofstream    why_log_;
 		bool             why_log_open_ = false;
 		std::mutex       presence_why_mx_;

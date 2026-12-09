@@ -1,5 +1,10 @@
 \documentclass[10pt, aspectratio=169]{beamer}
 \input{preamble}
+\usepackage{multimedia}
+\usepackage{listings}
+\lstdefinestyle{py}{language=Python, basicstyle=\ttfamily\scriptsize, keywordstyle=\color{cool}\bfseries,
+  commentstyle=\color{muted}\itshape, stringstyle=\color{good!60!black}, showstringspaces=false,
+  columns=fullflexible, keepspaces=true, escapeinside={(*@}{@*)}}
 
 \title{A robot that acts to know}
 \subtitle{Day 4 --- One concept, from birth to action: the chair}
@@ -41,42 +46,1069 @@
       \fill[mis] (#1,-2.2) rectangle ++({#2/9},-1.1);
       \fill[cpx] ({#1+#2/9},-2.2) rectangle ++({#3/9},-1.1);}
 
+\newcommand{\robotscene}[6]{% x, y, robot distance (m), belief mu (m), belief text, o text
+    \begin{scope}[shift={(#1,#2)}, x=1.95cm]
+      \foreach \h in {-0.2,0,...,0.6} \draw[black!50] (-0.12,\h) -- (0,\h+0.12);
+      \draw[very thick] (0,-0.25) -- (0,0.75);
+      \draw[black!40] (0,-0.25) -- (1.85,-0.25);
+      \draw[cool!80!black, dashed, thick] (1,-0.25) -- (1,0.75); \node[font=\scriptsize, text=cool!80!black, anchor=west] at (1.0,0.68) {goal};
+      \draw[good!70!black, -{Stealth[length=1.6mm]}, thick] (#3,0.25) -- (0,0.25);
+      \node[font=\footnotesize, text=good!70!black, above, fill=white, inner sep=1pt] at (0.45,0.27) {#6};
+      \draw[thick, fill=muted!25, rounded corners=1pt] (#3,0.0) rectangle (#3+0.32,0.5);
+      \fill[black!70] (#3+0.06,-0.06) rectangle (#3+0.13,0.0); \fill[black!70] (#3+0.19,-0.06) rectangle (#3+0.26,0.0);
+      \fill[accent] (#4,-0.25) -- ++(-0.07,-0.2) -- ++(0.14,0) -- cycle;
+      \node[draw=accent, rounded corners, fill=accent!8, font=\footnotesize, inner sep=2pt] at (0.75,-0.75) {#5};
+    \end{scope}}
+
+\author{Pablo Bustos}
+\titlegraphic{\begin{tikzpicture}[remember picture, overlay]
+  \node[anchor=south east, inner sep=0pt] at ([xshift=-1.6cm, yshift=0.5cm]current page.south east)
+    {\includegraphics[height=1.0cm]{logo_robolab.png}\hspace{0.5cm}\includegraphics[height=1.5cm]{logo_uex.png}};
+\end{tikzpicture}}
 \begin{document}
 
 \maketitle
 
-\begin{frame}{Today: one concept from birth to action, the chair}
+\begin{frame}{Today: lowering $F$ on two examples, both in simulation}
   \centering
-  \begin{tikzpicture}[x=1cm, y=1cm]
-    \chairside{-0.55,-1.05}{1.1}{0.95}{1.0}{line width=2pt, black}
-    \node[lab] at (0,-1.35) {one chair};
-    \node[dimcard=cool]  (g) at (-4.4,0.95)  {\textbf{Geometry}\\where it is, and how sure,\\on the room the robot built\\{\scriptsize\color{accent} today}};
-    \node[dimcard=muted] (l) at (4.4,0.95)   {\textbf{Life cycle}\\birth, absence,\\forgetting\\{\scriptsize\color{accent} today}};
-    \node[dimcard=accent] (f) at (4.4,-0.95)  {\textbf{Function}\\what it offers the robot,\\and who chooses\\{\scriptsize\color{accent} today}};
-    \node[dimcard=good] (a) at (-4.4,-0.95) {\textbf{Aspect}\\how its look is\\captured and stored\\{\scriptsize\color{accent} today}};
-    \draw[flow, muted] (-0.8,0.35) -- (g.east);
-    \draw[flow, muted] (0.9,0.35) -- (l.west);
-    \draw[flow, muted] (0.9,-0.5) -- (f.west);
-    \draw[flow, muted] (-0.8,-0.5) -- (a.east);
+  \begin{tikzpicture}
+    \node[dimcard=cool, minimum width=5.6cm, minimum height=1.5cm] (a) at (-3.7,0.6)
+      {\textbf{Example 1: the robot in its room}\\where is it, given the walls?};
+    \node[dimcard=accent, minimum width=5.6cm, minimum height=1.5cm] (b) at (3.7,0.6)
+      {\textbf{Example 2: the life of a chair}\\is it there, and where?};
+    \node[draw=good, thick, rounded corners=3pt, fill=good!10, font=\footnotesize, minimum width=4.0cm, minimum height=0.7cm] (s) at (0,-1.35) {in simulation, where the truth is known};
+    \draw[arr, muted] (a.south) -- (s.north west); \draw[arr, muted] (b.south) -- (s.north east);
   \end{tikzpicture}
+  \lesson{Both examples use one free energy $F$; first we lower it, then we choose what to do.}
+\end{frame}
 
-  \vspace{0.7em}
-  \small First the agent that answers for the chair, then the room the chair stands in.
-  \lesson{One agent per kind of thing: today we follow the chair agent through all it does.}
+\begin{frame}{Yesterday: two concept agents share one graph}
+  \begin{columns}[c]
+    \begin{column}{0.50\textwidth}
+      \centering
+      \begin{tikzpicture}[>=stealth, nd/.style={rounded corners=2pt, draw, thick, font=\scriptsize, inner sep=3pt, align=center},
+          rt/.style={-{Stealth[length=2mm]}, thick, black!55}]
+        \node[nd, draw=muted, fill=muted!12] (w) at (0,3.2) {world};
+        \node[nd, draw=good!60!black, fill=good!15] (room) at (0,2.1) {room\\{\tiny polygon, walls, corners}};
+        \node[nd, draw=good!60!black, fill=good!15] (rob) at (-1.9,0.8) {robot\\{\tiny pose $\pm P$}};
+        \node[nd, draw=cool, fill=cool!12] (c1) at (0.4,0.8) {chair\_1\\{\tiny pose $\pm\Sigma$, $L$}};
+        \node[nd, draw=cool, fill=cool!12] (c2) at (2.3,0.8) {chair\_2\\{\tiny pose $\pm\Sigma$, $L$}};
+        \node[nd, draw=accent, fill=accent!10] (a1) at (0.4,-0.45) {offer\\{\tiny look: 5 nats}};
+        \node[nd, draw=accent, fill=accent!10] (a2) at (2.3,-0.45) {offer\\{\tiny look: 1 nat}};
+        \draw[rt] (w) -- (room); \draw[rt] (room) -- (rob); \draw[rt] (room) -- (c1); \draw[rt] (room) -- (c2);
+        \draw[rt, densely dotted] (c1) -- (a1); \draw[rt, densely dotted] (c2) -- (a2);
+        \node[draw=good!60!black, very thick, rounded corners=3pt, fill=good!25, font=\scriptsize\bfseries] (rc) at (-2.3,2.6) {room\_concept};
+        \node[draw=cool, very thick, rounded corners=3pt, fill=cool!20, font=\scriptsize\bfseries] (cc) at (2.4,2.6) {chair\_concept};
+        \draw[good!60!black, thick, densely dashed] (rc) -- (room); \draw[good!60!black, thick, densely dashed] (rc) -- (rob);
+        \draw[cool, thick, densely dashed] (cc) -- (c1); \draw[cool, thick, densely dashed] (cc) -- (c2);
+        \draw[-{Stealth}, cool, thick] (rob.south) to[bend right=35] node[below, font=\tiny, text=cool, align=center] {read, with its\\covariance} (c1.south west);
+      \end{tikzpicture}\\[0.2em]
+      {\scriptsize grey arrows: RT edges;\; dashed: who owns the node (one owner each)\par}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \small
+      \textbf{\color{good!50!black}room\_concept} owns the room and the robot's pose.\\
+      {\footnotesize Today, Example 1: its $F$ over the pose; the room gives the likelihood.\par}
+      \vspace{0.8em}
+      \textbf{\color{cool}chair\_concept} owns every chair: geometry, life cycle, aspect, function.\\
+      {\footnotesize Today, Example 2: its $F$ over each chair; birth, absence, forgetting, its offers.\par}
+      \vspace{0.8em}
+      \textbf{\color{accent}The controller} reads the offers and takes the lowest $G$.\\
+      {\footnotesize Today, the end: what a look is worth.\par}
+    \end{column}
+  \end{columns}
+  \lesson{Each agent lowers its own $F$ on the shared graph; today we open the room's and the chair's.}
 \end{frame}
 
 % =================================================================================================
-\section{What a concept agent is}
+\section{Example 1: the robot in its room}
 % =================================================================================================
 
 
-\begin{frame}{An agent writes two things}
+
+\begin{frame}{The robot starts in three rooms it has never seen}
+  \begin{columns}[c]
+    \begin{column}{0.55\textwidth}
+      \centering
+      \IfFileExists{figures/three_rooms_webots.png}{%
+        \begin{tikzpicture}
+          \node[anchor=south west, inner sep=0] (img) {\includegraphics[width=0.9\textwidth]{figures/three_rooms_webots.png}};
+          \begin{scope}[x={(img.south east)}, y={(img.north west)}]
+            \draw[accent, very thick] (0.317,0.534) circle (0.045);
+            \draw[accent, thick] (0.29,0.58) -- (0.18,0.93) node[above, lab, text=accent, fill=white, inner sep=1.5pt] {the robot};
+          \end{scope}
+        \end{tikzpicture}}{%
+        \begin{tikzpicture}
+          \draw[muted, thick, dashed, rounded corners=4pt, fill=muted!8] (0,0) rectangle (7.2,4.6);
+          \node[font=\small, text=muted, align=center] at (3.6,2.3) {Webots capture of the three rooms\\(to come: \texttt{figures/three\_rooms\_webots.png})};
+        \end{tikzpicture}}\\[0.2em]
+      {\scriptsize\color{muted} the simulated apartment (Webots): three rooms, furniture, doors}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \small
+      \small
+      At the start the robot knows no walls, no furniture, no doors.\\[0.8em]
+      It first builds a model of the room it stands in: the walls, from its LiDAR (backup slides, lab section 4).\\[0.8em]
+      Then the room is given, and the robot localises in it: the next frames.
+    \end{column}
+  \end{columns}
+  \lesson{Building the model of a room is lowering $F$ over the model.}
+\end{frame}
+
+\begin{frame}{The room supplies the likelihood: each laser return has a distance to a wall}
+  \centering
+  \begin{tikzpicture}[mstep/.style={->, very thick, draw=muted, shorten <=3pt, shorten >=3pt}]
+    \node[inner sep=0] (a) at (0,0)   {\includegraphics[width=3.7cm]{figures/d3_sdf_a.pdf}};
+    \node[inner sep=0] (b) at (6.2,0) {\includegraphics[width=3.7cm]{figures/d3_sdf_b.pdf}};
+    \draw[mstep] (a.east) -- node[above, lab] {place a scan} (b.west);
+    \node[lab, anchor=north, align=center, text width=4.8cm] at ([yshift=-3pt]a.south)
+      {\textbf{1. Once per room}: at every point $p$, $d(p)$ = distance to the nearest wall
+       (white lines: 25, 50, 75 cm)};
+    \node[lab, anchor=north, align=center, text width=4.8cm] at ([yshift=-3pt]b.south)
+      {\textbf{2. Every scan}: put its returns where pose $X$ says; return $n$ reads
+       $d_n(X)$};
+  \end{tikzpicture}\\[0.4em]
+  \small A return should sit on a wall: $d_n(X)=0$. So $d_n(X)$ \alert{is} the prediction error.\\[0.3em]
+  {\footnotesize $d(p) = \min_k \operatorname{dist}(p, \text{wall}_k)$: distance to the nearest wall; its slope $\nabla d$ shows which way to move $X$\par}
+  {\scriptsize\color{muted} the code calls it an SDF; on a room outline it is unsigned: it has no inside or outside\par}
+  \lesson{The room is the model: it turns a pose into a prediction error, with no expected scan drawn.}
+\end{frame}
+
+\begin{frame}{Localising is lowering $F$ over the pose}
+  \centering
+  \small
+  \[
+    F(X) \;=\; \underbrace{\tfrac12\,(X-\bar X)^{\!\top}\bar P^{-1}(X-\bar X)}_{\text{prior: where the wheels say}}
+    \;+\; \underbrace{\tfrac{1}{2\sigma^2}\textstyle\sum_n d_n(X)^2}_{\text{likelihood: every return onto its wall}}
+  \]
+  \vspace{-0.4em}
+  {\footnotesize\makebox[\linewidth][c]{%
+  \begin{tabular}{@{}l@{\ \ }l@{\qquad}l@{\ \ }l@{}}
+    $X$ & the pose: $x$, $y$, heading & $d_n(X)$ & distance from return $n$, placed at $X$, to its wall\\
+    $\bar X,\ \bar P$ & pose predicted by odometry, its covariance & $\sigma$ & noise of one such distance
+  \end{tabular}}\par}
+  \vspace{1.2em}
+  \begin{tikzpicture}[st/.style={bx, minimum width=3.4cm, minimum height=1.0cm}]
+    \node[st] (p) at (0,0) {we write\\the model $F$};
+    \node[st, draw=cool, fill=cool!10] (s) at (4.6,0) {the robot computes\\the $X$ that lowers $F$};
+    \node[st, draw=accent, fill=accent!8] (c) at (9.2,0) {and how sure:\\$P=\Hess^{-1}$, Day 2's Laplace};
+    \draw[arr] (p) -- (s); \draw[arr] (s) -- (c);
+  \end{tikzpicture}
+  \lesson{A solver lowers $F$ over the pose; the curvature of $F$ at the minimum is its covariance.}
+\end{frame}
+
+\begin{frame}{The prior and the likelihood: what each one depends on}
+  \begin{columns}[c]
+    \begin{column}{0.30\textwidth}
+      \centering
+      \begin{tikzpicture}[scale=0.85, >=stealth, var/.style={circle, draw, thick, minimum size=0.95cm, inner sep=0pt, font=\small},
+          given/.style={rectangle, rounded corners=2pt, draw, thick, minimum size=0.8cm, inner sep=2pt, font=\small}]
+        \node[var, draw=muted, fill=muted!12] (xp) at (0,2.6) {$X_{t-1}$};
+        \node[given, draw=muted!80!black, fill=muted!25] (u) at (2.1,2.6) {$u_t$};
+        \node[var, draw=cool, fill=cool!15, very thick] (x) at (1.05,1.15) {$X_t$};
+        \node[given, draw=good!60!black, fill=good!15] (o) at (0,-0.35) {$o_t$};
+        \node[given, draw=muted!80!black, fill=muted!25] (r) at (2.1,-0.35) {room};
+        \draw[->, very thick, muted!80!black] (xp) -- (x);
+        \draw[->, very thick, muted!80!black] (u) -- (x);
+        \draw[->, very thick, accent] (x) -- (o);
+        \draw[->, very thick, accent] (r) -- (o);
+        \node[font=\scriptsize, text=muted!80!black, anchor=west] at (2.55,2.6) {wheels};
+        \node[font=\scriptsize, text=good!50!black, anchor=north] at (0,-0.8) {the scan};
+        \node[font=\scriptsize, text=muted!80!black, anchor=north] at (2.1,-0.8) {given};
+        \node[font=\scriptsize, text=muted!80!black, align=center] at (-0.85,1.85) {prior};
+        \node[font=\scriptsize, text=accent, align=center] at (-0.65,0.4) {likelihood};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.68\textwidth}
+      \small
+      \textbf{Prior}: the wheels
+      \[
+        {\color{cool}X_t} = {\color{muted}X_{t-1}} +
+        \begin{pmatrix} \cos{\color{muted}\varphi_{t-1}} & 0\\ \sin{\color{muted}\varphi_{t-1}} & 0\\ 0 & 1 \end{pmatrix}
+        \begin{pmatrix} \Delta s\\ \Delta\varphi \end{pmatrix} + w_t,
+        \qquad w_t \sim \N(0,\, Q)
+      \]
+      \vspace{0.3em}
+      \textbf{Likelihood}: the walls
+      \[
+        d\Big(R({\color{cool}\varphi_t})\,{\color{good!50!black}q_n} + \begin{pmatrix}{\color{cool}x_t}\\ {\color{cool}y_t}\end{pmatrix}\Big) \sim \N(0,\, \sigma^2)
+      \]
+      \vspace{0.3em}
+      \textbf{$-\ln$ of both}
+      \[
+        F({\color{cool}X_t}) = \tfrac12\|{\color{cool}X_t}-\bar X\|^2_{\bar P^{-1}} + \tfrac{1}{2\sigma^2}\textstyle\sum_n d_n({\color{cool}X_t})^2
+      \]
+    \end{column}
+  \end{columns}
+  \lesson{The prior ties $X_t$ to the past (the wheels); the likelihood ties it to the room (the scan).}
+\end{frame}
+
+\begin{frame}{Inside $F(X)$: one cycle of the localiser, step by step}
+  \centering
+  \vspace{0pt plus 1filll}
+  \begin{tikzpicture}[st/.style={bx, minimum width=4.6cm, minimum height=1.2cm, text width=4.4cm},
+      num/.style={circle, fill=accent, text=white, font=\scriptsize\bfseries, inner sep=1pt, minimum size=0.42cm}]
+    \node[st, draw=muted, fill=muted!8] (a) at (0,1.5) {\textbf{predict} from the wheels\\[2pt]
+      $\bar X = f(X_{t-1}, u_t)$,\quad $\bar P = J P_{t-1} J^\top + J_u Q\, J_u^\top$};
+    \node[st, draw=cool, fill=cool!8] (b) at (5.6,1.5) {\textbf{place} each return at $X$\\[2pt]
+      $p_n(X) = R(\varphi)\,q_n + (x, y)$};
+    \node[st, draw=cool, fill=cool!8] (c) at (5.6,-0.4) {\textbf{measure} its distance to the room\\[2pt]
+      $d_n(X)$ = distance from $p_n(X)$ to the walls};
+    \node[st, draw=good!70!black, fill=good!8] (d) at (0,-0.4) {\textbf{weigh} each return\\[2pt]
+      Huber: $w_n = \min(1,\ \delta/|d_n|)$, full near a wall, smaller far from it};
+    \node[st, draw=accent, fill=accent!8, minimum width=10.2cm, text width=10cm] (e) at (2.8,-2.25) {\textbf{lower} $F(X) = \tfrac12 (X-\bar X)^{\!\top}\bar P^{-1}(X-\bar X) + \tfrac{1}{2\sigma^2}\sum_n w_n\, d_n(X)^2$\\[2pt]
+      the robot computes the bottom $X_t$ and its spread $P_t = \Hess^{-1}$ (Day~2's Laplace)};
+    \draw[arr] (a) -- (b); \draw[arr] (b) -- (c); \draw[arr] (c) -- (d); \draw[arr] (d.south) -- (d.south |- e.north);
+    \draw[arr, muted] (e.west) -- ++(-0.55,0) |- node[pos=0.25, left, font=\scriptsize, text=muted, align=right] {next\\step} (a.west);
+    \node[num] at (a.north west) {1}; \node[num] at (b.north west) {2}; \node[num] at (c.north west) {3};
+    \node[num] at (d.north west) {4}; \node[num] at (e.north west) {5};
+  \end{tikzpicture}
+
+  \vspace{0.2em}
+  {\scriptsize\color{muted} $q_n$: return $n$ in the robot's frame;\; $u_t$: the wheels' reading;\; $Q$: its noise;\; $J$, $J_u$: how the predicted pose moves with $X_{t-1}$ and $u_t$.\;
+   Lab Exercise 12 writes steps 2--3.\par}
+  \vspace{0pt plus 1filll}
+  \ask{a chair stands between the robot and a wall. What do its returns do to the pose?}{Little: Huber bounds their pull on $X$; they are weighed, never thrown away.}
+\end{frame}
+
+\begin{frame}{Huber: a far return pulls, but never more than a near one}
+  \centering
+  \vspace{0pt plus 1filll}
+  \begin{tikzpicture}[x=0.42cm, y=0.31cm, >=stealth, lab/.style={font=\scriptsize, fill=white, inner sep=1pt}]
+    % ---- left: the cost of one return ----
+    \draw[->, muted] (-4.2,0) -- (4.4,0) node[right, font=\scriptsize] {$d_n$};
+    \draw[->, muted] (0,-0.2) -- (0,4.6);
+    \node[font=\small\bfseries, anchor=south] at (0,4.7) {the cost of one return};
+    \draw[cool, very thick, domain=-2.95:2.95, samples=60] plot (\x, {0.5*\x*\x});
+    \draw[accent, very thick, domain=-1:1, samples=30] plot (\x, {0.5*\x*\x});
+    \draw[accent, very thick] (1,0.5) -- (4,3.5);  \draw[accent, very thick] (-1,0.5) -- (-4,3.5);
+    \node[font=\scriptsize, below] at (1,0) {$\delta$};  \node[font=\scriptsize, below] at (-1,0) {$-\delta$};
+    \node[lab, text=cool, anchor=west] at (2.0,4.3) {plain: $\tfrac12 d_n^2$};
+    \node[lab, text=accent, anchor=west] at (3.4,2.3) {Huber: a straight line beyond $\delta$};
+    % ---- right: the pull of one return ----
+    \begin{scope}[xshift=7.2cm]
+      \draw[->, muted] (-4.2,0) -- (4.4,0) node[right, font=\scriptsize] {$d_n$};
+      \draw[->, muted] (0,-3.4) -- (0,4.6);
+      \node[font=\small\bfseries, anchor=south] at (0,4.7) {its pull on the pose};
+      \draw[cool, very thick] (-3.4,-3.4) -- (3.4,3.4);
+      \draw[accent, very thick] (-4,-1) -- (-1,-1) -- (1,1) -- (4,1);
+      \draw[muted, dashed] (1,0) -- (1,1);
+      \node[font=\scriptsize, below] at (1,0) {$\delta$};
+      \node[lab, text=cool, anchor=west] at (2.4,3.2) {plain: grows with $d_n$};
+      \node[lab, text=accent, anchor=west] at (4.3,1) {Huber: at most $\delta$};
+    \end{scope}
+  \end{tikzpicture}
+
+  \vspace{0.3em}
+  \begin{tikzpicture}[>=stealth, scale=1.0]
+    % ---- the worked example: a wall seen with a chair in front ----
+    \fill[muted!35] (0,0) rectangle (0.14,1.7);  \node[font=\scriptsize, muted, anchor=south] at (0.07,1.7) {wall};
+    \foreach \y in {0.08,0.2,...,1.62} \fill[cool!60!black] (0.0,\y) circle (1.1pt);
+    \node[font=\scriptsize, anchor=north, align=center] at (0.07,-0.04) {100 returns\\on the wall};
+    \draw[fill=good!20, draw=good!60!black] (-2.3,0.45) rectangle (-1.9,1.2);
+    \foreach \y in {0.52,0.65,...,1.15} \fill[good!50!black] (-1.9,\y) circle (1.1pt);
+    \node[font=\scriptsize, anchor=north, align=center] at (-2.1,0.4) {a chair, 1\,m in front:\\30 returns};
+    \draw[cool, very thick] (-0.23,-0.05) -- (-0.23,1.75);
+    \draw[accent, very thick] (-0.045,-0.05) -- (-0.045,1.75);
+    \draw[<->, muted] (-1.9,1.45) -- node[above, font=\scriptsize] {1\,m} (0,1.45);
+    \node[font=\footnotesize, anchor=west, align=left] at (0.75,0.85) {%
+      where the fit puts the wall:\\[3pt]
+      {\color{cool}plain:}\; the mean, $\tfrac{30\times 1\,\text{m}}{130} =$ {\color{cool}\textbf{23\,cm}} towards the chair\\[3pt]
+      {\color{accent}Huber:}\; the pulls balance, $100\,x = 30\,\delta$, \;$x =$ {\color{accent}\textbf{4.5\,cm}}\quad{\scriptsize\color{muted}($\delta = 15$\,cm)}};
+  \end{tikzpicture}
+  \vspace{0pt plus 1filll}
+  \lesson{Within $\delta$ a return pulls like a square; beyond it, every return pulls the same bounded amount.}
+\end{frame}
+
+\begin{frame}{The walls work like a GPS fix; the wheels fill in between}
+  \centering
+  \vspace{0pt plus 1filll}
+  \begin{tikzpicture}[>=stealth, pose/.style={circle, draw=black, fill=muted!25, minimum size=0.62cm, inner sep=0pt, font=\scriptsize},
+      fix/.style={rounded corners=2pt, draw=cool, fill=cool!10, font=\scriptsize, minimum width=1.5cm, minimum height=0.5cm}]
+    \foreach \i/\x in {1/0, 2/2.3, 3/4.6, 4/6.9} {
+      \node[pose] (x\i) at (\x,0) {$X_{\i}$};
+      \node[fix] (f\i) at (\x,1.45) {room fit};
+      \draw[->, cool, very thick] (f\i) -- (x\i);
+    }
+    \foreach \a/\b in {1/2, 2/3, 3/4} \draw[->, muted, very thick] (x\a) -- node[below, font=\scriptsize, text=black] {wheels} (x\b);
+    \node[font=\footnotesize, text=cool, anchor=west, align=left] at (7.9,1.45) {\textbf{absolute}: each scan against\\the room says where the\\robot is; no drift};
+    \node[font=\footnotesize, text=muted!60!black, anchor=west, align=left] at (7.9,-0.05) {\textbf{relative}: how far it\\moved; drifts if nothing\\corrects it};
+  \end{tikzpicture}
+
+  \vspace{1.0em}
+  \begin{tikzpicture}[>=stealth]
+    % a long wall: the fix pins one direction only
+    \begin{scope}
+      \fill[muted!40] (-2.2,0.9) rectangle (2.2,1.05);
+      \foreach \x in {-1.6,-1.2,...,1.6} \fill[cool] (\x,0.88) circle (1.3pt);
+      \draw[accent, thick, fill=accent!15] (0,0) ellipse (1.25 and 0.12);
+      \fill[black] (0,0) circle (1.6pt);
+      \node[font=\footnotesize, align=center] at (0,-0.65) {one long wall: the fix pins the distance,\\not the position \emph{along} it};
+    \end{scope}
+    % a corner: the fix pins both
+    \begin{scope}[xshift=6.6cm]
+      \fill[muted!40] (-1.6,0.9) rectangle (0.9,1.05);  \fill[muted!40] (0.75,-0.7) rectangle (0.9,1.05);
+      \foreach \x in {-1.3,-0.9,...,0.5} \fill[cool] (\x,0.88) circle (1.3pt);
+      \foreach \y in {-0.5,-0.1,...,0.7} \fill[cool] (0.73,\y) circle (1.3pt);
+      \fill[good!60!black] (0.82,0.97) circle (3pt);
+      \draw[good!60!black, thick, fill=good!15] (-0.3,0.1) circle (0.14);
+      \fill[black] (-0.3,0.1) circle (1.6pt);
+      \node[font=\footnotesize, align=center] at (-0.35,-0.95) {a corner pins both directions,\\and it can be seen again from the next poses};
+    \end{scope}
+  \end{tikzpicture}
+  \vspace{0pt plus 1filll}
+  \lesson{Walls give a GPS-like fix, fused with the wheels; adding corners pins what one wall cannot.}
+\end{frame}
+
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{cov_room_start.png}}{media/cov_room.mp4}};
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}{The full loss: walls now, corners from the last poses, wheels between them}
+  \centering
+  \begin{tikzpicture}[x=1cm, y=1cm,
+      pose/.style={circle, draw=cool!80!black, thick, fill=cool!12, minimum size=0.75cm, font=\scriptsize, inner sep=0pt},
+      fac/.style={rectangle, draw=black!70, fill=black!70, minimum size=0.17cm, inner sep=0pt},
+      cor/.style={regular polygon, regular polygon sides=4, draw=good!70!black, fill=good!25, minimum size=0.42cm, inner sep=0pt}]
+    % the five strided poses
+    \foreach \k in {0,...,4} \node[pose] (x\k) at (2.0*\k,0) {$X_\k$};
+    \node[font=\scriptsize, text=muted, anchor=north] at (4.0,-0.75) {5 poses, each $\ge$ 10\,cm or $9^\circ$ from the last};
+    % wheels between consecutive poses
+    \foreach \a/\b in {0/1,1/2,2/3,3/4} {\node[fac] (m\a) at ($(x\a)!0.5!(x\b)$) {}; \draw (x\a) -- (m\a) -- (x\b);}
+    \node[font=\scriptsize, anchor=north] at (m1.south) {wheels};
+    % room corners, fixed: corner factors from every pose
+    \node[cor] (c1) at (2.0,1.75) {}; \node[cor] (c2) at (6.0,1.75) {};
+    \node[font=\scriptsize, text=good!50!black, anchor=south] at (4.0,1.95) {room corners (fixed: the room is given)};
+    \foreach \k/\c in {0/c1,1/c1,2/c1,2/c2,3/c2,4/c2,4/c1} {\draw[good!70!black] (x\k) -- ($(x\k)!0.55!(\c)$) node[fac, fill=good!70!black, draw=good!70!black] {} -- (\c);}
+    % walls: newest scan only
+    \node[fac, fill=accent, draw=accent] (w) at (9.1,0) {};
+    \draw[accent] (x4) -- (w);
+    \node[font=\scriptsize, text=accent, anchor=north, align=center] at (9.1,-0.2) {walls: newest\\ scan only};
+    % prior on the oldest
+    \node[fac, fill=muted, draw=muted] (b) at (-1.1,0) {};
+    \draw[muted] (b) -- (x0);
+    \node[font=\scriptsize, text=muted, anchor=north, align=center] at (-1.1,-0.2) {prior: what the\\ dropped poses left};
+  \end{tikzpicture}\\[0.5em]
+  {\normalsize $F = $ \textcolor{accent!80!black}{walls} (newest scan) $+$ \textcolor{good!50!black}{corners} (all 5 poses) $+$ wheels (between poses) $+$ \textcolor{black!60}{prior} (dropped poses)\par}
+  {\scriptsize\color{black!60} each term written out: backup ``The full loss, written out''\par}
+  \vspace{0.3em}
+  {\footnotesize\textbf{Loops.} The cycles pose--corner--pose are not SLAM loops: the corners are fixed, so each ties a pose to the room. An old corner corrects $X_4$ only along the chain of wheel factors.\par}
+  \ask{why keep corners from past poses but walls from the newest scan only?}{A corner is a few numbers per pose; a scan is thousands of points.}
+\end{frame}
+
+% the window of poses and corners growing and sliding as the robot drives (40 s, no sound);
+% click once in pympress to start. Made by figures/make_window_video.py.
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{pose_window_poster.png}}{media/pose_window.mp4}};
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}{Example 1 in simulation: the pose stays within centimetres of the truth}
+  \centering
+  \includegraphics[height=0.7\textheight]{d4_loc_error_sim.png}\\[0.1em]
+  {\scriptsize\color{black!60} a Webots tour, 650\,s, four door crossings (shaded); the simulator gives the true pose\par}
+  \lesson{Median error 2.3\,cm and $0.6^\circ$; the peaks come at the door crossings.}
+\end{frame}
+
+\newcommand{\stp}[2]{\tikz[baseline=-0.6ex]\node[circle, fill=accent, text=white, font=\scriptsize\bfseries, inner sep=1pt, minimum size=0.42cm]{#1};\ \textbf{#2}}
+\begin{frame}{One cycle, many objects: only the contents change}
+  \centering
+  {\footnotesize
+  \renewcommand{\arraystretch}{1.55}
+  \begin{tabular}{@{}l >{\columncolor{good!10}\raggedright\arraybackslash}p{3.25cm} >{\columncolor{cool!10}\raggedright\arraybackslash}p{3.25cm} >{\columncolor{accent!8}\raggedright\arraybackslash}p{3.25cm}@{}}
+    & \textbf{the robot} {\scriptsize(room\_concept)} & \textbf{a chair} {\scriptsize(chair\_concept)} & \textbf{a door} \\
+    \textbf{unknown} & its pose $x, y, \varphi$ & its pose $x, y, \theta$ & its leaf's angle \\
+    \textbf{the model} & the room's walls & the chair's shape & the frame and the leaf \\
+    \stp{1}{predict} & the wheels move it & it stays put & the leaf may swing \\
+    \stp{2}{place} & LiDAR returns at $X$ & mask points, at the robot's pose & LiDAR returns at the robot's pose \\
+    \stp{3}{measure} & distance to the walls & distance to the chair's surface & distance to frame and leaf \\
+    \stp{4}{weigh} & Huber & chair or clutter & Huber \\
+    \stp{5}{lower $F$} & the pose, and $P = \Hess^{-1}$ & the chair, and $\Sigma = \Hess^{-1}$ & the angle, and its spread \\
+  \end{tabular}\par}
+  \lesson{The cycle is written once; each agent changes only the unknown, the model and the sensor.}
+\end{frame}
+
+% =================================================================================================
+\section{Example 2: the life of a chair}
+% =================================================================================================
+
+
+
+\begin{frame}{The chair the camera sees, and the belief the chair agent keeps of it}
+  \centering
+  \includegraphics[height=0.54\textheight]{figures/d4_chair_overlay_pts.png}\\[0.2em]
+  {\footnotesize orange: YOLO, inside the retina, labels this mask ``chair 0.87''; black dots: its pixels (one in $16\times16$ drawn), each with its depth a 3-D point the chair agent fits\\
+   blue: \texttt{chair\_292}, the agent's fitted box (0.48 $\times$ 0.52 $\times$ 1.03\,m, $\sigma$ 2\,cm), projected into the image\par}
+  {\scriptsize\color{muted} simulated ZED frame (Webots, another run than the panels later), cropped to the chair; the box sits 4.5\,cm from the true chair\par}
+  \lesson{The mask is evidence in pixels; the belief is a box in the room, with its doubt.}
+\end{frame}
+
+\begin{frame}{The chair's $F$ is the localiser's $F$ with the roles swapped}
+  \centering
+  \vspace{0pt plus 1filll}
+  \renewcommand{\arraystretch}{1.35}
+  {\small
+  \begin{tabular}{@{}r|c|c@{}}
+    & \textbf{the robot in its room} & \textbf{a chair in the room} \\ \hline
+    unknown & pose $X = (x, y, \varphi)$ & pose $\theta = (x, y, \psi)$; shape: the class template \\
+    data & LiDAR returns $q_n$ & the mask's 3-D points $p_k$, placed with the robot's pose \\
+    distance & $d(\cdot)$: to the nearest wall & $s_\theta(\cdot)$: to the chair's surface at $\theta$ \\
+    prior & where the wheels say: $\bar X, \bar P$ & the last belief, widened by $Q$ each frame a mask arrives \\
+  \end{tabular}}
+
+  \vspace{0.9em}
+  {\normalsize
+  $F(X) = \tfrac12\lVert X - \bar X\rVert^2_{\bar P^{-1}} + \dfrac{1}{2\sigma^2}\displaystyle\sum_n w_n\, d\big(X \oplus q_n\big)^2$
+  \qquad
+  $F(\theta) = \tfrac12\lVert \theta - \bar\theta\rVert^2_{\bar P_\theta^{-1}} + \dfrac{1}{2\sigma^2}\displaystyle\sum_k w_k\, s_\theta(p_k)^2$\par}
+  \vspace{0.6em}
+  {\footnotesize $w$: Huber for the room; ``chair or clutter'' for the chair, so a stray point pulls with bounded force;\; $X \oplus q_n$: return $n$ placed at $X$.\;
+   The chair's shape is the class template; only its pose is fitted.\par}
+  \vspace{0pt plus 1filll}
+  \ask{what does the chair agent read from the robot to place its points?}{The robot's pose, with its covariance (Day~3).}
+\end{frame}
+
+\begin{frame}{A chair is born when one more object explains more than it costs}
+  \centering
+  \begin{tikzpicture}
+    \foreach \x/\ttl in {0/{world A: the points are clutter}, 6.4/{world B: one more object, a chair}} {
+      \begin{scope}[shift={(\x,0)}]
+        \draw[muted, rounded corners=2pt] (0,0) rectangle (4.6,1.5);
+        \node[font=\small\bfseries, above] at (2.3,1.5) {\ttl};
+        \foreach \p/\q in {1.85/0.6, 2.1/1.0, 2.4/0.65, 2.65/1.05} \fill[accent] (\p,\q) circle (2.3pt);
+      \end{scope}
+    }
+    \draw[cool, very thick, fill=cool!15, fill opacity=0.6] (8.0,0.35) rectangle (9.3,1.3);
+    % each world's bill, under its picture
+    \node[align=center, font=\small] at (2.3,-1.0) {%
+      $F_A = \textcolor{accent}{\sum_n \ln A}$\\[4pt]
+      {\footnotesize\textcolor{accent}{each point could be anywhere}}\\[2pt]
+      $= 4 \times 3.2 = \mathbf{12.8}$};
+    \node[align=center, font=\small] at (8.7,-1.0) {%
+      $F_B = \textcolor{cool}{\sum_n -\ln\N(z_n;\theta,\sigma^2)} \;+\; \textcolor[RGB]{196,120,8}{\ln\tfrac{1}{p_0}} \;+\; \textcolor{good!60!black}{\KL{q(\theta)}{p(\theta)}}$\\[4pt]
+      {\footnotesize\textcolor{cool}{each point on the chair}\quad \textcolor[RGB]{196,120,8}{the chair exists}\quad \textcolor{good!60!black}{placing it}}\\[2pt]
+      $= -14.7 + 2.3 + 9.5 = \mathbf{-2.9}$};
+  \end{tikzpicture}
+
+  \vspace{0.2em}
+  {\large $\Delta F = F_B - F_A = -2.9 - 12.8 = \mathbf{-15.7} < 0$:\; \textbf{the chair is born}\par}
+  \vspace{0.1em}
+  {\scriptsize\color{muted} four sharp detections (5\,cm); $A$: the room's area, 24\,m$^2$; $p_0 = 0.1$: the prior that a new object is here; $p(\theta)$: the class prior. Lab Exercise 1.\\
+  Negative nats: $-\ln$ of a \emph{density}, which can exceed 1. A 5\,cm detector packs its probability into a few cm$^2$ (64 per m$^2$); clutter spreads it over 24\,m$^2$. Only differences count.\par}
+  \lesson{Each world pays in nats for the same points; the chair is born when its world pays less.}
+\end{frame}
+
+% the robot approaches a chair; unexplained points pile up until one more object pays for itself (30 s,
+% no sound, illustrative numbers); click once in pympress to start. Made by figures/make_birth_video.py.
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{chair_birth_poster.png}}{media/chair_birth.mp4}};
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}{A miss is evidence only where the object would have been seen}
+  \centering
+  \begin{tikzpicture}[scale=0.8]
+    \foreach \x/\t/\c/\v in {0/occupancy: a return/good/confirms, 5.3/{predicted visible, absent}/accent/removes, 10.6/occluded or out of view/muted/holds} {
+      \begin{scope}[shift={(\x,0)}]
+        \fill[black!55] (0,0.8) circle (0.17);
+        \fill[cool!18, draw=cool!40] (0,0.8) -- (3.6,1.9) -- (3.6,-0.3) -- cycle;
+        \node[lab, align=center] at (1.8,-0.9) {\t};
+        \node[font=\small\bfseries, text=\c!85!black] at (1.8,-1.45) {\v};
+      \end{scope}
+    }
+    \node[obj, fill=cool!40] at (2.8,0.8) {};
+    \foreach \y in {0.62,0.8,0.98} \fill[good] (2.5,\y) circle (1.5pt);
+    \node[obj, draw=accent, densely dashed] at (8.1,0.8) {};
+    \draw[very thick, muted] (13.0,-0.2) -- (13.0,1.8);
+    \node[obj, fill=muted!25] at (13.8,0.8) {};
+  \end{tikzpicture}
+
+  \vspace{0.8em}
+  \small
+  The difference that matters is between the middle panel and the right one. Existence is one running number $L$ (log-odds):
+  evidence for and against adds to it, and it is capped short of certainty, so it can always recover.
+  \lesson{Absence removes an object only where the robot would have seen it.}
+\end{frame}
+
+\begin{frame}{A miss counts only as much as the robot could have seen}
+  \centering
+  \begin{tikzpicture}[>=stealth,
+      robot/.style={circle, fill=black!75, minimum size=0.36cm, inner sep=0},
+      ghost/.style={draw=accent, densely dashed, thick, minimum size=0.6cm, fill=white},
+      ttl/.style={font=\small\bfseries, align=center},
+      say/.style={font=\footnotesize, align=center, text width=4.2cm}]
+    % --- 1. close, clear view
+    \begin{scope}[shift={(0,0)}]
+      \node[ttl] at (1.5,2.0) {close, clear view};
+      \node[robot] (r) at (0,0.8) {};
+      \foreach \a in {-12,-8,...,12} \draw[cool, thick] (r) -- ++(\a:2.6);
+      \node[ghost] at (2.6,0.8) {};
+      \node[say] at (1.5,-0.45) {it would surely have seen the chair, and nothing is there};
+      \draw[->, line width=4pt, accent] (1.5,-1.1) -- (1.5,-2.1);
+      \node[font=\small\bfseries, text=accent] at (1.5,-2.4) {its belief drops};
+    \end{scope}
+    % --- 2. far, faint beams
+    \begin{scope}[shift={(4.9,0)}]
+      \node[ttl] at (1.5,2.0) {far away, faint view};
+      \node[robot] (r) at (-0.5,0.8) {};
+      \foreach \a in {-6,-4,...,6} \draw[cool!35, thin] (r) -- ++(\a:3.6);
+      \node[ghost] at (3.1,0.8) {};
+      \node[say] at (1.5,-0.45) {many beams reach the spot, but from there it could barely have seen it};
+      \draw[->, line width=4pt, accent] (1.5,-1.1) -- (1.5,-1.35);
+      \node[font=\small\bfseries, text=accent] at (1.5,-2.4) {almost no change};
+    \end{scope}
+    % --- 3. a wall in the way
+    \begin{scope}[shift={(9.8,0)}]
+      \node[ttl] at (1.5,2.0) {a wall in the way};
+      \node[robot] (r) at (0,0.8) {};
+      \foreach \a in {-12,-8,...,12} \draw[cool, thick] (r) -- ++(\a:1.35);
+      \fill[black!70] (1.35,-0.05) rectangle (1.55,1.65);
+      \node[ghost] at (2.6,0.8) {};
+      \node[say] at (1.5,-0.45) {it could not have seen it: the miss says nothing};
+      \node[font=\small\bfseries, text=muted] at (1.5,-2.4) {no change: it holds};
+    \end{scope}
+  \end{tikzpicture}
+
+  \vspace{0.3em}
+  \begin{beamercolorbox}[wd=0.92\linewidth, sep=0.35em, center]{block body alerted}
+    \footnotesize\textbf{\color{accent}The bug:} count the far view's 40 faint beams first, and they look like a clear view: the chair is removed by a glance that could barely see it. Weigh by visibility \emph{last}.
+  \end{beamercolorbox}
+  \lesson{Clear view: a miss counts a lot. Far: a little. Behind a wall: nothing.}
+\end{frame}
+
+\begin{frame}{One tour, four rules: only weighing by visibility removes just the vase}
+  \centering
+  \includegraphics[width=0.7\textwidth]{d4_tour_rules.pdf}\\[0.1em]
+  {\scriptsize\color{muted} the vase was taken away; the others are there (the chair in the next room). Red cross: removed.\par}
+  \lesson{Absence removes an object only where the robot could have seen it.}
+\end{frame}
+
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{absence_tour_start.png}}{media/absence_tour.mp4}};
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}{How fast should a belief forget what it no longer sees?}
+  \centering
+  \vspace{0pt plus 1filll}
+  \includegraphics[width=0.95\textwidth]{d4_forget.pdf}\\[0.4em]
+  {\small Each object sets its rate from its own surprise: views that agree slow it down, a sustained surprise speeds it up.\par}
+  \vspace{0.2em}
+  {\footnotesize\alert{Design only: no agent runs this yet.}\par}
+  \vspace{0pt plus 1filll}
+  \lesson{A fixed rate forgets everything alike; an inferred rate forgets what is likely to have changed.}
+\end{frame}
+
+\begin{frame}[c]
+  \centering
+  {\usebeamerfont{frametitle}\Large An articulated object: the door\par}
+  \vspace{1em}
+  {\large The same $F$, now with a part that moves\par}
+\end{frame}
+
+\begin{frame}{The door as a model: a frame, and a leaf that turns about a hinge}
+  \begin{columns}[c]
+    \begin{column}{0.5\textwidth}
+      \centering
+      \begin{tikzpicture}[>=stealth, scale=1.9]
+        \fill[black!70] (-1.45,0) rectangle (-0.75,0.15);  \fill[black!70] (0.75,0) rectangle (1.3,0.15);
+        \fill[good!60!black] (-0.85,-0.05) rectangle (-0.7,0.2);  \fill[good!60!black] (0.7,-0.05) rectangle (0.85,0.2);
+        \draw[good!60!black, densely dashed] (-0.75,0.075) -- (0.75,0.075);
+        \fill (0,0.075) circle (1.5pt);
+        \node[font=\scriptsize, text=good!50!black, below] at (0,-0.05) {$(x, y, \theta)$};
+        \draw[<->, good!50!black] (-0.75,-0.45) -- node[below, font=\scriptsize] {width $w$} (0.75,-0.45);
+        % hinge and leaf
+        \fill[black] (-0.75,0.075) circle (3pt);
+        \node[font=\scriptsize, left] at (-0.85,-0.15) {hinge};
+        \draw[line width=4pt, color={rgb,255:red,224;green,142;blue,11}] (-0.75,0.075) -- ++(50:1.5);
+        \draw[->, thick, color={rgb,255:red,224;green,142;blue,11}] (-0.2,0.075) arc (0:50:0.55);
+        \node[font=\small, text={rgb,255:red,190;green,110;blue,0}] at (-0.05,0.45) {$\varphi$};
+        \node[font=\scriptsize, text={rgb,255:red,190;green,110;blue,0}, align=left, anchor=west] at (0.25,1.35) {the leaf:\\one angle};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \small
+      \textbf{\color{good!50!black}The frame} sits in the wall: a pose $(x, y, \theta)$, a width $w$ and a height $h$, like a chair's pose and size.\\[0.6em]
+      \textbf{\color[RGB]{190,110,0}The leaf} turns about the hinge: one angle $\varphi$.\\[0.6em]
+      Every LiDAR point is explained by the frame or by the leaf, and its distance to them is a smooth function of $(x, y, \theta, w, h, \varphi)$.
+    \end{column}
+  \end{columns}
+  \lesson{Six numbers, and the door is a model: the hinge turns ``open or closed'' into an angle.}
+\end{frame}
+
+\begin{frame}[fragile]{The door's distance function, in Python}
+\begin{lstlisting}[style=py, basicstyle=\ttfamily\fontsize{7.2}{8.0}\selectfont, aboveskip=0pt, belowskip=0pt]
+def boxes(th):                                          # the door as boxes; th = [c, d, yaw, w, h, phi]
+    c, d, yaw, w, h, phi = th
+    Rw, o = rz(yaw), np.array([c, d, 0.0])              # where the doorway sits in the wall
+    loc = [((-w/2 - SIDE/2, WALL_T/2, TOP/2),   (SIDE/2, WALL_T/2, TOP/2),     I3),  # wall, left
+           (( w/2 + SIDE/2, WALL_T/2, TOP/2),   (SIDE/2, WALL_T/2, TOP/2),     I3),  # wall, right
+           ((0.0, WALL_T/2, (h + TOP)/2),       (w/2, WALL_T/2, (TOP - h)/2), I3)]  # lintel
+    (*@\setlength{\fboxsep}{0.8pt}\colorbox{accent!15}{\texttt{Rl = rz(-phi)}}@*)                                      # the leaf turns by phi ...
+    (*@\setlength{\fboxsep}{0.8pt}\colorbox{accent!15}{\texttt{hinge = np.array([-w/2, 0.0, 0.0])}}@*)                 # ... about the hinge
+    loc.append((hinge + Rl @ np.array([w/2, -LEAF_T/2, h/2]), (w/2, LEAF_T/2, h/2), Rl))
+    return [(Rw @ np.array(cl) + o, np.array(hh), Rw @ R) for cl, hh, R in loc]
+
+def sdf(points, th):                                    # distance to the nearest box: 0 on a surface
+    best = np.full(len(points), np.inf)
+    for cw, h, R in boxes(th):
+        q = np.abs((points - cw) @ R) - h                 # the point in the box's frame
+        best = np.minimum(best, np.linalg.norm(np.maximum(q, 0), axis=1)
+                                + np.minimum(q.max(axis=1), 0))
+    return best
+
+F = 0.5 * pi_o * np.sum(sdf(cloud, th) ** 2) + prior(th)    # the door's F: smooth in all six numbers
+\end{lstlisting}
+  \lesson{Six numbers in ($x, y, \theta, w, h, \varphi$), one distance per point out: the hinge is a rotation by $\varphi$.}
+\end{frame}
+
+\begin{frame}{Because the leaf turns, the door's $F$ has a slope}
+  \centering
+  \includegraphics[width=0.95\textwidth]{d4_door_F.pdf}\\[0.2em]
+  {\small $F(\varphi) = \frac{1}{2\sigma^2}\sum_n d_n(\varphi)^2$ + the prior: smooth in $\varphi$, so the same solver finds the angle, and its curvature gives how sure.\par}
+  \lesson{A hinge makes $F$ differentiable: the angle is fitted, then tracked as the leaf moves.}
+\end{frame}
+
+% =================================================================================================
+\section{Choosing what to do}
+% =================================================================================================
+
+\begin{frame}{Before choosing, the robot imagines each look}
+  \centering
+  \begin{tikzpicture}[>=stealth,
+      robot/.style={circle, fill=black!75, minimum size=0.34cm, inner sep=0},
+      think/.style={draw=muted, densely dashed, rounded corners=6pt, thick, fill=muted!5}]
+    % now
+    \node[robot] (now) at (-1.2,0) {};
+    \node[font=\small\bfseries, below=3pt] at (now.south) {now};
+    % two imagined futures
+    \foreach \y/\d/\w/\ttl/\res/\c/\bw in {1.45/1.0/0.16/{imagine: look from 1\,m}/{a sharp reading: it would become sure}/good/0.18,
+                                           -1.45/2.2/0.32/{imagine: look from 2\,m}/{a blurry reading: it would stay unsure}/accent/0.62} {
+      \begin{scope}[shift={(0.6,\y)}]
+        \draw[think] (0,-1.15) rectangle (8.6,1.05);
+        \node[font=\small\bfseries, anchor=north west] at (0.15,0.98) {\ttl};
+        % wall and robot
+        \draw[line width=3pt] (3.2,-0.95) -- (3.2,0.4);
+        \node[robot, fill=black!35] (g) at ({3.2-\d},-0.15) {};
+        \draw[muted, densely dashed] (g) -- (3.2,-0.15);
+        % predicted reading on the wall
+        \fill[\c!30, draw=\c!80!black, thick, domain={-2.5*\w}:{2.5*\w}, samples=40, shift={(3.25,-0.15)}, rotate=-90]
+          plot (\x, {0.08/\w*exp(-0.5*(\x/\w)^2)}) -- cycle;
+        % belief after
+        \node[font=\footnotesize, anchor=west] at (4.3,0.35) {the belief after it:};
+        \fill[cool!35, draw=cool, thick] ({6.6-\bw},-0.3) rectangle ({6.6+\bw},-0.05);
+        \draw[muted] (5.0,-0.3) -- (8.2,-0.3);
+        \node[font=\footnotesize, text=\c!70!black, anchor=west] at (4.3,-0.75) {\res};
+      \end{scope}
+      \draw[->, thick, muted] (now) -- (0.55,\y);
+    }
+  \end{tikzpicture}
+
+  \vspace{0.4em}
+  {\small Each future is scored \emph{before} it is lived: $G$, the free energy the robot expects.\par}
+  \lesson{To choose, the robot imagines what each action would show it, and scores it.}
+\end{frame}
+
+\begin{frame}[plain,noframenumbering]
+  \begin{tikzpicture}[remember picture, overlay]
+    \node[inner sep=0pt, at=(current page.center)] {\movie[width=\paperwidth, height=\paperheight, showcontrols=false]{\includegraphics[width=\paperwidth]{lookahead_start.png}}{media/lookahead.mp4}};
+  \end{tikzpicture}
+\end{frame}
+
+\begin{frame}{$G$ adds two prices: what a look would teach, and how far it leaves the goal}
+  \centering
+  \includegraphics[width=0.62\textwidth]{d4_g_two_looks.pdf}\\[0.2em]
+  {\small $G \;=\; \textcolor{good!60!black}{-\,\text{what it would teach}} \;+\; \textcolor{accent}{\text{how far its reading leaves the goal}}$\par}
+  {\scriptsize\color{muted} the wall of the previous frame; the goal: be 1\,m from it\par}
+  \lesson{The look from 1\,m teaches more and keeps the goal: lower $G$, chosen.}
+\end{frame}
+
+
+
+\begin{frame}{How the chair prices a look, in nats}
+  \centering
+  \includegraphics[width=0.72\textwidth]{d4_chair_nats.pdf}\\[0.1em]
+  {\small offer $=\ \textcolor{accent}{P(\text{seen})}\ \times\ \tfrac12\ln\dfrac{\text{area of the belief now}}{\text{area of the belief after the look}}$\par}
+  {\scriptsize\color{muted} the sensor reads range well and bearing badly: from far, the look pins the chair only along the line of sight; illustrative sensor noise\par}
+  \lesson{The chair prices each look with its own belief: what it would learn, times the chance of seeing it.}
+\end{frame}
+
+\begin{frame}{The controller ranks the offers by $G$, every cycle}
+  \centering
+  \includegraphics[width=0.68\textwidth]{d4_g_offers.pdf}\\[0.2em]
+  {\small each object prices its look; the controller adds the trip; the lowest $G$ is taken.\\
+  Already busy with another offer? A challenger must win by a \textbf{switching margin}, 0.5\,nats.\par}
+  \lesson{One comparison every cycle, priced in nats.}
+\end{frame}
+
+\begin{frame}{The robot keeps choosing the future with the lowest $G$}
+  \centering
+  \movie[width=0.74\linewidth, height=0.416\linewidth, showcontrols=false]{\includegraphics[width=0.74\linewidth]{efe_paths_poster.png}}{media/efe_paths.mp4}\par
+  \vspace{0.2em}
+  {\footnotesize\color{black!70} Every half metre: 11 imagined paths, each scored $G = -I + \lambda d$.\; $I$: what its looks would teach about the chair;\; $d$: its end's distance to the door.\par}
+  \ask{Why does the robot stop detouring towards the chair half-way?}{Its looks made the chair sharp: every path now teaches little ($I\approx 0$), so the goal decides.}
+\end{frame}
+
+\section{Close}
+
+\begin{frame}{Lab 4: the chair's life, its footing, its offers}
+  \centering
+  \begin{tikzpicture}[tile/.style={draw=muted!60, rounded corners=3pt, minimum width=3.0cm, minimum height=4.0cm, fill=muted!5},
+      ttl/.style={font=\bfseries\small, anchor=north west, align=left},
+      job/.style={font=\footnotesize, align=left, text width=2.75cm, anchor=north west},
+      chk/.style={font=\footnotesize, anchor=south west, align=left, text={rgb,255:red,224;green,142;blue,11}, text width=2.75cm}]
+    \foreach \x/\n/\t/\ex/\j/\c in {
+      0/1/birth/{Exercise 1}/{$\Delta F$ of one more object, detection by detection}/{sharp views: born after 2; reflections: never},
+      3.25/2/absence/{Exercises 3--4}/{a miss counts only where the object would have been seen}/{only the vase is removed; a miss counter removes 5},
+      6.5/4/the pose/{Exercise 7}/{the residual of each return; drive the route}/{error 1.7\,mm, 0.8\,mm, $0.04^\circ$},
+      9.75/8/where to look/{Exercises 11, 13}/{$\Delta H$ of each view; travel priced in nats}/{``far west'': 0.95\,nats, the best view}} {
+      \node[tile] (t\n) at (\x,0) {};
+      \node[ttl] at (t\n.north west) {\n\; \t\\[-1pt]{\mdseries\scriptsize \ex}};
+      \node[job] at ($(t\n.north west)+(0.13,-0.95)$) {\j};
+      \node[chk] at ($(t\n.south west)+(0.13,0.1)$) {\c};
+    }
+  \end{tikzpicture}\\[0.5em]
+  {\small first: Warm-ups A--C (a detection in nats, log-odds, what one look teaches)\par}
+  {\small at home: 2, 5--6, 8, 12, 14, 15--17;\; optional: 9, 10;\; final activity: 18--22, the room's shape\par}
+  \vfill
+  \lesson{\texttt{labs/day4.ipynb}: one or two lines per exercise; \texttt{check} prints \checkmark{} when it is right.}
+\end{frame}
+
+\begin{frame}{Tomorrow: the representation is built; now we add language}
+  \begin{columns}[c]
+    \begin{column}{0.55\textwidth}
+      Today the robot located itself, and the chair was born, located, forgotten and offered, all by lowering $F$.
+      Tomorrow a person talks about what is on the graph.
+      \begin{itemize}
+        \item a vision-language model reads the camera: it describes, the beliefs measure;
+        \item the language agent: a language model that may only read beliefs and propose plans;
+        \item real queries and commands; then, what language models bring to robots.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.42\textwidth}
+      \begin{block}{Reading for Day 5}\small
+        \begin{itemize}
+          \item \emph{The Vygotskian Machine} (draft), \S3;
+          \item the mission language:\\ \texttt{\scriptsize language\_agent/etc/skills/missions.md}.
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+  \lesson{Language will read and change the same beliefs we built this week.}
+\end{frame}
+
+\appendix
+
+\begin{frame}{Backup: A fixed amount of doubt per frame forgets at one rate}
+  \begin{columns}[c]
+    \begin{column}{0.47\textwidth}
+      \includegraphics[width=\textwidth]{d3_constq.pdf}\\
+      {\scriptsize $\sigma_w$: the table's position spread; $\Sigma_0$: its variance when last seen, $(3\,\text{cm})^2$; $Q = (5\,\text{mm})^2$ added per frame; $n$: frames without points\par}
+    \end{column}
+    \begin{column}{0.5\textwidth}
+      \small
+      In the version measured here, every frame, seen or not, added a fixed amount of doubt $Q$.
+      \begin{itemize}
+        \item A table known to 3 cm loses half its precision in \textbf{3.6 s}.
+        \item It is back at the prior after about \textbf{5.9 minutes}, whether it was tracked for
+              thirty seconds or for three hours.
+      \end{itemize}
+      \begin{measured}{a real table, 1320 blind cycles}
+        Predicted error 0.184 m; logged 0.170 m. The next sparse mask re-cut the table.
+      \end{measured}
+    \end{column}
+  \end{columns}
+  \lesson{A constant process noise forgets at one rate, whatever the robot has learnt.}
+\end{frame}
+
+\begin{frame}{Backup: Forgetting becomes a rate the chair infers from its surprise}
+  \centering
+  \begin{tikzpicture}[needle/.style={-{Stealth[length=2.5mm]}, very thick, color=accent}]
+    \foreach \x/\ang/\ttl/\txt in {0/150/{views keep agreeing}/{it forgets more slowly,\\precision accumulates}, 6.7/35/{a sustained surprise}/{it forgets faster\\and adapts}} {
+      \begin{scope}[shift={(\x,0)}]
+        \draw[muted, line width=5pt] (180:1.25) arc (180:0:1.25);
+        \draw[needle] (0,0) -- (\ang:1.1);
+        \fill[black!60] (0,0) circle (3pt);
+        \node[lab] at (-1.55,-0.15) {slow};
+        \node[lab] at (1.55,-0.15) {fast};
+        \node[font=\footnotesize\bfseries, above] at (0,1.45) {\ttl};
+        \node[lab, align=center, below] at (0,-0.35) {\txt};
+      \end{scope}
+    }
+  \end{tikzpicture}
+
+  \vspace{0.7em}
+  \small Each object sets its own rate, from how surprised it has been against how surprised it
+  expected to be. One extreme frame moves it only a bounded amount.\\[0.4em]
+  \alert{Design only: no agent runs this yet.}
+  \lesson{Each object infers how fast to forget from its own surprise.}
+\end{frame}
+
+\begin{frame}{Backup: Example 2 in simulation: one chair is born, sharpened, removed and recalled}
+  \centering
+  \vspace{0pt plus 1filll}
+  \begin{tikzpicture}[chcap/.style={font=\footnotesize, align=center, text width=5.6cm, anchor=north}]
+    \node[inner sep=0] (g) at (0,0)   {\includegraphics[width=5.7cm]{figures/d3_chair_geometry.png}};
+    \node[inner sep=0] (l) at (6.0,0) {\includegraphics[width=5.7cm]{figures/d3_chair_lifecycle.png}};
+    \node[chcap] at ([yshift=-2pt]g.south) {\textbf{born and sharpened}: $\sigma$ 14\,cm at birth, 5\,cm after 105\,s of looking; + is the true position};
+    \node[chcap] at ([yshift=-2pt]l.south) {\textbf{removed, moved, recalled}: the memory offers the old place; a new belief is born at the new one};
+  \end{tikzpicture}
+
+  \vspace{0.4em}
+  {\scriptsize\color{black!60} one chair in a Webots tour (run g1x\_c3b\_on\_r1); times in seconds from the start; shaded bands: door crossings\par}
+  \vspace{0pt plus 1filll}
+  \lesson{One chair's belief: born, sharpened, removed on leaving, recalled on return.}
+\end{frame}
+
+\begin{frame}{Backup: The same chair offers a look, and the robot takes it}
+  \begin{columns}[c]
+    \begin{column}{0.58\textwidth}
+      \centering
+      \includegraphics[width=\textwidth]{figures/d3_chair_function.png}
+    \end{column}
+    \begin{column}{0.4\textwidth}
+      \small
+      The chair publishes an offer on the graph: ``come and look at me'', priced at what the look would teach, 5\,nats.\\[0.6em]
+      The controller takes it and drives to the viewpoint; it arrives at $t = 237$\,s, within 1\,cm of the goal.\\[0.6em]
+      {\footnotesize\color{black!60} grey: the robot's path; dashed: its line of sight to the chair\par}
+    \end{column}
+  \end{columns}
+  \lesson{The chair's own belief prices the look that will sharpen it.}
+\end{frame}
+
+
+\begin{frame}{Backup: Perception moves the belief, action moves the robot: both lower $F$}
+  \centering
+  $F = \underbrace{\tfrac12\,\textcolor{good!70!black}{\tfrac{1}{0.2^2}}\,(o-\mu)^2}_{\text{\scriptsize we write: the sensor's noise, 0.2\,m}}
+     + \underbrace{\tfrac12\,\textcolor{cool!80!black}{\tfrac{1}{0.5^2}}\,(\mu-1)^2}_{\text{\scriptsize we write: the goal, 1\,m from the wall, }\pm0.5\,\text{m}} + \text{const}$\\[0.1em]
+  {\scriptsize $o$: the distance the robot reads; $\mu$: the distance it believes; $a$: its speed.}\\[-0.3em]
+  \scalebox{0.88}{\begin{tikzpicture}[arr/.style={-{Stealth[length=2.5mm]}, very thick, black!60},
+                      fv/.style={font=\small, text=accent, anchor=west}]
+    \node[font=\small\bfseries, anchor=west, text=accent] at (-0.3,1.35) {Perception: the belief moves};
+    \robotscene{0}{0}{1.5}{1.0}{$\mu = 1.0$\,m}{$o = 1.5$\,m}
+    \node[fv] at (2.5,-0.75) {$F = 3.1$};
+    \draw[arr] (4.15,0.25) -- (4.85,0.25);
+    \robotscene{5.3}{0}{1.5}{1.43}{\textcolor{accent}{$\mu = 1.43$\,m}}{$o = 1.5$\,m}
+    \node[fv] at (8.4,-0.75) {$F = 0.43$ = surprise};
+    \node[anchor=west] at (10.2,-0.2) {$\textcolor{accent}{\dot\mu} = -\dfrac{\partial F}{\partial\mu}$};
+    \node[font=\small\bfseries, anchor=west, text=good!70!black] at (-0.3,-1.5) {Action: the robot drives};
+    \robotscene{0}{-2.65}{1.5}{1.0}{$\mu = 1.0$\,m}{$o = 1.5$\,m}
+    \node[fv] at (2.5,-3.4) {$F = 3.1$};
+    \draw[arr] (4.15,-2.4) -- (4.85,-2.4);
+    \robotscene{5.3}{-2.65}{1.0}{1.0}{$\mu = 1.0$\,m}{\textcolor{good!70!black}{$o = 1.0$\,m}}
+    \node[fv] at (8.4,-3.4) {$F = 0$ = surprise};
+    \node[anchor=west] at (10.2,-2.85) {$\textcolor{good!70!black}{\dot a} = -\dfrac{\partial F}{\partial o}\,\dfrac{\partial o}{\partial a}$};
+  \end{tikzpicture}}
+  \lesson{Perception lowers $F$ to the surprise, 0.43; driving 0.5\,m lowers the surprise itself, to 0.}
+\end{frame}
+
+\begin{frame}{Backup: The numbers 3.1, 0.43 and 0 come from two precisions, 25 and 4}
+  \centering
+  {\small\textbf{we write} the prior (the goal) \textcolor{cool!80!black}{$p(s) = \N(1.0,\, 0.5^2)$} and the likelihood \textcolor{good!70!black}{$p(o\given s) = \N(o;\, s,\, 0.2^2)$}\par}
+  {\footnotesize $s$: distance to the wall\par}\vspace{0.2em}
+  \[
+    F = \underbrace{\tfrac12\,\textcolor{good!70!black}{25}\,(o-\mu)^2}_{\text{reading vs belief}}
+      + \underbrace{\tfrac12\,\textcolor{cool!80!black}{4}\,(\mu-1)^2}_{\text{belief vs goal}} + \dots
+    \qquad 25 = \tfrac{1}{0.2^2},\; 4 = \tfrac{1}{0.5^2}
+  \]
+  \small
+  \renewcommand{\arraystretch}{1.25}
+  \begin{tabular}{@{}l l l@{}}
+    \toprule
+    start & $o = 1.5$, $\mu = 1.0$ & $F = \tfrac12\cdot25\cdot0.5^2 = 3.1$ \\
+    \textcolor{accent}{perception}: $\partial F/\partial\mu = 0$ & $\mu = \dfrac{25\cdot1.5 + 4\cdot1}{25+4} = 1.43$ & $F = \tfrac12\cdot25\cdot0.07^2 + \tfrac12\cdot4\cdot0.43^2 = 0.43$ \\
+    \textcolor{good!70!black}{action}: drive 0.5\,m & $o = 1.0$, $\mu = 1.0$ & $F = 0$ \\
+    \bottomrule
+  \end{tabular}\\[0.3em]
+  {\footnotesize $F$ up to constants. Surprise: $-\ln p(o) = \tfrac12\cdot\tfrac{(1.5-1)^2}{0.2^2+0.5^2} = 0.43$, with $p(o) = \N(o;\,1,\,0.2^2{+}0.5^2)$.\par}
+  \lesson{Perception brings $F$ down to the surprise; only action, by changing $o$, lowers the surprise.}
+\end{frame}
+
+\begin{frame}{Backup: $F$ has two handles: the belief and the reading}
+  \centering
+  $F[q,o] \;=\; \underbrace{\textcolor{accent}{\KL{q(s)}{p(s\given o)}}}_{\text{how wrong the belief is}}
+   \;+\; \underbrace{\textcolor{black!60}{-\ln p(o)}}_{\text{surprise}}
+$\\[1.2em]
+  \begin{tikzpicture}[x=1.45cm, y=1cm, lab/.style={font=\small, anchor=east}, nt/.style={font=\footnotesize, anchor=west}]
+    % lengths in nats: prior N(1, 0.5^2), o = 1.5 m, mu = 1.0 m
+    \node[lab] at (-0.15,0) {start};
+    \fill[accent!45] (0,-0.25) rectangle (2.67,0.25);
+    \fill[black!30] (2.67,-0.25) rectangle (3.1,0.25);
+    \node[font=\scriptsize, text=accent!80!black] at (1.33,0) {how wrong: 2.69};
+    \node[font=\scriptsize, anchor=south] at (2.9,0.25) {surprise: 0.43};
+    \node[nt] at (3.2,0) {$F = 3.1$};
+    \node[lab, text=accent] at (-0.15,-1.1) {\textbf{perception}: change $q$};
+    \draw[accent!60, densely dashed] (0,-1.35) rectangle (2.67,-0.85);
+    \node[font=\scriptsize, text=accent!70] at (1.33,-1.1) {removed};
+    \fill[black!30] (2.67,-1.35) rectangle (3.1,-0.85);
+    \node[nt] at (3.2,-1.1) {$F = 0.43$: surprise only};
+    \node[lab, text=good!70!black] at (-0.15,-2.2) {\textbf{action}: drive, so $o$ changes};
+    \draw[accent!60, densely dashed] (0,-2.45) rectangle (2.67,-1.95);
+    \draw[black!50, densely dashed] (2.67,-2.45) rectangle (3.1,-1.95);
+    \node[font=\scriptsize, text=muted] at (1.55,-2.2) {both removed};
+    \node[nt] at (3.2,-2.2) {$F = 0$: reading as expected};
+  \end{tikzpicture}\\[1.0em]
+  {\footnotesize $q$: the belief;\; $o$: the reading;\; $a$: the action, which moves the sensor and so changes the next
+  reading. Bar lengths in nats: prior $\N(1, 0.5^2)$, reading 1.5\,m.\par}
+  \vfill
+  \lesson{Perception lowers $F$ by changing the belief; action lowers it by changing the reading.}
+\end{frame}
+
+\begin{frame}{Backup: Put the goal in the prior: the robot drives until it comes true}
+  \begin{columns}[c]
+    \begin{column}{0.48\textwidth}
+      \small
+      $F = \tfrac12\,\textcolor{good!70!black}{25}\,(o-\mu)^2 + \tfrac12\,\textcolor{cool!80!black}{4}\,(\mu-1)^2 + \text{const}$\\[0.8em]
+      \begin{tikzpicture}
+        \node[draw=accent, thick, rounded corners, fill=accent!6, align=left, font=\small, inner sep=5pt] {%
+          \textbf{the robot, every 0.1\,s}\\[0.2em]
+          1. read $o$\\[0.2em]
+          2. \textcolor{accent}{perception}: move $\mu$ downhill on $F$\\[0.2em]
+          3. \textcolor{good!70!black}{action}: change the speed $a$ downhill on $F$\\
+          \hspace*{1.2em}{\footnotesize driving at $a$ for 0.1\,s changes the}\\
+          \hspace*{1.2em}{\footnotesize next reading by $a\cdot 0.1$\,s: $\partial o/\partial a = 0.1$\,s}};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.52\textwidth}
+      \centering
+      \includegraphics[width=0.92\textwidth]{d1_ai_loop.pdf}
+    \end{column}
+  \end{columns}
+  {\scriptsize\color{black!70} the figure starts 2.6\,m from the wall; the goal is 1\,m\par}
+  \lesson{The prior keeps $\mu$ a little nearer 1\,m than $o$; driving closes the gap until both reach 1\,m.}
+\end{frame}
+
+
+\begin{frame}{Backup: A chair offers two things: a look, and an approach}
+  \begin{columns}[c]
+    \begin{column}{0.44\textwidth}
+      \centering
+      \begin{tikzpicture}[x=1cm, y=1cm]
+        \fill[cool!15, draw=cool, very thick] (-0.6,-0.55) rectangle (0.6,0.55);
+        \fill[cool, draw=cool] (-0.6,0.45) rectangle (0.6,0.6);
+        \node[lab] at (0,0) {chair};
+        \foreach \a/\n in {0/right, 90/back, 180/left}
+          {\draw[densely dashed, muted] (\a:0.65) -- (\a:1.55); \fill[muted] (\a:1.55) circle (2.5pt);
+           \node[lab, text=muted] at (\a:1.9) {\n};}
+        \fill[accent!20, draw=accent, thick] (0,-1.6) -- (-0.45,-0.6) -- (0.45,-0.6) -- cycle;
+        \fill[accent] (0,-1.6) circle (2.5pt);
+        \node[lab, text=accent, anchor=west, align=left] at (0.2,-1.75) {front: the best face\\to look from};
+        \draw[accent, very thick, -{Stealth}] (-2.0,-2.3) -- (-0.15,-1.7);
+        \fill[accent!50, draw=black] (-2.1,-2.35) circle (5pt);
+        \node[lab] at (-2.1,-2.75) {robot};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.53\textwidth}
+      \small
+      \textbf{Look} (epistemic): the face from which a view would shrink the chair's covariance most,
+      worth $P(\text{detect}\given\mathbf v)\,\Delta H$ nats. A face the detector cannot see from is worth
+      almost nothing.\\[0.5em]
+      \textbf{Approach} (pragmatic): front, left, back or right; the front (the seat side) first, once the
+      heading is known. It counts only when a person or a mission asks for this chair.\\[0.5em]
+      {\footnotesize Both are graph nodes, children of the chair. $\mathbf v$: where the robot would stand;
+      $\Delta H$: the entropy the look would remove.\par}
+    \end{column}
+  \end{columns}
+  \lesson{The chair prices what a look would teach it; where to drive is the controller's choice.}
+\end{frame}
+
+\begin{frame}{Backup: The controller picks the offer with the lowest $G$, every cycle}
+  \[
+    a^\star = \argmin_a\big[-\Delta H(a) + \text{pragmatic}(a) + \lambda\cdot\mathrm{dist}(a)\big],
+    \qquad \lambda = 0.2\ \text{nats/m}
+  \]
+  \begin{columns}[c]
+    \begin{column}{0.56\textwidth}
+      \centering
+      \begin{tikzpicture}[x=3.0cm, y=0.95cm, lab/.style={font=\scriptsize}]
+        \draw[muted] (0,-0.3) -- (0,2.1);
+        \foreach \y/\n/\g/\c in {1.5/table long face/0.8/0.6, 0.3/room's wall/0.3/0.2} {
+          \fill[good!40] (0,\y) rectangle (-\g,\y+0.5);
+          \fill[accent!45] (0,\y) rectangle (\c,\y+0.5);
+          \node[lab, above] at (-0.4,\y+0.5) {\n};
+          \node[lab] at (-\g/2,\y+0.25) {gain $\g$};
+        }
+        \node[lab, right] at (0.6,1.75) {3 m: cost 0.6};
+        \node[lab, right] at (0.2,0.55) {1 m: cost 0.2};
+        \node[lab, align=center] at (0,-0.75) {$G_{\text{table}} = -0.2$ \quad beats \quad $G_{\text{wall}} = -0.1$};
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.4\textwidth}
+      \small
+      Illustrative gains.\\[0.3em]
+      Already driving to the wall? The table must win by a \textbf{switching margin},
+      $0.5$ nats. Here it wins by only 0.1, so the robot keeps the wall.
+      \begin{itemize}
+        \item It is inside $G$, not a gate on it.
+        \item The offer in hand is re-scored with the rest.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \lesson{One comparison every cycle, priced in nats; not yet shown to beat a hand-tuned heuristic.}
+\end{frame}
+
+\begin{frame}{Backup: What is not established: the derived objective has not beaten the heuristic}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \begin{measured}{derived objective against a heuristic}
+        \small
+        The explorer written in nats, no free weights, against the hand-tuned scorer, over a
+        population of simulated rooms: \textbf{indistinguishable in the mean}. It made a majority of
+        rooms slightly worse and rescued a few outright failures.
+      \end{measured}
+      \small
+      The explorer running now scores unseen floor per metre: a coverage rule.
+    \end{column}
+    \begin{column}{0.46\textwidth}
+      \small
+      \textbf{Still design, not mechanism:}
+      \begin{itemize}
+        \item the horizon is one affordance deep: the next look, not the best order;
+        \item the pragmatic channel is thin;
+        \item an offer completes on a detection, not on reaching $\Sigma^\ast$.
+      \end{itemize}
+      \alert{The case for the derived form rests on its having no free parameters, not on performance.}
+    \end{column}
+  \end{columns}
+  \lesson{The derived objective has no free weights; it has not yet beaten the heuristic.}
+\end{frame}
+
+\begin{frame}{Backup: The full loss, written out}
+  \centering
+  \vspace{0pt plus 1filll}
+  {\small
+  $F = \underbrace{\textstyle\sum_n \rho\big(d_n(X_4)\big)}_{\text{walls}}
+   + \underbrace{\textstyle\sum_{k,j} \rho\big(\lVert \hat z_{kj} - c_j(X_k)\rVert_{\Lambda_{kj}}\big)}_{\text{corners, all 5 poses}}
+   + \underbrace{\textstyle\sum_k \lVert X_k - f(X_{k-1}, u_k)\rVert^2_{Q_k^{-1}}}_{\text{wheels}}
+   + \underbrace{\lVert X_0 - \mu_b\rVert^2_{\Lambda_b}}_{\text{prior}}$\par}
+  \vspace{1em}
+  {\footnotesize
+  \renewcommand{\arraystretch}{1.3}
+  \begin{tabular}{@{}r@{\quad}l@{}}
+    $d_n(X_4)$ & distance from return $n$ of the newest scan, placed at $X_4$, to the nearest wall \\
+    $\hat z_{kj}$ & corner $j$ measured from $X_k$: two wall lines fitted near it and intersected \\
+    $c_j(X_k)$ & where room corner $j$ should appear from $X_k$ \\
+    $\Lambda_{kj}$ & the corner's precision: high across each wall, low along it \\
+    $f(X_{k-1}, u_k)$, $Q_k$ & the pose the wheels predict, and its noise \\
+    $\mu_b$, $\Lambda_b$ & the prior left by the dropped poses (their scans and wheel links, marginalised) \\
+    $\rho$ & Huber: quadratic near zero, linear beyond $\delta$, so a chair or a person costs a bounded amount \\
+  \end{tabular}\par}
+  \vspace{0pt plus 1filll}
+  \lesson{The localiser lowers one sum: walls now, corners over the window, wheels between poses, and a prior.}
+\end{frame}
+
+\begin{frame}{Backup: An agent writes two things}
   \begin{columns}[c]
     \begin{column}{0.6\textwidth}
       \centering
       \begin{tikzpicture}[lay/.style={draw=white, very thick, align=center, font=\scriptsize, minimum width=5.8cm, minimum height=0.56cm}]
         \node[lay, fill=accent!35, font=\footnotesize\bfseries] at (0,3.1) {how wrong am I, and which way to move};
-        \node[lay, fill=cool!30] at (0,2.5) {\texttt{ai\_belief}: Gauss--Newton, offset marginalised, covariance};
+        \node[lay, fill=cool!30] at (0,2.5) {\texttt{ai\_belief}: the minimum of $F$, offset marginalised, covariance};
         \node[lay, fill=cool!22] at (0,1.94) {\texttt{instance\_tracker}: match, create, remove};
         \node[lay, fill=cool!16] at (0,1.38) {\texttt{existence\_belief}: log-odds};
         \node[lay, fill=cool!12] at (0,0.82) {\texttt{occlusion}: line of sight, walls included};
@@ -95,7 +1127,7 @@
   \end{columns}
 \end{frame}
 
-\begin{frame}{Each publishes what only it can compute}
+\begin{frame}{Backup: Each publishes what only it can compute}
   \centering
   \begin{tikzpicture}[box/.style={draw=cool, thick, rounded corners=3pt, fill=cool!10, align=center, font=\footnotesize, minimum width=2.5cm, minimum height=0.8cm},
                       use/.style={draw=muted, thick, rounded corners=3pt, fill=muted!10, align=center, font=\footnotesize, minimum width=2.5cm, minimum height=0.8cm},
@@ -119,7 +1151,7 @@
   \small Nobody asks anybody. Everything an agent knows about another's work is on the graph.
 \end{frame}
 
-\begin{frame}{Every agent answers to a common contract}
+\begin{frame}{Backup: Every agent answers to a common contract}
   \begin{columns}[c]
     \begin{column}{0.54\textwidth}
       \centering
@@ -143,43 +1175,7 @@
   \end{columns}
 \end{frame}
 
-% =================================================================================================
-\section{The room, and the robot in it}
-% =================================================================================================
-
-
-\begin{frame}{The world: three rooms the robot has never seen}
-  \begin{columns}[c]
-    \begin{column}{0.55\textwidth}
-      \centering
-      \IfFileExists{figures/three_rooms_webots.png}{%
-        \begin{tikzpicture}
-          \node[anchor=south west, inner sep=0] (img) {\includegraphics[width=\textwidth]{figures/three_rooms_webots.png}};
-          \begin{scope}[x={(img.south east)}, y={(img.north west)}]
-            \draw[accent, very thick] (0.317,0.534) circle (0.045);
-            \draw[accent, thick] (0.29,0.58) -- (0.18,0.93) node[above, lab, text=accent, fill=white, inner sep=1.5pt] {the robot};
-          \end{scope}
-        \end{tikzpicture}}{%
-        \begin{tikzpicture}
-          \draw[muted, thick, dashed, rounded corners=4pt, fill=muted!8] (0,0) rectangle (7.2,4.6);
-          \node[font=\small, text=muted, align=center] at (3.6,2.3) {Webots capture of the three rooms\\(to come: \texttt{figures/three\_rooms\_webots.png})};
-        \end{tikzpicture}}\\[0.2em]
-      {\scriptsize\color{muted} the simulated apartment (Webots): three rooms, furniture, doors}
-    \end{column}
-    \begin{column}{0.42\textwidth}
-      \small
-      At the start the robot knows nothing about this place: no walls, no furniture, no doors.\\[0.6em]
-      CORTEX gives it an \alert{intrinsic drive}: build a model of the environment, one room at a
-      time, as close to the real one as it can.\\[0.6em]
-      ``As close as it can'' has a measure, the free energy: how badly the model explains the
-      evidence, plus the price of the model's own detail.\\[0.6em]
-      \footnotesize Today: the room, the robot's place in it, one object inside it (a chair), and a
-      glance at the doors between rooms.
-    \end{column}
-  \end{columns}
-\end{frame}
-
-\begin{frame}{The room as a probability model: the chain rule, then what we cross out}
+\begin{frame}{Backup: The room as a model: the chain rule, then crossing out}
   \centering
   {\footnotesize\makebox[\linewidth][c]{%
   \begin{tabular}{@{}l@{\ \ }l@{\qquad}l@{\ \ }l@{}}
@@ -208,7 +1204,7 @@
   \lesson{The chain rule is exact; the model is what we choose to cross out.}
 \end{frame}
 
-\begin{frame}{Estimating a room: the whole procedure}
+\begin{frame}{Backup: Estimating a room: the whole procedure}
   \centering
   \begin{tikzpicture}[st/.style={bx, minimum width=2.15cm, minimum height=1.05cm},
                       fr/.style={font=\scriptsize\bfseries, text=accent}]
@@ -238,7 +1234,7 @@
   the pose, and the pulled pose would confirm the wrong wall.
 \end{frame}
 
-\begin{frame}{Step 5: which outline becomes the room? Bayes, on the structure}
+\begin{frame}{Backup: Step 5: which outline becomes the room? Bayes, on the structure}
   \centering
   \begin{tikzpicture}[x=0.245cm, y=0.245cm,
       hit/.style={fill=black!55},
@@ -283,67 +1279,7 @@
   \textbf{nat}: the unit of $-\ln p$. A difference of $k$ nats is odds of $e^k$ to 1 (5.8 nats $\approx$ 333 to 1).\par}
 \end{frame}
 
-\begin{frame}{The room supplies the likelihood: a distance field}
-  \centering
-  \begin{tikzpicture}[mstep/.style={->, very thick, draw=muted, shorten <=3pt, shorten >=3pt}]
-    \node[inner sep=0] (a) at (0,0)   {\includegraphics[width=4.2cm]{figures/d3_sdf_a.pdf}};
-    \node[inner sep=0] (b) at (6.2,0) {\includegraphics[width=4.2cm]{figures/d3_sdf_b.pdf}};
-    \draw[mstep] (a.east) -- node[above, lab] {place a scan} (b.west);
-    \node[lab, anchor=north, align=center, text width=4.8cm] at ([yshift=-3pt]a.south)
-      {\textbf{1. Once per room}: at every point $p$, $d(p)$ = distance to the nearest wall
-       (white lines: 25, 50, 75 cm)};
-    \node[lab, anchor=north, align=center, text width=4.8cm] at ([yshift=-3pt]b.south)
-      {\textbf{2. Every scan}: put its returns where pose $X$ says; each one reads
-       $d_n(X)=d(\text{return } n \text{ placed at } X)$};
-  \end{tikzpicture}\\[0.2em]
-  \raggedright\small
-  \begin{itemize}
-    \item $d_n(X)$ \alert{is} the prediction error: a return should sit on a wall, $d=0$.
-          No expected scan is ever drawn.
-    \item The slope of $d$ (red arrows) says which way to move each return: it gives the gradient for free.
-  \end{itemize}
-  {\footnotesize The code calls it \texttt{sdf}, \emph{signed distance function}; on a polygon it is unsigned, just the distance.\par}
-\end{frame}
-
-\begin{frame}{Localising: Kalman's structure, but optimised}
-  \small
-  With a Gaussian prior and a linear sensor, minimising $F$ (Day 2) gives exactly the Kalman update.
-  Localising has the same two parts:
-  \[
-    F(X) \;=\; \underbrace{\tfrac12\,(X-\bar X)^{\!\top}\bar P^{-1}(X-\bar X)}_{\text{predict: where the wheels say}}
-    \;+\; \underbrace{\tfrac{1}{2\sigma^2}\textstyle\sum_n d_n(X)^2}_{\text{update: every return onto its wall}}
-  \]
-  \vspace{-0.8em}
-  {\footnotesize\makebox[\linewidth][c]{%
-  \begin{tabular}{@{}l@{\ \ }l@{\qquad}l@{\ \ }l@{}}
-    $X$ & the pose: $x$, $y$, heading & $d_n(X)$ & distance from return $n$, placed at $X$, to its wall\\
-    $\bar X,\ \bar P$ & pose predicted by odometry, its covariance & $\sigma$ & noise of one such distance
-  \end{tabular}}\par}
-  \vspace{0.5em}
-  \vspace{0.5em}
-  \begin{columns}[T]
-    \begin{column}{0.47\textwidth}
-      \textbf{Kalman (extended)}: linearise $d_n$ once, at $\bar X$, and take one step.\\[0.3em]
-      \footnotesize That single Gauss--Newton step from $\bar X$ \emph{is} the EKF update: the same
-      gain, the same covariance.
-    \end{column}
-    \begin{column}{0.49\textwidth}
-      \textbf{Here}: keep stepping, re-linearising at each new pose, until $F$ stops falling. It
-      matters when the heading is off: a wall distance turns with it.\\[0.3em]
-      \footnotesize Covariance $P=\Hess^{-1}$, with $\Hess=\bar P^{-1}+J^{\top}J/\sigma^2$ the
-      curvature of $F$ at its minimum and $J$ how each $d_n$ changes with the pose: Day 2's Laplace.
-    \end{column}
-  \end{columns}
-  \vspace{0.6em}
-  \centering\alert{Prior from motion, likelihood from the sensor: optimised, not linearised once.}
-\end{frame}
-
-% =================================================================================================
-\section{The chair: where it is}
-% =================================================================================================
-
-
-\begin{frame}{What an object agent sees: a mask}
+\begin{frame}{Backup: What an object agent sees: a mask}
   \centering
   \begin{tikzpicture}[mimg/.style={inner sep=0, draw=muted!60},
                       mstep/.style={->, very thick, draw=muted, shorten <=3pt, shorten >=3pt},
@@ -371,32 +1307,7 @@
   one. What instance $i$ was handed is its data $\bar Z_i$, and \alert{the handing is one best guess} (two frames on).
 \end{frame}
 
-\begin{frame}{The chair: the same free energy}
-  \small
-  \setlength{\abovedisplayskip}{4pt}\setlength{\belowdisplayskip}{4pt}
-  Now the robot's pose is known, from the localiser, and the chair's is not. Bayes as for the room: posterior $\propto$ prior $\times$ likelihood, and $F$ is its $-\ln$:
-  \[
-    F(\theta) \;=\; \underbrace{\tfrac12\,(\theta-\bar\theta)^{\!\top}\bar P^{-1}(\theta-\bar\theta)}_{\text{prior: where I believed the chair was}}
-    \;+\; \underbrace{\textstyle\sum_n \rho\big(d_n(\theta)/\sigma\big)}_{\text{likelihood: every mask point onto the chair}}
-  \]
-  {\footnotesize\makebox[\linewidth][c]{%
-  \begin{tabular}{@{}l@{\ \ }l@{\qquad}l@{\ \ }l@{}}
-    $\theta$ & the chair's pose: $x$, $y$, heading &
-    $d_n(\theta)$ & mask point $n$'s distance to the chair\\[2pt]
-    $\bar\theta,\ \bar P$ & last belief, covariance; widened when unseen &
-    $\sigma$ & the frame's noise, shared by its points
-  \end{tabular}}\par}
-  \vspace{0.3em}
-  {\footnotesize $\rho(u)=-\ln p(u)$: a point's cost at $u$ standard deviations. A Gaussian gives
-  $u^2/2$; ``chair or clutter'' stops growing, so a stray point pulls with bounded force.\par}
-  \vspace{0.6em}
-  \textbf{The shape is not fitted}: it is the class template, seat $60\times52$ cm with its top at
-  0.60 m and a backrest 0.66 m above it. Only the pose is estimated.\\[0.3em]
-  Minimised by the same Gauss--Newton steps as the robot's pose; the covariance is again the inverse
-  curvature, $P=\Hess^{-1}$ (Day 2's Laplace).
-\end{frame}
-
-\begin{frame}{The chair's likelihood: signed distance, mixture, reprojection}
+\begin{frame}{Backup: The chair's likelihood: signed distance, mixture, reprojection}
   \begin{columns}[c]
     \begin{column}{0.47\textwidth}
       \centering
@@ -440,7 +1351,7 @@
   \end{columns}
 \end{frame}
 
-\begin{frame}{Association: the mistake the free energy cannot see}
+\begin{frame}{Backup: Association: the mistake the free energy cannot see}
   \begin{columns}[c]
     \begin{column}{0.46\textwidth}
       \centering
@@ -467,7 +1378,7 @@
   \end{columns}
 \end{frame}
 
-\begin{frame}{The common-mode ceiling}
+\begin{frame}{Backup: The common-mode ceiling}
   \begin{columns}[c]
     \begin{column}{0.52\textwidth}
       \centering
@@ -493,12 +1404,7 @@
   \end{columns}
 \end{frame}
 
-% =================================================================================================
-\section{The chair: its life}
-% =================================================================================================
-
-
-\begin{frame}{The life of an instance}
+\begin{frame}{Backup: The life of an instance}
   \centering
   \begin{tikzpicture}
     \node[bx, draw=muted, densely dashed, minimum width=2.5cm] (p) at (0,0) {\textbf{pending}\\no node, no belief};
@@ -518,36 +1424,7 @@
   \lesson{Other agents read only live instances; a wrong guess dies while still pending.}
 \end{frame}
 
-\begin{frame}{Birth is a comparison between two worlds}
-  \centering
-  \begin{tikzpicture}
-    \foreach \x/\ttl in {0/{world A: nothing new here}, 6.1/{world B: one more object}} {
-      \begin{scope}[shift={(\x,0)}]
-        \draw[muted, rounded corners=2pt] (0,0) rectangle (4.6,1.7);
-        \node[lab, above, font=\footnotesize\bfseries] at (2.3,1.7) {\ttl};
-        \foreach \p/\q in {1.5/0.55, 1.75/0.95, 2.05/0.6, 2.3/1.05, 2.6/0.7, 2.85/1.0} \fill[accent] (\p,\q) circle (2pt);
-      \end{scope}
-    }
-    \node[lab, align=center] at (2.3,0.25) {these points are unexplained};
-    \draw[cool, very thick, fill=cool!15, fill opacity=0.6] (7.4,0.4) rectangle (9.15,1.25);
-    \node[lab, align=center] at (8.4,0.15) {explained, by a new object};
-    \begin{scope}[shift={(5.3,-1.45)}, x=0.55cm, y=0.55cm]
-      \draw[very thick] (-5.5,0) -- (5.5,0);
-      \fill[muted] (0,0) -- (-0.3,-0.5) -- (0.3,-0.5) -- cycle;
-      \fill[cool!45, draw=white, very thick] (-4.5,0.05) rectangle (-0.9,1.1);
-      \node[lab] at (-2.7,0.58) {what it explains};
-      \fill[accent!40, draw=white, very thick] (0.9,0.05) rectangle (2.9,1.1);
-      \node[lab] at (1.9,0.58) {its cost};
-    \end{scope}
-  \end{tikzpicture}
-
-  \vspace{0.6em}
-  \small The room's corners faced the same trade. \alert{The cost is not a penalty added on top}:
-  every live object already pays it.
-  \lesson{An object is born when what it explains outweighs what it costs, both in nats.}
-\end{frame}
-
-\begin{frame}{A streak cannot read evidence}
+\begin{frame}{Backup: A streak cannot read evidence}
   \begin{columns}[c]
     \begin{column}{0.52\textwidth}
       \centering
@@ -572,109 +1449,7 @@
   \lesson{Two sharp views are worth more than ten reflections, and only nats can say so.}
 \end{frame}
 
-\begin{frame}{A miss is evidence only where the object would have been seen}
-  \centering
-  \begin{tikzpicture}[scale=0.8]
-    \foreach \x/\t/\c/\v in {0/occupancy: a return/good/confirms, 5.3/{predicted visible, absent}/accent/removes, 10.6/occluded or out of view/muted/holds} {
-      \begin{scope}[shift={(\x,0)}]
-        \fill[black!55] (0,0.8) circle (0.17);
-        \fill[cool!18, draw=cool!40] (0,0.8) -- (3.6,1.9) -- (3.6,-0.3) -- cycle;
-        \node[lab, align=center] at (1.8,-0.9) {\t};
-        \node[font=\small\bfseries, text=\c!85!black] at (1.8,-1.45) {\v};
-      \end{scope}
-    }
-    \node[obj, fill=cool!40] at (2.8,0.8) {};
-    \foreach \y in {0.62,0.8,0.98} \fill[good] (2.5,\y) circle (1.5pt);
-    \node[obj, draw=accent, densely dashed] at (8.1,0.8) {};
-    \draw[very thick, muted] (13.0,-0.2) -- (13.0,1.8);
-    \node[obj, fill=muted!25] at (13.8,0.8) {};
-  \end{tikzpicture}
-
-  \vspace{0.8em}
-  \small
-  The whole stage lies between the middle panel and the right one. Existence is one running number,
-  evidence for and against simply adds to it, and it never reaches certainty, so it can always recover.
-  \lesson{Absence removes an object only where the robot would have seen it.}
-\end{frame}
-
-\begin{frame}{Four rules, one tour}
-  \begin{columns}[c]
-    \begin{column}{0.46\textwidth}
-      \includegraphics[width=\textwidth]{d3_existence.pdf}
-    \end{column}
-    \begin{column}{0.51\textwidth}
-      \footnotesize
-      \begin{tabular}{@{}l l@{}}
-        \toprule
-        rule & removes (frame) \\
-        \midrule
-        \textbf{evidence} & vase (68) \\
-        no walls in line of sight & vase (68), \alert{chair} (174) \\
-        weight the count & vase (13) \\
-        miss counter & \alert{everything} by frame 44 \\
-        \bottomrule
-      \end{tabular}
-
-      \vspace{0.6em}
-      \small
-      Never resolvable? No decay constant. The instance is routed to a \textbf{verification
-      pull}: uncertainty that cannot be resolved from here is a reason to move.
-    \end{column}
-  \end{columns}
-  \lesson{Only absence weighted by visibility, with walls in the line of sight, removes just the vase.}
-\end{frame}
-
-\begin{frame}{A constant $Q$ forgets on the agent's clock}
-  \begin{columns}[c]
-    \begin{column}{0.47\textwidth}
-      \includegraphics[width=\textwidth]{d3_constq.pdf}
-    \end{column}
-    \begin{column}{0.5\textwidth}
-      \small
-      Every frame, seen or not, a fixed amount of doubt is added.
-      \begin{itemize}
-        \item A table known to 3 cm loses half its precision in \textbf{3.6 s}.
-        \item It is back at the prior after about \textbf{5.9 minutes}, whether it was tracked for
-              thirty seconds or for three hours.
-      \end{itemize}
-      \begin{measured}{a real table, 1320 blind cycles}
-        Predicted error 0.184 m; logged 0.170 m. The next sparse mask re-cut the table.
-      \end{measured}
-    \end{column}
-  \end{columns}
-  \lesson{A constant process noise forgets at one rate, whatever the robot has learnt.}
-\end{frame}
-
-\begin{frame}{The forgetting rate becomes something the object infers}
-  \centering
-  \begin{tikzpicture}[needle/.style={-{Stealth[length=2.5mm]}, very thick, color=accent}]
-    \foreach \x/\ang/\ttl/\txt in {0/150/{views keep agreeing}/{it forgets more slowly,\\precision accumulates}, 6.7/35/{a sustained surprise}/{it forgets faster\\and adapts}} {
-      \begin{scope}[shift={(\x,0)}]
-        \draw[muted, line width=5pt] (180:1.25) arc (180:0:1.25);
-        \draw[needle] (0,0) -- (\ang:1.1);
-        \fill[black!60] (0,0) circle (3pt);
-        \node[lab] at (-1.55,-0.15) {slow};
-        \node[lab] at (1.55,-0.15) {fast};
-        \node[font=\footnotesize\bfseries, above] at (0,1.45) {\ttl};
-        \node[lab, align=center, below] at (0,-0.35) {\txt};
-      \end{scope}
-    }
-  \end{tikzpicture}
-
-  \vspace{0.7em}
-  \small Each object turns its own dial, by how surprised it has been against how surprised it
-  expected to be. One outrageous frame moves it only a bounded amount, and a gentle pull keeps it
-  from sticking: \textbf{stiff, but never locked}.\\[0.4em]
-  \alert{Design only: no agent runs this yet.}
-  \lesson{Each object infers how fast to forget from its own surprise.}
-\end{frame}
-
-% =================================================================================================
-\section{The chair: what it looks like}
-% =================================================================================================
-
-
-\begin{frame}{Aspect: the class can be imagined, the instance can be recognised}
+\begin{frame}{Backup: Aspect: the class can be imagined, the instance can be recognised}
   \centering
   \begin{tikzpicture}[x=1cm, y=1cm, g/.style={thick, color=good, opacity=0.6}]
     \node[font=\footnotesize\bfseries] at (-3.5,2.7) {``How do you imagine a chair?''};
@@ -697,7 +1472,7 @@
   \alert{Aspect is a dimension of the concept, and it exists as properties of its instances.}
 \end{frame}
 
-\begin{frame}{How do you imagine a chair? Sample the prior and render it}
+\begin{frame}{Backup: How do you imagine a chair? Sample the prior and render it}
   \centering
   \begin{tikzpicture}[st/.style={draw=good, thick, rounded corners=3pt, fill=good!10, align=center, font=\scriptsize, minimum width=3.0cm, minimum height=1.5cm, inner sep=3pt}, g/.style={thick, color=good}]
     \node[st] (c) at (0,0) {\textbf{the card}\\[0.15em]seat $0.60\pm0.05$ m wide\\seat $0.595\pm0.03$ m high\\back $0.655\pm0.06$ m\\free or against a wall};
@@ -722,7 +1497,7 @@
   \end{itemize}
 \end{frame}
 
-\begin{frame}{An instance's look is measured one direction at a time \wip}
+\begin{frame}{Backup: An instance's look is measured one direction at a time \wip}
   \begin{columns}[c]
     \begin{column}{0.36\textwidth}
       \centering
@@ -760,12 +1535,7 @@
   \end{columns}
 \end{frame}
 
-% =================================================================================================
-\section{The chair: what it offers}
-% =================================================================================================
-
-
-\begin{frame}{Recap from Day 2: $G$ scores an action before its reading exists}
+\begin{frame}{Backup: Recap from Day 2: $G$ scores an action before its reading exists}
   For a policy $\pi$, with predicted states and readings $\tilde s,\tilde o$, and the goal as a prior over readings $p(\tilde o)$:
   \[
     G(\pi) = \E_{q(\tilde s,\tilde o\given\pi)}\Big[
@@ -779,7 +1549,7 @@
   \lesson{Both terms are in nats; the balance moves as the beliefs sharpen.}
 \end{frame}
 
-\begin{frame}{For Gaussian beliefs, three names for one number}
+\begin{frame}{Backup: For Gaussian beliefs, three names for one number}
   \begin{columns}[c]
     \begin{column}{0.36\textwidth}
       \centering
@@ -808,7 +1578,7 @@
   \lesson{Information gain depends on where the robot would look, so it is computed before moving.}
 \end{frame}
 
-\begin{frame}{Each term of $G$ belongs to the process that can compute it}
+\begin{frame}{Backup: Each term of $G$ belongs to the process that can compute it}
   \centering
   \begin{tikzpicture}[p/.style={box4, minimum width=2.6cm}]
     \node[p] (t) at (0,1.5) {table agent\\{\scriptsize holds $\Sigma_{\theta_1}$}};
@@ -829,40 +1599,7 @@
   \lesson{Each agent prices its own term of $G$; the controller only adds and compares.}
 \end{frame}
 
-\begin{frame}{A chair publishes two offers: a look, and an approach}
-  \begin{columns}[c]
-    \begin{column}{0.44\textwidth}
-      \centering
-      \begin{tikzpicture}[x=1cm, y=1cm]
-        \fill[cool!15, draw=cool, very thick] (-0.6,-0.55) rectangle (0.6,0.55);
-        \fill[cool, draw=cool] (-0.6,0.45) rectangle (0.6,0.6);
-        \node[lab] at (0,0) {chair};
-        \foreach \a/\n in {0/right, 90/back, 180/left}
-          {\draw[densely dashed, muted] (\a:0.65) -- (\a:1.55); \fill[muted] (\a:1.55) circle (2.5pt);
-           \node[lab, text=muted] at (\a:1.9) {\n};}
-        \fill[accent!20, draw=accent, thick] (0,-1.6) -- (-0.45,-0.6) -- (0.45,-0.6) -- cycle;
-        \fill[accent] (0,-1.6) circle (2.5pt);
-        \node[lab, text=accent, anchor=west, align=left] at (0.2,-1.75) {front: the best face\\to look from};
-        \draw[accent, very thick, -{Stealth}] (-2.0,-2.3) -- (-0.15,-1.7);
-        \fill[accent!50, draw=black] (-2.1,-2.35) circle (5pt);
-        \node[lab] at (-2.1,-2.75) {robot};
-      \end{tikzpicture}
-    \end{column}
-    \begin{column}{0.53\textwidth}
-      \small
-      \textbf{Look} (epistemic): the face from which a view would shrink the chair's covariance most,
-      worth $P(\text{detect}\given\mathbf v)\,\Delta H$ nats. A face the detector cannot see from is worth
-      almost nothing.\\[0.5em]
-      \textbf{Approach} (pragmatic): front, left, back or right; the front (the seat side) first, once the
-      heading is known. It counts only when a person or a mission asks for this chair.\\[0.5em]
-      {\footnotesize Both are graph nodes, children of the chair. $\mathbf v$: where the robot would stand;
-      $\Delta H$: the entropy the look would remove.\par}
-    \end{column}
-  \end{columns}
-  \lesson{The chair prices what a look would teach it; where to drive is the controller's choice.}
-\end{frame}
-
-\begin{frame}{The split of knowledge}
+\begin{frame}{Backup: The split of knowledge}
   \begin{columns}[c]
     \begin{column}{0.44\textwidth}
       \centering
@@ -900,7 +1637,7 @@
   \lesson{The object says what a view is worth; the controller says whether it can get there.}
 \end{frame}
 
-\begin{frame}{The price of a view}
+\begin{frame}{Backup: The price of a view}
   \centering
   \[
     \E[\Delta H](\mathbf v) \;=\; P(\text{detect}\given\mathbf v)\;\sum_j\tfrac12\ln\!\Big(1+\frac{I_j(\mathbf v)}{Y_j}\Big)
@@ -913,42 +1650,7 @@
   \lesson{A view is worth its information gain times the chance of detecting the object from there.}
 \end{frame}
 
-\begin{frame}{The controller is a selector: one comparison, every cycle}
-  \[
-    a^\star = \argmin_a\big[\lambda\cdot\mathrm{dist}(a) - \Delta H(a) - \text{pragmatic}(a)\big],
-    \qquad \lambda = 0.2\ \text{nats/m}
-  \]
-  \begin{columns}[c]
-    \begin{column}{0.56\textwidth}
-      \centering
-      \begin{tikzpicture}[x=3.0cm, y=0.95cm, lab/.style={font=\scriptsize}]
-        \draw[muted] (0,-0.3) -- (0,2.1);
-        \foreach \y/\n/\g/\c in {1.5/table long face/0.8/0.6, 0.3/room's wall/0.3/0.2} {
-          \fill[good!40] (0,\y) rectangle (-\g,\y+0.5);
-          \fill[accent!45] (0,\y) rectangle (\c,\y+0.5);
-          \node[lab, above] at (-0.4,\y+0.5) {\n};
-          \node[lab] at (-\g/2,\y+0.25) {gain $\g$};
-        }
-        \node[lab, right] at (0.6,1.75) {3 m: cost 0.6};
-        \node[lab, right] at (0.2,0.55) {1 m: cost 0.2};
-        \node[lab, align=center] at (0,-0.75) {$G_{\text{table}} = -0.2$ \quad beats \quad $G_{\text{wall}} = -0.1$};
-      \end{tikzpicture}
-    \end{column}
-    \begin{column}{0.4\textwidth}
-      \small
-      Illustrative gains.\\[0.3em]
-      Already driving to the wall? The table must win by a \textbf{switching margin},
-      $0.5$ nats: the price of work already invested.
-      \begin{itemize}
-        \item It is inside $G$, not a gate on it.
-        \item The offer in hand is re-scored with the rest.
-      \end{itemize}
-    \end{column}
-  \end{columns}
-  \lesson{Every cycle, one comparison of every offer; distance and switching are priced in nats.}
-\end{frame}
-
-\begin{frame}{An offer loses value by succeeding}
+\begin{frame}{Backup: An offer loses value by succeeding}
   \centering
   \includegraphics[width=0.66\textwidth]{d4_handoff.pdf}
 
@@ -959,7 +1661,7 @@
   \lesson{Interruption is a consequence of the values, not a rule in the executor.}
 \end{frame}
 
-\begin{frame}{Offers compete fairly only if every agent prices them on one scale}
+\begin{frame}{Backup: Offers compete fairly only if every agent prices them on one scale}
   \centering
   \begin{tikzpicture}[lab/.style={font=\scriptsize}, ttl/.style={font=\footnotesize\bfseries, align=center}]
     % panel 1: covariance too small
@@ -1002,7 +1704,51 @@
   \lesson{Fair prices need calibrated covariances and no point counted twice.}
 \end{frame}
 
-\begin{frame}{The controller selects one offer, then follows a route to it}
+\begin{frame}{Backup: Measured: the covariances are not calibrated, so the prices are not fair}
+  \begin{columns}[T]
+    \begin{column}{0.5\textwidth}
+      \centering
+      {\small first visit: error against the claimed covariance\par}\vspace{0.3em}
+      \begin{tikzpicture}[lab/.style={font=\scriptsize}]
+\fill[good!12] (0.31,-2.75) rectangle (1.24,0.22);
+\node[lab, text=good!60!black] at (0.78,-2.95) {calibrated};
+\draw[muted] (0.31,0.3) -- (0.31,0.22); \node[lab, above] at (0.31,0.28) {0.5};
+\draw[muted] (0.78,0.3) -- (0.78,0.22); \node[lab, above] at (0.78,0.28) {1};
+\draw[muted] (1.24,0.3) -- (1.24,0.22); \node[lab, above] at (1.24,0.28) {2};
+\draw[muted] (2.33,0.3) -- (2.33,0.22); \node[lab, above] at (2.33,0.28) {10};
+\draw[muted] (3.41,0.3) -- (3.41,0.22); \node[lab, above] at (3.41,0.28) {50};
+\fill[accent!55] (0,-0.15) rectangle (3.33,0.15); \node[lab, anchor=east] at (-0.05,-0.00) {toilet}; \node[lab, anchor=west] at (3.38,-0.00) {44.4};
+\fill[accent!55] (0,-0.57) rectangle (3.06,-0.27); \node[lab, anchor=east] at (-0.05,-0.42) {hood}; \node[lab, anchor=west] at (3.11,-0.42) {29.8};
+\fill[accent!55] (0,-0.99) rectangle (1.95,-0.69); \node[lab, anchor=east] at (-0.05,-0.84) {nightstand}; \node[lab, anchor=west] at (2.00,-0.84) {5.7};
+\fill[accent!55] (0,-1.41) rectangle (1.34,-1.11); \node[lab, anchor=east] at (-0.05,-1.26) {table}; \node[lab, anchor=west] at (1.39,-1.26) {2.33};
+\fill[good!45] (0,-1.83) rectangle (0.95,-1.53); \node[lab, anchor=east] at (-0.05,-1.68) {bed}; \node[lab, anchor=west] at (1.00,-1.68) {1.3};
+\fill[good!45] (0,-2.25) rectangle (0.62,-1.95); \node[lab, anchor=east] at (-0.05,-2.10) {refrigerator}; \node[lab, anchor=west] at (0.67,-2.10) {0.79};
+\fill[cool!45] (0,-2.67) rectangle (0.27,-2.37); \node[lab, anchor=east] at (-0.05,-2.52) {chair}; \node[lab, anchor=west] at (0.32,-2.52) {0.47};
+      \end{tikzpicture}\\[0.2em]
+      {\scriptsize NEES/DOF: 1 = calibrated; above 1, too sure.\par}
+    \end{column}
+    \begin{column}{0.47\textwidth}
+      \centering
+      {\small a look, once the robot reaches it\par}\vspace{0.3em}
+      \begin{tikzpicture}[x=1cm, y=0.5cm, lab/.style={font=\scriptsize}]
+        \draw[muted] (-0.2,0) -- (3.9,0);
+        \foreach \x/\p/\d/\n in {0.3/3.19/1.94/{chair ($n{=}7$)}, 2.3/5.06/-0.97/{refrigerator ($n{=}2$)}} {
+          \fill[cool!45] (\x,0) rectangle (\x+0.5,\p); \node[lab, above] at (\x+0.25,\p) {\p};
+          \fill[accent!55] (\x+0.6,0) rectangle (\x+1.1,\d);
+          \node[lab, anchor=south] at (\x+0.85,{max(\d,0)}) {\d};
+          \node[lab] at (\x+0.55,-1.4) {\n};
+        }
+        \fill[cool!45] (-0.2,6.1) rectangle (0.05,6.4); \node[lab, anchor=west] at (0.1,6.25) {promised (nats)};
+        \fill[accent!55] (2.3,6.1) rectangle (2.55,6.4); \node[lab, anchor=west] at (2.6,6.25) {delivered};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+  \vspace{0.3em}
+  {\footnotesize Simulated tours, few runs. Each frame is counted as independent, though one standpoint's error is shared. \wip\par}
+  \lesson{Nats are a common currency only if every agent's covariance is calibrated; today they are not.}
+\end{frame}
+
+\begin{frame}{Backup: The controller selects one offer, then follows a route to it}
   \centering
   \begin{tikzpicture}[s/.style={box4, minimum width=2.45cm, minimum height=1.05cm}]
     \node[s, very thick, fill=accent!10, minimum width=3.0cm] (z) at (0,2.0) {selector\\{\scriptsize $\argmin G$ over all offers}};
@@ -1025,96 +1771,6 @@
   \lesson{The controller chooses by $G$; obstacles live in the route, not in the follower.}
 \end{frame}
 
-\begin{frame}{What is not established}
-  \begin{columns}[T]
-    \begin{column}{0.5\textwidth}
-      \begin{measured}{derived objective against a heuristic}
-        \small
-        The explorer written in nats, no free weights, against the hand-tuned scorer, over a
-        population of simulated rooms: \textbf{indistinguishable in the mean}. It made a majority of
-        rooms slightly worse and rescued a few outright failures.
-      \end{measured}
-      \small
-      The explorer running now scores unseen floor per metre: a coverage rule.
-    \end{column}
-    \begin{column}{0.46\textwidth}
-      \small
-      \textbf{Still design, not mechanism:}
-      \begin{itemize}
-        \item the horizon is one affordance deep: the next look, not the best order;
-        \item the pragmatic channel is thin;
-        \item an offer completes on a detection, not on reaching $\Sigma^\ast$.
-      \end{itemize}
-      \alert{The case for the derived form rests on its having no free parameters, not on performance.}
-    \end{column}
-  \end{columns}
-  \lesson{The derived objective has no free weights; it has not yet beaten the heuristic.}
-\end{frame}
-
-% =================================================================================================
-\section{Lab}
-% =================================================================================================
-
-
-\begin{frame}{Lab 4: the chair's life, its footing, its offers}
-  \texttt{labs/day4.ipynb}, about two hours.
-  \begin{columns}[T]
-    \begin{column}{0.31\textwidth}
-      \small
-      \textbf{Life cycle}
-      \begin{enumerate}
-        \item[A.] \textbf{Birth}: $\Delta F$ against a streak of three.
-        \item[B.] \textbf{Absence}: line of sight through walls; four rules on one tour.
-        \item[C.] \textbf{Forgetting}: constant $Q$ against inferred volatility.
-      \end{enumerate}
-    \end{column}
-    \begin{column}{0.33\textwidth}
-      \small
-      \textbf{Geometry}
-      \begin{enumerate}
-        \item[D.] \textbf{The room}: the vote, the band, four walls.
-        \item[E.] \textbf{The pose}: drive the route; NEES on three maps.
-        \item[F.] \textbf{Symmetry}: $F$ at the true pose and its half-turn.
-        \item[G.] \textbf{Ceiling}: independent against Woodbury.
-      \end{enumerate}
-    \end{column}
-    \begin{column}{0.31\textwidth}
-      \small
-      \textbf{Action}
-      \begin{enumerate}
-        \item[I.] \textbf{Where to look}: $\Delta H$ on one wall, travel priced in nats.
-        \item[J.] \textbf{Priced offers}: producers publish, the controller selects; the hand-offs nobody coded.
-      \end{enumerate}
-    \end{column}
-  \end{columns}
-  \vspace{0.5em}
-  \small Short of time: A, B, E, G and J. Route following and the explorer are in \texttt{day4\_extra.ipynb}.
-  \lesson{Each part checks one claim from this morning against a toy where the truth is known.}
-\end{frame}
-
-\begin{frame}{Tomorrow}
-  \begin{columns}[c]
-    \begin{column}{0.55\textwidth}
-      Today the chair was born, located, forgotten and offered. Tomorrow: the person talks about it.
-      \begin{itemize}
-        \item aspect: which chair the person means, and when ``a new one'' is the better answer;
-        \item the language agent: a language model that may only read beliefs and propose plans;
-        \item the inner voice: questions the robot would put to itself, and the open problems.
-      \end{itemize}
-    \end{column}
-    \begin{column}{0.42\textwidth}
-      \begin{block}{Reading for Day 5}\small
-        \begin{itemize}
-          \item \emph{The Vygotskian Machine} (draft), \S3;
-          \item the mission language:\\ \texttt{\scriptsize language\_agent/etc/skills/missions.md}.
-        \end{itemize}
-      \end{block}
-    \end{column}
-  \end{columns}
-  \lesson{Language will read and change the same beliefs we built this week.}
-\end{frame}
-
-\appendix
 
 \begin{frame}{Backup: \textsf{residual\_concept}: whatever nobody else explains}
   \begin{columns}[c]
@@ -1363,7 +2019,7 @@
   \vspace{1.2em}
   \small \textbf{Correct} = find the pose $X$ that minimises
   $\sum_n D\big(\text{return } n \text{ placed at } X\big)^2$, with $D$ the middle map.\\
-  Gauss--Newton: the slope of $D$ under each return says which way to move $X$.
+  The solver: the slope of $D$ under each return says which way to move $X$.
 \end{frame}
 
 \begin{frame}{Backup: Step 2: the same grid also counts passes. What part of the floor is free?}
@@ -2154,38 +2810,6 @@
   \end{columns}
 \end{frame}
 
-\begin{frame}{Backup: The room supplies the likelihood}
-  \begin{columns}[c]
-    \begin{column}{0.58\textwidth}
-      \small
-      For a scan $\{p_i\}$ and a candidate pose $X$:
-      \[
-        d_i(X)=\operatorname{dist}\big(R(\phi)p_i+t,\ \mathcal R\big)
-      \]
-      \[
-        \mathcal L_\text{obs}=\frac{1}{2\sigma^2}\cdot\frac1N\sum_i w_i\,\mathrm{Huber}(d_i)
-      \]
-      \begin{itemize}
-        \item The residual \emph{is} the prediction error: no expected scan is rendered.
-        \item Note the $\frac1N$: the precision does not grow with scan density.
-        \item Range and incidence weights are precisions on a covariate, not gates.
-      \end{itemize}
-    \end{column}
-    \begin{column}{0.4\textwidth}
-      \centering
-      \begin{tikzpicture}[scale=0.75]
-        \draw[very thick, muted] (0,0) rectangle (4.6,3);
-        \fill[black!55] (1.6,1.2) circle (0.14);
-        \foreach \px/\py/\qx/\qy in {4.36/2.2/4.6/2.2, 4.25/0.55/4.6/0.55, 2.9/2.75/2.9/3, 0.8/2.8/0.8/3} {
-          \fill[cool] (\px,\py) circle (2pt);
-          \draw[accent, thick, -{Stealth[length=1.5mm]}] (\px,\py) -- (\qx,\qy);
-        }
-        \node[lab, align=center] at (2.3,-0.42) {each return is pulled onto its nearest wall};
-      \end{tikzpicture}
-    \end{column}
-  \end{columns}
-\end{frame}
-
 \begin{frame}{Backup: What the residual floor is made of}
   \begin{columns}[c]
     \begin{column}{0.36\textwidth}
@@ -2209,54 +2833,6 @@
     \end{column}
   \end{columns}
   \lesson{Two-thirds of the floor is an error every return shares. More returns cannot remove it.}
-\end{frame}
-
-\begin{frame}{Backup: Association: the factor the free energy cannot see}
-  \begin{columns}[c]
-    \begin{column}{0.46\textwidth}
-      \centering
-      \begin{tikzpicture}
-        \draw[cool, thick, fill=cool!10, rotate around={25:(0,0)}] (0,0) ellipse (1.25 and 0.65);
-        \fill[cool] (0,0) circle (2pt); \node[lab, below] at (0,-0.05) {poorly known};
-        \draw[cool, thick, fill=cool!10] (2.9,0.15) ellipse (0.45 and 0.4);
-        \fill[cool] (2.9,0.15) circle (2pt); \node[lab, above] at (2.9,0.55) {precise};
-        \fill[accent] (0.85,0.55) circle (2.5pt);
-        \fill[accent] (3.0,0.05) circle (2.5pt);
-        \fill[accent] (1.9,-0.75) circle (2.5pt);
-        \node[lab, right, text=accent] at (1.95,-0.75) {opens a candidate};
-      \end{tikzpicture}\\[0.4em]
-      {\small a poorly known instance accepts detections from further away}
-    \end{column}
-    \begin{column}{0.51\textwidth}
-      \small
-      \[
-        P(M\given X,Z,\Phi)\approx\mathbf 1[M=\hat M],\quad
-        S=\Sigma^{xy}_{\theta_i}+\sigma_\text{det}^2 I
-      \]
-      Squared Mahalanobis distance at most 9, assigned greedily, lowest cost first.\\[0.5em]
-      A distribution on one value has no entropy and no expectation: the matching is free, in the
-      literal sense that $F$ cannot see it. \alert{A wrong match is invisible to the quantity that
-      would have registered it.}\\[0.5em]
-      The repair comes later and from elsewhere: merging, and the existence belief.
-    \end{column}
-  \end{columns}
-\end{frame}
-
-\begin{frame}{Backup: The common-mode ceiling}
-  $N$ residuals that share one offset $\delta\sim\N(0,\Sigma_\delta)$, a pose error, plus independent
-  noise. Marginalise $\delta$:
-  \[
-    \mathcal I = J_z^\top\big(\sigma^2 I + J_z\Sigma_\delta J_z^\top\big)^{-1}J_z
-    \;\overset{\text{Woodbury}}{=}\;
-    \big(\sigma^2(J_z^\top J_z)^{-1} + \Sigma_\delta\big)^{-1}
-    \;\xrightarrow[N\to\infty]{}\; \Sigma_\delta^{-1}
-  \]
-  \begin{itemize}
-    \item A denser mask eventually stops helping. The ceiling is set by the \emph{pose} error, not
-          by the pixel count.
-    \item The joint information on (object, offset) has rank 6, not 12: the data cannot tell a
-          displaced object from a displaced robot.
-  \end{itemize}
 \end{frame}
 
 \begin{frame}{Backup: Precision stops at a floor, in a picture}

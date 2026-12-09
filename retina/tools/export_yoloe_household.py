@@ -37,6 +37,7 @@ VOCAB = [
     "door", "door handle", "window", "curtain", "radiator", "air conditioner", "light switch", "lamp", "column",
     "tv", "monitor", "laptop", "keyboard", "whiteboard", "poster", "picture frame", "clock",
     "toilet", "bathtub", "towel", "robot",
+    "wine glass", "fork", "knife", "spoon",   # v4 2026-12-08: cutlery + stemware for the living-room world
 ]
 
 

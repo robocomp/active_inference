@@ -21,6 +21,7 @@
 #include <numbers>
 #include <print>
 
+#include "../../common/robot_footprint/robot_footprint.h"   // rc::RobotFootprint — the body the standpoint must leave room to turn
 #include "../../common/recall_match/recall_candidates.h"
 #include "../../common/recall_match/identity_link.h"     // rc::recall::link_posterior / ghost_evidence / left_spot_prob
 #include "../../common/appearance_belief/colour_name.h"  // rc::appearance::name_colour (the link's colour term)
@@ -49,13 +50,23 @@ void SpecificWorker::step_approach(rc::CountableInstance& inst)
         in.yaw_sigma = yaw_sigma;
         in.half_extent = Eigen::Vector2f(0.5f * b.w, 0.5f * b.h);
         // the front = the −y face: R(yaw)·(−ŷ) points at yaw − 90° (the legacy chair's +y seat side at its yaw + 90°)
-        if (rc::pragmatic::approach::front_known(yaw_sigma)) in.front_yaw = b.yaw - std::numbers::pi_v<float> / 2;
+        in.front_yaw = b.yaw - std::numbers::pi_v<float> / 2;   // the clearance face; its certainty is yaw_sigma (front_probabilities)
         in.pos_cov = cov.block<2, 2>(0, 0);
         in.robot = *robot;
         in.robot_pos_sigma_m = std::sqrt(std::max({0.0f, inst.chain_cov_xx, inst.chain_cov_yy}));
         if (fitter_->has_room_polygon()) in.room_polygon = fitter_->room_polygon();
+        // The other known objects, as true footprints: no standpoint inside one (rc::nbv::stands_inside). Footprint only, as
+        // every other agent's stand-inside test (the vertical band is not consulted).
+        in.others = rc::nbv::collect_graph_obstacles(*G, inner_eigen_.get(), inst.node_id);
     }
+    // The body's own radius, from the footprint the agents already read: the approach ends with a turn in place, so a standpoint
+    // must leave the body's swept circle (the circumscribed radius) clear of walls and of other objects.
+    static const rc::RobotFootprint body = rc::RobotFootprint::shadow();
     rc::pragmatic::ApproachCfg acfg;
+    acfg.stand.clearance_m = acfg.turn_radius_m = body.circumscribed_radius();
+    acfg.stand.sigma_k = cfg_.approach_sigma_k;
+    acfg.value = cfg_.approach_value;
+    acfg.arrival_m = cfg_.approach_arrival_m;
     if (inst.ai2_initialized)
     {
         const auto& b = inst.ai2_belief.state();
@@ -145,7 +156,7 @@ void SpecificWorker::update_identity_links()
         for (const auto& n : G->get_nodes_by_type("object"))
             if (n.name().starts_with(prefix)) live_names.insert(n.name());
         cands = rc::recall_candidates(*G, *room, cfg_.concept_class, static_cast<std::uint32_t>(G->get_agent_id()),
-                                      scene_graph_->identity_last(), live_names);
+                                      scene_graph_->identity_last(), live_names, cfg_.class_p_label_true);   // XP1: unstated = π_cls
     }
     // This frame's detections of the class (room frame): the ZED slices the tracker would take.
     std::vector<Eigen::Vector2f> det_xy;
@@ -171,9 +182,10 @@ void SpecificWorker::update_identity_links()
         Ghost& g = it->second;
         if (fresh)
         {
-            // Starts at the owner's last belief that the object existed (0 = not stated = even odds).
+            // Starts at the memory's worth: the owner's pooled belief that the object existed, or — not stated — the class prior
+            // recall_candidates gave it (XP1; before, "not stated" was log_prior 0 and started the ghost at even odds).
             const float p = std::clamp(std::exp(c.cand.log_prior), 1e-3f, 1.f - 1e-3f);   // keeps logit finite (degenerate guard)
-            g.L0 = c.cand.log_prior == 0.f ? 0.f : std::log(p / (1.f - p));
+            g.L0 = std::log(p / (1.f - p));
             g.belief.set_max(cfg_.existence_logodds_max);
             g.belief.set(g.L0);
             g.L0 = g.belief.logodds();   // after the belief's own bound

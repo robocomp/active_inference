@@ -10,6 +10,7 @@
 #  cabinet/refrigerator and then ring/cabinet collided.)
 id = 24
 name = "kitchen_metaconcept"
+start_minimized = true  # concept windows (DSR viewer + belief strip) start iconified
 
 # --- Single Instance Configuration ---
 configFile = ""

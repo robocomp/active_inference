@@ -22,8 +22,8 @@ namespace rc::recall
 {
 
 // log_prior: log P(the remembered object existed), the owner's statements pooled by ltom (RO3) (obj_exist_prob on the recall
-// node, 2026-11-11). 0 = not stated: the candidate is weighed by position alone, as before. A memory of a phantom
-// (removed at P 0.06) thereby needs far stronger positional evidence to be resurrected than a believed one.
+// node, 2026-11-11). A memory of a phantom (removed at P 0.06) thereby needs far stronger positional evidence to be resurrected
+// than a believed one. Not stated: the class prior the gatherer was given (recall_candidates.h, XP1), never 0 (= believed).
 struct Candidate { std::uint64_t uid; Eigen::Vector2f mu; Eigen::Matrix2f cov; float log_prior = 0.f; };
 struct Params    { float pi_move = 0.5f; float log_prior_new = 0.f; float room_area_m2 = 20.f; };
 struct Decision  { std::optional<std::size_t> index; std::vector<float> posterior; };   // posterior: candidates..., new
