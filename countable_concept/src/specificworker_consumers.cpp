@@ -58,6 +58,17 @@ void SpecificWorker::step_approach(rc::CountableInstance& inst)
         // The other known objects, as true footprints: no standpoint inside one (rc::nbv::stands_inside). Footprint only, as
         // every other agent's stand-inside test (the vertical band is not consulted).
         in.others = rc::nbv::collect_graph_obstacles(*G, inner_eigen_.get(), inst.node_id);
+        // A rests_on instance's support responsibilities (staged by Task 8) with a footprint: the approach clears their edges in
+        // expectation (object_approach_options.h). Gated by the instance's own span, not by geometry: a floor or hanging class
+        // never gets one, so a chair under a table keeps the old approach exactly.
+        if (inst.ai2_belief.params().span().rests_on())
+            for (const auto& [key, r] : inst.support_r.r)
+                if (const auto c = std::ranges::find_if(fitter_->support_candidates(), [&](const auto& k) { return rc::countable::support::key_of(k) == key; });
+                    c != fitter_->support_candidates().end() and c->kind == rc::countable::support::Kind::node)
+                {
+                    const float wx = 2.0f * c->half_extent.x(), wy = c->round ? wx : 2.0f * c->half_extent.y();   // a disc: its bounding box
+                    in.supports.push_back({rc::nbv::Obstacle{.cx = c->centre.x(), .cy = c->centre.y(), .w = wx, .h = wy, .yaw = c->yaw}, r});
+                }
     }
     // The body's own radius, from the footprint the agents already read: the approach ends with a turn in place, so a standpoint
     // must leave the body's swept circle (the circumscribed radius) clear of walls and of other objects.

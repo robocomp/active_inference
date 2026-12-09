@@ -14,6 +14,7 @@
 #include <functional>
 #include <limits>
 #include <optional>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -42,6 +43,9 @@ struct ApproachInputs
     Eigen::Vector2f robot{0, 0};           ///< robot, room frame
     float robot_pos_sigma_m = 0.0f;
     std::optional<std::vector<Eigen::Vector2f>> room_polygon{};   ///< nullopt = unknown → the offer holds
+    /// A rests_on instance's support hypotheses with a footprint: the footprint (room frame) and its staged responsibility r_k.
+    /// Empty for every floor-anchored / hanging class (the approach is then exactly the pre-OF1 one).
+    std::vector<std::pair<rc::nbv::Obstacle, float>> supports{};
     std::vector<rc::nbv::Obstacle> others{};   ///< the OTHER known objects' true footprints (not this one): no standpoint inside one
 };
 
@@ -105,24 +109,30 @@ struct ApproachCfg
     std::vector<ApproachOption> out;
     const auto add = [&](const Dir& d)
     {
-        // ★A RESTING object (a cup on a table) has its support's footprint under its own: the body stands off the SUPPORT's
-        // edge, not the object's, or the standpoint lies on the table. The support is whatever known footprint contains the
-        // object's centre (a floor object's centre is in no other footprint, so those offers are unchanged). Standing off it
-        // is the same rule as for any object: D = exit(d) + clearance + k·σ, which binds beside the object's own D and
-        // min_standoff_m exactly as those two bind each other (the farthest requirement). Generic, no class named.
+        // ★A RESTING object (a cup on a table) is held up by a support whose footprint is under its own, so the body must stand
+        // off the SUPPORT's edge, not the cup's. Which support is a posterior (in.supports: the instance's staged responsibilities
+        // r_k over the footprint-bearing candidates; floor and unmodelled surface carry no footprint and impose nothing). The
+        // standoff is taken in EXPECTATION over the hypotheses: D = Σ_k r_k · max(b, exit_k(d) + clearance + k·σ) + (1 − Σ r_k) · b,
+        // with b the object's own standoff (max of its own D and min_standoff_m; what the floor / unmodelled share needs). Each
+        // term is the farthest-requirement rule the standoff already uses. Continuous in r; r_k → 1 is the full support-edge
+        // standoff, all r_k → 0 the old one. An instance with no supports (every floor / hanging class) is
+        // untouched. (Feasibility, "not inside another footprint", stays the deterministic stands_inside below.)
         StandCfg stand = cfg.stand;
         const float sig = sigma_along(in.pos_cov, d.dir, in.robot_pos_sigma_m);
-        for (const auto& o : in.others)
+        const float own = std::max(cfg.stand.min_standoff_m, support(in.half_extent, in.yaw, d.dir) + cfg.stand.clearance_m + cfg.stand.sigma_k * sig);
+        float required = 0.0f, mass = 0.0f;
+        for (const auto& [o, r] : in.supports)
         {
             const float c = std::cos(-o.yaw), s = std::sin(-o.yaw);
             const float cx = in.centre.x() - o.cx, cy = in.centre.y() - o.cy;
             const float lx = c * cx - s * cy, ly = s * cx + c * cy;   // the centre, in the support's own axes
-            if (std::abs(lx) > 0.5f * o.w or std::abs(ly) > 0.5f * o.h) continue;
             const float dx = c * d.dir.x() - s * d.dir.y(), dy = s * d.dir.x() + c * d.dir.y();
             const float tx = std::abs(dx) > 0.0f ? (0.5f * o.w - std::copysign(lx, dx)) / std::abs(dx) : std::numeric_limits<float>::infinity();
             const float ty = std::abs(dy) > 0.0f ? (0.5f * o.h - std::copysign(ly, dy)) / std::abs(dy) : std::numeric_limits<float>::infinity();
-            stand.min_standoff_m = std::max(stand.min_standoff_m, std::min(tx, ty) + cfg.stand.clearance_m + cfg.stand.sigma_k * sig);
+            required += r * std::max(own, std::min(tx, ty) + cfg.stand.clearance_m + cfg.stand.sigma_k * sig);
+            mass += r;
         }
+        if (not in.supports.empty()) stand.min_standoff_m = required + (1.0f - mass) * own;
         const Pose p = standpoint(in.centre, in.yaw, in.half_extent, d.dir, in.pos_cov, in.robot_pos_sigma_m, stand);
         // Can the robot BE there: in the room clear of its walls (rc::nbv::is_reachable) and not inside another object, with
         // room to turn (rc::nbv::stands_inside, the same body radius).

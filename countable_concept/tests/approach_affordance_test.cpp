@@ -190,7 +190,9 @@ int main()
         in.robot_pos_sigma_m = 0.02f;
         in.robot = tcentre - 2.0f * tnorm;                      // 2 m off the long (-n) side
         in.room_polygon = kRoom;
-        in.others.push_back(rc::nbv::Obstacle{.cx = tcentre.x(), .cy = tcentre.y(), .w = 1.8f, .h = 0.8f, .yaw = tyaw});
+        const rc::nbv::Obstacle table{.cx = tcentre.x(), .cy = tcentre.y(), .w = 1.8f, .h = 0.8f, .yaw = tyaw};
+        in.others.push_back(table);
+        in.supports.push_back({table, 1.0f});                   // r_table = 1: staged responsibility (floor/unmodelled: no footprint)
         rc::pragmatic::approach::FaceFrame faces;
         const auto o = approach_options(ApproachSides::Frontless, faces, in, cfg);
         CHECK(not o.empty());
@@ -200,12 +202,59 @@ int main()
             const float along = (s - tcentre).dot(tnorm), lateral = (s - tcentre).dot(tdir);
             const float sigma = std::sqrt(4e-4f + 4e-4f);
             CHECK(along < 0.0f and std::abs(along) > 0.4f);                         // on the robot's side, outside the table
-            CHECK(std::abs(std::abs(along) - 0.4f - cfg.stand.clearance_m) < cfg.stand.sigma_k * sigma + 1e-3f);   // the clearance off the edge
+            CHECK(std::abs(std::abs(along) - 0.4f - cfg.stand.clearance_m - cfg.stand.sigma_k * sigma) < 2e-3f);   // clearance + k sigma off the edge (2 sigma short fails)
             CHECK(near(lateral, 0.1f, 0.05f));                                      // abreast of the cup
             CHECK(not rc::nbv::stands_inside(s, in.others, cfg.turn_radius_m));
             CHECK(near(std::remainder(o.front().pose.yaw - std::atan2(-(s.y() - in.centre.y()), -(s.x() - in.centre.x())), 2 * pi), 0.0f));
         }
         for (const auto& x : o) CHECK(not rc::nbv::stands_inside(V{x.pose.x, x.pose.y}, in.others, cfg.turn_radius_m));
+    }
+
+
+    // (f) OF1 review I2: a FLOOR object whose centre overlaps another footprint (a chair under a table) has no supports, so its
+    // offers are exactly those it would get with no footprint knowledge of that kind: bit-identical standpoints.
+    {
+        auto in = bed_truth();
+        in.others.push_back(rc::nbv::Obstacle{.cx = 3.0f, .cy = 2.5f, .w = 0.6f, .h = 0.6f, .yaw = 0.1f});   // covers the bed centre
+        auto in0 = in;
+        in0.others.clear();
+        rc::pragmatic::approach::FaceFrame fa, fb;
+        const auto a = approach_options(ApproachSides::Fronted, fa, in, cfg);
+        const auto b = approach_options(ApproachSides::Fronted, fb, in0, cfg);
+        CHECK(a.size() == 4 and b.size() == 4);
+        // the pose of each side that is offered in both is bit-equal
+        for (const auto& x : a)
+            for (const auto& y : b)
+                if (x.name == y.name) CHECK(x.pose.x == y.pose.x and x.pose.y == y.pose.y and x.pose.yaw == y.pose.yaw);
+    }
+
+    // (g) split responsibility: r_table = 0.5 (the rest floor / unmodelled, no footprint). The standoff is between the cup's own
+    // (r = 0) and the support-edge one (r = 1), continuous in r. The table is not in `others` here, so the feasibility filter
+    // does not hide the pose.
+    {
+        const float tyaw = 0.2f;
+        const V tdir{std::cos(tyaw), std::sin(tyaw)}, tnorm{-std::sin(tyaw), std::cos(tyaw)};
+        const V tcentre{3.0f, 2.5f};
+        const rc::nbv::Obstacle table{.cx = tcentre.x(), .cy = tcentre.y(), .w = 1.8f, .h = 0.8f, .yaw = tyaw};
+        const auto standoff = [&](float r)
+        {
+            ApproachInputs in;
+            in.known = true;
+            in.centre = tcentre + 0.1f * tdir;
+            in.yaw = tyaw; in.yaw_sigma = 0.02f;
+            in.half_extent = V{0.04f, 0.04f};
+            in.pos_cov = Eigen::Matrix2f::Identity() * 4e-4f;
+            in.robot_pos_sigma_m = 0.02f;
+            in.robot = tcentre - 2.0f * tnorm;
+            in.room_polygon = kRoom;
+            in.supports.push_back({table, r});
+            rc::pragmatic::approach::FaceFrame f;
+            const auto o = approach_options(ApproachSides::Frontless, f, in, cfg);
+            return o.empty() ? -1.0f : (V{o.front().pose.x, o.front().pose.y} - in.centre).norm();
+        };
+        const float d0 = standoff(0.0f), dh = standoff(0.5f), d1 = standoff(1.0f);
+        CHECK(d0 > 0 and dh > d0 and d1 > dh);
+        CHECK(near(dh, 0.5f * (d0 + d1), 2e-3f));   // the expectation of the standoff over the hypotheses
     }
 
     std::printf(bad == 0 ? "approach_affordance_test: OK\n" : "approach_affordance_test: %d FAILURES\n", bad);
