@@ -44,9 +44,11 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <dsr/api/dsr_api.h>
 #include <dsr/api/dsr_inner_eigen_api.h>
+#include "support_top.h"
 #include "../room_resolve/room_resolve.h"   // rc::room::current_room_frame — the room is room_1/room_2/…, never the literal "room"
 
 namespace rc::support
@@ -125,6 +127,37 @@ inline float support_top_z(DSR::DSRGraph& G, DSR::InnerEigenAPI* inner_eigen, st
     return static_cast<float>(org->z()) + h.value();
 }
 
+// Belief over a support's TOP height in the room frame: mean = room→support z + height_m, variance = the RT z-variance
+// (rt_covariance[2,2]) + the height's size variance (size_std_m², else object_size_variance). nullopt when the support
+// is unsized/unreachable, or when it publishes neither variance (unknown is not certain).
+inline std::optional<TopBelief> top_belief(DSR::DSRGraph& G, DSR::InnerEigenAPI* ie, std::uint64_t room_id,
+                                           const DSR::Node& support)
+{
+    if (ie == nullptr)
+        return std::nullopt;
+    const auto h = G.get_attrib_by_name<height_m_att>(support);
+    if (not h.has_value() or h.value() <= 0.0f)
+        return std::nullopt;
+    const auto org = ie->transform(rc::room::current_room_frame(G), Mat::Vector3d(0.0, 0.0, 0.0), support.name(), 0);
+    if (not org.has_value())
+        return std::nullopt;
+
+    std::optional<float> rt_var_z;
+    if (const auto e = G.get_edge(room_id, support.id(), "RT"); e.has_value())
+        if (const auto cov = G.get_attrib_by_name<rt_covariance_att>(e.value()); cov.has_value())
+        {
+            const auto& v = cov->get();
+            if (v.size() >= 36) rt_var_z = std::max(0.0f, v[2 * 6 + 2]);
+        }
+
+    std::optional<std::vector<float>> sstd, svar;
+    if (const auto a = G.get_attrib_by_name<size_std_m_att>(support); a.has_value())
+        sstd = a.value();
+    if (const auto a = G.get_attrib_by_name<object_size_variance_att>(support); a.has_value())
+        svar = a->get();
+    return top_from(static_cast<float>(org->z()), h.value(), rt_var_z, size_var_from(sstd, svar));
+}
+
 // Which node is this object resting on, given its footprint centre and the height of its BASE (room frame)?
 // Returns the room/floor decision when nothing wins by the margin — the room is always a valid parent.
 inline Decision decide(DSR::DSRGraph& G, DSR::InnerEigenAPI* inner_eigen, std::uint64_t room_node_id,
@@ -176,12 +209,8 @@ inline Decision decide(DSR::DSRGraph& G, DSR::InnerEigenAPI* inner_eigen, std::u
         // ★A POORLY-KNOWN SUPPORT IS A WEAK ANCHOR. Inflate σ_z² by the support's published z-variance from
         // the room→support RT covariance, so the two agents' beliefs meet as precisions.
         float sz2 = sz0 * sz0;
-        if (const auto e = G.get_edge(room_node_id, t.id(), "RT"); e.has_value())
-            if (const auto cov = G.get_attrib_by_name<rt_covariance_att>(e.value()); cov.has_value())
-            {
-                const auto& v = cov->get();
-                if (v.size() >= 36) sz2 += std::max(0.0f, v[2 * 6 + 2]);   // the z-variance block
-            }
+        if (const auto tb = top_belief(G, inner_eigen, room_node_id, t); tb.has_value())
+            sz2 += tb->var;
 
         const float ll = log_evidence(r_z, sz2, d_xy2, p.lambda_xy);
         if (ll > best_ll)
