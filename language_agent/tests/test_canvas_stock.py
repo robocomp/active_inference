@@ -27,6 +27,22 @@ SNAPSHOT = {
     "target": {"x": 1.5, "y": -1.5, "affordance": "aff_door_1_approach"},
     "mission": None,
 }
+# overlay (2026-12-09): the ZED looking along the room's +y from the robot (rotation identity: zed x-right, y-depth,
+# z-up = the room's axes here), and a fridge straight ahead of it, 2.5 m away, standing on the floor
+SNAPSHOT["cameras"] = {"zed": {"w": 1280, "h": 720, "fx": 700.0, "fy": 700.0,
+                               "R": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "t": [-1.0, -0.075, 0.9775]}}
+SNAPSHOT["objects"].append({"name": "refrigerator_26", "type": "refrigerator", "x": -1.0, "y": 2.425, "z": 0.0,
+                            "yaw": 0.0, "width": 0.66, "depth": 0.57, "height": 1.8, "dist": 2.4, "bearing_deg": 0})
+
+PROJECT = """from rcanvas import *
+w = world()
+c = w.cameras.zed
+uv = project([[-1.0, 2.425, 0.9775], [-1.0, 2.425, 1.9775], [-1.0, -2.0, 1.0]], "zed")
+assert abs(uv[0][0] - 640) < 1e-3 and abs(uv[0][1] - 360) < 1e-3, uv[0]   # straight ahead: the image centre
+assert abs(uv[1][0] - 640) < 1e-3 and abs(uv[1][1] - (360 - 700 / 2.5)) < 1e-3, uv[1]   # 1 m above it: up the image
+assert uv[2] is None, uv[2]   # behind the camera: no pixel
+save_image(image("zed"))
+"""
 
 # a small working-memory graph: the RT tree world -> room_1 -> {Shadow -> zed, table_1, door_1}, plus an affordance,
 # an agent node and non-RT edges (ids as strings, as canvas_snapshot.cpp writes them)
@@ -80,6 +96,46 @@ def main():
             if ok and keep:
                 os.makedirs(keep, exist_ok=True)
                 shutil.copy(os.path.join(rundir, "out.png"), os.path.join(keep, name + ".png"))
+        # overlay: the projection itself, then the fridge's box outline drawn on the camera frame
+        with open(os.path.join(rundir, "project.py"), "w") as f:
+            f.write(PROJECT)
+        rc, err, png = run(rundir, os.path.join(rundir, "project.py"))
+        ok = rc == 0 and png
+        print(f"{'PASS' if ok else 'FAIL'}  project() puts room points on the zed image" + ("" if ok else f"\n{err}"))
+        fails += not ok
+        overlay = os.path.join(CANVAS, "stock", "overlay.py")
+        for arg in ("refrigerator_26", "refrigerator"):   # an object name, or its class
+            rc, err, png = run(rundir, overlay, arg)
+            cols = []
+            if png:
+                im = Image.open(os.path.join(rundir, "out.png")).convert("RGB")
+                px = im.load()
+                cols = [x for x in range(im.size[0]) for y in range(0, im.size[1], 4)
+                        if px[x, y][0] > 200 and px[x, y][1] < 120 and px[x, y][2] < 120]
+            # the front face spans x in [-1.33, -0.67], 2.215 m from the camera: 640 -/+ 700 * 0.33 / 2.215 = 104 px; the
+            # back face is farther, so narrower
+            ok = rc == 0 and png and cols and abs(min(cols) - 536) <= 4 and abs(max(cols) - 744) <= 4
+            print(f"{'PASS' if ok else 'FAIL'}  overlay {arg}: outline columns "
+                  f"{(min(cols), max(cols)) if cols else None}" + ("" if rc == 0 else f"\n{err}"))
+            fails += not ok
+            if ok and keep:
+                shutil.copy(os.path.join(rundir, "out.png"), os.path.join(keep, f"overlay_{arg}.png"))
+        rc, err, _ = run(rundir, overlay, "sofa_9")
+        ok = rc != 0 and "no object named 'sofa_9'" in err
+        print(f"{'PASS' if ok else 'FAIL'}  overlay of an unknown object says so" + ("" if ok else f"\n{err}"))
+        fails += not ok
+        rc, err, _ = run(rundir, overlay, "table_1")   # at y = 0, beside and behind the camera's view
+        ok = rc != 0 and "not in front of the zed" in err
+        print(f"{'PASS' if ok else 'FAIL'}  overlay of an object out of view says so" + ("" if ok else f"\n{err}"))
+        fails += not ok
+        with open(os.path.join(rundir, "snapshot.json"), "w") as f:
+            json.dump(dict(SNAPSHOT, cameras=None), f)
+        rc, err, _ = run(rundir, overlay, "refrigerator_26")
+        ok = rc != 0 and "where the zed is" in err
+        print(f"{'PASS' if ok else 'FAIL'}  overlay without the camera pose says so" + ("" if ok else f"\n{err}"))
+        fails += not ok
+        with open(os.path.join(rundir, "snapshot.json"), "w") as f:
+            json.dump(SNAPSHOT, f)
         # a focus that is not in the graph fails with a clear message
         rc, err, _ = run(rundir, os.path.join(CANVAS, "stock", "graph.py"), "door_99")
         ok = rc != 0 and "no node named 'door_99'" in err

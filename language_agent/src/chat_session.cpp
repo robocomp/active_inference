@@ -966,27 +966,31 @@ QJsonArray ChatSession::tools_json() const
             "memory as a graph of nodes and edges, the DSR graph: what it knows and how it is connected — 'the graph', 'your "
             "memory graph', also when they say draw (args: a node name to zoom in on it, e.g. 'room_1'; empty = all); "
             "model = the 3-D model of the robot or of an object, which the person can turn with the mouse (args: "
-            "'robot', an object name like chair_1, or a class like table); lidar = the live 3-D LiDAR point clouds "
+            "'robot', an object name like chair_1, or a class like table); overlay = the front camera's picture with "
+            "the outline of the box the robot believes an object occupies drawn on it, 'draw the fridge model on the "
+            "image' (args: the object name from the STATE, e.g. refrigerator_26, or its class); lidar = the live 3-D LiDAR point clouds "
             "in the robot's frame (args: leave EMPTY for both, the usual answer; 'helios' or 'bpearl' only when the person names one); "
             "other names are drawings "
             "saved earlier. Only when one of these is exactly what was asked; any other chart, plot or picture: draw.",
             QJsonObject{{"name", QJsonObject{{"type", "string"}, {"enum", names}, {"description", "which drawing"}}},
                         {"args", QJsonObject{{"type", "string"},
                                              {"description", "camera: 'zed' (front, default) or 'ricoh' (360); graph: the node the person "
-                                                             "named (e.g. room_1), empty = all; model: the object the "
-                                                             "person named (chair_1, or its class) or 'robot', never empty"}}},
+                                                             "named (e.g. room_1), empty = all; model and overlay: the object the "
+                                                             "person named (chair_1, or its class; model also 'robot'), never empty"}}},
                         {"live", QJsonObject{{"type", "boolean"},
                                              {"description", "true = keep redrawing it (default for camera "
                                                              "and layout); false = draw once"}}}},
             QJsonArray{"name"}));
         tools.append(tool_def("draw",
             "Draw a NEW picture for the PERSON on the canvas beside the chat by writing a Python script (NOT for the "
-            "camera, the room map, the plan, the working-memory graph or a 3-D model: show has those, even when the "
+            "camera, the room map, the plan, the working-memory graph, a 3-D model or an object outlined on the camera picture: show has those, even when the "
             "person says 'draw'; NOT for a table: table; check show first): a chart, a plot, a map with something marked. Python 3 with matplotlib/numpy/PIL, no network. "
             "`from rcanvas import *` gives: w = world() (w.room.name, w.room.polygon [[x,y],...]; w.robot.x/.y/"
             ".heading (rad, the direction it faces)/.radius; w.doors [d.name, d.a, d.b (ends [x,y]), d.p_open]; "
-            "w.objects [o.name, o.type, o.x, o.y, o.yaw, o.width, o.depth, o.height, o.dist]; w.target.x/.y; any of "
-            "these may be None; doors, objects, nodes and edges are objects with ATTRIBUTES, o.name, o.dist: never o[0]), image('zed'|'ricoh') -> RGB numpy array or None, fig = figure(), ax = "
+            "w.objects [o.name, o.type, o.x, o.y, o.z, o.yaw, o.width, o.depth, o.height, o.dist]; w.target.x/.y; any of "
+            "these may be None; doors, objects, nodes and edges are objects with ATTRIBUTES, o.name, o.dist: never o[0]), image('zed'|'ricoh') -> RGB numpy array or None, project(points, 'zed') -> [u, v] pixels of the zed "
+            "frame for room-frame [x, y, z] points (None behind it), draw_outline_on_image(name) -> a PIL image of the "
+            "zed frame with that object's box drawn on it, fig = figure(), ax = "
             "layout_axes(fig) (equal-aspect map axes), draw_layout(ax, w) (room+doors+objects+robot+target), "
             "draw_room/draw_doors/draw_objects/draw_robot/draw_target(ax, w); g = graph() (the working-memory graph: "
             "g.nodes [n.id, n.name, n.type, n.agent], g.edges [e.src, e.dst, e.type] by node id), draw_graph(focus=None) "
@@ -2726,7 +2730,7 @@ QString ChatSession::do_draw(const QString& tool, const QJsonObject& args)
     const QJsonValue lv = args.value("live");
     const bool live = lv.isBool() ? lv.toBool()
                       : lv.isString() ? lv.toString() == QStringLiteral("true")
-                                      : (stock == "camera" or stock == "layout");
+                                      : (stock == "camera" or stock == "layout" or stock == "overlay");
     const QStringList extra = args.value("args").toString().split(' ', Qt::SkipEmptyParts);
     const auto fail = [this](const QString& why)
     {

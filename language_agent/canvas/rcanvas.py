@@ -12,10 +12,17 @@ Frames and angles (all ROOM frame, metres, radians):
     robot.heading           direction the robot FACES, counter-clockwise from the room's +x axis
     door.a, door.b          the two ends of the door opening; door.p_open = P(open) or None
     obj.x, obj.y, obj.yaw   centre and orientation; obj.width runs along the object's yaw, obj.depth across it
+    obj.z                   height of the object's BASE above the floor (0 for furniture), or None
+    cameras.zed             w, h, fx, fy (pixels, principal point at the centre) and R, t: room <- zed, the zed
+                            frame being x-right, y-DEPTH, z-up (ROBOT_GEOMETRY.md), or None when unresolved
 
 The API:
     w = world()                     the snapshot (attribute access; a missing part is None, a missing list is [])
     img = image("zed" | "ricoh")    numpy uint8 RGB array, or None when that camera has no frame
+    uv = project(points, "zed")     room-frame [x, y, z] points -> [u, v] pixels of the zed frame (None when behind
+                                    the camera); needs w.cameras.zed (pose + intrinsics, written with the snapshot)
+    img = draw_outline_on_image(name)  the zed frame with the box of object `name` (or the nearest of that class)
+                                    drawn on it in perspective, as a PIL image: save_image(img)
     fig = figure()                  a matplotlib figure sized to the canvas
     ax = layout_axes(fig)           an axis with equal aspect, metres, y up
     draw_room(ax, w); draw_doors(ax, w); draw_objects(ax, w); draw_robot(ax, w); draw_target(ax, w)
@@ -38,7 +45,7 @@ from types import SimpleNamespace
 
 OUT = "out.png"
 
-__all__ = ["world", "image", "figure", "save", "save_image", "layout_axes", "draw_table", "draw_room", "draw_doors", "draw_objects",
+__all__ = ["world", "image", "project", "object_box", "draw_outline_on_image", "figure", "save", "save_image", "layout_axes", "draw_table", "draw_room", "draw_doors", "draw_objects",
            "draw_robot", "draw_target", "draw_layout", "fit_view", "graph", "draw_graph", "imagined", "draw_imagined_zed", "draw_imagined_lidar", "plt", "np", "math"]
 
 
@@ -64,12 +71,12 @@ def _ns(v):
     return v
 
 
-_EMPTY = {"room": None, "robot": None, "doors": [], "objects": [], "target": None, "mission": None,
+_EMPTY = {"cameras": None, "room": None, "robot": None, "doors": [], "objects": [], "target": None, "mission": None,
           "motion": None, "canvas": {"w": 800, "h": 600}, "time": ""}
 
 
 # Every documented field exists (None when unknown), so a script can test `is None` instead of catching errors.
-_OBJECT = dict.fromkeys(["name", "type", "x", "y", "yaw", "width", "depth", "height", "dist", "bearing_deg"])
+_OBJECT = dict.fromkeys(["name", "type", "x", "y", "z", "yaw", "width", "depth", "height", "dist", "bearing_deg"])
 _DOOR = dict.fromkeys(["name", "x", "y", "yaw", "width", "a", "b", "p_open"])
 
 
@@ -92,6 +99,102 @@ def image(name="zed"):
     import numpy as np
     from PIL import Image
     return np.asarray(Image.open(path).convert("RGB"))
+
+
+def _camera(cam):
+    w = world()
+    c = getattr(w.cameras, cam, None) if w.cameras is not None else None
+    if c is None or c.R is None or c.t is None or not c.fx or not c.fy:
+        raise ValueError(f"I do not know where the {cam} is or how it sees (no pose or intrinsics in the snapshot)")
+    return c
+
+
+# Points closer than this in front of the lens are not projected: a pinhole has no image at depth 0. Not a tuning: a
+# box edge that crosses it is CLIPPED there (draw_outline_on_image), so nothing visible is lost.
+_NEAR_M = 0.05
+
+
+def project(points, cam="zed", size=None):
+    """Room-frame points -> pixels of the camera frame; None for a point not in front of the lens. `size` = the
+    (width, height) of the frame actually drawn on, when it differs from the intrinsics' (the focal scales with it)."""
+    c = _camera(cam)
+    return [None if _in_cam(c, p)[1] < _NEAR_M else _pixel(c, p, size) for p in points]
+
+
+def _in_cam(c, p):
+    """R^T (p - t): the point in the camera frame (x-right, y-depth, z-up)."""
+    d = [p[i] - c.t[i] for i in range(3)]
+    return [sum(c.R[r][k] * d[r] for r in range(3)) for k in range(3)]
+
+
+def _pixel(c, p, size=None):
+    sx, sy = (1.0, 1.0) if size is None else (size[0] / c.w, size[1] / c.h)
+    x, y, z = _in_cam(c, p)
+    return [sx * (c.w / 2 + c.fx * x / y), sy * (c.h / 2 - c.fy * z / y)]
+
+
+def object_box(o):
+    """The 8 corners of the object's box, room frame: 4 at its base, then the same 4 at its top. A bottle's origin is
+    its centre (as can_see.h has it), everything else stands on its base."""
+    ow, od, oh = o.width or 0.3, o.depth or 0.3, o.height or 0.3
+    z0 = (o.z or 0.0) - (oh / 2 if o.type == "bottle" else 0.0)
+    xs, ys = _box(o.x, o.y, o.yaw or 0.0, ow, od)
+    base = list(zip(xs[:4], ys[:4]))
+    return [[x, y, z0] for x, y in base] + [[x, y, z0 + oh] for x, y in base]
+
+
+def _find_object(w, name):
+    named = [o for o in w.objects if o.name == name]
+    if named:
+        return named[0]
+    same = [o for o in w.objects if o.type == name and o.x is not None]
+    if same:
+        return min(same, key=lambda o: o.dist if o.dist is not None else math.inf)
+    known = ", ".join(o.name for o in w.objects) or "none"
+    raise ValueError(f"there is no object named '{name}' in this room (objects here: {known})")
+
+
+def draw_outline_on_image(name, cam="zed", color=(255, 40, 40)):
+    """The camera frame with the box of object `name` drawn on it: its 12 edges in perspective, each clipped where it
+    passes behind the lens, and the name at the top. Raises ValueError with words a person can read."""
+    from PIL import Image, ImageDraw
+    w = world()
+    o = _find_object(w, name)
+    if o.x is None or o.y is None:
+        raise ValueError(f"I do not know where {o.name} is in the room")
+    c = _camera(cam)
+    frame = image(cam)
+    if frame is None:
+        raise ValueError(f"the {cam} has no frame right now")
+    img = Image.fromarray(frame)
+    size = img.size
+    corners = object_box(o)
+
+    def depth(p):
+        return _in_cam(c, p)[1]
+
+    edges = [(i, (i + 1) % 4) for i in range(4)] + [(4 + i, 4 + (i + 1) % 4) for i in range(4)] + [(i, i + 4) for i in range(4)]
+    segs = []
+    for a, b in edges:
+        pa, pb = corners[a], corners[b]
+        da, db = depth(pa), depth(pb)
+        if da < _NEAR_M and db < _NEAR_M:
+            continue
+        if da < _NEAR_M or db < _NEAR_M:   # clip the edge at the near plane
+            s = (_NEAR_M - da) / (db - da)
+            q = [pa[i] + s * (pb[i] - pa[i]) for i in range(3)]
+            pa, pb = (q, pb) if da < _NEAR_M else (pa, q)
+        segs.append([_pixel(c, pa, size), _pixel(c, pb, size)])   # both at or beyond the near plane now
+    inside = [p for s in segs for p in s if 0 <= p[0] < size[0] and 0 <= p[1] < size[1]]
+    if not inside:
+        raise ValueError(f"{o.name} is not in front of the {cam}: it is outside the picture (turn towards it first)")
+    dr = ImageDraw.Draw(img)
+    lw = max(2, size[0] // 400)
+    for (ua, va), (ub, vb) in segs:
+        dr.line([(ua, va), (ub, vb)], fill=color, width=lw)
+    top = min(inside, key=lambda p: p[1])
+    dr.text((top[0], max(0, top[1] - 14)), o.name, fill=color)
+    return img
 
 
 def _canvas_px():

@@ -11,7 +11,7 @@ A step is: op, positional values, then key=value keywords. Numbers carry their u
 Steps:
 - cross DOOR: approach the door, open it, go through; optionally add expect=ROOM
 - open DOOR
-- go_to REF: REF is anchor:NAME, pose:ROOM(x, y) or pose:ROOM(x, y, yaw); never a door (doors: cross / open); optionally add standoff_m=0.8m
+- go_to REF: REF is anchor:NAME, pose:ROOM(x, y) or pose:ROOM(x, y, yaw); never a door (doors: cross / open); optionally add standoff_m=0.8m. The centre (middle) of a room is the pose on its STATE line `centre of ROOM: pose:ROOM(x, y)`; copy it, never guess (0, 0)
 - approach OBJECT: optionally add side=right
 - explore ROOM budget_s=60s: budget_s is required; optionally add until=explored(ROOM)>=0.9
 - wait s=5s: optionally add until=PRED
@@ -107,6 +107,11 @@ mission "go to where chair_39 was last seen"
   go_to pose:room_2(-2.49, -0.66) on_fail=skip
   approach chair_39 on_fail=skip
   report "whether chair_39 is still here"
+```
+The centre of the room the robot is in, with the STATE line `centre of room_1: pose:room_1(0.35, -0.20), the room is about 4.0 x 6.0 m`:
+```
+mission "go to the centre of the room"
+  go_to pose:room_1(0.35, -0.20)
 ```
 A remembered room two rooms away, with the robot in room_5 and the STATE line `ways from here (each leg in order): room_7 = cross door_4 expect=room_6, cross passage:passage_3@room_6 expect=room_7`:
 ```

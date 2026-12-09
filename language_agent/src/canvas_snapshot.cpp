@@ -149,10 +149,33 @@ QJsonObject build_canvas_snapshot(DSR::DSRGraph& G, DSR::InnerEigenAPI& inner, c
             j["x"] = T->translation().x();
             j["y"] = T->translation().y();
             j["yaw"] = yaw_of(*T);
+            j["z"] = T->translation().z();   // the object's origin: its base (a bottle's is its centre, rcanvas.object_box)
         }
         objects.append(j);
     }
     s.insert("objects", objects);
+
+    // The ZED's pose in the room (room <- zed) and its pinhole intrinsics, so a script can draw room-frame things on
+    // its frame (rcanvas.project / draw_outline_on_image). The principal point is the frame centre: the graph carries
+    // no cx/cy. The pose is the latest one (ts 0), as is the frame: they match while the robot is still.
+    QJsonValue cameras;
+    if (const auto zn = G.get_node("zed"); zn.has_value() and not room.empty())
+    {
+        const auto w = G.get_attrib_by_name<cam_rgb_width_att>(zn.value());
+        const auto h = G.get_attrib_by_name<cam_rgb_height_att>(zn.value());
+        const auto fx = G.get_attrib_by_name<cam_rgb_focalx_att>(zn.value());
+        const auto fy = G.get_attrib_by_name<cam_rgb_focaly_att>(zn.value());
+        const auto T = inner.get_transformation_matrix(room, "zed");
+        if (w and h and fx and fy and T.has_value() and *w > 0 and *h > 0 and *fx > 0 and *fy > 0)
+        {
+            const auto& M = T->matrix();
+            QJsonArray R;
+            for (int r = 0; r < 3; ++r) R.append(QJsonArray{M(r, 0), M(r, 1), M(r, 2)});
+            cameras = QJsonObject{{"zed", QJsonObject{{"w", *w}, {"h", *h}, {"fx", *fx}, {"fy", *fy}, {"R", R},
+                                                      {"t", QJsonArray{M(0, 3), M(1, 3), M(2, 3)}}}}};
+        }
+    }
+    s.insert("cameras", cameras);
 
     s.insert("mission", mission.status.empty() and mission.title.empty()
                             ? QJsonValue()
