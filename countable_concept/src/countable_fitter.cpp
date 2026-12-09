@@ -61,8 +61,7 @@ CountableFitter::CountableFitter(std::shared_ptr<DSR::DSRGraph> graph,
                          CountableSceneGraph* scene_graph)
     : G_(graph), inner_eigen_(inner_eigen), cfg_(cfg),
       mask_ingestor_(mask_ingestor), scene_graph_(scene_graph),
-      projection_(std::make_unique<CountableProjection>(graph, inner_eigen, mask_ingestor, cfg.concept_class,
-                                                               rc::countable::VerticalSpan{cfg.vertical_extent_m}))
+      projection_(std::make_unique<CountableProjection>(graph, inner_eigen, mask_ingestor, cfg.concept_class))
 {
     CountableBeliefState::use_quotient = cfg.quotient_chart;   // C2v symmetry-quotient optimisation chart (global mode)
     projection_->set_central_region_frac(cfg.central_region_frac);
@@ -623,7 +622,8 @@ void CountableFitter::dump_labels(const CountableInstance& inst, std::span<const
 {
     if (not label_components_ or label_csv_failed_)
         return;
-    const auto returns = lidar_channel_.helios_returns_in_select_box(anchor_cloud, cfg_.label_dump_margin_m);
+    const auto returns = lidar_channel_.helios_returns_in_select_box(anchor_cloud, inst.ai2_belief.params().span(),
+                                                                       cfg_.label_dump_margin_m);
     if (returns.empty())
         return;
     if (not label_csv_.is_open())
@@ -742,7 +742,7 @@ void CountableFitter::resolve_front_from_rgb(CountableInstance& inst, float mode
     const auto& bs = inst.ai2_belief.state();
     CountableState box = inst.model.state();
     box.cx = bs.cx; box.cy = bs.cy; box.countable_height = bs.H; box.w = bs.w; box.h = bs.h; box.yaw = bs.yaw;
-    const auto cue = projection_->detect_front(box, rgb_frame_, rgb_stamp_ms_);
+    const auto cue = projection_->detect_front(box, inst.ai2_belief.params().span(), rgb_frame_, rgb_stamp_ms_);
     if (not cue.has_value())
         return;
     // Where this look came FROM, for the accumulator's novelty budget (see FrontCue::view_bearing_rad).
@@ -905,7 +905,7 @@ bool CountableFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_
     if (auto v = G_->get_attrib_by_name<height_m_att>(node); v.has_value()) init_state.countable_height = v.value();
     // A hanging class's height_m is its body's EXTENT, not its top: start from the class's top prior; the RT origin (the
     // underside) refines it below.
-    if (rc::countable::VerticalSpan{cfg_.vertical_extent_m}.hangs()) init_state.countable_height = cfg_.ai2_prior_height_m;
+    if (cfg_.birth_span().hangs()) init_state.countable_height = cfg_.ai2_prior_height_m;
 
     // Read RT pose from room→bed edge
     if (room_node_id_ != 0)
@@ -918,7 +918,7 @@ bool CountableFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_
                 if (tvec.size() >= 2) { init_state.cx = tvec[0]; init_state.cy = tvec[1]; }
                 // A hanging class's node carries its BODY: origin = the underside, height_m = the extent, so its top
                 // H = z + height_m (floor-anchored: origin z = 0 and height_m IS H, unchanged).
-                if (const rc::countable::VerticalSpan span{cfg_.vertical_extent_m}; span.hangs())
+                if (const auto span = cfg_.birth_span(); span.hangs())
                     init_state.countable_height = (tvec.size() >= 3 ? tvec[2] : 0.0f) + span.extent_m;
             }
             if (const auto rot = G_->get_attrib_by_name<rt_rotation_euler_xyz_att>(edge.value()); rot.has_value())
@@ -974,6 +974,15 @@ bool CountableFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_
     inst.node_name = node.name();
 
     inst.model = CountableModel(init_state, make_model_params());
+    // OF1: the instance's vertical span is BORN here, seeded from the class (CountableConfig::birth_span) — the one place the
+    // config's span enters an instance. From now on every z-band of this instance (the candidate/residual split below, the
+    // birth band, the select box, the SDF, the carve, the silhouette, the published RT) reads inst.ai2_belief.params().span(),
+    // and the full belief built at the first inference carries it forward.
+    {
+        CountableBeliefParams p0 = inst.ai2_belief.params();
+        p0.set_span(cfg_.birth_span());
+        inst.ai2_belief.set_params(p0);
+    }
     inst.affordance.init(G_, node.id(), node.name(), cfg_.concept_class);
     // The generic approach every class publishes (Concept.ApproachEnabled, default on; AP1 2026-12-08). The Schmitt band and
     // debounce are PragmaticAffordance's defaults; the sides are the class's own (rc::approach_sides).
@@ -1071,7 +1080,7 @@ CountableFitter::CountableObservation CountableFitter::observe_slice(CountableIn
                            "({} so far this run)\n", inst.node_name, n_explained_away_);
             continue;
         }
-        const float sdf = inst.model.sdf_point(p);
+        const float sdf = inst.model.sdf_point(p, inst.ai2_belief.params().span());
         if (std::abs(sdf) < cfg_.sdf_threshold_for_storage)
             observation.candidate_pts.push_back(p);
         else
@@ -1286,7 +1295,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                 // The band's base is the body's underside: the floor for a floor-anchored class, H − e for a hanging one (a
                 // point under a hood is the hob or the worktop, not the hood).
                 const float z_hi = s0.H + 3.0f * cfg_.ai2_sigma_base_m;
-                const float z_lo = rc::countable::VerticalSpan{cfg_.vertical_extent_m}.z0(s0.H) + 3.0f * cfg_.ai2_sigma_base_m;
+                const float z_lo = inst.ai2_belief.params().span().z0(s0.H) + 3.0f * cfg_.ai2_sigma_base_m;
                 if (const auto mom = CountableBelief::footprint_moment(pts, z_lo, z_hi); mom.ok)
                 {
                     s0.cx = mom.cx; s0.cy = mom.cy;
@@ -1339,7 +1348,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         p.prior_footprint_std = cfg_.ai2_prior_footprint_std;
         p.prior_depth_std     = cfg_.ai2_prior_depth_std;
         p.prior_depth_m       = cfg_.ai2_prior_depth_m;
-        p.vertical_extent_m   = cfg_.vertical_extent_m;   // the manifest's support: floor-anchored or hanging (K1)
+        p.set_span(inst.ai2_belief.params().span());   // the instance's span, seeded at its birth (K1, OF1)
         p.wall_flush_prior    = cfg_.ai2_wall_flush_prior;
         p.symmetric           = cfg_.shape_symmetric;   // K2c: [shape] symmetry = "c2v" (a table: the four yaw modes are one body)
         p.room_axis_std       = cfg_.ai2_room_axis_std_deg * 0.017453293f;
@@ -2299,7 +2308,7 @@ std::optional<rc::ai::offer::OfferLidar> CountableFitter::offer_lidar(const Coun
     if (not cfg_.lidar_measures_on_gated or not have_pose_now_ or not G_ or not inner_eigen_
         or helios_ring_elev_dev_deg_.empty() or not (helios_az_step_rad_ > 0.0f))
         return std::nullopt;
-    auto L = lidar_channel_.offer_lidar_base(neighbours_of(inst.node_id));
+    auto L = lidar_channel_.offer_lidar_base(neighbours_of(inst.node_id), inst.ai2_belief.params().span());
     if (not L) return std::nullopt;
     // room←helios: its rotation carries the device-frame ring table into the room. The mount is level up to its 180° flip
     // (ROBOT_GEOMETRY.md: body←helios = Ry(π)), so a ring's room elevation is asin(R₂₂ sin e) — the R₂₀/R₂₁ tilt terms,
@@ -2371,7 +2380,6 @@ CountableModelParams CountableFitter::make_model_params() const
     p.headboard_h_m = cfg_.ai2_headboard_h_m;
     p.headboard_t_m = cfg_.ai2_headboard_t_m;
     p.sigma_obs = cfg_.sigma_obs;   // top/leg SDF split band for the candidate/residual classification
-    p.vertical_extent_m = cfg_.vertical_extent_m;   // floor-anchored or hanging, as the belief
     return p;
 }
 
@@ -2616,7 +2624,7 @@ namespace rc {
 float CountableFitter::ghost_p_vis(const Eigen::Vector2f& xy)
 {
     CountableBeliefParams p;
-    p.vertical_extent_m = cfg_.vertical_extent_m;
+    p.set_span(cfg_.birth_span());   // a hypothetical prior-sized box: the class's birth span
     p.prior_footprint_m = cfg_.ai2_prior_footprint_m;
     p.prior_depth_m     = cfg_.ai2_prior_depth_m;
     p.prior_height_m    = cfg_.ai2_prior_height_m;

@@ -245,7 +245,7 @@ private:
     // body [H − e, H] at the height prior for a hanging one (the hood). The class fact is CountableConfig::vertical_extent_m.
     std::pair<float, float> birth_band() const
     {
-        const rc::countable::VerticalSpan span{cfg_.vertical_extent_m};
+        const auto span = cfg_.birth_span();   // a candidate has no instance yet: the class's birth span
         if (span.hangs()) return {span.z0(cfg_.ai2_prior_height_m), cfg_.ai2_prior_height_m};
         return {0.0f, cfg_.tracker_birth_height_m};
     }

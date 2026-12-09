@@ -637,3 +637,12 @@ target_include_directories(z_span_test PRIVATE manifest_stub ../../common ../../
                            $ENV{ROBOCOMP}/classes)
 target_compile_options(z_span_test PRIVATE -O2)
 add_test(NAME z_span_test COMMAND z_span_test)
+
+# OF1 Task 6: the per-instance VerticalSpan (countable_vertical_span.h): floor and hanging spans bit-identical to the pre-OF1
+# struct (float and double), a rests_on span's band [base, H], base 0 = the floor span, the RT z variance per support.
+# Run: ./vertical_span_test
+add_executable(vertical_span_test vertical_span_test.cpp)
+target_include_directories(vertical_span_test PRIVATE ../src)
+target_compile_options(vertical_span_test PRIVATE -O2)
+target_link_libraries(vertical_span_test PRIVATE Eigen3::Eigen)
+add_test(NAME vertical_span_test COMMAND vertical_span_test)

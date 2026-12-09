@@ -671,8 +671,9 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
         const auto& sb = *out.support_block;
         std::print("[manifest] {} rests_on: P(floor) {:.3f}, P(unmodelled surface at {:.2f} ± {:.2f} m) {:.3f}, P(each of {} support "
                    "classes) {:.3f}; own height {:.3f} ± {:.3f} m; room-area prior {:.1f} m²; contact σ {:.4f} m. The class-level span is "
-                   "EMPTY by construction: the z-bands are per instance (the support mixture's base). ⚠ Until OF1 Task 6 stages that "
-                   "per-instance span, the engine still runs this class with the floor span [0, H] (vertical_extent_m unset)\n", out.concept_class, sb.floor_prior,
+                   "EMPTY by construction: each instance carries its own span [b, H] (CountableBeliefParams::span(), rests = true), "
+                   "born with its base b on the floor (0, variance 0). ⚠ Until OF1 Task 8 wires the support mixture's readout into "
+                   "the tick, b stays at the floor\n", out.concept_class, sb.floor_prior,
                    sb.unmodelled_mean_m, sb.unmodelled_sd_m, sb.unmodelled_prior, sb.on.size(), sb.on_class_prior(), sb.own_height_mean_m,
                    sb.own_height_sd_m, sb.room_area_prior_m2, out.support_contact_sigma_m);
     }

@@ -205,10 +205,19 @@ struct CountableBeliefParams
     // the template is the manifest's. headboard_h_m <= 0 = a plain box (the refrigerator parent's model).
     float headboard_h_m = -1.0f;
     float headboard_t_m = 0.10f;
-    // VERTICAL SPAN (K1): the box's base. ≤0 = floor-anchored, z ∈ [0, H] (every class before the hood); > 0 = the box HANGS
-    // with this vertical extent below its top H, z ∈ [H − e, H] — the manifest's [model.geometry] support = "hangs" extent_m.
+    // VERTICAL SPAN (K1, OF1): the box's base, PER INSTANCE. ≤0 = floor-anchored, z ∈ [0, H] (every class before the hood); > 0 =
+    // the box HANGS with this vertical extent below its top H, z ∈ [H − e, H] — the manifest's [model.geometry] support = "hangs"
+    // extent_m. rests_on_support: the base is the top of whatever THIS instance rests on, a belief (support_base_m,
+    // support_base_var: the support mixture's moment-matched base, countable_support_mixture.h) — z ∈ [b, H]. The config seeds
+    // these at birth (CountableConfig::birth_span); every z-band site reads span() off the instance's params, never the config.
+    // Four flat members rather than one VerticalSpan so a dump keeps decoding `vertical_extent_m` by name (countable_replay.h).
     float vertical_extent_m = -1.0f;
-    rc::countable::VerticalSpan span() const { return {vertical_extent_m}; }
+    bool  rests_on_support  = false;
+    float support_base_m    = 0.0f;
+    float support_base_var  = 0.0f;
+    rc::countable::VerticalSpan span() const { return {vertical_extent_m, rests_on_support, support_base_m, support_base_var}; }
+    void set_span(const rc::countable::VerticalSpan& s)
+    { vertical_extent_m = s.extent_m; rests_on_support = s.rests; support_base_m = s.base_m; support_base_var = s.base_var; }
     // THE SOLID (K2a, common/ai_belief/parts_geometry.h): the class manifest's [[shape.part]] rows and its [shape] solid key. With
     // solid_parts the model's solid (camera SDF, beam parts) is the union of these boxes (∪ the headboard panel above); without,
     // it is the whole fitted box (∪ the panel) and the rows are the existence carve's only — every class before K2a. The carve

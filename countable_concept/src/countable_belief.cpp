@@ -1829,8 +1829,9 @@ float CountableBelief::candidate_plausibility(const std::vector<Eigen::Vector3f>
 {
     if (pts.size() < 12) return p.class_p_label_true;
     using namespace rc::countable;
-    // The cloud's measure of H: floor-anchored, its z-extent (its base is the floor); hanging, its robust top (its extent is
-    // the class's fixed canopy, not H).
+    // The cloud's measure of H: floor-anchored, its z-extent (its base is the floor); resting (OF1), its z-extent too (the
+    // body's own height above its support, which is what the class height prior states); hanging, its robust top (its extent
+    // is the class's fixed canopy, not H).
     const float z_meas = p.span().hangs() ? robust_z_top(pts) : robust_z_extent(pts);
     return class_probability(logit(p.class_p_label_true) +
                              birth_height_log_evidence(z_meas, p.class_shape_prior(), p.birth_height_noise_m,

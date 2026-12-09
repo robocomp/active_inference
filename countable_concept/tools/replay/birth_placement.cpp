@@ -105,7 +105,7 @@ int main(int argc, char** argv)
             s0.H = zs[k];
         }
         const float z_hi = s0.H + 3.0f * cfg.ai2_sigma_base_m;
-        const float z_lo = rc::countable::VerticalSpan{cfg.vertical_extent_m}.z0(s0.H) + 3.0f * cfg.ai2_sigma_base_m;
+        const float z_lo = cfg.birth_span().z0(s0.H) + 3.0f * cfg.ai2_sigma_base_m;
         if (const auto mom = rc::CountableBelief::footprint_moment(pts, z_lo, z_hi); mom.ok)
         {
             s0.cx = mom.cx; s0.cy = mom.cy;

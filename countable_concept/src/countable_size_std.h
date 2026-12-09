@@ -39,11 +39,11 @@ inline std::vector<float> published_size_std(const Eigen::Matrix<float, 6, 6>& S
 
 // The variance of the RT z the edge carries — the RT origin is the BASE of the body (OF1 convention), so a body standing on the
 // floor has a base that is the floor itself: 0 (its H variance is the HEIGHT's, carried by size_std_m, never counted twice); a
-// hanging body's origin is the underside z = H − e ⇒ ∂z/∂H = 1 ⇒ S(2,2). A body resting on another object (OF1 `rests_on`) gets
-// `span.base_var` here when that field lands. Callers apply their own scale (rt_cov_scale).
+// hanging body's origin is the underside z = H − e ⇒ ∂z/∂H = 1 ⇒ S(2,2). A body resting on another object (OF1 `rests_on`) has
+// its origin at the support top: the instance span's base_var. Callers apply their own scale (rt_cov_scale).
 inline float rt_var_z(const Eigen::Matrix<float, 6, 6>& S, rc::countable::VerticalSpan span)
 {
-    return span.hangs() ? S(2, 2) : 0.0f;
+    return span.hangs() ? S(2, 2) : span.rests_on() ? span.base_var : 0.0f;
 }
 
 // WHEN it is published (S1 fix round 1): with rt_covariance, on the rtcov::publish gate (`cov_published` = its return), and once

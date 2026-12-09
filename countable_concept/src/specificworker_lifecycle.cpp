@@ -48,7 +48,7 @@ void set_class_prior(rc::CountableBeliefParams& p, const rc::CountableConfig& cf
     p.birth_height_noise_m = cfg.birth_height_noise_m;
     p.birth_height_outlier_frac = cfg.birth_height_outlier_frac;
     p.prior_depth_std   = cfg.ai2_prior_depth_std;     // the depth's own std, if the class declares one
-    p.vertical_extent_m = cfg.vertical_extent_m;       // where the box stands (the birth height evidence reads it)
+    p.set_span(cfg.birth_span());                       // where the box stands at birth (the birth height evidence reads it)
 }
 }
 #include "../../common/room_resolve/room_resolve.h"   // rc::room::current_room_frame — the room is room_1/room_2/…, never the literal "room"
@@ -867,7 +867,7 @@ void SpecificWorker::log_detect_probe()
         row.stamp_ms = inst.dbg_pkt_ts_ms;
         row.rx = rx; row.ry = ry; row.rtheta = rtheta; row.cam_z = cam_z;
         row.ocx = s.cx; row.ocy = s.cy;
-        row.ocz = rc::countable::VerticalSpan{cfg_.vertical_extent_m}.zc(s.countable_height);
+        row.ocz = inst.ai2_belief.params().span().zc(s.countable_height);
         row.range_m       = inst.last_range;
         row.roi_fill      = inst.roi_fill;
         row.roi_fill_h    = inst.roi_fill_h;

@@ -80,6 +80,8 @@ template <class V> void fields(V& v, CountableBeliefParams& x)
     v("prior_pos_std", x.prior_pos_std); v("prior_size_std", x.prior_size_std); v("prior_yaw_std", x.prior_yaw_std);
     v("prior_footprint_m", x.prior_footprint_m); v("prior_footprint_std", x.prior_footprint_std); v("prior_depth_std", x.prior_depth_std);
     v("vertical_extent_m", x.vertical_extent_m);
+    // OF1: the per-instance base (an older dump lacks them: missing ⇒ false / 0 / 0, the floor span it was recorded with)
+    v("rests_on_support", x.rests_on_support); v("support_base_m", x.support_base_m); v("support_base_var", x.support_base_var);
     v("shape_parts", x.shape_parts); v("solid_parts", x.solid_parts); v("shape_proportions", x.shape_proportions);
     v("prior_depth_m", x.prior_depth_m); v("prior_height_m", x.prior_height_m); v("prior_height_std", x.prior_height_std);
     v("depth_unobs_precision", x.depth_unobs_precision); v("depth_obs_band_m", x.depth_obs_band_m);

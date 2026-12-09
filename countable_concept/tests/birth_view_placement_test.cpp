@@ -94,7 +94,7 @@ Cold cold_start(const std::vector<Eigen::Vector3f>& pts, const rc::CountableConf
     std::nth_element(zs.begin(), zs.begin() + std::ptrdiff_t(k), zs.end());
     c.s0.H = zs[k];
     c.z_hi = c.s0.H + 3.f * cfg.ai2_sigma_base_m;
-    c.z_lo = rc::countable::VerticalSpan{cfg.vertical_extent_m}.z0(c.s0.H) + 3.f * cfg.ai2_sigma_base_m;
+    c.z_lo = cfg.birth_span().z0(c.s0.H) + 3.f * cfg.ai2_sigma_base_m;
     const auto mom = rc::CountableBelief::footprint_moment(pts, c.z_lo, c.z_hi);
     c.s0.cx = mom.cx; c.s0.cy = mom.cy; c.s0.w = std::max(0.1f, mom.ext_major);
     c.s0.h = mom.ext_minor > cfg.ai2_depth_obs_band_m ? mom.ext_minor : cfg.ai2_prior_depth_m;

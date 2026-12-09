@@ -15,6 +15,7 @@
 #include "../../common/concept_manifest/shape_parts.h"
 #include "../../common/concept_manifest/layer_spread.h"
 #include "../../common/concept_manifest/manifest_toml.h"   // rc::manifest::SupportBlock (OF1)
+#include "countable_vertical_span.h"                         // rc::countable::VerticalSpan (birth_span)
 #include "../../common/capture_clock/capture_clock.h"   // rc::capture::LookAcf (ET1)
 #include "../../common/pragmatic_affordance/object_approach_options.h"   // rc::pragmatic::ApproachSides (approach_sides)
 
@@ -100,6 +101,10 @@ struct CountableConfig
     // own height, the room-area prior (manifest_toml.h, rc::manifest::SupportBlock). nullopt for every floor-anchored or hanging
     // class, whose path is unchanged. A class fact, no config key.
     std::optional<rc::manifest::SupportBlock> support_block;
+    // The span an instance is SEEDED with at birth (and a hypothetical prior-sized box, e.g. a ghost, is evaluated with): the
+    // class's extent, and for a rests_on class rests = true with the base on the floor (0, variance 0) until the support
+    // mixture's readout moves it (OF1 Task 8). Every live z-band reads the instance's span (CountableBeliefParams::span()).
+    rc::countable::VerticalSpan birth_span() const { return {vertical_extent_m, support_block.has_value(), 0.0f, 0.0f}; }
     // OF1: σ (m) of the contact between a rests_on object's bottom face and its support's top (the bottom face's points carry
     // base_var + σ², Task 7). Model.SupportContactSigmaM; REQUIRED (> 0) when support_block is set, unread (−1) otherwise.
     float support_contact_sigma_m = -1.0f;
