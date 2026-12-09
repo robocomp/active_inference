@@ -99,7 +99,7 @@ int main()
         CHECK(src.has_value() and not src->empty());
         CHECK(kind.has_value() and ((*kind == "none") == (sd.value_or(-1.0) == 0.0)));
     }
-    // ── OF1 Task 5: support = "rests_on" + [model.support]; counter_top retired ──────────────────────────────────────────────────
+    // ── OF1 Task 5: support = "rests_on" + [model.rests_on]; counter_top retired ──────────────────────────────────────────────────
     // The synthetic of1_cup fixture, read under es_ES (setlocale above): a locale-truncated read would give 0 for 0.80, so the value
     // must come back EXACTLY 0.80f (Review Focus 4 — toml++ parses numbers itself, locale-free; this pins it).
     {
@@ -116,7 +116,7 @@ int main()
             CHECK(sb->room_area_prior_m2 == 20.0f);
             CHECK((sb->on == std::vector<std::string>{"table", "cabinet", "nightstand", "desk"}));
             CHECK(std::abs(sb->on_class_prior() - (1.0f - 0.05f - 0.15f) / 4.0f) < 1e-7f);
-            std::printf("of1_cup: [model.support] on %zu classes, floor %.2f, unmodelled %.2f at %.2f ± %.2f, own height %.2f ± %.2f\n",
+            std::printf("of1_cup: [model.rests_on] on %zu classes, floor %.2f, unmodelled %.2f at %.2f ± %.2f, own height %.2f ± %.2f\n",
                         sb->on.size(), sb->floor_prior, sb->unmodelled_prior, sb->unmodelled_mean_m, sb->unmodelled_sd_m,
                         sb->own_height_mean_m, sb->own_height_sd_m);
         }
@@ -147,14 +147,14 @@ int main()
         std::printf("counter_top: %s\n", w1.empty() ? "NOT refused" : w1.c_str());
         CHECK(w1.contains("counter_top") and w1.contains("rests_on"));
         CHECK(w2.contains("counter_top") and w2.contains("rests_on"));
-        // (b) rests_on WITHOUT [model.support]: refused, naming the block
+        // (b) rests_on WITHOUT [model.rests_on]: refused, naming the block
         {
-            const auto b = text.find("\n[model.support]\n"), e = text.find("\n[prior.footprint]\n");
+            const auto b = text.find("\n[model.rests_on]\n"), e = text.find("\n[prior.footprint]\n");
             CHECK(b != std::string::npos and e != std::string::npos);
             variant(text.substr(0, b) + text.substr(e));
             const std::string w = refusal([&] { (void) rc::manifest::load_support_block(tmp.string()); });
-            std::printf("rests_on without [model.support]: %s\n", w.empty() ? "NOT refused" : w.c_str());
-            CHECK(w.contains("model.support") and w.contains("rests_on"));
+            std::printf("rests_on without [model.rests_on]: %s\n", w.empty() ? "NOT refused" : w.c_str());
+            CHECK(w.contains("model.rests_on") and w.contains("rests_on"));
         }
         // (c) every key is required: dropping any one is refused, naming it
         for (const char* key : {"on", "floor_prior", "unmodelled_prior", "unmodelled_mean_m", "unmodelled_sd_m", "own_height_mean_m",

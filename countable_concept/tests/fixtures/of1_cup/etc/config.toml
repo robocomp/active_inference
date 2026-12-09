@@ -94,8 +94,8 @@ AI2PriorFootprintM = 0.08   # OF1 fixture: TEST VALUE (synthetic, of1_cup.concep
 AI2PriorFootprintStd = 0.02   # OF1 fixture: TEST VALUE (synthetic, of1_cup.concept.toml)
 AI2PriorDepthStd = 0.02   # OF1 fixture: TEST VALUE (synthetic, of1_cup.concept.toml)
 AI2PriorDepthM = 0.08   # OF1 fixture: TEST VALUE (synthetic, of1_cup.concept.toml)
-AI2PriorHeightM = 0.10   # OF1 fixture: TEST VALUE (synthetic, of1_cup.concept.toml): = [model.support] own_height_mean_m
-AI2PriorHeightStd = 0.03   # OF1 fixture: TEST VALUE (synthetic, of1_cup.concept.toml): = [model.support] own_height_sd_m
+AI2PriorHeightM = 0.10   # OF1 fixture: TEST VALUE (synthetic, of1_cup.concept.toml): = [model.rests_on] own_height_mean_m
+AI2PriorHeightStd = 0.03   # OF1 fixture: TEST VALUE (synthetic, of1_cup.concept.toml): = [model.rests_on] own_height_sd_m
 # DEPTH-OBSERVABILITY prior (front-only-view depth-collapse fix): depth (h) is identifiable only when the cloud spans
 # the depth extent (front AND back seen). A front-only view is a thin ly-slab; its many points still drag depth to the
 # 0.10 clamp (the size common-mode caps σ, not the mean). Extra depth precision applied ∝ (1 − observed_depth_extent /

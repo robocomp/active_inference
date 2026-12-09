@@ -47,11 +47,11 @@ inline void refuse_retired_support(std::string_view support, const std::string& 
 {
     if (support == "counter_top")
         throw std::runtime_error(std::format("{}: [model.geometry] support = \"counter_top\" is RETIRED (OF1, 2026-12-09): its constant "
-                                             "z_base_m is replaced by support = \"rests_on\" with a [model.support] block (the base is the "
+                                             "z_base_m is replaced by support = \"rests_on\" with a [model.rests_on] block (the base is the "
                                              "top of whatever surface the object rests on, a per-instance belief) — declare rests_on", path));
 }
 
-// ─── OF1: [model.support] — what a `rests_on` object may stand on, as PROBABILITIES ─────────────────────────────────────────
+// ─── OF1: [model.rests_on] — what a `rests_on` object may stand on, as PROBABILITIES ─────────────────────────────────────────
 //
 // Read by the support mixture (countable_concept/src/countable_support_mixture.h). π_k = P(the object RESTS ON k): the floor
 // (floor_prior), one broad surface no agent models (unmodelled_prior, top ~ N(unmodelled_mean_m, unmodelled_sd_m²)), and the
@@ -69,9 +69,8 @@ inline void refuse_retired_support(std::string_view support, const std::string& 
 //                       the-table test (Task 10 case 5) are stated in it, and a class that declares rests_on should say how often
 //                       its object changes surface — dropping it now and re-adding it with that path would leave every class
 //                       manifest written in between silently without it.
-// ★A rests_on manifest must NOT carry the prose mirror `support = "..."` in [model] (every other manifest does): in TOML
-// `model.support` is then this table, and a string of the same name fails the parse ("cannot redefine existing string
-// 'model.support' as table"). [model.geometry].support is the authoritative statement.
+// ★Named [model.rests_on], not [model.support]: every manifest (and the class-gen pipeline) keeps the prose mirror
+// `support = "..."` in [model], and in TOML a string `model.support` and a table [model.support] cannot coexist.
 // ALL keys are required when [model.geometry] support = "rests_on" (a missing one throws, naming it); the block is IGNORED for
 // any other support. Numbers come from toml++, which parses them itself (locale-free: CLAUDE.md, 0.80 under es_ES stays 0.80).
 struct SupportBlock
@@ -91,7 +90,7 @@ struct SupportBlock
     { return (1.0f - floor_prior - unmodelled_prior) / static_cast<float>(on.size()); }
 };
 
-// The [model.support] block of a `rests_on` manifest; nullopt when the class does not rest on anything (the block is ignored then).
+// The [model.rests_on] block of a `rests_on` manifest; nullopt when the class does not rest on anything (the block is ignored then).
 // Throws std::runtime_error, naming the file and the key, on an unreadable manifest, on support = "counter_top" (retired), on a
 // rests_on manifest without the block or with a key missing, and on values that are not a probability distribution / a positive
 // spread / a positive area — a statement that cannot be a prior, not a tuning choice.
@@ -101,9 +100,9 @@ inline std::optional<SupportBlock> load_support_block(const std::string& path)
     const std::string support = m.at_path("model.geometry.support").value_or(std::string{});
     refuse_retired_support(support, path);
     if (support != "rests_on") return std::nullopt;
-    const auto* blk = m.at_path("model.support").as_table();
+    const auto* blk = m.at_path("model.rests_on").as_table();
     if (blk == nullptr)
-        throw std::runtime_error(std::format("{}: support = \"rests_on\" but there is no [model.support] block — a rests_on class must "
+        throw std::runtime_error(std::format("{}: support = \"rests_on\" but there is no [model.rests_on] block — a rests_on class must "
                                              "declare what it may rest on and with what probability (on, floor_prior, unmodelled_prior, "
                                              "unmodelled_mean_m, unmodelled_sd_m, own_height_mean_m, own_height_sd_m, room_area_prior_m2, "
                                              "switch_hazard_per_s)", path));
@@ -111,20 +110,20 @@ inline std::optional<SupportBlock> load_support_block(const std::string& path)
     {
         const auto v = blk->at_path(key).value<double>();
         if (not v or not std::isfinite(*v))
-            throw std::runtime_error(std::format("{}: [model.support] {} is missing or not a number (required for rests_on)", path, key));
+            throw std::runtime_error(std::format("{}: [model.rests_on] {} is missing or not a number (required for rests_on)", path, key));
         return static_cast<float>(*v);
     };
     SupportBlock b;
     const auto* on = blk->at_path("on").as_array();
     if (on == nullptr or on->empty())
-        throw std::runtime_error(std::format("{}: [model.support] on is missing or empty (required for rests_on: the support classes)", path));
+        throw std::runtime_error(std::format("{}: [model.rests_on] on is missing or empty (required for rests_on: the support classes)", path));
     for (const auto& e : *on)
     {
         const auto s = e.value<std::string>();
         if (not s or s->empty())
-            throw std::runtime_error(std::format("{}: [model.support] on must list non-empty class names", path));
+            throw std::runtime_error(std::format("{}: [model.rests_on] on must list non-empty class names", path));
         if (std::ranges::contains(b.on, *s))
-            throw std::runtime_error(std::format("{}: [model.support] on lists '{}' twice (it would get two shares of the prior)", path, *s));
+            throw std::runtime_error(std::format("{}: [model.rests_on] on lists '{}' twice (it would get two shares of the prior)", path, *s));
         b.on.push_back(*s);
     }
     b.floor_prior         = num("floor_prior");
@@ -137,11 +136,11 @@ inline std::optional<SupportBlock> load_support_block(const std::string& path)
     b.room_area_prior_m2  = num("room_area_prior_m2");
     // The axioms of what each number IS (a probability, a spread, an area, a rate), not cut-offs on their values.
     if (not (b.floor_prior >= 0.0f and b.unmodelled_prior >= 0.0f and b.floor_prior + b.unmodelled_prior < 1.0f))
-        throw std::runtime_error(std::format("{}: [model.support] floor_prior {} and unmodelled_prior {} must be ≥ 0 and sum below 1 (the "
+        throw std::runtime_error(std::format("{}: [model.rests_on] floor_prior {} and unmodelled_prior {} must be ≥ 0 and sum below 1 (the "
                                              "rest is P(rests on an `on` class))", path, b.floor_prior, b.unmodelled_prior));
     if (not (b.unmodelled_sd_m > 0.0f and b.own_height_sd_m > 0.0f and b.own_height_mean_m > 0.0f and b.room_area_prior_m2 > 0.0f
              and b.switch_hazard_per_s >= 0.0f))
-        throw std::runtime_error(std::format("{}: [model.support] unmodelled_sd_m, own_height_mean_m, own_height_sd_m and room_area_prior_m2 "
+        throw std::runtime_error(std::format("{}: [model.rests_on] unmodelled_sd_m, own_height_mean_m, own_height_sd_m and room_area_prior_m2 "
                                              "must be > 0 and switch_hazard_per_s ≥ 0", path));
     return b;
 }

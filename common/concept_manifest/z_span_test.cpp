@@ -1,43 +1,26 @@
 /*
- * z_span_test.cpp — the vertical-span rule, tested. Standalone:
+ * z_span_test.cpp — the vertical-span rule, tested ON THE HEADER'S OWN rc::manifest::Geometry::z_span().
  *
- *     g++ -std=c++23 -O1 z_span_test.cpp -o z_span_test && ./z_span_test
+ * Built and run by countable_concept/tests/CMakeLists.txt (ctest z_span_test), against concept_manifest.h with the test
+ * genericworker.h stub (countable_concept/tests/manifest_stub) and the real ConfigLoader.cpp, as manifest_load_test is.
  *
  * ★WHY THIS EXISTS (2026-08-17). z_span() decides the ONE band the SDF, the point-admission gate, the NBV
- * Target and the LiDAR carve all derive from — and it had NO test anywhere in the tree. Worse, `counter_top`
- * (the support a MICROWAVE needs; the enum's own comment says "microwave, kettle") was declared, named, and
- * used by no manifest and exercised by no code. The first agent to need it would have been its first test.
+ * Target and the LiDAR carve all derive from — and it had NO test anywhere in the tree. It caught a real bug the same hour
+ * (adopt_span passed z_base_m = 0 unconditionally, which put a counter_top object ON THE FLOOR).
  *
- * It caught a real bug the same hour: rc::manifest::adopt_span passed z_base_m = 0 unconditionally, which is
- * invisible for floor_anchored and hangs — every support in use today — and puts a counter_top object ON THE
- * FLOOR. A path with no user is a path with no test, and the first user pays for both.
- *
- * The struct is DUPLICATED here on purpose: concept_manifest.h includes genericworker.h for ConfigLoader,
- * which drags in the whole RoboComp chain and makes a standalone test impossible. Keep the two in step — if
- * you change z_span(), change it here and watch this fail first.
+ * ★OF1 fix round 1 (2026-12-09): this file used to DUPLICATE the struct (concept_manifest.h drags in genericworker.h), so it tested a
+ * copy and passed whatever the header did. It now includes the header: a change to z_span() is a change to what this tests.
  *
  * OF1 (2026-12-09): `counter_top` is RETIRED — its constant z_base_m is what `rests_on` replaces. A `rests_on` object's base is the
  * top of whatever surface it stands on, a per-instance belief (countable_support_mixture.h), so it has NO class-level z_base and
- * no class-level span: z_span() yields the empty band, like `resolved`. The microwave case below is now that empty band; the
- * microwave's base comes from its support's published top (common/support_parent), never from a manifest constant.
+ * no class-level span: z_span() yields the empty band, like `resolved`.
  */
 #include <cstdio>
 #include <cmath>
 #include <utility>
-enum class Support { unknown, floor_anchored, leg_supported, hangs, rests_on, resolved };
-struct Geometry {
-    Support support = Support::unknown;
-    float z_top_m = 0, extent_m = 0;
-    void z_span(float& z0, float& z1) const {
-        switch (support) {
-            case Support::floor_anchored: z0 = 0.0f;               z1 = z_top_m;              break;
-            case Support::leg_supported:
-            case Support::hangs:          z0 = z_top_m - extent_m; z1 = z_top_m;              break;
-            default:                      z0 = 0.0f;               z1 = 0.0f;                 break;
-        }
-        if (z1 < z0) std::swap(z0, z1);
-    }
-};
+#include "concept_manifest.h"
+using rc::manifest::Support;
+using rc::manifest::Geometry;
 int fails = 0;
 void ck(bool c, const char* w) { if (!c) { std::printf("FAIL: %s\n", w); ++fails; } }
 void span(Support s, float top, float ext, float& a, float& b)

@@ -95,7 +95,7 @@ struct CountableConfig
     // The body's vertical extent below its top when the class HANGS (manifest [model.geometry] support = "hangs", extent_m);
     // <= 0 = floor-anchored (z ∈ [0, H]). A class fact from the manifest, no config key (CountableBeliefParams::span()).
     float vertical_extent_m       = -1.0f;
-    // OF1: the class RESTS ON a surface (manifest [model.geometry] support = "rests_on"): its [model.support] block — the support
+    // OF1: the class RESTS ON a surface (manifest [model.geometry] support = "rests_on"): its [model.rests_on] block — the support
     // classes and P(rests on k) for the floor / an unmodelled surface / each `on` class, the unmodelled surface's top, the object's
     // own height, the room-area prior (manifest_toml.h, rc::manifest::SupportBlock). nullopt for every floor-anchored or hanging
     // class, whose path is unchanged. A class fact, no config key.

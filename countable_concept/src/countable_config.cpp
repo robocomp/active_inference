@@ -651,7 +651,7 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     // (the hood), and every z-band the agent derives asks CountableBeliefParams::span() for it. Any other support is refused:
     // this binary has no model for it, and running it as floor-anchored would be the clone defect the manifest exists to stop.
     // OF1: `rests_on` (the base is the top of whatever the object stands on, per instance) is the third support this binary models;
-    // its [model.support] block and Model.SupportContactSigmaM are REQUIRED then and unread otherwise. `counter_top` is retired:
+    // its [model.rests_on] block and Model.SupportContactSigmaM are REQUIRED then and unread otherwise. `counter_top` is retired:
     // load_geometry throws naming rests_on, re-thrown here as the refusal every bad countable config is.
     rc::manifest::Geometry g;
     try { g = rc::manifest::load_geometry(manifest_path, out.concept_class); }

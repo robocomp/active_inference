@@ -629,3 +629,11 @@ target_include_directories(support_mixture_test PRIVATE ../src)
 target_compile_options(support_mixture_test PRIVATE -O2)
 target_link_libraries(support_mixture_test PRIVATE Eigen3::Eigen)
 add_test(NAME support_mixture_test COMMAND support_mixture_test)
+
+# The vertical-span rule on the HEADER's own rc::manifest::Geometry::z_span() (OF1 fix round 1: it used to test a copy).
+# concept_manifest.h needs genericworker.h for ConfigLoader: the manifest_stub + the real ConfigLoader.cpp, as manifest_load_test.
+add_executable(z_span_test ../../common/concept_manifest/z_span_test.cpp $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(z_span_test PRIVATE manifest_stub ../../common ../../common/concept_manifest ../../common/config_report
+                           $ENV{ROBOCOMP}/classes)
+target_compile_options(z_span_test PRIVATE -O2)
+add_test(NAME z_span_test COMMAND z_span_test)

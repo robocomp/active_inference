@@ -4,7 +4,7 @@
 # 2026-12-09-on-furniture-support-design.md, "What is left to the builder").
 # Shape: the UB1 one-box fixture shape (ub1_box, feat/ec1-engine-convergence 3e87177c) — ONE solid box, no [[shape.part]], no
 # headboard — so whatever a test sees is the inference, not a shape mismatch. What makes it OF1's class is `support = "rests_on"`
-# and the [model.support] block.
+# and the [model.rests_on] block.
 [concept]
 name = "of1_cup"
 graph_type = "object"
@@ -13,15 +13,14 @@ agent_id = 33
 
 [model]
 shape = "solid_box"
-# ★NO `support = ...` KEY HERE (other manifests mirror [model.geometry].support in [model]): in TOML `model.support` is the
-# [model.support] TABLE below, and a string of the same name is a parse error. [model.geometry].support is authoritative anyway.
+support = "rests_on"           # mirrors [model.geometry].support — the geometry block is authoritative
 state = ["cx", "cy", "H", "w", "h", "yaw"]
 symmetry = "c2v"
 opens = "none"
 
 [model.geometry]
 # ★rests_on has NO class-level span: the base is the top of whatever surface the object stands on, a per-instance belief (the
-# support mixture, countable_support_mixture.h). No z_top_m / extent_m / z_base_m: the own height is [model.support] below.
+# support mixture, countable_support_mixture.h). No z_top_m / extent_m / z_base_m: the own height is [model.rests_on] below.
 support = "rests_on"
 from = "nominal"
 why = "OF1 fixture: synthetic test class (12-09); not a real one"
@@ -29,7 +28,7 @@ why = "OF1 fixture: synthetic test class (12-09); not a real one"
 # ★THE SUPPORT PRIOR (OF1). π_k = P(the object RESTS ON k) — a probability of resting on it, not a prior per square metre (the
 # footprint likelihood mass_k/A_k vs 1/A_room carries the area, countable_support_mixture.h). The remaining mass
 # 1 − floor_prior − unmodelled_prior is split evenly over the `on` classes; the engine matches a node by name.starts_with(cls + "_").
-[model.support]
+[model.rests_on]
 on = ["table", "cabinet", "nightstand", "desk"]
 floor_prior = 0.05                 # TEST VALUE: P(rests on the floor)
 unmodelled_prior = 0.15            # TEST VALUE: P(rests on a surface no agent models)
@@ -55,7 +54,7 @@ why = "OF1 fixture: synthetic test value (12-09); not a real class"
 [prior.height]
 kind = "gaussian"
 dims = ["H"]
-mean_m = 0.10        # = [model.support] own_height_mean_m (the H prior is shifted by the base per instance, OF1 Task 7)
+mean_m = 0.10        # = [model.rests_on] own_height_mean_m (the H prior is shifted by the base per instance, OF1 Task 7)
 std_m = 0.03
 band_top_m = 0.20
 from = "nominal"

@@ -56,9 +56,9 @@ enum class Support
                       //                          a lossy abstraction of mostly-empty space — see hollow_delta)
     hangs,            // fixed to a wall, air beneath: z ∈ [z_top − extent, z_top]  (range hood, wall cabinet)
     // OF1 (2026-12-09): stands on a surface:      z ∈ [b, H], b = the top of WHATEVER it rests on (cup, microwave, kettle).
-    // b is a per-instance belief (the support mixture over the floor, the support nodes of the classes in [model.support] `on`,
+    // b is a per-instance belief (the support mixture over the floor, the support nodes of the classes in [model.rests_on] `on`,
     // and one unmodelled surface), so there is NO class-level span: z_span() yields the empty band, as for `resolved`, and
-    // [model.support] carries the priors (manifest_toml.h, load_support_block). It replaces `counter_top`, whose constant
+    // [model.rests_on] carries the priors (manifest_toml.h, load_support_block). It replaces `counter_top`, whose constant
     // z_base_m is RETIRED: a manifest declaring counter_top is refused with a message naming rests_on (refuse_retired_support).
     rests_on,
     // ★PER-INSTANCE, and saying so is a DECLARATION rather than a dodge. Some classes do not have one
@@ -195,7 +195,7 @@ inline Geometry load_geometry(const std::string& path, std::string_view concept_
         std::print("[manifest] {} geometry: support is PER-INSTANCE — the agent owns the span; no derived "
                    "band may be built from the manifest\n", concept_name);
     else if (g.support == Support::rests_on)
-        std::print("[manifest] {} geometry: rests_on — the base is the top of the surface each instance rests on ([model.support] "
+        std::print("[manifest] {} geometry: rests_on — the base is the top of the surface each instance rests on ([model.rests_on] "
                    "mixture); no class-level span\n", concept_name);
     else if (not g.valid)
         std::print("[manifest] {} geometry INCOMPLETE — declare model.geometry.support and extent_m\n",
