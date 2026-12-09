@@ -3,6 +3,9 @@
 #include "../src/recall_publisher.h"
 #include "../../common/owned_nodes/owned_nodes.h"
 #include "../../common/recall_match/recall_resolved.h"
+#include "../../common/recall_match/recall_candidates.h"
+#include "../src/recall_select.h"
+#include "../src/repertory.h"
 
 #include <cmath>
 #include <memory>
@@ -71,6 +74,79 @@ static void test_existence_on_the_recall(Fixture& f)
     f.pub->sync(f.room1, std::vector<ltom::Recall>{r});
     const auto n = f.node(rname(kUid3));
     CHECK(n.has_value() and f.G->get_attrib_by_name<obj_exist_prob_att>(*n) == 0.06f);
+}
+// XP1 (owner 2026-12-09): a doubtful object must not come back from memory at full weight. End to end through the real code:
+// Repertory::observe (the owner's statements) -> death -> select_recalls -> RecallPublisher (obj_exist_prob on the recall node) ->
+// rc::recall_candidates (what the bed agent gathers, with its class prior for an unstated memory) -> rc::choose_recall.
+// The truth is the scene, not the prior: memory A is tour1's bed_28 — a mislabelled armchair the bed agent stated at P 0.02 from its
+// first cycle to its end (bed_concept.log:669) — memory B is a real bed it believed at 0.95, memory C a bed whose owner stated
+// nothing (an older file). In the next pass a REAL bed is detected exactly on A's remembered spot (the worst case for A): it is a
+// new object, so the MAP must be "new". The same detection on B's spot is B coming back. Bed parameters as shipped
+// (bed_concept/etc/config.toml: Tracker.DetectionNoiseM 0.6, RecallPiMove 0.05, RecallLogPriorNew 0; [prior.class] p_label_true 0.8).
+static void test_doubtful_memory_does_not_outrank_a_live_detection(Fixture& f)
+{
+    constexpr std::uint32_t kBedAgent = 30;
+    const auto uid = [](int n) { return (std::uint64_t{kBedAgent} << 40) | static_cast<std::uint64_t>(n); };
+    const std::uint64_t A = uid(28), B = uid(29), C = uid(31);
+    ltom::Repertory rep(3000);
+    const auto sighting = [](std::uint64_t u, double x, double y, std::optional<float> p)
+    {
+        ltom::Sighting s;
+        s.uid = u; s.cls = "bed"; s.name = "bed_" + std::to_string(u & 0xff); s.room_key = 1;
+        s.pose = ltom::Pose2{x, y, 0.0, 0.02, 0.04, 0.01};
+        s.w = 1.75f; s.d = 2.1f; s.h = 0.5f; s.born_ms = 100;
+        s.exist_prob = p;
+        return s;
+    };
+    std::int64_t t = 1000;
+    for (int i = 0; i < 100; ++i, t += 500)   // 50 s of life, as bed_28's ~51 s
+    {
+        const std::vector<ltom::Sighting> v{sighting(A, 3.87, -0.17, 0.02f), sighting(B, 0.5, 2.5, 0.95f), sighting(C, -2.0, -1.0, std::nullopt)};
+        rep.observe(v, {kBedAgent}, {A, B, C}, t);
+    }
+    rep.observe({}, {kBedAgent}, {}, t);              // the room change drops them (the owner still runs)
+    rep.observe({}, {kBedAgent}, {}, t + 3001);
+    const std::vector<std::string> classes{"bed"};
+    const auto recalls = ltom::select_recalls(rep, 1, {}, classes);
+    CHECK(recalls.size() == 3);
+    for (const auto& r : recalls)   // the recall weights follow p: each memory carries its owner's pooled statement
+    {
+        if (r.uid == A) CHECK(r.exist_prob.has_value() and std::abs(*r.exist_prob - 0.02f) < 1e-6f);
+        if (r.uid == B) CHECK(r.exist_prob.has_value() and std::abs(*r.exist_prob - 0.95f) < 1e-6f);
+        if (r.uid == C) CHECK(not r.exist_prob.has_value());
+    }
+    f.pub->sync(f.room1, recalls);
+    const float pi_cls = 0.8f;   // common/concept_manifest/bed.concept.toml [prior.class] p_label_true
+    const auto gather = [&] { return rc::recall_candidates(*f.G, f.room1, "bed", kBedAgent, 100, {}, pi_cls); };
+    const auto cands = gather();
+    CHECK(cands.size() == 3);
+    for (const auto& c : cands)
+    {
+        if (c.cand.uid == A) CHECK(std::abs(c.cand.log_prior - std::log(0.02f)) < 1e-5f);
+        if (c.cand.uid == B) CHECK(std::abs(c.cand.log_prior - std::log(0.95f)) < 1e-5f);
+        if (c.cand.uid == C) CHECK(std::abs(c.cand.log_prior - std::log(pi_cls)) < 1e-6f);   // unknown: the class prior, not log 1
+    }
+    rc::recall::Params p;
+    p.pi_move = 0.05f; p.log_prior_new = 0.f; p.room_area_m2 = 20.f;
+    const auto decide_at = [&](float x, float y, std::vector<rc::RecallCand> cs) { return rc::choose_recall({x, y}, 0.6f, cs, p); };
+    const auto on_A = decide_at(3.87f, -0.17f, cands);
+    const auto on_B = decide_at(0.5f, 2.5f, cands);
+    const auto on_C = decide_at(-2.0f, -1.0f, cands);
+    std::println("  XP1: live bed on A's spot -> {}; on B's -> {}; on C's (unstated) -> {}", on_A ? std::to_string(on_A->who.uid & 0xff) : "new",
+                 on_B ? std::to_string(on_B->who.uid & 0xff) : "new", on_C ? std::to_string(on_C->who.uid & 0xff) : "new");
+    CHECK(not on_A.has_value());                                // the doubtful memory does not out-rank the live detection
+    CHECK(on_B.has_value() and on_B->who.uid == B);             // the believed one comes back
+    CHECK(on_C.has_value() and on_C->who.uid == C);             // unknown at the class prior: still credible on its own spot
+    // The control (the pre-XP1 reading): A's memory with no statement on the node would have been log 1 and taken the detection.
+    {
+        auto n = *f.node(rname(A));
+        f.G->remove_attrib_local<obj_exist_prob_att>(n);
+        f.G->update_node(n);
+        auto unstated = gather();
+        for (auto& c : unstated) if (c.cand.uid == A) c.cand.log_prior = 0.f;   // "not stated = believed", as before XP1
+        const auto old = decide_at(3.87f, -0.17f, unstated);
+        CHECK(old.has_value() and old->who.uid == A);
+    }
 }
 // Changed object (2026-11-15): the remembered colour rides on the recall, and a memory continuing as a live object
 // carries that object's uid; the link can appear and go while the recall stays offered.
@@ -332,6 +408,7 @@ int main()
         std::println("{} {}", failures == before ? "ok  " : "FAIL", name);
     };
     run("test_existence_on_the_recall", test_existence_on_the_recall);
+    run("test_doubtful_memory_does_not_outrank_a_live_detection", test_doubtful_memory_does_not_outrank_a_live_detection);
     run("test_colour_and_link_on_the_recall", test_colour_and_link_on_the_recall);
     run("test_inserts_under_room", test_inserts_under_room);
     run("test_moves_when_keyframe_changes", test_moves_when_keyframe_changes);
