@@ -7,6 +7,7 @@
  *   mission "explore room_2 and return"                     ← column 0: the mission line, then header lines
  *   anchor start = pose:room_1(0.42, -1.1, 1.54, 0.05)      ← pose:ROOM(x, y[, yaw[, sigma_xy]])
  *   requires standoff_m
+ *   replan 73s                                              ← optional: the caller replans a failed step (stall_giveup.h)
  *     cross door_27 expect=room_2 retry=2                   ← indented: steps; deeper indent = the body
  *     explore room_2 until=explored(room_2)>=0.9 budget_s=300s
  *     cross passage:passage_0@room_2 expect=room_1 retry=2  ← the face passage_0 shows in room_2
@@ -552,7 +553,7 @@ inline std::optional<Error> fold_if_else(std::vector<Step>& list)
         if (indent == 0)
         {
             if (in_steps) return std::unexpected(syntax(line_no, "header lines (column 0) come before the steps"));
-            auto kw = lp.name("mission, anchor, requires or pref");
+            auto kw = lp.name("mission, anchor, requires, replan or pref");
             if (not kw.has_value()) return std::unexpected(kw.error());
             if (not have_mission_line)
             {
@@ -577,6 +578,13 @@ inline std::optional<Error> fold_if_else(std::vector<Step>& list)
                     if (not f.has_value()) return std::unexpected(f.error());
                     m.requires_fields.push_back(*f);
                 }
+            else if (*kw == "replan")
+            {
+                auto r = lp.number("s", "replan");
+                if (not r.has_value()) return std::unexpected(r.error());
+                if (not (*r > 0.0)) return std::unexpected(syntax(line_no, "replan is a positive time"));
+                m.replan_s = *r;
+            }
             else if (*kw == "pref")
             {
                 auto k = lp.peek().kind == Token::Kind::String ? std::expected<std::string, Error>(lp.take().text)
@@ -639,6 +647,7 @@ inline std::optional<Error> fold_if_else(std::vector<Step>& list)
         for (const auto& f : m.requires_fields) out += " " + f;
         out += "\n";
     }
+    if (m.replan_s.has_value()) out += std::format("replan {}s\n", fmt(*m.replan_s));
     for (const auto& [k, w] : m.prefs) out += std::format("pref {} {}\n", str(k), fmt(w));
     print_steps(out, m.steps, 1);
     return out;

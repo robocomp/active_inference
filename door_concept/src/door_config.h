@@ -221,13 +221,17 @@ struct DoorConfig
     float ai2_clutter_scale_m    = 0.12f;
     float ai2_clutter_structure_gain = 1.0f;  // density-aware clutter: shrink the clutter prior for seat-coplanar points (closes the escape valve → fixes seat_d collapse + its overconfidence). 0 → flat clutter
     float ai2_prior_size_std     = 0.15f;
-    float ai2_process_std_m      = 0.005f;
-    float ai2_process_std_yaw    = 0.01f;
-    float ai2_process_std_size   = 0.0005f;  // rigid size DOFs ≪ pose (Tier-1: kills the vertical random walk)
-    // Stale-belief aging (measurement-age → covariance). Nominal mask-stream period (s): with >0, when a door
-    // is unseen Σ inflates by Q·(dt/this) on the agent's own clock (rc::ai::inflate_for_age) so a dead feed reads
-    // downstream as growing uncertainty. <=0 DISABLES it → freeze-on-stale (historic). Mirrors table_concept.
-    float ai2_age_nominal_dt_s   = 0.0f;
+    // DU1: NO constant process noise (AI2ProcessStdM / Yaw / Size retired: door_config_retired.h). The door's Q is inferred
+    // around its class PERMANENCE prior, door.concept.toml [prior.permanence] (door_permanence.h loads it into these two):
+    float door_move_rate_per_day = 5.5e-5f;   // moves per day (= DoorBeliefParams' default; the manifest is the source)
+    float door_move_scale_m      = 0.5f;      // a move's step σ along the wall (m)
+    std::string door_permanence_source;       // the manifest's `source` (empty: not loaded, the compiled-in defaults ran)
+    // The predict period T₀ (s) an elapsed time is counted in for the inferred Q. Σ ages on the agent's own clock EVERY cycle a
+    // door is unseen (DU1: the old <=0 "freeze on stale" switch is gone — with the inferred Q a tracked door keeps the
+    // precision it earned, so ageing is honest and cheap). DoorModel.VolatilityPeriodS, 0.1 s (the countable classes' 10 Hz);
+    // it replaced DoorModel.AI2AgeNominalDtS, whose 0 meant "freeze on stale" — that key is RETIRED (a config carrying it is
+    // refused), and a period <= 0 is refused at load (door_config.cpp): it has no meaning under an inferred Q.
+    float volatility_period_s    = 0.1f;
     float ai2_floor_z            = 0.0f;     // room-frame floor; cz pinned here (Tier-1: removes cz gauge freedom)
     float ai2_floor_std          = 0.03f;    // floor-height uncertainty (m) → common-mode z
     float ai2_seat_anchor_std    = 0.04f;    // seat-layer height anchor obs noise (m); 0 → off. Fixes seat_h gauge runaway
@@ -498,6 +502,9 @@ struct DoorConfig
     // Task E (REPLAY ONLY, never read from a config file): switch OFF the Task-W hull-mismatch term of the sides' midpoint
     // (DoorBelief::hull_mismatch_var added to the mask's common mode) to reproduce the ab7 width collapse on a tape.
     bool  replay_ablate_hull_midpoint = false;
+    // PF3 (REPLAY ONLY, never read from a config file): score the leaf-angle field by the reference path
+    // (DoorBelief::FieldNuisance::exhaustive_leaf) — door_replay --phi-exhaustive, for tools/pf3_replay_identity.sh.
+    bool  replay_phi_exhaustive = false;
     float door_thickness_m = 0.05f;   // fixed panel thickness (m, across the wall)
     bool  tracker_nll_cost         = false;   // association cost = ½(m²+ln|S|) NLL (vs raw m²); see InstanceTracker
     // (the old ZED-only birth gate + ricoh conf/var cutoffs are gone: a ricoh slice births through the same

@@ -31,16 +31,18 @@ check() {  # check <label> "<expected: agent=mode ...>" [env assignments...]
   done
 }
 DEF="bottle_concept=legacy nightstand_concept=countable bed_concept=countable toilet_concept=countable"
-# WD3 fix round 2 (controller ruling 2026-12-05): hood and refrigerator default to their countable link + countable.toml
-check "defaults" "$DEF chair_concept=legacy table_concept=legacy hood_concept=countable refrigerator_concept=countable"
+# WD3 fix round 2 (controller ruling 2026-12-05): hood and refrigerator default to their countable link + countable.toml; TB1: the table too
+check "defaults" "$DEF chair_concept=legacy table_concept=countable hood_concept=countable refrigerator_concept=countable"
+check "LEGACY_AGENTS=table (the way back)" "$DEF chair_concept=legacy table_concept=legacy hood_concept=countable refrigerator_concept=countable" \
+  LEGACY_AGENTS="table_concept"
 check "COUNTABLE_AGENTS= (explicitly empty: all opt-in classes legacy)" "$DEF chair_concept=legacy table_concept=legacy hood_concept=legacy refrigerator_concept=legacy" \
   COUNTABLE_AGENTS=
 check "LEGACY_AGENTS=hood fridge (override of the default)" "$DEF chair_concept=legacy hood_concept=legacy refrigerator_concept=legacy" \
   LEGACY_AGENTS="hood_concept refrigerator_concept"
 check "COUNTABLE_AGENTS=chair hood fridge" "$DEF chair_concept=countable table_concept=legacy hood_concept=countable refrigerator_concept=countable" \
   COUNTABLE_AGENTS="chair_concept hood_concept refrigerator_concept"
-check "COUNTABLE_AGENTS=table (cut: refused, legacy)" "$DEF table_concept=legacy chair_concept=legacy" COUNTABLE_AGENTS="table_concept"
-grep -q "CUT from part 1" $T/err || { echo "  FAIL: no loud refusal for the countable table"; fail=1; }
+check "COUNTABLE_AGENTS=table (TB1: no longer refused)" "$DEF table_concept=countable chair_concept=legacy" COUNTABLE_AGENTS="table_concept"
+grep -q "CUT from part 1" $T/err && { echo "  FAIL: the retired table refusal still fires"; fail=1; }
 check "COUNTABLE_AGENTS=chair hood fridge + LEGACY_AGENTS=hood (override)" \
   "$DEF chair_concept=countable hood_concept=legacy refrigerator_concept=countable table_concept=legacy" \
   COUNTABLE_AGENTS="chair_concept hood_concept refrigerator_concept" LEGACY_AGENTS="hood_concept"

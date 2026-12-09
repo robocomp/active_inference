@@ -39,7 +39,6 @@ rc::DoorBeliefParams tape_params()
     p.thickness = 0.05f;
     p.prior_s_std = 0.60f; p.prior_w_std = 0.06f; p.prior_h_std = 0.08f;
     p.tpl_w = 1.0f; p.tpl_h = 2.1f;
-    p.process_std_s = 0.005f; p.process_std_w = 0.0005f; p.process_std_h = 0.0005f;
     p.common_mode_s_std = 0.03f;
     p.common_mode_wh_std = 0.02f;   // the live config (AI2CommonModeSizeStd)
     p.gn_iters = 4;

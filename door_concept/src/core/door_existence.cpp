@@ -1293,7 +1293,8 @@ void DoorCore::update_existence(const DoorCycleInput& in, DoorCycleOutput& out)
         r.cov = Eigen::Matrix2f::Identity() * sd2;
         r.yaw = inst.aperture.yaw(); r.width = inst.aperture.w; r.height = inst.aperture.h; r.depth = inst.aperture.thickness;
         if (inst.ai2_initialized) r.height_sd = std::sqrt(std::max(0.0f, inst.ai2_belief.covariance()(2, 2)));   // θ = [s, w, h, d]: what a candidate here re-reads (remembered_height)
-        r.L_evidence = inst.belief.L_evidence(); r.physical = float(inst.belief.Sp()); r.crossed = inst.belief.crossed; r.ledger = inst.belief.ledger; r.visit = visit_;
+        // DR1: the memory leaves the crossing's proof out; the latch `crossed` re-enters it at restore
+        r.L_evidence = inst.belief.memory_evidence(); r.physical = inst.belief.memory_physical(); r.crossed = inst.belief.crossed; r.ledger = inst.belief.ledger; r.visit = visit_;
         r.last_seen_wall_ms = in.t_wall_ms; r.sighted_wall_ms = in.t_wall_ms; r.removed_wall_ms = in.t_wall_ms;
         places_.upsert(std::move(r));
         observed_frame_.erase(id);

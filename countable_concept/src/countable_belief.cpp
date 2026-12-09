@@ -50,7 +50,105 @@ float CountableBelief::sdf_compound(const Eigen::Vector3f& p, const CountableBel
 
 float CountableBelief::sdf_prim(const Eigen::Vector3f& p, const CountableBeliefState& s, int) const
 {
-    return sdf_compound(p, s);   // prim == 0: the whole solid, ONE primitive (the engine's mixture is unchanged)
+    // prim == 0: the whole solid, ONE primitive (the engine's mixture is unchanged). With a staged camera origin (EC1, below): the
+    // range residual r = t − ρ on the ray's continuous entry; 0 when the camera sits in the solid (no box term; its weight is 0).
+    if (not view_origin_) return sdf_compound(p, s);
+    rc::ai::parts::CameraBoxRay c;
+    if (not camera_ray(p, s, c)) return 0.0f;
+    return c.t - (p - *view_origin_).norm();
+}
+
+// EC1 (engine convergence, step A): a camera point's BOX term under a SOFT silhouette. WHO OWNS WHICH EVIDENCE — one likelihood per
+// point, never two (TB1 r3's ownership; only its hit/miss switch became a probability):
+//  · with Model.CameraVisibility and the update's camera origin staged (view_origin_, set by update_persistent_cycle around the
+//    engine's update only), the box component's density for a point p at range ρ along its ray is
+//        p_box(p | θ) = Φ(m/σ_lat) · N(t − ρ; 0, R)
+//    m = the signed LATERAL margin of p inside the solid's silhouette seen from the camera, t = the ray's continuous slab entry
+//    (parts_geometry.h camera_box_rays): Φ(m/σ_lat) is the probability that the ray, whose direction is known to σ_lat, passes
+//    inside the silhouette; the remaining mass 1 − Φ puts no box density on this ray, where the point is the clutter / wall /
+//    foreign components' — TB1 r3's rule for a missed ray, which this reproduces exactly as σ_lat → 0. Nothing is counted twice:
+//    one mixture per point, whose box term is this density. The solid must be ONE convex box (the table's top slab): a union would
+//    need the first-crossing order over boxes, refused loudly in update_persistent_cycle rather than approximated;
+//  · σ_lat = Model.PixelSigmaOverF·ρ: the noise of the ray's DIRECTION (σ_px/f, the sensor model's transverse std per metre of
+//    range), at the point's range, where m is measured — no new constant. Hit or miss is a question about the ray's direction
+//    against the silhouette; the point's other terms are not: σ_base (on-surface / model mismatch, in R) and AI2RangeNoiseLatPerM
+//    (the fitter's per-frame deprojection growth, whose shared part the camera common-mode latent b_cam carries). Measured (EC1
+//    round A1, σ_lat² = σ_base² + (AI2RangeNoiseLatPerM·ρ)² ≈ (5.8 cm)²): every face stood ≈ 3σ_lat outside the points (w 2.42 for
+//    1.80) — the next point;
+//  · STATED: with mask points only, nothing says where the solid ENDS beyond the outermost points (the mask's complement, the
+//    non-mask pixels beside the silhouette, is not in the frame — TB1's "mask-silhouette free space", unbuilt). A point at the true
+//    edge has Φ = ½, so the soft term pulls each face outward until the class prior's gradient balances log Φ's, about 3σ_lat —
+//    ≈ 1 cm at 2.5 m with the pixel noise. The hard model put the face exactly on the outermost point, as a cliff;
+//  · in the engine: the residual (d, J) = (t − ρ, ∂t) at R as before, and the weight's −log Φ(z) as the second Gauss-Newton term
+//    point_aux (persistent_engine.h): a unit-variance pseudo-residual with −log Φ's exact gradient and curvature, both weighted by
+//    the box responsibility. Folding the two into one residual (d² = r² − 2R log Φ, EC1 round A1) gave a rank-one curvature that
+//    under-reports the silhouette direction by up to ~70× wherever the point also carries a range error — the steps overshot;
+//  · otherwise (CameraVisibility off, or no origin staged: the offer's synthesised looks and energies queried outside an update)
+//    the nearest-face SDF, bit for bit as before. STATED: the look prediction (offer / EIG) still runs the nearest-face likelihood
+//    for this class while the fit runs this one; staging the look's own camera there is the follow-up (TB1 r3, unchanged).
+bool CountableBelief::camera_ray(const Eigen::Vector3f& p, const CountableBeliefState& s, rc::ai::parts::CameraBoxRay& c) const
+{
+    c = {};
+    rc::ai::parts::camera_box_rays(*view_origin_, p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, parts_table(), params_.span(),
+                                   [&](const rc::ai::parts::CameraBoxRay& r) { c = r; });
+    return c.box >= 0;
+}
+float CountableBelief::lateral_sigma_at(const Eigen::Vector3f& p) const
+{
+    return params_.pixel_sigma_over_f * (p - *view_origin_).norm();
+}
+double CountableBelief::camera_log_box(const Eigen::Vector3f& p, const CountableBeliefState& s, float R, rc::ai::parts::CameraBoxRay* out) const
+{
+    rc::ai::parts::CameraBoxRay c;
+    const bool ok = camera_ray(p, s, c);
+    if (out) *out = c;
+    if (not ok) return -std::numeric_limits<double>::infinity();
+    const double r = double(c.t) - double((p - *view_origin_).norm());
+    return rc::ai::parts::log_Phi(double(c.m) / double(lateral_sigma_at(p))) - 0.5 * r * r / double(std::max(1e-9f, R));
+}
+// EC1: the weight's pseudo-residual (persistent_engine.h point_aux): e and √κ from z = m/σ_lat, ∂m by central differences on the
+// HELD facet (parts_geometry.h camera_box_ray_on), so a difference never straddles the min over facets. Jq: on the proportions.
+bool CountableBelief::camera_aux(const Eigen::Vector3f& p, const CountableBeliefState& s, float& e, Eigen::Matrix<float, 6, 1>& J,
+                                 float* Jq) const
+{
+    if (not view_origin_) return false;
+    rc::ai::parts::CameraBoxRay c;
+    if (not camera_ray(p, s, c)) return false;
+    const double sig = double(lateral_sigma_at(p));
+    double sk = 0.0;
+    e = float(rc::ai::parts::log_Phi_pseudo_residual(double(c.m) / sig, sk));
+    const auto T = parts_table();
+    const auto span = params_.span();
+    const float h = params_.fd_eps;
+    const auto m_at = [&](const CountableBeliefState& t)
+    {
+        float tt = 0.0f, mm = 0.0f;
+        (void)rc::ai::parts::camera_box_ray_on(c, *view_origin_, p, t.cx, t.cy, t.H, t.w, t.h, t.yaw, T, span, tt, mm);
+        return mm;
+    };
+    const Eigen::Matrix<float, 6, 1> base = s.vec();
+    for (int j = 0; j < 6; ++j)
+    {
+        Eigen::Matrix<float, 6, 1> vp = base, vm = base;
+        vp(j) += h; vm(j) -= h;
+        const double dm = (double(m_at(CountableBeliefState::from_vec(vp))) - double(m_at(CountableBeliefState::from_vec(vm)))) / (2.0 * double(h));
+        J(j) = std::isfinite(dm) ? float(sk * dm / sig) : 0.0f;
+    }
+    if (Jq)
+    {
+        *Jq = 0.0f;
+        auto& v = const_cast<std::vector<double>&>(q_now());
+        if (not v.empty())
+        {
+            const double q0 = v[0];
+            v[0] = q0 + double(h); const double mp = m_at(s);
+            v[0] = q0 - double(h); const double mn = m_at(s);
+            v[0] = q0;
+            const double dm = (mp - mn) / (2.0 * double(h));
+            *Jq = std::isfinite(dm) ? float(sk * dm / sig) : 0.0f;
+        }
+    }
+    return true;
 }
 
 // ─── Mixture responsibilities ────────────────────────────────────────────────────────────────────
@@ -74,8 +172,13 @@ float CountableBelief::mixture_unnormalized(const Eigen::Vector3f& p, const Coun
     const float eps    = std::clamp(params_.clutter_frac, 0.0f, 0.99f);
     const float pw     = wall_component_frac();
     const float inv2R  = 0.5f / std::max(1e-9f, R);
-    const float d      = sdf_compound(p, s);
-    u[0] = (1.0f - eps - pw) * std::exp(-d * d * inv2R);
+    if (view_origin_)   // EC1: the soft-silhouette box term (sdf_prim's comment), from the log domain
+        u[0] = (1.0f - eps - pw) * float(std::exp(camera_log_box(p, s, R)));
+    else
+    {
+        const float d = sdf_compound(p, s);
+        u[0] = (1.0f - eps - pw) * std::exp(-d * d * inv2R);
+    }
     const float cs = params_.clutter_scale_m;
     u[1] = eps * std::exp(-cs * cs * inv2R);
     u[2] = wall_component(p, R, pw);
@@ -162,12 +265,35 @@ Eigen::Matrix<float, 6, 1> CountableBelief::sdf_jacobian(const Eigen::Vector3f& 
     const Eigen::Matrix<float, 6, 1> base = s.vec();
     const float e = params_.fd_eps;
     const float g = params_.jac_slope_clamp;
+    const auto T = parts_table();
+    const auto span = params_.span();
+    // EC1: with a staged camera origin, the derivative of the ray's entry t on the entry axis HELD at θ (a smooth plane crossing), so
+    // a difference never straddles the max over the slab entries (TB1 r2 N4's rule, on the continuous entry). No box on the ray
+    // (the camera inside the solid): no term, J = 0.
+    rc::ai::parts::CameraBoxRay c;
+    const bool on_ray = view_origin_ and camera_ray(p, s, c);
+    if (view_origin_ and not on_ray) return Eigen::Matrix<float, 6, 1>::Zero();
+    // Without an origin: classes without Model.CameraVisibility keep the historic difference of sdf_prim, bit for bit; a
+    // CameraVisibility class outside an update differences the nearest-face SDF on its ACTIVE PIECE (parts_geometry.h sdf_piece):
+    // measured with 5 mm–3 cm depth noise, leg points jittering across the base region's face (its clamp max(d, 0)) got differences
+    // that cut the cy/h slope ratio (0.84 : −0.50 against 1 : −0.5), information on the FAR face no point measures (TB1 r2).
+    const auto piece = rc::ai::parts::sdf_piece(p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, T, span);
+    const auto at = [&](const CountableBeliefState& t)
+    {
+        if (on_ray)
+        {
+            float tt = 0.0f, mm = 0.0f;
+            (void)rc::ai::parts::camera_box_ray_on(c, *view_origin_, p, t.cx, t.cy, t.H, t.w, t.h, t.yaw, T, span, tt, mm);
+            return tt;   // ρ is constant in θ
+        }
+        if (not params_.camera_visibility) return sdf_prim(p, t, prim);
+        return rc::ai::parts::sdf_on_piece(piece, p, t.cx, t.cy, t.H, t.w, t.h, t.yaw, T, span);
+    };
     for (int j = 0; j < 6; ++j)
     {
         Eigen::Matrix<float, 6, 1> vp = base, vm = base;
         vp(j) += e; vm(j) -= e;
-        const float slope = (sdf_prim(p, CountableBeliefState::from_vec(vp), prim) -
-                             sdf_prim(p, CountableBeliefState::from_vec(vm), prim)) / (2.0f * e);
+        const float slope = (at(CountableBeliefState::from_vec(vp)) - at(CountableBeliefState::from_vec(vm))) / (2.0f * e);
         // CLAMP the slope: a non-smooth SDF seam can spike a per-DOF slope and blow up the information.
         J(j) = std::clamp(slope, -g, g);
     }
@@ -821,9 +947,10 @@ double CountableEngineModel::point_energy(const Eigen::Vector3f& p, const State&
     const double pw  = double(b->wall_component_frac());
     const double cs2 = double(P.clutter_scale_m) * double(P.clutter_scale_m);
     const double Rd  = double(std::max(1e-9f, R));
-    const double d   = double(b->sdf_prim(p, s, 0));
-    const double sum = (1.0 - eps - pw) * std::exp(-0.5 * d * d / Rd) + eps * std::exp(-0.5 * cs2 / Rd)
-                     + double(b->wall_component(p, R, float(pw)));
+    double box;
+    if (b->view_origin_) box = std::exp(b->camera_log_box(p, s, R));   // EC1: the soft-silhouette box term (CountableBelief::sdf_prim)
+    else { const double d = double(b->sdf_compound(p, s)); box = std::exp(-0.5 * d * d / Rd); }
+    const double sum = (1.0 - eps - pw) * box + eps * std::exp(-0.5 * cs2 / Rd) + double(b->wall_component(p, R, float(pw)));
     return -std::log(std::max(1e-300, sum));
 }
 
@@ -851,6 +978,106 @@ void CountableEngineModel::accumulate_camera_extra(const State& s, const Frame& 
 void CountableEngineModel::accumulate_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
 {
     b->accumulate_short_height(s, Id, bd, /*fixed_precision*/ true, E);
+    // TB1: the class size MIXTURE (common/concept_manifest/size_mixture.h), on the update that enters the class prior only — the
+    // engine's first update (persistent_engine.h: x̄ = class_prior_mean, P̄ = prior_cov_diag, counted once). That Gaussian's
+    // (H, w, h) block is the mixture's moments (the config loader requires it), and this term is −log mix + log N(μ̄, Σ̄): the first
+    // update's prior on the size IS the mixture. Its information enters P (θ-only, absorbed); after that update it is never
+    // re-entered, and a recalled posterior (first_update_done set) never sees it. A class prior, so off in the likelihood-only
+    // size summary (size_prior_off_).
+    const auto& P = b->params_;
+    if (P.size_mixture.empty() or b->size_prior_off_ or b->first_update_done()) return;
+    const std::array<double, 3> z{double(s.H), double(s.w), double(s.h)};
+    const std::array<double, 3> mu{double(P.prior_height_m), double(P.prior_footprint_m), double(P.depth_mean())};
+    const std::array<double, 3> sd{double(P.prior_height_std), double(P.prior_footprint_std), double(P.depth_std())};
+    const auto c = rc::manifest::size_mixture_correction(P.size_mixture, z, mu, sd);
+    constexpr std::array<int, 3> idx{2, 3, 4};   // (H, w, h) in θ = (cx, cy, H, w, h, yaw)
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+        Id(idx[i], idx[i]) += float(c.info[i]);
+        bd(idx[i]) -= float(c.grad[i]);
+    }
+    if (E) *E += c.energy;
+}
+
+// TB1 round 1 (review I2). The GN step carries the mixture as Σ_k r_k Λ_k (the curvature of the mode reached): the right local
+// model for the steps, but as the POSTERIOR covariance it is the chosen type's — a front-only 1.8 × 0.8 at H 0.73 then reported a
+// desk's short side at the desk's σ, and the prior never re-enters to revise it. Here, once, at the first update's mode z = (H, w, h):
+//   D   = Σ_z⁻¹ − Σ_k r_k Λ_k        the data's information on z (the z-marginal precision less the prior's GN share; P̄'s class
+//                                    prior is diagonal and enters J_zz only, so this is the data's Schur complement); PSD-projected;
+//   η   = D z + Σ_k r_k Λ_k (z − μ_k) the data's information vector (at the mode the data's gradient balances the prior's);
+//   per component: A_k = D + Λ_k, m_k = A_k⁻¹(η + Λ_k μ_k), and its evidence
+//   log w_k = log π_k + ½ log|Λ_k| − ½ log|A_k| − ½ (μ_kᵀΛ_kμ_k − (η + Λ_kμ_k)ᵀ A_k⁻¹ (η + Λ_kμ_k))   (Gaussian data × component k);
+//   Σ_mm = Σ_k w_k (A_k⁻¹ + (m_k − z)(m_k − z)ᵀ)   the mixture posterior's second moment ABOUT THE MODE z (the reported mean),
+// full 3 × 3: the types' spread and the w ↔ h swap's anti-coupling included. dI = Σ_mm⁻¹ − Σ_z⁻¹ on (H, w, h): adding it to the
+// information makes the z-marginal of P exactly Σ_mm. A singular D (an extent no sensor saw) is fine: the information form needs no
+// D⁻¹. The covariance only; the mode, the steps and the energy keep the exact mixture.
+bool CountableEngineModel::first_update_cov_info(const State& s, const Eigen::Matrix<double, 6, 6>& Sigma_theta,
+                                                 Eigen::Matrix<double, 6, 6>& dI) const
+{
+    const auto& P = b->params_;
+    if (P.size_mixture.empty() or b->size_prior_off_ or b->first_update_done()) return false;
+    using M3 = Eigen::Matrix3d;
+    using V3 = Eigen::Vector3d;
+    constexpr std::array<int, 3> idx{2, 3, 4};
+    const V3 z(double(s.H), double(s.w), double(s.h));
+    M3 Sz;
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) Sz(i, j) = Sigma_theta(idx[std::size_t(i)], idx[std::size_t(j)]);
+    const Eigen::LDLT<M3> Sz_ldlt(Sz);
+    if (Sz_ldlt.info() != Eigen::Success or not (Sz_ldlt.vectorD().minCoeff() > 0.0)) return false;
+    const M3 Sz_inv = Sz_ldlt.solve(M3::Identity());
+    const std::array<double, 3> mu0{double(P.prior_height_m), double(P.prior_footprint_m), double(P.depth_mean())};
+    const std::array<double, 3> sd0{double(P.prior_height_std), double(P.prior_footprint_std), double(P.depth_std())};
+    const auto c = rc::manifest::size_mixture_correction(P.size_mixture, {z(0), z(1), z(2)}, mu0, sd0);
+    M3 Lgn = M3::Zero();
+    V3 g = V3::Zero();
+    for (std::size_t k = 0; k < P.size_mixture.size(); ++k)
+        for (int i = 0; i < 3; ++i)
+        {
+            const double lam = 1.0 / (P.size_mixture[k].std[std::size_t(i)] * P.size_mixture[k].std[std::size_t(i)]);
+            Lgn(i, i) += c.r[k] * lam;
+            g(i) += c.r[k] * lam * (z(i) - P.size_mixture[k].mean[std::size_t(i)]);
+        }
+    M3 D = Sz_inv - Lgn;
+    D = 0.5 * (D + D.transpose());
+    {   // numerical hygiene, not a model term: the data's information is PSD; round-off below 0 is projected to 0
+        const Eigen::SelfAdjointEigenSolver<M3> es(D);
+        D = es.eigenvectors() * es.eigenvalues().cwiseMax(0.0).asDiagonal() * es.eigenvectors().transpose();
+    }
+    const V3 eta = D * z + g;
+    const std::size_t K = P.size_mixture.size();
+    std::vector<double> lw(K);
+    std::vector<V3> mk(K);
+    std::vector<M3> Ak_inv(K);
+    double mx = -std::numeric_limits<double>::infinity();
+    for (std::size_t k = 0; k < K; ++k)
+    {
+        const auto& ck = P.size_mixture[k];
+        const V3 m(ck.mean[0], ck.mean[1], ck.mean[2]);
+        const V3 lamv(1.0 / (ck.std[0] * ck.std[0]), 1.0 / (ck.std[1] * ck.std[1]), 1.0 / (ck.std[2] * ck.std[2]));
+        const M3 A = D + M3(lamv.asDiagonal());
+        const Eigen::LLT<M3> llt(A);
+        if (llt.info() != Eigen::Success) return false;
+        Ak_inv[k] = llt.solve(M3::Identity());
+        const V3 bk = eta + lamv.cwiseProduct(m);
+        mk[k] = Ak_inv[k] * bk;
+        const double logdetA = 2.0 * M3(llt.matrixL()).diagonal().array().log().sum();
+        lw[k] = std::log(ck.weight) + 0.5 * lamv.array().log().sum() - 0.5 * logdetA - 0.5 * (m.dot(lamv.cwiseProduct(m)) - bk.dot(mk[k]));
+        mx = std::max(mx, lw[k]);
+    }
+    double wsum = 0.0;
+    for (auto& w : lw) { w = std::exp(w - mx); wsum += w; }
+    M3 Smm = M3::Zero();
+    for (std::size_t k = 0; k < K; ++k)
+    {
+        const V3 d = mk[k] - z;
+        Smm += (lw[k] / wsum) * (Ak_inv[k] + d * d.transpose());
+    }
+    const Eigen::LLT<M3> smm(Smm);
+    if (smm.info() != Eigen::Success) return false;
+    const M3 dz = smm.solve(M3::Identity()) - Sz_inv;
+    dI.setZero();
+    for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) dI(idx[std::size_t(i)], idx[std::size_t(j)]) = dz(i, j);
+    return true;
 }
 
 // WD3 fix round 1 (review I2): the room axis (once per anchor, T6-1, on an admissible camera frame), as the engine's axis channel —
@@ -1305,10 +1532,35 @@ Eigen::Matrix<float, 1, 1> CountableEngineModel::sdf_jacobian_q(const Eigen::Vec
     auto& v = const_cast<std::vector<double>&>(b->q_now());
     if (v.empty()) return Eigen::Matrix<float, 1, 1>::Zero();
     const double q0 = v[0], e = double(b->params_.fd_eps);
-    v[0] = q0 + e; const float dp = b->sdf_prim(p, s, prim);
-    v[0] = q0 - e; const float dm = b->sdf_prim(p, s, prim);
+    const auto T = b->parts_table();
+    const auto span = b->params_.span();
+    rc::ai::parts::CameraBoxRay c;   // EC1: the entry axis held at the base q, as sdf_jacobian
+    const bool on_ray = b->view_origin_ and b->camera_ray(p, s, c);
+    if (b->view_origin_ and not on_ray) return Eigen::Matrix<float, 1, 1>::Zero();
+    const auto piece = rc::ai::parts::sdf_piece(p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, T, span);
+    const auto at = [&]()   // the held piece (as sdf_jacobian); the historic difference without CameraVisibility
+    {
+        if (on_ray)
+        {
+            float tt = 0.0f, mm = 0.0f;
+            (void)rc::ai::parts::camera_box_ray_on(c, *b->view_origin_, p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, T, span, tt, mm);
+            return tt;
+        }
+        if (not b->params_.camera_visibility) return b->sdf_prim(p, s, prim);
+        return rc::ai::parts::sdf_on_piece(piece, p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, T, span);
+    };
+    v[0] = q0 + e; const float dp = at();
+    v[0] = q0 - e; const float dm = at();
     v[0] = q0;
     return Eigen::Matrix<float, 1, 1>(float((double(dp) - double(dm)) / (2.0 * e)));
+}
+// EC1: the camera point's weight term (persistent_engine.h point_aux; CountableBelief::camera_aux)
+bool CountableEngineModel::point_aux(const Eigen::Vector3f& p, const State& s, int, float& e, Vec6& J, Eigen::Matrix<float, 1, 1>& Jq) const
+{
+    float jq = 0.0f;
+    const bool ok = b->camera_aux(p, s, e, J, &jq);
+    Jq(0) = jq;
+    return ok;
 }
 
 // update() under persistent: the engine's update with the cycle around it. The size summary is unchanged (§7c.1). ω is the
@@ -1330,7 +1582,19 @@ float CountableBelief::update_persistent_cycle(const CountableFrame& frame)
     rc::ai::engine::FrameLatents<N> fl = frame_latents(frame);
     // A point-free frame measures only as a LiDAR-only frame (spec lidar-measures §7b); otherwise it is predict-only.
     fl.lidar_measured = fl.lidar_measured and (fl.camera_measured or frame.lidar_only);
+    // TB1 r2 (N1): the camera points of THIS update are scored as ranges along their rays (sdf_camera); cleared after, so the
+    // offer's synthesised looks and energies queried outside an update use the nearest-face SDF.
+    if (params_.camera_visibility and frame.has_rays)
+    {
+        // EC1: the soft-silhouette camera term is written for ONE convex solid box (CountableBelief::sdf_prim); refused, not approximated
+        if (parts_table().n_model_boxes() != 1)
+            throw std::logic_error("Model.CameraVisibility needs the model's solid to be ONE box (the soft-silhouette camera term, EC1); this class has "
+                                   + std::to_string(parts_table().n_model_boxes()));
+        view_origin_ = frame.cam_origin;
+    }
     const float fe = with_engine_mut([&](auto& e) { auto m = model_of(e); return e.update(m, frame, fl); });
+    view_origin_.reset();
+    if (fl.camera_measured or fl.lidar_measured) ++measured_updates_;   // TB1 r3 (R2-2): the fitter's step-bound exemption reads it
     prior_mean_ = before;                                              // the engine's θ predict, as predict_theta_joint
     if (fl.camera_measured and not frame.lidar_only)                   // each relational anchor has entered, once
     {

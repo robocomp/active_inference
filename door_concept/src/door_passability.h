@@ -154,6 +154,17 @@ inline float prob_within(float d, float R, float sigma)
 // that apparent opening admits its body: P(w·|cos θ| ≥ needed) under the range σ — the same body width the passability
 // uses and the same σ the band uses. Continuous; no angle threshold: 0° ⇒ the full aperture, 90° ⇒ a sliver.
 // `cos_theta` = (robot − centre)/|robot − centre| · normal (its sign — which face — does not change how much is seen).
+/// door_reach_prob — THE APPROACH CONTRACT'S MEASUREMENT, one definition (published by door_concept on the door node, read by the
+/// controller's arrival test, and the level set the published band is, door_approach_pose.h approach_band): the mixture over the door's
+/// state of "within reach" (open: d <= d_max) and "in the actuation band" (shut: d_min <= d <= d_max), both under σ, times P(facing).
+[[nodiscard]] inline float door_reach_prob(float d, float d_min, float d_max, float sigma, float p_facing, float p_open)
+{
+    const float po = std::clamp(p_open, 0.0f, 1.0f);
+    const float within = prob_within(d, d_max, sigma);
+    const float band = d_max > d_min ? std::max(0.0f, within - prob_within(d, d_min, sigma)) : 0.0f;
+    return (po * within + (1.0f - po) * band) * p_facing;
+}
+
 [[nodiscard]] inline float facing_cos(float rx, float ry, float nx, float ny)
 {
     const float r = std::hypot(rx, ry), n = std::hypot(nx, ny);

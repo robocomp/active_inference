@@ -422,7 +422,7 @@ void SpecificWorker::run_instance_tracker()
             // Only when the birth parent (latched room) IS the current room ltom publishes under (rc::recall_room).
             if (const auto room = rc::recall_room(w.room_node_id_, rc::room::current_room(*w.G)))
                 rc_ = rc::recall_candidates(*w.G, *room, w.cfg_.concept_class, static_cast<std::uint32_t>(w.G->get_agent_id()),
-                                            w.scene_graph_->identity_last(), live_names);
+                                            w.scene_graph_->identity_last(), live_names, w.cfg_.class_p_label_true);   // XP1: unstated = π_cls
             return rc_;
         }
         // BIRTH: the side effects of one decided birth (the decisions — burst, LOCAL CONSISTENCY δ, room containment at birth,

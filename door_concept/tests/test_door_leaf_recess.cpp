@@ -51,7 +51,6 @@ rc::DoorBeliefParams tape_params()
     p.thickness = 0.05f;
     p.prior_s_std = 0.60f; p.prior_w_std = 0.06f; p.prior_h_std = 0.08f;
     p.tpl_w = 1.0f; p.tpl_h = 2.1f;
-    p.process_std_s = 0.005f; p.process_std_w = 0.0005f; p.process_std_h = 0.0005f;
     p.common_mode_s_std = 0.03f;
     p.common_mode_wh_std = 0.02f;   // the live config (AI2CommonModeSizeStd)
     p.gn_iters = 4;
@@ -190,7 +189,7 @@ int main()
                 rc::DoorBelief b({s0, 1.0f, 2.1f, p.recess_prior_m}, p);
                 b.set_hinge_prob(0.5f);
                 b.set_leaf_phi_sigma(2.094f);
-                const float sd0 = std::sqrt(sd(b, 0) * sd(b, 0) + p.process_std_s * p.process_std_s);
+                const float sd0 = std::sqrt(sd(b, 0) * sd(b, 0) + b.process_noise_diag()(0));   // the predicted σ the update starts from
                 b.update(frame_of(pts, 0.0045f, 0.0153f));
                 const float z = std::abs(b.state().s - s0) / sd0;
                 const bool off = not (b.state().s <= centroid and centroid <= b.state().s + b.state().w);

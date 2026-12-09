@@ -46,8 +46,10 @@ struct PlaceRow
 class PlaceTable
 {
 public:
-    explicit PlaceTable(bool geometry_may_refute, float lookalike = kLookalikeProbDefault, bool one_model = false)
-        : geometry_may_refute_(geometry_may_refute), lookalike_(lookalike), one_model_(one_model) {}
+    /// `crossing_llr`: rc::door::crossing_logodds of the config, the evidence a crossed place's proof re-enters at restore (DR1). 0 = none.
+    explicit PlaceTable(bool geometry_may_refute, float lookalike = kLookalikeProbDefault, bool one_model = false, float crossing_llr = 0.f)
+        : geometry_may_refute_(geometry_may_refute), lookalike_(lookalike), one_model_(one_model), crossing_llr_(crossing_llr) {}
+    [[nodiscard]] float crossing_llr() const { return crossing_llr_; }
 
     [[nodiscard]] std::span<const PlaceRow> rows() const { return rows_; }
     [[nodiscard]] bool geometry_may_refute() const { return geometry_may_refute_; }
@@ -220,13 +222,17 @@ public:
     /// A restore (Task 9): the belief comes back from the row. Its ledger is the row's; the evidence term is the row's aged L_evidence
     /// (hazard Gamma prior, learned from revisits), split into its physical and perceptual parts and entered so that L_evidence() equals it (PlaceBelief::remember:
     /// the ledger's views stay inside the saturation, so a revisit's new views cannot lift it above the bound). The structural prior re-enters from the room.
+    /// ★DR1: A CROSSING IS PROOF, AND PROOF DOES NOT AGE. The row stores the evidence without a crossing's term (PlaceBelief::memory_evidence);
+    ///  a crossed row's proof re-enters here as `crossing` = crossing_llr, outside the age factor. Only the views' evidence relaxes to the prior.
     void restore_into(PlaceBelief& b, const PlaceRow& r, std::int64_t now_wall_ms) const
     {
         const double g = age_factor(r, now_wall_ms);
         b.ledger = r.ledger;
         b.lookalike = lookalike_;
         b.crossed = r.crossed;
-        b.remember(float(double(r.L_evidence) * g), float(double(r.physical) * g));
+        b.crossing_pending = false;
+        b.crossing = r.crossed ? crossing_llr_ : 0.f;
+        b.remember(float(double(r.L_evidence) * g + b.crossing), float(double(r.physical) * g + b.crossing));
         if (r.identity_only) b.identity_only_g = r.last_seen_wall_ms > 0 ? g : 1.0;   // no age, no aging
     }
     [[nodiscard]] PlaceBelief restored_belief(const PlaceRow& r, std::int64_t now_wall_ms) const
@@ -262,6 +268,7 @@ private:
     bool geometry_may_refute_;
     float lookalike_;
     bool one_model_;
+    float crossing_llr_ = 0.f;
     float geo_mu1_sd_ = 2.0f;   // the legacy mu1 = mu0 + 2 s until set_geometry_mu1_sd
     std::vector<PlaceRow> rows_;
     double changes_ = 0.0, sum_elapsed_s_ = 0.0;

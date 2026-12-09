@@ -286,7 +286,6 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
     // ── the cost-to-go: free = the planner's distance field > the body's inscribed radius (the centre can be there at
     //    some heading); extra = the residual belief as a per-METRE density: residual_risk_weight x the nats the BODY covers
     //    (GridPlanner::body_risk_at — the A*'s own per-metre charge; see grid_planner.h for the conversion)
-    const float r_ins = body.inscribed_radius();
     // ★ Task 3f (b) (tour3A leg 1: the doorway goal line 2.4 m past the door lay beyond the newborn room's planner raster ⇒ the
     //   field was +inf everywhere for 9 min). The field's grid covers the planner's extent ∪ the goal points ∪ the robot
     //   (local_policy/field_extent.h); a cell OUTSIDE the planner's raster is UNSEEN — its distance to a known obstacle is the
@@ -307,8 +306,8 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
                                                                     std::max(0.f, grid_planner_.params.residual_risk_weight));
     auto dist_fn = [this, ext](const Eigen::Vector2f &p)
     { return rc::policy::extended_distance(ext, p, [this](const Eigen::Vector2f &q) { return grid_planner_.distance_at(q); }); };
-    auto free_fn = [this, r_ins, also_free, dist_fn](const Eigen::Vector2f &p)
-    { return rc::policy::field_free_from_distance(dist_fn(p), grid_planner_.cell_size(), r_ins) or (also_free and also_free(p)); };
+    // (the base test is policy_free_fn — ONE definition, shared with the door route's shut-door vantage, C1 review M2)
+    auto free_fn = [base_free = policy_free_fn(), also_free](const Eigen::Vector2f &p) { return base_free(p) or (also_free and also_free(p)); };
     // ★ F4: with a measured opening, its jambs' contact risk joins the density over the doorway's corridor — the SAME weight
     //   turns its nats into metres, so F1's route surprisal reads it as nats too (a crossing at offset e adds R(e) nats:
     //   ~0 on the centre line of a passable opening, so a passable door does not lean Unreachable; see doorway_corridor.h)

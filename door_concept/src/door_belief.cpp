@@ -2,6 +2,7 @@
  * door_belief.cpp  —  AI2 door belief (single wall-anchored thin panel; state θ=[s,w,h,d] in the wall frame; d = the leaf plane's depth off the wall line, Task 5b).
  */
 
+#include <numeric>
 #include <cstdint>
 #include "door_belief.h"
 #include "door_leaf_channel.h"   // LeafChannel (leaf_mixture)
@@ -481,14 +482,58 @@ Eigen::Matrix<float, 4, 1> DoorBelief::prior_cov_diag() const
             sd_d * sd_d).finished();
 }
 
-// d: no process noise — a doorway's leaf does not move in its wall (the same statement process_std_s = 0 makes for s).
+// ─── DU1: the inferred process noise (common/ai_belief/volatility.h) ────────────────────────────────────────────────────
+// M per DOF: s by the manifest's move scale; w, h and d by their class prior (a rebuilt doorway is a different door in the slot).
+rc::ai::volatility::Hyperprior<4> DoorBelief::hyperprior() const
+{
+    const double sd_d = std::max(1e-4, double(params_.recess_prior_std));
+    const Eigen::Vector4d M(double(params_.move_scale_m) * params_.move_scale_m, double(params_.prior_w_std) * params_.prior_w_std,
+                            double(params_.prior_h_std) * params_.prior_h_std, sd_d * sd_d);
+    auto h = rc::ai::volatility::Hyperprior<4>::from_rate(M, params_.move_rate_per_day, params_.predict_period_s);
+    h.sigma_omega = params_.volatility_sigma;
+    h.memory = params_.volatility_memory;
+    return h;
+}
+
+// Q over the interval the next predict integrates: k periods of the inferred per-period Q (e^ω; q₀ until the first update the
+// volatility learns from). No constant Q anywhere (CONCEPT_AGENT_LIFECYCLE.md §4.1).
 Eigen::Matrix<float, 4, 1> DoorBelief::process_noise_diag() const
 {
-    return (Eigen::Matrix<float, 4, 1>() <<
-            params_.process_std_s * params_.process_std_s,
-            params_.process_std_w * params_.process_std_w,
-            params_.process_std_h * params_.process_std_h,
-            0.0f).finished();
+    return pending_steps() * process_noise_step();
+}
+
+void DoorBelief::finish_update(const Eigen::Matrix<float, 4, 1>& x0, const Eigen::Matrix<float, 4, 4>& Sp)
+{
+    steps_since_update_ += pending_steps();
+    pending_k_ = std::numeric_limits<float>::quiet_NaN();
+    // the GN-Laplace update's data, recovered from its prior and posterior (a Laplace update only adds information)
+    const auto [L, eta] = rc::ai::volatility::data_factor<4>(x0.cast<double>(), Sp.cast<double>(), state_.vec().cast<double>(),
+                                                             Sigma_.cast<double>());
+    finish_measurement(x0, Sp, L, eta);
+}
+
+void DoorBelief::finish_measurement(const Eigen::Matrix<float, 4, 1>& x0, const Eigen::Matrix<float, 4, 4>& Sp,
+                                    const Eigen::Matrix4d& L, const Eigen::Vector4d& eta)
+{
+    if (had_posterior_ and Sigma_.allFinite() and state_.vec().allFinite() and L.allFinite() and eta.allFinite())
+    {
+        const Eigen::Vector4d xp = x0.cast<double>(), xq = state_.vec().cast<double>();
+        const Eigen::Matrix4d Pp = Sp.cast<double>(), Sq = Sigma_.cast<double>();
+        const auto r = rc::ai::volatility::learn<4>(vol_, vol_window_, hyperprior(), steps_since_update_, xp, Pp, xq, Sq, L, eta);
+        steps_since_update_ = 0.0;
+        // the belief is the mixture of "stayed" (the update's own posterior) and every "moved since j" posterior; with a vanishing
+        // P(moved) this is the update's posterior unchanged
+        if (r.mean.allFinite() and r.cov.allFinite())
+        {
+            DoorBeliefState st = DoorBeliefState::from_vec(r.mean.cast<float>());
+            apply_constraints(st);
+            state_ = st;
+            Sigma_ = r.cov.cast<float>();
+        }
+    }
+    else if (not had_posterior_)
+        steps_since_update_ = 0.0;   // the first update's interval is the seed's, not a motion interval
+    had_posterior_ = true;
 }
 
 Eigen::Matrix<float, 4, 1> DoorBelief::common_mode_inv_diag(const DoorFrame& frame) const
@@ -1061,10 +1106,32 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
     if (M == 0)
         return out;
 
-    const int dn = std::max(1, nz.depth_n), ln = std::max(1, nz.lat_n);
     const auto grid = [](float lo, float hi, int n, int i)
                       { return n <= 1 ? 0.5f * (lo + hi) : lo + (hi - lo) * static_cast<float>(i) / (n - 1); };
+    // ★DR1: THE LEAF'S DEPTH IS A NUISANCE OF ITS ANGLE (FieldNuisance::leaf_depth_sd, wall_depth_sd). With it the depth cells place
+    //  the LEAF at d̂ + ν, ν on this grid with prior N(0, σ_d² + σ_w²), and the wall with its hole at k·ν, k = σ_w²/(σ_w² + σ_d²) (its
+    //  conditional mean given ν). The grid keeps the depth grid's own step (so the common mode it leaves, rho below, is the same) and
+    //  spans at least ±3 sd of ν (quadrature coverage of the prior, not a model level). Without it: the common wall + leaf offset,
+    //  uniform over [depth_lo, depth_hi].
+    //  gn / [depth_lo, depth_hi] stay the ROOM walls' offset grid (Task D-C) in both cases.
+    const bool leaf_mode = nz.leaf_depth_sd > 0.0f;
+    const int gn = std::max(1, nz.depth_n), ln = std::max(1, nz.lat_n);
+    float d_lo = nz.depth_lo, d_hi = nz.depth_hi;
+    int dn = gn;
+    const float sw2 = nz.wall_depth_sd * nz.wall_depth_sd, sd2 = nz.leaf_depth_sd * nz.leaf_depth_sd;
+    const float nu_sd = std::sqrt(sd2 + sw2);
+    const float wall_k = leaf_mode ? sw2 / (sw2 + sd2) : 1.0f;   // the wall's share of a depth cell's offset
+    if (leaf_mode)
+    {
+        const float step = gn > 1 ? (nz.depth_hi - nz.depth_lo) / static_cast<float>(gn - 1) : 0.05f;
+        const int k = std::max((gn - 1) / 2, static_cast<int>(std::ceil(3.0f * nu_sd / std::max(1e-3f, step))));
+        d_lo = -static_cast<float>(k) * step;
+        d_hi = +static_cast<float>(k) * step;
+        dn = 2 * k + 1;
+    }
     const int NN = dn * ln;
+    out.n_cells = NN;
+    out.depth_n = dn;
 
     const door::Aperture ap0 = aperture_at(state_);
     const Eigen::Vector2f n2 = ap0.across_u();
@@ -1096,8 +1163,9 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
     std::vector<std::uint8_t> is_room(wall_nuisance ? static_cast<std::size_t>(NN) * M : 0, 0);
     for (int di = 0; di < dn; ++di)
     {
-        const float depth = grid(nz.depth_lo, nz.depth_hi, dn, di);
-        const Eigen::Vector2f wallO = ap0.wall_O + depth * n2;   // the wall on the polygon line (the leaf: Aperture::depth, 5b)
+        const float depth = grid(d_lo, d_hi, dn, di);
+        // the wall on the polygon line (the leaf: Aperture::depth, 5b); in leaf mode the wall takes its share wall_k of the cell
+        const Eigen::Vector2f wallO = ap0.wall_O + wall_k * depth * n2;
         const Eigen::Vector3f wallP(wallO.x(), wallO.y(), 0.0f);
         for (int i = 0; i < M; ++i)
         {
@@ -1207,12 +1275,117 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
             fy[static_cast<std::size_t>(i)] = q.ey.x() * u.x() + q.ey.y() * u.y();
         }
     };
+    // ★PF3: WHICH RAYS CAN LEAF k MEET IN A BLOCK OF CELLS (2026-12-08). The cost of this function is KK x NN x M slab tests, and in
+    //  a cell most rays never come near the leaf: their density is the wall's (base[idx]). Over a block of nuisance cells (kBlockD
+    //  depth rows x kBlockL slide columns) leaf k's box moves by e_a = e0_a + depth (a·n) + lat (a·u_w) on each of its axes, so every
+    //  cell's box lies inside ONE box: half-widths + the half-range of that offset over the block's corner cells (affine ⇒ the
+    //  extremes are at corners), plus 1e-4 m of float rounding slack — a superset, never a model level. A ray that does not meet
+    //  that enclosing box from its origin forward (origin inside counts as meeting) meets the leaf in no cell of the block, so its
+    //  slab test is skipped and its density is base[idx], EXACTLY what the test would have returned (t_leaf = -1). The block size only trades the cost of the
+    //  bound (1/(kBlockD·kBlockL) of the exhaustive tests) against how tight it is.
+    constexpr int kBlockD = 4, kBlockL = 3;
+    const int BD = (dn + kBlockD - 1) / kBlockD, BL = (ln + kBlockL - 1) / kBlockL;
+    const auto block_of = [&](int k, int di, int li) -> std::size_t
+    { return ((static_cast<std::size_t>(k) * BD + static_cast<std::size_t>(di / kBlockD)) * BL + static_cast<std::size_t>(li / kBlockL)) * M; };
+    // Scratch reused across calls on this thread (PF3 review M2: no per-call allocation; each call overwrites what it reads).
+    thread_local std::vector<std::uint8_t> reach_buf, reach_ck_buf;
+    thread_local std::vector<std::uint32_t> cand_off_buf, cand_idx_buf;
+    const std::size_t n_reach = static_cast<std::size_t>(KK) * BD * BL * M;
+    // The bound itself, into `out_reach` (pre-filled with 1 = candidate). On the fast path it IS the prefilter; on the reference
+    // path (exhaustive_leaf) it is computed into a separate array only to be CHECKED against every slab test (FieldResult::
+    // n_reach_violations), while every ray stays a candidate.
+    const auto bound_reach = [&](std::uint8_t* out_reach)
+    {
+        constexpr float kSlack = 1e-4f;   // float rounding of the per-cell offsets (m); conservative
+        for (int k = 0; k < KK; ++k)
+        {
+            const LeafK& q = leaves[static_cast<std::size_t>(k)];
+            const Eigen::Vector2f d = q.c - o.head<2>();
+            const float ex0k = q.ex.dot(d), ey0k = q.ey.dot(d), ez0k = q.cz - o.z();
+            for (int bd = 0; bd < BD; ++bd)
+                for (int bl = 0; bl < BL; ++bl)
+                {
+                    const int d0 = bd * kBlockD, d1 = std::min(dn, d0 + kBlockD) - 1;
+                    const int l0 = bl * kBlockL, l1 = std::min(ln, l0 + kBlockL) - 1;
+                    const float dc[2] = {grid(d_lo, d_hi, dn, d0), grid(d_lo, d_hi, dn, d1)};
+                    const float lc[2] = {grid(nz.lat_lo, nz.lat_hi, ln, l0), grid(nz.lat_lo, nz.lat_hi, ln, l1)};
+                    float lo[2] = {std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
+                    float hi[2] = {std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest()};
+                    for (const float dd : dc)
+                        for (const float lv : lc)
+                        {
+                            const float vx = dd * q.exn + lv * q.exu, vy = dd * q.eyn + lv * q.eyu;
+                            lo[0] = std::min(lo[0], vx); hi[0] = std::max(hi[0], vx);
+                            lo[1] = std::min(lo[1], vy); hi[1] = std::max(hi[1], vy);
+                        }
+                    const float c[3] = {ex0k + 0.5f * (lo[0] + hi[0]), ey0k + 0.5f * (lo[1] + hi[1]), ez0k};
+                    const float h[3] = {q.half[0] + 0.5f * (hi[0] - lo[0]) + kSlack, q.half[1] + 0.5f * (hi[1] - lo[1]) + kSlack,
+                                        q.half[2] + kSlack};
+                    if (not (std::isfinite(c[0]) and std::isfinite(c[1]) and std::isfinite(c[2])
+                             and std::isfinite(h[0]) and std::isfinite(h[1]) and std::isfinite(h[2])))
+                        continue;   // cannot bound it: every ray stays a candidate (the exhaustive path)
+                    std::uint8_t* r = out_reach + block_of(k, d0, l0);
+                    for (int i = 0; i < M; ++i)
+                    {
+                        const Eigen::Vector3f& u = U[static_cast<std::size_t>(i)];
+                        const float f[3] = {q.ex.x() * u.x() + q.ex.y() * u.y(), q.ey.x() * u.x() + q.ey.y() * u.y(), u.z()};
+                        float tmin = 0.0f, tmax = std::numeric_limits<float>::max();
+                        bool meets = true;
+                        for (int a = 0; a < 3 and meets; ++a)
+                        {
+                            if (std::abs(f[a]) > 1e-6f)
+                            {
+                                float t1 = (c[a] - h[a]) / f[a], t2 = (c[a] + h[a]) / f[a];
+                                if (t1 > t2) std::swap(t1, t2);
+                                tmin = std::max(tmin, t1);
+                                tmax = std::min(tmax, t2);
+                                meets = tmin <= tmax;
+                            }
+                            else
+                                meets = std::abs(c[a]) <= h[a];   // parallel to the slab: inside it or never
+                        }
+                        r[i] = meets ? 1 : 0;
+                    }
+                }
+        }
+    };
+    reach_buf.assign(n_reach, 1);
+    if (not nz.exhaustive_leaf) bound_reach(reach_buf.data());
+    else { reach_ck_buf.assign(n_reach, 1); bound_reach(reach_ck_buf.data()); }
+    const std::vector<std::uint8_t>& reach = reach_buf;
+
+    // ★PF3: THE BLOCK'S CANDIDATE RAYS AS A LIST, and each cell's wall-only sum. A cell's log-likelihood is Σ_i of the ray terms;
+    //  a ray outside its block's reach contributes base[idx] under every leaf hypothesis, so the sum is the cell's base sum
+    //  (computed once per cell) plus, for the candidates only, (term − base) — 0 exactly where the slab test misses. Same
+    //  terms, regrouped: equal to the exhaustive sum up to the order of the double additions (~1e-13 of |Σ|, below the float the
+    //  curves are cast to; tests/test_door_phi_field_reach.cpp checks it against the reference path, exhaustive_leaf). Per (hypothesis, cell) the work
+    //  is now the candidates, not every ray.
+    const bool fast = not nz.exhaustive_leaf;
+    std::vector<std::uint32_t>& cand_off = cand_off_buf;
+    std::vector<std::uint32_t>& cand_idx = cand_idx_buf;
+    if (fast)
+    {
+        const std::size_t nb = static_cast<std::size_t>(KK) * BD * BL;
+        cand_off.assign(nb + 1, 0);
+        cand_idx.clear();
+        for (std::size_t b = 0; b < nb; ++b)
+        {
+            cand_off[b] = static_cast<std::uint32_t>(cand_idx.size());
+            const std::uint8_t* r = &reach[b * M];
+            for (int i = 0; i < M; ++i)
+                if (r[i]) cand_idx.push_back(static_cast<std::uint32_t>(i));
+        }
+        cand_off[nb] = static_cast<std::uint32_t>(cand_idx.size());
+    }
+
     // Density of ray i under (k, di, li): the leaf's correction if it intercepts the ray before the wall,
     // otherwise the wall-with-a-hole density computed once above.
     const auto ray_term = [&](int k, int di, int li, int i, float depth, float lat) -> double
     {
         const LeafK& q = leaves[static_cast<std::size_t>(k)];
         const std::size_t si = static_cast<std::size_t>(i);
+        if (not reach[block_of(k, di, li) + si])   // PF3: leaf k cannot meet this ray in this block of cells
+            return base[static_cast<std::size_t>(di * ln + li) * M + si];
         const float e[3] = {ex0 + depth * q.exn + lat * q.exu,
                             ey0 + depth * q.eyn + lat * q.eyu,
                             ez0};
@@ -1241,6 +1414,23 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
         const double lz = z + std::log(acc / static_cast<double>(ln));   // so a flat prior is exactly 0
         for (double& v : lprior) v -= lz;
     }
+    // DR1: the leaf offset's log-prior per depth cell, normalised as the slide's (a flat prior is exactly 0): N(0, σ_d² + σ_w²) around
+    // the belief's d̂ in leaf mode, flat otherwise (the common wall + leaf offset, as before).
+    std::vector<double> dprior(static_cast<std::size_t>(dn), 0.0);
+    if (leaf_mode)
+    {
+        double z = -std::numeric_limits<double>::infinity();
+        for (int di = 0; di < dn; ++di)
+        {
+            const double r = grid(d_lo, d_hi, dn, di) / nu_sd;
+            dprior[static_cast<std::size_t>(di)] = -0.5 * r * r;
+            z = std::max(z, dprior[static_cast<std::size_t>(di)]);
+        }
+        double acc = 0.0;
+        for (const double v : dprior) acc += std::exp(v - z);
+        const double lz = z + std::log(acc / static_cast<double>(dn));
+        for (double& v : dprior) v -= lz;
+    }
     // Task D-C: the aperture on its own wall (FieldNuisance::wall_seg_lo/hi) — a soft support from the polygon's extent.
     if ((std::isfinite(nz.wall_seg_lo) or std::isfinite(nz.wall_seg_hi)) and nz.room_wall_sigma > 0.0f)
     {
@@ -1262,7 +1452,7 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
     // does not intercept first) contribute log Σ_m π_m Π_i p_i(δ_m). p_i(δ) does not depend on the cell or the leaf (a
     // room ray's density is its wall hit's), so LP[i][m] is computed once; S[cell][w][m] sums it over the cell's room rays,
     // and a leaf that intercepts a room ray removes that ray from its wall's product (C below) and scores it on the leaf.
-    const int G = wall_nuisance ? dn : 0;
+    const int G = wall_nuisance ? gn : 0;
     std::vector<int> wall_slot(nz.room_walls.size(), -1);
     int W = 0;
     std::vector<double> LP, S, logpi;
@@ -1275,7 +1465,7 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
         double zmax = -std::numeric_limits<double>::infinity();
         for (int m = 0; m < G; ++m)
         {
-            const double r = grid(nz.depth_lo, nz.depth_hi, dn, m) / nz.room_wall_sigma;
+            const double r = grid(nz.depth_lo, nz.depth_hi, gn, m) / nz.room_wall_sigma;
             logpi[static_cast<std::size_t>(m)] = -0.5 * r * r;
             zmax = std::max(zmax, logpi[static_cast<std::size_t>(m)]);
         }
@@ -1289,7 +1479,7 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
             if (ray_wall[si] < 0) continue;
             for (int m = 0; m < G; ++m)
             {
-                const float t = t_room[si] + ray_g[si] * grid(nz.depth_lo, nz.depth_hi, dn, m);
+                const float t = t_room[si] + ray_g[si] * grid(nz.depth_lo, nz.depth_hi, gn, m);
                 LP[si * G + m] = log_density(t > 0.0f ? t : -1.0f, -1.0f, Rr[si]);
             }
         }
@@ -1304,44 +1494,142 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
                 }
     }
     std::vector<double> Cw(static_cast<std::size_t>(W) * G, 0.0);
+    // ★PF3: a wall whose rays the leaf intercepts NONE of in a cell has Cw = 0 there, so its offset marginal is the cell's own,
+    //  the same for every leaf hypothesis: L0[c][w], computed once per cell with the very expression below (S − 0.0 is S, bit for
+    //  bit), instead of 2·G exps per (hypothesis, cell, wall). Only the walls a leaf did touch are recomputed.
+    std::vector<double> L0(static_cast<std::size_t>(NN) * W, 0.0);
+    std::vector<std::uint8_t> touched(static_cast<std::size_t>(W), 0);
+    const auto wall_marginal = [&](std::size_t c, int w) -> double
+    {
+        double b = -std::numeric_limits<double>::infinity();
+        for (int m = 0; m < G; ++m)
+            b = std::max(b, logpi[static_cast<std::size_t>(m)] + S[(c * W + w) * G + m] - Cw[static_cast<std::size_t>(w) * G + m]);
+        double a = 0.0;
+        for (int m = 0; m < G; ++m)
+            a += std::exp(logpi[static_cast<std::size_t>(m)] + S[(c * W + w) * G + m] - Cw[static_cast<std::size_t>(w) * G + m] - b);
+        return b + std::log(a);
+    };
+    if (wall_nuisance and not nz.exhaustive_leaf)   // Cw is all zero here
+        for (int c = 0; c < NN; ++c)
+            for (int w = 0; w < W; ++w)
+                L0[static_cast<std::size_t>(c) * W + w] = wall_marginal(static_cast<std::size_t>(c), w);
     // One cell's frame log-likelihood: every ray, the room rays through their wall's offset marginal.
+    // PF3: each cell's wall-only sum over the rays it scores directly (every ray, less the room-wall rays when their offset is
+    //  marginalised: those enter through S / L0), in ray order.
+    std::vector<double> base_sum(fast ? static_cast<std::size_t>(NN) : 0, 0.0);
+    if (fast)
+        for (int c = 0; c < NN; ++c)
+        {
+            double a = 0.0;
+            const std::size_t o0 = static_cast<std::size_t>(c) * M;
+            for (int i = 0; i < M; ++i)
+                if (not wall_nuisance or not is_room[o0 + i]) a += base[o0 + i];
+            base_sum[static_cast<std::size_t>(c)] = a;
+        }
+    // DU1 round 3: n_inf per (cell, ray) is FOLDED INTO this pass — the min / max over the believed leaf's hypotheses (k < nstep)
+    // of each ray's term, recorded where the term is evaluated anyway. A ray not evaluated for some k (the PF3 reach prefilter, or
+    // a room ray the leaf does not meet) takes its no-leaf value base for that k: rec_n counts the explicit records, and fewer than
+    // nstep ⇒ base enters the min / max at the end. The fast and the exhaustive paths therefore give the same min / max.
+    std::vector<double> rec_min(static_cast<std::size_t>(NN) * M, std::numeric_limits<double>::infinity());
+    std::vector<double> rec_max(static_cast<std::size_t>(NN) * M, -std::numeric_limits<double>::infinity());
+    std::vector<std::uint16_t> rec_n(static_cast<std::size_t>(NN) * M, 0);
+    int rec_k = -1;   // the hypothesis being recorded (< nstep), -1 = none
+    const auto rec = [&](std::size_t c, std::size_t i, double v)
+    {
+        if (rec_k < 0) return;
+        const std::size_t x = c * static_cast<std::size_t>(M) + i;
+        rec_min[x] = std::min(rec_min[x], v);
+        rec_max[x] = std::max(rec_max[x], v);
+        ++rec_n[x];
+    };
     const auto cell_loglik = [&](int k, int di, int li, float depth, float lat) -> double
     {
         double acc = 0.0;
+        const std::size_t c = static_cast<std::size_t>(di * ln + li);
+        // PF3: the cell's rows, hoisted (the same elements ray_term reads; the sum keeps its order)
+        const std::uint8_t* rb = &reach[block_of(k, di, li)];
+        const double* bc = &base[c * M];
+        if (fast)
+        {
+            const std::size_t b = block_of(k, di, li) / static_cast<std::size_t>(M);
+            const std::uint32_t* it = cand_idx.data() + cand_off[b];
+            const std::uint32_t* end = cand_idx.data() + cand_off[b + 1];
+            acc = base_sum[c];
+            if (not wall_nuisance)
+            {
+                for (; it != end; ++it)
+                {
+                    const double v = ray_term(k, di, li, static_cast<int>(*it), depth, lat);
+                    rec(c, *it, v);
+                    acc += v - bc[*it];   // 0 where the leaf misses
+                }
+                return acc;
+            }
+            std::fill(Cw.begin(), Cw.end(), 0.0);
+            std::fill(touched.begin(), touched.end(), 0);
+            const LeafK& q = leaves[static_cast<std::size_t>(k)];
+            const std::uint8_t* ir = &is_room[c * M];
+            for (; it != end; ++it)
+            {
+                const std::size_t si = *it;
+                if (not ir[si]) { const double v = ray_term(k, di, li, static_cast<int>(si), depth, lat); rec(c, si, v); acc += v - bc[si]; continue; }
+                const std::size_t idx = c * M + si;
+                const float e[3] = {ex0 + depth * q.exn + lat * q.exu, ey0 + depth * q.eyn + lat * q.eyu, ez0};
+                const float f[3] = {fx[si], fy[si], U[si].z()};
+                const float t_leaf = slab(e, f, q.half);
+                if (t_leaf > 0.0f and t_leaf < t_wall_eff[idx])
+                {
+                    { const double v = log_density(t_leaf, t_ap_v[idx], Rr[si]); rec(c, si, v); acc += v; }
+                    const int w = wall_slot[static_cast<std::size_t>(ray_wall[si])];
+                    for (int m = 0; m < G; ++m) Cw[static_cast<std::size_t>(w) * G + m] += LP[si * G + m];
+                    touched[static_cast<std::size_t>(w)] = 1;
+                }
+            }
+            for (int w = 0; w < W; ++w)
+                acc += touched[static_cast<std::size_t>(w)] ? wall_marginal(c, w) : L0[c * W + static_cast<std::size_t>(w)];
+            return acc;
+        }
         if (not wall_nuisance)
         {
             for (int i = 0; i < M; ++i)
-                acc += ray_term(k, di, li, i, depth, lat);
+            {
+                if (not rb[i]) { acc += bc[i]; continue; }
+                const double v = ray_term(k, di, li, i, depth, lat);
+                rec(c, static_cast<std::size_t>(i), v);
+                acc += v;
+            }
             return acc;
         }
         std::fill(Cw.begin(), Cw.end(), 0.0);
-        const std::size_t c = static_cast<std::size_t>(di * ln + li);
+        std::fill(touched.begin(), touched.end(), 0);
         const LeafK& q = leaves[static_cast<std::size_t>(k)];
+        const std::uint8_t* ir = &is_room[c * M];
         for (int i = 0; i < M; ++i)
         {
+            if (not ir[i])
+            {
+                if (not rb[i]) { acc += bc[i]; continue; }
+                const double v = ray_term(k, di, li, i, depth, lat);
+                rec(c, static_cast<std::size_t>(i), v);
+                acc += v;
+                continue;
+            }
+            if (not rb[i]) continue;   // PF3: no leaf here in this block (t_leaf = -1 below)
             const std::size_t idx = c * M + static_cast<std::size_t>(i);
-            if (not is_room[idx]) { acc += ray_term(k, di, li, i, depth, lat); continue; }
             const std::size_t si = static_cast<std::size_t>(i);
             const float e[3] = {ex0 + depth * q.exn + lat * q.exu, ey0 + depth * q.eyn + lat * q.eyu, ez0};
             const float f[3] = {fx[si], fy[si], U[si].z()};
             const float t_leaf = slab(e, f, q.half);
             if (t_leaf > 0.0f and t_leaf < t_wall_eff[idx])
             {
-                acc += log_density(t_leaf, t_ap_v[idx], Rr[si]);
+                { const double v = log_density(t_leaf, t_ap_v[idx], Rr[si]); rec(c, si, v); acc += v; }
                 const int w = wall_slot[static_cast<std::size_t>(ray_wall[si])];
                 for (int m = 0; m < G; ++m) Cw[static_cast<std::size_t>(w) * G + m] += LP[si * G + m];
+                touched[static_cast<std::size_t>(w)] = 1;
             }
         }
         for (int w = 0; w < W; ++w)
-        {
-            double b = -std::numeric_limits<double>::infinity();
-            for (int m = 0; m < G; ++m)
-                b = std::max(b, logpi[static_cast<std::size_t>(m)] + S[(c * W + w) * G + m] - Cw[static_cast<std::size_t>(w) * G + m]);
-            double a = 0.0;
-            for (int m = 0; m < G; ++m)
-                a += std::exp(logpi[static_cast<std::size_t>(m)] + S[(c * W + w) * G + m] - Cw[static_cast<std::size_t>(w) * G + m] - b);
-            acc += b + std::log(a);
-        }
+            acc += touched[static_cast<std::size_t>(w)] or nz.exhaustive_leaf ? wall_marginal(c, w) : L0[c * W + static_cast<std::size_t>(w)];
         return acc;
     };
 
@@ -1351,59 +1639,124 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
     for (int k = 0; k < KK; ++k)
     {
         prepare(k);
+        rec_k = k < nstep ? k : -1;
         for (int di = 0; di < dn; ++di)
         {
-            const float depth = grid(nz.depth_lo, nz.depth_hi, dn, di);
+            const float depth = grid(d_lo, d_hi, dn, di);
             for (int li = 0; li < ln; ++li)
             {
                 const float lat = grid(nz.lat_lo, nz.lat_hi, ln, li);
+                if (nz.exhaustive_leaf)
+                {   // PF3 review I2: the prefilter's invariant, asserted directly — a leaf the slab test meets in this cell
+                    //  (t_leaf > 0, whatever the wall) must be a candidate of the cell's block. Reference path only.
+                    const LeafK& q = leaves[static_cast<std::size_t>(k)];
+                    const std::uint8_t* ck = &reach_ck_buf[block_of(k, di, li)];
+                    const float e[3] = {ex0 + depth * q.exn + lat * q.exu, ey0 + depth * q.eyn + lat * q.eyu, ez0};
+                    for (int i = 0; i < M; ++i)
+                    {
+                        const std::size_t si = static_cast<std::size_t>(i);
+                        const float f[3] = {fx[si], fy[si], U[si].z()};
+                        const float t_leaf = slab(e, f, q.half);
+                        if (t_leaf > 0.0f)
+                        {
+                            ++out.n_reach_hits;
+                            if (not ck[i]) ++out.n_reach_violations;
+                        }
+                    }
+                }
                 const double acc = cell_loglik(k, di, li, depth, lat);
                 ll[static_cast<std::size_t>(k) * NN + di * ln + li] = acc;
                 // The MAP nuisance and n_inf below are the BELIEVED leaf's (k < nstep), exactly as before the hinge
                 // was marginalised: they measure how much this frame says about the ANGLE, and the other hinge's
                 // hypotheses are scored under the same tempering. Counting the rays that only separate the two
                 // hinges as well would temper the angle by evidence it never received (test (c): P 0.95 -> 0.78).
-                if (k < nstep and acc + lprior[static_cast<std::size_t>(li)] > best)
-                { best = acc + lprior[static_cast<std::size_t>(li)]; bd = di; bl = li; }
+                // (PF3: on the fast path `acc` is the same sum regrouped; an exact near-tie between two cells could in
+                //  principle pick the other one — not seen on the tape or the test scenes.)
+                if (k < nstep and acc + lprior[static_cast<std::size_t>(li)] + dprior[static_cast<std::size_t>(di)] > best)
+                { best = acc + lprior[static_cast<std::size_t>(li)] + dprior[static_cast<std::size_t>(di)]; bd = di; bl = li; }
             }
         }
     }
 
-    // ── how many rays discriminate, at the MAP nuisance ──
+    // ── how many rays discriminate, per nuisance cell (DU1 round 2) ──
+    // n_inf sets the frame's evidence weight β = 1/(1 + (n_inf − 1)ρ) (below). It used to be counted at the MAP nuisance cell only.
+    // The slide's posterior is often multimodal (pf2diag_01 door_21: lat 0.05 vs 0.45 m, near-equal), so the argmax — and with it
+    // β, and every leaf decision downstream (swing, hinge) — jumped between modes on last-bit differences (a 1e-7 change in one
+    // float flipped the crossing-back door's swing and left it at P(exists) 0.18). n_inf is counted here for EVERY cell, and the
+    // frame's n_inf is its expectation under the nuisance posterior the frame is scored with (the β-tempered one: see the fixed
+    // point below) — continuous in the data, no argmax. ⚑ Cost: counted only on the cells the tempered posterior weighs.
+    rec_k = -1;
+    std::vector<double> ninf_cell(static_cast<std::size_t>(NN), 0.0);
+    for (int j = 0; j < NN; ++j)
     {
-        const float depth = grid(nz.depth_lo, nz.depth_hi, dn, bd);
-        const float lat   = grid(nz.lat_lo, nz.lat_hi, ln, bl);
-        std::vector<double> vmin(static_cast<std::size_t>(M), std::numeric_limits<double>::infinity());
-        std::vector<double> vmax(static_cast<std::size_t>(M), -std::numeric_limits<double>::infinity());
-        for (int k = 0; k < nstep; ++k)
-        {
-            prepare(k);
-            for (int i = 0; i < M; ++i)
-            {
-                const double v = ray_term(k, bd, bl, i, depth, lat);
-                vmin[static_cast<std::size_t>(i)] = std::min(vmin[static_cast<std::size_t>(i)], v);
-                vmax[static_cast<std::size_t>(i)] = std::max(vmax[static_cast<std::size_t>(i)], v);
-            }
-        }
-        double n_inf = 0.0;
+        double nc = 0.0;
         for (int i = 0; i < M; ++i)
-            n_inf += 1.0 - std::exp(-(vmax[static_cast<std::size_t>(i)] - vmin[static_cast<std::size_t>(i)]));
-        out.n_inf = static_cast<float>(n_inf);
-        out.lat_map = lat;
-        out.depth_map = depth;
+        {
+            const std::size_t x = static_cast<std::size_t>(j) * M + static_cast<std::size_t>(i);
+            double lo = rec_min[x], hi = rec_max[x];
+            if (rec_n[x] < nstep) { lo = std::min(lo, base[x]); hi = std::max(hi, base[x]); }   // the hypotheses not evaluated: no leaf
+            nc += 1.0 - std::exp(-(hi - lo));
+        }
+        ninf_cell[static_cast<std::size_t>(j)] = nc;
+    }
+    {
+        out.lat_map = grid(nz.lat_lo, nz.lat_hi, ln, bl);   // the MAP cell, reported (diagnostics); it no longer weighs the frame
+        out.depth_map = grid(d_lo, d_hi, dn, bd);
     }
 
     // ── the common mode: rho from the nuisance grid's own quantisation, unless overridden ──
     float rho = nz.ray_icc;
     if (rho < 0.0f)
     {
-        const float dstep = dn > 1 ? (nz.depth_hi - nz.depth_lo) / static_cast<float>(dn - 1) : 0.0f;
+        const float dstep = dn > 1 ? (d_hi - d_lo) / static_cast<float>(dn - 1) : 0.0f;
         const float lstep = ln > 1 ? (nz.lat_hi - nz.lat_lo) / static_cast<float>(ln - 1) : 0.0f;
         const float sc2 = (dstep * dstep + lstep * lstep) / 12.0f;
         rho = sc2 / (sc2 + sigma * sigma);
     }
     out.rho  = rho;
-    out.beta = 1.0f / (1.0f + std::max(0.0f, out.n_inf - 1.0f) * rho);
+    // DU1 round 2/3: β and n_inf are ONE fixed point. The frame is scored under the β-tempered nuisance posterior
+    // p_β(d, l) ∝ Σ_{k believed} exp(β·ll_k(d, l)) · prior(d, l); n_inf(β) = E_{p_β}[n_inf(d, l)]; β = g(β) = 1/(1 + (n_inf(β) − 1)ρ).
+    // ⚑ An APPROXIMATION: one frame-wide β at the expected count. The fully marginal form would temper each cell by its own
+    //   β_cell inside the nuisance sum (no fixed point at all); kept frame-wide because the curve below is tempered frame-wide.
+    // Solved by BISECTION on f(β) = g(β) − β over (0, 1]: g is continuous with values in (0, 1], so f(0⁺) > 0 ≥ f(1) and a root
+    // exists; bisection always finds one, independent of any iteration order. kBetaBisect = 50 halvings is a PRECISION bound
+    // (2⁻⁵⁰ ≈ 1e-15 in β), not a convergence cap.
+    {
+        constexpr int kBetaBisect = 50;
+        const auto lpc = [&](int j) { return lprior[static_cast<std::size_t>(j % ln)] + dprior[static_cast<std::size_t>(j / ln)]; };
+        std::vector<double> lw(static_cast<std::size_t>(NN));
+        const auto expected_ninf = [&](double beta_v) -> double
+        {
+            double lwmax = -std::numeric_limits<double>::infinity();
+            for (int j = 0; j < NN; ++j)
+            {
+                double b = -std::numeric_limits<double>::infinity();
+                for (int k = 0; k < nstep; ++k) b = std::max(b, beta_v * ll[static_cast<std::size_t>(k) * NN + j]);
+                double acc = 0.0;
+                for (int k = 0; k < nstep; ++k) acc += std::exp(beta_v * ll[static_cast<std::size_t>(k) * NN + j] - b);
+                lw[static_cast<std::size_t>(j)] = b + std::log(acc) + lpc(j);
+                lwmax = std::max(lwmax, lw[static_cast<std::size_t>(j)]);
+            }
+            double Z = 0.0, E = 0.0;
+            for (int j = 0; j < NN; ++j)
+            {
+                const double w = std::exp(lw[static_cast<std::size_t>(j)] - lwmax);
+                Z += w; E += w * ninf_cell[static_cast<std::size_t>(j)];
+            }
+            return (Z > 0.0 and std::isfinite(E)) ? E / Z : ninf_cell[static_cast<std::size_t>(bd * ln + bl)];
+        };
+        const auto g = [&](double n) { return 1.0 / (1.0 + std::max(0.0, n - 1.0) * double(rho)); };
+        double lo = 0.0, hi = 1.0;
+        if (g(expected_ninf(1.0)) >= 1.0) lo = hi = 1.0;   // f(1) = 0: β = 1 is the root
+        for (int it = 0; it < kBetaBisect and hi - lo > 0.0; ++it)
+        {
+            const double mid = 0.5 * (lo + hi);
+            if (g(expected_ninf(mid)) > mid) lo = mid; else hi = mid;
+        }
+        const double beta_root = 0.5 * (lo + hi);
+        out.n_inf = static_cast<float>(expected_ninf(beta_root));
+        out.beta = static_cast<float>(beta_root);
+    }
     const double beta = out.beta;
 
     // ── power likelihood, then marginalise the nuisances (log-mean-exp, uniform prior over the grid) ──
@@ -1414,7 +1767,7 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
         const double* v = &ll[static_cast<std::size_t>(k) * NN];
         double b = -std::numeric_limits<double>::infinity();
         // The slide prior is NOT tempered: beta discounts correlated EVIDENCE, the prior is not evidence.
-        const auto lp = [&](int j) { return lprior[static_cast<std::size_t>(j % ln)]; };
+        const auto lp = [&](int j) { return lprior[static_cast<std::size_t>(j % ln)] + dprior[static_cast<std::size_t>(j / ln)]; };
         for (int j = 0; j < NN; ++j) b = std::max(b, beta * v[j] + lp(j));
         double acc = 0.0;
         for (int j = 0; j < NN; ++j) acc += std::exp(beta * v[j] + lp(j) - b);
@@ -1431,11 +1784,11 @@ DoorBelief::phi_field_loglik(const rc::ai::LidarRays& rays, float phi_min, float
             double b = -std::numeric_limits<double>::infinity();
             for (int k = 0; k < KK; ++k)
                 for (int di = 0; di < dn; ++di)
-                    b = std::max(b, beta * ll[static_cast<std::size_t>(k) * NN + di * ln + li]);
+                    b = std::max(b, beta * ll[static_cast<std::size_t>(k) * NN + di * ln + li] + dprior[static_cast<std::size_t>(di)]);
             double acc = 0.0;
             for (int k = 0; k < KK; ++k)
                 for (int di = 0; di < dn; ++di)
-                    acc += std::exp(beta * ll[static_cast<std::size_t>(k) * NN + di * ln + li] - b);
+                    acc += std::exp(beta * ll[static_cast<std::size_t>(k) * NN + di * ln + li] + dprior[static_cast<std::size_t>(di)] - b);
             lv[static_cast<std::size_t>(li)] = b + std::log(std::max(1e-300, acc / static_cast<double>(KK * dn)));
             lmax = std::max(lmax, lv[static_cast<std::size_t>(li)]);
         }

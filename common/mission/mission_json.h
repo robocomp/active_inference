@@ -4,6 +4,7 @@
  * chat_intention's `current_intention` and the controller decodes (2026-10-17).
  *
  *   {"v":1, "title":…, "request":…, "fixes":"m12", "anchors":{name:{room,x,y,yaw,sigma_xy}}, "prefs":{}, "requires":[…],
+ *    "replan_s":73 (optional: the caller replans a failed step; stall_giveup.h),
  *    "steps":[{"id":"1", "op":"cross", "door":{"node":"door_27"}, "expect":"room_2", "on_fail":{"retry":2}}, …]}
  *
  *   Ref   {"node":n} · {"passage":p,"from":room} · {"anchor":a} · {"pose":{room,x,y,yaw,sigma_xy}} · {"var":v}
@@ -360,6 +361,13 @@ inline QJsonArray steps_json(const std::vector<Step>& list)
             m.prefs.emplace(it.key().toStdString(), *d);
         }
     }
+    if (o.contains("replan_s"))
+    {
+        const auto d = number(o.value("replan_s"), "replan_s");
+        if (not d.has_value()) return std::unexpected(d.error());
+        if (not (*d > 0.0)) return std::unexpected(bad("bad_value", "replan_s", "a positive time"));
+        m.replan_s = *d;
+    }
     if (o.contains("requires"))
     {
         if (not o.value("requires").isArray()) return std::unexpected(bad("bad_type", "requires", "expected an array"));
@@ -397,6 +405,7 @@ inline QJsonArray steps_json(const std::vector<Step>& list)
         for (const auto& [name, w] : m.prefs) p.insert(q(name), w);
         o.insert("prefs", p);
     }
+    if (m.replan_s.has_value()) o.insert("replan_s", *m.replan_s);
     if (not m.requires_fields.empty())
     {
         QJsonArray r;

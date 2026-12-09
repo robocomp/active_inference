@@ -29,6 +29,15 @@ A door is an aperture a person walks through, so a support that CONFIDENTLY tops
 Used as a categorical prior on an already-alive instance (Existence.MinHeightM), not as a birth gate.
 """
 
+[prior.permanence]
+# The volatility's hyperprior (DU1; common/ai_belief/volatility.h, the countable classes' spike-and-slab model): Q on the aperture
+# [s, w, h, d] is INFERRED around q0 = rate * T0 * M, M = [move_scale_m^2, prior_w^2, prior_h^2, recess prior^2].
+from = "nominal"
+move_rate_per_day = 0.000055
+move_scale_m = 0.5
+move_scale_rad = 0.0
+source = "uncited convention: a doorway is part of its wall and is moved, widened or re-hung only when that wall is rebuilt in a structural renovation, about once in 50 years (1/18250 per day; rarer than the toilet's 1/7300, which a bathroom refit alone moves); such a move relocates the opening by about a leaf width (0.5 m). move_scale_rad = 0: the wall fixes the door's yaw, it has no free rotation. Not measured; not from the Webots world."
+
 # ── DELIBERATELY ABSENT ────────────────────────────────────────────────────────────────────────────────
 # [sigma_star]       — door_dof.h carries "SIGMA-STAR: none", a reviewed absence the audit reports as
 #                      none(decl). Nothing consumes a door's pose precision yet.

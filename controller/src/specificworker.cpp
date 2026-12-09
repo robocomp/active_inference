@@ -1811,12 +1811,13 @@ void SpecificWorker::finish_why_cycle(std::uint64_t steady_ms)
 		ev.note(rc::why::Cause::Disarmed, "the base output is DISARMED — commands are computed and discarded (Stop disarms; "
 		                                  "press Run or click a target to re-arm)");
 	// The running mission step rides on every verdict, and a `wait` step is itself the cause.
+	std::string leaf;   // the running mission step ("" = none): the stall clock's notion of progress
 	{
 		std::string ctx = std::format("mode {}", rc::to_string(session_.mission().mode()));
 		if (interpreter_.state() == rc::mission::Interpreter::State::Running)
 		{
 			const std::string prog = interpreter_.progress();
-			const std::string leaf = prog.substr(0, prog.find('|'));
+			leaf = prog.substr(0, prog.find('|'));
 			ctx += " · mission step " + leaf;
 			if (leaf.find(":wait") != std::string::npos)
 				ev.note(rc::why::Cause::MissionWaiting, std::format("mission step {} holds the base by order", leaf));
@@ -1832,6 +1833,7 @@ void SpecificWorker::finish_why_cycle(std::uint64_t steady_ms)
 	                                     std::format("adv {:+.2f} m/s rot {:+.2f} rad/s from {}", lc.adv_mps, lc.rot_rps,
 	                                                 last_site));
 	const auto why_out = why_tracker_.update(verdict, steady_ms);
+	stall_clock_.observe(verdict.cause, leaf, verdict.detail, steady_ms);   // CD2: read by MissionHost::poll
 	if (not why_out.log_line.empty())
 		std::println("{}", why_out.log_line);
 	if (why_out.changed)

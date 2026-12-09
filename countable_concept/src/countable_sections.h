@@ -59,9 +59,12 @@ inline constexpr std::string_view kBb2Gate =
     "replaced by Model.BB2ContinuousUpdate (its inverse; default false = the gate on moving frames' updates, BB2 round 3)";
 // (BB2 round 4: MotionCm{Pos,Size,Yaw}Gain and AI2AngLeverM are LIVE again — BASE's tuned common-mode is the default update
 // path's; only the flagged continuous path replaces it with the measured timing model.)
-inline constexpr std::array<std::pair<std::string_view, std::string_view>, 2> kRetiredKeys{{
+// XP1 (owner 2026-12-09): the obj_exist_prob switch. Every class states P(exists) on its node, always; a config that still sets the
+// key (either value) is refused so that a `false` cannot silently read as "this class states nothing".
+inline constexpr std::array<std::pair<std::string_view, std::string_view>, 3> kRetiredKeys{{
     {"Model.AI2WallParallelPrecision", "the wall-parallel yaw term was removed (WD3); yaw relative to the room is Model.RoomAxisStdDeg"},
     {"Model.AI2MotionConfirmOnly", kBb2Gate},
+    {"Concept.PublishExistProb", "obj_exist_prob = P(exists) is published by every class, always (XP1)"},
 }};
 inline std::optional<std::string> retired_key(const ConfigLoader& cfg)
 {

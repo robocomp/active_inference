@@ -4,6 +4,7 @@
 #include "door_fit.h"
 #include <tuple>
 #include "door_core.h"                  // point_in_polygon — the containment rule, shared with the birth test
+#include "../door_slide_prior.h"         // DU1: the leaf field's slide prior, var(s + b)
 #include "../door_standpoint.h"
 #include "../door_body_evidence.h"     // Task C: the robot body in the aperture as evidence about the leaf
 #include "../door_phi_posterior.h"      // the phi channel as pure functions (tested offline)
@@ -191,10 +192,10 @@ rc::DoorBeliefParams DoorFit::make_belief_params() const
     p.floor_z            = cfg_.ai2_floor_z;
     p.floor_std          = cfg_.ai2_floor_std;
     p.thickness          = cfg_.door_thickness_m;
-    // s tracks localisation jitter (ai2_process_std_m); w,h are rigid size DOFs (ai2_process_std_size).
-    p.process_std_s      = cfg_.ai2_process_std_m;
-    p.process_std_w      = cfg_.ai2_process_std_size;
-    p.process_std_h      = cfg_.ai2_process_std_size;
+    // DU1: no constant process noise — Q is inferred around the door's permanence prior (door.concept.toml, door_permanence.h).
+    p.move_rate_per_day  = cfg_.door_move_rate_per_day;
+    p.move_scale_m       = cfg_.door_move_scale_m;
+    p.predict_period_s = cfg_.volatility_period_s;   // > 0 (checked at load)
     p.common_mode_s_std  = cfg_.ai2_common_mode_pos_std;
     p.common_mode_wh_std = cfg_.ai2_common_mode_size_std;
     // Strong panel priors (w,h) + broad along-wall offset prior (s). tpl_{w,h} = the fixed non-drifting
@@ -861,13 +862,14 @@ float DoorFit::run_inference(rc::DoorFitState& inst, const DoorObservation& obse
 
     const auto now = now_;   // ★the cycle's clock (door_fit.h): was steady_clock::now(), read here mid-cycle
 
-    if (not observation.has_fresh_data)   // stale: age (Σ grows on the agent clock) unless AI2AgeNominalDtS<=0 (freeze)
+    // DU1: the time since the belief's last predict, integrated by the next predict on the INFERRED Q (k = dt / T₀ periods).
+    // Unknown (the instance's first touch) ⇒ one period.
+    const float dt_touch = inst.last_belief_touch.time_since_epoch().count() != 0
+                         ? std::chrono::duration<float>(now - inst.last_belief_touch).count() : -1.0f;
+    if (not observation.has_fresh_data)   // stale: age on the agent clock (DU1: always — the inferred Q, not a freeze switch)
     {
-        if (cfg_.ai2_age_nominal_dt_s > 0.0f and inst.last_belief_touch.time_since_epoch().count() != 0)
-        {
-            const float dt = std::chrono::duration<float>(now - inst.last_belief_touch).count();
-            inst.ai2_belief.inflate_for_age(dt, cfg_.ai2_age_nominal_dt_s);
-        }
+        if (dt_touch >= 0.0f)
+            inst.ai2_belief.inflate_for_age(dt_touch, cfg_.volatility_period_s);
         inst.last_belief_touch = now;
         inst.dbg_gate_fresh = false;   // no mask reached the fit ⇒ the gate flags below are STALE this cycle
         // ★THE LEAF ANGLE IS A LIDAR QUANTITY; A MISSING CAMERA MASK MUST NOT FREEZE IT (2026-10-12).
@@ -881,7 +883,8 @@ float DoorFit::run_inference(rc::DoorFitState& inst, const DoorObservation& obse
         compute_projected_roi(inst);
         return inst.dbg_energy;   // HOLD last FE — an aged cycle took no measurement (no new energy)
     }
-    // Fresh path: update()/predict() below carry their own one-step Q, so just reset the age clock here.
+    // Fresh path: update()/predict() below integrate the inferred Q over the time since the last touch (DU1).
+    inst.ai2_belief.elapse(dt_touch);
     inst.last_belief_touch = now;
 
     // Static range weighting + ego-motion downweight (mirror table): a far / moving view widens the
@@ -1007,7 +1010,7 @@ float DoorFit::run_inference(rc::DoorFitState& inst, const DoorObservation& obse
         if (share_offset)
             frame.chain_cov_s = mot_pos_var;   // (b is ALONG the wall only: the across common mode keeps the chain)
         // ★NO FREEZE SWITCH HERE. What used to gate this update is now stated in the generative model
-        // instead: the aperture's along-wall process noise is ZERO (door_belief.h process_std_s), so its
+        // instead: the aperture carries no constant process noise (DU1: Q inferred around its permanence, door_belief.h), so its
         // precision grows with evidence and its mean stops being dragged by a swinging leaf without any
         // moment at which the code changes behaviour. A boolean freeze also had a defect this does not:
         // it keyed on model_stable, whose convergence test INCLUDES phi, so the aperture unfroze exactly
@@ -1021,6 +1024,12 @@ float DoorFit::run_inference(rc::DoorFitState& inst, const DoorObservation& obse
         //   believed before this frame, so P(hinge) and σ_φ handed below are the posterior AFTER this frame's leaf evidence
         //   (phi_sigma is the four-filter mixture's width, not the MAP's). The marginalisation over the two jambs is the
         //   belief's own (p_hinge_ weights both leaf primitives). A first frame (aperture just authored) keeps the old order.
+        // ⚑ DU1 (volatility): estimate_phi's along-wall fuse (fuse_along_wall) therefore runs BEFORE this cycle's predict. It
+        //   learns against the un-predicted belief with a ZERO interval (elapse() above only announced dt; the predict inside the
+        //   mask update below integrates it), so volatility.h adds its factor to the PREVIOUS interval's window entry: its data
+        //   count as evidence for a move in any earlier interval, but not for one inside this cycle's dt — that interval opens
+        //   with the mask update after it. Known mis-attribution of one cycle (≈ 0.1-0.3 s); the move is then picked up by the
+        //   next cycle's fuse. Not reordered here: the leaf channel must step first (above).
         if (inst.matched_frames > 0 and not inst.is_bearing_hypothesis)
         {
             estimate_phi(inst);
@@ -1323,12 +1332,17 @@ void DoorFit::estimate_phi(rc::DoorFitState& inst)
     // ★THE ALONG-WALL SLIDE IS A NUISANCE OVER ITS HONEST SUPPORT (+-w/2), and the ray selection follows it
     // (door_phi_posterior.h has the why: a carried mirror sat 0.23-0.40 m from the real doorway).
     rc::DoorBelief::FieldNuisance nz = rc::door::phi_field_nuisance(inst.aperture);
+    nz.exhaustive_leaf = cfg_.replay_phi_exhaustive;   // PF3: replay-only reference path (false in the agent)
     // ★THE SLIDE'S PRIOR IS WHERE THE BELIEF PUTS THE APERTURE (2026-10-13): N(0, var_s) from the aperture's own
     // posterior. A fitted door (σ_s ≈ 6-11 cm) cannot be "explained" by a shut leaf slid 0.55 m onto the wall beside it
     // (try44: every collapse to phi≈0 had lat = -0.55); a freshly carried mirror, whose placement IS uncertain, keeps
     // the wide support that ±w/2 was introduced for.
+    // DU1 round 1: the sweep sees the aperture at s + b (b = the scan's along-wall registration offset), so the slide's prior
+    // is the variance of s + b (rc::door::sweep_slide_var), not Σ_ss alone — the constant Q DU1 removed was standing in for Pb.
     if (inst.ai2_initialized)
-        nz.lat_sigma = std::sqrt(std::max(1e-8f, inst.ai2_belief.covariance()(0, 0)));   // 0 = known, never "uniform"
+        nz.lat_sigma = rc::door::field_slide_sigma(inst, leaf_sweep_present() ? std::optional<Eigen::Vector2f>(leaf_origin.head<2>())
+                                                                              : std::nullopt,
+                                                   cfg_.ai2_range_noise_lat_per_m);   // 0 = known, never "uniform"
     // try97: the room the sensor stands in is part of the scene — its walls, less the door's own (rc::door::room_walls_beside).
     // The field explains returns on them under every leaf hypothesis (so the selection keeps returns short of the doorway
     // plane: a leaf swung toward the sensor is seen, and a corridor wall is not taken for one), and the registration
@@ -1414,13 +1428,30 @@ void DoorFit::estimate_phi(rc::DoorFitState& inst)
     // Task 20: the SWING is marginalised the same way and on the same budget (rc::door::phi_leaf_marginal) — 4 hypotheses
     // when both are scored. ⚑ Compute budget, as above: same stride, not a model level.
     nz.other_swing = nz.other_hinge;
+    // DR1: the leaf's depth is marginalised over the belief's posterior (FieldNuisance::leaf_depth_sd), never conditioned on its point
+    // estimate, and the wall moves with it only as far as the wall's OWN offset is uncertain in this frame (wall_depth_sd): the
+    // registration's measured variance when the sweep registered to the wall, else the polygon face's placement σ (Existence.
+    // BoundarySigmaM, the σ the room walls' common mode uses), else — no polygon — the old depth grid's own spread (uniform on
+    // [depth_lo, depth_hi]: (hi − lo)/√12). Which σ is the one the wall HAS, not a switch: the field's form is the same in all three.
+    if (inst.ai2_initialized)
+    {
+        nz.leaf_depth_sd = inst.ai2_belief.recess_sd();
+        nz.wall_depth_sd = reg_sweep.reg.ok ? std::sqrt(std::max(0.0f, reg_sweep.reg.depth_var))
+                         : nz.room_wall_sigma > 0.0f ? nz.room_wall_sigma
+                         : (nz.depth_hi - nz.depth_lo) / std::sqrt(12.0f);
+    }
     std::vector<std::pair<float, float>> ll_this, ll_other, ll_swing, ll_both;
+    inst.dbg_field_cells = 0; inst.dbg_field_dn = 0;   // DU1 diagnostic: this cycle's grid (0 = the field was not scored)
     if (not rays.endpoints.empty())
     {
         auto fr = field_belief.phi_field_loglik(rays, PHI_MIN, PHI_MAX, NSTEP, nz);
         inst.dbg_phi_ninf  = fr.n_inf;
         inst.dbg_phi_beta  = fr.beta;
         inst.dbg_phi_lat   = fr.lat_map;
+        inst.dbg_field_cells   = fr.n_cells;
+        inst.dbg_field_dn      = fr.depth_n;
+        inst.dbg_field_leaf_sd = nz.leaf_depth_sd;
+        inst.dbg_field_wall_sd = nz.wall_depth_sd;
         // ★try96: the field's slide marginal is NO LONGER fused into s. Task 15 fused it every cycle as an independent
         //   measurement in the room frame; under a 30-s localisation error the frames of that stretch, sharing ONE pose
         //   error, were counted as hundreds of observations and dragged the aperture 1.1 m along its wall (and, past
@@ -1523,6 +1554,22 @@ void DoorFit::estimate_phi(rc::DoorFitState& inst)
     lin.cmd_sigma = sigma_phi;
     lin.phi_min = PHI_MIN; lin.phi_max = PHI_MAX; lin.nstep = NSTEP;
     lin.view_rad = cfg_.phi_step_rad;
+    // ★ DS1 (b): the across-wall geometry every view of this door shares — the leaf plane's depth and the wall's registration, the
+    //   field's own two nuisances (above) — so the leaf channel pools the views' swing evidence with that common mode marginalised.
+    lin.common_var = double(nz.leaf_depth_sd) * double(nz.leaf_depth_sd) + double(nz.wall_depth_sd) * double(nz.wall_depth_sd);
+    // ★ DS1 (c): how much of the hypothesised leaf the walls hide from the sensor, under each swing, at the angle carried into this
+    //   frame (the believed jamb): a frame that can see neither swing's leaf has a swing likelihood ratio of 1.
+    double occ_plus = 0.0, occ_minus = 0.0;
+    if (lin.have_sensor and inst.ai2_initialized)
+    {
+        const auto ap0 = inst.ai2_belief.aperture();
+        door::LeafState lp0 = inst.ai2_belief.params().leaf, lm0 = lp0;
+        lp0.swing = +1.0f; lm0.swing = -1.0f;
+        lp0.phi = lm0.phi = std::isfinite(inst.phi_est) ? inst.phi_est : 0.0f;
+        occ_plus  = rc::door::leaf_wall_occlusion(ap0, lp0, lin.sensor, nz.room_walls, nz.wall_seg_lo, nz.wall_seg_hi);
+        occ_minus = rc::door::leaf_wall_occlusion(ap0, lm0, lin.sensor, nz.room_walls, nz.wall_seg_lo, nz.wall_seg_hi);
+        lin.swing_visibility = 1.0 - occ_plus * occ_minus;
+    }
     // ★ONE-MODEL: A SWEEP IS SCORED UNDER THE BELIEF THAT PRECEDES IT (final review 4). The existence term of this sweep's opening is a predictive
     //  likelihood, so P(open) is the door's four-branch share E[1 - cos phi] BEFORE this sweep's returns formed the posterior (the same quantity the
     //  camera's p_D reads, DoorBelief::leaf_p_open), the birth prior when no leaf belief exists yet. Scoring it under the posterior it just made
@@ -1539,6 +1586,30 @@ void DoorFit::estimate_phi(rc::DoorFitState& inst)
     inst.hinge_llr_ref = inst.ai2_belief.params().leaf.hinge;
     inst.swing_llr_ref = inst.ai2_belief.params().leaf.swing;
     inst.dbg_leaf_pi_move = static_cast<float>(lr.pi_move);
+    // ★ DS1 (2026-12-09): ONE ROW PER VIEW-FRAME OF THE SWING'S EVIDENCE — what pulled it, from where. tour1w_p2 door_21: 42
+    //   correlated approach views pooled the swing from +26.9 to -0.2 nats and no log said which term or which geometry did it.
+    //   side = the sensor's signed distance from the wall line along across_u (> 0: the side swing +1 opens to); occ_plus /
+    //   occ_minus = the fraction of the leaf hung from the believed jamb at phi_est that the walls hide from the sensor under
+    //   swing +1 / -1 (door_leaf_channel.h leaf_wall_occlusion); lam/g = the current viewpoint's pooled λ and bounded g(λ).
+    if (not cfg_.ai2_csv_path.empty() and diag_ and lin.have_sensor)
+    {
+        const auto ap = inst.ai2_belief.aperture();
+        const Eigen::Vector2f sxy = lin.sensor;
+        const auto vb = rc::door::view_bearings(ap, sxy);
+        const double occ_p = occ_plus, occ_m = occ_minus;
+        std::ostringstream row;
+        row.imbue(std::locale::classic());
+        row << t_wall_ms_ << ',' << inst.node_name << ',' << lr.view << ',' << inst.leaf_channel.views.views.size() << ','
+            << (lr.new_view ? 1 : 0) << ',' << sxy.x() << ',' << sxy.y() << ',' << ap.across_u().dot(sxy - ap.centre_xy()) << ','
+            << (sxy - ap.centre_xy()).norm() << ',' << vb.a << ',' << vb.b << ',' << inst.phi_est << ',' << inst.phi_sigma << ','
+            << inst.ai2_belief.params().leaf.swing << ',' << (inst.ai2_belief.params().leaf.hinge == door::HingeSide::Near ? 0 : 1) << ','
+            << lr.frame_swing_field << ',' << lr.frame_swing_anchor << ',' << lr.view_lam_before << ',' << lr.view_lam_after << ','
+            << lr.view_g_before << ',' << lr.view_g_after << ',' << inst.leaf_channel.swing.prior << ',' << inst.leaf_channel.swing.sum_g << ','
+            << inst.leaf_channel.swing.llr() << ',' << inst.dbg_leaf_pts << ',' << inst.dbg_phi_ninf << ',' << inst.dbg_phi_beta << ','
+            << (inst.dbg_reg.ok ? 1 : 0) << ',' << occ_p << ',' << occ_m << ',' << nz.room_walls.size() << ','
+            << lin.common_var << ',' << lr.frame_sep2 << ',' << lin.swing_visibility << '\n';
+        diag_({"leaf_swing_views.csv", row.str()});
+    }
     inst.dbg_leaf_p_ok    = static_cast<float>(lr.p_ok);
     if (lr.swing_flipped)
         // ★ Task 11: the POOLED evidence in its absolute frame (log-odds of "along the normal") and this frame's own: a flip is

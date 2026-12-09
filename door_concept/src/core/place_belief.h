@@ -110,8 +110,18 @@ struct PlaceBelief
     [[nodiscard]] double Sp() const { return double(carried) + crossing + ledger.physical_sum(); }
     /// ln((1−lambda) + lambda·exp(Sc)), the saturation term the belief subtracts (logged; L_evidence uses the same computation).
     [[nodiscard]] double saturation_term() const { return Sc() - saturated_vision(Sc(), lambda()); }
-    /// What a memory row stores: everything but the structural prior (re-entered from the room it is restored into).
+    /// Everything but the structural prior (re-entered from the room it is restored into).
     [[nodiscard]] float L_evidence() const { return float(Sp() + saturated_vision(Sc(), lambda())); }
+    /// ★WHAT A MEMORY ROW STORES (DR1 review round 1): L_evidence and Sp WITHOUT a crossing's (positive) term. A crossing is PROOF, kept
+    ///  by the latch `crossed` and re-entered at restore unaged (PlaceTable::restore_into): proof does not relax to the prior as a view's
+    ///  evidence does, and a face whose record has the proof's evidence folded into its L would age it away (37-day fixture: exp(−5300)).
+    ///  A pending crossing (the room switch has not stood) is not proof yet: it is not remembered, and a passage ltsm counts as crossed
+    ///  latches it at restore (with_passage_proof) — once, whichever face it is. A refuted crossing (negative) is ordinary evidence: kept.
+    [[nodiscard]] float memory_evidence() const { return L_evidence() - proof_term(); }
+    [[nodiscard]] float memory_physical() const { return float(Sp()) - proof_term(); }
+    /// The crossing term a memory leaves out: a crossing's (positive) evidence while it is proof (crossed: the latch re-enters it) or is
+    /// waiting to be (pending). A crossing term with neither (no latch will re-enter it) stays in the memory as ordinary evidence.
+    [[nodiscard]] float proof_term() const { return (crossed or crossing_pending) ? std::max(0.f, crossing) : 0.f; }
     /// The log-odds of "a door is here" against "nothing door-like or a look-alike here" (the header's formula).
     [[nodiscard]] float L() const { return prior.total() + L_evidence(); }
     [[nodiscard]] float p() const { return 1.0f / (1.0f + std::exp(-L())); }
@@ -125,7 +135,7 @@ struct PlaceBelief
         const double lam = lambda();
         const double v = double(evidence) - physical;
         const double held = std::min(v, -std::log(lam) - double(std::numeric_limits<float>::epsilon()));
-        carried = float(double(physical) + (v - held)) - ledger.physical_sum();
+        carried = float(double(physical) + (v - held)) - ledger.physical_sum() - crossing;   // Sp() counts `crossing` too (DR1)
         carried_sc = float(vision_of_saturated(held, lam)) - ledger.perceptual_sum();
     }
 };

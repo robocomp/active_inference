@@ -111,6 +111,12 @@
 // message (round 1's square-room stand-in removed) and the mode prior has no wall; a capped update keeps b̄ and takes its kept move
 // modulo the box's symmetry group; the LiDAR beam's hit density is the down-crossing one. Records move from 0 (worst relative 1.19
 // against round 1's); --base: the W = 1 tree with WF1 r2 patched in, passes at 2.2e-13.
+// Re-recorded for the Marquardt damping (8b36768a, TB1 round 2b, coordinator ruling 12-08): joint_step_damped scales λ by the diagonal of
+// the FULL Gauss-Newton Hessian, data + prior (W_ii + 1/P̄_ii), not by W_ii alone. Record 0 takes LM steps (4 steps), so every record
+// moves through the chain: max |Δ| free energy 1.1e-7, θ 1.5e-6, P diagonal 5.5e-8, GnTrace rows 5.9e-3, FD rows 2.1e2 (worst
+// relative 2.5e-2), the same GN step count on every record. ISOLATION (scratch, not kept): the new damping applied ONLY on the
+// updates that take no LM step (golden step count ≤ 1) and the old one elsewhere reproduced this golden at 0.0, and --base at its
+// usual 2.2e-13 — nothing outside the damped path moved.
 //      ./engine_golden_test --record   (rewrite the golden file; only for a change that is MEANT to move the trajectory)
 //      ./engine_golden_test --base     (WD1 continuity: σ_φ = 0 against the W = 1 engine with the ruling's parallel term)
 #include <algorithm>
@@ -422,6 +428,28 @@ int main(int argc, char** argv)
             std::printf("FAIL record %zu (tag %d): values differ beyond 1e-9 relative\n", i, g.tag);
             ++bad;
         }
+    }
+    {   // per-field max |Δ| and the first record that moves (records chain: every later one starts from a moved state)
+        double dfe = 0, dth = 0, dp = 0, dtr = 0, dfd = 0;
+        int first = -1;
+        for (std::size_t i = 0; i < got.size(); ++i)
+        {
+            const Record& g = got[i];
+            const Record& w = want[i];
+            if (g.theta.size() != w.theta.size() or g.trace.size() != w.trace.size() or g.fd.size() != w.fd.size()) { if (first < 0) first = int(i); continue; }
+            const auto upd = [](double& m, double a, double b) { if (not (std::isnan(a) and std::isnan(b))) m = std::max(m, std::abs(a - b)); };
+            const double m0 = dfe + dth + dp + dtr + dfd;
+            upd(dfe, g.fe, w.fe);
+            for (std::size_t k = 0; k < g.theta.size(); ++k) upd(dth, g.theta[k], w.theta[k]);
+            for (int k = 0; k < n_diag; ++k) upd(dp, g.pdiag[k], w.pdiag[k]);
+            for (std::size_t k = 0; k < g.trace.size(); ++k) upd(dtr, g.trace[k], w.trace[k]);
+            for (std::size_t k = 0; k < g.fd.size(); ++k) upd(dfd, g.fd[k], w.fd[k]);
+            if (first < 0 and (dfe + dth + dp + dtr + dfd > m0 or g.steps != w.steps)) first = int(i);
+        }
+        std::printf("  max |delta|: free energy %.3e, theta %.3e, P diagonal %.3e, GnTrace rows %.3e, FD rows %.3e; first moved record %d\n",
+                    dfe, dth, dp, dtr, dfd, first);
+        for (std::size_t i = 0; i < got.size(); ++i)
+            if (got[i].steps != want[i].steps) std::printf("  record %2zu tag %d steps %d (golden %d)\n", i, got[i].tag, got[i].steps, want[i].steps);
     }
     int traced = 0;
     for (const auto& r : got) traced += r.n_trace > 0;

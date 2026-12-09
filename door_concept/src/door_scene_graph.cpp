@@ -186,7 +186,8 @@ std::uint64_t DoorSceneGraph::create_entry_mirror(const DSR::Node& proto_room,
                                                   const DSR::Node& source_door,
                                                   const Eigen::Vector3f& t_proto_source,
                                                   const Eigen::Vector3f& euler_xyz_proto_source,
-                                                  std::uint64_t& next_door_index)
+                                                  std::uint64_t& next_door_index,
+                                                  std::string_view preferred_name)
 {
     // Geometry and appearance are the SOURCE's, copied once: the mirror is the same physical door. Only the
     // interaction channel (door_open_prob / door_phi_rad) is refreshed afterwards, by the worker.
@@ -199,7 +200,7 @@ std::uint64_t DoorSceneGraph::create_entry_mirror(const DSR::Node& proto_room,
                             op.has_value() ? std::optional<float>(op.value()) : std::nullopt,
                             ph.has_value() ? std::optional<float>(ph.value()) : std::nullopt,
                             t_proto_source, euler_xyz_proto_source, next_door_index,
-                            std::format("'{}' id={}", source_door.name(), source_door.id()), source_door.name());
+                            std::format("'{}' id={}", source_door.name(), source_door.id()), preferred_name);
 }
 
 std::uint64_t DoorSceneGraph::create_door_copy(const DSR::Node& room, float width, float depth, float height,

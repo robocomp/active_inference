@@ -160,6 +160,10 @@ int main()
         CHECK(solid_throws("[shape]\nsolid = \"legs\"\n" + ok));                              // unknown value
         CHECK(solid_throws("[shape]\nsolid = parts\n" + ok));                                  // not a string
         CHECK(solid_throws("[shape]\nsolid = \"parts\"\n"));                                  // parts without a row
+        // TB1 r1 (I3): every row a support region ⇒ no solid at all, refused; one solid row with a region is fine
+        const std::string reg = "[[shape.part]]\nname = \"r\"\nkind = \"region\"\nx_f = 0\ny_f = 0\nw_f = 1\nh_f = 1\nz0_f = 0\nz1_f = 0.5\n";
+        CHECK(solid_throws("[shape]\nsolid = \"parts\"\n" + reg));
+        CHECK(load_solid_is_parts(tmp_manifest("[shape]\nsolid = \"parts\"\n" + ok + reg)));
     }
     // ── [shape] layer spread ──
     {

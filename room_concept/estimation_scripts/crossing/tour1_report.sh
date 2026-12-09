@@ -5,6 +5,7 @@
 set -u
 B=/home/pbustos/robocomp/components/active_inference; X=$B/room_concept/estimation_scripts/crossing; W=$B.worktrees; MS=$B/room_concept/estimation_scripts/scripts
 P1=${1:-tour1_p1}; P2=${2:-tour1w_p2}; BASE=${3:-store3w_p2}
+R1=${P1%_p1}; R2=${P2%_p2}   # memory dirs: tour1/tour1w, tour2/tour2w
 hr() { echo; echo "=== $*"; }
 hr "bin hashes (pins re-verified now; tour1_pins.txt = what the runner froze)"
 for d in main-dc0d44d du1-0edea72 int6-db963bc; do (cd $W/live-bins/$d && sha256sum -c SHA256SUMS 2>&1 | sed "s#^#$d: #"); done
@@ -12,7 +13,7 @@ for d in main-dc0d44d du1-0edea72 int6-db963bc; do (cd $W/live-bins/$d && sha256
 for r in $P1 $P2; do [ -f $X/$r/agents.txt ] && { echo "-- $r agents.txt (agent, exe, commit, real exe)"; cut -f1,2 $X/$r/agents.txt | sed "s#$X/##"; }; done
 
 hr "4/4 legs per pass + landing gate"
-for r in tour1:tour_p1.txt tour1w:tour_p2.txt; do d=${r%%:*}; f=${r##*:}
+for r in $R1:tour_p1.txt $R2:tour_p2.txt; do d=${r%%:*}; f=${r##*:}
   echo "-- $d"; grep -a "^=== \|^leg \|landing\|VOID" $X/$d/$f 2>/dev/null || echo "  (no $f)"; done
 for r in $P1 $P2; do echo "-- $r legs.tsv"; [ -f $X/$r/legs.tsv ] && cut -f1-6 $X/$r/legs.tsv; echo "   $(cat $X/$r/landing.txt 2>/dev/null)"; done
 
@@ -134,18 +135,18 @@ for r in $P2; do echo "restores:"; grep -a -c "RESTORED in remembered" $X/$r/log
 
 hr "AP1: aff_<name>_approach per countable object (no agent prints an offer line; counts are from logs/events, objects from the repertory)"
 for r in $P1 $P2; do echo "-- $r"; cat $X/$r/logs/*.log $X/$r/events.jsonl 2>/dev/null | grep -a -o "aff_[A-Za-z0-9_]*_approach" | sort | uniq -c | sort -rn | head -20; done
-python3 -I - $X/tour1w/repertory_after_p2.json <<'PY'
+python3 -I - $X/$R2/repertory_after_p2.json <<'PY'
 import json, sys, collections
 try: d = json.load(open(sys.argv[1]))
 except OSError: print("  no repertory_after_p2.json"); sys.exit()
 c = collections.Counter(e['cls'] for e in d['entries']); print("  objects in ltom after pass 2:", dict(sorted(c.items())), "-> an approach node is expected per live object; confirm in the viewer/graph (aff_option_names on each aff_*_approach)")
 PY
 
-hr "LTOM recall (ltom_recall_report.py: tour1w/report.txt)"
-python3 -I $MS/ltom_recall_report.py $X/tour1w 2>&1 | head -40
+hr "LTOM recall (ltom_recall_report.py: $R2/report.txt)"
+python3 -I $MS/ltom_recall_report.py $X/$R2 2>&1 | head -40
 hr "LTOM stored positions vs the LIVING world's ground truth (newest keyframe, room frame -> world; nearest GT, no cutoff)"
 F=$X/fixtures/three_rooms_objects_tour1
-python3 -I - $F/gt_objects.tsv $X/tour1/repertory_after_p1.json $X/$P1/gt_error.csv $X/tour1w/repertory_after_p2.json $X/$P2/gt_error.csv <<'PY'
+python3 -I - $F/gt_objects.tsv $X/$R1/repertory_after_p1.json $X/$P1/gt_error.csv $X/$R2/repertory_after_p2.json $X/$P2/gt_error.csv <<'PY'
 import csv, json, math, sys
 # ltom keyframes {x,y,yaw,room_key} are in the ROOM frame of room_key (repertory.h:78); gt_objects.tsv is WORLD.
 # The only room->world transform a run has is room_1's: gt_error.csv pairs est_* (robot in the room_1 frame; continuous across every crossing)

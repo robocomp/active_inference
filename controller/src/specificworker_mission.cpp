@@ -274,6 +274,25 @@ std::optional<rc::chain::NextGoal> SpecificWorker::MissionHost::next_goal_of(con
 LeafStatus SpecificWorker::MissionHost::poll(const rc::mission::Step &leaf)
 {
 	const std::string &op = leaf.op;
+	// ── CD2: A DOOR STEP OF A LEG WITH NO ELIGIBLE ACTION FOR LONGER THAN WAITING IS WORTH ⇒ FAIL IT (stall_giveup.h) ──
+	// The controller alone knows it has nothing to do but wait for the world. Only the cross/open/close steps of `leg`
+	// missions (the fitted domain); the clock must already be on THIS step (it learns a new step one pass late).
+	{
+		const std::string prog = w_.interpreter_.progress();
+		// The stake is the CALLER's: Mission::replan_s (absent = it does not replan ⇒ G = 0, stake = the leg's V).
+		if (const auto d = rc::stall::check(w_.stall_clock_, w_.interpreter_.title(), op, prog.substr(0, prog.find('|')),
+		                                    hold_clock_ms(), rc::stall::Hazard::measured(),
+		                                    rc::stall::at_stake_s(w_.interpreter_.replan_s()));
+		    d.has_value())
+		{
+			const auto rp = w_.interpreter_.replan_s();   // N7: say where the stake came from
+			std::println("[why] GIVE UP {} — {} · {} · stake {:.2f} s ({})", rc::why::cause_name(w_.stall_clock_.cause()),
+			             d->reason, w_.stall_clock_.detail(), d->stake_s,
+			             rp.has_value() ? std::format("mission replan {} s", *rp) : std::string("no replan: G = 0, stake = V"));
+			w_.stall_clock_.reset();
+			return {.state = LeafState::Failed, .detail = d->reason};
+		}
+	}
 	if (relation_hold_.holding())
 	{
 		const auto door = w_.resolve_door(*leaf.ref("door"));

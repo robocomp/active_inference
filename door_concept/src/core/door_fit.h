@@ -90,6 +90,14 @@ inline constexpr std::string_view kPhiCsvHeader =
     "s,sd_s,reg_ok,reg_eps,reg_depth,reg_n,aw_runs,aw_z,aw_R,aw_nu,aw_beta,aw_pd,aw_b,aw_sd_b,"
     "hinge_llr,swing_llr,vp_n,vp_epoch,p_ok,pi_move,hazard,"   // try102: the leaf channel
     "loglik\n";
+/// DS1 (2026-12-09): one row per view-frame of the leaf's SWING evidence (DoorFit::estimate_phi): where the sensor stood, what
+/// the frame said (the LiDAR field's δ and the passage anchor's), the viewpoint's pooled λ / g(λ) before and after, the pooled
+/// absolute log-odds of "along the normal", and how much of the leaf each swing hypothesis has hidden behind walls. Stream
+/// "leaf_swing_views.csv"; written next to the ai2 log (etc/leaf_swing_views.csv live, --csv DIR in the replay).
+inline constexpr std::string_view kSwingViewsCsvHeader =
+    "t_ms,node,view,n_views,new_view,sx,sy,side,range,bear_a,bear_b,phi,phi_sigma,swing,hinge_far,"
+    "d_field,d_anchor,lam_before,lam_after,g_before,g_after,prior_abs,sum_g,llr_abs,nrays,ninf,beta,reg_ok,"
+    "occ_plus,occ_minus,n_room_walls,common_var,sep2,swing_vis\n";
 /// The _phi log's path: the ai2 path with "_phi" before the extension (as log_phi_csv derived it).
 [[nodiscard]] std::string phi_csv_path(const std::string& ai2_csv_path);
 

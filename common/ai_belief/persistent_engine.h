@@ -30,12 +30,12 @@
  * lever is taken there and the birth position covariance lands there — and θ(M::kYaw) is an angle (wrapped; −1 = none).
  *
  * All solves in double; fixed-size Eigen throughout. The solver's tolerances are solver constants (SolverConfig), and the only
- * case split on a latent is σ_prev = 0 (a new error source). NOT threshold-free: three ⚠ THRESHOLDs are flagged in place, each
+ * case split on a latent is σ_prev = 0 (a new error source). NOT threshold-free: two ⚠ THRESHOLDs are flagged in place, each
  * with what it decides and why no model-level term replaces it yet (CLAUDE.md):
  *   - the wall-identity gate, same_physical_wall: χ² ≤ the quantile at P(|z| ≤ 3) for the DOF count (transport δ vs a new source;
  *     whether the attachment priors re-enter);
  *   - the GN-cap switch in update(): an update ending at the iteration cap carries P̄ instead of the Laplace Σ;
- *   - the Σ ≤ Σ₀ cap in predict_theta_on: the predict never lets a θ variance exceed the class prior's (G1x closed list V5).
+ *   (EC1: the third, the Σ ≤ Σ₀ cap in predict_theta_on (G1x V5), is replaced by a stationary OU predict; see there.)
  */
 #pragma once
 
@@ -178,6 +178,15 @@ struct GnTraceStep
     int    accepted = 0;
     Eigen::Matrix<double, N, 1> d = Eigen::Matrix<double, N, 1>::Zero();             // θ step after constraints
     Eigen::Matrix<double, N, 1> d0_sigma = Eigen::Matrix<double, N, 1>::Constant(std::numeric_limits<double>::quiet_NaN());   // undamped step / σ_k at this linearisation (NaN: not computed)
+    // EC1 (diagnostic, filled under gn_trace only): J split by channel at the iterate the step left (before) and at the proposal
+    // (after): [0] camera points, [1] camera extra terms, [2] LiDAR, [3] θ-only terms (extra + wall/axis priors + containment),
+    // [4] the prior's ½ yᵀ(x − x̄). Σ parts = J_before / J_after. db_norm = |latent step| (b, the q proportions included).
+    std::array<double, 5> parts_before{}, parts_after{};
+    double db_norm = 0.0;
+    Eigen::VectorXd x_before, x_after;   // the whole joint state (θ, b) at both ends of the step
+    // what the CAMERA measures at both ends: θ + B_cam b, and the camera's proportions q (empty when NP = 0)
+    Eigen::Matrix<double, N, 1> s_cam_before = Eigen::Matrix<double, N, 1>::Zero(), s_cam_after = Eigen::Matrix<double, N, 1>::Zero();
+    Eigen::VectorXd q_cam_before, q_cam_after;
 };
 struct GnTraceFd
 {
@@ -212,6 +221,7 @@ struct GnTraceFd
 //                                              uniform over it, so its marginal is Δ²/12 (0 ⇒ no layering on that DOF).
 // Optional (detected by requires-expressions; absent ⇒ the stated default):
 //   accumulate_camera_extra(s, f, I, b, E)     the camera channel's non-point terms, same energy convention (absent: none);
+//   first_update_cov_info(s, Σθ, dI) -> bool   TB1 r1: θ-information added to the FIRST update's covariance only (absent: none);
 //   solver()                                   SolverConfig (absent: SolverConfig{});
 //   volatility()                               VolatilityConfig (absent: infer = false, Q = Q₀ throughout);
 //   kWallLatents = 1, wall_anchor(f) -> WallAnchor, accumulate_wall_prior(s, f, I, b, E)   the wall latent and the wall priors
@@ -627,8 +637,8 @@ public:
         return true;
     }
 
-    // θ's predict on the θθ block of P: Σ ← Σ + q_scale·Q (F = I, static), then the clamp_to_prior congruence on θ's rows AND
-    // columns of P, so the θ–b cross blocks scale with it and P stays PSD. The latents are predicted only on the update that
+    // θ's predict on the θθ block of P: the stationary OU step Σ ← AΣA + (I − A²)Σ₀ (EC1, predict_theta_on), a congruence on θ's
+    // rows AND columns of P, so the θ–b cross blocks scale with it and P stays PSD. The latents are predicted only on the update that
     // measures them (their ρ spans the time since their channel's last update).
     void predict(M& m, float q_scale)
     {
@@ -930,7 +940,7 @@ public:
     // terms at s_th. ∇E = −(bd_cam + bd_L + bd_th) up to the state dependence of the terms' weights, which the GN information
     // also holds fixed.
     double data_energy(const M& m, const State& s_cam, const State& s_L, const State& s_th, const Frame& f, bool camera,
-                       bool lidar, const VecKd* bb = nullptr) const
+                       bool lidar, const VecKd* bb = nullptr, std::array<double, 5>* parts = nullptr) const
     {
         MatNf Id = MatNf::Zero();   // the terms' information is not wanted here
         VecNf bd = VecNf::Zero();
@@ -945,7 +955,9 @@ public:
                 const float R = R_of(f, i, sig2);
                 Ec += neighbour_mix(m.point_energy(f.points[i], s_cam, R), f.points[i], R, nullptr);
             }
+            const double Ec_pts = Ec;
             camera_extra(m, s_cam, f, Id, bd, &Ec);
+            if (parts) { (*parts)[0] = double(cam_w_) * Ec_pts; (*parts)[1] = double(cam_w_) * (Ec - Ec_pts); }
             E += cam_w_ != 1.0f ? double(cam_w_) * Ec : Ec;             // FX1: the tempered camera energy
         }
         if (bb and lidar) set_q_channel(m, *bb, false);
@@ -955,7 +967,10 @@ public:
         if (not lidar_override(m, s_L, f, nullptr, nullptr, Ep) and lidar)
             *Ep += beam_.accumulate(key_of(m, s_L), [&] { return m.beam_parts(s_L); }, m.beam_rays(f), m.beam_config(), nullptr, nullptr);
         if (lid_w_ != 1.0f) E += double(lid_w_) * El;
+        if (parts) (*parts)[2] = E - (*parts)[0] - (*parts)[1];
+        const double E_before_extra = E;
         m.accumulate_extra(s_th, f, Id, bd, &E);
+        if (parts) (*parts)[3] = E - E_before_extra;
         return E;
     }
 
@@ -1218,11 +1233,12 @@ public:
         // ν ← 2, rebuild; else λ ← λν, ν ← 2ν and re-solve on the same linearisation (first λ = 10⁻³, ν = 2). The restart
         // scheme keeps ×4 / ÷4. Stop rule: once per linearisation, the UNDAMPED proposal; below tol_sigma·σ_k on every θ
         // component ⇒ applied if J does not rise, and the update stops (gn_conv = 1); else after iters_max steps.
-        const auto data_J = [&](const VecXd& x)
+        const auto data_J = [&](const VecXd& x, std::array<double, 5>* parts = nullptr)
         {
             const VecNd th = x.template head<N>();
             const VecKd bb = x.template tail<K>();
-            double E = data_energy(m, S(th + B_cam * bb), S(th + B_L * bb), S(th), f, camera, lidar, &bb);
+            double E = data_energy(m, S(th + B_cam * bb), S(th + B_L * bb), S(th), f, camera, lidar, &bb, parts);
+            const double E_data = E;
             if constexpr (W > 0)
                 if (wall_enter)
                 {
@@ -1239,6 +1255,7 @@ public:
                 MatN Ic = MatN::Zero(); VecN bc = VecN::Zero();
                 m.accumulate_containment(S(th + kappa_B * (bb - b_bar_c)), f, wo, Ic, bc, &E);
             }
+            if (parts) (*parts)[3] += E - E_data;
             return E;
         };
         const auto wrapped = [](VecXd d) { if constexpr (kYaw >= 0) d(kYaw) = std::remainder(d(kYaw), 2.0 * M_PI); return d; };
@@ -1337,6 +1354,21 @@ public:
                 const double Ep_new = pu::prior_energy<N, K>(st, x_bar + wrapped(xn - x_bar), x_bar);
                 const double J_new = data_J(xn) + Ep_new;
                 trace_row.J_after = J_new;
+                if (cfg.gn_trace > 0)
+                {   // EC1: the channel split at both ends (diagnostic; re-evaluates the energy, changes nothing)
+                    (void)data_J(x_tilde, &trace_row.parts_before); trace_row.parts_before[4] = Ep_cur;
+                    (void)data_J(xn, &trace_row.parts_after);       trace_row.parts_after[4] = Ep_new;
+                    trace_row.db_norm = (xn - x_tilde).template tail<K>().norm();
+                    trace_row.x_before = x_tilde; trace_row.x_after = xn;
+                    trace_row.s_cam_before = x_tilde.template head<N>() + B_cam * x_tilde.template tail<K>();
+                    trace_row.s_cam_after  = xn.template head<N>() + B_cam * xn.template tail<K>();
+                    if constexpr (NP > 0)
+                    {
+                        const VecKd bt = x_tilde.template tail<K>(), bn = xn.template tail<K>();
+                        trace_row.q_cam_before = m.proportion_mean() + bt.template segment<NP>(kProp) + bt.template segment<NP>(kPropCam);
+                        trace_row.q_cam_after  = m.proportion_mean() + bn.template segment<NP>(kProp) + bn.template segment<NP>(kPropCam);
+                    }
+                }
                 if (consistent)
                 {   // the quadratic model's decrease: Ep_k − Ep_new + Gᵀδ − ½δᵀWδ (G, W of this linearisation, undamped)
                     MatJd Wj; VecXd Gj;
@@ -1463,6 +1495,22 @@ public:
             eta_data += Lambda_data * wrapped(x_hat - x_bar);
         }
         P_ = pu::joint_cov<N, K, NP>(P_bar, chans_info(), theta_only);
+        // TB1 round 1 (review I2): a class prior that is NOT Gaussian enters the first update as its Gauss-Newton information (the curvature
+        // of the mode the solver reached). That is right for the steps, wrong for the covariance: it drops the other modes' spread, so an
+        // ambiguous first view would leave one type's narrow σ for ever (the prior never re-enters). The model may return, at the posterior
+        // mode, the θ-information that turns the class-prior part of P into the MOMENT-MATCHED covariance of its posterior mixture
+        // (first_update_cov_info); it enters this covariance only — never the steps, the mode, the move statistic or the energy.
+        if constexpr (requires(MatNd& dI) { { m.first_update_cov_info(S(theta_post), MatNd(P_.template topLeftCorner<N, N>()), dI) } -> std::convertible_to<bool>; })
+            if (not first_update_done_)
+            {
+                MatNd dI = MatNd::Zero();
+                if (m.first_update_cov_info(S(theta_post), MatNd(P_.template topLeftCorner<N, N>()), dI))
+                {
+                    auto to = theta_only;
+                    to.I += dI;
+                    P_ = pu::joint_cov<N, K, NP>(P_bar, chans_info(), to);
+                }
+            }
         // F1 round 9 (b): an update that did NOT reach a mode carries the PRIOR moment, not the Laplace one. joint_cov's P is
         // (𝟙 + P̄W)⁻¹P̄, the inverse curvature of the energy AT THE POINT REACHED; it is a posterior covariance only where that
         // point is the energy's minimum (the stop rule's condition, `converged`). At an unconverged point (the iteration cap) it
@@ -1618,8 +1666,17 @@ public:
             const State s_L = State::from_vec((theta_post + B_L * b_post).template cast<float>());
             last_gap_rays_ = rc::ai::beam::count_gap_rays(m.beam_parts(s_L), m.beam_rays(f), m.beam_config());
         }
-        first_update_done_ = true;                                         // the class prior at the class mean has entered, once
-        birth_pos_excess_.setZero();                                       // the birth spread entered with it, once (rev 3.3.14)
+        // TB1 round 2 (review N2): the class prior has ENTERED only when this update absorbed it. A capped update keeps P = P̄ + the
+        // move (F1 round 9 (b), above): the plain Gaussian, without the model's non-Gaussian class-prior terms (the size mixture's
+        // correction, the moment-matched first covariance) — marking it entered lost them for the instance's life. So, as the wall
+        // priors' one entry above (fix round 2, N2), the record says what P holds: a capped first update leaves the class prior
+        // pending, and the next measured update enters it again at the class mean (the GN starting from the θ this one reached).
+        // Bookkeeping, not a gate. Same residual semantics as the wall's: the kept mean holds part of the prior's pull.
+        if (converged or first_update_done_)
+        {
+            first_update_done_ = true;                                     // the class prior at the class mean has entered, once
+            birth_pos_excess_.setZero();                                   // the birth spread entered with it, once (rev 3.3.14)
+        }
 
         if (not camera or f.points.empty()) return 0.0f;
         // Per-point energy at what the camera MEASURES, θ + B_cam b (posterior b), not at the state θ — the engine's surface
@@ -2051,26 +2108,41 @@ private:
         return h;
     }
 
-    // θ's predict on P (Σ += q_scale·Q, then the clamp_to_prior congruence; see predict()).
+    // θ's predict on P: the stationary OU step toward Σ₀ (EC1; see predict_theta_on).
     void predict_theta(const M& m, float q_scale) { predict_theta_on(P_, process_noise(m), m.prior_cov_diag(), q_scale); }
-    // ⚠ THRESHOLD (flagged, CLAUDE.md; G1x closed prior-term list violation V5; no behaviour change). WHAT IT DECIDES: after the
-    // process noise, a θ variance above the class prior's Σ₀,ii is rescaled back to it (symmetrically, so P stays PSD) — a hard
-    // ceiling Σ ≤ Σ₀ on every θ DOF, applied on every predict: the class prior (counted once, at birth) is used again as a clamp,
-    // for ever (V5: not argued on the closed list). WHY KEPT: it is recursive_laplace.h's clamp_to_prior, moved here unchanged —
-    // without it Q (authored per frame) makes an unobserved static object lose its prior at σ ∝ √frames (live table_9, ~2 min
-    // unseen: std_w 0.030 → 0.170 m, std_yaw 0.101 → 0.348 rad) and the next stray mask re-cuts it. The model-level replacement is
-    // a stationary process (Ornstein–Uhlenbeck toward the class prior, Σ∞ = Σ₀, the claim recursive_laplace.h makes for the clamp
-    // but does not implement) in place of the random walk + ceiling — post-12-02 owner list. No behaviour change here.
+    // EC1 (D): the predict is a STATIONARY Ornstein–Uhlenbeck step toward the class prior, not a random walk plus a ceiling.
+    // It replaces the flagged V5 clamp (G1x closed list), which rescaled a θ variance above Σ₀,ii back to it, one DOF at a time.
+    // That clamp is not only a threshold. It also broke the posterior's correlation geometry. A first update moment-matches the class
+    // mixture (first_update_cov_info) and can honestly report σ above the class σ on an UNSEEN extent. TB1 (b), the round table seen
+    // from one side, gives σ_h 0.435 > Σ₀^½ 0.396 with corr(cy, h) 0.99, because only the near face cy − h/2 is measured. Rescaling h
+    // alone turned the pinned near face into a constraint on h. The same-view frames that followed then shrank the far edge
+    // cy + h/2 from 0.41 to 0.12 to 0.09 m with NO far-side evidence. The far edge was 0.4 m out, so z = +4.5 and NEES 20.9 > χ²₅.
+    // toilet_wall_test recorded the same mechanism on h's cross-covariances ("V5's open item").
+    // The model: per DOF, θ_i' − μ_i = a_i (θ_i − μ_i) + w_i with a_i² = exp(−q_scale·q_i / Σ₀,ii), w_i ~ N(0, (1 − a_i²) Σ₀,ii):
+    // the OU process whose diffusion is Q per nominal period, sampled over q_scale periods. It composes exactly over elapsed time
+    // (a(t₁)a(t₂) = a(t₁ + t₂); elapsed_time_test (a)/(g)). This has three properties.
+    //  · The stationary variance is exactly Σ₀,ii, the claim recursive_laplace.h made for the clamp. An unobserved static object
+    //    forgets back to the class prior and no further, so table_9's σ ∝ √frames amnesia stays bounded.
+    //  · For P ≪ Σ₀ the step is P + q·(1 − P/Σ₀) + O(q²), the old random walk to first order. Below Σ₀ the change is O(q/Σ₀) per step.
+    //  · Above Σ₀ the variance DECAYS toward Σ₀ at a rate of q/Σ₀ per step. That is continuous, slow and congruent: Σ ← AΣA, with the
+    //    cross terms scaled by a_i a_j ≈ 1. The report's geometry survives, and no step jumps.
+    // No new constant: a and the injected variance come from the Q in force and the class Σ₀. A DOF with no class prior (Σ₀,ii ≤ 0,
+    // "unbounded") keeps the random walk, which is the limit Σ₀ → ∞ (a → 1, injected variance → q).
+    // ⚠ APPROXIMATION (flagged): the OU's mean term (1 − a_i)(μ₀,i − θ_i) is not applied. It is O(q/Σ₀) per step (≈1e-6 at the table's
+    // move rate), and the position's class mean is the seed, which is undefined after birth. The mean is held, as before.
     static void predict_theta_on(MatJd& P_, const VecNf& q, const VecNf& p0, float q_scale)
     {
-        for (int i = 0; i < N; ++i) P_(i, i) += double(std::max(0.0f, q_scale)) * double(q(i));
+        const double qs = double(std::max(0.0f, q_scale));
+        Eigen::Matrix<double, N, 1> a = Eigen::Matrix<double, N, 1>::Ones();
         for (int i = 0; i < N; ++i)
-            if (p0(i) > 0.0f and P_(i, i) > double(p0(i)))
-            {
-                const double sc = std::sqrt(double(p0(i)) / P_(i, i));   // symmetric rescale keeps P PSD
-                P_.row(i) *= sc;
-                P_.col(i) *= sc;
-            }
+            if (p0(i) > 0.0f) a(i) = std::exp(-0.5 * qs * double(q(i)) / double(p0(i)));
+        for (int i = 0; i < N; ++i)
+        {
+            P_.row(i) *= a(i);
+            P_.col(i) *= a(i);
+        }
+        for (int i = 0; i < N; ++i)
+            P_(i, i) += (p0(i) > 0.0f) ? (1.0 - a(i) * a(i)) * double(p0(i)) : qs * double(q(i));
     }
 
     // The hypothetical look's camera information (G5): accumulate_points over synthesised points, point k standing for
@@ -2097,6 +2169,19 @@ private:
                         qi->Iuq.noalias() += double(wk * w) * (J.template cast<double>() * Jq.transpose());
                         qi->Iqq.noalias() += double(wk * w) * (Jq * Jq.transpose());
                     }
+                float ea = 0.0f; VecNf Ja; Eigen::Matrix<float, NP, 1> Jqa;   // EC1: the weight's term (unit variance)
+                if (point_aux(m, p, s, prim, ea, Ja, Jqa))
+                {
+                    const float wa = wk * w * R;
+                    Id.noalias() += wa * (Ja * Ja.transpose());
+                    if constexpr (NP > 0)
+                        if (qi)
+                        {
+                            const Eigen::Matrix<double, NP, 1> Jq = Jqa.template cast<double>();
+                            qi->Iuq.noalias() += double(wa) * (Ja.template cast<double>() * Jq.transpose());
+                            qi->Iqq.noalias() += double(wa) * (Jq * Jq.transpose());
+                        }
+                }
             }
         }
     }
@@ -2110,6 +2195,18 @@ private:
         return k;
     }
 
+    // EC1: a camera point's SECOND Gauss-Newton term, beside its residual d (model hook point_aux, optional). A box component whose
+    // density is a weight times a Gaussian, u_box = π·g(θ)·N(d; 0, R), has −log u_box = d²/2R − log g: the residual part goes through
+    // (d, J) at variance R as always, and the weight's part is a pseudo-residual e of UNIT variance with Jacobian J_e (Jq_e on the
+    // proportions), chosen so that −J_e·e = ∇log g and J_e J_eᵀ is −log g's Gauss-Newton curvature. Both are weighted by the same
+    // responsibility (the EM identity), so the gradient is exact and nothing is counted twice. A model without the hook (every class
+    // but a CameraVisibility one) is accumulated exactly as before.
+    template <class P>
+    static bool point_aux(const M& m, const Eigen::Vector3f& p, const State& s, int prim, float& e, VecNf& J, P& Jq)
+    {
+        if constexpr (requires { { m.point_aux(p, s, prim, e, J, Jq) } -> std::convertible_to<bool>; }) return m.point_aux(p, s, prim, e, J, Jq);
+        else return false;
+    }
     // The camera points' GN information (the recursive-Laplace accumulate loop, unsaturated). With neighbours each point's
     // responsibilities are scaled by the model's share ω of the neighbour mixture: the EM identity of neighbour_mix's energy.
     void accumulate_points(const M& m, const State& s, const Frame& f, MatNf& Id, VecNf& bd, QInfo* qi = nullptr) const
@@ -2137,6 +2234,21 @@ private:
                         qi->Iqq.noalias() += double(w) * (Jq * Jq.transpose());
                         qi->gq.noalias()  += -double(w) * double(d) * Jq;
                     }
+                float ea = 0.0f; VecNf Ja; Eigen::Matrix<float, NP, 1> Jqa;   // EC1: the weight's term (unit variance; see point_aux)
+                if (point_aux(m, f.points[i], s, prim, ea, Ja, Jqa))
+                {
+                    const float wa = omega * r[prim];
+                    Id.noalias() += wa * (Ja * Ja.transpose());
+                    bd.noalias() += -wa * Ja * ea;
+                    if constexpr (NP > 0)
+                        if (qi)
+                        {
+                            const Eigen::Matrix<double, NP, 1> Jq = Jqa.template cast<double>();
+                            qi->Iuq.noalias() += double(wa) * (Ja.template cast<double>() * Jq.transpose());
+                            qi->Iqq.noalias() += double(wa) * (Jq * Jq.transpose());
+                            qi->gq.noalias()  += -double(wa) * double(ea) * Jq;
+                        }
+                }
             }
         }
     }

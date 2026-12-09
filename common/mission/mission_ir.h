@@ -142,6 +142,11 @@ struct Mission
     std::map<std::string, Pose, std::less<>> anchors;
     std::map<std::string, double, std::less<>> prefs;   ///< RESERVED (§7.2 L4): must be empty in v1
     std::vector<std::string> requires_fields;            ///< fields whose meaning this build must know
+    /// What a give-up is worth TO THE CALLER (CD2, controller/src/stall_giveup.h): set only by a caller that really
+    /// replans a failed step — "I get a success some replan_s robot-seconds after a failure". Absent = the caller does
+    /// not replan (today's leg runners end the tour), so a give-up is worth nothing beyond the time it frees.
+    /// Text: `replan 73s`; JSON: "replan_s".
+    std::optional<double> replan_s;
     // PROVENANCE (2026-10-23), not behaviour: the interpreter never reads them; the episodic memory stores them so
     // successful missions can later be distilled into reusable procedures. Absent ("") = not known. Not in the text form.
     std::string request;   ///< the person's words that led to this mission

@@ -31,6 +31,7 @@
 #include "mission_room_hold.h"
 #include "mission_approach_hold.h"
 #include "mission_door_relation.h"
+#include "stall_giveup.h"
 #include <set>
 #include <genericworker.h>
 #include <Eigen/Dense>
@@ -465,6 +466,9 @@ private:
 		// knows (presence, the LiDAR watchdog, Run/Pause, the output arm). Shown in the toolbar, logged `[why]` on
 		// change (+ every 10 s while stopped), appended to why_log.jsonl beside base_commands.jsonl (same steady clock).
 		rc::why::Tracker why_tracker_;
+		// CD2 (stall_giveup.h): how long the running mission step has had no eligible action, fed by the verdict above;
+		// MissionHost::poll fails the step "deadlock: …" once the measured recovery hazard says waiting is worth less.
+		rc::stall::StallClock stall_clock_;
 		std::ofstream    why_log_;
 		bool             why_log_open_ = false;
 		std::mutex       presence_why_mx_;
