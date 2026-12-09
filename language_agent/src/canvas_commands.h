@@ -9,6 +9,7 @@
  */
 
 #include <algorithm>
+#include <cctype>
 #include <optional>
 #include <regex>
 #include <string>
@@ -80,6 +81,28 @@ struct ShowRequest
         return ShowRequest{ShowRequest::Kind::graph, focus};
     }
     return std::nullopt;
+}
+
+/// show's `args` without the drawing's own name in front: the model sometimes writes name=overlay,
+/// args="overlay:refrigerator_26" (gemma4:12b live 2026-12-09, three times running, the error notwithstanding).
+/// The prefix is dropped only when a separator (':', '=', ' ') follows it, so "graph_node_7" stays whole.
+[[nodiscard]] inline std::string show_args(const std::string& stock, const std::string& raw)
+{
+    const auto trim = [](std::string v)
+    {
+        const auto b = v.find_first_not_of(" \t");
+        if (b == std::string::npos) return std::string{};
+        return v.substr(b, v.find_last_not_of(" \t") - b + 1);
+    };
+    std::string a = trim(raw);
+    std::string low = a;
+    std::ranges::transform(low, low.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (not stock.empty() and low.starts_with(stock))
+    {
+        if (low.size() == stock.size()) return {};
+        if (const char sep = low[stock.size()]; sep == ':' or sep == '=' or sep == ' ') return trim(a.substr(stock.size() + 1));
+    }
+    return a;
 }
 
 /// A library name a person or the model may give a saved script: [a-z0-9_], 1..40 chars; "" when nothing is left.

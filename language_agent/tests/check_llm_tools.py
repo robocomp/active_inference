@@ -276,14 +276,16 @@ def tools():
           "memory as a graph of nodes and edges, the DSR graph: what it knows and how it is connected — 'the graph', 'your "
           "memory graph', also when they say draw (args: a node name to zoom in on it, e.g. 'room_1'; empty = all); "
           "model = the 3-D model of the robot or of an object, which the person can turn with the mouse (args: "
-          "'robot', an object name like chair_1, or a class like table); lidar = the live 3-D LiDAR point clouds "
+          "'robot', an object name like chair_1, or a class like table); overlay = the front camera's picture with "
+          "an object's 3-D model projected on it as a tinted mask with its outline (any object or door), 'draw the fridge model on the "
+          "image' (args: the object name from the STATE, e.g. refrigerator_26, or its class); lidar = the live 3-D LiDAR point clouds "
           "in the robot's frame (args: leave EMPTY for both, the usual answer; 'helios' or 'bpearl' only when the person names one); "
           "other names are drawings "
           "saved earlier. Only when one of these is exactly what was asked; any other chart, plot or picture: draw.",
-          {"name": {"type": "string", "enum": ["camera", "graph", "layout", "lidar", "model", "plan"], "description": "which drawing"},
+          {"name": {"type": "string", "enum": ["camera", "graph", "layout", "lidar", "model", "overlay", "plan"], "description": "which drawing"},
            "args": {"type": "string", "description": "camera: 'zed' (front, default) or 'ricoh' (360); graph: the node the person "
-                                                       "named (e.g. room_1), empty = all; model: the object the "
-                                                       "person named (chair_1, or its class) or 'robot', never empty"},
+                                                       "named (e.g. room_1), empty = all; model and overlay: the object the "
+                                                       "person named (chair_1, or its class; model also 'robot'), never empty"},
            "live": {"type": "boolean", "description": "true = keep redrawing it (default for camera and "
                                                       "layout); false = draw once"}}, ["name"]),
         t("draw", "Draw a NEW picture for the PERSON on the canvas beside the chat by writing a Python script (NOT for "
@@ -451,6 +453,10 @@ CASES = [
      lambda n, a, c: n == "show" and a.get("name") == "model" and "chair" in str(a.get("args", ""))),
     ("what do you look like", [], "none", "what do you look like? show me",
      lambda n, a, c: n == "show" and a.get("name") == "model" and str(a.get("args", "robot")) in ("robot", "Shadow", "")),
+    # live 2026-12-09: the model wrote a top-down script instead, rebuilt w.objects as dicts and crashed draw_objects
+    ("fridge outline on the image", [], "none", "draw an outline of the fridge model on the image",
+     lambda n, a, c: n == "show" and a.get("name") == "overlay" and "refrigerator" in str(a.get("args", "")),
+     FRIDGE_STATE),
     ("lidar points", [], "none", "let me see the lidar points",
      lambda n, a, c: n == "show" and a.get("name") == "lidar"),
     ("bar chart of distances", [], "none", "plot a bar chart of how far each object is from you",
