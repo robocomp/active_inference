@@ -1,4 +1,6 @@
 #include "canvas_snapshot.h"
+#include "canvas_model.h"
+#include "../../common/interaction_anchor/interaction_anchor.h"
 
 #include <chrono>
 #include <cmath>
@@ -176,6 +178,33 @@ QJsonObject build_canvas_snapshot(DSR::DSRGraph& G, DSR::InnerEigenAPI& inner, c
         }
     }
     s.insert("cameras", cameras);
+
+    // things: every object with a footprint and a pose in this room's frame (the walk graph_obstacles.h does, persons
+    // too): what the overlay projects. R, t = room <- node, full 3-D; its 3-D model = the node's unit mesh_path.
+    QJsonArray things;
+    if (not room.empty())
+        for (const char* type : {"object", "box", "person"})
+            for (const auto& n : G.get_nodes_by_type(type))
+            {
+                if (rc::interaction::is_anchor(G, n) or n.name().starts_with("aff_")) continue;
+                const auto w = G.get_attrib_by_name<width_m_att>(n);
+                const auto d = G.get_attrib_by_name<depth_m_att>(n);
+                if (not w.has_value() or not d.has_value() or *w <= 0.f or *d <= 0.f) continue;
+                const auto T = inner.get_transformation_matrix(room, n.name());
+                if (not T.has_value()) continue;
+                const auto& M = T->matrix();
+                QJsonArray R;
+                for (int r = 0; r < 3; ++r) R.append(QJsonArray{M(r, 0), M(r, 1), M(r, 2)});
+                std::string sub = n.name().substr(0, n.name().find('_'));
+                if (const auto st = G.get_attrib_by_name<object_subtype_att>(n); st.has_value() and not st->empty())
+                    sub = st.value();
+                const auto mesh = mesh_file_of(G, n);
+                things.append(QJsonObject{{"name", q(n.name())}, {"type", q(sub)}, {"w", double(*w)}, {"d", double(*d)},
+                                          {"h", opt(G.get_attrib_by_name<height_m_att>(n))}, {"R", R},
+                                          {"t", QJsonArray{M(0, 3), M(1, 3), M(2, 3)}},
+                                          {"mesh", mesh.has_value() ? QJsonValue(q(mesh->string())) : QJsonValue()}});
+            }
+    s.insert("things", things);
 
     s.insert("mission", mission.status.empty() and mission.title.empty()
                             ? QJsonValue()

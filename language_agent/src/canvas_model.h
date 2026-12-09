@@ -46,4 +46,8 @@ struct ModelToShow
 /// The active_inference root: two levels above the binary's directory (language_agent/bin → active_inference).
 [[nodiscard]] std::filesystem::path assets_root();
 
+/// A node's mesh_path resolved to a file the way find_model resolves it (the active_inference root, robot_concept/,
+/// the cwd); nullopt when the node carries none or the file is not there.
+[[nodiscard]] std::optional<std::filesystem::path> mesh_file_of(DSR::DSRGraph& G, const DSR::Node& node);
+
 }   // namespace rc::chat

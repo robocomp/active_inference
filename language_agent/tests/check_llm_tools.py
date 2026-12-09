@@ -277,7 +277,7 @@ def tools():
           "memory graph', also when they say draw (args: a node name to zoom in on it, e.g. 'room_1'; empty = all); "
           "model = the 3-D model of the robot or of an object, which the person can turn with the mouse (args: "
           "'robot', an object name like chair_1, or a class like table); overlay = the front camera's picture with "
-          "the outline of the box the robot believes an object occupies drawn on it, 'draw the fridge model on the "
+          "an object's 3-D model projected on it as a tinted mask with its outline (any object or door), 'draw the fridge model on the "
           "image' (args: the object name from the STATE, e.g. refrigerator_26, or its class); lidar = the live 3-D LiDAR point clouds "
           "in the robot's frame (args: leave EMPTY for both, the usual answer; 'helios' or 'bpearl' only when the person names one); "
           "other names are drawings "

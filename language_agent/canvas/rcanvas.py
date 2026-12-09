@@ -13,6 +13,9 @@ Frames and angles (all ROOM frame, metres, radians):
     door.a, door.b          the two ends of the door opening; door.p_open = P(open) or None
     obj.x, obj.y, obj.yaw   centre and orientation; obj.width runs along the object's yaw, obj.depth across it
     obj.z                   height of the object's BASE above the floor (0 for furniture), or None
+    things                  every object with a size and a pose, doors included: name, type, w, d, h (None =
+                            unknown), R, t (room <- node: x along w, y along d, origin at the base) and mesh (the
+                            path of its unit 3-D model, or None)
     cameras.zed             w, h, fx, fy (pixels, principal point at the centre) and R, t: room <- zed, the zed
                             frame being x-right, y-DEPTH, z-up (ROBOT_GEOMETRY.md), or None when unresolved
 
@@ -21,8 +24,9 @@ The API:
     img = image("zed" | "ricoh")    numpy uint8 RGB array, or None when that camera has no frame
     uv = project(points, "zed")     room-frame [x, y, z] points -> [u, v] pixels of the zed frame (None when behind
                                     the camera); needs w.cameras.zed (pose + intrinsics, written with the snapshot)
-    img = draw_outline_on_image(name)  the zed frame with the box of object `name` (or the nearest of that class)
-                                    drawn on it in perspective, as a PIL image: save_image(img)
+    img = draw_outline_on_image(name)  the zed frame with object `name` (or the nearest of that class) projected on
+                                    it from its 3-D model: the pixels it covers tinted, its silhouette outlined
+    m = object_mask(name)           just that mask: a PIL 'L' image of the zed frame's size, 255 where the model is
     fig = figure()                  a matplotlib figure sized to the canvas
     ax = layout_axes(fig)           an axis with equal aspect, metres, y up
     draw_room(ax, w); draw_doors(ax, w); draw_objects(ax, w); draw_robot(ax, w); draw_target(ax, w)
@@ -45,7 +49,7 @@ from types import SimpleNamespace
 
 OUT = "out.png"
 
-__all__ = ["world", "image", "project", "object_box", "draw_outline_on_image", "figure", "save", "save_image", "layout_axes", "draw_table", "draw_room", "draw_doors", "draw_objects",
+__all__ = ["world", "image", "project", "object_mask", "draw_outline_on_image", "figure", "save", "save_image", "layout_axes", "draw_table", "draw_room", "draw_doors", "draw_objects",
            "draw_robot", "draw_target", "draw_layout", "fit_view", "graph", "draw_graph", "imagined", "draw_imagined_zed", "draw_imagined_lidar", "plt", "np", "math"]
 
 
@@ -71,7 +75,7 @@ def _ns(v):
     return v
 
 
-_EMPTY = {"cameras": None, "room": None, "robot": None, "doors": [], "objects": [], "target": None, "mission": None,
+_EMPTY = {"things": [], "cameras": None, "room": None, "robot": None, "doors": [], "objects": [], "target": None, "mission": None,
           "motion": None, "canvas": {"w": 800, "h": 600}, "time": ""}
 
 
@@ -133,68 +137,130 @@ def _pixel(c, p, size=None):
     return [sx * (c.w / 2 + c.fx * x / y), sy * (c.h / 2 - c.fy * z / y)]
 
 
-def object_box(o):
-    """The 8 corners of the object's box, room frame: 4 at its base, then the same 4 at its top. A bottle's origin is
-    its centre (as can_see.h has it), everything else stands on its base."""
-    ow, od, oh = o.width or 0.3, o.depth or 0.3, o.height or 0.3
-    z0 = (o.z or 0.0) - (oh / 2 if o.type == "bottle" else 0.0)
-    xs, ys = _box(o.x, o.y, o.yaw or 0.0, ow, od)
-    base = list(zip(xs[:4], ys[:4]))
-    return [[x, y, z0] for x, y in base] + [[x, y, z0 + oh] for x, y in base]
+def _things(w):
+    keys = ["name", "type", "w", "d", "h", "R", "t", "mesh"]
+    return [SimpleNamespace(**{k: getattr(t, k, None) for k in keys}) for t in (getattr(w, "things", None) or [])]
 
 
-def _find_object(w, name):
-    named = [o for o in w.objects if o.name == name]
+def _find_thing(w, name, cam_t):
+    things = _things(w)
+    named = [t for t in things if t.name == name]
     if named:
         return named[0]
-    same = [o for o in w.objects if o.type == name and o.x is not None]
-    if same:
-        return min(same, key=lambda o: o.dist if o.dist is not None else math.inf)
-    known = ", ".join(o.name for o in w.objects) or "none"
+    same = [t for t in things if t.type == name]
+    if same:   # a class: the nearest of it to the camera
+        return min(same, key=lambda t: sum((t.t[i] - cam_t[i]) ** 2 for i in range(3)))
+    known = ", ".join(t.name for t in things) or "none"
     raise ValueError(f"there is no object named '{name}' in this room (objects here: {known})")
 
 
-def draw_outline_on_image(name, cam="zed", color=(255, 40, 40)):
-    """The camera frame with the box of object `name` drawn on it: its 12 edges in perspective, each clipped where it
-    passes behind the lens, and the name at the top. Raises ValueError with words a person can read."""
+_OBJ_CACHE = {}
+
+
+def _load_obj(path):
+    """Vertices and triangles (polygons fanned) of a Wavefront OBJ; negative indices count from the end."""
+    if path not in _OBJ_CACHE:
+        vs, tris = [], []
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("v "):
+                    vs.append([float(x) for x in line.split()[1:4]])
+                elif line.startswith("f "):
+                    idx = [int(tok.split("/")[0]) for tok in line.split()[1:]]
+                    idx = [i - 1 if i > 0 else len(vs) + i for i in idx]
+                    tris += [(idx[0], idx[k], idx[k + 1]) for k in range(1, len(idx) - 1)]
+        _OBJ_CACHE[path] = (vs, tris)
+    return _OBJ_CACHE[path]
+
+
+_UNIT_BOX = ([[x, y, z] for z in (0, 1) for x, y in ((-.5, -.5), (.5, -.5), (.5, .5), (-.5, .5))],
+             [(0, 1, 2), (0, 2, 3), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4), (1, 2, 6), (1, 6, 5),
+              (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)])
+
+
+def _model_triangles(t):
+    """The thing's 3-D model as room-frame triangles, and a note saying which model it is. The cortex mesh_path
+    contract: a UNIT model (x, y in [-0.5, 0.5] along width and depth, z in [0, 1]) scaled by width/depth/height, then
+    placed by the node's pose (R, t: room <- node). No mesh: the unit box. No height: only the footprint, flat on the
+    base, since a height nobody measured is not invented. A bottle's origin is its centre (can_see.h), not its base."""
+    if not t.w or not t.d or t.R is None or t.t is None:
+        raise ValueError(f"I do not know the size or the pose of {t.name}")
+    if t.h:
+        note = None
+        if t.mesh and os.path.exists(t.mesh):
+            vs, tris = _load_obj(t.mesh)
+            note = f"{t.name}: its 3-D model {os.path.basename(t.mesh)}, {t.w:.2f} x {t.d:.2f} x {t.h:.2f} m"
+        if note is None or not tris:
+            vs, tris = _UNIT_BOX
+            note = f"{t.name}: no 3-D model, drawn as its box, {t.w:.2f} x {t.d:.2f} x {t.h:.2f} m"
+        size, z_off = (t.w, t.d, t.h), (-t.h / 2 if t.type == "bottle" else 0.0)
+    else:
+        vs, tris = _UNIT_BOX[0][:4], [(0, 1, 2), (0, 2, 3)]
+        size, z_off = (t.w, t.d, 0.0), 0.0
+        note = f"{t.name}: height unknown, only its footprint drawn, {t.w:.2f} x {t.d:.2f} m"
+    R, p0 = t.R, t.t
+    room = []
+    for v in vs:
+        l = [v[0] * size[0], v[1] * size[1], v[2] * size[2] + z_off]
+        room.append([p0[r] + sum(R[r][k] * l[k] for k in range(3)) for r in range(3)])
+    return [[room[a], room[b], room[c]] for a, b, c in tris], note
+
+
+def _clip_near(poly):
+    """Sutherland-Hodgman against the near plane, on camera-frame points (y = depth)."""
+    out = []
+    for i, cur in enumerate(poly):
+        prev = poly[i - 1]
+        cin, pin = cur[1] >= _NEAR_M, prev[1] >= _NEAR_M
+        if cin != pin:
+            s = (_NEAR_M - prev[1]) / (cur[1] - prev[1])
+            out.append([prev[k] + s * (cur[k] - prev[k]) for k in range(3)])
+        if cin:
+            out.append(cur)
+    return out
+
+
+def _mask(c, tris, size):
     from PIL import Image, ImageDraw
-    w = world()
-    o = _find_object(w, name)
-    if o.x is None or o.y is None:
-        raise ValueError(f"I do not know where {o.name} is in the room")
+    sx, sy = size[0] / c.w, size[1] / c.h
+    m = Image.new("L", size, 0)
+    dr = ImageDraw.Draw(m)
+    for tri in tris:
+        poly = _clip_near([_in_cam(c, p) for p in tri])
+        if len(poly) >= 3:
+            dr.polygon([(sx * (c.w / 2 + c.fx * x / y), sy * (c.h / 2 - c.fy * z / y)) for x, y, z in poly], fill=255)
+    return m
+
+
+def object_mask(name, cam="zed", size=None):
+    """The pixels the object's 3-D model covers in the camera frame: a PIL 'L' image, 255 inside, 0 outside."""
     c = _camera(cam)
+    tris, _ = _model_triangles(_find_thing(world(), name, c.t))
+    return _mask(c, tris, size or (int(c.w), int(c.h)))
+
+
+def draw_outline_on_image(name, cam="zed", color=(255, 40, 40), with_note=False):
+    """The camera frame with the object's 3-D model projected on it: the mask it covers tinted, and its silhouette
+    drawn as a line. `name` = an object name or a class (the nearest of it). Raises ValueError with words a person can
+    read. with_note=True also returns which model was drawn ("its 3-D model chair.obj", "drawn as its box", ...)."""
+    from PIL import Image, ImageDraw, ImageFilter
+    c = _camera(cam)
+    t = _find_thing(world(), name, c.t)
     frame = image(cam)
     if frame is None:
         raise ValueError(f"the {cam} has no frame right now")
     img = Image.fromarray(frame)
-    size = img.size
-    corners = object_box(o)
-
-    def depth(p):
-        return _in_cam(c, p)[1]
-
-    edges = [(i, (i + 1) % 4) for i in range(4)] + [(4 + i, 4 + (i + 1) % 4) for i in range(4)] + [(i, i + 4) for i in range(4)]
-    segs = []
-    for a, b in edges:
-        pa, pb = corners[a], corners[b]
-        da, db = depth(pa), depth(pb)
-        if da < _NEAR_M and db < _NEAR_M:
-            continue
-        if da < _NEAR_M or db < _NEAR_M:   # clip the edge at the near plane
-            s = (_NEAR_M - da) / (db - da)
-            q = [pa[i] + s * (pb[i] - pa[i]) for i in range(3)]
-            pa, pb = (q, pb) if da < _NEAR_M else (pa, q)
-        segs.append([_pixel(c, pa, size), _pixel(c, pb, size)])   # both at or beyond the near plane now
-    inside = [p for s in segs for p in s if 0 <= p[0] < size[0] and 0 <= p[1] < size[1]]
-    if not inside:
-        raise ValueError(f"{o.name} is not in front of the {cam}: it is outside the picture (turn towards it first)")
-    dr = ImageDraw.Draw(img)
-    lw = max(2, size[0] // 400)
-    for (ua, va), (ub, vb) in segs:
-        dr.line([(ua, va), (ub, vb)], fill=color, width=lw)
-    top = min(inside, key=lambda p: p[1])
-    dr.text((top[0], max(0, top[1] - 14)), o.name, fill=color)
-    return img
+    tris, note = _model_triangles(t)
+    m = _mask(c, tris, img.size)
+    box = m.getbbox()
+    if box is None:
+        raise ValueError(f"{t.name} is not in front of the {cam}: it is outside the picture (turn towards it first)")
+    solid = Image.new("RGB", img.size, color)
+    img = Image.composite(Image.blend(img, solid, 0.45), img, m)
+    edge = m.filter(ImageFilter.FIND_EDGES).filter(ImageFilter.MaxFilter(3))
+    img.paste(solid, (0, 0), edge)
+    ImageDraw.Draw(img).text((box[0], max(0, box[1] - 14)), t.name, fill=color)
+    return (img, note) if with_note else img
 
 
 def _canvas_px():

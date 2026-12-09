@@ -33,6 +33,23 @@ SNAPSHOT["cameras"] = {"zed": {"w": 1280, "h": 720, "fx": 700.0, "fy": 700.0,
                                "R": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "t": [-1.0, -0.075, 0.9775]}}
 SNAPSHOT["objects"].append({"name": "refrigerator_26", "type": "refrigerator", "x": -1.0, "y": 2.425, "z": 0.0,
                             "yaw": 0.0, "width": 0.66, "depth": 0.57, "height": 1.8, "dist": 2.4, "bearing_deg": 0})
+# things: every node with a footprint and a room pose, the overlay's source (any concept agent's node, doors too).
+# Local frame: x along width, y along depth, origin at the base (a bottle's at its centre); R, t = room <- node.
+_I = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+_Z90 = [[0, -1, 0], [1, 0, 0], [0, 0, 1]]   # turned 90 deg about z: its width runs along the room's y
+SNAPSHOT["things"] = [
+    # mesh: the node's unit model (cortex mesh_path contract), resolved to an absolute path; None = drawn as its box.
+    # The fridge's is a unit cube written by the test (main()), so its silhouette's extreme columns are the box's.
+    {"name": "refrigerator_26", "type": "refrigerator", "w": 0.66, "d": 0.57, "h": 1.8, "R": _I, "t": [-1.0, 2.425, 0.0],
+     "mesh": "UNIT_CUBE"},
+    # a real shipped mesh, in front of the camera: it must load and fill a mask
+    {"name": "chair_5", "type": "chair", "w": 0.45, "d": 0.5, "h": 0.9, "R": _I, "t": [-1.0, 2.0, 0.0],
+     "mesh": os.path.join(HERE, "..", "..", "chair_concept", "meshes", "chair.obj")},
+    {"name": "door_3", "type": "door", "w": 1.0, "d": 0.1, "h": 2.0, "R": _I, "t": [-1.0, 3.0, 0.0]},
+    {"name": "cabinet_2", "type": "cabinet", "w": 1.2, "d": 0.4, "h": 0.9, "R": _Z90, "t": [-1.0, 2.425, 0.0]},
+    {"name": "box_7", "type": "box", "w": 0.5, "d": 0.5, "h": None, "R": _I, "t": [-1.0, 2.0, 0.0]},
+    {"name": "table_1", "type": "table", "w": 1.2, "d": 0.7, "h": 0.75, "R": _I, "t": [1.5, 0.0, 0.0]},
+]
 
 PROJECT = """from rcanvas import *
 w = world()
@@ -77,6 +94,13 @@ def main():
     rundir = tempfile.mkdtemp()
     fails = 0
     try:
+        cube = os.path.join(rundir, "unit_cube.obj")
+        with open(cube, "w") as f:
+            f.write("".join(f"v {x} {y} {z}\n" for z in (0, 1) for x, y in ((-.5, -.5), (.5, -.5), (.5, .5), (-.5, .5))))
+            f.write("f 1 2 3 4\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n")   # quads: fanned
+        for t in SNAPSHOT["things"]:
+            if t.get("mesh") == "UNIT_CUBE":
+                t["mesh"] = cube
         with open(os.path.join(rundir, "snapshot.json"), "w") as f:
             json.dump(SNAPSHOT, f)
         from PIL import Image
@@ -104,7 +128,12 @@ def main():
         print(f"{'PASS' if ok else 'FAIL'}  project() puts room points on the zed image" + ("" if ok else f"\n{err}"))
         fails += not ok
         overlay = os.path.join(CANVAS, "stock", "overlay.py")
-        for arg in ("refrigerator_26", "refrigerator"):   # an object name, or its class
+        # (name or class, expected outline columns): the front face of each, 700 px focal, camera at y = -0.075:
+        #   refrigerator: x in -1 -/+ 0.33 at y 2.14 (2.215 m away)       -> 640 -/+ 104
+        #   door_3:       x in -1 -/+ 0.50 at y 2.95 (3.025 m away)       -> 640 -/+ 116
+        #   cabinet_2:    turned 90 deg, so its DEPTH spans x: -1 -/+ 0.20, its front at y 1.825 (1.9 m away) -> 640 -/+ 74
+        for arg, lo, hi in (("refrigerator_26", 536, 744), ("refrigerator", 536, 744), ("door_3", 524, 756),
+                            ("cabinet_2", 566, 714)):
             rc, err, png = run(rundir, overlay, arg)
             cols = []
             if png:
@@ -112,14 +141,40 @@ def main():
                 px = im.load()
                 cols = [x for x in range(im.size[0]) for y in range(0, im.size[1], 4)
                         if px[x, y][0] > 200 and px[x, y][1] < 120 and px[x, y][2] < 120]
-            # the front face spans x in [-1.33, -0.67], 2.215 m from the camera: 640 -/+ 700 * 0.33 / 2.215 = 104 px; the
-            # back face is farther, so narrower
-            ok = rc == 0 and png and cols and abs(min(cols) - 536) <= 4 and abs(max(cols) - 744) <= 4
+            ok = rc == 0 and png and cols and abs(min(cols) - lo) <= 4 and abs(max(cols) - hi) <= 4
             print(f"{'PASS' if ok else 'FAIL'}  overlay {arg}: outline columns "
                   f"{(min(cols), max(cols)) if cols else None}" + ("" if rc == 0 else f"\n{err}"))
             fails += not ok
             if ok and keep:
                 shutil.copy(os.path.join(rundir, "out.png"), os.path.join(keep, f"overlay_{arg}.png"))
+        # the mask: the real chair mesh fills pixels (the tint), not just an outline; the note names the model used
+        with open(os.path.join(rundir, "mask.py"), "w") as f:
+            f.write("from rcanvas import *\n"
+                    "img, note = draw_outline_on_image('chair_5', with_note=True)\n"
+                    "m = object_mask('chair_5', size=img.size)\n"
+                    "assert m is not None and m.getbbox() is not None, 'empty mask'\n"
+                    "assert sum(1 for v in m.getdata() if v) > 2000, 'mask too small'\n"
+                    "assert 'chair.obj' in note, note\n"
+                    "img2, note2 = draw_outline_on_image('door_3', with_note=True)\n"
+                    "assert 'box' in note2, note2\n"
+                    "save_image(img)\n")
+        rc, err, png = run(rundir, os.path.join(rundir, "mask.py"))
+        ok = rc == 0 and png
+        print(f"{'PASS' if ok else 'FAIL'}  overlay fills a mask from the 3-D model (box when there is none)"
+              + ("" if ok else f"\n{err}"))
+        fails += not ok
+        if ok and keep:
+            shutil.copy(os.path.join(rundir, "out.png"), os.path.join(keep, "overlay_chair_mask.png"))
+        # a height nobody measured is not invented: the footprint is drawn on the floor and the picture says so
+        with open(os.path.join(rundir, "noh.py"), "w") as f:
+            f.write("from rcanvas import *\n"
+                    "img, note = draw_outline_on_image('box_7', with_note=True)\n"
+                    "assert 'height unknown' in note, note\n"
+                    "save_image(img)\n")
+        rc, err, png = run(rundir, os.path.join(rundir, "noh.py"))
+        ok = rc == 0 and png
+        print(f"{'PASS' if ok else 'FAIL'}  overlay of a thing with no height draws its footprint" + ("" if ok else f"\n{err}"))
+        fails += not ok
         rc, err, _ = run(rundir, overlay, "sofa_9")
         ok = rc != 0 and "no object named 'sofa_9'" in err
         print(f"{'PASS' if ok else 'FAIL'}  overlay of an unknown object says so" + ("" if ok else f"\n{err}"))
