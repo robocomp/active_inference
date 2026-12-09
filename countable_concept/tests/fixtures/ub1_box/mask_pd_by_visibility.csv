@@ -1,0 +1,8 @@
+# SYNTHETIC FIXTURE ASSUMPTION, NOT A MEASUREMENT. ub1_box is a test class (face_on_extent_test): no detector was ever run on it, so this table
+# declares the least it can. One uninformative P_D cell (1 detected of 1 eligible) and ZERO residual false masks over the 1933-frame exposure
+# the real classes use, i.e. the Jeffreys prior rate 0.5/1933, which is what the merge reads (clutter only). The real classes keep reading
+# the shared common/concept_manifest/mask_pd_by_visibility.csv; the production loader is unchanged.
+# fov_edges 0.0 0.25 0.5 0.75 0.999 1.001 ; range_edges_m 0.0 2.0 3.0 4.0 6.0 8.0 99.0
+class,kind,fov_bin,range_bin,D,E,value
+ub1_box,pd,0,0,1,1,
+ub1_box,clutter,,,0,1933,

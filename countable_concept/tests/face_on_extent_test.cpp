@@ -185,6 +185,11 @@ int main(int argc, char** argv)
         fs::copy_file(path, box / "common" / "concept_manifest" / (cls + ".concept.toml"));
         for (const char* shared : {"mask_acf_by_time.csv", "lidar_acf_by_time.csv", "rgb_acf_by_time.csv"})
             fs::copy_file(repo / "common" / "concept_manifest" / shared, box / "common" / "concept_manifest" / shared);
+        // The merge needs the class's detection table. The shared measured CSV, unless the staged class DECLARES ITS OWN (a fixture class
+        // no detector was ever run on: its own file, labelled synthetic). The agent's loader reads it from the same relative place.
+        fs::copy_file(fs::exists(staged / "mask_pd_by_visibility.csv") ? staged / "mask_pd_by_visibility.csv"
+                                                                      : repo / "common" / "concept_manifest" / "mask_pd_by_visibility.csv",
+                      box / "common" / "concept_manifest" / "mask_pd_by_visibility.csv");
         fs::copy_file(cfgfile, agent / "etc" / "config.toml");
         fs::current_path(agent);
         ConfigLoader cl;
