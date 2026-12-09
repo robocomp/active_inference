@@ -10,7 +10,7 @@
  * The offer is a function of the belief (θ, Σ and the latents) and of the world the standpoints are checked against. The
  * belief changes when the engine updates (its update serial bumps); a predict-only tick changes Σ only through Q. So:
  *   - recompute when the belief's update serial or the standing world's version changed, else hold the last proposal;
- *   - during a cooldown hold the last proposal whatever changed: its gain is suppressed (or floored) by epistemic::step anyway,
+ *   - during a cooldown hold the last proposal whatever changed: its gain is suppressed by epistemic::step anyway,
  *     and the look is not wanted yet. With nothing held yet there is nothing to hold, so it computes.
  * A compute that returns no proposal holds nothing (the next tick asks again): "no proposal" is not cached as an answer.
  *

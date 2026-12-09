@@ -1015,11 +1015,20 @@ std::optional<rc::EpistemicProposal> SpecificWorker::compute_offer(rc::Countable
                                    // G5: the Helios the offer's look stages rays with (persistent path; else none)
                                    in.lidar,
                                    // G6: residual's latched occupied cells (the controller reads the same attribute)
-                                   &occupied_cells_);
+                                   &occupied_cells_,
+                                   // EG1: what one look is worth to the existence belief (I(E;Y) at each face's P(detect))
+                                   existence_look(inst));
     // Degenerate fit, or no sensor model yet — retry next cycle.
     if (not prop.valid or not prop.is_finite())
         return std::nullopt;
     return prop;
+}
+
+// EG1: the existence half of a look's value — P(exists) as published (occupancy x class) and the clutter rate the existence update
+// prices a spurious mask with (Model.ExistenceClutterProb, the silhouette channel's SensorModel::clutter_prob).
+rc::exist::ExistenceLook SpecificWorker::existence_look(const rc::CountableInstance& inst) const
+{
+    return {inst.p_exists(), cfg_.existence_clutter_prob};
 }
 
 SpecificWorker::OfferInputs SpecificWorker::offer_inputs(const rc::CountableInstance& inst)
@@ -1066,7 +1075,7 @@ void SpecificWorker::serve_gain_queries()
 void SpecificWorker::step_epistemic(rc::CountableInstance& inst, DSR::Node& node)
 {
     // The cycle around the planner call is SHARED (common/epistemic_step): the cooldown, the
-    // controller-completion hold, the gain suppression and verification floor, the affordance refresh, and —
+    // controller-completion hold, the gain suppression, the affordance refresh, and —
     // the reason it is shared rather than merely deduplicated — the single bail path that ALWAYS calls
     // hold_offered(). Only the planner call and what this agent records are bed's.
     rc::epistemic::StepHooks<rc::EpistemicProposal> hooks;
@@ -1081,9 +1090,16 @@ void SpecificWorker::step_epistemic(rc::CountableInstance& inst, DSR::Node& node
         // field), held through a cooldown (common/epistemic_step/offer_cache.h). The legacy belief has no update serial, so
         // it computes every tick as before.
         if (inst.ai2_belief.params().persistent)
-            return inst.offer_cache.get(inst.ai2_belief.gn_update_serial(),
-                                        occupied_stamp_cells_ * 1000003ull ^ occupied_stamp_prob_,
-                                        inst.epistemic_cooldown > 0, [&] { return compute_offer(inst); });
+        {
+            auto held = inst.offer_cache.get(inst.ai2_belief.gn_update_serial(),
+                                             occupied_stamp_cells_ * 1000003ull ^ occupied_stamp_prob_,
+                                             inst.epistemic_cooldown > 0, [&] { return compute_offer(inst); });
+            // EG1: the cache key is the BELIEF's; existence moves between belief updates (every mask, every carve), so the held
+            // offer is re-priced on the current P(exists) every tick. A look that settled existence lowers the offer at once.
+            if (held.has_value())
+                rc::nbv::refresh_existence(*held, existence_look(inst));
+            return held;
+        }
         return compute_offer(inst);
     };
 
@@ -1092,7 +1108,7 @@ void SpecificWorker::step_epistemic(rc::CountableInstance& inst, DSR::Node& node
         // Mirror the proposal onto the instance so ai2_log records what was actually proposed. Without this
         // the only record was stdout, and the affordance node carries the FROZEN pose during an executing
         // claim — so "the target is too close" was unanswerable after the fact from either source.
-        // nbv_gain_raw = the PROMISED nats (the best face's raw ΔH before `useful`, the suppression, the floor and p_stand).
+        // nbv_gain_raw = the PROMISED nats (the best face's raw ΔH before `useful`, the suppression and p_stand; shape only).
         // step()'s raw_gain is the planner's FINAL gain, already × useful ≡ 0 here ("no consumer, no bid"), so it logged 0 on
         // every row (engine1 diagnosis item 4; plan rev 2 F1.1).
         inst.dbg_nbv_standoff = published.chosen_standoff_m;
@@ -1101,6 +1117,8 @@ void SpecificWorker::step_epistemic(rc::CountableInstance& inst, DSR::Node& node
         inst.dbg_nbv_target_x = published.epistemic_target_x_m;
         inst.dbg_nbv_target_y = published.epistemic_target_y_m;
         inst.dbg_nbv_pdetect  = published.chosen_p_detect;
+        inst.dbg_nbv_exist_nats = published.existence_nats;   // EG1: the existence part of the gain, before p_stand
+        inst.dbg_nbv_exist_p    = existence_look(inst).p_exists;
         inst.dbg_nbv_vfov     = published.sensor_vfov_rad;
         // G5: the promise, beside the delivery the fitter logs per update (persistent path; offers.csv), and its p_stand (F7)
         fitter_->log_offer(inst, published.epistemic_target_x_m, published.epistemic_target_y_m,
@@ -1111,12 +1129,12 @@ void SpecificWorker::step_epistemic(rc::CountableInstance& inst, DSR::Node& node
 
     hooks.on_affordance_created = [this] { trigger_graph_layout_twopi(); };
 
+    // EG1: no verification floor. What a verifying look is worth is in the proposal's gain already — I(E;Y) at the offered face's
+    // P(detect) (compute_offer / refresh_existence) — so absence that could not be resolved still pulls the robot to LOOK, by
+    // exactly what the look would tell, and the post-completion cooldown is not overridden by anything.
     rc::epistemic::step(inst, *G,
                         {.cooldown_cycles   = cfg_.epistemic_cooldown_cycles,
-                         .tick_span         = clocks_.tick_span,   // ET1: the cooldown counts nominal periods of CAPTURE time
-                         // Verification pull: absence never deletes a bed the robot hasn't properly looked
-                         // at — it sends the robot to look.
-                         .verify_gain_floor = inst.wants_verification ? cfg_.existence_verify_gain : 0.0f},
+                         .tick_span         = clocks_.tick_span},   // ET1: the cooldown counts nominal periods of CAPTURE time
                         hooks);
 }
 

@@ -716,10 +716,12 @@ struct Plan
     Eigen::Vector2f best_pos{0.0f, 0.0f};
     float best_yaw    = 0.0f;
     std::array<float, 4> face_gains{};      // EXPECTED (detection-weighted) nats — what selection ranks on
+    std::array<float, 4> face_base_gains{}; // face_gains WITHOUT the caller's per-face extra term (plan_faces' `extra`); equal when none
     std::array<float, 4> face_raw_gains{};  // as supplied by the agent's belief, for logs/diagnosis
     std::array<float, 4> face_p_detect{};
     std::array<float, 4> face_visible{};
     std::array<bool,  4> face_reachable{};  // pose inside the room (if one was supplied) — FEASIBILITY
+    std::array<bool,  4> face_usable{};     // reachable and not standing inside an obstacle (face_gains is 0 where false)
     // ★Was ANY face actually usable (not inside an obstacle, and reachable)? When false, best_pos below is a
     // raw-argmax HINT — it is knowingly infeasible, and the raw argmax for a thin plate is an EDGE face whose
     // pose sits in the wall. A caller must NOT publish that as a standpoint: a producer's unroutable pose is
@@ -757,15 +759,22 @@ inline FaceViewpoint face_viewpoint(const Target& t, int i, float standoff_m)
     return v;
 }
 
+// No extra per-face information (the default of plan_faces' `extra`).
+struct NoExtraGain { float operator()(int /*face*/, float /*p_detect*/) const { return 0.0f; } };
+
 // Enumerate the four vertical faces, place each at the model's stand-off, and rank them by DETECTION-WEIGHTED
 // information. `raw_gain(face_idx, standoff_m)` is the agent's own D-optimal ΔH given a detection.
+// `extra(face_idx, p_detect)` is information a look from that face buys WHATEVER its outcome — EG1: the existence term
+// I(E;Y) (common/existence_belief/existence_information.h), which already integrates over detect / no detect and so is
+// NOT weighted by P(detect) again. It is added to the face's detection-weighted gain for the ranking and face_gains;
+// face_base_gains keeps the gain without it. Default: none (every agent that passes nothing is unchanged).
 //
 // A pose inside an obstacle is rejected (geometry, not preference); everything else — clipping, occlusion,
 // bad framing — degrades the score continuously, so the ranking never loses a face it could still partly use.
-template <class GainFn>
+template <class GainFn, class ExtraFn = NoExtraGain>
 Plan plan_faces(const Target& t, const Sensor& sensor, float robot_radius_m,
                 std::span<const Obstacle> obstacles, GainFn&& raw_gain,
-                std::span<const Eigen::Vector2f> room_polygon = {})
+                std::span<const Eigen::Vector2f> room_polygon = {}, ExtraFn extra = {})
 {
     Plan plan;
     // ★THE choke point. Every four-face agent goes through here, so refusing on an incomplete camera model in
@@ -817,11 +826,14 @@ Plan plan_faces(const Target& t, const Sensor& sensor, float robot_radius_m,
         // A pose inside another object — or outside the room entirely — is not a viewpoint at all. These are
         // the two genuinely binary facts here; everything else degrades continuously.
         const bool usable       = not s.stands_inside and reachable;
-        plan.face_gains[i]      = usable ? s.expected_gain : 0.0f;
+        const float ranked      = s.expected_gain + extra(i, s.p_detect);
+        plan.face_usable[i]     = usable;
+        plan.face_base_gains[i] = usable ? s.expected_gain : 0.0f;
+        plan.face_gains[i]      = usable ? ranked : 0.0f;
 
-        if (usable and std::isfinite(s.expected_gain) and s.expected_gain > best_score)
+        if (usable and std::isfinite(ranked) and ranked > best_score)
         {
-            best_score = s.expected_gain;
+            best_score = ranked;
             plan.best_face = i;
             plan.best_pos  = c.pos;
             plan.best_yaw  = c.yaw;

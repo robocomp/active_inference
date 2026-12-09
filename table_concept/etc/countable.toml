@@ -353,12 +353,10 @@ ExistenceAbsenceRangePower = 2.0  # decay exponent (2 ≈ angular area ∝ 1/ran
 
 # Verification-gated removal (active inference): a predicted-visible-but-absent observation is only evidence of
 # REMOVAL in proportion to P(detect | present, geometry) = range_conf × in_fov_frac × central_frac. The REMAINING
-# absence (from a far / peripheral / edge-on view that CAN'T resolve the table) is epistemic surprise, not removal:
-# it feeds a decayed go-VERIFY accumulator. Above ExistenceVerifySurprise the table is flagged wants_verification
-# and gets an epistemic pull (ExistenceVerifyGain nats) so the controller drives to a resolving ZED view — absence
-# never deletes a table the robot never properly looked at; it sends the robot to look (confirm-or-remove).
-ExistenceVerifySurprise = 20.0    # decayed un-resolvable-absence surprise above which a table wants verification
-ExistenceVerifyGain     = 5.0     # epistemic gain (nats) a wants_verification table gets (drives a resolving view)
+# absence (from a far / peripheral / edge-on view that CAN'T resolve the table) is no evidence either way: P(exists) stays
+# open, and the epistemic offer prices a resolving look at I(E;Y) = H(p) - E_y[H(p|y)] from P(exists), the face's P(detect)
+# and ExistenceClutterProb (EG1, common/existence_belief/existence_information.h). No key: ExistenceVerifyGain,
+# ExistenceVerifySurprise and VerifySurpriseSmooth are retired and refused.
 
 # LiDAR carve geometry — NO CONFIG KEY: it is the model's own geometry, nothing to choose. The carve covers the
 # WHOLE SOLID BOX z∈[0,H] from each available ray-set (helios + the low bpearl, each with its own origin), because

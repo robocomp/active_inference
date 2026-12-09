@@ -622,12 +622,6 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "range (m) below which absence is trusted at full weight");
     out.existence_absence_range_power = getf("Model.ExistenceAbsenceRangePower", 2.0f,
             "decay exponent (2 ≈ angular-area ∝ 1/range²); 0 disables");
-    out.existence_verify_surprise     = getf("Model.ExistenceVerifySurprise", 20.0f,
-            "decayed go-verify surprise (un-resolvable absence) above which");
-    out.verify_surprise_smooth        = getf("Model.VerifySurpriseSmooth", 0.10f,
-            "EMA weight of the go-verify surprise accumulator (new sample");
-    out.existence_verify_gain         = getf("Model.ExistenceVerifyGain", 5.0f,
-            "epistemic gain (nats) a wants_verification bed gets, so the");
 
     try
     {   // TB1: the class size prior as a mixture over furniture types ([[prior.size_mixture]], common/concept_manifest/size_mixture.h).

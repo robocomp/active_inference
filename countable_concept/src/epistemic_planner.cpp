@@ -76,7 +76,8 @@ EpistemicProposal EpistemicPlanner::compute(const CountableBelief& belief, float
                                             const std::vector<EpistemicPlanner::Obstacle>& obstacles,
                                             const std::vector<Eigen::Vector2f>& room_polygon,
                                             const std::optional<rc::ai::offer::OfferLidar>& offer_lidar,
-                                            const rc::OccupiedCells* occupied) const
+                                            const rc::OccupiedCells* occupied,
+                                            const std::optional<rc::exist::ExistenceLook>& existence) const
 {
     // The robot's own silhouette (a robot property; SHADOW's — another robot needs its own polygon). Its circumscribed radius is the
     // wall/object clearance, replacing the 0.30 m constant this path carried (the other agents' planners keep theirs until their ports).
@@ -189,9 +190,11 @@ EpistemicProposal EpistemicPlanner::compute(const CountableBelief& belief, float
     }
     rc::nbv::CountableInputs in{sensor, kRobotRadiusM, obstacles, room_polygon};
     if (stand) in.stand = &stand_oracle_;
+    in.existence = existence;   // EG1: each face also offers I(E;Y) at its own P(detect)
     // ★NO CONSUMER ⇒ NO EPISTEMIC BID (owner ruling for hood, 2026-11-13, applied to this clone 2026-11-14):
     // countable_dof.h declares no σ*, so useful = 0. The pose and the per-face ranking are still planned and
-    // published; only the scalar gain is 0, so this agent never out-bids one whose gain is gap-bounded.
+    // published; only the SHAPE part of the scalar gain is 0, so this agent never out-bids one whose gain is gap-bounded on shape.
+    // EG1: the EXISTENCE part is not a shape DOF and has no σ*; it is bounded by ln 2 and falls by itself as P(exists) settles.
     const auto useful = [](float) { return 0.0f; };
     const auto res = rc::nbv::plan_countable(target, in, raw_gain, useful);
     if (res.refused_no_usable_face)
@@ -234,9 +237,9 @@ EpistemicProposal EpistemicPlanner::compute(const CountableBelief& belief, float
                    fill, plan.face_p_detect[bi], plan.face_visible[bi],
                    plan.best_pos.x(), plan.best_pos.y(),
                    std::hypot(plan.best_pos.x() - s.cx, plan.best_pos.y() - s.cy));
-        std::print("[epistemic-NBV] face={} gain={:.3f}(raw {:.3f}) adq_gap={:.3f} | Σ dom-unc={} σ={:.3f}{} | "
+        std::print("[epistemic-NBV] face={} gain={:.3f}(raw {:.3f}, existence {:.3f}) adq_gap={:.3f} | Σ dom-unc={} σ={:.3f}{} | "
                    "expected +x={:.2f} -x={:.2f} +y={:.2f} -y={:.2f} (p_det {:.2f},{:.2f},{:.2f},{:.2f})\n",
-                   fn[bi], best_gain, best_raw, adequacy_gap, kCountableDofs[dom].name,
+                   fn[bi], best_gain, best_raw, res.existence_nats, adequacy_gap, kCountableDofs[dom].name,
                    std::sqrt(std::max(0.0f, S(dom, dom))), kCountableDofs[dom].unit,
                    plan.face_gains[0], plan.face_gains[1], plan.face_gains[2], plan.face_gains[3],
                    plan.face_p_detect[0], plan.face_p_detect[1], plan.face_p_detect[2], plan.face_p_detect[3]);
@@ -248,7 +251,8 @@ EpistemicProposal EpistemicPlanner::compute(const CountableBelief& belief, float
     // gains (the ranking — P(detect)-weighted so an undetectable face cannot out-bid travel cost, and NOT
     // adequacy-clamped, else they tie) + the winning face's stand-off band + the framing the servo must drive
     // to + Σ*, so the controller picks the best FEASIBLE face itself. Face order matches [+x,-x,+y,-y].
-    proposal.face_gains     = plan.face_gains;
+    proposal.offer_parts    = res.parts;
+    rc::nbv::refresh_existence(proposal, existence);   // face_gains, epistemic_gain, existence_nats: one definition (offer_gains)
     proposal.standoff_min_m = plan.standoff_min_m;
     proposal.standoff_max_m = plan.standoff_max_m;
     // The framing the servo advances to is the argmax of the SAME envelope the stand-off realises. Publishing a

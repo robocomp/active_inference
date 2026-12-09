@@ -2009,7 +2009,7 @@ void CountableFitter::log_ai2_csv(const CountableInstance& inst, int npts, float
                  // is a FIT error, not an absence, and that distinction is the whole reason it is logged.
                  // ORDER MATTERS: these sit here because the row below emits them here.
                  << "ct_exc,ct_en,ct_v,ct_bias,ct_dn,ct_dL,"
-                 << "ex_pdetect,ex_central,ex_verify,ex_wantsverify,"
+                 << "ex_pdetect,ex_central,nbv_exist_nats,nbv_exist_p,"   // EG1: replaced ex_verify,ex_wantsverify (same positions)
                  << "omega_w,omega_yaw,tau_w,tau_yaw,"   // HISTORY: inferred log-volatility + retention (frames)   // existence-removal + verification-gate diag
                  // DETECTOR-ENVELOPE CALIBRATION. min_fill/max_fill/soft are an admitted PRIOR, never measured,
                  // and every stand-off in the fleet now inherits them. These are the columns the offline fit
@@ -2091,7 +2091,7 @@ void CountableFitter::log_ai2_csv(const CountableInstance& inst, int npts, float
              << inst.dbg_ex_depth_verdict << ',' << inst.dbg_ex_depth_bias_m << ','
              << inst.dbg_ex_depth_n << ',' << inst.dbg_ex_contour_dL << ','
              << inst.dbg_ex_pdetect << ',' << inst.dbg_ex_central << ','
-             << inst.verify_surprise << ',' << (inst.wants_verification ? 1 : 0) << ','
+             << inst.dbg_nbv_exist_nats << ',' << inst.dbg_nbv_exist_p << ','
              << inst.ai2_belief.log_volatility()(3) << ',' << inst.ai2_belief.log_volatility()(5) << ','
              << inst.ai2_belief.retention_frames()(3) << ',' << inst.ai2_belief.retention_frames()(5) << ','   // existence-removal + verification-gate diag
              << inst.roi_fill << ',' << inst.roi_fill_h << ',' << inst.roi_fill_v << ','
