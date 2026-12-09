@@ -624,6 +624,7 @@ struct CountableEngineModel
     // e measured through B_chain = chain_B(ℓ) (spec 7c.7 b); θ does not enter it
     Eigen::Matrix<double, 6, 3> chain_jacobian(const State&, const Eigen::Vector2f& lever) const { return rc::ai::view::chain_B(lever); }
     void apply_constraints(State& s) const;
+    bool in_support(const State& s) const;   // SF1: the extents' domain (H, w, h > 0); the engine rejects a candidate outside it
     void canonicalize(State& s) const;
     Vec6 shape_spread() const;   // Δ, the class's layer spread (params.layer_spread_m)
     Vec6 prior_cov_diag() const;
@@ -1050,7 +1051,10 @@ public:
     // Mean per-point mixture NEGATIVE LOG-LIKELIHOOD (clutter INCLUDED) = the honest free energy (rises with
     // misfit, unlike the engine's surface-only return). Used for the published/logged FE + convergence.
     float mean_energy(const std::vector<Eigen::Vector3f>& pts, const CountableBeliefState& s, float R) const;
-    void  apply_constraints(CountableBeliefState& s) const;
+    void  apply_constraints(CountableBeliefState& s) const;   // wraps yaw; NO size floor (SF1, see the .cpp)
+    // SF1: the support of the size: a box has H, w, h > 0 (and finite). Not a clamp — both engines treat a GN candidate outside
+    // it as off the model (energy +∞): the persistent LM rejects it and raises λ, the recursive-Laplace GN halves the step.
+    bool  in_support(const CountableBeliefState& s) const;
     void  canonicalize(CountableBeliefState&) const {}   // asymmetric box: no symmetry fold
 
     int   gn_iters() const { return params_.gn_iters; }
