@@ -82,7 +82,14 @@ static void test_existence_prior_read(Fixture& f)
     CHECK(c.size() == 2);
     for (const auto& k : c)
         if (k.n == 3) CHECK(std::abs(k.cand.log_prior - std::log(0.06f)) < 1e-5f);
-        else CHECK(k.cand.log_prior == 0.f);   // not stated: position alone, as before
+        else CHECK(std::abs(k.cand.log_prior - std::log(0.5f)) < 1e-6f);   // XP1: not stated = unknown (even odds by default), not believed
+    // XP1: the caller's class prior (the countable binary passes its manifest's p_label_true) is what an unstated memory is worth;
+    // a stated one keeps its statement.
+    const auto d = rc::recall_candidates(*f.G, f.room, "chair", kMe, 100, {}, 0.8f);
+    CHECK(d.size() == 2);
+    for (const auto& k : d)
+        if (k.n == 3) CHECK(std::abs(k.cand.log_prior - std::log(0.06f)) < 1e-5f);
+        else CHECK(std::abs(k.cand.log_prior - std::log(0.8f)) < 1e-6f and k.cand.log_prior < 0.f);
 }
 // Changed object (2026-11-15): the remembered colour and ltom's link ride on the candidate.
 static void test_colour_and_link_read(Fixture& f)

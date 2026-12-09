@@ -540,14 +540,79 @@ inline bool placement_map_on_wall(const WallSeed& ws, const CountableBeliefState
     return wall;
 }
 
+// ── XP1 (owner 2026-12-09): the flush prior as a MIXTURE over the cloud's distance to the wall ─────────────────────────────────
+// A class that declares a wall-flush prior π = WallFlushPrior (bed 0.9, nightstand 0.9, toilet 0.95) and no [prior.placement] is
+// EITHER flush against the seed's wall OR free-standing in the room, and the first view's banded cloud says which, through the one
+// coordinate the flush prior speaks about: across the wall (b = distance along the wall's inward normal n). The cloud enters as two
+// statistics, its NEAR end m_lo = p5(b) (the cloud's distance to the wall) and its FAR end m_hi = p95(b) (its reach into the room) —
+// the percentiles CB1's middle is made of. Each carries σ² = σ_n² + σ_cm²: the engine's on-surface σ (Model.AI2SigmaBaseM) and the
+// frame's COMMON-MODE position error (Model.AI2CommonModePosStd), which every return of one mask shares — so 47 000 returns do not
+// pin an end to σ_n/√N (the correlated-points rule; the per-point product was tried and its posterior was numerically singular).
+//   · Flush: the body is the slab [s, s + h] — s the back's stand-off ([prior.attachment] s̄ ± σ_s, widened by the shifts of the whole
+//     cloud against the wall: the wall's own σ and the robot pose's across-wall share, as placement_map_on_wall's V_w), h the class
+//     depth (Model.AI2PriorDepthM ± AI2PriorDepthStd, else the footprint's). The far end is the face toward the room:
+//     m_hi ~ N(s̄ + h̄, σ_s'² + σ_h² + σ²). The near end lies somewhere between the back and the face (how much of the top or the sides
+//     the view showed is unknown — uniform): p(m_lo | m_hi) = Φ((m_lo − s̄)/√(σ_s'² + σ²)) / (m_hi − s̄).
+//   · Free: the same body anywhere in the room's span D along n (the free hypothesis's own placement prior, as CB1's): one end
+//     uniform over the span, p = Φ(m_lo/σ) Φ((D − m_hi)/σ) / (D − h̄), and the cloud inside one body depth:
+//     p(m_hi − m_lo) = Φ((h̄ − (m_hi − m_lo))/√(σ_h² + 2σ²)) / h̄ (either orientation: no camera side is assumed).
+// The seed is the MAP; the posterior P(flush | cloud) is reported. A cloud far from every wall keeps its cloud seed; one touching the
+// wall still goes flush — the class prior is a weight, not a snap. Every σ and weight is a declared class prior, the engine's, the
+// wall's or the localiser's; p5/p95 are CB1's. ⚠ APPROXIMATION (flagged): the near end's correlation with the far end through s is
+// dropped, and the far end is taken as the room-side face (a top-only view of a deep body reaches less far: it then reads as a
+// slightly shallower body, within σ_h).
+struct CloudPlacement { bool ok = false; double lw = -std::numeric_limits<double>::infinity(), lf = -std::numeric_limits<double>::infinity();
+                        double m_lo = 0.0, m_hi = 0.0; };
+inline CloudPlacement cloud_distance_placement(const WallSeed& ws, const CountableConfig& cfg, float p, const std::vector<Eigen::Vector3f>& pts,
+                                               float z_lo, float z_hi, double D, double var_common)
+{
+    CloudPlacement out;
+    std::vector<double> b;
+    for (const auto& q : pts)
+        if (q.z() >= z_lo and q.z() <= z_hi) b.push_back(double((q.head<2>() - ws.w.p).dot(ws.w.n)));
+    const double h_bar = cfg.ai2_prior_depth_m > 0.0f ? cfg.ai2_prior_depth_m : cfg.ai2_prior_footprint_m;
+    const double sd_h = cfg.ai2_prior_depth_std > 0.0f ? cfg.ai2_prior_depth_std : cfg.ai2_prior_footprint_std;
+    const double var_e = double(cfg.ai2_sigma_base_m) * double(cfg.ai2_sigma_base_m)
+                       + double(cfg.ai2_common_mode_pos_std) * double(cfg.ai2_common_mode_pos_std);
+    if (b.empty() or not (D > h_bar) or not (h_bar > 0.0) or not (var_e > 0.0)) return out;
+    std::ranges::sort(b);
+    const auto pct = [&](double q) { return b[std::size_t(std::lround(q * double(b.size() - 1)))]; };
+    const double m_lo = pct(0.05), m_hi = pct(0.95), se = std::sqrt(var_e);
+    out.m_lo = m_lo; out.m_hi = m_hi;
+    const auto log_Phi = [](double z) { return std::log(std::max(std::numeric_limits<double>::min(), 0.5 * std::erfc(-z * M_SQRT1_2))); };
+    const double var_s = double(cfg.wall_standoff_std_m) * double(cfg.wall_standoff_std_m) + std::max(0.0, var_common);
+    const double s_bar = cfg.wall_standoff_m;
+    // flush
+    double lw = log_normal_1d(m_hi - (s_bar + h_bar), var_s + sd_h * sd_h + var_e);
+    lw += log_Phi((m_lo - s_bar) / std::sqrt(var_s + var_e)) - std::log(std::max(m_hi - s_bar, se));
+    // free
+    double lf = log_Phi(m_lo / se) + log_Phi((D - m_hi) / se) - std::log(D - h_bar);
+    lf += log_Phi((h_bar - (m_hi - m_lo)) / std::sqrt(sd_h * sd_h + 2.0 * var_e)) - std::log(h_bar);
+    out.lw = std::log(double(p)) + lw;
+    out.lf = std::log(1.0 - double(p)) + lf;
+    out.ok = std::isfinite(out.lw) or std::isfinite(out.lf);
+    return out;
+}
+
 // The birth's seed: s0 arrives as the cold-start footprint (the cloud's moment centre and extents, the fitter's); for a class
-// that declares a back-face attachment, and when room geometry is known, the back goes on the nearest wall (birth_on_priors) —
-// with p = 1 implied unless the manifest declares a placement mixture ([prior.placement], the chair), in which case the seed is
-// the mixture's MAP (placement_map_on_wall). p = 1 classes: nightstand, bed, toilet, hood (flush prior + stand-off) and the
-// refrigerator (stand-off, flush 0): their path is today's, bit for bit. Never a c2v class (rc::birth_on_wall).
+// that declares a back-face attachment, and when room geometry is known, the seed is the PLACEMENT MIXTURE's MAP: {against its
+// wall, free in the room}, each hypothesis scored by the likelihood of the cloud's distance to the wall (cloud_distance_placement;
+// the chair, which declares [prior.placement], keeps its CB1 render comparison, placement_map_on_wall, as does any class while the
+// room's span is unknown), weighted by the class's P(against a wall) π. π is the ONE number the belief's attachment factor uses
+// (CountableBelief::attachment): [prior.placement] p_against_wall when declared (the chair), else WallFlushPrior
+// ([prior.attachment] class_prior / flush_prior: bed 0.9, nightstand 0.9, toilet 0.95, hood 1, refrigerator 0).
+// XP1 (owner 2026-12-09): before, a class without [prior.placement] took p = 1 implied — the back SNAPPED onto the nearest wall
+// whatever the cloud said, so a 0.97 × 0.30 m 'bed' cloud 2.5 m off the wall (tour1 bed_28, a mislabelled armchair) was born
+// 1.4 m away from its own data. Now the class prior is a weight, not a snap: a cloud far from every wall keeps its cloud seed,
+// one at the wall still goes flush. π = 1 (the hood) is birth_on_priors bit for bit (the free term has weight 0); π = 0 (the
+// refrigerator) is never wall-seeded, as its attachment factor never attaches it. Never a c2v class (rc::birth_on_wall).
 // Returns the cloud's EXCESS position covariance when the wall placed the seed, nullopt when s0 is left as it came. p_wall (CB1),
 // when given, receives the placement mixture's POSTERIOR P(against the wall | first view); it is left untouched when no mixture
-// decided (a p = 1 class, no room geometry, too few points).
+// decided (no room geometry, too few points).
+inline float placement_prior(const CountableConfig& cfg)
+{
+    return std::clamp(cfg.placement_p_against_wall.value_or(cfg.ai2_wall_flush_prior), 0.0f, 1.0f);
+}
 inline std::optional<Eigen::Matrix2f> seed_birth(CountableBeliefState& s0, const std::vector<Eigen::Vector3f>& pts, float z_lo,
                                                  float z_hi, const CountableConfig& cfg, bool have_room_geometry,
                                                  const NearestWall& nearest_wall, const std::string& name,
@@ -555,10 +620,35 @@ inline std::optional<Eigen::Matrix2f> seed_birth(CountableBeliefState& s0, const
                                                  Eigen::Vector4f* mode_logodds = nullptr)
 {
     if (not (have_room_geometry and birth_on_wall(cfg))) return std::nullopt;
-    if (not cfg.placement_p_against_wall) return birth_on_priors(s0, pts, z_lo, z_hi, cfg, nearest_wall, name, view, mode_logodds);
+    const float p = placement_prior(cfg);
+    if (p >= 1.0f) return birth_on_priors(s0, pts, z_lo, z_hi, cfg, nearest_wall, name, view, mode_logodds);   // free weight 0: the same seed
+    if (p <= 0.0f) return std::nullopt;                                                                         // flush weight 0: the cloud seed
     const auto ws = choose_wall_seed(pts, z_lo, z_hi, cfg, nearest_wall, view, name);
     if (not ws) return std::nullopt;
-    if (not placement_map_on_wall(*ws, s0, cfg, *cfg.placement_p_against_wall, name, &pts, z_lo, z_hi, view, p_wall)) return std::nullopt;
+    bool wall = false;
+    const double D = (view and view->room_span) ? double(view->room_span(ws->w)) : 0.0;
+    const CloudPlacement cp = cfg.placement_p_against_wall ? CloudPlacement{}   // the chair: its own placement mixture (CB1), below
+                            : cloud_distance_placement(*ws, cfg, p, pts, z_lo, z_hi, D, [&] {
+                                  double v = double(ws->w.sigma_m) * double(ws->w.sigma_m);
+                                  if (view and view->have_pose)
+                                  {
+                                      const Eigen::Vector2f n = ws->w.n, lever = ws->c - view->robot_xy;
+                                      const Eigen::Vector3d g(n.x(), n.y(), double(n.dot(Eigen::Vector2f(-lever.y(), lever.x()))));
+                                      v += std::max(0.0, g.dot(view->sigma_pose * g));
+                                  }
+                                  return v; }());
+    if (cp.ok)
+    {
+        wall = cp.lw > cp.lf;
+        const double q = 1.0 / (1.0 + std::exp(cp.lf - cp.lw));
+        if (p_wall and std::isfinite(q)) *p_wall = float(q);
+        std::print("[{}] birth placement (cloud distance, XP1): cloud from {:.3f} to {:.3f} m off the wall (p5..p95); P(against the wall) "
+                   "prior {:.2f} → posterior {:.3g} (log {:.2f} vs free {:.2f}, room span {:.2f} m) → {}\n", name, cp.m_lo, cp.m_hi, p, q,
+                   cp.lw, cp.lf, D, wall ? "AGAINST THE WALL" : "FREE (cloud seed)");
+    }
+    else   // the chair's declared mixture, or the room's span unknown: the render / BASE comparison (placement_map_on_wall)
+        wall = placement_map_on_wall(*ws, s0, cfg, p, name, &pts, z_lo, z_hi, view, p_wall);
+    if (not wall) return std::nullopt;
     apply_wall_seed(s0, *ws, name);
     if (mode_logodds) *mode_logodds = ws->mode_logodds;
     return ws->bf.pos_cov;

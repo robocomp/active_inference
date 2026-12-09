@@ -267,10 +267,11 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
             G_->add_or_modify_attrib_local<color_name_att>(node, cn.name);
             G_->add_or_modify_attrib_local<color_prob_att>(node, cn.prob);
         }
-    // P(this object is really there) = occupancy x class (K2b, Concept.PublishExistProb): ltom pools these values (RO3) as what the
-    // memory is worth, and a recalled candidate's prior is this number (recall_match.h).
-    // pmb birth: every node carries its P(exists) (consumers weigh it). base: Concept.PublishExistProb, as before.
-    if ((cfg_.publish_exist_prob or cfg_.pmb_birth()) and inst.ai2_initialized)
+    // P(this object is really there) = occupancy x class: ltom pools these values (RO3) as what the memory is worth, and a recalled
+    // candidate's prior is this number (recall_match.h). XP1 (owner 2026-12-09): EVERY class states it, always — the switch
+    // (Concept.PublishExistProb, default off) is retired, because an unstated belief was read downstream as a believed one
+    // (tour1 bed_28: born and kept at P 0.02, remembered with no statement, offered back as a recall at full weight).
+    if (inst.ai2_initialized)
         if (const float p = inst.p_exists(); std::isfinite(p))
             G_->add_or_modify_attrib_local<obj_exist_prob_att>(node, p);
     // The identity link (changed object, K2b, Concept.ChangedObjectEnabled): the node's name never changes; ltom joins the

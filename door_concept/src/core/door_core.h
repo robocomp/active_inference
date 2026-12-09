@@ -37,6 +37,8 @@
 // this agent (create → adopt → own the birth slice in one cycle; decoupling those steps was the 403-birth churn the
 // birth block's own comment records). The replay answers create_door() with the id the recorded run got.
 #pragma once
+#include <array>
+#include <chrono>
 #include <deque>
 #include <cstdint>
 #include <functional>
@@ -209,9 +211,26 @@ struct SourceCounters
     double agree_shut = 0.0, agree_open = 0.0;   // sums of the ricoh slice's two range-likelihood terms (ricoh_range: wall agreement, open-leaf offset)   // sums of: wall/variance weight, pooled-view factor, birth evidence
 };
 
+/// PF3: where one step()'s wall time goes, summed over the cycles since the last reset. DIAGNOSTIC ONLY — the core reads
+/// no clock for any decision (spec §3.3); these stamps feed a log line and nothing else. The World* stages are the
+/// callbacks into the world (live: graph writes, dashboard, pumps), so a live cost line separates the core's own work
+/// from the adapter's.
+struct StepProfile
+{
+    enum Stage : int { Media, Setup, Merge, Associate, WorldAssoc, Existence, Births, Observe, Infer, WorldFit, Compete, kN };
+    static constexpr std::array<const char*, kN> kNames{"media", "setup", "merge", "assoc", "w_assoc", "exist", "births",
+                                                        "observe", "infer", "w_fit", "compete"};
+    std::array<double, kN> ms{};
+    long steps = 0;
+    void add(Stage s, std::chrono::steady_clock::time_point t0)
+    { ms[s] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
+};
+
 class DoorCore
 {
 public:
+    [[nodiscard]] const StepProfile& profile() const { return prof_; }
+    void reset_profile() { prof_ = {}; }
     explicit DoorCore(const DoorCoreConfig& cfg);
     DoorCore(const DoorCore&) = delete;              // the fit holds references into this object
     DoorCore& operator=(const DoorCore&) = delete;
@@ -378,6 +397,7 @@ private:
     // C_keep / C_delete, running medians (etc/door_costs.csv)
     PlaceTable      places_{false};    // one row per door place per room (reset in the ctor from the config)
     std::vector<Candidate> candidates_;
+    StepProfile prof_;
     std::vector<float> det_w_;         // per dets_ index: its reliability (YOLO confidence x the ricoh's wall/variance weight x P(unclaimed by another concept))
     std::vector<char> det_adm_;        // per dets_ index: frame_admissible (an inadmissible frame is no trial for its place)
     std::unordered_map<std::uint64_t, int> observed_frame_;   // door → the mask frame its belief already holds (a newborn's birth frame)

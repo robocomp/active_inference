@@ -81,7 +81,7 @@ int main()
     { // serialise_roundtrip_es_locale
       std::setlocale(LC_ALL, "es_ES.UTF-8");
       ViewLedger L; stare(L, cam_at(0), 7, 0.6f, 0.3f); stare(L, cam_at(90), 4, 0.35f, 1.f);
-      { auto v = L.observe(cam_at(0), DOOR, NRM, 1, 0, 0); L.add_geometry(v, 0.3f, 0.8f, 0.f, 1.f, 0.2f); L.add_actuation(v, 2.3f); L.recompute(v, true); }
+      { auto v = L.observe(cam_at(0), DOOR, NRM, 1, 0, 0); L.add_geometry_t(v, 0.3f, 0.8f, 0.f, 0.2f, 2.f, 3); L.add_actuation(v, 2.3f); L.recompute(v, true); }   // DR2: the agent's writer (VL6)
       const auto s = L.serialise();
       CHECK(s.find(',') == std::string::npos and s.find('\n') == std::string::npos);
       const auto P = ViewLedger::parse(s, true);
@@ -149,9 +149,13 @@ int main()
       ViewLedger L; const auto v = L.observe(cam_at(0), DOOR, NRM, 1, 0, 0);
       for (int i = 0; i < 5; ++i) { L.add_geometry_t(v, 0.9f - 0.1f * i, 1.f, 0.2f, 0.01f, 0.f, 4); L.recompute(v, false); CHECK(L.sum() == 0.f); } }
     { // VL4: one-model geometry round-trips; a ledger without it still writes VL3
-      ViewLedger L; const auto v = L.observe(cam_at(0), DOOR, NRM, 1, 0, 0);
+      ViewLedger L; L.ricoh_counts_misses = true; const auto v = L.observe(cam_at(0), DOOR, NRM, 1, 0, 0);
       L.add_geometry_t(v, 0.7f, 0.8f, 0.2f, 0.04f, 2.f, 4); L.recompute(v, false);
-      const auto s = L.serialise(); CHECK(s.starts_with("VL4 ")); CHECK(s.find(',') == std::string::npos);
+      const auto s = L.serialise(); CHECK(s.starts_with("VL4 "));
+      { // DR2: the flag-off framed ledger (hits-only ricoh) writes VL6 and a flag-off parse keeps it whole
+        ViewLedger F; const auto f = F.observe(cam_at(0), DOOR, NRM, 1, 0, 0); F.add_geometry_t(f, 0.7f, 0.8f, 0.2f, 0.04f, 2.f, 4); F.recompute(f, false);
+        const auto fs = F.serialise(); CHECK(fs.starts_with("VL6 "));
+        const auto FP = ViewLedger::parse(fs, false); CHECK(FP.has_value() and FP->serialise() == fs and std::fabs(FP->sum() - F.sum()) < 1e-4f); } CHECK(s.find(',') == std::string::npos);
       const auto P = ViewLedger::parse(s, false, true); CHECK(P.has_value()); CHECK(P->serialise() == s); CHECK(std::fabs(P->sum() - L.sum()) < 1e-4f);
       ViewLedger N; stare(N, cam_at(0), 3, 0.6f, 0.f); CHECK(N.serialise().starts_with("VL3 ")); }
     { // revisit_replaces_not_adds
@@ -169,7 +173,8 @@ int main()
       L.add_geometry(v, x, 1.f, mu0, mu0 + 2.f * std::sqrt(s2), s2); L.recompute(v, true);
       const auto ser = L.serialise(); CHECK(ser.starts_with("VL3 "));
       const auto flag_off = ViewLedger::parse(ser, true);
-      CHECK(flag_off.has_value() and std::fabs(flag_off->sum() - L.sum()) < 1e-3f and std::fabs(L.sum()) > 100.f);   // flag off: the legacy term, untouched
+      CHECK(std::fabs(L.sum()) > 100.f);                                                                               // the legacy plug-in term as written
+      CHECK(flag_off.has_value() and std::fabs(flag_off->sum()) <= 1.763f and flag_off->views()[0].geo.framed);       // DR2: flag off re-reads it too, within B(1,2)
       const auto on = ViewLedger::parse(ser, true, true, 0.0f);
       CHECK(on.has_value() and on->sum() == 0.f and on->views()[0].geo.framed);                                       // flag on, mu1_sd 0: exactly 0
       ViewLedger M1 = *on; const auto v1 = M1.observe(cam_at(0), DOOR, NRM, 1, 0, 0);
@@ -184,7 +189,7 @@ int main()
       ViewLedger G; const auto vg = G.observe(cam_at(0), DOOR, NRM, 1, 0, 0);
       G.add_geometry(vg, 0.5f, 1.f, 0.f, 0.2f, 0.01f); G.recompute(vg, true);
       const auto g2 = ViewLedger::parse(G.serialise(), true, true, 2.0f);
-      const float expect = ((0.5f - 0.f) * (0.5f - 0.f) - (0.5f - 0.2f) * (0.5f - 0.2f)) / (2.f * 0.01f);   // mu1 = 0 + 2 * 0.1 = 0.2: the same as the legacy value here
+      const float expect = std::log((1.f + 25.f) / (1.f + 9.f));   // DR2: one Cauchy frame at the mean, z0 = 0.5 / 0.1 = 5, z1 = 5 - 2 = 3 (was the Gaussian 8.0)
       CHECK(g2.has_value() and std::fabs(g2->sum() - expect) < 1e-3f);
       ViewLedger H; const auto vh = H.observe(cam_at(0), DOOR, NRM, 1, 0, 0);
       H.add_geometry(vh, 0.0f, 1.f, 0.5f, 0.7f, 0.01f); H.recompute(vh, true);   // x far on the absent side: negative when it may refute
@@ -199,7 +204,7 @@ int main()
       CHECK(off.has_value() and off->views().empty() and off->sum() == 0.f);                       // flag off: an empty ledger (the row keeps its L)
       const auto on = ViewLedger::parse(s, false, true, 2.0f);
       CHECK(on.has_value() and on->views().size() == 1 and std::fabs(on->sum() - L.sum()) < 1e-4f);
-      ViewLedger P; P.add_geometry_t(P.observe(cam_at(0), DOOR, NRM, 1, 0, 0), 0.7f, 0.8f, 0.2f, 0.04f, 2.f, 4); P.recompute(0, false);
+      ViewLedger P; P.ricoh_counts_misses = true; P.add_geometry_t(P.observe(cam_at(0), DOOR, NRM, 1, 0, 0), 0.7f, 0.8f, 0.2f, 0.04f, 2.f, 4); P.recompute(0, false);
       CHECK(P.serialise().starts_with("VL4 ") and ViewLedger::parse(P.serialise(), false)->views().empty()); }
     std::printf(fails ? "FAILED %d\n" : "ALL PASS\n", fails);
     return fails != 0;

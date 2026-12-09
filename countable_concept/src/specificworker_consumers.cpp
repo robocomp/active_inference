@@ -156,7 +156,7 @@ void SpecificWorker::update_identity_links()
         for (const auto& n : G->get_nodes_by_type("object"))
             if (n.name().starts_with(prefix)) live_names.insert(n.name());
         cands = rc::recall_candidates(*G, *room, cfg_.concept_class, static_cast<std::uint32_t>(G->get_agent_id()),
-                                      scene_graph_->identity_last(), live_names);
+                                      scene_graph_->identity_last(), live_names, cfg_.class_p_label_true);   // XP1: unstated = π_cls
     }
     // This frame's detections of the class (room frame): the ZED slices the tracker would take.
     std::vector<Eigen::Vector2f> det_xy;
@@ -182,9 +182,10 @@ void SpecificWorker::update_identity_links()
         Ghost& g = it->second;
         if (fresh)
         {
-            // Starts at the owner's last belief that the object existed (0 = not stated = even odds).
+            // Starts at the memory's worth: the owner's pooled belief that the object existed, or — not stated — the class prior
+            // recall_candidates gave it (XP1; before, "not stated" was log_prior 0 and started the ghost at even odds).
             const float p = std::clamp(std::exp(c.cand.log_prior), 1e-3f, 1.f - 1e-3f);   // keeps logit finite (degenerate guard)
-            g.L0 = c.cand.log_prior == 0.f ? 0.f : std::log(p / (1.f - p));
+            g.L0 = std::log(p / (1.f - p));
             g.belief.set_max(cfg_.existence_logodds_max);
             g.belief.set(g.L0);
             g.L0 = g.belief.logodds();   // after the belief's own bound

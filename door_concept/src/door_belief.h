@@ -34,6 +34,7 @@
 #include <Eigen/Dense>
 
 #include "../../common/ai_belief/recursive_laplace.h"
+#include "../../common/ai_belief/volatility.h"   // rc::ai::volatility — inferred Q from the class permanence prior (DU1)
 #include "../../common/ai_belief/lidar_ray_factor.h"   // rc::LidarRays + lidar_ray_cost
 #include "door_geometry.h"      // rc::door:: Aperture / LeafState / LeafPose — the single geometry source
 #include "door_wall_support.h"  // rc::door::WallSupport — the aperture lies inside its wall (apply_wall_support)
@@ -103,25 +104,24 @@ struct DoorBeliefParams
     // Length of the associated wall run (informational). s is NOT clamped to it: see apply_constraints.
     float wall_len = 0.0f;
 
-    // Temporal transition (static furniture). s tracks localisation jitter; w,h barely move.
-    // ★A DOORWAY DOES NOT MIGRATE ALONG ITS WALL, so the process noise on `s` is ZERO. This is not a
-    // freeze and not a gate: it is the generative model saying what kind of thing an aperture is. With
-    // no noise injected, the posterior precision on `s` only ever grows, the Kalman gain on it shrinks
-    // in proportion, and the mean stops being dragged — continuously, with no switch anywhere and no
-    // moment at which behaviour changes.
-    // ★IT IS THE DEGENERATE DIRECTION, which is why it matters. `s` and the leaf angle phi explain the
-    // same observations: the fit slides the aperture along the wall to keep a SWUNG leaf on the mask.
-    // Measured: r = -1.000 between the slide and the swing over 27 rows, a 34 cm slide against a 41 deg
-    // swing — one degree of freedom estimated twice by two procedures chasing each other along a
-    // degenerate valley. A 5 mm/cycle random walk on `s` is exactly the licence to do that. Removing it
-    // leaves phi as the only parameter that can absorb a swing, which is the one that physically moves.
-    // ⚠A wrong aperture is then corrected by EVIDENCE against a finite Σ — slowly, in proportion to how
-    // confident we are — or removed by the existence channel, which is the designed path for "this door
-    // is not where we think". It is never corrected by injected noise, because injected noise cannot
-    // tell a real correction from a swing it should not be absorbing.
-    float process_std_s = 0.0f;
-    float process_std_w = 0.001f;
-    float process_std_h = 0.001f;
+    // ★NO CONSTANT PROCESS NOISE (DU1, owner 2026-12-08; CONCEPT_AGENT_LIFECYCLE.md §4.1, MODEL_HISTORY.md §3). A doorway does
+    // not migrate along its wall, resize itself, or re-hang its leaf deeper in the wall — but it is not LOCKED either: a wall is
+    // rebuilt now and then. That is the door's PERMANENCE (door.concept.toml [prior.permanence]): moves are a Poisson process of
+    // rate move_rate_per_day, each a step v ~ N(0, M) on [s, w, h, d] with M = [move_scale_m², prior_w_std², prior_h_std²,
+    // recess prior σ²] (position by the manifest's move scale; the shape DOFs by the class prior — a rebuilt doorway is a
+    // different door in the slot, the countable classes' recipe). Q per predict period is INFERRED around q₀ = r·T₀·M by the
+    // shared spike-and-slab model (common/ai_belief/volatility.h): precision accumulates while observed, is retained while
+    // unobserved, and a real move is read from the data's Bayes factor, not injected as noise.
+    // ★WHAT THIS REPLACES. process_std_s here was documented as ZERO ("a doorway does not migrate along its wall"), but
+    // DoorFit::make_belief_params set it to AI2ProcessStdM = 0.005 m per update (and w, h to AI2ProcessStdSize = 0.0005): σ_s
+    // sat at the (q/i)^¼ floor while observed (13 mm on the synthetic test, for ever) and reached its prior again after
+    // minutes unseen. d had Q = 0: the absorbing lock (test_door_volatility (c): a re-hung leaf was never recovered).
+    // Defaults = door.concept.toml's values (DoorFit loads the manifest; these are for tests that build a belief by hand).
+    float move_rate_per_day = 5.5e-5f;   // [prior.permanence] move_rate_per_day
+    float move_scale_m      = 0.5f;      // [prior.permanence] move_scale_m
+    float predict_period_s  = 0.1f;      // T₀: the unit an elapsed time is counted in (the countable classes' 10 Hz)
+    float volatility_sigma  = 2.0f;      // σ_ω, the engine's value
+    float volatility_memory = 0.995f;    // λ per period, the engine's value (⚠ unmeasured there too)
 
     // Per-frame COMMON-MODE error (shared by all points of a mask → doesn't average out; Woodbury cap in the
     // engine, so N correlated points can't collapse σ). chain_cov_s (pose-chain along-wall var) adds to s.
@@ -139,8 +139,8 @@ struct DoorBeliefParams
     // had the faintest lever on it: w through −sin φ at φ = 0.03 (tourR2 door_2: w 1.01 → 2.51 m in one frame, 36 σ, then
     // removed for a silhouette 2.5 m wide), s through float noise in the finite-difference Jacobian (tourR1 door_4: a
     // 3.66 m first update that explained none of its own points). The leaf hangs at ONE depth: d is the fourth DOF of
-    // the belief, estimated by the same Gauss-Newton as s, w, h, with no process noise (a doorway does not move in its
-    // wall); a frame's shared across error is the SAME common mode its s already carries (pose chain + range + motion,
+    // the belief, estimated by the same Gauss-Newton as s, w, h, with no constant process noise (a doorway does not move in its
+    // wall: DU1 infers its Q around the door's permanence, as for s, w, h); a frame's shared across error is the SAME common mode its s already carries (pose chain + range + motion,
     // plus the leaf angle's lever, common_mode_inv_diag). Every consumer renders the leaf on that plane (Aperture::depth).
     // ★THE PRIOR IS N(0, T²/12 + σ_b²) — GAUSSIAN, UNBOUNDED, CENTRED ON THE LINE — not a [0, T] support, and the data say why.
     //   · Centred on the line: room_concept traces the polygon from FREE SPACE, and at a shut doorway the first thing free
@@ -324,10 +324,16 @@ public:
         if (not std::isfinite(ds) or not std::isfinite(var) or not (var > 0.f)) return;
         const float S = Sigma_(0, 0) + var;
         if (not (S > 0.f)) return;
+        const Eigen::Matrix<float, N, 1> x0 = state_.vec();
+        const Eigen::Matrix<float, N, N> P0 = Sigma_;
         const Eigen::Matrix<float, N, 1> K = Sigma_.col(0) / S;
         state_ = DoorBeliefState::from_vec(state_.vec() + K * ds);
         const Eigen::Matrix<float, N, N> Sn = Sigma_ - K * Sigma_.row(0);
         Sigma_ = 0.5f * (Sn + Sn.transpose());
+        // DU1: the volatility weighs this measurement too — an observation of s, innovation ds, variance var
+        Eigen::Matrix4d L = Eigen::Matrix4d::Zero(); Eigen::Vector4d eta = Eigen::Vector4d::Zero();
+        L(0, 0) = 1.0 / double(var); eta(0) = double(ds) / double(var);
+        finish_measurement(x0, P0, L, eta);
     }
     // try96 (door_opening_edges.h): the LiDAR's along-wall measurement observes s PLUS the scan's registration offset b,
     // a state the caller carries (mean `bias`, variance `Pb`, cross-covariance `c` with [s, w, h]). A probabilistic-data-
@@ -339,6 +345,8 @@ public:
         if (not std::isfinite(nu) or not std::isfinite(R) or not (beta > 0.f)) return;
         using MA = Eigen::Matrix<float, N + 1, N + 1>;
         using VA = Eigen::Matrix<float, N + 1, 1>;
+        const Eigen::Matrix<float, N, 1> x0 = state_.vec();
+        const Eigen::Matrix<float, N, N> P0 = Sigma_;
         MA A = MA::Zero();
         A.topLeftCorner<N, N>() = Sigma_;
         A.block<N, 1>(0, N) = c;
@@ -356,6 +364,29 @@ public:
         Sigma_ = An.topLeftCorner<N, N>();
         c = An.block<N, 1>(0, N);
         Pb = std::max(0.f, An(N, N));
+        // DU1 round 2: the volatility weighs the LiDAR's along-wall evidence JOINTLY with the offset b. z = s + b, and b is
+        // correlated with θ (c), so the measurement's factor on θ is the joint's marginal: conditioning b on θ,
+        //   E[b | θ] = b̄ + gᵀ(θ − θ̄), g = Σ⁻¹c,   Var[b | θ] = Pb − cᵀΣ⁻¹c,
+        // hence z | θ ~ N(z̄ + hᵀ(θ − θ̄), V), h = e_s + g, V = R + Pb − cᵀΣ⁻¹c, and the factor is (β·hhᵀ/V, β·h·ν/V)
+        // (β the PDA's association weight as a power likelihood). Marginalising b at its prior instead (the round-0 form, V = R +
+        // Pb, h = e_s) ignored that part of the innovation is b's, already shared with θ through c.
+        // ⚑ Second-order caveats (DU1 round 3 review): (i) h = e_s + Σ⁻¹c is derived under the "stayed" prior; the volatility
+        //   window reuses this factor in its "moved at j" branches, whose θ–b relation (c) differs after a move. (ii) The PDA's
+        //   β(1 − β)ν² spread term (re-grown above) is outside the factor: the factor is the power-likelihood approximation.
+        {
+            const Eigen::Matrix4d Sd = P0.cast<double>();
+            const Eigen::Vector4d cd = A.block<N, 1>(0, N).cast<double>();
+            const Eigen::LDLT<Eigen::Matrix4d> ldlt(Sd);
+            const Eigen::Vector4d g = (ldlt.info() == Eigen::Success) ? Eigen::Vector4d(ldlt.solve(cd)) : Eigen::Vector4d::Zero();
+            const double V = double(std::max(0.f, R)) + std::max(0.0, double(A(N, N)) - cd.dot(g));
+            if (V > 0.0 and g.allFinite())
+            {
+                Eigen::Vector4d h = g; h(0) += 1.0;
+                const Eigen::Matrix4d L = double(bw) * h * h.transpose() / V;
+                const Eigen::Vector4d eta = double(bw) * h * double(nu) / V;
+                finish_measurement(x0, P0, L, eta);
+            }
+        }
     }
 
     // ★THE APERTURE LIES INSIDE ITS WALL (2026-11-11, clean50 door_3; door_wall_support.h has the model). A STATIC prior factor
@@ -469,10 +500,10 @@ public:
         using VA = Eigen::Matrix<float, N + 1, 1>;
         const Eigen::Matrix<float, N, 1> x0 = state_.vec();
         MN Sp = Sigma_;
-        if (Sp.isZero()) Sp.diagonal() = prior_cov_diag();
+        if ((Sp.array() == 0.0f).all()) Sp.diagonal() = prior_cov_diag();   // exactly unseeded (as ai::predict)
         Sp.diagonal() += process_noise_diag();                 // the engine's own predict step (F = I)
-        const float e = update(frame);
-        if (not (Pb > 1e-10f)) return e;                       // no offset to share: the engine's result stands
+        const float e = update_core(frame);
+        if (not (Pb > 1e-10f)) { finish_update(x0, Sp); return e; }   // no offset to share: the engine's result stands
         const MN L1 = Sigma_.inverse(), L0 = Sp.inverse();
         MN J = L1 - L0;
         J = 0.5f * (J + J.transpose());
@@ -495,10 +526,10 @@ public:
         const MA Lam1 = Lam + H.transpose() * J * H;
         const VA eta1 = Lam * xa + H.transpose() * g;
         MA A1 = Lam1.inverse();
-        if (not A1.allFinite()) return e;
+        if (not A1.allFinite()) { finish_update(x0, Sp); return e; }
         A1 = 0.5f * (A1 + A1.transpose());
         const VA x1 = A1 * eta1;
-        if (not x1.allFinite()) return e;
+        if (not x1.allFinite()) { finish_update(x0, Sp); return e; }
         DoorBeliefState st = DoorBeliefState::from_vec(x1.head<N>());
         apply_constraints(st);
         state_ = st;
@@ -506,6 +537,7 @@ public:
         c = A1.block<N, 1>(0, N);
         Pb = std::max(0.f, A1(N, N));
         bias = x1(N);
+        finish_update(x0, Sp);   // the volatility learns from the [s, w, h, d] marginal (b integrated out)
         return e;
     }
 
@@ -632,6 +664,27 @@ public:
         //   placement) until the leaf lay on the partition wall that meets DOOR_0's wall 7 cm from its jamb, i.e. with the
         //   hinge 0.2 m inside that partition. Non-finite ⇒ unbounded (the old prior).
         float wall_seg_lo = std::numeric_limits<float>::quiet_NaN(), wall_seg_hi = std::numeric_limits<float>::quiet_NaN();
+        // phi_field_loglik only (DR1, toiletpilot1_D01 door_16): ★THE LEAF PLANE'S DEPTH d IS A NUISANCE OF THE LEAF ANGLE, NOT A
+        //   GIVEN. d is a state of the belief with a posterior (recess(), recess_sd()); the field used to score every angle at its
+        //   point estimate d̂, and its depth axis moved the wall WITH the leaf, so the wall's own returns pinned it. A shut leaf that
+        //   hangs 0.215 m beyond the wall line (Webots' Door PROTO seen from the face it does not sit on) under a prior d̂ = 0 left one
+        //   way to put a leaf where the returns are: open it (phi 0.44-0.61 rad, σ 0.003, on a shut DOOR_2). The masks, fitted under
+        //   that open leaf, then pulled d̂ the wrong way and the two conditionals held each other. > 0 (the posterior σ of d, m): the
+        //   depth cells are the leaf's offset ν from d̂, and the wall moves with it only as far as its OWN uncertainty lets it:
+        //   leaf = wall + d, wall ~ N(0, wall_depth_sd²), d ~ N(d̂, leaf_depth_sd²) ⇒ ν ~ N(0, σ_d² + σ_w²) and E[wall | ν] = k·ν,
+        //   k = σ_w² / (σ_w² + σ_d²) (the wall's conditional spread given ν, σ_w²σ_d²/(σ_w²+σ_d²) ≤ min of the two, is not
+        //   marginalised: one axis, not two). σ_w → 0 (a wall registered by the sweep): the leaf moves alone; σ_w ≫ σ_d (a wall
+        //   whose place is unknown): wall and leaf move together, the old common mode. No switch between them.
+        //   leaf_depth_sd 0: the common wall + leaf offset, uniform (the old field, exactly).
+        float leaf_depth_sd = 0.0f;
+        float wall_depth_sd = 0.0f;   // σ_w (m): the door's wall's offset uncertainty in the sweep's frame (with leaf_depth_sd > 0)
+        // phi_field_loglik only, TESTS ONLY (PF3): the reference evaluation — every ray slab-tested against every leaf cell and
+        //   every room wall's offset marginal recomputed per (hypothesis, cell), i.e. without the two exact shortcuts (the reach
+        //   prefilter with its regrouped sum, and the per-cell wall-marginal cache). tests/test_door_phi_field_reach.cpp holds the two
+        //   equal: the per-ray counts bit for bit, the curves up to the order of the double additions. Kept (review M3) because
+        //   two checks need the reference path: that test (which also reads FieldResult::n_reach_violations, computed only
+        //   here) and tools/pf3_replay_identity.sh (door_replay --phi-exhaustive, DoorConfig::replay_phi_exhaustive).
+        bool exhaustive_leaf = false;
     };
     [[nodiscard]] std::vector<std::pair<float, float>>
     phi_field_likelihood(const rc::ai::LidarRays& rays, float phi_min, float phi_max, int nstep,
@@ -676,6 +729,11 @@ public:
         float lat_map  = 0.0f;   // MAP aperture slide along the wall (m) — a placement error, if large
         float depth_map = 0.0f;  // MAP wall/leaf offset across the wall (m)
         int   n_rays   = 0;      // rays scored (after stride subsampling)
+        int   n_cells  = 0;      // DU1 diagnostic: nuisance cells scored (depth × slide); 0 when no ray was scored
+        int   depth_n  = 0;      // DU1 diagnostic: depth cells (dn) of that grid
+        // FieldNuisance::exhaustive_leaf only (tests): (hypothesis, cell, ray) slab hits, and those the PF3 reach bound
+        // had excluded — the prefilter is exact iff violations == 0. Both 0 on the production path.
+        long  n_reach_hits = 0, n_reach_violations = 0;
         // FieldNuisance::other_hinge only: the same curve with the leaf on the OTHER jamb, on the SAME scale as
         // `loglik` (their joint max is 0, so log Σ exp of each is that hinge's marginal evidence up to one constant).
         // Empty when not asked for; then `loglik` alone has max 0, as before.
@@ -701,16 +759,48 @@ public:
     float           leaf_yaw()       const { return leaf_pose().yaw(); }
 
     // ── Inference (delegated to the shared engine) ────────────────────────────
+    // Every predict (update's own, predict(), inflate_for_age) adds Q over the interval elapse() announced: k = dt / T₀ periods
+    // of the INFERRED Q (process_noise_diag). Unannounced (a test, a caller with no clock) ⇒ one period, the countable classes'
+    // convention. The interval is consumed by the predict that integrates it.
     float update(const DoorFrame& frame)
     {
-        note_model_error(frame);   // Task E: BEFORE the fit moves the mean — the disagreement is with what the belief believed
-        return ai::update<N>(*this, state_, Sigma_, prior_mean_, frame);
+        const Eigen::Matrix<float, N, 1> x0 = state_.vec();
+        Eigen::Matrix<float, N, N> Sp = Sigma_;
+        if ((Sp.array() == 0.0f).all()) Sp.diagonal() = prior_cov_diag();   // exactly unseeded (as ai::predict)
+        Sp.diagonal() += process_noise_diag();   // what ai::update's predict will start from (F = I)
+        const float e = update_core(frame);
+        finish_update(x0, Sp);
+        return e;
     }
-    void  predict()                      { ai::predict<N>(*this, Sigma_, state_, prior_mean_); }
-    // Age the belief with NO measurement: Σ ← FΣFᵀ + Q·(dt/dt_nominal), mean held. The fitter calls this
-    // when a door's mask stream is stale/dead so Σ grows on the agent's clock instead of freezing.
+    void  predict()
+    {
+        ai::predict<N>(*this, Sigma_, state_, prior_mean_);
+        steps_since_update_ += pending_steps();
+        pending_k_ = std::numeric_limits<float>::quiet_NaN();
+    }
+    // Announce the time since the belief's last predict (s; < 0 or NaN = unknown ⇒ one period).
+    void  elapse(float dt_s)
+    {
+        pending_k_ = (dt_s >= 0.0f and params_.predict_period_s > 0.0f) ? dt_s / params_.predict_period_s
+                                                                         : std::numeric_limits<float>::quiet_NaN();
+    }
+    // Age the belief with NO measurement: Σ ← Σ + k·Q, k = dt / T₀, mean held. T₀ = dt_nominal_s when > 0, else the belief's
+    // predict_period_s. With the inferred Q a door that was tracked keeps what it earned (test_door_volatility (a)).
     void  inflate_for_age(float dt_s, float dt_nominal_s)
-    { ai::inflate_for_age<N>(*this, Sigma_, state_, prior_mean_, dt_s, dt_nominal_s); }
+    {
+        const float T0 = dt_nominal_s > 1e-6f ? dt_nominal_s : params_.predict_period_s;
+        pending_k_ = (dt_s >= 0.0f and T0 > 0.0f) ? dt_s / T0 : std::numeric_limits<float>::quiet_NaN();
+        predict();
+    }
+    // ── The inferred volatility (DU1) ──
+    rc::ai::volatility::Hyperprior<N> hyperprior() const;
+    Eigen::Matrix<float, N, 1> process_noise_step() const    // Q per predict period: e^ω (q₀ before the first update learns)
+    { return vol_.q(hyperprior()).template cast<float>(); }
+    Eigen::Matrix<float, N, 1> process_noise_prior() const   // the class q₀ = r·T₀·M
+    { return hyperprior().q0().template cast<float>(); }
+    Eigen::Matrix<double, N, 1> log_volatility() const { return vol_.log_q(hyperprior()); }
+    double last_jump_p() const { return vol_.last_p; }        // P(moved | data) of the last update the volatility learned from
+    double last_jump_log_bf() const { return vol_.last_log_bf; }
     // The Fisher information on [s, w, h] that observing `pts` would add, with d MARGINALISED: the Schur complement of the
     // 4×4 information, d regularised by its own current posterior (Σ_dd). Not the raw top-left block — that books, as
     // information on [s, w, h], every lever the view shares with d, which it cannot tell from d (the NBV would overrate
@@ -853,6 +943,27 @@ public:
     static bool self_test();
 
 private:
+    float update_core(const DoorFrame& frame)
+    {
+        note_model_error(frame);   // Task E: BEFORE the fit moves the mean — the disagreement is with what the belief believed
+        return ai::update<N>(*this, state_, Sigma_, prior_mean_, frame);
+    }
+    float pending_steps() const { return std::isfinite(pending_k_) ? std::max(0.0f, pending_k_) : 1.0f; }
+    // After a measured update that predicted from (x0, Sp): count its interval, and let the volatility learn from the update's
+    // data factor — except on the FIRST update, whose correction of the seed is the prior being corrected, not motion (the
+    // engine's had_posterior rule).
+    void finish_update(const Eigen::Matrix<float, N, 1>& x0, const Eigen::Matrix<float, N, N>& Sp);
+    // The same for a measurement with NO predict of its own (fuse_slide, fuse_along_wall): its interval is what the predicts since
+    // the last measurement integrated (0 right after the cycle's mask update: no new move candidate, its data still count).
+    // (L, eta): the measurement's data as a Gaussian factor on θ − x0 (volatility.h). A Kalman/PDA fuse hands it explicitly: its
+    // Σ can GROW (the PDA spread term), so the factor is not recoverable from prior and posterior.
+    void finish_measurement(const Eigen::Matrix<float, N, 1>& x0, const Eigen::Matrix<float, N, N>& P0,
+                            const Eigen::Matrix4d& L, const Eigen::Vector4d& eta);
+    rc::ai::volatility::State<N> vol_;
+    rc::ai::volatility::Window<N> vol_window_;   // the recent updates a move may have started in (volatility.h)
+    double steps_since_update_ = 0.0;   // predict periods since the last update the volatility learned from
+    float  pending_k_ = std::numeric_limits<float>::quiet_NaN();   // periods the next predict integrates (NaN = unknown ⇒ 1)
+    bool   had_posterior_ = false;
     // Unnormalized mixture terms [panel, clutter] at p (likelihood×prior). Shared by responsibilities()
     // (normalizes) and association_nll() (sums).
     std::array<float, 3> mixture_unnorm(const Eigen::Vector3f& p, const DoorBeliefState& s, float R) const;

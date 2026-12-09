@@ -136,7 +136,16 @@ struct ViewBearings { double a = 0.0, b = 0.0; };
 // The viewpoints this door has been seen from. Each keeps the summed contaminated evidence its frames gave the two static
 // binaries; the current one is the one the sensor is within kViewpointRad of (the one it was in, else any earlier one —
 // a revisit re-uses its λ — else a new one). `epoch` counts changes of the current viewpoint (the φ filter's epochs).
-struct ViewRecord { ViewBearings at; double lam_hinge = 0.0, lam_swing = 0.0; };
+struct ViewRecord
+{
+    ViewBearings at;
+    double lam_hinge = 0.0, lam_swing = 0.0;
+    // DS1: the squared across-wall SEPARATION of the two swing hypotheses' leaves at this viewpoint's frames (m², their mean):
+    // Δ² = (4/3) w² E[sin² φ] — the RMS over the leaf's width of the gap between the leaf swung +1 and swung −1 at the same φ.
+    double sep2_sum = 0.0;
+    int    sep2_n = 0;
+    [[nodiscard]] double sep2() const { return sep2_n > 0 ? sep2_sum / double(sep2_n) : 0.0; }
+};
 struct ViewpointLedger
 {
     std::vector<ViewRecord> views;
@@ -156,6 +165,41 @@ struct ViewpointLedger
         return true;
     }
 };
+
+// ─── DS1 (b): THE VIEWS SHARE ONE GEOMETRY — the common mode, marginalised (Woodbury) ──────────────────────────────────────
+// Σ_v g(λ_v) treats viewpoints as independent once each is bounded by its own aliasing ε_v. They are not: every view of one door
+// compares the two swing hypotheses through the SAME leaf-plane depth and the SAME wall registration (the field's leaf_depth_sd
+// and wall_depth_sd nuisances — re-marginalised, and their prior re-charged, independently in every frame). tour1w_p2 door_21: 42
+// approach views of an ajar / near-shut leaf pooled 26.9 nats of correct memory down to -0.2, ~2.8 nats a view (each at its ε_v
+// bound); the replay of pf2diag_01 shows the mechanism on a SHUT DOOR_0 seen from room_1 (φ̂ ≈ 6°, the sweep registered 0.10 m off
+// the polygon line): every frame +0.5..+3.8 nats for the wrong swing, -13.8 nats over 5 viewpoints — the swings at 6° differ by
+// a few cm of leaf, the size of the depth the frames share.
+// The model: view v's evidence is a measurement z_v of the leaf's across-wall placement with precision a_v; the hypotheses put it
+// at ±Δ_v/2 (Δ_v = the swing separation at that view's φ, ViewRecord::sep2), so g_v = Δ_v a_v z_v; ALL views share one offset b ~
+// N(0, σ_c²) (σ_c² = leaf_depth_sd² + wall_depth_sd²). Marginalising b (Woodbury on diag(1/a) + σ_c² 11ᵀ):
+//     L = Σ_v g_v − σ_c² (Σ_v a_v Δ_v)(Σ_v a_v z_v) / (1 + σ_c² Σ_v a_v),   a_v Δ_v = 2|g_v|/Δ_v,  a_v z_v = g_v/Δ_v,
+// with each view's precision read from its own evidence (its information 2|g_v|, a_v = 2|g_v|/Δ_v²). One Δ for all: L = S/(1 + 2σ_c²|S|/Δ²),
+// i.e. the views of one geometry can never say more than ~Δ²/(2σ_c²) nats however many there are: a leaf whose two swings differ by
+// less than the shared geometric uncertainty (near-shut) gives nothing; a wide-open one (Δ ≫ σ_c) is decisive. σ_c → 0 (the
+// geometry pinned) ⇒ L = Σ_v g_v, the independent pool. A view with Δ_v² = 0 (φ = 0 exactly) has no swing to see: skipped (its own
+// limit is exactly 0; the guard is numerical, a division by zero, not a model level).
+[[nodiscard]] inline double common_mode_pool(const std::vector<ViewRecord>& views, double ViewRecord::*lam, double eps_v, double var_c)
+{
+    double sum = 0.0, A = 0.0, B = 0.0, C = 0.0;
+    for (const auto& v : views)
+    {
+        const double g = viewpoint_llr(v.*lam, eps_v);
+        if (var_c <= 0.0) { sum += g; continue; }
+        const double d2 = v.sep2();
+        if (not (d2 > 1e-12) or g == 0.0) continue;
+        const double d = std::sqrt(d2);
+        sum += g;
+        A += 2.0 * std::abs(g) / d;
+        B += g / d;
+        C += 2.0 * std::abs(g) / d2;
+    }
+    return var_c > 0.0 ? sum - var_c * A * B / (1.0 + var_c * C) : sum;
+}
 
 // ─── a STATIC binary (hinge jamb, swing side): log-odds = carried prior + Σ_v g(λ_v) ─────────────────────────────────────
 // ★ Task 11 (recog_proto1, 2026-10-29): THE EVIDENCE LIVES IN AN ABSOLUTE FRAME. prior, sum_g and every viewpoint's λ are
@@ -186,6 +230,22 @@ struct StaticBinaryEvidence
         if (published_side != 0.0f and held * side == published * published_side) { published = held; published_side = side; return; }
         prior = double(held) * double(side); sum_g = 0.0; published = held; published_side = side;
         for (auto& v : L.views) v.*lam = 0.0;
+    }
+    // ★ DS1 (b): the pooled live evidence re-computed over every viewpoint under the views' common mode (common_mode_pool);
+    // var_c = 0 ⇒ the independent Σ g, as add() keeps it. Re-publishes relative to `side`.
+    void repool(const ViewpointLedger& L, double ViewRecord::*lam, double eps_v, double var_c, float side)
+    {
+        sum_g = common_mode_pool(L.views, lam, eps_v, var_c);
+        published = relative(side);
+        published_side = side;
+    }
+    // ★ DS1: a memory statement REPLACES the carried term (door_leaf_memory.h supersede_memory_term): the per-viewpoint evidence
+    // gathered since stays, and the value handed out is re-published relative to `side` so the next sync reads a relabelling.
+    void replace_prior(double prior_abs, float side)
+    {
+        prior = prior_abs;
+        published = relative(side);
+        published_side = side;
     }
     // One frame's binary evidence δ, relative to `side` (the side believed when the frame was scored), at the ledger's
     // current view. Returns the log-odds relative to `side`.
@@ -362,6 +422,7 @@ struct LeafChannel
 {
     ViewpointLedger views;
     StaticBinaryEvidence hinge, swing;
+    bool swing_common_mode = false;   // DS1: the swing's pooled sum is the common-mode pool (re-pooled every frame while it is)
     std::array<PhiHmm, 4> phi;
     double move_a = kLeafMoveHyperShape, move_b = kLeafMoveHyperTimeS;   // the move hazard's Gamma posterior
     float out_mean = std::numeric_limits<float>::quiet_NaN(), out_sigma = std::numeric_limits<float>::quiet_NaN();
@@ -383,6 +444,13 @@ struct LeafChannelInput
     int   nstep = 25;
     float view_rad = 0.0873f;                            // kViewpointRad: the φ grid's step
     float swing_rate = 2.0f;                             // r (rad/s): how fast a pushed leaf can swing (the provider's rate)
+    // DS1 (b): the variance (m²) of the across-wall geometry EVERY view of this door shares — the leaf plane's depth and the wall's
+    // registration (DoorFit: leaf_depth_sd² + wall_depth_sd², the field's own two nuisances). 0 = views independent (as before).
+    double common_var = 0.0;
+    // DS1 (c): the share of this frame's field swing evidence the walls let the sensor see — 1 − (leaf hidden under swing +1) ×
+    // (leaf hidden under swing −1) (leaf_wall_occlusion): when the walls hide the hypothesised leaf under BOTH swings no ray can
+    // reach either and their likelihood ratio is 1; a return the field credits to one of them is structure it does not model.
+    double swing_visibility = 1.0;
     double eps = kLeafFrameOutlierRate, eps_v = kLeafViewOutlierRate;
     double eps_v_phi = kLeafViewOutlierRate;
 };
@@ -393,6 +461,12 @@ struct LeafChannelResult
     bool new_view = false, hinge_flipped = false, swing_flipped = false;
     double pi_move = 0.0;       // the predict step's move probability (diagnostic)
     double frame_hinge = 0.0, frame_swing = 0.0;   // this frame's raw binary evidence δ (diagnostic)
+    // DS1 per-view swing diagnostic: the frame's swing δ split by source (the LiDAR field's, the passage anchor's), and the
+    // current viewpoint's pooled λ and its bounded contribution g(λ) before and after this frame (absolute "+" frame).
+    double frame_swing_field = 0.0, frame_swing_anchor = 0.0;
+    double frame_sep2 = 0.0;    // DS1 (b): this frame's swing separation Δ² (m²) under the predicted φ mixture
+    int    view = -1;
+    double view_lam_before = 0.0, view_lam_after = 0.0, view_g_before = 0.0, view_g_after = 0.0;
     double p_ok = 1.0;          // P(this viewpoint is not aliased) (diagnostic)
     double p_moving = 0.0;      // P(the leaf is being pushed now) (diagnostic)
     float prior_mean = 0.0f, prior_sigma = 0.0f;   // the PREDICTED belief's moments (the trace's prior columns)
@@ -528,6 +602,15 @@ inline LeafChannelResult leaf_channel_step(LeafChannel& ch, rc::DoorBelief& b, f
         }
         res.prior_mean = float(m);
         res.prior_sigma = float(std::sqrt(std::max(0.0, m2 - m * m)));
+        // DS1 (b): the two swings' leaf separation under the same predicted φ: Δ² = (4/3) w² E[sin² φ]
+        double es2 = 0.0;
+        for (std::size_t k = 0; k < NN; ++k)
+        {
+            const double phi = in.phi_min + (in.phi_max - in.phi_min) * double(k) / double(N - 1), sp = std::sin(phi);
+            es2 += std::exp(mix[k] - z) * sp * sp;
+        }
+        const double w = double(b.aperture().w);
+        res.frame_sep2 = (4.0 / 3.0) * w * w * es2;
     }
 
     // ── the four leaf hypotheses: this frame's evidence for each, under each one's own predicted φ ─────────────────────
@@ -597,6 +680,9 @@ inline LeafChannelResult leaf_channel_step(LeafChannel& ch, rc::DoorBelief& b, f
             res.frame_loglik.emplace_back(in.bb[k].first, std::isfinite(mix) ? float(mix) : -std::numeric_limits<float>::infinity());
         }
     }
+    res.frame_swing *= std::clamp(in.swing_visibility, 0.0, 1.0);   // DS1 (c); clamp = the domain of a share
+    res.frame_swing_field = res.frame_swing;
+    res.frame_swing_anchor = in.anchor_swing_delta;
     res.frame_swing += in.anchor_swing_delta;
 
     // ── each scored hypothesis's φ filter takes the frame, contaminated ─────────────────────────────────────────────
@@ -635,8 +721,32 @@ inline LeafChannelResult leaf_channel_step(LeafChannel& ch, rc::DoorBelief& b, f
     // ── the static binaries: contaminated, pooled per viewpoint; the geometry hangs from the MAP leaf ───────────────────
     // This frame's δ are relative to the side believed when it was scored (bh, bsw); the ledger turns them absolute.
     hinge_llr = ch.hinge.add(res.frame_hinge, hinge_sign(bh), ch.views, &ViewRecord::lam_hinge, in.eps, in.eps_v);
+    res.view = ch.views.current;
+    if (res.view >= 0)
+    {
+        res.view_lam_before = ch.views.views[std::size_t(res.view)].lam_swing;
+        res.view_g_before = viewpoint_llr(res.view_lam_before, in.eps_v);
+    }
     swing_llr = ch.swing.add(res.frame_swing, swing_sign(bsw), ch.views, &ViewRecord::lam_swing, in.eps, in.eps_v);
+    // DS1 (b): this frame's swing separation joins its viewpoint's, and the views are pooled under their common geometry
+    if (ch.views.current >= 0 and res.frame_swing != 0.0 and std::isfinite(res.frame_swing))
+    {
+        auto& vr = ch.views.views[std::size_t(ch.views.current)];
+        vr.sep2_sum += res.frame_sep2;
+        ++vr.sep2_n;
+    }
+    if (in.common_var > 0.0 or ch.swing_common_mode)
+    {
+        ch.swing.repool(ch.views, &ViewRecord::lam_swing, in.eps_v, in.common_var, swing_sign(bsw));
+        swing_llr = ch.swing.relative(swing_sign(bsw));
+        ch.swing_common_mode = in.common_var > 0.0;
+    }
     res.hinge_flipped = adopt_map_hinge(b, hinge_llr);
+    if (res.view >= 0)
+    {
+        res.view_lam_after = ch.views.views[std::size_t(res.view)].lam_swing;
+        res.view_g_after = viewpoint_llr(res.view_lam_after, in.eps_v);
+    }
     res.swing_flipped = adopt_map_swing(b, swing_llr);
     // the MAP flip negated the published number with the side: a relabelling, the ledger stands
     ch.hinge.sync(hinge_llr, hinge_sign(b.params().leaf.hinge), ch.views, &ViewRecord::lam_hinge);
@@ -697,6 +807,47 @@ inline LeafChannelResult leaf_channel_step(LeafChannel& ch, rc::DoorBelief& b, f
     ch.out_mean = phi_est;
     ch.out_sigma = phi_sigma;
     return res;
+}
+
+// ─── DS1 diagnostic: how much of a hypothesised leaf the walls hide from the sensor ─────────────────────────────────────
+// The fraction of the leaf (hinge, swing, φ: points along its width at the leaf plane) whose line of sight from `sensor` crosses
+// SOLID wall: the door's own wall line outside the opening (within [seg_lo, seg_hi] along wall_u from wall_O when finite — the
+// polygon edge the doorway is cut in — else the whole line), or one of the room walls. 0 = the leaf is in plain view, 1 = only
+// the opening could show it. Geometry only (no ray model, no gate); used by the per-view swing log.
+[[nodiscard]] inline double leaf_wall_occlusion(const Aperture& ap, const LeafState& leaf, const Eigen::Vector2f& sensor,
+                                                std::span<const std::array<Eigen::Vector2f, 2>> room_walls,
+                                                float seg_lo = -std::numeric_limits<float>::infinity(),
+                                                float seg_hi = std::numeric_limits<float>::infinity(), int k = 9)
+{
+    const LeafPose L = leaf_pose(ap, leaf);
+    const Eigen::Vector2f n = ap.across_u(), u = ap.wall_u;
+    const float lo = std::isfinite(seg_lo) ? seg_lo : -std::numeric_limits<float>::infinity();
+    const float hi = std::isfinite(seg_hi) ? seg_hi : std::numeric_limits<float>::infinity();
+    const auto crosses = [](const Eigen::Vector2f& p, const Eigen::Vector2f& q, const Eigen::Vector2f& a, const Eigen::Vector2f& b) {
+        const auto cr = [](const Eigen::Vector2f& x, const Eigen::Vector2f& y) { return x.x() * y.y() - x.y() * y.x(); };
+        const Eigen::Vector2f r = q - p, sd = b - a;
+        const float den = cr(r, sd);
+        if (std::abs(den) < 1e-9f) return false;
+        const float t = cr(a - p, sd) / den, v = cr(a - p, r) / den;
+        return t > 1e-4f and t < 1.0f - 1e-4f and v >= 0.0f and v <= 1.0f;
+    };
+    int hidden = 0;
+    for (int i = 1; i <= k; ++i)
+    {
+        const Eigen::Vector2f p = L.hinge_xy + (2.0f * L.half_w) * (float(i) / float(k)) * L.ex;
+        bool h = false;
+        const float ds = n.dot(sensor - ap.wall_O), dp = n.dot(p - ap.wall_O);
+        if (ds * dp < 0.0f)
+        {
+            const float t = ds / (ds - dp);
+            const float along = u.dot(sensor + t * (p - sensor) - ap.wall_O);
+            h = (along < ap.s or along > ap.s + ap.w) and along >= lo and along <= hi;
+        }
+        for (const auto& w : room_walls)
+            if (not h and crosses(sensor, p, w[0], w[1])) h = true;
+        hidden += h ? 1 : 0;
+    }
+    return double(hidden) / double(k);
 }
 
 }  // namespace rc::door

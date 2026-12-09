@@ -5,6 +5,7 @@
 #include "door_config.h"
 #include "door_config_retired.h"  // keys the existence model retired: rejected if present
 #include "door_config_fields.h"   // read_door_config_fields — every key, shared with tools/door_replay
+#include "door_permanence.h"      // DU1: [prior.permanence] → the inferred-Q hyperprior (shared with tools/door_replay)
 
 #include "../../common/config_report/config_read.h"   // rc::cfg::Reader (SHARED)
 
@@ -55,6 +56,20 @@ DoorConfig load_door_config(const ConfigLoader& cfg)
     read_door_config_fields(out, getf, geti, gets, getb);
 
     std::print("door_concept: configuration loaded.\n");
+    // DU1: the volatility's hyperprior. A malformed block refuses the start (permanence.h names the fault).
+    try { rc::door::apply_door_permanence(out, kManifestPath); }
+    catch (const std::exception& e)
+    {
+        std::print(stderr, "door_concept: config REJECTED — {}\n", e.what());
+        std::exit(EXIT_FAILURE);
+    }
+    // DU1: the volatility's predict period has no "off" value (the old AI2AgeNominalDtS = 0 meant freeze-on-stale).
+    if (not (out.volatility_period_s > 0.0f) or not std::isfinite(out.volatility_period_s))
+    {
+        std::print(stderr, "door_concept: config REJECTED — DoorModel.VolatilityPeriodS = {} must be > 0 s (DU1: an unseen door always "
+                           "ages on the inferred volatility; there is no freeze switch)\n", out.volatility_period_s);
+        std::exit(EXIT_FAILURE);
+    }
     // ── THE DECLARED VERTICAL SPAN, ADOPTED (shared: rc::manifest::adopt_span) ─────────────────────
     // The manifest states the anchoring ONCE, as a fact about the object, and the span is derived from it —
     // instead of every site that needs a z-band restating the same assumption in its own arithmetic. That

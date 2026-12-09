@@ -2946,6 +2946,21 @@ std::optional<ControllerSession::PerceivedDoor> ControllerSession::perceived_doo
     return PerceivedDoor{.axis = {g.centre, -g.normal.normalized()}, .gap = g, .anchor_id = a->anchor_id, .name = a->name};
 }
 
+std::function<bool(const Eigen::Vector2f &)> ControllerSession::policy_free_fn() const
+{
+    rc::RobotFootprint bare = approach_body_;
+    bare.set_safety_margin(0.f);
+    const float r_ins = bare.inscribed_radius();
+    const float cell = grid_planner_.cell_size();
+    const Eigen::Vector2f lo = grid_planner_.grid_origin() - 0.5f * Eigen::Vector2f::Constant(cell);
+    const rc::policy::PlannerExtent ext{lo, lo + cell * Eigen::Vector2f(float(grid_planner_.width()), float(grid_planner_.height()))};
+    return [this, ext, r_ins, cell](const Eigen::Vector2f &p)
+    {
+        const float d = rc::policy::extended_distance(ext, p, [this](const Eigen::Vector2f &q) { return grid_planner_.distance_at(q); });
+        return rc::policy::field_free_from_distance(d, cell, r_ins);
+    };
+}
+
 bool ControllerSession::build_door_route(const ControllerRobotPose &robot_pose, std::uint64_t now_ms, float tol_xy)
 {
     const auto &leg = *door_route_leg_;
@@ -2972,10 +2987,30 @@ bool ControllerSession::build_door_route(const ControllerRobotPose &robot_pose, 
             if (const auto w = graph_->get_attrib_by_name<width_m_att>(dn.value()); w.has_value() and w.value() > 0.f)
                 prm.opening_half_m = 0.5f * w.value();
     // ★The hole the robot PERCEIVES (its interaction anchor) is the axis when there is one (door_route.h).
+    prm.standpoint_live = graph_ != nullptr and graph_->get_node("aff_" + leg.door + "_approach").has_value();   // CD1: door_route.h
+    // ★ C1 (bedpilot4_P01): a SHUT door's approach is done where door_concept's approach contract holds (door_route.h in_reach)
+    // (the contract's own level, `pre:door_reach_prob` on aff_<door>_approach, read once for this leg; door_concept's verdict and its
+    //  published band read now — door_reach_reading.h)
+    if (graph_ != nullptr)
+    {
+        const auto rd = shut_approach_.at_build(*graph_, leg.key, leg.door, leg.through);
+        prm.robot_in_reach = rd.in_reach;
+        prm.band = rd.band;
+        if (not leg.through)
+            std::println("[door-route] {}: shut-door approach — contract level {}, door_concept's verdict {}, band {}", leg.door,
+                         shut_approach_.level().has_value() ? std::format("{:.2f}", *shut_approach_.level()) : std::string("none"),
+                         rd.in_reach.has_value() ? (*rd.in_reach ? "in reach" : "out of reach") : "none",
+                         rd.band.has_value() ? std::format("[{:.2f}, {:.2f}] m", rd.band->first, rd.band->second)
+                                             : std::string("not published (CD1's standpoint rule)"));
+    }
     const auto seen = perceived_door(leg.door, robot_pose);
     door_route_anchor_id_ = seen.has_value() ? seen->anchor_id : 0;
+    // ★ C1: a shut door's vantage must also be free in the local policy's own field, which drives it (P01: the vantage passed
+    //   pose_free while the policy's field read `free 0 field inf` there, and the route died at its last point)
+    const auto policy_free = leg.through ? std::function<bool(const Eigen::Vector2f &)>{} : policy_free_fn();
     auto plan = rc::door_route::plan(appr, cross, passage_door_centre_, robot_pose.pos, leg.through, prm,
-                                     [this](const Eigen::Vector2f &p, float h) { return grid_planner_.pose_free(p, h); },
+                                     [this, &policy_free](const Eigen::Vector2f &p, float h)
+                                     { return grid_planner_.pose_free(p, h) and (not policy_free or policy_free(p)); },
                                      seen.has_value() ? std::optional<rc::door_route::Axis>(seen->axis) : std::nullopt);
     // ★ CHAINED END (chained_action.h): the route's post is the chosen standoff, never past door_concept's published cross target
     //   (the far room is not in this grid); the servo's drive-in goes on to the chosen standoff (cross_standoff_m).
@@ -2993,6 +3028,15 @@ bool ControllerSession::build_door_route(const ControllerRobotPose &robot_pose, 
         std::println("[door-route] {}: cannot place the route: {}", leg.door, plan.why);
         door_passage_.note_route(leg.key, rc::DoorPassage::RouteReport::Failed, plan.why);
         return false;
+    }
+    if (plan.in_reach)
+    {
+        // C1: door_concept already rates the robot in the door's reach (its approach contract holds here) — nothing to drive; the
+        // passage goes on to `open`, whose orient turn does the facing (P02/P04 passed this way)
+        std::println("[door-route] {}: door_concept rates the robot in reach ({:.2f} m from the door) — the approach is done, no drive",
+                     leg.door, plan.has_axis ? plan.s_pre : -1.f);
+        door_passage_.note_route(leg.key, rc::DoorPassage::RouteReport::Arrived);
+        return true;
     }
     if (plan.waypoints.empty() and plan.pre_omitted)
     {
@@ -3154,6 +3198,21 @@ bool ControllerSession::drive_door_route(const ControllerPlanningStep &step, rc:
 {
     const auto &leg = *door_route_leg_;
     const std::uint64_t now = time_source();
+    // ★ C1: a SHUT door's approach ends where door_concept's approach contract first holds, not at the route's last point: the drive
+    //   from the robot toward the vantage stops at the band's nearest pose (door_route.h shut_approach_done). Reported as the route's
+    //   arrival, exactly as a build that found the robot already in reach.
+    if (graph_ != nullptr
+        and shut_approach_.done_this_cycle(*graph_, leg.key, leg.door, leg.through, door_route_active_ and door_route_key_ == leg.key))
+    {
+        std::println("[door-route] {}: door_concept rates the robot in reach on the way to the vantage — the approach is done here",
+                     leg.door);
+        door_route_active_ = false;
+        door_route_installed_ = false;
+        door_passage_.note_route(leg.key, rc::DoorPassage::RouteReport::Arrived);
+        path_controller.stop();
+        motion_commander.stop_robot();
+        return false;
+    }
     update_chain_end(step);
     door_face_yaw_.reset();
     door_reaim_goal_.reset();   // door-passable spec step 2: set afresh each cycle, only while the re-aim applies
@@ -3231,6 +3290,23 @@ bool ControllerSession::drive_door_route(const ControllerPlanningStep &step, rc:
     // standpoint is all there is, as a distance.
     const bool leg_has_route = door_route_key_ == leg.key and door_route_vantage_.has_value();
     const Eigen::Vector2f vantage = leg_has_route ? *door_route_vantage_ : leg.approach;
+    // ★ CD1: the route's progress is a latch; the body must also still BE there (vantage_held). A body that left the vantage after
+    //   arriving (the cross handed back, the passage repositioned, a push) goes back to the route's vantage goal and drives to it
+    //   again, instead of "at the vantage" for ever with nothing driving (bedpilot2_P03: 8m31s).
+    if (leg_has_route and door_route_active_ and door_route_leg_->through and not door_passage_.servo() and passage_door_centre_.has_value())
+    {
+        // the pose the policy judges Arrived on (tracker_pose_), the same goal_threshold as the arrival: see vantage_rewind_index
+        const ControllerRobotPose &cp = tracker_pose_.has_value() ? *tracker_pose_ : step.robot_pose;
+        const bool held = rc::vantage_held(cp.pos, *passage_door_centre_, vantage, path_controller.goal_threshold());
+        const int idx = rc::vantage_rewind_index(door_route_goal_index_, door_route_vantage_goals_, door_route_no_vantage_, held);
+        if (idx != door_route_goal_index_)
+        {
+            door_route_goal_index_ = idx;
+            door_face_turning_key_.clear();
+            std::println("[door-route] {}: the body left the vantage it had reached ({:.2f} m from the door, the vantage {:.2f} m) — driving back to it",
+                         leg.door, (cp.pos - *passage_door_centre_).norm(), (vantage - *passage_door_centre_).norm());
+        }
+    }
     const bool at_vantage = leg_has_route
                             ? rc::route_reached_vantage(door_route_goal_index_, door_route_vantage_goals_, door_route_no_vantage_)
                             : (not passage_door_centre_.has_value()

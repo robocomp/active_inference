@@ -45,6 +45,7 @@
 
 #include <genericworker.h>
 #include <fps/fps.h>
+#include "cycle_cost.h"
 #include <Eigen/Dense>
 #include <unordered_set>
 
@@ -63,6 +64,9 @@
 #include "door_model.h"
 #include "door_provider_faces.h"   // rc::door::ProviderFaces: one physical door, one leaf (warm34)
 #include "door_identity_table.h"   // rc::door::IdentityRow + plan_restore (etc/door_identities.csv)
+#include "door_passage_proof.h"    // DR1: rc::door::apply_passage_proofs
+#include "door_face_names.h"       // DN1: the name a door face asks for (memory's name of it)
+#include "door_restore_facts.h"   // DR3 F2: rc::door::live_door_facts
 #include "door_memory_rooms.h"   // rc::door::memrooms — rates + door-count prior from LTSM remembered rooms (one-model)
 #include "door_look.h"             // rc::door::look — the look-at-a-remembered-door affordance
 #include "door_anchor_open.h"       // rc::door::AnchorLostMode (Task D-B: the passage anchor's per-cycle lost check)
@@ -257,6 +261,8 @@ private:
     [[nodiscard]] bool awaiting_room_notes() const
     { return recalled_room_id_ != 0 and recalled_room_id_ == room_node_id_ and notes_read_room_ != room_node_id_; }
     std::uint64_t notes_read_room_ = 0;   ///< the recalled room whose notes a restore pass has read (or that has none coming)
+    std::uint64_t notes_topo_wait_room_ = 0;   ///< DR1: the room whose notes wait for ltsm_topology (logged once)
+    std::unordered_set<std::string> restore_unmatched_logged_;   ///< DR1: "room/face" of a crossed passage no note matched (logged once)
     void step_door_memory();                                           // adopt once, then publish on change
     void note_identity(const std::string& name, const Eigen::Vector2f& ap, float width_m = 0.0f);   // upsert by PLACE, then save
     // note_identity with the full row (pose, existence, leaf); `weight` = P(the writer is this hole's door), its P(exists)
@@ -422,7 +428,8 @@ private:
     [[nodiscard]] bool room_has_remembered_passage(const std::string& room) const;   // ltsm_topology lists a passage of it
     void step_restore_from_notes();
     std::unordered_set<std::string> restore_failed_logged_;   ///< rows whose recreation failed (logged once, retried every cycle)
-    std::vector<std::string> restore_rows(std::uint64_t new_room, std::span<const rc::door::IdentityRow> rows);
+    std::vector<std::string> restore_rows(std::uint64_t new_room, std::span<const rc::door::IdentityRow> rows,
+                                          const rc::topo::Topology* topo);
 
     // ── ENTRY MIRRORS: the door a PROTO-ROOM was entered through ───────────────────────────────────
     // room_concept births a proto-room (a `room` with a `proto` self-edge) when the robot crosses a door into
@@ -467,6 +474,7 @@ private:
         float width = 0.f, depth = 0.f, height = 0.f;
         std::optional<float> open_prob, phi_rad;
         std::string name;
+        std::string room;   // DN1: the room this face belongs to (door_memo_ only), with `name` the key of memory's passage
     };
     // Every fitted door's memo, refreshed each cycle; a door deleted with its room moves to lost_doors_ until the
     // next room switch, which recreates the one the robot just went through when nothing else carried it across.
@@ -491,6 +499,14 @@ private:
     void withdraw_carried_crossing();        ///< the crossing did not happen: the door goes, the source place is refuted
     void install_carried_door(std::uint64_t new_room, std::uint64_t adopt_mirror, const std::optional<EntryMirror>& adopted_from);
     void step_entry_mirrors();
+    // ── DN1: a door face keeps the name memory holds for it (door_face_names.h) ──
+    struct PendingFaceName { std::string name, room; };
+    std::unordered_map<std::uint64_t /*door node*/, PendingFaceName> pending_face_names_;   ///< faces waiting for a remembered name a live node wears
+    [[nodiscard]] std::optional<rc::topo::Topology> read_topology() const;                 ///< ltsm_topology decoded; nullopt if absent/malformed
+    [[nodiscard]] std::vector<std::string> live_door_names() const;                        ///< every live door_* node name
+    void note_face_name(std::uint64_t id, const rc::door::facename::NamePlan& plan, const std::string& room);
+    void step_face_names();                                                                ///< rename a waiting face once its name is free
+    bool rename_door(std::uint64_t id, const std::string& name);                           ///< rename in place (id kept) + what we key by name
 
     // ── THE INTERACTION ANCHOR: the passage door hung from the robot (specificworker_anchor.cpp) ──────────
     // While the controller executes this door's `approach` or `cross` (its `executing` edge, read through
@@ -762,6 +778,22 @@ private:
     // (rc::BearingHypothesisStager removed with bearing-birth — see common/peripheral_channel)
     uint64_t                                            room_node_id_ = 0;
     FPSCounter                                          fps_counter_;     // overall compute()-cycle rate
+    rc::door::CycleCost                                 cost_;            // where the cycle goes (printed on the FPS line)
+
+    // ★THE SCENE, READ ONCE PER CYCLE (PF2). The other objects' footprints and the camera model are properties of the
+    // graph at this cycle, not of the door asking: every door's epistemic hook and both look steps used to re-walk the
+    // graph for them (get_nodes_by_type copies + one RT walk per node, per door, per cycle). Lazily filled on first use,
+    // dropped at the top of compute() and again once the tracker slice has run (births and fits move the door nodes,
+    // which are themselves `object` nodes and so obstacles to the looks below).
+    struct CycleScene
+    {
+        bool obstacles_valid = false, sensor_valid = false;
+        std::vector<rc::nbv::IdentifiedObstacle> obstacles;   // self_id = 0: everything; per-door sets via obstacles_excluding()
+        rc::nbv::Sensor sensor;
+    } scene_;
+    const std::vector<rc::nbv::IdentifiedObstacle>& scene_obstacles();
+    const rc::nbv::Sensor& scene_sensor();
+    void invalidate_scene() { scene_.obstacles_valid = scene_.sensor_valid = false; }
 
 signals:
     void presenceReady();

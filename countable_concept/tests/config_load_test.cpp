@@ -47,7 +47,7 @@ int main()
         if (c) CHECK(c->concept_class == cls and c->vertical_extent_m <= 0.0f and (cls == std::string("toilet") ? near(c->ai2_prior_depth_std, 0.0453f) : c->ai2_prior_depth_std <= 0.0f));
         // K2b: every other class keeps the pre-K2b channels (the defaults)
         if (c) CHECK(c->look_attrs == "table" and not c->appearance_enabled and not c->thumbnails_enabled
-                     and not c->publish_exist_prob and c->approach_enabled and c->epistemic_offer_enabled and not c->changed_object_enabled and c->mesh_path.empty());
+                     and c->approach_enabled and c->epistemic_offer_enabled and not c->changed_object_enabled and c->mesh_path.empty());
     }
     if (const auto c = load("refrigerator", "etc/countable.toml"); c)
     {
@@ -189,6 +189,27 @@ int main()
         const std::string name(key, std::string_view(key).find(' '));
         std::printf("retired key %s: %s\n", name.c_str(), why.empty() ? "NOT refused" : why.c_str());
         CHECK(why.find(name) != std::string::npos and why.find("BB2") != std::string::npos);
+        std::filesystem::remove(tmp);
+    }
+    // XP1 (owner 2026-12-09): the obj_exist_prob switch is retired — every class states P(exists), always. A config that still sets
+    // it, either value, is refused naming the key (a `false` must not read as "this class states nothing"). The bed's own config.
+    for (const char* key : {"PublishExistProb = false", "PublishExistProb = true"})
+    {
+        std::filesystem::current_path(std::filesystem::path(REPO_DIR) / "bed_concept");
+        std::ifstream in("etc/config.toml");
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto at = text.find("[Concept]\n");
+        CHECK(at != std::string::npos);
+        text.insert(at + 10, std::string(key) + "\n");
+        const auto tmp = std::filesystem::temp_directory_path() / "xp1_retired_key_config.toml";
+        { std::ofstream out(tmp); out.imbue(std::locale::classic()); out << text; }
+        ConfigLoader cl;
+        cl.load(tmp.string());
+        std::string why;
+        try { (void) rc::load_countable_config(cl); }
+        catch (const std::exception& e) { why = e.what(); }
+        std::printf("retired key %s: %s\n", key, why.empty() ? "NOT refused" : why.c_str());
+        CHECK(why.find("Concept.PublishExistProb") != std::string::npos and why.find("XP1") != std::string::npos);
         std::filesystem::remove(tmp);
     }
     // WD3 fix round 3 (re-review 1, M6): a class MANIFEST that still declares [prior.attachment] parallel_precision is refused too,
