@@ -1,0 +1,115 @@
+# ub1_box.concept.toml — a TEST class for face_on_extent_test (UB1, 12-09). NOT a real concept: no agent, no graph type in use.
+# It is the staged potted_plant class card (tools/class_gen, potted-plant diagnosis DIAG-wh.md) with its solid reduced to ONE box,
+# so the camera-visibility likelihood (EC1 A, which needs exactly one solid box) can be on and the truth is exactly the model's
+# solid: whatever the test sees is the inference, not a shape mismatch. Wide c2v footprint prior 0.66 +- 0.29 m and a height prior
+# 1.0 +- 0.3 m, so the truth (H = mu + 1.5 sd = 1.45 m) is taller than the 1.0 m camera: a face-on view sees one face and no top.
+[concept]
+name = "ub1_box"
+graph_type = "object"
+subtype = "ub1_box"
+agent_id = 32
+
+[model]
+shape = "solid_box"
+support = "floor_anchored"
+state = ["cx", "cy", "H", "w", "h", "yaw"]
+symmetry = "c2v"
+opens = "none"
+
+[model.geometry]
+support = "floor_anchored"
+z_top_m = 1.0
+extent_m = 1.0
+from = "nominal"
+why = "UB1 fixture: copied from the staged potted_plant class card (12-09); a test class, not a real one"
+
+[prior.footprint]
+kind = "gaussian"
+dims = ["w", "h"]
+mean_m = 0.6604
+std_m = 0.28800892843303116
+depth_mean_m = 0.6604
+depth_std_m = 0.28800892843303116
+from = "nominal"
+why = "UB1 fixture: copied from the staged potted_plant class card (12-09); a test class, not a real one"
+
+[prior.height]
+kind = "gaussian"
+dims = ["H"]
+mean_m = 1.0
+std_m = 0.3
+band_top_m = 2.3728242670320494   # compute band at the CHOSEN 0.999 coverage level
+from = "nominal"
+why = "UB1 fixture: copied from the staged potted_plant class card (12-09); a test class, not a real one"
+
+[prior.depth_observability]
+kind = "conditional_precision"
+dim = "h"
+precision = 20000.0
+observed_band_m = 0.10
+from = "nominal"
+why = "UB1 fixture: copied from the staged potted_plant class card (12-09); a test class, not a real one"
+
+[prior.top]
+kind = "two_sided_anchor"
+dim = "H"
+precision = 10000.0
+margin_m = 0.02
+target = "observed_robust_top"
+from = "nominal"
+why = "UB1 fixture: copied from the staged potted_plant class card (12-09); a test class, not a real one"
+
+[prior.attachment]
+kind = "none"
+from = "nominal"
+why = "UB1 fixture: copied from the staged potted_plant class card (12-09); a test class, not a real one"
+
+[prior.alignment]
+kind = "room_axis"
+fold = 4
+std_deg = 3.0
+from = "nominal"
+why = "UB1 fixture: copied from the staged potted_plant class card (12-09); a test class, not a real one"
+source = "UB1 fixture (copied, not a claim about any real object)"
+
+[prior.permanence]
+from = "nominal"
+move_rate_per_day = 0.011
+move_scale_m = 0.5
+move_scale_rad = 0.5
+source = "UB1 fixture (copied, not a claim about any real object)"
+
+[prior.identity]
+kind = "shape_log_evidence_ratio"
+aspect_scale = 0.15
+size_scale = 0.12
+alt_size_scale = 0.50
+height_min_m = 0.3866410190620993
+height_soft_m = 0.3
+from = "nominal"
+why = "UB1 fixture: copied from the staged potted_plant class card (12-09); a test class, not a real one"
+
+[prior.class]
+kind = "label_reliability"
+p_label_true = 0.8
+from = "nominal"
+why = "UB1 fixture: copied from the staged potted_plant class card (12-09); a test class, not a real one"
+
+[prior.explaining_away]
+kind = "known_surface_mixture"
+source = "UB1 fixture (copied, not a claim about any real object)"
+weight = 0.25
+sigma_m = 0.05
+one_sided = true
+from = "nominal"
+why = "UB1 fixture: copied from the staged potted_plant class card (12-09); a test class, not a real one"
+
+[sensing]
+primary = "zed.masks:potted plant"
+secondary = ["lidar3d.helios", "zed.rgb"]
+peripheral = "ricoh.bearing"
+
+[shape]
+from = "nominal"
+solid = "box"
+symmetry = "c2v"

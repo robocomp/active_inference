@@ -14,6 +14,8 @@
 #include "../../common/config_report/config_read.h"   // rc::cfg::Reader (SHARED)
 
 #include <algorithm>
+#include <array>
+#include <utility>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
@@ -370,6 +372,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "residual model/surface std (m) added in quadrature (R floor)");
     out.footprint_residual     = getb("Model.FootprintResidual", false,
             "a1′+a2′: weighted 2-D footprint residual + shared depth-affine nuisance (replaces the moment channel; the real grazing-yaw fix). depth_bias/scale_std…");
+    out.camera_visibility      = getb("Model.CameraVisibility", false,
+            "TB1 r1: camera FREE SPACE — the ray from the camera to each camera point is empty; the length of it the solid occupies is a residual (needs the frame's camera origin)");
     out.quotient_chart         = getb("Model.QuotientChart", false,
             "C2v symmetry-quotient chart (PRECISION_AS_INFORMATION.md Stage 3): optimise the footprint in [s,a₁,a₂] so the 4 box representatives collapse to one…");
     out.depth_tilt_std         = getf("Model.DepthTiltStd", 0.020f,
@@ -625,6 +629,46 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     out.existence_verify_gain         = getf("Model.ExistenceVerifyGain", 5.0f,
             "epistemic gain (nats) a wants_verification bed gets, so the");
 
+    try
+    {   // TB1: the class size prior as a mixture over furniture types ([[prior.size_mixture]], common/concept_manifest/size_mixture.h).
+        // The engine enters the class prior as the Gaussian N(μ̄, Σ̄) of the AI2Prior* values and the model corrects it into the mixture
+        // on that first update, so those values ARE the mixture's own moments (else the correction would not cancel the Gaussian). Round 1
+        // (review Q5): they are DERIVED here, one source; a config that also sets one of the six keys is refused (two copies of one
+        // number). A component broader than the moments on a coordinate is allowed: the correction's GN curvature is PSD-projected
+        // (size_mixture_math.h), so the LM damping on diag W stays well posed.
+        const auto types = rc::manifest::load_size_mixture(manifest_path);
+        if (not types.empty())
+        {
+            out.size_mixture = rc::manifest::expand_swap(types, out.shape_symmetric);
+            const auto mo = rc::manifest::moments(out.size_mixture);
+            for (const char* k : {"Model.AI2PriorHeightM", "Model.AI2PriorHeightStd", "Model.AI2PriorFootprintM", "Model.AI2PriorFootprintStd",
+                                  "Model.AI2PriorDepthM", "Model.AI2PriorDepthStd"})
+                if (cfg.exists(k))
+                    throw std::runtime_error(std::format("{} declares [[prior.size_mixture]], so {} is its moment, derived — remove the key "
+                                                         "from the config", manifest_path, k));
+            out.ai2_prior_height_m = float(mo.mean[0]);    out.ai2_prior_height_std = float(mo.std[0]);
+            out.ai2_prior_footprint_m = float(mo.mean[1]); out.ai2_prior_footprint_std = float(mo.std[1]);
+            out.ai2_prior_depth_m = float(mo.mean[2]);     out.ai2_prior_depth_std = float(mo.std[2]);
+            std::string per_type;   // the weight each furniture TYPE gets (rows of one type split it)
+            std::vector<std::pair<std::string, double>> tw;
+            for (const auto& t : types)
+            {
+                auto it = std::ranges::find(tw, t.type, &std::pair<std::string, double>::first);
+                if (it == tw.end()) tw.emplace_back(t.type, double(t.weight)); else it->second += double(t.weight);
+            }
+            for (const auto& [n, w] : tw) per_type += std::format(" {} {:.3f}", n, w);
+            std::print("[manifest] {} size prior (derived AI2Prior* = the moments): {} row(s), type weights{}; ", out.concept_class,
+                       types.size(), per_type);
+            std::print("a mixture{} = {} component(s) over (H, w, h); moments H {:.3f} ± {:.3f}, "
+                       "w {:.3f} ± {:.3f}, h {:.3f} ± {:.3f}\n",
+                       out.shape_symmetric ? " × the w↔h swap" : "", out.size_mixture.size(), mo.mean[0], mo.std[0], mo.mean[1],
+                       mo.std[1], mo.mean[2], mo.std[2]);
+        }
+    }
+    catch (const std::exception& e)
+    {
+        throw CountableConfigError(std::format("{}: ★ {} — refusing to start\n", out.agent_name, e.what()));
+    }
     if (out.shape_symmetric)
         if (const std::string v = symmetric_config_violation(out); not v.empty())
             throw CountableConfigError(std::format("{}: ★ {} declares [shape] symmetry = \"c2v\" but {} — a term that is not invariant "

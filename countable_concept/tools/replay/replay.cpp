@@ -23,7 +23,7 @@
 //   dth_live            max |θ_replay − θ_live| (the live result the agent recorded; 0 ⇒ this engine reproduces the live run)
 //   dP_live             max relative |diag P_replay − diag P_live| over the joint P (θ and every latent)
 // Run: ./replay DUMP.bin [--from N] [--to N] [--allow-defaults] [--sig2-cam-measured] [--neighbour-size-std MANIFEST_DIR]
-//              [--standoff MANIFEST_DIR] [--permanence MANIFEST_DIR] [--parts MANIFEST_DIR]
+//              [--standoff MANIFEST_DIR] [--permanence MANIFEST_DIR] [--parts MANIFEST_DIR] [--size-mixture MANIFEST_DIR]
 //   (N = update index; rows outside are computed, not printed). --sig2-cam-measured re-stages every frame's camera latent
 //   marginal with today's rule (rc::persistent_latent_inputs: the measured ZED boundary std, F1.6) from the frame's yaw entry,
 //   so a dump recorded before that change replays with it; dth_live / dP_live then measure the change, not a stream defect.
@@ -44,6 +44,9 @@
 //   --parts DIR sets the seed's solid (K2a: params.shape_parts and params.solid_parts, common/ai_belief/parts_geometry.h) from the
 //   manifest of the dumped node's class in DIR ([[shape.part]] and [shape] solid), as a dump recorded before K2a lacks it (and ran
 //   the one-box solid). The dumped FRAMES are unchanged: what the live agent staged with its own θ trajectory (see the K2a report).
+//   --size-mixture DIR (TB1) sets the class size prior from the manifest's [[prior.size_mixture]] (swap-expanded for a symmetric
+//   class), the single-Gaussian prior keys (prior_height/footprint/depth m and std) to the mixture's MOMENTS (what the agent's loader
+//   requires of countable.toml), and depth_unobs_precision = 0 (TB1's unpinned depth), as a dump recorded before TB1 lacks all three.
 //   --seed-h-rule re-derives the seed's H with the birth rule (CountableBelief::seed_height, F1 round 6.2) from the dump's FIRST
 //   camera frame (the birth cloud itself is not recorded), at the recorded born pose.
 //   --f1-restage GAP re-stages every frame's rho_cam / rho_L with task-F1's rule (rc::ai::view: the viewpoints' SEPARATION from each
@@ -92,6 +95,7 @@
 #include "../../common/concept_manifest/wall_standoff.h"
 #include "../../common/concept_manifest/permanence.h"
 #include "../../common/concept_manifest/shape_parts.h"
+#include "../../common/concept_manifest/size_mixture.h"
 #include "countable_replay.h"
 #include "countable_containment.h"
 #include "countable_room_walls.h"
@@ -117,12 +121,13 @@ int main(int argc, char** argv)
 {
     if (argc < 2)
     {
-        std::fprintf(stderr, "usage: %s DUMP.bin [--from N] [--to N] [--allow-defaults] [--sig2-cam-measured] [--neighbour-size-std DIR] [--standoff DIR] [--placement DIR] [--rebirth FILE] [--permanence DIR] [--parts DIR] [--seed-h-rule] [--theta-cov] [--wall-geom] [--f1-restage GAP]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s DUMP.bin [--from N] [--to N] [--allow-defaults] [--sig2-cam-measured] [--neighbour-size-std DIR] [--standoff DIR] [--placement DIR] [--rebirth FILE] [--permanence DIR] [--parts DIR] [--size-mixture DIR] [--seed-h-rule] [--theta-cov] [--wall-geom] [--f1-restage GAP]\n", argv[0]);
         return 2;
     }
     long from = 0, to = std::numeric_limits<long>::max();
     bool allow_defaults = false, sig2_cam_measured = false;
-    std::string neighbour_manifests, standoff_manifests, permanence_manifests, parts_manifests, placement_manifests, rebirth_file;
+    std::string neighbour_manifests, standoff_manifests, permanence_manifests, parts_manifests, placement_manifests, rebirth_file,
+                size_mixture_manifests;
     bool seed_h_rule = false, theta_cov = false, wall_geom = false;
     bool f1_restage = false;
     bool restage_wall = false;   // WF1: re-stage each frame's wall by today's rule (COUNTERFACTUAL)
@@ -140,6 +145,7 @@ int main(int argc, char** argv)
         if (k == "--rebirth" and i + 1 < argc) { rebirth_file = argv[++i]; continue; }
         if (k == "--permanence" and i + 1 < argc) { permanence_manifests = argv[++i]; continue; }
         if (k == "--parts" and i + 1 < argc) { parts_manifests = argv[++i]; continue; }
+        if (k == "--size-mixture" and i + 1 < argc) { size_mixture_manifests = argv[++i]; continue; }
         if (k == "--seed-h-rule") { seed_h_rule = true; continue; }
         if (k == "--theta-cov") { theta_cov = true; continue; }
         if (k == "--wall-geom") { wall_geom = true; continue; }
@@ -482,6 +488,21 @@ int main(int argc, char** argv)
                 seed.params.shape_proportions = rc::manifest::load_shape_proportions(path);
                 std::fprintf(stderr, "replay: solid %s (%zu part(s)) from %s\n", seed.params.solid_parts ? "parts" : "box",
                              seed.params.shape_parts.size(), path.c_str());
+            }
+            if (not size_mixture_manifests.empty())
+            {   // TB1: the type × swap size mixture + its moments as the Gaussian keys + the unpinned depth
+                const std::string path = size_mixture_manifests + "/" + rc::node_class(seed.node) + ".concept.toml";
+                auto& P = seed.params;
+                P.size_mixture = rc::manifest::expand_swap(rc::manifest::load_size_mixture(path), P.symmetric);
+                if (not P.size_mixture.empty())
+                {
+                    const auto m = rc::manifest::moments(P.size_mixture);   // over (H, w, h)
+                    P.prior_height_m = float(m.mean[0]); P.prior_height_std = float(m.std[0]);
+                    P.prior_footprint_m = float(m.mean[1]); P.prior_footprint_std = float(m.std[1]);
+                    P.prior_depth_m = float(m.mean[2]); P.prior_depth_std = float(m.std[2]);
+                    P.depth_unobs_precision = 0.0f;
+                }
+                std::fprintf(stderr, "replay: size mixture %zu component(s) from %s\n", P.size_mixture.size(), path.c_str());
             }
             if (not placement_manifests.empty())
             {   // CB1: the class's placement mixture (a dump recorded before CB1 lacks placement_p_against_wall)

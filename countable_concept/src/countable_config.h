@@ -14,6 +14,7 @@
 #include <vector>
 #include "../../common/concept_manifest/shape_parts.h"
 #include "../../common/concept_manifest/layer_spread.h"
+#include "../../common/concept_manifest/size_mixture.h"
 #include "../../common/capture_clock/capture_clock.h"   // rc::capture::LookAcf (ET1)
 #include "../../common/pragmatic_affordance/object_approach_options.h"   // rc::pragmatic::ApproachSides (approach_sides)
 
@@ -105,6 +106,9 @@ struct CountableConfig
     bool solid_parts = false;                           // [shape] solid = "parts": the parts ARE the model's solid (K2a)
     std::vector<rc::manifest::ShapeProportion> shape_proportions;   // [[shape.proportion]]: the class proportions (K2a-L)
     bool shape_symmetric = false;                       // [shape] symmetry = "c2v": no front, no labelled sides (K2c, a table)
+    // TB1: the manifest's [[prior.size_mixture]] expanded over (H, w, h) (swap images included for a c2v class); empty = the class
+    // size prior is the single Gaussian of AI2Prior{Footprint,Depth,Height}{M,Std}. When present those keys MUST be its moments.
+    std::vector<rc::manifest::SizeComponent> size_mixture;
     // Δ per DOF (cx, cy, H, w, h, yaw), the manifest's [shape].layer_spread_m (spec shared-engine G4): the class's layer
     // spread, the persistent path's shape latent (marginal Δ²/12, ρ = 1). Absent ⇒ zeros (no layering declared, said so).
     std::array<float, 6> layer_spread_m{};
@@ -262,6 +266,7 @@ struct CountableConfig
     float model_sigma_m          = 0.010f;   // residual model std floor (m)
     // a1′+a2′: weighted 2-D footprint residual + shared depth-affine nuisance (replaces the moment channel; the
     // real grazing-yaw fix). depth_bias/scale_std are the ZED depth-affine priors (physical). See belief params.
+    bool  camera_visibility      = false;   // Model.CameraVisibility (TB1 round 1, C1): CountableBeliefParams::camera_visibility
     bool  footprint_residual     = false;
     // C2v symmetry-quotient chart (PRECISION_AS_INFORMATION.md Stage 3): optimise the footprint in [s,a₁,a₂]
     // so the 4 box representatives collapse to one point — no fold/flip/mode-accumulator, no 90°/180° yaw snaps,
@@ -619,6 +624,15 @@ std::string symmetric_config_violation(const CountableConfig& c);
 inline bool birth_on_wall(const CountableConfig& c)
 {
     return (c.ai2_wall_flush_prior > 0.0f or c.wall_standoff_std_m > 0.0f) and not c.shape_symmetric;
+}
+// TB1 round 1 (I1): the class size prior as components over (H, w, h) for the birth seed's conditional extent
+// (rc::manifest::conditional_unseen_extent): the manifest's mixture, or the single Gaussian of the AI2Prior* keys.
+inline std::vector<rc::manifest::SizeComponent> seed_size_components(const CountableConfig& c)
+{
+    if (not c.size_mixture.empty()) return c.size_mixture;
+    const double dm = c.ai2_prior_depth_m > 0.0f ? c.ai2_prior_depth_m : c.ai2_prior_footprint_m;
+    const double ds = c.ai2_prior_depth_std > 0.0f ? c.ai2_prior_depth_std : c.ai2_prior_footprint_std;
+    return {{1.0, {c.ai2_prior_height_m, c.ai2_prior_footprint_m, dm}, {c.ai2_prior_height_std, c.ai2_prior_footprint_std, ds}}};
 }
 
 }  // namespace rc

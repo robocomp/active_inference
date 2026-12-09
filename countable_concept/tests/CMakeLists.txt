@@ -268,6 +268,12 @@ add_test(NAME engine_golden_test COMMAND engine_golden_test)
 # WD1 (3): the σ_φ → 0 limit is the W = 1 engine's trajectory within 1e-9 — the reference golden/engine_golden_base_w1_ruling.bin
 # was recorded by bafca781's engine with only the 12-03 ruling's parallel residual applied (engine_golden_test.cpp header).
 add_test(NAME engine_golden_base_continuity COMMAND engine_golden_test --base)
+# KNOWN FAILURE since 8b36768a (coordinator ruling 12-08, TB1 round 3): the Marquardt damping by the full GN Hessian diagonal
+# (W_ii + 1/P_bar_ii) deliberately changes the DAMPED path, so the pre-v2 W = 1 base trajectory this reference holds (a scratch
+# bafca781 tree, not rebuilt by ruling) no longer applies. Bit-identity on the undamped updates was proven in 5c712d3e's isolation
+# run (the new damping only on updates with no LM step reproduced the old golden at 0.0 and --base at 2.2e-13). Pinned on the
+# test's own failure line, never on a magnitude; WILL_FAIL inverts it, so the day it passes again this entry fails: retire it.
+set_tests_properties(engine_golden_base_continuity PROPERTIES WILL_FAIL TRUE FAIL_REGULAR_EXPRESSION "FAIL record [0-9]+")
 # (WD3: engine_golden_pre_ruling retired with the parallel term it pinned.)
 
 # ET1: every per-step quantity on elapsed time — process noise, posterior, volatility, existence and birth at 5 / 10 / 20 Hz over the
@@ -620,3 +626,40 @@ target_include_directories(approach_affordance_test PRIVATE ../../common)
 target_compile_options(approach_affordance_test PRIVATE -O2)
 target_link_libraries(approach_affordance_test PRIVATE Eigen3::Eigen)
 add_test(NAME approach_affordance_test COMMAND approach_affordance_test)
+
+# TB1: the table on the countable engine — synthetic dining (long side only), round and desk-against-a-wall tables through the table's
+# own config (size mixture, unpinned depth, top-only solid); NEES per scene. Run: LANG=es_ES.UTF-8 ./tb1_table_test
+add_executable(tb1_table_test tb1_table_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(tb1_table_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(tb1_table_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(tb1_table_test PRIVATE -O2)
+target_link_libraries(tb1_table_test PRIVATE Eigen3::Eigen)
+add_test(NAME tb1_table_test COMMAND tb1_table_test)
+set_tests_properties(tb1_table_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+# (round 1: the round-table known failure retired — tb1_table_test asserts (b) like the other scenes)
+# (Round 2's tb1_table_known_failure_end_on retired 12-09: the end-on scene (d) passes since EC1 and runs in tb1_table_test.)
+
+# UB1 (owner-approved 12-09): a FACE-ON view is not information about the extent along the line of sight. Truth off the prior and not
+# square (w = μ + 1.5 sd, h = μ − 1.0 sd); the belief built by the AGENT's builder (countable_belief_params.h); three registrations
+# (a lap and a half-arc that END face-on, a lap with a random end). Gates: per-dimension ANEES in the χ² 95 % band from dof and N, the
+# line-of-sight extent moves ≤ its prior σ on every face-on update, no capped update, one birth. Run: LANG=es_ES.UTF-8 ./face_on_extent_test <manifest>
+add_executable(face_on_extent_test face_on_extent_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(face_on_extent_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(face_on_extent_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(face_on_extent_test PRIVATE -O2)
+target_link_libraries(face_on_extent_test PRIVATE Eigen3::Eigen)
+# The class is a TEST fixture (fixtures/ub1_box: one solid box, camera visibility on and RUNNING — rays staged as the fitter does —,
+# truth taller than the camera), so the truth is the model's own solid. UB1 (owner rulings 12-09): the per-frame footprint pull STAYS
+# until NE1 (negative evidence for an over-wide outline + the visibility path's orbit convergence) lets it go. With it:
+#   face_on_extent_test (gates (2)+(4) only): PASSES — the pull holds the line-of-sight extent on face-on views (0 moves > prior sd).
+#   face_on_extent_test_known_failing (every gate): KNOWN FAILURE (WILL_FAIL) — ANEES 187 / 417 / 192 (the class mean re-counted every
+#   frame) and ~65 % capped updates. Without the pull it fails differently (face-on moves up to 16 prior sd, extents to 4.8 m).
+#   task-UB1-report.md, task-NE1-brief.md.
+add_test(NAME face_on_extent_test COMMAND face_on_extent_test ${CMAKE_CURRENT_LIST_DIR}/fixtures/ub1_box/ub1_box.concept.toml --gates face-on)
+set_tests_properties(face_on_extent_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+add_test(NAME face_on_extent_test_known_failing COMMAND face_on_extent_test ${CMAKE_CURRENT_LIST_DIR}/fixtures/ub1_box/ub1_box.concept.toml)
+set_tests_properties(face_on_extent_test_known_failing PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WILL_FAIL TRUE LABELS "known_failing")

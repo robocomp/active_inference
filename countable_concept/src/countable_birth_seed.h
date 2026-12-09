@@ -159,7 +159,7 @@ inline RenderedMiddle render_middle(const std::vector<Eigen::Vector3f>& pts, con
         for (int it = 0; it < 128 and t <= t1; ++it)
         {
             const Eigen::Vector3f x = cam + t * d;
-            const float s = rc::ai::parts::sdf(x, th.cx, th.cy, th.H, th.w, th.h, th.yaw, T, span);
+            const float s = rc::ai::parts::solid_sdf(x, th.cx, th.cy, th.H, th.w, th.h, th.yaw, T, span);   // TB1 r1: a region is not a surface
             if (s < 1e-4f) { hit = true; break; }   // the root finder's tolerance (0.1 mm), not a model cutoff
             t += s;
         }

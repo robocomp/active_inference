@@ -101,17 +101,14 @@ AI2ClutterScaleM = 0.12     # a point further than ~this from EVERY surface is e
 AI2PriorSizeStd = 0.30      # (legacy; the size prior is now split into footprint vs height below)
 # FOOTPRINT + HEIGHT prior: a standard table footprint ≈ 0.60×0.60 (TIGHT std → strong pull on w,h≡depth so a
 # partial front-only view can't float the unobserved depth); HEIGHT varies a lot (BROAD std → data-driven).
-AI2PriorFootprintM = 1.448   # K2c table: θ.w = the top's extent along local x, unlabelled (manifest): uniform over 0.457–2.438 m (18 in coffee-table width, Bassett chart .. 96 in dining length, Raymour & Flanigan) ⇒ mean 1.448
-AI2PriorFootprintStd = 0.572   # K2c table: (2.438 − 0.457)/√12, the same uniform
-AI2PriorDepthM = 1.448   # K2c table: θ.h = the top's other extent: the SAME distribution as w (symmetry c2v: no labelled sides; the binary refuses a different one)
-AI2PriorDepthStd = 0.572   # K2c table: = AI2PriorFootprintStd (symmetry c2v)
-AI2PriorHeightM = 0.572   # K2c table: H = the top surface: uniform over 0.381 (15 in coffee table, Bassett guide) to 0.762 m (30 in dining, Raymour & Flanigan) ⇒ mean 0.5715
-AI2PriorHeightStd = 0.110   # K2c table: (0.762 − 0.381)/√12, the same uniform
 # DEPTH-OBSERVABILITY prior (front-only-view depth-collapse fix): depth (h) is identifiable only when the cloud spans
 # the depth extent (front AND back seen). A front-only view is a thin ly-slab; its many points still drag depth to the
 # 0.10 clamp (the size common-mode caps σ, not the mean). Extra depth precision applied ∝ (1 − observed_depth_extent /
 # footprint): a single-face view holds depth at AI2PriorFootprintM; relaxes to data-driven once an orbit reveals the back.
-AI2DepthUnobsPrecision = 20000.0 # extra 1/m² on depth when the depth extent is unobserved (single face) — DOMINANT so the footprint prior WINS over the spurious front-face pull (~1300); relaxes when the back face is seen. 0 = OFF
+# TB1 round 1 (review Q5): AI2PriorFootprintM/Std, AI2PriorDepthM/Std and AI2PriorHeightM/Std are NOT set here: the binary derives
+# them as the moments of the manifest's [[prior.size_mixture]] (one source) and refuses a config that also sets them.
+CameraVisibility = true   # TB1 round 1 (C1): camera FREE SPACE — the ray from the camera to each camera point is empty, so the length of it the solid occupies is a residual; the rays to the legs seen under the top locate the slab's NEAR face (CountableBelief::accumulate_free_space)
+AI2DepthUnobsPrecision = 0.0 # TB1: OFF for the table. The boost pulled an unobserved extent to the prior MEAN at ~7 mm (K2c: h pinned at 1.45, NEES 194); the size mixture now holds an unseen extent with its type's own σ (dining short side ±0.12), information a sensor never gave is not added
 AI2DepthObsBandM = 0.10         # ly-spread (m) below which the cloud counts as a single depth face
 # TOP anchor: the floor-anchored box top is a "free" upper boundary — extending it ABOVE the cloud costs nothing so H
 # ratchets up on the over-segmentation junk tail above the table (observed H→2.37 for a ~1.9 m mask). A firm TWO-SIDED
@@ -481,8 +478,8 @@ BirthSelfBody = true # SELF-BODY: birth evidence × fraction of the mask's point
                      # rows see the robot's top plate; YOLOE called it "table" 0.34 → bed_5, 2026-11-14). false only for A/B.
 MergeOverlap = 0.05       # physical exclusion: collapse two instances whose oriented footprints overlap by
                           # ≥ this fraction of the smaller footprint (two tables cannot share space). 0=off.
-BirthWidthM = 1.448   # K2c table: = AI2PriorFootprintM (the seed, and the LiDAR select radius: covers a top up to ~2.0 x 1.0 m)
-BirthDepthM = 1.448   # K2c table: = AI2PriorDepthM (symmetry c2v)
+BirthWidthM = 1.448   # K2c value KEPT (TB1): a compute band now, not the prior — the LiDAR select radius (covers a top up to ~2.0 x 1.0 m); the persistent seed takes the cloud's extents
+BirthDepthM = 1.448   # = BirthWidthM (symmetry c2v); a compute band, see BirthWidthM
 BirthHeightM = 0.762   # K2c table: the class's TALLEST top (not the mean): also the LiDAR select band top (floor case, + LidarSelectMarginM), so the band covers every table of the class; the fit pulls the seed down to the observed top
 # Ricoh-360 ATTENTION gate. A slice with depth_var>0 is a peripheral 360-RGB YOLO detection (dense ZED slices
 # have depth_var==0). It is bearing-only: it never births/associates/fits, it only raises attention
