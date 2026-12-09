@@ -88,6 +88,12 @@ target_compile_definitions(test_door_slide_prior PRIVATE DOOR_FIT_CPP="${CMAKE_C
 target_link_libraries(test_door_passage_proof PRIVATE Qt6::Core)
 # DR3 fix round 1: test_door_dr3 reads ltsm's topology (QJson); restore_rows' flags on a real DSR graph (F2). Run: ./test_door_restore_facts
 target_link_libraries(test_door_dr3 PRIVATE Qt6::Core)
+# DN1: door names stable across tours — a cold run and a warm run through the mirror name plan, the allocator and ltsm's topology
+#    encoder/decoder. Run: ./test_door_face_names
+add_executable(test_door_face_names test_door_face_names.cpp)
+target_compile_options(test_door_face_names PRIVATE -O1)
+target_link_libraries(test_door_face_names PRIVATE Eigen3::Eigen Qt6::Core)
+add_test(NAME test_door_face_names COMMAND test_door_face_names)
 add_executable(test_door_restore_facts test_door_restore_facts.cpp)
 target_include_directories(test_door_restore_facts PRIVATE ../src)
 target_compile_definitions(test_door_restore_facts PRIVATE SHADOW_JSON="${CMAKE_CURRENT_LIST_DIR}/../../robot_concept/shadow.json")
