@@ -7,8 +7,9 @@
 // Generative model per candidate k (top μ_k ~ N(top_mean, top_var)):
 //   centre c ~ N(c_true, Sc), c_true on the support's footprint     ⇒ footprint_k = ∫_footprint N(x; c, Sc + Σ_k) dx
 //   own height h ~ N(h̄, σ_h²) truncated to h > 0, top H = μ_k + h   ⇒ height_k = p(H data | k)   (H's data-only evidence)
-// Responsibilities follow an HMM with a switching hazard λ: per update the object re-draws its support from the prior π with
-// probability p = 1 − e^(−λ·dt). Nothing here snaps to the nearest surface or gates on a distance: every term is a probability.
+// The engine's xy and H beliefs are cumulative, so the support posterior is a READOUT of them each tick (readout()):
+// r ∝ π ⊙ footprint ⊙ height, no recursion. step() is an HMM with a switching hazard λ (re-draw from π with probability
+// p = 1 − e^(−λ·dt)) kept only for a future per-observation evidence path; it must never see cumulative evidence. Nothing here snaps to the nearest surface or gates on a distance: every term is a probability.
 // The base the span uses is the moment-matched mixture: b̄ = Σ r_k μ_k,  σ_b² = Σ r_k (σ_k² + μ_k²) − b̄².
 #include <Eigen/Dense>
 #include <algorithm>
@@ -151,51 +152,83 @@ inline double log_height_lik(const Candidate& k, const ClassHeight& ch, const Ev
 
 inline double height_lik(const Candidate& k, const ClassHeight& ch, const Evidence& e) { return std::exp(log_height_lik(k, ch, e)); }
 
-// One HMM update. Predict: carried r over the current candidates (a vanished candidate is dropped, a new one enters at π̂_k,
-// then renormalised), r⁻ = (1 − p) r + p π̂ with p = 1 − e^(−λ·dt). Update: r ∝ r⁻ · footprint · height, in log space.
-inline State step(const State& prev, std::span<const Candidate> cands, const ClassHeight& ch, const Evidence& e,
-                  double dt_s, double hazard_per_s)
+namespace detail
+{
+// r ∝ w ⊙ footprint ⊙ height over the candidates, normalised in log space. If no candidate's likelihood is representable in
+// double, w is kept (numerical guard: the evidence then carries no usable information).
+inline State posterior(std::span<const Candidate> cands, const std::vector<double>& w, const ClassHeight& ch, const Evidence& e)
 {
     State out;
     const std::size_t n = cands.size();
-    if (n == 0) return out;
-
-    double psum = 0.0;
-    for (const auto& k : cands) psum += std::max(0.0, double(k.prior));
-    std::vector<double> pi(n), r(n);
-    for (std::size_t i = 0; i < n; ++i)
-        pi[i] = psum > 0.0 ? std::max(0.0, double(cands[i].prior)) / psum : 1.0 / double(n);   // all-zero priors: uniform (numerical guard)
-
-    double carried = 0.0;
-    for (std::size_t i = 0; i < n; ++i)
-    {
-        const auto key = key_of(cands[i]);
-        const auto it = std::ranges::find(prev.r, key, &std::pair<std::uint64_t, float>::first);
-        r[i] = it != prev.r.end() ? std::max(0.0, double(it->second)) : pi[i];
-        carried += r[i];
-    }
-    for (std::size_t i = 0; i < n; ++i) r[i] = carried > 0.0 ? r[i] / carried : pi[i];   // every survivor at 0: restart at π (numerical guard)
-
-    const double p = -std::expm1(-std::max(0.0, hazard_per_s) * std::max(0.0, dt_s));
     std::vector<double> lw(n);
     double lmax = -std::numeric_limits<double>::infinity();
     for (std::size_t i = 0; i < n; ++i)
     {
-        const double rm = (1.0 - p) * r[i] + p * pi[i];
-        r[i] = rm;
-        lw[i] = std::log(rm) + std::log(footprint_prob(cands[i], e.centre, e.centre_cov)) + log_height_lik(cands[i], ch, e);
+        lw[i] = std::log(w[i]) + std::log(footprint_prob(cands[i], e.centre, e.centre_cov)) + log_height_lik(cands[i], ch, e);
         lmax = std::max(lmax, lw[i]);
     }
     out.r.reserve(n);
-    if (not std::isfinite(lmax))   // numerical guard: no candidate's likelihood is representable ⇒ the evidence carries no usable information
+    if (not std::isfinite(lmax))
     {
-        for (std::size_t i = 0; i < n; ++i) out.r.emplace_back(key_of(cands[i]), float(r[i]));
+        for (std::size_t i = 0; i < n; ++i) out.r.emplace_back(key_of(cands[i]), float(w[i]));
         return out;
     }
     double z = 0.0;
     for (std::size_t i = 0; i < n; ++i) z += std::exp(lw[i] - lmax);
     for (std::size_t i = 0; i < n; ++i) out.r.emplace_back(key_of(cands[i]), float(std::exp(lw[i] - lmax) / z));
     return out;
+}
+
+// π̂: the priors normalised over the current candidate set; all-zero priors read as uniform (numerical guard).
+inline std::vector<double> normalised_prior(std::span<const Candidate> cands)
+{
+    double psum = 0.0;
+    for (const auto& k : cands) psum += std::max(0.0, double(k.prior));
+    std::vector<double> pi(cands.size());
+    for (std::size_t i = 0; i < cands.size(); ++i)
+        pi[i] = psum > 0.0 ? std::max(0.0, double(cands[i].prior)) / psum : 1.0 / double(cands.size());
+    return pi;
+}
+}  // namespace detail
+
+// THE support posterior for the engine: the path every tick uses. The object's xy belief and H's data-only evidence are
+// CUMULATIVE (they already hold every observation so far), so the posterior over supports is a READOUT of them, evaluated
+// fresh each tick:   r = normalise(π̂ ⊙ footprint(current xy belief) ⊙ height(current H, data-only)).
+// Nothing is carried between ticks. Chaining posteriors over cumulative evidence would count the same data once per tick and
+// drive r to certainty on data that cannot decide it (a 10 cm cup on a tray vs a 13 cm cup on the table, same top). Calling it
+// N times on the same belief returns the identical r. A vanished support is simply absent from `cands`; a new one enters at π.
+inline State readout(std::span<const Candidate> cands, const ClassHeight& ch, const Evidence& e)
+{
+    if (cands.empty()) return {};
+    return detail::posterior(cands, detail::normalised_prior(cands), ch, e);
+}
+
+// HMM update — ONLY for a future per-observation (incremental) evidence path; NOT wired into the engine.
+// CONTRACT: `e` must carry the information of THIS update alone (one observation's centre and one observation's H likelihood),
+// NEVER a cumulative belief. Fed cumulative evidence it counts that evidence once per call — use readout() for those.
+// Predict: carried r over the current candidates (a vanished candidate is dropped, a new one enters at π̂_k, then renormalised),
+// r⁻ = (1 − p) r + p π̂ with p = 1 − e^(−λ·dt). Update: r ∝ r⁻ · footprint · height, in log space.
+inline State step(const State& prev, std::span<const Candidate> cands, const ClassHeight& ch, const Evidence& e,
+                  double dt_s, double hazard_per_s)
+{
+    const std::size_t n = cands.size();
+    if (n == 0) return {};
+    const auto pi = detail::normalised_prior(cands);
+    std::vector<double> r(n);
+    double carried = 0.0;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const auto it = std::ranges::find(prev.r, key_of(cands[i]), &std::pair<std::uint64_t, float>::first);
+        r[i] = it != prev.r.end() ? std::max(0.0, double(it->second)) : pi[i];
+        carried += r[i];
+    }
+    const double p = -std::expm1(-std::max(0.0, hazard_per_s) * std::max(0.0, dt_s));
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const double ri = carried > 0.0 ? r[i] / carried : pi[i];   // every survivor at 0: restart at π (numerical guard)
+        r[i] = (1.0 - p) * ri + p * pi[i];
+    }
+    return detail::posterior(cands, r, ch, e);
 }
 
 // Moment-matched base over the candidates the state holds. Written as Σ r (σ² + (μ − b̄)²), which equals Σ r (σ² + μ²) − b̄²

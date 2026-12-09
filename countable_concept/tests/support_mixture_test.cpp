@@ -271,6 +271,32 @@ int main()
             if (j == 1) CHECK(pred > 1);   // the weak case really exercises the recursion
         }
     }
+    // ── readout_is_idempotent (ruling 2): the beliefs are cumulative, so the support posterior is a readout. N calls on the same
+    // belief return the IDENTICAL r, equal to the stated posterior, and the ambiguous tray case stays ambiguous (no drift to 1).
+    {
+        auto cs = base;
+        cs.push_back({s::Kind::node, TRAY, 0.77f, 0.005f * 0.005f, table_point(0.3f, 0.0f), TABLE_YAW, Vector2f{0.2f, 0.15f}, false, 0.80f});
+        const auto e = ev(table_point(0.3f, 0.0f), 1e-4f, std::pair{0.87f, 0.005f * 0.005f});
+        const auto first = s::readout(cs, CUP, e);
+        bool identical = true;
+        s::State last;
+        for (int i = 0; i < 100; ++i) { last = s::readout(cs, CUP, e); identical = identical and last.r == first.r; }
+        std::printf("readout_is_idempotent: r_tray %.4f after 1 and %.4f after 100 calls, identical %d\n", r_of(first, TRAY), r_of(last, TRAY), int(identical));
+        CHECK(normalised_finite(first));
+        CHECK(identical);
+        CHECK(matches(first, cs, fresh_posterior(cs, e)));
+        CHECK(argmax_key(last) == TRAY);
+        // The no-drift statement without a fitted bound: the ambiguity of ONE cumulative reading is preserved exactly, while the
+        // (mis)use of step() on the same cumulative evidence would chain it towards the tray — the double count readout() removes.
+        s::State chained;
+        for (int i = 0; i < 100; ++i) chained = s::step(chained, cs, CUP, e, DT, LAMBDA);
+        std::printf("  step() misfed the same cumulative evidence 100x: r_tray %.4f (the double count)\n", r_of(chained, TRAY));
+        CHECK(r_of(last, TRAY) == r_of(first, TRAY) and r_of(last, TABLE) == r_of(first, TABLE));
+        CHECK(r_of(chained, TRAY) > r_of(last, TRAY));
+        const auto gone = s::readout(std::span(base).first(2), CUP, ev(TABLE_C, 1e-4f, std::pair{0.855f, 1e-4f}));   // table vanished
+        CHECK(normalised_finite(gone) and gone.r.size() == 2 and r_of(gone, TABLE) < 0.0);
+        CHECK(s::readout({}, CUP, e).r.empty());
+    }
     // ── moment_match: r {0.5, 0.5}, μ {0, 0.75}, var {0, 9e-4}.
     {
         const std::vector<s::Candidate> cs{floor_c(), {s::Kind::node, TABLE, 0.75f, 9e-4f, TABLE_C, 0.0f, Vector2f{0.9f, 0.4f}, false, 0.8f}};
