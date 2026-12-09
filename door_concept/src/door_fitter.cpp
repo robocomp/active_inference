@@ -132,7 +132,8 @@ std::optional<DoorFitter::RecallLeaf> DoorFitter::recall_leaf_of(const DSR::Node
 }
 
 // A recall_* child FIRST appearing under an instance whose leaf side was never taken from the graph (warm start: the door was
-// restored before ltsm posted the recall). Once per recall id. Pre-belief -> becomes the ordinary seed; else fused into the belief.
+// restored before ltsm posted the recall). Once per recall id. Pre-belief -> becomes the ordinary seed; else it REPLACES the belief's
+// carried memory term, live views kept (DS1).
 void DoorFitter::seed_leaf_from_recalls()
 {
     for (auto& [id, inst] : instances_)
@@ -147,20 +148,31 @@ void DoorFitter::seed_leaf_from_recalls()
             inst.leaf_memory = r->probs; inst.leaf_memory_from_recall = true;
             continue;
         }
+        // ★ DS1: the recall is the passage's value, the same latent the belief's carried term came from (a restored row, an
+        //   inherited mirror value): it REPLACES that term, never adds to it (tour1w_p2 room_1: 2.1 restored + 2.1 recalled = 4.21,
+        //   one statement counted twice). This visit's live viewpoints (the ledger's Σ g) are new evidence and stay.
+        //   Absolute frame of the ledger: swing "+" = +1 (into this room), hinge "+" = Near.
         const auto& P = inst.ai2_belief.params();
-        const bool swing_same = not inst.swing_llr_ref.has_value() or (*inst.swing_llr_ref > 0.f) == (P.leaf.swing > 0.f);
-        const bool hinge_same = not inst.hinge_llr_ref.has_value() or *inst.hinge_llr_ref == P.leaf.hinge;
         const bool plus_is_far = Eigen::Vector2f(std::cos(inst.model.state().ap_yaw), std::sin(inst.model.state().ap_yaw))
                                      .dot(P.wall_u) >= 0.0f;
-        const auto f = rc::door::leafmem::fuse_recall(P.leaf.swing, swing_same ? inst.swing_llr : -inst.swing_llr,
-                                                      P.leaf.hinge == door::HingeSide::Far,
-                                                      hinge_same ? inst.hinge_llr : -inst.hinge_llr, r->probs, plus_is_far);
+        auto& ch = inst.leaf_channel;
+        // what others wrote since the last step becomes the carried term first (the same sync leaf_channel_step opens with)
+        ch.swing.sync(inst.swing_llr, rc::door::swing_sign(P.leaf.swing), ch.views, &rc::door::ViewRecord::lam_swing);
+        ch.hinge.sync(inst.hinge_llr, rc::door::hinge_sign(P.leaf.hinge), ch.views, &rc::door::ViewRecord::lam_hinge);
+        const auto msw = rc::door::leafmem::swing_abs_from_memory(r->probs.first);
+        const auto mhg = rc::door::leafmem::hinge_near_abs_from_memory(r->probs.second, plus_is_far);
+        const double s_new = rc::door::leafmem::supersede_memory_term(ch.swing.prior, ch.swing.sum_g, msw);
+        const double h_new = rc::door::leafmem::supersede_memory_term(ch.hinge.prior, ch.hinge.sum_g, mhg);
+        struct { float swing; float swing_llr; bool hinge_far; float hinge_llr; } f{
+            s_new >= 0.0 ? 1.0f : -1.0f, static_cast<float>(std::abs(s_new)), h_new < 0.0, static_cast<float>(std::abs(h_new))};
+        ch.swing.replace_prior(msw.value_or(ch.swing.prior), f.swing);
+        ch.hinge.replace_prior(mhg.value_or(ch.hinge.prior), f.hinge_far ? -1.0f : 1.0f);
         inst.ai2_belief.set_leaf_swing(f.swing);
         inst.ai2_belief.set_leaf_hinge(f.hinge_far ? door::HingeSide::Far : door::HingeSide::Near);
         inst.swing_llr = f.swing_llr; inst.hinge_llr = f.hinge_llr;
         inst.hinge_llr_ref.reset(); inst.swing_llr_ref.reset();
         inst.leaf_graph_seeded = true;
-        std::print("door_concept: [{}] leaf side from the graph (recall, fused with live evidence): P(into)={:.2f} P(hinge +x)={:.2f} -> swing {:+.0f} ({:.2f}) hinge {} ({:.2f})\n",
+        std::print("door_concept: [{}] leaf side from the graph (recall, replaces the carried memory term; live views kept): P(into)={:.2f} P(hinge +x)={:.2f} -> swing {:+.0f} ({:.2f}) hinge {} ({:.2f})\n",
                    inst.node_name, r->probs.first, r->probs.second, f.swing, f.swing_llr, f.hinge_far ? "far" : "near", f.hinge_llr);
     }
 }

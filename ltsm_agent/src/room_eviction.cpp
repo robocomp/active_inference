@@ -5,6 +5,7 @@
 #include "../../common/room_transition/exit_fact.h"   // link 4: write_archived
 #include "room_eviction.h"
 #include "seam_fusion.h"
+#include "../../door_concept/src/door_leaf_memory.h"   // DS1: passage_peer_leaf — one leaf latent per passage
 
 #include "../../common/room_resolve/room_resolve.h"   // rc::room::is_proto
 #include "../../common/interaction_anchor/interaction_anchor.h"   // rc::interaction::is_anchor
@@ -983,6 +984,15 @@ Outcome RoomEviction::evict(const Candidate &cand)
             "[eviction] ⚠ {} has no face of the crossed door, so memory does not relate it to {} (no passage pair)",
             cand.new_room_name, cand.old_room_name));
 
+    // ── 4b. ONE LEAF LATENT PER PASSAGE (DS1) ───────────────────────────────────────────────────
+    // Every door face just written states the passage's latest swing/hinge; its passage's other face takes the same latent,
+    // signed for its side. The OLD room's faces first, then the NEW room's: the entered room's face of the crossed hole is the
+    // entry mirror, which inherited the old face's posterior at the crossing and added its own views since — the newer one.
+    for (const IdMap *m : {&map, &new_map})
+        for (const auto &[live_id, mem_id] : *m)
+            if (const auto mf = mem_->get_node(mem_id); mf.has_value() and is_door(*mem_, mf.value()))
+                sync_passage_leaf(mem_id);
+
     // ── 5. VERIFY, THEN FLIP `current` ─────────────────────────────────────────────────────────
     // The flip is the fence: it is what tells every other agent that the room it was working in is
     // no longer current, so each can let ITS OWN nodes go. Nothing is deleted here.
@@ -1855,6 +1865,7 @@ int RoomEviction::refresh_door_twin(const DSR::Node &live_door, const DSR::Node 
             }
         }
     }
+    if (node_changed) sync_passage_leaf(node->id());   // DS1: the live face is the passage's latest observer
     if (changed > 0)
         qInfo().noquote() << QString::fromStdString(std::format("[memory] door {}: belief refreshed from live {} while the robot is in "
             "the room", node->name(), live_door.name()));
@@ -1963,4 +1974,43 @@ int RoomEviction::sync_found_doors()
     return changes;
 }
 
+//////////////////////////////////////////////////////////////////////////////////////////////////
+// DS1 (2026-12-09): the passage's leaf record is its faces, written together (door_leaf_memory.h passage_peer_leaf). tour1w_p2:
+// DOOR_0's room_1 face held P(into room_1)=0.11 while its room_3 face held P(into room_3)=0.00 — two contradictory records of one
+// binary, and the recall read whichever face it met first.
+int RoomEviction::sync_passage_leaf(std::uint64_t mem_face_id)
+{
+    const auto face = mem_->get_node(mem_face_id);
+    if (not face.has_value()) return 0;
+    const auto peer = rc::door::leafmem::passage_peer_leaf({mem_->get_attrib_by_name<door_leaf_into_room_prob_att>(face.value()),
+                                                            mem_->get_attrib_by_name<door_leaf_hinge_plus_prob_att>(face.value())});
+    if (not peer.has_value()) return 0;
+    int n = 0;
+    for (const auto &dw : passages(/*staged_ok=*/true))
+    {
+        const auto matches = DSR::DSRGraph::get_node_edges_by_type(dw, "match");
+        if (std::ranges::none_of(matches, [&](const auto &e) { return e.to() == mem_face_id; })) continue;
+        for (const auto &e : matches)
+        {
+            if (e.to() == mem_face_id) continue;
+            auto other = mem_->get_node(e.to());
+            if (not other.has_value()) continue;
+            bool changed = false;
+            if (peer->first.has_value() and mem_->get_attrib_by_name<door_leaf_into_room_prob_att>(other.value()) != peer->first)
+            { mem_->add_or_modify_attrib_local<door_leaf_into_room_prob_att>(other.value(), peer->first.value()); changed = true; }
+            if (peer->second.has_value() and mem_->get_attrib_by_name<door_leaf_hinge_plus_prob_att>(other.value()) != peer->second)
+            { mem_->add_or_modify_attrib_local<door_leaf_hinge_plus_prob_att>(other.value(), peer->second.value()); changed = true; }
+            if (changed and mem_->update_node(other.value()))
+            {
+                ++n;
+                qInfo().noquote() << QString::fromStdString(std::format(
+                    "[memory] {} ({}): leaf latent from {} — P(into)={:.2f} P(hinge +x)={:.2f}", other->name(), dw.name(), face->name(),
+                    peer->first.value_or(0.5f), peer->second.value_or(0.5f)));
+            }
+        }
+    }
+    return n;
+}
+
 }   // namespace ltsm
+

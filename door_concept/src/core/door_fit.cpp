@@ -1554,6 +1554,22 @@ void DoorFit::estimate_phi(rc::DoorFitState& inst)
     lin.cmd_sigma = sigma_phi;
     lin.phi_min = PHI_MIN; lin.phi_max = PHI_MAX; lin.nstep = NSTEP;
     lin.view_rad = cfg_.phi_step_rad;
+    // ★ DS1 (b): the across-wall geometry every view of this door shares — the leaf plane's depth and the wall's registration, the
+    //   field's own two nuisances (above) — so the leaf channel pools the views' swing evidence with that common mode marginalised.
+    lin.common_var = double(nz.leaf_depth_sd) * double(nz.leaf_depth_sd) + double(nz.wall_depth_sd) * double(nz.wall_depth_sd);
+    // ★ DS1 (c): how much of the hypothesised leaf the walls hide from the sensor, under each swing, at the angle carried into this
+    //   frame (the believed jamb): a frame that can see neither swing's leaf has a swing likelihood ratio of 1.
+    double occ_plus = 0.0, occ_minus = 0.0;
+    if (lin.have_sensor and inst.ai2_initialized)
+    {
+        const auto ap0 = inst.ai2_belief.aperture();
+        door::LeafState lp0 = inst.ai2_belief.params().leaf, lm0 = lp0;
+        lp0.swing = +1.0f; lm0.swing = -1.0f;
+        lp0.phi = lm0.phi = std::isfinite(inst.phi_est) ? inst.phi_est : 0.0f;
+        occ_plus  = rc::door::leaf_wall_occlusion(ap0, lp0, lin.sensor, nz.room_walls, nz.wall_seg_lo, nz.wall_seg_hi);
+        occ_minus = rc::door::leaf_wall_occlusion(ap0, lm0, lin.sensor, nz.room_walls, nz.wall_seg_lo, nz.wall_seg_hi);
+        lin.swing_visibility = 1.0 - occ_plus * occ_minus;
+    }
     // ★ONE-MODEL: A SWEEP IS SCORED UNDER THE BELIEF THAT PRECEDES IT (final review 4). The existence term of this sweep's opening is a predictive
     //  likelihood, so P(open) is the door's four-branch share E[1 - cos phi] BEFORE this sweep's returns formed the posterior (the same quantity the
     //  camera's p_D reads, DoorBelief::leaf_p_open), the birth prior when no leaf belief exists yet. Scoring it under the posterior it just made
@@ -1570,6 +1586,30 @@ void DoorFit::estimate_phi(rc::DoorFitState& inst)
     inst.hinge_llr_ref = inst.ai2_belief.params().leaf.hinge;
     inst.swing_llr_ref = inst.ai2_belief.params().leaf.swing;
     inst.dbg_leaf_pi_move = static_cast<float>(lr.pi_move);
+    // ★ DS1 (2026-12-09): ONE ROW PER VIEW-FRAME OF THE SWING'S EVIDENCE — what pulled it, from where. tour1w_p2 door_21: 42
+    //   correlated approach views pooled the swing from +26.9 to -0.2 nats and no log said which term or which geometry did it.
+    //   side = the sensor's signed distance from the wall line along across_u (> 0: the side swing +1 opens to); occ_plus /
+    //   occ_minus = the fraction of the leaf hung from the believed jamb at phi_est that the walls hide from the sensor under
+    //   swing +1 / -1 (door_leaf_channel.h leaf_wall_occlusion); lam/g = the current viewpoint's pooled λ and bounded g(λ).
+    if (not cfg_.ai2_csv_path.empty() and diag_ and lin.have_sensor)
+    {
+        const auto ap = inst.ai2_belief.aperture();
+        const Eigen::Vector2f sxy = lin.sensor;
+        const auto vb = rc::door::view_bearings(ap, sxy);
+        const double occ_p = occ_plus, occ_m = occ_minus;
+        std::ostringstream row;
+        row.imbue(std::locale::classic());
+        row << t_wall_ms_ << ',' << inst.node_name << ',' << lr.view << ',' << inst.leaf_channel.views.views.size() << ','
+            << (lr.new_view ? 1 : 0) << ',' << sxy.x() << ',' << sxy.y() << ',' << ap.across_u().dot(sxy - ap.centre_xy()) << ','
+            << (sxy - ap.centre_xy()).norm() << ',' << vb.a << ',' << vb.b << ',' << inst.phi_est << ',' << inst.phi_sigma << ','
+            << inst.ai2_belief.params().leaf.swing << ',' << (inst.ai2_belief.params().leaf.hinge == door::HingeSide::Near ? 0 : 1) << ','
+            << lr.frame_swing_field << ',' << lr.frame_swing_anchor << ',' << lr.view_lam_before << ',' << lr.view_lam_after << ','
+            << lr.view_g_before << ',' << lr.view_g_after << ',' << inst.leaf_channel.swing.prior << ',' << inst.leaf_channel.swing.sum_g << ','
+            << inst.leaf_channel.swing.llr() << ',' << inst.dbg_leaf_pts << ',' << inst.dbg_phi_ninf << ',' << inst.dbg_phi_beta << ','
+            << (inst.dbg_reg.ok ? 1 : 0) << ',' << occ_p << ',' << occ_m << ',' << nz.room_walls.size() << ','
+            << lin.common_var << ',' << lr.frame_sep2 << ',' << lin.swing_visibility << '\n';
+        diag_({"leaf_swing_views.csv", row.str()});
+    }
     inst.dbg_leaf_p_ok    = static_cast<float>(lr.p_ok);
     if (lr.swing_flipped)
         // ★ Task 11: the POOLED evidence in its absolute frame (log-odds of "along the normal") and this frame's own: a flip is

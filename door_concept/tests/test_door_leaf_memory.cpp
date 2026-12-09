@@ -82,10 +82,15 @@ int main()
     check(rc::door::close_standoff(0.1f, away, sigma) < rc::door::close_standoff(0.1f, toward, sigma), "close goal: away < toward");
     check(near(lm::normal_quantile(0.975f), 1.95996f, 1e-3f) and near(lm::normal_quantile(0.5f), 0.0f), "Phi^-1");
 
-    // recall node: near face wins, far face is complemented, neither -> nothing
+    // recall node (DS1): the two faces are POOLED as statements of one passage latent (equal-weight log-linear pool), the far
+    // face complemented; one face alone is read as it is; neither -> nothing
     {
         const auto n = lm::recall_leaf_probs({0.9f, 0.7f}, {0.2f, 0.3f});
-        check(n and near(n->first, 0.9f) and near(n->second, 0.7f), "recall: near face wins over far");
+        check(n and near(n->first, lm::sigmoid(0.5f * (lm::logit(0.9f) + lm::logit(0.8f))), 1e-4f) and near(n->second, 0.7f, 1e-4f),
+              "recall: near and far faces pooled (far complemented)");
+        const auto m = lm::recall_leaf_probs({0.2f, 0.3f}, {0.9f, 0.7f});
+        check(n and m and near(n->first + m->first, 1.0f, 1e-5f) and near(n->second + m->second, 1.0f, 1e-5f),
+              "recall: either face of the passage recalls the same signed latent");
         const auto f = lm::recall_leaf_probs({std::nullopt, std::nullopt}, {0.9f, 0.7f});
         check(f and near(f->first, 0.1f) and near(f->second, 0.3f), "recall: far face complemented");
         const auto u = lm::recall_leaf_probs({0.5f, 0.5f}, {0.9f, 0.7f});

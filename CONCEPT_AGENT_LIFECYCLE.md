@@ -407,6 +407,21 @@ while ltsm archived each mirror by place onto the face it already knew and kept 
 Contract change: the "mirror keeps the name it was born with" rule (2026-10-29) is replaced by (1)+(2); names stay opaque to every
 consumer (`cross new` / `cross room_X` select by relation), and ltsm's identity stays by place.
 
+**door leaf SWING: one latent per passage (DS1, 2026-12-09; `door_leaf_memory.h`, `door_leaf_channel.h`, ltsm `room_eviction.cpp`
+`sync_passage_leaf`, test `tests/test_door_swing_memory.cpp`).** tour1w_p2 DOOR_0: 42 correlated views of an ajar/near-shut leaf
+pooled the room_1 face's swing from +26.9 to −0.2 nats; memory then held two contradicting faces, the recall read the near one, and
+door_concept added the recalled 2.1 nats to the restored row's 2.1. Now:
+1. **HISTORY — the passage's faces state ONE swing/hinge.** When memory writes a face (eviction, the in-room refresh), the passage's
+   other face takes the same latent signed for its side. The recall pools the near face and the complemented far face (equal-weight
+   log-linear pool: exact when they are one statement, never double-counts when they overlap), so either face recalls the same swing.
+2. **A memory statement enters a face once.** A recall arriving after the belief was built REPLACES the carried memory term (restored
+   row / inherited mirror value); the live views of this visit are kept. Never added.
+3. **UPDATE — the views of one door share one geometry.** The swing's per-viewpoint evidence is pooled with the common across-wall
+   offset (leaf-plane depth + wall registration, σ_c² = the field's leaf_depth_sd² + wall_depth_sd²) marginalised (Woodbury): views
+   can say at most ~Δ²/(2σ_c²) nats, Δ = the two swings' leaf separation at the view's φ. Near-shut leaves give nothing; a wide-open
+   one is decisive. A frame whose walls hide the hypothesised leaf under BOTH swings carries no swing evidence.
+Per-view trace: `etc/leaf_swing_views.csv` (`kSwingViewsCsvHeader`; `door_replay --csv`).
+
 **door_concept OWNERSHIP addition (2026-10-21): the look-at-a-remembered-door affordance.** For each identity row of
 the current room whose door is NOT instantiated (identity-only or full), door_concept owns one epistemic affordance
 `aff_door_look_<name>` (type `affordance`, `has_intention` from the ROOM node, `parent` = the room; contract = the

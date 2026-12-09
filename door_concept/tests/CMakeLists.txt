@@ -77,7 +77,7 @@ foreach(t test_door_core_fit test_door_core_existence test_door_open_leaf test_d
           test_door_phi_stability test_door_phi_sides test_door_slide test_door_leaf_evidence test_door_leaf_freespace
           test_place_table test_carried_door test_door_identity_table test_door_restore_idonly
           test_door_recessed_shut test_door_passage_proof test_door_geo_view_bound test_view_ledger test_door_dr3 test_door_approach_pose
-          test_door_phi_field_reach test_door_volatility test_door_slide_prior)
+          test_door_phi_field_reach test_door_volatility test_door_slide_prior test_door_swing_memory)
     add_executable(${t} ${t}.cpp)
     target_compile_options(${t} PRIVATE -O1 -w)
     target_link_libraries(${t} PRIVATE door_core_lib)

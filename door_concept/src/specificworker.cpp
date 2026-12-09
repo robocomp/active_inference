@@ -557,6 +557,13 @@ void SpecificWorker::initialize()
                                                  f << rc::door::core::kViewsCsvHeader; return f; }();
                 if (v_csv) { v_csv << r.line; v_csv.flush(); }
             }
+            else if (r.stream == "leaf_swing_views.csv")
+            {
+                // DS1: the per-view swing evidence (rc::door::core::kSwingViewsCsvHeader), beside the fit's ai2 logs.
+                static std::ofstream s_csv = []{ std::ofstream f; rc::diag::open_rotating(f, "etc/leaf_swing_views.csv");
+                                                 f << rc::door::core::kSwingViewsCsvHeader; return f; }();
+                if (s_csv) { s_csv << r.line; s_csv.flush(); }
+            }
             else if (r.stream == "ai2_log.csv" or r.stream == "ai2_log_phi.csv")
             {
                 // The fit's two per-cycle logs (DoorModel.AI2CsvPath and its _phi twin): rows formatted by the core,
