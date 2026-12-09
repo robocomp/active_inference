@@ -279,12 +279,15 @@ public:
         bool changed = false;   ///< a new cause (append to why_log.jsonl)
     };
 
-    /// Feed one cycle's verdict. Logs on a change of (cause, driving), and every heartbeat_ms while unchanged and not
-    /// driving (the "why was it stopped from t1 to t2" question needs the stretch to be visible, not one line at t1).
+    /// Feed one cycle's verdict. The identity of a stretch is its CAUSE alone (CH1a): a change of cause logs, restarts the
+    /// since-time and the heartbeat clock. `driving` is state within a stretch, not an event: "last command non-zero"
+    /// flips every cycle when a rate gate chops the policy on and off, while the binding cause (a 115 s door wait) stays
+    /// put, and a flip must not make a stall's clock restart. The heartbeat ("why was it stopped from t1 to t2") fires every
+    /// heartbeat_ms in any stretch whose cause is not Driving (a stretch of plain driving needs no reminder).
     Emit update(const Verdict &v, std::uint64_t now_ms)
     {
         Emit e;
-        const bool changed = not has_ or v.cause != cur_.cause or v.driving != cur_.driving;
+        const bool changed = not has_ or v.cause != cur_.cause;
         if (changed)
         {
             const std::string was = has_ ? std::format(" (was {} for {})", cause_name(cur_.cause),
@@ -299,12 +302,12 @@ public:
                                      v.detail, was);
             return e;
         }
-        cur_ = v;   // fresh numbers in the detail, same cause
-        if (not v.driving and now_ms - last_log_ms_ >= kHeartbeatMs)
+        cur_ = v;   // fresh numbers in the detail and the driving flag, same cause
+        if (v.cause != Cause::Driving and now_ms - last_log_ms_ >= kHeartbeatMs)
         {
             last_log_ms_ = now_ms;
-            e.log_line = std::format("[why] still STOPPED {} for {} — {}", cause_name(v.cause),
-                                     format_duration(now_ms - since_ms_), v.detail);
+            e.log_line = std::format("[why] still {} {} for {} — {}", v.driving ? "MOVING" : "STOPPED",
+                                     cause_name(v.cause), format_duration(now_ms - since_ms_), v.detail);
         }
         return e;
     }

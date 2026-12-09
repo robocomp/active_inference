@@ -286,6 +286,9 @@ public:
     int sync_found_doors();
 
 private:
+    /// DS1: after memory wrote face `mem_face_id`'s leaf statement, every other face of each passage it belongs to takes the
+    /// same latent signed for its side (door_leaf_memory.h passage_peer_leaf). Returns the number of faces rewritten.
+    int sync_passage_leaf(std::uint64_t mem_face_id);
     /// sync_found_doors' refresh of one known door; returns the number of memory writes (node, edge).
     int refresh_door_twin(const DSR::Node &live_door, const DSR::Node &mem_door, std::uint64_t mem_room_id,
                           const Eigen::Vector3d &pose_in_live_room);

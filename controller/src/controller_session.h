@@ -35,6 +35,7 @@
 #include "mission_door_relation.h"
 #include "local_policy/goal_adapter.h"
 #include "door_route.h"                 // rc::door_route::Axis (the perceived door axis)
+#include "door_reach_reading.h"         // C1: the shut door's approach as door_concept publishes it
 #include "local_policy/doorway_hypotheses.h"   // Task 3e: the MAP goal line, the anchor re-init test
 #include "local_policy/navigator.h"
 #include "local_policy/field_extent.h"     // Task 3f (b): the field over extent ∪ goals; unseen cells at the prior
@@ -1276,6 +1277,11 @@ private:
     std::optional<bool> at_vantage_logged_;               // last logged value of the hand-over gate, to log only its changes
     float door_vantage_s_ = 0.f;                    // arc length of the vantage V along the door route
     bool build_door_route(const ControllerRobotPose &robot_pose, std::uint64_t now_ms, float tol_xy);
+    /// C1: door_concept's verdict / band for a shut door's approach, the contract's level cached per leg (door_reach_reading.h)
+    rc::door_route::ShutApproach shut_approach_;
+    /// C1: the local policy's free-space test (drive_with_policy's free_fn without the cross's also_free): the planner's distance
+    /// field, extended past its raster, against the bare body's inscribed radius. The door route's vantage must pass it too.
+    [[nodiscard]] std::function<bool(const Eigen::Vector2f &)> policy_free_fn() const;
     bool drive_door_route(const ControllerPlanningStep &step, rc::TrajectoryController &path_controller,
                           ControllerMotionCommander &motion_commander, const TimeSource &time_source);
     std::vector<std::vector<Eigen::Vector2f>> door_passages_;       // its free corridor this cycle (room frame)

@@ -141,13 +141,13 @@ static Cloud scan(const Scene& s, const V3& o, std::mt19937& rng, float eps = 0.
 // ─── the model door: wall frame O = (−2, 0), u = +x ⇒ the true doorway is s ∈ [2, 3] ───────────────────────────────────
 constexpr float S_TRUE = 2.0f;
 static rc::DoorBelief make_belief(float s0, float sd_s, float phi0, rc::door::HingeSide hinge = rc::door::HingeSide::Far,
-                                  float swing = +1.0f)
+                                  float swing = +1.0f, float move_rate_per_day = -1.0f)
 {
     rc::DoorBeliefParams p;
+    if (move_rate_per_day >= 0.0f) p.move_rate_per_day = move_rate_per_day;   // DU1: 0 ⇒ the LOCK (no move can ever be inferred)
     p.wall_O = {-2, 0}; p.wall_u = {1, 0}; p.thickness = 0.05f; p.floor_z = 0;
     p.leaf = {phi0, hinge, swing};
     p.prior_s_std = sd_s;
-    p.process_std_s = 0.005f;   // the agent's AI2ProcessStdM: what each mask frame injects
     return rc::DoorBelief({s0, 1.0f, 2.1f}, p);
 }
 
@@ -204,8 +204,9 @@ static void trace(int f, const V3& o, const Tracker& t, const rc::DoorBelief& b)
 {
     if (not std::getenv("SLIDE_TRACE")) return;
     std::print("    f{:3d} o ({:.2f},{:.2f}) s {:.3f} sd {:.3f} phi {:.2f} P {:.2f} | reg {} eps {:+.3f} dep {:+.3f} | runs {} z {:.3f} "
-               "beta {:.2f} b {:+.3f} sd_b {:.3f}\n", f, o.x(), o.y(), b.state().s, std::sqrt(b.covariance()(0, 0)), t.phi_est,
-               t.p, t.reg.ok, t.reg.eps, t.reg.depth, t.aw.n_runs, t.aw.z, t.aw.beta, t.along.b, std::sqrt(t.along.Pb));
+               "beta {:.2f} b {:+.3f} sd_b {:.3f} | P(moved) {:.3g} ω_s {:.2f}\n", f, o.x(), o.y(), b.state().s, std::sqrt(b.covariance()(0, 0)), t.phi_est,
+               t.p, t.reg.ok, t.reg.eps, t.reg.depth, t.aw.n_runs, t.aw.z, t.aw.beta, t.along.b, std::sqrt(t.along.Pb), b.last_jump_p(),
+               b.log_volatility()(0));
 }
 
 // try96's leg-3 path in room_1 (phi trace origins t = 262 … 303 s), mapped into the harness frame.
@@ -271,10 +272,10 @@ int main()
     }
 
     // (b)/(c): the pose is good; the robot stands 2-3 m in front of the doorway, swaying.
-    const auto converge = [&](float s0, float sd0, int frames, const char* what, float* dev_half = nullptr)
+    const auto converge = [&](float s0, float sd0, int frames, const char* what, float* dev_half = nullptr, float rate = -1.0f)
     {
         Scene sc;
-        auto b = make_belief(s0, sd0, 1.5f);
+        auto b = make_belief(s0, sd0, 1.5f, rc::door::HingeSide::Far, +1.0f, rate);
         Tracker t;
         int first_ok = -1;
         for (int f = 0; f < frames; ++f)
@@ -303,10 +304,20 @@ int main()
     std::print("\n(c) a door CONFIDENTLY 0.35 m off (σ_s 3 cm), pose good, 60 s\n");
     {
         float dev_30s = 1.f;
+        const std::mt19937 rng_c = rng;   // the lock below sees the SAME scans (a paired comparison)
         const auto [dev, at] = converge(S_TRUE + 0.35f, 0.03f, 600, "confidently wrong", &dev_30s);
         std::print("  |s - truth| 0.350 → {:.3f} m at 30 s → {:.3f} m at 60 s\n", dev_30s, dev);
-        check(dev_30s < 0.20f and dev < 0.10f and dev < dev_30s,
-              std::format("still converges onto the measured opening (0.35 → {:.3f} → {:.3f} m)", dev_30s, dev));
+        // DU1 round 1: no hand-picked mark. The old 0.20 m / 0.10 m marks were met through the CONSTANT process noise DU1
+        // removed. The baseline is the LOCK — the same belief with a move rate of 0, which can never infer a move and so
+        // converges by 1/n averaging alone (what (c2) of test_door_volatility compares against): the inferred volatility must
+        // keep converging (monotone) and be no worse than the lock at both checkpoints.
+        float lock_30s = 1.f;
+        rng = rng_c;
+        const auto [lock, lock_at] = converge(S_TRUE + 0.35f, 0.03f, 600, "the lock (move rate 0)", &lock_30s, 0.0f);
+        std::print("  lock: |s - truth| 0.350 → {:.3f} m at 30 s → {:.3f} m at 60 s\n", lock_30s, lock);
+        check(dev_30s < 0.35f and dev < dev_30s and dev_30s <= lock_30s and dev <= lock,
+              std::format("still converges onto the measured opening (0.35 → {:.3f} → {:.3f} m; the lock {:.3f} → {:.3f} m)",
+                          dev_30s, dev, lock_30s, lock));
     }
 
     std::print("\n(d) register_to_wall recovers an injected misregistration\n");

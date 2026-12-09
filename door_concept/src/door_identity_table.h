@@ -280,15 +280,60 @@ struct LiveDoor
 {
     std::string                    name;
     std::optional<Eigen::Vector2f> xy_in_room;
+    std::string                    room;   ///< DR3 F1: the room the node hangs from (for the PlaceLive log); empty = unknown
 };
 
 /// Values are logged (RestoreSkip a=); NameLive is RETIRED (2026-10-29: a live name no longer blocks a restore — the
 /// restored door takes a fresh name) and kept only so PlaceLive stays 2.
 enum class SkipReason { NoPose, NameLive, PlaceLive, Removed };
 
+/// ★DR3 (dr2acc_01/04): what the restore knows of a live door node — whether it descends from the room being restored
+/// (`of_room`), whether it is the face that room was ENTERED through (`entry_face`: the exit fact, link 2), and its aperture
+/// placed in that room's frame.
+struct LiveDoorFact
+{
+    std::string                    name;
+    bool                           of_room = false;
+    bool                           entry_face = false;
+    std::optional<Eigen::Vector2f> xy_in_room;
+    std::string                    room;   ///< the room the node hangs from (exit_fact::room_of), for the log
+    std::uint64_t                  id = 0;
+};
+
+/// The live doors that can HOLD a hole of the room being restored. A face belongs to one room (a passage has one face per room),
+/// so a face of another room is never the same face as one of this room's notes, wherever the cross-room chain
+/// (room <- robot <- other room <- wall <- door, two localisations) places it: dr2acc_01 restored room_2 while room_3's faces were
+/// still held (ltsm archives the room left behind a cycle later) and room_3's DOOR_0 face, placed near door_2 through a fresh room
+/// frame, kept door_2 from coming back. The one face of another room that does hold a hole here is the one the room was entered
+/// through: that is a fact (link 2), not a place, and it covers the carry-pending case (the crossed face still held in the room
+/// left behind, its mirror not made yet). Names pass through unchanged (the one-model adoption reads them).
+/// ★DR3 F3: when memory names the note of the entry hole (EntryHole, from ltsm's passage: the entry face's twin in this room),
+/// that note is held BY FACT (plan_restore), whatever the chain makes of the entry face's pose — so the entry face then holds no
+/// place at all: a mis-placed entry face (it is placed through the same two-localisation chain) cannot block another note.
+/// Without that fact the entry face holds its hole by place, as a door of the room does (the fallback; its pose may not resolve,
+/// which the caller logs).
+[[nodiscard]] inline std::vector<LiveDoor> hole_holders(std::span<const LiveDoorFact> doors, bool entry_hole_by_fact = false)
+{
+    std::vector<LiveDoor> out;
+    out.reserve(doors.size());
+    for (const auto& d : doors)
+    {
+        const bool holds = d.of_room or (d.entry_face and not entry_hole_by_fact);
+        out.push_back({d.name, holds ? d.xy_in_room : std::nullopt, d.room});
+    }
+    return out;
+}
+
+/// ★DR3 F3: the entry hole as a FACT: the note of this room that is the twin (ltsm's passage) of the face the room was entered
+/// through. `face` names that entry face, `face_room` its room, for the log.
+struct EntryHole { std::string note, face, face_room; };
+
 struct RestoreDecision
 {
-    struct Skip { std::string name; SkipReason reason; };
+    /// DR3 F1: what holds the hole of a PlaceLive skip — the nearest live door inside the same-hole distance (its name, room and
+    /// place in the restoring room's frame), or the entry face by fact (no place).
+    struct Blocker { std::string name, room; std::optional<Eigen::Vector2f> xy; bool by_fact = false; };
+    struct Skip { std::string name; SkipReason reason; std::optional<Blocker> by = std::nullopt; };
     std::vector<IdentityRow> restore;
     std::vector<Skip>        skipped;
     bool not_recalled = false;   ///< the room is fresh (not a recall): nothing is restored, whatever its name
@@ -308,7 +353,8 @@ struct RestoreDecision
 ///    (identity radius + the remembered width, as note_identity uses). NOT by name (2026-10-29): names are opaque, a
 ///    row whose name a live node wears is still restored when its hole is free, under a fresh name (allocate_door_name).
 inline RestoreDecision plan_restore(std::span<const IdentityRow> rows, std::string_view room, bool recalled,
-                                    std::span<const LiveDoor> live, float reacquire_radius_m)
+                                    std::span<const LiveDoor> live, float reacquire_radius_m,
+                                    const std::optional<EntryHole>& entry = std::nullopt)
 {
     RestoreDecision d;
     if (not recalled) { d.not_recalled = true; return d; }
@@ -316,12 +362,22 @@ inline RestoreDecision plan_restore(std::span<const IdentityRow> rows, std::stri
     {
         if (r.room != room) continue;
         if (r.removed_ms.has_value()) { d.skipped.push_back({r.name, SkipReason::Removed}); continue; }   // "no door here", kept as a prior
+        if (entry.has_value() and r.name == entry->note)   // DR3 F3: the entry hole, by fact (before the pose: it needs none)
+        {
+            d.skipped.push_back({r.name, SkipReason::PlaceLive, RestoreDecision::Blocker{entry->face, entry->face_room, std::nullopt, true}});
+            continue;
+        }
         if (not r.pose.has_value()) { d.skipped.push_back({r.name, SkipReason::NoPose}); continue; }
         const float same_hole = restore_same_hole_m(reacquire_radius_m, r.pose->width);
-        const bool place_live = std::ranges::any_of(live, [&](const LiveDoor& l)
-        { return l.xy_in_room.has_value() and l.xy_in_room->allFinite() and (*l.xy_in_room - r.xy).norm() < same_hole; });
-        if (place_live) d.skipped.push_back({r.name, SkipReason::PlaceLive});
-        else            d.restore.push_back(r);
+        const LiveDoor* nearest = nullptr;
+        float best = same_hole;
+        for (const auto& l : live)
+            if (l.xy_in_room.has_value() and l.xy_in_room->allFinite())
+                if (const float dist = (*l.xy_in_room - r.xy).norm(); dist < best) { best = dist; nearest = &l; }
+        if (nearest != nullptr)
+            d.skipped.push_back({r.name, SkipReason::PlaceLive, RestoreDecision::Blocker{nearest->name, nearest->room, nearest->xy_in_room, false}});
+        else
+            d.restore.push_back(r);
     }
     return d;
 }
@@ -624,15 +680,42 @@ inline constexpr double kLeafRestoreHazardPerS = 1.0 / 600.0;   // BORROWED: kLe
 
 /// THE EXISTENCE A ROW REMEMBERS IS THE EVIDENCE, NOT THE STRUCTURAL PRIOR. The prior is replaced from the place every update
 /// (PlaceBelief), so writing the full L would count it twice on every round trip. The row stores the evidence part.
+/// DR1 round 1: without a crossing's term — the crossing is the latch `crossed`, re-entered unaged at restore (PlaceBelief::memory_evidence).
 template <class Inst>
 [[nodiscard]] float remembered_logodds(const Inst& inst)
 {
-    return inst.belief.L_evidence();   // Task 8: the place belief's evidence part (spec §3.7: the row is the belief)
+    return inst.belief.memory_evidence();   // Task 8: the place belief's evidence part (spec §3.7: the row is the belief)
 }
 
 /// The part of remembered_logodds that is physical evidence (PlaceBelief::Sp): stored alongside so a restore does not saturate it (place_belief.h).
 template <class Inst>
-[[nodiscard]] float remembered_physical(const Inst& inst) { return float(inst.belief.Sp()); }
+[[nodiscard]] float remembered_physical(const Inst& inst) { return inst.belief.memory_physical(); }
+
+/// THE AGE OF WHAT A ROW REMEMBERS IS THE AGE OF ITS LAST EVIDENCE (DR1). A row's seen_ms dates its evidence for the restore's
+/// ageing (PlaceTable::age_factor); a row with none is "evidence of unknown age" and comes back as ignorance. A detection is evidence,
+/// and so is a crossing: the entry mirror is born carrying the crossed face's evidence plus the crossing (carried_belief) and may never
+/// be detected from its own room — its row had no seen_ms, so a restore threw the crossing proof away. The later of the two times;
+/// absent when neither happened.
+[[nodiscard]] inline std::optional<std::int64_t> remembered_seen_ms(std::int64_t last_detection_ms, std::int64_t last_evidence_ms)
+{
+    const std::int64_t t = std::max(last_detection_ms, last_evidence_ms);
+    return t > 0 ? std::optional<std::int64_t>(t) : std::nullopt;
+}
+
+/// ★ONE DOOR, TWO FACES (DR1, toiletpilot1_D01). A crossing is a fact about the HOLE: P(crossed | no door) = 0 whichever face the
+/// robot went in by. Yet the proof reached one face's memory only: the entry mirror is born with it, while the face of the room LEFT
+/// is archived by ltsm without it (confirm_carried_crossing writes it to the CSV row and the place row, never to the node ltsm
+/// archives) — ltsm_20261208_005942: r1_door_1 never crossed, its mirror r2_door_2 crossed. ltsm's topology holds the fact for the
+/// PASSAGE (passage_crossings), i.e. for both faces. So a face of a passage memory says was crossed is restored with the latch set.
+/// Its evidence is NOT touched: a memory stores the evidence without the crossing's term (PlaceBelief::memory_evidence), and the
+/// proof's evidence enters at restore from the latch, unaged (PlaceTable::restore_into) — so every face, whether its own record says
+/// crossed (the confirmed mirror), says nothing (the face left; a mirror archived while its crossing was pending) or carries no
+/// evidence at all (a record from before the notes format), comes back with exactly one crossing term.
+[[nodiscard]] inline IdentityRow with_passage_proof(IdentityRow r, bool passage_crossed)
+{
+    if (passage_crossed) r.crossed = true;
+    return r;
+}
 
 /// A door with fewer matched frames than this and no fresh detection is not fitted this cycle (process_door_node). A door
 /// that is KNOWN without being seen now — the crossed door carried across, a door restored from memory — is given this

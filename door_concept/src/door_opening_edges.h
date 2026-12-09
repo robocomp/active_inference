@@ -437,6 +437,21 @@ struct AlongWallState
     float last_depth = 0.f;                     // the last frame's visible (across-wall) registration offset
 };
 
+// DU1 round 1: the variance of WHERE A SWEEP SEES THE DOORWAY along the wall. A sweep measures the aperture at s + b, b being
+// the scan's registration offset (H = [1 0 0 1] in fuse_along_wall / along_wall_update's S_prior), so the leaf field's slide
+// prior is the variance of s + b: Σ_ss + Pb + 2·cov(s, b). Before the offset has been initialised, b is at its stationary
+// prior, uncorrelated with s: Σ_ss + σ0² (σ0² = the frame's along-wall common mode, the value along_wall_update would seed Pb
+// with). The constant process noise DU1 removed had been standing in for this term (it kept Σ_ss inflated).
+inline float sweep_slide_var(float var_s, const AlongWallState& st, float sigma0_sq)
+{
+    var_s = std::max(0.f, var_s);
+    if (not st.init)
+        return var_s + std::max(0.f, sigma0_sq);
+    const float Pb = std::max(0.f, st.Pb);
+    const float lim = std::sqrt(var_s * Pb);                     // Cauchy-Schwarz, as along_wall_update keeps it
+    return std::max(0.f, var_s + Pb + 2.f * std::clamp(st.c(0), -lim, lim));
+}
+
 struct AlongWallResult
 {
     int   n_runs = 0;

@@ -101,6 +101,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -1066,7 +1067,9 @@ int main()
         f.post = post;
         f.p_lidar = ev.p_lidar; f.p_cam = ev.p_cam; f.p_view = ev.p_view;
         f.lidar_open = ev.lidar_open; f.lidar_door = ev.lidar_door; f.lidar_wall = ev.lidar_wall;
-        const std::string path = "build/test_anchor_frames.bin";
+        // R4-1: the record file goes to the system temp dir, not a cwd-relative "build/" (run from a directory without build/, the
+        // recorder failed to open, the round-trip read 0 bytes and the truncation below resize()d to size_t(-7): std::length_error, rc 134)
+        const std::string path = (std::filesystem::temp_directory_path() / "test_anchor_frames.bin").string();
         {
             rc::door::rec::Recorder recorder;
             check(recorder.open(path), "the recorder opens (truncating) its file");
@@ -1095,7 +1098,8 @@ int main()
         {
             std::ifstream whole(path, std::ios::binary);
             std::string bytes((std::istreambuf_iterator<char>(whole)), std::istreambuf_iterator<char>());
-            bytes.resize(bytes.size() - 7);
+            check(bytes.size() > 7, "the record file holds more than the 7 bytes cut off");
+            bytes.resize(bytes.size() > 7 ? bytes.size() - 7 : 0);
             std::ofstream(path, std::ios::binary | std::ios::trunc).write(bytes.data(), std::streamsize(bytes.size()));
             std::ifstream cut(path, std::ios::binary);
             std::vector<rc::door::rec::Frame> some;
