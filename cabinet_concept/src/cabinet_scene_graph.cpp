@@ -8,6 +8,7 @@
  * churn. All graph access is on the main thread (SpecificWorker's compute path).
  */
 
+#include "../../common/support_parent/support_top.h"   // rc::support::size_std_from_var
 #include "cabinet_scene_graph.h"
 
 #include "../../common/rt_covariance/rt_covariance.h"   // rc::rtcov::publish (SHARED)
@@ -169,6 +170,13 @@ void CabinetSceneGraph::step_write_model(CabinetInstance& inst, DSR::Node& node,
         G_->add_or_modify_attrib_local<width_m_att> (node, s.L);
         G_->add_or_modify_attrib_local<depth_m_att> (node, s.d);
         G_->add_or_modify_attrib_local<height_m_att>(node, s.height());
+        if (inst.ai2_initialized)
+        {
+            // σ of the published extents, from the SAME reported Σ over [cx,cy,yaw,L,d,z0,z1]; height = z1 - z0 carries its cross-term.
+            const Eigen::Matrix<float, 7, 7> S = inst.ai2_belief.covariance_reported();
+            G_->add_or_modify_attrib_local<size_std_m_att>(node, rc::support::size_std_from_var(
+                {S(3, 3), S(4, 4), S(5, 5) + S(6, 6) - 2.0f * S(5, 6)}));
+        }
         G_->add_or_modify_attrib_local<model_generation_att>(node, ++inst.model_generation);
         write_cabinet_mesh(inst, node);   // mesh for the retina 3D viewer
         inst.last_pub_cx = s.cx; inst.last_pub_cy = s.cy;
@@ -253,7 +261,11 @@ void CabinetSceneGraph::write_rt_covariance(std::uint64_t room_id, CabinetInstan
     const Eigen::Matrix<float, 7, 7> S = inst.ai2_belief.covariance_reported();
     float vx   = scale * S(0, 0);          // cx
     float vy   = scale * S(1, 1);          // cy
-    float vz   = scale * 0.25f * (S(5, 5) + S(6, 6));  // box centre z = (z0+z1)/2
+    // RT z is the carcass BASE z0 (write_rt_pose parks the origin there), so its variance is the base's: Σ(z0,z0), which the model
+    // itself pins near 0 for a floor unit (tier prior) and spreads for a wall unit. The HEIGHT's variance rides size_std_m
+    // (persist_cabinet_belief), so a reader forming the top adds var(z0) + var(H) once -- the old centre-z variance
+    // (Σz0+Σz1)/4 already carried H and was counted twice.
+    float vz   = scale * S(5, 5);
     // Yaw variance is the plain marginal Σ(2,2): a run has no discrete orientation ambiguity to fold in
     // (unlike the table's w<->h mode). Its only symmetry is the 180° C2v flip, which canonicalize()
     // resolves geometrically against the room interior rather than carrying as mode entropy.

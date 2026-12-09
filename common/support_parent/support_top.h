@@ -6,6 +6,7 @@
 // mean = room→support RT z + height_m;  var = RT z-variance + height variance (size σ² of the support).
 // No thresholds: an unknown height is not a certain one, so with neither a size σ nor an RT variance the
 // belief is simply absent (nullopt).
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <optional>
@@ -24,6 +25,13 @@ inline bool usable(const std::optional<std::vector<float>>& v)
     for (const float x : *v) if (not std::isfinite(x) or x < 0.0f) return false;
     return true;
 }
+}
+
+// The writer's side of size_std_m: {σ_w, σ_d, σ_h} from the three size variances (m²). A negative input (numerical noise on a
+// difference of correlated marginals) is not a variance; it reads as no uncertainty rather than a NaN.
+inline std::vector<float> size_std_from_var(const std::array<float, 3>& var)
+{
+    return {std::sqrt(std::max(0.0f, var[0])), std::sqrt(std::max(0.0f, var[1])), std::sqrt(std::max(0.0f, var[2]))};
 }
 
 inline std::optional<SizeVar> size_var_from(const std::optional<std::vector<float>>& size_std_m,

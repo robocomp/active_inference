@@ -25,6 +25,21 @@ int main()
     CHECK(not top_from(0.0f, 0.75f, std::nullopt, std::nullopt));
     const auto t4 = top_from(0.0f, 0.75f, 2.25e-4f, std::nullopt);
     CHECK(t4 and near(t4->mean, 0.75f) and near(t4->var, 2.25e-4f));
+    // Task 3: cabinet writes size_std_m = sqrt of its three variances; the shared reader gives them back, var_h = 0 included.
+    for (const std::array<float, 3> v : {std::array<float, 3>{4e-4f, 9e-4f, 1.6e-3f}, std::array<float, 3>{4e-4f, 9e-4f, 0.0f}})
+    {
+        const auto back = size_var_from(size_std_from_var(v), V{9, 9, 9});
+        for (int i = 0; i < 3; ++i) CHECK(back and std::abs(back->var[i] - v[i]) <= 1e-7f * std::max(v[i], 1e-12f) + 1e-12f);
+    }
+    // Cabinet RT z-variance is the BASE's (z0), not the centre's. Top variance = var(z0) + var(H) -- counted once.
+    // The old centre-z publication var_zc = (var_z0 + var_z1)/4 with a published size would add var_H again.
+    {
+        const float var_z0 = 1e-4f, var_H = 1.6e-3f;
+        SizeVar sz; sz.var = {0, 0, var_H}; sz.published = true;
+        CHECK(near(top_var_z(var_z0, sz, 4.0f), var_z0 + var_H));
+        const auto tb = top_from(0.0f, 0.9f, var_z0, sz);
+        CHECK(tb and near(tb->var, var_z0 + var_H));
+    }
     std::printf(fails ? "FAILED\n" : "support_top_test: all passed\n");
     return fails;
 }
