@@ -520,9 +520,14 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     {   // RO5 round 2 (re-review N3): the merge weighs a look against the MEASURED clutter; without it the beliefs alone decide and the
         // GR5 wrong merge (two chairs 0.92 m apart) comes back. So, as the PMB arm: refuse to start.
         std::string why;
-        const auto t = rc::countable::pmb::load_detection_table(out.mask_pd_table_path, out.concept_class, &why);
+        bool generic = false;
+        const auto t = rc::capture::detection_table_or_generic(out.mask_pd_table_path, out.concept_class, &generic, &why);
         if (not t)
             throw CountableConfigError(std::format("{}: ★ the merge needs the measured detection table: {} — refusing to start\n", out.agent_name, why));
+        if (generic)   // owner 12-09: prior-only operation. Logged once, here (the loader runs once at startup).
+            std::print("{}: [config] class '{}' has no rows in {}: the merge runs on the GENERIC detection prior (Jeffreys, no data: "
+                       "P_D Beta(1/2,1/2), clutter Gamma(1/2, 1 frame) = {:.2f} false masks/frame); measured rows replace it whole\n",
+                       out.agent_name, out.concept_class, out.mask_pd_table_path, t->clutter_rate);
         if (not rc::countable::pmb::rates_valid(t->clutter_rate))
             throw CountableConfigError(std::format("{}: ★ the detection table {} has no residual clutter rate for '{}' — the merge cannot weigh a "
                                                    "look; refusing to start\n", out.agent_name, out.mask_pd_table_path, out.concept_class));

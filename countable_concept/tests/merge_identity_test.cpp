@@ -26,6 +26,8 @@
 #include <Eigen/Dense>
 #include "countable_tracker_cycle.h"
 #include "../../common/recall_match/own_deaths.h"
+#include "../../common/capture_clock/mask_detection_table.h"
+#include <filesystem>
 
 namespace trk = rc::countable::trk;
 
@@ -390,6 +392,41 @@ static void part2()
     }
 }
 
+// GENERIC detection prior (owner 12-09): a class with no rows in the table runs on Jeffreys with no data; a class with rows is unchanged.
+static void generic_prior()
+{
+    namespace cap = rc::capture;
+    const std::string csv = std::string(REPO_DIR) + "/common/concept_manifest/mask_pd_by_visibility.csv";
+    // a class WITH rows: the measured table, bit-identical to the plain loader, no fallback
+    bool generic = true;
+    const auto m = cap::detection_table_or_generic(csv, "chair", &generic);
+    const auto ref = cap::load_detection_table(csv, "chair");
+    CHECK(m and ref and not generic);
+    CHECK(m->clutter_rate == ref->clutter_rate and m->pd == ref->pd and m->rho == ref->rho and m->fov_edges == ref->fov_edges);
+    CHECK(m->clutter_rate == (18 + 0.5f) / 1933.0f);
+    // a class WITHOUT rows: the readable file, the class absent -> the generic prior; an unreadable file stays an error
+    std::string why;
+    const auto g = cap::detection_table_or_generic(csv, "plant", &generic, &why);
+    CHECK(g and generic and g->valid());
+    CHECK(g->pd.size() == 1 and g->pd[0] == 0.5f and g->clutter_rate == 0.5f and g->rho == 0.0f and g->confusion.empty());
+    CHECK(not cap::detection_table_or_generic("/nonexistent/none.csv", "plant", &generic, &why));
+    // its merge decision is defined: one-vs-two with the generic clutter, finite log odds, P(one) in (0, 1)
+    trk::CoreParams p = chair_params();
+    p.merge_clutter_rate = g->clutter_rate;
+    const TestInst A = inst(0.0f, 0.0f, 0.486f, 0.400f, 0.0f, 0.02f, 60);
+    const TestInst B1 = inst(0.05f, 0.0f, 0.486f, 0.400f, 0.0f, 0.10f, 5), B2 = inst(0.92f, 0.0f, 0.486f, 0.400f, 0.0f, 0.10f, 5);
+    for (const auto& [B, name] : {std::pair{B1, "near (one)"}, std::pair{B2, "far (two)"}})
+    {
+        const auto o = rc::one_or_two(trk::merge_track(A, p), trk::merge_track(B, p), std::vector<Eigen::Vector2f>{{0.0f, 0.0f}},
+                                      trk::merge_model(p, kRoom1Area));
+        std::printf("generic prior, %s: log odds %+.2f, P(one) %.3f\n", name, o.log_odds, o.p_one);
+        CHECK(std::isfinite(o.log_odds) and o.p_one > 0.0 and o.p_one < 1.0);
+    }
+    const auto on = rc::one_or_two(trk::merge_track(A, p), trk::merge_track(B1, p), {}, trk::merge_model(p, kRoom1Area));
+    const auto of = rc::one_or_two(trk::merge_track(A, p), trk::merge_track(B2, p), {}, trk::merge_model(p, kRoom1Area));
+    CHECK(on.log_odds > of.log_odds);   // beliefs still order near above far
+}
+
 int main()
 {
     part1();
@@ -409,6 +446,7 @@ int main()
         std::printf("cost: %.2f us per pair (checksum %.1f)\n", us, acc);
     }
     finite_check();
+    generic_prior();
     part2();
     std::printf(g_fail == 0 ? "ALL PASSED\n" : "%d FAILED\n", g_fail);
     return g_fail == 0 ? 0 : 1;

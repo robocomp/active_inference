@@ -622,6 +622,7 @@ set_tests_properties(recall_order_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8"
 # own in-room deaths until ltom's offer stands. Truth = the scene (two chairs 0.92 m apart stay two; one chair seen twice merges).
 add_executable(merge_identity_test merge_identity_test.cpp ../src/countable_belief.cpp)
 target_include_directories(merge_identity_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_definitions(merge_identity_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
 target_compile_options(merge_identity_test PRIVATE -O2)
 target_link_libraries(merge_identity_test PRIVATE Eigen3::Eigen)
 add_test(NAME merge_identity_test COMMAND merge_identity_test)
