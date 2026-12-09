@@ -1428,6 +1428,8 @@ void SpecificWorker::compute()
 
     // Hang a mirror of the crossed door from every proto-room (and drop mirrors whose room or source is gone).
     step_entry_mirrors();
+    // DN1: a face waiting for its remembered name takes it once no live node wears it (rename on archive).
+    step_face_names();
 
     // Controller-owned affordance flags (claim / completion / epistemic_pending). Polled here rather than
     // pushed by update_node_attr_signal — see the connect block in initialize().
@@ -3670,9 +3672,23 @@ void SpecificWorker::step_entry_mirrors()
                                     static_cast<float>(std::asin(std::clamp(R(0, 2), -1.0, 1.0))),
                                     static_cast<float>(std::atan2(-R(0, 1), R(0, 0))));
         const Eigen::Vector3f t = best_T.translation().cast<float>();
+        // ★DN1: THE FACE ASKS FOR THE NAME MEMORY HOLDS FOR IT. ltsm's passage pairs the crossed face with this room's face of the
+        //   same hole (a name from an earlier visit or tour); a face memory has never seen takes a fresh name. A remembered name a live
+        //   node still wears (the source itself, when memory named both faces alike) is taken once that node is gone.
+        const auto from_room = [&]() -> std::string
+        {
+            if (const auto r = rc::exit_fact::room_of(*G, best->id()); r != 0)
+                if (const auto rn = G->get_node(r); rn.has_value()) return rn->name();
+            return current_room_name();
+        }();
+        const auto topo = read_topology();
+        const auto plan = rc::door::facename::mirror_name_plan(topo.has_value() ? &*topo : nullptr, room.name(), from_room,
+                                                               best->name(), live_door_names());
         const auto counter_before = next_door_index_;
-        const auto id = scene_graph_->create_entry_mirror(room, best.value(), t, euler, next_door_index_);
+        const auto id = scene_graph_->create_entry_mirror(room, best.value(), t, euler, next_door_index_, plan.preferred);
         persist_door_counter(counter_before);
+        if (id != 0)
+            note_face_name(id, plan, room.name());
         if (id != 0)
         {
             EntryMirror em{id, best->id()};
@@ -3746,6 +3762,103 @@ void SpecificWorker::step_entry_mirrors()
         if (changed)
             G->update_node(dst.value());
     }
+}
+
+// ═══ DN1 — A DOOR FACE KEEPS THE NAME MEMORY HOLDS FOR IT ══════════════════════════════════════════════════════════════
+// The owner (12-09): names that change from tour to tour are confusing. ltsm's memory already archives each face by PLACE onto the
+// face it knows ("door_26 is the hole memory already knows as r2_door_2"), so memory's names were stable while the live ones were
+// not: every crossing's mirror took a fresh counter name. The mirror now asks for memory's name of its face (door_face_names.h); when
+// a live node still wears that name (memory named both faces of a passage alike, or a namesake is still held in the room left), the
+// face takes a fresh name now and is RENAMED in place once that node is gone (cortex keeps the id on a rename: every edge, ltsm's
+// passage `match` included, follows the id). Names stay unique in the live graph at every step.
+
+std::optional<rc::topo::Topology> SpecificWorker::read_topology() const
+{
+    if (not G) return std::nullopt;
+    const auto t = G->get_node("ltsm_topology");
+    if (not t.has_value()) return std::nullopt;
+    const auto j = G->get_attrib_by_name<ltsm_topology_att>(t.value());
+    if (not j.has_value()) return std::nullopt;
+    auto dec = rc::topo::decode_topology(j.value());
+    if (not dec.has_value()) return std::nullopt;
+    return std::move(*dec);
+}
+
+std::vector<std::string> SpecificWorker::live_door_names() const
+{
+    std::vector<std::string> out;
+    if (not G) return out;
+    for (const auto& n : G->get_nodes_by_type("object"))
+        if (n.name().starts_with("door_"))
+            out.push_back(n.name());
+    return out;
+}
+
+void SpecificWorker::note_face_name(std::uint64_t id, const rc::door::facename::NamePlan& plan, const std::string& room)
+{
+    if (not plan.rename_to.has_value() or not G) return;
+    const auto n = G->get_node(id);
+    if (not n.has_value() or n->name() == *plan.rename_to) return;
+    pending_face_names_[id] = PendingFaceName{*plan.rename_to, room};
+    std::print("door_concept: [names] '{}' in '{}' is the face memory names '{}', a name a live node still wears: it takes it when "
+               "that node is gone\n", n->name(), room, *plan.rename_to);
+}
+
+void SpecificWorker::step_face_names()
+{
+    if (pending_face_names_.empty() or not G) return;
+    const auto live = live_door_names();
+    const auto targets = executing_target_names();
+    for (auto it = pending_face_names_.begin(); it != pending_face_names_.end();)
+    {
+        const auto n = G->get_node(it->first);
+        if (not n.has_value()) { it = pending_face_names_.erase(it); continue; }   // the face itself is gone: nothing to name
+        if (n->name() == it->second.name) { it = pending_face_names_.erase(it); continue; }
+        // The ownership contract decides when: the name is free (its holder was reaped with its archived room, or deleted), no claim
+        // executes on this door (REAP_HOLD's rule: a consumer holds an affordance named after it), and no passage anchor names it.
+        const bool held = std::ranges::contains(live, it->second.name);
+        const bool claimed = rc::door::claim_executes_on(n->name(), targets);
+        const bool anchored = passage_anchor_.has_value() and (passage_anchor_->door_id == it->first or passage_anchor_->door_name == n->name());
+        if (held or claimed or anchored) { ++it; continue; }
+        const std::string old = n->name();
+        if (rename_door(it->first, it->second.name))
+            std::print("door_concept: [names] '{}' in '{}' RENAMED '{}' — memory's name for this face, free now\n", old, it->second.room,
+                       it->second.name);
+        else
+            std::print("door_concept: [names] could not rename '{}' to '{}' (cortex refused the update)\n", old, it->second.name);
+        it = pending_face_names_.erase(it);
+    }
+}
+
+bool SpecificWorker::rename_door(std::uint64_t id, const std::string& name)
+{
+    auto n = G->get_node(id);
+    if (not n.has_value()) return false;
+    const std::string old = n->name();
+    n->name(name);
+    if (not G->update_node(n.value())) return false;
+    // Everything this agent keeps by NAME follows the node. The affordances are named after the door (aff_<door>_<kind>): they are
+    // withdrawn (no claim executes on them, checked by the caller) and re-offered under the new name by the next cycle.
+    if (fitter_)
+        if (auto f = fitter_->instances().find(id); f != fitter_->instances().end())
+        {
+            auto& inst = f->second;
+            inst.affordance.remove();
+            inst.aff_approach.remove();
+            inst.aff_open.remove();
+            inst.aff_cross.remove();
+            inst.aff_close.remove();
+            inst.pragmatic_inited = false;
+            inst.node_name = name;
+            inst.affordance.init(G, id, name, "door");
+        }
+    if (auto m = door_memo_.find(id); m != door_memo_.end()) m->second.name = name;
+    for (auto& r : identities_)
+        if (r.name == old and std::ranges::none_of(identities_, [&](const DoorIdentity& o) { return o.room == r.room and o.name == name; }))
+            if (const auto rn = rc::exit_fact::room_of(*G, id); rn != 0)
+                if (const auto room = G->get_node(rn); room.has_value() and room->name() == r.room)
+                    r.name = name;
+    return true;
 }
 
 // ─── LINK 5: THE OWNER DELETES ITS DOORS UNDER AN ARCHIVED ROOM ────────────────────────────────────────────────────────
@@ -3860,7 +3973,8 @@ void SpecificWorker::release_room(std::uint64_t old_room, std::uint64_t new_room
                     if (const auto Tx = inner_eigen_->get_transformation_matrix(room_n->name(), m->second.name, 0);
                         Tx.has_value() and Tx->matrix().allFinite())
                         m->second.T_in_room[new_room] = Eigen::Affine3d(Tx->matrix());
-    // (No rename of the adopted mirror, 2026-10-29: door names are opaque — the mirror keeps the name it was born with.)
+    // (Door names are opaque to every consumer, 2026-10-29. DN1, 12-09: the mirror is BORN with memory's name of its face when that
+    //  name is free; a held one is taken by step_face_names once its holder is gone — never here, mid-crossing.)
     remember_live_identities();   // the room we are leaving, under ITS name: room_node_id_ has not moved yet
     const std::string left_room_name = current_room_name();   // cached: the left room may already be deleted
     entered_from_name_ = left_room_name;       // the carried door's source room, if a door is carried below
@@ -4556,6 +4670,9 @@ std::vector<std::string> SpecificWorker::restore_rows(std::uint64_t new_room, st
         }
         restore_failed_logged_.erase(r.name);
         handled.push_back(r.name);
+        // DN1: a plain remembered name a live node still wears (another room's face of the same name) is taken once that node is gone
+        if (rc::door::memnote::is_plain_door_name(r.name))
+            note_face_name(id, rc::door::facename::NamePlan{r.name, r.name}, room->name());
         const auto n = G->get_node(id);
         if (not n.has_value())
             continue;
@@ -5604,6 +5721,7 @@ void SpecificWorker::remember_door(const rc::DoorInstance& inst)
     if (const auto v = G->get_attrib_by_name<door_open_prob_att>(node.value()); v.has_value()) em.open_prob = v.value();
     if (const auto v = G->get_attrib_by_name<door_phi_rad_att>(node.value()); v.has_value())   em.phi_rad = v.value();
     em.name = node->name();
+    em.room = current_room_name();   // DN1: the face's room, the key (with its name) of memory's passage
     for (const auto& r : G->get_nodes_by_type("room"))
         if (r.id() != room_node_id_)
             if (const auto Tx = inner_eigen_->get_transformation_matrix(r.name(), node->name(), 0);
@@ -5644,13 +5762,19 @@ std::optional<std::pair<std::uint64_t, SpecificWorker::EntryMirror>> SpecificWor
     const Eigen::Vector3f euler(static_cast<float>(std::atan2(-R(1, 2), R(2, 2))),
                                 static_cast<float>(std::asin(std::clamp(R(0, 2), -1.0, 1.0))),
                                 static_cast<float>(std::atan2(-R(0, 1), R(0, 0))));
+    // DN1: the face of this room asks for memory's name of it, as an entry mirror does; with no passage in memory it asks for the
+    // crossed face's own name (that face is gone, so the hole keeps one name, as before DN1).
+    const auto topo = read_topology();
+    const auto plan = rc::door::facename::mirror_name_plan(topo.has_value() ? &*topo : nullptr, room->name(), best->room, best->name,
+                                                           live_door_names());
     const auto counter_before = next_door_index_;
     const auto id = scene_graph_->create_door_copy(room.value(), best->width, best->depth, best->height, best->open_prob,
                                                    best->phi_rad, T.translation().cast<float>(), euler, next_door_index_,
                                                    std::format("'{}' (deleted with the room left behind)", best->name),
-                                                   best->name);
+                                                   plan.preferred);
     persist_door_counter(counter_before);
     if (id == 0) return std::nullopt;
+    note_face_name(id, plan, room->name());
     std::print("door_concept: [room] recreated the door just crossed ('{}', {:.2f} m from the robot) in '{}'\n",
                best->name, (best->T_root_door.translation().head<2>() - robot).norm(), room->name());
     return std::make_pair(id, *best);

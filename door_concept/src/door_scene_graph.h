@@ -64,8 +64,9 @@ public:
     // `door_N` (object_subtype "door", parent = the proto-room) with no fitter instance, no affordances,
     // no remembered removal and no identity row. Its RT edge proto→mirror is `T_proto_source`, resolved once and never
     // rewritten — the proto-room's gauge is frozen, so the door's pose in it is a constant.
-    // Returns the new node id (0 on failure). The mirror asks for its source's name (live ⇒ a fresh counter name);
-    // `next_door_index` as for create_instance_from_detection.
+    // Returns the new node id (0 on failure). The mirror asks for `preferred_name` (DN1: the name memory holds for this face of the
+    // hole, door_face_names.h mirror_name_plan; empty or live ⇒ a fresh counter name); `next_door_index` as for
+    // create_instance_from_detection.
     /// A door node under `room` with the given geometry (a door carried across from the room just left).
     std::uint64_t create_door_copy(const DSR::Node& room, float width, float depth, float height,
                                    std::optional<float> open_prob, std::optional<float> phi_rad,
@@ -76,7 +77,8 @@ public:
                                       const DSR::Node& source_door,
                                       const Eigen::Vector3f& t_proto_source,
                                       const Eigen::Vector3f& euler_xyz_proto_source,
-                                      std::uint64_t& next_door_index);
+                                      std::uint64_t& next_door_index,
+                                      std::string_view preferred_name);
 
     // Publish the instance's fitted model to its DSR node (geometry + FE + mesh + RFE/support-bank) and
     // the room→door RT edge. persist_* resolves the node by id first; both no-op if the node is gone.

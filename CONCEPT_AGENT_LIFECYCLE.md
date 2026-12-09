@@ -390,6 +390,23 @@ its own noise scale and the merge is off). The rules:
 Open: the hypothesis look (one look per open question, at the pose that settles it most) and the per-door detectability question
 are in the spec's §13; none of this is validated live yet (Task 13).
 
+**door_concept NAMES (DN1, 2026-12-09; `door_concept/src/door_face_names.h`, test `tests/test_door_face_names.cpp`).** A door face that
+memory already names keeps that name across visits and tours. Before DN1 a crossing's entry mirror asked for its SOURCE's name, which
+is always live, so every crossing minted a fresh `door_N` (tour1: door_22..25 in pass 1, door_26..29 for the same doors in pass 2),
+while ltsm archived each mirror by place onto the face it already knew and kept the old name in memory. Now:
+1. **The entry mirror (and the door recreated after a crossing) asks for memory's name of its face**: the face, in the entered room,
+   of ltsm's passage whose other face is the crossed one (`remembered_far_face`: by the crossed face's name, else by the passage's
+   `live_door`, which ltsm sets by place). A face memory has never seen keeps the old request (its source's name), so only a new face
+   takes a fresh counter name.
+2. **A remembered name a live node still wears is taken by RENAME ON ARCHIVE** (owner note 10-30): the face is born with a fresh name
+   and `step_face_names` renames it in place once the name is free (its holder reaped with its archived room, or deleted), no claim
+   executes on the door and no passage anchor names it. The same applies to a restored note whose plain name was taken. Cortex keeps
+   the id on a rename, so ltsm's passage and `match` edges follow the id; door_concept moves what it keys by name (instance name,
+   affordances re-offered under the new name, memo, identity row).
+3. **Uniqueness is unchanged**: `allocate_door_name` still refuses a live name, so no two live nodes share a name at any step.
+Contract change: the "mirror keeps the name it was born with" rule (2026-10-29) is replaced by (1)+(2); names stay opaque to every
+consumer (`cross new` / `cross room_X` select by relation), and ltsm's identity stays by place.
+
 **door_concept OWNERSHIP addition (2026-10-21): the look-at-a-remembered-door affordance.** For each identity row of
 the current room whose door is NOT instantiated (identity-only or full), door_concept owns one epistemic affordance
 `aff_door_look_<name>` (type `affordance`, `has_intention` from the ROOM node, `parent` = the room; contract = the
