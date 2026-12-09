@@ -377,7 +377,6 @@ Class = "table"   # K2c table: REQUIRED (countable_concept): YOLO label (the ret
 # ── K2c: the graph consumers' channels the legacy table agent published (spike: .superpowers/sdd/2026-11-23-shared-engine/task-K2c-report.md) ──
 LookAttrs = "table"   # K2c table: table_roi_* / table_detection_* / table_frames_since_detection — the family the legacy table wrote (controller look contract; room_concept's object anchor reads table_frames_since_detection)
 AppearanceEnabled = true   # K2c table: colour belief → mesh_color_rgb (viewer tint, as the legacy table published); ALSO color_name / color_prob, which the legacy table did not publish (additive)
-PublishExistProb = false   # K2c table: the legacy table did not publish obj_exist_prob
 ThumbnailsEnabled = false   # K2c table: the legacy table had no thumbnails; REQUIRED off by symmetry c2v (binned on the yaw, a representative)
 ApproachEnabled = true    # AP1: the generic approach; a c2v class has no front, so it offers its four box faces (xp, yp, xn, yn)
 EpistemicOfferEnabled = true   # K2c table: the viewpoint offer (epistemic_* on the node, aff_table_N), as the legacy table published

@@ -168,7 +168,7 @@ struct CountableConfig
     float wall_standoff_m     = 0.0f;
     float wall_standoff_std_m = 0.0f;   // 0 ⇒ none declared: the flush prior keeps its old form
     // [prior.placement] (manifest; final fix wave F2): the placement mixture's P(against a wall), normalised. nullopt ⇒ not
-    // declared: a class that declares a flush prior or a stand-off is against its wall with p = 1 implied (rc::seed_birth).
+    // declared: the birth's placement mixture takes WallFlushPrior instead (rc::placement_prior; XP1 — no longer p = 1 implied).
     std::optional<float> placement_p_against_wall;
     // [prior.permanence] (manifest; F1 round 6): the volatility's hyperprior on the persistent path
     float move_rate_per_day = 0.0f, move_scale_m = 0.0f, move_scale_rad = 0.0f;
@@ -474,7 +474,6 @@ struct CountableConfig
     std::string mesh_path;
     std::string look_attrs = "table";   // Concept.LookAttrs: the typed attribute family of the controller's look contract (table | chair)
     bool  appearance_enabled = false;   // Concept.AppearanceEnabled: colour belief → mesh_color_rgb, color_name, color_prob
-    bool  publish_exist_prob = false;   // Concept.PublishExistProb: obj_exist_prob = P(exists) (always on with BirthModel pmb)
     bool  thumbnails_enabled = false;   // Concept.ThumbnailsEnabled: the best crop per viewing angle on "<class>_thumbs" (ltom)
     bool  approach_enabled = true;      // Concept.ApproachEnabled: the generic aff_<name>_approach (object_approach.h); every class offers it
     float approach_value = 0.3f;        // Concept.ApproachValue: what the consumer ranks the approach offer on before the robot arrives

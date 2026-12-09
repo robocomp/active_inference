@@ -372,7 +372,6 @@ Class = "chair"   # K2b chair: REQUIRED (countable_concept): YOLO label, node-na
 # ── K2b: the graph consumers' channels the legacy chair agent published (spike: .superpowers/sdd/2026-11-23-shared-engine/task-K2b-report.md) ──
 LookAttrs = "chair"            # K2b chair: chair_roi_* / chair_detection_* / chair_front_seen(_frame) — the controller's chair look contract (affordance_protocol.h) and its look counter (controller_session.cpp)
 AppearanceEnabled = true       # K2b chair: colour belief → mesh_color_rgb (viewer tint), color_name / color_prob (language_agent, ltom, the identity link)
-PublishExistProb = true        # K2b chair: obj_exist_prob = P(exists) — ltom's memory weight + recall prior, language_agent, controller missions
 ThumbnailsEnabled = true       # K2b chair: chair_thumbs (best crop per viewing angle) for ltom
 ApproachEnabled = true         # K2b chair: aff_chair_N_approach — language_agent "approach the chair", the controller's pragmatic claim
 EpistemicOfferEnabled = true   # K2b chair: false = no viewpoint offer (the AuRo C3(b) comparison arm, as ChairConcept.EpistemicOfferEnabled was)

@@ -431,7 +431,7 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
                                                out.agent_name, out.look_attrs));
     out.appearance_enabled = getb("Concept.AppearanceEnabled", false,
             "colour belief from the assigned ZED masks → mesh_color_rgb, color_name, color_prob (display + names; never the fit)");
-    out.publish_exist_prob = getb("Concept.PublishExistProb", false, "publish obj_exist_prob = P(exists) = occupancy x class (always on with Tracker.BirthModel = pmb)");
+    // Concept.PublishExistProb is RETIRED (XP1): obj_exist_prob = P(exists) is published by every class, always (countable_sections.h)
     out.thumbnails_enabled = getb("Concept.ThumbnailsEnabled", false,
             "keep the best retina crop per viewing angle and publish them on the <class>_thumbs node (ltom)");
     out.approach_enabled = getb("Concept.ApproachEnabled", true,
