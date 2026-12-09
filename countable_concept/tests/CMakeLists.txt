@@ -689,3 +689,18 @@ add_test(NAME face_on_extent_test COMMAND face_on_extent_test ${CMAKE_CURRENT_LI
 set_tests_properties(face_on_extent_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 add_test(NAME face_on_extent_test_known_failing COMMAND face_on_extent_test ${CMAKE_CURRENT_LIST_DIR}/fixtures/ub1_box/ub1_box.concept.toml)
 set_tests_properties(face_on_extent_test_known_failing PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WILL_FAIL TRUE LABELS "known_failing")
+
+# OF1 Task 7: the belief reads the BASE of a rests_on body — a synthetic cup (fixtures/of1_cup, the agent's loader and params builder) on a
+# synthetic table, first-hit camera clouds, truth off every prior (table published 0.74 ± 0.03, true top 0.77; cup own height 0.10 ± 0.03,
+# true 0.085): the height prior N(b̄ + h̄, σ_h² + σ_b²), H within 2σ, data-only height_evidence() within 2σ of the true top, the bottom face's
+# σ_b² + σ_c², b > 0 SDF / beam part, the birth plausibility marginalised over the support candidates, and a floor span bit-identical to
+# a rests_on span at b = 0, σ_b² = 0. Run: LANG=es_ES.UTF-8 ./of1_belief_test
+add_executable(of1_belief_test of1_belief_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(of1_belief_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(of1_belief_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(of1_belief_test PRIVATE -O2)
+target_link_libraries(of1_belief_test PRIVATE Eigen3::Eigen)
+add_test(NAME of1_belief_test COMMAND of1_belief_test)
+set_tests_properties(of1_belief_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")

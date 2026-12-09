@@ -31,6 +31,7 @@
 
 #include "countable_class_evidence.h"
 #include "countable_vertical_span.h"                      // where the box stands: floor-anchored [0,H] or hanging [H−e,H]
+#include "countable_support_mixture.h"                    // OF1: the support candidates a resting body's birth marginalises over
 #include "../../common/ai_belief/parts_geometry.h"       // the solid from the manifest's one parts table (K2a)
 #include "../../common/concept_manifest/shape_parts.h"   // rc::manifest::ShapePart
 #include "../../common/concept_manifest/size_mixture_math.h"   // rc::manifest::SizeComponent (TB1)
@@ -235,6 +236,28 @@ struct CountableBeliefParams
     rc::countable::VerticalSpan span() const { return {vertical_extent_m, rests_on_support, support_base_m, support_base_var}; }
     void set_span(const rc::countable::VerticalSpan& s)
     { vertical_extent_m = s.extent_m; rests_on_support = s.rests; support_base_m = s.base_m; support_base_var = s.base_var; }
+    // OF1 Task 7: σ_c (m), the contact between a resting body's bottom face and its support's top (Model.SupportContactSigmaM; the
+    // builder sets it for a rests_on class only). Read only when span().rests_on(); 0 = no contact term.
+    float support_contact_sigma_m = 0.0f;
+    // THE HEIGHT PRIOR ON H (OF1 Task 7). Floor-anchored and hanging: H's class prior N(prior_height_m, prior_height_std²), the
+    // pre-OF1 expressions exactly. rests_on: prior_height_m / prior_height_std are the body's OWN height h = H − b ([model.rests_on]
+    // own_height_*; the loader refuses the two unequal), and H = b + h with the base b ~ N(b̄, σ_b²) independent of h, so
+    //   E[H] = b̄ + h̄,   Var[H] = σ_h² + σ_b².
+    // Every site that states the H prior (Σ₀, the class prior mean, the legacy anchor, the birth seed's MAP, the class evidence)
+    // reads these, not prior_height_m directly.
+    float height_prior_mean() const { return span().rests_on() ? support_base_m + prior_height_m : prior_height_m; }
+    float height_prior_var() const
+    {
+        const float v = prior_height_std * prior_height_std;
+        return span().rests_on() ? v + support_base_var : v;
+    }
+    float height_prior_std() const { return span().rests_on() ? std::sqrt(height_prior_var()) : prior_height_std; }
+    // The body's own height at a top H: H − b̄ resting, H otherwise (what the class's short-height prior and plausibility score).
+    float own_height(float H) const { return span().rests_on() ? H - support_base_m : H; }
+    // The bottom face's extra point variance: a resting body's underside sits on a support top known to σ_b², with a contact
+    // roughness σ_c² (CountableBelief::add_bottom_face_variance). 0 for floor-anchored and hanging bodies.
+    float bottom_face_var() const
+    { return span().rests_on() ? support_base_var + support_contact_sigma_m * support_contact_sigma_m : 0.0f; }
     // THE SOLID (K2a, common/ai_belief/parts_geometry.h): the class manifest's [[shape.part]] rows and its [shape] solid key. With
     // solid_parts the model's solid (camera SDF, beam parts) is the union of these boxes (∪ the headboard panel above); without,
     // it is the whole fitted box (∪ the panel) and the rows are the existence carve's only — every class before K2a. The carve
@@ -268,7 +291,22 @@ struct CountableBeliefParams
     float birth_height_outlier_frac = 0.05f;
     // The class's size prior in the evidence's (H, w, h) order. H_top = the tallest declared part: the headboard
     // when it is taller than the mattress layer, else the H mean.
+    // OF1 Task 7: class_shape_prior()'s H is THIS instance's TOP — for a rests_on body the own-height prior shifted by the staged
+    // base (height_prior_mean / height_prior_std, H_top with it), since the fit's H (size_likelihood) is the top above the floor.
+    // own_shape_prior(): the same with H the body's own height (no base), what a cloud's z-EXTENT measures. Identical for floor-
+    // anchored and hanging classes.
     rc::countable::ClassShapePrior class_shape_prior() const
+    {
+        rc::countable::ClassShapePrior c = own_shape_prior();
+        if (span().rests_on())
+        {
+            c.H_top += height_prior_mean() - c.H_mean;
+            c.H_mean = height_prior_mean();
+            c.H_std  = height_prior_std();
+        }
+        return c;
+    }
+    rc::countable::ClassShapePrior own_shape_prior() const
     {
         rc::countable::ClassShapePrior c;
         c.H_mean = prior_height_m;   c.H_std = prior_height_std;
@@ -768,7 +806,33 @@ public:
         if (not (dt_s >= 0.0f) or not (params_.predict_period_s > 0.0f)) return 1.0f;
         return dt_s / params_.predict_period_s;
     }
+    // OF1 Task 7: a resting body's bottom face carries its support's σ_b² + σ_c² (add_bottom_face_variance) on a copy of the frame;
+    // floor-anchored and hanging bodies (bottom_face_var() = 0) run the frame as given, bit for bit as before.
     float update(const CountableFrame& frame)
+    {
+        if (params_.bottom_face_var() > 0.0f)
+        {
+            CountableFrame f = frame;
+            add_bottom_face_variance(f);
+            return update_frame(f);
+        }
+        return update_frame(frame);
+    }
+    // OF1 Task 7: THE BOTTOM FACE of a resting body is not a known surface: it sits on the support's top, known to σ_b² (the support
+    // mixture's moment-matched base), with a contact roughness σ_c². A point's residual depends on the base through the model's SDF,
+    // so its variance grows by (∂sdf/∂b)²·(σ_b² + σ_c²) — first-order propagation of the base's uncertainty, at the belief's current
+    // state (the update's linearisation point), by a central difference on b at the model's FD step. ∂sdf/∂b is ±1 where the
+    // bottom face is the nearest face, 0 on a side or the top, and in between on the bottom edges: no face is selected by hand.
+    // The geometric SDF of the model's solid is used for every class (a CameraVisibility class scores a range along the ray; its
+    // bottom-entry rays — a camera below the support top — are not distinguished here, STATED). R ≤ 0 or missing reads as sigma2(),
+    // as the engine reads it. No-op when bottom_face_var() is 0.
+    void add_bottom_face_variance(CountableFrame& f) const;
+    // OF1 Task 7: H's mean and variance from the DATA alone — the likelihood-only (H, w, h) summary (size_likelihood(): the class size
+    // prior blocks off every frame, so it holds neither the class's nor the base-shifted height prior), with w and h marginalised out
+    // (the H-information's Schur complement). The support mixture's height term reads it, so the base-shifted prior is never counted
+    // twice. nullopt while the data carry no information on H (before the first frame with points).
+    std::optional<std::pair<float, float>> height_evidence() const;
+    float update_frame(const CountableFrame& frame)
     {
         if (params_.persistent) return update_persistent_cycle(frame);
         point_wall_ = frame.wall;
@@ -1144,6 +1208,12 @@ public:
     // 2-D principal extents, and a rough height from the cloud z-range. Scales the tracker's birth evidence so
     // an elongated/short candidate never accumulates enough to birth. fit term = 1 (no fit yet). Pure/static.
     static float candidate_plausibility(const std::vector<Eigen::Vector3f>& pts, const CountableBeliefParams& p);
+    // OF1 Task 7: a RESTING class's birth plausibility, marginalised over the support candidates (countable_support_mixture.h) with
+    // weights r (the caller's readout with no height evidence: the cloud's top is scored here, not twice): the cloud's robust TOP
+    // against "rests on k, own height h" for each k (birth_top_log_evidence). Not rests_on, or no candidate: the single-span form above.
+    static float candidate_plausibility(const std::vector<Eigen::Vector3f>& pts, const CountableBeliefParams& p,
+                                        std::span<const rc::countable::support::Candidate> cands,
+                                        const rc::countable::support::State& r);
     // ── Verification ──────────────────────────────────────────────────────────
     static bool self_test();
 

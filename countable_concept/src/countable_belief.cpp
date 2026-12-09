@@ -317,7 +317,7 @@ void CountableBelief::apply_constraints(CountableBeliefState& s) const
 Eigen::Matrix<float, 6, 1> CountableBelief::prior_cov_diag() const
 {
     const float pp = params_.prior_pos_std       * params_.prior_pos_std;
-    const float hh = params_.prior_height_std    * params_.prior_height_std;     // H: BROAD (data-driven)
+    const float hh = params_.height_prior_var();                                 // H: BROAD (data-driven); OF1: + σ_b² resting
     const float wd = params_.prior_footprint_std * params_.prior_footprint_std;  // w: TIGHT
     const float dd = params_.depth_std() * params_.depth_std();                  // h(depth): the footprint's unless declared
     const float yy = params_.prior_yaw_std       * params_.prior_yaw_std;
@@ -791,9 +791,9 @@ void CountableBelief::accumulate_height(const CountableBeliefState& s, Eigen::Ma
                                         Eigen::Matrix<float, 6, 1>& bd) const
 {
     if (params_.prior_height_std > 0.0f)
-    {
-        const float lam_H = 1.0f / (params_.prior_height_std * params_.prior_height_std);
-        Id(2, 2) += lam_H;  bd(2) += lam_H * (params_.prior_height_m - s.H);        // H (index 2)
+    {   // OF1 Task 7: the H prior of THIS instance (resting: the own height shifted by the base, its variance + σ_b²)
+        const float lam_H = 1.0f / params_.height_prior_var();
+        Id(2, 2) += lam_H;  bd(2) += lam_H * (params_.height_prior_mean() - s.H);   // H (index 2)
     }
 }
 
@@ -830,7 +830,7 @@ void CountableBelief::accumulate_short_height(const CountableBeliefState& s, Eig
 {
     if (params_.plaus_height_prior_gain > 0.0f and params_.plaus_height_soft > 1e-4f and not size_prior_off_)
     {
-        const float deficit = params_.plaus_height_min - s.H;   // >0 ⇒ implausibly short
+        const float deficit = params_.plaus_height_min - params_.own_height(s.H);   // >0 ⇒ implausibly short (OF1: the body's own height)
         if (deficit > 0.0f)
         {
             const float lam_h = fixed_precision ? params_.plaus_height_prior_gain
@@ -1121,7 +1121,7 @@ rc::ai::engine::WallAnchor CountableEngineModel::wall_anchor(const Frame& f) con
 
 float CountableBelief::seed_height(const std::vector<Eigen::Vector3f>& pts, float sigma_top) const
 {
-    const float H0 = params_.prior_height_m, sH = params_.prior_height_std;
+    const float H0 = params_.height_prior_mean(), sH = params_.height_prior_std();   // OF1 Task 7: the instance's H prior
     if (pts.empty() or not (sH > 0.0f) or not (sigma_top > 0.0f)) return H0;
     const double R = double(params_.sigma_base_m) * double(params_.sigma_base_m);
     std::vector<std::pair<float, double>> zw(pts.size());   // (z, box share)
@@ -1375,7 +1375,7 @@ Eigen::Matrix<double, 6, 1> CountableEngineModel::class_prior_mean(const State& 
 {
     const CountableBeliefParams& P = b->params_;
     Eigen::Matrix<double, 6, 1> x = seed.vec().cast<double>();
-    x(2) = double(P.prior_height_m);
+    x(2) = double(P.height_prior_mean());   // OF1 Task 7: resting, the own height above the staged base
     x(3) = double(P.prior_footprint_m);
     x(4) = double(P.depth_mean());
     if (f.room_axis_ok)
@@ -2068,7 +2068,7 @@ float CountableBelief::countable_plausibility(const CountableBeliefState& s, flo
     const float size_ok  = std::exp(-(dw * dw + dh * dh) / (2.0f * ss * ss));   // footprint near 0.60×0.60
 
     const float hsoft    = std::max(1e-4f, p.plaus_height_soft);
-    const float height_ok = 1.0f / (1.0f + std::exp(-(s.H - p.plaus_height_min) / hsoft));  // logistic: tall→1
+    const float height_ok = 1.0f / (1.0f + std::exp(-(p.own_height(s.H) - p.plaus_height_min) / hsoft));  // logistic: tall→1 (OF1: own height)
 
     // The fit_ok term (absolute mean_energy vs a guessed FeRef) was DROPPED — FE varies strongly with view /
     // point-count, so an absolute reference is unreliable and was REJECTING REAL BEDS. The SHAPE factors are
@@ -2098,8 +2098,70 @@ float CountableBelief::candidate_plausibility(const std::vector<Eigen::Vector3f>
     // is the class's fixed canopy, not H).
     const float z_meas = p.span().hangs() ? robust_z_top(pts) : robust_z_extent(pts);
     return class_probability(logit(p.class_p_label_true) +
-                             birth_height_log_evidence(z_meas, p.class_shape_prior(), p.birth_height_noise_m,
+                             birth_height_log_evidence(z_meas, p.own_shape_prior(), p.birth_height_noise_m,
                                                        p.birth_height_outlier_frac, p.class_alt_std_m));
+}
+
+// OF1 Task 7: a resting class's birth plausibility marginalised over the support candidates (see the header). The weights are the
+// caller's readout r (by candidate key); the cloud's robust top is scored against each surface's top plus the own height.
+float CountableBelief::candidate_plausibility(const std::vector<Eigen::Vector3f>& pts, const CountableBeliefParams& p,
+                                              std::span<const rc::countable::support::Candidate> cands,
+                                              const rc::countable::support::State& r)
+{
+    if (not p.span().rests_on() or cands.empty()) return candidate_plausibility(pts, p);
+    if (pts.size() < 12) return p.class_p_label_true;
+    using namespace rc::countable;
+    std::vector<SupportTop> sup;
+    sup.reserve(cands.size());
+    for (const auto& k : cands)
+    {
+        const auto it = std::ranges::find(r.r, support::key_of(k), &std::pair<std::uint64_t, float>::first);
+        if (it != r.r.end()) sup.push_back({double(it->second), double(k.top_mean), double(k.top_var)});
+    }
+    return class_probability(logit(p.class_p_label_true) +
+                             birth_top_log_evidence(robust_z_top(pts), p.own_shape_prior(), p.birth_height_noise_m,
+                                                    p.birth_height_outlier_frac, p.class_alt_std_m, sup));
+}
+
+// OF1 Task 7: the bottom face's variance (see the header).
+void CountableBelief::add_bottom_face_variance(CountableFrame& f) const
+{
+    const float v = params_.bottom_face_var();
+    if (not (v > 0.0f) or f.points.empty()) return;
+    const float sig2 = sigma2();
+    const float e = params_.fd_eps;
+    const auto T = parts_table();
+    auto up = params_.span(), dn = up;
+    up.base_m += e; dn.base_m -= e;
+    const CountableBeliefState& s = state_;
+    const std::size_t n_given = f.R.size();
+    f.R.resize(f.points.size());
+    for (std::size_t i = 0; i < f.points.size(); ++i)
+    {
+        const float R = (i < n_given and f.R[i] > 0.0f) ? f.R[i] : sig2;   // the engine's reading of a missing / non-positive R
+        const Eigen::Vector3f& p = f.points[i];
+        const float g = (rc::ai::parts::sdf(p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, T, up)
+                         - rc::ai::parts::sdf(p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, T, dn)) / (2.0f * e);
+        f.R[i] = R + g * g * v;
+    }
+}
+
+// OF1 Task 7: H's data-only evidence (see the header): the H-marginal of the likelihood-only (H, w, h) summary.
+std::optional<std::pair<float, float>> CountableBelief::height_evidence() const
+{
+    const Eigen::Matrix3d I = size_lik_.info.cast<double>();
+    const Eigen::Matrix2d Ixx = I.bottomRightCorner<2, 2>();
+    const Eigen::Vector2d IxH = I.block<2, 1>(1, 0);
+    // pseudo-inverse of the (w, h) block on its positive eigenvalues: an extent the data never spanned carries no information and is
+    // not regularised (numerical rank cut at 1e-6 · max, the summary's own, update_size_likelihood)
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> es(0.5 * (Ixx + Ixx.transpose()));
+    const double top = es.eigenvalues().cwiseAbs().maxCoeff();
+    Eigen::Vector2d inv = Eigen::Vector2d::Zero();
+    for (int k = 0; k < 2; ++k) if (es.eigenvalues()(k) > 1e-6 * top and es.eigenvalues()(k) > 0.0) inv(k) = 1.0 / es.eigenvalues()(k);
+    const Eigen::Matrix2d Ixx_pinv = es.eigenvectors() * inv.asDiagonal() * es.eigenvectors().transpose();
+    const double lam = I(0, 0) - IxH.dot(Ixx_pinv * IxH);   // H's information with (w, h) marginalised (Schur complement)
+    if (not (lam > 0.0) or not std::isfinite(lam)) return std::nullopt;
+    return std::pair<float, float>{size_lik_.mean(0), float(1.0 / lam)};
 }
 
 // ─── Verification ────────────────────────────────────────────────────────────────────────────────

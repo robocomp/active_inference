@@ -713,6 +713,20 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
                                                    "contact σ is required (> 0) and has no default — refusing to start\n", out.agent_name,
                                                    manifest_path, out.support_contact_sigma_m));
         const auto& sb = *out.support_block;
+        // OF1 Task 7: a resting class's H prior IS its own height shifted by the base per instance (CountableBeliefParams::
+        // height_prior_mean / height_prior_var): AI2PriorHeight* and [model.rests_on] own_height_* are the same two numbers stated
+        // twice, so they must agree exactly (a consistency check on declared values, not a tolerance). A [[prior.size_mixture]]
+        // states absolute tops per type; no base shift of it is modelled, so it is refused rather than read as if floor-anchored.
+        if (out.ai2_prior_height_m != sb.own_height_mean_m or out.ai2_prior_height_std != sb.own_height_sd_m)
+            throw CountableConfigError(std::format("{}: ★ {} declares support = rests_on with own height {} ± {} m, but the H prior "
+                                                   "(AI2PriorHeightM / AI2PriorHeightStd) is {} ± {} m — for a resting class they are the "
+                                                   "same prior (the body's own height, shifted by its base per instance) — refusing to start\n",
+                                                   out.agent_name, manifest_path, sb.own_height_mean_m, sb.own_height_sd_m,
+                                                   out.ai2_prior_height_m, out.ai2_prior_height_std));
+        if (not out.size_mixture.empty())
+            throw CountableConfigError(std::format("{}: ★ {} declares support = rests_on AND a [[prior.size_mixture]]: the mixture's H "
+                                                   "rows are tops above the floor, and no base shift of them is modelled — refusing to start\n",
+                                                   out.agent_name, manifest_path));
         std::print("[manifest] {} rests_on: P(floor) {:.3f}, P(unmodelled surface at {:.2f} ± {:.2f} m) {:.3f}, P(each of {} support "
                    "classes) {:.3f}; own height {:.3f} ± {:.3f} m; room-area prior {:.1f} m²; contact σ {:.4f} m. The class-level span is "
                    "EMPTY by construction: each instance carries its own span [b, H] (CountableBeliefParams::span(), rests = true), "

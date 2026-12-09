@@ -85,6 +85,7 @@ template <class V> void fields(V& v, CountableBeliefParams& x)
     v("vertical_extent_m", x.vertical_extent_m);
     // OF1: the per-instance base (an older dump lacks them: missing ⇒ false / 0 / 0, the floor span it was recorded with)
     v("rests_on_support", x.rests_on_support); v("support_base_m", x.support_base_m); v("support_base_var", x.support_base_var);
+    v("support_contact_sigma_m", x.support_contact_sigma_m);   // OF1 Task 7 (older dumps: missing ⇒ 0, unread off rests_on)
     v("shape_parts", x.shape_parts); v("solid_parts", x.solid_parts); v("shape_proportions", x.shape_proportions);
     v("size_mixture", x.size_mixture); v("camera_visibility", x.camera_visibility);   // TB1 (an older dump lacks it: the single Gaussian size prior, as it was)
     v("prior_depth_m", x.prior_depth_m); v("prior_height_m", x.prior_height_m); v("prior_height_std", x.prior_height_std);
