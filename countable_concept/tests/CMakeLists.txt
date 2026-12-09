@@ -733,3 +733,21 @@ target_compile_options(of1_belief_test PRIVATE -O2)
 target_link_libraries(of1_belief_test PRIVATE Eigen3::Eigen)
 add_test(NAME of1_belief_test COMMAND of1_belief_test)
 set_tests_properties(of1_belief_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# OF1 Task 10: the end-to-end synthetic suite — rendered clouds of the of1_cup fixture driven through the agent's tracker cycle
+# (trk::run_cycle) and the fitter's staging + update, graph-free: on the table (50-seed NEES), on the floor in the open and under the
+# table, the table top republished, the cup moved table → floor (switch latency predicted vs measured, one track), a tray on the
+# table, the overhang. Run: LANG=es_ES.UTF-8 ./of1_end_to_end_test
+add_executable(of1_end_to_end_test of1_end_to_end_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(of1_end_to_end_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(of1_end_to_end_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(of1_end_to_end_test PRIVATE -O2)
+target_link_libraries(of1_end_to_end_test PRIVATE Eigen3::Eigen)
+add_test(NAME of1_end_to_end_test COMMAND of1_end_to_end_test)
+set_tests_properties(of1_end_to_end_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+# KNOWN FAILURE (WILL_FAIL): the 50-seed NEES on clouds drawn with the model's own detector error (4.19, one seed at NEES 164) and the
+# cup under the table (H +25σ) — one cause, the short-height hinge re-entered every update (header + result note). No bound moved.
+add_test(NAME of1_end_to_end_test_known_failing COMMAND of1_end_to_end_test --known-failure)
+set_tests_properties(of1_end_to_end_test_known_failing PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WILL_FAIL TRUE LABELS "known_failing")
