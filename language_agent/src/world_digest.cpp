@@ -12,6 +12,7 @@
 #include "../../common/world_query/door_query.h"
 #include "approach.h"
 #include "controller_facts.h"
+#include "room_centre.h"
 
 namespace rc::chat
 {
@@ -76,6 +77,18 @@ Digest WorldDigest::build(DSR::InnerEigenAPI& inner, bool controller_present, co
     }
     s += std::format("current room: {}\n", room_name.empty() ? std::string("unknown") : room_name);
     s += std::format("other rooms in the live map: {}\n", others.empty() ? std::string("none") : others);
+    // ── room centres (room_centre.h): "go to the centre of the room" is a go_to pose the model can copy ──
+    for (const auto& r : G.get_nodes_by_type("room"))
+    {
+        const auto px = G.get_attrib_by_name<delimiting_polygon_x_att>(r);
+        const auto py = G.get_attrib_by_name<delimiting_polygon_y_att>(r);
+        if (not px.has_value() or not py.has_value()) continue;
+        const auto& xs = px.value().get();
+        const auto& ys = py.value().get();
+        std::vector<rc::chat::P2> poly;
+        for (std::size_t i = 0; i < std::min(xs.size(), ys.size()); ++i) poly.push_back({xs[i], ys[i]});
+        if (const auto c = rc::chat::room_centre(poly); c.has_value()) s += rc::chat::room_centre_line(r.name(), *c) + "\n";
+    }
 
     // ── robot pose in the room frame ──
     if (not room_name.empty())

@@ -97,4 +97,12 @@ std::expected<ModelToShow, std::string> find_model(DSR::DSRGraph& G, const std::
     return m;
 }
 
+std::optional<std::filesystem::path> mesh_file_of(DSR::DSRGraph& G, const DSR::Node& node)
+{
+    const auto p = G.get_attrib_by_name<mesh_path_att>(node);
+    if (not p.has_value() or p->empty()) return std::nullopt;
+    const auto root = assets_root();
+    return resolve(p.value(), {root, root / "robot_concept", std::filesystem::current_path()});
+}
+
 }   // namespace rc::chat
