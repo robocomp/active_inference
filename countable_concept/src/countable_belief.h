@@ -586,8 +586,7 @@ struct CountableEngineModel
     OfferContext offer_context(const Frame& f) const;
     Frame offer_frame(const OfferContext& c) const;
     void  offer_look(Frame& f, std::span<const Eigen::Vector3f> pts, std::span<const float> R) const;
-    // the camera channel's non-point terms: (2d) top and, unless the camera-visibility likelihood runs this update (UB1), the
-    // depth_unobs_precision footprint share
+    // the camera channel's non-point terms: (2d) top and the depth_unobs_precision shares (flush boost, footprint boost)
     void accumulate_camera_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const;
     // the θ-only channel
     void accumulate_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E = nullptr) const;

@@ -32,8 +32,10 @@
 //   boost on every frame (b6984b48):            ANEES 187 / 417 / 192, capped 905 / 883 / 1025, face-on moves > prior sd 0 / 0 / 0.
 //   owner ruling (boost off while EC1 runs):    ANEES 6.3 / 27 / 30,   capped 839 / 704 /  857, face-on moves > prior sd 2 / 2 / 7
 //                                               (up to 16 prior sd), extra births (21 / 21 / 23 of 20), extents running to 2.5-4.8 m.
-//   So with the visibility likelihood as it is, BOTH arms fail: the soft silhouette has no NEGATIVE evidence beside the mask (EC1
-//   concern 1), an over-wide box costs nothing, and without the boost nothing holds the unseen extent. Recorded as KNOWN FAILURES.
+//   So with the visibility likelihood as it is, BOTH arms fail the full gate set: the soft silhouette has no NEGATIVE evidence beside
+//   the mask (EC1 concern 1), an over-wide box costs nothing, and without the boost nothing holds the unseen extent. Owner ruling
+//   (12-09, second): the boost STAYS (the engine is 3e87177c's) until NE1. Then --gates face-on PASSES and the full gate set is the
+//   recorded KNOWN FAILURE (face_on_extent_test_known_failing).
 // Run under LANG=es_ES.UTF-8 like the agent. Exits non-zero with the reason on failure.
 #include <algorithm>
 #include <charconv>
