@@ -10,6 +10,7 @@
 #include <tuple>
 #include "countable_belief.h"
 #include "countable_size_std.h"
+#include "../../common/support_parent/support_top.h"
 
 static int bad = 0;
 #define CHECK(c) do { if (not (c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++bad; } } while (0)
@@ -55,6 +56,23 @@ int main()
         const auto again = rc::size_std_to_publish(true, ever, S, VerticalSpan{});
         CHECK(again.has_value());
         CHECK(again and std::abs((*again)[0] - 0.5f * (*first)[0]) < 1e-6f and std::abs((*again)[2] - 0.5f * (*first)[2]) < 1e-6f);
+    }
+    // OF1 (2): the RT z variance is the BASE's — 0 floor-anchored, S(2,2) hanging; the support top variance is then exactly H's
+    {
+        Eigen::Matrix<float, 6, 6> S = Eigen::Matrix<float, 6, 6>::Zero(); S(2, 2) = 9e-4f;
+        CHECK(rc::rt_var_z(S, VerticalSpan{}) == 0.0f);
+        CHECK(rc::rt_var_z(S, VerticalSpan{0.5f}) == S(2, 2));
+        const auto size = rc::support::size_var_from(rc::published_size_std(S, VerticalSpan{}), std::nullopt);
+        const auto top = rc::support::top_from(0.0f, 0.75f, rc::rt_var_z(S, VerticalSpan{}), size);
+        CHECK(top.has_value());
+        CHECK(top and std::abs(top->var - 9e-4f) <= 1e-9f);    // sqrt→square rounds by ≤ 1 ulp; was 9e-4 + 9e-4/4 before
+    }
+    // neighbour height σ: size σ published ⇒ √(var_z + σ_H²) (var_z is the base's); legacy only ⇒ 2√var_z
+    {
+        const auto size = rc::support::size_var_from(std::vector<float>{0.05f, 0.04f, 0.03f}, std::nullopt);
+        CHECK(std::abs(rc::neighbour_height_std(0.0f, size) - 0.03f) <= 1e-7f);                 // floor-anchored: the size σ alone
+        CHECK(std::abs(rc::neighbour_height_std(0.0016f, size) - 0.05f) <= 1e-6f);              // √(0.0016 + 0.0009)
+        CHECK(std::abs(rc::neighbour_height_std(0.0025f, std::nullopt) - 0.1f) <= 1e-7f);       // legacy: 2·√0.0025
     }
     // reader mapping and fallback
     { const auto f = rc::neighbour_footprint_std({0.07f, 0.03f, 0.04f}); CHECK(f and (*f)[0] == 0.07f and (*f)[1] == 0.03f); }

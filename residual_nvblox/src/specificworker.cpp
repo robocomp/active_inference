@@ -10,6 +10,7 @@
 #include "specificworker.h"
 
 #include "../../common/config_report/config_read.h"   // rc::cfg::Reader (SHARED)
+#include "../../common/support_parent/support_parent.h"   // rc::support::published_size_var, top_var_z
 #include "../../common/room_resolve/room_resolve.h"   // rc::room::current_room (proto-aware, deterministic)
 
 #include <cstdlib>
@@ -266,6 +267,9 @@ void SpecificWorker::build_soft_objects()
                     var_xy = 0.5f * (cov->get()[0] + cov->get()[7]);   // ½(σ²x+σ²y)
                     var_z  = cov->get()[14];                            // σ²z (6×6 diagonal index 2)
                     have_cov = true;
+                    // OF1: a node that publishes a size σ carries the BASE's variance there, so the top's z variance adds the
+                    // height's size variance; a legacy publisher (no size σ) keeps its var_z as is.
+                    var_z = rc::support::top_var_z(var_z, rc::support::published_size_var(*G, n), 1.0f);
                 }
             // A MISSING covariance is not benign and used to be completely silent. var_xy stays 0, so σ collapses
             // to the bare sensor term (3 cm) — the sharpest boundary this object can possibly have — and the

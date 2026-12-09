@@ -27,6 +27,7 @@
 #include "countable_config_error.h"     // rc::CountableConfigError (beam config refusal)
 #include "countable_neighbour_size.h"
 #include "countable_size_std.h"   // rc::neighbour_footprint_std (S1)
+#include "../../common/support_parent/support_parent.h"   // rc::support::published_size_var
 #include "countable_replay.h"           // Model.ReplayDump (shared-engine plan rev 2, Task R1)
 #include "../../common/place_memory/place_map.h"   // rc::place::inv_se2 (the robot in the room from T(robot←room))
 
@@ -489,7 +490,8 @@ void CountableFitter::refresh_neighbours()
                 }
                 sz = it->second;
             }
-            b.std << std::sqrt(vx), std::sqrt(vy), 2.0f * std::sqrt(vz), sz[0], sz[1], std::sqrt(vyaw);
+            b.std << std::sqrt(vx), std::sqrt(vy),
+                   rc::neighbour_height_std(vz, rc::support::published_size_var(*G_, n)), sz[0], sz[1], std::sqrt(vyaw);
             if (not rc::ai::beam::usable(b)) { skip(n.name(), "degenerate box or std"); continue; }
             neighbours_.emplace_back(n.id(), b);
         }

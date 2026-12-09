@@ -329,10 +329,9 @@ void CountableSceneGraph::write_rt_covariance(std::uint64_t room_id, CountableIn
     const auto& S = inst.ai2_belief.covariance();
     float vx   = scale * S(0, 0);          // cx
     float vy   = scale * S(1, 1);          // cy
-    // The RT z the edge carries: floor-anchored the box's mid-height z = H/2 ⇒ var_z = var_H/4 (as before); hanging the
-    // origin is the underside z = H − e ⇒ var_z = var_H (∂z/∂H = 1).
-    const bool hangs = rc::countable::VerticalSpan{cfg_.vertical_extent_m}.hangs();
-    float vz   = hangs ? scale * S(2, 2) : scale * 0.25f * S(2, 2);
+    // The RT z the edge carries is the BASE's variance (rc::rt_var_z): 0 floor-anchored (H's variance rides size_std_m),
+    // S(2,2) hanging (origin = underside z = H − e, ∂z/∂H = 1).
+    float vz   = scale * rc::rt_var_z(S, rc::countable::VerticalSpan{cfg_.vertical_extent_m});
     // MARGINAL yaw variance: within-mode Σ(5,5) + discrete-mode entropy p(1−p)(π/2)². A still-ambiguous
     // near-square bed publishes an honest ~45° (not the overconfident ~1° within-mode width) so the
     // controller's uncertainty governor + epistemic planner know yaw is unresolved. Collapses as evidence

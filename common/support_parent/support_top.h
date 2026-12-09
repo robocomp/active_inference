@@ -51,4 +51,12 @@ inline std::optional<TopBelief> top_from(float rt_z, float height_m, std::option
         return std::nullopt;
     return TopBelief{rt_z + height_m, rt_var_z.value_or(0.0f) + (size.has_value() ? size->var[2] : 0.0f)};
 }
+
+// Variance of an object's TOP height as a reader of its RT z-variance sees it. With a published size σ the RT z-variance is the
+// BASE's (OF1 convention), so the top adds the height's size variance; with none (a legacy publisher: chair, refrigerator, hood)
+// the old convention holds, z = H/2 ⇒ var_z = var_H/4, so var_H = legacy_scale · var_z (4 for a height, 1 for "the z variance").
+inline float top_var_z(float rt_var_z, const std::optional<SizeVar>& size, float legacy_scale)
+{
+    return size.has_value() ? rt_var_z + size->var[2] : legacy_scale * rt_var_z;
+}
 }  // namespace rc::support

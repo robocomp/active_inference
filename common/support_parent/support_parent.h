@@ -127,6 +127,17 @@ inline float support_top_z(DSR::DSRGraph& G, DSR::InnerEigenAPI* inner_eigen, st
     return static_cast<float>(org->z()) + h.value();
 }
 
+// The node's published size variance (size_std_m², else object_size_variance); nullopt when it publishes neither.
+inline std::optional<SizeVar> published_size_var(DSR::DSRGraph& G, const DSR::Node& node)
+{
+    std::optional<std::vector<float>> sstd, svar;
+    if (const auto a = G.get_attrib_by_name<size_std_m_att>(node); a.has_value())
+        sstd = a.value();
+    if (const auto a = G.get_attrib_by_name<object_size_variance_att>(node); a.has_value())
+        svar = a->get();
+    return size_var_from(sstd, svar);
+}
+
 // Belief over a support's TOP height in the room frame: mean = room→support z + height_m, variance = the RT z-variance
 // (rt_covariance[2,2]) + the height's size variance (size_std_m², else object_size_variance). nullopt when the support
 // is unsized/unreachable, or when it publishes neither variance (unknown is not certain).
@@ -150,12 +161,7 @@ inline std::optional<TopBelief> top_belief(DSR::DSRGraph& G, DSR::InnerEigenAPI*
             if (v.size() >= 36) rt_var_z = std::max(0.0f, v[2 * 6 + 2]);
         }
 
-    std::optional<std::vector<float>> sstd, svar;
-    if (const auto a = G.get_attrib_by_name<size_std_m_att>(support); a.has_value())
-        sstd = a.value();
-    if (const auto a = G.get_attrib_by_name<object_size_variance_att>(support); a.has_value())
-        svar = a->get();
-    return top_from(static_cast<float>(org->z()), h.value(), rt_var_z, size_var_from(sstd, svar));
+    return top_from(static_cast<float>(org->z()), h.value(), rt_var_z, published_size_var(G, support));
 }
 
 // Which node is this object resting on, given its footprint centre and the height of its BASE (room frame)?

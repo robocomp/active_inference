@@ -20,9 +20,9 @@
  * and door were still publishing 1e3. Same fix, three agents, two left behind — a factor of 2 000 000
  * disagreement about the same physical claim, invisible because nobody was comparing.
  *
- * What stays with the AGENT is the mapping from its own DOF to these six variances — a table's z comes from
- * H/2 so var_z = var_H/4, a chair's is the floor height, a door's yaw carries discrete-mode entropy. That
- * mapping is genuinely per-object and belongs in the agent. Everything after it is this file.
+ * What stays with the AGENT is the mapping from its own DOF to these six variances — the RT z variance is the
+ * variance of the BASE (OF1): 0 for a floor-anchored body (its H variance rides size_std_m), var_H for a hanging one; a door's
+ * yaw carries discrete-mode entropy. That mapping is genuinely per-object and belongs in the agent. Everything after it is this file.
  */
 
 #pragma once

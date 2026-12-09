@@ -26,6 +26,7 @@
 #include <Eigen/Core>
 
 #include "countable_vertical_span.h"
+#include "../../common/support_parent/support_top.h"
 
 namespace rc
 {
@@ -36,6 +37,15 @@ inline std::vector<float> published_size_std(const Eigen::Matrix<float, 6, 6>& S
     return {sd(3), sd(4), span.hangs() ? 0.0f : sd(2)};
 }
 
+// The variance of the RT z the edge carries — the RT origin is the BASE of the body (OF1 convention), so a body standing on the
+// floor has a base that is the floor itself: 0 (its H variance is the HEIGHT's, carried by size_std_m, never counted twice); a
+// hanging body's origin is the underside z = H − e ⇒ ∂z/∂H = 1 ⇒ S(2,2). A body resting on another object (OF1 `rests_on`) gets
+// `span.base_var` here when that field lands. Callers apply their own scale (rt_cov_scale).
+inline float rt_var_z(const Eigen::Matrix<float, 6, 6>& S, rc::countable::VerticalSpan span)
+{
+    return span.hangs() ? S(2, 2) : 0.0f;
+}
+
 // WHEN it is published (S1 fix round 1): with rt_covariance, on the rtcov::publish gate (`cov_published` = its return), and once
 // when the belief is first seeded (`ever` false ⇒ due, then set). Pure so the policy is testable without a graph.
 inline std::optional<std::vector<float>> size_std_to_publish(bool cov_published, bool& ever, const Eigen::Matrix<float, 6, 6>& S,
@@ -44,6 +54,13 @@ inline std::optional<std::vector<float>> size_std_to_publish(bool cov_published,
     if (not (cov_published or not ever)) return std::nullopt;
     ever = true;
     return published_size_std(S, span);
+}
+
+// σ_H of a neighbour box from its RT z-variance: √(var_z + size var_H) when it publishes a size σ (OF1 convention: var_z is the
+// base's), else the legacy 2√var_z (z = H/2). Chair/refrigerator/hood still publish the legacy convention.
+inline float neighbour_height_std(float rt_var_z, const std::optional<rc::support::SizeVar>& size)
+{
+    return std::sqrt(rc::support::top_var_z(rt_var_z, size, 4.0f));
 }
 
 // {σ_w, σ_h} of a neighbour's footprint from its published size_std_m; nullopt when it is not a usable {w, d, height} std.
