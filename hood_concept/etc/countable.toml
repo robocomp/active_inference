@@ -135,7 +135,7 @@ SingletonInhibition = 1.0   # mutual-inhibition: a STRONGER hood subtracts this�
 # for a genuine mid-room hood (no proximity gate). 0 = OFF.
 AI2WallPrecision = 400.0         # 1/m² at zero gap (back face → wall line)
 AI2WallReachM = 0.15             # gap scale (m) over which the flush hypothesis loses its weight
-WallFlushPrior = 1.0   # K1 hood: manifest [prior.attachment] flush_prior — a range hood is wall-mounted BY DEFINITION
+WallFlushPrior = 0.98  # HB1: manifest [prior.attachment] flush_prior — a range hood is wall-mounted almost always; the 2 % is island/ceiling-hung hoods and mislabelled detections (a prior of exactly 1 would make the cloud irrelevant to the birth)
                         # holds it; was 0 (the fridge parent never assumed a wall), so front-only views felt no wall at all
 RoomAxisStdDeg = 3.0   # K1 hood: the countable furniture prior (owner 2026-11-14): mounted square to its wall
 # WALL AS A COMPETING EXPLANATION (per-point mixture component) — the principled form of "don't detect a hood

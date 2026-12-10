@@ -604,7 +604,7 @@ inline CloudPlacement cloud_distance_placement(const WallSeed& ws, const Countab
 // XP1 (owner 2026-12-09): before, a class without [prior.placement] took p = 1 implied — the back SNAPPED onto the nearest wall
 // whatever the cloud said, so a 0.97 × 0.30 m 'bed' cloud 2.5 m off the wall (tour1 bed_28, a mislabelled armchair) was born
 // 1.4 m away from its own data. Now the class prior is a weight, not a snap: a cloud far from every wall keeps its cloud seed,
-// one at the wall still goes flush. π = 1 (the hood) is birth_on_priors bit for bit (the free term has weight 0); π = 0 (the
+// one at the wall still goes flush. HB1: the hood (declared 0.98) is that mixture too — it has no π = 1 short-cut; π = 0 (the
 // refrigerator) is never wall-seeded, as its attachment factor never attaches it. Never a c2v class (rc::birth_on_wall).
 // Returns the cloud's EXCESS position covariance when the wall placed the seed, nullopt when s0 is left as it came. p_wall (CB1),
 // when given, receives the placement mixture's POSTERIOR P(against the wall | first view); it is left untouched when no mixture
@@ -621,7 +621,10 @@ inline std::optional<Eigen::Matrix2f> seed_birth(CountableBeliefState& s0, const
 {
     if (not (have_room_geometry and birth_on_wall(cfg))) return std::nullopt;
     const float p = placement_prior(cfg);
-    if (p >= 1.0f) return birth_on_priors(s0, pts, z_lo, z_hi, cfg, nearest_wall, name, view, mode_logodds);   // free weight 0: the same seed
+    // HB1 (review 2026-12-10, 4.1): NO p >= 1 short-cut. A prior of exactly 1 deletes the free hypothesis from the model, and the
+    // mixture below then cannot weigh the cloud against it — a hood cloud on no wall was born at the wall-prior MAP, 2.27 m from its
+    // own data (tour5 hood_30/31). A class's wall prior is a number < 1 (the hood declares 0.98); a degenerate declared 1 still runs
+    // the mixture, but its free term is -inf, so it is the manifest that must say how often the class is NOT against a wall.
     if (p <= 0.0f) return std::nullopt;                                                                         // flush weight 0: the cloud seed
     const auto ws = choose_wall_seed(pts, z_lo, z_hi, cfg, nearest_wall, view, name);
     if (not ws) return std::nullopt;

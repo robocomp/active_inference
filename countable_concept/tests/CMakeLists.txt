@@ -702,3 +702,14 @@ target_compile_options(short_height_once_test PRIVATE -O2)
 target_link_libraries(short_height_once_test PRIVATE Eigen3::Eigen)
 add_test(NAME short_height_once_test COMMAND short_height_once_test)
 set_tests_properties(short_height_once_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# HB1: a wall prior of 1 must not make the cloud irrelevant — the hood is born at its data when no wall explains it.
+# Run: LANG=es_ES.UTF-8 ./hood_wall_prior_birth_test
+add_executable(hood_wall_prior_birth_test hood_wall_prior_birth_test.cpp ../src/countable_config.cpp $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(hood_wall_prior_birth_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(hood_wall_prior_birth_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(hood_wall_prior_birth_test PRIVATE -O2)
+target_link_libraries(hood_wall_prior_birth_test PRIVATE Eigen3::Eigen)
+add_test(NAME hood_wall_prior_birth_test COMMAND hood_wall_prior_birth_test)
+set_tests_properties(hood_wall_prior_birth_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")

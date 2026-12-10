@@ -2,7 +2,7 @@
 // real ConfigLoader.cpp, from the class folder as the agent's cwd, under es_ES — CLAUDE.md), and the class facts arrive:
 //   refrigerator (etc/countable.toml): floor-anchored (vertical_extent_m ≤ 0), its own fitted envelope, eps_px 0.066,
 //                 permanence + stand-off from its manifest;
-//   hood (etc/countable.toml): HANGS — vertical_extent_m = the manifest's extent_m 0.50, π_flush 1, its own depth std;
+//   hood (etc/countable.toml): HANGS — vertical_extent_m = the manifest's extent_m 0.50, π_flush 0.98 (HB1), its own depth std;
 //   bed / nightstand / toilet (etc/config.toml): still floor-anchored (unchanged by K1).
 // A refused start (CountableConfigError: an inherited manifest block, a malformed [prior.*]) fails the test.
 // Run: LANG=es_ES.UTF-8 ./config_load_test
@@ -68,7 +68,7 @@ int main()
         CHECK(near(c->vertical_extent_m, 0.50f));
         CHECK(near(c->ai2_prior_footprint_m, 0.90f) and near(c->ai2_prior_footprint_std, 0.30f));
         CHECK(near(c->ai2_prior_depth_m, 0.50f) and near(c->ai2_prior_depth_std, 0.15f) and near(c->ai2_prior_height_m, 2.05f));
-        CHECK(near(c->ai2_wall_flush_prior, 1.0f) and not c->front_detect_enabled);
+        CHECK(near(c->ai2_wall_flush_prior, 0.98f) and not c->front_detect_enabled);
         CHECK(near(c->existence_detection_prob, 0.55f));
         CHECK(near(c->move_rate_per_day, 0.000196f) and near(c->wall_standoff_m, 0.0f) and near(c->wall_standoff_std_m, 0.01f));
         std::printf("hood: LOADED, hangs [%.2f, %.2f]\n", c->ai2_prior_height_m - c->vertical_extent_m, c->ai2_prior_height_m);
