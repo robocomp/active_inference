@@ -122,6 +122,10 @@ struct CountableInstance
 
     // ── Convergence / association bookkeeping ─────────────────────────────────────────────────────
     int  matched_frames        = 0;   // frames with fresh sensing data
+    // RO5: the owner's published existence statements (obj_exist_prob) pooled over this life — RO3's "what the memory is worth",
+    // kept here so an in-room death can be offered back at once (common/recall_match/own_deaths.h).
+    double exist_pub_sum = 0.0;
+    int    exist_pub_n   = 0;
     float frames_converged     = 0.0f;   // settled time with |Δstate| < state_eps, in nominal periods (ET1; was consecutive frames)
     int  last_masks_frame_seen = -1;  // last masks packet frame consumed
     std::uint64_t last_mask_timestamp_ms = 0;  // capture stamp of the last consumed mask (chain-cov pinning)

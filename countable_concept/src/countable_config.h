@@ -515,6 +515,9 @@ struct CountableConfig
     // Physical exclusion: collapse two instances whose oriented footprints overlap by ≥ this fraction of
     // the SMALLER footprint (two beds cannot share space). 0 disables the merge.
     float tracker_merge_overlap = 0.05f;
+    float tracker_merge_split_prob = 0.0178f;   // RO5 r2: Tracker.MergeSplitProb (⚑ flagged, see countable_merge_explain.h)
+    float tracker_merge_log_prior_two = 0.0f;   // RO5 r2: Tracker.MergeLogPriorTwo
+    float merge_clutter_rate = 0.0f;            // RO5 r1: the class's measured λ_fa (loaded and checked at config load)
     // Default geometry for a bed BORN from a mask, used only when no birth burst is available
     // (see birth_frag_* below); the belief refines from here.
     float tracker_birth_width_m  = 1.0f;

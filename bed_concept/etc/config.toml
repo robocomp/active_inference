@@ -457,8 +457,8 @@ BirthFusionRadiusM = 1   # bed (Webots threerooms-piso); was 0.50 — window (m)
 BirthMinSepM = 1.2   # bed (Webots threerooms-piso); was 0.60 — a birth must be ≥ this (m) from every existing bed (anti-duplicate)
 BirthSelfBody = true # SELF-BODY: birth evidence × fraction of the mask's points OUTSIDE the robot's own body (the ZED's bottom
                      # rows see the robot's top plate; YOLOE called it "bed" 0.34 → bed_5, 2026-11-14). false only for A/B.
-MergeOverlap = 0.05       # physical exclusion: collapse two instances whose oriented footprints overlap by
-                          # ≥ this fraction of the smaller footprint (two beds cannot share space). 0=off.
+MergeOverlap = 0.05       # merge sweep ON (> 0) / OFF (<= 0). RO5: the value is no longer a threshold: two instances merge when
+                          # ONE object is more probable than TWO on both beliefs + the latest look (rc::one_or_two).
 BirthWidthM = 1.6   # bed (Webots threerooms-piso); was 1.0 — default geometry for a bed BORN from a mask (the fit refines from here)
 BirthDepthM = 1.9   # bed (Webots threerooms-piso); was 0.6
 BirthHeightM = 0.5   # bed (Webots threerooms-piso); was 0.75

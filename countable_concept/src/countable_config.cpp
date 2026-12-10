@@ -469,20 +469,35 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     // ★The table's default location is INSTALL-relative (review N6): next to the binary, <exe>/../../common/concept_manifest/, so a
     // pmb agent finds it whatever its cwd. A configured path is taken as given.
     out.mask_pd_table_path = gets("Model.MaskDetectionTable", "",
-            "pmb birth only — the measured P_D-by-visibility table, ρ, residual clutter and class confusions (round 3; IN-SAMPLE); empty = next to the binary");
+            "the measured P_D-by-visibility table, ρ, residual clutter and class confusions (round 3; IN-SAMPLE): the PMB birth and (RO5) the merge's clutter; empty = found (see below)");
     if (out.mask_pd_table_path.empty())
-    {
+    {   // RO5 round 2 (re-review N3): the first that exists of — beside the binary (a live-bins pin carries a copy), the nearest
+        // common/concept_manifest/ in a directory above the binary (a component's bin/: two up), the repo's common/ above the working
+        // directory (the component's own directory, where agents are started).
         std::error_code ec;
         const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
-        out.mask_pd_table_path = (ec ? std::filesystem::path("..") : exe.parent_path() / ".." / "..")
-                                 / "common" / "concept_manifest" / "mask_pd_by_visibility.csv";
+        const std::filesystem::path rel = std::filesystem::path("common") / "concept_manifest" / "mask_pd_by_visibility.csv";
+        std::vector<std::filesystem::path> cands;
+        if (not ec)
+        {
+            cands.push_back(exe.parent_path() / "mask_pd_by_visibility.csv");
+            for (auto d = exe.parent_path(); d.has_parent_path() and d != d.parent_path(); d = d.parent_path()) cands.push_back(d / rel);
+        }
+        cands.push_back(std::filesystem::path("..") / rel);
+        out.mask_pd_table_path = cands.back().string();
+        for (const auto& c : cands)
+            if (std::filesystem::exists(c, ec)) { out.mask_pd_table_path = c.string(); break; }
     }
     if (out.birth_model == "pmb")
     {
         std::string why;
-        const auto t = rc::countable::pmb::load_detection_table(out.mask_pd_table_path, out.concept_class, &why);
+        bool generic = false;
+        const auto t = rc::capture::detection_table_or_generic(out.mask_pd_table_path, out.concept_class, &generic, &why);
         if (not t)
-            throw CountableConfigError(std::format("{}: ★ PMB birth needs the measured detection table: {} — refusing to start\n", out.agent_name, why));
+            throw CountableConfigError(std::format("{}: ★ PMB birth needs the detection table file: {} — refusing to start\n", out.agent_name, why));
+        if (generic)
+            std::print("{}: [config] class '{}' has no rows in {}: PMB birth runs on the GENERIC detection prior (Jeffreys, no data: "
+                       "P_D Beta(1/2,1/2), clutter {:.2f} false masks/frame)\n", out.agent_name, out.concept_class, out.mask_pd_table_path, t->clutter_rate);
         if (not rc::countable::pmb::rates_valid(t->clutter_rate))
             throw CountableConfigError(std::format("{}: ★ the detection table {} has no residual clutter rate for '{}' — refusing to start\n",
                                                    out.agent_name, out.mask_pd_table_path, out.concept_class));
@@ -499,8 +514,29 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "a birth must be ≥ this (m) from every existing bed");
     out.birth_self_body          = getb("Tracker.BirthSelfBody", true,
             "SELF-BODY: scale a detection's birth evidence by the fraction of its points OUTSIDE the robot's own body (common/self_body/self_body.h)");
+    out.tracker_merge_split_prob = getf("Tracker.MergeSplitProb", 0.0178f,
+            "RO5: P(a detected object yields TWO masks), the merge's detector model. ⚑ FLAGGED: measured crudely on the chair logs (4 of 252 assigned masks a track's second; Jeffreys), an upper bound");
+    out.tracker_merge_log_prior_two = getf("Tracker.MergeLogPriorTwo", 0.0f,
+            "RO5: log prior odds of TWO objects vs ONE in the merge (0 = no preference)");
     out.tracker_merge_overlap    = getf("Tracker.MergeOverlap", 0.05f,
-            "Physical exclusion: collapse two instances whose oriented footprints overlap by ≥ this fraction of the SMALLER footprint (two beds cannot…");
+            "Merge sweep ON (> 0) / OFF (<= 0). RO5: its value is no longer a threshold; two instances merge when ONE object is more probable than TWO (rc::one_or_two)");
+    if (out.tracker_merge_overlap > 0.0f)
+    {   // RO5 round 2 (re-review N3): the merge weighs a look against the MEASURED clutter; without it the beliefs alone decide and the
+        // GR5 wrong merge (two chairs 0.92 m apart) comes back. So, as the PMB arm: refuse to start.
+        std::string why;
+        bool generic = false;
+        const auto t = rc::capture::detection_table_or_generic(out.mask_pd_table_path, out.concept_class, &generic, &why);
+        if (not t)
+            throw CountableConfigError(std::format("{}: ★ the merge needs the measured detection table: {} — refusing to start\n", out.agent_name, why));
+        if (generic)   // owner 12-09: prior-only operation. Logged once, here (the loader runs once at startup).
+            std::print("{}: [config] class '{}' has no rows in {}: the merge runs on the GENERIC detection prior (Jeffreys, no data: "
+                       "P_D Beta(1/2,1/2), clutter Gamma(1/2, 1 frame) = {:.2f} false masks/frame); measured rows replace it whole\n",
+                       out.agent_name, out.concept_class, out.mask_pd_table_path, t->clutter_rate);
+        if (not rc::countable::pmb::rates_valid(t->clutter_rate))
+            throw CountableConfigError(std::format("{}: ★ the detection table {} has no residual clutter rate for '{}' — the merge cannot weigh a "
+                                                   "look; refusing to start\n", out.agent_name, out.mask_pd_table_path, out.concept_class));
+        out.merge_clutter_rate = t->clutter_rate;
+    }
     out.tracker_birth_width_m    = getf("Tracker.BirthWidthM", 1.0f,
             "Default geometry for a bed BORN from a mask, used only when no birth burst is available (see birth_frag_* below); the belief refines from…");
     out.tracker_birth_depth_m    = getf("Tracker.BirthDepthM", 0.6f,

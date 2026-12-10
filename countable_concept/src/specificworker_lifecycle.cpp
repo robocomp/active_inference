@@ -13,6 +13,7 @@
 
 #include "../../common/peripheral_channel/peripheral_channel.h"   // THE shared ricoh path
 #include "../../common/detect_probe/detect_probe.h"   // rc::probe — the detector's truth table (SHARED)
+#include "../../common/capture_clock/mask_detection_table.h"   // rc::capture::detection_table_or_generic
 
 #include "../../common/existence_belief/existence_belief.h"   // rc::exist — peripheral CONFIRM-ONLY
 #include "countable_geometry.h"   // rc::geom::footprint_overlap_ratio
@@ -116,11 +117,43 @@ float SpecificWorker::slice_world_fraction(const rc::MaskIngestor::MasksPacket& 
 void SpecificWorker::retire_instance(std::uint64_t id)
 {
     if (auto it = fitter_->instances().find(id); it != fitter_->instances().end())
+    {
+        remember_own_death(id, it->second);   // RO5: merge and class removal are in-room deaths
         teardown_consumers(it->second);
+    }
     fitter_->forget_node(id);
     G->delete_node(id);
 }
 
+// RO5 (common/recall_match/own_deaths.h): an in-room death is offered back as a recall candidate AT ONCE, by its owner, until
+// ltom's offer of the same uid stands — a birth at that spot inside ltom's poll + owner-grace gap took a fresh uid (store2 chair_28,
+// store3w chair_8). Read before the node goes: the uid is on the node; the place is the belief's room-frame mean and covariance
+// (what the tracker and recall use); the worth is this life's pooled published statements. Recorded under the working room.
+void SpecificWorker::remember_own_death(std::uint64_t id, const rc::CountableInstance& inst)
+{
+    const auto node = G->get_node(id);
+    if (not node) return;
+    const auto uid = G->get_attrib_by_name<object_uid_att>(node.value());
+    if (not uid) return;
+    rc::RecallCand c;
+    c.cand.uid = uid.value();
+    c.n = static_cast<int>(uid.value() & rc::kUidNumberMask);
+    c.cand.mu = {inst.model.state().cx, inst.model.state().cy};
+    // Round 1: an instance not yet fitted is known to its birth seed (the detection noise R, as the tracker gates it), and one that died
+    // before its first published statement is worth what the owner believes of it with no evidence yet: its current P(exists), i.e.
+    // the class prior (not "unstated").
+    c.cand.cov = inst.ai2_initialized ? track_xy_cov(inst)
+                                      : Eigen::Matrix2f(Eigen::Matrix2f::Identity() * (cfg_.tracker_detection_noise_m * cfg_.tracker_detection_noise_m));
+    double sum = inst.exist_pub_sum;
+    int n = inst.exist_pub_n;
+    if (n == 0)
+        if (const float p0 = inst.p_exists(); std::isfinite(p0)) { sum = p0; n = 1; }
+    c.cand.log_prior = rc::pooled_log_prior(sum, n);
+    own_deaths_.record(room_node_id_, c);
+    std::print("{}: [recall] own death {} uid={} at ({:.2f},{:.2f}) worth {:.3f}{} — a candidate until ltom offers it\n",
+               cfg_.agent_name, inst.node_name, c.cand.uid, c.cand.mu.x(), c.cand.mu.y(),
+               n > 0 ? sum / n : std::numeric_limits<double>::quiet_NaN(), inst.exist_pub_n == 0 ? " (class prior: never published)" : "");
+}
 
 // The tracker's position covariance of an instance: the belief's (cx, cy) block's diagonal + the localisation chain's share (flag
 // on: + 0, Σ already integrates e, spec 7c.7 b). ONE definition for the association gate and the merge's explanation key (WF1).
@@ -201,6 +234,11 @@ void SpecificWorker::fill_core_params()
     p.recall_pi_move = cfg_.recall_pi_move;
     p.recall_log_prior_new = cfg_.recall_log_prior_new;
     p.merge_overlap = cfg_.tracker_merge_overlap;
+    p.merge_clutter_rate = cfg_.merge_clutter_rate;   // RO5: measured, loaded and required at config load (countable_config.cpp)
+    p.merge_split_prob = cfg_.tracker_merge_split_prob;
+    p.merge_log_prior_two = cfg_.tracker_merge_log_prior_two;
+    std::print("{}: [tracker] merge: clutter λ_fa = {:.4f} false masks/frame ({}), split prob {:.4f} (⚑), log prior two {:.2f}\n",
+               cfg_.agent_name, p.merge_clutter_rate, cfg_.mask_pd_table_path, p.merge_split_prob, p.merge_log_prior_two);
 }
 
 // One tracker cycle: merge overlaps, build tracks from live instances (Mahalanobis gate on belief Σ) and
@@ -327,11 +365,11 @@ void SpecificWorker::run_instance_tracker()
         }
         // Physical-exclusion invariant: two beds cannot share space (the merge sweep, SHARED common/track; the counter is the
         // dashboard's, filled here as rc::track::merge_overlapping did).
-        std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last)
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last, float area)
         {
-            auto m = trk::merge_sweep(w.fitter_->instances(), last, w.core_params_, [&](std::uint64_t keep, std::uint64_t drop, float ratio)
+            auto m = trk::merge_sweep(w.fitter_->instances(), last, area, w.core_params_, [&](std::uint64_t keep, std::uint64_t drop, float ratio)
             {
-                std::print("{}: [tracker] MERGE id={} into id={} (footprint overlap {:.2f})\n", w.cfg_.agent_name, drop, keep, ratio);
+                std::print("{}: [tracker] MERGE id={} into id={} (P(one object) {:.2f}: one_or_two)\n", w.cfg_.agent_name, drop, keep, ratio);
                 w.retire_instance(drop);
             });
             w.ev_g_.merges += static_cast<int>(m.size());
@@ -421,8 +459,11 @@ void SpecificWorker::run_instance_tracker()
                 if (n.name().starts_with(w.cfg_.concept_class + "_")) live_names.insert(n.name());
             // Only when the birth parent (latched room) IS the current room ltom publishes under (rc::recall_room).
             if (const auto room = rc::recall_room(w.room_node_id_, rc::room::current_room(*w.G)))
+            {
                 rc_ = rc::recall_candidates(*w.G, *room, w.cfg_.concept_class, static_cast<std::uint32_t>(w.G->get_agent_id()),
                                             w.scene_graph_->identity_last(), live_names, w.cfg_.class_p_label_true);   // XP1: unstated = π_cls
+                rc_ = w.own_deaths_.with(*room, std::move(rc_));   // RO5: + this room's own deaths ltom does not offer yet
+            }
             return rc_;
         }
         // BIRTH: the side effects of one decided birth (the decisions — burst, LOCAL CONSISTENCY δ, room containment at birth,
@@ -477,6 +518,7 @@ void SpecificWorker::run_instance_tracker()
             else if (dcs.req.pmb) { ++w.ev_g_.births; ++w.ev_g_.births_cum; }   // pmb: counted once the node exists (review M4, N3)
             if (new_id != 0 and resurrect)
             {
+                w.own_deaths_.taken(resurrect->uid);   // RO5: take once
                 const auto what = std::format("uid={} p={:.3f}", resurrect->uid, dcs.resurrect_p);
                 std::print("{}: [tracker] RESURRECT {}_{} {}\n", w.cfg_.agent_name, w.cfg_.concept_class, resurrect->n, what);
                 w.log_phantom_event("RESURRECT", new_id, "", c.x(), c.y(), nullptr, what);
@@ -558,7 +600,8 @@ std::vector<rc::countable::pmb::Promotion> SpecificWorker::pmb_step(const std::v
     if (not pmb_table_)
     {
         std::string why;
-        pmb_table_ = pmb::load_detection_table(cfg_.mask_pd_table_path, cfg_.concept_class, &why);   // checked at load: present
+        // measured rows when the class has them, else the generic Jeffreys prior (owner 12-09; logged at config load)
+        pmb_table_ = rc::capture::detection_table_or_generic(cfg_.mask_pd_table_path, cfg_.concept_class, nullptr, &why);
         if (not pmb_table_) { std::print(stderr, "{}: [pmb] {}\n", cfg_.agent_name, why); return {}; }
     }
     pmb::Rates rates;

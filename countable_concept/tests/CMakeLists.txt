@@ -618,6 +618,16 @@ target_link_libraries(recall_order_test PRIVATE Eigen3::Eigen)
 add_test(NAME recall_order_test COMMAND recall_order_test)
 set_tests_properties(recall_order_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 
+# RO5: the merge is a model comparison (one object vs two, on both tracks' beliefs and the latest look), and the owner offers its
+# own in-room deaths until ltom's offer stands. Truth = the scene (two chairs 0.92 m apart stay two; one chair seen twice merges).
+add_executable(merge_identity_test merge_identity_test.cpp ../src/countable_belief.cpp)
+target_include_directories(merge_identity_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_definitions(merge_identity_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(merge_identity_test PRIVATE -O2)
+target_link_libraries(merge_identity_test PRIVATE Eigen3::Eigen)
+add_test(NAME merge_identity_test COMMAND merge_identity_test)
+set_tests_properties(merge_identity_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
 # AP1: the generic approach every countable class publishes — the options for a fitted object (truth != prior): front first at the
 # true half-extent + clearance; a wall-blocked stand-point not offered; a c2v class offers its box faces. Pure, header-only.
 # Run: ./approach_affordance_test
@@ -661,5 +671,7 @@ target_link_libraries(face_on_extent_test PRIVATE Eigen3::Eigen)
 #   task-UB1-report.md, task-NE1-brief.md.
 add_test(NAME face_on_extent_test COMMAND face_on_extent_test ${CMAKE_CURRENT_LIST_DIR}/fixtures/ub1_box/ub1_box.concept.toml --gates face-on)
 set_tests_properties(face_on_extent_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+add_test(NAME generic_pmb_prior_test COMMAND face_on_extent_test ${CMAKE_CURRENT_LIST_DIR}/fixtures/ub1_box/ub1_box.concept.toml --generic-pmb)
+set_tests_properties(generic_pmb_prior_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 add_test(NAME face_on_extent_test_known_failing COMMAND face_on_extent_test ${CMAKE_CURRENT_LIST_DIR}/fixtures/ub1_box/ub1_box.concept.toml)
 set_tests_properties(face_on_extent_test_known_failing PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WILL_FAIL TRUE LABELS "known_failing")

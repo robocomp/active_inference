@@ -494,8 +494,8 @@ BirthFusionGain = 6.0      # max extra evidence/frame at full corroboration (0 �
 BirthFusionMassRef = 8.0   # residual mass at which corroboration is half-saturated
 BirthFusionRadiusM = 0.50  # window (m) for the residual-mass sample under the detection
 BirthMinSepM = 0.60       # a birth must be ≥ this (m) from every existing hood (anti-duplicate)
-MergeOverlap = 0.05       # physical exclusion: collapse two instances whose oriented footprints overlap by
-                          # ≥ this fraction of the smaller footprint (two hoods cannot share space). 0=off.
+MergeOverlap = 0.05       # merge sweep ON (> 0) / OFF (<= 0). RO5: the value is no longer a threshold: two instances merge when
+                          # ONE object is more probable than TWO on both beliefs + the latest look (rc::one_or_two).
 BirthWidthM = 1.0         # default geometry for a hood BORN from a mask (the fit refines from here)
 BirthDepthM = 0.6
 BirthHeightM = 0.75

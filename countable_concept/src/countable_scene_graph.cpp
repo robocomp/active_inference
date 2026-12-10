@@ -273,7 +273,11 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
     // (tour1 bed_28: born and kept at P 0.02, remembered with no statement, offered back as a recall at full weight).
     if (inst.ai2_initialized)
         if (const float p = inst.p_exists(); std::isfinite(p))
+        {
             G_->add_or_modify_attrib_local<obj_exist_prob_att>(node, p);
+            inst.exist_pub_sum += p;   // RO5: the pool an in-room death is offered back with (own_deaths.h)
+            ++inst.exist_pub_n;
+        }
     // The identity link (changed object, K2b, Concept.ChangedObjectEnabled): the node's name never changes; ltom joins the
     // histories. Absent = no link.
     if (cfg_.changed_object_enabled)

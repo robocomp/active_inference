@@ -8,7 +8,7 @@
 //   · build_detections : one detection per admissible ZED slice of the class, with its per-frame birth evidence
 //                        (fusion × plausibility × room envelope × foreign claims × self-body × mask quality);
 //   · tracker_params   : rc::TrackerParams from the class config;
-//   · merge_decide / merge_footprint : the merge sweep's decision (footprint overlap) on two instances' footprints;
+//   · merge_decide : the merge sweep's decision (RO5: one object vs two, rc::one_or_two in countable_merge_explain.h);
 //   · bank_observation : the probation burst (common/birth_fragment) fed by the candidates the tracker reported;
 //   · decide_births    : per promoted candidate, its burst, the room-containment verdict, the burst admission and the ltom
 //                        resurrection choice.
@@ -65,7 +65,12 @@ struct CoreParams
     float prior_footprint_m = 0.6f, prior_depth_m = -1.0f;
     float recall_pi_move = 0.05f, recall_log_prior_new = 0.0f;
     // merge
-    float merge_overlap = 0.05f;
+    float merge_overlap = 0.05f;          // RO5: only the switch (> 0 = the sweep runs); the value is not a threshold
+    float merge_clutter_rate = 0.0f;      // RO5: the class's MEASURED residual false-mask rate λ_fa per frame (mask_pd_by_visibility.csv,
+                                          // Jeffreys); ≤ 0 only on a tape written before the field (the agent refuses to start
+                                          // without it): such a tape replays the merge with the beliefs alone (re-review N4)
+    float merge_split_prob = 0.0f;        // RO5 round 2: P(a detected object yields TWO masks) — Tracker.MergeSplitProb (⚑ flagged)
+    float merge_log_prior_two = 0.0f;     // RO5 round 2: log prior odds of "two objects" vs "one" — Tracker.MergeLogPriorTwo
 };
 
 // One mask slice of the class as the tracker sees it, plus the graph-dependent numbers the agent computed for it.
@@ -226,11 +231,32 @@ template <class B> Eigen::Matrix2f track_cov(const B& b, float chain_xx, float c
     return c;
 }
 
-// The merge decision on two instances' footprints (cx, cy, w, h, yaw): their overlap ratio when it reaches Tracker.MergeOverlap.
-inline std::optional<float> merge_decide(const rc::geom::Footprint& a, const rc::geom::Footprint& b, float merge_overlap)
+// The merge decision (RO5): are two instances ONE object or TWO? rc::one_or_two (countable_merge_explain.h) compares the hypotheses
+// on both position beliefs (μ, P: the belief Σ, a cold-start σ included) and the latest look's detections; the merge is the MAP
+// (P(one) > ½), and the payload is P(one). It replaced "footprint overlap ≥ Tracker.MergeOverlap", which merged two real chairs
+// 0.92 m apart because a cold start's footprint was its cloud's extent (GR5 finding 3). Tracker.MergeOverlap is now only the
+// switch (≤ 0 = no merge sweep). The exclusion disc is the class's: min(prior width, prior depth).
+// The class's merge model: its typical footprint and its spread (the room a part has inside ONE object, the exclusion of TWO), the
+// measured clutter κ = λ_fa / A (⚑ A_view = A), the split probability (⚑), the detection noise and Tracker.MergeLogPriorTwo.
+inline rc::MergeModel merge_model(const CoreParams& p, float room_area_m2)
 {
-    const float ratio = rc::geom::overlap_ratio(a, b);
-    return ratio >= merge_overlap ? std::optional{ratio} : std::nullopt;
+    rc::MergeModel m;
+    m.R = p.detection_noise_m;
+    m.area_m2 = room_area_m2;
+    m.width_m = p.prior_footprint_m;
+    m.depth_m = p.prior_depth_m > 0.0f ? p.prior_depth_m : p.prior_footprint_m;
+    m.width_sd = p.plaus.prior_footprint_std;
+    m.depth_sd = p.plaus.depth_std();
+    m.kappa = (p.merge_clutter_rate > 0.0f and room_area_m2 > 0.0f) ? p.merge_clutter_rate / room_area_m2 : 0.0f;
+    m.p_split = p.merge_split_prob;
+    m.log_prior_two = p.merge_log_prior_two;
+    return m;
+}
+inline std::optional<float> merge_decide(const rc::MergeTrack& a, const rc::MergeTrack& b, std::span<const Eigen::Vector2f> last_dets_xy,
+                                         float room_area_m2, const CoreParams& p)
+{
+    const auto o = rc::one_or_two(a, b, last_dets_xy, merge_model(p, room_area_m2));
+    return o.log_odds > 0.0 ? std::optional{static_cast<float>(o.p_one)} : std::nullopt;
 }
 
 // One promoted candidate, as the birth loop decides it.

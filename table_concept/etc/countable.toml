@@ -476,8 +476,8 @@ BirthFusionRadiusM = 0.50   # K2c table: the legacy table's value
 BirthMinSepM = 0.60   # K2c table: the legacy table tracker's value
 BirthSelfBody = true # SELF-BODY: birth evidence × fraction of the mask's points OUTSIDE the robot's own body (the ZED's bottom
                      # rows see the robot's top plate; YOLOE called it "table" 0.34 → bed_5, 2026-11-14). false only for A/B.
-MergeOverlap = 0.05       # physical exclusion: collapse two instances whose oriented footprints overlap by
-                          # ≥ this fraction of the smaller footprint (two tables cannot share space). 0=off.
+MergeOverlap = 0.05       # merge sweep ON (> 0) / OFF (<= 0). RO5: the value is no longer a threshold: two instances merge when
+                          # ONE object is more probable than TWO on both beliefs + the latest look (rc::one_or_two).
 BirthWidthM = 1.448   # K2c value KEPT (TB1): a compute band now, not the prior — the LiDAR select radius (covers a top up to ~2.0 x 1.0 m); the persistent seed takes the cloud's extents
 BirthDepthM = 1.448   # = BirthWidthM (symmetry c2v); a compute band, see BirthWidthM
 BirthHeightM = 0.762   # K2c table: the class's TALLEST top (not the mean): also the LiDAR select band top (floor case, + LidarSelectMarginM), so the band covers every table of the class; the fit pulls the seed down to the observed top

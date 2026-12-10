@@ -472,8 +472,8 @@ BirthFusionRadiusM = 0.50   # K1: legacy refrigerator_concept/etc/config.toml (l
 BirthMinSepM = 0.60   # K1: legacy refrigerator_concept/etc/config.toml (lifecycle/tracker, not class knowledge) — anti-duplicate birth separation (m)
 BirthSelfBody = true # SELF-BODY: birth evidence × fraction of the mask's points OUTSIDE the robot's own body (the ZED's bottom
                      # rows see the robot's top plate; YOLOE called it "refrigerator" 0.34 → bed_5, 2026-11-14). false only for A/B.
-MergeOverlap = 0.05       # physical exclusion: collapse two instances whose oriented footprints overlap by
-                          # ≥ this fraction of the smaller footprint (two refrigerators cannot share space). 0=off.
+MergeOverlap = 0.05       # merge sweep ON (> 0) / OFF (<= 0). RO5: the value is no longer a threshold: two instances merge when
+                          # ONE object is more probable than TWO on both beliefs + the latest look (rc::one_or_two).
 BirthWidthM = 1.0   # K1: legacy refrigerator_concept/etc/config.toml (lifecycle/tracker, not class knowledge) — birth geometry, the fit refines from here
 BirthDepthM = 0.6   # K1: legacy refrigerator_concept/etc/config.toml (lifecycle/tracker, not class knowledge)
 BirthHeightM = 0.75   # K1: legacy refrigerator_concept/etc/config.toml (lifecycle/tracker, not class knowledge) (also the LiDAR select band's top for a floor-anchored class)
