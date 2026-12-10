@@ -129,6 +129,16 @@ to `±L_max` so it stays **finite and recoverable**.
 An agent may substitute the tracker's negative-information death (`death_frames`) *only* if it has no
 existence channel at all; this must be recorded as a deviation in §6.
 
+**Amendment EX1 (2026-12-10, countable_concept only; `countable_concept/src/countable_existence_model.h`).** The ±`L_max`
+clamp and the removal debounce are replaced by model terms, the clauses above are kept: (i) **no clamp** — `L` is predicted by
+an existence **hazard** from the class manifest's `[prior.permanence]` (move rate × P(a move leaves the footprint)), which bounds
+it by itself (odds after a predict ≤ p_S/(1 − p_S)), finite and recoverable; (ii) absence is weighted by the **measured**
+P(detect) (the P_D-by-visibility × range table, averaged over the pose belief, line of sight through walls and furniture);
+(iii) **no removal boundary and no debounce** — `p` is published and consumers price it; a node is deleted only when the
+published `p` × its in-room mass is 0 (the float has underflowed, or the whole pose belief lies outside the room). The LiDAR
+carve and the contour no longer move existence (class-agnostic / superseded by the table's range axis; EX1_REPORT).
+Other agents keep `rc::exist` and the clauses as written.
+
 ---
 
 ## 4. HISTORY — no constant may stand in for experience
@@ -243,7 +253,7 @@ Derived by reading each agent, not inferred from includes. `—` = not applicabl
 | door | ✅ birth by comparison (L > 0 on the door model; tracker enforces separation + association) + 2 justified non-tracker creations *(2026-11-07, below)*; *2026-11-15: behind `Existence.OneModel` (default false) the tracker only holds candidates and the birth is decided inside door_concept, every mask shared among four causes (one-model amendment below); live acceptance failed on rate and candidate churn, so the flag stays off (spec 2026-11-14 §13.6)* | ✅ | ✅ one trial per VIEW (view ledger), κ-weighted | ⚠️ costed deletion on the door's own belief, **not** `rc::exist` *(2026-11-07, below)* | ✅ | ✅ shared helper | ✅ restores from ltsm `remembered_door` notes; refuted places in a private phantom file *(2026-11-14, Task 6)* | ✅ *(fixed; + `aff_door_look_*` 2026-10-21, below)* | — not audited (Phase 0: countable only) | — |
 | refrigerator | ✅ resurrects from ltom recall | ✅ | ✅ trunc + confirm_only | ✅ `rc::exist` | ✅ | ✅ *(now shared)* | ✅ | ✅ | ✅ | ✅ birth + existence |
 | hood *(2026-11-13, Phase 0)* | ✅ resurrects from ltom recall | ✅ | ✅ trunc + confirm_only + fixation | ✅ `rc::exist` | ✅ | ✅ shared helper | ✅ | ⚠️ `[Owns]` says `hood_concept 21`, `[Agent].id` is 17 (on main HEAD; an uncommitted fix to 17 sits in the main checkout) | ✅ | ✅ birth (wall-mounted: tolerance = depth/2) + existence |
-| countable_concept *(2026-11-14; classes nightstand 29, bed 30, toilet 31)* | ✅ resurrects from ltom recall | ✅ (`rc::ai::update`; under `Model.LidarMeasuresOnGated` the shared `common/ai_belief/persistent_update.h`) | ✅ trunc + confirm_only for camera points; mask-attributed LiDAR-only updates on gated cycles; persistent shared errors (2026-11-16) | ✅ `rc::exist`; existence = occupancy × class *(2026-11-14)*: the class factor (own L_cls, own debounce, same `RemovalPolicy`) removes only on its own measured shape evidence Λ and holds on an unmeasured cycle; occupancy (sensor debounce, out-of-view HOLD) unchanged | ✅ (fleet-prior envelope, uncalibrated) | ✅ shared helper | ✅ | ✅ `[Owns]` = `<class>_concept <id>` per class | ✅ | ✅ birth (tolerance = ½·max(width, depth)) + existence |
+| countable_concept *(2026-11-14; classes nightstand 29, bed 30, toilet 31)* | ✅ resurrects from ltom recall | ✅ (`rc::ai::update`; under `Model.LidarMeasuresOnGated` the shared `common/ai_belief/persistent_update.h`) | ✅ trunc + confirm_only for camera points; mask-attributed LiDAR-only updates on gated cycles; persistent shared errors (2026-11-16) | ⚠️ *(EX1 2026-12-10)* one model, `countable_existence_model.h`, **not** `rc::exist`'s policy: hazard instead of the clamp, measured P_D, deletion only at p = 0 (§3 amendment); existence = occupancy × class, the class factor sets L_cls but no longer deletes on its own debounce | ✅ (fleet-prior envelope, uncalibrated) | ✅ shared helper | ✅ | ✅ `[Owns]` = `<class>_concept <id>` per class | ✅ | ✅ birth (tolerance = ½·max(width, depth)) + existence |
 | residual | ✅ | ✅ | — field model, no per-frame gate | ✅ `rc::exist` | — | — | ⚠️ unattributable | ✅ | — | — |
 | human | ❌ | ❌ `belief_stabilizer` | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | — | — |
 | language_agent *(2026-10-12)* | — no instances | — no belief | — | — | — | — | — | ✅ | — | — |

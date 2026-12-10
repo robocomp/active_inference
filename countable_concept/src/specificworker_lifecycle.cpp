@@ -20,6 +20,7 @@
 #include "../../common/track/merge_instances.h"   // rc::track::merge_overlapping — the SHARED merge sweep
 #include "countable_merge_explain.h"   // WF1: keep the instance the latest look is more probable under
 #include "countable_pmb.h"   // PMB1: undetected intensity + candidate Bernoullis
+#include "countable_existence_model.h"   // EX1: the one existence model (the deletion rule)
 #include "../../common/instance_tracker/birth_evidence.h"   // rc::birth — the SHARED CREATE policy
 #include "../../common/exclusion/exclusion.h"               // rc::exclusion — the SHARED no-two-objects rule
 #include "../../common/robot_footprint/robot_footprint.h"   // rc::RobotFootprint — the robot's own silhouette
@@ -510,8 +511,7 @@ void SpecificWorker::run_instance_tracker()
             // not multiplied in again); the first fit (this same cycle: the birth slice is assigned below) brings the prior-only
             // covariance. base: as before (L = 0, no P at creation).
             const float pmb_r = dcs.req.pmb ? pmb_of[k].r : 0.0f;
-            const float L_birth = dcs.req.pmb ? std::clamp(std::log(pmb_r / (1.0f - pmb_r)), -w.cfg_.existence_logodds_max,
-                                                           w.cfg_.existence_logodds_max) : 0.0f;
+            const float L_birth = dcs.req.pmb ? std::log(pmb_r / (1.0f - pmb_r)) : 0.0f;   // EX1: no clamp (r ∈ (½, 1) is finite)
             const float p_birth = dcs.req.pmb ? pmb_r : std::numeric_limits<float>::quiet_NaN();
             const auto new_id = w.scene_graph_->create_instance_from_detection(c, w.room_node_id_, resurrect, p_birth);
             if (new_id == 0) give_back();
@@ -741,7 +741,6 @@ void SpecificWorker::apply_class_factor()
         if (not inst.ai2_initialized) continue;   // only fitted instances participate (shape evidence is meaningful)
         const bool m = (inst.matched_frames != inst.class_seen_frames and not inst.dbg_gated);
         inst.class_belief.set_max(cfg_.existence_logodds_max);
-        inst.existence.set_max(cfg_.existence_logodds_max);
         float lam = inst.class_lambda;            // unmeasured: the last Λ (it still ranks siblings)
         if (m)
         {
@@ -772,9 +771,12 @@ void SpecificWorker::apply_class_factor()
         // has accrued its own shape evidence. A channel may only EXECUTE a removal it has ARGUED for (argued_against).
         // ET1: warm-up and the debounce in nominal looks (MatchedFramesBeforeAging, ExistenceRemoveFrames), not frames
         const bool warm = inst.matched_looks >= static_cast<float>(cfg_.matched_frames_before_aging);   // nominal looks ≡ N_eff*
-        const bool doom = rc::countable::apply_class_step(inst.class_belief, inst.class_debounce, inst.class_lambda,
+        // EX1: the class step sets L_cls; its debounced verdict is no longer a deletion. The node is deleted on the ONE rule
+        // (countable_existence_model.h): when the published P(exists) = occupancy x class, times the in-room mass, is 0.
+        static_cast<void>(rc::countable::apply_class_step(inst.class_belief, inst.class_debounce, inst.class_lambda,
                                                           measured[k] != 0, warm, lambda[k], steps[k], policy,
-                                                          inst.fit_looks.span);
+                                                          inst.fit_looks.span));
+        const bool doom = not rc::countable::existence::keep(inst.p_exists() * inst.ex_in_room);
         if (measured[k] and cfg_.countable_filter_log)
             std::print("[{}-class] {} occL={:.2f} clsL={:.2f} Λ={:+.2f} p={:.2f} streak={:.1f}\n",
                        cfg_.concept_class, inst.node_name, inst.existence.logodds(), inst.class_belief.logodds(),
@@ -787,8 +789,7 @@ void SpecificWorker::apply_class_factor()
     ev_g_.removals_cum += static_cast<long>(doomed.size());
     for (const std::uint64_t id : doomed)
     {
-        std::print("{}: [{}-class] removing id={} — its shape is argued against as a {} "
-                   "(or it is out-competed by a stronger one)\n", cfg_.agent_name, cfg_.concept_class, id, cfg_.concept_class);
+        std::print("{}: [{}-class] removing id={}: P(exists) (occupancy x class) x in-room = 0\n", cfg_.agent_name, cfg_.concept_class, id);
         if (const auto it = fitter_->instances().find(id); it != fitter_->instances().end()) pmb_return_mass(it->second);
         retire_instance(id);
     }

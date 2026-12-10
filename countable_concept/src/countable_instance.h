@@ -236,13 +236,16 @@ struct CountableInstance
     float link_prob = 0.0f;
     float link_left_spot_prob = 0.0f;
 
-    // ── Existence log-odds (removal) ──────────────────────────────────────────────────────────────
-    // LiDAR free-space carve + mask-absence accrue negative evidence when the bed is demonstrably gone.
-    // Removed only when the removal decision holds for existence_remove_frames consecutive cycles (debounce)
-    // — deleting furniture warrants SUSTAINED evidence, not a transient hiccup.
+    // ── Existence log-odds (EX1: countable_existence_model.h, the one model) ─────────────────────────────────
+    // Predicted by the class's permanence hazard, updated once per NEW mask frame by the association outcome under the measured
+    // detector; NO clamp (the hazard bounds it). Deleted only when the published P(exists) x in-room mass is 0 (underflow).
     rc::exist::ExistenceBelief existence;
-    // Debounce state, SHARED (rc::exist::RemovalDebounce): the streak in ideal observations plus the
-    // consecutive-starved count that makes a condemned-but-unexecutable instance visible instead of frozen.
+    int           ex_run        = 0;      // the previous look's outcome (+1 hit, −1 miss, 0 none / out of view): the detector chain
+    std::uint64_t ex_last_ms    = 0;      // RAW stamp of the node's previous look (intervals through the scene time, ET1)
+    std::uint32_t ex_last_epoch = 0;      // ... and its scene-time epoch (another epoch: a first look)
+    float         ex_p_false    = -1.0f;  // P(a false mask is associated | ¬E) at the last look (<0: no look yet) — the look gain's p_f
+    float         ex_in_room    = 1.0f;   // share of the pose belief inside the room (3×3 quadrature) at the last look
+    // EX1: no longer advanced (the debounce is gone); kept because the ai2 CSV still writes its streak column (always 0 now).
     rc::exist::RemovalDebounce existence_debounce;
 
     // SHARED mutual exclusion (common/exclusion): was another concept's object already standing here when this

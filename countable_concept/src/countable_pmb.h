@@ -208,16 +208,19 @@ inline std::optional<Visibility> visibility(const View& v, const ClassBox& b, co
     return Visibility{fov, rng};
 }
 
-inline float P_D(const Rates& r, const View& v, const ClassBox& b, const std::vector<Eigen::Vector2f>& poly, const Eigen::Vector2f& x)
+// `unoccluded` (EX1, default 1 = the PMB's own use): the share of the object NOT hidden by nearer masks of other classes (the agent's
+// silhouette), which shrinks the table's visible-share axis the way the FOV edge does — an occluded part is not looked at.
+inline float P_D(const Rates& r, const View& v, const ClassBox& b, const std::vector<Eigen::Vector2f>& poly, const Eigen::Vector2f& x,
+                 float unoccluded = 1.0f)
 {
     const auto vis = visibility(v, b, poly, x);
-    return vis ? std::clamp(r.pd(vis->fov, vis->range), 0.0f, kPdMax) : 0.0f;
+    return vis ? std::clamp(r.pd(vis->fov * std::clamp(unoccluded, 0.0f, 1.0f), vis->range), 0.0f, kPdMax) : 0.0f;
 }
 
 // P_D of a candidate whose position is uncertain: E_{x ~ N(x̂, P) | x in the room}[P_D(x)], 3×3 Gauss–Hermite on P's principal axes (nodes 0, ±√3σ;
 // weights 2/3, 1/6, 1/6 — a quadrature, not a model term).
 inline float P_D_marginal(const Rates& r, const View& v, const ClassBox& b, const std::vector<Eigen::Vector2f>& poly,
-                          const Eigen::Vector2f& m, const Eigen::Matrix2f& P)
+                          const Eigen::Vector2f& m, const Eigen::Matrix2f& P, float unoccluded = 1.0f)
 {
     const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2f> es(0.5f * (P + P.transpose()));
     const Eigen::Vector2f sd = es.eigenvalues().cwiseMax(0.0f).cwiseSqrt();
@@ -230,10 +233,10 @@ inline float P_D_marginal(const Rates& r, const View& v, const ClassBox& b, cons
     {
         const Eigen::Vector2f x = m + es.eigenvectors().col(0) * (nq[a] * sd(0)) + es.eigenvectors().col(1) * (nq[c] * sd(1));
         if (not inside(poly, x)) continue;
-        s += wq[a] * wq[c] * P_D(r, v, b, poly, x);
+        s += wq[a] * wq[c] * P_D(r, v, b, poly, x, unoccluded);
         wsum += wq[a] * wq[c];
     }
-    return wsum > 0.0f ? s / wsum : P_D(r, v, b, poly, m);
+    return wsum > 0.0f ? s / wsum : P_D(r, v, b, poly, m, unoccluded);
 }
 
 // The missed-detection update of a Bernoulli's POSITION (PMB: the spatial density after a miss is ∝ (1 − P_D(x)) N(x; x̂, P)):
