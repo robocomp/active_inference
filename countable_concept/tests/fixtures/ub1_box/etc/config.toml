@@ -134,8 +134,6 @@ FeRef = 2.0                 # "healthy toilet fit" FE reference — NEEDS LIVE T
 FeScale = 1.0               # fit_ok = exp(−max(0, FE−FeRef)/FeScale): a poor data fit lowers plausibility
 # COPIED FROM TOILET, NOT re-derived for ub1_box: PlausHeightPriorGain (toilet-tuned; the owner reviews it)
 PlausHeightPriorGain = 2000.0 # short-height prior precision (1/m²) per (deficit/HeightSoft) below HeightPlausibleMin; nudges H up so a 70 cm cloud fits worse; 0 = OFF
-# COPIED FROM TOILET, NOT re-derived for ub1_box: SingletonInhibition (toilet-tuned; the owner reviews it)
-SingletonInhibition = 1.0   # mutual-inhibition: a STRONGER toilet subtracts this·P(exists) from a weaker one's class L (soft, bounded)
 # WALL-FLUSH + WALL-PARALLEL factor (a toilet's back face rests against a room wall; ported from cabinet_concept).
 # Precision = marginal of a {flush, free-standing} mixture keyed on the back-to-wall gap ⇒ decays CONTINUOUSLY to 0
 # for a genuine mid-room toilet (no proximity gate). 0 = OFF.

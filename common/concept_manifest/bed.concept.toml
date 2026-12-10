@@ -79,6 +79,11 @@ standoff_std_m = 0.02
 # above is the legacy path's hinge only.
 standoff_source = "uncited convention: a bed pushed against a wall stands off it by the skirting board under it (commonly 10-20 mm) plus a centimetre or so of slack; not measured, no source read. Not from the Webots world."
 
+[prior.cardinality]
+# How many of the class a room holds (VO1): zero-truncated Poisson(rate); replaces the SingletonInhibition weight.
+rate = 0.1
+source = "uncited convention: a bedroom has one bed; a second (a child's, a guest's) is uncommon (rate 0.1). Not measured; not from the Webots world."
+
 [prior.permanence]
 # The volatility's hyperprior (persistent path, F1 round 6): Q is inferred around q0 = rate * dt * scale^2 (spike-and-slab).
 from = "nominal"

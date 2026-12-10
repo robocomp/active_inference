@@ -160,7 +160,11 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
                                            "Model.ExistenceVerifyGain", "Model.ExistenceVerifySurprise",
                                            // GF1: the be-still gate, the truncation gate and the step guard are model terms now (refused)
                                            "Model.AI2StillLinMps", "Model.AI2StillAngRadps", "Model.AI2StillDotd",
-                                           "Model.AI2MovingUpdateCenterRadius", "Model.AI2TruncGateFrac", "Model.MaxStepM"};
+                                           "Model.AI2MovingUpdateCenterRadius", "Model.AI2TruncGateFrac", "Model.MaxStepM",
+                                           // CF1 (VO1's cardinality part): the distance-blind singleton weight is replaced by the
+                                           // manifest's [prior.cardinality] (a per-room count prior) and an exclusion between
+                                           // hypotheses on the SAME data
+                                           "Model.SingletonInhibition"};
     // PR1c (2026-12-06): the toilet's size priors were DELIBERATELY replaced by the manufacturer spec sheets
     // (docs/superpowers/results/2026-12-05-manufacturer-sizes.md); these are the only values allowed to differ from the migration base,
     // each pinned to its sourced value. The depth std is a key the old config did not carry.

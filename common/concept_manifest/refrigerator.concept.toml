@@ -124,6 +124,11 @@ std_deg = 3.0
 why  = "an appliance stands square to the room; 4-fold, so it never decides front/back"
 source = "uncited convention (WD3 flag): furniture stands square to the room within a few degrees; 3 deg is the owner's 2026-11-14 furniture prior, not measured and no source read. Not from the Webots world. Since WD3 this is the ONLY yaw prior relative to the room (the wall-parallel term is retired)."
 
+[prior.cardinality]
+# How many of the class a room holds (VO1): zero-truncated Poisson(rate); replaces the SingletonInhibition weight.
+rate = 0.1
+source = "uncited convention: a kitchen has one refrigerator; a second (a freezer, a wine cooler) is uncommon (rate 0.1). Not measured; not from the Webots world."
+
 [prior.permanence]
 # The volatility's hyperprior (countable persistent path, F1 round 6; K1): Q is inferred around q0 = rate * dt * scale^2.
 from = "nominal"

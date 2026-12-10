@@ -21,6 +21,13 @@ struct SizeGaussian
 {
     Eigen::Vector3f mean = Eigen::Vector3f::Zero();   // (H, w, h)
     Eigen::Matrix3f info = Eigen::Matrix3f::Zero();   // information (Σ⁻¹); zero = no data
+    // CF1: the CANONICAL vector η of the likelihood exp(ηᵀθ − ½θᵀ·info·θ), when the summary is kept in canonical form (the
+    // persistent path, CountableBelief::update_size_likelihood_persistent). `mean` is then only a reading, info⁺η. class_log_evidence
+    // uses η, never the mean: a weakly informed direction with a non-zero slope (η ≠ 0, info ≈ 0) is a finite statement in canonical
+    // form and an exploding one (info⁺η) in moment form. canonical = false: η = info·mean (the flag-off path's moment summary).
+    Eigen::Vector3f eta = Eigen::Vector3f::Zero();
+    bool canonical = false;
+    Eigen::Vector3f eta_or_moment() const { return canonical ? eta : Eigen::Vector3f(info * mean); }
 };
 
 struct ClassShapePrior
@@ -51,43 +58,56 @@ inline double log_phi(double x) { return -0.5 * x * x - 0.5 * std::log(2.0 * std
 inline double log_normal(double x, double m, double s) { return log_phi((x - m) / s) - std::log(s); }
 }
 
+// Λ = log p(cloud | class) − log p(cloud | other furniture), with the likelihood the size summary (D = info, η) in CANONICAL form:
+//   Z(μ, Σ) = ∫ exp(ηᵀθ − ½θᵀDθ) N(θ; μ, Σ) dθ
+//           = exp(ηᵀμ − ½μᵀDμ + ½ gᵀ(D + Σ⁻¹)⁻¹g) · |I + ΣD|^{-½},   g = η − Dμ.
+// The likelihood's own normaliser cancels in the ratio. Only (D + Σ⁻¹)⁻¹ is inverted, which the class's (or the alternative's) own
+// precision conditions: no D⁻¹, so a direction the data barely inform is not extrapolated (CF1: the persistent summary's transient
+// dips to Λ ≈ −1776 were info⁺η of a near-singular info). Directions with a non-positive eigenvalue of D carry no data (the
+// information a likelihood holds is PSD); they and their part of η are dropped. For η = D·mean and D ⪰ 0 this is the moment form's
+// Gaussian convolution N(mean; μ, Σ + D⁻¹) on the informed subspace, exactly (the class side: Σ = diag(std² + fit_std²), with the
+// w ↔ h labelling mixture, mean and std swapped; the other side: alt_std² I, mean swapped).
 inline float class_log_evidence(const SizeGaussian& lik, const ClassShapePrior& c, float alt_std)
 {
     using namespace detail;
     const Eigen::Matrix3d info = lik.info.cast<double>();
     const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es(0.5 * (info + info.transpose()));
-    std::vector<int> idx;                                          // the directions the data inform
-    for (int i = 0; i < 3; ++i) if (es.eigenvalues()[i] > 0.0) idx.push_back(i);
-    if (idx.empty()) return 0.0f;
-    const int k = int(idx.size());
-    Eigen::MatrixXd U(3, k); Eigen::MatrixXd Sl = Eigen::MatrixXd::Zero(k, k);
-    for (int j = 0; j < k; ++j) { U.col(j) = es.eigenvectors().col(idx[j]); Sl(j, j) = 1.0 / es.eigenvalues()[idx[j]]; }
+    Eigen::Vector3d ev = es.eigenvalues();
+    const Eigen::Matrix3d V = es.eigenvectors();
+    Eigen::Vector3d eta_v = V.transpose() * lik.eta_or_moment().cast<double>();
+    bool any = false;
+    for (int i = 0; i < 3; ++i)
+        if (ev(i) > 0.0) any = true;
+        else { ev(i) = 0.0; eta_v(i) = 0.0; }
+    if (not any) return 0.0f;
+    const Eigen::Matrix3d D = V * ev.asDiagonal() * V.transpose();
+    const Eigen::Vector3d eta = V * eta_v;
 
-    const Eigen::Vector3d th = lik.mean.cast<double>();
+    const auto log_z = [&](const Eigen::Vector3d& mu, const Eigen::Matrix3d& S)
+    {
+        const Eigen::Matrix3d Si = S.inverse();
+        const Eigen::Vector3d g = eta - D * mu;
+        const Eigen::LDLT<Eigen::Matrix3d> A(D + Si);
+        const double logdet = std::log((Eigen::Matrix3d::Identity() + S * D).determinant());
+        return eta.dot(mu) - 0.5 * mu.dot(D * mu) + 0.5 * g.dot(A.solve(g)) - 0.5 * logdet;
+    };
     const Eigen::Matrix3d Sc = Eigen::Vector3d(double(c.H_std) * c.H_std + double(c.H_fit_std) * c.H_fit_std,
                                                double(c.w_std) * c.w_std + double(c.w_fit_std) * c.w_fit_std,
                                                double(c.h_std) * c.h_std + double(c.h_fit_std) * c.h_fit_std).asDiagonal();
     const Eigen::Matrix3d Sa = Eigen::Matrix3d::Identity() * (double(alt_std) * alt_std);
-    const Eigen::MatrixXd Scu = U.transpose() * Sc * U + Sl, Sau = U.transpose() * Sa * U + Sl;
-
-    // the labelling: (w,h) as declared, or swapped (mean AND std swap)
-    auto side = [&](const Eigen::MatrixXd& Su, bool swapped_std, const Eigen::Matrix3d& S3)
+    const auto side = [&](const Eigen::Matrix3d& S, bool swap_std)
     {
         double lp[2];
         for (int s = 0; s < 2; ++s)
         {
             const Eigen::Vector3d mu = s == 0 ? Eigen::Vector3d(c.H_mean, c.w_mean, c.h_mean) : Eigen::Vector3d(c.H_mean, c.h_mean, c.w_mean);
-            Eigen::MatrixXd S = Su;
-            if (swapped_std and s == 1)
-            {
-                Eigen::Matrix3d P = S3; std::swap(P(1, 1), P(2, 2));
-                S = U.transpose() * P * U + Sl;
-            }
-            lp[s] = log_gauss(U.transpose() * (th - mu), S);
+            Eigen::Matrix3d P = S;
+            if (swap_std and s == 1) std::swap(P(1, 1), P(2, 2));
+            lp[s] = log_z(mu, P);
         }
         return log_sum_exp(lp[0], lp[1]) - std::log(2.0);
     };
-    return float(side(Scu, true, Sc) - side(Sau, false, Sa));
+    return float(side(Sc, true) - side(Sa, false));
 }
 
 // Birth: class side = (1−ε)·[Uniform(H_mean, H_top) ⊛ N(0,σ_z²+H_std²)] (the uniform's edges are uncertain by the class's own
@@ -180,21 +200,56 @@ inline float logit(float p) { return std::log(p / (1.0f - p)); }
 // evidence Λ of measured cycles; it removes an instance only on that evidence (never on the occupancy channels').
 struct ClassStep { float L_cls = 0.0f; bool argued_against = false; };
 
-// One step for every fitted instance. Singleton: a sibling with MORE shape evidence inhibits this one by its own
-// existence probability (p_product = the other instances' occupancy x class), a soft mutual exclusion, no gate:
-//   L_cls,i = logit(p_label_true) + Λ_i − inhibition·Σ_{j≠i} p_j·[Λ_j > Λ_i];  argued_against = (Λ_i − singleton_i) < 0.
+// One step for every fitted instance. VO1 (review 2026-12-10 item 6) replaced the SingletonInhibition weight (a constant nat penalty
+// per stronger sibling, at ANY distance: the weakest of N real chairs lost N−1 nats for being a chair among chairs). Two terms, each
+// from the model of what it says:
+//   · EXCLUSION, only between hypotheses that claim the SAME data. w_ij = P(i and j are ONE object) (the merge sweep's one_or_two,
+//     p_one). i (as a separate object) exists only if no stronger j is the same object that exists: P(distinct_i) = Π_j (1 − p_j w_ij).
+//     Two separated chairs have w ≈ 0 and exclude nothing; two hypotheses on one cloud (w → 1) exclude each other as hard as p_j
+//     says j exists. No weight to tune: the probabilities are the penalty.
+//     ★CF1: P(distinct) is a PROBABILITY of a second, independent condition, so it MULTIPLIES the class probability:
+//     P_cls,i = σ(logit π + Λ_i + cardinality_i) · P(distinct_i). VO1 added log P(distinct) to the LOG-ODDS, which is not the
+//     same thing: a duplicate on one chair's cloud (Λ +7.4, w = 1, p_j 0.99) kept L = 1.39 + 7.4 + log 0.01 = +4.2, P(class) 0.985,
+//     where the product gives P(class) ≈ 0.01 (tests/dining_set_class_test.cpp). For a weak Λ the two agree (σ(a) ≈ e^a).
+//   · CARDINALITY, the class's count per room N ~ zero-truncated Poisson(λ) (manifest [prior.cardinality]): given m OTHER distinct
+//     objects of the class, the odds this is a further one are P(N=m+1)/P(N=m) = λ/(m+1). m is not known, it is the Poisson-binomial
+//     count of the stronger distinct siblings (each exists with p_j, is distinct with 1 − w_ij), so the term is its expectation
+//     Σ_m P(m) log(λ/(m+1)) over m ≥ 1 (m = 0 is the first object: no term, the class's own p_label_true is its prior). Continuous
+//     in every p and w. A hood (λ = 0.05) loses 3.7 nats as a second, a chair (λ = 4) gains for the 2nd and 3rd and loses 0.2 nats at
+//     the 5th. cardinality_rate ≤ 0: the class declares none, no term.
+//   L_cls,i = logit( σ(logit(p_label_true) + Λ_i + cardinality_i) · Π_j (1 − p_j w_ij) );
+//   argued_against = L_cls,i < logit(p_label_true)   (the class factor, with its siblings, says less than the label alone).
+// `p_one` is the n×n row-major matrix of w_ij (symmetric); empty ⇒ every pair distinct.
 inline std::vector<ClassStep> class_factor_step(const std::vector<float>& lambda, const std::vector<float>& p_product,
-                                                float p_label_true, float inhibition)
+                                                float p_label_true, float cardinality_rate, const std::vector<float>& p_one = {})
 {
-    std::vector<ClassStep> out(lambda.size());
-    for (std::size_t i = 0; i < lambda.size(); ++i)
+    const std::size_t n = lambda.size();
+    std::vector<ClassStep> out(n);
+    for (std::size_t i = 0; i < n; ++i)
     {
-        float singleton = 0.0f;
-        for (std::size_t j = 0; j < lambda.size(); ++j)
-            if (j != i and lambda[j] > lambda[i]) singleton += (j < p_product.size() ? p_product[j] : 0.5f);
-        singleton *= inhibition;
-        out[i].L_cls          = logit(p_label_true) + lambda[i] - singleton;
-        out[i].argued_against = (lambda[i] - singleton) < 0.0f;
+        double exclusion = 0.0;
+        std::vector<double> count{1.0};                           // P(m distinct stronger objects exist), built one sibling at a time
+        for (std::size_t j = 0; j < n; ++j)
+        {
+            if (j == i or not (lambda[j] > lambda[i])) continue;
+            const double pj = j < p_product.size() ? double(p_product[j]) : 0.5;
+            const double w  = (p_one.size() == n * n) ? double(p_one[i * n + j]) : 0.0;
+            exclusion += std::log1p(-std::min(pj * w, 1.0 - 1e-6));        // 1e-6: the log's domain; the existence clamp bounds L anyway
+            const double q = pj * (1.0 - w);
+            count.push_back(0.0);
+            for (std::size_t m = count.size() - 1; m > 0; --m) count[m] = count[m] * (1.0 - q) + count[m - 1] * q;
+            count[0] *= (1.0 - q);
+        }
+        double cardinality = 0.0;
+        if (cardinality_rate > 0.0f)
+            for (std::size_t m = 1; m < count.size(); ++m)
+                cardinality += count[m] * (std::log(double(cardinality_rate)) - std::log(double(m + 1)));
+        // log P_cls = log σ(a) + exclusion, a = logit π + Λ + cardinality; L = log P − log(1 − P), stable for P near 0 and 1
+        const double a     = double(logit(p_label_true)) + double(lambda[i]) + cardinality;
+        const double log_p = -std::log1p(std::exp(-a)) + exclusion;
+        const double L     = exclusion == 0.0 ? a : log_p - std::log(-std::expm1(log_p));
+        out[i].L_cls          = float(L);
+        out[i].argued_against = L < double(logit(p_label_true));
     }
     return out;
 }

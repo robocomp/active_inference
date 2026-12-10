@@ -26,6 +26,7 @@
 #include "../../common/concept_manifest/class_prior.h"   // rc::manifest (SHARED)
 #include "../../common/concept_manifest/wall_standoff.h"   // rc::manifest::wall_standoff (F1.4)
 #include "../../common/capture_clock/mask_detection_table.h"   // ET1: the measured detector ACF (one parser)
+#include "../../common/concept_manifest/cardinality.h"     // rc::manifest::cardinality (VO1)
 #include "../../common/concept_manifest/permanence.h"      // rc::manifest::permanence (F1 round 6)
 #include <string>
 
@@ -197,6 +198,20 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
         }
         else
             std::print("[manifest] {} declares no [prior.permanence] — q0 = 0 on the persistent path\n", out.concept_class);
+    }
+    catch (const std::exception& e)
+    {
+        throw CountableConfigError(std::format("{}: ★ {} — refusing to start\n", out.agent_name, e.what()));
+    }
+    try
+    {   // The cardinality prior (VO1): how many of the class a room holds. Replaces Model.SingletonInhibition.
+        if (const auto cd = rc::manifest::cardinality(manifest_path))
+        {
+            out.cardinality_rate = cd->rate;
+            std::print("[manifest] {} cardinality: zero-truncated Poisson({:g}) per room — {}\n", out.concept_class, cd->rate, cd->source);
+        }
+        else
+            std::print("[manifest] {} declares no [prior.cardinality] — no count prior, no sibling term\n", out.concept_class);
     }
     catch (const std::exception& e)
     {
@@ -390,8 +405,6 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "fit_ok = exp(−max(0, FE−fe_ref)/fe_scale)");
     out.plaus_height_prior_gain = getf("Model.PlausHeightPriorGain", 2000.0f,
             "precision (1/m²) per unit (deficit/soft) below plaus_height_min");
-    out.singleton_inhibition    = getf("Model.SingletonInhibition", 1.0f,
-            "mutual-inhibition weight: a STRONGER bed subtracts this·P(exists) from a weaker one's existence L");
     out.countable_filter_log       = getb("Concept.FilterLog", false,
             "log per-instance plausibility / evidence / existence-delta each cycle");
 
