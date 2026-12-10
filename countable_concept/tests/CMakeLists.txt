@@ -647,6 +647,14 @@ target_link_libraries(merge_identity_test PRIVATE Eigen3::Eigen)
 add_test(NAME merge_identity_test COMMAND merge_identity_test)
 set_tests_properties(merge_identity_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 
+# FM1: an in-room death stores the belief at death; a merged-away or never-measured node stores nothing.
+add_executable(death_record_test death_record_test.cpp)
+target_include_directories(death_record_test PRIVATE ../src ../../common)
+target_compile_options(death_record_test PRIVATE -O2)
+target_link_libraries(death_record_test PRIVATE Eigen3::Eigen)
+add_test(NAME death_record_test COMMAND death_record_test)
+set_tests_properties(death_record_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
 # AP1: the generic approach every countable class publishes — the options for a fitted object (truth != prior): front first at the
 # true half-extent + clearance; a wall-blocked stand-point not offered; a c2v class offers its box faces. Pure, header-only.
 # Run: ./approach_affordance_test

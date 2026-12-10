@@ -203,8 +203,8 @@ private:
     std::vector<rc::countable::pmb::Promotion> pmb_step(const std::vector<rc::DetectionView>& dets, const std::vector<int>& assignment,
                                                         const std::vector<rc::TrackView>& tracks, bool new_observation, std::uint64_t stamp_ms);
     void pmb_return_mass(const rc::CountableInstance& inst);
-    void retire_instance(std::uint64_t id);   // shared teardown: affordance + fitter forget + graph delete
-    void remember_own_death(std::uint64_t id, const rc::CountableInstance& inst);   // RO5: offer an in-room death back at once
+    void retire_instance(std::uint64_t id, bool merged = false);   // shared teardown: affordance + fitter forget + graph delete
+    void remember_own_death(std::uint64_t id, const rc::CountableInstance& inst, bool merged = false);   // RO5: offer an in-room death back at once
     // Merge (RO5): two instances are collapsed when ONE object is more probable than TWO (rc::one_or_two: both beliefs, the class's
     // extent and exclusion, the latest look against the measured clutter); which one is kept is WF1's model comparison.
     Eigen::Matrix2f track_xy_cov(const rc::CountableInstance& inst) const;   // WF1: the gate's and the merge key's position covariance

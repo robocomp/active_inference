@@ -70,5 +70,7 @@ repertory_path  = "etc/ltom_repertory.json"
 csv_path        = "etc/ltom_repertory.csv"
 # Object classes in scope (name prefix "<class>_" and an object_uid). Doors are excluded.
 classes         = ["chair", "table", "bottle", "cabinet", "refrigerator", "hood", "nightstand", "bed", "toilet"]
+# Class manifests: the footprint prior (mean, spread) the one-vs-two merge of stored duplicates reads; a class without one is never merged.
+manifest_dir    = "../common/concept_manifest"
 # Classes whose remembered members that are absent from the graph are offered as recall nodes in the current room.
 recall_classes  = ["chair", "table", "bottle", "cabinet", "refrigerator", "hood", "nightstand", "bed", "toilet"]

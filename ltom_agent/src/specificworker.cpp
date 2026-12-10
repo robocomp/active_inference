@@ -180,6 +180,11 @@ void SpecificWorker::initialize()
     params_.csv_path       = r.s("LTOM.csv_path", "etc/ltom_repertory.csv", "repertory CSV for inspection");
     params_.classes        = r.v<std::string>("LTOM.classes", {"chair", "table", "bottle", "cabinet", "refrigerator", "hood", "nightstand", "bed", "toilet"},
             "object classes in scope (name prefix <class>_ and an object_uid)");
+    params_.manifest_dir = r.s("LTOM.manifest_dir", "../common/concept_manifest",
+            "class manifests (<class>.concept.toml): the footprint prior the one-vs-two merge of stored duplicates reads");
+    class_footprints_ = ltom::load_class_footprints(params_.manifest_dir, params_.classes);
+    std::println("[ltom] footprint prior for {} of {} classes from {} (others are never merged)", class_footprints_.size(),
+                 params_.classes.size(), params_.manifest_dir);
     params_.recall_classes = r.v<std::string>("LTOM.recall_classes", {"chair", "table", "bottle", "cabinet", "refrigerator", "hood", "nightstand", "bed", "toilet"},
             "classes whose remembered, absent members are offered as ltom_recall_<uid> nodes in the current room");
     std::println("[ltom] config: owner grace {} ms, save {} s, {} class(es), repertory {}",
@@ -245,6 +250,9 @@ void SpecificWorker::compute()
     log("reopened", ch.reopened);
     log("died", ch.died);
     log("owner_exit", ch.owner_exited);
+    if (not ch.died.empty() or not ch.owner_exited.empty())   // FM1: a memory that just ended may be one already stored
+        for (const auto& [keep, drop] : ltom::collapse_duplicates(*repertory_, class_footprints_))
+            std::println("[ltom] merged uid={} into uid={} (same object: P(one) > 1/2)", drop, keep);
 
     for (auto& t : view.thumbs) repertory_->merge_thumb(t.key, t.bin, t.score, std::move(t.jpeg));
     if (memory_graph_) memory_graph_->sync(repertory_->entries(), view.present);

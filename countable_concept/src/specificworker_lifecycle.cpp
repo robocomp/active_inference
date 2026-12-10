@@ -114,11 +114,11 @@ float SpecificWorker::slice_world_fraction(const rc::MaskIngestor::MasksPacket& 
 
 // Retire one instance: drop its affordance node, forget it in the fitter, delete its graph node. The single
 // teardown path shared by every lifecycle exit (merge / death), keeping the affordance+fitter+graph invariant.
-void SpecificWorker::retire_instance(std::uint64_t id)
+void SpecificWorker::retire_instance(std::uint64_t id, bool merged)
 {
     if (auto it = fitter_->instances().find(id); it != fitter_->instances().end())
     {
-        remember_own_death(id, it->second);   // RO5: merge and class removal are in-room deaths
+        remember_own_death(id, it->second, merged);   // RO5: class removal is an in-room death; FM1: a merge leaves no memory of its own
         teardown_consumers(it->second);
     }
     fitter_->forget_node(id);
@@ -129,7 +129,7 @@ void SpecificWorker::retire_instance(std::uint64_t id)
 // ltom's offer of the same uid stands — a birth at that spot inside ltom's poll + owner-grace gap took a fresh uid (store2 chair_28,
 // store3w chair_8). Read before the node goes: the uid is on the node; the place is the belief's room-frame mean and covariance
 // (what the tracker and recall use); the worth is this life's pooled published statements. Recorded under the working room.
-void SpecificWorker::remember_own_death(std::uint64_t id, const rc::CountableInstance& inst)
+void SpecificWorker::remember_own_death(std::uint64_t id, const rc::CountableInstance& inst, bool merged)
 {
     const auto node = G->get_node(id);
     if (not node) return;
@@ -144,15 +144,19 @@ void SpecificWorker::remember_own_death(std::uint64_t id, const rc::CountableIns
     // the class prior (not "unstated").
     c.cand.cov = inst.ai2_initialized ? track_xy_cov(inst)
                                       : Eigen::Matrix2f(Eigen::Matrix2f::Identity() * (cfg_.tracker_detection_noise_m * cfg_.tracker_detection_noise_m));
-    double sum = inst.exist_pub_sum;
-    int n = inst.exist_pub_n;
-    if (n == 0)
-        if (const float p0 = inst.p_exists(); std::isfinite(p0)) { sum = p0; n = 1; }
-    c.cand.log_prior = rc::pooled_log_prior(sum, n);
+    // FM1: the belief AT DEATH, not the life's time-average; a merged-away or never-measured node is no separate memory
+    // (rc::death_log_prior).
+    const auto lp = rc::death_log_prior(merged, inst.matched_looks, inst.p_exists());
+    if (not lp)
+    {
+        std::print("{}: [recall] own death {} uid={} — {}: no memory of its own\n", cfg_.agent_name, inst.node_name, c.cand.uid,
+                   merged ? "merged into the survivor" : "never measured");
+        return;
+    }
+    c.cand.log_prior = *lp;
     own_deaths_.record(room_node_id_, c);
-    std::print("{}: [recall] own death {} uid={} at ({:.2f},{:.2f}) worth {:.3f}{} — a candidate until ltom offers it\n",
-               cfg_.agent_name, inst.node_name, c.cand.uid, c.cand.mu.x(), c.cand.mu.y(),
-               n > 0 ? sum / n : std::numeric_limits<double>::quiet_NaN(), inst.exist_pub_n == 0 ? " (class prior: never published)" : "");
+    std::print("{}: [recall] own death {} uid={} at ({:.2f},{:.2f}) p_final {:.3f} — a candidate until ltom offers it\n",
+               cfg_.agent_name, inst.node_name, c.cand.uid, c.cand.mu.x(), c.cand.mu.y(), std::exp(*lp));
 }
 
 // The tracker's position covariance of an instance: the belief's (cx, cy) block's diagonal + the localisation chain's share (flag
@@ -370,7 +374,7 @@ void SpecificWorker::run_instance_tracker()
             auto m = trk::merge_sweep(w.fitter_->instances(), last, area, w.core_params_, [&](std::uint64_t keep, std::uint64_t drop, float ratio)
             {
                 std::print("{}: [tracker] MERGE id={} into id={} (P(one object) {:.2f}: one_or_two)\n", w.cfg_.agent_name, drop, keep, ratio);
-                w.retire_instance(drop);
+                w.retire_instance(drop, true);   // FM1: the same object as `keep`
             });
             w.ev_g_.merges += static_cast<int>(m.size());
             w.ev_g_.merges_cum += static_cast<long>(m.size());
