@@ -664,7 +664,7 @@ std::vector<rc::countable::pmb::Promotion> SpecificWorker::pmb_step(const std::v
         const rc::geom::Footprint fp{st.cx, st.cy, st.w, st.h, st.yaw};
         const auto cn = rc::geom::corners(fp);
         const auto span = inst.ai2_belief.params().span();
-        v.occluders.push_back({{cn[0], cn[1], cn[2], cn[3]}, span.z0(st.countable_height), st.countable_height});
+        v.occluders.push_back({{cn[0], cn[1], cn[2], cn[3]}, span.z0(st.countable_height), st.countable_height, inst.p_exists()});
     }
     std::vector<pmb::Confuser> confusers;
     for (const auto& cl : foreign_claims_)
@@ -686,6 +686,7 @@ std::vector<rc::countable::pmb::Promotion> SpecificWorker::pmb_step(const std::v
     if (not T.has_value())
         return {};
     v.cam = {static_cast<float>((*T)(0, 3)), static_cast<float>((*T)(1, 3))};
+    v.cam_z = static_cast<float>((*T)(2, 3));   // LS1: the visible share projects an occluder's shadow through the camera
     v.heading = static_cast<float>(std::atan2((*T)(1, 1), (*T)(0, 1)));   // the camera's +Y is its optical axis (countable_projection.cpp)
 
     std::vector<pmb::Det> pd;

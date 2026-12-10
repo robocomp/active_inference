@@ -178,7 +178,9 @@ existence channel at all; this must be recorded as a deviation in §6.
 clamp and the removal debounce are replaced by model terms, the clauses above are kept: (i) **no clamp** — `L` is predicted by
 an existence **hazard** from the class manifest's `[prior.permanence]` (move rate × P(a move leaves the footprint)), which bounds
 it by itself (odds after a predict ≤ p_S/(1 − p_S)), finite and recoverable; (ii) absence is weighted by the **measured**
-P(detect) (the P_D-by-visibility × range table, averaged over the pose belief, line of sight through walls and furniture);
+P(detect) (the P_D-by-visibility × range table, averaged over the pose belief, line of sight through walls and furniture —
+since LS1 (2026-12-11) a continuous visible share of the silhouette, walls certain, furniture weighted by its existence, so a
+half-hidden object has half the P_D instead of none; `pmb::visible_share`);
 (iii) **no removal boundary and no debounce** — `p` is published and consumers price it; a node is deleted only when the
 published `p` × its in-room mass is 0 (the float has underflowed, or the whole pose belief lies outside the room). The LiDAR
 carve and the contour no longer move existence (class-agnostic / superseded by the table's range axis; EX1_REPORT).
