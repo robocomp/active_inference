@@ -1520,6 +1520,7 @@ public:
             // where J's camera points were scored (θ + B_cam b at x̂) and at what tempering: a model that corrects the evidence's
             // point term (a resting body's common-mode base, CountableBelief) re-scores the same points there
             last_evidence_scam_ = (theta_post + B_cam * (consistent ? b_post : b_)).template cast<float>();
+            last_evidence_theta_ = theta_post.template cast<float>();
             last_evidence_cam_w_ = cam_w_;
         }
         // TB1 round 1 (review I2): a class prior that is NOT Gaussian enters the first update as its Gauss-Newton information (the curvature
@@ -1981,6 +1982,7 @@ public:
     double last_log_evidence() const { return last_log_evidence_; }
     // the camera-channel state J's points were scored at in that evidence (θ + B_cam b at x̂), and the camera tempering they carried
     const VecNf& last_evidence_camera_state() const { return last_evidence_scam_; }
+    const VecNf& last_evidence_state() const { return last_evidence_theta_; }   // θ̂ itself (the camera state minus B_cam b)
     float last_evidence_camera_weight() const { return last_evidence_cam_w_; }
 
     // ── Diagnostics of the last update ───────────────────────────────────────────────────────────────────────────────
@@ -2445,7 +2447,7 @@ private:
     // G5: the last update's delivery, and where the next hypothetical look starts from
     double last_delivered_nats_ = std::numeric_limits<double>::quiet_NaN();
     double last_log_evidence_ = 0.0;
-    VecNf last_evidence_scam_ = VecNf::Zero();
+    VecNf last_evidence_scam_ = VecNf::Zero(), last_evidence_theta_ = VecNf::Zero();
     float last_evidence_cam_w_ = 1.0f;
     std::optional<Eigen::Vector2f> last_cam_xy_;      // the camera's position at the last camera update
     std::optional<Eigen::Vector2f> last_robot_xy_;    // the robot's position at the last measured update

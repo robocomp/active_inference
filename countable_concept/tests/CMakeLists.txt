@@ -773,11 +773,6 @@ add_test(NAME of1_end_to_end_test COMMAND of1_end_to_end_test)
 set_tests_properties(of1_end_to_end_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 # (3) the cup under the table left the known failures with the per-support engines (12-10: each hypothesis enters its own prior
 # once, at its own base; the floor's engine never saw the table's base). Checked in the everyday test. No bound moved.
-# KNOWN FAILURE (WILL_FAIL) with the per-support engines (12-10; header + result note): (1b) 13/50 seeds whose drawn b_cam moves the
-# whole cloud (bottom included) below the table top go to the floor hypothesis (|b̄ − 0.77| > σ_b, NEES 8.1; the other 49 seeds 0.80);
-# (5) the cup moved table → floor: the support is static over an instance's life, no hypothesis describes the move. No bound moved.
-add_test(NAME of1_end_to_end_test_known_failing COMMAND of1_end_to_end_test --known-failure)
-set_tests_properties(of1_end_to_end_test_known_failing PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WILL_FAIL TRUE LABELS "known_failing")
 
 # HP1 (owner ruling 12-10, "enter once, all classes"): the short-height prior enters the persistent posterior once.
 add_executable(short_height_once_test short_height_once_test.cpp ../src/countable_belief.cpp)

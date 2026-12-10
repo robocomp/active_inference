@@ -167,14 +167,20 @@ from the engine's Laplace evidence; the published belief is the mixture's moment
   r 1.0000, base 0.79; (7) table MAP, σ_b 0.17 (prior-only birth) → 0.03; NEW (9) 50/50 floor/table prior, truth on each: every
   hypothesis kept exactly its own top on every update, r → 1.000 on the truth; (10) a bank of {table} is the single engine at the
   table bit for bit; (11) recalled posterior: r_table 0.954 → 0.986 in 10 updates, H −0.1σ.
-- Known failures (of1_end_to_end_test_known_failing, WILL_FAIL): (1b) 13/50 seeds whose drawn b_cam moves the whole cloud, bottom
-  included, below the table top go to the floor (NEES 8.14; the other 49 seeds 0.80) — the model's camera latent moves (cx, cy, H)
-  only; (5) the cup moved table → floor: the support is static over an instance's life, no hypothesis describes the move, r stays on
-  the table, xy stays at 0.449 (true 0.80). One track, one birth. A move / switching model is parked.
-- CPU (of1_end_to_end_test, -O2): a bank of 3 hypotheses ≈ 1.6 ms per update; a bank of one 535 µs vs the plain engine 464 µs (+15 %,
-  the base scoring: three point-energy passes). Cost scales with the candidate count (2 + support nodes in the room).
-- Regression: tbuild ctest 85/87 (the 2 failures are motion_weight_spin/rho0_known_failing, as on main); engine_golden_test,
-  engine_golden_base_continuity, replay_test, tracker_replay_test, bed_replay_pin pass, nothing re-recorded; objects_replay1 (5 dumps,
+- Two regressions against the pre-redesign branch, fixed in the model (coordinator ruling 12-10, no bound moved):
+  (1b) the camera's persistent error displaces the whole solid, bottom included; the base quadratic is now scored at the base the
+  camera sees (β + b_H). Was 13/50 seeds to the floor, NEES 8.14; now |b̄ − 0.77| ≤ σ_b in 50/50, NEES 0.883 (inside [0.647, 1.428]).
+  (5) the support moves at the class permanence rate (forward recursion with a stayed / freshly-arrived branch per hypothesis).
+  Predicted from the model before the run: leaves the table and the floor most responsible at n = 1; measured n = 1 and n = 1,
+  published xy (0.799, −0.001) ± 0.031 against the true (0.80, 0).
+- CPU (of1_end_to_end_test, -O2): a bank of 3 hypotheses ≈ 4.9 ms per update (1.6 ms before the move model: each hypothesis now
+  also runs its arrived branch's fresh engine on the frame); a bank of one 1.5 ms vs the plain engine 0.48 ms. Classes with move
+  rate 0 build no fresh branch. Cost scales with the candidate count (2 + support nodes in the room).
+- Regression (after the 12-10 ruling fixes): tbuild ctest 84/86 (the 2 failures are motion_weight_spin/rho0_known_failing, as on main); engine_golden_test,
+  engine_golden_base_continuity, replay_test, tracker_replay_test, bed_replay_pin pass, nothing re-recorded; the countable_concept agent builds; objects_replay1 (5 dumps,
   bed_replay_pin's flags) stdout byte-identical to the branch's earlier merged baseline. The engine's evidence is read-only.
-- Parked: Task 9 (per-hypothesis approach offers weighted by r_k; ApproachOption carries no weight yet), a support switching / move
-  model (case 5), the b_cam latent moving the whole solid (1b), per-hypothesis frame staging, replay streams for resting instances.
+- Parked: Task 9 (per-hypothesis approach offers weighted by r_k) is NOT small: ApproachOption feeds the shared
+  common/pragmatic_affordance/object_approach.h (ranking, option names, the graph affordance per option) used by several agents, and
+  approach_options takes the standoff in expectation over r_k today; estimate ≈ ½ day (weight field, one option per hypothesis × side,
+  ranking by value·r_k, publication, test_object_approach cases). Also parked: per-hypothesis frame staging, replay streams for
+  resting instances, the arrived branch's GPB1 argmax collapse (a full IMM state mix would compose with the engine-level moved mixture).

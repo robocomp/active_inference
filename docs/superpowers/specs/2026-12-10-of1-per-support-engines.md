@@ -54,6 +54,15 @@ and the posterior over k is r_k ∝ π̂_k · p(c | k) · p(y_1:t | k).
   moment-matched over the hypotheses' bases, built on a copy of the most responsible engine (so engine-side queries read one real
   posterior). For r_k = 1 it IS hypothesis k's posterior, bit for bit. Consumers that need the hypotheses (approach standoff,
   seniority / occupancy weights) read r_k (`inst.support_r`) as today.
+- **The support is not fixed for life** (coordinator ruling 12-10). The class permanence rate (manifest move_rate_per_day, the
+  rate the volatility hyperprior reads) gives ρ = 1 − exp(−rate·dt/86400) per update, dt as the engine's predict. A move re-draws
+  the support from its prior: T(i → j) = (1 − ρ)δ_ij + ρ π̂_j. Each hypothesis is the forward recursion over that chain with two
+  branches, STAYED (its incumbent engine) and ARRIVED (a fresh engine on its top seeded from this frame, whose first update is the
+  prior predictive of a newly placed object); both weights are summed into its evidence, its state is the more probable branch
+  (GPB1 collapse by the argmax, stated). ρ = 0 builds no fresh branch. Local to the bank; composes with an engine-level "moved"
+  mixture.
+- **The camera bias moves the whole solid** (ruling 12-10): the base quadratic is scored at the base the camera sees, β + b_H,
+  b_H = the camera latent's vertical part at x̂ (its posterior spread is not added: stated).
 - **Birth and pruning.** The bank is born with the instance: one hypothesis per candidate. A candidate that appears later is born
   at that update from the published mean (a data seed), and its accumulated log evidence starts at the prior-weighted mixture
   evidence of the existing hypotheses ("the past data are as probable under k as under the model so far", stated approximation:
@@ -79,8 +88,6 @@ and the posterior over k is r_k ∝ π̂_k · p(c | k) · p(y_1:t | k).
 
 - Frame staging (the LiDAR select box, the beam ray set, the camera band) reads the PUBLISHED span; per-hypothesis staging is
   parked (exact for r_k → 1).
-- The support k is STATIC over the instance's life: no switching hazard. A cup moved from the table to the floor is a history
-  no hypothesis describes (case 5, see the result note); a switching / move model is parked.
 - Replay dumps of a resting instance (Model.ReplayDump) would need one stream per hypothesis; a resting instance opens no replay
   stream (logged), parked.
 

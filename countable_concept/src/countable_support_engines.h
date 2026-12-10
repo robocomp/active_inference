@@ -25,6 +25,7 @@
 #include <limits>
 #include <numbers>
 #include <optional>
+#include <tuple>
 #include <span>
 #include <vector>
 
@@ -248,23 +249,114 @@ inline void publish(const Bank& bank, const Readout& ro, rc::CountableBelief& ou
     out.set_support_base(float(bmean), float(bvar));
 }
 
-// One MEASURED update of the bank (the agent's update_guarded and the tests share it): every base staged on its candidate, then
-// `guarded(belief)` on every hypothesis — the fitter's step-bounded update on that belief, returning {accepted, this update's log
-// evidence read BEFORE any restore} — the evidence added, the readout, and the published belief rebuilt.
+// A fresh engine on span: the class recipe seeded from a frame's own points (the cloud's centre and robust p97 top, the class
+// footprint, `like`'s yaw), then seed_height under THAT span's H prior — what a newly placed object on that support would be born as.
+inline rc::CountableBelief fresh_from_points(rc::CountableBeliefParams q, const rc::countable::VerticalSpan& span,
+                                             const std::vector<Eigen::Vector3f>& pts, const rc::CountableBeliefState& like, float sigma_top)
+{
+    q.set_span(span);
+    rc::CountableBeliefState s = like;
+    if (not pts.empty())
+    {
+        Eigen::Vector3f m = Eigen::Vector3f::Zero();
+        std::vector<float> zs;
+        zs.reserve(pts.size());
+        for (const auto& p : pts) { m += p; zs.push_back(p.z()); }
+        m /= float(pts.size());
+        std::ranges::sort(zs);
+        s.cx = m.x(); s.cy = m.y(); s.H = zs[std::size_t(0.97 * double(zs.size() - 1))];
+        s.w = q.prior_footprint_m; s.h = q.depth_mean();
+    }
+    rc::CountableBelief b(s, q);
+    if (q.persistent and not pts.empty()) { s.H = b.seed_height(pts, sigma_top); b = rc::CountableBelief(s, q); }
+    return b;
+}
+
+// THE SUPPORT IS NOT FIXED FOR LIFE: the class's permanence hazard (the manifest's [prior.permanence] move_rate_per_day, the same
+// rate the engine's volatility hyperprior reads). Over the elapsed interval dt the object is moved with probability
+// ρ = 1 − exp(−rate · dt / 86400), dt = the predict periods the engine spans (q_scale_of · predict_period_s, as its predict). A move
+// re-draws the support from its prior: the transition is T(i → j) = (1 − ρ) δ_ij + ρ π̂_j. ρ = 0 (rate 0): no transition at all.
+inline double move_probability(const rc::CountableBeliefParams& P, float dt_s)
+{
+    const double periods = (dt_s >= 0.0f and P.predict_period_s > 0.0f) ? double(dt_s) / double(P.predict_period_s) : 1.0;
+    const double dt = periods * double(P.predict_period_s);
+    return -std::expm1(-double(P.move_rate_per_day) * dt / 86400.0);
+}
+
+// One MEASURED update of the bank (the agent's update_guarded and the tests share it). Every base is staged on its candidate, then
+// each hypothesis j is the forward (HMM) recursion over the support with the transition above, its state kept on the more probable
+// of its two branches (a GPB1 collapse: the branch weights are both kept, summed, in its evidence; only the state is the argmax):
+//   STAYED   (1 − ρ) α_j · p(y_t | y_<t, j)          — the incumbent engine, `guarded(h)` on it;
+//   ARRIVED  ρ π̂_j Σ_i α_i · p(y_t | fresh_j)          — the object was (re)placed on j: a FRESH engine on j's top, `fresh(span)`
+//                                                       (the class recipe seeded from this frame), whose first update enters the
+//                                                       class prior: its evidence is the prior predictive of a newly placed object.
+// α_i = π̂_i · e^{total_log_evidence(i)} before this frame. `guarded(h)` runs the fitter's step-bounded update on h.belief and returns
+// {accepted, this update's log evidence and base quadratic, read BEFORE any restore}. With ρ = 0 the fresh branch is never built
+// (it has weight 0): the bank is the static one, bit for bit in every state.
 struct GuardedResult { bool accepted = true; double log_evidence = 0.0; float energy = 0.0f; BaseQuad base; };
-template <class Guarded>
-Readout update(Bank& bank, std::span<const Candidate> cands, double room_area_m2, Guarded&& guarded, rc::CountableBelief& published)
+template <class Guarded, class Fresh>
+Readout update(Bank& bank, std::span<const Candidate> cands, double room_area_m2, double rho, Guarded&& guarded, Fresh&& fresh,
+               rc::CountableBelief& published)
 {
     stage(bank, cands);
-    std::vector<double> ev(bank.hyps.size(), 0.0);
-    for (std::size_t i = 0; i < bank.hyps.size(); ++i)
+    const std::size_t n = bank.hyps.size();
+    const auto pi_all = detail::normalised_prior(cands);
+    std::vector<double> lpi(n, -std::numeric_limits<double>::infinity()), la(n);
+    for (std::size_t i = 0; i < n; ++i)
     {
-        const GuardedResult g = guarded(bank.hyps[i]);
-        bank.hyps[i].rejected = not g.accepted;
-        ev[i] = g.log_evidence;
-        if (std::isfinite(g.base.A) and std::isfinite(g.base.B) and std::isfinite(g.base.C)) bank.hyps[i].base += g.base;
+        const auto it = std::ranges::find_if(cands, [&](const Candidate& k) { return key_of(k) == bank.hyps[i].key; });
+        if (it != cands.end()) lpi[i] = std::log(pi_all[std::size_t(it - cands.begin())]);
+        la[i] = lpi[i] + total_log_evidence(bank.hyps[i]);
     }
-    add_evidence(bank, ev);
+    const auto lse = [](std::span<const double> v)
+    {
+        double mx = -std::numeric_limits<double>::infinity();
+        for (const double x : v) mx = std::max(mx, x);
+        if (not std::isfinite(mx)) return mx;
+        double z = 0.0;
+        for (const double x : v) z += std::exp(x - mx);
+        return mx + std::log(z);
+    };
+    const double la_all = lse(la);
+    std::vector<double> ev(n, 0.0);
+    std::vector<std::optional<Hypothesis>> arrived(n);
+    std::vector<double> l_arr(n, -std::numeric_limits<double>::infinity());
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        Hypothesis& h = bank.hyps[i];
+        const GuardedResult g = guarded(h);
+        h.rejected = not g.accepted;
+        ev[i] = g.log_evidence;
+        if (std::isfinite(g.base.A) and std::isfinite(g.base.B) and std::isfinite(g.base.C)) h.base += g.base;   // numerical guard
+        if (rho > 0.0 and std::isfinite(lpi[i]))
+        {
+            const Candidate* k = candidate_of(cands, h.key);
+            Hypothesis t{h.key, scoring(fresh(hypothesis_span(h.belief.params().span(), *k))), 0.0, false, {}};
+            const GuardedResult gt = guarded(t);
+            t.rejected = not gt.accepted;
+            t.base = gt.base;
+            const double base_t = t.base.log_marginal(double(t.belief.params().support_base_m), double(t.belief.params().bottom_face_var()));
+            if (std::isfinite(gt.log_evidence) and std::isfinite(base_t))
+            {
+                l_arr[i] = std::log(rho) + lpi[i] + la_all + gt.log_evidence + base_t;
+                arrived[i] = std::move(t);
+            }
+        }
+    }
+    add_evidence(bank, ev);   // the STAYED branch's evidence (with the non-finite guard), then the transition below
+    if (rho > 0.0)
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            Hypothesis& h = bank.hyps[i];
+            if (not std::isfinite(lpi[i])) continue;
+            // log α_j' = log[(1 − ρ) α_j p_stay + ρ π̂_j Σ α_i p_arr]: the stayed branch's log weight is the hypothesis's own total now
+            const double l_stay = std::log1p(-rho) + lpi[i] + total_log_evidence(h);
+            const double both[2] = {l_stay, l_arr[i]};
+            const double l_new = lse(both);
+            if (arrived[i] and l_arr[i] > l_stay) h = std::move(*arrived[i]);   // the state on the more probable branch
+            const auto& P = h.belief.params();
+            h.log_evidence = l_new - lpi[i] - h.base.log_marginal(double(P.support_base_m), double(P.bottom_face_var()));
+        }
     Readout ro = responsibilities(bank, cands, room_area_m2);
     publish(bank, ro, published);
     return ro;

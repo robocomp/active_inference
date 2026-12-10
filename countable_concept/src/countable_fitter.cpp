@@ -1776,13 +1776,16 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                 q.set_span(span);
                 return CountableBelief(seed, q);
             });
-            std::vector<float> energies;
-            const auto ro = sup::update(inst.support_bank, cands, area.m2, [&](sup::Hypothesis& h)
+            const CountableBeliefParams class_q = rc::countable_belief_params(cfg_, have_room_geometry_, beam_config_);
+            std::vector<float> energies(inst.support_bank.hyps.size(), inst.dbg_energy);
+            const auto ro = sup::update(inst.support_bank, cands, area.m2, sup::move_probability(class_q, frame.dt_s), [&](sup::Hypothesis& h)
             {
                 const auto g = guard_one(h.belief, false, std::format("{} | support {}", inst.node_name, h.key));
-                energies.push_back(g.energy);
+                for (std::size_t i = 0; i < inst.support_bank.hyps.size(); ++i)
+                    if (&inst.support_bank.hyps[i] == &h) energies[i] = g.energy;   // the incumbents' (a fresh branch is not in the bank)
                 return g;
-            }, inst.ai2_belief);
+            }, [&](const rc::countable::VerticalSpan& span)
+            { return sup::fresh_from_points(class_q, span, frame.points, seed, rc::kZedYoloBoundaryStdM); }, inst.ai2_belief);
             inst.support_r = ro.r;
             energy = energies[ro.map];
             if (inst.support_bank.hyps[ro.map].rejected) { ++inst.frames_diverged; return false; }   // the published hypothesis's verdict

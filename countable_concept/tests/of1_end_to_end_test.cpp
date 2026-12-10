@@ -71,6 +71,24 @@
 //   (9) NEW: a 50/50 floor/table prior, truth on each: every hypothesis keeps exactly its own candidate's top on every update (no base
 //       at 0.375), r → the truth. (10) NEW: the bank with only B publishes the single engine at B bit for bit. (11) NEW: a recalled
 //       posterior (first update done) in every hypothesis: no class prior re-enters, r moves toward the truth, the table is MAP.
+//   (1b) the camera's persistent error displaces the WHOLE solid, bottom included: the base quadratic is scored at the base the
+//        camera sees (β + b_H, b_H the camera latent's vertical part at x̂). Without it 13/50 seeds went to the floor (NEES 8.14).
+//   (5)  the support is NOT fixed for life: the class permanence rate moves mass between hypotheses each update (a move re-draws
+//        the support from its prior), each hypothesis keeping the more probable of its stayed / freshly-arrived branches
+//        (countable_support_engines.h update). Checked: leaves the table and the floor most responsible within ±1 of n = 1 (the
+//        prediction in the case), the published xy within 2σ of the new position. Replaces the old readout predictions A/B/C.
+// History (HP1, owner ruling 12-10 "enter once, all classes"): (1b) NEES(H) was 4.19 (one seed at 164: the short-height hinge,
+//   CountableBelief::accumulate_short_height, re-entered on EVERY persistent update added 2000 /m² per frame once the own height
+//   reached HeightPlausibleMin, σ_H → 1/√(2000·n)). The hinge now enters with the class prior, once; NEES 1.026, inside. Checked.
+// PER-SUPPORT ENGINES (12-10, spec docs/superpowers/specs/2026-12-10-of1-per-support-engines.md): one persistent posterior per
+// support hypothesis, each entering its own prior once at its own base; r_k = prior × contact × accumulated Laplace evidence (the base
+// a common-mode unknown, rc::BaseQuad); the published belief is the mixture. What that changed here:
+//   (3) PASSES (was the known failure, +24.6σ): the floor's engine entered its prior at the floor, never at the table's base.
+//   (4) the published base after the republish is Σ r_k · (k's CURRENT top) — no lag, checked to 1e-6 against the bank.
+//   (7) the end σ_b is checked against the PRIOR-ONLY staging at birth (the bank's first published update is already resolved).
+//   (9) NEW: a 50/50 floor/table prior, truth on each: every hypothesis keeps exactly its own candidate's top on every update (no base
+//       at 0.375), r → the truth. (10) NEW: the bank with only B publishes the single engine at B bit for bit. (11) NEW: a recalled
+//       posterior (first update done) in every hypothesis: no class prior re-enters, r moves toward the truth, the table is MAP.
 // Known failures (checked only under --known-failure, registered as of1_end_to_end_test_known_failing, WILL_FAIL; result note):
 //   (1b) 13/50 seeds: the drawn b_cam displaces the WHOLE cloud, bottom included, while the model's camera latent moves (cx, cy, H)
 //        only; a cloud whose bottom sits up to 7 cm below the table top is evidence against the table, and the floor hypothesis (a
@@ -79,7 +97,7 @@
 //   (5)  the support is STATIC over an instance's life (no switching hazard, parked): after the move no hypothesis describes the
 //        data (the table's engine cannot put a cup on the floor, the floor's carries the 0.45 m own height it paid for on the table),
 //        so r stays on the table and the published xy stays at the table position. One track, one birth: still checked.
-// Run: LANG=es_ES.UTF-8 ./of1_end_to_end_test [--known-failure]
+// Run: LANG=es_ES.UTF-8 ./of1_end_to_end_test
 #include <algorithm>
 #include <chrono>
 #include <clocale>
@@ -420,7 +438,6 @@ struct Harness
     }
 
     // CountableFitter's lazy init + update_guarded, on one assigned view (the per-support bank, countable_support_engines.h).
-    std::vector<double> last_ev;     // the last update's per-hypothesis log evidence (bank order)
     double us_per_update = 0.0, us_shadow = 0.0; int n_updates = 0;   // wall time of the bank update (all hypotheses) / the shadow's, CPU cost
     void engine(TestInst& inst, const View& v)
     {
@@ -467,9 +484,9 @@ struct Harness
             q.set_span(span);
             return rc::CountableBelief(seed, q);
         });
-        last_ev.clear();
         const auto t0 = std::chrono::steady_clock::now();
-        const auto ro = sup::update(inst.support_bank, cands, area, [&](sup::Hypothesis& hyp)
+        const rc::CountableFrame fr0 = frame_of(v, class_p);
+        const auto ro = sup::update(inst.support_bank, cands, area, sup::move_probability(class_p, fr0.dt_s), [&](sup::Hypothesis& hyp)
         {
             rc::CountableBelief& bel = hyp.belief;
             const rc::CountableBelief pre = bel;
@@ -477,7 +494,6 @@ struct Harness
             bel.update(frame_of(v, bel.params()));
             const double ev = bel.last_log_evidence();
             const rc::BaseQuad bq = bel.last_base_quad();
-            last_ev.push_back(ev);
             const auto& ns = bel.state();
             const auto& ps = pre.state();
             const float step = std::sqrt((ns.cx - ps.cx) * (ns.cx - ps.cx) + (ns.cy - ps.cy) * (ns.cy - ps.cy) + (ns.H - ps.H) * (ns.H - ps.H)
@@ -491,7 +507,8 @@ struct Harness
                 return sup::GuardedResult{false, ev, 0.0f, bq};
             }
             return sup::GuardedResult{true, ev, 0.0f, bq};
-        }, inst.ai2_belief);
+        }, [&](const rc::countable::VerticalSpan& span)
+        { return sup::fresh_from_points(class_p, span, v.pts, inst.ai2_belief.state(), rc::kZedYoloBoundaryStdM); }, inst.ai2_belief);
         us_per_update += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count();
         ++n_updates;
         if (shadow)
@@ -503,14 +520,6 @@ struct Harness
         for (const auto& hy : inst.support_bank.hyps)
             if (const sup::Candidate* k = sup::candidate_of(cands, hy.key))
                 foreign_base += hy.belief.params().support_base_m != k->top_mean or hy.belief.params().support_base_var != k->top_var;
-        if (std::getenv("OF1_DEBUG"))
-            for (std::size_t i = 0; i < inst.support_bank.hyps.size(); ++i)
-            {
-                const auto& hy = inst.support_bank.hyps[i];
-                std::printf("    [dbg] hyp %llu ev %.3f L %.3f base %.3f total %.3f r %.4g H %.4f ± %.4f b %.3f rej %d cx %.3f h %.3f\n", (unsigned long long)(hy.key % 100000),
-                            last_ev[i], hy.log_evidence, sup::total_log_evidence(hy) - hy.log_evidence, sup::total_log_evidence(hy), ro.rd[i],
-                            hy.belief.state().H, std::sqrt(double(hy.belief.covariance()(2, 2))), hy.belief.params().support_base_m, int(hy.rejected), hy.belief.state().cx, hy.belief.state().h);
-            }
         ++n_updates;
         inst.support_r = ro.r;
         ++inst.matched_frames;
@@ -551,9 +560,8 @@ void print_rec(const char* tag, std::size_t i, const Rec& r)
 }
 }  // namespace
 
-int main(int argc, char** argv)
+int main()
 {
-    const bool known_failure = argc > 1 and std::string(argv[1]) == "--known-failure";
     std::setlocale(LC_ALL, "");   // the agents run under LANG=es_ES.UTF-8 (decimal comma); the manifest and config parse must not care
     const rc::CountableConfig cfg = cup_config();
     CHECK(cfg.support_block.has_value());
@@ -636,11 +644,11 @@ int main(int argc, char** argv)
                     (nees_sum - worst.nees) / std::max(1, done - 1));
         CHECK(done == kSeeds);
         CHECK(ok_one == done);
-        if (not draw_bcam or known_failure) CHECK(ok_b == done);   // (1b): KNOWN FAILURE with the per-support engines (header)
+        CHECK(ok_b == done);
         if (not draw_bcam) CHECK(ok_r == done);             // the brief's r_table > 0.99 and per-seed 2σ: with no drawn error every seed
         if (not draw_bcam) CHECK(ok_H == done);             // the brief's per-seed 2σ (with no drawn error every seed must meet it)
         // the calibration statistic, on data drawn from the model (HP1: a known failure until the short-height prior entered once)
-        if (draw_bcam and known_failure) CHECK(nees >= kLo and nees <= kHi);   // KNOWN FAILURE with the per-support engines (header)
+        if (draw_bcam) CHECK(nees >= kLo and nees <= kHi);
     }
 
     // ── (2) on the floor in the open ──
@@ -741,39 +749,15 @@ int main(int argc, char** argv)
             const Rec atN = h.recs.back();
             const Eigen::Matrix2f SxyN = b.covariance().topLeftCorner<2, 2>();
             const double qH = double(b.process_noise_diag()(2));
-            // ★the prediction (header): the information-weighted pool of the moved frames at the table phase's per-frame information.
-            // q_first = the H process noise the summary forgets by at the FIRST moved update; every later update forgets by the
-            // pre-move Q_H. Returns {first n with r_table < 0.5, first n with the floor most responsible}.
-            const double IN = 1.0 / double(evN->second), j = IN / double(kOn), HN = evN->first;
-            const double Hf = off.H + (HN - on.H);
-            using Pred = std::pair<std::optional<std::size_t>, std::optional<std::size_t>>;
-            const auto predict = [&](double q_first) -> Pred
-            {
-                Pred out;
-                double info = IN, eta = IN * HN;
-                for (std::size_t n = 1; n <= kMaxOff; ++n)
-                {
-                    const double f = 1.0 / (1.0 + info * (n == 1 ? q_first : qH));   // the summary's forgetting, one period per update
-                    info *= f; eta *= f;
-                    info += j; eta += j * Hf;
-                    const double w = double(kOn) / double(kOn + n);
-                    const Eigen::Vector2f xy(float(w * atN.cx + (1.0 - w) * off.c.x()), float(w * atN.cy + (1.0 - w) * off.c.y()));
-                    const sup::Evidence e{xy, SxyN * float(w), std::pair<float, float>{float(eta / info), float(1.0 / info)}};
-                    const sup::State r = sup::readout(h.cands, sup::class_height(sb), e, h.area);
-                    if (not out.first and r_of(r, kTableId) < 0.5) out.first = n;
-                    if (not out.second and argmax_key(r) == sup::kFloorKey) out.second = n;
-                }
-                return out;
-            };
-            const auto str = [](const std::optional<std::size_t>& n) { return n ? std::to_string(*n) : std::string("never (<= 400)"); };
-            const double MH = double(b.params().prior_height_std) * double(b.params().prior_height_std);   // jump_var's H term
-            const Pred pA = predict(qH), pB = predict(MH);
-            std::printf("(5) after %zu table updates: H data %.4f ± %.4f (info %.0f /m², j %.0f /m² per frame), Q_H %.3g m²/period, xy (%.3f, %.3f)\n",
-                        kOn, HN, std::sqrt(double(evN->second)), IN, j, qH, atN.cx, atN.cy);
-            std::printf("    PREDICTED A (no response to the move: Q_H throughout): leaves the table at n = %s, floor most responsible at n = %s\n",
-                        str(pA.first).c_str(), str(pA.second).c_str());
-            std::printf("    PREDICTED B (permanence spike: Q_H = jump_var_H = σ_h² = %.4g on the move update): leaves at n = %s, floor at n = %s\n",
-                        MH, str(pB.first).c_str(), str(pB.second).c_str());
+            // ★the prediction (header), from the model before the run: the move probability per update is ρ (the class's
+            // permanence rate over the update's interval); the first moved frame puts the cup ≥ 0.35 m from every incumbent solid, so
+            // each incumbent pays its points' clutter cost, far above the arrival branch's log(1/ρ) + its prior predictive: every
+            // hypothesis switches to its ARRIVED branch at n = 1, and the floor (π̂ largest of the arrivals that explain a cup on the
+            // floor, no Occam cost on its base) is the most responsible from n = 1. Checked: both latencies within ±1 of n = 1.
+            const double rho = sup::move_probability(b.params(), -1.0f);
+            std::printf("(5) after %zu table updates: xy (%.3f, %.3f); move probability per update ρ = %.3g (log 1/ρ = %.1f nats)\n",
+                        kOn, atN.cx, atN.cy, rho, -std::log(rho));
+            (void)evN; (void)SxyN;
             // the move
             std::optional<std::size_t> meas_leave, meas_floor;
             int rejected = 0;
@@ -802,22 +786,17 @@ int main(int argc, char** argv)
                 }
                 if (meas_floor and meas_leave and n >= std::max(*meas_floor, *meas_leave) + 10) break;
             }
-            const Pred pC = predict(q_move);
-            std::printf("    PREDICTED C (the engine's inferred Q_H at the move update, %.4g m²: its volatility's response, read): leaves at n = %s, floor at n = %s\n",
-                        q_move, str(pC.first).c_str(), str(pC.second).c_str());
+            (void)q_move;
+            const auto str = [](const std::optional<std::size_t>& n) { return n ? std::to_string(*n) : std::string("never (<= 400)"); };
+            std::printf("    PREDICTED: leaves the table at n = 1, floor most responsible at n = 1\n");
             std::printf("    MEASURED: leaves the table at n = %s, floor most responsible at n = %s (of %zu moved updates; %d step-bound rejections)\n",
                         str(meas_leave).c_str(), str(meas_floor).c_str(), h.recs.size() - n0, rejected);
+            const double sx = std::sqrt(double(inst->ai2_belief.covariance()(0, 0)));
             std::printf("    xy after the move: (%.3f, %.3f) ± %.3f, true (%.3f, %.3f)\n", inst->ai2_belief.state().cx, inst->ai2_belief.state().cy,
-                        std::sqrt(double(inst->ai2_belief.covariance()(0, 0))), off.c.x(), off.c.y());
-            // KNOWN FAILURE with the per-support engines (header): the support is static over an instance's life, so no hypothesis
-            // describes the move; checked only under --known-failure
-            if (known_failure)
-            {
-                CHECK(meas_floor.has_value() and pC.second.has_value());
-                if (meas_floor and pC.second) CHECK(std::max(*meas_floor, *pC.second) - std::min(*meas_floor, *pC.second) <= 1);
-                CHECK(meas_leave.has_value() and pC.first.has_value());
-                if (meas_leave and pC.first) CHECK(std::max(*meas_leave, *pC.first) - std::min(*meas_leave, *pC.first) <= 1);
-            }
+                        sx, off.c.x(), off.c.y());
+            CHECK(meas_leave.has_value() and *meas_leave <= 2);
+            CHECK(meas_floor.has_value() and *meas_floor <= 2);
+            CHECK(std::abs(double(inst->ai2_belief.state().cx) - double(off.c.x())) <= 2.0 * sx);
             std::printf("    tracks %zu, births %d\n", h.insts.size(), h.births);
             CHECK(h.insts.size() == 1 and h.births == 1);   // no duplicate birth: the moved cup stays the one instance
         }
@@ -925,7 +904,7 @@ int main(int argc, char** argv)
             const bool same = a.state().vec() == b.state().vec() and a.covariance() == b.covariance();
             std::printf("(10) bank {table} vs single engine at the table: H %.6f vs %.6f, max |ΔΣ| %.3g -> %s\n", a.state().H, b.state().H,
                         double((a.covariance() - b.covariance()).cwiseAbs().maxCoeff()), same ? "bit-identical" : "DIFFERENT");
-            std::printf("     CPU: bank of one %.0f µs per update vs the plain engine %.0f µs (scoring the base is the difference)\n",
+            std::printf("     CPU: bank of one %.0f µs per update vs the plain engine %.0f µs (the base scoring + the arrived branch's fresh engine)\n",
                         h.us_per_update / std::max(1, h.n_updates), h.us_shadow / std::max(1, h.n_updates));
             CHECK(same);
         }
