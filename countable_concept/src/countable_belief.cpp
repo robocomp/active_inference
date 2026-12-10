@@ -302,14 +302,32 @@ Eigen::Matrix<float, 6, 1> CountableBelief::sdf_jacobian(const Eigen::Vector3f& 
 
 // ─── Constraints / canonical form ──────────────────────────────────────────────────────────────────
 
-// Per-GN-iteration bounds: floor each extent so the box can't invert or collapse, and wrap yaw. Physical
-// floors (w,h,H ≥ 0.10 m), not tuned gates — a degenerate zero/negative extent has no gradient.
+// Per-GN-iteration representation fold: wrap yaw. NO size floor (SF1, owner ruling 12-09).
+//
+// Until SF1 this floored w, h, H at 0.10 m, so a 0.07 × 0.09 m cup came out 0.10 × 0.10 and any accuracy check (NEES) would
+// have scored the clamp, not the estimate. What keeps an extent physical is now the generative model, in two parts:
+//   · the class size PRIOR N(μ_k, σ_k²) on H, w, h (prior_cov_diag; counted once on the persistent path, every cycle on the
+//     legacy one). Its σ_k is the class's honest predictive spread, so a small object is held by the data where the data
+//     reaches and by μ_k ± σ_k where it does not — no extra term. Every shipped class has μ_k/σ_k ≥ 2.5 (the table's round/
+//     square long side 1.02/0.40, hood width 0.90/0.30, chair 0.483/0.093, the rest ≥ 5), so the prior alone puts ≤ 0.6 % of
+//     its mass at an extent ≤ 0, and no σ needs widening or a floor to keep a size a size;
+//   · the size's SUPPORT, (0, ∞): an extent ≤ 0 is not a box (the SDF of a negative half-extent is no surface), so its
+//     density is zero and its energy +∞. in_support() states that domain and both engines honour it as the energy would — the
+//     persistent LM rejects such a candidate and raises λ (shorter, more gradient-like steps, which from a feasible iterate end
+//     inside), the recursive-Laplace GN halves the step until the candidate is inside. That is the constraint's own energy, not
+//     a floor: inside the support the likelihood and the prior are untouched, and no admissible size is ever moved.
+// Why not a log-size state (the other chart that cannot go ≤ 0): θ = [cx, cy, H, w, h, yaw] in metres is read by every
+// channel, the published σ, the replay dumps and the goldens; a log chart changes every trajectory, while the support only acts
+// on a step that would leave the domain. Data can still shrink a size towards 0 — only data that brackets it (points on both
+// opposite faces) does, and that is a thin object, which is what the estimate should then say.
 void CountableBelief::apply_constraints(CountableBeliefState& s) const
 {
-    s.w = std::max(s.w, 0.10f);
-    s.h = std::max(s.h, 0.10f);
-    s.H = std::max(s.H, 0.10f);
     s.yaw = std::remainder(s.yaw, 2.0f * static_cast<float>(M_PI));   // wrap to (−π, π]
+}
+
+bool CountableBelief::in_support(const CountableBeliefState& s) const
+{
+    return std::isfinite(s.H) and std::isfinite(s.w) and std::isfinite(s.h) and s.H > 0.0f and s.w > 0.0f and s.h > 0.0f;
 }
 
 // ─── Engine hooks: prior cov · process noise (F = I, static) · common-mode ──────────────────────────
@@ -1321,6 +1339,7 @@ bool CountableEngineModel::accumulate_lidar_override(const State& s, const Frame
 std::vector<rc::ai::beam::BeamPart> CountableEngineModel::beam_parts(const State& s) const { return b->beam_parts(s); }
 const rc::ai::beam::BeamConfig& CountableEngineModel::beam_config() const { return b->params_.beam; }
 void CountableEngineModel::apply_constraints(State& s) const { b->apply_constraints(s); }
+bool CountableEngineModel::in_support(const State& s) const { return b->in_support(s); }
 void CountableEngineModel::canonicalize(State& s) const { b->canonicalize(s); }
 CountableEngineModel::Vec6 CountableEngineModel::shape_spread() const
 { return Eigen::Map<const Vec6>(b->params_.layer_spread_m.data()); }

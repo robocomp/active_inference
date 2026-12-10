@@ -113,11 +113,12 @@ float CountableModel::sdf_point(const Eigen::Vector3f& p) const
 
 void CountableModel::apply_constraints()
 {
-    state_.w            = std::max(state_.w, 0.1f);
-    state_.h            = std::max(state_.h, 0.1f);
-    state_.countable_height = std::max(state_.countable_height, 0.05f + TOP_THICKNESS);
-    const float max_leg = state_.countable_height - TOP_THICKNESS;
-    state_.leg_length   = std::clamp(state_.leg_length, 0.05f, max_leg);
+    // SF1: NO size floor. This is the legacy write-back of the belief's state (countable_fitter: what the scene graph, the
+    // viewers and the RT edge read); the belief owns the size and keeps it in its support (CountableBelief::in_support), so
+    // flooring w, h at 0.10 and the height at 0.08 here re-clamped a small object on its way out. The size passes as estimated.
+    // leg_length is INERT (no legs on a countable box; sdf_point_at ignores it): only kept well-defined, inside [0, H − top].
+    const float max_leg = std::max(0.0f, state_.countable_height - TOP_THICKNESS);
+    state_.leg_length   = std::clamp(state_.leg_length, std::min(0.05f, max_leg), max_leg);
     // leg_inset is FROZEN (not estimated): legs sit at the OUTER edge of the top, their outer rim
     // flush with the bed edge (centre at half_w − LEG_RADIUS).
     state_.leg_inset    = LEG_RADIUS;

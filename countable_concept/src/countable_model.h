@@ -79,7 +79,7 @@ public:
     void set_state(const CountableState& s) { state_ = s; apply_constraints(); }
     void set_prior(const CountableState& p) { prior_ = p; }
 
-    /** Clamp leg_length ≤ countable_height − TOP_THICKNESS, positive dims, leg_inset = LEG_RADIUS. */
+    /** Keep the inert leg_length inside [0, countable_height − TOP_THICKNESS], leg_inset = LEG_RADIUS. No size floor (SF1). */
     void apply_constraints();
 
 private:

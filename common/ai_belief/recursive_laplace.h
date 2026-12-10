@@ -21,6 +21,9 @@
  *   auto  responsibilities(const Eigen::Vector3f&, const State&, float R) const;   // indexable, n_prims()+1
  *   void  apply_constraints(State&) const;             // per-GN-iter bounds
  *   void  canonicalize     (State&) const;             // ONCE after the loop (e.g. w≥h fold); no-op ok
+ *   bool  in_support       (const State&) const;       // OPTIONAL (SF1): the state's domain (e.g. extents > 0); a GN step
+ *                                                      // whose candidate leaves it is halved until it is inside (the
+ *                                                      // domain's energy is +∞ outside, so no point there is a MAP)
  *   Eigen::Matrix<float,N,N> transition()          const;   // F (identity = static; CV block = movable)
  *   Eigen::Matrix<float,N,1> process_noise_diag()  const;   // Q diagonal
  *   Eigen::Matrix<float,N,1> prior_cov_diag()      const;   // Σ₀ diagonal
@@ -31,6 +34,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <concepts>
 #include <utility>
 #include <vector>
 #include <Eigen/Dense>
@@ -233,9 +237,20 @@ float update(Model& m, typename Model::State& state, Eigen::Matrix<float, N, N>&
         const auto [Ieff, beff] = saturate<N>(Id, bd, Scinv);
         const VecN dtheta = (P0 + Ieff).ldlt().solve(P0 * (prior_mean - theta) + beff);
         if (!dtheta.allFinite()) break;
-        theta += dtheta;
-        State s = State::from_vec(theta);
+        State s = State::from_vec(theta + dtheta);
         m.apply_constraints(s);
+        if constexpr (requires { { m.in_support(s) } -> std::convertible_to<bool>; })
+        {   // SF1: backtrack a step that leaves the model's support (halving; from an inside θ a short enough step is inside).
+            // The cap is only a termination guard: 2⁻⁶⁰ of any step is below float resolution of θ.
+            VecN step = dtheta;
+            for (int k = 0; k < 60 and not m.in_support(s); ++k)
+            {
+                step *= 0.5f;
+                s = State::from_vec(theta + step);
+                m.apply_constraints(s);
+            }
+            if (not m.in_support(s)) break;   // θ itself is outside (a bad seed): leave it to the caller, take no step
+        }
         theta = s.vec();
     }
     State s = State::from_vec(theta);

@@ -567,6 +567,14 @@ target_compile_options(size_std_test PRIVATE -O2)
 target_link_libraries(size_std_test PRIVATE Eigen3::Eigen)
 add_test(NAME size_std_test COMMAND size_std_test)
 
+# SF1: no size floor — a small object keeps its estimated size (both engine paths), weak data stays at the class prior, junk
+# data that argues for a zero width never takes an extent <= 0 (the size's support, not a clamp). Run: ./size_support_test
+add_executable(size_support_test size_support_test.cpp ../src/countable_belief.cpp ../src/countable_model.cpp)
+target_include_directories(size_support_test PRIVATE ../src ../../common ../../common/media_transport ../../common/concept_manifest)
+target_compile_options(size_support_test PRIVATE -O2)
+target_link_libraries(size_support_test PRIVATE Eigen3::Eigen)
+add_test(NAME size_support_test COMMAND size_support_test)
+
 # PMB1: existence with undetected objects (countable_pmb.h) on synthetic rooms drawn from distributions the model was NOT
 # told (misspecified density, false rate x2 and x1/2, sizes, unseen objects): reliability of r, churn vs BASE and BM1, latency. Run: ./pmb_test
 add_executable(pmb_test pmb_test.cpp)

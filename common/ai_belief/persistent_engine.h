@@ -1274,6 +1274,11 @@ public:
             if (not (xn.allFinite() and st.y.allFinite())) return VecNd::Constant(std::numeric_limits<double>::quiet_NaN());
             State sn = State::from_vec(xn.template head<N>().template cast<float>());
             m.apply_constraints(sn);
+            // SF1: a model that states its support (the countable box: extents > 0) makes a candidate outside it an infinite-
+            // energy step, returned non-finite, so the LM rejects it and raises λ as for a rise in J. Models without the hook
+            // are untouched.
+            if constexpr (requires { { m.in_support(sn) } -> std::convertible_to<bool>; })
+                if (not m.in_support(sn)) return VecNd::Constant(std::numeric_limits<double>::quiet_NaN());
             xn.template head<N>() = sn.vec().template cast<double>();
             if constexpr (kYaw >= 0) xn(kYaw) -= 2.0 * M_PI * std::round((xn(kYaw) - x_bar(kYaw)) / (2.0 * M_PI));
             return wrapped(xn - x_tilde).template head<N>();
