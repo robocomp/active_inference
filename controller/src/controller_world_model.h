@@ -4,6 +4,7 @@
 
 #include <optional>
 #include <array>
+#include <map>
 #include <mutex>
 
 #include "controller_runtime_types.h"
@@ -82,6 +83,9 @@ private:
 
     const ControllerParams *params_ = nullptr;
     rc::AffordanceManager *affordance_manager_ = nullptr;
+    // Place preferences (2026-12-08): the "pref" cost term's last logged value per affordance (log once per change).
+    mutable std::map<std::string, float> pref_logged_;
+    void update_pref_term() const;
     std::shared_ptr<DSR::DSRGraph> graph_;
     DSR::InnerEigenAPI *inner_eigen_api_ = nullptr;
     // Owned RT accessor: read_pose_uncertainty() needs get_edge_RT_covariance(), which is the only thing

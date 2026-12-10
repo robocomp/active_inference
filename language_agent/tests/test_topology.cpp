@@ -160,5 +160,31 @@ int main()
         assert(not planner.contains("route_to"));
         assert(planner_state_text("STATE:\nx\n", "") == "STATE:\nx\n");   // nothing remembered: unchanged
     }
+    // place preferences (2026-12-08): a preference's nats are added to the passage that enters the room / uses the door
+    {
+        using rc::pref::Kind; using rc::pref::Level; using rc::pref::PlacePreference;
+        Topology t;   // ring room_1–room_2–room_3, the direct room_1–room_3 passage unreliable (cost 10 vs 2+2)
+        t.passages = {info("p12", "room_1", "room_2"), info("p23", "room_2", "room_3"), info("p13", "room_1", "room_3", 1, 9)};
+        t.passages[2].live_door = "door_2";
+        for (const char* r : {"room_1", "room_2", "room_3"}) { TopoRoomInfo ri; ri.name = r; t.rooms.push_back(ri); }
+        // no_prefs_unchanged
+        assert((route(t, "room_1", "room_3") == std::vector<std::string>{"p12", "p23"}));
+        assert((route(t, "room_1", "room_3", {}) == route(t, "room_1", "room_3")));
+        // avoided_room_is_routed_around
+        const std::vector<PlacePreference> never2{{.kind = Kind::avoid_room, .target = "room_2", .level = Level::never}};
+        assert((route(t, "room_1", "room_3", never2) == std::vector<std::string>{"p13"}));
+        // avoided_door_is_costly_not_closed: the only way crosses door_2 (the room_2 way removed), avoided never
+        Topology only = t;
+        only.passages.erase(only.passages.begin(), only.passages.begin() + 2);
+        const std::vector<PlacePreference> nodoor{{.kind = Kind::avoid_door, .target = "door_2", .level = Level::never}};
+        const auto rc2 = route_cost(only, "room_1", "room_3", nodoor);
+        assert(rc2 and rc2->second == std::vector<std::string>{"p13"} and rc2->first >= 20.0);
+        // the passage id names the door too
+        const std::vector<PlacePreference> byid{{.kind = Kind::avoid_door, .target = "p13", .level = Level::never}};
+        assert(route_cost(only, "room_1", "room_3", byid)->first >= 20.0);
+        // legs and the planner's ways follow the cheaper route
+        assert((legs_to(t, "room_1", "room_3", never2) == std::vector<std::string>{"cross door_2 expect=room_3"}));
+        assert(ways_line(t, "room_1", never2).contains("room_3 = cross door_2 expect=room_3"));
+    }
     std::println("test_topology: ok");
 }

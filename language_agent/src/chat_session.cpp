@@ -1,3 +1,4 @@
+#include "../../common/preferences/preference_graph.h"   // the person's place preferences (ltom_pref_*)
 #include "chat_session.h"
 #include "verbatim_reply.h"
 #include "history_trim.h"
@@ -675,7 +676,10 @@ QString ChatSession::state_message() const
 {
     // the names the person gave (LTOM), so the model can use and say them; tool arguments resolve them (handle_tool_calls)
     const std::string names = rc::chat::names_line(human_, digest_.objects, remembered_now().objects);
-    return QStringLiteral("STATE:\n") + q(digest_.text) + (names.empty() ? QString{} : q(names + "\n")) + state_extra_;
+    // the person's place preferences, so the model (and the planner, which gets this STATE) can respect and explain them
+    const std::string prefs = rc::pref::preferences_line(prefs_, human_.room_names);
+    return QStringLiteral("STATE:\n") + q(digest_.text) + (names.empty() ? QString{} : q(names + "\n")) +
+           (prefs.empty() ? QString{} : q(prefs + "\n")) + state_extra_;
 }
 
 QJsonArray ChatSession::tools_json() const
@@ -734,18 +738,34 @@ QJsonArray ChatSession::tools_json() const
         "with object \"my chair\", \"where is my chair?\" is where_is. ALSO when they NAME an object or a room: \"call it the "
         "reading chair\", \"this chair is grandma's chair\" (kind names), \"this room is the kitchen\", \"call room_2 the "
         "bedroom\" (kind names_room); to drop a name, the same kind with an empty name. A name they gave works afterwards "
-        "wherever an object or room name does.",
-        QJsonObject{{"kind", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"name", "owns", "disowns", "forget", "names", "names_room"}},
+        "wherever an object or room name does. ALSO when they say where the robot should or should not go: \"never go "
+        "into the bathroom\", \"rather not use door_2\", \"stay in room_1 if you can\" (kind prefers). NOT for how to move "
+        "(\"go slower\"): that is not a place.",
+        QJsonObject{{"kind", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"name", "owns", "disowns", "forget", "names", "names_room", "prefers"}},
                                          {"description", "name: they tell their name; owns: an object is theirs; disowns: "
                                                          "an object is not theirs; forget: they ask the robot to forget "
                                                          "something it learned (give the belief key from what_i_learned in name: "
                                                          "moves_things, or gets_moved:<uid>); names: they give an object a name; "
-                                                         "names_room: they give a room a name"}}},
+                                                         "names_room: they give a room a name; prefers: where to go or not "
+                                                         "(set pref, level, scope; the room or door in object); to forget a "
+                                                         "preference use forget with its key from what_i_learned (pref:...)"}}},
                     {"object", QJsonObject{{"type", "string"},
                                            {"description", "for owns/disowns/names: the object as they said it: a name from the "
                                                            "STATE (chair_1), \"that\" / \"this\" (what the camera shows), "
                                                            "\"that chair\", or \"my chair\". For names_room: the room (room_2, "
-                                                           "or empty / \"this room\" for the room the robot is in)"}}},
+                                                           "or empty / \"this room\" for the room the robot is in). For "
+                                                           "prefers: the room (room_3, a name they gave, \"this room\") or "
+                                                           "the door (door_2)"}}},
+                    {"pref", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"avoid_room", "prefer_room", "avoid_door"}},
+                                         {"description", "for prefers: avoid_room (do not go into it), prefer_room (stay in "
+                                                         "it), avoid_door (do not use it)"}}},
+                    {"level", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"rather", "dont", "never"}},
+                                          {"description", "for prefers, how strongly they said it: rather (\"rather not\", "
+                                                          "\"if you can\"), dont (\"please don't\", \"don't\"), never "
+                                                          "(\"never\", \"under no circumstances\")"}}},
+                    {"scope", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"now", "always"}},
+                                          {"description", "for prefers: now (\"for now\", \"today\") or always (the "
+                                                          "default)"}}},
                     {"name", QJsonObject{{"type", "string"}, {"description", "for kind name: their name; for names / "
                                                                              "names_room: the name they give, without "
                                                                              "\"the\" (reading chair, kitchen); empty "
@@ -1367,7 +1387,7 @@ QString ChatSession::answer_query(const QString& name, const QJsonObject& args)
         const auto topo = remembered_topology();
         if (not topo.has_value()) out = QStringLiteral("No remembered topology is published (is ltsm_agent running?).");
         else if (name == "known_rooms") out = q(rc::chat::answer_known_rooms(*topo, digest_.facts.room));
-        else out = q(rc::chat::answer_route_to(*topo, digest_.facts.room, args.value("room").toString().trimmed().toStdString()));
+        else out = q(rc::chat::answer_route_to(*topo, digest_.facts.room, args.value("room").toString().trimmed().toStdString(), prefs_));
     }
     else if (name == "can_see")
         out = do_can_see(args);
@@ -1531,6 +1551,7 @@ QString ChatSession::do_imagine(const QJsonObject& args)
                 if (const auto sg = edge_sigma_m(*G_, room->id(), n->id()); sg.has_value()) w.object_sigma_m[o.name] = *sg;
     }
     if (const auto topo = remembered_topology(); topo.has_value()) w.topology = *topo;
+    w.prefs = prefs_;
     const auto st = em_store();
     w.em_available = st.has_value();
     if (st.has_value()) w.records = st->today;
@@ -1744,7 +1765,7 @@ QString ChatSession::answer_where_was(const QJsonObject& args) const
     std::string ways;
     if (s.has_value() and not s->room.empty() and s->room != digest_.facts.room)
         if (const auto topo = remembered_topology(); topo.has_value())
-            for (const auto& leg : rc::chat::legs_to(*topo, digest_.facts.room, s->room)) ways += (ways.empty() ? "" : ", ") + leg;
+            for (const auto& leg : rc::chat::legs_to(*topo, digest_.facts.room, s->room, prefs_)) ways += (ways.empty() ? "" : ", ") + leg;
     return q(whereabouts_.where_was(t, now, digest_.facts.room, ways, span_ms));
 }
 
@@ -1933,14 +1954,8 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
     }
     else if (kind == "names_room")
     {
-        std::string room = object;
-        const std::string n = rc::chat::norm_name(room);
-        if (n.empty() or n == "this_room" or n == "here" or n == "esta_habitación" or n == "aquí")
-            room = digest_.facts.room;
-        else if (const auto g = rc::chat::resolve_given(room, human_, digest_.objects, remembered_now().objects);
-                 g.has_value() and g->starts_with("room_"))
-            room = *g;
-        else room = n;   // "Room 2" -> room_2
+        const std::string room = rc::chat::resolve_room_words(object, human_, digest_.facts.room, digest_.objects,
+                                                              remembered_now().objects);
         const auto key = rc::chat::room_key(room);
         if (not key.has_value()) return refuse("I cannot tell which room they mean by '" + object + "': use a room from the STATE (room_2)");
         if (room != digest_.facts.room and not name_exists(room))
@@ -1953,6 +1968,45 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
         claim.value = name;
         object_name = room;
         described = room == digest_.facts.room ? room + ", the room I am in" : room;
+    }
+    else if (kind == "prefers")
+    {
+        const auto pk = rc::pref::parse_kind(args.value("pref").toString().trimmed().toStdString());
+        const auto lv = rc::pref::parse_level(args.value("level").toString().trimmed().toStdString());
+        const std::string sc = args.value("scope").toString().trimmed().toStdString();
+        const auto scope = rc::pref::parse_scope(sc.empty() ? "always" : sc);
+        if (not pk) return refuse("pref must be avoid_room, prefer_room or avoid_door");
+        if (not lv) return refuse("level must be rather, dont or never");
+        if (not scope) return refuse("scope must be now or always");
+        rc::pref::PlacePreference p{.kind = *pk, .level = *lv, .scope = *scope};
+        if (*pk == rc::pref::Kind::avoid_door)
+        {
+            std::vector<std::string> doors(digest_.facts.doors.begin(), digest_.facts.doors.end());
+            if (const auto topo = remembered_topology(); topo.has_value())
+                for (const auto& ps : topo->passages) { doors.push_back(ps.id); if (ps.live_door) doors.push_back(*ps.live_door); }
+            const auto d = rc::chat::resolve_door_words(object, doors);
+            if (not d) return refuse("I know no door called '" + object + "': use a door from the STATE (door_2)");
+            p.target = *d;
+        }
+        else
+        {
+            const std::string room = rc::chat::resolve_room_words(object, human_, digest_.facts.room, digest_.objects,
+                                                                  remembered_now().objects);
+            if (not rc::chat::room_key(room)) return refuse("I cannot tell which room they mean by '" + object + "': use a room from the STATE (room_2)");
+            if (room != digest_.facts.room and not name_exists(room)) return refuse(room + " is not a room I know");
+            p.target = room;
+        }
+        claim.value = rc::pref::encode_claim(p);
+        described = rc::pref::preference_words(p, human_.room_names);
+        object_name = p.target;
+    }
+    else if (kind == "forget" and name.starts_with("pref:"))
+    {
+        const auto it = std::ranges::find_if(prefs_, [&](const rc::pref::PlacePreference& p) { return rc::pref::pref_key(p.kind, p.target) == name; });
+        if (it == prefs_.end()) return refuse("I have no preference '" + name + "': call what_i_learned for the keys");
+        claim.value = name;
+        described = "you asked me to " + rc::pref::preference_words(*it, human_.room_names);
+        object_name = described;
     }
     else if (kind == "forget")
     {
@@ -1969,7 +2023,7 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
         described = rc::chat::belief_words(name, obj);
         object_name = described;
     }
-    else return refuse("kind must be name, owns, disowns, forget, names or names_room");
+    else return refuse("kind must be name, owns, disowns, forget, names, names_room or prefers");
     const std::string readback = rc::chat::claim_readback(claim, described);
     pending_claim_ = ClaimCard{.claim = claim, .readback = readback, .object_name = object_name, .serial = ++card_serial_,
                                .turn = user_turn_};
@@ -2017,6 +2071,7 @@ std::string ChatSession::place_of(const rc::chat::OpenQuestion& qn, rc::chat::P2
 // after the person's next message that is not an answer it says it once more (the away form), then stays silent.
 void ChatSession::track_questions()
 {
+    if (G_) prefs_ = rc::pref::load_place_preferences(*G_);   // LTOM's ltom_pref_* (working graph)
     if (not ltom_G_) return;
     questions_ = rc::chat::load_questions(*ltom_G_);
     beliefs_ = rc::chat::load_beliefs(*ltom_G_);
@@ -2083,7 +2138,8 @@ QString ChatSession::answer_what_i_learned() const
         return {};
     };
     if (not ltom_G_) return QStringLiteral("My long-term memory (ltom_agent) is not joined, so I cannot tell what I learned.");
-    return q(rc::chat::learned_text(beliefs_, name_of));
+    const std::string prefs = rc::chat::preferences_learned_text(prefs_, human_.room_names);
+    return q(rc::chat::learned_text(beliefs_, name_of) + (prefs.empty() ? std::string{} : "\n" + prefs));
 }
 
 void ChatSession::check_claim_answer()
@@ -2199,7 +2255,7 @@ bool ChatSession::remembered_goto_card(const std::string& name, const QString& t
     if (it->room != digest_.facts.room)
     {
         const auto topo = remembered_topology();
-        if (topo.has_value()) legs = rc::chat::legs_to(*topo, digest_.facts.room, it->room);
+        if (topo.has_value()) legs = rc::chat::legs_to(*topo, digest_.facts.room, it->room, prefs_);
         if (legs.empty()) return false;   // no known way into its room: the model explains, or asks
     }
     const std::string mission_text = rc::chat::remembered_goto_text(*it, legs, cfg_.look_wait_s);
@@ -2222,9 +2278,11 @@ bool ChatSession::remembered_goto_card(const std::string& name, const QString& t
                               .arg(q(name), q(it->room),
                                    q(it->last_seen_ms > 0 ? rc::chat::age_words(mem.now_ms - it->last_seen_ms)
                                                           : std::string("at a time I do not know")));
-    window_->append_card(text, q(shown).trimmed());
+    // no planner to route around an avoided place here: the person is asked on the card (spec §3)
+    const auto pref_q = rc::chat::preference_conflict(*m, prefs_, human_.room_names);
+    window_->append_card(text, q((pref_q ? *pref_q + "\n" : std::string{}) + shown).trimmed());
     window_->begin_assistant();
-    window_->append_token(reply);
+    window_->append_token(pref_q ? q(*pref_q) + QStringLiteral(" ") + reply : reply);
     window_->end_assistant();
     push_history({{"role", "user"}, {"content", text}});
     push_history({{"role", "assistant"}, {"content", reply}});
@@ -2318,22 +2376,26 @@ void ChatSession::on_planned(const QString& reply)
     }
     auto m = check_planned(text, [this](std::string_view n) { return name_exists(n); },
                            [this](std::string_view n) { return remembered_place(n); });
-    if (not m.has_value())
+    const auto send_back = [&](const std::string& error)
     {
-        log_.write("planner_refused", QJsonObject{{"error", q(m.error())}, {"fixes", planner_->fixes}});
+        log_.write("planner_refused", QJsonObject{{"error", q(error)}, {"fixes", planner_->fixes}});
         if (planner_->fixes >= kMaxPlanFixes)
         {
-            finish_planner(QStringLiteral("REJECTED: ") + q(m.error()));
+            finish_planner(QStringLiteral("REJECTED: ") + q(error));
             return;
         }
         ++planner_->fixes;
         planner_->rounds.append(QJsonObject{{"role", "assistant"}, {"content", reply}});
         planner_->rounds.append(QJsonObject{{"role", "user"}, {"content",
             QStringLiteral("That mission was refused: %1. Write the whole mission again, fixed. Output ONLY the mission "
-                           "text, or one ask: line.").arg(q(m.error()))}});
+                           "text, or one ask: line.").arg(q(error))}});
         QTimer::singleShot(0, &ctx_, [this]() { run_planner(); });   // after this callback, like the first request
-        return;
-    }
+    };
+    if (not m.has_value()) { send_back(m.error()); return; }
+    // The person's place preferences (spec §3): a plan into an avoided place goes back to the planner unless the request
+    // names that place; then the person is asked, on the card, and their yes runs it unchanged.
+    const auto pref = rc::chat::preference_decision(*m, prefs_, human_.room_names, planner_->request_text.toStdString());
+    if (pref.kind == rc::chat::PrefDecision::Kind::fix) { send_back(pref.text); return; }
     m->request = planner_->request_text.toStdString();
     // A plan written in answer to a failure's wake (its own turn, or the person's answer to an ASK) repairs that
     // mission: the card carries its key, and EM links the two. Any later plan is a new subject.
@@ -2349,7 +2411,14 @@ void ChatSession::on_planned(const QString& reply)
     // ★ The card shows the mission AS IT WILL RUN (printed back from the checked IR), never the model's raw reply.
     const std::string shown = rc::mission::print_text(*m);
     log_.write("mission_card", QJsonObject{{"card", static_cast<qint64>(card_serial_)}, {"text", q(shown)},
-                                           {"fixes", planner_->fixes}});
+                                           {"fixes", planner_->fixes}, {"pref_question", q(pref.text)}});
+    if (pref.kind == rc::chat::PrefDecision::Kind::ask)
+    {
+        window_->append_card(planner_->request, q(pref.text + "\n" + shown).trimmed());
+        finish_planner(QStringLiteral("OK: card shown; it asks the person, in these words: \"%1\" Say that to them; their "
+                                      "yes runs the mission (the preference stays). It shows:\n").arg(q(pref.text)) + q(shown).trimmed());
+        return;
+    }
     window_->append_card(planner_->request, q(shown).trimmed());
     finish_planner(QStringLiteral("OK: card shown; wait for the person's yes. It shows:\n") + q(shown).trimmed());
 }
@@ -2359,7 +2428,7 @@ QString ChatSession::planner_state() const
     // ★ The planner has no tools: the way to a remembered room is given to it, legs in order (topology.h ways_line), and
     //   the STATE's "(call route_to …)" is dropped from its copy (planner_state_text, final review I6).
     std::string ways;
-    if (const auto topo = remembered_topology(); topo.has_value()) ways = rc::chat::ways_line(*topo, digest_.facts.room);
+    if (const auto topo = remembered_topology(); topo.has_value()) ways = rc::chat::ways_line(*topo, digest_.facts.room, prefs_);
     if (const auto places = rc::chat::remembered_places_line(remembered_now()); not places.empty())
         ways += (ways.empty() ? "" : "\n") + places;
     return q(rc::chat::planner_state_text(state_message().toStdString(), ways));

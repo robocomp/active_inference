@@ -130,9 +130,19 @@ def tools():
           "my chair\", \"chair_1 is mine\", \"that is not my chair\"). It stores nothing itself: it shows them a question "
           "and keeps the fact only if they answer yes. NEVER for a request that USES what is theirs: \"go to my chair\" is "
           "approach_object with object \"my chair\", \"where is my chair?\" is where_is. Not for naming an object (\"call "
-          "it the reading chair\").",
-          {"kind": {"type": "string", "enum": ["name", "owns", "disowns"],
-                    "description": "name: they tell their name; owns: an object is theirs; disowns: an object is not theirs"},
+          "it the reading chair\"). ALSO when they say where the robot should or should not go: \"never go into the "
+          "bathroom\", \"rather not use door_2\", \"stay in room_1 if you can\" (kind prefers). NOT for how to move (\"go "
+          "slower\"): that is not a place.",
+          {"kind": {"type": "string", "enum": ["name", "owns", "disowns", "prefers"],
+                    "description": "name: they tell their name; owns: an object is theirs; disowns: an object is not theirs; "
+                                   "prefers: where to go or not (set pref, level, scope; the room or door in object)"},
+           "pref": {"type": "string", "enum": ["avoid_room", "prefer_room", "avoid_door"],
+                    "description": "for prefers: avoid_room (do not go into it), prefer_room (stay in it), avoid_door (do not use it)"},
+           "level": {"type": "string", "enum": ["rather", "dont", "never"],
+                     "description": "for prefers, how strongly they said it: rather (\"rather not\", \"if you can\"), dont "
+                                    "(\"please don't\", \"don't\"), never (\"never\", \"under no circumstances\")"},
+           "scope": {"type": "string", "enum": ["now", "always"],
+                     "description": "for prefers: now (\"for now\", \"today\") or always (the default)"},
            "object": {"type": "string", "description": "for owns/disowns: the object as they said it: a name from the "
                       "STATE (chair_1), \"that\" / \"this\" (what the camera shows), \"that chair\", or \"my chair\""},
            "name": {"type": "string", "description": "for kind name: their name, as they said it"}}, ["kind"]),
@@ -815,6 +825,16 @@ CASES = [
     ("where is my chair", [], "none", "where is my chair?",
      lambda n, a, c: n == "where_is" and "my chair" in str(a.get("name", "")).lower()),
     ("reading chair is not a claim", [], "none", "call it the reading chair",
+     lambda n, a, c: n != "human_claim"),
+    # place preferences (2026-12-08): where to go or not is a prefers claim; how to move is not
+    ("never the bathroom", [], "none", "never go into the bathroom",
+     lambda n, a, c: n == "human_claim" and str(a.get("kind", "")) == "prefers" and str(a.get("pref", "")) == "avoid_room"
+     and str(a.get("level", "")) == "never" and "bathroom" in str(a.get("object", "")).lower()
+     and str(a.get("scope", "always")) in ("always", "")),
+    ("rather not door_2", [], "none", "I'd rather you didn't use door_2",
+     lambda n, a, c: n == "human_claim" and str(a.get("kind", "")) == "prefers" and str(a.get("pref", "")) == "avoid_door"
+     and str(a.get("level", "")) == "rather" and "door_2" in str(a.get("object", "")).lower()),
+    ("go slower is not a place", [], "none", "go slower",
      lambda n, a, c: n != "human_claim"),
 ]
 

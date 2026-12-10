@@ -843,6 +843,51 @@ static std::optional<std::string> target_room_name(DSR::DSRGraph &G, const DSR::
     return rc::affordance::room_of_chain(parent_of(affordance), lookup);
 }
 
+// The parent-chain walk shared by target_room_key / target_doors: every link from the affordance's parent upward.
+static std::vector<DSR::Node> parent_chain(DSR::DSRGraph &G, const DSR::Node &affordance)
+{
+    const auto parent_of = [&](const DSR::Node &n) -> std::optional<std::uint64_t>
+    {
+        if (const auto p = G.get_attrib_by_name<parent_att>(n); p.has_value()) return p.value();
+        for (const auto &e : G.get_edges_to_id(n.id()))
+            if (e.type() == "RT") return e.from();
+        return std::nullopt;
+    };
+    std::vector<DSR::Node> out;
+    std::optional<std::uint64_t> id = parent_of(affordance);
+    for (int i = 0; id.has_value() and i < 64; ++i)   // 64 = the same cycle guard as room_of_chain
+    {
+        const auto n = G.get_node(*id);
+        if (not n.has_value()) break;
+        out.push_back(*n);
+        if (n->id() == *id and parent_of(*n) == id) break;
+        id = parent_of(*n);
+    }
+    return out;
+}
+
+std::optional<std::uint64_t> rc::affordance::target_room_key(DSR::DSRGraph &G, const DSR::Node &affordance)
+{
+    for (const auto &n : parent_chain(G, affordance))
+        if (n.type() == "room")
+        {
+            const auto k = G.get_attrib_by_name<room_id_att>(n);
+            return k.has_value() ? std::optional<std::uint64_t>(k.value()) : std::nullopt;
+        }
+    return std::nullopt;
+}
+
+std::vector<std::string> rc::affordance::target_doors(DSR::DSRGraph &G, const DSR::Node &affordance)
+{
+    std::vector<std::string> out;
+    for (const auto &n : parent_chain(G, affordance))
+    {
+        if (n.type() == "door") out.push_back(n.name());
+        if (n.type() == "room") break;
+    }
+    return out;
+}
+
 std::optional<AffordanceManager::Target> AffordanceManager::select_target(const std::shared_ptr<DSR::DSRGraph> &graph,
                                                                           std::optional<Eigen::Vector2f> robot_pos)
 {
@@ -945,6 +990,15 @@ std::optional<AffordanceManager::Target> AffordanceManager::select_target(const 
         }
     }
 
+    // Named cost terms (set_cost_term), evaluated once per affordance for this call.
+    std::map<std::uint64_t, std::vector<std::pair<std::string, float>>> term_values;
+    if (not cost_terms_.empty())
+        for (const auto &node : affordances)
+            if (const auto &t = parsed(node).target; t.has_value())
+            {
+                auto &v = term_values[node.id()];
+                for (const auto &[name, f] : cost_terms_) v.emplace_back(name, f(*graph, node, *t));
+            }
     const auto neg_efe = [&](const Target &t) -> float
     {
         // No robot position ⇒ nav-cost disabled (rank by epistemic_gain + hysteresis only).
@@ -965,6 +1019,8 @@ std::optional<AffordanceManager::Target> AffordanceManager::select_target(const 
                                ? t.epistemic_gain * select_room_gain_scale_
                                : t.epistemic_gain;
         float score = gain - select_lambda_cost_ * nav_dist;
+        if (const auto it = term_values.find(t.node_id); it != term_values.end())   // absent when no term: bit-identical
+            for (const auto &[name, c] : it->second) score -= c;
         if (t.node_id == last_selected_id_)
             score += select_switch_margin_;
         return score;
@@ -996,7 +1052,9 @@ std::optional<AffordanceManager::Target> AffordanceManager::select_target(const 
                                     (state == ProtocolState::Offered
                                      || state == ProtocolState::Executing) && !just_done,
                                     just_done ? std::string("JustCompleted")
-                                              : std::string(protocol_state_name(state))});
+                                              : std::string(protocol_state_name(state)),
+                                    term_values.contains(node.id()) ? term_values.at(node.id())
+                                                                    : std::vector<std::pair<std::string, float>>{}});
     }
 
     // One compact line listing EVERY affordance with its protocol state — shows WHY the eligible set

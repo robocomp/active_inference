@@ -18,6 +18,7 @@
 
 #include "repertory.h"
 #include "recall_publisher.h"
+#include "pref_publisher.h"
 #include "memory_graph.h"
 #include "human.h"
 #include "human_graph.h"
@@ -75,6 +76,7 @@ private:
     std::unique_ptr<ltom::Repertory> repertory_;
     std::unique_ptr<DSR::InnerEigenAPI> inner_eigen_;   // created ONCE in initialize(), on the main thread (owns the ts==0 cache)
     std::unique_ptr<ltom::RecallPublisher> recall_pub_;
+    std::unique_ptr<ltom::PrefPublisher> pref_pub_;
     std::unique_ptr<ltom::MemoryGraph> memory_graph_;   // the window onto the repertory (domain 5)
     std::shared_ptr<DSR::DSRGraph> G_memory_;
     // The human at the chat (spec 2026-11-11-human-model): kept in the repertory file, shown as human_1 on G_memory_.

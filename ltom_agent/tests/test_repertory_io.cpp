@@ -330,6 +330,25 @@ static void test_save_keeps_entries_with_humans()
     CHECK(not b3.name().has_value() and b3.human().things.empty());
 }
 
+static void test_session_preference_not_saved()
+{
+    const fs::path f = fresh_dir() / "rep.json";
+    Repertory r = make_repertory();
+    HumanBook b;
+    b.apply(Claim{ClaimKind::prefers, "avoid_room|room_3|never|always", 0, "never go into the bathroom", 1}, r, 1794420000000);
+    b.apply(Claim{ClaimKind::prefers, "avoid_door|door_2|dont|now", 0, "not door_2 for now", 2}, r, 1794420001000);
+    CHECK(save_repertory(f, r, &b));
+    Repertory r2(3000);
+    HumanBook b2;
+    CHECK(load_repertory(f, r2, &b2) == LoadResult::loaded);
+    const auto a = b2.active_preferences();
+    CHECK(a.size() == 1);
+    if (not a.empty())
+        CHECK(a[0].kind == rc::pref::Kind::avoid_room and a[0].target == "room_3" and a[0].level == rc::pref::Level::never
+              and a[0].scope == rc::pref::Scope::always and a[0].words == "never go into the bathroom" and a[0].said_ms == 1794420000000);
+    CHECK(b2.human().preferences.size() == 1);
+}
+
 int main()
 {
     test_thumbnails_survive_a_round_trip();
@@ -348,6 +367,7 @@ int main()
     test_human_round_trip();
     test_file_without_humans_loads();
     test_save_keeps_entries_with_humans();
+    test_session_preference_not_saved();
     if (failures == 0) std::println("test_repertory_io: ok");
     return failures == 0 ? 0 : 1;
 }

@@ -204,6 +204,7 @@ void SpecificWorker::initialize()
     human_graph_->sync(book_, std::nullopt, repertory_.get());
     human_graph_->sync_questions(repertory_->questions());
     recall_pub_ = std::make_unique<ltom::RecallPublisher>(G);
+    pref_pub_ = std::make_unique<ltom::PrefPublisher>(G);
     sweep_stale_recalls();   // may run before leaked nodes finish syncing; the first Operating entry sweeps again
     inner_eigen_ = G->get_inner_eigen_api();   // once, on the main thread, after the graph is up
 
@@ -266,6 +267,14 @@ void SpecificWorker::compute()
         human_graph_->sync_questions(repertory_->questions());   // changed object: what LTOM asks the person
     }
 
+    // Place preferences (2026-12-08): the person's active ones, on the WORKING graph for the controller and the chat.
+    // A "for now" preference lives as long as the chat does: no chat_intention node = the chat is gone.
+    if (pref_pub_)
+    {
+        if (not G->get_node("chat_intention").has_value()) book_.drop_session_preferences();
+        pref_pub_->sync(book_.active_preferences());
+    }
+
     // Recall nodes: the remembered, absent members of the offered classes, in the room the robot is in now.
     if (recall_pub_)
     {
@@ -307,6 +316,7 @@ void SpecificWorker::sweep_stale_recalls()
 {
     rc::owned::remove_instance_nodes(*G, ltom::kRecallSpec);
     rc::owned::remove_instance_nodes(*G, ltom::kStatementSpec);   // RO1: a stale "offers resolved" would vouch for a dead ltom
+    rc::owned::remove_instance_nodes(*G, ltom::kPrefSpec);   // LTOM republishes the active ones from its file
 }
 
 void SpecificWorker::emergency() {}

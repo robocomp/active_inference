@@ -2,9 +2,12 @@
 #include "controller_world_model.h"
 #include "../../common/room_resolve/room_resolve.h"   // rc::room::current_room (proto-aware, deterministic)
 #include "controller_stage_timer.h"
-#include "rt_ring.h"                                  // rc::rt::latest_slot_from_head (cortex head-index decode)
+#include "rt_ring.h"
+#include "../../common/preferences/preference_graph.h"   // the person's place preferences (ltom_pref_*)
+#include "../../common/ltsm_topology/topology_decode.h"   // which room lies beyond a door (ltsm_topology)                                  // rc::rt::latest_slot_from_head (cortex head-index decode)
 
 #include <algorithm>
+#include <print>
 #include <cmath>
 
 namespace
@@ -286,6 +289,34 @@ std::optional<ControllerPoseUncertainty> ControllerWorldModel::read_pose_uncerta
     return pose_uncertainty_from_se3(*cov);
 }
 
+// ★PLACE PREFERENCES (2026-12-08, docs/superpowers/specs/2026-12-08-person-preferences-design.md): the person's
+//   preferences LTOM publishes (ltom_pref_*) become ONE named cost term in the affordance contest — the nats of
+//   ending where the person asked the robot not to be (room via its parent chain's room_id, doors on that chain).
+//   Never a filter: a large enough gain still wins a "rather not". No preference ⇒ no term ⇒ scores unchanged.
+void ControllerWorldModel::update_pref_term() const
+{
+    auto prefs = rc::pref::load_place_preferences(*graph_);
+    if (prefs.empty())
+    {
+        affordance_manager_->clear_cost_term("pref");
+        return;
+    }
+    // A door's offers (approach / open / cross) hang under the door, in the room the robot is in; crossing leads into
+    // the room BEYOND it, which LTSM's remembered topology names (a passage's live door and its two rooms).
+    std::vector<rc::topo::TopoPassageInfo> passages;
+    if (const auto n = graph_->get_node("ltsm_topology"); n.has_value())
+        if (const auto json = graph_->get_attrib_by_name<ltsm_topology_att>(n.value()); json.has_value())
+            if (auto t = rc::topo::decode_topology(json.value()); t.has_value()) passages = std::move(t->passages);
+    affordance_manager_->set_cost_term("pref",
+        [prefs = std::move(prefs), passages = std::move(passages)](DSR::DSRGraph &G, const DSR::Node &a,
+                                                                   const rc::AffordanceManager::Target &)
+        {
+            rc::pref::Place where{.room_key = rc::affordance::target_room_key(G, a), .doors = rc::affordance::target_doors(G, a)};
+            if (not where.doors.empty()) where.beyond = rc::pref::far_room_keys(passages, where.doors, where.room_key);
+            return rc::pref::place_cost_nats(prefs, where);
+        });
+}
+
 std::optional<ControllerTargetInfo> ControllerWorldModel::read_target_in_room(std::uint64_t timestamp_ms) const
 {
     if (!graph_ || !inner_eigen_api_ || !graph_state_.ready() || !params_)
@@ -299,7 +330,16 @@ std::optional<ControllerTargetInfo> ControllerWorldModel::read_target_in_room(st
         std::optional<Eigen::Vector2f> robot_pos;
         if (const auto pose = read_robot_pose_in_room(timestamp_ms, std::nullopt); pose.has_value())
             robot_pos = pose->pos;
+        update_pref_term();
         const auto affordance_target = [&]{ RC_STAGE("wm.select_target"); return affordance_manager_->select_target(graph_, robot_pos); }();
+        for (const auto &c : affordance_manager_->last_candidates())
+            for (const auto &[name, v] : c.terms)
+                if (name == "pref")
+                    if (const auto it = pref_logged_.find(c.node_name); it == pref_logged_.end() or it->second != v)
+                    {
+                        pref_logged_[c.node_name] = v;
+                        if (v != 0.f or it != pref_logged_.end()) std::println("[aff-select] pref {} {:.1f} nats", c.node_name, v);
+                    }
         if (affordance_target.has_value())
         {
             ControllerTargetInfo info;

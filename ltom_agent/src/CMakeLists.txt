@@ -19,6 +19,7 @@ LIST(APPEND SOURCES
   ../src/graph_sightings.cpp
   ../src/recall_select.cpp
   ../src/recall_publisher.cpp
+  ../src/pref_publisher.cpp
   ../src/memory_graph.cpp
   ../src/thumbnail_view.cpp
 )
@@ -31,6 +32,7 @@ LIST(APPEND HEADERS
   ../src/graph_sightings.h
   ../src/recall_select.h
   ../src/recall_publisher.h
+  ../src/pref_publisher.h
   ../src/memory_graph.h
   ../src/thumbnail_view.h
 )

@@ -28,6 +28,7 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -37,6 +38,8 @@
 #include "../../common/mission/mission_progress.h"
 #include "../../common/mission/mission_text.h"
 #include "command_gate.h"
+#include "name_norm.h"
+#include "../../common/preferences/place_preferences.h"
 
 namespace rc::chat
 {
@@ -795,6 +798,91 @@ inline constexpr std::string_view kWakeRefusal =
     return std::format("The controller REFUSED the mission \"{}\" before its first step: {}. Nothing ran and the robot did "
                        "not move. Tell the person in one sentence; a fix is a new plan_mission, only if they want one.",
                        title, why);
+}
+
+
+// ── Place preferences in plans (2026-12-08, person-preferences spec §3) ────────────────────────────────────────────────
+// A plan that enters a room the person asked it to keep out of (or uses a door they asked it not to use), at strength
+// "dont" or "never", is a CONFLICT: never silently obeyed or refused. When the person's request names that place, they
+// are asked ("Go anyway?"; yes runs the plan unchanged, the preference stays). When it does not, the planner is sent
+// back to route around it. A "rather" is a cost the routes already pay (topology.h), never a question.
+
+namespace mission_plan_detail
+{
+inline void places_of(const std::vector<rc::mission::Step>& steps, std::vector<std::string>& rooms, std::vector<std::string>& doors)
+{
+    for (const auto& s : steps)
+    {
+        if (s.op == "cross")
+        {
+            if (const auto d = s.ref("door")) doors.push_back(d->name);
+            if (const auto e = s.string("expect")) rooms.push_back(*e);
+        }
+        else if (s.op == "explore")
+        {
+            if (const auto r = s.ref("room")) rooms.push_back(r->name);
+        }
+        else if (s.op == "go_to")
+        {
+            if (const auto r = s.ref("to"); r and r->kind == rc::mission::Ref::Kind::Node) rooms.push_back(r->name);
+        }
+        places_of(s.steps, rooms, doors);
+    }
+}
+inline const rc::pref::PlacePreference* first_conflict(const rc::mission::Mission& m, std::span<const rc::pref::PlacePreference> prefs)
+{
+    std::vector<std::string> rooms, doors;
+    places_of(m.steps, rooms, doors);
+    for (const auto& p : prefs)
+    {
+        if (p.level == rc::pref::Level::rather or p.kind == rc::pref::Kind::prefer_room) continue;
+        const auto& in = p.kind == rc::pref::Kind::avoid_room ? rooms : doors;
+        if (std::ranges::find(in, p.target) != in.end()) return &p;
+    }
+    return nullptr;
+}
+}   // namespace mission_plan_detail
+
+/// "You asked me never to go into room_3 ("bathroom"). Go anyway?" for the first step that enters an avoided room or
+/// uses an avoided door at strength dont/never; nullopt when the plan respects them.
+[[nodiscard]] inline std::optional<std::string> preference_conflict(const rc::mission::Mission& m,
+                                                                    std::span<const rc::pref::PlacePreference> prefs,
+                                                                    const std::map<std::string, std::string>& room_names)
+{
+    const auto* p = mission_plan_detail::first_conflict(m, prefs);
+    if (not p) return std::nullopt;
+    std::string target = p->target;
+    if (const auto it = room_names.find(p->target); it != room_names.end()) target += std::format(" (\"{}\")", it->second);
+    const std::string_view how = p->level == rc::pref::Level::never ? "never to" : "not to";
+    return p->kind == rc::pref::Kind::avoid_room ? std::format("You asked me {} go into {}. Go anyway?", how, target)
+                                                 : std::format("You asked me {} use {}. Go anyway?", how, target);
+}
+
+struct PrefDecision
+{
+    enum class Kind { none, ask, fix };
+    Kind kind = Kind::none;
+    std::string text{};   ///< ask: the question for the person; fix: the error sent back to the planner
+};
+
+/// What the chat does with a checked plan and the person's preferences: nothing; ASK them (their request names the
+/// place: by its room/door name or the name they gave it); or send the planner back to route around it.
+[[nodiscard]] inline PrefDecision preference_decision(const rc::mission::Mission& m, std::span<const rc::pref::PlacePreference> prefs,
+                                                      const std::map<std::string, std::string>& room_names, std::string_view request)
+{
+    const auto question = preference_conflict(m, prefs, room_names);
+    if (not question) return {};
+    const auto* p = mission_plan_detail::first_conflict(m, prefs);
+    // a whole-word match on the normalised request (words joined by '_'): room_1 is not in "go_to_room_10"
+    const std::string req = "_" + norm_name(request) + "_";
+    const auto says = [&](std::string_view name) { return not name.empty() and req.contains("_" + norm_name(name) + "_"); };
+    bool named = says(p->target);
+    if (const auto it = room_names.find(p->target); it != room_names.end()) named = named or says(it->second);
+    if (named) return {PrefDecision::Kind::ask, *question};
+    const std::string_view what = p->kind == rc::pref::Kind::avoid_room ? "go into" : "use";
+    return {PrefDecision::Kind::fix,
+            std::format("route around {}: the person asked {} {} it (a preference in the STATE); the request does not "
+                        "need it, so do not {} it", p->target, p->level == rc::pref::Level::never ? "never to" : "not to", what, what)};
 }
 
 }   // namespace rc::chat
