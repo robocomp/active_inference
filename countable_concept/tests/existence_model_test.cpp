@@ -25,6 +25,7 @@
 #include "../../common/capture_clock/mask_detection_table.h"
 #include "permanence.h"
 
+#include <chrono>
 #include <clocale>
 #include <cmath>
 #include <cstdio>
@@ -389,6 +390,88 @@ int main()
             CHECK(std::isfinite(L) and std::abs(sig(L) - expect) <= 1e-9);
         }
         CHECK(std::abs(ex::predict_to_prior(1e3, Lpi, w.h, 1e9) - Lpi) <= 1e-6);   // long enough: the prior, from any start
+    }
+
+    // ── (11)–(15) LS1: the line of sight is a continuous VISIBLE SHARE, not a centre ray ──────────────────────────
+    // The share of the object's silhouette (columns across its square-on extent × its vertical band) that no occluder hides, each
+    // occluder weighted by its existence; walls hide with certainty. P_D = table(fov, range) × share.
+    {
+        const Eigen::Vector2f cam{0.5f, 4.0f}, x{5.0f, 4.0f};
+        const Eigen::Matrix2f P0 = Eigen::Matrix2f::Zero();   // the mean alone: the share is exact, no quadrature blur
+        const auto box_at = [](float x0, float x1, float y0, float y1, float z0, float z1, float p)
+        { pmb::Occluder o{{Eigen::Vector2f{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}}, z0, z1}; o.p = p; return o; };
+        const pmb::View free_v = view_at(cam, 0.0f);
+        const double pd_free = pmb::P_D_marginal(w.r, free_v, kChair, w.poly, x, P0);
+        CHECK(pd_free > 0.5);
+
+        // (11) half hidden behind a table whose top is half the chair's height (camera level with everything: orthographic)
+        pmb::View half_v = free_v;
+        half_v.occluders.push_back(box_at(2.5f, 3.5f, 3.0f, 5.0f, 0.0f, 0.5f * kChair.z1, 1.0f));
+        const double pd_half = pmb::P_D_marginal(w.r, half_v, kChair, w.poly, x, P0);
+        std::printf("(11) half behind a table: P_D %.4f vs unoccluded %.4f (ratio %.4f, expected 0.5)\n", pd_half, pd_free, pd_half / pd_free);
+        CHECK(std::abs(pd_half / pd_free - 0.5) <= 1e-4);
+        // a hit there is evidence FOR existence, not an impossible event carrying LR = 1
+        const double av = w.grid.view_area(half_v);
+        const double pf = ex::p_false(w.r.lambda_fa, av, P + kNoise * kNoise * Eigen::Matrix2f::Identity(), kGate);
+        const double lr_hit = ex::look_log_lr(true, pd_half, pf, 0, 0.0);
+        CHECK(lr_hit > 0.0 and std::isfinite(lr_hit));
+        CHECK(std::abs(lr_hit - std::log((pd_half + (1.0 - pd_half) * pf) / pf)) <= 1e-4);
+        // the same table seen from a camera at 1.2 m: the table's shadow on the chair ends BELOW its top (perspective), at
+        // z = 1.2 − (1.2 − 0.75)/t_out with t_out = (3.5 − 0.5)/(5 − 0.5) the far edge's share of the ray
+        pmb::View persp_v = free_v;
+        persp_v.cam_z = 1.2f;
+        persp_v.occluders.push_back(box_at(2.5f, 3.5f, 3.0f, 5.0f, 0.0f, 0.75f, 1.0f));
+        const double t_out = 3.0 / 4.5, shadow_top = 1.2 - 0.45 / t_out;
+        const double pd_persp = pmb::P_D_marginal(w.r, persp_v, kChair, w.poly, x, P0);
+        std::printf("(11) perspective (camera 1.2 m, table 0.75 m): ratio %.4f, expected %.4f\n", pd_persp / pd_free, 1.0 - shadow_top / kChair.z1);
+        CHECK(std::abs(pd_persp / pd_free - (1.0 - shadow_top / kChair.z1)) <= 1e-4);
+
+        // (12) fully hidden still gives P_D = 0 exactly (occlusion HOLDS), orthographic and in perspective
+        pmb::View full_v = free_v;
+        full_v.occluders.push_back(box_at(2.5f, 3.5f, 3.0f, 5.0f, 0.0f, 1.2f, 1.0f));
+        CHECK(pmb::P_D_marginal(w.r, full_v, kChair, w.poly, x, P) == 0.0f);
+        full_v.cam_z = 1.2f;
+        full_v.occluders.back().z1 = 2.5f;   // a wardrobe, above the camera
+        CHECK(pmb::P_D_marginal(w.r, full_v, kChair, w.poly, x, P) == 0.0f);
+        pmb::View unk_v = free_v;            // an occluder of unknown height hides every height (the HOLD direction)
+        unk_v.occluders.push_back(box_at(2.5f, 3.5f, 3.0f, 5.0f, 0.0f, 0.0f, 1.0f));
+        CHECK(pmb::P_D_marginal(w.r, unk_v, kChair, w.poly, x, P) == 0.0f);
+
+        // (13) an occluder that exists with p = 0.5 hides half as much as a certain one
+        pmb::View half_full = free_v, half_half = free_v;
+        half_full.occluders.push_back(box_at(2.5f, 3.5f, 3.0f, 5.0f, 0.0f, 1.2f, 0.5f));
+        half_half.occluders.push_back(box_at(2.5f, 3.5f, 3.0f, 5.0f, 0.0f, 0.5f * kChair.z1, 0.5f));
+        const double r_full = pmb::P_D_marginal(w.r, half_full, kChair, w.poly, x, P0) / pd_free;
+        const double r_half = pmb::P_D_marginal(w.r, half_half, kChair, w.poly, x, P0) / pd_free;
+        std::printf("(13) p=0.5 occluders: full-height hides %.4f (expected 0.5), half-height hides %.4f (expected 0.25)\n", 1.0 - r_full, 1.0 - r_half);
+        CHECK(std::abs((1.0 - r_full) - 0.5) <= 1e-4);
+        CHECK(std::abs((1.0 - r_half) - 0.25) <= 1e-4);
+        // two certain occluders over the SAME band hide it once (the union, not the product)
+        pmb::View twice = half_v;
+        twice.occluders.push_back(box_at(3.6f, 4.0f, 3.0f, 5.0f, 0.0f, 0.5f * kChair.z1, 1.0f));
+        CHECK(std::abs(pmb::P_D_marginal(w.r, twice, kChair, w.poly, x, P0) / pd_free - 0.5) <= 1e-4);
+
+        // (14) walls stay hard occluders: a partition wall between the camera and the chair hides it entirely
+        const std::vector<Eigen::Vector2f> notch{{0.0f, 0.0f}, {8.0f, 0.0f}, {8.0f, 8.0f}, {3.2f, 8.0f}, {3.2f, 2.0f}, {2.8f, 2.0f},
+                                                 {2.8f, 8.0f}, {0.0f, 8.0f}};
+        CHECK(pmb::P_D_marginal(w.r, free_v, kChair, notch, x, P) == 0.0f);
+
+        // (15) the cost: the agent's case, 9 quadrature nodes × 12 occluders (≈ a furnished room), per node per frame
+        pmb::View busy = view_at(cam, 0.0f);
+        busy.cam_z = 1.2f;
+        for (int k = 0; k < 12; ++k)
+        {
+            const float ox = 1.2f + 0.55f * k, oy = (k % 2) ? 2.4f : 5.2f;
+            busy.occluders.push_back(box_at(ox, ox + 0.4f, oy, oy + 0.6f, 0.0f, 0.5f + 0.1f * k, 0.3f + 0.05f * k));
+        }
+        busy.occluders.push_back(box_at(2.5f, 3.5f, 3.5f, 4.2f, 0.0f, 0.75f, 0.9f));
+        const Eigen::Matrix2f Pq = 0.15f * 0.15f * Eigen::Matrix2f::Identity();
+        constexpr int kN = 20000;
+        double acc = 0.0;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int k = 0; k < kN; ++k) acc += pmb::P_D_marginal(w.r, busy, kChair, w.poly, x + Eigen::Vector2f{0.0f, 1e-5f * (k % 7)}, Pq);
+        const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count() / kN;
+        std::printf("(15) cost: %.2f us per node per frame (P_D_marginal, 13 occluders, mean P_D %.3f)\n", us, acc / kN);
     }
 
     std::printf(bad ? "existence_model_test: %d FAILED\n" : "existence_model_test: all passed\n", bad);

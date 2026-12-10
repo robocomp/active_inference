@@ -77,6 +77,8 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
 
     // The known furniture blocks the line of sight (occlusion HOLDS): this class's nodes and every other concept's claims, each
     // with its vertical band. A node never occludes itself (owner id): an object cannot hide behind its own footprint.
+    // LS1: each node hides in proportion to its existence p (a phantom duplicate does not hold its twin); a claim of another concept
+    // is that concept's published object, p = 1. The share hidden is continuous (pmb::visible_share), not a centre ray.
     pmb::View v = *view_;
     v.occluders.clear();
     std::vector<std::uint64_t> owner;
@@ -86,7 +88,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
         const auto& st = inst.ai2_belief.state();
         const auto cn = rc::geom::corners(rc::geom::Footprint{st.cx, st.cy, st.w, st.h, st.yaw});
         const auto span = inst.ai2_belief.params().span();
-        v.occluders.push_back({{cn[0], cn[1], cn[2], cn[3]}, span.z0(st.H), st.H});
+        v.occluders.push_back({{cn[0], cn[1], cn[2], cn[3]}, span.z0(st.H), st.H, inst.p_exists()});
         owner.push_back(id);
     }
     if (claims_)
@@ -251,7 +253,7 @@ float CountableExistence::look_p_detect(const CountableInstance& inst, std::uint
 {
     if (not inst.ai2_initialized or not ensure_table()) return 0.0f;
     pmb::View v;
-    if (view_) v.hfov = view_->hfov;
+    if (view_) { v.hfov = view_->hfov; v.cam_z = view_->cam_z; }   // the same camera, at the hypothetical standpoint (same height)
     v.cam = cam;
     v.heading = heading;
     for (std::size_t k = 0; k < occluders_.size(); ++k)

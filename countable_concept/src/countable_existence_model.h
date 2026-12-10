@@ -25,11 +25,15 @@
 //   hypotheses (pmb::p_det_given: P(1 | 1) = q + ρ(1 − q), P(1 | 0) = q(1 − ρ), no previous look: q). ⚠ That clutter persists
 //   with the detector's ACF is BORROWED (as the PMB borrows it for its confusions; no clutter ACF was measured). The chain restarts
 //   when the node is out of view (P_D = 0), as the PMB's does.
-//     · P_D = E_{x ~ N(x̂, P), x in the room}[ table(visible share, range) ] — the MEASURED P_D-by-visibility table (or the generic
+//     · P_D = E_{x ~ N(x̂, P), x in the room}[ table(FOV share, range) × V(x) ] — the MEASURED P_D-by-visibility table (or the generic
 //       Jeffreys prior for an unmeasured class: Beta(½,½), detection_table_or_generic), its expectation over the node's POSE BELIEF
-//       on the PMB's 3×3 Gauss–Hermite sigma points (pmb::P_D_marginal), line of sight blocked by the room's walls and the known
-//       furniture (occlusion HOLDS: P_D = 0 ⇒ q1 = q0 ⇒ LR = 1, exactly). The visible share also loses what nearer masks of
-//       OTHER classes cover (the silhouette's occluded share), so an unknown occluder holds too.
+//       on the PMB's 3×3 Gauss–Hermite sigma points (pmb::P_D_marginal). V is the share of the object's silhouette left visible
+//       (LS1, pmb::visible_share): columns across its extent × its vertical band, the room's walls hiding with certainty and the
+//       known furniture each in proportion to its existence, its shadow projected through the camera. Partly hidden ⇒ P_D scales
+//       down for a hit and a miss alike; wholly hidden ⇒ P_D = 0 ⇒ q1 = q0 ⇒ LR = 1, exactly (occlusion HOLDS). V also loses what
+//       nearer masks of OTHER classes cover (the silhouette's occluded share; the larger of the two hidden shares, they see the same
+//       furniture), so an unknown occluder holds too. (LS1 replaced a yes/no centre ray that returned P_D = 0 for a chair whose
+//       backrest showed above a table: live tour6_p1 recorded hits at P_D = 0 on 12 of nightstand_49's 14 and 10 of chair_324's 24.)
 //     · p_f = 1 − exp(−κ · A_gate), κ = λ_fa / A_view: the class's residual false masks per frame (the table's Jeffreys clutter rate)
 //       spread over the room area in view (the PMB's κ), and A_gate the tracker's association region for this node, the ellipse
 //       {e : eᵀ(P + R)⁻¹e ≤ γ} (γ = Tracker.GateMahalanobis, R = DetectionNoiseM²) — the region in which a false mask WOULD have

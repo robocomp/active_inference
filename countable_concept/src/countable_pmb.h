@@ -128,14 +128,18 @@ inline float p_det_given(float pd, int prev, float rho)
 struct ClassBox { float w = 0.5f, h = 0.5f, z0 = 0.0f, z1 = 0.0f; };   // class prior footprint and vertical band (room frame)
 
 // A known piece of furniture that blocks the line of sight: its footprint corners and vertical band (z1 <= z0: height unknown ⇒ blocks
-// every height, the HOLD direction).
-struct Occluder { std::array<Eigen::Vector2f, 4> corners; float z0 = 0.0f, z1 = 0.0f; };
+// every height, the HOLD direction), and its existence p (LS1: an occluder that exists with p hides p of what a certain one hides;
+// the claims of other concepts and anything unweighted keep p = 1).
+struct Occluder { std::array<Eigen::Vector2f, 4> corners; float z0 = 0.0f, z1 = 0.0f; float p = 1.0f; };
 
 struct View
 {
     Eigen::Vector2f cam{0.0f, 0.0f};   // camera optical centre, room frame
     float heading = 0.0f;              // optical axis direction (rad), room frame
     float hfov = 1.9198f;              // horizontal field of view (rad); the agent passes zed_sensor_model().hfov_rad
+    // LS1: the optical centre's height (room frame). Unknown (NaN, the default) ⇒ the camera is taken level with everything and an
+    // occluder hides its own band on the target (orthographic); known ⇒ its shadow on the target is projected through the camera.
+    float cam_z = std::numeric_limits<float>::quiet_NaN();
     std::vector<Occluder> occluders;   // known furniture (this class's nodes + other concepts' claims)
 };
 
@@ -208,13 +212,145 @@ inline std::optional<Visibility> visibility(const View& v, const ClassBox& b, co
     return Visibility{fov, rng};
 }
 
-// `unoccluded` (EX1, default 1 = the PMB's own use): the share of the object NOT hidden by nearer masks of other classes (the agent's
-// silhouette), which shrinks the table's visible-share axis the way the FOV edge does — an occluded part is not looked at.
+// ── LS1: the line of sight as a continuous VISIBLE SHARE ─────────────────────────────────────────────────────────────
+// The centre-ray test above is yes/no: one ray to x, blocked by any occluder whose band overlaps the object's at all. A chair whose
+// backrest shows above a table, a nightstand beside a bed, were then "invisible" (P_D = 0) while the detector kept reporting them —
+// live tour6_p1: 12 of nightstand_49's 14 hits and 10 of chair_324's 24 at P_D = 0, each wasted at LR = 1, and the misses from those
+// views held. The model instead: the expected share of the object's silhouette that is NOT hidden,
+//     V(x) = (1/|C|) Σ_columns  (1/(z1 − z0)) ∫_{z0}^{z1}  Π_{o hides (column, z)} (1 − p_o)  dz
+// — columns across the square-on extent the FOV share uses (± max(w, h)/2, perpendicular to the ray), the object's vertical band,
+// and every occluder o weighted by its existence p_o (independent existences: the expected uncovered length is the integral of the
+// probability that NO existing occluder covers z, so two certain occluders over the same band hide it once, never twice).
+//   · an occluder o crossing the ray to a column between t_in and t_out (shares of the ray, clipped to [0, 1]) hides, on the column,
+//     the heights its band [oz0, oz1] projects to through the camera: z = c + (oz − c)/t for t in [t_in, t_out], an interval whose
+//     ends are reached at t_in or t_out (monotone in 1/t). Camera height c unknown ⇒ its own band (orthographic).
+//   · an occluder of unknown height, or a target of unknown height, hides the whole column (the HOLD direction, as before).
+//   · an occluder whose footprint contains the object's centre or the camera does not hide it (as before: an object is not hidden by
+//     the thing it stands in).
+//   · WALLS hide with certainty (p = 1): a column whose ray crosses the room outline is hidden. A column whose foot lies OUTSIDE the
+//     room is not part of the object (the square-on extent is the yaw-free simplification; the object is in the room) and is left out
+//     of the average; no column inside ⇒ V = 0.
+// ★kLosColumns (flagged, a numerical RESOLUTION of the column integral, not a model constant): the silhouette's horizontal extent is
+// integrated by the midpoint rule on kLosColumns columns; the vertical integral is exact (piecewise constant between band ends).
+inline constexpr int kLosColumns = 5;
+
+// The shares [t_in, t_out] of the segment a→b inside the convex quad q (Cyrus–Beck), or nullopt when it misses it.
+inline std::optional<std::pair<float, float>> clip_segment(const std::array<Eigen::Vector2f, 4>& q, const Eigen::Vector2f& a,
+                                                           const Eigen::Vector2f& b)
+{
+    float area2 = 0.0f;
+    for (std::size_t i = 0, j = 3; i < 4; j = i++) area2 += q[j].x() * q[i].y() - q[i].x() * q[j].y();
+    if (area2 == 0.0f) return std::nullopt;
+    const float orient = area2 > 0.0f ? 1.0f : -1.0f;     // CCW: the inside is to the left of each edge
+    const Eigen::Vector2f d = b - a;
+    float t0 = 0.0f, t1 = 1.0f;
+    for (std::size_t i = 0, j = 3; i < 4; j = i++)
+    {
+        const Eigen::Vector2f e = q[i] - q[j];
+        const Eigen::Vector2f n{-e.y() * orient, e.x() * orient};   // inward normal
+        const float num = n.dot(a - q[j]), den = n.dot(d);        // inside ⇔ num + t·den ≥ 0
+        if (den == 0.0f) { if (num < 0.0f) return std::nullopt; continue; }
+        const float t = -num / den;
+        if (den > 0.0f) t0 = std::max(t0, t); else t1 = std::min(t1, t);
+        if (t0 > t1) return std::nullopt;
+    }
+    return std::pair{t0, t1};
+}
+
+inline float visible_share(const View& v, const ClassBox& b, const std::vector<Eigen::Vector2f>& poly, const Eigen::Vector2f& x)
+{
+    const Eigen::Vector2f rel = x - v.cam;
+    const float rng = rel.norm();
+    if (not (rng > 0.0f)) return 0.0f;
+    const Eigen::Vector2f side{-rel.y() / rng, rel.x() / rng};
+    const float a = 0.5f * std::max(b.w, b.h);
+    const bool band = b.z1 > b.z0, persp = std::isfinite(v.cam_z);
+    // the occluders that can hide this object at all (not the one it stands in, not one the camera stands in)
+    std::vector<const Occluder*> occ;
+    occ.reserve(v.occluders.size());
+    for (const auto& o : v.occluders)
+        if (o.p > 0.0f and not inside(o.corners, x) and not inside(o.corners, v.cam)) occ.push_back(&o);
+
+    float sum = 0.0f;
+    int cols = 0;
+    struct Iv { float lo, hi, keep; };   // a hidden height interval on the column, and 1 − p of the occluder that hides it
+    std::vector<Iv> iv;
+    std::vector<float> cuts;
+    for (int k = 0; k < kLosColumns; ++k)
+    {
+        const float s = -1.0f + (2.0f * k + 1.0f) / kLosColumns;
+        const Eigen::Vector2f p = x + (s * a) * side;
+        if (not inside(poly, p)) continue;                 // not part of the object
+        ++cols;
+        if (crosses(poly, v.cam, p)) continue;             // a wall: hidden with certainty
+        iv.clear();
+        float keep_all = 1.0f;                             // an unbanded hide covers the whole column
+        for (const Occluder* op : occ)
+        {
+            const Occluder& o = *op;
+            const auto t = clip_segment(o.corners, v.cam, p);
+            if (not t or not (t->second > t->first)) continue;
+            if (not band or not (o.z1 > o.z0)) { keep_all *= 1.0f - std::clamp(o.p, 0.0f, 1.0f); continue; }
+            float lo = o.z0, hi = o.z1;
+            if (persp)
+            {
+                const float c = v.cam_z, ta = std::max(t->first, 1e-6f), tb = std::max(t->second, 1e-6f);
+                lo = std::min(c + (o.z0 - c) / ta, c + (o.z0 - c) / tb);
+                hi = std::max(c + (o.z1 - c) / ta, c + (o.z1 - c) / tb);
+            }
+            lo = std::max(lo, b.z0); hi = std::min(hi, b.z1);
+            if (hi > lo) iv.push_back({lo, hi, 1.0f - std::clamp(o.p, 0.0f, 1.0f)});
+        }
+        float vis = 1.0f;                                  // the column's expected uncovered share of [z0, z1]
+        if (band and not iv.empty())
+        {
+            cuts.assign({b.z0, b.z1});
+            for (const auto& h : iv) { cuts.push_back(h.lo); cuts.push_back(h.hi); }
+            std::ranges::sort(cuts);
+            float acc = 0.0f;
+            for (std::size_t c = 0; c + 1 < cuts.size(); ++c)
+            {
+                const float len = cuts[c + 1] - cuts[c];
+                if (not (len > 0.0f)) continue;
+                const float mid = 0.5f * (cuts[c] + cuts[c + 1]);
+                float keep = 1.0f;
+                for (const auto& h : iv) if (mid > h.lo and mid < h.hi) keep *= h.keep;
+                acc += len * keep;
+            }
+            vis = acc / (b.z1 - b.z0);
+        }
+        sum += keep_all * vis;
+    }
+    return cols > 0 ? sum / static_cast<float>(cols) : 0.0f;
+}
+
+// The horizontal FOV share and range of a class-prior box at x (visibility() without its line-of-sight switch); nullopt = behind the
+// camera or wholly outside the FOV.
+inline std::optional<Visibility> fov_share(const View& v, const ClassBox& b, const Eigen::Vector2f& x)
+{
+    const Eigen::Vector2f fwd{std::cos(v.heading), std::sin(v.heading)}, right{std::sin(v.heading), -std::cos(v.heading)};
+    const Eigen::Vector2f rel = x - v.cam;
+    const float rng = rel.norm(), depth = rel.dot(fwd);
+    if (depth <= 0.0f or rng <= 0.0f) return std::nullopt;
+    const float th = std::atan2(rel.dot(right), depth), ah = std::atan2(0.5f * std::max(b.w, b.h), rng);
+    const float fov = std::clamp((std::min(th + ah, 0.5f * v.hfov) - std::max(th - ah, -0.5f * v.hfov)) / std::max(2.0f * ah, 1e-6f), 0.0f, 1.0f);
+    if (not (fov > 0.0f)) return std::nullopt;
+    return Visibility{fov, rng};
+}
+
+// P_D at x = table(FOV share, range) × the share of the object left visible (LS1: P_D scales with the visible share, for a hit and a
+// miss alike). `unoccluded` (EX1, default 1 = no image evidence): the share NOT hidden by nearer masks of other classes (the agent's
+// silhouette). It and the geometric share V measure the SAME hidden region — the known furniture of another class is what draws those
+// masks — so they combine as one: the larger hidden share, min(unoccluded, V) (nested hidden sets; their product would count the same
+// table twice). Fully hidden ⇒ exactly 0 ⇒ LR = 1 (occlusion HOLDS).
 inline float P_D(const Rates& r, const View& v, const ClassBox& b, const std::vector<Eigen::Vector2f>& poly, const Eigen::Vector2f& x,
                  float unoccluded = 1.0f)
 {
-    const auto vis = visibility(v, b, poly, x);
-    return vis ? std::clamp(r.pd(vis->fov * std::clamp(unoccluded, 0.0f, 1.0f), vis->range), 0.0f, kPdMax) : 0.0f;
+    const auto vis = fov_share(v, b, x);
+    if (not vis) return 0.0f;
+    const float share = std::min(std::clamp(unoccluded, 0.0f, 1.0f), visible_share(v, b, poly, x));
+    if (not (share > 0.0f)) return 0.0f;
+    return std::clamp(r.pd(vis->fov, vis->range), 0.0f, kPdMax) * share;
 }
 
 // P_D of a candidate whose position is uncertain: E_{x ~ N(x̂, P) | x in the room}[P_D(x)], 3×3 Gauss–Hermite on P's principal axes (nodes 0, ±√3σ;

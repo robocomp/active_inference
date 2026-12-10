@@ -595,6 +595,7 @@ void SpecificWorker::compute()
                     rc::countable::pmb::View v;
                     v.hfov = sensor.hfov_rad;
                     v.cam = {static_cast<float>((*T)(0, 3)), static_cast<float>((*T)(1, 3))};
+                    v.cam_z = static_cast<float>((*T)(2, 3));   // LS1: an occluder's shadow is projected through the camera
                     v.heading = static_cast<float>(std::atan2((*T)(1, 1), (*T)(0, 1)));   // the camera's +Y is its optical axis
                     cam_view = v;
                 }
