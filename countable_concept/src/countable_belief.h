@@ -833,6 +833,7 @@ public:
         Sigma_.diagonal() = prior_cov_diag();
         omega_ = omega0_; vol_n_ = 0.0f; vol_s_.setZero();   // the volatility estimate is suspect too
         size_lik_ = {};                                      // and so is the data summary built beside it
+        nd_info_.setZero(); nd_eta_.setZero();
         std::printf("CountableBelief: DEGENERATE Σ (non-finite or non-positive diagonal) — re-seeded from prior\n");
     }
 
@@ -1416,8 +1417,14 @@ private:
     // Likelihood-only (H, w, h) summary, updated by update(); see size_likelihood(). size_prior_off_ switches the class SIZE
     // prior blocks (2, 2a) of accumulate_extra off for the one data-only accumulation that feeds it; false everywhere else.
     void update_size_likelihood(const CountableFrame& frame);
+    // CF1: the persistent path's summary (the posterior's own data increment, non-data terms divided out; see the .cpp)
+    void update_size_likelihood_persistent(const CountableFrame& frame, bool enters_class_prior, const Eigen::Matrix<float, 6, 1>& before);
     void predict_size_likelihood(float q_scale);
     rc::countable::SizeGaussian size_lik_;
+    // CF1: the persistent summary's once-entered non-data term on (H, w, h), canonical: the short-height prior
+    // (update_size_likelihood_persistent)
+    Eigen::Matrix3d nd_info_ = Eigen::Matrix3d::Zero();
+    Eigen::Vector3d nd_eta_  = Eigen::Vector3d::Zero();
     mutable bool                size_prior_off_ = false;
     // K2a-L: the proportions the model evaluates at (one per declared [[shape.proportion]]); the midpoints until the engine sets
     // them (CountableEngineModel::set_proportions). q_now() sizes it lazily, so params set after construction are honoured.
