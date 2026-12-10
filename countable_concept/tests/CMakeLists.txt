@@ -211,6 +211,14 @@ target_compile_options(bchain_jump_test PRIVATE -O2)
 target_link_libraries(bchain_jump_test PRIVATE Eigen3::Eigen)
 add_test(NAME bchain_jump_test COMMAND bchain_jump_test)
 
+# GF1: the be-still gate, the truncation gate and the step guard replaced by model terms (ego-motion variance, a censored top, the
+# per-frame innovation likelihood), and the published free energy in nats whose parts sum. Run: ./gf1_gates_fe_test
+add_executable(gf1_gates_fe_test gf1_gates_fe_test.cpp ../src/countable_belief.cpp)
+target_include_directories(gf1_gates_fe_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(gf1_gates_fe_test PRIVATE -O2)
+target_link_libraries(gf1_gates_fe_test PRIVATE Eigen3::Eigen)
+add_test(NAME gf1_gates_fe_test COMMAND gf1_gates_fe_test)
+
 # Per-tick transform memo (tick_memo.h): same key -> one call, new tick -> recompute. Header-only, no graph.
 add_executable(tick_memo_test tick_memo_test.cpp)
 target_include_directories(tick_memo_test PRIVATE ../src)

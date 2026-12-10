@@ -106,6 +106,10 @@ public:
     // mask-motion channel as the observation precision R / bias gate. Writes the result into inst.model
     // so all downstream publish/viewer code is unchanged. Returns the update free energy.
     float run_inference(CountableInstance& inst, const CountableObservation& observation);
+    // GF1: the free energy's two cases (see countable_instance.h): the last update's Laplace F, and the information an unmeasured
+    // belief has lost. run_inference RETURNS the published geometry free energy in nats (not the per-point mean).
+    void  record_free_energy(CountableInstance& inst) const;
+    float unmeasured_free_energy(CountableInstance& inst) const;
 
     // Robot/camera ego-motion (room frame), from the transform chain — producer-INDEPENDENT. Call once per compute
     // cycle (before the instance loop); run_inference then gates the geometry update to STILLNESS ("be-still-to-
@@ -135,14 +139,22 @@ public:
     // the run-persistent lag share at the object centre (round 3, I-C; countable_motion.h run_share_vars)
     rc::motion_cm::RunVars run_vars(const Eigen::Vector3f& centre_room) const;
     // BB2: the share of a still frame's information this raw mask slice carries ∈ [0, 1] — 1 when still, smoothly less while
-    // moving (the update's own fresh timing common-mode, s/(s + σ²_mot) per axis), 0 only when truncated. Weighs BIRTH.
-    // Replaces the binary frame_admissible on the BIRTH side only (the update keeps the confirm-only gate, update_gated).
+    // moving (the update's own fresh timing common-mode, s/(s + σ²_mot) per axis). Weighs BIRTH (GF1: no zero for a truncated mask).
     float frame_weight(const rc::MaskIngestor::MaskSlice& sl) const;
     // The slice centroid in the room frame (BB2 r2, M-e: a point-free slice carries a camera-frame one).
     Eigen::Vector3f centroid_room(const rc::MaskIngestor::MaskSlice& sl) const;
-    // Does this frame update the geometry (false) or only predict (true)? Truncation, and — unless Model.BB2ContinuousUpdate —
-    // BASE's confirm-only gate (moving AND off-centre). The BB2 split (round 3).
-    bool update_gated(const CountableInstance& inst) const;
+    // GF1: no update gate (neither be-still nor truncation). The ego-motion smear is the fresh variances below; a clipped mask
+    // censors the observed top (top_censor, CountableFrame::top_censor).
+    struct EgoMotionVars
+    {
+        float pos_x = 0.0f, pos_y = 0.0f, pos_xy = 0.0f;   // m² on (cx, cy) and their covariance
+        float size = 0.0f;                                 // m² on (w, h, H)
+        float yaw = 0.0f;                                  // rad²
+        float membership = 0.0f;                           // m²: the camera membership's per-frame motion blur
+        rc::motion_cm::RunVars run{};
+    };
+    EgoMotionVars ego_motion_variances(const CountableInstance& inst) const;
+    static float top_censor(float trunc_frac);
 
     // One-shot unit self-check (the timing model's physics, the continuous frame weight, the update gate, the predict-only
     // mean-hold). Pure — builds a fitter with a local config and null graph (no DSR needed). Returns true on all-PASS.

@@ -291,6 +291,18 @@ struct CountableInstance
     // epistemic priority in the controller's EFE (attend + dwell until FE settles). See active-perception thread.
     float fe_baseline = -1.0f;    // <0 = uninitialised
     float fe_surprise = 0.0f;
+    // ── GF1: the PUBLISHED free energy (attribute `free_energy`), in nats, extensive over objects ──────────────────────
+    // F_object = the last update's Laplace free energy (data + prior + complexity, rc::ai::engine::FreeEnergy) on a cycle that
+    // measured; on a cycle that did not, the information the belief has lost since its last measured update (½log|P| − ½log|P_ref|);
+    // plus the existence evidence of the last existence step as a Bayes factor against "nothing there" (fe_exist_nats). The
+    // per-point mean energy (dbg_energy) is a diagnostic only. fe_ref_half_logdet = ½log|Σθθ| at the last measured update.
+    double fe_data = 0.0, fe_prior = 0.0, fe_complexity = 0.0;   // the last measured update's three parts (nats)
+    bool   fe_measured_now = false;                              // this cycle's update measured (else the loss term is published)
+    double fe_ref_half_logdet = std::numeric_limits<double>::quiet_NaN();
+    double fe_exist_nats = 0.0;                                  // existence step's surprise, −log(1 − p + p e^Δ)
+    double fe_total_nats = 0.0;                                  // what is published
+    // The last frame's innovation likelihood (rc::fe::step_innovation): chi-square, its DOF, and the inlier weight it produced.
+    float dbg_innov_d2 = 0.0f; int dbg_innov_k = 0; float dbg_inlier_w = 1.0f;
     bool  dbg_gated   = false;    // truncation-gated (predict-only, no geometric update) this frame
     // ★★AND WHETHER THAT VERDICT MEANS ANYTHING THIS CYCLE. run_inference returns EARLY when no fresh mask
     // reaches it, before `gated` is recomputed — so dbg_gated keeps whatever it held on the last cycle that

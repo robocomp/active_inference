@@ -186,7 +186,6 @@ WallNoCrossMarginM = 0.0         # interior offset (m) inside which the constrai
 AI2ProcessStdM = 0.005      # predict process-noise std, length DOFs (m/frame) — rigid+static ⇒ small
 AI2ProcessStdYaw = 0.01     # predict process-noise std, yaw (rad/frame)
 AI2AgeNominalDtS = 0.1      # stale-belief aging: mask stream nominal period (s, 10 Hz masks). Σ inflates by Q·(dt/this) while the feed is silent (measurement-age→covariance) — completes the frozen-frame fix: a stale capture stamp now AGES the belief instead of freezing it. 0 = freeze on stale (historic).
-AI2TruncGateFrac = 0.10     # skip the geometric update when >this fraction of the mask silhouette is on the image border (truncated → biased)
 # Static range weighting (motion-free): common-mode error grows with view distance so a far, vague mask
 # can confirm existence but NOT resolve pose/orientation (can't rotate a converged toilet). Continuous, no gate.
 AI2RangeNoiseLatPerM = 0.02 # lateral deprojection std growth (m per m of range) → feeds the per-point R (and the flag-off path's position common-mode)
@@ -214,17 +213,10 @@ ClassAltStdM = 1.0            # 'some other furniture' size std (m) per variable
 BirthHeightNoiseM = 0.05      # birth height noise sigma_z (m): robust cloud z-extent measures the object height with this std
 BirthHeightOutlierFrac = 0.05 # birth mask-bleed outlier fraction (person / wall above the object)
 AI2MotionRefMps = 0.60       # motion magnitude (m/s) at which a fully-peripheral frame is fully unreliable
-# Discrete confirm-only gate ("only update if the robot is still"): CONFIRM but do NOT move the geometry mean
-# (predict-only) when MOVING (ego lin/ang OR motion_dotd above its still-level) AND the mask is off-centre. A
-# well-centred mask (centroid radius ≤ AI2MovingUpdateCenterRadius) is trusted even while moving → still updates.
-# BB2 (2026-12-07), THE SPLIT: the UPDATE keeps this gate and the MotionCm common-mode above (BASE, unchanged); BIRTH weighs a
-# moving frame continuously (the measured camera timing model, countable_motion.h; no cut-off). The gate's switch
-# AI2MotionConfirmOnly is refused: its inverse is Model.BB2ContinuousUpdate (default false; true = the measured timing model
-# on the update too, ledgered: over-confident on a fast spin).
-AI2StillLinMps = 0.05        # camera linear speed (m/s) below which the robot counts as "still"
-AI2StillAngRadps = 0.10      # camera angular speed (rad/s) below which the robot counts as "still"
-AI2StillDotd = 0.05          # per-mask ego-motion corruption speed (m/s) still-level
-AI2MovingUpdateCenterRadius = 0.35  # mask centroid radius below which a moving update is still allowed
+# GF1 (2026-12-10): no be-still gate, no truncation gate, no step guard (AI2Still*, AI2MovingUpdateCenterRadius, AI2TruncGateFrac,
+# MaxStepM are retired keys, refused if set). Ego-motion enters as the MotionCm variance in the update; Model.BB2ContinuousUpdate chooses
+# the motion model (default false = BASE's tuned gains; true = the measured timing model). The per-frame innovation likelihood is
+# Model.FrameOutlierRate / FrameOutlierInflation (code defaults 0.02 / 100); "STABLE" needs Model.StableMinInfoNats (default 1).
 
 # ── YOLO-INDEPENDENT LiDAR first-hit range channel (common/ai_belief/lidar_ray_factor.h) ──────────────────
 # Second, sensor-INDEPENDENT evidence: lidar3D returns on the toilet's LEGS + RIM pin the extent/centre in
@@ -243,7 +235,6 @@ LidarCoverageN0 = 60.0        # LiDAR ray count for full weight; fewer → propo
 LidarCoverageAngPower = 1.0    # ANGULAR-coverage weight precision×=(1−R)^p (R=mean-resultant of return bearings):
                                # down-weights ONE-SIDED sweeps that over-commit the near-square w↔h mode from a
                                # single view. 0=off (flat), 1=pure circular variance. Belief still accrues over orbit.
-MaxStepM = 1.0                 # divergence guard: reject a GN centre step > this (m) in one frame (static toilet)
 # Coverage / traction (EXISTENCE_BELIEF_PLAN.md): on-plane mask points the mixture ceded to CLUTTER exert a
 # GROW-ONLY pull on the top slab, so a model under-covering a large mask grows to explain it (fixes toilet_1.png:
 # green mask far outside the box, no traction). Self-bounded + on-plane-gated. STAGED — OFF (0.0) by default;

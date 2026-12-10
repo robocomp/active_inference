@@ -29,6 +29,7 @@
 #include "countable_size_std.h"   // rc::neighbour_footprint_std (S1)
 #include "countable_belief_params.h"   // rc::countable_belief_params — the ONE builder of the belief parameters (UB1)
 #include "countable_replay.h"           // Model.ReplayDump (shared-engine plan rev 2, Task R1)
+#include "countable_frame_fe.h"         // GF1: the innovation likelihood and the free energy's pieces
 #include "../../common/place_memory/place_map.h"   // rc::place::inv_se2 (the robot in the room from T(robot←room))
 
 #include <algorithm>
@@ -689,19 +690,44 @@ Eigen::Vector3f CountableFitter::centroid_room(const rc::MaskIngestor::MaskSlice
     return ego_cam_pos_;
 }
 
-// The gate on the geometry update. Truncation always (a clipped silhouette biases the fit). BB2 round 3, THE SPLIT: unless
-// Model.BB2ContinuousUpdate, also the BASE confirm-only rule — the robot MOVING (camera speed, turn rate or the mask's own
-// motion_dotd above its still-level) AND the mask off-centre (centroid radius > AI2MovingUpdateCenterRadius) ⇒ predict-only.
-// ⚠ THRESHOLD, restored and FLAGGED: the continuous update (the timing common-mode alone) is over-confident on a fast spin
-// (task-BB2-report.md Round 3); the gate is under-confident there, which is safe. Birth does NOT read it (frame_weight).
-bool CountableFitter::update_gated(const CountableInstance& inst) const
+// GF1: there is no gate on the geometry update. The two it had were model terms in disguise:
+//  · BE-STILL (moving AND off-centre ⇒ predict-only) discarded a frame whose ego-motion smear is ALREADY the interaction-matrix
+//    variance staged as the fresh latents u_cam / u_L (ego_motion_variances below): the data thrown away and the same variance
+//    inflated (959 of 1034 bed rows gated, review §1.8). A moving frame now updates, and its σ is inflated by what the motion costs.
+//  · TRUNCATION (a mask cut by the image border ⇒ predict-only): a clipped silhouette bounds the extent from below, it does not
+//    measure it. The point-to-surface likelihood already carries that (fewer, not biased, surface points); the one channel that
+//    reads an extent off the cloud's edge is the observed top, which is censored on a clipped frame (CountableFrame::top_censor).
+
+// The probability that this mask's TOP is censored by the image border. trunc_frac is the fraction of silhouette pixels ON the
+// border, and the slice does not say which border, so any contact is read as "the top may be cut": the observation is then
+// "H ≥ the visible top", not "H = the visible top". Contact itself is the fact (0 ⇒ none), not a tuned level.
+float CountableFitter::top_censor(const float trunc_frac) { return trunc_frac > 0.0f ? 1.0f : 0.0f; }
+
+// The per-frame EGO-MOTION variances the update stages as fresh (ρ = 0) latents — the model of the smear (u_cam / u_L; chain_cov_*
+// on the flag-off path), shared by the update, the membership and the tests. DEFAULT: BASE's tuned MotionCm gains on the robust
+// speed, scaled by the off-axis periphery penalty. FLAGGED (Model.BB2ContinuousUpdate): the measured timing common-mode.
+CountableFitter::EgoMotionVars CountableFitter::ego_motion_variances(const CountableInstance& inst) const
 {
-    if (inst.last_trunc_frac > cfg_.ai2_trunc_gate_frac) return true;
-    if (cfg_.bb2_continuous_update) return false;
-    const bool moving = ego_lin_mps_ > cfg_.ai2_still_lin_mps or ego_ang_radps_ > cfg_.ai2_still_ang_radps
-                     or std::abs(inst.last_motion_dotd) > cfg_.ai2_still_dotd;
-    return moving and not (cfg_.ai2_moving_update_center_radius >= 0.0f
-                           and inst.last_centroid_radius <= cfg_.ai2_moving_update_center_radius);
+    EgoMotionVars v;
+    if (cfg_.bb2_continuous_update)
+    {
+        const auto mot = motion_vars(inst.last_centroid_room, 0.0f, rc::motion_cm::kZedMaskJitterS);
+        v.run = run_vars(inst.last_centroid_room);
+        v.pos_x = mot.pos_x; v.pos_y = mot.pos_y; v.pos_xy = mot.pos_xy;
+        v.size = mot.size; v.yaw = mot.yaw;
+        v.membership = mot.pos_x + mot.pos_y;
+    }
+    else
+    {
+        const float mot_mag    = motion_magnitude(inst);
+        const float mot_periph = periphery_penalty(inst);
+        const float pos        = std::pow(cfg_.motion_cm_pos_gain * mot_mag, 2.0f) * mot_periph;   // m²  (cx,cy)
+        v.size = std::pow(cfg_.motion_cm_size_gain * mot_mag, 2.0f) * mot_periph;                   // m²  (w,h,H)
+        v.yaw  = std::pow(cfg_.motion_cm_yaw_gain  * mot_mag, 2.0f) * mot_periph;                   // rad² (yaw)
+        v.pos_x = pos; v.pos_y = pos;
+        v.membership = pos;
+    }
+    return v;
 }
 
 // BB2: how much of a still frame's information THIS raw mask carries — the birth-side twin of the update's fresh ego-motion
@@ -710,11 +736,10 @@ bool CountableFitter::update_gated(const CountableInstance& inst) const
 // (persistent path: the measured ZED boundary std kZedYoloBoundaryStdM; flag-off: AI2CommonModePosStd). Still ⇒ exactly 1 (the
 // gate's still branch, bit for bit); moving ⇒ smoothly less, never exactly 0, no cliff at any radius (the binary
 // AI2MovingUpdateCenterRadius = 0.35 cut-off this replaces zeroed a low bed seen from < 1.55 m: task-BB1-report.md).
-// The truncation gate is kept as it was (a clipped silhouette is a lower bound on the extent ⇒ 0), and is the only zero.
+// GF1: no zero left. A truncated mask used to weigh 0 here; the birth's extent from a clipped mask is a lower bound, which the
+// persistent birth already enters as such (birth_on_priors' position covariance, countable_birth_footprint.h, plan rev 2 F1.3).
 float CountableFitter::frame_weight(const rc::MaskIngestor::MaskSlice& sl) const
 {
-    if (sl.trunc_frac > cfg_.ai2_trunc_gate_frac)
-        return 0.0f;                                    // truncated ⇒ extent is a lower bound ⇒ never births (kept, flagged)
     const auto mv = motion_vars(centroid_room(sl), 0.0f);
     const float s = cfg_.lidar_measures_on_gated ? rc::kZedYoloBoundaryStdM * rc::kZedYoloBoundaryStdM
                                                  : cfg_.ai2_common_mode_pos_std * cfg_.ai2_common_mode_pos_std;
@@ -1402,7 +1427,8 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
             }
         inst.dbg_gate_fresh = false;   // no mask reached the fit ⇒ the gate verdict below is STALE this cycle
         projection_->compute_projected_roi(inst);
-        return inst.dbg_energy;   // HOLD the last free energy — no new mask ≠ FE 0 (the fit is unchanged)
+        inst.fe_measured_now = false;
+        return unmeasured_free_energy(inst);   // GF1: an unmeasured cycle publishes the information the belief has lost, not a held value
     }
     // ET1: the capture time this frame's predict spans — this mask's capture stamp minus the belief's clock (the previous
     // capture, or as far as a stale cycle aged it). Unknown (first frame, unstamped producer) ⇒ −1, one nominal period.
@@ -1446,45 +1472,17 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     // object centre is displaced by τ·(v + ω ẑ × c) and turned by τω — one error per frame, SHARED by all N points, staged as the
     // rank-one fresh block τ²u uᵀ; the run mean's share goes to b_cam as a non-averaging growth (run_cam); extent gets blur only
     // (passed as 0, flagged in countable_motion.h).
-    float mot_pos_var_x = 0.0f, mot_pos_var_y = 0.0f, mot_pos_cov_xy = 0.0f;   // m²  (cx, cy, their covariance)
-    float mot_size_var = 0.0f;                                                 // m²  (w,h,H)
-    float mot_yaw_var = 0.0f;                                                  // rad² (yaw)
-    float mot_membership_var = 0.0f;                                           // m²: the membership's per-frame motion blur
-    rc::motion_cm::RunVars run{};
-    if (cfg_.bb2_continuous_update)
-    {
-        const auto mot = motion_vars(inst.last_centroid_room, 0.0f, rc::motion_cm::kZedMaskJitterS);
-        run = run_vars(inst.last_centroid_room);
-        mot_pos_var_x = mot.pos_x; mot_pos_var_y = mot.pos_y; mot_pos_cov_xy = mot.pos_xy;
-        mot_size_var = mot.size; mot_yaw_var = mot.yaw;
-        mot_membership_var = mot.pos_x + mot.pos_y;
-    }
-    else
-    {
-        const float mot_mag     = motion_magnitude(inst);
-        const float mot_periph  = periphery_penalty(inst);
-        const float mot_pos_var = std::pow(cfg_.motion_cm_pos_gain  * mot_mag, 2.0f) * mot_periph;   // m²  (cx,cy)
-        mot_size_var            = std::pow(cfg_.motion_cm_size_gain * mot_mag, 2.0f) * mot_periph;   // m²  (w,h,H)
-        mot_yaw_var             = std::pow(cfg_.motion_cm_yaw_gain  * mot_mag, 2.0f) * mot_periph;   // rad² (yaw)
-        mot_pos_var_x = mot_pos_var; mot_pos_var_y = mot_pos_var;
-        mot_membership_var = mot_pos_var;
-    }
+    // (GF1: the variances come from ego_motion_variances — the one place the smear is modelled; there is no gate beside it.)
+    const EgoMotionVars emv = ego_motion_variances(inst);
+    const float mot_pos_var_x = emv.pos_x, mot_pos_var_y = emv.pos_y, mot_pos_cov_xy = emv.pos_xy;   // m²  (cx, cy, their covariance)
+    const float mot_size_var = emv.size;                                                           // m²  (w,h,H)
+    const float mot_yaw_var = emv.yaw;                                                             // rad² (yaw)
+    const float mot_membership_var = emv.membership;                                               // m²: the membership's per-frame motion blur
+    const rc::motion_cm::RunVars run = emv.run;
 
-    // Gate → CONFIRMATION-ONLY (predict only; age Σ, hold the geometry mean; association ran upstream). Two causes:
-    //  (1) TRUNCATION: a mask clipped by the image border has a chopped silhouette that biases the fit.
-    //  (2) DEFAULT PATH ONLY — BASE's "BE-STILL-TO-UPDATE" (confirm_only): the robot is MOVING and the mask is off-centre. ⚠
-    //      THRESHOLD, restored and FLAGGED (BB2 round 3, the split): the continuous update (the timing common-mode alone) is
-    //      over-confident on a fast spin; the gate is under-confident there, which is safe. Birth does NOT read it (frame_weight).
-    //      On the gated frame the agent still runs the LiDAR-only update below, with BASE's motion variances.
-    // GATE AUDIT (plan rev 2 F1.8, persistent path; .superpowers/sdd/2026-11-23-shared-engine/task-F1-report.md):
-    //  - truncation (AI2TruncGateFrac 0.10): fired on 0 of 1034 bed and 0 of 2448 nightstand rows in objects_replay1. Under the
-    //    point-to-surface likelihood a clipped mask gives fewer, not biased, surface points; what IS biased is z_top_obs (the
-    //    p97 top of a cloud clipped at the top border) and the birth extent (F1.3 handles birth). Model replacement: z_top_obs
-    //    as a censored observation when the clip is at the top. Not done: no recorded frame exercises it.
-    //  - confirm_only (moving AND off-centre): 959 of 1034 bed rows gated, 324 of them with a mask (LiDAR-only instead). The
-    //    fresh latent u_cam models the same ego-motion smear, so the two count it twice. Model replacement: u_cam alone — tried
-    //    as BB2's continuous path (flagged OFF: it needs a camera visibility term, task-BB2-report.md Round 3).
-    const bool gated = update_gated(inst);
+    // GF1: NO GATE. (Was: a be-still / truncation confirm-only gate, update_gated. See the note above frame_weight.) The cycle's
+    // `gated` column in the replay tape and the ai2 CSV is kept, always 0, so recorded streams keep their schema.
+    constexpr bool gated = false;
 
     // Pose-chain covariance at the bed centre (cx,cy) — the per-frame SHARED localization error. Fed
     // into the belief as part of the common-mode so the frame's information saturates (calibrated σ).
@@ -1512,7 +1510,8 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         inst.dbg_obliquity_cos = (rn > 1e-6) ? static_cast<float>(std::abs(ray.z()) / rn) : 1.0f;
     }
 
-    float energy = inst.dbg_energy;   // default = HOLD last FE (a gated / rejected cycle took no measurement)
+    inst.fe_measured_now = false;     // set by record_free_energy on an update that measured
+    float energy = inst.dbg_energy;   // the per-point diagnostic: HELD on a cycle that took no measurement (not the published FE)
 
     // ── Camera attributes, LiDAR measures (Model.LidarMeasuresOnGated; spec 2026-11-15 §7c). Flag off: membership stays
     //    empty, latent_inputs / stage_persistent are never called, and both branches below run exactly as before. ──
@@ -1593,110 +1592,58 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         }
     };
 
-    // Divergence safety net (mirrors bottle): snapshot state+Σ, run the update, and if the centre teleports
-    // beyond a physical bound in one frame (corrupted mask cloud / one-sided LiDAR runaway → the cx=−200m
-    // event) REJECT it — restore the snapshot, widen Σ via a predict so the next good frame re-associates,
-    // and accrue frames_diverged. A non-finite state is treated the same. 0 disables. NOT a magic gate: a
-    // static bed cannot physically move max_step_m in one frame, so such a step is definitionally spurious.
-    // Shared by the admissible (camera + rays) and the LiDAR-only update. Returns true ⇔ the update was accepted.
+    // GF1: the per-frame INNOVATION LIKELIHOOD, in place of the MaxStepM step guard (restore the belief if the state moved > 1 m).
+    // That was an outlier test with a fixed bound in metres, blind to how much the frame was allowed to move this belief. The model
+    // term: the update's step s = x* − x̄ is distributed under the frame's own noise as ν ~ N(0, S), S = P̄ + R, so its chi-square is
+    // d² = sᵀ(P̄ − P)⁻¹s on the DOFs the frame measured (rc::fe::step_innovation: P̄ the engine's predicted covariance, P the
+    // posterior — nothing else is needed). The frame is an inlier (ν ~ N(0, S)) or an outlier (N(0, κS), rate π_o): its posterior
+    // inlier weight w tempers the frame's likelihood (look_weight / lidar_look_weight, the FX1/FX2 powers) and the update is run
+    // again from the saved belief. A gross outlier (d² ≫ k) has w → 0 and is ignored; a frame that fits its own S has w ≈ 1; a real
+    // slow move is a sequence of small innovations (each w ≈ 1) and is followed. A non-finite state is a numerical failure, not a
+    // measurement: restored as before. The FIRST measured update starts from the birth seed — its move is the class prior's
+    // correction, not an innovation — so it is not weighed (T6c-1, TB1 r3 R2-2).
+    // (the 1 % cost shortcut for the second run lives in rc::fe::weigh_frame, countable_frame_fe.h)
+    // Shared by the admissible (camera + rays) update. Returns true ⇔ the update was accepted.
     const auto update_guarded = [&](const CountableFrame& frame) -> bool
     {
         const CountableBelief pre_belief = inst.ai2_belief;   // value copy (state + Σ + prior + flip_evidence)
-        const auto&       ps         = pre_belief.state();
-        // T6c-1: on the persistent path an instance's FIRST update starts from the birth seed, not a posterior — its move is
-        // the class prior correcting the seed, so there is nothing for the step bound to protect (the finite checks stay).
-        // TB1 r3 (R2-2): the FIRST MEASURED update only (a counter), not "until the class prior has entered": since N2 a capping
-        // instance keeps first_update_done() false, and the exemption then covered every update — K2c's runaway regime.
         const bool first_update = pre_belief.step_bound_exempt();
         if (inst.replay) inst.replay->update(inst.processed_cycles, gated, frame);
         energy = inst.ai2_belief.update(frame);
         if (inst.replay) inst.replay->result(inst.ai2_belief, energy);
         const auto& ns = inst.ai2_belief.state();
-        // Full-state jump: centre (cx,cy,H) AND EXTENT (w,h). A static bed can't grow/shrink its extent by
-        // max_step_m in one frame any more than it can teleport — a close-range OVER-SEGMENTED mask (floor/wall
-        // points) + the grow-only coverage term used to inflate w→5 m in a couple of frames, unguarded because
-        // the old step omitted w,h. Now that blow-up is a definitionally-spurious frame → rejected.
-        const float step = std::sqrt((ns.cx - ps.cx) * (ns.cx - ps.cx) + (ns.cy - ps.cy) * (ns.cy - ps.cy)
-                                   + (ns.H  - ps.H)  * (ns.H  - ps.H)
-                                   + (ns.w  - ps.w)  * (ns.w  - ps.w) + (ns.h - ps.h) * (ns.h - ps.h));
         const bool bad = not (std::isfinite(ns.cx) and std::isfinite(ns.cy) and std::isfinite(ns.H)
                               and std::isfinite(ns.w) and std::isfinite(ns.h) and std::isfinite(ns.yaw));
-        if (cfg_.max_step_m > 0.0f and (bad or (not first_update and step > cfg_.max_step_m)))
+        if (bad)
         {
-            std::print("[{}] AI2 step-bound REJECT: state moved {:.2f}m (>{:.2f}){} — outlier frame dropped (w={:.2f} h={:.2f})\n",
-                       inst.node_name, step, cfg_.max_step_m, bad ? " [non-finite]" : "", ns.w, ns.h);
+            std::print("[{}] AI2 update REJECT: non-finite state — frame dropped\n", inst.node_name);
             if (inst.replay) { inst.replay->restore(); inst.replay->predict(belief_dt_s); }
-            inst.ai2_belief = pre_belief;     // reject the corrupted update (restore state + Σ)
+            inst.ai2_belief = pre_belief;     // restore state + Σ
             inst.ai2_belief.predict(belief_dt_s);   // widen Σ over the elapsed interval so the next good frame re-associates
-            energy = inst.dbg_energy;         // HOLD last FE — a rejected outlier frame took no valid measurement
+            energy = inst.dbg_energy;         // HOLD last per-point energy — a non-finite update took no valid measurement
             ++inst.frames_diverged;
             return false;
         }
-        inst.frames_diverged = 0;
+        const rc::fe::TemperOut tw = rc::fe::weigh_frame(
+            inst.ai2_belief, pre_belief, frame, first_update, cfg_.frame_outlier_rate, cfg_.frame_outlier_inflation,
+            [&](const CountableFrame& tempered)
+            {
+                if (inst.replay) { inst.replay->restore(); inst.replay->update(inst.processed_cycles, gated, tempered); }
+                inst.ai2_belief = pre_belief;
+                energy = inst.ai2_belief.update(tempered);
+                if (inst.replay) inst.replay->result(inst.ai2_belief, energy);
+            });
+        inst.dbg_innov_d2 = static_cast<float>(tw.in.d2); inst.dbg_innov_k = tw.in.k; inst.dbg_inlier_w = static_cast<float>(tw.w);
+        if (tw.retempered)
+            std::print("[{}] AI2 frame down-weighted: innovation chi2={:.1f} on {} DOF → inlier weight {:.3g}\n",
+                       inst.node_name, tw.in.d2, tw.in.k, tw.w);
+        const double w_in = tw.w;
+        inst.frames_diverged = w_in < 0.5 ? inst.frames_diverged + 1 : 0;   // consecutive frames judged outliers (a log counter)
         // Stated limit 1 (spec 7c.8): the rays the accepted θ refutes from behind (π > 0.99, e < −5c), a log only.
         if (pre_belief.params().persistent) inst.beam_log.gap_rays = inst.ai2_belief.last_gap_rays();
         return true;
     };
 
-    if (gated)
-    {
-        // G1 (lidar-measures): a gated camera cycle with an assigned mask still lets the LiDAR measure. The frame carries the
-        // mask-weighted rays only — no camera points, z_top_obs = −1 — plus the room context the one-sided constraints read.
-        // The select box is anchored on the slice's mask cloud (candidate ∪ residual), which is NOT fed to the engine (§7b).
-        // No membership (flag off, no slice/camera/delivered size) or no usable rays ⇒ exactly today's predict.
-        bool lidar_updated = false;
-        std::vector<Eigen::Vector3f> anchor;
-        if (cfg_.lidar_measures_on_gated)
-        {
-            anchor.reserve(static_cast<std::size_t>(npts));
-            anchor.insert(anchor.end(), observation.candidate_pts.begin(), observation.candidate_pts.end());
-            anchor.insert(anchor.end(), observation.residual_pts.begin(), observation.residual_pts.end());
-        }
-        // Spec 7c.8 a0 (owner 11-18): a cycle without membership stages no rays; it is only counted (nomem_cycle, or no sweep).
-        if (cfg_.lidar_measures_on_gated and not membership)
-        {
-            CountableFrame none;
-            lidar_channel_.feed_beam(inst, none, anchor, {});
-        }
-        if (cfg_.lidar_measures_on_gated and membership)
-        {
-            CountableFrame frame;
-            frame.dt_s = belief_dt_s;
-            frame.lidar_only = true;
-            frame.foreign_boxes   = neighbours_of(inst.node_id);   // G3: before feed_beam stages p_f
-            frame.mask_error_rate = cfg_.mask_pixel_error_rate;
-            // §7b: the LiDAR-only frame's common mode = pose chain + ego-motion (no camera deprojection terms). Read only
-            // by the per-frame Woodbury path; the persistent path takes the latents' inputs staged below.
-            frame.chain_cov_xx   = inst.chain_cov_xx + mot_pos_var_x;
-            frame.chain_cov_yy   = inst.chain_cov_yy + mot_pos_var_y;
-            frame.chain_cov_yaw  = mot_yaw_var;
-            frame.chain_cov_size = mot_size_var;
-            stage_room(frame);
-            stage_persistent(inst, frame, latent_inputs());
-            {
-                const rc::StageTimer t_feed(timing_ ? &timing_->lidar_feed : nullptr);
-                if (cfg_.label_dump_enabled and membership) dump_labels(inst, anchor, true);
-                lidar_channel_.feed(inst, frame, anchor, membership);        // the instruments (endpoint-in-box subset)
-                lidar_channel_.feed_beam(inst, frame, anchor, persistent_label);   // the persistent path's rays (spec 7c.8 a0)
-            }
-            frame.lidar_look_weight = lidar_look_weight(inst);   // FX2: the sweep's nominal looks (its own ACF)
-            if (rays_usable(frame))
-            {
-                lidar_updated = true;
-                inst.dbg_lidar_only = 1;
-                inst.dbg_ray_n = ray_count(frame);
-                if (update_guarded(frame)) record_channels(frame, false, true);
-                // Energy, FE baseline, surprise, resolve_orientation and resolve_front are camera quantities: untouched.
-                energy = inst.dbg_energy;
-            }
-        }
-        if (not lidar_updated)
-        {
-            if (inst.replay) inst.replay->predict(belief_dt_s);
-            inst.ai2_belief.predict(belief_dt_s);   // Σ inflates over the elapsed interval (ET1), mean unchanged
-        }
-    }
-    else
     {
         CountableFrame frame;
         frame.dt_s = belief_dt_s;
@@ -1746,6 +1693,8 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                     }
                 }
         }
+        // GF1: a mask the image border cut censors the observed top (CountableFrame::top_censor); no truncation gate.
+        frame.top_censor = top_censor(inst.last_trunc_frac);
         // Ray geometry (needed by the footprint residual + the anisotropic R later; TB1 r1: and by the camera's visible-surface SDF).
         if ((cfg_.footprint_residual or cfg_.camera_visibility) and have_cam)
         { frame.cam_origin = cam_origin_room; frame.has_rays = true; }
@@ -1840,9 +1789,10 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         if (update_guarded(frame))
         {
             if (cfg_.lidar_measures_on_gated) record_channels(frame, not frame.points.empty(), rays_usable(frame));
-            // Log the TRUE free energy (mean −log mixture likelihood, clutter included) at the converged state —
-            // the engine's return zeroed misfit via clutter (read ≈0 even on a bad fit). This is a meaningful F.
+            // The per-point mean −log mixture likelihood, clutter included, at the converged state: a DIAGNOSTIC (fit_nll_per_point,
+            // dbg_energy; the attention baseline/surprise below read it). It is NOT the published free energy (GF1, free_energy_nats).
             energy = inst.ai2_belief.mean_energy(frame.points, inst.ai2_belief.state(), R);
+            record_free_energy(inst);
             // FE SURPRISE (attention trigger): baseline tracks DOWN fast (consolidate a better fit) / UP slow (a
             // sustained rise = the bed moved shows as surprise before the baseline accepts it); surprise = the
             // smoothed positive gap FE−baseline. Updated only on a genuine measurement (this accepted branch).
@@ -1966,7 +1916,36 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
 
     // Periodic shape model-selection (round vs square) on the accumulated cloud → inst.subtype.
     evaluate_shape(inst);
-    return energy;
+    return inst.fe_measured_now ? static_cast<float>(inst.fe_total_nats) : unmeasured_free_energy(inst);
+}
+
+// GF1: the published free energy of ONE object for this cycle, in nats, WITHOUT the existence term (the existence step runs on
+// its own cadence and adds fe_exist_nats in the worker, SpecificWorker::free_energy_nats). A cycle whose update measured:
+// F = data + prior + complexity of the engine's Laplace step (rc::ai::engine::FreeEnergy). Remembered for the unmeasured cycles.
+void CountableFitter::record_free_energy(CountableInstance& inst) const
+{
+    const rc::ai::engine::FreeEnergy fe = inst.ai2_belief.last_free_energy();
+    const double ref = inst.ai2_belief.half_logdet_posterior();
+    if (not fe.finite() or not std::isfinite(ref))
+    {   // a covariance without a positive pivot, or no measurement: no number, never 0 — the cycle counts as unmeasured
+        inst.fe_measured_now = false;
+        return;
+    }
+    inst.fe_data = fe.data; inst.fe_prior = fe.prior; inst.fe_complexity = fe.complexity;
+    inst.fe_ref_half_logdet = ref;
+    inst.fe_measured_now = true;
+    inst.fe_total_nats = fe.total();
+}
+
+// A cycle that took no measurement: ½log|Σθθ| now against its value at the last measured update — the nats a perfect look would
+// have to win back (≥ 0 while the predict only inflates). Before the first measurement there is no reference, and the belief is
+// still the class prior: 0 (the object is unexplained, which the existence term and "STABLE" report, not this one).
+float CountableFitter::unmeasured_free_energy(CountableInstance& inst) const
+{
+    if (not inst.ai2_initialized or not std::isfinite(inst.fe_ref_half_logdet)) { inst.fe_total_nats = 0.0; return 0.0f; }
+    const double now = inst.ai2_belief.half_logdet_posterior();
+    inst.fe_total_nats = std::isfinite(now) ? rc::fe::information_loss_nats(now, inst.fe_ref_half_logdet) : 0.0;
+    return static_cast<float>(inst.fe_total_nats);
 }
 
 // STRIPPED for countable_concept: a bed has a single fixed CLASS (a solid box) — there is no
@@ -2394,23 +2373,25 @@ bool CountableFitter::self_test()
     const bool invariant = std::abs(w_rot45 - w_rot0) <= 8.0f * std::numeric_limits<float>::epsilon();
     f.set_ego_motion({Eigen::Vector3f::Zero(), 2.0f}, cam);
     sl.trunc_frac = 1.0f;
-    const float w_trunc = f.frame_weight(sl);
+    const float w_trunc = f.frame_weight(sl);            // GF1: a clipped mask births exactly as an unclipped one at its motion
+    sl.trunc_frac = 0.0f;
+    const float w_untrunc = f.frame_weight(sl);
+    const bool no_trunc_zero = w_trunc == w_untrunc and w_trunc > 0.0f;
+    // GF1: no update gate at all — a fast, far off-centre frame has MORE motion variance than a still, centred one (not no update)
     CountableInstance gi;
     gi.last_trunc_frac = 0.0f; gi.last_centroid_radius = 0.8f; gi.last_motion_dotd = 2.0f;   // fast, far off-centre, untruncated
-    // round 3, the split: the DEFAULT config gates this frame's update; the continuous flag lets it update
-    CountableConfig cfg_c = cfg;
-    cfg_c.bb2_continuous_update = true;
-    CountableFitter fc(nullptr, nullptr, cfg_c, nullptr, nullptr);
-    fc.set_ego_motion({Eigen::Vector3f::Zero(), 2.0f}, cam);
-    const bool moving_updates = f.update_gated(gi) and not fc.update_gated(gi);
-    gi.last_centroid_radius = 0.2f;   // centred: the split's gate lets it through
-    const bool centred_updates = not f.update_gated(gi);
-    gi.last_trunc_frac = 1.0f;
-    const bool trunc_gated = f.update_gated(gi) and fc.update_gated(gi);
+    CountableInstance gc = gi; gc.last_centroid_radius = 0.0f; gc.last_motion_dotd = 0.0f;
+    f.set_ego_motion({Eigen::Vector3f::Zero(), 0.0f}, cam);
+    const auto ev_still = f.ego_motion_variances(gc);
+    f.set_ego_motion({Eigen::Vector3f(0.5f, 0.0f, 0.0f), 0.0f}, cam);
+    const auto ev_move = f.ego_motion_variances(gi);
+    const bool moving_inflates = ev_still.pos_x == 0.0f and ev_move.pos_x > 0.0f and ev_move.size > 0.0f and ev_move.yaw > 0.0f;
     const bool ok_co = w_still == 1.0f and w_near < 1.0f and w_near > w_far and w_far > w_fast and w_fast >= 0.5f
-                   and continuous and invariant and w_trunc == 0.0f and moving_updates and centred_updates and trunc_gated;
-    std::print("CountableFitter::self_test [frame_weight+gate]  {}  still={:.3f} near={:.3f} far={:.3f} fast={:.3f} trunc={:.1f} "
-               "continuous={} (Δw {:.2e}) rot-invariant={} ({:.6f}/{:.6f}) split-gate={} centred-updates={} trunc-gated={}\n",
+                   and continuous and invariant and no_trunc_zero and moving_inflates
+                   and CountableFitter::top_censor(0.0f) == 0.0f and CountableFitter::top_censor(0.02f) == 1.0f;
+    const bool moving_updates = moving_inflates, centred_updates = true, trunc_gated = no_trunc_zero;
+    std::print("CountableFitter::self_test [frame_weight+no gate]  {}  still={:.3f} near={:.3f} far={:.3f} fast={:.3f} trunc={:.3f} "
+               "continuous={} (Δw {:.2e}) rot-invariant={} ({:.6f}/{:.6f}) moving-inflates={} centred-updates={} trunc-births={}\n",
                ok_co ? "PASS" : "FAIL", w_still, w_near, w_far, w_fast, w_trunc, continuous, w_above - w_below, invariant, w_rot0,
                w_rot45, moving_updates, centred_updates, trunc_gated);
     all = all and ok_co;

@@ -225,18 +225,12 @@ struct CountableConfig
     float ai2_periph_ref    = 0.50f;   // centroid radius (focal-norm) at which the off-axis periphery penalty → 1 (also the
                                        // birth detectability's off-axis term, birth_evidence.h)
     float ai2_motion_ref_mps = 0.60f;  // motion magnitude (m/s) at which a fully-peripheral frame is fully unreliable
-    // BB2 round 3 (2026-12-07) — THE SPLIT. Birth: the continuous frame weight (countable_motion.h), no motion gate. Update: the
-    // OLD discrete confirm-only gate is BACK for moving frames (moving AND mask centroid radius > AI2MovingUpdateCenterRadius ⇒
-    // predict-only), because the continuous update path is over-confident on the fast spin (task-BB2-report.md Round 3: the clipped
-    // cloud's free far end; a camera visibility term was tried and rejected). The old gate is UNDER-confident there, which is
-    // safe. The continuous update path stays, behind bb2_continuous_update (default OFF), LEDGERED pending a visibility term.
-    // The four gate constants are the BASE (902a59a4) values, restored, not new. AI2MotionConfirmOnly stays retired: the switch
-    // is Model.BB2ContinuousUpdate (its inverse).
-    bool  bb2_continuous_update  = false;  // true ⇒ moving frames update through the timing common-mode alone (no gate)
-    float ai2_still_lin_mps      = 0.05f;  // camera linear speed (m/s) below which the robot counts as "still"   (BASE)
-    float ai2_still_ang_radps    = 0.10f;  // camera angular speed (rad/s) below which the robot counts as "still" (BASE)
-    float ai2_still_dotd         = 0.05f;  // per-mask ego-motion corruption speed (m/s) still-level              (BASE)
-    float ai2_moving_update_center_radius = 0.35f;  // mask centroid radius below which a moving update is allowed (BASE)
+    // GF1 (2026-12-10): NO motion gate on the update. A moving frame updates like any other; the ego-motion smear it carries is the
+    // interaction-matrix variance staged as the fresh (ρ = 0) latents u_cam / u_L (and chain_cov_* on the flag-off path), so a moving
+    // frame's σ is inflated by what the motion costs, continuously, instead of the frame being thrown away AND its variance inflated
+    // (the old confirm-only gate counted the same smear twice: 959 of 1034 bed rows were gated). Birth is continuous (frame_weight).
+    // bb2_continuous_update now only chooses WHICH motion model feeds those variances.
+    bool  bb2_continuous_update  = false;  // true ⇒ the measured timing common-mode (countable_motion.h); false ⇒ BASE's tuned MotionCm* gains
     // STATIC range weighting (motion-free): the common-mode error grows with view distance, so a far, vague
     // mask cannot resolve pose — orientation least of all (a far view confirms existence, can't rotate the
     // bed). Continuous, no gate. lat feeds R + position common-mode (m per m of range); yaw feeds the yaw
@@ -247,9 +241,9 @@ struct CountableConfig
     float ai2_range_noise_yaw_per_m  = 0.03f;  // yaw common-mode std growth (rad per m of range)
     float ai2_range_noise_size_per_m = 0.08f;  // SIZE (w,h,H) common-mode std growth (m per m of range): a distant
                                                // mask can't reshape/inflate a converged bed (freezes geometry afar)
-    // THRESHOLD (truncation gate): skip the geometric update (predict only) when this fraction of the mask
-    // silhouette is on the image border — a truncated mask is a biased extent, not measurement noise.
-    float ai2_trunc_gate_frac = 0.10f;
+    // GF1: no truncation gate. A mask cut by the image border bounds the visible extent from below; it does not measure it. The one
+    // channel that reads an extent off the cloud's edge, the observed top (z_top_obs), is a CENSORED observation on a clipped frame
+    // (CountableFrame::top_censor): the pull from above is dropped, the lower bound stays (the points themselves).
     int   ai2_gn_iters        = 4;       // Gauss-Newton iterations per frame
     std::string ai2_csv_path  = "";      // if non-empty, append per-cycle belief (state + Σ diag + mask R) to CSV
     // The DETECTOR's truth table (rc::probe) — one row per cycle per instance: viewpoint, framing, and what
@@ -299,11 +293,15 @@ struct CountableConfig
     // commit the near-square w↔h mode from a single view); the recursive belief still accumulates over an orbit.
     float lidar_coverage_ang_power = 1.0f;
 
-    // ── Divergence safety net (mirrors bottle_concept) ────────────────────────────────────────────
-    // THRESHOLD (outlier step guard): a static bed cannot physically move this far in one frame, so a GN
-    // step whose centre jump exceeds it is an OUTLIER frame (corrupted mask cloud / one-sided LiDAR runaway)
-    // → reject the update, restore state+Σ, widen Σ. 0 disables. Prevents the cx=−200m runaway.
-    float max_step_m = 1.0f;
+    // ── Per-frame innovation likelihood (GF1; replaced the MaxStepM step guard) ─────────────────────────────────────
+    // A frame is an INLIER (innovation ν ~ N(0, P̄ + R)) or an OUTLIER (ν ~ N(0, κ(P̄ + R)): a corrupted mask cloud, a one-sided
+    // LiDAR run-away). The posterior inlier weight tempers the frame's likelihood (rc::fe::inlier_weight, countable_frame_fe.h). Model
+    // parameters, not a bound: π_o is how often a frame is that wrong, κ how much wronger than its own noise.
+    float frame_outlier_rate      = 0.02f;   // π_o: prior probability that a frame is an outlier
+    float frame_outlier_inflation = 100.0f;  // κ: an outlier frame's innovation variance, in multiples of its inlier S
+    // "STABLE" needs information, not only stillness: ½log|Σ₀| − ½log|P| (nats) the posterior must have gained over the class prior.
+    // ⚠ the verdict is a threshold by nature (state_eps, K_stable already are); this one says "measured at all".
+    float stable_min_info_nats    = 1.0f;
 
     // ── Coverage / traction (EXISTENCE_BELIEF_PLAN.md) ────────────────────────────────────────────
     // Grow-only pull from on-plane mask points the mixture ceded to clutter, so a model under-covering a

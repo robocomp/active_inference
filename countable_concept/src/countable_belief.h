@@ -455,6 +455,10 @@ struct CountableFrame
     // Robust (high-quantile) observed cloud TOP z (m); the box top must not FLOAT above it (top-no-float factor).
     // <0 ⇒ not supplied this frame (factor inert). See accumulate_extra (2d).
     float z_top_obs = -1.0f;
+    // GF1: P(the mask's top was CUT by the image border) ∈ [0,1]. A clipped silhouette bounds the top from below, it does not measure
+    // it: z_top_obs is then the censored observation "H ≥ z_top_obs", so the pull from ABOVE (the firm anchor that stops H floating up
+    // on the junk tail) is dropped by this share, the one-sided lower bound stays (the points themselves force H ≥ the cloud top).
+    float top_censor = 0.0f;
 
     // The nearest room wall for the wall-flush / wall-parallel factor (see WallRef). ok=false ⇒ inert.
     WallRef wall;
@@ -858,6 +862,9 @@ public:
     double predicted_gain(const rc::ai::offer::Standpoint& s, const rc::ai::offer::OfferSensors& cam) const
     { return with_engine([&](const auto& e) { return e.predicted_gain(model_of(e), s, cam); }); }
     double last_delivered_nats() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_delivered_nats(); }); }
+    // GF1: the last update's variational free energy in nats (engine, persistent_engine.h) and ½log|Σθθ| of the current posterior.
+    rc::ai::engine::FreeEnergy last_free_energy() const { return with_engine([](const auto& e) { return e.last_free_energy(); }); }
+    double half_logdet_posterior() const { return with_engine([](const auto& e) { return e.half_logdet_posterior(); }); }
 
     // ── Persistent shared errors (params.persistent; spec lidar-measures §7c.1–7c.2) ─────────────────────────────────
     // The update runs on the shared engine (rc::ai::engine::PersistentEngine, common/ai_belief/persistent_engine.h; shared-engine

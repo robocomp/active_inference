@@ -337,23 +337,13 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     out.ai2_motion_ref_mps        = getf("Model.AI2MotionRefMps", 0.60f,
             "motion magnitude (m/s) at which a fully-peripheral frame is fully unreliable");
     out.bb2_continuous_update     = getb("Model.BB2ContinuousUpdate", false,
-            "BB2 round 3: true ⇒ moving frames update through the timing common-mode alone; false (default) ⇒ the old confirm-only gate on moving, off-centre frames (birth is continuous either way)");
-    out.ai2_still_lin_mps         = getf("Model.AI2StillLinMps", 0.05f,
-            "camera linear speed (m/s) below which the robot counts as 'still' (update gate, BB2 split)");
-    out.ai2_still_ang_radps       = getf("Model.AI2StillAngRadps", 0.10f,
-            "camera angular speed (rad/s) below which the robot counts as 'still' (update gate, BB2 split)");
-    out.ai2_still_dotd            = getf("Model.AI2StillDotd", 0.05f,
-            "per-mask ego-motion corruption speed (m/s) still-level (update gate, BB2 split)");
-    out.ai2_moving_update_center_radius = getf("Model.AI2MovingUpdateCenterRadius", 0.35f,
-            "mask centroid radius below which a moving frame still updates (update gate, BB2 split)");
+            "GF1: which ego-motion model feeds the fresh variances — true ⇒ the measured timing common-mode, false (default) ⇒ BASE's tuned MotionCm* gains (no motion gate either way)");
     out.ai2_range_noise_lat_per_m = getf("Model.AI2RangeNoiseLatPerM", 0.02f,
             "lateral deprojection std growth (m per m of range)");
     out.ai2_range_noise_yaw_per_m = getf("Model.AI2RangeNoiseYawPerM", 0.03f,
             "yaw common-mode std growth (rad per m of range); FLAG-OFF path only (shared-engine Task 5)");
     out.ai2_range_noise_size_per_m = getf("Model.AI2RangeNoiseSizePerM", 0.08f,
             "SIZE (w,h,H) common-mode std growth (m per m of range); FLAG-OFF path only (shared-engine Task 5)");
-    out.ai2_trunc_gate_frac    = getf("Model.AI2TruncGateFrac", 0.10f,
-            "mask can't reshape/inflate a converged bed (freezes geometry afar) THRESHOLD (truncation gate): skip the geometric update (predict only)…");
     out.ai2_gn_iters         = geti("Model.AI2GnIters", 4,
             "Gauss-Newton iterations per frame");
     out.ai2_csv_path         = gets("Model.AI2CsvPath", "",
@@ -578,8 +568,12 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "LiDAR ray count for FULL weight; fewer → proportionally down-weighted");
     out.lidar_coverage_ang_power = getf("Model.LidarCoverageAngPower", 1.0f,
             "Angular-coverage weighting: precision ×= (1−R)^p, R = mean-resultant length of return bearings about the centre. p=0 disables (flat), p=1 = pure…");
-    out.max_step_m            = getf("Model.MaxStepM", 1.0f,
-            "THRESHOLD (outlier step guard): a static bed cannot physically move this far in one frame, so a GN step whose centre jump exceeds it is an…");
+    out.frame_outlier_rate    = getf("Model.FrameOutlierRate", 0.02f,
+            "GF1: prior probability that a frame's innovation is an outlier (replaced the MaxStepM step guard)");
+    out.frame_outlier_inflation = getf("Model.FrameOutlierInflation", 100.0f,
+            "GF1: an outlier frame's innovation variance in multiples of its inlier P̄+R");
+    out.stable_min_info_nats  = getf("Model.StableMinInfoNats", 1.0f,
+            "GF1: nats of information (½log|Σ₀| − ½log|P|) the posterior must hold before 'STABLE' can be declared");
     out.coverage_precision    = getf("Model.CoveragePrecision", 0.0f,
             "Grow-only pull from on-plane mask points the mixture ceded to clutter, so a model under-covering a large mask grows to explain it (fixes…");
     out.coverage_robust_c_m   = getf("Model.CoverageRobustCM", 0.15f,
