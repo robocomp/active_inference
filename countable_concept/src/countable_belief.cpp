@@ -993,9 +993,17 @@ void CountableEngineModel::accumulate_camera_extra(const State& s, const Frame& 
 // θ-ONLY, unsaturated: the room axis (once per anchor, T6-1, on an admissible camera frame) and the short-height prior. The
 // wall terms (flush / stand-off, no-cross; WD3: no parallel) are NOT here any more: they are the wall latent's priors, entered once
 // (accumulate_wall_prior, F1.4) — the no-cross hinge re-entered here on every update pinned a parked toilet to the millimetre.
+// The SHORT-HEIGHT prior is a CLASS prior on H, so it enters with the class prior, ONCE (owner ruling 12-10, HP1: "enter once,
+// all classes"): on the update that enters the class Gaussian (the engine's first update, x̄ = class_prior_mean), and never again;
+// a recalled posterior (first_update_done set) already holds it. Its information is absorbed into P like the size mixture's
+// below. Re-entered on every update — as it was — the θ-only information is cumulative, so the hinge was counted N times: σ_H
+// collapsed as 1/√(gain·n) once the own height reached plaus_height_min (OF1 1b NEES 4.19), and a cup under a table, whose first
+// update runs at the table's base, kept H pinned at the table (+25σ). Same treatment as the no-cross hinge's deletion (F1.4, ruling
+// 11-24) and the size mixture's once-entry (TB1): the one-sided form stays, counted once.
 void CountableEngineModel::accumulate_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
 {
-    b->accumulate_short_height(s, Id, bd, /*fixed_precision*/ true, E);
+    if (not b->first_update_done())
+        b->accumulate_short_height(s, Id, bd, /*fixed_precision*/ true, E);
     // TB1: the class size MIXTURE (common/concept_manifest/size_mixture.h), on the update that enters the class prior only — the
     // engine's first update (persistent_engine.h: x̄ = class_prior_mean, P̄ = prior_cov_diag, counted once). That Gaussian's
     // (H, w, h) block is the mixture's moments (the config loader requires it), and this term is −log mix + log N(μ̄, Σ̄): the first

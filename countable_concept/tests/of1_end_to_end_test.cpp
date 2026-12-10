@@ -17,7 +17,8 @@
 //       base's σ_b; NEES of H over the 50 seeds inside the χ²(1) 95 % interval of a 50-sample mean, [χ²₅₀(0.025), χ²₅₀(0.975)]/50 =
 //       [32.357, 71.420]/50 (tabulated quantiles). Two synthetic worlds (see the case): (1a) the brief's, depth noise only — every
 //       per-seed check; its NEES is expected ≪ 1 and is reported; (1b) the cloud also displaced by the detector's persistent error
-//       drawn from the model's own prior — the NEES, a KNOWN FAILURE (below), reported every run and checked under --known-failure.
+//       drawn from the model's own prior — the NEES, checked (HP1, 12-10: it was a known failure while the short-height prior was
+//       re-entered every update; counted once it is inside).
 //   (2) on the floor in the open: the floor is the most responsible support; |b̄| within σ_b. The brief's "b̄ < 1e-3" is NOT
 //       reachable under the fixture's priors, by the model: floor and unmodelled share 1/A_room, so r_unmodelled/r_floor is the prior
 //       ratio 3 × the height-likelihood ratio N(0.085; 0.9, 0.4²+0.03²)/N(0.085; 0.1, 0.03²) ≈ 1/93 ⇒ r_unm ≈ 0.03 and
@@ -58,16 +59,17 @@
 //       surface, everywhere, gains): measured, it does, by ~1 % (printed), then holds.
 //   (8) bit identity of the objects_replay1 replays: not in this binary (it needs the replay tool and the dumps) — run by hand and
 //       recorded in the result note and the task report.
-// Known failures (checked only under --known-failure, registered as of1_end_to_end_test_known_failing, WILL_FAIL; diagnosed in the result
+// Fixed (HP1, owner ruling 12-10 "enter once, all classes"): (1b) NEES(H) was 4.19 (one seed at 164: the short-height hinge,
+//   CountableBelief::accumulate_short_height, re-entered on EVERY persistent update added 2000 /m² per frame once the own height
+//   reached HeightPlausibleMin, σ_H → 1/√(2000·n)). The hinge now enters with the class prior, once; NEES 1.026, inside. Checked.
+// Known failure (checked only under --known-failure, registered as of1_end_to_end_test_known_failing, WILL_FAIL; diagnosed in the result
 // note docs/superpowers/results/2026-12-09-of1-on-furniture.md):
-//   (1b) NEES(H) on data drawn from the model: 4.19, outside [0.647, 1.428], from ONE seed (b_cam on H −0.072 m, −2.5σ): its observed own
-//        height H − b̄ falls to 0.050 = HeightPlausibleMin, and the short-height hinge (CountableBelief::accumulate_short_height, fixed
-//        precision PlausHeightPriorGain = 2000 /m², re-entered on EVERY update on the persistent θ-only channel) adds 2000 /m² per frame:
-//        σ_H 0.028 → 0.005 = 1/√(2000·20), NEES 164. The other 49 seeds: 0.93. With the hinge off (an experiment, not shipped): 1.03.
-//   (3)  the cup under the table: H 0.52 ± 0.018 against the true top 0.085 (+25σ), although r_floor = 0.97. The first update runs at
-//        the PRIOR-ONLY base (the table's footprint holds the centre: b̄ 0.73 ± 0.13); own_height(H) = H − 0.73 < 0 there, so the same
-//        hinge fires (deficit ≈ 0.23) and its information, absorbed into the persistent posterior, keeps H near the table top after the
-//        base has moved to the floor. With the hinge off (experiment): H 0.121 ± 0.028 (+1.3σ).
+//   (3)  the cup under the table: H 0.5175 ± 0.0176 against the true top 0.085 (+24.6σ), although r_floor = 0.97. Unchanged by HP1:
+//        the ONE entry is the first update, and that update runs at the PRIOR-ONLY base (the table's footprint holds the centre:
+//        b̄ 0.73 ± 0.13); own_height(H) = H − 0.73 < 0 there, so the hinge fires once at precision 2000 /m² with b̄ taken as exact,
+//        and its information, absorbed into the persistent posterior, keeps H near the table top after the base has moved to the
+//        floor. Experiments (not shipped): hinge off, +1.3σ; hinge precision marginalising the base, 1/(1/gain + σ_b²), +2.3σ (the
+//        rest is the class H prior, also entered once at the table's base: Task 7 concern 1, no prior swap when the base moves).
 // Run: LANG=es_ES.UTF-8 ./of1_end_to_end_test [--known-failure]
 #include <algorithm>
 #include <clocale>
@@ -572,8 +574,8 @@ int main(int argc, char** argv)
         CHECK(ok_b == done);
         if (not draw_bcam) CHECK(ok_r == done);             // the brief's r_table > 0.99 and per-seed 2σ: with no drawn error every seed
         if (not draw_bcam) CHECK(ok_H == done);             // the brief's per-seed 2σ (with no drawn error every seed must meet it)
-        // the calibration statistic, on data drawn from the model: KNOWN FAILURE (header, "Known failures"), checked under --known-failure
-        if (draw_bcam and known_failure) CHECK(nees >= kLo and nees <= kHi);
+        // the calibration statistic, on data drawn from the model (HP1: a known failure until the short-height prior entered once)
+        if (draw_bcam) CHECK(nees >= kLo and nees <= kHi);
     }
 
     // ── (2) on the floor in the open ──

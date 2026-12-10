@@ -747,7 +747,16 @@ target_compile_options(of1_end_to_end_test PRIVATE -O2)
 target_link_libraries(of1_end_to_end_test PRIVATE Eigen3::Eigen)
 add_test(NAME of1_end_to_end_test COMMAND of1_end_to_end_test)
 set_tests_properties(of1_end_to_end_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
-# KNOWN FAILURE (WILL_FAIL): the 50-seed NEES on clouds drawn with the model's own detector error (4.19, one seed at NEES 164) and the
-# cup under the table (H +25σ) — one cause, the short-height hinge re-entered every update (header + result note). No bound moved.
+# KNOWN FAILURE (WILL_FAIL): the cup under the table (H +24.6σ) — the short-height hinge's one entry is at the first update, staged at the
+# table's prior-only base (header + result note). The 50-seed NEES left this list with HP1 (12-10: the hinge enters once; NEES 1.026,
+# checked in the everyday test). No bound moved.
 add_test(NAME of1_end_to_end_test_known_failing COMMAND of1_end_to_end_test --known-failure)
 set_tests_properties(of1_end_to_end_test_known_failing PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WILL_FAIL TRUE LABELS "known_failing")
+
+# HP1 (owner ruling 12-10, "enter once, all classes"): the short-height prior enters the persistent posterior once.
+add_executable(short_height_once_test short_height_once_test.cpp ../src/countable_belief.cpp)
+target_include_directories(short_height_once_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(short_height_once_test PRIVATE -O2)
+target_link_libraries(short_height_once_test PRIVATE Eigen3::Eigen)
+add_test(NAME short_height_once_test COMMAND short_height_once_test)
+set_tests_properties(short_height_once_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")

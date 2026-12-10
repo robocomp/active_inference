@@ -133,3 +133,21 @@ Either changes the shared engine's class-prior handling, so it was not done here
 countable_concept/tests ctest (LANG=es_ES.UTF-8, -j2): 81/83 pass. The two failures are the pre-existing known failures
 motion_weight_spin and motion_weight_rho0. The new everyday test passes, and its known-failing twin fails as registered
 (WILL_FAIL). support_top_test, support_parent_test and the two cabinet kitchen tests all pass.
+
+## HP1 addendum (12-10): the short-height prior enters once
+
+Owner ruling 12-10: "enter once, all classes". On the persistent path `CountableEngineModel::accumulate_extra` now enters
+`accumulate_short_height` only while `first_update_done()` is false, i.e. with the class prior on the update that enters it, the
+same rule as the size mixture (TB1). The one-sided form, `HeightPlausibleMin` and the gain are unchanged. New test
+`short_height_once_test`: with no data on H, the prior's share of the posterior H information is 1999.87 after 1 update and
+1999.86 after 20 (it was 39815, ratio 19.9, before the fix).
+
+- **(1b) NEES 4.19 → 1.026**, inside [0.647, 1.428]. Now checked in the everyday test (worst seed 6.29, the other 49 0.92).
+- **(3) unchanged: H 0.5175 ± 0.0176 against 0.085, +24.6σ.** The single entry is at the first update, staged at the table's
+  prior-only base (b̄ 0.73 ± 0.13), and the hinge treats b̄ as exact. Still a known failure. Two experiments, not shipped: hinge
+  precision 1/(1/gain + σ_b²) (the base marginalised, as `height_prior_var()` already does for the Gaussian) gives +2.3σ; the rest is
+  the class H prior, also entered once at the table's base (Task 7 concern 1, no prior swap when the base moves). Hinge off: +1.3σ.
+- The legacy (flag-off) path is untouched: it re-adds every class anchor per camera frame by design, and no shipped class runs it.
+- engine_golden_test, engine_golden_base_continuity (WILL_FAIL as registered), replay_test, tracker_replay_test, bed_replay_pin
+  pass; objects_replay1 (5 dumps × both flag sets) is byte-identical to cacb0aa8. Their fixtures stay above HeightPlausibleMin,
+  so the hinge never fired there.
