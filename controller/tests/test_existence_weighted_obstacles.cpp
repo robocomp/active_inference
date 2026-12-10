@@ -23,6 +23,7 @@
 #include "grid_planner.h"
 #include "standpoint_fit.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -231,6 +232,92 @@ int main()
         o.set_world(room, none, none, {}, so);
         check(std::abs(o.p_stand_and_turn(c, false) - 0.98) < 1e-4 and std::abs(std::exp(-soft.fit_nats_turning(c)) - 0.98f) < 1e-4f,
               "the shared standpoint oracle and the controller's planner both give P(stand and turn) = 1 - p");
+    }
+
+    std::printf("\n9. CS1: the object's POSITION uncertainty enters the occupancy (footprint convolved with the pose Gaussian)\n");
+    {
+        const Poly room = box(0.f, 0.f, 6.f, 6.f), obj = box(2.5f, 2.5f, 3.5f, 3.5f);
+        const Eigen::Vector2f beside{3.f, 1.6f}, centre{3.f, 3.f};
+        const auto unc = [&](float p, float sigma) {
+            rc::ObjectObstacle o = object(obj, p);
+            o.pos_cov = Eigen::Matrix2f::Identity() * sigma * sigma;
+            return o;
+        };
+        auto g0 = planner(), gs = planner(), g1 = planner();
+        g0.set_world(room, {}, {}, std::vector<rc::ObjectObstacle>{object(obj, 0.9f)});
+        g1.set_world(room, {}, {}, std::vector<rc::ObjectObstacle>{unc(0.9f, 1e-6f)});
+        gs.set_world(room, {}, {}, std::vector<rc::ObjectObstacle>{unc(0.9f, 0.3f)});
+        check(std::abs(g0.fit_nats_turning(beside) - g1.fit_nats_turning(beside)) < 1e-4f
+              and std::abs(g0.fit_nats_turning(centre) - g1.fit_nats_turning(centre)) < 1e-4f,
+              "sigma -> 0: the planner prices exactly what it priced without a covariance");
+        std::printf("    beside the object: nats sharp %.3f, sigma 0.3 m %.3f   (-log(1-p) = %.3f)\n", g0.fit_nats_turning(beside),
+                    gs.fit_nats_turning(beside), rc::object_existence_nats(0.9f));
+        check(gs.fit_nats_turning(beside) > g0.fit_nats_turning(beside) and std::isfinite(gs.fit_nats_turning(centre))
+              and gs.fit_nats_turning(centre) <= rc::object_existence_nats(0.9f) + 1e-5f,
+              "a sigma of 0.3 m reaches a body beside the object, and nothing is dearer than the sharp price (soft, uncapped)");
+        // a corridor blocked by a CERTAIN object at p = 0.98 but with a wide sigma is not a wall: a route exists and its price is below the sharp one
+        auto a = planner(), b = planner();
+        const std::vector<rc::ObjectObstacle> sharp{object(kAcross, 0.98f)};
+        auto wide = object(kAcross, 0.98f); wide.pos_cov = Eigen::Matrix2f::Identity() * 0.6f * 0.6f;
+        a.set_world(kCorridor, {}, {}, sharp);
+        b.set_world(kCorridor, {}, {}, std::vector<rc::ObjectObstacle>{wide});
+        const auto ra = a.plan(kStart, kGoal), rb = b.plan(kStart, kGoal);
+        check(ra.has_value() and rb.has_value(), "p = 0.98 across the only corridor: a route exists, sharp or smeared (a toll, never a wall)");
+        std::printf("    route risk: sharp %.3f nats, sigma 0.6 m %.3f nats\n", a.last_route_risk_nats(), b.last_route_risk_nats());
+        check(b.last_route_risk_nats() <= a.last_route_risk_nats() + 1e-4f, "...and spreading the object thin does not make crossing dearer");
+    }
+
+    std::printf("\n10. CS1: cost of the soft occupancy per rebuild (a 9 x 7 m room, cell 0.06 as Planner.CellSize, K uncertain objects)\n");
+    {
+        const Poly room = box(0.f, 0.f, 9.f, 7.f);
+        for (const int K : {0, 6, 12})
+        {
+            std::vector<rc::ObjectObstacle> objs;
+            for (int k = 0; k < K; ++k)
+            {
+                const float x = 1.f + 1.2f * static_cast<float>(k % 6), y = 1.5f + 2.5f * static_cast<float>(k / 6);
+                rc::ObjectObstacle o = object(box(x, y, x + 0.9f, y + 0.8f), 0.9f);
+                o.pos_cov << 0.04f, 0.015f, 0.015f, 0.09f;      // sigma 0.2 / 0.3 m, correlated
+                objs.push_back(o);
+            }
+            rc::GridPlanner g; g.params.cell_size_m = 0.06f; g.params.safety_margin_m = 0.05f;
+            const auto t0 = std::chrono::steady_clock::now();
+            constexpr int kReps = 20;
+            for (int r = 0; r < kReps; ++r)
+            {
+                for (auto &o : objs) o.pos_cov(0, 0) += 1e-6f;   // a changing sigma: defeat the world-key skip, as a live covariance update does
+                g.set_world(room, {}, {}, objs);
+            }
+            const auto t1 = std::chrono::steady_clock::now();
+            volatile float sink = 0.f;
+            constexpr int kQ = 20000;
+            for (int q = 0; q < kQ; ++q)
+                sink = sink + g.fit_nats_turning({1.f + 7.f * static_cast<float>(q % 97) / 97.f, 1.f + 5.f * static_cast<float>(q % 89) / 89.f});
+            const auto t2 = std::chrono::steady_clock::now();
+            std::printf("    K=%2d: rebuild (only when sigma changes) %.2f ms; fit_nats_turning %.2f us/query\n", K,
+                        std::chrono::duration<double, std::milli>(t1 - t0).count() / kReps,
+                        std::chrono::duration<double, std::micro>(t2 - t1).count() / kQ);
+            // a whole A* across the room through them, with the pose covariance and without (same objects, same p): the planner is what
+            // a replan pays, and the controller replans well below the control rate
+            auto sharp = objs;
+            for (auto &o : sharp) o.pos_cov.setZero();
+            rc::GridPlanner gs; gs.params.cell_size_m = 0.06f; gs.params.safety_margin_m = 0.05f;
+            gs.set_world(room, {}, {}, sharp);
+            double ms_unc = 0.0, ms_sharp = 0.0;
+            constexpr int kPlans = 5;
+            for (int r = 0; r < kPlans; ++r)
+            {
+                const auto a0 = std::chrono::steady_clock::now();
+                const auto pu = g.plan({0.4f, 0.4f}, {8.6f, 6.6f});
+                const auto a1 = std::chrono::steady_clock::now();
+                const auto ps = gs.plan({0.4f, 0.4f}, {8.6f, 6.6f});
+                const auto a2 = std::chrono::steady_clock::now();
+                ms_unc += std::chrono::duration<double, std::milli>(a1 - a0).count() / kPlans;
+                ms_sharp += std::chrono::duration<double, std::milli>(a2 - a1).count() / kPlans;
+                if (r == 0) check(pu.has_value() and ps.has_value(), "...both plans find the route");
+            }
+            std::printf("          plan() across the room: sharp %.2f ms, pose-uncertain %.2f ms\n", ms_sharp, ms_unc);
+        }
     }
 
     std::printf("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASS" : "FAILURES", failures, failures == 1 ? "" : "s");

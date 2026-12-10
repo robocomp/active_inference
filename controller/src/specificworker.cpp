@@ -1175,10 +1175,6 @@ void SpecificWorker::load_params()
 	// only, never orient). See ControllerParams::goal_facing_yaw_enabled.
 	cfgr.opt("Controller.GoalFacingYawEnabled", params.goal_facing_yaw_enabled,
          "Honour an affordance's commanded facing yaw at arrival. true = the follower rotates in place at the goal until it faces target.yaw_rad, and only then…");
-	cfgr.opt_cast<double>("Controller.ObjectSigmaInflationK", params.object_sigma_inflation_k,
-         "Nine concept agents publish an rt_covariance on each object's RT edge — a 6x6 row-major SE3 covariance [x,y,z,rx,ry,rz] — and until now the…");
-	cfgr.opt_cast<double>("Controller.ObjectSigmaInflationMaxM", params.object_sigma_inflation_max_m,
-         "Hard ceiling on that growth, in metres");
 
 	// Affordance servo ("lock-on") executor — HOW only; WHAT/WHEN is per-affordance (contract).
 	cfgr.opt("Controller.LockOnEnabled", params.lockon_enabled,

@@ -8,7 +8,7 @@
  *   and wall latents are already integrated in — the published extents are θ's mean (no latent added to the mean), so this is
  *   exactly their marginal. A c2v class publishes the state's own w, h and so the std of those same two entries.
  * MEANING / SCALE: σ is the posterior at the LAST COVARIANCE PUBLISH (it moves with rt_covariance, not with the extents' 3 mm
- * dead-band). It is the RAW √Σ — rt_covariance carries cfg.rt_cov_scale·Σ (a controller-governor inflation), size_std_m does not.
+ * dead-band). CS1: the caller passes the SAME scaled Σ (cfg.rt_cov_scale·Σ) that rt_covariance is built from (countable_pose_cov.h), so size_std_m and the pose block are on ONE scale; at the default scale 1 that is the raw √Σ.
  * HOOD: height σ is 0 (height_m is the constant e) while rt_covariance z carries H's variance (z = H − e, ∂z/∂H = 1): the two are
  * different quantities by design. LATENTS: Σ is the θθ block the belief carries. With params.persistent on it is the joint's θθ
  * marginal (latents integrated); with it off it is the per-frame Σ with its common-mode floor folded in (countable_belief.h) —

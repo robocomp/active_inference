@@ -65,6 +65,7 @@
 #include <Eigen/Dense>
 
 #include "../detectability/detectability.h"   // rc::detect — P(detect | fill, visible_frac)
+#include "../standpoint/soft_footprint.h"         // CS1: rc::standpoint::box_occupancy — a footprint convolved with its pose Gaussian
 
 namespace rc::nbv
 {
@@ -143,7 +144,17 @@ struct Obstacle
 {
     float cx = 0.0f, cy = 0.0f, w = 0.0f, h = 0.0f, yaw = 0.0f;
     float z0 = 0.0f, z1 = 0.0f;                     // base / top (room frame); z1 <= z0 ⇒ unknown
+    // ── CS1 (2026-12-10): THE OBSTACLE AS ITS PRODUCER BELIEVES IT (docs/superpowers/specs/2026-12-09-ox1-existence-weighted-obstacles.md)
+    // p_exists = P(this object exists). 1 (the default) is the hard footprint every consumer always assumed — it is ALSO what "the
+    // producer states no belief" maps to (OX1's conservative no-belief rule, not an invented P = 1). A value in [0, 1) makes the
+    // obstacle SOFT: it blocks a sightline with probability p (visible_fraction), a standpoint with probability p·q (p_clear_at),
+    // and is never a veto. cov_* is the room-frame covariance of its footprint's position (m², the xy block of the producer's
+    // rt_covariance): given that it exists it sits at (cx, cy) + δ, δ ~ N(0, cov). cov = 0 ⇒ the mean footprint exactly.
+    float p_exists = 1.0f;
+    float cov_xx = 0.0f, cov_xy = 0.0f, cov_yy = 0.0f;
     bool has_height() const { return z1 > z0; }
+    bool soft() const { return p_exists >= 0.0f and p_exists < 1.0f; }   // NaN / out-of-range ⇒ hard, as object_existence_nats
+    Eigen::Matrix2f pos_cov() const { Eigen::Matrix2f c; c << cov_xx, cov_xy, cov_xy, cov_yy; return c; }
 };
 
 // ─── walls as obstacles ───────────────────────────────────────────────────────────────────────────────────
@@ -242,6 +253,10 @@ struct Score
     float p_detect      = 0.0f;   // E_belief[ P(detect | fill, visible_frac) ]
     float expected_gain = 0.0f;   // p_detect · raw_gain  ← the only number selection should compare
     bool  stands_inside = false;  // the pose is inside an obstacle (feasibility, not detectability)
+    // CS1: the same question split by what the producer believes. stands_inside_certain = inside a CERTAIN obstacle (the veto);
+    // p_clear = P(no soft obstacle is on the pose) (a weight, never a veto). For an all-certain world: false-or-true and 1.
+    bool  stands_inside_certain = false;
+    float p_clear = 1.0f;
 };
 
 // ─── numerics ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -389,6 +404,38 @@ inline bool stands_inside(const Eigen::Vector2f& p, std::span<const Obstacle> ob
     return false;
 }
 
+// CS1: only the CERTAIN obstacles (p_exists = 1 or no stated belief): a standpoint inside one is not a viewpoint. A soft obstacle is
+// never a veto — it is priced by p_clear_at (or, when the agent holds the shared standpoint oracle, by the oracle).
+inline bool stands_inside_certain(const Eigen::Vector2f& p, std::span<const Obstacle> obstacles, float clearance_m = 0.0f)
+{
+    const float pad = std::max(0.0f, clearance_m);
+    for (const auto& o : obstacles)
+    {
+        if (o.soft()) continue;
+        const float c = std::cos(-o.yaw), s = std::sin(-o.yaw);
+        const float dx = p.x() - o.cx, dy = p.y() - o.cy;
+        if (std::abs(c * dx - s * dy) <= 0.5f * o.w + pad and std::abs(s * dx + c * dy) <= 0.5f * o.h + pad)
+            return true;
+    }
+    return false;
+}
+
+// CS1: P(no soft obstacle is on the standpoint) = Π_k (1 − p_k·q_k), q_k = P(p lies inside object k's footprint grown by the body's
+// radius | k exists) — the footprint convolved with its pose Gaussian (standpoint/soft_footprint.h). Certain obstacles are not in it
+// (stands_inside_certain). The same quantity the shared oracle prices as −log(1 − p·q) for the controller; this is the form for an
+// agent that holds no occupied grid, so it cannot build an oracle world.
+inline float p_clear_at(const Eigen::Vector2f& p, std::span<const Obstacle> obstacles, float clearance_m = 0.0f)
+{
+    double clear = 1.0;
+    for (const auto& o : obstacles)
+    {
+        if (not o.soft()) continue;
+        const double q = rc::standpoint::box_occupancy(p, o.cx, o.cy, o.w, o.h, o.yaw, std::max(0.0f, clearance_m), o.pos_cov());
+        clear *= 1.0 - static_cast<double>(o.p_exists) * q;
+    }
+    return static_cast<float>(clear);
+}
+
 // ─── projected fill ───────────────────────────────────────────────────────────────────────────────────────
 //
 // PINHOLE-EXACT, and computed the way the agents MEASURE roi_fill: project the box's CORNERS and take the
@@ -502,7 +549,13 @@ inline float visible_fraction(const Target& t, const Eigen::Vector2f& from, floa
     const bool z_aware = do_vert and std::ranges::any_of(obstacles,
                                                          [](const Obstacle& o) { return o.has_height(); });
 
-    int seen = 0, total = 0;
+    // CS1: a ray is blocked by a soft obstacle with probability p_exists (one Bernoulli per obstacle, shared by every ray it meets), so
+    // a sample's transmittance is Π over the obstacles it crosses of (1 − p): 0 when it crosses a certain one (p = 1, the old
+    // blocked), 1 when it crosses none. The fraction seen is the mean transmittance — a phantom dims the view, it does not wall it.
+    // (Only the EXISTENCE of the occluder is weighted here; its footprint sits at the mean.)
+    const auto pass = [](const Obstacle& o) { return o.soft() ? 1.0f - o.p_exists : 0.0f; };
+    float seen = 0.0f;
+    int total = 0;
     for (int i = 0; i < kPerim; ++i)
     {
         // Walk the footprint rectangle's perimeter: 4 sides × kPerim/4 samples.
@@ -529,10 +582,10 @@ inline float visible_fraction(const Target& t, const Eigen::Vector2f& from, floa
         while (bearing < -std::numbers::pi_v<float>) bearing += 2.0f * std::numbers::pi_v<float>;
         const bool in_h = std::abs(bearing) <= half_h;
 
-        bool occluded_2d = false;
+        float trans_2d = 1.0f;
         if (not z_aware)
             for (const auto& o : obstacles)
-                if (detail::segment_hits_box(from, p, o)) { occluded_2d = true; break; }
+                if (detail::segment_hits_box(from, p, o)) { trans_2d *= pass(o); if (trans_2d == 0.0f) break; }
 
         for (int k = 0; k < (do_vert ? kVert : 1); ++k)
         {
@@ -550,18 +603,16 @@ inline float visible_fraction(const Target& t, const Eigen::Vector2f& from, floa
             {
                 const Eigen::Vector3f A(from.x(), from.y(), sensor.height_m);
                 const Eigen::Vector3f B(p.x(), p.y(), z);
-                bool blocked = false;
+                float trans = 1.0f;
                 for (const auto& o : obstacles)
-                    if (detail::segment_blocked_3d(A, B, o)) { blocked = true; break; }
-                if (blocked)
-                    continue;
-            }
-            else if (occluded_2d)
+                    if (detail::segment_blocked_3d(A, B, o)) { trans *= pass(o); if (trans == 0.0f) break; }
+                seen += trans;
                 continue;
-            ++seen;
+            }
+            seen += trans_2d;
         }
     }
-    return (total > 0) ? static_cast<float>(seen) / static_cast<float>(total) : 0.0f;
+    return (total > 0) ? seen / static_cast<float>(total) : 0.0f;
 }
 
 // ─── the detection probability, marginalised over the belief ──────────────────────────────────────────────
@@ -604,6 +655,8 @@ inline Score score(const Candidate& c, const Target& t, const Sensor& sensor,
 {
     Score s;
     s.stands_inside = stands_inside(c.pos, obstacles, robot_radius_m);
+    s.stands_inside_certain = stands_inside_certain(c.pos, obstacles, robot_radius_m);
+    s.p_clear = p_clear_at(c.pos, obstacles, robot_radius_m);
     const auto [fmax, fmin] = predicted_fill_axes(t, c.pos, sensor, c.yaw);
     s.fill          = fmax;
     s.fill_min      = fmin;
@@ -774,7 +827,7 @@ struct NoExtraGain { float operator()(int /*face*/, float /*p_detect*/) const { 
 template <class GainFn, class ExtraFn = NoExtraGain>
 Plan plan_faces(const Target& t, const Sensor& sensor, float robot_radius_m,
                 std::span<const Obstacle> obstacles, GainFn&& raw_gain,
-                std::span<const Eigen::Vector2f> room_polygon = {}, ExtraFn extra = {})
+                std::span<const Eigen::Vector2f> room_polygon = {}, ExtraFn extra = {}, bool soft_stand = true)
 {
     Plan plan;
     // ★THE choke point. Every four-face agent goes through here, so refusing on an incomplete camera model in
@@ -825,10 +878,14 @@ Plan plan_faces(const Target& t, const Sensor& sensor, float robot_radius_m,
         plan.face_reachable[i]  = reachable;
         // A pose inside another object — or outside the room entirely — is not a viewpoint at all. These are
         // the two genuinely binary facts here; everything else degrades continuously.
-        const bool usable       = not s.stands_inside and reachable;
-        const float ranked      = s.expected_gain + extra(i, s.p_detect);
+        // CS1: only a CERTAIN obstacle vetoes a standpoint. A soft one (p_exists < 1) weights the face's gain by P(it is not there),
+        // and `soft_stand = false` says the caller prices the standing elsewhere (the shared oracle already holds the soft objects).
+        const bool usable       = not s.stands_inside_certain and reachable;
+        const float w_stand     = soft_stand ? s.p_clear : 1.0f;
+        const float base_gain   = s.expected_gain * w_stand;
+        const float ranked      = base_gain + extra(i, s.p_detect);
         plan.face_usable[i]     = usable;
-        plan.face_base_gains[i] = usable ? s.expected_gain : 0.0f;
+        plan.face_base_gains[i] = usable ? base_gain : 0.0f;
         plan.face_gains[i]      = usable ? ranked : 0.0f;
 
         if (usable and std::isfinite(ranked) and ranked > best_score)

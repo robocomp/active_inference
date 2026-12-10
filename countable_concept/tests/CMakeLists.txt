@@ -567,6 +567,13 @@ target_compile_options(size_std_test PRIVATE -O2)
 target_link_libraries(size_std_test PRIVATE Eigen3::Eigen)
 add_test(NAME size_std_test COMMAND size_std_test)
 
+# CS1(a): the published pose block IS the belief's Σ (off-diagonals, translation↔yaw) on the same scale as size_std_m. Run: ./pose_cov_test
+add_executable(pose_cov_test pose_cov_test.cpp)
+target_include_directories(pose_cov_test PRIVATE ../src ../../common)
+target_compile_options(pose_cov_test PRIVATE -O2)
+target_link_libraries(pose_cov_test PRIVATE Eigen3::Eigen)
+add_test(NAME pose_cov_test COMMAND pose_cov_test)
+
 # SF1: no size floor — a small object keeps its estimated size (both engine paths), weak data stays at the class prior, junk
 # data that argues for a zero width never takes an extent <= 0 (the size's support, not a clamp). Run: ./size_support_test
 add_executable(size_support_test size_support_test.cpp ../src/countable_belief.cpp ../src/countable_model.cpp)

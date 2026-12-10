@@ -135,7 +135,7 @@ void GridPlanner::set_world(const std::vector<Eigen::Vector2f>& room_polygon,
         mix(static_cast<std::uint32_t>(cells.risk_nats.size())); for (const float r : cells.risk_nats) mixf(r);
         mix(static_cast<std::uint32_t>(cells.live_hard.size())); for (const auto v : cells.live_hard) mix(v);
         mix(static_cast<std::uint32_t>(objects.size()));
-        for (const auto& o : objects) { mixpoly(o.polygon); mixf(o.risk_nats); mixpoly(o.live_hits); }
+        for (const auto& o : objects) { mixpoly(o.polygon); mixf(o.risk_nats); mixpoly(o.live_hits); for (int i = 0; i < 4; ++i) mixf(o.pos_cov.data()[i]); }
         if (k == world_key_ and w_ > 0 and room_polygon.size() >= 3) return;
         world_key_ = k;
     }
@@ -144,6 +144,9 @@ void GridPlanner::set_world(const std::vector<Eigen::Vector2f>& room_polygon,
     risk_.clear();
     obj_nats_.clear();
     obj_mask_.clear();
+    unc_p_.clear();
+    unc_q_.clear();
+    unc_support_.clear();
     residual_soft_in_ = residual_hard_in_ = 0;
     live_only_.clear();
     if (room_polygon.size() < 3) { w_ = h_ = 0; occ_.clear(); occ_nocells_.clear(); src_squares_.clear(); dist_.clear(); return; }
@@ -174,6 +177,9 @@ void GridPlanner::set_world(const std::vector<Eigen::Vector2f>& room_polygon,
         risk_ = std::move(r.risk);
         obj_nats_ = std::move(r.obj_nats);
         obj_mask_ = std::move(r.obj_mask);
+        unc_p_ = std::move(r.unc_p);
+        unc_q_ = std::move(r.unc_q);
+        unc_support_ = std::move(r.unc_support);
         src_squares_ = std::move(r.src_squares);
         residual_soft_in_ = r.soft_in;
         residual_hard_in_ = r.hard_in;
@@ -303,7 +309,7 @@ void GridPlanner::write_grid(std::ostream& os) const
 
 bool GridPlanner::read_grid(std::istream& is)
 {
-    w_ = h_ = 0; occ_.clear(); occ_nocells_.clear(); src_squares_.clear(); live_only_.clear(); dist_.clear(); dist_valid_ = false; risk_.clear(); obj_nats_.clear(); obj_mask_.clear(); world_key_ = 0; free_memo_.clear();
+    w_ = h_ = 0; occ_.clear(); occ_nocells_.clear(); src_squares_.clear(); live_only_.clear(); dist_.clear(); dist_valid_ = false; risk_.clear(); obj_nats_.clear(); obj_mask_.clear(); unc_p_.clear(); unc_q_.clear(); unc_support_.clear(); world_key_ = 0; free_memo_.clear();
     std::string tok;
     while (is >> tok and tok != "grid") is.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
     if (tok != "grid") return false;

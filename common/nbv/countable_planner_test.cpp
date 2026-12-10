@@ -161,6 +161,56 @@ int main()
         CHECK(std::abs(priced.plan.face_gains[2] - base.plan.face_gains[2] * priced.p_stand) < 1e-6f, "G6: ... while the face ranking carries it once");
     }
 
+    {   // CS1(c): the agents' own standpoint/visibility planner takes obstacles AS THEIR PRODUCERS BELIEVE THEM (OX1): a standpoint inside a
+        // low-existence phantom is a toll (the controller would serve it at -log(1-p) nats), inside a certain object a wall; a phantom dims a
+        // sightline by (1 - p) instead of cutting it. Same facts, with the shared oracle and without one (an agent that holds no occupied grid).
+        const auto room = rect(-8.0f, 8.0f, -8.0f, 8.0f);
+        const auto prefer_plus_y = [](int face, float) { return face == 2 ? 2.0f : 1.0f; };
+        const rc::RobotFootprint shadow = rc::RobotFootprint::shadow();
+        rc::nbv::CountableInputs in0{camera(), 0.3f, no_obstacles, room};
+        const auto base = rc::nbv::plan_countable(unit_box(), in0, prefer_plus_y, kOne);
+        const auto vp = rc::nbv::face_viewpoint(unit_box(), 2, base.plan.best_standoff_m);
+        const auto at_vp = [&](float p, float sigma) {
+            rc::nbv::Obstacle o{vp.pos.x(), vp.pos.y(), 0.8f, 0.8f, 0.0f};   // a box 0.8 m across right on the +y standpoint
+            o.p_exists = p; o.cov_xx = o.cov_yy = sigma * sigma;
+            return std::vector<rc::nbv::Obstacle>{o};
+        };
+        const auto plan_with = [&](const std::vector<rc::nbv::Obstacle>& obs, bool oracle) {
+            rc::nbv::CountableInputs in{camera(), 0.3f, obs, room};
+            rc::standpoint::Oracle o(shadow, 0.05f, 0.0f);
+            const auto split = rc::nbv::oracle_obstacles(obs);
+            const std::vector<std::vector<Eigen::Vector2f>> none;
+            if (oracle) { o.set_world(room, none, split.hard, rc::OccupiedCells{}, split.soft); in.stand = &o; }
+            return rc::nbv::plan_countable(unit_box(), in, prefer_plus_y, kOne);
+        };
+        for (const bool oracle : {false, true})
+        {
+            const char* how = oracle ? "with the oracle" : "without an oracle";
+            const auto certain = plan_with(at_vp(1.0f, 0.0f), oracle);
+            const auto phantom = plan_with(at_vp(0.02f, 0.0f), oracle);
+            const auto smeared = plan_with(at_vp(0.02f, 0.4f), oracle);
+            std::printf("      %s: certain best_face %d, phantom best_face %d, face_gains[2] base %.4f phantom %.4f smeared %.4f\n", how,
+                        certain.plan.best_face, phantom.plan.best_face, base.plan.face_gains[2], phantom.plan.face_gains[2], smeared.plan.face_gains[2]);
+            CHECK(certain.proposal.valid and certain.plan.best_face != 2, oracle ? "certain object on the +y standpoint: the face loses (oracle)" : "certain object on the +y standpoint: the face loses");
+            CHECK(phantom.proposal.valid and phantom.plan.best_face == 2, oracle ? "a p = 0.02 phantom there: the face STILL wins (oracle)" : "a p = 0.02 phantom there: the face STILL wins");
+            const float want = std::exp(-static_cast<float>(-std::log1p(-0.02)));   // 1 - p at a point inside the footprint
+            CHECK(std::abs(phantom.plan.face_gains[2] / base.plan.face_gains[2] - want) < 0.03f, "...ranked at about (1 - p) of its free value, not 0 and not full");
+            CHECK(smeared.plan.face_gains[2] >= phantom.plan.face_gains[2] - 1e-6f, "a position-uncertain phantom is no worse than the sharp one (risk spread, not added)");
+            CHECK(phantom.plan.face_usable[2], "...the phantom does not make the standpoint unusable");
+        }
+        // the sightline: an obstacle halfway between the +y standpoint and the box
+        const Eigen::Vector2f mid = 0.5f * (vp.pos + unit_box().centre());
+        const auto sight = [&](float p) {
+            rc::nbv::Obstacle o{mid.x(), mid.y(), 2.0f, 0.2f, 0.0f}; o.p_exists = p;
+            return rc::nbv::visible_fraction(unit_box(), vp.pos, vp.yaw, camera(), std::vector<rc::nbv::Obstacle>{o});
+        };
+        const float v_free = rc::nbv::visible_fraction(unit_box(), vp.pos, vp.yaw, camera(), no_obstacles);
+        std::printf("      visible fraction: free %.3f  certain occluder %.3f  p=0.02 %.3f  p=0.5 %.3f\n", v_free, sight(1.0f), sight(0.02f), sight(0.5f));
+        CHECK(sight(1.0f) < 0.5f * v_free, "a certain occluder across the sightline cuts the view");
+        CHECK(sight(0.02f) > 0.95f * v_free, "a p = 0.02 phantom barely dims it");
+        CHECK(sight(0.5f) > sight(1.0f) and sight(0.5f) < sight(0.02f), "visibility is continuous and monotone in p");
+    }
+
     std::printf(fails == 0 ? "countable_planner_test: PASS\n" : "countable_planner_test: %d FAIL\n", fails);
     return fails == 0 ? 0 : 1;
 }

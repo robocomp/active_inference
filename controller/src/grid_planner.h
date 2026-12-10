@@ -411,12 +411,15 @@ private:
     std::vector<std::uint8_t> live_only_;   // Task 3c: cells occ_ marks ONLY because of a live-hard residual cell (or empty)
     bool cell_free_persistent(int ix, int iy, int h) const;
     // K3: the shared oracle's view of this planner's raster (no copy): the fit kernel runs on it.
-    rc::standpoint::RasterView raster_view() const { return {xmin_, ymin_, cell_, w_, h_, occ_, live_only_, risk_, obj_nats_, obj_mask_}; }
+    rc::standpoint::RasterView raster_view() const { return {xmin_, ymin_, cell_, w_, h_, occ_, live_only_, risk_, obj_nats_, obj_mask_, unc_p_, unc_q_, unc_support_}; }
     // Soft residual risk per planner cell, nats (0 = none). Empty when nothing soft was supplied, which
     // is how plan() skips the footprint sum entirely in the common case.
     std::vector<float> risk_;
     std::vector<float>         obj_nats_;   // OX1: per soft object −log(1 − p) (rc::standpoint::Raster::obj_nats)
     std::vector<std::uint64_t> obj_mask_;   // OX1: their footprint bit planes
+    std::vector<float>         unc_p_;      // CS1: P(exists) of each pose-uncertain soft object
+    std::vector<float>         unc_q_;      // CS1: its soft footprint (convolved with the pose Gaussian), cell-major
+    std::vector<std::uint64_t> unc_support_;   // CS1: where each is non-zero (kernel culling)
     int   residual_soft_in_ = 0, residual_hard_in_ = 0;
     float last_route_risk_nats_ = 0.f;
     float last_route_cost_m_ = 0.f;

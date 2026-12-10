@@ -182,10 +182,11 @@ EpistemicProposal EpistemicPlanner::compute(const CountableBelief& belief, float
     if (occupied != nullptr and occupied->cell_size_m > 0.0f)
     {
         if (stand_oracle_.cell() != occupied->cell_size_m) stand_oracle_.configure(body, occupied->cell_size_m, /*margin_m=*/0.0f);
-        std::vector<std::vector<Eigen::Vector2f>> boxes;
-        boxes.reserve(obstacles.size());
-        for (const auto& o : obstacles) boxes.push_back(rc::standpoint::box_polygon(o.cx, o.cy, o.w, o.h, o.yaw));
-        stand_oracle_.set_world(room_polygon, {}, boxes, *occupied);
+        // CS1: the SAME split the controller makes — a certain object (p = 1, or no stated belief) is the hard polygon it always was; an
+        // uncertain one is an ObjectObstacle priced −log(1 − p) with its footprint convolved with its pose Gaussian. A p = 0.02
+        // phantom is a toll, not a wall (OX1), and a wide-sigma object is spread thin instead of stamped at its mean.
+        const auto split = rc::nbv::oracle_obstacles(obstacles);
+        stand_oracle_.set_world(room_polygon, {}, split.hard, *occupied, split.soft);
         stand = stand_oracle_.has_world();
     }
     rc::nbv::CountableInputs in{sensor, kRobotRadiusM, obstacles, room_polygon};

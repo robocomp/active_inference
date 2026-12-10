@@ -6,8 +6,9 @@
  * mistake here does not crash anything — it quietly makes the robot plan around the wrong uncertainty. That
  * is the worst kind of bug to leave duplicated, and it was duplicated five times.
  *
- * ★THE LAYOUT IS PROTOCOL, NOT PREFERENCE. 6×6 row-major over [x, y, z, rx, ry, rz], 36 floats, diagonal
- * only (cross-terms unmodelled). The consumer side indexes it by hand — the controller once read yaw from
+ * ★THE LAYOUT IS PROTOCOL, NOT PREFERENCE. 6×6 row-major over [x, y, z, rx, ry, rz], 36 floats, symmetric; since CS1
+ * (2026-12-10) the translation block and the translation↔yaw column carry the belief's cross-terms when the agent supplies them
+ * (the pure layout/builder/reader live in rt_covariance_block.h). The consumer side indexes it by hand — the controller once read yaw from
  * cov[14] instead of cov[5*6+5] = cov[35], i.e. it was reading the z↔pitch cross-term and calling it
  * heading uncertainty. Writing the block in ONE place is what stops the producer half of that class of bug.
  *
@@ -38,44 +39,9 @@
 
 #include <dsr/api/dsr_api.h>
 
+#include "rt_covariance_block.h"
+
 namespace rc::rtcov {
-
-inline constexpr int   kBlockSize = 36;      // 6×6 row-major, matches RT_COVARIANCE_BLOCK_SIZE in cortex
-// Roll/pitch of an object standing on the floor: pinned by the geometry, σ ≈ 1.3°. See the header note.
-inline constexpr float kFlatRollPitchVar = 5e-4f;
-
-// The six diagonal variances, in the order the block expects. Units: m² for x/y/z, rad² for roll/pitch/yaw.
-struct Se3Var
-{
-    float x = 0.0f, y = 0.0f, z = 0.0f;
-    float roll = kFlatRollPitchVar, pitch = kFlatRollPitchVar, yaw = 0.0f;
-
-    // ★OPTIONAL FULL TRANSLATION BLOCK, cross-terms included. A belief's position covariance is NOT
-    // diagonal: an object seen down a long sightline is far more uncertain ALONG the ray than across it,
-    // and that correlation is precisely what a planner needs in order to inflate in the right direction
-    // instead of inflating a circle. Four agents published the diagonal only and threw the correlation
-    // away; bottle_concept was already publishing the whole 3×3 and would have LOST that had this been
-    // unified downward to the common shape. Union, not intersection — so the block is carried here and
-    // every agent can start supplying one.
-    Eigen::Matrix3f xyz = Eigen::Matrix3f::Zero();
-    bool            has_xyz = false;
-
-    // Build from a full translation covariance (m²). yaw_var is the object's own rotational uncertainty;
-    // roll/pitch default to the floor prior, which is the right claim for anything standing on a surface.
-    static Se3Var from_translation_block(const Eigen::Matrix3f& C, float yaw_var,
-                                         float rp_var = kFlatRollPitchVar)
-    {
-        Se3Var v;
-        v.x = C(0, 0); v.y = C(1, 1); v.z = C(2, 2);
-        v.roll = rp_var; v.pitch = rp_var; v.yaw = yaw_var;
-        v.xyz = C; v.has_xyz = true;
-        return v;
-    }
-
-    // The self-gate reads the TRANSLATION+YAW trace only: roll/pitch are a constant prior here, so folding
-    // them in would add a fixed offset that dilutes the relative change test below.
-    float trace() const { return x + y + z + yaw; }
-};
 
 // Write the covariance onto the parent→object RT edge, self-gated. Returns true if it wrote.
 //
@@ -100,20 +66,7 @@ inline bool publish(DSR::DSRGraph& G, std::uint64_t parent_id, std::uint64_t nod
     if (not edge.has_value())
         return false;   // no RT edge yet ⇒ nothing to annotate; the pose write creates it
 
-    std::vector<float> cov(kBlockSize, 0.0f);
-    if (v.has_xyz)                       // full translation block, correlations preserved
-        for (int r = 0; r < 3; ++r)
-            for (int c = 0; c < 3; ++c)
-                cov[r * 6 + c] = v.xyz(r, c);
-    else                                 // diagonal only (cross-terms unmodelled by this agent)
-    {
-        cov[0 * 6 + 0] = v.x;
-        cov[1 * 6 + 1] = v.y;
-        cov[2 * 6 + 2] = v.z;
-    }
-    cov[3 * 6 + 3] = v.roll;
-    cov[4 * 6 + 4] = v.pitch;
-    cov[5 * 6 + 5] = v.yaw;
+    const std::vector<float> cov = block(v);
 
     G.add_or_modify_attrib_local<rt_covariance_att>(edge.value(), cov);
     G.insert_or_assign_edge(edge.value());

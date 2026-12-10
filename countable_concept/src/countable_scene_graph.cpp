@@ -10,6 +10,7 @@
 
 #include "countable_scene_graph.h"
 #include "countable_size_std.h"
+#include "countable_pose_cov.h"
 
 #include "../../common/rt_covariance/rt_covariance.h"   // rc::rtcov::publish (SHARED)
 
@@ -328,40 +329,34 @@ void CountableSceneGraph::write_rt_covariance(std::uint64_t room_id, CountableIn
     if (not inst.ai2_initialized)
         return;   // belief not seeded yet — nothing calibrated to publish
 
-    // The belief carries a full 6×6 Σ over [cx,cy,H,w,h,yaw] — publish it directly. Σ already folds the
-    // per-frame common-mode floor (incl. chain), but across-frame accumulation can tighten cx,cy below it,
-    // so we still ADD the localization/chain term below — the safe direction for the controller's governor.
+    // CS1: the belief carries a full 6×6 Σ over [cx,cy,H,w,h,yaw] — publish IT, on ONE scale, off-diagonals included
+    // (countable_pose_cov.h). Σ already folds the per-frame common-mode floor (incl. chain), but across-frame accumulation can
+    // tighten cx,cy below it, so the localization/chain term is still ADDED below — the safe direction for the controller's governor.
+    // The z the edge carries: floor-anchored the box's mid-height z = H/2 ⇒ var_z = var_H/4; hanging the origin is the underside
+    // z = H − e ⇒ var_z = var_H. The same Σ·scale feeds size_std_m below, so the two never disagree about a scale.
     const auto& S = inst.ai2_belief.covariance();
-    float vx   = scale * S(0, 0);          // cx
-    float vy   = scale * S(1, 1);          // cy
-    // The RT z the edge carries: floor-anchored the box's mid-height z = H/2 ⇒ var_z = var_H/4 (as before); hanging the
-    // origin is the underside z = H − e ⇒ var_z = var_H (∂z/∂H = 1).
-    const bool hangs = rc::countable::VerticalSpan{cfg_.vertical_extent_m}.hangs();
-    float vz   = hangs ? scale * S(2, 2) : scale * 0.25f * S(2, 2);
-    // MARGINAL yaw variance: within-mode Σ(5,5) + discrete-mode entropy p(1−p)(π/2)². A still-ambiguous
-    // near-square bed publishes an honest ~45° (not the overconfident ~1° within-mode width) so the
-    // controller's uncertainty governor + epistemic planner know yaw is unresolved. Collapses as evidence
-    // resolves the mode. See COUNTABLE.md.
-    float vyaw = scale * inst.ai2_belief.yaw_marginal_var();
-    // Localization/chain covariance J·Σ_chain·Jᵀ (computed in the fitter) — the bed's room-frame
-    // position is conditional on the robot pose, so its published uncertainty must include it. Flag on, Σ already does
-    // (the joint's θθ marginal integrates e), so the belief adds nothing (published_chain_var).
+    const Eigen::Matrix<float, 6, 6> Ss = rc::scaled_covariance(S, scale);
+    const rc::countable::VerticalSpan span{cfg_.vertical_extent_m};
+    // MARGINAL yaw variance: within-mode Σ(5,5) + discrete-mode entropy p(1−p)(π/2)². A still-ambiguous near-square bed publishes an
+    // honest ~45° (not the overconfident ~1° within-mode width) so the controller's uncertainty governor + epistemic planner know yaw
+    // is unresolved. Collapses as evidence resolves the mode. See COUNTABLE.md.
+    const float vyaw = scale * inst.ai2_belief.yaw_marginal_var();
+    // Localization/chain covariance J·Σ_chain·Jᵀ (computed in the fitter) — the bed's room-frame position is conditional on the robot
+    // pose, so its published uncertainty must include it. Flag on, Σ already does (the joint's θθ marginal integrates e), so the
+    // belief adds nothing (published_chain_var).
     const Eigen::Vector2f chain_var = inst.ai2_belief.published_chain_var(inst.chain_cov_xx, inst.chain_cov_yy);
-    vx += chain_var.x();
-    vy += chain_var.y();
 
-    // Everything from here — the self-gate, the 6×6 block layout, the edge write, the trace bookkeeping
-    // and the readout — is the SHARED publisher (common/rt_covariance/rt_covariance.h). What stays above is
-    // the only part that is genuinely this object's: the mapping from its own DOF to the six variances.
-    const rc::rtcov::Se3Var v{vx, vy, vz, rc::rtcov::kFlatRollPitchVar, rc::rtcov::kFlatRollPitchVar, vyaw};
+    // Everything from here — the self-gate, the edge write, the trace bookkeeping and the readout — is the SHARED publisher
+    // (common/rt_covariance/rt_covariance.h). What stays above is the only part that is genuinely this object's: the mapping from
+    // its own DOF to the pose block (countable_pose_cov.h, pure and tested).
+    const rc::rtcov::Se3Var v = rc::published_pose_cov(Ss, vyaw, chain_var, span);
     const bool cov_published = rc::rtcov::publish(*G_, room_id, inst.node_id, v, inst.last_pub_cov_trace, force, inst.node_name);
 
     // size_std_m rides the SAME gate (S1 fix round 1): the σ of the extents is the posterior at the LAST COVARIANCE PUBLISH, so it
     // is republished whenever rt_covariance is (the trace gate in rtcov::publish — no new threshold), and once on the first call
     // after the belief is seeded even when the geometry has settled. It is NOT tied to the extents' dead-band: Σ keeps shrinking
     // while the extents sit inside 3 mm, and a σ frozen at its last-geometry-change value would be the largest one it ever had.
-    if (const auto sd = rc::size_std_to_publish(cov_published, inst.size_std_published, S,
-                                                rc::countable::VerticalSpan{cfg_.vertical_extent_m}); sd.has_value())
+    if (const auto sd = rc::size_std_to_publish(cov_published, inst.size_std_published, Ss, span); sd.has_value())
         if (auto node = G_->get_node(inst.node_id); node.has_value())
         {
             G_->add_or_modify_attrib_local<size_std_m_att>(node.value(), *sd);

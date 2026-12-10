@@ -51,6 +51,30 @@ struct CountableProposal
     }
 };
 
+// ★CS1: the obstacles an agent hands the shared standpoint oracle, split by what their producers believe — the SAME split the
+// controller makes (controller_obstacle_tracker.cpp: p unstated or 1 ⇒ the hard polygon, else an ObjectObstacle priced −log(1 − p) with
+// the footprint's pose covariance). `hard` are polygons for Oracle::set_world's `obstacles`, `soft` its `objects`.
+struct OracleObstacles
+{
+    std::vector<std::vector<Eigen::Vector2f>> hard;
+    std::vector<rc::ObjectObstacle>           soft;
+};
+inline OracleObstacles oracle_obstacles(std::span<const Obstacle> obstacles)
+{
+    OracleObstacles out;
+    out.hard.reserve(obstacles.size());
+    for (const auto& o : obstacles)
+    {
+        auto poly = rc::standpoint::box_polygon(o.cx, o.cy, o.w, o.h, o.yaw);
+        if (not o.soft()) { out.hard.push_back(std::move(poly)); continue; }
+        out.soft.push_back(rc::ObjectObstacle{.polygon = std::move(poly),
+                                              .risk_nats = rc::object_existence_nats(o.p_exists),
+                                              .live_hits = {},
+                                              .pos_cov = o.pos_cov()});
+    }
+    return out;
+}
+
 struct CountableInputs
 {
     Sensor                            sensor;
@@ -188,7 +212,8 @@ CountableResult plan_countable(const Target& t, const CountableInputs& in, RawGa
         p_face[static_cast<std::size_t>(face)] = p;
         return raw * p;
     };
-    r.plan = plan_faces(t, in.sensor, in.robot_radius_m, in.obstacles, reachable_gain, in.room_polygon, existence_extra);
+    r.plan = plan_faces(t, in.sensor, in.robot_radius_m, in.obstacles, reachable_gain, in.room_polygon, existence_extra,
+                       /*soft_stand=*/in.stand == nullptr);
     // ★EVERY STANDPOINT BLOCKED ⇒ propose the BELIEF's best face (at gain 0), not whichever usable face the zero-gain tie happened to pick:
     // plan_faces ranks the p-scaled gains, which are all 0, so re-plan once on the unscaled gains. The step then publishes gain 0.
     if (r.plan.valid and r.plan.any_usable and p_face[static_cast<std::size_t>(r.plan.best_face)] == 0.0f)
@@ -200,7 +225,8 @@ CountableResult plan_countable(const Target& t, const CountableInputs& in, RawGa
             return raw;
         };
         scale_by_stand = false;
-        r.plan = plan_faces(t, in.sensor, in.robot_radius_m, in.obstacles, belief_gain, in.room_polygon, existence_extra);
+        r.plan = plan_faces(t, in.sensor, in.robot_radius_m, in.obstacles, belief_gain, in.room_polygon, existence_extra,
+                           /*soft_stand=*/in.stand == nullptr);
     }
     // "as supplied by the belief": the promise/delivery log compares THIS with what a look delivered. When no face is usable the
     // plan's hint (best_face/pos/standoff) was derived from the scaled gains and the caller refuses; leave it self-consistent.
