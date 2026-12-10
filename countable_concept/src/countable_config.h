@@ -297,11 +297,9 @@ struct CountableConfig
     // A frame is an INLIER (innovation ν ~ N(0, P̄ + R)) or an OUTLIER (ν ~ N(0, κ(P̄ + R)): a corrupted mask cloud, a one-sided
     // LiDAR run-away). The posterior inlier weight tempers the frame's likelihood (rc::fe::inlier_weight, countable_frame_fe.h). Model
     // parameters, not a bound: π_o is how often a frame is that wrong, κ how much wronger than its own noise.
-    float frame_outlier_rate      = 0.02f;   // π_o: prior probability that a frame is an outlier
-    float frame_outlier_inflation = 100.0f;  // κ: an outlier frame's innovation variance, in multiples of its inlier S
+    float frame_outlier_rate      = 0.0f;   // π_o, DERIVED (no key): clutter/(clutter + mean P_D) of the class's detection table (or the generic Jeffreys prior) = the share of masks that are false associations
     // "STABLE" needs information, not only stillness: ½log|Σ₀| − ½log|P| (nats) the posterior must have gained over the class prior.
     // ⚠ the verdict is a threshold by nature (state_eps, K_stable already are); this one says "measured at all".
-    float stable_min_info_nats    = 1.0f;
 
     // ── Coverage / traction (EXISTENCE_BELIEF_PLAN.md) ────────────────────────────────────────────
     // Grow-only pull from on-plane mask points the mixture ceded to clutter, so a model under-covering a

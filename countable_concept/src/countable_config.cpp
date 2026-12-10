@@ -568,12 +568,16 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "LiDAR ray count for FULL weight; fewer → proportionally down-weighted");
     out.lidar_coverage_ang_power = getf("Model.LidarCoverageAngPower", 1.0f,
             "Angular-coverage weighting: precision ×= (1−R)^p, R = mean-resultant length of return bearings about the centre. p=0 disables (flat), p=1 = pure…");
-    out.frame_outlier_rate    = getf("Model.FrameOutlierRate", 0.02f,
-            "GF1: prior probability that a frame's innovation is an outlier (replaced the MaxStepM step guard)");
-    out.frame_outlier_inflation = getf("Model.FrameOutlierInflation", 100.0f,
-            "GF1: an outlier frame's innovation variance in multiples of its inlier P̄+R");
-    out.stable_min_info_nats  = getf("Model.StableMinInfoNats", 1.0f,
-            "GF1: nats of information (½log|Σ₀| − ½log|P|) the posterior must hold before 'STABLE' can be declared");
+    {   // GF1: π_o is not a knob. A frame is an outlier when its mask is a false association; the detection table (or its generic
+        // Jeffreys prior) measures how often: clutter false masks per frame against P_D·(true masks). σ_o, the outlier's spread, is the
+        // association gate's metric radius (tracker_gate_fallback_m) — read where it is used.
+        std::string why; bool generic = false;
+        auto t = rc::capture::detection_table_or_generic(out.mask_pd_table_path, out.concept_class, &generic, &why);
+        if (not t) t = rc::capture::generic_detection_table();
+        float pd = 0.0f; for (const float x : t->pd) pd += x;
+        pd = t->pd.empty() ? 0.5f : pd / static_cast<float>(t->pd.size());
+        out.frame_outlier_rate = t->clutter_rate / std::max(1e-6f, t->clutter_rate + pd);
+    }
     out.coverage_precision    = getf("Model.CoveragePrecision", 0.0f,
             "Grow-only pull from on-plane mask points the mixture ceded to clutter, so a model under-covering a large mask grows to explain it (fixes…");
     out.coverage_robust_c_m   = getf("Model.CoverageRobustCM", 0.15f,

@@ -227,7 +227,7 @@ AI2MotionRefMps = 0.60       # motion magnitude (m/s) at which a fully-periphera
 # GF1 (2026-12-10): no be-still gate, no truncation gate, no step guard (AI2Still*, AI2MovingUpdateCenterRadius, AI2TruncGateFrac,
 # MaxStepM are retired keys, refused if set). Ego-motion enters as the MotionCm variance in the update; Model.BB2ContinuousUpdate chooses
 # the motion model (default false = BASE's tuned gains; true = the measured timing model). The per-frame innovation likelihood is
-# Model.FrameOutlierRate / FrameOutlierInflation (code defaults 0.02 / 100); "STABLE" needs Model.StableMinInfoNats (default 1).
+# The frame outlier mixture has no keys: its rate is the detection table's false-mask share clutter/(clutter+P_D), its spread the association gate (Tracker.GateFallbackM); "STABLE" needs the posterior to have gained information (sign only).
 
 # ── YOLO-INDEPENDENT LiDAR first-hit range channel (common/ai_belief/lidar_ray_factor.h) ──────────────────
 # Second, sensor-INDEPENDENT evidence: lidar3D returns on the table's LEGS + RIM pin the extent/centre in

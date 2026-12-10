@@ -68,7 +68,7 @@ inline constexpr std::string_view kEg1Verify =
     "the verification floor was removed (EG1); a look's existence value is I(E;Y) from P(exists) and the face's P(detect)";
 inline constexpr std::string_view kGf1Gate =
     "the hard gate was replaced by a model term (GF1): ego-motion is the interaction-matrix variance in the update (no be-still gate), a "
-    "border-clipped mask censors the observed top (no truncation gate), the per-frame innovation likelihood (Model.FrameOutlier*) replaced the step guard";
+    "border-clipped mask censors the observed top (no truncation gate), the per-frame innovation likelihood (rate = the detection table, spread = the association gate) replaced the step guard";
 inline constexpr std::array<std::pair<std::string_view, std::string_view>, 12> kRetiredKeys{{
     {"Model.AI2WallParallelPrecision", "the wall-parallel yaw term was removed (WD3); yaw relative to the room is Model.RoomAxisStdDeg"},
     {"Model.AI2MotionConfirmOnly", kBb2Gate},

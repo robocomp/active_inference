@@ -1596,7 +1596,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     // That was an outlier test with a fixed bound in metres, blind to how much the frame was allowed to move this belief. The model
     // term: the update's step s = x* − x̄ is distributed under the frame's own noise as ν ~ N(0, S), S = P̄ + R, so its chi-square is
     // d² = sᵀ(P̄ − P)⁻¹s on the DOFs the frame measured (rc::fe::step_innovation: P̄ the engine's predicted covariance, P the
-    // posterior — nothing else is needed). The frame is an inlier (ν ~ N(0, S)) or an outlier (N(0, κS), rate π_o): its posterior
+    // posterior — nothing else is needed). The frame is an inlier (ν ~ N(0, S)) or an outlier (N(0, S + σ_o²), rate π_o; σ_o the association gate's metric radius, π_o the detection table's false-mask share): its posterior
     // inlier weight w tempers the frame's likelihood (look_weight / lidar_look_weight, the FX1/FX2 powers) and the update is run
     // again from the saved belief. A gross outlier (d² ≫ k) has w → 0 and is ignored; a frame that fits its own S has w ≈ 1; a real
     // slow move is a sequence of small innovations (each w ≈ 1) and is followed. A non-finite state is a numerical failure, not a
@@ -1625,7 +1625,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
             return false;
         }
         const rc::fe::TemperOut tw = rc::fe::weigh_frame(
-            inst.ai2_belief, pre_belief, frame, first_update, cfg_.frame_outlier_rate, cfg_.frame_outlier_inflation,
+            inst.ai2_belief, pre_belief, frame, first_update, cfg_.frame_outlier_rate, cfg_.tracker_gate_fallback_m,
             [&](const CountableFrame& tempered)
             {
                 if (inst.replay) { inst.replay->restore(); inst.replay->update(inst.processed_cycles, gated, tempered); }

@@ -998,13 +998,14 @@ void SpecificWorker::step_convergence(rc::CountableInstance& inst,
     inst.has_prev_conv_state = true;
 
     // GF1: "STABLE" needs INFORMATION, not only stillness. A belief nothing has measured does not move either (hood_30 was STABLE
-    // with F = 0 and zero measured updates). ½log|Σ₀| − ½log|P| is what the posterior holds over the class prior; below
-    // Model.StableMinInfoNats the state delta is reported as unsettled, so the counter does not run.
+    // with F = 0 and zero measured updates). ½log|Σ₀| − ½log|P| is what the posterior holds over the class prior. The test is its SIGN
+    // (any measurement at all has tightened the posterior), not a magnitude: STABLE is read by the graph's convergence consumers,
+    // and how many nats suffice is their decision, which the state-delta counter (state_eps, K_stable) already carries.
     const Eigen::Matrix<float, 6, 1> prior_var = inst.ai2_belief.prior_cov_diag();
     double half_logdet_prior = 0.0;
     for (int i = 0; i < 6; ++i) half_logdet_prior += 0.5 * std::log(std::max(1e-30f, prior_var(i)));
     const double info_nats = rc::fe::information_gained_nats(half_logdet_prior, inst.ai2_belief.half_logdet_posterior());
-    const bool informed = std::isfinite(info_nats) and info_nats >= static_cast<double>(cfg_.stable_min_info_nats);
+    const bool informed = std::isfinite(info_nats) and info_nats > 0.0;
 
     // The convergence RULE (counter, verdict, graph writes) is shared — common/obj/convergence.h. What stays
     // here is the one per-object part: which DOFs enter state_delta, above.

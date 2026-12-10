@@ -35,12 +35,14 @@ struct Innovation
 {
     double d2 = 0.0;   // νᵀS⁻¹ν, the chi-square of the frame's innovation
     int    k  = 0;     // its degrees of freedom: the rank of P̄ − P (the DOFs this frame measured)
+    double d2_out = 0.0;            // the same chi-square under the OUTLIER component's covariance (S + σ_o² on the metre DOFs)
+    double half_logdet_ratio = 0.0; // ½ log(|S_outlier| / |S|) on those DOFs (nats)
 };
 
 // d² = sᵀ (P̄ − P)⁻¹ s on the range of P̄ − P. A numerical tolerance (eps · dim · the largest eigenvalue, the usual rank cut of a
 // symmetric eigen-solve) decides which eigenvalues are zero — roundoff, not a model threshold. NaN input ⇒ {0, 0}: no evidence.
 inline Innovation step_innovation(const Eigen::Matrix<float, 6, 6>& P_pred, const Eigen::Matrix<float, 6, 6>& P_post,
-                                  const Eigen::Matrix<float, 6, 1>& step)
+                                  const Eigen::Matrix<float, 6, 1>& step, double outlier_spread_m = 0.0)
 {
     Eigen::Matrix<double, 6, 6> D = (P_pred - P_post).cast<double>();
     D = 0.5 * (D + D.transpose());
@@ -58,18 +60,24 @@ inline Innovation step_innovation(const Eigen::Matrix<float, 6, 6>& P_pred, cons
         if (lam <= tol) continue;
         const double c = es.eigenvectors().col(i).dot(s);
         out.d2 += c * c / lam;
+        // the outlier component: a frame whose mask belongs to something else displaces the metre DOFs (cx,cy,H,w,h; not yaw) by
+        // up to σ_o, the association gate's radius. In this eigen-direction that adds a_i = σ_o² · (the metre share of the vector)
+        const Eigen::Matrix<double, 6, 1> v = es.eigenvectors().col(i);
+        const double a = outlier_spread_m * outlier_spread_m * (v.head<5>().squaredNorm());
+        out.d2_out += c * c / (lam + a);
+        out.half_logdet_ratio += 0.5 * std::log((lam + a) / lam);
         ++out.k;
     }
     return out;
 }
 
-// Posterior weight of "this frame's innovation is an inlier", π_o the prior outlier rate, κ the outlier's noise inflation.
-inline double inlier_weight(const Innovation& in, double outlier_rate, double inflation)
+// Posterior weight of "this frame's innovation is an inlier", π_o the prior outlier rate (the detector's false-association share).
+// The outlier component is N(0, S + σ_o²) (Innovation::d2_out, half_logdet_ratio); σ_o = 0 ⇒ no outlier component ⇒ weight 1.
+inline double inlier_weight(const Innovation& in, double outlier_rate)
 {
-    if (in.k == 0 or not (outlier_rate > 0.0) or not (inflation > 1.0)) return 1.0;
+    if (in.k == 0 or not (outlier_rate > 0.0) or not (in.half_logdet_ratio > 0.0)) return 1.0;
     const double pi_o = std::min(outlier_rate, 1.0 - 1e-12);
-    const double log_odds_out = std::log(pi_o / (1.0 - pi_o)) - 0.5 * in.k * std::log(inflation)
-                              + 0.5 * in.d2 * (1.0 - 1.0 / inflation);
+    const double log_odds_out = std::log(pi_o / (1.0 - pi_o)) - in.half_logdet_ratio + 0.5 * (in.d2 - in.d2_out);
     // logistic, evaluated on the side that cannot overflow
     return log_odds_out > 0.0 ? 1.0 / (1.0 + std::exp(log_odds_out)) : 1.0 - 1.0 / (1.0 + std::exp(-log_odds_out));
 }
@@ -83,14 +91,14 @@ inline constexpr double kRetemper = 0.99;
 struct TemperOut { Innovation in; double w = 1.0; bool retempered = false; };
 template <class Belief, class Frame, class Rerun>
 TemperOut weigh_frame(const Belief& belief, const Belief& pre, const Frame& frame, bool first_update, double outlier_rate,
-                      double inflation, Rerun&& rerun)
+                      double outlier_spread_m, Rerun&& rerun)
 {
     TemperOut out;
     if (first_update) return out;
     Eigen::Matrix<float, 6, 1> step = belief.state().vec() - pre.state().vec();
     step(5) = std::remainder(step(5), 2.0f * static_cast<float>(M_PI));   // yaw is an angle
-    out.in = step_innovation(belief.dbg_Pbar_tt(), belief.covariance(), step);
-    out.w = inlier_weight(out.in, outlier_rate, inflation);
+    out.in = step_innovation(belief.dbg_Pbar_tt(), belief.covariance(), step, outlier_spread_m);
+    out.w = inlier_weight(out.in, outlier_rate);
     // THREE hypotheses, not two: the engine's own spike-and-slab already asked whether the object MOVED (P(moved | data), its
     // jump evidence at this very update). A frame a real move explains is not an outlier: P(outlier) = P(outlier | stayed)·(1 − P(moved)).
     // Without it a persistent move, whose lag grows frame by frame, would be weighed to zero for ever.

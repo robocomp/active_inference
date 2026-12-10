@@ -110,7 +110,7 @@ table classes that run as its manifests). The Fable engine review (`docs/superpo
 | **step guard** (`MaxStepM`, restore if the state moved > 1 m) | the per-frame innovation likelihood (`rc::fe::weigh_frame`, `countable_frame_fe.h`): d² = sᵀ(P̄ − P)⁻¹s, the chi-square of the update's step under P̄ + R, feeds an inlier/outlier mixture (`Model.FrameOutlierRate` π_o = 0.02, `Model.FrameOutlierInflation` κ = 100); the posterior inlier weight tempers the frame (`look_weight`, `lidar_look_weight`) and the update is run again. Only a non-finite state is still restored. The first measured update is not weighed (its move is the class prior correcting the seed). |
 
 The six keys are retired (a config that sets one is refused). **"STABLE"** (`model_stable`) additionally requires information:
-½log|Σ₀| − ½log|P| ≥ `Model.StableMinInfoNats` (1 nat) — hood_30 had been "STABLE (F=0.0000)" with zero measured updates.
+½log|Σ₀| − ½log|P| ≥ `the sign of the information gained` (1 nat) — hood_30 had been "STABLE (F=0.0000)" with zero measured updates.
 
 Which agents this reaches: the countable binary (`countable_concept`, with `bed`, `nightstand`, `toilet`, and the `chair`, `refrigerator`,
 `hood`, `table` classes of their `etc/countable.toml`). NOT reached: the legacy per-agent binaries `chair_concept`, `table_concept`,
