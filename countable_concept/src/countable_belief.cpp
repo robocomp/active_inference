@@ -1821,8 +1821,64 @@ void CountableBelief::update_size_likelihood(const CountableFrame& frame)
     using Vec3d = Eigen::Vector3d;
     using Mat6d = Eigen::Matrix<double, 6, 6>;
     using Vec6d = Eigen::Matrix<double, 6, 1>;
-    const CountableBeliefState s = state_;
     const float sig2 = sigma2();
+
+    // ★CM1 (tour6: a "bed" on an armchair, a "chair" on a sofa). WHERE the summary is linearised. It is a Laplace approximation of
+    // p(cloud | H, w, h), so it belongs at the DATA's mode; the posterior is the data's mode only when the class size prior agrees with
+    // the cloud. When it does not, the [box, clutter] mixture is multimodal in the size and the posterior sits in the wrong basin: a bed
+    // box around an armchair has the armchair's side faces 0.45 m INSIDE it, the mixture hands those points to clutter, and the frame's
+    // information on (w, h) is exactly 0 (a 30-frame armchair read as a bed kept P(bed) 0.97 on the height alone,
+    // tests/class_mixup_test.cpp). The data had said "0.85 m" all along; the summary asked at the wrong place.
+    // So the linearisation point is the better of two, by the data-only energy (the same mixture, at the same per-point R):
+    //   · the posterior (as before), and
+    //   · the cloud's own box: the posterior's yaw and H, the footprint centre and extents the cloud spans along the body axes
+    //     (q0.03..q0.97 of the points in the body's vertical band, the robust_z_extent quantiles).
+    // A cloud the posterior explains as well as its own box (a real member; a partial view whose unseen extent no point bounds) keeps
+    // the posterior: the cloud box loses its ties (its 3 % tails lie just outside it), so the summary moves only when the posterior
+    // leaves points unexplained. ⚠ MODE SELECTION (flagged): the Laplace is taken about the better of two candidate modes, not a mixture
+    // of both. An extent no point bounds (one face seen) stays silent, which is the physics of points: only free space or the mask
+    // silhouette would bound it from above, and neither is in this summary.
+    const CountableBeliefState s = [&]
+    {
+        const CountableBeliefState post = state_;
+        const float c = std::cos(post.yaw), sn = std::sin(post.yaw);
+        const float z_lo = params_.span().z0(post.H), z_hi = post.H + params_.depth_obs_band_m;
+        std::vector<float> lx, ly;
+        lx.reserve(frame.points.size()); ly.reserve(frame.points.size());
+        for (const auto& q : frame.points)
+        {
+            if (q.z() < z_lo or q.z() > z_hi) continue;
+            lx.push_back( q.x() * c + q.y() * sn);   // body axes (rotate by −yaw) about the room origin
+            ly.push_back(-q.x() * sn + q.y() * c);
+        }
+        if (lx.size() < 12) return post;   // too few points for two quantiles (the sparse rule of candidate_plausibility)
+        const auto span = [](std::vector<float>& v)
+        {
+            std::ranges::sort(v);
+            const auto q = [&](double t) { return v[std::size_t(std::lround(t * double(v.size() - 1)))]; };
+            return std::pair<float, float>{q(0.03), q(0.97)};
+        };
+        const auto [x0, x1] = span(lx);
+        const auto [y0, y1] = span(ly);
+        CountableBeliefState own = post;
+        own.w = x1 - x0; own.h = y1 - y0;
+        if (not (own.w > 0.0f and own.h > 0.0f)) return post;
+        const float mx = 0.5f * (x0 + x1), my = 0.5f * (y0 + y1);   // back to the room frame (rotate by +yaw)
+        own.cx = mx * c - my * sn;
+        own.cy = mx * sn + my * c;
+        const auto energy = [&](const CountableBeliefState& t)
+        {
+            double e = 0.0;
+            std::array<float, 3> u{};
+            for (std::size_t i = 0; i < frame.points.size(); ++i)
+            {
+                const float R = (i < frame.R.size() and frame.R[i] > 0.0f) ? frame.R[i] : sig2;
+                e -= std::log(std::max(1e-300, double(mixture_unnormalized(frame.points[i], t, R, u))));
+            }
+            return e;
+        };
+        return energy(own) < energy(post) ? own : post;
+    }();
 
     // DOUBLE throughout: the raw size information is ~4e5 and the Schur remainder along an unobserved depth ~0.2, so float
     // cancellation would invent 5-14 information units per frame (and an indefinite J). Only the stored summary is float.
