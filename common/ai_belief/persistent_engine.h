@@ -988,6 +988,7 @@ public:
         ensure_joint(m.covariance());
         const double H_before = half_logdet_theta(P_);                     // G5: the published Σθ this update starts from
         last_delivered_nats_ = std::numeric_limits<double>::quiet_NaN();   // NaN until an update measures
+        last_log_evidence_ = 0.0;                                          // OF1 per-support engines: a predict-only update has no data
 
         predict(m, fl.q_scale);                                            // step 1, θ (ET1: over the elapsed interval)
         // FX1: the camera channel's tempering for this update only (accumulate_channels / data_energy read it); restored on exit
@@ -1500,6 +1501,27 @@ public:
             eta_data += Lambda_data * wrapped(x_hat - x_bar);
         }
         P_ = pu::joint_cov<N, K, NP>(P_bar, chans_info(), theta_only);
+        // OF1 per-support engines (spec 2026-12-10-of1-per-support-engines.md): this update's Laplace evidence, the predictive
+        // log p(y_t | y_<t) of the model this engine IS, read for the posterior over models (a resting body's support hypotheses):
+        //     log p(y_t | y_<t) ≈ −J(x̂) − ½ log det(𝟙 + P̄ W),
+        // J the energy the GN accepted against at the point it reached (data energy + ½ (x̂ − x̄)ᵀ P̄⁻¹ (x̂ − x̄)), P̄ the predicted prior
+        // (at a first update the class prior, so the term is the prior predictive), W the information the posterior keeps (the
+        // channels chans_info() and the θ-only one, at the final linearisation). det(𝟙 + P̄W) = det(𝟙 + P̄^½ W P̄^½) is the form that
+        // stays defined when P̄ is singular (a latent held at exactly 0). Up to the data's normalisers, which are the same for every
+        // model fed the same frame. READ-ONLY: nothing below reads it, every posterior and golden is unchanged.
+        {
+            MatJd Wi; VecXd gi;
+            pu::detail::information<N, K, NP>(chans_info(), theta_only, Wi, gi);
+            const MatJd A = MatJd::Identity() + P_bar * Wi;
+            const Eigen::PartialPivLU<MatJd> lu(A);
+            double half_ld = 0.0;
+            for (int i = 0; i < N + K; ++i) half_ld += 0.5 * std::log(std::abs(lu.matrixLU()(i, i)));
+            last_log_evidence_ = -J_cur - half_ld;   // NaN if the solve or the energy was not finite: the reader's guard
+            // where J's camera points were scored (θ + B_cam b at x̂) and at what tempering: a model that corrects the evidence's
+            // point term (a resting body's common-mode base, CountableBelief) re-scores the same points there
+            last_evidence_scam_ = (theta_post + B_cam * (consistent ? b_post : b_)).template cast<float>();
+            last_evidence_cam_w_ = cam_w_;
+        }
         // TB1 round 1 (review I2): a class prior that is NOT Gaussian enters the first update as its Gauss-Newton information (the curvature
         // of the mode the solver reached). That is right for the steps, wrong for the covariance: it drops the other modes' spread, so an
         // ambiguous first view would leave one type's narrow σ for ever (the prior never re-enters). The model may return, at the posterior
@@ -1955,6 +1977,11 @@ public:
     // The θ-marginal entropy drop ½ log det Σθ_before − ½ log det Σθ_after of the last update(): what it delivered, the same
     // quantity predicted_gain promises. NaN when the last update measured nothing (predict-only).
     double last_delivered_nats() const { return last_delivered_nats_; }
+    // OF1 per-support engines: the last update's Laplace log evidence log p(y_t | y_<t) (see update); 0 after a predict-only update.
+    double last_log_evidence() const { return last_log_evidence_; }
+    // the camera-channel state J's points were scored at in that evidence (θ + B_cam b at x̂), and the camera tempering they carried
+    const VecNf& last_evidence_camera_state() const { return last_evidence_scam_; }
+    float last_evidence_camera_weight() const { return last_evidence_cam_w_; }
 
     // ── Diagnostics of the last update ───────────────────────────────────────────────────────────────────────────────
     const std::vector<VecNf>&           dbg_iterates()  const { return dbg_iterates_; }   // ACCEPTED θ iterates
@@ -2417,6 +2444,9 @@ private:
     int    last_gap_rays_ = 0;
     // G5: the last update's delivery, and where the next hypothetical look starts from
     double last_delivered_nats_ = std::numeric_limits<double>::quiet_NaN();
+    double last_log_evidence_ = 0.0;
+    VecNf last_evidence_scam_ = VecNf::Zero();
+    float last_evidence_cam_w_ = 1.0f;
     std::optional<Eigen::Vector2f> last_cam_xy_;      // the camera's position at the last camera update
     std::optional<Eigen::Vector2f> last_robot_xy_;    // the robot's position at the last measured update
     std::size_t last_cam_n_ = 0;                      // that camera update's point count

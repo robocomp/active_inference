@@ -760,7 +760,8 @@ set_tests_properties(of1_belief_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 # OF1 Task 10: the end-to-end synthetic suite — rendered clouds of the of1_cup fixture driven through the agent's tracker cycle
 # (trk::run_cycle) and the fitter's staging + update, graph-free: on the table (50-seed NEES), on the floor in the open and under the
 # table, the table top republished, the cup moved table → floor (switch latency predicted vs measured, one track), a tray on the
-# table, the overhang. Run: LANG=es_ES.UTF-8 ./of1_end_to_end_test
+# table, the overhang; a 50/50 prior, the bank {B} vs the single engine at B, a recalled posterior (per-support engines).
+# Run: LANG=es_ES.UTF-8 ./of1_end_to_end_test
 add_executable(of1_end_to_end_test of1_end_to_end_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
                $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
 target_include_directories(of1_end_to_end_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
@@ -770,9 +771,11 @@ target_compile_options(of1_end_to_end_test PRIVATE -O2)
 target_link_libraries(of1_end_to_end_test PRIVATE Eigen3::Eigen)
 add_test(NAME of1_end_to_end_test COMMAND of1_end_to_end_test)
 set_tests_properties(of1_end_to_end_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
-# KNOWN FAILURE (WILL_FAIL): the cup under the table (H +24.6σ) — the short-height hinge's one entry is at the first update, staged at the
-# table's prior-only base (header + result note). The 50-seed NEES left this list with HP1 (12-10: the hinge enters once; NEES 1.026,
-# checked in the everyday test). No bound moved.
+# (3) the cup under the table left the known failures with the per-support engines (12-10: each hypothesis enters its own prior
+# once, at its own base; the floor's engine never saw the table's base). Checked in the everyday test. No bound moved.
+# KNOWN FAILURE (WILL_FAIL) with the per-support engines (12-10; header + result note): (1b) 13/50 seeds whose drawn b_cam moves the
+# whole cloud (bottom included) below the table top go to the floor hypothesis (|b̄ − 0.77| > σ_b, NEES 8.1; the other 49 seeds 0.80);
+# (5) the cup moved table → floor: the support is static over an instance's life, no hypothesis describes the move. No bound moved.
 add_test(NAME of1_end_to_end_test_known_failing COMMAND of1_end_to_end_test --known-failure)
 set_tests_properties(of1_end_to_end_test_known_failing PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WILL_FAIL TRUE LABELS "known_failing")
 

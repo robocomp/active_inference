@@ -579,6 +579,28 @@ struct CountableFrame
 };
 
 class CountableBelief;
+// OF1 per-support engines: a resting body's COMMON-MODE base in the evidence. Given support k the body's base β is ONE unknown,
+// β ~ N(μ_k, σ_k²) (σ_k² = bottom_face_var()), shared by every camera point of every frame — not an independent error per point.
+// Each measured update adds its camera points' energy as a quadratic in β about the base it ran at (b_t):
+//     E_t(β) ≈ E_t(b_t) + g_t (β − b_t) + ½ c_t (β − b_t)²,   g_t = ∂E_t/∂β,   c_t = Σ_i w_i (∂sdf_i/∂β)² / R_i (Gauss-Newton),
+// accumulated here as Q(β) = ½ A β² + B β + C. The base then enters the evidence ONCE, by its exact Gaussian marginal under the
+// support's CURRENT top N(m, v):
+//     log ∫ e^{−Q(β)} N(β; m, v) dβ = −Q(m) + ½ Q'(m)² v / (1 + v A) − ½ log(1 + v A),
+// so a support that republishes its top re-scores the whole history against the new top, and a broad base (the unmodelled surface)
+// pays ½ log(1 + v A) once, not a per-point normaliser on every frame. v = 0 gives −Q(m): the points at the known base.
+struct BaseQuad
+{
+    double A = 0.0, B = 0.0, C = 0.0;
+    BaseQuad& operator+=(const BaseQuad& o) { A += o.A; B += o.B; C += o.C; return *this; }
+    double log_marginal(double m, double v) const
+    {
+        const double q = 0.5 * A * m * m + B * m + C;
+        const double g = A * m + B;
+        const double va = v * A;
+        return -q + 0.5 * g * g * v / (1.0 + va) - 0.5 * std::log1p(va);
+    }
+};
+
 
 // The countable belief as a model of the shared persistent engine (rc::ai::engine::PersistentModel; shared-engine Task 3). A
 // view on one CountableBelief: the engine calls these hooks, which read (and, for the state and its covariance mirror, write)
@@ -730,6 +752,10 @@ public:
     const Eigen::Matrix<float, 6, 6>&  covariance() const { return Sigma_; }
     const CountableBeliefParams&    params()     const { return params_; }
     void set_state(const CountableBeliefState& s) { state_ = s; }
+    // OF1 per-support engines: the PUBLISHED moments of a resting body's mixture over support hypotheses
+    // (countable_support_engines.h publish): the mean and covariance every reader of state() / covariance() sees. Only ever called
+    // on the published copy, which is never updated itself (the hypotheses' engines are).
+    void set_published_moments(const CountableBeliefState& s, const Eigen::Matrix<float, 6, 6>& S) { state_ = s; Sigma_ = S; }
     // OF1 Task 8: the support mixture's staged base (countable_support_stager.h) — b̄, σ_b² of THIS instance's span. Only a rests_on
     // span reads them; the agent stages them before every update of a rests_on instance and never calls this for any other class.
     void set_support_base(float base_m, float base_var) { params_.support_base_m = base_m; params_.support_base_var = base_var; }
@@ -814,14 +840,21 @@ public:
     // floor-anchored and hanging bodies (bottom_face_var() = 0) run the frame as given, bit for bit as before.
     float update(const CountableFrame& frame)
     {
+        last_point_energy_ = 0.0;
+        last_base_quad_ = {};
         if (params_.bottom_face_var() > 0.0f)
         {
             CountableFrame f = frame;
             add_bottom_face_variance(f);
-            return update_frame(f);
+            const float fe = update_frame(f);
+            if (score_base_ and params_.persistent and not f.points.empty()) score_base(frame, f);
+            return fe;
         }
         return update_frame(frame);
     }
+    // OF1 per-support engines: score this belief's updates for the posterior over support hypotheses (countable_support_engines.h).
+    // Off by default (the agent's single-support instances never pay for it).
+    void set_score_base(bool on) { score_base_ = on; }
     // OF1 Task 7: THE BOTTOM FACE of a resting body is not a known surface: it sits on the support's top, known to σ_b² (the support
     // mixture's moment-matched base), with a contact roughness σ_c². A point's residual depends on the base through the model's SDF,
     // so its variance grows by (∂sdf/∂b)²·(σ_b² + σ_c²) — first-order propagation of the base's uncertainty, at the belief's current
@@ -831,6 +864,11 @@ public:
     // bottom-entry rays — a camera below the support top — are not distinguished here, STATED). R ≤ 0 or missing reads as sigma2(),
     // as the engine reads it. No-op when bottom_face_var() is 0.
     void add_bottom_face_variance(CountableFrame& f) const;
+    // OF1 per-support engines: the last update's camera points re-scored for the evidence (see BaseQuad) — at the engine's
+    // evidence state and camera tempering: their energy at the inflated R the update ran with (`inflated`, taken back out) and, at
+    // the sensor's R (`frame`), its value, β-gradient (central difference on the base at fd_eps) and Gauss-Newton β-curvature at
+    // the current base. The neighbour (foreign-box) mixture is not re-applied: both sides of the swap omit it (STATED).
+    void score_base(const CountableFrame& frame, const CountableFrame& inflated);
     // OF1 Task 7: H's mean and variance from the DATA alone — the likelihood-only (H, w, h) summary (size_likelihood(): the class size
     // prior blocks off every frame, so it holds neither the class's nor the base-shifted height prior), with w and h marginalised out
     // (the H-information's Schur complement). The support mixture's height term reads it, so the base-shifted prior is never counted
@@ -939,6 +977,16 @@ public:
     double predicted_gain(const rc::ai::offer::Standpoint& s, const rc::ai::offer::OfferSensors& cam) const
     { return with_engine([&](const auto& e) { return e.predicted_gain(model_of(e), s, cam); }); }
     double last_delivered_nats() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_delivered_nats(); }); }
+    // OF1 per-support engines: the last update's Laplace log evidence log p(y_t | y_<t) under THIS belief's model
+    // (PersistentEngine::last_log_evidence; 0 after a predict-only update). Persistent path only; the legacy path reports 0.
+    // With the base scored (set_score_base, a resting body), the camera points' energy J charged at the per-point inflated R
+    // (add_bottom_face_variance) is taken back out here and re-entered through last_base_quad() at the sensor's R with β common-mode.
+    double last_log_evidence() const
+    {
+        if (not params_.persistent) return 0.0;
+        return with_engine([](const auto& e) -> double { return e.last_log_evidence(); }) + last_point_energy_;
+    }
+    const BaseQuad& last_base_quad() const { return last_base_quad_; }
 
     // ── Persistent shared errors (params.persistent; spec lidar-measures §7c.1–7c.2) ─────────────────────────────────
     // The update runs on the shared engine (rc::ai::engine::PersistentEngine, common/ai_belief/persistent_engine.h; shared-engine
@@ -1310,6 +1358,11 @@ private:
     CountableBeliefState    state_;
     CountableBeliefParams   params_;
     Eigen::Matrix<float, 6, 6> Sigma_ = Eigen::Matrix<float, 6, 6>::Identity();  // posterior covariance
+    // OF1 per-support engines (see BaseQuad, score_base): scoring on/off, and the last update's tempered inflated-R point energy and
+    // its base quadratic
+    bool score_base_ = false;
+    double last_point_energy_ = 0.0;
+    BaseQuad last_base_quad_;
     Eigen::Matrix<float, 6, 1> prior_mean_ = Eigen::Matrix<float, 6, 1>::Zero(); // transition prior mean
 
     Eigen::Vector2f room_interior_     = Eigen::Vector2f::Zero();   // WF1: not read (see set_room_interior)

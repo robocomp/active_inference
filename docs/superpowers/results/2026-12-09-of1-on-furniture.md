@@ -151,3 +151,30 @@ same rule as the size mixture (TB1). The one-sided form, `HeightPlausibleMin` an
 - engine_golden_test, engine_golden_base_continuity (WILL_FAIL as registered), replay_test, tracker_replay_test, bed_replay_pin
   pass; objects_replay1 (5 dumps × both flag sets) is byte-identical to cacb0aa8. Their fixtures stay above HeightPlausibleMin,
   so the hinge never fired there.
+
+## Addendum 12-10: one engine per support hypothesis (spec 2026-12-10-of1-per-support-engines.md)
+
+Owner's choice (replacing the PS1 prior swap, discarded): a resting body carries one persistent posterior per support hypothesis
+(floor, unmodelled, each support node), each entering its own class prior once at its own base; r_k = π̂_k · p(c | k) · Π_t p(y_t | y_<t, k)
+from the engine's Laplace evidence; the published belief is the mixture's moments on a copy of the MAP engine.
+
+- Found while building it: the per-point bottom-face variance (R + g²σ_b²) is a usable fit but not a likelihood. Without its ½ log R
+  normaliser the unmodelled surface (σ 0.4 m) won every case; with it a republished table top (0.78) lost to the floor in 10 frames
+  (≈ 20 nats/frame of per-point normalisers). The base is one common-mode unknown: the evidence now re-scores the camera points at the
+  sensor's R as a quadratic in β (rc::BaseQuad), marginalised ONCE against each hypothesis's current top.
+- of1_end_to_end_test (everyday) passes: (1a) 50/50 r_table > 0.99; (2) floor; (3) the cup under the table H 0.0938 ± 0.0208 vs 0.085,
+  +0.4σ (was +24.6σ: out of the known failures); (4) republish: published base 0.7800 = Σ r_k · current top_k, ΔH 0.0000; (6) tray
+  r 1.0000, base 0.79; (7) table MAP, σ_b 0.17 (prior-only birth) → 0.03; NEW (9) 50/50 floor/table prior, truth on each: every
+  hypothesis kept exactly its own top on every update, r → 1.000 on the truth; (10) a bank of {table} is the single engine at the
+  table bit for bit; (11) recalled posterior: r_table 0.954 → 0.986 in 10 updates, H −0.1σ.
+- Known failures (of1_end_to_end_test_known_failing, WILL_FAIL): (1b) 13/50 seeds whose drawn b_cam moves the whole cloud, bottom
+  included, below the table top go to the floor (NEES 8.14; the other 49 seeds 0.80) — the model's camera latent moves (cx, cy, H)
+  only; (5) the cup moved table → floor: the support is static over an instance's life, no hypothesis describes the move, r stays on
+  the table, xy stays at 0.449 (true 0.80). One track, one birth. A move / switching model is parked.
+- CPU (of1_end_to_end_test, -O2): a bank of 3 hypotheses ≈ 1.6 ms per update; a bank of one 535 µs vs the plain engine 464 µs (+15 %,
+  the base scoring: three point-energy passes). Cost scales with the candidate count (2 + support nodes in the room).
+- Regression: tbuild ctest 85/87 (the 2 failures are motion_weight_spin/rho0_known_failing, as on main); engine_golden_test,
+  engine_golden_base_continuity, replay_test, tracker_replay_test, bed_replay_pin pass, nothing re-recorded; objects_replay1 (5 dumps,
+  bed_replay_pin's flags) stdout byte-identical to the branch's earlier merged baseline. The engine's evidence is read-only.
+- Parked: Task 9 (per-hypothesis approach offers weighted by r_k; ApproachOption carries no weight yet), a support switching / move
+  model (case 5), the b_cam latent moving the whole solid (1b), per-hypothesis frame staging, replay streams for resting instances.

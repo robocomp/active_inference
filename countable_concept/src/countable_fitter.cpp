@@ -529,22 +529,14 @@ std::span<const rc::countable::support::Candidate> CountableFitter::weighing_can
     return local;
 }
 
-// OF1 Task 8: stage the base of a rests_on instance from the belief as it stands (see the header).
-void CountableFitter::stage_support_base(CountableInstance& inst, bool record)
+// OF1 per-support engines: f on the one belief, or on every support hypothesis of a resting body and the published mixture rebuilt.
+void CountableFitter::each_belief(CountableInstance& inst, const std::function<void(CountableBelief&)>& f)
 {
-    if (not cfg_.support_block.has_value()) return;
-    namespace sup = rc::countable::support;
-    const auto& sb = *cfg_.support_block;
-    std::vector<sup::Candidate> local;
-    sup::RoomArea area;
+    if (inst.support_bank.empty()) { f(inst.ai2_belief); return; }
+    std::vector<rc::countable::support::Candidate> local;
+    rc::countable::support::RoomArea area;
     const auto cands = weighing_candidates(local, area);
-    const auto& s = inst.ai2_belief.state();
-    // The CUMULATIVE beliefs: the centre's mean and covariance, and H's data-only evidence (nullopt before the first frame: the
-    // height term is then 1 and the readout is the prior × footprint one).
-    const sup::Evidence e{Eigen::Vector2f(s.cx, s.cy), inst.ai2_belief.covariance().topLeftCorner<2, 2>(), inst.ai2_belief.height_evidence()};
-    const auto span = sup::stage_support(inst.support_r, cands, sup::class_height(sb), e, area.m2, inst.ai2_belief.params().span());
-    inst.ai2_belief.set_support_base(span.base_m, span.base_var);
-    if (record and inst.replay) inst.replay->support_base(span.base_m, span.base_var);
+    inst.support_r = rc::countable::support::apply(inst.support_bank, cands, area.m2, f, inst.ai2_belief).r;
 }
 
 std::vector<rc::ai::beam::ForeignBox> CountableFitter::neighbours_of(std::uint64_t self_id) const
@@ -812,7 +804,8 @@ void CountableFitter::resolve_front_from_rgb(CountableInstance& inst, float mode
     // evidence_weight = ego-motion reliability (a moving frame's smeared door face barely votes on the discrete
     // orientation); the belief additionally weights by the cue confidence. Adopt-on-argmax is inside the belief.
     if (inst.replay) inst.replay->resolve_front(*cue, mode_evidence_weight);
-    const bool flipped = inst.ai2_belief.resolve_front(*cue, mode_evidence_weight);
+    bool flipped = false;
+    each_belief(inst, [&](CountableBelief& b) { flipped = b.resolve_front(*cue, mode_evidence_weight) or flipped; });
     if (cfg_.front_log and (flipped or should_log(inst)))
         std::print("[{}] FRONT cue bearing={:.3f} conf={:.2f} w={:.2f} → {} | door_mode={} p={:.2f} σyaw={:.2f}deg\n",
                    inst.node_name, cue->bearing_rad, cue->confidence, mode_evidence_weight,
@@ -1420,31 +1413,64 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         CountableBeliefParams p = rc::countable_belief_params(cfg_, have_room_geometry_, beam_config_);
         p.set_span(inst.ai2_belief.params().span());
         inst.ai2_belief = CountableBelief(s0, p);
-        if (cfg_.support_block.has_value())
-        {   // OF1 Task 8: a resting body's base BEFORE its H prior is stated anywhere (Σ₀, the seed's MAP below, the first update's
-            // persistent prior): the PRIOR-ONLY readout at the born centre with the born covariance (no H data exists yet, so the
-            // height term is 1 — the cloud's top is not used twice). The belief is rebuilt on the staged span; floor-anchored and
-            // hanging classes never enter this block.
-            stage_support_base(inst, /*record=*/false);   // the replay stream of this birth opens below, its seed carries the span
-            p.set_span(inst.ai2_belief.params().span());
-            inst.ai2_belief = CountableBelief(s0, p);
-            std::print("[{}] [support] born base b {:.3f} ± {:.3f} m (prior-only readout over {} candidates)\n", inst.node_name,
-                       p.support_base_m, std::sqrt(p.support_base_var), support_cands_.empty() ? 2 : support_cands_.size());
-        }
-        if (p.persistent and not birth_cloud.empty())
-        {   // F1 round 6.2: the seed H from the model the update uses (class-prior MAP ⊕ the top of the points the BOX explains,
-            // box-vs-headboard shares at the born pose), not the p95 of a cloud that holds the headboard (bed: 1.02 vs 0.65).
-            const float H_p95 = s0.H;
-            s0.H = inst.ai2_belief.seed_height(birth_cloud, rc::kZedYoloBoundaryStdM);
-            inst.ai2_belief = CountableBelief(s0, p);
-            std::print("[{}] birth seed H: p95 of the cloud {:.3f} → box-explained top ⊕ class prior {:.3f}\n", inst.node_name, H_p95, s0.H);
-        }
-        if (birth_pos_cov) inst.ai2_belief.set_birth_position_cov(*birth_pos_cov);   // spec 7c.8 rev 3.3.14
         const bool mode_say = not birth_mode_logodds.isZero(0.0f);
-        if (mode_say) inst.ai2_belief.set_birth_mode_logodds(birth_mode_logodds);   // WF1 r1: the wall hypotheses' yaw rivals
+        if (cfg_.support_block.has_value())
+        {   // OF1 per-support engines (countable_support_engines.h, spec 2026-12-10): a resting body is born as ONE persistent belief per
+            // support hypothesis (floor, unmodelled surface, each support node), each on its own support's top — the class recipe below
+            // (seed, seed_height under THAT hypothesis's H prior, the birth covariances) applied per span. Each H prior enters once, at
+            // that hypothesis's own first update. r_k at birth = the prior × the contact term (no evidence yet); ai2_belief is the
+            // published mixture. Floor-anchored and hanging classes never enter this block.
+            namespace sup = rc::countable::support;
+            std::vector<sup::Candidate> local;
+            sup::RoomArea area;
+            const auto cands = weighing_candidates(local, area);
+            const auto make = [&](const rc::countable::VerticalSpan& span)
+            {
+                CountableBeliefParams q = p;
+                q.set_span(span);
+                CountableBeliefState s = s0;
+                CountableBelief b(s, q);
+                if (q.persistent and not birth_cloud.empty())
+                {
+                    s.H = b.seed_height(birth_cloud, rc::kZedYoloBoundaryStdM);
+                    b = CountableBelief(s, q);
+                }
+                if (birth_pos_cov) b.set_birth_position_cov(*birth_pos_cov);
+                if (mode_say) b.set_birth_mode_logodds(birth_mode_logodds);
+                return b;
+            };
+            sup::birth(inst.support_bank, cands, p.span(), make);
+            const auto ro = sup::responsibilities(inst.support_bank, cands, area.m2);
+            sup::publish(inst.support_bank, ro, inst.ai2_belief);
+            inst.support_r = ro.r;
+            for (std::size_t i = 0; i < inst.support_bank.hyps.size(); ++i)
+            {
+                const auto& h = inst.support_bank.hyps[i];
+                std::print("[{}] [support] born hypothesis {} base {:.3f} ± {:.3f} m, seed H {:.3f}, r {:.4f} (prior × contact)\n", inst.node_name,
+                           h.key == sup::kFloorKey ? std::string("floor") : h.key == sup::kUnmodelledKey ? std::string("unmodelled") : std::to_string(h.key),
+                           h.belief.params().support_base_m, std::sqrt(h.belief.params().support_base_var), h.belief.state().H, ro.rd[i]);
+            }
+            s0 = inst.ai2_belief.state();
+        }
+        else
+        {
+            if (p.persistent and not birth_cloud.empty())
+            {   // F1 round 6.2: the seed H from the model the update uses (class-prior MAP ⊕ the top of the points the BOX explains,
+                // box-vs-headboard shares at the born pose), not the p95 of a cloud that holds the headboard (bed: 1.02 vs 0.65).
+                const float H_p95 = s0.H;
+                s0.H = inst.ai2_belief.seed_height(birth_cloud, rc::kZedYoloBoundaryStdM);
+                inst.ai2_belief = CountableBelief(s0, p);
+                std::print("[{}] birth seed H: p95 of the cloud {:.3f} → box-explained top ⊕ class prior {:.3f}\n", inst.node_name, H_p95, s0.H);
+            }
+            if (birth_pos_cov) inst.ai2_belief.set_birth_position_cov(*birth_pos_cov);   // spec 7c.8 rev 3.3.14
+            if (mode_say) inst.ai2_belief.set_birth_mode_logodds(birth_mode_logodds);   // WF1 r1: the wall hypotheses' yaw rivals
+        }
         inst.replay.reset();                                                           // a new birth starts a new stream
         inst.offer_cache.reset();                                                      // a new belief: its update serial restarts
-        if (cfg_.replay_dump and p.persistent)
+        if (cfg_.replay_dump and p.persistent and not inst.support_bank.empty())
+            std::print("[{}] Model.ReplayDump: a resting body runs one belief per support hypothesis; one stream cannot replay them — "
+                       "no dump for this instance (parked, spec 2026-12-10-of1-per-support-engines.md)\n", inst.node_name);
+        if (cfg_.replay_dump and p.persistent and inst.support_bank.empty())
         {
             open_replay(inst, s0, p, birth_pos_cov);
             if (mode_say and inst.replay) inst.replay->mode_prior(birth_mode_logodds);
@@ -1487,7 +1513,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
             if (const float dt = inst.belief_clock.on_stale(scene_); dt > 0.0f)
             {
                 if (inst.replay) inst.replay->inflate(dt, cfg_.ai2_age_nominal_dt_s);
-                inst.ai2_belief.inflate_for_age(dt, cfg_.ai2_age_nominal_dt_s);
+                each_belief(inst, [&](CountableBelief& b) { b.inflate_for_age(dt, cfg_.ai2_age_nominal_dt_s); });
             }
         inst.dbg_gate_fresh = false;   // no mask reached the fit ⇒ the gate verdict below is STALE this cycle
         projection_->compute_projected_roi(inst);
@@ -1671,7 +1697,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         if (have_room_geometry_)
         {
             if (inst.replay) inst.replay->room_interior(room_interior_);
-            inst.ai2_belief.set_room_interior(room_interior_);
+            each_belief(inst, [&](CountableBelief& b) { b.set_room_interior(room_interior_); });
             const auto& bs_now = inst.ai2_belief.state();
             // K2c: a symmetric class has no back face, so its wall is the one nearest its CENTRE (invariant under the c2v group;
             // the back centre moves to another face in another sheet). The staged wall feeds the explain-away component and δ.
@@ -1690,45 +1716,80 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
     // Shared by the admissible (camera + rays) and the LiDAR-only update. Returns true ⇔ the update was accepted.
     const auto update_guarded = [&](const CountableFrame& frame) -> bool
     {
-        // OF1 Task 8: a resting body's base, staged from the beliefs as they stand BEFORE this update reads it (the persistent H prior
-        // enters at the first measured update with the base it means). Staged before the snapshot, so a rejected update restores to
-        // the staged base live exactly as the replay's RestoreEv does (its snapshot is taken at the UpdateEv, after the SpanEv).
-        // A no-op for every other class: nothing is read or written.
-        stage_support_base(inst);
-        const CountableBelief pre_belief = inst.ai2_belief;   // value copy (state + Σ + prior + flip_evidence)
-        const auto&       ps         = pre_belief.state();
-        // T6c-1: on the persistent path an instance's FIRST update starts from the birth seed, not a posterior — its move is
-        // the class prior correcting the seed, so there is nothing for the step bound to protect (the finite checks stay).
-        // TB1 r3 (R2-2): the FIRST MEASURED update only (a counter), not "until the class prior has entered": since N2 a capping
-        // instance keeps first_update_done() false, and the exemption then covered every update — K2c's runaway regime.
-        const bool first_update = pre_belief.step_bound_exempt();
-        if (inst.replay) inst.replay->update(inst.processed_cycles, gated, frame);
-        energy = inst.ai2_belief.update(frame);
-        if (inst.replay) inst.replay->result(inst.ai2_belief, energy);
-        const auto& ns = inst.ai2_belief.state();
-        // Full-state jump: centre (cx,cy,H) AND EXTENT (w,h). A static bed can't grow/shrink its extent by
-        // max_step_m in one frame any more than it can teleport — a close-range OVER-SEGMENTED mask (floor/wall
-        // points) + the grow-only coverage term used to inflate w→5 m in a couple of frames, unguarded because
-        // the old step omitted w,h. Now that blow-up is a definitionally-spurious frame → rejected.
-        const float step = std::sqrt((ns.cx - ps.cx) * (ns.cx - ps.cx) + (ns.cy - ps.cy) * (ns.cy - ps.cy)
-                                   + (ns.H  - ps.H)  * (ns.H  - ps.H)
-                                   + (ns.w  - ps.w)  * (ns.w  - ps.w) + (ns.h - ps.h) * (ns.h - ps.h));
-        const bool bad = not (std::isfinite(ns.cx) and std::isfinite(ns.cy) and std::isfinite(ns.H)
-                              and std::isfinite(ns.w) and std::isfinite(ns.h) and std::isfinite(ns.yaw));
-        if (cfg_.max_step_m > 0.0f and (bad or (not first_update and step > cfg_.max_step_m)))
+        // One belief's guarded update: snapshot, update, and on a teleport / non-finite state restore the snapshot and predict.
+        // Returns {accepted, the update's Laplace log evidence read BEFORE any restore (OF1 per-support engines), its energy}.
+        // `record` drives the replay stream (the single-belief path only).
+        const auto guard_one = [&](CountableBelief& bel, bool record, std::string_view who) -> rc::countable::support::GuardedResult
         {
-            std::print("[{}] AI2 step-bound REJECT: state moved {:.2f}m (>{:.2f}){} — outlier frame dropped (w={:.2f} h={:.2f})\n",
-                       inst.node_name, step, cfg_.max_step_m, bad ? " [non-finite]" : "", ns.w, ns.h);
-            if (inst.replay) { inst.replay->restore(); inst.replay->predict(belief_dt_s); }
-            inst.ai2_belief = pre_belief;     // reject the corrupted update (restore state + Σ)
-            inst.ai2_belief.predict(belief_dt_s);   // widen Σ over the elapsed interval so the next good frame re-associates
-            energy = inst.dbg_energy;         // HOLD last FE — a rejected outlier frame took no valid measurement
-            ++inst.frames_diverged;
-            return false;
+            const CountableBelief pre_belief = bel;   // value copy (state + Σ + prior + flip_evidence)
+            const auto&       ps         = pre_belief.state();
+            // T6c-1: on the persistent path an instance's FIRST update starts from the birth seed, not a posterior — its move is
+            // the class prior correcting the seed, so there is nothing for the step bound to protect (the finite checks stay).
+            // TB1 r3 (R2-2): the FIRST MEASURED update only (a counter), not "until the class prior has entered": since N2 a capping
+            // instance keeps first_update_done() false, and the exemption then covered every update — K2c's runaway regime.
+            const bool first_update = pre_belief.step_bound_exempt();
+            if (record and inst.replay) inst.replay->update(inst.processed_cycles, gated, frame);
+            const float e = bel.update(frame);
+            const double ev = bel.last_log_evidence();
+            const rc::BaseQuad bq = bel.last_base_quad();   // read before any restore, as ev
+            if (record and inst.replay) inst.replay->result(bel, e);
+            const auto& ns = bel.state();
+            // Full-state jump: centre (cx,cy,H) AND EXTENT (w,h). A static bed can't grow/shrink its extent by
+            // max_step_m in one frame any more than it can teleport — a close-range OVER-SEGMENTED mask (floor/wall
+            // points) + the grow-only coverage term used to inflate w→5 m in a couple of frames, unguarded because
+            // the old step omitted w,h. Now that blow-up is a definitionally-spurious frame → rejected.
+            const float step = std::sqrt((ns.cx - ps.cx) * (ns.cx - ps.cx) + (ns.cy - ps.cy) * (ns.cy - ps.cy)
+                                       + (ns.H  - ps.H)  * (ns.H  - ps.H)
+                                       + (ns.w  - ps.w)  * (ns.w  - ps.w) + (ns.h - ps.h) * (ns.h - ps.h));
+            const bool bad = not (std::isfinite(ns.cx) and std::isfinite(ns.cy) and std::isfinite(ns.H)
+                                  and std::isfinite(ns.w) and std::isfinite(ns.h) and std::isfinite(ns.yaw));
+            if (cfg_.max_step_m > 0.0f and (bad or (not first_update and step > cfg_.max_step_m)))
+            {
+                std::print("[{}] AI2 step-bound REJECT: state moved {:.2f}m (>{:.2f}){} — outlier frame dropped (w={:.2f} h={:.2f})\n",
+                           who, step, cfg_.max_step_m, bad ? " [non-finite]" : "", ns.w, ns.h);
+                if (record and inst.replay) { inst.replay->restore(); inst.replay->predict(belief_dt_s); }
+                bel = pre_belief;                 // reject the corrupted update (restore state + Σ)
+                bel.predict(belief_dt_s);         // widen Σ over the elapsed interval so the next good frame re-associates
+                return {false, ev, inst.dbg_energy, bq};   // HOLD last FE — a rejected outlier frame took no valid measurement
+            }
+            return {true, ev, e, bq};
+        };
+        if (inst.support_bank.empty())
+        {
+            const auto g = guard_one(inst.ai2_belief, true, inst.node_name);
+            energy = g.energy;
+            if (not g.accepted) { ++inst.frames_diverged; return false; }
+        }
+        else
+        {   // OF1 per-support engines (countable_support_engines.h): every support hypothesis takes this frame on its own posterior, its
+            // base on its own support's CURRENT top (a republished top moves it; the H prior that entered is not re-entered). A
+            // candidate new since the last update is born from the published mean (a data seed; class prior at its own first update),
+            // one that left the set is dropped. Then r_k = prior × contact × accumulated evidence, and ai2_belief is re-published.
+            namespace sup = rc::countable::support;
+            std::vector<sup::Candidate> local;
+            sup::RoomArea area;
+            const auto cands = weighing_candidates(local, area);
+            const CountableBeliefState seed = inst.ai2_belief.state();
+            sup::sync(inst.support_bank, cands, inst.ai2_belief.params().span(), [&](const rc::countable::VerticalSpan& span)
+            {
+                CountableBeliefParams q = rc::countable_belief_params(cfg_, have_room_geometry_, beam_config_);
+                q.set_span(span);
+                return CountableBelief(seed, q);
+            });
+            std::vector<float> energies;
+            const auto ro = sup::update(inst.support_bank, cands, area.m2, [&](sup::Hypothesis& h)
+            {
+                const auto g = guard_one(h.belief, false, std::format("{} | support {}", inst.node_name, h.key));
+                energies.push_back(g.energy);
+                return g;
+            }, inst.ai2_belief);
+            inst.support_r = ro.r;
+            energy = energies[ro.map];
+            if (inst.support_bank.hyps[ro.map].rejected) { ++inst.frames_diverged; return false; }   // the published hypothesis's verdict
         }
         inst.frames_diverged = 0;
         // Stated limit 1 (spec 7c.8): the rays the accepted θ refutes from behind (π > 0.99, e < −5c), a log only.
-        if (pre_belief.params().persistent) inst.beam_log.gap_rays = inst.ai2_belief.last_gap_rays();
+        if (inst.ai2_belief.params().persistent) inst.beam_log.gap_rays = inst.ai2_belief.last_gap_rays();
         return true;
     };
 
@@ -1787,7 +1848,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         if (not lidar_updated)
         {
             if (inst.replay) inst.replay->predict(belief_dt_s);
-            inst.ai2_belief.predict(belief_dt_s);   // Σ inflates over the elapsed interval (ET1), mean unchanged
+            each_belief(inst, [&](CountableBelief& b) { b.predict(belief_dt_s); });   // Σ inflates over the elapsed interval (ET1), mean unchanged
         }
     }
     else

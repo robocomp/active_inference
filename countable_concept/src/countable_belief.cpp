@@ -2173,6 +2173,46 @@ void CountableBelief::add_bottom_face_variance(CountableFrame& f) const
     }
 }
 
+// OF1 per-support engines: the base's quadratic for the evidence (see BaseQuad and the header).
+void CountableBelief::score_base(const CountableFrame& frame, const CountableFrame& inflated)
+{
+    const auto [sv, cw] = with_engine([](const auto& e)
+    { return std::pair<Eigen::Matrix<float, 6, 1>, float>(e.last_evidence_camera_state(), e.last_evidence_camera_weight()); });
+    const CountableBeliefState s = CountableBeliefState::from_vec(sv);
+    const CountableEngineModel m = model();
+    const float sig2 = sigma2();
+    const float e = params_.fd_eps;
+    const auto T = parts_table();
+    const float b0 = params_.support_base_m;
+    auto up = params_.span(), dn = up;
+    up.base_m += e; dn.base_m -= e;
+    const auto sensor_R = [&](std::size_t i) { return (i < frame.R.size() and frame.R[i] > 0.0f) ? frame.R[i] : sig2; };
+    double E_inf = 0.0, E0 = 0.0, c = 0.0;
+    for (std::size_t i = 0; i < inflated.points.size(); ++i)
+    {
+        const Eigen::Vector3f& p = inflated.points[i];
+        const float R0 = sensor_R(i);
+        E_inf += m.point_energy(p, s, inflated.R[i]);
+        E0 += m.point_energy(p, s, R0);
+        const double g = double(rc::ai::parts::sdf(p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, T, up)
+                                - rc::ai::parts::sdf(p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, T, dn)) / (2.0 * double(e));
+        c += double(responsibilities(p, s, R0)[0]) * g * g / double(R0);
+    }
+    // ∂E/∂β by a central difference of the same energy on the base (the SDF reads params_.span())
+    const auto energy_at = [&](float b)
+    {
+        params_.support_base_m = b;
+        double E = 0.0;
+        for (std::size_t i = 0; i < inflated.points.size(); ++i) E += m.point_energy(inflated.points[i], s, sensor_R(i));
+        return E;
+    };
+    const double g = (energy_at(b0 + e) - energy_at(b0 - e)) / (2.0 * double(e));
+    params_.support_base_m = b0;
+    const double w = double(cw), b = double(b0);
+    last_point_energy_ = w * E_inf;
+    last_base_quad_ = {w * c, w * (g - c * b), w * (E0 - g * b + 0.5 * c * b * b)};
+}
+
 // OF1 Task 7: H's data-only evidence (see the header): the H-marginal of the likelihood-only (H, w, h) summary.
 std::optional<std::pair<float, float>> CountableBelief::height_evidence() const
 {

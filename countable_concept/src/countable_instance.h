@@ -20,6 +20,7 @@
 
 #include "countable_model.h"        // CountableModel / CountableState
 #include "countable_belief.h"       // AI2 full-covariance belief (COUNTABLE.md)
+#include "countable_support_engines.h"   // OF1 per-support engines
 #include "countable_elapsed.h"      // ET1: belief clock + evidence span
 #include "countable_beam_staging.h" // rc::BeamLog (lidar-measures §7c.8 a0)
 #include "countable_viewpoint.h"    // rc::ViewpointPath (lidar-measures §7c.2: ρ from odometry)
@@ -191,8 +192,11 @@ struct CountableInstance
     float last_pub_H   = std::numeric_limits<float>::max();
     float last_pub_yaw = std::numeric_limits<float>::max();
     float last_pub_base = std::numeric_limits<float>::max();   // OF1: rests_on only — height_m = H − b̄ moves with the base
-    // OF1 Task 8: the support posterior of a rests_on instance, as last staged (countable_support_stager.h stage_support): a READOUT
-    // of the cumulative beliefs, re-evaluated before every belief update, never carried into the next one. Empty otherwise.
+    // OF1 per-support engines (countable_support_engines.h, spec 2026-12-10): a rests_on instance's support hypotheses, ONE persistent
+    // posterior each on its own support's top, and their responsibilities r_k (prior × contact term × accumulated Laplace evidence),
+    // re-read after every change of any hypothesis. ai2_belief is then the PUBLISHED mixture (support::publish), never updated itself.
+    // Both empty for every other class.
+    rc::countable::support::Bank support_bank;
     rc::countable::support::State support_r;
     // Trace of the last RT-edge covariance published, so a stationary-but-still-tightening bed refreshes its
     // edge covariance on a meaningful uncertainty change (not only on a pose move).

@@ -36,6 +36,17 @@ and the posterior over k is r_k ∝ π̂_k · p(c | k) · p(y_1:t | k).
   no state). At a first update x̄, P̄ are the class prior centred at k's base, so the first term is the prior predictive and carries
   the "which base explains the top" information that the separate data-only H likelihood carried before. That term (the
   `height_evidence()` extraction) is not used for r any more.
+- **The base is ONE common-mode unknown in the evidence** (added during implementation, 12-10). The engine fits θ with the bottom
+  face's base uncertainty spread over the points as independent per-point variance (R_i + g_i² σ_k², `add_bottom_face_variance`,
+  unchanged). That is a usable fit but not a usable likelihood: as independent noise it either explains the bottom-edge points for
+  free (no ½ log R normaliser: the unmodelled surface, σ 0.4 m, won every case) or, with the per-point normaliser, charges ½ log(1 +
+  g_i² σ_k²/R_i) on every point of every frame (a republished table top lost to the floor in 10 frames). In the model the base is one
+  number β ~ N(μ_k, σ_k² + σ_c²), shared by every point of every frame. So the evidence takes the camera points' energy back out of J
+  and re-enters it at the sensor's R as a quadratic in β about the base each update ran at (value, central-difference gradient,
+  Gauss-Newton curvature, at the evidence state), accumulated per hypothesis, Q(β) = ½Aβ² + Bβ + C, and marginalised ONCE against
+  k's CURRENT top: −Q(μ) + ½ Q'(μ)² v / (1 + vA) − ½ log(1 + vA) (`rc::BaseQuad`). A republished top re-scores the whole history; a
+  broad base pays its Occam factor once. Stated approximations: β's coupling to θ is not re-optimised (θ is held at the engine's
+  mode); the neighbour (foreign-box) mixture is not re-applied on either side of the swap.
 - **The contact term** p(c | k) is the stager's footprint likelihood (mass_k / A_k, 1 / A_room for floor and unmodelled) at hypothesis
   k's own xy posterior. It is a prior on the contact point, not data, so it is evaluated fresh at each readout and never summed.
   The engines' common class xy prior is the same for every k and cancels.
@@ -47,11 +58,12 @@ and the posterior over k is r_k ∝ π̂_k · p(c | k) · p(y_1:t | k).
   at that update from the published mean (a data seed), and its accumulated log evidence starts at the prior-weighted mixture
   evidence of the existing hypotheses ("the past data are as probable under k as under the model so far", stated approximation:
   its first update then pays the shared parameters' Occam factor once more than the others; parked). A hypothesis whose candidate
-  vanished from the set is dropped (its support no longer exists). Otherwise a hypothesis leaves only when its responsibility
-  underflows to exactly 0 in double (≈ e⁻⁷⁴⁵ relative to the best): that is the Bayesian outcome, and the underflow test is a
-  NUMERICAL guard, not a model cut-off.
-- **Numerical rule.** A NaN evidence from any hypothesis on an update means the update carries no comparable number; that update
-  adds nothing to any hypothesis (flagged numerical guard). The step bound (Tracker.MaxStepM) acts per hypothesis exactly as on the
+  vanished from the set is dropped (its support no longer exists). Nothing is pruned on evidence (implementation, 12-10): the
+  accumulated log evidence is kept in log space, where it cannot underflow, and the bank is bounded by the candidate count; a
+  hypothesis with negligible evidence simply carries r_k ≈ 0.
+- **Numerical rule.** A non-finite evidence from a hypothesis on an update is replaced by that update's worst finite value; with no
+  finite value the update adds nothing to anyone (flagged numerical guard; it never decides between models that both scored the
+  frame). The step bound (Tracker.MaxStepM) acts per hypothesis exactly as on the
   single belief; a rejected update still contributes its evidence (the rejection protects the state, the frame was still
   observed).
 
@@ -67,8 +79,8 @@ and the posterior over k is r_k ∝ π̂_k · p(c | k) · p(y_1:t | k).
 
 - Frame staging (the LiDAR select box, the beam ray set, the camera band) reads the PUBLISHED span; per-hypothesis staging is
   parked (exact for r_k → 1).
-- The bottom face's extra variance depends on σ_k; the energy carries no per-point log R normaliser, so hypotheses with different
-  σ_k are compared without that ½ log R term on bottom-face points (stated limit; the agent does not stage that variance today).
+- The support k is STATIC over the instance's life: no switching hazard. A cup moved from the table to the floor is a history
+  no hypothesis describes (case 5, see the result note); a switching / move model is parked.
 - Replay dumps of a resting instance (Model.ReplayDump) would need one stream per hypothesis; a resting instance opens no replay
   stream (logged), parked.
 

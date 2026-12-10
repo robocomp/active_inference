@@ -76,7 +76,7 @@ public:
     const std::vector<rc::countable::support::Candidate>& support_candidates() const { return support_cands_; }
     double support_room_area_m2() const { return support_area_.m2; }
     // The candidates and room area a rests_on instance is weighed against this cycle: the refreshed set, or — before the first refresh
-    // (no graph yet) — the two everywhere-surfaces on the outline's area, built into `local`. The one source for staging (stage_support_base),
+    // (no graph yet) — the two everywhere-surfaces on the outline's area, built into `local`. The one source for the support hypotheses (birth, update_guarded, each_belief),
     // the occupancy weight's support hypotheses and the class factor's prior-only readout (review I1, I2).
     std::span<const rc::countable::support::Candidate> weighing_candidates(std::vector<rc::countable::support::Candidate>& local,
                                                                            rc::countable::support::RoomArea& area) const;
@@ -307,12 +307,10 @@ private:
     // it from the measurement frame back to room with ZERO input cov; stored on the instance for the
     // RT-cov write. No-op unless set_chain_cov_source enabled it.
     void compute_chain_cov(CountableInstance& inst);
-    // OF1 Task 8: stage a rests_on instance's base (inst.support_r, the belief's span base_m/base_var) from this cycle's candidates and
-    // the belief as it stands (xy mean + covariance, H's data-only evidence): support::stage_support. Run before EVERY belief update
-    // (and before the belief is first built, as a prior-only readout), so the persistent H prior enters with the base it means.
-    // Written to the replay dump (SpanEv) when it changes. A no-op for a class without [model.rests_on].
-    // record = false: not written to the replay dump (the birth's staging, carried by the stream's seed params instead).
-    void stage_support_base(CountableInstance& inst, bool record = true);
+    // OF1 per-support engines (countable_support_engines.h, spec 2026-12-10): apply f to the instance's one belief, or — a resting body —
+    // to every support hypothesis's posterior, then re-read r and re-publish the mixture into ai2_belief. Every change of a belief
+    // between updates (a predict, the age inflation, the staged room interior, a front cue) goes through it.
+    void each_belief(CountableInstance& inst, const std::function<void(CountableBelief&)>& f);
     std::vector<rc::countable::support::Candidate> support_cands_;
     rc::countable::support::RoomArea support_area_;
     bool support_area_default_logged_ = false;
