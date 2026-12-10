@@ -55,7 +55,12 @@ enum class Support
     leg_supported,    // slab on legs:            z ∈ [z_top − extent, z_top]       (table: the solid band is
                       //                          a lossy abstraction of mostly-empty space — see hollow_delta)
     hangs,            // fixed to a wall, air beneath: z ∈ [z_top − extent, z_top]  (range hood, wall cabinet)
-    counter_top,      // stands on a worktop:     z ∈ [z_base, z_base + extent]     (microwave, kettle)
+    // OF1 (2026-12-09): stands on a surface:      z ∈ [b, H], b = the top of WHATEVER it rests on (cup, microwave, kettle).
+    // b is a per-instance belief (the support mixture over the floor, the support nodes of the classes in [model.rests_on] `on`,
+    // and one unmodelled surface), so there is NO class-level span: z_span() yields the empty band, as for `resolved`, and
+    // [model.rests_on] carries the priors (manifest_toml.h, load_support_block). It replaces `counter_top`, whose constant
+    // z_base_m is RETIRED: a manifest declaring counter_top is refused with a message naming rests_on (refuse_retired_support).
+    rests_on,
     // ★PER-INSTANCE, and saying so is a DECLARATION rather than a dodge. Some classes do not have one
     // support: a bottle rests on whatever surface is under it (bottle_fitter resolves room vs a table each
     // cycle), and a cabinet run is floor_anchored as a base tier and hangs as a wall tier — the same class,
@@ -71,7 +76,7 @@ inline Support support_from(std::string_view s)
     if (s == "floor_anchored") return Support::floor_anchored;
     if (s == "leg_supported")  return Support::leg_supported;
     if (s == "hangs")          return Support::hangs;
-    if (s == "counter_top")    return Support::counter_top;
+    if (s == "rests_on")       return Support::rests_on;
     if (s == "resolved")       return Support::resolved;
     return Support::unknown;
 }
@@ -83,7 +88,7 @@ inline const char* support_name(Support s)
         case Support::floor_anchored: return "floor_anchored";
         case Support::leg_supported:  return "leg_supported";
         case Support::hangs:          return "hangs";
-        case Support::counter_top:    return "counter_top";
+        case Support::rests_on:       return "rests_on (per-instance base)";
         case Support::resolved:       return "resolved (per-instance)";
         default:                      return "unknown";
     }
@@ -117,7 +122,6 @@ struct Geometry
 {
     Support support   = Support::unknown;
     float   z_top_m   = 0.0f;   // top of the body above the FLOOR (floor_anchored/leg_supported/hangs)
-    float   z_base_m  = 0.0f;   // underside above the floor (counter_top only)
     float   extent_m  = 0.0f;   // vertical extent of the body
     From    from      = From::unknown;
     bool    valid     = false;  // false ⇒ nothing declared; the agent keeps its own defaults and says so
@@ -131,8 +135,7 @@ struct Geometry
             case Support::floor_anchored: z0 = 0.0f;                 z1 = z_top_m;             break;
             case Support::leg_supported:
             case Support::hangs:          z0 = z_top_m - extent_m;   z1 = z_top_m;             break;
-            case Support::counter_top:    z0 = z_base_m;             z1 = z_base_m + extent_m; break;
-            // `resolved` and `unknown` have no class-level span. Returning zeros is deliberate: a caller
+            // `rests_on`, `resolved` and `unknown` have no class-level span. Returning zeros is deliberate: a caller
             // that builds a band from them gets an empty one rather than a plausible-looking wrong one.
             default:                      z0 = 0.0f;                 z1 = 0.0f;                break;
         }
@@ -144,6 +147,8 @@ struct Geometry
 
 // Load the [model.geometry] block. Missing file or missing block ⇒ valid = false, never a guess: an agent
 // that cannot read its manifest must fall back to its own defaults LOUDLY, not silently adopt zeros.
+// ★THROWS (std::runtime_error) on support = "counter_top": retired by OF1, it is a WRONG statement, not a missing one, and reading
+// it as anything else would put the object on the floor (refuse_retired_support, manifest_toml.h).
 inline Geometry load_geometry(const std::string& path, std::string_view concept_name = "")
 {
     Geometry g;
@@ -170,14 +175,14 @@ inline Geometry load_geometry(const std::string& path, std::string_view concept_
     { const auto v = m.at_path(k).value<double>(); return v ? static_cast<float>(*v) : d; };
     const auto gets = [&](const char* k) { return m.at_path(k).value_or(std::string{}); };
 
+    refuse_retired_support(gets("model.geometry.support"), path);
     g.support  = support_from(gets("model.geometry.support"));
     g.z_top_m  = getf("model.geometry.z_top_m",  0.0f);
-    g.z_base_m = getf("model.geometry.z_base_m", 0.0f);
     g.extent_m = getf("model.geometry.extent_m", 0.0f);
     g.from     = from_of(gets("model.geometry.from"));
-    // `resolved` is DECLARED but carries no span, so it is not "valid" for span purposes — has_span() is
-    // the question a caller actually has, and it is false for both unknown and resolved.
-    g.valid    = (g.support != Support::unknown) and (g.support != Support::resolved)
+    // `resolved` and `rests_on` are DECLARED but carry no class-level span, so they are not "valid" for span purposes — has_span()
+    // is the question a caller actually has, and it is false for unknown, resolved and rests_on.
+    g.valid    = (g.support != Support::unknown) and (g.support != Support::resolved) and (g.support != Support::rests_on)
              and (g.extent_m > 0.0f or g.support == Support::floor_anchored);
 
     float z0 = 0.0f, z1 = 0.0f; g.z_span(z0, z1);
@@ -189,6 +194,9 @@ inline Geometry load_geometry(const std::string& path, std::string_view concept_
     if (g.support == Support::resolved)
         std::print("[manifest] {} geometry: support is PER-INSTANCE — the agent owns the span; no derived "
                    "band may be built from the manifest\n", concept_name);
+    else if (g.support == Support::rests_on)
+        std::print("[manifest] {} geometry: rests_on — the base is the top of the surface each instance rests on ([model.rests_on] "
+                   "mixture); no class-level span\n", concept_name);
     else if (not g.valid)
         std::print("[manifest] {} geometry INCOMPLETE — declare model.geometry.support and extent_m\n",
                    concept_name);
@@ -348,13 +356,11 @@ struct AdoptedSpan
     bool    from_manifest = false;   // false ⇒ the fallback anchoring was used (manifest absent/resolved)
 };
 
-// ★`z_base` IS NOT OPTIONAL FOR counter_top, and hardcoding it to 0 is how a microwave ends up on the floor.
-// The first version of this helper passed 0 unconditionally, which is invisible for floor_anchored (where
-// z_span ignores z_base) and for hangs (same) — i.e. invisible for every agent that exists today, and wrong
-// for the first counter_top object, which is exactly the next one anybody will write. Caught before shipping
-// only because the microwave was named out loud; the manifest's own comment says "(microwave, kettle)".
+// OF1 (2026-12-09): the `z_base` argument is gone with `counter_top`. It existed because a constant worktop height had to reach
+// z_span (a microwave passed 0 would land on the floor); `rests_on` has no class-level base, so a rests_on span from here is the
+// EMPTY band and says so — the caller builds the band per instance from the support mixture's base.
 inline AdoptedSpan adopt_span(const std::string& path, std::string_view who, Support fallback,
-                              float z_top, float extent, float z_base = 0.0f)
+                              float z_top, float extent)
 {
     AdoptedSpan out;
     out.support = fallback;
@@ -377,14 +383,11 @@ inline AdoptedSpan adopt_span(const std::string& path, std::string_view who, Sup
     Geometry span;
     span.support  = out.support;
     span.z_top_m  = z_top;
-    span.z_base_m = z_base;      // counter_top reads THIS; the other supports ignore it
     span.extent_m = extent;
     span.z_span(out.z0, out.z1);
-    // A counter_top object with no base declared would silently span [0, extent] — the floor. Say so.
-    if (out.support == Support::counter_top and z_base <= 0.0f)
-        std::print("[manifest] ★{} declares support=counter_top but z_base is {:.3f} — the span would start at "
-                   "the FLOOR. Declare model.geometry.z_base_m (the worktop height it stands on).\n",
-                   who, z_base);
+    if (out.support == Support::rests_on)
+        std::print("[manifest] {} rests_on: the class-level span is EMPTY by construction — the band is per instance "
+                   "(the support mixture's base); never build one from this\n", who);
     std::print("[manifest] {} body span = [{:.2f},{:.2f}] m (support={}{})\n",
                who, out.z0, out.z1, support_name(out.support),
                out.from_manifest ? "" : ", AGENT FALLBACK — manifest silent");

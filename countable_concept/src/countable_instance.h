@@ -22,6 +22,7 @@
 
 #include "countable_model.h"        // CountableModel / CountableState
 #include "countable_belief.h"       // AI2 full-covariance belief (COUNTABLE.md)
+#include "countable_support_engines.h"   // OF1 per-support engines
 #include "countable_elapsed.h"      // ET1: belief clock + evidence span
 #include "countable_beam_staging.h" // rc::BeamLog (lidar-measures §7c.8 a0)
 #include "countable_viewpoint.h"    // rc::ViewpointPath (lidar-measures §7c.2: ρ from odometry)
@@ -181,6 +182,9 @@ struct CountableInstance
     // Last PUBLISHED yaw — the dead-band is on corner motion, so a pure rotation must republish too.
     float last_written_yaw = std::numeric_limits<float>::max();
     float last_written_cy = std::numeric_limits<float>::max();
+    // OF1: the last published RT origin z of a RESTING body (its base b̄, which moves without xy moving: a cup put from the floor on
+    // a table, or b̄ refined). Read only for a rests_on span; floor-anchored and hanging bodies keep the xy/yaw dead-band as it was.
+    float last_written_z = std::numeric_limits<float>::max();
     // Last GEOMETRY published to the graph (dims + mesh). Gates the per-cycle mesh/dim rewrite so a settled
     // bed stops jittering the retina mesh. Mirrors bottle_concept's last_pub_* publish gate.
     float last_pub_cx  = std::numeric_limits<float>::max();
@@ -189,6 +193,13 @@ struct CountableInstance
     float last_pub_h   = std::numeric_limits<float>::max();
     float last_pub_H   = std::numeric_limits<float>::max();
     float last_pub_yaw = std::numeric_limits<float>::max();
+    float last_pub_base = std::numeric_limits<float>::max();   // OF1: rests_on only — height_m = H − b̄ moves with the base
+    // OF1 per-support engines (countable_support_engines.h, spec 2026-12-10): a rests_on instance's support hypotheses, ONE persistent
+    // posterior each on its own support's top, and their responsibilities r_k (prior × contact term × accumulated Laplace evidence),
+    // re-read after every change of any hypothesis. ai2_belief is then the PUBLISHED mixture (support::publish), never updated itself.
+    // Both empty for every other class.
+    rc::countable::support::Bank support_bank;
+    rc::countable::support::State support_r;
     // Trace of the last RT-edge covariance published, so a stationary-but-still-tightening bed refreshes its
     // edge covariance on a meaningful uncertainty change (not only on a pose move).
     bool  size_std_published = false;   // size_std_m has been written once since the belief was seeded (S1)

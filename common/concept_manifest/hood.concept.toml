@@ -32,7 +32,7 @@ label      = "hood"        # ADE20K-150; already in the retina's accepted_labels
 #     would have accumulated immortal hoods while every display looked healthy.
 # Declaring it makes a clone's wrong inheritance a WRONG STATEMENT rather than a missing one.
 [model.geometry]
-support   = "hangs"        # floor_anchored | leg_supported | hangs | counter_top
+support   = "hangs"        # floor_anchored | leg_supported | hangs | rests_on | resolved  (counter_top retired, OF1)
 z_top_m   = 2.05           # top of the hood body above the floor
 extent_m  = 0.50           # vertical extent of the body ⇒ span = [z_top − extent, z_top] = [1.55, 2.05]
 from      = "nominal"      # measured | fitted | nominal | inherited

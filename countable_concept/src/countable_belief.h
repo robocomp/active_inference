@@ -31,6 +31,7 @@
 
 #include "countable_class_evidence.h"
 #include "countable_vertical_span.h"                      // where the box stands: floor-anchored [0,H] or hanging [H−e,H]
+#include "countable_support_mixture.h"                    // OF1: the support candidates a resting body's birth marginalises over
 #include "../../common/ai_belief/parts_geometry.h"       // the solid from the manifest's one parts table (K2a)
 #include "../../common/concept_manifest/shape_parts.h"   // rc::manifest::ShapePart
 #include "../../common/concept_manifest/size_mixture_math.h"   // rc::manifest::SizeComponent (TB1)
@@ -222,10 +223,41 @@ struct CountableBeliefParams
     // the template is the manifest's. headboard_h_m <= 0 = a plain box (the refrigerator parent's model).
     float headboard_h_m = -1.0f;
     float headboard_t_m = 0.10f;
-    // VERTICAL SPAN (K1): the box's base. ≤0 = floor-anchored, z ∈ [0, H] (every class before the hood); > 0 = the box HANGS
-    // with this vertical extent below its top H, z ∈ [H − e, H] — the manifest's [model.geometry] support = "hangs" extent_m.
+    // VERTICAL SPAN (K1, OF1): the box's base, PER INSTANCE. ≤0 = floor-anchored, z ∈ [0, H] (every class before the hood); > 0 =
+    // the box HANGS with this vertical extent below its top H, z ∈ [H − e, H] — the manifest's [model.geometry] support = "hangs"
+    // extent_m. rests_on_support: the base is the top of whatever THIS instance rests on, a belief (support_base_m,
+    // support_base_var: the support mixture's moment-matched base, countable_support_mixture.h) — z ∈ [b, H]. The config seeds
+    // these at birth (CountableConfig::birth_span); every z-band site reads span() off the instance's params, never the config.
+    // Four flat members rather than one VerticalSpan so a dump keeps decoding `vertical_extent_m` by name (countable_replay.h).
     float vertical_extent_m = -1.0f;
-    rc::countable::VerticalSpan span() const { return {vertical_extent_m}; }
+    bool  rests_on_support  = false;
+    float support_base_m    = 0.0f;
+    float support_base_var  = 0.0f;
+    rc::countable::VerticalSpan span() const { return {vertical_extent_m, rests_on_support, support_base_m, support_base_var}; }
+    void set_span(const rc::countable::VerticalSpan& s)
+    { vertical_extent_m = s.extent_m; rests_on_support = s.rests; support_base_m = s.base_m; support_base_var = s.base_var; }
+    // OF1 Task 7: σ_c (m), the contact between a resting body's bottom face and its support's top (Model.SupportContactSigmaM; the
+    // builder sets it for a rests_on class only). Read only when span().rests_on(); 0 = no contact term.
+    float support_contact_sigma_m = 0.0f;
+    // THE HEIGHT PRIOR ON H (OF1 Task 7). Floor-anchored and hanging: H's class prior N(prior_height_m, prior_height_std²), the
+    // pre-OF1 expressions exactly. rests_on: prior_height_m / prior_height_std are the body's OWN height h = H − b ([model.rests_on]
+    // own_height_*; the loader refuses the two unequal), and H = b + h with the base b ~ N(b̄, σ_b²) independent of h, so
+    //   E[H] = b̄ + h̄,   Var[H] = σ_h² + σ_b².
+    // Every site that states the H prior (Σ₀, the class prior mean, the legacy anchor, the birth seed's MAP, the class evidence)
+    // reads these, not prior_height_m directly.
+    float height_prior_mean() const { return span().rests_on() ? support_base_m + prior_height_m : prior_height_m; }
+    float height_prior_var() const
+    {
+        const float v = prior_height_std * prior_height_std;
+        return span().rests_on() ? v + support_base_var : v;
+    }
+    float height_prior_std() const { return span().rests_on() ? std::sqrt(height_prior_var()) : prior_height_std; }
+    // The body's own height at a top H: H − b̄ resting, H otherwise (what the class's short-height prior and plausibility score).
+    float own_height(float H) const { return span().rests_on() ? H - support_base_m : H; }
+    // The bottom face's extra point variance: a resting body's underside sits on a support top known to σ_b², with a contact
+    // roughness σ_c² (CountableBelief::add_bottom_face_variance). 0 for floor-anchored and hanging bodies.
+    float bottom_face_var() const
+    { return span().rests_on() ? support_base_var + support_contact_sigma_m * support_contact_sigma_m : 0.0f; }
     // THE SOLID (K2a, common/ai_belief/parts_geometry.h): the class manifest's [[shape.part]] rows and its [shape] solid key. With
     // solid_parts the model's solid (camera SDF, beam parts) is the union of these boxes (∪ the headboard panel above); without,
     // it is the whole fitted box (∪ the panel) and the rows are the existence carve's only — every class before K2a. The carve
@@ -259,7 +291,22 @@ struct CountableBeliefParams
     float birth_height_outlier_frac = 0.05f;
     // The class's size prior in the evidence's (H, w, h) order. H_top = the tallest declared part: the headboard
     // when it is taller than the mattress layer, else the H mean.
+    // OF1 Task 7: class_shape_prior()'s H is THIS instance's TOP — for a rests_on body the own-height prior shifted by the staged
+    // base (height_prior_mean / height_prior_std, H_top with it), since the fit's H (size_likelihood) is the top above the floor.
+    // own_shape_prior(): the same with H the body's own height (no base), what a cloud's z-EXTENT measures. Identical for floor-
+    // anchored and hanging classes.
     rc::countable::ClassShapePrior class_shape_prior() const
+    {
+        rc::countable::ClassShapePrior c = own_shape_prior();
+        if (span().rests_on())
+        {
+            c.H_top += height_prior_mean() - c.H_mean;
+            c.H_mean = height_prior_mean();
+            c.H_std  = height_prior_std();
+        }
+        return c;
+    }
+    rc::countable::ClassShapePrior own_shape_prior() const
     {
         rc::countable::ClassShapePrior c;
         c.H_mean = prior_height_m;   c.H_std = prior_height_std;
@@ -536,6 +583,28 @@ struct CountableFrame
 };
 
 class CountableBelief;
+// OF1 per-support engines: a resting body's COMMON-MODE base in the evidence. Given support k the body's base β is ONE unknown,
+// β ~ N(μ_k, σ_k²) (σ_k² = bottom_face_var()), shared by every camera point of every frame — not an independent error per point.
+// Each measured update adds its camera points' energy as a quadratic in β about the base it ran at (b_t):
+//     E_t(β) ≈ E_t(b_t) + g_t (β − b_t) + ½ c_t (β − b_t)²,   g_t = ∂E_t/∂β,   c_t = Σ_i w_i (∂sdf_i/∂β)² / R_i (Gauss-Newton),
+// accumulated here as Q(β) = ½ A β² + B β + C. The base then enters the evidence ONCE, by its exact Gaussian marginal under the
+// support's CURRENT top N(m, v):
+//     log ∫ e^{−Q(β)} N(β; m, v) dβ = −Q(m) + ½ Q'(m)² v / (1 + v A) − ½ log(1 + v A),
+// so a support that republishes its top re-scores the whole history against the new top, and a broad base (the unmodelled surface)
+// pays ½ log(1 + v A) once, not a per-point normaliser on every frame. v = 0 gives −Q(m): the points at the known base.
+struct BaseQuad
+{
+    double A = 0.0, B = 0.0, C = 0.0;
+    BaseQuad& operator+=(const BaseQuad& o) { A += o.A; B += o.B; C += o.C; return *this; }
+    double log_marginal(double m, double v) const
+    {
+        const double q = 0.5 * A * m * m + B * m + C;
+        const double g = A * m + B;
+        const double va = v * A;
+        return -q + 0.5 * g * g * v / (1.0 + va) - 0.5 * std::log1p(va);
+    }
+};
+
 
 // The countable belief as a model of the shared persistent engine (rc::ai::engine::PersistentModel; shared-engine Task 3). A
 // view on one CountableBelief: the engine calls these hooks, which read (and, for the state and its covariance mirror, write)
@@ -687,6 +756,15 @@ public:
     const Eigen::Matrix<float, 6, 6>&  covariance() const { return Sigma_; }
     const CountableBeliefParams&    params()     const { return params_; }
     void set_state(const CountableBeliefState& s) { state_ = s; }
+    // OF1 per-support engines: the PUBLISHED moments of a resting body's mixture over support hypotheses
+    // (countable_support_engines.h publish): the mean and covariance every reader of state() / covariance() sees. Only ever called
+    // on the published copy, which is never updated itself (the hypotheses' engines are).
+    void set_published_moments(const CountableBeliefState& s, const Eigen::Matrix<float, 6, 6>& S)
+    { state_ = s; Sigma_ = S; published_mixture_ = true; }
+    void clear_published_mixture() { published_mixture_ = false; }
+    // OF1 Task 8: the support mixture's staged base (countable_support_stager.h) — b̄, σ_b² of THIS instance's span. Only a rests_on
+    // span reads them; the agent stages them before every update of a rests_on instance and never calls this for any other class.
+    void set_support_base(float base_m, float base_var) { params_.support_base_m = base_m; params_.support_base_var = base_var; }
     // Refuses (throws std::logic_error) a change in whether the class declares proportions: the engine was chosen for it.
     void set_params(const CountableBeliefParams& p)
     {
@@ -764,7 +842,50 @@ public:
         if (not (dt_s >= 0.0f) or not (params_.predict_period_s > 0.0f)) return 1.0f;
         return dt_s / params_.predict_period_s;
     }
+    // OF1 Task 7: a resting body's bottom face carries its support's σ_b² + σ_c² (add_bottom_face_variance) on a copy of the frame;
+    // floor-anchored and hanging bodies (bottom_face_var() = 0) run the frame as given, bit for bit as before.
     float update(const CountableFrame& frame)
+    {
+        last_point_energy_ = 0.0;
+        last_base_quad_ = {};
+        if (params_.bottom_face_var() > 0.0f)
+        {
+            CountableFrame f = frame;
+            add_bottom_face_variance(f);
+            const float fe = update_frame(f);
+            if (score_base_ and params_.persistent and not f.points.empty()) score_base(frame, f);
+            return fe;
+        }
+        return update_frame(frame);
+    }
+    // OF1 per-support engines: score this belief's updates for the posterior over support hypotheses (countable_support_engines.h).
+    // Off by default (the agent's single-support instances never pay for it).
+    void set_score_base(bool on) { score_base_ = on; }
+    // OF1 Task 7: THE BOTTOM FACE of a resting body is not a known surface: it sits on the support's top, known to σ_b² (the support
+    // mixture's moment-matched base), with a contact roughness σ_c². A point's residual depends on the base through the model's SDF,
+    // so its variance grows by (∂sdf/∂b)²·(σ_b² + σ_c²) — first-order propagation of the base's uncertainty, at the belief's current
+    // state (the update's linearisation point), by a central difference on b at the model's FD step. ∂sdf/∂b is ±1 where the
+    // bottom face is the nearest face, 0 on a side or the top, and in between on the bottom edges: no face is selected by hand.
+    // The geometric SDF of the model's solid is used for every class (a CameraVisibility class scores a range along the ray; its
+    // bottom-entry rays — a camera below the support top — are not distinguished here, STATED). R ≤ 0 or missing reads as sigma2(),
+    // as the engine reads it. No-op when bottom_face_var() is 0.
+    void add_bottom_face_variance(CountableFrame& f) const;
+    // OF1 per-support engines: the last update's camera points re-scored for the evidence (see BaseQuad) — at the engine's
+    // evidence state and camera tempering: their energy at the inflated R the update ran with (`inflated`, taken back out) and, at
+    // the sensor's R (`frame`), its value, β-gradient (central difference on the base at fd_eps) and Gauss-Newton β-curvature at
+    // the current base. The neighbour (foreign-box) mixture is not re-applied: both sides of the swap omit it (STATED).
+    void score_base(const CountableFrame& frame, const CountableFrame& inflated);
+    // OF1 Task 7: H's mean and variance from the DATA alone — the likelihood-only (H, w, h) summary (size_likelihood(): the class size
+    // prior blocks off every frame, so it holds neither the class's nor the base-shifted height prior), with w and h marginalised out
+    // (the H-information's Schur complement). The support mixture's height term reads it, so the base-shifted prior is never counted
+    // twice. nullopt while the data carry no information on H (before the first frame with points).
+    // "Data" includes ONE data-derived pseudo-measurement the summary keeps (Task 7 review M1): the observed-top anchor
+    // (accumulate_top) — each frame's robust cloud top (p97) + top_no_float_margin_m as a measurement of H with precision
+    // top_no_float_precision. It is what stops the top floating on a junk tail, so it stays; its consequences for a reader: the mean
+    // can sit up to that margin ABOVE the points' top where the points constrain the top weakly, and its σ shrinks as 1/√frames
+    // because successive frames' tops are treated as independent (a shared mask bias is not a common mode here).
+    std::optional<std::pair<float, float>> height_evidence() const;
+    float update_frame(const CountableFrame& frame)
     {
         if (params_.persistent) return update_persistent_cycle(frame);
         point_wall_ = frame.wall;
@@ -864,7 +985,29 @@ public:
     double last_delivered_nats() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_delivered_nats(); }); }
     // GF1: the last update's variational free energy in nats (engine, persistent_engine.h) and ½log|Σθθ| of the current posterior.
     rc::ai::engine::FreeEnergy last_free_energy() const { return with_engine([](const auto& e) { return e.last_free_energy(); }); }
-    double half_logdet_posterior() const { return with_engine([](const auto& e) { return e.half_logdet_posterior(); }); }
+    // GF1 ∘ OF1 (int10 merge): a PUBLISHED support mixture (set_published_moments) reports ½log|Σ| of the mixture's moments — the
+    // covariance it publishes (CS1) — not of the engine copy it is built on. NaN when Σ has no positive pivot.
+    double half_logdet_posterior() const
+    {
+        if (published_mixture_)
+        {
+            const Eigen::LDLT<Eigen::Matrix<double, 6, 6>> ldlt(Sigma_.cast<double>());
+            const auto d = ldlt.vectorD();
+            if (ldlt.info() != Eigen::Success or not (d.minCoeff() > 0.0)) return std::numeric_limits<double>::quiet_NaN();
+            return 0.5 * d.array().log().sum();
+        }
+        return with_engine([](const auto& e) { return e.half_logdet_posterior(); });
+    }
+    // OF1 per-support engines: the last update's Laplace log evidence log p(y_t | y_<t) under THIS belief's model
+    // (PersistentEngine::last_log_evidence; 0 after a predict-only update). Persistent path only; the legacy path reports 0.
+    // With the base scored (set_score_base, a resting body), the camera points' energy J charged at the per-point inflated R
+    // (add_bottom_face_variance) is taken back out here and re-entered through last_base_quad() at the sensor's R with β common-mode.
+    double last_log_evidence() const
+    {
+        if (not params_.persistent) return 0.0;
+        return with_engine([](const auto& e) -> double { return e.last_log_evidence(); }) + last_point_energy_;
+    }
+    const BaseQuad& last_base_quad() const { return last_base_quad_; }
 
     // ── Persistent shared errors (params.persistent; spec lidar-measures §7c.1–7c.2) ─────────────────────────────────
     // The update runs on the shared engine (rc::ai::engine::PersistentEngine, common/ai_belief/persistent_engine.h; shared-engine
@@ -1146,6 +1289,12 @@ public:
     // 2-D principal extents, and a rough height from the cloud z-range. Scales the tracker's birth evidence so
     // an elongated/short candidate never accumulates enough to birth. fit term = 1 (no fit yet). Pure/static.
     static float candidate_plausibility(const std::vector<Eigen::Vector3f>& pts, const CountableBeliefParams& p);
+    // OF1 Task 7: a RESTING class's birth plausibility, marginalised over the support candidates (countable_support_mixture.h) with
+    // weights r (the caller's readout with no height evidence: the cloud's top is scored here, not twice): the cloud's robust TOP
+    // against "rests on k, own height h" for each k (birth_top_log_evidence). Not rests_on, or no candidate: the single-span form above.
+    static float candidate_plausibility(const std::vector<Eigen::Vector3f>& pts, const CountableBeliefParams& p,
+                                        std::span<const rc::countable::support::Candidate> cands,
+                                        const rc::countable::support::State& r);
     // ── Verification ──────────────────────────────────────────────────────────
     static bool self_test();
 
@@ -1230,6 +1379,12 @@ private:
     CountableBeliefState    state_;
     CountableBeliefParams   params_;
     Eigen::Matrix<float, 6, 6> Sigma_ = Eigen::Matrix<float, 6, 6>::Identity();  // posterior covariance
+    bool published_mixture_ = false;   // Sigma_/state_ are a support mixture's moments (set_published_moments), not the engine's
+    // OF1 per-support engines (see BaseQuad, score_base): scoring on/off, and the last update's tempered inflated-R point energy and
+    // its base quadratic
+    bool score_base_ = false;
+    double last_point_energy_ = 0.0;
+    BaseQuad last_base_quad_;
     Eigen::Matrix<float, 6, 1> prior_mean_ = Eigen::Matrix<float, 6, 1>::Zero(); // transition prior mean
 
     Eigen::Vector2f room_interior_     = Eigen::Vector2f::Zero();   // WF1: not read (see set_room_interior)

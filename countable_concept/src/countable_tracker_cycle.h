@@ -174,7 +174,7 @@ CycleEv run_cycle(CycleState& st, CycleIn in, const CoreParams& p, const rc::cap
     std::vector<rc::RecallCand> recall;
     if (not reqs.empty()) recall = h.recall();
     for (const auto& r : recall) ev.out.recall.push_back(RecallRec::of(r));
-    const auto decisions = decide_births(st.frag, reqs, in.polygon, in.has_polygon, recall, p);
+    const auto decisions = decide_births(st.frag, reqs, in.polygon, in.has_polygon, recall, p, &in);
     for (std::size_t k = 0; k < decisions.size(); ++k)
     {
         BirthRec rec = BirthRec::of(decisions[k]);

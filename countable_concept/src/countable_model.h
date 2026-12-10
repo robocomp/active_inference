@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <Eigen/Dense>
+#include "countable_vertical_span.h"
 
 namespace rc {
 
@@ -49,7 +50,6 @@ struct CountableModelParams
     // Headboard panel (same template as CountableBeliefParams): its points are ON the bed's surface, not residual.
     float headboard_h_m = -1.0f;   // <=0 = no headboard
     float headboard_t_m = 0.10f;
-    float vertical_extent_m = -1.0f;   // <=0 floor-anchored [0, H]; > 0 the box hangs, [H − e, H] (CountableBeliefParams::span)
 };
 
 // ─── CountableModel ──────────────────────────────────────────────────────────────
@@ -68,8 +68,9 @@ public:
     CountableModel() = default;
     CountableModel(const CountableState& prior, const CountableModelParams& params);
 
-    /** Compound SDF for a single 3-D point (room frame). 0 on the surface; >0 outside; <0 inside. */
-    float sdf_point(const Eigen::Vector3f& p) const;
+    /** Compound SDF for a single 3-D point (room frame). 0 on the surface; >0 outside; <0 inside. `span` is the INSTANCE's
+     *  (CountableBeliefParams::span(): floor [0, H], hanging [H − e, H], resting [b, H]) — the model holds no span of its own. */
+    float sdf_point(const Eigen::Vector3f& p, const rc::countable::VerticalSpan& span) const;
 
     // ── State access ─────────────────────────────────────────────────────────
     const CountableState& state()  const { return state_; }
@@ -84,7 +85,7 @@ public:
 
 private:
     // SDF evaluated for a given explicit state.
-    float sdf_point_at(const Eigen::Vector3f& p, const CountableState& s) const;
+    float sdf_point_at(const Eigen::Vector3f& p, const CountableState& s, const rc::countable::VerticalSpan& span) const;
     // Height at which the top/leg attribution splits: points above ⇒ top slab, below ⇒ legs.
     float top_split_z(const CountableState& s) const;
 

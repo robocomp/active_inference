@@ -34,6 +34,7 @@
 #include <opencv2/core.hpp>                    // ZED RGB frame for appearance-based FRONT (door) detection
 #include <dsr/api/dsr_api.h>
 #include <dsr/api/dsr_inner_eigen_api.h>
+#include "countable_support_stager.h"   // OF1 Task 8: support candidates + staging
 #include <dsr/api/dsr_inner_gaussian_api.h>   // Part B: chain covariance propagation
 #include <dsr/api/dsr_camera_api.h>
 
@@ -66,6 +67,19 @@ public:
     // std from the RT edge's rt_covariance — once per cycle, before the instance loop. Each instance's persistent update then
     // takes every neighbour but itself as a fixed foreign density. Nothing is read with the flag off (no persistent path).
     void refresh_neighbours();
+
+    // OF1 Task 8 (a rests_on class only; a no-op otherwise): read the support candidates of the current room once per cycle, before
+    // the instance loop (countable_support_stager.h collect_support_candidates — floor, unmodelled surface, every `on` node), and the
+    // room's area the floor/unmodelled footprints use (the outline's, else the manifest's room-area prior, logged when defaulted).
+    void refresh_support_candidates();
+    // This cycle's candidates (empty for a floor-anchored or hanging class) and A_room (m²; 0 when not refreshed).
+    const std::vector<rc::countable::support::Candidate>& support_candidates() const { return support_cands_; }
+    double support_room_area_m2() const { return support_area_.m2; }
+    // The candidates and room area a rests_on instance is weighed against this cycle: the refreshed set, or — before the first refresh
+    // (no graph yet) — the two everywhere-surfaces on the outline's area, built into `local`. The one source for the support hypotheses (birth, update_guarded, each_belief),
+    // the occupancy weight's support hypotheses and the class factor's prior-only readout (review I1, I2).
+    std::span<const rc::countable::support::Candidate> weighing_candidates(std::vector<rc::countable::support::Candidate>& local,
+                                                                           rc::countable::support::RoomArea& area) const;
 
     /// Borrowed per-tick timing record (worker-owned, same thread). Null ⇒ no timing. Diagnostic only.
     void set_timing(TickTiming* t) { timing_ = t; }
@@ -108,7 +122,7 @@ public:
     float run_inference(CountableInstance& inst, const CountableObservation& observation);
     // GF1: the free energy's two cases (see countable_instance.h): the last update's Laplace F, and the information an unmeasured
     // belief has lost. run_inference RETURNS the published geometry free energy in nats (not the per-point mean).
-    void  record_free_energy(CountableInstance& inst) const;
+    void  record_free_energy(CountableInstance& inst, const std::optional<rc::ai::engine::FreeEnergy>* mixture = nullptr) const;
     float unmeasured_free_energy(CountableInstance& inst) const;
 
     // Robot/camera ego-motion (room frame), from the transform chain — producer-INDEPENDENT. Call once per compute
@@ -305,6 +319,13 @@ private:
     // it from the measurement frame back to room with ZERO input cov; stored on the instance for the
     // RT-cov write. No-op unless set_chain_cov_source enabled it.
     void compute_chain_cov(CountableInstance& inst);
+    // OF1 per-support engines (countable_support_engines.h, spec 2026-12-10): apply f to the instance's one belief, or — a resting body —
+    // to every support hypothesis's posterior, then re-read r and re-publish the mixture into ai2_belief. Every change of a belief
+    // between updates (a predict, the age inflation, the staged room interior, a front cue) goes through it.
+    void each_belief(CountableInstance& inst, const std::function<void(CountableBelief&)>& f);
+    std::vector<rc::countable::support::Candidate> support_cands_;
+    rc::countable::support::RoomArea support_area_;
+    bool support_area_default_logged_ = false;
     // Periodic round-vs-square shape model-selection on the accumulated support bank → inst.subtype
     // (bounded log-Bayes-factor, no threshold). Runs every cfg_.shape_eval_period cycles.
     void evaluate_shape(CountableInstance& inst);

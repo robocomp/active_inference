@@ -50,7 +50,7 @@ int CountableSceneGraph::identity_last()
 
 std::uint64_t CountableSceneGraph::create_instance_from_detection(const Eigen::Vector3f& centroid_room,
                                                               std::uint64_t room_node_id,
-                                                              std::optional<Resurrect> r, float p_exists)
+                                                              std::optional<Resurrect> r, float p_exists, float rest_base_m)
 {
     auto room_opt = G_->get_node(room_node_id);
     if (not room_opt.has_value())
@@ -92,7 +92,9 @@ std::uint64_t CountableSceneGraph::create_instance_from_detection(const Eigen::V
     G_->add_or_modify_attrib_local<depth_m_att> (countable_node, cfg_.tracker_birth_depth_m);
     // height_m is the BODY's vertical extent above the RT origin (the fleet convention: origin = base, top = z + height_m,
     // graph_obstacles.h). Floor-anchored: the birth height from the floor. Hanging: the class extent, its origin the underside.
-    const rc::countable::VerticalSpan span{cfg_.vertical_extent_m};
+    // The node is born before its instance: the class's birth span (CountableConfig::birth_span); a resting body starts at its
+    // birth height above a base the RT origin carries.
+    const auto span = cfg_.birth_span();
     G_->add_or_modify_attrib_local<height_m_att>(countable_node,
                                                  span.hangs() ? span.extent_m : cfg_.tracker_birth_height_m);
     G_->add_or_modify_attrib_local<level_att>   (countable_node, 3);
@@ -116,7 +118,9 @@ std::uint64_t CountableSceneGraph::create_instance_from_detection(const Eigen::V
     if (not id_opt.has_value())
         return 0;
 
-    const float z = span.hangs() ? span.z0(cfg_.ai2_prior_height_m) : cfg_.tracker_birth_height_m * 0.5f;
+    // OF1 Task 8: a resting body's origin is its base — the caller's expected base at the detection (the support candidates' prior-
+    // only readout there), which ensure_instance reads back as the instance's first base. Floor-anchored and hanging: as before.
+    const float z = span.hangs() ? span.z0(cfg_.ai2_prior_height_m) : span.rests_on() ? rest_base_m : cfg_.tracker_birth_height_m * 0.5f;
     rt_api_->insert_or_assign_edge_RT(room_opt.value(), id_opt.value(),
                                       {centroid_room.x(), centroid_room.y(), z}, {0.0f, 0.0f, 0.0f});
 
@@ -163,20 +167,26 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
         std::abs(s.w  - inst.last_pub_w)  > kPosEps or
         std::abs(s.h  - inst.last_pub_h)  > kPosEps or
         std::abs(s.countable_height - inst.last_pub_H) > kPosEps or
-        std::abs(static_cast<float>(std::remainder(s.yaw - inst.last_pub_yaw, 2.0 * M_PI))) > kYawEps;
+        std::abs(static_cast<float>(std::remainder(s.yaw - inst.last_pub_yaw, 2.0 * M_PI))) > kYawEps or
+        // OF1 Task 8: a resting body's height_m = H − b̄ moves with its base even when H does not (same 3 mm dead-band). Floor-
+        // anchored and hanging bodies never read it (their base is the floor / H − e, already in H).
+        (inst.ai2_belief.params().span().rests_on() and
+         std::abs(inst.ai2_belief.params().span().base_m - inst.last_pub_base) > kPosEps);
 
     // Geometry attributes + mesh (gated to kill the viewer jitter once settled).
     if (geometry_changed)
     {
         G_->add_or_modify_attrib_local<width_m_att> (node, s.w);
         G_->add_or_modify_attrib_local<depth_m_att> (node, s.h);
-        // the body's extent above its origin: H floor-anchored, the class extent e hanging (origin = the underside)
-        G_->add_or_modify_attrib_local<height_m_att>(node, rc::countable::VerticalSpan{cfg_.vertical_extent_m}.height(s.countable_height));
+        // the body's extent above its origin: H floor-anchored, the class extent e hanging (origin = the underside), H − b resting
+        // on a support at b (origin = the support top) — the instance's span
+        G_->add_or_modify_attrib_local<height_m_att>(node, inst.ai2_belief.params().span().height(s.countable_height));
         G_->add_or_modify_attrib_local<model_generation_att>(node, ++inst.model_generation);
         write_countable_mesh(inst, node);   // mesh for the retina 3D viewer
         inst.last_pub_cx = s.cx; inst.last_pub_cy = s.cy;
         inst.last_pub_w  = s.w;  inst.last_pub_h  = s.h;
         inst.last_pub_H  = s.countable_height; inst.last_pub_yaw = s.yaw;
+        inst.last_pub_base = inst.ai2_belief.params().span().base_m;
     }
     G_->add_or_modify_attrib_local<free_energy_att>(node, free_energy);
     // Inferred shape subtype (round/square), chosen by free-energy model evidence in CountableFitter::evaluate_shape.
@@ -332,11 +342,14 @@ void CountableSceneGraph::write_rt_covariance(std::uint64_t room_id, CountableIn
     // CS1: the belief carries a full 6×6 Σ over [cx,cy,H,w,h,yaw] — publish IT, on ONE scale, off-diagonals included
     // (countable_pose_cov.h). Σ already folds the per-frame common-mode floor (incl. chain), but across-frame accumulation can
     // tighten cx,cy below it, so the localization/chain term is still ADDED below — the safe direction for the controller's governor.
-    // The z the edge carries: floor-anchored the box's mid-height z = H/2 ⇒ var_z = var_H/4; hanging the origin is the underside
-    // z = H − e ⇒ var_z = var_H. The same Σ·scale feeds size_std_m below, so the two never disagree about a scale.
+    // The z the edge carries is the body's BASE (OF1): 0 floor-anchored ⇒ var_z = 0 (H's variance rides size_std_m); hanging the
+    // underside z = H − e ⇒ var_z = var_H; resting the support top ⇒ var_z = σ_b². The same Σ·scale feeds size_std_m below, so the
+    // two never disagree about a scale.
     const auto& S = inst.ai2_belief.covariance();
     const Eigen::Matrix<float, 6, 6> Ss = rc::scaled_covariance(S, scale);
-    const rc::countable::VerticalSpan span{cfg_.vertical_extent_m};
+    // OF1: the instance's span (a resting body's base is its own, the support mixture's moment-matched b̄, σ_b²); the RT z is its BASE
+    // (countable_pose_cov.h: 0 floor-anchored, H − e hanging, b̄ resting with σ_b² added).
+    const auto span = inst.ai2_belief.params().span();
     // MARGINAL yaw variance: within-mode Σ(5,5) + discrete-mode entropy p(1−p)(π/2)². A still-ambiguous near-square bed publishes an
     // honest ~45° (not the overconfident ~1° within-mode width) so the controller's uncertainty governor + epistemic planner know yaw
     // is unresolved. Collapses as evidence resolves the mode. See COUNTABLE.md.
@@ -349,14 +362,18 @@ void CountableSceneGraph::write_rt_covariance(std::uint64_t room_id, CountableIn
     // Everything from here — the self-gate, the edge write, the trace bookkeeping and the readout — is the SHARED publisher
     // (common/rt_covariance/rt_covariance.h). What stays above is the only part that is genuinely this object's: the mapping from
     // its own DOF to the pose block (countable_pose_cov.h, pure and tested).
-    const rc::rtcov::Se3Var v = rc::published_pose_cov(Ss, vyaw, chain_var, span);
+    const rc::rtcov::Se3Var v = rc::published_pose_cov(Ss, vyaw, chain_var, span, scale);
     const bool cov_published = rc::rtcov::publish(*G_, room_id, inst.node_id, v, inst.last_pub_cov_trace, force, inst.node_name);
 
     // size_std_m rides the SAME gate (S1 fix round 1): the σ of the extents is the posterior at the LAST COVARIANCE PUBLISH, so it
     // is republished whenever rt_covariance is (the trace gate in rtcov::publish — no new threshold), and once on the first call
     // after the belief is seeded even when the geometry has settled. It is NOT tied to the extents' dead-band: Σ keeps shrinking
     // while the extents sit inside 3 mm, and a σ frozen at its last-geometry-change value would be the largest one it ever had.
-    if (const auto sd = rc::size_std_to_publish(cov_published, inst.size_std_published, Ss, span); sd.has_value())
+    // OF1 Task 8: a resting body's height σ is its OWN height's (rc::own_height_var, from the own-height prior σ_h²); read only then.
+    // CS1: on the same scaled Σ as the pose block (at the shipped RtCovScale = 1 that is the raw Σ; with a scale ≠ 1 the resting
+    // body's own-height split reads the scaled H variance against the unscaled priors — stated, no class ships a scale ≠ 1).
+    const float own_prior_var = inst.ai2_belief.params().prior_height_std * inst.ai2_belief.params().prior_height_std;
+    if (const auto sd = rc::size_std_to_publish(cov_published, inst.size_std_published, Ss, span, own_prior_var); sd.has_value())
         if (auto node = G_->get_node(inst.node_id); node.has_value())
         {
             G_->add_or_modify_attrib_local<size_std_m_att>(node.value(), *sd);
@@ -406,7 +423,7 @@ std::vector<float> CountableSceneGraph::make_countable_mesh(const CountableState
 
 void CountableSceneGraph::write_countable_mesh(CountableInstance& inst, DSR::Node& node)
 {
-    const std::vector<float> verts = make_countable_mesh(inst.model.state(), rc::countable::VerticalSpan{cfg_.vertical_extent_m});
+    const std::vector<float> verts = make_countable_mesh(inst.model.state(), inst.ai2_belief.params().span());
     G_->add_or_modify_attrib_local<mesh_vertices_att>(node, verts);
 }
 
@@ -427,8 +444,15 @@ void CountableSceneGraph::write_rt_pose(std::uint64_t room_id, CountableInstance
     // consumer ever saw the corrected heading. See rc::rtcov::rt_pose_moved.
     const float dx = s.cx - inst.last_written_cx;
     const float dy = s.cy - inst.last_written_cy;
-    if (not rc::rtcov::rt_pose_moved(dx, dy, s.yaw - inst.last_written_yaw,
-                                     0.5f * std::hypot(s.w, s.h)))
+    // OF1 Task 8 (Task 6 concern 2): a RESTING body's origin z is its base b̄, which moves with no xy motion (a cup lifted from the
+    // floor onto a table, or b̄ refined). Its z displacement joins the same corner-motion dead-band as a vertical translation;
+    // floor-anchored and hanging bodies keep the xy/yaw form exactly (their dz is not read).
+    const auto span = inst.ai2_belief.params().span();
+    const float z = span.z0(s.countable_height);
+    const bool z_moved = span.rests_on() and
+                         rc::rtcov::rt_pose_moved(0.0f, z - inst.last_written_z, 0.0f, 0.5f * std::hypot(s.w, s.h));
+    if (not z_moved and not rc::rtcov::rt_pose_moved(dx, dy, s.yaw - inst.last_written_yaw,
+                                                     0.5f * std::hypot(s.w, s.h)))
         return;
 
     auto room_opt = G_->get_node(room_id);
@@ -440,11 +464,12 @@ void CountableSceneGraph::write_rt_pose(std::uint64_t room_id, CountableInstance
     // lookup + support decision (top = origin.z + height). Publishing z=countable_height/2 put the
     // origin at mid-height → countable_top came out as 1.5·height → bottles failed the support test,
     // parented to the room and floated. Keep the base on the floor so top = 0 + height = height.
-    // A hanging class's origin is its BODY's underside z = H − e (graph_obstacles.h: band [z, z + height_m]), not the floor.
-    const float z = rc::countable::VerticalSpan{cfg_.vertical_extent_m}.z0(s.countable_height);
+    // A hanging class's origin is its BODY's underside z = H − e (graph_obstacles.h: band [z, z + height_m]), not the floor; a
+    // resting one's is the top of its support, the instance's base b (OF1).
     rt_api_->insert_or_assign_edge_RT(room_opt.value(), inst.node_id,
                                       {s.cx, s.cy, z},
                                       {0.0f, 0.0f, s.yaw});
+    inst.last_written_z = z;
     inst.last_written_cx = s.cx;
     inst.last_written_cy = s.cy;
     inst.last_written_yaw = s.yaw;

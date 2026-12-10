@@ -9,7 +9,9 @@
 #include <Eigen/Dense>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numbers>
+#include <span>
 #include <vector>
 #include "../../common/existence_belief/existence_belief.h"   // ExistenceBelief, RemovalDebounce, decide_removal
 
@@ -109,6 +111,44 @@ inline float birth_height_log_evidence(float z_extent, const ClassShapePrior& c,
     }
     const double mix = log_sum_exp(std::log1p(-double(eps)) + l_cls, std::log(double(eps)) + l_alt);
     return float(mix - l_alt);
+}
+
+// OF1 Task 7: the birth height evidence of a body that RESTS on one of several candidate surfaces k (weight w_k, top μ_k, variance
+// σ_k²). Its cloud's top is z_top = μ_k + h + noise, h the class's OWN height (`own`: H_mean, H_std, H_top about the base). Per k,
+// with x = z_top − μ_k, the class side is birth_height_log_evidence's density with the noise σ_z² widened by σ_k², and the "other
+// furniture" side N(x; H_mean, alt² + σ_k²) (other furniture on the same surface); both sides are then marginalised over k:
+//   Λ = log Σ_k w_k [(1−ε) p_cls,k + ε p_alt,k] − log Σ_k w_k p_alt,k.
+// One candidate at the floor (μ = 0, σ² = 0) is birth_height_log_evidence(z_top) itself. A weight ≤ 0 contributes nothing; no
+// positive weight (or no candidate) states no surface, so no evidence: 0.
+struct SupportTop { double weight, mean, var; };
+inline float birth_top_log_evidence(float z_top, const ClassShapePrior& own, float sigma_z, float eps, float alt_std,
+                                    std::span<const SupportTop> sup)
+{
+    using namespace detail;
+    const double sz2 = double(sigma_z) * sigma_z, hs2 = double(own.H_std) * own.H_std, alt2 = double(alt_std) * alt_std;
+    double num = -std::numeric_limits<double>::infinity(), den = num;
+    bool any = false;
+    for (const SupportTop& k : sup)
+    {
+        if (not (k.weight > 0.0)) continue;
+        const double x = double(z_top) - k.mean, lw = std::log(k.weight);
+        const double l_alt = log_normal(x, own.H_mean, std::sqrt(alt2 + k.var));
+        double l_cls;
+        if (own.H_top <= own.H_mean) l_cls = log_normal(x, own.H_mean, std::sqrt(hs2 + sz2 + k.var));
+        else
+        {
+            const double a = own.H_mean, b = own.H_top;
+            const double se = std::sqrt(sz2 + k.var + hs2);
+            const double hi = 0.5 * std::erfc(-(x - a) / (se * std::numbers::sqrt2));
+            const double lo = 0.5 * std::erfc(-(x - b) / (se * std::numbers::sqrt2));
+            l_cls = std::log(std::max(hi - lo, 1e-300) / (b - a));   // numerical guard (as birth_height_log_evidence): log of an underflowed 0
+        }
+        const double t_num = lw + log_sum_exp(std::log1p(-double(eps)) + l_cls, std::log(double(eps)) + l_alt), t_den = lw + l_alt;
+        num = any ? log_sum_exp(num, t_num) : t_num;
+        den = any ? log_sum_exp(den, t_den) : t_den;
+        any = true;
+    }
+    return any ? float(num - den) : 0.0f;
 }
 
 inline float robust_z_extent(const std::vector<Eigen::Vector3f>& pts)      // q0.97 − q0.03 of z

@@ -16,6 +16,7 @@
 #include "../../common/existence_belief/existence_belief.h"   // rc::exist — peripheral CONFIRM-ONLY
 #include "../../common/instance_tracker/birth_evidence.h"   // rc::birth:: the shared CREATE policy
 #include "../../common/diag_log/rotating_csv.h"   // keep the previous run instead of wiping it
+#include "../../common/support_parent/support_top.h"   // rc::support::size_std_from_var
 #include "cabinet_geometry.h"        // rc::geom::footprint_overlap_ratio, point_in_footprint
 #include "../../common/track/merge_instances.h"   // rc::track::merge_overlapping — the SHARED merge sweep
 #include "cabinet_residual_birth.h"  // rc::find_residual_birth (residual-cluster → new-run seed)
@@ -666,11 +667,11 @@ void SpecificWorker::publish_kitchen_boxes()
             G->add_or_modify_attrib_local<depth_m_att> (node, b.d);
             G->add_or_modify_attrib_local<height_m_att>(node, H);
             G->add_or_modify_attrib_local<object_subtype_att>(node, std::string("cabinet"));  // type-agnostic consumers
-            // SIZE uncertainty alongside the sizes themselves (cortex `object_size_variance`,
-            // registered 2026-08-10). Without it a consumer must treat every producer's dimensions as
-            // equally certain; see the note on that REGISTER_TYPE.
-            G->add_or_modify_attrib_local<object_size_variance_att>(node,
-                std::vector<float>{b.var_width, b.var_depth, b.var_height});
+            // SIZE uncertainty alongside the sizes themselves: size_std_m = {σ_w, σ_d, σ_h} (the fleet's one
+            // size-σ channel; object_size_variance is retired as a write). Without it a consumer must treat every
+            // producer's dimensions as equally certain.
+            G->add_or_modify_attrib_local<size_std_m_att>(node,
+                rc::support::size_std_from_var({b.var_width, b.var_depth, b.var_height}));
             G->add_or_modify_attrib_local<level_att>   (node, 3);
             G->add_or_modify_attrib_local<parent_att>  (node, run_room);
             G->add_or_modify_attrib_local<pos_x_att>   (node, rpx + 150.f + 40.f * static_cast<float>(slot));
@@ -698,8 +699,8 @@ void SpecificWorker::publish_kitchen_boxes()
                 G->add_or_modify_attrib_local<width_m_att> (n.value(), b.L);
                 G->add_or_modify_attrib_local<depth_m_att> (n.value(), b.d);
                 G->add_or_modify_attrib_local<height_m_att>(n.value(), H);
-                G->add_or_modify_attrib_local<object_size_variance_att>(n.value(),
-                    std::vector<float>{b.var_width, b.var_depth, b.var_height});
+                G->add_or_modify_attrib_local<size_std_m_att>(n.value(),
+                    rc::support::size_std_from_var({b.var_width, b.var_depth, b.var_height}));
                 G->update_node(n.value());
                 rt_api_->insert_or_assign_edge_RT(room_opt.value(), it->second, {b.cx, b.cy, b.z0}, {0.f, 0.f, b.yaw});
                 // After the pose write, so a re-created edge cannot clobber the covariance (same ordering

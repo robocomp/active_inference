@@ -132,6 +132,7 @@ struct TableInstance
     // Trace of the last RT-edge covariance published, so a stationary-but-still-tightening table refreshes its
     // edge covariance on a meaningful uncertainty change (not only on a pose move).
     float last_pub_cov_trace = std::numeric_limits<float>::quiet_NaN();
+    bool  size_std_published = false;   // size_std_m written once since the belief was seeded (OF1 2)
 
     // ── Table-owned support-point memory bank (room frame), independent of per-frame uploads ──────────────
     std::vector<Eigen::Vector3f> support_bank_pts;

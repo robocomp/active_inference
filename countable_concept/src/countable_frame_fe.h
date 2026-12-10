@@ -82,6 +82,22 @@ inline double inlier_weight(const Innovation& in, double outlier_rate)
     return log_odds_out > 0.0 ? 1.0 / (1.0 + std::exp(log_odds_out)) : 1.0 - 1.0 / (1.0 + std::exp(-log_odds_out));
 }
 
+// The frame's log likelihood under the two-component frame model, RELATIVE to its inlier branch: log[(1 − π_o) + π_o·N_out(ν)/N_in(ν)]
+// = log[(1 − π_o) + π_o·exp(−half_logdet_ratio − (d2_out − d2)/2)] (nats). Added to an engine's Laplace evidence (which is the inlier
+// branch, log N(ν; 0, S) up to the frame's normalisers) it gives the frame's marginal likelihood under the model the weighing assumes
+// (GF1 ∘ OF1 per-support engines: the support hypotheses are compared on it). 0 with no measured DOF (N_out = N_in) or no outlier
+// rate. Log-sum-exp form: never overflows.
+inline double outlier_mixture_log_evidence(const Innovation& in, double outlier_rate)
+{
+    if (in.k == 0 or not (outlier_rate > 0.0)) return 0.0;
+    const double pi_o = std::min(outlier_rate, 1.0 - 1e-12);
+    const double a = std::log1p(-pi_o);
+    const double b = std::log(pi_o) - in.half_logdet_ratio - 0.5 * (in.d2_out - in.d2);
+    if (not std::isfinite(b)) return 0.0;
+    const double m = std::max(a, b);
+    return m + std::log(std::exp(a - m) + std::exp(b - m));
+}
+
 // ONE frame's update under the innovation likelihood. `belief` has just been updated from `pre` (its value before) with `frame`;
 // `first_update` ⇒ the move is the class prior's correction of the birth seed, not an innovation (not weighed). When the inlier
 // weight w < kRetemper the update is run again from `pre` with the frame's look weights scaled by w (`rerun(tempered)` does that:

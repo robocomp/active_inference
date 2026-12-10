@@ -25,7 +25,10 @@ inline CountableBeliefParams countable_belief_params(const CountableConfig& cfg,
     p.prior_footprint_std = cfg.ai2_prior_footprint_std;
     p.prior_depth_std     = cfg.ai2_prior_depth_std;
     p.prior_depth_m       = cfg.ai2_prior_depth_m;
-    p.vertical_extent_m   = cfg.vertical_extent_m;   // the manifest's support: floor-anchored or hanging (K1)
+    p.set_span(cfg.birth_span());   // the class's BIRTH span (K1, OF1): floor-anchored, hanging or rests_on (extent, rests, base_m, base_var);
+                                    // an existing instance overrides it with its own span (CountableFitter::run_inference)
+    // OF1 Task 7: the bottom face's contact σ (Model.SupportContactSigmaM), read only by a rests_on span; 0 (the default) otherwise
+    if (cfg.support_block.has_value()) p.support_contact_sigma_m = cfg.support_contact_sigma_m;
     p.wall_flush_prior    = cfg.ai2_wall_flush_prior;
     p.symmetric           = cfg.shape_symmetric;   // K2c: [shape] symmetry = "c2v" (a table: the four yaw modes are one body)
     p.room_axis_std       = cfg.ai2_room_axis_std_deg * 0.017453293f;

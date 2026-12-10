@@ -423,7 +423,7 @@ add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../common ${CMAKE_CURRENT_BINARY_D
 add_executable(fitter_self_test fitter_self_test.cpp
   ../src/countable_fitter.cpp ../src/countable_projection.cpp ../src/countable_mask_membership.cpp
   ../src/countable_lidar_range_channel.cpp ../src/countable_model.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
-  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp
+  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp ../src/countable_support_stager.cpp
   ../../common/rgb_ingestor/rgb_ingestor.cpp ../../common/rgb_ingestor/depth_ingestor.cpp
   ../../common/contour_edge/contour_edge_check.cpp ../../common/contour_edge/contour_edge_project.cpp
   ../../common/contour_edge/contour_depth_check.cpp
@@ -436,6 +436,27 @@ target_link_libraries(fitter_self_test PRIVATE ai_common::media ai_common::perce
                       Eigen3::Eigen)
 add_test(NAME fitter_self_test COMMAND fitter_self_test)
 set_tests_properties(fitter_self_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8;QT_QPA_PLATFORM=offscreen")
+
+# OF1 Task 8: the agent-side sites of a RESTING body at b > 0 (LiDAR select box, published mesh / RT origin), the tracker's marginalised
+# birth weighting and its claims expectation over the support responsibilities, the tape round trip of the support candidates, and
+# the replay's SpanEv. Same agent sources and deps as fitter_self_test. Run: LANG=es_ES.UTF-8 ./of1_wiring_test
+add_executable(of1_wiring_test of1_wiring_test.cpp
+  ../src/countable_fitter.cpp ../src/countable_projection.cpp ../src/countable_mask_membership.cpp
+  ../src/countable_lidar_range_channel.cpp ../src/countable_model.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp ../src/countable_support_stager.cpp
+  ../../common/rgb_ingestor/rgb_ingestor.cpp ../../common/rgb_ingestor/depth_ingestor.cpp
+  ../../common/contour_edge/contour_edge_check.cpp ../../common/contour_edge/contour_edge_project.cpp
+  ../../common/contour_edge/contour_depth_check.cpp
+  $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+add_dependencies(of1_wiring_test rc_build_id)
+target_include_directories(of1_wiring_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ${OpenCV_INCLUDE_DIRS} $ENV{ROBOCOMP}/classes ${RC_BUILD_ID_DIR})
+target_compile_options(of1_wiring_test PRIVATE -O2 -fno-char8_t)
+target_link_libraries(of1_wiring_test PRIVATE ai_common::media ai_common::perception ai_common::core ai_common::affordance
+                      ai_common::geometry dsr_core dsr_api fastcdr fastdds Qt6::Core Qt6::Gui Qt6::Widgets ${OpenCV_LIBS}
+                      Eigen3::Eigen)
+add_test(NAME of1_wiring_test COMMAND of1_wiring_test)
+set_tests_properties(of1_wiring_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8;QT_QPA_PLATFORM=offscreen")
 
 # CW1: the persistent containment (no footprint corner past a room wall; countable_containment.h) — side-on, back-on, room corner,
 # mid-room, each with the term off (= BASE) and on. Run: ./containment_test
@@ -690,6 +711,32 @@ target_compile_options(approach_affordance_test PRIVATE -O2)
 target_link_libraries(approach_affordance_test PRIVATE Eigen3::Eigen)
 add_test(NAME approach_affordance_test COMMAND approach_affordance_test)
 
+# OF1 Task 4: the pure support mixture (countable_support_mixture.h) — soft footprint × class-height likelihood, HMM switching
+# hazard, moment-matched base. Synthetic cases (cup on table / floor / under the table, tray, vanishing support, huge centre
+# covariance vs brute quadrature, switch timing vs the recursion). Run: ./support_mixture_test
+add_executable(support_mixture_test support_mixture_test.cpp)
+target_include_directories(support_mixture_test PRIVATE ../src ../../common)
+target_compile_options(support_mixture_test PRIVATE -O2)
+target_link_libraries(support_mixture_test PRIVATE Eigen3::Eigen)
+add_test(NAME support_mixture_test COMMAND support_mixture_test)
+
+# The vertical-span rule on the HEADER's own rc::manifest::Geometry::z_span() (OF1 fix round 1: it used to test a copy).
+# concept_manifest.h needs genericworker.h for ConfigLoader: the manifest_stub + the real ConfigLoader.cpp, as manifest_load_test.
+add_executable(z_span_test ../../common/concept_manifest/z_span_test.cpp $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(z_span_test PRIVATE manifest_stub ../../common ../../common/concept_manifest ../../common/config_report
+                           $ENV{ROBOCOMP}/classes)
+target_compile_options(z_span_test PRIVATE -O2)
+add_test(NAME z_span_test COMMAND z_span_test)
+
+# OF1 Task 6: the per-instance VerticalSpan (countable_vertical_span.h): floor and hanging spans bit-identical to the pre-OF1
+# struct (float and double), a rests_on span's band [base, H], base 0 = the floor span, the RT z variance per support.
+# Run: ./vertical_span_test
+add_executable(vertical_span_test vertical_span_test.cpp)
+target_include_directories(vertical_span_test PRIVATE ../src)
+target_compile_options(vertical_span_test PRIVATE -O2)
+target_link_libraries(vertical_span_test PRIVATE Eigen3::Eigen)
+add_test(NAME vertical_span_test COMMAND vertical_span_test)
+
 # TB1: the table on the countable engine — synthetic dining (long side only), round and desk-against-a-wall tables through the table's
 # own config (size mixture, unpinned depth, top-only solid); NEES per scene. Run: LANG=es_ES.UTF-8 ./tb1_table_test
 add_executable(tb1_table_test tb1_table_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
@@ -728,6 +775,38 @@ add_test(NAME generic_pmb_prior_test COMMAND face_on_extent_test ${CMAKE_CURRENT
 set_tests_properties(generic_pmb_prior_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 add_test(NAME face_on_extent_test_known_failing COMMAND face_on_extent_test ${CMAKE_CURRENT_LIST_DIR}/fixtures/ub1_box/ub1_box.concept.toml)
 set_tests_properties(face_on_extent_test_known_failing PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WILL_FAIL TRUE LABELS "known_failing")
+
+# OF1 Task 7: the belief reads the BASE of a rests_on body — a synthetic cup (fixtures/of1_cup, the agent's loader and params builder) on a
+# synthetic table, first-hit camera clouds, truth off every prior (table published 0.74 ± 0.03, true top 0.77; cup own height 0.10 ± 0.03,
+# true 0.085): the height prior N(b̄ + h̄, σ_h² + σ_b²), H within 2σ, data-only height_evidence() within 2σ of the true top, the bottom face's
+# σ_b² + σ_c², b > 0 SDF / beam part, the birth plausibility marginalised over the support candidates, and a floor span bit-identical to
+# a rests_on span at b = 0, σ_b² = 0. Run: LANG=es_ES.UTF-8 ./of1_belief_test
+add_executable(of1_belief_test of1_belief_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(of1_belief_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(of1_belief_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(of1_belief_test PRIVATE -O2)
+target_link_libraries(of1_belief_test PRIVATE Eigen3::Eigen)
+add_test(NAME of1_belief_test COMMAND of1_belief_test)
+set_tests_properties(of1_belief_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# OF1 Task 10: the end-to-end synthetic suite — rendered clouds of the of1_cup fixture driven through the agent's tracker cycle
+# (trk::run_cycle) and the fitter's staging + update, graph-free: on the table (50-seed NEES), on the floor in the open and under the
+# table, the table top republished, the cup moved table → floor (switch latency predicted vs measured, one track), a tray on the
+# table, the overhang; a 50/50 prior, the bank {B} vs the single engine at B, a recalled posterior (per-support engines).
+# Run: LANG=es_ES.UTF-8 ./of1_end_to_end_test
+add_executable(of1_end_to_end_test of1_end_to_end_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(of1_end_to_end_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(of1_end_to_end_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(of1_end_to_end_test PRIVATE -O2)
+target_link_libraries(of1_end_to_end_test PRIVATE Eigen3::Eigen)
+add_test(NAME of1_end_to_end_test COMMAND of1_end_to_end_test)
+set_tests_properties(of1_end_to_end_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+# (3) the cup under the table left the known failures with the per-support engines (12-10: each hypothesis enters its own prior
+# once, at its own base; the floor's engine never saw the table's base). Checked in the everyday test. No bound moved.
 
 # HP1 (owner ruling 12-10, "enter once, all classes"): the short-height prior enters the persistent posterior once.
 add_executable(short_height_once_test short_height_once_test.cpp ../src/countable_belief.cpp)

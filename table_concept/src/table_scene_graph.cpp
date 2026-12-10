@@ -11,6 +11,7 @@
 #include "table_scene_graph.h"
 
 #include "../../common/rt_covariance/rt_covariance.h"   // rc::rtcov::publish (SHARED)
+#include "../../countable_concept/src/countable_size_std.h"   // rc::rt_var_z, size_std_to_publish (header-only, shared convention)
 
 #include <algorithm>
 #include <cmath>
@@ -281,7 +282,10 @@ void TableSceneGraph::write_rt_covariance(std::uint64_t room_id, TableInstance& 
     const auto& S = inst.ai2_belief.covariance();
     float vx   = scale * S(0, 0);          // cx
     float vy   = scale * S(1, 1);          // cy
-    float vz   = scale * 0.25f * S(2, 2);  // z = H/2 ⇒ var_z = var_H/4
+    // A table stands on the floor: the RT z is the BASE's variance, 0 (H's variance rides size_std_m, not counted twice).
+    const Eigen::Matrix<float, 6, 6> S6 = S.topLeftCorner<6, 6>();   // θ = [cx, cy, H, w, h, yaw]; the 7th is the table's own extra DOF
+    constexpr rc::countable::VerticalSpan kFloor{};
+    float vz   = scale * rc::rt_var_z(S6, kFloor);
     // MARGINAL yaw variance: within-mode Σ(5,5) + discrete-mode entropy p(1−p)(π/2)². A still-ambiguous
     // near-square table publishes an honest ~45° (not the overconfident ~1° within-mode width) so the
     // controller's uncertainty governor + epistemic planner know yaw is unresolved. Collapses as evidence
@@ -296,7 +300,16 @@ void TableSceneGraph::write_rt_covariance(std::uint64_t room_id, TableInstance& 
     // and the readout — is the SHARED publisher (common/rt_covariance/rt_covariance.h). What stays above is
     // the only part that is genuinely this object's: the mapping from its own DOF to the six variances.
     const rc::rtcov::Se3Var v{vx, vy, vz, rc::rtcov::kFlatRollPitchVar, rc::rtcov::kFlatRollPitchVar, vyaw};
-    rc::rtcov::publish(*G_, room_id, inst.node_id, v, inst.last_pub_cov_trace, force, inst.node_name);
+    const bool cov_published = rc::rtcov::publish(*G_, room_id, inst.node_id, v, inst.last_pub_cov_trace, force, inst.node_name);
+
+    // size_std_m = {σ_width, σ_depth, σ_height} on the SAME axes the table publishes width_m (s.w = θ[3]) / depth_m (s.h = θ[4]) /
+    // height_m (H = θ[2], floor-anchored), on the covariance-publish gate and once after seeding (shared size_std_to_publish).
+    if (const auto sd = rc::size_std_to_publish(cov_published, inst.size_std_published, S6, kFloor); sd.has_value())
+        if (auto node = G_->get_node(inst.node_id); node.has_value())
+        {
+            G_->add_or_modify_attrib_local<size_std_m_att>(node.value(), *sd);
+            G_->update_node(node.value());
+        }
 }
 
 // ─── Mesh ────────────────────────────────────────────────────────────────────────────────────────

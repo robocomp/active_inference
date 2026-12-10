@@ -232,7 +232,7 @@ inline std::optional<WallSeed> wall_seed_viewed(const std::vector<Eigen::Vector3
     c /= static_cast<float>(xy.size());
     const float prior_d = cfg.ai2_prior_depth_m > 0.0f ? cfg.ai2_prior_depth_m : cfg.ai2_prior_footprint_m;
     const float sd_d = cfg.ai2_prior_depth_std > 0.0f ? cfg.ai2_prior_depth_std : cfg.ai2_prior_footprint_std;
-    const rc::countable::VerticalSpan span{cfg.vertical_extent_m};
+    const rc::countable::VerticalSpan span = cfg.birth_span();   // the birth: the class seeds the span
     BirthSolid solid;
     for (const auto& pr : cfg.shape_proportions) solid.q.push_back(0.5 * (double(pr.lo) + double(pr.hi)));
     const auto T = solid.table(cfg);
@@ -442,7 +442,7 @@ inline bool placement_map_on_wall(const WallSeed& ws, const CountableBeliefState
     const double m = ws.bf.mid_n;
     if (view and view->have_cam and pts)
     {
-        const rc::countable::VerticalSpan span{cfg.vertical_extent_m};
+        const rc::countable::VerticalSpan span = cfg.birth_span();   // the birth: the class seeds the span
         const Eigen::Vector2f n = ws.w.n, t(-n.y(), n.x());
         const float w_bar = ws.bf.w;
         const float H_bar = cfg.ai2_prior_height_m;

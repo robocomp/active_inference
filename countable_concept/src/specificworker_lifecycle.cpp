@@ -50,7 +50,7 @@ void set_class_prior(rc::CountableBeliefParams& p, const rc::CountableConfig& cf
     p.birth_height_noise_m = cfg.birth_height_noise_m;
     p.birth_height_outlier_frac = cfg.birth_height_outlier_frac;
     p.prior_depth_std   = cfg.ai2_prior_depth_std;     // the depth's own std, if the class declares one
-    p.vertical_extent_m = cfg.vertical_extent_m;       // where the box stands (the birth height evidence reads it)
+    p.set_span(cfg.birth_span());                       // where the box stands at birth (the birth height evidence reads it)
 }
 }
 #include "../../common/room_resolve/room_resolve.h"   // rc::room::current_room_frame — the room is room_1/room_2/…, never the literal "room"
@@ -325,6 +325,8 @@ void SpecificWorker::run_instance_tracker()
     in.recall_known = rc::births_may_proceed(*G, room_node_id_, rc::room::current_room(*G));
     in.polygon = fitter_->room_polygon();
     in.claims = foreign_claims_;
+    in.support_cands = fitter_->support_candidates();   // OF1 Task 8: empty unless the class rests_on (the birth's marginalised weighting)
+    in.room_area_m2 = fitter_->support_room_area_m2();
     if (pkt.valid)
         for (int i = 0; i < static_cast<int>(pkt.slices.size()); ++i)
         {
@@ -517,7 +519,9 @@ void SpecificWorker::run_instance_tracker()
             const float pmb_r = dcs.req.pmb ? pmb_of[k].r : 0.0f;
             const float L_birth = dcs.req.pmb ? std::log(pmb_r / (1.0f - pmb_r)) : 0.0f;   // EX1: no clamp (r ∈ (½, 1) is finite)
             const float p_birth = dcs.req.pmb ? pmb_r : std::numeric_limits<float>::quiet_NaN();
-            const auto new_id = w.scene_graph_->create_instance_from_detection(c, w.room_node_id_, resurrect, p_birth);
+            rc::countable::support::State rest_r;                                           // empty unless the class rests_on
+            const float rest_base = w.birth_base_at(Eigen::Vector2f(c.x(), c.y()), rest_r);   // OF1 Task 8: 0 unless the class rests_on
+            const auto new_id = w.scene_graph_->create_instance_from_detection(c, w.room_node_id_, resurrect, p_birth, rest_base);
             if (new_id == 0) give_back();
             else if (dcs.req.pmb) { ++w.ev_g_.births; ++w.ev_g_.births_cum; }   // pmb: counted once the node exists (review M4, N3)
             if (new_id != 0 and resurrect)
@@ -544,10 +548,18 @@ void SpecificWorker::run_instance_tracker()
                 // legitimately beside a real cabinet, wake up after a RESTART, find the cabinet already present, and declare
                 // ITSELF the junior. An instance we did not create this run stays senior by default — the rule can fail to catch
                 // a collision, never invent one.
+                // A RESTING newborn (OF1 review I1) resolves it per support hypothesis: under "rests on k" it stands on k's top and k's own
+                // claim is not a competitor, so a cup born on its table is not that table's junior. Every other class: the plain band test.
                 if (auto it = w.fitter_->instances().find(new_id); it != w.fitter_->instances().end())
-                    it->second.exclusion.resolve_at_birth({c.x(), c.y(), w.cfg_.tracker_birth_width_m,
-                                                           w.cfg_.tracker_birth_depth_m, 0.0f}, w.foreign_claims_,
-                                                          w.birth_band().first, w.birth_band().second);
+                {
+                    const rc::geom::Footprint bfp{c.x(), c.y(), w.cfg_.tracker_birth_width_m, w.cfg_.tracker_birth_depth_m, 0.0f};
+                    if (not rest_r.r.empty())
+                        it->second.exclusion.resolve_at_birth(rc::countable::support::support_hypotheses(
+                            bfp, w.foreign_claims_, w.fitter_->support_candidates(), rest_r, w.birth_band().first, w.birth_band().second));
+                    else
+                        it->second.exclusion.resolve_at_birth(bfp, w.foreign_claims_, w.birth_band().first + rest_base,
+                                                              w.birth_band().second + rest_base);
+                }
                 // Shadow-mode birth record (CONCEPT_AGENT_LIFECYCLE.md §4.2): captures the place AND the
                 // viewpoint that produced it, so a phantom that dies young is attributable to both.
                 w.log_phantom_event("BIRTH", new_id, "", c.x(), c.y(), nullptr, "");
@@ -749,7 +761,22 @@ void SpecificWorker::apply_class_factor()
         if (m)
         {
             inst.class_seen_frames = inst.matched_frames;
-            lam = rc::countable::class_log_evidence(inst.ai2_belief.size_likelihood(), prior, cfg_.class_alt_std_m);
+            // OF1 Task 8: a RESTING instance's summary measures its TOP (H above the floor), so it is scored against THIS instance's
+            // shape prior — the own height shifted by its staged base (CountableBeliefParams::class_shape_prior reads the span). Every
+            // other class keeps the class-level prior above, unchanged (its span IS the class's).
+            // Review I2: the base is the PRIOR-ONLY support readout at the instance's xy (sup::resting_class_log_evidence), not the span
+            // staged from H — scoring H against a prior centred by H itself is an empirical-Bayes plug-in.
+            if (inst.ai2_belief.params().span().rests_on() and cfg_.support_block.has_value())
+            {
+                std::vector<rc::countable::support::Candidate> local;
+                rc::countable::support::RoomArea area;
+                const auto cands = fitter_->weighing_candidates(local, area);
+                lam = rc::countable::support::resting_class_log_evidence(inst.ai2_belief, cp, cands,
+                                                                        rc::countable::support::class_height(*cfg_.support_block),
+                                                                        area.m2, cfg_.class_alt_std_m);
+            }
+            else
+                lam = rc::countable::class_log_evidence(inst.ai2_belief.size_likelihood(), prior, cfg_.class_alt_std_m);
         }
         ids.push_back(id); lambda.push_back(lam); p_product.push_back(inst.p_exists()); measured.push_back(m);
     }
@@ -915,7 +942,7 @@ void SpecificWorker::log_detect_probe()
         row.stamp_ms = inst.dbg_pkt_ts_ms;
         row.rx = rx; row.ry = ry; row.rtheta = rtheta; row.cam_z = cam_z;
         row.ocx = s.cx; row.ocy = s.cy;
-        row.ocz = rc::countable::VerticalSpan{cfg_.vertical_extent_m}.zc(s.countable_height);
+        row.ocz = inst.ai2_belief.params().span().zc(s.countable_height);
         row.range_m       = inst.last_range;
         row.roi_fill      = inst.roi_fill;
         row.roi_fill_h    = inst.roi_fill_h;

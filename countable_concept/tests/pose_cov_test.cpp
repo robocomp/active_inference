@@ -1,6 +1,7 @@
 // pose_cov_test — CS1(a): what the object agent publishes IS the belief's Σ, off-diagonals included, on ONE scale with size_std_m.
 //   1. the 36-float block round-trips: symmetric, translation block and translation↔yaw column equal the linear image J·Σ·Jᵀ of the
-//      belief's Σ (floor-anchored z = H/2, hanging z = H − e), the reader recovers the xy block with its off-diagonal;
+//      belief's Σ under the map the RT edge applies (z = the BASE, OF1: floor-anchored z = 0, hanging z = H − e, resting z = the
+//      support top b̄ with its σ_b² added; int10 merge — CS1 had z = H/2 for floor-anchored), the reader recovers the xy block;
 //   2. a wall-backed Σ (cy and depth anti-correlated) keeps its sign through the block (the old diagonal-only block lost it);
 //   3. the block is positive semi-definite (chain variance and the yaw entropy only add to diagonal entries);
 //   4. one scale: size_std_m = √diag(scale·Σ) and the block's variances are scale·Σ_ii — their ratio is the same constant, scale 1 or 4.
@@ -33,7 +34,7 @@ int main()
         {
             const VerticalSpan span{extent};
             const auto Ss = rc::scaled_covariance(S, scale);
-            const float a = extent > 0 ? 1.0f : 0.5f;
+            const float a = extent > 0 ? 1.0f : 0.0f;   // ∂z0/∂H
             const Eigen::Vector2f chain{0.001f, 0.002f};
             const float yaw_marg = Ss(5, 5) + 0.05f;
             const auto v = rc::published_pose_cov(Ss, yaw_marg, chain, span);
@@ -61,6 +62,15 @@ int main()
             const auto sd = rc::published_size_std(Ss, span);
             CHECK(std::abs(sd[0] * sd[0] - scale * S(3, 3)) < 1e-6f and std::abs(sd[1] * sd[1] - scale * S(4, 4)) < 1e-6f);
         }
+    // 1b. a resting body (OF1): z = the support top b̄, not a DOF of θ ⇒ var_z = scale·σ_b², no θ cross-term
+    for (const float scale : {1.0f, 4.0f})
+    {
+        VerticalSpan span{};
+        span.rests = true; span.base_m = 0.74f; span.base_var = 0.0009f;
+        const auto b = rc::rtcov::block(rc::published_pose_cov(rc::scaled_covariance(S, scale), S(5, 5), Eigen::Vector2f::Zero(), span, scale));
+        CHECK(std::abs(b[2 * 6 + 2] - scale * 0.0009f) < 1e-7f);
+        CHECK(b[1 * 6 + 2] == 0.0f and b[2 * 6 + 5] == 0.0f);
+    }
     // 2. the wall's anti-correlation survives: the old publisher wrote 0 here
     {
         const auto v = rc::published_pose_cov(S, S(5, 5), Eigen::Vector2f::Zero(), VerticalSpan{});

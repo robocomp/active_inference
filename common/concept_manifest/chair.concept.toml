@@ -13,7 +13,7 @@ name = "chair"
 label = "chair"                    # the ADE20K/YOLO label this agent claims
 
 [model.geometry]
-support   = "floor_anchored"       # floor_anchored | leg_supported | hangs | counter_top | resolved
+support   = "floor_anchored"       # floor_anchored | leg_supported | hangs | rests_on | resolved  (counter_top retired, OF1)
 z_top_m   = 1.25                   # seat_h + back_h = 0.595 + 0.655 ([prior.template])
 extent_m  = 1.25
 from      = "nominal"

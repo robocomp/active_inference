@@ -722,8 +722,49 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     // The support is the manifest's (K1): floor_anchored keeps the span [0, H]; hangs takes the declared extent below the top
     // (the hood), and every z-band the agent derives asks CountableBeliefParams::span() for it. Any other support is refused:
     // this binary has no model for it, and running it as floor-anchored would be the clone defect the manifest exists to stop.
+    // OF1: `rests_on` (the base is the top of whatever the object stands on, per instance) is the third support this binary models;
+    // its [model.rests_on] block and Model.SupportContactSigmaM are REQUIRED then and unread otherwise. `counter_top` is retired:
+    // load_geometry throws naming rests_on, re-thrown here as the refusal every bad countable config is.
+    rc::manifest::Geometry g;
+    try { g = rc::manifest::load_geometry(manifest_path, out.concept_class); }
+    catch (const std::exception& e)
+    { throw CountableConfigError(std::format("{}: ★ {} — refusing to start\n", out.agent_name, e.what())); }
+    if (g.support == rc::manifest::Support::rests_on)
     {
-        const auto g = rc::manifest::load_geometry(manifest_path, out.concept_class);
+        try { out.support_block = rc::manifest::load_support_block(manifest_path); }
+        catch (const std::exception& e)
+        { throw CountableConfigError(std::format("{}: ★ {} — refusing to start\n", out.agent_name, e.what())); }
+        out.support_contact_sigma_m = getf("Model.SupportContactSigmaM", -1.0f,
+                "rests_on only: σ (m) of the contact between the bottom face and the support's top (REQUIRED, > 0, no default)");
+        if (not (out.support_contact_sigma_m > 0.0f))
+            throw CountableConfigError(std::format("{}: ★ {} declares support = rests_on but Model.SupportContactSigmaM is {} — the bottom face's "
+                                                   "contact σ is required (> 0) and has no default — refusing to start\n", out.agent_name,
+                                                   manifest_path, out.support_contact_sigma_m));
+        const auto& sb = *out.support_block;
+        // OF1 Task 7: a resting class's H prior IS its own height shifted by the base per instance (CountableBeliefParams::
+        // height_prior_mean / height_prior_var): AI2PriorHeight* and [model.rests_on] own_height_* are the same two numbers stated
+        // twice, so they must agree exactly (a consistency check on declared values, not a tolerance). A [[prior.size_mixture]]
+        // states absolute tops per type; no base shift of it is modelled, so it is refused rather than read as if floor-anchored.
+        if (out.ai2_prior_height_m != sb.own_height_mean_m or out.ai2_prior_height_std != sb.own_height_sd_m)
+            throw CountableConfigError(std::format("{}: ★ {} declares support = rests_on with own height {} ± {} m, but the H prior "
+                                                   "(AI2PriorHeightM / AI2PriorHeightStd) is {} ± {} m — for a resting class they are the "
+                                                   "same prior (the body's own height, shifted by its base per instance) — refusing to start\n",
+                                                   out.agent_name, manifest_path, sb.own_height_mean_m, sb.own_height_sd_m,
+                                                   out.ai2_prior_height_m, out.ai2_prior_height_std));
+        if (not out.size_mixture.empty())
+            throw CountableConfigError(std::format("{}: ★ {} declares support = rests_on AND a [[prior.size_mixture]]: the mixture's H "
+                                                   "rows are tops above the floor, and no base shift of them is modelled — refusing to start\n",
+                                                   out.agent_name, manifest_path));
+        std::print("[manifest] {} rests_on: P(floor) {:.3f}, P(unmodelled surface at {:.2f} ± {:.2f} m) {:.3f}, P(each of {} support "
+                   "classes) {:.3f}; own height {:.3f} ± {:.3f} m; room-area prior {:.1f} m²; contact σ {:.4f} m. The class-level span is "
+                   "EMPTY by construction: each instance carries its own span [b, H] (CountableBeliefParams::span(), rests = true), "
+                   "born with its base b on the floor (0, variance 0) and STAGED before every belief update (the support mixture's "
+                   "readout, countable_support_stager.h)\n", out.concept_class, sb.floor_prior,
+                   sb.unmodelled_mean_m, sb.unmodelled_sd_m, sb.unmodelled_prior, sb.on.size(), sb.on_class_prior(), sb.own_height_mean_m,
+                   sb.own_height_sd_m, sb.room_area_prior_m2, out.support_contact_sigma_m);
+    }
+    else
+    {
         const auto support = g.valid ? g.support : rc::manifest::Support::floor_anchored;
         if (support == rc::manifest::Support::hangs)
         {
@@ -734,8 +775,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             out.vertical_extent_m = g.extent_m;
         }
         else if (support != rc::manifest::Support::floor_anchored)
-            throw CountableConfigError(std::format("{}: ★ {} declares support = {} — countable_concept models floor_anchored and "
-                                                   "hangs only — refusing to start\n", out.agent_name, manifest_path,
+            throw CountableConfigError(std::format("{}: ★ {} declares support = {} — countable_concept models floor_anchored, "
+                                                   "hangs and rests_on only — refusing to start\n", out.agent_name, manifest_path,
                                                    rc::manifest::support_name(support)));
         const float extent = out.vertical_extent_m > 0.0f ? out.vertical_extent_m : out.ai2_prior_height_m;
         const auto span = rc::manifest::adopt_span(manifest_path, out.concept_class, support,

@@ -245,7 +245,7 @@ int main()
         rc::BirthSolid so;
         for (const auto& pr : bc.shape_proportions) so.q.push_back(0.5 * (double(pr.lo) + double(pr.hi)));
         const auto T = so.table(bc);
-        const rc::countable::VerticalSpan span{bc.vertical_extent_m};
+        const rc::countable::VerticalSpan span = bc.birth_span();   // the class seeds the span at birth (OF1)
         std::normal_distribution<float> nz(0.0f, 0.01f);
         std::vector<Eigen::Vector3f> pts;
         // the camera's rays through a grid over the bed's NEAR half (the live mask: 1.05 of its 2.10 m depth in view)
@@ -492,7 +492,7 @@ int main()
         rc::BirthSolid so;
         for (const auto& pr : bc.shape_proportions) so.q.push_back(0.5 * (double(pr.lo) + double(pr.hi)));
         const auto T = so.table(bc);
-        const rc::countable::VerticalSpan span{bc.vertical_extent_m};
+        const rc::countable::VerticalSpan span = bc.birth_span();   // the class seeds the span at birth (OF1)
         std::normal_distribution<float> nz(0.0f, 0.01f);
         std::vector<Eigen::Vector3f> pts;
         for (int i = 0; i <= 50; ++i) for (int j = 0; j <= 30; ++j) for (int k = 0; k <= 15; ++k)

@@ -67,7 +67,7 @@ float CountableModel::top_split_z(const CountableState& s) const
 
 // ─── SDF ─────────────────────────────────────────────────────────────────────
 
-float CountableModel::sdf_point_at(const Eigen::Vector3f& p, const CountableState& s) const
+float CountableModel::sdf_point_at(const Eigen::Vector3f& p, const CountableState& s, const rc::countable::VerticalSpan& span) const
 {
     const float cx = s.cx, cy = s.cy;
     const float w = s.w, h = s.h;
@@ -87,10 +87,10 @@ float CountableModel::sdf_point_at(const Eigen::Vector3f& p, const CountableStat
 
     // ── SOLID BOX ────────────────────────────────────────────────────────────
     // One cuboid spanning z∈[0, countable_height] (floor-anchored: centre at half-height, half extents (w/2, h/2,
-    // countable_height/2)), or z∈[H − e, H] when the class hangs (VerticalSpan). No top slab, no legs.
+    // countable_height/2)), z∈[H − e, H] when the class hangs, z∈[b, H] when the instance rests on a support at b (the
+    // instance's VerticalSpan). No top slab, no legs.
     const float half_w = w * 0.5f;
     const float half_h = h * 0.5f;
-    const rc::countable::VerticalSpan span{params_.vertical_extent_m};
 
     const float dx = std::abs(local_x) - half_w;
     const float dy = std::abs(local_y) - half_h;
@@ -106,9 +106,9 @@ float CountableModel::sdf_point_at(const Eigen::Vector3f& p, const CountableStat
     return std::min(d_box, d_hb);
 }
 
-float CountableModel::sdf_point(const Eigen::Vector3f& p) const
+float CountableModel::sdf_point(const Eigen::Vector3f& p, const rc::countable::VerticalSpan& span) const
 {
-    return sdf_point_at(p, state_);
+    return sdf_point_at(p, state_, span);
 }
 
 void CountableModel::apply_constraints()

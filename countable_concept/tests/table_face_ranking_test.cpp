@@ -56,7 +56,7 @@ static CountableBeliefParams params(const std::string& dir)
     p.volatility_infer = c.ai2_volatility_infer;
     p.move_rate_per_day = c.move_rate_per_day; p.move_scale_m = c.move_scale_m; p.move_scale_rad = c.move_scale_rad;
     p.wall_standoff_m = c.wall_standoff_m; p.wall_standoff_std_m = c.wall_standoff_std_m;
-    p.vertical_extent_m = c.vertical_extent_m;
+    p.set_span(c.birth_span());   // the class seeds the instance span at birth (OF1)
     p.shape_parts = c.shape_parts; p.solid_parts = c.solid_parts; p.shape_proportions = c.shape_proportions;
     p.layer_spread_m = c.layer_spread_m;
     p.persistent = c.lidar_measures_on_gated;

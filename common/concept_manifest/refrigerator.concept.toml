@@ -26,7 +26,7 @@ opens          = "front"            # has a hinged face — see prior.clearance 
 # by prior.clearance (geometry) + cue.door_seam (appearance), not by a representation trick.
 
 [model.geometry]
-support   = "floor_anchored"       # floor_anchored | leg_supported | hangs | counter_top | resolved
+support   = "floor_anchored"       # floor_anchored | leg_supported | hangs | rests_on | resolved  (counter_top retired, OF1)
 z_top_m   = 1.90                   # prior mean of H (prior.height below) — the span is [0, H], H is a DOF
 extent_m  = 1.90                   # floor_anchored ⇒ extent == z_top; stated so a clone that CHANGES the
                                    # support cannot keep a floor-referenced extent by inheritance

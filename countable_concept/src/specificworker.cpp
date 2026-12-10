@@ -474,6 +474,9 @@ void SpecificWorker::compute()
     if (cfg_.birth_fusion or cfg_.birth_surprise_probe) read_residual_field();
     read_occupied_cells();   // G6: residual's latched cells, for the standpoint check (re-read only when the publisher wrote)
 
+    // OF1 Task 8: a rests_on class reads its support candidates ONCE per cycle, before the tracker (the birth weighting) and the
+    // instance loop (each belief update stages its base from them). Main thread (ts = 0 transforms). No-op for any other class.
+    if (fitter_) fitter_->refresh_support_candidates();
     {
         const rc::StageTimer t(&timing_.tracker);   // [timing] tracker (birth/associate/merge)
         run_instance_tracker();   // data-driven birth / associate / merge (the only instance-lifecycle path)
@@ -983,16 +986,6 @@ void SpecificWorker::step_convergence(rc::CountableInstance& inst,
     // Convergence on STATE stability, not |ΔFE|: the free energy keeps jittering with queue
     // churn / point-count even when the fitted geometry is settled, so it never latched. Track
     // how much the accepted state moved between cycles instead.
-    const auto& s = inst.model.state();
-    const auto& p = inst.prev_conv_state;
-    const float state_delta = not informed ? std::numeric_limits<float>::max()
-        : inst.has_prev_conv_state
-        ? (std::abs(s.cx - p.cx) + std::abs(s.cy - p.cy) + std::abs(s.w - p.w) + std::abs(s.h - p.h) +
-           std::abs(s.countable_height - p.countable_height) + std::abs(s.yaw - p.yaw) + std::abs(s.leg_inset - p.leg_inset))
-        : std::numeric_limits<float>::max();
-    inst.prev_conv_state = s;
-    inst.has_prev_conv_state = true;
-
     // GF1: "STABLE" needs INFORMATION, not only stillness. A belief nothing has measured does not move either (hood_30 was STABLE
     // with F = 0 and zero measured updates). ½log|Σ₀| − ½log|P| is what the posterior holds over the class prior. The test is its SIGN
     // (any measurement at all has tightened the posterior), not a magnitude: STABLE is read by the graph's convergence consumers,
@@ -1002,6 +995,16 @@ void SpecificWorker::step_convergence(rc::CountableInstance& inst,
     for (int i = 0; i < 6; ++i) half_logdet_prior += 0.5 * std::log(std::max(1e-30f, prior_var(i)));
     const double info_nats = rc::fe::information_gained_nats(half_logdet_prior, inst.ai2_belief.half_logdet_posterior());
     const bool informed = std::isfinite(info_nats) and info_nats > 0.0;
+
+    const auto& s = inst.model.state();
+    const auto& p = inst.prev_conv_state;
+    const float state_delta = not informed ? std::numeric_limits<float>::max()
+        : inst.has_prev_conv_state
+        ? (std::abs(s.cx - p.cx) + std::abs(s.cy - p.cy) + std::abs(s.w - p.w) + std::abs(s.h - p.h) +
+           std::abs(s.countable_height - p.countable_height) + std::abs(s.yaw - p.yaw) + std::abs(s.leg_inset - p.leg_inset))
+        : std::numeric_limits<float>::max();
+    inst.prev_conv_state = s;
+    inst.has_prev_conv_state = true;
 
     // The convergence RULE (counter, verdict, graph writes) is shared — common/obj/convergence.h. What stays
     // here is the one per-object part: which DOFs enter state_delta, above.
