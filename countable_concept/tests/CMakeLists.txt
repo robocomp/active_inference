@@ -127,6 +127,15 @@ target_compile_options(size_likelihood_test PRIVATE -O2)
 target_link_libraries(size_likelihood_test PRIVATE Eigen3::Eigen)
 add_test(NAME size_likelihood_test COMMAND size_likelihood_test)
 
+# CM1 class mixups (tour6: a bed born on an armchair, a chair on a sofa): an object of another class repeatedly labelled as this
+# class must not become a confident member through the class factor, a real member stays one. Run: LANG=es_ES.UTF-8 ./class_mixup_test
+add_executable(class_mixup_test class_mixup_test.cpp ../src/countable_belief.cpp)
+target_include_directories(class_mixup_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(class_mixup_test PRIVATE -O2)
+target_link_libraries(class_mixup_test PRIVATE Eigen3::Eigen)
+add_test(NAME class_mixup_test COMMAND class_mixup_test)
+set_tests_properties(class_mixup_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
 # The class factor of existence (spec 2026-11-14 countable class existence §3, §9): class_factor_step, apply_class_step and the
 # product p_exists() = occupancy x class. Run: ./class_factor_test
 add_executable(class_factor_test class_factor_test.cpp ../src/countable_belief.cpp)
