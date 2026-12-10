@@ -142,14 +142,18 @@ inline View visible_surface(std::span<const rc::ai::beam::BeamPart> parts, const
                         bearing = std::remainder(bearing, 2.0f * std::numbers::pi_v<float>);
                         if (std::abs(bearing) > half_h) continue;
                         if (do_vert and std::abs(std::atan2(rel.z(), range)) > half_v) continue;
-                        bool blocked = false;
+                        // CS1: a soft obstacle (p_exists < 1) blocks with probability p, so the sample keeps its solid angle weighted by
+                        // the transmittance Π(1 − p) of what it crosses (0 for a certain one, the old `blocked`). The camera view only:
+                        // synth_rays' LiDAR returns still stop at every obstacle (a mixture over the phantom's existence is not built).
+                        double trans = 1.0;
                         for (const auto& o : c.obstacles)
                             if (z_aware ? rc::nbv::detail::segment_blocked_3d(cam, p, o)
-                                        : rc::nbv::detail::segment_hits_box(cam2, p.head<2>(), o)) { blocked = true; break; }
-                        if (blocked) continue;
+                                        : rc::nbv::detail::segment_hits_box(cam2, p.head<2>(), o))
+                            { trans *= o.soft() ? 1.0 - static_cast<double>(o.p_exists) : 0.0; if (trans == 0.0) break; }
+                        if (trans == 0.0) continue;
                         const Eigen::Vector3d d = cam.cast<double>() - pd;
                         const double dn = d.norm();
-                        const double dw = dA * std::abs(n.dot(d)) / (dn * dn * dn);
+                        const double dw = trans * dA * std::abs(n.dot(d)) / (dn * dn * dn);
                         v.points.push_back(p);
                         v.d_omega.push_back(dw);
                         v.solid_angle += dw;

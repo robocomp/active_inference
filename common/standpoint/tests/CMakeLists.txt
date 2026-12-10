@@ -38,3 +38,10 @@ target_include_directories(p_stand_parity_test PRIVATE ${CTRL}/src)
 target_compile_options(p_stand_parity_test PRIVATE -O2 -Wall -Wextra)
 target_link_libraries(p_stand_parity_test PRIVATE Eigen3::Eigen standpoint_test_footprint)
 add_test(NAME p_stand_parity_test COMMAND p_stand_parity_test)
+
+# CS1(b): the footprint convolved with the object's pose Gaussian (ObjectObstacle::pos_cov) — conserved integral, wider and softer
+# with sigma, sigma -> 0 is the old hard footprint, anisotropy decides the smeared side.
+add_executable(pose_uncertain_object_test pose_uncertain_object_test.cpp)
+target_compile_options(pose_uncertain_object_test PRIVATE -O1 -Wall -Wextra)
+target_link_libraries(pose_uncertain_object_test PRIVATE Eigen3::Eigen standpoint_test_footprint)
+add_test(NAME pose_uncertain_object_test COMMAND pose_uncertain_object_test)

@@ -135,7 +135,7 @@ void GridPlanner::set_world(const std::vector<Eigen::Vector2f>& room_polygon,
         mix(static_cast<std::uint32_t>(cells.risk_nats.size())); for (const float r : cells.risk_nats) mixf(r);
         mix(static_cast<std::uint32_t>(cells.live_hard.size())); for (const auto v : cells.live_hard) mix(v);
         mix(static_cast<std::uint32_t>(objects.size()));
-        for (const auto& o : objects) { mixpoly(o.polygon); mixf(o.risk_nats); mixpoly(o.live_hits); }
+        for (const auto& o : objects) { mixpoly(o.polygon); mixf(o.risk_nats); mixpoly(o.live_hits); for (int i = 0; i < 4; ++i) mixf(o.pos_cov.data()[i]); }
         if (k == world_key_ and w_ > 0 and room_polygon.size() >= 3) return;
         world_key_ = k;
     }
@@ -144,6 +144,9 @@ void GridPlanner::set_world(const std::vector<Eigen::Vector2f>& room_polygon,
     risk_.clear();
     obj_nats_.clear();
     obj_mask_.clear();
+    unc_p_.clear();
+    unc_q_.clear();
+    unc_support_.clear();
     residual_soft_in_ = residual_hard_in_ = 0;
     live_only_.clear();
     if (room_polygon.size() < 3) { w_ = h_ = 0; occ_.clear(); occ_nocells_.clear(); src_squares_.clear(); dist_.clear(); return; }
@@ -174,6 +177,9 @@ void GridPlanner::set_world(const std::vector<Eigen::Vector2f>& room_polygon,
         risk_ = std::move(r.risk);
         obj_nats_ = std::move(r.obj_nats);
         obj_mask_ = std::move(r.obj_mask);
+        unc_p_ = std::move(r.unc_p);
+        unc_q_ = std::move(r.unc_q);
+        unc_support_ = std::move(r.unc_support);
         src_squares_ = std::move(r.src_squares);
         residual_soft_in_ = r.soft_in;
         residual_hard_in_ = r.hard_in;
@@ -303,7 +309,7 @@ void GridPlanner::write_grid(std::ostream& os) const
 
 bool GridPlanner::read_grid(std::istream& is)
 {
-    w_ = h_ = 0; occ_.clear(); occ_nocells_.clear(); src_squares_.clear(); live_only_.clear(); dist_.clear(); dist_valid_ = false; risk_.clear(); obj_nats_.clear(); obj_mask_.clear(); world_key_ = 0; free_memo_.clear();
+    w_ = h_ = 0; occ_.clear(); occ_nocells_.clear(); src_squares_.clear(); live_only_.clear(); dist_.clear(); dist_valid_ = false; risk_.clear(); obj_nats_.clear(); obj_mask_.clear(); unc_p_.clear(); unc_q_.clear(); unc_support_.clear(); world_key_ = 0; free_memo_.clear();
     std::string tok;
     while (is >> tok and tok != "grid") is.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
     if (tok != "grid") return false;
@@ -1017,6 +1023,15 @@ std::optional<std::vector<Eigen::Vector2f>> GridPlanner::plan(const Eigen::Vecto
     // world carries none, so the common case pays nothing for the footprint sum.
     const float risk_w = std::max(0.f, params.residual_risk_weight);
     const bool  priced = risk_w > 0.f and not risk_.empty();
+    // CS1: state_risk is a pure function of (cell, heading) in this world, and A* relaxes each state from up to 8 neighbours — so it is
+    // evaluated once per state and remembered for this plan() (nats are >= 0: -1 marks "not yet"). Same values, ~1/8 of the kernel calls.
+    std::vector<float> risk_memo(priced ? static_cast<std::size_t>(n_states) : 0, -1.f);
+    const auto state_risk_memo = [&](int cx, int cy, int hh) -> float
+    {
+        float& m = risk_memo[static_cast<std::size_t>(sid(cx, cy, hh))];
+        if (m < 0.f) m = state_risk(cx, cy, hh);
+        return m;
+    };
 
     while (not open.empty())
     {
@@ -1047,7 +1062,7 @@ std::optional<std::vector<Eigen::Vector2f>> GridPlanner::plan(const Eigen::Vecto
                               ? clearance_w * std::max(0.f, (clearance_d - dist_[idx(nx, ny)]) / clearance_d)
                               : 0.f;
             // Belief priced in metres: the surprisal of the body finding every covered soft cell free.
-            const float doubt = priced ? risk_w * state_risk(nx, ny, nh) : 0.f;
+            const float doubt = priced ? risk_w * state_risk_memo(nx, ny, nh) : 0.f;
             const int ns = sid(nx, ny, nh);
             if (const float ng = g[s] + step * (1.f + tight + doubt) + turn; ng < g[ns])
             { g[ns] = ng; parent[ns] = s; open.push({ng + heur(nx, ny), ns}); }

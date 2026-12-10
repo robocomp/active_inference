@@ -4,9 +4,9 @@
 // that survives hash churn (route_failure_memory.h). Also runs GridPlanner::self_test() so the planner's own
 // invariants are re-checked against the soft layer.
 // Build+run (from controller/; pure Eigen + std):
-//   g++ -std=c++23 -O2 -Wall -Wextra -I/usr/include/eigen3 -Isrc tests/test_grid_planner_curtain.cpp
+//   g++ -std=c++23 -O2 -Wall -Wextra -I/usr/include/eigen3 -fPIC -Isrc -I../common $(pkg-config --cflags Qt6Core) tests/test_grid_planner_curtain.cpp
 //       src/grid_planner.cpp src/local_policy/cost_to_go.cpp ../common/robot_footprint/robot_footprint.cpp ../common/robot_footprint/mesh_hull.cpp
-//       -o /tmp/tgpc && /tmp/tgpc   (one line)
+//       -o /tmp/tgpc -ldsr_api -ldsr_core -lfastcdr -lfastdds $(pkg-config --libs Qt6Core) && /tmp/tgpc   (one line; goal_adapter.h pulls DSR/Qt)
 
 #include "grid_planner.h"
 #include "residual_risk.h"

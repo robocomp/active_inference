@@ -1034,7 +1034,8 @@ rc::exist::ExistenceLook SpecificWorker::existence_look(const rc::CountableInsta
 
 SpecificWorker::OfferInputs SpecificWorker::offer_inputs(const rc::CountableInstance& inst)
 {
-    return {zed_sensor_model(), rc::nbv::collect_graph_obstacles(*G, inner_eigen_.get(), inst.node_id), fitter_->offer_lidar(inst)};
+    return {zed_sensor_model(), rc::nbv::collect_graph_obstacles(*G, inner_eigen_.get(), inst.node_id, /*with_height=*/false, /*with_existence=*/true),
+            fitter_->offer_lidar(inst)};   // CS1: soft obstacles carry p_exists + pose covariance (an object agent's standpoint planning)
 }
 
 void SpecificWorker::serve_gain_queries()
