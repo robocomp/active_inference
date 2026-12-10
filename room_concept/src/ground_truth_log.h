@@ -14,11 +14,14 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cmath>
 #include <fstream>
+#include <memory>
+#include <string>
 
 #include "update_result.h"
 
-namespace DSR { class DSRGraph; }
+namespace DSR { class DSRGraph; class RT_API; }
 
 namespace rc
 {
@@ -29,6 +32,7 @@ namespace rc
         GroundTruthLog(std::shared_ptr<DSR::DSRGraph> graph, RoomConcept& room,
                        const std::atomic<bool>& shutting_down)
             : G(std::move(graph)), room_concept_(room), shutting_down_(shutting_down) {}
+        ~GroundTruthLog();
 
         /// One row per accepted CORRECTED publish. Wired to PosePublisher's hook — this is a
         /// diagnostic ABOUT a published pose, not part of publishing one.
@@ -44,6 +48,10 @@ namespace rc
         void set_world_offset(const Eigen::Vector2f& off) { off_x_.store(off.x()); off_y_.store(off.y()); }
 
     private:
+        struct RoomPose { std::string name; float x = NAN, y = NAN, yaw = NAN; };
+        /// The robot's pose in the CURRENT room's own frame (RT edge room -> robot); name empty when unavailable.
+        RoomPose room_robot_pose();
+        std::unique_ptr<DSR::RT_API> rt_api_;   ///< own instance (created lazily on the calling thread)
         void gt_convention_report(float est_th, float gt_th);
         /// The world->room offset is right only if the scenario's SVG is drawn in Webots world
         /// coordinates (verified for apartamento only). Accumulates est - gt_room and, at 200/2000/20000

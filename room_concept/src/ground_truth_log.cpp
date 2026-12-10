@@ -5,6 +5,7 @@
 #include "status_reporter.h"
 
 #include <dsr/api/dsr_api.h>
+#include <dsr/api/dsr_rt_api.h>
 #include <dsr/core/types/type_checking/dsr_attr_name.h>
 
 #include <QDebug>
@@ -16,9 +17,12 @@
 #include <filesystem>
 #include <locale>
 #include <limits>
+#include <optional>
 
 namespace rc
 {
+GroundTruthLog::~GroundTruthLog() = default;
+
 void GroundTruthLog::gt_convention_report(float est_th, float gt_th_raw)
 {
     const double d = est_th - gt_th_raw, u = est_th + gt_th_raw;
@@ -118,7 +122,8 @@ void GroundTruthLog::log_ground_truth(const rc::RoomConcept::UpdateResult &res)
                        "calib_sig_kv,calib_sig_kw,calib_sig_yaw,calib_pos_var,"
                        "calib_b_omega,calib_informed,calib_cond,"
                        "imu_dvx,imu_dvy,wheel_dvx,wheel_dvy,imu_dpx,imu_dpy,imu_lin_segs,"
-                       "gt_x_world,gt_y_world\n";
+                       "gt_x_world,gt_y_world,"
+                       "room_name,room_est_x,room_est_y,room_est_yaw\n";
         }
         else
             qWarning() << "[gt] cannot open tmp/sdf_localizer/gt_error.csv";
@@ -176,11 +181,44 @@ void GroundTruthLog::log_ground_truth(const rc::RoomConcept::UpdateResult &res)
             << ',' << res.imu_dvx << ',' << res.imu_dvy
             << ',' << res.wheel_dvx << ',' << res.wheel_dvy
             << ',' << res.imu_dpx << ',' << res.imu_dpy << ',' << res.imu_lin_segs
-            << ',' << gx.value() << ',' << gy.value()
-            << '\n';
+            << ',' << gx.value() << ',' << gy.value();
+    // Appended LAST so every older column keeps its position: the robot's pose in the CURRENT room's own frame, read
+    // from the graph the way every consumer does (the RT edge room -> robot). Empty / nan when there is no such edge.
+    const auto rp = room_robot_pose();
+    gt_csv_ << ',' << rp.name << ',' << rp.x << ',' << rp.y << ',' << rp.yaw << '\n';
     gt_csv_.flush();
 }
 
+
+GroundTruthLog::RoomPose GroundTruthLog::room_robot_pose()
+{
+    RoomPose out;
+    if (not G) return out;
+    const auto robots = G->get_nodes_by_type("robot");
+    if (robots.empty()) return out;
+    if (not rt_api_) rt_api_ = G->get_rt_api();
+    // Parents of the robot through RT that are rooms. A start-up / crossing proto-room carries the `proto` self-edge
+    // (identity unresolved) and rides on the same pose; prefer the room without it, fall back to the proto.
+    std::optional<DSR::Edge> chosen;
+    for (const auto& e : G->get_edges_to_id(robots.front().id()))
+    {
+        if (e.type() != "RT") continue;
+        const auto parent = G->get_node(e.from());
+        if (not parent.has_value() or parent->type() != "room") continue;
+        if (not chosen.has_value() or (G->get_edge(chosen->from(), chosen->from(), "proto").has_value()
+                                       and not G->get_edge(e.from(), e.from(), "proto").has_value()))
+            chosen = e;
+    }
+    if (not chosen.has_value()) return out;
+    const auto m = rt_api_->get_edge_RT_as_rtmat(chosen.value());
+    const auto parent = G->get_node(chosen->from());
+    if (not m.has_value() or not parent.has_value()) return out;
+    out.name = parent->name();
+    out.x = static_cast<float>(m->translation().x());
+    out.y = static_cast<float>(m->translation().y());
+    out.yaw = static_cast<float>(std::atan2(m->rotation()(1, 0), m->rotation()(0, 0)));
+    return out;
+}
 
 void GroundTruthLog::log_heading(const rc::RoomConcept::UpdateResult &res)
 {
