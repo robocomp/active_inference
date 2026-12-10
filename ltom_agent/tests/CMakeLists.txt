@@ -105,3 +105,11 @@ target_link_libraries(test_recall_prior PRIVATE Qt6::Core Eigen3::Eigen)
 enable_testing()
 add_test(NAME recall_gate_wiring COMMAND python3 -I ${CMAKE_CURRENT_LIST_DIR}/../../common/recall_match/recall_gate_wiring_test.py)
 add_test(NAME recall_prior COMMAND test_recall_prior)
+
+# FM1: stored duplicates collapse under the live engine's one-vs-two comparison.
+find_package(Eigen3 3.3 REQUIRED NO_MODULE)
+add_executable(test_entry_merge test_entry_merge.cpp ../src/repertory.cpp)
+add_test(NAME test_entry_merge COMMAND test_entry_merge)
+set_target_properties(test_entry_merge PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(test_entry_merge PRIVATE ../../countable_concept/src)
+target_link_libraries(test_entry_merge PRIVATE Eigen3::Eigen)

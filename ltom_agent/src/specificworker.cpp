@@ -244,6 +244,9 @@ void SpecificWorker::compute()
     log("reopened", ch.reopened);
     log("died", ch.died);
     log("owner_exit", ch.owner_exited);
+    if (not ch.died.empty() or not ch.owner_exited.empty())   // FM1: a memory that just ended may be one already stored
+        for (const auto& [keep, drop] : ltom::collapse_duplicates(*repertory_))
+            std::println("[ltom] merged uid={} into uid={} (same object: P(one) > 1/2)", drop, keep);
 
     for (auto& t : view.thumbs) repertory_->merge_thumb(t.key, t.bin, t.score, std::move(t.jpeg));
     if (memory_graph_) memory_graph_->sync(repertory_->entries(), view.present);

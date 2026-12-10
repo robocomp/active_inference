@@ -66,21 +66,13 @@ Changes Repertory::observe(std::span<const Sighting> alive, const std::set<std::
         }
         e.cls = s.cls; e.name = s.name; e.w = s.w; e.d = s.d; e.h = s.h;
         if (not s.color_name.empty()) { e.color_name = s.color_name; e.color_prob = s.color_prob; }   // unmeasured keeps it
-        // What the memory is worth (RO3): the MEAN of every statement the owner made about it, not the last one. The
-        // owner's obj_exist_prob (occupancy x class) is a present-tense belief that forgets (each factor's log-odds is
-        // clamped at +-4 so it can recant); a real chair that is never moved flaps between the clamps, and a life that
-        // ended on a dip was remembered at 0.0177 and re-born as a duplicate 0.07 m from its keyframe (store2 chair_24,
-        // chair_26, chair_27). ltom polls at a fixed period, so this mean is a TIME average: the fraction of the observed
-        // time the owner believed the object present. It is a PROXY for P(real), not a calibrated posterior: it is biased
-        // toward 1/2 (a real object's dips and a phantom's brief belief both pull it to the middle), and it is not decayed
-        // across sessions. The statements are dependent (filtered beliefs over overlapping evidence), so they are averaged,
-        // never multiplied. Not stated this time: nothing pooled. An older file's single value is one statement.
+        // What the memory is worth (FM1): the owner's LATEST statement of P(exists) — its belief at the end of the life, not the
+        // time-average of the belief (see Entry::exist_prob). Not stated this time: the previous statement stands.
         if (s.exist_prob.has_value())
         {
-            if (e.exist_n == 0 and e.exist_prob.has_value()) { e.exist_sum = *e.exist_prob; e.exist_n = 1; }
             e.exist_sum += static_cast<double>(*s.exist_prob);
             ++e.exist_n;
-            e.exist_prob = static_cast<float>(e.exist_sum / static_cast<double>(e.exist_n));
+            e.exist_prob = *s.exist_prob;
         }
         ++e.n_sightings;
         e.lives.back().last_seen_ms = now_ms;
@@ -110,6 +102,34 @@ Changes Repertory::observe(std::span<const Sighting> alive, const std::set<std::
     }
     tend_links(alive, now_ms);
     return ch;
+}
+
+void Repertory::absorb(std::uint64_t survivor, std::uint64_t dropped)
+{
+    const auto si = entries_.find(survivor), di = entries_.find(dropped);
+    if (si == entries_.end() or di == entries_.end() or survivor == dropped) return;
+    Entry& s = si->second;
+    Entry& d = di->second;
+    const auto last_t = [](const Entry& e)
+    { return e.keyframes.empty() ? std::int64_t{-1} : std::ranges::max_element(e.keyframes, {}, &Keyframe::t_ms)->t_ms; };
+    const bool d_later = last_t(d) > last_t(s);   // the later belief is the posterior
+    if (d_later)
+    {
+        s.exist_prob = d.exist_prob; s.w = d.w; s.d = d.d; s.h = d.h; s.name = d.name;
+        if (not d.color_name.empty()) { s.color_name = d.color_name; s.color_prob = d.color_prob; }
+    }
+    s.exist_sum += d.exist_sum; s.exist_n += d.exist_n;
+    s.n_sightings += d.n_sightings;
+    s.lives.insert(s.lives.end(), d.lives.begin(), d.lives.end());
+    std::ranges::stable_sort(s.lives, {}, &Life::born_ms);
+    s.keyframes.insert(s.keyframes.end(), d.keyframes.begin(), d.keyframes.end());
+    std::ranges::stable_sort(s.keyframes, {}, &Keyframe::t_ms);
+    for (auto& [bin, t] : d.thumbs)
+        if (const auto it = s.thumbs.find(bin); it == s.thumbs.end() or t.score > it->second.score) s.thumbs[bin] = std::move(t);
+    s.gone.insert(s.gone.end(), d.gone.begin(), d.gone.end());
+    pending_.erase(dropped);
+    entries_.erase(di);
+    dirty_ = true;
 }
 
 // A link is held while its owner publishes it as the MAP (same_prob > 1/2: the binary {same, not}). An unconfirmed

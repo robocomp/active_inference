@@ -17,6 +17,7 @@
 #include "../../common/agent_presence_coordinator/agent_presence_coordinator.h"
 
 #include "repertory.h"
+#include "entry_merge.h"
 #include "recall_publisher.h"
 #include "memory_graph.h"
 #include "human.h"

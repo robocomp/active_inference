@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "recall_match.h"
@@ -60,6 +61,20 @@ private:
     std::uint64_t room_ = 0;
     std::vector<RecallCand> recs_;
 };
+
+// FM1: what an in-room death is worth as a memory — the BELIEF AT DEATH, and whether it is a memory at all.
+//   merged       the dead node was the SAME object as the survivor (the one-vs-two comparison said so): its memory is the survivor's,
+//                so nothing is stored under the dead uid (a candidate for it would be a second memory of one object);
+//   unmeasured   no look ever updated the belief (matched_looks == 0): its existence is the prior alone, which says nothing about
+//                an object having been SEEN, so it does not become a memory of one;
+//   otherwise    the existence posterior at death, p_final: an absence-killed node carries what the evidence left (hood_31 died at
+//                p 0.05 and was stored at 0.400 as the time-average of its life). Returned as the candidate's log prior.
+// nullopt = store nothing.
+inline std::optional<float> death_log_prior(bool merged, float matched_looks, float p_final)
+{
+    if (merged or not (matched_looks > 0.f) or not std::isfinite(p_final)) return std::nullopt;
+    return std::log(std::clamp(p_final, 0.f, 1.f));
+}
 
 // log of the mean of n published statements (sum / n); 0 (not stated) when none was published.
 inline float pooled_log_prior(double sum, int n)
