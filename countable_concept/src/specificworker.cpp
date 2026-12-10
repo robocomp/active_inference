@@ -30,6 +30,7 @@
 
 #include "specificworker.h"
 #include "countable_gain_query.h"   // P1: external gain queries
+#include "countable_frame_fe.h"     // GF1: existence surprise, information gained (STABLE)
 #include "countable_card.h"   // make_card(): this agent's perception card
 #include "../../common/perception_card/card_io.h"   // write_card_file
 #include <filesystem>
@@ -608,6 +609,11 @@ void SpecificWorker::compute()
                                   inst.model.state().cx, inst.model.state().cy, &inst,
                                   std::format("L {:.2f}", inst.existence.logodds()));
             });
+        // GF1: the existence step's evidence of THIS evaluation as the existence term of the published free energy, a Bayes factor
+        // against "nothing there" (rc::fe::existence_surprise_nats). It enters the NEXT tick's publish (the fits ran before this).
+        for (auto& [id, inst] : fitter_->instances())
+            if (inst.ai2_initialized)
+                inst.fe_exist_nats = rc::fe::existence_surprise_nats(inst.existence.logodds(), inst.occ_delta_cycle);
     }
 
     // K2b changed object: ghosts at remembered spots, the identity link of objects born new (after the fits and the removals,
@@ -848,6 +854,10 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
         inst.frames_since_detection = age.periods;
         inst.since_detection_s      = age.since_s;
     }
+    // GF1: the published free energy = the geometry term (fitter_->run_inference: the update's Laplace F, or the information lost
+    // while unmeasured) + the existence evidence (nats). The per-point mean energy stays on inst.dbg_energy (fit_nll_per_point).
+    inst.fe_total_nats = static_cast<double>(free_energy) + inst.fe_exist_nats;
+    free_energy = static_cast<float>(inst.fe_total_nats);
     publish_countable_cycle(inst, node, last_obs, free_energy);
 }
 
@@ -888,15 +898,15 @@ void SpecificWorker::publish_countable_diagnostics(const rc::CountableInstance& 
 {
     rc::dash::publish_belief_series({ts_plot_, ts_surprise_plot_, ts_cov_plot_, ts_res_plot_},
                                    {.node = inst.node_name,
-                                     .free_energy  = free_energy,
+                                     .free_energy  = inst.dbg_energy,   // GF1: the plot compares the per-point energy with ITS baseline/surprise
                                      .fe_baseline  = inst.fe_baseline,
                                      .fe_surprise  = inst.fe_surprise,
                                      .uncertainty  = rc::geom::belief_uncertainty(inst),
                                      .residual_pts = static_cast<float>(inst.dbg_resid_pts)});
 
     if (fitter_->should_log(inst))
-        std::print("[{}] series: FE={:.4f} U(Σ)={:.3f} res={}\n",
-                   inst.node_name, free_energy, rc::geom::belief_uncertainty(inst), observation.residual_pts.size());
+        std::print("[{}] series: F={:.3f} nats (fit_nll/pt {:.4f}) U(Σ)={:.3f} res={}\n",
+                   inst.node_name, free_energy, inst.dbg_energy, rc::geom::belief_uncertainty(inst), observation.residual_pts.size());
 }
 
 void SpecificWorker::publish_countable_intentions(rc::CountableInstance& inst,
@@ -975,12 +985,23 @@ void SpecificWorker::step_convergence(rc::CountableInstance& inst,
     // how much the accepted state moved between cycles instead.
     const auto& s = inst.model.state();
     const auto& p = inst.prev_conv_state;
-    const float state_delta = inst.has_prev_conv_state
+    const float state_delta = not informed ? std::numeric_limits<float>::max()
+        : inst.has_prev_conv_state
         ? (std::abs(s.cx - p.cx) + std::abs(s.cy - p.cy) + std::abs(s.w - p.w) + std::abs(s.h - p.h) +
            std::abs(s.countable_height - p.countable_height) + std::abs(s.yaw - p.yaw) + std::abs(s.leg_inset - p.leg_inset))
         : std::numeric_limits<float>::max();
     inst.prev_conv_state = s;
     inst.has_prev_conv_state = true;
+
+    // GF1: "STABLE" needs INFORMATION, not only stillness. A belief nothing has measured does not move either (hood_30 was STABLE
+    // with F = 0 and zero measured updates). ½log|Σ₀| − ½log|P| is what the posterior holds over the class prior. The test is its SIGN
+    // (any measurement at all has tightened the posterior), not a magnitude: STABLE is read by the graph's convergence consumers,
+    // and how many nats suffice is their decision, which the state-delta counter (state_eps, K_stable) already carries.
+    const Eigen::Matrix<float, 6, 1> prior_var = inst.ai2_belief.prior_cov_diag();
+    double half_logdet_prior = 0.0;
+    for (int i = 0; i < 6; ++i) half_logdet_prior += 0.5 * std::log(std::max(1e-30f, prior_var(i)));
+    const double info_nats = rc::fe::information_gained_nats(half_logdet_prior, inst.ai2_belief.half_logdet_posterior());
+    const bool informed = std::isfinite(info_nats) and info_nats > 0.0;
 
     // The convergence RULE (counter, verdict, graph writes) is shared — common/obj/convergence.h. What stays
     // here is the one per-object part: which DOFs enter state_delta, above.

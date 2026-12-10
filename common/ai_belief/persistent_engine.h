@@ -511,6 +511,22 @@ template <class M, bool = HasOfferContext<M>> struct OfferContextOf { using type
 template <class M> struct OfferContextOf<M, true> { using type = typename M::OfferContext; };
 }  // namespace detail
 
+// GF1: ONE update's variational free energy, Laplace form, in NATS: F = data + prior + complexity.
+//  data       the channels' energy at the reached mode (camera points, LiDAR rays, every once-entered anchor/prior factor of the
+//             model), the engine's J minus the prior term of the step. The point terms are unit-peak kernels (−log of exp(−d²/2R)
+//             mixtures), so this is dimensionless nats relative to a perfect surface fit, comparable across classes.
+//  prior      the step's prior term ½(x* − x̄)ᵀP̄⁻¹(x* − x̄): what the evidence had to pull the prediction by.
+//  complexity ½log|P̄θθ| − ½log|Pθθ|: the information the update absorbed (≥ 0 for a measured update).
+// NaN in all three = no measured update (or a covariance with a non-positive pivot): never read as 0.
+struct FreeEnergy
+{
+    double data = std::numeric_limits<double>::quiet_NaN();
+    double prior = std::numeric_limits<double>::quiet_NaN();
+    double complexity = std::numeric_limits<double>::quiet_NaN();
+    double total() const { return data + prior + complexity; }
+    bool finite() const { return std::isfinite(data) and std::isfinite(prior) and std::isfinite(complexity); }
+};
+
 template <PersistentModel M>
 class PersistentEngine
 {
@@ -988,6 +1004,7 @@ public:
         ensure_joint(m.covariance());
         const double H_before = half_logdet_theta(P_);                     // G5: the published Σθ this update starts from
         last_delivered_nats_ = std::numeric_limits<double>::quiet_NaN();   // NaN until an update measures
+        last_fe_ = FreeEnergy{};                                           // GF1: NaN until an update measures
 
         predict(m, fl.q_scale);                                            // step 1, θ (ET1: over the elapsed interval)
         // FX1: the camera channel's tempering for this update only (accumulate_channels / data_energy read it); restored on exit
@@ -1646,6 +1663,12 @@ public:
         // hypothetical look starts from: the camera's position, how many points it gave and their mean variance, b_cam's
         // marginal, and the robot's position (e's transport).
         last_delivered_nats_ = H_before - half_logdet_theta(P_);
+        // GF1: this update's variational free energy (Laplace), in nats: the objective at the reached iterate (data channels and
+        // every once-entered prior, J_cur − Ep_cur; and the prior term of the step, Ep_cur) plus the complexity ½log|P̄| − ½log|P|
+        // on θθ. P̄ is the PREDICTED covariance (the class prior's at a first update); P the posterior's.
+        last_fe_.data = J_cur - Ep_cur;
+        last_fe_.prior = Ep_cur;
+        last_fe_.complexity = half_logdet_theta(P_bar) - half_logdet_theta(P_);
         last_robot_xy_ = fl.robot_xy;
         last_sig2_cam_ = fl.sig2_cam;
         last_sig2_L_   = fl.sig2_L;
@@ -1955,6 +1978,10 @@ public:
     // The θ-marginal entropy drop ½ log det Σθ_before − ½ log det Σθ_after of the last update(): what it delivered, the same
     // quantity predicted_gain promises. NaN when the last update measured nothing (predict-only).
     double last_delivered_nats() const { return last_delivered_nats_; }
+    // GF1: the last update's variational free energy in NATS (see FreeEnergy above): NaN when the last update measured nothing.
+    const FreeEnergy& last_free_energy() const { return last_fe_; }
+    // ½ log det of the CURRENT posterior θθ block (the reference the no-update information loss is measured against).
+    double half_logdet_posterior() const { return half_logdet_theta(P_); }
 
     // ── Diagnostics of the last update ───────────────────────────────────────────────────────────────────────────────
     const std::vector<VecNf>&           dbg_iterates()  const { return dbg_iterates_; }   // ACCEPTED θ iterates
@@ -2417,6 +2444,7 @@ private:
     int    last_gap_rays_ = 0;
     // G5: the last update's delivery, and where the next hypothetical look starts from
     double last_delivered_nats_ = std::numeric_limits<double>::quiet_NaN();
+    FreeEnergy last_fe_{};                            // GF1
     std::optional<Eigen::Vector2f> last_cam_xy_;      // the camera's position at the last camera update
     std::optional<Eigen::Vector2f> last_robot_xy_;    // the robot's position at the last measured update
     std::size_t last_cam_n_ = 0;                      // that camera update's point count

@@ -4,7 +4,7 @@
 //  (b) CountableFitter::frame_weight equals the harness's weight (motion_weight_reference.h, written from the physics, which
 //      motion_weight_test's NEW engine births with) on a grid of camera twists and object positions — on BOTH sides of the retired
 //      0.35 radius. Putting a binary moving-frame gate back into the fitter (a moving, off-centre frame → 0) turns this red.
-//  (c) CountableFitter::update_gated (round 3, the split): by default a fast, off-centre, untruncated frame is GATED (the old
+//  (c) GF1: there is no update gate (CountableFitter::update_gated is gone): a fast, off-centre frame carries motion variance (the old
 //      confirm-only rule on the update); with Model.BB2ContinuousUpdate it updates; truncation gates both.
 #include <cmath>
 #include <cstdio>
@@ -62,17 +62,21 @@ int main()
         CHECK(std::abs(f.frame_weight(sl) - w_ref) <= 1e-6f);
     }
 
+    // GF1: no update gate. A moving frame's ego-motion smear is variance in the update, not a reason to skip it; a truncated
+    // mask does not zero a birth weight; a clipped mask censors the observed top.
     rc::CountableInstance inst;
     inst.last_trunc_frac = 0.0f; inst.last_centroid_radius = 0.9f; inst.last_motion_dotd = 3.0f;
     f.set_ego_motion({Eigen::Vector3f(1.0f, 0.0f, 0.0f), 1.0f}, cam);
-    CHECK(f.update_gated(inst));                       // the split: moving AND off-centre ⇒ predict-only
-    rc::CountableConfig cfg_c = cfg;
-    cfg_c.bb2_continuous_update = true;
-    rc::CountableFitter fc(nullptr, nullptr, cfg_c, nullptr, nullptr);
-    fc.set_ego_motion({Eigen::Vector3f(1.0f, 0.0f, 0.0f), 1.0f}, cam);
-    CHECK(not fc.update_gated(inst));                  // continuous: it updates
-    inst.last_trunc_frac = 1.0f;
-    CHECK(f.update_gated(inst) and fc.update_gated(inst));
+    const auto ev = f.ego_motion_variances(inst);
+    CHECK(ev.pos_x > 0.0f and ev.size > 0.0f and ev.yaw > 0.0f);        // the smear is modelled as variance
+    {
+        rc::MaskIngestor::MaskSlice sl;
+        sl.centroid_in_target = true; sl.centroid = cam + Eigen::Vector3f(0.0f, 2.0f, -0.4f);
+        sl.trunc_frac = 0.0f; const float w0 = f.frame_weight(sl);
+        sl.trunc_frac = 0.9f; const float w1 = f.frame_weight(sl);
+        CHECK(w0 > 0.0f and w1 == w0);                                  // truncation is not a zero
+    }
+    CHECK(rc::CountableFitter::top_censor(0.0f) == 0.0f and rc::CountableFitter::top_censor(0.3f) == 1.0f);
 
     std::printf(bad ? "fitter_self_test FAILED (%d)\n" : "fitter_self_test OK\n", bad);
     return bad ? 1 : 0;

@@ -827,9 +827,13 @@ void CountableBelief::accumulate_top(const CountableBeliefState& s, const Counta
 {
     if (f.z_top_obs > 0.0f and params_.top_no_float_precision > 0.0f)
     {
-        const float lam_tf = params_.top_no_float_precision;
+        // GF1: the top is CENSORED with probability c = f.top_censor (the mask touched the image border): the energy is the expected
+        // one under that indicator, (1 − c)·½λ(t − H)² two-sided + c·½λ·max(0, t − H)² one-sided (below the visible top is still
+        // refuted; above it nothing is known). c = 0 is the old two-sided anchor bit for bit.
+        const float c = std::clamp(f.top_censor, 0.0f, 1.0f);
         const float target = f.z_top_obs + params_.top_no_float_margin_m;
-        Id(2, 2) += lam_tf;  bd(2) += lam_tf * (target - s.H);   // pull H → observed robust top (both directions)
+        const float lam_tf = params_.top_no_float_precision * (1.0f - c + (target > s.H ? c : 0.0f));   // pull H → observed robust top
+        Id(2, 2) += lam_tf;  bd(2) += lam_tf * (target - s.H);
         if (E) *E += 0.5 * double(lam_tf) * double(target - s.H) * double(target - s.H);
     }
 }
