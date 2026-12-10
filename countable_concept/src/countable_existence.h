@@ -56,6 +56,16 @@ public:
 
     double hazard_per_s() const { return hazard_; }
 
+    // ── what the LOOK GAIN prices (EG1 with the SAME P_D and p_f the update uses, EX1 follow-up) ─────────────────────────────
+    // P_D of a look at `inst` from a camera at `cam` looking along `heading`: the table over its pose belief, line of sight through
+    // the walls and the last update's known furniture (its own footprint excluded), times the view cell's posterior detectability
+    // (cell_p_detect). The masks of other classes a hypothetical look would see are unknown: unoccluded = 1. 0 without a table.
+    float look_p_detect(const CountableInstance& inst, std::uint64_t id, const std::vector<Eigen::Vector2f>& poly,
+                        const Eigen::Vector2f& cam, float heading);
+    // p_f for the look gain: the node's last look's, or before its first look the same formula with the clutter spread over the
+    // whole room (the most a view can cover: the view area of a look not yet taken is unknown).
+    float look_p_false(const CountableInstance& inst, const std::vector<Eigen::Vector2f>& poly);
+
 private:
     const std::vector<rc::exclusion::Claim>* claims_ = nullptr;
     std::optional<rc::countable::pmb::View> view_;
@@ -65,6 +75,9 @@ private:
     rc::countable::pmb::UndetectedGrid view_grid_;        // geometry only: the room area in view (κ's support)
     double hazard_ = 0.0;                                 // [1/s] from the manifest's permanence
     float  short_side_ = 0.0f;                            // the class prior's short side (m)
+    std::vector<rc::countable::pmb::Occluder> occluders_; // the last update's known furniture (look_p_detect's line of sight)
+    std::vector<std::uint64_t> occluder_owner_;           // ... and each one's node id (0 = a foreign claim)
+    bool ensure_table();                                  // load the table once (measured, else the generic prior); false = none
 
     std::shared_ptr<DSR::DSRGraph> G_;
     const CountableConfig&             cfg_;

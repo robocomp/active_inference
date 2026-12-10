@@ -58,6 +58,7 @@
 #include "countable_pmb.h"   // pmb::View / ClassBox / P_D_marginal / p_det_given / UndetectedGrid — the PMB's observation geometry
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <vector>
@@ -125,6 +126,151 @@ inline double look_log_lr(bool hit, double pd, double pf, int prev, double rho)
     if (not std::isfinite(la) and not std::isfinite(lb)) return 0.0;
     const double d = la - lb;
     return std::isnan(d) ? 0.0 : d;
+}
+
+// ── THE VIEW'S OWN DETECTABILITY (EX1 follow-up: the blind angle) ──────────────────────────────────────────────────────────
+// The measured table has TWO axes only (visible share, range; mask_detection_table.h) — no aspect, no lighting, no background. It is
+// the class's AVERAGE over the instances and views it was measured on, so one particular object seen from one particular place may
+// sit far below it (a chair against a same-coloured wall, a back-lit chair, a chair seen edge-on by a detector trained on fronts).
+// That is a SYSTEMATIC miss: it repeats every time the robot looks from there, and the frame-to-frame chain (ρ) does not model it —
+// staring at it for minutes would read as minutes of independent absence and drive a real chair to underflow.
+//   The model: each VIEW CELL k of a node (a bearing sector of the camera around the node × the table's range bin) has its own
+// unknown full-view detection probability d_k ~ Beta(κ m_k, κ(1 − m_k)), m_k = the table at full visibility and the bin's range,
+// independent between cells. The frame's P_D is d_k · s, s = (this frame's table P_D) / m_k its visible share relative to a full
+// view of that cell, so the PRIOR predictive is exactly the table's P_D (a first look is the plain model's). Under E the outcome is
+// the same chain with q1(d) = d s + (1 − d s) p_f; under ¬E d does not enter. Marginalising d EXACTLY (on a quadrature) gives
+//        P(y | E, history) = Σ_g w_g(k) P(y | q1(d_g), prev),   w_g(k) ∝ prior_g · Π_{past looks from k} P(y | q1(d_g), prev),
+// so repeated misses from ONE cell move that cell's d down — its P_D — and their total evidence against E is bounded by how much
+// prior mass a near-blind cell has (it falls like N^(−κ m) in the number of looks, not like (1 − P_D)^N). A hit from ANOTHER cell is
+// then judged at that cell's own prior. The cost, stated: a phantom seen from one place only is never deleted (p falls polynomially,
+// consumers price it near 0); it is deleted once looked at from enough cells, which is what disambiguates a blind view from absence.
+// ★kDetKappa (flagged, a model constant with no measurement): the prior's strength, in pseudo-looks, of the class table for ONE view
+// of ONE object. The table measures the mean, not the spread between views; 2 is the weakest Beta whose mean is the table and which
+// still has its mass near the table for a well-detected class (m 0.95 ⇒ Beta(1.9, 0.1)). Measurable: the per-(object, viewpoint)
+// hit-rate dispersion in the FD1 dumps.
+// ★kAspectSectors (flagged RESOLUTION): 8 bearing sectors of 45°. ★kDetGrid / kDetZ (flagged quadrature): 64 nodes uniform in
+// logit(d) on ±16 (d from 1e-7 to 1 − 1e-7); the two end cells carry the Beta's tails to 0 and 1 in closed form.
+inline constexpr double kDetKappa = 2.0;
+inline constexpr int    kAspectSectors = 8;
+inline constexpr int    kDetGrid = 64;
+inline constexpr double kDetZ = 16.0;
+
+// Σ log P(y | q1(d_g), prev) over a cell's past looks, per quadrature node (all 0 = no look yet; value-initialise it).
+using ViewDetect = std::array<double, kDetGrid>;
+
+namespace detail
+{
+inline double det_z(int g) { return -kDetZ + (g + 0.5) * (2.0 * kDetZ / kDetGrid); }
+inline double det_node(int g) { return 1.0 / (1.0 + std::exp(-det_z(g))); }
+// log prior mass of each logit cell under Beta(a, b): density in z is d^a (1 − d)^b / B(a, b); interior cells by the midpoint, the
+// end cells (−∞, −Z + Δ] and [Z − Δ, ∞) by the tails' closed forms e^(a u)/a and e^(−b l)/b (d ≈ e^z, resp. 1 − d ≈ e^(−z) there).
+inline std::array<double, kDetGrid> det_log_prior(double m, double kappa)
+{
+    m = std::clamp(m, 1e-6, static_cast<double>(pmb::kPdMax));
+    const double a = kappa * m, b = kappa * (1.0 - m), dz = 2.0 * kDetZ / kDetGrid;
+    std::array<double, kDetGrid> lp{};
+    for (int g = 0; g < kDetGrid; ++g)
+    {
+        const double z = det_z(g);
+        lp[g] = a * log_sigmoid(z) + b * log_sigmoid(-z) + std::log(dz);
+    }
+    lp[0] = a * (-kDetZ + dz) - std::log(a);
+    lp[kDetGrid - 1] = -b * (kDetZ - dz) - std::log(b);
+    double tot = -std::numeric_limits<double>::infinity();
+    for (const double v : lp) tot = log_add_exp(tot, v);
+    for (double& v : lp) v -= tot;
+    return lp;
+}
+}  // namespace detail
+
+// The view cell of a look from cam at a node at x: bearing sector of the camera around the node (room frame — the object does not
+// turn while it stays) × the table's range bin. -1 when the table has no range axis.
+inline int view_cell(const Eigen::Vector2f& cam, const Eigen::Vector2f& x, const pmb::DetectionTable& t)
+{
+    const int nr = t.nr();
+    if (nr <= 0) return -1;
+    const Eigen::Vector2f rel = cam - x;
+    const float rng = rel.norm();
+    int ri = nr - 1;
+    for (int i = 0; i < nr; ++i) if (rng <= t.range_edges[static_cast<std::size_t>(i + 1)]) { ri = i; break; }
+    const double ang = std::atan2(static_cast<double>(rel.y()), static_cast<double>(rel.x())) + M_PI;   // [0, 2π]
+    const int sec = std::clamp(static_cast<int>(ang / (2.0 * M_PI) * kAspectSectors), 0, kAspectSectors - 1);
+    return sec * nr + ri;
+}
+// m_k: the table at full visibility and the cell's range (the table's own range reading point for the bin).
+inline double cell_reference_pd(const pmb::DetectionTable& t, int cell)
+{
+    const int nr = t.nr();
+    if (cell < 0 or nr <= 0) return 0.0;
+    const int ri = cell % nr;
+    const float r = ri + 1 < nr ? 0.5f * (t.range_edges[static_cast<std::size_t>(ri)] + t.range_edges[static_cast<std::size_t>(ri + 1)])
+                                : t.range_edges[static_cast<std::size_t>(ri)];
+    return std::clamp(static_cast<double>(t(1.0f, r)), 0.0, static_cast<double>(pmb::kPdMax));
+}
+
+// The posterior predictive full-view detection probability of a cell, E[d | its looks] (what the look gain prices a look there at).
+inline double cell_mean_d(const ViewDetect* vd, double m, double kappa = kDetKappa)
+{
+    if (not (m > 0.0)) return 0.0;
+    const auto lp = detail::det_log_prior(m, kappa);
+    double tot = -std::numeric_limits<double>::infinity(), num = tot;
+    for (int g = 0; g < kDetGrid; ++g)
+    {
+        const double w = lp[g] + (vd ? (*vd)[g] : 0.0);
+        tot = log_add_exp(tot, w);
+        num = log_add_exp(num, w + std::log(detail::det_node(g)));
+    }
+    return std::isfinite(tot) ? std::exp(num - tot) : 0.0;
+}
+// The predictive P_D of a look whose table P_D is pd, from cell (m = its reference): E[d]·s with s = pd / m.
+// ★min(1, pd/m) (flagged numerical guard): the table is bilinear in range, so a look nearer than the bin's reading point can read a
+// little above m; the visible share of a full view is 1.
+inline double cell_p_detect(double pd, double m, const ViewDetect* vd, double kappa = kDetKappa)
+{
+    if (not (pd > 0.0) or not (m > 0.0)) return 0.0;
+    return cell_mean_d(vd, m, kappa) * std::min(1.0, pd / m);
+}
+
+// One look from cell k: log P(y | E, history of k, prev) − log P(y | ¬E, prev), and k's history absorbs the look. pd = the frame's
+// table P_D (pose-marginal, occlusion-scaled); m = the cell's reference. pd = 0 (out of view, occluded) ⇒ 0 and no update: a look
+// that could not have detected says nothing about the cell either. Same conventions as look_log_lr.
+inline double look_log_lr_cell(bool hit, double pd, double m, double pf, int prev, double rho, ViewDetect& vd, double kappa = kDetKappa)
+{
+    pd = std::clamp(std::isfinite(pd) ? pd : 0.0, 0.0, 1.0);
+    if (not (pd > 0.0) or not (m > 0.0)) return 0.0;
+    pf = std::clamp(std::isfinite(pf) ? pf : 0.0, 0.0, 1.0);
+    const float r = static_cast<float>(std::clamp(std::isfinite(rho) ? rho : 0.0, 0.0, 1.0));
+    const double s = std::min(1.0, pd / m);
+    const auto lp = detail::det_log_prior(m, kappa);
+    std::array<double, kDetGrid> ll{};
+    double num = -std::numeric_limits<double>::infinity(), den = num;
+    for (int g = 0; g < kDetGrid; ++g)
+    {
+        const double de = detail::det_node(g) * s;
+        const double a = pmb::p_det_given(static_cast<float>(de + (1.0 - de) * pf), prev, r);
+        ll[g] = hit ? std::log(a) : std::log1p(-a);
+        const double w = lp[g] + vd[g];
+        den = log_add_exp(den, w);
+        num = log_add_exp(num, w + ll[g]);
+    }
+    const double b = pmb::p_det_given(static_cast<float>(pf), prev, r);
+    const double lb = hit ? std::log(b) : std::log1p(-b);
+    const double la = num - den;
+    if (not std::isfinite(la) and not std::isfinite(lb)) return 0.0;   // impossible under both: no evidence, and k keeps its history
+    for (int g = 0; g < kDetGrid; ++g) vd[g] += ll[g];
+    const double d = la - lb;
+    return std::isnan(d) ? 0.0 : d;
+}
+
+// The class factor's forgetting (EX1 follow-up): the SAME hazard, but a move replaces the object, and the class of whatever is at
+// the node afterwards is the class prior π — so the label belief relaxes to π rather than to 0: p ← e^(−hΔt) p + (1 − e^(−hΔt)) π.
+inline double predict_to_prior(double L, double L_prior, double hazard, double dt_s)
+{
+    if (not std::isfinite(L) or not std::isfinite(L_prior) or not (hazard > 0.0) or not (dt_s > 0.0)) return L;
+    const double hd = hazard * dt_s, lmix = std::log(-std::expm1(-hd));
+    const double lp  = log_add_exp(-hd + log_sigmoid(L),  lmix + log_sigmoid(L_prior));
+    const double lq  = log_add_exp(-hd + log_sigmoid(-L), lmix + log_sigmoid(-L_prior));
+    return lp - lq;
 }
 
 // The next look's chain state: the outcome when the node was in view, else the chain restarts.

@@ -14,6 +14,11 @@
 //       the predicted p matches the empirical frequency in every bin within its binomial interval (family-wise α = 1e-3)
 //   (5) the hazard bounds L: a chair confirmed for 10 minutes converges below log λ_hit + log(p_S/(1 − p_S)) — no clamp
 //   (6) room containment: a node whose whole pose quadrature lies outside the room has in-room mass 0 and is not kept
+//   (7) the blind angle: a real chair missed for 5 min from ONE viewpoint (the detector systematically misses it there) survives,
+//       and is confirmed again by a look from another; the plain chain on the same looks would have deleted it
+//   (8) a fresh view cell's first look IS the plain model's (the prior predictive of the cell is the table's P_D)
+//   (9) the cost, stated: a phantom is deleted once it is looked at from enough cells (the robot circles it)
+//  (10) the class factor relaxes to its prior π by the same hazard, and stays finite with no clamp
 //
 // Run: LANG=es_ES.UTF-8 ./existence_model_test
 #include "countable_existence_model.h"
@@ -23,6 +28,7 @@
 #include <clocale>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <random>
 #include <vector>
 
@@ -261,6 +267,128 @@ int main()
         CHECK(m_out == 0.0f and m_in == 1.0f and m_edge > 0.0f and m_edge < 1.0f);
         CHECK(not ex::keep(ex::p_of(5.0) * m_out));
         CHECK(ex::keep(ex::p_of(5.0) * m_edge));
+    }
+
+    // ── (7) the blind angle ───────────────────────────────────────────────────────────────────────────────────────
+    {
+        const Eigen::Vector2f x{4.0f, 4.0f};
+        const pmb::View va = view_at({2.0f, 4.0f}, 0.0f);                 // the blind view: 2 m west of the chair, looking east
+        const pmb::View vb = view_at({4.0f, 2.0f}, static_cast<float>(M_PI / 2));   // another: 2 m south, looking north
+        const double ava = w.grid.view_area(va), avb = w.grid.view_area(vb);
+        const double rho = w.acf(kDt);
+        // a chair the robot has confirmed for 10 minutes from view B first (it EXISTS; L near its hazard bound, as in (5))
+        double L = 0.0, Lc = 0.0;
+        int prev = 0, prevc = 0;
+        std::map<int, ex::ViewDetect> cells;
+        const auto cell_look = [&](const pmb::View& v, double av, bool hit, int& pv, double& Lx)
+        {
+            Lx = ex::predict(Lx, w.h, kDt);
+            const double pd = pmb::P_D_marginal(w.r, v, kChair, w.poly, x, P);
+            const double pf = ex::p_false(w.r.lambda_fa, av, P + kNoise * kNoise * Eigen::Matrix2f::Identity(), kGate);
+            const int k = ex::view_cell(v.cam, x, w.r.pd);
+            Lx += ex::look_log_lr_cell(hit, pd, ex::cell_reference_pd(w.r.pd, k), pf, pv, rho, cells[k]);
+            pv = ex::next_run(hit, pd);
+            return k;
+        };
+        for (int k = 0; k < 6000; ++k) { cell_look(vb, avb, true, prev, L); prevc = look(w, vb, avb, x, P, true, prevc, Lc); }
+        const int kb = ex::view_cell(vb.cam, x, w.r.pd);
+        std::printf("(7) confirmed from B (cell %d) 10 min: L %.3f (plain chain %.3f)\n", kb, L, Lc);
+        CHECK(L > 5.0);
+        // 5 minutes of misses from view A, in full view at 2 m (table P_D high there): the detector is blind from A
+        double pd_a = 0.0;
+        int ka = -1;
+        bool plain_deleted = false;
+        for (int k = 0; k < 3000; ++k)
+        {
+            ka = cell_look(va, ava, false, prev, L);
+            prevc = look(w, va, ava, x, P, false, prevc, Lc, &pd_a);
+            plain_deleted = plain_deleted or not ex::keep(ex::p_of(Lc));
+        }
+        const double m_a = ex::cell_reference_pd(w.r.pd, ka);
+        const double d_a = ex::cell_mean_d(&cells[ka], m_a);
+        std::printf("(7) 5 min blind from A (cell %d, P_D %.3f, m %.3f): L %.3f p %.4f; cell A's E[d] %.4f; plain chain deleted: %s\n",
+                    ka, pd_a, m_a, L, ex::p_of(L), d_a, plain_deleted ? "yes" : "no");
+        CHECK(ka != kb);
+        CHECK(pd_a > 0.9);                       // A is a good view by the table: the systematic miss is not in it
+        CHECK(plain_deleted);                    // the scenario is the hard one: the chain alone underflows a real chair
+        CHECK(ex::keep(ex::p_of(L)));            // the view model keeps it
+        CHECK(d_a < 0.1 * m_a);                  // because the misses went into A's detectability
+        // then seen again, from B: one second of hits
+        for (int k = 0; k < 10; ++k) cell_look(vb, avb, true, prev, L);
+        std::printf("(7) then 1 s of hits from B: L %.3f p %.4f\n", L, ex::p_of(L));
+        CHECK(ex::p_of(L) > 0.5);
+    }
+
+    // ── (8) a fresh cell's first look is the plain model's ────────────────────────────────────────────────────────
+    {
+        const pmb::View v = view_at({0.5f, 4.0f}, 0.0f);
+        const double av = w.grid.view_area(v), rho = w.acf(kDt);
+        double worst = 0.0;
+        for (const float xx : {1.5f, 2.5f, 4.5f, 7.5f})
+        {
+            const Eigen::Vector2f x{xx, 4.0f};
+            const double pd = pmb::P_D_marginal(w.r, v, kChair, w.poly, x, P);
+            const double pf = ex::p_false(w.r.lambda_fa, av, P + kNoise * kNoise * Eigen::Matrix2f::Identity(), kGate);
+            const int k = ex::view_cell(v.cam, x, w.r.pd);
+            const double m = ex::cell_reference_pd(w.r.pd, k);
+            if (pd > m) continue;                // the flagged min(1, pd/m) guard would act: not the identity under test
+            for (const bool hit : {false, true})
+            {
+                ex::ViewDetect vd{};
+                const double a = ex::look_log_lr_cell(hit, pd, m, pf, 0, rho, vd), b = ex::look_log_lr(hit, pd, pf, 0, rho);
+                worst = std::max(worst, std::abs(a - b) / std::max(1.0, std::abs(b)));
+            }
+            CHECK(std::abs(ex::cell_p_detect(pd, m, nullptr) - pd) <= 1e-3 * pd);   // E[d]·s = m·pd/m, to the quadrature
+        }
+        std::printf("(8) fresh cell vs plain model, worst relative LR difference %.2e\n", worst);
+        CHECK(worst <= 1e-3);                    // the logit quadrature of a Beta mean (64 nodes), not a fit
+    }
+
+    // ── (9) a phantom circled by the robot is deleted ──────────────────────────────────────────────────────────────
+    {
+        const Eigen::Vector2f x{4.0f, 4.0f};
+        const double rho = w.acf(kDt);
+        std::map<int, ex::ViewDetect> cells;
+        double L = 0.0;
+        int prev = 0, frames = -1;
+        std::vector<pmb::View> views;
+        std::vector<double> avs;
+        for (const float rad : {1.5f, 3.0f})
+            for (int s = 0; s < ex::kAspectSectors; ++s)
+            {
+                const float a = (s + 0.5f) * 2.0f * static_cast<float>(M_PI) / ex::kAspectSectors;
+                const Eigen::Vector2f cam = x + rad * Eigen::Vector2f{std::cos(a), std::sin(a)};
+                views.push_back(view_at(cam, a + static_cast<float>(M_PI)));
+                avs.push_back(w.grid.view_area(views.back()));
+            }
+        constexpr int kPerView = 100;            // 10 s at each standpoint
+        for (int t = 0; t < 36000 and frames < 0; ++t)   // at most one hour
+        {
+            const std::size_t i = static_cast<std::size_t>(t / kPerView) % views.size();
+            L = ex::predict(L, w.h, kDt);
+            const double pd = pmb::P_D_marginal(w.r, views[i], kChair, w.poly, x, P);
+            const double pf = ex::p_false(w.r.lambda_fa, avs[i], P + kNoise * kNoise * Eigen::Matrix2f::Identity(), kGate);
+            const int k = ex::view_cell(views[i].cam, x, w.r.pd);
+            L += ex::look_log_lr_cell(false, pd, ex::cell_reference_pd(w.r.pd, k), pf, prev, rho, cells[k]);
+            prev = ex::next_run(false, pd);
+            if (not ex::keep(ex::p_of(L))) frames = t + 1;
+        }
+        std::printf("(9) phantom circled (16 standpoints, 10 s each): deleted after %d frames (%.0f s, %zu cells)\n",
+                    frames, frames * kDt, cells.size());
+        CHECK(frames > 0);
+    }
+
+    // ── (10) the class factor relaxes to its prior by the same hazard ─────────────────────────────────────────────
+    {
+        const double Lpi = logit(0.7), T = 3600.0;
+        for (const double L0 : {-30.0, 0.0, 30.0})
+        {
+            const double L = ex::predict_to_prior(L0, Lpi, w.h, T);
+            const double expect = std::exp(-w.h * T) * sig(L0) + (1.0 - std::exp(-w.h * T)) * 0.7;
+            std::printf("(10) class L %.1f -> %.4f after 1 h (p %.6f, expected %.6f)\n", L0, L, sig(L), expect);
+            CHECK(std::isfinite(L) and std::abs(sig(L) - expect) <= 1e-9);
+        }
+        CHECK(std::abs(ex::predict_to_prior(1e3, Lpi, w.h, 1e9) - Lpi) <= 1e-6);   // long enough: the prior, from any start
     }
 
     std::printf(bad ? "existence_model_test: %d FAILED\n" : "existence_model_test: all passed\n", bad);

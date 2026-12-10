@@ -740,7 +740,7 @@ void SpecificWorker::apply_class_factor()
     {
         if (not inst.ai2_initialized) continue;   // only fitted instances participate (shape evidence is meaningful)
         const bool m = (inst.matched_frames != inst.class_seen_frames and not inst.dbg_gated);
-        inst.class_belief.set_max(cfg_.existence_logodds_max);
+        inst.class_belief.set_max(std::numeric_limits<float>::infinity());   // EX1: no ±4 clamp; the hazard relaxes L_cls to π (countable_existence.cpp)
         float lam = inst.class_lambda;            // unmeasured: the last Λ (it still ranks siblings)
         if (m)
         {

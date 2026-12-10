@@ -1021,13 +1021,19 @@ std::optional<rc::EpistemicProposal> SpecificWorker::compute_offer(rc::Countable
     return prop;
 }
 
-// EG1: the existence half of a look's value — P(exists) as published (occupancy x class) and the clutter rate the existence update
-// prices a spurious mask with (Model.ExistenceClutterProb, the silhouette channel's SensorModel::clutter_prob).
+// EG1: the existence half of a look's value — P(exists) as published (occupancy x class), with the SAME P_D and p_f the existence
+// update weighs the outcome by (EX1, countable_existence_model.h): P_D of a look from the face's standpoint = the measured table over
+// the pose belief × the standpoint's view-cell detectability (CountableExistence::look_p_detect); p_f = the node's last look's, or
+// before its first look the clutter over the whole room (look_p_false). No envelope P(detect), no Model.ExistenceClutterProb.
+// ⚠ p_detect_at holds `inst` by reference: plan_countable calls it synchronously; nothing may store the returned look.
 rc::exist::ExistenceLook SpecificWorker::existence_look(const rc::CountableInstance& inst) const
 {
-    // EX1: the node's own p_f from its last look (countable_existence_model.h), the one the update prices a false mask with; before a
-    // node's first look the configured rate stands in (⚠ the only remaining reader of Model.ExistenceClutterProb in the gain).
-    return {inst.p_exists(), inst.ex_p_false >= 0.0f ? inst.ex_p_false : cfg_.existence_clutter_prob};
+    rc::exist::ExistenceLook e{inst.p_exists(), 0.0f};
+    if (not existence_ or not fitter_) return e;
+    e.p_false = existence_->look_p_false(inst, fitter_->room_polygon());
+    e.p_detect_at = [ex = existence_.get(), f = fitter_.get(), &inst](float x, float y, float yaw)
+    { return ex->look_p_detect(inst, inst.node_id, f->room_polygon(), Eigen::Vector2f{x, y}, yaw); };
+    return e;
 }
 
 SpecificWorker::OfferInputs SpecificWorker::offer_inputs(const rc::CountableInstance& inst)

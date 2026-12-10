@@ -649,7 +649,7 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     out.existence_detection_prob  = getf("Model.ExistenceDetectionProb", 0.85f,
             "P(beam through OCCUPIED footprint returns from it)");
     out.existence_clutter_prob    = getf("Model.ExistenceClutterProb", 0.05f,
-            "P(beam through EMPTY footprint returns anyway) — spurious rate");
+            "UNREAD since EX1 (the look gain and the update both use the table's clutter, countable_existence_model.h); key kept for old configs");
     out.existence_sensor_sigma_m  = getf("Model.ExistenceSensorSigmaM", 0.03f,
             "LiDAR range σ (m) for the soft occ/free surface split");
     out.existence_remove_frames   = geti("Model.ExistenceRemoveFrames", 15,

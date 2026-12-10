@@ -36,14 +36,8 @@ CountableExistence::CountableExistence(std::shared_ptr<DSR::DSRGraph> graph, con
                cfg_.move_scale_m, short_side_, cfg_.mask_pd_table_path);
 }
 
-void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_masks, std::uint64_t mask_stamp_ms,
-                                           EvidenceGlobals& ev_g,
-                                           const std::function<void(std::uint64_t, const CountableInstance&)>& on_remove)
+bool CountableExistence::ensure_table()
 {
-    // One look per NEW mask frame. No frame, no camera pose, no room, or no scene time: nothing was looked at, so nothing changes
-    // (the hazard is exact over any interval, so a skipped frame is caught up at the next look).
-    if (not fresh_masks or mask_stamp_ms == 0 or not view_ or not fitter.has_room_polygon() or not scene_.known())
-        return;
     if (not table_ and not table_failed_)
     {
         std::string why;
@@ -64,7 +58,18 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
                            cfg_.agent_name, cfg_.concept_class, table_->clutter_rate);
         }
     }
-    if (not table_)
+    return table_.has_value();
+}
+
+void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_masks, std::uint64_t mask_stamp_ms,
+                                           EvidenceGlobals& ev_g,
+                                           const std::function<void(std::uint64_t, const CountableInstance&)>& on_remove)
+{
+    // One look per NEW mask frame. No frame, no camera pose, no room, or no scene time: nothing was looked at, so nothing changes
+    // (the hazard is exact over any interval, so a skipped frame is caught up at the next look).
+    if (not fresh_masks or mask_stamp_ms == 0 or not view_ or not fitter.has_room_polygon() or not scene_.known())
+        return;
+    if (not ensure_table())
         return;
 
     const auto& poly = fitter.room_polygon();
@@ -92,6 +97,8 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
             owner.push_back(0);
         }
     const double a_view = view_grid_.view_area(v);   // κ's support this frame
+    occluders_ = v.occluders;
+    occluder_owner_ = owner;
     const float  R2 = cfg_.tracker_detection_noise_m * cfg_.tracker_detection_noise_m;
 
     std::vector<std::uint64_t> doomed;
@@ -138,7 +145,22 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
         // ── predict, update ───────────────────────────────────────────────────────────────────────────────────────────
         const double L0 = inst.existence.logodds();
         double L = first ? L0 : ex::predict(L0, hazard_, dt);
-        L += ex::look_log_lr(hit, pd, pf, first ? 0 : inst.ex_run, rho);
+        // the look is judged at its VIEW CELL's own detectability (a systematic miss from one place lowers that place's P_D)
+        const int cell = ex::view_cell(v.cam, mean, rates_.pd);
+        const double m_cell = ex::cell_reference_pd(rates_.pd, cell);
+        double pd_cell = 0.0;
+        if (cell >= 0 and pd > 0.0f)
+        {
+            auto& vd = inst.ex_cells.try_emplace(cell, ex::ViewDetect{}).first->second;
+            pd_cell = ex::cell_p_detect(pd, m_cell, &vd);   // the predictive BEFORE this look (logged; what the gain priced)
+            L += ex::look_log_lr_cell(hit, pd, m_cell, pf, first ? 0 : inst.ex_run, rho, vd);
+        }
+        // the class factor forgets by the same hazard, towards its prior (a move replaces the object; the newcomer's class is π)
+        if (not first and std::isfinite(inst.label_prior_L))
+        {
+            inst.class_belief.set_max(std::numeric_limits<float>::infinity());
+            inst.class_belief.set(static_cast<float>(ex::predict_to_prior(inst.class_belief.logodds(), inst.label_prior_L, hazard_, dt)));
+        }
         inst.ex_run = ex::next_run(hit, pd);
         if (std::isfinite(L))
         {
@@ -147,14 +169,14 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
         }
         inst.occ_delta_cycle = inst.existence.logodds() - static_cast<float>(L0);
         inst.ex_p_false = static_cast<float>(pf);
-        inst.dbg_ex_pdetect = pd;
+        inst.dbg_ex_pdetect = static_cast<float>(pd_cell);
         inst.ex_in_room = ex::in_room_mass(poly, mean, P);
 
         // ── the decision: keep unless the probability consumers read is 0 ───────────────────────────────────────────────
         const float p_room = inst.p_exists() * inst.ex_in_room;
         if (fitter.should_log(inst))
-            std::print("[{}] [existence] L={:.2f} p={:.3g} | {} P_D={:.3f} (unoccluded {:.2f}) p_f={:.2e} rho={:.2f} dt={:.3f}s | in-room {:.2f}\n",
-                       inst.node_name, inst.existence.logodds(), inst.p_exists(), hit ? "hit " : "miss", pd, unoccluded, pf, rho,
+            std::print("[{}] [existence] L={:.2f} p={:.3g} | {} P_D={:.3f} (table {:.3f}, cell {}, unoccluded {:.2f}) p_f={:.2e} rho={:.2f} dt={:.3f}s | in-room {:.2f}\n",
+                       inst.node_name, inst.existence.logodds(), inst.p_exists(), hit ? "hit " : "miss", pd_cell, pd, cell, unoccluded, pf, rho,
                        first ? 0.0 : dt, inst.ex_in_room);
         if (not hit)
             fitter.log_existence_cycle(inst);   // an unobserved node gets no fit row: keep its existence trajectory on record
@@ -178,6 +200,46 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
         fitter.forget_node(id);
         G_->delete_node(id);
     }
+}
+
+float CountableExistence::look_p_detect(const CountableInstance& inst, std::uint64_t id, const std::vector<Eigen::Vector2f>& poly,
+                                        const Eigen::Vector2f& cam, float heading)
+{
+    if (not inst.ai2_initialized or not ensure_table()) return 0.0f;
+    pmb::View v;
+    if (view_) v.hfov = view_->hfov;
+    v.cam = cam;
+    v.heading = heading;
+    for (std::size_t k = 0; k < occluders_.size(); ++k)
+        if (occluder_owner_[k] != id) v.occluders.push_back(occluders_[k]);
+    const auto& bs = inst.ai2_belief.state();
+    const auto span = inst.ai2_belief.params().span();
+    const auto& S = inst.ai2_belief.covariance();
+    Eigen::Matrix2f P;
+    P << static_cast<float>(S(0, 0)), static_cast<float>(S(0, 1)), static_cast<float>(S(1, 0)), static_cast<float>(S(1, 1));
+    if (not P.allFinite()) P.setZero();
+    const Eigen::Vector2f mean{bs.cx, bs.cy};
+    const pmb::ClassBox box{bs.w, bs.h, span.z0(bs.H), bs.H};
+    const float pd = pmb::P_D_marginal(rates_, v, box, poly, mean, P);
+    const int cell = ex::view_cell(cam, mean, rates_.pd);
+    const auto it = inst.ex_cells.find(cell);
+    return static_cast<float>(ex::cell_p_detect(pd, ex::cell_reference_pd(rates_.pd, cell), it != inst.ex_cells.end() ? &it->second : nullptr));
+}
+
+float CountableExistence::look_p_false(const CountableInstance& inst, const std::vector<Eigen::Vector2f>& poly)
+{
+    if (inst.ex_p_false >= 0.0f) return inst.ex_p_false;
+    if (not inst.ai2_initialized or not ensure_table()) return 0.0f;
+    double area = 0.0;   // the room's area (shoelace)
+    for (std::size_t i = 0, j = poly.empty() ? 0 : poly.size() - 1; i < poly.size(); j = i++)
+        area += static_cast<double>(poly[j].x()) * poly[i].y() - static_cast<double>(poly[i].x()) * poly[j].y();
+    area = 0.5 * std::abs(area);
+    const auto& S = inst.ai2_belief.covariance();
+    Eigen::Matrix2f P;
+    P << static_cast<float>(S(0, 0)), static_cast<float>(S(0, 1)), static_cast<float>(S(1, 0)), static_cast<float>(S(1, 1));
+    if (not P.allFinite()) P.setZero();
+    const float R2 = cfg_.tracker_detection_noise_m * cfg_.tracker_detection_noise_m;
+    return static_cast<float>(ex::p_false(rates_.lambda_fa, area, P + R2 * Eigen::Matrix2f::Identity(), cfg_.tracker_gate_mahalanobis));
 }
 
 }  // namespace rc
