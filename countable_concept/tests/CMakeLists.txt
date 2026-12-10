@@ -694,3 +694,11 @@ add_test(NAME generic_pmb_prior_test COMMAND face_on_extent_test ${CMAKE_CURRENT
 set_tests_properties(generic_pmb_prior_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 add_test(NAME face_on_extent_test_known_failing COMMAND face_on_extent_test ${CMAKE_CURRENT_LIST_DIR}/fixtures/ub1_box/ub1_box.concept.toml)
 set_tests_properties(face_on_extent_test_known_failing PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WILL_FAIL TRUE LABELS "known_failing")
+
+# HP1 (owner ruling 12-10, "enter once, all classes"): the short-height prior enters the persistent posterior once.
+add_executable(short_height_once_test short_height_once_test.cpp ../src/countable_belief.cpp)
+target_include_directories(short_height_once_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(short_height_once_test PRIVATE -O2)
+target_link_libraries(short_height_once_test PRIVATE Eigen3::Eigen)
+add_test(NAME short_height_once_test COMMAND short_height_once_test)
+set_tests_properties(short_height_once_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
