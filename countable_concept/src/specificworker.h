@@ -157,6 +157,7 @@ private:
         std::optional<rc::ai::offer::OfferLidar> lidar;
     };
     OfferInputs offer_inputs(const rc::CountableInstance& inst);
+    rc::exist::ExistenceLook existence_look(const rc::CountableInstance& inst) const;   // EG1: P(exists) + clutter rate for the offer
     // P1 A/B/A visit: answer <etc>/gain_query.txt (countable_gain_query.h) — the engine's offer gain at a GIVEN standpoint,
     // EpistemicPlanner::gain_at on offer_inputs(), logged to gain_query.csv. One stat() per tick when nothing is asked.
     void serve_gain_queries();

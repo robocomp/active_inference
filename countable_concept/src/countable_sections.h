@@ -61,10 +61,18 @@ inline constexpr std::string_view kBb2Gate =
 // path's; only the flagged continuous path replaces it with the measured timing model.)
 // XP1 (owner 2026-12-09): the obj_exist_prob switch. Every class states P(exists) on its node, always; a config that still sets the
 // key (either value) is refused so that a `false` cannot silently read as "this class states nothing".
-inline constexpr std::array<std::pair<std::string_view, std::string_view>, 3> kRetiredKeys{{
+// EG1 (2026-12-09): the constant verification floor and its trigger. A look's existence value is now I(E;Y) from P(exists) and the
+// face's P(detect) (common/existence_belief/existence_information.h), so the floor's gain, the pixel-count surprise that armed it
+// and that surprise's smoothing have no term left to set.
+inline constexpr std::string_view kEg1Verify =
+    "the verification floor was removed (EG1); a look's existence value is I(E;Y) from P(exists) and the face's P(detect)";
+inline constexpr std::array<std::pair<std::string_view, std::string_view>, 6> kRetiredKeys{{
     {"Model.AI2WallParallelPrecision", "the wall-parallel yaw term was removed (WD3); yaw relative to the room is Model.RoomAxisStdDeg"},
     {"Model.AI2MotionConfirmOnly", kBb2Gate},
     {"Concept.PublishExistProb", "obj_exist_prob = P(exists) is published by every class, always (XP1)"},
+    {"Model.ExistenceVerifyGain", kEg1Verify},
+    {"Model.ExistenceVerifySurprise", kEg1Verify},
+    {"Model.VerifySurpriseSmooth", kEg1Verify},
 }};
 inline std::optional<std::string> retired_key(const ConfigLoader& cfg)
 {

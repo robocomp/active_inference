@@ -326,12 +326,8 @@ struct TableConfig
     float existence_los_margin_m  = 0.25f;  // sample must be this far BEYOND the first hit to count as occluded
                                             // (absorbs the table's OWN returns + registration error)
     int   existence_los_azim_bins = 0;      // azimuth bins over 2π (720 ≈ 0.5° each); 0 = oracle OFF (default)
-    float existence_verify_surprise     = 20.0f;  // decayed go-verify surprise (un-resolvable absence) above which
-                                                  // a table is flagged wants_verification (epistemic pull, not removal)
-    float verify_surprise_smooth        = 0.10f;  // EMA weight of the go-verify surprise accumulator (new sample
-                                                  // weight; 1−this holds the old). Parity with fe_surprise_smooth.
-    float existence_verify_gain         = 5.0f;   // epistemic gain (nats) a wants_verification table gets, so the
-                                                  // controller drives to a resolving ZED view (confirm-or-remove)
+    // (EG1: existence_verify_surprise / verify_surprise_smooth / existence_verify_gain removed — the verify pull is the offer's
+    // I(E;Y) from P(exists) and the face's P(detect), common/existence_belief/existence_information.h.)
     // LiDAR removal reliability: the model's top slab is a SOLID band, but a real tabletop is a THIN plate, so
     // horizontal beams passing UNDER the top surface exit the band and read as false "free" — unreliable
     // ABSENCE. So by default the LiDAR carve contributes OCCUPANCY only (holds L up / confirms presence) and

@@ -68,7 +68,8 @@ EpistemicPlanner::EpistemicPlanner(float d_obs)
 EpistemicProposal EpistemicPlanner::compute(const TableBelief& belief, float lat_rate, float sigma_base,
                                             const rc::nbv::Sensor& sensor_in,
                                             const std::vector<EpistemicPlanner::Obstacle>& obstacles,
-                                            const std::vector<Eigen::Vector2f>& room_polygon) const
+                                            const std::vector<Eigen::Vector2f>& room_polygon,
+                                            const std::optional<rc::exist::ExistenceLook>& existence) const
 {
     // The camera geometry arrives from the caller (read fresh from the graph each cycle); the detector
     // envelope is ours. Merging here keeps the two concerns with their right owners.
@@ -119,7 +120,8 @@ EpistemicProposal EpistemicPlanner::compute(const TableBelief& belief, float lat
     // value is p·min(raw, gap) — the core's useful_fraction. It → 0 as the belief reaches the consumer's precision (a
     // threshold-free "done" and the cross-affordance EFE currency). Owner 2026-11-13: replaces min(p·raw, gap), which
     // capped the expectation AFTER averaging and so over-valued a risky look (p=.5, raw=10, gap=1 → 1 instead of .5).
-    const rc::nbv::CountableInputs in{sensor, robot_radius_m_, obstacles, room_polygon};
+    rc::nbv::CountableInputs in{sensor, robot_radius_m_, obstacles, room_polygon};
+    in.existence = existence;   // EG1: + I(E;Y) per face at its own P(detect), not bounded by the shape adequacy gap
     const auto useful = [&](float raw)
     { return rc::nbv::useful_fraction(kTableDofs, [&](std::size_t j) { return S(j, j); }, raw); };
     const auto res = rc::nbv::plan_countable(target, in, raw_gain_of, useful);
@@ -187,6 +189,7 @@ EpistemicProposal EpistemicPlanner::compute(const TableBelief& belief, float lat
     proposal.chosen_p_detect   = plan.face_p_detect[best_idx];
     proposal.chosen_fill       = rc::nbv::predicted_fill(target, plan.best_pos, sensor, plan.best_yaw);
     proposal.sensor_vfov_rad   = sensor.vfov_rad;
+    proposal.existence_nats    = res.existence_nats;
     proposal.sigma_star     = sigma_star_array<6>(kTableDofs);   // the SAME demands the adequacy gap used
     if (not proposal.is_finite())
         return {};

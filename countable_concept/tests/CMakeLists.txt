@@ -498,6 +498,17 @@ target_compile_options(gain_query_test PRIVATE -O2)
 target_link_libraries(gain_query_test PRIVATE Eigen3::Eigen)
 add_test(NAME gain_query_test COMMAND gain_query_test)
 
+# EG1 (2026-12-09): a look's existence value is I(E;Y) = H(p) − E_y[H(p|y)] at the face's P(detect) and the clutter rate, replacing
+# the constant verification floor (Model.ExistenceVerifyGain): brute-force check of the term, the real planner's gain falling after
+# one successful look (fresh and held+re-priced), two objects with different p / P(detect) not tied. Run: ./existence_look_info_test
+add_executable(existence_look_info_test existence_look_info_test.cpp ../src/countable_belief.cpp ../src/epistemic_planner.cpp
+               ../../common/robot_footprint/robot_footprint.cpp ../../common/robot_footprint/mesh_hull.cpp)
+target_include_directories(existence_look_info_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(existence_look_info_test PRIVATE -O2)
+target_link_libraries(existence_look_info_test PRIVATE Eigen3::Eigen)
+add_test(NAME existence_look_info_test COMMAND existence_look_info_test)
+set_tests_properties(existence_look_info_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
 # K2b: the chair's NBV face ranking on the countable binary (seat/backrest/legs on the seat_top proportion): seen only from the
 # front, every other face promises more and the planner's offer is not the front. Run: LANG=es_ES.UTF-8 ./chair_face_ranking_test DIR
 add_executable(chair_face_ranking_test chair_face_ranking_test.cpp ../src/countable_belief.cpp ../src/epistemic_planner.cpp

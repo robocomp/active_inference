@@ -221,6 +221,28 @@ int main()
         CHECK(why.find("Concept.PublishExistProb") != std::string::npos and why.find("XP1") != std::string::npos);
         std::filesystem::remove(tmp);
     }
+    // EG1 (2026-12-09): the verification floor is retired — a look's existence value is I(E;Y) from P(exists) and the face's
+    // P(detect). A config that still sets its gain, its pixel-count trigger or that trigger's smoothing is refused naming the key.
+    for (const char* key : {"ExistenceVerifyGain = 5.0", "ExistenceVerifySurprise = 20.0", "VerifySurpriseSmooth = 0.1"})
+    {
+        std::filesystem::current_path(std::filesystem::path(REPO_DIR) / "bed_concept");
+        std::ifstream in("etc/config.toml");
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto at = text.find("[Model]\n");
+        CHECK(at != std::string::npos);
+        text.insert(at + 8, std::string(key) + "\n");
+        const auto tmp = std::filesystem::temp_directory_path() / "eg1_retired_key_config.toml";
+        { std::ofstream out(tmp); out.imbue(std::locale::classic()); out << text; }
+        ConfigLoader cl;
+        cl.load(tmp.string());
+        std::string why;
+        try { (void) rc::load_countable_config(cl); }
+        catch (const std::exception& e) { why = e.what(); }
+        const std::string name = "Model." + std::string(key, std::string_view(key).find(' '));
+        std::printf("retired key %s: %s\n", name.c_str(), why.empty() ? "NOT refused" : why.c_str());
+        CHECK(why.find(name) != std::string::npos and why.find("EG1") != std::string::npos);
+        std::filesystem::remove(tmp);
+    }
     // WD3 fix round 3 (re-review 1, M6): a class MANIFEST that still declares [prior.attachment] parallel_precision is refused too,
     // naming the key. A temp tree <tmp>/nightstand_concept (cwd) + <tmp>/common/concept_manifest/nightstand.concept.toml = the shipped
     // manifest with the key put back into [prior.attachment]; the nightstand's own config (it names the class). The shipped manifest
