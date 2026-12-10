@@ -826,3 +826,14 @@ target_compile_options(hood_wall_prior_birth_test PRIVATE -O2)
 target_link_libraries(hood_wall_prior_birth_test PRIVATE Eigen3::Eigen)
 add_test(NAME hood_wall_prior_birth_test COMMAND hood_wall_prior_birth_test)
 set_tests_properties(hood_wall_prior_birth_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# PH1 (2026-12-10): each mask is explained once — a duplicate next to a real chair, both in view, must lose existence because the
+# real one explains the masks (the association share of a neighbour's masks enters P(hit | ¬E)), and a phantom decays at the model's
+# predicted rate. Association by the agent's tracker. Run: ./phantom_association_test
+add_executable(phantom_association_test phantom_association_test.cpp)
+target_include_directories(phantom_association_test PRIVATE ../src ../../common ../../common/concept_manifest)
+target_compile_definitions(phantom_association_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(phantom_association_test PRIVATE -O2)
+target_link_libraries(phantom_association_test PRIVATE Eigen3::Eigen)
+add_test(NAME phantom_association_test COMMAND phantom_association_test)
+set_tests_properties(phantom_association_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")

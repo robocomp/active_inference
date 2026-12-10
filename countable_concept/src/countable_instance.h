@@ -257,6 +257,7 @@ struct CountableInstance
     std::uint64_t ex_last_ms    = 0;      // RAW stamp of the node's previous look (intervals through the scene time, ET1)
     std::uint32_t ex_last_epoch = 0;      // ... and its scene-time epoch (another epoch: a first look)
     float         ex_p_false    = -1.0f;  // P(a false mask is associated | ¬E) at the last look (<0: no look yet) — the look gain's p_f
+    float         ex_own_share  = 1.0f;   // PH1: P(this node's own mask is associated to it) at the last look (a twin nearby takes the rest)
     float         ex_in_room    = 1.0f;   // share of the pose belief inside the room (3×3 quadrature) at the last look
     // Each VIEW CELL's own detectability (bearing sector × range bin): per quadrature node of d, the log-likelihood of that cell's
     // past looks (countable_existence_model.h ViewDetect, kDetGrid = 64). A systematic miss from one place lowers that cell's P_D.
