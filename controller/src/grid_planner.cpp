@@ -1023,6 +1023,15 @@ std::optional<std::vector<Eigen::Vector2f>> GridPlanner::plan(const Eigen::Vecto
     // world carries none, so the common case pays nothing for the footprint sum.
     const float risk_w = std::max(0.f, params.residual_risk_weight);
     const bool  priced = risk_w > 0.f and not risk_.empty();
+    // CS1: state_risk is a pure function of (cell, heading) in this world, and A* relaxes each state from up to 8 neighbours — so it is
+    // evaluated once per state and remembered for this plan() (nats are >= 0: -1 marks "not yet"). Same values, ~1/8 of the kernel calls.
+    std::vector<float> risk_memo(priced ? static_cast<std::size_t>(n_states) : 0, -1.f);
+    const auto state_risk_memo = [&](int cx, int cy, int hh) -> float
+    {
+        float& m = risk_memo[static_cast<std::size_t>(sid(cx, cy, hh))];
+        if (m < 0.f) m = state_risk(cx, cy, hh);
+        return m;
+    };
 
     while (not open.empty())
     {
@@ -1053,7 +1062,7 @@ std::optional<std::vector<Eigen::Vector2f>> GridPlanner::plan(const Eigen::Vecto
                               ? clearance_w * std::max(0.f, (clearance_d - dist_[idx(nx, ny)]) / clearance_d)
                               : 0.f;
             // Belief priced in metres: the surprisal of the body finding every covered soft cell free.
-            const float doubt = priced ? risk_w * state_risk(nx, ny, nh) : 0.f;
+            const float doubt = priced ? risk_w * state_risk_memo(nx, ny, nh) : 0.f;
             const int ns = sid(nx, ny, nh);
             if (const float ng = g[s] + step * (1.f + tight + doubt) + turn; ng < g[ns])
             { g[ns] = ng; parent[ns] = s; open.push({ng + heur(nx, ny), ns}); }
