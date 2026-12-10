@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "controller_obstacle_model.h"
+#include "../../common/standpoint/standpoint_oracle.h"   // OX1: rc::ObjectObstacle, rc::object_existence_nats
 #include "../../common/robot_footprint/robot_footprint.h"
 #include "controller_runtime_types.h"
 #include "trajectory_controller.h"
@@ -63,6 +64,13 @@ class ControllerObstacleTracker
         // One entry per residual_cells() entry: the cell's risk in nats from residual's Beta belief
         // (residual_risk.h). +inf = hard (no belief available for it). Empty = no cells.
         const std::vector<float> &residual_cell_risk_nats() const { return residual_cell_risk_nats_; }
+        // ── OX1 (2026-12-09): modelled objects WEIGHTED BY THEIR EXISTENCE BELIEF ─────────────────────────────────────
+        // A graph object whose obj_exist_prob makes it uncertain (finite −log(1 − p), rc::object_existence_nats) is NOT in
+        // obstacle_polygons() — that list (the ESDF, the diagnostics, the planner's hard set) keeps only what is certain or
+        // unstated, exactly as before. The uncertain ones arrive here, priced, and the session hands them to the planner's
+        // soft layer (GridPlanner::set_world objects) with this cycle's live hits. Same rebuild as obstacle_polygons().
+        // docs/superpowers/specs/2026-12-09-ox1-existence-weighted-obstacles.md
+        const std::vector<rc::ObjectObstacle> &soft_objects() const { return soft_objects_; }
 
         // Scans per second this process actually ACCEPTED and turned into a cloud, in WALL time over a
         // ~2 s sliding window. ★NOT the sensor's nominal rate and NOT lidar_period_ms_ (an EMA of the
@@ -294,6 +302,7 @@ class ControllerObstacleTracker
         RawCloudProximity raw_cloud_proximity_;   // measured on the raw sweep, pre z-band (see the struct)
         std::vector<GraphObstacleRecord> known_graph_obstacles_;
         ControllerPolygons obstacle_polygons_;
+        std::vector<rc::ObjectObstacle> soft_objects_;   // OX1: uncertain objects, priced (see soft_objects())
         ControllerObstacleVisuals display_obstacle_polygons_;
         // The robot's own body, installed by the session from the mesh the graph names. ★It was a
         // function-local `static const … = shadow()` at the self-filter, i.e. one robot's shape frozen for

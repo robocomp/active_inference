@@ -1041,7 +1041,7 @@ void TableFitter::log_ai2_csv(const TableInstance& inst, int npts, float R, bool
                  "shape_round,shape_evidence,shape_lbf,e_square,e_round,shape_sq_w,shape_sq_h,shape_rd_r,shape_pts,bank_pts,"
                  << "mom_major,mom_minor,mom_phi,mom_pts,"   // RAW footprint statistic (basin diagnosis)   // rogue-mask diag
                  << "ex_L,ex_p,ex_locc,ex_lfree,ex_lfree_eff,ex_ln,ex_socc,ex_sfree,ex_sfree_eff,ex_sndet,ex_streak,"
-                 << "ex_pdetect,ex_central,ex_verify,ex_wantsverify,"   // existence-removal + verification-gate diag
+                 << "ex_pdetect,ex_central,nbv_exist_nats,nbv_exist_p,"   // EG1: replaced ex_verify,ex_wantsverify (same positions)   // existence-removal + verification-gate diag
                  << "ex_q,ex_qn,ex_lllr,"   // MEASURED clutter prior: shell rate q, its beam count, the LiDAR ΔL admitted
                  << "fixated,fix_close,fix_centred,fix_still,roi_off,roi_fill,roi_off_x,roi_off_y,"   // FIXATION (attention) gate diag
                  // ── DETECTOR-ENVELOPE CALIBRATION ────────────────────────────────────────────────────
@@ -1092,7 +1092,7 @@ void TableFitter::log_ai2_csv(const TableInstance& inst, int npts, float R, bool
              << inst.dbg_ex_sil_occ << ',' << inst.dbg_ex_sil_free << ',' << inst.dbg_ex_sil_free_eff << ',' << inst.dbg_ex_sil_ndet << ','
              << inst.existence_debounce.streak << ','
              << inst.dbg_ex_pdetect << ',' << inst.dbg_ex_central << ','
-             << inst.verify_surprise << ',' << (inst.wants_verification ? 1 : 0) << ','   // existence-removal + verification-gate diag
+             << inst.dbg_nbv_exist_nats << ',' << inst.dbg_nbv_exist_p << ','   // EG1: the existence part of the offer
              << inst.dbg_ex_clutter_q << ',' << inst.dbg_ex_clutter_n << ',' << inst.dbg_ex_lidar_llr << ','
              << (inst.dbg_fixated ? 1 : 0) << ',' << (inst.dbg_fix_close ? 1 : 0) << ','
              << (inst.dbg_fix_centred ? 1 : 0) << ',' << (inst.dbg_fix_still ? 1 : 0) << ','

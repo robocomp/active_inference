@@ -84,6 +84,7 @@
 #include "rt_memo.h"
 #include "../../common/diag_log/rotating_csv.h"
 #include "../../common/birth_surprise/birth_surprise_log.h"   // rc::BirthSurpriseLog (SHARED)
+#include "../../common/recall_match/own_deaths.h"           // rc::OwnDeaths (RO5)
 
 // ─── SpecificWorker ──────────────────────────────────────────────────────────────────────────────
 
@@ -156,6 +157,7 @@ private:
         std::optional<rc::ai::offer::OfferLidar> lidar;
     };
     OfferInputs offer_inputs(const rc::CountableInstance& inst);
+    rc::exist::ExistenceLook existence_look(const rc::CountableInstance& inst) const;   // EG1: P(exists) + clutter rate for the offer
     // P1 A/B/A visit: answer <etc>/gain_query.txt (countable_gain_query.h) — the engine's offer gain at a GIVEN standpoint,
     // EpistemicPlanner::gain_at on offer_inputs(), logged to gain_query.csv. One stat() per tick when nothing is asked.
     void serve_gain_queries();
@@ -202,8 +204,9 @@ private:
                                                         const std::vector<rc::TrackView>& tracks, bool new_observation, std::uint64_t stamp_ms);
     void pmb_return_mass(const rc::CountableInstance& inst);
     void retire_instance(std::uint64_t id);   // shared teardown: affordance + fitter forget + graph delete
-    // Physical-exclusion invariant: two beds cannot share space. Collapse any pair of instances whose
-    // oriented footprints overlap beyond Tracker.MergeOverlap, keeping the more-observed one.
+    void remember_own_death(std::uint64_t id, const rc::CountableInstance& inst);   // RO5: offer an in-room death back at once
+    // Merge (RO5): two instances are collapsed when ONE object is more probable than TWO (rc::one_or_two: both beliefs, the class's
+    // extent and exclusion, the latest look against the measured clutter); which one is kept is WF1's model comparison.
     Eigen::Matrix2f track_xy_cov(const rc::CountableInstance& inst) const;   // WF1: the gate's and the merge key's position covariance
     void apply_class_factor();        // the class factor of existence: soft singleton + "is this really a <class>?" retire
 
@@ -287,6 +290,7 @@ private:
     long pmb_look_seq_ = 0;
     std::optional<rc::countable::pmb::DetectionTable> pmb_table_;   // the measured P_D table (loaded once)
     std::set<std::uint64_t> born_new_ids_;      // node ids born this run without a resurrection (identity-link candidates)
+    rc::OwnDeaths own_deaths_;                  // RO5: this room's own deaths, recall candidates until ltom's offer stands
     std::atomic<bool> shutting_down_{false};
     // The presence protocol AND the gate state it owns (operating_since_ms / stall_reported /
     // degraded_from_input / first_operating_done) — SHARED, common/concept_presence. The transitions set

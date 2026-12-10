@@ -351,12 +351,10 @@ ExistenceAbsenceRangePower = 2.0  # decay exponent (2 ≈ angular area ∝ 1/ran
 
 # Verification-gated removal (active inference): a predicted-visible-but-absent observation is only evidence of
 # REMOVAL in proportion to P(detect | present, geometry) = range_conf × in_fov_frac × central_frac. The REMAINING
-# absence (from a far / peripheral / edge-on view that CAN'T resolve the chair) is epistemic surprise, not removal:
-# it feeds a decayed go-VERIFY accumulator. Above ExistenceVerifySurprise the chair is flagged wants_verification
-# and gets an epistemic pull (ExistenceVerifyGain nats) so the controller drives to a resolving ZED view — absence
-# never deletes a chair the robot never properly looked at; it sends the robot to look (confirm-or-remove).
-ExistenceVerifySurprise = 20.0    # decayed un-resolvable-absence surprise above which a chair wants verification
-ExistenceVerifyGain     = 5.0     # epistemic gain (nats) a wants_verification chair gets (drives a resolving view)
+# absence (from a far / peripheral / edge-on view that CAN'T resolve the chair) is no evidence either way: P(exists) stays
+# open, and the epistemic offer prices a resolving look at I(E;Y) = H(p) - E_y[H(p|y)] from P(exists), the face's P(detect)
+# and ExistenceClutterProb (EG1, common/existence_belief/existence_information.h). No key: ExistenceVerifyGain,
+# ExistenceVerifySurprise and VerifySurpriseSmooth are retired and refused.
 
 # LiDAR carve geometry — NO CONFIG KEY: it is the model's own geometry, nothing to choose. The carve covers the
 # WHOLE SOLID BOX z∈[0,H] from each available ray-set (helios + the low bpearl, each with its own origin), because
@@ -479,8 +477,11 @@ BirthFusionRadiusM = 0.50   # K2b chair: the countable default (the bed widened 
 BirthMinSepM = 0.70   # K2b chair: the legacy chair tracker's value (chairs stand close round a table)
 BirthSelfBody = true # SELF-BODY: birth evidence × fraction of the mask's points OUTSIDE the robot's own body (the ZED's bottom
                      # rows see the robot's top plate; YOLOE called it "chair" 0.34 → bed_5, 2026-11-14). false only for A/B.
-MergeOverlap = 0.05       # physical exclusion: collapse two instances whose oriented footprints overlap by
-                          # ≥ this fraction of the smaller footprint (two chairs cannot share space). 0=off.
+MergeOverlap = 0.05       # merge sweep ON (> 0) / OFF (<= 0). RO5: the value is no longer a threshold: two instances merge when
+                          # ONE object is more probable than TWO on both beliefs + the latest look (rc::one_or_two).
+MergeSplitProb = 0.0178   # RO5 ⚑ FLAGGED: P(a detected chair yields TWO masks). Measured crudely, in-sample, on the store3/store2 chair
+                          # logs: 4 of 252 assigned masks were a track's second mask (Jeffreys); an upper bound on splits.
+MergeLogPriorTwo = 0.0    # RO5: log prior odds of TWO objects vs ONE in the merge (0 = no preference; the evidence decides)
 BirthWidthM = 0.483   # PR1c: = AI2PriorFootprintM (countable_manifest_drift_test)
 BirthDepthM = 0.483   # PR1c: = AI2PriorDepthM
 BirthHeightM = 0.80   # PR1c: the CLASS-MEAN birth height (PMB class box, exclusion band, published height_m, RT z) = manifest [prior.height] mean_m; was 0.905

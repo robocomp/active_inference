@@ -12,9 +12,11 @@
 
 #include <array>
 #include <cmath>
+#include <optional>
 
 #include "cabinet_belief.h"                          // AI2 belief: Σ + predicted_information for the NBV
 #include "../../common/nbv/viewpoint_score.h"        // rc::nbv — the shared DETECTION-WEIGHTED NBV core
+#include "../../common/existence_belief/existence_information.h"   // EG1: rc::exist::ExistenceLook
 
 // ─── Proposal ────────────────────────────────────────────────────────────────
 
@@ -41,6 +43,7 @@ struct EpistemicProposal
     float standoff_max_m = 0.0f;
     float framing_fill   = 0.0f;          // desired projected fill fraction
     std::array<float, 7> sigma_star{};    // [cx,cy,yaw,L,d,z0,z1] precision demand (m / rad)
+    float existence_nats = 0.0f;          // EG1: I(E;Y) at the chosen face — the existence part of epistemic_gain (≤ ln 2)
 
     bool is_finite() const
     {
@@ -82,7 +85,9 @@ public:
     ///                   nearest_reachable, measured FROM the robot, which snaps it to the floor at the object.
     ///                   Left empty, rc::nbv::is_reachable imposes no constraint (it refuses to guess).
                               const std::vector<rc::nbv::Obstacle>& obstacles = {},
-                              const std::vector<Eigen::Vector2f>& room_polygon = {}) const;
+                              const std::vector<Eigen::Vector2f>& room_polygon = {},
+                              // EG1: P(exists) + clutter rate ⇒ each face also offers I(E;Y) at its P(detect) (replaces the floor)
+                              const std::optional<rc::exist::ExistenceLook>& existence = std::nullopt) const;
 
     // The detector's operating envelope. The stand-off is the argmax of THIS, so the viewpoint we ask for is
     // the one where the detector is most likely to fire — the same model the removal channel weights absence by.

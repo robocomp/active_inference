@@ -154,7 +154,10 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
                                            // BB2: the binary gate's switch is refused (its inverse is Model.BB2ContinuousUpdate).
                                            // Round 4: every other BASE ego-motion key (the gate's four, MotionCm*, AI2AngLeverM)
                                            // is back in the class configs at its BASE value — the default update path is BASE's.
-                                           "Model.AI2MotionConfirmOnly"};
+                                           "Model.AI2MotionConfirmOnly",
+                                           // EG1: the constant verification floor and its pixel-count trigger (refused); a look's
+                                           // existence value is I(E;Y) from P(exists) and the face's P(detect)
+                                           "Model.ExistenceVerifyGain", "Model.ExistenceVerifySurprise"};
     // PR1c (2026-12-06): the toilet's size priors were DELIBERATELY replaced by the manufacturer spec sheets
     // (docs/superpowers/results/2026-12-05-manufacturer-sizes.md); these are the only values allowed to differ from the migration base,
     // each pinned to its sourced value. The depth std is a key the old config did not carry.

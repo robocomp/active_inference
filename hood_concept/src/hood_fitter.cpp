@@ -1115,7 +1115,7 @@ void HoodFitter::log_ai2_csv(const HoodInstance& inst, int npts, float R, bool g
                  << "dyaw_points,dyaw_moment,dyaw_flip,obliquity_cos,completeness,moment_aniso,moment_r_yaw,"
                  << "mom_major,mom_minor,mom_phi,mom_pts,"   // RAW footprint statistic (basin diagnosis)   // rogue-mask diag
                  << "ex_L,ex_p,ex_locc,ex_lfree,ex_lfree_eff,ex_ln,ex_socc,ex_sfree,ex_sfree_eff,ex_sndet,ex_streak,"
-                 << "ex_pdetect,ex_central,ex_verify,ex_wantsverify,"
+                 << "ex_pdetect,ex_central,nbv_exist_nats,nbv_exist_p,"   // EG1: replaced ex_verify,ex_wantsverify
                  << "omega_w,omega_yaw,tau_w,tau_yaw,"   // HISTORY: inferred log-volatility + retention (frames)   // existence-removal + verification-gate diag
                  // DETECTOR-ENVELOPE CALIBRATION. min_fill/max_fill/soft are an admitted PRIOR, never measured,
                  // and every stand-off in the fleet now inherits them. These are the columns the offline fit
@@ -1177,7 +1177,7 @@ void HoodFitter::log_ai2_csv(const HoodInstance& inst, int npts, float R, bool g
              << inst.dbg_ex_sil_occ << ',' << inst.dbg_ex_sil_free << ',' << inst.dbg_ex_sil_free_eff << ',' << inst.dbg_ex_sil_ndet << ','
              << inst.existence_debounce.streak << ','
              << inst.dbg_ex_pdetect << ',' << inst.dbg_ex_central << ','
-             << inst.verify_surprise << ',' << (inst.wants_verification ? 1 : 0) << ','
+             << inst.dbg_nbv_exist_nats << ',' << inst.dbg_nbv_exist_p << ','
              << inst.ai2_belief.log_volatility()(3) << ',' << inst.ai2_belief.log_volatility()(5) << ','
              << inst.ai2_belief.retention_frames()(3) << ',' << inst.ai2_belief.retention_frames()(5) << ','   // existence-removal + verification-gate diag
              << inst.roi_fill << ',' << inst.roi_fill_h << ',' << inst.roi_fill_v << ','

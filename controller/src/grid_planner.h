@@ -140,9 +140,15 @@ public:
     // because this class had no way to accept cells.
     // ★The robot's shape is applied ONCE, here, at query time — which is what makes double inflation
     // impossible to reintroduce by accident.
+    // ── OX1 (2026-12-09): `objects` — modelled objects WEIGHTED BY THEIR EXISTENCE BELIEF (rc::ObjectObstacle,
+    // standpoint_oracle.h; docs/superpowers/specs/2026-12-09-ox1-existence-weighted-obstacles.md). A certain or unstated one is
+    // the hard polygon it always was (bit-identical occupancy); any other is a soft toll of −log(1 − p) charged ONCE per object
+    // the body covers, through the same soft layer as residual's cells (residual_risk_weight, state_risk, fit_nats_*,
+    // body_risk_at), plus its live hits hard for this cycle. Never part of world_hash() except through those live hits.
     void set_world(const std::vector<Eigen::Vector2f>& room_polygon,
                    const std::vector<std::vector<Eigen::Vector2f>>& obstacles,
-                   const OccupiedCells& cells = OccupiedCells{});
+                   const OccupiedCells& cells = OccupiedCells{},
+                   std::span<const ObjectObstacle> objects = {});
 
     // ── PASSAGES (2026-10-11, door crossing) ──────────────────────────────────────────────────────────
     // Regions OUTSIDE the room polygon that are free all the same: the corridor through a doorway the robot has
@@ -405,10 +411,12 @@ private:
     std::vector<std::uint8_t> live_only_;   // Task 3c: cells occ_ marks ONLY because of a live-hard residual cell (or empty)
     bool cell_free_persistent(int ix, int iy, int h) const;
     // K3: the shared oracle's view of this planner's raster (no copy): the fit kernel runs on it.
-    rc::standpoint::RasterView raster_view() const { return {xmin_, ymin_, cell_, w_, h_, occ_, live_only_, risk_}; }
+    rc::standpoint::RasterView raster_view() const { return {xmin_, ymin_, cell_, w_, h_, occ_, live_only_, risk_, obj_nats_, obj_mask_}; }
     // Soft residual risk per planner cell, nats (0 = none). Empty when nothing soft was supplied, which
     // is how plan() skips the footprint sum entirely in the common case.
     std::vector<float> risk_;
+    std::vector<float>         obj_nats_;   // OX1: per soft object −log(1 − p) (rc::standpoint::Raster::obj_nats)
+    std::vector<std::uint64_t> obj_mask_;   // OX1: their footprint bit planes
     int   residual_soft_in_ = 0, residual_hard_in_ = 0;
     float last_route_risk_nats_ = 0.f;
     float last_route_cost_m_ = 0.f;

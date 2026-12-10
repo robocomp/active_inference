@@ -111,7 +111,8 @@ bool GridPlanner::inside_room_or_passage(const std::vector<Eigen::Vector2f>& roo
 
 void GridPlanner::set_world(const std::vector<Eigen::Vector2f>& room_polygon,
                             const std::vector<std::vector<Eigen::Vector2f>>& obstacles,
-                            const OccupiedCells& cells)
+                            const OccupiedCells& cells,
+                            std::span<const ObjectObstacle> objects)
 {
     cell_ = std::max(0.02f, params.cell_size_m);
     // ── SKIP THE RASTERISATION WHEN NOTHING IT READS HAS CHANGED ─────────────────────────────────
@@ -133,12 +134,16 @@ void GridPlanner::set_world(const std::vector<Eigen::Vector2f>& room_polygon,
         mixf(cells.cell_size_m); mixpoly(cells.centres);
         mix(static_cast<std::uint32_t>(cells.risk_nats.size())); for (const float r : cells.risk_nats) mixf(r);
         mix(static_cast<std::uint32_t>(cells.live_hard.size())); for (const auto v : cells.live_hard) mix(v);
+        mix(static_cast<std::uint32_t>(objects.size()));
+        for (const auto& o : objects) { mixpoly(o.polygon); mixf(o.risk_nats); mixpoly(o.live_hits); }
         if (k == world_key_ and w_ > 0 and room_polygon.size() >= 3) return;
         world_key_ = k;
     }
     dist_valid_ = false;          // the world changed; any cached distance field describes the old one
     free_memo_.clear();           // ...and so does every cached cell_free answer
     risk_.clear();
+    obj_nats_.clear();
+    obj_mask_.clear();
     residual_soft_in_ = residual_hard_in_ = 0;
     live_only_.clear();
     if (room_polygon.size() < 3) { w_ = h_ = 0; occ_.clear(); occ_nocells_.clear(); src_squares_.clear(); dist_.clear(); return; }
@@ -161,12 +166,14 @@ void GridPlanner::set_world(const std::vector<Eigen::Vector2f>& room_polygon,
     //  · occ_nocells_ = everything but the residual stamp, and src_squares_ the hard cells' true squares, for the sweep.
     const float pad = footprint.circumscribed_radius() + params.safety_margin_m + cell_;
     {
-        rc::standpoint::Raster r = rc::standpoint::rasterise(room_polygon, passages_, obstacles, cells, cell_, pad);
+        rc::standpoint::Raster r = rc::standpoint::rasterise(room_polygon, passages_, obstacles, cells, cell_, pad, objects);
         xmin_ = r.xmin; ymin_ = r.ymin; w_ = r.w; h_ = r.h;
         occ_ = std::move(r.occ);
         occ_nocells_ = std::move(r.occ_nocells);
         live_only_ = std::move(r.live_only);
         risk_ = std::move(r.risk);
+        obj_nats_ = std::move(r.obj_nats);
+        obj_mask_ = std::move(r.obj_mask);
         src_squares_ = std::move(r.src_squares);
         residual_soft_in_ = r.soft_in;
         residual_hard_in_ = r.hard_in;
@@ -296,7 +303,7 @@ void GridPlanner::write_grid(std::ostream& os) const
 
 bool GridPlanner::read_grid(std::istream& is)
 {
-    w_ = h_ = 0; occ_.clear(); occ_nocells_.clear(); src_squares_.clear(); live_only_.clear(); dist_.clear(); dist_valid_ = false; risk_.clear(); world_key_ = 0; free_memo_.clear();
+    w_ = h_ = 0; occ_.clear(); occ_nocells_.clear(); src_squares_.clear(); live_only_.clear(); dist_.clear(); dist_valid_ = false; risk_.clear(); obj_nats_.clear(); obj_mask_.clear(); world_key_ = 0; free_memo_.clear();
     std::string tok;
     while (is >> tok and tok != "grid") is.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
     if (tok != "grid") return false;

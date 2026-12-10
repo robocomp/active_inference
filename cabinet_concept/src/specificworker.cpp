@@ -743,7 +743,9 @@ void SpecificWorker::step_epistemic(rc::CabinetInstance& inst, DSR::Node& node)
             epistemic_planner_.compute(inst.ai2_belief, cfg_.ai2_range_noise_lat_per_m, cfg_.ai2_sigma_base_m,
                                        rc::nbv::sensor_from_graph(*G, inner_eigen_.get()), cfg_.verbose_log,
                                        rc::nbv::collect_graph_obstacles(*G, inner_eigen_.get(), inst.node_id),
-                                       fitter_->room_polygon());
+                                       fitter_->room_polygon(),
+                                       // EG1: P(exists) and the clutter rate — what one look is worth to existence
+                                       rc::exist::ExistenceLook{inst.existence.p_exists(), cfg_.existence_clutter_prob});
         // Degenerate (non-finite) fit — retry next cycle.
         if (not prop.valid or not prop.is_finite())
             return std::nullopt;
@@ -755,14 +757,14 @@ void SpecificWorker::step_epistemic(rc::CabinetInstance& inst, DSR::Node& node)
         scene_graph_->write_epistemic_proposal(node, published);
         inst.dbg_nbv_gain_raw = raw_gain;                     // what the belief asked for
         inst.dbg_nbv_gain_pub = published.epistemic_gain;     // what the controller will see
+        inst.dbg_nbv_exist_nats = published.existence_nats;
+        inst.dbg_nbv_exist_p    = inst.existence.p_exists();
     };
 
     hooks.on_affordance_created = [this] { trigger_graph_layout_twopi(); };
 
-    rc::epistemic::step(inst, *G,
-                        {.cooldown_cycles   = cfg_.epistemic_cooldown_cycles,
-                         .verify_gain_floor = inst.wants_verification ? cfg_.existence_verify_gain : 0.0f},
-                        hooks);
+    // EG1: no verification floor — a verifying look is worth its I(E;Y), already in the proposal's gain.
+    rc::epistemic::step(inst, *G, {.cooldown_cycles = cfg_.epistemic_cooldown_cycles}, hooks);
 }
 
 // ─── DSR helpers ─────────────────────────────────────────────────────────────────────────────────

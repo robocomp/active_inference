@@ -5,7 +5,7 @@
 // (CycleEv) filled as it goes. The agent, the replay (countable_tracker_replay.h) and the test (tracker_replay_test.cpp) all call
 // it; what differs between them is only what the HOOKS do:
 //   h.snapshot()                → std::vector<InstIn>     the instances before the merge, in the caller's map order
-//   h.merge(last_dets_xy)       → vector<pair<keep,drop>> the merge sweep (merge_sweep below) and its retirements
+//   h.merge(last_dets_xy, area) → vector<pair<keep,drop>> the merge sweep (merge_sweep below) and its retirements
 //   h.tracks()                  → std::vector<TrackView>  the instances after the merge (track_view below)
 //   h.on_hold(bool)             →                         a WAIT episode began / ended (a log)
 //   h.on_tracked(in, dets, res, tracks)                   logs, counters, and routing each assigned slice to its instance
@@ -67,21 +67,50 @@ template <class Inst> rc::TrackView track_view(std::uint64_t id, const Inst& ins
     return t;
 }
 
-// The merge sweep (common/track): two instances whose footprints overlap beyond Tracker.MergeOverlap are one object; WF1: keep
+// An instance as the merge sees it: the belief's (cx, cy) covariance WITHOUT the localisation chain's share (a pose error both tracks
+// share cancels in their difference; the share is 0 on the persistent path anyway), and its yaw belief (mean, variance). One not yet
+// fitted knows its place only from its birth detection, i.e. to the detection noise R, and nothing of its yaw.
+template <class Inst> rc::MergeTrack merge_track(const Inst& in, const CoreParams& p)
+{
+    rc::MergeTrack t;
+    const auto& s = in.model.state();
+    t.mu = {s.cx, s.cy};
+    t.yaw = s.yaw;
+    t.w = s.w;
+    t.h = s.h;
+    if (in.ai2_initialized)
+    {
+        const auto& S = in.ai2_belief.covariance();   // Σ over [cx, cy, H, w, h, yaw]
+        t.P = Eigen::Matrix2f::Zero();
+        t.P(0, 0) = S(0, 0);
+        t.P(1, 1) = S(1, 1);
+        t.w_var = S(3, 3);
+        t.h_var = S(4, 4);
+        t.yaw_var = S(5, 5);
+    }
+    else
+    {   // a seed: its size is the class's as far as anything is known (the prior's spread), its yaw unknown
+        t.P = Eigen::Matrix2f::Identity() * (p.detection_noise_m * p.detection_noise_m);
+        t.w_var = p.plaus.prior_footprint_std * p.plaus.prior_footprint_std;
+        t.h_var = p.plaus.depth_std() * p.plaus.depth_std();
+        t.yaw_var = std::numeric_limits<float>::infinity();
+    }
+    return t;
+}
+
+// The merge sweep (common/track): two instances are merged when ONE object is more probable than TWO (merge_decide, RO5); WF1: keep
 // the one the latest look is more probable under (countable_merge_explain.h), matched frames only break a tie. retire(keep, drop,
-// ratio) does what retiring means to the caller (it must remove `drop` from `insts`). Returns the (keep, drop) pairs in order.
+// P(one)) does what retiring means to the caller (it must remove `drop` from `insts`). Returns the (keep, drop) pairs in order.
 template <class Insts, class Retire>
 std::vector<std::pair<std::uint64_t, std::uint64_t>> merge_sweep(Insts& insts, const std::vector<Eigen::Vector2f>& last_dets_xy,
-                                                                  const CoreParams& p, Retire&& retire)
+                                                                  float room_area_m2, const CoreParams& p, Retire&& retire)
 {
     std::vector<std::pair<std::uint64_t, std::uint64_t>> out;
     if (p.merge_overlap <= 0.0f) return out;
     rc::track::merge_overlapping_sweep(insts,
         [&](const auto& a, const auto& b) -> std::optional<float>
         {
-            const auto& sa = a.model.state();
-            const auto& sb = b.model.state();
-            return merge_decide({sa.cx, sa.cy, sa.w, sa.h, sa.yaw}, {sb.cx, sb.cy, sb.w, sb.h, sb.yaw}, p.merge_overlap);
+            return merge_decide(merge_track(a, p), merge_track(b, p), last_dets_xy, room_area_m2, p);
         },
         [&](const auto& in)
         {
@@ -98,6 +127,14 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> merge_sweep(Insts& insts, c
     return out;
 }
 
+// The room area the merge weighs "two objects" with (each uniform over the room): the outline's, else recall's default (the same
+// fallback decide_births uses for the recall prior).
+inline float merge_room_area(const CycleIn& in)
+{
+    const float a = in.has_polygon ? rc::polygon_area(in.polygon) : 0.f;
+    return a > 0.f ? a : rc::recall::Params{}.room_area_m2;
+}
+
 // One tracker cycle (see the header). `scene` is the scene-time mapping the looks are weighed with; it is snapshotted into the
 // record at the tracker update (review M8).
 template <class Hooks>
@@ -105,7 +142,7 @@ CycleEv run_cycle(CycleState& st, CycleIn in, const CoreParams& p, const rc::cap
 {
     CycleEv ev;
     ev.insts = h.snapshot();
-    for (const auto& [k, d] : h.merge(st.last_dets_xy)) { ev.out.merge_keep.push_back(k); ev.out.merge_drop.push_back(d); }
+    for (const auto& [k, d] : h.merge(st.last_dets_xy, merge_room_area(in))) { ev.out.merge_keep.push_back(k); ev.out.merge_drop.push_back(d); }
     const std::vector<rc::TrackView> tracks = h.tracks();
     st.tracker.set_params(tracker_params(p, &scene));
     const std::vector<rc::DetectionView> dets = build_detections(in, p, quiet);

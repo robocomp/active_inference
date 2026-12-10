@@ -310,6 +310,7 @@ void ControllerObstacleTracker::prune_expired_temporary_obstacles(std::uint64_t 
 ControllerPolygons ControllerObstacleTracker::read_obstacle_polygons(std::uint64_t timestamp_ms)
 {
     ControllerPolygons obstacles;
+    soft_objects_.clear();
     known_graph_obstacles_.clear();
     display_obstacle_polygons_.clear();
     object_label_counts_.clear();   // per-type object tags (t_1/c_1/b_1) restart each rebuild
@@ -684,7 +685,18 @@ ControllerPolygons ControllerObstacleTracker::read_obstacle_polygons(std::uint64
             // fit is still settling, and under-drawing a footprint is the failure that matters.
             .round_radius_m = round_footprint ? 0.5f * std::max(state.width_m, state.depth_m) : 0.f,
             .sigma_pos_m = sigma_pos});
-        obstacles.push_back(std::move(polygon));
+        // ── OX1: THE OBJECT ENTERS AS WHAT ITS PRODUCER BELIEVES ABOUT IT ───────────────────────────────────────────
+        // P(cell blocked) = P(exists)·P(cell ⊂ footprint | exists): a certain object (p = 1) and one whose producer states
+        // no belief (no obj_exist_prob: cabinet_concept, the legacy table, a foreign "obstacle" node) stay the hard polygon
+        // they always were — the second by residual_risk.h's no-belief rule, not by an assumed p. Any other p prices the
+        // footprint at −log(1 − p) in the planner's soft layer instead (rc::object_existence_nats; the session adds the
+        // live hits). No cut on p anywhere: the price is continuous in p and infinite only at p = 1.
+        // (live 12-09: bed_30 at P 0.02, a hard 1.75 x 2.10 m box, held the robot "no route" for over two minutes.)
+        const float exist_nats = rc::object_existence_nats(graph_->get_attrib_by_name<obj_exist_prob_att>(node));
+        if (std::isfinite(exist_nats))
+            soft_objects_.push_back(rc::ObjectObstacle{.polygon = std::move(polygon), .risk_nats = exist_nats, .live_hits = {}});
+        else
+            obstacles.push_back(std::move(polygon));
     }
 
     if (!adopted_temporary_obstacles.empty())

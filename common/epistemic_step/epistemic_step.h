@@ -5,7 +5,7 @@
  *
  * WHAT WAS DUPLICATED. Seven copies of the same lifecycle around one per-object call: decrement the
  * cooldown, notice that the controller has completed the affordance and start a hold, ask the planner for a
- * proposal, suppress or floor its gain, publish it, and remember that a proposal is pending. The planner call
+ * proposal, suppress its gain during the hold, publish it, and remember that a proposal is pending. The planner call
  * in the middle is genuinely per-object — every agent has its own `EpistemicPlanner` and its own
  * `EpistemicProposal` — but nothing around it was.
  *
@@ -29,7 +29,7 @@
  *
  * ★★TWO GAINS, TWO COLUMNS — `record` receives BOTH, and both are logged. There USED to be one
  * `dbg_nbv_gain` per agent, and it meant different things: hood/refrigerator/table mirrored it BEFORE the
- * cooldown suppression and the verification floor (the RAW planner ΔH), bottle/cabinet/chair AFTER (the
+ * cooldown suppression (the RAW planner ΔH), bottle/cabinet/chair AFTER (the
  * PUBLISHED value). The same `nbv_gain` column in ai2_log therefore answered two different questions
  * depending on which agent's log you opened, and during a cooldown hold the two differ by the whole gain.
  * Neither reading was wrong — they answer different questions, which is exactly why collapsing them into one
@@ -37,6 +37,12 @@
  * (how uncertain is the belief?) beside `nbv_gain_pub` (what did the controller actually rank on?).
  * ⚠The ambiguous `nbv_gain` column is GONE rather than kept as an alias — a name that meant two things must
  * not survive the fix, or the ambiguity outlives the explanation.
+ *
+ * ★EG1 (2026-12-09): THERE IS NO VERIFICATION FLOOR. `verify_gain_floor` used to put a constant (5 nats) under the gain while
+ * an object "wanted verification", and it was applied AFTER the cooldown suppression, so completing (or being refused) a look
+ * never lowered the offer, and every flagged object tied at 5 — selection degenerated to nearest-first (live, 12-09). What a
+ * verifying look is worth is now IN the proposal's gain: I(E;Y), the information one look at that face's P(detect) buys about
+ * existence (common/existence_belief/existence_information.h), so the hold below is never overridden.
  *
  * MAIN-THREAD ONLY: reads and writes the graph.
  */
@@ -68,12 +74,6 @@ struct StepInputs
     // factor. Agents whose epistemic_cooldown is an int pass nothing: 1 per call, as before.
     float tick_span = 1.0f;
 
-    // Verification pull, or 0 for none. An object whose predicted absence could NOT be resolved from recent
-    // views (far / peripheral / edge-on "I don't see it") must not be deleted — it should be LOOKED at. A
-    // floor under the gain sends the robot to get a verifying view. It OVERRIDES the cooldown on purpose: a
-    // "might be gone" alarm is not anti-chatter-suppressible. Agents with no verification channel pass 0.
-    float verify_gain_floor = 0.0f;
-
     // Orient rather than Servo. A BEARING-ONLY hypothesis has no depth, so the robot can only turn to face
     // it and let a real detection resolve it. Agents with no hypothesis state pass false.
     bool  orient_mode = false;
@@ -87,7 +87,7 @@ struct StepHooks
     std::function<std::optional<Proposal>()> compute;
 
     // Record the proposal: mirror it onto the instance for ai2_log, write it onto the object node.
-    // `published` carries the FINAL gain (after suppression and the verification floor); `raw_gain` is the
+    // `published` carries the FINAL gain (after suppression and p_stand); `raw_gain` is the
     // planner's gain before either. See the divergence note in the header for why both are handed over.
     std::function<void(const Proposal& published, float raw_gain)> record;
 
@@ -144,14 +144,12 @@ void step(Inst& inst, Graph& G, const StepInputs& in, const StepHooks<Proposal>&
     Proposal prop = *proposal;
     const float raw_gain = prop.epistemic_gain;
 
+    // The post-completion hold. Nothing after this line raises the gain again (EG1: the verification floor that did is gone).
     if (inst.epistemic_cooldown > 0)
         prop.epistemic_gain = 0.0f;
-    if (in.verify_gain_floor > 0.0f)
-        prop.epistemic_gain = std::max(prop.epistemic_gain, in.verify_gain_floor);
-    // G6: a standpoint the body cannot stand at is no offer, however much a verification floor wants the look. Applied AFTER the
-    // floor (a floor under a blocked standpoint would re-offer it at full value) and to the PUBLISHED gain: the best face is still
-    // published, at gain 0 — no offer value, not a skip. K3: p_stand is P(stand and turn) ∈ [0, 1] from the shared standpoint
-    // oracle, and this is the ONE place it multiplies the published gain (the planner's proposal gain does not carry it).
+    // G6: a standpoint the body cannot stand at is no offer. Applied to the PUBLISHED gain: the best face is still published, at
+    // gain 0 — no offer value, not a skip. K3: p_stand is P(stand and turn) ∈ [0, 1] from the shared standpoint oracle, and this is
+    // the ONE place it multiplies the published gain (the planner's proposal gain does not carry it).
     if constexpr (requires { prop.p_stand; })
         prop.epistemic_gain *= prop.p_stand;
 

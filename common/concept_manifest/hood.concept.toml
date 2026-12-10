@@ -88,7 +88,7 @@ why    = "★the value that WINS at runtime is HoodModel.AI2PriorHeightM in etc/
 kind = "wall_flush"
 from = "nominal"
 why  = "a hood is fixed to the wall behind the hob, so the same flush/parallel priors the fridge uses apply"
-flush_prior = 1.0                  # pi_flush: the class prior that a hood is mounted flush on a wall.
+flush_prior = 0.98                 # pi_flush: the class prior that a hood is mounted flush on a wall; the 2 % = island / ceiling-hung hoods and mislabelled detections (HB1: exactly 1 would make the cloud irrelevant to the birth).
                                    # ★Used when the DEPTH axis is unobserved (a front-only view), where the
                                    # back-face gap cannot discriminate flush from free-standing: the posterior
                                    # then falls back to this prior, and the wall — not a nominal depth guess —

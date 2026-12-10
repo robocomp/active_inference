@@ -141,19 +141,10 @@ int main()
             CHECK(std::abs(s0.cy - 0.5f * d) <= 4.f * std::numeric_limits<float>::epsilon() * std::max(1.f, d));
         }
     }
-    {   // XP1: π = 1 (the hood, the only class with WallFlushPrior 1) is birth_on_priors bit for bit — the free term has weight 0 —
-        // even 1.5 m off the wall; π = 0 (the refrigerator) is never wall-seeded, even at the wall
+    {   // XP1/HB1: the hood has NO π = 1 short-cut (it declares 0.98): 1.5 m off the wall (room span known) its cloud seed is kept
+        // (hood_wall_prior_birth_test covers it in full); π = 0 (the refrigerator) is never wall-seeded, even at the wall
         const rc::CountableConfig hc = load("hood_concept", "etc/countable.toml");
-        CHECK(not hc.placement_p_against_wall.has_value() and rc::placement_prior(hc) == 1.0f);
-        rc::CountableBeliefState a; a.cx = 0.f; a.cy = 1.5f; a.w = 0.5f; a.h = 0.4f; a.H = 0.55f; a.yaw = 0.f;
-        rc::CountableBeliefState b = a;
-        const auto pts = front_cloud(0.f, 1.5f, 0.5f, 0.4f, 0.55f);
-        const auto pa = rc::seed_birth(a, pts, 0.f, 1.f, hc, true, wall, "hood_seed");
-        const auto pb = rc::birth_on_priors(b, pts, 0.f, 1.f, hc, wall, "hood_priors");
-        CHECK(pa.has_value() and pb.has_value() and *pa == *pb);
-        CHECK(a.cx == b.cx and a.cy == b.cy and a.w == b.w and a.h == b.h and a.yaw == b.yaw);
-        std::printf("  hood (pi 1) 1.5 m off the wall: seed (%.3f, %.3f) = birth_on_priors (%.3f, %.3f), wall-placed %d\n", a.cx, a.cy,
-                    b.cx, b.cy, int(pa.has_value()));
+        CHECK(not hc.placement_p_against_wall.has_value() and rc::placement_prior(hc) < 1.0f);
         const rc::CountableConfig fc = load("refrigerator_concept", "etc/countable.toml");
         CHECK(rc::placement_prior(fc) == 0.0f);
         const float fd = fc.ai2_prior_depth_m > 0.f ? fc.ai2_prior_depth_m : fc.ai2_prior_footprint_m;

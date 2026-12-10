@@ -87,7 +87,7 @@ static Outcome run(int known_from, const std::vector<rc::RecallCand>& offers, in
         std::vector<std::uint64_t>& ids; std::vector<Eigen::Vector2f>& xy;
         const std::vector<rc::RecallCand>& offers; bool& known; std::uint64_t& next_id; Outcome& out; int& cycle;
         std::vector<trk::InstIn> snapshot() { return {}; }
-        std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>&) { return {}; }
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>&, float) { return {}; }
         std::vector<TrackView> tracks()
         {
             std::vector<TrackView> t;

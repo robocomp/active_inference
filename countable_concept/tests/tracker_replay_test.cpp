@@ -169,8 +169,8 @@ static std::string live_run(const fs::path& dir, int& births_out)
             for (const auto& [id, inst] : insts) v.push_back(trk::inst_in(id, inst));
             return v;
         }
-        std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last)
-        { return trk::merge_sweep(insts, last, P, [&](std::uint64_t, std::uint64_t drop, float) { insts.erase(drop); }); }
+        std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last, float area)
+        { return trk::merge_sweep(insts, last, area, P, [&](std::uint64_t, std::uint64_t drop, float) { insts.erase(drop); }); }
         std::vector<TrackView> tracks()
         {
             std::vector<TrackView> t;

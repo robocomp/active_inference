@@ -186,7 +186,6 @@ void RefrigeratorExistence::update_and_remove(RefrigeratorFitter& fitter, Concep
                 const float p_detect = rc::detect::p_detect(sil.fill, sil.in_fov_frac(), det_env_)
                                      * sil.central_frac();
                 cycle_p_detect = p_detect;
-                const float verify = raw_free * (1.0f - p_detect);        // un-confident absence → go-verify surprise
 
                 // ★p_detect scales the SATURATED delta, not the raw pixel COUNT — ported from door_concept,
                 // which documented this before I wrote the count-scaling form here. mask_evidence tanh-saturates
@@ -245,12 +244,8 @@ void RefrigeratorExistence::update_and_remove(RefrigeratorFitter& fitter, Concep
                 // count as independent. Inert while ExistenceFrameCorrelation is 0; wrong once it is measured.
                 inst.existence.integrate(ev_sil, p_confirm);
                 integrated = true;
-                // Route the un-resolvable absence into an epistemic VERIFY pull (decayed accumulator). When it
-                // builds up, the refrigerator is flagged for verification (the epistemic planner drives the robot to a
-                // good ZED viewpoint). Removal then only ever fires from a HIGH-p_detect view — verification-gated.
-                const float vss = cfg_.verify_surprise_smooth;
-                inst.verify_surprise = (1.0f - vss) * inst.verify_surprise + vss * verify;
-                inst.wants_verification = inst.verify_surprise > cfg_.existence_verify_surprise;
+                // (EG1: the go-VERIFY accumulator and its wants_verification flag are gone. Un-resolvable absence leaves
+                // P(exists) open, and the offer prices a resolving look at I(E;Y) — existence_information.h.)
             }
         }
 

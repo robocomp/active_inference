@@ -73,7 +73,8 @@ std::vector<Eigen::Vector3f> sample_face_surface(const RefrigeratorBeliefState& 
 EpistemicProposal EpistemicPlanner::compute(const RefrigeratorBelief& belief, float lat_rate, float sigma_base,
                                             const rc::nbv::Sensor& sensor_in,
                                             const std::vector<EpistemicPlanner::Obstacle>& obstacles,
-                                            const std::vector<Eigen::Vector2f>& room_polygon) const
+                                            const std::vector<Eigen::Vector2f>& room_polygon,
+                                            const std::optional<rc::exist::ExistenceLook>& existence) const
 {
     constexpr float kRobotRadiusM = 0.30f;   // Shadow's footprint radius — a physical dimension, not a knob
 
@@ -152,7 +153,8 @@ EpistemicProposal EpistemicPlanner::compute(const RefrigeratorBelief& belief, fl
     // The shared core (common/nbv/countable_planner.h): plan_faces, REFUSE on no usable face (the raw argmax would
     // stand in the wall and the controller would repair it to the floor at the object), scale the winner by the
     // useful fraction of its raw information (adequacy gap to Σ*), refuse a non-finite result.
-    const rc::nbv::CountableInputs in{sensor, kRobotRadiusM, obstacles, room_polygon};
+    rc::nbv::CountableInputs in{sensor, kRobotRadiusM, obstacles, room_polygon};
+    in.existence = existence;   // EG1: + I(E;Y) per face at its own P(detect), not bounded by the shape adequacy gap
     const auto useful = [&](float raw)
     { return rc::nbv::useful_fraction(kRefrigeratorDofs, [&](std::size_t j) { return S(j, j); }, raw); };
     const auto res = rc::nbv::plan_countable(target, in, raw_gain, useful);
@@ -220,6 +222,7 @@ EpistemicProposal EpistemicPlanner::compute(const RefrigeratorBelief& belief, fl
     proposal.chosen_standoff_m = plan.best_standoff_m;
     proposal.chosen_p_detect   = plan.face_p_detect[bi];
     proposal.sensor_vfov_rad   = sensor.vfov_rad;
+    proposal.existence_nats    = res.existence_nats;
     if (not proposal.is_finite())
         return {};
     return proposal;

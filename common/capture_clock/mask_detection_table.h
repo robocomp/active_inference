@@ -173,6 +173,39 @@ inline std::optional<DetectionTable> load_detection_table(const std::string& pat
 }
 
 
+// ── the GENERIC prior: a class nobody has measured (owner 12-09, prior-only operation) ─────────────────────────────────
+// A class with no rows in the table (a generated class: a plant) acts from its first sighting on the zero-information element of
+// the table's own representation, not on a pooled or fitted value. The table is Jeffreys counts: a P_D cell is (D + ½)/(E + 1), a
+// clutter rate (k + ½)/exposure. With NO data (D = E = k = 0) the cell is Beta(½, ½)'s mean, ½ (maximum entropy, the same ½ the
+// merge already takes for P_D), and the clutter row is the Jeffreys posterior of ONE unit of exposure, a frame, that saw no false
+// mask: Gamma(½, 1 frame), mean ½ per frame, coefficient of variation √2 (as wide as a one-frame measurement is). One visibility
+// cell (the whole FOV × the whole range): no structure is claimed. rho = 0 (independent), no confusions. As soon as the class has
+// rows the loader's measured table replaces it, whole.
+inline DetectionTable generic_detection_table()
+{
+    DetectionTable t;
+    t.fov_edges = {0.0f, 1.001f};
+    t.range_edges = {0.0f, 99.0f};
+    t.pd = {(0.0f + 0.5f) / (0.0f + 1.0f)};
+    t.clutter_rate = (0.0f + 0.5f) / 1.0f;
+    return t;
+}
+
+// The table the class runs on: its measured rows when the file has any, else (the file is readable but the class is absent from it)
+// the generic prior, flagged through *generic. An unreadable file stays an error (nullopt, *why): that is a deployment fault, not an
+// unmeasured class.
+inline std::optional<DetectionTable> detection_table_or_generic(const std::string& path, const std::string& cls, bool* generic = nullptr,
+                                                                std::string* why = nullptr)
+{
+    if (generic) *generic = false;
+    std::string w;
+    if (auto t = load_detection_table(path, cls, &w)) return t;
+    if (not std::ifstream(path)) { if (why) *why = w; return std::nullopt; }
+    if (generic) *generic = true;
+    return generic_detection_table();
+}
+
+
 
 // ── the within-cell ACF by scene time (kind acf) ────────────────────────────────────────────────────────────────────────
 // The class's measured bins (centre = the bin's midpoint, value, pairs), each shrunk toward the pooled bin by its sampling precision

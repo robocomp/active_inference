@@ -356,12 +356,10 @@ ExistenceAbsenceRangePower = 2.0  # decay exponent (2 ≈ angular area ∝ 1/ran
 
 # Verification-gated removal (active inference): a predicted-visible-but-absent observation is only evidence of
 # REMOVAL in proportion to P(detect | present, geometry) = range_conf × in_fov_frac × central_frac. The REMAINING
-# absence (from a far / peripheral / edge-on view that CAN'T resolve the refrigerator) is epistemic surprise, not removal:
-# it feeds a decayed go-VERIFY accumulator. Above ExistenceVerifySurprise the refrigerator is flagged wants_verification
-# and gets an epistemic pull (ExistenceVerifyGain nats) so the controller drives to a resolving ZED view — absence
-# never deletes a refrigerator the robot never properly looked at; it sends the robot to look (confirm-or-remove).
-ExistenceVerifySurprise = 20.0    # decayed un-resolvable-absence surprise above which a refrigerator wants verification
-ExistenceVerifyGain     = 5.0     # epistemic gain (nats) a wants_verification refrigerator gets (drives a resolving view)
+# absence (from a far / peripheral / edge-on view that CAN'T resolve the refrigerator) is no evidence either way: P(exists) stays
+# open, and the epistemic offer prices a resolving look at I(E;Y) = H(p) - E_y[H(p|y)] from P(exists), the face's P(detect)
+# and ExistenceClutterProb (EG1, common/existence_belief/existence_information.h). No key: ExistenceVerifyGain,
+# ExistenceVerifySurprise and VerifySurpriseSmooth are retired and refused.
 
 # LiDAR carve geometry — NO CONFIG KEY: it is the model's own geometry, nothing to choose. The carve covers the
 # WHOLE SOLID BOX z∈[0,H] from each available ray-set (helios + the low bpearl, each with its own origin), because
@@ -472,8 +470,8 @@ BirthFusionRadiusM = 0.50   # K1: legacy refrigerator_concept/etc/config.toml (l
 BirthMinSepM = 0.60   # K1: legacy refrigerator_concept/etc/config.toml (lifecycle/tracker, not class knowledge) — anti-duplicate birth separation (m)
 BirthSelfBody = true # SELF-BODY: birth evidence × fraction of the mask's points OUTSIDE the robot's own body (the ZED's bottom
                      # rows see the robot's top plate; YOLOE called it "refrigerator" 0.34 → bed_5, 2026-11-14). false only for A/B.
-MergeOverlap = 0.05       # physical exclusion: collapse two instances whose oriented footprints overlap by
-                          # ≥ this fraction of the smaller footprint (two refrigerators cannot share space). 0=off.
+MergeOverlap = 0.05       # merge sweep ON (> 0) / OFF (<= 0). RO5: the value is no longer a threshold: two instances merge when
+                          # ONE object is more probable than TWO on both beliefs + the latest look (rc::one_or_two).
 BirthWidthM = 1.0   # K1: legacy refrigerator_concept/etc/config.toml (lifecycle/tracker, not class knowledge) — birth geometry, the fit refines from here
 BirthDepthM = 0.6   # K1: legacy refrigerator_concept/etc/config.toml (lifecycle/tracker, not class knowledge)
 BirthHeightM = 0.75   # K1: legacy refrigerator_concept/etc/config.toml (lifecycle/tracker, not class knowledge) (also the LiDAR select band's top for a floor-anchored class)

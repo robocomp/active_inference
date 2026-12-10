@@ -71,7 +71,8 @@ EpistemicProposal EpistemicPlanner::compute(const CabinetBelief& belief, float l
                                             const rc::nbv::Sensor& sensor_in,
                                             bool verbose,
                                             const std::vector<rc::nbv::Obstacle>& obstacles,
-                                            const std::vector<Eigen::Vector2f>& room_polygon) const
+                                            const std::vector<Eigen::Vector2f>& room_polygon,
+                                            const std::optional<rc::exist::ExistenceLook>& existence) const
 {
     // The camera geometry arrives from the caller (read fresh from the graph each cycle); the
     // detector envelope is ours. Merging here keeps the two concerns in their right owners.
@@ -118,8 +119,11 @@ EpistemicProposal EpistemicPlanner::compute(const CabinetBelief& belief, float l
         return std::max(0.0f, 0.5f * std::log(std::max(1e-9f, det)));
     };
 
+    // EG1: each face also offers I(E;Y), the information one look at its P(detect) buys about existence (not weighted by
+    // P(detect) again — it already integrates over detect / no detect).
+    const auto existence_info = [&](int, float p_detect) { return existence ? existence->information(p_detect) : 0.0f; };
     const rc::nbv::Plan plan = rc::nbv::plan_faces(target, sensor, robot_radius_m_, obstacles, raw_gain_of,
-                                                   room_polygon);
+                                                   room_polygon, existence_info);
     if (not plan.valid)
         return {};
     // ★NO USABLE FACE ⇒ REFUSE, never publish the hint. plan.best_pos is then the raw argmax, which for a
@@ -136,7 +140,8 @@ EpistemicProposal EpistemicPlanner::compute(const CabinetBelief& belief, float l
         return {};
     }
     const int   best_idx  = plan.best_face;
-    const float best_raw  = plan.face_gains[best_idx];   // DETECTION-WEIGHTED — the honest expected value
+    const float best_raw  = plan.face_base_gains[best_idx];   // DETECTION-WEIGHTED — the honest expected value (shape only)
+    const float best_exist = existence ? existence->information(plan.face_p_detect[best_idx]) : 0.0f;   // EG1
     const auto& face_raw  = plan.face_gains;
     if (not std::isfinite(best_raw))
         return {};
@@ -147,7 +152,8 @@ EpistemicProposal EpistemicPlanner::compute(const CabinetBelief& belief, float l
     // The old `p_observable = 1.0` placeholder ("the standoff is a framed viewpoint by construction") is gone:
     // P(detect) is now REAL and already folded into best_raw by plan_faces, so a cabinet we cannot actually get
     // a mask of publishes a near-zero gain and stops bidding for travel.
-    const float best_gain = std::min(best_raw, adequacy_gap);
+    // EG1: + the existence term, which has no σ* (all of it is wanted) and runs out by itself as P(exists) settles.
+    const float best_gain = std::min(best_raw, adequacy_gap) + best_exist;
 
     // Verification readout (throttled): the chosen face should be perpendicular to Σ's dominant
     // uncertainty direction — e.g. dom-unc = h ⇒ a ±y face wins. Confirms the NBV attacks the worst DOF.
@@ -192,6 +198,7 @@ EpistemicProposal EpistemicPlanner::compute(const CabinetBelief& belief, float l
     // literal, so the servo spent its approach undoing the planner's choice of range.
     proposal.framing_fill   = plan.framing_fill;
     proposal.sigma_star     = sigma_star_array<7>(kCabinetDofs);   // the SAME demands the adequacy gap used
+    proposal.existence_nats = best_exist;
     if (!proposal.is_finite())
         return {};
     return proposal;

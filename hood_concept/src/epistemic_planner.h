@@ -52,6 +52,7 @@ struct EpistemicProposal
     // printing it. Not part of the affordance contract; nothing downstream reads these.
     float chosen_standoff_m = 0.0f;   // FACE-relative distance the proposal realises
     float chosen_p_detect   = 0.0f;   // P(detect) there — ~0 means we are proposing a blind spot
+    float existence_nats    = 0.0f;   // EG1: I(E;Y) at the chosen face — the existence part of epistemic_gain (≤ ln 2)
     float sensor_vfov_rad   = 0.0f;   // the vertical FoV actually used (0 ⇒ no proposal was made)
 
     bool is_finite() const
@@ -104,7 +105,9 @@ public:
     EpistemicProposal compute(const HoodBelief& belief, float lat_rate, float sigma_base,
                               const rc::nbv::Sensor& sensor = {},
                               const std::vector<Obstacle>& obstacles = {},
-                              const std::vector<Eigen::Vector2f>& room_polygon = {}) const;
+                              const std::vector<Eigen::Vector2f>& room_polygon = {},
+                              // EG1: P(exists) + clutter rate ⇒ each face also offers I(E;Y) at its P(detect) (replaces the floor)
+                              const std::optional<rc::exist::ExistenceLook>& existence = std::nullopt) const;
 
     // The detector's operating envelope. The stand-off is the argmax of THIS, so the viewpoint we ask for is
     // the one where the detector is most likely to fire — the same model the removal channel weights absence by.

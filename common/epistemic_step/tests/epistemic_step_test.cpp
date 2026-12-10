@@ -1,5 +1,6 @@
-// epistemic_step_test.cpp — G6 through rc::epistemic::step: a blocked standpoint (p_stand = 0) is published at gain 0 even under a
-// verification floor, an unblocked one is published at the floored gain, and a proposal with no p_stand is untouched.
+// epistemic_step_test.cpp — G6 through rc::epistemic::step: a blocked standpoint (p_stand = 0) is published at gain 0, a free one at the
+// planner's gain, and a proposal with no p_stand is untouched. EG1: there is no verification floor; a completed look's hold publishes
+// 0 and nothing raises it again.
 // The step is a template over the instance and the graph, so a stand-in instance with a recording affordance and a stand-in graph run
 // the REAL step(); the affordance node id stays 0, so the graph is never asked anything.
 #include <cstdio>
@@ -44,11 +45,11 @@ int calls_to_expire(I& inst, float cooldown, float span)
     return n;
 }
 template <class P>
-float run(float gain, float floor_gain, float p, FakeInst& inst)
+float run(float gain, float p, FakeInst& inst)
 {
     P prop; prop.epistemic_gain = gain;
     if constexpr (requires { prop.p_stand; }) prop.p_stand = p;
-    rc::epistemic::StepInputs in; in.verify_gain_floor = floor_gain;
+    rc::epistemic::StepInputs in;
     rc::epistemic::StepHooks<P> hooks; hooks.compute = [&]() -> std::optional<P> { return prop; };
     FakeGraph graph;
     rc::epistemic::step(inst, graph, in, hooks);
@@ -59,15 +60,17 @@ float run(float gain, float floor_gain, float p, FakeInst& inst)
 int main()
 {
     std::printf("epistemic_step_test\n");
-    { FakeInst i; CHECK(run<ProposalWith>(0.0f, 5.0f, 0.0f, i) == 0.0f and i.affordance.updates == 1,
-                        "blocked standpoint under verify floor 5: published at gain 0 (not skipped)"); }
-    { FakeInst i; CHECK(run<ProposalWith>(0.3f, 5.0f, 0.0f, i) == 0.0f, "blocked, raw gain 0.3, floor 5: still 0"); }
-    { FakeInst i; CHECK(run<ProposalWith>(0.3f, 5.0f, 1.0f, i) == 5.0f, "free standpoint: the floor applies, published 5"); }
-    { FakeInst i; CHECK(run<ProposalWith>(0.3f, 0.0f, 1.0f, i) == 0.3f, "free, no floor: the planner's gain"); }
-    { FakeInst i; CHECK(run<ProposalWithout>(0.3f, 5.0f, 1.0f, i) == 5.0f, "a proposal without p_stand is untouched"); }
-    // K3: p_stand is a probability; it scales the published gain once, floored or not
-    { FakeInst i; CHECK(run<ProposalWith>(0.3f, 5.0f, 0.25f, i) == 1.25f, "K3: P(stand) 0.25 under a floor of 5: published 1.25"); }
-    { FakeInst i; CHECK(run<ProposalWith>(0.8f, 0.0f, 0.25f, i) == 0.2f, "K3: P(stand) 0.25, no floor: published 0.8 x 0.25 once"); }
+    { FakeInst i; CHECK(run<ProposalWith>(0.0f, 0.0f, i) == 0.0f and i.affordance.updates == 1,
+                        "blocked standpoint: published at gain 0 (not skipped)"); }
+    { FakeInst i; CHECK(run<ProposalWith>(0.3f, 0.0f, i) == 0.0f, "blocked, raw gain 0.3: 0"); }
+    { FakeInst i; CHECK(run<ProposalWith>(0.3f, 1.0f, i) == 0.3f, "free standpoint: the planner's gain"); }
+    { FakeInst i; CHECK(run<ProposalWithout>(0.3f, 1.0f, i) == 0.3f, "a proposal without p_stand is untouched"); }
+    // K3: p_stand is a probability; it scales the published gain once
+    { FakeInst i; CHECK(run<ProposalWith>(0.8f, 0.25f, i) == 0.2f, "K3: P(stand) 0.25: published 0.8 x 0.25 once"); }
+    // EG1: the post-completion hold publishes 0, whatever the planner offers (the existence term included) — nothing restores it
+    { FakeInst i; i.epistemic_cooldown = 5; CHECK(run<ProposalWith>(0.69f, 1.0f, i) == 0.0f, "EG1: in the hold, a 0.69-nat offer publishes 0"); }
+    { FakeInst i; i.epistemic_cooldown = 1;
+      CHECK(run<ProposalWith>(0.69f, 1.0f, i) == 0.69f, "EG1: the hold's last tick has run out: the offer is back at the planner's gain"); }
     // ET1: a float cooldown counts down by tick_span (time in nominal periods); an int one by 1 per call, as before
     { FakeInstF f; CHECK(calls_to_expire(f, 200.0f, 2.0f) == 100, "ET1: 200 nominal periods at 5 Hz (span 2): 100 calls"); }
     { FakeInstF f; CHECK(calls_to_expire(f, 200.0f, 0.5f) == 400, "ET1: 200 nominal periods at 20 Hz (span 0.5): 400 calls"); }

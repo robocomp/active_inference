@@ -188,8 +188,8 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             const CycleEv& rec;
             const CoreParams& p;
             std::vector<InstIn> snapshot() { return rec.insts; }
-            std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last)
-            { return merge_sweep(insts, last, p, [&](std::uint64_t, std::uint64_t drop, float) { insts.erase(drop); }); }
+            std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last, float area)
+            { return merge_sweep(insts, last, area, p, [&](std::uint64_t, std::uint64_t drop, float) { insts.erase(drop); }); }
             std::vector<rc::TrackView> tracks()
             {
                 std::vector<rc::TrackView> t;

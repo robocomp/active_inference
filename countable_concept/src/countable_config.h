@@ -432,12 +432,8 @@ struct CountableConfig
     // This is P(detect|present) falling with range, the codebase's "range→precision, not a gate" pattern.
     float existence_absence_range_ref_m = 2.5f;   // range (m) below which absence is trusted at full weight
     float existence_absence_range_power = 2.0f;   // decay exponent (2 ≈ angular-area ∝ 1/range²); 0 disables
-    float existence_verify_surprise     = 20.0f;  // decayed go-verify surprise (un-resolvable absence) above which
-                                                  // a bed is flagged wants_verification (epistemic pull, not removal)
-    float verify_surprise_smooth        = 0.10f;  // EMA weight of the go-verify surprise accumulator (new sample
-                                                  // weight; 1−this holds the old). Parity with fe_surprise_smooth.
-    float existence_verify_gain         = 5.0f;   // epistemic gain (nats) a wants_verification bed gets, so the
-                                                  // controller drives to a resolving ZED view (confirm-or-remove)
+    // (EG1: existence_verify_surprise / verify_surprise_smooth / existence_verify_gain are RETIRED — the verify pull is the
+    // offer's I(E;Y) from P(exists) and the face's P(detect); their keys are refused, countable_sections.h kRetiredKeys.)
     // LiDAR carve: the WHOLE solid box z∈[0,H] from each available ray-set (helios + bpearl), OCCUPANCY only.
     // Free-space is model-consistent for a solid bed (unlike the thin-plate tabletop this was cloned from),
     // but removal deliberately stays the camera silhouette's job — it HOLDs out-of-FoV, so an unseen bed is
@@ -529,6 +525,9 @@ struct CountableConfig
     // Physical exclusion: collapse two instances whose oriented footprints overlap by ≥ this fraction of
     // the SMALLER footprint (two beds cannot share space). 0 disables the merge.
     float tracker_merge_overlap = 0.05f;
+    float tracker_merge_split_prob = 0.0178f;   // RO5 r2: Tracker.MergeSplitProb (⚑ flagged, see countable_merge_explain.h)
+    float tracker_merge_log_prior_two = 0.0f;   // RO5 r2: Tracker.MergeLogPriorTwo
+    float merge_clutter_rate = 0.0f;            // RO5 r1: the class's measured λ_fa (loaded and checked at config load)
     // Default geometry for a bed BORN from a mask, used only when no birth burst is available
     // (see birth_frag_* below); the belief refines from here.
     float tracker_birth_width_m  = 1.0f;

@@ -21,6 +21,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <optional>
 #include <span>
 
 #include <Eigen/Core>
@@ -29,6 +30,7 @@
 #include "viewpoint_score.h"
 #include "../standpoint/standpoint_oracle.h"   // G6: the shared standpoint oracle (K3)
 #include "../ai_belief/dof_spec.h"
+#include "../existence_belief/existence_information.h"   // EG1: rc::exist::ExistenceLook — what one look is worth to existence
 
 namespace rc::nbv
 {
@@ -59,7 +61,50 @@ struct CountableInputs
     // (common/standpoint/standpoint_oracle.h — the controller's own occupancy model and fit). Absent ⇒ no scaling. A countable
     // offer ends in a turn in place (every non-Reach contract), so it is judged through all headings.
     const rc::standpoint::Oracle*     stand = nullptr;
+    // EG1: the object's existence belief and the model's clutter rate. Present ⇒ each face's offer carries I(E;Y) at its own
+    // P(detect) on top of its detection-weighted belief gain (existence_information.h). Absent ⇒ shape only (unchanged).
+    std::optional<rc::exist::ExistenceLook> existence;
 };
+
+// ★EG1: an offer split into the part a BELIEF update moves and the part an EXISTENCE update moves. The belief part is what costs
+// (the engine's predicted gain per face, cached per update serial); the existence part is I(E;Y) at each face's P(detect), a
+// closed form. Keeping the parts lets a cached plan be re-priced on the CURRENT P(exists) every tick (refresh_existence), so a
+// look that just settled existence lowers the offer at once, not at the next belief update.
+struct OfferParts
+{
+    std::array<float, 4> face_base{};                    // plan.face_base_gains: P(detect)·raw(·p_stand when ranked by it), 0 unusable
+    std::array<float, 4> face_p_detect{};                // plan.face_p_detect
+    std::array<float, 4> face_weight{1.0f, 1.0f, 1.0f, 1.0f};   // what the face's existence term is weighted by in face_gains:
+                                                         // its p_stand, as its belief gain is (1 when re-planned on unscaled gains)
+    std::array<bool,  4> face_usable{};                  // not inside an obstacle and reachable (face_gains 0 otherwise)
+    int   best       = 0;                                // the proposed face
+    float best_shape = 0.0f;                             // its P(detect)·raw·useful — the belief part of the published gain
+};
+struct OfferGains
+{
+    std::array<float, 4> face_gains{};   // per face: belief part + existence part (the controller ranks faces on these)
+    float gain           = 0.0f;         // the proposal's gain: best_shape + existence part at the best face (step applies p_stand)
+    float existence_nats = 0.0f;         // I(E;Y) at the best face, for the log
+};
+// THE one place the existence term enters an offer.
+inline OfferGains offer_gains(const OfferParts& o, const std::optional<rc::exist::ExistenceLook>& e)
+{
+    OfferGains g;
+    for (std::size_t i = 0; i < 4; ++i)
+        g.face_gains[i] = o.face_usable[i] ? o.face_base[i] + (e ? e->information(o.face_p_detect[i]) * o.face_weight[i] : 0.0f) : 0.0f;
+    g.existence_nats = e ? e->information(o.face_p_detect[static_cast<std::size_t>(o.best)]) : 0.0f;
+    g.gain = o.best_shape + g.existence_nats;
+    return g;
+}
+// Re-price a held proposal (it carries `offer_parts`, `face_gains`, `epistemic_gain`, `existence_nats`) on the current existence.
+template <class Proposal>
+void refresh_existence(Proposal& p, const std::optional<rc::exist::ExistenceLook>& e)
+{
+    const OfferGains g = offer_gains(p.offer_parts, e);
+    p.face_gains     = g.face_gains;
+    p.epistemic_gain = g.gain;
+    p.existence_nats = g.existence_nats;
+}
 
 // `plan` is returned so each agent keeps its own diagnostic log line.
 struct CountableResult
@@ -67,8 +112,10 @@ struct CountableResult
     CountableProposal proposal;
     Plan              plan;
     float             p_stand = 1.0f;    // the winning face's P(stand and turn) ∈ [0, 1]; 1 when no world was given. NOT applied to
-                                         // proposal.epistemic_gain: the step applies it once, after the floor (epistemic_step.h)
+                                         // proposal.epistemic_gain: the step applies it once (epistemic_step.h)
     bool              refused_no_usable_face = false;
+    OfferParts        parts;             // EG1: the offer's belief and existence parts (refresh_existence re-prices them)
+    float             existence_nats = 0.0f;   // I(E;Y) at the winning face (0 without CountableInputs::existence)
 };
 
 // The D-optimal information gain of one look: ½ ln det(I + Σ·ΔI). The existing per-agent formula, verbatim
@@ -121,6 +168,17 @@ CountableResult plan_countable(const Target& t, const CountableInputs& in, RawGa
     // `useful` and face_raw_gains keep the unscaled belief gain.
     std::array<float, 4> unscaled{};
     std::array<float, 4> p_face{1.0f, 1.0f, 1.0f, 1.0f};
+    // EG1: the existence term ranks the faces with the belief gain, weighted by the same P(stand) (`weight`: p_face while the
+    // ranking is p-scaled, 1 in the unscaled re-plan below). plan_faces calls raw_gain_of(face) before extra(face), so
+    // p_face[face] is this face's own.
+    std::array<float, 4> weight{1.0f, 1.0f, 1.0f, 1.0f};
+    bool scale_by_stand = true;
+    const auto existence_extra = [&](int face, float p_detect) -> float
+    {
+        const auto f = static_cast<std::size_t>(face);
+        weight[f] = scale_by_stand ? p_face[f] : 1.0f;
+        return in.existence ? in.existence->information(p_detect) * weight[f] : 0.0f;
+    };
     const auto reachable_gain = [&](int face, float standoff_m) -> float
     {
         const float raw = raw_gain_of(face, standoff_m);
@@ -130,7 +188,7 @@ CountableResult plan_countable(const Target& t, const CountableInputs& in, RawGa
         p_face[static_cast<std::size_t>(face)] = p;
         return raw * p;
     };
-    r.plan = plan_faces(t, in.sensor, in.robot_radius_m, in.obstacles, reachable_gain, in.room_polygon);
+    r.plan = plan_faces(t, in.sensor, in.robot_radius_m, in.obstacles, reachable_gain, in.room_polygon, existence_extra);
     // ★EVERY STANDPOINT BLOCKED ⇒ propose the BELIEF's best face (at gain 0), not whichever usable face the zero-gain tie happened to pick:
     // plan_faces ranks the p-scaled gains, which are all 0, so re-plan once on the unscaled gains. The step then publishes gain 0.
     if (r.plan.valid and r.plan.any_usable and p_face[static_cast<std::size_t>(r.plan.best_face)] == 0.0f)
@@ -141,7 +199,8 @@ CountableResult plan_countable(const Target& t, const CountableInputs& in, RawGa
             unscaled[static_cast<std::size_t>(face)] = raw;
             return raw;
         };
-        r.plan = plan_faces(t, in.sensor, in.robot_radius_m, in.obstacles, belief_gain, in.room_polygon);
+        scale_by_stand = false;
+        r.plan = plan_faces(t, in.sensor, in.robot_radius_m, in.obstacles, belief_gain, in.room_polygon, existence_extra);
     }
     // "as supplied by the belief": the promise/delivery log compares THIS with what a look delivered. When no face is usable the
     // plan's hint (best_face/pos/standoff) was derived from the scaled gains and the caller refuses; leave it self-consistent.
@@ -160,12 +219,21 @@ CountableResult plan_countable(const Target& t, const CountableInputs& in, RawGa
     r.p_stand = p_face[static_cast<std::size_t>(best)];
     // ★p_stand ENTERS THE PUBLISHED GAIN ONCE (K3). The proposal carries the offer's value GIVEN the robot can stand there —
     // P(detect)·raw·useful, i.e. face_gains[best] with p_stand taken back out, computed from the unscaled raw so no division —
-    // and p_stand beside it; the step multiplies them AFTER the verification floor (epistemic_step.h). While p_stand ∈ {0,1}
-    // (Task 8) the old `face_gains[best]·useful·p_stand` gave the same published number; with a continuous P it would square p
-    // here and the step would cube it.
+    // and p_stand beside it; the step multiplies them (epistemic_step.h). While p_stand ∈ {0,1} (Task 8) the old
+    // `face_gains[best]·useful·p_stand` gave the same published number; with a continuous P it would square p here and the step
+    // would cube it.
+    // EG1: + I(E;Y) at the best face's P(detect) (offer_gains), NOT bounded by `useful`: σ* is a demand on the shape DOFs, and
+    // existence has none — all of its information is wanted, and it runs out by itself as P(exists) settles.
     const auto bi = static_cast<std::size_t>(best);
-    const float gain = r.plan.face_p_detect[bi] * std::max(0.0f, unscaled[bi]) * useful(unscaled[bi]);
-    const CountableProposal p{r.plan.best_pos.x(), r.plan.best_pos.y(), r.plan.best_yaw, gain, true};
+    r.parts.face_base     = r.plan.face_base_gains;
+    r.parts.face_p_detect = r.plan.face_p_detect;
+    r.parts.face_weight   = weight;
+    r.parts.face_usable   = r.plan.face_usable;
+    r.parts.best          = best;
+    r.parts.best_shape    = r.plan.face_p_detect[bi] * std::max(0.0f, unscaled[bi]) * useful(unscaled[bi]);
+    const OfferGains g = offer_gains(r.parts, in.existence);
+    r.existence_nats = g.existence_nats;
+    const CountableProposal p{r.plan.best_pos.x(), r.plan.best_pos.y(), r.plan.best_yaw, g.gain, true};
     if (p.is_finite())
         r.proposal = p;
     return r;

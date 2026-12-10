@@ -58,6 +58,9 @@
 #include "ai_belief/parts_geometry.h"
 #include <genericworker.h>
 #include "beam_fixture.h"
+#include "../../common/capture_clock/mask_detection_table.h"
+#include <fstream>
+#include <iterator>
 
 #ifndef REPO_DIR
 #error "REPO_DIR must name the repository root"
@@ -153,7 +156,8 @@ int main(int argc, char** argv)
     std::vector<Reg> regs{Reg::full, Reg::half, Reg::random};   // default: all three
     // --gates face-on: ONLY gates (2) and (4) decide the exit code (the rest is still printed). The UB1 regression gate: it is what the
     // per-frame footprint boost broke, and it is free of the separate calibration item that keeps (1) and (3) open (task-UB1-report.md).
-    bool face_on_only = false;
+    bool face_on_only = false, generic_pmb = false;   // --generic-pmb: the PMB-birth arm of the loader on a class with NO table rows
+    for (int i = 2; i < argc; ++i) if (std::string_view(argv[i]) == "--generic-pmb") generic_pmb = true;
     for (int i = 2; i + 1 < argc; ++i)
         if (std::string_view(argv[i]) == "--gates")
         {
@@ -185,11 +189,38 @@ int main(int argc, char** argv)
         fs::copy_file(path, box / "common" / "concept_manifest" / (cls + ".concept.toml"));
         for (const char* shared : {"mask_acf_by_time.csv", "lidar_acf_by_time.csv", "rgb_acf_by_time.csv"})
             fs::copy_file(repo / "common" / "concept_manifest" / shared, box / "common" / "concept_manifest" / shared);
+        // The merge needs the class's detection table. The shared measured CSV, unless the staged class DECLARES ITS OWN (a fixture class
+        // no detector was ever run on: its own file, labelled synthetic). The agent's loader reads it from the same relative place.
+        fs::copy_file(fs::exists(staged / "mask_pd_by_visibility.csv") and not generic_pmb ? staged / "mask_pd_by_visibility.csv"
+                                                                      : repo / "common" / "concept_manifest" / "mask_pd_by_visibility.csv",
+                      box / "common" / "concept_manifest" / "mask_pd_by_visibility.csv");
         fs::copy_file(cfgfile, agent / "etc" / "config.toml");
+        if (generic_pmb)
+        {   // the shared table has no rows for this class: PMB birth must start on the generic prior, not refuse
+            std::ifstream in(agent / "etc" / "config.toml");
+            std::string txt((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            in.close();
+            const auto k = txt.find("\nBirthModel = \"base\"");   // at a line start: the comment above quotes it
+            if (k == std::string::npos) return fail("--generic-pmb: no BirthModel = \"base\" in the config");
+            txt.replace(k + 1, std::string("BirthModel = \"base\"").size(), "BirthModel = \"pmb\"");
+            std::ofstream out(agent / "etc" / "config.toml"); out << txt;
+        }
         fs::current_path(agent);
         ConfigLoader cl;
         cl.load("etc/config.toml");
-        const rc::CountableConfig cfg = rc::load_countable_config(cl);
+        const rc::CountableConfig cfg = rc::load_countable_config(cl);   // throws if the PMB arm refuses
+        if (generic_pmb)
+        {
+            bool generic = false;
+            const auto t = rc::capture::detection_table_or_generic(cfg.mask_pd_table_path, cfg.concept_class, &generic);
+            const bool ok = cfg.birth_model == "pmb" and t and generic and t->clutter_rate == 0.5f and t->pd.size() == 1 and t->pd[0] == 0.5f
+                            and cfg.merge_clutter_rate == 0.5f;
+            std::printf("generic-pmb: class %s birth_model=%s generic=%d clutter=%.2f -> %s\n", cls.c_str(), cfg.birth_model.c_str(),
+                        int(generic), t ? t->clutter_rate : -1.0f, ok ? "PASS" : "FAIL");
+            fs::current_path(box.parent_path());
+            fs::remove_all(box);
+            return ok ? 0 : 1;
+        }
         fs::current_path(box);
         fs::remove_all(box);
 
@@ -318,8 +349,8 @@ int main(int argc, char** argv)
             std::unordered_map<std::uint64_t, TestInst>& insts; const trk::CoreParams& P; std::uint64_t& next_id; int& births;
             const CountableBeliefParams& bp;
             std::vector<trk::InstIn> snapshot() { std::vector<trk::InstIn> v; for (const auto& [id, inst] : insts) v.push_back(trk::inst_in(id, inst)); return v; }
-            std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last)
-            { return trk::merge_sweep(insts, last, P, [&](std::uint64_t, std::uint64_t drop, float) { insts.erase(drop); }); }
+            std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last, float area)
+            { return trk::merge_sweep(insts, last, area, P, [&](std::uint64_t, std::uint64_t drop, float) { insts.erase(drop); }); }
             std::vector<TrackView> tracks()
             { std::vector<TrackView> t; for (auto& [id, inst] : insts) { t.push_back(trk::track_view(id, inst)); inst.assigned_mask_idxs.clear(); } return t; }
             void on_hold(bool) {}

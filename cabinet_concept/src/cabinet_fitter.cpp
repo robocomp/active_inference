@@ -1016,7 +1016,7 @@ void CabinetFitter::log_ai2_csv(const CabinetInstance& inst, int npts, float R, 
                  << "tier_ev,p_alt,lidar_rays,lidar_raw,lidar_bpearl,lidar_resid_m,lidar_meanz,lidar_topz,lidar_floorz,lidar_cov_ang,"
                  << "dyaw_points,obliquity_cos,wall_gap,wall_lambda,attach_end,wall_gap_end,span_obs,span_pts,span_lidar_rays,"
                  << "ex_L,ex_p,ex_locc,ex_lfree,ex_lfree_eff,ex_ln,ex_socc,ex_sfree,ex_sfree_eff,ex_sndet,ex_streak,"
-                 << "ex_pdetect,ex_central,ex_verify,ex_wantsverify,"
+                 << "ex_pdetect,ex_central,nbv_exist_nats,nbv_exist_p,"   // EG1: replaced ex_verify,ex_wantsverify
                  << "axis_resid,cand_pts,resid_pts,nbv_gain_raw,nbv_gain_pub,ricoh_det,ricoh_attn\n";   // + Manhattan-yaw residual (rad) & candidate/residual split (merge diag)
     }
     const auto& s = inst.ai2_belief.state();
@@ -1050,7 +1050,7 @@ void CabinetFitter::log_ai2_csv(const CabinetInstance& inst, int npts, float R, 
              << inst.dbg_ex_sil_occ << ',' << inst.dbg_ex_sil_free << ',' << inst.dbg_ex_sil_free_eff << ',' << inst.dbg_ex_sil_ndet << ','
              << inst.existence_debounce.streak << ','
              << inst.dbg_ex_pdetect << ',' << inst.dbg_ex_central << ','
-             << inst.verify_surprise << ',' << (inst.wants_verification ? 1 : 0) << ','
+             << inst.dbg_nbv_exist_nats << ',' << inst.dbg_nbv_exist_p << ','
              << inst.ai2_belief.last_axis_resid() << ',' << inst.dbg_cand_pts << ',' << inst.dbg_resid_pts << ',' << inst.dbg_nbv_gain_raw << ',' << inst.dbg_nbv_gain_pub
              // Peripheral (ricoh-360) attention: unassigned 360 detections of this label this
              // cycle. It was computed and shown nowhere — the whole peripheral channel was

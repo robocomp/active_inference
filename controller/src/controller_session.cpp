@@ -565,13 +565,34 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
     std::vector<std::uint8_t> live_hard(residual_risk.size(), 0);
     for (std::size_t k = 0; k < residual_risk.size(); ++k) live_hard[k] = std::isfinite(residual_risk[k]) ? 1 : 0;
     int corroborated = 0;
-    if (auto *lidar = obstacle_tracker.lidar_buffer(); lidar != nullptr and not residual_risk.empty())
+    // ── OX1 (2026-12-09): OBJECTS WEIGHTED BY THEIR EXISTENCE BELIEF ─────────────────────────────────────────────────
+    // The uncertain objects (obstacle_tracker.soft_objects(), priced −log(1 − p)) go to the planner's soft layer; each one's
+    // live returns in the body band, from the SAME sweep and band the residual hardening reads, go with it and are hard this
+    // cycle: residual collapses whatever a modelled object explains, so a phantom's low p must not price away the real thing
+    // its box was inflated around (bed_30 on a TV stand). docs/superpowers/specs/2026-12-09-ox1-existence-weighted-obstacles.md
+    std::vector<rc::ObjectObstacle> soft_objects = obstacle_tracker.soft_objects();
+    if (auto *lidar = obstacle_tracker.lidar_buffer(); lidar != nullptr and (not residual_risk.empty() or not soft_objects.empty()))
         if (const auto [cloud_opt] = lidar->read_last(); cloud_opt.has_value())
         {
             const auto &[xs, ys, zs] = cloud_opt.value();
-            corroborated = rc::residual_risk::harden_corroborated(
-                obstacle_tracker.residual_cells(), obstacle_tracker.residual_cell_size_m(), residual_risk,
-                xs, ys, zs, kPlannerBodyZLo, kPlannerBodyZHi);
+            if (not residual_risk.empty())
+                corroborated = rc::residual_risk::harden_corroborated(
+                    obstacle_tracker.residual_cells(), obstacle_tracker.residual_cell_size_m(), residual_risk,
+                    xs, ys, zs, kPlannerBodyZLo, kPlannerBodyZHi);
+            const std::size_t n = std::min({xs.size(), ys.size(), zs.size()});
+            for (auto &o : soft_objects)
+            {
+                if (o.polygon.size() < 3) continue;
+                Eigen::Vector2f lo = o.polygon.front(), hi = lo;
+                for (const auto &v : o.polygon) { lo = lo.cwiseMin(v); hi = hi.cwiseMax(v); }
+                for (std::size_t i = 0; i < n; ++i)
+                {
+                    if (zs[i] < kPlannerBodyZLo or zs[i] > kPlannerBodyZHi) continue;
+                    const Eigen::Vector2f q(xs[i], ys[i]);
+                    if (q.x() < lo.x() or q.y() < lo.y() or q.x() > hi.x() or q.y() > hi.y()) continue;
+                    if (rc::standpoint::detail::point_in_polygon(o.polygon, q)) o.live_hits.push_back(q);
+                }
+            }
         }
     // ★ Task 3b (rtD1c leg 5) — THE DOOR'S LEAF EXPLAINS ITS OWN RETURNS. While the policy crosses a door whose anchor carries
     //   the leaf hypotheses, residual's SOFT cells are re-priced by the door's model (door_leaf.h explain_residual_by_leaf):
@@ -647,7 +668,8 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
                                  for (std::size_t k = 0; k < live_hard.size(); ++k)
                                      live_hard[k] = (live_hard[k] and k < residual_risk.size() and not std::isfinite(residual_risk[k])) ? 1 : 0;
                                  return std::move(live_hard);
-                             }()});
+                             }()},
+                            soft_objects);
     }
     // One line when the split changes materially — the soft/hard census is what says whether a "no route"
     // was decided by belief or by measurement.

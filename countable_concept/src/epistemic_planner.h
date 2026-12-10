@@ -60,9 +60,13 @@ struct EpistemicProposal
     // logs per update (shared-engine G5, promise/delivery log).
     float promised_nats     = 0.0f;
     // G6: P(the body stands at the winning standpoint and turns in place there) ∈ [0, 1], from the shared standpoint oracle (K3).
-    // NOT in epistemic_gain: the step multiplies the PUBLISHED gain by it once, AFTER the verification floor, so a floor cannot
-    // re-offer a blocked standpoint.
+    // NOT in epistemic_gain: the step multiplies the PUBLISHED gain by it once.
     float p_stand           = 1.0f;
+    // EG1: I(E;Y), the information one look from the winning standpoint buys about EXISTENCE (nats; part of epistemic_gain and
+    // face_gains, existence_information.h), and the offer's parts so a held proposal is re-priced on the current P(exists)
+    // (rc::nbv::refresh_existence) without re-planning the belief part.
+    float existence_nats    = 0.0f;
+    rc::nbv::OfferParts offer_parts{};
 
     bool is_finite() const
     {
@@ -118,12 +122,16 @@ public:
     ///                   "the affordance target is too close to look at" is produced — see the live evidence in
     ///                   etc/archive/ai2_log_2026-08-08_live.csv (target 2.14 m out on the far side of the
     ///                   wall; realised robot range 0.69–0.90 m at predicted fill 1.35–4.0).
+    /// @param existence  EG1: P(exists) and the clutter rate. Present ⇒ every face's offer adds I(E;Y) at its own P(detect)
+    ///                   (common/existence_belief/existence_information.h): what a look is worth to the existence belief. It
+    ///                   replaces the constant verification floor. Absent ⇒ the belief part alone.
     EpistemicProposal compute(const CountableBelief& belief, float lat_rate, float sigma_base,
                               const rc::nbv::Sensor& sensor = {},
                               const std::vector<Obstacle>& obstacles = {},
                               const std::vector<Eigen::Vector2f>& room_polygon = {},
                               const std::optional<rc::ai::offer::OfferLidar>& offer_lidar = std::nullopt,
-                              const rc::OccupiedCells* occupied = nullptr) const;
+                              const rc::OccupiedCells* occupied = nullptr,
+                              const std::optional<rc::exist::ExistenceLook>& existence = std::nullopt) const;
 
     // The detector's operating envelope. The stand-off is the argmax of THIS, so the viewpoint we ask for is
     // the one where the detector is most likely to fire — the same model the removal channel weights absence by.

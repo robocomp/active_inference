@@ -194,8 +194,10 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
                 // in_fov_frac folds the real FRUSTUM + occlusion; range_conf the angular-size drop; central_frac
                 // whether the robot is actually LOOKING at it (a peripheral bed clipping the wide FoV edge is
                 // NOT a verifying view). A predicted-visible-but-absent observation is only evidence of REMOVAL in
-                // proportion to P(detect); the REST is epistemic surprise — "I can't resolve this from here" — which
-                // must make the robot GO VERIFY, never delete a bed it never properly looked at.
+                // proportion to P(detect); the REST is no evidence at all — "I can't resolve this from here" — and it
+                // leaves P(exists) open, which is exactly what makes a resolving look worth I(E;Y) nats in the offer
+                // (EG1, existence_information.h). The robot goes to verify because the look is worth it, never because
+                // a counter crossed a line, and it never deletes a bed it never properly looked at.
                 // A verifying view = CLOSE (range_conf) + in frustum & unoccluded (in_fov_frac) + the robot is
                 // LOOKING at it (central_frac). NOT obliquity: this robot is chronically edge-on and an edge-on
                 // bed IS detectable up close (countable_1), so obliquity would wrongly block legitimate removal.
@@ -209,7 +211,6 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
                 const float p_detect = rc::detect::p_detect(sil.fill, sil.in_fov_frac(), det_env_)
                                      * sil.central_frac();
                 cycle_p_detect = p_detect;
-                const float verify = raw_free * (1.0f - p_detect);        // un-confident absence → go-verify surprise
 
                 // ★p_detect scales the SATURATED delta, not the raw pixel COUNT — ported from door_concept,
                 // which documented this before I wrote the count-scaling form here. mask_evidence tanh-saturates
@@ -272,12 +273,9 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, ConceptLidar
                 inst.existence.integrate(ev_sil, p_confirm);
                 inst.occ_delta_cycle += inst.existence.last_increment();
                 integrated = true;
-                // Route the un-resolvable absence into an epistemic VERIFY pull (decayed accumulator). When it
-                // builds up, the bed is flagged for verification (the epistemic planner drives the robot to a
-                // good ZED viewpoint). Removal then only ever fires from a HIGH-p_detect view — verification-gated.
-                const float vss = cfg_.verify_surprise_smooth;
-                inst.verify_surprise = (1.0f - vss) * inst.verify_surprise + vss * verify;
-                inst.wants_verification = inst.verify_surprise > cfg_.existence_verify_surprise;
+                // (EG1: the go-VERIFY accumulator that used to be fed here — a pixel count against
+                // Model.ExistenceVerifySurprise, arming a constant 5-nat floor — is gone. The verify pull is the
+                // offer's I(E;Y), priced from P(exists) and the face's P(detect).)
             }
         }
 

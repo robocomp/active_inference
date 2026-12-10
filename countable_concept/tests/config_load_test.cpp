@@ -2,7 +2,7 @@
 // real ConfigLoader.cpp, from the class folder as the agent's cwd, under es_ES — CLAUDE.md), and the class facts arrive:
 //   refrigerator (etc/countable.toml): floor-anchored (vertical_extent_m ≤ 0), its own fitted envelope, eps_px 0.066,
 //                 permanence + stand-off from its manifest;
-//   hood (etc/countable.toml): HANGS — vertical_extent_m = the manifest's extent_m 0.50, π_flush 1, its own depth std;
+//   hood (etc/countable.toml): HANGS — vertical_extent_m = the manifest's extent_m 0.50, π_flush 0.98 (HB1), its own depth std;
 //   bed / nightstand / toilet (etc/config.toml): still floor-anchored (unchanged by K1).
 // A refused start (CountableConfigError: an inherited manifest block, a malformed [prior.*]) fails the test.
 // Run: LANG=es_ES.UTF-8 ./config_load_test
@@ -70,7 +70,7 @@ int main()
         CHECK(near(c->vertical_extent_m, 0.50f));
         CHECK(near(c->ai2_prior_footprint_m, 0.90f) and near(c->ai2_prior_footprint_std, 0.30f));
         CHECK(near(c->ai2_prior_depth_m, 0.50f) and near(c->ai2_prior_depth_std, 0.15f) and near(c->ai2_prior_height_m, 2.05f));
-        CHECK(near(c->ai2_wall_flush_prior, 1.0f) and not c->front_detect_enabled);
+        CHECK(near(c->ai2_wall_flush_prior, 0.98f) and not c->front_detect_enabled);
         CHECK(near(c->existence_detection_prob, 0.55f));
         CHECK(near(c->move_rate_per_day, 0.000196f) and near(c->wall_standoff_m, 0.0f) and near(c->wall_standoff_std_m, 0.01f));
         std::printf("hood: LOADED, hangs [%.2f, %.2f]\n", c->ai2_prior_height_m - c->vertical_extent_m, c->ai2_prior_height_m);
@@ -221,6 +221,28 @@ int main()
         catch (const std::exception& e) { why = e.what(); }
         std::printf("retired key %s: %s\n", key, why.empty() ? "NOT refused" : why.c_str());
         CHECK(why.find("Concept.PublishExistProb") != std::string::npos and why.find("XP1") != std::string::npos);
+        std::filesystem::remove(tmp);
+    }
+    // EG1 (2026-12-09): the verification floor is retired — a look's existence value is I(E;Y) from P(exists) and the face's
+    // P(detect). A config that still sets its gain, its pixel-count trigger or that trigger's smoothing is refused naming the key.
+    for (const char* key : {"ExistenceVerifyGain = 5.0", "ExistenceVerifySurprise = 20.0", "VerifySurpriseSmooth = 0.1"})
+    {
+        std::filesystem::current_path(std::filesystem::path(REPO_DIR) / "bed_concept");
+        std::ifstream in("etc/config.toml");
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto at = text.find("[Model]\n");
+        CHECK(at != std::string::npos);
+        text.insert(at + 8, std::string(key) + "\n");
+        const auto tmp = std::filesystem::temp_directory_path() / "eg1_retired_key_config.toml";
+        { std::ofstream out(tmp); out.imbue(std::locale::classic()); out << text; }
+        ConfigLoader cl;
+        cl.load(tmp.string());
+        std::string why;
+        try { (void) rc::load_countable_config(cl); }
+        catch (const std::exception& e) { why = e.what(); }
+        const std::string name = "Model." + std::string(key, std::string_view(key).find(' '));
+        std::printf("retired key %s: %s\n", name.c_str(), why.empty() ? "NOT refused" : why.c_str());
+        CHECK(why.find(name) != std::string::npos and why.find("EG1") != std::string::npos);
         std::filesystem::remove(tmp);
     }
     // WD3 fix round 3 (re-review 1, M6): a class MANIFEST that still declares [prior.attachment] parallel_precision is refused too,
