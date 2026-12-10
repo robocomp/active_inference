@@ -35,6 +35,8 @@
 //       {e : eᵀ(P + R)⁻¹e ≤ γ} (γ = Tracker.GateMahalanobis, R = DetectionNoiseM²) — the region in which a false mask WOULD have
 //       been associated to it. Poisson clutter ⇒ the probability of at least one there. A_gate is capped by A_view (a gate larger
 //       than the view cannot receive more than the view's clutter).
+//   ⚠ PH1 (2026-12-10) amends the UPDATE: a hit under ¬E is clutter OR a NEIGHBOURING node's mask the tracker associated here, and
+//   under E the node's own mask reaches it only with its association share — see ASSOCIATION below (look_log_lr_assoc is what runs).
 //   This is exactly the binary model the look gain prices (EG1, existence_information.h: I(E;Y) with P(Y=1|E) = 1 − (1 − P_D)(1 − p_f),
 //   P(Y=1|¬E) = p_f): the update delivers what the offer promised, given the same P_D and p_f (review §3.4).
 //
@@ -111,6 +113,146 @@ inline double p_false(double lambda_fa, double a_view, const Eigen::Matrix2f& S_
     const double a_gate = std::isfinite(det) ? M_PI * std::max(0.0, gate_chi2) * std::sqrt(std::max(0.0, det)) : a_view;
     return -std::expm1(-lambda_fa * std::min(a_gate, a_view) / a_view);
 }
+
+// ── ASSOCIATION: EACH MASK IS EXPLAINED ONCE (PH1, 2026-12-10) ───────────────────────────────────────────────────────────────
+// Y is the TRACKER's outcome, and the tracker sends every mask to its lowest-cost gated node of the class (cost ½(m² + ln|S|), gate
+// m² ≤ γ, a node may take several masks; instance_tracker.h with the countable parameters). So a mask of node j's object can be
+// associated to node i, and one of i's can go to j. The EX1 model had P(Y_i = 1 | ¬E_i) = p_f (clutter only), which made a duplicate
+// 0.5 m from a real chair read each of its twin's stolen masks as ~7 nats that it exists (measured on the tracker: it steals 11 % of
+// them; phantom_association_test (2): the duplicate was CONFIRMED by its twin). With the association made explicit:
+//        P(Y_i = 1 | ¬E_i) = q0_i = 1 − (1 − p_f)(1 − leak_i),   leak_i = 1 − Π_{j≠i} (1 − p_j D_j π_ji)
+//        P(Y_i = 1 | E_i)  = 1 − (1 − D_i π_ii)(1 − q0_i)
+// π_ji = P(a mask emitted by j's object is associated to i): its centroid ~ N(x̂_j, P_j + R²I) (the tracker's own innovation model),
+// i the lowest-cost gated node there. p_j = node j's existence and D_j its predictive P_D this frame (both BEFORE this frame's update:
+// the neighbours enter at their prior for the frame — a mean-field step, ⚠ not the joint association posterior). π_ii < 1 also for an
+// isolated node: its own mask falls outside its χ² gate with probability e^(−γ/2). Nothing is gated: π is a probability, and a far
+// neighbour's π is just small.
+
+// A node's association kernel: its mean and innovation covariance S = P + R²I.
+struct AssocNode { Eigen::Vector2f x; Eigen::Matrix2f S; };
+
+// ★kAssocRays (flagged, NUMERICAL): the angular resolution of π's quadrature. In the source's whitened coordinates the kernel is
+// N(0, I); along each ray every node's m² and cost are quadratics in the radius r, so the winner changes only at their roots and the
+// radial integral of r·e^(−r²/2) over each piece is exact (e^(−a²/2) − e^(−b²/2)). Only the angle is discretised (midpoint rule on a
+// periodic integrand). An isolated node's own share is then exactly 1 − e^(−γ/2).
+inline constexpr int kAssocRays = 128;
+
+// share[j][i] = π_ji. Each row sums to ≤ 1 (the rest falls outside every gate: unassigned, a birth candidate).
+inline std::vector<std::vector<double>> association_shares(const std::vector<AssocNode>& nodes, double gate_chi2)
+{
+    const std::size_t n = nodes.size();
+    std::vector<std::vector<double>> share(n, std::vector<double>(n, 0.0));
+    if (n == 0) return share;
+    std::vector<Eigen::Matrix2d> A(n);
+    std::vector<double> ldet(n);
+    std::vector<bool> ok(n);
+    for (std::size_t k = 0; k < n; ++k)
+    {
+        const Eigen::Matrix2d S = (0.5 * (nodes[k].S + nodes[k].S.transpose())).cast<double>();
+        const double det = S.determinant();
+        ok[k] = S.allFinite() and det > 0.0 and S(0, 0) > 0.0;
+        A[k] = ok[k] ? Eigen::Matrix2d(S.inverse()) : Eigen::Matrix2d::Zero();
+        ldet[k] = ok[k] ? std::log(det) : 0.0;
+    }
+    std::vector<double> roots;
+    for (std::size_t f = 0; f < n; ++f)
+    {
+        if (not ok[f]) continue;
+        const Eigen::Matrix2d Lw = (0.5 * (nodes[f].S + nodes[f].S.transpose())).cast<double>().llt().matrixL();
+        const Eigen::Vector2d xf = nodes[f].x.cast<double>();
+        for (int a = 0; a < kAssocRays; ++a)
+        {
+            const double th = 2.0 * M_PI * (a + 0.5) / kAssocRays;
+            const Eigen::Vector2d w = Lw * Eigen::Vector2d(std::cos(th), std::sin(th));
+            // per node k: m²_k(r) = α r² + 2β r + c0
+            std::vector<double> al(n), be(n), c0(n);
+            for (std::size_t k = 0; k < n; ++k)
+            {
+                if (not ok[k]) continue;
+                const Eigen::Vector2d c = xf - nodes[k].x.cast<double>();
+                al[k] = w.dot(A[k] * w); be[k] = w.dot(A[k] * c); c0[k] = c.dot(A[k] * c);
+            }
+            roots.clear();
+            const auto add_roots = [&](double qa, double qb, double qc)   // qa r² + 2 qb r + qc = 0, r > 0
+            {
+                if (std::abs(qa) < 1e-300) { if (std::abs(qb) > 0.0) { const double r = -qc / (2.0 * qb); if (r > 0.0) roots.push_back(r); } return; }
+                const double disc = qb * qb - qa * qc;
+                if (disc < 0.0) return;
+                const double s = std::sqrt(disc);
+                for (const double r : {(-qb - s) / qa, (-qb + s) / qa}) if (r > 0.0 and std::isfinite(r)) roots.push_back(r);
+            };
+            for (std::size_t k = 0; k < n; ++k)
+            {
+                if (not ok[k]) continue;
+                add_roots(al[k], be[k], c0[k] - gate_chi2);                                       // k's gate boundary
+                for (std::size_t l = k + 1; l < n; ++l)
+                    if (ok[l]) add_roots(al[k] - al[l], be[k] - be[l], c0[k] - c0[l] + ldet[k] - ldet[l]);   // k and l cost the same
+            }
+            std::ranges::sort(roots);
+            double lo = 0.0;
+            for (std::size_t s = 0; s <= roots.size(); ++s)
+            {
+                const double hi = s < roots.size() ? roots[s] : std::numeric_limits<double>::infinity();
+                if (not (hi > lo)) continue;
+                const double r = std::isfinite(hi) ? 0.5 * (lo + hi) : lo + 1.0;
+                int win = -1;
+                double best = std::numeric_limits<double>::infinity();
+                for (std::size_t k = 0; k < n; ++k)
+                {
+                    if (not ok[k]) continue;
+                    const double m2 = al[k] * r * r + 2.0 * be[k] * r + c0[k];
+                    if (m2 > gate_chi2) continue;
+                    const double cost = m2 + ldet[k];
+                    if (cost < best) { best = cost; win = static_cast<int>(k); }
+                }
+                if (win >= 0)
+                    share[f][static_cast<std::size_t>(win)] +=
+                        (std::exp(-0.5 * lo * lo) - (std::isfinite(hi) ? std::exp(-0.5 * hi * hi) : 0.0)) / kAssocRays;
+                lo = hi;
+            }
+        }
+    }
+    return share;
+}
+
+// THE OUTCOME CHAIN OF EACH HYPOTHESIS. The measured ACF ρ is the DETECTOR's (mask present or not, mask_acf_by_time.csv); which node
+// a mask is associated to is decided per frame by its centroid noise, which the tracker's model states is i.i.d. N(·, P + R²I).
+// So every source of a hit is a detector chain THINNED by an independent association draw, and Y is the OR of independent sources:
+//   own (E only): the node's detector (D_i, ρ) thinned by π_ii;  each neighbour j: (p_j D_j, ρ) thinned by π_ji;  clutter: (p_f, ρ)
+//   (⚠ clutter persisting with the detector's ACF stays BORROWED, EX1). A thinned chain keeps its rate × π and its lag correlation
+// falls to ρ π (1 − q)/(1 − π q); the OR of independent chains has P(0) = Π(1 − q_c) and P(0,0) = Π[(1 − q_c)² + ρ_c q_c (1 − q_c)].
+// Each hypothesis' Y is then read as ONE two-state chain matched to that rate and lag-1 correlation (⚠ an approximation: the OR of
+// Markov chains is not Markov; exact at ρ = 0). Why it matters: with the detector's ρ = 0.75 applied to a twin's stolen masks the
+// model expected them in long bursts under ¬E, and read the isolated ones it actually gets (11 %, uncorrelated) as evidence FOR the
+// duplicate (phantom_association_test (2), before this).
+struct Chain { double q = 0.0, rho = 0.0; };
+inline Chain thinned(double q, double rho, double pi)
+{
+    q = std::clamp(q, 0.0, 1.0); pi = std::clamp(pi, 0.0, 1.0); rho = std::clamp(rho, 0.0, 1.0);
+    const double qy = q * pi;
+    return {qy, qy < 1.0 ? rho * pi * (1.0 - q) / (1.0 - qy) : rho};
+}
+inline Chain either(const Chain& a, const Chain& b)
+{
+    const auto p00 = [](const Chain& c) { return (1.0 - c.q) * (1.0 - c.q) + c.rho * c.q * (1.0 - c.q); };
+    const double P0 = (1.0 - a.q) * (1.0 - b.q), q = 1.0 - P0;
+    if (not (q > 0.0) or not (q < 1.0)) return {std::clamp(q, 0.0, 1.0), 0.0};
+    return {q, std::clamp((p00(a) * p00(b) - P0 * P0) / (q * (1.0 - q)), 0.0, 1.0)};
+}
+
+// The chain of hits a node receives from its NEIGHBOURS' objects: emission[j] = p_j · D_j (node j's existence × its predictive P_D this
+// frame), each thinned by π_j→to, OR-ed. rho = the detector ACF at this look's interval (0 on a first look).
+inline Chain neighbour_leak(const std::vector<std::vector<double>>& share, const std::vector<double>& emission, int to, double rho)
+{
+    Chain c{};
+    for (std::size_t j = 0; j < share.size() and j < emission.size(); ++j)
+        if (static_cast<int>(j) != to)
+            c = either(c, thinned(emission[j], rho, share[j][static_cast<std::size_t>(to)]));
+    return c;
+}
+
+// The ¬E chain of a look: clutter OR the neighbours' masks.
+inline Chain absent_chain(double pf, double rho, const Chain& leak) { return either(Chain{std::clamp(pf, 0.0, 1.0), std::clamp(rho, 0.0, 1.0)}, leak); }
 
 // log P(y | E, prev) − log P(y | ¬E, prev) for one look. pd = E_pose[P_D], pf = p_false, prev = +1/−1/0 (the outcome of the previous
 // look of this run, 0 = none), rho = the detector ACF at the interval since that look. A likelihood that is 0 under BOTH hypotheses
@@ -257,6 +399,38 @@ inline double look_log_lr_cell(bool hit, double pd, double m, double pf, int pre
     const double lb = hit ? std::log(b) : std::log1p(-b);
     const double la = num - den;
     if (not std::isfinite(la) and not std::isfinite(lb)) return 0.0;   // impossible under both: no evidence, and k keeps its history
+    for (int g = 0; g < kDetGrid; ++g) vd[g] += ll[g];
+    const double d = la - lb;
+    return std::isnan(d) ? 0.0 : d;
+}
+
+// look_log_lr_cell with the association made explicit (PH1, what the agent runs): under E the node's own detector chain (d·s, ρ)
+// thinned by its own share π_ii, OR the ¬E sources (`absent`: clutter and the neighbours' masks, absent_chain); under ¬E `absent` alone.
+// With π_ii = 1 and no neighbour this differs from look_log_lr_cell only in reading clutter as an independent source under E (its lag
+// correlation enters with weight p_f ~ 1e-3).
+inline double look_log_lr_assoc(bool hit, double pd, double m, double own_share, const Chain& absent, int prev, double rho,
+                                ViewDetect& vd, double kappa = kDetKappa)
+{
+    pd = std::clamp(std::isfinite(pd) ? pd : 0.0, 0.0, 1.0);
+    if (not (pd > 0.0) or not (m > 0.0)) return 0.0;
+    rho = std::clamp(std::isfinite(rho) ? rho : 0.0, 0.0, 1.0);
+    const double s = std::min(1.0, pd / m);
+    const auto lp = detail::det_log_prior(m, kappa);
+    std::array<double, kDetGrid> ll{};
+    double num = -std::numeric_limits<double>::infinity(), den = num;
+    for (int g = 0; g < kDetGrid; ++g)
+    {
+        const Chain e = either(thinned(detail::det_node(g) * s, rho, own_share), absent);
+        const double a = pmb::p_det_given(static_cast<float>(e.q), prev, static_cast<float>(e.rho));
+        ll[g] = hit ? std::log(a) : std::log1p(-a);
+        const double w = lp[g] + vd[g];
+        den = log_add_exp(den, w);
+        num = log_add_exp(num, w + ll[g]);
+    }
+    const double b = pmb::p_det_given(static_cast<float>(absent.q), prev, static_cast<float>(absent.rho));
+    const double lb = hit ? std::log(b) : std::log1p(-b);
+    const double la = num - den;
+    if (not std::isfinite(la) and not std::isfinite(lb)) return 0.0;
     for (int g = 0; g < kDetGrid; ++g) vd[g] += ll[g];
     const double d = la - lb;
     return std::isnan(d) ? 0.0 : d;
