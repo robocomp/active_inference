@@ -6,23 +6,59 @@
 // or three times (tour5: chair_326, chair_327 stored beside chair_321). The entries are dead objects, so there is no latest look:
 // the decision is the beliefs alone (kappa = 0 drops the look term), exactly as merge_decide does for a track pair with no detection.
 //
-// What LTOM knows of each entry: the last keyframe (mean and variances in the room frame), and its fitted footprint. The class's
-// typical footprint and spread are the owner's (not published to LTOM): the pair's own mean footprint stands in, spread 0, so
-// a part-fit's offset term is the pair's own size difference. ⚑ The room area is not published either: the same default the
-// recall match uses when a room has no outline (rc::recall::Params::room_area_m2 = 20 m2). Both only enter H2's density.
+// The model's inputs, none of them chosen here:
+//   · each entry's last keyframe: mean and variances in the room frame, and its fitted footprint;
+//   · the class's footprint prior (mean and spread across objects) from the class manifest [prior.footprint] / [prior.depth] — the
+//     same numbers the live engine's merge model reads (merge_model). A class whose manifest declares none (table, cabinet,
+//     bottle: "no canonical footprint") is never compared: with no prior there is no one-vs-two model, so the entries stay as is;
+//   · the room's outline area as LTOM read it from the room node (Repertory::room_area). A room never seen with an outline is not
+//     compared either (the live engine WAITs on a missing outline too, it does not guess).
+// The measured clutter intensity (detection table) and P_D enter only through the latest look, which a dead entry does not have.
 // Entries that are in a moved-link, or still alive, are left alone: the owner's word (or its live node) is the identity there.
 #pragma once
 
 #include <cmath>
+#include <map>
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "repertory.h"
 #include "../../countable_concept/src/countable_merge_explain.h"
+#include "../../common/concept_manifest/manifest_toml.h"
 
 namespace ltom
 {
-inline constexpr float kDefaultRoomAreaM2 = 20.f;
+// A class's footprint prior across objects (manifest [prior.footprint] = width, [prior.depth] or depth_* = depth).
+struct ClassFootprint { float w = 0, w_sd = 0, d = 0, d_sd = 0; };
+
+// <dir>/<cls>.concept.toml; nullopt when the file or the prior (mean AND spread) is not declared.
+inline std::optional<ClassFootprint> load_class_footprint(const std::string& dir, const std::string& cls)
+{
+    try
+    {
+        const auto t = rc::manifest::parse_manifest(dir + "/" + cls + ".concept.toml");
+        const auto num = [&](const char* path) { return t.at_path(path).value<double>(); };
+        const auto w = num("prior.footprint.mean_m"), wsd = num("prior.footprint.std_m");
+        if (not w or not wsd) return std::nullopt;
+        auto d = num("prior.footprint.depth_mean_m"), dsd = num("prior.footprint.depth_std_m");
+        if (not d) d = num("prior.depth.mean_m");
+        if (not dsd) dsd = num("prior.depth.std_m");
+        if (not d) d = w;                                // a square-footprint prior: the one extent describes both
+        if (not dsd) dsd = wsd;                          // one declared spread (bed): it covers both extents, as the live engine's depth_std()
+        return ClassFootprint{static_cast<float>(*w), static_cast<float>(*wsd), static_cast<float>(*d), static_cast<float>(*dsd)};
+    }
+    catch (const std::exception&) { return std::nullopt; }
+}
+inline std::map<std::string, ClassFootprint> load_class_footprints(const std::string& dir, const std::vector<std::string>& classes)
+{
+    std::map<std::string, ClassFootprint> out;
+    for (const auto& c : classes)
+        if (const auto f = load_class_footprint(dir, c)) out[c] = *f;
+    return out;
+}
+using ClassFootprints = std::map<std::string, ClassFootprint>;
 
 inline bool mergeable(const Entry& e)
 {
@@ -44,22 +80,26 @@ inline rc::MergeTrack track_of(const Entry& e)
     return t;
 }
 
-// P(one object) > 1/2 for two dead entries of one class in one room.
-inline bool same_object(const Entry& a, const Entry& b)
+// P(one object) > 1/2 for two dead entries of one class in one room; false when the class prior or the room area is unknown.
+inline bool same_object(const Entry& a, const Entry& b, const ClassFootprints& fp, const Repertory& r)
 {
     const auto ka = std::ranges::max_element(a.keyframes, {}, &Keyframe::t_ms);
     const auto kb = std::ranges::max_element(b.keyframes, {}, &Keyframe::t_ms);
     if (a.cls != b.cls or ka->room_key != kb->room_key) return false;
+    const auto f = fp.find(a.cls);
+    const auto area = r.room_area(ka->room_key);
+    if (f == fp.end() or not area) return false;
     rc::MergeModel m;
-    m.area_m2 = kDefaultRoomAreaM2;
-    m.width_m = 0.5f * (a.w + b.w); m.depth_m = 0.5f * (a.d + b.d);
+    m.area_m2 = *area;
+    m.width_m = f->second.w; m.width_sd = f->second.w_sd;
+    m.depth_m = f->second.d; m.depth_sd = f->second.d_sd;
     m.kappa = 0.f;   // dead objects: no latest look to weigh
     return rc::one_or_two(track_of(a), track_of(b), {}, m).log_odds > 0.0;
 }
 
 // Collapses every pair of stored entries that are one object. The survivor is the entry with the most sightings (the most
 // evidence), the lower uid on a tie. Returns the (survivor, dropped) pairs.
-inline std::vector<std::pair<std::uint64_t, std::uint64_t>> collapse_duplicates(Repertory& r)
+inline std::vector<std::pair<std::uint64_t, std::uint64_t>> collapse_duplicates(Repertory& r, const ClassFootprints& fp)
 {
     std::vector<std::pair<std::uint64_t, std::uint64_t>> out;
     for (bool again = true; again;)
@@ -71,7 +111,7 @@ inline std::vector<std::pair<std::uint64_t, std::uint64_t>> collapse_duplicates(
             if (not mergeable(a->second)) continue;
             for (auto b = std::next(a); b != es.end(); ++b)
             {
-                if (not mergeable(b->second) or not same_object(a->second, b->second)) continue;
+                if (not mergeable(b->second) or not same_object(a->second, b->second, fp, r)) continue;
                 const bool a_wins = a->second.n_sightings >= b->second.n_sightings;
                 const auto keep = a_wins ? a->first : b->first, drop = a_wins ? b->first : a->first;
                 r.absorb(keep, drop);

@@ -26,6 +26,7 @@ struct Sighting
     std::int64_t room_key = -1;
     Pose2 pose;
     float w = 0, d = 0, h = 0;
+    float room_area_m2 = 0;   // the room's outline area (m2); 0 = no outline published yet
     std::int64_t born_ms = 0;
     std::string color_name;   // the owner's colour name (color_name attr); "" = not measured
     float color_prob = 0;
@@ -134,6 +135,9 @@ public:
     // FM1: `dropped` is the same object as `survivor` (entry_merge.h decided it): its history, keyframes, views and sightings
     // join the survivor's, the survivor keeps the later belief, and the dropped uid leaves the memory.
     void absorb(std::uint64_t survivor, std::uint64_t dropped);
+    // The room's outline area as last published (FM1): the density the one-vs-two comparison needs. nullopt = never seen with an outline.
+    std::optional<float> room_area(std::int64_t room_key) const
+    { const auto it = room_area_.find(room_key); return it == room_area_.end() ? std::nullopt : std::optional<float>{it->second}; }
     bool dirty() const { return dirty_; }
     void clear_dirty() { dirty_ = false; }
 
@@ -158,6 +162,7 @@ private:
     std::int64_t grace_ms_;
     std::map<std::uint64_t, Entry> entries_;
     std::map<std::uint64_t, Pending> pending_;
+    std::map<std::int64_t, float> room_area_;
     bool dirty_ = false;
 };
 }

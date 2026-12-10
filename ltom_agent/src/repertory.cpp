@@ -42,6 +42,7 @@ Changes Repertory::observe(std::span<const Sighting> alive, const std::set<std::
     for (const Sighting& s : alive)
     {
         seen.insert(s.uid);
+        if (s.room_area_m2 > 0.f) room_area_[s.room_key] = s.room_area_m2;
         pending_.erase(s.uid);                     // reappeared while pending: a flap, life continues
         dirty_ = true;
         auto [it, fresh] = entries_.try_emplace(s.uid);
