@@ -309,7 +309,6 @@ void SpecificWorker::initialize()
     const rc::detect::DetectorEnvelope det_env{cfg_.detect_min_fill, cfg_.detect_max_fill, cfg_.detect_soft};
     epistemic_planner_.set_detector_envelope(det_env);
     epistemic_planner_.set_agent_name(cfg_.agent_name);
-    if (existence_) existence_->set_detector_envelope(det_env);
 
     // Perception card: what this agent's P(detect) really multiplies, from the config it runs with. The agent's
     // directory is the cwd (the fleet scripts start every agent with `cd $B/$a`), so etc/perception_card.json lands next to etc/config.toml.
@@ -576,38 +575,35 @@ void SpecificWorker::compute()
     // leave the row that records the look which killed it — that row is the whole point of the file.
     log_detect_probe();
 
-    // Evidence-based removal: each existence channel integrates on its OWN sensor cadence (silhouette/mask on a
-    // fresh mask frame, LiDAR carve on a fresh sweep) — a camera-only cycle still accrues absence, a LiDAR-only
-    // cycle still carves free space. After the fits so footprints are current. OFF unless enabled.
+    // Existence (EX1, countable_existence_model.h): ONE model. On each NEW mask frame every node takes one look — the permanence
+    // hazard over the elapsed scene time, then the association outcome under the measured detector — and a node whose published
+    // P(exists) has underflowed is deleted. After the fits so footprints are current. OFF unless enabled.
     if (cfg_.existence_removal_enabled)
     {
-        // The camera planes for the classifier-free contour channel. Borrowed for the duration of the call
-        // and read on THIS thread only — a cv::Mat copy is a refcounted shallow handle, so one crossing a
-        // thread boundary would have to be deep-copied (CLAUDE.md). `fresh` is the RGB clock: the contour is
-        // scored against those pixels and pinned to their stamp, so re-scoring a frame already scored would
-        // charge the same observation twice.
-        const bool cam_fresh = (rgb_ingestor_ and rgb_ingestor_->fresh())
-                            or (depth_ingestor_ and depth_ingestor_->fresh());
-        const cv::Mat* rgb_f   = rgb_ingestor_   ? &rgb_ingestor_->frame()   : nullptr;
-        const cv::Mat* depth_f = depth_ingestor_ ? &depth_ingestor_->frame() : nullptr;
-        const std::uint64_t cam_stamp = (rgb_ingestor_ and rgb_ingestor_->stamp_ms() > 0)
-                                      ? rgb_ingestor_->stamp_ms()
-                                      : (depth_ingestor_ ? depth_ingestor_->stamp_ms() : 0);
-        existence_->set_camera_frames(rgb_f, depth_f, cam_stamp, cam_fresh);
+        // The ZED this frame, room frame (ts 0 on the main thread, the InnerEigen ownership rule in CLAUDE.md); no pose ⇒ no look.
+        std::optional<rc::countable::pmb::View> cam_view;
+        if (inner_eigen_)
+            if (const auto T = rc::cached_rt(inner_eigen_, rc::room::current_room_frame(*G), "zed", 0); T.has_value())
+            {
+                const auto sensor = zed_sensor_model();
+                if (sensor.hfov_rad > 0.0f)
+                {
+                    rc::countable::pmb::View v;
+                    v.hfov = sensor.hfov_rad;
+                    v.cam = {static_cast<float>((*T)(0, 3)), static_cast<float>((*T)(1, 3))};
+                    v.heading = static_cast<float>(std::atan2((*T)(1, 1), (*T)(0, 1)));   // the camera's +Y is its optical axis
+                    cam_view = v;
+                }
+            }
+        existence_->set_camera_view(cam_view);
         const rc::StageTimer t_ex(&timing_.existence);   // [timing] existence evaluation (+removal)
-        // ET1 fix round 2 (N1): each channel's OWN capture stamp — a channel's looks are never weighed by another channel's clock
         const std::uint64_t mask_stamp = fresh_masks ? mask_ingestor_->packet().timestamp_ms : 0;
-        std::uint64_t sweep_stamp = 0;
-        if (fresh_sweep and lidar_ingestor_)
-            sweep_stamp = static_cast<std::uint64_t>(std::max<std::int64_t>(0, lidar_ingestor_->helios_fresh() ? lidar_ingestor_->helios_robot_stamp_ms()
-                                                                                                            : lidar_ingestor_->bpearl_robot_stamp_ms()));
         existence_->set_scene_time(clocks_.scene);
-        existence_->update_and_remove(*fitter_, lidar_ingestor_.get(), fresh_masks, fresh_sweep, mask_stamp, sweep_stamp, ev_g_,
+        existence_->update_and_remove(*fitter_, fresh_masks, mask_stamp, ev_g_,
             [this](std::uint64_t id, const rc::CountableInstance& inst)
             {   pmb_return_mass(inst);   // pmb: the removed node's mass back to the undetected intensity (review N5)
-                remember_own_death(id, inst);   // RO5: a free-space removal is an in-room death
-                // shadow-mode death record (§4.2) — p_detect here says whether this was a CONFIDENT
-                // disconfirmation (a real phantom) or a weak one (more likely our own removal bug)
+                remember_own_death(id, inst);   // RO5: an existence removal is an in-room death
+                // shadow-mode death record (§4.2)
                 log_phantom_event("DEATH", id, inst.node_name,
                                   inst.model.state().cx, inst.model.state().cy, &inst,
                                   std::format("L {:.2f}", inst.existence.logodds()));
@@ -1025,11 +1021,19 @@ std::optional<rc::EpistemicProposal> SpecificWorker::compute_offer(rc::Countable
     return prop;
 }
 
-// EG1: the existence half of a look's value — P(exists) as published (occupancy x class) and the clutter rate the existence update
-// prices a spurious mask with (Model.ExistenceClutterProb, the silhouette channel's SensorModel::clutter_prob).
+// EG1: the existence half of a look's value — P(exists) as published (occupancy x class), with the SAME P_D and p_f the existence
+// update weighs the outcome by (EX1, countable_existence_model.h): P_D of a look from the face's standpoint = the measured table over
+// the pose belief × the standpoint's view-cell detectability (CountableExistence::look_p_detect); p_f = the node's last look's, or
+// before its first look the clutter over the whole room (look_p_false). No envelope P(detect), no Model.ExistenceClutterProb.
+// ⚠ p_detect_at holds `inst` by reference: plan_countable calls it synchronously; nothing may store the returned look.
 rc::exist::ExistenceLook SpecificWorker::existence_look(const rc::CountableInstance& inst) const
 {
-    return {inst.p_exists(), cfg_.existence_clutter_prob};
+    rc::exist::ExistenceLook e{inst.p_exists(), 0.0f};
+    if (not existence_ or not fitter_) return e;
+    e.p_false = existence_->look_p_false(inst, fitter_->room_polygon());
+    e.p_detect_at = [ex = existence_.get(), f = fitter_.get(), &inst](float x, float y, float yaw)
+    { return ex->look_p_detect(inst, inst.node_id, f->room_polygon(), Eigen::Vector2f{x, y}, yaw); };
+    return e;
 }
 
 SpecificWorker::OfferInputs SpecificWorker::offer_inputs(const rc::CountableInstance& inst)

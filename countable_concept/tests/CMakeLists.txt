@@ -599,6 +599,17 @@ add_test(NAME pmb_calibration_known_failure COMMAND pmb_test --known-failure cal
 set_tests_properties(pmb_calibration_known_failure PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded" TIMEOUT 3600
                      LABELS slow)
 
+# EX1 (2026-12-10): the ONE existence model of a countable node (src/countable_existence_model.h) — occlusion holds, a phantom in
+# view decays at the predicted rate and dies at underflow, far loses slower than near, calibration over a synthetic population
+# (Wilson, family-wise 1e-3), the hazard bounds L, room containment. Chair's measured table/ACF/permanence. Run: ./existence_model_test
+add_executable(existence_model_test existence_model_test.cpp)
+target_include_directories(existence_model_test PRIVATE ../src ../../common ../../common/concept_manifest)
+target_compile_definitions(existence_model_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(existence_model_test PRIVATE -O2)
+target_link_libraries(existence_model_test PRIVATE Eigen3::Eigen)
+add_test(NAME existence_model_test COMMAND existence_model_test)
+set_tests_properties(existence_model_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
 # WF1 (owner 12-06): the staged-wall flush prior as the {attached, free} mixture on the wall SEGMENT, one back face (the state's),
 # the birth's wall hypotheses scored by the first view (an L-shaped room), the capped update's honest covariance and merge by
 # explanation — synthetic, truth from geometry. Run: LANG=es_ES.UTF-8 ./wall_attachment_test

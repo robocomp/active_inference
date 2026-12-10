@@ -1,90 +1,83 @@
 /*
- * countable_existence.h — evidence-based instance REMOVAL for countable_concept (extracted from SpecificWorker).
+ * countable_existence.h — the existence update and the node-deletion decision of countable_concept (EX1, 2026-12-10).
  *
- * Owns the per-cycle existence update. For each tracked bed it carves the LiDAR sweep(s) against the
- * footprint (top slab + legs; the high "helios" plane plus the optional low "bpearl" plane, each from its own
- * origin) and projects the bedtop silhouette against the YOLO foreground, integrates the per-instance
- * existence log-odds (common/existence_belief.h), and deletes the beds whose volume is demonstrably empty
- * once the removal decision holds for ExistenceRemoveFrames consecutive evidence cycles (debounce).
- *
- * Discipline: OCCUPANCY confirms (holds L up), ABSENCE removes, OCCLUSION / out-of-FoV HOLDs (never a false
- * removal of an unseen bed). Reads the fitter's instances + the LiDAR ingestor's sweeps; deletes nodes via
- * the DSR graph. The worker calls this only while Model.ExistenceRemovalEnabled. Plain class (no Q_OBJECT).
+ * ONE model (countable_existence_model.h): a node is a Bernoulli whose log-odds is predicted by the class's permanence hazard and
+ * updated, on every NEW mask frame, by the tracker's association outcome under the MEASURED detector (P_D by visibility × range,
+ * averaged over the node's pose belief, line of sight through the room's walls and the known furniture) and the class's measured
+ * clutter. A node is deleted only when the P(exists) consumers read has underflowed (or its pose belief lies wholly outside the
+ * room): consumers price p (the controller's OX1), so keeping a node with p > 0 costs nothing a consumer does not already price.
+ * No clamp, no tanh, no debounce, no LiDAR/contour existence channel — see the model header for why each went.
+ * Plain class (no Q_OBJECT); runs on the main thread.
  */
 
 #pragma once
 
-#include "../../common/detectability/detectability.h"   // rc::detect::DetectorEnvelope
 #include "../../common/exclusion/exclusion.h"           // rc::exclusion:: (SHARED no-two-objects rule)
 
 #include <cstdint>
 #include <functional>
 #include <vector>
 #include <memory>
-
-#include <opencv2/core.hpp>
+#include <optional>
 
 #include <dsr/api/dsr_api.h>
 
 #include "countable_config.h"      // rc::CountableConfig
 #include "countable_elapsed.h"     // rc::EvidenceSpan (ET1)
+#include "countable_pmb.h"         // the PMB observation geometry the existence model shares
+#include "../../common/capture_clock/mask_detection_table.h"   // rc::capture::DetectionTable
 
 namespace rc {
 
 class CountableFitter;
-struct CountableInstance;   // one tracked bed (referenced by the on_remove sink below)             // owns the instances (+ silhouette existence)
-class ConceptLidarIngestor;      // stages the per-plane room-frame sweeps
+struct CountableInstance;   // one tracked node (referenced by the on_remove sink below)
 struct EvidenceGlobals;        // dashboard/evidence_monitor.h — removal counters
 
 class CountableExistence
 {
 public:
-    // The detector's operating envelope (min/max projected fill). Set once from config; shared with the
-    // epistemic planner so the viewpoint we ASK for and the absence we BELIEVE use the same model.
-    void set_detector_envelope(const rc::detect::DetectorEnvelope& e) { det_env_ = e; }
-
-    // ── The classifier-free CONTOUR channel's inputs ────────────────────────────────────────────────
-    // The ZED frames for THIS cycle, set by the worker before update_and_remove. Both optional: with no
-    // RGB the gradient half stays silent, with no depth the metric half does, and with neither the whole
-    // channel abstains — which is not the same as it refuting, and the code below keeps them distinct.
-    //
-    // ⚠BORROWED, NOT OWNED, and only for the duration of the call. The ingestors outlive it and this all
-    // runs on the main thread; a cv::Mat handed across a thread boundary would have to be DEEP-COPIED
-    // (a cv::Mat copy is a refcounted shallow handle — see CLAUDE.md). Nothing here writes to them.
-    void set_scene_time(const rc::capture::SceneTime& s) { scene_ = s; }
-    void set_camera_frames(const cv::Mat* rgb, const cv::Mat* depth, std::uint64_t stamp_ms, bool fresh)
-    { rgb_frame_ = rgb; depth_frame_ = depth; frame_stamp_ms_ = stamp_ms; frames_fresh_ = fresh; }
-
-    // The other concepts' standing claims on room space, refreshed by the caller once per cycle (one graph
-    // walk shared with the birth path). SHARED policy: a junior instance's occupancy is discounted by how
-    // much of it a SENIOR object already explains — see common/exclusion/exclusion.h.
+    // The other concepts' standing claims on room space, refreshed by the caller once per cycle (one graph walk shared with the
+    // birth path). They block the camera's line of sight (occlusion HOLDS), like this class's own nodes.
     void set_foreign_claims(const std::vector<rc::exclusion::Claim>* c) { claims_ = c; }
+    void set_scene_time(const rc::capture::SceneTime& s) { scene_ = s; }
+    // The ZED this frame in the room frame (position, optical-axis heading, horizontal FOV); nullopt ⇒ no camera pose ⇒ no look.
+    void set_camera_view(const std::optional<rc::countable::pmb::View>& v) { view_ = v; }
 
-    CountableExistence(std::shared_ptr<DSR::DSRGraph> graph, const CountableConfig& cfg)
-        : G_(std::move(graph)), cfg_(cfg) {}
+    CountableExistence(std::shared_ptr<DSR::DSRGraph> graph, const CountableConfig& cfg);
 
-    // Integrate each existence channel on its own sensor clock (silhouette on a fresh mask frame, LiDAR carve
-    // on a fresh sweep) and delete the demonstrably-empty beds. Removed ids are forgotten in the fitter and
-    // deleted from the graph; removal counters are accrued into ev_g. No-op when no channel has fresh evidence.
-    // mask_stamp_ms / sweep_stamp_ms (ET1 fix round 2, N1): EACH channel's own capture stamp (producer wall ms; mapped to scene time
-    // by set_scene_time). A channel's looks are weighed on that channel's own history per instance — never on another channel's
-    // clock, so a mask frame evaluated after a newer sweep is still a new mask look.
-    void update_and_remove(CountableFitter& fitter, ConceptLidarIngestor* lidar,
-                           bool fresh_masks, bool fresh_sweep, std::uint64_t mask_stamp_ms, std::uint64_t sweep_stamp_ms,
-                           EvidenceGlobals& ev_g,
+    // One NEW mask frame (fresh_masks, its raw capture stamp): every fitted node takes one look (predict + update) and the nodes whose
+    // published P(exists) has underflowed are deleted (forgotten in the fitter, deleted from the graph; counters into ev_g). No-op
+    // without a fresh mask frame: the mask detector is the existence model's only sensor.
+    void update_and_remove(CountableFitter& fitter, bool fresh_masks, std::uint64_t mask_stamp_ms, EvidenceGlobals& ev_g,
                            // on_remove (optional) fires for each doomed instance BEFORE teardown, so the caller can
                            // record the death while the existence state that justified it is still readable. Shadow-mode
                            // phantom log (CONCEPT_AGENT_LIFECYCLE.md §4.2) — a SINK, never a veto: it cannot alter removal.
                            const std::function<void(std::uint64_t, const CountableInstance&)>& on_remove = {});
 
-private:
-    rc::detect::DetectorEnvelope det_env_{};
-    const std::vector<rc::exclusion::Claim>* claims_ = nullptr;
+    double hazard_per_s() const { return hazard_; }
 
-    const cv::Mat* rgb_frame_       = nullptr;   // borrowed, this cycle only — see set_camera_frames
-    const cv::Mat* depth_frame_     = nullptr;   // CV_32F metres, NaN = no return
-    std::uint64_t  frame_stamp_ms_  = 0;
-    bool           frames_fresh_    = false;
+    // ── what the LOOK GAIN prices (EG1 with the SAME P_D and p_f the update uses, EX1 follow-up) ─────────────────────────────
+    // P_D of a look at `inst` from a camera at `cam` looking along `heading`: the table over its pose belief, line of sight through
+    // the walls and the last update's known furniture (its own footprint excluded), times the view cell's posterior detectability
+    // (cell_p_detect). The masks of other classes a hypothetical look would see are unknown: unoccluded = 1. 0 without a table.
+    float look_p_detect(const CountableInstance& inst, std::uint64_t id, const std::vector<Eigen::Vector2f>& poly,
+                        const Eigen::Vector2f& cam, float heading);
+    // p_f for the look gain: the node's last look's, or before its first look the same formula with the clutter spread over the
+    // whole room (the most a view can cover: the view area of a look not yet taken is unknown).
+    float look_p_false(const CountableInstance& inst, const std::vector<Eigen::Vector2f>& poly);
+
+private:
+    const std::vector<rc::exclusion::Claim>* claims_ = nullptr;
+    std::optional<rc::countable::pmb::View> view_;
+    std::optional<rc::capture::DetectionTable> table_;   // measured, or the generic Jeffreys prior (loaded once)
+    bool table_failed_ = false;
+    rc::countable::pmb::Rates rates_;
+    rc::countable::pmb::UndetectedGrid view_grid_;        // geometry only: the room area in view (κ's support)
+    double hazard_ = 0.0;                                 // [1/s] from the manifest's permanence
+    float  short_side_ = 0.0f;                            // the class prior's short side (m)
+    std::vector<rc::countable::pmb::Occluder> occluders_; // the last update's known furniture (look_p_detect's line of sight)
+    std::vector<std::uint64_t> occluder_owner_;           // ... and each one's node id (0 = a foreign claim)
+    bool ensure_table();                                  // load the table once (measured, else the generic prior); false = none
 
     std::shared_ptr<DSR::DSRGraph> G_;
     const CountableConfig&             cfg_;

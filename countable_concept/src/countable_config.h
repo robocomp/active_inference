@@ -406,7 +406,7 @@ struct CountableConfig
     float existence_frame_correlation = 0.0f;
     float existence_logodds_max     = 4.0f;   // clamp |L| so evidence stays finite AND recoverable
     float existence_detection_prob  = 0.85f;  // P(beam through OCCUPIED footprint returns from it)
-    float existence_clutter_prob    = 0.05f;  // P(beam through EMPTY footprint returns anyway) — spurious rate
+    float existence_clutter_prob    = 0.05f;  // UNREAD since EX1 (table clutter in update and gain); parsed for old configs
     float existence_sensor_sigma_m  = 0.03f;  // LiDAR range σ (m) for the soft occ/free surface split
     int   existence_remove_frames   = 15;     // debounce: require the removal decision this many consecutive
                                               // cycles before deleting (transient association hiccups don't remove)
