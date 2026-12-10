@@ -29,6 +29,7 @@ struct ApproachOption
 {
     std::string    name;
     approach::Pose pose;
+    float          weight = 1.0f;   ///< the posterior mass of the support hypothesis this standpoint is for (1 = the only one)
 };
 
 struct ApproachInputs
@@ -111,34 +112,58 @@ struct ApproachCfg
     {
         // ★A RESTING object (a cup on a table) is held up by a support whose footprint is under its own, so the body must stand
         // off the SUPPORT's edge, not the cup's. Which support is a posterior (in.supports: the instance's staged responsibilities
-        // r_k over the footprint-bearing candidates; floor and unmodelled surface carry no footprint and impose nothing). The
-        // standoff is taken in EXPECTATION over the hypotheses: D = Σ_k r_k · max(b, exit_k(d) + clearance + k·σ) + (1 − Σ r_k) · b,
-        // with b the object's own standoff (max of its own D and min_standoff_m; what the floor / unmodelled share needs). Each
-        // term is the farthest-requirement rule the standoff already uses. Continuous in r; r_k → 1 is the full support-edge
-        // standoff, all r_k → 0 the old one. An instance with no supports (every floor / hanging class) is
-        // untouched. (Feasibility, "not inside another footprint", stays the deterministic stands_inside below.)
-        StandCfg stand = cfg.stand;
+        // r_k over the footprint-bearing candidates; floor and unmodelled surface carry no footprint and impose nothing). One
+        // OPTION PER SUPPORT HYPOTHESIS, each with its own standoff D_k = max(own, exit_k(d) + clearance + k·σ) and the weight r_k;
+        // the share (1 − Σ r_k) with no footprint is a hypothesis too, standing at the object's own standoff `own`. (The
+        // expectation of the standoff over the hypotheses lands at a pose no hypothesis wants — rejected.) No cut-off: a hypothesis
+        // with any mass r_k > 0 is an option carrying r_k; the ranking and the planner trade the weights off. The heaviest
+        // hypothesis keeps the plain side name, the others are suffixed (@s<i> for supports[i], @floor for the share without a
+        // footprint). An instance with no supports (every floor / hanging class) is ONE hypothesis of weight 1, untouched; one with
+        // r = 1 on one support is one option, the pre-split one. (Feasibility, "not inside another footprint", stays the
+        // deterministic stands_inside below, per option.)
+        struct Hypothesis { float standoff; float weight; std::string label; };
+        std::vector<Hypothesis> hyps;
         const float sig = sigma_along(in.pos_cov, d.dir, in.robot_pos_sigma_m);
         const float own = std::max(cfg.stand.min_standoff_m, support(in.half_extent, in.yaw, d.dir) + cfg.stand.clearance_m + cfg.stand.sigma_k * sig);
-        float required = 0.0f, mass = 0.0f;
-        for (const auto& [o, r] : in.supports)
+        if (in.supports.empty()) hyps.push_back({cfg.stand.min_standoff_m, 1.0f, {}});
+        else
         {
-            const float c = std::cos(-o.yaw), s = std::sin(-o.yaw);
-            const float cx = in.centre.x() - o.cx, cy = in.centre.y() - o.cy;
-            const float lx = c * cx - s * cy, ly = s * cx + c * cy;   // the centre, in the support's own axes
-            const float dx = c * d.dir.x() - s * d.dir.y(), dy = s * d.dir.x() + c * d.dir.y();
-            const float tx = std::abs(dx) > 0.0f ? (0.5f * o.w - std::copysign(lx, dx)) / std::abs(dx) : std::numeric_limits<float>::infinity();
-            const float ty = std::abs(dy) > 0.0f ? (0.5f * o.h - std::copysign(ly, dy)) / std::abs(dy) : std::numeric_limits<float>::infinity();
-            required += r * std::max(own, std::min(tx, ty) + cfg.stand.clearance_m + cfg.stand.sigma_k * sig);
-            mass += r;
+            float mass = 0.0f;
+            for (std::size_t i = 0; i < in.supports.size(); ++i)
+            {
+                const auto& [o, r] = in.supports[i];
+                if (not (r > 0.0f)) continue;
+                const float c = std::cos(-o.yaw), s = std::sin(-o.yaw);
+                const float cx = in.centre.x() - o.cx, cy = in.centre.y() - o.cy;
+                const float lx = c * cx - s * cy, ly = s * cx + c * cy;   // the centre, in the support's own axes
+                const float dx = c * d.dir.x() - s * d.dir.y(), dy = s * d.dir.x() + c * d.dir.y();
+                const float tx = std::abs(dx) > 0.0f ? (0.5f * o.w - std::copysign(lx, dx)) / std::abs(dx) : std::numeric_limits<float>::infinity();
+                const float ty = std::abs(dy) > 0.0f ? (0.5f * o.h - std::copysign(ly, dy)) / std::abs(dy) : std::numeric_limits<float>::infinity();
+                hyps.push_back({std::max(own, std::min(tx, ty) + cfg.stand.clearance_m + cfg.stand.sigma_k * sig), r, "@s" + std::to_string(i)});
+                mass += r;
+            }
+            if (1.0f - mass > 0.0f) hyps.push_back({own, 1.0f - mass, "@floor"});
+            if (hyps.empty()) hyps.push_back({own, 1.0f, {}});
+            std::ranges::stable_sort(hyps, std::greater{}, &Hypothesis::weight);
+            hyps.front().label.clear();   // the heaviest keeps the plain name
         }
-        if (not in.supports.empty()) stand.min_standoff_m = required + (1.0f - mass) * own;
-        const Pose p = standpoint(in.centre, in.yaw, in.half_extent, d.dir, in.pos_cov, in.robot_pos_sigma_m, stand);
-        // Can the robot BE there: in the room clear of its walls (rc::nbv::is_reachable) and not inside another object, with
-        // room to turn (rc::nbv::stands_inside, the same body radius).
-        if (fits_in_room(Vec2{p.x, p.y}, *in.room_polygon, cfg.turn_radius_m)
-            and not rc::nbv::stands_inside(Vec2{p.x, p.y}, in.others, cfg.turn_radius_m))
-            out.push_back({d.kind, p});
+        const std::size_t first_new = out.size();
+        for (const auto& h : hyps)
+        {
+            StandCfg stand = cfg.stand;
+            stand.min_standoff_m = h.standoff;
+            const Pose p = standpoint(in.centre, in.yaw, in.half_extent, d.dir, in.pos_cov, in.robot_pos_sigma_m, stand);
+            // Can the robot BE there: in the room clear of its walls (rc::nbv::is_reachable) and not inside another object, with
+            // room to turn (rc::nbv::stands_inside, the same body radius).
+            if (not (fits_in_room(Vec2{p.x, p.y}, *in.room_polygon, cfg.turn_radius_m)
+                     and not rc::nbv::stands_inside(Vec2{p.x, p.y}, in.others, cfg.turn_radius_m)))
+                continue;
+            // two hypotheses that stand at the same place are one option: their weights add
+            const auto same = std::find_if(out.begin() + static_cast<std::ptrdiff_t>(first_new), out.end(), [&](const ApproachOption& q)
+                { return std::abs(q.pose.x - p.x) <= 1e-4f and std::abs(q.pose.y - p.y) <= 1e-4f; });
+            if (same != out.end()) same->weight += h.weight;
+            else out.push_back({d.kind + h.label, p, h.weight});
+        }
     };
     add(dirs[first]);
     for (std::size_t i = 0; i < dirs.size(); ++i)

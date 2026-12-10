@@ -51,7 +51,8 @@ void ObjectApproach::update(const ApproachInputs& in, const ApproachCfg& cfg)
             offer.y_m = d.y;
             offer.yaw_rad = d.yaw;
             const float dist = (in.robot - Eigen::Vector2f{d.x, d.y}).norm();
-            offer.value = approach::arrival_value(cfg.value, dist, cfg.arrival_m, in.robot_pos_sigma_m);
+            // the default's value is scaled by the support-hypothesis mass it serves (1 for every single-support object)
+            offer.value = options_.front().weight * approach::arrival_value(cfg.value, dist, cfg.arrival_m, in.robot_pos_sigma_m);
             offer.why = std::format("{} side(s) reachable, default {}", options_.size(), options_.front().name);
         }
     }
