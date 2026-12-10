@@ -136,6 +136,17 @@ target_link_libraries(class_mixup_test PRIVATE Eigen3::Eigen)
 add_test(NAME class_mixup_test COMMAND class_mixup_test)
 set_tests_properties(class_mixup_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 
+# CF1: four real dining chairs round one table are not penalised for being chairs among chairs (VO1's cardinality prior, chair
+# lambda = 4, replaces SingletonInhibition), and a duplicate hypothesis on one chair's data resolves to one (exclusion weighted by
+# the merge sweep's own P(one object)). Synthetic, red before CF1. Run: LANG=es_ES.UTF-8 ./dining_set_class_test
+add_executable(dining_set_class_test dining_set_class_test.cpp ../src/countable_belief.cpp)
+target_include_directories(dining_set_class_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_definitions(dining_set_class_test PRIVATE CHAIR_MANIFEST="${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest/chair.concept.toml")
+target_compile_options(dining_set_class_test PRIVATE -O2)
+target_link_libraries(dining_set_class_test PRIVATE Eigen3::Eigen)
+add_test(NAME dining_set_class_test COMMAND dining_set_class_test)
+set_tests_properties(dining_set_class_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
 # The class factor of existence (spec 2026-11-14 countable class existence §3, §9): class_factor_step, apply_class_step and the
 # product p_exists() = occupancy x class. Run: ./class_factor_test
 add_executable(class_factor_test class_factor_test.cpp ../src/countable_belief.cpp)

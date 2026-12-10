@@ -440,8 +440,8 @@ struct CountableConfig
     // (square-ish footprint, tall) → poorly explained by the bed model → high free energy. Rather than a hard
     // `if (H<1) reject`, the candidate's class probability gates BIRTH (scales the tracker's birth evidence) and the
     // fitted shape's class evidence Λ is the CLASS factor of existence (existence = occupancy × class; own log-odds,
-    // own debounce, apply_class_factor). A SOFT singleton (a kitchen has ~one bed) lets a sibling with more class
-    // evidence inhibit weaker duplicates. All continuous, all bounded, no cuts.
+    // own debounce, apply_class_factor). A per-room CARDINALITY prior (a kitchen has ~one hood) and a mutual exclusion between
+    // hypotheses that claim the SAME data (merge's one_or_two) replace the old distance-blind singleton (VO1). All continuous, all bounded, no cuts.
     bool  countable_filter_enabled   = true;    // master switch for the whole plausibility filter
     float plaus_aspect_scale      = 0.15f;   // aspect_ok = exp(−(|w−h|/(w+h)/scale)²): ~1 square, →0 elongated
     float plaus_size_scale        = 0.15f;   // size_ok  = exp(−((w−fp)²+(h−fp)²)/(2·scale²)); fp = AI2PriorFootprintM
@@ -450,7 +450,7 @@ struct CountableConfig
     float plaus_fe_ref            = 2.0f;    // "healthy bed fit" FE reference — NEEDS LIVE TUNING (≈ a good bed's mean_energy)
     float plaus_fe_scale          = 1.0f;    // fit_ok = exp(−max(0, FE−FeRef)/FeScale)
     float plaus_height_prior_gain = 2000.0f; // short-height prior precision (1/m²) per (deficit/soft) below HeightPlausibleMin; 0 = OFF
-    float singleton_inhibition    = 1.0f;    // mutual-inhibition weight: a sibling with MORE class evidence subtracts this·P(exists) from a weaker one's class L
+    float cardinality_rate        = 0.0f;    // VO1: the class's count per room, zero-truncated Poisson(λ) (manifest [prior.cardinality]; 0 = none declared). Replaces SingletonInhibition.
     bool  countable_filter_log       = false;   // log per-instance plausibility / evidence / existence-delta each cycle
 
     // ── RT-edge covariance upload ─────────────────────────────────────────────────────────────────

@@ -251,6 +251,11 @@ std_deg = 0.0                       # 0 = no room-axis prior (Model.RoomAxisStdD
 why  = "dining chairs stand turned round their tables, not square to the room; the legacy chair had no alignment prior"
 source = "uncited convention (WD3 flag): no source read; the chair declares NO room-axis prior rather than invent a spread. Since WD3 (the wall-parallel term retired) a chair's yaw relative to the room is its data's, plus the four-face wall mode prior on which face is toward a wall. A spread, if the owner wants one, needs a source."
 
+[prior.cardinality]
+# How many of the class a room holds (VO1): zero-truncated Poisson(rate); replaces the SingletonInhibition weight.
+rate = 4.0
+source = "uncited convention: a dining or living room holds several chairs (about 4; P(N=k) proportional to 4^k/k!, so a 5th is mildly less likely than a 4th, not forbidden). Not measured; not from the Webots world."
+
 [prior.permanence]
 # The volatility's hyperprior (countable persistent path): Q is inferred around q0 = rate * dt * scale^2 (spike-and-slab).
 from = "nominal"

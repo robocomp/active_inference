@@ -19,7 +19,7 @@ static rc::exist::RemovalPolicy policy()
 
 int main()
 {
-    const float pi_cls = 0.8f, inh = 1.0f;
+    const float pi_cls = 0.8f, inh = 0.0f;   // inh: the cardinality rate (0 = the class declares none)
 
     // a shape the class argues against: L_cls falls below the removal boundary and the step says so
     {
@@ -31,13 +31,58 @@ int main()
         const auto s = class_factor_step({5.0f}, {0.9f}, pi_cls, inh);
         CHECK(class_probability(s[0].L_cls) > 0.99f and not s[0].argued_against);
     }
-    // singleton: the weaker of two is inhibited by the stronger one's product p; the stronger is untouched
+    // VO1 (a): FIVE real, separated chairs (rate 4, pairwise P(one object) = 0): the weakest keeps a high existence. The old
+    // distance-blind SingletonInhibition = 1 took up to 4 nats off it (the sum of the 4 stronger ones' p), the new model takes off
+    // the cardinality's log(4/5)-ish share only.
     {
-        const auto alone = class_factor_step({2.0f}, {0.9f}, pi_cls, inh);
-        const auto two   = class_factor_step({5.0f, 2.0f}, {0.95f, 0.9f}, pi_cls, inh);
-        const auto first = class_factor_step({5.0f}, {0.95f}, pi_cls, inh);
-        CHECK(std::abs((alone[0].L_cls - two[1].L_cls) - 0.95f) < 1e-4f);
-        CHECK(std::abs(first[0].L_cls - two[0].L_cls) < 1e-6f);
+        const std::vector<float> lam{6.0f, 5.0f, 4.0f, 3.0f, 2.0f}, pp(5, 0.95f);
+        const auto s = class_factor_step(lam, pp, pi_cls, 4.0f);
+        const auto alone = class_factor_step({2.0f}, {0.95f}, pi_cls, 4.0f);
+        const float old_loss = 4 * 0.95f;                                    // what SingletonInhibition = 1 subtracted
+        const float loss = alone[0].L_cls - s[4].L_cls;
+        std::printf("five chairs: weakest L_cls %.3f (alone %.3f), loss %.3f nats vs the old %.2f; p_cls %.3f\n", s[4].L_cls, alone[0].L_cls, loss,
+                    old_loss, class_probability(s[4].L_cls));
+        for (std::size_t i = 0; i < 5; ++i) CHECK(class_probability(s[i].L_cls) > 0.9f and not s[i].argued_against);
+        CHECK(loss < 1.0f and old_loss > 3.0f);
+        // exactly the model: E_m log(4/(m+1)) over the Poisson-binomial count of 4 others at 0.95 (m = 0 carries no term)
+        double e = 0.0;
+        const double q = 0.95, c[5] = {std::pow(1 - q, 4), 4 * q * std::pow(1 - q, 3), 6 * q * q * (1 - q) * (1 - q), 4 * q * q * q * (1 - q), std::pow(q, 4)};
+        for (int m = 1; m <= 4; ++m) e += c[m] * (std::log(4.0) - std::log(double(m + 1)));
+        CHECK(std::abs((s[4].L_cls - alone[0].L_cls) - float(e)) < 1e-4f);
+        // the stronger instances' L does not depend on weaker ones
+        const auto top = class_factor_step({6.0f}, {0.95f}, pi_cls, 4.0f);
+        CHECK(std::abs(top[0].L_cls - s[0].L_cls) < 1e-6f);
+    }
+    // VO1 (b): TWO hypotheses on the SAME cloud (P(one object) = 0.98): the weaker is excluded by the stronger's existence, the
+    // stronger is untouched, and the pair resolves to one (the weaker is argued against; it would not at distance).
+    {
+        const std::vector<float> lam{5.0f, 1.0f}, pp{0.95f, 0.9f}, same{0, 0.98f, 0.98f, 0};
+        const auto s = class_factor_step(lam, pp, pi_cls, 4.0f, same);
+        const auto apart = class_factor_step(lam, pp, pi_cls, 4.0f);
+        const auto first = class_factor_step({5.0f}, {0.95f}, pi_cls, 4.0f);
+        std::printf("same cloud: weaker L_cls %.3f (argued %d) vs apart %.3f (argued %d)\n", s[1].L_cls, int(s[1].argued_against),
+                    apart[1].L_cls, int(apart[1].argued_against));
+        CHECK(s[1].argued_against and not apart[1].argued_against);
+        CHECK(apart[1].L_cls - s[1].L_cls > 2.0f);
+        CHECK(std::abs(s[0].L_cls - first[0].L_cls) < 1e-6f);
+    }
+    // VO1 (c): ONE HOOD per kitchen is strongly preferred by the cardinality prior (rate 0.05): a second, separated hood, which
+    // the old model penalised by the same 0.95 nat as a 5th chair, loses over 3 nats; the first loses none.
+    {
+        const auto s = class_factor_step({5.0f, 2.0f}, {0.95f, 0.9f}, pi_cls, 0.05f);
+        const auto alone = class_factor_step({2.0f}, {0.9f}, pi_cls, 0.05f);
+        const auto first = class_factor_step({5.0f}, {0.95f}, pi_cls, 0.05f);
+        const float loss = alone[0].L_cls - s[1].L_cls;
+        std::printf("two hoods (rate 0.05): the second loses %.3f nats\n", loss);
+        CHECK(std::abs(loss - 0.95f * (std::log(2.0f) - std::log(0.05f))) < 1e-3f and loss > 3.0f);
+        CHECK(std::abs(first[0].L_cls - s[0].L_cls) < 1e-6f);
+        CHECK(s[1].argued_against);
+    }
+    // no cardinality declared and no shared data: the siblings say nothing about each other
+    {
+        const auto s = class_factor_step({5.0f, 2.0f}, {0.95f, 0.9f}, pi_cls, 0.0f);
+        const auto alone = class_factor_step({2.0f}, {0.9f}, pi_cls, 0.0f);
+        CHECK(std::abs(s[1].L_cls - alone[0].L_cls) < 1e-6f);
     }
     // an unmeasured cycle changes nothing: not L_cls, not the debounce, not the logged Λ
     {

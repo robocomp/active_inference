@@ -180,21 +180,56 @@ inline float logit(float p) { return std::log(p / (1.0f - p)); }
 // evidence Λ of measured cycles; it removes an instance only on that evidence (never on the occupancy channels').
 struct ClassStep { float L_cls = 0.0f; bool argued_against = false; };
 
-// One step for every fitted instance. Singleton: a sibling with MORE shape evidence inhibits this one by its own
-// existence probability (p_product = the other instances' occupancy x class), a soft mutual exclusion, no gate:
-//   L_cls,i = logit(p_label_true) + Λ_i − inhibition·Σ_{j≠i} p_j·[Λ_j > Λ_i];  argued_against = (Λ_i − singleton_i) < 0.
+// One step for every fitted instance. VO1 (review 2026-12-10 item 6) replaced the SingletonInhibition weight (a constant nat penalty
+// per stronger sibling, at ANY distance: the weakest of N real chairs lost N−1 nats for being a chair among chairs). Two terms, each
+// from the model of what it says:
+//   · EXCLUSION, only between hypotheses that claim the SAME data. w_ij = P(i and j are ONE object) (the merge sweep's one_or_two,
+//     p_one). i (as a separate object) exists only if no stronger j is the same object that exists: P(distinct_i) = Π_j (1 − p_j w_ij).
+//     Two separated chairs have w ≈ 0 and exclude nothing; two hypotheses on one cloud (w → 1) exclude each other as hard as p_j
+//     says j exists. No weight to tune: the probabilities are the penalty.
+//     ★CF1: P(distinct) is a PROBABILITY of a second, independent condition, so it MULTIPLIES the class probability:
+//     P_cls,i = σ(logit π + Λ_i + cardinality_i) · P(distinct_i). VO1 added log P(distinct) to the LOG-ODDS, which is not the
+//     same thing: a duplicate on one chair's cloud (Λ +7.4, w = 1, p_j 0.99) kept L = 1.39 + 7.4 + log 0.01 = +4.2, P(class) 0.985,
+//     where the product gives P(class) ≈ 0.01 (tests/dining_set_class_test.cpp). For a weak Λ the two agree (σ(a) ≈ e^a).
+//   · CARDINALITY, the class's count per room N ~ zero-truncated Poisson(λ) (manifest [prior.cardinality]): given m OTHER distinct
+//     objects of the class, the odds this is a further one are P(N=m+1)/P(N=m) = λ/(m+1). m is not known, it is the Poisson-binomial
+//     count of the stronger distinct siblings (each exists with p_j, is distinct with 1 − w_ij), so the term is its expectation
+//     Σ_m P(m) log(λ/(m+1)) over m ≥ 1 (m = 0 is the first object: no term, the class's own p_label_true is its prior). Continuous
+//     in every p and w. A hood (λ = 0.05) loses 3.7 nats as a second, a chair (λ = 4) gains for the 2nd and 3rd and loses 0.2 nats at
+//     the 5th. cardinality_rate ≤ 0: the class declares none, no term.
+//   L_cls,i = logit( σ(logit(p_label_true) + Λ_i + cardinality_i) · Π_j (1 − p_j w_ij) );
+//   argued_against = L_cls,i < logit(p_label_true)   (the class factor, with its siblings, says less than the label alone).
+// `p_one` is the n×n row-major matrix of w_ij (symmetric); empty ⇒ every pair distinct.
 inline std::vector<ClassStep> class_factor_step(const std::vector<float>& lambda, const std::vector<float>& p_product,
-                                                float p_label_true, float inhibition)
+                                                float p_label_true, float cardinality_rate, const std::vector<float>& p_one = {})
 {
-    std::vector<ClassStep> out(lambda.size());
-    for (std::size_t i = 0; i < lambda.size(); ++i)
+    const std::size_t n = lambda.size();
+    std::vector<ClassStep> out(n);
+    for (std::size_t i = 0; i < n; ++i)
     {
-        float singleton = 0.0f;
-        for (std::size_t j = 0; j < lambda.size(); ++j)
-            if (j != i and lambda[j] > lambda[i]) singleton += (j < p_product.size() ? p_product[j] : 0.5f);
-        singleton *= inhibition;
-        out[i].L_cls          = logit(p_label_true) + lambda[i] - singleton;
-        out[i].argued_against = (lambda[i] - singleton) < 0.0f;
+        double exclusion = 0.0;
+        std::vector<double> count{1.0};                           // P(m distinct stronger objects exist), built one sibling at a time
+        for (std::size_t j = 0; j < n; ++j)
+        {
+            if (j == i or not (lambda[j] > lambda[i])) continue;
+            const double pj = j < p_product.size() ? double(p_product[j]) : 0.5;
+            const double w  = (p_one.size() == n * n) ? double(p_one[i * n + j]) : 0.0;
+            exclusion += std::log1p(-std::min(pj * w, 1.0 - 1e-6));        // 1e-6: the log's domain; the existence clamp bounds L anyway
+            const double q = pj * (1.0 - w);
+            count.push_back(0.0);
+            for (std::size_t m = count.size() - 1; m > 0; --m) count[m] = count[m] * (1.0 - q) + count[m - 1] * q;
+            count[0] *= (1.0 - q);
+        }
+        double cardinality = 0.0;
+        if (cardinality_rate > 0.0f)
+            for (std::size_t m = 1; m < count.size(); ++m)
+                cardinality += count[m] * (std::log(double(cardinality_rate)) - std::log(double(m + 1)));
+        // log P_cls = log σ(a) + exclusion, a = logit π + Λ + cardinality; L = log P − log(1 − P), stable for P near 0 and 1
+        const double a     = double(logit(p_label_true)) + double(lambda[i]) + cardinality;
+        const double log_p = -std::log1p(std::exp(-a)) + exclusion;
+        const double L     = exclusion == 0.0 ? a : log_p - std::log(-std::expm1(log_p));
+        out[i].L_cls          = float(L);
+        out[i].argued_against = L < double(logit(p_label_true));
     }
     return out;
 }

@@ -783,7 +783,23 @@ void SpecificWorker::apply_class_factor()
     if (ids.empty())
         return;
 
-    const auto steps = rc::countable::class_factor_step(lambda, p_product, cfg_.class_p_label_true, cfg_.singleton_inhibition);
+    // "The same data" (VO1): w_ij = P(i and j are ONE object), the merge sweep's own one_or_two on both position beliefs and this
+    // look's detections. The sweep merges pairs with w > ½; the pairs left here are the ones it did not, and weight the exclusion.
+    const std::size_t n_f = ids.size();
+    std::vector<float> p_one;
+    if (core_params_filled_ and n_f > 1)
+    {
+        p_one.assign(n_f * n_f, 0.0f);
+        const float area_poly = fitter_->has_room_polygon() ? rc::polygon_area(fitter_->room_polygon()) : 0.0f;
+        const rc::MergeModel mm = rc::countable::trk::merge_model(core_params_, area_poly > 0.0f ? area_poly : rc::recall::Params{}.room_area_m2);
+        std::vector<rc::MergeTrack> mt;
+        mt.reserve(n_f);
+        for (const std::uint64_t id : ids) mt.push_back(rc::countable::trk::merge_track(insts.at(id), core_params_));
+        for (std::size_t a = 0; a < n_f; ++a)
+            for (std::size_t b = a + 1; b < n_f; ++b)
+                p_one[a * n_f + b] = p_one[b * n_f + a] = float(rc::one_or_two(mt[a], mt[b], last_countable_dets_xy_, mm).p_one);
+    }
+    const auto steps = rc::countable::class_factor_step(lambda, p_product, cfg_.class_p_label_true, cfg_.cardinality_rate, p_one);
 
     // The SAME policy the occupancy debounce uses (rc::exist::RemovalPolicy): a second, weaker streak on the same
     // kind of belief would fire first and silently mask any fix applied to the first (existence_belief.h).
