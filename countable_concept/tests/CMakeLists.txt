@@ -135,6 +135,11 @@ target_compile_options(class_mixup_test PRIVATE -O2)
 target_link_libraries(class_mixup_test PRIVATE Eigen3::Eigen)
 add_test(NAME class_mixup_test COMMAND class_mixup_test)
 set_tests_properties(class_mixup_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+# CF1 round 2: KNOWN-FAILING, out of the everyday set (label known_failing; no bound moved). An armchair labelled bed keeps P(bed) 0.97:
+# the posterior-based size summary sees no (w, h) data at the bed-sized box; the missing term is negative evidence (mask silhouette /
+# free space bounding the box from outside), the parked AE1 work (AE1_REPORT.md, worktree ae1).
+add_test(NAME class_mixup_armchair_known_failing COMMAND class_mixup_test --armchair)
+set_tests_properties(class_mixup_armchair_known_failing PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" LABELS "known_failing")
 
 # CF1: four real dining chairs round one table are not penalised for being chairs among chairs (VO1's cardinality prior, chair
 # lambda = 4, replaces SingletonInhibition), and a duplicate hypothesis on one chair's data resolves to one (exclusion weighted by

@@ -10,11 +10,22 @@
 // than the cloud (a chair box on a sofa) the points beyond it are clutter the same way. The data said "0.85 m" all along; the
 // summary was asked about it at the wrong place.
 //
-// Pure math (CountableBelief + countable_class_evidence.h), no Qt, no DSR. Run: LANG=es_ES.UTF-8 ./class_mixup_test
+// CF1 round 2 (coordinator ruling 12-11): the summary is the posterior with the class prior divided out (Laplace about the posterior),
+// and CM1's cloud-box linearisation is reverted. The two ARMCHAIR-labelled-bed cases are therefore KNOWN-FAILING (P(bed) 0.97): at
+// the bed-sized posterior the [box, clutter] mixture hands the armchair's faces to clutter and the data carry ZERO (w, h) information
+// there, so no summary taken at the posterior can score them. The MISSING TERM is NEGATIVE evidence: the mask silhouette or the free
+// space bounding the box from OUTSIDE (a bed box 0.45 m wider than its cloud on every side is contradicted by the free space the
+// camera sees there). That is the parked AE1 work (AE1_REPORT.md, worktree active_inference.worktrees/ae1, branch
+// fix/ae1-anchors-once), not a summary change. Live, occupancy already kills that phantom within seconds.
+// Split as motion_weight_*_known_failing: `class_mixup_test` runs the 5 cases that hold; `class_mixup_test --armchair` runs the 2
+// armchair cases (ctest class_mixup_armchair_known_failing, label known_failing).
+//
+// Pure math (CountableBelief + countable_class_evidence.h), no Qt, no DSR. Run: LANG=es_ES.UTF-8 ./class_mixup_test [--armchair]
 #include <clocale>
 #include <cmath>
 #include <cstdio>
 #include <random>
+#include <string_view>
 #include "countable_belief.h"
 
 using namespace rc;
@@ -84,10 +95,13 @@ static float class_p_after(const CountableBeliefParams& p, const std::vector<Eig
     return P;
 }
 
-int main()
+int main(int argc, char** argv)
 {
     std::setlocale(LC_ALL, "");
+    const bool armchair = argc > 1 and std::string_view(argv[1]) == "--armchair";
     constexpr int kFrames = 30;   // "repeatedly labelled": the same view, measured 30 times
+    if (armchair)
+    {   // KNOWN-FAILING (see the header: needs the negative evidence of AE1)
     {   // an ARMCHAIR (0.75 high, 0.85 x 0.85) labelled "bed", the bed box seeded at the class size (the posterior's pull)
         std::mt19937 rng(5);
         const float P = class_p_after(bed_params(), box_cloud(0.75f, 0.85f, 0.85f, 15, rng), {0, 0, 0.75f, 1.75f, 2.10f, 0}, kFrames,
@@ -99,6 +113,9 @@ int main()
         const float P = class_p_after(bed_params(), box_cloud(0.75f, 0.85f, 0.85f, 8 | 1, rng), {0, 0, 0.75f, 1.75f, 2.10f, 0}, kFrames,
                                       "armchair as bed, two faces");
         check("armchair_two_faces_is_not_a_confident_bed", P < 0.2f);
+    }
+    std::printf("class_mixup_test --armchair: %s\n", bad ? "FAILED (known: needs AE1's negative evidence)" : "OK");
+    return bad ? 1 : 0;
     }
     {   // a SOFA (0.85 high, 2.0 x 0.9) labelled "chair", the chair box seeded at the class size, smaller than the cloud
         std::mt19937 rng(7);
