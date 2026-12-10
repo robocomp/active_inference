@@ -73,7 +73,7 @@ NORUN=1 bash $S/run_crossing.sh crossing/$1 $START >/dev/null 2>&1
 # CONCEPT UIs (+ retina and room_concept) START MINIMISED, whatever checkout they run from (owner 2026-12-08: every pinned binary — engine-v2, ro*, int* —
 # predates UI1's start_minimized code, so they all opened un-minimised). Each agent window is iconified ONCE, from outside
 # (scripts/iconify_agents.py, X WM_CHANGE_STATE); a window the user restores stays restored (per-run state file).
-ICON_AGENTS="${CONCEPT_AGENTS:-nightstand_concept bed_concept toilet_concept refrigerator_concept hood_concept chair_concept table_concept} ltom_agent retina room_concept"  # retina + room: owner 12-08
+ICON_AGENTS="${CONCEPT_AGENTS:-nightstand_concept bed_concept toilet_concept refrigerator_concept hood_concept chair_concept table_concept} ltom_agent ltsm_agent retina room_concept"  # retina + room: owner 12-08
 ( while [ "$(cat $LOCK 2>/dev/null)" = "$$" ]; do
     DISPLAY=:0 python3 -I $S/iconify_agents.py --state crossing/$1/iconified.txt $ICON_AGENTS > /dev/null 2>&1; sleep 5; done ) &
 room_now() { grep -a "current room changed" $L/controller.log | tail -1 | awk '{print $NF}'; }
