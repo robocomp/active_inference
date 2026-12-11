@@ -50,6 +50,7 @@ struct Reliability
 {
     double a = 4, b = 1;
     double mean() const { return a / (a + b); }
+    // The caller guarantees outcome is in [0, 1]; there is no clamp.
     void score(double outcome) { a += outcome; b += 1.0 - outcome; }
 };
 

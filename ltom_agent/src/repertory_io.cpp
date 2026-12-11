@@ -297,7 +297,7 @@ bool from_json(const QJsonObject& o, Human& h)
     {
         const QJsonObject j = v.toObject();
         auto rep = rc::reported::decode_claim(j["value"].toString().toStdString());
-        if (not rep.has_value()) return false;
+        if (not rep.has_value()) continue;   // a predicate this build does not know (a newer file): skip it, keep loading
         ReportRecord r{*rep, said_from(j), std::nullopt, 0};
         if (not parse_uid(j["stamp"].toString(), r.stamp)) return false;
         if (j.contains("outcome")) r.outcome = static_cast<float>(j["outcome"].toDouble());

@@ -376,6 +376,28 @@ static void test_reports_survive_save_load()
     }
 }
 
+static void unknown_saved_report_skipped_rest_loads()
+{
+    const fs::path f = fresh_dir() / "rep.json";
+    Repertory r = make_repertory();
+    HumanBook b;
+    b.apply(Claim{ClaimKind::observes, "gone|mem:41", 0, "the chair is gone", 1}, r, 1794420000000);
+    b.apply(Claim{ClaimKind::observes, "door_shut|door_2", 0, "door_2 is shut", 2}, r, 1794420001000);
+    CHECK(save_repertory(f, r, &b));
+    std::string txt = read_file(f);
+    const auto at = txt.find("gone|mem:41");
+    CHECK(at != std::string::npos);
+    if (at == std::string::npos) return;
+    txt.replace(at, 5, "colour");   // a newer build's predicate
+    { std::ofstream o(f); o << txt; }
+    Repertory r2(3000);
+    HumanBook b2;
+    CHECK(load_repertory(f, r2, &b2) == LoadResult::loaded);
+    CHECK(r2.entries().size() == r.entries().size() and not r2.entries().empty());
+    CHECK(b2.human().reports.size() == 1);
+    if (b2.human().reports.size() == 1) CHECK(b2.human().reports[0].report.target == "door_2");
+}
+
 int main()
 {
     test_thumbnails_survive_a_round_trip();
@@ -396,6 +418,7 @@ int main()
     test_save_keeps_entries_with_humans();
     test_session_preference_not_saved();
     test_reports_survive_save_load();
+    unknown_saved_report_skipped_rest_loads();
     if (failures == 0) std::println("test_repertory_io: ok");
     return failures == 0 ? 0 : 1;
 }
