@@ -8,9 +8,10 @@
 // penetration depth of a pair of parts, the PROFILE (MAP) likelihood under the support, jointly over the real surfaces, is
 //     E = min_δ [ Σ_pairs ½ p(yaw_nb + δ)² / (σ_s² + v₋ᵧ) + ½ δ²/σ_y² ]   (0 while the solids are apart or touching at δ = 0)
 // — the profile, not the marginal: its fixed-point set is exactly "no penetration", so tucked and touching objects are untouched,
-// bit for bit. v is held fixed per evaluation (CW1 holds v); the curvature is Gauss–Newton: r = p/√(σ_s²+v), J = ∂p/∂θ_own/√(σ_s²+v),
-// hess_gn = JᵀJ, grad = Jᵀr. Jacobians are central differences of the penetration itself (the min over the SAT axes is piecewise
-// smooth; ∂p is taken where the pair penetrates, p > 0).
+// bit for bit. The curvature is Gauss–Newton by VARIABLE PROJECTION: E = ½|r(θ)|² with the profiled residuals
+// r = [p_i(yaw_nb + δ*(θ))₊/√(σ_s²+v₋ᵧ,i) …, δ*(θ)/σ_y]; grad = Jᵀr, hess_gn = JᵀJ over all six DOF. J on (cx, cy, H, w, h) by the
+// envelope theorem (δ* and v₋ᵧ held, as CW1 holds v); on the own yaw by re-solving δ* (see interpenetration_term). Jacobians are
+// central differences of the penetration itself (the min over the SAT axes is piecewise smooth; ∂p is taken where p > 0).
 //
 // PENETRATION. For two upright boxes the separating-axis test reduces exactly to the z-interval overlap and the 2-D test on the two
 // footprints' four face normals; p is the smallest overlap over those five axes, 0 when any axis separates or touches. It is the
@@ -148,9 +149,11 @@ struct Term
 namespace detail
 {
 inline constexpr double kStep = 1e-6;    // central-difference step (m or rad); the penetration is piecewise linear in the pose
-inline constexpr double kProfileStep = 1e-5;   // central-difference step (rad) of the profiled E in the own yaw: E carries the inner
-                                               // search's stopping error (≈ 1e-12 on the kink, where E is linear in δ*), which a step
-                                               // h divides by h: 1e-6 at kStep, 1e-7 here; the truncation h²E‴/6 stays ≈ 1e-10.
+inline constexpr double kProfileStep = 1e-5;   // central-difference step (rad) of the profiled residuals in the own yaw (δ* re-solved
+                                               // at each side): r carries the inner search's stopping error, which a step h divides
+                                               // by h; rᵀJ₅ = dE/dθ₅ is insensitive to it to first order (stationarity in δ), so the
+                                               // gradient matches an independent difference of E to < 1e-6 relative here, where kStep
+                                               // left 1e-5 (measured); the truncation h²·r‴/6 stays ≈ 1e-10.
 inline constexpr int kGoldenIters = 100; // golden-section iterations on the derived bracket: a solver resolution (0.618^100 ≈ 1e-21), not a model constant
 using V6 = Eigen::Matrix<double, 6, 1>;
 
@@ -239,17 +242,18 @@ inline ProfileMin profile_min(const Eigen::Matrix<double, 6, 1>& theta_own, cons
 // PROFILED, as CW1 profiles the wall's error — E(θ) = min_δ J(δ) — not marginalised into p (a marginal pushes on the legal side). The
 // exact |·| geometry is kept; the V-kink of |sin Δ| at aligned orientations is absorbed by the inner minimum (E is C¹ there for σ_y > 0).
 // Aligned contact (no penetration at δ = 0) ⇒ J(0) = 0 ⇒ E = 0 and grad = 0 exactly.
-// Gradient and Gauss–Newton curvature on (cx, cy, H, w, h) by the envelope theorem: those of the outer term with yaw_nb + δ* held fixed
-// (v₋ᵧ fixed, as CW1 holds v) — J is differentiable in those at δ* (they do not move the relative yaw).
-// THE YAW (task-3 review fix 1): the profile's minimiser δ* often lands ON the relative-yaw kink (the inner min aligns the two boxes),
-// where J is not differentiable in the own yaw and the envelope theorem fails (a central difference straddles the symmetric V: ≈ 0
-// while E has a real slope). So for σ_y > 0 the yaw component is taken from the C¹ profile E itself: grad₅ = the central difference
-// of E in θ₅, the inner min RE-SOLVED at each side (kProfileStep). Not the joint direction (θ₅, δ) += (h, h) at the found δ* (inner
-// stationarity): exact on the kink, but off it that slope carries ∂J/∂δ at δ*, which is not 0 to better than the golden search's
-// stopping error (3e-6 relative, measured), whereas a re-solved minimum VALUE is insensitive to that error to second order.
-// Its Gauss–Newton curvature is the profile's own as ONE residual r = √(2E):
-// ∂r/∂θ₅ = grad₅/r, so hess₅₅ = grad₅² / (2E), and the yaw row/column couples to nothing else (block-diagonal, PSD). The same rule on
-// and off the kink, so the curvature is continuous in θ. σ_y = 0 keeps the exact form (no profile, the envelope on every DOF).
+// VARIABLE PROJECTION (task-3 review fix 2). E = ½|r(θ)|², the profiled residual vector
+//     r(θ) = [ p_i(θ; yaw_nb + δ*(θ))₊ / √(σ_s² + v₋ᵧ,i) …,  δ*(θ)/σ_y ],
+// and the Gauss–Newton form is the one of r: grad = Jᵀr, hess_gn = JᵀJ over all six DOF (PSD, coupled, bounded — r is Lipschitz, so J
+// is bounded however small the overlap). Columns:
+//   • (cx, cy, H, w, h): the envelope theorem — ∂p_i/∂θ_k at yaw_nb + δ* held fixed, v₋ᵧ held fixed as CW1 holds v; the δ entry 0.
+//     These DOF do not move the relative yaw, so J is differentiable in them at δ*.
+//   • the own yaw (σ_y > 0): δ* often lands ON the relative-yaw kink (the inner min aligns the boxes), where the envelope theorem fails
+//     (a difference at fixed δ* straddles the symmetric V). So the θ₅ column is the central difference of r itself, δ* RE-SOLVED at each
+//     side (kProfileStep), v₋ᵧ re-evaluated there: dr/dθ₅ including dδ*/dθ₅ (= 1 on the kink, −J_δθ/J_δδ off it), with no regime test.
+//     rᵀ·(that column) is dE/dθ₅ (E = ½|r|² at every θ), and its stationarity in δ makes it insensitive to the search's stopping error.
+//   • σ_y = 0: no profile, δ* = 0, the envelope column on the yaw too (the exact form).
+// Off the kink the coupled JᵀJ is the envelope's own curvature plus the δ*-motion it ignored; on it, the only correct one.
 inline Term interpenetration_term(const Eigen::Matrix<double, 6, 1>& theta_own, const rc::ai::parts::Table& own, double own_z0,
                                   const Eigen::Matrix<double, 6, 1>& theta_nb, const Eigen::Matrix<double, 6, 1>& std_nb,
                                   const rc::ai::parts::Table& nb, double nb_z0, double sigma_s)
@@ -258,44 +262,59 @@ inline Term interpenetration_term(const Eigen::Matrix<double, 6, 1>& theta_own, 
     Term out;
     const ProfileMin pm = profile_min(theta_own, own, own_z0, theta_nb, std_nb, nb, nb_z0, sigma_s);
     if (not (pm.E > 0.0)) return out;                                  // apart or touching at the published yaw: exactly nothing
-    const double delta = pm.delta, Jd = pm.E;
-    const double sy = std_nb(5);
-    // the yaw component from the profile itself (see above): the central difference of E, the inner min re-solved at each side
-    double g5 = 0.0;
-    const auto put_yaw = [&]
+    const double delta = pm.delta, sy = std_nb(5);
+    const bool profiled = sy > 0.0;
+    out.delta = delta;
+    out.E = pm.E;
+    // the profiled residual vector at (θ, δ): the pairs' p₊/√(σ_s²+v₋ᵧ) (v₋ᵧ evaluated there), then δ/σ_y when profiled
+    const auto residuals = [&](const V6& to, double d)
     {
-        if (not (sy > 0.0)) return;
+        V6 tn = theta_nb;
+        tn(5) += d;
+        const auto p = detail::pair_p(to, own, own_z0, tn, nb, nb_z0);
+        Eigen::VectorXd r = Eigen::VectorXd::Zero(Eigen::Index(p.size()) + (profiled ? 1 : 0));
+        if (std::ranges::any_of(p, [](double x) { return x > 0.0; }))
+        {
+            const auto v = detail::pair_v_minus_yaw(to, own, own_z0, tn, std_nb, nb, nb_z0, p.size());
+            for (std::size_t i = 0; i < p.size(); ++i)
+                if (p[i] > 0.0) r(Eigen::Index(i)) = p[i] / std::sqrt(sigma_s * sigma_s + v[i]);
+        }
+        if (profiled) r(r.size() - 1) = d / sy;
+        return r;
+    };
+    const Eigen::VectorXd r0 = residuals(theta_own, delta);
+    const Eigen::Index m = r0.size(), np = m - (profiled ? 1 : 0);
+    Eigen::Matrix<double, Eigen::Dynamic, 6> J = Eigen::Matrix<double, Eigen::Dynamic, 6>::Zero(m, 6);
+    // envelope columns: ∂p/∂θ_k at yaw_nb + δ*, v₋ᵧ fixed (the yaw too when not profiled)
+    {
+        V6 tn = theta_nb;
+        tn(5) += delta;
+        const auto p0 = detail::pair_p(theta_own, own, own_z0, tn, nb, nb_z0);
+        if (std::ranges::any_of(p0, [](double x) { return x > 0.0; }))
+        {
+            const auto v = detail::pair_v_minus_yaw(theta_own, own, own_z0, tn, std_nb, nb, nb_z0, p0.size());
+            for (int k = 0; k < (profiled ? 5 : 6); ++k)
+            {
+                V6 up = theta_own, dn = theta_own;
+                up(k) += detail::kStep; dn(k) -= detail::kStep;
+                const auto pu = detail::pair_p(up, own, own_z0, tn, nb, nb_z0), pd = detail::pair_p(dn, own, own_z0, tn, nb, nb_z0);
+                for (Eigen::Index i = 0; i < np; ++i)
+                    if (p0[std::size_t(i)] > 0.0)
+                        J(i, k) = (pu[std::size_t(i)] - pd[std::size_t(i)]) / (2.0 * detail::kStep) / std::sqrt(sigma_s * sigma_s + v[std::size_t(i)]);
+            }
+        }
+    }
+    // the own-yaw column of the profiled residuals: δ* re-solved at each side
+    if (profiled)
+    {
         V6 up = theta_own, dn = theta_own;
         up(5) += detail::kProfileStep; dn(5) -= detail::kProfileStep;
-        g5 = (profile_min(up, own, own_z0, theta_nb, std_nb, nb, nb_z0, sigma_s).E
-              - profile_min(dn, own, own_z0, theta_nb, std_nb, nb, nb_z0, sigma_s).E) / (2.0 * detail::kProfileStep);
-        out.grad(5) = g5;
-        out.hess_gn.row(5).setZero(); out.hess_gn.col(5).setZero();
-        out.hess_gn(5, 5) = g5 * g5 / (2.0 * Jd);
-    };
-    out.delta = delta;
-    out.E = Jd;
-    V6 tn = theta_nb;
-    tn(5) += delta;
-    const auto p0 = detail::pair_p(theta_own, own, own_z0, tn, nb, nb_z0);
-    if (std::ranges::none_of(p0, [](double p) { return p > 0.0; })) { put_yaw(); return out; }   // E = ½δ*²/σ_y²: only through δ*(θ₅)
-    const auto v = detail::pair_v_minus_yaw(theta_own, own, own_z0, tn, std_nb, nb, nb_z0, p0.size());
-    std::vector<V6> dp(p0.size(), V6::Zero());
-    for (int k = 0; k < 6; ++k)
-    {
-        V6 up = theta_own, dn = theta_own;
-        up(k) += detail::kStep; dn(k) -= detail::kStep;
-        const auto pu = detail::pair_p(up, own, own_z0, tn, nb, nb_z0), pd = detail::pair_p(dn, own, own_z0, tn, nb, nb_z0);
-        for (std::size_t i = 0; i < p0.size(); ++i) dp[i](k) = (pu[i] - pd[i]) / (2.0 * detail::kStep);
+        const double du = profile_min(up, own, own_z0, theta_nb, std_nb, nb, nb_z0, sigma_s).delta;
+        const double dd = profile_min(dn, own, own_z0, theta_nb, std_nb, nb, nb_z0, sigma_s).delta;
+        J.col(5) = (residuals(up, du) - residuals(dn, dd)) / (2.0 * detail::kProfileStep);
     }
-    for (std::size_t i = 0; i < p0.size(); ++i)
-    {
-        if (not (p0[i] > 0.0)) continue;
-        const double prec = 1.0 / (sigma_s * sigma_s + v[i]);
-        out.grad += p0[i] * prec * dp[i];
-        out.hess_gn += prec * dp[i] * dp[i].transpose();
-    }
-    put_yaw();
+    out.grad = J.transpose() * r0;
+    out.hess_gn = J.transpose() * J;
     return out;
 }
 

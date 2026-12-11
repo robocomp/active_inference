@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
+#include <Eigen/Eigenvalues>
 #include <vector>
 #include "countable_belief.h"
 #include "countable_belief_params.h"
@@ -651,7 +652,7 @@ int main(int argc, char** argv)
     // yaw_grad_on_kink (task-3 review fix 1): the profiled δ* lands ON the relative-yaw kink (the inner min aligns the boxes), where the
     // envelope theorem fails for the own yaw. The term's grad₅ is the profile's own slope: it must equal the central difference of E (the
     // inner min re-solved) on both sides of the kink and on it, at sub-σ_y relative yaw — the reviewer's scene: a 0.5 × 0.5 box at
-    // (0.05, 0) against a 1.2 × 0.8 box at (0, 0.6) (5 cm overlap), std 0.02, σ_y 0.05, σ_s 0.03. hess₅₅ = grad₅²/(2E) (one residual).
+    // (0.05, 0) against a 1.2 × 0.8 box at (0, 0.6) (5 cm overlap), std 0.02, σ_y 0.05, σ_s 0.03. Fix 2: (b)–(d) below.
     {
         const parts::Table Tb{};   // solid = "box": the whole fitted box
         const Th nbt = theta(0.0, 0.6, 0.75, 1.2, 0.8, 0.0);
@@ -665,7 +666,54 @@ int main(int argc, char** argv)
             const double fd = (interpenetration_term(up, Tb, 0.0, nbt, sd, Tb, 0.0, 0.03).E - interpenetration_term(dn, Tb, 0.0, nbt, sd, Tb, 0.0, 0.03).E) / (2.0 * hk);
             std::printf("  yaw_grad_on_kink yaw %+.3f: delta* %+.4f grad5 %+.6f FD(E) %+.6f hess55 %.4g\n", y0, t.delta, t.grad(5), fd, t.hess_gn(5, 5));
             CHECK(t.E > 0.0 and std::abs(t.grad(5) - fd) <= 1e-6 * std::max(1.0, std::abs(fd)));
-            CHECK(t.hess_gn(5, 5) == t.grad(5) * t.grad(5) / (2.0 * t.E) and t.hess_gn.row(5).head<5>().isZero(0.0));
+            // (b) variable projection: hess_gn = JᵀJ, grad = Jᵀr of the profiled residuals (m = 2 here: one pair + δ*/σ_y, J of full row
+            // rank), so the term's own GN step predicts a drop of ½gᵀH⁺g = ½rᵀJ(JᵀJ)⁺Jᵀr = ½|r|² = E EXACTLY — the old rank-1 yaw
+            // block predicted 2E. The identity is exact in arithmetic; the tolerance is floating point through H's conditioning on its
+            // range, 64·ε_mach·κ (κ over the eigenvalues the decomposition keeps), printed.
+            const auto cod = t.hess_gn.completeOrthogonalDecomposition();
+            const Th step = -cod.solve(t.grad);
+            const double drop = -(t.grad.dot(step) + 0.5 * step.dot(t.hess_gn * step));
+            Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>> es(t.hess_gn);
+            const auto ev = es.eigenvalues();   // ascending
+            const double kappa = ev(5) / ev(6 - cod.rank());
+            const double tol = 64.0 * std::numeric_limits<double>::epsilon() * kappa;
+            std::printf("    GN predicted drop %.10g vs E %.10g (rank %ld, kappa %.3g, tol %.2g)\n", drop, t.E, long(cod.rank()), kappa, tol);
+            CHECK(t.hess_gn.isApprox(t.hess_gn.transpose(), 0.0) and ev(0) >= -tol * ev(5));
+            CHECK(std::abs(drop - t.E) <= tol * t.E);
+            CHECK(t.hess_gn.row(5).head<5>().cwiseAbs().maxCoeff() > 0.0);   // the yaw is coupled to the translation it moves
+        }
+        // (d) the inner min by brute force at one configuration on the kink and one off it: no point of a dense grid on the derived
+        // bracket |δ| ≤ σ_y√(2J(0)) beats the term's E.
+        for (const double y0 : {0.002, 0.05})
+        {
+            const Th th = theta(0.05, 0.0, 0.9, 0.5, 0.5, y0);
+            const Term t = interpenetration_term(th, Tb, 0.0, nbt, sd, Tb, 0.0, 0.03);
+            const auto J = [&](double dl) { return profile_objective(th, Tb, 0.0, nbt, sd, Tb, 0.0, 0.03, dl); };
+            const double Bk = sd(5) * std::sqrt(2.0 * J(0.0));
+            double Jgrid = J(0.0);
+            for (int i = 0; i <= 200000; ++i) Jgrid = std::min(Jgrid, J(-Bk + 2.0 * Bk * i / 200000.0));
+            std::printf("  inner min yaw %.3f: E %.12g grid min %.12g\n", y0, t.E, Jgrid);
+            CHECK(t.E <= Jgrid);
+        }
+        // (c) the curvature stays bounded at contact onset: overlap ε → 0 (cy = −0.05 + ε, the faces meeting at ε = 0), on the kink
+        // (yaw 0) and off it. The residuals are Lipschitz, so hess_gn₅₅ must not grow as ε shrinks (an ordering over ε), and stays
+        // within the value at a 1 mm overlap. (The rank-1 g²/2E form grew as 1/ε: 0.35, 7.9, 671, 6.6e4.)
+        for (const double y0 : {0.0, 0.003})
+        {
+            std::vector<double> h55;
+            for (const double eps : {1e-3, 1e-6, 1e-7, 1e-8, 1e-9})
+            {
+                const Term t = interpenetration_term(theta(0.05, -0.05 + eps, 0.9, 0.5, 0.5, y0), Tb, 0.0, nbt, sd, Tb, 0.0, 0.03);
+                std::printf("  onset yaw %.3f overlap %.0e: E %.3g hess55 %.17g\n", y0, eps, t.E, t.hess_gn(5, 5));
+                CHECK(t.E > 0.0 and std::isfinite(t.hess_gn(5, 5)));
+                h55.push_back(t.hess_gn(5, 5));
+            }
+            // on the kink the column averages a shrinking penetrated side: strictly non-growing as ε shrinks. Off it (yaw 0.003) the inner
+            // min rotates the boxes clear (E plateaus at ½δ*²/σ_y²) and hess55 is FLAT in ε to the yaw column's difference error (≈ 1e-6
+            // relative, printed) — an ordering there would test that noise, so the bound asserted is the 1 mm value's, for every ε.
+            if (y0 == 0.0)
+                for (std::size_t i = 2; i < h55.size(); ++i) CHECK(h55[i] <= h55[i - 1]);
+            for (std::size_t i = 1; i < h55.size(); ++i) CHECK(h55[i] <= h55.front());
         }
     }
 

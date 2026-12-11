@@ -41,10 +41,11 @@ support, jointly over the real surfaces, is
 
   E = min_δ [ ½ · p(yaw_j + δ)² / (σ_s² + v_j) + ½ δ²/σ_y² ]   (E = 0 while the solids are apart or touching at δ = 0)
 
-  The inner minimum makes E C¹ across the kink. Its gradient on (cx, cy, H, w, h) is the envelope theorem's at δ*; on the
-  own yaw δ* often sits ON the kink, where the envelope theorem fails, so that component is the profile's own slope (the
-  central difference of E, the inner min re-solved) with the Gauss–Newton curvature of E as one residual r = √(2E):
-  g_yaw² / (2E).
+  The inner minimum makes E C¹ across the kink. The Gauss–Newton form is by variable projection: E = ½|r(θ)|² with the
+  profiled residuals r = [p_i(yaw_j + δ*(θ))₊/√(σ_s²+v_j,i) …, δ*(θ)/σ_y], grad = Jᵀr, hess = JᵀJ over all six DOF (PSD,
+  coupled, bounded at contact onset). J on (cx, cy, H, w, h) is the envelope theorem's at δ*; on the own yaw δ* often sits
+  ON the kink, where the envelope theorem fails, so that column is the central difference of r with δ* re-solved at each
+  side. The term's own GN step then predicts a drop of exactly E.
 
 - Hard in the world, soft in the estimate: the price of cutting in grows with the depth and with how well the neighbour
   is known, and nothing is clamped. No threshold or fitted constant enters.
