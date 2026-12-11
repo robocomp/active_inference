@@ -131,7 +131,7 @@ struct Problem
 {
     // Row ranges per term, so a solve can be split into WHICH term is paying. A total tells you nothing
     // about whether a bounded term is being swamped by an unbounded one.
-    int row_bend = 0, row_jerk = 0, row_clear = 0, row_anchor = 0, row_gauge = 0;
+    int row_bend = 0, row_jerk = 0, row_clear = 0, row_anchor = 0, row_gauge = 0, row_pref = 0;
     // Residual rows and the sparse-by-construction Jacobian. ASSEMBLED dense — that part is O(rows*cols)
     // and stays honest — but the NORMAL EQUATIONS are formed and solved SPARSELY (see the solve).
     //
@@ -199,7 +199,8 @@ void assemble(const std::vector<Eigen::Vector2f> &ctrl,
 
     // The bound is a SCALAR per interior control point; the second difference is a vector, hence two rows.
     const std::size_t n_bend_rows = cfg.curvature_bound ? n_bend : 2 * n_bend;
-    const int rows = static_cast<int>(n_bend_rows + 2 * n_jerk + n_quad + 2 * n_anch + n_gauge);
+    const std::size_t n_pref = cfg.extra_density ? n_quad : 0;
+    const int rows = static_cast<int>(n_bend_rows + 2 * n_jerk + n_quad + 2 * n_anch + n_gauge + n_pref);
     out.r.setZero(rows);
     out.J.setZero(rows, nvar);
 
@@ -494,7 +495,47 @@ void assemble(const std::vector<Eigen::Vector2f> &ctrl,
             ++row;
         }
     }
-    out.row_gauge = row - mark;
+    out.row_gauge = row - mark; mark = row;
+
+    // ── PREFERENCE (motion preferences): E_pref = ∫ density(c(t)) ds in nats, one row per quadrature sample, r² = density·ds
+    //    (the objective is ‖r‖², so the total is exactly the nats). Last, so the normaliser's slice offsets above stay valid.
+    //    ds = |dc/dt|/kQuadPerSpan, metres; the density's gradient by central differences (the density is a
+    //    callable, not a formula); the tangent is held constant within an iteration like the clearance target's heading.
+    if (n_pref > 0)
+    {
+        constexpr float kFd = 0.01f;   // finite-difference step of the density gradient, m (one EDT cell is 0.05)
+        for (std::size_t s = 0; s < n_spans; ++s)
+            for (int q = 0; q < kQuadPerSpan; ++q)
+            {
+                const float t = (static_cast<float>(q) + 0.5f) / static_cast<float>(kQuadPerSpan);
+                const auto B = basis(t);
+                const auto B1 = basis_d1(t);
+                Eigen::Vector2f c = Eigen::Vector2f::Zero(), tan = Eigen::Vector2f::Zero();
+                for (int k = 0; k < 4; ++k) { c += B[k] * pad[s + k]; tan += B1[k] * pad[s + k]; }
+                const float ds = tan.norm() / static_cast<float>(kQuadPerSpan);
+                const float dens = cfg.extra_density(c);
+                const float e = dens * ds;
+                if (not (e > 1e-12f)) { ++row; continue; }          // no density here: no residual, no gradient
+                const float rr = std::sqrt(e);
+                out.r(row) = rr;
+                Eigen::Vector2f gd;
+                for (int a = 0; a < 2; ++a)
+                {
+                    Eigen::Vector2f dx = Eigen::Vector2f::Zero(); dx[a] = kFd;
+                    gd[a] = (cfg.extra_density(c + dx) - cfg.extra_density(c - dx)) / (2.f * kFd);
+                }
+                const Eigen::Vector2f dr = gd * (ds / (2.f * rr));
+                for (int k = 0; k < 4; ++k)
+                {
+                    const int v = var_of(pad_to_ctrl(s + k, M), lo, hi);
+                    if (v < 0) continue;
+                    out.J(row, v)     += dr.x() * B[k];
+                    out.J(row, v + 1) += dr.y() * B[k];
+                }
+                ++row;
+            }
+    }
+    out.row_pref = row - mark;
 }
 
 }  // namespace
@@ -668,7 +709,8 @@ RouteOptimizerReport optimize_route(std::vector<Eigen::Vector2f> &ctrl, const Ro
         rep.e_jerk   = pr.r.segment(o, pr.row_jerk).squaredNorm();   o += pr.row_jerk;
         rep.e_clear  = pr.r.segment(o, pr.row_clear).squaredNorm();  o += pr.row_clear;
         rep.e_anchor = pr.r.segment(o, pr.row_anchor).squaredNorm(); o += pr.row_anchor;
-        rep.e_gauge  = pr.r.segment(o, pr.row_gauge).squaredNorm();
+        rep.e_gauge  = pr.r.segment(o, pr.row_gauge).squaredNorm();   o += pr.row_gauge;
+        rep.e_pref   = pr.r.segment(o, pr.row_pref).squaredNorm();
     }
 
     // ── UNIFORM VISIBILITY DEFORMATION ────────────────────────────────────────────────────────────

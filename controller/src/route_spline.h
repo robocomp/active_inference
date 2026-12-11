@@ -183,4 +183,11 @@ RouteIdeal route_ideal(const RouteSpline &sp, float v_cap, float a_lat, float a_
                        float w_max, float W, float T_lag, float headroom, float sharp_q,
                        float body_radius_m);
 
+// ★ MOTION PREFERENCES (2026-12-11): the along-curve speed ceiling set by a position-dependent limit (slow_near: the speed the
+// person's preference settles on at a point, rc::policy::slow_near_limit_at). Sample i is at arc length i * spacing (n = length/spacing + 1).
+// The limit at each sample is min(v_machine, limit_at(position)); the SAME back-propagated braking pass the tracker's speed profile uses
+// (v_i <= sqrt(v_{i+1}^2 + 2 a_dec step)) then starts the slowdown BEFORE the object, not at it. Empty for an invalid curve.
+std::vector<float> position_speed_profile(const RouteSpline &sp, float v_machine, float a_dec,
+                                          const std::function<float(const Eigen::Vector2f &)> &limit_at);
+
 }  // namespace rc

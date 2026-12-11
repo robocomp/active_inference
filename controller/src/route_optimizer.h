@@ -69,6 +69,12 @@ struct RouteOptimizerConfig
     std::function<float(const Eigen::Vector2f &)> distance;
     std::function<Eigen::Vector2f(const Eigen::Vector2f &)> distance_gradient;
 
+    // ★ MOTION PREFERENCES (2026-12-11): the person's preference over how the route passes things, as a density in NATS PER
+    // METRE at a room-frame point (clearance to an object: ½·((d − dist)₊/(tol·d))², common/preferences/motion_preferences.h).
+    // The route pays its integral along the curve, E_pref = ∫ density ds, in nats, weight 1 (it is already the unit the policy
+    // pays in; no normaliser applies). Empty ⇒ no rows, the solve is exactly as before.
+    std::function<float(const Eigen::Vector2f &)> extra_density;
+
     std::vector<Eigen::Vector2f> anchors;   // authored waypoints, in route order (laps concatenated)
     // Arc length of each anchor ALONG THE POLYLINE the control points were resampled from — NOT along the
     // fitted curve, which is shorter (smoothing cuts corners) and would drift out of step with s/h over a
@@ -254,6 +260,7 @@ struct RouteOptimizerReport
     // PER-TERM cost at the end. Without this a bad solve is undiagnosable: a big total says nothing about
     // WHICH term won, and a bounded term sitting next to an unbounded one is inert without ever saying so.
     float e_kappa = 0.f, e_clear = 0.f, e_anchor = 0.f, e_gauge = 0.f, e_jerk = 0.f;
+    float e_pref = 0.f;           // ∫ extra_density ds along the final curve, nats (0 without extra_density)
 };
 
 // Optimise `ctrl` in place. Endpoints are always pinned (the route must still start at the robot and

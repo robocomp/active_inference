@@ -609,4 +609,19 @@ RouteIdeal route_ideal(const RouteSpline &sp, float v_cap, float a_lat, float a_
     return out;
 }
 
+std::vector<float> position_speed_profile(const RouteSpline &sp, float v_machine, float a_dec,
+                                          const std::function<float(const Eigen::Vector2f &)> &limit_at)
+{
+    if (not sp.valid() or sp.length() < 1e-3f) return {};
+    const float step = std::max(0.02f, sp.spacing());
+    const int n = std::max(2, static_cast<int>(sp.length() / step) + 1);
+    std::vector<float> v(static_cast<std::size_t>(n), v_machine);
+    for (int i = 0; i < n; ++i)
+        v[static_cast<std::size_t>(i)] = std::min(v_machine, limit_at(sp.position_at(std::min(static_cast<float>(i) * step, sp.length()))));
+    for (int i = n - 2; i >= 0; --i)   // back-propagate the braking bound
+        v[static_cast<std::size_t>(i)] = std::min(v[static_cast<std::size_t>(i)],
+            std::sqrt(v[static_cast<std::size_t>(i + 1)] * v[static_cast<std::size_t>(i + 1)] + 2.f * std::max(0.05f, a_dec) * step));
+    return v;
+}
+
 }  // namespace rc

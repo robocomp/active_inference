@@ -9,6 +9,7 @@
 #include "contact.h"
 #include "cost_to_go.h"
 #include "seen_map.h"
+#include "pref_footprint.h"
 
 namespace rc::policy
 {
@@ -69,7 +70,14 @@ struct PolicyInput { Pose2 pose; float v_now = 0, w_now = 0, sigma_rel_xy = 0, s
                      // Task R (R4): the door model's actuation reach (m); the facing term is weighted by P(plan end within it)
                      float affordance_reach_m = 2.f;
                      // Task R: how far the camera sees (m) and what it has already looked at (null = nothing remembered)
-                     float camera_range_m = 4.f; const SeenMap* seen = nullptr; };
+                     float camera_range_m = 4.f; const SeenMap* seen = nullptr;
+                     // ★ MOTION PREFERENCES (2026-12-11, common/preferences/motion_preferences.h): how the person wants the robot to move,
+                     // as COSTS IN NATS added to each candidate's score next to the progress credit (k_credit = horizon_s / progress_scale_m
+                     // nats per m/s). v_pref / w_pref 0 = none. body_radius_m: the turn's credit is the arc a point of the outline sweeps.
+                     // slow_near: each preference with its object's world-frame footprint; the cost is paid at the rollout's smallest distance.
+                     float v_pref = 0.f, w_pref = 0.f, body_radius_m = 0.f;
+                     rc::pref::Level v_level = rc::pref::Level::dont, w_level = rc::pref::Level::dont;
+                     std::vector<SlowNearFootprint> slow_near{}; };
 
 // log_p_safe / log_p_cont / progress_m describe the CHOSEN candidate (zeros when none is chosen); progress_m is its
 // TWO-STEP progress (round 4: the better of its end and its best eligible continuation, measured from the start).

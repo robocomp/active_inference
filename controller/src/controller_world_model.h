@@ -9,6 +9,7 @@
 
 #include "controller_runtime_types.h"
 #include "../../common/affordance_manager/affordance_manager.h"
+#include "local_policy/pref_footprint.h"
 
 class ControllerWorldModel
 {
@@ -63,6 +64,14 @@ public:
     // to re-aim a repaired affordance target's heading at the object it observes.
     std::optional<Eigen::Vector2f> read_node_room_xy(std::uint64_t node_id, std::uint64_t timestamp_ms) const;
 
+    // ── MOTION PREFERENCES (2026-12-11): how the person wants the robot to move (speed, turn rate, clearance / slow_near around
+    // named objects), refreshed with the place preferences each cycle. The footprints are resolved through the main-thread inner-eigen
+    // instance; a preference whose object is "" or has no node / pose contributes nothing.
+    const rc::pref::MotionPrefs &motion_prefs() const { return motion_prefs_; }
+    const std::vector<rc::policy::ClearanceFootprint> &clearance_footprints() const { return clear_fp_; }
+    const std::vector<rc::policy::SlowNearFootprint> &slow_near_footprints() const { return slow_fp_; }
+    static float distance_to(const rc::policy::PrefFootprint &fp, const Eigen::Vector2f &p) { return fp.distance_to(p); }
+
     static bool same_target_instance(const ControllerTargetInfo &lhs, const ControllerTargetInfo &rhs);
 
 private:
@@ -86,6 +95,11 @@ private:
     // Place preferences (2026-12-08): the "pref" cost term's last logged value per affordance (log once per change).
     mutable std::map<std::string, float> pref_logged_;
     void update_pref_term() const;
+    std::optional<rc::policy::PrefFootprint> read_object_footprint(const std::string &name) const;
+    mutable rc::pref::MotionPrefs motion_prefs_{};
+    mutable std::vector<rc::policy::ClearanceFootprint> clear_fp_{};
+    mutable std::vector<rc::policy::SlowNearFootprint> slow_fp_{};
+    mutable std::string motion_logged_{};
     std::shared_ptr<DSR::DSRGraph> graph_;
     DSR::InnerEigenAPI *inner_eigen_api_ = nullptr;
     // Owned RT accessor: read_pose_uncertainty() needs get_edge_RT_covariance(), which is the only thing

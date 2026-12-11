@@ -135,6 +135,18 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
             policy_period_s_ = policy_period_s_ > 0.f ? 0.8f * policy_period_s_ + 0.2f * static_cast<float>(dt) : static_cast<float>(dt);
         else policy_period_s_ = 0.f;
     }
+    // ★ MOTION PREFERENCES: the world model's resolved copy for this cycle (policy cost, route density, tracker ceilings read it).
+    {
+        motion_prefs_ = world_model.motion_prefs();
+        motion_clear_ = world_model.clearance_footprints();
+        motion_slow_ = world_model.slow_near_footprints();
+        std::string sig;
+        for (const auto &[c, fp] : motion_clear_) sig += std::format("c{}:{:.2f}:{}:{:.2f},{:.2f},{:.2f};", c.object, c.d, int(c.level), fp.c.x(), fp.c.y(), fp.yaw);
+        for (const auto &[s2, fp] : motion_slow_) sig += std::format("s{}:{:.2f}:{:.2f}:{}:{:.2f},{:.2f},{:.2f};", s2.object, s2.v, s2.radius, int(s2.level), fp.c.x(), fp.c.y(), fp.yaw);
+        if (motion_prefs_.v_pref) sig += std::format("v{:.2f}:{};", *motion_prefs_.v_pref, int(motion_prefs_.v_level));
+        if (motion_prefs_.w_pref) sig += std::format("w{:.2f}:{};", *motion_prefs_.w_pref, int(motion_prefs_.w_level));
+        motion_sig_ = std::move(sig);
+    }
     // End-to-end perception latency, sampled once per cycle where the world model is in scope. Measured
     // against the RT edge's own validity stamp (the lidar scan behind the pose), so it spans capture ->
     // room_concept -> DSR -> this read. -1 when the edge carries no stamp history.
@@ -2405,6 +2417,9 @@ rc::RouteOptimizerConfig ControllerSession::make_route_optimizer_config(bool wit
     opt.safety_bias = params_ ? params_->route_safety_bias : 0.5f;
     opt.safety_margin = params_ ? params_->route_safety_margin_m : 0.10f;   // safe, not comfortable: see safety_margin
     opt.w_jerk = params_ ? params_->route_jerk_weight : 0.f;
+    // ★ motion preferences: a clearance preference is nats per metre of route; the config owns a COPY of the footprints (it outlives this call)
+    if (not motion_clear_.empty())
+        opt.extra_density = [cl = motion_clear_](const Eigen::Vector2f &p) { return rc::policy::clearance_density_at(cl, p); };
     return opt;
 }
 
@@ -2889,6 +2904,42 @@ std::optional<float> ControllerSession::clearance_speed_limit(const DrivenCurve 
         if (s >= sp.length()) break;
     }
     return v;
+}
+
+// The speed ceiling the motion preferences put on the tracker: v* = preferred_speed(v_pref) (the minimiser of the speed cost against the
+// progress credit), and, along a driven curve, the slow_near profile at the robot's arc length (position_speed_profile: the braking pass
+// starts the slowdown before the object). nullopt when no preference applies.
+std::optional<float> ControllerSession::motion_speed_limit(const DrivenCurve &curve, const ControllerRobotPose &robot_pose,
+                                                           const rc::TrajectoryController &path_controller) const
+{
+    if (params_ == nullptr) return std::nullopt;
+    const float v_machine = params_->max_adv_speed_mps;
+    std::optional<float> lim;
+    if (motion_prefs_.v_pref) lim = rc::pref::preferred_speed(*motion_prefs_.v_pref, motion_prefs_.v_level, v_machine);
+    if (not motion_slow_.empty())
+    {
+        float v = rc::policy::slow_near_limit_at(motion_slow_, robot_pose.pos, v_machine);   // at the robot, whatever drives it
+        if (curve.valid() and path_controller.is_active())
+        {
+            const rc::RouteSpline &sp = *curve.spline;
+            if (sp.valid() and sp.spacing() > 1e-4f and sp.length() > 0.f)
+            {
+                float a_dec = std::max(0.05f, path_controller.params.cbf_max_decel);
+                if (base_capability_.max_linear_decel_mps2.has_value()) a_dec = std::min(a_dec, std::max(0.05f, *base_capability_.max_linear_decel_mps2));
+                const auto prof = rc::position_speed_profile(sp, v_machine, a_dec,
+                    [this, v_machine](const Eigen::Vector2f &q) { return rc::policy::slow_near_limit_at(motion_slow_, q, v_machine); });
+                if (not prof.empty())
+                {
+                    const float step = std::max(0.02f, sp.spacing());
+                    const float s_now = sp.project(robot_pose.pos, plan_progress_s_, 3.0f);
+                    const std::size_t i = std::min(prof.size() - 1, static_cast<std::size_t>(std::max(0.f, std::round(s_now / step))));
+                    v = std::min(v, prof[i]);
+                }
+            }
+        }
+        lim = lim.has_value() ? std::min(*lim, v) : v;
+    }
+    return lim;
 }
 
 // ── DRIVE-MODE SEPARATION ────────────────────────────────────────────────────────────────────────
@@ -6446,7 +6497,24 @@ void ControllerSession::execute_plan(const ControllerRobotPose &robot_pose,
     // Reach standpoint is handed back.
     std::optional<float> v_limit = clearance_speed_limit(driven_curve(), robot_pose,
                                                          path_controller);
+    // ★ MOTION PREFERENCES (2026-12-11): the tracker never exceeds the speed the person's preference settles on — min(the existing
+    //   limit, v* = preferred_speed, slow_near's profile value here). Not a new gate: v* is the minimiser of the same cost the policy pays,
+    //   so the tracker and the policy agree. The turn-rate ceiling likewise; with no preference it is the configured MaxRotSpeed again.
+    if (const auto vp = motion_speed_limit(driven_curve(), robot_pose, path_controller); vp.has_value())
+        v_limit = v_limit.has_value() ? std::min(*v_limit, *vp) : *vp;
     path_controller.set_speed_limit(v_limit);
+    if (params_ != nullptr)
+    {
+        const float w_cfg = params_->max_rot_speed_rps;
+        path_controller.params.max_rot = motion_prefs_.w_pref ? rc::pref::preferred_speed(*motion_prefs_.w_pref, motion_prefs_.w_level, w_cfg) : w_cfg;
+        const std::string line = std::format("v* {} w* {:.2f}", motion_prefs_.v_pref ? std::format("{:.2f}", rc::pref::preferred_speed(*motion_prefs_.v_pref, motion_prefs_.v_level, params_->max_adv_speed_mps)) : std::string("-"),
+                                             path_controller.params.max_rot);
+        if (line != motion_tracker_logged_ and (motion_prefs_.v_pref or motion_prefs_.w_pref or not motion_tracker_logged_.empty()))
+        {
+            motion_tracker_logged_ = line;
+            std::println("[motion-pref] tracker {}", line);
+        }
+    }
 
     // ── PER-CYCLE PLAN/TRACK RECORD (plan_track.csv, 2026-10-09) ─────────────────────────────────────────────
     // Instrumentation asked for after a live run where the robot drove 3.8 m AWAY from a held target on a 2 m

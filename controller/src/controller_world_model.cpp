@@ -7,6 +7,7 @@
 #include "../../common/ltsm_topology/topology_decode.h"   // which room lies beyond a door (ltsm_topology)                                  // rc::rt::latest_slot_from_head (cortex head-index decode)
 
 #include <algorithm>
+#include <format>
 #include <print>
 #include <cmath>
 
@@ -293,9 +294,46 @@ std::optional<ControllerPoseUncertainty> ControllerWorldModel::read_pose_uncerta
 //   preferences LTOM publishes (ltom_pref_*) become ONE named cost term in the affordance contest — the nats of
 //   ending where the person asked the robot not to be (room via its parent chain's room_id, doors on that chain).
 //   Never a filter: a large enough gain still wins a "rather not". No preference ⇒ no term ⇒ scores unchanged.
+// The object's footprint in the room frame: its RT pose (main-thread inner-eigen, optional checked) and width_m / depth_m.
+std::optional<rc::policy::PrefFootprint> ControllerWorldModel::read_object_footprint(const std::string &name) const
+{
+    if (name.empty() or not graph_ or not inner_eigen_api_ or not graph_state_.ready()) return std::nullopt;
+    const auto node = graph_->get_node(name);
+    if (not node.has_value()) return std::nullopt;
+    const auto T = inner_eigen_api_->get_transformation_matrix(graph_state_.room_name, name);
+    if (not T.has_value()) return std::nullopt;
+    const auto &m = T->matrix();
+    rc::policy::PrefFootprint fp;
+    fp.c = Eigen::Vector2f(static_cast<float>(m(0, 3)), static_cast<float>(m(1, 3)));
+    fp.yaw = static_cast<float>(std::atan2(m(1, 0), m(0, 0)));
+    const float w = graph_->get_attrib_by_name<width_m_att>(node.value()).value_or(0.f);
+    const float d = graph_->get_attrib_by_name<depth_m_att>(node.value()).value_or(0.f);
+    if (not (std::isfinite(fp.c.x()) and std::isfinite(fp.c.y()) and std::isfinite(fp.yaw))) return std::nullopt;
+    fp.half = Eigen::Vector2f(std::isfinite(w) ? 0.5f * std::max(0.f, w) : 0.f, std::isfinite(d) ? 0.5f * std::max(0.f, d) : 0.f);
+    return fp;
+}
+
 void ControllerWorldModel::update_pref_term() const
 {
     auto prefs = rc::pref::load_place_preferences(*graph_);
+    // The motion kinds (speed, turn rate, clearance, slow_near) are not place costs: they go to the policy, the route and the
+    // tracker through motion_prefs() and the resolved footprints, and are logged once per change.
+    motion_prefs_ = rc::pref::motion_prefs(prefs);
+    const auto lookup = [this](const std::string &n) { return read_object_footprint(n); };
+    clear_fp_ = rc::policy::resolve_clearances(motion_prefs_.clear, lookup);
+    slow_fp_ = rc::policy::resolve_slow_near(motion_prefs_.slow, lookup);
+    {
+        const auto &m = motion_prefs_;
+        const std::string line = std::format("v* {} w* {} clearance {}/{} slow_near {}/{}",
+            m.v_pref ? std::format("{:.2f}", rc::pref::preferred_speed(*m.v_pref, m.v_level, 1e9f)) : std::string("-"),
+            m.w_pref ? std::format("{:.2f}", rc::pref::preferred_speed(*m.w_pref, m.w_level, 1e9f)) : std::string("-"),
+            clear_fp_.size(), m.clear.size(), slow_fp_.size(), m.slow.size());
+        if (line != motion_logged_)
+        {
+            motion_logged_ = line;
+            std::println("[motion-pref] {}", line);
+        }
+    }
     if (prefs.empty())
     {
         affordance_manager_->clear_cost_term("pref");

@@ -315,10 +315,13 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
     //   excess of the soft residual cells it explains this cycle (sync_world_state), one mixture over its hypotheses prices the
     //   body's centre at p (door_leaf.h door_leaf_density, on the bare inscribed radius free_fn uses). Every goal adds it: the
     //   planner's prices this cycle are the share all hypotheses agree on.
-    auto extra_fn = [this, jambs, leaf = policy_leaf_evidence_, ext, unseen_density, dist_fn](const Eigen::Vector2f &p)
+    auto extra_fn = [this, jambs, leaf = policy_leaf_evidence_, ext, unseen_density, dist_fn, ps = prm.policy_progress_scale_m, cl = motion_clear_](const Eigen::Vector2f &p)
     {
         const float w = std::max(0.f, grid_planner_.params.residual_risk_weight);
+        // ★ motion preferences: a clearance preference is nats per metre; x progress_scale_m is the policy's own nats -> metres-equivalent
+        //   (the field's `extra` is metres of path per metre travelled, route_surprisal converts back with the same weight)
         return (ext.contains(p) ? w * grid_planner_.body_risk_at(p) : unseen_density)   // Task 3f (b): unseen = the prior
+               + (cl.empty() ? 0.f : ps * rc::policy::clearance_density_at(cl, p))
                + w * ((jambs ? rc::policy::doorway_risk_density(*jambs, p, [&](const Eigen::Vector2f &q) { return rc::policy::field_free_from_distance(dist_fn(q), grid_planner_.cell_size(), jambs->anchor.inscribed_radius_m); }) : 0.f)
                       + (leaf ? rc::policy::door_leaf_density(*leaf, p) : 0.f));
     };
@@ -413,9 +416,10 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
         }
     }
     policy_nav_.set_trap_veto(trap_veto);   // Live fix 2 ruling 2 (after set_goal, which clears it); empty = none
-    if (new_goal) {}
-    else if (grid_planner_.world_hash() != policy_world_hash_)
+    if (new_goal) policy_motion_sig_ = motion_sig_;
+    else if (grid_planner_.world_hash() != policy_world_hash_ or policy_motion_sig_ != motion_sig_)
     {
+        policy_motion_sig_ = motion_sig_;   // a changed clearance preference (or its object moved) re-prices the field like a changed map
         // the planner's map moved under the goal: applied by the Navigator between plans (navigator.h update_world)
         policy_nav_.update_world(free_fn, extra_fn);
         policy_world_hash_ = grid_planner_.world_hash();
@@ -509,6 +513,11 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
     in.base = limits;
     in.latency_s = latency_s;
     in.now_s = now_s;
+    // ★ MOTION PREFERENCES (2026-12-11): speed / turn-rate / slow_near are costs in nats the policy adds to each candidate
+    in.body_radius_m = body.circumscribed_radius();
+    if (motion_prefs_.v_pref) { in.v_pref = *motion_prefs_.v_pref; in.v_level = motion_prefs_.v_level; }
+    if (motion_prefs_.w_pref) { in.w_pref = *motion_prefs_.w_pref; in.w_level = motion_prefs_.w_level; }
+    in.slow_near = motion_slow_;
 
     // ★ Task 3d fix round 1 (c) — BLIND WHILE THE TURN SIGN IS IN DOUBT, AND AN EPISTEMIC WAY OUT. The goal is not driven
     //   (the world may be mirrored); instead the policy turns in place at the base's smallest executable rate if the contact
