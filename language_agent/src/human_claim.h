@@ -75,7 +75,8 @@ inline std::string motion_words(const rc::pref::PlacePreference& p, const std::s
     const float machine = turn ? ref.turn_rps : ref.speed_mps;
     const std::string_view quote = p.level == rc::pref::Level::never ? "never" : p.level == rc::pref::Level::dont ? "please don't" : "rather not";
     if (p.kind == Kind::clearance)
-        return std::format("You want me to keep at least {:.2f} m from {} (\"{}\")", p.value, object_words, quote);
+        return std::format("You want me to keep about {:.2f} m from {}; when it saves time I may come as close as {:.2f} m (\"{}\")",
+                           p.value, object_words, p.value * (1.f - rc::pref::overshoot_tolerance(p.level)), quote);
     std::string subject;
     switch (p.kind)
     {
@@ -86,9 +87,15 @@ inline std::string motion_words(const rc::pref::PlacePreference& p, const std::s
     std::string s = std::format("You want me to {} {:.2f} {}", subject, p.value, unit);
     if (p.kind == Kind::slow_near) s += std::format(", within about {:.1f} m", p.radius);
     if (p.value > machine)
-        return s + std::format("; that is above what I can do ({:.2f} {}); I will stay at {:.2f}", machine, unit, machine);
+        return s + std::format("; that is above what I can do ({:.2f} {}); I will stay at {:.2f} {}", machine, unit, machine, unit);
     return s + std::format("; when it saves time I may go up to {:.2f} {} (\"{}\")",
                            rc::pref::preferred_speed(p.value, p.level, machine), unit, quote);
+}
+
+/// Clearance has no default distance (a speed fraction is not a distance): with none said the chat asks.
+inline std::string clearance_distance_question(const std::string& object_words)
+{
+    return std::format("How far from {} should I keep?", object_words);
 }
 
 /// The card's question. Answered by a plain yes, or by anything else (which cancels it).

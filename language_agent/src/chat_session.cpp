@@ -1997,9 +1997,10 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
         {
             // a model that fills an unsaid number with 0 means "none": 0 is no speed, no distance
             const bool has_value = args.value("value").isDouble() and args.value("value").toDouble() != 0.0;
+            const bool clearance = *pk == rc::pref::Kind::clearance;
             p.value = has_value ? static_cast<float>(args.value("value").toDouble())
-                                : rc::chat::slower_value(*pk, ref, cfg_.motion_slower_fraction);
-            if (not (p.value > 0.f)) return refuse("value must be above zero");
+                                : clearance ? 0.f : rc::chat::slower_value(*pk, ref, cfg_.motion_slower_fraction);
+            if (not clearance and not (p.value > 0.f)) return refuse("value must be above zero");
             if (*pk == rc::pref::Kind::slow_near)
             {
                 p.radius = args.value("radius").isDouble() and args.value("radius").toDouble() != 0.0 ? static_cast<float>(args.value("radius").toDouble())
@@ -2022,6 +2023,10 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
                 }
                 if (cands.front().uid == 0)
                     return refuse(cands.front().name + " has no long-term memory id (its agent does not publish one), so a preference about it could not be kept");
+                if (clearance and not has_value)
+                    return QStringLiteral("ASK the person, in these words: ") + q(rc::chat::clearance_distance_question(cands.front().words)) +
+                           QStringLiteral(" Nothing is stored; call human_claim again with the distance they give (metres).");
+                if (not (p.value > 0.f)) return refuse("value must be above zero");
                 p.target = std::format("mem:{}", cands.front().uid);
                 motion_object = cands.front().words;
             }

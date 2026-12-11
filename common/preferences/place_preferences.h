@@ -263,7 +263,7 @@ inline std::string preference_words(const PlacePreference& p, const std::map<std
             return std::format("{} stay in {}", p.level == Level::never ? "always" : p.level == Level::dont ? "please" : "rather", target);
         case Kind::max_speed: return std::format("move no faster than {:.2f} m/s ({})", p.value, level_name(p.level));
         case Kind::max_turn_rate: return std::format("turn no faster than {:.2f} rad/s ({})", p.value, level_name(p.level));
-        case Kind::clearance: return std::format("keep at least {:.2f} m from {} ({})", p.value, target, level_name(p.level));
+        case Kind::clearance: return std::format("keep about {:.2f} m from {} ({})", p.value, target, level_name(p.level));
         case Kind::slow_near:
             return std::format("near {} move no faster than {:.2f} m/s, within about {:.1f} m ({})", target, p.value, p.radius,
                                level_name(p.level));
