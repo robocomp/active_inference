@@ -148,12 +148,14 @@ inline std::optional<PlacePreference> decode_claim(std::string_view v)
     {
         const auto v = parse_float(f[4]);
         if (not v) return std::nullopt;
+        if (is_motion_kind(*k) and not (*v > 0.f)) return std::nullopt;   // the cost divides by it
         p.value = *v;
     }
     if (f.size() == 6)
     {
         const auto r = parse_float(f[5]);
         if (not r) return std::nullopt;
+        if (not (*r > 0.f)) return std::nullopt;   // a zero radius would make the fade a hard step
         p.radius = *r;
     }
     return p;

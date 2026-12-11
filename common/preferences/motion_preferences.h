@@ -102,10 +102,9 @@ inline float clearance_density_nats_per_m(float dist_to_object_m, const Clearanc
     return 0.5f * inside * inside;
 }
 
-/// exp(−½·(dist/radius)²): 1 at the object, falling smoothly with distance (no zone edge).
+/// exp(−½·(dist/radius)²), precondition radius > 0 (decode_claim guarantees it): 1 at the object, falling smoothly with distance (no zone edge).
 inline float proximity_weight(float dist_m, float radius_m)
 {
-    if (radius_m <= 0.f) return dist_m <= 0.f ? 1.f : 0.f;
     const float x = dist_m / radius_m;
     return std::exp(-0.5f * x * x);
 }

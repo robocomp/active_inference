@@ -68,6 +68,19 @@ int main()
         }
     }
 
+    // motion_value_must_be_positive
+    for (const char* k : {"max_speed|self", "max_turn_rate|self", "clearance|table_3"})
+        for (const char* v : {"0", "-0.3"})
+        {
+            assert(not decode_claim(std::string(k) + "|dont|always|" + v).has_value()); ++checks;
+        }
+    for (const char* v : {"0", "-0.3"})
+    {
+        assert(not decode_claim(std::string("slow_near|mem:41|dont|always|") + v + "|1").has_value()); ++checks;
+        // slow_near_radius_must_be_positive
+        assert(not decode_claim(std::string("slow_near|mem:41|dont|always|0.3|") + v).has_value()); ++checks;
+    }
+
     // place_cost_ignores_motion_kinds
     {
         const std::vector<PlacePreference> ps{{.kind = Kind::max_speed, .target = "self", .level = Level::never, .value = 0.3f}};
