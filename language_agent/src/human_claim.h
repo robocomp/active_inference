@@ -6,6 +6,7 @@
  */
 
 #include <cctype>
+#include <cmath>
 #include <chrono>
 #include <charconv>
 #include <map>
@@ -19,6 +20,7 @@
 #include "human_refs.h"
 #include "name_norm.h"
 #include "../../common/preferences/place_preferences.h"
+#include "../../common/preferences/motion_preferences.h"
 
 namespace rc::chat
 {
@@ -53,12 +55,50 @@ inline std::string remembered_words(const RememberedObject& o)
                                 : std::format("{}, the {} one I remember{}", o.name, o.color_name, room);
 }
 
+/// What the controller can do (config [Motion]; mirrors its MaxAdvSpeed / MaxRotSpeed): the card says so when a stated value is above it.
+struct MotionRef { float speed_mps = 0.6f; float turn_rps = 1.0f; };
+
+/// "go slower" with no number: this fraction of the reference. Every number reaches the card, so the person confirms it.
+inline float slower_value(rc::pref::Kind k, const MotionRef& ref, float fraction)
+{
+    return fraction * (k == rc::pref::Kind::max_turn_rate ? ref.turn_rps : ref.speed_mps);
+}
+
+/// A motion preference in words, WITH its numbers: the stated value and v* = v(1 + tolerance), the speed the cost settles on
+/// (rc::pref::preferred_speed). A value above the reference is kept; the card says what I will do instead.
+/// object_words: the object as owns describes it ("chair_36, the yellow one"), for clearance and slow_near.
+inline std::string motion_words(const rc::pref::PlacePreference& p, const std::string& object_words, const MotionRef& ref)
+{
+    using rc::pref::Kind;
+    const bool turn = p.kind == Kind::max_turn_rate;
+    const char* unit = turn ? "rad/s" : "m/s";
+    const float machine = turn ? ref.turn_rps : ref.speed_mps;
+    const std::string_view quote = p.level == rc::pref::Level::never ? "never" : p.level == rc::pref::Level::dont ? "please don't" : "rather not";
+    if (p.kind == Kind::clearance)
+        return std::format("You want me to keep at least {:.2f} m from {} (\"{}\")", p.value, object_words, quote);
+    std::string subject;
+    switch (p.kind)
+    {
+        case Kind::max_turn_rate: subject = "turn no faster than"; break;
+        case Kind::slow_near: subject = std::format("near {} move no faster than", object_words); break;
+        default: subject = "move no faster than"; break;
+    }
+    std::string s = std::format("You want me to {} {:.2f} {}", subject, p.value, unit);
+    if (p.kind == Kind::slow_near) s += std::format(", within about {:.1f} m", p.radius);
+    if (p.value > machine)
+        return s + std::format("; that is above what I can do ({:.2f} {}); I will stay at {:.2f}", machine, unit, machine);
+    return s + std::format("; when it saves time I may go up to {:.2f} {} (\"{}\")",
+                           rc::pref::preferred_speed(p.value, p.level, machine), unit, quote);
+}
+
 /// The card's question. Answered by a plain yes, or by anything else (which cancels it).
 inline std::string claim_readback(const HumanClaim& c, const std::string& what)
 {
     if (c.kind == "prefers")   // what = rc::pref::preference_words; the precision is shown, so the person confirms it
         if (const auto p = rc::pref::decode_claim(c.value))
         {
+            if (rc::pref::is_motion_kind(p->kind))   // what = motion_words, which already carries the numbers
+                return std::format("{}. Keep it {}?", what, p->scope == rc::pref::Scope::always ? "always" : "for now");
             std::string w = what;
             if (not w.empty()) w[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(w[0])));
             const float nats = rc::pref::precision_nats(p->level);
@@ -89,6 +129,7 @@ inline std::string claim_recorded_words(const HumanClaim& c, const std::string& 
                     return firm ? std::format("I will not use {} unless you ask me to.", p->target)
                                 : std::format("I will avoid {} when I can.", p->target);
                 case rc::pref::Kind::prefer_room: return std::format("I will stay in {} when I can.", p->target);
+                default: return std::format("I will remember: {}.", rc::pref::preference_words(*p, {}));
             }
         }
     if (c.kind == "name") return std::format("I will remember that your name is {}.", c.value);

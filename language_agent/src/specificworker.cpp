@@ -177,6 +177,10 @@ rc::chat::SessionConfig SpecificWorker::load_session_config(const ConfigLoader& 
     c.fleet_lock = r.s("Fleet.lock", c.fleet_lock,
             "agent_control: tour lock file (\"\" = $XDG_RUNTIME_DIR/ai_fleet_tour.lock); refused while its PID lives");
     c.fleet_log_dir = r.s("Fleet.log_dir", c.fleet_log_dir, "agent_control: agents started by the chat log here");
+    c.motion_reference_speed_mps = static_cast<float>(r.d("Motion.reference_speed_mps", 0.6, "mirrors the controller's MaxAdvSpeed: the card says a stated speed above it cannot be done"));
+    c.motion_reference_turn_rps = static_cast<float>(r.d("Motion.reference_turn_rps", 1.0, "mirrors the controller's MaxRotSpeed"));
+    c.motion_slower_fraction = static_cast<float>(r.d("Motion.slower_fraction", 0.5, "\"go slower\" with no number: this fraction of the reference (shown on the card)"));
+    c.motion_slow_near_radius_m = static_cast<float>(r.d("Motion.slow_near_radius_m", 1.0, "slow_near with no radius said: the distance over which the slow-down fades (m, shown on the card)"));
     c.sim_door_endpoint = r.s("SimDoor.endpoint", c.sim_door_endpoint,
             "sim_door: the simulator's DoorControl proxy (\"\" = no sim_door tool; it also needs robot_gt_* on the robot node)");
     c.sim_door_script = r.s("SimDoor.script", c.sim_door_script, "sim_door: the helper that talks to DoorControl");

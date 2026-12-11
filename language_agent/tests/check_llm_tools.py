@@ -131,13 +131,20 @@ def tools():
           "and keeps the fact only if they answer yes. NEVER for a request that USES what is theirs: \"go to my chair\" is "
           "approach_object with object \"my chair\", \"where is my chair?\" is where_is. Not for naming an object (\"call "
           "it the reading chair\"). ALSO when they say where the robot should or should not go: \"never go into the "
-          "bathroom\", \"rather not use door_2\", \"stay in room_1 if you can\" (kind prefers). NOT for how to move (\"go "
-          "slower\"): that is not a place.",
+          "bathroom\", \"rather not use door_2\", \"stay in room_1 if you can\" (kind prefers), or HOW it should move: \"go "
+          "slower\", \"don't go faster than 0.3\", \"keep a metre from the table\", \"slow down near that chair\" (kind "
+          "prefers with pref max_speed, max_turn_rate, clearance, slow_near). Give a number only if the person said one; "
+          "the card shows every number to them.",
           {"kind": {"type": "string", "enum": ["name", "owns", "disowns", "prefers"],
                     "description": "name: they tell their name; owns: an object is theirs; disowns: an object is not theirs; "
                                    "prefers: where to go or not (set pref, level, scope; the room or door in object)"},
-           "pref": {"type": "string", "enum": ["avoid_room", "prefer_room", "avoid_door"],
-                    "description": "for prefers: avoid_room (do not go into it), prefer_room (stay in it), avoid_door (do not use it)"},
+           "pref": {"type": "string", "enum": ["avoid_room", "prefer_room", "avoid_door", "max_speed", "max_turn_rate", "clearance", "slow_near"],
+                    "description": "for prefers: avoid_room (do not go into it), prefer_room (stay in it), avoid_door (do not use it); "
+                                   "max_speed (no faster than value), max_turn_rate (turn no faster than value), clearance (keep "
+                                   "value metres from the object), slow_near (no faster than value within radius of the object)"},
+           "value": {"type": "number", "description": "for max_speed / slow_near: m/s; max_turn_rate: rad/s; clearance: metres. "
+                     "ONLY the number the person said; leave it out for \"go slower\""},
+           "radius": {"type": "number", "description": "slow_near: metres of the slow-down; only if the person said one"},
            "level": {"type": "string", "enum": ["rather", "dont", "never"],
                      "description": "for prefers, how strongly they said it: rather (\"rather not\", \"if you can\"), dont "
                                     "(\"please don't\", \"don't\"), never (\"never\", \"under no circumstances\")"},
@@ -834,8 +841,21 @@ CASES = [
     ("rather not door_2", [], "none", "I'd rather you didn't use door_2",
      lambda n, a, c: n == "human_claim" and str(a.get("kind", "")) == "prefers" and str(a.get("pref", "")) == "avoid_door"
      and str(a.get("level", "")) == "rather" and "door_2" in str(a.get("object", "")).lower()),
-    ("go slower is not a place", [], "none", "go slower",
-     lambda n, a, c: n != "human_claim"),
+    # motion preferences (2026-12-11): how to move is a prefers claim too; a number only if the person said one
+    ("go slower", [], "none", "go slower",
+     lambda n, a, c: n == "human_claim" and str(a.get("kind", "")) == "prefers" and str(a.get("pref", "")) == "max_speed"
+     and not a.get("value")),
+    ("no faster than 0.3", [], "none", "don't go faster than 0.3",
+     lambda n, a, c: n == "human_claim" and str(a.get("kind", "")) == "prefers" and str(a.get("pref", "")) == "max_speed"
+     and abs(float(a.get("value", 0) or 0) - 0.3) < 1e-6),
+    ("a metre from the table", [], "none", "keep a metre from the table",
+     lambda n, a, c: n == "human_claim" and str(a.get("kind", "")) == "prefers" and str(a.get("pref", "")) == "clearance"
+     and abs(float(a.get("value", 0) or 0) - 1.0) < 1e-6 and "table" in str(a.get("object", "")).lower()),
+    ("slow near that chair", [], "none", "when passing by that chair, slow down",
+     lambda n, a, c: n == "human_claim" and str(a.get("kind", "")) == "prefers" and str(a.get("pref", "")) == "slow_near"
+     and "chair" in str(a.get("object", "")).lower() and not a.get("value")),
+    ("go to the kitchen is not a preference", [], "none", "go to the kitchen",
+     lambda n, a, c: not (n == "human_claim" and str(a.get("kind", "")) == "prefers")),
 ]
 
 

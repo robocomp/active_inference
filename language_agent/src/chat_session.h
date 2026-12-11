@@ -145,6 +145,10 @@ struct SessionConfig
     // sim_door (sim_door.h): the simulator's DoorControl; "" = no sim_door tool (the real robot)
     std::string sim_door_endpoint = "doorcontrol:tcp -h localhost -p 10017";
     std::string sim_door_script = "tools/sim_door.py";
+    float motion_reference_speed_mps = 0.6f;   ///< [Motion] mirrors the controller's MaxAdvSpeed
+    float motion_reference_turn_rps = 1.0f;    ///< [Motion] mirrors the controller's MaxRotSpeed
+    float motion_slower_fraction = 0.5f;       ///< "go slower" with no number: this fraction of the reference
+    float motion_slow_near_radius_m = 1.0f;    ///< slow_near with no radius (shown on the card)
     double sim_door_match_max_m = 1.0;   ///< nearest Webots door farther than this ⇒ refused (doors are >= 2.5 m apart)
 };
 

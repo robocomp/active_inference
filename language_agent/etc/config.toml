@@ -166,3 +166,14 @@ match_max_m = 1.0
 # no answers yet -> 0.5 > 0.4).
 CostAsk = 0.4
 CostWrong = 1.0
+
+[Motion]
+# Motion preferences stated in the chat ("go slower", "keep a metre from the table"). The two references MIRROR the
+# controller's MaxAdvSpeed / MaxRotSpeed (controller/etc/config.toml): keep them equal. A stated speed above them is kept
+# but the card says the robot will stay at the reference.
+reference_speed_mps = 0.6
+reference_turn_rps = 1.0
+# "go slower" with no number: this fraction of the reference. The card shows the resulting number.
+slower_fraction = 0.5
+# slow_near with no radius said: the distance over which the slow-down fades.
+slow_near_radius_m = 1.0

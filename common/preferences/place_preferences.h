@@ -261,11 +261,12 @@ inline std::string preference_words(const PlacePreference& p, const std::map<std
         case Kind::avoid_door: return std::format("{} use {}", how, target);
         case Kind::prefer_room:
             return std::format("{} stay in {}", p.level == Level::never ? "always" : p.level == Level::dont ? "please" : "rather", target);
-        case Kind::max_speed: return std::format("{} go faster than about {:.2f} m/s", how, p.value);
-        case Kind::max_turn_rate: return std::format("{} turn faster than about {:.2f} rad/s", how, p.value);
-        case Kind::clearance: return std::format("{} come closer than {:.2f} m to {}", how, p.value, target);
+        case Kind::max_speed: return std::format("move no faster than {:.2f} m/s ({})", p.value, level_name(p.level));
+        case Kind::max_turn_rate: return std::format("turn no faster than {:.2f} rad/s ({})", p.value, level_name(p.level));
+        case Kind::clearance: return std::format("keep at least {:.2f} m from {} ({})", p.value, target, level_name(p.level));
         case Kind::slow_near:
-            return std::format("{} go faster than about {:.2f} m/s within about {:.1f} m of {}", how, p.value, p.radius, target);
+            return std::format("near {} move no faster than {:.2f} m/s, within about {:.1f} m ({})", target, p.value, p.radius,
+                               level_name(p.level));
     }
     return target;
 }

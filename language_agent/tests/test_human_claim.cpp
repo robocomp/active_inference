@@ -173,6 +173,35 @@ int main()
             assert(preferences_learned_text({}, names).empty()); ++checks;
         }
     }
+    // ── Motion preferences (2026-12-11) ──
+    {
+        using rc::pref::Kind; using rc::pref::Level; using rc::pref::Scope; using rc::pref::PlacePreference;
+        const MotionRef ref{.speed_mps = 0.6f, .turn_rps = 1.0f};
+        const auto card = [&](const PlacePreference& p, const std::string& obj = "")
+        {
+            return claim_readback(HumanClaim{.kind = "prefers", .value = rc::pref::encode_claim(p)}, motion_words(p, obj, ref));
+        };
+        const std::string a = card({.kind = Kind::max_speed, .target = "self", .level = Level::dont, .value = 0.3f});
+        assert(a.contains("0.30 m/s") and a.contains("0.33") and a.contains("please don't") and a.ends_with("Keep it always?")); ++checks;
+        assert(a == "You want me to move no faster than 0.30 m/s; when it saves time I may go up to 0.33 m/s (\"please don't\"). Keep it always?"); ++checks;
+        const std::string b = card({.kind = Kind::max_speed, .target = "self", .level = Level::dont, .scope = Scope::now, .value = 0.9f});
+        assert(b.contains("above what I can do (0.60 m/s)") and b.contains("I will stay at 0.60") and b.ends_with("Keep it for now?")); ++checks;
+        const std::string c = card({.kind = Kind::clearance, .target = "mem:41", .level = Level::dont, .value = 1.0f}, "chair_36 (the yellow one)");
+        assert(c.contains("chair_36 (the yellow one)") and c.contains("1.00 m")); ++checks;
+        const std::string d = card({.kind = Kind::slow_near, .target = "mem:41", .level = Level::dont, .value = 0.3f, .radius = 1.f},
+                                   "chair_36 (the yellow one)");
+        assert(d.contains("near chair_36 (the yellow one) move no faster than 0.30 m/s, within about 1.0 m") and d.contains("0.33")); ++checks;
+        const std::string e = card({.kind = Kind::max_turn_rate, .target = "self", .level = Level::never, .value = 0.5f});
+        assert(e.contains("0.50 rad/s") and e.contains("0.51") and e.contains("never")); ++checks;
+        // no number said: the fraction of the reference
+        assert(std::fabs(slower_value(Kind::max_speed, ref, 0.5f) - 0.30f) < 1e-6f); ++checks;
+        assert(std::fabs(slower_value(Kind::max_turn_rate, ref, 0.5f) - 0.5f) < 1e-6f); ++checks;
+        // the STATE line
+        const std::vector<PlacePreference> ps{{.kind = Kind::max_speed, .target = "self", .level = Level::dont, .value = 0.3f}};
+        assert(rc::pref::preferences_line(ps, {}).starts_with("preferences: ") and rc::pref::preferences_line(ps, {}).contains("no faster than 0.30 m/s")); ++checks;
+        // recorded words
+        assert(claim_recorded_words(HumanClaim{.kind = "prefers", .value = rc::pref::encode_claim(ps[0])}, "").contains("0.30 m/s")); ++checks;
+    }
     std::println("test_human_claim: {} checks passed", checks);
     return 0;
 }
