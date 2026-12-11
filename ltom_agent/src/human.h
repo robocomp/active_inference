@@ -6,7 +6,9 @@
 #include <map>
 
 #include "../../common/preferences/place_preferences.h"
+#include "../../common/reported/reported.h"
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -37,6 +39,10 @@ struct GivenName { Target target = Target::object; std::uint64_t id = 0; std::st
 // record per (kind, target) is the one in force unless retracted ("forget that"). Scope `now` records live only until
 // the chat goes away and are never saved.
 struct PrefRecord { rc::pref::PlacePreference pref; Said said; std::optional<Said> retracted; };
+// What the person reported about a door or an object ("door_2 is shut", 2026-12-11): history, never deleted. outcome is
+// the soft score (0..1) of the report once the robot has checked it; absent while open. The speaker's reliability is
+// recomputed from these records (family_reliability), never stored.
+struct ReportRecord { rc::reported::Report report; Said said; std::optional<float> outcome; std::uint64_t stamp = 0; };
 struct Human
 {
     std::string id = "human_1", role = "developer";
@@ -45,10 +51,12 @@ struct Human
     std::vector<Belief> beliefs;
     std::vector<GivenName> given;
     std::vector<PrefRecord> preferences;
+    std::vector<ReportRecord> reports;
 };
-enum class ClaimKind { name, owns, disowns, moved, forget, names, names_room, prefers };
+enum class ClaimKind { name, owns, disowns, moved, forget, names, names_room, prefers, observes };
 // moved: value "yes|no|unknown:<question stamp>", object_uid = the memory asked about. forget: value = belief key.
 // names: value = the given name ("" removes it), object_uid = the memory. names_room: the same, object_uid = the room key.
+// observes: value = rc::reported::encode_claim ("door_shut|door_2", "gone|mem:41").
 // prefers: value = rc::pref::encode_claim ("avoid_room|room_3|never|always"). forget "pref:<kind>:<target>" retracts one.
 struct Claim { ClaimKind kind = ClaimKind::name; std::string value; std::uint64_t object_uid = 0; std::string words; std::uint64_t stamp = 0; };
 struct Answer { std::uint64_t stamp = 0; std::string text; };   // "recorded" | "rejected: <reason>"
@@ -66,6 +74,8 @@ const char* claim_kind_name(ClaimKind k);
 // A given name as compared (never as stored): language_agent's norm_name (name_norm.h), so the chat and the memory
 // apply one rule: "The Reading  Chair" == "reading chair", "la cocina" == "cocina".
 std::string name_norm(std::string_view s);
+// The speaker's reliability for one family: the generic prior plus the scored outcomes of that family's records.
+rc::reported::Reliability family_reliability(std::span<const ReportRecord> reports, rc::reported::Family f);
 
 class HumanBook
 {

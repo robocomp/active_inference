@@ -3,6 +3,7 @@
 #include "../src/human.h"
 
 #include <clocale>
+#include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -349,6 +350,32 @@ static void test_session_preference_not_saved()
     CHECK(b2.human().preferences.size() == 1);
 }
 
+static void test_reports_survive_save_load()
+{
+    const fs::path f = fresh_dir() / "rep.json";
+    Repertory r = make_repertory();
+    HumanBook b;
+    b.apply(Claim{ClaimKind::observes, "door_shut|door_2", 0, "door_2 is shut", 1}, r, 1794420000000);
+    b.apply(Claim{ClaimKind::observes, "gone|mem:41", 0, "the chair is gone", 2}, r, 1794420001000);
+    Human h = b.human();
+    h.reports[1].outcome = 0.3f;
+    HumanBook b1;
+    b1.set(h);
+    CHECK(save_repertory(f, r, &b1));
+    Repertory r2(3000);
+    HumanBook b2;
+    CHECK(load_repertory(f, r2, &b2) == LoadResult::loaded);
+    const auto& rs = b2.human().reports;
+    CHECK(rs.size() == 2);
+    if (rs.size() == 2)
+    {
+        CHECK(rs[0].report.predicate == rc::reported::Predicate::door_shut and rs[0].report.target == "door_2");
+        CHECK(not rs[0].outcome.has_value() and rs[0].stamp == 1 and rs[0].said.t_ms == 1794420000000 and rs[0].said.words == "door_2 is shut");
+        CHECK(rs[1].report.predicate == rc::reported::Predicate::gone and rs[1].report.target == "mem:41");
+        CHECK(rs[1].outcome.has_value() and std::abs(*rs[1].outcome - 0.3f) < 1e-6f);
+    }
+}
+
 int main()
 {
     test_thumbnails_survive_a_round_trip();
@@ -368,6 +395,7 @@ int main()
     test_file_without_humans_loads();
     test_save_keeps_entries_with_humans();
     test_session_preference_not_saved();
+    test_reports_survive_save_load();
     if (failures == 0) std::println("test_repertory_io: ok");
     return failures == 0 ? 0 : 1;
 }

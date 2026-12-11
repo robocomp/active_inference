@@ -19,6 +19,7 @@ std::optional<ClaimKind> parse_claim_kind(std::string_view s)
     if (s == "names") return ClaimKind::names;
     if (s == "names_room") return ClaimKind::names_room;
     if (s == "prefers") return ClaimKind::prefers;
+    if (s == "observes") return ClaimKind::observes;
     return std::nullopt;
 }
 
@@ -34,6 +35,7 @@ const char* claim_kind_name(ClaimKind k)
         case ClaimKind::names: return "names";
         case ClaimKind::names_room: return "names_room";
         case ClaimKind::prefers: return "prefers";
+        case ClaimKind::observes: return "observes";
     }
     return "name";
 }
@@ -53,6 +55,14 @@ std::vector<const Ownership*> HumanBook::owned() const
 }
 
 std::string name_norm(std::string_view s) { return rc::chat::norm_name(s); }
+
+rc::reported::Reliability family_reliability(std::span<const ReportRecord> reports, rc::reported::Family f)
+{
+    std::vector<double> outcomes;
+    for (const auto& r : reports)
+        if (r.outcome.has_value() and rc::reported::family_of(r.report.predicate) == f) outcomes.push_back(*r.outcome);
+    return rc::reported::reliability(outcomes);
+}
 
 std::optional<std::string> HumanBook::given_name(Target t, std::uint64_t id) const
 {
@@ -196,6 +206,14 @@ Answer HumanBook::apply(const Claim& c, Repertory& r, std::int64_t now_ms)
             p->words = c.words;
             p->said_ms = now_ms;
             human_.preferences.push_back(PrefRecord{*p, said, std::nullopt});
+            dirty_ = true;
+            return answer("recorded");
+        }
+        case ClaimKind::observes:
+        {
+            const auto rep = rc::reported::decode_claim(c.value);
+            if (not rep.has_value()) return answer("rejected: I did not understand that report");
+            human_.reports.push_back(ReportRecord{*rep, said, std::nullopt, c.stamp});
             dirty_ = true;
             return answer("recorded");
         }

@@ -220,6 +220,16 @@ QJsonObject to_json(const Human& h)
         prefs.append(j);
     }
     if (not prefs.isEmpty()) o["preferences"] = prefs;
+    QJsonArray reports;
+    for (const ReportRecord& r : h.reports)
+    {
+        QJsonObject j = said_json(r.said);
+        j["value"] = QString::fromStdString(rc::reported::encode_claim(r.report));
+        j["stamp"] = QString::number(r.stamp);
+        if (r.outcome) j["outcome"] = static_cast<double>(*r.outcome);
+        reports.append(j);
+    }
+    if (not reports.isEmpty()) o["reports"] = reports;
     return o;
 }
 
@@ -282,6 +292,16 @@ bool from_json(const QJsonObject& o, Human& h)
         r.pref.said_ms = r.said.t_ms;
         if (j.contains("retracted")) r.retracted = said_from(j["retracted"].toObject());
         h.preferences.push_back(std::move(r));
+    }
+    for (const QJsonValue& v : o["reports"].toArray())   // absent (older file) = nothing reported yet
+    {
+        const QJsonObject j = v.toObject();
+        auto rep = rc::reported::decode_claim(j["value"].toString().toStdString());
+        if (not rep.has_value()) return false;
+        ReportRecord r{*rep, said_from(j), std::nullopt, 0};
+        if (not parse_uid(j["stamp"].toString(), r.stamp)) return false;
+        if (j.contains("outcome")) r.outcome = static_cast<float>(j["outcome"].toDouble());
+        h.reports.push_back(std::move(r));
     }
     return true;
 }
