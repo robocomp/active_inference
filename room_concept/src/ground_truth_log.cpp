@@ -182,42 +182,10 @@ void GroundTruthLog::log_ground_truth(const rc::RoomConcept::UpdateResult &res)
             << ',' << res.wheel_dvx << ',' << res.wheel_dvy
             << ',' << res.imu_dpx << ',' << res.imu_dpy << ',' << res.imu_lin_segs
             << ',' << gx.value() << ',' << gy.value();
-    // Appended LAST so every older column keeps its position: the robot's pose in the CURRENT room's own frame, read
-    // from the graph the way every consumer does (the RT edge room -> robot). Empty / nan when there is no such edge.
-    const auto rp = room_robot_pose();
-    gt_csv_ << ',' << rp.name << ',' << rp.x << ',' << rp.y << ',' << rp.yaw << '\n';
+    // Appended LAST so every older column keeps its position: the robot's pose in the CURRENT room's own frame, as
+    // published (not read back from the graph: that edge runs robot -> room). Empty name / nan when nothing was written.
+    write_room_pose_columns(gt_csv_, room_pose_);
     gt_csv_.flush();
-}
-
-
-GroundTruthLog::RoomPose GroundTruthLog::room_robot_pose()
-{
-    RoomPose out;
-    if (not G) return out;
-    const auto robots = G->get_nodes_by_type("robot");
-    if (robots.empty()) return out;
-    if (not rt_api_) rt_api_ = G->get_rt_api();
-    // Parents of the robot through RT that are rooms. A start-up / crossing proto-room carries the `proto` self-edge
-    // (identity unresolved) and rides on the same pose; prefer the room without it, fall back to the proto.
-    std::optional<DSR::Edge> chosen;
-    for (const auto& e : G->get_edges_to_id(robots.front().id()))
-    {
-        if (e.type() != "RT") continue;
-        const auto parent = G->get_node(e.from());
-        if (not parent.has_value() or parent->type() != "room") continue;
-        if (not chosen.has_value() or (G->get_edge(chosen->from(), chosen->from(), "proto").has_value()
-                                       and not G->get_edge(e.from(), e.from(), "proto").has_value()))
-            chosen = e;
-    }
-    if (not chosen.has_value()) return out;
-    const auto m = rt_api_->get_edge_RT_as_rtmat(chosen.value());
-    const auto parent = G->get_node(chosen->from());
-    if (not m.has_value() or not parent.has_value()) return out;
-    out.name = parent->name();
-    out.x = static_cast<float>(m->translation().x());
-    out.y = static_cast<float>(m->translation().y());
-    out.yaw = static_cast<float>(std::atan2(m->rotation()(1, 0), m->rotation()(0, 0)));
-    return out;
 }
 
 void GroundTruthLog::log_heading(const rc::RoomConcept::UpdateResult &res)

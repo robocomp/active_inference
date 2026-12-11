@@ -9,6 +9,7 @@
  */
 
 #pragma once
+#include "room_frame_pose.h"
 #include "stability_belief.h"
 
 // RoomSceneGraph — DSR scene-graph writer for room_concept.
@@ -135,6 +136,10 @@ public:
     /// the ring from the earliest tail/correction stamp on holds exactly those blocks). Localiser thread.
     struct PoseWrite { bool written = false; bool rewrote = false; };
     [[nodiscard]] PoseWrite last_pose_write() const noexcept { return last_pose_write_; }
+    /// The pose the last update() WROTE, in the frame of the room it was written under (name "" = nothing written).
+    /// The edge in the graph runs robot -> room, so a reader looking for room -> robot never finds it; this is the
+    /// direct statement of what this agent just published. Localiser thread.
+    [[nodiscard]] const RoomFramePose& last_room_pose() const noexcept { return last_room_pose_; }
 
     // Tick the affordance manager (execution monitoring); call periodically.
     void monitor_affordance();
@@ -211,7 +216,8 @@ private:
                              const Eigen::Matrix3f& covariance,
                              std::uint64_t timestamp_ms,
                              std::uint64_t child_override = 0,
-                             const std::vector<RtTail>* tail = nullptr);
+                             const std::vector<RtTail>* tail = nullptr,
+                             RoomFramePose* written_pose = nullptr);
 
     // ── PROTO-ROOM: space the room does not explain, entered through one of its open doors ───────────
     // Born once, on the controller's crossing fact (exit_fact.h link 1) naming one of this room's doors. A `room` node `room_<k>` with a
@@ -677,6 +683,7 @@ private:
     // follows it in the ring is then a newer correction, not a prediction (dsr_update_pose).
     std::uint64_t last_correction_ts_ = 0;
     PoseWrite     last_pose_write_;   ///< see last_pose_write()
+    RoomFramePose last_room_pose_;    ///< see last_room_pose()
 
     // Table-landmark tracking CSV (tmp/sdf_localizer/table_landmark_<ts>.csv): one row per detected table
     // per refresh, logging its ROOM-frame coord (stable if localization is consistent) + ROBOT-frame

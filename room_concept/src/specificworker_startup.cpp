@@ -267,7 +267,8 @@ void SpecificWorker::initialize()
     // publish in that window today, which is exactly what made the same shape survive review once
     // already — the hand-over goes after the thing it hands over, not before it.
     pose_pub_->set_on_corrected_published([this](const rc::RoomConcept::UpdateResult& res)
-                                          { gt_log_->log_ground_truth(res); gt_log_->log_heading(res);
+                                          { if (scene_graph_) gt_log_->note_room_pose(scene_graph_->last_room_pose());
+                                            gt_log_->log_ground_truth(res); gt_log_->log_heading(res);
                                             status_.accumulate_surprise(res); });
     phase("load_config");
 

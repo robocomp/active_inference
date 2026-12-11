@@ -20,6 +20,7 @@
 #include <string>
 
 #include "update_result.h"
+#include "room_frame_pose.h"
 
 namespace DSR { class DSRGraph; class RT_API; }
 
@@ -45,13 +46,13 @@ namespace rc
         /// The room frame is the layout recentred on its bbox (RecenterRoomPolygon): room = world - offset.
         /// The supervisor pose is WORLD, so gt_x/gt_y are written minus this offset (the raw values go to
         /// gt_x_world/gt_y_world). Set once from initialize_room_model_from_svg(); zero = frames coincide.
+        /// The robot's pose in the CURRENT room's own frame, as just published (RoomSceneGraph::last_room_pose()).
+        /// Called by the hook right before log_ground_truth, on the same thread; no graph read.
+        void note_room_pose(const RoomFramePose& p) { room_pose_ = p; }
         void set_world_offset(const Eigen::Vector2f& off) { off_x_.store(off.x()); off_y_.store(off.y()); }
 
     private:
-        struct RoomPose { std::string name; float x = NAN, y = NAN, yaw = NAN; };
-        /// The robot's pose in the CURRENT room's own frame (RT edge room -> robot); name empty when unavailable.
-        RoomPose room_robot_pose();
-        std::unique_ptr<DSR::RT_API> rt_api_;   ///< own instance (created lazily on the calling thread)
+        RoomFramePose room_pose_;   ///< what the publisher just wrote; see note_room_pose()
         void gt_convention_report(float est_th, float gt_th);
         /// The world->room offset is right only if the scenario's SVG is drawn in Webots world
         /// coordinates (verified for apartamento only). Accumulates est - gt_room and, at 200/2000/20000
