@@ -276,8 +276,19 @@ static void test_forget_retracts_every_record_of_the_place()
     CHECK(b.active_preferences().empty());
 }
 
+static void test_second_slower_replaces_first()
+{
+    auto r = repertory();
+    HumanBook b;
+    CHECK(b.apply(prefers("max_speed|self|dont|always|0.3", 1, "go slower"), r, 1000).text == "recorded");
+    CHECK(b.apply(prefers("max_speed|self|dont|always|0.15", 2, "even slower"), r, 2000).text == "recorded");
+    const auto a = b.active_preferences();
+    CHECK(a.size() == 1 and a[0].kind == rc::pref::Kind::max_speed and a[0].value == 0.15f);
+}
+
 int main()
 {
+    test_second_slower_replaces_first();
     test_name_is_kept_with_history();
     test_empty_name_rejected();
     test_owns_needs_a_memory_entry();
