@@ -209,6 +209,65 @@ int main(int argc, char** argv)
         }
     }
 
+    // solid = "box" (no parts, or parts rows that are not the solid): one box over [z0, H]
+    {
+        auto rows = one_box_rows(); rows.push_back({"leg", 0.3f, 0.3f, 0.1f, 0.1f, 0.f, 0.5f});
+        parts::Table T; T.parts = rows; T.solid_is_parts = false;
+        const auto S = solid_of(theta(1, 2, 0.9, 0.6, 0.4, 0.3), T, 0.2);
+        CHECK(S.size() == 1);
+        CHECK(S.size() == 1 and S[0].c.isApprox(Eigen::Vector2d(1, 2), 1e-14) and S[0].yaw == 0.3);
+        CHECK(S.size() == 1 and std::abs(S[0].hw - 0.3) < 1e-14 and std::abs(S[0].hh - 0.2) < 1e-14);
+        CHECK(S.size() == 1 and S[0].z0 == 0.2 and S[0].z1 == 0.9);
+    }
+    // the back panel: an extra box over the ABSOLUTE height [0, panel_h_m] at local y = h/2 - t/2, whatever the body band
+    // (a hanging class, z0 = 1.99, must not drag it up to its own band)
+    {
+        parts::Table T; T.solid_is_parts = false; T.panel_h_m = 1.0f; T.panel_t_m = 0.1f;
+        const Th th = theta(1, 2, 2.28, 0.6, 0.4, 0.3);
+        const auto S = solid_of(th, T, 1.99);
+        CHECK(S.size() == 2);
+        if (S.size() == 2)
+        {
+            CHECK(S[0].z0 == 1.99 and S[0].z1 == 2.28);
+            const Eigen::Vector2d want = Eigen::Vector2d(1, 2) + Eigen::Vector2d(-std::sin(0.3), std::cos(0.3)) * (0.5 * 0.4 - 0.5 * double(0.1f));   // t is float
+            CHECK(S[1].c.isApprox(want, 1e-12) and S[1].yaw == 0.3);
+            CHECK(std::abs(S[1].hw - 0.3) < 1e-14 and std::abs(S[1].hh - 0.05) < 1e-7);   // t is float
+            CHECK(S[1].z0 == 0.0 and std::abs(S[1].z1 - 1.0) < 1e-7);
+        }
+    }
+    // the Jacobians against an ANALYTIC derivative of the active SAT axis (non-kink): own plate 2 x 2 at yaw 0.1, a 0.3 x 0.3 box
+    // (yaw 0) just inside its +y face. The smallest axis is the plate's own y: p = hh_a + rb - s n.d, n = (-sin ya, cos ya),
+    // rb = hw_b|sin ya| + hh_b cos ya, s = sign(n.d), d = c_b - c_a.
+    {
+        const double ya = 0.1, sy = std::sin(ya), cy = std::cos(ya);
+        const Th own = theta(0.0, 0.0, 1.0, 2.0, 2.0, ya), nbt = theta(0.0, 1.1, 1.0, 0.3, 0.3, 0.0);
+        const auto rows = one_box_rows();
+        const parts::Table T = one_box(rows);
+        const Eigen::Vector2d n(-sy, cy), d(nbt(0) - own(0), nbt(1) - own(1)), n_dyaw(-cy, -sy);
+        const double s = n.dot(d) > 0 ? 1.0 : -1.0, hwb = 0.15, hhb = 0.15;
+        const double p = 1.0 + hwb * sy + hhb * cy - s * n.dot(d);
+        CHECK(std::abs(penetration(solid_of(own, T, 0.0)[0], solid_of(nbt, T, 0.0)[0]) - p) < 1e-12);   // the axis is the active one
+        Th dpo = Th::Zero(), dpn = Th::Zero();
+        dpo(0) = s * n(0); dpo(1) = s * n(1); dpo(4) = 0.5;
+        dpo(5) = hwb * cy - hhb * sy - s * n_dyaw.dot(d);
+        dpn(0) = -s * n(0); dpn(1) = -s * n(1); dpn(3) = 0.5 * sy; dpn(4) = 0.5 * cy;
+        dpn(5) = -hwb * cy + hhb * sy;
+        // own: grad = p dp/σ², hess = dp dpᵀ/σ² (v = 0)
+        const Term t0 = interpenetration_term(own, T, 0.0, nbt, Th::Zero(), T, 0.0, sig);
+        CHECK(std::abs(t0.E - 0.5 * p * p / (sig * sig)) <= 1e-9 * t0.E);
+        for (int k = 0; k < 6; ++k)
+            CHECK(std::abs(t0.grad(k) - p * dpo(k) / (sig * sig)) <= 1e-6 * std::max(1.0, std::abs(p * dpo(k) / (sig * sig))));
+        CHECK((t0.hess_gn - dpo * dpo.transpose() / (sig * sig)).norm() <= 1e-6 * (dpo * dpo.transpose() / (sig * sig)).norm());
+        // neighbour: v = Σ(∂p/∂θ_nb,k · std_k)², read back from E = ½p²/(σ²+v)
+        Th sd; sd << 0.05, 0.05, 0.02, 0.02, 0.02, 0.05;
+        const double v = (dpn.array() * sd.array()).square().sum();
+        CHECK(v > 0.0);
+        const Term t1 = interpenetration_term(own, T, 0.0, nbt, sd, T, 0.0, sig);
+        CHECK(std::abs(t1.E - 0.5 * p * p / (sig * sig + v)) <= 1e-6 * t1.E);
+        for (int k = 0; k < 6; ++k)
+            CHECK(std::abs(t1.grad(k) - p * dpo(k) / (sig * sig + v)) <= 1e-6 * std::max(1.0, std::abs(p * dpo(k) / (sig * sig + v))));
+    }
+
     std::printf(bad ? "FAILED: %d\n" : "interpenetration_test: all pass\n", bad);
     return bad ? 1 : 0;
 }
