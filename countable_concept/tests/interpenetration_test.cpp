@@ -73,9 +73,10 @@ int main(int argc, char** argv)
         const Th own = theta(0, 0, 0.85, 0.5, 0.465, 0);
         const Term t = interpenetration_term(own, chair, 0.0, top_th, std0, top, 0.0, sig);
         CHECK(t.E > 0.0);
-        // FINDING (see the report): the top (z 0.70-0.73) lies wholly inside the backrest's z range [0.45, 0.85], so the smallest
-        // of the five SAT axes is z (0.03 < the footprint's 0.054): p does not depend on cx, cy and the cx,cy GN block is 0.
-        CHECK(std::abs(t.grad(0)) == 0.0 and std::abs(t.grad(1)) == 0.0);
+        // FINDING (R5 applied, see the report): the backrest vs the top has z depth min(0.85-0.70, 0.73-0.45) = 0.15, x depth 0.85 and
+        // y depth 0.027 + 0.4 - 0.2055 = 0.2215 (the top CONTAINS the backrest's footprint, so its depth is the way out through the
+        // top's far edge, not 0.054). z (0.15) is still the smallest axis: p does not depend on cx, cy there.
+        CHECK(t.grad(0) == 0.0 and t.grad(1) == 0.0);
     }
     // the same through a THICK slab (z [0.46, 0.84]): the footprint axis is the minimum, so p depends on cx, cy and one GN step
     // on (cx, cy) increases the footprint separation
@@ -100,6 +101,15 @@ int main(int argc, char** argv)
         CHECK(s1 < s0);
     }
 
+    // contained_interval_depth (R5): the depth is the separating translation, not the intersection length
+    {
+        CHECK(std::abs(axis_depth(0.45, 0.85, 0.70, 0.73) - 0.15) < 1e-12);
+        CHECK(std::abs(axis_depth(0.70, 0.73, 0.45, 0.85) - 0.15) < 1e-12);
+        CHECK(axis_depth(0.0, 1.0, 1.0, 2.0) == 0.0 and axis_depth(0.0, 1.0, 1.5, 2.0) == 0.0);
+        // boxes with a huge footprint overlap: z is the only small axis
+        const PartBox a{{0, 0}, 0.0, 5.0, 5.0, 0.45, 0.85}, b{{0, 0}, 0.0, 5.0, 5.0, 0.70, 0.73};
+        CHECK(std::abs(penetration(a, b) - 0.15) < 1e-12);
+    }
     // rotated_pairs: symmetric in a<->b and continuous in yaw
     {
         const double yaws[] = {0.0, std::numbers::pi / 4, std::numbers::pi / 2};

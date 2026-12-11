@@ -39,10 +39,18 @@ struct PartBox
     double yaw, hw, hh, z0, z1;
 };
 
-// The smallest overlap over the 5 SAT axes (z and the 4 footprint face normals); 0 when any axis separates or touches.
+// The SAT penetration DEPTH on one axis (R5): the translation that separates the two intervals, min(a1 − b0, b1 − a0) when they
+// overlap, 0 otherwise. Not the intersection length: they differ when one interval contains the other.
+inline double axis_depth(double a0, double a1, double b0, double b1)
+{
+    if (not (a1 > b0 and b1 > a0)) return 0.0;
+    return std::min(a1 - b0, b1 - a0);
+}
+
+// The smallest depth over the 5 SAT axes (z and the 4 footprint face normals); 0 when any axis separates or touches.
 inline double penetration(const PartBox& a, const PartBox& b)
 {
-    double p = std::min(a.z1, b.z1) - std::max(a.z0, b.z0);
+    double p = axis_depth(a.z0, a.z1, b.z0, b.z1);
     if (not (p > 0.0)) return 0.0;
     const Eigen::Vector2d ax[2] = {{std::cos(a.yaw), std::sin(a.yaw)}, {-std::sin(a.yaw), std::cos(a.yaw)}};
     const Eigen::Vector2d bx[2] = {{std::cos(b.yaw), std::sin(b.yaw)}, {-std::sin(b.yaw), std::cos(b.yaw)}};
