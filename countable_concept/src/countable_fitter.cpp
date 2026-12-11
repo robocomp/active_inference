@@ -26,6 +26,7 @@
 #include "countable_viewpoint.h"         // ρ from odometry (lidar-measures §7c.2)
 #include "countable_config_error.h"     // rc::CountableConfigError (beam config refusal)
 #include "countable_neighbour_size.h"
+#include "countable_interpenetration.h"   // NI1: load_neighbour_solid
 #include "countable_size_std.h"   // rc::neighbour_footprint_std (S1)
 #include "../../common/support_parent/support_parent.h"   // rc::support::published_size_var
 #include "countable_belief_params.h"   // rc::countable_belief_params — the ONE builder of the belief parameters (UB1)
@@ -494,6 +495,18 @@ void CountableFitter::refresh_neighbours()
             b.std << std::sqrt(vx), std::sqrt(vy),
                    rc::neighbour_height_std(vz, rc::support::published_size_var(*G_, n)), sz[0], sz[1], std::sqrt(vyaw);
             if (not rc::ai::beam::usable(b)) { skip(n.name(), "degenerate box or std"); continue; }
+            {   // NI1: the class's solid table, loaded once per class
+                auto it = neighbour_solid_.find(b.cls);
+                if (it == neighbour_solid_.end())
+                {
+                    auto sol = rc::interp::load_neighbour_solid(rc::countable_manifest_path(b.cls));
+                    std::print("[{}] [neighbours] class '{}': {}\n", cfg_.concept_class, b.cls,
+                               sol.known ? std::format("solid table loaded ({} rows{})", sol.parts.size(), sol.panel_h_m > 0.0f ? ", back panel" : "")
+                                         : "no loadable manifest: no object-object term against it");
+                    it = neighbour_solid_.emplace(b.cls, std::move(sol)).first;
+                }
+                b.solid = it->second;
+            }
             neighbours_.emplace_back(n.id(), b);
         }
 }

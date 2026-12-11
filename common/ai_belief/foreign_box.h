@@ -26,11 +26,26 @@
 #include <cmath>
 #include <limits>
 #include <string>
+#include <vector>
 
 #include <Eigen/Core>
 
+#include "../concept_manifest/shape_parts.h"   // rc::manifest::ShapePart (NI1: the neighbour class's solid)
+
 namespace rc::ai::beam
 {
+
+// NI1 (R2): a COPY of the neighbour class's solid table — exactly the fields rc::ai::parts::Table views (its [[shape.part]] rows, back
+// panel and [shape] solid kind). `known` is false for an old dump or a class with no loadable manifest: then the object-object term is
+// inert (an empty `parts` alone cannot say it: a solid = "box" class has no rows). The proportions q stay empty, so a row's boundary is
+// its stored midpoint + offset.
+struct NeighbourSolid
+{
+    std::vector<rc::manifest::ShapePart> parts;
+    bool  solid_is_parts = false;
+    float panel_h_m = -1.0f, panel_t_m = 0.10f;
+    bool  known = false;
+};
 
 struct ForeignBox
 {
@@ -39,6 +54,7 @@ struct ForeignBox
     Eigen::Matrix<float, 6, 1> std = Eigen::Matrix<float, 6, 1>::Zero();   // published std of (cx, cy, H, w, h, yaw)
     float z0 = 0.0f;                                 // base height, room frame (0 for a floor-standing object)
     std::string cls;                                 // the neighbour's class (its node name without the _<n> serial), for the record
+    NeighbourSolid solid;                            // NI1: the class's solid table (inert while !solid.known)
 };
 
 // Whether a neighbour is a belief the foreign density may use: every std component finite and ≥ 0, not all zero, and a

@@ -147,8 +147,13 @@ template <class V> void fields(V& v, rc::ai::beam::BeamRays& x)
     v("rho_max", x.rho_max); v("sigma_s", x.sigma_s); v("p_f", x.p_f);
 }
 
+template <class V> void fields(V& v, rc::ai::beam::NeighbourSolid& x)
+{ v("parts", x.parts); v("solid_is_parts", x.solid_is_parts); v("panel_h_m", x.panel_h_m); v("panel_t_m", x.panel_t_m); v("known", x.known); }
 template <class V> void fields(V& v, rc::ai::beam::ForeignBox& x)
-{ v("c", x.c); v("H", x.H); v("w", x.w); v("h", x.h); v("yaw", x.yaw); v("std", x.std); v("z0", x.z0); v("cls", x.cls); }
+{
+    v("c", x.c); v("H", x.H); v("w", x.w); v("h", x.h); v("yaw", x.yaw); v("std", x.std); v("z0", x.z0); v("cls", x.cls);
+    v("solid", x.solid);   // NI1 (an older dump lacks it: missing ⇒ unknown, the object-object term inert)
+}
 
 template <class V> void fields(V& v, rc::ai::view::Viewpoint& x) { v("phi", x.phi); v("z", x.z); }
 template <class V> void fields(V& v, rc::ai::view::ViewAnchor& x) { v("set", x.set); v("a", x.a); v("m_phi", x.m_phi); v("m_z", x.m_z); v("lo", x.lo); v("hi", x.hi); }

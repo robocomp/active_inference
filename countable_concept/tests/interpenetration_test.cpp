@@ -268,6 +268,37 @@ int main(int argc, char** argv)
             CHECK(std::abs(t1.grad(k) - p * dpo(k) / (sig * sig + v)) <= 1e-6 * std::max(1.0, std::abs(p * dpo(k) / (sig * sig + v))));
     }
 
+    // ── NI1 task 2: the neighbour's solid reaches the frame ──
+    {
+        namespace beam = rc::ai::beam;
+        // neighbour_solid_from_manifest: a table at a known θ yields exactly one solid part (the top), z0 = top_under·H, z1 = H
+        beam::ForeignBox tb;
+        tb.c = {1.0f, 2.0f}; tb.H = 0.75f; tb.w = 1.2f; tb.h = 0.8f; tb.yaw = 0.3f; tb.cls = "table";
+        tb.solid = load_neighbour_solid(dir + "/table.concept.toml");
+        CHECK(tb.solid.known);
+        const auto props = mf::load_shape_proportions(dir + "/table.concept.toml");
+        CHECK(props.size() == 1);
+        const double top_under = 0.5 * (double(props[0].lo) + double(props[0].hi));
+        const auto bx = solid_of(theta(1.0, 2.0, 0.75, 1.2, 0.8, 0.3), table_of(tb), 0.0);
+        CHECK(bx.size() == 1);
+        if (bx.size() == 1)
+        {
+            CHECK(std::abs(bx[0].z0 - top_under * 0.75) < 1e-6 and std::abs(bx[0].z1 - 0.75) < 1e-12);
+            CHECK(std::abs(bx[0].hw - 0.6) < 1e-12 and std::abs(bx[0].hh - 0.4) < 1e-12 and bx[0].yaw == 0.3);
+        }
+        // a manifest that does not exist: unknown, inert
+        CHECK(not load_neighbour_solid(dir + "/no_such_class.concept.toml").known);
+        // same_class_skipped / support_pair_skipped / an unknown solid is inert
+        beam::ForeignBox ch = tb; ch.cls = "chair";
+        const std::vector<std::uint64_t> sup{7, 9};
+        CHECK(ni_pair("chair", tb, sup, 3));          // a table against a chair: a pair
+        CHECK(not ni_pair("chair", ch, sup, 3));      // same class
+        CHECK(not ni_pair("chair", tb, sup, 9));      // a support
+        CHECK(ni_pair("chair", tb, std::span<const std::uint64_t>{}, 9));
+        beam::ForeignBox unk = tb; unk.solid = {};
+        CHECK(not ni_pair("chair", unk, sup, 3));     // an old dump / no manifest
+    }
+
     std::printf(bad ? "FAILED: %d\n" : "interpenetration_test: all pass\n", bad);
     return bad ? 1 : 0;
 }

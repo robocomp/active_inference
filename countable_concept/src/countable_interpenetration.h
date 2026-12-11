@@ -23,11 +23,16 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <span>
+#include <string>
 #include <vector>
 
 #include <Eigen/Core>
 
+#include "../../common/ai_belief/foreign_box.h"
 #include "../../common/ai_belief/parts_geometry.h"
+#include "../../common/concept_manifest/back_panel.h"
 
 namespace rc::interp
 {
@@ -93,6 +98,43 @@ inline std::vector<PartBox> solid_of(const Eigen::Matrix<double, 6, 1>& theta, c
         out.push_back(at(0.0, 0.5 * h - 0.5 * t, w, t, 0.0, double(T.panel_h_m)));
     }
     return out;
+}
+
+// ── The neighbour's solid reaches the frame (NI1 task 2) ──
+// The parts table of a ForeignBox, as a view (valid while `nb` lives). Proportions q empty: a row reads its stored boundary.
+inline rc::ai::parts::Table table_of(const rc::ai::beam::ForeignBox& nb)
+{
+    rc::ai::parts::Table T;
+    T.parts = nb.solid.parts; T.solid_is_parts = nb.solid.solid_is_parts;
+    T.panel_h_m = nb.solid.panel_h_m; T.panel_t_m = nb.solid.panel_t_m;
+    return T;
+}
+
+// A class's solid table from its manifest; known = false when the manifest cannot be read (the caller logs it once per class).
+inline rc::ai::beam::NeighbourSolid load_neighbour_solid(const std::string& manifest_path)
+{
+    rc::ai::beam::NeighbourSolid s;
+    try
+    {
+        bool opened = false;
+        const auto bp = rc::manifest::load_back_panel(manifest_path, &opened);
+        if (not opened) return s;
+        s.parts = rc::manifest::load_shape_parts(manifest_path);
+        s.solid_is_parts = rc::manifest::load_solid_is_parts(manifest_path);
+        if (bp) { s.panel_h_m = bp->height_m; s.panel_t_m = bp->thickness_m; }
+        s.known = true;
+    }
+    catch (const std::exception&) { return rc::ai::beam::NeighbourSolid{}; }
+    return s;
+}
+
+// Whether this object's solid is tested against that neighbour: not its own class (same-class clutter is the exclusion rule's), not one
+// of its supports (it rests on them: contact is the support's, not a collision), and the neighbour's solid known.
+inline bool ni_pair(const std::string& own_cls, const rc::ai::beam::ForeignBox& nb, std::span<const std::uint64_t> support_ids,
+                    std::uint64_t nb_id)
+{
+    if (not nb.solid.known or nb.cls == own_cls) return false;
+    return std::ranges::find(support_ids, nb_id) == support_ids.end();
 }
 
 struct Term
