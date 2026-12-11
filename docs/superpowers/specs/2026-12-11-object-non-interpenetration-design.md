@@ -94,8 +94,12 @@ look. The answer decides whether NI1 alone is enough for the live case.
    pose without it (to the fit's own σ). Guards the anti-goal; passes today and must keep passing.
 2. **Chair pulled onto the table.** A chair cloud contaminated with table-top points, so today's fit lands with its
    backrest through the slab (red). With the term, it ends with d ≥ 0 within σ_d, at the true chair pose within its σ.
-3. **Soft, not a clamp.** The same as 2 with the table's Σ_j large: the push shrinks continuously toward none
-   (monotone in Σ_j, with no step).
+3. **Soft, not a clamp** (amended by ruling R10). Softness is a property of conflict. When the chair's own data agree with
+   "outside", every Σ_j converges to the data's answer, and Σ_j can only change the rate. So the test makes two orderings and
+   sets no numeric bound. (i) From the straddling start, the push of ONE update strictly decreases as the table's std grows,
+   ×{0.5, 1, 2, 4}. (ii) The chair's data are generated from a truth that straddles the edge, so the data say "inside". At
+   the converged equilibrium, the residual penetration strictly increases with the table's std: a less certain neighbour
+   yields more to the data.
 4. **Not in the covariance.** Two updates with the same violation leave the posterior covariance equal to the run
    without the term (the support's information does not accumulate).
 5. **Unrelated pairs untouched.** A hood over a worktop and a nightstand beside a bed: the fits are bit-identical with
