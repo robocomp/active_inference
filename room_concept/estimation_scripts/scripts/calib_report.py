@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Offline calibration report (existence + position) for a crossing tour run dir.
-usage: calib_report.py <run_dir> [<run_dir> ...]   -> <run_dir>/calib_report.txt, <run_dir>/calib_*.png
+usage: calib_report.py <run_dir> [<run_dir> ...]   -> <run_dir>/calib_report.txt, <run_dir>/calib_*.png (or into $CALIB_OUT)
 Read-only on the run. Ground truth = the living-world fixture gt_objects.tsv that tour1_report.sh uses, with the
 same room_1->world Procrustes fit from the run's gt_error.csv (logic copied from tour1_report.sh; only room_1 is gradable).
 Sources: fe_census.csv (existence p per node over time), <tour>/repertory_after_p{1,2}.json (per-node keyframes: room frame
-position, class, footprint w,d), logs/ltom_agent.log '[name] RT-cov sigma x= y=' lines (published position sigma, room frame).
+position, class, footprint w,d), keyframe vx,vy (the keyframe's own sigma); logs/ltom_agent.log only for the pass start.
 Parsing uses float() (locale-safe). No fitted thresholds; bins are quantile bins."""
 import csv, json, math, os, re, sys
 import numpy as np
@@ -13,7 +13,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 X = "/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing"
-GT = X + "/fixtures/three_rooms_objects_tour1/gt_objects.tsv"
+GT = os.environ.get("CALIB_GT", X + "/fixtures/three_rooms_objects_tour1/gt_objects.tsv")
 PREF = {"refrigerator": "FRIDGE"}
 MIN_N = 10  # below this a statistic is not reported ("insufficient data"); a reporting rule, not a model threshold
 
@@ -117,6 +117,7 @@ def reliability(p, y, name, out, L):
 
 def main_run(run):
     d = run.rstrip("/"); name = os.path.basename(d); L = []
+    o = os.environ.get("CALIB_OUT", d)   # where the report + pngs go (default: the run dir); inputs are always read from d
     tour = re.sub(r"_p\d$", "", name); ps = re.search(r"_p(\d)$", name).group(1)
     rep = f"{X}/{tour}/repertory_after_p{ps}.json"
     L += [f"CALIBRATION REPORT {name}", f"sources: {d}/fe_census.csv (existence p), {rep} (per-node keyframes, class, footprint),",
@@ -137,10 +138,6 @@ def main_run(run):
         L.append("  CAVEAT: gt_error.csv holds ONE continuous estimate frame (est_* never resets at a crossing; proto_room.csv likewise). No log records the robot's pose in")
         L.append("  the room_2/room_3 frames themselves, so 'room_k frame == the est frame while the robot is in room_k' is an ASSUMPTION; the node-to-GT distances below test it.")
     E = {e["name"]: e for e in json.load(open(rep))["entries"]}
-    S = {}
-    for line in open(d+"/logs/ltom_agent.log", errors="replace"):
-        m = re.match(r"(\d+\.\d+) \[(\w+)\] RT-cov σ x=([\d.]+)cm y=([\d.]+)cm", line)
-        if m: S.setdefault(m.group(2), []).append((float(m.group(1)), float(m.group(3))/100, float(m.group(4))/100))
     C = {}
     for r in csv.DictReader(open(d+"/fe_census.csv")):
         if r["node_type"] != "object" or r["obj_exist_prob"] in ("", "nan"): continue
@@ -176,25 +173,30 @@ def main_run(run):
     L.append("not graded: " + "; ".join(f"{a} ({b})" for a, b in skipped)); L.append("")
     L.append("== 1. EXISTENCE CALIBRATION (samples within a node are strongly correlated; effective n is closer to the node count)")
     ps_all = [p for nm in lab for _, p in C[nm]]; ys_all = [lab[nm] for nm in lab for _ in C[nm]]
-    reliability(ps_all, ys_all, "all samples", d+"/calib_exist_all.png", L)
-    reliability([C[nm][-1][1] for nm in lab], [lab[nm] for nm in lab], "last value per node", d+"/calib_exist_last.png", L)
+    reliability(ps_all, ys_all, "all samples", o+"/calib_exist_all.png", L)
+    reliability([C[nm][-1][1] for nm in lab], [lab[nm] for nm in lab], "last value per node", o+"/calib_exist_last.png", L)
     # position
     L += ["", "== 2. POSITION CALIBRATION (real nodes only)",
           "source: error = |keyframe position (room frame -> world via that room's fit) - nearest same-class GT| from the repertory keyframes (each keyframe = one sample);",
-          "        sigma = published RT-cov sigma x,y from ltom_agent.log (room frame), the line nearest in time to the keyframe. ai2_log.csv here is the",
-          "        DOOR log (no object positions/sigma) and fe_census.csv carries no position, so neither was usable. Errors are rotated into the room frame (error includes room-transform error)."]
-    rows = []
+          "        sigma = the KEYFRAME's own variances vx,vy (room frame; the very numbers ltom's 'RT-cov' line prints when it cuts or republishes that keyframe).",
+          "        Only keyframes cut IN THIS PASS are graded (t >= this run's first ltom_agent.log line): the repertory also carries every earlier pass's",
+          "        keyframes, which this pass's beliefs never produced. Errors are rotated into the room frame (error includes room-transform error).",
+          "        RC1 (2026-12-11): before, sigma was the ltom log line NEAREST IN TIME; in a warm pass every inherited keyframe was paired with the",
+          "        reload line (the NEWEST keyframe's sigma) and graded through this pass's room fits — tour9w_p2's chair NEES 4.60 had no pass-2 sample in it."]
+    t_pass = next((float(m.group(1)) for line in open(d+"/logs/ltom_agent.log", errors="replace") if (m := re.match(r"(\d+\.\d+) ", line))), 0.0)
+    rows = []; inherited = 0
     for nm in lab:
-        if not lab[nm] or nm not in S: continue
+        if not lab[nm]: continue
         e = E[nm]; pre = PREF.get(e["cls"], e["cls"].upper()); G = [g for g in gt if g[0].startswith(pre)]
         for k in e["keyframes"]:
             f = F.get(k["room_key"])
-            if f is None: continue
+            if f is None or not (k.get("vx", 0) > 0 and k.get("vy", 0) > 0): continue
+            if k["t_ms"]/1000 < t_pass: inherited += 1; continue
             x, y = f["c"]*k["x"]-f["s"]*k["y"]+f["t"][0], f["s"]*k["x"]+f["c"]*k["y"]+f["t"][1]
             g = min(G, key=lambda g: math.hypot(g[1]-x, g[2]-y)); dx, dy = x-g[1], y-g[2]
-            t, sx, sy = min(S[nm], key=lambda q: abs(q[0]-k["t_ms"]/1000)); ex_, ey_ = f["c"]*dx+f["s"]*dy, -f["s"]*dx+f["c"]*dy
-            rows.append((e["cls"], nm, math.hypot(dx, dy), ex_, ey_, sx, sy, abs(t-k["t_ms"]/1000)))
-    L.append(f"samples: {len(rows)} (keyframe, sigma) pairs from {len({r[1] for r in rows})} real nodes; keyframe-to-sigma-line time gap: median {np.median([r[7] for r in rows]) if rows else float('nan'):.0f} s, max {max([r[7] for r in rows]) if rows else float('nan'):.0f} s (census has no covariance, so ltom's RT-cov line nearest in time is used)")
+            ex_, ey_ = f["c"]*dx+f["s"]*dy, -f["s"]*dx+f["c"]*dy
+            rows.append((e["cls"], nm, math.hypot(dx, dy), ex_, ey_, math.sqrt(k["vx"]), math.sqrt(k["vy"])))
+    L.append(f"samples: {len(rows)} keyframes cut in this pass, from {len({r[1] for r in rows})} real nodes; {inherited} keyframes inherited from earlier passes NOT graded")
     if len(rows) < MIN_N: L.append("  insufficient data (n < %d) for binned error / Spearman" % MIN_N)
     else:
         err = np.array([r[2] for r in rows]); sg = np.array([math.hypot(r[5], r[6]) for r in rows]); idx, nb = qbins(sg, min(5, len(rows)//MIN_N or 1))
@@ -203,17 +205,18 @@ def main_run(run):
             m = idx == b; L.append(f"    bin {b}: n={int(m.sum()):3d} sigma mean {sg[m].mean()*100:.1f} cm  mean|err| {err[m].mean()*100:.1f} cm  RMS {math.sqrt((err[m]**2).mean())*100:.1f} cm")
         rho = spearman(sg, err); L.append("  Spearman(sigma, |error|) = " + (f"{rho:+.3f}" if rho is not None else "undefined"))
         fig, ax = plt.subplots(figsize=(5, 4)); ax.scatter(sg*100, err*100, c="#1f6feb", s=18); ax.set_xlabel("published sigma hypot(sx,sy) [cm]"); ax.set_ylabel("|position error| [cm]")
-        ax.set_title(f"{name} position error vs sigma (n={len(rows)})", fontsize=9); fig.tight_layout(); fig.savefig(d+"/calib_position.png", dpi=110); plt.close(fig)
+        ax.set_title(f"{name} position error vs sigma (n={len(rows)})", fontsize=9); fig.tight_layout(); fig.savefig(o+"/calib_position.png", dpi=110); plt.close(fig)
     L.append("  NEES-like normalised error (e^2/sigma^2 per axis, x and y pooled; expected mean 1 if calibrated; 95% interval from chi2 with n_axis dof):")
     for cls in sorted({r[0] for r in rows}):
         v = np.array([q for r in rows if r[0] == cls for q in ((r[3]/r[5])**2, (r[4]/r[6])**2)]); n = len(v)
         if n < MIN_N: L.append(f"    {cls:<13} n_axis={n}: insufficient data (mean would be {v.mean():.2f})"); continue
         lo, hi = chi2_q(0.025, n)/n, chi2_q(0.975, n)/n
         L.append(f"    {cls:<13} n_axis={n:3d} mean NEES {v.mean():8.2f}  95% interval for a calibrated filter [{lo:.2f},{hi:.2f}]  -> " + ("inside" if lo <= v.mean() <= hi else ("OVERCONFIDENT (sigma too small)" if v.mean() > hi else "UNDERCONFIDENT")))
-    L += ["", "LIMITS: the keyframe store keeps few positions per node (1-7); sigma lines are sparse (nearest-in-time, can be minutes away); samples are",
+    L += ["", "LIMITS: the keyframe store keeps few positions per node (1-7), cut only when a sighting leaves the last keyframe's chi2 ball (so a pass that",
+          "  agrees with memory cuts none, and a cut keyframe is often a belief seconds after birth, not a settled one); samples are",
           "  not independent; the label is sigma-free but its tolerance includes each room's est-frame fit residual, and room_2/3 are ungraded (the room frame == est frame assumption fails the FRAME TEST);",
           "  GT is one point per object (no footprint); position error includes the room-transform error."]
-    open(d+"/calib_report.txt", "w").write("\n".join(L)+"\n"); print("\n".join(L))
+    open(o+"/calib_report.txt", "w").write("\n".join(L)+"\n"); print("\n".join(L))
 
 if __name__ == "__main__":
     for r in sys.argv[1:]: main_run(r)
