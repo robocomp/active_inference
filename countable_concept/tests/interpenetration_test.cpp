@@ -8,6 +8,16 @@
 #include <string>
 #include "countable_interpenetration.h"
 #include "concept_manifest/shape_parts.h"
+#include <algorithm>
+#include <cstdlib>
+#include <filesystem>
+#include <limits>
+#include <vector>
+#include "countable_belief.h"
+#include "countable_belief_params.h"
+#include "countable_config.h"
+#include <genericworker.h>   // the test stub: the real ConfigLoader (manifest_stub/)
+#include "beam_fixture.h"
 
 static int bad = 0;
 #define CHECK(c) do { if (not (c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++bad; } } while (0)
@@ -29,6 +39,283 @@ static double footprint_overlap(const PartBox& a, const PartBox& b)
     PartBox a2 = a, b2 = b;
     a2.z0 = b2.z0 = 0.0; a2.z1 = b2.z1 = 1.0;   // drop the z axis
     return penetration(a2, b2);
+}
+
+// ── NI1 task 3: the term in the persistent engine (spec tests 1–5, persistent path) ──────────────────────────────────────────
+// Each class's belief is built EXACTLY as the agent builds it: its own config through rc::load_countable_config (the class folder
+// as cwd, under es_ES) and rc::countable_belief_params (UB1). The neighbour is a ForeignBox as CountableFitter::refresh_neighbours
+// stages it: published pose, std, and its class's solid table (load_neighbour_solid). Every scene is a TRUE solid (solid_of at the
+// truth θ): the camera points are its faces turned toward the camera on a 3 cm grid. The term on and off are the SAME build and
+// data (set_interpenetration_for_test), so "off" is BASE.
+namespace ni3
+{
+namespace beam = rc::ai::beam;
+using rc::CountableBelief;
+using rc::CountableBeliefParams;
+using rc::CountableBeliefState;
+using rc::CountableFrame;
+
+inline CountableBeliefParams class_params(const std::string& cls, const std::string& rel)
+{
+    std::filesystem::current_path(std::filesystem::path(REPO_DIR) / (cls + "_concept"));
+    ConfigLoader cl;
+    cl.load(rel);
+    const rc::CountableConfig c = rc::load_countable_config(cl);
+    return rc::countable_belief_params(c, false, rc::test::test_beam_config());
+}
+
+inline Th theta_of(const CountableBeliefState& s) { return theta(s.cx, s.cy, s.H, s.w, s.h, s.yaw); }
+
+// Points on the faces of the true solid turned toward the camera at `cam` (3 cm grid), none buried in another part. Vertical faces,
+// and the top face of the topmost part (what a camera above the object's top sees of its top).
+inline std::vector<Eigen::Vector3f> visible_faces(const std::vector<PartBox>& S, const Eigen::Vector3d& cam)
+{
+    double ztop = 0.0;
+    for (const auto& b : S) ztop = std::max(ztop, b.z1);
+    const auto buried = [&](const Eigen::Vector3d& q, std::size_t self)
+    {
+        for (std::size_t k = 0; k < S.size(); ++k)
+        {
+            if (k == self) continue;
+            const auto& b = S[k];
+            const Eigen::Vector2d d = q.head<2>() - b.c;
+            const double lx = std::cos(b.yaw) * d.x() + std::sin(b.yaw) * d.y(), ly = -std::sin(b.yaw) * d.x() + std::cos(b.yaw) * d.y();
+            if (std::abs(lx) < b.hw - 1e-3 and std::abs(ly) < b.hh - 1e-3 and q.z() > b.z0 + 1e-3 and q.z() < b.z1 - 1e-3) return true;
+        }
+        return false;
+    };
+    std::vector<Eigen::Vector3f> out;
+    constexpr double g = 0.03;
+    for (std::size_t k = 0; k < S.size(); ++k)
+    {
+        const auto& b = S[k];
+        const Eigen::Vector2d ux(std::cos(b.yaw), std::sin(b.yaw)), uy(-std::sin(b.yaw), std::cos(b.yaw));
+        const struct { Eigen::Vector2d n, along; double off, half; } faces[4] = {
+            {ux, uy, b.hw, b.hh}, {-ux, uy, b.hw, b.hh}, {uy, ux, b.hh, b.hw}, {-uy, ux, b.hh, b.hw}};
+        const int nz = std::max(2, int((b.z1 - b.z0) / g));
+        for (const auto& f : faces)
+        {
+            const Eigen::Vector2d fc = b.c + f.off * f.n;
+            if (not (f.n.dot(cam.head<2>() - fc) > 0.0)) continue;
+            const int na = std::max(2, int(2.0 * f.half / g));
+            for (int i = 0; i < na; ++i)
+                for (int j = 0; j < nz; ++j)
+                {
+                    const Eigen::Vector2d xy = fc + (f.n * 2e-3) + f.along * (2.0 * f.half * ((i + 0.5) / na - 0.5));
+                    const Eigen::Vector3d q(xy.x(), xy.y(), b.z0 + (b.z1 - b.z0) * (j + 0.5) / nz);
+                    if (not buried(q, k)) out.push_back(q.cast<float>());
+                }
+        }
+        if (b.z1 == ztop and cam.z() > ztop)
+        {
+            const int nx = std::max(2, int(2.0 * b.hw / g)), ny = std::max(2, int(2.0 * b.hh / g));
+            for (int i = 0; i < nx; ++i)
+                for (int j = 0; j < ny; ++j)
+                {
+                    const Eigen::Vector2d xy = b.c + ux * (2.0 * b.hw * ((i + 0.5) / nx - 0.5)) + uy * (2.0 * b.hh * ((j + 0.5) / ny - 0.5));
+                    out.emplace_back(float(xy.x()), float(xy.y()), float(b.z1 + 2e-3));
+                }
+        }
+    }
+    return out;
+}
+
+// A parked persistent frame (the fixtures of chair_face_ranking_test / persistent_belief_test): the latents at the class floors,
+// ρ = 1, the robot at the camera, no wall staged; `nb` the neighbours (the G3 foreign density AND the NI1 term read them).
+inline CountableFrame parked_frame(const CountableBeliefParams& p, std::vector<Eigen::Vector3f> pts, float z_top,
+                                   const Eigen::Vector2f& cam, std::vector<beam::ForeignBox> nb)
+{
+    CountableFrame f;
+    f.points = std::move(pts);
+    f.R.assign(f.points.size(), p.sigma_base_m * p.sigma_base_m);
+    f.z_top_obs = z_top;
+    const float pp = p.common_mode_pos_std * p.common_mode_pos_std, ss = p.common_mode_size_std * p.common_mode_size_std,
+                yy = p.common_mode_yaw_std * p.common_mode_yaw_std;
+    f.sig2_cam = {pp, pp, ss, ss, ss, yy};
+    f.sig2_L   = {pp, pp, ss, ss, ss, yy};
+    f.sigma_pose = Eigen::Vector3d(1e-4, 1e-4, 0.0).asDiagonal();
+    f.rho_cam.fill(1.0f); f.rho_L.fill(1.0f); f.rho_chain = 1.0f;
+    f.robot_xy = cam;
+    f.camera_xy = cam;
+    f.foreign_boxes = std::move(nb);
+    f.mask_error_rate = 0.05;
+    return f;
+}
+
+struct Run
+{
+    CountableBeliefState s;
+    Eigen::Matrix<float, 6, 6> S;
+    Eigen::MatrixXd P;
+    double p_max = 0.0;    // the largest pair penetration of the fit against the neighbour, at the end
+    bool all_converged = true;   // every update's GN reached its mode (else the engine reports the prior moment, not the Laplace P)
+};
+
+// The largest pair penetration between the belief's solid at its state and the neighbour's (the spec's p).
+inline double max_penetration(const CountableBelief& b, const beam::ForeignBox& nb)
+{
+    const auto& s = b.state();
+    const auto A = solid_of(theta_of(s), b.parts_table(), b.params().span().z0(double(s.H)));
+    const auto B = solid_of(theta(nb.c.x(), nb.c.y(), double(nb.z0) + nb.H, nb.w, nb.h, nb.yaw), table_of(nb), nb.z0);
+    double p = 0.0;
+    for (const auto& x : A) for (const auto& y : B) p = std::max(p, penetration(x, y));
+    return p;
+}
+
+inline Run run(const CountableBeliefParams& p, const CountableBeliefState& seed, const CountableFrame& f, int n, bool term)
+{
+    CountableBelief b(seed, p);
+    b.set_room_interior(Eigen::Vector2f(0.0f, 0.0f));
+    b.set_interpenetration_for_test(term);
+    Run r;
+    for (int k = 0; k < n; ++k)
+    {
+        b.update(f);
+        r.all_converged = r.all_converged and b.last_gn_converged();
+        if (std::getenv("NI_TRACE"))
+            std::printf("      [%s] upd %2d cy %.4f h %.4f sd_cy %.4f jump_p %.3g gn %d conv %d p %.4f\n", term ? "on " : "off", k + 1,
+                        b.state().cy, b.state().h, std::sqrt(b.covariance()(1, 1)), b.last_jump_p(), b.last_gn_iters(),
+                        int(b.last_gn_converged()), f.foreign_boxes.empty() ? 0.0 : max_penetration(b, f.foreign_boxes[0]));
+    }
+    r.s = b.state();
+    r.S = b.covariance();
+    r.P = b.joint_covariance();
+    for (const auto& nb : f.foreign_boxes) r.p_max = std::max(r.p_max, max_penetration(b, nb));
+    return r;
+}
+
+inline bool bit_identical(const Run& a, const Run& b)
+{
+    return a.s.vec() == b.s.vec() and a.S == b.S and a.P.size() == b.P.size() and a.P == b.P;
+}
+
+// The table: the real table class's solid (its top slab over [top_under·H, H]), 1.2 × 0.8 m, H 0.75, at the origin, yaw 0 — the
+// near edge at y = +0.4. Published std 1 cm on every DOF (rad on yaw) times `scale`.
+inline beam::ForeignBox table(const std::string& dir, float scale = 1.0f)
+{
+    beam::ForeignBox tb;
+    tb.c = {0.0f, 0.0f}; tb.H = 0.75f; tb.w = 1.2f; tb.h = 0.8f; tb.yaw = 0.0f; tb.z0 = 0.0f; tb.cls = "table"; tb.id = 42;
+    tb.std = Eigen::Matrix<float, 6, 1>::Constant(0.01f * scale);
+    tb.solid = load_neighbour_solid(dir + "/table.concept.toml");
+    return tb;
+}
+}  // namespace ni3
+
+static void belief_cases(const std::string& dir)
+{
+    using namespace ni3;
+    std::printf("── NI1 task 3: the term in the persistent engine ──\n");
+    const CountableBeliefParams chair_p = class_params("chair", "etc/countable.toml");
+    CHECK(chair_p.non_interpenetration and chair_p.concept_class == "chair" and chair_p.persistent and chair_p.solid_parts);
+    const double sig_s = chair_p.model_sigma_m;
+    const beam::ForeignBox tb = table(dir);
+    CHECK(tb.solid.known and ni_pair("chair", tb, std::span<const std::uint64_t>{}, tb.id));
+
+    // The chair (its class mean: w = h 0.483, H 0.80, seat_top the class midpoint), yaw 0: its front (local −y) under the table, its
+    // backrest (local y ∈ [0.384 h, 0.5 h]) on the far side of the table's near edge y = 0.4. Tucked: the backrest's table-side face
+    // 5.5 mm outside the edge (cy = 0.22). The camera behind the chair (+y), 1.6 m out at 1.2 m height.
+    const float tw = 0.483f, th = 0.483f, tH = 0.80f, tcy = 0.22f;
+    const CountableBeliefState truth{0.0f, tcy, tH, tw, th, 0.0f};
+    const Eigen::Vector3d cam(0.0, tcy + 1.6, 1.2);
+    const Eigen::Vector2f cam2 = cam.head<2>().cast<float>();
+    const auto chair_solid = solid_of(theta_of(truth), chair_p.parts_table(), 0.0);
+    const auto clean = visible_faces(chair_solid, cam);
+    {   // the scene's premise: the true chair and the table are apart (tucked, not touching)
+        double p = 0.0;
+        for (const auto& x : chair_solid)
+            for (const auto& y : solid_of(theta(0, 0, 0.75, 1.2, 0.8, 0), table_of(tb), 0.0)) p = std::max(p, penetration(x, y));
+        CHECK(p == 0.0);
+    }
+    // The contamination (Task 0: the chair's mask took in the table top): the table top's points over the chair's width, from the
+    // backrest's front face 1 cm to 11 cm into the table (z = the top surface 0.75), as dense as the chair's own points.
+    std::vector<Eigen::Vector3f> dirty = clean;
+    for (int i = 0; i < 48; ++i)          // 1 cm grid over the chair's width (480 points beside its 432 clean ones)
+        for (int j = 0; j < 10; ++j)
+            dirty.emplace_back(-0.235f + 0.01f * i, 0.395f - 0.01f * j, 0.752f);
+
+    constexpr int kUpdates = 20;
+    // R7: the pulled-out cases START from the straddling configuration (the live drift path): the belief seeded with its backrest
+    // 2.45 cm across the table's near edge (cy 0.19), the data the dirty cloud of the true, tucked chair.
+    const CountableBeliefState straddle{0.0f, 0.19f, tH, tw, th, 0.0f};
+    // (1) engine_tucked_chair_unmoved: the clean cloud, the term on and off — bit for bit
+    {
+        const CountableFrame f = parked_frame(chair_p, clean, tH, cam2, {tb});
+        const Run off = run(chair_p, truth, f, kUpdates, false), on = run(chair_p, truth, f, kUpdates, true);
+        std::printf("  (1) tucked chair: cy %.4f h %.4f p %.4g | on cy %.4f h %.4f p %.4g\n", off.s.cy, off.s.h, off.p_max, on.s.cy, on.s.h,
+                    on.p_max);
+        CHECK(off.p_max == 0.0);          // the fit never cut into the table: the term was 0 at the end
+        CHECK(bit_identical(on, off));
+    }
+    // (2) engine_chair_pulled_out (R7: the straddling configuration, the live drift path): the dirty cloud
+    {
+        const CountableFrame f = parked_frame(chair_p, dirty, tH, cam2, {tb});
+        const Run off = run(chair_p, straddle, f, kUpdates, false), on = run(chair_p, straddle, f, kUpdates, true);
+        const double scx = std::sqrt(double(on.S(0, 0))), scy = std::sqrt(double(on.S(1, 1)));
+        std::printf("  (2) pulled-out chair: OFF cx %.4f cy %.4f h %.4f p %.4f | ON cx %.4f cy %.4f h %.4f p %.4f (3σ_s %.3f) "
+                    "σ(cx,cy) %.4f %.4f\n", off.s.cx, off.s.cy, off.s.h, off.p_max, on.s.cx, on.s.cy, on.s.h, on.p_max, 3.0 * sig_s, scx, scy);
+        CHECK(off.p_max > 0.0);                          // RED without the term: the fitted backrest crosses the slab
+        CHECK(off.all_converged and on.all_converged);   // a mode, so the reported σ below is the fit's Laplace marginal
+        CHECK(on.p_max <= 3.0 * sig_s);                  // the term's own scale
+        CHECK(std::abs(double(on.s.cx) - double(truth.cx)) <= 2.0 * scx);
+        CHECK(std::abs(double(on.s.cy) - double(truth.cy)) <= 2.0 * scy);
+    }
+    // (3) engine_soft_in_table_std: the push |θ_on − θ_off| on (cx, cy) as the table's std scales — monotone non-increasing
+    {
+        double prev = std::numeric_limits<double>::infinity();
+        for (const float k : {0.5f, 1.0f, 2.0f, 4.0f})
+        {
+            const CountableFrame f = parked_frame(chair_p, dirty, tH, cam2, {table(dir, k)});
+            const Run off = run(chair_p, straddle, f, kUpdates, false), on = run(chair_p, straddle, f, kUpdates, true);
+            const double push = std::hypot(double(on.s.cx) - double(off.s.cx), double(on.s.cy) - double(off.s.cy));
+            std::printf("  (3) table std ×%.1f: push %.5f m, p on %.4f\n", k, push, on.p_max);
+            CHECK(on.all_converged);
+            CHECK(push <= prev);
+            prev = push;
+        }
+    }
+    // (4) engine_not_in_covariance (R3) — BY CONSTRUCTION, not by a run. The brief's numeric form needs "the term-off mean path for
+    // both runs"; the only hook that pins the mean path, gn_reject_all_for_test, leaves every update UNCONVERGED, and an unconverged
+    // update reports the prior moment P̄ + (θ̂ − θ̄)(θ̂ − θ̄)ᵀ (persistent_engine.h, F1 round 9 b) which reads no channel at all: P on == P
+    // off there for ANY term, so that comparison would pass vacuously (measured: max |ΔP| = 0 with the term active, E 1.34). The
+    // code path instead: the term lives only in CountableEngineModel::accumulate_containment (countable_belief.cpp), which the engine
+    // calls in build() AFTER n_info is fixed, appending its channel past chans_info(); P_ = joint_cov(P̄, chans_info(), θ-only) (Step 4)
+    // never reads it. The static_assert below pins that the countable model still has that hook (it would otherwise switch off).
+    static_assert(rc::ai::engine::PersistentEngine<rc::CountableEngineModel>::kContainment);
+    // (5) engine_unrelated_untouched: pairs the term tests (ni_pair true) whose solids never meet — bit for bit on and off
+    {   // a nightstand beside a bed, 2 cm gap: the bed 1.75 × 2.1 × 0.65 at the origin (its x-edge at 0.875), the nightstand 0.51 to
+        // its right, its front seen from 1.6 m
+        const CountableBeliefParams ns_p = class_params("nightstand", "etc/config.toml");
+        beam::ForeignBox bed;
+        bed.c = {0.0f, 0.0f}; bed.H = 0.65f; bed.w = 1.75f; bed.h = 2.1f; bed.yaw = 0.0f; bed.cls = "bed"; bed.id = 7;
+        bed.std = Eigen::Matrix<float, 6, 1>::Constant(0.01f);
+        bed.solid = load_neighbour_solid(dir + "/bed.concept.toml");
+        CHECK(bed.solid.known and ni_pair(ns_p.concept_class, bed, std::span<const std::uint64_t>{}, bed.id));
+        const CountableBeliefState ns{0.875f + 0.02f + 0.255f, 0.6f, 0.62f, 0.51f, 0.51f, 0.0f};
+        const Eigen::Vector3d ncam(ns.cx, ns.cy - 1.6f, 1.2);
+        const auto pts = visible_faces(solid_of(theta_of(ns), ns_p.parts_table(), 0.0), ncam);
+        const CountableFrame f = parked_frame(ns_p, pts, ns.H, ncam.head<2>().cast<float>(), {bed});
+        const Run off = run(ns_p, ns, f, kUpdates, false), on = run(ns_p, ns, f, kUpdates, true);
+        std::printf("  (5a) nightstand beside bed: cx %.4f w %.4f p %.4g, bit-identical %d\n", on.s.cx, on.s.w, on.p_max, int(bit_identical(on, off)));
+        CHECK(on.p_max == 0.0);
+        CHECK(bit_identical(on, off));
+    }
+    {   // a hood over a worktop: the hood's body hangs [H − 0.50, H] at H 2.05, the worktop's solid a box to 0.90 under it
+        const CountableBeliefParams hd_p = class_params("hood", "etc/countable.toml");
+        CHECK(hd_p.span().hangs());
+        beam::ForeignBox wt;
+        wt.c = {0.0f, 0.0f}; wt.H = 0.90f; wt.w = 1.2f; wt.h = 0.6f; wt.yaw = 0.0f; wt.cls = "worktop"; wt.id = 9;
+        wt.std = Eigen::Matrix<float, 6, 1>::Constant(0.01f);
+        wt.solid.known = true;   // a solid = "box" class: the whole fitted box
+        CHECK(ni_pair(hd_p.concept_class, wt, std::span<const std::uint64_t>{}, wt.id));
+        const CountableBeliefState hd{0.0f, 0.05f, 2.05f, 0.90f, 0.50f, 0.0f};
+        const Eigen::Vector3d hcam(0.0, -1.6, 1.2);
+        const auto pts = visible_faces(solid_of(theta_of(hd), hd_p.parts_table(), hd_p.span().z0(2.05)), hcam);
+        const CountableFrame f = parked_frame(hd_p, pts, hd.H, hcam.head<2>().cast<float>(), {wt});
+        const Run off = run(hd_p, hd, f, kUpdates, false), on = run(hd_p, hd, f, kUpdates, true);
+        std::printf("  (5b) hood over worktop: H %.4f p %.4g, bit-identical %d\n", on.s.H, on.p_max, int(bit_identical(on, off)));
+        CHECK(on.p_max == 0.0);
+        CHECK(bit_identical(on, off));
+    }
 }
 
 int main(int argc, char** argv)
@@ -258,14 +545,60 @@ int main(int argc, char** argv)
         for (int k = 0; k < 6; ++k)
             CHECK(std::abs(t0.grad(k) - p * dpo(k) / (sig * sig)) <= 1e-6 * std::max(1.0, std::abs(p * dpo(k) / (sig * sig))));
         CHECK((t0.hess_gn - dpo * dpo.transpose() / (sig * sig)).norm() <= 1e-6 * (dpo * dpo.transpose() / (sig * sig)).norm());
-        // neighbour: v = Σ(∂p/∂θ_nb,k · std_k)², read back from E = ½p²/(σ²+v)
+        // neighbour: v = Σ(∂p/∂θ_nb,k · std_k)², read back from E = ½p²/(σ²+v). R8: with the neighbour's yaw std σ_y > 0 the two
+        // cross projections in rb enter as folded-normal means F(μ, s) = E|X|, X ~ N(μ, s²): |sin ya| → F(sin ya, σ_y cos ya), |cos ya| →
+        // F(cos ya, σ_y sin ya); ∂F/∂μ = erf(μ/(s√2)), ∂F/∂s = √(2/π)·exp(−μ²/2s²). Both depend on the relative yaw only, so ∂/∂yaw_nb =
+        // −∂/∂yaw_own on rb; the n·d part is unchanged (n is the plate's own axis).
         Th sd; sd << 0.05, 0.05, 0.02, 0.02, 0.02, 0.05;
-        const double v = (dpn.array() * sd.array()).square().sum();
-        CHECK(v > 0.0);
+        const double sgy = sd(5);
+        const auto Fm = [](double m, double sc) { return std::erf(m / (sc * std::numbers::sqrt2)); };
+        const auto Fs = [](double m, double sc) { return std::sqrt(2.0 / M_PI) * std::exp(-0.5 * m * m / (sc * sc)); };
+        const double s1 = sgy * cy, s2 = sgy * sy;
+        const double F1 = folded_abs(sy, s1), F2 = folded_abs(cy, s2);
+        const double dF1 = Fm(sy, s1) * cy + Fs(sy, s1) * (-sgy * sy), dF2 = Fm(cy, s2) * (-sy) + Fs(cy, s2) * (sgy * cy);
+        const double ps = 1.0 + hwb * F1 + hhb * F2 - s * n.dot(d);
+        Th dpos = dpo, dpns = dpn;
+        dpos(5) = hwb * dF1 + hhb * dF2 - s * n_dyaw.dot(d);
+        dpns(3) = 0.5 * F1; dpns(4) = 0.5 * F2; dpns(5) = -(hwb * dF1 + hhb * dF2);
+        const double v = (dpns.array() * sd.array()).square().sum();
+        CHECK(v > 0.0 and ps > p);
         const Term t1 = interpenetration_term(own, T, 0.0, nbt, sd, T, 0.0, sig);
-        CHECK(std::abs(t1.E - 0.5 * p * p / (sig * sig + v)) <= 1e-6 * t1.E);
+        CHECK(std::abs(t1.E - 0.5 * ps * ps / (sig * sig + v)) <= 1e-6 * t1.E);
         for (int k = 0; k < 6; ++k)
-            CHECK(std::abs(t1.grad(k) - p * dpo(k) / (sig * sig + v)) <= 1e-6 * std::max(1.0, std::abs(p * dpo(k) / (sig * sig + v))));
+            CHECK(std::abs(t1.grad(k) - ps * dpos(k) / (sig * sig + v)) <= 1e-6 * std::max(1.0, std::abs(ps * dpos(k) / (sig * sig + v))));
+    }
+
+    // yaw_kink_smoothed (R8): a backrest-like slab straddling a top's edge, aligned (Δ̄ = 0). Exact |·|: p = 0.02 + hw_a|sin Δ| + …, a
+    // V-kink at Δ = 0. With the neighbour's yaw std σ > 0 the projections enter as their folded-normal expectation: p(Δ) is C¹ — the
+    // one-sided slopes' gap closes linearly in the step (right − left = 2h·p''(0) + O(h³), so halving h halves it), where the exact
+    // form keeps a fixed gap — and it tends to the exact p as σ → 0, within Σ|∂f/∂yaw_b|·σ√(2/π) (each E|X| − |μ| ≤ s√(2/π)).
+    {
+        const PartBox b{{0.0, 0.0}, 0.0, 0.6, 0.4, 0.70, 0.75};
+        const auto a_at = [](double dl) { return PartBox{{0.0, 0.43}, dl, 0.24, 0.05, 0.50, 0.80}; };
+        const auto gap = [&](double sy, double h)
+        {
+            const auto pf = [&](double dl) { return penetration(a_at(dl), b, sy); };
+            return std::abs((pf(2 * h) - pf(0)) / (2 * h) - (pf(0) - pf(-2 * h)) / (2 * h));
+        };
+        const double h = 1e-4;
+        const double g_exact = gap(0.0, h), g_exact2 = gap(0.0, 0.5 * h);
+        CHECK(g_exact > 0.4 and std::abs(g_exact2 - g_exact) <= 1e-3 * g_exact);   // the kink: a fixed gap 2·hw_a = 0.48 at any step
+        for (const double sy : {1e-1, 1e-2})
+        {
+            const double g1 = gap(sy, h * sy), g2 = gap(sy, 0.5 * h * sy);
+            std::printf("  yaw_kink_smoothed sigma %.0e: slope gap %.3g at h, %.3g at h/2 (exact %.3g)\n", sy, g1, g2, g_exact);
+            CHECK(g1 < g_exact and g2 <= 0.5 * g1 * (1.0 + 1e-3) + 1e-9);         // C¹: the gap is O(h)
+        }
+        const double p0 = penetration(a_at(0.0), b);
+        const double fsum = 0.24 + 0.05 + 0.6 + 0.4 + 0.43;   // Σ|∂f/∂yaw_b| ≤ the radii's weights and |d| (unit axes)
+        double prev = std::numeric_limits<double>::infinity();
+        for (const double sy : {1e-1, 1e-2, 1e-3})
+        {
+            const double e = std::abs(penetration(a_at(0.0), b, sy) - p0);
+            CHECK(e <= fsum * sy * std::sqrt(2.0 / M_PI) and e < prev);
+            prev = e;
+        }
+        CHECK(penetration(a_at(0.01), b, 0.0) == penetration(a_at(0.01), b));   // σ = 0 IS the exact form
     }
 
     // ── NI1 task 2: the neighbour's solid reaches the frame ──
@@ -298,6 +631,8 @@ int main(int argc, char** argv)
         beam::ForeignBox unk = tb; unk.solid = {};
         CHECK(not ni_pair("chair", unk, sup, 3));     // an old dump / no manifest
     }
+
+    belief_cases(std::filesystem::absolute(dir).string());   // absolute: the class loader changes the cwd   // NI1 task 3: the term in the persistent engine
 
     std::printf(bad ? "FAILED: %d\n" : "interpenetration_test: all pass\n", bad);
     return bad ? 1 : 0;

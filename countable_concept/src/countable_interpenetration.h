@@ -24,6 +24,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <numbers>
 #include <span>
 #include <string>
 #include <vector>
@@ -52,21 +53,45 @@ inline double axis_depth(double a0, double a1, double b0, double b1)
     return std::min(a1 - b0, b1 - a0);
 }
 
+// R8 (NI1, coordinator ruling): E|X| for X ~ N(μ, s²), the folded-normal mean — s√(2/π)·exp(−μ²/2s²) + μ·erf(μ/(s√2)); |μ| exactly at s = 0.
+inline double folded_abs(double mu, double s)
+{
+    if (not (s > 0.0)) return std::abs(mu);
+    return s * std::sqrt(2.0 / M_PI) * std::exp(-0.5 * mu * mu / (s * s)) + mu * std::erf(mu / (s * std::numbers::sqrt2));
+}
+
 // The smallest depth over the 5 SAT axes (z and the 4 footprint face normals); 0 when any axis separates or touches.
-inline double penetration(const PartBox& a, const PartBox& b)
+// R8: the relative yaw is uncertain by the neighbour's (b's) PUBLISHED yaw std σ_yaw_b, so every |f| whose f depends on b's yaw — a
+// projection of one box's axis onto the other's, and b's axis onto the centre offset — enters as its expectation under b's yaw error,
+// linearised about the mean: E|X|, X ~ N(f, (∂f/∂yaw_b · σ_yaw_b)²) (folded_abs). This removes the V-kink of |sin Δ| at aligned
+// orientations (Δ = 0 mod π/2), where the first-order push of b's error through p fails. σ_yaw_b = 0 is the exact |·|. The min over the
+// axes stays only C⁰ (an axis switch).
+inline double penetration(const PartBox& a, const PartBox& b, double sigma_yaw_b = 0.0)
 {
     double p = axis_depth(a.z0, a.z1, b.z0, b.z1);
     if (not (p > 0.0)) return 0.0;
     const Eigen::Vector2d ax[2] = {{std::cos(a.yaw), std::sin(a.yaw)}, {-std::sin(a.yaw), std::cos(a.yaw)}};
     const Eigen::Vector2d bx[2] = {{std::cos(b.yaw), std::sin(b.yaw)}, {-std::sin(b.yaw), std::cos(b.yaw)}};
+    const auto perp = [](const Eigen::Vector2d& u) { return Eigen::Vector2d(-u.y(), u.x()); };   // ∂u/∂yaw of a unit axis
     const Eigen::Vector2d d = b.c - a.c;
-    for (const Eigen::Vector2d* axes : {ax, bx})
+    for (int side = 0; side < 2; ++side)
         for (int k = 0; k < 2; ++k)
         {
-            const Eigen::Vector2d& n = axes[k];
-            const double ra = a.hw * std::abs(n.dot(ax[0])) + a.hh * std::abs(n.dot(ax[1]));
-            const double rb = b.hw * std::abs(n.dot(bx[0])) + b.hh * std::abs(n.dot(bx[1]));
-            const double o = ra + rb - std::abs(n.dot(d));
+            const bool n_is_b = side == 1;
+            const Eigen::Vector2d& n = n_is_b ? bx[k] : ax[k];
+            // |n·u| with its derivative in b's yaw: zero when n and u belong to the same box (their angle is fixed), else ±(n × u)
+            const auto absb = [&](const Eigen::Vector2d& u, bool u_is_b)
+            {
+                if (n_is_b == u_is_b) return std::abs(n.dot(u));
+                const Eigen::Vector2d& rot = n_is_b ? n : u;          // the b axis, the one b's yaw turns
+                const Eigen::Vector2d& fix = n_is_b ? u : n;
+                return folded_abs(n.dot(u), std::abs(perp(rot).dot(fix)) * sigma_yaw_b);
+            };
+            const double ra = a.hw * absb(ax[0], false) + a.hh * absb(ax[1], false);
+            const double rb = b.hw * absb(bx[0], true) + b.hh * absb(bx[1], true);
+            // |n·d|: d is fixed in b's yaw; n turns with it only when it is b's axis
+            const double nd = n_is_b ? folded_abs(n.dot(d), std::abs(perp(n).dot(d)) * sigma_yaw_b) : std::abs(n.dot(d));
+            const double o = ra + rb - nd;
             if (not (o > 0.0)) return 0.0;
             p = std::min(p, o);
         }
@@ -164,12 +189,12 @@ inline Term interpenetration_term(const Eigen::Matrix<double, 6, 1>& theta_own, 
         const auto a = solid_of(to, own, own_z0), b = solid_of(tn, nb, nb_z0);
         std::vector<double> p;
         p.reserve(a.size() * b.size());
-        for (const auto& x : a) for (const auto& y : b) p.push_back(penetration(x, y));
+        for (const auto& x : a) for (const auto& y : b) p.push_back(penetration(x, y, std_nb(5)));
         return p;
     };
     std::vector<double> p0;
     p0.reserve(A.size() * B.size());
-    for (const auto& x : A) for (const auto& y : B) p0.push_back(penetration(x, y));
+    for (const auto& x : A) for (const auto& y : B) p0.push_back(penetration(x, y, std_nb(5)));
     if (std::ranges::none_of(p0, [](double p) { return p > 0.0; })) return out;
 
     // ∂p/∂θ_own and the neighbour-pushed variance v, per pair, by central differences of the penetration

@@ -114,6 +114,7 @@ template <class V> void fields(V& v, CountableBeliefParams& x)
     v("common_mode_pos_std", x.common_mode_pos_std); v("common_mode_size_std", x.common_mode_size_std);
     v("common_mode_yaw_std", x.common_mode_yaw_std);
     v("persistent", x.persistent); v("layer_spread_m", x.layer_spread_m); v("beam", x.beam);
+    v("non_interpenetration", x.non_interpenetration); v("concept_class", x.concept_class);   // NI1; absent ⇒ false, "" (BASE)
     v("gn_iters", x.gn_iters); v("gn_iters_max", x.gn_iters_max); v("gn_tol_m", x.gn_tol_m); v("gn_tol_rad", x.gn_tol_rad);
     v("gn_tol_sigma", x.gn_tol_sigma); v("gn_reject_all_for_test", x.gn_reject_all_for_test); v("gn_trace", x.gn_trace);
     v("fd_eps", x.fd_eps); v("jac_slope_clamp", x.jac_slope_clamp);
@@ -153,6 +154,7 @@ template <class V> void fields(V& v, rc::ai::beam::ForeignBox& x)
 {
     v("c", x.c); v("H", x.H); v("w", x.w); v("h", x.h); v("yaw", x.yaw); v("std", x.std); v("z0", x.z0); v("cls", x.cls);
     v("solid", x.solid);   // NI1 (an older dump lacks it: missing ⇒ unknown, the object-object term inert)
+    v("id", x.id);         // NI1 (an older dump lacks it: missing ⇒ 0)
 }
 
 template <class V> void fields(V& v, rc::ai::view::Viewpoint& x) { v("phi", x.phi); v("z", x.z); }
@@ -179,6 +181,7 @@ template <class V> void fields(V& v, CountableFrame& x)
     v("dt_s", x.dt_s);   // ET1; a dump recorded before ET1 lacks it ⇒ −1, one nominal period (the replay tool warns)
     v("look_weight", x.look_weight);   // FX1; a dump recorded before FX1 lacks it ⇒ 1, one nominal look (BASE)
     v("lidar_look_weight", x.lidar_look_weight);   // FX2; absent ⇒ 1 (BASE)
+    v("support_ids", x.support_ids);   // NI1; absent ⇒ empty (no neighbour is a support)
 }
 
 template <class V> void fields(V& v, FrontCue& x)

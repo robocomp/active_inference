@@ -472,6 +472,7 @@ void CountableFitter::refresh_neighbours()
             b.yaw = r[3 * newest + 2];
             b.w = w.value(); b.h = d.value(); b.H = H.value();
             b.cls = rc::node_class(n.name());
+            b.id  = n.id();   // NI1: its support test (rc::interp::ni_pair)
             // Size std (S1): the neighbour's PUBLISHED size_std_m on its footprint axes (width_m, depth_m). A legacy agent that
             // does not publish it keeps the interim: the class's manifest layer spread Δ/√12 (countable_neighbour_size.h), logged
             // once per class; 0 when the class declares none either.
@@ -1854,6 +1855,8 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         {   // G3: the neighbours' previous-cycle beliefs, a fixed foreign density (before feed_beam stages p_f)
             frame.foreign_boxes   = neighbours_of(inst.node_id);
             frame.mask_error_rate = cfg_.mask_pixel_error_rate;
+            for (const auto& k : support_cands_)   // NI1: the neighbours this instance may rest on (contact, not a collision)
+                if (k.kind == rc::countable::support::Kind::node) frame.support_ids.push_back(k.id);
         }
         // Robust observed cloud TOP (z-p97): the top-no-float factor caps the box top here so a floor-anchored H
         // cannot ratchet ABOVE the mask. p97 (not max) ignores a handful of stray high points.

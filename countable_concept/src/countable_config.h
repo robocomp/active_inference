@@ -391,6 +391,9 @@ struct CountableConfig
     // errors (CountableBeliefParams::persistent), counts the class prior once, and on a GATED camera cycle with an assigned
     // mask runs a LiDAR-only update whose rays are weighted by the mask's membership. false ⇒ byte-identical to before.
     bool  lidar_measures_on_gated   = false;
+    // NI1 (spec 2026-12-11 object non-interpenetration): Model.NonInterpenetration — REQUIRED, no default (the loader refuses a
+    // config without it). true ⇒ the persistent belief keeps its solid out of its neighbours' (CountableBeliefParams::non_interpenetration).
+    bool  non_interpenetration      = false;
     int   gn_trace                  = 0;       // Model.GnTrace (diagnostic; 0 off)
     // Model.ReplayDump (diagnostic, shared-engine plan rev 2 Task R1): with LidarMeasuresOnGated, write every call that changes
     // a persistent belief (seed, frames, predicts, …) to etc/replay/<node>_<run>_<serial>.bin for tools/replay. No model effect.

@@ -637,6 +637,14 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "LiDAR existence carve against the class's composed parts (shape.part + back panel) instead of the solid fitted box");
     out.lidar_measures_on_gated   = getb("Model.LidarMeasuresOnGated", false,
             "camera attributes, LiDAR measures (spec 2026-11-15 lidar-measures §7c): persistent shared errors + class prior once, mask-attributed LiDAR-only updates on gated cycles");
+    try
+    {   // NI1: required, no default (a config that does not say whether objects may interpenetrate is refused)
+        reader.req("Model.NonInterpenetration", out.non_interpenetration,
+                   "NI1 (spec 2026-12-11): the persistent belief keeps its solid out of its neighbours' solids (profile term E = ½p²/(σ_s²+v), "
+                   "in the GN energy and the move statistic, not in P). REQUIRED, no default");
+    }
+    catch (const std::runtime_error& e)
+    { throw CountableConfigError(std::format("{}: ★ {} — refusing to start\n", out.agent_name, e.what())); }
     out.gn_trace                  = geti("Model.GnTrace", 0,
             "DIAGNOSTIC only, no model effect: 1 = write every persistent GN step to <AI2CsvPath stem>_gn_steps.csv and, on updates that end unconverged, a finite-difference check of each channel's gradient/curvature to <stem>_gn_fd.csv; 2 = the check on every update (slow)");
     out.replay_dump               = getb("Model.ReplayDump", false,

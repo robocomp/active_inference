@@ -24,6 +24,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <string>
 #include <vector>
@@ -55,6 +56,7 @@ struct ForeignBox
     float z0 = 0.0f;                                 // base height, room frame (0 for a floor-standing object)
     std::string cls;                                 // the neighbour's class (its node name without the _<n> serial), for the record
     NeighbourSolid solid;                            // NI1: the class's solid table (inert while !solid.known)
+    std::uint64_t id = 0;                            // NI1: the neighbour's node id (0: unknown, e.g. an old dump), for its support test
 };
 
 // Whether a neighbour is a belief the foreign density may use: every std component finite and ≥ 0, not all zero, and a
