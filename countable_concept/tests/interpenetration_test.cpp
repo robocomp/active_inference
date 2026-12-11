@@ -266,10 +266,10 @@ static void belief_cases(const std::string& dir)
     //  (ii) conflict equilibrium (R11: the constraint wins at equilibrium, as for walls; softness governs the per-update compromise
     //      (i), not the end state): the chair's clean observations from a truth that STRADDLES the edge (cy 0.19: the data say
     //      "inside"), run to convergence (every GN converged, and 3·kUpdates updates leave p where kUpdates left it). For every table std
-    //      the converged p is within the engine's own GN stop tolerance in metres: persistent_engine.h:1341, the stop rule
-    //      |d0_k| < tol_sigma·√P_kk, with tol_sigma = CountableBeliefParams::gn_tol_sigma (countable_belief.cpp:1472) on cy, the DOF p
-    //      moves one for one. √P_kk there is the linearisation's σ (the term's channel included), never above the reported σ_cy used
-    //      here.
+    //      the converged p is within tol_sigma·σ_cy, an UPPER bound of the engine's own GN stop tolerance in metres. The stop rule
+    //      (persistent_engine.h:1341, |d0_k| < tol_sigma·√P_kk, tol_sigma = CountableBeliefParams::gn_tol_sigma, set at
+    //      countable_belief.cpp:1472) bounds the remaining undamped STEP, here on cy, the DOF p moves one for one; its √P_kk is the
+    //      linearisation's σ with the term's channel included, never above the reported σ_cy used here.
     {
         double prev = std::numeric_limits<double>::infinity();
         for (const float k : {0.5f, 1.0f, 2.0f, 4.0f})
@@ -645,6 +645,27 @@ int main(int argc, char** argv)
             const double e = e_exact - term_at(0.44, 0.02, sy).E;
             CHECK(e >= 0.0 and e < prev);
             prev = e;
+        }
+    }
+
+    // yaw_grad_on_kink (task-3 review fix 1): the profiled δ* lands ON the relative-yaw kink (the inner min aligns the boxes), where the
+    // envelope theorem fails for the own yaw. The term's grad₅ is the profile's own slope: it must equal the central difference of E (the
+    // inner min re-solved) on both sides of the kink and on it, at sub-σ_y relative yaw — the reviewer's scene: a 0.5 × 0.5 box at
+    // (0.05, 0) against a 1.2 × 0.8 box at (0, 0.6) (5 cm overlap), std 0.02, σ_y 0.05, σ_s 0.03. hess₅₅ = grad₅²/(2E) (one residual).
+    {
+        const parts::Table Tb{};   // solid = "box": the whole fitted box
+        const Th nbt = theta(0.0, 0.6, 0.75, 1.2, 0.8, 0.0);
+        Th sd = Th::Constant(0.02); sd(5) = 0.05;
+        for (const double y0 : {-0.01, -0.002, 0.0, 0.002, 0.01, 0.05})
+        {
+            const Th th = theta(0.05, 0.0, 0.9, 0.5, 0.5, y0);
+            const Term t = interpenetration_term(th, Tb, 0.0, nbt, sd, Tb, 0.0, 0.03);
+            const double hk = 1e-4;   // its own step, not the term's (1e-5): an independent difference of the same C¹ profile
+            Th up = th, dn = th; up(5) += hk; dn(5) -= hk;
+            const double fd = (interpenetration_term(up, Tb, 0.0, nbt, sd, Tb, 0.0, 0.03).E - interpenetration_term(dn, Tb, 0.0, nbt, sd, Tb, 0.0, 0.03).E) / (2.0 * hk);
+            std::printf("  yaw_grad_on_kink yaw %+.3f: delta* %+.4f grad5 %+.6f FD(E) %+.6f hess55 %.4g\n", y0, t.delta, t.grad(5), fd, t.hess_gn(5, 5));
+            CHECK(t.E > 0.0 and std::abs(t.grad(5) - fd) <= 1e-6 * std::max(1.0, std::abs(fd)));
+            CHECK(t.hess_gn(5, 5) == t.grad(5) * t.grad(5) / (2.0 * t.E) and t.hess_gn.row(5).head<5>().isZero(0.0));
         }
     }
 

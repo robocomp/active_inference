@@ -32,11 +32,19 @@ intersect'". This document states that prior in the model.
 This is the same model as the engine's room containment, CW1 (countable_concept/src/countable_containment.h), with a
 neighbour's solid in place of a wall. The REAL solids do not intersect: a hard support. Two errors separate this object's
 fitted solid from that support: its own surface error N(0, σ_s²) (σ_s = Model.ModelSigmaM, the σ the camera points and
-LiDAR already carry), and the neighbour's published belief N(θ̂_j, Σ_j), pushed through the geometry as
-v_j = J_j Σ_j J_jᵀ, J_j = ∂p/∂θ_j (as foreign_box.h pushes std through its SDF). With p ≥ 0 the penetration depth of the
-two solids, the PROFILE (MAP) likelihood under the support, jointly over the real surfaces, is
+LiDAR already carry), and the neighbour's published belief N(θ̂_j, Σ_j). Its error on the other five DOF (cx, cy, H, w, h)
+is pushed through the geometry to first order, v_j = Σ_{k<5} (∂p/∂θ_j,k · σ_j,k)² (as foreign_box.h pushes std through its
+SDF); its YAW error δ (σ_y its published yaw std) is PROFILED, as CW1 profiles the wall's error (task-3 ruling R9: the
+penetration's |·| geometry has a V-kink at aligned yaws, which a first-order push cannot see and a marginal would turn into
+a push on the legal side). With p ≥ 0 the penetration depth of the two solids, the PROFILE (MAP) likelihood under the
+support, jointly over the real surfaces, is
 
-  E = ½ · p² / (σ_s² + v_j)        (p = 0, so E = 0, while the solids are apart or touching)
+  E = min_δ [ ½ · p(yaw_j + δ)² / (σ_s² + v_j) + ½ δ²/σ_y² ]   (E = 0 while the solids are apart or touching at δ = 0)
+
+  The inner minimum makes E C¹ across the kink. Its gradient on (cx, cy, H, w, h) is the envelope theorem's at δ*; on the
+  own yaw δ* often sits ON the kink, where the envelope theorem fails, so that component is the profile's own slope (the
+  central difference of E, the inner min re-solved) with the Gauss–Newton curvature of E as one residual r = √(2E):
+  g_yaw² / (2E).
 
 - Hard in the world, soft in the estimate: the price of cutting in grows with the depth and with how well the neighbour
   is known, and nothing is clamped. No threshold or fitted constant enters.

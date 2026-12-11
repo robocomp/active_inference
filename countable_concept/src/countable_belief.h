@@ -587,7 +587,9 @@ struct CountableFrame
     std::vector<rc::ai::beam::ForeignBox> foreign_boxes;
     double mask_error_rate = 0.0;
     // NI1: the node ids of this instance's support candidates (CountableFitter::support_candidates, node kind): a neighbour it
-    // rests on is contact, not a collision (rc::interp::ni_pair). Empty for a floor-anchored or hanging class.
+    // rests on is contact, not a collision (rc::interp::ni_pair). Empty for a floor-anchored or hanging class. ROOM-WIDE: these
+    // are every support candidate in the room, not only the ones under this instance, so the exemption is CONSERVATIVE — a
+    // supporting-class neighbour elsewhere in the room is never pushed against (a missed push, never a false one).
     std::vector<std::uint64_t> support_ids;
 };
 

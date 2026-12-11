@@ -1855,7 +1855,8 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         {   // G3: the neighbours' previous-cycle beliefs, a fixed foreign density (before feed_beam stages p_f)
             frame.foreign_boxes   = neighbours_of(inst.node_id);
             frame.mask_error_rate = cfg_.mask_pixel_error_rate;
-            for (const auto& k : support_cands_)   // NI1: the neighbours this instance may rest on (contact, not a collision)
+            for (const auto& k : support_cands_)   // NI1: the neighbours this instance may rest on (contact, not a collision);
+                                                    // room-wide candidates, so the exemption is conservative (CountableFrame::support_ids)
                 if (k.kind == rc::countable::support::Kind::node) frame.support_ids.push_back(k.id);
         }
         // Robust observed cloud TOP (z-p97): the top-no-float factor caps the box top here so a floor-anchored H

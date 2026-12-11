@@ -1256,9 +1256,11 @@ void CountableEngineModel::accumulate_containment(const State& s, const Frame& f
 
 // NI1 (spec 2026-12-11 object non-interpenetration, "The model"): the real solids do not intersect. For every neighbour of the
 // frame (its previous-cycle published belief, f.foreign_boxes) that is a pair (rc::interp::ni_pair: another class, not one of this
-// instance's supports, its solid known), the profile term E = Σ_pairs ½ p² / (σ_s² + v) of this object's solid (its own parts table at
-// θ, over the vertical span's body band) against the neighbour's (its class table at its published pose, top = z0 + H), σ_s =
-// Model.ModelSigmaM, v the neighbour's published std pushed through the penetration. Gauss–Newton form (countable_interpenetration.h).
+// instance's supports, its solid known), the profile term E = min_δ [Σ_pairs ½ p(yaw_nb + δ)² / (σ_s² + v₋ᵧ) + ½ δ²/σ_y²] of this
+// object's solid (its own parts table at θ, over the vertical span's body band) against the neighbour's (its class table at its
+// published pose, top = z0 + H), σ_s = Model.ModelSigmaM. The neighbour's YAW error is profiled (δ, σ_y its published yaw std); v₋ᵧ is
+// its published std on the other five DOF (cx, cy, H, w, h) pushed through the penetration to first order. Gauss–Newton form, the
+// own-yaw component from the profile itself (countable_interpenetration.h).
 // Exactly 0 while the solids are apart or touching: a tucked or neighbouring object is untouched, bit for bit. A prior on θ only:
 // the neighbour is data here, its own agent moves it by the same term seen from its side.
 void CountableEngineModel::accumulate_interpenetration(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
