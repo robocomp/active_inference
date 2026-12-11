@@ -24,7 +24,6 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <numbers>
 #include <span>
 #include <string>
 #include <vector>
@@ -53,45 +52,21 @@ inline double axis_depth(double a0, double a1, double b0, double b1)
     return std::min(a1 - b0, b1 - a0);
 }
 
-// R8 (NI1, coordinator ruling): E|X| for X ~ N(μ, s²), the folded-normal mean — s√(2/π)·exp(−μ²/2s²) + μ·erf(μ/(s√2)); |μ| exactly at s = 0.
-inline double folded_abs(double mu, double s)
-{
-    if (not (s > 0.0)) return std::abs(mu);
-    return s * std::sqrt(2.0 / M_PI) * std::exp(-0.5 * mu * mu / (s * s)) + mu * std::erf(mu / (s * std::numbers::sqrt2));
-}
-
 // The smallest depth over the 5 SAT axes (z and the 4 footprint face normals); 0 when any axis separates or touches.
-// R8: the relative yaw is uncertain by the neighbour's (b's) PUBLISHED yaw std σ_yaw_b, so every |f| whose f depends on b's yaw — a
-// projection of one box's axis onto the other's, and b's axis onto the centre offset — enters as its expectation under b's yaw error,
-// linearised about the mean: E|X|, X ~ N(f, (∂f/∂yaw_b · σ_yaw_b)²) (folded_abs). This removes the V-kink of |sin Δ| at aligned
-// orientations (Δ = 0 mod π/2), where the first-order push of b's error through p fails. σ_yaw_b = 0 is the exact |·|. The min over the
-// axes stays only C⁰ (an axis switch).
-inline double penetration(const PartBox& a, const PartBox& b, double sigma_yaw_b = 0.0)
+inline double penetration(const PartBox& a, const PartBox& b)
 {
     double p = axis_depth(a.z0, a.z1, b.z0, b.z1);
     if (not (p > 0.0)) return 0.0;
     const Eigen::Vector2d ax[2] = {{std::cos(a.yaw), std::sin(a.yaw)}, {-std::sin(a.yaw), std::cos(a.yaw)}};
     const Eigen::Vector2d bx[2] = {{std::cos(b.yaw), std::sin(b.yaw)}, {-std::sin(b.yaw), std::cos(b.yaw)}};
-    const auto perp = [](const Eigen::Vector2d& u) { return Eigen::Vector2d(-u.y(), u.x()); };   // ∂u/∂yaw of a unit axis
     const Eigen::Vector2d d = b.c - a.c;
-    for (int side = 0; side < 2; ++side)
+    for (const Eigen::Vector2d* axes : {ax, bx})
         for (int k = 0; k < 2; ++k)
         {
-            const bool n_is_b = side == 1;
-            const Eigen::Vector2d& n = n_is_b ? bx[k] : ax[k];
-            // |n·u| with its derivative in b's yaw: zero when n and u belong to the same box (their angle is fixed), else ±(n × u)
-            const auto absb = [&](const Eigen::Vector2d& u, bool u_is_b)
-            {
-                if (n_is_b == u_is_b) return std::abs(n.dot(u));
-                const Eigen::Vector2d& rot = n_is_b ? n : u;          // the b axis, the one b's yaw turns
-                const Eigen::Vector2d& fix = n_is_b ? u : n;
-                return folded_abs(n.dot(u), std::abs(perp(rot).dot(fix)) * sigma_yaw_b);
-            };
-            const double ra = a.hw * absb(ax[0], false) + a.hh * absb(ax[1], false);
-            const double rb = b.hw * absb(bx[0], true) + b.hh * absb(bx[1], true);
-            // |n·d|: d is fixed in b's yaw; n turns with it only when it is b's axis
-            const double nd = n_is_b ? folded_abs(n.dot(d), std::abs(perp(n).dot(d)) * sigma_yaw_b) : std::abs(n.dot(d));
-            const double o = ra + rb - nd;
+            const Eigen::Vector2d& n = axes[k];
+            const double ra = a.hw * std::abs(n.dot(ax[0])) + a.hh * std::abs(n.dot(ax[1]));
+            const double rb = b.hw * std::abs(n.dot(bx[0])) + b.hh * std::abs(n.dot(bx[1]));
+            const double o = ra + rb - std::abs(n.dot(d));
             if (not (o > 0.0)) return 0.0;
             p = std::min(p, o);
         }
@@ -167,63 +142,115 @@ struct Term
     double E = 0.0;
     Eigen::Matrix<double, 6, 1> grad = Eigen::Matrix<double, 6, 1>::Zero();
     Eigen::Matrix<double, 6, 6> hess_gn = Eigen::Matrix<double, 6, 6>::Zero();
+    double delta = 0.0;   // R9: the profiled neighbour yaw error δ* (0 with no yaw std or no penetration at δ = 0)
 };
 
 namespace detail
 {
-inline constexpr double kStep = 1e-6;   // central-difference step (m or rad); the penetration is piecewise linear in the pose
+inline constexpr double kStep = 1e-6;    // central-difference step (m or rad); the penetration is piecewise linear in the pose
+inline constexpr int kGoldenIters = 100; // golden-section iterations on the derived bracket: a solver resolution (0.618^100 ≈ 1e-21), not a model constant
+using V6 = Eigen::Matrix<double, 6, 1>;
+
+// The penetration of every (own part, neighbour part) pair at θ_own = to, θ_nb = tn, as one vector over the pairs.
+inline std::vector<double> pair_p(const V6& to, const rc::ai::parts::Table& own, double own_z0, const V6& tn,
+                                  const rc::ai::parts::Table& nb, double nb_z0)
+{
+    const auto a = solid_of(to, own, own_z0), b = solid_of(tn, nb, nb_z0);
+    std::vector<double> p;
+    p.reserve(a.size() * b.size());
+    for (const auto& x : a) for (const auto& y : b) p.push_back(penetration(x, y));
+    return p;
 }
 
-// The profile term of this object's solid against one neighbour's (see the header).
+// v₋ᵧ per pair (R9): the neighbour's published std pushed through p to first order over (cx, cy, H, w, h) — its YAW error is not in v,
+// it is profiled exactly (profile_objective), never counted twice.
+inline std::vector<double> pair_v_minus_yaw(const V6& to, const rc::ai::parts::Table& own, double own_z0, const V6& tn, const V6& std_nb,
+                                            const rc::ai::parts::Table& nb, double nb_z0, std::size_t n)
+{
+    std::vector<double> v(n, 0.0);
+    for (int k = 0; k < 5; ++k)
+    {
+        if (std_nb(k) == 0.0) continue;
+        V6 nu = tn, nd = tn;
+        nu(k) += kStep; nd(k) -= kStep;
+        const auto qu = pair_p(to, own, own_z0, nu, nb, nb_z0), qd = pair_p(to, own, own_z0, nd, nb, nb_z0);
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            const double g = (qu[i] - qd[i]) / (2.0 * kStep) * std_nb(k);
+            v[i] += g * g;
+        }
+    }
+    return v;
+}
+}  // namespace detail
+
+// R9: the inner objective of the yaw profile at the neighbour's yaw shifted by δ:
+//     J(δ) = Σ_pairs ½ p(θ_own; yaw_nb + δ)² / (σ_s² + v₋ᵧ) + ½ δ² / σ_y²       (σ_y = std_nb(5); the δ term absent at σ_y = 0)
+inline double profile_objective(const Eigen::Matrix<double, 6, 1>& theta_own, const rc::ai::parts::Table& own, double own_z0,
+                                const Eigen::Matrix<double, 6, 1>& theta_nb, const Eigen::Matrix<double, 6, 1>& std_nb,
+                                const rc::ai::parts::Table& nb, double nb_z0, double sigma_s, double delta)
+{
+    const double sy = std_nb(5);
+    double J = sy > 0.0 ? 0.5 * delta * delta / (sy * sy) : 0.0;
+    detail::V6 tn = theta_nb;
+    tn(5) += delta;
+    const auto p = detail::pair_p(theta_own, own, own_z0, tn, nb, nb_z0);
+    if (std::ranges::none_of(p, [](double x) { return x > 0.0; })) return J;
+    const auto v = detail::pair_v_minus_yaw(theta_own, own, own_z0, tn, std_nb, nb, nb_z0, p.size());
+    for (std::size_t i = 0; i < p.size(); ++i)
+        if (p[i] > 0.0) J += 0.5 * p[i] * p[i] / (sigma_s * sigma_s + v[i]);
+    return J;
+}
+
+// The profile term of this object's solid against one neighbour's (see the header). R9 (replaces R8): the neighbour's yaw error is
+// PROFILED, as CW1 profiles the wall's error — E(θ) = min_δ J(δ) — not marginalised into p (a marginal pushes on the legal side). The
+// exact |·| geometry is kept; the V-kink of |sin Δ| at aligned orientations is absorbed by the inner minimum (E is C¹ there for σ_y > 0).
+// The minimiser lies in |δ| ≤ σ_y √(2 J(0)) (outside it the quadratic alone exceeds J(0)): golden section on that derived bracket, with
+// δ = 0 as a candidate. Aligned contact (no penetration at δ = 0) ⇒ J(0) = 0 ⇒ E = 0 and grad = 0 exactly. Gradient and Gauss–Newton
+// curvature by the envelope theorem: those of the outer term with yaw_nb + δ* held fixed (v₋ᵧ fixed, as CW1 holds v).
 inline Term interpenetration_term(const Eigen::Matrix<double, 6, 1>& theta_own, const rc::ai::parts::Table& own, double own_z0,
                                   const Eigen::Matrix<double, 6, 1>& theta_nb, const Eigen::Matrix<double, 6, 1>& std_nb,
                                   const rc::ai::parts::Table& nb, double nb_z0, double sigma_s)
 {
-    using V6 = Eigen::Matrix<double, 6, 1>;
+    using V6 = detail::V6;
     Term out;
-    const auto A = solid_of(theta_own, own, own_z0);
-    const auto B = solid_of(theta_nb, nb, nb_z0);
-    // the penetration of every pair at a perturbed θ_own / θ_nb, as one vector over the (i, j) pairs
-    auto pair_p = [&](const V6& to, const V6& tn)
+    const auto J = [&](double d) { return profile_objective(theta_own, own, own_z0, theta_nb, std_nb, nb, nb_z0, sigma_s, d); };
+    const double J0 = J(0.0);
+    if (not (J0 > 0.0)) return out;                                   // apart or touching at the published yaw: exactly nothing
+    double delta = 0.0, Jd = J0;
+    const double sy = std_nb(5);
+    if (sy > 0.0)
     {
-        const auto a = solid_of(to, own, own_z0), b = solid_of(tn, nb, nb_z0);
-        std::vector<double> p;
-        p.reserve(a.size() * b.size());
-        for (const auto& x : a) for (const auto& y : b) p.push_back(penetration(x, y, std_nb(5)));
-        return p;
-    };
-    std::vector<double> p0;
-    p0.reserve(A.size() * B.size());
-    for (const auto& x : A) for (const auto& y : B) p0.push_back(penetration(x, y, std_nb(5)));
-    if (std::ranges::none_of(p0, [](double p) { return p > 0.0; })) return out;
-
-    // ∂p/∂θ_own and the neighbour-pushed variance v, per pair, by central differences of the penetration
+        const double B = sy * std::sqrt(2.0 * J0);
+        const double g = 0.5 * (std::sqrt(5.0) - 1.0);
+        double lo = -B, hi = B, x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo), f1 = J(x1), f2 = J(x2);
+        for (int it = 0; it < detail::kGoldenIters; ++it)
+        {
+            if (f1 <= f2) { hi = x2; x2 = x1; f2 = f1; x1 = hi - g * (hi - lo); f1 = J(x1); }
+            else          { lo = x1; x1 = x2; f1 = f2; x2 = lo + g * (hi - lo); f2 = J(x2); }
+        }
+        const double xm = f1 <= f2 ? x1 : x2, fm = std::min(f1, f2);
+        if (fm < Jd) { delta = xm; Jd = fm; }
+    }
+    out.delta = delta;
+    out.E = Jd;
+    V6 tn = theta_nb;
+    tn(5) += delta;
+    const auto p0 = detail::pair_p(theta_own, own, own_z0, tn, nb, nb_z0);
+    if (std::ranges::none_of(p0, [](double p) { return p > 0.0; })) return out;   // E = ½δ*²/σ_y² alone: no θ_own dependence
+    const auto v = detail::pair_v_minus_yaw(theta_own, own, own_z0, tn, std_nb, nb, nb_z0, p0.size());
     std::vector<V6> dp(p0.size(), V6::Zero());
-    std::vector<double> dpn_std(p0.size(), 0.0);   // ∂p/∂θ_nb,k · std_k, accumulated into v below
-    std::vector<double> v(p0.size(), 0.0);
     for (int k = 0; k < 6; ++k)
     {
         V6 up = theta_own, dn = theta_own;
         up(k) += detail::kStep; dn(k) -= detail::kStep;
-        const auto pu = pair_p(up, theta_nb), pd = pair_p(dn, theta_nb);
+        const auto pu = detail::pair_p(up, own, own_z0, tn, nb, nb_z0), pd = detail::pair_p(dn, own, own_z0, tn, nb, nb_z0);
         for (std::size_t i = 0; i < p0.size(); ++i) dp[i](k) = (pu[i] - pd[i]) / (2.0 * detail::kStep);
-        if (std_nb(k) != 0.0)
-        {
-            V6 nu = theta_nb, nd = theta_nb;
-            nu(k) += detail::kStep; nd(k) -= detail::kStep;
-            const auto qu = pair_p(theta_own, nu), qd = pair_p(theta_own, nd);
-            for (std::size_t i = 0; i < p0.size(); ++i)
-            {
-                const double g = (qu[i] - qd[i]) / (2.0 * detail::kStep) * std_nb(k);
-                v[i] += g * g;
-            }
-        }
     }
     for (std::size_t i = 0; i < p0.size(); ++i)
     {
         if (not (p0[i] > 0.0)) continue;
         const double prec = 1.0 / (sigma_s * sigma_s + v[i]);
-        out.E += 0.5 * p0[i] * p0[i] * prec;
         out.grad += p0[i] * prec * dp[i];
         out.hess_gn += prec * dp[i] * dp[i].transpose();
     }

@@ -545,60 +545,87 @@ int main(int argc, char** argv)
         for (int k = 0; k < 6; ++k)
             CHECK(std::abs(t0.grad(k) - p * dpo(k) / (sig * sig)) <= 1e-6 * std::max(1.0, std::abs(p * dpo(k) / (sig * sig))));
         CHECK((t0.hess_gn - dpo * dpo.transpose() / (sig * sig)).norm() <= 1e-6 * (dpo * dpo.transpose() / (sig * sig)).norm());
-        // neighbour: v = Σ(∂p/∂θ_nb,k · std_k)², read back from E = ½p²/(σ²+v). R8: with the neighbour's yaw std σ_y > 0 the two
-        // cross projections in rb enter as folded-normal means F(μ, s) = E|X|, X ~ N(μ, s²): |sin ya| → F(sin ya, σ_y cos ya), |cos ya| →
-        // F(cos ya, σ_y sin ya); ∂F/∂μ = erf(μ/(s√2)), ∂F/∂s = √(2/π)·exp(−μ²/2s²). Both depend on the relative yaw only, so ∂/∂yaw_nb =
-        // −∂/∂yaw_own on rb; the n·d part is unchanged (n is the plate's own axis).
-        Th sd; sd << 0.05, 0.05, 0.02, 0.02, 0.02, 0.05;
-        const double sgy = sd(5);
-        const auto Fm = [](double m, double sc) { return std::erf(m / (sc * std::numbers::sqrt2)); };
-        const auto Fs = [](double m, double sc) { return std::sqrt(2.0 / M_PI) * std::exp(-0.5 * m * m / (sc * sc)); };
-        const double s1 = sgy * cy, s2 = sgy * sy;
-        const double F1 = folded_abs(sy, s1), F2 = folded_abs(cy, s2);
-        const double dF1 = Fm(sy, s1) * cy + Fs(sy, s1) * (-sgy * sy), dF2 = Fm(cy, s2) * (-sy) + Fs(cy, s2) * (sgy * cy);
-        const double ps = 1.0 + hwb * F1 + hhb * F2 - s * n.dot(d);
-        Th dpos = dpo, dpns = dpn;
-        dpos(5) = hwb * dF1 + hhb * dF2 - s * n_dyaw.dot(d);
-        dpns(3) = 0.5 * F1; dpns(4) = 0.5 * F2; dpns(5) = -(hwb * dF1 + hhb * dF2);
-        const double v = (dpns.array() * sd.array()).square().sum();
-        CHECK(v > 0.0 and ps > p);
+        // neighbour (R9): the yaw error is PROFILED, the other five go into v₋ᵧ to first order. With sd(5) = 0 the term is the
+        // first-order form exactly: v = Σ_{k<5}(∂p/∂θ_nb,k · std_k)², read back from E = ½p²/(σ²+v).
+        Th sd; sd << 0.05, 0.05, 0.02, 0.02, 0.02, 0.0;
+        const double v = (dpn.array() * sd.array()).square().sum();
+        CHECK(v > 0.0);
         const Term t1 = interpenetration_term(own, T, 0.0, nbt, sd, T, 0.0, sig);
-        CHECK(std::abs(t1.E - 0.5 * ps * ps / (sig * sig + v)) <= 1e-6 * t1.E);
+        CHECK(t1.delta == 0.0);
+        CHECK(std::abs(t1.E - 0.5 * p * p / (sig * sig + v)) <= 1e-6 * t1.E);
         for (int k = 0; k < 6; ++k)
-            CHECK(std::abs(t1.grad(k) - ps * dpos(k) / (sig * sig + v)) <= 1e-6 * std::max(1.0, std::abs(ps * dpos(k) / (sig * sig + v))));
+            CHECK(std::abs(t1.grad(k) - p * dpo(k) / (sig * sig + v)) <= 1e-6 * std::max(1.0, std::abs(p * dpo(k) / (sig * sig + v))));
+        // with the yaw std 0.05: E = min_δ J(δ) — no grid point of the derived bracket |δ| ≤ σ_y√(2J(0)) beats the term's δ*, and δ*
+        // is a local minimum. At δ* the term is the outer one with yaw_nb + δ* held fixed (the envelope theorem; v₋ᵧ fixed as CW1 holds
+        // v): the same analytic SAT axis at the relative yaw Δ = ya − δ*, p = 1 + hw_b|sin Δ| + hh_b cos Δ − s n·d, v₋ᵧ over five DOF.
+        sd(5) = 0.05;
+        const Term t2 = interpenetration_term(own, T, 0.0, nbt, sd, T, 0.0, sig);
+        const auto J = [&](double dl) { return profile_objective(own, T, 0.0, nbt, sd, T, 0.0, sig, dl); };
+        const double Bk = sd(5) * std::sqrt(2.0 * J(0.0));
+        double Jgrid = J(0.0);
+        for (int i = 0; i <= 20000; ++i) Jgrid = std::min(Jgrid, J(-Bk + 2.0 * Bk * i / 20000.0));
+        std::printf("  profiled yaw: J(0) %.6g, E %.6g at delta* %.4g, grid min %.6g\n", J(0.0), t2.E, t2.delta, Jgrid);
+        CHECK(t2.E <= Jgrid * (1.0 + 1e-12) and t2.E < J(0.0) and t2.delta != 0.0);
+        CHECK(J(t2.delta + 1e-7) >= t2.E and J(t2.delta - 1e-7) >= t2.E);
+        {
+            const double D = ya - t2.delta, sD = std::sin(D), cD = std::cos(D);
+            const double pD = 1.0 + hwb * std::abs(sD) + hhb * cD - s * n.dot(d);
+            Th dpoD = dpo, dpnD = dpn;
+            dpoD(5) = hwb * (sD > 0 ? cD : -cD) - hhb * sD - s * n_dyaw.dot(d);
+            dpnD(3) = 0.5 * std::abs(sD); dpnD(4) = 0.5 * cD; dpnD(5) = 0.0;   // yaw: profiled, not in v
+            const double vm = (dpnD.head<5>().array() * sd.head<5>().array()).square().sum();
+            const double Eout = 0.5 * pD * pD / (sig * sig + vm) + 0.5 * t2.delta * t2.delta / (sd(5) * sd(5));
+            CHECK(std::abs(t2.E - Eout) <= 1e-6 * t2.E);
+            for (int k = 0; k < 6; ++k)
+                CHECK(std::abs(t2.grad(k) - pD * dpoD(k) / (sig * sig + vm)) <= 1e-6 * std::max(1.0, std::abs(pD * dpoD(k) / (sig * sig + vm))));
+        }
     }
 
-    // yaw_kink_smoothed (R8): a backrest-like slab straddling a top's edge, aligned (Δ̄ = 0). Exact |·|: p = 0.02 + hw_a|sin Δ| + …, a
-    // V-kink at Δ = 0. With the neighbour's yaw std σ > 0 the projections enter as their folded-normal expectation: p(Δ) is C¹ — the
-    // one-sided slopes' gap closes linearly in the step (right − left = 2h·p''(0) + O(h³), so halving h halves it), where the exact
-    // form keeps a fixed gap — and it tends to the exact p as σ → 0, within Σ|∂f/∂yaw_b|·σ√(2/π) (each E|X| − |μ| ≤ s√(2/π)).
+    // yaw_kink_profiled (R9): a slab (w 0.48 along x, depth 0.10, z [0.5, 0.8]) straddling a top's +y edge (top 1.2 × 0.8, z [0.70,
+    // 0.75]), both at yaw 0. Exact |·|: p = (0.45 − cy) + 0.24|sin Δ| + …, a V-kink at Δ = 0. The neighbour's yaw error profiled:
+    //  · aligned CONTACT (cy 0.45: p = 0 at δ = 0) ⇒ E == 0 and grad == 0 exactly (no clearance push);
+    //  · a small violation (cy 0.44): E(yaw_own) is C¹ across Δ̄ = 0 for σ_y > 0 — the one-sided slopes' gap closes linearly in the step
+    //    (right − left = 2h·E''(0) + O(h³), so halving h halves it), where the exact form keeps a fixed gap — and E → the exact form as
+    //    σ_y → 0 (0 ≤ E_exact − E_σ, decreasing over {1e-1, 1e-2, 1e-3}: the inner min includes δ = 0), taken at Δ̄ = 0.02, off the kink
+    //    (AT the kink the inner objective ½λ(p₀ + c|δ|)² + ½δ²/σ_y² is smallest at δ = 0, so E_σ = E_exact there exactly).
     {
-        const PartBox b{{0.0, 0.0}, 0.0, 0.6, 0.4, 0.70, 0.75};
-        const auto a_at = [](double dl) { return PartBox{{0.0, 0.43}, dl, 0.24, 0.05, 0.50, 0.80}; };
+        const std::vector<mf::ShapePart> slab_rows{{"slab", 0.f, 0.f, 1.f, 1.f, 0.f, 1.f}};
+        const std::vector<mf::ShapePart> tt_rows{{"top", 0.f, 0.f, 1.f, 1.f, float(0.70 / 0.75), 1.f}};
+        const parts::Table slab = one_box(slab_rows), tt = one_box(tt_rows);
+        const Th nbt = theta(0, 0, 0.75, 1.2, 0.8, 0);
+        const auto term_at = [&](double cy, double dl, double sy)
+        {
+            Th sd = Th::Constant(0.01); sd(5) = sy;
+            return interpenetration_term(theta(0, cy, 0.8, 0.48, 0.10, dl), slab, 0.5, nbt, sd, tt, 0.0, sig);
+        };
+        for (const double sy : {0.0, 1e-1, 1e-2})
+        {
+            const Term c = term_at(0.45, 0.0, sy);
+            CHECK(c.E == 0.0 and c.grad.isZero(0.0) and c.hess_gn.isZero(0.0));
+        }
         const auto gap = [&](double sy, double h)
         {
-            const auto pf = [&](double dl) { return penetration(a_at(dl), b, sy); };
-            return std::abs((pf(2 * h) - pf(0)) / (2 * h) - (pf(0) - pf(-2 * h)) / (2 * h));
+            const auto E = [&](double dl) { return term_at(0.44, dl, sy).E; };
+            return std::abs((E(2 * h) - E(0)) / (2 * h) - (E(0) - E(-2 * h)) / (2 * h));
         };
         const double h = 1e-4;
         const double g_exact = gap(0.0, h), g_exact2 = gap(0.0, 0.5 * h);
-        CHECK(g_exact > 0.4 and std::abs(g_exact2 - g_exact) <= 1e-3 * g_exact);   // the kink: a fixed gap 2·hw_a = 0.48 at any step
+        CHECK(g_exact > 0.0 and g_exact2 > 0.75 * g_exact);   // the kink: the gap does not close with the step (C¹ would halve it)
         for (const double sy : {1e-1, 1e-2})
         {
             const double g1 = gap(sy, h * sy), g2 = gap(sy, 0.5 * h * sy);
-            std::printf("  yaw_kink_smoothed sigma %.0e: slope gap %.3g at h, %.3g at h/2 (exact %.3g)\n", sy, g1, g2, g_exact);
-            CHECK(g1 < g_exact and g2 <= 0.5 * g1 * (1.0 + 1e-3) + 1e-9);         // C¹: the gap is O(h)
+            std::printf("  yaw_kink_profiled sigma %.0e: slope gap %.3g at h, %.3g at h/2 (exact %.3g)\n", sy, g1, g2, g_exact);
+            CHECK(g1 < g_exact and g2 <= 0.5 * g1 * (1.0 + 1e-3) + 1e-9);            // C¹: the gap is O(h)
         }
-        const double p0 = penetration(a_at(0.0), b);
-        const double fsum = 0.24 + 0.05 + 0.6 + 0.4 + 0.43;   // Σ|∂f/∂yaw_b| ≤ the radii's weights and |d| (unit axes)
+        CHECK(term_at(0.44, 0.0, 1e-1).E == term_at(0.44, 0.0, 0.0).E);
+        const double e_exact = term_at(0.44, 0.02, 0.0).E;
         double prev = std::numeric_limits<double>::infinity();
         for (const double sy : {1e-1, 1e-2, 1e-3})
         {
-            const double e = std::abs(penetration(a_at(0.0), b, sy) - p0);
-            CHECK(e <= fsum * sy * std::sqrt(2.0 / M_PI) and e < prev);
+            const double e = e_exact - term_at(0.44, 0.02, sy).E;
+            CHECK(e >= 0.0 and e < prev);
             prev = e;
         }
-        CHECK(penetration(a_at(0.01), b, 0.0) == penetration(a_at(0.01), b));   // σ = 0 IS the exact form
     }
 
     // ── NI1 task 2: the neighbour's solid reaches the frame ──
