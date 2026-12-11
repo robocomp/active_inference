@@ -263,9 +263,13 @@ static void belief_cases(const std::string& dir)
     //  (i) one update from the straddling start on the dirty cloud (whose chair data agree with "outside"): the push |θ_on − θ_off| on
     //      (cx, cy) is strictly decreasing in the table's std — the less certain neighbour pushes less per update (re-applied, every
     //      std converges to the data's answer, so only the rate can depend on it);
-    //  (ii) conflict equilibrium: the chair's clean observations from a truth that STRADDLES the edge (cy 0.19: the data say "inside"),
-    //      run to convergence (every GN converged, and 3·kUpdates updates leave p where kUpdates left it, to the solver's 0.1σ_s): the
-    //      residual penetration p is strictly increasing in the table's std (a less certain neighbour yields more to the data).
+    //  (ii) conflict equilibrium (R11: the constraint wins at equilibrium, as for walls; softness governs the per-update compromise
+    //      (i), not the end state): the chair's clean observations from a truth that STRADDLES the edge (cy 0.19: the data say
+    //      "inside"), run to convergence (every GN converged, and 3·kUpdates updates leave p where kUpdates left it). For every table std
+    //      the converged p is within the engine's own GN stop tolerance in metres: persistent_engine.h:1341, the stop rule
+    //      |d0_k| < tol_sigma·√P_kk, with tol_sigma = CountableBeliefParams::gn_tol_sigma (countable_belief.cpp:1472) on cy, the DOF p
+    //      moves one for one. √P_kk there is the linearisation's σ (the term's channel included), never above the reported σ_cy used
+    //      here.
     {
         double prev = std::numeric_limits<double>::infinity();
         for (const float k : {0.5f, 1.0f, 2.0f, 4.0f})
@@ -279,15 +283,14 @@ static void belief_cases(const std::string& dir)
             prev = push;
         }
         const auto straddle_pts = visible_faces(solid_of(theta_of(straddle), chair_p.parts_table(), 0.0), cam);
-        double prev_p = -1.0;
         for (const float k : {0.5f, 1.0f, 2.0f, 4.0f})
         {
             const CountableFrame f = parked_frame(chair_p, straddle_pts, tH, cam2, {table(dir, k)});
             const Run on = run(chair_p, straddle, f, kUpdates, true), on3 = run(chair_p, straddle, f, 3 * kUpdates, true);
-            std::printf("  (3ii) table std ×%.1f: residual p %.6g (after %d: %.6g), cy %.4f\n", k, on.p_max, 3 * kUpdates, on3.p_max, on.s.cy);
-            CHECK(on.all_converged and on3.all_converged and std::abs(on3.p_max - on.p_max) <= 0.1 * sig_s);
-            CHECK(on.p_max > prev_p);
-            prev_p = on.p_max;
+            std::printf("  (3ii) table std ×%.1f: residual p %.6g (after %d: %.6g), cy %.4f, stop tolerance %.4g m\n", k, on.p_max, 3 * kUpdates, on3.p_max, on.s.cy, chair_p.gn_tol_sigma * std::sqrt(double(on.S(1, 1))));
+            const double tol_m = chair_p.gn_tol_sigma * std::sqrt(double(on.S(1, 1)));
+            CHECK(on.all_converged and on3.all_converged and std::abs(on3.p_max - on.p_max) <= tol_m);
+            CHECK(on.p_max <= tol_m);
         }
     }
     // (4) engine_not_in_covariance (R3) — BY CONSTRUCTION, not by a run. The brief's numeric form needs "the term-off mean path for

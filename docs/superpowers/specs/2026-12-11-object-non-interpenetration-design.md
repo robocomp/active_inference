@@ -48,6 +48,8 @@ two solids, the PROFILE (MAP) likelihood under the support, jointly over the rea
   and stays OUT of the posterior covariance (its information must not accumulate across updates; persistent_engine.h
   update() step 4). It is a prior on this object's θ only: the neighbour is never moved by it. Its own agent moves it, by
   the same term seen from its side.
+- At equilibrium the constraint wins, as for walls; a misplaced neighbour therefore holds an object out while it stays
+  misplaced (the neighbour is never moved).
 - The less certain object yields: each agent minimises its own data energy plus E, so an object with strong data barely
   moves and one with weak data moves out.
 - Penetration of two unions of upright boxes: for each pair of parts (an own part, a neighbour part), the separating-axis
@@ -94,12 +96,12 @@ look. The answer decides whether NI1 alone is enough for the live case.
    pose without it (to the fit's own σ). Guards the anti-goal; passes today and must keep passing.
 2. **Chair pulled onto the table.** A chair cloud contaminated with table-top points, so today's fit lands with its
    backrest through the slab (red). With the term, it ends with d ≥ 0 within σ_d, at the true chair pose within its σ.
-3. **Soft, not a clamp** (amended by ruling R10). Softness is a property of conflict. When the chair's own data agree with
-   "outside", every Σ_j converges to the data's answer, and Σ_j can only change the rate. So the test makes two orderings and
-   sets no numeric bound. (i) From the straddling start, the push of ONE update strictly decreases as the table's std grows,
-   ×{0.5, 1, 2, 4}. (ii) The chair's data are generated from a truth that straddles the edge, so the data say "inside". At
-   the converged equilibrium, the residual penetration strictly increases with the table's std: a less certain neighbour
-   yields more to the data.
+3. **Soft, not a clamp** (rulings R10, R11). Softness is a property of conflict, and it governs the per-update
+   compromise, not the end state. (i) From the straddling start, the push of ONE update strictly decreases as the table's
+   std grows, ×{0.5, 1, 2, 4}. (ii) The chair's data are generated from a truth that straddles the edge, so the data say
+   "inside". The run is converged: every GN step converged, and 60 updates give the same result as 20. For every table std
+   the residual penetration is within the engine's own GN stop tolerance in metres, tol_sigma·σ_cy. At equilibrium the
+   constraint wins, as for walls (R11).
 4. **Not in the covariance.** Two updates with the same violation leave the posterior covariance equal to the run
    without the term (the support's information does not accumulate).
 5. **Unrelated pairs untouched.** A hood over a worktop and a nightstand beside a bed: the fits are bit-identical with
