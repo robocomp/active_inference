@@ -34,6 +34,18 @@ int main()
     CHECK("inside: no overhang", o2.lo == 0.f and o2.hi == 0.f);
     auto o3 = aperture_overhang(V2(0.2f, 3.f), -u, 0.9f, poly);   // u reversed on the top wall (t runs against u)
     CHECK("reversed u: overhang on the hi end", std::abs(o3.hi - 0.25f) < 1e-4f and o3.lo == 0.f);
+    // interior side: aperture on the south wall (y=0), u=+x -> n=+y points into the room
+    CHECK("south wall: +n is interior", interior_sign(V2(2.f, 0.f), u, poly) == 1);
+    CHECK("south wall, u reversed: n=-y is exterior", interior_sign(V2(2.f, 0.f), -u, poly) == -1);
+    CHECK("north wall: -n is interior", interior_sign(V2(2.f, 3.f), u, poly) == -1);
+    // side probs: certain hinge at +x, certain swing into room (south wall, interior +n), phi 90 deg
+    auto lv = leaves_from_side_probs(V2(2.f, 0.f), u, 0.9f, hp, 0.1f, 1.f, 1.f, interior_sign(V2(2.f, 0.f), u, poly));
+    CHECK("4 leaves, sum p = 1", lv.size() == 4 and std::abs(lv[0].p + lv[1].p + lv[2].p + lv[3].p - 1.f) < 1e-5f);
+    CHECK("MAP leaf hinged at +x, opened into the room", near(lv[0].hinge, V2(2.45f, 0.f)) and near(lv[0].tip, V2(2.45f, 0.9f))
+          and std::abs(lv[0].p - 1.f) < 1e-6f and lv[0].sigma_phi == 0.1f);
+    auto lv2 = leaves_from_side_probs(V2(2.f, 0.f), u, 0.9f, hp, 0.f, 0.2f, 0.3f, 1);
+    CHECK("product of marginals, MAP first", std::abs(lv2[0].p - 0.8f * 0.7f) < 1e-5f and near(lv2[0].hinge, V2(1.55f, 0.f))
+          and near(lv2[0].tip, V2(1.55f, -0.9f)));
     std::printf("%s\n", fails ? "FAILED" : "ALL PASS");
     return fails ? 1 : 0;
 }

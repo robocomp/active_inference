@@ -266,6 +266,19 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
                             }
                             v.side_known = not v.leaves.empty();
                         }
+                // no fresh anchor: the leaf as the DOOR NODE believes it — the side's two marginals (door_leaf_memory.h) and
+                // phi +- door_phi_sd. Both at 0.5 (or absent) = the side is unknown: the four candidates, faint.
+                const float p_plus = graph_->get_attrib_by_name<door_leaf_hinge_plus_prob_att>(dn.value()).value_or(0.5f);
+                const float p_into = graph_->get_attrib_by_name<door_leaf_into_room_prob_att>(dn.value()).value_or(0.5f);
+                if (not v.side_known and phi >= 0.f and (p_plus != 0.5f or p_into != 0.5f))
+                {
+                    v.phi = phi;
+                    const float sd = std::max(0.f, graph_->get_attrib_by_name<door_phi_sd_att>(dn.value()).value_or(0.f));
+                    for (const auto &l : rc::doordraw::leaves_from_side_probs(c, u, w.value(), phi, sd, p_plus, p_into,
+                                                                              rc::doordraw::interior_sign(c, u, poly)))
+                        v.leaves.push_back({.hinge = l.hinge, .tip = l.tip, .p = l.p, .sigma_phi = l.sigma_phi});
+                    v.side_known = true;
+                }
                 if (not v.side_known and phi >= 0.f)
                 {
                     v.phi = phi;

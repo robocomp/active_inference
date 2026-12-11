@@ -7,10 +7,14 @@
 // publishes them only on the interaction anchor "<door>@robot" (anchor_leaf.h, hinge x swing hypotheses with P). So a door
 // with an anchor is drawn with its believed leaf hypotheses; a door without one is drawn with phi and "side unknown"
 // (the four hinge x swing candidates, faint).
+// UPDATE 2026-12-08: the door node now also carries the side as two marginals (door_leaf_hinge_plus_prob,
+// door_leaf_into_room_prob; door_concept/src/door_leaf_memory.h) and door_phi_sd. A door without a fresh anchor is drawn from
+// those (leaves_from_side_probs); only when both read 0.5 (or are absent) is the side unknown.
 #pragma once
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -31,6 +35,54 @@ struct Leaf { V2 hinge, tip; float p = 1.f; float sigma_phi = 0.f; };
     l.hinge = c + float(hinge_sgn) * 0.5f * w * u;
     l.tip = l.hinge + w * (sgn * std::cos(phi) * u + float(swing_sgn) * std::sin(phi) * n);
     return l;
+}
+
+// Which side of the aperture is the room's INTERIOR: +1 when n = u rotated +90 deg points into `poly`, -1 when -n does.
+// Probed by point-in-polygon a short step off the wall each way (robust in a non-convex room); when the probe is ambiguous
+// (both or neither side inside: an aperture off the polygon's edge) the side of the polygon's vertex mean decides.
+[[nodiscard]] inline bool inside(const V2 &p, const std::vector<V2> &poly)
+{
+    bool in = false;
+    for (std::size_t i = 0, j = poly.size() - 1; i < poly.size(); j = i++)
+        if ((poly[i].y() > p.y()) != (poly[j].y() > p.y())
+            and p.x() < (poly[j].x() - poly[i].x()) * (p.y() - poly[i].y()) / (poly[j].y() - poly[i].y()) + poly[i].x())
+            in = not in;
+    return in;
+}
+[[nodiscard]] inline int interior_sign(V2 c, V2 u, const std::vector<V2> &poly, float probe = 0.25f)
+{
+    const V2 n(-u.y(), u.x());
+    if (poly.size() >= 3)
+    {
+        const bool plus = inside(c + probe * n, poly), minus = inside(c - probe * n, poly);
+        if (plus != minus) return plus ? 1 : -1;
+    }
+    V2 m = V2::Zero();
+    for (const auto &q : poly) m += q;
+    if (not poly.empty()) m /= float(poly.size());
+    return (m - c).dot(n) >= 0.f ? 1 : -1;
+}
+
+// The leaf as the DOOR NODE believes it (door_leaf_memory.h): P(hinge at the node's +x end) and P(the leaf swings into the
+// room the node hangs from) are two independent binary latents, so the four hinge x swing leaves carry the product of their
+// marginals (Sum p = 1). u = the node's x axis (so hinge_sgn +1 = the +x jamb); into_sign = interior_sign(...). Sorted by
+// p, MAP first; sigma_phi on every leaf.
+[[nodiscard]] inline std::vector<Leaf> leaves_from_side_probs(V2 c, V2 u, float w, float phi, float sigma_phi,
+                                                              float p_hinge_plus, float p_into, int into_sign)
+{
+    std::vector<Leaf> out;
+    for (const int h : {-1, 1})
+        for (const int s : {-1, 1})
+        {
+            Leaf l = leaf_from_aperture(c, u, w, h, s, phi);
+            const float ph = h > 0 ? p_hinge_plus : 1.f - p_hinge_plus;
+            const float ps = s == into_sign ? p_into : 1.f - p_into;
+            l.p = ph * ps;
+            l.sigma_phi = sigma_phi;
+            out.push_back(l);
+        }
+    std::ranges::stable_sort(out, std::greater{}, &Leaf::p);
+    return out;
 }
 
 // An anchor-frame point (origin = opening centre, x along the wall = (cos yaw, sin yaw) in the ROBOT frame, y = its normal)
