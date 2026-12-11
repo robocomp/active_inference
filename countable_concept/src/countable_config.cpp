@@ -26,6 +26,7 @@
 #include "../../common/concept_manifest/class_prior.h"   // rc::manifest (SHARED)
 #include "../../common/concept_manifest/wall_standoff.h"   // rc::manifest::wall_standoff (F1.4)
 #include "../../common/capture_clock/mask_detection_table.h"   // ET1: the measured detector ACF (one parser)
+#include "../../common/concept_manifest/cardinality.h"     // rc::manifest::cardinality (VO1)
 #include "../../common/concept_manifest/permanence.h"      // rc::manifest::permanence (F1 round 6)
 #include <string>
 
@@ -203,6 +204,20 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
         throw CountableConfigError(std::format("{}: ★ {} — refusing to start\n", out.agent_name, e.what()));
     }
     try
+    {   // The cardinality prior (VO1): how many of the class a room holds. Replaces Model.SingletonInhibition.
+        if (const auto cd = rc::manifest::cardinality(manifest_path))
+        {
+            out.cardinality_rate = cd->rate;
+            std::print("[manifest] {} cardinality: zero-truncated Poisson({:g}) per room — {}\n", out.concept_class, cd->rate, cd->source);
+        }
+        else
+            std::print("[manifest] {} declares no [prior.cardinality] — no count prior, no sibling term\n", out.concept_class);
+    }
+    catch (const std::exception& e)
+    {
+        throw CountableConfigError(std::format("{}: ★ {} — refusing to start\n", out.agent_name, e.what()));
+    }
+    try
     {   // The wall stand-off (F1.4): a CLASS fact from typical real placement, no config key.
         if (const auto so = rc::manifest::wall_standoff(manifest_path))
         {
@@ -337,23 +352,13 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     out.ai2_motion_ref_mps        = getf("Model.AI2MotionRefMps", 0.60f,
             "motion magnitude (m/s) at which a fully-peripheral frame is fully unreliable");
     out.bb2_continuous_update     = getb("Model.BB2ContinuousUpdate", false,
-            "BB2 round 3: true ⇒ moving frames update through the timing common-mode alone; false (default) ⇒ the old confirm-only gate on moving, off-centre frames (birth is continuous either way)");
-    out.ai2_still_lin_mps         = getf("Model.AI2StillLinMps", 0.05f,
-            "camera linear speed (m/s) below which the robot counts as 'still' (update gate, BB2 split)");
-    out.ai2_still_ang_radps       = getf("Model.AI2StillAngRadps", 0.10f,
-            "camera angular speed (rad/s) below which the robot counts as 'still' (update gate, BB2 split)");
-    out.ai2_still_dotd            = getf("Model.AI2StillDotd", 0.05f,
-            "per-mask ego-motion corruption speed (m/s) still-level (update gate, BB2 split)");
-    out.ai2_moving_update_center_radius = getf("Model.AI2MovingUpdateCenterRadius", 0.35f,
-            "mask centroid radius below which a moving frame still updates (update gate, BB2 split)");
+            "GF1: which ego-motion model feeds the fresh variances — true ⇒ the measured timing common-mode, false (default) ⇒ BASE's tuned MotionCm* gains (no motion gate either way)");
     out.ai2_range_noise_lat_per_m = getf("Model.AI2RangeNoiseLatPerM", 0.02f,
             "lateral deprojection std growth (m per m of range)");
     out.ai2_range_noise_yaw_per_m = getf("Model.AI2RangeNoiseYawPerM", 0.03f,
             "yaw common-mode std growth (rad per m of range); FLAG-OFF path only (shared-engine Task 5)");
     out.ai2_range_noise_size_per_m = getf("Model.AI2RangeNoiseSizePerM", 0.08f,
             "SIZE (w,h,H) common-mode std growth (m per m of range); FLAG-OFF path only (shared-engine Task 5)");
-    out.ai2_trunc_gate_frac    = getf("Model.AI2TruncGateFrac", 0.10f,
-            "mask can't reshape/inflate a converged bed (freezes geometry afar) THRESHOLD (truncation gate): skip the geometric update (predict only)…");
     out.ai2_gn_iters         = geti("Model.AI2GnIters", 4,
             "Gauss-Newton iterations per frame");
     out.ai2_csv_path         = gets("Model.AI2CsvPath", "",
@@ -400,8 +405,6 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "fit_ok = exp(−max(0, FE−fe_ref)/fe_scale)");
     out.plaus_height_prior_gain = getf("Model.PlausHeightPriorGain", 2000.0f,
             "precision (1/m²) per unit (deficit/soft) below plaus_height_min");
-    out.singleton_inhibition    = getf("Model.SingletonInhibition", 1.0f,
-            "mutual-inhibition weight: a STRONGER bed subtracts this·P(exists) from a weaker one's existence L");
     out.countable_filter_log       = getb("Concept.FilterLog", false,
             "log per-instance plausibility / evidence / existence-delta each cycle");
 
@@ -578,8 +581,16 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "LiDAR ray count for FULL weight; fewer → proportionally down-weighted");
     out.lidar_coverage_ang_power = getf("Model.LidarCoverageAngPower", 1.0f,
             "Angular-coverage weighting: precision ×= (1−R)^p, R = mean-resultant length of return bearings about the centre. p=0 disables (flat), p=1 = pure…");
-    out.max_step_m            = getf("Model.MaxStepM", 1.0f,
-            "THRESHOLD (outlier step guard): a static bed cannot physically move this far in one frame, so a GN step whose centre jump exceeds it is an…");
+    {   // GF1: π_o is not a knob. A frame is an outlier when its mask is a false association; the detection table (or its generic
+        // Jeffreys prior) measures how often: clutter false masks per frame against P_D·(true masks). σ_o, the outlier's spread, is the
+        // association gate's metric radius (tracker_gate_fallback_m) — read where it is used.
+        std::string why; bool generic = false;
+        auto t = rc::capture::detection_table_or_generic(out.mask_pd_table_path, out.concept_class, &generic, &why);
+        if (not t) t = rc::capture::generic_detection_table();
+        float pd = 0.0f; for (const float x : t->pd) pd += x;
+        pd = t->pd.empty() ? 0.5f : pd / static_cast<float>(t->pd.size());
+        out.frame_outlier_rate = t->clutter_rate / std::max(1e-6f, t->clutter_rate + pd);
+    }
     out.coverage_precision    = getf("Model.CoveragePrecision", 0.0f,
             "Grow-only pull from on-plane mask points the mixture ceded to clutter, so a model under-covering a large mask grows to explain it (fixes…");
     out.coverage_robust_c_m   = getf("Model.CoverageRobustCM", 0.15f,
@@ -649,7 +660,7 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     out.existence_detection_prob  = getf("Model.ExistenceDetectionProb", 0.85f,
             "P(beam through OCCUPIED footprint returns from it)");
     out.existence_clutter_prob    = getf("Model.ExistenceClutterProb", 0.05f,
-            "P(beam through EMPTY footprint returns anyway) — spurious rate");
+            "UNREAD since EX1 (the look gain and the update both use the table's clutter, countable_existence_model.h); key kept for old configs");
     out.existence_sensor_sigma_m  = getf("Model.ExistenceSensorSigmaM", 0.03f,
             "LiDAR range σ (m) for the soft occ/free surface split");
     out.existence_remove_frames   = geti("Model.ExistenceRemoveFrames", 15,
@@ -724,8 +735,49 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     // The support is the manifest's (K1): floor_anchored keeps the span [0, H]; hangs takes the declared extent below the top
     // (the hood), and every z-band the agent derives asks CountableBeliefParams::span() for it. Any other support is refused:
     // this binary has no model for it, and running it as floor-anchored would be the clone defect the manifest exists to stop.
+    // OF1: `rests_on` (the base is the top of whatever the object stands on, per instance) is the third support this binary models;
+    // its [model.rests_on] block and Model.SupportContactSigmaM are REQUIRED then and unread otherwise. `counter_top` is retired:
+    // load_geometry throws naming rests_on, re-thrown here as the refusal every bad countable config is.
+    rc::manifest::Geometry g;
+    try { g = rc::manifest::load_geometry(manifest_path, out.concept_class); }
+    catch (const std::exception& e)
+    { throw CountableConfigError(std::format("{}: ★ {} — refusing to start\n", out.agent_name, e.what())); }
+    if (g.support == rc::manifest::Support::rests_on)
     {
-        const auto g = rc::manifest::load_geometry(manifest_path, out.concept_class);
+        try { out.support_block = rc::manifest::load_support_block(manifest_path); }
+        catch (const std::exception& e)
+        { throw CountableConfigError(std::format("{}: ★ {} — refusing to start\n", out.agent_name, e.what())); }
+        out.support_contact_sigma_m = getf("Model.SupportContactSigmaM", -1.0f,
+                "rests_on only: σ (m) of the contact between the bottom face and the support's top (REQUIRED, > 0, no default)");
+        if (not (out.support_contact_sigma_m > 0.0f))
+            throw CountableConfigError(std::format("{}: ★ {} declares support = rests_on but Model.SupportContactSigmaM is {} — the bottom face's "
+                                                   "contact σ is required (> 0) and has no default — refusing to start\n", out.agent_name,
+                                                   manifest_path, out.support_contact_sigma_m));
+        const auto& sb = *out.support_block;
+        // OF1 Task 7: a resting class's H prior IS its own height shifted by the base per instance (CountableBeliefParams::
+        // height_prior_mean / height_prior_var): AI2PriorHeight* and [model.rests_on] own_height_* are the same two numbers stated
+        // twice, so they must agree exactly (a consistency check on declared values, not a tolerance). A [[prior.size_mixture]]
+        // states absolute tops per type; no base shift of it is modelled, so it is refused rather than read as if floor-anchored.
+        if (out.ai2_prior_height_m != sb.own_height_mean_m or out.ai2_prior_height_std != sb.own_height_sd_m)
+            throw CountableConfigError(std::format("{}: ★ {} declares support = rests_on with own height {} ± {} m, but the H prior "
+                                                   "(AI2PriorHeightM / AI2PriorHeightStd) is {} ± {} m — for a resting class they are the "
+                                                   "same prior (the body's own height, shifted by its base per instance) — refusing to start\n",
+                                                   out.agent_name, manifest_path, sb.own_height_mean_m, sb.own_height_sd_m,
+                                                   out.ai2_prior_height_m, out.ai2_prior_height_std));
+        if (not out.size_mixture.empty())
+            throw CountableConfigError(std::format("{}: ★ {} declares support = rests_on AND a [[prior.size_mixture]]: the mixture's H "
+                                                   "rows are tops above the floor, and no base shift of them is modelled — refusing to start\n",
+                                                   out.agent_name, manifest_path));
+        std::print("[manifest] {} rests_on: P(floor) {:.3f}, P(unmodelled surface at {:.2f} ± {:.2f} m) {:.3f}, P(each of {} support "
+                   "classes) {:.3f}; own height {:.3f} ± {:.3f} m; room-area prior {:.1f} m²; contact σ {:.4f} m. The class-level span is "
+                   "EMPTY by construction: each instance carries its own span [b, H] (CountableBeliefParams::span(), rests = true), "
+                   "born with its base b on the floor (0, variance 0) and STAGED before every belief update (the support mixture's "
+                   "readout, countable_support_stager.h)\n", out.concept_class, sb.floor_prior,
+                   sb.unmodelled_mean_m, sb.unmodelled_sd_m, sb.unmodelled_prior, sb.on.size(), sb.on_class_prior(), sb.own_height_mean_m,
+                   sb.own_height_sd_m, sb.room_area_prior_m2, out.support_contact_sigma_m);
+    }
+    else
+    {
         const auto support = g.valid ? g.support : rc::manifest::Support::floor_anchored;
         if (support == rc::manifest::Support::hangs)
         {
@@ -736,8 +788,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             out.vertical_extent_m = g.extent_m;
         }
         else if (support != rc::manifest::Support::floor_anchored)
-            throw CountableConfigError(std::format("{}: ★ {} declares support = {} — countable_concept models floor_anchored and "
-                                                   "hangs only — refusing to start\n", out.agent_name, manifest_path,
+            throw CountableConfigError(std::format("{}: ★ {} declares support = {} — countable_concept models floor_anchored, "
+                                                   "hangs and rests_on only — refusing to start\n", out.agent_name, manifest_path,
                                                    rc::manifest::support_name(support)));
         const float extent = out.vertical_extent_m > 0.0f ? out.vertical_extent_m : out.ai2_prior_height_m;
         const auto span = rc::manifest::adopt_span(manifest_path, out.concept_class, support,

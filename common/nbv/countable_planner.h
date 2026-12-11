@@ -51,6 +51,30 @@ struct CountableProposal
     }
 };
 
+// ★CS1: the obstacles an agent hands the shared standpoint oracle, split by what their producers believe — the SAME split the
+// controller makes (controller_obstacle_tracker.cpp: p unstated or 1 ⇒ the hard polygon, else an ObjectObstacle priced −log(1 − p) with
+// the footprint's pose covariance). `hard` are polygons for Oracle::set_world's `obstacles`, `soft` its `objects`.
+struct OracleObstacles
+{
+    std::vector<std::vector<Eigen::Vector2f>> hard;
+    std::vector<rc::ObjectObstacle>           soft;
+};
+inline OracleObstacles oracle_obstacles(std::span<const Obstacle> obstacles)
+{
+    OracleObstacles out;
+    out.hard.reserve(obstacles.size());
+    for (const auto& o : obstacles)
+    {
+        auto poly = rc::standpoint::box_polygon(o.cx, o.cy, o.w, o.h, o.yaw);
+        if (not o.soft()) { out.hard.push_back(std::move(poly)); continue; }
+        out.soft.push_back(rc::ObjectObstacle{.polygon = std::move(poly),
+                                              .risk_nats = rc::object_existence_nats(o.p_exists),
+                                              .live_hits = {},
+                                              .pos_cov = o.pos_cov()});
+    }
+    return out;
+}
+
 struct CountableInputs
 {
     Sensor                            sensor;
@@ -73,7 +97,9 @@ struct CountableInputs
 struct OfferParts
 {
     std::array<float, 4> face_base{};                    // plan.face_base_gains: P(detect)·raw(·p_stand when ranked by it), 0 unusable
-    std::array<float, 4> face_p_detect{};                // plan.face_p_detect
+    std::array<float, 4> face_p_detect{};                // plan.face_p_detect (the envelope's: weights the BELIEF part)
+    std::array<float, 4> face_p_exist{};                 // the P_D the EXISTENCE term is priced at: ExistenceLook::p_detect at the face's
+                                                         // standpoint (the agent's own update P_D when it supplies p_detect_at)
     std::array<float, 4> face_weight{1.0f, 1.0f, 1.0f, 1.0f};   // what the face's existence term is weighted by in face_gains:
                                                          // its p_stand, as its belief gain is (1 when re-planned on unscaled gains)
     std::array<bool,  4> face_usable{};                  // not inside an obstacle and reachable (face_gains 0 otherwise)
@@ -91,8 +117,8 @@ inline OfferGains offer_gains(const OfferParts& o, const std::optional<rc::exist
 {
     OfferGains g;
     for (std::size_t i = 0; i < 4; ++i)
-        g.face_gains[i] = o.face_usable[i] ? o.face_base[i] + (e ? e->information(o.face_p_detect[i]) * o.face_weight[i] : 0.0f) : 0.0f;
-    g.existence_nats = e ? e->information(o.face_p_detect[static_cast<std::size_t>(o.best)]) : 0.0f;
+        g.face_gains[i] = o.face_usable[i] ? o.face_base[i] + (e ? e->information(o.face_p_exist[i]) * o.face_weight[i] : 0.0f) : 0.0f;
+    g.existence_nats = e ? e->information(o.face_p_exist[static_cast<std::size_t>(o.best)]) : 0.0f;
     g.gain = o.best_shape + g.existence_nats;
     return g;
 }
@@ -172,23 +198,29 @@ CountableResult plan_countable(const Target& t, const CountableInputs& in, RawGa
     // ranking is p-scaled, 1 in the unscaled re-plan below). plan_faces calls raw_gain_of(face) before extra(face), so
     // p_face[face] is this face's own.
     std::array<float, 4> weight{1.0f, 1.0f, 1.0f, 1.0f};
+    std::array<float, 4> standoff{}, p_exist{};   // each face's stand-off (raw_gain_of sees it first) and its existence P_D there
     bool scale_by_stand = true;
     const auto existence_extra = [&](int face, float p_detect) -> float
     {
         const auto f = static_cast<std::size_t>(face);
         weight[f] = scale_by_stand ? p_face[f] : 1.0f;
-        return in.existence ? in.existence->information(p_detect) * weight[f] : 0.0f;
+        if (not in.existence) return 0.0f;
+        const FaceViewpoint v = face_viewpoint(t, face, standoff[f]);
+        p_exist[f] = in.existence->p_detect(p_detect, v.pos.x(), v.pos.y(), v.yaw);
+        return in.existence->information(p_exist[f]) * weight[f];
     };
     const auto reachable_gain = [&](int face, float standoff_m) -> float
     {
         const float raw = raw_gain_of(face, standoff_m);
+        standoff[static_cast<std::size_t>(face)] = standoff_m;
         const FaceViewpoint v = face_viewpoint(t, face, standoff_m);
         const float p = in.stand != nullptr ? static_cast<float>(in.stand->p_stand_and_turn(v.pos)) : 1.0f;
         unscaled[static_cast<std::size_t>(face)] = raw;
         p_face[static_cast<std::size_t>(face)] = p;
         return raw * p;
     };
-    r.plan = plan_faces(t, in.sensor, in.robot_radius_m, in.obstacles, reachable_gain, in.room_polygon, existence_extra);
+    r.plan = plan_faces(t, in.sensor, in.robot_radius_m, in.obstacles, reachable_gain, in.room_polygon, existence_extra,
+                       /*soft_stand=*/in.stand == nullptr);
     // ★EVERY STANDPOINT BLOCKED ⇒ propose the BELIEF's best face (at gain 0), not whichever usable face the zero-gain tie happened to pick:
     // plan_faces ranks the p-scaled gains, which are all 0, so re-plan once on the unscaled gains. The step then publishes gain 0.
     if (r.plan.valid and r.plan.any_usable and p_face[static_cast<std::size_t>(r.plan.best_face)] == 0.0f)
@@ -197,10 +229,12 @@ CountableResult plan_countable(const Target& t, const CountableInputs& in, RawGa
         {
             const float raw = raw_gain_of(face, standoff_m);
             unscaled[static_cast<std::size_t>(face)] = raw;
+            standoff[static_cast<std::size_t>(face)] = standoff_m;
             return raw;
         };
         scale_by_stand = false;
-        r.plan = plan_faces(t, in.sensor, in.robot_radius_m, in.obstacles, belief_gain, in.room_polygon, existence_extra);
+        r.plan = plan_faces(t, in.sensor, in.robot_radius_m, in.obstacles, belief_gain, in.room_polygon, existence_extra,
+                           /*soft_stand=*/in.stand == nullptr);
     }
     // "as supplied by the belief": the promise/delivery log compares THIS with what a look delivered. When no face is usable the
     // plan's hint (best_face/pos/standoff) was derived from the scaled gains and the caller refuses; leave it self-consistent.
@@ -227,6 +261,7 @@ CountableResult plan_countable(const Target& t, const CountableInputs& in, RawGa
     const auto bi = static_cast<std::size_t>(best);
     r.parts.face_base     = r.plan.face_base_gains;
     r.parts.face_p_detect = r.plan.face_p_detect;
+    r.parts.face_p_exist  = in.existence ? p_exist : r.plan.face_p_detect;
     r.parts.face_weight   = weight;
     r.parts.face_usable   = r.plan.face_usable;
     r.parts.best          = best;

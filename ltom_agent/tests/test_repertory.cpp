@@ -199,9 +199,9 @@ static void test_colour_is_kept_and_not_erased()
     CHECK(r.entries().at(kUid).color_name == "pink" and r.entries().at(kUid).color_prob == 0.6f);
 }
 
-// The owner's existence belief, POOLED over its statements (RO3; was the latest one, 2026-11-11): one dip at the end
-// of a believed life no longer makes the memory a phantom; a life doubted throughout still ends low.
-static void test_existence_is_the_pooled_statement()
+// The owner's existence belief at the end of the life (FM1; RO3 pooled it, which stored a phantom that died at p 0.05 as 0.4):
+// the latest statement is the memory's worth; a statement not made this time leaves the previous one standing.
+static void test_existence_is_the_latest_statement()
 {
     Repertory r(kGrace);
     Sighting s = mk();
@@ -214,7 +214,7 @@ static void test_existence_is_the_pooled_statement()
     CHECK(r.entries().at(kUid).exist_prob == 0.95f and r.entries().at(kUid).exist_n == 1);
     s.exist_prob = 0.06f;
     obs(r, {s}, kHere, 4000);
-    CHECK(std::abs(*r.entries().at(kUid).exist_prob - 0.505f) < 1e-6f);
+    CHECK(std::abs(*r.entries().at(kUid).exist_prob - 0.06f) < 1e-6f);   // the belief at death, not the average 0.505
 
     Repertory p(kGrace);
     Sighting ph = mk();
@@ -224,7 +224,7 @@ static void test_existence_is_the_pooled_statement()
 
 int main()
 {
-    test_existence_is_the_pooled_statement();
+    test_existence_is_the_latest_statement();
     test_colour_is_kept_and_not_erased();
     test_a_bin_keeps_the_best_thumbnail_across_lives();
     test_new_uid_creates_entry_and_keyframe();

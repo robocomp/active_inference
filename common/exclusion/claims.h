@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -177,12 +178,27 @@ inline bool explained_by_other(float px, float py, const std::vector<Claim>& cla
 // Why "first evaluation" rather than a node creation timestamp: cortex has no birth stamp yet
 // (node_creation_timestamp is blocked on a reinstall), and this needs none — the question is only ever
 // "was the other one already there when I appeared", which the first evaluation answers directly.
+// One hypothesis about what a body stands on (a resting class's support mixture, OF1): its key, responsibility r, and the fraction
+// of the body claimed by OTHER objects under it (the support's own claim excluded by the caller). A floor-anchored body is the single
+// hypothesis r = 1 with every claim in play, which is the plain form below, bit for bit.
+struct SupportHypothesis
+{
+    std::uint64_t key  = 0;
+    float         r    = 0.0f;
+    float         frac = 0.0f;
+    std::string   node;          // the claim that took the most of us under it, for the log
+};
+
 struct Seniority
 {
     bool          resolved = false;   // has the first evaluation happened?
     bool          junior   = false;   // was a foreign claim ALREADY standing here when we appeared?
     std::string   senior_node;        // who it was, for the log
     float         claimed  = 0.0f;    // how much of us they explained at that moment
+    // The support-mixture form: the hypotheses under which a foreign claim already stood here at birth. by_hypothesis = false ⇒
+    // resolved by the plain form (or not at all), and `junior` then applies under every hypothesis.
+    bool                       by_hypothesis = false;
+    std::vector<std::uint64_t> junior_under;
 
     // ★RESOLVE AT BIRTH, NOT AT FIRST SIGHT. Call this ONCE, from the agent's create path, with the newborn's
     // footprint. Anything the agent did not create this run — an instance adopted from a graph node that was
@@ -209,6 +225,52 @@ struct Seniority
         junior      = frac > 0.0f;
         senior_node = who ? who->node : std::string{};
         claimed     = frac;
+    }
+
+    // The support-mixture form of resolve_at_birth (a body resting on furniture, OF1 review I1). Seniority is observed PER
+    // HYPOTHESIS: under "rests on k" the body was junior iff something other than k already claimed it. `junior`/`senior_node`/
+    // `claimed` (the log's summary) are those of the most responsible hypothesis — a cup born on its table is not that table's junior.
+    // One hypothesis with r = 1 and every claim in play gives the plain form's junior and claimed exactly.
+    void resolve_at_birth(std::span<const SupportHypothesis> hs)
+    {
+        if (resolved)
+            return;
+        resolved = true;
+        by_hypothesis = true;
+        const SupportHypothesis* map = nullptr;
+        for (const auto& h : hs)
+        {
+            if (h.frac > 0.0f) junior_under.push_back(h.key);
+            if (map == nullptr or h.r > map->r) map = &h;
+        }
+        junior      = map != nullptr and map->frac > 0.0f;
+        senior_node = map != nullptr ? map->node : std::string{};
+        claimed     = map != nullptr ? map->frac : 0.0f;
+    }
+
+    // The support-mixture form of occupancy_weight: 1 − Σ_k r_k · frac_k over the hypotheses under which we were junior at birth —
+    // the expected share of our volume a senior explains, at the CURRENT responsibilities. Floor-anchored (one hypothesis, r = 1):
+    // the plain form's 1 − frac for a junior, 1 for a senior.
+    float occupancy_weight(std::span<const SupportHypothesis> hs)
+    {
+        if (not resolved)
+        {
+            resolved = true;           // adopted, never born here ⇒ SENIOR (see the plain form)
+            junior   = false;
+            return 1.0f;
+        }
+        float c = 0.0f, worst = 0.0f;
+        for (const auto& h : hs)
+        {
+            const bool j = by_hypothesis ? std::ranges::find(junior_under, h.key) != junior_under.end() : junior;
+            if (not j) continue;
+            c += h.r * h.frac;
+            if (h.r * h.frac > worst) { worst = h.r * h.frac; senior_node = h.node; }
+        }
+        if (not by_hypothesis and not junior)
+            return 1.0f;
+        claimed = c;
+        return 1.0f - c;
     }
 
     // Call every cycle with this instance's CURRENT footprint and the current foreign claims. Returns the

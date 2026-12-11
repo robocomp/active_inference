@@ -20,6 +20,7 @@
 #include "../../common/track/merge_instances.h"   // rc::track::merge_overlapping — the SHARED merge sweep
 #include "countable_merge_explain.h"   // WF1: keep the instance the latest look is more probable under
 #include "countable_pmb.h"   // PMB1: undetected intensity + candidate Bernoullis
+#include "countable_existence_model.h"   // EX1: the one existence model (the deletion rule)
 #include "../../common/instance_tracker/birth_evidence.h"   // rc::birth — the SHARED CREATE policy
 #include "../../common/exclusion/exclusion.h"               // rc::exclusion — the SHARED no-two-objects rule
 #include "../../common/robot_footprint/robot_footprint.h"   // rc::RobotFootprint — the robot's own silhouette
@@ -49,7 +50,7 @@ void set_class_prior(rc::CountableBeliefParams& p, const rc::CountableConfig& cf
     p.birth_height_noise_m = cfg.birth_height_noise_m;
     p.birth_height_outlier_frac = cfg.birth_height_outlier_frac;
     p.prior_depth_std   = cfg.ai2_prior_depth_std;     // the depth's own std, if the class declares one
-    p.vertical_extent_m = cfg.vertical_extent_m;       // where the box stands (the birth height evidence reads it)
+    p.set_span(cfg.birth_span());                       // where the box stands at birth (the birth height evidence reads it)
 }
 }
 #include "../../common/room_resolve/room_resolve.h"   // rc::room::current_room_frame — the room is room_1/room_2/…, never the literal "room"
@@ -114,11 +115,11 @@ float SpecificWorker::slice_world_fraction(const rc::MaskIngestor::MasksPacket& 
 
 // Retire one instance: drop its affordance node, forget it in the fitter, delete its graph node. The single
 // teardown path shared by every lifecycle exit (merge / death), keeping the affordance+fitter+graph invariant.
-void SpecificWorker::retire_instance(std::uint64_t id)
+void SpecificWorker::retire_instance(std::uint64_t id, bool merged)
 {
     if (auto it = fitter_->instances().find(id); it != fitter_->instances().end())
     {
-        remember_own_death(id, it->second);   // RO5: merge and class removal are in-room deaths
+        remember_own_death(id, it->second, merged);   // RO5: class removal is an in-room death; FM1: a merge leaves no memory of its own
         teardown_consumers(it->second);
     }
     fitter_->forget_node(id);
@@ -129,7 +130,7 @@ void SpecificWorker::retire_instance(std::uint64_t id)
 // ltom's offer of the same uid stands — a birth at that spot inside ltom's poll + owner-grace gap took a fresh uid (store2 chair_28,
 // store3w chair_8). Read before the node goes: the uid is on the node; the place is the belief's room-frame mean and covariance
 // (what the tracker and recall use); the worth is this life's pooled published statements. Recorded under the working room.
-void SpecificWorker::remember_own_death(std::uint64_t id, const rc::CountableInstance& inst)
+void SpecificWorker::remember_own_death(std::uint64_t id, const rc::CountableInstance& inst, bool merged)
 {
     const auto node = G->get_node(id);
     if (not node) return;
@@ -144,15 +145,19 @@ void SpecificWorker::remember_own_death(std::uint64_t id, const rc::CountableIns
     // the class prior (not "unstated").
     c.cand.cov = inst.ai2_initialized ? track_xy_cov(inst)
                                       : Eigen::Matrix2f(Eigen::Matrix2f::Identity() * (cfg_.tracker_detection_noise_m * cfg_.tracker_detection_noise_m));
-    double sum = inst.exist_pub_sum;
-    int n = inst.exist_pub_n;
-    if (n == 0)
-        if (const float p0 = inst.p_exists(); std::isfinite(p0)) { sum = p0; n = 1; }
-    c.cand.log_prior = rc::pooled_log_prior(sum, n);
+    // FM1: the belief AT DEATH, not the life's time-average; a merged-away or never-measured node is no separate memory
+    // (rc::death_log_prior).
+    const auto lp = rc::death_log_prior(merged, inst.matched_looks, inst.p_exists());
+    if (not lp)
+    {
+        std::print("{}: [recall] own death {} uid={} — {}: no memory of its own\n", cfg_.agent_name, inst.node_name, c.cand.uid,
+                   merged ? "merged into the survivor" : "never measured");
+        return;
+    }
+    c.cand.log_prior = *lp;
     own_deaths_.record(room_node_id_, c);
-    std::print("{}: [recall] own death {} uid={} at ({:.2f},{:.2f}) worth {:.3f}{} — a candidate until ltom offers it\n",
-               cfg_.agent_name, inst.node_name, c.cand.uid, c.cand.mu.x(), c.cand.mu.y(),
-               n > 0 ? sum / n : std::numeric_limits<double>::quiet_NaN(), inst.exist_pub_n == 0 ? " (class prior: never published)" : "");
+    std::print("{}: [recall] own death {} uid={} at ({:.2f},{:.2f}) p_final {:.3f} — a candidate until ltom offers it\n",
+               cfg_.agent_name, inst.node_name, c.cand.uid, c.cand.mu.x(), c.cand.mu.y(), std::exp(*lp));
 }
 
 // The tracker's position covariance of an instance: the belief's (cx, cy) block's diagonal + the localisation chain's share (flag
@@ -320,6 +325,8 @@ void SpecificWorker::run_instance_tracker()
     in.recall_known = rc::births_may_proceed(*G, room_node_id_, rc::room::current_room(*G));
     in.polygon = fitter_->room_polygon();
     in.claims = foreign_claims_;
+    in.support_cands = fitter_->support_candidates();   // OF1 Task 8: empty unless the class rests_on (the birth's marginalised weighting)
+    in.room_area_m2 = fitter_->support_room_area_m2();
     if (pkt.valid)
         for (int i = 0; i < static_cast<int>(pkt.slices.size()); ++i)
         {
@@ -370,7 +377,7 @@ void SpecificWorker::run_instance_tracker()
             auto m = trk::merge_sweep(w.fitter_->instances(), last, area, w.core_params_, [&](std::uint64_t keep, std::uint64_t drop, float ratio)
             {
                 std::print("{}: [tracker] MERGE id={} into id={} (P(one object) {:.2f}: one_or_two)\n", w.cfg_.agent_name, drop, keep, ratio);
-                w.retire_instance(drop);
+                w.retire_instance(drop, true);   // FM1: the same object as `keep`
             });
             w.ev_g_.merges += static_cast<int>(m.size());
             w.ev_g_.merges_cum += static_cast<long>(m.size());
@@ -510,10 +517,11 @@ void SpecificWorker::run_instance_tracker()
             // not multiplied in again); the first fit (this same cycle: the birth slice is assigned below) brings the prior-only
             // covariance. base: as before (L = 0, no P at creation).
             const float pmb_r = dcs.req.pmb ? pmb_of[k].r : 0.0f;
-            const float L_birth = dcs.req.pmb ? std::clamp(std::log(pmb_r / (1.0f - pmb_r)), -w.cfg_.existence_logodds_max,
-                                                           w.cfg_.existence_logodds_max) : 0.0f;
+            const float L_birth = dcs.req.pmb ? std::log(pmb_r / (1.0f - pmb_r)) : 0.0f;   // EX1: no clamp (r ∈ (½, 1) is finite)
             const float p_birth = dcs.req.pmb ? pmb_r : std::numeric_limits<float>::quiet_NaN();
-            const auto new_id = w.scene_graph_->create_instance_from_detection(c, w.room_node_id_, resurrect, p_birth);
+            rc::countable::support::State rest_r;                                           // empty unless the class rests_on
+            const float rest_base = w.birth_base_at(Eigen::Vector2f(c.x(), c.y()), rest_r);   // OF1 Task 8: 0 unless the class rests_on
+            const auto new_id = w.scene_graph_->create_instance_from_detection(c, w.room_node_id_, resurrect, p_birth, rest_base);
             if (new_id == 0) give_back();
             else if (dcs.req.pmb) { ++w.ev_g_.births; ++w.ev_g_.births_cum; }   // pmb: counted once the node exists (review M4, N3)
             if (new_id != 0 and resurrect)
@@ -540,10 +548,18 @@ void SpecificWorker::run_instance_tracker()
                 // legitimately beside a real cabinet, wake up after a RESTART, find the cabinet already present, and declare
                 // ITSELF the junior. An instance we did not create this run stays senior by default — the rule can fail to catch
                 // a collision, never invent one.
+                // A RESTING newborn (OF1 review I1) resolves it per support hypothesis: under "rests on k" it stands on k's top and k's own
+                // claim is not a competitor, so a cup born on its table is not that table's junior. Every other class: the plain band test.
                 if (auto it = w.fitter_->instances().find(new_id); it != w.fitter_->instances().end())
-                    it->second.exclusion.resolve_at_birth({c.x(), c.y(), w.cfg_.tracker_birth_width_m,
-                                                           w.cfg_.tracker_birth_depth_m, 0.0f}, w.foreign_claims_,
-                                                          w.birth_band().first, w.birth_band().second);
+                {
+                    const rc::geom::Footprint bfp{c.x(), c.y(), w.cfg_.tracker_birth_width_m, w.cfg_.tracker_birth_depth_m, 0.0f};
+                    if (not rest_r.r.empty())
+                        it->second.exclusion.resolve_at_birth(rc::countable::support::support_hypotheses(
+                            bfp, w.foreign_claims_, w.fitter_->support_candidates(), rest_r, w.birth_band().first, w.birth_band().second));
+                    else
+                        it->second.exclusion.resolve_at_birth(bfp, w.foreign_claims_, w.birth_band().first + rest_base,
+                                                              w.birth_band().second + rest_base);
+                }
                 // Shadow-mode birth record (CONCEPT_AGENT_LIFECYCLE.md §4.2): captures the place AND the
                 // viewpoint that produced it, so a phantom that dies young is attributable to both.
                 w.log_phantom_event("BIRTH", new_id, "", c.x(), c.y(), nullptr, "");
@@ -648,7 +664,7 @@ std::vector<rc::countable::pmb::Promotion> SpecificWorker::pmb_step(const std::v
         const rc::geom::Footprint fp{st.cx, st.cy, st.w, st.h, st.yaw};
         const auto cn = rc::geom::corners(fp);
         const auto span = inst.ai2_belief.params().span();
-        v.occluders.push_back({{cn[0], cn[1], cn[2], cn[3]}, span.z0(st.countable_height), st.countable_height});
+        v.occluders.push_back({{cn[0], cn[1], cn[2], cn[3]}, span.z0(st.countable_height), st.countable_height, inst.p_exists()});
     }
     std::vector<pmb::Confuser> confusers;
     for (const auto& cl : foreign_claims_)
@@ -670,6 +686,7 @@ std::vector<rc::countable::pmb::Promotion> SpecificWorker::pmb_step(const std::v
     if (not T.has_value())
         return {};
     v.cam = {static_cast<float>((*T)(0, 3)), static_cast<float>((*T)(1, 3))};
+    v.cam_z = static_cast<float>((*T)(2, 3));   // LS1: the visible share projects an occluder's shadow through the camera
     v.heading = static_cast<float>(std::atan2((*T)(1, 1), (*T)(0, 1)));   // the camera's +Y is its optical axis (countable_projection.cpp)
 
     std::vector<pmb::Det> pd;
@@ -740,20 +757,50 @@ void SpecificWorker::apply_class_factor()
     {
         if (not inst.ai2_initialized) continue;   // only fitted instances participate (shape evidence is meaningful)
         const bool m = (inst.matched_frames != inst.class_seen_frames and not inst.dbg_gated);
-        inst.class_belief.set_max(cfg_.existence_logodds_max);
-        inst.existence.set_max(cfg_.existence_logodds_max);
+        inst.class_belief.set_max(std::numeric_limits<float>::infinity());   // EX1: no ±4 clamp; the hazard relaxes L_cls to π (countable_existence.cpp)
         float lam = inst.class_lambda;            // unmeasured: the last Λ (it still ranks siblings)
         if (m)
         {
             inst.class_seen_frames = inst.matched_frames;
-            lam = rc::countable::class_log_evidence(inst.ai2_belief.size_likelihood(), prior, cfg_.class_alt_std_m);
+            // OF1 Task 8: a RESTING instance's summary measures its TOP (H above the floor), so it is scored against THIS instance's
+            // shape prior — the own height shifted by its staged base (CountableBeliefParams::class_shape_prior reads the span). Every
+            // other class keeps the class-level prior above, unchanged (its span IS the class's).
+            // Review I2: the base is the PRIOR-ONLY support readout at the instance's xy (sup::resting_class_log_evidence), not the span
+            // staged from H — scoring H against a prior centred by H itself is an empirical-Bayes plug-in.
+            if (inst.ai2_belief.params().span().rests_on() and cfg_.support_block.has_value())
+            {
+                std::vector<rc::countable::support::Candidate> local;
+                rc::countable::support::RoomArea area;
+                const auto cands = fitter_->weighing_candidates(local, area);
+                lam = rc::countable::support::resting_class_log_evidence(inst.ai2_belief, cp, cands,
+                                                                        rc::countable::support::class_height(*cfg_.support_block),
+                                                                        area.m2, cfg_.class_alt_std_m);
+            }
+            else
+                lam = rc::countable::class_log_evidence(inst.ai2_belief.size_likelihood(), prior, cfg_.class_alt_std_m);
         }
         ids.push_back(id); lambda.push_back(lam); p_product.push_back(inst.p_exists()); measured.push_back(m);
     }
     if (ids.empty())
         return;
 
-    const auto steps = rc::countable::class_factor_step(lambda, p_product, cfg_.class_p_label_true, cfg_.singleton_inhibition);
+    // "The same data" (VO1): w_ij = P(i and j are ONE object), the merge sweep's own one_or_two on both position beliefs and this
+    // look's detections. The sweep merges pairs with w > ½; the pairs left here are the ones it did not, and weight the exclusion.
+    const std::size_t n_f = ids.size();
+    std::vector<float> p_one;
+    if (core_params_filled_ and n_f > 1)
+    {
+        p_one.assign(n_f * n_f, 0.0f);
+        const float area_poly = fitter_->has_room_polygon() ? rc::polygon_area(fitter_->room_polygon()) : 0.0f;
+        const rc::MergeModel mm = rc::countable::trk::merge_model(core_params_, area_poly > 0.0f ? area_poly : rc::recall::Params{}.room_area_m2);
+        std::vector<rc::MergeTrack> mt;
+        mt.reserve(n_f);
+        for (const std::uint64_t id : ids) mt.push_back(rc::countable::trk::merge_track(insts.at(id), core_params_));
+        for (std::size_t a = 0; a < n_f; ++a)
+            for (std::size_t b = a + 1; b < n_f; ++b)
+                p_one[a * n_f + b] = p_one[b * n_f + a] = float(rc::one_or_two(mt[a], mt[b], last_countable_dets_xy_, mm).p_one);
+    }
+    const auto steps = rc::countable::class_factor_step(lambda, p_product, cfg_.class_p_label_true, cfg_.cardinality_rate, p_one);
 
     // The SAME policy the occupancy debounce uses (rc::exist::RemovalPolicy): a second, weaker streak on the same
     // kind of belief would fire first and silently mask any fix applied to the first (existence_belief.h).
@@ -772,9 +819,12 @@ void SpecificWorker::apply_class_factor()
         // has accrued its own shape evidence. A channel may only EXECUTE a removal it has ARGUED for (argued_against).
         // ET1: warm-up and the debounce in nominal looks (MatchedFramesBeforeAging, ExistenceRemoveFrames), not frames
         const bool warm = inst.matched_looks >= static_cast<float>(cfg_.matched_frames_before_aging);   // nominal looks ≡ N_eff*
-        const bool doom = rc::countable::apply_class_step(inst.class_belief, inst.class_debounce, inst.class_lambda,
+        // EX1: the class step sets L_cls; its debounced verdict is no longer a deletion. The node is deleted on the ONE rule
+        // (countable_existence_model.h): when the published P(exists) = occupancy x class, times the in-room mass, is 0.
+        static_cast<void>(rc::countable::apply_class_step(inst.class_belief, inst.class_debounce, inst.class_lambda,
                                                           measured[k] != 0, warm, lambda[k], steps[k], policy,
-                                                          inst.fit_looks.span);
+                                                          inst.fit_looks.span));
+        const bool doom = not rc::countable::existence::keep(inst.p_exists() * inst.ex_in_room);
         if (measured[k] and cfg_.countable_filter_log)
             std::print("[{}-class] {} occL={:.2f} clsL={:.2f} Λ={:+.2f} p={:.2f} streak={:.1f}\n",
                        cfg_.concept_class, inst.node_name, inst.existence.logodds(), inst.class_belief.logodds(),
@@ -787,8 +837,7 @@ void SpecificWorker::apply_class_factor()
     ev_g_.removals_cum += static_cast<long>(doomed.size());
     for (const std::uint64_t id : doomed)
     {
-        std::print("{}: [{}-class] removing id={} — its shape is argued against as a {} "
-                   "(or it is out-competed by a stronger one)\n", cfg_.agent_name, cfg_.concept_class, id, cfg_.concept_class);
+        std::print("{}: [{}-class] removing id={}: P(exists) (occupancy x class) x in-room = 0\n", cfg_.agent_name, cfg_.concept_class, id);
         if (const auto it = fitter_->instances().find(id); it != fitter_->instances().end()) pmb_return_mass(it->second);
         retire_instance(id);
     }
@@ -910,7 +959,7 @@ void SpecificWorker::log_detect_probe()
         row.stamp_ms = inst.dbg_pkt_ts_ms;
         row.rx = rx; row.ry = ry; row.rtheta = rtheta; row.cam_z = cam_z;
         row.ocx = s.cx; row.ocy = s.cy;
-        row.ocz = rc::countable::VerticalSpan{cfg_.vertical_extent_m}.zc(s.countable_height);
+        row.ocz = inst.ai2_belief.params().span().zc(s.countable_height);
         row.range_m       = inst.last_range;
         row.roi_fill      = inst.roi_fill;
         row.roi_fill_h    = inst.roi_fill_h;

@@ -26,6 +26,7 @@
 
 #include "../../common/config_report/config_read.h"   // rc::cfg::Reader (SHARED)
 #include "../../common/room_resolve/room_resolve.h"   // rc::room::current_room (proto-aware, deterministic)
+#include "../../common/support_parent/support_top.h"   // rc::support::size_var_from
 #include "../../common/diag_log/rotating_csv.h"   // keep the previous run instead of wiping it
 
 #include <QTimer>
@@ -449,7 +450,7 @@ void SpecificWorker::compute()
             // other number, so say it out loud: with the stand-in the frame cannot tell a badly-fitted
             // long run from a well-fitted one, and the shared value gets dragged.
             if (n_sizecov < snap.members.size())
-                std::print("[kitchen_metaconcept]   ⚠ {}/{} members publish no object_size_variance — "
+                std::print("[kitchen_metaconcept]   ⚠ {}/{} members publish no size_std_m — "
                            "weighting those by run LENGTH (a poor proxy for fit quality)\n",
                            snap.members.size() - n_sizecov, snap.members.size());
         }
@@ -606,10 +607,16 @@ std::optional<rc::KitchenMember> SpecificWorker::read_member(const DSR::Node& no
     // worktop = z0 + height, and for a floor-standing unit z0 is pinned to the floor with a variance
     // far smaller than the height's, so var(worktop) ≈ var(height); the RT z variance is added for a
     // wall-mounted unit, where the mounting height is genuinely uncertain.
-    if (const auto sv = G->get_attrib_by_name<object_size_variance_att>(node);
-        sv.has_value() and sv.value().get().size() >= 3)
+    // The shared reader: size_std_m (σ, the fleet's channel) first, the retired object_size_variance (m²) only as a one-release
+    // fallback for a node an older cabinet run left behind.
+    const auto sz_std = G->get_attrib_by_name<size_std_m_att>(node);
+    const auto sz_var = G->get_attrib_by_name<object_size_variance_att>(node);
+    if (const auto sv = rc::support::size_var_from(
+            sz_std.has_value() ? std::optional<std::vector<float>>(sz_std.value()) : std::nullopt,
+            sz_var.has_value() ? std::optional<std::vector<float>>(sz_var.value().get()) : std::nullopt);
+        sv.has_value())
     {
-        const auto& v = sv.value().get();
+        const auto& v = sv->var;
         m.var_depth   = std::max(0.0f, v[1]);
         m.var_worktop = std::max(0.0f, v[2]) + (m.tier == rc::KitchenTier::Wall ? std::max(0.0f, var_z0) : 0.0f);
         m.has_size_cov = true;

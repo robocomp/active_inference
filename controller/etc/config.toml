@@ -747,35 +747,12 @@ TemporaryObstacleExistenceRemoveThresholdLogOdds = -2.2
 # clearance, instead of merely free.
 GoalFacingYawEnabled = true
 
-# ── Per-object position uncertainty as clearance ──────────────────────────────────────────────────────
-# Nine concept agents publish an rt_covariance on each object's RT edge (6x6 row-major SE3
-# [x,y,z,rx,ry,rz]) and the controller read NONE of them until 2026-08-09 — it consumed only the ROBOT's
-# own pose covariance, for the speed throttle. A freshly-born table with 30 cm of position sigma was
-# therefore planned around with exactly the same clearance as one that had been fixated for minutes.
-#
-# Each object's footprint is now grown by k*sigma_pos on every side, sigma_pos being the worse of the two
-# position axes: the planner should avoid where the object PLAUSIBLY is, and the direction it might have
-# moved is not something the planner gets to choose. k = 2 is ~95%, and mirrors the producer side of the
-# same argument — residual_concept already grows what it PUBLISHES by PublishExtentSigmaK = 2.0.
-#
-# 0 restores the previous behaviour (mean footprint only). Objects whose agent publishes no covariance,
-# or whose edge carries a covariance RING rather than a single block, are left at their mean — reading
-# block 0 of a ring would plan against a stale covariance, which is worse than not using one.
-# ★TURNED OFF 2026-08-09 after a live regression, pending the real fix. Two things went wrong:
-#   1. the inflation was applied to the object's STATE, not just to the polygon handed to the planner, so
-#      the padded footprint became the object's recorded SIZE everywhere downstream and blocked the robot.
-#      Fixed (planning-only copy), and a hard ceiling added below.
-#   2. more fundamentally, sigma GROWS whenever the robot is not looking at an object frontally, so the
-#      margin grows without limit while the robot looks away. Capping that is a band-aid: the belief should
-#      not be growing in the first place, because the RICOH still sees the object. A peripheral bearing is
-#      real evidence — tight ACROSS the ray, loose along it — and folding it in is what should bound sigma.
-#      Until that lands, an uncertainty-derived margin is measuring the absence of a fix, not the world.
-# Set to 2.0 to re-enable once peripheral evidence bounds sigma; watch the sigma_pos= values the tracker
-# now reports per object before trusting it.
-ObjectSigmaInflationK = 0.0
-# Hard ceiling on the growth (m). Robot radius is the natural scale: beyond it, more clearance cannot make
-# a path safer, only impossible.
-ObjectSigmaInflationMaxM = 0.30
+# ── Per-object position uncertainty ───────────────────────────────────────────────────────────────────
+# (CS1 2026-12-10) There is NO knob for it. ObjectSigmaInflationK / ObjectSigmaInflationMaxM (grow the footprint by k*sigma, capped at
+# 0.30 m) are gone: an object's pose covariance (the xy block of its RT edge's rt_covariance, off-diagonal included) now enters the
+# occupancy itself — the footprint convolved with the pose Gaussian, so P(cell blocked) = P(exists) * P(cell in footprint | exists) with
+# the second factor soft — and OX1's -log(1 - p) prices it. A wide sigma spreads a fixed risk thinly (it does not wall the room), so
+# nothing needs capping. See common/standpoint/standpoint_oracle.h (ObjectObstacle::pos_cov).
 
 
 # Affordance servo ("lock-on") executor — HOW (gains/caps/timing). The WHAT/WHEN (which feedback

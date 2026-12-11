@@ -1,6 +1,7 @@
 #include <iterator>
 #include "graph_sightings.h"
 #include "room_resolve/room_resolve.h"
+#include "room_resolve/room_follow.h"
 
 #include <algorithm>
 #include <charconv>
@@ -117,6 +118,17 @@ GraphView read_graph(DSR::DSRGraph& G, DSR::InnerEigenAPI& ie, std::span<const s
         {
             s.color_name = cn.value();
             s.color_prob = G.get_attrib_by_name<color_prob_att>(n).value_or(0.f);
+        }
+        // The room's outline area (shoelace): the density the one-vs-two merge of stored entries needs (entry_merge.h).
+        if (const auto poly = rc::room::read_outline(G, room->id()); poly.size() >= 3)
+        {
+            double a2 = 0.0;
+            for (std::size_t i = 0; i < poly.size(); ++i)
+            {
+                const auto& p = poly[i]; const auto& q = poly[(i + 1) % poly.size()];
+                a2 += static_cast<double>(p.x()) * q.y() - static_cast<double>(q.x()) * p.y();
+            }
+            s.room_area_m2 = static_cast<float>(0.5 * std::abs(a2));
         }
         s.born_ms = static_cast<std::int64_t>(G.get_attrib_by_name<timestamp_creation_att>(n).value_or(0));
         if (const auto pe = G.get_attrib_by_name<obj_exist_prob_att>(n); pe.has_value() and std::isfinite(pe.value()))

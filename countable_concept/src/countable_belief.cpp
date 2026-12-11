@@ -335,7 +335,7 @@ bool CountableBelief::in_support(const CountableBeliefState& s) const
 Eigen::Matrix<float, 6, 1> CountableBelief::prior_cov_diag() const
 {
     const float pp = params_.prior_pos_std       * params_.prior_pos_std;
-    const float hh = params_.prior_height_std    * params_.prior_height_std;     // H: BROAD (data-driven)
+    const float hh = params_.height_prior_var();                                 // H: BROAD (data-driven); OF1: + σ_b² resting
     const float wd = params_.prior_footprint_std * params_.prior_footprint_std;  // w: TIGHT
     const float dd = params_.depth_std() * params_.depth_std();                  // h(depth): the footprint's unless declared
     const float yy = params_.prior_yaw_std       * params_.prior_yaw_std;
@@ -809,9 +809,9 @@ void CountableBelief::accumulate_height(const CountableBeliefState& s, Eigen::Ma
                                         Eigen::Matrix<float, 6, 1>& bd) const
 {
     if (params_.prior_height_std > 0.0f)
-    {
-        const float lam_H = 1.0f / (params_.prior_height_std * params_.prior_height_std);
-        Id(2, 2) += lam_H;  bd(2) += lam_H * (params_.prior_height_m - s.H);        // H (index 2)
+    {   // OF1 Task 7: the H prior of THIS instance (resting: the own height shifted by the base, its variance + σ_b²)
+        const float lam_H = 1.0f / params_.height_prior_var();
+        Id(2, 2) += lam_H;  bd(2) += lam_H * (params_.height_prior_mean() - s.H);   // H (index 2)
     }
 }
 
@@ -827,9 +827,13 @@ void CountableBelief::accumulate_top(const CountableBeliefState& s, const Counta
 {
     if (f.z_top_obs > 0.0f and params_.top_no_float_precision > 0.0f)
     {
-        const float lam_tf = params_.top_no_float_precision;
+        // GF1: the top is CENSORED with probability c = f.top_censor (the mask touched the image border): the energy is the expected
+        // one under that indicator, (1 − c)·½λ(t − H)² two-sided + c·½λ·max(0, t − H)² one-sided (below the visible top is still
+        // refuted; above it nothing is known). c = 0 is the old two-sided anchor bit for bit.
+        const float c = std::clamp(f.top_censor, 0.0f, 1.0f);
         const float target = f.z_top_obs + params_.top_no_float_margin_m;
-        Id(2, 2) += lam_tf;  bd(2) += lam_tf * (target - s.H);   // pull H → observed robust top (both directions)
+        const float lam_tf = params_.top_no_float_precision * (1.0f - c + (target > s.H ? c : 0.0f));   // pull H → observed robust top
+        Id(2, 2) += lam_tf;  bd(2) += lam_tf * (target - s.H);
         if (E) *E += 0.5 * double(lam_tf) * double(target - s.H) * double(target - s.H);
     }
 }
@@ -848,7 +852,7 @@ void CountableBelief::accumulate_short_height(const CountableBeliefState& s, Eig
 {
     if (params_.plaus_height_prior_gain > 0.0f and params_.plaus_height_soft > 1e-4f and not size_prior_off_)
     {
-        const float deficit = params_.plaus_height_min - s.H;   // >0 ⇒ implausibly short
+        const float deficit = params_.plaus_height_min - params_.own_height(s.H);   // >0 ⇒ implausibly short (OF1: the body's own height)
         if (deficit > 0.0f)
         {
             const float lam_h = fixed_precision ? params_.plaus_height_prior_gain
@@ -1147,7 +1151,7 @@ rc::ai::engine::WallAnchor CountableEngineModel::wall_anchor(const Frame& f) con
 
 float CountableBelief::seed_height(const std::vector<Eigen::Vector3f>& pts, float sigma_top) const
 {
-    const float H0 = params_.prior_height_m, sH = params_.prior_height_std;
+    const float H0 = params_.height_prior_mean(), sH = params_.height_prior_std();   // OF1 Task 7: the instance's H prior
     if (pts.empty() or not (sH > 0.0f) or not (sigma_top > 0.0f)) return H0;
     const double R = double(params_.sigma_base_m) * double(params_.sigma_base_m);
     std::vector<std::pair<float, double>> zw(pts.size());   // (z, box share)
@@ -1402,7 +1406,7 @@ Eigen::Matrix<double, 6, 1> CountableEngineModel::class_prior_mean(const State& 
 {
     const CountableBeliefParams& P = b->params_;
     Eigen::Matrix<double, 6, 1> x = seed.vec().cast<double>();
-    x(2) = double(P.prior_height_m);
+    x(2) = double(P.height_prior_mean());   // OF1 Task 7: resting, the own height above the staged base
     x(3) = double(P.prior_footprint_m);
     x(4) = double(P.depth_mean());
     if (f.room_axis_ok)
@@ -1440,6 +1444,7 @@ void CountableBelief::sanitize_joint()
     axis_prior_added_ = false;
     omega_ = omega0_; vol_n_ = 0.0f; vol_s_.setZero();
     size_lik_ = {};
+    nd_info_.setZero(); nd_eta_.setZero();
     std::printf("CountableBelief: DEGENERATE joint P (non-finite or non-positive diagonal) — re-seeded from prior\n");
 }
 
@@ -1606,6 +1611,7 @@ float CountableBelief::update_persistent_cycle(const CountableFrame& frame)
     if (point_wall_.ok and not first_update_done()) resolve_front_geometric();
     sanitize_covariance();
     const Eigen::Matrix<float, 6, 1> before = state_.vec();
+    const bool enters_class_prior = not first_update_done();              // CF1: this update's x̄, P̄ are the class prior's
     rc::ai::engine::FrameLatents<N> fl = frame_latents(frame);
     // A point-free frame measures only as a LiDAR-only frame (spec lidar-measures §7b); otherwise it is predict-only.
     fl.lidar_measured = fl.lidar_measured and (fl.camera_measured or frame.lidar_only);
@@ -1629,7 +1635,12 @@ float CountableBelief::update_persistent_cycle(const CountableFrame& frame)
     }
     sanitize_covariance();
     predict_size_likelihood(fl.q_scale);                               // ET1: the size summary forgets over the same interval
-    if (not frame.points.empty()) update_size_likelihood(frame);
+    // CF1: the summary is the posterior with what is not data divided out, read after an update that ABSORBED its data. A GN that
+    // did not converge leaves the predicted covariance (the posterior is P̄, the mean held): read then, the division sees the
+    // predict's relaxation toward Σ₀ under a held mean (large when the learned volatility e^ω is, predict_theta_on's flagged mean
+    // term) as a slope without curvature. Such an update said nothing, so the summary keeps the last absorbed one.
+    if ((fl.camera_measured or fl.lidar_measured) and last_gn_converged())
+        update_size_likelihood_persistent(frame, enters_class_prior, before);
     // CB1: hold the MAP mode. The clearance prior (with the placement mixture) is recomputed from the staged wall every update
     // (front_posterior reports it), but nothing ADOPTED it unless an appearance cue arrived (resolve_front, FrontDetectEnabled):
     // resolve_front_geometric was never called, so a body born in the wrong mode kept it for ever. Adopt the mode the evidence +
@@ -1778,6 +1789,8 @@ void CountableBelief::relabel_labels(int k)
     {   // as apply_mode_rotation: the class prior's mean and the data summary relabel w ↔ h with the state
         std::swap(prior_mean_(3), prior_mean_(4));
         size_lik_.mean.tail<2>().reverseInPlace();
+        size_lik_.eta.tail<2>().reverseInPlace();
+        nd_eta_.tail<2>().reverseInPlace(); nd_info_.row(1).swap(nd_info_.row(2)); nd_info_.col(1).swap(nd_info_.col(2));
         size_lik_.info.row(1).swap(size_lik_.info.row(2));
         size_lik_.info.col(1).swap(size_lik_.info.col(2));
     }
@@ -1799,6 +1812,8 @@ void CountableBelief::apply_mode_rotation(int k)
         // s_L); e and ℓ are room-frame, untouched (a no-op before the joint is seeded)
         with_engine_mut([](auto& e) { e.permute_theta({0, 1, 2, 4, 3, 5}); });
         size_lik_.mean.tail<2>().reverseInPlace();                       // the data summary relabels with the state
+        size_lik_.eta.tail<2>().reverseInPlace();
+        nd_eta_.tail<2>().reverseInPlace(); nd_info_.row(1).swap(nd_info_.row(2)); nd_info_.col(1).swap(nd_info_.col(2));
         size_lik_.info.row(1).swap(size_lik_.info.row(2));
         size_lik_.info.col(1).swap(size_lik_.info.col(2));
     }
@@ -1817,8 +1832,9 @@ void CountableBelief::update_size_likelihood(const CountableFrame& frame)
     using Vec3d = Eigen::Vector3d;
     using Mat6d = Eigen::Matrix<double, 6, 6>;
     using Vec6d = Eigen::Matrix<double, 6, 1>;
-    const CountableBeliefState s = state_;
     const float sig2 = sigma2();
+
+    const CountableBeliefState s = state_;
 
     // DOUBLE throughout: the raw size information is ~4e5 and the Schur remainder along an unobserved depth ~0.2, so float
     // cancellation would invent 5-14 information units per frame (and an indefinite J). Only the stored summary is float.
@@ -1918,17 +1934,100 @@ void CountableBelief::update_size_likelihood(const CountableFrame& frame)
     size_lik_.mean = (pinv(info) * eta).cast<float>();
 }
 
+// ─── CF1: the persistent path's size summary: the posterior with what is not data divided out ───────────────────────────────
+// The flag-off path's summary (update_size_likelihood) re-derives each frame's size information from the camera points alone, at
+// the posterior, through its own Schur / common-mode / two-sided treatment, and folds the frame's one-step data mode in. On the
+// persistent engine that is a DIFFERENT model from the one the posterior was formed with (no LiDAR, no shared camera offset, no
+// foreign boxes, no beams), and on real clouds its per-frame mode is ill-posed: replayed over 91 chair-sized live posteriors it
+// scored 3 real chairs below 0 (tour6 chair_321 Λ ≈ −14), and CM1's cloud-box linearisation made it 7 (chair_110 −49).
+// Here the summary is the likelihood the ENGINE used: the (H, w, h) marginal of the posterior, N(z, Σ), is
+//   (non-data terms) × (data likelihood), so the likelihood is, in canonical form,
+//   D = Σ⁻¹ − Λ_nd,   η = Σ⁻¹z − η_nd
+// with the non-data terms, each named:
+//   (i)   the CLASS PRIOR, N(μ₀, Σ₀) on (H, w, h) (persistent_engine.h: x̄ = class_prior_mean, P̄ = prior_cov_diag, entered once; the
+//         engine's OU predict is stationary at Σ₀, so it is the same prior at every later update);
+//   (ii)  the SHORT-HEIGHT prior (accumulate_short_height, fixed precision), entered once with it (HP1): its quadratic at the mode of
+//         the update that entered it.
+// ⚠ NOT DIVIDED, measured (flagged): (iii) the FOOTPRINT pseudo-prior of an unobserved extent (accumulate_footprint, anchor off:
+//   depth_unobs_precision·(1 − two-sided) toward the class footprint, every camera update). It is a camera-channel term: it
+//   constrains θ + the camera's PERSISTENT shared offset (b_cam + u_cam + s_cam), so its share of the θ-posterior is not separable
+//   per frame. Two divisions were tried on the 91 chair-sized live replays and both were worse than leaving it in:
+//     · its raw precision, per frame: removes more than the posterior holds (chair_90: the w, h summary went indefinite, Λ −1.1 on a
+//       0.481 × 0.510 ± 0.012 chair);
+//     · its share after the offset is marginalised, eff(J) = J (I + Pc J)⁻¹, per frame, accumulated: the offset is the SAME across
+//       frames, so per-frame shares over-count; on a long one-sided view they summed to the posterior's own h information and the
+//       division read a slope without curvature (chair_40: h's likelihood mean −7.0, Λ −237; 26/91 trajectories below −5, 8 final
+//       values below 0, against 3/91 and 0 with it left in).
+//   Left in, it acts as data only along an extent the cloud does not span (1 − two-sided), pulling toward the class footprint: it
+//   biases Λ toward the class there. Separating it needs the engine to carry it as its own channel.
+// Everything else is data: the camera points (offsets marginalised), the LiDAR rays, the observed top.
+// ⚠ NOT DIVIDED (flagged): the size MIXTURE's first-update terms (tables only) and the wall latent's once-entered priors (pose; they
+// reach h only through the pose–depth coupling).
+// The summary is RECOMPUTED from the posterior on every measured update, not accumulated per update: per-update increments
+// (Σ⁻¹_post − P̄⁻¹, Σ⁻¹_post z − P̄⁻¹x̄) were tried and read every move of the mode that carried no new information (a GN
+// relinearisation, the shared offset re-estimated) as a likelihood slope without curvature; summed, η random-walked (replay
+// chair_40: h's likelihood mean −4.9, Λ −4417 transiently, against 6.2 for the division). The evidence is read in canonical form
+// (class_log_evidence), so a weakly informed direction is never inverted.
+void CountableBelief::update_size_likelihood_persistent(const CountableFrame& frame, bool enters_class_prior, const Eigen::Matrix<float, 6, 1>& before)
+{
+    using Mat3d = Eigen::Matrix3d;
+    using Vec3d = Eigen::Vector3d;
+    constexpr int S[3] = {2, 3, 4};                      // (H, w, h) in θ
+    const Vec3d z(double(state_.H), double(state_.w), double(state_.h));
+    if (enters_class_prior)
+    {   // (ii), at this update's mode
+        nd_info_.setZero(); nd_eta_.setZero();
+        Eigen::Matrix<float, 6, 6> In = Eigen::Matrix<float, 6, 6>::Zero();
+        Eigen::Matrix<float, 6, 1> bn = Eigen::Matrix<float, 6, 1>::Zero();
+        accumulate_short_height(state_, In, bn, /*fixed_precision*/ true);
+        for (int a = 0; a < 3; ++a)
+        {
+            double gz = double(bn(S[a]));
+            for (int b = 0; b < 3; ++b) { nd_info_(a, b) += double(In(S[a], S[b])); gz += double(In(S[a], S[b])) * z(b); }
+            nd_eta_(a) += gz;
+        }
+    }
+    // (i) + the posterior
+    const Eigen::Matrix<float, 6, 1> p0 = prior_cov_diag();
+    Mat3d Sig;
+    for (int a = 0; a < 3; ++a) for (int b = 0; b < 3; ++b) Sig(a, b) = Sigma_(S[a], S[b]);
+    const Eigen::LDLT<Mat3d> ls(0.5 * (Sig + Sig.transpose()));
+    if (ls.info() != Eigen::Success or not (ls.vectorD().minCoeff() > 0.0)) return;   // a non-PD marginal: no statement this update
+    const Mat3d Lpost = ls.solve(Mat3d::Identity());
+    Mat3d L0 = Mat3d::Zero();
+    for (int a = 0; a < 3; ++a) L0(a, a) = p0(S[a]) > 0.0f ? 1.0 / double(p0(S[a])) : 0.0;
+    const auto mu0 = model().class_prior_mean(CountableBeliefState::from_vec(before), frame);   // (H, w, h): the class's, seed-free
+    Mat3d D = Lpost - L0 - nd_info_;
+    const Vec3d eta = Lpost * z - L0 * Vec3d(mu0(2), mu0(3), mu0(4)) - nd_eta_;
+    D = 0.5 * (D + D.transpose());
+    if (not (D.allFinite() and eta.allFinite())) return;
+    size_lik_.canonical = true;
+    size_lik_.info = D.cast<float>();
+    size_lik_.eta  = eta.cast<float>();
+    {   // the mean, a READING for the summary's other consumers (height_evidence, the fitter's log): D⁺η on the PSD part, the
+        // posterior's value along a direction the data do not inform
+        const Eigen::SelfAdjointEigenSolver<Mat3d> es(D);
+        Vec3d inv = Vec3d::Zero();
+        for (int k = 0; k < 3; ++k) if (es.eigenvalues()(k) > 0.0) inv(k) = 1.0 / es.eigenvalues()(k);
+        const Vec3d m = es.eigenvectors() * inv.asDiagonal() * es.eigenvectors().transpose() * eta;
+        const Mat3d Pin = es.eigenvectors() * Vec3d((inv.array() > 0.0).cast<double>()).asDiagonal() * es.eigenvectors().transpose();
+        size_lik_.mean = (Pin * m + (Mat3d::Identity() - Pin) * z).cast<float>();
+    }
+}
+
 // Forget exactly as the belief does: info <- (info^-1 + Q)^-1 with Q = q_scale*diag(Q_s), in the inverse-free form
 // (I + info*Q)^-1 * info. A null direction stays null (a pseudo-inverse round trip would turn "no information" into 1/q),
 // and Q = 0 leaves the information untouched (no 1/Q anywhere). Double inside; float stored.
 void CountableBelief::predict_size_likelihood(float q_scale)
 {
-    if (size_lik_.info.norm() == 0.0f or not (q_scale > 0.0f)) return;
+    if (not (q_scale > 0.0f)) return;
+    if (size_lik_.info.norm() == 0.0f or size_lik_.canonical) return;   // the persistent summary is recomputed from the posterior
     const Eigen::Matrix<float, 6, 1> q = process_noise_diag();
     Eigen::Matrix3d Q = Eigen::Matrix3d::Zero();
     for (int a = 0; a < 3; ++a) Q(a, a) = double(q_scale) * double(q(2 + a));
     const Eigen::Matrix3d info = size_lik_.info.cast<double>();
-    const Eigen::Matrix3d out  = (Eigen::Matrix3d::Identity() + info * Q).inverse() * info;
+    const Eigen::Matrix3d F    = (Eigen::Matrix3d::Identity() + info * Q).inverse();
+    const Eigen::Matrix3d out  = F * info;
     size_lik_.info = (0.5 * (out + out.transpose())).cast<float>();
 }
 
@@ -2095,7 +2194,7 @@ float CountableBelief::countable_plausibility(const CountableBeliefState& s, flo
     const float size_ok  = std::exp(-(dw * dw + dh * dh) / (2.0f * ss * ss));   // footprint near 0.60×0.60
 
     const float hsoft    = std::max(1e-4f, p.plaus_height_soft);
-    const float height_ok = 1.0f / (1.0f + std::exp(-(s.H - p.plaus_height_min) / hsoft));  // logistic: tall→1
+    const float height_ok = 1.0f / (1.0f + std::exp(-(p.own_height(s.H) - p.plaus_height_min) / hsoft));  // logistic: tall→1 (OF1: own height)
 
     // The fit_ok term (absolute mean_energy vs a guessed FeRef) was DROPPED — FE varies strongly with view /
     // point-count, so an absolute reference is unreliable and was REJECTING REAL BEDS. The SHAPE factors are
@@ -2120,12 +2219,122 @@ float CountableBelief::candidate_plausibility(const std::vector<Eigen::Vector3f>
 {
     if (pts.size() < 12) return p.class_p_label_true;
     using namespace rc::countable;
-    // The cloud's measure of H: floor-anchored, its z-extent (its base is the floor); hanging, its robust top (its extent is
-    // the class's fixed canopy, not H).
+    // The cloud's measure of H: floor-anchored, its z-extent (its base is the floor); resting (OF1), its z-extent too (the
+    // body's own height above its support, which is what the class height prior states); hanging, its robust top (its extent
+    // is the class's fixed canopy, not H).
     const float z_meas = p.span().hangs() ? robust_z_top(pts) : robust_z_extent(pts);
     return class_probability(logit(p.class_p_label_true) +
-                             birth_height_log_evidence(z_meas, p.class_shape_prior(), p.birth_height_noise_m,
+                             birth_height_log_evidence(z_meas, p.own_shape_prior(), p.birth_height_noise_m,
                                                        p.birth_height_outlier_frac, p.class_alt_std_m));
+}
+
+// OF1 Task 7: a resting class's birth plausibility marginalised over the support candidates (see the header). The weights are the
+// caller's readout r (by candidate key); the cloud's robust top is scored against each surface's top plus the own height.
+float CountableBelief::candidate_plausibility(const std::vector<Eigen::Vector3f>& pts, const CountableBeliefParams& p,
+                                              std::span<const rc::countable::support::Candidate> cands,
+                                              const rc::countable::support::State& r)
+{
+    if (not p.span().rests_on() or cands.empty()) return candidate_plausibility(pts, p);
+    if (pts.size() < 12) return p.class_p_label_true;
+    using namespace rc::countable;
+    std::vector<SupportTop> sup;
+    sup.reserve(cands.size());
+    for (const auto& k : cands)
+    {
+        const auto it = std::ranges::find(r.r, support::key_of(k), &std::pair<std::uint64_t, float>::first);
+        if (it != r.r.end()) sup.push_back({double(it->second), double(k.top_mean), double(k.top_var)});
+    }
+    return class_probability(logit(p.class_p_label_true) +
+                             birth_top_log_evidence(robust_z_top(pts), p.own_shape_prior(), p.birth_height_noise_m,
+                                                    p.birth_height_outlier_frac, p.class_alt_std_m, sup));
+}
+
+// OF1 Task 7: the bottom face's variance (see the header).
+void CountableBelief::add_bottom_face_variance(CountableFrame& f) const
+{
+    const float v = params_.bottom_face_var();
+    if (not (v > 0.0f) or f.points.empty()) return;
+    const float sig2 = sigma2();
+    const float e = params_.fd_eps;
+    const auto T = parts_table();
+    auto up = params_.span(), dn = up;
+    up.base_m += e; dn.base_m -= e;
+    const CountableBeliefState& s = state_;
+    const std::size_t n_given = f.R.size();
+    f.R.resize(f.points.size());
+    for (std::size_t i = 0; i < f.points.size(); ++i)
+    {
+        const float R = (i < n_given and f.R[i] > 0.0f) ? f.R[i] : sig2;   // the engine's reading of a missing / non-positive R
+        const Eigen::Vector3f& p = f.points[i];
+        const float g = (rc::ai::parts::sdf(p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, T, up)
+                         - rc::ai::parts::sdf(p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, T, dn)) / (2.0f * e);
+        f.R[i] = R + g * g * v;
+    }
+}
+
+// OF1 per-support engines: the base's quadratic for the evidence (see BaseQuad and the header).
+void CountableBelief::score_base(const CountableFrame& frame, const CountableFrame& inflated)
+{
+    const auto [sv, tv, cw] = with_engine([](const auto& e)
+    { return std::tuple<Eigen::Matrix<float, 6, 1>, Eigen::Matrix<float, 6, 1>, float>(e.last_evidence_camera_state(), e.last_evidence_state(),
+                                                                                   e.last_evidence_camera_weight()); });
+    const CountableBeliefState s = CountableBeliefState::from_vec(sv);
+    const CountableEngineModel m = model();
+    const float sig2 = sigma2();
+    const float e = params_.fd_eps;
+    const auto T = parts_table();
+    // The camera's persistent error displaces the WHOLE solid it sees, bottom face included: the camera sees the base at β + b_H,
+    // b_H = the camera latent's vertical component at x̂ (camera state − θ̂, on H). The points are scored against that base; the
+    // quadratic is kept in the TRUE base β (its derivatives in β and in β + b_H are the same), linearised at the staged base.
+    const float b_true = params_.support_base_m;
+    const float b0 = b_true + (sv(2) - tv(2));
+    double E_inf = 0.0;   // what the engine's J charged: the inflated R, at the staged base
+    for (std::size_t i = 0; i < inflated.points.size(); ++i) E_inf += m.point_energy(inflated.points[i], s, inflated.R[i]);
+    params_.support_base_m = b0;
+    auto up = params_.span(), dn = up;
+    up.base_m += e; dn.base_m -= e;
+    const auto sensor_R = [&](std::size_t i) { return (i < frame.R.size() and frame.R[i] > 0.0f) ? frame.R[i] : sig2; };
+    double E0 = 0.0, c = 0.0;
+    for (std::size_t i = 0; i < inflated.points.size(); ++i)
+    {
+        const Eigen::Vector3f& p = inflated.points[i];
+        const float R0 = sensor_R(i);
+        E0 += m.point_energy(p, s, R0);
+        const double g = double(rc::ai::parts::sdf(p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, T, up)
+                                - rc::ai::parts::sdf(p, s.cx, s.cy, s.H, s.w, s.h, s.yaw, T, dn)) / (2.0 * double(e));
+        c += double(responsibilities(p, s, R0)[0]) * g * g / double(R0);
+    }
+    // ∂E/∂β by a central difference of the same energy on the base (the SDF reads params_.span())
+    const auto energy_at = [&](float b)
+    {
+        params_.support_base_m = b;
+        double E = 0.0;
+        for (std::size_t i = 0; i < inflated.points.size(); ++i) E += m.point_energy(inflated.points[i], s, sensor_R(i));
+        return E;
+    };
+    const double g = (energy_at(b0 + e) - energy_at(b0 - e)) / (2.0 * double(e));
+    params_.support_base_m = b_true;
+    const double w = double(cw), b = double(b_true);
+    last_point_energy_ = w * E_inf;
+    last_base_quad_ = {w * c, w * (g - c * b), w * (E0 - g * b + 0.5 * c * b * b)};
+}
+
+// OF1 Task 7: H's data-only evidence (see the header): the H-marginal of the likelihood-only (H, w, h) summary.
+std::optional<std::pair<float, float>> CountableBelief::height_evidence() const
+{
+    const Eigen::Matrix3d I = size_lik_.info.cast<double>();
+    const Eigen::Matrix2d Ixx = I.bottomRightCorner<2, 2>();
+    const Eigen::Vector2d IxH = I.block<2, 1>(1, 0);
+    // pseudo-inverse of the (w, h) block on its positive eigenvalues: an extent the data never spanned carries no information and is
+    // not regularised (numerical rank cut at 1e-6 · max, the summary's own, update_size_likelihood)
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> es(0.5 * (Ixx + Ixx.transpose()));
+    const double top = es.eigenvalues().cwiseAbs().maxCoeff();
+    Eigen::Vector2d inv = Eigen::Vector2d::Zero();
+    for (int k = 0; k < 2; ++k) if (es.eigenvalues()(k) > 1e-6 * top and es.eigenvalues()(k) > 0.0) inv(k) = 1.0 / es.eigenvalues()(k);
+    const Eigen::Matrix2d Ixx_pinv = es.eigenvectors() * inv.asDiagonal() * es.eigenvectors().transpose();
+    const double lam = I(0, 0) - IxH.dot(Ixx_pinv * IxH);   // H's information with (w, h) marginalised (Schur complement)
+    if (not (lam > 0.0) or not std::isfinite(lam)) return std::nullopt;
+    return std::pair<float, float>{size_lik_.mean(0), float(1.0 / lam)};
 }
 
 // ─── Verification ────────────────────────────────────────────────────────────────────────────────

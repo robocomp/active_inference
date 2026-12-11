@@ -479,7 +479,7 @@ void RoomSceneGraph::dsr_update_pose(const rc::RoomConcept::UpdateResult& res, c
     const bool newest_correction = t_c > last_correction_ts_;
     last_correction_ts_ = std::max(last_correction_ts_, t_c);
     const std::vector<RtTail>* rewrite = newest_correction ? tail : nullptr;
-    last_pose_write_.written = write_robot_room_rt(res.robot_pose, res.covariance, t_c, 0, rewrite);
+    last_pose_write_.written = write_robot_room_rt(res.robot_pose, res.covariance, t_c, 0, rewrite, &last_room_pose_);
     last_pose_write_.rewrote = last_pose_write_.written and rewrite != nullptr;
 }
 
@@ -500,7 +500,8 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
                                          const Eigen::Matrix3f& covariance_int,
                                          std::uint64_t timestamp_ms,
                                          std::uint64_t child_override,
-                                         const std::vector<RtTail>* tail_int)
+                                         const std::vector<RtTail>* tail_int,
+                                         RoomFramePose* written_pose)
 {
     if (!G_ || !rt_api_) return false;
     // `robot_pose_int`/`covariance_int` are in the estimator's INTERNAL frame for child_override == 0, and
@@ -557,7 +558,7 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
         A.topLeftCorner<2, 2>() = T_proto_room.linear();
         if (tail_int != nullptr) tail_mapped = map_tail(*tail_int, T_proto_room, A);
         return write_robot_room_rt(T_proto_room * robot_pose, A * covariance * A.transpose(), timestamp_ms,
-                                   proto_room_id_, tail_int != nullptr ? &tail_mapped : nullptr);
+                                   proto_room_id_, tail_int != nullptr ? &tail_mapped : nullptr, written_pose);
     }
 
     // ── THE START-UP PROTO'S FRAME IS FROZEN AT THE ROBOT'S INITIAL POSE ─────────────────────────────
@@ -652,6 +653,11 @@ bool RoomSceneGraph::write_robot_room_rt(const Eigen::Affine2f& robot_pose_int,
             forget_room("destination node missing");
         return false;
     }
+
+    // What is being written, as the room's own frame sees it: the name of the node the edge hangs from and the pose
+    // in that node's frame (robot_pose is room <- robot here, after every map above).
+    if (written_pose != nullptr)
+        *written_pose = rc::make_room_frame_pose(G_->get_node(child_id)->name(), robot_pose);
 
     // ── ONE RING BLOCK PER POSE ──────────────────────────────────────────────────────────────────
     // Everything below that depends on the pose — the robot->room inversion, the covariance Jacobian, the

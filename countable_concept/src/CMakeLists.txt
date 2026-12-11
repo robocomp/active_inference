@@ -34,6 +34,7 @@ LIST(APPEND SOURCES
   ../src/countable_scene_graph.cpp
   ../src/countable_existence.cpp
   ../src/countable_fitter.cpp
+  ../src/countable_support_stager.cpp
   ../src/countable_projection.cpp
   ../src/countable_mask_membership.cpp
   ../../common/rgb_ingestor/rgb_ingestor.cpp

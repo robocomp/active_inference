@@ -181,6 +181,7 @@ std::optional<Eigen::Matrix4d> CountableProjection::room_T_zed_matrix(std::uint6
 // and logs never see garbage.
 void CountableProjection::compute_projected_roi(CountableInstance& inst)
 {
+    const auto span = inst.ai2_belief.params().span();   // the INSTANCE's z-band (floor / hanging / resting)
     inst.roi_valid = false;
     if (not inner_eigen_)
         return;
@@ -208,7 +209,7 @@ void CountableProjection::compute_projected_roi(CountableInstance& inst)
     int in_front = 0;
     for (const int ix : {-1, 1})
         for (const int iy : {-1, 1})
-            for (const float z : {span_.z0(s.countable_height), s.countable_height})
+            for (const float z : {span.z0(s.countable_height), s.countable_height})
             {
                 const float lx = static_cast<float>(ix) * hw, ly = static_cast<float>(iy) * hh;
                 const Eigen::Vector4d Pr(s.cx + c * lx - sn * ly, s.cy + sn * lx + c * ly, z, 1.0);
@@ -258,6 +259,7 @@ void CountableProjection::compute_projected_roi(CountableInstance& inst)
 // "gone" signal that fires even when NO YOLO mask does this frame).
 SilhouetteExistence CountableProjection::compute_silhouette_existence(const CountableInstance& inst)
 {
+    const auto span = inst.ai2_belief.params().span();   // the INSTANCE's z-band (floor / hanging / resting)
     SilhouetteExistence out;
     if (not inner_eigen_)
         return out;
@@ -396,7 +398,7 @@ SilhouetteExistence CountableProjection::compute_silhouette_existence(const Coun
     constexpr int NU = 16, NV = 20;   // across the face × up the height
     // Sample the side face whose outward normal is ±local-x (normal_along_x) or ±local-y, at sign `sgn`: the
     // face sits at that half-extent, the free lateral coordinate spans the OTHER half-extent, and the vertical
-    // spans the full box height [z0, H] (z0 = 0 floor-anchored, H − e hanging).
+    // spans the full box height [z0, H] (z0 = 0 floor-anchored, H − e hanging, b resting on a support at b).
     const auto sample_face = [&](bool normal_along_x, float sgn)
     {
         const float half_lat = normal_along_x ? hd : hw;
@@ -406,7 +408,7 @@ SilhouetteExistence CountableProjection::compute_silhouette_existence(const Coun
             const float lx = normal_along_x ? sgn * hw : t;
             const float ly = normal_along_x ? t        : sgn * hd;
             for (int iv = 0; iv < NV; ++iv)
-                classify(lx, ly, span_.z0(s.H) + span_.height(s.H) * (iv + 0.5f) / NV);
+                classify(lx, ly, span.z0(s.H) + span.height(s.H) * (iv + 0.5f) / NV);
         }
     };
     if (cam_lx >  hw) sample_face(true,  +1.0f);
@@ -420,10 +422,11 @@ SilhouetteExistence CountableProjection::compute_silhouette_existence(const Coun
                 classify((-1.0f + 2.0f * (iu + 0.5f) / NU) * hw, (-1.0f + 2.0f * (iv + 0.5f) / NV) * hd, s.H);
     // BOTTOM face only when the camera is genuinely below it: a HANGING body (a hood above the ZED) shows its underside. A
     // floor-anchored one's underside is the floor (z0 = 0), never above the camera, so this adds nothing there.
-    if (span_.hangs() and cam_lz < span_.z0(s.H))
+    // A resting one's underside is in CONTACT with its support (OF1): it is never visible either.
+    if (span.hangs() and cam_lz < span.z0(s.H))
         for (int iu = 0; iu < NU; ++iu)
             for (int iv = 0; iv < NV; ++iv)
-                classify((-1.0f + 2.0f * (iu + 0.5f) / NU) * hw, (-1.0f + 2.0f * (iv + 0.5f) / NV) * hd, span_.z0(s.H));
+                classify((-1.0f + 2.0f * (iu + 0.5f) / NU) * hw, (-1.0f + 2.0f * (iv + 0.5f) / NV) * hd, span.z0(s.H));
     // No face qualified ⇒ the camera is inside the footprint (degenerate) ⇒ n_total==0 ⇒ the caller HOLDs.
     if (out.n_detectable > 0)
         out.mean_range_m = static_cast<float>(range_sum / out.n_detectable);
@@ -439,6 +442,7 @@ rc::edges::ContourSet CountableProjection::compute_contour_set(const CountableIn
                                                                   std::uint64_t stamp_ms,
                                                                   int frame_cols, int frame_rows)
 {
+    const auto span = inst.ai2_belief.params().span();   // the INSTANCE's z-band (floor / hanging / resting)
     rc::edges::ContourSet out;
     if (not inner_eigen_)
         return out;
@@ -481,7 +485,7 @@ rc::edges::ContourSet CountableProjection::compute_contour_set(const CountableIn
     rc::edges::BoxFootprint box;
     box.cx = s.cx; box.cy = s.cy; box.yaw = s.yaw;
     box.w  = s.w;  box.d  = s.h;                 // ★`h` here is the footprint DEPTH; the HEIGHT is `H`
-    box.z_min = span_.z0(s.H); box.z_max = s.H;        // ai2_belief state names the top H; the base is the span's
+    box.z_min = span.z0(s.H); box.z_max = s.H;        // ai2_belief state names the top H; the base is the span's
     return rc::edges::project_box_face(box, cam_pos_room, project);
 }
 
@@ -534,8 +538,8 @@ float CountableProjection::focal_px(int frame_cols, int frame_rows) const
 // Project the FITTED box's 4 vertical side faces into the live ZED RGB, warp each visible face to an upright
 // patch, score its door-ness, and return the winning face's outward-normal bearing + a confidence margin. See
 // the header. All geometry mirrors compute_projected_roi / compute_silhouette_existence (near-clip + CameraAPI).
-std::optional<FrontCue> CountableProjection::detect_front(const CountableState& s, const cv::Mat& rgb,
-                                                             std::uint64_t stamp_ms)
+std::optional<FrontCue> CountableProjection::detect_front(const CountableState& s, const rc::countable::VerticalSpan& span,
+                                                             const cv::Mat& rgb, std::uint64_t stamp_ms)
 {
     if (rgb.empty() or not inner_eigen_)
         return std::nullopt;
@@ -557,7 +561,7 @@ std::optional<FrontCue> CountableProjection::detect_front(const CountableState& 
     const float sy = static_cast<float>(rgb.rows) / H;
 
     const float c = std::cos(s.yaw), sn = std::sin(s.yaw);
-    const float hw = 0.5f * s.w, hd = 0.5f * s.h, boxH = s.countable_height, boxZ0 = span_.z0(s.countable_height);
+    const float hw = 0.5f * s.w, hd = 0.5f * s.h, boxH = s.countable_height, boxZ0 = span.z0(s.countable_height);
 
     // Local→room for a footprint point (lx,ly) at height lz.
     const auto to_room = [&](float lx, float ly, float lz) -> Eigen::Vector3d
@@ -591,7 +595,7 @@ std::optional<FrontCue> CountableProjection::detect_front(const CountableState& 
     {
         // Camera-facing: the outward normal must point toward the camera ⇒ nr·(cam − face_centre) > 0.
         const Eigen::Vector3d nr(c * f.nx - sn * f.ny, sn * f.nx + c * f.ny, 0.0);
-        const Eigen::Vector3d fc = to_room(0.5f * (f.ax + f.bx), 0.5f * (f.ay + f.by), span_.zc(boxH));
+        const Eigen::Vector3d fc = to_room(0.5f * (f.ax + f.bx), 0.5f * (f.ay + f.by), span.zc(boxH));
         if (nr.dot(cam_pos_room - fc) <= 0.0)
             continue;                                          // back-facing → not visible
 

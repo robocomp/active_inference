@@ -52,6 +52,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -67,6 +68,7 @@
 
 #include "../robot_footprint/robot_footprint.h"
 #include "residual_risk.h"
+#include "soft_footprint.h"   // CS1: the footprint convolved with its pose Gaussian (shared with the object agents)
 
 namespace rc
 {
@@ -113,6 +115,19 @@ struct ObjectObstacle
     std::vector<Eigen::Vector2f> polygon;                      // footprint at true extent, room frame
     float risk_nats = std::numeric_limits<float>::infinity();  // object_existence_nats(P(exists)); +inf = hard
     std::vector<Eigen::Vector2f> live_hits;                    // live body-band returns inside the footprint (room frame)
+    // ── CS1 (2026-12-10): THE POSITION UNCERTAINTY OF THE FOOTPRINT ───────────────────────────────────────────────────
+    // Room-frame covariance of the footprint's translation (m²), as the producer's belief holds it (the xy block of the RT edge's
+    // rt_covariance, off-diagonal included). Given that the object exists its footprint sits at `polygon + δ`, δ ~ N(0, pos_cov),
+    // so the occupancy of a cell is q_c = P(c inside the footprint) = (footprint ∗ N(0, pos_cov))(c) — a SOFT footprint — and
+    //     P(c blocked by k) = p_k · q_c,        P(body touches k) = p_k · max_{c covered by the body} q_c
+    // (the covered cells all move with ONE rigid shift: a comonotone coupling, a lower bound on the union over cells and exact when
+    // the footprint is much larger than its uncertainty or the body is small beside it). The price is the same −log(1 − ·) of OX1.
+    //   · pos_cov = 0 (the default) ⇒ q is the 0/1 indicator: bit-identical to OX1 before this field existed.
+    //   · there is NO cap and NO gain on sigma: a wide sigma spreads a fixed total mass thinly over more cells (the integral of q is
+    //     the footprint's area whatever sigma is), so it softens the wall instead of thickening it.
+    //   · p = 1 (or no stated p) stays the HARD polygon at its mean: a hard stamp has no probability to spread. Every countable
+    //     publishes p < 1 (its log-odds clamp), so every uncertain countable takes the soft path.
+    Eigen::Matrix2f pos_cov = Eigen::Matrix2f::Zero();
 };
 
 // −log(1 − P(exists)) in nats; +inf for P = 1, for no stated P, and for an unusable one (NaN, outside [0, 1]); 0 for P = 0.
@@ -181,6 +196,11 @@ struct Raster
     // ceil(K/64) planes of w*h words, bit k%64 of plane k/64 set on the cells inside object k's footprint.
     std::vector<float>         obj_nats;
     std::vector<std::uint64_t> obj_mask;
+    // CS1: soft objects WITH a position uncertainty. unc_p[k] = P(k exists); unc_q is cell-major, unc_q[cell*K + k] = q_c, the
+    // probability the cell is inside object k's footprint (see ObjectObstacle::pos_cov), K = unc_p.size().
+    std::vector<float>         unc_p;
+    std::vector<float>         unc_q;
+    std::vector<std::uint64_t> unc_support;   // ceil(K/64) planes of w*h words; bit j%64 of plane j/64 set where unc_q > 0 (kernel culling)
     std::vector<SourceSquare> src_squares;   // hard residual cells (and live object hits) at their true extent
     int  soft_in = 0, hard_in = 0;           // residual cells handed in as soft / hard
     bool room_mask_usable = true;            // false ⇒ the room polygon was discarded (marked ≥ 95 % outside)
@@ -197,6 +217,9 @@ struct RasterView
     std::span<const float>        risk;
     std::span<const float>         obj_nats = {};   // OX1: per soft object −log(1 − p) (Raster::obj_nats)
     std::span<const std::uint64_t> obj_mask = {};   // OX1: its footprint planes (Raster::obj_mask)
+    std::span<const float>         unc_p = {};      // CS1: P(exists) of each pose-uncertain soft object (Raster::unc_p)
+    std::span<const float>         unc_q = {};      // CS1: its soft footprint, cell-major (Raster::unc_q)
+    std::span<const std::uint64_t> unc_support = {};   // CS1: where each is non-zero (Raster::unc_support)
 
     bool in_bounds(int ix, int iy) const { return ix >= 0 and ix < w and iy >= 0 and iy < h; }
     int  idx(int ix, int iy) const { return iy * w + ix; }
@@ -207,7 +230,7 @@ struct RasterView
         return in_bounds(ix, iy);
     }
 };
-inline RasterView view(const Raster& r) { return {r.xmin, r.ymin, r.cell, r.w, r.h, r.occ, r.live_only, r.risk, r.obj_nats, r.obj_mask}; }
+inline RasterView view(const Raster& r) { return {r.xmin, r.ymin, r.cell, r.w, r.h, r.occ, r.live_only, r.risk, r.obj_nats, r.obj_mask, r.unc_p, r.unc_q, r.unc_support}; }
 
 inline Eigen::Vector2f cell_centre(float xmin, float ymin, float cell, int ix, int iy)
 {
@@ -335,9 +358,11 @@ inline Raster rasterise(std::span<const Eigen::Vector2f> room, std::span<const s
     {
         const std::size_t N = static_cast<std::size_t>(W) * H;
         std::size_t k = 0;
+        std::vector<const ObjectObstacle*> unc;   // CS1: objects whose footprint position is uncertain
         for (const auto& o : objects)
         {
             if (not std::isfinite(o.risk_nats) or o.risk_nats <= 0.f or o.polygon.size() < 3) continue;
+            if (has_uncertainty(o.pos_cov)) { unc.push_back(&o); continue; }   // CS1: a soft footprint
             const std::size_t plane = k / 64;
             const std::uint64_t bit = std::uint64_t{1} << (k % 64);
             if (r.obj_mask.size() < (plane + 1) * N) r.obj_mask.resize((plane + 1) * N, 0);
@@ -345,8 +370,38 @@ inline Raster rasterise(std::span<const Eigen::Vector2f> room, std::span<const s
             r.obj_nats.push_back(o.risk_nats);
             ++k;
         }
+        // ── CS1: THE SOFT FOOTPRINT. q_c = E_δ[ 1(c ∈ polygon + δ) ], δ ~ N(0, pos_cov): the footprint convolved with the pose
+        // Gaussian, by Gauss-Hermite quadrature along Σ's principal axes (49 rigid shifts of the polygon, each rasterised by the
+        // very rule every footprint uses, weighted by the quadrature). σ → 0 collapses every shift onto the mean: q is the
+        // indicator, i.e. the hard footprint. Σ's negative eigenvalues (rounding) are projected to 0, not thresholded.
+        if (not unc.empty())
+        {
+            const std::size_t K = unc.size();
+            r.unc_p.resize(K);
+            r.unc_q.assign(N * K, 0.f);
+            r.unc_support.assign(((K + 63) / 64) * N, 0);
+            std::vector<double> acc(N);
+            for (std::size_t j = 0; j < K; ++j)
+            {
+                const ObjectObstacle& o = *unc[j];
+                r.unc_p[j] = static_cast<float>(-std::expm1(-static_cast<double>(o.risk_nats)));
+                std::fill(acc.begin(), acc.end(), 0.0);
+                std::vector<Eigen::Vector2f> shifted(o.polygon.size());
+                for_each_shift(o.pos_cov, [&](const Eigen::Vector2f& d, double wgt)
+                {
+                    for (std::size_t v = 0; v < shifted.size(); ++v) shifted[v] = o.polygon[v] + d;
+                    for_cells_inside(shifted, [&](int ix, int iy) { acc[static_cast<std::size_t>(iy * W + ix)] += wgt; });
+                });
+                for (std::size_t c = 0; c < N; ++c)
+                    if (acc[c] > 0.0)
+                    {
+                        r.unc_q[c * K + j] = static_cast<float>(std::min(1.0, acc[c]));
+                        r.unc_support[(j / 64) * N + c] |= std::uint64_t{1} << (j % 64);
+                    }
+            }
+        }
         // The layer is priced: a consumer that skips "no soft layer" by risk.empty() must see this one.
-        if (not r.obj_nats.empty() and r.risk.empty()) r.risk.assign(N, 0.f);
+        if ((not r.obj_nats.empty() or not r.unc_p.empty()) and r.risk.empty()) r.risk.assign(N, 0.f);
         for (const auto& o : objects)
         {
             if (not std::isfinite(o.risk_nats)) continue;   // a hard object needs no measurement to be hard
@@ -387,17 +442,43 @@ namespace detail
 template <class Visit>
 float object_nats(const RasterView& v, Visit&& visit)
 {
-    if (v.obj_nats.empty()) return 0.f;
     const std::size_t N = static_cast<std::size_t>(v.w) * static_cast<std::size_t>(v.h);
-    const std::size_t planes = (v.obj_nats.size() + 63) / 64;
-    if (v.obj_mask.size() != planes * N) return 0.f;
     float r = 0.f;
-    for (std::size_t p = 0; p < planes; ++p)
-    {
-        std::uint64_t acc = 0;
-        visit([&](std::size_t i) { acc |= v.obj_mask[p * N + i]; });
-        for (; acc != 0; acc &= acc - 1) r += v.obj_nats[p * 64 + static_cast<std::size_t>(std::countr_zero(acc))];
-    }
+    const std::size_t planes = (v.obj_nats.size() + 63) / 64;
+    if (not v.obj_nats.empty() and v.obj_mask.size() == planes * N)
+        for (std::size_t p = 0; p < planes; ++p)
+        {
+            std::uint64_t acc = 0;
+            visit([&](std::size_t i) { acc |= v.obj_mask[p * N + i]; });
+            for (; acc != 0; acc &= acc - 1) r += v.obj_nats[p * 64 + static_cast<std::size_t>(std::countr_zero(acc))];
+        }
+    // CS1: a pose-uncertain object is touched with probability p·max_c q_c over the covered cells (one rigid shift moves them all),
+    // priced −log(1 − p·qmax) once. Blocks of 64 objects keep the running maxima on the stack (this is A*'s inner loop).
+    const std::size_t K = v.unc_p.size();
+    if (K > 0 and v.unc_q.size() == N * K and v.unc_support.size() == ((K + 63) / 64) * N)
+        for (std::size_t b = 0; b * 64 < K; ++b)
+        {
+            std::array<float, 64> qmax;   // (deliberately not zeroed: an entry is written the first time its bit is seen)
+            std::uint64_t touched = 0;
+            visit([&](std::size_t i)
+            {
+                // only the objects whose support holds this cell are read: a body usually touches none of them
+                const std::uint64_t m = v.unc_support[b * N + i];
+                if (m == 0) return;
+                for (std::uint64_t bits = m; bits != 0; bits &= bits - 1)
+                {
+                    const std::size_t j = static_cast<std::size_t>(std::countr_zero(bits));
+                    const float q = v.unc_q[i * K + b * 64 + j];
+                    qmax[j] = ((touched >> j) & 1u) ? std::max(qmax[j], q) : q;
+                }
+                touched |= m;
+            });
+            for (; touched != 0; touched &= touched - 1)
+            {
+                const std::size_t j = static_cast<std::size_t>(std::countr_zero(touched));
+                r -= std::log1p(-v.unc_p[b * 64 + j] * qmax[j]);
+            }
+        }
     return r;
 }
 }  // namespace detail
@@ -406,7 +487,7 @@ float object_nats(const RasterView& v, Visit&& visit)
 // soft object the body touches, once (OX1). 0 with no soft layer.
 inline float body_nats(const RasterView& v, const Offsets& off, int ix, int iy, int h)
 {
-    if ((v.risk.empty() and v.obj_nats.empty()) or off.size() != kHeadings) return 0.f;
+    if ((v.risk.empty() and v.obj_nats.empty() and v.unc_p.empty()) or off.size() != kHeadings) return 0.f;
     const auto& cells = off[static_cast<std::size_t>(h)];
     float r = 0.f;
     if (not v.risk.empty())
@@ -444,7 +525,7 @@ inline float fit_nats_turning(const RasterView& v, const Offsets& off, const Eig
     if (not v.world_to_cell(p, ix, iy)) return kInf;
     for (int h = 0; h < kHeadings; ++h)
         if (not body_free(v, off, ix, iy, h, persistent_only)) return kInf;
-    if (v.risk.empty() and v.obj_nats.empty()) return 0.f;
+    if (v.risk.empty() and v.obj_nats.empty() and v.unc_p.empty()) return 0.f;
     std::unordered_set<int> covered;
     float r = 0.f;
     if (not v.risk.empty())
@@ -506,7 +587,7 @@ public:
         mix(static_cast<std::uint32_t>(cells.risk_nats.size())); for (const float r : cells.risk_nats) mixf(r);
         mix(static_cast<std::uint32_t>(cells.live_hard.size())); for (const auto x : cells.live_hard) mix(x);
         mix(static_cast<std::uint32_t>(objects.size()));
-        for (const auto& o : objects) { mixpoly(o.polygon); mixf(o.risk_nats); mixpoly(o.live_hits); }
+        for (const auto& o : objects) { mixpoly(o.polygon); mixf(o.risk_nats); mixpoly(o.live_hits); for (int i = 0; i < 4; ++i) mixf(o.pos_cov.data()[i]); }
         if (k == key_) return;
         key_ = k;
         raster_ = rasterise(room, passages, obstacles, cells, cell_, body_.circumscribed_radius() + margin_ + cell_, objects);

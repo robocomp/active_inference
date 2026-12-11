@@ -13,7 +13,7 @@ name = "chair"
 label = "chair"                    # the ADE20K/YOLO label this agent claims
 
 [model.geometry]
-support   = "floor_anchored"       # floor_anchored | leg_supported | hangs | counter_top | resolved
+support   = "floor_anchored"       # floor_anchored | leg_supported | hangs | rests_on | resolved  (counter_top retired, OF1)
 z_top_m   = 1.25                   # seat_h + back_h = 0.595 + 0.655 ([prior.template])
 extent_m  = 1.25
 from      = "nominal"
@@ -250,6 +250,11 @@ kind = "none"
 std_deg = 0.0                       # 0 = no room-axis prior (Model.RoomAxisStdDeg = 0): the class declares that it has none
 why  = "dining chairs stand turned round their tables, not square to the room; the legacy chair had no alignment prior"
 source = "uncited convention (WD3 flag): no source read; the chair declares NO room-axis prior rather than invent a spread. Since WD3 (the wall-parallel term retired) a chair's yaw relative to the room is its data's, plus the four-face wall mode prior on which face is toward a wall. A spread, if the owner wants one, needs a source."
+
+[prior.cardinality]
+# How many of the class a room holds (VO1): zero-truncated Poisson(rate); replaces the SingletonInhibition weight.
+rate = 4.0
+source = "uncited convention: a dining or living room holds several chairs (about 4; P(N=k) proportional to 4^k/k!, so a 5th is mildly less likely than a 4th, not forbidden). Not measured; not from the Webots world."
 
 [prior.permanence]
 # The volatility's hyperprior (countable persistent path): Q is inferred around q0 = rate * dt * scale^2 (spike-and-slab).

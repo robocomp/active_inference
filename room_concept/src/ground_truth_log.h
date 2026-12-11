@@ -14,11 +14,15 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cmath>
 #include <fstream>
+#include <memory>
+#include <string>
 
 #include "update_result.h"
+#include "room_frame_pose.h"
 
-namespace DSR { class DSRGraph; }
+namespace DSR { class DSRGraph; class RT_API; }
 
 namespace rc
 {
@@ -29,6 +33,7 @@ namespace rc
         GroundTruthLog(std::shared_ptr<DSR::DSRGraph> graph, RoomConcept& room,
                        const std::atomic<bool>& shutting_down)
             : G(std::move(graph)), room_concept_(room), shutting_down_(shutting_down) {}
+        ~GroundTruthLog();
 
         /// One row per accepted CORRECTED publish. Wired to PosePublisher's hook — this is a
         /// diagnostic ABOUT a published pose, not part of publishing one.
@@ -41,9 +46,13 @@ namespace rc
         /// The room frame is the layout recentred on its bbox (RecenterRoomPolygon): room = world - offset.
         /// The supervisor pose is WORLD, so gt_x/gt_y are written minus this offset (the raw values go to
         /// gt_x_world/gt_y_world). Set once from initialize_room_model_from_svg(); zero = frames coincide.
+        /// The robot's pose in the CURRENT room's own frame, as just published (RoomSceneGraph::last_room_pose()).
+        /// Called by the hook right before log_ground_truth, on the same thread; no graph read.
+        void note_room_pose(const RoomFramePose& p) { room_pose_ = p; }
         void set_world_offset(const Eigen::Vector2f& off) { off_x_.store(off.x()); off_y_.store(off.y()); }
 
     private:
+        RoomFramePose room_pose_;   ///< what the publisher just wrote; see note_room_pose()
         void gt_convention_report(float est_th, float gt_th);
         /// The world->room offset is right only if the scenario's SVG is drawn in Webots world
         /// coordinates (verified for apartamento only). Accumulates est - gt_room and, at 200/2000/20000

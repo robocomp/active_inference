@@ -32,7 +32,7 @@ label      = "hood"        # ADE20K-150; already in the retina's accepted_labels
 #     would have accumulated immortal hoods while every display looked healthy.
 # Declaring it makes a clone's wrong inheritance a WRONG STATEMENT rather than a missing one.
 [model.geometry]
-support   = "hangs"        # floor_anchored | leg_supported | hangs | counter_top
+support   = "hangs"        # floor_anchored | leg_supported | hangs | rests_on | resolved  (counter_top retired, OF1)
 z_top_m   = 2.05           # top of the hood body above the floor
 extent_m  = 0.50           # vertical extent of the body ⇒ span = [z_top − extent, z_top] = [1.55, 2.05]
 from      = "nominal"      # measured | fitted | nominal | inherited
@@ -103,6 +103,11 @@ fold = 4
 std_deg = 3.0
 why  = "a hood is mounted square to its wall, i.e. to the room's axes; 4-fold, so it never decides front/back"
 source = "uncited convention (WD3 flag): furniture stands square to the room within a few degrees; 3 deg is the owner's 2026-11-14 furniture prior, not measured and no source read. Not from the Webots world. Since WD3 this is the ONLY yaw prior relative to the room (the wall-parallel term is retired)."
+
+[prior.cardinality]
+# How many of the class a room holds (VO1): zero-truncated Poisson(rate); replaces the SingletonInhibition weight.
+rate = 0.05
+source = "uncited convention: a kitchen has one range hood over its hob; a second is rare, so the zero-truncated Poisson rate is small (P(2 | at least 1) = rate/2 about 2.5 percent). Not measured; not from the Webots world."
 
 [prior.permanence]
 # The volatility's hyperprior (countable persistent path, F1 round 6; K1).

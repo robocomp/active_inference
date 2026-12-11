@@ -5,6 +5,7 @@
 #include "status_reporter.h"
 
 #include <dsr/api/dsr_api.h>
+#include <dsr/api/dsr_rt_api.h>
 #include <dsr/core/types/type_checking/dsr_attr_name.h>
 
 #include <QDebug>
@@ -16,9 +17,12 @@
 #include <filesystem>
 #include <locale>
 #include <limits>
+#include <optional>
 
 namespace rc
 {
+GroundTruthLog::~GroundTruthLog() = default;
+
 void GroundTruthLog::gt_convention_report(float est_th, float gt_th_raw)
 {
     const double d = est_th - gt_th_raw, u = est_th + gt_th_raw;
@@ -118,7 +122,8 @@ void GroundTruthLog::log_ground_truth(const rc::RoomConcept::UpdateResult &res)
                        "calib_sig_kv,calib_sig_kw,calib_sig_yaw,calib_pos_var,"
                        "calib_b_omega,calib_informed,calib_cond,"
                        "imu_dvx,imu_dvy,wheel_dvx,wheel_dvy,imu_dpx,imu_dpy,imu_lin_segs,"
-                       "gt_x_world,gt_y_world\n";
+                       "gt_x_world,gt_y_world,"
+                       "room_name,room_est_x,room_est_y,room_est_yaw\n";
         }
         else
             qWarning() << "[gt] cannot open tmp/sdf_localizer/gt_error.csv";
@@ -176,11 +181,12 @@ void GroundTruthLog::log_ground_truth(const rc::RoomConcept::UpdateResult &res)
             << ',' << res.imu_dvx << ',' << res.imu_dvy
             << ',' << res.wheel_dvx << ',' << res.wheel_dvy
             << ',' << res.imu_dpx << ',' << res.imu_dpy << ',' << res.imu_lin_segs
-            << ',' << gx.value() << ',' << gy.value()
-            << '\n';
+            << ',' << gx.value() << ',' << gy.value();
+    // Appended LAST so every older column keeps its position: the robot's pose in the CURRENT room's own frame, as
+    // published (not read back from the graph: that edge runs robot -> room). Empty name / nan when nothing was written.
+    write_room_pose_columns(gt_csv_, room_pose_);
     gt_csv_.flush();
 }
-
 
 void GroundTruthLog::log_heading(const rc::RoomConcept::UpdateResult &res)
 {

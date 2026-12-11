@@ -47,7 +47,7 @@ why  = "BROAD and mean-less: only breaks the empty-cloud degeneracy. Tables vary
 # none of those were present — support parsed as `unknown`, valid came back FALSE, and the declarative
 # geometry was inert while the file read as complete. A block that exists with the wrong keys is worse than
 # an absent one: the absence is visible.
-support   = "floor_anchored"       # floor_anchored | leg_supported | hangs | counter_top | resolved
+support   = "floor_anchored"       # floor_anchored | leg_supported | hangs | rests_on | resolved  (counter_top retired, OF1)
 z_top_m   = 0.75                   # prior mean of the SURFACE height — the body spans [0, table_height]
 extent_m  = 0.75                   # floor_anchored ⇒ extent == z_top, stated rather than derived so a clone
                                    # that CHANGES the support cannot keep a floor-referenced extent silently
@@ -309,6 +309,11 @@ kind = "none"
 std_deg = 0.0                       # 0 = no room-axis prior (Model.RoomAxisStdDeg = 0): the class declares that it has none
 why  = "a table is c2v-symmetric and free-standing; the 4-fold room-axis term would be invariant under c2v, so having none is a choice (K2c)"
 source = "uncited convention (WD3 flag): no source read; the table declares NO room-axis prior (K2c's choice, unchanged by WD3)."
+
+[prior.cardinality]
+# How many of the class a room holds (VO1): zero-truncated Poisson(rate); replaces the SingletonInhibition weight.
+rate = 1.0
+source = "uncited convention: a room has a main table, and sometimes a side or coffee table (rate 1.0). Not measured; not from the Webots world."
 
 [prior.permanence]
 # The volatility's hyperprior (countable persistent path): Q is inferred around q0 = rate * dt * scale^2 (spike-and-slab).

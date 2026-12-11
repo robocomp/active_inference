@@ -31,6 +31,7 @@
 
 #include "viewpoint_score.h"
 #include "identified_obstacle.h"   // IdentifiedObstacle + identified_obstacle(): the pure footprint arithmetic
+#include "../rt_covariance/rt_covariance_block.h"   // CS1: rc::rtcov::position_cov_xy — the footprint's position covariance
 #include "../room_resolve/room_resolve.h"   // rc::room::current_room_frame — the room is room_1/room_2/…, never the literal "room"
 #include "../interaction_anchor/interaction_anchor.h"   // rc::interaction::is_anchor — a robot-relative copy is not an obstacle
 
@@ -71,13 +72,21 @@ struct NodeCounts { std::size_t objects = 0, boxes = 0; };
 inline std::vector<IdentifiedObstacle> collect_graph_obstacles_identified(DSR::DSRGraph& G,
                                                                           DSR::InnerEigenAPI* inner_eigen,
                                                                           std::uint64_t self_id,
-                                                                          NodeCounts* counts = nullptr)
+                                                                          NodeCounts* counts = nullptr,
+                                                                          bool with_existence = false)
 {
     std::vector<IdentifiedObstacle> obs;
     if (inner_eigen == nullptr)
         return obs;
     // Resolved ONCE: the room cannot change mid-loop, and current_room_frame walks the graph.
     const std::string room_frame = rc::room::current_room_frame(G);
+    // CS1 (opt-in, like with_height: lands inert). The producer's belief rides on the footprint: p_exists from obj_exist_prob and the
+    // footprint's room-frame position covariance from the RT edge's rt_covariance, so a planner prices a phantom as a phantom and an
+    // uncertain object as a smear — the same two facts the controller's tracker reads. A node that states no belief stays the hard
+    // footprint (p_exists = 1), OX1's no-belief rule. The covariance is the room-frame one only when the room IS the node's parent.
+    std::uint64_t room_id = 0;
+    if (with_existence)
+        if (const auto rn = G.get_node(room_frame); rn.has_value()) room_id = rn->id();
     for (const char* type : {"object", "box"})
         for (const auto& n : G.get_nodes_by_type(type))
         {
@@ -99,6 +108,19 @@ inline std::vector<IdentifiedObstacle> collect_graph_obstacles_identified(DSR::D
                 continue;
             const std::optional<float> hm = G.get_attrib_by_name<height_m_att>(n);
             obs.push_back(identified_obstacle(n.name(), n.id(), w.value(), d.value(), hm, tr.value().matrix()));
+            if (with_existence)
+                if (const auto pe = G.get_attrib_by_name<obj_exist_prob_att>(n); pe.has_value() and std::isfinite(pe.value())
+                                                                                  and pe.value() >= 0.0f and pe.value() < 1.0f)
+                {
+                    auto& fp = obs.back().fp;
+                    fp.p_exists = pe.value();
+                    const auto parent = G.get_attrib_by_name<parent_att>(n);
+                    if (room_id != 0 and parent.has_value() and parent.value() == room_id)
+                        if (const auto e = G.get_edge(room_id, n.id(), "RT"); e.has_value())
+                            if (const auto rc_att = G.get_attrib_by_name<rt_covariance_att>(e.value()); rc_att.has_value())
+                                if (const auto c = rc::rtcov::position_cov_xy(rc_att.value().get()); c.has_value())
+                                { fp.cov_xx = (*c)(0, 0); fp.cov_xy = (*c)(0, 1); fp.cov_yy = (*c)(1, 1); }
+                }
         }
     return obs;
 }
@@ -134,9 +156,9 @@ inline std::vector<Obstacle> obstacles_excluding(const std::vector<IdentifiedObs
 }
 
 inline std::vector<Obstacle> collect_graph_obstacles(DSR::DSRGraph& G, DSR::InnerEigenAPI* inner_eigen,
-                                                    std::uint64_t self_id, bool with_height = false)
+                                                    std::uint64_t self_id, bool with_height = false, bool with_existence = false)
 {
-    return obstacles_excluding(collect_graph_obstacles_identified(G, inner_eigen, 0), self_id, with_height);
+    return obstacles_excluding(collect_graph_obstacles_identified(G, inner_eigen, 0, nullptr, with_existence), self_id, with_height);
 }
 
 // ─── the camera model, read from the graph ────────────────────────────────────────────────────────────────

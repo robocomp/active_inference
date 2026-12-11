@@ -17,6 +17,7 @@
 #include "../../common/agent_presence_coordinator/agent_presence_coordinator.h"
 
 #include "repertory.h"
+#include "entry_merge.h"
 #include "recall_publisher.h"
 #include "pref_publisher.h"
 #include "memory_graph.h"
@@ -67,6 +68,7 @@ private:
         std::string repertory_path = "etc/ltom_repertory.json";
         std::string csv_path = "etc/ltom_repertory.csv";
         std::vector<std::string> classes;
+        std::string manifest_dir = "../common/concept_manifest";
         std::vector<std::string> recall_classes;   // classes whose remembered, absent members are offered as recall nodes
     };
     Params params_;
@@ -74,6 +76,7 @@ private:
     // -- observe / consolidate / persist (Tasks 2-4) --
     bool save_now(const char* why);   ///< false when blocked or the write failed
     std::unique_ptr<ltom::Repertory> repertory_;
+    ltom::ClassFootprints class_footprints_;   // FM1: the classes' footprint priors (manifests) for the duplicate merge
     std::unique_ptr<DSR::InnerEigenAPI> inner_eigen_;   // created ONCE in initialize(), on the main thread (owns the ts==0 cache)
     std::unique_ptr<ltom::RecallPublisher> recall_pub_;
     std::unique_ptr<ltom::PrefPublisher> pref_pub_;

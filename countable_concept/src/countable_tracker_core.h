@@ -29,6 +29,7 @@
 #include <Eigen/Dense>
 
 #include "countable_belief.h"                                   // CountableBelief::candidate_plausibility, CountableBeliefParams
+#include "countable_support_stager.h"                           // OF1 Task 8: a rests_on candidate's base (candidate_base)
 #include "countable_merge_explain.h"                            // rc::merge_keep_key (WF1)
 #include "../../common/instance_tracker/instance_tracker.h"     // rc::InstanceTracker / TrackView / DetectionView
 #include "../../common/instance_tracker/birth_evidence.h"       // rc::birth::evidence
@@ -107,7 +108,51 @@ struct CycleIn
     std::vector<Eigen::Vector2f>     polygon;
     std::vector<rc::exclusion::Claim> claims;
     std::vector<SliceIn>             slices;   // the class's slices only (every other label is skipped first)
+    // OF1 Task 8: a rests_on class's support candidates this cycle (CountableFitter::support_candidates: floor, unmodelled surface,
+    // every `on` node) and A_room (m²). Empty for every other class and in every tape written before the field: the birth then
+    // weighs the cloud on the class's single span, exactly as before.
+    std::vector<rc::countable::support::Candidate> support_cands;
+    double room_area_m2 = 0.0;
 };
+
+// OF1 Task 8: the unclaimed fraction of a RESTING candidate, as the expectation over its support responsibilities r_k: under "rests on
+// k" its body band is [μ_k + band_z0, μ_k + band_z1] (the birth band above that surface), and k's own claim is not a competitor —
+// the object is ON it by hypothesis, so the two volumes meet at k's top and share none. Σ_k r_k · p_unclaimed(claims \ {k}, band_k).
+// `who` names the claim of the hypothesis that weighs most in the deficit (a log only).
+inline float resting_unclaimed(const rc::geom::Footprint& cand, const CycleIn& in, const CoreParams& p,
+                               const rc::countable::support::State& r, const rc::exclusion::Claim** who)
+{
+    namespace sup = rc::countable::support;
+    float out = 0.0f, worst = 0.0f;
+    std::vector<rc::exclusion::Claim> others;
+    for (const auto& k : in.support_cands)
+    {
+        const auto it = std::ranges::find(r.r, sup::key_of(k), &std::pair<std::uint64_t, float>::first);
+        if (it == r.r.end()) continue;
+        others.clear();
+        for (const auto& c : in.claims) if (not (k.kind == sup::Kind::node and c.id == k.id)) others.push_back(c);
+        const rc::exclusion::Claim* w = nullptr;
+        const float u = rc::exclusion::p_unclaimed(cand, others, &w, k.top_mean + p.band_z0, k.top_mean + p.band_z1);
+        out += it->second * u;
+        if (who and it->second * (1.0f - u) > worst)
+        {
+            worst = it->second * (1.0f - u);
+            *who = w ? &*std::ranges::find(in.claims, w->id, &rc::exclusion::Claim::id) : nullptr;   // the caller's own copy
+        }
+    }
+    return out;
+}
+
+// OF1 Task 8: a resting candidate at `xy`: its support responsibilities (prior-only readout, the tracker's detection noise as the
+// position covariance) and their moment-matched base. Only called with a non-empty candidate set.
+inline rc::countable::support::Base resting_base(rc::countable::support::State& r, const CycleIn& in, const CoreParams& p,
+                                                 const Eigen::Vector2f& xy)
+{
+    namespace sup = rc::countable::support;
+    const sup::ClassHeight ch{p.plaus.prior_height_m, p.plaus.prior_height_std * p.plaus.prior_height_std};   // the own height
+    return sup::candidate_base(r, in.support_cands, ch, xy,
+                               Eigen::Matrix2f::Identity() * (p.detection_noise_m * p.detection_noise_m), in.room_area_m2);
+}
 
 inline rc::TrackerParams tracker_params(const CoreParams& p, const rc::capture::SceneTime* scene)
 {
@@ -146,9 +191,16 @@ inline std::vector<rc::DetectionView> build_detections(const CycleIn& in, const 
             const float s = m / (m + std::max(1e-3f, p.birth_fusion_mass_ref));
             dv.birth_evidence = 1.0f + p.birth_fusion_gain * s;
         }
+        // OF1 Task 8: a RESTING class weighs its candidate against each surface it may rest on (the marginalised plausibility) and
+        // its claims test is the expectation over the same responsibilities (below); with no support candidates (every other class)
+        // both are exactly as before.
+        rc::countable::support::State sup_r;
+        if (not in.support_cands.empty()) resting_base(sup_r, in, p, dv.xy);
         if (p.filter_enabled)
         {
-            const float cand_plaus = rc::CountableBelief::candidate_plausibility(sl.points, p.plaus);
+            const float cand_plaus = in.support_cands.empty()
+                ? rc::CountableBelief::candidate_plausibility(sl.points, p.plaus)
+                : rc::CountableBelief::candidate_plausibility(sl.points, p.plaus, in.support_cands, sup_r);
             if (not p.pmb) dv.birth_evidence *= cand_plaus;
             if (p.filter_log and not quiet)
                 std::print("[{}-filter] birth cand slice={} plaus={:.3f} → birth_ev={:.3f}{}\n",
@@ -160,7 +212,9 @@ inline std::vector<rc::DetectionView> build_detections(const CycleIn& in, const 
         {
             const rc::geom::Footprint cand{dv.xy.x(), dv.xy.y(), p.birth_width_m, p.birth_depth_m, 0.0f};
             const rc::exclusion::Claim* who = nullptr;
-            const float unclaimed = rc::exclusion::p_unclaimed(cand, in.claims, &who, p.band_z0, p.band_z1);
+            const float unclaimed = in.support_cands.empty()
+                ? rc::exclusion::p_unclaimed(cand, in.claims, &who, p.band_z0, p.band_z1)
+                : resting_unclaimed(cand, in, p, sup_r, &who);
             dv.birth_evidence *= unclaimed;
             if (unclaimed < 0.99f and not quiet)
                 std::print("[{}-filter] birth cand slice={} CLAIMED by '{}' ({:.0f}%): birth_ev x{:.2f} -> {:.3f}\n",
@@ -277,9 +331,11 @@ struct BirthDecision
 
 // The birth loop's decisions, in order (run_instance_tracker's BIRTH block without its side effects: the agent creates the
 // nodes, logs and counts). `recall` is consumed take-once, as there; `polygon` is the fitter's room outline.
+// OF1 Task 8: `in` carries a rests_on class's support candidates (empty otherwise): the burst's admission is then marginalised over
+// them at the burst's centre, as the per-frame weighting is.
 inline std::vector<BirthDecision> decide_births(rc::BirthFragment& frag, const std::vector<BirthReq>& reqs,
                                                 const std::vector<Eigen::Vector2f>& polygon, bool has_polygon,
-                                                std::vector<rc::RecallCand>& recall, const CoreParams& p)
+                                                std::vector<rc::RecallCand>& recall, const CoreParams& p, const CycleIn* in = nullptr)
 {
     std::vector<BirthDecision> out;
     out.reserve(reqs.size());
@@ -308,7 +364,14 @@ inline std::vector<BirthDecision> decide_births(rc::BirthFragment& frag, const s
         }
         if (dcs.burst and p.filter_enabled and p.admit_plausibility > 0.0f)
         {
-            dcs.burst_plaus = rc::CountableBelief::candidate_plausibility(dcs.burst->pts, p.plaus);
+            if (in != nullptr and not in->support_cands.empty())
+            {
+                rc::countable::support::State r;
+                resting_base(r, *in, p, Eigen::Vector2f(c.x(), c.y()));
+                dcs.burst_plaus = rc::CountableBelief::candidate_plausibility(dcs.burst->pts, p.plaus, in->support_cands, r);
+            }
+            else
+                dcs.burst_plaus = rc::CountableBelief::candidate_plausibility(dcs.burst->pts, p.plaus);
             if (dcs.burst_plaus < p.admit_plausibility)
             {
                 dcs.fate = BirthFate::refused;

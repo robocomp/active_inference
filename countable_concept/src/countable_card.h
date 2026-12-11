@@ -22,7 +22,7 @@ inline card::Card make_card(const CountableConfig& cfg)
                   {"ricoh", card::Role::Identity, false}};
     // etc/config.toml AI2PriorFootprintM / AI2PriorHeightM (= manifest prior.footprint / prior.height): floor-anchored [0, H].
     // The body's vertical extent and band: [0, H] floor-anchored; [H − e, H] for a hanging class (the hood), extent e.
-    const rc::countable::VerticalSpan span{cfg.vertical_extent_m};
+    const rc::countable::VerticalSpan span = cfg.birth_span();   // the class card: a prior-sized box at its birth span
     c.geometry = {cfg.ai2_prior_footprint_m, cfg.ai2_prior_depth_m > 0.0f ? cfg.ai2_prior_depth_m : cfg.ai2_prior_footprint_m,
                   span.height(cfg.ai2_prior_height_m), span.z0(cfg.ai2_prior_height_m), cfg.ai2_prior_height_m};
     // Level 1: countable_projection.cpp's walls_block(cam, sample, polygon, kCountableOwnWallSkipM): LINE walls

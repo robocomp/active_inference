@@ -97,6 +97,51 @@ unobservable and protects it. Evaluate under the posterior (or from data) instea
 chair's backrest-normal obliquity, computed from the belief's own yaw, reported `oblq_cos = 0.001` and froze
 a yaw that was ~45° wrong.
 
+### 2.1 GF1 amendment (2026-12-10, countable_concept): the update has no gates
+
+The admissibility contract above is superseded for `countable_concept` (the bed / nightstand / toilet / chair / refrigerator / hood /
+table classes that run as its manifests). The Fable engine review (`docs/superpowers/reviews/2026-12-10-fable-engine-review.md`,
+§2 items 1-3, 12, §1.8, §4.3) found each of the three gates to be a model term in disguise, and CLAUDE.md forbids the gate:
+
+| was | now |
+| --- | --- |
+| **be-still** (moving AND off-centre ⇒ predict-only; `AI2Still*`, `AI2MovingUpdateCenterRadius`) | no gate. The ego-motion smear is the interaction-matrix variance staged as the fresh latents `u_cam` / `u_L` (`CountableFitter::ego_motion_variances`): a moving frame updates and its σ is inflated by what the motion costs. The gate counted the same smear twice (959 of 1034 bed rows gated). |
+| **truncation** (`AI2TruncGateFrac`; also a zero in `frame_weight`) | no gate. A mask cut by the image border bounds the visible top from below, it does not measure it: `CountableFrame::top_censor` makes the observed-top anchor a censored observation (the pull from above is dropped, the lower bound stays). The point-to-surface likelihood needs nothing (fewer points, not biased ones). Birth no longer zeroes either (the persistent birth already enters a clipped extent as a lower bound, F1.3). |
+| **step guard** (`MaxStepM`, restore if the state moved > 1 m) | the per-frame innovation likelihood (`rc::fe::weigh_frame`, `countable_frame_fe.h`): d² = sᵀ(P̄ − P)⁻¹s, the chi-square of the update's step under P̄ + R, feeds an inlier/outlier mixture (no keys: π_o = clutter/(clutter + P_D) of the class detection table, the outlier spread σ_o = the association gate `Tracker.GateFallbackM`, added on the metre DOFs); the posterior inlier weight tempers the frame (`look_weight`, `lidar_look_weight`) and the update is run again. Only a non-finite state is still restored. The first measured update is not weighed (its move is the class prior correcting the seed). |
+
+The six keys are retired (a config that sets one is refused). **"STABLE"** (`model_stable`) additionally requires information:
+½log|Σ₀| − ½log|P| ≥ `the sign of the information gained` (1 nat) — hood_30 had been "STABLE (F=0.0000)" with zero measured updates.
+
+Which agents this reaches: the countable binary (`countable_concept`, with `bed`, `nightstand`, `toilet`, and the `chair`, `refrigerator`,
+`hood`, `table` classes of their `etc/countable.toml`). NOT reached: the legacy per-agent binaries `chair_concept`, `table_concept`,
+`hood_concept`, `refrigerator_concept`, `cabinet_concept` (their own `*_fitter.cpp`, `etc/config.toml`) still carry the old gates, the
+`MaxStepM` guard and the per-point `free_energy`; so do `door_concept` and `bottle_concept`. Porting them is a separate change.
+
+### 2.2 The published `free_energy` (GF1)
+
+The attribute `free_energy` on every countable node is, from GF1 on, **one object's variational free energy in nats**, extensive over
+objects (the sum over nodes, `fe_total.csv`, is the global monitor). It was the mean per-point camera energy of the last accepted frame
+(held when gated, 0 before the first update), which no code read. Per object and cycle:
+
+* **cycle with a measured update:** `F_fit = data + prior + complexity` of the engine's Laplace step
+  (`rc::ai::engine::FreeEnergy`, `persistent_engine.h`):
+  `data` = the channels' energy at the reached mode (camera points, LiDAR rays, every once-entered anchor / prior factor of the
+  model; the point terms are unit-peak kernels, so nats relative to a perfect surface fit), `prior` = ½(x\* − x̄)ᵀP̄⁻¹(x\* − x̄),
+  `complexity` = ½log|P̄θθ| − ½log|Pθθ| (the information the update absorbed). `data + prior` is the engine's J at the mode.
+  A birth is the first update: its prior term is the class prior's entry and its complexity the gain over Σ₀, so the birth's
+  model-change cost is inside it.
+* **cycle without one:** the information lost since the last measured update, ½log|Pθθ| − ½log|Pθθ,ref| (≥ 0 while the predict
+  only inflates), instead of a held value or 0: an unobserved belief whose σ grows becomes visible. ⚠ before the first measurement
+  there is no reference and the term is 0; such an object shows only through its existence term and a refused "STABLE".
+* **plus the existence evidence** of the last existence step as a Bayes factor against "nothing there":
+  `−log(1 − p + p·e^Δ)` with p = P(exists) before the step's pre-clamp increment Δ (negative when a probable object is seen,
+  positive when it is not). It enters on the NEXT tick's publish (the existence step runs after the fits).
+
+A NaN anywhere (a covariance without a positive pivot) is "no number": the cycle is treated as unmeasured, never as 0. The per-point
+mean (the old value) is kept as the diagnostic `fit_nll_per_point` (`inst.dbg_energy`): it feeds the attention baseline /
+surprise (`fe_baseline`, `fe_surprise`) and the dashboard's FE plot, not the attribute. Attribute name unchanged
+(`room_concept/estimation_scripts/scripts/fe_census.py` keeps working; its values change scale: nats, signed).
+
 ---
 
 ## 3. REMOVE — evidence, never a miss-counter
@@ -128,6 +173,18 @@ to `±L_max` so it stays **finite and recoverable**.
 
 An agent may substitute the tracker's negative-information death (`death_frames`) *only* if it has no
 existence channel at all; this must be recorded as a deviation in §6.
+
+**Amendment EX1 (2026-12-10, countable_concept only; `countable_concept/src/countable_existence_model.h`).** The ±`L_max`
+clamp and the removal debounce are replaced by model terms, the clauses above are kept: (i) **no clamp** — `L` is predicted by
+an existence **hazard** from the class manifest's `[prior.permanence]` (move rate × P(a move leaves the footprint)), which bounds
+it by itself (odds after a predict ≤ p_S/(1 − p_S)), finite and recoverable; (ii) absence is weighted by the **measured**
+P(detect) (the P_D-by-visibility × range table, averaged over the pose belief, line of sight through walls and furniture —
+since LS1 (2026-12-11) a continuous visible share of the silhouette, walls certain, furniture weighted by its existence, so a
+half-hidden object has half the P_D instead of none; `pmb::visible_share`);
+(iii) **no removal boundary and no debounce** — `p` is published and consumers price it; a node is deleted only when the
+published `p` × its in-room mass is 0 (the float has underflowed, or the whole pose belief lies outside the room). The LiDAR
+carve and the contour no longer move existence (class-agnostic / superseded by the table's range axis; EX1_REPORT).
+Other agents keep `rc::exist` and the clauses as written.
 
 ---
 
@@ -243,7 +300,7 @@ Derived by reading each agent, not inferred from includes. `—` = not applicabl
 | door | ✅ birth by comparison (L > 0 on the door model; tracker enforces separation + association) + 2 justified non-tracker creations *(2026-11-07, below)*; *2026-11-15: behind `Existence.OneModel` (default false) the tracker only holds candidates and the birth is decided inside door_concept, every mask shared among four causes (one-model amendment below); live acceptance failed on rate and candidate churn, so the flag stays off (spec 2026-11-14 §13.6)* | ✅ | ✅ one trial per VIEW (view ledger), κ-weighted | ⚠️ costed deletion on the door's own belief, **not** `rc::exist` *(2026-11-07, below)* | ✅ | ✅ shared helper | ✅ restores from ltsm `remembered_door` notes; refuted places in a private phantom file *(2026-11-14, Task 6)* | ✅ *(fixed; + `aff_door_look_*` 2026-10-21, below)* | — not audited (Phase 0: countable only) | — |
 | refrigerator | ✅ resurrects from ltom recall | ✅ | ✅ trunc + confirm_only | ✅ `rc::exist` | ✅ | ✅ *(now shared)* | ✅ | ✅ | ✅ | ✅ birth + existence |
 | hood *(2026-11-13, Phase 0)* | ✅ resurrects from ltom recall | ✅ | ✅ trunc + confirm_only + fixation | ✅ `rc::exist` | ✅ | ✅ shared helper | ✅ | ⚠️ `[Owns]` says `hood_concept 21`, `[Agent].id` is 17 (on main HEAD; an uncommitted fix to 17 sits in the main checkout) | ✅ | ✅ birth (wall-mounted: tolerance = depth/2) + existence |
-| countable_concept *(2026-11-14; classes nightstand 29, bed 30, toilet 31)* | ✅ resurrects from ltom recall | ✅ (`rc::ai::update`; under `Model.LidarMeasuresOnGated` the shared `common/ai_belief/persistent_update.h`) | ✅ trunc + confirm_only for camera points; mask-attributed LiDAR-only updates on gated cycles; persistent shared errors (2026-11-16) | ✅ `rc::exist`; existence = occupancy × class *(2026-11-14)*: the class factor (own L_cls, own debounce, same `RemovalPolicy`) removes only on its own measured shape evidence Λ and holds on an unmeasured cycle; occupancy (sensor debounce, out-of-view HOLD) unchanged | ✅ (fleet-prior envelope, uncalibrated) | ✅ shared helper | ✅ | ✅ `[Owns]` = `<class>_concept <id>` per class | ✅ | ✅ birth (tolerance = ½·max(width, depth)) + existence |
+| countable_concept *(2026-11-14; classes nightstand 29, bed 30, toilet 31)* | ✅ resurrects from ltom recall | ✅ (`rc::ai::update`; under `Model.LidarMeasuresOnGated` the shared `common/ai_belief/persistent_update.h`) | ✅ trunc + confirm_only for camera points; mask-attributed LiDAR-only updates on gated cycles; persistent shared errors (2026-11-16) | ⚠️ *(EX1 2026-12-10)* one model, `countable_existence_model.h`, **not** `rc::exist`'s policy: hazard instead of the clamp, measured P_D, deletion only at p = 0 (§3 amendment); existence = occupancy × class, the class factor sets L_cls but no longer deletes on its own debounce | ✅ (fleet-prior envelope, uncalibrated) | ✅ shared helper | ✅ | ✅ `[Owns]` = `<class>_concept <id>` per class | ✅ | ✅ birth (tolerance = ½·max(width, depth)) + existence |
 | residual | ✅ | ✅ | — field model, no per-frame gate | ✅ `rc::exist` | — | — | ⚠️ unattributable | ✅ | — | — |
 | human | ❌ | ❌ `belief_stabilizer` | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | — | — |
 | language_agent *(2026-10-12)* | — no instances | — no belief | — | — | — | — | — | ✅ | — | — |
@@ -251,6 +308,16 @@ Derived by reading each agent, not inferred from includes. `—` = not applicabl
 | ltsm `recognition` / `recall_late` / `staged` *(2026-10-24)* | — no instances (decides which KNOWN room this is; births nothing) | — no belief | — | ❌ metric evidence only, no occupancy/absence channel | — | — | ❌ no phantom record | ✅ | — | — |
 | retina `place_evidence` *(2026-10-24, PLANNED, not producing)* | — | — | — | — | — | — | ❌ not built | ❌ not yet owned | — | — |
 | ltom_agent *(2026-11-01, observer + recall offers)* | — never writes an instance | — no belief | — | — | — | — | — | ✅ | — | — |
+| countable_concept, `rests_on` path *(2026-12-09, OF1; test class of1_cup only, no real class yet)* | ✅ tracker-only; the birth plausibility is marginalised over the support mixture (the cloud's top scored against every candidate's top at the PRIOR-ONLY readout, `candidate_plausibility(pts, p, cands, r)`), the claims test is the expectation over the responsibilities (a support's own claim excluded under "rests on it") | ✅ the base is STAGED from the cumulative beliefs before every update (`support::stage_support`: readout → moment match, never `step()`); H prior N(b̄ + h̄, σ_h² + σ_b²), bottom face R += σ_b² + σ_c² · ⚠️ the first update runs at the prior-only base and the short-height hinge latches H there (cup under a table: H +25σ, `of1_end_to_end_test_known_failing`) | ✅ unchanged | ✅ `rc::exist` unchanged; occupancy weight and seniority are expectations over the responsibilities; the class factor scores against the prior-only readout | ✅ unchanged | ✅ unchanged | ✅ no new process noise: the support posterior is a readout (the HMM hazard is not wired); a move between supports is followed by the existing permanence spike + inferred volatility (switch in 1 update, predicted 1) · ⚠️ after a 0.35 m move the xy mean is not re-acquired (σ grows to 0.25 m instead) | ✅ unchanged: no new node, edge or attribute (the support stays internal); `[Owns]` as countable | ✅ unchanged | ✅ unchanged |
+
+*2026-12-09 (OF1, on-furniture support, branch `feat/of1-on-furniture`):* the countable engine's new `rests_on` support (row above)
+was audited end to end, graph-free, by `countable_concept/tests/of1_end_to_end_test.cpp` (rendered clouds through the agent's
+tracker cycle and the fitter's staging + update). CREATE stays tracker-only. UPDATE reads a per-instance base b̄ ± σ_b staged from a
+READOUT of the cumulative xy and data-only H beliefs, so no hazard, decay or process noise was added for the support. Two ⚠️ are
+known failures with one cause, the short-height hinge (`accumulate_short_height`) re-entered on every persistent update against
+own_height(H) = H − b̄: a body born under a support (prior-only base = the support's top) keeps H near that top, and a body whose
+observed own height reaches `HeightPlausibleMin` collapses σ_H as 1/√(gain·n). Result note:
+`docs/superpowers/results/2026-12-09-of1-on-furniture.md`.
 
 *2026-10-31 (perception cards, Task 9):* chair's wall LoS cell went from `—` to ✅. `ChairFitter::zed_detectability` now delegates to `chair_p_detect` (`chair_concept/src/chair_detect.h`): `term_envelope(roi_fill) × in_fov × central × walls_block(camera, chair, room polygon)`; a chair in another room gets P(detect) 0 and its absence is no longer charged. Retired `Existence.ZedEdgeOffset/ZedRangeFull/ZedRangeRef/ZedClearLosFloor`. Live check pending.
 

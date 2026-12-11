@@ -24,17 +24,20 @@ namespace rc {
 // angular-coverage down-weights to `precision_base`. Returns the staged ray count; *cov_ang gets the angular
 // weight. Same selection geometry as the primary helios path — shared by the extra per-device (bpearl) set.
 // Birth-footprint select box (rotation-agnostic radius + floor-referenced z-band). See countable_lidar_range_channel.h.
-CountableLidarRangeChannel::SelectBox CountableLidarRangeChannel::select_box() const
+CountableLidarRangeChannel::SelectBox CountableLidarRangeChannel::select_box(const rc::countable::VerticalSpan& span) const
 {
     // Floor-anchored: [0, birth height]. Hanging (the hood): the class body [H − e, H] at the height prior — the floor band
-    // would select the worktop and the hob under it and never the body (the hood_concept clone's disjoint band).
-    const rc::countable::VerticalSpan span{cfg_.vertical_extent_m};
+    // would select the worktop and the hob under it and never the body (the hood_concept clone's disjoint band). Resting
+    // (OF1): the birth height ABOVE the instance's base, [b, b + birth height] — the floor band would select the table's legs
+    // and never the cup on its top. `span` is the INSTANCE's (CountableBeliefParams::span()); b = 0 is the floor band exactly.
+    const float birth_top = cfg_.lidar_select_top_m > 0.0f ? cfg_.lidar_select_top_m : cfg_.tracker_birth_height_m;
     const auto b = span.hangs()
         ? countable_select_box(cfg_.tracker_birth_width_m, cfg_.tracker_birth_depth_m, cfg_.ai2_prior_height_m,
                                cfg_.lidar_select_margin_m, span.z0(cfg_.ai2_prior_height_m))
-        : countable_select_box(cfg_.tracker_birth_width_m, cfg_.tracker_birth_depth_m,
-                               cfg_.lidar_select_top_m > 0.0f ? cfg_.lidar_select_top_m : cfg_.tracker_birth_height_m,
-                               cfg_.lidar_select_margin_m);
+        : span.rests_on()
+        ? countable_select_box(cfg_.tracker_birth_width_m, cfg_.tracker_birth_depth_m, span.base_m + birth_top,
+                               cfg_.lidar_select_margin_m, span.base_m)
+        : countable_select_box(cfg_.tracker_birth_width_m, cfg_.tracker_birth_depth_m, birth_top, cfg_.lidar_select_margin_m);
     return {b.radius_xy, b.z_lo, b.z_hi};
 }
 
@@ -47,13 +50,13 @@ Eigen::Vector3f CountableLidarRangeChannel::cloud_centroid(std::span<const Eigen
 }
 
 std::vector<CountableLidarRangeChannel::DumpReturn> CountableLidarRangeChannel::helios_returns_in_select_box(
-    std::span<const Eigen::Vector3f> anchor_cloud, float margin_m) const
+    std::span<const Eigen::Vector3f> anchor_cloud, const rc::countable::VerticalSpan& span, float margin_m) const
 {
     std::vector<DumpReturn> out;
     if (not lidar_have_sweep_ or anchor_cloud.empty())
         return out;
     const Eigen::Vector3f c = cloud_centroid(anchor_cloud);
-    const auto [rxy, z_lo, z_hi] = select_box();
+    const auto [rxy, z_lo, z_hi] = select_box(span);
     const float rg = rxy + margin_m, r2 = rg * rg;
     const float zlo_g = z_lo - margin_m, zhi_g = z_hi + margin_m;
     for (const auto& p : lidar_sweep_room_)
@@ -75,7 +78,7 @@ int CountableLidarRangeChannel::select_into(const CountableInstance& inst, const
     // The selection loop and the two down-weights are SHARED (common/lidar_select) — they were byte-identical
     // between bed and table and 98% across all four. What stays per-object is select_box(): WHERE
     // THIS BODY IS. That is the half that produced the live defects, so it is the half kept in sight.
-    const auto [rxy, z_lo, z_hi] = select_box();
+    const auto [rxy, z_lo, z_hi] = select_box(inst.ai2_belief.params().span());
     const rc::lidar_select::Box box{rxy, z_lo, z_hi};
     const rc::lidar_select::Weights w{cfg_.lidar_coverage_n0, cfg_.lidar_coverage_ang_power, cfg_.lidar_robust_c_m};
     if (membership and *membership)   // camera attributes (spec lidar-measures G2): each return weighted by its m
@@ -130,7 +133,7 @@ void CountableLidarRangeChannel::feed(CountableInstance& inst, CountableFrame& f
 
         // Generous "near?" raw count (1.5× box): is a return anywhere near this bed? (below the birth
         // min-separation so it can't grab a neighbour's returns).
-        const auto [rxy2_, zlo_, zhi_] = select_box();
+        const auto [rxy2_, zlo_, zhi_] = select_box(inst.ai2_belief.params().span());
         inst.dbg_lidar_raw = rc::lidar_select::raw_count(lidar_sweep_room_, {c.x(), c.y()},
                                                          {rxy2_, zlo_, zhi_});
 
@@ -167,7 +170,7 @@ void CountableLidarRangeChannel::feed_beam(CountableInstance& inst, CountableFra
                                            std::span<const Eigen::Vector3f> anchor_cloud,
                                            const std::function<std::optional<std::pair<double, float>>(const Eigen::Vector3f&)>& label) const
 {
-    const auto [rxy, z_lo, z_hi] = select_box();
+    const auto [rxy, z_lo, z_hi] = select_box(inst.ai2_belief.params().span());
     BeamStaging st;
     st.box = {rxy, z_lo, z_hi};
     st.w = {cfg_.lidar_coverage_n0, cfg_.lidar_coverage_ang_power, cfg_.lidar_robust_c_m};

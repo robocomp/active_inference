@@ -99,10 +99,10 @@ public:
     CountableProjection(std::shared_ptr<DSR::DSRGraph> graph,
                     DSR::InnerEigenAPI* inner_eigen,
                     MaskIngestor* mask_ingestor,
-                    std::string concept_class,
-                    rc::countable::VerticalSpan span = {})
+                    std::string concept_class)
         : G_(std::move(graph)), inner_eigen_(inner_eigen), mask_ingestor_(mask_ingestor),
-          concept_class_(std::move(concept_class)), span_(span) {}
+          concept_class_(std::move(concept_class)) {}
+    // The body's z-band is the INSTANCE's (inst.ai2_belief.params().span(), or the span passed in): the projection holds none.
 
     // room_T_zed (camera→room). pose_ts_ms pins the room→body hop to the mask's capture time (Nearest RT
     // query); the rigid body→zed mount is always queried latest. 0 → current pose.
@@ -120,7 +120,9 @@ public:
     // yaw of the winning face's OUTWARD normal (direction the door faces), confidence = (max−second)/(max+eps)}
     // or nullopt if <2 faces qualify / the RGB is empty / the extrinsic is unavailable / confidence < the gate.
     // stamp_ms pins the room→body extrinsic hop to the frame's capture time. Uses OpenCV (projection unit only).
-    std::optional<FrontCue> detect_front(const CountableState& s, const cv::Mat& rgb, std::uint64_t stamp_ms);
+    // `span`: the instance's (where the box stands: floor [0, H], hanging [H − e, H], resting [b, H]).
+    std::optional<FrontCue> detect_front(const CountableState& s, const rc::countable::VerticalSpan& span, const cv::Mat& rgb,
+                                         std::uint64_t stamp_ms);
 
     // ── The CLASSIFIER-FREE contour channel's geometry ───────────────────────────────────────────────
     // The believed box's most visible vertical face, projected into the ZED, plus the null it is scored
@@ -187,7 +189,6 @@ private:
     DSR::InnerEigenAPI*             inner_eigen_ = nullptr;
     MaskIngestor*                   mask_ingestor_ = nullptr;
     std::string                     concept_class_;   // Concept.Class: the mask label that is OURS (the rest occlude)
-    rc::countable::VerticalSpan     span_;            // where the box stands: floor-anchored [0,H] or hanging [H−e,H]
     std::unique_ptr<DSR::CameraAPI> camera_api_;   // ZED intrinsics, lazily bound to the "zed" node
     std::vector<Eigen::Vector2f>    room_polygon_;  // room walls, as OCCLUDERS for the line-of-sight test
     float                           central_region_frac_ = 0.25f;

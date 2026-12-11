@@ -127,6 +127,31 @@ target_compile_options(size_likelihood_test PRIVATE -O2)
 target_link_libraries(size_likelihood_test PRIVATE Eigen3::Eigen)
 add_test(NAME size_likelihood_test COMMAND size_likelihood_test)
 
+# CM1 class mixups (tour6: a bed born on an armchair, a chair on a sofa): an object of another class repeatedly labelled as this
+# class must not become a confident member through the class factor, a real member stays one. Run: LANG=es_ES.UTF-8 ./class_mixup_test
+add_executable(class_mixup_test class_mixup_test.cpp ../src/countable_belief.cpp)
+target_include_directories(class_mixup_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(class_mixup_test PRIVATE -O2)
+target_link_libraries(class_mixup_test PRIVATE Eigen3::Eigen)
+add_test(NAME class_mixup_test COMMAND class_mixup_test)
+set_tests_properties(class_mixup_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+# CF1 round 2: KNOWN-FAILING, out of the everyday set (label known_failing; no bound moved). An armchair labelled bed keeps P(bed) 0.97:
+# the posterior-based size summary sees no (w, h) data at the bed-sized box; the missing term is negative evidence (mask silhouette /
+# free space bounding the box from outside), the parked AE1 work (AE1_REPORT.md, worktree ae1).
+add_test(NAME class_mixup_armchair_known_failing COMMAND class_mixup_test --armchair)
+set_tests_properties(class_mixup_armchair_known_failing PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" LABELS "known_failing")
+
+# CF1: four real dining chairs round one table are not penalised for being chairs among chairs (VO1's cardinality prior, chair
+# lambda = 4, replaces SingletonInhibition), and a duplicate hypothesis on one chair's data resolves to one (exclusion weighted by
+# the merge sweep's own P(one object)). Synthetic, red before CF1. Run: LANG=es_ES.UTF-8 ./dining_set_class_test
+add_executable(dining_set_class_test dining_set_class_test.cpp ../src/countable_belief.cpp)
+target_include_directories(dining_set_class_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_definitions(dining_set_class_test PRIVATE CHAIR_MANIFEST="${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest/chair.concept.toml")
+target_compile_options(dining_set_class_test PRIVATE -O2)
+target_link_libraries(dining_set_class_test PRIVATE Eigen3::Eigen)
+add_test(NAME dining_set_class_test COMMAND dining_set_class_test)
+set_tests_properties(dining_set_class_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
 # The class factor of existence (spec 2026-11-14 countable class existence §3, §9): class_factor_step, apply_class_step and the
 # product p_exists() = occupancy x class. Run: ./class_factor_test
 add_executable(class_factor_test class_factor_test.cpp ../src/countable_belief.cpp)
@@ -210,6 +235,14 @@ target_include_directories(bchain_jump_test PRIVATE ../src ../../common ../../co
 target_compile_options(bchain_jump_test PRIVATE -O2)
 target_link_libraries(bchain_jump_test PRIVATE Eigen3::Eigen)
 add_test(NAME bchain_jump_test COMMAND bchain_jump_test)
+
+# GF1: the be-still gate, the truncation gate and the step guard replaced by model terms (ego-motion variance, a censored top, the
+# per-frame innovation likelihood), and the published free energy in nats whose parts sum. Run: ./gf1_gates_fe_test
+add_executable(gf1_gates_fe_test gf1_gates_fe_test.cpp ../src/countable_belief.cpp)
+target_include_directories(gf1_gates_fe_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(gf1_gates_fe_test PRIVATE -O2)
+target_link_libraries(gf1_gates_fe_test PRIVATE Eigen3::Eigen)
+add_test(NAME gf1_gates_fe_test COMMAND gf1_gates_fe_test)
 
 # Per-tick transform memo (tick_memo.h): same key -> one call, new tick -> recompute. Header-only, no graph.
 add_executable(tick_memo_test tick_memo_test.cpp)
@@ -415,7 +448,7 @@ add_subdirectory(${CMAKE_CURRENT_LIST_DIR}/../../common ${CMAKE_CURRENT_BINARY_D
 add_executable(fitter_self_test fitter_self_test.cpp
   ../src/countable_fitter.cpp ../src/countable_projection.cpp ../src/countable_mask_membership.cpp
   ../src/countable_lidar_range_channel.cpp ../src/countable_model.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
-  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp
+  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp ../src/countable_support_stager.cpp
   ../../common/rgb_ingestor/rgb_ingestor.cpp ../../common/rgb_ingestor/depth_ingestor.cpp
   ../../common/contour_edge/contour_edge_check.cpp ../../common/contour_edge/contour_edge_project.cpp
   ../../common/contour_edge/contour_depth_check.cpp
@@ -428,6 +461,27 @@ target_link_libraries(fitter_self_test PRIVATE ai_common::media ai_common::perce
                       Eigen3::Eigen)
 add_test(NAME fitter_self_test COMMAND fitter_self_test)
 set_tests_properties(fitter_self_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8;QT_QPA_PLATFORM=offscreen")
+
+# OF1 Task 8: the agent-side sites of a RESTING body at b > 0 (LiDAR select box, published mesh / RT origin), the tracker's marginalised
+# birth weighting and its claims expectation over the support responsibilities, the tape round trip of the support candidates, and
+# the replay's SpanEv. Same agent sources and deps as fitter_self_test. Run: LANG=es_ES.UTF-8 ./of1_wiring_test
+add_executable(of1_wiring_test of1_wiring_test.cpp
+  ../src/countable_fitter.cpp ../src/countable_projection.cpp ../src/countable_mask_membership.cpp
+  ../src/countable_lidar_range_channel.cpp ../src/countable_model.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp ../src/countable_support_stager.cpp
+  ../../common/rgb_ingestor/rgb_ingestor.cpp ../../common/rgb_ingestor/depth_ingestor.cpp
+  ../../common/contour_edge/contour_edge_check.cpp ../../common/contour_edge/contour_edge_project.cpp
+  ../../common/contour_edge/contour_depth_check.cpp
+  $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+add_dependencies(of1_wiring_test rc_build_id)
+target_include_directories(of1_wiring_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ${OpenCV_INCLUDE_DIRS} $ENV{ROBOCOMP}/classes ${RC_BUILD_ID_DIR})
+target_compile_options(of1_wiring_test PRIVATE -O2 -fno-char8_t)
+target_link_libraries(of1_wiring_test PRIVATE ai_common::media ai_common::perception ai_common::core ai_common::affordance
+                      ai_common::geometry dsr_core dsr_api fastcdr fastdds Qt6::Core Qt6::Gui Qt6::Widgets ${OpenCV_LIBS}
+                      Eigen3::Eigen)
+add_test(NAME of1_wiring_test COMMAND of1_wiring_test)
+set_tests_properties(of1_wiring_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8;QT_QPA_PLATFORM=offscreen")
 
 # CW1: the persistent containment (no footprint corner past a room wall; countable_containment.h) — side-on, back-on, room corner,
 # mid-room, each with the term off (= BASE) and on. Run: ./containment_test
@@ -567,6 +621,13 @@ target_compile_options(size_std_test PRIVATE -O2)
 target_link_libraries(size_std_test PRIVATE Eigen3::Eigen)
 add_test(NAME size_std_test COMMAND size_std_test)
 
+# CS1(a): the published pose block IS the belief's Σ (off-diagonals, translation↔yaw) on the same scale as size_std_m. Run: ./pose_cov_test
+add_executable(pose_cov_test pose_cov_test.cpp)
+target_include_directories(pose_cov_test PRIVATE ../src ../../common)
+target_compile_options(pose_cov_test PRIVATE -O2)
+target_link_libraries(pose_cov_test PRIVATE Eigen3::Eigen)
+add_test(NAME pose_cov_test COMMAND pose_cov_test)
+
 # SF1: no size floor — a small object keeps its estimated size (both engine paths), weak data stays at the class prior, junk
 # data that argues for a zero width never takes an extent <= 0 (the size's support, not a clamp). Run: ./size_support_test
 add_executable(size_support_test size_support_test.cpp ../src/countable_belief.cpp ../src/countable_model.cpp)
@@ -591,6 +652,17 @@ add_test(NAME pmb_calibration_known_failure COMMAND pmb_test --known-failure cal
 # plain `ctest` (or `ctest -L slow` for this one alone).
 set_tests_properties(pmb_calibration_known_failure PROPERTIES PASS_REGULAR_EXPRESSION "still failing as recorded" TIMEOUT 3600
                      LABELS slow)
+
+# EX1 (2026-12-10): the ONE existence model of a countable node (src/countable_existence_model.h) — occlusion holds, a phantom in
+# view decays at the predicted rate and dies at underflow, far loses slower than near, calibration over a synthetic population
+# (Wilson, family-wise 1e-3), the hazard bounds L, room containment. Chair's measured table/ACF/permanence. Run: ./existence_model_test
+add_executable(existence_model_test existence_model_test.cpp)
+target_include_directories(existence_model_test PRIVATE ../src ../../common ../../common/concept_manifest)
+target_compile_definitions(existence_model_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(existence_model_test PRIVATE -O2)
+target_link_libraries(existence_model_test PRIVATE Eigen3::Eigen)
+add_test(NAME existence_model_test COMMAND existence_model_test)
+set_tests_properties(existence_model_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 
 # WF1 (owner 12-06): the staged-wall flush prior as the {attached, free} mixture on the wall SEGMENT, one back face (the state's),
 # the birth's wall hypotheses scored by the first view (an L-shaped room), the capped update's honest covariance and merge by
@@ -647,6 +719,14 @@ target_link_libraries(merge_identity_test PRIVATE Eigen3::Eigen)
 add_test(NAME merge_identity_test COMMAND merge_identity_test)
 set_tests_properties(merge_identity_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 
+# FM1: an in-room death stores the belief at death; a merged-away or never-measured node stores nothing.
+add_executable(death_record_test death_record_test.cpp)
+target_include_directories(death_record_test PRIVATE ../src ../../common)
+target_compile_options(death_record_test PRIVATE -O2)
+target_link_libraries(death_record_test PRIVATE Eigen3::Eigen)
+add_test(NAME death_record_test COMMAND death_record_test)
+set_tests_properties(death_record_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
 # AP1: the generic approach every countable class publishes — the options for a fitted object (truth != prior): front first at the
 # true half-extent + clearance; a wall-blocked stand-point not offered; a c2v class offers its box faces. Pure, header-only.
 # Run: ./approach_affordance_test
@@ -655,6 +735,32 @@ target_include_directories(approach_affordance_test PRIVATE ../../common)
 target_compile_options(approach_affordance_test PRIVATE -O2)
 target_link_libraries(approach_affordance_test PRIVATE Eigen3::Eigen)
 add_test(NAME approach_affordance_test COMMAND approach_affordance_test)
+
+# OF1 Task 4: the pure support mixture (countable_support_mixture.h) — soft footprint × class-height likelihood, HMM switching
+# hazard, moment-matched base. Synthetic cases (cup on table / floor / under the table, tray, vanishing support, huge centre
+# covariance vs brute quadrature, switch timing vs the recursion). Run: ./support_mixture_test
+add_executable(support_mixture_test support_mixture_test.cpp)
+target_include_directories(support_mixture_test PRIVATE ../src ../../common)
+target_compile_options(support_mixture_test PRIVATE -O2)
+target_link_libraries(support_mixture_test PRIVATE Eigen3::Eigen)
+add_test(NAME support_mixture_test COMMAND support_mixture_test)
+
+# The vertical-span rule on the HEADER's own rc::manifest::Geometry::z_span() (OF1 fix round 1: it used to test a copy).
+# concept_manifest.h needs genericworker.h for ConfigLoader: the manifest_stub + the real ConfigLoader.cpp, as manifest_load_test.
+add_executable(z_span_test ../../common/concept_manifest/z_span_test.cpp $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(z_span_test PRIVATE manifest_stub ../../common ../../common/concept_manifest ../../common/config_report
+                           $ENV{ROBOCOMP}/classes)
+target_compile_options(z_span_test PRIVATE -O2)
+add_test(NAME z_span_test COMMAND z_span_test)
+
+# OF1 Task 6: the per-instance VerticalSpan (countable_vertical_span.h): floor and hanging spans bit-identical to the pre-OF1
+# struct (float and double), a rests_on span's band [base, H], base 0 = the floor span, the RT z variance per support.
+# Run: ./vertical_span_test
+add_executable(vertical_span_test vertical_span_test.cpp)
+target_include_directories(vertical_span_test PRIVATE ../src)
+target_compile_options(vertical_span_test PRIVATE -O2)
+target_link_libraries(vertical_span_test PRIVATE Eigen3::Eigen)
+add_test(NAME vertical_span_test COMMAND vertical_span_test)
 
 # TB1: the table on the countable engine — synthetic dining (long side only), round and desk-against-a-wall tables through the table's
 # own config (size mixture, unpinned depth, top-only solid); NEES per scene. Run: LANG=es_ES.UTF-8 ./tb1_table_test
@@ -695,6 +801,38 @@ set_tests_properties(generic_pmb_prior_test PROPERTIES ENVIRONMENT "LANG=es_ES.U
 add_test(NAME face_on_extent_test_known_failing COMMAND face_on_extent_test ${CMAKE_CURRENT_LIST_DIR}/fixtures/ub1_box/ub1_box.concept.toml)
 set_tests_properties(face_on_extent_test_known_failing PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WILL_FAIL TRUE LABELS "known_failing")
 
+# OF1 Task 7: the belief reads the BASE of a rests_on body — a synthetic cup (fixtures/of1_cup, the agent's loader and params builder) on a
+# synthetic table, first-hit camera clouds, truth off every prior (table published 0.74 ± 0.03, true top 0.77; cup own height 0.10 ± 0.03,
+# true 0.085): the height prior N(b̄ + h̄, σ_h² + σ_b²), H within 2σ, data-only height_evidence() within 2σ of the true top, the bottom face's
+# σ_b² + σ_c², b > 0 SDF / beam part, the birth plausibility marginalised over the support candidates, and a floor span bit-identical to
+# a rests_on span at b = 0, σ_b² = 0. Run: LANG=es_ES.UTF-8 ./of1_belief_test
+add_executable(of1_belief_test of1_belief_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(of1_belief_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(of1_belief_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(of1_belief_test PRIVATE -O2)
+target_link_libraries(of1_belief_test PRIVATE Eigen3::Eigen)
+add_test(NAME of1_belief_test COMMAND of1_belief_test)
+set_tests_properties(of1_belief_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# OF1 Task 10: the end-to-end synthetic suite — rendered clouds of the of1_cup fixture driven through the agent's tracker cycle
+# (trk::run_cycle) and the fitter's staging + update, graph-free: on the table (50-seed NEES), on the floor in the open and under the
+# table, the table top republished, the cup moved table → floor (switch latency predicted vs measured, one track), a tray on the
+# table, the overhang; a 50/50 prior, the bank {B} vs the single engine at B, a recalled posterior (per-support engines).
+# Run: LANG=es_ES.UTF-8 ./of1_end_to_end_test
+add_executable(of1_end_to_end_test of1_end_to_end_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(of1_end_to_end_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(of1_end_to_end_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(of1_end_to_end_test PRIVATE -O2)
+target_link_libraries(of1_end_to_end_test PRIVATE Eigen3::Eigen)
+add_test(NAME of1_end_to_end_test COMMAND of1_end_to_end_test)
+set_tests_properties(of1_end_to_end_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+# (3) the cup under the table left the known failures with the per-support engines (12-10: each hypothesis enters its own prior
+# once, at its own base; the floor's engine never saw the table's base). Checked in the everyday test. No bound moved.
+
 # HP1 (owner ruling 12-10, "enter once, all classes"): the short-height prior enters the persistent posterior once.
 add_executable(short_height_once_test short_height_once_test.cpp ../src/countable_belief.cpp)
 target_include_directories(short_height_once_test PRIVATE ../src ../../common ../../common/media_transport)
@@ -713,3 +851,14 @@ target_compile_options(hood_wall_prior_birth_test PRIVATE -O2)
 target_link_libraries(hood_wall_prior_birth_test PRIVATE Eigen3::Eigen)
 add_test(NAME hood_wall_prior_birth_test COMMAND hood_wall_prior_birth_test)
 set_tests_properties(hood_wall_prior_birth_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# PH1 (2026-12-10): each mask is explained once — a duplicate next to a real chair, both in view, must lose existence because the
+# real one explains the masks (the association share of a neighbour's masks enters P(hit | ¬E)), and a phantom decays at the model's
+# predicted rate. Association by the agent's tracker. Run: ./phantom_association_test
+add_executable(phantom_association_test phantom_association_test.cpp)
+target_include_directories(phantom_association_test PRIVATE ../src ../../common ../../common/concept_manifest)
+target_compile_definitions(phantom_association_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(phantom_association_test PRIVATE -O2)
+target_link_libraries(phantom_association_test PRIVATE Eigen3::Eigen)
+add_test(NAME phantom_association_test COMMAND phantom_association_test)
+set_tests_properties(phantom_association_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")

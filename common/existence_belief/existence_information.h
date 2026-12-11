@@ -23,11 +23,13 @@
  * exceeded Model.ExistenceVerifySurprise), which tied every object at 5, overrode the post-completion cooldown, and could
  * not fall after a good look (live run tour3c_p2, 2026-12-09: selection degenerated to nearest-first).
  *
- * Header-only, std only. Pinned by countable_concept/tests/existence_look_info_test.cpp.
+ * Header-only, std only. EX1 (countable_concept): P(detect) is the agent's existence-update P_D through p_detect_at.
+ * Pinned by countable_concept/tests/existence_look_info_test.cpp.
  */
 #pragma once
 
 #include <algorithm>
+#include <functional>
 #include <cmath>
 
 namespace rc::exist
@@ -72,11 +74,19 @@ inline float look_existence_information(float p_exists, float p_detect, float p_
 }
 
 // The existence half of a look's offer, as the planner carries it: the belief's P(exists) and the model's clutter rate.
+// p_detect_at (optional, EX1 follow-up): the agent's OWN existence-update P_D of a look from a standpoint (x, y, yaw in the room
+// frame), so the gain prices a look with the SAME P_D its update will weigh the outcome by. Set ⇒ the planner uses it in place of
+// the envelope's framing P(detect) for the existence term (countable_planner.h); unset ⇒ the envelope's (agents not on EX1).
 struct ExistenceLook
 {
     float p_exists = 0.5f;
     float p_false  = 0.0f;
+    std::function<float(float, float, float)> p_detect_at;
     float information(float p_detect) const { return look_existence_information(p_exists, p_detect, p_false); }
+    float p_detect(float envelope_p_detect, float x, float y, float yaw) const
+    {
+        return p_detect_at ? p_detect_at(x, y, yaw) : envelope_p_detect;
+    }
 };
 
 }  // namespace rc::exist

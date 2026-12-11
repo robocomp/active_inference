@@ -66,13 +66,22 @@ inline constexpr std::string_view kBb2Gate =
 // and that surprise's smoothing have no term left to set.
 inline constexpr std::string_view kEg1Verify =
     "the verification floor was removed (EG1); a look's existence value is I(E;Y) from P(exists) and the face's P(detect)";
-inline constexpr std::array<std::pair<std::string_view, std::string_view>, 6> kRetiredKeys{{
+inline constexpr std::string_view kGf1Gate =
+    "the hard gate was replaced by a model term (GF1): ego-motion is the interaction-matrix variance in the update (no be-still gate), a "
+    "border-clipped mask censors the observed top (no truncation gate), the per-frame innovation likelihood (rate = the detection table, spread = the association gate) replaced the step guard";
+inline constexpr std::array<std::pair<std::string_view, std::string_view>, 12> kRetiredKeys{{
     {"Model.AI2WallParallelPrecision", "the wall-parallel yaw term was removed (WD3); yaw relative to the room is Model.RoomAxisStdDeg"},
     {"Model.AI2MotionConfirmOnly", kBb2Gate},
     {"Concept.PublishExistProb", "obj_exist_prob = P(exists) is published by every class, always (XP1)"},
     {"Model.ExistenceVerifyGain", kEg1Verify},
     {"Model.ExistenceVerifySurprise", kEg1Verify},
     {"Model.VerifySurpriseSmooth", kEg1Verify},
+    {"Model.AI2StillLinMps", kGf1Gate},
+    {"Model.AI2StillAngRadps", kGf1Gate},
+    {"Model.AI2StillDotd", kGf1Gate},
+    {"Model.AI2MovingUpdateCenterRadius", kGf1Gate},
+    {"Model.AI2TruncGateFrac", kGf1Gate},
+    {"Model.MaxStepM", kGf1Gate},
 }};
 inline std::optional<std::string> retired_key(const ConfigLoader& cfg)
 {

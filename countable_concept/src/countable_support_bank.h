@@ -37,7 +37,7 @@ inline std::pair<Extent, Params> extent_of(const CountableInstance& inst, const 
     // [H − e, H]: its underside is the crisp edge over the hob, the same sensor-noise allowance below it.
     e.cx = s.cx; e.cy = s.cy;
     e.half_diag_m = 0.5f * std::sqrt(s.w * s.w + s.h * s.h);
-    e.z0_m = rc::countable::VerticalSpan{cfg.vertical_extent_m}.z0(s.countable_height);
+    e.z0_m = inst.ai2_belief.params().span().z0(s.countable_height);   // the instance's base (floor / H − e / support top)
     e.z1_m = s.countable_height;
     prm.below_m = 0.05f;
     return {e, prm};

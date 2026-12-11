@@ -73,6 +73,11 @@ standoff_std_m = 0.0087             # Student-t predictive sd of 5 (sample 0.005
 # above is the legacy path's hinge only.
 standoff_source = "PR1c: five manufacturer drawings' gap callouts, 0.022, predictive sd 0.0087 (manufacturer-sizes.md, Toilet; docs/superpowers/results/2026-12-06-pr1c-predictive-spreads.md). Earlier, weaker note: rough-in note and forum reports. Convention for a two-piece toilet on its matching rough-in (the drain 12 in / 305 mm from the finished wall, the US norm): the tank clears the wall by roughly 0.5-2 in (13-50 mm) depending on the model; a 12 in toilet on a 14 in rough-in leaves about 2 in (TOTO, 'Toilet rough-ins and the cleverness of TOTO's Unifit rough-in', totousa.com); 1-2 in reported on 12 in toilets and ~0.5 in preferred so the lid lifts clear (alt.home.repair; forum.heatinghelp.com); no manufacturer spec sheet read. Not from the Webots world (its toilet stands 17-18 cm off: about 7 sigma, reported, not fitted)."
 
+[prior.cardinality]
+# How many of the class a room holds (VO1): zero-truncated Poisson(rate); replaces the SingletonInhibition weight.
+rate = 0.05
+source = "uncited convention: a bathroom has one toilet; a second is rare (rate 0.05). Not measured; not from the Webots world."
+
 [prior.permanence]
 # The volatility's hyperprior (persistent path, F1 round 6): Q is inferred around q0 = rate * dt * scale^2 (spike-and-slab).
 from = "nominal"

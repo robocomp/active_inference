@@ -1,17 +1,20 @@
-// RO3: what a remembered object is worth when a newborn appears on its spot.
+// What a remembered object is worth when a newborn appears on its spot (RO3, re-specified by FM1).
 //
 // The failure (store2 pass 1 chair_24, pass 2 chair_26/27): a real, stationary chair is seen for minutes; its owner's
 // present-tense P(exists) flaps between the existence clamps (sigmoid(+-4)) while the chair never moves; the life ends
-// (the robot leaves the room) on a dip. ltom kept only that LAST statement, 0.0177, so when the chair was born again
-// 0.07 m from its keyframe the recall MAP chose "new" (posterior 0.61 vs 0.39) and the store got a duplicate.
+// (the robot leaves the room) on a dip, so the memory is worth the owner's last statement, 0.0177 (FM1: the belief at death,
+// no longer RO3's time-average). The recall match therefore says "new" for a newborn 0.07 m from its keyframe, and the store
+// gets a second uid for one chair. FM1's answer is not a better prior but the LTOM merge: when the second life ends, the two
+// dead entries are one object (rc::one_or_two on both position beliefs) and collapse_duplicates makes them one memory.
 //
 // The truth here is not the model's prior: the chair is REAL and stationary; the owner's statements come from a
 // two-state flapping process (seen / dip) with a per-seed dip fraction, and every life is forced to END on a dip,
-// as both logged deaths did. The newborn sits at the logged offset. End to end through the real code:
-// Repertory::observe (statements) -> death -> select_recalls -> rc::recall::decide.
+// as both logged deaths did. End to end through the real code: Repertory::observe -> death -> select_recalls ->
+// rc::recall::decide, then collapse_duplicates.
 #include "../src/recall_select.h"
 #include "../src/repertory.h"
 #include "../src/repertory_io.h"
+#include "../src/entry_merge.h"
 
 #include "../../common/recall_match/recall_match.h"
 
@@ -44,6 +47,12 @@ constexpr float kRoom2AreaM2 = 31.8f;                        // room_2's polygon
 constexpr float kDetectionNoiseM = 0.2f;                     // chair Tracker.DetectionNoiseM
 const std::vector<std::string> kChairs{"chair"};
 
+static const ClassFootprints& footprints()
+{   // the chair manifest's footprint prior (the live engine's source), as LTOM loads it
+    static const auto f = load_class_footprints(MANIFEST_DIR, {"chair"});
+    return f;
+}
+
 static Sighting chair_at(std::uint64_t uid, double x, double y, float exist)
 {
     Sighting s;
@@ -51,6 +60,7 @@ static Sighting chair_at(std::uint64_t uid, double x, double y, float exist)
     s.pose = Pose2{x, y, -1.58, 0.0207, 0.0379, 0.01};      // chair_21's logged variances
     s.w = 0.48f; s.d = 0.48f; s.h = 0.94f; s.born_ms = 100;
     s.exist_prob = exist;
+    s.room_area_m2 = kRoom2AreaM2;                            // the room outline, as graph_sightings reads it
     return s;
 }
 
@@ -106,40 +116,40 @@ static rc::recall::Decision decide_newborn(const Repertory& r, Eigen::Vector2f n
     return d;
 }
 
-// The logged case, over many statement histories (dip fraction 0.1 .. 0.9). Every one must give EXACTLY the decision that
-// rc::recall::decide gives with the TRUE prior of that life, the fraction of its observed time the owner believed the chair
-// present (the mean of the statements it actually made). "Keep the last" fails this, and so does any other summary.
-static void test_real_chair_ending_on_a_dip_is_recalled()
+// The logged case, over many statement histories (dip fraction 0.1 .. 0.9). The requirement is that a real chair ends up
+// remembered ONCE. Under FM1 the memory is worth its belief at death, so the recall match says "new" for the newborn (the
+// memory is a doubted one: that is the point of FM1, a phantom must not resurrect), and the duplicate is removed by the LTOM
+// merge when the newborn's life ends. Both facts are asserted, for every history.
+static void test_real_chair_ending_on_a_dip_is_remembered_once()
 {
-    int recalled = 0, agree = 0, trials = 0;
+    int said_new = 0, one_entry = 0, trials = 0;
     for (unsigned seed = 1; seed <= 50; ++seed)
     {
         std::mt19937 rng(seed);
         const double q = std::uniform_real_distribution<double>(0.1, 0.9)(rng);
         Repertory r(kGrace);
-        const std::uint64_t uid = (std::uint64_t{kOwner} << 40) | 21;
+        const std::uint64_t uid = (std::uint64_t{kOwner} << 40) | 21, uid2 = (std::uint64_t{kOwner} << 40) | 24;
         double truth = 0.0;
-        live_a_life(r, uid, 2.77, 2.98, 200, q, 6, rng, 1000, &truth);
-        std::uint64_t got = 0, want = 0;
-        const auto d = decide_newborn(r, {2.83f, 2.94f}, &got);   // chair_24's birth, store2 p1
-        const auto o = decide_newborn(r, {2.83f, 2.94f}, &want, truth);
+        std::int64_t t = live_a_life(r, uid, 2.77, 2.98, 200, q, 6, rng, 1000, &truth);
+        CHECK(std::abs(*r.entries().at(uid).exist_prob - kDip) < 1e-6f);   // the belief at death, whatever the history
+        const auto d = decide_newborn(r, {2.83f, 2.94f});                  // chair_24's birth, store2 p1
         ++trials;
-        if (d.index and got == uid) ++recalled;
-        const bool same = d.index.has_value() == o.index.has_value() and got == want and
-                          std::abs(d.posterior.back() - o.posterior.back()) < 1e-4f;
-        if (same) ++agree;
-        else if (trials - agree <= 3)
-            std::println(stderr, "  seed {} q={:.2f}: memory worth {:.4f} (truth {:.4f}), P(new)={:.3f} vs {:.3f}", seed, q,
-                         r.entries().at(uid).exist_prob.value_or(-1.f), truth, d.posterior.back(), o.posterior.back());
+        if (not d.index) ++said_new;
+        // the newborn is a second uid of the same chair; its life also ends on a dip
+        live_a_life(r, uid2, 2.83, 2.94, 200, q, 6, rng, t + 1000);
+        CHECK(r.entries().size() == 2);
+        const auto gone = collapse_duplicates(r, footprints());
+        if (r.entries().size() == 1 and gone.size() == 1) ++one_entry;
+        else if (trials - one_entry <= 3)
+            std::println(stderr, "  seed {} q={:.2f}: {} entries after collapse (truth mean {:.4f})", seed, q, r.entries().size(), truth);
     }
-    std::println("real chair, life ending on a dip: recalled {}/{}, decision as with the true prior {}/{}",
-                 recalled, trials, agree, trials);
-    CHECK(agree == trials);
-    CHECK(recalled == trials);
+    std::println("real chair, life ending on a dip: newborn on its spot judged new {}/{} (belief at death), one memory after the merge {}/{}",
+                 said_new, trials, one_entry, trials);
+    CHECK(said_new == trials);
+    CHECK(one_entry == trials);
 }
 
-// The term the fix keeps: a PHANTOM memory (the owner doubted it for its whole life and removed it) still needs positional
-// evidence. A newborn 0.6 m away is a different object.
+// A PHANTOM memory (the owner doubted it for its whole life and removed it) still needs positional evidence. A newborn 0.6 m away is a different object.
 static void test_phantom_memory_still_needs_evidence()
 {
     std::mt19937 rng(7);
@@ -152,10 +162,10 @@ static void test_phantom_memory_still_needs_evidence()
     CHECK(not d.index.has_value());
 }
 
-// ACCEPTED COST (coordinator ruling, RO3 round 1): a phantom re-detected at its OWN spot (0.07 m) RESURRECTS its uid, whether
-// the owner believed it briefly (~5 % of its life) or for most of it before removing it. A recurring false detection at one
-// spot is the same source, so keeping its identity is right; whether it exists is then decided live by the owner.
-static void test_phantom_at_its_own_spot_keeps_its_identity()
+// FM1 reverses RO3's accepted cost. A phantom (believed briefly, or believed most of its life and then argued away) dies
+// worth its last statement, 0.0177, so a detection at its OWN spot (0.07 m) no longer resurrects its uid: it is a new object,
+// whose existence the owner decides live. (Before FM1 the time-average, ~0.4-0.5, resurrected it.)
+static void test_phantom_at_its_own_spot_does_not_resurrect()
 {
     for (const double q : {0.95, 0.1})   // believed ~5 % of its life; believed most of it, then removed (forced dip tail)
     {
@@ -163,17 +173,17 @@ static void test_phantom_at_its_own_spot_keeps_its_identity()
         Repertory r(kGrace);
         const std::uint64_t uid = (std::uint64_t{kOwner} << 40) | 35;
         live_a_life(r, uid, 2.77, 2.98, 120, q, 20, rng, 1000);
-        std::uint64_t got = 0;
-        const auto d = decide_newborn(r, {2.83f, 2.94f}, &got);
+        const auto d = decide_newborn(r, {2.83f, 2.94f});
         std::println("phantom (dip fraction {:.2f}) worth {:.4f}; newborn at its own spot: P(new)={:.3f} -> {}", q,
                      r.entries().at(uid).exist_prob.value_or(-1.f), d.posterior.back(), d.index ? "resurrects" : "new");
-        CHECK(d.index.has_value() and got == uid);
+        CHECK(std::abs(*r.entries().at(uid).exist_prob - kDip) < 1e-6f);
+        CHECK(not d.index.has_value());
     }
 }
 
 // The memory's worth survives the store/load cycle (a warm start reads it back), and an older file that holds only the
-// last statement is read as ONE statement, so new ones pool with it instead of overwriting it.
-static void test_worth_survives_save_and_old_files_pool()
+// last statement still loads, and a later statement revises it (the worth is the latest one, FM1).
+static void test_worth_survives_save_and_old_files_are_revised()
 {
     std::mt19937 rng(11);
     Repertory r(kGrace);
@@ -190,7 +200,7 @@ static void test_worth_survives_save_and_old_files_pool()
     CHECK(b.exist_prob.has_value() and e.exist_prob.has_value() and std::abs(*b.exist_prob - *e.exist_prob) < 1e-6f);
     CHECK(b.exist_n == e.exist_n and std::abs(b.exist_sum - e.exist_sum) < 1e-6);
 
-    // An older file: only the last statement (exist_prob), no pool. It is one statement, and the next pools with it.
+    // An older file: only the last statement (exist_prob), no pool. The next statement is the later belief and replaces it.
     QFile f(QString::fromStdString(file.string()));
     CHECK(f.open(QIODevice::ReadOnly));
     QJsonObject root = QJsonDocument::fromJson(f.readAll()).object();
@@ -210,18 +220,18 @@ static void test_worth_survives_save_and_old_files_pool()
     Repertory r2(kGrace);
     CHECK(load_repertory(file, r2) == LoadResult::loaded);
     r2.observe(std::vector<Sighting>{chair_at(uid, 2.77, 2.98, kSeen)}, {kOwner}, {uid}, 9'000'000);
-    const float pooled = r2.entries().at(uid).exist_prob.value_or(-1.f);
-    std::println("old file (last statement {:.4f}) + one statement {:.4f}: worth {:.4f}", kDip, kSeen, pooled);
-    CHECK(std::abs(pooled - 0.5f * (kDip + kSeen)) < 1e-5f);
+    const float latest = r2.entries().at(uid).exist_prob.value_or(-1.f);
+    std::println("old file (last statement {:.4f}) + one statement {:.4f}: worth {:.4f}", kDip, kSeen, latest);
+    CHECK(latest == kSeen);
     std::filesystem::remove_all(dir);
 }
 
 int main()
 {
-    test_real_chair_ending_on_a_dip_is_recalled();
+    test_real_chair_ending_on_a_dip_is_remembered_once();
     test_phantom_memory_still_needs_evidence();
-    test_phantom_at_its_own_spot_keeps_its_identity();
-    test_worth_survives_save_and_old_files_pool();
+    test_phantom_at_its_own_spot_does_not_resurrect();
+    test_worth_survives_save_and_old_files_are_revised();
     if (failures == 0) std::println("test_recall_prior: ALL PASSED");
     return failures == 0 ? 0 : 1;
 }

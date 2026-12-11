@@ -1,0 +1,2 @@
+gt_objects.tsv: object ground truth read from the live world webots-shadow worlds/piso/threerooms-piso-living.wbt, which matches webots-shadow commit 664bab8 (2026-12-09; after 7398d5b, which moved CHAIR_0/CHAIR_2/TABLE_ROUND). Supersedes the stale three_rooms_objects4_gt/gt_objects.tsv positions for CHAIR_0, CHAIR_1, CHAIR_2, TABLE_ROUND, CLOSET_0. Format: name x y z qx qy qz qw (world frame).
+Caveat: TABLE_1 and TABLE_1B are all-zero placeholder rows (no such DEF exists in this world; the round kitchen table replaced them); skip them when grading.

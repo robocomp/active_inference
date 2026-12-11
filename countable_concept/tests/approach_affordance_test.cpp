@@ -15,6 +15,7 @@
 #include <numbers>
 
 #include "../../common/pragmatic_affordance/object_approach_options.h"
+#include "../src/countable_vertical_span.h"
 
 namespace
 {
@@ -167,6 +168,147 @@ int main()
         in.front_yaw.reset();
         const auto o = approach_options(ApproachSides::Fronted, faces, in, cfg);
         CHECK(o.size() == 4 and o.front().name != "front");
+    }
+
+    // (e) OF1: a cup on a table. 0.08 x 0.08 cup at 0.1 m off the centre of a 1.8 x 0.8 table at 0.2 rad (truth != the priors),
+    // robot 2 m off the long side. The cup's own box + clearance would stand INSIDE the table (its footprint is under the
+    // cup): the approach goes to the table's nearest edge instead, the body clearance off it, facing the cup. The view
+    // distance is the cup's own height (H - base = 0.10), not H = 0.85.
+    {
+        const rc::countable::VerticalSpan span{.extent_m = -1.0f, .rests = true, .base_m = 0.75f, .base_var = 1e-4f};
+        CHECK(near(span.height(0.85f), 0.10f, 1e-5f));
+        const float tyaw = 0.2f;
+        const V tdir{std::cos(tyaw), std::sin(tyaw)}, tnorm{-std::sin(tyaw), std::cos(tyaw)};
+        const V tcentre{3.0f, 2.5f};
+        ApproachInputs in;
+        in.known = true;
+        in.centre = tcentre + 0.1f * tdir;
+        in.yaw = tyaw;
+        in.yaw_sigma = 0.02f;
+        in.half_extent = V{0.04f, 0.04f};
+        in.pos_cov = Eigen::Matrix2f::Identity() * 4e-4f;       // 2 cm
+        in.robot_pos_sigma_m = 0.02f;
+        in.robot = tcentre - 2.0f * tnorm;                      // 2 m off the long (-n) side
+        in.room_polygon = kRoom;
+        const rc::nbv::Obstacle table{.cx = tcentre.x(), .cy = tcentre.y(), .w = 1.8f, .h = 0.8f, .yaw = tyaw};
+        in.others.push_back(table);
+        in.supports.push_back({table, 1.0f});                   // r_table = 1: staged responsibility (floor/unmodelled: no footprint)
+        rc::pragmatic::approach::FaceFrame faces;
+        const auto o = approach_options(ApproachSides::Frontless, faces, in, cfg);
+        CHECK(not o.empty());
+        if (not o.empty())
+        {
+            const V s{o.front().pose.x, o.front().pose.y};
+            const float along = (s - tcentre).dot(tnorm), lateral = (s - tcentre).dot(tdir);
+            const float sigma = std::sqrt(4e-4f + 4e-4f);
+            CHECK(along < 0.0f and std::abs(along) > 0.4f);                         // on the robot's side, outside the table
+            CHECK(std::abs(std::abs(along) - 0.4f - cfg.stand.clearance_m - cfg.stand.sigma_k * sigma) < 2e-3f);   // clearance + k sigma off the edge (2 sigma short fails)
+            CHECK(near(lateral, 0.1f, 0.05f));                                      // abreast of the cup
+            CHECK(not rc::nbv::stands_inside(s, in.others, cfg.turn_radius_m));
+            CHECK(near(std::remainder(o.front().pose.yaw - std::atan2(-(s.y() - in.centre.y()), -(s.x() - in.centre.x())), 2 * pi), 0.0f));
+        }
+        for (const auto& x : o) CHECK(not rc::nbv::stands_inside(V{x.pose.x, x.pose.y}, in.others, cfg.turn_radius_m));
+    }
+
+
+    // (f) OF1 review I2: a FLOOR object whose centre overlaps another footprint (a chair under a table) has no supports, so its
+    // offers are exactly those it would get with no footprint knowledge of that kind: bit-identical standpoints.
+    {
+        auto in = bed_truth();
+        in.others.push_back(rc::nbv::Obstacle{.cx = 3.0f, .cy = 2.5f, .w = 0.6f, .h = 0.6f, .yaw = 0.1f});   // covers the bed centre
+        auto in0 = in;
+        in0.others.clear();
+        rc::pragmatic::approach::FaceFrame fa, fb;
+        const auto a = approach_options(ApproachSides::Fronted, fa, in, cfg);
+        const auto b = approach_options(ApproachSides::Fronted, fb, in0, cfg);
+        CHECK(a.size() == 4 and b.size() == 4);
+        // the pose of each side that is offered in both is bit-equal
+        for (const auto& x : a)
+            for (const auto& y : b)
+                if (x.name == y.name) CHECK(x.pose.x == y.pose.x and x.pose.y == y.pose.y and x.pose.yaw == y.pose.yaw);
+    }
+
+    // (g) split responsibility: ONE option per support hypothesis, each with its own standoff and the hypothesis' weight r_k (the
+    // share with no footprint, floor / unmodelled surface, is a hypothesis too). The table is not in `others` here, so the
+    // feasibility filter does not hide the pose.
+    {
+        const float tyaw = 0.2f;
+        const V tdir{std::cos(tyaw), std::sin(tyaw)}, tnorm{-std::sin(tyaw), std::cos(tyaw)};
+        const V tcentre{3.0f, 2.5f};
+        const rc::nbv::Obstacle table{.cx = tcentre.x(), .cy = tcentre.y(), .w = 1.8f, .h = 0.8f, .yaw = tyaw};
+        const auto cup = [&](float r)
+        {
+            ApproachInputs in;
+            in.known = true;
+            in.centre = tcentre + 0.1f * tdir;
+            in.yaw = tyaw; in.yaw_sigma = 0.02f;
+            in.half_extent = V{0.04f, 0.04f};
+            in.pos_cov = Eigen::Matrix2f::Identity() * 4e-4f;
+            in.robot_pos_sigma_m = 0.02f;
+            in.robot = tcentre - 2.0f * tnorm;
+            in.room_polygon = kRoom;
+            in.supports.push_back({table, r});
+            return in;
+        };
+        const float sigma = std::sqrt(4e-4f + 4e-4f);
+        const float d_table = 0.4f + cfg.stand.clearance_m + cfg.stand.sigma_k * sigma;                       // the table's edge, own clearance
+        const float d_floor = std::max(cfg.stand.min_standoff_m, 0.04f + cfg.stand.clearance_m + cfg.stand.sigma_k * sigma);   // the cup's own
+        const auto dist = [&](const ApproachInputs& in, const ApproachOption& o) { return (V{o.pose.x, o.pose.y} - in.centre).norm(); };
+        // the options on the robot's side (the first face): the leading direction's hypotheses are the first ones listed
+        const auto lead = [&](const ApproachInputs& in)
+        {
+            rc::pragmatic::approach::FaceFrame f;
+            const auto o = approach_options(ApproachSides::Frontless, f, in, cfg);
+            std::vector<ApproachOption> r;
+            for (const auto& x : o)
+                if (x.name.substr(0, x.name.find('@')) == o.front().name.substr(0, o.front().name.find('@'))) r.push_back(x);
+            return r;
+        };
+
+        // (g1) a cup 50/50 table / floor: two options, ~0.5 each, each standoff correct for ITS hypothesis
+        {
+            const auto in = cup(0.5f);
+            const auto o = lead(in);
+            CHECK(o.size() == 2);
+            if (o.size() == 2)
+            {
+                CHECK(near(o[0].weight, 0.5f, 1e-5f) and near(o[1].weight, 0.5f, 1e-5f));
+                CHECK(o[0].name != o[1].name);
+                const auto& far = dist(in, o[0]) > dist(in, o[1]) ? o[0] : o[1];
+                const auto& nearo = dist(in, o[0]) > dist(in, o[1]) ? o[1] : o[0];
+                CHECK(near(dist(in, far), d_table) and near(dist(in, nearo), d_floor));
+                CHECK(d_table > d_floor + 0.05f);   // the two hypotheses really want different places
+            }
+        }
+        // (g2) a cup CERTAIN on the table: one option, weight 1, the pre-split standpoint
+        {
+            const auto in = cup(1.0f);
+            const auto o = lead(in);
+            CHECK(o.size() == 1);
+            if (o.size() == 1)
+            {
+                CHECK(o[0].weight == 1.0f and o[0].name.find('@') == std::string::npos);
+                CHECK(near(dist(in, o[0]), d_table));
+            }
+        }
+        // (g3) a LOW-r hypothesis is still an option, carrying its small weight (no cut-off); the heavy one keeps the plain name
+        {
+            const auto in = cup(0.03f);
+            const auto o = lead(in);
+            CHECK(o.size() == 2);
+            if (o.size() == 2)
+            {
+                CHECK(near(o[0].weight, 0.97f, 1e-5f) and near(o[1].weight, 0.03f, 1e-5f));
+                CHECK(o[0].name.find('@') == std::string::npos and o[1].name.find('@') != std::string::npos);
+                CHECK(near(dist(in, o[0]), d_floor) and near(dist(in, o[1]), d_table));
+            }
+        }
+        // (g4) r = 0 on the table is no hypothesis: one floor option of weight 1 (the old r = 0 behaviour)
+        {
+            const auto in = cup(0.0f);
+            const auto o = lead(in);
+            CHECK(o.size() == 1 and o[0].weight == 1.0f and near(dist(in, o[0]), d_floor));
+        }
     }
 
     std::printf(bad == 0 ? "approach_affordance_test: OK\n" : "approach_affordance_test: %d FAILURES\n", bad);

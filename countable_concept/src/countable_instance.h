@@ -8,8 +8,10 @@
 
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstdint>
+#include <map>
 #include <limits>
 #include <memory>
 #include <string>
@@ -20,6 +22,7 @@
 
 #include "countable_model.h"        // CountableModel / CountableState
 #include "countable_belief.h"       // AI2 full-covariance belief (COUNTABLE.md)
+#include "countable_support_engines.h"   // OF1 per-support engines
 #include "countable_elapsed.h"      // ET1: belief clock + evidence span
 #include "countable_beam_staging.h" // rc::BeamLog (lidar-measures §7c.8 a0)
 #include "countable_viewpoint.h"    // rc::ViewpointPath (lidar-measures §7c.2: ρ from odometry)
@@ -179,6 +182,9 @@ struct CountableInstance
     // Last PUBLISHED yaw — the dead-band is on corner motion, so a pure rotation must republish too.
     float last_written_yaw = std::numeric_limits<float>::max();
     float last_written_cy = std::numeric_limits<float>::max();
+    // OF1: the last published RT origin z of a RESTING body (its base b̄, which moves without xy moving: a cup put from the floor on
+    // a table, or b̄ refined). Read only for a rests_on span; floor-anchored and hanging bodies keep the xy/yaw dead-band as it was.
+    float last_written_z = std::numeric_limits<float>::max();
     // Last GEOMETRY published to the graph (dims + mesh). Gates the per-cycle mesh/dim rewrite so a settled
     // bed stops jittering the retina mesh. Mirrors bottle_concept's last_pub_* publish gate.
     float last_pub_cx  = std::numeric_limits<float>::max();
@@ -187,6 +193,13 @@ struct CountableInstance
     float last_pub_h   = std::numeric_limits<float>::max();
     float last_pub_H   = std::numeric_limits<float>::max();
     float last_pub_yaw = std::numeric_limits<float>::max();
+    float last_pub_base = std::numeric_limits<float>::max();   // OF1: rests_on only — height_m = H − b̄ moves with the base
+    // OF1 per-support engines (countable_support_engines.h, spec 2026-12-10): a rests_on instance's support hypotheses, ONE persistent
+    // posterior each on its own support's top, and their responsibilities r_k (prior × contact term × accumulated Laplace evidence),
+    // re-read after every change of any hypothesis. ai2_belief is then the PUBLISHED mixture (support::publish), never updated itself.
+    // Both empty for every other class.
+    rc::countable::support::Bank support_bank;
+    rc::countable::support::State support_r;
     // Trace of the last RT-edge covariance published, so a stationary-but-still-tightening bed refreshes its
     // edge covariance on a meaningful uncertainty change (not only on a pose move).
     bool  size_std_published = false;   // size_std_m has been written once since the belief was seeded (S1)
@@ -236,13 +249,20 @@ struct CountableInstance
     float link_prob = 0.0f;
     float link_left_spot_prob = 0.0f;
 
-    // ── Existence log-odds (removal) ──────────────────────────────────────────────────────────────
-    // LiDAR free-space carve + mask-absence accrue negative evidence when the bed is demonstrably gone.
-    // Removed only when the removal decision holds for existence_remove_frames consecutive cycles (debounce)
-    // — deleting furniture warrants SUSTAINED evidence, not a transient hiccup.
+    // ── Existence log-odds (EX1: countable_existence_model.h, the one model) ─────────────────────────────────
+    // Predicted by the class's permanence hazard, updated once per NEW mask frame by the association outcome under the measured
+    // detector; NO clamp (the hazard bounds it). Deleted only when the published P(exists) x in-room mass is 0 (underflow).
     rc::exist::ExistenceBelief existence;
-    // Debounce state, SHARED (rc::exist::RemovalDebounce): the streak in ideal observations plus the
-    // consecutive-starved count that makes a condemned-but-unexecutable instance visible instead of frozen.
+    int           ex_run        = 0;      // the previous look's outcome (+1 hit, −1 miss, 0 none / out of view): the detector chain
+    std::uint64_t ex_last_ms    = 0;      // RAW stamp of the node's previous look (intervals through the scene time, ET1)
+    std::uint32_t ex_last_epoch = 0;      // ... and its scene-time epoch (another epoch: a first look)
+    float         ex_p_false    = -1.0f;  // P(a false mask is associated | ¬E) at the last look (<0: no look yet) — the look gain's p_f
+    float         ex_own_share  = 1.0f;   // PH1: P(this node's own mask is associated to it) at the last look (a twin nearby takes the rest)
+    float         ex_in_room    = 1.0f;   // share of the pose belief inside the room (3×3 quadrature) at the last look
+    // Each VIEW CELL's own detectability (bearing sector × range bin): per quadrature node of d, the log-likelihood of that cell's
+    // past looks (countable_existence_model.h ViewDetect, kDetGrid = 64). A systematic miss from one place lowers that cell's P_D.
+    std::map<int, std::array<double, 64>> ex_cells;
+    // EX1: no longer advanced (the debounce is gone); kept because the ai2 CSV still writes its streak column (always 0 now).
     rc::exist::RemovalDebounce existence_debounce;
 
     // SHARED mutual exclusion (common/exclusion): was another concept's object already standing here when this
@@ -291,6 +311,18 @@ struct CountableInstance
     // epistemic priority in the controller's EFE (attend + dwell until FE settles). See active-perception thread.
     float fe_baseline = -1.0f;    // <0 = uninitialised
     float fe_surprise = 0.0f;
+    // ── GF1: the PUBLISHED free energy (attribute `free_energy`), in nats, extensive over objects ──────────────────────
+    // F_object = the last update's Laplace free energy (data + prior + complexity, rc::ai::engine::FreeEnergy) on a cycle that
+    // measured; on a cycle that did not, the information the belief has lost since its last measured update (½log|P| − ½log|P_ref|);
+    // plus the existence evidence of the last existence step as a Bayes factor against "nothing there" (fe_exist_nats). The
+    // per-point mean energy (dbg_energy) is a diagnostic only. fe_ref_half_logdet = ½log|Σθθ| at the last measured update.
+    double fe_data = 0.0, fe_prior = 0.0, fe_complexity = 0.0;   // the last measured update's three parts (nats)
+    bool   fe_measured_now = false;                              // this cycle's update measured (else the loss term is published)
+    double fe_ref_half_logdet = std::numeric_limits<double>::quiet_NaN();
+    double fe_exist_nats = 0.0;                                  // existence step's surprise, −log(1 − p + p e^Δ)
+    double fe_total_nats = 0.0;                                  // what is published
+    // The last frame's innovation likelihood (rc::fe::step_innovation): chi-square, its DOF, and the inlier weight it produced.
+    float dbg_innov_d2 = 0.0f; int dbg_innov_k = 0; float dbg_inlier_w = 1.0f;
     bool  dbg_gated   = false;    // truncation-gated (predict-only, no geometric update) this frame
     // ★★AND WHETHER THAT VERDICT MEANS ANYTHING THIS CYCLE. run_inference returns EARLY when no fresh mask
     // reaches it, before `gated` is recomputed — so dbg_gated keeps whatever it held on the last cycle that

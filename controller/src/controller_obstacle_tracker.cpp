@@ -1,4 +1,5 @@
 #include "controller_obstacle_tracker.h"
+#include "../../common/rt_covariance/rt_covariance_block.h"
 
 #include "../../common/robot_footprint/robot_footprint.h"
 #include "lidar_body_guard.h"
@@ -274,18 +275,19 @@ namespace
 // a separate change.
 struct NullReport { template <class T> NullReport &operator<<(const T &) { return *this; } };
 
-float object_position_sigma_from_edge(const std::shared_ptr<DSR::DSRGraph> &graph, const DSR::Node &node)
+// The room-frame covariance of the object's translation (the xy block of the RT edge's rt_covariance, off-diagonal included);
+// nullopt when the producer publishes none, or the block is not a single well-formed 36-float one.
+std::optional<Eigen::Matrix2f> object_position_cov_from_edge(const std::shared_ptr<DSR::DSRGraph> &graph, const DSR::Node &node)
 {
-    if (graph == nullptr) return 0.f;
+    if (graph == nullptr) return std::nullopt;
     const auto parent = graph->get_attrib_by_name<parent_att>(node);
-    if (not parent.has_value()) return 0.f;
+    if (not parent.has_value()) return std::nullopt;
     const auto edge = graph->get_edge(parent.value(), node.id(), "RT");
-    if (not edge.has_value()) return 0.f;
+    if (not edge.has_value()) return std::nullopt;
     const auto cov = graph->get_attrib_by_name<rt_covariance_att>(edge.value());
-    if (not cov.has_value()) return 0.f;
+    if (not cov.has_value()) return std::nullopt;
     const auto &c = cov.value().get();
-    if (c.size() != 36) return 0.f;
-    return std::sqrt(std::max(0.f, std::max(c[0], c[7])));
+    return rc::rtcov::position_cov_xy(c);
 }
 }   // namespace
 
@@ -589,42 +591,18 @@ ControllerPolygons ControllerObstacleTracker::read_obstacle_polygons(std::uint64
             continue;
         }
 
-        // ── Clearance from the object's OWN position uncertainty — PLANNING COPY ONLY ───────────
-        // ★This must NOT touch `state`. state flows into known_graph_obstacles_ (the recorded geometry),
-        // into the display polygon and into round_radius_m, so inflating it in place makes the padded
-        // footprint the object's SIZE everywhere downstream — which is what blocked the robot when this
-        // was first written: the world model started believing tables were metres across.
-        //
-        // rt_covariance is a 6x6 row-major SE3 covariance [x,y,z,rx,ry,rz]; position variances are [0]
-        // and [1*6+1]=[7]. Concept agents write ONE 36-element block directly on the edge, unlike edges
-        // cortex's RT api manages, where it is a RING and block 0 is not the newest — hence the exact
-        // size test rather than a >=.
-        //
-        // ★AND IT MUST BE BOUNDED. A concept agent grows Sigma while it is not measuring the object, by
-        // design, so sigma rises without limit whenever the robot looks away — and an unbounded margin
-        // walls off the room. Past the robot's own radius, more clearance does not make a path safer, it
-        // makes it nonexistent; "I do not know where it is" is an argument to go and LOOK, which is what
-        // the epistemic affordances are for, not an argument to refuse to move.
-        ControllerObstacleState plan_state = state;   // planning-only; `state` stays the fitted truth
-        // Read sigma ALWAYS, even with the inflation disabled: the canvas draws it as a halo, and the
-        // whole point of that display is to watch sigma grow and shrink while the inflation is off.
-        const float sigma_pos = (node.type() != "obstacle")
-                              ? object_position_sigma_from_edge(graph_, node) : 0.f;
-        if (params_ != nullptr and params_->object_sigma_inflation_k > 0.f
-            and node.type() != "obstacle")
-        {
-            if (const float sigma = sigma_pos; sigma > 0.f)
-            {
-                const float want = 2.0f * params_->object_sigma_inflation_k * sigma;   // both sides
-                const float grow = std::min(want, std::max(0.f, params_->object_sigma_inflation_max_m));
-                plan_state.width_m += grow;
-                plan_state.depth_m += grow;
-                report << " sigma_pos=" << sigma << " inflated_by=" << grow
-                       << (grow < want ? " (CAPPED)" : "");
-            }
-        }
+        // ── The object's OWN position uncertainty (CS1) ───────────────────────────────────────────────────────
+        // rt_covariance is a 6x6 row-major SE3 covariance [x,y,z,rx,ry,rz] — ONE 36-float block written directly on the edge by the
+        // concept agents (cortex's own RT api keeps a RING there, hence the exact size test in position_cov_xy). Its xy block, the
+        // off-diagonal included, is the covariance of the footprint's room-frame translation. It is NOT used to grow the polygon:
+        // that was the old k*sigma inflation, capped at 0.30 m because an unbounded margin walls the room. The footprint stays the
+        // mean polygon at its true extent; the uncertainty rides with it (rc::ObjectObstacle::pos_cov) and the occupancy is the
+        // footprint convolved with the pose Gaussian — a soft occupancy OX1's −log(1 − p) already prices, which needs no cap because a
+        // wide sigma spreads a fixed risk over more cells instead of thickening a wall. Read ALWAYS: the canvas draws sigma as a halo.
+        const auto pos_cov = (node.type() != "obstacle") ? object_position_cov_from_edge(graph_, node) : std::optional<Eigen::Matrix2f>{};
+        const float sigma_pos = pos_cov.has_value() ? std::sqrt(std::max(pos_cov->coeff(0, 0), pos_cov->coeff(1, 1))) : 0.f;
 
-        auto polygon = ControllerObstacleModel::polygon_from_state(plan_state);
+        auto polygon = ControllerObstacleModel::polygon_from_state(state);
         report << " center=(" << state.center.x() << "," << state.center.y() << ") yaw=" << state.yaw_rad;
         if (!polygon.empty())
             report << " first_vertex=(" << polygon.front().x() << "," << polygon.front().y() << ")";
@@ -694,7 +672,8 @@ ControllerPolygons ControllerObstacleTracker::read_obstacle_polygons(std::uint64
         // (live 12-09: bed_30 at P 0.02, a hard 1.75 x 2.10 m box, held the robot "no route" for over two minutes.)
         const float exist_nats = rc::object_existence_nats(graph_->get_attrib_by_name<obj_exist_prob_att>(node));
         if (std::isfinite(exist_nats))
-            soft_objects_.push_back(rc::ObjectObstacle{.polygon = std::move(polygon), .risk_nats = exist_nats, .live_hits = {}});
+            soft_objects_.push_back(rc::ObjectObstacle{.polygon = std::move(polygon), .risk_nats = exist_nats, .live_hits = {},
+                                                  .pos_cov = pos_cov.value_or(Eigen::Matrix2f::Zero().eval())});
         else
             obstacles.push_back(std::move(polygon));
     }

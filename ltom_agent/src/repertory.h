@@ -26,6 +26,7 @@ struct Sighting
     std::int64_t room_key = -1;
     Pose2 pose;
     float w = 0, d = 0, h = 0;
+    float room_area_m2 = 0;   // the room's outline area (m2); 0 = no outline published yet
     std::int64_t born_ms = 0;
     std::string color_name;   // the owner's colour name (color_name attr); "" = not measured
     float color_prob = 0;
@@ -66,13 +67,15 @@ struct Entry
     float w = 0, d = 0, h = 0;
     std::string color_name;   // latest measured name ("" = never measured); the owner's belief is already the fusion
     float color_prob = 0;
-    // What the memory is worth: the owner's stated P(exists) averaged over every sighting (RO3, Repertory::observe), the
-    // mean of exist_sum over exist_n = the fraction of observed time the owner believed it present; a proxy for P(real),
-    // biased toward 1/2, not decayed across sessions. Was the LAST statement (2026-11-11), which a present-tense belief
-    // ending on a dip made 0.0177 for real chairs. nullopt = never stated (older file, or an owner that does not publish it).
+    // What the memory is worth: the owner's LATEST stated P(exists) (FM1) = its belief at the end of the object's life, which is
+    // what a memory of it should carry. It is the posterior, so later evidence about the same entry (a later life of the uid, an
+    // absence at recall) revises it. It was a time-average over every sighting (RO3), which stored hood_31 (died at p 0.05) at
+    // 0.400: an average of a belief over time is how long the owner believed, not what it believed last. The duplicates that
+    // RO3's average was protecting against (a real chair ending on a dip, re-born under a new uid) are now collapsed by
+    // collapse_duplicates (entry_merge.h). nullopt = never stated (older file, or an owner that does not publish it).
     std::optional<float> exist_prob;
-    double exist_sum = 0.0;          // the statements pooled so far (sum of P(exists)) and how many; 0 = an older file's
-    std::int64_t exist_n = 0;        // single exist_prob, read as one statement when the next one comes
+    double exist_sum = 0.0;          // the statements seen so far (sum of P(exists)) and how many: bookkeeping only, since FM1
+    std::int64_t exist_n = 0;        // exist_prob is the latest statement, not exist_sum / exist_n
     std::int64_t n_sightings = 0;
     std::vector<Life> lives;
     std::vector<Keyframe> keyframes;
@@ -129,6 +132,12 @@ public:
     const std::map<std::uint64_t, Entry>& entries() const { return entries_; }
     void insert_loaded(Entry e);        // the loader's door; marks nothing dirty
     void merge_thumb(std::uint64_t uid, int bin, float score, std::vector<std::uint8_t> jpeg);   // keeps the better view; a uid not in memory is ignored
+    // FM1: `dropped` is the same object as `survivor` (entry_merge.h decided it): its history, keyframes, views and sightings
+    // join the survivor's, the survivor keeps the later belief, and the dropped uid leaves the memory.
+    void absorb(std::uint64_t survivor, std::uint64_t dropped);
+    // The room's outline area as last published (FM1): the density the one-vs-two comparison needs. nullopt = never seen with an outline.
+    std::optional<float> room_area(std::int64_t room_key) const
+    { const auto it = room_area_.find(room_key); return it == room_area_.end() ? std::nullopt : std::optional<float>{it->second}; }
     bool dirty() const { return dirty_; }
     void clear_dirty() { dirty_ = false; }
 
@@ -153,6 +162,7 @@ private:
     std::int64_t grace_ms_;
     std::map<std::uint64_t, Entry> entries_;
     std::map<std::uint64_t, Pending> pending_;
+    std::map<std::int64_t, float> room_area_;
     bool dirty_ = false;
 };
 }
