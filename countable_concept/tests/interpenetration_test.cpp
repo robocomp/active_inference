@@ -76,7 +76,25 @@ int main(int argc, char** argv)
         // FINDING (R5 applied, see the report): the backrest vs the top has z depth min(0.85-0.70, 0.73-0.45) = 0.15, x depth 0.85 and
         // y depth 0.027 + 0.4 - 0.2055 = 0.2215 (the top CONTAINS the backrest's footprint, so its depth is the way out through the
         // top's far edge, not 0.054). z (0.15) is still the smallest axis: p does not depend on cx, cy there.
-        CHECK(t.grad(0) == 0.0 and t.grad(1) == 0.0);
+        // R7: z-only is the profile's correct answer here (moving the backrest top 0.15 is cheaper than the footprint 0.22)
+        CHECK(t.grad(0) == 0.0 and t.grad(1) == 0.0 and t.grad(2) != 0.0);
+    }
+    // chair_through_top, the drift path (Task 0): the backrest STRADDLES the top's edge y = 0.4 (its centre on the edge), so the
+    // footprint depth on the edge normal (0.027) is the smallest of the five axes and one GN step on (cx, cy) moves it out
+    {
+        const Th own = theta(0, 0.4 - 0.442 * 0.465, 0.85, 0.5, 0.465, 0);
+        const Term t = interpenetration_term(own, chair, 0.0, top_th, std0, top, 0.0, sig);
+        CHECK(t.E > 0.0);
+        const Eigen::Matrix2d Hxy = t.hess_gn.topLeftCorner<2, 2>();
+        const Eigen::Vector2d g = t.grad.head<2>();
+        CHECK(g.norm() > 0.0 and g(1) < 0.0);   // E falls as the chair moves +y, out across the edge
+        // hess is rank 1 (only the edge-normal axis): the ridge gives the minimum-norm Newton step
+        const Eigen::Vector2d step = -(Hxy + 1e-9 * Eigen::Matrix2d::Identity()).ldlt().solve(g);
+        Th moved = own; moved.head<2>() += step;
+        const auto B = solid_of(top_th, top, 0.0);
+        auto sep = [&](const Th& th) { return footprint_overlap(solid_of(th, chair, 0.0)[1], B[0]); };   // the backrest
+        CHECK(sep(own) > 0.0 and sep(moved) < sep(own));
+        CHECK(step(1) > 0.0);   // out across the edge
     }
     // the same through a THICK slab (z [0.46, 0.84]): the footprint axis is the minimum, so p depends on cx, cy and one GN step
     // on (cx, cy) increases the footprint separation
