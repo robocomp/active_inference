@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <format>
 #include <map>
@@ -26,7 +27,10 @@
 namespace rc::pref
 {
 
-enum class Kind { avoid_room, prefer_room, avoid_door };
+enum class Kind { avoid_room, prefer_room, avoid_door, max_speed, max_turn_rate, clearance, slow_near };
+inline constexpr Kind all_kinds[] = {Kind::avoid_room, Kind::prefer_room, Kind::avoid_door, Kind::max_speed,
+                                     Kind::max_turn_rate, Kind::clearance, Kind::slow_near};
+constexpr bool is_motion_kind(Kind k) { return k >= Kind::max_speed; }
 enum class Level { rather, dont, never };
 enum class Scope { now, always };
 
@@ -38,6 +42,8 @@ struct PlacePreference
     Scope scope = Scope::always;
     std::string words{};           ///< the person's own words
     std::int64_t said_ms = 0;      ///< when they said it (epoch ms)
+    float value = 0.f;             ///< motion kinds: m/s (max_speed, slow_near), rad/s (max_turn_rate), m (clearance)
+    float radius = 0.f;            ///< slow_near: the distance (m) over which the slow-down fades
 };
 
 /// The precision of each strength the person can say, in nats: the cost of finding itself where the preference says
@@ -63,6 +69,10 @@ constexpr std::string_view kind_name(Kind k)
         case Kind::avoid_room: return "avoid_room";
         case Kind::prefer_room: return "prefer_room";
         case Kind::avoid_door: return "avoid_door";
+        case Kind::max_speed: return "max_speed";
+        case Kind::max_turn_rate: return "max_turn_rate";
+        case Kind::clearance: return "clearance";
+        case Kind::slow_near: return "slow_near";
     }
     return "avoid_room";
 }
@@ -80,7 +90,7 @@ constexpr std::string_view scope_name(Scope s) { return s == Scope::now ? "now" 
 
 inline std::optional<Kind> parse_kind(std::string_view s)
 {
-    for (const Kind k : {Kind::avoid_room, Kind::prefer_room, Kind::avoid_door}) if (kind_name(k) == s) return k;
+    for (const Kind k : all_kinds) if (kind_name(k) == s) return k;
     return std::nullopt;
 }
 inline std::optional<Level> parse_level(std::string_view s)
@@ -98,10 +108,23 @@ inline std::optional<Scope> parse_scope(std::string_view s)
 /// The claim value the chat posts (human_claim kind `prefers`): "avoid_room|room_3|never|always".
 inline std::string encode_claim(const PlacePreference& p)
 {
-    return std::format("{}|{}|{}|{}", kind_name(p.kind), p.target, level_name(p.level), scope_name(p.scope));
+    std::string s = std::format("{}|{}|{}|{}", kind_name(p.kind), p.target, level_name(p.level), scope_name(p.scope));
+    if (is_motion_kind(p.kind)) s += std::format("|{}", p.value);
+    if (p.kind == Kind::slow_near) s += std::format("|{}", p.radius);
+    return s;
 }
 
-/// The claim value back; nullopt for anything that is not exactly four known fields with a target.
+/// A finite float parsed locale-independently; nullopt for anything else.
+inline std::optional<float> parse_float(std::string_view s)
+{
+    float x = 0.f;
+    const auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), x);
+    if (s.empty() or ec != std::errc{} or p != s.data() + s.size() or not std::isfinite(x)) return std::nullopt;
+    return x;
+}
+
+/// The claim value back; nullopt for anything that is not four known fields with a target (place kinds), plus a value
+/// (motion kinds), plus a radius (slow_near only).
 inline std::optional<PlacePreference> decode_claim(std::string_view v)
 {
     std::vector<std::string_view> f;
@@ -112,12 +135,28 @@ inline std::optional<PlacePreference> decode_claim(std::string_view v)
         if (bar == std::string_view::npos) break;
         start = bar + 1;
     }
-    if (f.size() != 4 or f[1].empty()) return std::nullopt;
+    if (f.size() < 4 or f.size() > 6 or f[1].empty()) return std::nullopt;
     const auto k = parse_kind(f[0]);
     const auto l = parse_level(f[2]);
     const auto s = parse_scope(f[3]);
     if (not k or not l or not s) return std::nullopt;
-    return PlacePreference{.kind = *k, .target = std::string(f[1]), .level = *l, .scope = *s};
+    if (f.size() == 6 and *k != Kind::slow_near) return std::nullopt;
+    if (*k == Kind::slow_near and f.size() != 6) return std::nullopt;
+    if (is_motion_kind(*k) and f.size() < 5) return std::nullopt;
+    PlacePreference p{.kind = *k, .target = std::string(f[1]), .level = *l, .scope = *s};
+    if (f.size() >= 5)
+    {
+        const auto v = parse_float(f[4]);
+        if (not v) return std::nullopt;
+        p.value = *v;
+    }
+    if (f.size() == 6)
+    {
+        const auto r = parse_float(f[5]);
+        if (not r) return std::nullopt;
+        p.radius = *r;
+    }
+    return p;
 }
 
 /// The key "forget that" uses: "pref:avoid_room:room_3".
@@ -175,6 +214,8 @@ inline float place_cost_nats(std::span<const PlacePreference> prefs, const Place
             case Kind::avoid_door:
                 for (const auto& d : where.doors) if (d == p.target) c += w;
                 break;
+            case Kind::max_speed: case Kind::max_turn_rate: case Kind::clearance: case Kind::slow_near:
+                break;   // motion preferences: motion_preferences.h
         }
     }
     if (where.room_key.has_value() and not in_preferred) c += prefer_w;
@@ -218,6 +259,11 @@ inline std::string preference_words(const PlacePreference& p, const std::map<std
         case Kind::avoid_door: return std::format("{} use {}", how, target);
         case Kind::prefer_room:
             return std::format("{} stay in {}", p.level == Level::never ? "always" : p.level == Level::dont ? "please" : "rather", target);
+        case Kind::max_speed: return std::format("{} go faster than about {:.2f} m/s", how, p.value);
+        case Kind::max_turn_rate: return std::format("{} turn faster than about {:.2f} rad/s", how, p.value);
+        case Kind::clearance: return std::format("{} come closer than {:.2f} m to {}", how, p.value, target);
+        case Kind::slow_near:
+            return std::format("{} go faster than about {:.2f} m/s within about {:.1f} m of {}", how, p.value, p.radius, target);
     }
     return target;
 }
