@@ -52,18 +52,36 @@ inline std::vector<SlowNearFootprint> resolve_slow_near(const std::vector<rc::pr
     return out;
 }
 
+// ★ Distances are from the robot's BODY, not its centre: "keep 1 m from the table" means the outline. body_r is the body's circumscribed radius
+// (the centre-to-footprint distance less body_r, floored at 0 by geometry: the outline cannot be closer than touching).
+inline float body_distance(const PrefFootprint &fp, const Eigen::Vector2f &p, float body_r)
+{ return std::max(0.f, fp.distance_to(p) - body_r); }
+
 // The nats-per-metre density the route and the cost-to-go pay at p: the sum of the clearance costs over every resolved object.
-inline float clearance_density_at(const std::vector<ClearanceFootprint> &cl, const Eigen::Vector2f &p)
+inline float clearance_density_at(const std::vector<ClearanceFootprint> &cl, const Eigen::Vector2f &p, float body_r)
 {
     float s = 0.f;
-    for (const auto &[c, fp] : cl) s += rc::pref::clearance_density_nats_per_m(fp.distance_to(p), c);
+    for (const auto &[c, fp] : cl) s += rc::pref::clearance_density_nats_per_m(body_distance(fp, p, body_r), c);
     return s;
 }
 // The slow_near speed limit at p: the least over the resolved slow_near objects (v_machine when none).
-inline float slow_near_limit_at(const std::vector<SlowNearFootprint> &sn, const Eigen::Vector2f &p, float v_machine)
+inline float slow_near_limit_at(const std::vector<SlowNearFootprint> &sn, const Eigen::Vector2f &p, float v_machine, float body_r)
 {
     float v = v_machine;
-    for (const auto &[s, fp] : sn) v = std::min(v, rc::pref::slow_near_speed(fp.distance_to(p), s, v_machine));
+    for (const auto &[s, fp] : sn) v = std::min(v, rc::pref::slow_near_speed(body_distance(fp, p, body_r), s, v_machine));
     return v;
+}
+// What the cost-to-go field's density depends on: the clearance entries only (object, distance, level, footprint pose), the pose quantised at
+// the field's own cell. Sub-cell jitter of an object's pose, or a change of speed / turn / slow_near preferences, leaves it unchanged, so the
+// field is not rebuilt for them (a slow_near / speed cost is paid by the policy per candidate, not by the field).
+inline std::string clearance_field_signature(const std::vector<ClearanceFootprint> &cl, float cell)
+{
+    const auto q = [cell](float x) { return static_cast<long>(std::lround(x / cell)); };
+    std::string sig;
+    for (const auto &[c, fp] : cl)
+        sig += c.object + ':' + std::to_string(c.d) + ':' + std::to_string(int(c.level)) + ':' + std::to_string(q(fp.c.x())) + ',' +
+               std::to_string(q(fp.c.y())) + ',' + std::to_string(q(fp.yaw)) + ',' + std::to_string(q(fp.half.x())) + ',' +
+               std::to_string(q(fp.half.y())) + ';';
+    return sig;
 }
 }  // namespace rc::policy

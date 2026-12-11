@@ -19,6 +19,7 @@ static BaseLimits limits()
   b.v_min_eff = 0.03f; b.w_min_eff = 0.08f; return b; }
 static rc::RobotFootprint body() { auto f = rc::RobotFootprint::shadow(); f.set_safety_margin(0.05f); return f; }
 static const CostToGo::Grid kGrid{{-4.f, -4.f}, 0.05f, 160, 160};
+static constexpr float kBodyR = 0.38f;   // Shadow's circumscribed radius, about
 static const auto no_extra = [](const V&) { return 0.f; };
 
 struct Scene
@@ -29,14 +30,13 @@ struct Scene
     CostToGo field;
     PolicyInput in;
     PolicyParams pp;
-    Scene() { pp.n_v = 25; }   // a 0.05 m/s grid, so the cost minimisers (never 0.31, dont 0.33, rather 0.39 m/s) are told apart by the candidate set
     void finish(V from = {0.f, 0.f})
     {
         V g = goal.p;
         field.build(kGrid, [](const V&) { return true; }, no_extra, std::span<const V>(&g, 1));
         in.pose = {from, kHalfPi};            // forward = +y
         in.sigma_rel_xy = 0.005f; in.sigma_rel_yaw = 0.005f;
-        in.returns = ret; in.body = &b; in.base = limits(); in.goal = &goal; in.field = &field;
+        in.returns = ret; in.body_radius_m = kBodyR; in.body = &b; in.base = limits(); in.goal = &goal; in.field = &field;
     }
 };
 static Decision run(Scene& s) { return decide(s.in, s.pp); }
@@ -74,7 +74,7 @@ int main()
         const FootprintLookup none = [](const std::string&) { return std::optional<PrefFootprint>{}; };
         const std::vector<rc::pref::Clearance> cl{{.object = "", .d = 1.f, .level = Level::dont}, {.object = "ghost", .d = 1.f, .level = Level::dont}};
         const auto r = resolve_clearances(cl, none);
-        float sum = 0.f; for (float x = -2.f; x <= 2.f; x += 0.1f) sum += clearance_density_at(r, {x, 0.f});
+        float sum = 0.f; for (float x = -2.f; x <= 2.f; x += 0.1f) sum += clearance_density_at(r, {x, 0.f}, 0.3f);
         CHECK("clearance, absent object: density == 0 everywhere", r.empty() and sum == 0.f);
     }
     { // clearance_never_blocks_the_only_passage: a 1.2 m corridor, a table jutting 0.3 m into it, clearance 1.0 m never. The cost is
@@ -88,13 +88,13 @@ int main()
         Scene s; s.goal.p = {0.f, 3.f}; s.goal.tol_xy = 0.25f;
         const float ps = s.pp.progress_scale_m;
         const auto free_fn = [&](const V& p) { return w.clearance(p, true) > 0.30f; };
-        const auto extra_fn = [&](const V& p) { return ps * rc::pref::clearance_density_nats_per_m(table.distance_to(p), cl); };
+        const auto extra_fn = [&](const V& p) { return ps * rc::pref::clearance_density_nats_per_m(body_distance(table, p, kBodyR), cl); };
         V g = s.goal.p;
         s.field.build(kGrid, free_fn, extra_fn, std::span<const V>(&g, 1));
         const auto surface = w.surface_points(0.05f);
         sim2d::Base base; base.lim = limits();
         Pose2 pose{{0.f, -2.5f}, kHalfPi};
-        float t = 0.f, tx = 0.f; bool reached = false; ProgressMonitor mon;
+        float t = 0.f; bool reached = false; ProgressMonitor mon;
         const float dt = 0.05f;
         for (int k = 0; k < 2400 and not reached; ++k, t += dt)
         {
@@ -111,11 +111,24 @@ int main()
             }
             base.step_velocity(t, dt);
             pose.p += base.v * dt * V(std::cos(pose.yaw), std::sin(pose.yaw)); pose.yaw += base.w * dt;
-            tx = std::max(tx, 0.f);
             if ((pose.p - s.goal.p).norm() <= s.goal.tol_xy) reached = true;
         }
         std::printf("  corridor: reached=%d at t=%.1f s, pose (%.2f, %.2f)\n", int(reached), t, pose.p.x(), pose.p.y());
         CHECK("clearance never does not block the only passage: the goal is reached", reached);
+    }
+    { // the field's signature: clearance entries only, quantised at the field's cell
+        const float cell = 0.05f;
+        const rc::pref::Clearance cl{.object = "table_1", .d = 1.0f, .level = Level::dont};
+        const PrefFootprint t0{.c = {2.f, 1.f}, .yaw = 0.f, .half = {0.4f, 0.2f}};
+        PrefFootprint t1 = t0; t1.c += V(0.01f, -0.01f);   // sub-cell jitter of the object's pose
+        PrefFootprint t2 = t0; t2.c += V(0.20f, 0.f);      // a real move
+        const auto s0 = clearance_field_signature({{cl, t0}}, cell);
+        CHECK("field signature: unchanged under sub-cell jitter", s0 == clearance_field_signature({{cl, t1}}, cell));
+        CHECK("field signature: changes when the object really moves", s0 != clearance_field_signature({{cl, t2}}, cell));
+        // a slow_near / max_speed preference is not in it: the signature is a function of the clearance entries alone
+        const rc::pref::SlowNear sn{.object = "chair_1", .v = 0.3f, .radius = 1.f, .level = Level::dont};
+        (void)sn;
+        CHECK("field signature: no clearance entries -> empty (speed / slow_near preferences never reach it)", clearance_field_signature({}, cell).empty());
     }
     std::printf("%s\n", fails ? "FAILED" : "ALL PASS");
     return fails ? 1 : 0;

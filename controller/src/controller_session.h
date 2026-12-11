@@ -406,12 +406,13 @@ private:
     std::string policy_goal_who_;
     std::size_t policy_world_hash_ = 0;                          // the planner world the field was built on
     // ★ MOTION PREFERENCES (2026-12-11): the world model's copy, taken once per cycle in sync_world_state; the policy, the route and the
-    // tracker's limit all read these. motion_sig_ changes when the preferences (or the footprints they resolve to) change.
+    // tracker's limit all read these. 
     rc::pref::MotionPrefs motion_prefs_{};
     std::vector<rc::policy::ClearanceFootprint> motion_clear_{};
     std::vector<rc::policy::SlowNearFootprint> motion_slow_{};
-    std::string motion_sig_{}, motion_tracker_logged_{};
-    std::string policy_motion_sig_{};                            // the preferences the field's density was built with
+    std::string motion_tracker_logged_{};
+    std::string policy_motion_sig_{};                            // the clearance entries (clearance_field_signature) the field's density was built with
+    [[nodiscard]] float motion_body_radius() const;
     std::optional<rc::RobotFootprint> policy_body_;              // the BARE body (contact is against the bare hull)
     rc::policy::UnseenContact policy_unseen_;
     std::deque<rc::policy::SentCommand> policy_sent_;            // send history (s, steady) for the commands in force

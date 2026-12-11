@@ -309,16 +309,30 @@ bool goal_reached(const PolicyInput& in)
 //   (measured: side-on test, the best end pose 0.11 m from the goal read k = 4/14).
 namespace
 {
+// ★ motion preferences: the speeds the preferences settle on — v_pref (1+tol), +-w_pref (1+tol), each slow_near's v (1+tol) — are put among the
+//   candidate values (first leg AND continuations), clipped to the window [lo, hi] the other values live in, and values that coincide with a grid
+//   point are not added twice. Without them the grid (n_v = 7) cannot land on the cost's minimiser and the chosen speed is a grid neighbour.
+void add_pref_speeds(const PolicyInput& in, float vlo, float vhi, float wlo, float whi, std::vector<float>& vs, std::vector<float>& ws)
+{
+    const auto put = [](std::vector<float>& xs, float x, float lo, float hi)
+    {
+        if (not (x >= lo and x <= hi)) return;
+        if (std::ranges::none_of(xs, [x](float y) { return std::abs(y - x) < 1e-4f; })) xs.push_back(x);
+    };
+    if (in.v_pref > 0.f) put(vs, rc::pref::preferred_speed(in.v_pref, in.v_level, vhi), vlo, vhi);
+    if (in.w_pref > 0.f)
+    {
+        const float w_star = rc::pref::preferred_speed(in.w_pref, in.w_level, whi);
+        put(ws, w_star, wlo, whi); put(ws, -w_star, wlo, whi);
+    }
+    for (const auto& sn : in.slow_near) put(vs, rc::pref::preferred_speed(sn.first.v, sn.first.level, vhi), vlo, vhi);
+}
 std::vector<std::pair<float, float>> coarse_set(const PolicyInput& in, const PolicyParams& p)
 {
     const float vc = std::min(in.base.v_max, in.base.a_lin * p.horizon_s);
     const float wc = std::min(in.base.w_max, in.base.a_rot * p.horizon_s);
     auto vs = linspace(-vc, vc, p.n_cont_v), ws = linspace(-wc, wc, p.n_cont_w);
-    // ★ motion preferences: the continuation set carries the speeds the preferences settle on (v_pref (1+tol), each slow_near's), so
-    //   "go on at the preferred speed" is among the second steps; without it only the machine's top speed and standstill are.
-    if (in.v_pref > 0.f) vs.push_back(std::min(vc, rc::pref::preferred_speed(in.v_pref, in.v_level, vc)));
-    if (in.w_pref > 0.f) { const float w_star = std::min(wc, rc::pref::preferred_speed(in.w_pref, in.w_level, wc)); ws.push_back(w_star); ws.push_back(-w_star); }
-    for (const auto& sn : in.slow_near) vs.push_back(std::min(vc, rc::pref::preferred_speed(sn.first.v, sn.first.level, vc)));
+    add_pref_speeds(in, -vc, vc, -wc, wc, vs, ws);
     keep_executable(vs, in.base.v_min_eff);
     keep_executable(ws, in.base.w_min_eff);
     std::vector<std::pair<float, float>> out;
@@ -342,6 +356,7 @@ float leg_pref_nats(const PolicyInput& in, float k_credit, float v, float w, con
         {
             float dmin = kInf;
             for (const Pose2& q : *sw) dmin = std::min(dmin, fp.distance_to(q.p));
+            dmin = std::max(0.f, dmin - in.body_radius_m);   // from the body's outline, not its centre
             n += rc::pref::slow_near_cost_nats(std::abs(v), dmin, s, k_credit);
         }
     return n;
@@ -540,6 +555,7 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
     //   rolled out from the current velocity like every other candidate).
     const float vr = std::min(in.base.v_max, in.base.a_lin * T), wr = std::min(in.base.w_max, in.base.a_rot * T);
     vs.push_back(0.f); ws.push_back(0.f);
+    add_pref_speeds(in, vlo, vhi, wlo, whi, vs, ws);
     if (vlo >= 0.f) vs.push_back(-vr);
     if (wlo >= 0.f) ws.push_back(-wr);
     if (whi <= 0.f) ws.push_back(wr);
@@ -567,9 +583,10 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
             c.lps = lp_safe(in, p, start, in.v_now, in.w_now, v, w, &c.end, std::log1p(-p.release_risk_max), &c.dur);
             // ★ Task R: the swept space the camera has not looked at carries the unseen-contact prior, in the same units as the
             //   seen cells' P(contact): lps_u = lps + (blind / (v_max T)) log(1 - kPriorBlocked); eligibility reads lps_u
+            std::vector<Pose2> sw1;   // the first leg's rollout, made once for the camera model and the motion preferences
             if (not stop and in.camera_half_fov_rad >= 0.f)
             {
-                const auto sw1 = rollout(start, in.v_now, in.w_now, v, w, p.horizon_s, in.base, p.dt);
+                sw1 = rollout(start, in.v_now, in.w_now, v, w, p.horizon_s, in.base, p.dt);
                 c.blind1 = blind_length(sw1, in);
                 c.ded1 = kBlindPrice * c.blind1 + kReversePrice * reverse_length(sw1, in);
             }
@@ -579,8 +596,8 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
             {
                 if (has_motion_prefs(in))   // the first leg's motion-preference nats (the plan's net rate is read from them)
                 {
-                    const auto swp = rollout(start, in.v_now, in.w_now, v, w, p.horizon_s, in.base, p.dt);
-                    c.pref1 = leg_pref_nats(in, pref_k_credit(p), v, w, &swp);
+                    if (sw1.empty()) sw1 = rollout(start, in.v_now, in.w_now, v, w, p.horizon_s, in.base, p.dt);
+                    c.pref1 = leg_pref_nats(in, pref_k_credit(p), v, w, &sw1);
                 }
                 c.prog = progress(in, start, c.end); ++d.eligible;
                 c.cprog = c.prog - c.ded1;   // credited: blind and reverse travel earn nothing

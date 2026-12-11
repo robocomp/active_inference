@@ -140,12 +140,6 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
         motion_prefs_ = world_model.motion_prefs();
         motion_clear_ = world_model.clearance_footprints();
         motion_slow_ = world_model.slow_near_footprints();
-        std::string sig;
-        for (const auto &[c, fp] : motion_clear_) sig += std::format("c{}:{:.2f}:{}:{:.2f},{:.2f},{:.2f};", c.object, c.d, int(c.level), fp.c.x(), fp.c.y(), fp.yaw);
-        for (const auto &[s2, fp] : motion_slow_) sig += std::format("s{}:{:.2f}:{:.2f}:{}:{:.2f},{:.2f},{:.2f};", s2.object, s2.v, s2.radius, int(s2.level), fp.c.x(), fp.c.y(), fp.yaw);
-        if (motion_prefs_.v_pref) sig += std::format("v{:.2f}:{};", *motion_prefs_.v_pref, int(motion_prefs_.v_level));
-        if (motion_prefs_.w_pref) sig += std::format("w{:.2f}:{};", *motion_prefs_.w_pref, int(motion_prefs_.w_level));
-        motion_sig_ = std::move(sig);
     }
     // End-to-end perception latency, sampled once per cycle where the world model is in scope. Measured
     // against the RT edge's own validity stamp (the lidar scan behind the pose), so it spans capture ->
@@ -2419,7 +2413,7 @@ rc::RouteOptimizerConfig ControllerSession::make_route_optimizer_config(bool wit
     opt.w_jerk = params_ ? params_->route_jerk_weight : 0.f;
     // ★ motion preferences: a clearance preference is nats per metre of route; the config owns a COPY of the footprints (it outlives this call)
     if (not motion_clear_.empty())
-        opt.extra_density = [cl = motion_clear_](const Eigen::Vector2f &p) { return rc::policy::clearance_density_at(cl, p); };
+        opt.extra_density = [cl = motion_clear_, br = motion_body_radius()](const Eigen::Vector2f &p) { return rc::policy::clearance_density_at(cl, p, br); };
     return opt;
 }
 
@@ -2909,16 +2903,25 @@ std::optional<float> ControllerSession::clearance_speed_limit(const DrivenCurve 
 // The speed ceiling the motion preferences put on the tracker: v* = preferred_speed(v_pref) (the minimiser of the speed cost against the
 // progress credit), and, along a driven curve, the slow_near profile at the robot's arc length (position_speed_profile: the braking pass
 // starts the slowdown before the object). nullopt when no preference applies.
+// The body's circumscribed radius (bare hull, no safety margin): preference distances are from the outline, not the centre.
+float ControllerSession::motion_body_radius() const
+{
+    rc::RobotFootprint bare = approach_body_;
+    bare.set_safety_margin(0.f);
+    return bare.circumscribed_radius();
+}
+
 std::optional<float> ControllerSession::motion_speed_limit(const DrivenCurve &curve, const ControllerRobotPose &robot_pose,
                                                            const rc::TrajectoryController &path_controller) const
 {
     if (params_ == nullptr) return std::nullopt;
     const float v_machine = params_->max_adv_speed_mps;
+    const float br = motion_body_radius();
     std::optional<float> lim;
     if (motion_prefs_.v_pref) lim = rc::pref::preferred_speed(*motion_prefs_.v_pref, motion_prefs_.v_level, v_machine);
     if (not motion_slow_.empty())
     {
-        float v = rc::policy::slow_near_limit_at(motion_slow_, robot_pose.pos, v_machine);   // at the robot, whatever drives it
+        float v = rc::policy::slow_near_limit_at(motion_slow_, robot_pose.pos, v_machine, br);   // at the robot, whatever drives it
         if (curve.valid() and path_controller.is_active())
         {
             const rc::RouteSpline &sp = *curve.spline;
@@ -2927,7 +2930,7 @@ std::optional<float> ControllerSession::motion_speed_limit(const DrivenCurve &cu
                 float a_dec = std::max(0.05f, path_controller.params.cbf_max_decel);
                 if (base_capability_.max_linear_decel_mps2.has_value()) a_dec = std::min(a_dec, std::max(0.05f, *base_capability_.max_linear_decel_mps2));
                 const auto prof = rc::position_speed_profile(sp, v_machine, a_dec,
-                    [this, v_machine](const Eigen::Vector2f &q) { return rc::policy::slow_near_limit_at(motion_slow_, q, v_machine); });
+                    [this, v_machine, br](const Eigen::Vector2f &q) { return rc::policy::slow_near_limit_at(motion_slow_, q, v_machine, br); });
                 if (not prof.empty())
                 {
                     const float step = std::max(0.02f, sp.spacing());
