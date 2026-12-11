@@ -388,7 +388,7 @@ static void unknown_saved_report_skipped_rest_loads()
     const auto at = txt.find("gone|mem:41");
     CHECK(at != std::string::npos);
     if (at == std::string::npos) return;
-    txt.replace(at, 5, "colour");   // a newer build's predicate
+    txt.replace(at, 4, "colour");   // a newer build's predicate
     { std::ofstream o(f); o << txt; }
     Repertory r2(3000);
     HumanBook b2;
