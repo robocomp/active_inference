@@ -862,3 +862,11 @@ target_compile_options(phantom_association_test PRIVATE -O2)
 target_link_libraries(phantom_association_test PRIVATE Eigen3::Eigen)
 add_test(NAME phantom_association_test COMMAND phantom_association_test)
 set_tests_properties(phantom_association_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# NI1 task 1: penetration of two unions of upright boxes + the profile term E = 1/2 p^2/(sigma_s^2 + v) (countable_interpenetration.h).
+# Run: ./interpenetration_test ../../../common/concept_manifest
+add_executable(interpenetration_test interpenetration_test.cpp)
+target_include_directories(interpenetration_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(interpenetration_test PRIVATE -O2)
+target_link_libraries(interpenetration_test PRIVATE Eigen3::Eigen)
+add_test(NAME interpenetration_test COMMAND interpenetration_test ${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest)

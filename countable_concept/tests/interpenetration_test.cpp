@@ -1,0 +1,186 @@
+// interpenetration_test — NI1 task 1: the penetration of two unions of upright boxes and the profile term E = ½p²/(σ_s² + v)
+// (countable_interpenetration.h). Every bound is exact geometry or a stated finite-difference rounding.
+// Run: ./interpenetration_test MANIFEST_DIR
+#include <clocale>
+#include <cmath>
+#include <cstdio>
+#include <numbers>
+#include <string>
+#include "countable_interpenetration.h"
+#include "concept_manifest/shape_parts.h"
+
+static int bad = 0;
+#define CHECK(c) do { if (not (c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++bad; } } while (0)
+
+using namespace rc::interp;
+using Th = Eigen::Matrix<double, 6, 1>;
+namespace parts = rc::ai::parts;
+namespace mf = rc::manifest;
+
+static Th theta(double cx, double cy, double H, double w, double h, double yaw) { Th t; t << cx, cy, H, w, h, yaw; return t; }
+
+// A one-box class (solid = "parts", one row filling the body band).
+static std::vector<mf::ShapePart> one_box_rows() { return {{"box", 0.f, 0.f, 1.f, 1.f, 0.f, 1.f}}; }
+static parts::Table one_box(const std::vector<mf::ShapePart>& rows) { parts::Table T; T.parts = rows; T.solid_is_parts = true; return T; }
+
+// The footprint separation of two boxes (the smallest footprint SAT overlap): the more negative the more separated.
+static double footprint_overlap(const PartBox& a, const PartBox& b)
+{
+    PartBox a2 = a, b2 = b;
+    a2.z0 = b2.z0 = 0.0; a2.z1 = b2.z1 = 1.0;   // drop the z axis
+    return penetration(a2, b2);
+}
+
+int main(int argc, char** argv)
+{
+    std::setlocale(LC_ALL, "");
+    const std::string dir = argc > 1 ? argv[1] : "../../../common/concept_manifest";
+    const auto chair_rows = mf::load_shape_parts(dir + "/chair.concept.toml");
+    // the chair's seat_top proportion: seat top at 0.45 of a 0.85 chair
+    const std::vector<double> q{0.45 / 0.85};
+    parts::Table chair; chair.parts = chair_rows; chair.solid_is_parts = true; chair.q = q; chair.n_q = 1;
+    const auto top_rows = std::vector<mf::ShapePart>{{"top", 0.f, 0.f, 1.f, 1.f, 0.70f / 0.73f, 1.f}};
+    const parts::Table top = one_box(top_rows);   // top 1.2 x 0.8 at z [0.70, 0.73]: H 0.73, z0 0
+    const Th top_th = theta(0, 0, 0.73, 1.2, 0.8, 0);
+    const Th std0 = Th::Zero();
+    const double sig = 0.02;
+
+    // solid_of: the chair is six solid boxes with seat top 0.45 and back top 0.85
+    {
+        const auto S = solid_of(theta(0, 0, 0.85, 0.5, 0.465, 0), chair, 0.0);
+        CHECK(S.size() == 6);
+        double zmax = 0, seat_top = 0;
+        for (const auto& b : S) { zmax = std::max(zmax, b.z1); if (b.z0 > 0.2) seat_top = std::max(seat_top, b.z1); }
+        CHECK(std::abs(zmax - 0.85) < 1e-6);
+        CHECK(S.size() == 6 and std::abs(S[0].z1 - 0.45) < 1e-6);
+        (void)seat_top;
+    }
+    // a region row is not solid
+    {
+        auto rows = one_box_rows(); rows.push_back({"base", 0.f, 0.f, 1.f, 1.f, 0.f, 0.5f, -1, -1, 0.f, 0.f, true});
+        CHECK(solid_of(theta(0, 0, 1, 1, 1, 0), one_box(rows), 0.0).size() == 1);
+    }
+
+    // tucked_chair_zero: the backrest outside the top's footprint, the seat under it
+    {
+        const Term t = interpenetration_term(theta(0, 0.23, 0.85, 0.5, 0.465, 0), chair, 0.0, top_th, std0, top, 0.0, sig);
+        CHECK(t.E == 0.0);
+        CHECK(t.grad.isZero(0));
+        CHECK(t.hess_gn.isZero(0));
+    }
+    // chair_through_top: the same chair centred under the top's centre
+    {
+        const Th own = theta(0, 0, 0.85, 0.5, 0.465, 0);
+        const Term t = interpenetration_term(own, chair, 0.0, top_th, std0, top, 0.0, sig);
+        CHECK(t.E > 0.0);
+        // FINDING (see the report): the top (z 0.70-0.73) lies wholly inside the backrest's z range [0.45, 0.85], so the smallest
+        // of the five SAT axes is z (0.03 < the footprint's 0.054): p does not depend on cx, cy and the cx,cy GN block is 0.
+        CHECK(std::abs(t.grad(0)) == 0.0 and std::abs(t.grad(1)) == 0.0);
+    }
+    // the same through a THICK slab (z [0.46, 0.84]): the footprint axis is the minimum, so p depends on cx, cy and one GN step
+    // on (cx, cy) increases the footprint separation
+    {
+        const auto rows = std::vector<mf::ShapePart>{{"slab", 0.f, 0.f, 1.f, 1.f, 0.46f / 0.84f, 1.f}};
+        const parts::Table slab = one_box(rows);
+        const Th sth = theta(0, 0, 0.84, 1.2, 0.8, 0);
+        const Th own = theta(0.1, 0.0, 0.85, 0.5, 0.465, 0);
+        const Term t = interpenetration_term(own, chair, 0.0, sth, std0, slab, 0.0, sig);
+        CHECK(t.E > 0.0);
+        const Eigen::Matrix2d Hxy = t.hess_gn.topLeftCorner<2, 2>();
+        const Eigen::Vector2d g = t.grad.head<2>();
+        CHECK(g.norm() > 0.0);
+        // the back-rest/slab pair alone is rank 1 in (cx,cy): a tiny ridge makes the step defined (the minimum-norm step)
+        const Eigen::Vector2d step = -(Hxy + 1e-9 * Eigen::Matrix2d::Identity()).ldlt().solve(g);
+        Th moved = own; moved.head<2>() += step;
+        const auto A0 = solid_of(own, chair, 0.0), A1 = solid_of(moved, chair, 0.0);
+        const auto B = solid_of(sth, slab, 0.0);
+        double s0 = 0, s1 = 0;
+        for (const auto& a : A0) s0 += footprint_overlap(a, B[0]) > 0 and penetration(a, B[0]) > 0 ? footprint_overlap(a, B[0]) : 0.0;
+        for (const auto& a : A1) s1 += footprint_overlap(a, B[0]) > 0 and penetration(a, B[0]) > 0 ? footprint_overlap(a, B[0]) : 0.0;
+        CHECK(s1 < s0);
+    }
+
+    // rotated_pairs: symmetric in a<->b and continuous in yaw
+    {
+        const double yaws[] = {0.0, std::numbers::pi / 4, std::numbers::pi / 2};
+        double jump = 0.0;
+        for (double ya : yaws)
+            for (double yb : yaws)
+            {
+                const PartBox a{{0.0, 0.0}, ya, 0.4, 0.25, 0.0, 1.0}, b{{0.3, 0.2}, yb, 0.35, 0.15, 0.2, 0.9};
+                const double p = penetration(a, b);
+                CHECK(p > 0.0);
+                CHECK(std::abs(p - penetration(b, a)) < 1e-12);
+                for (double e : {1e-6, 1e-9})
+                {
+                    PartBox a2 = a; a2.yaw += e;
+                    PartBox b2 = b; b2.yaw -= e;
+                    const double j = std::max(std::abs(penetration(a2, b) - p), std::abs(penetration(a, b2) - p));
+                    // Lipschitz: every axis overlap moves by at most (ra + rb + |d|)·e <= 4 m·e per rad (a jump would not shrink with e)
+                    CHECK(j < 4.0 * e);
+                    jump = std::max(jump, j);
+                }
+            }
+        CHECK(jump < 4e-6);
+        // apart on one axis: zero; touching: zero
+        CHECK(penetration({{0, 0}, 0.3, 0.5, 0.5, 0, 1}, {{3, 0}, 0.0, 0.5, 0.5, 0, 1}) == 0.0);
+        CHECK(penetration({{0, 0}, 0.0, 0.5, 0.5, 0, 1}, {{1, 0}, 0.0, 0.5, 0.5, 0, 1}) == 0.0);
+    }
+
+    // partial_std: only the neighbour's position is uncertain
+    {
+        Th s = Th::Zero(); s(0) = s(1) = 0.05;
+        const Term t = interpenetration_term(theta(0, 0, 0.85, 0.5, 0.465, 0), chair, 0.0, top_th, s, top, 0.0, sig);
+        CHECK(std::isfinite(t.E) and t.grad.allFinite() and t.hess_gn.allFinite() and t.E > 0.0);
+    }
+
+    // hanging_over_base: a hood over [1.99, 2.28] above a worktop over [0.02, 0.76]
+    {
+        const auto rows = one_box_rows();
+        const parts::Table T = one_box(rows);
+        const Term t = interpenetration_term(theta(0, 0, 2.28, 0.6, 0.5, 0), T, 1.99, theta(0, 0, 0.76, 0.6, 0.5, 0), std0, T, 0.02, sig);
+        CHECK(t.E == 0.0);
+    }
+
+    // soft_in_sigma: E strictly decreasing in s, no step
+    {
+        Th base; base << 0.05, 0.05, 0.02, 0.02, 0.02, 0.05;
+        const Th own = theta(0, 0, 0.85, 0.5, 0.465, 0);
+        double prev = std::numeric_limits<double>::infinity();
+        for (double s : {0.0, 0.5, 1.0, 2.0, 4.0})
+        {
+            const Term t = interpenetration_term(own, chair, 0.0, top_th, s * base, top, 0.0, sig);
+            CHECK(t.E > 0.0 and t.E < prev);
+            prev = t.E;
+        }
+        // no step: a tiny s changes E by a tiny amount
+        const double e0 = interpenetration_term(own, chair, 0.0, top_th, 0.0 * base, top, 0.0, sig).E;
+        const double e1 = interpenetration_term(own, chair, 0.0, top_th, 1e-9 * base, top, 0.0, sig).E;
+        CHECK(std::abs(e1 - e0) < 1e-9 * e0);
+    }
+
+    // the gradient equals an independent finite difference of the pair sum (v = 0): grad = Σ p ∂p/∂θ / σ_s²
+    {
+        const Th own = theta(0.1, 0.0, 0.85, 0.5, 0.465, 0.2);
+        const auto rows = std::vector<mf::ShapePart>{{"slab", 0.f, 0.f, 1.f, 1.f, 0.46f / 0.84f, 1.f}};
+        const parts::Table slab = one_box(rows);
+        const Th sth = theta(0, 0, 0.84, 1.2, 0.8, 0);
+        const Term t = interpenetration_term(own, chair, 0.0, sth, std0, slab, 0.0, sig);
+        const auto B = solid_of(sth, slab, 0.0);
+        auto E_of = [&](const Th& th)   // ½ Σ p²/σ² (p > 0)
+        {
+            double e = 0;
+            for (const auto& a : solid_of(th, chair, 0.0)) { const double p = penetration(a, B[0]); e += 0.5 * p * p / (sig * sig); }
+            return e;
+        };
+        for (int k = 0; k < 6; ++k)
+        {
+            Th up = own, dn = own; up(k) += 1e-5; dn(k) -= 1e-5;
+            const double fd = (E_of(up) - E_of(dn)) / 2e-5;
+            CHECK(std::abs(fd - t.grad(k)) <= 1e-6 * std::max(1.0, std::abs(fd)));
+        }
+    }
+
+    std::printf(bad ? "FAILED: %d\n" : "interpenetration_test: all pass\n", bad);
+    return bad ? 1 : 0;
+}
