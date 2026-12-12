@@ -62,6 +62,11 @@ LIST(APPEND SOURCES
   ../src/custom_widget.h
 )
 
+# The ZED overlay draws each object as its CLASS PART MODEL (src/model_silhouette.h), read from the class manifests. The agent
+# tries the CWD-relative path the countable engine uses first; this absolute one is the fallback. One TU only, so no rebuild.
+set_source_files_properties(../src/camera_visualizer.cpp PROPERTIES
+  COMPILE_DEFINITIONS RC_MANIFEST_DIR="${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest")
+
 LIST(APPEND LIBS ${LIBS} Qt6PrintSupport Qt6Xml
             Boost::system Boost::filesystem)
 
@@ -213,6 +218,15 @@ set_target_properties(door_apertures_selftest PROPERTIES RUNTIME_OUTPUT_DIRECTOR
 add_executable(proto_frame_test EXCLUDE_FROM_ALL ../tools/proto_frame_test.cpp)
 target_include_directories(proto_frame_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src)
 set_target_properties(proto_frame_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../../bin)
+
+# ── model_silhouette_test ─────────────────────────────────────────────────────
+# The ZED overlay's model z-buffer (src/model_silhouette.h): occlusion, the class part model, area, near clip, cost.
+# Header-only. Build with:  make -C build model_silhouette_test && ../bin/model_silhouette_test
+add_executable(model_silhouette_test EXCLUDE_FROM_ALL ../tests/model_silhouette_test.cpp)
+target_include_directories(model_silhouette_test PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../src)
+target_link_libraries(model_silhouette_test Eigen3::Eigen)
+target_compile_definitions(model_silhouette_test PRIVATE RC_MANIFEST_DIR="${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest")
+set_target_properties(model_silhouette_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/../../bin)
 
 # ── room_frame_pose_test ──────────────────────────────────────────────────────
 # gt_error.csv room_name,room_est_* columns come from the published pose, not a graph read. Header-only.

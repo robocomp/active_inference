@@ -23,7 +23,10 @@
 #include <memory>
 #include <string>
 
+#include <unordered_map>
+
 #include "corner_detector.h"
+#include "model_silhouette.h"   // rc::overlay — the model depth buffer + class part solids (pure)
 #include "image_edge_types.h"   // rc::CornerDetector::CornerMatch (matched-corner overlay)
 #include "../../common/room_resolve/room_resolve.h"   // rc::room::current_room_frame (the room is room_1, room_2, …)
 
@@ -208,6 +211,12 @@ class CameraVisualizer : public QDialog
             std::array<Eigen::Vector3f, 8> corners;  // room frame, metres
             std::string category;                    // drives the overlay colour
             std::string node_name;
+            // The same box as a pose + dims, for the part-model silhouette (model_silhouette.h): room←object, the published
+            // width/depth/height, the body's base in the object frame (0 base-anchored, −h/2 for a centre-anchored bottle),
+            // and the class (object_subtype) whose manifest holds the parts.
+            Eigen::Affine3f room_T_object = Eigen::Affine3f::Identity();
+            float width = 0.f, depth = 0.f, height = 0.f, z_lo = 0.f;
+            std::string concept_class;
         };
         // Read every DSR node whose type is in overlay_object_types_ (config Overlay.ObjectTypes:
         // object/table/cylinder/chair/…) and build its oriented room-frame box from
@@ -237,6 +246,18 @@ class CameraVisualizer : public QDialog
         // silently and nothing else could tell you it had. RT_API::TimeQueryInfo reports it natively
         // now, per outcome AND with the gap, so these are superseded rather than duplicated. Their
         // successor is common/rt_query_probe, wired at the query in the .cpp.)
+
+        // ── Occlusion-aware model overlay (pinhole cameras) ───────────────────────────────────────────
+        // Walls and every object's CLASS PART MODEL go into one depth buffer (model_silhouette.h); each is painted only where
+        // it is the nearest model surface, and the floor/ceiling lines and grid are cut where a model surface hides them.
+        // The class parts are read once per class from common/concept_manifest (nullopt cached = box fallback).
+        const rc::overlay::ClassParts* class_parts_for(const std::string& concept_class);
+        std::unordered_map<std::string, std::optional<rc::overlay::ClassParts>> class_parts_;
+        // Per-frame cost of the model z-buffer (build + raster + compose), logged every ~10 s.
+        double model_raster_ms_sum_ = 0.0, model_raster_ms_max_ = 0.0;
+        int    model_raster_frames_ = 0;
+        QElapsedTimer model_raster_log_timer_;
+        std::vector<std::uint32_t> model_overlay_argb_;   // GUI-thread scratch: the composed overlay (buffer resolution)
 
         void draw_projections(QImage& image, std::uint64_t rt_timestamp);
         void draw_status_overlay(QImage& image) const;
