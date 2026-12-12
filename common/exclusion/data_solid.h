@@ -16,8 +16,11 @@
 
 #include <cmath>
 #include <cstddef>
+#include <numbers>
 #include <optional>
 #include <span>
+
+#include <Eigen/Dense>
 
 #include "claims.h"   // rc::exclusion::Claim
 
@@ -40,6 +43,19 @@ inline std::optional<DataSolid> parse_data_solid(std::span<const float> v)
     const DataSolid s{v[0], v[1], v[2], v[3], v[4], v[5], v[6]};
     if (not (s.w > 0.0f and s.d > 0.0f and s.height > 0.0f)) return std::nullopt;
     return s;
+}
+
+// A data solid carried from its parent's frame into another (final review M1): T = the reader's frame ← the parent's frame, a rigid
+// transform about +z (rooms are level). The centre and base move with T, the yaw turns by T's, the extents are unchanged.
+inline DataSolid transformed(const DataSolid& s, const Eigen::Matrix4d& T)
+{
+    const Eigen::Vector4d p = T * Eigen::Vector4d(s.x, s.y, s.z, 1.0);
+    DataSolid o = s;
+    o.x = float(p(0));
+    o.y = float(p(1));
+    o.z = float(p(2));
+    o.yaw = float(std::remainder(double(s.yaw) + std::atan2(T(1, 0), T(0, 0)), 2.0 * std::numbers::pi));
+    return o;
 }
 
 // A claim as the recursion reads it: the data-only footprint and band [z, z + height_m], in the claim's (the reader's room) frame.

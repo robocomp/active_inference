@@ -205,8 +205,11 @@ it; the NI projection itself keeps reading the published solid (R13), and consum
 cabinet, bottle, door, hood, table and refrigerator weigh their own birth, existence and fit by them. The swap from the projected
 solid to `data_solid` therefore lives in the one claims reader, rc::exclusion::foreign_claims (common/exclusion/exclusion.h, the
 pure half in common/exclusion/data_solid.h), not in the countable agent. Planners and NBV read collect_graph_obstacles (the RT) and
-keep the projected solid: they plan around what is published. Test: door_concept/tests/test_foreign_claims_data_solid.cpp (a
-standalone DSRGraph: a node with a data_solid claims it exactly, a node without keeps its RT, the obstacle walk keeps the RT).
+keep the projected solid: they plan around what is published. The data solid is stated in the frame of the node's RT parent
+(final review M1): used as is when that parent is the current room (the claims' frame), carried through room ← parent otherwise,
+and left at the published solid when that transform does not resolve. Test: door_concept/tests/test_foreign_claims_data_solid.cpp (a
+standalone DSRGraph: a node with a data_solid claims it exactly, a node without keeps its RT, the obstacle walk keeps the RT, and a
+node hung from another room claims its data solid carried through room_1 ← room_2).
 
 ## Why parts, not boxes
 

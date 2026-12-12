@@ -1,9 +1,12 @@
-// NI1 v3 final review I3: rc::exclusion::foreign_claims — the claims EVERY concept agent's recursion reads (door, cabinet,
+// NI1 v3 final review I3 (+ M1): rc::exclusion::foreign_claims — the claims EVERY concept agent's recursion reads (door, cabinet,
 // bottle, countable, …) — takes a neighbour's DATA-ONLY solid (node attribute data_solid) instead of its NI-projected RT + extents,
 // and leaves planners/NBV (collect_graph_obstacles: the RT) untouched. A standalone DSRGraph on a private DDS domain.
 //   (a) a node hung from the current room with a data_solid claims the data solid, field for field (exact: no arithmetic);
 //   (b) a node without one claims its RT + extents, as before;
-//   (c) collect_graph_obstacles still returns the RT for both (the planners' view).
+//   (c) collect_graph_obstacles still returns the RT for both (the planners' view);
+//   (d) M1: a node hung from ANOTHER room states its data_solid in that room's frame; its claim is the data solid carried through
+//       room_1 ← room_2, exactly the transform the RT walk applies to the published pose (checked against it: the same node's RT
+//       pose, carried by the same chain, is what collect_graph_obstacles returns).
 #include "../../common/exclusion/exclusion.h"
 
 #include <cmath>
@@ -65,7 +68,7 @@ int main()
     const std::vector<float> ds2{0.60f, 0.25f, 0.0f, 0.05f, 0.52f, 0.44f, 0.91f};
     const auto chair = object("chair_1", room, {1.0f, 2.0f, 0.0f}, 0.10f, &ds1);
     const auto table = object("table_1", room, {3.0f, 1.0f, 0.0f}, 0.20f, nullptr);
-    (void)ds2;
+    const auto other = object("chair_2", room2, {0.5f, 0.2f, 0.0f}, 0.0f, &ds2);
 
     const auto claims = rc::exclusion::foreign_claims(G, ie.get(), "door");
     const auto find = [&](std::uint64_t id) -> const rc::exclusion::Claim*
@@ -99,6 +102,23 @@ int main()
     {
         std::println("(c) chair_1 obstacle cx {} cy {} w {}", o->fp.cx, o->fp.cy, o->fp.w);
         CHECK(std::abs(o->fp.cx - 1.0f) < 1e-5f and std::abs(o->fp.cy - 2.0f) < 1e-5f and o->fp.w == 0.50f);
+    }
+    else CHECK(false);
+    // (d) M1: chair_2 hangs from room_2. Its RT pose (0.5, 0.2) in room_2 is (5 − 0.2, 1 + 0.5) = (4.8, 1.5) in room_1 (the
+    //     quarter turn), which collect_graph_obstacles reports; its data solid (0.60, 0.25, yaw 0.05) must arrive as
+    //     (5 − 0.25, 1 + 0.60) = (4.75, 1.60), yaw 0.05 + π/2.
+    if (const auto* o = find_o(other); o)
+    {
+        std::println("(d) chair_2 obstacle (RT) cx {} cy {} yaw {}", o->fp.cx, o->fp.cy, o->fp.yaw);
+        CHECK(std::abs(o->fp.cx - 4.8f) < 1e-5f and std::abs(o->fp.cy - 1.5f) < 1e-5f);
+    }
+    else CHECK(false);
+    if (const auto* c = find(other); c)
+    {
+        const float want_yaw = float(std::remainder(0.05 + std::numbers::pi / 2.0, 2.0 * std::numbers::pi));
+        std::println("(d) chair_2 claim cx {} cy {} yaw {} (want 4.75, 1.60, {}) w {} h {}", c->fp.cx, c->fp.cy, c->fp.yaw, want_yaw, c->fp.w, c->fp.h);
+        CHECK(std::abs(c->fp.cx - 4.75f) < 1e-5f and std::abs(c->fp.cy - 1.60f) < 1e-5f and std::abs(c->fp.yaw - want_yaw) < 1e-5f);
+        CHECK(c->fp.w == ds2[4] and c->fp.h == ds2[5]);
     }
     else CHECK(false);
 
