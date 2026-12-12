@@ -308,6 +308,19 @@ public:
     /// owner (observe_place) and by parse() (flag-off, may not refute). One-model geometry is two-sided: false there.
     bool geometry_one_sided = false;
 
+    /// ★THE MODEL FLAGS ARE PART OF WHAT THE SUMS MEAN (review C1, 2026-12-12). A ledger parsed from a memory row, or built under other
+    /// flags, holds views scored under the OLD flags; setting a flag alone re-scores only the views touched afterwards, and a belief that
+    /// remembered its evidence against the old sums is silently re-priced. configure() sets every flag and, when any changed, recomputes
+    /// EVERY view, so the sums always mean one model. Call it before remember() and at the top of every update.
+    void configure(bool ricoh_counts, bool beta_hit, bool view_rate, bool geometry_may_refute)
+    {
+        const bool same = ricoh_counts_misses == ricoh_counts and beta_hit_fraction == beta_hit and view_rate_model == view_rate;
+        ricoh_counts_misses = ricoh_counts;
+        beta_hit_fraction = beta_hit;
+        view_rate_model = view_rate;
+        if (not same)
+            for (std::size_t i = 0; i < views_.size(); ++i) recompute(i, geometry_may_refute);
+    }
     /// Every channel's sum: what the per-channel dl's of the trace are differences of. The belief does NOT add this (place_belief.h).
     [[nodiscard]] float sum() const { float s = 0.f; for (const auto& v : views_) s += v.llr; return s; }
     /// Sc: zed + ricoh + geometry + support. Evidence that a door-SHAPED thing is here: it does not separate a door from a look-alike.

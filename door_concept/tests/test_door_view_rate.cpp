@@ -18,6 +18,7 @@
 #include "core/detector_llr.h"
 #include "core/place_belief.h"
 #include "core/view_ledger.h"
+#include "core/place_table.h"
 
 using namespace rc::door::core;
 
@@ -115,6 +116,28 @@ int main()
         if (P) { P->view_rate_model = true; for (std::size_t v = 0; v < P->views().size(); ++v) P->recompute(v, false); }
         check(P.has_value() and std::abs(P->perceptual_sum() - L.perceptual_sum()) < 1e-3f
               and std::abs(P->lookalike_sum() - L.lookalike_sum()) < 1e-3, "serialise / parse keeps both sums");
+    }
+
+    std::println("(g) restore with the flag on (review C1)");
+    {
+        // a remembered door: 4 views x 150 frames under the view-rate model, written as a memory row, read back, restored, then the first
+        // update (observe_place's first act is ledger.configure with this run's flags; no view is touched by a frame that sees nothing)
+        const PlaceBelief seen = place(1.0, 4);
+        PlaceRow row;
+        row.L_evidence = 4.0f;
+        row.physical = 0.0f;
+        row.last_seen_wall_ms = 1000;
+        row.sighted_wall_ms = 1000;
+        const auto parsed = ViewLedger::parse(seen.ledger.serialise(), false);
+        check(parsed.has_value(), "the remembered ledger parses");
+        if (parsed) row.ledger = *parsed;
+        const PlaceTable table(false, kLookalikeProbDefault, false, 0.f, /*view_rate_model=*/true);
+        PlaceBelief b = table.restored_belief(row, 1000);
+        const float at_restore = b.L_evidence();
+        b.ledger.configure(false, false, true, false);   // the first frame
+        const float first_frame = b.L_evidence();
+        std::println("    remembered +4.00 -> restored {:+.4f} -> after the first frame {:+.4f}", at_restore, first_frame);
+        check(std::abs(at_restore - 4.0f) < 1e-3f and std::abs(first_frame - 4.0f) < 1e-3f, "L is preserved through serialise, parse, remember and the first frame");
     }
 
     std::println("{}", failures == 0 ? "ALL PASS" : std::format("{} FAILED", failures));

@@ -47,8 +47,10 @@ class PlaceTable
 {
 public:
     /// `crossing_llr`: rc::door::crossing_logodds of the config, the evidence a crossed place's proof re-enters at restore (DR1). 0 = none.
-    explicit PlaceTable(bool geometry_may_refute, float lookalike = kLookalikeProbDefault, bool one_model = false, float crossing_llr = 0.f)
-        : geometry_may_refute_(geometry_may_refute), lookalike_(lookalike), one_model_(one_model), crossing_llr_(crossing_llr) {}
+    explicit PlaceTable(bool geometry_may_refute, float lookalike = kLookalikeProbDefault, bool one_model = false, float crossing_llr = 0.f,
+                        bool view_rate_model = false)
+        : geometry_may_refute_(geometry_may_refute), lookalike_(lookalike), one_model_(one_model), crossing_llr_(crossing_llr),
+          view_rate_model_(view_rate_model) {}
     [[nodiscard]] float crossing_llr() const { return crossing_llr_; }
 
     [[nodiscard]] std::span<const PlaceRow> rows() const { return rows_; }
@@ -228,6 +230,8 @@ public:
     {
         const double g = age_factor(r, now_wall_ms);
         b.ledger = r.ledger;
+        // the views re-scored under THIS run's model BEFORE the remembered evidence is inverted against their sums (review C1)
+        b.ledger.configure(one_model_, one_model_, view_rate_model_, geometry_may_refute_);
         b.lookalike = lookalike_;
         b.crossed = r.crossed;
         b.crossing_pending = false;
@@ -269,6 +273,7 @@ private:
     float lookalike_;
     bool one_model_;
     float crossing_llr_ = 0.f;
+    bool view_rate_model_ = false;   // Existence.ViewRateModel: the model a restored ledger is re-scored under (restore_into)
     float geo_mu1_sd_ = 2.0f;   // the legacy mu1 = mu0 + 2 s until set_geometry_mu1_sd
     std::vector<PlaceRow> rows_;
     double changes_ = 0.0, sum_elapsed_s_ = 0.0;
