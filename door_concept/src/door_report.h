@@ -26,6 +26,7 @@ struct DoorReport
     std::uint64_t said_ms = 0;
     bool says_open = false;
     double llr = 0.0;
+    bool scored = false;   // LTOM has written report_outcome on this report's node
 };
 
 /// P(the door is still as it was) after dt_s seconds at rate_per_s door changes per second.
@@ -83,13 +84,31 @@ inline double report_outcome(double l0_perception, bool says_open)
     return 1.0 / (1.0 + std::exp(says_open ? -l0_perception : l0_perception));
 }
 
-/// Each report is scored once per session: take(stamp) is true the first time only.
-class ReportScored
+/// The door node has ONE stamp/outcome slot. A report is written into it and left there until LTOM has scored it (its
+/// ltom_report_* node carries report_outcome, or is gone); only then does the next unscored report go in, oldest first.
+class ScoreSlot
 {
 public:
-    bool take(std::uint64_t stamp) { return stamp != 0 and done_.insert(stamp).second; }
-    bool scored(std::uint64_t stamp) const { return done_.contains(stamp); }
+    /// The report to write now, if the slot is free and one is waiting; `now_ms` keeps a report from scoring before it was said.
+    std::optional<DoorReport> next(std::span<const DoorReport> reports, std::uint64_t now_ms)
+    {
+        if (pending_ != 0)
+        {
+            const auto it = std::ranges::find(reports, pending_, &DoorReport::stamp);
+            if (it != reports.end() and not it->scored) return std::nullopt;   // LTOM has not read it yet
+            pending_ = 0;
+        }
+        const DoorReport* best = nullptr;
+        for (const auto& r : reports)
+            if (not r.scored and r.stamp != 0 and r.said_ms < now_ms and not done_.contains(r.stamp)
+                and (best == nullptr or r.said_ms < best->said_ms)) best = &r;
+        if (best == nullptr) return std::nullopt;
+        pending_ = best->stamp;
+        done_.insert(best->stamp);
+        return *best;
+    }
 private:
+    std::uint64_t pending_ = 0;
     std::set<std::uint64_t> done_;
 };
 }   // namespace rc::door

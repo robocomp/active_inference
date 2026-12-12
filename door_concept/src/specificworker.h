@@ -487,7 +487,7 @@ private:
     // Reported evidence: the person's door reports (ltom_report_* nodes, polled on the main thread, no DSR signal), by door name.
     std::unordered_map<std::string, std::vector<rc::door::DoorReport>> door_reports_;
     std::uint64_t door_reports_polled_ms_ = 0;
-    rc::door::ReportScored report_scored_;
+    std::unordered_map<std::string, rc::door::ScoreSlot> report_slots_;   // per door: the one stamp/outcome slot's handshake
     void poll_door_reports();
     std::span<const rc::door::DoorReport> reports_about(const std::string& door_name) const;
     std::unordered_map<std::uint64_t, MemoryPublished> memory_published_;
