@@ -66,6 +66,7 @@
 #include "door_standpoint.h"   // the poses + which side of the aperture to stand on
 #include "door_approach_pose.h" // kApproachCompleteProb — the approach contract's completion level
 #include "door_cross_exec.h"    // P(cross executable) — the cross contract's pre: clause
+#include "door_report.h"        // the person's door reports, folded into P(open)
 
 namespace rc::door
 {
@@ -86,9 +87,13 @@ struct InteractionState
     // Task 11 fix round 1: the same quantity as a LOG-ODDS, log P(passable) − log P(not), taken in log space from the
     // φ posterior (passable_logit). p_open = σ(p_open_logit). Finite on a collapsed curve, so nothing is absorbing.
     double p_open_logit = 0.0;
-    // Reported evidence (door_report.h): p_open_logit_perception = the value BEFORE the person's report was folded in (== p_open_logit
-    // when no report applies); report_stamp != 0 = the report folded into p_open_logit this cycle (what door_report_stamp echoes).
+    // Reported evidence (door_report.h, fold_door_report below): p_open / p_open_logit are PERCEPTION only (published as
+    // door_open_prob: the open/close contracts complete on it). p_open_logit_reported / p_open_reported = the same with the
+    // person's latest report folded in (== perception when no report applies): ONLY the offers read it. p_open_logit_perception
+    // is a copy of p_open_logit (kept for the logs). report_stamp != 0 = the report folded this cycle (door_report_stamp echoes it).
     double p_open_logit_perception = 0.0;
+    double p_open_logit_reported = 0.0;
+    float  p_open_reported = 0.0f;
     std::uint64_t report_stamp = 0, report_said_ms = 0;
     bool report_says_open = false;
     // door-passable spec step 0 (2026-11-05): what P(passable) was made of — the width σ it marginalised over (posterior +
@@ -140,6 +145,25 @@ struct InteractionState
     float p_close_clear = 0.0f;       // P(the robot is clear of the leaf's swing), swing side included (door_close_clear.h)
     float clear_width_m = 0.0f;       // along-wall clear span at the MODAL phi (diagnostic only)
 };
+
+/// The person's latest report about this door folded into the cycle's P(open) (door_report.h): a survival-weighted mixture
+/// whose survival comes from the leaf channel's push hazard `change_rate_per_s`. I1 (final review): the fold goes ONLY into
+/// p_open_reported / p_open_logit_reported, which the offers read (open, cross, close: what the planner chooses by).
+/// p_open / p_open_logit stay PERCEPTION: they are published as door_open_prob, which the open/close contracts complete on and
+/// whose Satisfied feeds the door's existence; a report must never complete a goal that says "seen". Unchanged with no report.
+inline void fold_door_report(InteractionState& s, std::span<const DoorReport> reports, std::uint64_t now_ms, double change_rate_per_s)
+{
+    s.p_open_logit_perception = s.p_open_logit;
+    s.p_open_logit_reported = s.p_open_logit;
+    s.p_open_reported = static_cast<float>(sigmoid(s.p_open_logit));
+    const auto r = latest_report(reports);
+    if (not r.has_value()) return;
+    s.p_open_logit_reported = folded_logit(s.p_open_logit, reports, now_ms, change_rate_per_s);
+    s.p_open_reported = static_cast<float>(sigmoid(s.p_open_logit_reported));
+    s.report_stamp = r->stamp;
+    s.report_said_ms = r->said_ms;
+    s.report_says_open = r->says_open;
+}
 
 // ─── geometry ────────────────────────────────────────────────────────────────────────────────────
 

@@ -2570,21 +2570,15 @@ rc::door::InteractionState SpecificWorker::compute_interaction_state(const rc::D
     st.sigma_w_post  = std::sqrt(std::max(0.0f, inst.ai2_belief.covariance()(1, 1)));
     st.sigma_w_model = std::sqrt(std::max(0.0f, inst.ai2_belief.model_error_var().second));
     st.phi_curve_n   = static_cast<int>(inst.phi_curve_log.size());
-    // Reported evidence: perception's log-odds is kept as p_open_logit_perception; the person's latest report about THIS door that
-    // the robot has not yet checked for itself is folded in as a survival-weighted mixture (door_report.h). Survival comes from the
-    // leaf channel's inferred push hazard (per second), the belief's own open/shut volatility, so an old report fades with no new constant.
+    // Reported evidence: the person's latest report about THIS door is folded in as a survival-weighted mixture (door_report.h)
+    // into p_open_reported, which only the offers read; p_open (door_open_prob: the open/close contracts' completion) stays
+    // perception (I1, final review). Survival comes from the leaf channel's inferred push hazard (per second), the belief's own
+    // open/shut volatility, so an old report fades with no new constant.
     const auto fold_door_report = [&](rc::door::InteractionState& s, const rc::DoorInstance& d)
     {
-        s.p_open_logit_perception = s.p_open_logit;
-        const auto live = reports_about(d.node_name);
-        const auto r = rc::door::latest_report(live);
-        if (not r.has_value()) return;
         const auto now_ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                 std::chrono::system_clock::now().time_since_epoch()).count());
-        s.p_open_logit = rc::door::folded_logit(s.p_open_logit, live, now_ms, d.leaf_channel.hazard());   // the belief's own push hazard per second (Gamma posterior), no new constant
-        s.report_stamp = r->stamp;
-        s.report_said_ms = r->said_ms;
-        s.report_says_open = r->says_open;
+        rc::door::fold_door_report(s, reports_about(d.node_name), now_ms, d.leaf_channel.hazard());   // the belief's own push hazard per second (Gamma posterior), no new constant
     };
     // The opening the LiDAR measured this cycle (door_opening_edges.h): the body fits through what the beams crossed, whatever the leaf model reads.
     const float p_opening_seen = rc::door::measured_passable(inst.opening_runs, needed);
@@ -3068,7 +3062,7 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
         //   robot must stand (the band, outside the leaf's arc) is the contract's pre: clause, not the offer: multiplied in,
         //   a robot that stopped 0.2 m short of the vantage (P(in band) 0.27 at the band's edge under σ) saw `open`
         //   WITHDRAWN, and nothing ever moved it back — the door route waited 600 s at a shut door.
-        o.p     = std::clamp(1.0f - st.p_open, 0.0f, 1.0f) * inst.belief.p();   // a phantom affords no `open`
+        o.p     = std::clamp(1.0f - st.p_open_reported, 0.0f, 1.0f) * inst.belief.p();   // a phantom affords no `open`; the person's report counts (I1)
         if (inst.actuation_refused)
         {
             // ★A REFUSAL IS INFORMATION, and this kind is permanent: UnknownDoor / NotActuable mean never
@@ -3080,7 +3074,9 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
         else
             o.why = std::format("P(in band)={:.2f} (incl. P(facing)={:.2f} at {:.0f} deg off the normal) × P(shut)={:.2f}{}",
                                  st.p_band, st.p_facing, st.facing_deg,
-                                 1.0f - st.p_open, st.p_open_from_curve ? "" : " (phi from the belief, no curve)");
+                                 1.0f - st.p_open_reported, st.p_open_from_curve ? "" : " (phi from the belief, no curve)");
+        if (st.report_stamp != 0)
+            o.why += std::format(" [the person's report {} folded in; perception alone P(shut)={:.2f}]", st.report_stamp, 1.0f - st.p_open);
         const auto pose = rc::door::front_pose(inst.aperture, st.approach_side, st.approach_standoff_m);
         // Orient policy: the (x,y) is informational — the consumer does not navigate, it turns to face
         // the leaf and waits for the world to change. The YAW is the part that acts.
@@ -3100,7 +3096,7 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
         o.known = located and st.p_open_known;
         // D3: the OFFER is availability (P(passable)); the robot's pose enters only through the contract's `pre:`
         // (door_cross_exec_prob), which makes the controller re-approach. See rc::door::cross_offer_prob.
-        o.p     = rc::door::cross_offer_prob(st.p_open) * inst.belief.p();   // a phantom affords no `cross`
+        o.p     = rc::door::cross_offer_prob(st.p_open_reported) * inst.belief.p();   // a phantom affords no `cross`; the person's report counts (I1)
         if (not inst.aff_cross.claimed() or inst.cross_side_latched == 0.0f)
             inst.cross_side_latched = rc::door::interior_side(inst.aperture, st.approach_standoff_m,
                                                               fitter_->room_polygon(), st.approach_side);   // leave THIS room
@@ -3132,6 +3128,8 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
                                  std::max(pg.actuation_reach_m, st.safe_standoff_m + 0.30f), st.range_sigma_m,
                                  st.p_corridor_clear, st.corr_lateral_m, st.corr_hinge_llr, st.corr_swing_llr, st.p_cross_exec);
         o.why += std::format(" × P(exists) {:.2f}", inst.belief.p());
+        if (st.report_stamp != 0)
+            o.why += std::format(" [offer P(passable)={:.2f} with the person's report {} folded in]", st.p_open_reported, st.report_stamp);
         o.why += passable_parts(st);
         inst.aff_cross.update(o);
         log_affordance_transitions(inst, "cross", inst.aff_cross);
@@ -3146,7 +3144,7 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
     {
         rc::pragmatic::Offer o;
         o.known = located and st.p_open_known and not cfg_.door_control_endpoint.empty();
-        o.p     = st.p_open;
+        o.p     = st.p_open_reported;   // the person's report counts in the offer, never in the contract's completion (I1)
         if (inst.actuation_refused)
         {
             o.p   = 0.0f;   // never-ask-again from the provider: see `open`
