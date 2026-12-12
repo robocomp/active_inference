@@ -188,6 +188,9 @@ void read_door_config_fields(DoorConfig& out, GetF&& getf, GetI&& geti, GetS&& g
             "Identity.NamesFromLtsm - the door names' counter and the change hazard are kept by ltsm (ltsm_topology door_memory): no door is named before they arrive. false = a fleet without ltsm (counter from the live door names only, hazard from its prior).");
     out.exist_one_model          = getb("Existence.OneModel", false,
             "Existence.OneModel - the one-model door decisions (per-wall rate from the other doors' beliefs, typical-size prior in the existence prior). false = today's behaviour.");
+    out.exist_view_rate_model    = getb("Existence.ViewRateModel", false,
+            "Existence.ViewRateModel - (2026-12-12, door_22) the frames of a view share one detection rate (Beta, measured on real doors) and a look-alike is "
+            "reported at one unknown fraction of a door's rate over the whole place (view_ledger.h view_bern_llr / lookalike_sum). false = one trial at the view's mean frame, a look-alike scored as a door.");
     out.exist_one_currency       = getb("Existence.OneCurrency", false,
             "Existence.OneCurrency - (with Existence.OneModel) price every mask cause as a density in the same two quantities: the door's along-wall Gaussian normalised, a door across its wall at R + its own sigma_across^2, a new door and clutter at R + the birth prior's sigma_across^2 (the marginal over where a door born there would stand). false = the earlier door-favouring constant (a mask on a live door is that door's by ~4 nats at any along-wall sd).");
     out.exist_typical_w_m        = getf("Existence.TypicalWidthM", 0.85f, "Existence.TypicalWidthM - mean width (m) of the typical door in the existence prior (one-model only; the fit's prior is Door.PriorWidthM).");

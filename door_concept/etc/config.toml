@@ -385,6 +385,7 @@ TypicalHeightM = 2.05
 TypicalHeightStd = 0.06
 # Existence.GeometryMayRefute (default false) governs the legacy geometry channel only; under Existence.OneModel = true the geometry channel is
 # overridden by the fitted spread in etc/door_detectors_fitted.csv (fitted 0 = 'no information': the channel adds nothing either way).
+ViewRateModel = false   # (2026-12-12, door_22) one detection rate per view (Beta, kappa 11.2 / c 0.80 measured on 5 real doors, tools/fit_view_rate.py) + a look-alike at one unknown fraction of a door's rate per place. OFF: changes births/removals pinned by test_door_core_existence, test_door_lookalike, test_door_look, test_door_open_leaf, test_view_ledger — owner to review
 LookalikeProb = 0.002   # pi_K: per-wall prior of a door-shaped thing that is not a door, independent of the door base rate. Vision saturates near ln(pi_D/pi_K): +5.3 first door, +1.6 further (spec 3.1b, 2026-11-08). Learn offline, like the detector rates
 # THE EXISTENCE MODEL (docs/superpowers/plans/2026-11-07-door-existence-model.md). Each door PLACE carries ONE belief, L = the
 # structural prior (place_prior.h: the wall band, the per-wall base rate, the size term) + the view ledger (view_ledger.h: one entry

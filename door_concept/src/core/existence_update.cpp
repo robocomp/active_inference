@@ -186,6 +186,7 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
     const float sum0 = b.ledger.sum();
     b.ledger.ricoh_counts_misses = fr.cfg.exist_one_model;
     b.ledger.beta_hit_fraction = fr.cfg.exist_one_model;
+    b.ledger.view_rate_model = fr.cfg.exist_view_rate_model;
     b.lookalike = fr.cfg.exist_lookalike_prob;   // (the sensor-model constant travels with the belief so L() needs no argument)
     // P(the leaf is open): the door's leaf posterior (the one leaf_mixture reports); a place with no leaf belief yet takes the prior the birth model uses
     float p_open = 0.0f;

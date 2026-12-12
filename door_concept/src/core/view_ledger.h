@@ -97,6 +97,40 @@ struct LidarAgg { double n = 0, sum = 0; };
 /// The leaf-depth channel's per-view aggregate (frame_depth_model.h): the sum of the frames' weighted terms w_f·ℓ_f. Each frame is
 /// scored with ITS OWN P(open) and visibility when it arrives (no later frame re-prices it); the view's term is sum / n, one trial per view.
 struct DepthAgg { double n = 0, sum = 0; };
+
+/// ★A VIEW'S FRAMES SHARE ONE DETECTION RATE (2026-12-12, door_22). The frames of one viewpoint are not independent trials: the detector
+/// reports a given source from a given view at a rate θ of its own (lighting, angle, the mask model's quirks), and every frame of the view
+/// draws from that same θ. A view of n frames with k (soft) hits is scored by its MARGINAL likelihood:
+///   door D:        θ ~ Beta(κ m, κ (1 − m)),   m = μ ⊕ f,  μ = c · q̄          (q̄ the view's mean P(report | door), c the hit-weight scale)
+///   nothing N:     independent false alarms at f = c · f̄                       (f̄ the view's mean f_eff)
+///   look-alike K:  as D with μ → u · μ, u ∈ (0, 1] ONE unknown fraction for the whole PLACE (a door-shaped thing is reported at its own
+///                  rate, persistently: in every frame of a view and in every view of the place), u ~ U(0, 1]; at u = 1 K is D exactly.
+/// (a ⊕ b = a + b − ab: a frame reports when the source does or the detector false-alarms.) view_bern_llr(…, u) = ln p(k | rate u·μ) − ln p(k | N);
+/// the binomial coefficient cancels, soft k enters through the Beta functions. D's view term is u = 1. K's place term (ViewLedger::lookalike_sum)
+/// integrates u over ALL views at once, so the look-alike pays its Occam factor once per place, not once per view.
+/// A long stare at a phantom (q̄ 0.3, no hit) is strong absence where one trial at the mean frame capped it at ln(1 − q̄); hits at a fraction of a
+/// door's rate are explained better by K (u < 1) than by D; hits at a door's rate leave K ≈ D, so a perfect look-alike is held near ln(π_D/π_K)
+/// by place_belief.h's saturation as before.
+/// ★MEASURED (tools/fit_view_rate.py, 2026-12-12): κ and c by maximum marginal likelihood over the ZED views of the five REAL doors
+///  (door_1, door_2, door_3, door_16, door_21) in door_concept/etc/door_views_log.csv.20261212_201258 (tour tourY_p1) and
+///  .20261212_202249 (tourYw_p2): 72 views, 7934 frames. Per run: κ 17.8 / 10.0, c 0.64 / 0.86. A zero-inflated fit put P(θ = 0) at the
+///  grid floor (no atom). door_22 and every candidate place were excluded.
+inline constexpr double kViewRateConcentration = 11.2;   // κ
+inline constexpr double kViewHitScale = 0.80;            // c
+[[nodiscard]] inline double view_bern_llr(double n, double q_bar, double f_bar, double k, double u = 1.0)
+{
+    if (not (n > 0.0 and q_bar > 0.0)) return 0.0;
+    k = std::clamp(k, 0.0, n);
+    const double mu = std::clamp(kViewHitScale * q_bar, 1e-9, 1.0 - 1e-9);   // clamp: a probability
+    const double f = std::clamp(kViewHitScale * f_bar, 1e-12, mu);           // clamp: a probability; a false alarm no likelier than the door's report
+    const double r = std::clamp(u * mu, 0.0, 1.0);
+    const double m = std::clamp(r + f - r * f, 1e-12, 1.0 - 1e-9);
+    const double a = kViewRateConcentration * m, b = kViewRateConcentration * (1.0 - m);
+    const auto lbeta = [](double x, double y) { return std::lgamma(x) + std::lgamma(y) - std::lgamma(x + y); };
+    const double ln_d = lbeta(k + a, n - k + b) - lbeta(a, b);
+    const double ln_n = k * std::log(f) + (n - k) * std::log1p(-f);
+    return ln_d - ln_n;
+}
 struct View
 {
     ViewKey key; 
@@ -105,6 +139,8 @@ struct View
     DepthAgg fd;
     GaussAgg geo; SupportAgg sup; float actuation_llr = 0; float llr = 0;
     float llr_percept = 0;   // the perceptual part of llr (recomputed with it; llr - llr_percept = the physical part)
+    float llr_det = 0;       // the detector channels' part of llr_percept (recomputed with it; not persisted)
+    float llr_holes = 0;     // the hole tests' part (LiDAR opening, leaf depth): what a look-alike does not pass (recomputed; not persisted)
 };
 
 class ViewLedger
@@ -211,13 +247,24 @@ public:
             // joins the mean. (Task 6's Beta(1,1) hit fraction (sum hit_w + 1)/(n + 2) turned a MISS into positive evidence:
             // its pseudo-hits are worth hit_llr whatever q says; one q = 0.08 miss was worth +0.46 nats and a view of misses at q = 0.4 +0.09.)
             const float qb = float(a.sum_q / a.n), fb = float(a.sum_f / a.n), db = float(a.sum_hit_w / a.n);
+            const double sh = beta_hit_fraction ? a.n / (a.n + 1.0) : 1.0;
+            if (view_rate_model and (i == 0 or ricoh_counts_misses))
+            {   // a channel that counts misses: the view's frames share one detection rate (view_bern_llr; 2026-12-12). Its look-alike
+                // counterpart is integrated over the place in lookalike_sum (one fraction u for every view).
+                l += float(sh * view_bern_llr(a.n, a.sum_q / a.n, double(fb), a.sum_hit_w));
+                continue;
+            }
+            // (view_rate_model off: one trial at the view's mean frame, the model before 2026-12-12; on: the ricoh, hits only)
             const float hit = qb > 0.f ? a.hit_c : 0.f;
             float lc = db > 0.f ? db * hit : 0.f;   // a zero weight never multiplies an llr (0 * -inf = NaN)
-            if ((i == 0 or ricoh_counts_misses) and db < 1.f) lc += (1.f - db) * miss_llr(qb, fb);   // the ZED alone counts misses: the ricoh contributes hits only (a persisted VL1/VL2 ricoh aggregate keeps only its hit part too)
-            l += beta_hit_fraction ? lc * float(a.n / (a.n + 1.0)) : lc;
+            if (not view_rate_model and (i == 0 or ricoh_counts_misses) and db < 1.f) lc += (1.f - db) * miss_llr(qb, fb);   // the ZED alone counts misses: the ricoh contributes hits only (a persisted VL1/VL2 ricoh aggregate keeps only its hit part too)
+            lc *= float(sh);
+            l += lc;
         }
+        const float l_det = l;
         if (w.lid.n > 0) l += float(w.lid.sum / w.lid.n);   // the LiDAR opening: the mean of the view's sweeps, one trial per view
         if (w.fd.n > 0) l += float(w.fd.sum / w.fd.n);      // the leaf depth: the mean of the view's frames' weighted terms, one trial per view
+        const float l_phys = l - l_det;   // LiDAR opening + leaf depth: tests of a HOLE, which a look-alike does not pass (0 under K against N)
         const auto& g = w.geo;
         if (g.framed)
         {   // geometry_one_sided: the legacy (flag-off) channel with GeometryMayRefute false can only push L up — on the VIEW's term, as before
@@ -242,6 +289,8 @@ public:
             }
         }
         w.llr_percept = l;
+        w.llr_det = l_det;
+        w.llr_holes = l_phys;
         l += w.actuation_llr;
         const float change = l - w.llr;
         w.llr = l;
@@ -251,6 +300,9 @@ public:
     /// One-model: the ricoh counts misses (a frame of q > 0 with no detection is a trial) with its own fitted model, like the ZED.
     /// Set by the owner from cfg.exist_one_model; also passed through parse(). False = today's hits-only ricoh.
     bool ricoh_counts_misses = false;
+    /// Existence.ViewRateModel (2026-12-12): the channels that count misses are scored by view_bern_llr (one detection rate per view) and the
+    /// look-alike gets its own likelihood (lookalike_sum). false = one trial at the view's mean frame, Sk = Sc (set by observe_place; not persisted).
+    bool view_rate_model = false;
     bool beta_hit_fraction = false;   // one-model: a view's mean frame term counts n/(n + 1), one neutral pseudo-frame (set by observe_place; not persisted)
     /// DR2: the flag-off geometry channel with GeometryMayRefute false: a framed view's term is clamped at 0 (spec §8.5, the legacy rule). Set by the
     /// owner (observe_place) and by parse() (flag-off, may not refute). One-model geometry is two-sided: false there.
@@ -260,6 +312,44 @@ public:
     [[nodiscard]] float sum() const { float s = 0.f; for (const auto& v : views_) s += v.llr; return s; }
     /// Sc: zed + ricoh + geometry + support. Evidence that a door-SHAPED thing is here: it does not separate a door from a look-alike.
     [[nodiscard]] float perceptual_sum() const { float s = 0.f; for (const auto& v : views_) s += v.llr_percept; return s; }
+    /// Sk: the same views under a LOOK-ALIKE (place_belief.h's saturation). Geometry, support and the hits-only ricoh as under a door; no hole
+    /// tests; the channels that count misses with ONE unknown rate fraction u ~ U(0, 1] for the whole place (view_bern_llr), integrated by the
+    /// midpoint rule on 256 nodes (log-sum-exp). At u = 1 it is the door's own sum, so Sk never exceeds what a door-rate look-alike would give.
+    [[nodiscard]] double lookalike_sum() const
+    {
+        if (not view_rate_model) return perceptual_sum();   // the model before 2026-12-12: a look-alike's evidence is a door's (Sk = Sc)
+        double shared = 0.0;
+        for (const auto& v : views_) shared += double(v.llr_percept) - v.llr_det - v.llr_holes;
+        constexpr int kNodes = 256;
+        std::array<double, kNodes> t{};
+        double mx = -std::numeric_limits<double>::infinity();
+        bool any = false;
+        for (int i = 0; i < kNodes; ++i)
+        {
+            const double u = (i + 0.5) / kNodes;
+            double s = 0.0;
+            for (const auto& v : views_)
+                for (std::size_t c = 0; c < v.bern.size(); ++c)
+                {
+                    const auto& a = v.bern[c];
+                    if (a.n <= 0) continue;
+                    const double sh = beta_hit_fraction ? a.n / (a.n + 1.0) : 1.0;
+                    if (c == 0 or ricoh_counts_misses)
+                    {
+                        s += sh * view_bern_llr(a.n, a.sum_q / a.n, a.sum_f / a.n, a.sum_hit_w, u);
+                        any = true;
+                    }
+                    else if (i == 0)
+                        shared += sh * ((a.sum_q > 0 and a.sum_hit_w > 0) ? (a.sum_hit_w / a.n) * a.hit_c : 0.0);   // hits-only ricoh: as under D
+                }
+            t[i] = s;
+            mx = std::max(mx, s);
+        }
+        if (not any) return shared;
+        double acc = 0.0;
+        for (const double v : t) acc += std::exp(v - mx);
+        return shared + mx + std::log(acc / kNodes);
+    }
     /// The physical part of the ledger: actuation (opened on command / failed attempts). Only a physical test separates a door from a look-alike.
     [[nodiscard]] float physical_sum() const { float s = 0.f; for (const auto& v : views_) s += v.llr - v.llr_percept; return s; }
     [[nodiscard]] std::span<const View> views() const { return views_; }
