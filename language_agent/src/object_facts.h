@@ -95,6 +95,17 @@ struct HumanFacts
     std::map<std::string, std::string> room_names{};       ///< names the person gave, by room node name (room_2)
 };
 
+/// One report the person made (ltom_report_<stamp>, written by ltom_agent): predicate door_open|door_shut|gone|moved,
+/// target a door's name or "mem:<memory uid>", outcome = P(it was right) once later perception scored it.
+struct ReportFact
+{
+    std::string predicate{};
+    std::string target{};
+    std::string words{};
+    std::uint64_t said_ms = 0;
+    std::optional<float> outcome{};
+};
+
 /// ", Pablo's" (", yours" when no name is known) for an object the human owns; "" otherwise. Said after the colour.
 inline std::string owner_words(std::uint64_t uid, const HumanFacts& h)
 {

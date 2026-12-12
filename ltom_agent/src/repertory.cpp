@@ -140,6 +140,11 @@ void Repertory::tend_links(std::span<const Sighting> alive, std::int64_t now_ms)
 {
     for (const Sighting& s : alive)
     {
+        // What perception says about a held link, confirmed or not: the robot's own evidence, kept apart from the person's yes.
+        if (s.link.has_value())
+            if (const auto m = entries_.find(s.link->memory_uid); m != entries_.end() and m->second.continued_by == s.uid
+                                                                  and not m->second.moves.empty())
+                m->second.moves.back().seen_prob = s.link->same_prob;
         const bool says_same = s.link.has_value() and s.link->same_prob > 0.5f and s.link->memory_uid != s.uid;
         if (says_same)
         {
@@ -237,6 +242,7 @@ void Repertory::record_link(std::uint64_t memory_uid, std::uint64_t live_uid, st
     mv.from = *std::ranges::max_element(m->second.keyframes, {}, &Keyframe::t_ms);
     if (not l->second.keyframes.empty()) mv.to = *std::ranges::max_element(l->second.keyframes, {}, &Keyframe::t_ms);
     mv.prob = prob;
+    mv.seen_prob = prob;
     m->second.moves.push_back(mv);
     m->second.continued_by = live_uid;
     l->second.continues = memory_uid;

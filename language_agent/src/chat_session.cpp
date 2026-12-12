@@ -739,23 +739,31 @@ QJsonArray ChatSession::tools_json() const
         "reading chair\", \"this chair is grandma's chair\" (kind names), \"this room is the kitchen\", \"call room_2 the "
         "bedroom\" (kind names_room); to drop a name, the same kind with an empty name. A name they gave works afterwards "
         "wherever an object or room name does. ALSO when they say where the robot should or should not go: \"never go "
-        "into the bathroom\", \"rather not use door_2\", \"stay in room_1 if you can\" (kind prefers). NOT for how to move "
+        "into the bathroom\", \"rather not use door_2\", \"stay in room_1 if you can\" (kind prefers). ALSO when they tell you "
+        "what they saw in the world: \"door_2 is shut\", \"the chair in the kitchen is gone\" (kind observes; not an "
+        "instruction: \"I shut door_2\" is not a place preference). NOT for how to move "
         "(\"go slower\"): that is not a place.",
-        QJsonObject{{"kind", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"name", "owns", "disowns", "forget", "names", "names_room", "prefers"}},
+        QJsonObject{{"kind", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"name", "owns", "disowns", "forget", "names", "names_room", "prefers", "observes"}},
                                          {"description", "name: they tell their name; owns: an object is theirs; disowns: "
                                                          "an object is not theirs; forget: they ask the robot to forget "
                                                          "something it learned (give the belief key from what_i_learned in name: "
                                                          "moves_things, or gets_moved:<uid>); names: they give an object a name; "
                                                          "names_room: they give a room a name; prefers: where to go or not "
                                                          "(set pref, level, scope; the room or door in object); to forget a "
-                                                         "preference use forget with its key from what_i_learned (pref:...)"}}},
+                                                         "preference use forget with its key from what_i_learned (pref:...); observes: what they tell you about the "
+                                                         "world: a door's state, an object gone or moved (set predicate; the door or object in object)"}}},
+                    {"predicate", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"door_open", "door_shut", "gone", "moved"}},
+                                              {"description", "for observes: door_open, door_shut (a door's state), gone "
+                                                              "(the object is no longer there), moved (it is somewhere else)"}}},
                     {"object", QJsonObject{{"type", "string"},
                                            {"description", "for owns/disowns/names: the object as they said it: a name from the "
                                                            "STATE (chair_1), \"that\" / \"this\" (what the camera shows), "
                                                            "\"that chair\", or \"my chair\". For names_room: the room (room_2, "
                                                            "or empty / \"this room\" for the room the robot is in). For "
                                                            "prefers: the room (room_3, a name they gave, \"this room\") or "
-                                                           "the door (door_2)"}}},
+                                                           "the door (door_2). For observes: the door (door_2) or the object as they said it; "
+                                                           "always the name exactly as they said it, even one not in the STATE (the robot decides "
+                                                           "what it refers to; never swap in a door or object you can see)"}}},
                     {"pref", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"avoid_room", "prefer_room", "avoid_door"}},
                                          {"description", "for prefers: avoid_room (do not go into it), prefer_room (stay in "
                                                          "it), avoid_door (do not use it)"}}},
@@ -2000,6 +2008,51 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
         described = rc::pref::preference_words(p, human_.room_names);
         object_name = p.target;
     }
+    else if (kind == "observes")
+    {
+        const auto pred = [&]() -> std::optional<rc::reported::Predicate>
+        {
+            const std::string w = args.value("predicate").toString().trimmed().toLower().toStdString();
+            for (const auto p : {rc::reported::Predicate::door_open, rc::reported::Predicate::door_shut,
+                                 rc::reported::Predicate::gone, rc::reported::Predicate::moved})
+                if (w == rc::reported::predicate_name(p)) return p;
+            return std::nullopt;
+        }();
+        if (not pred) return refuse("predicate must be door_open, door_shut, gone or moved");
+        rc::reported::Report rep{.predicate = *pred};
+        if (rc::reported::family_of(*pred) == rc::reported::Family::door)
+        {
+            // Only a live door node of the current room: the only doors door_concept folds and scores (I2, final review).
+            const std::vector<std::string> live(digest_.facts.doors.begin(), digest_.facts.doors.end());
+            std::vector<std::string> known = live;
+            if (const auto topo = remembered_topology(); topo.has_value())
+                for (const auto& ps : topo->passages) { known.push_back(ps.id); if (ps.live_door) known.push_back(*ps.live_door); }
+            const auto d = rc::chat::resolve_reported_door(object, live, known);
+            if (not d.refusal.empty()) return refuse(d.refusal);
+            rep.target = d.target;
+            described = d.target;
+            object_name = d.target;
+        }
+        else
+        {
+            const std::string ref = rc::chat::resolve_given(object, human_, digest_.objects, remembered_now().objects).value_or(object);
+            const auto r = rc::chat::resolve_reported_object(ref, human_, digest_.objects, remembered_now().objects,
+                                                             recent_object_names(), last_approach_target_, front_half_fov_deg());
+            if (not r.refusal.empty()) return refuse(r.refusal);
+            if (not r.cand.has_value())
+            {
+                log_.write("human_claim", QJsonObject{{"kind", q(kind)}, {"object", q(object)}, {"ok", false}, {"ask", static_cast<int>(r.ask.size())}});
+                return QStringLiteral("ASK the person, in these words: ") + q(rc::chat::which_question(r.ask)) +
+                       QStringLiteral(" Nothing is stored; call human_claim again with the name they choose.");
+            }
+            rep.target = "mem:" + std::to_string(r.cand->uid);
+            claim.uid = r.cand->uid;
+            object_name = r.cand->name;
+            const std::string tail = r.cand->words.starts_with(r.cand->name + ", ") ? r.cand->words.substr(r.cand->name.size() + 2) : std::string{};
+            described = tail.empty() ? r.cand->name : r.cand->name + " (" + tail + ")";
+        }
+        claim.value = rc::reported::encode_claim(rep);
+    }
     else if (kind == "forget" and name.starts_with("pref:"))
     {
         const auto it = std::ranges::find_if(prefs_, [&](const rc::pref::PlacePreference& p) { return rc::pref::pref_key(p.kind, p.target) == name; });
@@ -2023,7 +2076,7 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
         described = rc::chat::belief_words(name, obj);
         object_name = described;
     }
-    else return refuse("kind must be name, owns, disowns, forget, names, names_room or prefers");
+    else return refuse("kind must be name, owns, disowns, forget, names, names_room, prefers or observes");
     const std::string readback = rc::chat::claim_readback(claim, described);
     pending_claim_ = ClaimCard{.claim = claim, .readback = readback, .object_name = object_name, .serial = ++card_serial_,
                                .turn = user_turn_};
@@ -2072,6 +2125,7 @@ std::string ChatSession::place_of(const rc::chat::OpenQuestion& qn, rc::chat::P2
 void ChatSession::track_questions()
 {
     if (G_) prefs_ = rc::pref::load_place_preferences(*G_);   // LTOM's ltom_pref_* (working graph)
+    if (G_) reports_ = rc::chat::load_reports(*G_);           // LTOM's ltom_report_* (working graph too)
     if (not ltom_G_) return;
     questions_ = rc::chat::load_questions(*ltom_G_);
     beliefs_ = rc::chat::load_beliefs(*ltom_G_);
@@ -2139,7 +2193,9 @@ QString ChatSession::answer_what_i_learned() const
     };
     if (not ltom_G_) return QStringLiteral("My long-term memory (ltom_agent) is not joined, so I cannot tell what I learned.");
     const std::string prefs = rc::chat::preferences_learned_text(prefs_, human_.room_names);
-    return q(rc::chat::learned_text(beliefs_, name_of) + (prefs.empty() ? std::string{} : "\n" + prefs));
+    const std::string reps = rc::chat::reports_learned_text(reports_, name_of);
+    return q(rc::chat::learned_text(beliefs_, name_of) + (prefs.empty() ? std::string{} : "\n" + prefs) +
+             (reps.empty() ? std::string{} : "\n" + reps));
 }
 
 void ChatSession::check_claim_answer()

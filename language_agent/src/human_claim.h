@@ -5,7 +5,10 @@
  * posted on chat_intention ONLY after their yes; ltom_agent records it and answers on human_1. Nothing here stores.
  */
 
+#include <algorithm>
+#include <array>
 #include <cctype>
+#include <span>
 #include <chrono>
 #include <charconv>
 #include <map>
@@ -19,6 +22,7 @@
 #include "human_refs.h"
 #include "name_norm.h"
 #include "../../common/preferences/place_preferences.h"
+#include "../../common/reported/reported.h"
 
 namespace rc::chat
 {
@@ -31,6 +35,7 @@ struct HumanClaim
 {
     std::string kind;            ///< "name" | "owns" | "disowns" | "moved" (answer to a moved-object question) | "forget"
                                  ///< | "names" | "names_room" | "prefers" (value = rc::pref::encode_claim)
+                                 ///< | "observes" (value = rc::reported::encode_claim: what they tell about the world)
     std::string value{};         ///< the name, for kind name
     std::uint64_t uid = 0;       ///< object_uid, for owns / disowns
     std::string words{};         ///< the person's own words
@@ -53,6 +58,19 @@ inline std::string remembered_words(const RememberedObject& o)
                                 : std::format("{}, the {} one I remember{}", o.name, o.color_name, room);
 }
 
+/// What a report says of its subject: "door_2 is shut", "chair_36 is gone", "chair_36 has moved".
+inline std::string report_state_words(rc::reported::Predicate p)
+{
+    switch (p)
+    {
+        case rc::reported::Predicate::door_open: return "is open";
+        case rc::reported::Predicate::door_shut: return "is shut";
+        case rc::reported::Predicate::gone: return "is gone";
+        case rc::reported::Predicate::moved: return "has moved";
+    }
+    return "is gone";
+}
+
 /// The card's question. Answered by a plain yes, or by anything else (which cancels it).
 inline std::string claim_readback(const HumanClaim& c, const std::string& what)
 {
@@ -65,6 +83,9 @@ inline std::string claim_readback(const HumanClaim& c, const std::string& what)
             return std::format("{}, {}? (cost {:g} nat{})", w, p->scope == rc::pref::Scope::always ? "always" : "for now", nats,
                                nats == 1.f ? "" : "s");
         }
+    if (c.kind == "observes")   // what = the door's name, or the object with how the robot knows it
+        if (const auto r = rc::reported::decode_claim(c.value))
+            return std::format("{} {} \xE2\x80\x94 you are telling me?", what, report_state_words(r->predicate));
     if (c.kind == "name") return std::format("Your name is {}?", c.value);
     if (c.kind == "forget") return std::format("Forget that {}?", what);
     if (c.kind == "disowns") return std::format("{}, is NOT yours?", what);
@@ -91,6 +112,9 @@ inline std::string claim_recorded_words(const HumanClaim& c, const std::string& 
                 case rc::pref::Kind::prefer_room: return std::format("I will stay in {} when I can.", p->target);
             }
         }
+    if (c.kind == "observes")
+        if (const auto r = rc::reported::decode_claim(c.value))
+            return std::format("I noted that {} {}; I will weigh it, and check when I pass.", object_name, report_state_words(r->predicate));
     if (c.kind == "name") return std::format("I will remember that your name is {}.", c.value);
     if (c.kind == "forget") return std::format("I have forgotten that {}.", object_name);
     if (c.kind == "names" or c.kind == "names_room")
@@ -238,6 +262,22 @@ inline std::optional<std::string> resolve_door_words(std::string_view words, con
     return std::nullopt;
 }
 
+/// What an `observes` claim about a door resolves to (I2, reported evidence): door_concept folds and scores a report only on a
+/// LIVE door node of the current room (by its exact name), so only those are taken. A door the robot only remembers (a passage,
+/// a door of another room) is refused plainly rather than promised a check that would never come; an unknown name likewise.
+struct ReportedDoor
+{
+    std::string target{};    ///< the live door's node name; empty = refused
+    std::string refusal{};
+};
+inline ReportedDoor resolve_reported_door(std::string_view words, const std::vector<std::string>& live_doors,
+                                          const std::vector<std::string>& known_doors)
+{
+    if (const auto d = resolve_door_words(words, live_doors)) return {.target = *d};
+    if (resolve_door_words(words, known_doors).has_value()) return {.refusal = "I can't place that door yet; tell me when we are there"};
+    return {.refusal = "I know no door called '" + std::string(words) + "': use a door from the STATE (door_2)"};
+}
+
 /// what_i_learned's preferences: one line each with when it was said, their words and the key that forgets it.
 /// "" when there are none.
 inline std::string preferences_learned_text(const std::vector<rc::pref::PlacePreference>& prefs,
@@ -251,6 +291,104 @@ inline std::string preferences_learned_text(const std::vector<rc::pref::PlacePre
         o += std::format("\n- {}{}, since {:%F}{} [{}]", rc::pref::preference_words(p, room_names),
                          p.scope == rc::pref::Scope::now ? " (for now)" : "", day,
                          p.words.empty() ? std::string{} : std::format(": \"{}\"", p.words), rc::pref::pref_key(p.kind, p.target));
+    }
+    return o;
+}
+
+/// What an `observes` claim about an object resolves to: its one candidate, or the question to ask when several fit, or
+/// the reason it cannot be taken. A live object in view is refused (the robot's own view decides); so is one the memory
+/// has no uid for (a report is kept by memory uid, "mem:<uid>").
+struct ReportedObject
+{
+    std::string refusal{};
+    std::optional<ClaimCandidate> cand{};
+    std::vector<std::string> ask{};   ///< the candidates' words, when more than one fits
+};
+inline ReportedObject resolve_reported_object(const std::string& object, const HumanFacts& h, const std::vector<ObjectFact>& live,
+                                              const std::vector<RememberedObject>& remembered,
+                                              std::span<const std::string>, const std::optional<std::string>&, double)
+{
+    // A report is about what the robot REMEMBERS (gone / moved: it is not where it was): the remembered objects are the
+    // candidates, by name or by class with an optional "in the <room>" phrase.
+    std::string rest = object;
+    std::ranges::transform(rest, rest.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    while (not rest.empty() and rest.back() == ' ') rest.pop_back();
+    while (not rest.empty() and rest.front() == ' ') rest.erase(rest.begin());
+    std::string room_words;
+    if (const auto at = rest.find(" in "); at != std::string::npos)
+    {
+        room_words = rest.substr(at + 4);
+        rest = rest.substr(0, at);
+    }
+    for (const std::string_view p : {"the ", "that ", "this ", "a ", "esa ", "ese ", "el ", "la "})
+        if (rest.starts_with(p)) { rest = rest.substr(p.size()); break; }
+    std::vector<const RememberedObject*> pool;
+    if (const auto it = std::ranges::find(remembered, rest, &RememberedObject::name); it != remembered.end()) pool.push_back(&*it);
+    else
+    {
+        const std::string want = normalize_subtype(rest);
+        for (const auto& r : remembered)
+            if (not want.empty() and r.subtype == want) pool.push_back(&r);
+    }
+    if (not room_words.empty())
+    {
+        const std::string room = resolve_room_words(room_words, h, "", live, remembered);
+        std::erase_if(pool, [&](const RememberedObject* r) { return r->room != room; });
+    }
+    if (pool.empty()) return {.refusal = "I cannot tell which object they mean: nothing I remember fits '" + object + "'"};
+    if (pool.size() > 1)
+    {
+        ReportedObject o;
+        for (const auto* r : pool) o.ask.push_back(remembered_words(*r));
+        return o;
+    }
+    const RememberedObject& r = *pool.front();
+    // it is live only when a live node IS this memory object (same uid, or the confirmed same_as link), never by name
+    if (r.uid != 0 and std::ranges::any_of(live, [&](const ObjectFact& f)
+                                           { return f.uid == r.uid or (f.same_as_uid == r.uid and f.same_as_prob > 0.5f); }))
+        return {.refusal = "I can see it now; my own view decides"};
+    if (r.uid == 0)
+        return {.refusal = r.name + " has no long-term memory id (its agent does not publish one), so a report about it could not be kept"};
+    return {.cand = ClaimCandidate{r.name, r.uid, remembered_words(r)}};
+}
+
+/// what_i_learned's reports: one line each, with the day they said it and what the robot found when it looked.
+/// name_of(uid) names a remembered object. "" when there are none. The wording is chosen at the outcome's one half by
+/// the speech (a phrasing choice, not inference; the outcome itself is the soft score the reliability folds).
+template <typename NameOf>
+[[nodiscard]] std::string reports_learned_text(const std::vector<ReportFact>& reports, NameOf name_of)
+{
+    if (reports.empty()) return {};
+    static constexpr std::array<const char*, 12> months{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    std::string o = "What you told me about the world:";
+    for (const auto& r : reports)
+    {
+        const auto rep = rc::reported::decode_claim(r.predicate + "|" + r.target);
+        if (not rep) continue;
+        std::string subject = r.target;
+        if (r.target.starts_with("mem:"))
+        {
+            std::uint64_t uid = 0;
+            std::from_chars(r.target.data() + 4, r.target.data() + r.target.size(), uid);
+            const std::string n = name_of(uid);
+            subject = n.empty() ? "an object I no longer remember" : n;
+        }
+        const std::chrono::year_month_day ymd{std::chrono::floor<std::chrono::days>(
+            std::chrono::sys_time<std::chrono::milliseconds>(std::chrono::milliseconds(r.said_ms)))};
+        o += std::format("\n- you told me {} {} ({} {})", subject, report_state_words(rep->predicate),
+                         static_cast<unsigned>(ymd.day()), months[static_cast<unsigned>(ymd.month()) - 1]);
+        if (not r.outcome.has_value()) o += "; I have not looked yet";
+        else if (*r.outcome > 0.5f) o += "; I looked: you were right";
+        else
+        {
+            switch (rep->predicate)
+            {
+                case rc::reported::Predicate::door_shut: o += "; I looked: it was open"; break;
+                case rc::reported::Predicate::door_open: o += "; I looked: it was shut"; break;
+                case rc::reported::Predicate::gone: o += "; I looked: it was there"; break;
+                case rc::reported::Predicate::moved: o += "; I looked: it had not moved"; break;
+            }
+        }
     }
     return o;
 }

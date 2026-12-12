@@ -148,6 +148,7 @@ static void repertory_io_roundtrips_links_and_questions()
     CHECK(got.entries().at(kLive).continues == kMem);
     CHECK(m.moves.size() == 1 and m.moves[0].confirmed and m.moves[0].live_uid == kLive);
     CHECK(m.moves[0].from.pose.x == -2.57 and m.moves[0].to.pose.x == 1.2 and m.moves[0].t_ms == 1000);
+    CHECK(m.moves[0].prob == 1.f and m.moves[0].seen_prob == std::optional<float>(0.9f));   // the person's yes vs perception's p
     const Entry& o = got.entries().at((1ull << 40) | 44);
     CHECK(o.gone.size() == 1 and o.gone[0].t_ms == 900 and o.gone[0].room_key == 2 and o.gone[0].words == "no");
     fs::remove(f);

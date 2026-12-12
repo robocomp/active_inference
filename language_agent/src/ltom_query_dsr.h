@@ -140,4 +140,23 @@ inline std::vector<BeliefFacts> load_beliefs(DSR::DSRGraph& G)
     return out;
 }
 
+/// What the person told the robot about the world (`ltom_report_<stamp>` nodes, written by ltom_agent): oldest first.
+inline std::vector<ReportFact> load_reports(DSR::DSRGraph& G)
+{
+    std::vector<ReportFact> out;
+    for (const auto& n : G.get_nodes_by_type("metaconcept"))
+    {
+        if (not n.name().starts_with("ltom_report_")) continue;
+        ReportFact r;
+        r.predicate = G.get_attrib_by_name<report_predicate_att>(n).value_or("");
+        r.target = G.get_attrib_by_name<report_target_att>(n).value_or("");
+        r.words = G.get_attrib_by_name<report_words_att>(n).value_or("");
+        r.said_ms = G.get_attrib_by_name<report_said_ms_att>(n).value_or(0);
+        r.outcome = G.get_attrib_by_name<report_outcome_att>(n);
+        if (not r.predicate.empty() and not r.target.empty()) out.push_back(std::move(r));
+    }
+    std::ranges::sort(out, {}, &ReportFact::said_ms);
+    return out;
+}
+
 }   // namespace rc::chat

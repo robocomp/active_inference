@@ -16,6 +16,7 @@ std::vector<Recall> select_recalls(const Repertory& r, std::int64_t room_key,
         if (last->room_key != room_key) continue;
         if (gone_from(e, room_key)) continue;
         Recall rc{uid, e.cls, *last, e.exist_prob, e.color_name, e.color_prob};
+        rc.report_logit = e.report_logit;
         if (e.continued_by.has_value())
         {
             if (not present.contains(*e.continued_by)) continue;

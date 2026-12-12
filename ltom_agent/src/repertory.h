@@ -54,8 +54,11 @@ struct Keyframe { std::int64_t t_ms = 0, room_key = -1; Pose2 pose; };
 // elsewhere. `from` is the memory's last keyframe when linked, `to` the live object's. Confirmed = the owner said yes.
 // question_stamp: the open question about this move (0 = none open); asked: a question about it was answered or closed,
 // so it is never asked again (one question per change).
+// seen_prob: what PERCEPTION last said about the link (the owner's same_prob), whatever the person answered: confirm_link
+// forces prob = 1, so prob is the person's word once confirmed and seen_prob is the robot's own look (it scores the person's
+// reports, report_publisher.h). nullopt = never stated (an older file).
 struct Move { std::int64_t t_ms = 0; std::uint64_t live_uid = 0; Keyframe from, to; bool confirmed = false; float prob = 0.f;
-              std::uint64_t question_stamp = 0; bool asked = false; };
+              std::uint64_t question_stamp = 0; bool asked = false; std::optional<float> seen_prob; };
 // The owner said the live object was NOT this memory: it is gone from that room (kept, so it can match elsewhere).
 struct GoneFromRoom { std::int64_t t_ms = 0, room_key = -1; std::string words; };
 struct Thumbnail { float score = 0.f; std::vector<std::uint8_t> jpeg; };
@@ -87,6 +90,10 @@ struct Entry
     // On a live uid's entry: the owner said they did not move it (their "no"). The owner is the only one who moves
     // things, so it is NEW: no memory may continue it, whichever the chair agent's MAP names next (moved_chair_4).
     bool said_new = false;
+    // What the person's open reports about this REMEMBERED object add to its existence log-odds, in nats (negative: "it is gone",
+    // "it moved"). Recomputed from the HumanBook every cycle (report_publisher.h apply_object_reports), never persisted; it is 0
+    // again once the robot's own look has scored the report.
+    double report_logit = 0;
     // The object frame the stored yaws and thumbnail bins are in (K2b, 2026-11-25). "" = as its producer wrote it, unstated.
     // kYawBackPlusY = +y is the object's BACK (the countable convention); written by the one-time chair migration
     // (yaw_migration.h), which also uses it to stay idempotent. Absent in older files.
@@ -130,6 +137,8 @@ public:
                     const std::set<std::uint64_t>& present, std::int64_t now_ms);
     void close_open_lives_as_gap();     // at load: every alive life -> End::gap, end_ms = last_seen_ms
     const std::map<std::uint64_t, Entry>& entries() const { return entries_; }
+    void set_report_logit(std::uint64_t uid, double logit)   // derived state: marks nothing dirty
+    { if (const auto it = entries_.find(uid); it != entries_.end()) it->second.report_logit = logit; }
     void insert_loaded(Entry e);        // the loader's door; marks nothing dirty
     void merge_thumb(std::uint64_t uid, int bin, float score, std::vector<std::uint8_t> jpeg);   // keeps the better view; a uid not in memory is ignored
     // FM1: `dropped` is the same object as `survivor` (entry_merge.h decided it): its history, keyframes, views and sightings

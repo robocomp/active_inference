@@ -52,6 +52,7 @@ public:
 
 private:
     void sync_link(const DSR::Node& node, const Recall& r);
+    void sync_exist(const DSR::Node& node, const Recall& r);
     std::shared_ptr<DSR::DSRGraph> G_;
     std::unique_ptr<DSR::RT_API> rt_api_;
     std::set<std::string> warned_;   // failures are logged once per (node, what)

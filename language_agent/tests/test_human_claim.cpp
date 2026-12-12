@@ -159,6 +159,18 @@ int main()
         const std::vector<std::string> doors{"door_1", "door_2"};
         assert(resolve_door_words("the door 2", doors) == std::optional<std::string>("door_2")); ++checks;
         assert(not resolve_door_words("door_7", doors).has_value()); ++checks;
+        // I2 (reported evidence, final review): a door report is taken only about a LIVE door node of the current room, the only
+        // doors door_concept folds and scores; a door the robot only remembers (a passage, a door elsewhere) is refused plainly.
+        {
+            const std::vector<std::string> live{"door_2"}, known{"door_2", "door_5", "passage_3"};
+            const auto here = resolve_reported_door("the door 2", live, known);
+            assert(here.target == "door_2" and here.refusal.empty()); ++checks;
+            const auto far = resolve_reported_door("door_5", live, known);
+            assert(far.target.empty() and far.refusal == "I can't place that door yet; tell me when we are there"); ++checks;
+            assert(resolve_reported_door("passage_3", live, known).refusal == "I can't place that door yet; tell me when we are there"); ++checks;
+            const auto none = resolve_reported_door("door_9", live, known);
+            assert(none.target.empty() and none.refusal.starts_with("I know no door called 'door_9'")); ++checks;
+        }
         // the forget card of a preference
         assert(claim_readback(HumanClaim{.kind = "forget", .value = "pref:avoid_room:room_3"}, "you asked me never to go into room_3")
                == "Forget that you asked me never to go into room_3?"); ++checks;
@@ -172,6 +184,70 @@ int main()
                    and l.contains("\"never go into the bathroom\"") and l.contains("pref:avoid_room:room_3")); ++checks;
             assert(preferences_learned_text({}, names).empty()); ++checks;
         }
+    }
+    {   // reported evidence (2026-12-08 spec §5): observes claims
+        const std::string door = rc::reported::encode_claim({rc::reported::Predicate::door_shut, "door_2"});
+        assert(claim_readback(HumanClaim{.kind = "observes", .value = door}, "door_2") == "door_2 is shut \xE2\x80\x94 you are telling me?"); ++checks;
+        assert(claim_readback(HumanClaim{.kind = "observes", .value = "gone|mem:41"}, "chair_36 (the one I remember in room_2)")
+               == "chair_36 (the one I remember in room_2) is gone \xE2\x80\x94 you are telling me?"); ++checks;
+    }
+    {
+        const std::string door = rc::reported::encode_claim({rc::reported::Predicate::door_shut, "door_2"});
+        assert(claim_recorded_words(HumanClaim{.kind = "observes", .value = door}, "door_2")
+               == "I noted that door_2 is shut; I will weigh it, and check when I pass."); ++checks;
+        assert(claim_recorded_words(HumanClaim{.kind = "observes", .value = "moved|mem:41"}, "chair_36")
+               == "I noted that chair_36 has moved; I will weigh it, and check when I pass."); ++checks;
+    }
+    {   // an object in view is refused (my own view decides); one with no memory uid is refused; a remembered one passes
+        auto lv = [](std::string n, std::uint64_t uid) {
+            ObjectFact o{.name = std::move(n), .subtype = "chair", .room = "room_1", .in_current_room = true};
+            o.dist_m = 2.0; o.bearing_deg = 0; o.uid = uid; return o; };
+        const std::vector<std::string> none;
+        const HumanFacts nobody;
+        RememberedObject m36{.name = "chair_36", .subtype = "chair", .room = "room_2"}; m36.uid = 36;
+        RememberedObject m0{.name = "chair_40", .subtype = "chair", .room = "room_2"};
+        RememberedObject m34{.name = "chair_34", .subtype = "chair", .room = "room_1"}; m34.uid = 34;
+        const auto in_view = resolve_reported_object("chair_34", nobody, {lv("chair_34", 34)}, {m34}, none, std::nullopt, 55);
+        assert(in_view.refusal == "I can see it now; my own view decides"); ++checks;
+        auto moved = lv("chair_90", 90); moved.same_as_uid = 34; moved.same_as_prob = 0.9f;   // the live one IS the remembered one, moved
+        assert(resolve_reported_object("chair_34", nobody, {moved}, {m34}, none, std::nullopt, 55).refusal == "I can see it now; my own view decides"); ++checks;
+        // a different chair in view does not stop a report about a remembered one that is not live
+        const auto other = resolve_reported_object("chair_36", nobody, {lv("chair_34", 34)}, {m34, m36}, none, std::nullopt, 55);
+        assert(other.refusal.empty() and other.cand.has_value() and other.cand->uid == 36); ++checks;
+        const auto remembered = resolve_reported_object("chair_36", nobody, {}, {m36}, none, std::nullopt, 55);
+        assert(remembered.refusal.empty() and remembered.cand.has_value() and remembered.cand->uid == 36); ++checks;
+        const auto by_class = resolve_reported_object("the chair", nobody, {}, {m36}, none, std::nullopt, 55);
+        assert(by_class.refusal.empty() and by_class.cand.has_value() and by_class.cand->uid == 36); ++checks;
+        // "the chair in the kitchen": the room phrase filters (a given name works)
+        HumanFacts kit; kit.room_names = {{"room_3", "kitchen"}};
+        RememberedObject m37k{.name = "chair_37", .subtype = "chair", .room = "room_3"}; m37k.uid = 37;
+        const auto in_kitchen = resolve_reported_object("the chair in the kitchen", kit, {}, {m36, m37k}, none, std::nullopt, 55);
+        assert(in_kitchen.refusal.empty() and in_kitchen.cand.has_value() and in_kitchen.cand->uid == 37); ++checks;
+        const auto in_room2 = resolve_reported_object("chair in room_2", kit, {}, {m36, m37k}, none, std::nullopt, 55);
+        assert(in_room2.cand.has_value() and in_room2.cand->uid == 36); ++checks;
+        const auto none_there = resolve_reported_object("the chair in the kitchen", kit, {}, {m36}, none, std::nullopt, 55);
+        assert(not none_there.refusal.empty()); ++checks;
+        const auto no_uid = resolve_reported_object("chair_40", nobody, {}, {m0}, none, std::nullopt, 55);
+        assert(not no_uid.refusal.empty() and no_uid.refusal.contains("no long-term memory id")); ++checks;
+        const auto nothing = resolve_reported_object("chair_77", nobody, {}, {}, none, std::nullopt, 55);
+        assert(not nothing.refusal.empty() and not nothing.cand.has_value()); ++checks;
+        RememberedObject m37{.name = "chair_37", .subtype = "chair", .room = "room_3"}; m37.uid = 37;
+        const auto two = resolve_reported_object("the chair", nobody, {}, {m36, m37}, none, std::nullopt, 55);
+        assert(two.refusal.empty() and not two.cand.has_value() and two.ask.size() == 2); ++checks;
+    }
+    {   // what_i_learned lists the reports: unscored, then scored right / wrong
+        const auto name_of = [](std::uint64_t uid) { return uid == 41 ? std::string("chair_36") : std::string{}; };
+        std::vector<ReportFact> rs{
+            {.predicate = "door_shut", .target = "door_2", .said_ms = 1796990400000},                      // 2026-12-11 12:00 UTC
+            {.predicate = "door_shut", .target = "door_2", .said_ms = 1796990400000, .outcome = 0.9f},
+            {.predicate = "door_shut", .target = "door_2", .said_ms = 1796990400000, .outcome = 0.1f},
+            {.predicate = "gone", .target = "mem:41", .said_ms = 1796990400000, .outcome = 0.1f}};
+        const std::string t = reports_learned_text(rs, name_of);
+        assert(t.contains("you told me door_2 is shut (11 Dec); I have not looked yet")); ++checks;
+        assert(t.contains("you told me door_2 is shut (11 Dec); I looked: you were right")); ++checks;
+        assert(t.contains("you told me door_2 is shut (11 Dec); I looked: it was open")); ++checks;
+        assert(t.contains("you told me chair_36 is gone (11 Dec); I looked: it was there")); ++checks;
+        assert(reports_learned_text({}, name_of).empty()); ++checks;
     }
     std::println("test_human_claim: {} checks passed", checks);
     return 0;
