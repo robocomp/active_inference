@@ -12,6 +12,9 @@
 // r = [p_i(yaw_nb + δ*(θ))₊/√(σ_s²+v₋ᵧ,i) …, δ*(θ)/σ_y]; grad = Jᵀr, hess_gn = JᵀJ over all six DOF. J on (cx, cy, H, w, h) by the
 // envelope theorem (δ* and v₋ᵧ held, as CW1 holds v); on the own yaw by re-solving δ* (see interpenetration_term). Jacobians are
 // central differences of the penetration itself (the min over the SAT axes is piecewise smooth; ∂p is taken where p > 0).
+// The inner minimum over δ is GLOBAL: [−B, B] is cut at every closed-form kink of p in δ and each smooth piece searched (profile_min,
+// final-review I1). A hanging class translates with its top: the underside is a function of H, re-evaluated at every perturbed H, for
+// the own solid and a hanging neighbour's (ZBase, final-review I2).
 //
 // PENETRATION. For two upright boxes the separating-axis test reduces exactly to the z-interval overlap and the 2-D test on the two
 // footprints' four face normals; p is the smallest overlap over those five axes, 0 when any axis separates or touches. It is the
@@ -25,8 +28,10 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <fstream>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <Eigen/Core>
@@ -74,6 +79,21 @@ inline double penetration(const PartBox& a, const PartBox& b)
     return p;
 }
 
+// The underside z0 of a body as a function of its top H (θ(2)), the countable VerticalSpan's z0(H) stated without its type (the term
+// also needs it for a neighbour, which has only its published RT origin, height_m and class manifest). A body standing on a base (the
+// floor, or a support top for rests_on) keeps z0 when H moves — its top stretches; a HANGING body (hood: z ∈ [H − e, H], e a class
+// parameter) translates with its top. Final-review I2: every perturbation of H must re-evaluate z0, or a hanging body's H column
+// stretches its top instead of moving it (∂p/∂H = 0 for a hood's underside in a box below). Implicit from a double: a fixed base,
+// bit for bit the pre-I2 call.
+struct ZBase
+{
+    double z0 = 0.0;       // the fixed underside (extent ≤ 0)
+    double extent = -1.0;  // > 0: the body hangs with this vertical extent below its top
+    ZBase(double fixed_z0 = 0.0) : z0(fixed_z0) {}
+    static ZBase hanging(double e) { ZBase b; b.extent = e; return b; }
+    double at(double H) const { return extent > 0.0 ? H - extent : z0; }
+};
+
 // The class's solid boxes at θ = (cx, cy, H, w, h, yaw) over the body band [z0, H], in the room frame.
 inline std::vector<PartBox> solid_of(const Eigen::Matrix<double, 6, 1>& theta, const rc::ai::parts::Table& T, double z0)
 {
@@ -111,6 +131,38 @@ inline rc::ai::parts::Table table_of(const rc::ai::beam::ForeignBox& nb)
     return T;
 }
 
+// The neighbour's underside as a function of its top θ_nb(2) = z0 + H (final-review I2): a hanging neighbour (its RT origin the
+// underside, height_m = its class extent) translates with its top, so an error in its top moves the whole body; any other keeps its
+// published base z0 (the floor, or the support top it rests on) and its top error stretches it.
+inline ZBase neighbour_base(const rc::ai::beam::ForeignBox& nb)
+{
+    return nb.solid.hangs ? ZBase::hanging(double(nb.H)) : ZBase(double(nb.z0));
+}
+
+// Whether a manifest declares [model.geometry] support = "hangs" (textual, as back_panel.h reads its block; Qt-free). A file that cannot
+// be opened says false: load_neighbour_solid has already refused it.
+inline bool load_hangs(const std::string& path)
+{
+    std::ifstream f(path);
+    std::string line, block;
+    while (std::getline(f, line))
+    {
+        const std::string_view l = rc::manifest::detail::trim(line);
+        if (l.empty() or l.front() == '#') continue;
+        if (l.front() == '[')
+        {
+            const auto e = l.find(']');
+            block = std::string(rc::manifest::detail::trim(l.substr(1, e == std::string_view::npos ? std::string_view::npos : e - 1)));
+            continue;
+        }
+        const auto eq = l.find('=');
+        if (block != "model.geometry" or eq == std::string_view::npos or rc::manifest::detail::trim(l.substr(0, eq)) != "support") continue;
+        const auto v = rc::manifest::detail::trim(l.substr(eq + 1));
+        return v.starts_with("\"hangs\"");
+    }
+    return false;
+}
+
 // A class's solid table from its manifest; known = false when the manifest cannot be read (the caller logs it once per class).
 inline rc::ai::beam::NeighbourSolid load_neighbour_solid(const std::string& manifest_path)
 {
@@ -123,6 +175,7 @@ inline rc::ai::beam::NeighbourSolid load_neighbour_solid(const std::string& mani
         s.parts = rc::manifest::load_shape_parts(manifest_path);
         s.solid_is_parts = rc::manifest::load_solid_is_parts(manifest_path);
         if (bp) { s.panel_h_m = bp->height_m; s.panel_t_m = bp->thickness_m; }
+        s.hangs = load_hangs(manifest_path);
         s.known = true;
     }
     catch (const std::exception&) { return rc::ai::beam::NeighbourSolid{}; }
@@ -131,6 +184,10 @@ inline rc::ai::beam::NeighbourSolid load_neighbour_solid(const std::string& mani
 
 // Whether this object's solid is tested against that neighbour: not its own class (same-class clutter is the exclusion rule's), not one
 // of its supports (it rests on them: contact is the support's, not a collision), and the neighbour's solid known.
+// ⚠ M1 (final review), ONE-SIDED: the exemption is the supported object's only. A rests_on object skips its supporter (support_ids are
+// ITS supports), but the supporter has no record of what rests on it and still tests the resting object, pushing its own top down
+// out of the resting body's base. Latent while no live class is rests_on; the fix is a published support edge read here from the
+// supporter's side (spec, open question 2).
 inline bool ni_pair(const std::string& own_cls, const rc::ai::beam::ForeignBox& nb, std::span<const std::uint64_t> support_ids,
                     std::uint64_t nb_id)
 {
@@ -148,7 +205,8 @@ struct Term
 
 namespace detail
 {
-inline constexpr double kStep = 1e-6;    // central-difference step (m or rad); the penetration is piecewise linear in the pose
+inline constexpr double kStep = 1e-6;    // central-difference step (m or rad); the penetration is piecewise smooth in the pose — linear in
+                                         // (cx, cy, H, w, h) on a piece, a sinusoid in the yaws (yaw_breaks)
 inline constexpr double kProfileStep = 1e-5;   // central-difference step (rad) of the profiled residuals in the own yaw (δ* re-solved
                                                // at each side): r carries the inner search's stopping error, which a step h divides
                                                // by h; rᵀJ₅ = dE/dθ₅ is insensitive to it to first order (stationarity in δ), so the
@@ -158,10 +216,10 @@ inline constexpr int kGoldenIters = 100; // golden-section iterations on the der
 using V6 = Eigen::Matrix<double, 6, 1>;
 
 // The penetration of every (own part, neighbour part) pair at θ_own = to, θ_nb = tn, as one vector over the pairs.
-inline std::vector<double> pair_p(const V6& to, const rc::ai::parts::Table& own, double own_z0, const V6& tn,
-                                  const rc::ai::parts::Table& nb, double nb_z0)
+inline std::vector<double> pair_p(const V6& to, const rc::ai::parts::Table& own, ZBase own_z0, const V6& tn,
+                                  const rc::ai::parts::Table& nb, ZBase nb_z0)
 {
-    const auto a = solid_of(to, own, own_z0), b = solid_of(tn, nb, nb_z0);
+    const auto a = solid_of(to, own, own_z0.at(to(2))), b = solid_of(tn, nb, nb_z0.at(tn(2)));
     std::vector<double> p;
     p.reserve(a.size() * b.size());
     for (const auto& x : a) for (const auto& y : b) p.push_back(penetration(x, y));
@@ -170,8 +228,8 @@ inline std::vector<double> pair_p(const V6& to, const rc::ai::parts::Table& own,
 
 // v₋ᵧ per pair (R9): the neighbour's published std pushed through p to first order over (cx, cy, H, w, h) — its YAW error is not in v,
 // it is profiled exactly (profile_objective), never counted twice.
-inline std::vector<double> pair_v_minus_yaw(const V6& to, const rc::ai::parts::Table& own, double own_z0, const V6& tn, const V6& std_nb,
-                                            const rc::ai::parts::Table& nb, double nb_z0, std::size_t n)
+inline std::vector<double> pair_v_minus_yaw(const V6& to, const rc::ai::parts::Table& own, ZBase own_z0, const V6& tn, const V6& std_nb,
+                                            const rc::ai::parts::Table& nb, ZBase nb_z0, std::size_t n)
 {
     std::vector<double> v(n, 0.0);
     for (int k = 0; k < 5; ++k)
@@ -188,13 +246,112 @@ inline std::vector<double> pair_v_minus_yaw(const V6& to, const rc::ai::parts::T
     }
     return v;
 }
+
+// ── The kinks of J(δ) (final-review I1) ──
+// A sinusoid of the relative yaw Δ: k + c·cos Δ + s·sin Δ.
+struct Sinus
+{
+    double k = 0.0, c = 0.0, s = 0.0;
+    double operator()(double D) const { return k + c * std::cos(D) + s * std::sin(D); }
+    Sinus operator-(const Sinus& o) const { return {k - o.k, c - o.c, s - o.s}; }
+};
+// Its zeros mod 2π: Δ = atan2(s, c) ± acos(−k/√(c²+s²)); none when |k| > √(c²+s²) or c = s = 0.
+inline void sinus_zeros(const Sinus& f, std::vector<double>& out)
+{
+    const double R = std::hypot(f.c, f.s);
+    if (not (R > 0.0) or std::abs(f.k) > R) return;
+    const double ph = std::atan2(f.s, f.c), a = std::acos(-f.k / R);
+    out.push_back(ph + a);
+    out.push_back(ph - a);
+}
+// Every image δ = Δ − Δ₀ + j·period strictly inside (lo, hi).
+inline void images(double D, double D0, double lo, double hi, double period, std::vector<double>& out)
+{
+    const double d = D - D0;
+    for (double x = d + std::ceil((lo - d) / period) * period; x < hi; x += period)
+        if (x > lo) out.push_back(x);
+}
+
+// Every δ in (lo, hi) where some pair's depth p(θ_own; yaw_nb + δ) is not smooth, from the closed form of the SAT depth.
+// Turning the neighbour by δ turns each of its parts about the NEIGHBOUR's centre (offset l in its frame, fixed); the own parts do not
+// move. In the own part's frame (yaw y_a, centre c_a), with Δ = yaw_nb + δ − y_a the relative yaw and (u₀, w₀) = R(−y_a)(c_nb − c_a), the
+// centre offset is d(Δ) = (u₀, w₀) + R(Δ)·l and the four footprint overlaps o = r_a + r_b − |n·d| are
+//     own x-axis:  a.hw + b.hw|cos Δ| + b.hh|sin Δ| − |u₀ + l_x cos Δ − l_y sin Δ|
+//     own y-axis:  a.hh + b.hw|sin Δ| + b.hh|cos Δ| − |w₀ + l_x sin Δ + l_y cos Δ|
+//     nb  x-axis:  b.hw + a.hw|cos Δ| + a.hh|sin Δ| − |l_x + u₀ cos Δ + w₀ sin Δ|
+//     nb  y-axis:  b.hh + a.hw|sin Δ| + a.hh|cos Δ| − |l_y + w₀ cos Δ − u₀ sin Δ|
+// and the z overlap z_d does not depend on δ; p = max(0, min(z_d, o₁…o₄)). Its kinks, the complete list:
+//   (K1) Δ ≡ 0 (mod π/2): |cos Δ|, |sin Δ| turn — CONVEX kinks (a V in p), the only ones that can hold a local minimum with J′ ≠ 0;
+//        common to every pair (all parts of an object share its yaw);
+//   (K2) n·d = 0 on an axis (the −|n·d|: a concave kink) — a sinusoid's zeros;
+//   (K3) an axis switch, o_j = o_k or o_k = z_d (the min: a concave kink);
+//   (K4) the onset o_k = 0 (the (·)₊: p² is C¹ there, its curvature jumps).
+// Between consecutive K1/K2 points every sign is fixed, so each o_k is ONE sinusoid there and K3/K4 are its closed-form zeros.
+// v₋ᵧ (pair_v_minus_yaw) changes form only where the active axis does, i.e. at these same points.
+inline std::vector<double> yaw_breaks(const V6& to, const rc::ai::parts::Table& own, ZBase own_z0, const V6& tn,
+                                      const rc::ai::parts::Table& nb, ZBase nb_z0, double lo, double hi)
+{
+    constexpr double kPi = 3.14159265358979323846;
+    const auto A = solid_of(to, own, own_z0.at(to(2))), Bs = solid_of(tn, nb, nb_z0.at(tn(2)));
+    const double ya = to(5), yn = tn(5), D0 = yn - ya, cyn = std::cos(yn), syn = std::sin(yn), cya = std::cos(ya), sya = std::sin(ya);
+    const Eigen::Vector2d cn(tn(0), tn(1));
+    std::vector<double> out;
+    images(0.0, D0, lo, hi, 0.5 * kPi, out);                                       // K1
+    std::vector<double> roots, prim;
+    for (const auto& a : A)
+        for (const auto& b : Bs)
+        {
+            const double zd = axis_depth(a.z0, a.z1, b.z0, b.z1);
+            if (not (zd > 0.0)) continue;                                           // p ≡ 0 for every δ
+            const Eigen::Vector2d dl = b.c - cn, dc = cn - a.c;
+            const double lx = cyn * dl.x() + syn * dl.y(), ly = -syn * dl.x() + cyn * dl.y();
+            const double u0 = cya * dc.x() + sya * dc.y(), w0 = -sya * dc.x() + cya * dc.y();
+            const Sinus N[4] = {{u0, lx, -ly}, {w0, ly, lx}, {lx, u0, w0}, {ly, w0, -u0}};
+            prim.clear();
+            prim.push_back(lo); prim.push_back(hi);
+            images(0.0, D0, lo, hi, 0.5 * kPi, prim);                               // K1
+            for (const auto& n : N)                                                  // K2
+            {
+                roots.clear();
+                sinus_zeros(n, roots);
+                for (const double r : roots) images(r, D0, lo, hi, 2.0 * kPi, prim);
+            }
+            out.insert(out.end(), prim.begin() + 2, prim.end());
+            std::ranges::sort(prim);
+            for (std::size_t i = 0; i + 1 < prim.size(); ++i)
+            {
+                const double il = prim[i], ih = prim[i + 1];
+                if (not (ih > il)) continue;
+                const double Dm = 0.5 * (il + ih) + D0;
+                const double sc = std::cos(Dm) < 0.0 ? -1.0 : 1.0, ss = std::sin(Dm) < 0.0 ? -1.0 : 1.0;
+                const auto sgn = [&](const Sinus& f) { return f(Dm) < 0.0 ? -1.0 : 1.0; };
+                const auto lin = [](const Sinus& f, double g) { return Sinus{g * f.k, g * f.c, g * f.s}; };
+                const Sinus o[4] = {Sinus{a.hw, b.hw * sc, b.hh * ss} - lin(N[0], sgn(N[0])),
+                                    Sinus{a.hh, b.hh * sc, b.hw * ss} - lin(N[1], sgn(N[1])),
+                                    Sinus{b.hw, a.hw * sc, a.hh * ss} - lin(N[2], sgn(N[2])),
+                                    Sinus{b.hh, a.hh * sc, a.hw * ss} - lin(N[3], sgn(N[3]))};
+                roots.clear();
+                for (int j = 0; j < 4; ++j)
+                {
+                    sinus_zeros(o[j], roots);                                       // K4
+                    sinus_zeros(o[j] - Sinus{zd, 0.0, 0.0}, roots);                // K3 (z)
+                    for (int k = j + 1; k < 4; ++k) sinus_zeros(o[j] - o[k], roots);   // K3
+                }
+                for (const double r : roots) images(r, D0, il, ih, 2.0 * kPi, out);
+            }
+        }
+    std::ranges::sort(out);
+    const auto [first, last] = std::ranges::unique(out);
+    out.erase(first, last);
+    return out;
+}
 }  // namespace detail
 
 // R9: the inner objective of the yaw profile at the neighbour's yaw shifted by δ:
 //     J(δ) = Σ_pairs ½ p(θ_own; yaw_nb + δ)² / (σ_s² + v₋ᵧ) + ½ δ² / σ_y²       (σ_y = std_nb(5); the δ term absent at σ_y = 0)
-inline double profile_objective(const Eigen::Matrix<double, 6, 1>& theta_own, const rc::ai::parts::Table& own, double own_z0,
+inline double profile_objective(const Eigen::Matrix<double, 6, 1>& theta_own, const rc::ai::parts::Table& own, ZBase own_z0,
                                 const Eigen::Matrix<double, 6, 1>& theta_nb, const Eigen::Matrix<double, 6, 1>& std_nb,
-                                const rc::ai::parts::Table& nb, double nb_z0, double sigma_s, double delta)
+                                const rc::ai::parts::Table& nb, ZBase nb_z0, double sigma_s, double delta)
 {
     const double sy = std_nb(5);
     double J = sy > 0.0 ? 0.5 * delta * delta / (sy * sy) : 0.0;
@@ -209,12 +366,24 @@ inline double profile_objective(const Eigen::Matrix<double, 6, 1>& theta_own, co
 }
 
 // R9: the profile's value E(θ_own) = min_δ J(δ) and its minimiser δ*. J(0) = 0 (apart or touching at the published yaw) ⇒ (0, 0) exactly.
-// The minimiser lies in |δ| ≤ σ_y √(2 J(0)) (outside it the quadratic alone exceeds J(0)): golden section on that derived bracket, with
-// δ = 0 as a candidate. σ_y = 0 ⇒ δ* = 0, the exact form.
+// The minimiser lies in |δ| ≤ B = σ_y √(2 J(0)) (outside it the quadratic alone exceeds J(0)). σ_y = 0 ⇒ δ* = 0, the exact form.
+// GLOBAL, not local (final-review I1). The published yaw std is the marginal over the quarter-turn front modes (up to ~1.9 rad live), so
+// the bracket spans several quarter turns and J has a local minimum in each: one golden section over [−B, B] picked one of them
+// (measured 0.4–0.8 above the true minimum at σ_y 1–2, E jumping by as much per mm of neighbour motion). Instead [−B, B] is cut at
+// every kink of J (detail::yaw_breaks: K1–K4, all closed form), every kink is a candidate, and each smooth piece between two of them is
+// golden-sectioned; the minimum over all of it is E.
+// Why that is the global minimum. A minimiser of J on [−B, B] is (i) a kink — a candidate, evaluated exactly; or (ii) a stationary
+// point inside a smooth piece. On a piece every pair's depth is ONE sinusoid of the relative yaw, p_i = α_i + R_i cos(Δ − φ_i) (or 0),
+// and pieces never cross a convex kink, so each p_i is monotone or has a single extremum on it (a piece is shorter than a quarter
+// turn); J = Σ ½p_i²/(σ_s² + v_i) + ½δ²/σ_y² is then unimodal on the piece whenever it is convex there, J″ ≥ 1/σ_y² + Σ λ_i p_i p_i″,
+// which only a CONCAVE stretch of some p_i (p_i″ = −R_i cos(Δ − φ_i) < 0, near the depth's maximum over the turn) can break. That is
+// not proved in general; it is checked against a dense grid at σ_y ∈ {0.3, 1, 2} on the live chair/table geometry
+// (interpenetration_test: profile_min_global) and its consequence — E continuous within the derived 1-Lipschitz bound along a 1 mm
+// sweep — is asserted there.
 struct ProfileMin { double E = 0.0, delta = 0.0; };
-inline ProfileMin profile_min(const Eigen::Matrix<double, 6, 1>& theta_own, const rc::ai::parts::Table& own, double own_z0,
+inline ProfileMin profile_min(const Eigen::Matrix<double, 6, 1>& theta_own, const rc::ai::parts::Table& own, ZBase own_z0,
                               const Eigen::Matrix<double, 6, 1>& theta_nb, const Eigen::Matrix<double, 6, 1>& std_nb,
-                              const rc::ai::parts::Table& nb, double nb_z0, double sigma_s)
+                              const rc::ai::parts::Table& nb, ZBase nb_z0, double sigma_s)
 {
     const auto J = [&](double d) { return profile_objective(theta_own, own, own_z0, theta_nb, std_nb, nb, nb_z0, sigma_s, d); };
     ProfileMin out;
@@ -222,18 +391,24 @@ inline ProfileMin profile_min(const Eigen::Matrix<double, 6, 1>& theta_own, cons
     if (not (J0 > 0.0)) return out;
     out.E = J0;
     const double sy = std_nb(5);
-    if (sy > 0.0)
+    if (not (sy > 0.0)) return out;
+    const double B = sy * std::sqrt(2.0 * J0);
+    std::vector<double> cut = detail::yaw_breaks(theta_own, own, own_z0, theta_nb, nb, nb_z0, -B, B);
+    const auto keep = [&](double x, double f) { if (f < out.E) { out.E = f; out.delta = x; } };
+    for (const double x : cut) keep(x, J(x));                                       // the kinks
+    cut.insert(cut.begin(), -B);
+    cut.push_back(B);
+    const double g = 0.5 * (std::sqrt(5.0) - 1.0);
+    for (std::size_t i = 0; i + 1 < cut.size(); ++i)                                // each smooth piece
     {
-        const double B = sy * std::sqrt(2.0 * J0);
-        const double g = 0.5 * (std::sqrt(5.0) - 1.0);
-        double lo = -B, hi = B, x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo), f1 = J(x1), f2 = J(x2);
-        for (int it = 0; it < detail::kGoldenIters; ++it)
+        double lo = cut[i], hi = cut[i + 1], x1 = hi - g * (hi - lo), x2 = lo + g * (hi - lo), f1 = J(x1), f2 = J(x2);
+        // to the floating-point resolution of the bracket (x1 < x2 fails once it has none left), capped by kGoldenIters
+        for (int it = 0; it < detail::kGoldenIters and x1 < x2; ++it)
         {
             if (f1 <= f2) { hi = x2; x2 = x1; f2 = f1; x1 = hi - g * (hi - lo); f1 = J(x1); }
             else          { lo = x1; x1 = x2; f1 = f2; x2 = lo + g * (hi - lo); f2 = J(x2); }
         }
-        const double xm = f1 <= f2 ? x1 : x2, fm = std::min(f1, f2);
-        if (fm < out.E) { out.delta = xm; out.E = fm; }
+        if (f1 <= f2) keep(x1, f1); else keep(x2, f2);
     }
     return out;
 }
@@ -254,9 +429,9 @@ inline ProfileMin profile_min(const Eigen::Matrix<double, 6, 1>& theta_own, cons
 //     rᵀ·(that column) is dE/dθ₅ (E = ½|r|² at every θ), and its stationarity in δ makes it insensitive to the search's stopping error.
 //   • σ_y = 0: no profile, δ* = 0, the envelope column on the yaw too (the exact form).
 // Off the kink the coupled JᵀJ is the envelope's own curvature plus the δ*-motion it ignored; on it, the only correct one.
-inline Term interpenetration_term(const Eigen::Matrix<double, 6, 1>& theta_own, const rc::ai::parts::Table& own, double own_z0,
+inline Term interpenetration_term(const Eigen::Matrix<double, 6, 1>& theta_own, const rc::ai::parts::Table& own, ZBase own_z0,
                                   const Eigen::Matrix<double, 6, 1>& theta_nb, const Eigen::Matrix<double, 6, 1>& std_nb,
-                                  const rc::ai::parts::Table& nb, double nb_z0, double sigma_s)
+                                  const rc::ai::parts::Table& nb, ZBase nb_z0, double sigma_s)
 {
     using V6 = detail::V6;
     Term out;

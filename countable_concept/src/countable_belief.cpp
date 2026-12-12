@@ -1272,7 +1272,10 @@ void CountableEngineModel::accumulate_interpenetration(const State& s, const Fra
     const rc::ai::parts::Table own = b->parts_table();
     V6 th;
     th << double(s.cx), double(s.cy), double(s.H), double(s.w), double(s.h), double(s.yaw);
-    const double own_z0 = P.span().z0(double(s.H));
+    // I2: the own underside as a function of the top — a hanging class translates with H (every perturbed H re-evaluates it), a
+    // floor-standing or resting one keeps its base (the span's z0(H), constant in H there: bit for bit the pre-I2 value)
+    const auto& sp = P.span();
+    const rc::interp::ZBase own_z0 = sp.hangs() ? rc::interp::ZBase::hanging(double(sp.extent_m)) : rc::interp::ZBase(sp.z0(double(s.H)));
     const double sigma_s = double(P.model_sigma_m);
     for (const auto& nb : f.foreign_boxes)
     {
@@ -1280,7 +1283,7 @@ void CountableEngineModel::accumulate_interpenetration(const State& s, const Fra
         V6 tn;
         tn << double(nb.c.x()), double(nb.c.y()), double(nb.z0) + double(nb.H), double(nb.w), double(nb.h), double(nb.yaw);
         const rc::interp::Term t = rc::interp::interpenetration_term(th, own, own_z0, tn, nb.std.cast<double>(), rc::interp::table_of(nb),
-                                                                     double(nb.z0), sigma_s);
+                                                                     rc::interp::neighbour_base(nb), sigma_s);
         if (not (t.E > 0.0)) continue;   // apart or touching: exactly nothing added
         Id.noalias() += t.hess_gn.cast<float>();
         bd.noalias() += -t.grad.cast<float>();

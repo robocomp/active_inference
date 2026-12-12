@@ -337,6 +337,92 @@ static void belief_cases(const std::string& dir)
         CHECK(on.p_max == 0.0);
         CHECK(bit_identical(on, off));
     }
+    // (6) mirror_push_two_beliefs (final-review I3): the table, as OWN, sees a cross-class chair as its neighbour. A MISPLACED chair (its
+    // data straddling the slab: the backrest through the top's near edge, kept there by its observations) must not make the table creep
+    // — the neighbour is data to the table, its error profiled through the chair's own published σ. Two persistent beliefs, each
+    // updated against the OTHER's last published state (a ForeignBox from its mean and the √diag of its covariance, as
+    // CountableFitter::refresh_neighbours stages it), the chair's observations the straddling chair's faces (dirty: the data say
+    // "inside"), the table's the true table's faces (clean). Converged when 3·nA alternations leave the table where nA did.
+    // Asserted: the table's (cx, cy, yaw, H) within its OWN published σ of its truth — no numeric bound of ours.
+    {
+        const CountableBeliefParams table_p = class_params("table", "etc/countable.toml");
+        CHECK(table_p.non_interpenetration and table_p.concept_class == "table" and table_p.persistent);
+        const CountableBeliefState ttruth{0.0f, 0.0f, 0.75f, 1.2f, 0.8f, 0.0f};
+        // the table observed CLEAN and from all four sides (the camera turns through ±x, ±y one update at a time): one parked view sees
+        // only its near face and top, which leaves the far edges to the size prior (measured: seeded at the truth, w drifts to 1.46)
+        const std::array<Eigen::Vector3d, 4> tcams{Eigen::Vector3d(0.0, -1.6, 1.2), Eigen::Vector3d(1.6, 0.0, 1.2),
+                                                   Eigen::Vector3d(0.0, 1.6, 1.2), Eigen::Vector3d(-1.6, 0.0, 1.2)};
+        // The SCENE (not the model's solid): the top slab plus the four corner legs under it (table_face_ranking_test's fractions: 0.048
+        // of each extent, centres at ±0.441), whose faces pin the footprint — a 3 cm slab alone lets its side faces be explained by
+        // its top and underside, leaving w to the size prior (measured: w 1.47 for a 1.20 truth).
+        auto table_solid = solid_of(theta_of(ttruth), table_p.parts_table(), table_p.span().z0(double(ttruth.H)));
+        {
+            const double z_under = table_solid.front().z0;
+            for (const double sx : {-1.0, 1.0})
+                for (const double sy2 : {-1.0, 1.0})
+                    table_solid.push_back(PartBox{{sx * 0.441 * ttruth.w, sy2 * 0.441 * ttruth.h}, 0.0, 0.024 * ttruth.w, 0.024 * ttruth.h,
+                                                  0.0, z_under});
+        }
+        const auto chair_pts = visible_faces(solid_of(theta_of(straddle), chair_p.parts_table(), 0.0), cam);
+        const auto publish = [&](const CountableBelief& b, const std::string& cls, std::uint64_t id)
+        {
+            beam::ForeignBox fb;
+            const auto& s = b.state();
+            const auto& sp = b.params().span();
+            fb.c = {s.cx, s.cy}; fb.z0 = sp.z0(s.H); fb.H = sp.height(s.H); fb.w = s.w; fb.h = s.h; fb.yaw = s.yaw;
+            for (int k = 0; k < 6; ++k) fb.std(k) = std::sqrt(b.covariance()(k, k));
+            fb.cls = cls; fb.id = id;
+            fb.solid = load_neighbour_solid(dir + "/" + cls + ".concept.toml");
+            return fb;
+        };
+        struct Pair { CountableBeliefState t, c; Eigen::Matrix<float, 6, 6> S; double p = 0.0; bool conv = true; };
+        const auto alternate = [&](int n, bool term)
+        {
+            CountableBelief chair(straddle, chair_p), tbl(ttruth, table_p);
+            chair.set_room_interior(Eigen::Vector2f(0.0f, 0.0f)); tbl.set_room_interior(Eigen::Vector2f(0.0f, 0.0f));
+            chair.set_interpenetration_for_test(term); tbl.set_interpenetration_for_test(term);
+            Pair r;
+            for (int k = 0; k < n; ++k)
+            {
+                const beam::ForeignBox chair_pub = publish(chair, "chair", 11), table_pub = publish(tbl, "table", 42);
+                chair.update(parked_frame(chair_p, chair_pts, tH, cam2, {table_pub}));
+                const Eigen::Vector3d& tcam = tcams[std::size_t(k) % tcams.size()];
+                CountableFrame tf = parked_frame(table_p, visible_faces(table_solid, tcam), ttruth.H, tcam.head<2>().cast<float>(), {chair_pub});
+                tf.cam_origin = tcam.cast<float>(); tf.has_rays = true;   // the fitter stages the camera origin (tb1_table_test frame_of)
+                tbl.update(tf);
+                r.conv = r.conv and chair.last_gn_converged() and tbl.last_gn_converged();
+                if (std::getenv("NI_TRACE6") and (k % 10 == 9 or k < 3))
+                    std::printf("      [6 %s] alt %3d table cx %+.5f cy %+.5f yaw %+.5f w %.4f h %.4f sd_cx %.4f | chair cx %+.4f cy %.4f yaw %+.4f sd %.4f %.4f %.4f\n",
+                                term ? "on " : "off", k + 1, tbl.state().cx, tbl.state().cy, tbl.state().yaw, tbl.state().w, tbl.state().h,
+                                std::sqrt(tbl.covariance()(0, 0)), chair.state().cx, chair.state().cy, chair.state().yaw,
+                                std::sqrt(chair.covariance()(0, 0)), std::sqrt(chair.covariance()(1, 1)), std::sqrt(chair.covariance()(5, 5)));
+            }
+            r.t = tbl.state(); r.c = chair.state(); r.S = tbl.covariance();
+            r.p = max_penetration(chair, publish(tbl, "table", 42));
+            return r;
+        };
+        // 2·kUpdates: the table's size posterior is still settling at kUpdates with the term on (w 1.41 for a 1.20 truth at 20, 1.22 at
+        // 40); both horizons are multiples of the 4-view cycle, so the last update of each is from the same side
+        const int nA = 2 * kUpdates;
+        const Pair off = alternate(nA, false), on = alternate(nA, true), on3 = alternate(3 * nA, true);
+        const auto sd = [&](const Pair& r, int k) { return std::sqrt(double(r.S(k, k))); };
+        for (const auto* r : {&off, &on, &on3})
+            std::printf("  (6) mirror push [%s]: table cx %+.5f cy %+.5f H %.5f yaw %+.5f (σ %.4f %.4f %.4f %.4f) | chair cy %.4f | p %.5f conv %d\n",
+                        r == &off ? "off    " : r == &on ? "on  40 " : "on 120 ", r->t.cx, r->t.cy, r->t.H, r->t.yaw, sd(*r, 0), sd(*r, 1),
+                        sd(*r, 2), sd(*r, 5), r->c.cy, r->p, int(r->conv));
+        CHECK(on.conv and on3.conv);
+        // Converged, not creeping. The rotating view leaves a 2-cycle in the table's pose (each view carries its own common-mode camera
+        // error): ±4 mm with the term off, ±13 mm on cx with it on, its amplitude DECAYING (cx 15.6 → 12.0 mm from nA to 3·nA, both the
+        // same phase), so "unchanged to the GN stop tolerance" is not reached by 3·nA and is not what a creep would violate. A creep is a
+        // deviation that GROWS with the alternations: on the push axes (cx, cy) the deviation from the truth at 3·nA is no larger than at
+        // nA (an ordering, no number).
+        for (const int k : {0, 1})
+            CHECK(std::abs(double(on3.t.vec()(k)) - double(ttruth.vec()(k))) <= std::abs(double(on.t.vec()(k)) - double(ttruth.vec()(k))));
+        // the table within its own published σ of its truth, at both horizons
+        for (const auto* r : {&on, &on3})
+            for (const int k : {0, 1, 2, 5})
+                CHECK(std::abs(double(r->t.vec()(k)) - double(ttruth.vec()(k))) <= sd(*r, k));
+    }
 }
 
 int main(int argc, char** argv)
@@ -696,24 +782,175 @@ int main(int argc, char** argv)
             CHECK(t.E <= Jgrid);
         }
         // (c) the curvature stays bounded at contact onset: overlap ε → 0 (cy = −0.05 + ε, the faces meeting at ε = 0), on the kink
-        // (yaw 0) and off it. The residuals are Lipschitz, so hess_gn₅₅ must not grow as ε shrinks (an ordering over ε), and stays
-        // within the value at a 1 mm overlap. (The rank-1 g²/2E form grew as 1/ε: 0.35, 7.9, 671, 6.6e4.)
+        // (yaw 0) and off it. hess_gn₅₅ = |∂r/∂θ₅|² (the yaw column of the profiled residuals), and every residual is Lipschitz in θ₅, so
+        // it is bounded by a constant DERIVED from the geometry — final-review minor (a), replacing "≤ the 1 mm value", which held on
+        // rounding luck off the kink. The bound, row by row (r_i = p_i/√(σ_s² + v_i), r_δ = δ*/σ_y, D = |dδ*/dθ₅|):
+        //   • a pair row. Turning the own object by dθ₅ about its centre c moves every extreme point of the projections at speed ≤ its
+        //     distance from c: on a fixed axis (the neighbour's) the own interval's end n·x* moves at |x* − c|; on a turning axis (the
+        //     own's) the own interval is fixed and the neighbour's end n(θ₅)·y* moves at |n′·(y* − c)| ≤ |y* − c|. So every SAT overlap,
+        //     and p = max(0, min(…)), has |∂p_i/∂θ₅| ≤ L_i = the farthest corner of the pair's two parts from the OWN centre; the
+        //     neighbour turned by δ* likewise ≤ L′_i (from the NEIGHBOUR's centre), times D. v_i = Σ_k (g_k std_k)² with the axis gradients
+        //     g_cx, g_cy unit-vector components (|g| ≤ 1, turning at ≤ 1 per rad of relative yaw), g_H constant, g_w, g_h = ½|cos|, ½|sin|
+        //     of the relative yaw (|g| ≤ ½, |g′| ≤ ½) for these one-box solids; the relative yaw moves at ≤ 1 + D, so
+        //     |dv_i/dθ₅| ≤ 2(1 + D)(s_cx² + s_cy² + ¼s_w² + ¼s_h²) = (1 + D)·V′. With √(σ_s² + v_i) ≥ σ_s:
+        //         |dr_i/dθ₅| ≤ (L_i + L′_i·D)/σ_s + p_i·(1 + D)·V′/(2σ_s³);
+        //   • the δ row: |dr_δ/dθ₅| = D/σ_y.
+        //   hess_gn₅₅ ≤ Σ_i (row bound)² + (D/σ_y)². D is measured independently (a central difference of profile_min's δ* at a step of
+        //   1e-4, not the term's 1e-5); the bound has no fitted number. (The rank-1 g²/2E form grew as 1/ε: 0.35, 7.9, 671, 6.6e4.)
+        // On the kink the column also averages a shrinking penetrated side: strictly non-growing as ε shrinks (an ordering, kept).
+        const double s_s = 0.03;
+        const double Vp = 2.0 * (sd(0) * sd(0) + sd(1) * sd(1) + 0.25 * sd(3) * sd(3) + 0.25 * sd(4) * sd(4));
+        const auto far_corner = [](const std::vector<PartBox>& S, const Eigen::Vector2d& c)
+        {
+            double L = 0.0;
+            for (const auto& b : S)
+                for (const double sx : {-1.0, 1.0})
+                    for (const double sy2 : {-1.0, 1.0})
+                    {
+                        const Eigen::Vector2d q = b.c + Eigen::Vector2d(std::cos(b.yaw), std::sin(b.yaw)) * (sx * b.hw)
+                                                      + Eigen::Vector2d(-std::sin(b.yaw), std::cos(b.yaw)) * (sy2 * b.hh);
+                        L = std::max(L, (q - c).norm());
+                    }
+            return L;
+        };
         for (const double y0 : {0.0, 0.003})
         {
             std::vector<double> h55;
             for (const double eps : {1e-3, 1e-6, 1e-7, 1e-8, 1e-9})
             {
-                const Term t = interpenetration_term(theta(0.05, -0.05 + eps, 0.9, 0.5, 0.5, y0), Tb, 0.0, nbt, sd, Tb, 0.0, 0.03);
-                std::printf("  onset yaw %.3f overlap %.0e: E %.3g hess55 %.17g\n", y0, eps, t.E, t.hess_gn(5, 5));
+                const Th th = theta(0.05, -0.05 + eps, 0.9, 0.5, 0.5, y0);
+                const Term t = interpenetration_term(th, Tb, 0.0, nbt, sd, Tb, 0.0, s_s);
                 CHECK(t.E > 0.0 and std::isfinite(t.hess_gn(5, 5)));
                 h55.push_back(t.hess_gn(5, 5));
+                const double hd = 1e-4;
+                Th tu = th, tdn = th; tu(5) += hd; tdn(5) -= hd;
+                const double D = std::abs(profile_min(tu, Tb, 0.0, nbt, sd, Tb, 0.0, s_s).delta -
+                                          profile_min(tdn, Tb, 0.0, nbt, sd, Tb, 0.0, s_s).delta) / (2.0 * hd);
+                Th tn = nbt; tn(5) += t.delta;
+                const auto A = solid_of(th, Tb, 0.0), Bn = solid_of(tn, Tb, 0.0);
+                const auto p = detail::pair_p(th, Tb, 0.0, tn, Tb, 0.0);
+                std::vector<PartBox> both;
+                both.insert(both.end(), A.begin(), A.end());
+                both.insert(both.end(), Bn.begin(), Bn.end());
+                const double L = far_corner(both, th.head<2>()), Lp = far_corner(both, nbt.head<2>());
+                double bound = (D / sd(5)) * (D / sd(5));
+                for (const double pi : p)
+                {
+                    const double row = (L + Lp * D) / s_s + pi * (1.0 + D) * Vp / (2.0 * s_s * s_s * s_s);
+                    bound += row * row;
+                }
+                std::printf("  onset yaw %.3f overlap %.0e: E %.3g hess55 %.17g, derived bound %.6g (D %.4g, L %.3f, L' %.3f)\n", y0, eps, t.E,
+                            t.hess_gn(5, 5), bound, D, L, Lp);
+                CHECK(t.hess_gn(5, 5) <= bound);
             }
-            // on the kink the column averages a shrinking penetrated side: strictly non-growing as ε shrinks. Off it (yaw 0.003) the inner
-            // min rotates the boxes clear (E plateaus at ½δ*²/σ_y²) and hess55 is FLAT in ε to the yaw column's difference error (≈ 1e-6
-            // relative, printed) — an ordering there would test that noise, so the bound asserted is the 1 mm value's, for every ε.
             if (y0 == 0.0)
                 for (std::size_t i = 2; i < h55.size(); ++i) CHECK(h55[i] <= h55[i - 1]);
-            for (std::size_t i = 1; i < h55.size(); ++i) CHECK(h55[i] <= h55.front());
+        }
+    }
+
+    // hanging_H_column (final-review I2): a HANGING own class translates with its top H (z ∈ [H − e, H], e the class extent), so the H
+    // column must move its underside. The reviewer's scene: a hood (its manifest solid, e = 0.50) with its underside 2 cm into a box
+    // below (top 0.90), the footprint well inside so z is the smallest SAT axis. ∂E/∂H ≠ 0 and the term's gradient equals a central
+    // difference of E itself (the term re-evaluated at H ± h with its own underside), to 1e-6 relative; its H curvature is > 0.
+    {
+        rc::ai::beam::ForeignBox hb;
+        hb.solid = load_neighbour_solid(dir + "/hood.concept.toml");
+        CHECK(hb.solid.known and hb.solid.hangs);
+        CHECK(not load_neighbour_solid(dir + "/table.concept.toml").hangs);
+        const parts::Table hoodT = table_of(hb), boxT{};
+        const double ext = 0.50;
+        const ZBase hang = ZBase::hanging(ext);
+        const Th nbt = theta(0, 0, 0.90, 1.2, 0.6, 0);
+        const Th sd = Th::Constant(0.01);
+        const Th th = theta(0, 0, 1.38, 0.9, 0.5, 0);
+        const Term t = interpenetration_term(th, hoodT, hang, nbt, sd, boxT, 0.0, sig);
+        const double hk = 1e-5;
+        Th up = th, dn = th; up(2) += hk; dn(2) -= hk;
+        const double fd = (interpenetration_term(up, hoodT, hang, nbt, sd, boxT, 0.0, sig).E -
+                           interpenetration_term(dn, hoodT, hang, nbt, sd, boxT, 0.0, sig).E) / (2.0 * hk);
+        std::printf("  hanging_H_column: E %.6g grad_H %.6g FD(E) %.6g hess_HH %.6g\n", t.E, t.grad(2), fd, t.hess_gn(2, 2));
+        CHECK(t.E > 0.0 and t.grad(2) != 0.0 and t.hess_gn(2, 2) > 0.0);
+        CHECK(std::abs(t.grad(2) - fd) <= 1e-6 * std::abs(fd));
+        // a hanging NEIGHBOUR: its top error moves its underside, so the z-axis depth carries the neighbour's H std in v₋ᵧ
+        // (∂p/∂H_nb = −1 on the z axis: v = σ_H²); held at its published base it would carry none (∂p/∂H_nb = 0, the overlap is the
+        // own top minus the neighbour's underside). Own = the box, the neighbour = the same hood seen from the box's side.
+        rc::ai::beam::ForeignBox hn = hb;
+        hn.c = {0.0f, 0.0f}; hn.z0 = 0.88f; hn.H = float(ext); hn.w = 0.9f; hn.h = 0.5f; hn.yaw = 0.0f;
+        const Th hnt = theta(0, 0, double(hn.z0) + double(hn.H), 0.9, 0.5, 0);
+        Th hsd = Th::Zero(); hsd(2) = 0.03;
+        const auto p = detail::pair_p(nbt, boxT, 0.0, hnt, hoodT, neighbour_base(hn));
+        double e_expect = 0.0, e_fixed = 0.0;
+        for (const double x : p) { e_expect += 0.5 * x * x / (sig * sig + hsd(2) * hsd(2)); e_fixed += 0.5 * x * x / (sig * sig); }
+        const Term tn_hang = interpenetration_term(nbt, boxT, 0.0, hnt, hsd, hoodT, neighbour_base(hn), sig);
+        const Term tn_fix = interpenetration_term(nbt, boxT, 0.0, hnt, hsd, hoodT, ZBase(double(hn.z0)), sig);
+        std::printf("  hanging neighbour: E %.6g (expected %.6g), held at its base %.6g (expected %.6g)\n", tn_hang.E, e_expect, tn_fix.E, e_fixed);
+        CHECK(e_expect > 0.0 and std::abs(tn_hang.E - e_expect) <= 1e-6 * e_expect);
+        CHECK(std::abs(tn_fix.E - e_fixed) <= 1e-6 * e_fixed);
+    }
+
+    // profile_min_global (final-review I1): at a LARGE neighbour yaw std (the published marginal carries the quarter-turn front-mode
+    // spread, up to ~1.9 rad live) the inner objective J(δ) has a local minimum in every quarter turn of the relative yaw (the convex
+    // |sin|/|cos| kinks of the SAT projection radii); the profile must take the GLOBAL one. The reviewer's scene: own = the table
+    // (its manifest solid) at the origin, the neighbour a chair 0.3 rad off-axis, its centre swept across the top.
+    {
+        rc::ai::beam::ForeignBox cfb, tfb;
+        cfb.solid = load_neighbour_solid(dir + "/chair.concept.toml");
+        tfb.solid = load_neighbour_solid(dir + "/table.concept.toml");
+        CHECK(cfb.solid.known and tfb.solid.known);
+        const parts::Table chairT = table_of(cfb), tableT = table_of(tfb);
+        const Th to = theta(0, 0, 0.75, 1.2, 0.8, 0.0);
+        const double sgs = 0.02;
+        // (a) E = min_δ J: no point of a dense grid on the derived bracket |δ| ≤ σ_y√(2J(0)) beats it (J0 included). The tolerance is
+        //     floating point only (the term's E and the grid's J are the same function, evaluated at different δ).
+        for (const double sy : {0.3, 1.0, 2.0})
+        {
+            Th sd; sd << 0.05, 0.05, 0.05, 0.05, 0.05, sy;
+            double worst = 0.0;
+            for (int i = 0; i <= 40; ++i)
+            {
+                const Th tn = theta(0.1, 0.01 * i, 0.80, 0.483, 0.483, 0.3);
+                const ProfileMin pm = profile_min(to, tableT, 0.0, tn, sd, chairT, 0.0, sgs);
+                const auto J = [&](double dl) { return profile_objective(to, tableT, 0.0, tn, sd, chairT, 0.0, sgs, dl); };
+                const double J0 = J(0.0), Bk = sy * std::sqrt(2.0 * J0);
+                double Jg = J0;
+                for (int k = 0; k <= 20000; ++k) Jg = std::min(Jg, J(-Bk + 2.0 * Bk * k / 20000.0));
+                worst = std::max(worst, pm.E - Jg);
+                CHECK(pm.E <= Jg * (1.0 + 1e-12));
+                CHECK(std::abs(J(pm.delta) - pm.E) <= 1e-12 * std::max(1.0, pm.E));   // δ* is where E is attained
+            }
+            std::printf("  profile_min_global sigma_y %.1f: max(E - grid min) %.3g\n", sy, worst);
+        }
+        // (b) E is continuous along a 1 mm sweep of the neighbour's cy, within a DERIVED per-step bound. With the neighbour's other five
+        //     std at 0 (v₋ᵧ ≡ 0) J(δ; cy) = Σ_i ½p_i²/σ_s² + ½δ²/σ_y², and every SAT depth p_i is 1-Lipschitz in a translation (each axis
+        //     overlap moves by |n·Δc| ≤ |Δc|; min and (·)₊ keep the constant). So at the minimiser δ*_a of a neighbouring point a:
+        //         E(b) − E(a) ≤ J(δ*_a; b) − J(δ*_a; a) ≤ Σ_i [ (p_i + h)² − p_i² ] / (2σ_s²) = h·Σ_i p_i(δ*_a; a)/σ_s² + m·h²/(2σ_s²),
+        //     m = all pairs (a pair at p = 0 can open by at most h), and the same with a and b swapped. A jump between two local minima
+        //     of J is a finite step however small h is; this bound is O(h).
+        for (const double sy : {0.3, 1.0, 2.0})
+        {
+            Th sd = Th::Zero(); sd(5) = sy;
+            const double h = 1e-3;
+            double worst = 0.0;
+            const auto at = [&](double cy) { return theta(0.1, cy, 0.80, 0.483, 0.483, 0.3); };
+            const auto bound_from = [&](const Th& tn, double dl)
+            {
+                Th ts = tn; ts(5) += dl;
+                const auto p = detail::pair_p(to, tableT, 0.0, ts, chairT, 0.0);
+                double sp = 0.0;
+                for (const double x : p) sp += x;
+                return h * sp / (sgs * sgs) + double(p.size()) * h * h / (2.0 * sgs * sgs);
+            };
+            ProfileMin prev = profile_min(to, tableT, 0.0, at(0.0), sd, chairT, 0.0, sgs);
+            for (int i = 1; i <= 400; ++i)
+            {
+                const ProfileMin cur = profile_min(to, tableT, 0.0, at(h * i), sd, chairT, 0.0, sgs);
+                const double up = bound_from(at(h * (i - 1)), prev.delta), dn = bound_from(at(h * i), cur.delta);
+                const double dE = cur.E - prev.E;
+                worst = std::max(worst, dE > 0.0 ? dE / up : -dE / dn);
+                CHECK(dE <= up * (1.0 + 1e-9) and -dE <= dn * (1.0 + 1e-9));
+                prev = cur;
+            }
+            std::printf("  profile_min_lipschitz sigma_y %.1f: max |dE| / derived bound %.3g\n", sy, worst);
         }
     }
 

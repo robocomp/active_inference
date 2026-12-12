@@ -640,7 +640,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     try
     {   // NI1: required, no default (a config that does not say whether objects may interpenetrate is refused)
         reader.req("Model.NonInterpenetration", out.non_interpenetration,
-                   "NI1 (spec 2026-12-11): the persistent belief keeps its solid out of its neighbours' solids (profile term E = ½p²/(σ_s²+v), "
+                   "NI1 (spec 2026-12-11): the persistent belief keeps its solid out of its neighbours' solids (profile term "
+                   "E = min_δ [Σ_pairs ½p(yaw_nb+δ)²/(σ_s²+v₋ᵧ) + ½δ²/σ_y²], the neighbour's yaw error profiled, "
                    "in the GN energy and the move statistic, not in P). REQUIRED, no default");
     }
     catch (const std::runtime_error& e)

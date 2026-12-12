@@ -45,6 +45,8 @@ struct NeighbourSolid
     std::vector<rc::manifest::ShapePart> parts;
     bool  solid_is_parts = false;
     float panel_h_m = -1.0f, panel_t_m = 0.10f;
+    bool  hangs = false;   // NI1 final-review I2: [model.geometry] support = "hangs" — the body translates with its top (its published
+                           // RT origin is the underside, height_m the class extent), so an error in its top moves the whole body
     bool  known = false;
 };
 

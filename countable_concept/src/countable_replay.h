@@ -149,7 +149,8 @@ template <class V> void fields(V& v, rc::ai::beam::BeamRays& x)
 }
 
 template <class V> void fields(V& v, rc::ai::beam::NeighbourSolid& x)
-{ v("parts", x.parts); v("solid_is_parts", x.solid_is_parts); v("panel_h_m", x.panel_h_m); v("panel_t_m", x.panel_t_m); v("known", x.known); }
+{ v("parts", x.parts); v("solid_is_parts", x.solid_is_parts); v("panel_h_m", x.panel_h_m); v("panel_t_m", x.panel_t_m);
+  v("hangs", x.hangs); v("known", x.known); }   // hangs: NI1 final-review I2 (an older dump reads it as false: a fixed base)
 template <class V> void fields(V& v, rc::ai::beam::ForeignBox& x)
 {
     v("c", x.c); v("H", x.H); v("w", x.w); v("h", x.h); v("yaw", x.yaw); v("std", x.std); v("z0", x.z0); v("cls", x.cls);
