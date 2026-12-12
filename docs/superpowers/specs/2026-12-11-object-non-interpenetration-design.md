@@ -211,6 +211,22 @@ and left at the published solid when that transform does not resolve. Test: door
 standalone DSRGraph: a node with a data_solid claims it exactly, a node without keeps its RT, the obstacle walk keeps the RT, and a
 node hung from another room claims its data solid carried through room_1 ← room_2).
 
+## Merge note: what changes with NonInterpenetration = false (final review v3.1 I2)
+
+R15 and R16 are not gated by the flag (owner: R15 stays unconditional). A countable agent built from this branch with
+`NonInterpenetration = false` therefore does NOT behave as main does:
+
+- **The RT pose is written on the 3 mm corner-motion gate**, together with width/depth/height and the mesh (countable_solid_write.h),
+  instead of main's 5 cm RT corner band (rc::rtcov::rt_pose_moved) plus a separate 3 mm / 5 mrad dims gate. So the RT edge is
+  rewritten for any footprint-point move above 3 mm (more RT writes than main; the extents and the RT never disagree).
+- **Nothing of the solid is written before the room node exists**: main wrote width/depth/height (and the mesh) even when the RT
+  edge could not be written for lack of a room; this branch writes the whole solid or none of it in that cycle.
+- **`data_solid` is written** (on its own 3 mm gate) on every countable node. With the flag off it equals the published solid, so
+  every reader (the claims of every agent, G3, the support base, the M4 seed) gets what it got from the RT.
+
+With the flag on (every class's config ships `true`), the adjusting regime adds the (1 − ρ)·3 mm gate (R18) while a projection
+is active.
+
 ## Why parts, not boxes
 
 A chair pushed under a table overlaps the table's BOX (its seat is under the top) and its footprint (the plan view)
