@@ -41,9 +41,10 @@ private:
 /// Returns how many reports were newly scored.
 int score_door_reports(DSR::DSRGraph& G, HumanBook& book);
 
-/// LTOM's own events about a remembered object (`gone|mem:<uid>`, `moved|mem:<uid>`), only those after the person spoke:
-/// re-identified live (continued): gone scores 0, moved scores 1 when it is at a different place than remembered, else 0;
-/// the robot's own look finds it absent (Entry::gone): both score 1. Returns how many were newly scored.
+/// LTOM's own evidence about a remembered object (`gone|mem:<uid>`, `moved|mem:<uid>`), only after the person spoke: a CONFIRMED
+/// re-identification (live again) scores softly with p = the link's probability: gone -> 1 - p; moved -> p * P(different place),
+/// P = 1 - exp(-chi2/2) of the displacement. An unconfirmed link and the person's own "no" score nothing: the report stays open.
+/// Returns how many were newly scored.
 int score_object_reports(HumanBook& book, const Repertory& r);
 
 /// Entry::report_logit = minus the sum of the LLRs of that object's OPEN gone/moved reports (a scored report is released:

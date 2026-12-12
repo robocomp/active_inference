@@ -90,6 +90,16 @@ static void door_outcome_scores_once()
     CHECK(f.count() == 0);
 }
 
+// A live chair linked to the memory; confirmed or not. `live_x` is where the live object is (the memory is at the origin).
+static void link(Fixture& f, double live_x, bool confirm, std::int64_t t_ms = 2000)
+{
+    ltom::Entry l; l.uid = kUid + 1; l.cls = "chair";
+    l.keyframes.push_back(ltom::Keyframe{t_ms, 1, ltom::Pose2{live_x, 0, 0, 0.01, 0.01, 0.01}});
+    f.rep.insert_loaded(std::move(l));
+    f.rep.record_link(kUid, kUid + 1, t_ms, 1.f);
+    if (confirm) f.rep.confirm_link(kUid);
+}
+
 static void scored_report_releases_logit()
 {
     Fixture f;
@@ -97,18 +107,56 @@ static void scored_report_releases_logit()
     f.say("gone|" + kMem, 5, 1000);
     ltom::apply_object_reports(f.book, f.rep);
     CHECK(near(f.rep.entries().at(kUid).report_logit, -1.386));
-    // The robot looks later and re-identifies it live where it was: the report was wrong, and the logit is released.
-    f.rep.insert_loaded([&] { ltom::Entry l; l.uid = kUid + 1; l.cls = "chair"; return l; }());
-    f.rep.record_link(kUid, kUid + 1, 2000);
+    link(f, 0.0, false);                                    // tentative: perception may cut it next cycle
+    CHECK(ltom::score_object_reports(f.book, f.rep) == 0);
+    ltom::apply_object_reports(f.book, f.rep);
+    CHECK(near(f.rep.entries().at(kUid).report_logit, -1.386));   // still open, still folding
+    f.rep.confirm_link(kUid);                               // confirmed: it is back where it was, so gone was wrong
     CHECK(ltom::score_object_reports(f.book, f.rep) == 1);
-    CHECK(near(*f.book.human().reports[0].outcome, 0.0));
+    CHECK(near(*f.book.human().reports[0].outcome, 0.0));   // 1 - p_link, p_link = 1
     ltom::apply_object_reports(f.book, f.rep);
     CHECK(f.rep.entries().at(kUid).report_logit == 0.0);
-    // A scored-wrong report lowers the speaker's object reliability: Beta(4, 2).
     CHECK(near(ltom::family_reliability(f.book.human().reports, rc::reported::Family::object).b, 2.0));
 }
 
-static void gone_report_folds_and_own_look_scores_it()
+static void unconfirmed_link_scores_nothing()
+{
+    Fixture f;
+    f.remember();
+    f.say("moved|" + kMem, 6, 1000);
+    link(f, 3.0, false);
+    CHECK(ltom::score_object_reports(f.book, f.rep) == 0);
+    CHECK(not f.book.human().reports[0].outcome.has_value());
+}
+
+static void persons_own_no_does_not_score_their_report()
+{
+    Fixture f;
+    f.remember();
+    f.say("gone|" + kMem, 7, 1000);
+    auto e = f.rep.entries().at(kUid);
+    e.gone.push_back(ltom::GoneFromRoom{3000, 1, "no"});    // Entry::gone: the person's word
+    f.rep.insert_loaded(std::move(e));
+    CHECK(ltom::score_object_reports(f.book, f.rep) == 0);
+    ltom::apply_object_reports(f.book, f.rep);
+    CHECK(near(f.rep.entries().at(kUid).report_logit, -1.386));
+}
+
+static void moved_scores_by_displacement()
+{
+    {   // near: 0.01 m against variance 0.04 total -> chi2 = 0.0025, P(moved) ~ 0.001
+        Fixture f; f.remember(); f.say("moved|" + kMem, 8, 1000); link(f, 0.01, true);
+        CHECK(ltom::score_object_reports(f.book, f.rep) == 1);
+        CHECK(*f.book.human().reports[0].outcome < 0.01f);
+    }
+    {   // far: 2 m -> chi2 = 100, P(moved) ~ 1
+        Fixture f; f.remember(); f.say("moved|" + kMem, 9, 1000); link(f, 2.0, true);
+        CHECK(ltom::score_object_reports(f.book, f.rep) == 1);
+        CHECK(*f.book.human().reports[0].outcome > 0.99f);
+    }
+}
+
+static void remembered_report_folds_into_recall()
 {
     Fixture f;
     f.remember();
@@ -117,10 +165,6 @@ static void gone_report_folds_and_own_look_scores_it()
     CHECK(near(f.rep.entries().at(kUid).report_logit, -1.386));
     const auto recalls = ltom::select_recalls(f.rep, 1, {}, std::vector<std::string>{"chair"});
     CHECK(recalls.size() == 1 and near(recalls[0].report_logit, -1.386));
-    f.rep.cut_link(kUid, 3000, "no");   // the person's no is the robot's own look: Entry::gone
-    f.rep.insert_loaded([&] { ltom::Entry e = f.rep.entries().at(kUid); e.gone.push_back(ltom::GoneFromRoom{3000, 1, "no"}); return e; }());
-    CHECK(ltom::score_object_reports(f.book, f.rep) == 1);
-    CHECK(near(*f.book.human().reports[0].outcome, 1.0));
 }
 
 static void stale_report_nodes_swept()
@@ -144,7 +188,10 @@ int main()
     report_node_published_with_llr();
     door_outcome_scores_once();
     scored_report_releases_logit();
-    gone_report_folds_and_own_look_scores_it();
+    unconfirmed_link_scores_nothing();
+    persons_own_no_does_not_score_their_report();
+    moved_scores_by_displacement();
+    remembered_report_folds_into_recall();
     stale_report_nodes_swept();
     if (failures == 0) std::println("test_report_publisher: all passed");
     return failures == 0 ? 0 : 1;

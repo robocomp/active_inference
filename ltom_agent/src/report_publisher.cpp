@@ -31,15 +31,16 @@ bool is_object_report(const ReportRecord& r)
     return r.report.predicate == rc::reported::Predicate::gone or r.report.predicate == rc::reported::Predicate::moved;
 }
 
-// Seen at a different place than remembered: another room, or a position the two estimates' own variances cannot reconcile.
-// Same rule as the repertory's keyframe test (kKeyframeChi2), on the floor position only.
-bool different_place(const Keyframe& from, const Keyframe& to)
+// P(the live object is at a different place than remembered): 1 in another room, else the 2-dof chi2 CDF of the floor
+// displacement against the two estimates' own variances, 1 - exp(-chi2/2). Soft, no cutoff.
+double p_different_place(const Keyframe& from, const Keyframe& to)
 {
-    if (from.room_key != to.room_key) return true;
+    if (from.room_key != to.room_key) return 1.0;
     const auto term = [](double d, double v) { return v > 0 ? d * d / v : (d == 0 ? 0.0 : INFINITY); };
     const auto& a = from.pose;
     const auto& b = to.pose;
-    return term(a.x - b.x, a.vx + b.vx) + term(a.y - b.y, a.vy + b.vy) > kKeyframeChi2;
+    const double chi2 = term(a.x - b.x, a.vx + b.vx) + term(a.y - b.y, a.vy + b.vy);
+    return 1.0 - std::exp(-chi2 / 2.0);
 }
 }   // namespace
 
@@ -136,15 +137,14 @@ int score_object_reports(HumanBook& book, const Repertory& r)
         if (it == r.entries().end()) continue;
         const Entry& e = it->second;
         const bool gone = rec.report.predicate == rc::reported::Predicate::gone;
-        if (std::ranges::any_of(e.gone, [&](const GoneFromRoom& g) { return g.t_ms >= rec.said.t_ms; }))
-        {
-            done.emplace_back(rec.stamp, 1.0);   // the robot's own look found it absent: both reports were right
-            continue;
-        }
-        if (e.continued_by.has_value() and not e.moves.empty() and e.moves.back().t_ms >= rec.said.t_ms)
+        // Only a re-identification the repertory CONFIRMS scores a report: an unconfirmed link can be cut by perception next cycle.
+        // The person's own "no" (Entry::gone) is their word, not the robot's look, so it never scores their report.
+        if (e.continued_by.has_value() and not e.moves.empty())
         {
             const Move& mv = e.moves.back();
-            done.emplace_back(rec.stamp, gone ? 0.0 : (different_place(mv.from, mv.to) ? 1.0 : 0.0));
+            if (not mv.confirmed or mv.t_ms < rec.said.t_ms) continue;
+            const double p_link = mv.prob;
+            done.emplace_back(rec.stamp, gone ? 1.0 - p_link : p_link * p_different_place(mv.from, mv.to));
         }
     }
     int scored = 0;
