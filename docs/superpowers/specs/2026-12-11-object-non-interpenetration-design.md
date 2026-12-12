@@ -45,7 +45,15 @@ support, jointly over the real surfaces, is
   profiled residuals r = [p_i(yaw_j + δ*(θ))₊/√(σ_s²+v_j,i) …, δ*(θ)/σ_y], grad = Jᵀr, hess = JᵀJ over all six DOF (PSD,
   coupled, bounded at contact onset). J on (cx, cy, H, w, h) is the envelope theorem's at δ*; on the own yaw δ* often sits
   ON the kink, where the envelope theorem fails, so that column is the central difference of r with δ* re-solved at each
-  side. The term's own GN step then predicts a drop of exactly E.
+  side. The term's own GN step predicts a drop of ½rᵀJ(JᵀJ)⁺Jᵀr ≤ ½|r|² = E: the projection of r onto J's range. It is
+  EXACTLY E only when J has full row rank, which needs m ≤ 6 residuals (one penetrating pair plus δ: m = 2); with more rows
+  (a chair against a table has up to 7 pairs + δ) r need not lie in J's range and the predicted drop is smaller.
+  The inner minimum is GLOBAL (final-review I1): the published yaw std is the marginal over the quarter-turn front modes (up
+  to ~1.9 rad live), J(δ) then has a local minimum in every quarter turn, so [−B, B] is cut at every kink of p in δ
+  (relative yaw ≡ 0 mod π/2; n·d = 0 on an axis; an axis switch; the onset p = 0 — all closed form), each kink is a
+  candidate and each smooth piece is golden-sectioned (countable_interpenetration.h, detail::yaw_breaks).
+  A hanging class (hood) translates with its top: its underside is re-evaluated at every perturbed H, its own and a hanging
+  neighbour's (final-review I2).
 
 - Hard in the world, soft in the estimate: the price of cutting in grows with the depth and with how well the neighbour
   is known, and nothing is clamped. No threshold or fitted constant enters.
@@ -127,4 +135,14 @@ No pass bound is set from a measurement. Bounds are the fit's own σ or exact eq
 2. **Contact.** Resolved by the profile form: touching costs exactly 0, so there is no push at contact. (The first
    draft's smooth −log Φ, approved 12-11, is replaced: it is the marginal that CW1 and the 11-24 ruling rejected for walls.)
    NI1 still skips a pair that OF1 holds as support (a supported object's support is OF1's model).
+   ⚠ **One-sided (M1, latent).** The exemption is the SUPPORTED object's: a rests_on object skips its supporter (its
+   support_ids), but the supporter does not know it carries anything and still tests the resting object, pushing its own
+   top DOWN out of the cup's base. Latent: no live class is rests_on. Fix when one is: publish the support edge and let
+   the supporter skip what rests on it (rc::interp::ni_pair).
 3. **v2 existence.** Replace `p_unclaimed` with the integrated P(no overlap)? Later, if v1 works.
+4. **Front-mode ambiguity profiled as a continuous yaw (flag, no code).** The neighbour's published yaw std is the
+   MARGINAL over its quarter-turn front modes (up to ~1.9 rad), and the profile treats it as one Gaussian on a continuous
+   yaw: turning the neighbour by a large δ then looks cheap (½δ²/σ_y²) when the real alternatives are a few discrete
+   orientations, each known well. That over-softens the term exactly for a neighbour whose front is ambiguous. The model
+   fix is a mixture over the modes, each profiled with its WITHIN-mode yaw variance Σ₅₅ — a second published quantity
+   (the mode spread and the within-mode σ separately). Owner: publish it, or accept the softer term?
