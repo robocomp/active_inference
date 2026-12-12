@@ -2160,7 +2160,8 @@ int CountableBelief::front_mode() const
 // underside follows H at every evaluated H). θ̂ and P the DATA-ONLY mean and within-mode covariance Σ (not the front-mode marginal: the
 // published yaw std stays covariance_reported()'s, unchanged), σ_s = Model.ModelSigmaM.
 rc::interp::Projection CountableBelief::project_published(std::span<const rc::ai::beam::ForeignBox> neighbours,
-                                                          std::span<const std::uint64_t> support_ids) const
+                                                          std::span<const std::uint64_t> support_ids,
+                                                          rc::interp::ProjectionMemo* memo) const
 {
     using V6 = Eigen::Matrix<double, 6, 1>;
     const CountableBeliefParams& P = params_;
@@ -2182,6 +2183,7 @@ rc::interp::Projection CountableBelief::project_published(std::span<const rc::ai
     }
     const auto& sp = P.span();
     const rc::interp::ZBase own_z0 = sp.hangs() ? rc::interp::ZBase::hanging(double(sp.extent_m)) : rc::interp::ZBase(sp.z0(double(state_.H)));
+    if (memo) return rc::interp::project(th, Sigma_.cast<double>(), parts_table(), own_z0, fixed, double(P.model_sigma_m), *memo);
     return rc::interp::project(th, Sigma_.cast<double>(), parts_table(), own_z0, fixed, double(P.model_sigma_m));
 }
 

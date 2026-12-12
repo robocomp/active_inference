@@ -2,9 +2,10 @@
 // estimate projection of the published pose on it. Pure geometry, header-only. The support is the room containment CW1's (countable_containment.h) with a neighbour's
 // solid in place of a wall; see docs/superpowers/specs/2026-12-11-object-non-interpenetration-design.md.
 //
-// THE MODEL (ruling R12, NI1 v2). The REAL solids do not intersect (a hard support). The recursive belief stays DATA-ONLY; the
-// PUBLISHED pose is the estimate projection of the data-only state onto that support, solved as one block of the joint problem against
-// the neighbours' published solids held fixed (project(), below, with the full argument). Nothing here enters the GN recursion.
+// THE MODEL (rulings R12–R15, NI1 v3). The REAL solids do not intersect (a hard support). The recursive belief stays DATA-ONLY; the
+// PUBLISHED pose is the estimate projection of the data-only state onto that support — in translation and size only, the yaw stays the
+// data's (R14) — solved as one block of the joint problem against the neighbours' published solids held fixed (project(), below, with
+// the full argument). Nothing here enters the GN recursion.
 //
 // PENETRATION. For two upright boxes the separating-axis test reduces exactly to the z-interval overlap and the 2-D test on the two
 // footprints' four face normals; p is the smallest overlap over those five axes, 0 when any axis separates or touches. It is the
@@ -188,71 +189,92 @@ inline bool ni_pair(const std::string& own_cls, const rc::ai::beam::ForeignBox& 
     return std::ranges::find(support_ids, nb_id) == support_ids.end();
 }
 
-// ── NI1 v2 (ruling R12): the PUBLISHED pose is the ESTIMATE PROJECTION of the data-only belief ─────────────────────────────────────
+// ── NI1 v3 (rulings R12–R15): the PUBLISHED pose is the ESTIMATE PROJECTION of the data-only belief ────────────────────────────────
 // The recursive belief (θ̂, P) is DATA-ONLY: nothing of this file enters the GN recursion, P̄ or the move statistic. What the agent
 // publishes (the RT pose, width/depth/height, the mesh) is the constrained estimate (Simon & Chia, estimate projection) of the JOINT
 // state of the objects in the room, recomputed from the data-only state on every publish and never fed back into the prior:
-//     joint:  min_{θ_1..θ_n}  Σ_o ½|θ_o − θ̂_o|²_{P_o⁻¹}  +  Σ_{o<o'} Σ_pairs ½ p(θ_o, θ_o')² / σ_s²                    (F)
+//     joint:  min_{x_1..x_n}  Σ_o ½|x_o − x̂_o|²_{P_o⁻¹}  +  Σ_{o<o'} Σ_pairs ½ p(x_o, ŷ_o; x_o', ŷ_o')² / σ_s²                (F)
+// x_o = (cx, cy, H, w, h) the TRANSLATION AND SIZE of object o, ŷ_o its yaw. R14 (owner, 12-12): THE YAW IS NOT PROJECTED — every
+// object's yaw stays at its data-only value ŷ_o, an input of the problem, and the published yaw IS the data-only yaw bit for bit. The
+// prior on x_o is therefore the Gaussian of the five given the yaw at its mean: precision = the 5 × 5 block of P_o⁻¹, mean x̂_o. (Why:
+// with the yaw free, F's only CONVEX kinks sat in the relative yaw, and the agents' alternation stalled on them — order-dependent fixed
+// points, a period-2 limit cycle under simultaneous updates, flips under an asynchronous schedule, review A-C1. With every yaw fixed
+// F is, piece by piece, convex in x — see THE GLOBAL MINIMUM — and none of that exists. The cost, accepted by the owner: a pair that
+// overlaps only because one of them is mis-turned stays overlapping in yaw; it is separated by translation and size alone.)
 // p the SAT penetration depth of a pair of parts (below), σ_s = Model.ModelSigmaM (the surface error both solids' data carry; the
-// same 0.010 m in every countable class). Each agent owns one block θ_o and solves ITS block against the others' PUBLISHED poses held
+// same 0.010 m in every countable class). Each agent owns one block x_o and solves ITS block against the others' PUBLISHED poses held
 // fixed (project(), below):
-//     θ_pub = argmin_θ  ½|θ − θ̂|²_{P⁻¹}  +  Σ_nb Σ_pairs ½ p(θ, θ_nb,pub)² / σ_s²                                       (F_o)
-// — one block of a block-coordinate descent on F. Its stationarity is the o-th row of F's KKT system, P_o⁻¹(θ_o − θ̂_o) =
+//     x_pub = argmin_x  ½|x − x̂|²_{(P⁻¹)₅ₓ₅}  +  Σ_nb Σ_pairs ½ p(x, ŷ; θ_nb,pub)² / σ_s²                                  (F_o)
+// — one block of a block-coordinate descent on F (R13). Its stationarity is the o-th row of F's KKT system, (P_o⁻¹)₅ₓ₅(x_o − x̂_o) =
 // −Σ (p/σ_s²) ∇_o p, with the SAME multiplier p/σ_s² seen from both sides of a pair, so the joint minimiser of F is a fixed point of
-// the agents' alternating solves. Linearised on one active pair (gradients n_o, n_o', g_o = n_oᵀP_on_o): agent o moves a = s_o(p̂ −
-// b) toward the clear side, s_o = g_o/(g_o + σ_s²), and the joint fixed point is a = g_o p̂ /(g_o + g_o' + σ_s²): THE SEPARATION
-// SPLITS IN PROPORTION TO THE COVARIANCES (equal σ ⇒ equal shares; σ_s → 0 ⇒ g_o/(g_o + g_o')), whatever the per-update strength
-// of either agent's data. The round contracts by s_o·s_o' < 1, so the alternation converges geometrically.
-// Why the neighbour is held FIXED, not profiled as R12's draft wrote (min over δ ∈ R⁶ about θ_nb,pub with Σ_nb). The neighbour's
-// published pose is ALREADY its own projection — it has yielded its share. Profiling it again around that pose lets it yield a
-// second time: the alternation's fixed point is then a = s'_o(p̂ − b), s'_o = g_o/(g_o + g_o' + σ_s²), i.e. p̂/3 each at equal σ with
-// p̂/3 still penetrating — the published poses never become legal and the split is not the covariance share. Profiling the
-// neighbour is right only about its DATA-ONLY mean, which is not on the graph. Held fixed, the neighbour's covariance (and its
-// front-mode marginal yaw std) does not enter this agent's solve at all: its share is decided by its OWN agent, with its own
-// within-mode P. That removes the in-recursion term's three defects by construction: no ratchet (θ̂ is data-only, the projection is
-// recomputed from it), no axis-switch jump (no first-order v term: F_o and its minimum are continuous in θ̂ and θ_nb), no softening
-// by an undecided front (the marginal yaw std is never read).
+// the agents' solves, whichever order (Gauss–Seidel) or simultaneity (Jacobi) they run in. Linearised on one active pair (gradients
+// n_o, n_o', g_o = n_oᵀP_on_o over the five): agent o moves a = s_o(p̂ − b) toward the clear side, s_o = g_o/(g_o + σ_s²), and the
+// joint fixed point is a = g_o p̂ /(g_o + g_o' + σ_s²): THE SEPARATION SPLITS IN PROPORTION TO THE COVARIANCES (equal σ ⇒ equal
+// shares; σ_s → 0 ⇒ g_o/(g_o + g_o')). A Gauss–Seidel round contracts by s_o·s_o' < 1, a Jacobi step by √(s_o·s_o').
+// Why the neighbour is held FIXED, not profiled as R12's draft wrote: its published pose is ALREADY its own projection — profiling it
+// again lets it yield twice (p̂/3 each at equal σ, still penetrating). Held fixed, the neighbour's covariance (and its front-mode
+// marginal yaw std) does not enter this agent's solve at all: its share is decided by its OWN agent, with its own within-mode P.
 // A neighbour whose agent does not project (a legacy agent, or NonInterpenetration off) never yields: this object then takes the
 // whole separation, which is what its fixed published pose demands.
+// A neighbour on the wrong quarter-turn of its front (a decided-looking mode that is not the true one) is held at THAT pose, and this
+// object is pushed out of a solid that is not there (review A-I2: 12 cm in the reviewers' nightstand-beside-a-table scene, F 11.8 nats
+// against 0.69 for the mode flip). Accepted under R13: the projection reads the neighbour's published pose, never its mode posterior.
 //
-// THE GLOBAL MINIMUM of F_o. p² = max(0, min_k o_k)² = min_k (o_k)₊² over the SAT axes k and, inside each o_k, −|n·d| = min(±n·d):
-// F_o is the minimum of smooth pieces, each a quadratic plus Σ(affine)₊² in (cx, cy, H, w, h) at fixed yaw. Its only CONVEX kinks are
-// in the own yaw, where |cos Δ|, |sin Δ| of the SAT radii turn: Δ ≡ 0 (mod π/2), Δ the yaw relative to a neighbour (all its parts
-// share its yaw). Every other kink is concave (a min), where no minimiser sits. So a global minimiser is (i) a stationary point of
-// one smooth piece — reached by Levenberg–Marquardt from a start in its basin — or (ii) on a convex own-yaw kink, reached by LM with
-// the yaw pinned there. The starts: θ̂; for every penetrating pair, the ten single-axis escapes (each of the 4 footprint normals and
-// z, to either side: the translation, or the change of H, that clears that axis alone); and every convex kink inside the bracket
-// |yaw − ŷaw| ≤ √(2 F_o(θ̂) P_yy) (outside it the prior alone exceeds F_o(θ̂): |θ − θ̂|²_{P⁻¹} ≥ (yaw − ŷaw)²/P_yy), each pinned and then
-// polished free. This covers every basin an escape of one pair opens; it is not a proof for many interacting pairs — it is checked
-// against a brute-force multistart (interpenetration_test: projection_global).
+// THE GLOBAL MINIMUM of F_o. p² = max(0, min_k o_k)² = min_k (o_k)₊² over the SAT axes k and, inside each o_k, −|n·d| = min(±n·d).
+// At FIXED yaws (own and neighbour) each o_k is AFFINE in x: the radii are linear in (w, h), the centre offset d in (cx, cy) and in
+// the parts' offsets (x_f·w, y_f·h), the z depth in H. So F_o is the minimum of finitely many smooth CONVEX pieces, each the quadratic
+// prior plus Σ(affine)₊², and every kink is a min (concave), where no minimiser sits: a global minimiser is the minimiser of one convex
+// piece, reached by Levenberg–Marquardt from any start in its basin. The starts: x̂; for every pair penetrating at x̂, its ten
+// single-axis escapes (each of the 4 footprint normals and z, to either side: the translation, or the change of H, that clears that
+// axis alone); then the CASCADE — at the best point so far, the ten escapes of every pair that penetrates THERE (an escape out of one
+// neighbour can land in another that x̂ did not touch: review A-I1, the p_global2 iteration-131 scene), repeated while the best point
+// moves. This covers every basin a chain of single-axis escapes opens; it is not a proof for many interacting pairs — it is checked
+// against a brute-force multistart (interpenetration_test: projection_global, cascade_escape).
+// The published pose is DISCONTINUOUS where two escapes tie (review A-I3): E = min F_o is continuous in (x̂, θ_nb) — every piece is —
+// but its argmin jumps between the tied basins (1.1 m for a 0.1 mm move of a box centred over a neighbour of equal reach either side).
+// That is the projection being a projection onto a non-convex set; nothing smooths it, and nothing should.
+//
+// REACH (which neighbours can matter). Any x with F_o(x) ≤ F_o(x̂) =: F₀ — so every candidate for the minimum — obeys ½|x − x̂|²_{P⁻¹} ≤
+// F₀, hence for each coordinate |x_k − x̂_k| ≤ √(2F₀ P_kk) and for the centre |c − ĉ| ≤ √(2F₀ λ_max(P_xy)) (a marginal's Mahalanobis
+// length never exceeds the joint's). The own solid at any such x lies in the disc about ĉ of radius √(2F₀ λ_max(P_xy)) + r_max, r_max
+// the largest distance of a part corner from the centre at w_max = ŵ + √(2F₀ P_ww), h_max likewise (the yaw is fixed; every corner's
+// local coordinates are linear in (w, h) with fixed coefficients). A neighbour none of whose boxes' circumscribed discs meet it cannot
+// penetrate any candidate, so it is left out of the solve: the minimum is unchanged (a derived bound, not a range gate). F₀ is taken
+// with every neighbour in.
+//
+// MEMO. x_pub is a deterministic function of (θ̂, P, the own solid table and base, σ_s, the neighbours' solids at their published
+// poses); ProjectionMemo keeps the last inputs bit for bit and returns the stored answer when they recur — exact, no threshold.
 struct FixedNeighbour
 {
-    std::vector<PartBox> boxes;   // its solid at its published pose, held fixed
-    double yaw = 0.0;             // its published yaw: the convex kinks of the own yaw sit at yaw + jπ/2
+    std::vector<PartBox> boxes;   // its solid at its published pose, held fixed (its yaw an input, R14)
 };
 inline FixedNeighbour fixed_neighbour(const Eigen::Matrix<double, 6, 1>& theta_nb, const rc::ai::parts::Table& T, ZBase base)
 {
-    return {solid_of(theta_nb, T, base.at(theta_nb(2))), theta_nb(5)};
+    return {solid_of(theta_nb, T, base.at(theta_nb(2)))};
 }
 
 struct Projection
 {
-    Eigen::Matrix<double, 6, 1> theta = Eigen::Matrix<double, 6, 1>::Zero();   // θ_pub (== θ̂ bit for bit when no pair penetrates)
-    double E = 0.0;       // min F_o: ½|θ_pub − θ̂|²_{P⁻¹} + E_ni
+    Eigen::Matrix<double, 6, 1> theta = Eigen::Matrix<double, 6, 1>::Zero();   // θ_pub (== θ̂ bit for bit when no pair penetrates;
+                                                                                 // its yaw θ̂'s always, R14)
+    double E = 0.0;       // min F_o: ½|x_pub − x̂|²_{P⁻¹} + E_ni
     double E_ni = 0.0;    // Σ ½p²/σ_s² at θ_pub
     double p_hat = 0.0;   // the largest pair penetration at θ̂
     double p_pub = 0.0;   // the largest at θ_pub
     int pen_pairs = 0;    // pairs penetrating at θ̂
     int starts = 0;       // LM runs
+    int reach_nbs = 0;    // neighbours inside the reach (the solve's)
+    int rounds = 0;       // escape rounds (1 = no cascade)
     bool ok = true;       // false: P not positive definite — θ̂ returned, nothing projected
+    bool memo_hit = false;   // the inputs were the memo's, bit for bit: the stored answer, no solve
 };
 
 namespace detail
 {
-inline constexpr double kStep = 1e-6;           // central-difference step (m or rad) of the depth: piecewise linear in (cx, cy, H, w, h),
-                                                // a sinusoid in the yaw, so on a piece the difference is exact up to rounding
+inline constexpr double kStep = 1e-6;           // central-difference step (m) of the depth: piecewise linear in (cx, cy, H, w, h), so
+                                                // on a piece the difference is exact up to rounding
 inline constexpr double kLmTol = 1e-10;         // LM stop: the accepted step's Mahalanobis length |Δ|_{P⁻¹} (in σ) — a solver resolution
-inline constexpr int kLmIters = 200;            // LM iteration cap (a solver resolution, not a model constant)
+inline constexpr int kLmIters = 200;            // LM iteration cap, and the cascade's round cap (a solver resolution, not a model constant)
 inline constexpr double kLmLambdaMax = 1e20;    // LM: no descent left at the floating-point resolution of the step
 
 class Projector
@@ -296,7 +318,8 @@ public:
         return 0.5 * d.dot(Pinv_ * d) + ni(th);
     }
     // Levenberg–Marquardt on F_o = ½|r|², r = [P^{-½}(θ − θ̂); p_i/σ_s], Jacobian of p by central differences (p is piecewise linear in
-    // (cx, cy, H, w, h) and a sinusoid in the yaw); Nielsen's λ rule; the yaw pinned when not yaw_free (a convex kink candidate).
+    // (cx, cy, H, w, h)); Nielsen's λ rule. yaw_free = false pins the yaw where the start has it (the projection: R14); true lets it
+    // move too (kept for the tests' brute-force comparisons of the two problems).
     std::pair<V6, double> lm(V6 th, bool yaw_free) const
     {
         double f = F(th);
@@ -359,10 +382,67 @@ private:
     std::span<const FixedNeighbour> nbs_;
     double s2_;
 };
+
+// The ten single-axis escapes of every pair of `A` (the own solid at th) and the neighbours' boxes that penetrates: each of the 4
+// footprint normals and z, to either side — the translation, or the change of H, that clears that axis alone. The yaw is not touched.
+inline void escapes(const Eigen::Matrix<double, 6, 1>& th, const std::vector<PartBox>& A, std::span<const FixedNeighbour> nbs,
+                    std::vector<Eigen::Matrix<double, 6, 1>>& out)
+{
+    for (const auto& nb : nbs)
+        for (const auto& b : nb.boxes)
+            for (const auto& a : A)
+            {
+                if (not (penetration(a, b) > 0.0)) continue;
+                const Eigen::Vector2d ax[2] = {{std::cos(a.yaw), std::sin(a.yaw)}, {-std::sin(a.yaw), std::cos(a.yaw)}};
+                const Eigen::Vector2d bx[2] = {{std::cos(b.yaw), std::sin(b.yaw)}, {-std::sin(b.yaw), std::cos(b.yaw)}};
+                const Eigen::Vector2d d = b.c - a.c;
+                for (const Eigen::Vector2d& n : {ax[0], ax[1], bx[0], bx[1]})
+                {
+                    const double s = n.dot(d);
+                    const double r = a.hw * std::abs(n.dot(ax[0])) + a.hh * std::abs(n.dot(ax[1])) + b.hw * std::abs(n.dot(bx[0])) +
+                                     b.hh * std::abs(n.dot(bx[1]));
+                    for (const double t : {s - r, s + r})                  // clear the axis with own on the near / the far side
+                    {
+                        auto st = th;
+                        st(0) += t * n.x(); st(1) += t * n.y();
+                        out.push_back(st);
+                    }
+                }
+                for (const double dH : {-(a.z1 - b.z0), b.z1 - a.z0})      // clear z: own top below its underside / own base above its top
+                {
+                    auto st = th;
+                    st(2) += dH;
+                    out.push_back(st);
+                }
+            }
+}
+
+// REACH (see above): the neighbours whose solids can meet the own solid at some x with ½|x − x̂|²_{P⁻¹} ≤ F₀.
+inline std::vector<FixedNeighbour> reachable(const Eigen::Matrix<double, 6, 1>& th_hat, const Eigen::Matrix<double, 6, 6>& P, double F0,
+                                             const rc::ai::parts::Table& own, ZBase own_z0, std::span<const FixedNeighbour> nbs)
+{
+    const double R2 = 2.0 * F0;
+    const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> es(P.topLeftCorner<2, 2>(), Eigen::EigenvaluesOnly);
+    const double dc = std::sqrt(R2 * std::max(0.0, es.eigenvalues().maxCoeff()));
+    Eigen::Matrix<double, 6, 1> big = th_hat;
+    big(0) = 0.0; big(1) = 0.0;
+    big(3) += std::sqrt(R2 * P(3, 3));
+    big(4) += std::sqrt(R2 * P(4, 4));
+    double r_own = 0.0;   // the farthest point of the own solid from its centre at the largest sizes: |box centre| + its half diagonal
+    for (const auto& a : solid_of(big, own, own_z0.at(big(2)))) r_own = std::max(r_own, a.c.norm() + std::hypot(a.hw, a.hh));
+    const Eigen::Vector2d c(th_hat(0), th_hat(1));
+    const double reach = dc + r_own;
+    std::vector<FixedNeighbour> out;
+    for (const auto& nb : nbs)
+        if (std::ranges::any_of(nb.boxes, [&](const PartBox& b) { return (b.c - c).norm() <= reach + std::hypot(b.hw, b.hh); }))
+            out.push_back(nb);
+    return out;
+}
 }  // namespace detail
 
-// The published pose of this object: argmin F_o (see above) against its neighbours' solids held at their published poses. θ̂, P: the
-// data-only belief's mean and (within-mode) covariance over (cx, cy, H, w, h, yaw). No pair penetrates at θ̂ ⇒ θ̂ returned bit for bit.
+// The published pose of this object: argmin F_o (see above) against its neighbours' solids held at their published poses, the yaw at
+// θ̂'s (R14). θ̂, P: the data-only belief's mean and (within-mode) covariance over (cx, cy, H, w, h, yaw). No pair penetrates at θ̂ ⇒ θ̂
+// returned bit for bit.
 inline Projection project(const Eigen::Matrix<double, 6, 1>& theta_hat, const Eigen::Matrix<double, 6, 6>& P,
                           const rc::ai::parts::Table& own, ZBase own_z0, std::span<const FixedNeighbour> nbs, double sigma_s)
 {
@@ -372,78 +452,39 @@ inline Projection project(const Eigen::Matrix<double, 6, 1>& theta_hat, const Ei
     out.theta = theta_hat;
     if (nbs.empty() or not (sigma_s > 0.0)) return out;
     const auto A = solid_of(theta_hat, own, own_z0.at(theta_hat(2)));
-    struct Pen { const PartBox* a; const PartBox* b; std::size_t nb; };
-    std::vector<Pen> pen;
-    for (std::size_t j = 0; j < nbs.size(); ++j)
-        for (const auto& b : nbs[j].boxes)
+    for (const auto& nb : nbs)
+        for (const auto& b : nb.boxes)
             for (const auto& a : A)
-                if (const double p = penetration(a, b); p > 0.0) { pen.push_back({&a, &b, j}); out.p_hat = std::max(out.p_hat, p); }
-    out.pen_pairs = int(pen.size());
+                if (const double p = penetration(a, b); p > 0.0) { ++out.pen_pairs; out.p_hat = std::max(out.p_hat, p); }
     out.p_pub = out.p_hat;
-    if (pen.empty()) return out;                                          // apart or touching: θ̂, bit for bit
+    if (out.pen_pairs == 0) return out;                                   // apart or touching: θ̂, bit for bit
     const Eigen::LLT<M6> llt(P);
     if (llt.info() != Eigen::Success or not P.allFinite()) { out.ok = false; return out; }
     const M6 Pinv = llt.solve(M6::Identity());
-    const detail::Projector pr(theta_hat, Pinv, own, own_z0, nbs, sigma_s);
-    const double F0 = pr.F(theta_hat);
+    const double F0 = detail::Projector(theta_hat, Pinv, own, own_z0, nbs, sigma_s).F(theta_hat);
+    const std::vector<FixedNeighbour> near = detail::reachable(theta_hat, P, F0, own, own_z0, nbs);
+    out.reach_nbs = int(near.size());
+    const detail::Projector pr(theta_hat, Pinv, own, own_z0, near, sigma_s);
     V6 best = theta_hat;
     double fbest = F0;
-    const auto keep = [&](const std::pair<V6, double>& r) { ++out.starts; if (r.second < fbest) { fbest = r.second; best = r.first; } };
-
-    // the starts: θ̂ and every penetrating pair's ten single-axis escapes
+    // round 1: θ̂ and the escapes of the pairs penetrating at θ̂; then the cascade: the escapes of the pairs penetrating at the best point,
+    // while the best point moves (each round strictly lowers F_o; kLmIters bounds the rounds as a solver resolution)
     std::vector<V6> starts{theta_hat};
-    for (const auto& q : pen)
+    detail::escapes(theta_hat, A, near, starts);
+    for (V6 base = theta_hat;;)
     {
-        const PartBox& a = *q.a; const PartBox& b = *q.b;
-        const Eigen::Vector2d ax[2] = {{std::cos(a.yaw), std::sin(a.yaw)}, {-std::sin(a.yaw), std::cos(a.yaw)}};
-        const Eigen::Vector2d bx[2] = {{std::cos(b.yaw), std::sin(b.yaw)}, {-std::sin(b.yaw), std::cos(b.yaw)}};
-        const Eigen::Vector2d d = b.c - a.c;
-        for (const Eigen::Vector2d& n : {ax[0], ax[1], bx[0], bx[1]})
+        ++out.rounds;
+        for (const auto& st : starts)
         {
-            const double s = n.dot(d);
-            const double r = a.hw * std::abs(n.dot(ax[0])) + a.hh * std::abs(n.dot(ax[1])) + b.hw * std::abs(n.dot(bx[0])) +
-                             b.hh * std::abs(n.dot(bx[1]));
-            for (const double t : {s - r, s + r})                          // clear the axis with own on the near / the far side
-            {
-                V6 st = theta_hat;
-                st(0) += t * n.x(); st(1) += t * n.y();
-                starts.push_back(st);
-            }
-        }
-        for (const double dH : {-(a.z1 - b.z0), b.z1 - a.z0})              // clear z: own top below its underside / own base above its top
-        {
-            V6 st = theta_hat;
-            st(2) += dH;
-            starts.push_back(st);
-        }
-    }
-    for (const auto& st : starts) keep(pr.lm(st, true));
-    // the convex kinks of the own yaw inside the derived bracket, pinned, then polished free
-    // the bracket: outside it the prior alone exceeds F_o(θ̂); and F_o is 2π-periodic in the yaw (the prior reads the wrapped
-    // difference), so one turn about ŷaw holds every distinct kink — the min with π is that periodicity, not a cut-off
-    const double B = std::min(std::sqrt(2.0 * F0 * P(5, 5)), std::numbers::pi);
-    std::vector<double> kinks;
-    for (const auto& q : pen)
-    {
-        const double y0 = nbs[q.nb].yaw, quarter = 0.5 * std::numbers::pi;
-        for (double y = y0 + std::ceil((theta_hat(5) - B - y0) / quarter) * quarter; y <= theta_hat(5) + B; y += quarter) kinks.push_back(y);
-    }
-    std::ranges::sort(kinks);
-    const auto [ku, kend] = std::ranges::unique(kinks);
-    kinks.erase(ku, kend);
-    for (const double y : kinks)
-    {
-        V6 kb = theta_hat;
-        double fk = std::numeric_limits<double>::infinity();
-        for (auto st : starts)
-        {
-            st(5) = y;
             const auto r = pr.lm(st, false);
             ++out.starts;
-            if (r.second < fk) { fk = r.second; kb = r.first; }
             if (r.second < fbest) { fbest = r.second; best = r.first; }
         }
-        if (std::isfinite(fk)) keep(pr.lm(kb, true));
+        if (best == base or out.rounds >= detail::kLmIters) break;
+        base = best;
+        starts.clear();
+        detail::escapes(base, solid_of(base, own, own_z0.at(base(2))), near, starts);
+        if (starts.empty()) break;
     }
     out.theta = best;
     out.E = fbest;
@@ -454,6 +495,56 @@ inline Projection project(const Eigen::Matrix<double, 6, 1>& theta_hat, const Ei
         out.p_pub = p.empty() ? 0.0 : std::ranges::max(p);
     }
     return out;
+}
+
+// MEMO (see above): the last inputs of project(), bit for bit, and its answer.
+struct ProjectionMemo
+{
+    std::vector<double> key;
+    Projection value;
+    bool valid = false;
+};
+namespace detail
+{
+inline void memo_key(std::vector<double>& k, const Eigen::Matrix<double, 6, 1>& th, const Eigen::Matrix<double, 6, 6>& P,
+                     const rc::ai::parts::Table& own, ZBase z0, std::span<const FixedNeighbour> nbs, double sigma_s)
+{
+    k.clear();
+    k.insert(k.end(), th.data(), th.data() + 6);
+    k.insert(k.end(), P.data(), P.data() + 36);
+    k.push_back(sigma_s); k.push_back(z0.z0); k.push_back(z0.extent);
+    // the own table: everything solid_of reads (the rows' fractions at the current proportions, the solid switch, the panel)
+    k.push_back(own.model_uses_parts() ? 1.0 : 0.0);
+    k.push_back(double(own.parts.size()));
+    for (const auto& S : own.parts)
+        for (const double v : {double(S.x_f), double(S.y_f), double(S.w_f), double(S.h_f), double(own.z0_of(S)), double(own.z1_of(S)),
+                               S.region ? 1.0 : 0.0})
+            k.push_back(v);
+    k.push_back(double(own.panel_h_m)); k.push_back(double(own.panel_t_m));
+    for (const auto& nb : nbs)
+    {
+        k.push_back(double(nb.boxes.size()));
+        for (const auto& b : nb.boxes)
+            for (const double v : {b.c.x(), b.c.y(), b.yaw, b.hw, b.hh, b.z0, b.z1}) k.push_back(v);
+    }
+}
+}  // namespace detail
+inline Projection project(const Eigen::Matrix<double, 6, 1>& theta_hat, const Eigen::Matrix<double, 6, 6>& P,
+                          const rc::ai::parts::Table& own, ZBase own_z0, std::span<const FixedNeighbour> nbs, double sigma_s,
+                          ProjectionMemo& memo)
+{
+    std::vector<double> k;
+    detail::memo_key(k, theta_hat, P, own, own_z0, nbs, sigma_s);
+    if (memo.valid and k == memo.key)
+    {
+        Projection r = memo.value;
+        r.memo_hit = true;
+        return r;
+    }
+    memo.value = project(theta_hat, P, own, own_z0, nbs, sigma_s);
+    memo.key = std::move(k);
+    memo.valid = true;
+    return memo.value;
 }
 
 }  // namespace rc::interp

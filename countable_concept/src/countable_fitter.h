@@ -314,7 +314,7 @@ private:
     std::uint64_t room_id_ = 0;                          // the room whose outline room_polygon_ is (wall identity, F1.4)
     std::vector<std::pair<std::uint64_t, rc::ai::beam::ForeignBox>> neighbours_;
     std::unordered_set<std::string> neighbour_skip_logged_;
-    struct NiCost { int calls = 0, projected = 0, pen_pairs = 0; double sum_ms = 0.0, max_ms = 0.0;
+    struct NiCost { int calls = 0, projected = 0, pen_pairs = 0, memo_hits = 0; double sum_ms = 0.0, max_ms = 0.0;
                     std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now(); } ni_cost_;   // NI1 v2: the 10 s log
     std::unordered_map<std::string, rc::ai::beam::NeighbourSolid> neighbour_solid_;   // per neighbour class: its solid table (NI1)
     std::unordered_map<std::string, std::array<float, 2>> neighbour_size_std_;   // per neighbour class: Δ_w/√12, Δ_h/√12 (F1.7)

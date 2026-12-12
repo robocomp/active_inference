@@ -22,6 +22,7 @@
 
 #include "countable_model.h"        // CountableModel / CountableState
 #include "countable_belief.h"       // AI2 full-covariance belief (COUNTABLE.md)
+#include "countable_solid_write.h"  // NI1 v3 (R15): rc::WrittenSolid, the atomic solid write
 #include "countable_support_engines.h"   // OF1 per-support engines
 #include "countable_elapsed.h"      // ET1: belief clock + evidence span
 #include "countable_beam_staging.h" // rc::BeamLog (lidar-measures §7c.8 a0)
@@ -184,24 +185,14 @@ struct CountableInstance
     // the flag-off persistent path, or not seeded yet). Read it through rc::published_state(inst).
     CountableState pub_state;
     bool pub_projected = false;
+    // NI1 v3: the projection's last inputs and answer (rc::interp::ProjectionMemo) — a parked object against parked neighbours solves once
+    rc::interp::ProjectionMemo pub_memo;
 
-    // ── write_rt_pose dead-band (suppress tiny pose oscillations) ─────────────────────────────────
-    float last_written_cx = std::numeric_limits<float>::max();
-    // Last PUBLISHED yaw — the dead-band is on corner motion, so a pure rotation must republish too.
-    float last_written_yaw = std::numeric_limits<float>::max();
-    float last_written_cy = std::numeric_limits<float>::max();
-    // OF1: the last published RT origin z of a RESTING body (its base b̄, which moves without xy moving: a cup put from the floor on
-    // a table, or b̄ refined). Read only for a rests_on span; floor-anchored and hanging bodies keep the xy/yaw dead-band as it was.
-    float last_written_z = std::numeric_limits<float>::max();
-    // Last GEOMETRY published to the graph (dims + mesh). Gates the per-cycle mesh/dim rewrite so a settled
-    // bed stops jittering the retina mesh. Mirrors bottle_concept's last_pub_* publish gate.
-    float last_pub_cx  = std::numeric_limits<float>::max();
-    float last_pub_cy  = std::numeric_limits<float>::max();
-    float last_pub_w   = std::numeric_limits<float>::max();
-    float last_pub_h   = std::numeric_limits<float>::max();
-    float last_pub_H   = std::numeric_limits<float>::max();
-    float last_pub_yaw = std::numeric_limits<float>::max();
-    float last_pub_base = std::numeric_limits<float>::max();   // OF1: rests_on only — height_m = H − b̄ moves with the base
+    // ── The last SOLID written to the graph (NI1 v3, ruling R15: countable_solid_write.h) ─────────────
+    // The RT translation + yaw, width/depth/height and the mesh, all from ONE published state, rewritten together when any of them
+    // moved beyond the 3 mm / 5 mrad publish resolution (which also freezes the mesh once settled: no viewer jitter). Replaces the
+    // separate 5 cm RT corner band (last_written_*) and the 3 mm dims gate (last_pub_*), which let the two drift apart.
+    WrittenSolid last_solid;
     // OF1 per-support engines (countable_support_engines.h, spec 2026-12-10): a rests_on instance's support hypotheses, ONE persistent
     // posterior each on its own support's top, and their responsibilities r_k (prior × contact term × accumulated Laplace evidence),
     // re-read after every change of any hypothesis. ai2_belief is then the PUBLISHED mixture (support::publish), never updated itself.

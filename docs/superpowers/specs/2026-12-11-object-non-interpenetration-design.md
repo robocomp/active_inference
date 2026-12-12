@@ -1,7 +1,9 @@
 # Objects do not interpenetrate — a joint geometry prior in the shared engine (NI1)
 
-Status: v1 (in-recursion profile term, R8–R11) built 12-11; **v2 (ruling R12, estimate projection) built 12-12** on
-feat/ni1-non-interpenetration. The model section below is v2; v1 is summarised under "History".
+Status: v1 (in-recursion profile term, R8–R11) built 12-11; v2 (ruling R12, estimate projection; R13) built 12-12; **v3 (owner
+rulings R14–R16 of 12-12) Phase 1 built 12-12** on feat/ni1-non-interpenetration: the yaw out of the projection (R14), the atomic
+solid write (R15), the cascade escapes, reach, memo. Phase 2 (R16, the data-only solid attribute) waits for a cortex reinstall. The
+model section below is v3; v1 is summarised under "History".
 
 ## Intent
 
@@ -28,7 +30,7 @@ intersect'". This document states that prior in the model.
   Table: the TOP slab only; the base under it is a support REGION, not a solid (TB1). Box-solid classes (bed,
   nightstand, fridge, hood): the whole fitted box over its body band.
 
-## The model (v2, ruling R12)
+## The model (v3: rulings R12–R16)
 
 This is the same support as the engine's room containment, CW1 (countable_concept/src/countable_containment.h), with a
 neighbour's solid in place of a wall: the REAL solids do not intersect. What changed in v2 is WHERE it acts.
@@ -38,25 +40,34 @@ stay in the recursion as before. The **published** pose (the RT edge, width/dept
 projection (Simon & Chia) of the data-only state onto the support, recomputed from the data-only state on every publish and
 never fed back into the prior. P is published unchanged (R3 holds by construction).
 
-The joint problem over the objects of a room, each with its data-only mean θ̂_o and within-mode covariance P_o:
+**The yaw is not projected (R14, owner 12-12).** The projection moves TRANSLATION AND SIZE only, x = (cx, cy, H, w, h). Every
+object's yaw stays at its data-only value ŷ_o, an input of the problem, and the published yaw IS the data-only yaw, bit for bit.
+The neighbour's yaw is a fixed input too. The prior on x_o is the Gaussian of the five given the yaw at its mean: precision
+(P_o⁻¹)₅ₓ₅, mean x̂_o. Why: with the yaw free, F's only convex kinks sat in the relative yaw, and the agents' alternation stalled
+on them (review A-C1): order-dependent fixed points (0.5 σ_yaw apart), a 3-agent stall, a period-2 limit cycle under simultaneous
+updates, and 30–66 published-yaw flips per 10 s under an asynchronous schedule. With every yaw fixed, F is convex piece by piece
+(below) and none of that exists. **The cost, accepted:** a pair that overlaps only because one of them is mis-turned stays
+overlapping in yaw; it is separated by translation and size alone.
 
-  F = Σ_o ½|θ_o − θ̂_o|²_{P_o⁻¹} + Σ_{o<o′} Σ_pairs ½ p(θ_o, θ_o′)² / σ_s²
+The joint problem over the objects of a room, each with its data-only mean (x̂_o, ŷ_o) and within-mode covariance P_o:
+
+  F = Σ_o ½|x_o − x̂_o|²_{(P_o⁻¹)₅ₓ₅} + Σ_{o<o′} Σ_pairs ½ p(x_o, ŷ_o; x_o′, ŷ_o′)² / σ_s²
 
 p is the SAT penetration depth of a pair of parts (below); σ_s = Model.ModelSigmaM, the surface error the data carry (0.010 m in
-every countable class). Each agent owns one block and solves it against its neighbours' PUBLISHED solids, held fixed:
+every countable class). Each agent owns one block and solves it against its neighbours' PUBLISHED solids, held fixed (R13):
 
-  θ_pub = argmin_θ ½|θ − θ̂|²_{P⁻¹} + Σ_nb Σ_pairs ½ p(θ, θ_nb,pub)² / σ_s²        (F_o)
+  x_pub = argmin_x ½|x − x̂|²_{(P⁻¹)₅ₓ₅} + Σ_nb Σ_pairs ½ p(x, ŷ; θ_nb,pub)² / σ_s²        (F_o)
 
 That is one block of a block-coordinate descent on F. Its stationarity is the o-th row of F's KKT system,
-P_o⁻¹(θ_o − θ̂_o) = −Σ (p/σ_s²) ∇_o p, with the same multiplier p/σ_s² seen from both sides of a pair. So the joint minimiser of
-F is a fixed point of the agents' alternating solves. Linearised on one active pair (gradients n_o, n_o′; g = nᵀPn), one solve
+(P_o⁻¹)₅ₓ₅(x_o − x̂_o) = −Σ (p/σ_s²) ∇_o p, with the same multiplier p/σ_s² seen from both sides of a pair. So the joint minimiser
+of F is a fixed point of the agents' solves, in any order (Gauss–Seidel) or simultaneously (Jacobi), and asynchronously. Linearised on one active pair (gradients n_o, n_o′; g = nᵀPn), one solve
 moves agent o by a = s_o(p̂ − b) with s_o = g_o/(g_o + σ_s²). The fixed point is
 
   a = g_o · p̂ / (g_o + g_o′ + σ_s²),   with residual depth σ_s² · p̂ / (g_o + g_o′ + σ_s²).
 
 **The separation splits in proportion to the covariances** (equal σ ⇒ equal shares; σ_s → 0 ⇒ nᵀP_o n / nᵀ(P_o + P_o′)n),
-whatever the per-update strength of either agent's data. A round contracts the error by s_o·s_o′ < 1, so the alternation
-converges geometrically (ρ ≈ 0.86–0.92 for chair/table σ of 3 cm against σ_s = 1 cm; a published change of a few cm settles in a
+whatever the per-update strength of either agent's data. A Gauss–Seidel round contracts the error by s_o·s_o′ < 1 (a Jacobi step
+by √(s_o·s_o′)), so the alternation converges geometrically (ρ ≈ 0.86–0.92 for chair/table σ of 3 cm against σ_s = 1 cm; a published change of a few cm settles in a
 few tens of publish cycles).
 
 Why the neighbour is held FIXED, not profiled. R12's first draft profiled the neighbour's six DOF, δ ∈ R⁶, around its
@@ -73,20 +84,44 @@ neighbour's share is decided by its OWN agent, with its own within-mode P. That 
 A neighbour whose agent does not project (a legacy agent, or NonInterpenetration off) never yields. This object then takes the
 whole separation, which is what that neighbour's fixed published pose demands.
 
+**The wrong-mode neighbour (review A-I2), accepted under R13.** A neighbour that publishes the wrong quarter-turn of its front with
+a sharp within-mode σ is held at THAT pose, and this object is pushed out of a solid that is not there. In the reviewers' p_front
+scene (a nightstand 2.5 cm beside a table's long side, the table published a quarter-turn off at within-mode σ 1 cm) the
+nightstand is pushed **12 cm** (4σ) at the BCD fixed point, F 11.8 nats, where the mode flip explains the overlap for 0.69 nats.
+The projection reads the neighbour's published pose, never its mode posterior, so it cannot take the flip. Accepted: the
+alternative (the neighbour's modes as candidates) would make this agent's projection decide another agent's front.
+
 **The global minimum of F_o.** p² = max(0, min_k o_k)² = min_k (o_k)₊² over the SAT axes, and −|n·d| = min(±n·d) inside each o_k.
-So F_o is the minimum of smooth pieces, each a quadratic plus Σ(affine)₊² in (cx, cy, H, w, h) at a fixed yaw. Its only CONVEX
-kinks are in the own yaw, at Δ ≡ 0 (mod π/2) relative to a neighbour. Every other kink is concave (a min), where no minimiser
-sits. So a global minimiser is either:
-- a stationary point of one smooth piece, reached by Levenberg–Marquardt from a start in its basin; or
-- on a convex own-yaw kink, reached by LM with the yaw pinned there.
+With both yaws fixed each o_k is AFFINE in x (the radii linear in w, h; the centre offset in cx, cy and the parts' offsets x_f·w,
+y_f·h; the z depth in H). So F_o is the minimum of finitely many smooth CONVEX pieces, each the quadratic prior plus Σ(affine)₊²,
+and every kink is concave (a min), where no minimiser sits. (v2's convex own-yaw kinks, and the yaw bracket that enumerated them,
+are gone with the yaw.) A global minimiser is the minimiser of one convex piece, reached by Levenberg–Marquardt from any start in
+its basin. The starts are:
+- x̂;
+- for every pair penetrating at x̂, the ten single-axis escapes (each footprint normal and z, to either side);
+- **the cascade** (review A-I1): at the best point so far, the ten escapes of every pair that penetrates THERE, repeated while the
+  best point moves. An escape out of one neighbour can land in another that x̂ did not touch (the reviewers' p_global2 scenes: with
+  the yaw held, iteration 112 missed by 0.43 nats without it).
 
-The starts are:
-- θ̂;
-- for every penetrating pair, the ten single-axis escapes (each footprint normal and z, to either side);
-- every convex kink inside the derived bracket |yaw − ŷaw| ≤ √(2F_o(θ̂)P_yy), pinned and then polished free.
+This covers every basin a chain of single-axis escapes opens. It is not a proof for many interacting pairs; it is checked against
+a brute-force multistart (interpenetration_test: projection_global, cascade_escape, the steepest point of the continuity sweep;
+the scratchpad sweep of 120 random 2–4-neighbour scenes: 0 misses, worst gap 1e-14).
 
-This covers every basin that one pair's escape opens. It is not a proof for many interacting pairs; it is checked against a
-brute-force multistart (interpenetration_test: projection_global, and at the steepest point of the continuity sweep).
+**The published pose is discontinuous at escape ties (review A-I3).** E = min F_o is continuous in (x̂, θ_nb): every piece is. Its
+argmin is not: where two escapes tie it jumps between the tied basins. A 0.5 m box centred over a 0.6 m neighbour publishes
+cx = −0.549 for θ̂ cx = −0.0001 and +0.549 for 0.0000: 1.1 m for a 0.1 mm move. That is a projection onto a non-convex set; nothing
+smooths it, and nothing should. Consumers see a jump of the published pose only when the data sit on the tie.
+
+**Reach.** A candidate for the minimum has F_o(x) ≤ F_o(x̂) =: F₀, so ½|x − x̂|²_{P⁻¹} ≤ F₀: each coordinate within √(2F₀P_kk) and
+the centre within √(2F₀λ_max(P_xy)) of x̂ (a marginal's Mahalanobis length never exceeds the joint's). The own solid at any such x
+lies in the disc about ĉ of radius √(2F₀λ_max(P_xy)) + r_max (r_max the farthest part corner at w_max = ŵ + √(2F₀P_ww), h_max likewise;
+the yaw is fixed, so every corner is linear in w, h). A neighbour none of whose boxes' circumscribed discs meet that disc cannot
+penetrate any candidate and is left out of the solve: a derived bound, the minimum unchanged (tested bit for bit).
+
+**Memo.** x_pub is a deterministic function of (θ̂, P, the own solid table and base, σ_s, the neighbours' published solids). The
+agent keeps the last inputs bit for bit (rc::interp::ProjectionMemo on the instance) and returns the stored answer when they recur:
+exact, no threshold. A parked object among parked neighbours solves once (reviews B-I3, C-I3: the bed recomputed 28.7 ms per cycle
+on identical inputs).
 - Hard in the world, soft in the estimate. The published depth that remains is what the surface error explains: at the minimiser,
   Σ½p²/σ_s² ≤ F_o(θ_pub) ≤ F_o(θ_L) = ½|θ_L − θ̂|²_{P⁻¹} for every legal θ_L, so max p(θ_pub) ≤ σ_s·|θ_L − θ̂|_{P⁻¹} (the published
   pose's legality bound; exactly σ_s²p̂/(σ_s² + g) on one linear pair). Nothing is clamped; no threshold or fitted constant enters.
@@ -97,8 +132,10 @@ brute-force multistart (interpenetration_test: projection_global, and at the ste
 - **Who yields: the covariances decide.** v1 said "the less certain object yields". That was wrong for v1 (in the
   recursion, yield followed per-update data strength). Under v2 it is right in the precise sense above: the published
   separation splits as g_o : g_o′, the covariance each object has along the direction that separates them.
-- Cost (measured, scratchpad bench on the chair/table scenes): 0.15–1.2 ms per projection with one penetrating pair (11–23
-  LM runs); 0 when apart (early exit). Logged live once every 10 s per agent ([NI cost]).
+- Cost (measured): 0.15–1.2 ms per projection with one penetrating pair (v2 scratchpad bench); the p_cpu chair against a table and
+  a bed (+ a nightstand), four penetrating pairs: 3.4–4.3 ms, 81 LM runs in 3 escape rounds (v2 with the yaw kinks: 15–19 ms, 209
+  runs). 0 when apart (early exit); a memo hit costs the key comparison (< 1 µs). Logged live once every 10 s per agent
+  ([NI cost], with memo hits).
 - Hook: CountableFitter::project_published, called by the worker every cycle just before the publish (not only on an
   update: a parked object keeps answering its neighbours' moves). The scene graph publishes rc::published_state(inst).
   Mask/support point selection, association, the ROI projection and every internal decision keep the DATA-ONLY state. The
@@ -117,6 +154,34 @@ final review and the owner (12-12) found three structural defects:
 
 R12 replaced v1 with the projection above.
 
+### History (v2 → v3, rulings R13–R16)
+v2 projected all six DOF. The 12-12 maths review (A) found the relative-yaw kinks made the agents' solve order-dependent, a
+3-agent stall and a Jacobi limit cycle; the integration review (B) and the live/CPU review (C) found the 5 cm RT band left the
+graph with stale centres and fresh extents, and the projection recomputed every cycle on identical inputs. The owner ruled R14
+(yaw out), R15 (atomic solid write) and R16 (publish the data-only solid for the neighbours' recursion); the controller ruled
+the memo, the reach restriction, the rate-limited non-PD log and the two documented costs above.
+
+## Publishing the solid (R15)
+
+What a neighbour reads of an object — the room→object RT translation + yaw and width_m / depth_m / height_m — must be ONE solid.
+v2 wrote the extents and the mesh on a 3 mm / 5 mrad gate but the RT pose on a 5 cm corner-motion band. **The band did not just
+stop the alternation short of the split:** a projected share below 5 cm (typically 1–3 cm) never reached the RT while the extents
+did, so neighbours read a stale centre with fresh extents, a solid that was never any state of the object; the agents' block solve
+ran on poses that were not its iterates, and written poses kept penetrating 2.9–4.7 cm (review A-C2; live, tourS: a 1–1.3 cm chair
+share never written, about 1.5 cm overlap left on the graph). v3 (R15) writes the RT translation, the yaw, w/h/H and the mesh
+**together, from the same published state, whenever any of them moved more than 3 mm / 5 mrad** (countable_solid_write.h; the gate
+that already froze the mesh against viewer jitter, no new constant). The 5 cm RT band is retired for countable objects only (hood,
+table, cabinet agents keep theirs). The write waits for the room node: without it nothing of the solid is written that cycle. DSR
+has no multi-element transaction: the node update (extents, mesh) and the RT edge are two operations in the same cycle, so a
+neighbour reading between them for a few µs can still see one of each; the next read is consistent.
+
+## The data-only solid for the neighbours' recursion (R16, Phase 2 — needs a cortex reinstall)
+
+The neighbours' RECURSION reads this object today through its published (projected) solid: the G3 foreign density
+(refresh_neighbours), the exclusion claims (explained_by_other), existence/birth p_unclaimed and the rests_on support base (review
+B-I1). That feeds NI back into their data-only beliefs. R16: publish the data-only solid as a node attribute and let those four read
+it; the NI projection itself keeps reading the published solid (R13), and consumers (controller, LTOM, viewer) keep the RT.
+
 ## Why parts, not boxes
 
 A chair pushed under a table overlaps the table's BOX (its seat is under the top) and its footprint (the plan view)
@@ -130,8 +195,8 @@ backrest (top about 0.85 m) through the slab, so p > 0 and it is penalised. The 
 
 - Shared engine only (countable_concept and everything that runs it: chair, table, nightstand, bed, toilet,
   refrigerator, hood), through the fitter's existing neighbour read (`neighbours_of`, countable_fitter.cpp:543).
-  ForeignBox gains the neighbour's class so its solid comes from that class's manifest table (parts_geometry.h). There is
-  no new graph attribute (v2 needs none: the neighbour's published pose is all it reads).
+  ForeignBox gains the neighbour's class so its solid comes from that class's manifest table (parts_geometry.h). The projection
+  reads only the neighbour's published pose; R16 adds one attribute, the data-only solid, for the neighbours' RECURSION (Phase 2).
 - Doors, walls and room: out. Walls already enter through the room's known surfaces.
 - Existence: unchanged in v1. `p_unclaimed` keeps weighting birth and occupancy. Making the existence weight the same
   integrated P(no overlap) would unify the two. That is v2, after checking it does not double-count.
@@ -151,7 +216,7 @@ centre sits on the table, or the association put a table-top detection into the 
 geometry in both cases (the chair cannot sit in the slab), but if the second is true, the association also needs a
 look. The answer decides whether NI1 alone is enough for the live case.
 
-## Tests (synthetic, red first) — v2
+## Tests (synthetic, red first) — v2, then v3
 
 interpenetration_test. "Red" is the same file compiled with -DNI_RED_OLD against the v1 code (418486b5). That build publishes the
 recursive mean, with v1's term in the recursion.
@@ -187,6 +252,23 @@ recursive mean, with v1's term in the recursion.
 9. **Hanging H column.** The hood's underside is 2 cm into a box. The projection raises H by P_HH·p̂/(σ_s² + P_HH) (closed form),
    and a hanging neighbour's solid sits on [H − e, H].
 
+10. **v3 (red = the same file compiled with -DNI_RED_V2 against a05c8473, scratchpad red_run.txt: 39 FAILs).**
+   - (a) Jacobi (simultaneous) updates, p_jac2 (chair over a table, yaw 0.02/0.05/0.1 off) and p_jac3 (+ a nightstand): the iteration
+     reaches a fixed point (one round moves nothing beyond the block solver's resolution), the yaws are the data's bit for bit, and
+     the fixed point is the joint MAP of the translation/size problem (an independent joint LM over the 5n DOF), within the
+     contraction's a-posteriori bound ρ/(1−ρ)·|last step| + resolution. v2: no fixed point in 5000 rounds.
+   - (b) Order independence, p_kink2 (6 scenes): chair-first and table-first Gauss–Seidel reach the joint MAP within their bounds.
+   - (c) Asynchronous, p_async (100/130 and 100/333 ms, ±10 ms jitter): over the last 10 s the published poses do not move beyond
+     the resolution, the yaws are the data's, the pose is the joint MAP. v2: yaw flips, a 0.043 σ spread.
+   - (d) Atomic write, p_deadband2 (chair 2.5–5 cm into the table region): through the agent's gate, the written solid is at every
+     cycle ONE published state (never mixed), and a sub-5 cm share reaches the written pose (every field within the gate's own
+     3 mm / 5 mrad of the published state).
+   - (e) Cascade escape, p_global2 iterations 131 and 112: E ≤ a yaw-held brute force (300 Gaussian LM starts + a 41 × 41 grid), the
+     yaw ŷaw. Without the cascade (scratchpad build), 112 is red: E 2.499 vs 2.073.
+   - (f) Cost and memo, p_cpu (4 penetrating pairs): ms reported; a memo hit on bit-identical inputs (identical answer, no solve), a
+     re-solve on a 1-ulp change, a 10 m neighbour out of reach and the answer bit-identical without it.
+   - Test 6 (c) now takes the share from the data-only mean with the conditional-on-yaw covariance (every yaw is held).
+
 No pass bound is set from a measurement. Bounds are exact equalities, derived inequalities, or the solver's stated resolution
 (kLmTol, the central-difference rounding ε/kStep).
 
@@ -211,6 +293,6 @@ No pass bound is set from a measurement. Bounds are exact equalities, derived in
    (resolve_front owns the mode).
 5. **R12 residual cost (flag).** The recursive belief can still drift into a neighbour; only the published pose is legal. The
    chair_321 mask-swallow loop (Task 0) is not damped inside the filter.
-6. **Publish dead-band (flag).** write_rt_pose suppresses RT updates below 5 cm of corner motion. A neighbour reads the last
-   WRITTEN pose, so the alternation runs on dead-banded poses and can stop up to that band short of the split. That is existing
-   behaviour, not changed here.
+6. **Publish dead-band.** Resolved by R15 (above). The v2 sentence here ("the alternation can stop up to that band short of the
+   split") understated it: the written poses kept penetrating 2.9–4.7 cm, and the written solid mixed a stale centre with fresh
+   extents. The countable RT band is retired; the whole solid shares the 3 mm / 5 mrad gate.

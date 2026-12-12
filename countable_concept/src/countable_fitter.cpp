@@ -577,12 +577,12 @@ void CountableFitter::project_published(CountableInstance& inst)
     // supporting-class neighbour elsewhere in the room is never pushed against (a missed push, never a false one).
     for (const auto& k : support_cands_)
         if (k.kind == rc::countable::support::Kind::node) sup.push_back(k.id);
-    const rc::interp::Projection pr = inst.ai2_belief.project_published(nbs, sup);
-    if (not pr.ok)
+    const rc::interp::Projection pr = inst.ai2_belief.project_published(nbs, sup, &inst.pub_memo);
+    if (not pr.ok and should_log(inst))
         std::print("[{}] [NI] {}: covariance not positive definite — published unprojected this cycle\n", cfg_.concept_class, inst.node_name);
     CountableState ps = inst.model.state();
     ps.cx = float(pr.theta(0)); ps.cy = float(pr.theta(1)); ps.countable_height = float(pr.theta(2));
-    ps.w = float(pr.theta(3)); ps.h = float(pr.theta(4)); ps.yaw = float(pr.theta(5));
+    ps.w = float(pr.theta(3)); ps.h = float(pr.theta(4)); ps.yaw = float(pr.theta(5));   // the yaw: the data-only one, bit for bit (R14)
     ps.leg_length = std::max(0.05f, ps.countable_height - CountableModel::TOP_THICKNESS);   // derived as the write-back derives it
     inst.pub_state = ps;
     inst.pub_projected = true;
@@ -591,21 +591,23 @@ void CountableFitter::project_published(CountableInstance& inst)
     ni_cost_.sum_ms += ms;
     ni_cost_.max_ms = std::max(ni_cost_.max_ms, ms);
     ni_cost_.pen_pairs += pr.pen_pairs;
+    ni_cost_.memo_hits += pr.memo_hit ? 1 : 0;
     if (pr.pen_pairs > 0)
     {
         ++ni_cost_.projected;
         if (should_log(inst))
             std::print("[{}] [NI] {}: {} pairs penetrate (p̂ {:.4f} m) → published p {:.4f} m, moved ({:+.4f}, {:+.4f}, H {:+.4f}, w {:+.4f}, "
-                       "h {:+.4f}, yaw {:+.4f}), E {:.3f}, {} LM runs\n", cfg_.concept_class, inst.node_name, pr.pen_pairs, pr.p_hat,
-                       pr.p_pub, ps.cx - inst.model.state().cx, ps.cy - inst.model.state().cy,
+                       "h {:+.4f}), E {:.3f}, {} LM runs in {} rounds, {} neighbours in reach{}\n", cfg_.concept_class, inst.node_name,
+                       pr.pen_pairs, pr.p_hat, pr.p_pub, ps.cx - inst.model.state().cx, ps.cy - inst.model.state().cy,
                        ps.countable_height - inst.model.state().countable_height, ps.w - inst.model.state().w,
-                       ps.h - inst.model.state().h, ps.yaw - inst.model.state().yaw, pr.E, pr.starts);
+                       ps.h - inst.model.state().h, pr.E, pr.starts, pr.rounds, pr.reach_nbs, pr.memo_hit ? " (memo)" : "");
     }
     if (const auto now = std::chrono::steady_clock::now(); now - ni_cost_.since >= std::chrono::seconds(10))
     {
         std::print("[{}] [NI cost] {} projections in {:.1f} s: {:.3f} ms mean, {:.3f} ms max per call; {} with penetration, {} penetrating "
-                   "pairs\n", cfg_.concept_class, ni_cost_.calls, std::chrono::duration<double>(now - ni_cost_.since).count(),
-                   ni_cost_.calls > 0 ? ni_cost_.sum_ms / ni_cost_.calls : 0.0, ni_cost_.max_ms, ni_cost_.projected, ni_cost_.pen_pairs);
+                   "pairs, {} memo hits\n", cfg_.concept_class, ni_cost_.calls, std::chrono::duration<double>(now - ni_cost_.since).count(),
+                   ni_cost_.calls > 0 ? ni_cost_.sum_ms / ni_cost_.calls : 0.0, ni_cost_.max_ms, ni_cost_.projected, ni_cost_.pen_pairs,
+                   ni_cost_.memo_hits);
         ni_cost_ = NiCost{};
         ni_cost_.since = now;
     }

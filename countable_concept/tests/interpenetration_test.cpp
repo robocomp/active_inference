@@ -20,6 +20,10 @@
 #include <Eigen/Eigenvalues>
 #include <vector>
 #include "countable_belief.h"
+#ifndef NI_RED_V2
+#include "countable_solid_write.h"   // NI1 v3 (R15): the agent's solid-write gate
+#endif
+#include <chrono>
 #include "countable_belief_params.h"
 #include "countable_config.h"
 #include <genericworker.h>   // the test stub: the real ConfigLoader (manifest_stub/)
@@ -120,6 +124,105 @@ static double solver_tol_M(const M6& P, double p_hat, double sig, int n_res)
     return detail::kLmTol + std::sqrt(6.0 * lmax) * dgrad * p_hat / (sig * sig) * double(n_res);
 }
 static double mahal(const Th& d, const M6& P) { return std::sqrt(d.dot(P.ldlt().solve(d))); }
+#ifndef NI_RED_OLD
+// ── NI1 v3 (R14–R15): the joint problem, solved here independently of the header's solver ─────────────────────────────────────────
+// n objects, each (x̂, P, solid table, base); every pair of different objects tested (the scenes' classes are all distinct). The yaws
+// are held at the data-only values (R14), so the unknowns are the 5n translation/size DOF with each prior the Gaussian of the five
+// given the yaw at its mean: precision (P⁻¹)₅ₓ₅. F_joint = Σ_o ½|x_o − x̂_o|² + Σ_pairs ½p²/σ_s².
+struct Obj { Th hat; M6 P; parts::Table T; ZBase base = ZBase(0.0); };
+static void joint_pairs(const std::vector<Th>& x, const std::vector<Obj>& o, std::vector<double>& p)
+{
+    p.clear();
+    for (std::size_t i = 0; i < o.size(); ++i)
+        for (std::size_t j = i + 1; j < o.size(); ++j)
+            for (const auto& a : solid_of(x[i], o[i].T, o[i].base.at(x[i](2))))
+                for (const auto& b : solid_of(x[j], o[j].T, o[j].base.at(x[j](2)))) p.push_back(penetration(a, b));
+}
+static double joint_F(const std::vector<Th>& x, const std::vector<Obj>& o, double sig)
+{
+    double e = 0.0;
+    for (std::size_t i = 0; i < o.size(); ++i)
+    {
+        Th d = x[i] - o[i].hat;
+        d(5) = std::remainder(d(5), 2.0 * std::numbers::pi);
+        e += 0.5 * d.dot(o[i].P.ldlt().solve(d));
+    }
+    std::vector<double> p;
+    joint_pairs(x, o, p);
+    for (const double v : p) e += 0.5 * v * v / (sig * sig);
+    return e;
+}
+// Levenberg–Marquardt on the 5n DOF from x (central-difference Jacobian; the depth is piecewise linear in them), to the step resolution.
+static double joint_lm(std::vector<Th>& x, const std::vector<Obj>& o, double sig)
+{
+    const int n = int(o.size()), D = 5 * n;
+    Eigen::MatrixXd Pi = Eigen::MatrixXd::Zero(D, D);
+    for (int i = 0; i < n; ++i) Pi.block(5 * i, 5 * i, 5, 5) = o[std::size_t(i)].P.inverse().topLeftCorner<5, 5>();
+    double f = joint_F(x, o, sig), lam = 1e-3;
+    std::vector<double> p0, pu, pd;
+    for (int it = 0; it < 2000; ++it)
+    {
+        joint_pairs(x, o, p0);
+        const auto m = Eigen::Index(p0.size());
+        Eigen::MatrixXd J(m, D);
+        for (int k = 0; k < D; ++k)
+        {
+            auto u = x, dn = x;
+            u[std::size_t(k / 5)](k % 5) += 1e-6; dn[std::size_t(k / 5)](k % 5) -= 1e-6;
+            joint_pairs(u, o, pu); joint_pairs(dn, o, pd);
+            for (Eigen::Index r = 0; r < m; ++r) J(r, k) = (pu[std::size_t(r)] - pd[std::size_t(r)]) / 2e-6;
+        }
+        Eigen::VectorXd d(D), pv(m);
+        for (int i = 0; i < n; ++i) d.segment(5 * i, 5) = (x[std::size_t(i)] - o[std::size_t(i)].hat).head<5>();
+        for (Eigen::Index r = 0; r < m; ++r) pv(r) = p0[std::size_t(r)];
+        const Eigen::MatrixXd A = Pi + J.transpose() * J / (sig * sig);
+        const Eigen::VectorXd g = Pi * d + J.transpose() * pv / (sig * sig);
+        bool acc = false;
+        Eigen::VectorXd st;
+        while (lam < 1e20)
+        {
+            Eigen::MatrixXd M = A;
+            M.diagonal() += lam * A.diagonal();
+            st = M.ldlt().solve(-g);
+            auto xn = x;
+            for (int k = 0; k < D; ++k) xn[std::size_t(k / 5)](k % 5) += st(k);
+            const double fn = joint_F(xn, o, sig);
+            if (std::isfinite(fn) and fn < f) { x = xn; f = fn; lam = std::max(1e-12, lam / 3.0); acc = true; break; }
+            lam *= 2.0;
+        }
+        if (not acc or std::sqrt(st.dot(Pi * st)) < detail::kLmTol) break;
+    }
+    return f;
+}
+// One agent's block: the projection of its data-only belief against the others' published solids, held fixed (the header's project()).
+static Th block_solve(std::size_t i, const std::vector<Th>& pub, const std::vector<Obj>& o, double sig)
+{
+    std::vector<FixedNeighbour> f;
+    for (std::size_t j = 0; j < o.size(); ++j)
+        if (j != i) f.push_back(fixed_neighbour(pub[j], o[j].T, o[j].base));
+    return project(o[i].hat, o[i].P, o[i].T, o[i].base, f, sig).theta;
+}
+// The largest Mahalanobis length over the objects (each in its own conditional metric: the yaw is not a coordinate).
+static double max_mahal5(const std::vector<Th>& a, const std::vector<Th>& b, const std::vector<Obj>& o)
+{
+    double m = 0.0;
+    for (std::size_t i = 0; i < o.size(); ++i)
+    {
+        const Eigen::Matrix<double, 5, 1> d = (a[i] - b[i]).head<5>();
+        m = std::max(m, std::sqrt(d.dot(Eigen::Matrix<double, 5, 5>(o[i].P.inverse().topLeftCorner<5, 5>()) * d)));
+    }
+    return m;
+}
+// The joint MAP: the better of LM from the data-only means and from `x0` (the agents' fixed point).
+static std::vector<Th> joint_map(const std::vector<Obj>& o, const std::vector<Th>& x0, double sig, double* F = nullptr)
+{
+    std::vector<Th> a, b = x0;
+    for (const auto& ob : o) a.push_back(ob.hat);
+    const double fa = joint_lm(a, o, sig), fb = joint_lm(b, o, sig);
+    if (F) *F = std::min(fa, fb);
+    return fa < fb ? a : b;
+}
+#endif
 
 // ── NI1 task 3 → v2: the projection on the persistent belief (spec tests 1–5, persistent path) ──────────────────────────────────
 // Each class's belief is built EXACTLY as the agent builds it: its own config through rc::load_countable_config (the class folder
@@ -490,11 +593,11 @@ static void belief_cases(const std::string& dir)
             // (b) the data-only states converged
             const double gn_tol = table_p.gn_tol_sigma;
             const double mt = mahal(o.t_hat - o.t_hat_prev, o.Pt), mc = mahal(o.c_hat - o.c_hat_prev, o.Pc);
-            // (c) the covariance share at the data-only states. A yaw ON its convex kink (aligned with the other's published yaw, mod π/2)
-            //     is a pinned coordinate: its prior is then the CONDITIONAL Gaussian of the other five given that yaw (mean shifted by
-            //     P_{·y}/P_yy·(y − ŷ), covariance P_{−y} − P_{·y}P_{y·}/P_yy), and the share is taken from that anchor.
-            const auto on_kink = [](double y, double y_nb) { return std::abs(std::remainder(y - y_nb, 0.5 * std::numbers::pi)) <= detail::kLmTol; };
-            const bool t_pinned = on_kink(o.t_pub(5), o.c_pub(5)), c_pinned = on_kink(o.c_pub(5), o.t_pub(5));
+            // (c) the covariance share at the data-only states. R14: every yaw is held at its data-only value, a pinned coordinate: the
+            //     prior is the CONDITIONAL Gaussian of the other five given the yaw (covariance P_{−y} − P_{·y}P_{y·}/P_yy) about the
+            //     data-only mean itself (the yaw sits at ŷ, so the anchor does not shift), and the share is taken from there.
+            CHECK(o.t_pub(5) == o.t_hat(5) and o.c_pub(5) == o.c_hat(5));
+            const bool t_pinned = true, c_pinned = true;
             const int kt = t_pinned ? 5 : 6, kc = c_pinned ? 5 : 6;
             const auto cond = [](const M6& P, bool pinned)
             {
@@ -696,9 +799,9 @@ int main(int argc, char** argv)
         CHECK(r.theta(5) == own(5));
     }
     // projection_global (brute force): the reviewer's scene (own = the table, its manifest solid; a fixed chair 0.3 rad off-axis swept
-    // across the top, cy 0 … 0.40). E must not exceed the minimum of an independent brute force: 400 LM descents from random starts
-    // (Gaussian about θ̂ with 3·P^{½}, yaw uniform over the derived bracket |yaw − ŷaw| ≤ √(2F_o(θ̂)P_yy)) and a 2-D grid on (cx, cy)
-    // with the other DOF at θ̂ — tolerance the solver's resolution only.
+    // across the top, cy 0 … 0.40). E must not exceed the minimum of an independent brute force over the SAME problem (R14: the yaw
+    // held at ŷaw): 400 LM descents from random starts (Gaussian about θ̂ with 3·P^{½}, the yaw at ŷaw) and a 2-D grid on (cx, cy) with
+    // the other DOF at θ̂ — tolerance the solver's resolution only. And the published yaw IS ŷaw, bit for bit.
 #ifndef NI_RED_OLD
     rc::ai::beam::ForeignBox cfb, tfb;
     cfb.solid = load_neighbour_solid(dir + "/chair.concept.toml");
@@ -721,16 +824,15 @@ int main(int argc, char** argv)
             ++n_pen;
             std::vector<FixedNeighbour> fx{fixed_neighbour(nb[0].th, chairT, floor0)};
             const detail::Projector pr(to, P0.inverse(), tableT, floor0, fx, sig);
-            const double F0 = pr.F(to), By = std::sqrt(2.0 * F0 * P0(5, 5));
-            std::uniform_real_distribution<double> Uy(-By, By);
+            const double F0 = pr.F(to);
             double brute = F0;
             for (int s = 0; s < 400; ++s)
             {
                 Th z;
                 for (int k = 0; k < 6; ++k) z(k) = N01(rng);
                 Th st = to + 3.0 * Th(M6(L.matrixL()) * z);
-                st(5) = to(5) + Uy(rng);
-                brute = std::min(brute, pr.lm(st, true).second);
+                st(5) = to(5);
+                brute = std::min(brute, pr.lm(st, false).second);
             }
             for (int a = -60; a <= 60; ++a)
                 for (int b = -60; b <= 60; ++b)
@@ -740,6 +842,7 @@ int main(int argc, char** argv)
                 }
             worst = std::max(worst, r.E - brute);
             CHECK(r.E <= brute + detail::kLmTol * std::max(1.0, brute));
+            CHECK(r.theta(5) == to(5));
         }
         std::printf("  projection_global: %d penetrating sweeps, max(E − brute force) %.3g\n", n_pen, worst);
         CHECK(n_pen > 0);
@@ -807,16 +910,14 @@ int main(int argc, char** argv)
             std::mt19937 rng(777);
             std::normal_distribution<double> N01;
             const Eigen::LLT<M6> L(P0);
-            const double By = std::sqrt(2.0 * pr.F(to) * P0(5, 5));
-            std::uniform_real_distribution<double> Uy(-By, By);
             double brute = pr.F(to);
             for (int s2 = 0; s2 < 400; ++s2)
             {
                 Th z;
                 for (int k = 0; k < 6; ++k) z(k) = N01(rng);
                 Th st = to + 3.0 * Th(M6(L.matrixL()) * z);
-                st(5) = to(5) + Uy(rng);
-                brute = std::min(brute, pr.lm(st, true).second);
+                st(5) = to(5);   // R14: the yaw held at ŷaw
+                brute = std::min(brute, pr.lm(st, false).second);
             }
             std::printf("  projection_continuity brute force at cy %.5f: E %.10g, brute %.10g\n", fine.at, r.E, brute);
             CHECK(r.E <= brute + detail::kLmTol * std::max(1.0, brute));
@@ -951,6 +1052,329 @@ int main(int argc, char** argv)
                     c.theta(0) - centred(0), c.theta(1) - centred(1));
         CHECK(c.p_pub < c.p_hat and c.p_pub <= cb * (1.0 + 1e-9));
     }
+
+    // ── NI1 v3 (rulings R14–R15 + the controller's ruling): yaw out, cascade escapes, reach, memo, atomic solid write ──
+    std::printf("── NI1 v3 ──\n");
+#ifndef NI_RED_OLD
+    {
+        rc::ai::beam::ForeignBox nfb;
+        nfb.solid = load_neighbour_solid(dir + "/nightstand.concept.toml");
+        CHECK(nfb.solid.known);
+        const parts::Table nsT = table_of(nfb);
+        const auto Pd = [](double sxy, double sH, double swh, double syaw)
+        {
+            M6 P = M6::Zero();
+            P.diagonal() << sxy * sxy, sxy * sxy, sH * sH, swh * swh, swh * swh, syaw * syaw;
+            return P;
+        };
+        const double s01 = 0.01;   // σ_s = Model.ModelSigmaM, every countable class
+        // The agents' iteration has REACHED A FIXED POINT when one more round moves no object by more than its block solver's resolution
+        // (solver_tol_M: the LM stop length plus the central-difference rounding, per pair). A limit cycle never does.
+        const auto resolution = [&](const std::vector<Obj>& o, const std::vector<Th>& x)
+        {
+            double r = 0.0;
+            std::vector<double> p;
+            joint_pairs(x, o, p);
+            double pm = 0.0;
+            for (const double v : p) pm = std::max(pm, v);
+            for (const auto& ob : o) r = std::max(r, solver_tol_M(ob.P, std::max(pm, 0.05), s01, int(p.size())));
+            return r;
+        };
+        // The agents' schedules on fixed data-only beliefs: JACOBI (every agent solves against the others' poses of the previous round)
+        // or GAUSS–SEIDEL in a given order. The iteration has REACHED A FIXED POINT when one more round moves no object by more than
+        // its block solver's resolution (above); a limit cycle never does. Its distance to the fixed point is then bounded a posteriori
+        // by the contraction, ρ/(1 − ρ)·|last step| (ρ the per-round ratio of the steps over the last rounds above resolution, the
+        // largest of them), plus that resolution; the joint LM's own resolution is kLmTol.
+        struct Run { std::vector<Th> x; int rounds = 0; bool converged = false; double tol = 0.0; };
+        const auto iterate = [&](const std::vector<Obj>& o, const std::vector<std::size_t>& gs_order)
+        {
+            Run r;
+            for (const auto& ob : o) r.x.push_back(ob.hat);
+            std::vector<double> steps;
+            for (; r.rounds < 5000 and not r.converged; ++r.rounds)
+            {
+                const auto prev = r.x;
+                if (gs_order.empty())
+                    for (std::size_t i = 0; i < o.size(); ++i) r.x[i] = block_solve(i, prev, o, s01);
+                else
+                    for (const std::size_t i : gs_order) r.x[i] = block_solve(i, r.x, o, s01);
+                steps.push_back(max_mahal5(r.x, prev, o));
+                r.converged = steps.back() <= resolution(o, r.x);
+            }
+            double rho = 0.0;
+            for (std::size_t k = steps.size() >= 6 ? steps.size() - 6 : 1; k < steps.size(); ++k)
+                if (steps[k - 1] > resolution(o, r.x)) rho = std::max(rho, steps[k] / steps[k - 1]);
+            r.tol = (rho < 1.0 ? rho / (1.0 - rho) * steps.back() : std::numeric_limits<double>::infinity()) + resolution(o, r.x) + detail::kLmTol;
+            return r;
+        };
+        const auto yaws_are_data = [](const std::vector<Obj>& o, const std::vector<Th>& x)
+        {
+            bool ok = true;
+            for (std::size_t i = 0; i < o.size(); ++i) ok = ok and x[i](5) == o[i].hat(5);
+            return ok;
+        };
+        // (a) SIMULTANEOUS (Jacobi) updates with different data yaws: the reviewers' p_jac2 (a chair over a table, its yaw 0.02/0.05/0.1
+        //     off the table's) and p_jac3 (+ a nightstand) scenes. v2's relative-yaw kink made a period-2 limit cycle here. Asserted: a
+        //     fixed point within the round cap, the published yaws the data-only ones bit for bit, and the fixed point IS the joint MAP
+        //     of the translation/size problem (the independent joint LM over all 5n DOF, from the data-only means and from the fixed
+        //     point): F's KKT rows are the blocks' stationarity, so a fixed point of the agents is a stationary point of F.
+        const auto check_jacobi = [&](const std::vector<Obj>& o, const char* name)
+        {
+            const Run r = iterate(o, {});
+            double Fj = 0.0;
+            const auto J = joint_map(o, r.x, s01, &Fj);
+            const double err = max_mahal5(r.x, J, o);
+            std::printf("  (a) Jacobi %s: %d rounds, converged %d; F %.8f joint MAP %.8f; |x − x_MAP| %.3g σ ≤ %.3g; yaws = data %d\n", name,
+                        r.rounds, int(r.converged), joint_F(r.x, o, s01), Fj, err, r.tol, int(yaws_are_data(o, r.x)));
+            CHECK(r.converged);
+            CHECK(yaws_are_data(o, r.x));
+            CHECK(err <= r.tol);
+        };
+        for (const double dy : {0.02, 0.05, 0.1})
+            check_jacobi({{theta(0, 0.15, 0.8, 0.483, 0.483, dy), Pd(0.03, 0.015, 0.03, 0.1), chairT},
+                          {theta(0, 0, 0.75, 1.2, 0.8, 0), Pd(0.03, 0.015, 0.03, 0.1), tableT}},
+                         dy == 0.02 ? "chair/table dy .02" : dy == 0.05 ? "chair/table dy .05" : "chair/table dy .10");
+        check_jacobi({{theta(0, 0.45, 0.8, 0.483, 0.483, 0.1), Pd(0.04, 0.015, 0.03, 0.1), chairT},
+                      {theta(0, 0, 0.75, 1.2, 0.8, 0), Pd(0.04, 0.015, 0.03, 0.1), tableT},
+                      {theta(0.1, 0.75, 0.55, 0.45, 0.45, 0.0), Pd(0.04, 0.015, 0.03, 0.1), nsT}},
+                     "chair/table/nightstand");
+        // (b) ORDER INDEPENDENCE (p_kink2): Gauss–Seidel chair-first and table-first reach the same point, the joint MAP (v2: the two
+        //     orders stalled on different relative-yaw kinks, 0.5 σ_yaw apart). Each run within its own bound of the MAP, so the two
+        //     within the sum of the bounds.
+        for (const double dy : {0.02, 0.05, 0.1})
+            for (const double cy : {0.15, 0.2})
+            {
+                const std::vector<Obj> o{{theta(0, cy, 0.8, 0.483, 0.483, dy), Pd(0.03, 0.015, 0.03, 0.1), chairT},
+                                         {theta(0, 0, 0.75, 1.2, 0.8, 0), Pd(0.03, 0.015, 0.03, 0.1), tableT}};
+                const Run cf = iterate(o, {0, 1}), tf = iterate(o, {1, 0});
+                const auto J = joint_map(o, cf.x, s01);
+                const double d = max_mahal5(cf.x, tf.x, o), ec = max_mahal5(cf.x, J, o), et = max_mahal5(tf.x, J, o);
+                std::printf("  (b) dy %.2f cy %.2f: chair-first vs table-first %.3g σ ≤ %.3g; to the joint MAP %.3g ≤ %.3g, %.3g ≤ %.3g; chair cy "
+                            "%.6f / %.6f, table cy %.6f / %.6f\n", dy, cy, d, cf.tol + tf.tol, ec, cf.tol, et, tf.tol, cf.x[0](1), tf.x[0](1),
+                            cf.x[1](1), tf.x[1](1));
+                CHECK(cf.converged and tf.converged);
+                CHECK(yaws_are_data(o, cf.x) and yaws_are_data(o, tf.x));
+                CHECK(ec <= cf.tol and et <= tf.tol and d <= cf.tol + tf.tol);
+            }
+        // (c) an ASYNCHRONOUS schedule (p_async): two agents with different periods and ±10 ms jitter; each reads the graph at its cycle
+        //     start and publishes 0.8 period later. v2 flipped the table's published yaw 30–66 times in 10 s. The run lasts long enough
+        //     for the synchronous iteration to have converged: the same scene's Jacobi rounds, each mapped to two periods of the SLOWER
+        //     agent (an agent's input is at most one of its neighbour's periods old, plus its own), then a 10 s window. Asserted over
+        //     that window: the published poses do not move (every sample within the block resolution of the last), the yaws are the data's
+        //     bit for bit, and the pose is the joint MAP (within the same scene's Jacobi bound, plus the resolution: an asynchronous
+        //     iteration of the same contraction has the same fixed point).
+        {
+            const std::vector<Obj> o{{theta(0, 0.15, 0.8, 0.483, 0.483, 0.05), Pd(0.03, 0.015, 0.03, 0.1), chairT},
+                                     {theta(0, 0, 0.75, 1.2, 0.8, 0), Pd(0.03, 0.015, 0.03, 0.1), tableT}};
+            const Run ref = iterate(o, {});
+            const auto J = joint_map(o, ref.x, s01);
+            for (const auto [T0, T1] : {std::pair{100.0, 130.0}, std::pair{100.0, 333.0}})
+            {
+                std::mt19937 rng(3);
+                std::uniform_real_distribution<double> jit(-10.0, 10.0);
+                std::vector<Th> g{o[0].hat, o[1].hat};
+                double next[2] = {0.0, 37.0};
+                const double per[2] = {T0, T1};
+                struct Ev { double at; std::size_t i; Th v; };
+                std::vector<Ev> pend;
+                std::vector<std::vector<Th>> tail;
+                const double settle = 2.0 * double(ref.rounds) * std::max(T0, T1), end = settle + 10000.0;
+                for (double now = 0.0; now < end; now += 1.0)
+                {
+                    for (auto it = pend.begin(); it != pend.end();)
+                        if (it->at <= now) { g[it->i] = it->v; it = pend.erase(it); } else ++it;
+                    for (std::size_t i = 0; i < 2; ++i)
+                        if (now >= next[i]) { pend.push_back({now + 0.8 * per[i], i, block_solve(i, g, o, s01)}); next[i] += per[i] + jit(rng); }
+                    if (now > settle and std::fmod(now, 50.0) == 0.0) tail.push_back(g);
+                }
+                double spread = 0.0;
+                bool yaw_ok = true;
+                for (const auto& x : tail) { spread = std::max(spread, max_mahal5(x, tail.back(), o)); yaw_ok = yaw_ok and yaws_are_data(o, x); }
+                const double err = max_mahal5(tail.back(), J, o), res = resolution(o, tail.back());
+                std::printf("  (c) async %.0f/%.0f ms ±10, %.0f s: last 10 s spread %.3g σ (resolution %.3g), yaws = data %d; |x − x_MAP| %.3g σ ≤ %.3g\n", T0, T1, end / 1000.0,
+                            spread, res, int(yaw_ok), err, ref.tol + res);
+                CHECK(spread <= res);
+                CHECK(yaw_ok);
+                CHECK(err <= ref.tol + res);
+            }
+        }
+        // (e) CASCADE ESCAPE (review A-I1): an escape out of the neighbour penetrated at θ̂ lands in another that θ̂ does not touch; the
+        //     escapes of THAT pair must be tried from the best point. The reviewers' p_global2 scenes (own 0.5 × 0.5 × 1 box, 3 fixed
+        //     boxes), iteration 131 (their miss with the yaw free) and 112 (the one that misses with the yaw held, R14, and no cascade:
+        //     E 2.499 against 2.073). Brute force on the SAME problem (yaw at ŷaw): 300 LM descents from Gaussian starts (2.5·P^{½})
+        //     and LM from a 41 × 41 translation grid (5 cm). Asserted: E ≤ brute + the LM resolution, the yaw is ŷaw bit for bit.
+        {
+            const parts::Table B{};
+            struct Scene { int it; double yaw, sxy, syaw; std::array<std::array<double, 5>, 3> nb; };
+            const Scene scenes[] = {
+                {131, 0.079843805834809503, 0.056742517482291324, 0.55959436719998656,
+                 {{{-0.23911208492993288, -0.4403156491878058, 0.65104188470176938, 0.55424013350200707, -0.4366333964244361},
+                   {-0.1451996946913531, 0.44747193333232532, 0.65074229546372053, 0.43293310602436014, -0.5905330309032879},
+                   {0.39745097613822983, -0.41741272203854957, 0.44239313763621341, 0.31912843415082848, 0.93315772715714529}}}},
+                {112, 0.12346765470485815, 0.20436197303683173, 0.41180374778065948,
+                 {{{0.53447939020108004, 0.13474514592317452, 0.69315816732941582, 0.4728645021064582, 0.2410880045481506},
+                   {-0.33987943778005558, 0.4865279989459167, 0.58590758517261599, 0.40723871741850054, -0.094407788736998788},
+                   {-0.59303622647646714, -0.088997671459894762, 0.48482949341146203, 0.59343865020394038, 0.66268275882541761}}}}};
+            for (const auto& sc : scenes)
+            {
+                const Th own = theta(0, 0, 1, 0.5, 0.5, sc.yaw);
+                const M6 P = Pd(sc.sxy, 0.01, 0.01, sc.syaw);
+                std::vector<FixedNeighbour> f;
+                for (const auto& n : sc.nb) f.push_back(fixed_neighbour(theta(n[0], n[1], 1, n[2], n[3], n[4]), B, floor0));
+                const Projection r = project(own, P, B, floor0, f, s01);
+                const detail::Projector pr(own, P.inverse(), B, floor0, f, s01);
+                std::mt19937 rng(std::uint32_t(sc.it));
+                std::normal_distribution<double> N01;
+                const M6 L = Eigen::LLT<M6>(P).matrixL();
+                double brute = pr.F(own);
+                for (int s = 0; s < 300; ++s)
+                {
+                    Th z;
+                    for (int k = 0; k < 6; ++k) z(k) = N01(rng) * 2.5;
+                    Th st = own + L * z;
+                    st(5) = own(5);
+                    brute = std::min(brute, pr.lm(st, false).second);
+                }
+                for (int a = -20; a <= 20; ++a)
+                    for (int b = -20; b <= 20; ++b)
+                    {
+                        Th st = own; st(0) += 0.05 * a; st(1) += 0.05 * b;
+                        brute = std::min(brute, pr.lm(st, false).second);
+                    }
+#ifdef NI_RED_V2
+                const int rounds = 1;
+#else
+                const int rounds = r.rounds;
+#endif
+                std::printf("  (e) cascade, p_global2 it %d: %d pairs at θ̂, E %.6f brute %.6f (gap %.3g), %d escape rounds, %d LM runs, yaw = ŷaw %d\n", sc.it,
+                            r.pen_pairs, r.E, brute, r.E - brute, rounds, r.starts, int(r.theta(5) == own(5)));
+                CHECK(r.pen_pairs > 0);
+                CHECK(r.E <= brute + detail::kLmTol * std::max(1.0, brute));
+                CHECK(r.theta(5) == own(5));
+            }
+        }
+        // (f) COST and the MEMO (p_cpu): a chair (0.483 × 0.483, yaw 0.3, σ_xy 5 cm, σ_yaw 0.2) against a table and a bed (+ a nightstand),
+        //     four penetrating pairs. The time per solve is reported (no bound: it is a measurement, not a property). Asserted: the
+        //     memo returns the stored answer, bit for bit and without a solve, on inputs that recur bit for bit, and solves again when
+        //     one input moves by one ulp (exact, no threshold); a neighbour out of reach (10 m away) is left out of the solve and the
+        //     answer is the one without it, bit for bit.
+        {
+            rc::ai::beam::ForeignBox bfb;
+            bfb.solid = load_neighbour_solid(dir + "/bed.concept.toml");
+            CHECK(bfb.solid.known);
+            const parts::Table bedT = table_of(bfb);
+            const Th own = theta(0.0, 0.45, 0.8, 0.483, 0.483, 0.3);
+            const M6 P = Pd(0.05, 0.015, 0.03, 0.2);
+            for (const int nn : {2, 3})
+            {
+                std::vector<FixedNeighbour> f{fixed_neighbour(theta(0, 0, 0.75, 1.2, 0.8, 0), tableT, floor0),
+                                              fixed_neighbour(theta(0.0, 1.6, 0.6, 1.6, 2.0, 0.05), bedT, floor0)};
+                if (nn == 3) f.push_back(fixed_neighbour(theta(0.55, 0.5, 0.55, 0.45, 0.45, 0.7), nsT, floor0));
+                Projection r;
+                const auto t0 = std::chrono::steady_clock::now();
+                constexpr int kReps = 5;
+                for (int i = 0; i < kReps; ++i) r = project(own, P, chairT, floor0, f, s01);
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / kReps;
+#ifdef NI_RED_V2
+                std::printf("  (f) %d neighbours: %d pairs at θ̂, %d LM runs, %.2f ms per solve; NO MEMO in v2\n", nn, r.pen_pairs, r.starts, ms);
+                CHECK(not "a05c8473 has no projection memo");
+#else
+                ProjectionMemo memo;
+                const Projection m1 = project(own, P, chairT, floor0, f, s01, memo);
+                const auto t1 = std::chrono::steady_clock::now();
+                const Projection m2 = project(own, P, chairT, floor0, f, s01, memo);
+                const double ms_hit = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+                Th own2 = own;
+                own2(0) = std::nextafter(own2(0), 1.0);
+                const Projection m3 = project(own2, P, chairT, floor0, f, s01, memo);
+                auto f_far = f;
+                f_far.push_back(fixed_neighbour(theta(10.0, 0.0, 0.75, 1.2, 0.8, 0), tableT, floor0));
+                const Projection rf = project(own, P, chairT, floor0, f_far, s01);
+                std::printf("  (f) %d neighbours: %d pairs at θ̂, %d in reach, %d LM runs in %d rounds, %.2f ms per solve; memo: miss %d, hit %d (%.4f ms, "
+                            "identical %d), 1-ulp change re-solved %d; far neighbour: in reach %d of %d, identical %d\n", nn, r.pen_pairs, r.reach_nbs,
+                            r.starts, r.rounds, ms, int(not m1.memo_hit), int(m2.memo_hit), ms_hit, int(m2.theta == m1.theta and m2.E == m1.E),
+                            int(not m3.memo_hit), rf.reach_nbs, int(f_far.size()), int(rf.theta == r.theta and rf.E == r.E));
+                CHECK(r.pen_pairs > 0);
+                CHECK(not m1.memo_hit and m1.theta == r.theta);
+                CHECK(m2.memo_hit and m2.theta == m1.theta and m2.E == m1.E);
+                CHECK(not m3.memo_hit);
+                CHECK(rf.reach_nbs == r.reach_nbs and rf.theta == r.theta and rf.E == r.E);
+#endif
+            }
+        }
+        // (d) the ATOMIC SOLID WRITE (R15; reviews A-C2, B-I2, C-I1/I2). Two agents, chair and table (p_deadband2: the chair's data
+        //     2 cm into the table's near edge region, σ 3 cm), each cycle projecting against the OTHER's solid AS WRITTEN on the graph
+        //     (the RT translation + yaw and width/depth/height, what refresh_neighbours reads) and writing its own through the agent's
+        //     gate (countable_solid_write.h: rc::solid_changed / rc::written_solid_of, called by step_write_model). Asserted:
+        //   (d1) the written solid is never MIXED: at every cycle it is, field for field, ONE published state of that agent (v2: the RT
+        //        centre from a 5 cm corner band, the extents from a 3 mm gate — a stale centre with fresh extents);
+        //   (d2) a sub-5 cm projected share REACHES the written pose: at the end every written field is within the gate's own
+        //        resolution (kSolidPosEps, kSolidYawEps) of the current published state — and the scene's premise, the chair's
+        //        share between that resolution and the old 5 cm band, is checked.
+        {
+            struct Graph { float cx, cy, w, h, H, yaw; };   // what a neighbour reads
+            const auto as_theta = [](const Graph& g) { return theta(g.cx, g.cy, g.H, g.w, g.h, g.yaw); };
+            const auto as_graph = [](const Th& t) { return Graph{float(t(0)), float(t(1)), float(t(3)), float(t(4)), float(t(2)), float(t(5))}; };
+            const auto same = [](const Graph& a, const Graph& b) { return a.cx == b.cx and a.cy == b.cy and a.w == b.w and a.h == b.h and a.H == b.H and a.yaw == b.yaw; };
+            for (const double cy : {0.15, 0.175})
+            {
+                const std::vector<Obj> o{{theta(0, cy, 0.8, 0.483, 0.483, 0.0), Pd(0.03, 0.015, 0.03, 0.05), chairT},
+                                         {theta(0, 0, 0.75, 1.2, 0.8, 0), Pd(0.03, 0.015, 0.03, 0.05), tableT}};
+#ifdef NI_RED_V2
+                // a05c8473's two gates (countable_scene_graph.cpp): dims/mesh on 3 mm / 5 mrad; RT on the 5 cm corner band
+                struct Gate { float pcx = std::numeric_limits<float>::max(), pcy = pcx, pw = pcx, ph = pcx, pH = pcx, pyaw = pcx;
+                              float wcx = pcx, wcy = pcx, wyaw = pcx; };
+                std::vector<Gate> gate(2);
+                const auto write = [&](Gate& G, Graph& out, const Graph& s)
+                {
+                    const bool geom = std::abs(s.cx - G.pcx) > 0.003f or std::abs(s.cy - G.pcy) > 0.003f or std::abs(s.w - G.pw) > 0.003f or
+                                      std::abs(s.h - G.ph) > 0.003f or std::abs(s.H - G.pH) > 0.003f or
+                                      std::abs(float(std::remainder(s.yaw - G.pyaw, 2.0 * std::numbers::pi))) > 0.005f;
+                    if (geom) { G.pcx = s.cx; G.pcy = s.cy; G.pw = s.w; G.ph = s.h; G.pH = s.H; G.pyaw = s.yaw; out.w = s.w; out.h = s.h; out.H = s.H; }
+                    const float dyaw = std::remainder(s.yaw - G.wyaw, 2.0f * std::numbers::pi_v<float>);
+                    const bool rt = not std::isfinite(s.cx - G.wcx) or
+                                    std::hypot(s.cx - G.wcx, s.cy - G.wcy) + 0.5f * std::hypot(s.w, s.h) * std::abs(dyaw) >= 0.05f;
+                    if (rt) { G.wcx = s.cx; G.wcy = s.cy; G.wyaw = s.yaw; out.cx = s.cx; out.cy = s.cy; out.yaw = s.yaw; }
+                };
+                const float pos_eps = 0.003f, yaw_eps = 0.005f;
+#else
+                std::vector<rc::WrittenSolid> gate(2);
+                const auto write = [&](rc::WrittenSolid& G, Graph& out, const Graph& s)
+                {
+                    const rc::CountableState cs{s.cx, s.cy, s.w, s.h, s.H, 0.0f, s.yaw, 0.0f};
+                    if (rc::solid_changed(cs, 0.0f, false, G)) { G = rc::written_solid_of(cs, 0.0f); out = s; }
+                };
+                const float pos_eps = rc::kSolidPosEps, yaw_eps = rc::kSolidYawEps;
+#endif
+                std::vector<Graph> graph{as_graph(o[0].hat), as_graph(o[1].hat)}, pub = graph;
+                std::vector<std::vector<Graph>> history(2);
+                bool mixed = false;
+                for (std::size_t i = 0; i < 2; ++i) { write(gate[i], graph[i], pub[i]); history[i].push_back(pub[i]); }
+                for (int k = 0; k < 300; ++k)
+                    for (std::size_t i = 0; i < 2; ++i)
+                    {
+                        pub[i] = as_graph(block_solve(i, {as_theta(graph[0]), as_theta(graph[1])}, o, s01));
+                        history[i].push_back(pub[i]);
+                        write(gate[i], graph[i], pub[i]);
+                        mixed = mixed or std::ranges::none_of(history[i], [&](const Graph& h) { return same(h, graph[i]); });
+                    }
+                const auto reached = [&](const Graph& g, const Graph& p)
+                {
+                    return std::abs(g.cx - p.cx) <= pos_eps and std::abs(g.cy - p.cy) <= pos_eps and std::abs(g.w - p.w) <= pos_eps and
+                           std::abs(g.h - p.h) <= pos_eps and std::abs(g.H - p.H) <= pos_eps and
+                           std::abs(float(std::remainder(g.yaw - p.yaw, 2.0 * std::numbers::pi))) <= yaw_eps;
+                };
+                const double share = std::abs(double(pub[0].cy) - cy);
+                std::printf("  (d) chair cy %.3f: published share %.4f m; written chair cy %.4f (published %.4f), table cy %.4f (published %.4f); "
+                            "reached chair %d table %d, mixed %d\n", cy, share, graph[0].cy, pub[0].cy, graph[1].cy, pub[1].cy,
+                            int(reached(graph[0], pub[0])), int(reached(graph[1], pub[1])), int(mixed));
+                CHECK(share > double(pos_eps) and share < 0.05);   // the premise: a sub-5 cm share the old band never wrote
+                CHECK(not mixed);                                  // (d1)
+                CHECK(reached(graph[0], pub[0]) and reached(graph[1], pub[1]));   // (d2)
+            }
+        }
+    }
+#endif
 
     // ── NI1 task 2: the neighbour's solid reaches the frame ──
     {

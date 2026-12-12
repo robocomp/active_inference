@@ -1178,8 +1178,10 @@ public:
     // onto "no penetration" against the neighbours' solids at their published poses, held fixed (countable_interpenetration.h:
     // rc::interp::project, with the model argument). const: it never touches the belief, so nothing of it enters the recursion, P or
     // the move statistic. NonInterpenetration off, no neighbour pair, or no pair penetrating ⇒ the mean, bit for bit.
+    // NI1 v3: the yaw is not projected (R14); `memo` (optional) returns the stored answer when the inputs recur bit for bit.
     rc::interp::Projection project_published(std::span<const rc::ai::beam::ForeignBox> neighbours,
-                                             std::span<const std::uint64_t> support_ids) const;
+                                             std::span<const std::uint64_t> support_ids,
+                                             rc::interp::ProjectionMemo* memo = nullptr) const;
 
     // ── Generative-model hooks (called by the engine; also used as the SDF API) ─
     // sdf_box: the whole fitted box (the envelope, every class); sdf_headboard: the panel; sdf_compound: the MODEL's solid
