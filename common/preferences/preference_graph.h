@@ -27,9 +27,11 @@ inline std::optional<PlacePreference> read_preference_node(DSR::DSRGraph& G, con
     const auto k = parse_kind(kind.value());
     const auto l = parse_level(level.value());
     const auto s = parse_scope(scope.value());
-    if (not k or not l or not s or target.value().empty()) return std::nullopt;
+    if (not k or not l or not s or (target.value().empty() and not (*k == Kind::clearance or *k == Kind::slow_near))) return std::nullopt;
     PlacePreference p{.kind = *k, .target = target.value(), .level = *l, .scope = *s};
     if (const auto w = G.get_attrib_by_name<pref_words_att>(n)) p.words = w.value();
+    if (const auto v = G.get_attrib_by_name<pref_value_att>(n)) p.value = v.value();
+    if (const auto r = G.get_attrib_by_name<pref_radius_att>(n)) p.radius = r.value();
     if (const auto t = G.get_attrib_by_name<pref_said_ms_att>(n)) p.said_ms = static_cast<std::int64_t>(t.value());
     return p;
 }

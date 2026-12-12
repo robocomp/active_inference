@@ -110,6 +110,69 @@ static void test_stale_sweep()
     CHECK(rc::owned::remove_instance_nodes(*f.G, ltom::kPrefSpec) == 2);
     CHECK(f.count() == 0);
 }
+static void test_publishes_pref_value()
+{
+    Fixture f;
+    PlacePreference sp{.kind = Kind::max_speed, .target = "self", .level = Level::dont, .scope = Scope::always,
+                       .words = "slower", .said_ms = 5, .value = 0.3f};
+    f.pub->sync(std::vector{sp});
+    const auto n = f.G->get_node("ltom_pref_0");
+    CHECK(n.has_value() and f.G->get_attrib_by_name<pref_value_att>(*n) == 0.3f);
+    CHECK(n.has_value() and not f.G->get_attrib_by_name<pref_radius_att>(*n).has_value());
+    const auto got = rc::pref::load_place_preferences(*f.G);
+    CHECK(got.size() == 1 and got[0].value == 0.3f and got[0].radius == 0.f);
+}
+static void test_clearance_target_follows_live_node()
+{
+    Fixture f;
+    const PlacePreference c{.kind = Kind::clearance, .target = "mem:7", .level = Level::dont, .scope = Scope::always,
+                            .words = "keep away from the table", .said_ms = 9, .value = 1.0f};
+    ltom::Repertory r(3000);
+    ltom::Sighting s; s.uid = 7; s.cls = "table"; s.name = "table_3"; s.room_key = 1;
+    r.observe(std::vector{s}, {}, {7}, 1000);
+    const auto live = [&r](std::uint64_t uid) { return r.live_name_for_memory(uid); };
+    f.pub->sync(std::vector{c}, live);
+    auto n = f.G->get_node("ltom_pref_0");
+    CHECK(n.has_value() and f.G->get_attrib_by_name<pref_target_att>(*n) == std::string("table_3"));
+    f.pub->sync(std::vector{c}, [](std::uint64_t) { return std::string{}; });   // no mapping: the node stays, target ""
+    CHECK(f.count() == 1);
+    n = f.G->get_node("ltom_pref_0");
+    CHECK(n.has_value() and f.G->get_attrib_by_name<pref_target_att>(*n) == std::string(""));
+    CHECK(n.has_value() and f.G->get_attrib_by_name<pref_value_att>(*n) == 1.0f);
+}
+static void test_slow_near_follows_the_chair()
+{
+    Fixture f;
+    const PlacePreference c{.kind = Kind::slow_near, .target = "mem:41", .level = Level::dont, .scope = Scope::always,
+                            .words = "slow near the chair", .said_ms = 11, .value = 0.3f, .radius = 1.f};
+    ltom::Repertory r(3000);
+    ltom::Sighting s; s.uid = 41; s.cls = "chair"; s.name = "chair_3"; s.room_key = 1;
+    r.observe(std::vector{s}, {}, {41}, 1000);
+    const auto live = [&r](std::uint64_t uid) { return r.live_name_for_memory(uid); };
+    f.pub->sync(std::vector{c}, live);
+    auto n = f.G->get_node("ltom_pref_0");
+    CHECK(n.has_value() and f.G->get_attrib_by_name<pref_target_att>(*n) == std::string("chair_3"));
+    // restart: the memory is gone from the graph, a new live uid (chair_9) continues it
+    ltom::Sighting s2; s2.uid = 90; s2.cls = "chair"; s2.name = "chair_9"; s2.room_key = 1;
+    r.observe(std::vector{s2}, {}, {90}, 9000);
+    r.record_link(41, 90, 9000);
+    f.pub->sync(std::vector{c}, live);
+    CHECK(f.count() == 1);
+    n = f.G->get_node("ltom_pref_0");
+    CHECK(n.has_value() and f.G->get_attrib_by_name<pref_target_att>(*n) == std::string("chair_9"));
+    CHECK(n.has_value() and f.G->get_attrib_by_name<pref_value_att>(*n) == 0.3f
+          and f.G->get_attrib_by_name<pref_radius_att>(*n) == 1.f);
+}
+static void test_forget_restores_speed()
+{
+    Fixture f;
+    PlacePreference sp{.kind = Kind::max_speed, .target = "self", .level = Level::dont, .scope = Scope::always,
+                       .words = "slower", .said_ms = 5, .value = 0.3f};
+    f.pub->sync(std::vector{sp});
+    CHECK(f.count() == 1);
+    f.pub->sync({});
+    CHECK(f.count() == 0 and not f.G->get_node("ltom_pref_0").has_value());
+}
 
 int main()
 {
@@ -119,6 +182,10 @@ int main()
     test_session_pref_removed_when_chat_gone();
     test_pref_matches_live_room_by_room_id();
     test_stale_sweep();
+    test_publishes_pref_value();
+    test_clearance_target_follows_live_node();
+    test_slow_near_follows_the_chair();
+    test_forget_restores_speed();
     if (failures == 0) std::println("test_pref_publisher: all passed");
     return failures == 0 ? 0 : 1;
 }

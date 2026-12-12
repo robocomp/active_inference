@@ -138,6 +138,9 @@ public:
     // The room's outline area as last published (FM1): the density the one-vs-two comparison needs. nullopt = never seen with an outline.
     std::optional<float> room_area(std::int64_t room_key) const
     { const auto it = room_area_.find(room_key); return it == room_area_.end() ? std::nullopt : std::optional<float>{it->second}; }
+    // The live node that continues memory `mem_uid` right now: the live uid it is linked to (`continued_by`) when that is on the
+    // graph, else the memory's own uid when that is. "" = not live. The one association ltom_recall_* and the links already use.
+    std::string live_name_for_memory(std::uint64_t mem_uid) const;
     bool dirty() const { return dirty_; }
     void clear_dirty() { dirty_ = false; }
 
@@ -163,6 +166,7 @@ private:
     std::map<std::uint64_t, Entry> entries_;
     std::map<std::uint64_t, Pending> pending_;
     std::map<std::int64_t, float> room_area_;
+    std::map<std::uint64_t, std::string> live_names_;   // the resolvable live uids of the last observe() -> node name
     bool dirty_ = false;
 };
 }
