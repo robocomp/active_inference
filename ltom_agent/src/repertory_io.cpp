@@ -101,6 +101,7 @@ QJsonObject to_json(const Entry& e)
             j["to"] = kf_json(m.to);
             j["confirmed"] = m.confirmed;
             j["prob"] = static_cast<double>(m.prob);
+            if (m.seen_prob.has_value()) j["seen_prob"] = static_cast<double>(*m.seen_prob);
             if (m.question_stamp != 0) j["question_stamp"] = QString::number(m.question_stamp);
             if (m.asked) j["asked"] = true;
             mv.append(j);
@@ -357,6 +358,7 @@ bool from_json(const QJsonObject& o, Entry& e)
         m.to = kf_from(j["to"].toObject());
         m.confirmed = j["confirmed"].toBool();
         m.prob = static_cast<float>(j["prob"].toDouble());
+        if (j.contains("seen_prob")) m.seen_prob = static_cast<float>(j["seen_prob"].toDouble());   // older file: never stated
         if (j.contains("question_stamp") and not parse_uid(j["question_stamp"].toString(), m.question_stamp)) return false;
         m.asked = j["asked"].toBool();
         e.moves.push_back(m);

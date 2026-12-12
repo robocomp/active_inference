@@ -90,14 +90,35 @@ static void door_outcome_scores_once()
     CHECK(f.count() == 0);
 }
 
-// A live chair linked to the memory; confirmed or not. `live_x` is where the live object is (the memory is at the origin).
-static void link(Fixture& f, double live_x, bool confirm, std::int64_t t_ms = 2000)
+// A live chair linked to the memory by PERCEPTION (record_link, p_link = the owner's same_prob); the person's yes optional.
+// `live_x` is where the live object is (the memory is at the origin). `ended` = the live object's life is over.
+static void link(Fixture& f, double live_x, bool confirm, float p_link = 1.f, bool ended = false, std::int64_t t_ms = 2000)
 {
     ltom::Entry l; l.uid = kUid + 1; l.cls = "chair";
+    l.lives.push_back(ltom::Life{t_ms, t_ms, t_ms + 500, ended ? t_ms + 600 : -1, ended ? ltom::End::death : ltom::End::alive});
     l.keyframes.push_back(ltom::Keyframe{t_ms, 1, ltom::Pose2{live_x, 0, 0, 0.01, 0.01, 0.01}});
     f.rep.insert_loaded(std::move(l));
-    f.rep.record_link(kUid, kUid + 1, t_ms, 1.f);
+    f.rep.record_link(kUid, kUid + 1, t_ms, p_link);
     if (confirm) f.rep.confirm_link(kUid);
+}
+
+// The live object's life ends (the robot left, or the owner dropped it): the link's perceptual evidence is final.
+static void end_live(Fixture& f, std::int64_t end_ms = 2600)
+{
+    auto l = f.rep.entries().at(kUid + 1);
+    l.lives.back().end = ltom::End::death;
+    l.lives.back().end_ms = end_ms;
+    f.rep.insert_loaded(std::move(l));
+}
+
+// The remembered uid seen again under ITS OWN uid after the person spoke (a later life), at `x`, its owner stating P(exists).
+static void reopen_own(Fixture& f, double x, float exist, bool ended)
+{
+    auto e = f.rep.entries().at(kUid);
+    e.lives.push_back(ltom::Life{2000, 2000, 2500, ended ? 2600 : -1, ended ? ltom::End::death : ltom::End::alive});
+    e.exist_prob = exist;
+    if (x != 0.0) e.keyframes.push_back(ltom::Keyframe{2000, 1, ltom::Pose2{x, 0, 0, 0.01, 0.01, 0.01}});
+    f.rep.insert_loaded(std::move(e));
 }
 
 static void scored_report_releases_logit()
@@ -107,11 +128,11 @@ static void scored_report_releases_logit()
     f.say("gone|" + kMem, 5, 1000);
     ltom::apply_object_reports(f.book, f.rep);
     CHECK(near(f.rep.entries().at(kUid).report_logit, -1.386));
-    link(f, 0.0, false);                                    // tentative: perception may cut it next cycle
+    link(f, 0.0, false);                                    // perception links it; the live life is still running
     CHECK(ltom::score_object_reports(f.book, f.rep) == 0);
     ltom::apply_object_reports(f.book, f.rep);
     CHECK(near(f.rep.entries().at(kUid).report_logit, -1.386));   // still open, still folding
-    f.rep.confirm_link(kUid);                               // confirmed: it is back where it was, so gone was wrong
+    end_live(f);                                            // the link's evidence is final: it is back, so gone was wrong
     CHECK(ltom::score_object_reports(f.book, f.rep) == 1);
     CHECK(near(*f.book.human().reports[0].outcome, 0.0));   // 1 - p_link, p_link = 1
     ltom::apply_object_reports(f.book, f.rep);
@@ -119,7 +140,7 @@ static void scored_report_releases_logit()
     CHECK(near(ltom::family_reliability(f.book.human().reports, rc::reported::Family::object).b, 2.0));
 }
 
-static void unconfirmed_link_scores_nothing()
+static void unconfirmed_link_scores_nothing_while_live()
 {
     Fixture f;
     f.remember();
@@ -127,6 +148,20 @@ static void unconfirmed_link_scores_nothing()
     link(f, 3.0, false);
     CHECK(ltom::score_object_reports(f.book, f.rep) == 0);
     CHECK(not f.book.human().reports[0].outcome.has_value());
+}
+
+// C1 (final review): the person's own yes to LTOM's moved question is a claim, not perception. It must not score their report,
+// and it must not replace the link's perceptual probability (confirm_link forces prob = 1).
+static void persons_yes_does_not_score_their_report()
+{
+    Fixture f;
+    f.remember();
+    f.say("gone|" + kMem, 10, 1000);
+    link(f, 0.0, true, 0.8f);                               // perception said 0.8; the person said yes
+    CHECK(ltom::score_object_reports(f.book, f.rep) == 0);  // the live life runs: nothing final yet
+    end_live(f);
+    CHECK(ltom::score_object_reports(f.book, f.rep) == 1);
+    CHECK(near(*f.book.human().reports[0].outcome, 0.2));   // 1 - the PERCEPTUAL p_link, not 1 - 1
 }
 
 static void persons_own_no_does_not_score_their_report()
@@ -145,15 +180,80 @@ static void persons_own_no_does_not_score_their_report()
 static void moved_scores_by_displacement()
 {
     {   // near: 0.01 m against variance 0.04 total -> chi2 = 0.0025, P(moved) ~ 0.001
-        Fixture f; f.remember(); f.say("moved|" + kMem, 8, 1000); link(f, 0.01, true);
+        Fixture f; f.remember(); f.say("moved|" + kMem, 8, 1000); link(f, 0.01, false, 1.f, true);
         CHECK(ltom::score_object_reports(f.book, f.rep) == 1);
         CHECK(*f.book.human().reports[0].outcome < 0.01f);
     }
     {   // far: 2 m -> chi2 = 100, P(moved) ~ 1
-        Fixture f; f.remember(); f.say("moved|" + kMem, 9, 1000); link(f, 2.0, true);
+        Fixture f; f.remember(); f.say("moved|" + kMem, 9, 1000); link(f, 2.0, false, 1.f, true);
         CHECK(ltom::score_object_reports(f.book, f.rep) == 1);
         CHECK(*f.book.human().reports[0].outcome > 0.99f);
     }
+}
+
+// C1 (a): the remembered uid reopened under its OWN uid after the report. gone scores 1 - the owner's stated P(exists), final
+// when that life ends; moved scores P(different place) of the reopened position against the remembered one.
+static void reopened_own_uid_scores_gone_by_existence()
+{
+    Fixture f;
+    f.remember();
+    f.say("gone|" + kMem, 11, 1000);
+    reopen_own(f, 0.0, 0.8f, false);
+    CHECK(ltom::score_object_reports(f.book, f.rep) == 0);  // seen again, life still running: not final
+    reopen_own(f, 0.0, 0.8f, true);
+    CHECK(ltom::score_object_reports(f.book, f.rep) == 1);
+    CHECK(near(*f.book.human().reports[0].outcome, 0.2));   // 1 - P(exists) 0.8
+    ltom::apply_object_reports(f.book, f.rep);
+    CHECK(f.rep.entries().at(kUid).report_logit == 0.0);    // scored: it stops folding
+}
+
+static void reopened_own_uid_scores_moved_by_place()
+{
+    {   // back where remembered: no new keyframe, P(different place) = 0
+        Fixture f; f.remember(); f.say("moved|" + kMem, 12, 1000); reopen_own(f, 0.0, 0.9f, true);
+        CHECK(ltom::score_object_reports(f.book, f.rep) == 1);
+        CHECK(*f.book.human().reports[0].outcome < 0.01f);
+    }
+    {   // 2 m away: chi2 = 100, P(different place) ~ 1
+        Fixture f; f.remember(); f.say("moved|" + kMem, 13, 1000); reopen_own(f, 2.0, 0.9f, true);
+        CHECK(ltom::score_object_reports(f.book, f.rep) == 1);
+        CHECK(*f.book.human().reports[0].outcome > 0.99f);
+    }
+}
+
+// The same, through Repertory::observe (the real path): a later life of the uid, then its owner leaves.
+static void reopened_through_observe()
+{
+    Fixture f;
+    f.remember();
+    f.say("gone|" + kMem, 14, 1000);
+    ltom::Sighting s;
+    s.uid = kUid; s.cls = "chair"; s.room_key = 1; s.pose = ltom::Pose2{0, 0, 0, 0.01, 0.01, 0.01}; s.exist_prob = 0.7f;
+    const std::set<std::uint32_t> owners{ltom::owner_of(kUid)};
+    f.rep.observe(std::span<const ltom::Sighting>(&s, 1), owners, {kUid}, 2000);
+    CHECK(ltom::score_object_reports(f.book, f.rep) == 0);
+    f.rep.observe({}, {}, {}, 3000);                        // the owner is gone: owner_exit ends the life
+    CHECK(ltom::score_object_reports(f.book, f.rep) == 1);
+    CHECK(near(*f.book.human().reports[0].outcome, 0.3));
+}
+
+// Perception keeps speaking about a confirmed link: seen_prob follows the owner's same_prob, prob stays the person's 1.
+static void seen_prob_tracks_perception_after_yes()
+{
+    Fixture f;
+    f.remember();
+    ltom::Sighting s;
+    s.uid = kUid + 1; s.cls = "chair"; s.room_key = 1; s.pose = ltom::Pose2{1, 0, 0, 0.01, 0.01, 0.01};
+    s.link = ltom::LinkObs{kUid, 0.7f, 0.f};
+    const std::set<std::uint32_t> owners{ltom::owner_of(kUid)};
+    f.rep.observe(std::span<const ltom::Sighting>(&s, 1), owners, {kUid + 1}, 2000);
+    CHECK(f.rep.entries().at(kUid).continued_by == std::optional<std::uint64_t>(kUid + 1));
+    f.rep.confirm_link(kUid);
+    s.link->same_prob = 0.6f;
+    f.rep.observe(std::span<const ltom::Sighting>(&s, 1), owners, {kUid + 1}, 2100);
+    const auto& mv = f.rep.entries().at(kUid).moves.back();
+    CHECK(mv.confirmed and mv.prob == 1.f);
+    CHECK(mv.seen_prob == std::optional<float>(0.6f));
 }
 
 static void remembered_report_folds_into_recall()
@@ -188,8 +288,13 @@ int main()
     report_node_published_with_llr();
     door_outcome_scores_once();
     scored_report_releases_logit();
-    unconfirmed_link_scores_nothing();
+    unconfirmed_link_scores_nothing_while_live();
+    persons_yes_does_not_score_their_report();
     persons_own_no_does_not_score_their_report();
+    reopened_own_uid_scores_gone_by_existence();
+    reopened_own_uid_scores_moved_by_place();
+    reopened_through_observe();
+    seen_prob_tracks_perception_after_yes();
     moved_scores_by_displacement();
     remembered_report_folds_into_recall();
     stale_report_nodes_swept();

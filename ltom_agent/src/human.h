@@ -43,6 +43,8 @@ struct PrefRecord { rc::pref::PlacePreference pref; Said said; std::optional<Sai
 // the soft score (0..1) of the report once the robot has checked it; absent while open. The speaker's reliability is
 // recomputed from these records (family_reliability), never stored.
 struct ReportRecord { rc::reported::Report report; Said said; std::optional<float> outcome; std::uint64_t stamp = 0; };
+/// Open = still waiting for the robot's own check: it folds into the belief and can be scored.
+inline bool is_open(const ReportRecord& r) { return not r.outcome.has_value(); }
 struct Human
 {
     std::string id = "human_1", role = "developer";

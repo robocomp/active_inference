@@ -54,8 +54,11 @@ struct Keyframe { std::int64_t t_ms = 0, room_key = -1; Pose2 pose; };
 // elsewhere. `from` is the memory's last keyframe when linked, `to` the live object's. Confirmed = the owner said yes.
 // question_stamp: the open question about this move (0 = none open); asked: a question about it was answered or closed,
 // so it is never asked again (one question per change).
+// seen_prob: what PERCEPTION last said about the link (the owner's same_prob), whatever the person answered: confirm_link
+// forces prob = 1, so prob is the person's word once confirmed and seen_prob is the robot's own look (it scores the person's
+// reports, report_publisher.h). nullopt = never stated (an older file).
 struct Move { std::int64_t t_ms = 0; std::uint64_t live_uid = 0; Keyframe from, to; bool confirmed = false; float prob = 0.f;
-              std::uint64_t question_stamp = 0; bool asked = false; };
+              std::uint64_t question_stamp = 0; bool asked = false; std::optional<float> seen_prob; };
 // The owner said the live object was NOT this memory: it is gone from that room (kept, so it can match elsewhere).
 struct GoneFromRoom { std::int64_t t_ms = 0, room_key = -1; std::string words; };
 struct Thumbnail { float score = 0.f; std::vector<std::uint8_t> jpeg; };

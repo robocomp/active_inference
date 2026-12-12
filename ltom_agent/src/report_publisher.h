@@ -41,9 +41,11 @@ private:
 /// Returns how many reports were newly scored.
 int score_door_reports(DSR::DSRGraph& G, HumanBook& book);
 
-/// LTOM's own evidence about a remembered object (`gone|mem:<uid>`, `moved|mem:<uid>`), only after the person spoke: a CONFIRMED
-/// re-identification (live again) scores softly with p = the link's probability: gone -> 1 - p; moved -> p * P(different place),
-/// P = 1 - exp(-chi2/2) of the displacement. An unconfirmed link and the person's own "no" score nothing: the report stays open.
+/// LTOM's own evidence about a remembered object (`gone|mem:<uid>`, `moved|mem:<uid>`), only after the person spoke, and only
+/// PERCEPTION (C1, final review): (a) the memory's own uid lived again after the report and that life is over: gone -> 1 - the
+/// owner's stated P(exists), moved -> P(different place) (1 - exp(-chi2/2) of the displacement, 1 in another room) of where it
+/// was last seen against where it was remembered; (b) else a perception link (Move::seen_prob) to a live object whose life is
+/// over: gone -> 1 - p, moved -> p * P(different place). The person's yes (Move::confirmed) and no (Entry::gone) score nothing.
 /// Returns how many were newly scored.
 int score_object_reports(HumanBook& book, const Repertory& r);
 
