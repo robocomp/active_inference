@@ -158,7 +158,8 @@ def tools():
                       "STATE (chair_1), \"that\" / \"this\" (what the camera shows), \"that chair\", or \"my chair\". For "
                       "names_room: the room (room_2, or empty / \"this room\" for the room the robot is in). For prefers: the "
                       "room (room_3, a name they gave, \"this room\") or the door (door_2). For observes: the door (door_2) or "
-                      "the object as they said it"},
+                      "the object as they said it; always the name exactly as they said it, even one not in the STATE (the robot decides "
+                      "what it refers to; never swap in a door or object you can see)"},
            "pref": {"type": "string", "enum": ["avoid_room", "prefer_room", "avoid_door"],
                     "description": "for prefers: avoid_room (do not go into it), prefer_room (stay in it), avoid_door (do not use it)"},
            "level": {"type": "string", "enum": ["rather", "dont", "never"],

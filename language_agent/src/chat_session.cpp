@@ -761,7 +761,9 @@ QJsonArray ChatSession::tools_json() const
                                                            "\"that chair\", or \"my chair\". For names_room: the room (room_2, "
                                                            "or empty / \"this room\" for the room the robot is in). For "
                                                            "prefers: the room (room_3, a name they gave, \"this room\") or "
-                                                           "the door (door_2). For observes: the door (door_2) or the object as they said it"}}},
+                                                           "the door (door_2). For observes: the door (door_2) or the object as they said it; "
+                                                           "always the name exactly as they said it, even one not in the STATE (the robot decides "
+                                                           "what it refers to; never swap in a door or object you can see)"}}},
                     {"pref", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"avoid_room", "prefer_room", "avoid_door"}},
                                          {"description", "for prefers: avoid_room (do not go into it), prefer_room (stay in "
                                                          "it), avoid_door (do not use it)"}}},
