@@ -41,10 +41,13 @@ struct GivenName { Target target = Target::object; std::uint64_t id = 0; std::st
 struct PrefRecord { rc::pref::PlacePreference pref; Said said; std::optional<Said> retracted; };
 // What the person reported about a door or an object ("door_2 is shut", 2026-12-11): history, never deleted. outcome is
 // the soft score (0..1) of the report once the robot has checked it; absent while open. The speaker's reliability is
-// recomputed from these records (family_reliability), never stored.
-struct ReportRecord { rc::reported::Report report; Said said; std::optional<float> outcome; std::uint64_t stamp = 0; };
+// recomputed from these records (family_reliability), never stored. superseded_by: the stamp of a newer report by the same
+// person on the same (family, target) that replaced this one while it was open (I3, final review): the person repeating an
+// observation is not a second independent report, so this one is closed UNSCORED and stops folding (0 = not superseded).
+struct ReportRecord { rc::reported::Report report; Said said; std::optional<float> outcome; std::uint64_t stamp = 0;
+                     std::uint64_t superseded_by = 0; };
 /// Open = still waiting for the robot's own check: it folds into the belief and can be scored.
-inline bool is_open(const ReportRecord& r) { return not r.outcome.has_value(); }
+inline bool is_open(const ReportRecord& r) { return not r.outcome.has_value() and r.superseded_by == 0; }
 struct Human
 {
     std::string id = "human_1", role = "developer";

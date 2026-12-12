@@ -228,6 +228,7 @@ QJsonObject to_json(const Human& h)
         j["value"] = QString::fromStdString(rc::reported::encode_claim(r.report));
         j["stamp"] = QString::number(r.stamp);
         if (r.outcome) j["outcome"] = static_cast<double>(*r.outcome);
+        if (r.superseded_by != 0) j["superseded_by"] = QString::number(r.superseded_by);
         reports.append(j);
     }
     if (not reports.isEmpty()) o["reports"] = reports;
@@ -302,6 +303,7 @@ bool from_json(const QJsonObject& o, Human& h)
         ReportRecord r{*rep, said_from(j), std::nullopt, 0};
         if (not parse_uid(j["stamp"].toString(), r.stamp)) return false;
         if (j.contains("outcome")) r.outcome = static_cast<float>(j["outcome"].toDouble());
+        if (j.contains("superseded_by") and not parse_uid(j["superseded_by"].toString(), r.superseded_by)) return false;
         h.reports.push_back(std::move(r));
     }
     return true;

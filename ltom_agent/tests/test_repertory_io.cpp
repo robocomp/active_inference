@@ -357,6 +357,7 @@ static void test_reports_survive_save_load()
     HumanBook b;
     b.apply(Claim{ClaimKind::observes, "door_shut|door_2", 0, "door_2 is shut", 1}, r, 1794420000000);
     b.apply(Claim{ClaimKind::observes, "gone|mem:41", 0, "the chair is gone", 2}, r, 1794420001000);
+    b.apply(Claim{ClaimKind::observes, "door_open|door_2", 0, "door_2 is open now", 3}, r, 1794420002000);   // supersedes 1
     Human h = b.human();
     h.reports[1].outcome = 0.3f;
     HumanBook b1;
@@ -366,9 +367,10 @@ static void test_reports_survive_save_load()
     HumanBook b2;
     CHECK(load_repertory(f, r2, &b2) == LoadResult::loaded);
     const auto& rs = b2.human().reports;
-    CHECK(rs.size() == 2);
-    if (rs.size() == 2)
+    CHECK(rs.size() == 3);
+    if (rs.size() == 3)
     {
+        CHECK(rs[0].superseded_by == 3 and not is_open(rs[0]) and rs[2].superseded_by == 0 and is_open(rs[2]));
         CHECK(rs[0].report.predicate == rc::reported::Predicate::door_shut and rs[0].report.target == "door_2");
         CHECK(not rs[0].outcome.has_value() and rs[0].stamp == 1 and rs[0].said.t_ms == 1794420000000 and rs[0].said.words == "door_2 is shut");
         CHECK(rs[1].report.predicate == rc::reported::Predicate::gone and rs[1].report.target == "mem:41");

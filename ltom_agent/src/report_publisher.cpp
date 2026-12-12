@@ -64,8 +64,9 @@ void ReportPublisher::sync(const HumanBook& book)
     for (const auto& r : book.human().reports)
     {
         if (r.stamp == 0) continue;
-        if (not r.outcome.has_value()) seen_open_.insert(r.stamp);
-        if (not r.outcome.has_value() or seen_open_.contains(r.stamp))
+        if (is_open(r)) seen_open_.insert(r.stamp);
+        // open, or scored since this session saw it open; a superseded report is closed unscored: its node goes (it stops folding)
+        if (is_open(r) or (r.outcome.has_value() and seen_open_.contains(r.stamp)))
             want.insert_or_assign(name_of(r.stamp), Want{&r, static_cast<float>(report_llr_of(book, r))});
     }
     std::set<std::string> held;
@@ -119,6 +120,10 @@ int score_door_reports(DSR::DSRGraph& G, HumanBook& book)
         const auto outcome = G.get_attrib_by_name<door_report_outcome_att>(n);
         if (not stamp or not outcome) continue;
         if (not std::isfinite(*outcome) or *outcome < 0.f or *outcome > 1.f) continue;   // a soft count is in [0, 1]
+        // M2: the stamp must name a DOOR report (a door's measurement says nothing about an object report).
+        const auto& rs = book.human().reports;
+        const auto rec = std::ranges::find(rs, *stamp, &ReportRecord::stamp);
+        if (rec == rs.end() or rc::reported::family_of(rec->report.predicate) != rc::reported::Family::door) continue;
         if (book.score_report(*stamp, *outcome)) ++scored;
     }
     return scored;
@@ -200,7 +205,7 @@ void apply_object_reports(const HumanBook& book, Repertory& r)
     std::map<std::uint64_t, double> logit;
     for (const auto& rec : book.human().reports)
     {
-        if (rec.outcome.has_value() or not is_object_report(rec)) continue;
+        if (not is_open(rec) or not is_object_report(rec)) continue;   // one open report per target (I3): one fold
         if (const auto uid = memory_uid(rec.report.target)) logit[*uid] -= report_llr_of(book, rec);
     }
     for (const auto& [uid, e] : r.entries())

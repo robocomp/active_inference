@@ -213,6 +213,11 @@ Answer HumanBook::apply(const Claim& c, Repertory& r, std::int64_t now_ms)
         {
             const auto rep = rc::reported::decode_claim(c.value);
             if (not rep.has_value()) return answer("rejected: I did not understand that report");
+            // One open report per (family, target): the newer statement replaces the older open one, closed unscored.
+            for (auto& r : human_.reports)
+                if (is_open(r) and r.stamp != c.stamp and r.report.target == rep->target
+                    and rc::reported::family_of(r.report.predicate) == rc::reported::family_of(rep->predicate))
+                    r.superseded_by = c.stamp;
             human_.reports.push_back(ReportRecord{*rep, said, std::nullopt, c.stamp});
             dirty_ = true;
             return answer("recorded");
@@ -250,7 +255,7 @@ bool HumanBook::score_report(std::uint64_t stamp, double outcome)
     for (auto& r : human_.reports)
         if (r.stamp == stamp)
         {
-            if (r.outcome.has_value()) return false;
+            if (not is_open(r)) return false;   // scored already, or superseded (closed unscored)
             r.outcome = static_cast<float>(outcome);
             dirty_ = true;
             return true;

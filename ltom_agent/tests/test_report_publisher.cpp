@@ -256,6 +256,63 @@ static void seen_prob_tracks_perception_after_yes()
     CHECK(mv.seen_prob == std::optional<float>(0.6f));
 }
 
+// I3 (final review): the same person repeating a report about one target is not two independent reports. The newer one
+// supersedes the older open one, which is closed unscored: one fold, one score, one node.
+static void repeated_object_report_folds_and_scores_once()
+{
+    Fixture f;
+    f.remember();
+    f.say("gone|" + kMem, 20, 1000);
+    f.say("moved|" + kMem, 21, 1500);                       // same family, same target: supersedes 20
+    ltom::apply_object_reports(f.book, f.rep);
+    CHECK(near(f.rep.entries().at(kUid).report_logit, -1.386));   // one report's worth, not two
+    f.pub->sync(f.book);
+    CHECK(f.count() == 1 and f.G->get_node("ltom_report_21").has_value());
+    reopen_own(f, 2.0, 0.9f, true);
+    CHECK(ltom::score_object_reports(f.book, f.rep) == 1);  // only the latest
+    const auto& rs = f.book.human().reports;
+    CHECK(rs.size() == 2 and not rs[0].outcome.has_value() and rs[1].outcome.has_value());
+    CHECK(not ltom::is_open(rs[0]));                        // closed unscored: never scored later either
+    CHECK(not f.book.score_report(20, 1.0));
+    CHECK(near(ltom::family_reliability(rs, rc::reported::Family::object).a + ltom::family_reliability(rs, rc::reported::Family::object).b, 6.0));
+}
+
+static void repeated_door_report_scores_once()
+{
+    Fixture f;
+    f.say("door_shut|door_2", 30, 1000);
+    f.pub->sync(f.book);
+    CHECK(f.G->get_node("ltom_report_30").has_value());
+    f.say("door_shut|door_2", 31, 1500);                    // "I told you, it's shut" + yes
+    f.say("door_open|door_3", 32, 1600);                    // another door: untouched
+    f.pub->sync(f.book);
+    CHECK(not f.G->get_node("ltom_report_30").has_value()); // the superseded one stops folding: its node goes
+    CHECK(f.G->get_node("ltom_report_31").has_value() and f.G->get_node("ltom_report_32").has_value());
+    auto door = DSR::Node::create<object_node_type>("door_2");
+    f.G->add_or_modify_attrib_local<parent_att>(door, f.G->get_node("root")->id());
+    f.G->add_or_modify_attrib_local<level_att>(door, 1);
+    f.G->add_or_modify_attrib_local<door_report_stamp_att>(door, std::uint64_t{30});   // a stale stamp still on the door
+    f.G->add_or_modify_attrib_local<door_report_outcome_att>(door, 1.f);
+    CHECK(f.G->insert_node(door).has_value());
+    CHECK(ltom::score_door_reports(*f.G, f.book) == 0);
+    CHECK(ltom::family_reliability(f.book.human().reports, rc::reported::Family::door).a == 4.0);
+}
+
+// M2: a door node's stamp scores only a DOOR report (a stamp naming an object report is ignored).
+static void door_slot_scores_only_door_reports()
+{
+    Fixture f;
+    f.say("gone|" + kMem, 40, 1000);
+    auto door = DSR::Node::create<object_node_type>("door_2");
+    f.G->add_or_modify_attrib_local<parent_att>(door, f.G->get_node("root")->id());
+    f.G->add_or_modify_attrib_local<level_att>(door, 1);
+    f.G->add_or_modify_attrib_local<door_report_stamp_att>(door, std::uint64_t{40});
+    f.G->add_or_modify_attrib_local<door_report_outcome_att>(door, 1.f);
+    CHECK(f.G->insert_node(door).has_value());
+    CHECK(ltom::score_door_reports(*f.G, f.book) == 0);
+    CHECK(not f.book.human().reports[0].outcome.has_value());
+}
+
 static void remembered_report_folds_into_recall()
 {
     Fixture f;
@@ -295,6 +352,9 @@ int main()
     reopened_own_uid_scores_moved_by_place();
     reopened_through_observe();
     seen_prob_tracks_perception_after_yes();
+    repeated_object_report_folds_and_scores_once();
+    repeated_door_report_scores_once();
+    door_slot_scores_only_door_reports();
     moved_scores_by_displacement();
     remembered_report_folds_into_recall();
     stale_report_nodes_swept();
