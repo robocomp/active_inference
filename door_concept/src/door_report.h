@@ -84,28 +84,36 @@ inline double report_outcome(double l0_perception, bool says_open)
     return 1.0 / (1.0 + std::exp(says_open ? -l0_perception : l0_perception));
 }
 
-/// The door node has ONE stamp/outcome slot. A report is written into it and left there until LTOM has scored it (its
-/// ltom_report_* node carries report_outcome, or is gone); only then does the next unscored report go in, oldest first.
+/// The door node has ONE stamp/outcome slot. Only the LATEST report about the door is ever written (I3, final review: a newer
+/// report by the person supersedes the older one, which LTOM closes unscored), and it stays in the slot until LTOM has scored it
+/// (its ltom_report_* node carries report_outcome, or is gone). The slot never stalls (M1): the write is committed by written()
+/// only after update_node succeeded, and a slot whose stamp is no longer on the door node (`on_node`: the write was lost, or the
+/// node was deleted and recreated before LTOM read it) is released and the report offered again.
 class ScoreSlot
 {
 public:
-    /// The report to write now, if the slot is free and one is waiting; `now_ms` keeps a report from scoring before it was said.
-    std::optional<DoorReport> next(std::span<const DoorReport> reports, std::uint64_t now_ms)
+    /// The report to write now, if the slot is free and the latest report is waiting; `now_ms` keeps a report from scoring
+    /// before it was said; `on_node` = the door_report_stamp the door node carries now (nullopt = none).
+    std::optional<DoorReport> next(std::span<const DoorReport> reports, std::uint64_t now_ms, std::optional<std::uint64_t> on_node)
     {
         if (pending_ != 0)
         {
             const auto it = std::ranges::find(reports, pending_, &DoorReport::stamp);
-            if (it != reports.end() and not it->scored) return std::nullopt;   // LTOM has not read it yet
+            const bool waiting = it != reports.end() and not it->scored;
+            if (waiting and on_node == pending_) return std::nullopt;   // LTOM has not read it yet
+            if (waiting) done_.erase(pending_);                         // lost from the node before LTOM read it: write it again
             pending_ = 0;
         }
-        const DoorReport* best = nullptr;
-        for (const auto& r : reports)
-            if (not r.scored and r.stamp != 0 and r.said_ms < now_ms and not done_.contains(r.stamp)
-                and (best == nullptr or r.said_ms < best->said_ms)) best = &r;
-        if (best == nullptr) return std::nullopt;
-        pending_ = best->stamp;
-        done_.insert(best->stamp);
-        return *best;
+        const auto latest = latest_report(reports);
+        if (not latest.has_value() or latest->scored or latest->stamp == 0 or latest->said_ms >= now_ms or done_.contains(latest->stamp))
+            return std::nullopt;
+        return latest;
+    }
+    /// update_node succeeded with `stamp` on the door node: hold the slot until LTOM has scored it.
+    void written(std::uint64_t stamp)
+    {
+        pending_ = stamp;
+        done_.insert(stamp);
     }
 private:
     std::uint64_t pending_ = 0;

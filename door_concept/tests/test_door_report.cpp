@@ -78,23 +78,45 @@ int main()
         check(survival(60.0, h) > survival(600.0, h) and survival(600.0, h) > survival(6000.0, h), "survival drops as dt grows");
         check(std::abs(survival(600.0, h) - std::exp(-1.0)) < 1e-9, "one run-length gives exp(-1)");
     }
-    // I3: two reports about one door are scored one after the other, neither lost
+    // I3 (final review): two reports by the person about one door are ONE report (the newer supersedes the older, LTOM closes
+    // the older unscored): one fold and one score, both the latest's.
     {
         auto rep = [](std::uint64_t st, std::uint64_t t, bool sc) { return DoorReport{st, t, false, kLlr, sc}; };
-        ScoreSlot slot;
         std::vector<DoorReport> rs{rep(5, 1000, false), rep(6, 2000, false)};
-        const auto first = slot.next(rs, 9000);
-        check(first and first->stamp == 5, "the oldest report is written first");
-        check(not slot.next(rs, 9000).has_value(), "the slot is held until LTOM has scored report 5");
-        rs[0].scored = true;
-        const auto second = slot.next(rs, 9000);
-        check(second and second->stamp == 6, "then the next one is written");
-        rs.erase(rs.begin());   // LTOM swept node 5; 6 is still pending
-        check(not slot.next(rs, 9000).has_value(), "still held while 6 is unscored");
-        rs[0].scored = true;
-        check(not slot.next(rs, 9000).has_value(), "nothing left to score");
+        const std::vector<DoorReport> latest_only{rs[1]};
+        check(folded_logit(0.0, rs, 9000, 1e-4) == folded_logit(0.0, latest_only, 9000, 1e-4),
+              "two_reports_one_target: one fold, the latest's");
+        ScoreSlot slot;
+        const auto first = slot.next(rs, 9000, std::nullopt);
+        check(first and first->stamp == 6, "two_reports_one_target: the slot scores the latest report");
+        if (first) slot.written(first->stamp);
+        check(not slot.next(rs, 9000, 6).has_value(), "the slot is held until LTOM has scored report 6");
+        rs[1].scored = true;
+        check(not slot.next(rs, 9000, 6).has_value(), "two_reports_one_target: one score; the superseded report 5 is never written");
         ScoreSlot early;
-        check(not early.next(std::vector<DoorReport>{rep(7, 5000, false)}, 5000).has_value(), "not before it was said");
+        check(not early.next(std::vector<DoorReport>{rep(7, 5000, false)}, 5000, std::nullopt).has_value(), "not before it was said");
+    }
+    // M1 (final review): the slot never stalls. A failed update_node is retried; a door node deleted (and recreated without the
+    // stamp) before LTOM read it releases the slot. `on_node` is the stamp the door node carries now.
+    {
+        auto rep = [](std::uint64_t st, std::uint64_t t, bool sc) { return DoorReport{st, t, true, kLlr, sc}; };
+        std::vector<DoorReport> rs{rep(6, 2000, false)};
+        ScoreSlot slot;
+        const auto a = slot.next(rs, 9000, std::nullopt);
+        check(a and a->stamp == 6, "slot_retry: offered");
+        // update_node failed: written() is not called, the node carries no stamp
+        const auto b = slot.next(rs, 9000, std::nullopt);
+        check(b and b->stamp == 6, "slot_retry: a failed write is offered again");
+        slot.written(6);
+        check(not slot.next(rs, 9000, 6).has_value(), "slot_held: written and on the node, LTOM has not scored it");
+        // the door node was deleted and recreated: no stamp on it any more
+        const auto c = slot.next(rs, 9000, std::nullopt);
+        check(c and c->stamp == 6, "slot_release_on_delete: rewritten on the new node");
+        slot.written(6);
+        rs[0].scored = true;   // LTOM read it
+        rs.push_back(rep(8, 3000, false));
+        const auto d = slot.next(rs, 9000, 6);
+        check(d and d->stamp == 8, "slot_free_after_score: the next report goes in");
     }
     std::println("{}", g_fail == 0 ? "test_door_report: PASS" : "test_door_report: FAIL");
     return g_fail == 0 ? 0 : 1;

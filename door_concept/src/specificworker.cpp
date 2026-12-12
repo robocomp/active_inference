@@ -2881,14 +2881,18 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
     {
         const auto now_ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                 std::chrono::system_clock::now().time_since_epoch()).count());
-        // ONE stamp/outcome slot per door node: a report stays in it until LTOM has scored it, then the next one goes in.
-        if (const auto r = report_slots_[inst.node_name].next(reports_about(inst.node_name), now_ms); r.has_value())
+        // ONE stamp/outcome slot per door node, for the latest report: it stays in it until LTOM has scored it. Committed only
+        // after a successful write; a stamp no longer on the node (failed write, node recreated) is written again (M1).
+        auto& slot = report_slots_[inst.node_name];
+        const auto on_node = G->get_attrib_by_name<door_report_stamp_att>(*node_opt);
+        if (const auto r = slot.next(reports_about(inst.node_name), now_ms,
+                                     on_node.has_value() ? std::optional<std::uint64_t>{*on_node} : std::nullopt); r.has_value())
         {
             G->add_or_modify_attrib_local<door_report_stamp_att>(*node_opt, r->stamp);
             G->add_or_modify_attrib_local<door_report_outcome_att>(
                 *node_opt, static_cast<float>(rc::door::report_outcome(st.p_open_logit_perception, r->says_open)));
-            if (not G->update_node(*node_opt))
-                std::print("door_concept: [report] {} update_node failed for report {}\n", inst.node_name, r->stamp);
+            if (G->update_node(*node_opt)) slot.written(r->stamp);
+            else std::print("door_concept: [report] {} update_node failed for report {}: retried next cycle\n", inst.node_name, r->stamp);
         }
     }
     // Task 11 fix round 1 (cost): the leaf channel scores the second jamb every cycle only while the hinge matters.
