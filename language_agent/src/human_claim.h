@@ -290,32 +290,50 @@ struct ReportedObject
 };
 inline ReportedObject resolve_reported_object(const std::string& object, const HumanFacts& h, const std::vector<ObjectFact>& live,
                                               const std::vector<RememberedObject>& remembered,
-                                              std::span<const std::string> recent_names,
-                                              const std::optional<std::string>& last_target, double half_fov_deg)
+                                              std::span<const std::string>, const std::optional<std::string>&, double)
 {
-    auto cands = claim_candidates("observes", object, h, live, remembered, recent_names, last_target, half_fov_deg);
-    if (cands.empty())   // "the chair is gone": nothing in view fits, so the remembered objects of that class do
+    // A report is about what the robot REMEMBERS (gone / moved: it is not where it was): the remembered objects are the
+    // candidates, by name or by class with an optional "in the <room>" phrase.
+    std::string rest = object;
+    std::ranges::transform(rest, rest.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    while (not rest.empty() and rest.back() == ' ') rest.pop_back();
+    while (not rest.empty() and rest.front() == ' ') rest.erase(rest.begin());
+    std::string room_words;
+    if (const auto at = rest.find(" in "); at != std::string::npos)
     {
-        std::string rest = object;
-        std::ranges::transform(rest, rest.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-        for (const std::string_view p : {"the ", "that ", "this ", "a "})
-            if (rest.starts_with(p)) { rest = rest.substr(p.size()); break; }
+        room_words = rest.substr(at + 4);
+        rest = rest.substr(0, at);
+    }
+    for (const std::string_view p : {"the ", "that ", "this ", "a ", "esa ", "ese ", "el ", "la "})
+        if (rest.starts_with(p)) { rest = rest.substr(p.size()); break; }
+    std::vector<const RememberedObject*> pool;
+    if (const auto it = std::ranges::find(remembered, rest, &RememberedObject::name); it != remembered.end()) pool.push_back(&*it);
+    else
+    {
         const std::string want = normalize_subtype(rest);
         for (const auto& r : remembered)
-            if (not want.empty() and r.subtype == want) cands.push_back(ClaimCandidate{r.name, r.uid, remembered_words(r)});
+            if (not want.empty() and r.subtype == want) pool.push_back(&r);
     }
-    if (cands.empty()) return {.refusal = "I cannot tell which object they mean: nothing I perceive or remember fits '" + object + "'"};
-    if (cands.size() > 1)
+    if (not room_words.empty())
+    {
+        const std::string room = resolve_room_words(room_words, h, "", live, remembered);
+        std::erase_if(pool, [&](const RememberedObject* r) { return r->room != room; });
+    }
+    if (pool.empty()) return {.refusal = "I cannot tell which object they mean: nothing I remember fits '" + object + "'"};
+    if (pool.size() > 1)
     {
         ReportedObject o;
-        for (const auto& c : cands) o.ask.push_back(c.words);
+        for (const auto* r : pool) o.ask.push_back(remembered_words(*r));
         return o;
     }
-    if (std::ranges::any_of(live, [&](const ObjectFact& f) { return f.name == cands.front().name; }))
+    const RememberedObject& r = *pool.front();
+    // it is live only when a live node IS this memory object (same uid, or the confirmed same_as link), never by name
+    if (r.uid != 0 and std::ranges::any_of(live, [&](const ObjectFact& f)
+                                           { return f.uid == r.uid or (f.same_as_uid == r.uid and f.same_as_prob > 0.5f); }))
         return {.refusal = "I can see it now; my own view decides"};
-    if (cands.front().uid == 0)
-        return {.refusal = cands.front().name + " has no long-term memory id (its agent does not publish one), so a report about it could not be kept"};
-    return {.cand = cands.front()};
+    if (r.uid == 0)
+        return {.refusal = r.name + " has no long-term memory id (its agent does not publish one), so a report about it could not be kept"};
+    return {.cand = ClaimCandidate{r.name, r.uid, remembered_words(r)}};
 }
 
 /// what_i_learned's reports: one line each, with the day they said it and what the robot found when it looked.

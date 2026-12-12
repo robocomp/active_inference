@@ -194,12 +194,27 @@ int main()
         const HumanFacts nobody;
         RememberedObject m36{.name = "chair_36", .subtype = "chair", .room = "room_2"}; m36.uid = 36;
         RememberedObject m0{.name = "chair_40", .subtype = "chair", .room = "room_2"};
-        const auto in_view = resolve_reported_object("chair_34", nobody, {lv("chair_34", 34)}, {}, none, std::nullopt, 55);
+        RememberedObject m34{.name = "chair_34", .subtype = "chair", .room = "room_1"}; m34.uid = 34;
+        const auto in_view = resolve_reported_object("chair_34", nobody, {lv("chair_34", 34)}, {m34}, none, std::nullopt, 55);
         assert(in_view.refusal == "I can see it now; my own view decides"); ++checks;
+        auto moved = lv("chair_90", 90); moved.same_as_uid = 34; moved.same_as_prob = 0.9f;   // the live one IS the remembered one, moved
+        assert(resolve_reported_object("chair_34", nobody, {moved}, {m34}, none, std::nullopt, 55).refusal == "I can see it now; my own view decides"); ++checks;
+        // a different chair in view does not stop a report about a remembered one that is not live
+        const auto other = resolve_reported_object("chair_36", nobody, {lv("chair_34", 34)}, {m34, m36}, none, std::nullopt, 55);
+        assert(other.refusal.empty() and other.cand.has_value() and other.cand->uid == 36); ++checks;
         const auto remembered = resolve_reported_object("chair_36", nobody, {}, {m36}, none, std::nullopt, 55);
         assert(remembered.refusal.empty() and remembered.cand.has_value() and remembered.cand->uid == 36); ++checks;
         const auto by_class = resolve_reported_object("the chair", nobody, {}, {m36}, none, std::nullopt, 55);
         assert(by_class.refusal.empty() and by_class.cand.has_value() and by_class.cand->uid == 36); ++checks;
+        // "the chair in the kitchen": the room phrase filters (a given name works)
+        HumanFacts kit; kit.room_names = {{"room_3", "kitchen"}};
+        RememberedObject m37k{.name = "chair_37", .subtype = "chair", .room = "room_3"}; m37k.uid = 37;
+        const auto in_kitchen = resolve_reported_object("the chair in the kitchen", kit, {}, {m36, m37k}, none, std::nullopt, 55);
+        assert(in_kitchen.refusal.empty() and in_kitchen.cand.has_value() and in_kitchen.cand->uid == 37); ++checks;
+        const auto in_room2 = resolve_reported_object("chair in room_2", kit, {}, {m36, m37k}, none, std::nullopt, 55);
+        assert(in_room2.cand.has_value() and in_room2.cand->uid == 36); ++checks;
+        const auto none_there = resolve_reported_object("the chair in the kitchen", kit, {}, {m36}, none, std::nullopt, 55);
+        assert(not none_there.refusal.empty()); ++checks;
         const auto no_uid = resolve_reported_object("chair_40", nobody, {}, {m0}, none, std::nullopt, 55);
         assert(not no_uid.refusal.empty() and no_uid.refusal.contains("no long-term memory id")); ++checks;
         const auto nothing = resolve_reported_object("chair_77", nobody, {}, {}, none, std::nullopt, 55);

@@ -2121,10 +2121,10 @@ std::string ChatSession::place_of(const rc::chat::OpenQuestion& qn, rc::chat::P2
 void ChatSession::track_questions()
 {
     if (G_) prefs_ = rc::pref::load_place_preferences(*G_);   // LTOM's ltom_pref_* (working graph)
+    if (G_) reports_ = rc::chat::load_reports(*G_);           // LTOM's ltom_report_* (working graph too)
     if (not ltom_G_) return;
     questions_ = rc::chat::load_questions(*ltom_G_);
     beliefs_ = rc::chat::load_beliefs(*ltom_G_);
-    reports_ = rc::chat::load_reports(*ltom_G_);
     if (raised_.has_value() and std::ranges::none_of(questions_, [&](const auto& x) { return x.stamp == raised_->stamp; }))
     {
         raised_.reset();   // LTOM closed it (answered, the link cut, or the object gone)
