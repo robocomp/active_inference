@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""fit_frame_depth.py — fit the leaf-depth channel's densities from tools/fit_frame_depth.cpp's samples.
+
+The channel (door_frame_evidence.h frame_depth_steps, view_ledger.h DepthAgg) scores the step x = d_ap - d_wall - Δ_plane
+at each visible edge sample of a door's predicted frame. Its likelihoods are MEASURED densities on fixed bins (a resolution,
+not a decision constant):
+
+  p(x | a SHUT door here)   the histogram of x at the real doorways (class `door`; both stand shut in the recorded world), each
+                            door weighted EQUALLY: each is one FACE of a doorway (DOOR_0 seen from its recessed side reads +0.09 m,
+                            DOOR_1 from its other side -0.12 m), and a door is met from either face alike. A held-out door is
+                            therefore not predicted by the other one (printed): the pooled pair is the population estimate.
+  p(x | no door here)       the histogram of x at door-sized placements on BLANK walls (class `wall`)
+  p(x | an OPEN door here)  NOT MEASURED (no recorded depth of an open doorway exists): the hole shows the space beyond the wall,
+                            x uniform on (0, D_beyond], D_beyond = the largest depth any recorded frame returned
+  (class `furniture`, placements with a footprint in front of the wall, is printed as a check only; the Fridge is excluded upstream.)
+
+Each histogram is the posterior mean of a Dirichlet(1) over its bins (one pseudo-count per bin), so no bin has zero density and
+the per-sample log ratio is bounded by the data, not by a chosen floor.
+
+Writes src/core/frame_depth_fitted.h and prints the validation: leave-one-door-out, and the per-view (frame-mean) log ratio of
+every class.
+
+  python3 tools/fit_frame_depth.py /tmp/frame_depth_samples.csv src/core/frame_depth_fitted.h <D_beyond_m> <sources...>
+"""
+import collections, csv, sys
+import numpy as np
+
+EDGES_CORE = [-1.0, -0.5, -0.3, -0.2, -0.15, -0.1, -0.07, -0.05, -0.03, -0.02, -0.01, 0.0, 0.01, 0.02, 0.03, 0.05, 0.07,
+              0.09, 0.11, 0.13, 0.15, 0.2, 0.3, 0.5, 1.0]
+
+
+def density(x, edges):
+    h, _ = np.histogram(np.clip(x, edges[0], edges[-1]), edges)
+    w = np.diff(edges)
+    p = (h + 1.0) / (h.sum() + len(h))   # Dirichlet(1) posterior mean
+    return p / w, h
+
+
+def llr_samples(x, edges, d_door, d_wall):
+    i = np.clip(np.searchsorted(edges, x, side='right') - 1, 0, len(edges) - 2)
+    return np.log(d_door[i]) - np.log(d_wall[i])
+
+
+def main():
+    src, out, d_beyond = sys.argv[1], sys.argv[2], float(sys.argv[3])
+    sources = sys.argv[4:]
+    rows = list(csv.DictReader(open(src)))
+    X = collections.defaultdict(list)
+    for r in rows:
+        X[r['class']].append((float(r['x']), r['label'], r['stamp']))
+    edges = np.array([-d_beyond] + EDGES_CORE + [d_beyond])
+    xs = {c: np.array([a[0] for a in v]) for c, v in X.items()}
+    labels = sorted(set(a[1] for a in X['door']))
+    per = [density(np.array([a[0] for a in X['door'] if a[1] == l]), edges)[0] for l in labels]
+    d_door = np.mean(per, axis=0)
+    d_wall, n_wall = density(xs['wall'], edges)
+
+    def views(c, dd, dw):
+        g = collections.defaultdict(list)
+        for x, lab, st in X[c]:
+            g[(lab, st)].append(x)
+        return np.array([llr_samples(np.array(v), edges, dd, dw).mean() for v in g.values()])
+
+    print(f"samples: door {len(xs['door'])} wall {len(xs['wall'])} furniture {len(xs.get('furniture', []))}")
+    for c in ('door', 'wall', 'furniture'):
+        if c in X:
+            v = views(c, d_door, d_wall)
+            print(f"per-view mean llr (shut door vs wall) {c:9s} n={len(v):5d} q05/50/95 = "
+                  f"{np.percentile(v, 5):+.2f} {np.percentile(v, 50):+.2f} {np.percentile(v, 95):+.2f}")
+    # leave one door out: fit the shut density on the other door, score the held-out one
+    for lab in labels:
+        g = collections.defaultdict(list)
+        for x, l, st in X['door']:
+            if l == lab:
+                g[st].append(x)
+        v = np.array([llr_samples(np.array(s), edges, d_door, d_wall).mean() for s in g.values()])
+        print(f"per-view mean llr {lab}: n={len(v)} q05/50/95 = {np.percentile(v, 5):+.2f} {np.percentile(v, 50):+.2f} {np.percentile(v, 95):+.2f}")
+    for held in labels:
+        train = np.array([a[0] for a in X['door'] if a[1] != held])
+        dd, _ = density(train, edges)
+        g = collections.defaultdict(list)
+        for x, lab, st in X['door']:
+            if lab == held:
+                g[st].append(x)
+        v = np.array([llr_samples(np.array(s), edges, dd, d_wall).mean() for s in g.values()])
+        print(f"leave-one-door-out: {held} scored with the other door's density: n={len(v)} views, "
+              f"q05/50/95 = {np.percentile(v, 5):+.2f} {np.percentile(v, 50):+.2f} {np.percentile(v, 95):+.2f}")
+
+    def arr(a):
+        return ", ".join(f"{float(v):.6e}f" for v in a)
+    with open(out, 'w') as f:
+        f.write("// frame_depth_fitted.h — GENERATED by tools/fit_frame_depth.py: the leaf-depth channel's measured densities. Do not edit;\n")
+        f.write("// regenerate. Sources:\n")
+        for s in sources:
+            f.write(f"//   {s}\n")
+        f.write(f"// n: shut-door samples {len(xs['door'])} over {len(set((a[1], a[2]) for a in X['door']))} views of {len(labels)} doors; "
+                f"blank-wall samples {len(xs['wall'])} over {len(set((a[1], a[2]) for a in X['wall']))} views.\n")
+        f.write("// Densities per metre on the bins [edge_i, edge_{i+1}); Dirichlet(1) posterior means. D_beyond = the open hole's support.\n")
+        f.write("#pragma once\n#include <array>\nnamespace rc::door::core::fitted\n{\n")
+        f.write(f"inline constexpr float kFrameDepthBeyondM = {d_beyond:.6e}f;\n")
+        f.write(f"inline constexpr float kFrameDepthNDoor = {len(xs['door'])}.0f, kFrameDepthNWall = {len(xs['wall'])}.0f;\n")
+        f.write(f"inline constexpr std::array<float, {len(edges)}> kFrameDepthEdges{{{arr(edges)}}};\n")
+        f.write(f"inline constexpr std::array<float, {len(d_door)}> kFrameDepthShut{{{arr(d_door)}}};\n")
+        f.write(f"inline constexpr std::array<float, {len(d_wall)}> kFrameDepthWall{{{arr(d_wall)}}};\n")
+        f.write("}  // namespace rc::door::core::fitted\n")
+    print("wrote", out)
+
+
+if __name__ == '__main__':
+    main()

@@ -380,6 +380,7 @@ struct DoorConfig
     bool  frame_contour_check = true;
     // Its depth half. RELATIVE (wall side vs hole side, 3-6 px apart), so it does not inherit the ~20 cm
     // common-mode ZED bias that turned ContourDepthCheck off; separately switchable all the same.
+    // 2026-12-12: read by the existence ledger's leaf-depth channel (core/frame_depth_model.h); false = no such term.
     bool  frame_depth_check = true;
     // Width of the CASING lining a doorway (the frame boards), m. The depth half reads the hole side past it,
     // because the casing stands proud of the wall and is NEARER than it (door_frame_evidence.h). Webots'

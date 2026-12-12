@@ -25,6 +25,8 @@
 //   "VL4" (written only when a view holds one-model geometry) appends per view: framed(0/1) sum_lg, the sum of the frames' own geometry terms.
 //   "VL5" (written only when a view holds a LiDAR opening term) is VL4 plus per view: lidar_n lidar_sum (add_lidar).
 //   "VL1" (the same without the support block) still parses, with an empty support channel; VL1/VL2 read as q = 1.
+//   Any version may END with the leaf-depth block (written only when a view holds a leaf-depth term, frame_depth_model.h):
+//   "FD <nviews>" then per view: fd_n fd_sum (add_frame_depth). A string without it parses with every leaf-depth aggregate empty.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -92,11 +94,15 @@ struct SupportAgg { double n = 0, sum_x = 0, sum_w = 0, sum_q = 0; SupportModel 
 /// The LiDAR opening channel's per-view aggregate (one-model): the mean over the view's sweeps of each sweep's opening_view_llr (door_opening_edges.h:
 /// the sweep's mean per-bin log ratio over the aperture span, weighted by the line of sight to it). One sweep is one trial; the view's term is their mean.
 struct LidarAgg { double n = 0, sum = 0; };
+/// The leaf-depth channel's per-view aggregate (frame_depth_model.h): the sum of the frames' weighted terms w_f·ℓ_f. Each frame is
+/// scored with ITS OWN P(open) and visibility when it arrives (no later frame re-prices it); the view's term is sum / n, one trial per view.
+struct DepthAgg { double n = 0, sum = 0; };
 struct View
 {
     ViewKey key; 
     std::array<BernoulliAgg, 2> bern;   // Zed, Ricoh
     LidarAgg lid;
+    DepthAgg fd;
     GaussAgg geo; SupportAgg sup; float actuation_llr = 0; float llr = 0;
     float llr_percept = 0;   // the perceptual part of llr (recomputed with it; llr - llr_percept = the physical part)
 };
@@ -180,6 +186,14 @@ public:
         ++version_;
         views_[v].lid.n += 1; views_[v].lid.sum += llr;
     }
+    /// One frame of the leaf-depth channel: its term l (frame_depth_frame_term) and weight w (the visible share of the frame × κ).
+    /// Not finite = no term.
+    void add_frame_depth(std::size_t v, float l, float w)
+    {
+        if (v >= views_.size() or not std::isfinite(l) or not std::isfinite(w) or not (w >= 0.0f)) return;
+        ++version_;
+        views_[v].fd.n += 1; views_[v].fd.sum += double(w) * l;
+    }
     void add_actuation(std::size_t v, float llr) { if (v < views_.size()) { views_[v].actuation_llr += llr; ++version_; } }
 
     /// Recompute view v's llr from its aggregate (replacing the old one). Returns the CHANGE in sum().
@@ -203,6 +217,7 @@ public:
             l += beta_hit_fraction ? lc * float(a.n / (a.n + 1.0)) : lc;
         }
         if (w.lid.n > 0) l += float(w.lid.sum / w.lid.n);   // the LiDAR opening: the mean of the view's sweeps, one trial per view
+        if (w.fd.n > 0) l += float(w.fd.sum / w.fd.n);      // the leaf depth: the mean of the view's frames' weighted terms, one trial per view
         const auto& g = w.geo;
         if (g.framed)
         {   // geometry_one_sided: the legacy (flag-off) channel with GeometryMayRefute false can only push L up — on the VIEW's term, as before
@@ -269,6 +284,11 @@ public:
             if (framed) s += std::format(" {} {}", v.geo.framed ? 1 : 0, v.geo.sum_lg);
             if (lidar) s += std::format(" {} {}", v.lid.n, v.lid.sum);
         }
+        if (std::ranges::any_of(views_, [](const View& v) { return v.fd.n > 0; }))
+        {
+            s += std::format(" FD {}", views_.size());
+            for (const auto& v : views_) s += std::format(" {} {}", v.fd.n, v.fd.sum);
+        }
         return s;
     }
 
@@ -334,9 +354,18 @@ public:
                 v.geo.framed = true;
             }
             L.views_.push_back(v);
-            L.recompute(L.views_.size() - 1, geometry_may_refute);
         }
+        if (const auto t = tok(); t == "FD")
+        {   // the leaf-depth block: one (n, sum) per view, the view count repeated
+            std::size_t m = 0;
+            if (not num(m) or m != L.views_.size()) return std::nullopt;
+            for (auto& v : L.views_)
+                if (not num(v.fd.n) or not num(v.fd.sum) or not std::isfinite(v.fd.n) or not std::isfinite(v.fd.sum) or v.fd.n < 0)
+                    return std::nullopt;
+        }
+        else if (not t.empty()) return std::nullopt;
         if (not tok().empty()) return std::nullopt;
+        for (std::size_t i = 0; i < L.views_.size(); ++i) L.recompute(i, geometry_may_refute);
         return L;
     }
 

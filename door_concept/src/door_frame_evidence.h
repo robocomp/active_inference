@@ -181,6 +181,17 @@ inline constexpr int kFrameLintelSamples = 14;
                                      const cv::Mat* depth,
                                      const rc::edges::ContourDepthParams& dp = {});
 
+// ★THE LEAF-DEPTH CHANNEL'S MEASUREMENT (Existence ledger channel `fd`, view_ledger.h DepthAgg). One edge sample of the frame
+// read as a STEP: x = d_ap − d_wall − Δ_plane (m), the upper-quartile depth just inside the predicted hole minus the same just
+// outside it on the wall, less what the wall plane alone predicts between the two windows (the same reads as score_frame's
+// depth half). A door predicts x ≥ 0: its shut leaf sits in the reveal at or behind the wall face, an open one shows the space
+// beyond. A wall predicts x ≈ 0; an object standing in front of the wall where the hole should be predicts x < 0. Relative, so
+// the ZED's common-mode depth bias cancels. `w` = v_i · (1 − P(own leaf in front)) (occlusion, walls included, and the
+// door's own swung leaf weighted out). Samples with no return on either side are not measured (omitted).
+struct DepthStep { float x = 0.0f; float w = 0.0f; float range_m = 0.0f; };
+[[nodiscard]] std::vector<DepthStep> frame_depth_steps(const FrameProbe& probe, const cv::Mat& depth,
+                                                       const rc::edges::ContourDepthParams& dp = {});
+
 // Does leaf L cross the 3-D sightline O→P before reaching P? Intersections within the leaf's own thickness
 // of P do not count — that is P lying ON the leaf's edge (the hinge jamb), not the leaf standing in front.
 [[nodiscard]] bool leaf_blocks_sightline(const LeafPose& L, const Eigen::Vector3f& O, const Eigen::Vector3f& P);

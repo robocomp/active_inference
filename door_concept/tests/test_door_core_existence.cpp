@@ -613,9 +613,17 @@ int main()
             CHECK(r.door()->exist_trace.sup_dl < 0.0f);
             CHECK(not r.door()->pending_fit_support.has_value() or r.door()->pending_fit_support->x != 0.6f);   // consumed (the cycle's fit may have set a fresh one)
             CHECK(r.csv.size() > n_csv);
-            // the columns are in the row: the last two fields of door_existence_log.csv are sup_x, sup_dl
+            // the columns are in the row: door_existence_log.csv's sup_x field (found by its header name: columns are appended at the end)
             const std::string& row = r.csv.back();
-            CHECK(row.substr(row.rfind(',') + 1) != "nan\n");
+            const auto field_of = [](const std::string& s, std::size_t i)
+            {
+                std::size_t b = 0;
+                for (std::size_t k = 0; k < i; ++k) b = s.find(',', b) + 1;
+                return s.substr(b, s.find_first_of(",\n", b) - b);
+            };
+            const std::string hdr = kExistenceCsvHeader;
+            const std::size_t i_sup = static_cast<std::size_t>(std::count(hdr.begin(), hdr.begin() + static_cast<std::ptrdiff_t>(hdr.find(",sup_x,")), ',')) + 1;
+            CHECK(field_of(row, i_sup) != "nan");
             std::print("support_trace: row={}", row);
             }
         }

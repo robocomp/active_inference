@@ -51,7 +51,7 @@ using K = rc::door::DoorDecisionKind;
 const char* const kExistenceCsvHeader =
     "cycle,node,L,p_exists,cx,cy,role,delete_line,view_id,ric_view_id,"
     "prior_band,prior_base,prior_size,carried,crossing,ledger,n_views,"
-    "zed_dl,ric_dl,geo_dl,act_dl,zed_q,ric_q,zed_hit,ric_hit,kappa,geo_x,geo_mu0,geo_mu1,geo_s,sup_x,sup_dl,Sc,Sp,sat_term,sup_c,sup_q,prior_extent\n";
+    "zed_dl,ric_dl,geo_dl,act_dl,zed_q,ric_q,zed_hit,ric_hit,kappa,geo_x,geo_mu0,geo_mu1,geo_s,sup_x,sup_dl,Sc,Sp,sat_term,sup_c,sup_q,prior_extent,fd_dl,fd_l,fd_w\n";
 
 // Ruling R8: the per-view rows tools/fit_detector_envelopes.py reads (its column names, exactly). Every field is
 // THIS frame's (hit = its association weight, 0 = a miss); door = the node name or place_<key> of a pending candidate.
@@ -638,7 +638,11 @@ void DoorCore::with_frame(const DoorCycleInput& in, bool zed_ran, bool use_rgb, 
         rgb_prep = rc::edges::prepare_frame(images_.rgb());
         if (images_.frame_ref().has_value()) rgb_prep.frame_ref = images_.frame_ref().value();
     }
-    if (sinks_.image_use) sinks_.image_use({rgb_prep.valid(), rgb_prep.frame_ref, false});
+    // the leaf-depth channel reads the ZED depth plane when it ran this cycle (DoorConcept.FrameDepthCheck); its scale against the RGB
+    // pixels the probe projects into (the camera's intrinsics are the RGB's)
+    const bool use_depth = use_rgb and cfg.frame_depth_check and not images_.depth().empty() and images_.depth().type() == CV_32F
+                           and in.camera.width > 0 and in.camera.height > 0;
+    if (sinks_.image_use) sinks_.image_use({rgb_prep.valid(), rgb_prep.frame_ref, use_depth});
     const std::vector<FrameDetection> dets = frame_detections();
     const DetectorTable& det = detectors_;   // fixed within the session (fix round 3)
     ExistenceFrame fr{scene, cfg, det};
@@ -663,8 +667,18 @@ void DoorCore::with_frame(const DoorCycleInput& in, bool zed_ran, bool use_rgb, 
     if (cfg.exist_one_model) fr.geo_mu1_sd = detectors_.geometry.mu1_sd;
     fr.rotation_w = rotation_reliability(ego_.ang_radps, cfg.ai2_ang_lever_m, cfg.ai2_motion_ref_mps);
     fr.dets = dets;
+    if (use_depth)
+    {
+        fr.depth = &images_.depth();
+        fr.depth_scale_x = static_cast<float>(images_.depth().cols) / static_cast<float>(in.camera.width);
+        fr.depth_scale_y = static_cast<float>(images_.depth().rows) / static_cast<float>(in.camera.height);
+    }
     if (sinks_.image_roi)
+    {
         fr.note_poly = [this](const std::vector<cv::Point>& poly) { sinks_.image_roi({poly, {}, 0, true, false}); };
+        if (use_depth)
+            fr.note_depth_point = [this](const cv::Point2f& p, int reach) { sinks_.image_roi({{}, p, reach, false, true}); };
+    }
     f(fr);
 }
 
@@ -1245,18 +1259,20 @@ void DoorCore::update_existence(const DoorCycleInput& in, DoorCycleOutput& out)
                << b.ledger.sum() << ',' << b.ledger.views().size() << ',' << t.zed_dl << ',' << t.ric_dl << ',' << t.geo_dl << ','
                << t.act_dl << ',' << t.zed_q << ',' << t.ric_q << ',' << t.zed_hit << ',' << t.ric_hit << ',' << t.kappa << ','
                << t.geo_x << ',' << t.geo_mu0 << ',' << t.geo_mu1 << ',' << t.geo_s << ',' << t.sup_x << ',' << t.sup_dl << ','
-               << b.Sc() << ',' << b.Sp() << ',' << b.saturation_term() << ',' << t.sup_c << ',' << t.sup_q << ',' << b.prior.extent << '\n';
+               << b.Sc() << ',' << b.Sp() << ',' << b.saturation_term() << ',' << t.sup_c << ',' << t.sup_q << ',' << b.prior.extent << ','
+               << t.fd_dl << ',' << t.fd_l << ',' << t.fd_w << '\n';
         diag("door_existence_log.csv", ex_csv.str(), out);
         const bool removing = std::ranges::contains(to_remove, id);
         if (ex_dbg_ % 60 == 0 or removing or std::abs(b.L() - L_before[i]) > 1.0f)
             diag("stdout", std::format("door_concept: [existence] {} L={:+.2f} p={:.2f} role={} delete_line={} | prior band={:+.2f} "
                                        "base={:+.2f} size={:+.2f} extent={:+.2f} carried={:+.2f} cross={:+.2f} Sc={:+.2f} Sp={:+.2f} term={:+.2f} | views={} | zed dl={} q={} hit={} "
-                                       "| ric dl={} q={} hit={} | geo dl={} | sup dl={} x={} c={} on={} | act dl={} | kappa={}{}\n",
+                                       "| ric dl={} q={} hit={} | geo dl={} | sup dl={} x={} c={} on={} | fd dl={} l={} | act dl={} | kappa={}{}\n",
                                        inst.node_name, b.L(), b.p(), role_name(inst.role), fmt_or_dash(t.delete_line),
                                        b.prior.band, b.prior.base_rate, b.prior.size, b.prior.extent, b.carried, b.crossing, b.Sc(), b.Sp(), b.saturation_term(),
                                        b.ledger.views().size(), fmt_or_dash(t.zed_dl), fmt_or_dash(t.zed_q), fmt_or_dash(t.zed_hit),
                                        fmt_or_dash(t.ric_dl), fmt_or_dash(t.ric_q), fmt_or_dash(t.ric_hit), fmt_or_dash(t.geo_dl),
-                                       fmt_or_dash(t.sup_dl), fmt_or_dash(t.sup_x), fmt_or_dash(t.sup_c), fmt_or_dash(t.sup_q), fmt_or_dash(t.act_dl), fmt_or_dash(t.kappa),
+                                       fmt_or_dash(t.sup_dl), fmt_or_dash(t.sup_x), fmt_or_dash(t.sup_c), fmt_or_dash(t.sup_q), fmt_or_dash(t.fd_dl), fmt_or_dash(t.fd_l),
+                                       fmt_or_dash(t.act_dl), fmt_or_dash(t.kappa),
                                        cfg.exist_one_model ? std::format(" | lid dl={}", fmt_or_dash(t.lid_dl)) : std::string{}), out);
     }
     if (ex_dbg_ % 600 == 0)

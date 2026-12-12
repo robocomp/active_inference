@@ -45,6 +45,31 @@ struct Local { cv::Point2f px; cv::Point2f n_in; float depth_m; float ddepth_dpx
     return Local{p0->px, n, p0->depth_m, std::isfinite(g) ? g : 0.0f};
 }
 
+// The depth side read of one frame sample: the upper quartile of the depth over pixels k0..k1 along (nx, ny) from
+// (px, py) (RGB pixels, scaled to the depth plane by dp.depth_scale_*). −1 = no return anywhere in the window.
+[[nodiscard]] float side_depth_quantile(const cv::Mat& depth, const rc::edges::ContourDepthParams& dp, float px, float py,
+                                        float nx, float ny, int k0, int k1)
+{
+    constexpr float kQuantile = 0.75f;   // a summary statistic of the window (upper quartile), not a gate
+    std::vector<float> vals;
+    vals.reserve(static_cast<std::size_t>(std::max(1, k1 - k0 + 1)));
+    for (int k = k0; k <= k1; ++k)
+    {
+        const int qx = static_cast<int>(std::lround((px + k * nx) * dp.depth_scale_x));
+        const int qy = static_cast<int>(std::lround((py + k * ny) * dp.depth_scale_y));
+        if (qx < 0 or qy < 0 or qx >= depth.cols or qy >= depth.rows)
+            continue;
+        const float d = depth.at<float>(qy, qx);
+        if (std::isfinite(d) and d > 0.0f)
+            vals.push_back(d);
+    }
+    if (vals.empty())
+        return -1.0f;
+    const auto q = static_cast<std::ptrdiff_t>(std::lround(kQuantile * static_cast<float>(vals.size() - 1)));
+    std::nth_element(vals.begin(), vals.begin() + q, vals.end());
+    return vals[static_cast<std::size_t>(q)];
+}
+
 }   // namespace
 
 bool leaf_blocks_sightline(const LeafPose& L, const Eigen::Vector3f& O, const Eigen::Vector3f& P)
@@ -220,27 +245,8 @@ FrameScore score_frame(const FrameProbe& probe, const rc::edges::PreparedFrame* 
     // Relative throughout: a common-mode ZED bias cancels in the reads and in the prediction's difference.
     if (depth != nullptr and not depth->empty() and depth->type() == CV_32F)
     {
-        constexpr float kQuantile = 0.75f;   // a summary statistic of the window (upper quartile), not a gate
-        const auto side_quantile = [&](float px, float py, float nx, float ny, int k0, int k1) -> float
-        {
-            std::vector<float> vals;
-            vals.reserve(static_cast<std::size_t>(std::max(1, k1 - k0 + 1)));
-            for (int k = k0; k <= k1; ++k)
-            {
-                const int qx = static_cast<int>(std::lround((px + k * nx) * dp.depth_scale_x));
-                const int qy = static_cast<int>(std::lround((py + k * ny) * dp.depth_scale_y));
-                if (qx < 0 or qy < 0 or qx >= depth->cols or qy >= depth->rows)
-                    continue;
-                const float d = depth->at<float>(qy, qx);
-                if (std::isfinite(d) and d > 0.0f)
-                    vals.push_back(d);
-            }
-            if (vals.empty())
-                return -1.0f;
-            const auto q = static_cast<std::ptrdiff_t>(std::lround(kQuantile * static_cast<float>(vals.size() - 1)));
-            std::nth_element(vals.begin(), vals.begin() + q, vals.end());
-            return vals[static_cast<std::size_t>(q)];
-        };
+        const auto side_quantile = [&](float px, float py, float nx, float ny, int k0, int k1)
+        { return side_depth_quantile(*depth, dp, px, py, nx, ny, k0, k1); };
         double v_acc = 0.0, v_w = 0.0;
         for (const auto& s : probe.samples)
         {
@@ -263,6 +269,28 @@ FrameScore score_frame(const FrameProbe& probe, const rc::edges::PreparedFrame* 
         }
         if (v_w > 0.0)
             out.depth_verdict = static_cast<float>(v_acc / v_w);
+    }
+    return out;
+}
+
+std::vector<DepthStep> frame_depth_steps(const FrameProbe& probe, const cv::Mat& depth, const rc::edges::ContourDepthParams& dp)
+{
+    std::vector<DepthStep> out;
+    if (depth.empty() or depth.type() != CV_32F)
+        return out;
+    out.reserve(probe.samples.size());
+    for (const auto& s : probe.samples)
+    {
+        const float w = s.w_vis * s.w_depth;
+        if (not (w > 0.0f))
+            continue;
+        const int k0 = dp.offset_px_min;
+        const int k1 = std::max(dp.offset_px_max, k0 + static_cast<int>(std::lround(s.side_window_px)));
+        const float d_wall = side_depth_quantile(depth, dp, s.px.x, s.px.y, -s.n_in.x, -s.n_in.y, k0, k1);
+        const float d_ap = side_depth_quantile(depth, dp, s.px.x, s.px.y, s.n_in.x, s.n_in.y, k0, k1);
+        if (not (d_wall > 0.0f) or not (d_ap > 0.0f))
+            continue;   // no return on a side: not measured (a dropout through the hole looks the same as no hole)
+        out.push_back({d_ap - d_wall - s.plane_ddepth_dpx * static_cast<float>(k0 + k1), w, s.depth_m});
     }
     return out;
 }

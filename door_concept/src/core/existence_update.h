@@ -27,6 +27,7 @@
 #include "door_visibility.h"
 #include "place_belief.h"
 #include "../../../common/contour_edge/contour_edge_check.h"
+#include <opencv2/core.hpp>
 
 namespace rc::door::core
 {
@@ -61,6 +62,19 @@ struct ExistenceFrame
     float geo_mu1_sd = 2.0f;                     // μ1 = μ0 + geo_mu1_sd · s (★STARTING VALUE, fixed in-session; refit offline)
     float rotation_w = 1.0f;                     // what a frame taken at this camera turn rate can say (rotation_reliability): joins kappa, for hits and misses alike
     std::span<const FrameDetection> dets;        // this frame's door detections (association weights)
+    // ── the leaf-depth channel (frame_depth_model.h): the ZED depth frame in metres (CV_32F, NaN = no return) and its scale against the
+    //    RGB pixels the probe projects into. nullptr or empty ⇒ no leaf-depth term this cycle. Its own depth half: a fresh depth frame
+    //    (the RGB generation counts frames, the depth plane is staged with it).
+    const cv::Mat* depth = nullptr;
+    // the ZED packet's mask cells (door / occluder), built once per frame on first use and shared by every place
+    mutable std::optional<MaskCells> cells_cache;
+    [[nodiscard]] const MaskCells& zed_cells() const
+    {
+        if (not cells_cache) cells_cache = build_mask_cells(scene.pkt);
+        return *cells_cache;
+    }
+    float depth_scale_x = 1.0f, depth_scale_y = 1.0f;
+    std::function<void(const cv::Point2f&, int)> note_depth_point;   // the input recorder: a depth pixel (and its reach) the channel read
     std::function<void(const std::vector<cv::Point>&)> note_poly;   // the input recorder: a polygon the geometry channel read
 };
 

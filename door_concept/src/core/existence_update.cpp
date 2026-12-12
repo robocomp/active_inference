@@ -12,6 +12,8 @@
 #include "../door_phi_posterior.h"   // door_wall_extent: the wall segment that carries the aperture (the extent prior)
 #include <tuple>
 #include "../../../common/contour_edge/contour_edge_project.h"
+#include "../door_frame_evidence.h"
+#include "frame_depth_model.h"
 
 namespace rc::door::core
 {
@@ -278,6 +280,77 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
                 }
                 t.geo_dl = b.ledger.sum() - before;
             }
+        }
+    }
+    // ── the leaf depth (frame_depth_model.h): the predicted doorway frame's depth step, inside the hole against the wall beside it. A door
+    //    predicts a hole (a shut leaf in the reveal, or the space beyond an open one) at or behind the wall face; a wall predicts no step; an
+    //    object in front of the wall predicts the hole side NEARER. One frame = one term (the mean of its samples' ℓ), joined to the ZED's view.
+    //    Occlusion holds: another wall (wall_pass_weight, the door's own wall excluded), a non-door mask, the door's own leaf swung toward the
+    //    camera — each takes the sample's weight, so a hidden frame is no trial. ──
+    if (fr.depth != nullptr and not fr.depth->empty() and fr.depth->type() == CV_32F and fr.scene.room_T_zed.has_value()
+        and camera_usable(fr.scene.cam))
+    {
+        const auto& cam = fr.scene.cam;
+        const Eigen::Matrix4d zed_T_room = fr.scene.room_T_zed->inverse();
+        const rc::edges::PointProjector project = [&](const Eigen::Vector3d& Pr) -> std::optional<rc::edges::ProjectedVertex>
+        {
+            const Eigen::Vector4d Pc = zed_T_room * Pr.homogeneous();
+            if (Pc.y() <= 0.20) return std::nullopt;
+            const Eigen::Vector2d uv = camera_project(cam, Eigen::Vector3d(Pc.x(), Pc.y(), Pc.z()));
+            if (not uv.allFinite()) return std::nullopt;
+            rc::edges::ProjectedVertex v;
+            v.px = cv::Point2f(static_cast<float>(uv.x()), static_cast<float>(uv.y()));
+            v.depth_m = static_cast<float>(Pc.y());
+            return v;
+        };
+        const Vec2f cam_xy = xy_of(*fr.scene.room_T_zed);
+        const Eigen::Vector3f O = fr.scene.room_T_zed->block<3, 1>(0, 3).cast<float>();
+        const auto own = own_wall_edges(th, fr.scene.polygon);
+        const bool has_poly = fr.scene.polygon.size() >= 3;
+        const MaskCells& cells = fr.zed_cells();
+        const rc::door::PointVisibility visible = [&](const Eigen::Vector3f& P) -> float
+        {
+            float w = has_poly ? wall_pass_weight(cam_xy, Vec2f(P.x(), P.y()), fr.scene.polygon, own, fr.scene.band.sigma_m) : 1.0f;
+            if (const auto pv = project(P.cast<double>()); pv and cells.hides(pv->px.x, pv->px.y)) w = 0.0f;
+            return w;
+        };
+        // P(open) of the door's leaf: the fit's leaf posterior; a place with no leaf belief yet takes the prior the birth model uses.
+        const double po_fit = th.ai2_initialized ? th.ai2_belief.leaf_p_open(th.leaf_channel, fr.cfg.phi_max_rad)
+                                                 : std::numeric_limits<double>::quiet_NaN();
+        const float p_open_leaf = std::isfinite(po_fit) ? static_cast<float>(po_fit) : fr.cfg.ricoh_birth_p_open;
+        const rc::door::PointVisibility clear = [&](const Eigen::Vector3f& P) -> float
+        { return th.ai2_initialized and rc::door::leaf_blocks_sightline(th.leaf_pose, O, P) ? 1.0f - p_open_leaf : 1.0f; };
+        const float sigma_s = th.ai2_initialized ? std::sqrt(std::max(0.0f, th.ai2_belief.covariance()(0, 0))) : 0.0f;
+        const auto probe = rc::door::build_frame_probe(th.aperture, project, visible, clear, static_cast<int>(cam.width),
+                                                       static_cast<int>(cam.height), fr.cfg.frame_casing_m,
+                                                       fr.cfg.exist_boundary_sigma_m, sigma_s);
+        rc::edges::ContourDepthParams dp;
+        dp.depth_scale_x = fr.depth_scale_x; dp.depth_scale_y = fr.depth_scale_y;
+        const auto steps = rc::door::frame_depth_steps(probe, *fr.depth, dp);
+        if (fr.note_depth_point)
+            for (const auto& s : probe.samples)
+                fr.note_depth_point(s.px, dp.offset_px_max + static_cast<int>(std::lround(s.side_window_px)));
+        const FrameDepthTerm term = frame_depth_frame_term(steps, p_open_leaf);
+        if (term.w > 0.0)
+        {
+            std::size_t v = zed_v;
+            float kappa = zed_view_kappa;
+            const PoseOverlap po = pose_overlap_factor(fr.rt_cov, fr.scene.room_T_zed, th.aperture.centre_xy(), half_diag(th));
+            if (v == ViewLedger::npos)
+            {
+                kappa = po.kappa;
+                v = b.ledger.observe(cam_xy, th.aperture.centre_xy(), th.aperture.across_u(), half_diag(th), po.spread_m, visit);
+            }
+            // the trial's weight: the share of the frame that was measured (visible samples over the whole frame's) × κ
+            const float measured = probe.n_total > 0 ? static_cast<float>(term.w) / static_cast<float>(probe.n_total) : 0.0f;
+            const float w = measured * kappa;
+            const float before = b.ledger.sum();
+            b.ledger.add_frame_depth(v, static_cast<float>(term.l), w);
+            b.ledger.recompute(v, fr.geometry_may_refute);
+            touched.push_back(v);
+            t.fd_dl = b.ledger.sum() - before;
+            t.fd_l = static_cast<float>(term.l);
+            t.fd_w = w;
         }
     }
     // ── the fit's own support (channel sup): x, the clutter share of THIS door's fit, one ℓ per view (view_ledger). A place the

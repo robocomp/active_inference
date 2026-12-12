@@ -153,6 +153,10 @@ ContourDepthCheck = false
 # open-out door +7.8, shut door +16, phantom placements on blank wall mean -1.4 (max +0.6).
 # Log: `frame n=.. vis=.. exc=.. dep=..` on the [existence] line; frame_* columns in door_existence_log.csv.
 FrameContourCheck = true
+# FrameDepthCheck (2026-12-12, door_22): the frame's DEPTH half is now the existence ledger's LEAF-DEPTH channel `fd`
+# (src/core/frame_depth_model.h): per frame, the mean log ratio of the measured step densities (shut door / open hole / blank wall,
+# tools/fit_frame_depth.py on retina/etc/zed_orbits), one trial per view, two-sided; occlusion (walls, non-door masks, the own leaf) holds.
+# Logged as `fd dl= l=` on the [existence] line and fd_dl/fd_l/fd_w in door_existence_log.csv. false = no leaf-depth term.
 FrameDepthCheck = true
 # The CASING lining the opening stands proud of the wall (Webots Door.proto: 0.05 m boards, 0.05 m proud), so
 # a depth read just inside the predicted jamb lands on a surface NEARER than the wall: live try34 dep -0.45 on

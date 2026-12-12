@@ -163,6 +163,7 @@ struct ExistenceTrace
     float geo_x = kNan, geo_mu0 = kNan, geo_mu1 = kNan, geo_s = kNan;
     float sup_x = kNan, sup_dl = kNan, sup_c = kNan, sup_q = kNan;   // sup_c: the mask's coverage of the opening (the trial's weight with κ); sup_q: P(the window was on the opening)
             // the fit's clutter share this cycle and what ℓ_sup changed the ledger by (NaN = no fit)
+    float fd_dl = kNan, fd_l = kNan, fd_w = kNan;   // the leaf-depth channel: its ledger change, this frame's term and weight (NaN = not measured)
     float lid_dl = kNan;                       // the LiDAR opening channel (one-model): what the sweep's opening term changed the ledger sum by (NaN = no sweep reading)
     int zed_view = -1, ric_view = -1;          // ledger index of the view this frame joined (-1 = none)
     float delete_line = kNan;
