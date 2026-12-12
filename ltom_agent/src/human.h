@@ -89,6 +89,9 @@ public:
     void drop_session_preferences();                                    // the chat is gone: scope `now` ends
     // Repertory is written by a moved claim (the link is confirmed or cut, the question closed).
     Answer apply(const Claim& c, Repertory& r, std::int64_t now_ms);
+    // The robot's own check of an open report (reported evidence): the first outcome for `stamp` is kept, a later one for the
+    // same stamp changes nothing. True when it was newly scored.
+    bool score_report(std::uint64_t stamp, double outcome);
     void set(Human h);
     bool dirty() const { return dirty_; }
     void clear_dirty() { dirty_ = false; }

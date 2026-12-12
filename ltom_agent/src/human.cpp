@@ -244,6 +244,20 @@ Answer HumanBook::apply(const Claim& c, Repertory& r, std::int64_t now_ms)
     return answer("rejected: unknown claim");
 }
 
+bool HumanBook::score_report(std::uint64_t stamp, double outcome)
+{
+    if (stamp == 0) return false;
+    for (auto& r : human_.reports)
+        if (r.stamp == stamp)
+        {
+            if (r.outcome.has_value()) return false;
+            r.outcome = static_cast<float>(outcome);
+            dirty_ = true;
+            return true;
+        }
+    return false;
+}
+
 void HumanBook::set(Human h)
 {
     human_ = std::move(h);

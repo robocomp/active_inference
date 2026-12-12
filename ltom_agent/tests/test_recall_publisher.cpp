@@ -75,6 +75,19 @@ static void test_existence_on_the_recall(Fixture& f)
     const auto n = f.node(rname(kUid3));
     CHECK(n.has_value() and f.G->get_attrib_by_name<obj_exist_prob_att>(*n) == 0.06f);
 }
+// Reported evidence: one "gone" report about a remembered chair (exist 0.9) lowers what the recall offers, on the log-odds scale.
+static void test_gone_lowers_recall_exist_prob(Fixture& f)
+{
+    auto r = recall(kUid3, 1.5, -2.0, 0.5);
+    r.exist_prob = 0.9f;
+    f.pub->sync(f.room1, std::vector<ltom::Recall>{r});
+    CHECK(f.G->get_attrib_by_name<obj_exist_prob_att>(*f.node(rname(kUid3))) == std::optional<float>(0.9f));
+    r.report_logit = -1.386;   // the person's open report, folded in the next sync (the node stays offered)
+    f.pub->sync(f.room1, std::vector<ltom::Recall>{r});
+    const auto p = f.G->get_attrib_by_name<obj_exist_prob_att>(*f.node(rname(kUid3)));
+    const double want = 1.0 / (1.0 + std::exp(-(std::log(9.0) - 1.386)));
+    CHECK(p.has_value() and std::abs(*p - want) < 1e-4 and std::abs(*p - 0.692) < 1e-3);
+}
 // XP1 (owner 2026-12-09): a doubtful object must not come back from memory at full weight. End to end through the real code:
 // Repertory::observe (the owner's statements) -> death -> select_recalls -> RecallPublisher (obj_exist_prob on the recall node) ->
 // rc::recall_candidates (what the bed agent gathers, with its class prior for an unstated memory) -> rc::choose_recall.
@@ -408,6 +421,7 @@ int main()
         std::println("{} {}", failures == before ? "ok  " : "FAIL", name);
     };
     run("test_existence_on_the_recall", test_existence_on_the_recall);
+    run("test_gone_lowers_recall_exist_prob", test_gone_lowers_recall_exist_prob);
     run("test_doubtful_memory_does_not_outrank_a_live_detection", test_doubtful_memory_does_not_outrank_a_live_detection);
     run("test_colour_and_link_on_the_recall", test_colour_and_link_on_the_recall);
     run("test_inserts_under_room", test_inserts_under_room);

@@ -87,6 +87,10 @@ struct Entry
     // On a live uid's entry: the owner said they did not move it (their "no"). The owner is the only one who moves
     // things, so it is NEW: no memory may continue it, whichever the chair agent's MAP names next (moved_chair_4).
     bool said_new = false;
+    // What the person's open reports about this REMEMBERED object add to its existence log-odds, in nats (negative: "it is gone",
+    // "it moved"). Recomputed from the HumanBook every cycle (report_publisher.h apply_object_reports), never persisted; it is 0
+    // again once the robot's own look has scored the report.
+    double report_logit = 0;
     // The object frame the stored yaws and thumbnail bins are in (K2b, 2026-11-25). "" = as its producer wrote it, unstated.
     // kYawBackPlusY = +y is the object's BACK (the countable convention); written by the one-time chair migration
     // (yaw_migration.h), which also uses it to stay idempotent. Absent in older files.
@@ -130,6 +134,8 @@ public:
                     const std::set<std::uint64_t>& present, std::int64_t now_ms);
     void close_open_lives_as_gap();     // at load: every alive life -> End::gap, end_ms = last_seen_ms
     const std::map<std::uint64_t, Entry>& entries() const { return entries_; }
+    void set_report_logit(std::uint64_t uid, double logit)   // derived state: marks nothing dirty
+    { if (const auto it = entries_.find(uid); it != entries_.end()) it->second.report_logit = logit; }
     void insert_loaded(Entry e);        // the loader's door; marks nothing dirty
     void merge_thumb(std::uint64_t uid, int bin, float score, std::vector<std::uint8_t> jpeg);   // keeps the better view; a uid not in memory is ignored
     // FM1: `dropped` is the same object as `survivor` (entry_merge.h decided it): its history, keyframes, views and sightings

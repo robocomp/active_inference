@@ -60,6 +60,15 @@ target_link_libraries(test_pref_publisher
   ${STATIC_LIBS} ${SPECIFIC_LIBS} ${QT_LIBRARIES} ${Ice_LIBRARIES})
 set_target_properties(test_pref_publisher PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
 
+# Reported evidence: open reports on the working graph, scored by the robot's own evidence, folded into a memory.
+add_executable(test_report_publisher test_report_publisher.cpp ../src/report_publisher.cpp ../src/human.cpp ../src/recall_select.cpp ../src/repertory.cpp)
+target_compile_definitions(test_report_publisher PRIVATE LTOM_ROOT_JSON="${CMAKE_CURRENT_LIST_DIR}/ltom_root.json")
+target_include_directories(test_report_publisher PRIVATE ../../common $ENV{ROBOCOMP}/classes)
+target_link_libraries(test_report_publisher
+  ${LIBS} dsr_core dsr_gui dsr_api fastcdr fastdds osgDB OpenThreads Eigen3::Eigen QGLViewer-qt6 Qt6OpenGLWidgets
+  ${STATIC_LIBS} ${SPECIFIC_LIBS} ${QT_LIBRARIES} ${Ice_LIBRARIES})
+set_target_properties(test_report_publisher PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+
 # The repertory projected onto the memory graph: DSR-linked, private DDS domain 63.
 add_executable(test_memory_graph test_memory_graph.cpp ../src/memory_graph.cpp ../src/recall_publisher.cpp ../src/recall_select.cpp ../src/repertory.cpp)
 target_compile_definitions(test_memory_graph PRIVATE LTOM_ROOT_JSON="${CMAKE_CURRENT_LIST_DIR}/ltom_root.json")
