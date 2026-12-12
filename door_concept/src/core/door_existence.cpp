@@ -301,8 +301,12 @@ std::vector<FrameDetection> DoorCore::frame_detections() const
     std::vector<FrameDetection> v;
     v.reserve(dets_.size());
     for (std::size_t i = 0; i < dets_.size(); ++i)
-        v.push_back({dets_[i].xy, dets_[i].xy_var, dets_[i].sensor, i < det_w_.size() ? det_w_[i] : 1.0f,
-                     i < det_adm_.size() ? det_adm_[i] != 0 : true});
+    {
+        FrameDetection d{dets_[i].xy, dets_[i].xy_var, dets_[i].sensor, i < det_w_.size() ? det_w_[i] : 1.0f,
+                         i < det_adm_.size() ? det_adm_[i] != 0 : true};
+        if (i < det_rows_.size()) { d.row_top = det_rows_[i][0]; d.row_bottom = det_rows_[i][1]; d.col = det_rows_[i][2]; }
+        v.push_back(d);
+    }
     return v;
 }
 

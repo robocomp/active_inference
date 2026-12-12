@@ -399,6 +399,7 @@ private:
     std::vector<Candidate> candidates_;
     StepProfile prof_;
     std::vector<float> det_w_;         // per dets_ index: its reliability (YOLO confidence x the ricoh's wall/variance weight x P(unclaimed by another concept))
+    std::vector<std::array<float, 3>> det_rows_;   // per dets_ index: the ZED mask's image extent (top row, bottom row, mean column); NaN for a 360 slice
     std::vector<char> det_adm_;        // per dets_ index: frame_admissible (an inadmissible frame is no trial for its place)
     std::unordered_map<std::uint64_t, int> observed_frame_;   // door → the mask frame its belief already holds (a newborn's birth frame)
     std::vector<int> det_candidate_;   // per dets_ index: the candidate it fed this frame (-1 = none / a live door's)

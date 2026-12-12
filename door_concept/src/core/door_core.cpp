@@ -491,6 +491,7 @@ void DoorCore::associate(const DoorCycleInput& in, DoorCycleOutput& out)
     dets_.clear();
     det_w_.clear();
     det_adm_.clear();
+    det_rows_.clear();
     const auto& pkt = masks_.packet();
 
     // ★BIRTH EVIDENCE — the shared CREATE policy (common/instance_tracker/birth_evidence.h). This agent fed
@@ -539,9 +540,10 @@ void DoorCore::associate(const DoorCycleInput& in, DoorCycleOutput& out)
             if (sl.support_end <= sl.support_begin) { ++ctr.no_support; continue; }
             if (not sl.has_depth) { ++ctr.bearing_only; continue; }
 
-            // (No size test on the raw MASK height - neither a weight nor a gate: spec 3.2 scores size only on the FITTED width/height
+            // (No size test on the raw MASK height for BIRTH - neither a weight nor a gate: spec 3.2 scores size only on the FITTED width/height
             //  with their posterior sds, in the place prior. A short fragment or a counter is a candidate whose size term is large and
-            //  negative; it is not born because its L stays below 0.)
+            //  negative; it is not born because its L stays below 0. 2026-12-12: the mask's IMAGE extent does weigh its ASSOCIATION to an
+            //  existing place — existence_update.h mask_extent_match, against the extent that place predicts in this camera.)
             rc::DetectionView dv;
             dv.xy = Eigen::Vector2f(sl.centroid.x(), sl.centroid.y());
             dv.slice_index = i;
@@ -611,6 +613,21 @@ void DoorCore::associate(const DoorCycleInput& in, DoorCycleOutput& out)
             // fit would refuse (frame_admissible) is not a trial for the place it lands on (FrameDetection::admissible).
             det_w_.push_back(confidence_reliability(sl.confidence, detectors_.confidence) * ricoh_w * unclaimed_w);   // P(genuine | score), not the raw score: a borderline mask is worth almost nothing (detector_llr.h)
             det_adm_.push_back(frame_admissible(sl, ego_, cfg));
+            {   // the mask's image extent (mask_extent_match): ZED pixels only — a 360 slice's pixels are not in a projection the core models
+                constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+                std::array<float, 3> ext{nan, nan, nan};
+                const std::size_t pb = std::min<std::size_t>(sl.pixel_begin, pkt.mask_pixels.size());
+                const std::size_t pe = std::min<std::size_t>(sl.pixel_end, pkt.mask_pixels.size());
+                if (sl.source == 0 and pe > pb)
+                {
+                    float r0 = std::numeric_limits<float>::infinity(), r1 = -r0;
+                    double cs = 0.0;
+                    for (std::size_t k = pb; k < pe; ++k)
+                    { r0 = std::min(r0, pkt.mask_pixels[k].y()); r1 = std::max(r1, pkt.mask_pixels[k].y()); cs += pkt.mask_pixels[k].x(); }
+                    ext = {r0, r1, static_cast<float>(cs / static_cast<double>(pe - pb))};
+                }
+                det_rows_.push_back(ext);
+            }
             dets_.push_back(dv);
         }
     // The remembered-door look reads this frame's detections as "seen there" (door_look.h, step_remembered_looks).

@@ -65,8 +65,11 @@ CamResult observe_camera(PlaceBelief& b, const rc::DoorFitState& th, const Exist
     //  the place from a truncated / motion-smeared frame makes this camera's frame NO TRIAL — neither a hit nor a miss.
     if (inadmissible_near(fr.dets, sensor, door_xy, pos_var + th.chain_cov_xx, fr.cfg))
         return r;
+    // the mask's image extent against the one this door predicts in THIS camera (mask_extent_match); occluders from the ZED packet's masks
+    const auto extent = [&](const FrameDetection& d)
+    { return mask_extent_match(d, th, room_T_cam, spec, sensor == 0 ? &fr.zed_cells() : nullptr, fr.cfg.door_prior_h_std, fr.cfg.exist_boundary_sigma_m); };
     r.hit = sensor == self_sensor ? kappa * self_w
-                                  : association_weight(fr.dets, sensor, door_xy, pos_var + th.chain_cov_xx, kappa, fr.cfg);
+                                  : association_weight(fr.dets, sensor, door_xy, pos_var + th.chain_cov_xx, kappa, fr.cfg, extent);
     // ★Ruling R4: a 360 frame whose processed strips are unknown looked at NOTHING (no miss), but a detection of THIS door
     //  proves the look at its bearing: a window spanning the door's own angular extent from the camera.
     std::array<Vec2f, 1> hit_window{};
@@ -121,15 +124,44 @@ rc::edges::ContourSet leaf_contour(const ExistenceScene& sc, const rc::DoorFitSt
     return rc::edges::project_quad(quad, along, 2.0f * hw, project);
 }
 
-float association_weight(std::span<const FrameDetection> dets, int sensor, const Vec2f& xy, float var, float kappa,
-                         const rc::DoorConfig& cfg)
+float mask_extent_match(const FrameDetection& d, const rc::DoorFitState& th, const Mat4d& room_T_cam, const CameraSpec& spec,
+                        const MaskCells* cells, float h_sd_m, float boundary_sigma_m)
 {
+    if (not std::isfinite(d.row_top) or not std::isfinite(d.row_bottom) or not std::isfinite(d.col) or spec.height == 0
+        or not (th.aperture.h > 0.0f))
+        return 1.0f;
+    const Mat4d cam_T_room = room_T_cam.inverse();
+    const Vec2f c = th.aperture.centre_xy();
+    const auto px = [&](double z) { return project(spec, (cam_T_room * Eigen::Vector4d(c.x(), c.y(), z, 1.0)).head<3>()); };
+    const auto top = px(th.aperture.h), bot = px(0.0);
+    if (not top or not bot) return 1.0f;
+    const double v_top = std::min(top->y(), bot->y()), v_bot = std::max(top->y(), bot->y());
+    const double px_per_m = (v_bot - v_top) / th.aperture.h;
+    if (not (px_per_m > 0.0)) return 1.0f;
+    // the predicted VISIBLE extent: inside the image, and not behind a nearer masked object (the rows of the door's centre column it hides)
+    const double r0 = std::max(0.0, v_top), r1 = std::min(static_cast<double>(spec.height) - 1.0, v_bot);
+    double e_pred = 0.0;
+    const float u = static_cast<float>(0.5 * (top->x() + bot->x()));
+    for (double r = r0; r <= r1; r += 1.0)
+        if (cells == nullptr or not cells->hides(u, static_cast<float>(r))) e_pred += 1.0;
+    if (not (e_pred >= 1.0)) return 1.0f;
+    const double e_obs = std::max(1.0, static_cast<double>(d.row_bottom) - d.row_top + 1.0);
+    const double s_px = boundary_sigma_m * px_per_m, rh = h_sd_m / th.aperture.h;
+    const double s2 = rh * rh + s_px * s_px * (1.0 / (e_pred * e_pred) + 1.0 / (e_obs * e_obs));
+    const double lr = std::log(e_obs / e_pred);
+    return static_cast<float>(std::exp(-0.5 * lr * lr / std::max(s2, 1e-12)));
+}
+
+float association_weight(std::span<const FrameDetection> dets, int sensor, const Vec2f& xy, float var, float kappa,
+                         const rc::DoorConfig& cfg, const std::function<float(const FrameDetection&)>& extent)
+{
+    const auto ext = [&](const FrameDetection& d) { return extent ? extent(d) : 1.0f; };
     if (cfg.exist_one_model)
     {   // one-model: d.w is the detection's reliability times THIS place's responsibility for it (door_mask_causes.h); the gate that
         // used to stand here (the tracker's Mahalanobis radius) is the cause's likelihood, so the weight is just the best of them
         float best = 0.0f;
         for (const auto& d : dets)
-            if ((d.sensor != 0) == (sensor != 0) and d.admissible) best = std::max(best, d.w);
+            if ((d.sensor != 0) == (sensor != 0) and d.admissible) best = std::max(best, d.w * ext(d));
         return kappa * best;
     }
     const float rn2 = cfg.tracker_detection_noise_m * cfg.tracker_detection_noise_m;
@@ -140,7 +172,7 @@ float association_weight(std::span<const FrameDetection> dets, int sensor, const
         const float S = std::max(1e-9f, var + (d.xy_var >= 0.0f ? d.xy_var : rn2));
         const float m2 = (d.xy - xy).squaredNorm() / S;
         if (m2 <= cfg.tracker_gate_mahalanobis)   // the tracker's own association gate (squared, 3σ)
-            best = std::max(best, d.w * std::exp(-0.5f * m2));
+            best = std::max(best, d.w * std::exp(-0.5f * m2) * ext(d));
     }
     return kappa * best;
 }
