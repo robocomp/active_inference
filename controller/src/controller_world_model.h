@@ -65,8 +65,11 @@ public:
     std::optional<Eigen::Vector2f> read_node_room_xy(std::uint64_t node_id, std::uint64_t timestamp_ms) const;
 
     // ── MOTION PREFERENCES (2026-12-11): how the person wants the robot to move (speed, turn rate, clearance / slow_near around
-    // named objects), refreshed with the place preferences each cycle. The footprints are resolved through the main-thread inner-eigen
-    // instance; a preference whose object is "" or has no node / pose contributes nothing.
+    // named objects). refresh_motion_prefs() re-reads them from the graph and resolves the footprints; the session calls it once per
+    // cycle in sync_world_state, in every drive mode (independent of the place-cost term, which runs only with the affordance
+    // contest). The footprints are resolved through the main-thread inner-eigen instance; a preference whose object is "" or has
+    // no node / pose contributes nothing.
+    void refresh_motion_prefs() const;
     const rc::pref::MotionPrefs &motion_prefs() const { return motion_prefs_; }
     const std::vector<rc::policy::ClearanceFootprint> &clearance_footprints() const { return clear_fp_; }
     const std::vector<rc::policy::SlowNearFootprint> &slow_near_footprints() const { return slow_fp_; }

@@ -135,8 +135,12 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
             policy_period_s_ = policy_period_s_ > 0.f ? 0.8f * policy_period_s_ + 0.2f * static_cast<float>(dt) : static_cast<float>(dt);
         else policy_period_s_ = 0.f;
     }
-    // ★ MOTION PREFERENCES: the world model's resolved copy for this cycle (policy cost, route density, tracker ceilings read it).
+    // ★ MOTION PREFERENCES: re-read from the graph HERE, every cycle and in every drive mode (read_target_in_room, the place
+    //   preferences' refresh, is skipped in the mission / Target / Command-without-order modes), then the world model's
+    //   resolved copy for this cycle (policy cost, route density, tracker ceilings read it). A preference said mid-mission
+    //   applies on the next cycle, and "forget that" restores the speed on the next cycle.
     {
+        world_model.refresh_motion_prefs();
         motion_prefs_ = world_model.motion_prefs();
         motion_clear_ = world_model.clearance_footprints();
         motion_slow_ = world_model.slow_near_footprints();

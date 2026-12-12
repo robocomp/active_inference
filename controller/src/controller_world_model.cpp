@@ -313,9 +313,14 @@ std::optional<rc::policy::PrefFootprint> ControllerWorldModel::read_object_footp
     return fp;
 }
 
-void ControllerWorldModel::update_pref_term() const
+// ★ MOTION PREFERENCES, EVERY CYCLE, EVERY MODE (final review C1, 2026-12-12): called once per control cycle from
+//   ControllerSession::sync_world_state, on the main thread, whatever the drive mode. It was folded into update_pref_term,
+//   which runs only inside read_target_in_room — skipped in the mission, Target and Command-without-order modes — so a
+//   preference said mid-mission never applied and "forget that" never restored the speed there.
+void ControllerWorldModel::refresh_motion_prefs() const
 {
-    auto prefs = rc::pref::load_place_preferences(*graph_);
+    if (not graph_) return;
+    const auto prefs = rc::pref::load_place_preferences(*graph_);
     // The motion kinds (speed, turn rate, clearance, slow_near) are not place costs: they go to the policy, the route and the
     // tracker through motion_prefs() and the resolved footprints, and are logged once per change.
     motion_prefs_ = rc::pref::motion_prefs(prefs);
@@ -334,6 +339,13 @@ void ControllerWorldModel::update_pref_term() const
             std::println("[motion-pref] {}", line);
         }
     }
+}
+
+// The place half: the "pref" cost term in the affordance contest (read_target_in_room, only where the contest runs).
+void ControllerWorldModel::update_pref_term() const
+{
+    auto prefs = rc::pref::load_place_preferences(*graph_);
+    std::erase_if(prefs, [](const rc::pref::PlacePreference &p) { return rc::pref::is_motion_kind(p.kind); });
     if (prefs.empty())
     {
         affordance_manager_->clear_cost_term("pref");
