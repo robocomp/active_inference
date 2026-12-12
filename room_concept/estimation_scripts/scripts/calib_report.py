@@ -28,12 +28,20 @@ def fit_room1(path):
 MAN = "/home/pbustos/robocomp/components/active_inference/common/concept_manifest"
 def footprint(cls):
     """(w, d) class footprint means from <class>.concept.toml: [prior.footprint] mean_m (+ depth_mean_m), hood: [prior.depth] mean_m."""
-    sec = None; v = {}
+    # A class with no single footprint (table: coffee .. dining, [[prior.size_mixture]]) uses its mixture's weighted mean
+    # long/short extents — still the class prior, never the node's own estimate (the label rule stays estimate-free).
+    sec = None; v = {}; mix = []
     for l in open(f"{MAN}/{cls}.concept.toml", errors="replace"):
-        m = re.match(r"\s*\[([\w.]+)\]", l)
+        if re.match(r"\s*\[\[prior\.size_mixture\]\]", l): sec = "mix"; mix.append({}); continue
+        m = re.match(r"\s*\[\[?([\w.]+)\]\]?", l)
         if m: sec = m.group(1); continue
+        m = re.match(r"\s*(weight|long_mean_m|short_mean_m)\s*=\s*([-\d.eE]+)", l)
+        if m and sec == "mix": mix[-1][m.group(1)] = float(m.group(2)); continue
         m = re.match(r"\s*(mean_m|depth_mean_m)\s*=\s*([-\d.eE]+)", l)
         if m and sec in ("prior.footprint", "prior.depth"): v.setdefault((sec, m.group(1)), float(m.group(2)))
+    if ("prior.footprint", "mean_m") not in v and mix:
+        W = sum(c["weight"] for c in mix)
+        return sum(c["weight"]*c["long_mean_m"] for c in mix)/W, sum(c["weight"]*c["short_mean_m"] for c in mix)/W
     w = v[("prior.footprint", "mean_m")]
     d = v.get(("prior.footprint", "depth_mean_m"), v.get(("prior.depth", "mean_m"), w))
     return w, d
