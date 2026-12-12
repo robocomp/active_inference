@@ -173,6 +173,55 @@ int main()
             assert(preferences_learned_text({}, names).empty()); ++checks;
         }
     }
+    {   // reported evidence (2026-12-08 spec §5): observes claims
+        const std::string door = rc::reported::encode_claim({rc::reported::Predicate::door_shut, "door_2"});
+        assert(claim_readback(HumanClaim{.kind = "observes", .value = door}, "door_2") == "door_2 is shut \xE2\x80\x94 you are telling me?"); ++checks;
+        assert(claim_readback(HumanClaim{.kind = "observes", .value = "gone|mem:41"}, "chair_36 (the one I remember in room_2)")
+               == "chair_36 (the one I remember in room_2) is gone \xE2\x80\x94 you are telling me?"); ++checks;
+    }
+    {
+        const std::string door = rc::reported::encode_claim({rc::reported::Predicate::door_shut, "door_2"});
+        assert(claim_recorded_words(HumanClaim{.kind = "observes", .value = door}, "door_2")
+               == "I noted that door_2 is shut; I will weigh it, and check when I pass."); ++checks;
+        assert(claim_recorded_words(HumanClaim{.kind = "observes", .value = "moved|mem:41"}, "chair_36")
+               == "I noted that chair_36 has moved; I will weigh it, and check when I pass."); ++checks;
+    }
+    {   // an object in view is refused (my own view decides); one with no memory uid is refused; a remembered one passes
+        auto lv = [](std::string n, std::uint64_t uid) {
+            ObjectFact o{.name = std::move(n), .subtype = "chair", .room = "room_1", .in_current_room = true};
+            o.dist_m = 2.0; o.bearing_deg = 0; o.uid = uid; return o; };
+        const std::vector<std::string> none;
+        const HumanFacts nobody;
+        RememberedObject m36{.name = "chair_36", .subtype = "chair", .room = "room_2"}; m36.uid = 36;
+        RememberedObject m0{.name = "chair_40", .subtype = "chair", .room = "room_2"};
+        const auto in_view = resolve_reported_object("chair_34", nobody, {lv("chair_34", 34)}, {}, none, std::nullopt, 55);
+        assert(in_view.refusal == "I can see it now; my own view decides"); ++checks;
+        const auto remembered = resolve_reported_object("chair_36", nobody, {}, {m36}, none, std::nullopt, 55);
+        assert(remembered.refusal.empty() and remembered.cand.has_value() and remembered.cand->uid == 36); ++checks;
+        const auto by_class = resolve_reported_object("the chair", nobody, {}, {m36}, none, std::nullopt, 55);
+        assert(by_class.refusal.empty() and by_class.cand.has_value() and by_class.cand->uid == 36); ++checks;
+        const auto no_uid = resolve_reported_object("chair_40", nobody, {}, {m0}, none, std::nullopt, 55);
+        assert(not no_uid.refusal.empty() and no_uid.refusal.contains("no long-term memory id")); ++checks;
+        const auto nothing = resolve_reported_object("chair_77", nobody, {}, {}, none, std::nullopt, 55);
+        assert(not nothing.refusal.empty() and not nothing.cand.has_value()); ++checks;
+        RememberedObject m37{.name = "chair_37", .subtype = "chair", .room = "room_3"}; m37.uid = 37;
+        const auto two = resolve_reported_object("the chair", nobody, {}, {m36, m37}, none, std::nullopt, 55);
+        assert(two.refusal.empty() and not two.cand.has_value() and two.ask.size() == 2); ++checks;
+    }
+    {   // what_i_learned lists the reports: unscored, then scored right / wrong
+        const auto name_of = [](std::uint64_t uid) { return uid == 41 ? std::string("chair_36") : std::string{}; };
+        std::vector<ReportFact> rs{
+            {.predicate = "door_shut", .target = "door_2", .said_ms = 1796990400000},                      // 2026-12-11 12:00 UTC
+            {.predicate = "door_shut", .target = "door_2", .said_ms = 1796990400000, .outcome = 0.9f},
+            {.predicate = "door_shut", .target = "door_2", .said_ms = 1796990400000, .outcome = 0.1f},
+            {.predicate = "gone", .target = "mem:41", .said_ms = 1796990400000, .outcome = 0.1f}};
+        const std::string t = reports_learned_text(rs, name_of);
+        assert(t.contains("you told me door_2 is shut (11 Dec); I have not looked yet")); ++checks;
+        assert(t.contains("you told me door_2 is shut (11 Dec); I looked: you were right")); ++checks;
+        assert(t.contains("you told me door_2 is shut (11 Dec); I looked: it was open")); ++checks;
+        assert(t.contains("you told me chair_36 is gone (11 Dec); I looked: it was there")); ++checks;
+        assert(reports_learned_text({}, name_of).empty()); ++checks;
+    }
     std::println("test_human_claim: {} checks passed", checks);
     return 0;
 }

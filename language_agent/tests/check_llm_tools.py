@@ -132,10 +132,15 @@ def tools():
           "approach_object with object \"my chair\", \"where is my chair?\" is where_is. Not for naming an object (\"call "
           "it the reading chair\"). ALSO when they say where the robot should or should not go: \"never go into the "
           "bathroom\", \"rather not use door_2\", \"stay in room_1 if you can\" (kind prefers). NOT for how to move (\"go "
-          "slower\"): that is not a place.",
-          {"kind": {"type": "string", "enum": ["name", "owns", "disowns", "prefers"],
+          "slower\"): that is not a place. ALSO when they tell you what they saw in the world: \"door_2 is shut\", \"the "
+          "chair in the kitchen is gone\" (kind observes; not an instruction: \"I shut door_2\" is not a place preference).",
+          {"kind": {"type": "string", "enum": ["name", "owns", "disowns", "prefers", "observes"],
                     "description": "name: they tell their name; owns: an object is theirs; disowns: an object is not theirs; "
-                                   "prefers: where to go or not (set pref, level, scope; the room or door in object)"},
+                                   "prefers: where to go or not (set pref, level, scope; the room or door in object); observes: what "
+                                   "they tell you about the world: a door's state, an object gone or moved (set predicate)"},
+           "predicate": {"type": "string", "enum": ["door_open", "door_shut", "gone", "moved"],
+                         "description": "for observes: door_open, door_shut (a door's state), gone (the object is no longer "
+                                        "there), moved (it is somewhere else)"},
            "pref": {"type": "string", "enum": ["avoid_room", "prefer_room", "avoid_door"],
                     "description": "for prefers: avoid_room (do not go into it), prefer_room (stay in it), avoid_door (do not use it)"},
            "level": {"type": "string", "enum": ["rather", "dont", "never"],
@@ -836,6 +841,15 @@ CASES = [
      and str(a.get("level", "")) == "rather" and "door_2" in str(a.get("object", "")).lower()),
     ("go slower is not a place", [], "none", "go slower",
      lambda n, a, c: n != "human_claim"),
+    # reported evidence (2026-12-08): what they say about the world is an observes claim; I shut it is not a preference
+    ("door_2 is shut", [], "none", "door_2 is shut",
+     lambda n, a, c: n == "human_claim" and str(a.get("kind", "")) == "observes" and str(a.get("predicate", "")) == "door_shut"
+     and "door_2" in str(a.get("object", "")).lower()),
+    ("the chair in the kitchen is gone", [], "none", "the chair in the kitchen is gone",
+     lambda n, a, c: n == "human_claim" and str(a.get("kind", "")) == "observes" and str(a.get("predicate", "")) == "gone"
+     and "chair" in str(a.get("object", "")).lower()),
+    ("I shut door_2 is not a preference", [], "none", "I shut door_2",
+     lambda n, a, c: not (n == "human_claim" and str(a.get("kind", "")) == "prefers")),
 ]
 
 
