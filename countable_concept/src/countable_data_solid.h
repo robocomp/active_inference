@@ -42,6 +42,23 @@ inline std::vector<float> pack_data_solid(const CountableState& s, const rc::cou
     return {s.cx, s.cy, span.z0(s.countable_height), s.yaw, s.w, s.h, span.height(s.countable_height)};
 }
 
+// M4 (final review v3.1): an instance (re)created over its OWN node — an agent restart, a re-ensure — seeds from the data-only
+// solid it published, not from its RT: the RT carries the NI projection, and seeding the data-only belief there would feed the
+// projection back into the recursion it was kept out of (R12, R16). Every span reads H back the same way: the node's origin z is
+// the body's base and height_m its extent above it, so H = z + height (floor: z = 0; hanging: z = H − e; resting: z = b̄). A
+// resting body's base mean is that z. No data solid ⇒ unchanged (the RT seed stands).
+inline void seed_from_data_solid(CountableState& s, float& rests_base_mean, bool rests_on, const std::optional<DataSolid>& ds)
+{
+    if (not ds) return;
+    s.cx = ds->x;
+    s.cy = ds->y;
+    s.yaw = ds->yaw;
+    s.w = ds->w;
+    s.h = ds->d;
+    s.countable_height = ds->z + ds->height;
+    if (rests_on) rests_base_mean = ds->z;
+}
+
 // The neighbour as the RECURSION sees it (G3, the support base): its published ForeignBox (std, class, solid table, id unchanged)
 // with the data-only pose and extents in place of the projected ones. No data solid ⇒ the published box, unchanged.
 inline rc::ai::beam::ForeignBox recursion_view(rc::ai::beam::ForeignBox published, const std::optional<DataSolid>& ds)

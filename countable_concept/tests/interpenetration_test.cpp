@@ -225,6 +225,17 @@ template <class Pr> static float active_eps_of(const Pr& pr)
     else if constexpr (requires { pr.resolution_m; }) return float(pr.resolution_m);
     else return 0.0f;
 }
+// M4: ensure_instance's seed from the instance's own data solid (rc::seed_from_data_solid); false when the build has none (the red
+// build at 5201471f), so the same test compiles there and fails.
+template <class S, class D> static bool seed_from_ds(S& s, float& base, bool rests_on, const D& ds)
+{
+    if constexpr (requires { seed_from_data_solid(s, base, rests_on, ds); })   // unqualified: found by ADL on rc::CountableState
+    {
+        seed_from_data_solid(s, base, rests_on, ds);
+        return true;
+    }
+    else return false;
+}
 // The joint MAP: the better of LM from the data-only means and from `x0` (the agents' fixed point).
 static std::vector<Th> joint_map(const std::vector<Obj>& o, const std::vector<Th>& x0, double sig, double* F = nullptr)
 {
@@ -1663,6 +1674,34 @@ int main(int argc, char** argv)
                         judge(name, g, pub, quiet, mixed, writes);
                     }
             }
+#if not defined(NI_RED_V2) and not defined(NI_RED_P1)
+            // M4 (final review v3.1): an instance re-created over its own node seeds from the DATA-ONLY solid it published, not from
+            //     its RT (the NI projection). Floor-anchored, hanging (extent 0.30 m) and resting (base 0.70 m) spans: the seed is the
+            //     data-only state — centre, yaw, footprint exactly, H = z + height to the float's rounding, a resting base = z.
+            {
+                rc::countable::VerticalSpan floor_span, hang_span, rest_span;
+                hang_span.extent_m = 0.30f;
+                rest_span.rests = true;
+                rest_span.base_m = 0.70f;
+                for (const auto* span : {&floor_span, &hang_span, &rest_span})
+                {
+                    rc::CountableState data{}, pub{};
+                    data.cx = 2.713f; data.cy = 3.418f; data.yaw = 0.31f; data.w = 0.82f; data.h = 0.61f; data.countable_height = 1.12f;
+                    pub = data;
+                    pub.cy += 0.69f; pub.w -= 0.40f;   // a projected RT, as the live table's
+                    rc::CountableState seed = pub;     // what the RT read leaves
+                    float base = 0.0f;
+                    const bool has = seed_from_ds(seed, base, span->rests_on(), rc::parse_data_solid(rc::pack_data_solid(data, *span)));
+                    const bool ok = has and seed.cx == data.cx and seed.cy == data.cy and seed.yaw == data.yaw and seed.w == data.w and
+                                    seed.h == data.h and std::abs(seed.countable_height - data.countable_height) <= 4.0f * std::numeric_limits<float>::epsilon() and
+                                    (not span->rests_on() or base == span->z0(data.countable_height));
+                    std::printf("  (d) M4 seed from own data_solid (%s): has %d, cy %.3f (data %.3f, RT %.3f), w %.3f, H %.6f (data %.6f), base %.3f\n",
+                                span->hangs() ? "hanging" : span->rests_on() ? "resting" : "floor", int(has), double(seed.cy), double(data.cy),
+                                double(pub.cy), double(seed.w), double(seed.countable_height), double(data.countable_height), double(base));
+                    CHECK(ok);
+                }
+            }
+#endif
             // I1: normal motion's yaw step is the corner-motion metric against 3 mm — a yaw change writes iff it moves the farthest
             //     footprint point (½·diag·|Δyaw|) more than 3 mm (rc::rtcov::rt_pose_moved's statement), not a 5 mrad step
 #ifndef NI_RED_V2

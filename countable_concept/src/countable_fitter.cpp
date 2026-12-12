@@ -1092,6 +1092,17 @@ bool CountableFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_
         }
     }
 
+    // M4 (final review v3.1): the RT carries the NI PROJECTION; an instance re-created over its own node (a restart, a
+    // re-ensure) seeds its data-only belief from the data_solid it published, in the same room frame (the RT's parent, read above)
+    if (room_node_id_ != 0 and G_->get_edge(room_node_id_, node.id(), "RT").has_value())
+        if (const auto a = G_->get_attrib_by_name<data_solid_att>(node); a.has_value())
+            if (const auto ds = rc::parse_data_solid(a.value()); ds.has_value())
+            {
+                rc::seed_from_data_solid(init_state, rests_base.first, cfg_.birth_span().rests_on(), ds);
+                std::print("[{}] seeded from its own data_solid (not the projected RT): cx={:.3f} cy={:.3f}\n", node.name(), init_state.cx,
+                           init_state.cy);
+            }
+
     // Tracker birth seed: authoritative for a freshly-born instance. The room→bed RT edge written at
     // birth is not reliably queryable this same cycle (it reads as 0,0), and the warm-start would then
     // freeze the model at the origin forever → the tracker never associates and re-births endlessly.
