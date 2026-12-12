@@ -528,7 +528,8 @@ void SpecificWorker::initialize()
                          // should be merged for association; two pieces both starting at 0.0 are competing
                          // claims about the same lower half, which would mean the segmenter can only ever see
                          // the bottom — and then downgrading them is right rather than merging them.
-                         "mask_h,mask_z0,mask_z1\n";
+                         // mask_row0 / mask_row1: the ZED mask's top and bottom IMAGE row (nan: a 360 slice), for the segmentation width
+                         "mask_h,mask_z0,mask_z1,mask_row0,mask_row1\n";
                     return f;
                 }();
                 if (dcsv) { dcsv << r.line; dcsv.flush(); }

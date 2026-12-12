@@ -639,23 +639,27 @@ void DoorCore::associate(const DoorCycleInput& in, DoorCycleOutput& out)
     // range. If a cluttered scene collapses to ONE big slice (npts ≫ a clean single door) the extra doors
     // never get born because no separate detection ever arrives — the failure is upstream, not in birth. The
     // adapter writes the rows to etc/door_dets_log.csv (header: cycle,n_door_slices,slice_idx,npts,conf,cx,cy,range,
-    // trunc_frac,motion_var,mask_h,mask_z0,mask_z1). Formatted through the classic locale, as the old ofstream
+    // trunc_frac,motion_var,mask_h,mask_z0,mask_z1,mask_row0,mask_row1 — the last two the ZED mask's top and bottom IMAGE row, nan for a 360
+    // slice: the segmentation's extent error can only be measured from them, 2026-12-12). Formatted through the classic locale, as the old ofstream
     // (global C++ locale "C") did.
     {
         ++dets_csv_rows_;
         std::ostringstream row;
         row.imbue(std::locale::classic());
         if (dets_.empty())
-            row << dets_csv_rows_ << ",0,-1,0,0,0,0,0,0,0\n";
-        for (const auto& d : dets_)
+            row << dets_csv_rows_ << ",0,-1,0,0,0,0,0,0,0,0,0,0,nan,nan\n";
+        for (std::size_t di = 0; di < dets_.size(); ++di)
         {
+            const auto& d = dets_[di];
+            constexpr float nanf = std::numeric_limits<float>::quiet_NaN();
+            const float r0 = di < det_rows_.size() ? det_rows_[di][0] : nanf, r1 = di < det_rows_.size() ? det_rows_[di][1] : nanf;
             const auto& sl = pkt.slices[d.slice_index];
             const std::size_t n = (sl.support_end > sl.support_begin) ? (sl.support_end - sl.support_begin) : 0;
             row << dets_csv_rows_ << ',' << dets_.size() << ',' << d.slice_index << ',' << n << ',' << sl.confidence
                 << ',' << sl.centroid.x() << ',' << sl.centroid.y() << ',' << sl.range << ','
                 << sl.trunc_frac << ',' << sl.motion_var << ','
                 << (sl.bbox_max.z() - sl.bbox_min.z()) << ','
-                << sl.bbox_min.z() << ',' << sl.bbox_max.z() << '\n';
+                << sl.bbox_min.z() << ',' << sl.bbox_max.z() << ',' << r0 << ',' << r1 << '\n';
         }
         diag("door_dets_log.csv", row.str(), out);
     }

@@ -192,6 +192,8 @@ int main()
         CHECK(w.after_assoc == birth_cycle);                      // the old code's existence point ran every cycle
         // the dets CSV row: cx,cy then range 2.5 — written "2.5" under es_ES (classic locale), never "2,5"
         CHECK(not csv_rows.empty() and csv_rows.back().find(",2,4.99,2.5,") != std::string::npos);
+        // the mask's IMAGE rows (top, bottom) close the row (2026-12-12: the segmentation width can only be measured from them): 15 fields
+        CHECK(not csv_rows.empty() and std::ranges::count(csv_rows.back(), ',') == 14);
 
         // the next packet associates to the newborn (Pass 2), and births nothing
         const auto out2 = core.step(cycle_input(++cyc, ++frame, sc));
