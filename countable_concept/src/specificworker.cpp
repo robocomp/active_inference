@@ -495,12 +495,7 @@ void SpecificWorker::compute()
     {
         const rc::StageTimer t(&timing_.foreign_claims);   // [timing] foreign-claims graph walk
         foreign_claims_ = rc::exclusion::foreign_claims(*G, inner_eigen_.get(), cfg_.concept_class);
-        // NI1 v3 R16: the claims weigh this agent's RECURSION (explained_by_other in the fit, p_unclaimed in existence/birth), so a
-        // countable neighbour claims its DATA-ONLY solid (data_solid), not its NI-projected RT + extents (countable_data_solid.h)
-        for (auto& c : foreign_claims_)
-            if (const auto n = G->get_node(c.id); n.has_value())
-                if (const auto a = G->get_attrib_by_name<data_solid_att>(n.value()); a.has_value())
-                    c = rc::recursion_claim(c, rc::parse_data_solid(a.value()));
+        // NI1 v3 R16: a neighbour that publishes its DATA-ONLY solid claims that (rc::exclusion::foreign_claims, final review I3)
     }
     if (existence_) existence_->set_foreign_claims(&foreign_claims_);
     if (fitter_) fitter_->set_foreign_claims(&foreign_claims_);   // the FIT judges the same geometry

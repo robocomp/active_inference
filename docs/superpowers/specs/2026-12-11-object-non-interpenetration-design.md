@@ -201,6 +201,13 @@ The neighbours' RECURSION reads this object today through its published (project
 B-I1). That feeds NI back into their data-only beliefs. R16: publish the data-only solid as a node attribute and let those four read
 it; the NI projection itself keeps reading the published solid (R13), and consumers (controller, LTOM, viewer) keep the RT.
 
+**Every agent's claims (final review v3.1 I3).** The exclusion claims are read by every concept agent, not only the countable ones:
+cabinet, bottle, door, hood, table and refrigerator weigh their own birth, existence and fit by them. The swap from the projected
+solid to `data_solid` therefore lives in the one claims reader, rc::exclusion::foreign_claims (common/exclusion/exclusion.h, the
+pure half in common/exclusion/data_solid.h), not in the countable agent. Planners and NBV read collect_graph_obstacles (the RT) and
+keep the projected solid: they plan around what is published. Test: door_concept/tests/test_foreign_claims_data_solid.cpp (a
+standalone DSRGraph: a node with a data_solid claims it exactly, a node without keeps its RT, the obstacle walk keeps the RT).
+
 ## Why parts, not boxes
 
 A chair pushed under a table overlaps the table's BOX (its seat is under the top) and its footprint (the plan view)

@@ -25,32 +25,21 @@
 #include "countable_model.h"            // CountableState
 #include "countable_vertical_span.h"    // rc::countable::VerticalSpan
 #include "../../common/ai_belief/foreign_box.h"   // rc::ai::beam::ForeignBox
-#include "../../common/exclusion/claims.h"        // rc::exclusion::Claim
+#include "../../common/exclusion/data_solid.h"    // rc::exclusion::DataSolid, parse_data_solid, recursion_claim
 
 namespace rc
 {
-struct DataSolid
-{
-    float x = 0.0f, y = 0.0f, z = 0.0f, yaw = 0.0f, w = 0.0f, d = 0.0f, height = 0.0f;
-};
-inline constexpr std::size_t kDataSolidLen = 7;
+// DataSolid, kDataSolidLen, parse_data_solid, recursion_claim: common/exclusion/data_solid.h (final review v3.1 I3: the claims of
+// EVERY agent read the data solid, in rc::exclusion::foreign_claims). Named here for the countable readers.
+using rc::exclusion::DataSolid;
+using rc::exclusion::kDataSolidLen;
+using rc::exclusion::parse_data_solid;
+using rc::exclusion::recursion_claim;
 
 // The attribute's value for a data-only state, with the instance's span (the same z / height_m the RT and height_m would carry).
 inline std::vector<float> pack_data_solid(const CountableState& s, const rc::countable::VerticalSpan& span)
 {
     return {s.cx, s.cy, span.z0(s.countable_height), s.yaw, s.w, s.h, span.height(s.countable_height)};
-}
-
-// The attribute read back: nullopt when malformed (wrong length, a non-finite field, a non-positive extent) — the reader then keeps
-// the published solid, which is what an agent that does not publish the attribute (a legacy agent, NI off) leaves on the graph.
-inline std::optional<DataSolid> parse_data_solid(std::span<const float> v)
-{
-    if (v.size() != kDataSolidLen) return std::nullopt;
-    for (const float f : v)
-        if (not std::isfinite(f)) return std::nullopt;
-    const DataSolid s{v[0], v[1], v[2], v[3], v[4], v[5], v[6]};
-    if (not (s.w > 0.0f and s.d > 0.0f and s.height > 0.0f)) return std::nullopt;
-    return s;
 }
 
 // The neighbour as the RECURSION sees it (G3, the support base): its published ForeignBox (std, class, solid table, id unchanged)
@@ -67,13 +56,4 @@ inline rc::ai::beam::ForeignBox recursion_view(rc::ai::beam::ForeignBox publishe
     return published;
 }
 
-// A claim (exclusion) as the recursion reads it: the data-only footprint and band [z, z + height_m]. No data solid ⇒ unchanged.
-inline rc::exclusion::Claim recursion_claim(rc::exclusion::Claim c, const std::optional<DataSolid>& ds)
-{
-    if (not ds) return c;
-    c.fp.cx = ds->x; c.fp.cy = ds->y; c.fp.w = ds->w; c.fp.h = ds->d; c.fp.yaw = ds->yaw;
-    c.z0 = ds->z;
-    c.z1 = ds->z + ds->height;
-    return c;
-}
 }  // namespace rc

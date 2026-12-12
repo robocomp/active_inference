@@ -42,6 +42,7 @@
 #include <dsr/api/dsr_inner_eigen_api.h>
 
 #include "claims.h"                  // Claim, claimed_fraction, p_unclaimed, explained_by_other, Seniority (PURE)
+#include "data_solid.h"              // NI1 R16: a neighbour's data-only solid (PURE)
 #include "../footprint/footprint.h"      // rc::geom::Footprint, overlap_ratio
 #include "../nbv/graph_obstacles.h"      // rc::nbv::collect_graph_obstacles — the ONE graph footprint reader
 
@@ -57,10 +58,21 @@ namespace rc::exclusion
 //
 // MAIN-THREAD ONLY: collect_graph_obstacles asks for a ts==0 transform, and the InnerEigenAPI ts==0 cache is
 // unlocked (CLAUDE.md). Every concept agent calls this from compute().
+//
+// ★A NEIGHBOUR'S DATA-ONLY SOLID, WHEN IT PUBLISHES ONE (NI1 v3 R16; final review v3.1 I3). The claims weigh THIS agent's
+// recursion (explained_by_other in its fit, p_unclaimed in its birth and existence). An agent with the non-interpenetration term
+// publishes its RT + extents as the NI projection of its data-only belief, and that belief itself as the node attribute
+// `data_solid` (data_solid.h). Read through the projection, NI would leak into every other agent's data-only belief, so a node
+// that carries `data_solid` claims THAT. Planners and NBV read collect_graph_obstacles (the RT) and are not touched.
 inline std::vector<Claim> foreign_claims(DSR::DSRGraph& G, DSR::InnerEigenAPI* inner_eigen,
                                          std::string_view my_prefix)
 {
-    return foreign_claims_from(rc::nbv::collect_graph_obstacles_identified(G, inner_eigen, /*self_id=*/0), my_prefix);
+    auto claims = foreign_claims_from(rc::nbv::collect_graph_obstacles_identified(G, inner_eigen, /*self_id=*/0), my_prefix);
+    for (auto& c : claims)
+        if (const auto n = G.get_node(c.id); n.has_value())
+            if (const auto a = G.get_attrib_by_name<data_solid_att>(n.value()); a.has_value())
+                c = recursion_claim(c, parse_data_solid(a.value()));
+    return claims;
 }
 
 }  // namespace rc::exclusion
