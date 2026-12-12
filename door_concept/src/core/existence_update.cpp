@@ -66,9 +66,10 @@ CamResult observe_camera(PlaceBelief& b, const rc::DoorFitState& th, const Exist
     //  the place from a truncated / motion-smeared frame makes this camera's frame NO TRIAL — neither a hit nor a miss.
     if (inadmissible_near(fr.dets, sensor, door_xy, pos_var + th.chain_cov_xx, fr.cfg))
         return r;
-    // the mask's image extent against the one this door predicts in THIS camera (mask_extent_match); occluders from the ZED packet's masks
+    // the mask's image extent against the one this door predicts in THIS camera (mask_extent_lr); occluders from the ZED packet's masks
     const auto extent = [&](const FrameDetection& d)
-    { return mask_extent_match(d, th, room_T_cam, spec, sensor == 0 ? &fr.zed_cells() : nullptr, fr.cfg.door_prior_h_std, fr.cfg.exist_boundary_sigma_m); };
+    { return mask_extent_lr(d, th, room_T_cam, spec, sensor == 0 ? &fr.zed_cells() : nullptr, fr.cfg.door_prior_h_std, fr.cfg.exist_boundary_sigma_m,
+                            fr.cfg.exist_mask_seg_sigma_px, fr.cfg.exist_mask_fragment_prob); };
     r.hit = sensor == self_sensor ? kappa * self_w
                                   : association_weight(fr.dets, sensor, door_xy, pos_var + th.chain_cov_xx, kappa, fr.cfg, extent);
     // ★Ruling R4: a 360 frame whose processed strips are unknown looked at NOTHING (no miss), but a detection of THIS door
@@ -125,11 +126,22 @@ rc::edges::ContourSet leaf_contour(const ExistenceScene& sc, const rc::DoorFitSt
     return rc::edges::project_quad(quad, along, 2.0f * hw, project);
 }
 
-float mask_extent_match(const FrameDetection& d, const rc::DoorFitState& th, const Mat4d& room_T_cam, const CameraSpec& spec,
-                        const MaskCells* cells, float h_sd_m, float boundary_sigma_m)
+double mask_extent_lr_of(double y, double s2, double image_h, double fragment_prob)
 {
-    if (not std::isfinite(d.row_top) or not std::isfinite(d.row_bottom) or not std::isfinite(d.col) or spec.height == 0
-        or not (th.aperture.h > 0.0f))
+    const double s = std::sqrt(std::max(s2, 1e-12));
+    const double whole = std::exp(-0.5 * y * y / (s * s)) / (s * std::sqrt(2.0 * std::numbers::pi));
+    // ∫_{−∞}^{0} e^{t} N(y − t; 0, σ²) dt  (t = ln u, u ~ U(0, 1]: the fragment's share of the visible extent), in the log domain
+    const double lfrag = y + 0.5 * s * s + std::log(std::max(1e-300, 0.5 * std::erfc((y + s * s) / (s * std::numbers::sqrt2))));
+    const double phi = std::clamp(fragment_prob, 0.0, 1.0);   // clamp: a probability
+    const double p_door = (1.0 - phi) * whole + phi * std::exp(lfrag);
+    const double p_clutter = 1.0 / std::log(std::max(image_h, 2.0));
+    return std::max(p_door, 1e-300) / p_clutter;
+}
+
+float mask_extent_lr(const FrameDetection& d, const rc::DoorFitState& th, const Mat4d& room_T_cam, const CameraSpec& spec,
+                     const MaskCells* cells, float h_sd_m, float boundary_sigma_m, float seg_sigma_px, float fragment_prob)
+{
+    if (not std::isfinite(d.row_top) or not std::isfinite(d.row_bottom) or spec.height == 0 or not (th.aperture.h > 0.0f))
         return 1.0f;
     const Mat4d cam_T_room = room_T_cam.inverse();
     const Vec2f c = th.aperture.centre_xy();
@@ -148,21 +160,26 @@ float mask_extent_match(const FrameDetection& d, const rc::DoorFitState& th, con
     if (not (e_pred >= 1.0)) return 1.0f;
     const double e_obs = std::max(1.0, static_cast<double>(d.row_bottom) - d.row_top + 1.0);
     const double s_px = boundary_sigma_m * px_per_m, rh = h_sd_m / th.aperture.h;
-    const double s2 = rh * rh + s_px * s_px * (1.0 / (e_pred * e_pred) + 1.0 / (e_obs * e_obs));
-    const double lr = std::log(e_obs / e_pred);
-    return static_cast<float>(std::exp(-0.5 * lr * lr / std::max(s2, 1e-12)));
+    const double s2 = rh * rh + (s_px * s_px + 2.0 * double(seg_sigma_px) * seg_sigma_px) * (1.0 / (e_pred * e_pred) + 1.0 / (e_obs * e_obs));
+    return static_cast<float>(mask_extent_lr_of(std::log(e_obs / e_pred), s2, static_cast<double>(spec.height), fragment_prob));
 }
 
 float association_weight(std::span<const FrameDetection> dets, int sensor, const Vec2f& xy, float var, float kappa,
                          const rc::DoorConfig& cfg, const std::function<float(const FrameDetection&)>& extent)
 {
-    const auto ext = [&](const FrameDetection& d) { return extent ? extent(d) : 1.0f; };
+    // the extent's likelihood ratio turns the detection's weight (a prior responsibility) into the posterior one: w Λ / (w Λ + 1 − w)
+    const auto post = [&](float w, const FrameDetection& d)
+    {
+        if (not extent or not (w > 0.0f)) return w;
+        const double L = extent(d), wd = std::min(1.0, double(w));
+        return static_cast<float>(wd * L / (wd * L + (1.0 - wd)));
+    };
     if (cfg.exist_one_model)
     {   // one-model: d.w is the detection's reliability times THIS place's responsibility for it (door_mask_causes.h); the gate that
         // used to stand here (the tracker's Mahalanobis radius) is the cause's likelihood, so the weight is just the best of them
         float best = 0.0f;
         for (const auto& d : dets)
-            if ((d.sensor != 0) == (sensor != 0) and d.admissible) best = std::max(best, d.w * ext(d));
+            if ((d.sensor != 0) == (sensor != 0) and d.admissible) best = std::max(best, post(d.w, d));
         return kappa * best;
     }
     const float rn2 = cfg.tracker_detection_noise_m * cfg.tracker_detection_noise_m;
@@ -173,7 +190,7 @@ float association_weight(std::span<const FrameDetection> dets, int sensor, const
         const float S = std::max(1e-9f, var + (d.xy_var >= 0.0f ? d.xy_var : rn2));
         const float m2 = (d.xy - xy).squaredNorm() / S;
         if (m2 <= cfg.tracker_gate_mahalanobis)   // the tracker's own association gate (squared, 3σ)
-            best = std::max(best, d.w * std::exp(-0.5f * m2) * ext(d));
+            best = std::max(best, post(d.w * std::exp(-0.5f * m2), d));
     }
     return kappa * best;
 }

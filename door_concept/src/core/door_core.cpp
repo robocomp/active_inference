@@ -543,7 +543,7 @@ void DoorCore::associate(const DoorCycleInput& in, DoorCycleOutput& out)
             // (No size test on the raw MASK height for BIRTH - neither a weight nor a gate: spec 3.2 scores size only on the FITTED width/height
             //  with their posterior sds, in the place prior. A short fragment or a counter is a candidate whose size term is large and
             //  negative; it is not born because its L stays below 0. 2026-12-12: the mask's IMAGE extent does weigh its ASSOCIATION to an
-            //  existing place — existence_update.h mask_extent_match, against the extent that place predicts in this camera.)
+            //  existing place — existence_update.h mask_extent_lr, against the extent that place predicts in this camera.)
             rc::DetectionView dv;
             dv.xy = Eigen::Vector2f(sl.centroid.x(), sl.centroid.y());
             dv.slice_index = i;
@@ -613,7 +613,7 @@ void DoorCore::associate(const DoorCycleInput& in, DoorCycleOutput& out)
             // fit would refuse (frame_admissible) is not a trial for the place it lands on (FrameDetection::admissible).
             det_w_.push_back(confidence_reliability(sl.confidence, detectors_.confidence) * ricoh_w * unclaimed_w);   // P(genuine | score), not the raw score: a borderline mask is worth almost nothing (detector_llr.h)
             det_adm_.push_back(frame_admissible(sl, ego_, cfg));
-            {   // the mask's image extent (mask_extent_match): ZED pixels only — a 360 slice's pixels are not in a projection the core models
+            {   // the mask's image extent (mask_extent_lr): ZED pixels only — a 360 slice's pixels are not in a projection the core models
                 constexpr float nan = std::numeric_limits<float>::quiet_NaN();
                 std::array<float, 3> ext{nan, nan, nan};
                 const std::size_t pb = std::min<std::size_t>(sl.pixel_begin, pkt.mask_pixels.size());

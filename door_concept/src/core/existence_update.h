@@ -41,20 +41,26 @@ struct FrameDetection
     bool admissible = true;    // a frame the fit would refuse (truncated, or moving off-centre: DoorCore::frame_admissible) — a
                                // detection there may neither confirm nor refute the place it lands on: that camera's frame is no trial
     // The mask's IMAGE extent (pixels of its own camera): top and bottom row and its mean column. NaN = unknown (a 360 slice: its
-    // pixels are not in a projection this core models) ⇒ the extent says nothing (mask_extent_match = 1).
+    // pixels are not in a projection this core models) ⇒ the extent says nothing (mask_extent_lr = 1).
     float row_top = std::numeric_limits<float>::quiet_NaN(), row_bottom = std::numeric_limits<float>::quiet_NaN();
     float col = std::numeric_limits<float>::quiet_NaN();
 };
 
-/// ★MASK EXTENT (2026-12-12, door_22). How well a detection's vertical image extent matches the one THIS door predicts in that camera:
-/// the door's centre line, floor to lintel, projected; clipped to the image; less the rows a nearer masked object hides (MaskCells).
-/// The ratio r = observed / predicted is scored on a log scale by a Gaussian whose width comes from the same projection:
-///     σ²_ln = (σ_h / h)² + σ_px² (1/e_pred² + 1/e_obs²),   σ_px = BoundarySigmaM × (pixels per metre at the door),
-/// the door's height uncertainty (Door.PriorHeightStd) and one registration σ per mask edge. Returns exp(−½ ln²r / σ²_ln) ∈ (0, 1]:
-/// a mask the size the door predicts keeps its whole weight; a 1 m mask where a 2.1 m door projects (door_22's fridge-front hits)
-/// almost none. No cutoff: the factor is a continuous likelihood, and nothing is known (factor 1) when the door projects no rows.
-[[nodiscard]] float mask_extent_match(const FrameDetection& d, const rc::DoorFitState& th, const Mat4d& room_T_cam, const CameraSpec& spec,
-                                      const MaskCells* cells, float h_sd_m, float boundary_sigma_m);
+/// ★MASK EXTENT AS A LIKELIHOOD RATIO (2026-12-12, door_22; rebuilt after review I4). The detection's vertical image extent e_obs against
+/// the one THIS door predicts in that camera, e_pred (its centre line, floor to lintel, projected; clipped to the image; less the rows a
+/// nearer masked object hides). With y = ln(e_obs / e_pred):
+///   p(y | the mask is THIS door's) = (1 − φ) N(y; 0, σ²) + φ ∫ U(u; 0, 1] N(y − ln u; 0, σ²) du     (whole, or a FRAGMENT: a part of it)
+///                                  = (1 − φ) N(y; 0, σ²) + φ e^{y + σ²/2} Φ(−(y + σ²)/σ)
+///   p(y | clutter)                 = 1 / ln H                                                       (scale-free: any height, 1 px to the image's H)
+///   σ² = (σ_h / h)² + (σ_px² + 2 σ_seg²)(1/e_pred² + 1/e_obs²)    — the door's height prior (CONSERVATIVE: the prior sd, not the posterior),
+///        one registration σ_px per edge (BoundarySigmaM × px per metre) and one segmentation σ_seg per mask edge (Existence.MaskSegSigmaPx).
+///   φ = Existence.MaskFragmentProb.   σ_seg and φ are PROVISIONAL — flagged for live measurement.
+/// Returns Λ = p(y | door) / p(y | clutter) > 0: a mask the size the door predicts is evidence it is the door's, a mask TALLER than the door
+/// can be is evidence it is not, a SHORTER one is a possible fragment and never a miss (Λ stays above φ·(density of a fragment)·ln H).
+/// 1 (no information) when the extent is unknown or the door projects no rows. association_weight turns Λ into the posterior responsibility.
+[[nodiscard]] double mask_extent_lr_of(double y, double s2, double image_h, double fragment_prob);
+[[nodiscard]] float mask_extent_lr(const FrameDetection& d, const rc::DoorFitState& th, const Mat4d& room_T_cam, const CameraSpec& spec,
+                                   const MaskCells* cells, float h_sd_m, float boundary_sigma_m, float seg_sigma_px, float fragment_prob);
 
 /// What every place shares on one fresh frame.
 struct ExistenceFrame
@@ -112,7 +118,8 @@ struct ViewRow
 /// The association weight of this frame's detections of source `sensor` to a place at xy with position variance `var`:
 /// κ · max over gated detections of w · exp(−½ m²) (m² ≤ Tracker.GateMahalanobis), 0 if none. κ carries the pose: under a
 /// lost pose a detection is about this place only in proportion to the image overlap (Review Focus 1).
-/// `extent` (optional): a per-detection factor multiplied into its weight (mask_extent_match for this door and camera).
+/// `extent` (optional): a per-detection likelihood ratio Λ (mask_extent_lr for this door and camera); the detection's weight w is read as
+/// the prior probability it is this door's and becomes the posterior w Λ / (w Λ + 1 − w) — Bayes, never 0 for w > 0.
 [[nodiscard]] float association_weight(std::span<const FrameDetection> dets, int sensor, const Vec2f& xy, float var,
                                        float kappa, const rc::DoorConfig& cfg,
                                        const std::function<float(const FrameDetection&)>& extent = {});

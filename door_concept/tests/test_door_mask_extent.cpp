@@ -1,13 +1,15 @@
-// test_door_mask_extent.cpp — the mask's IMAGE extent in the association weight (existence_update.h mask_extent_match).
+// test_door_mask_extent.cpp — the mask's IMAGE extent in the association weight (existence_update.h mask_extent_lr), rebuilt as a
+// likelihood ratio p(extent | this door) / p(extent | clutter) with a FRAGMENT component (review I4, 2026-12-12).
 //
-// door_22 (tourY_p1, 2026-12-12): position-only association let 0.6-1.1 m masks on a fridge front count as hits of a 2.1 m door.
-// The door predicts its own extent in each camera; the factor scores the mask's vertical extent against it, with a width from the
-// same projection (height prior σ, one registration σ per mask edge). Checks:
-//   (a) a mask the size the door projects keeps (almost) its whole weight; a 1 m mask at the same place almost none;
-//   (b) the factor falls continuously with the mismatch (no cutoff);
-//   (c) occlusion holds: the door's lower half hidden behind a non-door mask, a mask over the visible upper half matches;
+// door_22 (tourY_p1): position-only association let masks on a fridge front count as hits of a 2.1 m door. The first fix multiplied the
+// weight by a Gaussian of the size mismatch: not a likelihood ratio, and a 1 m mask became a miss. Checks:
+//   (n) both densities are proper (integrate to 1 over y = ln(e_obs/e_pred)); Λ is positive and finite everywhere;
+//   (a) a mask the size the door projects is evidence FOR it (Λ > 1); a mask TALLER than the door can be is evidence against (Λ << 1);
+//       a SHORT mask is a possible fragment: Λ bounded away from 0 (never a miss);
+//   (c) occlusion holds: the door's lower half hidden behind a non-door mask, a mask over the visible upper half is a whole-door match;
 //   (d) the image border holds: a door taller than the image, a mask clipped at the border matches;
-//   (e) a mask with no known extent (a 360 slice) is unchanged; association_weight carries the factor.
+//   (e) a mask with no known extent (a 360 slice) is Λ = 1; association_weight is the posterior responsibility w Λ / (w Λ + 1 − w).
+// Red (before the rebuild): (n) and the short-mask checks of (a) and (e) fail — the old factor sent a 1 m mask to weight ~0.
 // Built by tests/CMakeLists.txt (door_core_lib). Run from door_concept/.
 #include <clocale>
 #include <cmath>
@@ -55,29 +57,50 @@ int main()
     const auto f = [&](const Mat4d& T, float r0, float r1, const MaskCells* cells = nullptr)
     {
         FrameDetection d; d.row_top = r0; d.row_bottom = r1; d.col = 640.f;
-        return mask_extent_match(d, door, T, zed(), cells, cfg.door_prior_h_std, cfg.exist_boundary_sigma_m);
+        return mask_extent_lr(d, door, T, zed(), cells, cfg.door_prior_h_std, cfg.exist_boundary_sigma_m, cfg.exist_mask_seg_sigma_px,
+                              cfg.exist_mask_fragment_prob);
     };
     const Mat4d T = cam_at(4.0f, 1.2);
+
+    std::println("(n) proper densities");
+    {
+        for (const double s2 : {0.0025, 0.02, 0.2})
+        {
+            double area = 0.0;
+            const double dy = 1e-4, H = 720.0;
+            for (double y = -12.0; y <= 6.0; y += dy) area += mask_extent_lr_of(y, s2, H, cfg.exist_mask_fragment_prob) / std::log(H) * dy;
+            std::println("    sigma^2 {:.4f}: integral of p(y | door) = {:.4f}", s2, area);
+            check(std::abs(area - 1.0) < 1e-3, "p(y | door) integrates to 1 (whole + fragment), so Lambda is a ratio of densities");
+        }
+        bool ok = true;
+        for (double y = -8.0; y <= 4.0; y += 0.01) { const double L = mask_extent_lr_of(y, 0.01, 720.0, 0.5); ok = ok and std::isfinite(L) and L > 0.0; }
+        check(ok, "Lambda is positive and finite for every extent");
+    }
 
     std::println("(a) size");
     const auto [t0, t1] = rows(T, 0.0f, 2.1f);
     const auto [s0, s1] = rows(T, 0.0f, 1.0f);
-    const float full = f(T, t0, t1), shortm = f(T, s0, s1);
-    std::println("    full-height mask {:.3f}   1.0 m mask {:.4f}", full, shortm);
-    check(full > 0.95f, "a mask the size the door projects keeps its weight");
-    check(shortm < 0.05f, "a 1 m mask where a 2.1 m door projects is almost no hit");
-
+    const auto [g0, g1] = rows(T, 0.0f, 3.0f);
+    const float full = f(T, t0, t1), shortm = f(T, s0, s1), tall = f(T, std::max(0.0f, g0), g1);
+    std::println("    Lambda: full-height mask {:.2f}   1.0 m mask {:.3f}   3.0 m mask {:.2e}", full, shortm, tall);
+    check(full > 1.0f, "a mask the size the door projects is evidence it is this door's (Lambda > 1)");
+    check(tall < 0.01f * full and tall < 1.0f, "a mask taller than the door can project is evidence against");
+    {
+        const double phi = cfg.exist_mask_fragment_prob, y = std::log((s1 - s0 + 1.0) / (t1 - t0 + 1.0));
+        const double floor_frag = phi * std::exp(y) * 0.5 * std::log(720.0);   // the fragment density at y with half its Gaussian mass, times ln H
+        check(shortm > float(floor_frag), std::format("a 1 m mask is a possible fragment: Lambda >= phi e^y ln(H) / 2 = {:.3f}, never a miss", floor_frag));
+    }
     std::println("(b) continuity");
-    bool mono = true;
-    float last = 2.0f;
-    for (float h = 2.1f; h >= 0.6f; h -= 0.05f)
+    bool cont = true;
+    float last = f(T, t0, t1);
+    for (float h = 2.1f; h >= 0.3f; h -= 0.01f)
     {
         const auto [a, b] = rows(T, 0.0f, h);
         const float v = f(T, a, b);
-        mono = mono and v <= last + 1e-6f and v > 0.0f;
+        cont = cont and v > 0.0f and std::abs(std::log(v / last)) < 0.5f;
         last = v;
     }
-    check(mono, "the factor falls continuously as the mask shrinks, and is never exactly 0");
+    check(cont, "Lambda moves continuously as the mask shrinks (no step), and is never 0");
 
     std::println("(c) occlusion holds");
     {
@@ -90,9 +113,9 @@ int main()
         const MaskCells cells = build_mask_cells(pkt);
         const auto [u0, u1] = rows(T, 1.05f, 2.1f);
         const float occ = f(T, u0, u1, &cells), bare = f(T, u0, u1);
-        std::println("    upper-half mask: {:.3f} with the chair's mask, {:.4f} without", occ, bare);
-        check(occ > 0.8f, "a mask over the visible half of a half-hidden door matches");
-        check(bare < occ, "...and the same mask without the occluder does not");
+        std::println("    upper-half mask: Lambda {:.2f} with the chair's mask, {:.3f} without", occ, bare);
+        check(occ > 1.0f, "a mask over the visible half of a half-hidden door is a whole-door match");
+        check(bare < occ, "...and the same mask without the occluder is only a possible fragment");
     }
 
     std::println("(d) the image border holds");
@@ -101,24 +124,32 @@ int main()
         const auto [a, b] = rows(Tn, 0.0f, 2.1f);
         std::println("    projected rows {:.0f}..{:.0f}", a, b);
         const float v = f(Tn, std::max(0.0f, a), std::min(719.0f, b));
-        check(v > 0.95f, std::format("a mask clipped at the image border matches ({:.3f})", v));
+        check(v > 1.0f, std::format("a mask clipped at the image border matches (Lambda {:.2f})", v));
     }
 
     std::println("(e) unknown extent; the association weight");
     {
         FrameDetection d;
-        check(mask_extent_match(d, door, T, zed(), nullptr, cfg.door_prior_h_std, cfg.exist_boundary_sigma_m) == 1.0f,
-              "a mask with no image extent (a 360 slice) is unchanged");
+        check(f(T, std::nanf(""), std::nanf("")) == 1.0f, "a mask with no image extent (a 360 slice) is Lambda = 1");
         rc::DoorConfig c2 = cfg;
         c2.exist_one_model = false;
-        FrameDetection dl; dl.xy = door.aperture.centre_xy(); dl.row_top = s0; dl.row_bottom = s1; dl.col = 640.f;
-        std::vector<FrameDetection> dets{dl};
-        const float plain = association_weight(dets, 0, door.aperture.centre_xy(), 0.01f, 1.0f, c2);
-        const float with = association_weight(dets, 0, door.aperture.centre_xy(), 0.01f, 1.0f, c2,
-                                              [&](const FrameDetection& x)
-                                              { return mask_extent_match(x, door, T, zed(), nullptr, cfg.door_prior_h_std, cfg.exist_boundary_sigma_m); });
-        std::println("    a 1 m mask on the place: weight {:.3f} by position only, {:.4f} with its extent", plain, with);
-        check(plain > 0.9f and with < 0.05f, "association_weight carries the extent factor");
+        const auto weight = [&](float r0, float r1, bool with_extent, float w)
+        {
+            FrameDetection dl; dl.xy = door.aperture.centre_xy(); dl.row_top = r0; dl.row_bottom = r1; dl.col = 640.f; dl.w = w;
+            std::vector<FrameDetection> dets{dl};
+            return association_weight(dets, 0, door.aperture.centre_xy(), 0.01f, 1.0f, c2,
+                                      with_extent ? std::function<float(const FrameDetection&)>([&](const FrameDetection& x)
+                                      { return mask_extent_lr(x, door, T, zed(), nullptr, cfg.door_prior_h_std, cfg.exist_boundary_sigma_m,
+                                                              cfg.exist_mask_seg_sigma_px, cfg.exist_mask_fragment_prob); })
+                                                  : std::function<float(const FrameDetection&)>{});
+        };
+        const float w = 0.6f;
+        const float plain = weight(s0, s1, false, w), w_full = weight(t0, t1, true, w), w_short = weight(s0, s1, true, w), w_tall = weight(std::max(0.0f, g0), g1, true, w);
+        std::println("    a detection of weight {:.2f} on the place: full-size {:.3f}, 1 m {:.3f}, 3 m {:.4f}", plain, w_full, w_short, w_tall);
+        const double L = full, expect = w * L / (w * L + 1.0 - w);
+        check(std::abs(w_full - float(expect)) < 1e-4f, "association_weight is the posterior responsibility w Lambda / (w Lambda + 1 - w)");
+        check(w_full > plain and w_tall < plain and w_short > 0.0f, "a full-size mask raises it, a too-tall one lowers it, a short one never makes it a miss");
+        check(weight(t0, t1, true, 1.0f) == 1.0f, "a detection already certain to be this door's stays so");
     }
 
     std::println("{}", failures == 0 ? "ALL PASS" : std::format("{} FAILED", failures));
