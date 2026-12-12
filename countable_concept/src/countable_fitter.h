@@ -67,6 +67,11 @@ public:
     // std from the RT edge's rt_covariance — once per cycle, before the instance loop. Each instance's persistent update then
     // takes every neighbour but itself as a fixed foreign density. Nothing is read with the flag off (no persistent path).
     void refresh_neighbours();
+    // NI1 v2 (ruling R12): this cycle's PUBLISHED state of one instance — the estimate projection of its data-only belief against its
+    // neighbours' published solids, held fixed (CountableBelief::project_published) — into inst.pub_state, once per cycle before the
+    // publish. NonInterpenetration off / flag-off path / unseeded ⇒ pub_projected = false (the data-only state is published, BASE).
+    // Logs, at most once every 10 s, the projection's cost per call (mean, max) and the penetrating pairs it met (no config).
+    void project_published(CountableInstance& inst);
 
     // OF1 Task 8 (a rests_on class only; a no-op otherwise): read the support candidates of the current room once per cycle, before
     // the instance loop (countable_support_stager.h collect_support_candidates — floor, unmodelled surface, every `on` node), and the
@@ -309,6 +314,8 @@ private:
     std::uint64_t room_id_ = 0;                          // the room whose outline room_polygon_ is (wall identity, F1.4)
     std::vector<std::pair<std::uint64_t, rc::ai::beam::ForeignBox>> neighbours_;
     std::unordered_set<std::string> neighbour_skip_logged_;
+    struct NiCost { int calls = 0, projected = 0, pen_pairs = 0; double sum_ms = 0.0, max_ms = 0.0;
+                    std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now(); } ni_cost_;   // NI1 v2: the 10 s log
     std::unordered_map<std::string, rc::ai::beam::NeighbourSolid> neighbour_solid_;   // per neighbour class: its solid table (NI1)
     std::unordered_map<std::string, std::array<float, 2>> neighbour_size_std_;   // per neighbour class: Δ_w/√12, Δ_h/√12 (F1.7)
     // This cycle's neighbours of one instance (all but itself).

@@ -563,6 +563,54 @@ std::vector<rc::ai::beam::ForeignBox> CountableFitter::neighbours_of(std::uint64
     return out;
 }
 
+// NI1 v2 (ruling R12): see the header. Every cycle, not only on an update: the neighbours' published poses move with THEIR updates, and
+// each of these solves is one block of the joint projection (countable_interpenetration.h), so a parked object keeps answering them.
+void CountableFitter::project_published(CountableInstance& inst)
+{
+    inst.pub_projected = false;
+    if (not cfg_.non_interpenetration or not cfg_.lidar_measures_on_gated or not inst.ai2_initialized) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto nbs = neighbours_of(inst.node_id);
+    std::vector<std::uint64_t> sup;
+    // the neighbours it may rest on: contact, not a collision (rc::interp::ni_pair). Empty for a floor-anchored or hanging class.
+    // ROOM-WIDE: every support candidate in the room, not only the ones under this instance, so the exemption is CONSERVATIVE — a
+    // supporting-class neighbour elsewhere in the room is never pushed against (a missed push, never a false one).
+    for (const auto& k : support_cands_)
+        if (k.kind == rc::countable::support::Kind::node) sup.push_back(k.id);
+    const rc::interp::Projection pr = inst.ai2_belief.project_published(nbs, sup);
+    if (not pr.ok)
+        std::print("[{}] [NI] {}: covariance not positive definite — published unprojected this cycle\n", cfg_.concept_class, inst.node_name);
+    CountableState ps = inst.model.state();
+    ps.cx = float(pr.theta(0)); ps.cy = float(pr.theta(1)); ps.countable_height = float(pr.theta(2));
+    ps.w = float(pr.theta(3)); ps.h = float(pr.theta(4)); ps.yaw = float(pr.theta(5));
+    ps.leg_length = std::max(0.05f, ps.countable_height - CountableModel::TOP_THICKNESS);   // derived as the write-back derives it
+    inst.pub_state = ps;
+    inst.pub_projected = true;
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    ++ni_cost_.calls;
+    ni_cost_.sum_ms += ms;
+    ni_cost_.max_ms = std::max(ni_cost_.max_ms, ms);
+    ni_cost_.pen_pairs += pr.pen_pairs;
+    if (pr.pen_pairs > 0)
+    {
+        ++ni_cost_.projected;
+        if (should_log(inst))
+            std::print("[{}] [NI] {}: {} pairs penetrate (p̂ {:.4f} m) → published p {:.4f} m, moved ({:+.4f}, {:+.4f}, H {:+.4f}, w {:+.4f}, "
+                       "h {:+.4f}, yaw {:+.4f}), E {:.3f}, {} LM runs\n", cfg_.concept_class, inst.node_name, pr.pen_pairs, pr.p_hat,
+                       pr.p_pub, ps.cx - inst.model.state().cx, ps.cy - inst.model.state().cy,
+                       ps.countable_height - inst.model.state().countable_height, ps.w - inst.model.state().w,
+                       ps.h - inst.model.state().h, ps.yaw - inst.model.state().yaw, pr.E, pr.starts);
+    }
+    if (const auto now = std::chrono::steady_clock::now(); now - ni_cost_.since >= std::chrono::seconds(10))
+    {
+        std::print("[{}] [NI cost] {} projections in {:.1f} s: {:.3f} ms mean, {:.3f} ms max per call; {} with penetration, {} penetrating "
+                   "pairs\n", cfg_.concept_class, ni_cost_.calls, std::chrono::duration<double>(now - ni_cost_.since).count(),
+                   ni_cost_.calls > 0 ? ni_cost_.sum_ms / ni_cost_.calls : 0.0, ni_cost_.max_ms, ni_cost_.projected, ni_cost_.pen_pairs);
+        ni_cost_ = NiCost{};
+        ni_cost_.since = now;
+    }
+}
+
 // The robot's pose in the room at a capture stamp (spec 7c.7 b, R4-C3), from the robot→room RT edge's history ring: the slot
 // whose stamp is nearest ts (an untimestamped edge has one block), T(robot←room) at that slot inverted for the robot's room
 // position, and that slot's rt_covariance block carried into the room frame (pose_cov_in_room, double). The covariance is
@@ -1855,9 +1903,6 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         {   // G3: the neighbours' previous-cycle beliefs, a fixed foreign density (before feed_beam stages p_f)
             frame.foreign_boxes   = neighbours_of(inst.node_id);
             frame.mask_error_rate = cfg_.mask_pixel_error_rate;
-            for (const auto& k : support_cands_)   // NI1: the neighbours this instance may rest on (contact, not a collision);
-                                                    // room-wide candidates, so the exemption is conservative (CountableFrame::support_ids)
-                if (k.kind == rc::countable::support::Kind::node) frame.support_ids.push_back(k.id);
         }
         // Robust observed cloud TOP (z-p97): the top-no-float factor caps the box top here so a floor-anchored H
         // cannot ratchet ABOVE the mask. p97 (not max) ignores a handful of stray high points.

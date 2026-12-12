@@ -152,7 +152,7 @@ bool CountableSceneGraph::persist_countable_belief(CountableInstance& inst, std:
 void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& node,
                                        std::uint64_t room_id, float free_energy)
 {
-    const auto& s = inst.model.state();
+    const auto& s = rc::published_state(inst);   // NI1 v2: the projected state (R12), else the data-only one
 
     // Publish gate: only (re)write the geometry + mesh when the fitted dims/pose moved beyond a few
     // mm / mrad since the last publish. The retina renders the MESH attribute (not the coarsely
@@ -423,7 +423,7 @@ std::vector<float> CountableSceneGraph::make_countable_mesh(const CountableState
 
 void CountableSceneGraph::write_countable_mesh(CountableInstance& inst, DSR::Node& node)
 {
-    const std::vector<float> verts = make_countable_mesh(inst.model.state(), inst.ai2_belief.params().span());
+    const std::vector<float> verts = make_countable_mesh(rc::published_state(inst), inst.ai2_belief.params().span());
     G_->add_or_modify_attrib_local<mesh_vertices_att>(node, verts);
 }
 
@@ -435,7 +435,7 @@ void CountableSceneGraph::write_rt_pose(std::uint64_t room_id, CountableInstance
     if (room_id == 0 or not rt_api_)
         return;
 
-    const auto& s = inst.model.state();
+    const auto& s = rc::published_state(inst);   // NI1 v2: the projected pose (R12), else the data-only one
 
     // Dead-band: suppress RT edge updates below ~5 cm to avoid pos churn from gradient oscillations.
     // Dead-band: suppress RT edge updates below ~5 cm of motion AT THE FOOTPRINT CORNER — one statement

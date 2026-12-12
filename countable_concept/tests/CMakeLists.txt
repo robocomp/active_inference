@@ -863,10 +863,10 @@ target_link_libraries(phantom_association_test PRIVATE Eigen3::Eigen)
 add_test(NAME phantom_association_test COMMAND phantom_association_test)
 set_tests_properties(phantom_association_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 
-# NI1 task 1: penetration of two unions of upright boxes + the profile term E = 1/2 p^2/(sigma_s^2 + v) (countable_interpenetration.h).
+# NI1: penetration of two unions of upright boxes + (v2, ruling R12) the published pose as the estimate projection of the data-only belief (countable_interpenetration.h).
 # Run: ./interpenetration_test ../../../common/concept_manifest
-# NI1 task 3: + the term in the persistent engine (each class's belief from its own config through the agent's loader, as
-# chair_face_ranking_test), spec tests 1–5.
+# + the projection on the persistent belief (each class's belief from its own config through the agent's loader, as
+# chair_face_ranking_test), spec tests 1–9.
 add_executable(interpenetration_test interpenetration_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
                $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
 target_include_directories(interpenetration_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest

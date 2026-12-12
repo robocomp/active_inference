@@ -87,7 +87,7 @@ ModelSigmaM = 0.010         # residual model/surface std floor (m)
 FootprintResidual = false   # true to enable (needs the ray geometry; supersedes the FootprintMoment* + obliquity yaw knobs)
 QuotientChart = false       # C2v symmetry-quotient chart [s,a1,a2] (Stage 3): kills 90°/180° yaw snaps + honest near-square σ_yaw; retires the fold/flip machinery. Pair with FootprintResidual
 LidarMeasuresOnGated = true  # camera attributes, LiDAR measures: persistent shared errors + mask-attributed LiDAR-only updates (spec docs/superpowers/specs/2026-11-15-lidar-measures-design.md §7c)
-NonInterpenetration = true  # NI1 (spec 2026-12-11 object non-interpenetration): this object's solid stays out of its neighbours' (profile term, persistent path; GN energy + move statistic, not P). REQUIRED, no default
+NonInterpenetration = true  # NI1 (spec 2026-12-11 object non-interpenetration, ruling R12): the PUBLISHED pose is projected out of the neighbours' published solids; the recursive belief stays data-only. REQUIRED, no default
 LabelDumpEnabled = false      # measurement only (spec 7c.8 a0, plan Task 15b): true writes label_dump.csv next to ai2_log.csv; controller turns off afterwards
 LabelDumpMarginM = 0.6       # measurement only: dump region = select box grown by this many metres (far tail of eps_px); controller turns off afterwards
 ReplayDump = false            # diagnostic only (shared-engine plan rev 2, Task R1): true writes each persistent belief's seed + every update's complete input to etc/replay/<node>_<run>_<serial>.bin (~0.6 MB per hood update) for countable_concept/tests/build/replay

@@ -182,7 +182,6 @@ template <class V> void fields(V& v, CountableFrame& x)
     v("dt_s", x.dt_s);   // ET1; a dump recorded before ET1 lacks it ⇒ −1, one nominal period (the replay tool warns)
     v("look_weight", x.look_weight);   // FX1; a dump recorded before FX1 lacks it ⇒ 1, one nominal look (BASE)
     v("lidar_look_weight", x.lidar_look_weight);   // FX2; absent ⇒ 1 (BASE)
-    v("support_ids", x.support_ids);   // NI1; absent ⇒ empty (no neighbour is a support)
 }
 
 template <class V> void fields(V& v, FrontCue& x)

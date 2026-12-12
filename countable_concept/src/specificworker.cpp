@@ -862,6 +862,7 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     // while unmeasured) + the existence evidence (nats). The per-point mean energy stays on inst.dbg_energy (fit_nll_per_point).
     inst.fe_total_nats = static_cast<double>(free_energy) + inst.fe_exist_nats;
     free_energy = static_cast<float>(inst.fe_total_nats);
+    fitter_->project_published(inst);   // NI1 v2 (R12): the published state, from the data-only belief, every cycle
     publish_countable_cycle(inst, node, last_obs, free_energy);
 }
 

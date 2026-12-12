@@ -640,9 +640,9 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
     try
     {   // NI1: required, no default (a config that does not say whether objects may interpenetrate is refused)
         reader.req("Model.NonInterpenetration", out.non_interpenetration,
-                   "NI1 (spec 2026-12-11): the persistent belief keeps its solid out of its neighbours' solids (profile term "
-                   "E = min_δ [Σ_pairs ½p(yaw_nb+δ)²/(σ_s²+v₋ᵧ) + ½δ²/σ_y²], the neighbour's yaw error profiled, "
-                   "in the GN energy and the move statistic, not in P). REQUIRED, no default");
+                   "NI1 (spec 2026-12-11, ruling R12): the PUBLISHED pose is the estimate projection of the data-only belief onto "
+                   "\"no penetration\" against the neighbours' published solids (argmin ½|θ−θ̂|²_{P⁻¹} + Σ_pairs ½p²/σ_s², the neighbours "
+                   "held fixed); the recursive belief, P and the move statistic never see it. REQUIRED, no default");
     }
     catch (const std::runtime_error& e)
     { throw CountableConfigError(std::format("{}: ★ {} — refusing to start\n", out.agent_name, e.what())); }

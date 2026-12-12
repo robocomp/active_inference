@@ -177,6 +177,14 @@ struct CountableInstance
     // F1.1; the engine1 bed paid ~25 ms per tick recomputing an unchanged offer).
     rc::epistemic::OfferCache<rc::EpistemicProposal> offer_cache;
 
+    // ── NI1 v2 (ruling R12): the PUBLISHED state ───────────────────────────────────────────────────
+    // `model` (and ai2_belief) are the DATA-ONLY belief; what goes to the graph (RT pose, width/depth/height, mesh) is the estimate
+    // projection of it against the neighbours' published solids (CountableFitter::project_published, recomputed every cycle from
+    // the data-only state, never fed back). pub_projected false ⇒ the published state IS model.state() (NonInterpenetration off,
+    // the flag-off persistent path, or not seeded yet). Read it through rc::published_state(inst).
+    CountableState pub_state;
+    bool pub_projected = false;
+
     // ── write_rt_pose dead-band (suppress tiny pose oscillations) ─────────────────────────────────
     float last_written_cx = std::numeric_limits<float>::max();
     // Last PUBLISHED yaw — the dead-band is on corner motion, so a pure rotation must republish too.
@@ -426,5 +434,8 @@ struct CountableInstance
     float dbg_nbv_exist_p    = 0.0f; // EG1: the P(exists) that term was priced on
     float dbg_nbv_vfov     = 0.0f;   // rad; 0 ⇒ the sensor model was incomplete and NO proposal was made
 };
+
+// What the graph is given for this instance: the projected state when there is one, else the data-only model state (BASE).
+inline const CountableState& published_state(const CountableInstance& inst) { return inst.pub_projected ? inst.pub_state : inst.model.state(); }
 
 }  // namespace rc

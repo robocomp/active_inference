@@ -40,6 +40,7 @@
 #include "../../common/ai_belief/persistent_update.h"    // persistent shared-error latents (lidar-measures §7c.2)
 #include "../../common/ai_belief/beam_ray.h"             // the smooth beam model of the persistent rays (lidar-measures §7c.8)
 #include "../../common/ai_belief/persistent_engine.h"    // the shared persistent engine (shared-engine Task 3): this belief is its first model
+#include "countable_interpenetration.h"                  // NI1 v2: rc::interp::Projection (project_published)
 #include "countable_viewpoint.h"                          // ChainLever, chain_B, chain_transport (lidar-measures §7c.7 b)
 
 namespace rc
@@ -437,9 +438,9 @@ struct CountableBeliefParams
     // at the first admissible camera update; the footprint (2) and height (2a) anchors never (Σ₀ = the class P carries them);
     // predict clamps Σθθ to the class P (the engine's clamp_to_prior congruence). Set from Model.LidarMeasuresOnGated (Task 9).
     bool  persistent = false;
-    // NI1 (spec 2026-12-11 object non-interpenetration; Model.NonInterpenetration): this object's solid does not cut into a
-    // neighbour's (countable_interpenetration.h). Persistent path only, inside accumulate_containment after the walls: in the GN
-    // energy and the move statistic, not in P. false (the struct default, and an old replay dump) ⇒ the term is absent, BASE.
+    // NI1 (spec 2026-12-11 object non-interpenetration; Model.NonInterpenetration): this object's PUBLISHED solid does not cut into a
+    // neighbour's (ruling R12: project_published, countable_interpenetration.h). Never in the recursion: the belief stays data-only.
+    // false (the struct default, and an old replay dump) ⇒ the published pose is the mean, BASE.
     bool  non_interpenetration = false;
     // The class (Concept.Class): which neighbours are the same class (ni_pair leaves those to the exclusion rule).
     std::string concept_class;
@@ -586,11 +587,6 @@ struct CountableFrame
     // feed_beam, the rays' p_f. mask_error_rate = ε, their prior weight (Model.MaskPixelErrorRate). Empty ⇒ the old path.
     std::vector<rc::ai::beam::ForeignBox> foreign_boxes;
     double mask_error_rate = 0.0;
-    // NI1: the node ids of this instance's support candidates (CountableFitter::support_candidates, node kind): a neighbour it
-    // rests on is contact, not a collision (rc::interp::ni_pair). Empty for a floor-anchored or hanging class. ROOM-WIDE: these
-    // are every support candidate in the room, not only the ones under this instance, so the exemption is CONSERVATIVE — a
-    // supporting-class neighbour elsewhere in the room is never pushed against (a missed push, never a false one).
-    std::vector<std::uint64_t> support_ids;
 };
 
 class CountableBelief;
@@ -687,10 +683,6 @@ struct CountableEngineModel
     // statistic, not in P; the walls' errors profiled out (wo: the staged wall latent's carried belief) — persistent_engine.h
     void accumulate_containment(const State& s, const Frame& f, const rc::ai::engine::WallOffset& wo, Mat6& Id, Vec6& bd,
                                 double* E) const;
-    // its two parts: the room walls (CW1) and, after them, the neighbours' solids (NI1, countable_interpenetration.h)
-    void accumulate_room_containment(const State& s, const Frame& f, const rc::ai::engine::WallOffset& wo, Mat6& Id, Vec6& bd,
-                                     double* E) const;
-    void accumulate_interpenetration(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const;
     // the 7c.7 first-crossing LiDAR channel (set_first_crossing_for_test only); false = the engine's beam channel
     bool accumulate_lidar_override(const State& s, const Frame& f, Mat6* Id, Vec6* bd, double* E) const;
     // the beam channel
@@ -1182,8 +1174,12 @@ public:
     { auto& v = const_cast<std::vector<double>&>(q_now()); for (std::size_t k = 0; k < v.size() and int(k) < q.size(); ++k) v[k] = q(Eigen::Index(k)); }
     // CW1: switch the persistent containment off (tests only: the BASE side of a before/after comparison on one build; off = BASE)
     void    set_containment_for_test(bool on) { containment_off_for_test_ = not on; }
-    // NI1: switch the object-object term off (tests only: the BASE side of an on/off comparison on one build)
-    void    set_interpenetration_for_test(bool on) { interpenetration_off_for_test_ = not on; }
+    // NI1 v2 (ruling R12): the PUBLISHED pose — the estimate projection of this DATA-ONLY belief (its mean and within-mode covariance)
+    // onto "no penetration" against the neighbours' solids at their published poses, held fixed (countable_interpenetration.h:
+    // rc::interp::project, with the model argument). const: it never touches the belief, so nothing of it enters the recursion, P or
+    // the move statistic. NonInterpenetration off, no neighbour pair, or no pair penetrating ⇒ the mean, bit for bit.
+    rc::interp::Projection project_published(std::span<const rc::ai::beam::ForeignBox> neighbours,
+                                             std::span<const std::uint64_t> support_ids) const;
 
     // ── Generative-model hooks (called by the engine; also used as the SDF API) ─
     // sdf_box: the whole fitted box (the envelope, every class); sdf_headboard: the panel; sdf_compound: the MODEL's solid
@@ -1467,7 +1463,6 @@ private:
     bool   axis_prior_added_ = false;   // the room axis has entered (T6-1)
     bool   first_crossing_for_test_ = false;   // see set_first_crossing_for_test
     bool   containment_off_for_test_ = false;  // see set_containment_for_test
-    bool   interpenetration_off_for_test_ = false;  // see set_interpenetration_for_test
     mutable bool   beam_unready_logged_ = false;        // "BeamConfig not built by make" printed once per belief
     mutable bool   beam_inconsistent_logged_ = false;   // "ray-set refused (per-ray vectors misaligned)" printed once (N3)
 };

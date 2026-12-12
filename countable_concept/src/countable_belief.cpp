@@ -12,7 +12,7 @@
 
 #include "countable_belief.h"
 #include "countable_containment.h"
-#include "countable_interpenetration.h"   // NI1: the object-object profile term (accumulate_interpenetration)
+#include "countable_interpenetration.h"   // NI1 v2: the published pose as an estimate projection (project_published)
 #include "countable_room_walls.h"   // WF1: polygon edges as walls
 #include "../../common/ai_belief/wall_attachment.h"   // WF1: the wall-attachment factor
 
@@ -1245,54 +1245,8 @@ void CountableEngineModel::accumulate_wall_prior(const State& s, const Frame& f,
 // corner is inside, so a mid-room object and a back-on object at its stand-off are untouched.
 //   The region: the frame's room polygon with the staged edge moved by δ̄ (all walls, any corner of the room), else the staged
 //   wall's half-plane moved by δ̄ (a dump recorded before CW1 carries no polygon), else nothing.
-// NI1: the hook also carries the neighbours' solids (accumulate_interpenetration), AFTER the walls, so the object-object term gets
-// exactly the walls' treatment from the engine: in the energy and the move statistic, out of P, never moving a neighbour.
 void CountableEngineModel::accumulate_containment(const State& s, const Frame& f, const rc::ai::engine::WallOffset& wo, Mat6& Id,
                                                   Vec6& bd, double* E) const
-{
-    accumulate_room_containment(s, f, wo, Id, bd, E);
-    accumulate_interpenetration(s, f, Id, bd, E);
-}
-
-// NI1 (spec 2026-12-11 object non-interpenetration, "The model"): the real solids do not intersect. For every neighbour of the
-// frame (its previous-cycle published belief, f.foreign_boxes) that is a pair (rc::interp::ni_pair: another class, not one of this
-// instance's supports, its solid known), the profile term E = min_δ [Σ_pairs ½ p(yaw_nb + δ)² / (σ_s² + v₋ᵧ) + ½ δ²/σ_y²] of this
-// object's solid (its own parts table at θ, over the vertical span's body band) against the neighbour's (its class table at its
-// published pose, top = z0 + H), σ_s = Model.ModelSigmaM. The neighbour's YAW error is profiled (δ, σ_y its published yaw std); v₋ᵧ is
-// its published std on the other five DOF (cx, cy, H, w, h) pushed through the penetration to first order. Gauss–Newton form, the
-// own-yaw component from the profile itself (countable_interpenetration.h).
-// Exactly 0 while the solids are apart or touching: a tucked or neighbouring object is untouched, bit for bit. A prior on θ only:
-// the neighbour is data here, its own agent moves it by the same term seen from its side.
-void CountableEngineModel::accumulate_interpenetration(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
-{
-    const CountableBeliefParams& P = b->params_;
-    if (not P.non_interpenetration or b->interpenetration_off_for_test_ or f.foreign_boxes.empty() or not (P.model_sigma_m > 0.0f))
-        return;
-    using V6 = Eigen::Matrix<double, 6, 1>;
-    const rc::ai::parts::Table own = b->parts_table();
-    V6 th;
-    th << double(s.cx), double(s.cy), double(s.H), double(s.w), double(s.h), double(s.yaw);
-    // I2: the own underside as a function of the top — a hanging class translates with H (every perturbed H re-evaluates it), a
-    // floor-standing or resting one keeps its base (the span's z0(H), constant in H there: bit for bit the pre-I2 value)
-    const auto& sp = P.span();
-    const rc::interp::ZBase own_z0 = sp.hangs() ? rc::interp::ZBase::hanging(double(sp.extent_m)) : rc::interp::ZBase(sp.z0(double(s.H)));
-    const double sigma_s = double(P.model_sigma_m);
-    for (const auto& nb : f.foreign_boxes)
-    {
-        if (not rc::interp::ni_pair(P.concept_class, nb, f.support_ids, nb.id)) continue;
-        V6 tn;
-        tn << double(nb.c.x()), double(nb.c.y()), double(nb.z0) + double(nb.H), double(nb.w), double(nb.h), double(nb.yaw);
-        const rc::interp::Term t = rc::interp::interpenetration_term(th, own, own_z0, tn, nb.std.cast<double>(), rc::interp::table_of(nb),
-                                                                     rc::interp::neighbour_base(nb), sigma_s);
-        if (not (t.E > 0.0)) continue;   // apart or touching: exactly nothing added
-        Id.noalias() += t.hess_gn.cast<float>();
-        bd.noalias() += -t.grad.cast<float>();
-        if (E) *E += t.E;
-    }
-}
-
-void CountableEngineModel::accumulate_room_containment(const State& s, const Frame& f, const rc::ai::engine::WallOffset& wo, Mat6& Id,
-                                                       Vec6& bd, double* E) const
 {
     const CountableBeliefParams& P = b->params_;
     if (b->containment_off_for_test_ or not (P.model_sigma_m > 0.0f)) return;
@@ -2198,6 +2152,37 @@ int CountableBelief::front_mode() const
 {
     const auto p = front_posterior();
     return static_cast<int>(std::distance(p.begin(), std::max_element(p.begin(), p.end())));
+}
+
+// NI1 v2 (ruling R12; spec 2026-12-11 object non-interpenetration, "The model"): the published pose. For every neighbour that is a pair
+// (rc::interp::ni_pair: another class, not one of this instance's supports, its solid known) its solid at its PUBLISHED pose (top =
+// z0 + H, a hanging one translating with it), held fixed; this object's own solid over the vertical span's body band (a hanging class's
+// underside follows H at every evaluated H). θ̂ and P the DATA-ONLY mean and within-mode covariance Σ (not the front-mode marginal: the
+// published yaw std stays covariance_reported()'s, unchanged), σ_s = Model.ModelSigmaM.
+rc::interp::Projection CountableBelief::project_published(std::span<const rc::ai::beam::ForeignBox> neighbours,
+                                                          std::span<const std::uint64_t> support_ids) const
+{
+    using V6 = Eigen::Matrix<double, 6, 1>;
+    const CountableBeliefParams& P = params_;
+    V6 th;
+    th << double(state_.cx), double(state_.cy), double(state_.H), double(state_.w), double(state_.h), double(state_.yaw);
+    if (not P.non_interpenetration or neighbours.empty() or not (P.model_sigma_m > 0.0f))
+    {
+        rc::interp::Projection out;
+        out.theta = th;
+        return out;
+    }
+    std::vector<rc::interp::FixedNeighbour> fixed;
+    for (const auto& nb : neighbours)
+    {
+        if (not rc::interp::ni_pair(P.concept_class, nb, support_ids, nb.id)) continue;
+        V6 tn;
+        tn << double(nb.c.x()), double(nb.c.y()), double(nb.z0) + double(nb.H), double(nb.w), double(nb.h), double(nb.yaw);
+        fixed.push_back(rc::interp::fixed_neighbour(tn, rc::interp::table_of(nb), rc::interp::neighbour_base(nb)));
+    }
+    const auto& sp = P.span();
+    const rc::interp::ZBase own_z0 = sp.hangs() ? rc::interp::ZBase::hanging(double(sp.extent_m)) : rc::interp::ZBase(sp.z0(double(state_.H)));
+    return rc::interp::project(th, Sigma_.cast<double>(), parts_table(), own_z0, fixed, double(P.model_sigma_m));
 }
 
 // REPORTED yaw variance: within-mode Σ(5,5) + Var_k[Δ_k] under the front posterior (Δ_k = wrapped k·π/2).
