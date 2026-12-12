@@ -262,6 +262,22 @@ inline std::optional<std::string> resolve_door_words(std::string_view words, con
     return std::nullopt;
 }
 
+/// What an `observes` claim about a door resolves to (I2, reported evidence): door_concept folds and scores a report only on a
+/// LIVE door node of the current room (by its exact name), so only those are taken. A door the robot only remembers (a passage,
+/// a door of another room) is refused plainly rather than promised a check that would never come; an unknown name likewise.
+struct ReportedDoor
+{
+    std::string target{};    ///< the live door's node name; empty = refused
+    std::string refusal{};
+};
+inline ReportedDoor resolve_reported_door(std::string_view words, const std::vector<std::string>& live_doors,
+                                          const std::vector<std::string>& known_doors)
+{
+    if (const auto d = resolve_door_words(words, live_doors)) return {.target = *d};
+    if (resolve_door_words(words, known_doors).has_value()) return {.refusal = "I can't place that door yet; tell me when we are there"};
+    return {.refusal = "I know no door called '" + std::string(words) + "': use a door from the STATE (door_2)"};
+}
+
 /// what_i_learned's preferences: one line each with when it was said, their words and the key that forgets it.
 /// "" when there are none.
 inline std::string preferences_learned_text(const std::vector<rc::pref::PlacePreference>& prefs,

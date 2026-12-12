@@ -2020,14 +2020,16 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
         rc::reported::Report rep{.predicate = *pred};
         if (rc::reported::family_of(*pred) == rc::reported::Family::door)
         {
-            std::vector<std::string> doors(digest_.facts.doors.begin(), digest_.facts.doors.end());
+            // Only a live door node of the current room: the only doors door_concept folds and scores (I2, final review).
+            const std::vector<std::string> live(digest_.facts.doors.begin(), digest_.facts.doors.end());
+            std::vector<std::string> known = live;
             if (const auto topo = remembered_topology(); topo.has_value())
-                for (const auto& ps : topo->passages) { doors.push_back(ps.id); if (ps.live_door) doors.push_back(*ps.live_door); }
-            const auto d = rc::chat::resolve_door_words(object, doors);
-            if (not d) return refuse("I know no door called '" + object + "': use a door from the STATE (door_2)");
-            rep.target = *d;
-            described = *d;
-            object_name = *d;
+                for (const auto& ps : topo->passages) { known.push_back(ps.id); if (ps.live_door) known.push_back(*ps.live_door); }
+            const auto d = rc::chat::resolve_reported_door(object, live, known);
+            if (not d.refusal.empty()) return refuse(d.refusal);
+            rep.target = d.target;
+            described = d.target;
+            object_name = d.target;
         }
         else
         {

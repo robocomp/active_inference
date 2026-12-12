@@ -159,6 +159,18 @@ int main()
         const std::vector<std::string> doors{"door_1", "door_2"};
         assert(resolve_door_words("the door 2", doors) == std::optional<std::string>("door_2")); ++checks;
         assert(not resolve_door_words("door_7", doors).has_value()); ++checks;
+        // I2 (reported evidence, final review): a door report is taken only about a LIVE door node of the current room, the only
+        // doors door_concept folds and scores; a door the robot only remembers (a passage, a door elsewhere) is refused plainly.
+        {
+            const std::vector<std::string> live{"door_2"}, known{"door_2", "door_5", "passage_3"};
+            const auto here = resolve_reported_door("the door 2", live, known);
+            assert(here.target == "door_2" and here.refusal.empty()); ++checks;
+            const auto far = resolve_reported_door("door_5", live, known);
+            assert(far.target.empty() and far.refusal == "I can't place that door yet; tell me when we are there"); ++checks;
+            assert(resolve_reported_door("passage_3", live, known).refusal == "I can't place that door yet; tell me when we are there"); ++checks;
+            const auto none = resolve_reported_door("door_9", live, known);
+            assert(none.target.empty() and none.refusal.starts_with("I know no door called 'door_9'")); ++checks;
+        }
         // the forget card of a preference
         assert(claim_readback(HumanClaim{.kind = "forget", .value = "pref:avoid_room:room_3"}, "you asked me never to go into room_3")
                == "Forget that you asked me never to go into room_3?"); ++checks;
