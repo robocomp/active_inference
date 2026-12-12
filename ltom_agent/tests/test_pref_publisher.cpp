@@ -166,12 +166,36 @@ static void test_slow_near_follows_the_chair()
 static void test_forget_restores_speed()
 {
     Fixture f;
-    PlacePreference sp{.kind = Kind::max_speed, .target = "self", .level = Level::dont, .scope = Scope::always,
-                       .words = "slower", .said_ms = 5, .value = 0.3f};
-    f.pub->sync(std::vector{sp});
+    ltom::Repertory r(3000);
+    ltom::HumanBook b;
+    const PlacePreference sp{.kind = Kind::max_speed, .target = "self", .level = Level::dont, .scope = Scope::always,
+                             .words = "slower", .said_ms = 5, .value = 0.3f};
+    CHECK(b.apply(ltom::Claim{ltom::ClaimKind::prefers, rc::pref::encode_claim(sp), 0, "slower", 1}, r, 1000).text == "recorded");
+    f.pub->sync(b.active_preferences());
     CHECK(f.count() == 1);
-    f.pub->sync({});
+    CHECK(b.apply(ltom::Claim{ltom::ClaimKind::forget, "pref:max_speed:self", 0, "forget", 2}, r, 2000).text == "recorded");
+    f.pub->sync(b.active_preferences());
     CHECK(f.count() == 0 and not f.G->get_node("ltom_pref_0").has_value());
+}
+static void test_clearance_forgotten_by_the_key_the_chat_builds()
+{
+    Fixture f;
+    ltom::Repertory r(3000);
+    ltom::HumanBook b;
+    const PlacePreference c{.kind = Kind::clearance, .target = "mem:7", .level = Level::dont, .scope = Scope::always,
+                            .words = "keep away from the table", .said_ms = 9, .value = 1.0f};
+    CHECK(b.apply(ltom::Claim{ltom::ClaimKind::prefers, rc::pref::encode_claim(c), 0, c.words, 1}, r, 1000).text == "recorded");
+    ltom::Sighting s; s.uid = 7; s.cls = "table"; s.name = "table_3"; s.room_key = 1;
+    r.observe(std::vector{s}, {}, {7}, 1000);
+    const auto live = [&r](std::uint64_t uid) { return r.live_name_for_memory(uid); };
+    f.pub->sync(b.active_preferences(), live);
+    const auto got = rc::pref::load_place_preferences(*f.G);
+    CHECK(got.size() == 1 and got[0].target == "table_3" and got[0].object_uid == 7);
+    const std::string key = got.empty() ? std::string{} : rc::pref::pref_identity_key(got[0]);   // language_agent's forget key
+    CHECK(key == "pref:clearance:mem:7");
+    CHECK(b.apply(ltom::Claim{ltom::ClaimKind::forget, key, 0, "forget", 2}, r, 2000).text == "recorded");
+    f.pub->sync(b.active_preferences(), live);
+    CHECK(f.count() == 0);
 }
 
 int main()
@@ -186,6 +210,7 @@ int main()
     test_clearance_target_follows_live_node();
     test_slow_near_follows_the_chair();
     test_forget_restores_speed();
+    test_clearance_forgotten_by_the_key_the_chat_builds();
     if (failures == 0) std::println("test_pref_publisher: all passed");
     return failures == 0 ? 0 : 1;
 }

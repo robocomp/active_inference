@@ -27,6 +27,7 @@ void PrefPublisher::write(DSR::Node& n, const rc::pref::PlacePreference& p)
     G_->add_or_modify_attrib_local<pref_words_att>(n, p.words);
     G_->add_or_modify_attrib_local<pref_said_ms_att>(n, static_cast<std::uint64_t>(p.said_ms));
     if (rc::pref::is_motion_kind(p.kind)) G_->add_or_modify_attrib_local<pref_value_att>(n, p.value);
+    if (p.object_uid != 0) G_->add_or_modify_attrib_local<object_uid_att>(n, p.object_uid);
     if (p.kind == rc::pref::Kind::slow_near) G_->add_or_modify_attrib_local<pref_radius_att>(n, p.radius);
 }
 
@@ -34,13 +35,9 @@ namespace
 {
 bool follows_object(rc::pref::Kind k) { return k == rc::pref::Kind::clearance or k == rc::pref::Kind::slow_near; }
 
-// The place a preference holds on the graph. An object-following one is keyed by the claim itself (its words and time):
-// its published target changes (or is empty) as the object comes and goes, so the target cannot be the identity.
-std::string place_key(const rc::pref::PlacePreference& p)
-{
-    return follows_object(p.kind) ? std::format("{}|{}|{}", rc::pref::kind_name(p.kind), p.said_ms, p.words)
-                                  : rc::pref::pref_key(p.kind, p.target);
-}
+// The place a preference holds on the graph: its stable identity (a clearance / slow_near's published target is only the
+// live node's name, which changes or is empty as the object comes and goes).
+std::string place_key(const rc::pref::PlacePreference& p) { return rc::pref::pref_identity_key(p); }
 
 // "mem:<uid>" -> the live node's name ("" when not live); anything else unchanged.
 rc::pref::PlacePreference resolved(rc::pref::PlacePreference p, const PrefPublisher::LiveName& live_name)
@@ -49,7 +46,9 @@ rc::pref::PlacePreference resolved(rc::pref::PlacePreference p, const PrefPublis
     std::uint64_t uid = 0;
     const auto digits = std::string_view(p.target).substr(4);
     const auto [ptr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), uid);
-    p.target = (ec == std::errc{} and ptr == digits.data() + digits.size() and live_name) ? live_name(uid) : std::string{};
+    const bool ok = ec == std::errc{} and ptr == digits.data() + digits.size();
+    p.object_uid = ok ? uid : 0;
+    p.target = (ok and live_name) ? live_name(uid) : std::string{};
     return p;
 }
 }   // namespace
@@ -57,7 +56,7 @@ rc::pref::PlacePreference resolved(rc::pref::PlacePreference p, const PrefPublis
 static bool same(const rc::pref::PlacePreference& a, const rc::pref::PlacePreference& b)
 {
     return a.kind == b.kind and a.target == b.target and a.level == b.level and a.scope == b.scope and a.words == b.words
-           and a.said_ms == b.said_ms and a.value == b.value and a.radius == b.radius;
+           and a.said_ms == b.said_ms and a.value == b.value and a.radius == b.radius and a.object_uid == b.object_uid;
 }
 
 void PrefPublisher::sync(std::span<const rc::pref::PlacePreference> want_in, const LiveName& live_name)

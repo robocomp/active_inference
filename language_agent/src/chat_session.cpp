@@ -2055,7 +2055,7 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
     }
     else if (kind == "forget" and name.starts_with("pref:"))
     {
-        const auto it = std::ranges::find_if(prefs_, [&](const rc::pref::PlacePreference& p) { return rc::pref::pref_key(p.kind, p.target) == name; });
+        const auto it = std::ranges::find_if(prefs_, [&](const rc::pref::PlacePreference& p) { return rc::pref::pref_identity_key(p) == name; });
         if (it == prefs_.end()) return refuse("I have no preference '" + name + "': call what_i_learned for the keys");
         claim.value = name;
         described = "you asked me to " + rc::pref::preference_words(*it, human_.room_names);

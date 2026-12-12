@@ -298,7 +298,7 @@ inline std::string preferences_learned_text(const std::vector<rc::pref::PlacePre
         const auto day = std::chrono::floor<std::chrono::days>(std::chrono::sys_time<std::chrono::milliseconds>(std::chrono::milliseconds(p.said_ms)));
         o += std::format("\n- {}{}, since {:%F}{} [{}]", rc::pref::preference_words(p, room_names),
                          p.scope == rc::pref::Scope::now ? " (for now)" : "", day,
-                         p.words.empty() ? std::string{} : std::format(": \"{}\"", p.words), rc::pref::pref_key(p.kind, p.target));
+                         p.words.empty() ? std::string{} : std::format(": \"{}\"", p.words), rc::pref::pref_identity_key(p));
     }
     return o;
 }

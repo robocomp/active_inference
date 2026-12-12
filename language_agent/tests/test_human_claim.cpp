@@ -162,6 +162,16 @@ int main()
         // the forget card of a preference
         assert(claim_readback(HumanClaim{.kind = "forget", .value = "pref:avoid_room:room_3"}, "you asked me never to go into room_3")
                == "Forget that you asked me never to go into room_3?"); ++checks;
+        // a clearance whose object is live as table_3 is forgotten by the identity key, which is what what_i_learned shows
+        {
+            const PlacePreference cl{.kind = Kind::clearance, .target = "table_3", .level = Level::dont, .scope = Scope::always,
+                                     .said_ms = 1796731200000, .value = 1.f, .object_uid = 7};
+            assert(rc::pref::pref_identity_key(cl) == "pref:clearance:mem:7"); ++checks;
+            const std::string l = preferences_learned_text(std::vector{cl}, names);
+            assert(l.contains("[pref:clearance:mem:7]") and not l.contains("[pref:clearance:table_3]")); ++checks;
+            auto off = cl; off.target.clear();   // not live: still its own key, not "pref:clearance:"
+            assert(rc::pref::pref_identity_key(off) == "pref:clearance:mem:7"); ++checks;
+        }
         // what_i_learned lists each preference with when it was said, the person's words and its forget key
         {
             const std::vector<PlacePreference> ps{{.kind = Kind::avoid_room, .target = "room_3", .level = Level::never,

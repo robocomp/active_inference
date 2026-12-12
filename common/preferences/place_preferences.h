@@ -44,6 +44,9 @@ struct PlacePreference
     std::int64_t said_ms = 0;      ///< when they said it (epoch ms)
     float value = 0.f;             ///< motion kinds: m/s (max_speed, slow_near), rad/s (max_turn_rate), m (clearance)
     float radius = 0.f;            ///< slow_near: the distance (m) over which the slow-down fades
+    /// clearance / slow_near as read from the working graph: `target` is then the LIVE node's name ("" when not live) and this is
+    /// the remembered object's uid (the claim's "mem:<uid>"), the stable identity. 0 = not set (claims, place kinds).
+    std::uint64_t object_uid = 0;
 };
 
 /// The precision of each strength the person can say, in nats: the cost of finding itself where the preference says
@@ -164,6 +167,13 @@ inline std::optional<PlacePreference> decode_claim(std::string_view v)
 /// The key "forget that" uses: "pref:avoid_room:room_3".
 inline std::string pref_key(Kind k, std::string_view target) { return std::format("pref:{}:{}", kind_name(k), target); }
 
+/// The key a preference is forgotten by: its place, by the stable identity when the graph carries one ("mem:<uid>" for a
+/// clearance / slow_near, whose `target` is only the live node's name), else by its target.
+inline std::string pref_identity_key(const PlacePreference& p)
+{
+    return p.object_uid != 0 ? pref_key(p.kind, std::format("mem:{}", p.object_uid)) : pref_key(p.kind, p.target);
+}
+
 /// The room key of "room_3" (3); nullopt for anything else. Rooms are matched by key (a live room node's room_id),
 /// never by node name.
 inline std::optional<std::uint64_t> room_key_of(std::string_view room)
@@ -252,7 +262,7 @@ std::vector<std::uint64_t> far_room_keys(const Passages& passages, const std::ve
 /// "never go into room_3 (\"bathroom\")" — one preference in words, for the STATE and the chat.
 inline std::string preference_words(const PlacePreference& p, const std::map<std::string, std::string>& room_names)
 {
-    std::string target = p.target;
+    std::string target = p.target.empty() and p.object_uid != 0 ? std::string("a remembered object") : p.target;
     if (const auto it = room_names.find(p.target); it != room_names.end()) target += std::format(" (\"{}\")", it->second);
     const std::string_view how = p.level == Level::never ? "never" : p.level == Level::dont ? "do not" : "rather not";
     switch (p.kind)
