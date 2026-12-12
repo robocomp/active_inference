@@ -2907,9 +2907,6 @@ std::optional<float> ControllerSession::clearance_speed_limit(const DrivenCurve 
     return v;
 }
 
-// The speed ceiling the motion preferences put on the tracker: v* = preferred_speed(v_pref) (the minimiser of the speed cost against the
-// progress credit), and, along a driven curve, the slow_near profile at the robot's arc length (position_speed_profile: the braking pass
-// starts the slowdown before the object). nullopt when no preference applies.
 // The body's circumscribed radius (bare hull, no safety margin): preference distances are from the outline, not the centre.
 float ControllerSession::motion_body_radius() const
 {
@@ -2918,6 +2915,9 @@ float ControllerSession::motion_body_radius() const
     return bare.circumscribed_radius();
 }
 
+// The speed ceiling the motion preferences put on the tracker: v* = preferred_speed(v_pref) (the minimiser of the speed cost against the
+// progress credit), and, along a driven curve, the slow_near profile at the robot's arc length (position_speed_profile: the braking pass
+// starts the slowdown before the object). nullopt when no preference applies.
 std::optional<float> ControllerSession::motion_speed_limit(const DrivenCurve &curve, const ControllerRobotPose &robot_pose,
                                                            const rc::TrajectoryController &path_controller) const
 {

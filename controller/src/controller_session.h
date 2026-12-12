@@ -406,7 +406,7 @@ private:
     std::string policy_goal_who_;
     std::size_t policy_world_hash_ = 0;                          // the planner world the field was built on
     // ★ MOTION PREFERENCES (2026-12-11): the world model's copy, taken once per cycle in sync_world_state; the policy, the route and the
-    // tracker's limit all read these. 
+    // tracker's limit all read these.
     rc::pref::MotionPrefs motion_prefs_{};
     std::vector<rc::policy::ClearanceFootprint> motion_clear_{};
     std::vector<rc::policy::SlowNearFootprint> motion_slow_{};
