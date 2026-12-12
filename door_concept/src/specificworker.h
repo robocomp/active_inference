@@ -35,6 +35,8 @@
 #include <fstream>
 #include <string_view>
 #include "claim_hold.h"
+#include "door_report.h"   // the person's door reports folded into P(open)
+#include <span>
 #include "../../common/exclusion/exclusion.h"   // rc::exclusion::Claim (SHARED)
 #include <limits>
 #include <memory>
@@ -482,6 +484,12 @@ private:
     /// What each door node's memory attributes last held (door node id -> fields + the ledger signature they were serialised at):
     /// the per-cycle publish writes only what changed, and serialises the ledger only when its version moved.
     struct MemoryPublished { rc::door::memnote::NoteAttrs last; std::uint64_t ledger_version = 0; std::size_t ledger_views = 0; bool has_ledger_sig = false; };
+    // Reported evidence: the person's door reports (ltom_report_* nodes, polled on the main thread, no DSR signal), by door name.
+    std::unordered_map<std::string, std::vector<rc::door::DoorReport>> door_reports_;
+    std::uint64_t door_reports_polled_ms_ = 0;
+    rc::door::ReportScored report_scored_;
+    void poll_door_reports();
+    std::span<const rc::door::DoorReport> reports_about(const std::string& door_name) const;
     std::unordered_map<std::uint64_t, MemoryPublished> memory_published_;
     std::vector<EntryMirror> lost_doors_;
     void remember_door(const rc::DoorInstance& inst);

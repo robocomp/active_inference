@@ -48,6 +48,7 @@
 #include <limits>
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <format>
 #include <numbers>
 #include <optional>
@@ -85,6 +86,11 @@ struct InteractionState
     // Task 11 fix round 1: the same quantity as a LOG-ODDS, log P(passable) − log P(not), taken in log space from the
     // φ posterior (passable_logit). p_open = σ(p_open_logit). Finite on a collapsed curve, so nothing is absorbing.
     double p_open_logit = 0.0;
+    // Reported evidence (door_report.h): p_open_logit_perception = the value BEFORE the person's report was folded in (== p_open_logit
+    // when no report applies); report_stamp != 0 = the report folded into p_open_logit this cycle (what door_report_stamp echoes).
+    double p_open_logit_perception = 0.0;
+    std::uint64_t report_stamp = 0, report_said_ms = 0;
+    bool report_says_open = false;
     // door-passable spec step 0 (2026-11-05): what P(passable) was made of — the width σ it marginalised over (posterior +
     // model error), and the SAME question at σ_w = 0 (the leaf curve alone). A gap between the two is the width's doing.
     float  sigma_w_post = 0.0f, sigma_w_model = 0.0f;

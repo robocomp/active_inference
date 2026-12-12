@@ -2494,6 +2494,46 @@ void SpecificWorker::step_epistemic(rc::DoorInstance& inst, DSR::Node& node)
 // something to hold a predicate against, offer or withdraw each affordance, and — the one side effect
 // this agent has on the world — ask a provider to move the leaf when the consumer claims `open`.
 
+// Reported evidence: poll the ltom_report_* nodes (metaconcept, LTOM-owned) about doors, at most once a second, on the main thread.
+// Read only: a report never creates a node here. Reports LTOM already scored (report_outcome) are released, like its object ones.
+// The stamp is the node-name suffix (ltom_report_<stamp>), which is LTOM's ReportRecord::stamp and what door_report_stamp must echo.
+void SpecificWorker::poll_door_reports()
+{
+    const auto now_ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::system_clock::now().time_since_epoch()).count());
+    if (not G or now_ms < door_reports_polled_ms_ + 1000)
+        return;
+    door_reports_polled_ms_ = now_ms;
+    constexpr std::string_view prefix = "ltom_report_";
+    door_reports_.clear();
+    for (const auto& n : G->get_nodes_by_type("metaconcept"))
+    {
+        if (not n.name().starts_with(prefix) or G->get_attrib_by_name<report_outcome_att>(n).has_value())
+            continue;
+        const auto pred = G->get_attrib_by_name<report_predicate_att>(n);
+        const auto target = G->get_attrib_by_name<report_target_att>(n);
+        const auto llr = G->get_attrib_by_name<report_llr_att>(n);
+        const auto said = G->get_attrib_by_name<report_said_ms_att>(n);
+        if (not pred or not target or not llr or not said or not std::isfinite(*llr))
+            continue;
+        const bool open = *pred == "door_open";
+        if (not open and *pred != "door_shut")
+            continue;   // an object report: LTOM's
+        const std::string_view tail = std::string_view(n.name()).substr(prefix.size());
+        std::uint64_t stamp = 0;
+        const auto [end, ec] = std::from_chars(tail.data(), tail.data() + tail.size(), stamp);
+        if (ec != std::errc{} or end != tail.data() + tail.size() or stamp == 0)
+            continue;
+        door_reports_[*target].push_back({.stamp = stamp, .said_ms = *said, .says_open = open, .llr = static_cast<double>(*llr)});
+    }
+}
+
+std::span<const rc::door::DoorReport> SpecificWorker::reports_about(const std::string& door_name) const
+{
+    const auto it = door_reports_.find(door_name);
+    return it == door_reports_.end() ? std::span<const rc::door::DoorReport>{} : std::span<const rc::door::DoorReport>(it->second);
+}
+
 // What the agent believes about INTERACTING with one door, this cycle. Every field carries its own
 // `*_known`: "could not compute" is a different fact from "computed and it is false", and conflating
 // the two is how a standing offer gets withdrawn by a missing input.
@@ -2529,12 +2569,31 @@ rc::door::InteractionState SpecificWorker::compute_interaction_state(const rc::D
     st.sigma_w_post  = std::sqrt(std::max(0.0f, inst.ai2_belief.covariance()(1, 1)));
     st.sigma_w_model = std::sqrt(std::max(0.0f, inst.ai2_belief.model_error_var().second));
     st.phi_curve_n   = static_cast<int>(inst.phi_curve_log.size());
+    // Reported evidence: perception's log-odds is kept as p_open_logit_perception; the person's latest report about THIS door that
+    // the robot has not yet checked for itself is folded in as a survival-weighted mixture (door_report.h). Survival comes from the
+    // door's permanence rate (moves/day -> per second), so an old report fades with no new constant.
+    const auto fold_door_report = [&](rc::door::InteractionState& s, const rc::DoorInstance& d)
+    {
+        s.p_open_logit_perception = s.p_open_logit;
+        std::vector<rc::door::DoorReport> live;
+        for (const auto& r : reports_about(d.node_name))
+            if (not report_scored_.scored(r.stamp)) live.push_back(r);
+        const auto r = rc::door::latest_report(live);
+        if (not r.has_value()) return;
+        const auto now_ms = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::system_clock::now().time_since_epoch()).count());
+        s.p_open_logit = rc::door::folded_logit(s.p_open_logit, live, now_ms, cfg_.door_move_rate_per_day / 86400.0);
+        s.report_stamp = r->stamp;
+        s.report_said_ms = r->said_ms;
+        s.report_says_open = r->says_open;
+    };
     // The opening the LiDAR measured this cycle (door_opening_edges.h): the body fits through what the beams crossed, whatever the leaf model reads.
     const float p_opening_seen = rc::door::measured_passable(inst.opening_runs, needed);
     if (const auto l0 = rc::door::passable_logit(inst.phi_curve_log, ap.w, needed, 0.0f); l0.has_value()) st.p_open_logit_w0 = rc::door::fuse_measured_opening(*l0, p_opening_seen);
     if (const auto l = rc::door::passable_logit(inst.phi_curve_log, ap.w, needed, sigma_w_rep); l.has_value())
     {
         st.p_open_logit = rc::door::fuse_measured_opening(*l, p_opening_seen);
+        fold_door_report(st, inst);
         st.p_open = static_cast<float>(rc::door::sigmoid(st.p_open_logit));
         st.p_open_known = true;
         st.p_open_from_curve = true;
@@ -2543,6 +2602,8 @@ rc::door::InteractionState SpecificWorker::compute_interaction_state(const rc::D
     {
         st.p_open = *p;   // a curve carried without its log weights (a mirror's memory): the linear form
         st.p_open_logit = std::log(std::max(1e-300, double(*p))) - std::log(std::max(1e-300, 1.0 - double(*p)));
+        fold_door_report(st, inst);
+        st.p_open = static_cast<float>(rc::door::sigmoid(st.p_open_logit));
         st.p_open_known = true;
         st.p_open_from_curve = true;
     }
@@ -2795,6 +2856,7 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
     if (not node_opt.has_value())
         return;   // the door node is gone this cycle; del_node_slot will reset the affordances
 
+    poll_door_reports();
     const auto& pg = cfg_.pragmatic;
     if (not inst.pragmatic_inited)
     {
@@ -2812,6 +2874,19 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
     // three offers therefore cannot disagree about which cycle they are describing.
     inst.interaction = compute_interaction_state(inst);
     const auto& st = inst.interaction;
+    // The first fresh leaf measurement after the person spoke scores the report, once: door_report_stamp / door_report_outcome =
+    // P(the reported state | perception only) go on the door node and LTOM reads them. The fold below this stamp is then released.
+    if (st.report_stamp != 0 and inst.phi_measured and st.p_open_from_curve and not inst.phi_from_command
+        and std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()
+                > static_cast<std::int64_t>(st.report_said_ms)
+        and report_scored_.take(st.report_stamp))
+    {
+        G->add_or_modify_attrib_local<door_report_stamp_att>(*node_opt, st.report_stamp);
+        G->add_or_modify_attrib_local<door_report_outcome_att>(
+            *node_opt, static_cast<float>(rc::door::report_outcome(st.p_open_logit_perception, st.report_says_open)));
+        if (not G->update_node(*node_opt))
+            std::print("door_concept: [report] {} update_node failed for report {}\n", inst.node_name, st.report_stamp);
+    }
     // Task 11 fix round 1 (cost): the leaf channel scores the second jamb every cycle only while the hinge matters.
     inst.hinge_question_live = inst.aff_approach.claimed() or inst.aff_open.claimed() or inst.aff_cross.claimed()
                                or inst.aff_close.claimed()
