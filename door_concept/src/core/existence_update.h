@@ -84,10 +84,11 @@ struct ExistenceFrame
     mutable std::optional<MaskCells> cells_cache;
     [[nodiscard]] const MaskCells& zed_cells() const
     {
-        if (not cells_cache) cells_cache = build_mask_cells(scene.pkt);
+        if (not cells_cache) cells_cache = build_mask_cells(scene.pkt, MaskScope::ZedOnly);   // the ZED's pixels only (review I3)
         return *cells_cache;
     }
     float depth_scale_x = 1.0f, depth_scale_y = 1.0f;
+    std::int64_t t_wall_ms = 0;                  // the cycle's wall clock: ages the leaf posterior the depth channel reads (leaf_p_open_aged)
     std::function<void(const cv::Point2f&, int)> note_depth_point;   // the input recorder: a depth pixel (and its reach) the channel read
     std::function<void(const std::vector<cv::Point>&)> note_poly;   // the input recorder: a polygon the geometry channel read
 };

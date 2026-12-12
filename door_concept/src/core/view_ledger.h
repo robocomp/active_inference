@@ -26,7 +26,8 @@
 //   "VL5" (written only when a view holds a LiDAR opening term) is VL4 plus per view: lidar_n lidar_sum (add_lidar).
 //   "VL1" (the same without the support block) still parses, with an empty support channel; VL1/VL2 read as q = 1.
 //   Any version may END with the leaf-depth block (written only when a view holds a leaf-depth term, frame_depth_model.h):
-//   "FD <nviews>" then per view: fd_n fd_sum (add_frame_depth). A string without it parses with every leaf-depth aggregate empty.
+//   "FD2 <nviews>" then per view: fd_n fd_sum fd_sum_k (add_frame_depth; "FD" without sum_k still parses, sum_k = sum). A string without
+//   it parses with every leaf-depth aggregate empty.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -96,7 +97,8 @@ struct SupportAgg { double n = 0, sum_x = 0, sum_w = 0, sum_q = 0; SupportModel 
 struct LidarAgg { double n = 0, sum = 0; };
 /// The leaf-depth channel's per-view aggregate (frame_depth_model.h): the sum of the frames' weighted terms w_f·ℓ_f. Each frame is
 /// scored with ITS OWN P(open) and visibility when it arrives (no later frame re-prices it); the view's term is sum / n, one trial per view.
-struct DepthAgg { double n = 0, sum = 0; };
+/// sum_k: the same frames under a LOOK-ALIKE (frame_depth_model.h T_K), which lookalike_sum puts where the door's term was.
+struct DepthAgg { double n = 0, sum = 0, sum_k = 0; };
 
 /// ★A VIEW'S FRAMES SHARE ONE DETECTION RATE (2026-12-12, door_22). The frames of one viewpoint are not independent trials: the detector
 /// reports a given source from a given view at a rate θ of its own (lighting, angle, the mask model's quirks), and every frame of the view
@@ -224,11 +226,18 @@ public:
     }
     /// One frame of the leaf-depth channel: its term l (frame_depth_frame_term) and weight w (the visible share of the frame × κ).
     /// Not finite = no term.
-    void add_frame_depth(std::size_t v, float l, float w)
+    void add_frame_depth(std::size_t v, float l, float w, float lk = 0.0f)
     {
-        if (v >= views_.size() or not std::isfinite(l) or not std::isfinite(w) or not (w >= 0.0f)) return;
+        if (v >= views_.size() or not std::isfinite(l) or not std::isfinite(w) or not std::isfinite(lk) or not (w >= 0.0f)) return;
         ++version_;
-        views_[v].fd.n += 1; views_[v].fd.sum += double(w) * l;
+        views_[v].fd.n += 1; views_[v].fd.sum += double(w) * l; views_[v].fd.sum_k += double(w) * lk;
+    }
+    /// The leaf-depth channel under a look-alike, summed over the views (one trial per view, as the door's term).
+    [[nodiscard]] double depth_lookalike_shift() const
+    {
+        double s = 0.0;
+        for (const auto& v : views_) if (v.fd.n > 0) s += (v.fd.sum_k - v.fd.sum) / v.fd.n;
+        return s;
     }
     void add_actuation(std::size_t v, float llr) { if (v < views_.size()) { views_[v].actuation_llr += llr; ++version_; } }
 
@@ -330,7 +339,8 @@ public:
     /// midpoint rule on 256 nodes (log-sum-exp). At u = 1 it is the door's own sum, so Sk never exceeds what a door-rate look-alike would give.
     [[nodiscard]] double lookalike_sum() const
     {
-        if (not view_rate_model) return perceptual_sum();   // the model before 2026-12-12: a look-alike's evidence is a door's (Sk = Sc)
+        // the model before 2026-12-12: a look-alike's evidence is a door's (Sk = Sc), but for the leaf depth, the one channel that says K
+        if (not view_rate_model) return perceptual_sum() + depth_lookalike_shift();
         double shared = 0.0;
         for (const auto& v : views_) shared += double(v.llr_percept) - v.llr_det - v.llr_holes;
         constexpr int kNodes = 256;
@@ -358,6 +368,7 @@ public:
             t[i] = s;
             mx = std::max(mx, s);
         }
+        for (const auto& v : views_) if (v.fd.n > 0) shared += v.fd.sum_k / v.fd.n;   // the leaf depth under K (llr_holes took its D term out)
         if (not any) return shared;
         double acc = 0.0;
         for (const double v : t) acc += std::exp(v - mx);
@@ -389,8 +400,8 @@ public:
         }
         if (std::ranges::any_of(views_, [](const View& v) { return v.fd.n > 0; }))
         {
-            s += std::format(" FD {}", views_.size());
-            for (const auto& v : views_) s += std::format(" {} {}", v.fd.n, v.fd.sum);
+            s += std::format(" FD2 {}", views_.size());
+            for (const auto& v : views_) s += std::format(" {} {} {}", v.fd.n, v.fd.sum, v.fd.sum_k);
         }
         return s;
     }
@@ -458,13 +469,17 @@ public:
             }
             L.views_.push_back(v);
         }
-        if (const auto t = tok(); t == "FD")
-        {   // the leaf-depth block: one (n, sum) per view, the view count repeated
+        if (const auto t = tok(); t == "FD" or t == "FD2")
+        {   // the leaf-depth block: one (n, sum[, sum_k]) per view, the view count repeated (FD: before the look-alike term, sum_k = sum)
             std::size_t m = 0;
             if (not num(m) or m != L.views_.size()) return std::nullopt;
             for (auto& v : L.views_)
+            {
                 if (not num(v.fd.n) or not num(v.fd.sum) or not std::isfinite(v.fd.n) or not std::isfinite(v.fd.sum) or v.fd.n < 0)
                     return std::nullopt;
+                v.fd.sum_k = v.fd.sum;
+                if (t == "FD2" and (not num(v.fd.sum_k) or not std::isfinite(v.fd.sum_k))) return std::nullopt;
+            }
         }
         else if (not t.empty()) return std::nullopt;
         if (not tok().empty()) return std::nullopt;

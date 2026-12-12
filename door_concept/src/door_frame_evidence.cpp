@@ -281,7 +281,7 @@ std::vector<DepthStep> frame_depth_steps(const FrameProbe& probe, const cv::Mat&
     out.reserve(probe.samples.size());
     for (const auto& s : probe.samples)
     {
-        const float w = s.w_vis * s.w_depth;
+        const float w = s.w_vis;
         if (not (w > 0.0f))
             continue;
         const int k0 = dp.offset_px_min;
@@ -290,7 +290,7 @@ std::vector<DepthStep> frame_depth_steps(const FrameProbe& probe, const cv::Mat&
         const float d_ap = side_depth_quantile(depth, dp, s.px.x, s.px.y, s.n_in.x, s.n_in.y, k0, k1);
         if (not (d_wall > 0.0f) or not (d_ap > 0.0f))
             continue;   // no return on a side: not measured (a dropout through the hole looks the same as no hole)
-        out.push_back({d_ap - d_wall - s.plane_ddepth_dpx * static_cast<float>(k0 + k1), w, s.depth_m});
+        out.push_back({d_ap - d_wall - s.plane_ddepth_dpx * static_cast<float>(k0 + k1), w, s.depth_m, 1.0f - s.w_depth, 0.0f, s.px});
     }
     return out;
 }

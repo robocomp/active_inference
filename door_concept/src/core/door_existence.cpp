@@ -650,6 +650,7 @@ void DoorCore::with_frame(const DoorCycleInput& in, bool zed_ran, bool use_rgb, 
     const std::vector<FrameDetection> dets = frame_detections();
     const DetectorTable& det = detectors_;   // fixed within the session (fix round 3)
     ExistenceFrame fr{scene, cfg, det};
+    fr.t_wall_ms = in.t_wall_ms;
     if (camera_usable(in.camera)) fr.zed_spec = camera_spec(in.camera);
     fr.zed_ran = zed_ran and fr.zed_spec.has_value();
     if (zed_ran and in.ricoh.present and in.ricoh.width > 0 and in.ricoh.height > 0 and ricoh_fresh(pkt)

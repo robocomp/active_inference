@@ -188,7 +188,10 @@ inline constexpr int kFrameLintelSamples = 14;
 // beyond. A wall predicts x ≈ 0; an object standing in front of the wall where the hole should be predicts x < 0. Relative, so
 // the ZED's common-mode depth bias cancels. `w` = v_i · (1 − P(own leaf in front)) (occlusion, walls included, and the
 // door's own swung leaf weighted out). Samples with no return on either side are not measured (omitted).
-struct DepthStep { float x = 0.0f; float w = 0.0f; float range_m = 0.0f; };
+// w = the sample's visibility (walls); leaf_front = 1 − w_depth, the share of the aperture-side read the door's OWN leaf stands in front of
+// (a mixture term of the open branch, frame_depth_model.h, not a weight); rho = P(a nearer masked object stands at the read), set by the
+// caller from the ZED's own masks (frame_depth_model.h). px = the sample's pixel.
+struct DepthStep { float x = 0.0f; float w = 0.0f; float range_m = 0.0f; float leaf_front = 0.0f; float rho = 0.0f; cv::Point2f px{}; };
 [[nodiscard]] std::vector<DepthStep> frame_depth_steps(const FrameProbe& probe, const cv::Mat& depth,
                                                        const rc::edges::ContourDepthParams& dp = {});
 

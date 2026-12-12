@@ -14,6 +14,7 @@
 #include "../../../common/contour_edge/contour_edge_project.h"
 #include "../door_frame_evidence.h"
 #include "frame_depth_model.h"
+#include "../door_identity_table.h"
 
 namespace rc::door::core
 {
@@ -339,30 +340,35 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
         const Eigen::Vector3f O = fr.scene.room_T_zed->block<3, 1>(0, 3).cast<float>();
         const auto own = own_wall_edges(th, fr.scene.polygon);
         const bool has_poly = fr.scene.polygon.size() >= 3;
-        const MaskCells& cells = fr.zed_cells();
+        const MaskCells& cells = fr.zed_cells();   // the ZED's own masks (review I3: a ricoh mask's pixels are not this image's)
+        // a WALL between the camera and the read hides it (the weight); a masked object and the leaf are mixture terms (frame_depth_model.h)
         const rc::door::PointVisibility visible = [&](const Eigen::Vector3f& P) -> float
-        {
-            float w = has_poly ? wall_pass_weight(cam_xy, Vec2f(P.x(), P.y()), fr.scene.polygon, own, fr.scene.band.sigma_m) : 1.0f;
-            if (const auto pv = project(P.cast<double>()); pv and cells.hides(pv->px.x, pv->px.y)) w = 0.0f;
-            return w;
-        };
-        // P(open) of the door's leaf: the fit's leaf posterior; a place with no leaf belief yet takes the prior the birth model uses.
+        { return has_poly ? wall_pass_weight(cam_xy, Vec2f(P.x(), P.y()), fr.scene.polygon, own, fr.scene.band.sigma_m) : 1.0f; };
+        // P(open) of the door's leaf NOW: the fit's leaf posterior, aged by the leaf's move hazard since the door was last seen
+        // (leaf_p_open_aged); a place with no leaf belief yet takes the prior the birth model uses.
         const double po_fit = th.ai2_initialized ? th.ai2_belief.leaf_p_open(th.leaf_channel, fr.cfg.phi_max_rad)
                                                  : std::numeric_limits<double>::quiet_NaN();
-        const float p_open_leaf = std::isfinite(po_fit) ? static_cast<float>(po_fit) : fr.cfg.ricoh_birth_p_open;
+        const double dt_leaf = th.last_detection_wall_ms > 0 and fr.t_wall_ms > 0 ? double(fr.t_wall_ms - th.last_detection_wall_ms) * 1e-3
+                                                                                 : std::numeric_limits<double>::quiet_NaN();
+        const float p_open_leaf = std::isfinite(po_fit)
+            ? static_cast<float>(leaf_p_open_aged(po_fit, dt_leaf, kLeafRestoreHazardPerS, fr.cfg.phi_max_rad)) : fr.cfg.ricoh_birth_p_open;
+        // the leaf AT ITS POSE stands in front of the read (0/1, geometry); whether it is open is the model's P_open
         const rc::door::PointVisibility clear = [&](const Eigen::Vector3f& P) -> float
-        { return th.ai2_initialized and rc::door::leaf_blocks_sightline(th.leaf_pose, O, P) ? 1.0f - p_open_leaf : 1.0f; };
+        { return th.ai2_initialized and rc::door::leaf_blocks_sightline(th.leaf_pose, O, P) ? 0.0f : 1.0f; };
         const float sigma_s = th.ai2_initialized ? std::sqrt(std::max(0.0f, th.ai2_belief.covariance()(0, 0))) : 0.0f;
         const auto probe = rc::door::build_frame_probe(th.aperture, project, visible, clear, static_cast<int>(cam.width),
                                                        static_cast<int>(cam.height), fr.cfg.frame_casing_m,
                                                        fr.cfg.exist_boundary_sigma_m, sigma_s);
         rc::edges::ContourDepthParams dp;
         dp.depth_scale_x = fr.depth_scale_x; dp.depth_scale_y = fr.depth_scale_y;
-        const auto steps = rc::door::frame_depth_steps(probe, *fr.depth, dp);
+        auto steps = rc::door::frame_depth_steps(probe, *fr.depth, dp);
+        // a read under a ZED non-door mask: the object may stand in front of it. ρ = ½, the mean of an uninformative U(0, 1) over the share
+        // of masked reads whose object is nearer (a wall-mounted object or a spilled mask is not) — ★NOT MEASURED; measure it in piso_orbits.
+        for (auto& st : steps) st.rho = cells.hides(st.px.x, st.px.y) ? 0.5f : 0.0f;
         if (fr.note_depth_point)
             for (const auto& s : probe.samples)
                 fr.note_depth_point(s.px, dp.offset_px_max + static_cast<int>(std::lround(s.side_window_px)));
-        const FrameDepthTerm term = frame_depth_frame_term(steps, p_open_leaf);
+        const FrameDepthTerm term = frame_depth_frame_term(steps, p_open_leaf, fr.cfg.exist_wall_thickness_m, fr.cfg.frame_casing_m, th.aperture.w);
         if (term.w > 0.0)
         {
             std::size_t v = zed_v;
@@ -377,7 +383,7 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
             const float measured = probe.n_total > 0 ? static_cast<float>(term.w) / static_cast<float>(probe.n_total) : 0.0f;
             const float w = measured * kappa;
             const float before = b.ledger.sum();
-            b.ledger.add_frame_depth(v, static_cast<float>(term.l), w);
+            b.ledger.add_frame_depth(v, static_cast<float>(term.l), w, static_cast<float>(term.lk));
             b.ledger.recompute(v, fr.geometry_may_refute);
             touched.push_back(v);
             t.fd_dl = b.ledger.sum() - before;

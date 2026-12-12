@@ -47,7 +47,7 @@ struct MaskCells
 
 /// Which slices of the packet describe THIS camera's pixels: the ZED path has always read every slice (a packet with no ricoh
 /// slice is all ZED); the ricoh view reads only the slices whose source is not the ZED (MaskSlice::source != 0).
-enum class MaskScope : std::uint8_t { All, RicohOnly };
+enum class MaskScope : std::uint8_t { All, RicohOnly, ZedOnly };
 [[nodiscard]] MaskCells build_mask_cells(const MaskPacket& pkt, MaskScope scope = MaskScope::All);
 
 /// Task D-C: the run of polygon edges the doorway is cut in (every OTHER wall occludes).
