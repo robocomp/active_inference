@@ -155,15 +155,16 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
 {
     const auto& s = rc::published_state(inst);   // NI1 v2: the projected state (R12), else the data-only one
 
-    // NI1 v3, ruling R15 — the ATOMIC SOLID WRITE (countable_solid_write.h): the RT translation + yaw, width/depth/height and the mesh
-    // are ONE solid, written together from the same published state whenever any of them moved beyond the 3 mm / 5 mrad publish
-    // resolution — the gate that already froze the mesh once settled (the retina renders the MESH; rewriting it from the sub-cm
+    // NI1 v3, rulings R15 + R17 — the ATOMIC SOLID WRITE (countable_solid_write.h): the RT translation + yaw, width/depth/height and
+    // the mesh are ONE solid, written together from the same published state: whenever a footprint point or an extent moved beyond the
+    // resolution of what is published: the solver's while the NI projection is active (R17, exact while adjusting), else the 3 mm
+    // publish resolution — the gate that already froze the mesh once settled (the retina renders the MESH; rewriting it from the sub-cm
     // oscillating fit each frame made the viewer bed jitter). The old separate 5 cm RT corner band is retired here (countable objects
     // only): it let a neighbour read a stale centre with fresh extents. The write needs the room node (the RT edge's parent); without
     // it NOTHING of the solid is written this cycle and last_solid is kept, so the whole solid goes out together once it appears.
     const auto span = inst.ai2_belief.params().span();
     const bool room_ok = room_id != 0 and rt_api_ and G_->get_node(room_id).has_value();
-    const bool geometry_changed = room_ok and rc::solid_changed(s, span.base_m, span.rests_on(), inst.last_solid);
+    const bool geometry_changed = room_ok and rc::solid_changed(s, span.base_m, span.rests_on(), inst.last_solid, inst.pub_eps);
 
     // Geometry attributes + mesh (+ the RT pose below, after the node update): all or nothing.
     if (geometry_changed)
@@ -175,7 +176,7 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
         G_->add_or_modify_attrib_local<height_m_att>(node, inst.ai2_belief.params().span().height(s.countable_height));
         G_->add_or_modify_attrib_local<model_generation_att>(node, ++inst.model_generation);
         write_countable_mesh(inst, node);   // mesh for the retina 3D viewer
-        inst.last_solid = rc::written_solid_of(s, span.base_m);
+        inst.last_solid = rc::written_solid_of(s, span.base_m, inst.pub_eps);
     }
     // NI1 v3 R16: the DATA-ONLY solid, for the neighbours' recursions (countable_data_solid.h) — the belief's own state, not the
     // projection; written on the same resolution as the published solid, in the same node update. Without NI it equals the published.

@@ -581,6 +581,7 @@ std::vector<rc::ai::beam::ForeignBox> CountableFitter::published_neighbours_of(s
 void CountableFitter::project_published(CountableInstance& inst)
 {
     inst.pub_projected = false;
+    inst.pub_eps = rc::kSolidPosEps;
     if (not cfg_.non_interpenetration or not cfg_.lidar_measures_on_gated or not inst.ai2_initialized) return;
     const auto t0 = std::chrono::steady_clock::now();
     const auto nbs = published_neighbours_of(inst.node_id);   // R13: the projection reads the neighbours' PUBLISHED solids
@@ -599,6 +600,9 @@ void CountableFitter::project_published(CountableInstance& inst)
     ps.leg_length = std::max(0.05f, ps.countable_height - CountableModel::TOP_THICKNESS);   // derived as the write-back derives it
     inst.pub_state = ps;
     inst.pub_projected = true;
+    // R17, exact while adjusting: an active projection's solid is written at the solver's resolution (project() returns θ̂ bit for
+    // bit when no pair penetrates, so "active" is also θ_pub ≠ θ̂)
+    if (pr.pen_pairs > 0) inst.pub_eps = float(pr.resolution_m);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     ++ni_cost_.calls;
     ni_cost_.sum_ms += ms;

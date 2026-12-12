@@ -185,15 +185,21 @@ struct CountableInstance
     // the flag-off persistent path, or not seeded yet). Read it through rc::published_state(inst).
     CountableState pub_state;
     bool pub_projected = false;
+    // R17: the resolution of the published state — kSolidPosEps (3 mm) in normal motion; while the projection is active (a pair
+    // penetrates at θ̂, so θ_pub ≠ θ̂) the solver's resolution of θ_pub, at which the solid is written (countable_solid_write.h)
+    float pub_eps = rc::kSolidPosEps;
     // NI1 v3: the projection's last inputs and answer (rc::interp::ProjectionMemo) — a parked object against parked neighbours solves once
     rc::interp::ProjectionMemo pub_memo;
 
     // ── The last SOLID written to the graph (NI1 v3, ruling R15: countable_solid_write.h) ─────────────
     // The RT translation + yaw, width/depth/height and the mesh, all from ONE published state, rewritten together when any of them
-    // moved beyond the 3 mm / 5 mrad publish resolution (which also freezes the mesh once settled: no viewer jitter). Replaces the
+    // moved (R17): beyond the solver's resolution while the NI projection is active, else beyond the 3 mm corner-motion / extent
+    // resolution (which also
+    // freezes the mesh once settled: no viewer jitter). Replaces the
     // separate 5 cm RT corner band (last_written_*) and the 3 mm dims gate (last_pub_*), which let the two drift apart.
     WrittenSolid last_solid;
-    // NI1 v3 R16: the last DATA-ONLY solid written (data_solid, countable_data_solid.h), on the same 3 mm / 5 mrad resolution
+    // NI1 v3 R16: the last DATA-ONLY solid written (data_solid, countable_data_solid.h), on the 3 mm normal-motion
+    // resolution (the data-only state is not an iterate of the agents' joint solve, so R17's exact regime does not apply to it)
     WrittenSolid last_data_solid;
     // OF1 per-support engines (countable_support_engines.h, spec 2026-12-10): a rests_on instance's support hypotheses, ONE persistent
     // posterior each on its own support's top, and their responsibilities r_k (prior × contact term × accumulated Laplace evidence),

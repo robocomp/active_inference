@@ -214,6 +214,13 @@ static double max_mahal5(const std::vector<Th>& a, const std::vector<Th>& b, con
     }
     return m;
 }
+// R17: the projection's solver resolution in metres, the gate's resolution while it is active (0 before R17: the red build's header
+// has no such field, and its gate never took one).
+template <class Pr> static double resolution_m_of(const Pr& pr)
+{
+    if constexpr (requires { pr.resolution_m; }) return pr.resolution_m;
+    else return 0.0;
+}
 // The joint MAP: the better of LM from the data-only means and from `x0` (the agents' fixed point).
 static std::vector<Th> joint_map(const std::vector<Obj>& o, const std::vector<Th>& x0, double sig, double* F = nullptr)
 {
@@ -520,8 +527,8 @@ static void belief_cases(const std::string& dir)
     // block-coordinate descent of the joint F on fixed data, whose fixed point splits the separation by the COVARIANCES:
     //     Δθ_t = −P_t n_t λ,  Δθ_c = −P_c n_c λ,  λ = p_pub/σ_s² = p̂ / (σ_s² + g_t + g_c),  g = nᵀPn,
     // n the active pair's depth gradient (computed here by central differences at the data-only states; the depth is linear on the
-    // piece). An own yaw held on its convex kink (aligned boxes) is a pinned coordinate: then n and P are the other five and P their
-    // covariance conditional on the yaw. Asserted at two horizons N and 3N:
+    // piece). R14: every yaw is held at its data-only value, so n and P are the other five and P their covariance conditional on the
+    // yaw. Asserted at two horizons N and 3N:
     //   (a) the table's data-only belief is the flag-off one, bit for bit (G3 fed the data-only states in both runs, so the only
     //       difference could be NI1) — its data put it there and nothing else moves it;
     //   (b) the data-only states converged: one more cycle moves each by < the engine's GN stop rule, tol_sigma in σ;
@@ -663,23 +670,15 @@ static void belief_cases(const std::string& dir)
             //     prior is the CONDITIONAL Gaussian of the other five given the yaw (covariance P_{−y} − P_{·y}P_{y·}/P_yy) about the
             //     data-only mean itself (the yaw sits at ŷ, so the anchor does not shift), and the share is taken from there.
             CHECK(o.t_pub(5) == o.t_hat(5) and o.c_pub(5) == o.c_hat(5));
-            const bool t_pinned = true, c_pinned = true;
-            const int kt = t_pinned ? 5 : 6, kc = c_pinned ? 5 : 6;
-            const auto cond = [](const M6& P, bool pinned)
+            constexpr int kt = 5, kc = 5;
+            const auto cond = [](const M6& P)
             {
-                if (not pinned) return P;
                 M6 C = M6::Zero();
                 C.topLeftCorner<5, 5>() = P.topLeftCorner<5, 5>() - P.block<5, 1>(0, 5) * P.block<1, 5>(5, 0) / P(5, 5);
                 return C;
             };
-            const auto anchor = [](const Th& hat, const M6& P, bool pinned, double y)
-            {
-                Th a = hat;
-                if (pinned) { a.head<5>() += P.block<5, 1>(0, 5) * ((y - hat(5)) / P(5, 5)); a(5) = y; }
-                return a;
-            };
-            const Th ta = anchor(o.t_hat, o.Pt, t_pinned, o.t_pub(5)), ca = anchor(o.c_hat, o.Pc, c_pinned, o.c_pub(5));
-            const M6 Ct = cond(o.Pt, t_pinned), Cc = cond(o.Pc, c_pinned);
+            const Th ta = o.t_hat, ca = o.c_hat;
+            const M6 Ct = cond(o.Pt), Cc = cond(o.Pc);
             const std::vector<Nb> cnb{nb_of(foreign(ca, chair, "chair", 11, dir))}, tnb{nb_of(foreign(ta, tbl, "table", 42, dir))};
             const ZBase tz(table_p.span().z0(ta(2)));
             const std::size_t k_t = argmax_pair(ta, tbl.parts_table(), tz, cnb), k_c = argmax_pair(ca, chair.parts_table(), floor0, tnb);
@@ -698,13 +697,14 @@ static void belief_cases(const std::string& dir)
             // a contraction's a-posteriori bound, round k's map T_k (its data the step-k data-only states) and its fixed point x*_k:
             // |x_k − x*_k| ≤ ρ|x_{k−1} − x*_k| ≤ ρ(|x_k − x_{k−1}| + |x_k − x*_k|) ⇒ |x_k − x*_k| ≤ ρ/(1−ρ)·|x_k − x_{k−1}|, x the
             // table's published pose (it moves along C n, where the round contracts by ρ)
-            const double post = rho / (1.0 - rho) * mahal_k(o.t_pub - o.t_pub_prev, t_pinned ? Ct : o.Pt, kt);
-            const double tol = post + solver_tol_M(o.Pt, p_hat, sig_s, 64);
-            const double err = mahal_k(disp - want, t_pinned ? Ct : o.Pt, kt);
+            const double post = rho / (1.0 - rho) * mahal_k(o.t_pub - o.t_pub_prev, Ct, kt);
+            // the solver's resolution summed over the residuals it differentiates: every (table part, chair part) pair of the scene
+            const int n_res = int(all_p(ta, tbl.parts_table(), tz, cnb).size());
+            const double tol = post + solver_tol_M(o.Pt, p_hat, sig_s, n_res);
+            const double err = mahal_k(disp - want, Ct, kt);
             std::printf("  (6) N=%3d: table data-only cy %+.5f, published cy %+.5f (Δ from anchor %+.5f, share %+.5f; err %.3g σ ≤ %.3g) | chair data-only cy "
-                        "%.4f published %.4f | p̂ %.5f, g_t %.3g g_c %.3g, ρ %.3f, pinned yaw t %d c %d | data-only step %.2g σ, %.2g σ (stop %.2g)\n",
-                        n, o.t_hat(1), o.t_pub(1), disp(1), want(1), err, tol, o.c_hat(1), o.c_pub(1), p_hat, gt, gc, rho, int(t_pinned),
-                        int(c_pinned), mt, mc, gn_tol);
+                        "%.4f published %.4f | p̂ %.5f, g_t %.3g g_c %.3g, ρ %.3f, residuals %d | data-only step %.2g σ, %.2g σ (stop %.2g)\n",
+                        n, o.t_hat(1), o.t_pub(1), disp(1), want(1), err, tol, o.c_hat(1), o.c_pub(1), p_hat, gt, gc, rho, n_res, mt, mc, gn_tol);
             if (std::getenv("NI_TRACE6"))
             {
                 std::printf("      Pt sd"); for (int k = 0; k < 6; ++k) std::printf(" %.4g", std::sqrt(o.Pt(k, k)));
@@ -836,8 +836,8 @@ int main(int argc, char** argv)
         CHECK(h.theta == hood and h.E == 0.0);
     }
     // projection_closed_form (legal + share, one active pair, linear piece): own box 1 × 1 × 1 at the origin, a fixed neighbour box at
-    // y = 0.95 (own-y overlap p̂ = 0.05; x and z overlap 1). n = ∂p/∂θ = (0, 1, 0, 0, ½) on (cx, cy, H, w, h); the yaw sits on its convex
-    // kink (aligned) with P's yaw uncorrelated, so it stays. Stationarity of F_o on the piece: Δθ = −P n λ, λ = p_pub/σ_s², and
+    // y = 0.95 (own-y overlap p̂ = 0.05; x and z overlap 1). n = ∂p/∂θ = (0, 1, 0, 0, ½) on (cx, cy, H, w, h); the yaw is held (R14) and
+    // P's yaw is uncorrelated, so the conditional prior is P's five. Stationarity of F_o on the piece: Δθ = −P n λ, λ = p_pub/σ_s², and
     // p_pub = p̂ + nᵀΔθ ⇒ p_pub = p̂ σ_s²/(σ_s² + g), g = nᵀPn — the legal depth the surface error permits — and Δθ = −P n p̂/(σ_s² + g).
     // P has correlations (the move is not along n alone).
     {
@@ -1046,7 +1046,7 @@ int main(int argc, char** argv)
     // hanging_H_column (final-review I2, on the projection): a HANGING own class translates with its top H (z ∈ [H − e, H], e the class
     // extent). A hood (its manifest solid, e = 0.50) with its underside 2 cm into a fixed box below (top 0.90), the footprint well inside,
     // so z is the active axis and ∂p/∂H = −1: raising H lifts the underside. Closed form (one pair, linear, P diagonal): ΔH =
-    // P_HH p̂/(σ_s² + P_HH), the other DOF unmoved (∂p/∂them = 0), the yaw on its kink. With the underside held (the pre-I2 error)
+    // P_HH p̂/(σ_s² + P_HH), the other DOF unmoved (∂p/∂them = 0), the yaw held (R14). With the underside held (the pre-I2 error)
     // ∂p/∂H would be 0 and H could not move.
     {
         rc::ai::beam::ForeignBox hb;
@@ -1138,12 +1138,18 @@ int main(int argc, char** argv)
         // (solver_tol_M: the LM stop length plus the central-difference rounding, per pair). A limit cycle never does.
         const auto resolution = [&](const std::vector<Obj>& o, const std::vector<Th>& x)
         {
+            // solver_tol_M's p̂ bounds the multiplier λ = p/σ_s² of a block solve: the largest depth the blocks start from — at the
+            // data-only means (where every pair's depth is largest before anyone yields) and at the current iterate
             double r = 0.0;
-            std::vector<double> p;
+            std::vector<Th> hats;
+            for (const auto& ob : o) hats.push_back(ob.hat);
+            std::vector<double> p, ph;
             joint_pairs(x, o, p);
+            joint_pairs(hats, o, ph);
             double pm = 0.0;
             for (const double v : p) pm = std::max(pm, v);
-            for (const auto& ob : o) r = std::max(r, solver_tol_M(ob.P, std::max(pm, 0.05), s01, int(p.size())));
+            for (const double v : ph) pm = std::max(pm, v);
+            for (const auto& ob : o) r = std::max(r, solver_tol_M(ob.P, pm, s01, int(p.size())));
             return r;
         };
         // The agents' schedules on fixed data-only beliefs: JACOBI (every agent solves against the others' poses of the previous round)
@@ -1151,7 +1157,7 @@ int main(int argc, char** argv)
         // its block solver's resolution (above); a limit cycle never does. Its distance to the fixed point is then bounded a posteriori
         // by the contraction, ρ/(1 − ρ)·|last step| (ρ the per-round ratio of the steps over the last rounds above resolution, the
         // largest of them), plus that resolution; the joint LM's own resolution is kLmTol.
-        struct Run { std::vector<Th> x; int rounds = 0; bool converged = false; double tol = 0.0; };
+        struct Run { std::vector<Th> x; int rounds = 0; bool converged = false; double tol = 0.0, rho = 0.0; };
         const auto iterate = [&](const std::vector<Obj>& o, const std::vector<std::size_t>& gs_order)
         {
             Run r;
@@ -1171,6 +1177,7 @@ int main(int argc, char** argv)
             for (std::size_t k = steps.size() >= 6 ? steps.size() - 6 : 1; k < steps.size(); ++k)
                 if (steps[k - 1] > resolution(o, r.x)) rho = std::max(rho, steps[k] / steps[k - 1]);
             r.tol = (rho < 1.0 ? rho / (1.0 - rho) * steps.back() : std::numeric_limits<double>::infinity()) + resolution(o, r.x) + detail::kLmTol;
+            r.rho = rho;
             return r;
         };
         const auto yaws_are_data = [](const std::vector<Obj>& o, const std::vector<Th>& x)
@@ -1368,76 +1375,223 @@ int main(int argc, char** argv)
 #endif
             }
         }
-        // (d) the ATOMIC SOLID WRITE (R15; reviews A-C2, B-I2, C-I1/I2). Two agents, chair and table (p_deadband2: the chair's data
-        //     2 cm into the table's near edge region, σ 3 cm), each cycle projecting against the OTHER's solid AS WRITTEN on the graph
-        //     (the RT translation + yaw and width/depth/height, what refresh_neighbours reads) and writing its own through the agent's
-        //     gate (countable_solid_write.h: rc::solid_changed / rc::written_solid_of, called by step_write_model). Asserted:
-        //   (d1) the written solid is never MIXED: at every cycle it is, field for field, ONE published state of that agent (v2: the RT
-        //        centre from a 5 cm corner band, the extents from a 3 mm gate — a stale centre with fresh extents);
-        //   (d2) a sub-5 cm projected share REACHES the written pose: at the end every written field is within the gate's own
-        //        resolution (kSolidPosEps, kSolidYawEps) of the current published state — and the scene's premise, the chair's
-        //        share between that resolution and the old 5 cm band, is checked.
+        // (d) the ATOMIC SOLID WRITE (R15) and EXACT WHILE ADJUSTING (R17; review v3-P1 C1). Two agents, chair and table (the
+        //     reviewer's p_gate2 / p_gate_async scenes: the chair's data 15 cm from the table's centre, σ_xy 1–10 cm), each cycle
+        //     projecting against the OTHER's solid AS WRITTEN on the graph (floats: the RT translation + yaw and width/depth/height,
+        //     what refresh_neighbours reads) and writing its own through the agent's gate (countable_solid_write.h, called by
+        //     step_write_model with the projection's activity). Schedules: Gauss–Seidel chair-first and table-first, and the
+        //     asynchronous one of (c) (periods 100/130 and 100/333 ms ±10 ms, phase offsets 0/37/63 ms). Each run lasts until the
+        //     graph is QUIET: a full round (Gauss–Seidel) or two cycles of each agent (async) with no write — the iteration's own
+        //     stop, no fixed length. Asserted:
+        //   (d1) the written solid is never MIXED: at every write it is, field for field, ONE published state of that agent;
+        //   (d2) every written solid is its agent's published state within what the gate may hold back, `held` (R17: the solver's
+        //        resolution while the projection is active), and the float; and the graph goes QUIET — or, if not (the 100/333 ms
+        //        schedule: the LM's sub-resolution differences, amplified by the contraction as 2r/(1 − ρ²), hold a period-2 cycle
+        //        of ~1e-5 σ that no gate at the solver's resolution stops), every write of the last 10 s is inside the (d3) bound;
+        //   (d3) the WRITTEN fixed point is the joint MAP, in every schedule. A quiet graph w is held by the gate: |w − fl(T w)| ≤
+        //        held, T the agents' map. With x* = T(x*) and T a contraction of ratio ρ (the same scene's Gauss–Seidel ρ, measured as
+        //        (b) measures it), |w − x*| ≤ held + q + res + ρ|w − x*| ⇒ |w − x*| ≤ (held + q + res)/(1 − ρ), q the float rounding of
+        //        the written coordinates (½ ulp each, in σ) and res the block solver's resolution; plus the joint LM's own kLmTol. With the 3 mm gate (a1057c62) the agents froze wherever their
+        //        iterates first moved < 3 mm per round: 0.5 σ off the MAP, order- and schedule-dependent.
         {
             struct Graph { float cx, cy, w, h, H, yaw; };   // what a neighbour reads
             const auto as_theta = [](const Graph& g) { return theta(g.cx, g.cy, g.H, g.w, g.h, g.yaw); };
             const auto as_graph = [](const Th& t) { return Graph{float(t(0)), float(t(1)), float(t(3)), float(t(4)), float(t(2)), float(t(5))}; };
             const auto same = [](const Graph& a, const Graph& b) { return a.cx == b.cx and a.cy == b.cy and a.w == b.w and a.h == b.h and a.H == b.H and a.yaw == b.yaw; };
-            for (const double cy : {0.15, 0.175})
+            // the float rounding of a written state, in σ: ½ ulp per coordinate, in the object's conditional metric
+            const auto q_of = [](const Obj& ob, const Graph& g)
             {
-                const std::vector<Obj> o{{theta(0, cy, 0.8, 0.483, 0.483, 0.0), Pd(0.03, 0.015, 0.03, 0.05), chairT},
-                                         {theta(0, 0, 0.75, 1.2, 0.8, 0), Pd(0.03, 0.015, 0.03, 0.05), tableT}};
+                const auto half_ulp = [](float v) { return 0.5 * double(std::nextafter(std::abs(v), std::numeric_limits<float>::infinity()) - std::abs(v)); };
+                Eigen::Matrix<double, 5, 1> d;
+                d << half_ulp(g.cx), half_ulp(g.cy), half_ulp(g.H), half_ulp(g.w), half_ulp(g.h);
+                const Eigen::Matrix<double, 5, 5> L = ob.P.inverse().topLeftCorner<5, 5>();
+                return std::sqrt(Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 5, 5>>(L).eigenvalues().maxCoeff()) * d.norm();
+            };
 #ifdef NI_RED_V2
-                // a05c8473's two gates (countable_scene_graph.cpp): dims/mesh on 3 mm / 5 mrad; RT on the 5 cm corner band
-                struct Gate { float pcx = std::numeric_limits<float>::max(), pcy = pcx, pw = pcx, ph = pcx, pH = pcx, pyaw = pcx;
-                              float wcx = pcx, wcy = pcx, wyaw = pcx; };
-                std::vector<Gate> gate(2);
-                const auto write = [&](Gate& G, Graph& out, const Graph& s)
-                {
-                    const bool geom = std::abs(s.cx - G.pcx) > 0.003f or std::abs(s.cy - G.pcy) > 0.003f or std::abs(s.w - G.pw) > 0.003f or
-                                      std::abs(s.h - G.ph) > 0.003f or std::abs(s.H - G.pH) > 0.003f or
-                                      std::abs(float(std::remainder(s.yaw - G.pyaw, 2.0 * std::numbers::pi))) > 0.005f;
-                    if (geom) { G.pcx = s.cx; G.pcy = s.cy; G.pw = s.w; G.ph = s.h; G.pH = s.H; G.pyaw = s.yaw; out.w = s.w; out.h = s.h; out.H = s.H; }
-                    const float dyaw = std::remainder(s.yaw - G.wyaw, 2.0f * std::numbers::pi_v<float>);
-                    const bool rt = not std::isfinite(s.cx - G.wcx) or
-                                    std::hypot(s.cx - G.wcx, s.cy - G.wcy) + 0.5f * std::hypot(s.w, s.h) * std::abs(dyaw) >= 0.05f;
-                    if (rt) { G.wcx = s.cx; G.wcy = s.cy; G.wyaw = s.yaw; out.cx = s.cx; out.cy = s.cy; out.yaw = s.yaw; }
-                };
-                const float pos_eps = 0.003f, yaw_eps = 0.005f;
+            // a05c8473's two gates (countable_scene_graph.cpp): dims/mesh on 3 mm / 5 mrad; RT on the 5 cm corner band
+            struct Gate { float pcx = std::numeric_limits<float>::max(), pcy = pcx, pw = pcx, ph = pcx, pH = pcx, pyaw = pcx;
+                          float wcx = pcx, wcy = pcx, wyaw = pcx; };
+            const auto write = [](Gate& G, Graph& out, const Graph& s, float)
+            {
+                const bool geom = std::abs(s.cx - G.pcx) > 0.003f or std::abs(s.cy - G.pcy) > 0.003f or std::abs(s.w - G.pw) > 0.003f or
+                                  std::abs(s.h - G.ph) > 0.003f or std::abs(s.H - G.pH) > 0.003f or
+                                  std::abs(float(std::remainder(s.yaw - G.pyaw, 2.0 * std::numbers::pi))) > 0.005f;
+                if (geom) { G.pcx = s.cx; G.pcy = s.cy; G.pw = s.w; G.ph = s.h; G.pH = s.H; G.pyaw = s.yaw; out.w = s.w; out.h = s.h; out.H = s.H; }
+                const float dyaw = std::remainder(s.yaw - G.wyaw, 2.0f * std::numbers::pi_v<float>);
+                const bool rt = not std::isfinite(s.cx - G.wcx) or
+                                std::hypot(s.cx - G.wcx, s.cy - G.wcy) + 0.5f * std::hypot(s.w, s.h) * std::abs(dyaw) >= 0.05f;
+                if (rt) { G.wcx = s.cx; G.wcy = s.cy; G.wyaw = s.yaw; out.cx = s.cx; out.cy = s.cy; out.yaw = s.yaw; }
+                return geom or rt;
+            };
 #else
-                std::vector<rc::WrittenSolid> gate(2);
-                const auto write = [&](rc::WrittenSolid& G, Graph& out, const Graph& s)
+            using Gate = rc::WrittenSolid;
+            // the agent's gate, step_write_model's call; `eps` = the published state's resolution (R17: the projection's
+            // resolution_m while it is active, else kSolidPosEps). The generic lambda lets the red build (a1057c62: no resolution
+            // argument) compile the same test
+            const auto write = [](auto& G, Graph& out, const Graph& s, auto eps)
+            {
+                const rc::CountableState cs{s.cx, s.cy, s.w, s.h, s.H, 0.0f, s.yaw, 0.0f};
+                bool changed;
+                if constexpr (requires { rc::solid_changed(cs, 0.0f, false, G, eps); })
                 {
-                    const rc::CountableState cs{s.cx, s.cy, s.w, s.h, s.H, 0.0f, s.yaw, 0.0f};
-                    if (rc::solid_changed(cs, 0.0f, false, G)) { G = rc::written_solid_of(cs, 0.0f); out = s; }
-                };
-                const float pos_eps = rc::kSolidPosEps, yaw_eps = rc::kSolidYawEps;
+                    changed = rc::solid_changed(cs, 0.0f, false, G, eps);
+                    if (changed) G = rc::written_solid_of(cs, 0.0f, eps);
+                }
+                else
+                {
+                    changed = rc::solid_changed(cs, 0.0f, false, G);
+                    if (changed) G = rc::written_solid_of(cs, 0.0f);
+                }
+                if (changed) out = s;
+                return changed;
+            };
 #endif
-                std::vector<Graph> graph{as_graph(o[0].hat), as_graph(o[1].hat)}, pub = graph;
-                std::vector<std::vector<Graph>> history(2);
-                bool mixed = false;
-                for (std::size_t i = 0; i < 2; ++i) { write(gate[i], graph[i], pub[i]); history[i].push_back(pub[i]); }
-                for (int k = 0; k < 300; ++k)
+            // one agent's cycle on the graph `g` as read: its projection, and the resolution step_write_model gates it at
+            const auto cycle = [&](std::size_t i, const std::vector<Graph>& g, const std::vector<Obj>& o)
+            {
+                std::vector<FixedNeighbour> f;
+                for (std::size_t j = 0; j < o.size(); ++j)
+                    if (j != i) f.push_back(fixed_neighbour(as_theta(g[j]), o[j].T, o[j].base));
+                const Projection pr = project(o[i].hat, o[i].P, o[i].T, o[i].base, f, s01);
+                return std::pair{as_graph(pr.theta), pr.pen_pairs > 0 ? float(resolution_m_of(pr)) : 0.003f};
+            };
+            constexpr int kRoundCap = 5000;   // as iterate(): a bound on the test's run, never reached by a converging iteration
+            for (const double sx : {0.01, 0.03, 0.06, 0.10})
+            {
+                const std::vector<Obj> o{{theta(0, 0.15, 0.8, 0.483, 0.483, 0.0), Pd(sx, 0.015, 0.03, 0.05), chairT},
+                                         {theta(0, 0, 0.75, 1.2, 0.8, 0), Pd(sx, 0.015, 0.03, 0.05), tableT}};
+                const Run ref = iterate(o, {0, 1}), ref2 = iterate(o, {1, 0});
+                const double rho = std::max(ref.rho, ref2.rho);
+                const auto J = joint_map(o, ref.x, s01);
+                const auto judge = [&](const char* sched, const std::vector<Graph>& g, const std::vector<Graph>& pub, bool quiet, bool mixed,
+                                       int writes, double tail_err = 0.0, int tail_writes = 0)
+                {
+                    const std::vector<Th> w{as_theta(g[0]), as_theta(g[1])};
+                    // q: the float rounding; held: what the gate may hold back — a change of at most e per extent and e of the
+                    // footprint's corner motion (so ≤ e in each of cx/cy, w, h, H: 2e Euclidean), e the resolution of the state
+                    // published at the quiet graph, carried to σ by √λmax(P⁻¹)₅ₓ₅
+                    double q = 0.0, held = 0.0;
                     for (std::size_t i = 0; i < 2; ++i)
                     {
-                        pub[i] = as_graph(block_solve(i, {as_theta(graph[0]), as_theta(graph[1])}, o, s01));
-                        history[i].push_back(pub[i]);
-                        write(gate[i], graph[i], pub[i]);
-                        mixed = mixed or std::ranges::none_of(history[i], [&](const Graph& h) { return same(h, graph[i]); });
+                        q = std::max(q, q_of(o[i], g[i]));
+                        const Eigen::Matrix<double, 5, 5> L = o[i].P.inverse().topLeftCorner<5, 5>();
+                        const double lL = Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 5, 5>>(L).eigenvalues().maxCoeff();
+                        held = std::max(held, 2.0 * double(cycle(i, g, o).second) * std::sqrt(lL));
                     }
-                const auto reached = [&](const Graph& g, const Graph& p)
-                {
-                    return std::abs(g.cx - p.cx) <= pos_eps and std::abs(g.cy - p.cy) <= pos_eps and std::abs(g.w - p.w) <= pos_eps and
-                           std::abs(g.h - p.h) <= pos_eps and std::abs(g.H - p.H) <= pos_eps and
-                           std::abs(float(std::remainder(g.yaw - p.yaw, 2.0 * std::numbers::pi))) <= yaw_eps;
+                    const double tol = rho < 1.0 ? (q + held + resolution(o, w)) / (1.0 - rho) + detail::kLmTol : std::numeric_limits<double>::infinity();
+                    const double err = max_mahal5(w, J, o);
+                    const double gap = max_mahal5(w, {as_theta(pub[0]), as_theta(pub[1])}, o);
+                    const bool is_pub = gap <= held + q;
+                    std::printf("  (d) σ_xy %.2f %s: %d writes, quiet %d (else %d writes in the last 10 s, all within %.3g σ of the MAP), written − published %.2g σ ≤ %.2g, mixed %d; written table cy %.5f chair cy %.5f | MAP "
+                                "table %.5f chair %.5f | |w − x_MAP| %.3g σ ≤ %.3g (ρ %.3f)\n", sx, sched, writes, int(quiet), tail_writes, tail_err, gap, held + q,
+                                int(mixed), g[1].cy, g[0].cy, J[1](1), J[0](1), err, tol, rho);
+                    CHECK(not mixed);          // (d1)
+                    CHECK(is_pub);                         // (d2)
+                    CHECK(quiet or tail_err <= tol);       // (d2′) quiet, or a sub-resolution cycle inside the (d3) bound
+                    CHECK(err <= tol);                     // (d3)
                 };
-                const double share = std::abs(double(pub[0].cy) - cy);
-                std::printf("  (d) chair cy %.3f: published share %.4f m; written chair cy %.4f (published %.4f), table cy %.4f (published %.4f); "
-                            "reached chair %d table %d, mixed %d\n", cy, share, graph[0].cy, pub[0].cy, graph[1].cy, pub[1].cy,
-                            int(reached(graph[0], pub[0])), int(reached(graph[1], pub[1])), int(mixed));
-                CHECK(share > double(pos_eps) and share < 0.05);   // the premise: a sub-5 cm share the old band never wrote
-                CHECK(not mixed);                                  // (d1)
-                CHECK(reached(graph[0], pub[0]) and reached(graph[1], pub[1]));   // (d2)
+                // Gauss–Seidel, both orders
+                for (const auto& order : {std::array<std::size_t, 2>{0, 1}, std::array<std::size_t, 2>{1, 0}})
+                {
+                    std::vector<Gate> gate(2);
+                    std::vector<Graph> g{as_graph(o[0].hat), as_graph(o[1].hat)}, pub = g;
+                    std::vector<std::vector<Graph>> history(2);
+                    bool mixed = false, quiet = false;
+                    int writes = 0;
+                    for (std::size_t i = 0; i < 2; ++i) { write(gate[i], g[i], pub[i], 0.003f); history[i].push_back(pub[i]); }
+                    for (int k = 0; k < kRoundCap and not quiet; ++k)
+                    {
+                        quiet = true;
+                        for (const std::size_t i : order)
+                        {
+                            const auto [p, eps] = cycle(i, g, o);
+                            pub[i] = p;
+                            history[i].push_back(p);
+                            if (write(gate[i], g[i], p, eps))
+                            {
+                                quiet = false;
+                                ++writes;
+                                mixed = mixed or std::ranges::none_of(history[i], [&](const Graph& h) { return same(h, g[i]); });
+                            }
+                        }
+                    }
+                    judge(order[0] == 0 ? "GS chair-first" : "GS table-first", g, pub, quiet, mixed, writes);
+                }
+                // asynchronous (only the two middle σ: the reviewer's p_gate_async)
+                if (sx != 0.03 and sx != 0.06) continue;
+                for (const double off : {0.0, 37.0, 63.0})
+                    for (const auto [T0, T1] : {std::pair{100.0, 130.0}, std::pair{100.0, 333.0}})
+                    {
+                        std::vector<Gate> gate(2);
+                        std::vector<Graph> g{as_graph(o[0].hat), as_graph(o[1].hat)}, pub = g;
+                        for (std::size_t i = 0; i < 2; ++i) write(gate[i], g[i], pub[i], 0.003f);
+                        std::mt19937 rng(3);
+                        std::uniform_real_distribution<double> jit(-10.0, 10.0);
+                        double next[2] = {0.0, off}, last_write = 0.0;
+                        const double per[2] = {T0, T1}, quiet_for = 2.0 * (std::max(T0, T1) + 10.0) + std::max(T0, T1);
+                        struct Ev { double at; std::size_t i; Graph v; float eps; };
+                        std::vector<Ev> pend;
+                        bool mixed = false, quiet = false;
+                        int writes = 0;
+                        std::vector<std::vector<Graph>> history(2);
+                        // as (c): the same scene's rounds, two periods of the slower agent each, then a 10 s window
+                        const double settle = 2.0 * double(std::max(ref.rounds, ref2.rounds)) * std::max(T0, T1);
+                        double tail_err = 0.0;
+                        int tail_writes = 0;
+                        for (double now = 0.0; now < settle + 10000.0 and not quiet; now += 1.0)
+                        {
+                            for (auto it = pend.begin(); it != pend.end();)
+                                if (it->at <= now)
+                                {
+                                    pub[it->i] = it->v;
+                                    history[it->i].push_back(it->v);
+                                    if (write(gate[it->i], g[it->i], it->v, it->eps))
+                                    {
+                                        ++writes;
+                                        last_write = now;
+                                        if (now > settle)
+                                        {
+                                            ++tail_writes;
+                                            tail_err = std::max(tail_err, max_mahal5({as_theta(g[0]), as_theta(g[1])}, J, o));
+                                        }
+                                        mixed = mixed or std::ranges::none_of(history[it->i], [&](const Graph& h) { return same(h, g[it->i]); });
+                                    }
+                                    it = pend.erase(it);
+                                }
+                                else ++it;
+                            for (std::size_t i = 0; i < 2; ++i)
+                                if (now >= next[i])
+                                {
+                                    const auto [p, eps] = cycle(i, g, o);
+                                    pend.push_back({now + 0.8 * per[i], i, p, eps});
+                                    next[i] += per[i] + jit(rng);
+                                }
+                            // quiet: every agent read the current graph and published into it without a write, twice
+                            quiet = now - last_write > quiet_for;
+                        }
+                        char name[64];
+                        std::snprintf(name, sizeof name, "async %.0f/%.0f ms +%.0f", T0, T1, off);
+                        judge(name, g, pub, quiet, mixed, writes, tail_err, tail_writes);
+                    }
             }
+            // I1: normal motion's yaw step is the corner-motion metric against 3 mm — a yaw change writes iff it moves the farthest
+            //     footprint point (½·diag·|Δyaw|) more than 3 mm (rc::rtcov::rt_pose_moved's statement), not a 5 mrad step
+#ifndef NI_RED_V2
+            {
+                Gate G{};
+                Graph a{0.0f, 0.0f, 1.2f, 0.8f, 0.75f, 0.0f};
+                write(G, a, a, 0.003f);
+                const float half_diag = 0.5f * std::hypot(1.2f, 0.8f);
+                Graph below = a, above = a, dummy = a;
+                below.yaw = 0.9f * rc::kSolidPosEps / half_diag;   // 2.2 mrad: the corner moves 2.7 mm
+                above.yaw = 1.1f * rc::kSolidPosEps / half_diag;   // 2.7 mrad: 3.3 mm (under 5 mrad: the old step kept it)
+                Gate G2 = G;
+                const bool wb = write(G, dummy, below, 0.003f), wa = write(G2, dummy, above, 0.003f);
+                std::printf("  (d) I1 corner metric: yaw %.4f rad (corner %.4f m) writes %d, yaw %.4f rad (corner %.4f m) writes %d\n",
+                            double(below.yaw), double(below.yaw * half_diag), int(wb), double(above.yaw), double(above.yaw * half_diag), int(wa));
+                CHECK(not wb and wa);
+            }
+#endif
         }
     }
 #endif

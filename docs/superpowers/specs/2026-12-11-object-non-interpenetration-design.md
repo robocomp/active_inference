@@ -116,7 +116,10 @@ smooths it, and nothing should. Consumers see a jump of the published pose only 
 the centre within √(2F₀λ_max(P_xy)) of x̂ (a marginal's Mahalanobis length never exceeds the joint's). The own solid at any such x
 lies in the disc about ĉ of radius √(2F₀λ_max(P_xy)) + r_max (r_max the farthest part corner at w_max = ŵ + √(2F₀P_ww), h_max likewise;
 the yaw is fixed, so every corner is linear in w, h). A neighbour none of whose boxes' circumscribed discs meet that disc cannot
-penetrate any candidate and is left out of the solve: a derived bound, the minimum unchanged (tested bit for bit).
+penetrate any candidate and is left out of the solve: a derived bound, the minimum unchanged. The LM path has fewer residuals,
+so θ_pub may differ in its last bits (rounding level; test (f) found them equal on its scene, and the reviewer's 1500 random
+scenes found the same minimum with rounding-level differences). An infinite F₀ (θ̂ outside the model's support) bounds nothing:
+every neighbour is kept.
 
 **Memo.** x_pub is a deterministic function of (θ̂, P, the own solid table and base, σ_s, the neighbours' published solids). The
 agent keeps the last inputs bit for bit (rc::interp::ProjectionMemo on the instance) and returns the stored answer when they recur:
@@ -169,8 +172,21 @@ stop the alternation short of the split:** a projected share below 5 cm (typical
 did, so neighbours read a stale centre with fresh extents, a solid that was never any state of the object; the agents' block solve
 ran on poses that were not its iterates, and written poses kept penetrating 2.9–4.7 cm (review A-C2; live, tourS: a 1–1.3 cm chair
 share never written, about 1.5 cm overlap left on the graph). v3 (R15) writes the RT translation, the yaw, w/h/H and the mesh
-**together, from the same published state, whenever any of them moved more than 3 mm / 5 mrad** (countable_solid_write.h; the gate
-that already froze the mesh against viewer jitter, no new constant). The 5 cm RT band is retired for countable objects only (hood,
+**together, from the same published state, whenever a footprint point or an extent moved more than the gate's resolution**
+(countable_solid_write.h). The pose part is the corner-motion metric |Δc| + ½·diag·|Δyaw| (review I1; rc::rtcov::rt_pose_moved's
+statement), not a separate yaw step. The resolution is that of what is published (R17, owner 12-12, "exact while adjusting"):
+
+- **Normal motion** (no projection active): 3 mm, the gate that already froze the mesh against viewer jitter, no new constant.
+- **Adjusting** (a pair penetrates at θ̂, so θ_pub ≠ θ̂): the solver's resolution of θ_pub, Projection::resolution_m (the LM stop
+  length kLmTol plus the depth Jacobian's central-difference rounding ε/kStep carried through λ = p̂/σ_s², in metres). The
+  neighbours project against this solid as written, so a 3 mm step froze the agents' block-coordinate descent wherever it first
+  moved < 3 mm per round: order- and schedule-dependent, 0.5 σ from the joint MAP (review v3-P1 C1: table share 0.77 vs 4.39 cm,
+  MAP 2.57 cm). At the solver's resolution the agents' map contracts until its steps are below it, and then nothing is written:
+  writes stop by themselves. "Any float change" does not: under an asynchronous schedule the LM's sub-resolution differences held
+  a period-2 cycle (about 0.3 µm) that would be written every cycle for ever.
+- The first write after an adjusting one (the release) is compared at the finer of the two resolutions.
+
+The 5 cm RT band is retired for countable objects only (hood,
 table, cabinet agents keep theirs). The write waits for the room node: without it nothing of the solid is written that cycle. DSR
 has no multi-element transaction: the node update (extents, mesh) and the RT edge are two operations in the same cycle, so a
 neighbour reading between them for a few µs can still see one of each; the next read is consistent.
@@ -238,9 +254,9 @@ recursive mean, with v1's term in the recursion.
    against the other's last published pose, one block per cycle as the agents run.
    - (a) The table's data-only belief with NI on == off, bit for bit.
    - (b) The data-only states converged (one cycle moves each by < tol_sigma·σ).
-   - (c) The table's published displacement equals its covariance share g_t·p̂/(σ_s² + g_t + g_c), taken from the kink-conditional
-     anchor when a yaw sits on its convex kink. The tolerance is the contraction's a-posteriori bound ρ/(1−ρ)·|last change| plus the
-     solver resolution.
+   - (c) The table's published displacement equals its covariance share g_t·p̂/(σ_s² + g_t + g_c), taken from the data-only mean
+     with the covariance of the five conditional on the yaw (every yaw is held, R14). The tolerance is the contraction's a-posteriori
+     bound ρ/(1−ρ)·|last change| plus the solver resolution, summed over the scene's residuals (its part pairs).
    - (d) The deviation does not grow from N = 40 to 120.
 7. **Continuity across SAT axis switches (issue 3).** The reviewer's c/d scene, with the neighbour's five other std non-zero. Every
    step is within the derived bound h·Σp/σ_s² + m·h²/(2σ_s²). The largest |ΔE| per step shrinks with the step (1e-3 → 1e-4 → 1e-5),
@@ -260,14 +276,18 @@ recursive mean, with v1's term in the recursion.
    - (b) Order independence, p_kink2 (6 scenes): chair-first and table-first Gauss–Seidel reach the joint MAP within their bounds.
    - (c) Asynchronous, p_async (100/130 and 100/333 ms, ±10 ms jitter): over the last 10 s the published poses do not move beyond
      the resolution, the yaws are the data's, the pose is the joint MAP. v2: yaw flips, a 0.043 σ spread.
-   - (d) Atomic write, p_deadband2 (chair 2.5–5 cm into the table region): through the agent's gate, the written solid is at every
-     cycle ONE published state (never mixed), and a sub-5 cm share reaches the written pose (every field within the gate's own
-     3 mm / 5 mrad of the published state).
+   - (d) Atomic write and exact while adjusting (R15, R17), the reviewer's p_gate2 / p_gate_async scenes (σ_xy 1–10 cm): two agents
+     project against each other's solid AS WRITTEN (floats) and write through the agent's gate, Gauss–Seidel in both orders and the
+     asynchronous schedule of (c) at three phase offsets. Each run lasts until the graph is quiet (no write for a round, or for two
+     cycles of each agent). Asserted: the written solid is at every write ONE published state (never mixed); the graph goes quiet,
+     within the gate's held-back bound of the published states; and the written fixed point is the joint MAP within
+     (held + q + res)/(1 − ρ) (held: the gate's resolution in σ; q: the float's ½ ulp; res: the block solver's resolution; ρ the
+     scene's measured contraction). Red against a1057c62 (the 3 mm gate). Also I1: a yaw change writes iff ½·diag·|Δyaw| > 3 mm.
    - (e) Cascade escape, p_global2 iterations 131 and 112: E ≤ a yaw-held brute force (300 Gaussian LM starts + a 41 × 41 grid), the
      yaw ŷaw. Without the cascade (scratchpad build), 112 is red: E 2.499 vs 2.073.
    - (f) Cost and memo, p_cpu (4 penetrating pairs): ms reported; a memo hit on bit-identical inputs (identical answer, no solve), a
-     re-solve on a 1-ulp change, a 10 m neighbour out of reach and the answer bit-identical without it.
-   - Test 6 (c) now takes the share from the data-only mean with the conditional-on-yaw covariance (every yaw is held).
+     re-solve on a 1-ulp change, a 10 m neighbour out of reach and the same answer without it (equal on this scene; in general the
+     same minimum up to rounding, see Reach).
 
 No pass bound is set from a measurement. Bounds are exact equalities, derived inequalities, or the solver's stated resolution
 (kLmTol, the central-difference rounding ε/kStep).
@@ -295,4 +315,5 @@ No pass bound is set from a measurement. Bounds are exact equalities, derived in
    chair_321 mask-swallow loop (Task 0) is not damped inside the filter.
 6. **Publish dead-band.** Resolved by R15 (above). The v2 sentence here ("the alternation can stop up to that band short of the
    split") understated it: the written poses kept penetrating 2.9–4.7 cm, and the written solid mixed a stale centre with fresh
-   extents. The countable RT band is retired; the whole solid shares the 3 mm / 5 mrad gate.
+   extents. The countable RT band is retired; the whole solid shares one gate: 3 mm (corner motion and extents) in normal motion,
+   the solver's resolution while the projection is active (R17).

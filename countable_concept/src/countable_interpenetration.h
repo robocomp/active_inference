@@ -239,8 +239,9 @@ inline bool ni_pair(const std::string& own_cls, const rc::ai::beam::ForeignBox& 
 // length never exceeds the joint's). The own solid at any such x lies in the disc about ĉ of radius √(2F₀ λ_max(P_xy)) + r_max, r_max
 // the largest distance of a part corner from the centre at w_max = ŵ + √(2F₀ P_ww), h_max likewise (the yaw is fixed; every corner's
 // local coordinates are linear in (w, h) with fixed coefficients). A neighbour none of whose boxes' circumscribed discs meet it cannot
-// penetrate any candidate, so it is left out of the solve: the minimum is unchanged (a derived bound, not a range gate). F₀ is taken
-// with every neighbour in.
+// penetrate any candidate, so it is left out of the solve: the minimum is unchanged (a derived bound, not a range gate) — the same
+// minimum, though the LM path, and so the last bits of θ_pub, may differ at rounding level (fewer residuals). F₀ is taken with
+// every neighbour in; an infinite F₀ (θ̂ outside the model's support) bounds nothing, and every neighbour is kept.
 //
 // MEMO. x_pub is a deterministic function of (θ̂, P, the own solid table and base, σ_s, the neighbours' solids at their published
 // poses); ProjectionMemo keeps the last inputs bit for bit and returns the stored answer when they recur — exact, no threshold.
@@ -267,6 +268,8 @@ struct Projection
     int rounds = 0;       // escape rounds (1 = no cascade)
     bool ok = true;       // false: P not positive definite — θ̂ returned, nothing projected
     bool memo_hit = false;   // the inputs were the memo's, bit for bit: the stored answer, no solve
+    double resolution = 0.0;     // θ_pub's solver resolution, Mahalanobis (σ): detail::solver_resolution (0 when nothing projected)
+    double resolution_m = 0.0;   // the same in metres: the longest Euclidean step of that Mahalanobis length, resolution·√λmax(P)
 };
 
 namespace detail
@@ -274,8 +277,22 @@ namespace detail
 inline constexpr double kStep = 1e-6;           // central-difference step (m) of the depth: piecewise linear in (cx, cy, H, w, h), so
                                                 // on a piece the difference is exact up to rounding
 inline constexpr double kLmTol = 1e-10;         // LM stop: the accepted step's Mahalanobis length |Δ|_{P⁻¹} (in σ) — a solver resolution
-inline constexpr int kLmIters = 200;            // LM iteration cap, and the cascade's round cap (a solver resolution, not a model constant)
+inline constexpr int kLmIters = 200;            // LM iteration cap (a solver resolution, not a model constant)
+inline constexpr int kCascadeRounds = 200;      // the cascade's round cap: each round strictly lowers F_o, so it ends by itself; this only
+                                                // bounds a pathological floating-point creep (a solver resolution, not a model constant)
 inline constexpr double kLmLambdaMax = 1e20;    // LM: no descent left at the floating-point resolution of the step
+
+// θ_pub's SOLVER RESOLUTION, in σ (Mahalanobis, P⁻¹): how far the LM's answer can sit from the exact argmin of F_o for reasons of
+// arithmetic alone. Two terms, both derived: the stop length kLmTol; and the depth Jacobian's central-difference rounding. A depth
+// evaluated at a coordinate of scale c ≈ 1 m is rounded by ε·c, so each of the 6 entries of a residual's gradient carries
+// |δ∂p| ≤ ε/kStep and the row √6·ε/kStep; through the stationarity Δθ = −P Jᵀ λ with λ = p/σ_s² ≤ p̂/σ_s², its Mahalanobis error
+// is ≤ √λmax(P)·√6·ε/kStep·p̂/σ_s² per residual, summed over the n_res residuals the LM differentiates. No measured number.
+inline double solver_resolution(const Eigen::Matrix<double, 6, 6>& P, double p_hat, double sigma_s, int n_res)
+{
+    const double lmax = Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>>(P, Eigen::EigenvaluesOnly).eigenvalues().maxCoeff();
+    return kLmTol + std::sqrt(6.0 * std::max(0.0, lmax)) * (std::numeric_limits<double>::epsilon() / kStep) * p_hat /
+                    (sigma_s * sigma_s) * double(n_res);
+}
 
 class Projector
 {
@@ -421,6 +438,7 @@ inline void escapes(const Eigen::Matrix<double, 6, 1>& th, const std::vector<Par
 inline std::vector<FixedNeighbour> reachable(const Eigen::Matrix<double, 6, 1>& th_hat, const Eigen::Matrix<double, 6, 6>& P, double F0,
                                              const rc::ai::parts::Table& own, ZBase own_z0, std::span<const FixedNeighbour> nbs)
 {
+    if (not std::isfinite(F0)) return {nbs.begin(), nbs.end()};   // no bound (and ∞·0 would be NaN): keep every neighbour
     const double R2 = 2.0 * F0;
     const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d> es(P.topLeftCorner<2, 2>(), Eigen::EigenvaluesOnly);
     const double dc = std::sqrt(R2 * std::max(0.0, es.eigenvalues().maxCoeff()));
@@ -468,7 +486,7 @@ inline Projection project(const Eigen::Matrix<double, 6, 1>& theta_hat, const Ei
     V6 best = theta_hat;
     double fbest = F0;
     // round 1: θ̂ and the escapes of the pairs penetrating at θ̂; then the cascade: the escapes of the pairs penetrating at the best point,
-    // while the best point moves (each round strictly lowers F_o; kLmIters bounds the rounds as a solver resolution)
+    // while the best point moves (each round strictly lowers F_o; kCascadeRounds bounds the rounds as a solver resolution)
     std::vector<V6> starts{theta_hat};
     detail::escapes(theta_hat, A, near, starts);
     for (V6 base = theta_hat;;)
@@ -480,7 +498,7 @@ inline Projection project(const Eigen::Matrix<double, 6, 1>& theta_hat, const Ei
             ++out.starts;
             if (r.second < fbest) { fbest = r.second; best = r.first; }
         }
-        if (best == base or out.rounds >= detail::kLmIters) break;
+        if (best == base or out.rounds >= detail::kCascadeRounds) break;
         base = best;
         starts.clear();
         detail::escapes(base, solid_of(base, own, own_z0.at(base(2))), near, starts);
@@ -489,6 +507,13 @@ inline Projection project(const Eigen::Matrix<double, 6, 1>& theta_hat, const Ei
     out.theta = best;
     out.E = fbest;
     out.E_ni = pr.ni(best);
+    {
+        std::size_t nb_boxes = 0;
+        for (const auto& nb : near) nb_boxes += nb.boxes.size();
+        out.resolution = detail::solver_resolution(P, out.p_hat, sigma_s, int(A.size() * nb_boxes));
+        const double lmax = Eigen::SelfAdjointEigenSolver<M6>(P, Eigen::EigenvaluesOnly).eigenvalues().maxCoeff();
+        out.resolution_m = out.resolution * std::sqrt(std::max(0.0, lmax));
+    }
     {
         std::vector<double> p;
         pr.pairs(best, p);
