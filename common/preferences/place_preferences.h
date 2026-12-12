@@ -49,6 +49,16 @@ struct PlacePreference
     std::uint64_t object_uid = 0;
 };
 
+/// The one rule for a motion preference's numbers, wherever they come from (decode_claim, the working graph): the value is
+/// a divisor of every motion cost (tol·v_pref, tol·d) and slow_near's radius scales its fade, so both must be finite and
+/// strictly positive. A zero would give a NaN density or a 0 m/s ceiling. Place kinds carry no numbers: always valid.
+inline bool motion_values_valid(const PlacePreference& p)
+{
+    if (not is_motion_kind(p.kind)) return true;
+    if (not (std::isfinite(p.value) and p.value > 0.f)) return false;
+    return p.kind != Kind::slow_near or (std::isfinite(p.radius) and p.radius > 0.f);
+}
+
 /// The precision of each strength the person can say, in nats: the cost of finding itself where the preference says
 /// not to be. ★MODEL CONSTANTS (flagged, CLAUDE.md): argued against the live epistemic gains, which run 0.1–5 nats per
 /// offer. "rather" (1) loses to a middling gain; "dont" (5) loses only to the largest gains; "never" (20) to no live
@@ -151,16 +161,15 @@ inline std::optional<PlacePreference> decode_claim(std::string_view v)
     {
         const auto v = parse_float(f[4]);
         if (not v) return std::nullopt;
-        if (is_motion_kind(*k) and not (*v > 0.f)) return std::nullopt;   // the cost divides by it
         p.value = *v;
     }
     if (f.size() == 6)
     {
         const auto r = parse_float(f[5]);
         if (not r) return std::nullopt;
-        if (not (*r > 0.f)) return std::nullopt;   // a zero radius would make the fade a hard step
         p.radius = *r;
     }
+    if (not motion_values_valid(p)) return std::nullopt;   // the costs divide by the value; a zero radius would make the fade a hard step
     return p;
 }
 

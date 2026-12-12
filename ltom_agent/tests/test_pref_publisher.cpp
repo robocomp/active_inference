@@ -6,7 +6,9 @@
 #include "../../common/preferences/preference_graph.h"
 #include "../../common/owned_nodes/owned_nodes.h"
 
+#include <limits>
 #include <memory>
+#include <optional>
 #include <print>
 
 static int failures = 0;
@@ -198,6 +200,38 @@ static void test_clearance_forgotten_by_the_key_the_chat_builds()
     CHECK(f.count() == 0);
 }
 
+// A node another (or a buggy) writer put on the shared, persistent graph, bypassing decode_claim: a motion value or a
+// slow_near radius that is zero, negative or not finite. The reader must refuse it (the costs divide by both).
+static void put_raw_motion_node(Fixture& f, const std::string& name, const std::string& kind, float value, std::optional<float> radius)
+{
+    auto n = DSR::Node::create<metaconcept_node_type>(name);
+    f.G->add_or_modify_attrib_local<parent_att>(n, f.G->get_node("root")->id());
+    f.G->add_or_modify_attrib_local<level_att>(n, 1);
+    f.G->add_or_modify_attrib_local<pref_kind_att>(n, kind);
+    f.G->add_or_modify_attrib_local<pref_target_att>(n, std::string("self"));
+    f.G->add_or_modify_attrib_local<pref_level_att>(n, std::string("dont"));
+    f.G->add_or_modify_attrib_local<pref_scope_att>(n, std::string("always"));
+    f.G->add_or_modify_attrib_local<pref_value_att>(n, value);
+    if (radius) f.G->add_or_modify_attrib_local<pref_radius_att>(n, *radius);
+    f.G->insert_node(n);
+}
+static void test_graph_reader_rejects_non_positive_values()
+{
+    Fixture f;
+    put_raw_motion_node(f, "ltom_pref_90", "max_speed", 0.f, std::nullopt);
+    put_raw_motion_node(f, "ltom_pref_91", "clearance", 0.f, std::nullopt);
+    put_raw_motion_node(f, "ltom_pref_92", "max_turn_rate", -0.5f, std::nullopt);
+    put_raw_motion_node(f, "ltom_pref_93", "slow_near", 0.3f, 0.f);
+    put_raw_motion_node(f, "ltom_pref_94", "slow_near", 0.3f, -1.f);
+    put_raw_motion_node(f, "ltom_pref_95", "max_speed", std::numeric_limits<float>::quiet_NaN(), std::nullopt);
+    put_raw_motion_node(f, "ltom_pref_96", "slow_near", 0.3f, std::nullopt);   // slow_near with no radius at all
+    CHECK(f.count() == 7);
+    CHECK(rc::pref::load_place_preferences(*f.G).empty());
+    put_raw_motion_node(f, "ltom_pref_97", "slow_near", 0.3f, 1.f);              // the well-formed one is still read
+    const auto got = rc::pref::load_place_preferences(*f.G);
+    CHECK(got.size() == 1 and got[0].kind == Kind::slow_near and got[0].value == 0.3f and got[0].radius == 1.f);
+}
+
 int main()
 {
     test_published_and_read();
@@ -211,6 +245,7 @@ int main()
     test_slow_near_follows_the_chair();
     test_forget_restores_speed();
     test_clearance_forgotten_by_the_key_the_chat_builds();
+    test_graph_reader_rejects_non_positive_values();
     if (failures == 0) std::println("test_pref_publisher: all passed");
     return failures == 0 ? 0 : 1;
 }
