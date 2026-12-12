@@ -312,14 +312,19 @@ private:
     const std::vector<rc::exclusion::Claim>* foreign_claims_ = nullptr;
     // refresh_neighbours' result: (node id, its box); and the nodes whose belief was skipped, logged once each.
     std::uint64_t room_id_ = 0;                          // the room whose outline room_polygon_ is (wall identity, F1.4)
-    std::vector<std::pair<std::uint64_t, rc::ai::beam::ForeignBox>> neighbours_;
+    // R16: each neighbour twice — as PUBLISHED (the RT + extents: the projected solid, which the NI projection reads, R13) and as
+    // the RECURSION reads it (its data_solid attribute when it publishes one, countable_data_solid.h; else the published box)
+    struct Neighbour { std::uint64_t id; rc::ai::beam::ForeignBox published, data; };
+    std::vector<Neighbour> neighbours_;
     std::unordered_set<std::string> neighbour_skip_logged_;
     struct NiCost { int calls = 0, projected = 0, pen_pairs = 0, memo_hits = 0; double sum_ms = 0.0, max_ms = 0.0;
                     std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now(); } ni_cost_;   // NI1 v2: the 10 s log
     std::unordered_map<std::string, rc::ai::beam::NeighbourSolid> neighbour_solid_;   // per neighbour class: its solid table (NI1)
     std::unordered_map<std::string, std::array<float, 2>> neighbour_size_std_;   // per neighbour class: Δ_w/√12, Δ_h/√12 (F1.7)
-    // This cycle's neighbours of one instance (all but itself).
+    // This cycle's neighbours of one instance (all but itself), as its RECURSION reads them (R16: the data-only solids: G3, the
+    // LiDAR offer) — and as PUBLISHED, which only the NI projection reads (R13).
     std::vector<rc::ai::beam::ForeignBox> neighbours_of(std::uint64_t self_id) const;
+    std::vector<rc::ai::beam::ForeignBox> published_neighbours_of(std::uint64_t self_id) const;
     mutable std::size_t n_explained_away_ = 0;   // points dropped this cycle (diagnostic)
     int ricoh_attention_ = 0;
     int ricoh_dets_ = 0;

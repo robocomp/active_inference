@@ -20,6 +20,7 @@
 #include <Eigen/Eigenvalues>
 #include <vector>
 #include "countable_belief.h"
+#include "countable_data_solid.h"   // NI1 v3 R16: the recursion's view of a neighbour
 #ifndef NI_RED_V2
 #include "countable_solid_write.h"   // NI1 v3 (R15): the agent's solid-write gate
 #endif
@@ -581,6 +582,71 @@ static void belief_cases(const std::string& dir)
             alternate(N, false, c_off, t_off);
             std::printf("  (6a) data-only table, NI on vs off: cy %+.6f vs %+.6f, bit-identical %d (chair %d)\n", t_on.state().cy,
                         t_off.state().cy, int(bit_identical(t_on, t_off)), int(bit_identical(c_on, c_off)));
+            CHECK(bit_identical(t_on, t_off) and bit_identical(c_on, c_off));
+        }
+        // (6a′) R16: the neighbours' RECURSION fed as the agent feeds it — the G3 foreign density AND the exclusion claims (points another
+        //     object explains are dropped before the update, explained_by_other) from the neighbour as refresh_neighbours / the claims
+        //     pass read it: rc::recursion_view / rc::recursion_claim of its PUBLISHED solid with its data_solid (countable_data_solid.h).
+        //     The poses on the graph are the published ones (NI on: the projections). Asserted: each data-only belief with NI on is the
+        //     NI-off one, bit for bit — the projection never reaches a recursion. (Red, -DNI_RED_P1: no data_solid on the graph, as
+        //     at the Phase 1 commit, so the recursion reads the projected solid and the beliefs differ — review B-I1.)
+        {
+            const auto claim_of = [](const beam::ForeignBox& fb)
+            {
+                rc::exclusion::Claim c;
+                c.node = fb.cls; c.id = fb.id;
+                c.fp = {fb.c.x(), fb.c.y(), fb.w, fb.h, fb.yaw};
+                c.z0 = fb.z0; c.z1 = fb.z0 + fb.H;
+                return c;
+            };
+            const auto ds_of = [](const CountableBelief& b) -> std::optional<rc::DataSolid>
+            {
+#ifdef NI_RED_P1
+                (void)b;
+                return std::nullopt;
+#else
+                const auto& s = b.state();
+                const rc::CountableState cs{s.cx, s.cy, s.w, s.h, s.H, 0.0f, s.yaw, 0.0f};
+                return rc::parse_data_solid(rc::pack_data_solid(cs, b.params().span()));
+#endif
+            };
+            const auto unexplained = [](std::vector<Eigen::Vector3f> pts, const rc::exclusion::Claim& c)
+            {
+                const std::vector<rc::exclusion::Claim> cl{c};
+                std::erase_if(pts, [&](const Eigen::Vector3f& p) { return rc::exclusion::explained_by_other(p.x(), p.y(), p.z(), cl); });
+                return pts;
+            };
+            std::size_t dropped = 0;
+            const auto run16 = [&](CountableBelief& chair, CountableBelief& tbl)
+            {
+                Th c_pub = theta_of(chair.state()), t_pub = theta_of(tbl.state());
+                for (int k = 0; k < N; ++k)
+                {
+                    const beam::ForeignBox t_seen = foreign(t_pub, tbl, "table", 42, dir);
+                    const auto cpts = unexplained(chair_pts, rc::recursion_claim(claim_of(t_seen), ds_of(tbl)));
+                    dropped += chair_pts.size() - cpts.size();
+                    chair.update(parked_frame(chair_p, cpts, tH, cam2, {rc::recursion_view(t_seen, ds_of(tbl))}));
+                    c_pub = published(chair, {t_seen});
+                    const beam::ForeignBox c_seen = foreign(c_pub, chair, "chair", 11, dir);
+                    CountableFrame f = tf;
+                    f.points = unexplained(tf.points, rc::recursion_claim(claim_of(c_seen), ds_of(chair)));
+                    f.R.assign(f.points.size(), table_p.sigma_base_m * table_p.sigma_base_m);
+                    f.foreign_boxes = {rc::recursion_view(c_seen, ds_of(chair))};
+                    tbl.update(f);
+                    t_pub = published(tbl, {c_seen});
+                }
+            };
+            CountableBelief c_on(straddle, with_ni(chair_p, true)), t_on(ttruth, with_ni(table_p, true));
+            CountableBelief c_off(straddle, with_ni(chair_p, false)), t_off(ttruth, with_ni(table_p, false));
+            ni_hook(c_on, true); ni_hook(t_on, true); ni_hook(c_off, false); ni_hook(t_off, false);
+            run16(c_on, t_on);
+            const std::size_t dropped_on = dropped;
+            dropped = 0;
+            run16(c_off, t_off);
+            std::printf("  (6a′) R16, G3 + claims from the graph: table cy on %+.6f off %+.6f, chair cy on %.6f off %.6f, points explained "
+                        "away on %zu off %zu; bit-identical table %d chair %d\n", t_on.state().cy, t_off.state().cy, c_on.state().cy,
+                        c_off.state().cy, dropped_on, dropped, int(bit_identical(t_on, t_off)), int(bit_identical(c_on, c_off)));
+            CHECK(dropped_on > 0);   // the scene's premise: the claims channel is exercised
             CHECK(bit_identical(t_on, t_off) and bit_identical(c_on, c_off));
         }
         double dev_prev = 0.0, tol_prev = 0.0;

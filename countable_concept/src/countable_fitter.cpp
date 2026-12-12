@@ -9,6 +9,7 @@
  * CountableProjection, CountableLidarRangeChannel, and the header-only support bank; SpecificWorker owns orchestration.
  */
 
+#include "countable_data_solid.h"   // NI1 v3 R16: the neighbours' data-only solids for the recursion
 #include "countable_fitter.h"
 #include "countable_birth_seed.h"
 #include "countable_room_walls.h"   // WF1: a polygon edge as a wall (orientation normal)
@@ -508,7 +509,10 @@ void CountableFitter::refresh_neighbours()
                 }
                 b.solid = it->second;
             }
-            neighbours_.emplace_back(n.id(), b);
+            // R16: the recursion reads the neighbour's DATA-ONLY solid when it publishes one (countable_data_solid.h)
+            std::optional<rc::DataSolid> ds;
+            if (const auto a = G_->get_attrib_by_name<data_solid_att>(n); a.has_value()) ds = rc::parse_data_solid(a.value());
+            neighbours_.push_back({n.id(), b, rc::recursion_view(b, ds)});
         }
 }
 
@@ -558,8 +562,17 @@ std::vector<rc::ai::beam::ForeignBox> CountableFitter::neighbours_of(std::uint64
 {
     std::vector<rc::ai::beam::ForeignBox> out;
     out.reserve(neighbours_.size());
-    for (const auto& [id, b] : neighbours_)
-        if (id != self_id) out.push_back(b);
+    for (const auto& nb : neighbours_)
+        if (nb.id != self_id) out.push_back(nb.data);
+    return out;
+}
+
+std::vector<rc::ai::beam::ForeignBox> CountableFitter::published_neighbours_of(std::uint64_t self_id) const
+{
+    std::vector<rc::ai::beam::ForeignBox> out;
+    out.reserve(neighbours_.size());
+    for (const auto& nb : neighbours_)
+        if (nb.id != self_id) out.push_back(nb.published);
     return out;
 }
 
@@ -570,7 +583,7 @@ void CountableFitter::project_published(CountableInstance& inst)
     inst.pub_projected = false;
     if (not cfg_.non_interpenetration or not cfg_.lidar_measures_on_gated or not inst.ai2_initialized) return;
     const auto t0 = std::chrono::steady_clock::now();
-    const auto nbs = neighbours_of(inst.node_id);
+    const auto nbs = published_neighbours_of(inst.node_id);   // R13: the projection reads the neighbours' PUBLISHED solids
     std::vector<std::uint64_t> sup;
     // the neighbours it may rest on: contact, not a collision (rc::interp::ni_pair). Empty for a floor-anchored or hanging class.
     // ROOM-WIDE: every support candidate in the room, not only the ones under this instance, so the exemption is CONSERVATIVE — a

@@ -193,6 +193,8 @@ struct CountableInstance
     // moved beyond the 3 mm / 5 mrad publish resolution (which also freezes the mesh once settled: no viewer jitter). Replaces the
     // separate 5 cm RT corner band (last_written_*) and the 3 mm dims gate (last_pub_*), which let the two drift apart.
     WrittenSolid last_solid;
+    // NI1 v3 R16: the last DATA-ONLY solid written (data_solid, countable_data_solid.h), on the same 3 mm / 5 mrad resolution
+    WrittenSolid last_data_solid;
     // OF1 per-support engines (countable_support_engines.h, spec 2026-12-10): a rests_on instance's support hypotheses, ONE persistent
     // posterior each on its own support's top, and their responsibilities r_k (prior × contact term × accumulated Laplace evidence),
     // re-read after every change of any hypothesis. ai2_belief is then the PUBLISHED mixture (support::publish), never updated itself.

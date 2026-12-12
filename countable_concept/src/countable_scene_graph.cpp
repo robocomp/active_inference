@@ -9,6 +9,7 @@
  */
 
 #include "countable_scene_graph.h"
+#include "countable_data_solid.h"   // NI1 v3 R16
 #include "countable_size_std.h"
 #include "countable_pose_cov.h"
 
@@ -176,6 +177,14 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
         write_countable_mesh(inst, node);   // mesh for the retina 3D viewer
         inst.last_solid = rc::written_solid_of(s, span.base_m);
     }
+    // NI1 v3 R16: the DATA-ONLY solid, for the neighbours' recursions (countable_data_solid.h) — the belief's own state, not the
+    // projection; written on the same resolution as the published solid, in the same node update. Without NI it equals the published.
+    if (room_ok)
+        if (const auto& d = inst.model.state(); rc::solid_changed(d, span.base_m, span.rests_on(), inst.last_data_solid))
+        {
+            G_->add_or_modify_attrib_local<data_solid_att>(node, rc::pack_data_solid(d, span));
+            inst.last_data_solid = rc::written_solid_of(d, span.base_m);
+        }
     G_->add_or_modify_attrib_local<free_energy_att>(node, free_energy);
     // Inferred shape subtype (round/square), chosen by free-energy model evidence in CountableFitter::evaluate_shape.
     // The retina reads this to render the matching mesh (disc vs box).
