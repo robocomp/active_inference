@@ -95,11 +95,16 @@ inline float turn_cost_nats(float w, float w_pref, Level level, float k_credit, 
     return speed_cost_nats(w, w_pref, level, k_credit * body_radius_m);
 }
 
-/// Nats per metre travelled at `dist_to_object_m` (to the footprint): ½·((d − dist)₊ / (tol·d))².
-inline float clearance_density_nats_per_m(float dist_to_object_m, const Clearance& c)
+/// Nats per metre travelled at `dist_to_object_m` (to the footprint): ½·(d − dist)₊² / s², s² = (tol·d)² + position_sd_m².
+/// position_sd_m: how far the body's true distance may be from the one evaluated, when the caller prices a point the body
+/// will only pass NEAR (a planned route: the tracker's cross-track + pose sigma, RouteOptimizerConfig::clear_sigma_m). The
+/// person's tolerance and that offset are independent Gaussians, so the preference over the evaluated point is their
+/// convolution, variance (tol·d)² + sd². 0 (the policy, which prices the robot's own rolled-out pose) is the stated form.
+inline float clearance_density_nats_per_m(float dist_to_object_m, const Clearance& c, float position_sd_m = 0.f)
 {
-    const float inside = std::max(0.f, c.d - dist_to_object_m) / (overshoot_tolerance(c.level) * c.d);
-    return 0.5f * inside * inside;
+    const float inside = std::max(0.f, c.d - dist_to_object_m);
+    const float tol_m = overshoot_tolerance(c.level) * c.d;
+    return 0.5f * inside * inside / (tol_m * tol_m + position_sd_m * position_sd_m);
 }
 
 /// exp(−½·(dist/radius)²), precondition radius > 0 (decode_claim guarantees it): 1 at the object, falling smoothly with distance (no zone edge).

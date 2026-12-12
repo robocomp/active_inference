@@ -2415,9 +2415,12 @@ rc::RouteOptimizerConfig ControllerSession::make_route_optimizer_config(bool wit
     opt.safety_bias = params_ ? params_->route_safety_bias : 0.5f;
     opt.safety_margin = params_ ? params_->route_safety_margin_m : 0.10f;   // safe, not comfortable: see safety_margin
     opt.w_jerk = params_ ? params_->route_jerk_weight : 0.f;
-    // ★ motion preferences: a clearance preference is nats per metre of route; the config owns a COPY of the footprints (it outlives this call)
+    // ★ motion preferences: a clearance preference is nats per metre of route; the config owns a COPY of the footprints (it outlives this call).
+    //   The route is a CURVE the body passes within clear_sigma_m of, so the density is the person's tolerance convolved with that offset
+    //   (route_optimizer.h, extra_density) — the same sigma the clearance barrier uses for the walls.
     if (not motion_clear_.empty())
-        opt.extra_density = [cl = motion_clear_, br = motion_body_radius()](const Eigen::Vector2f &p) { return rc::policy::clearance_density_at(cl, p, br); };
+        opt.extra_density = [cl = motion_clear_, br = motion_body_radius(), sd = opt.clear_sigma_m](const Eigen::Vector2f &p)
+        { return rc::policy::clearance_density_at(cl, p, br, sd); };
     return opt;
 }
 

@@ -58,10 +58,12 @@ inline float body_distance(const PrefFootprint &fp, const Eigen::Vector2f &p, fl
 { return std::max(0.f, fp.distance_to(p) - body_r); }
 
 // The nats-per-metre density the route and the cost-to-go pay at p: the sum of the clearance costs over every resolved object.
-inline float clearance_density_at(const std::vector<ClearanceFootprint> &cl, const Eigen::Vector2f &p, float body_r)
+// position_sd_m: the body's expected offset from p (the route passes its curve's clear_sigma_m; the policy 0) — see
+// rc::pref::clearance_density_nats_per_m.
+inline float clearance_density_at(const std::vector<ClearanceFootprint> &cl, const Eigen::Vector2f &p, float body_r, float position_sd_m = 0.f)
 {
     float s = 0.f;
-    for (const auto &[c, fp] : cl) s += rc::pref::clearance_density_nats_per_m(body_distance(fp, p, body_r), c);
+    for (const auto &[c, fp] : cl) s += rc::pref::clearance_density_nats_per_m(body_distance(fp, p, body_r), c, position_sd_m);
     return s;
 }
 // The slow_near speed limit at p: the least over the resolved slow_near objects (v_machine when none).
