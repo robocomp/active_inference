@@ -85,4 +85,6 @@ g++ -std=c++23 -O0 -g -Wall -Wextra -Wno-deprecated-literal-operator -fPIC -isys
     -I../../common/media_transport -o "$out/test_imagine" test_imagine.cpp \
     $(pkg-config --cflags Qt6Core | sed "s/-I/-isystem /g") $(pkg-config --libs Qt6Core)
 "$out/test_imagine"
+# the hand-mirrored tool in check_llm_tools.py and its num_ctx/model must match the agent (offline: no ollama call)
+python3 check_llm_tools.py --mirror-check
 rm -rf "$out"
