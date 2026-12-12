@@ -600,9 +600,9 @@ void CountableFitter::project_published(CountableInstance& inst)
     ps.leg_length = std::max(0.05f, ps.countable_height - CountableModel::TOP_THICKNESS);   // derived as the write-back derives it
     inst.pub_state = ps;
     inst.pub_projected = true;
-    // R17, exact while adjusting: an active projection's solid is written at the solver's resolution (project() returns θ̂ bit for
-    // bit when no pair penetrates, so "active" is also θ_pub ≠ θ̂)
-    if (pr.pen_pairs > 0) inst.pub_eps = float(pr.resolution_m);
+    // R18: an active projection's solid is written at (1 − ρ)·3 mm, ρ = √s_o its contraction bound (countable_solid_write.h);
+    // project() returns θ̂ bit for bit when no pair penetrates, so "active" is also θ_pub ≠ θ̂
+    if (pr.pen_pairs > 0) inst.pub_eps = float(1.0 - pr.rho_bound) * rc::kSolidPosEps;
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     ++ni_cost_.calls;
     ni_cost_.sum_ms += ms;

@@ -268,8 +268,13 @@ struct Projection
     int rounds = 0;       // escape rounds (1 = no cascade)
     bool ok = true;       // false: P not positive definite — θ̂ returned, nothing projected
     bool memo_hit = false;   // the inputs were the memo's, bit for bit: the stored answer, no solve
-    double resolution = 0.0;     // θ_pub's solver resolution, Mahalanobis (σ): detail::solver_resolution (0 when nothing projected)
-    double resolution_m = 0.0;   // the same in metres: the longest Euclidean step of that Mahalanobis length, resolution·√λmax(P)
+    // R18: this block's SHARE and its bound on the agents' contraction. s_o = μ/(μ + σ_s²), μ = λmax(J C Jᵀ), J the depth Jacobian
+    // of the pairs penetrating at θ_pub over (cx, cy, H, w, h) and C the covariance of those five given the held yaw (R14): the
+    // fraction of a neighbour's move along the contact that this block's answer follows (one pair: g_o/(g_o + σ_s²), g_o = nᵀCn).
+    // The agents' map then contracts by ρ = √(s_o s_o′) ≤ √s_o per round (Jacobi; Gauss–Seidel s_o s_o′ ≤ √s_o too), so ρ_bound
+    // = √s_o is a bound THIS agent can state alone. 0 when nothing is projected.
+    double share = 0.0;
+    double rho_bound = 0.0;
 };
 
 namespace detail
@@ -281,18 +286,6 @@ inline constexpr int kLmIters = 200;            // LM iteration cap (a solver re
 inline constexpr int kCascadeRounds = 200;      // the cascade's round cap: each round strictly lowers F_o, so it ends by itself; this only
                                                 // bounds a pathological floating-point creep (a solver resolution, not a model constant)
 inline constexpr double kLmLambdaMax = 1e20;    // LM: no descent left at the floating-point resolution of the step
-
-// θ_pub's SOLVER RESOLUTION, in σ (Mahalanobis, P⁻¹): how far the LM's answer can sit from the exact argmin of F_o for reasons of
-// arithmetic alone. Two terms, both derived: the stop length kLmTol; and the depth Jacobian's central-difference rounding. A depth
-// evaluated at a coordinate of scale c ≈ 1 m is rounded by ε·c, so each of the 6 entries of a residual's gradient carries
-// |δ∂p| ≤ ε/kStep and the row √6·ε/kStep; through the stationarity Δθ = −P Jᵀ λ with λ = p/σ_s² ≤ p̂/σ_s², its Mahalanobis error
-// is ≤ √λmax(P)·√6·ε/kStep·p̂/σ_s² per residual, summed over the n_res residuals the LM differentiates. No measured number.
-inline double solver_resolution(const Eigen::Matrix<double, 6, 6>& P, double p_hat, double sigma_s, int n_res)
-{
-    const double lmax = Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double, 6, 6>>(P, Eigen::EigenvaluesOnly).eigenvalues().maxCoeff();
-    return kLmTol + std::sqrt(6.0 * std::max(0.0, lmax)) * (std::numeric_limits<double>::epsilon() / kStep) * p_hat /
-                    (sigma_s * sigma_s) * double(n_res);
-}
 
 class Projector
 {
@@ -508,11 +501,31 @@ inline Projection project(const Eigen::Matrix<double, 6, 1>& theta_hat, const Ei
     out.E = fbest;
     out.E_ni = pr.ni(best);
     {
-        std::size_t nb_boxes = 0;
-        for (const auto& nb : near) nb_boxes += nb.boxes.size();
-        out.resolution = detail::solver_resolution(P, out.p_hat, sigma_s, int(A.size() * nb_boxes));
-        const double lmax = Eigen::SelfAdjointEigenSolver<M6>(P, Eigen::EigenvaluesOnly).eigenvalues().maxCoeff();
-        out.resolution_m = out.resolution * std::sqrt(std::max(0.0, lmax));
+        // R18: the share (see Projection::share). The depth is piecewise linear in the five non-yaw DOF, so a central difference of
+        // kStep is its gradient on the piece.
+        std::vector<double> p0, pu, pd;
+        pr.pairs(best, p0);
+        std::vector<std::size_t> act;
+        for (std::size_t r = 0; r < p0.size(); ++r)
+            if (p0[r] > 0.0) act.push_back(r);
+        if (not act.empty())
+        {
+            Eigen::MatrixXd J(Eigen::Index(act.size()), 5);
+            for (int k = 0; k < 5; ++k)
+            {
+                V6 u = best, d = best;
+                u(k) += detail::kStep;
+                d(k) -= detail::kStep;
+                pr.pairs(u, pu);
+                pr.pairs(d, pd);
+                for (std::size_t i = 0; i < act.size(); ++i) J(Eigen::Index(i), k) = (pu[act[i]] - pd[act[i]]) / (2.0 * detail::kStep);
+            }
+            const Eigen::Matrix<double, 5, 5> C = P.topLeftCorner<5, 5>() - P.block<5, 1>(0, 5) * P.block<1, 5>(5, 0) / P(5, 5);
+            const Eigen::MatrixXd S = J * C * J.transpose();
+            const double mu = std::max(0.0, Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>(S, Eigen::EigenvaluesOnly).eigenvalues().maxCoeff());
+            out.share = mu / (mu + sigma_s * sigma_s);
+            out.rho_bound = std::sqrt(out.share);
+        }
     }
     {
         std::vector<double> p;

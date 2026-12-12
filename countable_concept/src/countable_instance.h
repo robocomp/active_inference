@@ -185,15 +185,15 @@ struct CountableInstance
     // the flag-off persistent path, or not seeded yet). Read it through rc::published_state(inst).
     CountableState pub_state;
     bool pub_projected = false;
-    // R17: the resolution of the published state — kSolidPosEps (3 mm) in normal motion; while the projection is active (a pair
-    // penetrates at θ̂, so θ_pub ≠ θ̂) the solver's resolution of θ_pub, at which the solid is written (countable_solid_write.h)
+    // R18: the resolution of the published state — kSolidPosEps (3 mm) in normal motion; while the projection is active (a pair
+    // penetrates at θ̂, so θ_pub ≠ θ̂) (1 − ρ)·3 mm, ρ the projection's contraction bound (countable_solid_write.h)
     float pub_eps = rc::kSolidPosEps;
     // NI1 v3: the projection's last inputs and answer (rc::interp::ProjectionMemo) — a parked object against parked neighbours solves once
     rc::interp::ProjectionMemo pub_memo;
 
     // ── The last SOLID written to the graph (NI1 v3, ruling R15: countable_solid_write.h) ─────────────
     // The RT translation + yaw, width/depth/height and the mesh, all from ONE published state, rewritten together when any of them
-    // moved (R17): beyond the solver's resolution while the NI projection is active, else beyond the 3 mm corner-motion / extent
+    // moved (R18): beyond (1 − ρ)·3 mm while the NI projection is active, else beyond the 3 mm corner-motion / extent
     // resolution (which also
     // freezes the mesh once settled: no viewer jitter). Replaces the
     // separate 5 cm RT corner band (last_written_*) and the 3 mm dims gate (last_pub_*), which let the two drift apart.

@@ -157,7 +157,7 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
 
     // NI1 v3, rulings R15 + R17 — the ATOMIC SOLID WRITE (countable_solid_write.h): the RT translation + yaw, width/depth/height and
     // the mesh are ONE solid, written together from the same published state: whenever a footprint point or an extent moved beyond the
-    // resolution of what is published: the solver's while the NI projection is active (R17, exact while adjusting), else the 3 mm
+    // resolution of what is published: (1 − ρ)·3 mm while the NI projection is active (R18), else the 3 mm
     // publish resolution — the gate that already froze the mesh once settled (the retina renders the MESH; rewriting it from the sub-cm
     // oscillating fit each frame made the viewer bed jitter). The old separate 5 cm RT corner band is retired here (countable objects
     // only): it let a neighbour read a stale centre with fresh extents. The write needs the room node (the RT edge's parent); without

@@ -174,16 +174,19 @@ ran on poses that were not its iterates, and written poses kept penetrating 2.9�
 share never written, about 1.5 cm overlap left on the graph). v3 (R15) writes the RT translation, the yaw, w/h/H and the mesh
 **together, from the same published state, whenever a footprint point or an extent moved more than the gate's resolution**
 (countable_solid_write.h). The pose part is the corner-motion metric |Δc| + ½·diag·|Δyaw| (review I1; rc::rtcov::rt_pose_moved's
-statement), not a separate yaw step. The resolution is that of what is published (R17, owner 12-12, "exact while adjusting"):
+statement), not a separate yaw step. The resolution e is that of what is published (R18, owner 12-12, replacing R17):
 
-- **Normal motion** (no projection active): 3 mm, the gate that already froze the mesh against viewer jitter, no new constant.
-- **Adjusting** (a pair penetrates at θ̂, so θ_pub ≠ θ̂): the solver's resolution of θ_pub, Projection::resolution_m (the LM stop
-  length kLmTol plus the depth Jacobian's central-difference rounding ε/kStep carried through λ = p̂/σ_s², in metres). The
-  neighbours project against this solid as written, so a 3 mm step froze the agents' block-coordinate descent wherever it first
-  moved < 3 mm per round: order- and schedule-dependent, 0.5 σ from the joint MAP (review v3-P1 C1: table share 0.77 vs 4.39 cm,
-  MAP 2.57 cm). At the solver's resolution the agents' map contracts until its steps are below it, and then nothing is written:
-  writes stop by themselves. "Any float change" does not: under an asynchronous schedule the LM's sub-resolution differences held
-  a period-2 cycle (about 0.3 µm) that would be written every cycle for ever.
+- **Normal motion** (no projection active): e = 3 mm, the gate that already froze the mesh against viewer jitter, no new constant.
+- **Adjusting** (a pair penetrates at θ̂, so θ_pub ≠ θ̂): e = (1 − ρ)·3 mm, ρ = √s_o (Projection::rho_bound). s_o = μ/(μ + σ_s²),
+  μ = λmax(J C Jᵀ) with J the depth Jacobian of the pairs penetrating at θ_pub over the five non-yaw DOF and C their covariance
+  given the held yaw: the fraction of a neighbour's move along the contact this block follows (one pair: g_o/(g_o + σ_s²)). The
+  agents' map contracts by ρ ≤ √(s_o s_o′) ≤ √s_o per round, a bound each agent states alone. Why (1 − ρ): the neighbours project
+  against this solid as written, so the agents iterate through the gate, and a gate holding back up to e leaves the written fixed
+  point within e/(1 − ρ) of the true one — 3 mm, the normal-motion resolution. A plain 3 mm gate froze the descent up to
+  3 mm/(1 − ρ) away: 0.5 σ, order- and schedule-dependent (review v3-P1 C1: table share 0.77 vs 4.39 cm, MAP 2.57 cm). R17's
+  solver-resolution gate sat below the float ulp at room coordinates; with θ̂ changing every update (live: no memo hits) it
+  rewrote RT + mesh at 10–20 Hz for ever (final review v3.1 I1), and on an asynchronous schedule the floats held a period-2
+  cycle. At (1 − ρ)·3 mm the writes stop within ⌈log(e_σ/((1 + ρ)e₀))/log ρ⌉ + 1 write rounds (test (d)).
 - The first write after an adjusting one (the release) is compared at the finer of the two resolutions.
 
 The 5 cm RT band is retired for countable objects only (hood,
@@ -276,13 +279,16 @@ recursive mean, with v1's term in the recursion.
    - (b) Order independence, p_kink2 (6 scenes): chair-first and table-first Gauss–Seidel reach the joint MAP within their bounds.
    - (c) Asynchronous, p_async (100/130 and 100/333 ms, ±10 ms jitter): over the last 10 s the published poses do not move beyond
      the resolution, the yaws are the data's, the pose is the joint MAP. v2: yaw flips, a 0.043 σ spread.
-   - (d) Atomic write and exact while adjusting (R15, R17), the reviewer's p_gate2 / p_gate_async scenes (σ_xy 1–10 cm): two agents
-     project against each other's solid AS WRITTEN (floats) and write through the agent's gate, Gauss–Seidel in both orders and the
-     asynchronous schedule of (c) at three phase offsets. Each run lasts until the graph is quiet (no write for a round, or for two
-     cycles of each agent). Asserted: the written solid is at every write ONE published state (never mixed); the graph goes quiet,
-     within the gate's held-back bound of the published states; and the written fixed point is the joint MAP within
-     (held + q + res)/(1 − ρ) (held: the gate's resolution in σ; q: the float's ½ ulp; res: the block solver's resolution; ρ the
-     scene's measured contraction). Red against a1057c62 (the 3 mm gate). Also I1: a yaw change writes iff ½·diag·|Δyaw| > 3 mm.
+   - (d) Atomic write and the adjusting gate (R15, R18), the reviewer's p_gate2 / p_gate_async scenes (σ_xy 1–10 cm) at LIVE room
+     coordinates (cx, cy ≈ 2.7, 3.4 m, where the float ulp is 0.24–0.48 µm): two agents project against each other's solid AS
+     WRITTEN (floats) and write through the agent's gate, Gauss–Seidel in both orders and the asynchronous schedule of (c) at three
+     phase offsets. Each run lasts until the graph is quiet. Asserted: never mixed; the graph goes quiet (every schedule), within
+     the gate's held-back bound of the published states, and for Gauss–Seidel within K = ⌈log(e_σ/((1 + ρ)e₀))/log ρ⌉ + 1 write
+     rounds; the written fixed point is the joint MAP within (held + q + res)/(1 − ρ) (held: the gate's e in σ; q: the float's
+     ½ ulp; res: the block solver's resolution; ρ the scene's measured contraction). (d4) θ̂ redrawn every update — a few float
+     ulps, and N(θ̂, P) — with the writes bounded by the data's motion: W ≤ κ·Σ|Δθ̂|/((1 − ρ)e) + 2 (the block solve is
+     nonexpansive in θ̂ in the P-metric on a piece; κ = max √cond(C)). Red against a1057c62 (3 mm gate: 0.5 σ off the MAP) and
+     4232d623 (R17: never quiet at room coordinates). Also I1: a yaw change writes iff ½·diag·|Δyaw| > 3 mm.
    - (e) Cascade escape, p_global2 iterations 131 and 112: E ≤ a yaw-held brute force (300 Gaussian LM starts + a 41 × 41 grid), the
      yaw ŷaw. Without the cascade (scratchpad build), 112 is red: E 2.499 vs 2.073.
    - (f) Cost and memo, p_cpu (4 penetrating pairs): ms reported; a memo hit on bit-identical inputs (identical answer, no solve), a
@@ -316,4 +322,4 @@ No pass bound is set from a measurement. Bounds are exact equalities, derived in
 6. **Publish dead-band.** Resolved by R15 (above). The v2 sentence here ("the alternation can stop up to that band short of the
    split") understated it: the written poses kept penetrating 2.9–4.7 cm, and the written solid mixed a stale centre with fresh
    extents. The countable RT band is retired; the whole solid shares one gate: 3 mm (corner motion and extents) in normal motion,
-   the solver's resolution while the projection is active (R17).
+   (1 − ρ)·3 mm while the projection is active (R18).

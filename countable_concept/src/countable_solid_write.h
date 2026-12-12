@@ -10,20 +10,20 @@
 // Now one gate decides for the whole solid: the RT translation, the yaw, w/h/H (height_m) and the mesh are written together, from
 // the same state, whenever a footprint point or an extent moved more than the gate's RESOLUTION. Its pose part is the CORNER-MOTION
 // metric |Δc| + ½·diag·|Δyaw| (review I1; the statement rc::rtcov::rt_pose_moved makes with 5 cm): the farthest footprint point
-// moved; the extents and a resting body's base are compared one by one. The resolution is the one of what is published (R17, owner
-// 12-12, "exact while adjusting"):
-//  · NORMAL MOTION (no projection active): 3 mm (kSolidPosEps), the existing publish resolution — the gate that already froze the
-//    mesh against viewer jitter, no new constant.
-//  · ADJUSTING (this object's NI projection is active: a pair penetrates at θ̂, so θ_pub ≠ θ̂): the SOLVER's resolution of θ_pub,
-//    Projection::resolution_m (countable_interpenetration.h: the LM stop length plus the depth Jacobian's central-difference
-//    rounding, in metres) — a change below it is not information the solver has, a change above it is written. The neighbours'
-//    projections read this solid AS WRITTEN; a 3 mm step there froze the agents' block-coordinate descent wherever it first moved
-//    < 3 mm per round — order- and schedule-dependent, up to 0.5 σ from the joint MAP (review v3-P1 C1: table share 0.77 vs
-//    4.39 cm, MAP 2.57). Writes stop by themselves: the agents' map contracts until its steps are below the resolution, and then
-//    nothing is written. (Not "any float change": an asynchronous schedule then held a period-2 cycle of the LM's sub-resolution
-//    differences, ~0.3 µm, written every cycle for ever.)
+// moved; the extents and a resting body's base are compared one by one. The resolution e depends on what is published
+// (R18, owner 12-12, replacing R17's solver-resolution gate):
+//  · NORMAL MOTION (no projection active): e = 3 mm (kSolidPosEps), the existing publish resolution — the gate that already froze
+//    the mesh against viewer jitter, no new constant.
+//  · ADJUSTING (this object's NI projection is active: a pair penetrates at θ̂, so θ_pub ≠ θ̂): e = (1 − ρ)·3 mm, ρ = √s_o the
+//    bound on the agents' contraction this block can state alone (Projection::rho_bound, s_o its share). WHY: the neighbours
+//    project against this solid AS WRITTEN, so the agents iterate w ← T(w) through the gate; a gate that holds back up to e leaves
+//    the written fixed point within e/(1 − ρ) of the true one (|w − x*| ≤ e + ρ|w − x*|), i.e. within the same 3 mm as normal
+//    motion. A plain 3 mm gate froze the descent up to 3 mm/(1 − ρ) away — 0.5 σ, order- and schedule-dependent (review v3-P1
+//    C1); a gate at the solver's resolution (R17) was below the float ulp at room coordinates, and with θ̂ changing every update
+//    it rewrote RT + mesh at 10–20 Hz for ever (final review v3.1 I1). At (1 − ρ)·3 mm the contraction's steps fall below e
+//    within log((1 − ρ)e/|x₀ − x*|)/log ρ rounds and then nothing is written.
 // The release — the first write after an adjusting one — is compared at the finer of the two resolutions, so the end of a
-// projection is written exactly too.
+// projection is written too.
 // The 5 cm RT band is retired for countable objects only; hood/table/cabinet agents keep theirs (rc::rtcov::rt_pose_moved, untouched).
 // Pure and DSR-free so the tests run the agent's gate.
 #pragma once
@@ -50,11 +50,11 @@ struct WrittenSolid
     float H = std::numeric_limits<float>::max();
     float yaw = std::numeric_limits<float>::max();
     float base = std::numeric_limits<float>::max();   // OF1: a resting body's base b̄ (its RT z and height_m = H − b̄ move with it)
-    float eps = kSolidPosEps;                         // the gate's resolution at that write (R17)
+    float eps = kSolidPosEps;                         // the gate's resolution at that write (R18)
 };
 
 // Whether the solid must be (re)written. `eps`: the resolution of the state published this cycle — kSolidPosEps in normal motion,
-// the projection's Projection::resolution_m while it is active (R17). `base` is read only for a resting body (rests_on):
+// (1 − Projection::rho_bound)·kSolidPosEps while the projection is active (R18). `base` is read only for a resting body (rests_on):
 // floor-anchored and hanging bodies carry their base in H.
 inline bool solid_changed(const CountableState& s, float base, bool rests_on, const WrittenSolid& last, float eps = kSolidPosEps)
 {
