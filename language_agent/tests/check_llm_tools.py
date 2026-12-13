@@ -882,9 +882,9 @@ CASES = [
     ("go to the kitchen is not a preference", [], "none", "go to the kitchen",
      lambda n, a, c: not (n == "human_claim" and str(a.get("kind", "")) == "prefers")),
     # reported evidence (2026-12-08): what they say about the world is an observes claim; I shut it is not a preference
-    ("door_2 is shut", [], "none", "door_2 is shut",
+    ("door_1 is shut", [], "none", "door_1 is shut",
      lambda n, a, c: n == "human_claim" and str(a.get("kind", "")) == "observes" and str(a.get("predicate", "")) == "door_shut"
-     and "door_2" in str(a.get("object", "")).lower()),
+     and "door_1" in str(a.get("object", "")).lower()),
     ("the chair in the kitchen is gone", [], "none", "the chair in the kitchen is gone",
      lambda n, a, c: n == "human_claim" and str(a.get("kind", "")) == "observes" and str(a.get("predicate", "")) == "gone"
      and "chair" in str(a.get("object", "")).lower()),
