@@ -119,6 +119,13 @@ struct DepthAgg { double n = 0, sum = 0, sum_k = 0; };
 ///  grid floor (no atom). door_22 and every candidate place were excluded.
 inline constexpr double kViewRateConcentration = 11.2;   // κ
 inline constexpr double kViewHitScale = 0.80;            // c
+/// ★A VIEW THE DETECTOR IS BLIND IN (review C3, 2026-12-13). With probability π0 the detector does not report a door from a given viewpoint
+/// at all (lighting, angle, a leaf state it was not trained on): that view's frames are false alarms only, exactly as under N, so its ratio
+/// is 1. Every view term (door, and look-alike at every u) is the mixture ln[π0 + (1 − π0) e^ℓ]: a long stare with no hit tends to ln π0
+/// instead of −κm ln n, and a view at a door's rate loses at most −ln(1 − π0). π0 is the posterior mean of a uniform prior after the
+/// same 72 real-door views κ and c were measured on, none of them blind (the zero-inflated fit's atom sat at its grid floor):
+/// 1 / (72 + 2). ⚑ Same source as κ and c (review I1): one world's real doors.
+inline constexpr double kViewBlindProb = 1.0 / 74.0;     // π0
 [[nodiscard]] inline double view_bern_llr(double n, double q_bar, double f_bar, double k, double u = 1.0)
 {
     if (not (n > 0.0 and q_bar > 0.0)) return 0.0;
@@ -129,9 +136,29 @@ inline constexpr double kViewHitScale = 0.80;            // c
     const double m = std::clamp(r + f - r * f, 1e-12, 1.0 - 1e-9);
     const double a = kViewRateConcentration * m, b = kViewRateConcentration * (1.0 - m);
     const auto lbeta = [](double x, double y) { return std::lgamma(x) + std::lgamma(y) - std::lgamma(x + y); };
-    const double ln_d = lbeta(k + a, n - k + b) - lbeta(a, b);
-    const double ln_n = k * std::log(f) + (n - k) * std::log1p(-f);
-    return ln_d - ln_n;
+    // SOFT hits (association weights): the hit count is ⌊k⌋ or ⌈k⌉ with the weight's odds (a count distribution with mean k), and the
+    // marginal is that MIXTURE of the two integer-count sequence probabilities. (Continuing B(k + a, ·) to fractional k charged a 0.01-weight
+    // stray hit like a whole one once a = κ f is far below 1, as it is for N: +3.6 nats from nothing.)
+    const double k0 = std::floor(k), t = k - k0, k1 = std::min(n, k0 + 1.0);
+    const auto ln_seq = [&](double aa, double bb)
+    {
+        const double l0 = lbeta(k0 + aa, n - k0 + bb) - lbeta(aa, bb);
+        if (not (t > 0.0)) return l0;
+        const double l1 = lbeta(k1 + aa, n - k1 + bb) - lbeta(aa, bb);
+        const double x = std::log1p(-t) + l0, y = std::log(t) + l1, mm = std::max(x, y);
+        return mm + std::log(std::exp(x - mm) + std::exp(y - mm));
+    };
+    const double ln_d = ln_seq(a, b);
+    // N: the false alarms of one view share ONE rate as well (the same detector at the same viewpoint; review C2/C3, 2026-12-13): θ_N ~
+    // Beta(κ f, κ (1 − f)), the concentration the door's frames showed (⚑ assumed common to both sources: it is the detector's frame-to-frame
+    // correlation, not the source's). Independent false alarms made N's view marginal an n-frame product: a hit stream at a door's rate
+    // scored +100..+900 nats per view, and a long hitless stare turned POSITIVE (N's e^{−n f} fell faster than D's polynomial tail: +94.6 at
+    // 20000 frames), while every other channel is one trial per view.
+    const double an = kViewRateConcentration * f, bn = kViewRateConcentration * (1.0 - f);
+    const double ln_n = ln_seq(an, bn);
+    // the blind view (kViewBlindProb): with π0 the view's frames are N's, ratio 1 — ln[π0 + (1 − π0) e^ℓ], in the log domain
+    const double l = ln_d - ln_n, lb = std::log(kViewBlindProb), lr = std::log1p(-kViewBlindProb) + l, mx = std::max(lb, lr);
+    return mx + std::log(std::exp(lb - mx) + std::exp(lr - mx));
 }
 struct View
 {

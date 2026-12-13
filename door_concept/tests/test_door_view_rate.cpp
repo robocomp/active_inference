@@ -140,6 +140,34 @@ int main()
         check(std::abs(at_restore - 4.0f) < 1e-3f and std::abs(first_frame - 4.0f) < 1e-3f, "L is preserved through serialise, parse, remember and the first frame");
     }
 
+    std::println("(h) a view the detector is blind in (review C3: absence was unbounded, -kappa m ln n per zero-hit view)");
+    {
+        // A door's view is, with probability pi_0, one the detector does not report it from at all (lighting, angle, an open leaf it was not
+        // trained on): that view's frames are then false alarms only, as under N. So no stare, however long, says more than ln(pi_0).
+        const double floor = std::log(kViewBlindProb);
+        double prev = 0.0;
+        bool bounded = true, falling = true;
+        for (const double n : {30.0, 150.0, 2000.0, 20000.0})
+        {
+            const double d0 = view_bern_llr(n, 0.33, fbar(0.33), 0.0);
+            std::println("    {:6.0f} frames at q 0.33, no hit: {:+.3f} (floor ln pi_0 = {:+.3f})", n, d0, floor);
+            bounded = bounded and std::isfinite(d0) and d0 >= floor;
+            falling = falling and d0 < prev;
+            prev = d0;
+        }
+        check(bounded and falling, "a zero-hit view's term falls with its length but never below ln(pi_0) (and never turns positive)");
+        // review C2: against INDEPENDENT false alarms a view's hits were an n-frame product (+100..+900 nats per view) while every other
+        // channel is one trial per view. The false alarms of one view share one rate too (the same detector, the same viewpoint): N's view
+        // marginal is a Beta-binomial at f with the same concentration, so a view at the door's rate grows like ln n, not like n.
+        const double h150 = view_bern_llr(150, 0.33, fbar(0.33), 150 * c * 0.33), h1500 = view_bern_llr(1500, 0.33, fbar(0.33), 1500 * c * 0.33);
+        std::println("    hits at the door's rate: 150 frames {:+.2f}, 1500 frames {:+.2f}", h150, h1500);
+        check(h150 > 0.0 and h1500 > h150 and h1500 < 2.0 * h150, "a view's hits confirm, and ten times the frames is not ten times the evidence");
+        // the atom costs a seen door almost nothing: a view at the door's rate loses at most -ln(1 - pi_0)
+        const double hit = view_bern_llr(100, 0.6, fbar(0.6), 100 * c * 0.6);
+        std::println("    100 frames at the predicted rate: {:+.3f}", hit);
+        check(hit > 0.0, "a view at the door's predicted rate still confirms");
+    }
+
     std::println("{}", failures == 0 ? "ALL PASS" : std::format("{} FAILED", failures));
     return failures == 0 ? 0 : 1;
 }
