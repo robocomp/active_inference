@@ -9,6 +9,7 @@
  */
 
 #include "countable_scene_graph.h"
+#include "countable_data_solid.h"   // NI1 v3 R16
 #include "countable_size_std.h"
 #include "countable_pose_cov.h"
 
@@ -152,28 +153,20 @@ bool CountableSceneGraph::persist_countable_belief(CountableInstance& inst, std:
 void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& node,
                                        std::uint64_t room_id, float free_energy)
 {
-    const auto& s = inst.model.state();
+    const auto& s = rc::published_state(inst);   // NI1 v2: the projected state (R12), else the data-only one
 
-    // Publish gate: only (re)write the geometry + mesh when the fitted dims/pose moved beyond a few
-    // mm / mrad since the last publish. The retina renders the MESH attribute (not the coarsely
-    // dead-banded RT pose), rebuilt here every cycle from the raw fit — so writing it from the
-    // sub-cm oscillating state each frame makes the viewer bed JITTER even though room→bed is
-    // static. Freezing the mesh once settled removes the jitter. Mirrors bottle_concept's pub gate.
-    constexpr float kPosEps = 0.003f;   // 3 mm
-    constexpr float kYawEps = 0.005f;   // ~0.3°
-    const bool geometry_changed =
-        std::abs(s.cx - inst.last_pub_cx) > kPosEps or
-        std::abs(s.cy - inst.last_pub_cy) > kPosEps or
-        std::abs(s.w  - inst.last_pub_w)  > kPosEps or
-        std::abs(s.h  - inst.last_pub_h)  > kPosEps or
-        std::abs(s.countable_height - inst.last_pub_H) > kPosEps or
-        std::abs(static_cast<float>(std::remainder(s.yaw - inst.last_pub_yaw, 2.0 * M_PI))) > kYawEps or
-        // OF1 Task 8: a resting body's height_m = H − b̄ moves with its base even when H does not (same 3 mm dead-band). Floor-
-        // anchored and hanging bodies never read it (their base is the floor / H − e, already in H).
-        (inst.ai2_belief.params().span().rests_on() and
-         std::abs(inst.ai2_belief.params().span().base_m - inst.last_pub_base) > kPosEps);
+    // NI1 v3, rulings R15 + R17 — the ATOMIC SOLID WRITE (countable_solid_write.h): the RT translation + yaw, width/depth/height and
+    // the mesh are ONE solid, written together from the same published state: whenever a footprint point or an extent moved beyond the
+    // resolution of what is published: (1 − ρ)·3 mm while the NI projection is active (R18), else the 3 mm
+    // publish resolution — the gate that already froze the mesh once settled (the retina renders the MESH; rewriting it from the sub-cm
+    // oscillating fit each frame made the viewer bed jitter). The old separate 5 cm RT corner band is retired here (countable objects
+    // only): it let a neighbour read a stale centre with fresh extents. The write needs the room node (the RT edge's parent); without
+    // it NOTHING of the solid is written this cycle and last_solid is kept, so the whole solid goes out together once it appears.
+    const auto span = inst.ai2_belief.params().span();
+    const bool room_ok = room_id != 0 and rt_api_ and G_->get_node(room_id).has_value();
+    const bool geometry_changed = room_ok and rc::solid_changed(s, span.base_m, span.rests_on(), inst.last_solid, inst.pub_eps);
 
-    // Geometry attributes + mesh (gated to kill the viewer jitter once settled).
+    // Geometry attributes + mesh (+ the RT pose below, after the node update): all or nothing.
     if (geometry_changed)
     {
         G_->add_or_modify_attrib_local<width_m_att> (node, s.w);
@@ -183,11 +176,16 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
         G_->add_or_modify_attrib_local<height_m_att>(node, inst.ai2_belief.params().span().height(s.countable_height));
         G_->add_or_modify_attrib_local<model_generation_att>(node, ++inst.model_generation);
         write_countable_mesh(inst, node);   // mesh for the retina 3D viewer
-        inst.last_pub_cx = s.cx; inst.last_pub_cy = s.cy;
-        inst.last_pub_w  = s.w;  inst.last_pub_h  = s.h;
-        inst.last_pub_H  = s.countable_height; inst.last_pub_yaw = s.yaw;
-        inst.last_pub_base = inst.ai2_belief.params().span().base_m;
+        inst.last_solid = rc::written_solid_of(s, span.base_m, inst.pub_eps);
     }
+    // NI1 v3 R16: the DATA-ONLY solid, for the neighbours' recursions (countable_data_solid.h) — the belief's own state, not the
+    // projection; written on the same resolution as the published solid, in the same node update. Without NI it equals the published.
+    if (room_ok)
+        if (const auto& d = inst.model.state(); rc::solid_changed(d, span.base_m, span.rests_on(), inst.last_data_solid))
+        {
+            G_->add_or_modify_attrib_local<data_solid_att>(node, rc::pack_data_solid(d, span));
+            inst.last_data_solid = rc::written_solid_of(d, span.base_m);
+        }
     G_->add_or_modify_attrib_local<free_energy_att>(node, free_energy);
     // Inferred shape subtype (round/square), chosen by free-energy model evidence in CountableFitter::evaluate_shape.
     // The retina reads this to render the matching mesh (disc vs box).
@@ -316,10 +314,10 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
 
     G_->update_node(node);
 
-    write_rt_pose(room_id, inst);
-    // Upload the bed pose covariance after the pose write (so a rare >5 cm RT recreate doesn't
-    // clobber it). `force` on a geometry republish; otherwise the write self-gates on a meaningful
-    // uncertainty change, so a stationary-but-tightening bed stays current without edge churn.
+    if (geometry_changed) write_rt_pose(room_id, inst);   // R15: the same solid's pose, in the same cycle as its extents and mesh
+    // Upload the bed pose covariance after the pose write (so an RT recreate doesn't clobber it). `force` on a solid
+    // republish; otherwise the write self-gates on a meaningful uncertainty change, so a stationary-but-tightening bed
+    // stays current without edge churn.
     write_rt_covariance(room_id, inst, geometry_changed);
 }
 
@@ -423,37 +421,24 @@ std::vector<float> CountableSceneGraph::make_countable_mesh(const CountableState
 
 void CountableSceneGraph::write_countable_mesh(CountableInstance& inst, DSR::Node& node)
 {
-    const std::vector<float> verts = make_countable_mesh(inst.model.state(), inst.ai2_belief.params().span());
+    const std::vector<float> verts = make_countable_mesh(rc::published_state(inst), inst.ai2_belief.params().span());
     G_->add_or_modify_attrib_local<mesh_vertices_att>(node, verts);
 }
 
 // ─── RT pose ─────────────────────────────────────────────────────────────────────────────────────
 
-// Write the room→bed RT edge (origin = base on the floor, z=0; yaw only), dead-banded below ~5 cm.
+// Write the room→object RT edge (origin = the body's base; yaw only). NI1 v3 (R15): no dead-band of its own any more — step_write_model
+// calls it exactly when the solid is (re)written, so the pose and the extents/mesh always come from the same published state. (The 5 cm
+// corner band it had — rc::rtcov::rt_pose_moved — stays in the hood/table/cabinet agents.)
 void CountableSceneGraph::write_rt_pose(std::uint64_t room_id, CountableInstance& inst)
 {
     if (room_id == 0 or not rt_api_)
         return;
 
-    const auto& s = inst.model.state();
-
-    // Dead-band: suppress RT edge updates below ~5 cm to avoid pos churn from gradient oscillations.
-    // Dead-band: suppress RT edge updates below ~5 cm of motion AT THE FOOTPRINT CORNER — one statement
-    // covering translation AND rotation, so an object that turns in place republishes its yaw. The centre-only
-    // form was blind to pure rotation: hood_concept sat 9° off its wall while its centre drifted 5 mm, and no
-    // consumer ever saw the corrected heading. See rc::rtcov::rt_pose_moved.
-    const float dx = s.cx - inst.last_written_cx;
-    const float dy = s.cy - inst.last_written_cy;
-    // OF1 Task 8 (Task 6 concern 2): a RESTING body's origin z is its base b̄, which moves with no xy motion (a cup lifted from the
-    // floor onto a table, or b̄ refined). Its z displacement joins the same corner-motion dead-band as a vertical translation;
-    // floor-anchored and hanging bodies keep the xy/yaw form exactly (their dz is not read).
+    const auto& s = rc::published_state(inst);   // NI1 v2: the projected pose (R12), else the data-only one
+    // a RESTING body's origin z is its base b̄ (OF1), a hanging one's its underside, else the floor
     const auto span = inst.ai2_belief.params().span();
     const float z = span.z0(s.countable_height);
-    const bool z_moved = span.rests_on() and
-                         rc::rtcov::rt_pose_moved(0.0f, z - inst.last_written_z, 0.0f, 0.5f * std::hypot(s.w, s.h));
-    if (not z_moved and not rc::rtcov::rt_pose_moved(dx, dy, s.yaw - inst.last_written_yaw,
-                                                     0.5f * std::hypot(s.w, s.h)))
-        return;
 
     auto room_opt = G_->get_node(room_id);
     if (not room_opt.has_value())
@@ -469,10 +454,6 @@ void CountableSceneGraph::write_rt_pose(std::uint64_t room_id, CountableInstance
     rt_api_->insert_or_assign_edge_RT(room_opt.value(), inst.node_id,
                                       {s.cx, s.cy, z},
                                       {0.0f, 0.0f, s.yaw});
-    inst.last_written_z = z;
-    inst.last_written_cx = s.cx;
-    inst.last_written_cy = s.cy;
-    inst.last_written_yaw = s.yaw;
 }
 
 // ─── Epistemic proposal ──────────────────────────────────────────────────────────────────────────

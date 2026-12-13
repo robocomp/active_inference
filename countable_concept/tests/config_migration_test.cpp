@@ -140,6 +140,7 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
                                       "Model.MaskPixelErrorRate",          // eps_px itself (spec 7c.8 a0), measured per class
                                       "Model.FloorSigmaM",                 // the floor's known-surface sigma (spec 7c.8 rev 3.3.8)
                                       "Model.LidarMeasuresOnGated",        // lidar-measures (spec 2026-11-15 §7c), no old key
+                                      "Model.NonInterpenetration",         // NI1 (spec 2026-12-11), no old key
                                       "Tracker.SelectBandTopM",            // PR1c: the select-band top split from BirthHeightM
                                       "Tracker.BirthModel",                // PMB1: the birth A/B (base | pmb)
                                       "Agent.start_minimized"};            // UI1 054eefb7: windows start iconified, no old key

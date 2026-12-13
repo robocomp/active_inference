@@ -9,6 +9,7 @@
  * CountableProjection, CountableLidarRangeChannel, and the header-only support bank; SpecificWorker owns orchestration.
  */
 
+#include "countable_data_solid.h"   // NI1 v3 R16: the neighbours' data-only solids for the recursion
 #include "countable_fitter.h"
 #include "countable_birth_seed.h"
 #include "countable_room_walls.h"   // WF1: a polygon edge as a wall (orientation normal)
@@ -26,6 +27,7 @@
 #include "countable_viewpoint.h"         // ρ from odometry (lidar-measures §7c.2)
 #include "countable_config_error.h"     // rc::CountableConfigError (beam config refusal)
 #include "countable_neighbour_size.h"
+#include "countable_interpenetration.h"   // NI1: load_neighbour_solid
 #include "countable_size_std.h"   // rc::neighbour_footprint_std (S1)
 #include "../../common/support_parent/support_parent.h"   // rc::support::published_size_var
 #include "countable_belief_params.h"   // rc::countable_belief_params — the ONE builder of the belief parameters (UB1)
@@ -471,6 +473,7 @@ void CountableFitter::refresh_neighbours()
             b.yaw = r[3 * newest + 2];
             b.w = w.value(); b.h = d.value(); b.H = H.value();
             b.cls = rc::node_class(n.name());
+            b.id  = n.id();   // NI1: its support test (rc::interp::ni_pair)
             // Size std (S1): the neighbour's PUBLISHED size_std_m on its footprint axes (width_m, depth_m). A legacy agent that
             // does not publish it keeps the interim: the class's manifest layer spread Δ/√12 (countable_neighbour_size.h), logged
             // once per class; 0 when the class declares none either.
@@ -494,7 +497,22 @@ void CountableFitter::refresh_neighbours()
             b.std << std::sqrt(vx), std::sqrt(vy),
                    rc::neighbour_height_std(vz, rc::support::published_size_var(*G_, n)), sz[0], sz[1], std::sqrt(vyaw);
             if (not rc::ai::beam::usable(b)) { skip(n.name(), "degenerate box or std"); continue; }
-            neighbours_.emplace_back(n.id(), b);
+            {   // NI1: the class's solid table, loaded once per class
+                auto it = neighbour_solid_.find(b.cls);
+                if (it == neighbour_solid_.end())
+                {
+                    auto sol = rc::interp::load_neighbour_solid(rc::countable_manifest_path(b.cls));
+                    std::print("[{}] [neighbours] class '{}': {}\n", cfg_.concept_class, b.cls,
+                               sol.known ? std::format("solid table loaded ({} rows{})", sol.parts.size(), sol.panel_h_m > 0.0f ? ", back panel" : "")
+                                         : "no loadable manifest: no object-object term against it");
+                    it = neighbour_solid_.emplace(b.cls, std::move(sol)).first;
+                }
+                b.solid = it->second;
+            }
+            // R16: the recursion reads the neighbour's DATA-ONLY solid when it publishes one (countable_data_solid.h)
+            std::optional<rc::DataSolid> ds;
+            if (const auto a = G_->get_attrib_by_name<data_solid_att>(n); a.has_value()) ds = rc::parse_data_solid(a.value());
+            neighbours_.push_back({n.id(), b, rc::recursion_view(b, ds)});
         }
 }
 
@@ -544,9 +562,72 @@ std::vector<rc::ai::beam::ForeignBox> CountableFitter::neighbours_of(std::uint64
 {
     std::vector<rc::ai::beam::ForeignBox> out;
     out.reserve(neighbours_.size());
-    for (const auto& [id, b] : neighbours_)
-        if (id != self_id) out.push_back(b);
+    for (const auto& nb : neighbours_)
+        if (nb.id != self_id) out.push_back(nb.data);
     return out;
+}
+
+std::vector<rc::ai::beam::ForeignBox> CountableFitter::published_neighbours_of(std::uint64_t self_id) const
+{
+    std::vector<rc::ai::beam::ForeignBox> out;
+    out.reserve(neighbours_.size());
+    for (const auto& nb : neighbours_)
+        if (nb.id != self_id) out.push_back(nb.published);
+    return out;
+}
+
+// NI1 v2 (ruling R12): see the header. Every cycle, not only on an update: the neighbours' published poses move with THEIR updates, and
+// each of these solves is one block of the joint projection (countable_interpenetration.h), so a parked object keeps answering them.
+void CountableFitter::project_published(CountableInstance& inst)
+{
+    inst.pub_projected = false;
+    inst.pub_eps = rc::kSolidPosEps;
+    if (not cfg_.non_interpenetration or not cfg_.lidar_measures_on_gated or not inst.ai2_initialized) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto nbs = published_neighbours_of(inst.node_id);   // R13: the projection reads the neighbours' PUBLISHED solids
+    std::vector<std::uint64_t> sup;
+    // the neighbours it may rest on: contact, not a collision (rc::interp::ni_pair). Empty for a floor-anchored or hanging class.
+    // ROOM-WIDE: every support candidate in the room, not only the ones under this instance, so the exemption is CONSERVATIVE — a
+    // supporting-class neighbour elsewhere in the room is never pushed against (a missed push, never a false one).
+    for (const auto& k : support_cands_)
+        if (k.kind == rc::countable::support::Kind::node) sup.push_back(k.id);
+    const rc::interp::Projection pr = inst.ai2_belief.project_published(nbs, sup, &inst.pub_memo);
+    if (not pr.ok and should_log(inst))
+        std::print("[{}] [NI] {}: covariance not positive definite — published unprojected this cycle\n", cfg_.concept_class, inst.node_name);
+    CountableState ps = inst.model.state();
+    ps.cx = float(pr.theta(0)); ps.cy = float(pr.theta(1)); ps.countable_height = float(pr.theta(2));
+    ps.w = float(pr.theta(3)); ps.h = float(pr.theta(4)); ps.yaw = float(pr.theta(5));   // the yaw: the data-only one, bit for bit (R14)
+    ps.leg_length = std::max(0.05f, ps.countable_height - CountableModel::TOP_THICKNESS);   // derived as the write-back derives it
+    inst.pub_state = ps;
+    inst.pub_projected = true;
+    // R18: an active projection's solid is written at (1 − ρ)·3 mm, ρ = √s_o its contraction bound (countable_solid_write.h);
+    // project() returns θ̂ bit for bit when no pair penetrates, so "active" is also θ_pub ≠ θ̂
+    if (pr.pen_pairs > 0) inst.pub_eps = float(1.0 - pr.rho_bound) * rc::kSolidPosEps;
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    ++ni_cost_.calls;
+    ni_cost_.sum_ms += ms;
+    ni_cost_.max_ms = std::max(ni_cost_.max_ms, ms);
+    ni_cost_.pen_pairs += pr.pen_pairs;
+    ni_cost_.memo_hits += pr.memo_hit ? 1 : 0;
+    if (pr.pen_pairs > 0)
+    {
+        ++ni_cost_.projected;
+        if (should_log(inst))
+            std::print("[{}] [NI] {}: {} pairs penetrate (p̂ {:.4f} m) → published p {:.4f} m, moved ({:+.4f}, {:+.4f}, H {:+.4f}, w {:+.4f}, "
+                       "h {:+.4f}), E {:.3f}, {} LM runs in {} rounds, {} neighbours in reach{}\n", cfg_.concept_class, inst.node_name,
+                       pr.pen_pairs, pr.p_hat, pr.p_pub, ps.cx - inst.model.state().cx, ps.cy - inst.model.state().cy,
+                       ps.countable_height - inst.model.state().countable_height, ps.w - inst.model.state().w,
+                       ps.h - inst.model.state().h, pr.E, pr.starts, pr.rounds, pr.reach_nbs, pr.memo_hit ? " (memo)" : "");
+    }
+    if (const auto now = std::chrono::steady_clock::now(); now - ni_cost_.since >= std::chrono::seconds(10))
+    {
+        std::print("[{}] [NI cost] {} projections in {:.1f} s: {:.3f} ms mean, {:.3f} ms max per call; {} with penetration, {} penetrating "
+                   "pairs, {} memo hits\n", cfg_.concept_class, ni_cost_.calls, std::chrono::duration<double>(now - ni_cost_.since).count(),
+                   ni_cost_.calls > 0 ? ni_cost_.sum_ms / ni_cost_.calls : 0.0, ni_cost_.max_ms, ni_cost_.projected, ni_cost_.pen_pairs,
+                   ni_cost_.memo_hits);
+        ni_cost_ = NiCost{};
+        ni_cost_.since = now;
+    }
 }
 
 // The robot's pose in the room at a capture stamp (spec 7c.7 b, R4-C3), from the robot→room RT edge's history ring: the slot
@@ -1010,6 +1091,17 @@ bool CountableFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_
             }
         }
     }
+
+    // M4 (final review v3.1): the RT carries the NI PROJECTION; an instance re-created over its own node (a restart, a
+    // re-ensure) seeds its data-only belief from the data_solid it published, in the same room frame (the RT's parent, read above)
+    if (room_node_id_ != 0 and G_->get_edge(room_node_id_, node.id(), "RT").has_value())
+        if (const auto a = G_->get_attrib_by_name<data_solid_att>(node); a.has_value())
+            if (const auto ds = rc::parse_data_solid(a.value()); ds.has_value())
+            {
+                rc::seed_from_data_solid(init_state, rests_base.first, cfg_.birth_span().rests_on(), ds);
+                std::print("[{}] seeded from its own data_solid (not the projected RT): cx={:.3f} cy={:.3f}\n", node.name(), init_state.cx,
+                           init_state.cy);
+            }
 
     // Tracker birth seed: authoritative for a freshly-born instance. The room→bed RT edge written at
     // birth is not reliably queryable this same cycle (it reads as 0,0), and the warm-start would then

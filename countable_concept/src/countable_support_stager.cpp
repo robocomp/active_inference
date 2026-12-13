@@ -1,5 +1,6 @@
 // OF1 Task 8: the graph walk behind collect_support_candidates (countable_support_stager.h). Main thread only (ts = 0 transforms).
 #include "countable_support_stager.h"
+#include "countable_data_solid.h"   // NI1 v3 R16
 
 #include <algorithm>
 #include <cmath>
@@ -80,6 +81,17 @@ std::vector<Candidate> collect_support_candidates(DSR::DSRGraph& G, DSR::InnerEi
             k.yaw = float(std::atan2(M(1, 0), M(0, 0)));
             k.round = G.get_attrib_by_name<obj_shape_att>(n).value_or(std::string{}) == "round";
             k.half_extent = Eigen::Vector2f(0.5f * w.value(), 0.5f * d.value());   // round: x is the radius (width_m = the diameter)
+            // NI1 v3 R16: the support base is part of this agent's RECURSION — a supporter that publishes its data-only solid is
+            // read there (centre, yaw, footprint, top = z + height_m), not at its NI-projected RT + extents. The top's variance
+            // stays top_belief's (the published covariance is the data-only belief's own: the projection never changes it).
+            if (const auto a = G.get_attrib_by_name<data_solid_att>(n); a.has_value())
+                if (const auto ds = rc::parse_data_solid(a.value()); ds.has_value())
+                {
+                    k.centre = Eigen::Vector2f(ds->x, ds->y);
+                    k.yaw = ds->yaw;
+                    k.half_extent = Eigen::Vector2f(0.5f * ds->w, 0.5f * ds->d);
+                    k.top_mean = ds->z + ds->height;
+                }
             k.prior = 0.0f;
             k.xy_cov = rt_xy_cov(G, room_id, n.id());
             found.emplace_back(k, *cls);

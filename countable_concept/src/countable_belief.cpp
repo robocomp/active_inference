@@ -12,6 +12,7 @@
 
 #include "countable_belief.h"
 #include "countable_containment.h"
+#include "countable_interpenetration.h"   // NI1 v2: the published pose as an estimate projection (project_published)
 #include "countable_room_walls.h"   // WF1: polygon edges as walls
 #include "../../common/ai_belief/wall_attachment.h"   // WF1: the wall-attachment factor
 
@@ -2151,6 +2152,39 @@ int CountableBelief::front_mode() const
 {
     const auto p = front_posterior();
     return static_cast<int>(std::distance(p.begin(), std::max_element(p.begin(), p.end())));
+}
+
+// NI1 v2 (ruling R12; spec 2026-12-11 object non-interpenetration, "The model"): the published pose. For every neighbour that is a pair
+// (rc::interp::ni_pair: another class, not one of this instance's supports, its solid known) its solid at its PUBLISHED pose (top =
+// z0 + H, a hanging one translating with it), held fixed; this object's own solid over the vertical span's body band (a hanging class's
+// underside follows H at every evaluated H). θ̂ and P the DATA-ONLY mean and within-mode covariance Σ (not the front-mode marginal: the
+// published yaw std stays covariance_reported()'s, unchanged), σ_s = Model.ModelSigmaM.
+rc::interp::Projection CountableBelief::project_published(std::span<const rc::ai::beam::ForeignBox> neighbours,
+                                                          std::span<const std::uint64_t> support_ids,
+                                                          rc::interp::ProjectionMemo* memo) const
+{
+    using V6 = Eigen::Matrix<double, 6, 1>;
+    const CountableBeliefParams& P = params_;
+    V6 th;
+    th << double(state_.cx), double(state_.cy), double(state_.H), double(state_.w), double(state_.h), double(state_.yaw);
+    if (not P.non_interpenetration or neighbours.empty() or not (P.model_sigma_m > 0.0f))
+    {
+        rc::interp::Projection out;
+        out.theta = th;
+        return out;
+    }
+    std::vector<rc::interp::FixedNeighbour> fixed;
+    for (const auto& nb : neighbours)
+    {
+        if (not rc::interp::ni_pair(P.concept_class, nb, support_ids, nb.id)) continue;
+        V6 tn;
+        tn << double(nb.c.x()), double(nb.c.y()), double(nb.z0) + double(nb.H), double(nb.w), double(nb.h), double(nb.yaw);
+        fixed.push_back(rc::interp::fixed_neighbour(tn, rc::interp::table_of(nb), rc::interp::neighbour_base(nb)));
+    }
+    const auto& sp = P.span();
+    const rc::interp::ZBase own_z0 = sp.hangs() ? rc::interp::ZBase::hanging(double(sp.extent_m)) : rc::interp::ZBase(sp.z0(double(state_.H)));
+    if (memo) return rc::interp::project(th, Sigma_.cast<double>(), parts_table(), own_z0, fixed, double(P.model_sigma_m), *memo);
+    return rc::interp::project(th, Sigma_.cast<double>(), parts_table(), own_z0, fixed, double(P.model_sigma_m));
 }
 
 // REPORTED yaw variance: within-mode Σ(5,5) + Var_k[Δ_k] under the front posterior (Δ_k = wrapped k·π/2).

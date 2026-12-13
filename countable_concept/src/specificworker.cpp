@@ -28,6 +28,7 @@
  * COUNTABLE.md for the belief/fit core.
  */
 
+#include "countable_data_solid.h"   // NI1 v3 R16: claims from the neighbours' data-only solids
 #include "specificworker.h"
 #include "countable_gain_query.h"   // P1: external gain queries
 #include "countable_frame_fe.h"     // GF1: existence surprise, information gained (STABLE)
@@ -494,6 +495,7 @@ void SpecificWorker::compute()
     {
         const rc::StageTimer t(&timing_.foreign_claims);   // [timing] foreign-claims graph walk
         foreign_claims_ = rc::exclusion::foreign_claims(*G, inner_eigen_.get(), cfg_.concept_class);
+        // NI1 v3 R16: a neighbour that publishes its DATA-ONLY solid claims that (rc::exclusion::foreign_claims, final review I3)
     }
     if (existence_) existence_->set_foreign_claims(&foreign_claims_);
     if (fitter_) fitter_->set_foreign_claims(&foreign_claims_);   // the FIT judges the same geometry
@@ -862,6 +864,7 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     // while unmeasured) + the existence evidence (nats). The per-point mean energy stays on inst.dbg_energy (fit_nll_per_point).
     inst.fe_total_nats = static_cast<double>(free_energy) + inst.fe_exist_nats;
     free_energy = static_cast<float>(inst.fe_total_nats);
+    fitter_->project_published(inst);   // NI1 v2 (R12): the published state, from the data-only belief, every cycle
     publish_countable_cycle(inst, node, last_obs, free_energy);
 }
 

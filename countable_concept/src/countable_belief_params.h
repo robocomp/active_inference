@@ -98,6 +98,8 @@ inline CountableBeliefParams countable_belief_params(const CountableConfig& cfg,
     p.plaus_height_prior_gain = cfg.countable_filter_enabled ? cfg.plaus_height_prior_gain : 0.0f;
     p.persistent = cfg.lidar_measures_on_gated;   // persistent shared errors + class prior once (spec §7c.1–7c.2)
     if (p.persistent) p.beam = beam;       // the beam model of the persistent rays (spec 7c.8; built in the constructor)
+    p.non_interpenetration = cfg.non_interpenetration;   // NI1: the object-object term (Model.NonInterpenetration)
+    p.concept_class = cfg.concept_class;                  // NI1: which neighbours are this class (ni_pair)
     p.layer_spread_m = cfg.layer_spread_m;        // the class's layer spread Δ (manifest; the persistent path's shape latent)
     p.gn_trace = cfg.gn_trace;                    // diagnostic only (Model.GnTrace)
     return p;

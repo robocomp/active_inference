@@ -114,6 +114,7 @@ template <class V> void fields(V& v, CountableBeliefParams& x)
     v("common_mode_pos_std", x.common_mode_pos_std); v("common_mode_size_std", x.common_mode_size_std);
     v("common_mode_yaw_std", x.common_mode_yaw_std);
     v("persistent", x.persistent); v("layer_spread_m", x.layer_spread_m); v("beam", x.beam);
+    v("non_interpenetration", x.non_interpenetration); v("concept_class", x.concept_class);   // NI1; absent ⇒ false, "" (BASE)
     v("gn_iters", x.gn_iters); v("gn_iters_max", x.gn_iters_max); v("gn_tol_m", x.gn_tol_m); v("gn_tol_rad", x.gn_tol_rad);
     v("gn_tol_sigma", x.gn_tol_sigma); v("gn_reject_all_for_test", x.gn_reject_all_for_test); v("gn_trace", x.gn_trace);
     v("fd_eps", x.fd_eps); v("jac_slope_clamp", x.jac_slope_clamp);
@@ -147,8 +148,15 @@ template <class V> void fields(V& v, rc::ai::beam::BeamRays& x)
     v("rho_max", x.rho_max); v("sigma_s", x.sigma_s); v("p_f", x.p_f);
 }
 
+template <class V> void fields(V& v, rc::ai::beam::NeighbourSolid& x)
+{ v("parts", x.parts); v("solid_is_parts", x.solid_is_parts); v("panel_h_m", x.panel_h_m); v("panel_t_m", x.panel_t_m);
+  v("hangs", x.hangs); v("known", x.known); }   // hangs: NI1 final-review I2 (an older dump reads it as false: a fixed base)
 template <class V> void fields(V& v, rc::ai::beam::ForeignBox& x)
-{ v("c", x.c); v("H", x.H); v("w", x.w); v("h", x.h); v("yaw", x.yaw); v("std", x.std); v("z0", x.z0); v("cls", x.cls); }
+{
+    v("c", x.c); v("H", x.H); v("w", x.w); v("h", x.h); v("yaw", x.yaw); v("std", x.std); v("z0", x.z0); v("cls", x.cls);
+    v("solid", x.solid);   // NI1 (an older dump lacks it: missing ⇒ unknown, the object-object term inert)
+    v("id", x.id);         // NI1 (an older dump lacks it: missing ⇒ 0)
+}
 
 template <class V> void fields(V& v, rc::ai::view::Viewpoint& x) { v("phi", x.phi); v("z", x.z); }
 template <class V> void fields(V& v, rc::ai::view::ViewAnchor& x) { v("set", x.set); v("a", x.a); v("m_phi", x.m_phi); v("m_z", x.m_z); v("lo", x.lo); v("hi", x.hi); }
