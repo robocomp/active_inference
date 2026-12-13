@@ -41,6 +41,16 @@ bool inadmissible_near(std::span<const FrameDetection> dets, int sensor, const V
 
 float nan() { return std::numeric_limits<float>::quiet_NaN(); }
 
+// ★fix 2: ci = the mean, over the door's predicted (visible) pixel samples, of the prior mean of the panel-front mask covering each (0 where none)
+float image_confusion(const std::vector<cv::Point2f>& samples, const std::unordered_map<std::int64_t, float>& panel)
+{
+    if (samples.empty() or panel.empty()) return 0.0f;
+    double c = 0.0;
+    for (const auto& p : samples)
+        if (const auto it = panel.find(MaskCells::key(p.x, p.y)); it != panel.end()) c += it->second;
+    return static_cast<float>(c / static_cast<double>(samples.size()));
+}
+
 Vec2f xy_of(const Mat4d& T) { return {static_cast<float>(T(0, 3)), static_cast<float>(T(1, 3))}; }
 
 // The door's own scale (the view kernel's width): its half-diagonal (spec §3.5, a flagged kernel width).
@@ -96,7 +106,8 @@ CamResult observe_camera(PlaceBelief& b, const rc::DoorFitState& th, const Exist
         return r;
     }
     r.v = b.ledger.observe(xy_of(room_T_cam), door_xy, th.aperture.across_u(), R, po.spread_m, visit);
-    b.ledger.add_bernoulli(r.v, ch, r.q, m, r.hit, static_cast<float>(room_T_cam(2, 3)));
+    const float ci = fr.cfg.exist_object_confusion ? image_confusion(r.g.samples, fr.panel_cells(sensor == 0)) : 0.0f;
+    b.ledger.add_bernoulli(r.v, ch, r.q, m, r.hit, static_cast<float>(room_T_cam(2, 3)), ci);
     return r;
 }
 }  // namespace
@@ -558,5 +569,25 @@ rc::DoorFitState typical_door_at(const Vec2f& xy, float width, float height, con
     th.model.set_state(ms);
     th.ai2_initialized = true;   // a resolved hypothesis: θ is fully specified, so door_view may render it
     return th;
+}
+const std::unordered_map<std::int64_t, float>& ExistenceFrame::panel_cells(bool zed) const
+{
+    auto& cache = zed ? panel_zed_cache : panel_ricoh_cache;
+    if (cache) return *cache;
+    cache.emplace();
+    const auto& pkt = scene.pkt;
+    if (not pkt.valid) return *cache;
+    for (const auto& sl : pkt.slices)
+    {
+        if ((sl.source == 0) != zed or not is_panel_front(sl.label)) continue;
+        const float mean = confusion_prior(sl.label).mean();
+        const std::size_t b = std::min<std::size_t>(sl.pixel_begin, pkt.mask_pixels.size()), e = std::min<std::size_t>(sl.pixel_end, pkt.mask_pixels.size());
+        for (std::size_t i = b; i < e; ++i)
+        {
+            float& v = (*cache)[MaskCells::key(pkt.mask_pixels[i].x(), pkt.mask_pixels[i].y())];
+            v = std::max(v, mean);
+        }
+    }
+    return *cache;
 }
 }  // namespace rc::door::core

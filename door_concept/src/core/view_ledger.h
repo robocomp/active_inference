@@ -29,7 +29,7 @@
 //   "FD2 <nviews>" then per view: fd_n fd_sum fd_sum_k (add_frame_depth; "FD" without sum_k still parses, sum_k = sum). A string without
 //   it parses with every leaf-depth aggregate empty.
 //   Then the raw-detector block (2026-12-13, fix 1): "CV1 <nviews>" then per view, per camera channel: raw raw_q raw_f raw_hit_c cam_z
-//   (BernoulliAgg). Without it the effective sums are taken as stored.
+//   (BernoulliAgg); "CV2" (fix 2) appends raw_ci raw_ciq raw_cif, the image's own cause. Without it the effective sums are taken as stored.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -65,6 +65,9 @@ struct BernoulliAgg
     // (o, c) of this view's standpoint changes — so an object that appears AFTER the frames re-prices them. raw = false: a ledger written
     // before the raw block existed, whose sums are taken as they are.
     double raw_q = 0, raw_f = 0; float raw_hit_c = 0.f, cam_z = 0.f, o = 0.f, c = 0.f; bool raw = false;
+    // ★THE IMAGE'S OWN CAUSE (owner 12-13, fix 2): per frame, ci = the rate at which panel-front masks on the door's predicted pixels report
+    // a door (object_confusion.h image_confusion); kept as Σci, Σci·q, Σci·f so the effective sums stay exact (effective()).
+    double raw_ci = 0, raw_ciq = 0, raw_cif = 0;
 };
 struct GaussAgg
 {
@@ -144,9 +147,14 @@ inline constexpr double kCameraBlindProb = 1.0 / 7.0;    // π_b
 /// paint, frame, the way it is seen): s ~ LogNormal(0, σ_s). σ_s = ln 2: "a door's rate is known to within a factor of two". ⚑ GENERIC, not
 /// measured. D's detector evidence is integrated over s for the whole place, as K's is over u (ViewLedger::perceptual_sum / door_rate_sum).
 inline constexpr double kDoorRateScaleSigma = 0.40546510810816438;   // σ_s = ln 1.5
-[[nodiscard]] inline double view_bern_llr(double n, double q_bar, double f_bar, double k, double u = 1.0)
+/// The two log-marginals of one view's frame sequence (view_bern_llr's parts): d under D at rate multiplier u, n under N, whose persistent
+/// reporter is door-like at the SAME multiplier (★2026-12-13, fix 2: a reporter "that reports as a door would" shares the door's rate scale;
+/// pinned at the nominal rate it let D's scale out-explain N whenever hits ran above the nominal rate, e.g. under an image cause).
+/// Their difference at u is view_bern_llr before its blind-view atom. {0, 0} when the view says nothing.
+struct ViewLL { double d = 0.0, n = 0.0; };
+[[nodiscard]] inline ViewLL view_bern_ll(double n, double q_bar, double f_bar, double k, double u = 1.0)
 {
-    if (not (n > 0.0 and q_bar > 0.0)) return 0.0;
+    if (not (n > 0.0 and q_bar > 0.0)) return {};
     k = std::clamp(k, 0.0, n);
     // q̄ is P(report | door) with every other cause of a report in it, f̄ P(report | no door) (ledger aggregates: with modelled objects on the
     // sightlines both carry their confusion rate, ViewLedger::add_bernoulli). The door's OWN rate is the r with r ⊕ f̄ = q̄; D reports at
@@ -180,12 +188,12 @@ inline constexpr double kDoorRateScaleSigma = 0.40546510810816438;   // σ_s = l
     const double an = kViewRateConcentration * f, bn = kViewRateConcentration * (1.0 - f);
     // ★...and an empty place hosts a PERSISTENT reporter in a given view with ρ = f̄ / q̄ (owner 12-13, #4). detector_llr.h's false_alarm is
     // P(report | no door) per VIEW at full visibility, passing the door's own front end (f_eff = fa·q/hr): per view, a door-like thing that
-    // reports as a door would (at the nominal rate c·r ⊕ c·f̄, whatever s or u the hypotheses under test take) with odds fa/hr against the door.
+    // reports as a door would (at the door's rate at the multiplier under test, fix 2 2026-12-13) with odds fa/hr against the door.
     // N = (1 − ρ)·stray frames + ρ·reporter, so a view whose every frame reports is worth at most −ln ρ = ln(hr/fa), the legacy hit constant,
     // now derived; more frames cannot buy more (the +9.5 per view that outvoted the support channel, test_door_core_existence 593). With a
     // modelled object hiding the whole place f̄ = q̄: ρ = 1, N is D at r = 0 and the view is worth exactly 0.
     const double rho = std::clamp(fb / q_bar, 0.0, 1.0);   // clamp: a probability (f̄ <= q̄ by construction)
-    const double m1 = std::clamp(mu + f - mu * f, 1e-12, 1.0 - 1e-9);
+    const double m1 = m;   // the reporter at the door's rate, at this multiplier
     const double ln_rep = ln_seq(kViewRateConcentration * m1, kViewRateConcentration * (1.0 - m1));
     double ln_n = ln_rep;
     if (rho < 1.0)
@@ -194,9 +202,14 @@ inline constexpr double kDoorRateScaleSigma = 0.40546510810816438;   // σ_s = l
         const double mm = std::max(x, y);
         ln_n = mm + std::log(std::exp(x - mm) + std::exp(y - mm));
     }
+    return {ln_d, ln_n};
+}
+[[nodiscard]] inline double view_bern_llr(double n, double q_bar, double f_bar, double k, double u = 1.0)
+{
+    const ViewLL v = view_bern_ll(n, q_bar, f_bar, k, u);
     // the blind view (kViewBlindProb): with π0 the view's frames are N's, ratio 1 — ln[π0 + (1 − π0) e^ℓ], in the log domain
     // (written so that ℓ = 0, D and N alike, returns exactly 0, and neither branch overflows)
-    const double l = ln_d - ln_n;
+    const double l = v.d - v.n;
     return l >= 0.0 ? l + std::log1p(kViewBlindProb * std::expm1(-l)) : std::log1p((1.0 - kViewBlindProb) * std::expm1(l));
 }
 struct View
@@ -242,7 +255,7 @@ public:
     /// arithmetic exactly (that branch is untouched). The aggregates and the string format are unchanged.
     /// One frame of a camera channel. q = the door's own P(report) from this frame (no modelled object in it), cam_z = the camera's height
     /// (room frame) for the view's cover (apply_cover). The effective sums carry the view's current cover.
-    void add_bernoulli(std::size_t v, Channel c, float q, const DetectorModel& m, float hit_w, float cam_z = 0.f)
+    void add_bernoulli(std::size_t v, Channel c, float q, const DetectorModel& m, float hit_w, float cam_z = 0.f, float ci = 0.f)
     {
         if (v >= views_.size()) return;
         if (c == Channel::Ricoh and not (hit_w > 0.f) and not ricoh_counts_misses) return;   // ★RICOH IS HITS ONLY (Pablo 2026-11-08): a frame without a detection is no trial
@@ -250,7 +263,9 @@ public:
         auto& a = views_[v].bern[c == Channel::Ricoh ? 1 : 0];
         if (not a.raw and a.n > 0) { a.raw_q = a.sum_q; a.raw_f = a.sum_f; a.raw_hit_c = a.hit_c; }   // a pre-raw ledger: its sums become the raw base
         a.raw = true;
-        a.n += 1; a.sum_hit_w += hit_w; a.raw_q += q; a.raw_f += false_alarm_eff(m, q);
+        const float fe = false_alarm_eff(m, q), cim = std::isfinite(ci) ? std::clamp(ci, 0.f, 1.f) : 0.f;   // clamp: a probability
+        a.n += 1; a.sum_hit_w += hit_w; a.raw_q += q; a.raw_f += fe;
+        a.raw_ci += cim; a.raw_ciq += double(cim) * q; a.raw_cif += double(cim) * fe;
         if (q > 0.f) a.raw_hit_c = hit_llr(q, m, 1.f);
         if (std::isfinite(cam_z)) a.cam_z = cam_z;
         effective(a);
@@ -470,10 +485,15 @@ public:
         // camera term at ln π_b = −1.95, so a phantom held up by other channels is not removed by the cameras; test_door_view_rate (k).) Without it a ricoh-seen door that the ZED never
         // reported was out-explained by K at u → 0 (Sk − Sc = +11, test_door_open_leaf 2); with it the ZED's silence costs at most
         // −ln π_b per camera per place.
-        const auto ell = [&](double y)
+        // per node: lD = Σ_cameras ln[π_b e^{ΣN} + (1 − π_b) e^{ΣD'}] (ΣD' = Σ_views ln[π0 e^{n_v} + (1 − π0) e^{d_v}], the blind-view atom) and
+        // lN = Σ_cameras ΣN, the marginals of the counting channels at multiplier v (view_bern_ll). The PLACE terms are then ratios of
+        // integrals over v: door = ln ∫p_D e^{lD} − ln ∫p_D e^{lN} (N's door-like reporter takes the door's scale prior), lookalike likewise
+        // with p_K in the numerator. ℓ (the node's value used to place the fine grid) is lD − lN.
+        const auto lse2 = [](double a, double b) { const double m = std::max(a, b); return m + std::log(std::exp(a - m) + std::exp(b - m)); };
+        const auto both = [&](double y)
         {
             const double v = std::exp(y);
-            std::array<double, 2> per{0.0, 0.0};
+            std::array<double, 2> sd{0.0, 0.0}, sn{0.0, 0.0};
             std::array<bool, 2> has{false, false};
             for (const auto& vw : views_)
                 for (std::size_t c = 0; c < vw.bern.size(); ++c)
@@ -481,48 +501,53 @@ public:
                     const auto& a = vw.bern[c];
                     if (a.n <= 0 or not (c == 0 or ricoh_counts_misses)) continue;
                     const double sh = beta_hit_fraction ? a.n / (a.n + 1.0) : 1.0;
-                    per[c] += sh * view_bern_llr(a.n, a.sum_q / a.n, a.sum_f / a.n, a.sum_hit_w, v);
+                    const ViewLL ll = view_bern_ll(a.n, a.sum_q / a.n, a.sum_f / a.n, a.sum_hit_w, v);
+                    sd[c] += sh * lse2(std::log(kViewBlindProb) + ll.n, std::log1p(-kViewBlindProb) + ll.d);
+                    sn[c] += sh * ll.n;
                     has[c] = true;
                     r.any = true;
                 }
-            double acc = 0.0;
-            for (std::size_t c = 0; c < per.size(); ++c)
+            std::pair<double, double> out{0.0, 0.0};
+            for (std::size_t c = 0; c < sd.size(); ++c)
                 if (has[c])
                 {
-                    const double l = per[c];
-                    acc += l >= 0.0 ? l + std::log1p(kCameraBlindProb * std::expm1(-l)) : std::log1p((1.0 - kCameraBlindProb) * std::expm1(l));
+                    out.first += lse2(std::log(kCameraBlindProb) + sn[c], std::log1p(-kCameraBlindProb) + sd[c]);
+                    out.second += sn[c];
                 }
-            return acc;
+            return out;
         };
         const auto lw_d = [&](double y) { return -0.5 * (y / sg) * (y / sg); };
         const auto lw_k = [&](double y) { return y + 0.5 * sg * sg + std::log(0.5 * std::erfc((y + sg * sg) / (sg * std::numbers::sqrt2))); };
         // nodes (y, width, ℓ): the coarse midpoint grid, and around the likelihood's peak cell a 64× finer one (many views make the
         // posterior on y narrower than a coarse cell, and the midpoint rule then misses its mass by nats)
-        struct Node { double y, w, l; };
+        struct Node { double y, w, l, d, n; };
         std::vector<Node> nodes;
         nodes.reserve(kNodes + 2 * kHalf * kRefine);
         int peak = 0;
         for (int i = 0; i < kNodes; ++i)
         {
             const double y = y0 + dy * (i + 0.5);
-            nodes.push_back({y, dy, ell(y)});
+            const auto [d, n] = both(y);
+            nodes.push_back({y, dy, d - n, d, n});
             if (nodes.back().l > nodes[peak].l) peak = i;
         }
         if (not r.any) { rate_cache_ = r; rate_cache_version_ = version_; rate_cache_flags_ = flags; rate_cache_valid_ = true; return r; }
         const int lo = std::max(0, peak - kHalf), hi = std::min(kNodes - 1, peak + kHalf);
         for (int i = lo; i <= hi; ++i) nodes[i].w = 0.0;   // replaced by the fine cells
         const double fy0 = y0 + dy * lo, fdy = dy / kRefine;
-        for (int k = 0; k < (hi - lo + 1) * kRefine; ++k) { const double y = fy0 + fdy * (k + 0.5); nodes.push_back({y, fdy, ell(y)}); }
-        const auto lse = [&](auto&& wf, bool with_l)
+        for (int k = 0; k < (hi - lo + 1) * kRefine; ++k) { const double y = fy0 + fdy * (k + 0.5); const auto [d, n] = both(y); nodes.push_back({y, fdy, d - n, d, n}); }
+        const auto lse = [&](auto&& wf, int which)   // which: 0 the prior alone, 1 with lD, 2 with lN
         {
+            const auto val = [&](const Node& nd) { return wf(nd.y) + (which == 1 ? nd.d : which == 2 ? nd.n : 0.0); };
             double mx = -std::numeric_limits<double>::infinity();
-            for (const auto& n : nodes) if (n.w > 0.0) mx = std::max(mx, wf(n.y) + (with_l ? n.l : 0.0));
+            for (const auto& nd : nodes) if (nd.w > 0.0) mx = std::max(mx, val(nd));
             double acc = 0.0;
-            for (const auto& n : nodes) if (n.w > 0.0) acc += n.w * std::exp(wf(n.y) + (with_l ? n.l : 0.0) - mx);
+            for (const auto& nd : nodes) if (nd.w > 0.0) acc += nd.w * std::exp(val(nd) - mx);
             return mx + std::log(acc);
         };
-        r.door = lse(lw_d, true) - lse(lw_d, false);
-        r.lookalike = lse(lw_k, true) - lse(lw_k, false);
+        const double zn = lse(lw_d, 2) - lse(lw_d, 0);
+        r.door = lse(lw_d, 1) - lse(lw_d, 0) - zn;
+        r.lookalike = lse(lw_k, 1) - lse(lw_k, 0) - zn;
         rate_cache_ = r; rate_cache_version_ = version_; rate_cache_flags_ = flags; rate_cache_valid_ = true;
         return r;
     }
@@ -582,9 +607,10 @@ public:
         // modelled object, so a reader re-prices them against ITS claims. A string without it: effective sums as stored (raw = 0).
         if (std::ranges::any_of(views_, [](const View& v) { return v.bern[0].raw or v.bern[1].raw; }))
         {
-            s += std::format(" CV1 {}", views_.size());
+            s += std::format(" CV2 {}", views_.size());
             for (const auto& v : views_)
-                for (const auto& a : v.bern) s += std::format(" {} {} {} {} {}", a.raw ? 1 : 0, a.raw_q, a.raw_f, a.raw_hit_c, a.cam_z);
+                for (const auto& a : v.bern)
+                    s += std::format(" {} {} {} {} {} {} {} {}", a.raw ? 1 : 0, a.raw_q, a.raw_f, a.raw_hit_c, a.cam_z, a.raw_ci, a.raw_ciq, a.raw_cif);
         }
         return s;
     }
@@ -666,7 +692,7 @@ public:
             }
             t = tok();
         }
-        if (t == "CV1")
+        if (t == "CV1" or t == "CV2")
         {
             std::size_t m = 0;
             if (not num(m) or m != L.views_.size()) return std::nullopt;
@@ -676,6 +702,8 @@ public:
                     int r = 0;
                     if (not num(r) or not num(a.raw_q) or not num(a.raw_f) or not num(a.raw_hit_c) or not num(a.cam_z)) return std::nullopt;
                     if (not std::isfinite(a.raw_q) or not std::isfinite(a.raw_f) or not std::isfinite(a.raw_hit_c) or not std::isfinite(a.cam_z)) return std::nullopt;
+                    if (t == "CV2" and (not num(a.raw_ci) or not num(a.raw_ciq) or not num(a.raw_cif) or not std::isfinite(a.raw_ci)
+                                        or not std::isfinite(a.raw_ciq) or not std::isfinite(a.raw_cif))) return std::nullopt;
                     a.raw = r != 0;
                     effective(a);   // o = c = 0 until the reader's claims re-price it (apply_cover)
                 }
@@ -691,10 +719,13 @@ private:
     static void effective(BernoulliAgg& a)
     {
         if (not a.raw) return;
-        const double vis = 1.0 - double(a.o), c = double(a.c);
-        a.sum_q = a.n * c + (1.0 - c) * vis * a.raw_q;
-        a.sum_f = a.n * c + (1.0 - c) * vis * a.raw_f;
-        a.hit_c = (c > 0.0 and a.sum_q > 0.0 and a.sum_f > 0.0) ? float(std::log(a.sum_q / a.sum_f)) : a.raw_hit_c;
+        // per frame: c_f = g + a·ci_f (ONE cause per sample: the image's masks explain only what no modelled object hides, a = 1 − o),
+        // q_f' = c_f ⊕ a·q_f = g + a ci_f + a(1 − g) q_f − a² ci_f q_f, and the same for f — summed exactly from the raw sums
+        const double vis = 1.0 - double(a.o), g = double(a.c);
+        a.sum_q = a.n * g + vis * a.raw_ci + vis * (1.0 - g) * a.raw_q - vis * vis * a.raw_ciq;
+        a.sum_f = a.n * g + vis * a.raw_ci + vis * (1.0 - g) * a.raw_f - vis * vis * a.raw_cif;
+        const bool caused = g > 0.0 or (vis > 0.0 and a.raw_ci > 0.0);
+        a.hit_c = (caused and a.sum_q > 0.0 and a.sum_f > 0.0) ? float(std::log(a.sum_q / a.sum_f)) : a.raw_hit_c;
     }
     /// The existing view a frame at this standpoint belongs to (the kernel in the header), and the frame's door-relative key.
     [[nodiscard]] std::tuple<std::size_t, float, float> locate(const Vec2f& cam_xy, const Vec2f& door_xy, const Vec2f& door_normal, float R, float spread_m, int visit) const

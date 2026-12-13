@@ -53,11 +53,23 @@ struct Run { float zed = 0.f, L = 0.f; std::vector<std::string> ledgers; std::ve
 
 // `frames` ZED frames from each standpoint (one visit per standpoint: separate views), a door mask at the place in every frame.
 static Run run(bool on, const rc::DoorFitState& th, std::span<const rc::exclusion::Claim> objects, std::span<const Vec2f> standpoints,
-               int frames, bool hits = true, int objects_from_view = 0)
+               int frames, bool hits = true, int objects_from_view = 0, std::string panel_label = "", int panel_c0 = 0, int panel_c1 = 0)
 {
     rc::DoorConfig cfg;
     cfg.exist_object_confusion = on;
     MaskPacket pkt; pkt.valid = true;
+    if (not panel_label.empty())
+    {   // a retina mask of this label over the image columns [panel_c0, panel_c1), every row (the ZED's: source 0)
+        MaskSlice sl; sl.label = panel_label; sl.source = 0; sl.pixel_begin = 0;
+        for (int c = panel_c0; c < panel_c1; c += 2) for (int r = 0; r < kH; r += 2) pkt.mask_pixels.emplace_back(float(c), float(r));
+        sl.pixel_end = pkt.mask_pixels.size();
+        pkt.slices.push_back(sl);
+        // ...and the door mask the detector puts on the same front (the whole image: a front labelled both door and <class> hides nothing)
+        MaskSlice dm; dm.label = "door"; dm.source = 0; dm.pixel_begin = pkt.mask_pixels.size();
+        for (int c = 0; c < kW; c += 2) for (int r = 0; r < kH; r += 2) pkt.mask_pixels.emplace_back(float(c), float(r));
+        dm.pixel_end = pkt.mask_pixels.size();
+        pkt.slices.push_back(dm);
+    }
     std::vector<std::pair<std::uint64_t, rc::DoorFitState*>> doors;
     const DetectorTable det = default_detectors();
     const CameraIntrinsics cam = zed_cam();
@@ -199,7 +211,7 @@ int main()
         // a REMEMBERED ledger (serialised before the fridge existed, the CV1 raw block) re-prices the same way once a reader has the claim
         const auto parsed = ViewLedger::parse(never.ledgers.back(), false, false);
         const auto parsed_always = ViewLedger::parse(always.ledgers.back(), false, false);
-        CHECK(parsed.has_value() and parsed_always.has_value() and never.ledgers.back().find(" CV1 ") != std::string::npos);
+        CHECK(parsed.has_value() and parsed_always.has_value() and never.ledgers.back().find(" CV2 ") != std::string::npos);
         if (parsed and parsed_always)
         {
             ViewLedger L = *parsed;
@@ -214,6 +226,34 @@ int main()
             std::print("    remembered without the fridge, re-priced on restore: Sc {:+.4f}; remembered with it {:+.4f}\n", L.perceptual_sum(), A.perceptual_sum());
             CHECK(std::abs(L.perceptual_sum() - A.perceptual_sum()) < 1e-3f);
         }
+    }
+    // ── (g) CONFUSION FROM THE IMAGE (owner 12-13, fix 2): a retina mask of a panel-front class over the door's predicted pixels is a
+    //    confusing cause with the class's generic prior, node or no node. ──
+    {
+        const rc::DoorFitState th = typical_door_at({1.0f, kWallY}, 0.85f, dc.door_prior_h_m, kRoom);
+        const std::vector<Vec2f> face{stand(3.0f, 0.0f, 1.0f), stand(2.5f, 0.0f, 1.0f), stand(3.5f, 0.0f, 1.0f)};
+        const Run plain = run(not off, th, {}, views, 30);
+        //  a wardrobe-like front no agent models: retina labels it "cabinet" over the whole image
+        const Run cab = run(not off, th, {}, views, 30, true, 0, "cabinet", 0, kW);
+        //  a non-panel class over the same pixels is not a cause (chair: not on the list)
+        const Run chair = run(not off, th, {}, views, 30, true, 0, "chair", 0, kW);
+        //  a fridge mask BESIDE the door: the left 200 columns, which the door's pixels never reach from these standpoints
+        const Run beside = run(not off, th, {}, views, 30, true, 0, "refrigerator", 0, 200);
+        std::print("(g) image cause: plain L {:+.3f}; under a cabinet mask {:+.3f}; under a chair mask {:+.3f}; fridge mask beside {:+.3f}\n",
+                   plain.L, cab.L, chair.L, beside.L);
+        CHECK(cab.L < plain.L - 1.0f);                         // the panel front explains the masks
+        CHECK(std::abs(chair.L - plain.L) < 1e-5f);            // not a panel-front class: no cause
+        CHECK(std::abs(beside.L - plain.L) < 1e-5f);           // not on the door's pixels: no cause
+        //  the fridge seen in the image BEFORE its node exists, and after: ONE cause per sample. Face-on views, where the node hides the
+        //  whole aperture (o = 1): mask + node is exactly the node alone (the image explains only what no modelled object hides)
+        const std::vector<rc::exclusion::Claim> fridge{box("refrigerator_26", 1.0f, 5.0f - 0.30f, 0.68f, 0.60f, 1.90f)};
+        const rc::DoorFitState th22 = typical_door_at({1.0f, kWallY}, 0.68f, dc.door_prior_h_m, kRoom);
+        const Run node_only = run(not off, th22, fridge, face, 30), both_late = run(not off, th22, fridge, face, 30, true, 1, "refrigerator", 0, kW);
+        const Run mask_only = run(not off, th22, {}, face, 30, true, 0, "refrigerator", 0, kW), none22 = run(not off, th22, {}, face, 30);
+        std::print("    fridge: no cause {:+.4f}; mask only (before the node) {:+.4f}; node only {:+.4f}; mask + node born at view 1 {:+.4f}\n",
+                   none22.L, mask_only.L, node_only.L, both_late.L);
+        CHECK(mask_only.L < none22.L - 1.0f);
+        CHECK(std::abs(both_late.L - node_only.L) < 1e-4f);
     }
     if (fails == 0) std::print("test_door_object_confusion: all passed\n");
     else std::print("test_door_object_confusion: {} FAILURE(S)\n", fails);

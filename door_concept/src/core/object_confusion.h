@@ -67,6 +67,11 @@ struct ConfusionPrior
     return {1.0f, 9.0f};
 }
 
+/// A class whose front is a door-sized panel (the Beta(1, 1) list above). ★Fix 2 (owner 12-13): retina masks of such a class on a door's
+/// predicted pixels are a confusing cause even with no node in the graph. Of retina's emitted labels (retina/etc/config.toml
+/// Yolo.accepted_labels, Semantic.accepted_labels) these are: refrigerator, cabinet, bookshelf, shelf, kitchen island (by "kitchen").
+[[nodiscard]] inline bool is_panel_front(std::string_view cls) { const auto p = confusion_prior(cls); return p.a == 1.0f and p.b == 1.0f; }
+
 /// What the modelled objects do to one camera's view of one place: `hidden` = o, the share of the aperture's samples some object hides;
 /// `confusion` = c, the rate at which those objects report a door at the place (Σ over hidden samples of the hiding object's prior mean / N).
 struct ObjectCover { float hidden = 0.0f, confusion = 0.0f; };

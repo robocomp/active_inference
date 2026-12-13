@@ -12,6 +12,7 @@
 //   · recompute every touched view.
 // Nothing here decides; door_decision.h does, on PlaceBelief::L().
 #pragma once
+#include <unordered_map>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -97,6 +98,10 @@ struct ExistenceFrame
         if (not cells_cache) cells_cache = build_mask_cells(scene.pkt, MaskScope::ZedOnly);   // the ZED's pixels only (review I3)
         return *cells_cache;
     }
+    // ★fix 2 (owner 12-13): the panel-front masks of this frame (object_confusion.h is_panel_front), cell -> the class prior's mean (one cause
+    //  per cell: the largest), per camera scope; built once per frame on first use
+    mutable std::optional<std::unordered_map<std::int64_t, float>> panel_zed_cache, panel_ricoh_cache;
+    [[nodiscard]] const std::unordered_map<std::int64_t, float>& panel_cells(bool zed) const;
     float depth_scale_x = 1.0f, depth_scale_y = 1.0f;
     std::int64_t t_wall_ms = 0;                  // the cycle's wall clock: ages the leaf posterior the depth channel reads (leaf_p_open_aged)
     std::function<void(const cv::Point2f&, int)> note_depth_point;   // the input recorder: a depth pixel (and its reach) the channel read

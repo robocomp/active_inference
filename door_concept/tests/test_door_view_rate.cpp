@@ -139,17 +139,20 @@ int main()
         }
         double acc = 0; for (const double x : t) acc += std::exp(x - mx);
         const double e = mx + std::log(acc * (16.0 / 4000.0) / std::sqrt(2.0 * std::numbers::pi));
-        // ...per camera at most a blind detector away: ln[π_b + (1 − π_b) e^e] (rate_sums), the camera term inside the s integral — here
-        // computed per node, as the ledger does
-        double mx2 = -1e300; std::vector<double> t2;
-        for (int j = 0; j <= 4000; ++j)
+        // ...as the ledger forms it (rate_sums, fix 2): per node the D marginal with both blind atoms, ln[π_b e^n + (1 − π_b)(π0 e^n + (1 − π0) e^d)],
+        // and N's marginal n (its door-like reporter at the same multiplier); the place term is the RATIO of their s-integrals
+        const auto trap = [&](auto&& f)
         {
-            const double z = -8.0 + 16.0 * j / 4000.0, l = view_bern_llr(40, 0.5, fbar(0.5), 16.0, std::exp(kDoorRateScaleSigma * z));
-            t2.push_back(-0.5 * z * z + std::log(kCameraBlindProb + (1.0 - kCameraBlindProb) * std::exp(l)) + (j == 0 or j == 4000 ? std::log(0.5) : 0.0));
-            mx2 = std::max(mx2, t2.back());
-        }
-        double acc2 = 0; for (const double x : t2) acc2 += std::exp(x - mx2);
-        const double d = mx2 + std::log(acc2 * (16.0 / 4000.0) / std::sqrt(2.0 * std::numbers::pi));
+            double m = -1e300; std::vector<double> tt;
+            for (int j = 0; j <= 4000; ++j) { const double z = -8.0 + 16.0 * j / 4000.0; tt.push_back(-0.5 * z * z + f(std::exp(kDoorRateScaleSigma * z)) + (j == 0 or j == 4000 ? std::log(0.5) : 0.0)); m = std::max(m, tt.back()); }
+            double a = 0; for (const double x : tt) a += std::exp(x - m);
+            return m + std::log(a);
+        };
+        const double zd = trap([&](double v) { const ViewLL ll = view_bern_ll(40, 0.5, fbar(0.5), 16.0, v);
+                                                const double dv = std::log(kViewBlindProb * std::exp(ll.n) + (1.0 - kViewBlindProb) * std::exp(ll.d));
+                                                return std::log(kCameraBlindProb * std::exp(ll.n) + (1.0 - kCameraBlindProb) * std::exp(dv)); });
+        const double zn = trap([&](double v) { return view_bern_ll(40, 0.5, fbar(0.5), 16.0, v).n; });
+        const double d = zd - zn;
         std::println("    without the blind atom {:+.3f}, with it {:+.3f}", e, d);
         check(std::abs(L.perceptual_sum() - float(d)) < 2e-3f, std::format("the ZED view term is the rate-scale integral of view_bern_llr ({:+.3f} vs {:+.3f})", L.perceptual_sum(), d));
         auto P = ViewLedger::parse(L.serialise(), false);
@@ -305,9 +308,9 @@ int main()
         for (std::size_t i = 0; i < Lr.size(); i += 8) sr += std::format(" {:+.2f}", Lr[i]);
         std::println("    phantom L every 20th hitless view:{} ... {:+.3f} at 200 (Sc {:+.3f}, Sk {:+.3f})", sp, Lp.back(), end.Sc(), end.Sk());
         std::println("    a real door (2 hits / 50 frames per view), every 8th view:{}", sr);
-        // the approach: Sc falls monotonically onto sc_floor from above; L lies below L_floor by K's remaining Sk - Sc >= 0 and rises toward it
-        check(std::abs(end.Sc() - sc_floor) < 1e-3 and std::abs(Lp.back() - L_floor) < std::abs(Lp[49] - L_floor) and Lp.back() <= L_floor + 1e-3,
-              "door_22 settles onto its derived floor: Sc -> carried + ln pi_b, L -> L_floor from below");
+        // the approach: Sc falls onto sc_floor; L lies below L_floor by K's remaining Sk - Sc >= 0 (K at u -> 0 explains silence, slowly)
+        check(std::abs(end.Sc() - sc_floor) < 1e-3 and Lp.back() <= L_floor + 1e-3 and Lp.back() > line,
+              "door_22 settles onto its derived floor: Sc -> carried + ln pi_b, L at or below L_floor (K's Sk >= Sc), above the delete line");
         check(std::ranges::all_of(Lr, [&](float x) { return x > L_floor + 1.0; }), "a real door seen at its normal rate stays at its own level, above the phantom's floor");
     }
 
