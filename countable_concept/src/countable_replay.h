@@ -71,6 +71,15 @@ template <class V> void fields(V& v, rc::manifest::ShapePart& x)
     v("z0_ref", x.z0_ref); v("z1_ref", x.z1_ref); v("z0_off", x.z0_off); v("z1_off", x.z1_off);
     v("region", x.region);   // TB1 (an older dump lacks it: a solid part, as it was)
     v("outline_variant", x.outline_variant);   // NI1 F1 (an older dump lacks it: a box outline, as it was)
+    v("transmission", x.transmission);         // dining free space (an older dump lacks it: opaque, as it was)
+}
+// Dining free space: the mask complement's SCALARS only. Its two functions (the camera projection and the mask's signed distance) and the
+// occluders are NOT dumped — the delivered mask raster and the camera intrinsics are not in the dump — so a replayed complement is
+// not ok() and the term is inert on replay (a STATED limit: replays reproduce the per-pixel ownership, view_cam, but not this term).
+template <class V> void fields(V& v, rc::complement::MaskComplement& x)
+{
+    v("origin", x.origin); v("f_px", x.f_px); v("stride_px", x.stride_px); v("sigma_range_m", x.sigma_range_m);
+    v("sigma_chain_m", x.sigma_chain_m); v("mot_pos_var_m2", x.mot_pos_var_m2); v("eps", x.eps); v("px_per_point", x.px_per_point);
 }
 template <class V> void fields(V& v, rc::manifest::SizeComponent& x)
 { v("weight", x.weight); v("mean", x.mean); v("std", x.std); v("round_frac", x.round_frac); }   // round_frac: NI1 F1 (missing ⇒ 0)
@@ -185,6 +194,8 @@ template <class V> void fields(V& v, CountableFrame& x)
     v("dt_s", x.dt_s);   // ET1; a dump recorded before ET1 lacks it ⇒ −1, one nominal period (the replay tool warns)
     v("look_weight", x.look_weight);   // FX1; a dump recorded before FX1 lacks it ⇒ 1, one nominal look (BASE)
     v("lidar_look_weight", x.lidar_look_weight);   // FX2; absent ⇒ 1 (BASE)
+    v("view_cam", x.view_cam);                     // dining free space: per-pixel neighbour ownership (absent ⇒ the constant ε)
+    v("complement", x.complement);                 // dining free space: scalars only (see its fields(): inert on replay)
 }
 
 template <class V> void fields(V& v, FrontCue& x)

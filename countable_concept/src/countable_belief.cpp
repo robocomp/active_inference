@@ -993,6 +993,64 @@ void CountableEngineModel::accumulate_camera_extra(const State& s, const Frame& 
     b->accumulate_top(s, f, Id, bd, E);
     if (not b->size_prior_off_)
         b->accumulate_footprint(s, f, Id, bd, /*anchor*/ false, E);
+    b->accumulate_mask_complement(s, f, Id, bd, E);   // dining free space: only when the fitter staged the complement
+}
+
+// ─── Dining free space: the camera mask's complement (countable_mask_complement.h) ───────────────────────────────────────────────
+// The model's solid parts in the beam order (beam_parts: the rows that are not regions, or the envelope; then the panel), each with
+// its transmission (the [[shape.part]] row's) and, for an outline-variant row, P(disc) at this state's size (NI1 F1, round_share).
+std::vector<rc::complement::Part> CountableBelief::complement_parts(const CountableBeliefState& s) const
+{
+    const auto T = parts_table();
+    const auto bp = beam_parts(s);
+    std::vector<rc::complement::Part> out;
+    out.reserve(bp.size());
+    std::vector<const rc::manifest::ShapePart*> rows;
+    if (T.model_uses_parts())
+        for (const auto& S : T.parts) if (not S.region) rows.push_back(&S);
+    const double p_disc = rc::manifest::round_share(params_.size_mixture, {double(s.H), double(s.w), double(s.h)});
+    for (std::size_t i = 0; i < bp.size(); ++i)
+    {
+        rc::complement::Part P;
+        P.c = bp[i].c; P.yaw = bp[i].yaw; P.half = bp[i].half;
+        if (i < rows.size())
+        {
+            P.transmission = double(rows[i]->transmission);
+            P.p_disc = rows[i]->outline_variant ? p_disc : 0.0;
+        }
+        out.push_back(P);
+    }
+    return out;
+}
+
+void CountableBelief::accumulate_mask_complement(const CountableBeliefState& s, const CountableFrame& f,
+                                                 Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd, double* E) const
+{
+    if (not f.complement or not f.complement->ok()) return;
+    const auto& mc = *f.complement;
+    const auto var = [this](double rho)
+    {
+        const double lat = double(params_.range_noise_lat_per_m) * rho;
+        return double(params_.sigma_base_m) * double(params_.sigma_base_m) + lat * lat;   // the model's own point variance at ρ
+    };
+    std::vector<double> r0, rp, rm;
+    const double E0 = rc::complement::residuals(complement_parts(s), mc, var, r0);
+    if (E) *E += E0;
+    if (not (E0 > 0.0)) return;
+    const Eigen::Matrix<float, 6, 1> base = s.vec();
+    const double h = double(params_.fd_eps);
+    Eigen::Matrix<double, Eigen::Dynamic, 6> J(Eigen::Index(r0.size()), 6);
+    for (int j = 0; j < 6; ++j)
+    {
+        Eigen::Matrix<float, 6, 1> vp = base, vm = base;
+        vp(j) += float(h); vm(j) -= float(h);
+        (void)rc::complement::residuals(complement_parts(CountableBeliefState::from_vec(vp)), mc, var, rp);
+        (void)rc::complement::residuals(complement_parts(CountableBeliefState::from_vec(vm)), mc, var, rm);
+        for (std::size_t i = 0; i < r0.size(); ++i) J(Eigen::Index(i), j) = (rp[i] - rm[i]) / (2.0 * h);
+    }
+    const Eigen::Map<const Eigen::VectorXd> r(r0.data(), Eigen::Index(r0.size()));
+    Id += (J.transpose() * J).cast<float>();
+    bd -= (J.transpose() * r).cast<float>();
 }
 
 // θ-ONLY, unsaturated: the room axis (once per anchor, T6-1, on an admissible camera frame) and the short-height prior. The
@@ -1471,6 +1529,7 @@ rc::ai::engine::FrameLatents<CountableBelief::N> CountableBelief::frame_latents(
     fl.lidar_measured  = lidar_measured(f);
     fl.foreign_boxes   = f.foreign_boxes;
     fl.mask_error_rate = f.mask_error_rate;
+    fl.camera_origin   = f.view_cam;           // dining free space: per-pixel neighbour ownership on the points' rays
     fl.q_scale         = q_scale_of(f.dt_s);   // ET1: the θ predict spans the elapsed capture time
     fl.camera_weight   = f.look_weight;        // FX1: the camera channel tempered by this capture's nominal looks
     fl.lidar_weight    = f.lidar_look_weight;  // FX2: the beam channel by this sweep's (the LiDAR's own ACF)

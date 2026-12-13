@@ -743,6 +743,44 @@ std::function<float(const Eigen::Vector3f&)> CountableFitter::build_membership(c
                                sl.confidence);
 }
 
+std::optional<rc::complement::MaskComplement> CountableFitter::build_complement(const CountableInstance& inst, int slice_index,
+                                                                                const Eigen::Matrix4f& zed_T_room,
+                                                                                const Eigen::Vector3f& cam_origin, float mot_pos_var,
+                                                                                const std::vector<rc::ai::beam::ForeignBox>& neighbours) const
+{
+    if (slice_index < 0 or not mask_ingestor_ or rgb_frame_.empty()) return std::nullopt;
+    const auto& pkt = mask_ingestor_->packet();
+    if (not pkt.valid or slice_index >= static_cast<int>(pkt.slices.size())) return std::nullopt;
+    const auto& sl = pkt.slices[slice_index];
+    const std::size_t b = std::min(sl.pixel_begin, pkt.mask_pixels.size()), e = std::min(sl.pixel_end, pkt.mask_pixels.size());
+    const std::size_t sb = std::min(sl.support_begin, pkt.support_points.size()), se = std::min(sl.support_end, pkt.support_points.size());
+    if (e <= b or se <= sb or not projection_->ensure_camera()) return std::nullopt;
+    const int cols = rgb_frame_.cols, rows = rgb_frame_.rows;   // the DELIVERED image size (mask pixels live there)
+    const float f = projection_->focal_px(cols, rows);
+    if (not (f > 0.0f)) return std::nullopt;
+    auto mm = rc::MaskMembership::build(std::span<const Eigen::Vector2f>(pkt.mask_pixels.data() + b, e - b));
+    if (mm.empty()) return std::nullopt;
+    rc::complement::MaskComplement mc;
+    mc.origin = cam_origin;
+    const CountableProjection* proj = projection_.get();
+    mc.project = [proj, zed_T_room, cols, rows](const Eigen::Vector3f& p) { return proj->project_to_zed(zed_T_room, p, cols, rows); };
+    const float q = mm.stride_px();
+    mc.signed_px = [mm = std::move(mm)](float c, float r) { return mm.signed_distance_px(c, r); };
+    mc.f_px = f;
+    mc.stride_px = q;
+    mc.sigma_range_m = cfg_.existence_sensor_sigma_m;
+    const Eigen::Matrix3d Sp = pose_at_stamp(inst.last_mask_timestamp_ms).sigma;   // as build_membership's persistent path
+    mc.sigma_chain_m = static_cast<float>(std::sqrt(std::max(0.0, 0.5 * (Sp(0, 0) + Sp(1, 1)))));
+    mc.mot_pos_var_m2 = mot_pos_var;
+    mc.eps = cfg_.mask_pixel_error_rate;
+    mc.px_per_point = static_cast<double>(e - b) * static_cast<double>(q) * static_cast<double>(q) / static_cast<double>(se - sb);
+    mc.occluders.floor = false;   // a floor-standing object's own footprint is not hidden by the floor
+    mc.occluders.walls = lidar_channel_.room_walls();
+    mc.occluders.neighbours = neighbours;
+    if (not mc.ok()) return std::nullopt;
+    return mc;
+}
+
 // Measurement only (spec 7c.8 a0, plan Task 15b): one row per Helios return in this instance's select box with the
 // camera's label inputs; offline (tools/eps_px_measure.py) ground-truth part boxes decide if the return truly hit the object.
 void CountableFitter::dump_labels(const CountableInstance& inst, std::span<const Eigen::Vector3f> anchor_cloud,
@@ -2049,6 +2087,14 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
             // Flag on (spec 7c.8 a0): the beam set by ray geometry; without membership nothing is staged (counted) and the
             // camera update below runs as usual.
             if (cfg_.lidar_measures_on_gated) lidar_channel_.feed_beam(inst, frame, frame.points, persistent_label);
+        }
+        // Dining free space (owner 12-13): the points' camera origin (per-pixel neighbour ownership, FrameLatents::camera_origin) and
+        // the slice's mask complement (the camera free-space term). Persistent path only; without a camera, neither (the old terms).
+        if (cfg_.lidar_measures_on_gated and have_cam)
+        {
+            frame.view_cam = cam_origin_room;
+            frame.complement = build_complement(inst, observation.slice_index, zed_T_room, cam_origin_room, mot_membership_var,
+                                                frame.foreign_boxes);
         }
         frame.lidar_look_weight = lidar_look_weight(inst);   // FX2: the sweep's nominal looks (its own ACF)
         inst.dbg_ray_n = ray_count(frame);

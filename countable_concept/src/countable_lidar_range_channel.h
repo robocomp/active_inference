@@ -86,6 +86,8 @@ public:
         L.st = *beam_st_;
         return L;
     }
+    // The walls set_room_walls staged (dining free space: the camera complement's occluders read them too).
+    const std::vector<rc::ai::beam::RoomWall>& room_walls() const { return room_walls_; }
     // The room polygon's walls as known surfaces of p_f, each with its position σ (the WallRef σ; room_concept publishes none).
     void set_room_walls(const std::vector<Eigen::Vector2f>& polygon, double sigma_m)
     {
