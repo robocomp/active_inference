@@ -2183,8 +2183,11 @@ rc::interp::Projection CountableBelief::project_published(std::span<const rc::ai
     }
     const auto& sp = P.span();
     const rc::interp::ZBase own_z0 = sp.hangs() ? rc::interp::ZBase::hanging(double(sp.extent_m)) : rc::interp::ZBase(sp.z0(double(state_.H)));
-    if (memo) return rc::interp::project(th, Sigma_.cast<double>(), parts_table(), own_z0, fixed, double(P.model_sigma_m), *memo);
-    return rc::interp::project(th, Sigma_.cast<double>(), parts_table(), own_z0, fixed, double(P.model_sigma_m));
+    // NI1 follow-up 1: the outline-variant parts' disc probability at the DATA-ONLY size, an input of the solve like the yaw
+    auto T = parts_table();
+    T.round_p = rc::manifest::round_share(P.size_mixture, {th(2), th(3), th(4)});
+    if (memo) return rc::interp::project(th, Sigma_.cast<double>(), T, own_z0, fixed, double(P.model_sigma_m), *memo);
+    return rc::interp::project(th, Sigma_.cast<double>(), T, own_z0, fixed, double(P.model_sigma_m));
 }
 
 // REPORTED yaw variance: within-mode Σ(5,5) + Var_k[Δ_k] under the front posterior (Δ_k = wrapped k·π/2).

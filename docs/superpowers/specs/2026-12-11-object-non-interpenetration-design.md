@@ -164,6 +164,59 @@ graph with stale centres and fresh extents, and the projection recomputed every 
 (yaw out), R15 (atomic solid write) and R16 (publish the data-only solid for the neighbours' recursion); the controller ruled
 the memo, the reach restriction, the rate-limited non-PD log and the two documented costs above.
 
+## Follow-ups (owner 12-13)
+
+Live tours (tourNA, 1edba38c) published table moves of 0.7–1.5 m, 2.6–5.5 σ. That is the MAP under the model: TABLE_ROUND was
+modelled as a square top whose corners sit (√2 − 1)·r ≈ 0.25 m outside its true edge, over the tucked-in chairs. Four follow-ups.
+
+**F1. Round outlines.** A [[shape.part]] row may say `outline = "variant"` (the table top does): its footprint is a box for some
+objects of the class and a disc for others. The size mixture states the share per type: `round_frac` on a [[prior.size_mixture]] row
+(table: `dining_square_round` 0.5, an uncited convention like the row's own rect : square/round split; every other row 0).
+P(disc | w, h, H) = Σ_k r_k·round_frac_k, r_k the components' responsibilities at the object's size (rc::manifest::round_share): the
+size mixture is what selects the variant, continuously. The own agent evaluates it at its DATA-ONLY size (an input of the solve, like
+the yaw); a neighbour evaluates it from the class manifest at the published size, so both sides of a pair apply one rule and no new
+attribute is needed. Size cannot tell a round table from a square one of the same size, so P(disc) is at most the pooled row's share
+(0.48 for a 1.2 m square top).
+- **The choice: an exact rounded box, not an octagon of boxes.** The solid is the outline mixture's MEAN: a box whose corners are
+  rounded with radius ρ = P(disc)·½·min(w, h) — on the diagonal exactly the mean of the box corner and the disc's arc; P(disc) = 1 is
+  the disc (a stadium when w ≠ h), 0 the box bit for bit. A rounded box is its inner box ⊕ a disc of radius ρ, so two of them
+  penetrate by p_SAT(inner) + ρ_a + ρ_b when the inner boxes overlap and by ρ_a + ρ_b − dist(inner_a, inner_b) when they do not: exact,
+  continuous (both branches give ρ_a + ρ_b at contact), one rectangle–rectangle distance. An octagon is not a union of boxes at one
+  yaw (every part here shares the object's axes); a stepped union over-claims at its notches' outer corners, under-claims at the inner
+  ones, and multiplies the pairs. The global-minimum argument holds: −dist is a min over directions of affine functions, so p stays a
+  min of affine pieces; the projection adds one escape per rounded pair along the centre line (a vertex–arc contact has no face
+  normal), and is checked against a brute-force multistart (ni_followup_test).
+- Scope: the non-interpenetration solid only. The camera SDF, the beam parts, the carve and the size prior keep the box (the size
+  prior never reads `round_frac`: its moments are bit-identical).
+- Both sides of a pair evaluate P(disc) at the object's DATA-ONLY size: the own agent at θ̂, a neighbour from the `data_solid` the
+  object publishes (ForeignBox::belief_size; the published size only for a legacy agent without one), so the outline and the pair
+  variance below are one number from either side and the KKT multiplier p/σ² is shared.
+
+**F2. Per-part shape error σ_s.** σ in ½p²/σ² is the error with which the parts' model surfaces stand for the real ones: the data's
+surface error σ_s = Model.ModelSigmaM (1 cm, every part) plus each part's own SHAPE-MODEL error. An outline-variant part is the mean of
+two outlines, so a pair's depth is the mean of the two variants' depths and carries their Bernoulli spread,
+Var = P(1 − P)·(p_box − p_disc)², evaluated at θ̂ and the neighbour's published pose (an input of the solve, like the yaw): the pair's
+variance is σ_s² + Var_a + Var_b (rc::interp::outline_var). Derived from the part geometry and the mixture, no fitted number. At a
+corner the variants differ by up to (√2 − 1)·ρ_max, so a corner overlap only the box has buys a small move: a chair pressed 6 cm into
+the corner of a 1.2 m near-square top (P(disc) 0.47) moves the table 0.21 σ, against 1.74 σ with σ_s alone (ni_followup_test). Along a
+face the outlines coincide, Var = 0, and the contact keeps σ_s (the same scene on the long edge: 1.73 σ, unchanged). Every other part
+adds 0. The legality bound becomes max p_i ≤ σ_i·|θ_L − θ̂|_{P⁻¹} with each pair's own σ_i, and the share/contraction bound (R18)
+whitens each pair's row by its σ_i.
+- **Deviation from the ruling's wording, flagged.** The owner asked for σ_s "per part". A part-wide constant (the corner's spread,
+  P(1 − P)·((√2 − 1)·ρ_max)²) was built first and measured: it softens every FACE contact of that part too. A 1.2 × 0.8 table
+  (P(disc) 0.23, part σ ≈ 7 cm) then held a straddling chair's published backrest 19.5 mm into its long edge instead of 1.9 mm
+  (interpenetration_test (2)), and the alternating chair/table pair left about 4 cm of overlap instead of 0.4 cm ((6)). The error is
+  still the part's own (its outline's), located where the contact is.
+
+**F3. LTOM stores the raw pose.** ltom_agent's graph reader (graph_sightings.cpp) takes a keyframe's x, y, yaw and extents from the
+node's `data_solid` when present and well formed, carried from the RT parent's frame into the room; the RT otherwise. The variances
+stay the RT's (P is published unchanged). A remembered object is where its data put it, not where a neighbour pushed its published
+solid.
+
+**F4. The move's uncertainty in the log.** The [NI] line adds |Δ|, √(nᵀCn) along the move (n = Δ/|Δ|, C the five-DOF covariance
+given the held yaw: the projection's prior), the move's length in that σ, and the per-axis z-scores Δ_k/√C_kk
+(Projection::move_*).
+
 ## Publishing the solid (R15)
 
 What a neighbour reads of an object — the room→object RT translation + yaw and width_m / depth_m / height_m — must be ONE solid.

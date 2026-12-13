@@ -70,9 +70,10 @@ template <class V> void fields(V& v, rc::manifest::ShapePart& x)
     v("name", x.name); v("x_f", x.x_f); v("y_f", x.y_f); v("w_f", x.w_f); v("h_f", x.h_f); v("z0_f", x.z0_f); v("z1_f", x.z1_f);
     v("z0_ref", x.z0_ref); v("z1_ref", x.z1_ref); v("z0_off", x.z0_off); v("z1_off", x.z1_off);
     v("region", x.region);   // TB1 (an older dump lacks it: a solid part, as it was)
+    v("outline_variant", x.outline_variant);   // NI1 F1 (an older dump lacks it: a box outline, as it was)
 }
 template <class V> void fields(V& v, rc::manifest::SizeComponent& x)
-{ v("weight", x.weight); v("mean", x.mean); v("std", x.std); }
+{ v("weight", x.weight); v("mean", x.mean); v("std", x.std); v("round_frac", x.round_frac); }   // round_frac: NI1 F1 (missing ⇒ 0)
 template <class V> void fields(V& v, rc::manifest::ShapeProportion& x)
 { v("name", x.name); v("lo", x.lo); v("hi", x.hi); v("source", x.source); }
 
@@ -150,12 +151,14 @@ template <class V> void fields(V& v, rc::ai::beam::BeamRays& x)
 
 template <class V> void fields(V& v, rc::ai::beam::NeighbourSolid& x)
 { v("parts", x.parts); v("solid_is_parts", x.solid_is_parts); v("panel_h_m", x.panel_h_m); v("panel_t_m", x.panel_t_m);
-  v("hangs", x.hangs); v("known", x.known); }   // hangs: NI1 final-review I2 (an older dump reads it as false: a fixed base)
+  v("hangs", x.hangs); v("known", x.known);
+  v("size_mixture", x.size_mixture); }   // size_mixture: NI1 F1 (an older dump lacks it: no outline variant, the box)   // hangs: NI1 final-review I2 (an older dump reads it as false: a fixed base)
 template <class V> void fields(V& v, rc::ai::beam::ForeignBox& x)
 {
     v("c", x.c); v("H", x.H); v("w", x.w); v("h", x.h); v("yaw", x.yaw); v("std", x.std); v("z0", x.z0); v("cls", x.cls);
     v("solid", x.solid);   // NI1 (an older dump lacks it: missing ⇒ unknown, the object-object term inert)
     v("id", x.id);         // NI1 (an older dump lacks it: missing ⇒ 0)
+    v("belief_size", x.belief_size);   // NI1 F1/F2 (an older dump lacks it: zeros ⇒ the published size)
 }
 
 template <class V> void fields(V& v, rc::ai::view::Viewpoint& x) { v("phi", x.phi); v("z", x.z); }

@@ -29,7 +29,11 @@ namespace rc::manifest {
 // not commit to (a table's base: corner legs, a panel, a pedestal, a trestle — all under the top, inside the footprint). To the camera a
 // point inside the region is at distance 0 (it lies on that unknown structure's surface: explained, no pull), outside it the distance to
 // the region; it claims NO solid — no beam part, no existence carve — so a beam through it is never refuted. Default: a solid part.
-struct ShapePart { std::string name; float x_f, y_f, w_f, h_f, z0_f, z1_f; int z0_ref = -1, z1_ref = -1; float z0_off = 0.0f, z1_off = 0.0f; bool region = false; };
+// NI1 follow-up 1: outline_variant = true (the row's outline = "variant") — the part's FOOTPRINT outline is the class's outline variant,
+// a box or a disc, whose probability the size mixture states per type (round_frac, size_mixture.h). Read only by the non-interpenetration
+// solid (countable_interpenetration.h): the camera SDF, the beam parts and the carve keep the box. Default ("box"): a box.
+struct ShapePart { std::string name; float x_f, y_f, w_f, h_f, z0_f, z1_f; int z0_ref = -1, z1_ref = -1; float z0_off = 0.0f, z1_off = 0.0f; bool region = false;
+                   bool outline_variant = false; };
 
 // A [[shape.proportion]]: a fraction whose real value varies across the class, over [lo, hi] (class knowledge, `source`
 // mandatory). The model carries it as a ρ = 1 latent, mean (lo + hi)/2, variance (hi − lo)²/12 (spec G4). K2a-L.
@@ -98,7 +102,7 @@ inline std::vector<ShapePart> load_shape_parts(const std::string& path)
     std::ifstream f(path);
     if (not f) throw std::runtime_error(std::format("{}: cannot open the manifest to read [[shape.part]]", path));
     const std::vector<ShapeProportion> props = load_shape_proportions(path);
-    struct Raw { std::string name, kind; std::string v[6], off[2]; bool has[6] = {}, quoted[6] = {}, has_off[2] = {}; int index = 0; };
+    struct Raw { std::string name, kind, outline; std::string v[6], off[2]; bool has[6] = {}, quoted[6] = {}, has_off[2] = {}; int index = 0; };
     static constexpr std::string_view keys[6] = {"x_f", "y_f", "w_f", "h_f", "z0_f", "z1_f"};
     static constexpr std::string_view off_keys[2] = {"z0_off_f", "z1_off_f"};
     std::vector<Raw> raws;
@@ -129,6 +133,7 @@ inline std::vector<ShapePart> load_shape_parts(const std::string& path)
         Raw& r = raws.back();
         if (key == "name") { r.name = val; continue; }
         if (key == "kind") { r.kind = val; continue; }   // TB1: "solid" (default) | "region"
+        if (key == "outline") { r.outline = val; continue; }   // NI1 follow-up 1: "box" (default) | "variant"
         for (int j = 0; j < 2; ++j)
             if (key == off_keys[j])
             {
@@ -197,7 +202,11 @@ inline std::vector<ShapePart> load_shape_parts(const std::string& path)
                                                      keys[i], off_keys[i - 4]));
         if (not (r.kind.empty() or r.kind == "solid" or r.kind == "region"))
             throw std::runtime_error(std::format("{}: [[shape.part]] '{}': kind = \"{}\" is not \"solid\" or \"region\"", path, who, r.kind));
-        out.push_back({r.name, x[0], x[1], x[2], x[3], x[4], x[5], ref[4], ref[5], off[0], off[1], r.kind == "region"});
+        if (not (r.outline.empty() or r.outline == "box" or r.outline == "variant"))
+            throw std::runtime_error(std::format("{}: [[shape.part]] '{}': outline = \"{}\" is not \"box\" or \"variant\"", path, who, r.outline));
+        if (r.outline == "variant" and r.kind == "region")
+            throw std::runtime_error(std::format("{}: [[shape.part]] '{}': a support region claims no solid, so it has no outline", path, who));
+        out.push_back({r.name, x[0], x[1], x[2], x[3], x[4], x[5], ref[4], ref[5], off[0], off[1], r.kind == "region", r.outline == "variant"});
     }
     return out;
 }
@@ -266,7 +275,7 @@ inline bool parts_invariant_c2v(std::span<const ShapePart> parts)
         {
             return p.x_f == img.x_f and p.y_f == img.y_f and p.w_f == img.w_f and p.h_f == img.h_f and p.z0_f == img.z0_f
                    and p.z1_f == img.z1_f and p.z0_ref == img.z0_ref and p.z1_ref == img.z1_ref and p.z0_off == img.z0_off
-                   and p.z1_off == img.z1_off and p.region == img.region;
+                   and p.z1_off == img.z1_off and p.region == img.region and p.outline_variant == img.outline_variant;
         });
     };
     return std::ranges::all_of(parts, [&](const ShapePart& p)

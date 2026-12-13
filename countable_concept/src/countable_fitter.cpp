@@ -512,6 +512,7 @@ void CountableFitter::refresh_neighbours()
             // R16: the recursion reads the neighbour's DATA-ONLY solid when it publishes one (countable_data_solid.h)
             std::optional<rc::DataSolid> ds;
             if (const auto a = G_->get_attrib_by_name<data_solid_att>(n); a.has_value()) ds = rc::parse_data_solid(a.value());
+            if (ds) b.belief_size = {ds->z + ds->height, ds->w, ds->d};   // NI1 F1/F2: its outline variant at its data-only size
             neighbours_.push_back({n.id(), b, rc::recursion_view(b, ds)});
         }
 }
@@ -614,10 +615,12 @@ void CountableFitter::project_published(CountableInstance& inst)
         ++ni_cost_.projected;
         if (should_log(inst))
             std::print("[{}] [NI] {}: {} pairs penetrate (p̂ {:.4f} m) → published p {:.4f} m, moved ({:+.4f}, {:+.4f}, H {:+.4f}, w {:+.4f}, "
-                       "h {:+.4f}), E {:.3f}, {} LM runs in {} rounds, {} neighbours in reach{}\n", cfg_.concept_class, inst.node_name,
+                       "h {:+.4f}) = {:.4f} m, sqrt(nᵀPn) {:.4f} m along it ⇒ {:.2f} σ, z ({:+.2f}, {:+.2f}, H {:+.2f}, w {:+.2f}, h {:+.2f}), "
+                       "E {:.3f}, {} LM runs in {} rounds, {} neighbours in reach{}\n", cfg_.concept_class, inst.node_name,
                        pr.pen_pairs, pr.p_hat, pr.p_pub, ps.cx - inst.model.state().cx, ps.cy - inst.model.state().cy,
                        ps.countable_height - inst.model.state().countable_height, ps.w - inst.model.state().w,
-                       ps.h - inst.model.state().h, pr.E, pr.starts, pr.rounds, pr.reach_nbs, pr.memo_hit ? " (memo)" : "");
+                       ps.h - inst.model.state().h, pr.move_m, pr.move_sigma_along, pr.move_len_sigma, pr.move_z[0], pr.move_z[1],
+                       pr.move_z[2], pr.move_z[3], pr.move_z[4], pr.E, pr.starts, pr.rounds, pr.reach_nbs, pr.memo_hit ? " (memo)" : "");
     }
     if (const auto now = std::chrono::steady_clock::now(); now - ni_cost_.since >= std::chrono::seconds(10))
     {

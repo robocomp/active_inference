@@ -212,6 +212,7 @@ w_f = 1.0
 h_f = 1.0
 z0_f = "top_under"
 z1_f = 1.0
+outline = "variant"   # NI1 follow-up 1: a box OR a disc, per the size mixture's round_frac (shape_parts.h); non-interpenetration only
 why = "the table top, thickness 3/4–1 3/4 in [TL] through the top_under proportion"
 
 # TB1: the BASE as a support REGION (common/concept_manifest/shape_parts.h, kind = "region"), not a solid. Whatever the base is, it
@@ -272,6 +273,12 @@ source = "L, S: 33 rectangular dining tables — 26 IKEA US 'Buying guide: Table
 name = "dining_square_round"
 type = "dining"
 weight = 0.204706
+# NI1 follow-up 1 (owner 12-13): the share of this row's tables whose TOP is a disc. The row pools square and round tables (the legacy
+# [model] block's shape_variants = ["round", "square"]); size cannot tell them apart, so it is a stated share, not a fit. 0.5 is an
+# UNCITED convention (no source found for the square : round split; the same convention as the row's own rect : square/round split).
+# Read only by the non-interpenetration solid (round_share, common/concept_manifest/size_mixture_math.h): the top's outline is the
+# mixture's mean, a box with corners rounded by P(disc | size)·½·min(w, h). The size prior never reads it.
+round_frac = 0.5
 long_mean_m = 1.0218
 long_std_m = 0.4042
 short_mean_m = 1.0218

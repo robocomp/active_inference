@@ -392,6 +392,8 @@ inline beam::ForeignBox foreign(const Th& th, const CountableBelief& b, const st
     for (int k = 0; k < 6; ++k) fb.std(k) = std::sqrt(b.covariance()(k, k));
     fb.cls = cls; fb.id = id;
     fb.solid = load_neighbour_solid(dir + "/" + cls + ".concept.toml");
+    // NI1 F1/F2: the data-only size its data_solid carries (every countable node publishes one), as refresh_neighbours reads it
+    fb.belief_size = {b.state().H, b.state().w, b.state().h};
     return fb;
 }
 inline Nb nb_of(const beam::ForeignBox& fb)
@@ -484,7 +486,12 @@ static void belief_cases(const std::string& dir)
             (max_pen(t, on.parts_table(), floor0, nbs) > 0.0 ? lo : hi) = mid;
         }
         Th legal = mean; legal(1) += hi;
-        const double bound = sig_s * mahal(legal - mean, P);
+        // NI1 F2: each pair's own σ_i² = σ_s² + the parts' outline error at the contact (the table top's), so max p ≤ max_i σ_i·|…|
+        double sg2_max = 0.0;
+        for (const auto& b : solid_of(nbs[0].th, nbs[0].T, nbs[0].base.at(nbs[0].th(2))))
+            for (const auto& a : solid_of(mean, on.parts_table(), floor0.at(mean(2))))
+                sg2_max = std::max(sg2_max, outline_var(a, b) + outline_var(b, a));
+        const double bound = std::sqrt(sig_s * sig_s + sg2_max) * mahal(legal - mean, P);
         std::printf("  (2) straddle: data-only cy %.4f p̂ %.4f | published cy %.4f p %.5f ≤ σ_s|θ_L − θ̂|_P⁻¹ = %.5f\n", mean(1), p_hat, pub(1),
                     p_pub, bound);
         CHECK(p_hat > 0.0);
@@ -696,10 +703,21 @@ static void belief_cases(const std::string& dir)
             const M6 Ct = cond(o.Pt), Cc = cond(o.Pc);
             const std::vector<Nb> cnb{nb_of(foreign(ca, chair, "chair", 11, dir))}, tnb{nb_of(foreign(ta, tbl, "table", 42, dir))};
             const ZBase tz(table_p.span().z0(ta(2)));
-            const std::size_t k_t = argmax_pair(ta, tbl.parts_table(), tz, cnb), k_c = argmax_pair(ca, chair.parts_table(), floor0, tnb);
-            const double p_hat = all_p(ta, tbl.parts_table(), tz, cnb)[k_t];
-            const Th nt = grad_p(ta, tbl.parts_table(), tz, cnb, k_t, kt), nc = grad_p(ca, chair.parts_table(), floor0, tnb, k_c, kc);
-            const double gt = nt.dot(Ct * nt), gc = nc.dot(Cc * nc), s2 = sig_s * sig_s;
+            // NI1 F1: the table's own solid as its projection takes it (the top's P(disc) at its data-only size)
+            auto tT = tbl.parts_table();
+            tT.round_p = rc::manifest::round_share(table_p.size_mixture, {ta(2), ta(3), ta(4)});
+            const std::size_t k_t = argmax_pair(ta, tT, tz, cnb), k_c = argmax_pair(ca, chair.parts_table(), floor0, tnb);
+            const double p_hat = all_p(ta, tT, tz, cnb)[k_t];
+            const Th nt = grad_p(ta, tT, tz, cnb, k_t, kt), nc = grad_p(ca, chair.parts_table(), floor0, tnb, k_c, kc);
+            // NI1 F2: the pair's variance σ_s² + the top's outline error at the contact (the chair's parts carry none)
+            double sg2_top = 0.0;
+            {
+                std::size_t i = 0;
+                for (const auto& b : solid_of(cnb[0].th, cnb[0].T, cnb[0].base.at(cnb[0].th(2))))
+                    for (const auto& a : solid_of(ta, tT, tz.at(ta(2))))
+                        if (i++ == k_t) sg2_top = outline_var(a, b);
+            }
+            const double gt = nt.dot(Ct * nt), gc = nc.dot(Cc * nc), s2 = sig_s * sig_s + sg2_top;
             const Th want = -Ct * nt * (p_hat / (s2 + gt + gc));
             const Th disp = o.t_pub - ta;
             const auto mahal_k = [](const Th& d, const M6& P, int k)
@@ -714,8 +732,8 @@ static void belief_cases(const std::string& dir)
             // table's published pose (it moves along C n, where the round contracts by ρ)
             const double post = rho / (1.0 - rho) * mahal_k(o.t_pub - o.t_pub_prev, Ct, kt);
             // the solver's resolution summed over the residuals it differentiates: every (table part, chair part) pair of the scene
-            const int n_res = int(all_p(ta, tbl.parts_table(), tz, cnb).size());
-            const double tol = post + solver_tol_M(o.Pt, p_hat, sig_s, n_res);
+            const int n_res = int(all_p(ta, tT, tz, cnb).size());
+            const double tol = post + solver_tol_M(o.Pt, p_hat, std::sqrt(s2), n_res);
             const double err = mahal_k(disp - want, Ct, kt);
             std::printf("  (6) N=%3d: table data-only cy %+.5f, published cy %+.5f (Δ from anchor %+.5f, share %+.5f; err %.3g σ ≤ %.3g) | chair data-only cy "
                         "%.4f published %.4f | p̂ %.5f, g_t %.3g g_c %.3g, ρ %.3f, residuals %d | data-only step %.2g σ, %.2g σ (stop %.2g)\n",
