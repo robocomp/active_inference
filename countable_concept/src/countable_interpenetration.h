@@ -378,6 +378,11 @@ struct Projection
     // = √s_o is a bound THIS agent can state alone. 0 when nothing is projected.
     double share = 0.0;
     double rho_bound = 0.0;
+    // NI1 F4: the published move's uncertainty, for the [NI] log. Δ = (θ_pub − θ̂) over (cx, cy, H, w, h), C the covariance of those five
+    // given the held yaw (the projection's prior): |Δ| (m), the σ along the move √(nᵀCn), n = Δ/|Δ| (m), the move's length in that σ,
+    // and each coordinate's z-score Δ_k/√C_kk. All 0 when nothing moved.
+    double move_m = 0.0, move_sigma_along = 0.0, move_len_sigma = 0.0;
+    std::array<double, 5> move_z{};
 };
 
 namespace detail
@@ -661,6 +666,19 @@ inline Projection project(const Eigen::Matrix<double, 6, 1>& theta_hat, const Ei
         std::vector<double> p;
         pr.pairs(best, p);
         out.p_pub = p.empty() ? 0.0 : std::ranges::max(p);
+    }
+    {   // F4: the move in the prior's own units
+        const Eigen::Matrix<double, 5, 1> d = (best - theta_hat).head<5>();
+        const double L = d.norm();
+        if (L > 0.0)
+        {
+            const Eigen::Matrix<double, 5, 5> C = P.topLeftCorner<5, 5>() - P.block<5, 1>(0, 5) * P.block<1, 5>(5, 0) / P(5, 5);
+            const Eigen::Matrix<double, 5, 1> n = d / L;
+            out.move_m = L;
+            out.move_sigma_along = std::sqrt(n.dot(C * n));
+            out.move_len_sigma = L / out.move_sigma_along;
+            for (int k = 0; k < 5; ++k) out.move_z[std::size_t(k)] = d(k) / std::sqrt(C(k, k));
+        }
     }
     return out;
 }

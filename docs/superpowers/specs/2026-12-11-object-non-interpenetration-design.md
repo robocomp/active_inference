@@ -208,6 +208,15 @@ whitens each pair's row by its σ_i.
   (interpenetration_test (2)), and the alternating chair/table pair left about 4 cm of overlap instead of 0.4 cm ((6)). The error is
   still the part's own (its outline's), located where the contact is.
 
+**F3. LTOM stores the raw pose.** ltom_agent's graph reader (graph_sightings.cpp) takes a keyframe's x, y, yaw and extents from the
+node's `data_solid` when present and well formed, carried from the RT parent's frame into the room; the RT otherwise. The variances
+stay the RT's (P is published unchanged). A remembered object is where its data put it, not where a neighbour pushed its published
+solid.
+
+**F4. The move's uncertainty in the log.** The [NI] line adds |Δ|, √(nᵀCn) along the move (n = Δ/|Δ|, C the five-DOF covariance
+given the held yaw: the projection's prior), the move's length in that σ, and the per-axis z-scores Δ_k/√C_kk
+(Projection::move_*).
+
 ## Publishing the solid (R15)
 
 What a neighbour reads of an object — the room→object RT translation + yaw and width_m / depth_m / height_m — must be ONE solid.

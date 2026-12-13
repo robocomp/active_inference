@@ -289,6 +289,38 @@ static void test_shape_error(const std::string& dir)
     run(theta(0.0, top[0].hh - pen + half, 0.9, 2 * half, 2 * half, 0.0), "edge", false);
 }
 
+// ── 4. THE MOVE'S UNCERTAINTY (the [NI] log) ────────────────────────────────────────────────────────────────────────────────────
+// The published move Δ = θ_pub − θ̂ over (cx, cy, H, w, h), measured with C, the covariance of those five given the held yaw (what the
+// projection's prior is): its length, the σ along it √(nᵀCn) with n = Δ/|Δ|, the length in that σ, and each coordinate's z-score
+// Δ_k/√C_kk. A correlated P (the yaw coupled to cx) checks that C, not P's diagonal, is used. No move ⇒ all zero.
+static void test_move_stats()
+{
+    const auto rows = one_box_rows();
+    const auto T = table_of_rows(rows);
+    M6 P = diag_P(0.03, 0.01, 0.02, 0.05);
+    P(0, 5) = P(5, 0) = 0.6 * 0.03 * 0.05;
+    P(0, 1) = P(1, 0) = 0.3 * 0.03 * 0.03;
+    const Th th_hat = theta(0, 0, 0.8, 0.5, 0.5, 0.1);
+    const std::vector<FixedNeighbour> nbs{fixed_neighbour(theta(0.45, 0.1, 0.9, 0.5, 0.5, 0.0), T, ZBase(0.0))};
+    const auto pr = project(th_hat, P, T, ZBase(0.0), nbs, 0.01);
+    CHECK(pr.pen_pairs == 1);
+    const Eigen::Matrix<double, 5, 5> C = P.topLeftCorner<5, 5>() - P.block<5, 1>(0, 5) * P.block<1, 5>(5, 0) / P(5, 5);
+    const Eigen::Matrix<double, 5, 1> d = (pr.theta - th_hat).head<5>();
+    const Eigen::Matrix<double, 5, 1> n = d / d.norm();
+    const double sa = std::sqrt(n.dot(C * n));
+    std::printf("  move %.4f m, sigma along %.4f m, %.3f sigma along the move; z", d.norm(), sa, d.norm() / sa);
+    for (int k = 0; k < 5; ++k) std::printf(" %+.3f", d(k) / std::sqrt(C(k, k)));
+    std::printf("\n");
+    CHECK(std::abs(pr.move_m - d.norm()) < 1e-15);
+    CHECK(std::abs(pr.move_sigma_along - sa) < 1e-15);
+    CHECK(std::abs(pr.move_len_sigma - d.norm() / sa) < 1e-12);
+    for (int k = 0; k < 5; ++k) CHECK(std::abs(pr.move_z[std::size_t(k)] - d(k) / std::sqrt(C(k, k))) < 1e-12);
+    // apart: no move, nothing to report
+    const std::vector<FixedNeighbour> far{fixed_neighbour(theta(3.0, 0.0, 0.9, 0.5, 0.5, 0.0), T, ZBase(0.0))};
+    const auto q = project(th_hat, P, T, ZBase(0.0), far, 0.01);
+    CHECK(q.move_m == 0.0 and q.move_sigma_along == 0.0 and q.move_len_sigma == 0.0 and q.move_z == (std::array<double, 5>{}));
+}
+
 int main(int argc, char** argv)
 {
     std::setlocale(LC_ALL, "");   // the agents run under LANG=es_ES.UTF-8 (CLAUDE.md): parse as they do
@@ -299,6 +331,8 @@ int main(int argc, char** argv)
     test_projection();
     std::printf("[2] per-part shape error\n");
     test_shape_error(dir);
+    std::printf("[4] the move's uncertainty\n");
+    test_move_stats();
     std::printf(bad == 0 ? "ni_followup_test: PASS\n" : "ni_followup_test: %d FAIL\n", bad);
     return bad == 0 ? 0 : 1;
 }
