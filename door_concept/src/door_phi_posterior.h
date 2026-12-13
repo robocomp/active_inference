@@ -44,6 +44,7 @@
 
 #include "door_belief.h"
 #include "door_geometry.h"
+#include "door_room_band.h"
 
 namespace rc::door
 {
@@ -271,8 +272,13 @@ struct CarryingWall
     float offset = 0.0f;   // across_u(line) · (centre − O): the aperture centre's distance from the line, + = on the room side
     float skew   = 0.0f;   // the aperture's yaw minus the line's, in (−π/2, π/2] (rad)
     float edge_len = 0.0f; // the polygon edge that gave the line: its two corners fix its direction (door_fit.cpp, σ_ψ)
+    bool in_band = false;  // the centre lies in the edge's band (always, unless asked with any_offset)
 };
-inline CarryingWall door_carrying_run(const Aperture& ap, const std::vector<Eigen::Vector2f>& polygon, float depth_lo, float depth_hi)
+// any_offset (★fix 3, owner 12-13, door_fit.cpp): an edge whose band misses the centre is a candidate too — its run is found with the
+// aperture drawn ON the edge's line (where the edge's own vertices are), and the caller weighs it by the membership likelihood of its
+// offset (wall_membership). The candidates are still ranked by how far the aperture would move.
+inline CarryingWall door_carrying_run(const Aperture& ap, const std::vector<Eigen::Vector2f>& polygon, float depth_lo, float depth_hi,
+                                      bool any_offset = false)
 {
     CarryingWall best;
     const std::size_t n = polygon.size();
@@ -291,10 +297,12 @@ inline CarryingWall door_carrying_run(const Aperture& ap, const std::vector<Eige
         cand.wall_u = u;
         const Eigen::Vector2f nrm = cand.across_u();
         const float off = nrm.dot(c - a);
-        if (not (off >= depth_lo and off <= depth_hi)) continue;   // the centre is not in this wall's band
+        const bool in_band = off >= depth_lo and off <= depth_hi;
+        if (not in_band and not any_offset) continue;   // the centre is not in this wall's band
         // the aperture turned into this wall's direction ABOUT ITS CENTRE (its plane through c, as door_carrying_wall_in_plane
-        // always drew it): along coordinates from the foot of a on that plane, which project on the wall line at a itself
-        cand.wall_O = a + off * nrm;
+        // always drew it): along coordinates from the foot of a on that plane, which project on the wall line at a itself.
+        // Out of band (any_offset): drawn on the line itself, where the edge's vertices are in band of the plane
+        cand.wall_O = in_band ? Eigen::Vector2f(a + off * nrm) : a;
         cand.s = u.dot(c - a) - 0.5f * ap.w;
         const auto [lo, hi] = door_carrying_wall_in_plane(cand, polygon, depth_lo, depth_hi);
         if (not (std::isfinite(lo) and std::isfinite(hi))) continue;
@@ -303,10 +311,30 @@ inline CarryingWall door_carrying_run(const Aperture& ap, const std::vector<Eige
         if (move < best_move)
         {
             best_move = move;
-            best = CarryingWall{true, a, u, lo, hi, off, skew, len};
+            best = CarryingWall{true, a, u, lo, hi, off, skew, len, in_band};
         }
     }
     return best;
+}
+
+// ★THE DOOR'S MEMBERSHIP OF A WALL (fix 3, owner 12-13). The in/out-of-band switch is replaced by the band the existence prior already
+// scores (door_room_band.h p_on_band, place_prior.h): the aperture's offset from the wall's room-side face, δ = −offset (> 0 out of
+// the room), is on the wall with likelihood 1 inside the wall's thickness [0, T] and exp(−½ (d/σ)²) at a distance d from it, σ the
+// band's σ_e ⊕ the aperture's own across-wall sd (the marginal, as the existence prior takes it). Continuous: tourDM door_24, the
+// wardrobe front 0.5 m inside the room, fell out of the old band, its factors were dropped, and s ran off to σ 5.5 m.
+[[nodiscard]] inline float wall_membership(float offset_into_room, const RoomBand& band, float aperture_across_sd)
+{
+    if (not std::isfinite(offset_into_room)) return 0.0f;
+    RoomBand b = band;
+    b.sigma_m = std::hypot(b.sigma_m, std::isfinite(aperture_across_sd) ? aperture_across_sd : 0.0f);
+    return p_on_band(-offset_into_room, b);
+}
+// The run's ends [a, b] in the aperture's along coordinate (as door_carrying_wall below), for a CarryingWall already found.
+inline std::pair<float, float> carrying_run_on_axis(const Aperture& ap, const CarryingWall& cw)
+{
+    const float ta = ap.wall_u.dot(cw.O + cw.lo * cw.u - ap.wall_O);
+    const float tb = ap.wall_u.dot(cw.O + cw.hi * cw.u - ap.wall_O);
+    return {std::min(ta, tb), std::max(ta, tb)};
 }
 
 // The along-wall extent [a, b] of the wall that carries the doorway, in the APERTURE's along coordinate (m from ap.wall_O along
@@ -319,9 +347,7 @@ inline std::pair<float, float> door_carrying_wall(const Aperture& ap, const std:
     constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
     const CarryingWall cw = door_carrying_run(ap, polygon, depth_lo, depth_hi);
     if (not cw.ok) return {kNaN, kNaN};
-    const float ta = ap.wall_u.dot(cw.O + cw.lo * cw.u - ap.wall_O);
-    const float tb = ap.wall_u.dot(cw.O + cw.hi * cw.u - ap.wall_O);
-    return {std::min(ta, tb), std::max(ta, tb)};
+    return carrying_run_on_axis(ap, cw);
 }
 
 // ─── THE φ GRID, ONE DEFINITION (Task 11 fix round 1) ─────────────────────────────────────────────────────────────────

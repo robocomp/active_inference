@@ -433,6 +433,55 @@ int main()
         (void) m0.apply_wall_support(rc::door::WallSupport{});   // inactive, nothing entered before: bit for bit
         CHECK(m0.state().s == 2.5f and m0.state().w == 1.0f and m0.covariance_full() == make(2.5f, 0.30f).covariance_full());
 
+        // (g) ★SOFT WALL MEMBERSHIP (fix 3, owner 12-13): tourDM door_24, the wardrobe front, drifted 0.5 m into the room; the band switch
+        //     dropped its wall factors and s ran off. Replayed: a door at the wall's end (s 0.15 on a 6 m wall), data pulling it past the
+        //     end (s → −0.6, σ 0.5 per cycle), the plane drifting 0 → 0.5 m into the room over 30 cycles after 10 on the line. The hard
+        //     switch (the old policy) lets s run; the soft membership carries the along-wall posterior: s stays, σ_s within its own
+        //     posterior at the last cycle on the line.
+        {
+            const std::vector<Eigen::Vector2f> poly{{0.f, 0.f}, {6.f, 0.f}, {6.f, 5.f}, {0.f, 5.f}};
+            const rc::DoorBelief::FieldNuisance band{};
+            const auto replay = [&](bool soft, float& s_line, float& sd_line, float& sd_max)
+            {
+                rc::DoorBelief b = make(0.15f, 0.30f);
+                std::vector<std::pair<float, float>> tr;
+                for (int k = 0; k < 40; ++k)
+                {
+                    const float drift = k < 10 ? 0.0f : 0.5f * float(k - 9) / 30.0f;
+                    b.set_wall({0.f, drift}, {1.f, 0.f});
+                    b.predict();
+                    b.fuse_slide(-0.6f - b.state().s, 0.25f);
+                    const rc::door::CarryingWall cw = rc::door::door_carrying_run(b.aperture(), poly, band.depth_lo, band.depth_hi, soft);
+                    const float member = soft and cw.ok ? rc::door::wall_membership(cw.offset, rc::door::RoomBand{0.20f, 0.10f}, 0.10f) : 1.0f;
+                    rc::door::WallSupport ws;
+                    if (cw.ok)
+                    {
+                        (void) b.reframe_onto_line(cw.O, cw.u, member >= 1.0f - member ? 1.0f : 0.0f);   // the mode, as door_fit.cpp
+                        std::tie(ws.lo, ws.hi) = rc::door::carrying_run_on_axis(b.aperture(), cw);
+                        ws.sigma = 0.10f;
+                    }
+                    (void) b.apply_wall_support(ws, nullptr, nullptr, nullptr, member);
+                    tr.emplace_back(b.state().s, std::sqrt(b.covariance()(0, 0)));
+                    if (k == 9) { s_line = b.state().s; sd_line = tr.back().second; }
+                }
+                sd_max = 0.f;
+                for (std::size_t k = 10; k < tr.size(); ++k) sd_max = std::max(sd_max, tr[k].second);
+                std::print("    {}: s every 5th cycle", soft ? "soft membership" : "band switch    ");
+                for (std::size_t k = 4; k < tr.size(); k += 5) std::print(" {:+.3f}({:.3f})", tr[k].first, tr[k].second);
+                std::print("\n");
+                return tr.back().first;
+            };
+            float sh = 0, dh = 0, mh = 0, ss = 0, ds = 0, ms = 0;
+            std::print("(g) door_24 drift replay (s(σ_s)):\n");
+            const float hard_end = replay(false, sh, dh, mh), soft_end = replay(true, ss, ds, ms);
+            CHECK(hard_end < sh - 3.0f * dh);                       // the old switch: s runs off once the plane leaves the band
+            CHECK(std::abs(soft_end - ss) < 3.0f * ds);             // soft: s stays where its along-wall posterior had it
+            CHECK(ms <= ds * (1.0f + 1e-3f));                       // σ_s bounded by its own posterior on the line
+            const rc::door::RoomBand rb{0.20f, 0.10f};
+            CHECK(rc::door::wall_membership(0.0f, rb, 0.10f) == 1.0f and rc::door::wall_membership(-0.15f, rb, 0.10f) == 1.0f);   // in the wall
+            CHECK(rc::door::wall_membership(0.5f, rb, 0.10f) < 3e-3f);                                                         // 0.5 m into the room
+        }
+
         // (f) WHY THE LIVE σ_s WAS 0.036: the low LiDAR's through-SLIVER (a 1-bin span: the aperture contains that point, s is
         //     uniform over a full width, R = slack²/12 ≈ 0.083 m²) re-read from a PARKED base ~60 times. Fused as 60 independent
         //     looks (credit 1, the old update) σ_s collapses 0.60 → 0.29/√60 ≈ 0.037 m — the live run's 0.036. Credited by the
