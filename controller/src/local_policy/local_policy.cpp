@@ -127,7 +127,7 @@ float p_arrived(const PolicyInput& in, const Pose2& at)
 // progress(start, cont end) / (dur + cont duration)); ub_rate: the same over ALL continuations (no contact sweep).
 struct Cand { float v, w; float lps = 0.f, prog = 0.f, prog2 = 0.f, ub2 = 0.f, dur = 0.f, rate = 0.f, tau = 0.f, ub_rate = 0.f, lpc = 0.f; Pose2 end{}, plan_end{};
               bool has_cont = false; float cont_v = 0.f, cont_w = 0.f, cont_dur = 0.f;
-              float lpu = 0.f, blind1 = 0.f, ded1 = 0.f, blind_plan = 0.f, cprog = 0.f; bool elig = false, lpc_done = false; int conts = -1;
+              float lpu = 0.f, blind1 = 0.f, ded1 = 0.f, blind_plan = 0.f, cprog = 0.f, pref1 = 0.f; bool elig = false, lpc_done = false; int conts = -1;
               bool stop = false; };   // F2: the brake-to-rest command (0, 0) from a moving state — a release candidate only
 
 // Contact log-probability of (v, w) started at `from` with velocity (v0, w0); `end` receives the rest pose.
@@ -309,17 +309,63 @@ bool goal_reached(const PolicyInput& in)
 //   (measured: side-on test, the best end pose 0.11 m from the goal read k = 4/14).
 namespace
 {
+// ★ motion preferences: the speeds the preferences settle on — v_pref (1+tol), +-w_pref (1+tol), each slow_near's v (1+tol) — are put among the
+//   candidate values (first leg AND continuations), clipped to the window [lo, hi] the other values live in, and values that coincide with a grid
+//   point are not added twice. Without them the grid (n_v = 7) cannot land on the cost's minimiser and the chosen speed is a grid neighbour.
+void add_pref_speeds(const PolicyInput& in, float vlo, float vhi, float wlo, float whi, std::vector<float>& vs, std::vector<float>& ws)
+{
+    const auto put = [](std::vector<float>& xs, float x, float lo, float hi)
+    {
+        if (not (x >= lo and x <= hi)) return;
+        if (std::ranges::none_of(xs, [x](float y) { return std::abs(y - x) < 1e-4f; })) xs.push_back(x);
+    };
+    if (in.v_pref > 0.f) put(vs, rc::pref::preferred_speed(in.v_pref, in.v_level, vhi), vlo, vhi);
+    if (in.w_pref > 0.f)
+    {
+        const float w_star = rc::pref::preferred_speed(in.w_pref, in.w_level, whi);
+        put(ws, w_star, wlo, whi); put(ws, -w_star, wlo, whi);
+    }
+    for (const auto& sn : in.slow_near) put(vs, rc::pref::preferred_speed(sn.first.v, sn.first.level, vhi), vlo, vhi);
+}
 std::vector<std::pair<float, float>> coarse_set(const PolicyInput& in, const PolicyParams& p)
 {
     const float vc = std::min(in.base.v_max, in.base.a_lin * p.horizon_s);
     const float wc = std::min(in.base.w_max, in.base.a_rot * p.horizon_s);
     auto vs = linspace(-vc, vc, p.n_cont_v), ws = linspace(-wc, wc, p.n_cont_w);
+    add_pref_speeds(in, -vc, vc, -wc, wc, vs, ws);
     keep_executable(vs, in.base.v_min_eff);
     keep_executable(ws, in.base.w_min_eff);
     std::vector<std::pair<float, float>> out;
     for (float v : vs) for (float w : ws) if (v != 0.f or w != 0.f) out.emplace_back(v, w);
     return out;
 }
+
+// ★ MOTION PREFERENCES (2026-12-11): the nats a candidate PLAN pays for how it moves — speed over the stated one, turn rate over the
+//   stated one, speed near a named object. Each leg (the candidate, then its continuation if the plan has one) is charged at its own
+//   command and the legs are time-weighted, because the progress credit it competes with is a RATE over the whole plan. k_credit =
+//   horizon_s / progress_scale_m is the credit's nats per (m/s): the preference is in the same units as the progress it trades against.
+//   The cost enters the plan's RATE as rate_scale x its time-averaged nats (net_rate below), so a continuation is picked on the
+//   preference-adjusted rate too and the decision score stays  lps + rate / rate_scale + lpc.  No preference stated => 0.
+float leg_pref_nats(const PolicyInput& in, float k_credit, float v, float w, const std::vector<Pose2>* sw)
+{
+    float n = 0.f;
+    if (in.v_pref > 0.f) n += rc::pref::speed_cost_nats(std::abs(v), in.v_pref, in.v_level, k_credit);
+    if (in.w_pref > 0.f) n += rc::pref::turn_cost_nats(std::abs(w), in.w_pref, in.w_level, k_credit, in.body_radius_m);
+    if (sw != nullptr)
+        for (const auto& [s, fp] : in.slow_near)
+        {
+            float dmin = kInf;
+            for (const Pose2& q : *sw) dmin = std::min(dmin, fp.distance_to(q.p));
+            dmin = std::max(0.f, dmin - in.body_radius_m);   // from the body's outline, not its centre
+            n += rc::pref::slow_near_cost_nats(std::abs(v), dmin, s, k_credit);
+        }
+    return n;
+}
+bool has_motion_prefs(const PolicyInput& in) { return in.v_pref > 0.f or in.w_pref > 0.f or not in.slow_near.empty(); }
+
+// The preference-adjusted rate of a plan: its progress rate less rate_scale x the time-weighted nats of its legs.
+float pref_rate_scale(const PolicyParams& p) { return p.progress_scale_m / std::max(p.horizon_s, 1e-3f); }
+float pref_k_credit(const PolicyParams& p) { return p.horizon_s / std::max(p.progress_scale_m, 1e-6f); }
 
 // The coarse continuation ROLLOUTS from a pose at rest, computed once per end pose and cached (round 4: they feed both
 // the continuability count and the second step of the two-step progress, and the Drive bound below).
@@ -346,7 +392,7 @@ Conts make_conts(const PolicyInput& in, const PolicyParams& p, const Pose2& from
 float eval_conts(const PolicyInput& in, const PolicyParams& p, const Pose2& from, const Conts& c,
                  const Pose2* ref = nullptr, float base_dur = 0.f, float* best_prog = nullptr, float* best_rate = nullptr,
                  float* best_rate_dur = nullptr, Pose2* best_rate_end = nullptr, std::pair<float, float>* best_rate_cmd = nullptr,
-                 float blind_base = 0.f, float* best_prog_raw = nullptr, bool credited = false)
+                 float blind_base = 0.f, float* best_prog_raw = nullptr, bool credited = false, float pref_base = 0.f)
 {
     if (best_prog_raw) *best_prog_raw = -kInf;
     if (best_rate_dur) *best_rate_dur = 0.f;
@@ -368,7 +414,10 @@ float eval_conts(const PolicyInput& in, const PolicyParams& p, const Pose2& from
         const float bi = cm ? kBlindPrice * bl_i + kReversePrice * reverse_length(c.sw[i], in) : 0.f;   // deduction of this leg
         const float blind = ref ? (credited ? blind_base : 0.f) + bi : 0.f;                              // blind_base = the first leg's
         bl[i] = blind;
-        items.push_back({i, progress(in, from, c.sw[i].back()) - bi, pr, ref ? (pr - blind) / (base_dur + dj) : -kInf, dj, bl_i, bi});
+        float rt = ref ? (pr - blind) / (base_dur + dj) : -kInf;
+        if (ref and has_motion_prefs(in))   // the plan's nats: the first leg's, then this continuation's, time-weighted (motion preferences)
+            rt -= pref_rate_scale(p) * (pref_base * base_dur + leg_pref_nats(in, pref_k_credit(p), c.cmd[i].first, c.cmd[i].second, &c.sw[i]) * dj) / (base_dur + dj);
+        items.push_back({i, progress(in, from, c.sw[i].back()) - bi, pr, rt, dj, bl_i, bi});
     }
     std::ranges::sort(items, std::greater{}, &Item::rt);
     // ★ Task R: a continuation counts toward continuability if it makes CREDITED progress (above the field's resolution when the camera
@@ -506,6 +555,7 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
     //   rolled out from the current velocity like every other candidate).
     const float vr = std::min(in.base.v_max, in.base.a_lin * T), wr = std::min(in.base.w_max, in.base.a_rot * T);
     vs.push_back(0.f); ws.push_back(0.f);
+    add_pref_speeds(in, vlo, vhi, wlo, whi, vs, ws);
     if (vlo >= 0.f) vs.push_back(-vr);
     if (wlo >= 0.f) ws.push_back(-wr);
     if (whi <= 0.f) ws.push_back(wr);
@@ -533,9 +583,10 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
             c.lps = lp_safe(in, p, start, in.v_now, in.w_now, v, w, &c.end, std::log1p(-p.release_risk_max), &c.dur);
             // ★ Task R: the swept space the camera has not looked at carries the unseen-contact prior, in the same units as the
             //   seen cells' P(contact): lps_u = lps + (blind / (v_max T)) log(1 - kPriorBlocked); eligibility reads lps_u
+            std::vector<Pose2> sw1;   // the first leg's rollout, made once for the camera model and the motion preferences
             if (not stop and in.camera_half_fov_rad >= 0.f)
             {
-                const auto sw1 = rollout(start, in.v_now, in.w_now, v, w, p.horizon_s, in.base, p.dt);
+                sw1 = rollout(start, in.v_now, in.w_now, v, w, p.horizon_s, in.base, p.dt);
                 c.blind1 = blind_length(sw1, in);
                 c.ded1 = kBlindPrice * c.blind1 + kReversePrice * reverse_length(sw1, in);
             }
@@ -543,6 +594,11 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
             c.elig = not stop and eligible(c.lpu, p);
             if (c.elig)
             {
+                if (has_motion_prefs(in))   // the first leg's motion-preference nats (the plan's net rate is read from them)
+                {
+                    if (sw1.empty()) sw1 = rollout(start, in.v_now, in.w_now, v, w, p.horizon_s, in.base, p.dt);
+                    c.pref1 = leg_pref_nats(in, pref_k_credit(p), v, w, &sw1);
+                }
                 c.prog = progress(in, start, c.end); ++d.eligible;
                 c.cprog = c.prog - c.ded1;   // credited: blind and reverse travel earn nothing
             }
@@ -573,10 +629,10 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
         Pose2 second_end = c.end;
         std::pair<float, float> second_cmd{0.f, 0.f};
         float second_raw = -kInf;
-        c.lpc = eval_conts(in, p, c.end, ensure_conts(c), &start, c.dur, &second, &second_rate, &second_dur, &second_end, &second_cmd, c.ded1, &second_raw, drive_mode);
+        c.lpc = eval_conts(in, p, c.end, ensure_conts(c), &start, c.dur, &second, &second_rate, &second_dur, &second_end, &second_cmd, c.ded1, &second_raw, drive_mode, c.pref1);
         const bool credit = drive_mode and in.camera_half_fov_rad >= 0.f;
         // credited rates (blind_length): the candidate alone, or the candidate and its best continuation (already credited)
-        const float rate1 = (credit ? c.cprog : c.prog) / c.dur;
+        const float rate1 = (credit ? c.cprog : c.prog) / c.dur - pref_rate_scale(p) * c.pref1;   // motion preferences: net of the first leg's nats
         const bool one_step = rate1 >= second_rate;
         c.rate = one_step ? rate1 : second_rate;
         // WHETHER a plan descends: the candidate's own raw progress, or the best CREDITED continuation (second): a turn whose only

@@ -739,10 +739,12 @@ QJsonArray ChatSession::tools_json() const
         "reading chair\", \"this chair is grandma's chair\" (kind names), \"this room is the kitchen\", \"call room_2 the "
         "bedroom\" (kind names_room); to drop a name, the same kind with an empty name. A name they gave works afterwards "
         "wherever an object or room name does. ALSO when they say where the robot should or should not go: \"never go "
-        "into the bathroom\", \"rather not use door_2\", \"stay in room_1 if you can\" (kind prefers). ALSO when they tell you "
+        "into the bathroom\", \"rather not use door_2\", \"stay in room_1 if you can\" (kind prefers), or HOW it should "
+        "move: \"go slower\", \"don't go faster than 0.3\", \"keep a metre from the table\", \"slow down near that "
+        "chair\" (kind prefers with pref max_speed, max_turn_rate, clearance, slow_near). Give a number only if the "
+        "person said one; the card shows every number to them. ALSO when they tell you "
         "what they saw in the world: \"door_2 is shut\", \"the chair in the kitchen is gone\" (kind observes; not an "
-        "instruction: \"I shut door_2\" is not a place preference). NOT for how to move "
-        "(\"go slower\"): that is not a place.",
+        "instruction: \"I shut door_2\" is not a place preference).",
         QJsonObject{{"kind", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"name", "owns", "disowns", "forget", "names", "names_room", "prefers", "observes"}},
                                          {"description", "name: they tell their name; owns: an object is theirs; disowns: "
                                                          "an object is not theirs; forget: they ask the robot to forget "
@@ -764,9 +766,19 @@ QJsonArray ChatSession::tools_json() const
                                                            "the door (door_2). For observes: the door (door_2) or the object as they said it; "
                                                            "always the name exactly as they said it, even one not in the STATE (the robot decides "
                                                            "what it refers to; never swap in a door or object you can see)"}}},
-                    {"pref", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"avoid_room", "prefer_room", "avoid_door"}},
+                    {"pref", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"avoid_room", "prefer_room", "avoid_door", "max_speed", "max_turn_rate", "clearance", "slow_near"}},
                                          {"description", "for prefers: avoid_room (do not go into it), prefer_room (stay in "
-                                                         "it), avoid_door (do not use it)"}}},
+                                                         "it), avoid_door (do not use it); max_speed (go no faster than value), "
+                                                         "max_turn_rate (turn no faster than value), clearance (keep value metres "
+                                                         "from the object in object), slow_near (no faster than value within "
+                                                         "radius of the object in object)"}}},
+                    {"value", QJsonObject{{"type", "number"},
+                                          {"description", "for max_speed / slow_near: m/s; max_turn_rate: rad/s; clearance: metres. "
+                                                          "ONLY the number the person said; leave it out for \"go slower\" (the "
+                                                          "robot picks a fraction of its reference and the card shows it)"}}},
+                    {"radius", QJsonObject{{"type", "number"},
+                                           {"description", "slow_near: metres around the object over which the slow-down "
+                                                           "fades; only if the person said one (else 1.0, shown on the card)"}}},
                     {"level", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"rather", "dont", "never"}},
                                           {"description", "for prefers, how strongly they said it: rather (\"rather not\", "
                                                           "\"if you can\"), dont (\"please don't\", \"don't\"), never "
@@ -1983,11 +1995,51 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
         const auto lv = rc::pref::parse_level(args.value("level").toString().trimmed().toStdString());
         const std::string sc = args.value("scope").toString().trimmed().toStdString();
         const auto scope = rc::pref::parse_scope(sc.empty() ? "always" : sc);
-        if (not pk) return refuse("pref must be avoid_room, prefer_room or avoid_door");
+        if (not pk) return refuse("pref must be avoid_room, prefer_room, avoid_door, max_speed, max_turn_rate, clearance or slow_near");
         if (not lv) return refuse("level must be rather, dont or never");
         if (not scope) return refuse("scope must be now or always");
         rc::pref::PlacePreference p{.kind = *pk, .level = *lv, .scope = *scope};
-        if (*pk == rc::pref::Kind::avoid_door)
+        const rc::chat::MotionRef ref{.speed_mps = cfg_.motion_reference_speed_mps, .turn_rps = cfg_.motion_reference_turn_rps};
+        std::string motion_object;
+        if (rc::pref::is_motion_kind(*pk))
+        {
+            // a model that fills an unsaid number with 0 means "none": 0 is no speed, no distance
+            const bool has_value = args.value("value").isDouble() and args.value("value").toDouble() != 0.0;
+            const bool clearance = *pk == rc::pref::Kind::clearance;
+            p.value = has_value ? static_cast<float>(args.value("value").toDouble())
+                                : clearance ? 0.f : rc::chat::slower_value(*pk, ref, cfg_.motion_slower_fraction);
+            if (not clearance and not (p.value > 0.f)) return refuse("value must be above zero");
+            if (*pk == rc::pref::Kind::slow_near)
+            {
+                p.radius = args.value("radius").isDouble() and args.value("radius").toDouble() != 0.0 ? static_cast<float>(args.value("radius").toDouble())
+                                                                                        : cfg_.motion_slow_near_radius_m;
+                if (not (p.radius > 0.f)) return refuse("radius must be above zero");
+            }
+            if (*pk == rc::pref::Kind::max_speed or *pk == rc::pref::Kind::max_turn_rate) p.target = "self";
+            else
+            {
+                const auto cands = rc::chat::claim_candidates("owns", object, human_, digest_.objects, remembered_now().objects,
+                                                              recent_object_names(), last_approach_target_, front_half_fov_deg());
+                if (cands.empty()) return refuse("I cannot tell which object they mean: nothing I perceive or remember fits '" + object + "'");
+                if (cands.size() > 1)
+                {
+                    std::vector<std::string> d;
+                    for (const auto& c : cands) d.push_back(c.words);
+                    log_.write("human_claim", QJsonObject{{"kind", q(kind)}, {"object", q(object)}, {"ok", false}, {"ask", static_cast<int>(cands.size())}});
+                    return QStringLiteral("ASK the person, in these words: ") + q(rc::chat::which_question(d)) +
+                           QStringLiteral(" Nothing is stored; call human_claim again with the name they choose.");
+                }
+                if (cands.front().uid == 0)
+                    return refuse(cands.front().name + " has no long-term memory id (its agent does not publish one), so a preference about it could not be kept");
+                if (clearance and not has_value)
+                    return QStringLiteral("ASK the person, in these words: ") + q(rc::chat::clearance_distance_question(cands.front().words)) +
+                           QStringLiteral(" Nothing is stored; call human_claim again with the distance they give (metres).");
+                if (not (p.value > 0.f)) return refuse("value must be above zero");
+                p.target = std::format("mem:{}", cands.front().uid);
+                motion_object = cands.front().words;
+            }
+        }
+        else if (*pk == rc::pref::Kind::avoid_door)
         {
             std::vector<std::string> doors(digest_.facts.doors.begin(), digest_.facts.doors.end());
             if (const auto topo = remembered_topology(); topo.has_value())
@@ -2005,7 +2057,8 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
             p.target = room;
         }
         claim.value = rc::pref::encode_claim(p);
-        described = rc::pref::preference_words(p, human_.room_names);
+        described = rc::pref::is_motion_kind(p.kind) ? rc::chat::motion_words(p, motion_object, ref)
+                                                     : rc::pref::preference_words(p, human_.room_names);
         object_name = p.target;
     }
     else if (kind == "observes")
@@ -2055,7 +2108,7 @@ QString ChatSession::do_human_claim(const QJsonObject& args)
     }
     else if (kind == "forget" and name.starts_with("pref:"))
     {
-        const auto it = std::ranges::find_if(prefs_, [&](const rc::pref::PlacePreference& p) { return rc::pref::pref_key(p.kind, p.target) == name; });
+        const auto it = std::ranges::find_if(prefs_, [&](const rc::pref::PlacePreference& p) { return rc::pref::pref_identity_key(p) == name; });
         if (it == prefs_.end()) return refuse("I have no preference '" + name + "': call what_i_learned for the keys");
         claim.value = name;
         described = "you asked me to " + rc::pref::preference_words(*it, human_.room_names);

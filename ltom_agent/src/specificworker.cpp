@@ -290,7 +290,8 @@ void SpecificWorker::compute()
     if (pref_pub_)
     {
         if (not G->get_node("chat_intention").has_value()) book_.drop_session_preferences();
-        pref_pub_->sync(book_.active_preferences());
+        pref_pub_->sync(book_.active_preferences(),
+                        [this](std::uint64_t uid) { return repertory_->live_name_for_memory(uid); });
     }
 
     // Recall nodes: the remembered, absent members of the offered classes, in the room the robot is in now.

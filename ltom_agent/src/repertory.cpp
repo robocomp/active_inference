@@ -33,11 +33,21 @@ bool wants_keyframe(const Entry& e, const Sighting& s)
 }
 }
 
+std::string Repertory::live_name_for_memory(std::uint64_t mem_uid) const
+{
+    if (const auto e = entries_.find(mem_uid); e != entries_.end() and e->second.continued_by)
+        if (const auto l = live_names_.find(*e->second.continued_by); l != live_names_.end()) return l->second;
+    const auto l = live_names_.find(mem_uid);
+    return l == live_names_.end() ? std::string{} : l->second;
+}
+
 Changes Repertory::observe(std::span<const Sighting> alive, const std::set<std::uint32_t>& owners_present,
                           const std::set<std::uint64_t>& present, std::int64_t now_ms)
 {
     Changes ch;
     std::set<std::uint64_t> seen;
+    live_names_.clear();
+    for (const Sighting& s : alive) live_names_[s.uid] = s.name;
 
     for (const Sighting& s : alive)
     {

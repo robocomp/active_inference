@@ -131,7 +131,7 @@ struct Problem
 {
     // Row ranges per term, so a solve can be split into WHICH term is paying. A total tells you nothing
     // about whether a bounded term is being swamped by an unbounded one.
-    int row_bend = 0, row_jerk = 0, row_clear = 0, row_anchor = 0, row_gauge = 0;
+    int row_bend = 0, row_jerk = 0, row_clear = 0, row_anchor = 0, row_gauge = 0, row_pref = 0;
     // Residual rows and the sparse-by-construction Jacobian. ASSEMBLED dense — that part is O(rows*cols)
     // and stays honest — but the NORMAL EQUATIONS are formed and solved SPARSELY (see the solve).
     //
@@ -199,7 +199,8 @@ void assemble(const std::vector<Eigen::Vector2f> &ctrl,
 
     // The bound is a SCALAR per interior control point; the second difference is a vector, hence two rows.
     const std::size_t n_bend_rows = cfg.curvature_bound ? n_bend : 2 * n_bend;
-    const int rows = static_cast<int>(n_bend_rows + 2 * n_jerk + n_quad + 2 * n_anch + n_gauge);
+    const std::size_t n_pref = cfg.extra_density ? n_quad : 0;
+    const int rows = static_cast<int>(n_bend_rows + 2 * n_jerk + n_quad + 2 * n_anch + n_gauge + n_pref);
     out.r.setZero(rows);
     out.J.setZero(rows, nvar);
 
@@ -494,7 +495,57 @@ void assemble(const std::vector<Eigen::Vector2f> &ctrl,
             ++row;
         }
     }
-    out.row_gauge = row - mark;
+    out.row_gauge = row - mark; mark = row;
+
+    // ── PREFERENCE (motion preferences): one row per quadrature sample, r² = w_pref·density·ds, so E_pref = w_pref·∫ density ds.
+    //    Last, so the normaliser's slice offsets above stay valid. ds = |dc/dt|/kQuadPerSpan, metres; the density's gradient by
+    //    central differences (the density is a callable, not a formula); the tangent is held constant within an iteration like
+    //    the clearance target's heading.
+    //    ★ THE EXCHANGE RATE (final review I1, 2026-12-12), derived, not chosen. ∫ density ds is NATS along the curve. The
+    //    clearance rows are nats too: in the risk form a row² is the surprisal −log Φ(gap/σ) of "no contact" at that sample, and
+    //    the barrier's (σ/gap)² is the Chebyshev bound on P(contact) there, which is the same surprisal −log(1−P) ≈ P while it is
+    //    small. But the clearance term is the MEAN over the n_quad samples weighted by its precision w_clear·bias_g, i.e. it pays
+    //    (w_clear·bias_g / n_quad) per nat. Added at weight 1, a person's nat was worth n_quad / (w_clear·bias_g) nats of contact
+    //    risk — ~30x on a 6 m route, growing with route length — and a `never` clearance beside a door pushed the route into the
+    //    jamb (the UVD guard reverted it; test_route_pref_density's passage case). One nat is one nat: the preference pays the
+    //    clearance term's own rate, so the speed<->safety dial (bias_g) moves both together and neither outvotes the other by
+    //    a factor of the sample count.
+    if (n_pref > 0)
+    {
+        constexpr float kFd = 0.01f;   // finite-difference step of the density gradient, m (one EDT cell is 0.05)
+        const float w_pref = sc_t.clear * (cfg.w_clear * bias_g) / static_cast<float>(std::max<std::size_t>(1, n_quad));
+        for (std::size_t s = 0; s < n_spans; ++s)
+            for (int q = 0; q < kQuadPerSpan; ++q)
+            {
+                const float t = (static_cast<float>(q) + 0.5f) / static_cast<float>(kQuadPerSpan);
+                const auto B = basis(t);
+                const auto B1 = basis_d1(t);
+                Eigen::Vector2f c = Eigen::Vector2f::Zero(), tan = Eigen::Vector2f::Zero();
+                for (int k = 0; k < 4; ++k) { c += B[k] * pad[s + k]; tan += B1[k] * pad[s + k]; }
+                const float ds = tan.norm() / static_cast<float>(kQuadPerSpan);
+                const float dens = cfg.extra_density(c);
+                const float e = w_pref * dens * ds;
+                if (not (e > 1e-12f)) { ++row; continue; }          // no density here: no residual, no gradient
+                const float rr = std::sqrt(e);
+                out.r(row) = rr;
+                Eigen::Vector2f gd;
+                for (int a = 0; a < 2; ++a)
+                {
+                    Eigen::Vector2f dx = Eigen::Vector2f::Zero(); dx[a] = kFd;
+                    gd[a] = (cfg.extra_density(c + dx) - cfg.extra_density(c - dx)) / (2.f * kFd);
+                }
+                const Eigen::Vector2f dr = gd * (w_pref * ds / (2.f * rr));
+                for (int k = 0; k < 4; ++k)
+                {
+                    const int v = var_of(pad_to_ctrl(s + k, M), lo, hi);
+                    if (v < 0) continue;
+                    out.J(row, v)     += dr.x() * B[k];
+                    out.J(row, v + 1) += dr.y() * B[k];
+                }
+                ++row;
+            }
+    }
+    out.row_pref = row - mark;
 }
 
 }  // namespace
@@ -668,7 +719,8 @@ RouteOptimizerReport optimize_route(std::vector<Eigen::Vector2f> &ctrl, const Ro
         rep.e_jerk   = pr.r.segment(o, pr.row_jerk).squaredNorm();   o += pr.row_jerk;
         rep.e_clear  = pr.r.segment(o, pr.row_clear).squaredNorm();  o += pr.row_clear;
         rep.e_anchor = pr.r.segment(o, pr.row_anchor).squaredNorm(); o += pr.row_anchor;
-        rep.e_gauge  = pr.r.segment(o, pr.row_gauge).squaredNorm();
+        rep.e_gauge  = pr.r.segment(o, pr.row_gauge).squaredNorm();   o += pr.row_gauge;
+        rep.e_pref   = pr.r.segment(o, pr.row_pref).squaredNorm();
     }
 
     // ── UNIFORM VISIBILITY DEFORMATION ────────────────────────────────────────────────────────────
@@ -787,7 +839,7 @@ RouteOptimizerReport optimize_route(std::vector<Eigen::Vector2f> &ctrl, const Ro
     if (ran_away or lost_clearance or broke_feasibility or not uvd_ok)
     {
         std::printf("[route-opt] REJECTED and reverted: %s%s%s%s%s (max move %.2f m vs limit %.2f, "
-                    "clearance %.3f -> %.3f m) [kappa %.3f | jerk %.3f | clear %.3f | anchor %.3f | gauge %.3f]. "
+                    "clearance %.3f -> %.3f m) [kappa %.3f | jerk %.3f | clear %.3f | pref %.3f | anchor %.3f | gauge %.3f]. "
                     "The un-optimised route is used.\n",
                     ran_away ? "control points ran away" : "",
                     (ran_away and (lost_clearance or broke_feasibility)) ? " and " : "",
@@ -795,7 +847,7 @@ RouteOptimizerReport optimize_route(std::vector<Eigen::Vector2f> &ctrl, const Ro
                     broke_feasibility ? "the body no longer FITS where it did (exact footprint test)" : "",
                     not uvd_ok ? " the route was deformed ACROSS an obstacle (UVD)" : "",
                     rep.max_move_m, move_limit, rep.min_clearance_before, rep.min_clearance_after,
-                    rep.e_kappa, rep.e_jerk, rep.e_clear, rep.e_anchor, rep.e_gauge);
+                    rep.e_kappa, rep.e_jerk, rep.e_clear, rep.e_pref, rep.e_anchor, rep.e_gauge);
         std::fflush(stdout);
         ctrl = initial;
         rep.rejected = true;
@@ -808,10 +860,10 @@ RouteOptimizerReport optimize_route(std::vector<Eigen::Vector2f> &ctrl, const Ro
     if (cfg.verbose)
     {
         std::printf("[route-opt] %zu ctrl pts, %d iters: cost %.4f -> %.4f "
-                    "[kappa %.3f | jerk %.3f | clear %.3f | anchor %.3f | gauge %.3f], "
+                    "[kappa %.3f | jerk %.3f | clear %.3f | pref %.3f | anchor %.3f | gauge %.3f], "
                     "clearance %.3f -> %.3f m, max move %.3f m%s\n",
                     M, rep.iterations, rep.cost_before, rep.cost_after,
-                    rep.e_kappa, rep.e_jerk, rep.e_clear, rep.e_anchor, rep.e_gauge,
+                    rep.e_kappa, rep.e_jerk, rep.e_clear, rep.e_pref, rep.e_anchor, rep.e_gauge,
                     rep.min_clearance_before, rep.min_clearance_after, rep.max_move_m,
                     cfg.freeze_before > 0 ? " (prefix frozen)" : "");
         std::fflush(stdout);

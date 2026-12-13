@@ -400,6 +400,42 @@ static void unknown_saved_report_skipped_rest_loads()
     if (b2.human().reports.size() == 1) CHECK(b2.human().reports[0].report.target == "door_2");
 }
 
+static void test_motion_pref_survives_save_load()
+{
+    std::setlocale(LC_ALL, "");
+    const fs::path f = fresh_dir() / "rep.json";
+    Repertory r = make_repertory();
+    HumanBook b;
+    b.apply(Claim{ClaimKind::prefers, "max_speed|self|dont|always|0.3", 0, "slower", 1}, r, 1794420000000);
+    b.apply(Claim{ClaimKind::prefers, "max_speed|self|dont|always|0.15", 0, "even slower", 2}, r, 1794420001000);
+    b.apply(Claim{ClaimKind::prefers, "slow_near|room_3|dont|always|0.2|1.5", 0, "slow near the bathroom", 3}, r, 1794420002000);
+    CHECK(save_repertory(f, r, &b));
+    Repertory r2(3000);
+    HumanBook b2;
+    CHECK(load_repertory(f, r2, &b2) == LoadResult::loaded);
+    const auto a = b2.active_preferences();
+    CHECK(a.size() == 2);
+    for (const auto& p : a)
+    {
+        if (p.kind == rc::pref::Kind::max_speed) CHECK(std::abs(p.value - 0.15f) < 1e-6f and p.radius == 0.f);
+        else if (p.kind == rc::pref::Kind::slow_near) CHECK(std::abs(p.value - 0.2f) < 1e-6f and std::abs(p.radius - 1.5f) < 1e-6f);
+        else CHECK(false);
+    }
+}
+
+static void test_session_motion_pref_not_saved()
+{
+    const fs::path f = fresh_dir() / "rep.json";
+    Repertory r = make_repertory();
+    HumanBook b;
+    b.apply(Claim{ClaimKind::prefers, "max_speed|self|dont|now|0.15", 0, "slower for now", 1}, r, 1794420000000);
+    CHECK(save_repertory(f, r, &b));
+    Repertory r2(3000);
+    HumanBook b2;
+    CHECK(load_repertory(f, r2, &b2) == LoadResult::loaded);
+    CHECK(b2.active_preferences().empty() and b2.human().preferences.empty());
+}
+
 int main()
 {
     test_thumbnails_survive_a_round_trip();
@@ -419,6 +455,8 @@ int main()
     test_file_without_humans_loads();
     test_save_keeps_entries_with_humans();
     test_session_preference_not_saved();
+    test_motion_pref_survives_save_load();
+    test_session_motion_pref_not_saved();
     test_reports_survive_save_load();
     unknown_saved_report_skipped_rest_loads();
     if (failures == 0) std::println("test_repertory_io: ok");

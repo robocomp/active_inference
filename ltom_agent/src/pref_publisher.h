@@ -8,6 +8,7 @@
 
 #include <dsr/api/dsr_api.h>
 
+#include <functional>
 #include <memory>
 #include <set>
 #include <span>
@@ -24,7 +25,10 @@ public:
     explicit PrefPublisher(std::shared_ptr<DSR::DSRGraph> G);
     /// Make the graph hold exactly `want`: one node per (kind, target), updated in place when its level/words change,
     /// deleted when no longer wanted. Writes only on change; touches only metaconcept nodes named ltom_pref_*.
-    void sync(std::span<const rc::pref::PlacePreference> want);
+    /// `live_name` maps a memory uid to the live node that continues it ("" = not live): a clearance / slow_near preference
+    /// names its object as "mem:<uid>" (stable across restarts) and is published with that live node's name as its target.
+    using LiveName = std::function<std::string(std::uint64_t)>;
+    void sync(std::span<const rc::pref::PlacePreference> want, const LiveName& live_name = {});
 
 private:
     std::shared_ptr<DSR::DSRGraph> G_;

@@ -405,6 +405,14 @@ private:
     std::optional<rc::policy::GoalSpec> policy_goal_;            // the goal the Navigator holds
     std::string policy_goal_who_;
     std::size_t policy_world_hash_ = 0;                          // the planner world the field was built on
+    // ★ MOTION PREFERENCES (2026-12-11): the world model's copy, taken once per cycle in sync_world_state; the policy, the route and the
+    // tracker's limit all read these.
+    rc::pref::MotionPrefs motion_prefs_{};
+    std::vector<rc::policy::ClearanceFootprint> motion_clear_{};
+    std::vector<rc::policy::SlowNearFootprint> motion_slow_{};
+    std::string motion_tracker_logged_{};
+    std::string policy_motion_sig_{};                            // the clearance entries (clearance_field_signature) the field's density was built with
+    [[nodiscard]] float motion_body_radius() const;
     std::optional<rc::RobotFootprint> policy_body_;              // the BARE body (contact is against the bare hull)
     rc::policy::UnseenContact policy_unseen_;
     std::deque<rc::policy::SentCommand> policy_sent_;            // send history (s, steady) for the commands in force
@@ -1446,6 +1454,9 @@ private:
     [[nodiscard]] std::optional<float> clearance_speed_limit(const DrivenCurve &curve,
                                                              const ControllerRobotPose &robot_pose,
                                                              const rc::TrajectoryController &path_controller) const;
+    // The tracker's speed ceilings from the preferences: v* / w* (the cost's minimisers), and the along-curve slow_near profile value here.
+    [[nodiscard]] std::optional<float> motion_speed_limit(const DrivenCurve &curve, const ControllerRobotPose &robot_pose,
+                                                          const rc::TrajectoryController &path_controller) const;
     // ROUTE REPAIR. Set by the recovery reflexes (visible blockage, or a wedge that dropped a virtual
     // disc) and consumed in the continuous-route branch of ensure_current_plan. Without it those
     // reflexes are inert in route mode: they create the obstacle and reset current_plan_, but the route

@@ -135,7 +135,7 @@ private:
     Claim claim_;
     Pose2 predicted_pose(const Claim& c, float el) const;
     static float no_shortening(float D, float sig, float T);
-    float route_risk_weight_ = 1.f;
+    float route_risk_weight_ = 1.f;   // UNREAD (parked, see set_route_risk_weight): the clearance density's nats scale is moot here
     std::optional<float> goal_heading(const Pose2& at) const;
     float remaining_time(const Pose2& at, const BaseLimits& b) const;
     void build();
