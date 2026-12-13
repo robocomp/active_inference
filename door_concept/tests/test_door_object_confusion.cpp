@@ -53,7 +53,7 @@ struct Run { float zed = 0.f, L = 0.f; std::vector<std::string> ledgers; std::ve
 
 // `frames` ZED frames from each standpoint (one visit per standpoint: separate views), a door mask at the place in every frame.
 static Run run(bool on, const rc::DoorFitState& th, std::span<const rc::exclusion::Claim> objects, std::span<const Vec2f> standpoints,
-               int frames, bool hits = true)
+               int frames, bool hits = true, int objects_from_view = 0)
 {
     rc::DoorConfig cfg;
     cfg.exist_object_confusion = on;
@@ -81,7 +81,7 @@ static Run run(bool on, const rc::DoorFitState& th, std::span<const rc::exclusio
             std::vector<FrameDetection> dets;
             if (hits) dets.push_back({door_xy, -1.0f, 0});
             fr.dets = dets;
-            fr.objects = objects;
+            if (visit >= objects_from_view) fr.objects = objects;   // a node born later: the earlier frames ran without it
             const auto t = observe_place(pb, th, fr, visit, 0.0f, nullptr);
             if (std::isfinite(t.zed_dl)) { out.zed += t.zed_dl; out.zed_view.back() += t.zed_dl; }
             out.ledgers.push_back(pb.ledger.serialise());
@@ -172,6 +172,48 @@ int main()
                 std::print("(d) hits={} objects={}: identical ledgers and L over {} frames: {}\n", hits, objs.size(), a.ledgers.size(), same);
                 CHECK(same);
             }
+    }
+
+    // ── (f) RE-PRICE PAST VIEWS (owner 12-13, fix 1): the fridge node is born AFTER the door's first views (tourDM p1: refrigerator_26 36 s
+    //    into the run, door_22 earlier). The ledger keeps every view's raw detector sums and re-derives their cover from the CURRENT claims,
+    //    so the history must not matter: a run where the fridge arrives at view 3 ends with EXACTLY the ledger of a run where it was there
+    //    from the first frame (q ⊕ c and f_eff are linear in q, view_ledger.h apply_cover). What the model then says of the place: every
+    //    face-on view fully hidden by the fridge is worth exactly 0 (ρ = f̄/q̄ = 1), the oblique ones at most ln(1 + (1 − o)·hr/c) as in (a);
+    //    with no other channel, L sits at the prior: occlusion holds, a door the fridge hides is neither confirmed nor refuted. ──
+    {
+        const rc::DoorFitState th22 = typical_door_at({1.0f, kWallY}, 0.68f, dc.door_prior_h_m, kRoom);
+        const std::vector<rc::exclusion::Claim> fridge{box("refrigerator_26", 1.0f, 5.0f - 0.30f, 0.68f, 0.60f, 1.90f)};
+        const std::vector<Vec2f> six{stand(3.0f, 0.0f, 1.0f), stand(3.0f, -25.0f, 1.0f), stand(3.0f, 25.0f, 1.0f),
+                                     stand(2.5f, 10.0f, 1.0f), stand(2.5f, -10.0f, 1.0f), stand(3.5f, 0.0f, 1.0f)};
+        const Run late = run(not off, th22, fridge, six, 30, true, 3), always = run(not off, th22, fridge, six, 30, true, 0),
+                  never = run(not off, th22, {}, six, 30, true, 0);
+        std::print("(f) door_22 with the fridge born after 3 views: L {:+.4f}; fridge known from the start {:+.4f}; no fridge {:+.4f}\n",
+                   late.L, always.L, never.L);
+        CHECK(std::abs(late.L - always.L) < 1e-4f);                       // history-independent: the late node re-prices the early views
+        CHECK(late.L < never.L);
+        // a real door 1.2 m from a fridge that arrives later: its views never had the fridge on a sightline, so nothing changes
+        const std::vector<rc::exclusion::Claim> beside{box("refrigerator_26", 1.0f + 0.5f + 0.7f + 0.34f, 5.0f - 0.30f, 0.68f, 0.60f, 1.90f)};
+        const Run real_late = run(not off, th22, beside, six, 30, true, 3);
+        std::print("    a real door with a fridge born beside it later: L {:+.4f} (no fridge {:+.4f})\n", real_late.L, never.L);
+        CHECK(std::abs(real_late.L - never.L) < 1e-4f);
+        // a REMEMBERED ledger (serialised before the fridge existed, the CV1 raw block) re-prices the same way once a reader has the claim
+        const auto parsed = ViewLedger::parse(never.ledgers.back(), false, false);
+        const auto parsed_always = ViewLedger::parse(always.ledgers.back(), false, false);
+        CHECK(parsed.has_value() and parsed_always.has_value() and never.ledgers.back().find(" CV1 ") != std::string::npos);
+        if (parsed and parsed_always)
+        {
+            ViewLedger L = *parsed;
+            L.view_rate_model = dc.exist_view_rate_model;
+            L.apply_cover(th22.aperture.centre_xy(), th22.aperture.across_u(), false, [&](const Eigen::Vector3d& cam)
+            { const ObjectCover oc = object_cover(cam, th22.aperture, fridge); return std::pair{oc.hidden, oc.confusion}; });
+            ViewLedger A = *parsed_always;
+            A.view_rate_model = dc.exist_view_rate_model;
+            A.apply_cover(th22.aperture.centre_xy(), th22.aperture.across_u(), false, [&](const Eigen::Vector3d& cam)
+            { const ObjectCover oc = object_cover(cam, th22.aperture, fridge); return std::pair{oc.hidden, oc.confusion}; });
+            for (std::size_t i = 0; i < L.views().size(); ++i) { L.recompute(i, false); A.recompute(i, false); }
+            std::print("    remembered without the fridge, re-priced on restore: Sc {:+.4f}; remembered with it {:+.4f}\n", L.perceptual_sum(), A.perceptual_sum());
+            CHECK(std::abs(L.perceptual_sum() - A.perceptual_sum()) < 1e-3f);
+        }
     }
     if (fails == 0) std::print("test_door_object_confusion: all passed\n");
     else std::print("test_door_object_confusion: {} FAILURE(S)\n", fails);

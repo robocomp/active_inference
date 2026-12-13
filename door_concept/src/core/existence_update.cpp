@@ -86,15 +86,8 @@ CamResult observe_camera(PlaceBelief& b, const rc::DoorFitState& th, const Exist
     const CameraView view{spec, room_T_cam, windows, windows_known};
     r.g = door_view(view, fr.scene, th);
     r.q = detect_prob(m, r.g, kappa);
-    // ★the modelled objects on this camera's sightlines (object_confusion.h): the door reports only through its visible share (occlusion
-    //  holds), and the objects report a door at the place at their classes' rate c, a cause both hypotheses share. None: o = c = 0, no change.
-    float confusion = 0.0f;
-    if (fr.cfg.exist_object_confusion and not fr.objects.empty())
-    {
-        const ObjectCover oc = object_cover(room_T_cam.block<3, 1>(0, 3), th.aperture, fr.objects);
-        if (oc.hidden > 0.0f) r.q *= 1.0f - oc.hidden;
-        confusion = oc.confusion;
-    }
+    // (the modelled objects on this camera's sightlines are NOT applied here: the ledger keeps the door's own q and re-prices every view,
+    //  past ones included, against the current claims — ViewLedger::apply_cover, observe_place; owner 12-13 fix 1)
     if (not (r.q > 0.0f) and not (r.hit > 0.0f))
         return r;   // nothing reportable and nothing reported: no trial, no view (unseen is not evidence)
     if (ch == Channel::Ricoh and not (r.hit > 0.0f) and not fr.cfg.exist_one_model)   // (one-model: the ricoh's miss is a trial like the ZED's, scored by its fitted model) ★RICOH IS HITS ONLY: a frame with no detection touches no view. Logged only, against the view it would have joined, for the offline detector fit
@@ -103,7 +96,7 @@ CamResult observe_camera(PlaceBelief& b, const rc::DoorFitState& th, const Exist
         return r;
     }
     r.v = b.ledger.observe(xy_of(room_T_cam), door_xy, th.aperture.across_u(), R, po.spread_m, visit);
-    b.ledger.add_bernoulli(r.v, ch, r.q, m, r.hit, confusion);
+    b.ledger.add_bernoulli(r.v, ch, r.q, m, r.hit, static_cast<float>(room_T_cam(2, 3)));
     return r;
 }
 }  // namespace
@@ -213,6 +206,19 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
     // the model flags first: a ledger scored under other flags is re-scored whole (configure), before anything is measured against its sums
     b.ledger.configure(fr.cfg.exist_one_model, fr.cfg.exist_one_model, fr.cfg.exist_view_rate_model, fr.geometry_may_refute);
     const float sum0 = b.ledger.sum();
+    // ★every view re-priced against the CURRENT modelled objects (owner 12-13, fix 1): an object born after the frames explains them too
+    //  (and again after each camera's frame, so a view opened this frame carries its cover from its first frame)
+    const bool cover_on = fr.cfg.exist_object_confusion and not fr.objects.empty();
+    const auto reprice = [&]
+    {
+        b.ledger.apply_cover(th.aperture.centre_xy(), th.aperture.across_u(), fr.geometry_may_refute, [&](const Eigen::Vector3d& cam)
+        {
+            if (not cover_on) return std::pair{0.0f, 0.0f};
+            const ObjectCover oc = object_cover(cam, th.aperture, fr.objects);
+            return std::pair{oc.hidden, oc.confusion};
+        });
+    };
+    reprice();
     b.lookalike = fr.cfg.exist_lookalike_prob;   // (the sensor-model constant travels with the belief so L() needs no argument)
     // P(the leaf is open): the door's leaf posterior (the one leaf_mixture reports); a place with no leaf belief yet takes the prior the birth model uses
     float p_open = 0.0f;
@@ -235,6 +241,7 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
         const float before = b.ledger.sum();
         const CamResult r = observe_camera(b, th, fr, *fr.zed_spec, *fr.scene.room_T_zed, {}, false, Channel::Zed, fr.det.zed,
                                            0, visit, self_sensor, self_w, p_open);
+        if (r.v != ViewLedger::npos) reprice();
         t.zed_q = r.q; t.zed_hit = r.hit; t.kappa = r.kappa;
         zed_view_kappa = r.kappa; zed_vis = r.g.vis; zed_v = r.v;
         if (r.v != ViewLedger::npos)
@@ -253,6 +260,7 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
         const auto& w = fr.scene.pkt.ricoh_windows;
         const CamResult r = observe_camera(b, th, fr, *fr.ricoh_spec, *fr.room_T_ricoh, w, not w.empty(), Channel::Ricoh,
                                            fr.det.ricoh, 1, visit, self_sensor, self_w, p_open);
+        if (r.v != ViewLedger::npos) reprice();
         t.ric_q = r.q; t.ric_hit = r.hit;
         if (r.v != ViewLedger::npos)
         {

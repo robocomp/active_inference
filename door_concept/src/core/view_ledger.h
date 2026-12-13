@@ -28,6 +28,8 @@
 //   Any version may END with the leaf-depth block (written only when a view holds a leaf-depth term, frame_depth_model.h):
 //   "FD2 <nviews>" then per view: fd_n fd_sum fd_sum_k (add_frame_depth; "FD" without sum_k still parses, sum_k = sum). A string without
 //   it parses with every leaf-depth aggregate empty.
+//   Then the raw-detector block (2026-12-13, fix 1): "CV1 <nviews>" then per view, per camera channel: raw raw_q raw_f raw_hit_c cam_z
+//   (BernoulliAgg). Without it the effective sums are taken as stored.
 #pragma once
 #include <algorithm>
 #include <array>
@@ -55,7 +57,15 @@ struct ViewKey { float bearing = 0.f; float range = 0.f; int visit = 0; };   // 
 
 /// Per-view Bernoulli aggregate over its frames: sums of q, hit weight (association weight of a hit, 0 for a miss) and the
 /// per-frame effective false-alarm rate f_eff (false_alarm_eff). hit_c = ln(hit_rate/false_alarm) of the camera's model.
-struct BernoulliAgg { double n = 0, sum_q = 0, sum_hit_w = 0, sum_f = 0; float hit_c = 0.f; };
+struct BernoulliAgg
+{
+    double n = 0, sum_q = 0, sum_hit_w = 0, sum_f = 0; float hit_c = 0.f;   // EFFECTIVE: what every channel term reads (raw ⊕ the cover below)
+    // ★RAW, before any modelled object (owner 12-13, fix 1 "re-price past views"): Σq and Σf_eff of the frames as the door's own front end
+    // gave them, the camera model's hit constant and the camera's height. The effective sums are re-derived from these whenever the cover
+    // (o, c) of this view's standpoint changes — so an object that appears AFTER the frames re-prices them. raw = false: a ledger written
+    // before the raw block existed, whose sums are taken as they are.
+    double raw_q = 0, raw_f = 0; float raw_hit_c = 0.f, cam_z = 0.f, o = 0.f, c = 0.f; bool raw = false;
+};
 struct GaussAgg
 {
     double n = 0, sum_x = 0, sum_w = 0; float mu0 = 0, mu1 = 0, s2 = 1;
@@ -230,22 +240,41 @@ public:
     /// already the door's VISIBLE share). Both hypotheses gain that cause: the frame enters as P(report | D) = q ⊕ c, P(report | N) = f ⊕ c,
     /// so the hit constant is ln[(q ⊕ c) / (f ⊕ c)] and the miss ln[(1 − q)/(1 − f)] (c cancels in miss_llr of the two). c = 0: the old
     /// arithmetic exactly (that branch is untouched). The aggregates and the string format are unchanged.
-    void add_bernoulli(std::size_t v, Channel c, float q, const DetectorModel& m, float hit_w, float confusion = 0.f)
+    /// One frame of a camera channel. q = the door's own P(report) from this frame (no modelled object in it), cam_z = the camera's height
+    /// (room frame) for the view's cover (apply_cover). The effective sums carry the view's current cover.
+    void add_bernoulli(std::size_t v, Channel c, float q, const DetectorModel& m, float hit_w, float cam_z = 0.f)
     {
         if (v >= views_.size()) return;
         if (c == Channel::Ricoh and not (hit_w > 0.f) and not ricoh_counts_misses) return;   // ★RICOH IS HITS ONLY (Pablo 2026-11-08): a frame without a detection is no trial
         ++version_;
         auto& a = views_[v].bern[c == Channel::Ricoh ? 1 : 0];
-        if (confusion > 0.f and std::isfinite(confusion))
+        if (not a.raw and a.n > 0) { a.raw_q = a.sum_q; a.raw_f = a.sum_f; a.raw_hit_c = a.hit_c; }   // a pre-raw ledger: its sums become the raw base
+        a.raw = true;
+        a.n += 1; a.sum_hit_w += hit_w; a.raw_q += q; a.raw_f += false_alarm_eff(m, q);
+        if (q > 0.f) a.raw_hit_c = hit_llr(q, m, 1.f);
+        if (std::isfinite(cam_z)) a.cam_z = cam_z;
+        effective(a);
+    }
+    /// ★THE COVER OF EVERY VIEW, RE-DERIVED (owner 12-13, fix 1). cover_of(cam) -> {o, c} (object_confusion.h object_cover against the CURRENT
+    /// claims). Each view's camera is put back from its door-relative key (range, bearing from door_normal) and its channel's height; a view
+    /// whose (o, c) changed is recomputed. Exact for the sums: q ⊕ c and f_eff are linear in q, so Σ_i (q_i (1 − o)) ⊕ c = n c + (1 − c)(1 − o) Σ q_i.
+    template <class CoverFn>
+    void apply_cover(const Vec2f& door_xy, const Vec2f& door_normal, bool geometry_may_refute, CoverFn&& cover_of)
+    {
+        const Vec2f perp(-door_normal.y(), door_normal.x());
+        for (std::size_t i = 0; i < views_.size(); ++i)
         {
-            const float cf = std::min(confusion, 1.f), f = false_alarm_eff(m, q);   // min: a probability's domain (c is a mean of priors' means)
-            const float qt = q + cf - q * cf, ft = f + cf - f * cf;
-            a.n += 1; a.sum_q += qt; a.sum_hit_w += hit_w; a.sum_f += ft;
-            a.hit_c = std::log(qt / ft);   // qt, ft >= c > 0
-            return;
+            bool changed = false;
+            for (auto& a : views_[i].bern)
+            {
+                if (not a.raw or a.n <= 0) continue;
+                const Vec2f d = views_[i].key.range * (std::cos(views_[i].key.bearing) * door_normal + std::sin(views_[i].key.bearing) * perp);
+                const auto [o, c] = cover_of(Eigen::Vector3d(door_xy.x() + d.x(), door_xy.y() + d.y(), a.cam_z));
+                const float oo = std::isfinite(o) ? std::clamp(o, 0.f, 1.f) : 0.f, cc = std::isfinite(c) ? std::clamp(c, 0.f, 1.f) : 0.f;   // clamp: probabilities
+                if (oo != a.o or cc != a.c) { a.o = oo; a.c = cc; effective(a); changed = true; }
+            }
+            if (changed) recompute(i, geometry_may_refute);
         }
-        a.n += 1; a.sum_q += q; a.sum_hit_w += hit_w; a.sum_f += false_alarm_eff(m, q);
-        if (q > 0.f) a.hit_c = hit_llr(q, m, 1.f);
     }
     /// One geometry frame, one-model form. x = the leaf contour's edge support, mu0/s2 = the mean and variance of the k control
     /// contours of THIS frame, present = mu0 + mu1_sd * s. Each hypothesis is scored with a Student-t of k - 1 degrees of freedom
@@ -549,6 +578,14 @@ public:
             s += std::format(" FD2 {}", views_.size());
             for (const auto& v : views_) s += std::format(" {} {} {}", v.fd.n, v.fd.sum, v.fd.sum_k);
         }
+        // "CV1 <nviews>" (fix 1, 2026-12-13): per view, per camera channel: raw(0/1) raw_q raw_f raw_hit_c cam_z — the frames before any
+        // modelled object, so a reader re-prices them against ITS claims. A string without it: effective sums as stored (raw = 0).
+        if (std::ranges::any_of(views_, [](const View& v) { return v.bern[0].raw or v.bern[1].raw; }))
+        {
+            s += std::format(" CV1 {}", views_.size());
+            for (const auto& v : views_)
+                for (const auto& a : v.bern) s += std::format(" {} {} {} {} {}", a.raw ? 1 : 0, a.raw_q, a.raw_f, a.raw_hit_c, a.cam_z);
+        }
         return s;
     }
 
@@ -615,7 +652,8 @@ public:
             }
             L.views_.push_back(v);
         }
-        if (const auto t = tok(); t == "FD" or t == "FD2")
+        auto t = tok();
+        if (t == "FD" or t == "FD2")
         {   // the leaf-depth block: one (n, sum[, sum_k]) per view, the view count repeated (FD: before the look-alike term, sum_k = sum)
             std::size_t m = 0;
             if (not num(m) or m != L.views_.size()) return std::nullopt;
@@ -626,14 +664,38 @@ public:
                 v.fd.sum_k = v.fd.sum;
                 if (t == "FD2" and (not num(v.fd.sum_k) or not std::isfinite(v.fd.sum_k))) return std::nullopt;
             }
+            t = tok();
         }
-        else if (not t.empty()) return std::nullopt;
+        if (t == "CV1")
+        {
+            std::size_t m = 0;
+            if (not num(m) or m != L.views_.size()) return std::nullopt;
+            for (auto& v : L.views_)
+                for (auto& a : v.bern)
+                {
+                    int r = 0;
+                    if (not num(r) or not num(a.raw_q) or not num(a.raw_f) or not num(a.raw_hit_c) or not num(a.cam_z)) return std::nullopt;
+                    if (not std::isfinite(a.raw_q) or not std::isfinite(a.raw_f) or not std::isfinite(a.raw_hit_c) or not std::isfinite(a.cam_z)) return std::nullopt;
+                    a.raw = r != 0;
+                    effective(a);   // o = c = 0 until the reader's claims re-price it (apply_cover)
+                }
+            t = tok();
+        }
+        if (not t.empty()) return std::nullopt;
         if (not tok().empty()) return std::nullopt;
         for (std::size_t i = 0; i < L.views_.size(); ++i) L.recompute(i, geometry_may_refute);
         return L;
     }
 
 private:
+    static void effective(BernoulliAgg& a)
+    {
+        if (not a.raw) return;
+        const double vis = 1.0 - double(a.o), c = double(a.c);
+        a.sum_q = a.n * c + (1.0 - c) * vis * a.raw_q;
+        a.sum_f = a.n * c + (1.0 - c) * vis * a.raw_f;
+        a.hit_c = (c > 0.0 and a.sum_q > 0.0 and a.sum_f > 0.0) ? float(std::log(a.sum_q / a.sum_f)) : a.raw_hit_c;
+    }
     /// The existing view a frame at this standpoint belongs to (the kernel in the header), and the frame's door-relative key.
     [[nodiscard]] std::tuple<std::size_t, float, float> locate(const Vec2f& cam_xy, const Vec2f& door_xy, const Vec2f& door_normal, float R, float spread_m, int visit) const
     {
