@@ -130,8 +130,12 @@ inline constexpr double kViewBlindProb = 1.0 / 74.0;     // π0
 {
     if (not (n > 0.0 and q_bar > 0.0)) return 0.0;
     k = std::clamp(k, 0.0, n);
-    const double mu = std::clamp(kViewHitScale * q_bar, 1e-9, 1.0 - 1e-9);   // clamp: a probability
-    const double f = std::clamp(kViewHitScale * f_bar, 1e-12, mu);           // clamp: a probability; a false alarm no likelier than the door's report
+    // q̄ is P(report | door) with every other cause of a report in it, f̄ P(report | no door) (ledger aggregates: with modelled objects on the
+    // sightlines both carry their confusion rate, ViewLedger::add_bernoulli). The door's OWN rate is the r with r ⊕ f̄ = q̄; D reports at
+    // c·r ⊕ c·f̄, N at c·f̄. (Before 2026-12-13 μ = c·q̄ and f was clamped under it: a confusion rate in both was then counted twice under D.)
+    const double fb = std::clamp(f_bar, 0.0, 1.0 - 1e-9);                                   // clamp: a probability
+    const double mu = std::clamp(kViewHitScale * (q_bar - fb) / (1.0 - fb), 0.0, 1.0);    // clamp: a probability
+    const double f = std::clamp(kViewHitScale * fb, 1e-12, 1.0 - 1e-9);                    // clamp: a probability (and ln f finite)
     const double r = std::clamp(u * mu, 0.0, 1.0);
     const double m = std::clamp(r + f - r * f, 1e-12, 1.0 - 1e-9);
     const double a = kViewRateConcentration * m, b = kViewRateConcentration * (1.0 - m);
@@ -157,8 +161,9 @@ inline constexpr double kViewBlindProb = 1.0 / 74.0;     // π0
     const double an = kViewRateConcentration * f, bn = kViewRateConcentration * (1.0 - f);
     const double ln_n = ln_seq(an, bn);
     // the blind view (kViewBlindProb): with π0 the view's frames are N's, ratio 1 — ln[π0 + (1 − π0) e^ℓ], in the log domain
-    const double l = ln_d - ln_n, lb = std::log(kViewBlindProb), lr = std::log1p(-kViewBlindProb) + l, mx = std::max(lb, lr);
-    return mx + std::log(std::exp(lb - mx) + std::exp(lr - mx));
+    // (written so that ℓ = 0, D and N alike, returns exactly 0, and neither branch overflows)
+    const double l = ln_d - ln_n;
+    return l >= 0.0 ? l + std::log1p(kViewBlindProb * std::expm1(-l)) : std::log1p((1.0 - kViewBlindProb) * std::expm1(l));
 }
 struct View
 {

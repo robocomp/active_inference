@@ -124,7 +124,8 @@ int main()
         {
             const double bound = std::log1p((1.0 - cf.hidden[v]) * default_detectors().zed.hit_rate / std::max(1e-9f, cf.conf[v]));
             std::print("    view {}: o {:.3f} c {:.3f} ZED {:+.5f} (model bound {:.5f}; off {:+.3f})\n", v, cf.hidden[v], cf.conf[v], cf.zed_view[v], bound, none.zed_view[v]);
-            CHECK(cf.hidden[v] > 0.0f and cf.zed_view[v] <= bound + 1e-6);
+            // (the bound is the one-trial hit constant's; under Existence.ViewRateModel a view is a multi-frame marginal: less than without the term)
+            CHECK(cf.hidden[v] > 0.0f and (dc.exist_view_rate_model ? cf.zed_view[v] < none.zed_view[v] : cf.zed_view[v] <= bound + 1e-6));
         }
         CHECK(cf.L < none.L);
     }
