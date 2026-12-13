@@ -12,6 +12,7 @@
 //
 // Pure std (no DSR, no Qt): the graph half — collecting the names the `executing` edges target, deleting the nodes — is
 // the caller's. tests/test_claim_hold.cpp.
+#include <algorithm>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -32,6 +33,18 @@ namespace rc::door
     for (const auto& t : executing_targets)
         if (t == look or t.starts_with(prefix)) return true;
     return false;
+}
+
+/// Does a claim stand on the door? Either a consumer's `executing` edge targets one of its affordances (claim_executes_on), or
+/// one of its affordance nodes itself reads a claim (`own_claims`: PragmaticAffordance::claimed() of each — the consumer that
+/// claims WITHOUT writing an `executing` edge, which is how the controller claims door_concept's pragmatic affordances: "consumer
+/// claimed, but writes no `executing` edge — pre-rollout peer"). ★tourDO_p1 leg 3 (2026-12-13): the edge test alone read the
+/// executing `close` of the room_1 face as unclaimed, the face was renamed to memory's name under it, the rename withdrew its
+/// affordances, and the claim's target vanished: the door behind was never closed.
+[[nodiscard]] inline bool door_is_claimed(std::string_view door_name, std::span<const std::string> executing_targets,
+                                          std::span<const bool> own_claims)
+{
+    return claim_executes_on(door_name, executing_targets) or std::ranges::contains(own_claims, true);
 }
 
 /// The doors held for a claim. `delete_door`: the door node itself is to be deleted when the claim ends (its room is

@@ -51,6 +51,15 @@ int main()
     h.forget(1);
     CHECK(h.empty());
 
+    // a claim WITHOUT an `executing` edge (the controller's claim of a pragmatic affordance) is a claim (tourDO_p1 leg 3)
+    {
+        const bool close_claimed[] = {false, false, false, false, true};   // look, approach, open, cross, close
+        const bool nothing[] = {false, false, false, false, false};
+        CHECK(rc::door::door_is_claimed("door_23", none, close_claimed));
+        CHECK(not rc::door::door_is_claimed("door_23", none, nothing));
+        CHECK(rc::door::door_is_claimed("door_2", cross2, nothing));               // the edge alone still counts
+    }
+
     std::printf("test_claim_hold: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

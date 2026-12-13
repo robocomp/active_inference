@@ -3911,7 +3911,15 @@ void SpecificWorker::step_face_names()
         // The ownership contract decides when: the name is free (its holder was reaped with its archived room, or deleted), no claim
         // executes on this door (REAP_HOLD's rule: a consumer holds an affordance named after it), and no passage anchor names it.
         const bool held = std::ranges::contains(live, it->second.name);
-        const bool claimed = rc::door::claim_executes_on(n->name(), targets);
+        // a claim without an `executing` edge (the controller's pragmatic claims) is a claim too: the instance's own affordances say so
+        std::array<bool, 5> own{};
+        if (fitter_)
+            if (const auto f = fitter_->instances().find(it->first); f != fitter_->instances().end())
+            {
+                const auto& i = f->second;
+                own = {i.affordance.state() == rc::ObjectAffordance::State::executing, i.aff_approach.claimed(), i.aff_open.claimed(), i.aff_cross.claimed(), i.aff_close.claimed()};
+            }
+        const bool claimed = rc::door::door_is_claimed(n->name(), targets, own);
         const bool anchored = passage_anchor_.has_value() and (passage_anchor_->door_id == it->first or passage_anchor_->door_name == n->name());
         if (held or claimed or anchored) { ++it; continue; }
         const std::string old = n->name();
