@@ -1,5 +1,6 @@
 #include <format>
 #include <numbers>
+#include "arrival_completion.h"
 #include "controller_session.h"
 #include "controller_robot_body.h"
 #include "../../common/mask_ingestor/mask_nodes.h"   // rc::masks::find_front_mask_node
@@ -6200,7 +6201,8 @@ bool ControllerSession::consume_goal_reached(bool goal_reached, const Controller
         if (target_is_new_ and last_target_info_.has_value() and last_target_info_->from_affordance
             and d_to_standpoint <= path_controller.goal_threshold()
             and not already_instant_done
-            and not target_is_approach_only_)   // an approach pose is ours, never the producer's: not SATISFIED
+            and not target_is_approach_only_    // an approach pose is ours, never the producer's: not SATISFIED
+            and rc::controller::arrival_alone_completes(active_contract_))   // a goal about the WORLD is waited for / judged below
         {
             instant_completed_at_ = last_target_info_->room_pos;
             qInfo() << "[affordance]" << last_target_info_->node_name.c_str()
