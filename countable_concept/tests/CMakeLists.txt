@@ -876,3 +876,12 @@ target_compile_options(interpenetration_test PRIVATE -O2)
 target_link_libraries(interpenetration_test PRIVATE Eigen3::Eigen)
 add_test(NAME interpenetration_test COMMAND interpenetration_test ${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest)
 set_tests_properties(interpenetration_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# NI1 follow-ups (owner 12-13): round outlines (the table top's outline-variant part), per-part shape error σ_s, the [NI] log's move
+# uncertainty. Header-level (countable_interpenetration.h + the manifest loaders). Run: ./ni_followup_test ../../../common/concept_manifest
+add_executable(ni_followup_test ni_followup_test.cpp)
+target_include_directories(ni_followup_test PRIVATE ../src ../../common ../../common/concept_manifest)
+target_compile_options(ni_followup_test PRIVATE -O2)
+target_link_libraries(ni_followup_test PRIVATE Eigen3::Eigen)
+add_test(NAME ni_followup_test COMMAND ni_followup_test ${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest)
+set_tests_properties(ni_followup_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")

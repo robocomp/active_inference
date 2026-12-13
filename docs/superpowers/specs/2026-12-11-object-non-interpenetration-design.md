@@ -164,6 +164,31 @@ graph with stale centres and fresh extents, and the projection recomputed every 
 (yaw out), R15 (atomic solid write) and R16 (publish the data-only solid for the neighbours' recursion); the controller ruled
 the memo, the reach restriction, the rate-limited non-PD log and the two documented costs above.
 
+## Follow-ups (owner 12-13)
+
+Live tours (tourNA, 1edba38c) published table moves of 0.7–1.5 m, 2.6–5.5 σ. That is the MAP under the model: TABLE_ROUND was
+modelled as a square top whose corners sit (√2 − 1)·r ≈ 0.25 m outside its true edge, over the tucked-in chairs. Four follow-ups.
+
+**F1. Round outlines.** A [[shape.part]] row may say `outline = "variant"` (the table top does): its footprint is a box for some
+objects of the class and a disc for others. The size mixture states the share per type: `round_frac` on a [[prior.size_mixture]] row
+(table: `dining_square_round` 0.5, an uncited convention like the row's own rect : square/round split; every other row 0).
+P(disc | w, h, H) = Σ_k r_k·round_frac_k, r_k the components' responsibilities at the object's size (rc::manifest::round_share): the
+size mixture is what selects the variant, continuously. The own agent evaluates it at its DATA-ONLY size (an input of the solve, like
+the yaw); a neighbour evaluates it from the class manifest at the published size, so both sides of a pair apply one rule and no new
+attribute is needed. Size cannot tell a round table from a square one of the same size, so P(disc) is at most the pooled row's share
+(0.48 for a 1.2 m square top).
+- **The choice: an exact rounded box, not an octagon of boxes.** The solid is the outline mixture's MEAN: a box whose corners are
+  rounded with radius ρ = P(disc)·½·min(w, h) — on the diagonal exactly the mean of the box corner and the disc's arc; P(disc) = 1 is
+  the disc (a stadium when w ≠ h), 0 the box bit for bit. A rounded box is its inner box ⊕ a disc of radius ρ, so two of them
+  penetrate by p_SAT(inner) + ρ_a + ρ_b when the inner boxes overlap and by ρ_a + ρ_b − dist(inner_a, inner_b) when they do not: exact,
+  continuous (both branches give ρ_a + ρ_b at contact), one rectangle–rectangle distance. An octagon is not a union of boxes at one
+  yaw (every part here shares the object's axes); a stepped union over-claims at its notches' outer corners, under-claims at the inner
+  ones, and multiplies the pairs. The global-minimum argument holds: −dist is a min over directions of affine functions, so p stays a
+  min of affine pieces; the projection adds one escape per rounded pair along the centre line (a vertex–arc contact has no face
+  normal), and is checked against a brute-force multistart (ni_followup_test).
+- Scope: the non-interpenetration solid only. The camera SDF, the beam parts, the carve and the size prior keep the box (the size
+  prior never reads `round_frac`: its moments are bit-identical).
+
 ## Publishing the solid (R15)
 
 What a neighbour reads of an object — the room→object RT translation + yaw and width_m / depth_m / height_m — must be ONE solid.

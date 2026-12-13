@@ -17,7 +17,39 @@ struct SizeComponent
 {
     double weight = 0.0;
     std::array<double, 3> mean{}, std{};   // (H, w, h)
+    // NI1 follow-up 1: the fraction of this component's objects whose outline-variant parts ([[shape.part]] outline = "variant") are
+    // DISCS rather than boxes (the manifest row's round_frac; 0 = every one a box). Read only by round_share below — the object's
+    // non-interpenetration solid (countable_interpenetration.h). The size prior (the recursion) never reads it.
+    double round_frac = 0.0;
 };
+
+// NI1 follow-up 1: P(the outline-variant parts are discs | z = (H, w, h)) under the mixture — Σ_k r_k(z)·round_frac_k, r_k the
+// components' responsibilities at z (the same r size_mixture_correction computes). A component that does not say which outline its
+// objects have (round_frac 0) and a mixture with no rows give 0: the box. No switch: a continuous probability, the solid follows it.
+inline double round_share(const std::vector<SizeComponent>& comps, const std::array<double, 3>& z)
+{
+    if (comps.empty()) return 0.0;
+    std::vector<double> lg(comps.size());
+    double lmax = -std::numeric_limits<double>::infinity();
+    for (std::size_t k = 0; k < comps.size(); ++k)
+    {
+        double l = std::log(comps[k].weight);
+        for (std::size_t i = 0; i < 3; ++i)
+        {
+            const double s = comps[k].std[i], d = (z[i] - comps[k].mean[i]) / s;
+            l += -0.5 * d * d - std::log(s);
+        }
+        lg[k] = l; lmax = std::max(lmax, l);
+    }
+    if (not std::isfinite(lmax)) return 0.0;
+    double num = 0.0, den = 0.0;
+    for (std::size_t k = 0; k < comps.size(); ++k)
+    {
+        const double e = std::exp(lg[k] - lmax);
+        den += e; num += e * comps[k].round_frac;
+    }
+    return num / den;
+}
 
 // The mixture's mean and standard deviation per coordinate (H, w, h): what the engine's Gaussian class prior N(μ̄, Σ̄) carries.
 struct SizeMoments { std::array<double, 3> mean{}, std{}; };

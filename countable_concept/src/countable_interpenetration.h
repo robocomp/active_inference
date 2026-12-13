@@ -13,6 +13,19 @@
 //
 // SOLID. The model's solid of a class (parts_geometry.h): the non-region [[shape.part]] rows when solid = "parts", else the whole
 // fitted box over the body band [z0, H]; ∪ the back panel. A support region (kind = "region") claims no solid.
+//
+// ROUND OUTLINES (NI1 follow-up 1). A part whose manifest row says outline = "variant" (the table top) has a footprint that is a box
+// for some objects of the class and a DISC for others; the size mixture states the share per type (round_frac), and
+// rc::manifest::round_share turns the object's size into π_d = P(disc | w, h, H). The solid is the outline mixture's MEAN: a ROUNDED
+// box, corner radius ρ = π_d·ρ_max, ρ_max = ½·min(w_part, h_part) — on the diagonal the mean of the box corner (√2·ρ_max from the
+// corner circle's centre, ρ_max beyond the arc) and the disc's arc, exactly; π_d = 1 is the disc (a stadium when w ≠ h), π_d = 0
+// the box, bit for bit. The penetration is EXACT: a rounded box is its inner box (half extents − ρ) ⊕ a disc of radius ρ, and two
+// of them penetrate by p_SAT(inner_a, inner_b) + ρ_a + ρ_b when the inner boxes overlap, by ρ_a + ρ_b − dist(inner_a, inner_b) when
+// they do not (0 when that is ≤ 0). Chosen over an octagon of boxes: an octagon is not a union of boxes at one yaw (the parts here
+// all share the object's axes), a stepped union over-claims at its notches' outer corners and under-claims at the inner ones, and the
+// exact form costs one rectangle–rectangle distance. Continuity: at the inner boxes' contact both branches give ρ_a + ρ_b. The
+// global-minimum argument below survives: −dist = min over unit directions u of an affine function of x, so p is still a min of
+// affine pieces.
 #pragma once
 
 #include <algorithm>
@@ -33,6 +46,7 @@
 #include "../../common/ai_belief/foreign_box.h"
 #include "../../common/ai_belief/parts_geometry.h"
 #include "../../common/concept_manifest/back_panel.h"
+#include "../../common/concept_manifest/size_mixture.h"
 
 namespace rc::interp
 {
@@ -42,7 +56,38 @@ struct PartBox
 {
     Eigen::Vector2d c;
     double yaw, hw, hh, z0, z1;
+    double rho = 0.0;   // NI1 follow-up 1: the footprint's corner radius (0 = a box, min(hw, hh) = a disc / stadium); hw, hh stay the OUTER
+                        // half extents, so the box [±hw] × [±hh] always contains the part
 };
+
+namespace detail
+{
+// The distance between two DISJOINT upright rectangles in the plane (centre, yaw, half extents; zero extents allowed: a segment or a
+// point): the minimum over every vertex of one to every edge of the other. Exact for convex polygons that do not intersect.
+inline double point_segment(const Eigen::Vector2d& p, const Eigen::Vector2d& a, const Eigen::Vector2d& b)
+{
+    const Eigen::Vector2d ab = b - a;
+    const double L2 = ab.squaredNorm();
+    const double t = L2 > 0.0 ? std::clamp((p - a).dot(ab) / L2, 0.0, 1.0) : 0.0;   // the segment's own parameter range, not a gate
+    return (p - (a + t * ab)).norm();
+}
+inline std::array<Eigen::Vector2d, 4> rect_corners(const Eigen::Vector2d& c, double yaw, double hw, double hh)
+{
+    const Eigen::Vector2d ex(std::cos(yaw), std::sin(yaw)), ey(-std::sin(yaw), std::cos(yaw));
+    return {c + hw * ex + hh * ey, c - hw * ex + hh * ey, c - hw * ex - hh * ey, c + hw * ex - hh * ey};
+}
+inline double rect_distance(const std::array<Eigen::Vector2d, 4>& A, const std::array<Eigen::Vector2d, 4>& B)
+{
+    double d = std::numeric_limits<double>::infinity();
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j)
+        {
+            d = std::min(d, point_segment(A[std::size_t(i)], B[std::size_t(j)], B[std::size_t((j + 1) % 4)]));
+            d = std::min(d, point_segment(B[std::size_t(i)], A[std::size_t(j)], A[std::size_t((j + 1) % 4)]));
+        }
+    return d;
+}
+}  // namespace detail
 
 // The SAT penetration DEPTH on one axis (R5): the translation that separates the two intervals, min(a1 − b0, b1 − a0) when they
 // overlap, 0 otherwise. Not the intersection length: they differ when one interval contains the other.
@@ -52,7 +97,9 @@ inline double axis_depth(double a0, double a1, double b0, double b1)
     return std::min(a1 - b0, b1 - a0);
 }
 
-// The smallest depth over the 5 SAT axes (z and the 4 footprint face normals); 0 when any axis separates or touches.
+// The smallest depth over the 5 SAT axes (z and the 4 footprint face normals); 0 when any axis separates or touches. Rounded footprints
+// (ρ > 0, see ROUND OUTLINES): the SAT runs on the inner boxes and the footprint depth is p_SAT + ρ_a + ρ_b when they overlap, else
+// ρ_a + ρ_b − their distance. With ρ_a = ρ_b = 0 the arithmetic is the box code's, operation for operation.
 inline double penetration(const PartBox& a, const PartBox& b)
 {
     double p = axis_depth(a.z0, a.z1, b.z0, b.z1);
@@ -60,17 +107,27 @@ inline double penetration(const PartBox& a, const PartBox& b)
     const Eigen::Vector2d ax[2] = {{std::cos(a.yaw), std::sin(a.yaw)}, {-std::sin(a.yaw), std::cos(a.yaw)}};
     const Eigen::Vector2d bx[2] = {{std::cos(b.yaw), std::sin(b.yaw)}, {-std::sin(b.yaw), std::cos(b.yaw)}};
     const Eigen::Vector2d d = b.c - a.c;
+    const double rho = a.rho + b.rho;
+    const double ahw = a.hw - a.rho, ahh = a.hh - a.rho, bhw = b.hw - b.rho, bhh = b.hh - b.rho;   // the inner boxes (== outer at ρ = 0)
+    double f = std::numeric_limits<double>::infinity();
+    bool apart = false;
     for (const Eigen::Vector2d* axes : {ax, bx})
         for (int k = 0; k < 2; ++k)
         {
             const Eigen::Vector2d& n = axes[k];
-            const double ra = a.hw * std::abs(n.dot(ax[0])) + a.hh * std::abs(n.dot(ax[1]));
-            const double rb = b.hw * std::abs(n.dot(bx[0])) + b.hh * std::abs(n.dot(bx[1]));
+            const double ra = ahw * std::abs(n.dot(ax[0])) + ahh * std::abs(n.dot(ax[1]));
+            const double rb = bhw * std::abs(n.dot(bx[0])) + bhh * std::abs(n.dot(bx[1]));
             const double o = ra + rb - std::abs(n.dot(d));
-            if (not (o > 0.0)) return 0.0;
-            p = std::min(p, o);
+            if (not (o > 0.0))
+            {
+                if (not (rho > 0.0)) return 0.0;
+                apart = true;
+            }
+            f = std::min(f, o);
         }
-    return p;
+    if (not apart) return std::min(p, f + rho);
+    const double q = rho - detail::rect_distance(detail::rect_corners(a.c, a.yaw, ahw, ahh), detail::rect_corners(b.c, b.yaw, bhw, bhh));
+    return q > 0.0 ? std::min(p, q) : 0.0;
 }
 
 // The underside z0 of a body as a function of its top H (θ(2)), the countable VerticalSpan's z0(H) stated without its type (the term
@@ -89,6 +146,7 @@ struct ZBase
 };
 
 // The class's solid boxes at θ = (cx, cy, H, w, h, yaw) over the body band [z0, H], in the room frame.
+// An outline-variant part (ROUND OUTLINES) carries the corner radius ρ = T.round_p · ½·min(its w, its h).
 inline std::vector<PartBox> solid_of(const Eigen::Matrix<double, 6, 1>& theta, const rc::ai::parts::Table& T, double z0)
 {
     const double cx = theta(0), cy = theta(1), H = theta(2), w = theta(3), h = theta(4), yaw = theta(5);
@@ -103,8 +161,11 @@ inline std::vector<PartBox> solid_of(const Eigen::Matrix<double, 6, 1>& theta, c
     {
         for (const auto& S : T.parts)
             if (not S.region)
+            {
                 out.push_back(at(double(S.x_f) * w, double(S.y_f) * h, double(S.w_f) * w, double(S.h_f) * h,
                                  z0 + double(T.z0_of(S)) * dz, z0 + double(T.z1_of(S)) * dz));
+                if (S.outline_variant and T.round_p > 0.0) out.back().rho = T.round_p * std::min(out.back().hw, out.back().hh);
+            }
     }
     else out.push_back(at(0.0, 0.0, w, h, z0, H));
     if (T.has_panel())
@@ -117,11 +178,14 @@ inline std::vector<PartBox> solid_of(const Eigen::Matrix<double, 6, 1>& theta, c
 
 // ── The neighbour's solid reaches the frame (NI1 task 2) ──
 // The parts table of a ForeignBox, as a view (valid while `nb` lives). Proportions q empty: a row reads its stored boundary.
+// NI1 follow-up 1: its outline-variant parts' disc probability from ITS class's size mixture at its published size (top H, w, h) — the
+// same function of the same numbers its own agent evaluates at its data-only size, so both sides of a pair see one outline rule.
 inline rc::ai::parts::Table table_of(const rc::ai::beam::ForeignBox& nb)
 {
     rc::ai::parts::Table T;
     T.parts = nb.solid.parts; T.solid_is_parts = nb.solid.solid_is_parts;
     T.panel_h_m = nb.solid.panel_h_m; T.panel_t_m = nb.solid.panel_t_m;
+    T.round_p = rc::manifest::round_share(nb.solid.size_mixture, {double(nb.H), double(nb.w), double(nb.h)});
     return T;
 }
 
@@ -170,6 +234,10 @@ inline rc::ai::beam::NeighbourSolid load_neighbour_solid(const std::string& mani
         s.solid_is_parts = rc::manifest::load_solid_is_parts(manifest_path);
         if (bp) { s.panel_h_m = bp->height_m; s.panel_t_m = bp->thickness_m; }
         s.hangs = load_hangs(manifest_path);
+        // NI1 follow-up 1: the size mixture, for its outline-variant parts' disc probability (table_of). Expanded as the class's own
+        // agent expands it (the w↔h swap for a c2v class), so round_share is the same function on both sides.
+        s.size_mixture = rc::manifest::expand_swap(rc::manifest::load_size_mixture(manifest_path),
+                                                   rc::manifest::load_shape_symmetry(manifest_path) == rc::manifest::Symmetry::c2v);
         s.known = true;
     }
     catch (const std::exception&) { return rc::ai::beam::NeighbourSolid{}; }
@@ -424,6 +492,19 @@ inline void escapes(const Eigen::Matrix<double, 6, 1>& th, const std::vector<Par
                     st(2) += dH;
                     out.push_back(st);
                 }
+                if (a.rho > 0.0 or b.rho > 0.0)
+                {   // ROUND OUTLINES: the vertex-to-arc contact has no face normal; one more escape along the centre line, by the
+                    // circumscribed radii (each rounded footprint lies inside the disc of radius |inner half diagonal| + ρ), to either side
+                    const double ra = std::hypot(a.hw - a.rho, a.hh - a.rho) + a.rho, rb = std::hypot(b.hw - b.rho, b.hh - b.rho) + b.rho;
+                    const double L = d.norm();
+                    const Eigen::Vector2d u = L > 0.0 ? Eigen::Vector2d(d / L) : Eigen::Vector2d(1.0, 0.0);
+                    for (const double t : {L - (ra + rb), L + (ra + rb)})
+                    {
+                        auto st = th;
+                        st(0) += t * u.x(); st(1) += t * u.y();
+                        out.push_back(st);
+                    }
+                }
             }
 }
 
@@ -556,14 +637,15 @@ inline void memo_key(std::vector<double>& k, const Eigen::Matrix<double, 6, 1>& 
     k.push_back(double(own.parts.size()));
     for (const auto& S : own.parts)
         for (const double v : {double(S.x_f), double(S.y_f), double(S.w_f), double(S.h_f), double(own.z0_of(S)), double(own.z1_of(S)),
-                               S.region ? 1.0 : 0.0})
+                               S.region ? 1.0 : 0.0, S.outline_variant ? 1.0 : 0.0})
             k.push_back(v);
+    k.push_back(own.round_p);
     k.push_back(double(own.panel_h_m)); k.push_back(double(own.panel_t_m));
     for (const auto& nb : nbs)
     {
         k.push_back(double(nb.boxes.size()));
         for (const auto& b : nb.boxes)
-            for (const double v : {b.c.x(), b.c.y(), b.yaw, b.hw, b.hh, b.z0, b.z1}) k.push_back(v);
+            for (const double v : {b.c.x(), b.c.y(), b.yaw, b.hw, b.hh, b.z0, b.z1, b.rho}) k.push_back(v);
     }
 }
 }  // namespace detail

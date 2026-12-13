@@ -50,6 +50,9 @@ struct Table
     // z0_ref / z1_ref names proportion k reads its boundary from q[k]; empty ⇒ every row reads its fixed fraction.
     std::span<const double> q;
     int n_q = 0;                                       // the model's proportion count (the beam parts' Jq columns); 0 ⇒ no Jq
+    // NI1 follow-up 1: P(the outline-variant parts are discs) for THIS object, rc::manifest::round_share of its size (0 = boxes). Read
+    // only by the non-interpenetration solid (countable_interpenetration.h solid_of); the SDF, the beam parts and the carve ignore it.
+    double round_p = 0.0;
 
     // K2b: a boundary on a proportion is q[k] + its fixed offset (∂/∂q_k = 1, so the beam Jq below is unchanged); without q the
     // stored z*_f already holds midpoint + offset.
