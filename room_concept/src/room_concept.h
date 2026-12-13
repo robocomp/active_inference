@@ -414,6 +414,60 @@ public:
             {-half_w,  half_l}
         };
     }
+    /// nominal_room_polygon() and, per EDGE i (verts[i] → verts[i+1]), the covariance of that edge's (offset, angle)
+    /// about its MIDPOINT — offset along the inward normal (CCW ring), angle counter-clockwise; m², m·rad, rad². Read
+    /// under ONE lock, so the covariance always belongs to these vertices. Rigid frame changes leave it unchanged.
+    ///   · an edge on a wall the wall map estimated: that wall's (φ, d) covariance moved to the midpoint,
+    ///       δoff = δd − (t·m)·δφ,  t = dn/dφ = (−sin φ, cos φ),
+    ///     plus the model term;
+    ///   · every other edge (given / recalled / map-layout room, level-2 step): the model term alone,
+    ///       σ_off² = corner_model_sigma²,  σ_φ² = 2·corner_model_sigma² / L²  (two independent end points L apart).
+    /// The model term is the part more looking cannot remove (wall_map.h corner_model_sigma).
+    struct PolygonWithCov { std::vector<Eigen::Vector2f> verts; std::vector<Eigen::Matrix2f> edge_cov; float model_sigma = 0.f; };
+    PolygonWithCov nominal_room_polygon_with_cov() const
+    {
+        const bool est = estimating();
+        PolygonWithCov out;
+        std::vector<Eigen::Matrix2f> wall_cov;
+        {
+            std::scoped_lock lk(wall_map_mutex_);
+            out.model_sigma = derived_corner_model_sigma_;
+            if (est) { out.verts = derived_polygon_; wall_cov = derived_wall_cov_; }
+        }
+        if (not est) out.verts = nominal_room_polygon();
+        out.edge_cov = edge_covariances(out.verts, wall_cov, out.model_sigma);
+        return out;
+    }
+    /// The per-edge (offset, angle) covariance above, for any ring: `wall_cov` per edge in (φ, d) (NaN or a size
+    /// mismatch = no wall estimate, model term alone).
+    static std::vector<Eigen::Matrix2f> edge_covariances(const std::vector<Eigen::Vector2f>& verts,
+                                                         const std::vector<Eigen::Matrix2f>& wall_cov, float model_sigma)
+    {
+        const std::size_t n = verts.size();
+        std::vector<Eigen::Matrix2f> out; out.reserve(n);
+        const float s2 = model_sigma * model_sigma;
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            const Eigen::Vector2f a = verts[i], b = verts[(i + 1) % n];
+            const float L = (b - a).norm();
+            Eigen::Matrix2f C = Eigen::Matrix2f::Zero();
+            C(0, 0) = s2;
+            C(1, 1) = L > 0.f ? 2.f * s2 / (L * L) : std::numeric_limits<float>::infinity();
+            if (wall_cov.size() == n and wall_cov[i].allFinite() and L > 0.f)
+            {
+                const Eigen::Vector2f dir = (b - a) / L;
+                const Eigen::Vector2f nrm(-dir.y(), dir.x());   // inward for a CCW ring = the wall's n(φ)
+                const Eigen::Vector2f t(-nrm.y(), nrm.x());     // dn/dφ
+                const Eigen::Vector2f m = 0.5f * (a + b);
+                Eigen::Matrix2f J;                               // (δφ, δd) → (δoff, δφ)
+                J << -t.dot(m), 1.f,
+                      1.f,      0.f;
+                C += J * wall_cov[i] * J.transpose();
+            }
+            out.push_back(C);
+        }
+        return out;
+    }
     void set_seed_pose_file(const std::string& pose_file_path);
 
     void set_initial_state(float width, float length, float x, float y, float phi);
@@ -805,6 +859,7 @@ private:
    struct HypothesisSnapshot   ///< what begin_hypothesis_fit overwrites, restored by end_hypothesis_fit
    {
        std::vector<Eigen::Vector2f> map_layout, derived_polygon, init_polygon, model_polygon;
+       std::vector<Eigen::Matrix2f> derived_wall_cov;
        bool map_layout_adopted = false, map_ready = false, wall_frozen = false, wall_reanchored = false;
        bool init_use_polygon = false, belief_reset_requested = false;
        Eigen::Matrix3f covariance = Eigen::Matrix3f::Identity();
@@ -1119,6 +1174,8 @@ private:
     std::int64_t shadow_flush_ms_ = 0;
     void record_slam_shadow(UpdateResult& r);         // plain SLAM vs the published pose, every frame
     std::vector<Eigen::Vector2f> derived_polygon_;   // the published polygon (map frame, CCW)
+    std::vector<Eigen::Matrix2f> derived_wall_cov_;  // per EDGE of derived_polygon_: its wall's (φ, d) covariance (statistical; NaN = none), empty when not the wall map's
+    float derived_corner_model_sigma_ = wallmap::Params{}.corner_model_sigma;   // the model term the fallback uses
     bool projection_failed_logged_ = false;          // one warning per stretch of unclosed projections
     std::atomic<bool> map_ready_{false};
     // THE CEILING THE LIDAR MEASURED (m, body frame; 0 = not measured yet). Set from the ingestor's
