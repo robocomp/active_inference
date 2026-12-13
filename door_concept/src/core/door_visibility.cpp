@@ -21,6 +21,8 @@ MaskCells build_mask_cells(const MaskPacket& pkt, MaskScope scope)
     {
         if (scope == MaskScope::RicohOnly and sl.source == 0)
             continue;
+        if (scope == MaskScope::ZedOnly and sl.source != 0)
+            continue;
         const std::size_t b = std::min<std::size_t>(sl.pixel_begin, pkt.mask_pixels.size());
         const std::size_t e = std::min<std::size_t>(sl.pixel_end,   pkt.mask_pixels.size());
         auto& dst = (sl.label == "door") ? c.door : c.occluder;

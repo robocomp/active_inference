@@ -107,7 +107,7 @@ const TrackedDoor* find_door(const std::vector<TrackedDoor>& doors, std::uint64_
 }  // namespace
 
 DoorCore::DoorCore(const DoorCoreConfig& cfg) : cfg_(cfg), places_(cfg.door.exist_geometry_may_refute, cfg.door.exist_lookalike_prob, cfg.door.exist_one_model,
-          rc::door::crossing_logodds(cfg.door.exist_cross_passable_prior, cfg.door.exist_cross_leak))
+          rc::door::crossing_logodds(cfg.door.exist_cross_passable_prior, cfg.door.exist_cross_leak), cfg.door.exist_view_rate_model)
 {
     // The fit reads the core's views of the input: the mask packet, the low-LiDAR sweep, and the ONE claim set per cycle.
     fit_.set_sources(&masks_, &leaf_sweep_, &claims_);
@@ -491,6 +491,7 @@ void DoorCore::associate(const DoorCycleInput& in, DoorCycleOutput& out)
     dets_.clear();
     det_w_.clear();
     det_adm_.clear();
+    det_rows_.clear();
     const auto& pkt = masks_.packet();
 
     // ★BIRTH EVIDENCE — the shared CREATE policy (common/instance_tracker/birth_evidence.h). This agent fed
@@ -539,9 +540,10 @@ void DoorCore::associate(const DoorCycleInput& in, DoorCycleOutput& out)
             if (sl.support_end <= sl.support_begin) { ++ctr.no_support; continue; }
             if (not sl.has_depth) { ++ctr.bearing_only; continue; }
 
-            // (No size test on the raw MASK height - neither a weight nor a gate: spec 3.2 scores size only on the FITTED width/height
+            // (No size test on the raw MASK height for BIRTH - neither a weight nor a gate: spec 3.2 scores size only on the FITTED width/height
             //  with their posterior sds, in the place prior. A short fragment or a counter is a candidate whose size term is large and
-            //  negative; it is not born because its L stays below 0.)
+            //  negative; it is not born because its L stays below 0. 2026-12-12: the mask's IMAGE extent does weigh its ASSOCIATION to an
+            //  existing place — existence_update.h mask_extent_lr, against the extent that place predicts in this camera.)
             rc::DetectionView dv;
             dv.xy = Eigen::Vector2f(sl.centroid.x(), sl.centroid.y());
             dv.slice_index = i;
@@ -611,6 +613,21 @@ void DoorCore::associate(const DoorCycleInput& in, DoorCycleOutput& out)
             // fit would refuse (frame_admissible) is not a trial for the place it lands on (FrameDetection::admissible).
             det_w_.push_back(confidence_reliability(sl.confidence, detectors_.confidence) * ricoh_w * unclaimed_w);   // P(genuine | score), not the raw score: a borderline mask is worth almost nothing (detector_llr.h)
             det_adm_.push_back(frame_admissible(sl, ego_, cfg));
+            {   // the mask's image extent (mask_extent_lr): ZED pixels only — a 360 slice's pixels are not in a projection the core models
+                constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+                std::array<float, 3> ext{nan, nan, nan};
+                const std::size_t pb = std::min<std::size_t>(sl.pixel_begin, pkt.mask_pixels.size());
+                const std::size_t pe = std::min<std::size_t>(sl.pixel_end, pkt.mask_pixels.size());
+                if (sl.source == 0 and pe > pb)
+                {
+                    float r0 = std::numeric_limits<float>::infinity(), r1 = -r0;
+                    double cs = 0.0;
+                    for (std::size_t k = pb; k < pe; ++k)
+                    { r0 = std::min(r0, pkt.mask_pixels[k].y()); r1 = std::max(r1, pkt.mask_pixels[k].y()); cs += pkt.mask_pixels[k].x(); }
+                    ext = {r0, r1, static_cast<float>(cs / static_cast<double>(pe - pb))};
+                }
+                det_rows_.push_back(ext);
+            }
             dets_.push_back(dv);
         }
     // The remembered-door look reads this frame's detections as "seen there" (door_look.h, step_remembered_looks).
@@ -622,23 +639,27 @@ void DoorCore::associate(const DoorCycleInput& in, DoorCycleOutput& out)
     // range. If a cluttered scene collapses to ONE big slice (npts ≫ a clean single door) the extra doors
     // never get born because no separate detection ever arrives — the failure is upstream, not in birth. The
     // adapter writes the rows to etc/door_dets_log.csv (header: cycle,n_door_slices,slice_idx,npts,conf,cx,cy,range,
-    // trunc_frac,motion_var,mask_h,mask_z0,mask_z1). Formatted through the classic locale, as the old ofstream
+    // trunc_frac,motion_var,mask_h,mask_z0,mask_z1,mask_row0,mask_row1 — the last two the ZED mask's top and bottom IMAGE row, nan for a 360
+    // slice: the segmentation's extent error can only be measured from them, 2026-12-12). Formatted through the classic locale, as the old ofstream
     // (global C++ locale "C") did.
     {
         ++dets_csv_rows_;
         std::ostringstream row;
         row.imbue(std::locale::classic());
         if (dets_.empty())
-            row << dets_csv_rows_ << ",0,-1,0,0,0,0,0,0,0\n";
-        for (const auto& d : dets_)
+            row << dets_csv_rows_ << ",0,-1,0,0,0,0,0,0,0,0,0,0,nan,nan\n";
+        for (std::size_t di = 0; di < dets_.size(); ++di)
         {
+            const auto& d = dets_[di];
+            constexpr float nanf = std::numeric_limits<float>::quiet_NaN();
+            const float r0 = di < det_rows_.size() ? det_rows_[di][0] : nanf, r1 = di < det_rows_.size() ? det_rows_[di][1] : nanf;
             const auto& sl = pkt.slices[d.slice_index];
             const std::size_t n = (sl.support_end > sl.support_begin) ? (sl.support_end - sl.support_begin) : 0;
             row << dets_csv_rows_ << ',' << dets_.size() << ',' << d.slice_index << ',' << n << ',' << sl.confidence
                 << ',' << sl.centroid.x() << ',' << sl.centroid.y() << ',' << sl.range << ','
                 << sl.trunc_frac << ',' << sl.motion_var << ','
                 << (sl.bbox_max.z() - sl.bbox_min.z()) << ','
-                << sl.bbox_min.z() << ',' << sl.bbox_max.z() << '\n';
+                << sl.bbox_min.z() << ',' << sl.bbox_max.z() << ',' << r0 << ',' << r1 << '\n';
         }
         diag("door_dets_log.csv", row.str(), out);
     }

@@ -257,7 +257,10 @@ public:
     // many frames keeps the leaf where it was seen. The data's share 1 − Σ_dd/σ_r² is floored at 0 where ageing (inflate_for_age)
     // has widened Σ_dd past the prior: a numerical domain guard (negative information), not a model cutoff.
     // Returns {off, rotation applied (rad)}.
-    std::pair<float, float> reframe_onto_line(const Eigen::Vector2f& O_line, const Eigen::Vector2f& u_line)
+    // frac (★fix 3): the door's membership of the line's wall (wall_membership). The factor holds with that probability, so the
+    // posterior mean of (e, ψ) moves that fraction of the way: the centre by frac·off across, the frame turned by frac·rot (1 = the
+    // whole move, as before; 0 = nothing).
+    std::pair<float, float> reframe_onto_line(const Eigen::Vector2f& O_line, const Eigen::Vector2f& u_line, float frac = 1.0f)
     {
         const float un = u_line.norm();
         if (not (un > 1e-6f)) return {0.0f, 0.0f};
@@ -266,14 +269,18 @@ public:
         const Eigen::Vector2f c = center_xy();
         const float off = nrm.dot(c - O_line);
         const float rot = std::atan2(params_.wall_u.x() * u.y() - params_.wall_u.y() * u.x(), params_.wall_u.dot(u));
-        const Eigen::Vector2f c_new = c - off * nrm;
-        params_.wall_u = u;
-        params_.wall_O = c_new - (state_.s + 0.5f * state_.w) * u;
+        const float fr = std::isfinite(frac) ? std::clamp(frac, 0.0f, 1.0f) : 0.0f;   // a probability
+        const Eigen::Vector2f c_new = c - fr * off * nrm;
+        const float ca = std::cos(fr * rot), sa = std::sin(fr * rot);
+        const Eigen::Vector2f u_new = fr == 1.0f ? u : Eigen::Vector2f(ca * params_.wall_u.x() - sa * params_.wall_u.y(),
+                                                                       sa * params_.wall_u.x() + ca * params_.wall_u.y());
+        params_.wall_u = u_new;
+        params_.wall_O = c_new - (state_.s + 0.5f * state_.w) * u_new;
         const float sr2 = std::max(1e-8f, params_.recess_prior_std * params_.recess_prior_std);
         // the data's share of d (its marginal; s, w, h are along-wall quantities the move does not touch, so they are kept)
         const float data_share = std::max(0.0f, 1.0f - Sigma_(3, 3) / sr2);   // domain guard (see above)
-        state_.d -= off * data_share;
-        return {off, rot};
+        state_.d -= fr * off * data_share;
+        return {fr * off, fr * rot};
     }
 
     // ── Geometry read-back for the fitter write-back / scene-graph publish ──────────
@@ -398,9 +405,14 @@ public:
     // carried (Pb > 0), the replacement runs on the augmented [s, w, h, d, b] so b and its cross-covariance c move with s.
     // A door deep inside its wall gets a factor ≈ 0 (log Φ → 0): its mean and Σ are unchanged to float round-off.
     // Returns the support's log value at the new mean (diagnostic).
+    // member (★fix 3, owner 12-13): the door's membership of the wall that gives ws (wall_membership). The factor now in the belief is
+    // the new support tempered by it, plus the OLD factor (the along-wall posterior it last left) carried at 1 − member: as the
+    // membership falls the along-wall coordinate keeps the information it had instead of coming loose (tourDM door_24's runaway).
+    // member = 1 is the replacement it always was; an inactive ws at member 1 takes the factor out.
     float apply_wall_support(const rc::door::WallSupport& ws, float* bias = nullptr, float* Pb = nullptr,
-                             Eigen::Matrix<float, 4, 1>* c = nullptr)
+                             Eigen::Matrix<float, 4, 1>* c = nullptr, float member = 1.0f)
     {
+        const double om = std::isfinite(member) ? std::clamp(static_cast<double>(member), 0.0, 1.0) : 0.0;   // a probability
         using MX = Eigen::MatrixXd;
         using VX = Eigen::VectorXd;
         const bool had = not sup_L_.isZero(0.0) or not sup_eta_.isZero(0.0);
@@ -434,21 +446,27 @@ public:
         {   // the old factor is no longer separable from the data (round-off after many updates): treat it as absorbed
             Lam_d = Lam; eta_d = eta; llD.compute(Lam_d);
         }
+        // the old factor's carried share (1 − member) goes back in with the data
+        const MX L_old = sup_L_;
+        const VX e_old = sup_eta_;
+        Lam_d.topLeftCorner(N, N) += (1.0 - om) * L_old;
+        eta_d.head(N) += (1.0 - om) * e_old;
+        if (om < 1.0) llD.compute(Lam_d);
         const VX m_d = llD.solve(eta_d);
-        // the new factor at the joint MAP of  −½ (x − m_d)ᵀ Λ_d (x − m_d) + f(s, w)
+        // the new factor, tempered by member, at the joint MAP of  −½ (x − m_d)ᵀ Λ_d (x − m_d) + member·f(s, w)
         VX xm = m_d;
         const auto objective = [&](const VX& v)
         {
             const VX d = v - m_d;
-            return -0.5 * d.dot(Lam_d * d) + rc::door::eval_wall_support(v(0), v(1), ws).f;
+            return -0.5 * d.dot(Lam_d * d) + om * rc::door::eval_wall_support(v(0), v(1), ws).f;
         };
-        for (int it = 0; it < 40 and ws.active(); ++it)
+        for (int it = 0; it < 40 and ws.active() and om > 0.0; ++it)
         {
             const auto e = rc::door::eval_wall_support(xm(0), xm(1), ws);
             VX g = -(Lam_d * (xm - m_d));
-            g(0) += e.gs; g(1) += e.gw;
+            g(0) += om * e.gs; g(1) += om * e.gw;
             MX H = Lam_d;
-            H(0, 0) += e.hss; H(0, 1) += e.hsw; H(1, 0) += e.hsw; H(1, 1) += e.hww;
+            H(0, 0) += om * e.hss; H(0, 1) += om * e.hsw; H(1, 0) += om * e.hsw; H(1, 1) += om * e.hww;
             VX step = H.llt().solve(g);
             if (not step.allFinite()) break;
             // backtracking on the (concave) objective: Newton's full step can overshoot where log Φ bends
@@ -460,7 +478,7 @@ public:
         }
         const auto e = rc::door::eval_wall_support(xm(0), xm(1), ws);
         Eigen::Matrix4d Hf = Eigen::Matrix4d::Zero();
-        if (ws.active()) { Hf(0, 0) = e.hss; Hf(0, 1) = Hf(1, 0) = e.hsw; Hf(1, 1) = e.hww; }
+        if (ws.active()) { Hf(0, 0) = om * e.hss; Hf(0, 1) = Hf(1, 0) = om * e.hsw; Hf(1, 1) = om * e.hww; }
         MX Lam_p = Lam_d;
         Lam_p.topLeftCorner(N, N) += Hf;
         Eigen::LLT<MX> llP(Lam_p);
@@ -470,9 +488,10 @@ public:
         Ap = 0.5 * (Ap + Ap.transpose());
         if (not Ap.allFinite() or not xm.allFinite())
             return 0.0f;
-        const VX eta_f = Lam_p * xm - eta_d;   // the factor's information vector (its b entry is 0 at the MAP)
-        sup_L_ = Hf;
-        if (ws.active()) sup_eta_ = eta_f.head(N); else sup_eta_.setZero();
+        const VX eta_f = Lam_p * xm - eta_d;   // the new factor's information vector (its b entry is 0 at the MAP)
+        const bool any = ws.active() and om > 0.0;
+        sup_L_ = Hf + (1.0 - om) * Eigen::Matrix4d(L_old);
+        sup_eta_ = (any ? Eigen::Vector4d(eta_f.head(N)) : Eigen::Vector4d::Zero()) + (1.0 - om) * Eigen::Vector4d(e_old);
         DoorBeliefState st = DoorBeliefState::from_vec(xm.head(N).cast<float>());
         apply_constraints(st);
         state_ = st;
@@ -483,7 +502,7 @@ public:
             *Pb = static_cast<float>(std::max(0.0, Ap(N, N)));
             *bias = static_cast<float>(xm(N));
         }
-        return static_cast<float>(e.f);
+        return static_cast<float>(om * e.f);
     }
 
     // ★try96: THE MASK SEES THE SAME REGISTRATION OFFSET. Camera and LiDAR are registered to the room by ONE pose, so a mask

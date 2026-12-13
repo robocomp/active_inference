@@ -229,10 +229,14 @@ int main()
             const Vec2f c0 = h.centre();
             h.run(false, B, 3);
             const Vec2f c1 = h.centre();
-            std::print("(c) 0.45 m off   : centre ({:+.3f}, {:+.3f}) -> ({:+.3f}, {:+.3f}); carried {} (expect 0)\n", c0.x(), c0.y(),
-                       c1.x(), c1.y(), h.door()->wall_line_carried);
-            CHECK(h.door()->wall_line_carried == 0);
-            CHECK((c1 - c0).norm() < 1e-3f);
+            // ★fix 3 (owner 12-13): no band switch — the wall is a candidate off its band (carried 2) at membership ω, the existence
+            // prior's band likelihood of 0.45 m into the room under σ_e ⊕ the aperture's across sd σ_e; the frame takes the posterior's
+            // mode, which at ω < ½ is where it is
+            const float om = rc::door::wall_membership(0.45f, rc::door::RoomBand{DoorCoreConfig{}.door.exist_wall_thickness_m, sb}, sb);
+            std::print("(c) 0.45 m off   : centre ({:+.3f}, {:+.3f}) -> ({:+.3f}, {:+.3f}); carried {} (expect 2), membership {:.4f}\n",
+                       c0.x(), c0.y(), c1.x(), c1.y(), h.door()->wall_line_carried, om);
+            CHECK(h.door()->wall_line_carried == 2);
+            CHECK(om < 0.5f and (c1 - c0).norm() < 1e-3f);
         }
     }
 

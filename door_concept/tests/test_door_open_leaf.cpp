@@ -114,6 +114,7 @@ static DoorCycleInput ricoh_cycle(int k, Vec2f cam, bool door, float conf = 0.9f
 }
 static Vec2f viewpoint(int k, float r = 1.5f) { return Vec2f(r * std::cos(0.45f * k), -1.0f + r * std::sin(0.45f * k)); }
 
+static bool cfg_view_rate() { return DoorCoreConfig{}.door.exist_view_rate_model; }
 struct Tally { int births = 0, removes = 0, first_birth = -1, first_remove = -1; };
 
 int main()
@@ -161,7 +162,7 @@ int main()
     }
     {   // 2. ricoh absence of an open leaf
         const float phis[2] = {0.0f, kPi / 2};
-        float Lend[2], L100[2], L0[2]; int removes[2];
+        float Lend[2], L100[2], L0[2]; int removes[2]; double floor_gap[2] = {0.0, 0.0}, rate0[2] = {0.0, 0.0}, rate_end[2] = {0.0, 0.0};
         for (int open = 0; open < 2; ++open)
         {
             DoorCoreConfig cfg; ExistWorld w; w.cfg = cfg.door; DoorCore core(cfg); w.core = &core; core.connect(&w);
@@ -172,6 +173,9 @@ int main()
             Tally t2;
             L0[open] = w.st.empty() ? 0.0f : float(w.st.begin()->second.belief.Sc());   // Sc, the perceptual sum: L itself is saturated at −ln(lambda) above the priors (spec §3.1b) and moves only once Sc has come down to a few nats
             L100[open] = L0[open];
+            // how far the ZED's place term can still fall: from its value at birth to the blind-camera floor ln π_b
+            if (not w.st.empty()) rate0[open] = w.st.begin()->second.belief.ledger.door_rate_sum();
+            floor_gap[open] = rate0[open] - std::log(rc::door::core::kCameraBlindProb);
             for (int k = 301; k <= 1500 and not w.st.empty(); ++k)
             {
                 if (k == 401) L100[open] = float(w.st.begin()->second.belief.Sc());
@@ -182,6 +186,7 @@ int main()
             }
             removes[open] = t2.removes;
             Lend[open] = w.st.empty() ? -99.0f : float(w.st.begin()->second.belief.Sc());
+            if (not w.st.empty()) rate_end[open] = w.st.begin()->second.belief.ledger.door_rate_sum();
             std::print("2: leaf {}: L {:.2f} -> {:.2f} after 100 absent frames -> {:.2f} at end; removes {}\n", open ? "OPEN (90 deg)" : "SHUT",
                        L0[open], L100[open], Lend[open], removes[open]);
             w.core = nullptr;
@@ -190,10 +195,24 @@ int main()
         // circle of standpoints are a handful of views, not 1200 observations - a door seen on 300 frames is not deleted by them,
         // shut or open. What the leaf angle decides is how much each missed view COSTS: the shut leaf is fully visible from the
         // ricoh, the open one (edge-on, off the wall) is marginalised away (closedness), so it keeps nearly all of its L.
-        CHECK(Lend[0] < L0[0] - 0.1f);                           // the shut leaf pays for its absences
-        CHECK(removes[0] == 0 and removes[1] == 0);              // ...but a few missed views do not delete a door seen 300 times
-        CHECK((L0[1] - Lend[1]) < 0.5f * (L0[0] - Lend[0]));     // the open leaf loses less than half of what the shut one lost
-        CHECK(Lend[1] > Lend[0]);
+        // ★Re-derived for the view-rate model (owner 12-13, #7): the ZED reported this door from NONE of its views, before or after birth, so
+        // its place term sits near the blind-camera floor ln[π_b + (1 − π_b) e^ℓ] (view_ledger.h rate_sums): more silent views can lower it by
+        // at most its height above ln π_b at birth (floor_gap), and the ricoh is hits-only (Pablo 2026-11-08), so its absences are no
+        // trial. Neither leaf is deleted, and the open one loses no more than the shut one. (Off: the legacy per-view miss, the old pins below.)
+        if (cfg_view_rate())
+        {
+            std::print("2: the ZED's place term at birth is {:.5f} / {:.5f} above its floor; Sc drops {:.5f} / {:.5f}, its ZED part {:.5f} / {:.5f}\n", floor_gap[0], floor_gap[1], L0[0] - Lend[0], L0[1] - Lend[1], rate0[0] - rate_end[0], rate0[1] - rate_end[1]);
+            CHECK(rate0[0] - rate_end[0] <= floor_gap[0] + 1e-9 and rate0[1] - rate_end[1] <= floor_gap[1] + 1e-9);   // the ZED's silence: no news
+            CHECK(Lend[1] >= Lend[0] - 1e-4f);                                                                         // the open leaf loses no more
+            CHECK(removes[0] == 0 and removes[1] == 0);
+        }
+        else
+        {
+            CHECK(Lend[0] < L0[0] - 0.1f);                           // the shut leaf pays for its absences
+            CHECK(removes[0] == 0 and removes[1] == 0);              // ...but a few missed views do not delete a door seen 300 times
+            CHECK((L0[1] - Lend[1]) < 0.5f * (L0[0] - Lend[0]));     // the open leaf loses less than half of what the shut one lost
+            CHECK(Lend[1] > Lend[0]);
+        }
     }
     if (fails == 0) std::print("test_door_open_leaf: ALL PASS\n");
     else            std::print("test_door_open_leaf: {} FAILURE(S)\n", fails);

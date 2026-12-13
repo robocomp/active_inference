@@ -49,6 +49,16 @@ inline constexpr float kLookalikeProbDefault = 0.002f;
     const double hi = std::max(a, b), lo = std::min(a, b);
     return -(hi + std::log1p(std::exp(lo - hi)));
 }
+/// ★WITH THE LOOK-ALIKE'S OWN LIKELIHOOD (2026-12-12, door_22): the header's formula scored K's detections as D's (exp(Sc) under both). With
+/// Sk, the same evidence under K (view_ledger.h lookalike_sum: a look-alike reported at one unknown fraction of a door's rate, persistent over
+/// every frame and view of the place; geometry and support alike; no hole tests), the vision term is ln p(·|D) − ln[(1−λ) p(·|N) + λ p(·|K)]:
+///     Sc − ln((1 − λ) + λ·exp(Sk)) = −ln((1 − λ)·exp(−Sc) + λ·exp(Sk − Sc)).   Sk = Sc is the old form exactly.
+[[nodiscard]] inline double saturated_vision(double Sc, double Sk, double lambda)
+{
+    const double a = std::log1p(-lambda) - Sc, b = std::log(lambda) + Sk - Sc;
+    const double hi = std::max(a, b), lo = std::min(a, b);
+    return -(hi + std::log1p(std::exp(lo - hi)));
+}
 /// The inverse of saturated_vision on V < −ln(lambda), the Sc that saturates to V. Stable at V ≪ 0 (no exp(−V)).
 [[nodiscard]] inline double vision_of_saturated(double V, double lambda)
 {
@@ -106,12 +116,14 @@ struct PlaceBelief
 
     /// Sc, the perceptual evidence: door-shaped-thing evidence, carried + the ledger's views.
     [[nodiscard]] double Sc() const { return double(carried_sc) + ledger.perceptual_sum(); }
+    /// Sk, the same evidence under a look-alike: the carried part as Sc's (a memory row does not split it), the ledger's look-alike sum.
+    [[nodiscard]] double Sk() const { return double(carried_sc) + ledger.lookalike_sum(); }
     /// Sp, the physical evidence: actuation (ledger), crossing and what is carried outside vision.
     [[nodiscard]] double Sp() const { return double(carried) + crossing + ledger.physical_sum(); }
     /// ln((1−lambda) + lambda·exp(Sc)), the saturation term the belief subtracts (logged; L_evidence uses the same computation).
-    [[nodiscard]] double saturation_term() const { return Sc() - saturated_vision(Sc(), lambda()); }
+    [[nodiscard]] double saturation_term() const { return Sc() - saturated_vision(Sc(), Sk(), lambda()); }
     /// Everything but the structural prior (re-entered from the room it is restored into).
-    [[nodiscard]] float L_evidence() const { return float(Sp() + saturated_vision(Sc(), lambda())); }
+    [[nodiscard]] float L_evidence() const { return float(Sp() + saturated_vision(Sc(), Sk(), lambda())); }
     /// ★WHAT A MEMORY ROW STORES (DR1 review round 1): L_evidence and Sp WITHOUT a crossing's (positive) term. A crossing is PROOF, kept
     ///  by the latch `crossed` and re-entered at restore unaged (PlaceTable::restore_into): proof does not relax to the prior as a view's
     ///  evidence does, and a face whose record has the proof's evidence folded into its L would age it away (37-day fixture: exp(−5300)).
@@ -134,9 +146,13 @@ struct PlaceBelief
     {
         const double lam = lambda();
         const double v = double(evidence) - physical;
-        const double held = std::min(v, -std::log(lam) - double(std::numeric_limits<float>::epsilon()));
+        // carried_sc shifts Sc and Sk alike (δ): V = −ln((1−λ) e^(−S0−δ) + λ e^(K0−S0)), S0/K0 the ledger's sums, invertible for V < −ln λ + S0 − K0
+        const double S0 = ledger.perceptual_sum(), K0 = ledger.lookalike_sum();
+        const double held = std::min(v, -std::log(lam) + (S0 - K0) - double(std::numeric_limits<float>::epsilon()));
         carried = float(double(physical) + (v - held)) - ledger.physical_sum() - crossing;   // Sp() counts `crossing` too (DR1)
-        carried_sc = float(vision_of_saturated(held, lam)) - ledger.perceptual_sum();
+        // δ = ln(1−λ) − ln(e^A − e^B), A = S0 − held, B = ln λ + K0 (A > B by the guard above)
+        const double A = S0 - held, B = std::log(lam) + K0;
+        carried_sc = float(std::log1p(-lam) - (A + std::log1p(-std::exp(B - A))));
     }
 };
 
@@ -163,6 +179,7 @@ struct ExistenceTrace
     float geo_x = kNan, geo_mu0 = kNan, geo_mu1 = kNan, geo_s = kNan;
     float sup_x = kNan, sup_dl = kNan, sup_c = kNan, sup_q = kNan;   // sup_c: the mask's coverage of the opening (the trial's weight with κ); sup_q: P(the window was on the opening)
             // the fit's clutter share this cycle and what ℓ_sup changed the ledger by (NaN = no fit)
+    float fd_dl = kNan, fd_l = kNan, fd_w = kNan;   // the leaf-depth channel: its ledger change, this frame's term and weight (NaN = not measured)
     float lid_dl = kNan;                       // the LiDAR opening channel (one-model): what the sweep's opening term changed the ledger sum by (NaN = no sweep reading)
     int zed_view = -1, ric_view = -1;          // ledger index of the view this frame joined (-1 = none)
     float delete_line = kNan;

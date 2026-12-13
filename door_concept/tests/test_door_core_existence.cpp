@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <cmath>
 #include <numbers>
+#include <tuple>
 #include <print>
 #include <string>
 #include <unordered_map>
@@ -241,11 +242,11 @@ struct Rig
     DoorCore core;
     std::vector<rc::door::DoorDecision> removes, births;
     // These cases jump between standpoints from one cycle to the next: a teleport is not a turn, so turning is priced only where a case asks.
-    static DoorCoreConfig config(bool turns, bool one_model = false, bool one_currency = false) { DoorCoreConfig c; if (not turns) c.door.ai2_ang_lever_m = 0.0f; c.door.exist_one_model = one_model; c.door.exist_one_currency = one_currency; return c; }
+    static DoorCoreConfig config(bool turns, bool one_model = false, bool one_currency = false, bool confusion = false) { DoorCoreConfig c; if (not turns) c.door.ai2_ang_lever_m = 0.0f; c.door.exist_one_model = one_model; c.door.exist_one_currency = one_currency; c.door.exist_object_confusion = confusion; return c; }
     std::vector<std::string> csv, cost_rows;
     std::uint64_t cycle = 0;
     int frame = 0;
-    explicit Rig(bool turns = false, bool one_model = false, bool one_currency = false) : cfg(config(turns, one_model, one_currency)), core(cfg)
+    explicit Rig(bool turns = false, bool one_model = false, bool one_currency = false, bool confusion = false) : cfg(config(turns, one_model, one_currency, confusion)), core(cfg)
     {
         w.cfg = cfg.door;
         w.core = &core;
@@ -442,7 +443,34 @@ int main()
         std::print("birth_by_comparison: 3 m candidate (size term {:.2f}) born after {} hit views\n", pb.prior.size, n);
         CHECK(not born_after_one);
         CHECK(not born and n == 200);                                        // 200 hit views: the saturation holds it under the size prior (it was born after enough with the old unbounded sum)
-        CHECK(pb.L() < pb.prior.total() - float(std::log(lookalike_lambda(pb.lookalike, pb.prior.base_rate))) + 0.05f);
+        // Re-derived (owner 12-13, view-rate model): D and K see the same likelihood ℓ(y) of the rate multiplier y = ln v (view_ledger.h
+        // rate_sums) under different priors, so vision ≤ −ln λ + (Sc − Sk) and Sc − Sk = ln E_K[p_D/p_K | data], ŷ the data's first best y
+        // (a scan of the views' summed view_bern_llr): p_D(y) = φ(y/σ_s)/σ_s, p_K(y) = e^{y+σ_s²/2}(1 − Φ((y+σ_s²)/σ_s)). Off, the ratio is 1.
+        const double sg = kDoorRateScaleSigma;
+        const auto ell = [&](double y)
+        {
+            double t = 0.0;
+            for (const auto& v : pb.ledger.views())
+                if (const auto& a = v.bern[0]; a.n > 0) t += view_bern_llr(a.n, a.sum_q / a.n, a.sum_f / a.n, a.sum_hit_w, std::exp(y));
+            return t;
+        };
+        const auto g = [&](double y)   // ln p_D(y) − ln p_K(y)
+        {
+            return -0.5 * (y / sg) * (y / sg) - std::log(sg * std::sqrt(2.0 * std::numbers::pi))
+                   - (y + 0.5 * sg * sg + std::log(0.5 * std::erfc((y + sg * sg) / (sg * std::numbers::sqrt2))));
+        };
+        const auto lpk = [&](double y) { return y + 0.5 * sg * sg + std::log(0.5 * std::erfc((y + sg * sg) / (sg * std::numbers::sqrt2))); };
+        double yhat = 0.0, best = -1e300;
+        for (double y = -3.0; y <= 3.0; y += 0.001) if (const double t = ell(y); t > best + 1e-9) { best = t; yhat = y; }
+        // Every frame here hits: the door's rate saturates (r = min(u·μ, 1), view_bern_llr), so ℓ is FLAT for y ≥ ŷ and below it falls by
+        // tens of nats per unit (200 views). Then E_K[p_D/p_K | data] = P_D(y > ŷ) / P_K(y > ŷ), with P_D(y > ŷ) = 1 − Φ(ŷ/σ_s) and, for the
+        // ex-Gaussian x − t, P_K(y > ŷ) = P_D(y > ŷ) − p_K(ŷ). (Were ℓ peaked instead, the gap would be g(ŷ), the Laplace limit.)
+        const bool flat_above = std::abs(ell(yhat + 0.5) - best) < 1e-6;
+        const double TD = 0.5 * std::erfc(yhat / (sg * std::numbers::sqrt2)), pK = std::exp(lpk(yhat));
+        const double gap = not b.cfg.exist_view_rate_model ? 0.0 : flat_above ? std::log(TD / (TD - pK)) : g(yhat);
+        const double bound = pb.prior.total() - std::log(lookalike_lambda(pb.lookalike, pb.prior.base_rate)) + gap;
+        std::print("    L {:+.3f}; Sc−Sk {:+.3f}, derived gap at ŷ {:+.3f} (rate saturated above: {}) {:+.3f}; bound {:+.3f}\n", pb.L(), pb.Sc() - pb.Sk(), yhat, flat_above, gap, bound);
+        CHECK(pb.L() < bound + 0.05f);
     }
     {   // off any wall: a door detection in the middle of the room is never born, however long it is seen
         Rig r;
@@ -562,7 +590,14 @@ int main()
         // ★FIX ROUND 1, REPORTED (not forced): from the natural post-birth L the phantom is NOT removed by these views. Its one-frame
         //  fit puts the leaf at ~60° (a flat φ curve), so the closed-panel envelope sees it nearly edge-on (q ≈ 0.1-0.25, ℓ ≈ −0.1 to
         //  −0.3 per view) against +3.4 from its one false hit; the compiled ZED envelope stays until refit from logs (ruling).
-        CHECK(removed_at >= 3);   // removed by the natural process (fixed rates, fix round 3), never before the third view
+        // Re-derived (owner 12-13): the line is L = 0 here (Rig: C_keep = C_delete). With the view-rate model one hitless view costs at most
+        // −ln π0 (kViewBlindProb: every view term, and so their s-integral, is ≥ ln π0; Sk only falls, which raises vision), so from L0 the
+        // phantom cannot go before view ⌈L0 / −ln π0⌉; and it must go within these standpoints. (Off: the legacy ℓ per view is about −0.1 to
+        // −0.3 and the old pin, the third view, is that model's.)
+        const bool vr = rc::DoorConfig{}.exist_view_rate_model;
+        const int earliest = vr ? std::max(1, static_cast<int>(std::ceil(L0 / -std::log(kViewBlindProb)))) : 3;
+        std::print("phantom_removed_three_views: earliest removal the model allows: standpoint {}\n", earliest);
+        CHECK(removed_at >= earliest);
         }
     }
 
@@ -584,13 +619,18 @@ int main()
                 }
             const float L = r.door() ? r.door()->belief.L() : -99.0f;
             std::print("support_tour: x={:.2f} support={} -> door {} L={:+.2f} removes={}\n", x, with_support, r.door() ? "alive" : "removed", L, r.removes.size());
-            return std::pair{r.door() != nullptr, L};
+            return std::tuple{r.door() != nullptr, L, r.removes.size()};
         };
-        const auto [none_alive, none_L] = tour(0.05f, false);
-        const auto [good_alive, good_L] = tour(0.05f, true);
-        const auto [bad_alive, bad_L] = tour(0.99f, true);
-        CHECK(none_alive and good_alive and good_L > 0.0f);   // x ≈ 0.05 leaves a real door believed
-        CHECK(not bad_alive);                                 // x ≈ 1 removes it, by the costed line, within these three views
+        const auto [none_alive, none_L, none_rm] = tour(0.05f, false);
+        const auto [good_alive, good_L, good_rm] = tour(0.05f, true);
+        const auto [bad_alive, bad_L, bad_rm] = tour(0.99f, true);
+        CHECK(none_alive and good_alive and good_L > 0.0f and none_rm == 0 and good_rm == 0);   // x ≈ 0.05 leaves a real door believed
+        // x ≈ 1 removes it, by the costed line, within these three views. Re-derived (owner 12-13, #4): under the view-rate model a view whose
+        // every frame reports is worth at most ln(hit_rate / false_alarm) (view_bern_llr's persistent reporter), so the support channel's
+        // per-view refutation now outweighs the detector and the door goes EARLIER than the last view; the detector keeps reporting at that
+        // place, and the removal forgets, so a new door is born there and carries the same misfit. What the model fixes is the removal, and
+        // that the re-born door stays below a well-supported one.
+        CHECK(bad_rm >= 1 and (not bad_alive or bad_L < good_L));
     }
     {   // a door with no fit gets no term: nothing pending, trace NaN, no ledger entry from the channel; pending is consumed once
         Rig r;
@@ -613,9 +653,17 @@ int main()
             CHECK(r.door()->exist_trace.sup_dl < 0.0f);
             CHECK(not r.door()->pending_fit_support.has_value() or r.door()->pending_fit_support->x != 0.6f);   // consumed (the cycle's fit may have set a fresh one)
             CHECK(r.csv.size() > n_csv);
-            // the columns are in the row: the last two fields of door_existence_log.csv are sup_x, sup_dl
+            // the columns are in the row: door_existence_log.csv's sup_x field (found by its header name: columns are appended at the end)
             const std::string& row = r.csv.back();
-            CHECK(row.substr(row.rfind(',') + 1) != "nan\n");
+            const auto field_of = [](const std::string& s, std::size_t i)
+            {
+                std::size_t b = 0;
+                for (std::size_t k = 0; k < i; ++k) b = s.find(',', b) + 1;
+                return s.substr(b, s.find_first_of(",\n", b) - b);
+            };
+            const std::string hdr = kExistenceCsvHeader;
+            const std::size_t i_sup = static_cast<std::size_t>(std::count(hdr.begin(), hdr.begin() + static_cast<std::ptrdiff_t>(hdr.find(",sup_x,")), ',')) + 1;
+            CHECK(field_of(row, i_sup) != "nan");
             std::print("support_trace: row={}", row);
             }
         }
@@ -835,6 +883,37 @@ int main()
         CHECK(not moving.core.candidates().empty() and moving.core.candidates().front().belief.ledger.views().empty());
     }
 
+    // ── the modelled-object confusion term reaches the core (object_confusion.h, 2026-12-13, door_22): a fridge node standing against the
+    //    wall over the place, its footprint only PARTLY under the detection's (as refrigerator_26 under door_22's masks: CLAIMED 43-53 %).
+    //    The birth exclusion alone leaves half of every hit; with Existence.ObjectConfusion the fridge's own report explains it. ──
+    {
+        const auto fridge_at = [](DoorCycleInput& in)
+        {
+            ObjectInfo fridge;
+            fridge.id = 78; fridge.name = "refrigerator_26"; fridge.type = "object";
+            fridge.width_m = 0.85f; fridge.depth_m = 0.6f; fridge.height_m = 1.9f;
+            Mat4d T = Mat4d::Identity(); T(0, 3) = 1.0; T(1, 3) = 5.0 - 0.3; fridge.room_T_node = T;
+            in.objects.push_back(fridge);
+        };
+        const auto tour = [&](bool on)
+        {
+            Rig r(false, false, false, on);
+            for (int k = 0; k < 6; ++k)
+            {
+                auto in = input(++r.cycle, ++r.frame, stand(3.0f, 10.0f * static_cast<float>(k) - 25.0f), kDoor, {{1.0f, kWallY, 0.9f}});
+                fridge_at(in);
+                r.step(std::move(in));
+            }
+            const float L = r.door() ? r.door()->belief.L() : (r.core.candidates().empty() ? NAN : r.core.candidates().front().belief.L());
+            return std::pair{r.births.size(), L};
+        };
+        const auto [b_off, L_off] = tour(false);
+        const auto [b_on, L_on] = tour(true);
+        std::print("object confusion at the core: fridge node over the place -> off {} birth(s) L {:+.3f}; on {} birth(s) L {:+.3f}\n", b_off, L_off, b_on, L_on);
+        CHECK(b_on == 0);
+        CHECK(not (L_on >= L_off));
+    }
+
     // ── a pending candidate is never removed (fix round 1, review I-3): no REMOVED row, no false-alarm trial, no C_delete ─────
     {
         Rig r;
@@ -873,6 +952,7 @@ int main()
         {
             r.door()->belief.carried += 10.0f;   // far from any line: this case is about counting, not deciding
             const float L0 = float(r.door()->belief.Sc());   // the view counts into Sc (the belief's L is saturated, spec §3.1b)
+            const double rate0 = r.door()->belief.ledger.door_rate_sum();
             const std::size_t v0 = r.door()->belief.ledger.views().size();
             for (int k = 0; k < 600; ++k) r.look(stand(4.0f, 10.0f), kDoor, {}, 20.0);
             const auto& views = r.door()->belief.ledger.views();
@@ -880,7 +960,12 @@ int main()
             std::print("parked_stare_one_view: 600 frames at 20 Hz -> {} new view(s), dL {:.6f}, that view's llr {:.6f}\n",
                        views.size() - v0, dL, views.back().llr);
             CHECK(views.size() == v0 + 1);
-            CHECK(std::abs(dL - views.back().llr) < 1e-5f);
+            // under the view-rate model the counting channels enter through the place's rate-scale integral (view_ledger.h rate_sums), so
+            // one view moves Sc by its other channels plus the change of that integral; off, door_rate_sum is 0 and llr_rate 0: the old identity
+            const double expect = double(views.back().llr) - views.back().llr_rate
+                                  + (r.door()->belief.ledger.view_rate_model ? r.door()->belief.ledger.door_rate_sum() - rate0 : double(views.back().llr_rate));
+            std::print("    expected dL {:.6f}\n", expect);
+            CHECK(std::abs(dL - expect) < 1e-4);
             CHECK(views.back().llr < 0.0f);
         }
     }
@@ -1215,6 +1300,16 @@ int main()
         CHECK(L_birth > 0.0f and L_fit > 0.0f and r.removes.empty());
     }
 
+    // A FLICKER (the bookkeeping cases below need births and removals at one place in one visit): a weak hit view, then quiet views.
+    // conf 0.667: reliability 0.9, the weak hit this flicker needs. Under the view-rate model a quiet view is ONE trial whatever its frames
+    // and a one-frame view at q ≈ 0.3 says almost nothing, so the quiet looks dwell (10 frames, one standpoint) to be the refutation they
+    // stand for; off, the legacy one-frame looks (unchanged).
+    const auto flicker_look = [&](Rig& r, int k)
+    {
+        const Vec2f at = stand(3.0f + 0.25f * static_cast<float>(k / 5), static_cast<float>(k % 5) * 15.0f - 30.0f);
+        if (k % 4 == 0) { r.look(at, kDoor, std::vector<DoorDet>{{1.0f, kWallY, 0.9f, 0.667f}}); return; }
+        for (int f = 0; f < (rc::DoorConfig{}.exist_view_rate_model ? 10 : 1); ++f) r.look(at, kDoor, std::vector<DoorDet>{});
+    };
     // ── removal_rebirth_same_visit (re-review I2/I3, ruling): a door removed and re-born at the same place IN ONE VISIT is a flicker,
     //    not a revisit: 0 hazard samples, the learned hazard unchanged (the removal's row was written THIS visit). ──
     {
@@ -1224,8 +1319,7 @@ int main()
         r.core.set_costs(fixed);   // the delete line is +1.9: the newborn falls below it on its quiet frames
         const auto h0 = r.core.places().hazard_state();
         for (int k = 0; k < 24 and (r.births.size() < 2 or r.removes.empty()); ++k)
-            r.look(stand(3.0f + 0.25f * static_cast<float>(k / 5), static_cast<float>(k % 5) * 15.0f - 30.0f), kDoor,
-                   k % 4 == 0 ? std::vector<DoorDet>{{1.0f, kWallY, 0.9f, 0.667f}} : std::vector<DoorDet>{});   // conf 0.667: reliability 0.9, the weak hit this flicker needs
+            flicker_look(r, k);
         const auto h1 = r.core.places().hazard_state();
         std::print("removal_rebirth_same_visit: {} births, {} removes -> hazard changes {} -> {}, exposure {:.3f} -> {:.3f} s\n",
                    r.births.size(), r.removes.size(), h0.changes, h1.changes, h0.sum_elapsed_s, h1.sum_elapsed_s);
@@ -1242,8 +1336,7 @@ int main()
         r.core.set_costs(fixed);
         const Costs c0 = r.core.costs().costs(rc::DoorConfig{}.exist_max_room_s);   // the delete line is +1.9: a door that falls below it after its birth is deleted
         for (int k = 0; k < 60; ++k)   // a hit view (born), then a few quiet frames (L is below the high line: removed), again and again
-            r.look(stand(3.0f + 0.25f * static_cast<float>(k / 5), static_cast<float>(k % 5) * 15.0f - 30.0f), kDoor,
-                   k % 4 == 0 ? std::vector<DoorDet>{{1.0f, kWallY, 0.9f, 0.667f}} : std::vector<DoorDet>{});   // conf 0.667: reliability 0.9, the weak hit this flicker needs
+            flicker_look(r, k);
         const Costs c1 = r.core.costs().costs(rc::DoorConfig{}.exist_max_room_s);
         int rm = 0, rb = 0;
         for (const auto& l : r.cost_rows) { rm += l.starts_with("remove,") ? 1 : 0; rb += l.starts_with("rebirth,") ? 1 : 0; }
@@ -1879,11 +1972,15 @@ int main()
         const rc::DoorFitState th = shut_door();
         PlaceBelief pb;
         const BpearlSweep sw = make_sweep(th.aperture, {1.0f, 1.0f}, th.aperture.s + 0.05f, th.aperture.s + th.aperture.w - 0.05f);
-        b.frame(pb, th, {1.0f, 1.0f}, kDoor, true, false, {}, 0, std::nullopt, lid_of(th.aperture, sw, std::numbers::pi_v<float> / 2));
+        // ISOLATED (owner 12-13, #6): no camera runs, so the ledger holds the LiDAR channel alone. (With the ZED running and reporting nothing,
+        // its misses in the same view grow with the view's frames under the view-rate model — a property of the ZED channel, tested in
+        // test_door_view_rate — and this case is about the LiDAR's one trial per view.)
+        pb.ledger.observe({1.0f, 1.0f}, th.aperture.centre_xy(), th.aperture.across_u(), 1.0f, 0.0f, 0);
+        b.frame(pb, th, {1.0f, 1.0f}, kDoor, false, false, {}, 0, std::nullopt, lid_of(th.aperture, sw, std::numbers::pi_v<float> / 2));
         const float one = pb.ledger.sum();
-        for (int i = 0; i < 9; ++i) b.frame(pb, th, {1.0f, 1.0f}, kDoor, true, false, {}, 0, std::nullopt, lid_of(th.aperture, sw, std::numbers::pi_v<float> / 2));
+        for (int i = 0; i < 9; ++i) b.frame(pb, th, {1.0f, 1.0f}, kDoor, false, false, {}, 0, std::nullopt, lid_of(th.aperture, sw, std::numbers::pi_v<float> / 2));
         std::print("lidar one trial per view: 1 sweep {:+.3f}, 10 sweeps from the same standpoint {:+.3f}\n", one, pb.ledger.sum());
-        CHECK(std::abs(pb.ledger.sum() - one) < 0.05f * std::max(1.0f, std::abs(one)) + 0.3f);   // the ZED misses of the later frames move it slightly; not 10x
+        CHECK(one > 0.0f and std::abs(pb.ledger.sum() - one) < 1e-4f * std::max(1.0f, std::abs(one)));   // the LiDAR alone: ten identical sweeps of one view are that view's one trial, exactly
         // the ledger round-trips the LiDAR term (VL5) and flag-off ledgers keep their old format
         const auto parsed = ViewLedger::parse(pb.ledger.serialise(), false, true);
         CHECK(parsed.has_value() and pb.ledger.serialise().starts_with("VL5 "));

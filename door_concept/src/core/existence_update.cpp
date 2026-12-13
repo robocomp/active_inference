@@ -12,6 +12,9 @@
 #include "../door_phi_posterior.h"   // door_wall_extent: the wall segment that carries the aperture (the extent prior)
 #include <tuple>
 #include "../../../common/contour_edge/contour_edge_project.h"
+#include "../door_frame_evidence.h"
+#include "frame_depth_model.h"
+#include "../door_identity_table.h"
 
 namespace rc::door::core
 {
@@ -38,6 +41,16 @@ bool inadmissible_near(std::span<const FrameDetection> dets, int sensor, const V
 
 float nan() { return std::numeric_limits<float>::quiet_NaN(); }
 
+// ★fix 2: ci = the mean, over the door's predicted (visible) pixel samples, of the prior mean of the panel-front mask covering each (0 where none)
+float image_confusion(const std::vector<cv::Point2f>& samples, const std::unordered_map<std::int64_t, float>& panel)
+{
+    if (samples.empty() or panel.empty()) return 0.0f;
+    double c = 0.0;
+    for (const auto& p : samples)
+        if (const auto it = panel.find(MaskCells::key(p.x, p.y)); it != panel.end()) c += it->second;
+    return static_cast<float>(c / static_cast<double>(samples.size()));
+}
+
 Vec2f xy_of(const Mat4d& T) { return {static_cast<float>(T(0, 3)), static_cast<float>(T(1, 3))}; }
 
 // The door's own scale (the view kernel's width): its half-diagonal (spec §3.5, a flagged kernel width).
@@ -63,8 +76,12 @@ CamResult observe_camera(PlaceBelief& b, const rc::DoorFitState& th, const Exist
     //  the place from a truncated / motion-smeared frame makes this camera's frame NO TRIAL — neither a hit nor a miss.
     if (inadmissible_near(fr.dets, sensor, door_xy, pos_var + th.chain_cov_xx, fr.cfg))
         return r;
+    // the mask's image extent against the one this door predicts in THIS camera (mask_extent_lr); occluders from the ZED packet's masks
+    const auto extent = [&](const FrameDetection& d)
+    { return mask_extent_lr(d, th, room_T_cam, spec, sensor == 0 ? &fr.zed_cells() : nullptr, fr.cfg.door_prior_h_std, fr.cfg.exist_boundary_sigma_m,
+                            fr.cfg.exist_mask_seg_sigma_px, fr.cfg.exist_mask_fragment_prob); };
     r.hit = sensor == self_sensor ? kappa * self_w
-                                  : association_weight(fr.dets, sensor, door_xy, pos_var + th.chain_cov_xx, kappa, fr.cfg);
+                                  : association_weight(fr.dets, sensor, door_xy, pos_var + th.chain_cov_xx, kappa, fr.cfg, extent);
     // ★Ruling R4: a 360 frame whose processed strips are unknown looked at NOTHING (no miss), but a detection of THIS door
     //  proves the look at its bearing: a window spanning the door's own angular extent from the camera.
     std::array<Vec2f, 1> hit_window{};
@@ -79,6 +96,8 @@ CamResult observe_camera(PlaceBelief& b, const rc::DoorFitState& th, const Exist
     const CameraView view{spec, room_T_cam, windows, windows_known};
     r.g = door_view(view, fr.scene, th);
     r.q = detect_prob(m, r.g, kappa);
+    // (the modelled objects on this camera's sightlines are NOT applied here: the ledger keeps the door's own q and re-prices every view,
+    //  past ones included, against the current claims — ViewLedger::apply_cover, observe_place; owner 12-13 fix 1)
     if (not (r.q > 0.0f) and not (r.hit > 0.0f))
         return r;   // nothing reportable and nothing reported: no trial, no view (unseen is not evidence)
     if (ch == Channel::Ricoh and not (r.hit > 0.0f) and not fr.cfg.exist_one_model)   // (one-model: the ricoh's miss is a trial like the ZED's, scored by its fitted model) ★RICOH IS HITS ONLY: a frame with no detection touches no view. Logged only, against the view it would have joined, for the offline detector fit
@@ -87,7 +106,8 @@ CamResult observe_camera(PlaceBelief& b, const rc::DoorFitState& th, const Exist
         return r;
     }
     r.v = b.ledger.observe(xy_of(room_T_cam), door_xy, th.aperture.across_u(), R, po.spread_m, visit);
-    b.ledger.add_bernoulli(r.v, ch, r.q, m, r.hit);
+    const float ci = fr.cfg.exist_object_confusion ? image_confusion(r.g.samples, fr.panel_cells(sensor == 0)) : 0.0f;
+    b.ledger.add_bernoulli(r.v, ch, r.q, m, r.hit, static_cast<float>(room_T_cam(2, 3)), ci);
     return r;
 }
 }  // namespace
@@ -119,15 +139,60 @@ rc::edges::ContourSet leaf_contour(const ExistenceScene& sc, const rc::DoorFitSt
     return rc::edges::project_quad(quad, along, 2.0f * hw, project);
 }
 
-float association_weight(std::span<const FrameDetection> dets, int sensor, const Vec2f& xy, float var, float kappa,
-                         const rc::DoorConfig& cfg)
+double mask_extent_lr_of(double y, double s2, double image_h, double fragment_prob)
 {
+    const double s = std::sqrt(std::max(s2, 1e-12));
+    const double whole = std::exp(-0.5 * y * y / (s * s)) / (s * std::sqrt(2.0 * std::numbers::pi));
+    // ∫_{−∞}^{0} e^{t} N(y − t; 0, σ²) dt  (t = ln u, u ~ U(0, 1]: the fragment's share of the visible extent), in the log domain
+    const double lfrag = y + 0.5 * s * s + std::log(std::max(1e-300, 0.5 * std::erfc((y + s * s) / (s * std::numbers::sqrt2))));
+    const double phi = std::clamp(fragment_prob, 0.0, 1.0);   // clamp: a probability
+    const double p_door = (1.0 - phi) * whole + phi * std::exp(lfrag);
+    const double p_clutter = 1.0 / std::log(std::max(image_h, 2.0));
+    return std::max(p_door, 1e-300) / p_clutter;
+}
+
+float mask_extent_lr(const FrameDetection& d, const rc::DoorFitState& th, const Mat4d& room_T_cam, const CameraSpec& spec,
+                     const MaskCells* cells, float h_sd_m, float boundary_sigma_m, float seg_sigma_px, float fragment_prob)
+{
+    if (not std::isfinite(d.row_top) or not std::isfinite(d.row_bottom) or spec.height == 0 or not (th.aperture.h > 0.0f))
+        return 1.0f;
+    const Mat4d cam_T_room = room_T_cam.inverse();
+    const Vec2f c = th.aperture.centre_xy();
+    const auto px = [&](double z) { return project(spec, (cam_T_room * Eigen::Vector4d(c.x(), c.y(), z, 1.0)).head<3>()); };
+    const auto top = px(th.aperture.h), bot = px(0.0);
+    if (not top or not bot) return 1.0f;
+    const double v_top = std::min(top->y(), bot->y()), v_bot = std::max(top->y(), bot->y());
+    const double px_per_m = (v_bot - v_top) / th.aperture.h;
+    if (not (px_per_m > 0.0)) return 1.0f;
+    // the predicted VISIBLE extent: inside the image, and not behind a nearer masked object (the rows of the door's centre column it hides)
+    const double r0 = std::max(0.0, v_top), r1 = std::min(static_cast<double>(spec.height) - 1.0, v_bot);
+    double e_pred = 0.0;
+    const float u = static_cast<float>(0.5 * (top->x() + bot->x()));
+    for (double r = r0; r <= r1; r += 1.0)
+        if (cells == nullptr or not cells->hides(u, static_cast<float>(r))) e_pred += 1.0;
+    if (not (e_pred >= 1.0)) return 1.0f;
+    const double e_obs = std::max(1.0, static_cast<double>(d.row_bottom) - d.row_top + 1.0);
+    const double s_px = boundary_sigma_m * px_per_m, rh = h_sd_m / th.aperture.h;
+    const double s2 = rh * rh + (s_px * s_px + 2.0 * double(seg_sigma_px) * seg_sigma_px) * (1.0 / (e_pred * e_pred) + 1.0 / (e_obs * e_obs));
+    return static_cast<float>(mask_extent_lr_of(std::log(e_obs / e_pred), s2, static_cast<double>(spec.height), fragment_prob));
+}
+
+float association_weight(std::span<const FrameDetection> dets, int sensor, const Vec2f& xy, float var, float kappa,
+                         const rc::DoorConfig& cfg, const std::function<float(const FrameDetection&)>& extent)
+{
+    // the extent's likelihood ratio turns the detection's weight (a prior responsibility) into the posterior one: w Λ / (w Λ + 1 − w)
+    const auto post = [&](float w, const FrameDetection& d)
+    {
+        if (not extent or not (w > 0.0f)) return w;
+        const double L = extent(d), wd = std::min(1.0, double(w));
+        return static_cast<float>(wd * L / (wd * L + (1.0 - wd)));
+    };
     if (cfg.exist_one_model)
     {   // one-model: d.w is the detection's reliability times THIS place's responsibility for it (door_mask_causes.h); the gate that
         // used to stand here (the tracker's Mahalanobis radius) is the cause's likelihood, so the weight is just the best of them
         float best = 0.0f;
         for (const auto& d : dets)
-            if ((d.sensor != 0) == (sensor != 0) and d.admissible) best = std::max(best, d.w);
+            if ((d.sensor != 0) == (sensor != 0) and d.admissible) best = std::max(best, post(d.w, d));
         return kappa * best;
     }
     const float rn2 = cfg.tracker_detection_noise_m * cfg.tracker_detection_noise_m;
@@ -138,7 +203,7 @@ float association_weight(std::span<const FrameDetection> dets, int sensor, const
         const float S = std::max(1e-9f, var + (d.xy_var >= 0.0f ? d.xy_var : rn2));
         const float m2 = (d.xy - xy).squaredNorm() / S;
         if (m2 <= cfg.tracker_gate_mahalanobis)   // the tracker's own association gate (squared, 3σ)
-            best = std::max(best, d.w * std::exp(-0.5f * m2));
+            best = std::max(best, post(d.w * std::exp(-0.5f * m2), d));
     }
     return kappa * best;
 }
@@ -149,9 +214,22 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
 {
     ExistenceTrace t;
     std::vector<std::size_t> touched;
+    // the model flags first: a ledger scored under other flags is re-scored whole (configure), before anything is measured against its sums
+    b.ledger.configure(fr.cfg.exist_one_model, fr.cfg.exist_one_model, fr.cfg.exist_view_rate_model, fr.geometry_may_refute);
     const float sum0 = b.ledger.sum();
-    b.ledger.ricoh_counts_misses = fr.cfg.exist_one_model;
-    b.ledger.beta_hit_fraction = fr.cfg.exist_one_model;
+    // ★every view re-priced against the CURRENT modelled objects (owner 12-13, fix 1): an object born after the frames explains them too
+    //  (and again after each camera's frame, so a view opened this frame carries its cover from its first frame)
+    const bool cover_on = fr.cfg.exist_object_confusion and not fr.objects.empty();
+    const auto reprice = [&]
+    {
+        b.ledger.apply_cover(th.aperture.centre_xy(), th.aperture.across_u(), fr.geometry_may_refute, [&](const Eigen::Vector3d& cam)
+        {
+            if (not cover_on) return std::pair{0.0f, 0.0f};
+            const ObjectCover oc = object_cover(cam, th.aperture, fr.objects);
+            return std::pair{oc.hidden, oc.confusion};
+        });
+    };
+    reprice();
     b.lookalike = fr.cfg.exist_lookalike_prob;   // (the sensor-model constant travels with the belief so L() needs no argument)
     // P(the leaf is open): the door's leaf posterior (the one leaf_mixture reports); a place with no leaf belief yet takes the prior the birth model uses
     float p_open = 0.0f;
@@ -174,6 +252,7 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
         const float before = b.ledger.sum();
         const CamResult r = observe_camera(b, th, fr, *fr.zed_spec, *fr.scene.room_T_zed, {}, false, Channel::Zed, fr.det.zed,
                                            0, visit, self_sensor, self_w, p_open);
+        if (r.v != ViewLedger::npos) reprice();
         t.zed_q = r.q; t.zed_hit = r.hit; t.kappa = r.kappa;
         zed_view_kappa = r.kappa; zed_vis = r.g.vis; zed_v = r.v;
         if (r.v != ViewLedger::npos)
@@ -192,6 +271,7 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
         const auto& w = fr.scene.pkt.ricoh_windows;
         const CamResult r = observe_camera(b, th, fr, *fr.ricoh_spec, *fr.room_T_ricoh, w, not w.empty(), Channel::Ricoh,
                                            fr.det.ricoh, 1, visit, self_sensor, self_w, p_open);
+        if (r.v != ViewLedger::npos) reprice();
         t.ric_q = r.q; t.ric_hit = r.hit;
         if (r.v != ViewLedger::npos)
         {
@@ -278,6 +358,82 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
                 }
                 t.geo_dl = b.ledger.sum() - before;
             }
+        }
+    }
+    // ── the leaf depth (frame_depth_model.h): the predicted doorway frame's depth step, inside the hole against the wall beside it. A door
+    //    predicts a hole (a shut leaf in the reveal, or the space beyond an open one) at or behind the wall face; a wall predicts no step; an
+    //    object in front of the wall predicts the hole side NEARER. One frame = one term (the mean of its samples' ℓ), joined to the ZED's view.
+    //    Occlusion holds: another wall (wall_pass_weight, the door's own wall excluded), a non-door mask, the door's own leaf swung toward the
+    //    camera — each takes the sample's weight, so a hidden frame is no trial. ──
+    if (fr.depth != nullptr and not fr.depth->empty() and fr.depth->type() == CV_32F and fr.scene.room_T_zed.has_value()
+        and camera_usable(fr.scene.cam))
+    {
+        const auto& cam = fr.scene.cam;
+        const Eigen::Matrix4d zed_T_room = fr.scene.room_T_zed->inverse();
+        const rc::edges::PointProjector project = [&](const Eigen::Vector3d& Pr) -> std::optional<rc::edges::ProjectedVertex>
+        {
+            const Eigen::Vector4d Pc = zed_T_room * Pr.homogeneous();
+            if (Pc.y() <= 0.20) return std::nullopt;
+            const Eigen::Vector2d uv = camera_project(cam, Eigen::Vector3d(Pc.x(), Pc.y(), Pc.z()));
+            if (not uv.allFinite()) return std::nullopt;
+            rc::edges::ProjectedVertex v;
+            v.px = cv::Point2f(static_cast<float>(uv.x()), static_cast<float>(uv.y()));
+            v.depth_m = static_cast<float>(Pc.y());
+            return v;
+        };
+        const Vec2f cam_xy = xy_of(*fr.scene.room_T_zed);
+        const Eigen::Vector3f O = fr.scene.room_T_zed->block<3, 1>(0, 3).cast<float>();
+        const auto own = own_wall_edges(th, fr.scene.polygon);
+        const bool has_poly = fr.scene.polygon.size() >= 3;
+        const MaskCells& cells = fr.zed_cells();   // the ZED's own masks (review I3: a ricoh mask's pixels are not this image's)
+        // a WALL between the camera and the read hides it (the weight); a masked object and the leaf are mixture terms (frame_depth_model.h)
+        const rc::door::PointVisibility visible = [&](const Eigen::Vector3f& P) -> float
+        { return has_poly ? wall_pass_weight(cam_xy, Vec2f(P.x(), P.y()), fr.scene.polygon, own, fr.scene.band.sigma_m) : 1.0f; };
+        // P(open) of the door's leaf NOW: the fit's leaf posterior, aged by the leaf's move hazard since the door was last seen
+        // (leaf_p_open_aged); a place with no leaf belief yet takes the prior the birth model uses.
+        const double po_fit = th.ai2_initialized ? th.ai2_belief.leaf_p_open(th.leaf_channel, fr.cfg.phi_max_rad)
+                                                 : std::numeric_limits<double>::quiet_NaN();
+        const double dt_leaf = th.last_detection_wall_ms > 0 and fr.t_wall_ms > 0 ? double(fr.t_wall_ms - th.last_detection_wall_ms) * 1e-3
+                                                                                 : std::numeric_limits<double>::quiet_NaN();
+        const float p_open_leaf = std::isfinite(po_fit)
+            ? static_cast<float>(leaf_p_open_aged(po_fit, dt_leaf, kLeafRestoreHazardPerS, fr.cfg.phi_max_rad)) : fr.cfg.ricoh_birth_p_open;
+        // the leaf AT ITS POSE stands in front of the read (0/1, geometry); whether it is open is the model's P_open
+        const rc::door::PointVisibility clear = [&](const Eigen::Vector3f& P) -> float
+        { return th.ai2_initialized and rc::door::leaf_blocks_sightline(th.leaf_pose, O, P) ? 0.0f : 1.0f; };
+        const float sigma_s = th.ai2_initialized ? std::sqrt(std::max(0.0f, th.ai2_belief.covariance()(0, 0))) : 0.0f;
+        const auto probe = rc::door::build_frame_probe(th.aperture, project, visible, clear, static_cast<int>(cam.width),
+                                                       static_cast<int>(cam.height), fr.cfg.frame_casing_m,
+                                                       fr.cfg.exist_boundary_sigma_m, sigma_s);
+        rc::edges::ContourDepthParams dp;
+        dp.depth_scale_x = fr.depth_scale_x; dp.depth_scale_y = fr.depth_scale_y;
+        auto steps = rc::door::frame_depth_steps(probe, *fr.depth, dp);
+        // a read under a ZED non-door mask: the object may stand in front of it. ρ = ½, the mean of an uninformative U(0, 1) over the share
+        // of masked reads whose object is nearer (a wall-mounted object or a spilled mask is not) — ★NOT MEASURED; measure it in piso_orbits.
+        for (auto& st : steps) st.rho = cells.hides(st.px.x, st.px.y) ? 0.5f : 0.0f;
+        if (fr.note_depth_point)
+            for (const auto& s : probe.samples)
+                fr.note_depth_point(s.px, dp.offset_px_max + static_cast<int>(std::lround(s.side_window_px)));
+        const FrameDepthTerm term = frame_depth_frame_term(steps, p_open_leaf, fr.cfg.exist_wall_thickness_m, fr.cfg.frame_casing_m, th.aperture.w);
+        if (term.w > 0.0)
+        {
+            std::size_t v = zed_v;
+            float kappa = zed_view_kappa;
+            const PoseOverlap po = pose_overlap_factor(fr.rt_cov, fr.scene.room_T_zed, th.aperture.centre_xy(), half_diag(th));
+            if (v == ViewLedger::npos)
+            {
+                kappa = po.kappa;
+                v = b.ledger.observe(cam_xy, th.aperture.centre_xy(), th.aperture.across_u(), half_diag(th), po.spread_m, visit);
+            }
+            // the trial's weight: the share of the frame that was measured (visible samples over the whole frame's) × κ
+            const float measured = probe.n_total > 0 ? static_cast<float>(term.w) / static_cast<float>(probe.n_total) : 0.0f;
+            const float w = measured * kappa;
+            const float before = b.ledger.sum();
+            b.ledger.add_frame_depth(v, static_cast<float>(term.l), w, static_cast<float>(term.lk));
+            b.ledger.recompute(v, fr.geometry_may_refute);
+            touched.push_back(v);
+            t.fd_dl = b.ledger.sum() - before;
+            t.fd_l = static_cast<float>(term.l);
+            t.fd_w = w;
         }
     }
     // ── the fit's own support (channel sup): x, the clutter share of THIS door's fit, one ℓ per view (view_ledger). A place the
@@ -413,5 +569,25 @@ rc::DoorFitState typical_door_at(const Vec2f& xy, float width, float height, con
     th.model.set_state(ms);
     th.ai2_initialized = true;   // a resolved hypothesis: θ is fully specified, so door_view may render it
     return th;
+}
+const std::unordered_map<std::int64_t, float>& ExistenceFrame::panel_cells(bool zed) const
+{
+    auto& cache = zed ? panel_zed_cache : panel_ricoh_cache;
+    if (cache) return *cache;
+    cache.emplace();
+    const auto& pkt = scene.pkt;
+    if (not pkt.valid) return *cache;
+    for (const auto& sl : pkt.slices)
+    {
+        if ((sl.source == 0) != zed or not is_panel_front(sl.label)) continue;
+        const float mean = confusion_prior(sl.label).mean();
+        const std::size_t b = std::min<std::size_t>(sl.pixel_begin, pkt.mask_pixels.size()), e = std::min<std::size_t>(sl.pixel_end, pkt.mask_pixels.size());
+        for (std::size_t i = b; i < e; ++i)
+        {
+            float& v = (*cache)[MaskCells::key(pkt.mask_pixels[i].x(), pkt.mask_pixels[i].y())];
+            v = std::max(v, mean);
+        }
+    }
+    return *cache;
 }
 }  // namespace rc::door::core

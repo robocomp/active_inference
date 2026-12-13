@@ -188,6 +188,19 @@ void read_door_config_fields(DoorConfig& out, GetF&& getf, GetI&& geti, GetS&& g
             "Identity.NamesFromLtsm - the door names' counter and the change hazard are kept by ltsm (ltsm_topology door_memory): no door is named before they arrive. false = a fleet without ltsm (counter from the live door names only, hazard from its prior).");
     out.exist_one_model          = getb("Existence.OneModel", false,
             "Existence.OneModel - the one-model door decisions (per-wall rate from the other doors' beliefs, typical-size prior in the existence prior). false = today's behaviour.");
+    out.exist_mask_seg_sigma_px  = getf("Existence.MaskSegSigmaPx", 4.0f,
+            "Existence.MaskSegSigmaPx - (2026-12-12) the sd (px) of one mask edge's segmentation, in the mask-extent likelihood ratio (existence_update.h mask_extent_lr). "
+            "PROVISIONAL: half of an 8 px mask-prototype cell; to be measured live against the projected door rows (door_dets_log mask_row0/mask_row1).");
+    out.exist_mask_fragment_prob = getf("Existence.MaskFragmentProb", 0.5f,
+            "Existence.MaskFragmentProb - (2026-12-12) P(a door's mask covers only a fragment of its visible extent) in the mask-extent likelihood ratio. "
+            "PROVISIONAL: the mean of an uninformative U(0,1); to be measured live (door_dets_log mask rows on confirmed doors).");
+    out.exist_object_confusion   = getb("Existence.ObjectConfusion", false,
+            "Existence.ObjectConfusion - (2026-12-13, door_22) a modelled non-door object (a foreign claim: fridge, cabinet, chair, ...) on a camera's sightlines to a place "
+            "hides that share of the place (q -> q (1 - o)) and reports a door there at its class's generic rate c (object_confusion.h): P(mask | door) = q' + c - q'c, "
+            "P(mask | none) = f' + c - f'c. false = today's behaviour; no object on the sightlines = today's behaviour exactly.");
+    out.exist_view_rate_model    = getb("Existence.ViewRateModel", false,
+            "Existence.ViewRateModel - (2026-12-12, door_22) the frames of a view share one detection rate (Beta, measured on real doors) and a look-alike is "
+            "reported at one unknown fraction of a door's rate over the whole place (view_ledger.h view_bern_llr / lookalike_sum). false = one trial at the view's mean frame, a look-alike scored as a door.");
     out.exist_one_currency       = getb("Existence.OneCurrency", false,
             "Existence.OneCurrency - (with Existence.OneModel) price every mask cause as a density in the same two quantities: the door's along-wall Gaussian normalised, a door across its wall at R + its own sigma_across^2, a new door and clutter at R + the birth prior's sigma_across^2 (the marginal over where a door born there would stand). false = the earlier door-favouring constant (a mask on a live door is that door's by ~4 nats at any along-wall sd).");
     out.exist_typical_w_m        = getf("Existence.TypicalWidthM", 0.85f, "Existence.TypicalWidthM - mean width (m) of the typical door in the existence prior (one-model only; the fit's prior is Door.PriorWidthM).");

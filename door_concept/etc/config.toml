@@ -153,6 +153,10 @@ ContourDepthCheck = false
 # open-out door +7.8, shut door +16, phantom placements on blank wall mean -1.4 (max +0.6).
 # Log: `frame n=.. vis=.. exc=.. dep=..` on the [existence] line; frame_* columns in door_existence_log.csv.
 FrameContourCheck = true
+# FrameDepthCheck (2026-12-12, door_22): the frame's DEPTH half is now the existence ledger's LEAF-DEPTH channel `fd`
+# (src/core/frame_depth_model.h): per frame, the mean log ratio of the measured step densities (shut door / open hole / blank wall,
+# tools/fit_frame_depth.py on retina/etc/zed_orbits), one trial per view, two-sided; occlusion (walls, non-door masks, the own leaf) holds.
+# Logged as `fd dl= l=` on the [existence] line and fd_dl/fd_l/fd_w in door_existence_log.csv. false = no leaf-depth term.
 FrameDepthCheck = true
 # The CASING lining the opening stands proud of the wall (Webots Door.proto: 0.05 m boards, 0.05 m proud), so
 # a depth read just inside the predicted jamb lands on a surface NEARER than the wall: live try34 dep -0.45 on
@@ -381,6 +385,10 @@ TypicalHeightM = 2.05
 TypicalHeightStd = 0.06
 # Existence.GeometryMayRefute (default false) governs the legacy geometry channel only; under Existence.OneModel = true the geometry channel is
 # overridden by the fitted spread in etc/door_detectors_fitted.csv (fitted 0 = 'no information': the channel adds nothing either way).
+MaskSegSigmaPx = 4.0     # (2026-12-12) sd (px) of one mask edge's segmentation in the mask-extent likelihood ratio. PROVISIONAL: half an 8 px prototype cell; measure live (door_dets_log mask rows)
+MaskFragmentProb = 0.5   # (2026-12-12) P(a door's mask covers only part of it) in the mask-extent likelihood ratio. PROVISIONAL: U(0,1) mean; measure live
+ObjectConfusion = true   # (2026-12-13, door_22) a door mask on a MODELLED object (foreign claim on the sightlines) is explained by p(door label | class): generic Beta per class (panel fronts Beta(1,1), others Beta(1,9)), object_confusion.h. No object on the sightlines = the old terms exactly
+ViewRateModel = true    # (2026-12-12, door_22; ON by owner ruling 12-13) one detection rate per view (Beta, kappa 11.2 / c 0.80 measured on 5 real doors, tools/fit_view_rate.py), a persistent false reporter under N (cap ln(hr/fa) per view), one rate scale per place (D: s ~ LogNormal(0, ln 1.5); K: u*s), a camera blind to a whole door (pi_b = 1/74, generic)
 LookalikeProb = 0.002   # pi_K: per-wall prior of a door-shaped thing that is not a door, independent of the door base rate. Vision saturates near ln(pi_D/pi_K): +5.3 first door, +1.6 further (spec 3.1b, 2026-11-08). Learn offline, like the detector rates
 # THE EXISTENCE MODEL (docs/superpowers/plans/2026-11-07-door-existence-model.md). Each door PLACE carries ONE belief, L = the
 # structural prior (place_prior.h: the wall band, the per-wall base rate, the size term) + the view ledger (view_ledger.h: one entry

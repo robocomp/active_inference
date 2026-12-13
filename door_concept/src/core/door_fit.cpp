@@ -263,25 +263,47 @@ void DoorFit::refresh_geometry(rc::DoorFitState& inst)
     //  prior (existence_update.cpp prior_of) read door_carrying_wall, built on the same door_carrying_run: one definition.
     //  ⚑ σ_ψ and σ_e do not move the mean (the factor is the whole posterior); they are logged, and they become weights the moment
     //  anything else observes the aperture's plane.
+    //  ★SOFT MEMBERSHIP (fix 3, owner 12-13, tourDM door_24). The band switch is gone: every wall is a candidate (door_carrying_run
+    //  any_offset, the least move wins) and the door's membership of it is the existence prior's own band likelihood of the centre's
+    //  offset (wall_membership: 1 within the wall's thickness, a Gaussian tail beyond, under σ_e ⊕ the aperture's across sd). The frame takes the posterior's mode, and the along-wall support enters
+    //  tempered by ω with the old support factor carried at 1 − ω (DoorBelief::apply_wall_support): a door drifting off its wall
+    //  keeps the along-wall posterior it had instead of coming loose (door_24, the wardrobe front 0.5 m inside the room, ran to
+    //  σ_s 5.5 m when its factor was dropped).
+    float member = 1.0f;
+    rc::door::CarryingWall cw_soft;
     if (inst.ai2_initialized and not inst.is_bearing_hypothesis)
     {
         const rc::DoorBelief::FieldNuisance band{};
         const rc::door::CarryingWall cw = (has_room_polygon() and not room_is_proto_)
-            ? rc::door::door_carrying_run(inst.ai2_belief.aperture(), room_polygon_, band.depth_lo, band.depth_hi)
+            ? rc::door::door_carrying_run(inst.ai2_belief.aperture(), room_polygon_, band.depth_lo, band.depth_hi, true)
             : rc::door::CarryingWall{};
-        const int carried = cw.ok ? 1 : 0;
+        cw_soft = cw;
+        if (cw.ok)
+        {   // the aperture's own across-wall sd relative to THIS wall: its plane sits on its last line (σ_e) and, skewed, its centre's
+            // along-wall σ turns across
+            const auto& S = inst.ai2_belief.covariance();
+            const float var_c = std::max(0.0f, S(0, 0) + 0.25f * S(1, 1) + S(0, 1));
+            const float sk = std::sin(cw.skew), ck = std::cos(cw.skew);
+            const float sd_ap = std::sqrt(cfg_.exist_boundary_sigma_m * cfg_.exist_boundary_sigma_m * ck * ck + var_c * sk * sk);
+            member = rc::door::wall_membership(cw.offset, room_band(), sd_ap);
+        }
+        const int carried = cw.ok ? (cw.in_band ? 1 : 2) : 0;
         if (cw.ok)
         {
-            const auto [off, rot] = inst.ai2_belief.reframe_onto_line(cw.O, cw.u);
+            // the FRAME is a point estimate of a two-mode posterior (on the line with ω, where it is with 1 − ω): it takes the mode —
+            // the mean of the two would put the door on neither (a 2.7° skew on clean58 door_3's promotion). ⚑ argmax at ω = ½, a
+            // decision rule over the posterior, not a tuned level; the INFORMATION (the support below) is weighted by ω itself.
+            const auto [off, rot] = inst.ai2_belief.reframe_onto_line(cw.O, cw.u, member >= 1.0f - member ? 1.0f : 0.0f);
             inst.dbg_wall_line_off = off;
             inst.dbg_wall_line_rot = rot;
             inst.dbg_wall_line_sd_off = cfg_.exist_boundary_sigma_m;
             inst.dbg_wall_line_sd_yaw = cw.edge_len > 0.0f ? std::numbers::sqrt2_v<float> * cfg_.exist_boundary_sigma_m / cw.edge_len
                                                            : std::numeric_limits<float>::infinity();
-            if (inst.wall_line_carried != 1 or std::abs(off) > inst.dbg_wall_line_sd_off or std::abs(rot) > inst.dbg_wall_line_sd_yaw)
-                say(std::format("door_concept: [wall-line] {} on its wall's line: moved {:+.3f} m across, turned {:+.1f} deg "
-                                "(line σ {:.3f} m, {:.2f} deg; run [{:.2f}, {:.2f}] m)\n", inst.node_name, -off,
-                                rot * 180.0f / std::numbers::pi_v<float>, inst.dbg_wall_line_sd_off,
+            if (inst.wall_line_carried != carried or std::abs(off) > inst.dbg_wall_line_sd_off or std::abs(rot) > inst.dbg_wall_line_sd_yaw)
+                say(std::format("door_concept: [wall-line] {} {}: membership {:.3g} (offset {:+.3f} m), moved {:+.3f} m across, turned "
+                                "{:+.1f} deg (line σ {:.3f} m, {:.2f} deg; run [{:.2f}, {:.2f}] m)\n", inst.node_name,
+                                cw.in_band ? "on its wall's line" : "off its wall's band (the along-wall posterior carries over)",
+                                member, cw.offset, -off, rot * 180.0f / std::numbers::pi_v<float>, inst.dbg_wall_line_sd_off,
                                 inst.dbg_wall_line_sd_yaw * 180.0f / std::numbers::pi_v<float>, cw.lo, cw.hi));
         }
         else
@@ -292,7 +314,7 @@ void DoorFit::refresh_geometry(rc::DoorFitState& inst)
                 say(std::format("door_concept: [wall-line] {}: no wall carries it ({}) — no wall-line term, its plane stays as fitted\n",
                                 inst.node_name, not has_room_polygon() ? "no room outline"
                                                 : room_is_proto_ ? "the room is provisional: its outline is a frontier"
-                                                : "its centre is in no wall's band"));
+                                                : "no wall's run reaches it"));
         }
         inst.wall_line_carried = carried;
     }
@@ -310,13 +332,18 @@ void DoorFit::refresh_geometry(rc::DoorFitState& inst)
     if (inst.ai2_initialized)
     {
         rc::door::WallSupport ws;
-        if (has_room_polygon() and not room_is_proto_)
-        {
+        if (has_room_polygon() and not room_is_proto_ and inst.is_bearing_hypothesis)
+        {   // a bearing hypothesis has no wall-line step above: its support as it always was
             const rc::DoorBelief::FieldNuisance band{};   // the doorway plane's depth band: the one own-wall definition
             std::tie(ws.lo, ws.hi) = rc::door::door_carrying_wall(inst.ai2_belief.aperture(), room_polygon_, band.depth_lo, band.depth_hi);
             ws.sigma = cfg_.exist_boundary_sigma_m;
         }
-        inst.dbg_wall_support = inst.ai2_belief.apply_wall_support(ws, &inst.along_wall.b, &inst.along_wall.Pb, &inst.along_wall.c);
+        else if (has_room_polygon() and not room_is_proto_ and cw_soft.ok)
+        {   // the soft carrying wall found above (the frame has moved member of the way onto it: its run re-projected on the axis)
+            std::tie(ws.lo, ws.hi) = rc::door::carrying_run_on_axis(inst.ai2_belief.aperture(), cw_soft);
+            ws.sigma = cfg_.exist_boundary_sigma_m;
+        }
+        inst.dbg_wall_support = inst.ai2_belief.apply_wall_support(ws, &inst.along_wall.b, &inst.along_wall.Pb, &inst.along_wall.c, member);
     }
 
     rc::DoorState ms = inst.model.state();
