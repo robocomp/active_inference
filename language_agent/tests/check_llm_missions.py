@@ -428,6 +428,41 @@ CASES_REMEMBERED = [
      and any(expect_of(a) == "room_1" for _, a in crosses(L)[1:]) and anchors_reachable(L), False, STATE_REMEMBERED),
 ]
 
+# ── complex planning across rooms and their objects (2026-12-13): several legs, an object in each room, a way home. Graded
+# structurally on the ordered steps (same remembered map: room_2 behind door_1, room_3 beyond it through passage_1). ──
+def approaches_in_room_1(L, obj):
+    return [i for i, a in of(L, "approach") if a.get("object") == f"node:{obj}"]
+
+
+def after_leg(L, n):
+    """index of the n-th (1-based) cross of the mission, or len(L) when there is none."""
+    c = crosses(L)
+    return c[n - 1][0] if len(c) >= n else len(L)
+
+
+CASES_PLANNING = [
+    ("plan: table, room_3, back to table", "Approach the table, then go to room_3, tell me what objects are there, and come back to the table.",
+     lambda L: bool(approaches_in_room_1(L, "table_1")) and legs_to_room_3(L)
+     and any(after_leg(L, 2) < i < (after_leg(L, 3) if len(crosses(L)) > 2 else len(L)) for i, _ in of(L, "report"))
+     and back_from_room_3(L) and anchors_reachable(L)
+     and any(i > crosses(L)[-1][0] for i in approaches_in_room_1(L, "table_1") + [i for i, a in of(L, "go_to")]), False, STATE_REMEMBERED),
+    ("plan: room_2 wait, room_3 explore, home", "Go to room_2, wait 20 seconds, then go on to room_3, explore it for a minute, and come back to room_1.",
+     lambda L: legs_to_room_3(L) and any(num(a, "s") == 20 and after_leg(L, 1) < i < after_leg(L, 2) for i, a in of(L, "wait"))
+     and any(i > after_leg(L, 2) for i, _ in of(L, "explore")) and back_from_room_3(L) and anchors_reachable(L), False, STATE_REMEMBERED),
+    ("plan: anchor, room_3 chair, back to spot", "Remember this spot, go to room_3, look around for a chair, and come back to this spot.",
+     lambda L: bool(of(L, "anchor")) and legs_to_room_3(L) and any(i > after_leg(L, 2) for i, _ in of(L, "explore") + of(L, "report"))
+     and back_from_room_3(L) and anchors_reachable(L)
+     and any(o == "go_to" and a.get("to", "").startswith("anchor:") for o, a in L), False, STATE_REMEMBERED),
+    ("plan: report in each room (EN)", "Go to room_3, tell me what objects are there, then stop in room_2 on the way back, tell me what is in it, and return to room_1.",
+     lambda L: legs_to_room_3(L) and len(of(L, "report")) >= 2 and back_from_room_3(L) and anchors_reachable(L), False, STATE_REMEMBERED),
+    ("plan: say hello in room_3 (ES)", "Ve a room_3, di \"hola\" y vuelve a room_1.",
+     lambda L: legs_to_room_3(L) and any(i > after_leg(L, 2) for i, _ in of(L, "say")) and back_from_room_3(L), False, STATE_REMEMBERED),
+    ("plan: chair, room_2 explore, home", "Approach chair_1, then go to room_2 and explore it for 30 seconds, and come back to room_1.",
+     lambda L: bool(approaches_in_room_1(L, "chair_1")) and bool(crosses(L)) and any(i > after_leg(L, 1) for i, _ in of(L, "explore"))
+     and any(expect_of(a) == "room_1" for _, a in crosses(L)[1:]) and anchors_reachable(L), False, STATE_REMEMBERED),
+    ("plan: unknown room_4 asks", "Go to room_4 and tell me what is there.", None, True, STATE_REMEMBERED),
+]
+
 
 def planner_request(case):
     """mission_plan.h planner_request(said, request, false): a case is the person's words, or (words, the chat's request)."""
@@ -458,10 +493,12 @@ def main():
     if FORM == "json":
         system += "\n\n" + JSON_LINE
     results, lat, groups = [], [], {}
-    for case in CASES + CASES_REMEMBERED + CASES_TRIGGERS:
+    only = re.compile(os.environ.get("ONLY", ""))   # ONLY=regex runs just the cases whose label matches
+    for case in (c for c in CASES + CASES_REMEMBERED + CASES_PLANNING + CASES_TRIGGERS if only.search(c[0])):
         label, request, chk, want_ask = case[:4]
         state = case[4] if len(case) > 4 else None
-        group = ("triggers (new, 11-14)" if label.startswith(("trig:", "cond:")) else
+        group = ("planning across rooms (new, 12-13)" if label.startswith("plan:") else
+                 "triggers (new, 11-14)" if label.startswith(("trig:", "cond:")) else
                  "remembered rooms (new, I6)" if state else ("anchor (new, I5)" if label.startswith("anchor:") else "old cases"))
         for rep in range(REPEATS):
             t0 = time.monotonic()
