@@ -154,6 +154,7 @@ private:
     void run_tracker_slice();
     void retire_instance(std::uint64_t id);   // shared teardown: affordance + fitter forget + graph delete
     // ── A DOOR IS NOT DELETED UNDER A CLAIM (claim_hold.h; trace finding S1, TLA REAP_HOLD) ──
+    [[nodiscard]] rc::door::ClaimNames claim_names() const;   ///< THE ONE CLAIM RULE (claim_hold.h): edge targets + edgeless claims
     [[nodiscard]] std::vector<std::string> executing_target_names() const;   ///< names of the nodes the graph's `executing` edges target
     [[nodiscard]] bool door_claimed(std::uint64_t door_id) const;            ///< a claim executes on one of this door's affordances
     /// If a claim executes on `id`: stop treating it as a door of ours (instance forgotten, every affordance but the claimed

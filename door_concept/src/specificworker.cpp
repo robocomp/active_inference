@@ -1549,12 +1549,26 @@ std::vector<std::string> SpecificWorker::executing_target_names() const
     return names;
 }
 
+// THE ONE CLAIM RULE (claim_hold.h): the `executing` edges' targets, and the affordance nodes a consumer claimed with no edge —
+// active ∧ epistemic_pending on the node, PragmaticAffordance::poll's own reading of a pre-rollout consumer's claim (the controller
+// claims door_concept's approach/open/cross/close that way).
+rc::door::ClaimNames SpecificWorker::claim_names() const
+{
+    rc::door::ClaimNames c;
+    c.executing = executing_target_names();
+    for (const auto& a : G->get_nodes_by_type("affordance"))
+        if (a.name().starts_with("aff_door_")
+            and G->get_attrib_by_name<active_att>(a).value_or(false) and G->get_attrib_by_name<epistemic_pending_att>(a).value_or(false))
+            c.edgeless.push_back(a.name());
+    return c;
+}
+
 bool SpecificWorker::door_claimed(std::uint64_t door_id) const
 {
     const auto door = G->get_node(door_id);
     if (not door.has_value()) return false;
-    const auto targets = executing_target_names();
-    return rc::door::claim_executes_on(door->name(), targets);
+    const auto claims = claim_names();
+    return rc::door::door_is_claimed(door->name(), claims.view());
 }
 
 bool SpecificWorker::hold_for_claim(std::uint64_t id, bool delete_door, const char* why)
@@ -1562,22 +1576,33 @@ bool SpecificWorker::hold_for_claim(std::uint64_t id, bool delete_door, const ch
     const auto door = G->get_node(id);
     if (not door.has_value() or not door_claimed(id)) return false;
     std::uint64_t cross_aff = 0;
+    std::vector<std::uint64_t> kept;
     if (auto it = fitter_->instances().find(id); it != fitter_->instances().end())
     {
         log_instance_teardown(it->second, "held for a claim");
         cross_aff = it->second.aff_cross.node_id();
-        // every affordance but the claimed one's node: the look and the three other pragmatic ones go now (an offer from a
-        // door that is no longer ours must not stand); aff_<door>_cross stays so the consumer's `executing` edge keeps its target
+        // every affordance no claim stands on goes now (an offer from a door that is no longer ours must not stand);
+        // aff_<door>_cross stays so the consumer's `executing` edge keeps its target, and so does any other affordance a
+        // consumer claimed (THE ONE CLAIM RULE: an edgeless `close`, say) — kept in the hold, deleted at its release
+        const auto claims = claim_names();
+        const auto claimed_by_name = [&](const std::string& n)
+        { return std::ranges::contains(claims.executing, n) or std::ranges::contains(claims.edgeless, n); };
         it->second.affordance.remove();
-        it->second.aff_approach.remove();
-        it->second.aff_open.remove();
-        it->second.aff_close.remove();
+        for (auto* a : {&it->second.aff_approach, &it->second.aff_open, &it->second.aff_close})
+        {
+            if (const auto an = G->get_node(a->node_id()); an.has_value() and claimed_by_name(an->name()))
+                kept.push_back(a->node_id());
+            else
+                a->remove();
+        }
         fitter_->forget_node(id);
     }
     if (cross_aff == 0)
         if (const auto a = G->get_node("aff_" + door->name() + "_cross"); a.has_value()) cross_aff = a->id();
     held_doors_.insert(id);   // not a door of this agent's world any more: never fitted, adopted or offered (fit_targets, add_or_assign_node_slot)
-    if (claim_holds_.hold(id, door->name(), cross_aff, delete_door))
+    const bool first = claim_holds_.hold(id, door->name(), cross_aff, delete_door);
+    for (const auto k : kept) claim_holds_.keep(id, k);
+    if (first)
         std::print("door_concept: [claim] {} ({}) HELD — a claim is executing on one of its affordances; {} is deferred until the "
                    "claim ends ({})\n", door->name(), id, delete_door ? "its deletion" : "the removal of its cross affordance", why);
     return true;
@@ -1588,11 +1613,13 @@ bool SpecificWorker::hold_for_claim(std::uint64_t id, bool delete_door, const ch
 void SpecificWorker::step_claim_holds()
 {
     if (claim_holds_.empty()) return;
-    const auto targets = executing_target_names();
-    for (const auto& f : claim_holds_.take_free(targets))
+    const auto claims = claim_names();
+    for (const auto& f : claim_holds_.take_free(claims.view()))
     {
         if (f.hold.cross_aff_id != 0 and G->get_node(f.hold.cross_aff_id).has_value())
             G->delete_node(f.hold.cross_aff_id);
+        for (const auto k : f.hold.kept_aff_ids)
+            if (G->get_node(k).has_value()) G->delete_node(k);
         const bool door_alive = G->get_node(f.door_id).has_value();
         if (door_alive and f.hold.delete_door)
         {
@@ -3902,7 +3929,8 @@ void SpecificWorker::step_face_names()
 {
     if (pending_face_names_.empty() or not G) return;
     const auto live = live_door_names();
-    const auto targets = executing_target_names();
+    const auto claims = claim_names();
+    const auto targets = claims.executing;
     for (auto it = pending_face_names_.begin(); it != pending_face_names_.end();)
     {
         const auto n = G->get_node(it->first);
@@ -3919,7 +3947,7 @@ void SpecificWorker::step_face_names()
                 const auto& i = f->second;
                 own = {i.affordance.state() == rc::ObjectAffordance::State::executing, i.aff_approach.claimed(), i.aff_open.claimed(), i.aff_cross.claimed(), i.aff_close.claimed()};
             }
-        const bool claimed = rc::door::door_is_claimed(n->name(), targets, own);
+        const bool claimed = rc::door::door_is_claimed(n->name(), targets, own) or rc::door::door_is_claimed(n->name(), claims.view());
         const bool anchored = passage_anchor_.has_value() and (passage_anchor_->door_id == it->first or passage_anchor_->door_name == n->name());
         if (held or claimed or anchored) { ++it; continue; }
         const std::string old = n->name();
@@ -3978,12 +4006,12 @@ void SpecificWorker::reap_archived_rooms()
         if (rc::exit_fact::is_door(*G, n.id()) and not rc::interaction::is_anchor(*G, n))
             if (const auto r = rc::exit_fact::room_of(*G, n.id()); r != 0 and std::ranges::contains(archived, r))
                 gone.push_back(n.id());
-    const auto targets = executing_target_names();
+    const auto claims = claim_names();
     for (const auto id : gone)
     {
         // REAP_HOLD (RoomTransitionExit.tla): a door a claim is executing on is reaped only after the claim ends. This runs
-        // every cycle, so a skipped door is simply tried again.
-        if (const auto dn = G->get_node(id); dn.has_value() and rc::door::claim_executes_on(dn->name(), targets))
+        // every cycle, so a skipped door is simply tried again. THE ONE CLAIM RULE: an edgeless claim counts (claim_hold.h).
+        if (const auto dn = G->get_node(id); dn.has_value() and rc::door::door_is_claimed(dn->name(), claims.view()))
         {
             hold_for_claim(id, /*delete_door=*/false, "its room was archived");
             continue;

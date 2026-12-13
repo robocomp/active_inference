@@ -60,6 +60,21 @@ int main()
         CHECK(rc::door::door_is_claimed("door_2", cross2, nothing));               // the edge alone still counts
     }
 
+    // THE ONE CLAIM RULE: an edgeless close claim protects the door from the archived-room reap (door_is_claimed) and keeps a
+    // hold from being released (take_free)
+    {
+        const std::vector<std::string> edgeless_close{"aff_door_23_close"};
+        const rc::door::Claims c{none, edgeless_close};
+        CHECK(rc::door::door_is_claimed("door_23", c));                      // the reap asks this: not reaped
+        CHECK(not rc::door::door_is_claimed("door_2", c));
+        ClaimHolds hc;
+        CHECK(hc.hold(23, "door_23", 0, true));
+        CHECK(hc.take_free(c).empty() and hc.holds(23));                     // not released while the edgeless claim stands
+        const rc::door::Claims gone{none, none};
+        const auto freed = hc.take_free(gone);                               // ...and released once it is gone
+        CHECK(freed.size() == 1 and freed[0].door_id == 23 and hc.empty());
+    }
+
     std::printf("test_claim_hold: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
 }

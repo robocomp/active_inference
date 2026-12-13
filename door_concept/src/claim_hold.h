@@ -47,13 +47,34 @@ namespace rc::door
     return claim_executes_on(door_name, executing_targets) or std::ranges::contains(own_claims, true);
 }
 
+/// THE ONE CLAIM RULE (2026-12-13): every question "does a claim stand on this door?" — rename (step_face_names), hold and its
+/// release (ClaimHolds::take_free), the archived-room reap — reads both kinds of claim: the `executing` edges' targets, and the
+/// affordance nodes a consumer claimed WITHOUT an edge (active ∧ epistemic_pending on the node: PragmaticAffordance::poll's
+/// legacy claim). Names of the nodes, collected by the caller from the graph.
+struct Claims
+{
+    std::span<const std::string> executing;   // targets of `executing` edges
+    std::span<const std::string> edgeless;    // affordance nodes claimed with no edge
+};
+/// The names behind a Claims view (the caller fills them from the graph each time it asks).
+struct ClaimNames
+{
+    std::vector<std::string> executing, edgeless;
+    [[nodiscard]] Claims view() const { return {executing, edgeless}; }
+};
+[[nodiscard]] inline bool door_is_claimed(std::string_view door_name, const Claims& c)
+{
+    return claim_executes_on(door_name, c.executing) or claim_executes_on(door_name, c.edgeless);
+}
+
 /// The doors held for a claim. `delete_door`: the door node itself is to be deleted when the claim ends (its room is
 /// gone, or the door was being removed for another reason); false = only its kept cross affordance is (a door of a room
 /// left behind that is still live stays HELD there and goes with that room, as before).
 class ClaimHolds
 {
 public:
-    struct Hold { std::string door_name; std::uint64_t cross_aff_id = 0; bool delete_door = false; };
+    // kept_aff_ids: the door's OTHER affordance nodes a claim stands on (an edgeless `close`, say), left in the graph like the cross
+    struct Hold { std::string door_name; std::uint64_t cross_aff_id = 0; bool delete_door = false; std::vector<std::uint64_t> kept_aff_ids{}; };
     struct Freed { std::uint64_t door_id = 0; Hold hold; };
 
     /// Hold `door_id`. Returns true the first time (the caller logs once). A later call may only ADD the deletion.
@@ -69,12 +90,19 @@ public:
         return true;
     }
     [[nodiscard]] bool holds(std::uint64_t door_id) const { return holds_.contains(door_id); }
+    /// Keep one more of the held door's affordance nodes for its claim (deleted with the hold's release).
+    void keep(std::uint64_t door_id, std::uint64_t aff_id)
+    {
+        if (aff_id == 0) return;
+        if (const auto it = holds_.find(door_id); it != holds_.end() and not std::ranges::contains(it->second.kept_aff_ids, aff_id))
+            it->second.kept_aff_ids.push_back(aff_id);
+    }
     /// Is `aff_id` a cross affordance kept for a claim? (The consumer still executing on it is the SAME crossing going on,
     /// not "the consumer executes something else".)
     [[nodiscard]] bool holds_affordance(std::uint64_t aff_id) const
     {
         if (aff_id == 0) return false;
-        for (const auto& [id, h] : holds_) if (h.cross_aff_id == aff_id) return true;
+        for (const auto& [id, h] : holds_) if (h.cross_aff_id == aff_id or std::ranges::contains(h.kept_aff_ids, aff_id)) return true;
         return false;
     }
     [[nodiscard]] bool empty() const { return holds_.empty(); }
@@ -85,9 +113,14 @@ public:
     /// The holds whose claim is gone, removed from the set: the caller deletes what each one says, now.
     [[nodiscard]] std::vector<Freed> take_free(std::span<const std::string> executing_targets)
     {
+        return take_free(Claims{executing_targets, {}});
+    }
+    /// The same, under THE ONE CLAIM RULE (an edgeless claim holds as well as an edge).
+    [[nodiscard]] std::vector<Freed> take_free(const Claims& claims)
+    {
         std::vector<Freed> out;
         for (auto it = holds_.begin(); it != holds_.end();)
-            if (not claim_executes_on(it->second.door_name, executing_targets))
+            if (not door_is_claimed(it->second.door_name, claims))
             {
                 out.push_back({it->first, std::move(it->second)});
                 it = holds_.erase(it);
