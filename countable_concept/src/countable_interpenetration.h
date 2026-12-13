@@ -26,6 +26,18 @@
 // exact form costs one rectangle–rectangle distance. Continuity: at the inner boxes' contact both branches give ρ_a + ρ_b. The
 // global-minimum argument below survives: −dist = min over unit directions u of an affine function of x, so p is still a min of
 // affine pieces.
+//
+// PER-PART SHAPE ERROR (NI1 follow-up 2). σ in ½p²/σ² is the error with which the parts' model surfaces stand for the real ones. The
+// data's surface error σ_s = Model.ModelSigmaM (1 cm) is common to every part. A part whose MODEL is itself uncertain adds its own
+// shape-model error: an outline-variant part is the mean of two outlines (box, disc) with P(disc) = P, so a pair's depth is the mean of
+// the two variants' depths with the Bernoulli spread Var = P(1 − P)·(p_box − p_disc)² — the part's outline error AT THE CONTACT. At a
+// corner the variants differ by up to (√2 − 1)·ρ_max (the box corner against the disc's arc), so a corner overlap only the box variant
+// has buys a small move; along a face the two outlines coincide, p_box = p_disc, and the contact keeps σ_s alone. A pair's variance is
+// σ_s² + Var_a + Var_b (each side's variant part, the other at its mean outline); every other part adds 0. Derived, not fitted.
+// (Owner 12-13 asked for σ_s per PART; a part-wide constant — its corner value — was built first and measured: it softens every FACE
+// contact too, and a 1.2 × 0.8 table's edge then held a straddling chair's published backrest 19.5 mm in instead of 1.9 mm. The error
+// is the part's own, located where the contact is.) Evaluated at θ̂ and the neighbours' published poses, an input of the solve like
+// the yaw, so every piece of F_o stays the quadratic prior plus Σ(affine)₊²/σ_i².
 #pragma once
 
 #include <algorithm>
@@ -58,6 +70,7 @@ struct PartBox
     double yaw, hw, hh, z0, z1;
     double rho = 0.0;   // NI1 follow-up 1: the footprint's corner radius (0 = a box, min(hw, hh) = a disc / stadium); hw, hh stay the OUTER
                         // half extents, so the box [±hw] × [±hh] always contains the part
+    double pd = 0.0;    // NI1 follow-up 2: an outline-variant part's P(disc) (0: not a variant part) — its outline error (outline_var)
 };
 
 namespace detail
@@ -130,6 +143,19 @@ inline double penetration(const PartBox& a, const PartBox& b)
     return q > 0.0 ? std::min(p, q) : 0.0;
 }
 
+// PER-PART SHAPE ERROR (see the header): the variance part x's outline uncertainty adds to the pair (x, y)'s depth — x a mixture of its
+// box (ρ = 0) and its disc (ρ = ½·min extent) with P(disc) = x.pd, y at its mean outline: P(1 − P)·(p_box − p_disc)². 0 for a part
+// that is not an outline variant (pd = 0) and where both outlines give the same depth (a face contact, or no contact).
+inline double outline_var(const PartBox& x, const PartBox& y)
+{
+    if (not (x.pd > 0.0)) return 0.0;
+    PartBox xb = x, xd = x;
+    xb.rho = 0.0;
+    xd.rho = std::min(x.hw, x.hh);
+    const double dp = penetration(xb, y) - penetration(xd, y);
+    return x.pd * (1.0 - x.pd) * dp * dp;
+}
+
 // The underside z0 of a body as a function of its top H (θ(2)), the countable VerticalSpan's z0(H) stated without its type (the term
 // also needs it for a neighbour, which has only its published RT origin, height_m and class manifest). A body standing on a base (the
 // floor, or a support top for rests_on) keeps z0 when H moves — its top stretches; a HANGING body (hood: z ∈ [H − e, H], e a class
@@ -164,7 +190,11 @@ inline std::vector<PartBox> solid_of(const Eigen::Matrix<double, 6, 1>& theta, c
             {
                 out.push_back(at(double(S.x_f) * w, double(S.y_f) * h, double(S.w_f) * w, double(S.h_f) * h,
                                  z0 + double(T.z0_of(S)) * dz, z0 + double(T.z1_of(S)) * dz));
-                if (S.outline_variant and T.round_p > 0.0) out.back().rho = T.round_p * std::min(out.back().hw, out.back().hh);
+                if (S.outline_variant and T.round_p > 0.0)
+                {
+                    out.back().rho = T.round_p * std::min(out.back().hw, out.back().hh);
+                    out.back().pd = T.round_p;
+                }
             }
     }
     else out.push_back(at(0.0, 0.0, w, h, z0, H));
@@ -178,14 +208,19 @@ inline std::vector<PartBox> solid_of(const Eigen::Matrix<double, 6, 1>& theta, c
 
 // ── The neighbour's solid reaches the frame (NI1 task 2) ──
 // The parts table of a ForeignBox, as a view (valid while `nb` lives). Proportions q empty: a row reads its stored boundary.
-// NI1 follow-up 1: its outline-variant parts' disc probability from ITS class's size mixture at its published size (top H, w, h) — the
-// same function of the same numbers its own agent evaluates at its data-only size, so both sides of a pair see one outline rule.
+// NI1 follow-ups 1–2: its outline-variant parts' disc probability (and so their corner radius and shape error) from ITS class's size
+// mixture at its DATA-ONLY size (belief_size, from its data_solid) — the same function of the same numbers its own agent evaluates, so
+// both sides of a pair see one outline and one pair variance, and the KKT multiplier p/σ² is the same from either side. Without a
+// data_solid (a legacy agent): its published size (top z0 + H, w, h).
 inline rc::ai::parts::Table table_of(const rc::ai::beam::ForeignBox& nb)
 {
     rc::ai::parts::Table T;
     T.parts = nb.solid.parts; T.solid_is_parts = nb.solid.solid_is_parts;
     T.panel_h_m = nb.solid.panel_h_m; T.panel_t_m = nb.solid.panel_t_m;
-    T.round_p = rc::manifest::round_share(nb.solid.size_mixture, {double(nb.H), double(nb.w), double(nb.h)});
+    const bool data = nb.belief_size.y() > 0.0f;
+    const std::array<double, 3> z = data ? std::array<double, 3>{nb.belief_size.x(), nb.belief_size.y(), nb.belief_size.z()}
+                                         : std::array<double, 3>{double(nb.z0) + double(nb.H), double(nb.w), double(nb.h)};
+    T.round_p = rc::manifest::round_share(nb.solid.size_mixture, z);
     return T;
 }
 
@@ -360,9 +395,19 @@ class Projector
 public:
     using V6 = Eigen::Matrix<double, 6, 1>;
     using M6 = Eigen::Matrix<double, 6, 6>;
+    // PER-PART SHAPE ERROR: each pair's variance is σ_s² + both parts' outline error at the contact (outline_var, at θ̂ and the neighbour's
+    // published pose: an input of the solve like the yaw and P(disc)). No outline-variant part in the pair ⇒ σ_s², the pre-F2 problem.
     Projector(const V6& th_hat, const M6& Pinv, const rc::ai::parts::Table& own, ZBase own_z0, std::span<const FixedNeighbour> nbs,
               double sigma_s)
-        : th_hat_(th_hat), Pinv_(Pinv), own_(own), own_z0_(own_z0), nbs_(nbs), s2_(sigma_s * sigma_s) {}
+        : th_hat_(th_hat), Pinv_(Pinv), own_(own), own_z0_(own_z0), nbs_(nbs), s2_(sigma_s * sigma_s)
+    {
+        const auto A = solid_of(th_hat, own_, own_z0_.at(th_hat(2)));
+        for (const auto& nb : nbs_)
+            for (const auto& b : nb.boxes)
+                for (const auto& a : A) s2v_.push_back(s2_ + outline_var(a, b) + outline_var(b, a));
+    }
+    // every pair's variance, in pairs()' order
+    const std::vector<double>& pair_var() const { return s2v_; }
 
     // every (neighbour part, own part) pair's depth at θ, in a fixed order
     void pairs(const V6& th, std::vector<double>& p) const
@@ -386,7 +431,7 @@ public:
         std::vector<double> p;
         pairs(th, p);
         double e = 0.0;
-        for (const double x : p) e += 0.5 * x * x / s2_;
+        for (std::size_t i = 0; i < p.size(); ++i) e += 0.5 * p[i] * p[i] / s2v_[i];
         return e;
     }
     double F(const V6& th) const
@@ -410,8 +455,8 @@ public:
             pairs(th, p0);
             const auto m = Eigen::Index(p0.size());
             Eigen::MatrixXd Jp = Eigen::MatrixXd::Zero(m, 6);
-            Eigen::VectorXd pv(m);
-            for (Eigen::Index i = 0; i < m; ++i) pv(i) = p0[std::size_t(i)];
+            Eigen::VectorXd pv(m), wv(m);   // the depths and their precisions 1/σ_i²
+            for (Eigen::Index i = 0; i < m; ++i) { pv(i) = p0[std::size_t(i)]; wv(i) = 1.0 / s2v_[std::size_t(i)]; }
             for (int k = 0; k < nf; ++k)
             {
                 V6 up = th, dn = th;
@@ -420,8 +465,8 @@ public:
                 for (Eigen::Index i = 0; i < m; ++i) Jp(i, k) = (pu[std::size_t(i)] - pd[std::size_t(i)]) / (2.0 * kStep);
             }
             const V6 d = diff(th);
-            const M6 A = Pinv_ + Jp.transpose() * Jp / s2_;
-            const V6 g = Pinv_ * d + Jp.transpose() * pv / s2_;
+            const M6 A = Pinv_ + Jp.transpose() * wv.asDiagonal() * Jp;
+            const V6 g = Pinv_ * d + Jp.transpose() * wv.cwiseProduct(pv);
             const Eigen::MatrixXd Af = A.topLeftCorner(nf, nf);
             const Eigen::VectorXd gf = g.head(nf);
             Eigen::VectorXd step;
@@ -459,6 +504,7 @@ private:
     ZBase own_z0_;
     std::span<const FixedNeighbour> nbs_;
     double s2_;
+    std::vector<double> s2v_;
 };
 
 // The ten single-axis escapes of every pair of `A` (the own solid at th) and the neighbours' boxes that penetrates: each of the 4
@@ -601,10 +647,13 @@ inline Projection project(const Eigen::Matrix<double, 6, 1>& theta_hat, const Ei
                 pr.pairs(d, pd);
                 for (std::size_t i = 0; i < act.size(); ++i) J(Eigen::Index(i), k) = (pu[act[i]] - pd[act[i]]) / (2.0 * detail::kStep);
             }
+            // PER-PART SHAPE ERROR: the rows whitened by each pair's σ_i, so μ is in units of the pairs' own variance (all σ_i = σ_s ⇒
+            // the unwhitened μ/σ_s², the pre-F2 share)
+            for (std::size_t i = 0; i < act.size(); ++i) J.row(Eigen::Index(i)) /= std::sqrt(pr.pair_var()[act[i]]);
             const Eigen::Matrix<double, 5, 5> C = P.topLeftCorner<5, 5>() - P.block<5, 1>(0, 5) * P.block<1, 5>(5, 0) / P(5, 5);
             const Eigen::MatrixXd S = J * C * J.transpose();
             const double mu = std::max(0.0, Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd>(S, Eigen::EigenvaluesOnly).eigenvalues().maxCoeff());
-            out.share = mu / (mu + sigma_s * sigma_s);
+            out.share = mu / (mu + 1.0);
             out.rho_bound = std::sqrt(out.share);
         }
     }
@@ -645,7 +694,7 @@ inline void memo_key(std::vector<double>& k, const Eigen::Matrix<double, 6, 1>& 
     {
         k.push_back(double(nb.boxes.size()));
         for (const auto& b : nb.boxes)
-            for (const double v : {b.c.x(), b.c.y(), b.yaw, b.hw, b.hh, b.z0, b.z1, b.rho}) k.push_back(v);
+            for (const double v : {b.c.x(), b.c.y(), b.yaw, b.hw, b.hh, b.z0, b.z1, b.rho, b.pd}) k.push_back(v);
     }
 }
 }  // namespace detail

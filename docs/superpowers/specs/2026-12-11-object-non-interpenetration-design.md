@@ -188,6 +188,25 @@ attribute is needed. Size cannot tell a round table from a square one of the sam
   normal), and is checked against a brute-force multistart (ni_followup_test).
 - Scope: the non-interpenetration solid only. The camera SDF, the beam parts, the carve and the size prior keep the box (the size
   prior never reads `round_frac`: its moments are bit-identical).
+- Both sides of a pair evaluate P(disc) at the object's DATA-ONLY size: the own agent at θ̂, a neighbour from the `data_solid` the
+  object publishes (ForeignBox::belief_size; the published size only for a legacy agent without one), so the outline and the pair
+  variance below are one number from either side and the KKT multiplier p/σ² is shared.
+
+**F2. Per-part shape error σ_s.** σ in ½p²/σ² is the error with which the parts' model surfaces stand for the real ones: the data's
+surface error σ_s = Model.ModelSigmaM (1 cm, every part) plus each part's own SHAPE-MODEL error. An outline-variant part is the mean of
+two outlines, so a pair's depth is the mean of the two variants' depths and carries their Bernoulli spread,
+Var = P(1 − P)·(p_box − p_disc)², evaluated at θ̂ and the neighbour's published pose (an input of the solve, like the yaw): the pair's
+variance is σ_s² + Var_a + Var_b (rc::interp::outline_var). Derived from the part geometry and the mixture, no fitted number. At a
+corner the variants differ by up to (√2 − 1)·ρ_max, so a corner overlap only the box has buys a small move: a chair pressed 6 cm into
+the corner of a 1.2 m near-square top (P(disc) 0.47) moves the table 0.21 σ, against 1.74 σ with σ_s alone (ni_followup_test). Along a
+face the outlines coincide, Var = 0, and the contact keeps σ_s (the same scene on the long edge: 1.73 σ, unchanged). Every other part
+adds 0. The legality bound becomes max p_i ≤ σ_i·|θ_L − θ̂|_{P⁻¹} with each pair's own σ_i, and the share/contraction bound (R18)
+whitens each pair's row by its σ_i.
+- **Deviation from the ruling's wording, flagged.** The owner asked for σ_s "per part". A part-wide constant (the corner's spread,
+  P(1 − P)·((√2 − 1)·ρ_max)²) was built first and measured: it softens every FACE contact of that part too. A 1.2 × 0.8 table
+  (P(disc) 0.23, part σ ≈ 7 cm) then held a straddling chair's published backrest 19.5 mm into its long edge instead of 1.9 mm
+  (interpenetration_test (2)), and the alternating chair/table pair left about 4 cm of overlap instead of 0.4 cm ((6)). The error is
+  still the part's own (its outline's), located where the contact is.
 
 ## Publishing the solid (R15)
 

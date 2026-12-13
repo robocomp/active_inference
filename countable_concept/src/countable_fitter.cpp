@@ -512,6 +512,7 @@ void CountableFitter::refresh_neighbours()
             // R16: the recursion reads the neighbour's DATA-ONLY solid when it publishes one (countable_data_solid.h)
             std::optional<rc::DataSolid> ds;
             if (const auto a = G_->get_attrib_by_name<data_solid_att>(n); a.has_value()) ds = rc::parse_data_solid(a.value());
+            if (ds) b.belief_size = {ds->z + ds->height, ds->w, ds->d};   // NI1 F1/F2: its outline variant at its data-only size
             neighbours_.push_back({n.id(), b, rc::recursion_view(b, ds)});
         }
 }

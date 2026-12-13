@@ -61,6 +61,9 @@ struct ForeignBox
     std::string cls;                                 // the neighbour's class (its node name without the _<n> serial), for the record
     NeighbourSolid solid;                            // NI1: the class's solid table (inert while !solid.known)
     std::uint64_t id = 0;                            // NI1: the neighbour's node id (0: unknown, e.g. an old dump), for its support test
+    // NI1 F1/F2: its DATA-ONLY size (top height z + height_m, w, h) from its data_solid attribute, the size its own agent evaluates its
+    // outline variant at (rc::manifest::round_share); all 0 ⇒ not published, the reader takes the published size.
+    Eigen::Vector3f belief_size = Eigen::Vector3f::Zero();
 };
 
 // Whether a neighbour is a belief the foreign density may use: every std component finite and ≥ 0, not all zero, and a

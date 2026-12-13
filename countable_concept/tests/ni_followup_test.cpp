@@ -68,7 +68,8 @@ static void test_manifest(const std::string& dir)
     CHECK(m0.mean == m1.mean and m0.std == m1.std);
     // P(disc | size): a probability, at most the pooled row's round share, larger for a square dining top than for a long one
     const double sq = mf::round_share(comps, {0.75, 1.2, 1.2}), lng = mf::round_share(comps, {0.75, 1.8, 0.9});
-    std::printf("  round_share: 1.2 x 1.2 x 0.75 = %.4f, 1.8 x 0.9 x 0.75 = %.4f\n", sq, lng);
+    std::printf("  round_share: 1.2 x 1.2 x 0.75 = %.4f, 1.2 x 0.8 x 0.75 = %.4f, 1.8 x 0.9 x 0.75 = %.4f\n", sq,
+                mf::round_share(comps, {0.75, 1.2, 0.8}), lng);
     CHECK(sq > 0.0 and sq <= 0.5 and lng >= 0.0 and lng < sq);
     CHECK(mf::round_share({}, {0.75, 1.2, 1.2}) == 0.0);                   // no mixture: the box
     // the neighbour side reads the same rule from the same manifest
@@ -219,6 +220,75 @@ static void test_projection()
     }
 }
 
+// ── 2. PER-PART SHAPE ERROR σ_s ───────────────────────────────────────────────────────────────────────────────────────────────────
+// The real table class (its manifest's parts and size mixture) at a near-square size, P(disc) ≈ ½. The top is the mean of its two
+// outlines, so a pair's depth carries the outline mixture's spread at the contact, Var = P(1 − P)·(p_box − p_disc)², on top of the
+// data's surface error σ_s: σ² = σ_s² + Var. On one linear pair the published move is the closed form −C n p̂ /(σ² + nᵀCn).
+//   (a) a chair turned 45° pressing on the CORNER: the variants differ there, so the move is small against the table's σ (σ_s alone:
+//       more than one σ);
+//   (b) a chair pressing on the long EDGE: box and disc coincide there, Var = 0, and the contact keeps σ_s — the face contact is not
+//       softened by the corner's uncertainty.
+static void test_shape_error(const std::string& dir)
+{
+    const std::string path = dir + "/table.concept.toml";
+    const auto rows = mf::load_shape_parts(path);
+    const auto comps = mf::expand_swap(mf::load_size_mixture(path), true);
+    const Th th_hat = theta(0, 0, 0.75, 1.20, 1.19, 0.0);   // w ≠ h: ρ = P·½·min(w, h) is smooth here
+    auto T = table_of_rows(rows);
+    T.solid_is_parts = mf::load_solid_is_parts(path);
+    T.round_p = mf::round_share(comps, {th_hat(2), th_hat(3), th_hat(4)});
+    const M6 P = diag_P(0.03, 0.01, 0.02, 0.02);
+    const Eigen::Matrix<double, 5, 5> C = P.topLeftCorner<5, 5>();
+    const double sig_s = 0.01, pd = T.round_p;
+    const auto top = solid_of(th_hat, T, 0.0);
+    CHECK(top.size() == 1 and top[0].pd == pd);
+    const auto plain_rows = full_rows(false);
+    CHECK(solid_of(th_hat, table_of_rows(plain_rows), 0.0)[0].pd == 0.0);   // a non-variant part carries no outline error
+    const auto chair_rows = one_box_rows();                                  // the table's span views it: it must outlive chairT
+    const auto chairT = table_of_rows(chair_rows);
+    const double pen = 0.06, half = 0.25;
+    const auto run = [&](const Th& chair, const char* what, bool corner)
+    {
+        const std::vector<FixedNeighbour> nbs{fixed_neighbour(chair, chairT, ZBase(0.0))};
+        const PartBox& b = nbs[0].boxes[0];
+        PartBox xb = top[0], xd = top[0];
+        xb.rho = 0.0; xd.rho = std::min(top[0].hw, top[0].hh);
+        const double dp = penetration(xb, b) - penetration(xd, b), var = pd * (1.0 - pd) * dp * dp;
+        CHECK(outline_var(top[0], b) == var and outline_var(b, top[0]) == 0.0);
+        const auto pr = project(th_hat, P, T, ZBase(0.0), nbs, sig_s);
+        CHECK(pr.pen_pairs == 1 and std::abs(pr.p_hat - pen) < 1e-12);
+        Eigen::Matrix<double, 5, 1> n;   // the depth's gradient over (cx, cy, H, w, h) at θ̂ (exact on the piece)
+        for (int k = 0; k < 5; ++k)
+        {
+            Th up = th_hat, dn = th_hat;
+            up(k) += 1e-6; dn(k) -= 1e-6;
+            n(k) = (penetration(solid_of(up, T, 0.0)[0], b) - penetration(solid_of(dn, T, 0.0)[0], b)) / 2e-6;
+        }
+        const double g = n.dot(C * n), s2 = sig_s * sig_s + var;
+        const Eigen::Matrix<double, 5, 1> want = -C * n * pr.p_hat / (s2 + g), got = (pr.theta - th_hat).head<5>();
+        const double z = std::sqrt(got.dot(C.inverse() * got)), z_s = pr.p_hat * std::sqrt(g) / (sig_s * sig_s + g);
+        std::printf("  %s: P(disc) %.3f, outline sigma %.4f m, p_hat %.3f m, move %.4f m = %.3f sigma (closed form %.4f m; sigma_s alone "
+                    "%.3f sigma)\n", what, pd, std::sqrt(var), pr.p_hat, got.norm(), z, want.norm(), z_s);
+        CHECK((got - want).cwiseAbs().maxCoeff() < 1e-6);                 // the solver's resolution (kLmTol, the exact piece)
+        CHECK(std::abs(pr.share - g / (g + s2)) < 1e-6);                 // the contraction bound reads the same pair variance
+        if (corner)
+        {
+            CHECK(var > 0.0);
+            CHECK(z < 1.0);                                              // small against the table's own σ
+            CHECK(z_s > 1.0);                                            // σ_s alone moved it more than one σ (what F2 removes)
+        }
+        else CHECK(var == 0.0 and s2 == sig_s * sig_s);                  // a face contact keeps σ_s
+    };
+    {   // (a) the corner: a chair turned 45° on the diagonal, its face pressed `pen` into the rounded corner
+        const double rho = top[0].rho;
+        const Eigen::Vector2d inner(top[0].hw - rho, top[0].hh - rho), u = Eigen::Vector2d(1.0, 1.0).normalized();
+        const Eigen::Vector2d cc = (u.dot(inner) + rho - pen + half) * u;
+        run(theta(cc.x(), cc.y(), 0.9, 2 * half, 2 * half, std::numbers::pi / 4), "corner", true);
+    }
+    // (b) the long edge: a chair centred on the +y face, its face pressed `pen` in
+    run(theta(0.0, top[0].hh - pen + half, 0.9, 2 * half, 2 * half, 0.0), "edge", false);
+}
+
 int main(int argc, char** argv)
 {
     std::setlocale(LC_ALL, "");   // the agents run under LANG=es_ES.UTF-8 (CLAUDE.md): parse as they do
@@ -227,6 +297,8 @@ int main(int argc, char** argv)
     test_manifest(dir);
     test_geometry();
     test_projection();
+    std::printf("[2] per-part shape error\n");
+    test_shape_error(dir);
     std::printf(bad == 0 ? "ni_followup_test: PASS\n" : "ni_followup_test: %d FAIL\n", bad);
     return bad == 0 ? 0 : 1;
 }
