@@ -2,6 +2,7 @@
 #include "graph_sightings.h"
 #include "room_resolve/room_resolve.h"
 #include "room_resolve/room_follow.h"
+#include "exclusion/data_solid.h"
 
 #include <algorithm>
 #include <charconv>
@@ -144,6 +145,31 @@ GraphView read_graph(DSR::DSRGraph& G, DSR::InnerEigenAPI& ie, std::span<const s
         s.pose.x = (*T).translation().x();
         s.pose.y = (*T).translation().y();
         s.pose.yaw = std::atan2((*T).linear()(1, 0), (*T).linear()(0, 0));
+        // NI1 follow-up 3 (owner 12-13): a keyframe stores the owner's DATA-ONLY pose. A countable agent publishes its RT + width/depth/
+        // height as the non-interpenetration PROJECTION of its belief and the belief itself as `data_solid` {x, y, z, yaw, w, d, h} in its
+        // RT parent's frame (common/exclusion/data_solid.h). Remembering the projection would store a neighbour's push as where the object
+        // was. Read data_solid when present and well formed, carried into the room when the parent is not the room; the RT otherwise
+        // (an agent without the attribute, or a parent→room chain that does not resolve). The variances below stay the RT's: the
+        // published covariance is the data-only one.
+        if (const auto a = G.get_attrib_by_name<data_solid_att>(n); a.has_value())
+            if (auto ds = rc::exclusion::parse_data_solid(a.value()); ds.has_value())
+                if (const auto par = G.get_attrib_by_name<parent_att>(n); par.has_value())
+                {
+                    std::optional<rc::exclusion::DataSolid> in_room;
+                    if (par.value() == room->id()) in_room = ds;
+                    else if (const auto pn = G.get_node(par.value()); pn.has_value())
+                        if (const auto Tp = ie.get_transformation_matrix(room->name(), pn->name()); Tp.has_value())
+                            in_room = rc::exclusion::transformed(*ds, Tp->matrix());
+                    if (in_room.has_value())
+                    {
+                        s.pose.x = in_room->x;
+                        s.pose.y = in_room->y;
+                        s.pose.yaw = in_room->yaw;
+                        s.w = in_room->w;
+                        s.d = in_room->d;
+                        s.h = in_room->height;
+                    }
+                }
 
         // Variances from the instance's own parent edge. Approximation for a bottle on a table: the table's
         // own uncertainty is not added.
