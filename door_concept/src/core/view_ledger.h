@@ -127,6 +127,9 @@ inline constexpr double kViewHitScale = 0.80;            // c
 /// same 72 real-door views κ and c were measured on, none of them blind (the zero-inflated fit's atom sat at its grid floor):
 /// 1 / (72 + 2). ⚑ Same source as κ and c (review I1): one world's real doors.
 inline constexpr double kViewBlindProb = 1.0 / 74.0;     // π0
+/// ★A CAMERA BLIND TO A WHOLE DOOR (π_b, ViewLedger::rate_sums): owner-approved 12-13; counted on the 5 doors of this world, re-measure on a
+/// second world. 5 real doors, none blind, uniform prior: posterior mean 1 / (5 + 2).
+inline constexpr double kCameraBlindProb = 1.0 / 7.0;    // π_b
 /// ★THE DOOR'S OWN RATE SCALE (owner 12-13, #5). The detector model predicts a door's report rate c·q̄ up to one factor s per PLACE (this door's
 /// paint, frame, the way it is seen): s ~ LogNormal(0, σ_s). σ_s = ln 2: "a door's rate is known to within a factor of two". ⚑ GENERIC, not
 /// measured. D's detector evidence is integrated over s for the whole place, as K's is over u (ViewLedger::perceptual_sum / door_rate_sum).
@@ -433,10 +436,9 @@ public:
         RateSums r;
         // ★A CAMERA BLIND TO THIS DOOR (owner 12-13, #7): with probability π_b a camera's detector does not report this particular door from
         // ANY view (a leaf state, finish or frame it was not trained on), and its frames there are N's: ratio 1. Each camera's place term
-        // is ln[π_b + (1 − π_b)·e^{Σ_views ℓ}], under D and K alike (a property of the detector, not of the source). π_b = kViewBlindProb:
-        // the same 72 real-door views, none blind. ⚑ GENERIC, OWNER TO RULE: those views came from 5 real doors, and a place-level count (5 doors,
-        // none blind) would give 1/7; at 1/7 a phantom with door_22's +2.6 nats of other channels could no longer be removed by silence
-        // (floor −0.41 + 2.6 − 1.95 > −1.08). 1/74 says "a camera blind to a whole door is no likelier than one blind view". Without it a ricoh-seen door that the ZED never
+        // is ln[π_b + (1 − π_b)·e^{Σ_views ℓ}], under D and K alike (a property of the detector, not of the source). π_b = kCameraBlindProb = 1/7:
+        // owner-approved 12-13; counted on the 5 doors of this world, re-measure on a second world. (Consequence: silence alone floors a place's
+        // camera term at ln π_b = −1.95, so a phantom held up by other channels is not removed by the cameras; test_door_view_rate (k).) Without it a ricoh-seen door that the ZED never
         // reported was out-explained by K at u → 0 (Sk − Sc = +11, test_door_open_leaf 2); with it the ZED's silence costs at most
         // −ln π_b per camera per place.
         const auto ell = [&](double y)
@@ -459,7 +461,7 @@ public:
                 if (has[c])
                 {
                     const double l = per[c];
-                    acc += l >= 0.0 ? l + std::log1p(kViewBlindProb * std::expm1(-l)) : std::log1p((1.0 - kViewBlindProb) * std::expm1(l));
+                    acc += l >= 0.0 ? l + std::log1p(kCameraBlindProb * std::expm1(-l)) : std::log1p((1.0 - kCameraBlindProb) * std::expm1(l));
                 }
             return acc;
         };

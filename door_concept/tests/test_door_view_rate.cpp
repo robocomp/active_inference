@@ -145,7 +145,7 @@ int main()
         for (int j = 0; j <= 4000; ++j)
         {
             const double z = -8.0 + 16.0 * j / 4000.0, l = view_bern_llr(40, 0.5, fbar(0.5), 16.0, std::exp(kDoorRateScaleSigma * z));
-            t2.push_back(-0.5 * z * z + std::log(kViewBlindProb + (1.0 - kViewBlindProb) * std::exp(l)) + (j == 0 or j == 4000 ? std::log(0.5) : 0.0));
+            t2.push_back(-0.5 * z * z + std::log(kCameraBlindProb + (1.0 - kCameraBlindProb) * std::exp(l)) + (j == 0 or j == 4000 ? std::log(0.5) : 0.0));
             mx2 = std::max(mx2, t2.back());
         }
         double acc2 = 0; for (const double x : t2) acc2 += std::exp(x - mx2);
@@ -254,9 +254,9 @@ int main()
     std::println("(k) door_22 replay (tourDLw_p2): born with ledger +3.47 after 4 views, then views with no hit");
     {
         // door_22's ZED views as logged: (n, q-bar, soft hits) = (30, 0.14, 0.35), (149, 0.18, 3.08) before and at birth; after birth the views
-        // it got were (79, 0.028), (39, 0.052), (53, 0.068) with no hit: the replay uses (50, 0.05) per view. Its other channels at birth (support
-        // +0.67, leaf depth +0.54, ...) are carried as a constant shared by D and K (carried_sc), so that Sc = +3.47 at birth; nothing refutes them
-        // later (conservative). Prior: base rate ln(0.4/0.6), the rest 0; delete line -1.079 (logged).
+        // it got were (79, 0.028), (39, 0.052), (53, 0.068) with no hit: the replay uses (50, 0.05) per view. Its other channels at birth (Sc +3.47
+        // logged, of which the ZED +0.87: support +0.67, leaf depth +0.54, ...) are carried as a constant +2.60 shared by D and K (carried_sc);
+        // the ZED part is the new model's own. Nothing refutes the carried channels later. Prior: base rate ln(0.4/0.6), the rest 0; delete line -1.079 (logged).
         const float base = std::log(0.4f / 0.6f), line = -1.07898f;
         const double nz = 50, qz = 0.05;
         const std::array<std::array<double, 3>, 4> born{{{30, 0.14, 0.35}, {149, 0.18, 3.08}, {30, 0.14, 0.35}, {149, 0.18, 3.08}}};
@@ -276,7 +276,7 @@ int main()
                 b.ledger.recompute(i, false);
             };
             for (const auto& v : born) view(v[0], v[1], v[2]);
-            b.carried_sc = float(3.47 - b.ledger.perceptual_sum());
+            b.carried_sc = 3.47f - 0.87f;   // the logged split at birth: every channel but the ZED (support +0.67, leaf depth +0.54, ...) = +2.60
             for (int j = 0; j < after; ++j)
             {
                 view(nz, qz, real ? std::round(c * qz * nz) : 0.0);   // a real door: its normal rate c q-bar (2 hits in 50 frames)
@@ -286,56 +286,29 @@ int main()
         };
         const PlaceBelief at_birth = replay(false, 0, nullptr);
         std::println("    at birth: Sc {:+.3f} L {:+.3f}", at_birth.Sc(), at_birth.L());
-        // ── the model-derived number of views. ZED part of Sc after N hitless views = ln E_s[ exp(H(s) + N l0(s)) ], H(s) the birth views' terms at
-        //    scale s, l0(s) one hitless view's (<= 0, non-increasing in s). Split s into bins B_j = [s_j, s_{j+1}) of the LogNormal prior:
-        //      E_s[...] <= sum_j P(B_j) exp( max_{s in B_j} H(s) + N l0(s_j) ),
-        //    an upper bound computed from view_bern_llr alone; the camera's place term is ln[pi_b + (1 - pi_b) E_s[...]] (the blind-camera atom,
-        //    rate_sums), monotone in it. With vision <= Sc - ln(1 - lambda), N* = the first N whose bound puts L <= prior + carried + that
-        //    term - ln(1 - lambda) at or below the delete line. The replay must cross by N*. (The atom's floor, ln pi_b = -4.30, is what lets
-        //    a phantom with these +2.6 nats of other channels go at all: base -0.41 + 2.6 - 4.30 = -2.1 < -1.08.) ──
+        // ── what the model derives (owner 12-13: pi_b = 1/7; pin the floor, not a removal). After N hitless views:
+        //    D: the ZED's place term is ln[pi_b + (1 - pi_b) E_s exp(H(s) + N l0(s))] -> ln pi_b (every l0(s) < 0, so the E_s term -> 0);
+        //    K: the same atom over E_v, and K at u -> 0 explains silence only on a shrinking set of v, so it -> ln pi_b as well (more slowly).
+        //    So Sc -> carried + ln pi_b, Sk - Sc -> 0, and with vision = -ln[(1 - lambda) e^{-Sc} + lambda e^{Sk - Sc}]:
+        //        L_floor = base - ln[(1 - lambda) e^{-(carried + ln pi_b)} + lambda]
+        //    Nothing in the replay refutes the carried +2.6 (support, leaf depth): the cameras' silence alone cannot remove the place. ──
         const double carried = at_birth.carried_sc, lam = at_birth.lambda();
-        constexpr int kBins = 400;
-        std::vector<double> lp(kBins), Hmax(kBins), l0(kBins);
-        const auto Phi = [](double z) { return 0.5 * std::erfc(-z / std::numbers::sqrt2); };
-        for (int j = 0; j < kBins; ++j)
-        {
-            const double z0 = -6.0 + 12.0 * j / kBins, z1 = -6.0 + 12.0 * (j + 1) / kBins;
-            lp[j] = std::log(std::max(1e-300, Phi(z1) - Phi(z0)) + (j == 0 ? Phi(z0) : 0.0) + (j == kBins - 1 ? 1.0 - Phi(z1) : 0.0));
-            const double slo = j == 0 ? 0.0 : std::exp(kDoorRateScaleSigma * z0), shi = std::exp(kDoorRateScaleSigma * z1);
-            double h = -1e300;
-            for (int t = 0; t <= 8; ++t)
-            {
-                const double sv = slo + (shi - slo) * t / 8.0;
-                double Hs = 0;
-                for (const auto& v : born) Hs += view_bern_llr(v[0], v[1], fbar(v[1]), v[2], sv);
-                h = std::max(h, Hs);
-            }
-            Hmax[j] = h + 0.25;   // + the H(s) variation inside a bin between the 9 sampled points (|dH/dln s| < 2 here: bin width 0.02 in ln s)
-            l0[j] = view_bern_llr(nz, qz, fbar(qz), 0.0, slo);
-        }
-        int nstar = -1;
-        for (int N = 1; N <= 200 and nstar < 0; ++N)
-        {
-            double mx = -1e300;
-            for (int j = 0; j < kBins; ++j) mx = std::max(mx, lp[j] + Hmax[j] + N * l0[j]);
-            double acc = 0;
-            for (int j = 0; j < kBins; ++j) acc += std::exp(lp[j] + Hmax[j] + N * l0[j] - mx);
-            const double zb = mx + std::log(acc);   // upper bound of ln E_s[exp(H + N l0)], before the blind-camera atom
-            const double Lb = base + carried + std::log(kViewBlindProb + (1.0 - kViewBlindProb) * std::exp(zb)) - std::log1p(-lam);
-            if (Lb <= line) nstar = N;
-        }
+        const double sc_floor = carried + std::log(kCameraBlindProb);
+        const double L_floor = base - std::log((1.0 - lam) * std::exp(-sc_floor) + lam);
+        std::println("    derived floor: carried {:+.3f} + ln pi_b {:+.3f} = Sc {:+.3f}; L_floor = {:+.3f} - ln[(1-lambda) e^-Sc + lambda] = {:+.3f} (delete line {:+.3f})",
+                     carried, std::log(kCameraBlindProb), sc_floor, base, L_floor, line);
         std::vector<float> Lp, Lr;
-        replay(false, std::max(nstar, 1), &Lp);
-        replay(true, 3 * std::max(nstar, 1), &Lr);
-        int crossed = -1;
-        for (std::size_t i = 0; i < Lp.size(); ++i) if (crossed < 0 and Lp[i] <= line) crossed = int(i) + 1;
+        const PlaceBelief end = replay(false, 200, &Lp);
+        replay(true, 72, &Lr);
         std::string sp, sr;
-        for (const float x : Lp) sp += std::format(" {:+.2f}", x);
-        for (std::size_t i = 0; i < Lr.size(); i += 3) sr += std::format(" {:+.2f}", Lr[i]);
-        std::println("    model-derived N* = {}; phantom L per hitless view:{} -> below the line after {}", nstar, sp, crossed);
-        std::println("    a real door (2 hits / 50 frames per view), every 3rd view:{}", sr);
-        check(nstar > 0 and crossed > 0 and crossed <= nstar, "door_22 falls below the delete line within the model-derived number of hitless views");
-        check(std::ranges::all_of(Lr, [&](float x) { return x > line; }), "a real door seen at its normal rate never does (3 N* views)");
+        for (std::size_t i = 0; i < Lp.size(); i += 20) sp += std::format(" {:+.3f}", Lp[i]);
+        for (std::size_t i = 0; i < Lr.size(); i += 8) sr += std::format(" {:+.2f}", Lr[i]);
+        std::println("    phantom L every 20th hitless view:{} ... {:+.3f} at 200 (Sc {:+.3f}, Sk {:+.3f})", sp, Lp.back(), end.Sc(), end.Sk());
+        std::println("    a real door (2 hits / 50 frames per view), every 8th view:{}", sr);
+        // the approach: Sc falls monotonically onto sc_floor from above; L lies below L_floor by K's remaining Sk - Sc >= 0 and rises toward it
+        check(std::abs(end.Sc() - sc_floor) < 1e-3 and std::abs(Lp.back() - L_floor) < std::abs(Lp[49] - L_floor) and Lp.back() <= L_floor + 1e-3,
+              "door_22 settles onto its derived floor: Sc -> carried + ln pi_b, L -> L_floor from below");
+        check(std::ranges::all_of(Lr, [&](float x) { return x > L_floor + 1.0; }), "a real door seen at its normal rate stays at its own level, above the phantom's floor");
     }
 
     std::println("{}", failures == 0 ? "ALL PASS" : std::format("{} FAILED", failures));

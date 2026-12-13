@@ -175,7 +175,7 @@ int main()
             L100[open] = L0[open];
             // how far the ZED's place term can still fall: from its value at birth to the blind-camera floor ln π_b
             if (not w.st.empty()) rate0[open] = w.st.begin()->second.belief.ledger.door_rate_sum();
-            floor_gap[open] = rate0[open] - std::log(rc::door::core::kViewBlindProb);
+            floor_gap[open] = rate0[open] - std::log(rc::door::core::kCameraBlindProb);
             for (int k = 301; k <= 1500 and not w.st.empty(); ++k)
             {
                 if (k == 401) L100[open] = float(w.st.begin()->second.belief.Sc());
