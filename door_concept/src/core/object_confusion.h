@@ -22,6 +22,7 @@
 //   · a class whose front is a door-sized panel with hinges and a handle (refrigerator, wardrobe, closet, cabinet, cupboard, kitchen run,
 //     dresser, bookcase, shelf): Beta(1, 1) — no knowledge of how often such a front is labelled "door", anything from never to always;
 //   · every other class (chair, table, bed, toilet, nightstand, a generated class, …): Beta(1, 9) — rarely, held weakly (ten pseudo-trials).
+//   ★ Both are GENERIC, OWNER-APPROVED 12-13, NEVER MEASURED ON GRADED OBJECTS.
 // ⚑ Both are PRIORS, not fits; nothing was measured. The class is the node's name without its "_<n>" serial.
 //
 // o, c: the aperture rectangle (the published aperture: the wall line, floor to lintel) sampled on a kGrid × kGrid lattice of cell

@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <format>
 #include <numbers>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string>
@@ -126,6 +127,10 @@ inline constexpr double kViewHitScale = 0.80;            // c
 /// same 72 real-door views κ and c were measured on, none of them blind (the zero-inflated fit's atom sat at its grid floor):
 /// 1 / (72 + 2). ⚑ Same source as κ and c (review I1): one world's real doors.
 inline constexpr double kViewBlindProb = 1.0 / 74.0;     // π0
+/// ★THE DOOR'S OWN RATE SCALE (owner 12-13, #5). The detector model predicts a door's report rate c·q̄ up to one factor s per PLACE (this door's
+/// paint, frame, the way it is seen): s ~ LogNormal(0, σ_s). σ_s = ln 2: "a door's rate is known to within a factor of two". ⚑ GENERIC, not
+/// measured. D's detector evidence is integrated over s for the whole place, as K's is over u (ViewLedger::perceptual_sum / door_rate_sum).
+inline constexpr double kDoorRateScaleSigma = 0.40546510810816438;   // σ_s = ln 1.5
 [[nodiscard]] inline double view_bern_llr(double n, double q_bar, double f_bar, double k, double u = 1.0)
 {
     if (not (n > 0.0 and q_bar > 0.0)) return 0.0;
@@ -140,17 +145,18 @@ inline constexpr double kViewBlindProb = 1.0 / 74.0;     // π0
     const double m = std::clamp(r + f - r * f, 1e-12, 1.0 - 1e-9);
     const double a = kViewRateConcentration * m, b = kViewRateConcentration * (1.0 - m);
     const auto lbeta = [](double x, double y) { return std::lgamma(x) + std::lgamma(y) - std::lgamma(x + y); };
-    // SOFT hits (association weights): the hit count is ⌊k⌋ or ⌈k⌉ with the weight's odds (a count distribution with mean k), and the
-    // marginal is that MIXTURE of the two integer-count sequence probabilities. (Continuing B(k + a, ·) to fractional k charged a 0.01-weight
-    // stray hit like a whole one once a = κ f is far below 1, as it is for N: +3.6 nats from nothing.)
+    // SOFT hits (association weights): the fractional part t of k weights the two integer counts ⌊k⌋, ⌈k⌉ GEOMETRICALLY, (1 − t)·ln P(⌊k⌋) +
+    // t·ln P(⌈k⌉): the association weight tempers the hit's likelihood, as the legacy channel's w·hit_c does (and every other channel's).
+    // (Continuing B(k + a, ·) to fractional k charged a 0.01-weight stray hit like a whole one once a = κ f is far below 1, as it is for N:
+    // +3.6 nats from nothing. The arithmetic mixture used 2026-12-13 read w as P(a hit happened) and so threw a 0.87-weight hit away
+    // wherever P(hit) is far below 1 − w: +0.12 for a hit worth +3.1, test_door_core_existence open_door_survives_face_on_views.)
     const double k0 = std::floor(k), t = k - k0, k1 = std::min(n, k0 + 1.0);
     const auto ln_seq = [&](double aa, double bb)
     {
         const double l0 = lbeta(k0 + aa, n - k0 + bb) - lbeta(aa, bb);
         if (not (t > 0.0)) return l0;
         const double l1 = lbeta(k1 + aa, n - k1 + bb) - lbeta(aa, bb);
-        const double x = std::log1p(-t) + l0, y = std::log(t) + l1, mm = std::max(x, y);
-        return mm + std::log(std::exp(x - mm) + std::exp(y - mm));
+        return (1.0 - t) * l0 + t * l1;
     };
     const double ln_d = ln_seq(a, b);
     // N: the false alarms of one view share ONE rate as well (the same detector at the same viewpoint; review C2/C3, 2026-12-13): θ_N ~
@@ -159,7 +165,22 @@ inline constexpr double kViewBlindProb = 1.0 / 74.0;     // π0
     // scored +100..+900 nats per view, and a long hitless stare turned POSITIVE (N's e^{−n f} fell faster than D's polynomial tail: +94.6 at
     // 20000 frames), while every other channel is one trial per view.
     const double an = kViewRateConcentration * f, bn = kViewRateConcentration * (1.0 - f);
-    const double ln_n = ln_seq(an, bn);
+    // ★...and an empty place hosts a PERSISTENT reporter in a given view with ρ = f̄ / q̄ (owner 12-13, #4). detector_llr.h's false_alarm is
+    // P(report | no door) per VIEW at full visibility, passing the door's own front end (f_eff = fa·q/hr): per view, a door-like thing that
+    // reports as a door would (at the nominal rate c·r ⊕ c·f̄, whatever s or u the hypotheses under test take) with odds fa/hr against the door.
+    // N = (1 − ρ)·stray frames + ρ·reporter, so a view whose every frame reports is worth at most −ln ρ = ln(hr/fa), the legacy hit constant,
+    // now derived; more frames cannot buy more (the +9.5 per view that outvoted the support channel, test_door_core_existence 593). With a
+    // modelled object hiding the whole place f̄ = q̄: ρ = 1, N is D at r = 0 and the view is worth exactly 0.
+    const double rho = std::clamp(fb / q_bar, 0.0, 1.0);   // clamp: a probability (f̄ <= q̄ by construction)
+    const double m1 = std::clamp(mu + f - mu * f, 1e-12, 1.0 - 1e-9);
+    const double ln_rep = ln_seq(kViewRateConcentration * m1, kViewRateConcentration * (1.0 - m1));
+    double ln_n = ln_rep;
+    if (rho < 1.0)
+    {
+        const double x = std::log1p(-rho) + ln_seq(an, bn), y = rho > 0.0 ? std::log(rho) + ln_rep : -std::numeric_limits<double>::infinity();
+        const double mm = std::max(x, y);
+        ln_n = mm + std::log(std::exp(x - mm) + std::exp(y - mm));
+    }
     // the blind view (kViewBlindProb): with π0 the view's frames are N's, ratio 1 — ln[π0 + (1 − π0) e^ℓ], in the log domain
     // (written so that ℓ = 0, D and N alike, returns exactly 0, and neither branch overflows)
     const double l = ln_d - ln_n;
@@ -175,6 +196,7 @@ struct View
     float llr_percept = 0;   // the perceptual part of llr (recomputed with it; llr - llr_percept = the physical part)
     float llr_det = 0;       // the detector channels' part of llr_percept (recomputed with it; not persisted)
     float llr_holes = 0;     // the hole tests' part (LiDAR opening, leaf depth): what a look-alike does not pass (recomputed; not persisted)
+    float llr_rate = 0;      // view-rate model: the channels that count misses, at the door's nominal rate scale s = 1 (recomputed; not persisted)
 };
 
 class ViewLedger
@@ -292,6 +314,7 @@ public:
         View& w = views_[v];
         ++version_;
         float l = 0.f;                          // the perceptual channels; actuation joins it at the end, kept apart (place_belief.h)
+        float rate = 0.f;                       // (the view-rate channels' part of it, at s = 1: door_rate_sum replaces it by the place's integral over s)
         for (std::size_t i = 0; i < w.bern.size(); ++i)
         {
             const auto& a = w.bern[i];
@@ -304,7 +327,9 @@ public:
             if (view_rate_model and (i == 0 or ricoh_counts_misses))
             {   // a channel that counts misses: the view's frames share one detection rate (view_bern_llr; 2026-12-12). Its look-alike
                 // counterpart is integrated over the place in lookalike_sum (one fraction u for every view).
-                l += float(sh * view_bern_llr(a.n, a.sum_q / a.n, double(fb), a.sum_hit_w));
+                const float lr = float(sh * view_bern_llr(a.n, a.sum_q / a.n, double(fb), a.sum_hit_w));
+                l += lr;
+                rate += lr;
                 continue;
             }
             // (view_rate_model off: one trial at the view's mean frame, the model before 2026-12-12; on: the ricoh, hits only)
@@ -344,6 +369,7 @@ public:
         w.llr_percept = l;
         w.llr_det = l_det;
         w.llr_holes = l_phys;
+        w.llr_rate = rate;
         l += w.actuation_llr;
         const float change = l - w.llr;
         w.llr = l;
@@ -377,7 +403,99 @@ public:
     /// Every channel's sum: what the per-channel dl's of the trace are differences of. The belief does NOT add this (place_belief.h).
     [[nodiscard]] float sum() const { float s = 0.f; for (const auto& v : views_) s += v.llr; return s; }
     /// Sc: zed + ricoh + geometry + support. Evidence that a door-SHAPED thing is here: it does not separate a door from a look-alike.
-    [[nodiscard]] float perceptual_sum() const { float s = 0.f; for (const auto& v : views_) s += v.llr_percept; return s; }
+    /// Under the view-rate model the channels that count misses enter as ONE place-level term, door_rate_sum (the door's rate scale s integrated
+    /// over every view at once), in place of their per-view values at s = 1.
+    [[nodiscard]] float perceptual_sum() const
+    {
+        float s = 0.f;
+        for (const auto& v : views_) s += v.llr_percept;
+        if (not view_rate_model) return s;
+        for (const auto& v : views_) s -= v.llr_rate;
+        return s + float(door_rate_sum());
+    }
+    /// ★THE RATE SCALES, ONE PER PLACE (owner 12-13, #5; kDoorRateScaleSigma). Over the channels that count misses, the place's views share
+    /// one rate multiplier v on the door's nominal rate c·r: under D, v = s ~ LogNormal(0, σ_s) (the door's own scale); under K, v = u·s with u ~
+    /// U(0, 1] (a look-alike at a fraction of what a DOOR there would give, s included). On y = ln v: p_D(y) = φ(y/σ_s)/σ_s and p_K(y) =
+    /// e^{y + σ_s²/2}·(1 − Φ((y + σ_s²)/σ_s)) (the ex-Gaussian of x − t, x ~ N(0, σ_s²), t = −ln u ~ Exp(1)). Each term is ln E[exp Σ_views
+    /// view_bern_llr(…, v)]. Without s D was pinned to the nominal rate and any door reported at a fraction of it (an open leaf, soft association
+    /// weights) was explained better by K at u < 1 (−19.9 at 25 views of half rate); with s under D alone, hits above the nominal rate were
+    /// out of K's reach and vision grew without bound (a 3 m candidate born after 114 hit views). Under both, D/K at a given v is the prior
+    /// ratio p_D(y)/p_K(y), bounded on the reachable range: the saturation at −ln λ holds up to that ratio.
+    /// Midpoint rule on y over [−12, 6σ_s], 512 nodes, 64× finer over the 7 cells around the likelihood's peak; log-sum-exp; both weights
+    /// normalised on the same grid. Cached on version() and the flags.
+    struct RateSums { double door = 0.0, lookalike = 0.0; bool any = false; };
+    [[nodiscard]] RateSums rate_sums() const
+    {
+        const int flags = (ricoh_counts_misses ? 1 : 0) | (beta_hit_fraction ? 2 : 0);
+        if (rate_cache_valid_ and rate_cache_version_ == version_ and rate_cache_flags_ == flags) return rate_cache_;
+        constexpr int kNodes = 512, kRefine = 64, kHalf = 3;
+        constexpr double sg = kDoorRateScaleSigma, y0 = -12.0, y1 = 6.0 * kDoorRateScaleSigma, dy = (y1 - y0) / kNodes;
+        RateSums r;
+        // ★A CAMERA BLIND TO THIS DOOR (owner 12-13, #7): with probability π_b a camera's detector does not report this particular door from
+        // ANY view (a leaf state, finish or frame it was not trained on), and its frames there are N's: ratio 1. Each camera's place term
+        // is ln[π_b + (1 − π_b)·e^{Σ_views ℓ}], under D and K alike (a property of the detector, not of the source). π_b = kViewBlindProb:
+        // the same 72 real-door views, none blind. ⚑ GENERIC, OWNER TO RULE: those views came from 5 real doors, and a place-level count (5 doors,
+        // none blind) would give 1/7; at 1/7 a phantom with door_22's +2.6 nats of other channels could no longer be removed by silence
+        // (floor −0.41 + 2.6 − 1.95 > −1.08). 1/74 says "a camera blind to a whole door is no likelier than one blind view". Without it a ricoh-seen door that the ZED never
+        // reported was out-explained by K at u → 0 (Sk − Sc = +11, test_door_open_leaf 2); with it the ZED's silence costs at most
+        // −ln π_b per camera per place.
+        const auto ell = [&](double y)
+        {
+            const double v = std::exp(y);
+            std::array<double, 2> per{0.0, 0.0};
+            std::array<bool, 2> has{false, false};
+            for (const auto& vw : views_)
+                for (std::size_t c = 0; c < vw.bern.size(); ++c)
+                {
+                    const auto& a = vw.bern[c];
+                    if (a.n <= 0 or not (c == 0 or ricoh_counts_misses)) continue;
+                    const double sh = beta_hit_fraction ? a.n / (a.n + 1.0) : 1.0;
+                    per[c] += sh * view_bern_llr(a.n, a.sum_q / a.n, a.sum_f / a.n, a.sum_hit_w, v);
+                    has[c] = true;
+                    r.any = true;
+                }
+            double acc = 0.0;
+            for (std::size_t c = 0; c < per.size(); ++c)
+                if (has[c])
+                {
+                    const double l = per[c];
+                    acc += l >= 0.0 ? l + std::log1p(kViewBlindProb * std::expm1(-l)) : std::log1p((1.0 - kViewBlindProb) * std::expm1(l));
+                }
+            return acc;
+        };
+        const auto lw_d = [&](double y) { return -0.5 * (y / sg) * (y / sg); };
+        const auto lw_k = [&](double y) { return y + 0.5 * sg * sg + std::log(0.5 * std::erfc((y + sg * sg) / (sg * std::numbers::sqrt2))); };
+        // nodes (y, width, ℓ): the coarse midpoint grid, and around the likelihood's peak cell a 64× finer one (many views make the
+        // posterior on y narrower than a coarse cell, and the midpoint rule then misses its mass by nats)
+        struct Node { double y, w, l; };
+        std::vector<Node> nodes;
+        nodes.reserve(kNodes + 2 * kHalf * kRefine);
+        int peak = 0;
+        for (int i = 0; i < kNodes; ++i)
+        {
+            const double y = y0 + dy * (i + 0.5);
+            nodes.push_back({y, dy, ell(y)});
+            if (nodes.back().l > nodes[peak].l) peak = i;
+        }
+        if (not r.any) { rate_cache_ = r; rate_cache_version_ = version_; rate_cache_flags_ = flags; rate_cache_valid_ = true; return r; }
+        const int lo = std::max(0, peak - kHalf), hi = std::min(kNodes - 1, peak + kHalf);
+        for (int i = lo; i <= hi; ++i) nodes[i].w = 0.0;   // replaced by the fine cells
+        const double fy0 = y0 + dy * lo, fdy = dy / kRefine;
+        for (int k = 0; k < (hi - lo + 1) * kRefine; ++k) { const double y = fy0 + fdy * (k + 0.5); nodes.push_back({y, fdy, ell(y)}); }
+        const auto lse = [&](auto&& wf, bool with_l)
+        {
+            double mx = -std::numeric_limits<double>::infinity();
+            for (const auto& n : nodes) if (n.w > 0.0) mx = std::max(mx, wf(n.y) + (with_l ? n.l : 0.0));
+            double acc = 0.0;
+            for (const auto& n : nodes) if (n.w > 0.0) acc += n.w * std::exp(wf(n.y) + (with_l ? n.l : 0.0) - mx);
+            return mx + std::log(acc);
+        };
+        r.door = lse(lw_d, true) - lse(lw_d, false);
+        r.lookalike = lse(lw_k, true) - lse(lw_k, false);
+        rate_cache_ = r; rate_cache_version_ = version_; rate_cache_flags_ = flags; rate_cache_valid_ = true;
+        return r;
+    }
+    [[nodiscard]] double door_rate_sum() const { return rate_sums().door; }
     /// Sk: the same views under a LOOK-ALIKE (place_belief.h's saturation). Geometry, support and the hits-only ricoh as under a door; no hole
     /// tests; the channels that count misses with ONE unknown rate fraction u ~ U(0, 1] for the whole place (view_bern_llr), integrated by the
     /// midpoint rule on 256 nodes (log-sum-exp). At u = 1 it is the door's own sum, so Sk never exceeds what a door-rate look-alike would give.
@@ -387,36 +505,18 @@ public:
         if (not view_rate_model) return perceptual_sum() + depth_lookalike_shift();
         double shared = 0.0;
         for (const auto& v : views_) shared += double(v.llr_percept) - v.llr_det - v.llr_holes;
-        constexpr int kNodes = 256;
-        std::array<double, kNodes> t{};
-        double mx = -std::numeric_limits<double>::infinity();
-        bool any = false;
-        for (int i = 0; i < kNodes; ++i)
-        {
-            const double u = (i + 0.5) / kNodes;
-            double s = 0.0;
-            for (const auto& v : views_)
-                for (std::size_t c = 0; c < v.bern.size(); ++c)
-                {
-                    const auto& a = v.bern[c];
-                    if (a.n <= 0) continue;
-                    const double sh = beta_hit_fraction ? a.n / (a.n + 1.0) : 1.0;
-                    if (c == 0 or ricoh_counts_misses)
-                    {
-                        s += sh * view_bern_llr(a.n, a.sum_q / a.n, a.sum_f / a.n, a.sum_hit_w, u);
-                        any = true;
-                    }
-                    else if (i == 0)
-                        shared += sh * ((a.sum_q > 0 and a.sum_hit_w > 0) ? (a.sum_hit_w / a.n) * a.hit_c : 0.0);   // hits-only ricoh: as under D
-                }
-            t[i] = s;
-            mx = std::max(mx, s);
-        }
+        for (const auto& v : views_)
+            for (std::size_t c = 1; c < v.bern.size(); ++c)
+            {
+                const auto& a = v.bern[c];
+                if (a.n <= 0 or ricoh_counts_misses) continue;
+                const double sh = beta_hit_fraction ? a.n / (a.n + 1.0) : 1.0;
+                shared += sh * ((a.sum_q > 0 and a.sum_hit_w > 0) ? (a.sum_hit_w / a.n) * a.hit_c : 0.0);   // hits-only ricoh: as under D
+            }
         for (const auto& v : views_) if (v.fd.n > 0) shared += v.fd.sum_k / v.fd.n;   // the leaf depth under K (llr_holes took its D term out)
-        if (not any) return shared;
-        double acc = 0.0;
-        for (const double v : t) acc += std::exp(v - mx);
-        return shared + mx + std::log(acc / kNodes);
+        // the rate channels: the look-alike's v = u·s integral (rate_sums)
+        const RateSums rs = rate_sums();
+        return rs.any ? shared + rs.lookalike : shared;
     }
     /// The physical part of the ledger: actuation (opened on command / failed attempts). Only a physical test separates a door from a look-alike.
     [[nodiscard]] float physical_sum() const { float s = 0.f; for (const auto& v : views_) s += v.llr - v.llr_percept; return s; }
@@ -557,5 +657,9 @@ private:
 
     std::vector<View> views_;
     std::uint64_t version_ = 0;
+    mutable RateSums rate_cache_{};
+    mutable std::uint64_t rate_cache_version_ = 0;
+    mutable bool rate_cache_valid_ = false;
+    mutable int rate_cache_flags_ = 0;
 };
 }  // namespace rc::door::core
