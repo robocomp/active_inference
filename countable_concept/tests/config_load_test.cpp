@@ -158,6 +158,26 @@ int main()
     for (const char* cls : {"bed", "nightstand", "toilet"})   // the other classes stay asymmetric
         if (const auto c = load(cls, "etc/config.toml"); c) CHECK(not c->shape_symmetric);
     if (const auto c = load("chair", "etc/countable.toml"); c) CHECK(not c->shape_symmetric);
+    // NI1 (task-3 review, R4): Model.NonInterpenetration is REQUIRED — every class states it. A config without it (the nightstand's
+    // own, the key taken out) is refused naming the key, never read as a silent default.
+    {
+        std::filesystem::current_path(std::filesystem::path(REPO_DIR) / "nightstand_concept");
+        std::ifstream in("etc/config.toml");
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto at = text.find("\nNonInterpenetration = ");
+        CHECK(at != std::string::npos);
+        if (at != std::string::npos) text.erase(at + 1, text.find('\n', at + 1) - at);   // the whole line, its comment included
+        const auto tmp = std::filesystem::temp_directory_path() / "ni1_missing_key_config.toml";
+        { std::ofstream out(tmp); out.imbue(std::locale::classic()); out << text; }
+        ConfigLoader cl;
+        cl.load(tmp.string());
+        std::string why;
+        try { (void) rc::load_countable_config(cl); }
+        catch (const rc::CountableConfigError& e) { why = e.what(); }
+        std::printf("missing NonInterpenetration: %s\n", why.empty() ? "NOT refused" : why.c_str());
+        CHECK(why.find("NonInterpenetration") != std::string::npos);
+        std::filesystem::remove(tmp);
+    }
     // WD3 (owner 2026-12-04, "Remove it"): a config that still sets the retired wall-parallel key is REFUSED, naming the key — not
     // read as if the term still acted. The nightstand's own config with the key put back into [Model].
     {

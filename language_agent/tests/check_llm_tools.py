@@ -7,11 +7,13 @@ SYNTHETIC STATE — and the same tool schema, then asks a few questions and grad
 prompt_eval_count = the real token size of system+tools+STATE.
 
     python3 tests/check_llm_tools.py [model] [repeats]
+    python3 tests/check_llm_tools.py --mirror-check   # offline: the mirrored tool + num_ctx/model match the agent (no ollama)
 """
 import json
 import os
 import re
 import statistics
+import tomllib
 import sys
 import time
 import urllib.request
@@ -19,10 +21,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # the cap language_agent sends (etc/config.toml [LLM] num_predict): a call longer than it is cut and lost, live and here
-NUM_PREDICT = int(re.search(r"^num_predict\s*=\s*(-?\d+)", (ROOT / "etc/config.toml")
-                            .read_text(), re.M).group(1))
-MODEL = sys.argv[1] if len(sys.argv) > 1 else "qwen3-vl:8b-instruct"   # the model in etc/config.toml
-REPEATS = int(sys.argv[2]) if len(sys.argv) > 2 else 3
+_LLM = tomllib.loads((ROOT / "etc/config.toml").read_text())["LLM"]
+NUM_PREDICT = int(_LLM["num_predict"])
+# the context the agent asks for (etc/config.toml [LLM] num_ctx): a different one makes ollama reload the model (~28 s cold)
+NUM_CTX = int(_LLM["num_ctx"])
+DEFAULT_MODEL = _LLM["model"]   # the agent's chat model
+_ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+MODEL = _ARGS[0] if len(_ARGS) > 0 else DEFAULT_MODEL
+REPEATS = int(_ARGS[1]) if len(_ARGS) > 1 else 3
 URL = os.environ.get("OLLAMA", "http://localhost:11434") + "/api/chat"   # OLLAMA=http://192.168.1.34:11434 = the Orin
 
 
@@ -125,34 +131,53 @@ def tools():
            "side": {"type": "string", "description": "ONLY when the person names a side: the side to approach from, as they said it "
                                                      "(right, the far side, behind it, por la izquierda) or a side name "
                                                      "from the STATE; empty = the object's default"}}, ["object"]),
-        t("human_claim", "Only when the person STATES a fact about themselves: their NAME (\"my name is Pablo\", \"call "
-          "me Pablo\", \"me llamo Pablo\": call it, do not just greet them), or that an object IS or is NOT theirs (\"that's "
-          "my chair\", \"chair_1 is mine\", \"that is not my chair\"). It stores nothing itself: it shows them a question "
-          "and keeps the fact only if they answer yes. NEVER for a request that USES what is theirs: \"go to my chair\" is "
-          "approach_object with object \"my chair\", \"where is my chair?\" is where_is. Not for naming an object (\"call "
-          "it the reading chair\"). ALSO when they say where the robot should or should not go: \"never go into the "
-          "bathroom\", \"rather not use door_2\", \"stay in room_1 if you can\" (kind prefers), or HOW it should move: \"go "
-          "slower\", \"don't go faster than 0.3\", \"keep a metre from the table\", \"slow down near that chair\" (kind "
-          "prefers with pref max_speed, max_turn_rate, clearance, slow_near). Give a number only if the person said one; "
-          "the card shows every number to them.",
-          {"kind": {"type": "string", "enum": ["name", "owns", "disowns", "prefers"],
+        t("human_claim", "Only when the person STATES a fact about themselves: their NAME (\"my name is Pablo\", \"call me "
+          "Pablo\", \"me llamo Pablo\": call it, do not just greet them), or that an object IS or is NOT theirs (\"that's my "
+          "chair\", \"chair_1 is mine\", \"that is not my chair\"). It stores nothing itself: it shows them a question and "
+          "keeps the fact only if they answer yes. NEVER for a request that USES what is theirs: \"go to my chair\" is "
+          "approach_object with object \"my chair\", \"where is my chair?\" is where_is. ALSO when they NAME an object or a "
+          "room: \"call it the reading chair\", \"this chair is grandma's chair\" (kind names), \"this room is the kitchen\", "
+          "\"call room_2 the bedroom\" (kind names_room); to drop a name, the same kind with an empty name. A name they gave "
+          "works afterwards wherever an object or room name does. ALSO when they say where the robot should or should not "
+          "go: \"never go into the bathroom\", \"rather not use door_2\", \"stay in room_1 if you can\" (kind prefers), or HOW "
+          "it should move: \"go slower\", \"don't go faster than 0.3\", \"keep a metre from the table\", \"slow down near "
+          "that chair\" (kind prefers with pref max_speed, max_turn_rate, clearance, slow_near). Give a number only if the "
+          "person said one; the card shows every number to them. ALSO "
+          "when they tell you what they saw in the world: \"door_2 is shut\", \"the chair in the kitchen is gone\" (kind "
+          "observes; not an instruction: \"I shut door_2\" is not a place preference).",
+          {"kind": {"type": "string", "enum": ["name", "owns", "disowns", "forget", "names", "names_room", "prefers", "observes"],
                     "description": "name: they tell their name; owns: an object is theirs; disowns: an object is not theirs; "
-                                   "prefers: where to go or not (set pref, level, scope; the room or door in object)"},
+                                   "forget: they ask the robot to forget something it learned (give the belief key from "
+                                   "what_i_learned in name: moves_things, or gets_moved:<uid>); names: they give an object a "
+                                   "name; names_room: they give a room a name; prefers: where to go or not (set pref, level, "
+                                   "scope; the room or door in object); to forget a preference use forget with its key from "
+                                   "what_i_learned (pref:...); observes: what they tell you about the world: a door's state, an "
+                                   "object gone or moved (set predicate; the door or object in object)"},
+           "predicate": {"type": "string", "enum": ["door_open", "door_shut", "gone", "moved"],
+                         "description": "for observes: door_open, door_shut (a door's state), gone (the object is no longer "
+                                        "there), moved (it is somewhere else)"},
+           "object": {"type": "string", "description": "for owns/disowns/names: the object as they said it: a name from the "
+                      "STATE (chair_1), \"that\" / \"this\" (what the camera shows), \"that chair\", or \"my chair\". For "
+                      "names_room: the room (room_2, or empty / \"this room\" for the room the robot is in). For prefers: the "
+                      "room (room_3, a name they gave, \"this room\") or the door (door_2). For observes: the door (door_2) or "
+                      "the object as they said it; always the name exactly as they said it, even one not in the STATE (the robot decides "
+                      "what it refers to; never swap in a door or object you can see)"},
            "pref": {"type": "string", "enum": ["avoid_room", "prefer_room", "avoid_door", "max_speed", "max_turn_rate", "clearance", "slow_near"],
                     "description": "for prefers: avoid_room (do not go into it), prefer_room (stay in it), avoid_door (do not use it); "
-                                   "max_speed (no faster than value), max_turn_rate (turn no faster than value), clearance (keep "
-                                   "value metres from the object), slow_near (no faster than value within radius of the object)"},
+                                   "max_speed (go no faster than value), max_turn_rate (turn no faster than value), clearance (keep "
+                                   "value metres from the object in object), slow_near (no faster than value within radius of the "
+                                   "object in object)"},
            "value": {"type": "number", "description": "for max_speed / slow_near: m/s; max_turn_rate: rad/s; clearance: metres. "
                      "ONLY the number the person said; leave it out for \"go slower\""},
-           "radius": {"type": "number", "description": "slow_near: metres of the slow-down; only if the person said one"},
+           "radius": {"type": "number", "description": "slow_near: metres around the object over which the slow-down fades; only if "
+                      "the person said one (else 1.0, shown on the card)"},
            "level": {"type": "string", "enum": ["rather", "dont", "never"],
                      "description": "for prefers, how strongly they said it: rather (\"rather not\", \"if you can\"), dont "
                                     "(\"please don't\", \"don't\"), never (\"never\", \"under no circumstances\")"},
            "scope": {"type": "string", "enum": ["now", "always"],
                      "description": "for prefers: now (\"for now\", \"today\") or always (the default)"},
-           "object": {"type": "string", "description": "for owns/disowns: the object as they said it: a name from the "
-                      "STATE (chair_1), \"that\" / \"this\" (what the camera shows), \"that chair\", or \"my chair\""},
-           "name": {"type": "string", "description": "for kind name: their name, as they said it"}}, ["kind"]),
+           "name": {"type": "string", "description": "for kind name: their name; for names / names_room: the name they give, "
+                    "without \"the\" (reading chair, kitchen); empty drops the name"}}, ["kind"]),
         t("go_around_object", "Drive a full loop around an object of the CURRENT room, stopping on each side facing "
           "it, and end back where the loop began; sides the robot cannot reach (against a wall) are skipped. Give its "
           "name or class, and optionally the direction the person says. Starts at once. "
@@ -366,7 +391,7 @@ def state(last_move="none", extra=""):
 
 def ask(messages):
     body = {"model": MODEL, "messages": messages, "tools": tools(), "stream": False, "think": False,
-            "keep_alive": "30m", "options": {"temperature": 0.2, "num_ctx": 262144, "num_predict": NUM_PREDICT}}
+            "keep_alive": "30m", "options": {"temperature": 0.2, "num_ctx": NUM_CTX, "num_predict": NUM_PREDICT}}
     req = urllib.request.Request(URL, json.dumps(body).encode(), {"Content-Type": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=180) as r:
@@ -856,7 +881,56 @@ CASES = [
      and "chair" in str(a.get("object", "")).lower() and not a.get("value")),
     ("go to the kitchen is not a preference", [], "none", "go to the kitchen",
      lambda n, a, c: not (n == "human_claim" and str(a.get("kind", "")) == "prefers")),
+    # reported evidence (2026-12-08): what they say about the world is an observes claim; I shut it is not a preference
+    ("door_2 is shut", [], "none", "door_2 is shut",
+     lambda n, a, c: n == "human_claim" and str(a.get("kind", "")) == "observes" and str(a.get("predicate", "")) == "door_shut"
+     and "door_2" in str(a.get("object", "")).lower()),
+    ("the chair in the kitchen is gone", [], "none", "the chair in the kitchen is gone",
+     lambda n, a, c: n == "human_claim" and str(a.get("kind", "")) == "observes" and str(a.get("predicate", "")) == "gone"
+     and "chair" in str(a.get("object", "")).lower()),
+    ("I shut door_2 is not a preference", [], "none", "I shut door_2",
+     lambda n, a, c: not (n == "human_claim" and str(a.get("kind", "")) == "prefers")),
 ]
+
+
+def cpp_tool_text(name):
+    """Every string literal of chat_session.cpp's tool_def(name, ...) block, joined (adjacent literals concatenate in C++)."""
+    src = (ROOT / "src/chat_session.cpp").read_text()
+    i = src.index(f'tool_def("{name}",')
+    block = src[i:src.index("tools.append(", i)]
+    lits = re.findall(r'"((?:[^"\\]|\\.)*)"', block)
+    text = "".join(lits).encode().decode("unicode_escape").encode("latin-1").decode("utf-8")
+    props = set(re.findall(r'\{"(\w+)", QJsonObject\{\{"type"', block))
+    return text, props
+
+
+def mirror_check(names=("human_claim",)):
+    """The tools this file mirrors by hand must say what the agent sends, and the request must use the agent's num_ctx and
+    model (etc/config.toml [LLM]): otherwise the LLM cases test a different prompt than the agent sends."""
+    bad = []
+    cfg = tomllib.loads((ROOT / "etc/config.toml").read_text())["LLM"]
+    if NUM_CTX != int(cfg["num_ctx"]):
+        bad.append(f"num_ctx {NUM_CTX} != config {cfg['num_ctx']}")
+    if DEFAULT_MODEL != cfg["model"]:
+        bad.append(f"default model {DEFAULT_MODEL} != config {cfg['model']}")
+    mine = {t["function"]["name"]: t["function"] for t in tools()}
+    for name in names:
+        text, props = cpp_tool_text(name)
+        f = mine[name]
+        if f["description"] not in text:
+            bad.append(f"{name}: description differs")
+        got = f["parameters"]["properties"]
+        if set(got) != props:
+            bad.append(f"{name}: properties {sorted(got)} != agent {sorted(props)}")
+        for k, v in got.items():
+            if "description" in v and v["description"] not in text:
+                bad.append(f"{name}.{k}: description differs")
+            if "enum" in v and "".join(v["enum"]) not in text:
+                bad.append(f"{name}.{k}: enum differs")
+    for b in bad:
+        print("FAIL mirror:", b)
+    print("check_llm_tools mirror: " + ("PASS" if not bad else f"{len(bad)} FAIL"))
+    return 0 if not bad else 1
 
 
 def main():
@@ -890,4 +964,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(mirror_check() if "--mirror-check" in sys.argv[1:] else main())

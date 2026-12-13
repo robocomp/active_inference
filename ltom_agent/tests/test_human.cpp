@@ -2,6 +2,7 @@
 #include "../src/human.h"
 #include "../src/repertory.h"
 
+#include <cmath>
 #include <cstdio>
 #include <print>
 
@@ -285,10 +286,39 @@ static void test_second_slower_replaces_first()
     const auto a = b.active_preferences();
     CHECK(a.size() == 1 and a[0].kind == rc::pref::Kind::max_speed and a[0].value == 0.15f);
 }
+static void test_observes_recorded()
+{
+    auto r = repertory();
+    HumanBook b;
+    CHECK(parse_claim_kind("observes") == std::optional<ClaimKind>(ClaimKind::observes));
+    CHECK(std::string(claim_kind_name(ClaimKind::observes)) == "observes");
+    const auto a = b.apply(Claim{ClaimKind::observes, "door_shut|door_2", 0, "door_2 is shut", 1}, r, 5000);
+    CHECK(a.text == "recorded");
+    CHECK(b.human().reports.size() == 1);
+    if (not b.human().reports.empty())
+    {
+        const ReportRecord& x = b.human().reports[0];
+        CHECK(x.report.predicate == rc::reported::Predicate::door_shut and x.report.target == "door_2");
+        CHECK(not x.outcome.has_value() and x.said.t_ms == 5000 and x.said.words == "door_2 is shut" and x.stamp == 1);
+    }
+    CHECK(rejected(b.apply(Claim{ClaimKind::observes, "colour|mem:3", 0, "x", 2}, r, 6000)));
+    CHECK(b.human().reports.size() == 1);
+}
+static void test_family_reliability_from_records()
+{
+    Human h;
+    for (int i = 0; i < 10; ++i)
+        h.reports.push_back(ReportRecord{rc::reported::Report{rc::reported::Predicate::door_shut, "door_2"}, Said{}, 1.0f, 1});
+    h.reports.push_back(ReportRecord{rc::reported::Report{rc::reported::Predicate::gone, "mem:1"}, Said{}, std::nullopt, 2});
+    CHECK(rc::reported::report_llr(family_reliability(h.reports, rc::reported::Family::door)) > 2.3);
+    CHECK(std::abs(rc::reported::report_llr(family_reliability(h.reports, rc::reported::Family::object)) - 1.386) < 1e-3);
+}
 
 int main()
 {
     test_second_slower_replaces_first();
+    test_observes_recorded();
+    test_family_reliability_from_records();
     test_name_is_kept_with_history();
     test_empty_name_rejected();
     test_owns_needs_a_memory_entry();

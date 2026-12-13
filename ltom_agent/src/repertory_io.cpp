@@ -101,6 +101,7 @@ QJsonObject to_json(const Entry& e)
             j["to"] = kf_json(m.to);
             j["confirmed"] = m.confirmed;
             j["prob"] = static_cast<double>(m.prob);
+            if (m.seen_prob.has_value()) j["seen_prob"] = static_cast<double>(*m.seen_prob);
             if (m.question_stamp != 0) j["question_stamp"] = QString::number(m.question_stamp);
             if (m.asked) j["asked"] = true;
             mv.append(j);
@@ -220,6 +221,17 @@ QJsonObject to_json(const Human& h)
         prefs.append(j);
     }
     if (not prefs.isEmpty()) o["preferences"] = prefs;
+    QJsonArray reports;
+    for (const ReportRecord& r : h.reports)
+    {
+        QJsonObject j = said_json(r.said);
+        j["value"] = QString::fromStdString(rc::reported::encode_claim(r.report));
+        j["stamp"] = QString::number(r.stamp);
+        if (r.outcome) j["outcome"] = static_cast<double>(*r.outcome);
+        if (r.superseded_by != 0) j["superseded_by"] = QString::number(r.superseded_by);
+        reports.append(j);
+    }
+    if (not reports.isEmpty()) o["reports"] = reports;
     return o;
 }
 
@@ -283,6 +295,17 @@ bool from_json(const QJsonObject& o, Human& h)
         if (j.contains("retracted")) r.retracted = said_from(j["retracted"].toObject());
         h.preferences.push_back(std::move(r));
     }
+    for (const QJsonValue& v : o["reports"].toArray())   // absent (older file) = nothing reported yet
+    {
+        const QJsonObject j = v.toObject();
+        auto rep = rc::reported::decode_claim(j["value"].toString().toStdString());
+        if (not rep.has_value()) continue;   // a predicate this build does not know (a newer file): skip it, keep loading
+        ReportRecord r{*rep, said_from(j), std::nullopt, 0};
+        if (not parse_uid(j["stamp"].toString(), r.stamp)) return false;
+        if (j.contains("outcome")) r.outcome = static_cast<float>(j["outcome"].toDouble());
+        if (j.contains("superseded_by") and not parse_uid(j["superseded_by"].toString(), r.superseded_by)) return false;
+        h.reports.push_back(std::move(r));
+    }
     return true;
 }
 
@@ -337,6 +360,7 @@ bool from_json(const QJsonObject& o, Entry& e)
         m.to = kf_from(j["to"].toObject());
         m.confirmed = j["confirmed"].toBool();
         m.prob = static_cast<float>(j["prob"].toDouble());
+        if (j.contains("seen_prob")) m.seen_prob = static_cast<float>(j["seen_prob"].toDouble());   // older file: never stated
         if (j.contains("question_stamp") and not parse_uid(j["question_stamp"].toString(), m.question_stamp)) return false;
         m.asked = j["asked"].toBool();
         e.moves.push_back(m);

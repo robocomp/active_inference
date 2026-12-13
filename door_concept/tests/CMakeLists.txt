@@ -77,7 +77,7 @@ foreach(t test_door_core_fit test_door_core_existence test_door_open_leaf test_d
           test_door_phi_stability test_door_phi_sides test_door_slide test_door_leaf_evidence test_door_leaf_freespace
           test_place_table test_carried_door test_door_identity_table test_door_restore_idonly
           test_door_recessed_shut test_door_passage_proof test_door_geo_view_bound test_view_ledger test_door_dr3 test_door_approach_pose
-          test_door_phi_field_reach test_door_volatility test_door_slide_prior test_door_swing_memory)
+          test_door_phi_field_reach test_door_report test_door_volatility test_door_slide_prior test_door_swing_memory)
     add_executable(${t} ${t}.cpp)
     target_compile_options(${t} PRIVATE -O1 -w)
     target_link_libraries(${t} PRIVATE door_core_lib)
@@ -115,10 +115,10 @@ set(DOOR_HAND_BUILT_TESTS
     test_door_decision test_door_epistemic_belief test_door_frame_evidence test_door_hull_midpoint test_door_hypothesis_look
     test_door_leaf_birth test_door_leaf_memory test_door_lookalike test_door_look test_door_look_site test_door_look_vs_approach
     test_door_mask_association test_door_mask_causes test_door_phi_partition test_door_proto_wall_extent test_door_provider_faces
-    test_door_reach_view test_door_remembered_height test_door_restored_refuted test_door_ricoh_look test_door_ricoh_windows
+    test_door_reach_view test_door_report_fold test_door_remembered_height test_door_restored_refuted test_door_ricoh_look test_door_ricoh_windows
     test_door_room_swap test_door_rt_publish test_door_rt_reseat test_door_stale_hinge_mask test_door_standpoint
     test_door_swing_stability test_door_wall_line test_door_width_error_diag test_input_recorder test_open_attempt_llr
-    test_place_prior test_room_door_count test_wall_base_rate test_scene_obstacles)
+    test_place_prior test_room_door_count test_wall_base_rate test_scene_obstacles test_foreign_claims_data_solid)
 foreach(t ${DOOR_HAND_BUILT_TESTS})
     add_executable(${t} ${t}.cpp)
     target_compile_options(${t} PRIVATE -O1 -w)

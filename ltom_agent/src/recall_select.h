@@ -8,6 +8,7 @@ struct Recall
 {
     std::uint64_t uid = 0; std::string cls; Keyframe kf; std::optional<float> exist_prob;   // exist_prob: the entry's
     std::string color_name; float color_prob = 0.f;                                          // the remembered colour
+    double report_logit = 0;   // what the person's open reports add to exist_prob's log-odds (nats; Entry::report_logit)
     std::uint64_t same_as_uid = 0; float same_as_prob = 0.f;   // a linked memory: the live uid it continues as (1 = confirmed)
 };
 

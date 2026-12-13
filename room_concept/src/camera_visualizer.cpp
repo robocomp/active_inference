@@ -591,6 +591,9 @@ std::vector<CameraVisualizer::ObjectBox> CameraVisualizer::get_dsr_object_boxes(
                                                  static_cast<float>(c.y()),
                                                  static_cast<float>(c.z()));
             }
+            box.room_T_object = room_T_object->cast<float>();
+            box.width = width; box.depth = depth; box.height = height; box.z_lo = z_lo;
+            box.concept_class = subtype;
             boxes.push_back(std::move(box));
         }
     };
@@ -600,6 +603,33 @@ std::vector<CameraVisualizer::ObjectBox> CameraVisualizer::get_dsr_object_boxes(
     for (const auto& node_type : overlay_object_types_)
         build_for(node_type);
     return boxes;
+}
+
+const rc::overlay::ClassParts* CameraVisualizer::class_parts_for(const std::string& concept_class)
+{
+    if (concept_class.empty()) return nullptr;
+    if (const auto it = class_parts_.find(concept_class); it != class_parts_.end())
+        return it->second ? &*it->second : nullptr;
+    // The path the countable engine reads (countable_manifest_path: relative to the agent's CWD), then the source tree's.
+    std::optional<rc::overlay::ClassParts> parts;
+    std::string used;
+    for (const std::string dir : {std::string("../common/concept_manifest"), std::string(RC_MANIFEST_DIR)})
+    {
+        const std::string path = dir + "/" + concept_class + ".concept.toml";
+        std::error_code ec;
+        if (not std::filesystem::exists(path, ec)) continue;
+        parts = rc::overlay::load_class_parts(path);
+        used = path;
+        break;
+    }
+    if (parts)
+        std::println("[camera-viz] class '{}': {} part row(s){} from {}", concept_class, parts->parts.size(),
+                     parts->panel ? " + back panel" : "", used);
+    else
+        std::println("[camera-viz] class '{}': no readable manifest{} — drawn as its box", concept_class,
+                     used.empty() ? "" : std::format(" ({} is malformed)", used));
+    const auto& slot = class_parts_[concept_class] = std::move(parts);
+    return slot ? &*slot : nullptr;
 }
 
 std::vector<CameraVisualizer::WallQuad> CameraVisualizer::get_dsr_wall_quads(std::uint64_t rt_timestamp) const
@@ -911,6 +941,95 @@ void CameraVisualizer::draw_projections(QImage& image, std::uint64_t rt_timestam
         }
     };
 
+    // 1b) THE MODEL DEPTH BUFFER (pinhole only). Walls and every object's class PART model (model_silhouette.h, the parts the
+    // countable engine fits) are rasterised into one z-buffer, so below each is painted only where it is the NEAREST model
+    // surface along the ray, and the floor/ceiling lines and grid are cut where a model surface stands in front of them.
+    // No ordering rule decides what hides what: depth does. Reduced resolution (long side <= 640 px) keeps it inside the frame
+    // budget; the overlay image is upscaled onto the frame. A panorama keeps the previous wireframe path — its projection is
+    // not a pinhole, so the buffer's affine 1/depth interpolation and straight triangle edges do not hold there.
+    const auto walls   = get_dsr_wall_quads(rt_timestamp);
+    const auto objects = get_dsr_object_boxes(rt_timestamp);
+    std::optional<rc::overlay::DepthRaster> zbuf;
+    const rc::overlay::Projector project_px = [this](const Eigen::Vector3f& p) -> std::optional<Eigen::Vector2f>
+    {
+        const Eigen::Vector2d uv = camera_api_->project(p.cast<double>());
+        if (not std::isfinite(uv.x()) or not std::isfinite(uv.y())) return std::nullopt;
+        return uv.cast<float>();
+    };
+    const auto room_to_cam = [&](const Eigen::Vector3f& p) -> Eigen::Vector3f
+    { return transform_room_point(basis, Mat::Vector3d(p.x(), p.y(), p.z())).cast<float>(); };
+    const int n_walls = static_cast<int>(walls.size());
+    if (not panoramic and camera_data_.width > 0 and camera_data_.height > 0)
+    {
+        QElapsedTimer raster_timer;
+        raster_timer.start();
+        const int ds = std::max(1, (std::max(camera_data_.width, camera_data_.height) + 639) / 640);
+        zbuf.emplace(camera_data_.width, camera_data_.height, ds);
+        std::vector<rc::overlay::Tri> tris;
+        for (int i = 0; i < n_walls; ++i)
+        {
+            const auto& c = walls[static_cast<std::size_t>(i)].corners;
+            const Eigen::Vector3f a = room_to_cam(c[0]), b = room_to_cam(c[1]), cc = room_to_cam(c[2]), d = room_to_cam(c[3]);
+            tris = {rc::overlay::Tri{a, b, cc}, rc::overlay::Tri{a, cc, d}};
+            zbuf->add_triangles(tris, i, project_px);
+        }
+        for (std::size_t k = 0; k < objects.size(); ++k)
+        {
+            const auto& o = objects[k];
+            // camera←object = camera←room · room←object; the part solids are built straight into the camera frame.
+            Eigen::Affine3f cam_T_room = Eigen::Affine3f::Identity();
+            cam_T_room.linear().col(0) = basis.axis_x.cast<float>();
+            cam_T_room.linear().col(1) = basis.axis_y.cast<float>();
+            cam_T_room.linear().col(2) = basis.axis_z.cast<float>();
+            cam_T_room.translation()   = basis.origin.cast<float>();
+            tris = rc::overlay::object_solid_tris(cam_T_room * o.room_T_object, o.width, o.depth, o.height, o.z_lo,
+                                                  class_parts_for(o.concept_class));
+            zbuf->add_triangles(tris, n_walls + static_cast<int>(k), project_px);
+        }
+        // Compose: walls translucent purple, objects their category colour; the occluding contour of each in a stronger tone.
+        const int n_ids = n_walls + static_cast<int>(objects.size());
+        const auto argb = [](const QColor& c, int a) -> std::uint32_t
+        { return (std::uint32_t(a) << 24) | (std::uint32_t(c.red()) << 16) | (std::uint32_t(c.green()) << 8) | std::uint32_t(c.blue()); };
+        std::vector<std::uint32_t> fill(static_cast<std::size_t>(n_ids)), edge(static_cast<std::size_t>(n_ids));
+        for (int i = 0; i < n_walls; ++i)
+        {
+            fill[static_cast<std::size_t>(i)] = argb(QColor(120, 90, 200), 60);
+            edge[static_cast<std::size_t>(i)] = argb(QColor(150, 120, 230), 170);
+        }
+        for (std::size_t k = 0; k < objects.size(); ++k)
+        {
+            const QColor c = color_for_category(objects[k].category);
+            fill[static_cast<std::size_t>(n_walls) + k] = argb(c, 95);
+            edge[static_cast<std::size_t>(n_walls) + k] = argb(c, 235);
+        }
+        zbuf->compose_argb(fill, edge, model_overlay_argb_);
+        const double ms = static_cast<double>(raster_timer.nsecsElapsed()) * 1e-6;
+        model_raster_ms_sum_ += ms;
+        model_raster_ms_max_ = std::max(model_raster_ms_max_, ms);
+        ++model_raster_frames_;
+        if (not model_raster_log_timer_.isValid()) model_raster_log_timer_.start();
+        else if (model_raster_log_timer_.elapsed() >= 10000)
+        {
+            std::println("[camera-viz] {} model z-buffer: {:.2f} ms/frame mean, {:.2f} max over {} frames ({}x{} buffer, {} walls, {} objects)",
+                         camera_node_name_, model_raster_ms_sum_ / std::max(1, model_raster_frames_), model_raster_ms_max_,
+                         model_raster_frames_, zbuf->width(), zbuf->height(), n_walls, objects.size());
+            model_raster_ms_sum_ = model_raster_ms_max_ = 0.0;
+            model_raster_frames_ = 0;
+            model_raster_log_timer_.restart();
+        }
+    }
+    // A model line (floor/ceiling edge, grid): with a depth buffer, drawn only where no model surface stands in front of it.
+    auto draw_edge_model = [&](const Mat::Vector3d& a, const Mat::Vector3d& b, const QPen& pen, int subdiv)
+    {
+        if (not zbuf)
+        {
+            draw_edge_cam(a, b, pen, subdiv);
+            return;
+        }
+        for (const auto& [p, q] : zbuf->visible_pieces(a.cast<float>(), b.cast<float>(), project_px))
+            draw_edge_cam(p.cast<double>(), q.cast<double>(), pen, subdiv);
+    };
+
     // 2) Draw a very light grid on floor and ceiling (different colors).
     float min_x = std::numeric_limits<float>::infinity();
     float max_x = -std::numeric_limits<float>::infinity();
@@ -951,8 +1070,8 @@ void CameraVisualizer::draw_projections(QImage& image, std::uint64_t rt_timestam
             Eigen::Vector2f a;
             Eigen::Vector2f b;
             if (project_room_segment(Mat::Vector3d(x, y0, z), Mat::Vector3d(x, y1, z), a, b))
-                draw_edge_cam(transform_room_point(basis, Mat::Vector3d(x, y0, z)),
-                              transform_room_point(basis, Mat::Vector3d(x, y1, z)), pen, 24);
+                draw_edge_model(transform_room_point(basis, Mat::Vector3d(x, y0, z)),
+                                transform_room_point(basis, Mat::Vector3d(x, y1, z)), pen, 24);
         }
 
         // Lines parallel to room X axis.
@@ -961,8 +1080,8 @@ void CameraVisualizer::draw_projections(QImage& image, std::uint64_t rt_timestam
             Eigen::Vector2f a;
             Eigen::Vector2f b;
             if (project_room_segment(Mat::Vector3d(x0, y, z), Mat::Vector3d(x1, y, z), a, b))
-                draw_edge_cam(transform_room_point(basis, Mat::Vector3d(x0, y, z)),
-                              transform_room_point(basis, Mat::Vector3d(x1, y, z)), pen, 24);
+                draw_edge_model(transform_room_point(basis, Mat::Vector3d(x0, y, z)),
+                                transform_room_point(basis, Mat::Vector3d(x1, y, z)), pen, 24);
         }
     };
 
@@ -983,9 +1102,9 @@ void CameraVisualizer::draw_projections(QImage& image, std::uint64_t rt_timestam
 
         // Subdivision counts follow retina's: 40 along a wall run, which is where the curvature is.
         if (floor_ok)
-            draw_edge_cam(floor_in_cam[i], floor_in_cam[j], QPen(Qt::blue, 3), 40);
+            draw_edge_model(floor_in_cam[i], floor_in_cam[j], QPen(Qt::blue, 3), 40);
         if (top_ok)
-            draw_edge_cam(top_in_cam[i], top_in_cam[j], QPen(Qt::red, 3), 40);
+            draw_edge_model(top_in_cam[i], top_in_cam[j], QPen(Qt::red, 3), 40);
 
         // Optional endpoints for visual debugging.
         painter.setPen(QPen(Qt::blue, 2));
@@ -1220,14 +1339,43 @@ void CameraVisualizer::draw_projections(QImage& image, std::uint64_t rt_timestam
         }
     }
 
-    // 3.5) Translucent mesh + name label on each DSR wall. Each wall is a vertical quad; clip it
+    // 3.5) Walls and objects. PINHOLE: the composed depth-buffer overlay (1b) — each wall and each object's part silhouette
+    // painted only where it is the nearest model surface. PANORAMA (below, unchanged): each wall as a translucent quad and
+    // each object as a wireframe box, unoccluded. Each wall is a vertical quad; clip it
     // against the camera near plane (Sutherland-Hodgman, keep camera-y >= near) so walls partly
     // behind the camera still fill correctly, then project + fill translucent and label by name.
+    if (zbuf)
+    {
+        // The composed model overlay (walls + object part silhouettes, each where it is the nearest model surface), upscaled
+        // from the buffer onto the frame's pixel grid. The QImage wraps model_overlay_argb_ on this (GUI) thread only.
+        const QImage overlay(reinterpret_cast<const uchar*>(model_overlay_argb_.data()), zbuf->width(), zbuf->height(),
+                             static_cast<qsizetype>(zbuf->width()) * 4, QImage::Format_ARGB32);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.drawImage(QRectF(0.0, 0.0, static_cast<double>(zbuf->width() * zbuf->downscale()),
+                                 static_cast<double>(zbuf->height() * zbuf->downscale())), overlay);
+        // Labels at the centroid of what is VISIBLE of each: a hidden wall or object is not named.
+        const auto st = zbuf->stats(n_walls + static_cast<int>(objects.size()));
+        for (int i = 0; i < n_walls; ++i)
+            if (const auto& e = st[static_cast<std::size_t>(i)]; e.n > 0)
+            {
+                painter.setPen(QPen(QColor(235, 220, 255)));
+                painter.drawText(QPointF(e.sx / double(e.n), e.sy / double(e.n)),
+                                 QString::fromStdString(walls[static_cast<std::size_t>(i)].node_name));
+            }
+        for (std::size_t k = 0; k < objects.size(); ++k)
+            if (const auto& e = st[static_cast<std::size_t>(n_walls) + k]; e.n > 0)
+            {
+                painter.setPen(QPen(color_for_category(objects[k].category)));
+                painter.drawText(QPointF(e.sx / double(e.n) + 3.0, e.min_y - 3.0), QString::fromStdString(objects[k].node_name));
+            }
+        painter.setBrush(Qt::NoBrush);
+    }
+    else
     {
         constexpr double near_y = 1e-4;
         const QColor wall_fill(120, 90, 200, 60);    // translucent purple mesh
         const QColor wall_edge(150, 120, 230, 170);
-        for (const auto& wall : get_dsr_wall_quads(rt_timestamp))
+        for (const auto& wall : walls)
         {
             std::vector<Mat::Vector3d> cam;
             cam.reserve(wall.corners.size());
@@ -1321,7 +1469,7 @@ void CameraVisualizer::draw_projections(QImage& image, std::uint64_t rt_timestam
         painter.setBrush(Qt::NoBrush);
     }
 
-    // 4) Project every modelled DSR object (object/table/cylinder) as an oriented 3D box.
+    // 4) PANORAMA ONLY: project every modelled DSR object (object/table/cylinder) as an oriented 3D box.
     // 12 edges per box: bottom face (0-1-2-3), top face (4-5-6-7), 4 verticals (i ↔ i+4).
     // Each edge is room→camera transformed, near-plane clipped and projected like the room edges.
     painter.setBrush(Qt::NoBrush);
@@ -1330,7 +1478,8 @@ void CameraVisualizer::draw_projections(QImage& image, std::uint64_t rt_timestam
         {4, 5}, {5, 6}, {6, 7}, {7, 4},   // top
         {0, 4}, {1, 5}, {2, 6}, {3, 7}    // verticals
     };
-    for (const auto& box : get_dsr_object_boxes(rt_timestamp))
+    // Pinhole: the objects are already in the composed overlay above, as occluded part silhouettes.
+    for (const auto& box : zbuf ? std::vector<ObjectBox>{} : objects)
     {
         const QPen box_pen(color_for_category(box.category), 2.5);
         for (const auto& e : box_edges)

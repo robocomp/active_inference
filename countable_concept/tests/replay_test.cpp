@@ -196,6 +196,9 @@ namespace rc::replay::testing
 {
 struct WallRefV0 { bool ok = true; Eigen::Vector2f p = Eigen::Vector2f(1.5f, -2.0f); float extra = 7.0f; };
 template <class V> void fields(V& v, WallRefV0& x) { v("ok", x.ok); v("p", x.p); v("extra", x.extra); }
+// a ForeignBox as recorded before NI1: no "solid"
+struct ForeignBoxV0 { Eigen::Vector2f c = Eigen::Vector2f(0.5f, 0.5f); float H = 0.7f, w = 0.5f, h = 0.4f, yaw = 0.1f; };
+template <class V> void fields(V& v, ForeignBoxV0& x) { v("c", x.c); v("H", x.H); v("w", x.w); v("h", x.h); v("yaw", x.yaw); }
 }
 
 int main(int argc, char** argv)
@@ -209,6 +212,7 @@ int main(int argc, char** argv)
     CHECK(replay::field_count<rc::ai::LidarRays>()      == int(boost::pfr::tuple_size_v<rc::ai::LidarRays>));
     CHECK(replay::field_count<rc::ai::beam::BeamRays>() == int(boost::pfr::tuple_size_v<rc::ai::beam::BeamRays>));
     CHECK(replay::field_count<rc::ai::beam::ForeignBox>() == int(boost::pfr::tuple_size_v<rc::ai::beam::ForeignBox>));
+    CHECK(replay::field_count<rc::ai::beam::NeighbourSolid>() == int(boost::pfr::tuple_size_v<rc::ai::beam::NeighbourSolid>));
     CHECK(replay::field_count<rc::ai::beam::BeamConfig>() == int(boost::pfr::tuple_size_v<rc::ai::beam::BeamConfig>));
     CHECK(replay::field_count<rc::ai::beam::StudentT>() == int(boost::pfr::tuple_size_v<rc::ai::beam::StudentT>));
     CHECK(replay::field_count<rc::ai::beam::GaussLegendre01>() == int(boost::pfr::tuple_size_v<rc::ai::beam::GaussLegendre01>));
@@ -268,6 +272,24 @@ int main(int argc, char** argv)
                                                   "sigma_off_m", "sigma_dir_rad", "along_m"}));   // WD1
         CHECK(d.unknown == (std::set<std::string>{"extra"}));
         CHECK(d.bad.empty());
+    }
+
+    // 3b. NI1: an old dump (a ForeignBox without "solid") loads with an empty, unknown solid
+    {
+        const std::string bytes = replay::encode(replay::testing::ForeignBoxV0{});
+        rc::ai::beam::ForeignBox fb;
+        replay::Diag d;
+        CHECK(replay::decode(bytes, fb, d));
+        CHECK(fb.H == 0.7f and fb.solid.parts.empty() and not fb.solid.known);
+        CHECK(d.missing.contains("solid"));
+        rc::ai::beam::ForeignBox src;   // and a solid round-trips
+        src.solid.parts = {{"top", 0.f, 0.f, 1.f, 1.f, 0.4f, 1.f}};
+        src.solid.solid_is_parts = true; src.solid.panel_h_m = 1.0f; src.solid.known = true;
+        rc::ai::beam::ForeignBox back;
+        replay::Diag d2;
+        CHECK(replay::decode(replay::encode(src), back, d2));
+        CHECK(back.solid.known and back.solid.parts.size() == 1 and back.solid.parts[0].z0_f == 0.4f and back.solid.panel_h_m == 1.0f);
+        CHECK(d2.missing.empty() and d2.bad.empty());
     }
 
     // 4. size of one bed update (35k camera points, a staged Helios sweep)

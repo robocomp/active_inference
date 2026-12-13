@@ -210,6 +210,7 @@ void SpecificWorker::initialize()
     human_graph_->sync_questions(repertory_->questions());
     recall_pub_ = std::make_unique<ltom::RecallPublisher>(G);
     pref_pub_ = std::make_unique<ltom::PrefPublisher>(G);
+    report_pub_ = std::make_unique<ltom::ReportPublisher>(G);
     sweep_stale_recalls();   // may run before leaked nodes finish syncing; the first Operating entry sweeps again
     inner_eigen_ = G->get_inner_eigen_api();   // once, on the main thread, after the graph is up
 
@@ -275,6 +276,15 @@ void SpecificWorker::compute()
         human_graph_->sync_questions(repertory_->questions());   // changed object: what LTOM asks the person
     }
 
+    // Reported evidence (2026-12-11): score the open reports from the robot's own later evidence (a door's own measurement, LTOM's
+    // own events on a remembered object), fold the still-open ones about remembered objects into their existence, and publish them.
+    {
+        const int scored = ltom::score_door_reports(*G, book_) + ltom::score_object_reports(book_, *repertory_);
+        if (scored > 0 and book_.dirty()) save_now("report outcome");
+        ltom::apply_object_reports(book_, *repertory_);
+        if (report_pub_) report_pub_->sync(book_);
+    }
+
     // Place preferences (2026-12-08): the person's active ones, on the WORKING graph for the controller and the chat.
     // A "for now" preference lives as long as the chat does: no chat_intention node = the chat is gone.
     if (pref_pub_)
@@ -325,6 +335,7 @@ void SpecificWorker::sweep_stale_recalls()
 {
     rc::owned::remove_instance_nodes(*G, ltom::kRecallSpec);
     rc::owned::remove_instance_nodes(*G, ltom::kStatementSpec);   // RO1: a stale "offers resolved" would vouch for a dead ltom
+    rc::owned::remove_instance_nodes(*G, ltom::kReportSpec);   // LTOM republishes the open ones from its file
     rc::owned::remove_instance_nodes(*G, ltom::kPrefSpec);   // LTOM republishes the active ones from its file
 }
 

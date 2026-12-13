@@ -1,5 +1,6 @@
 #include "recall_publisher.h"
 
+#include <cmath>
 #include <map>
 #include <print>
 #include <string>
@@ -12,6 +13,15 @@ namespace
 constexpr std::string_view kPrefix = "ltom_recall_";
 // Not read by any consumer of a recall node (they use x, y, yaw): z is the floor, roll/pitch the shared floor prior.
 constexpr float kVarZ = 1e-4f;
+
+// The owner's P(exists) with the person's open reports folded in on the log-odds scale (reported evidence, spec 2026-12-08).
+// p of exactly 0 or 1 stays there (infinite log-odds absorb any finite report).
+float folded_exist(float p, double report_logit)
+{
+    if (report_logit == 0.0) return p;
+    const double l = std::log(static_cast<double>(p) / (1.0 - static_cast<double>(p))) + report_logit;
+    return static_cast<float>(1.0 / (1.0 + std::exp(-l)));
+}
 
 std::string name_of(std::uint64_t uid) { return std::string(kPrefix) + std::to_string(uid); }
 }   // namespace
@@ -80,6 +90,17 @@ void RecallPublisher::sync_link(const DSR::Node& node, const Recall& r)
     G_->update_node(n);
 }
 
+// The reports can appear, change or be scored while the recall stays offered: written only on change.
+void RecallPublisher::sync_exist(const DSR::Node& node, const Recall& r)
+{
+    if (not r.exist_prob.has_value()) return;
+    auto n = node;
+    const float want = folded_exist(*r.exist_prob, r.report_logit);
+    if (G_->get_attrib_by_name<obj_exist_prob_att>(n) == std::optional<float>{want}) return;
+    G_->add_or_modify_attrib_local<obj_exist_prob_att>(n, want);
+    G_->update_node(n);
+}
+
 bool RecallPublisher::insert(std::uint64_t room_id, const Recall& r)
 {
     const std::string name = name_of(r.uid);
@@ -92,7 +113,7 @@ bool RecallPublisher::insert(std::uint64_t room_id, const Recall& r)
     G_->add_or_modify_attrib_local<level_att>(n, G_->get_attrib_by_name<level_att>(*room).value_or(1) + 1);
     // The owner's P(exists) pooled over the memory's sightings (RO3, Repertory::observe): the resurrecting agent takes it as
     // this candidate's prior (recall_match.h).
-    if (r.exist_prob.has_value()) G_->add_or_modify_attrib_local<obj_exist_prob_att>(n, *r.exist_prob);
+    if (r.exist_prob.has_value()) G_->add_or_modify_attrib_local<obj_exist_prob_att>(n, folded_exist(*r.exist_prob, r.report_logit));
     // The remembered colour (changed object, 2026-11-15): the concept agent's identity link weighs it.
     if (not r.color_name.empty())
     {
@@ -157,6 +178,7 @@ void RecallPublisher::sync(std::optional<std::uint64_t> room_id, std::span<const
         if (it == wanted.end() or not G_->get_edge(*room_id, n.id(), "RT")) { to_delete.emplace_back(n.id(), n.name()); continue; }
         kept.insert(n.name());
         sync_link(n, *it->second);
+        sync_exist(n, *it->second);
         if (not pose_current(*it->second))
             write_pose(*room_id, n.id(), n.name(), *it->second);   // move: same node, new RT pose
     }

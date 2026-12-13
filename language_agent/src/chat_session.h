@@ -430,6 +430,7 @@ private:
     std::optional<PostedClaim> posted_claim_;
     std::vector<rc::chat::OpenQuestion> questions_;    ///< LTOM's open questions, refreshed every digest tick
     std::vector<rc::chat::BeliefFacts> beliefs_;       ///< what LTOM learned from the person's answers
+    std::vector<rc::chat::ReportFact> reports_;   ///< what the person told me about the world (ltom_report_*)
     std::vector<rc::pref::PlacePreference> prefs_;     ///< the person's place preferences (ltom_pref_* on the working graph)
     std::optional<rc::chat::RaiseState> raised_;       ///< the question said in the chat, waiting for an answer
     std::set<std::uint64_t> done_questions_;           ///< stamps already raised this run (never raised again)

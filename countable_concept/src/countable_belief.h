@@ -40,6 +40,7 @@
 #include "../../common/ai_belief/persistent_update.h"    // persistent shared-error latents (lidar-measures §7c.2)
 #include "../../common/ai_belief/beam_ray.h"             // the smooth beam model of the persistent rays (lidar-measures §7c.8)
 #include "../../common/ai_belief/persistent_engine.h"    // the shared persistent engine (shared-engine Task 3): this belief is its first model
+#include "countable_interpenetration.h"                  // NI1 v2: rc::interp::Projection (project_published)
 #include "countable_viewpoint.h"                          // ChainLever, chain_B, chain_transport (lidar-measures §7c.7 b)
 
 namespace rc
@@ -437,6 +438,12 @@ struct CountableBeliefParams
     // at the first admissible camera update; the footprint (2) and height (2a) anchors never (Σ₀ = the class P carries them);
     // predict clamps Σθθ to the class P (the engine's clamp_to_prior congruence). Set from Model.LidarMeasuresOnGated (Task 9).
     bool  persistent = false;
+    // NI1 (spec 2026-12-11 object non-interpenetration; Model.NonInterpenetration): this object's PUBLISHED solid does not cut into a
+    // neighbour's (ruling R12: project_published, countable_interpenetration.h). Never in the recursion: the belief stays data-only.
+    // false (the struct default, and an old replay dump) ⇒ the published pose is the mean, BASE.
+    bool  non_interpenetration = false;
+    // The class (Concept.Class): which neighbours are the same class (ni_pair leaves those to the exclusion rule).
+    std::string concept_class;
     // Δ per DOF (cx, cy, H, w, h, yaw): the class's layer spread (manifest [shape].layer_spread_m, spec shared-engine G4). The
     // persistent path's shape latents s_cam / s_L are born at Δ²/12 and carried with ρ = 1. Zeros ⇒ no shape latent.
     std::array<float, 6> layer_spread_m{};
@@ -1167,6 +1174,14 @@ public:
     { auto& v = const_cast<std::vector<double>&>(q_now()); for (std::size_t k = 0; k < v.size() and int(k) < q.size(); ++k) v[k] = q(Eigen::Index(k)); }
     // CW1: switch the persistent containment off (tests only: the BASE side of a before/after comparison on one build; off = BASE)
     void    set_containment_for_test(bool on) { containment_off_for_test_ = not on; }
+    // NI1 v2 (ruling R12): the PUBLISHED pose — the estimate projection of this DATA-ONLY belief (its mean and within-mode covariance)
+    // onto "no penetration" against the neighbours' solids at their published poses, held fixed (countable_interpenetration.h:
+    // rc::interp::project, with the model argument). const: it never touches the belief, so nothing of it enters the recursion, P or
+    // the move statistic. NonInterpenetration off, no neighbour pair, or no pair penetrating ⇒ the mean, bit for bit.
+    // NI1 v3: the yaw is not projected (R14); `memo` (optional) returns the stored answer when the inputs recur bit for bit.
+    rc::interp::Projection project_published(std::span<const rc::ai::beam::ForeignBox> neighbours,
+                                             std::span<const std::uint64_t> support_ids,
+                                             rc::interp::ProjectionMemo* memo = nullptr) const;
 
     // ── Generative-model hooks (called by the engine; also used as the SDF API) ─
     // sdf_box: the whole fitted box (the envelope, every class); sdf_headboard: the panel; sdf_compound: the MODEL's solid

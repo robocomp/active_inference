@@ -67,6 +67,32 @@ rates with the claim.
 **5. Saying it back.** When the robot explains a belief, a reported part is said as reported ("you told me it moved; I
 have not looked yet"), the same rule as the why-curiosity design: words are evidence of a kind, never ground truth.
 
+**6. Class corrections: "that is an armchair, not a bed" (added 2026-12-10, owner's question).** Today the only thing
+that sticks is a given name (`names`): the robot then calls `bed_N` "the armchair", but it is still a bed node, owned by
+bed_concept, with the bed's size prior. A correction is two predicates, `is_not(object, class)` and
+`is_a(object, class)`, and two effects:
+- **Now.** `is_not` is reported evidence against the instance's existence *as that class*: bed_concept folds it into
+  `bed_N`'s existence log-odds by the speaker's rates (§2, §3), so the bed fades and is retired by the normal path.
+  `is_a` never creates an armchair node (birth is tracker-only, CONCEPT_AGENT_LIFECYCLE.md); it raises the class prior at
+  that place, so the right agent's tracker births it at its first sighting instead of after several.
+- **Later, for this object.** LTOM keeps the correction keyed by place (room + pose) and appearance (the thumbnail), and
+  replays it as a class prior on the next visit through the recall path chairs already use: a low prior for the bed agent
+  there, a high one for the armchair's.
+- **Later, for the detector's habit.** Each correction updates a confusion belief p(true class | detector label,
+  context: room, size), so retina's "bed" on an armchair-sized object in a living room is doubted even where nobody
+  corrected it. Best with retina's top-3 class scores on the mask (parked: retina-top3-class-scores) so the correction
+  re-ranks the runner-up instead of guessing from the argmax alone.
+- **First step, buildable before the engine:** an `is_not` claim through the existing confirm path, stored by LTOM
+  (HumanBook, `ltom_repertory.json`), plus one rule in the countable engine's birth/keep path: no `bed` is born or kept
+  where the person said there is none, weighted by the speaker's rate, not a veto. The confusion belief and the
+  engine-wide `is_a` prior wait for the engine (after 12-21). **Not built; owner, 2026-12-10: design only.**
+- **Prerequisite, done 2026-12-10:** the detector must be able to say the right name. retina's YOLOE vocabulary already
+  had armchair, sofa, wardrobe, towel, bathtub, sink and faucet; v5 (`yoloe-26x-seg-household-v5.onnx`) adds the rest of
+  threerooms-piso-living.wbt (tv stand, mirror, bathroom vanity, towel bar, toilet paper holder, painting, blackboard,
+  charging station, computer mouse), and accepted_labels now passes wardrobe, towel, poster, picture frame and those through. Still open:
+  no concept agent owns armchair, sofa or wardrobe, so a corrected armchair has no agent to be born in (chair_concept has
+  the wrong size prior). Decide: a clone per class (the bed/nightstand pattern) or class-conditioned priors in one agent.
+
 ## Goals
 
 - A statement about the world changes the relevant belief by a likelihood, with no overwrite and no threshold.
@@ -98,6 +124,8 @@ have not looked yet"), the same rule as the why-curiosity design: words are evid
   belief corrects; a false report decays after the look and lowers the person's rate for `moved`.
 - "The door is shut" before the robot sees it: route choice changes (`imagine`), and the next sighting confirms or
   corrects it.
+- "That is an armchair, not a bed" on a misdetected `bed_N`: the bed is retired, the armchair is born at its next
+  sighting, and after a restart the same spot starts with the armchair prior and no bed is born there.
 - "chair_34 is gone" when it is there: the existence belief dips, the robot's carve and mask evidence restores it, and the
   report is scored as wrong.
 
