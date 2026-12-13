@@ -672,6 +672,7 @@ void DoorCore::with_frame(const DoorCycleInput& in, bool zed_ran, bool use_rgb, 
     if (cfg.exist_one_model) fr.geo_mu1_sd = detectors_.geometry.mu1_sd;
     fr.rotation_w = rotation_reliability(ego_.ang_radps, cfg.ai2_ang_lever_m, cfg.ai2_motion_ref_mps);
     fr.dets = dets;
+    fr.objects = claims_;   // the modelled objects (this cycle's foreign claims) for Existence.ObjectConfusion
     if (use_depth)
     {
         fr.depth = &images_.depth();

@@ -443,6 +443,7 @@ struct DoorConfig
     bool  names_from_ltsm          = true;    // Identity.NamesFromLtsm — door names' counter + change hazard come from ltsm (no door is named before they arrive); false = a fleet without ltsm (counter from the live names only)
     float exist_mask_seg_sigma_px  = 4.0f;    // Existence.MaskSegSigmaPx — a mask edge's segmentation sd (px); PROVISIONAL, to be measured live (mask_extent_lr)
     float exist_mask_fragment_prob = 0.5f;    // Existence.MaskFragmentProb — P(a door's mask covers only part of it); PROVISIONAL (U(0,1) mean), to be measured live
+    bool  exist_object_confusion   = false;   // Existence.ObjectConfusion — a door mask on a MODELLED object is explained by p(door label | its class) (object_confusion.h, 2026-12-13); false = today's behaviour exactly
     bool  exist_view_rate_model    = false;   // Existence.ViewRateModel — one detection rate per view + a look-alike likelihood (view_ledger.h view_bern_llr, 2026-12-12)
     bool  exist_one_model          = false;   // Existence.OneModel — the one-model rebuild of the door decisions (spec 2026-11-14); false = today's behaviour exactly
     float exist_typical_w_m = 0.85f, exist_typical_w_std = 0.12f;   // Existence.TypicalWidthM/Std — the typical-door SIZE PRIOR of the existence prior only (one-model); Door.Prior* stay the fit's

@@ -169,12 +169,24 @@ public:
     }
     /// One frame of a camera channel (Zed or Ricoh): q = detect_prob, m = that camera's model (f_eff and the hit constant are
     /// derived here), hit_w = association weight of a hit (0 for a miss frame).
-    void add_bernoulli(std::size_t v, Channel c, float q, const DetectorModel& m, float hit_w)
+    /// `confusion` (object_confusion.h): c, the rate at which modelled objects on the sightlines report a door at the place (q is then
+    /// already the door's VISIBLE share). Both hypotheses gain that cause: the frame enters as P(report | D) = q ⊕ c, P(report | N) = f ⊕ c,
+    /// so the hit constant is ln[(q ⊕ c) / (f ⊕ c)] and the miss ln[(1 − q)/(1 − f)] (c cancels in miss_llr of the two). c = 0: the old
+    /// arithmetic exactly (that branch is untouched). The aggregates and the string format are unchanged.
+    void add_bernoulli(std::size_t v, Channel c, float q, const DetectorModel& m, float hit_w, float confusion = 0.f)
     {
         if (v >= views_.size()) return;
         if (c == Channel::Ricoh and not (hit_w > 0.f) and not ricoh_counts_misses) return;   // ★RICOH IS HITS ONLY (Pablo 2026-11-08): a frame without a detection is no trial
         ++version_;
         auto& a = views_[v].bern[c == Channel::Ricoh ? 1 : 0];
+        if (confusion > 0.f and std::isfinite(confusion))
+        {
+            const float cf = std::min(confusion, 1.f), f = false_alarm_eff(m, q);   // min: a probability's domain (c is a mean of priors' means)
+            const float qt = q + cf - q * cf, ft = f + cf - f * cf;
+            a.n += 1; a.sum_q += qt; a.sum_hit_w += hit_w; a.sum_f += ft;
+            a.hit_c = std::log(qt / ft);   // qt, ft >= c > 0
+            return;
+        }
         a.n += 1; a.sum_q += q; a.sum_hit_w += hit_w; a.sum_f += false_alarm_eff(m, q);
         if (q > 0.f) a.hit_c = hit_llr(q, m, 1.f);
     }

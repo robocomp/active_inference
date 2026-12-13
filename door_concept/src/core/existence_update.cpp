@@ -86,6 +86,15 @@ CamResult observe_camera(PlaceBelief& b, const rc::DoorFitState& th, const Exist
     const CameraView view{spec, room_T_cam, windows, windows_known};
     r.g = door_view(view, fr.scene, th);
     r.q = detect_prob(m, r.g, kappa);
+    // ★the modelled objects on this camera's sightlines (object_confusion.h): the door reports only through its visible share (occlusion
+    //  holds), and the objects report a door at the place at their classes' rate c, a cause both hypotheses share. None: o = c = 0, no change.
+    float confusion = 0.0f;
+    if (fr.cfg.exist_object_confusion and not fr.objects.empty())
+    {
+        const ObjectCover oc = object_cover(room_T_cam.block<3, 1>(0, 3), th.aperture, fr.objects);
+        if (oc.hidden > 0.0f) r.q *= 1.0f - oc.hidden;
+        confusion = oc.confusion;
+    }
     if (not (r.q > 0.0f) and not (r.hit > 0.0f))
         return r;   // nothing reportable and nothing reported: no trial, no view (unseen is not evidence)
     if (ch == Channel::Ricoh and not (r.hit > 0.0f) and not fr.cfg.exist_one_model)   // (one-model: the ricoh's miss is a trial like the ZED's, scored by its fitted model) ★RICOH IS HITS ONLY: a frame with no detection touches no view. Logged only, against the view it would have joined, for the offline detector fit
@@ -94,7 +103,7 @@ CamResult observe_camera(PlaceBelief& b, const rc::DoorFitState& th, const Exist
         return r;
     }
     r.v = b.ledger.observe(xy_of(room_T_cam), door_xy, th.aperture.across_u(), R, po.spread_m, visit);
-    b.ledger.add_bernoulli(r.v, ch, r.q, m, r.hit);
+    b.ledger.add_bernoulli(r.v, ch, r.q, m, r.hit, confusion);
     return r;
 }
 }  // namespace

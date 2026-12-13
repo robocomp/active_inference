@@ -241,11 +241,11 @@ struct Rig
     DoorCore core;
     std::vector<rc::door::DoorDecision> removes, births;
     // These cases jump between standpoints from one cycle to the next: a teleport is not a turn, so turning is priced only where a case asks.
-    static DoorCoreConfig config(bool turns, bool one_model = false, bool one_currency = false) { DoorCoreConfig c; if (not turns) c.door.ai2_ang_lever_m = 0.0f; c.door.exist_one_model = one_model; c.door.exist_one_currency = one_currency; return c; }
+    static DoorCoreConfig config(bool turns, bool one_model = false, bool one_currency = false, bool confusion = false) { DoorCoreConfig c; if (not turns) c.door.ai2_ang_lever_m = 0.0f; c.door.exist_one_model = one_model; c.door.exist_one_currency = one_currency; c.door.exist_object_confusion = confusion; return c; }
     std::vector<std::string> csv, cost_rows;
     std::uint64_t cycle = 0;
     int frame = 0;
-    explicit Rig(bool turns = false, bool one_model = false, bool one_currency = false) : cfg(config(turns, one_model, one_currency)), core(cfg)
+    explicit Rig(bool turns = false, bool one_model = false, bool one_currency = false, bool confusion = false) : cfg(config(turns, one_model, one_currency, confusion)), core(cfg)
     {
         w.cfg = cfg.door;
         w.core = &core;
@@ -841,6 +841,37 @@ int main()
         CHECK(claimed.births.empty());
         CHECK(moving.births.empty());
         CHECK(not moving.core.candidates().empty() and moving.core.candidates().front().belief.ledger.views().empty());
+    }
+
+    // ── the modelled-object confusion term reaches the core (object_confusion.h, 2026-12-13, door_22): a fridge node standing against the
+    //    wall over the place, its footprint only PARTLY under the detection's (as refrigerator_26 under door_22's masks: CLAIMED 43-53 %).
+    //    The birth exclusion alone leaves half of every hit; with Existence.ObjectConfusion the fridge's own report explains it. ──
+    {
+        const auto fridge_at = [](DoorCycleInput& in)
+        {
+            ObjectInfo fridge;
+            fridge.id = 78; fridge.name = "refrigerator_26"; fridge.type = "object";
+            fridge.width_m = 0.85f; fridge.depth_m = 0.6f; fridge.height_m = 1.9f;
+            Mat4d T = Mat4d::Identity(); T(0, 3) = 1.0; T(1, 3) = 5.0 - 0.3; fridge.room_T_node = T;
+            in.objects.push_back(fridge);
+        };
+        const auto tour = [&](bool on)
+        {
+            Rig r(false, false, false, on);
+            for (int k = 0; k < 6; ++k)
+            {
+                auto in = input(++r.cycle, ++r.frame, stand(3.0f, 10.0f * static_cast<float>(k) - 25.0f), kDoor, {{1.0f, kWallY, 0.9f}});
+                fridge_at(in);
+                r.step(std::move(in));
+            }
+            const float L = r.door() ? r.door()->belief.L() : (r.core.candidates().empty() ? NAN : r.core.candidates().front().belief.L());
+            return std::pair{r.births.size(), L};
+        };
+        const auto [b_off, L_off] = tour(false);
+        const auto [b_on, L_on] = tour(true);
+        std::print("object confusion at the core: fridge node over the place -> off {} birth(s) L {:+.3f}; on {} birth(s) L {:+.3f}\n", b_off, L_off, b_on, L_on);
+        CHECK(b_on == 0);
+        CHECK(not (L_on >= L_off));
     }
 
     // ── a pending candidate is never removed (fix round 1, review I-3): no REMOVED row, no false-alarm trial, no C_delete ─────

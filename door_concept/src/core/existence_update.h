@@ -26,6 +26,7 @@
 #include "door_existence.h"
 #include "door_visibility.h"
 #include "place_belief.h"
+#include "object_confusion.h"
 #include "../../../common/contour_edge/contour_edge_check.h"
 #include <opencv2/core.hpp>
 
@@ -82,6 +83,9 @@ struct ExistenceFrame
     float geo_mu1_sd = 2.0f;                     // μ1 = μ0 + geo_mu1_sd · s (★STARTING VALUE, fixed in-session; refit offline)
     float rotation_w = 1.0f;                     // what a frame taken at this camera turn rate can say (rotation_reliability): joins kappa, for hits and misses alike
     std::span<const FrameDetection> dets;        // this frame's door detections (association weights)
+    // the modelled non-door objects (the cycle's foreign claims, DoorCore::claims_): with Existence.ObjectConfusion, each camera's view of
+    // a place is hidden by them in the share o and confused by them at the rate c (object_confusion.h). Empty = no term (today's arithmetic).
+    std::span<const rc::exclusion::Claim> objects;
     // ── the leaf-depth channel (frame_depth_model.h): the ZED depth frame in metres (CV_32F, NaN = no return) and its scale against the
     //    RGB pixels the probe projects into. nullptr or empty ⇒ no leaf-depth term this cycle. Its own depth half: a fresh depth frame
     //    (the RGB generation counts frames, the depth plane is staged with it).

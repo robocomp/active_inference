@@ -194,6 +194,10 @@ void read_door_config_fields(DoorConfig& out, GetF&& getf, GetI&& geti, GetS&& g
     out.exist_mask_fragment_prob = getf("Existence.MaskFragmentProb", 0.5f,
             "Existence.MaskFragmentProb - (2026-12-12) P(a door's mask covers only a fragment of its visible extent) in the mask-extent likelihood ratio. "
             "PROVISIONAL: the mean of an uninformative U(0,1); to be measured live (door_dets_log mask rows on confirmed doors).");
+    out.exist_object_confusion   = getb("Existence.ObjectConfusion", false,
+            "Existence.ObjectConfusion - (2026-12-13, door_22) a modelled non-door object (a foreign claim: fridge, cabinet, chair, ...) on a camera's sightlines to a place "
+            "hides that share of the place (q -> q (1 - o)) and reports a door there at its class's generic rate c (object_confusion.h): P(mask | door) = q' + c - q'c, "
+            "P(mask | none) = f' + c - f'c. false = today's behaviour; no object on the sightlines = today's behaviour exactly.");
     out.exist_view_rate_model    = getb("Existence.ViewRateModel", false,
             "Existence.ViewRateModel - (2026-12-12, door_22) the frames of a view share one detection rate (Beta, measured on real doors) and a look-alike is "
             "reported at one unknown fraction of a door's rate over the whole place (view_ledger.h view_bern_llr / lookalike_sum). false = one trial at the view's mean frame, a look-alike scored as a door.");
