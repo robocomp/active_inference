@@ -70,9 +70,19 @@ template <class V> void fields(V& v, rc::manifest::ShapePart& x)
     v("name", x.name); v("x_f", x.x_f); v("y_f", x.y_f); v("w_f", x.w_f); v("h_f", x.h_f); v("z0_f", x.z0_f); v("z1_f", x.z1_f);
     v("z0_ref", x.z0_ref); v("z1_ref", x.z1_ref); v("z0_off", x.z0_off); v("z1_off", x.z1_off);
     v("region", x.region);   // TB1 (an older dump lacks it: a solid part, as it was)
+    v("outline_variant", x.outline_variant);   // NI1 F1 (an older dump lacks it: a box outline, as it was)
+    v("transmission", x.transmission);         // dining free space (an older dump lacks it: opaque, as it was)
+}
+// Dining free space: the mask complement's SCALARS only. Its two functions (the camera projection and the mask's signed distance) and the
+// occluders are NOT dumped — the delivered mask raster and the camera intrinsics are not in the dump — so a replayed complement is
+// not ok() and the term is inert on replay (a STATED limit: replays reproduce the per-pixel ownership, view_cam, but not this term).
+template <class V> void fields(V& v, rc::complement::MaskComplement& x)
+{
+    v("origin", x.origin); v("f_px", x.f_px); v("stride_px", x.stride_px); v("sigma_range_m", x.sigma_range_m);
+    v("sigma_chain_m", x.sigma_chain_m); v("mot_pos_var_m2", x.mot_pos_var_m2); v("eps", x.eps); v("px_per_point", x.px_per_point);
 }
 template <class V> void fields(V& v, rc::manifest::SizeComponent& x)
-{ v("weight", x.weight); v("mean", x.mean); v("std", x.std); }
+{ v("weight", x.weight); v("mean", x.mean); v("std", x.std); v("round_frac", x.round_frac); }   // round_frac: NI1 F1 (missing ⇒ 0)
 template <class V> void fields(V& v, rc::manifest::ShapeProportion& x)
 { v("name", x.name); v("lo", x.lo); v("hi", x.hi); v("source", x.source); }
 
@@ -150,12 +160,14 @@ template <class V> void fields(V& v, rc::ai::beam::BeamRays& x)
 
 template <class V> void fields(V& v, rc::ai::beam::NeighbourSolid& x)
 { v("parts", x.parts); v("solid_is_parts", x.solid_is_parts); v("panel_h_m", x.panel_h_m); v("panel_t_m", x.panel_t_m);
-  v("hangs", x.hangs); v("known", x.known); }   // hangs: NI1 final-review I2 (an older dump reads it as false: a fixed base)
+  v("hangs", x.hangs); v("known", x.known);
+  v("size_mixture", x.size_mixture); }   // size_mixture: NI1 F1 (an older dump lacks it: no outline variant, the box)   // hangs: NI1 final-review I2 (an older dump reads it as false: a fixed base)
 template <class V> void fields(V& v, rc::ai::beam::ForeignBox& x)
 {
     v("c", x.c); v("H", x.H); v("w", x.w); v("h", x.h); v("yaw", x.yaw); v("std", x.std); v("z0", x.z0); v("cls", x.cls);
     v("solid", x.solid);   // NI1 (an older dump lacks it: missing ⇒ unknown, the object-object term inert)
     v("id", x.id);         // NI1 (an older dump lacks it: missing ⇒ 0)
+    v("belief_size", x.belief_size);   // NI1 F1/F2 (an older dump lacks it: zeros ⇒ the published size)
 }
 
 template <class V> void fields(V& v, rc::ai::view::Viewpoint& x) { v("phi", x.phi); v("z", x.z); }
@@ -182,6 +194,8 @@ template <class V> void fields(V& v, CountableFrame& x)
     v("dt_s", x.dt_s);   // ET1; a dump recorded before ET1 lacks it ⇒ −1, one nominal period (the replay tool warns)
     v("look_weight", x.look_weight);   // FX1; a dump recorded before FX1 lacks it ⇒ 1, one nominal look (BASE)
     v("lidar_look_weight", x.lidar_look_weight);   // FX2; absent ⇒ 1 (BASE)
+    v("view_cam", x.view_cam);                     // dining free space: per-pixel neighbour ownership (absent ⇒ the constant ε)
+    v("complement", x.complement);                 // dining free space: scalars only (see its fields(): inert on replay)
 }
 
 template <class V> void fields(V& v, FrontCue& x)

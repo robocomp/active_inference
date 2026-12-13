@@ -876,3 +876,25 @@ target_compile_options(interpenetration_test PRIVATE -O2)
 target_link_libraries(interpenetration_test PRIVATE Eigen3::Eigen)
 add_test(NAME interpenetration_test COMMAND interpenetration_test ${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest)
 set_tests_properties(interpenetration_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# NI1 follow-ups (owner 12-13): round outlines (the table top's outline-variant part), per-part shape error σ_s, the [NI] log's move
+# uncertainty. Header-level (countable_interpenetration.h + the manifest loaders). Run: ./ni_followup_test ../../../common/concept_manifest
+add_executable(ni_followup_test ni_followup_test.cpp)
+target_include_directories(ni_followup_test PRIVATE ../src ../../common ../../common/concept_manifest)
+target_compile_options(ni_followup_test PRIVATE -O2)
+target_link_libraries(ni_followup_test PRIVATE Eigen3::Eigen)
+add_test(NAME ni_followup_test COMMAND ni_followup_test ${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest)
+set_tests_properties(ni_followup_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# Dining free space (owner 12-13; the dining-set misfit, diagnosis 12-12 item 3): a ray-cast dining set (table + chair behind it, the
+# table's mask bled onto the chair at the measured 11 %) through the table's and the chair's own configs. The far face must stay
+# within 3.29 σ; a clean table and a chair alone move by less than their own σ with the mask-complement term. Run: LANG=es_ES.UTF-8 ./dining_freespace_test
+add_executable(dining_freespace_test dining_freespace_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(dining_freespace_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(dining_freespace_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(dining_freespace_test PRIVATE -O2)
+target_link_libraries(dining_freespace_test PRIVATE Eigen3::Eigen)
+add_test(NAME dining_freespace_test COMMAND dining_freespace_test)
+set_tests_properties(dining_freespace_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")

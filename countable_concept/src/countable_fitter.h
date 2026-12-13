@@ -409,6 +409,13 @@ private:
                                                                    const Eigen::Matrix4f& zed_T_room, bool have_cam,
                                                                    float mot_pos_var,
                                                                    rc::BeamLabel* persistent_label = nullptr);
+    // Dining free space (owner 12-13): this slice's mask COMPLEMENT for the camera free-space term (countable_mask_complement.h) — the
+    // same slice pixels, extrinsic at the mask stamp and projection σ as build_membership; walls + the neighbours as occluders.
+    // nullopt when any input is missing (no slice, no delivered size, no camera): no term this update.
+    std::optional<rc::complement::MaskComplement> build_complement(const CountableInstance& inst, int slice_index,
+                                                                   const Eigen::Matrix4f& zed_T_room, const Eigen::Vector3f& cam_origin,
+                                                                   float mot_pos_var,
+                                                                   const std::vector<rc::ai::beam::ForeignBox>& neighbours) const;
     // The persistent path's beam model (spec 7c.8 a, b), built ONCE in the constructor through rc::make_beam_config at the
     // Helios σ_sensor (kHeliosRangeSigmaM) and handed to every belief (CountableBeliefParams::beam) and to the LiDAR channel
     // (its Student-t, for p_f). Default (no quantile levels) with the flag off — then nothing reads it.

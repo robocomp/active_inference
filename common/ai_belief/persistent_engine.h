@@ -124,6 +124,12 @@ struct FrameLatents
     // (0, 1) ⇒ the model's own mixture, bit for bit. (The LiDAR rays read neighbours through their staged p_f, beam_room.h.)
     std::vector<ForeignBox> foreign_boxes;
     double mask_error_rate = 0.0;
+    // Dining free space (owner 12-13): PER-PIXEL ownership. With the camera origin of the update's points, a point's share of not being
+    // this object's is no longer the constant ε but ε_p = ε + (1 − ε)·W, W = P(a neighbour's surface stands in front of, or at, the
+    // observed point on its own ray) = 1 − Π_k (1 − Φ((ρ − t_k)/σ_k)), t_k the ray's entry into neighbour k (first_box_crossing), σ_k²
+    // = R + that face's σ along the ray. Where the neighbour is the front-most surface the pixel is the neighbour's (occlusion holds);
+    // where this object is in front (ρ ≪ t_k) or the ray misses every neighbour, W = 0 and ε_p = ε exactly. Absent ⇒ ε, bit for bit.
+    std::optional<Eigen::Vector3f> camera_origin;
 };
 
 // Solver constants (spec 7c.7 d, 7c.8 rev 3.3.7/3.3.8), not modelling thresholds.
@@ -2325,13 +2331,38 @@ private:
         const Eigen::Vector3d pd = p.template cast<double>();
         double G = 0.0;
         for (const auto& b : nb_) G += rc::ai::beam::foreign_point_density(b, pd, double(R));
-        const double a = std::log1p(-nb_eps_) - E_m;                  // log of the model's term
+        const double eps = pixel_foreign_share(pd, double(R));        // ε, or the per-pixel ε_p (FrameLatents::camera_origin)
+        if (not (eps < 1.0))                                           // a neighbour certainly in front: the pixel is not this object's
+        {
+            if (omega) *omega = 0.0;
+            return G > 0.0 ? -std::log(G) : E_m;                       // (G underflowed: nothing explains it better than the model)
+        }
+        const double a = std::log1p(-eps) - E_m;                      // log of the model's term
         if (not (G > 0.0)) return -a;                                  // every neighbour's density underflowed: ω = 1
-        const double c = std::log(nb_eps_ * G);                        // log of the neighbours' term
+        const double c = std::log(eps * G);                            // log of the neighbours' term
         const double mx = std::max(a, c);
         const double lse = mx + std::log(std::exp(a - mx) + std::exp(c - mx));
         if (omega) *omega = std::exp(a - lse);
         return -lse;
+    }
+    // The pixel's share of NOT being this object's: ε without a camera origin; ε + (1 − ε)·W with one (FrameLatents::camera_origin).
+    double pixel_foreign_share(const Eigen::Vector3d& pd, double R) const
+    {
+        if (not nb_cam_) return nb_eps_;
+        const Eigen::Vector3d o = nb_cam_->template cast<double>();
+        const Eigen::Vector3d du = pd - o;
+        const double rho = du.norm();
+        if (not (rho > 0.0)) return nb_eps_;
+        const Eigen::Vector3d u = du / rho;
+        double keep = 1.0;                                             // P(no neighbour surface at or before ρ)
+        for (const auto& b : nb_)
+        {
+            const auto x = rc::ai::beam::first_box_crossing(b, o, u, std::numeric_limits<double>::infinity());
+            if (not std::isfinite(x.t)) continue;
+            keep *= 1.0 - 0.5 * std::erfc(-(rho - x.t) / std::sqrt(2.0 * (R + x.sigma_r * x.sigma_r)));
+        }
+        if (keep == 1.0) return nb_eps_;                               // bit for bit where no neighbour stands on the ray
+        return nb_eps_ + (1.0 - nb_eps_) * (1.0 - keep);
     }
     float model_share(const M& m, const Eigen::Vector3f& p, const State& s, float R) const
     {
@@ -2349,11 +2380,12 @@ private:
         {
             e.nb_.clear();
             e.nb_eps_ = fl.mask_error_rate;
+            e.nb_cam_ = fl.camera_origin;
             if (not (fl.mask_error_rate > 0.0 and fl.mask_error_rate < 1.0)) return;   // ε ∉ (0, 1): no foreign mass to give
             for (const auto& b : fl.foreign_boxes)
                 if (rc::ai::beam::usable(b)) e.nb_.push_back(b);
         }
-        ~NeighbourScope() { e.nb_.clear(); e.nb_eps_ = 0.0; }
+        ~NeighbourScope() { e.nb_.clear(); e.nb_eps_ = 0.0; e.nb_cam_.reset(); }
         NeighbourScope(const NeighbourScope&) = delete;
         NeighbourScope& operator=(const NeighbourScope&) = delete;
     };
@@ -2443,6 +2475,7 @@ private:
     mutable bool beam_inconsistent_logged_ = false;  // "beam ray-set refused" printed (once per engine)
     mutable std::vector<ForeignBox> nb_;              // G3: this update's usable neighbours (NeighbourScope)
     mutable double nb_eps_ = 0.0;                      // and ε, the prior weight of their foreign mass
+    mutable std::optional<Eigen::Vector3f> nb_cam_;    // dining free space: the points' camera origin (per-pixel ownership)
     std::vector<VecNf> dbg_iterates_;
     std::vector<double> dbg_gn_energy_;
     std::vector<GnTraceStep<N>> dbg_gn_steps_;

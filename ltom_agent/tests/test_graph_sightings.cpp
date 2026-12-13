@@ -212,6 +212,51 @@ static void test_degraded_owner_not_present(Fixture& f)
     CHECK(f.read().owners_present == std::set<std::uint32_t>({20}));
 }
 
+// NI1 follow-up 3 (owner 12-13): a keyframe stores the owner's DATA-ONLY pose. A countable agent publishes its RT + width/depth/height as
+// the non-interpenetration PROJECTION and its data-only belief as `data_solid` {x, y, z, yaw, w, d, h} in its RT parent's frame
+// (common/exclusion/data_solid.h). LTOM reads data_solid when present (carried into the room when the parent is not the room), the RT
+// otherwise; the variances stay the RT's (the published covariance is the data-only one).
+static void set_data_solid(Fixture& f, const std::string& name, std::vector<float> ds)
+{
+    auto n = *f.G->get_node(name);
+    f.G->add_or_modify_attrib_local<data_solid_att>(n, std::move(ds));
+    f.G->update_node(n);
+}
+static void test_data_only_pose_preferred(Fixture& f)
+{
+    set_data_solid(f, "chair_3", {1.3f, 2.4f, 0.f, 0.7f, 0.6f, 0.45f, 0.9f});
+    const auto v = f.read();
+    const auto* s = find(v, "chair_3");
+    CHECK(s != nullptr);
+    if (not s) return;
+    CHECK(std::abs(s->pose.x - 1.3) < 1e-6 and std::abs(s->pose.y - 2.4) < 1e-6 and std::abs(s->pose.yaw - 0.7) < 1e-6);
+    CHECK(s->w == 0.6f and s->d == 0.45f and s->h == 0.9f);
+    CHECK(std::abs(s->pose.vx - 0.01) < 1e-6 and std::abs(s->pose.vyaw - 0.01) < 1e-6);   // the RT's covariance
+}
+static void test_data_only_pose_carried_from_parent(Fixture& f)
+{
+    // a bottle hung from the table (RT parent = table_1 at (3, 1), yaw 0.5): its data solid is in the TABLE's frame
+    set_data_solid(f, "bottle_2", {0.1f, -0.05f, 0.7f, 0.2f, 0.07f, 0.07f, 0.25f});
+    const auto v = f.read();
+    const auto* s = find(v, "bottle_2");
+    CHECK(s != nullptr);
+    if (not s) return;
+    const double c = std::cos(0.5), sn = std::sin(0.5);
+    CHECK(std::abs(s->pose.x - (3.0 + c * 0.1 - sn * -0.05)) < 1e-4 and std::abs(s->pose.y - (1.0 + sn * 0.1 + c * -0.05)) < 1e-4);
+    CHECK(std::abs(s->pose.yaw - 0.7) < 1e-4);
+    CHECK(s->w == 0.07f and s->h == 0.25f);
+}
+static void test_malformed_data_solid_keeps_rt(Fixture& f)
+{
+    set_data_solid(f, "chair_3", {1.3f, 2.4f, 0.f, 0.7f, 0.6f, 0.45f});   // 6 fields, not 7
+    const auto v = f.read();
+    const auto* s = find(v, "chair_3");
+    CHECK(s != nullptr);
+    if (not s) return;
+    CHECK(std::abs(s->pose.x - 1.0) < 1e-5 and std::abs(s->pose.y - 2.0) < 1e-5 and std::abs(s->pose.yaw - 0.5) < 1e-5);
+    CHECK(s->w == 0.5f and s->d == 0.4f and s->h == 1.f);
+}
+
 int main()
 {
     std::setlocale(LC_ALL, "");
@@ -232,5 +277,8 @@ int main()
     run("test_duplicate_uid_emitted_once", test_duplicate_uid_emitted_once);
     run("test_unresolvable_instance_is_present", test_unresolvable_instance_is_present);
     run("test_degraded_owner_not_present", test_degraded_owner_not_present);
+    run("test_data_only_pose_preferred", test_data_only_pose_preferred);
+    run("test_data_only_pose_carried_from_parent", test_data_only_pose_carried_from_parent);
+    run("test_malformed_data_solid_keeps_rt", test_malformed_data_solid_keeps_rt);
     return failures ? 1 : 0;
 }

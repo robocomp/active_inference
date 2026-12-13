@@ -512,6 +512,7 @@ void CountableFitter::refresh_neighbours()
             // R16: the recursion reads the neighbour's DATA-ONLY solid when it publishes one (countable_data_solid.h)
             std::optional<rc::DataSolid> ds;
             if (const auto a = G_->get_attrib_by_name<data_solid_att>(n); a.has_value()) ds = rc::parse_data_solid(a.value());
+            if (ds) b.belief_size = {ds->z + ds->height, ds->w, ds->d};   // NI1 F1/F2: its outline variant at its data-only size
             neighbours_.push_back({n.id(), b, rc::recursion_view(b, ds)});
         }
 }
@@ -614,10 +615,12 @@ void CountableFitter::project_published(CountableInstance& inst)
         ++ni_cost_.projected;
         if (should_log(inst))
             std::print("[{}] [NI] {}: {} pairs penetrate (p̂ {:.4f} m) → published p {:.4f} m, moved ({:+.4f}, {:+.4f}, H {:+.4f}, w {:+.4f}, "
-                       "h {:+.4f}), E {:.3f}, {} LM runs in {} rounds, {} neighbours in reach{}\n", cfg_.concept_class, inst.node_name,
+                       "h {:+.4f}) = {:.4f} m, sqrt(nᵀPn) {:.4f} m along it ⇒ {:.2f} σ, z ({:+.2f}, {:+.2f}, H {:+.2f}, w {:+.2f}, h {:+.2f}), "
+                       "E {:.3f}, {} LM runs in {} rounds, {} neighbours in reach{}\n", cfg_.concept_class, inst.node_name,
                        pr.pen_pairs, pr.p_hat, pr.p_pub, ps.cx - inst.model.state().cx, ps.cy - inst.model.state().cy,
                        ps.countable_height - inst.model.state().countable_height, ps.w - inst.model.state().w,
-                       ps.h - inst.model.state().h, pr.E, pr.starts, pr.rounds, pr.reach_nbs, pr.memo_hit ? " (memo)" : "");
+                       ps.h - inst.model.state().h, pr.move_m, pr.move_sigma_along, pr.move_len_sigma, pr.move_z[0], pr.move_z[1],
+                       pr.move_z[2], pr.move_z[3], pr.move_z[4], pr.E, pr.starts, pr.rounds, pr.reach_nbs, pr.memo_hit ? " (memo)" : "");
     }
     if (const auto now = std::chrono::steady_clock::now(); now - ni_cost_.since >= std::chrono::seconds(10))
     {
@@ -738,6 +741,44 @@ std::function<float(const Eigen::Vector3f&)> CountableFitter::build_membership(c
                                                                      mot_pos_var, sl.confidence, cfg_.mask_pixel_error_rate));
     return rc::make_membership(std::move(project), mm, f, cfg_.existence_sensor_sigma_m, sigma_chain, mot_pos_var,
                                sl.confidence);
+}
+
+std::optional<rc::complement::MaskComplement> CountableFitter::build_complement(const CountableInstance& inst, int slice_index,
+                                                                                const Eigen::Matrix4f& zed_T_room,
+                                                                                const Eigen::Vector3f& cam_origin, float mot_pos_var,
+                                                                                const std::vector<rc::ai::beam::ForeignBox>& neighbours) const
+{
+    if (slice_index < 0 or not mask_ingestor_ or rgb_frame_.empty()) return std::nullopt;
+    const auto& pkt = mask_ingestor_->packet();
+    if (not pkt.valid or slice_index >= static_cast<int>(pkt.slices.size())) return std::nullopt;
+    const auto& sl = pkt.slices[slice_index];
+    const std::size_t b = std::min(sl.pixel_begin, pkt.mask_pixels.size()), e = std::min(sl.pixel_end, pkt.mask_pixels.size());
+    const std::size_t sb = std::min(sl.support_begin, pkt.support_points.size()), se = std::min(sl.support_end, pkt.support_points.size());
+    if (e <= b or se <= sb or not projection_->ensure_camera()) return std::nullopt;
+    const int cols = rgb_frame_.cols, rows = rgb_frame_.rows;   // the DELIVERED image size (mask pixels live there)
+    const float f = projection_->focal_px(cols, rows);
+    if (not (f > 0.0f)) return std::nullopt;
+    auto mm = rc::MaskMembership::build(std::span<const Eigen::Vector2f>(pkt.mask_pixels.data() + b, e - b));
+    if (mm.empty()) return std::nullopt;
+    rc::complement::MaskComplement mc;
+    mc.origin = cam_origin;
+    const CountableProjection* proj = projection_.get();
+    mc.project = [proj, zed_T_room, cols, rows](const Eigen::Vector3f& p) { return proj->project_to_zed(zed_T_room, p, cols, rows); };
+    const float q = mm.stride_px();
+    mc.signed_px = [mm = std::move(mm)](float c, float r) { return mm.signed_distance_px(c, r); };
+    mc.f_px = f;
+    mc.stride_px = q;
+    mc.sigma_range_m = cfg_.existence_sensor_sigma_m;
+    const Eigen::Matrix3d Sp = pose_at_stamp(inst.last_mask_timestamp_ms).sigma;   // as build_membership's persistent path
+    mc.sigma_chain_m = static_cast<float>(std::sqrt(std::max(0.0, 0.5 * (Sp(0, 0) + Sp(1, 1)))));
+    mc.mot_pos_var_m2 = mot_pos_var;
+    mc.eps = cfg_.mask_pixel_error_rate;
+    mc.px_per_point = static_cast<double>(e - b) * static_cast<double>(q) * static_cast<double>(q) / static_cast<double>(se - sb);
+    mc.occluders.floor = false;   // a floor-standing object's own footprint is not hidden by the floor
+    mc.occluders.walls = lidar_channel_.room_walls();
+    mc.occluders.neighbours = neighbours;
+    if (not mc.ok()) return std::nullopt;
+    return mc;
 }
 
 // Measurement only (spec 7c.8 a0, plan Task 15b): one row per Helios return in this instance's select box with the
@@ -2046,6 +2087,14 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
             // Flag on (spec 7c.8 a0): the beam set by ray geometry; without membership nothing is staged (counted) and the
             // camera update below runs as usual.
             if (cfg_.lidar_measures_on_gated) lidar_channel_.feed_beam(inst, frame, frame.points, persistent_label);
+        }
+        // Dining free space (owner 12-13): the points' camera origin (per-pixel neighbour ownership, FrameLatents::camera_origin) and
+        // the slice's mask complement (the camera free-space term). Persistent path only; without a camera, neither (the old terms).
+        if (cfg_.lidar_measures_on_gated and have_cam)
+        {
+            frame.view_cam = cam_origin_room;
+            frame.complement = build_complement(inst, observation.slice_index, zed_T_room, cam_origin_room, mot_membership_var,
+                                                frame.foreign_boxes);
         }
         frame.lidar_look_weight = lidar_look_weight(inst);   // FX2: the sweep's nominal looks (its own ACF)
         inst.dbg_ray_n = ray_count(frame);

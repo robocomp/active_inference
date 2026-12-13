@@ -34,6 +34,7 @@
 #include "countable_support_mixture.h"                    // OF1: the support candidates a resting body's birth marginalises over
 #include "../../common/ai_belief/parts_geometry.h"       // the solid from the manifest's one parts table (K2a)
 #include "../../common/concept_manifest/shape_parts.h"   // rc::manifest::ShapePart
+#include "countable_mask_complement.h"   // dining free space: the camera mask complement term
 #include "../../common/concept_manifest/size_mixture_math.h"   // rc::manifest::SizeComponent (TB1)
 #include "../../common/ai_belief/recursive_laplace.h"   // shared predict/MAP/Woodbury engine
 #include "../../common/ai_belief/lidar_ray_factor.h"     // shared YOLO-independent LiDAR first-hit factor
@@ -587,6 +588,13 @@ struct CountableFrame
     // feed_beam, the rays' p_f. mask_error_rate = ε, their prior weight (Model.MaskPixelErrorRate). Empty ⇒ the old path.
     std::vector<rc::ai::beam::ForeignBox> foreign_boxes;
     double mask_error_rate = 0.0;
+    // Dining free space (owner 12-13): the camera origin of THIS slice's points, for the per-pixel neighbour ownership (the points'
+    // rays against the neighbours' boxes, FrameLatents::camera_origin). Absent ⇒ the constant ε share, as before.
+    std::optional<Eigen::Vector3f> view_cam;
+    // ... and the mask's COMPLEMENT (countable_mask_complement.h): the object's predicted pixels its own mask does not cover, as
+    // evidence against the extent (camera extra term, CountableBelief::accumulate_mask_complement). Absent ⇒ no term (every frame a
+    // test, a replay or the offer builds).
+    std::optional<rc::complement::MaskComplement> complement;
 };
 
 class CountableBelief;
@@ -1334,6 +1342,11 @@ private:
     void accumulate_height(const CountableBeliefState& s, Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd) const;
     void accumulate_top(const CountableBeliefState& s, const CountableFrame& f,
                         Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd, double* E = nullptr) const;
+    // Dining free space (countable_mask_complement.h): the object's predicted pixels its own mask leaves out, against the extent; a
+    // Gauss-Newton term on the per-sample pseudo-residuals √(2E_i) (central differences in θ at fd_eps). No staged complement ⇒ nothing.
+    void accumulate_mask_complement(const CountableBeliefState& s, const CountableFrame& f,
+                                    Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd, double* E = nullptr) const;
+    std::vector<rc::complement::Part> complement_parts(const CountableBeliefState& s) const;
     // fixed_precision (the persistent θ-only channel, spec §7c.6): ½λr² on violation with a CONSTANT λ (exact Hessian);
     // false: the historic λ ∝ violation (the flag-off path, bit-identical).
     void accumulate_short_height(const CountableBeliefState& s, Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd,

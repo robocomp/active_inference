@@ -12,6 +12,9 @@
  *   height_mean_m = 0.7714        # the top surface's height
  *   height_std_m  = 0.0183
  *   source        = "…"           # MANDATORY
+ *   round_frac    = 0.5           # OPTIONAL (NI1 follow-up 1), in [0, 1]: the share of this type whose outline-variant parts
+ *                                 #   ([[shape.part]] outline = "variant") are discs; absent ⇒ 0 (boxes). Read only by the
+ *                                 #   non-interpenetration solid (round_share, size_mixture_math.h); the size prior never reads it.
  *
  * Why. One Gaussian per extent cannot say "a table is long × short": for a class with no labelled sides (symmetry c2v) the
  * marginal of each extent is the same broad distribution ("square on average"), and a front-only view then has nothing honest
@@ -49,6 +52,7 @@ struct SizeType
     std::string type;   // TB1 r1 (Q2): the furniture TYPE the row belongs to (rows of one type split its weight); absent ⇒ name
     float weight = 0.0f;
     float long_mean_m = 0.0f, long_std_m = 0.0f, short_mean_m = 0.0f, short_std_m = 0.0f, height_mean_m = 0.0f, height_std_m = 0.0f;
+    float round_frac = 0.0f;   // NI1 follow-up 1: the share of this type whose outline-variant parts are discs (absent ⇒ 0)
     std::string source;
 };
 
@@ -88,6 +92,14 @@ inline std::vector<SizeType> load_size_mixture(const std::string& path)
         s.short_mean_m = num("short_mean_m");   s.short_std_m = num("short_std_m");
         s.height_mean_m = num("height_mean_m"); s.height_std_m = num("height_std_m");
         s.source = str("source");
+        if ((*t)["round_frac"])
+        {
+            const auto v = (*t)["round_frac"].value<double>();
+            if (not v or not std::isfinite(*v) or *v < 0.0 or *v > 1.0)
+                throw std::runtime_error(std::format("{}: [[prior.size_mixture]] row {} ({}): round_frac must be a number in [0, 1]",
+                                                     path, i, s.name));
+            s.round_frac = static_cast<float>(*v);
+        }
         wsum += s.weight;
         out.push_back(std::move(s));
     }
@@ -105,8 +117,9 @@ inline std::vector<SizeComponent> expand_swap(const std::vector<SizeType>& types
     for (const auto& t : types)
     {
         const double w = swap ? 0.5 * t.weight : double(t.weight);
-        out.push_back({w, {t.height_mean_m, t.long_mean_m, t.short_mean_m}, {t.height_std_m, t.long_std_m, t.short_std_m}});
-        if (swap) out.push_back({w, {t.height_mean_m, t.short_mean_m, t.long_mean_m}, {t.height_std_m, t.short_std_m, t.long_std_m}});
+        out.push_back({w, {t.height_mean_m, t.long_mean_m, t.short_mean_m}, {t.height_std_m, t.long_std_m, t.short_std_m}, t.round_frac});
+        if (swap)
+            out.push_back({w, {t.height_mean_m, t.short_mean_m, t.long_mean_m}, {t.height_std_m, t.short_std_m, t.long_std_m}, t.round_frac});
     }
     return out;
 }

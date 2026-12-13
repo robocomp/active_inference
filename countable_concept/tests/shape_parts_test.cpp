@@ -142,6 +142,16 @@ int main()
     }
     CHECK(throws(ok + "x_f = 0.2\n"));
     CHECK(throws("[[shape.part]]\nname = \"p\"\nx_f = 0\ny_f = 0\nw_f = 1\nh_f = 1\nz0_f = 0\nz1_f = inf\n"));
+    // Dining free space: a part's transmission τ ∈ [0, 1) (default 0, opaque); a region has none; a comma is not a number
+    {
+        const std::string row = "[[shape.part]]\nname = \"p\"\nx_f = 0\ny_f = 0\nw_f = 1\nh_f = 1\nz0_f = 0\nz1_f = 1\n";
+        CHECK(rc::manifest::load_shape_parts(tmp_manifest(row))[0].transmission == 0.0f);
+        CHECK(near(rc::manifest::load_shape_parts(tmp_manifest(row + "transmission = 0.6\n"))[0].transmission, 0.6f, 1e-6f));
+        CHECK(throws(row + "transmission = 1.0\n"));
+        CHECK(throws(row + "transmission = -0.1\n"));
+        CHECK(throws(row + "transmission = 0,6\n"));
+        CHECK(throws(row + "kind = \"region\"\ntransmission = 0.5\n"));
+    }
     // refusals
     CHECK(not throws(ok));
     CHECK(throws("[[shape.part]]\nname = \"p\"\nx_f = 0\ny_f = 0\nw_f = 1\nh_f = 0\nz0_f = 0\nz1_f = 1\n"));

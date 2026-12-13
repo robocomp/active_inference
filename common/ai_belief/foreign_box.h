@@ -32,6 +32,7 @@
 #include <Eigen/Core>
 
 #include "../concept_manifest/shape_parts.h"   // rc::manifest::ShapePart (NI1: the neighbour class's solid)
+#include "../concept_manifest/size_mixture_math.h"   // rc::manifest::SizeComponent (NI1 follow-up 1: its outline variant)
 
 namespace rc::ai::beam
 {
@@ -45,6 +46,7 @@ struct NeighbourSolid
     std::vector<rc::manifest::ShapePart> parts;
     bool  solid_is_parts = false;
     float panel_h_m = -1.0f, panel_t_m = 0.10f;
+    std::vector<rc::manifest::SizeComponent> size_mixture;   // NI1 follow-up 1: its class's size mixture (round_share of its size)
     bool  hangs = false;   // NI1 final-review I2: [model.geometry] support = "hangs" — the body translates with its top (its published
                            // RT origin is the underside, height_m the class extent), so an error in its top moves the whole body
     bool  known = false;
@@ -59,6 +61,9 @@ struct ForeignBox
     std::string cls;                                 // the neighbour's class (its node name without the _<n> serial), for the record
     NeighbourSolid solid;                            // NI1: the class's solid table (inert while !solid.known)
     std::uint64_t id = 0;                            // NI1: the neighbour's node id (0: unknown, e.g. an old dump), for its support test
+    // NI1 F1/F2: its DATA-ONLY size (top height z + height_m, w, h) from its data_solid attribute, the size its own agent evaluates its
+    // outline variant at (rc::manifest::round_share); all 0 ⇒ not published, the reader takes the published size.
+    Eigen::Vector3f belief_size = Eigen::Vector3f::Zero();
 };
 
 // Whether a neighbour is a belief the foreign density may use: every std component finite and ≥ 0, not all zero, and a
