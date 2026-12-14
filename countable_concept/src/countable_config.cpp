@@ -365,6 +365,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "if non-empty, append per-cycle belief (state + Σ diag + mask R) to CSV");
     out.detect_probe_csv_path = gets("Concept.DetectProbeCsvPath", out.detect_probe_csv_path,
             "The DETECTOR's truth table (rc::probe) — one row per cycle per instance: viewpoint, framing, and what YOLO did about it");
+    out.track_log_path = gets("Concept.TrackLogPath", out.track_log_path,
+            "The per-update track log (common/track_log): one CSV row per belief-update cycle per instance (room-frame pose, extents, stds, existence, evidence, robot pose); empty = off");
     out.birth_surprise_probe = getb("Model.BirthSurpriseProbe", false,
             "EXPERIMENTAL birth-surprise probe (read-only): read residual_concept's `grid` node as an unexplained- occupancy (surprise) field, cluster it, and LOG…");
     out.pixel_sigma_over_f     = getf("Model.PixelSigmaOverF", 0.0015f,

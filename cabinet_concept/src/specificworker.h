@@ -74,6 +74,7 @@
 #include "../../common/graph_layout/graph_layout.h"   // rc::gui::trigger_layout_twopi (SHARED)
 #include "../../common/peripheral_channel/peripheral_channel.h"   // rc::peripheral:: (SHARED)
 #include "../../common/birth_surprise/birth_surprise_log.h"   // rc::BirthSurpriseLog (SHARED)
+#include "../../common/track_log/track_log.h"   // rc::tracklog::Writer (SHARED): the per-update track log
 
 // ─── SpecificWorker ──────────────────────────────────────────────────────────────────────────────
 
@@ -132,6 +133,10 @@ private:
     // ── Orchestration + post-fit steps ────────────────────────────────────────
     void load_config(const ConfigLoader& cfg);
     void process_cabinet_node(const DSR::Node& node);
+    // One track-log row for this instance's update cycle (common/track_log). Main thread only (compute()).
+    void log_track_row(const rc::CabinetInstance& inst, std::uint64_t node_id, bool measured);
+    rc::tracklog::Writer     track_log_;
+    rc::tracklog::RobotPose  robot_pose_;   // the robot in the room frame, set by update_kitchen_ego_motion each cycle
     void publish_cabinet_cycle(rc::CabinetInstance& inst,
                              const DSR::Node& node,
                              const CabinetObservation& observation,

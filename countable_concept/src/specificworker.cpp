@@ -287,6 +287,7 @@ void SpecificWorker::initialize()
     // Object-anchor observation z_o for room_concept's landmark factor (expressed in the localizer base frame).
     fitter_->set_timing(&timing_);
     fitter_->set_object_observation(cfg_.publish_object_obs, cfg_.object_obs_frame);
+    track_log_.configure(cfg_.track_log_path);   // per-update track log; opened lazily on the first row
 
     // YOLO-independent LiDAR range channel: lidar3D media-plane consumer that stages each cycle's sweep in the
     // room frame for the fitter's range factor. Dormant (no DDS participant) unless Model.LidarPrecision
@@ -865,7 +866,41 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     inst.fe_total_nats = static_cast<double>(free_energy) + inst.fe_exist_nats;
     free_energy = static_cast<float>(inst.fe_total_nats);
     fitter_->project_published(inst);   // NI1 v2 (R12): the published state, from the data-only belief, every cycle
+    log_track_row(inst, node.id(), updated);
     publish_countable_cycle(inst, node, last_obs, free_energy);
+}
+
+// One row of the per-update track log (common/track_log/track_log.h): the belief AFTER this cycle's update, in the room frame, with
+// the evidence that went in and the robot's pose. sd_h is the std of H (the top height); cz/h follow the instance's vertical span
+// (floor-anchored, resting on a support, or hanging). The counts are the update's (zero on an aging cycle).
+void SpecificWorker::log_track_row(const rc::CountableInstance& inst, std::uint64_t node_id, bool measured)
+{
+    if (not track_log_.enabled() or not inst.ai2_initialized)
+        return;
+    const auto& b = inst.ai2_belief;
+    const auto& s = b.state();
+    const auto& S = b.covariance();
+    const auto sd = [&](int i) { return std::sqrt(std::max(0.0f, S(i, i))); };
+    const auto span = b.params().span();
+    const auto& pkt = mask_ingestor_->packet();
+    rc::tracklog::Row r;
+    r.wall_ms    = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    r.capture_ms = measured ? pkt.timestamp_ms : 0;
+    r.agent = cfg_.agent_name; r.node = inst.node_name; r.node_id = node_id; r.cls = cfg_.concept_class; r.room_id = room_node_id_;
+    r.cx = s.cx; r.cy = s.cy; r.cz = span.zc(s.H); r.yaw = s.yaw;
+    r.w = s.w; r.d = s.h; r.h = span.height(s.H);
+    r.sd_x = sd(0); r.sd_y = sd(1); r.sd_yaw = std::sqrt(std::max(0.0f, b.yaw_marginal_var()));
+    r.sd_w = sd(3); r.sd_d = sd(4); r.sd_h = sd(2);
+    r.exist_L = inst.existence.logodds(); r.exist_p = inst.p_exists();
+    r.measured = measured ? 1 : 0;
+    if (measured)
+    {
+        r.mask_px   = rc::tracklog::mask_pixels_of(pkt, inst.assigned_mask_idxs);
+        r.cam_pts   = inst.dbg_cand_pts + inst.dbg_resid_pts;
+        r.lidar_pts = inst.dbg_lidar_rays;
+    }
+    r.robot = fitter_->robot_pose();
+    track_log_.append(r);
 }
 
 

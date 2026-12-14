@@ -265,6 +265,10 @@ struct CountableConfig
     // ON by default: this is the dataset the removal channel's p_detect has to be calibrated against, and a
     // knob that defaults off produces a file nobody has when the question is finally asked.
     std::string detect_probe_csv_path = "etc/detect_probe.csv";
+    // The per-update TRACK LOG (common/track_log/track_log.h): one row per belief-update cycle per owned instance — room-frame
+    // pose and extents, their stds, existence, the evidence used, the robot pose. Empty = off. A relative path is under the
+    // agent's working directory; the tour runner collects etc/track_log.csv of every object agent into the run dir.
+    std::string track_log_path = "etc/track_log.csv";
     // Anisotropic per-point R (PRECISION_AS_INFORMATION.md Stage 1). Replaces the scalar per-point variance with
     // the deprojection noise projected on the SDF normal → a grazing view carries ~0 yaw information by
     // construction (no obliquity/range yaw gains needed). The 4 constants are PHYSICAL (ZED sensor), not tuning.

@@ -268,6 +268,7 @@ void SpecificWorker::initialize()
     fitter_->set_chain_cov_source(gaussian_api_.get(), "zed");
     // Object-anchor observation z_o for room_concept's landmark factor (expressed in the localizer base frame).
     fitter_->set_object_observation(cfg_.publish_object_obs, cfg_.object_obs_frame);
+    track_log_.configure(cfg_.track_log_path);   // per-update track log; opened lazily on the first row
 
     // YOLO-independent LiDAR range channel: lidar3D media-plane consumer that stages each cycle's sweep in the
     // room frame for the fitter's range factor. Dormant (no DDS participant) unless CabinetModel.LidarPrecision
@@ -621,7 +622,40 @@ void SpecificWorker::process_cabinet_node(const DSR::Node& node)
         free_energy = fitter_->run_inference(inst, last_obs);
     }
 
+    log_track_row(inst, node.id(), updated);
     publish_cabinet_cycle(inst, node, last_obs, free_energy);
+}
+
+// One row of the per-update track log (common/track_log/track_log.h): the belief AFTER this cycle's update, room frame. A cabinet
+// run is [cx, cy, yaw, L, d, z0, z1]: w = L (along the run), d = depth, h = z1 - z0, cz = their mid-height; sd_h is the std of z1 - z0.
+void SpecificWorker::log_track_row(const rc::CabinetInstance& inst, std::uint64_t node_id, bool measured)
+{
+    if (not track_log_.enabled() or not inst.ai2_initialized)
+        return;
+    const auto& b = inst.ai2_belief;
+    const auto& s = b.state();
+    const auto& S = b.covariance();
+    const auto sd = [&](int i) { return std::sqrt(std::max(0.0f, S(i, i))); };
+    const auto& pkt = mask_ingestor_->packet();
+    rc::tracklog::Row r;
+    r.wall_ms    = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    r.capture_ms = measured ? pkt.timestamp_ms : 0;
+    r.agent = "cabinet_concept"; r.node = inst.node_name; r.node_id = node_id; r.cls = "cabinet"; r.room_id = room_node_id_;
+    r.cx = s.cx; r.cy = s.cy; r.cz = 0.5f * (s.z0 + s.z1); r.yaw = s.yaw;
+    r.w = s.L; r.d = s.d; r.h = s.height();
+    r.sd_x = sd(0); r.sd_y = sd(1); r.sd_yaw = sd(2);
+    r.sd_w = sd(3); r.sd_d = sd(4);
+    r.sd_h = std::sqrt(std::max(0.0f, S(5, 5) + S(6, 6) - 2.0f * S(5, 6)));
+    r.exist_L = inst.existence.logodds(); r.exist_p = inst.existence.p_exists();
+    r.measured = measured ? 1 : 0;
+    if (measured)
+    {
+        r.mask_px   = rc::tracklog::mask_pixels_of(pkt, inst.assigned_mask_idxs);
+        r.cam_pts   = inst.dbg_cand_pts + inst.dbg_resid_pts;
+        r.lidar_pts = inst.dbg_lidar_rays;
+    }
+    r.robot = robot_pose_;
+    track_log_.append(r);
 }
 
 

@@ -56,6 +56,7 @@ void HoodFitter::update_ego_motion()
 {
     const auto M = projection_->room_T_zed_matrix(0);   // camera→room (ts=0 = current robot pose)
     const auto now = std::chrono::steady_clock::now();
+    robot_pose_ = M.has_value() ? rc::tracklog::robot_pose_from_zed(*M) : rc::tracklog::RobotPose{};   // track log viewpoint
     if (not M.has_value())
     {
         have_prev_cam_ = false;   // pose chain unavailable → can't judge motion; reset the baseline

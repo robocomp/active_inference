@@ -38,6 +38,7 @@
 #include "hood_lidar_range_channel.h"   // rc::HoodLidarRangeChannel
 #include "../../common/mask_ingestor/mask_ingestor.h"
 #include "hood_scene_graph.h"
+#include "../../common/track_log/track_log.h"   // rc::tracklog::RobotPose
 
 namespace rc {
 
@@ -87,6 +88,8 @@ public:
     // update"). Ported 1:1 from chair_concept. Uses the SAME room_T_zed extrinsic (HoodProjection) the fit uses.
     void  update_ego_motion();
     float ego_lin_mps() const   { return ego_lin_mps_; }
+    // The robot's pose in the room frame as of this cycle's update_ego_motion (the track log's viewpoint column).
+    const rc::tracklog::RobotPose& robot_pose() const { return robot_pose_; }
     float ego_ang_radps() const { return ego_ang_radps_; }
     // Robust combined ego-motion speed (m/s): max(|motion_dotd|, ego_lin + ai2_ang_lever_m·ego_ang). Works even if
     // the producer never populated motion_dotd. Feeds the continuous common-mode AND the discrete confirm_only gate.
@@ -232,6 +235,7 @@ private:
     // (Ported 1:1 from chair_concept — the "be-still-to-update" signal source.)
     float           ego_lin_mps_   = 0.0f;
     float           ego_ang_radps_ = 0.0f;
+    rc::tracklog::RobotPose robot_pose_;   // track log: the robot in the room frame, this cycle
     Eigen::Vector3f prev_cam_pos_  = Eigen::Vector3f::Zero();
     Eigen::Vector3f prev_cam_fwd_  = Eigen::Vector3f::UnitY();
     bool            have_prev_cam_ = false;

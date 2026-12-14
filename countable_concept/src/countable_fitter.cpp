@@ -121,6 +121,7 @@ void CountableFitter::update_ego_motion()
     // the camera's motion. Round 4: only the TWIST the timing model reads (birth weight; the flagged update) skips that one sample;
     // the gate's speeds below are BASE's, bit for bit (the default path is BASE + the birth weight, nothing else).
     const bool same_room = prev_cam_room_id_ == room_id_;
+    robot_pose_ = M.has_value() ? rc::tracklog::robot_pose_from_zed(*M) : rc::tracklog::RobotPose{};   // track log viewpoint
     if (cfg_.lidar_measures_on_gated) read_odometry_and_pose(M);   // lidar-measures §7c.2: odometry + pose for ρ
     if (not M.has_value())
     {

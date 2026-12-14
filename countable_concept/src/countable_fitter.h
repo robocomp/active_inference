@@ -40,6 +40,7 @@
 
 #include "countable_config.h"        // rc::CountableConfig
 #include "countable_latent_inputs.h" // rc::LatentInputs, persistent_latent_inputs
+#include "../../common/track_log/track_log.h"   // rc::tracklog::RobotPose
 #include "countable_motion.h"        // rc::motion_cm — the fresh ego-motion common-mode (BB2)
 #include "countable_instance.h"      // rc::CountableInstance, CountableState
 #include "countable_model.h"         // CountableModel / CountableModelParams
@@ -147,6 +148,8 @@ public:
     // BB2 round 1: the camera's planar twist in the room frame (origin velocity, signed yaw rate) and its position, from the same
     // pose deltas as the speeds above. The timing model (countable_motion.h) reads them.
     const rc::motion_cm::Twist& ego_twist() const { return ego_twist_; }
+    // The robot's pose in the room frame, as of this cycle's update_ego_motion (the track log's viewpoint column; not ok = no chain).
+    const rc::tracklog::RobotPose& robot_pose() const { return robot_pose_; }
     // Test / replay hook: set the camera twist and position directly (what update_ego_motion measures from the chain).
     void set_ego_motion(const rc::motion_cm::Twist& t, const Eigen::Vector3f& cam_pos)
     { ego_twist_ = t; ego_cam_pos_ = cam_pos; ego_lin_mps_ = t.v.norm(); ego_ang_radps_ = std::abs(t.wz); }
@@ -432,6 +435,7 @@ private:
     float           ego_lin_mps_   = 0.0f;
     float           ego_ang_radps_ = 0.0f;
     rc::motion_cm::Twist ego_twist_;                               // BB2 round 1: signed planar twist (room frame)
+    rc::tracklog::RobotPose robot_pose_;                            // track log: the robot in the room frame, this cycle
     Eigen::Vector3f ego_cam_pos_   = Eigen::Vector3f::Zero();      // ... and the camera origin it was measured at
     Eigen::Vector3f prev_cam_pos_  = Eigen::Vector3f::Zero();
     Eigen::Vector3f prev_cam_fwd_  = Eigen::Vector3f::UnitY();
