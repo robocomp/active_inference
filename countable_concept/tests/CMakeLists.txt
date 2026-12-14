@@ -898,3 +898,10 @@ target_compile_options(dining_freespace_test PRIVATE -O2)
 target_link_libraries(dining_freespace_test PRIVATE Eigen3::Eigen)
 add_test(NAME dining_freespace_test COMMAND dining_freespace_test)
 set_tests_properties(dining_freespace_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# The per-update track log writer (common/track_log/track_log.h): columns, locale, robot pose, rotation. Header-only.
+add_executable(track_log_test track_log_test.cpp)
+target_include_directories(track_log_test PRIVATE ../../common)
+target_compile_options(track_log_test PRIVATE -O2)
+target_link_libraries(track_log_test PRIVATE Eigen3::Eigen)
+add_test(NAME track_log_test COMMAND track_log_test)

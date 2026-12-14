@@ -79,6 +79,7 @@
 #include "../../common/graph_layout/graph_layout.h"   // rc::gui::trigger_layout_twopi (SHARED)
 #include "../../common/peripheral_channel/peripheral_channel.h"   // rc::peripheral:: (SHARED)
 #include "../../common/birth_surprise/birth_surprise_log.h"   // rc::BirthSurpriseLog (SHARED)
+#include "../../common/track_log/track_log.h"   // rc::tracklog::Writer (SHARED): the per-update track log
 
 // ─── SpecificWorker ──────────────────────────────────────────────────────────────────────────────
 
@@ -133,6 +134,9 @@ private:
     std::size_t outline_n_    = 0;
     bool        births_held_  = false;  // WAIT episode (no outline) — logged on change
     void process_hood_node(const DSR::Node& node);
+    // One track-log row for this instance's update cycle (common/track_log). Main thread only (compute()).
+    void log_track_row(const rc::HoodInstance& inst, std::uint64_t node_id, bool measured);
+    rc::tracklog::Writer track_log_;
     void publish_hood_cycle(rc::HoodInstance& inst,
                              const DSR::Node& node,
                              const HoodObservation& observation,

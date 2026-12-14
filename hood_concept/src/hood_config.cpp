@@ -312,6 +312,8 @@ HoodConfig load_hood_config(const ConfigLoader& cfg)
             "Gauss-Newton iterations per frame");
     out.ai2_csv_path         = gets("HoodModel.AI2CsvPath", "",
             "if non-empty, append per-cycle belief (state + Σ diag + mask R) to CSV");
+    out.track_log_path = gets("HoodConcept.TrackLogPath", out.track_log_path,
+            "The per-update track log (common/track_log): one CSV row per belief-update cycle per instance; empty = off");
     out.detect_probe_csv_path = gets("HoodConcept.DetectProbeCsvPath", out.detect_probe_csv_path,
             "The DETECTOR's truth table (rc::probe) — one row per cycle per instance: viewpoint, framing, and what YOLO did about it");
     out.birth_surprise_probe = getb("HoodModel.BirthSurpriseProbe", false,

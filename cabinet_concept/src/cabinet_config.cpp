@@ -123,6 +123,8 @@ CabinetConfig load_cabinet_config(const ConfigLoader& cfg)
             "Gauss-Newton iterations per frame");
     out.ai2_csv_path         = gets("CabinetModel.AI2CsvPath", "",
             "if non-empty, append per-cycle belief (state + Σ diag + mask R) to CSV");
+    out.track_log_path = gets("CabinetModel.TrackLogPath", out.track_log_path,
+            "The per-update track log (common/track_log): one CSV row per belief-update cycle per instance; empty = off");
     out.birth_surprise_probe = getb("CabinetModel.BirthSurpriseProbe", false,
             "EXPERIMENTAL birth-surprise probe (read-only): read residual_concept's `grid` node as an unexplained- occupancy (surprise) field, cluster it, and LOG…");
     out.pixel_sigma_over_f     = getf("CabinetModel.PixelSigmaOverF", 0.0015f,

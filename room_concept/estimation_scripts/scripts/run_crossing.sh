@@ -28,6 +28,9 @@ collect(){
   [[ -d $R/tmp/snapshots ]] && cp -r $R/tmp/snapshots $OUT/
   cp $(ls -t $R/tmp/agent_events_*.jsonl | head -1) $OUT/events.jsonl 2>/dev/null
   cp $B/door_concept/etc/door_events.csv $B/door_concept/etc/door_existence_log.csv $B/door_concept/etc/ai2_log.csv $B/door_concept/etc/ai2_log_phi.csv $B/door_concept/etc/anchor_log.csv $B/door_concept/etc/anchor_frames.bin $OUT/ 2>/dev/null
+  # the object agents' per-update track logs (common/track_log; <agent>/etc/track_log.csv, key Concept.TrackLogPath), from the tree each ran in
+  for d in $B/*_concept; do a=$(basename $d); t=$d/etc/track_log.csv; [[ -n "$WT" && -f $WT/$a/etc/track_log.csv ]] && t=$WT/$a/etc/track_log.csv
+    [[ -s $t && $t -nt $OUT/teleport.txt ]] && cp $t $OUT/track_log_$a.csv; done
   find $B/layouts/learnt -maxdepth 1 -name '*.svg' -newer $OUT/teleport.txt -exec cp -p {} $OUT/ \;   # every SVG THIS run wrote: teleport.txt is touched just before the fleet starts
 }
 # door_concept's DoorCore tapes (DoorConcept.RecordInputs / DecisionLog): copied AFTER the fleet stops, so the SIGTERM

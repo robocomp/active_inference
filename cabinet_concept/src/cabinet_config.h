@@ -177,6 +177,8 @@ struct CabinetConfig
     float wall_z0_m    = 1.45f, wall_z0_std    = 0.15f;
     float wall_z1_m    = 2.10f, wall_z1_std    = 0.20f;
     std::string ai2_csv_path  = "";      // if non-empty, append per-cycle belief (state + Σ diag + mask R) to CSV
+    // The per-update TRACK LOG (common/track_log/track_log.h): one row per belief-update cycle per owned instance. Empty = off.
+    std::string track_log_path = "etc/track_log.csv";
     // Anisotropic per-point R (PRECISION_AS_INFORMATION.md Stage 1). Replaces the scalar per-point variance with
     // the deprojection noise projected on the SDF normal → a grazing view carries ~0 yaw information by
     // construction (no obliquity/range yaw gains needed). The 4 constants are PHYSICAL (ZED sensor), not tuning.

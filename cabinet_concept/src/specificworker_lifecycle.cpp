@@ -233,9 +233,10 @@ void SpecificWorker::shadow_route_kitchen_cells()
 void SpecificWorker::update_kitchen_ego_motion()
 {
     const auto now = std::chrono::steady_clock::now();
-    if (not inner_eigen_) { have_prev_cam_ = false; return; }
+    if (not inner_eigen_) { have_prev_cam_ = false; robot_pose_ = {}; return; }
     const auto T = inner_eigen_->get_transformation_matrix(rc::room::current_room_frame(*G), "zed", 0);
-    if (not T.has_value()) { have_prev_cam_ = false; return; }   // pose chain unavailable → reset baseline
+    if (not T.has_value()) { have_prev_cam_ = false; robot_pose_ = {}; return; }
+    robot_pose_ = rc::tracklog::robot_pose_from_zed(T->matrix());   // track log viewpoint   // pose chain unavailable → reset baseline
     const Eigen::Vector3f pos = T->translation().cast<float>();
     const Eigen::Vector3f fwd = T->linear().col(1).cast<float>();   // zed +y is the depth/forward axis
     if (have_prev_cam_)

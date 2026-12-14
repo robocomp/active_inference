@@ -292,6 +292,7 @@ void SpecificWorker::initialize()
     fitter_->set_chain_cov_source(gaussian_api_.get(), "zed");
     // Object-anchor observation z_o for room_concept's landmark factor (expressed in the localizer base frame).
     fitter_->set_object_observation(cfg_.publish_object_obs, cfg_.object_obs_frame);
+    track_log_.configure(cfg_.track_log_path);   // per-update track log; opened lazily on the first row
 
     // YOLO-independent LiDAR range channel: lidar3D media-plane consumer that stages each cycle's sweep in the
     // room frame for the fitter's range factor. Dormant (no DDS participant) unless HoodModel.LidarPrecision
@@ -676,7 +677,40 @@ void SpecificWorker::process_hood_node(const DSR::Node& node)
         free_energy = fitter_->run_inference(inst, last_obs);
     }
 
+    log_track_row(inst, node.id(), updated);
     publish_hood_cycle(inst, node, last_obs, free_energy);
+}
+
+// One row of the per-update track log (common/track_log/track_log.h): the belief AFTER this cycle's update, room frame. The hood
+// body hangs: z in [H - extent, H], so cz = H - extent/2 and h = extent (a parameter, not estimated); sd_h is the std of H.
+void SpecificWorker::log_track_row(const rc::HoodInstance& inst, std::uint64_t node_id, bool measured)
+{
+    if (not track_log_.enabled() or not inst.ai2_initialized)
+        return;
+    const auto& b = inst.ai2_belief;
+    const auto& s = b.state();
+    const auto& S = b.covariance();
+    const auto sd = [&](int i) { return std::sqrt(std::max(0.0f, S(i, i))); };
+    const float ext = cfg_.vertical_extent_m;
+    const auto& pkt = mask_ingestor_->packet();
+    rc::tracklog::Row r;
+    r.wall_ms    = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    r.capture_ms = measured ? pkt.timestamp_ms : 0;
+    r.agent = "hood_concept"; r.node = inst.node_name; r.node_id = node_id; r.cls = "hood"; r.room_id = room_node_id_;
+    r.cx = s.cx; r.cy = s.cy; r.cz = ext > 0.0f ? s.H - 0.5f * ext : 0.5f * s.H; r.yaw = s.yaw;
+    r.w = s.w; r.d = s.h; r.h = ext > 0.0f ? ext : s.H;
+    r.sd_x = sd(0); r.sd_y = sd(1); r.sd_yaw = std::sqrt(std::max(0.0f, b.yaw_marginal_var()));
+    r.sd_w = sd(3); r.sd_d = sd(4); r.sd_h = sd(2);
+    r.exist_L = inst.existence.logodds(); r.exist_p = inst.existence.p_exists();
+    r.measured = measured ? 1 : 0;
+    if (measured)
+    {
+        r.mask_px   = rc::tracklog::mask_pixels_of(pkt, inst.assigned_mask_idxs);
+        r.cam_pts   = inst.dbg_cand_pts + inst.dbg_resid_pts;
+        r.lidar_pts = inst.dbg_lidar_rays;
+    }
+    r.robot = fitter_->robot_pose();
+    track_log_.append(r);
 }
 
 

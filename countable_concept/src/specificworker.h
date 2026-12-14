@@ -83,6 +83,7 @@
 #include "tick_timing.h"
 #include "rt_memo.h"
 #include "../../common/diag_log/rotating_csv.h"
+#include "../../common/track_log/track_log.h"       // rc::tracklog::Writer (SHARED): the per-update track log
 #include "../../common/birth_surprise/birth_surprise_log.h"   // rc::BirthSurpriseLog (SHARED)
 #include "../../common/recall_match/own_deaths.h"           // rc::OwnDeaths (RO5)
 
@@ -134,6 +135,9 @@ private:
     std::size_t outline_n_    = 0;
     bool        births_held_  = false;  // WAIT episode (no outline) — logged on change
     void process_countable_node(const DSR::Node& node);
+    // One track-log row for this instance's update cycle (common/track_log). Main thread only (compute()).
+    void log_track_row(const rc::CountableInstance& inst, std::uint64_t node_id, bool measured);
+    rc::tracklog::Writer track_log_;
     void publish_countable_cycle(rc::CountableInstance& inst,
                              const DSR::Node& node,
                              const CountableObservation& observation,
