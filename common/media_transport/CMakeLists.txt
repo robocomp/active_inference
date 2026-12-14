@@ -72,3 +72,16 @@ target_link_libraries(sensor_model_test PRIVATE fastdds fastcdr)
 
 enable_testing()
 add_test(NAME sensor_model_test COMMAND sensor_model_test)
+
+# Zero-copy data sharing: defaults request it, the descriptor carries it, every frame type can use it
+# (plain + unkeyed), and a matching writer/reader pair really exchanges a frame through a
+# fast_datasharing segment. DDS domain 93, SHM only — never the fleet's domains. No Webots.
+add_executable(data_sharing_test
+  bench/data_sharing_test.cpp
+  media_transport.cpp
+  ${AI_COMMON_IDL_SOURCES}
+)
+target_include_directories(data_sharing_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(data_sharing_test PRIVATE fastdds fastcdr)
+add_test(NAME data_sharing_test COMMAND data_sharing_test)
+add_test(NAME descriptor_roundtrip COMMAND descriptor_roundtrip)

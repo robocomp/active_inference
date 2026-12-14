@@ -48,13 +48,20 @@ struct PublisherConfig
     int           history_depth = 4;    // KEEP_LAST depth
     int           max_instances = 4;    // distinct stream_id keys
     bool          shared_memory_only = true;  // SHM transport for same-board
-    // Zero-copy SHM data-sharing. Default OFF: data-sharing maps a fixed SHM segment shared with
-    // peers, and FastDDS reconfigures it on participant discovery. In CORTEX, concept agents join/
-    // leave constantly, so a media CONSUMER holding a mapped frame across a discovery event reads a
-    // remapped/freed segment -> heap corruption (random SEGVs in cv::Mat/onnx/paint). The SHM
-    // TRANSPORT (shared_memory_only) still gives same-board speed; only the zero-copy loan layer is
-    // disabled, costing one ~2.7MB memcpy/frame. Opt in only for a static, non-churning topology.
-    bool          data_sharing = false;
+    // Zero-copy SHM data-sharing (writer/reader loans into a mapped fast_datasharing segment). Default ON.
+    // History, because the old comment here argued the opposite and was never tested:
+    //  - 2026-06-20 (0e8dfd4f, the Eigen-alignment fix) made it default OFF, blaming it for random SEGVs
+    //    in cv::Mat/onnx/paint under concept-agent churn ("a consumer holding a mapped frame across a
+    //    discovery event reads a remapped segment").
+    //  - But data sharing was NEVER ACTUALLY ACTIVE then: every media IDL had `@key stream_id`, and FastDDS
+    //    AUTOMATIC silently falls back to serialising for keyed types. So that diagnosis could not have
+    //    been about data sharing. 48543c5 (2026-10-10) removed the @key; only from then on is it real.
+    //  - Since 359eadb, readers copy the newest valid prefix out of the loan and drop torn samples, so no
+    //    consumer holds a mapped frame beyond poll() — the hazard the old comment described.
+    // The heap smashes of that period were cv::Mat buffers shared across threads (see CLAUDE.md).
+    // data_sharing_active() reports what really happened (plain + unkeyed + requested), and each init
+    // logs it once. Env MEDIA_NO_DATASHARING force-disables it on both ends.
+    bool          data_sharing = true;
 };
 
 struct SubscriberConfig
@@ -64,7 +71,7 @@ struct SubscriberConfig
     int           history_depth = 4;
     int           max_instances = 4;
     bool          shared_memory_only = true;
-    bool          data_sharing = false;  // see PublisherConfig::data_sharing — OFF = churn-safe
+    bool          data_sharing = true;   // see PublisherConfig::data_sharing (default ON)
 };
 
 // ---------------------------------------------------------------------------
@@ -98,7 +105,7 @@ struct MediaDescriptor
     std::string   type_tag  = IMAGE_FRAME_TYPE_TAG;  // schema guard for zero-copy
     int           history_depth = 8;
     bool          shared_memory_only = true;
-    bool          data_sharing = false;
+    bool          data_sharing = true;                // see PublisherConfig::data_sharing
     bool          ready = false;                      // lifecycle: false until the stream is live
     std::map<std::string, std::string> streams;       // stream key ("rgb","depth","lidar","imu") -> topic name
     // Per-stream IDL type name ("ImageFrame","LidarFrame","ImuFrame"). Lets a

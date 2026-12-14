@@ -55,20 +55,41 @@ std::int64_t now_ns()
 // actually uses (an empty representation list means DEFAULT_DATA_REPRESENTATION, which is XCDR1 in
 // FastDDS 3). A layout regression (a 32-bit member ahead of the 64-bit ones, an unbounded sequence)
 // flips this to false, and that must be LOUD — it turns a 0.1 ms hop into a multi-MB serialise.
+//
+// A KEYED type (`@key` in the IDL) is the other silent fallback: FastDDS AUTOMATIC turns data sharing off
+// for it and says so only at INFO level. That is why `data_sharing = true` in the configs did nothing
+// until the @key was removed (48543c5, 2026-10-10).
+//
+// Every endpoint logs its outcome exactly ONCE here, at init, on one greppable line:
+//   [media] data-sharing ACTIVE   writer 'rc/zed/rgb' (ImageFrame)
+//   [media] data-sharing inactive reader 'rc/imu/data' (ImuFrame): not requested (config data_sharing=false)
+// tools/check_zero_copy.sh reads exactly these lines. IMPOSSIBLE stays on stderr, loud.
 bool zero_copy_possible(const efd::TypeSupport& type, const efd::DataRepresentationQosPolicy& rep,
                         bool requested, const char* role, const std::string& topic)
 {
     if (not requested)
+    {
+        std::print("[media] data-sharing inactive {} '{}' ({}): not requested ({})\n", role, topic,
+                   type.get_type_name(),
+                   std::getenv("MEDIA_NO_DATASHARING") ? "env MEDIA_NO_DATASHARING" : "config data_sharing=false");
         return false;
+    }
     const efd::DataRepresentationId_t id =
         rep.m_value.empty() ? efd::DEFAULT_DATA_REPRESENTATION : rep.m_value.front();
-    if (type.is_plain(id))
+    const bool plain = type.is_plain(id);
+    const bool keyed = type->is_compute_key_provided;
+    if (plain and not keyed)
+    {
+        std::print("[media] data-sharing ACTIVE   {} '{}' ({})\n", role, topic, type.get_type_name());
         return true;
+    }
     std::print(stderr,
-               "[media] ★ ZERO-COPY IMPOSSIBLE on {} '{}': type '{}' is NOT plain in representation {} — "
+               "[media] ★ ZERO-COPY IMPOSSIBLE on {} '{}': type '{}' is {} in representation {} — "
                "data-sharing was requested but every sample will be SERIALISED and copied. Check the IDL "
-               "layout (64-bit members first, no unbounded sequences/strings).\n",
-               role, topic, type.get_type_name(), static_cast<int>(id));
+               "layout (64-bit members first, no unbounded sequences/strings, no @key).\n",
+               role, topic, type.get_type_name(), keyed ? "KEYED" : "NOT plain", static_cast<int>(id));
+    std::print("[media] data-sharing inactive {} '{}' ({}): IMPOSSIBLE ({})\n", role, topic,
+               type.get_type_name(), keyed ? "keyed type" : "type not plain");
     return false;
 }
 
@@ -361,8 +382,8 @@ bool detail::WriterCore::init(const PublisherConfig& cfg, detail::FrameKind kind
     wqos.resource_limits().extra_samples = 2;  // headroom for in-flight loans
     wqos.endpoint().history_memory_policy =
         eprosima::fastdds::rtps::PREALLOCATED_MEMORY_MODE;
-    // Zero-copy data-sharing only when explicitly opted in AND not force-disabled by env.
-    // Default (cfg.data_sharing=false) is OFF — churn-safe; see PublisherConfig::data_sharing.
+    // Zero-copy data-sharing unless the config opts out or the env force-disables it.
+    // Default (cfg.data_sharing=true) is ON; see PublisherConfig::data_sharing for the history.
     if (cfg.data_sharing and not std::getenv("MEDIA_NO_DATASHARING"))
         wqos.data_sharing().automatic();  // zero-copy on same board for plain types
     else
@@ -492,8 +513,8 @@ bool MediaSubscriber::init(const SubscriberConfig& cfg)
         cfg.max_instances * cfg.history_depth + 2;
     rqos.endpoint().history_memory_policy =
         eprosima::fastdds::rtps::PREALLOCATED_MEMORY_MODE;
-    // Zero-copy data-sharing only when explicitly opted in AND not force-disabled by env.
-    // Default (cfg.data_sharing=false) is OFF — churn-safe; see SubscriberConfig::data_sharing.
+    // Zero-copy data-sharing unless the config opts out or the env force-disables it.
+    // Default (cfg.data_sharing=true) is ON; see PublisherConfig::data_sharing for the history.
     if (cfg.data_sharing and not std::getenv("MEDIA_NO_DATASHARING"))
         rqos.data_sharing().automatic();
     else
