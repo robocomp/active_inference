@@ -170,3 +170,26 @@ P(replaced | data)·E[v² | replaced, data]; P(moved) for GF1 is the sum of both
 5. A stable object is unchanged.
 6. One freak frame barely moves anything (λ̂, Q, σ).
 Plus a REPLAY (not a pass bound) on the tourDV/DW/DX/DY track logs.
+
+## Revision 2 — what the build found (2026-12-14, for the owner)
+
+* **The outlier branch is scored on the move's basis.** Rev 1 put GF1's step-based outlier evidence (`step_innovation` on the
+  posterior step, P̄ vs P) beside the move's Bayes factor (`jump_evidence` on the UNCAPPED data factor Λ, η). They are not on one
+  scale: a 0.3 m mask bleed gave log BF_move = 15603 against log BF_out = 152 (the posterior step is common-mode limited, the data
+  factor is not), so "moved" won at p = 1 and the outlier branch never acted. Now the outlier is the same `jump_evidence` with a
+  ONE-FRAME slab N(0, σ_o²) on the metre DOFs (σ_o = Tracker.GateFallbackM, yaw 0), prior π_o: mix = log[(1 − π_o) + π_o·BF_out].
+  One frame tells "outlier" from "moved" only by prior and slab width; the next frame tells them apart by persistence. The noise
+  scale's responsibility is the engine's P(stayed, inlier | data) on the same basis (`last_stay_inlier_p`). GF1's step-based
+  weight still tempers the frame (unchanged).
+* **Parked, a rocking object raises λ̂ but not σ** (test `instability_sigma_parked_known_failing`). λ̂ scales the per-point R
+  (averaged away by the Woodbury common mode) and the per-frame common-mode budget fresh_cam, which is 0 when parked; the
+  persistent b_cam floor (σ_cx ≈ 1 cm) holds σ. The look value does rise (the offer prices a standing look at base R against a
+  larger λ̂-weighted posterior). Open: the frame-level excess a rocking object makes is a per-frame common-mode term that has no
+  budget while parked; λ̂ needs one to act on (owner decision).
+* **While moving, the ρ_cam forgetting leaves ~1/(1 − ρ) frames of memory** (3 at ρ = 0.7) against α₀ = 33: λ̂ cannot leave the
+  prior while the view changes. ρ_cam is the camera bias's decorrelation, not the noise scale's; a separate time scale is needed
+  (owner decision; flagged in rev 1).
+* **Replay (approximate, diagonal, not a bound): λ̂ falls below 1 on every class** (chairs median 0.37, hood 0.62, fridge 0.72,
+  table 0.83, bed 0.92). Innovations measure frame-to-frame self-consistency; error against GT on these tours is dominated by a
+  persistent bias innovations cannot see. Scaling R by λ̂ < 1 therefore risks a MORE over-confident σ against GT (upper bound:
+  chairs median NEES 2.0 → 4.4). Recommend: log λ̂, do not feed it to R live until a model term separates the persistent bias.
