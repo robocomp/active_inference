@@ -169,7 +169,7 @@ inline SignedGap seg_rect_gap(const Eigen::Vector2d& a, const Eigen::Vector2d& b
     return g;
 }
 /// Gap between two rectangles.
-[[maybe_unused]] inline SignedGap rect_rect_gap(const Rect& p, const Rect& q)
+inline SignedGap rect_rect_gap(const Rect& p, const Rect& q)
 {
     SignedGap g; bool first = true;
     for (const Eigen::Vector2d& n : {p.ex, p.ey, q.ex, q.ey})
@@ -266,4 +266,37 @@ inline double p_meet(const SignedGap& g, const Eigen::Matrix2d& S, bool closed)
     return out;
 }
 
+/// ★PASSAGE OCCUPANCY (owner ruling 2026-12-14, tourDY door_25). A door implies a passage: the aperture's width along the wall, the
+///  leaf's reach w across it on BOTH faces (to swing it and to walk through it), floor to lintel. A solid standing in it makes the door
+///  unusable: under D that is possible only if the door is blocked by it, with probability eps(class) — small for an immovable
+///  panel-front (refrigerator, wardrobe, cabinet, shelving: the confusion_prior list), ~1 for a movable thing (a chair, a box, a person)
+///  — while under N (no door) an object against a wall is ordinary. Per claim k, p_k = P(k exists) · P(k's box meets the passage | its
+///  position posterior and the place's along-wall sd) (detail::p_meet, an open volume: touching is not occupying), and
+///      l_occ = Σ_k ln[(1 − p_k) + p_k eps_k]      (claims independent; 0 when nothing stands in the passage)
+///  is the log-ratio of the observation "these solids stand here" under D against N, a fact about the PLACE (one term, every cycle,
+///  against the current claims), not a view's trial. No threshold: a vague or improbable claim (wide posterior, low P(exists)) weighs
+///  by exactly its probability of standing there. eps ∈ (0, 1] (a probability; eps = 0 would make a blocked door impossible).
+struct PassageTerm { float ell = 0.0f; float p_max = 0.0f; };
+[[nodiscard]] inline PassageTerm passage_occupancy(const rc::door::Aperture& ap, std::span<const rc::exclusion::Claim> objects, float along_sd,
+                                                   float eps_immovable, float eps_movable)
+{
+    PassageTerm out;
+    if (objects.empty() or not (ap.w > 0.0f) or not (ap.h > 0.0f)) return out;
+    const Eigen::Vector2d u = ap.wall_u.cast<double>(), n = ap.across_u().cast<double>();
+    const detail::Rect passage{ap.centre_xy().cast<double>(), u, n, 0.5 * double(ap.w), double(ap.w)};
+    const auto eps_of = [](float e) { return std::isfinite(e) ? std::clamp(double(e), 1e-12, 1.0) : 1.0; };   // clamp: a probability, > 0
+    double ell = 0.0;
+    for (const auto& o : objects)
+    {
+        if (not o.overlaps_z(ap.floor_z, ap.floor_z + ap.h)) continue;   // above the lintel (a hood, a wall unit): not in the passage
+        const double eps = eps_of(is_panel_front(object_class(o.node)) ? eps_immovable : eps_movable);
+        if (eps >= 1.0) continue;   // no constraint from this class: the term is exactly 0
+        const double p = claim_p_exists(o) * detail::p_meet(detail::rect_rect_gap(passage, detail::rect_of(o)), relative_cov(o, ap.wall_u, along_sd), false);
+        if (not (p > 0.0)) continue;
+        ell += std::log1p(-p * (1.0 - eps));
+        out.p_max = std::max(out.p_max, float(p));
+    }
+    out.ell = float(ell);
+    return out;
+}
 }  // namespace rc::door::core

@@ -185,8 +185,9 @@ struct ExistenceTrace
     float delete_line = kNan;
     // owner 2026-12-14 (tourDY door_25): nothing moves L unlogged. The re-pricing of every view against the current claims (cover_dl: its
     // change of the ledger sum, the unit of the channels' dl, which exclude it; cover_dL: its change of L's evidence), the cover of the
-    // place from this frame's ZED (o hidden share, c confusion rate), how many claims the cycle had.
-    float cover_dl = kNan, cover_dL = kNan, cover_o = kNan, cover_c = kNan;
+    // place from this frame's ZED (o hidden share, c confusion rate), how many claims the cycle had, and the passage-occupancy term's
+    // largest P(a solid stands in the passage) (the term itself is prior.passage).
+    float cover_dl = kNan, cover_dL = kNan, cover_o = kNan, cover_c = kNan, passage_p = kNan;
     int n_claims = -1;
 };
 }  // namespace rc::door::core

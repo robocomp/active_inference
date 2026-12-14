@@ -245,6 +245,13 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
     };
     reprice();
     t.n_claims = static_cast<int>(fr.objects.size());
+    // ★PASSAGE OCCUPANCY (object_confusion.h passage_occupancy; owner 2026-12-14): a place-level term of the prior, recomputed every cycle
+    //  against the current claims (replaced, never accumulated), beside band / base rate / size / extent.
+    {
+        const PassageTerm pt = passage_occupancy(th.aperture, fr.objects, along_sd, fr.cfg.exist_passage_eps_immovable, fr.cfg.exist_passage_eps_movable);
+        b.prior.passage = pt.ell;
+        t.passage_p = pt.p_max;
+    }
     b.lookalike = fr.cfg.exist_lookalike_prob;   // (the sensor-model constant travels with the belief so L() needs no argument)
     // P(the leaf is open): the door's leaf posterior (the one leaf_mixture reports); a place with no leaf belief yet takes the prior the birth model uses
     float p_open = 0.0f;
