@@ -1665,6 +1665,12 @@ void DoorFit::estimate_phi(rc::DoorFitState& inst)
     // argmax of a nearly-flat curve is noise; chasing it slid the aperture along the wall, r = -1.000, 34 cm against 41 deg),
     // never a clamped mean (2026-10-13: a rate-limited mean fought its own posterior, P(passable) 1.00 -> 0.10 -> 1.00).
     inst.phi_measured = post.measured;
+    if (post.measured)
+    {   // the belief's leaf looks (owner 12-14, core/open_attempt.h): when, and the interval since the last — its update latency
+        const double now_s = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (std::isfinite(inst.leaf_obs_s)) inst.leaf_obs_interval_s = static_cast<float>(now_s - inst.leaf_obs_s);
+        inst.leaf_obs_s = now_s;
+    }
 
     // ─── WHERE ALONG THE WALL: the opening's edges, with the registration offset the frames share (try96) ────────────
     // rc::door::along_wall_update (door_opening_edges.h): the through-span of the REGISTERED sweep is a measurement of
