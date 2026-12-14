@@ -54,6 +54,12 @@ RetinaParams load_retina_params(const ConfigLoader& configLoader)
         });
     cfgr.opt<float, double>("Yolo.tray_drop_fraction", params.YOLO_TRAY_DROP_FRACTION,
             "Drop a detection whose ROI intersects the tray when the overlap covers ≥ this fraction of the bbox. 0 ⇒ drop on ANY intersection…");
+    cfgr.opt("SelfBody.enabled", params.SELF_BODY_ENABLED,
+            "label-independent self-body explaining-away on ZED masks (src/self_body_mask.h); false = legacy table-only tray polygon");
+    cfgr.opt<float, double>("SelfBody.top_z_m", params.SELF_BODY_TOP_Z_M,
+            "top of the robot's plate in the BODY frame (m); 0.770 = max plate z in webots-shadow shadow.stl");
+    cfgr.opt<float, double>("SelfBody.sigma_m", params.SELF_BODY_SIGMA_M,
+            "per-point surface noise (m) of the self-body membership; = the countable agents' AI2SigmaBaseM");
     cfgr.opt("Yolo.zed_thread_period_ms", params.ZED_THREAD_PERIOD_MS,
             "Yolo.zed_thread_period_ms");
     cfgr.opt<float, double>("Voxel.mask_depth_gate_band_m", params.MASK_DEPTH_GATE_BAND_M,

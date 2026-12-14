@@ -41,6 +41,12 @@ struct RetinaParams
     // Drop a detection whose ROI intersects the tray when the overlap covers ≥ this fraction of the
     // bbox. 0 ⇒ drop on ANY intersection (Yolo.tray_drop_fraction).
     float       YOLO_TRAY_DROP_FRACTION = 0.0f;
+    // ── SELF-BODY model (src/self_body_mask.h) — supersedes the tray polygon whenever the body←zed mount resolves ─
+    // The robot's silhouette (rc::RobotFootprint::shadow()) extruded to the plate top explains the mask pixels that
+    // land on it, for EVERY label. SelfBody.enabled=false ⇒ the legacy table-only tray polygon above, always.
+    bool        SELF_BODY_ENABLED  = true;
+    float       SELF_BODY_TOP_Z_M  = 0.770f;   // plate top, BODY frame: max z of the plate in webots-shadow/protos/meshes/shadow.stl (0.7696)
+    float       SELF_BODY_SIGMA_M  = 0.03f;    // per-point surface noise (= the countable agents' AI2SigmaBaseM)
     std::size_t VOXEL_DECIMATION_FACTOR          = 2;
     // (Voxel.z_lift_m REMOVED) It offset mask points along ROOM z, so it could only ever be applied to the
     // room-frame array — the camera-frame array the consumers now read could not carry it, and any non-zero

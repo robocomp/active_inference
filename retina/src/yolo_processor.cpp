@@ -1,4 +1,5 @@
 #include "yolo_processor.h"
+#include "detection_dedup.h"
 
 #include <algorithm>
 #include <array>
@@ -36,22 +37,24 @@ void YoloProcessor::configure(const Config& config)
     }
 }
 
-std::vector<SegDetection> YoloProcessor::detect_segmentation(const cv::Mat& rgb_frame)
+std::vector<SegDetection> YoloProcessor::detect_segmentation(const cv::Mat& rgb_frame,
+                                                             const rc::SelfBodyView* self_body)
 {
     if (rgb_frame.empty())
         return {};
-    // No tray black-out: run on the clean frame; tray-region detections are dropped in postprocess.
-    return detect_segmentation_on(rgb_frame);
+    // No tray black-out: run on the clean frame; self-body pixels are explained away in postprocess.
+    return detect_segmentation_on(rgb_frame, self_body);
 }
 
-std::vector<SegDetection> YoloProcessor::detect_segmentation_on(const cv::Mat& rgb_frame)
+std::vector<SegDetection> YoloProcessor::detect_segmentation_on(const cv::Mat& rgb_frame,
+                                                                const rc::SelfBodyView* self_body)
 {
     if (!detector_.has_value() || rgb_frame.empty()
         || rgb_frame.cols <= 0 || rgb_frame.rows <= 0)
         return {};
 
     auto detections = detector_->detect(rgb_frame, true);
-    postprocess_yolo_detections(detections);
+    postprocess_yolo_detections(detections, self_body);
     return detections;
 }
 
@@ -293,6 +296,11 @@ void YoloProcessor::normalize_filter_and_erode(std::vector<SegDetection>& detect
         return !is_accepted_yolo_label(detection.label);
     });
 
+    // One object, one mask: synonyms (desk / coffee table → table) and end2end re-reads of one object are
+    // folded together HERE, after normalisation — the detector's NMS compares raw class ids and the end2end
+    // path runs none. Same overlap level as that NMS (Yolo.iou_thresh); see detection_dedup.h.
+    rc::merge_same_label_duplicates(detections, config_.iou_thresh);
+
     for (auto& detection : detections)
     {
         const bool is_target = detection.label == "table" || detection.label == "chair" || detection.label == "monitor";
@@ -306,16 +314,29 @@ void YoloProcessor::normalize_filter_and_erode(std::vector<SegDetection>& detect
     }
 }
 
-void YoloProcessor::postprocess_yolo_detections(std::vector<SegDetection>& detections) const
+void YoloProcessor::postprocess_yolo_detections(std::vector<SegDetection>& detections,
+                                                const rc::SelfBodyView* self_body) const
 {
     normalize_filter_and_erode(detections);
 
-    // Tray phantom removal: the robot's visible tray, if segmented, reads as a "table". So a detection
-    // labelled "table" whose ROI overlaps the tray zone IS that phantom — drop it. We no longer black
-    // out the pixels (YOLO runs on the clean frame); we just reject the table phantom here. Other labels
-    // (e.g. a bottle the robot holds in the tray) are kept. The bbox is rectangular and the tray is
-    // curved, so we test the actual tray pixels inside the ROI (not rect-vs-rect). tray_drop_fraction =
-    // min ROI/tray overlap to drop (0 ⇒ any intersection). The tray raster is cached (size is fixed).
+    // SELF-BODY: the robot's own plate is in the bottom rows of every ZED frame and YOLOE names it whatever it
+    // resembles — "bathtub", "bed", "sink", "mirror", "chair" on the tourDY dump (653 masks, every one with its
+    // nearest point 0.23 m from the camera), never "table", the only label the polygon filter below looked at.
+    // With depth + the mount, the body explains its pixels for EVERY label (self_body_mask.h); the detector's
+    // own conf_thresh is the acceptance floor once that share is accounted for.
+    if (self_body and config_.self_body.valid())
+    {
+        rc::explain_away_self_body(detections, config_.self_body, *self_body, config_.conf_thresh);
+        return;
+    }
+
+    // LEGACY tray phantom removal — the FALLBACK when no view is available (the body←zed mount not yet
+    // resolved at startup, or the self-body model disabled). What it does: a detection labelled "table" whose
+    // bbox touches the hand-drawn tray polygon (Yolo.tray_mask_polygon, 1280x720 reference) by at least
+    // tray_drop_fraction of the bbox (0 ⇒ any touch) is dropped whole; every other label is kept (the intent:
+    // keep a bottle the robot carries on the tray). Its limits are why the model above replaced it: label-gated,
+    // so the plate labelled anything else passes; and bbox-gated, so a REAL table whose box reaches the image
+    // bottom is deleted. The tray raster is cached (size is fixed).
     if (config_.mask_tray)
     {
         cv::Size img;

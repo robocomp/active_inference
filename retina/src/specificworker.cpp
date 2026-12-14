@@ -40,6 +40,7 @@
 #include "image_popup_viewer.h"
 #include "perception_worker.h"
 #include "seg_stage.h"
+#include "../../common/robot_footprint/robot_footprint.h"   // rc::RobotFootprint::shadow() — the self-body silhouette
 #include "../../common/diag_log/rotating_csv.h"   // rc::diag::open_rotating (SHARED)
 #include "pose_stage.h"
 #include "semantic_stage.h"
@@ -182,6 +183,18 @@ void SpecificWorker::initialize()
     yolo_config.tray_mask_ref_height= params.YOLO_TRAY_MASK_REF_HEIGHT;
     yolo_config.tray_mask_polygon_px= params.YOLO_TRAY_MASK_POLYGON_PX;
     yolo_config.tray_drop_fraction  = params.YOLO_TRAY_DROP_FRACTION;
+    // The robot's body for the self-body model. ★SHADOW's compiled silhouette (incl. wheels), the same one the
+    // countable agents' birth term uses (countable_concept slice_world_fraction); another robot needs its own polygon.
+    rc::SelfBodyModel self_body_model;
+    if (params.SELF_BODY_ENABLED)
+    {
+        self_body_model.footprint = rc::RobotFootprint::shadow().polygon();
+        self_body_model.top_z_m   = params.SELF_BODY_TOP_Z_M;
+        self_body_model.sigma_m   = params.SELF_BODY_SIGMA_M;
+    }
+    yolo_config.self_body = self_body_model;
+    std::println("[SelfBody] {} (plate top {:.3f} m body frame, sigma {:.3f} m; tray polygon = fallback until body<-zed resolves)",
+                 self_body_model.valid() ? "ON" : "OFF", self_body_model.top_z_m, self_body_model.sigma_m);
     yolo_config.accepted_labels     = params.YOLO_ACCEPTED_LABELS;
     yolo_config.second_best_margin  = params.YOLO_SECOND_BEST_MARGIN;
     yolo_config.verbose_debug       = verbose_debug_;
@@ -265,10 +278,14 @@ void SpecificWorker::initialize()
                     std::println("[SemanticMasks] class '{}' not in the model's ADE20K table — skipped", want);
             }
             if (not accepted_classes.empty())
-                zed_stages.push_back(std::make_unique<rc::SemanticMaskStage>(
+            {
+                auto sm = std::make_unique<rc::SemanticMaskStage>(
                     std::move(accepted_classes), params.SEMANTIC_MASK_MIN_AREA_FRAC,
                     params.SEMANTIC_MASK_OVERLAP_DROP_FRAC, params.SEMANTIC_MASK_MORPH_KERNEL,
-                    params.SEMANTIC_MASK_SCORE_DEFAULT));
+                    params.SEMANTIC_MASK_SCORE_DEFAULT);
+                sm->set_self_body(self_body_model);
+                zed_stages.push_back(std::move(sm));
+            }
         }
         else if (params.SEMANTIC_PUBLISH_MASKS)
             std::println("[SemanticMasks] semantic model not ready — semantic masks disabled");

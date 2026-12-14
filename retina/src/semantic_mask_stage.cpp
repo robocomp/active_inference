@@ -26,7 +26,6 @@ SemanticMaskStage::SemanticMaskStage(std::vector<std::pair<int, std::string>> ac
 
 void SemanticMaskStage::run(const PerceptionFrame& in, PerceptionResult& out)
 {
-    (void) in;
     // Only extract on a FRESH semantic map (matches the current frame). Held-last maps on decimated cycles
     // would reproject stale pixels against current depth → skew; skip them entirely.
     if (accepted_.empty() || not out.semantic || not out.semantic_fresh)
@@ -155,6 +154,16 @@ void SemanticMaskStage::run(const PerceptionFrame& in, PerceptionResult& out)
             ++drops_[ci].kept;
         }
     }
+
+    // SELF-BODY: an ADE20K component on the robot's own plate is the robot, whatever its class. (This matters more
+    // now that YOLO's plate phantoms are explained away: they no longer sit in yolo_union to suppress it.) The
+    // stage's own min_area is the floor for what is left — no new cut.
+    if (self_body_.valid() and not new_dets.empty())
+        if (const auto view = make_self_body_view(in); view)
+        {
+            rc::explain_away_self_body(new_dets, self_body_, *view, 0.0f);
+            std::erase_if(new_dets, [&](const SegDetection& d) { return cv::countNonZero(d.mask) < min_area; });
+        }
 
     if (new_dets.empty())
         return;   // drops_ is already filled — a frame where EVERYTHING died is the interesting one

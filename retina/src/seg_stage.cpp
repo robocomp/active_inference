@@ -43,7 +43,12 @@ void SegStage::run(const PerceptionFrame& in, PerceptionResult& out)
         }();
     }
     else
-        out.masks = yolo_.detect_segmentation(in.rgbd.bgr);   // ZED frame (same BGR convention as before)
+    {
+        // ZED frame (same BGR convention as before). With depth + the body←zed mount the robot's body explains its
+        // own pixels for every label; without them (mount unresolved) the processor falls back to the tray polygon.
+        const auto view = make_self_body_view(in);
+        out.masks = yolo_.detect_segmentation(in.rgbd.bgr, view ? &*view : nullptr);
+    }
 }
 
 } // namespace rc
