@@ -17,6 +17,8 @@
 #include <chrono>
 #include <cmath>
 #include <format>
+#include <map>
+#include <set>
 #include <numbers>
 #include <print>
 
@@ -418,6 +420,75 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
                 const Eigen::Vector2f q = pose.p + (len > 0.f ? u / len : 0.f) * (gq - pose.p);
                 f << "line " << u << ' ' << q.x() << ' ' << q.y() << " free " << (free_fn(q) ? 1 : 0) << " dist " << grid_planner_.distance_at(q)
                   << " extra " << extra_fn(q) << " field " << policy_nav_.field().at(q) << '\n';
+            }
+            // ── WHO DREW IT (planner_attrib.h, 2026-12-14): tourDVw_p2's dump said "free 0, dist 0.18" along a one-cell row of
+            //    hard cells and nothing about which layer put them there. For the robot and every line sample: the nearest hard
+            //    planner cell within 1 m and every source that marks it; then a census of the hard cells within 1 m of the
+            //    robot or the line, by source. Same inputs and rules as the rasteriser (test_planner_attrib checks exactness).
+            {
+                const rc::attrib::Lattice L{grid_planner_.lattice_xmin(), grid_planner_.lattice_ymin(), grid_planner_.cell_size()};
+                const float cs = grid_planner_.cell_size();
+                const int R = static_cast<int>(std::ceil(1.0f / cs));
+                const auto join = [](const std::vector<std::string> &v)
+                { std::string o; for (const auto &x : v) { if (not o.empty()) o += ','; o += x; } return o.empty() ? std::string("UNEXPLAINED") : o; };
+                const auto nearest = [&](const Eigen::Vector2f &p, const char *tag)
+                {
+                    int px, py;
+                    L.to_cell(p, px, py);
+                    float best = std::numeric_limits<float>::infinity();
+                    int bx = 0, by = 0;
+                    for (int iy = py - R; iy <= py + R; ++iy)
+                        for (int ix = px - R; ix <= px + R; ++ix)
+                            if (grid_planner_.occupied_cell(ix, iy))
+                                if (const float d = (L.centre(ix, iy) - p).norm(); d < best) { best = d; bx = ix; by = iy; }
+                    if (not std::isfinite(best)) { f << "attrib " << tag << ' ' << p.x() << ' ' << p.y() << " none within 1 m\n"; return; }
+                    const Eigen::Vector2f c = L.centre(bx, by);
+                    f << "attrib " << tag << ' ' << p.x() << ' ' << p.y() << " nearest_hard_cell (" << bx << ',' << by << ") at "
+                      << c.x() << ' ' << c.y() << " d " << best << " sources " << join(rc::attrib::hard_sources(planner_inputs_, L, bx, by)) << '\n';
+                };
+                nearest(pose.p, "robot");
+                std::map<std::string, std::pair<long, float>> census;   // source -> (cells, nearest distance to the robot)
+                std::set<std::pair<int, int>> seen;
+                const auto sweep = [&](const Eigen::Vector2f &p)
+                {
+                    int px, py;
+                    L.to_cell(p, px, py);
+                    for (int iy = py - R; iy <= py + R; ++iy)
+                        for (int ix = px - R; ix <= px + R; ++ix)
+                            if (grid_planner_.occupied_cell(ix, iy) and (L.centre(ix, iy) - p).norm() <= 1.0f and seen.insert({ix, iy}).second)
+                            {
+                                const float d = (L.centre(ix, iy) - pose.p).norm();
+                                auto src = rc::attrib::hard_sources(planner_inputs_, L, ix, iy);
+                                if (src.empty()) src.emplace_back("UNEXPLAINED");
+                                for (auto &x : src)
+                                {
+                                    if (x.starts_with("residual_")) x = x.substr(0, x.find('@'));   // census by layer, not by cell
+                                    auto &e = census.try_emplace(x, 0L, std::numeric_limits<float>::infinity()).first->second;
+                                    ++e.first;
+                                    e.second = std::min(e.second, d);
+                                }
+                            }
+                };
+                sweep(pose.p);
+                for (float u = 0.f; u <= len + 1e-4f; u += 0.10f)
+                {
+                    const Eigen::Vector2f q = pose.p + (len > 0.f ? u / len : 0.f) * (gq - pose.p);
+                    nearest(q, std::format("line {:.1f}", u).c_str());
+                    sweep(q);
+                }
+                for (const auto &[src, e] : census)
+                    f << "attrib_census " << src << " cells " << e.first << " nearest_to_robot " << e.second << '\n';
+                f << "attrib_inputs room_verts " << planner_inputs_.room.size() << " passages " << planner_inputs_.passages.size()
+                  << " polygons " << planner_inputs_.polygons.size() << " residual_cells " << planner_inputs_.cells.centres.size()
+                  << " objects " << planner_inputs_.objects.size() << " room_mask_usable " << (planner_inputs_.room_mask_usable ? 1 : 0) << '\n';
+                for (std::size_t k = 0; k < planner_inputs_.polygons.size(); ++k)
+                {
+                    const auto &poly = planner_inputs_.polygons[k];
+                    Eigen::Vector2f lo = poly.empty() ? Eigen::Vector2f::Zero() : poly.front(), hi = lo;
+                    for (const auto &v : poly) { lo = lo.cwiseMin(v); hi = hi.cwiseMax(v); }
+                    f << "attrib_polygon " << k << ' ' << rc::attrib::label_or(planner_inputs_.polygon_labels, k, "polygon")
+                      << " bbox " << lo.x() << ' ' << lo.y() << ' ' << hi.x() << ' ' << hi.y() << '\n';
+                }
             }
             std::println("[policy] {}: the field at the robot ({:.2f} m) is > 10x the straight distance ({:.2f} m) — field inputs "
                          "dumped to {}", who, f_robot, straight, fname);

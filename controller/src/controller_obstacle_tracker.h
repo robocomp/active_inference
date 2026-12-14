@@ -71,6 +71,11 @@ class ControllerObstacleTracker
         // soft layer (GridPlanner::set_world objects) with this cycle's live hits. Same rebuild as obstacle_polygons().
         // docs/superpowers/specs/2026-12-09-ox1-existence-weighted-obstacles.md
         const std::vector<rc::ObjectObstacle> &soft_objects() const { return soft_objects_; }
+        // ── WHO DREW IT (planner_attrib.h, 2026-12-14 tourDVw_p2): one name per obstacle_polygons() entry ("object:<node>",
+        //    "obstacle:<node>", "temp:o_N", "virtual:v_N") and per soft_objects() entry ("object:<node>"), same order. Diagnostic
+        //    only — the policy's field dump uses them to name the layer behind a hard cell.
+        const std::vector<std::string> &obstacle_labels() const { return obstacle_labels_; }
+        const std::vector<std::string> &soft_object_labels() const { return soft_object_labels_; }
 
         // Scans per second this process actually ACCEPTED and turned into a cloud, in WALL time over a
         // ~2 s sliding window. ★NOT the sensor's nominal rate and NOT lidar_period_ms_ (an EMA of the
@@ -303,6 +308,7 @@ class ControllerObstacleTracker
         std::vector<GraphObstacleRecord> known_graph_obstacles_;
         ControllerPolygons obstacle_polygons_;
         std::vector<rc::ObjectObstacle> soft_objects_;   // OX1: uncertain objects, priced (see soft_objects())
+        std::vector<std::string> obstacle_labels_, soft_object_labels_, read_labels_;   // planner_attrib.h (see obstacle_labels())
         ControllerObstacleVisuals display_obstacle_polygons_;
         // The robot's own body, installed by the session from the mesh the graph names. ★It was a
         // function-local `static const … = shadow()` at the self-filter, i.e. one robot's shape frozen for

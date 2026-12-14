@@ -9,10 +9,12 @@ Q := /usr/include/x86_64-linux-gnu/qt5
 QT := -I$(Q) -I$(Q)/QtCore -I$(Q)/QtGui -I$(Q)/QtWidgets -fPIC
 QT6C := $(shell pkg-config --cflags Qt6Core)
 QT6L := $(shell pkg-config --libs Qt6Core)
-all: mission_interpreter_test mission_text_test mission_ir_test mission_progress_test test_stall_giveup test_door_route test_vantage_action test_anchor_servo test_door_passage test_tracker_identity test_motion_verdict test_door_reach_session test_stall_judge
+all: mission_interpreter_test mission_text_test mission_ir_test mission_progress_test test_stall_giveup test_door_route test_vantage_action test_anchor_servo test_door_passage test_tracker_identity test_motion_verdict test_door_reach_session test_stall_judge test_planner_attrib
 test_stall_giveup: $(C)/tests/test_stall_giveup.cpp
 	g++ $(DEP) -std=c++23 -O2 -Wall -Wextra -I$(C)/src $< -o $@
 test_stall_judge: $(C)/tests/test_stall_judge.cpp
+	g++ $(DEP) -std=c++23 -O2 -Wall -Wextra -I/usr/include/eigen3 -I$(C)/src $< -o $@
+test_planner_attrib: $(C)/tests/test_planner_attrib.cpp
 	g++ $(DEP) -std=c++23 -O2 -Wall -Wextra -I/usr/include/eigen3 -I$(C)/src $< -o $@
 test_motion_verdict: $(C)/tests/test_motion_verdict.cpp
 	g++ $(DEP) -std=c++23 -O0 -g -Wall -Wextra -Wno-missing-field-initializers -I$(C)/src $< -o $@
