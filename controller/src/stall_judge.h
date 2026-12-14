@@ -86,12 +86,58 @@
  * ★NO NEW TUNED NUMBER. slip_ratio and confirm_ms keep their meanings and their values; slip_ratio is
  * reused for the attribution because "a healthy fraction of what was asked" is the same notion in both
  * halves of the question.
+ *
+ * ★★THE BASE'S HALF IS NOW EVIDENCE, NOT A FRACTION (owner ruling 2026-12-14, tourDJw_p2). "achieved < slip x commanded"
+ * had no noise model and no model of the base, and on tourDJw_p2 leg 3 it called a healthy base wedged: a policy pivot
+ * (adv 0, rotation only) opened the window, the spline took over 0.30 s before it closed and asked 0.30 m/s, and GT
+ * shows the base still at rest ~0.10 s after the command (latency + start-up ramp) and 3 mm along when the window
+ * closed. Logged: commanded 0.069 m, achieved 0.003 m -> WEDGE -> standpoint handed back -> door_left_open. tourDR2_p1
+ * has the same signature (commanded 0.07, achieved 0.002). The fraction was 4%; the evidence was nil.
+ * So the window now scores two hypotheses about its NET displacement a (metres, the norm of pos - anchor):
+ *      M  "moved as commanded"   a ~ N(c, sw^2 + (k c)^2)
+ *      W  "did not move"         a ~ N(0, sw^2)
+ *      evidence for W:  E = log N(a; 0, sw^2) - log N(a; c, sw^2 + (k c)^2)
+ * With k = 0 this is exactly the ruling's simple form, E = -(a c - c^2/2) / sw^2. Each term is a model, not a knob:
+ *   c — the travel a FREE base would have made, not the integral of the command. The command in force reaches the base
+ *       command_latency_s late, a command inside the base's deadband is a target of 0, and the speed ramps toward the
+ *       target at the base's own accel/decel — the same plant UnseenContact (local_policy/unseen_contact.h, ruling D3)
+ *       predicts with, for the same reason: with cmd*dt every start-up read as "blocked". It is the CHORD of that travel
+ *       along the measured heading (convention-free: relative to the anchor heading), because a net displacement is
+ *       what is observed. This term is what clears tourDJ: in 0.25 s from rest at 0.5 m/s^2 a free base covers ~9 mm,
+ *       and 3 mm against 9 mm in 15 mm of noise is no evidence of anything.
+ *   sw — ★the RELATIVE noise of the pose stream over THIS window, not the absolute localisation sigma. Whether the body
+ *       moved over 3 s is a question about how much two poses 3 s apart disagree by noise alone, which is what the
+ *       pose stream's measured OU variogram gives: per axis E[(e(t+tau)-e(t))^2] = 2 s^2 (1 - exp(-tau/T)), s 0.064 m,
+ *       T 115 s (Policy.PoseDriftSigmaM / PoseDriftTimeS, fitted on 91 healthy runs, 2026-10-20 — NOT on these
+ *       numbers). For a 3 s window that is 0.015 m. The live absolute sigma (pose_sigma_m) never enters this branch,
+ *       so a bad or inflated covariance CANNOT switch wedge detection off — the self-test pins it at 1 m and checks.
+ *       (The absolute sigma was the old ThrottleStall yardstick and still is; that branch is unchanged.)
+ *   k — the command-execution scatter of a free base, proportional to the travel (ChainMonitor.SlipSigma 0.05 per
+ *       metre, the odometry slip already FLAGGED there). It is why a base that covered half its command is not
+ *       "did not move": under M a 17 cm move against a 37 cm command is a slip, under W it is impossible.
+ *   ACCUMULATION AND DECISION. P(wedged) is a two-state belief carried across consecutive windows of one pursuit: a
+ *   wedge PERSISTS until something acts on it (the escape resets the judge), and each window first admits a new onset
+ *   with probability kPriorWedged — 0.01, the same stated base rate as UnseenContact::kPriorBlocked ("the fraction of
+ *   commanded motions blocked by something the LiDAR cannot see"; static_assert'ed equal in controller_session.cpp).
+ *   So logit P <- logit(P + (1-P) prior) + E. Weak evidence adds up across windows; a healthy window drives P to ~0 and
+ *   the next window's onset puts it straight back at the prior, so a long healthy drive never buries a later wedge.
+ *   A window whose free base would not have moved at all (c = 0: rotation only, or a command inside the deadband)
+ *   tests nothing and changes nothing. ⚠FLAGGED: the decision is the MAP one, P(wedged) > 1/2 — the Bayes decision
+ *   under equal costs. The costs are not equal (an escape reverses, drops a virtual obstacle and replans; a missed
+ *   wedge waits one more window), but no measured cost ratio exists to put in its place; 1/2 is not fitted to anything.
+ *   With these numbers a 0.3 m blocked push scores ~+90 nats in its first 3 s window (wedged as fast as before) and
+ *   the tourDJ pivot +0.06 (P 0.011, not wedged).
  */
 
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <deque>
+#include <limits>
+#include <utility>
 #include <Eigen/Dense>
 
 namespace rc
@@ -119,7 +165,20 @@ public:
     {
         float slip_ratio = 0.25f;    // achieved/asked below this over a full window is a failure
         float confirm_ms = 1500.f;   // how long the robot is watched before being judged
+        // ── the FREE base: what "moved as commanded" predicts (the session passes the policy's BaseLimits) ──
+        float base_accel_mps2 = 0.5f;      // BaseLimits::a_lin (capability, else goal_adapter's fallback 0.5); <= 0 = instant
+        float base_decel_mps2 = 0.5f;      // BaseLimits::d_lin (Policy.WheelDecelMps2, measured 0.5); <= 0 = instant
+        float base_min_speed_mps = 0.04f;  // BaseLimits::v_min_eff, the deadband: a command below it does not move the base
+        float command_latency_s = 0.06f;   // Policy.CommandLatencyS (PROVISIONAL there)
+        // ── the pose stream's RELATIVE noise: its OU variogram (Policy.PoseDriftSigmaM / PoseDriftTimeS) ──
+        float pose_drift_sigma_m = 0.064f;
+        float pose_drift_time_s = 115.f;
+        // ── the free base's execution scatter, per metre commanded (ChainMonitor.SlipSigma, FLAGGED there) ──
+        float slip_sigma_per_m = 0.05f;
     };
+    // The prior probability that a window of commanded travel is wedged — the same stated base rate as
+    // rc::policy::UnseenContact::kPriorBlocked (asserted equal in controller_session.cpp). Not fitted.
+    static constexpr float kPriorWedged = 0.01f;
 
     struct Report
     {
@@ -131,9 +190,18 @@ public:
         float delivered = 1.f;     // commanded_m / asked_m: how much of the ask survived the limiter
         float asked_rot_rad = 0.f;     // heading the robot was TOLD to sweep over the window
         float achieved_rot_rad = 0.f;  // NET heading change over it — near zero for a chatter
+        float predicted_m = 0.f;       // c: the net travel a FREE base would have made (latency, ramp, deadband)
+        float sigma_rel_m = 0.f;       // sw: the pose stream's relative noise over this window
+        float evidence_nats = 0.f;     // E: log N(a;0,sw^2) - log N(a;c,sw^2+(kc)^2); > 0 favours "did not move"
+        float p_wedged = 0.f;          // the posterior after this window
     };
 
-    void reset() { armed_ = false; since_ms_ = 0; asked_m_ = 0.f; commanded_m_ = 0.f; asked_rot_ = 0.f; }
+    void reset()
+    {
+        armed_ = false; since_ms_ = 0; asked_m_ = 0.f; commanded_m_ = 0.f; asked_rot_ = 0.f;
+        free_v_ = 0.f; v_in_force_ = 0.f; pending_.clear(); chord_.setZero(); p_wedged_ = 0.f;
+    }
+    [[nodiscard]] float p_wedged() const { return p_wedged_; }
     [[nodiscard]] bool armed() const { return armed_; }
     // The window's start, or 0 when none is open. ★`armed_` is a separate flag rather than `since_ms_ != 0`
     // because a timestamp of 0 is a legal instant — it is what a bench, a replay or a monotonic clock
@@ -142,10 +210,11 @@ public:
     [[nodiscard]] std::uint64_t since_ms() const { return armed_ ? since_ms_ : 0; }
 
     // One control cycle. `asked_mps` is the tracker's translation BEFORE any limiter; `commanded_mps` is
-    // what was actually sent to the base. They are equal when nothing is limiting. `pose_sigma_m` is the
-    // localiser's position sigma — the resolution at which "did it move" can be answered at all; it is
-    // consulted ONLY on the throttled branch (see the header), so 0 is a safe value everywhere else.
-    Report note(bool pursuing, float asked_mps, float commanded_mps, float pose_sigma_m,
+    // what was actually sent to the base. They are equal when nothing is limiting. `measured_mps` is the base's
+    // measured speed, read only when a window opens: the free base starts from what the body is actually doing.
+    // `pose_sigma_m` is the localiser's ABSOLUTE position sigma; it is consulted ONLY on the throttled branch
+    // (see the header) and never by the wedge evidence, so 0 is a safe value everywhere else.
+    Report note(bool pursuing, float asked_mps, float commanded_mps, float measured_mps, float pose_sigma_m,
                 const Eigen::Vector2f &pos_room, float heading_rad, float commanded_rot_rps,
                 std::uint64_t now_ms, const Params &p)
     {
@@ -174,17 +243,24 @@ public:
             asked_m_ = 0.f;
             commanded_m_ = 0.f;
             asked_rot_ = 0.f;
+            // The free base starts where the body is: a window that opens on a moving robot predicts it keeps moving.
+            free_v_ = v_in_force_ = std::max(0.f, measured_mps);
+            pending_.clear();
+            chord_.setZero();
+            push_command(now_ms, commanded_mps, p);
             return r;
         }
         const float dt = static_cast<float>(now_ms - last_ms_) * 1e-3f;
-        last_ms_ = now_ms;
         if (dt > 0.f)
         {
             asked_m_ += asked_mps * dt;
             commanded_m_ += std::max(0.f, commanded_mps) * dt;
             // How much heading the robot was TOLD to sweep — the rotational twin of asked_m_.
             asked_rot_ += std::abs(commanded_rot_rps) * dt;
+            advance_free_base(last_ms_, now_ms, std::remainder(heading_rad - anchor_heading_, 2.f * static_cast<float>(M_PI)), p);
         }
+        push_command(now_ms, commanded_mps, p);
+        last_ms_ = now_ms;
 
         // ★JUDGED AT THE END OF A FULL WINDOW, NEVER CONTINUOUSLY. Early on, the asked travel is a few
         // centimetres, so ANY pose jitter clears slip_ratio x that, restarts the clock, and the window
@@ -202,6 +278,30 @@ public:
         r.achieved_rot_rad = std::abs(std::remainder(heading_rad - anchor_heading_,
                                                      2.f * static_cast<float>(M_PI)));
 
+        // ── THE WEDGE EVIDENCE (header, "THE BASE'S HALF IS NOW EVIDENCE"). Computed every window, so the belief
+        // follows the body whatever the verdict below says about the cause.
+        {
+            const double tau = r.window_s, s0 = p.pose_drift_sigma_m, T = p.pose_drift_time_s;
+            const double decorr = T > 0.0 ? -std::expm1(-tau / T) : 1.0;   // 1 - exp(-tau/T), exact for small tau/T
+            // Numerical guard only (a zero-noise model would divide by zero): the smallest positive double, not a floor.
+            const double sw2 = std::max(2.0 * s0 * s0 * decorr, std::numeric_limits<double>::min());
+            const double c = chord_.norm(), a = r.achieved_m, kc = p.slip_sigma_per_m * c;
+            const double sm2 = sw2 + kc * kc;
+            r.predicted_m = static_cast<float>(c);
+            r.sigma_rel_m = static_cast<float>(std::sqrt(sw2));
+            if (c > 0.0)   // a free base that would not have moved tests nothing: no onset, no evidence
+            {
+                const double E = (-a * a / (2.0 * sw2) - 0.5 * std::log(sw2))
+                               - (-(a - c) * (a - c) / (2.0 * sm2) - 0.5 * std::log(sm2));
+                const double prior = kPriorWedged;
+                const double pp = p_wedged_ + (1.0 - p_wedged_) * prior;          // a wedge persists; a new one may begin
+                const double L = std::log(pp) - std::log1p(-pp) + E;
+                p_wedged_ = static_cast<float>(1.0 / (1.0 + std::exp(-L)));
+                r.evidence_nats = static_cast<float>(E);
+            }
+            r.p_wedged = p_wedged_;
+        }
+
         // ★THE ROTATIONAL TEST FIRST, because a spin asks for no translation and every test below is
         // about translation. It is the SAME question the wedge test asks, on the other axis: you were
         // told to sweep this much heading — did you end up anywhere new? A converging turn nets what it
@@ -214,8 +314,9 @@ public:
         else if (r.achieved_m >= p.slip_ratio * asked_m_)
             r.verdict = StallVerdict::None;                    // going where it intended
         // A real command (the limiter left most of the ask alone) that the base then failed. BOTH halves
-        // are required — see the header for the two live failures that each half alone produced.
-        else if (r.delivered >= p.slip_ratio and r.achieved_m < p.slip_ratio * commanded_m_)
+        // are required — see the header for the two live failures that each half alone produced. "Failed" is now the
+        // posterior, not a fraction: the MAP decision on P(wedged) (FLAGGED in the header).
+        else if (r.delivered >= p.slip_ratio and p_wedged_ > 0.5f)
             r.verdict = StallVerdict::Wedge;
         else if (r.achieved_m > std::max(0.f, pose_sigma_m))
             r.verdict = StallVerdict::None;                    // base obeyed; throttled but still moving
@@ -230,17 +331,66 @@ public:
         asked_m_ = 0.f;
         commanded_m_ = 0.f;
         asked_rot_ = 0.f;
+        chord_.setZero();   // the free base's speed and its pending commands carry on: the body does not stop here
         return r;
     }
 
     static bool self_test();
 
 private:
+    // A command sent at t reaches the base at t + latency; inside the deadband it is a target of 0.
+    void push_command(std::uint64_t now_ms, float commanded_mps, const Params &p)
+    {
+        const float v = std::max(0.f, commanded_mps);
+        pending_.emplace_back(now_ms, v >= p.base_min_speed_mps ? v : 0.f);
+    }
+    // Integrate the free base over [t0, t1]: the command in force switches at each pending stamp + latency, and the
+    // speed ramps toward it at the base's accel/decel. The travel is added along the heading relative to the anchor.
+    void advance_free_base(std::uint64_t t0, std::uint64_t t1, float rel_heading, const Params &p)
+    {
+        const auto lat_ms = static_cast<std::uint64_t>(std::max(0.f, p.command_latency_s) * 1000.f + 0.5f);
+        const Eigen::Vector2f dir{std::cos(rel_heading), std::sin(rel_heading)};
+        std::uint64_t t = t0;
+        while (t < t1)
+        {
+            while (not pending_.empty() and pending_.front().first + lat_ms <= t)
+            {
+                v_in_force_ = pending_.front().second;
+                pending_.pop_front();
+            }
+            const std::uint64_t next = pending_.empty() ? t1 : std::min(t1, pending_.front().first + lat_ms);
+            chord_ += ramp(static_cast<float>(next - t) * 1e-3f, p) * dir;
+            t = next;
+        }
+    }
+    // Distance covered in h seconds while free_v_ ramps toward v_in_force_; updates free_v_.
+    float ramp(float h, const Params &p)
+    {
+        const float target = v_in_force_;
+        const float rate = target > free_v_ ? p.base_accel_mps2 : p.base_decel_mps2;
+        if (rate <= 0.f or target == free_v_) { free_v_ = target; return target * h; }
+        const float t_reach = std::abs(target - free_v_) / rate;
+        const float sgn = target > free_v_ ? 1.f : -1.f;
+        if (h <= t_reach)
+        {
+            const float d = free_v_ * h + 0.5f * sgn * rate * h * h;
+            free_v_ += sgn * rate * h;
+            return d;
+        }
+        const float d = 0.5f * (free_v_ + target) * t_reach + target * (h - t_reach);
+        free_v_ = target;
+        return d;
+    }
+
     bool armed_ = false;
     std::uint64_t since_ms_ = 0, last_ms_ = 0;
     Eigen::Vector2f anchor_ = Eigen::Vector2f::Zero();
     float anchor_heading_ = 0.f;
     float asked_m_ = 0.f, commanded_m_ = 0.f, asked_rot_ = 0.f;
+    float free_v_ = 0.f, v_in_force_ = 0.f;                     // the free base's speed, and the command it is chasing
+    std::deque<std::pair<std::uint64_t, float>> pending_;        // commands sent, not yet reached the base
+    Eigen::Vector2f chord_ = Eigen::Vector2f::Zero();            // the free base's net travel this window
+    float p_wedged_ = 0.f;   // P(wedged), carried across windows of one pursuit; 0 before any commanded travel (onset adds the prior)
 };
 
 // ── SELF TEST ────────────────────────────────────────────────────────────────────────────────────
@@ -277,7 +427,7 @@ inline bool StallJudge::self_test()
             const Eigen::Vector2f reported{truth.x() + wander(i, jitter_m),
                                            truth.y() + wander(i + 7, jitter_m)};
             // Pure-translation cases: heading fixed, no rotation commanded.
-            const auto r = j.note(true, asked_mps, asked_mps * delivered, sigma, reported,
+            const auto r = j.note(true, asked_mps, asked_mps * delivered, real_mps, sigma, reported,
                                   0.f, 0.f, t, p);
             if (r.verdict != StallVerdict::None and last.verdict == StallVerdict::None) last = r;
             truth.x() += real_mps * 0.05f;
@@ -402,7 +552,7 @@ inline bool StallJudge::self_test()
         for (int i = 0; i < 200; ++i)
         {
             const float th = 0.8f * static_cast<float>(i) * 0.05f;   // the heading it was told to sweep
-            if (j.note(true, 0.f, 0.f, 0.20f, {0.f, 0.f}, th, 0.8f,
+            if (j.note(true, 0.f, 0.f, 0.f, 0.20f, {0.f, 0.f}, th, 0.8f,
                        static_cast<std::uint64_t>(i) * 50u, p).verdict
                 != StallVerdict::None) fired = true;
         }
@@ -421,7 +571,7 @@ inline bool StallJudge::self_test()
         {
             const float th = 0.05f * std::sin(static_cast<float>(i) * 1.5f);   // ±3 deg, nets nothing
             const float rot = (i % 2 == 0) ? 0.8f : -0.8f;
-            if (j.note(true, 0.f, 0.f, 0.20f, {0.f, 0.f}, th, rot,
+            if (j.note(true, 0.f, 0.f, 0.f, 0.20f, {0.f, 0.f}, th, rot,
                        static_cast<std::uint64_t>(i) * 50u, p).verdict
                 == StallVerdict::Spinning) spun = true;
         }
@@ -441,7 +591,7 @@ inline bool StallJudge::self_test()
         {
             pos.x() += 0.4f * 0.05f;                                  // 0.4 m/s of real progress
             const float th = 0.05f * std::sin(static_cast<float>(i) * 1.5f);
-            if (j.note(true, 0.4f, 0.4f, 0.20f, pos, th, (i % 2 == 0) ? 0.8f : -0.8f,
+            if (j.note(true, 0.4f, 0.4f, 0.4f, 0.20f, pos, th, (i % 2 == 0) ? 0.8f : -0.8f,
                        static_cast<std::uint64_t>(i) * 50u, p).verdict
                 == StallVerdict::Spinning) spun = true;
         }
@@ -464,7 +614,7 @@ inline bool StallJudge::self_test()
         for (int i = 0; i * 50 <= 15000; ++i)
         {
             const Eigen::Vector2f rep{pos.x() + 0.010f * std::sin(i * 2.399f), pos.y()};
-            if (j.note(true, 0.071f, 0.011f, 0.20f, rep, 0.f, 0.f,
+            if (j.note(true, 0.071f, 0.011f, 0.f, 0.20f, rep, 0.f, 0.f,
                        static_cast<std::uint64_t>(i) * 50u, p).verdict
                 == StallVerdict::ThrottleStall) ++stalls;
         }
@@ -472,6 +622,106 @@ inline bool StallJudge::self_test()
                     stalls, p.confirm_ms / 1000.f);
         check(stalls >= 8, "★a deadlock must report throughout, or the log cannot distinguish 15 s of "
                            "frozen from one bad window");
+    }
+
+    // ── THE SHIPPED WINDOW (config: StuckSlipRatio 0.12, StuckConfirmMs 3000) ──────────────────────────
+    Params ps = p;
+    ps.slip_ratio = 0.12f;
+    ps.confirm_ms = 3000.f;
+
+    // (9) ★THE tourDJw_p2 PIVOT, REPLAYED (controller.log ~2516-2541, stall_events.csv t 1797243934309; the per-cycle
+    // command from proximity_obstacles.csv, the truth from gt_error.csv). The policy turned in place for 2.75 s (adv 0,
+    // rot decaying 0.74 -> 0.18 rad/s) - the ROTATION opened the window. Then the spline took over: asked 0.30 m/s, the
+    // limiter delivered 74.6%, and the window closed 0.30 s later. GT: the base stood still until ~0.10 s after the
+    // command (latency + the start-up ramp) and had covered 3 mm when the window closed. Logged: asked 0.092 m,
+    // commanded 0.069 m, achieved 0.003 m, pose sigma 0.039 m -> judged a WEDGE, standpoint handed back, mission failed
+    // door_left_open. The base did exactly what a free base does in the first 0.3 s of a command: it is NOT a wedge.
+    {
+        StallJudge j;
+        Report hit;
+        float th = 0.f;
+        for (int i = 0; i * 50 <= 3100; ++i)
+        {
+            const float t = static_cast<float>(i) * 0.05f;
+            const bool spline = t >= 2.775f;   // first commanded tick 2.80 s: 6 ticks = 0.30 s
+            const float rot = spline ? 1.0f : 0.74f - (0.74f - 0.18f) * t / 2.80f;
+            const float x = t < 2.90f ? 0.f : 0.003f * std::min(1.f, ((t - 2.90f) / 0.15f) * ((t - 2.90f) / 0.15f));
+            const auto r = j.note(true, spline ? 0.30f : 0.f, spline ? 0.30f * 0.746f : 0.f, 0.f, 0.0387f,
+                                  Eigen::Vector2f{x, 0.f}, th, rot, static_cast<std::uint64_t>(i) * 50u, ps);
+            th += 0.77f * rot * 0.05f;   // achieved/asked heading 0.90/1.17 rad, as logged
+            if (r.window_s > 0.f and hit.window_s == 0.f) hit = r;
+        }
+        const bool old_rule = hit.delivered >= ps.slip_ratio and hit.achieved_m < ps.slip_ratio * hit.commanded_m;
+        std::printf("  tourDJ pivot replay: verdict %d  asked %.3f m, commanded %.3f m, achieved %.4f m, delivered %.3f "
+                    "(old 12%% rule: %s) | free base %.4f m, sw %.4f m, E %+.2f nats, P(wedged) %.4f\n",
+                    static_cast<int>(hit.verdict), hit.asked_m, hit.commanded_m, hit.achieved_m, hit.delivered,
+                    old_rule ? "WEDGE" : "no", hit.predicted_m, hit.sigma_rel_m, hit.evidence_nats, hit.p_wedged);
+        check(old_rule, "★the replay must reproduce the logged numbers the old rule called a wedge, or it proves nothing");
+        check(hit.window_s > 0.f and hit.verdict != StallVerdict::Wedge,
+              "★★a pivot whose translation started 0.3 s before the window closed is not a wedge (tourDJw_p2 leg 3)");
+    }
+
+    // (10) ★A REAL BLOCKED PUSH: 0.3 m commanded over the 3 s window (0.10 m/s, nothing limiting), the body does not move
+    // (1 cm pose wander). Must be a WEDGE at the first window, exactly as fast as before — and an absurd absolute pose
+    // sigma (1 m) must not change that: a bad covariance can never switch wedge detection off.
+    for (const float sigma : {0.0387f, 1.0f})
+    {
+        StallJudge j;
+        std::uint64_t first_ms = 0;
+        Report w;
+        for (int i = 0; i * 50 <= 6000 and first_ms == 0; ++i)
+        {
+            const Eigen::Vector2f rep{wander(i, 0.010f), wander(i + 7, 0.010f)};
+            const auto r = j.note(true, 0.10f, 0.10f, 0.f, sigma, rep, 0.f, 0.f, static_cast<std::uint64_t>(i) * 50u, ps);
+            if (r.verdict == StallVerdict::Wedge) { first_ms = static_cast<std::uint64_t>(i) * 50u; w = r; }
+        }
+        std::printf("  blocked 0.3 m push (abs sigma %.2f m): wedge at %.2f s | free base %.3f m, achieved %.3f m, "
+                    "sw %.4f m, E %+.1f nats, P(wedged) %.4f\n", sigma, first_ms * 1e-3, w.predicted_m, w.achieved_m,
+                    w.sigma_rel_m, w.evidence_nats, w.p_wedged);
+        check(first_ms > 0 and first_ms <= static_cast<std::uint64_t>(ps.confirm_ms) + 50u,
+              "★a body that does not move under 0.3 m of command is wedged, at the first window (as fast as before), "
+              "whatever the absolute pose sigma says");
+    }
+
+    // (11) A LONG HEALTHY DRIVE MUST NOT BURY A LATER WEDGE. 30 s at 0.3 m/s (every window drives P(wedged) towards 0),
+    // then the body stops dead under the same command. Each window re-admits the onset prior, so the first full blocked
+    // window must decide it — the old rule's speed, not slower because of the history.
+    {
+        StallJudge j;
+        float x = 0.f;
+        std::uint64_t first_ms = 0;
+        for (int i = 0; i * 50 <= 45000 and first_ms == 0; ++i)
+        {
+            const bool blocked = i * 50 >= 30000;
+            const auto r = j.note(true, 0.30f, 0.30f, blocked ? 0.f : 0.30f, 0.04f,
+                                  Eigen::Vector2f{x + wander(i, 0.010f), wander(i + 7, 0.010f)}, 0.f, 0.f,
+                                  static_cast<std::uint64_t>(i) * 50u, ps);
+            if (r.verdict == StallVerdict::Wedge) first_ms = static_cast<std::uint64_t>(i) * 50u;
+            if (r.window_s > 0.f and not blocked)
+                check(r.verdict == StallVerdict::None, "a healthy 0.3 m/s drive is never judged");
+            if (not blocked) x += 0.30f * 0.05f;
+        }
+        std::printf("  30 s healthy, then blocked at 30.0 s: wedge at %.2f s\n", first_ms * 1e-3);
+        check(first_ms > 30000u and first_ms <= 30000u + 2u * static_cast<std::uint64_t>(ps.confirm_ms) + 100u,
+              "★a long healthy history must not delay the wedge beyond the first full blocked window");
+    }
+
+    // (12) THE RULING'S SIMPLE FORM. With no execution scatter (k = 0) the evidence must be exactly
+    // E = -(a c - c^2/2) / sw^2 — checked on the judge's own reported a, c, sw, so the formula and the code cannot drift.
+    {
+        Params p0 = ps;
+        p0.slip_sigma_per_m = 0.f;
+        StallJudge j;
+        Report w;
+        for (int i = 0; i * 50 <= 3100 and w.window_s == 0.f; ++i)
+            w = j.note(true, 0.05f, 0.05f, 0.f, 0.04f, Eigen::Vector2f{0.004f * static_cast<float>(i) * 0.05f, 0.f}, 0.f,
+                       0.f, static_cast<std::uint64_t>(i) * 50u, p0);
+        const double a = w.achieved_m, c = w.predicted_m, s2 = double(w.sigma_rel_m) * w.sigma_rel_m;
+        const double simple = -(a * c - c * c / 2.0) / s2;
+        std::printf("  simple form: a %.4f c %.4f sw %.4f -> E %.3f (formula %.3f)\n", a, c, w.sigma_rel_m, w.evidence_nats,
+                    simple);
+        check(c > 0.0 and std::abs(w.evidence_nats - simple) < 1e-3 * std::max(1.0, std::abs(simple)),
+              "with k = 0 the evidence is the owner's (a c - c^2/2)/sigma^2, sign-flipped to favour 'did not move'");
     }
 
     std::printf("StallJudge::self_test %s\n", ok ? "PASS" : "FAIL");
