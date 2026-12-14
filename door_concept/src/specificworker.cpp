@@ -3310,18 +3310,34 @@ void SpecificWorker::step_pragmatic_affordances(rc::DoorInstance& inst)
                    inst.node_name, rc::affordance::to_string(inst.aff_open.outcome()),
                    st.p_open, st.p_open_known ? "" : ", unmeasured");
         // ★ A DOOR WE TRIED TO OPEN AND THAT DID NOT OPEN (clean5: door_4, a phantom, 18 attempts, L +4.45 throughout, the tour never left the room).
-        //   The satisfied case is the likelihood ratio above; its complement is the same ratio against. A claim with no request made says nothing.
-        if (const float l = rc::door::core::open_attempt_llr(inst.open_actuated, inst.open_request_no_door,
-                                                             inst.aff_open.outcome() == rc::affordance::Outcome::Satisfied, cfg_.exist_actuation_llr);
-            l < 0.0f)
+        // ★owner 12-14 (tourDH_p1 door_3): a request that went out is judged against the BELIEF, with its update delay — not the
+        //   controller's verdict — and stays live until this door's next actuation (core/open_attempt.h). Nothing that opens at this
+        //   place (no request could go out) is the old fixed ratio against; a claim with no request made says nothing.
+        if (inst.open_actuated)
+        {
+            const float d = inst.open_attempt.start(inst.open_due_s, st.p_open, inst.leaf_obs_s, inst.leaf_obs_interval_s, cfg_.exist_actuation_llr);
+            inst.pending_actuation_llr += d;
+            std::print("door_concept: [existence] {} open attempt judged against the belief: P(open) {:.2f}, {:.1f} s of leaf looks since "
+                       "the swing's end (look interval {:.2f} s) — {:+.2f} nats, live until this door's next actuation\n",
+                       inst.node_name, st.p_open, std::max(0.0, inst.leaf_obs_s - inst.open_due_s), inst.leaf_obs_interval_s, d);
+        }
+        else if (const float l = rc::door::core::open_attempt_llr(false, inst.open_request_no_door, false, cfg_.exist_actuation_llr); l < 0.0f)
         {
             inst.pending_actuation_llr += l;
-            std::print("door_concept: [existence] {} did not open on our attempt ({}) — P(exists) {:.2f}, {:.2f} nats at the next update\n",
-                       inst.node_name, inst.open_actuated ? "request sent, never seen open" : "nothing that opens is at this place",
-                       inst.belief.p(), l);
+            std::print("door_concept: [existence] {} did not open on our attempt (nothing that opens is at this place) — P(exists) {:.2f}, "
+                       "{:.2f} nats at the next update\n", inst.node_name, inst.belief.p(), l);
         }
         inst.open_request_no_door = false;
-        actuation_evidence("open", inst.open_actuated, inst.aff_open);
+        inst.open_actuated = false;   // judged above (the attempt term replaces the old satisfied/failed pair)
+    }
+    if (inst.open_attempt.live)
+    {   // the attempt's term follows the belief (replaced, never accumulated) until this door's next actuation
+        const float before = inst.open_attempt.applied;
+        const float d = inst.open_attempt.update(st.p_open, inst.leaf_obs_s, inst.leaf_obs_interval_s, cfg_.exist_actuation_llr);
+        inst.pending_actuation_llr += d;
+        if (std::abs(d) > 0.0f and std::signbit(before) != std::signbit(inst.open_attempt.applied))
+            std::print("door_concept: [existence] {} open attempt now {:+.2f} nats (P(open) {:.2f})\n", inst.node_name,
+                       inst.open_attempt.applied, st.p_open);
     }
 
     if (inst.aff_cross.consume_claim())
@@ -3583,6 +3599,12 @@ bool SpecificWorker::request_door_actuation_impl(rc::DoorInstance& inst, bool op
         inst.phi_cmd_rate   = cfg_.pragmatic.actuation_swing_rate;   // MUST match the bridge; see the config
         inst.phi_cmd_t0     = std::chrono::steady_clock::now();
         inst.phi_cmd_active = true;
+        // owner 12-14 (core/open_attempt.h): a new actuation of this door ends the last open attempt's evidence window; an open
+        // starts the next one's clock — the leaf, if the door is real, stands open from the swing's end
+        inst.open_attempt.freeze();
+        if (open)
+            inst.open_due_s = std::chrono::duration<double>(inst.phi_cmd_t0.time_since_epoch()).count()
+                            + (inst.phi_cmd_rate > 0.0f ? std::abs(inst.phi_cmd_to - inst.phi_cmd_from) / inst.phi_cmd_rate : 0.0f);
         std::println("door_concept: [phi] anticipating {} swing {:.2f} -> {:.2f} rad at {:.2f} rad/s",
                      inst.node_name, inst.phi_cmd_from, inst.phi_cmd_to, inst.phi_cmd_rate);
         // ★ONE PHYSICAL DOOR, ONE LEAF (warm34). The provider door id names the PHYSICAL leaf; this face is one of its faces.

@@ -13,6 +13,8 @@
 // Nothing here decides; door_decision.h does, on PlaceBelief::L().
 #pragma once
 #include <unordered_map>
+#include <cmath>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -22,6 +24,7 @@
 #include <string>
 #include <vector>
 #include <Eigen/Dense>
+#include "open_attempt.h"
 #include "camera_model.h"
 #include "detector_model.h"
 #include "door_existence.h"

@@ -26,6 +26,7 @@
 
 #include <Eigen/Dense>
 
+#include "core/open_attempt.h"
 #include "../../common/exclusion/claims.h"        // rc::exclusion::Seniority (SHARED, pure)
 #include "door_model.h"        // DoorModel / DoorState
 #include "door_identity_table.h"   // kFitWithoutFreshDataFrames
@@ -320,6 +321,12 @@ struct DoorFitState
     // A commanded open/close seen satisfied since the last existence update (the actuator reply path): consumed ONCE, into
     // the view current at the next update (ViewLedger::add_actuation).
     float pending_actuation_llr = 0.0f;
+    // ★owner 12-14 (core/open_attempt.h): our last open request's swing-end time and the live term its claim's end started; the
+    // belief's leaf looks (the cycles the leaf channel measured) and their interval, the update-latency covariate it is judged with
+    double open_due_s = 0.0;
+    rc::door::core::OpenAttemptTerm open_attempt;
+    double leaf_obs_s = -std::numeric_limits<double>::infinity();
+    float  leaf_obs_interval_s = std::numeric_limits<float>::quiet_NaN();
     // The remembered place row this door descends from (a restored door's own row; a candidate's matched row at its birth). Keys the
     // place table's revisit sample (PlaceTable::sample_revisit: one per place per visit - found on the first detection / birth,
     // not found on a removal). Empty = a place never remembered.
