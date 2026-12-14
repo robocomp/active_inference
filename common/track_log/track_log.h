@@ -85,11 +85,14 @@ struct Row
     int   cam_pts = 0;                // camera points of this update (on-surface + residual)
     int   lidar_pts = 0;              // LiDAR returns the update selected (the latest update's, as the agent's diagnostics hold it)
     RobotPose robot;                  // robot pose in the room frame, this cycle (the current pose, ts=0)
+    // GF2 (spec 2026-12-14 rev 1; countable only, NaN elsewhere): the learned measurement-noise scale λ̂ after this cycle, the update's
+    // innovation chi-square d² and its DOF k, and the engine's three-way P(moved).
+    float lambda_hat = NAN, innov_d2 = NAN, innov_k = NAN, p_moved = NAN;
 };
 
 inline constexpr std::string_view kHeader =
     "wall_ms,capture_ms,agent,node,node_id,class,room_id,cx,cy,cz,yaw,w,d,h,sd_x,sd_y,sd_yaw,sd_w,sd_d,sd_h,"
-    "exist_L,exist_p,measured,mask_px,cam_pts,lidar_pts,robot_x,robot_y,robot_yaw\n";
+    "exist_L,exist_p,measured,mask_px,cam_pts,lidar_pts,robot_x,robot_y,robot_yaw,lambda_hat,innov_d2,innov_k,p_moved\n";
 
 // Sum of the mask pixels of the slices `idxs` of a packet (any packet with .slices[i].pixel_begin/.pixel_end).
 template <class Packet, class Idxs>
@@ -107,12 +110,12 @@ int mask_pixels_of(const Packet& pkt, const Idxs& idxs)
 inline std::string format_row(const Row& r)
 {
     return std::format("{},{},{},{},{},{},{},{:.6g},{:.6g},{:.6g},{:.6g},{:.6g},{:.6g},{:.6g},{:.6g},{:.6g},{:.6g},{:.6g},{:.6g},{:.6g},"
-                       "{:.6g},{:.6g},{},{},{},{},{:.6g},{:.6g},{:.6g}\n",
+                       "{:.6g},{:.6g},{},{},{},{},{:.6g},{:.6g},{:.6g},{:.6g},{:.6g},{:.6g},{:.6g}\n",
                        r.wall_ms, r.capture_ms, r.agent, r.node, r.node_id, r.cls, r.room_id,
                        r.cx, r.cy, r.cz, r.yaw, r.w, r.d, r.h, r.sd_x, r.sd_y, r.sd_yaw, r.sd_w, r.sd_d, r.sd_h,
                        r.exist_L, r.exist_p, r.measured, r.mask_px, r.cam_pts, r.lidar_pts,
                        r.robot.ok ? r.robot.x : float(NAN), r.robot.ok ? r.robot.y : float(NAN),
-                       r.robot.ok ? r.robot.yaw : float(NAN));
+                       r.robot.ok ? r.robot.yaw : float(NAN), r.lambda_hat, r.innov_d2, r.innov_k, r.p_moved);
 }
 
 // The writer. Lazily opened on the first row; an empty path means the log is off.

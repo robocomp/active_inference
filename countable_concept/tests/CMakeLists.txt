@@ -905,3 +905,14 @@ target_include_directories(track_log_test PRIVATE ../../common)
 target_compile_options(track_log_test PRIVATE -O2)
 target_link_libraries(track_log_test PRIVATE Eigen3::Eigen)
 add_test(NAME track_log_test COMMAND track_log_test)
+
+# GF2 (spec 2026-12-14 instability-raises-look-value, rev 1): the three-way split (noise λ / moved / outlier), the capped-update move
+# term, the replace share, self-body and size-aware association — each case run BASE (red) and GF2. Run: ./instability_precision_test
+add_executable(instability_precision_test instability_precision_test.cpp ../src/countable_belief.cpp
+               ../../common/robot_footprint/robot_footprint.cpp ../../common/robot_footprint/mesh_hull.cpp)
+target_include_directories(instability_precision_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(instability_precision_test PRIVATE -O2)
+target_link_libraries(instability_precision_test PRIVATE Eigen3::Eigen)
+add_test(NAME instability_precision_test COMMAND instability_precision_test)
+# KNOWN FAILING (spec rev 3, the parked gap): a parked robot watching an object rock — nothing widens σ (λ̂ is logged only).
+add_test(NAME instability_sigma_parked_known_failing COMMAND instability_precision_test sigma)

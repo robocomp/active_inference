@@ -91,6 +91,8 @@ move_rate_per_day = 0.0027
 move_scale_m = 0.5
 move_scale_rad = 0.5
 source = "uncited convention: a bed is rearranged about once a year (1/365 per day), moved a bed-width or so (0.5 m) and possibly turned (0.5 rad); a different bed in the slot changes its size by the class size prior std. Not measured; not from the Webots world."
+replace_share = 0.1
+replace_source = "uncited convention (GF2, spec 2026-12-14 rev 1; ⚑ owner to confirm): a bed is rearranged about once a year (the move rate above) and replaced by a different bed about once a decade (1/3650 per day), so a move is a replacement in (1/3650)/(1/365) = 0.1 of cases. Only a replacement changes the size."
 
 [prior.alignment]
 kind = "room_axis"
