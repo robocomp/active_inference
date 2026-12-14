@@ -8074,9 +8074,21 @@ bool ControllerSession::detect_stuck(bool pursuing, float asked_lin_mps, float c
     // already scaled the command down — so the harder the limiter held the robot, the smaller the bar it
     // had to clear, and a robot frozen at 0.011 m/s was certified healthy every window. See stall_judge.h
     // for the measurement and for why "just use the pre-throttle ask" is not on its own a fix.
+    // The wedge is EVIDENCE (stall_judge.h, owner ruling 2026-12-14): the free base is the policy's own base model, the
+    // pose stream's relative noise its fitted OU variogram, the execution scatter the chain monitor's slip. No new knob.
+    static_assert(rc::StallJudge::kPriorWedged == rc::policy::UnseenContact::kPriorBlocked,
+                  "one stated base rate for 'commanded motion blocked by something unseen'");
+    const rc::policy::BaseLimits bl = base_limits_now();
     const rc::StallJudge::Params jp{.slip_ratio = params_->stuck_slip_ratio,
-                                    .confirm_ms = params_->stuck_confirm_ms};
-    const auto r = stall_judge_.note(pursuing, asked_lin_mps, cmd_lin_mps, pose_sigma_m,
+                                    .confirm_ms = params_->stuck_confirm_ms,
+                                    .base_accel_mps2 = bl.a_lin,
+                                    .base_decel_mps2 = bl.d_lin,
+                                    .base_min_speed_mps = bl.v_min_eff,
+                                    .command_latency_s = params_->policy_command_latency_s,
+                                    .pose_drift_sigma_m = params_->policy_pose_drift_sigma_m,
+                                    .pose_drift_time_s = params_->policy_pose_drift_time_s,
+                                    .slip_sigma_per_m = params_->chain_slip_sigma};
+    const auto r = stall_judge_.note(pursuing, asked_lin_mps, cmd_lin_mps, base_speed_lin_, pose_sigma_m,
                                      pos_room, heading_rad, commanded_rot_rps, now_ms, jp);
     // Task 14 fix round 1, item 2 (c): did the live returns hold the command at any cycle of this window?
     returns_hold_in_window_ = returns_hold_in_window_ or returns_hold;
@@ -8103,11 +8115,10 @@ bool ControllerSession::detect_stuck(bool pursuing, float asked_lin_mps, float c
 
     if (r.verdict == rc::StallVerdict::Wedge)
     {
-        std::println("[controller] WEDGE — commanded {:.2f} m of travel over {:.1f} s and achieved {:.3f} m "
-                     "net ({:.0f}% of it, floor {:.0f}%). Escaping.",
-                     r.commanded_m, r.window_s, r.achieved_m,
-                     r.asked_m > 1e-6f ? 100.f * r.achieved_m / r.asked_m : 0.f,
-                     100.f * params_->stuck_slip_ratio);
+        std::println("[controller] WEDGE — commanded {:.2f} m of travel over {:.1f} s; a free base would have covered "
+                     "{:.3f} m, the body moved {:.3f} m net (pose noise over the window {:.3f} m): evidence {:+.1f} nats "
+                     "for 'did not move', P(wedged) {:.3f}. Escaping.",
+                     r.commanded_m, r.window_s, r.predicted_m, r.achieved_m, r.sigma_rel_m, r.evidence_nats, r.p_wedged);
         log_stall_event("wedge", r, pos_room, pose_sigma_m, now_ms);
         // Wedged on the way to a Reach standpoint: the escape below frees the body ONCE, and the standpoint is
         // handed back instead of being retried until three escapes have pushed the robot into something else.
@@ -8196,7 +8207,8 @@ void ControllerSession::log_stall_event(const char *verdict, const rc::StallJudg
         // asked_m = 0, achieved_m ~ 0, delivered = 1 — numbers that carry no evidence at all, which is
         // how 9 of these hid inside the throttle-stall rows of the 2026-08-19 run.
         stall_events_csv_ << "t_ms,verdict,window_s,asked_m,commanded_m,achieved_m,delivered,"
-                             "asked_rot_rad,achieved_rot_rad,pose_sigma_m,x,y,total_throttled_s\n";
+                             "asked_rot_rad,achieved_rot_rad,pose_sigma_m,x,y,total_throttled_s,"
+                             "predicted_m,sigma_rel_m,evidence_nats,p_wedged\n";
         stall_events_csv_open_ = true;
         mission_.archive_on_stop("stall_events.csv");
     }
@@ -8204,7 +8216,8 @@ void ControllerSession::log_stall_event(const char *verdict, const rc::StallJudg
     stall_events_csv_ << t_ms << ',' << verdict << ',' << r.window_s << ',' << r.asked_m << ','
                       << r.commanded_m << ',' << r.achieved_m << ',' << r.delivered << ','
                       << r.asked_rot_rad << ',' << r.achieved_rot_rad << ','
-                      << sigma << ',' << pos.x() << ',' << pos.y() << ',' << stall_throttled_s_ << '\n';
+                      << sigma << ',' << pos.x() << ',' << pos.y() << ',' << stall_throttled_s_ << ','
+                      << r.predicted_m << ',' << r.sigma_rel_m << ',' << r.evidence_nats << ',' << r.p_wedged << '\n';
     stall_events_csv_.flush();
 }
 

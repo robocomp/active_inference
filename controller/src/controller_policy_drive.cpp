@@ -45,6 +45,27 @@ const char *goal_kind_name(rc::policy::Goal::Kind k)
 
 // The base's measured motion (robot_concept writes robot_current_* from the base's FullPose odometry; rot is CCW-positive:
 // room_concept's prediction integrates it as such). Read once per cycle where the world model is in scope.
+// The base the policy plans for: the policy's speeds never above the capability; accelerations from it; the deadband
+// measured. One place, because the stall judge predicts the FREE base from the same numbers (stall_judge.h).
+rc::policy::BaseLimits ControllerSession::base_limits_now() const
+{
+    const auto &prm = params_ != nullptr ? *params_ : ControllerParams{};
+    rc::policy::BaseLimitsInputs bi;
+    bi.v_max_policy = prm.max_adv_speed_mps;
+    bi.w_max_policy = prm.max_rot_speed_rps;
+    bi.cap_v_max = base_capability_.max_linear_speed_mps;
+    bi.cap_w_max = base_capability_.max_rot_speed_rps;
+    bi.cap_a_lin = base_capability_.max_linear_accel_mps2;
+    bi.cap_d_lin = base_capability_.max_linear_decel_mps2;
+    bi.axes_length_m = base_capability_.axes_length_m;
+    bi.cap_v_min = base_capability_.min_linear_speed;
+    bi.cap_w_min = base_capability_.min_rot_speed;
+    bi.cfg_v_min = prm.policy_min_linear_speed_mps;
+    bi.cfg_w_min = prm.policy_min_rot_speed_rps;
+    if (prm.policy_wheel_decel_mps2 > 0.f) bi.measured_wheel_decel = prm.policy_wheel_decel_mps2;
+    return rc::policy::base_limits(bi);
+}
+
 void ControllerSession::read_base_odometry(const ControllerWorldModel &world_model, std::uint64_t)
 {
     odo_valid_ = false;
@@ -262,20 +283,7 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
     const rc::policy::Pose2 pose = rc::policy::to_policy_pose(robot_pose);
 
     // ── base limits: the policy's speeds never above the capability; accelerations from it; the deadband measured
-    rc::policy::BaseLimitsInputs bi;
-    bi.v_max_policy = prm.max_adv_speed_mps;
-    bi.w_max_policy = prm.max_rot_speed_rps;
-    bi.cap_v_max = base_capability_.max_linear_speed_mps;
-    bi.cap_w_max = base_capability_.max_rot_speed_rps;
-    bi.cap_a_lin = base_capability_.max_linear_accel_mps2;
-    bi.cap_d_lin = base_capability_.max_linear_decel_mps2;
-    bi.axes_length_m = base_capability_.axes_length_m;
-    bi.cap_v_min = base_capability_.min_linear_speed;
-    bi.cap_w_min = base_capability_.min_rot_speed;
-    bi.cfg_v_min = prm.policy_min_linear_speed_mps;
-    bi.cfg_w_min = prm.policy_min_rot_speed_rps;
-    if (prm.policy_wheel_decel_mps2 > 0.f) bi.measured_wheel_decel = prm.policy_wheel_decel_mps2;
-    const rc::policy::BaseLimits limits = rc::policy::base_limits(bi);
+    const rc::policy::BaseLimits limits = base_limits_now();
 
     rc::policy::PolicyParams pp;
     pp.horizon_s = prm.policy_horizon_s;

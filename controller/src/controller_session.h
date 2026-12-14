@@ -401,6 +401,7 @@ private:
     void cross_hand_back(const std::string &why, bool timed_out, ControllerMotionCommander &motion_commander);
     static std::string contract_key_of(const DSR::Node &node);   // the affordance contract key of a parent object node
     void read_base_odometry(const ControllerWorldModel &world_model, std::uint64_t timestamp_ms);
+    rc::policy::BaseLimits base_limits_now() const;   // the policy's base model; the stall judge predicts with it too
     rc::policy::Navigator policy_nav_;
     std::optional<rc::policy::GoalSpec> policy_goal_;            // the goal the Navigator holds
     std::string policy_goal_who_;

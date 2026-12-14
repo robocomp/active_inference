@@ -842,7 +842,12 @@ StuckMeasRotEps = 0.08   # rad/s — LEGACY (see above)
 # wedged when it achieves almost nothing) and window 1500 -> 3000 ms (a full second of real driving
 # cannot be mistaken for a wedge). Both were 0.25/1500 before; revert here if escapes stop firing on
 # genuine wedges.
-StuckSlipRatio = 0.12    # wedge = measured base speed < this × commanded speed (prediction error)
+# ★2026-12-14 (owner ruling, tourDJw_p2): the WEDGE itself is no longer this ratio. It is a posterior: the window's net
+# displacement scored as "moved as a free base would" vs "did not move" (src/stall_judge.h), from the policy's base model
+# ([Policy] CommandLatencyS, MinLinearSpeedMps, WheelDecelMps2), the pose stream's relative noise ([Policy] PoseDriftSigmaM /
+# PoseDriftTimeS) and [ChainMonitor] SlipSigma. StuckSlipRatio still decides: the attribution (delivered >= it => the
+# command was real), the "got a healthy fraction of the ask" early-out, and the Spinning test.
+StuckSlipRatio = 0.12    # attribution / early-out / spin fraction (see above); no longer the wedge test
 StuckConfirmMs = 3000    # sustained command-without-motion (ms) before escape fires
 
 # Near-obstacle "black box": append a CSV row whenever the robot is within ProximityLogDistance of a
