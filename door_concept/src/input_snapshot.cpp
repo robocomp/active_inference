@@ -17,6 +17,7 @@
 #include "../../common/interaction_anchor/interaction_anchor.h"
 #include "../../common/room_transition/exit_fact.h"
 #include "../../common/ltsm_topology/topology_decode.h"
+#include "../../common/rt_covariance/rt_covariance_block.h"   // rc::rtcov::position_cov_xy (ObjectInfo::pos_cov, v6)
 #include "door_semantic_field.h"
 #include "door_identity_table.h"   // without_removed filtering of the loaded CSV
 
@@ -70,6 +71,16 @@ core::ObjectInfo object_info(DSR::DSRGraph& G, DSR::InnerEigenAPI* inner, const 
     if (const auto v = G.get_attrib_by_name<epistemic_pending_att>(n); v.has_value()) o.epistemic_pending = v.value();
     if (const auto v = G.get_attrib_by_name<door_open_prob_att>(n); v.has_value())   o.door_open_prob = v.value();
     if (const auto v = G.get_attrib_by_name<door_phi_rad_att>(n); v.has_value())     o.door_phi_rad = v.value();
+    // v6 (owner 2026-12-14): the producer's belief — P(exists), and the room-frame position covariance from the RT edge's rt_covariance
+    // (graph_obstacles.h's CS1 reading: the room-frame one only when the room IS the node's parent). Unstated = nullopt.
+    if (const auto pe = G.get_attrib_by_name<obj_exist_prob_att>(n); pe.has_value() and std::isfinite(pe.value())
+                                                                      and pe.value() >= 0.0f and pe.value() <= 1.0f)
+        o.exist_prob = pe.value();
+    if (const auto rn = G.get_node(room_frame); rn.has_value() and o.parent.has_value() and *o.parent == rn->id())
+        if (const auto e = G.get_edge(rn->id(), n.id(), "RT"); e.has_value())
+            if (const auto ca = G.get_attrib_by_name<rt_covariance_att>(e.value()); ca.has_value())
+                if (const auto c = rc::rtcov::position_cov_xy(ca.value().get()); c.has_value())
+                    o.pos_cov = std::array<float, 3>{(*c)(0, 0), (*c)(0, 1), (*c)(1, 1)};
     return o;
 }
 

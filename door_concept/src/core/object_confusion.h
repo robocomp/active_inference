@@ -36,6 +36,8 @@
 #include <limits>
 #include <span>
 #include <string_view>
+#include <utility>
+#include <vector>
 #include <Eigen/Dense>
 #include "../door_geometry.h"
 #include "../../../common/exclusion/claims.h"
@@ -108,33 +110,160 @@ struct ObjectCover { float hidden = 0.0f, confusion = 0.0f; };
     return t0;
 }
 
+/// The covariance of a claim's position RELATIVE to the place (m², room frame): the claim's own (its producer's rt_covariance) plus the
+/// place's along-wall sd on its wall direction (moving the place and its cameras by δ is moving the claim by −δ).
+[[nodiscard]] inline Eigen::Matrix2d relative_cov(const rc::exclusion::Claim& c, const Eigen::Vector2f& wall_u, float along_sd)
+{
+    Eigen::Matrix2d S;
+    S << double(c.cov_xx), double(c.cov_xy), double(c.cov_xy), double(c.cov_yy);
+    if (not S.allFinite()) S.setZero();
+    const Eigen::Vector2d u = wall_u.cast<double>();
+    const double v = std::isfinite(along_sd) ? double(along_sd) * double(along_sd) : 0.0;
+    return S + v * u * u.transpose();
+}
+
+/// P(the claim exists) as a probability (a NaN or out-of-range value is the hard footprint, 1: OX1's no-belief rule, viewpoint_score.h).
+[[nodiscard]] inline double claim_p_exists(const rc::exclusion::Claim& c)
+{
+    return std::isfinite(c.p_exists) and c.p_exists >= 0.0f and c.p_exists <= 1.0f ? double(c.p_exists) : 1.0;
+}
+
+/// ★THE SEPARATING-AXIS SIGNED GAP between two convex plan shapes, each given by its points' projections on a set of axes: s > 0 apart
+/// by at least s along the returned axis, s ≤ 0 overlapping (−s the least penetration over the axes). Exact as an intersection test
+/// (s ≤ 0 ⇔ they meet, for convex shapes and the shapes' own edge normals); as a distance it is the linearisation the position
+/// posterior is integrated through below.
+struct SignedGap { double s = std::numeric_limits<double>::infinity(); Eigen::Vector2d n = Eigen::Vector2d::UnitX(); };
+
+namespace detail
+{
+/// The interval of a rectangle (centre, half extents along ex / ey) on axis n.
+inline std::pair<double, double> rect_on(const Eigen::Vector2d& c, const Eigen::Vector2d& ex, const Eigen::Vector2d& ey, double hx, double hy,
+                                         const Eigen::Vector2d& n)
+{
+    const double m = c.dot(n), r = hx * std::abs(ex.dot(n)) + hy * std::abs(ey.dot(n));
+    return {m - r, m + r};
+}
+inline void gap_on(SignedGap& g, bool& first, const std::pair<double, double>& A, const std::pair<double, double>& B, const Eigen::Vector2d& n)
+{
+    const double gap = std::max(A.first - B.second, B.first - A.second);
+    if (first or gap > g.s) { g.s = gap; g.n = n; first = false; }
+}
+/// The claim's footprint as centre + axes + half extents.
+struct Rect { Eigen::Vector2d c, ex, ey; double hx, hy; };
+inline Rect rect_of(const rc::exclusion::Claim& k)
+{
+    const double cy = std::cos(double(k.fp.yaw)), sy = std::sin(double(k.fp.yaw));
+    return {{double(k.fp.cx), double(k.fp.cy)}, {cy, sy}, {-sy, cy}, 0.5 * double(k.fp.w), 0.5 * double(k.fp.h)};
+}
+/// Gap between a plan segment [a, b] and a rectangle.
+inline SignedGap seg_rect_gap(const Eigen::Vector2d& a, const Eigen::Vector2d& b, const Rect& r)
+{
+    SignedGap g; bool first = true;
+    const auto seg_on = [&](const Eigen::Vector2d& n) { const double p = a.dot(n), q = b.dot(n); return std::pair{std::min(p, q), std::max(p, q)}; };
+    for (const Eigen::Vector2d& n : {r.ex, r.ey}) gap_on(g, first, seg_on(n), rect_on(r.c, r.ex, r.ey, r.hx, r.hy, n), n);
+    if (const Eigen::Vector2d d = b - a; d.norm() > 1e-12)
+    {
+        const Eigen::Vector2d n(-d.y() / d.norm(), d.x() / d.norm());
+        gap_on(g, first, seg_on(n), rect_on(r.c, r.ex, r.ey, r.hx, r.hy, n), n);
+    }
+    return g;
+}
+/// Gap between two rectangles.
+[[maybe_unused]] inline SignedGap rect_rect_gap(const Rect& p, const Rect& q)
+{
+    SignedGap g; bool first = true;
+    for (const Eigen::Vector2d& n : {p.ex, p.ey, q.ex, q.ey})
+        gap_on(g, first, rect_on(p.c, p.ex, p.ey, p.hx, p.hy, n), rect_on(q.c, q.ex, q.ey, q.hx, q.hy, n), n);
+    return g;
+}
+/// ★P(the two shapes meet | the claim's position posterior): the Gaussian mass on the meeting side of the separating axis,
+/// Φ(−s / σ_n), σ_n² = nᵀ Σ n the posterior's variance along that axis. σ_n = 0 (an exact pose): the step, met ⇔ s ≤ 0 (`closed`) or
+/// s < 0 (an open volume: touching is not occupying it).
+inline double p_meet(const SignedGap& g, const Eigen::Matrix2d& S, bool closed)
+{
+    const double v = g.n.dot(S * g.n);
+    if (not (v > 0.0)) return closed ? (g.s <= 0.0 ? 1.0 : 0.0) : (g.s < 0.0 ? 1.0 : 0.0);
+    return 0.5 * std::erfc(g.s / std::sqrt(2.0 * v));
+}
+}  // namespace detail
+
 /// o and c for the camera at `cam` (room frame) looking at the aperture `ap`. Empty `objects` -> {0, 0}.
+/// ★THE COVER IS AN EXPECTATION OVER WHERE THE OBJECTS ARE (owner 2026-12-14, tourDY door_25). A sample is hidden by claim k with
+///  P_k = P(k exists) · P(k's box meets the sightline | k's position posterior and the place's along-wall sd `along_sd`): the 3-D question
+///  (the box over its height band) is the plan one on the stretch of the sightline inside the band, and the plan one is the separating-axis
+///  gap integrated through the relative position covariance (detail::p_meet). Claims are independent: P(hidden) = 1 − Π(1 − P_k), and the
+///  confusion rate is the class prior of the nearest claim that hides it, c = Σ_k p_k P_k Π_{j nearer}(1 − P_j). With exact poses
+///  (cov 0, along_sd 0) and P(exists) 1 every P_k is the old step and this is the old cover exactly (the nearest box crossed).
+///  A camera INSIDE a claim's box (at its mean pose) is a box the model has wrong there: it hides nothing from it.
 [[nodiscard]] inline ObjectCover object_cover(const Eigen::Vector3d& cam, const rc::door::Aperture& ap,
-                                              std::span<const rc::exclusion::Claim> objects)
+                                              std::span<const rc::exclusion::Claim> objects, float along_sd = 0.0f)
 {
     ObjectCover out;
     if (objects.empty() or not (ap.w > 0.0f) or not (ap.h > 0.0f)) return out;
     constexpr int kGrid = 9;
     const Eigen::Vector2f c = ap.centre_xy();
-    int hidden = 0;
-    double conf = 0.0;
+    struct Pk { double p, key, prior; };
+    std::vector<Pk> pk;
+    pk.reserve(objects.size());
+    std::vector<Eigen::Matrix2d> S;
+    std::vector<detail::Rect> R;
+    std::vector<double> pe;
+    for (const auto& o : objects) { S.push_back(relative_cov(o, ap.wall_u, along_sd)); R.push_back(detail::rect_of(o)); pe.push_back(claim_p_exists(o)); }
+    double hidden = 0.0, conf = 0.0;
     for (int i = 0; i < kGrid; ++i)
         for (int j = 0; j < kGrid; ++j)
         {
             const float sa = (float(i) + 0.5f) / kGrid - 0.5f, sz = (float(j) + 0.5f) / kGrid;
             const Eigen::Vector2f xy = c + sa * ap.w * ap.wall_u;
             const Eigen::Vector3d p(xy.x(), xy.y(), double(ap.floor_z) + double(sz) * ap.h);
-            double best = std::numeric_limits<double>::infinity();
-            const rc::exclusion::Claim* who = nullptr;
-            for (const auto& o : objects)
-                if (const double t = segment_box_entry(cam, p, o); t < best) { best = t; who = &o; }
-            if (who == nullptr) continue;
-            ++hidden;
-            conf += confusion_prior(object_class(who->node)).mean();
+            pk.clear();
+            for (std::size_t k = 0; k < objects.size(); ++k)
+            {
+                const auto& o = objects[k];
+                const double t_nom = segment_box_entry(cam, p, o);   // the step at the mean pose: the ordering key, and the camera-inside rule
+                // the stretch of the sightline inside the claim's height band (an unknown band: all of it)
+                double t0 = 0.0, t1 = 1.0;
+                if (o.has_z())
+                {
+                    const double dz = p.z() - cam.z();
+                    if (std::abs(dz) < 1e-12) { if (cam.z() < o.z0 or cam.z() > o.z1) continue; }
+                    else
+                    {
+                        double ta = (double(o.z0) - cam.z()) / dz, tb = (double(o.z1) - cam.z()) / dz;
+                        if (ta > tb) std::swap(ta, tb);
+                        t0 = std::max(t0, ta); t1 = std::min(t1, tb);
+                        if (t0 > t1) continue;
+                    }
+                }
+                // the camera inside the mean box: nothing hidden by it (segment_box_entry's rule, kept)
+                {
+                    const Eigen::Vector2d d(cam.x() - R[k].c.x(), cam.y() - R[k].c.y());
+                    if (std::abs(d.dot(R[k].ex)) <= R[k].hx and std::abs(d.dot(R[k].ey)) <= R[k].hy and o.contains_z(float(cam.z()))) continue;
+                }
+                const Eigen::Vector3d A = cam + t0 * (p - cam), B = cam + t1 * (p - cam);
+                const SignedGap g = detail::seg_rect_gap(A.head<2>(), B.head<2>(), R[k]);
+                const double P = pe[k] * detail::p_meet(g, S[k], true);
+                if (not (P > 0.0)) continue;
+                // ordering: where the sightline enters the mean box; a box the mean sightline misses, where it passes its centre
+                double key = t_nom;
+                if (not std::isfinite(key))
+                {
+                    const Eigen::Vector2d sd = (p - cam).head<2>();
+                    const double L2 = sd.squaredNorm();
+                    key = L2 > 0.0 ? std::clamp((R[k].c - cam.head<2>()).dot(sd) / L2, 0.0, 1.0) : 0.0;
+                }
+                pk.push_back({P, key, double(confusion_prior(object_class(o.node)).mean())});
+            }
+            if (pk.empty()) continue;
+            std::ranges::sort(pk, {}, &Pk::key);
+            double clear = 1.0;
+            for (const auto& q : pk) { conf += q.prior * q.p * clear; clear *= 1.0 - q.p; }
+            hidden += 1.0 - clear;
         }
     constexpr double n = double(kGrid * kGrid);
     out.hidden = float(hidden / n);
     out.confusion = float(conf / n);
     return out;
 }
+
 }  // namespace rc::door::core

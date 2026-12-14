@@ -59,6 +59,7 @@
 #include "existence_update.h" // Task 8: one frame of evidence into one place belief
 #include "door_decision.h"    // Task 8: the costed decision, the role, the cost estimator
 #include "place_table.h"      // Task 8: the place table (the row is the belief)
+#include "claim_memory.h"     // the cycle's claims, a pose that did not resolve held (owner 2026-12-14)
 #include "door_mask_causes.h" // one-model: the four causes of a mask and their responsibilities
 #include "../door_hypothesis_look.h" // one-model: the hypothesis look (spec §4): Alt, Member, Question
 #include "../door_leaf_birth.h" // one-model: a side-on leaf points to an opening in its frame wall (spec §3.6)
@@ -333,12 +334,12 @@ public:
     [[nodiscard]] const EgoMotion& ego() const { return ego_; }
     [[nodiscard]] const MaskSource& masks() const { return masks_; }
     [[nodiscard]] const std::vector<rc::exclusion::Claim>& claims() const { return claims_; }
+    /// How many of this cycle's claims are remembered poses (ClaimMemory::held; door_existence_log.csv `n_claims_held`).
+    [[nodiscard]] int claims_held() const { return claim_memory_.held(); }
 
     // ── pure rules shared with the adapter's DoorFitter (ONE implementation) ──
     /// May this frame move geometry — and therefore create it? (moved from DoorFitter::frame_admissible)
     [[nodiscard]] static bool frame_admissible(const MaskSlice& sl, const EgoMotion& ego, const rc::DoorConfig& cfg);
-    /// The other concepts' claims on room space, from the recorded object nodes (rc::exclusion::foreign_claims's rule).
-    [[nodiscard]] static std::vector<rc::exclusion::Claim> claims_from(const std::vector<ObjectInfo>& objects);
 
 private:
     // (not "emit": Qt #defines it away in every TU that includes Qt before this header)
@@ -384,6 +385,7 @@ private:
     LeafSweep  leaf_sweep_;
     EgoMotion  ego_;
     std::vector<rc::exclusion::Claim> claims_;
+    ClaimMemory claim_memory_;   // claims_ is its output: a node whose pose did not resolve this cycle keeps its last claim
     SemanticField semantic_;   // the graded door posterior (the input's semantic plane after the worker's refresh)
     ImageSource   images_;     // the RGB / depth frames the existence checks score
     DoorFit fit_{cfg_.door};   // after cfg_ (it keeps a reference to it)

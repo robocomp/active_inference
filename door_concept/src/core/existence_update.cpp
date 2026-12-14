@@ -220,16 +220,31 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
     // ★every view re-priced against the CURRENT modelled objects (owner 12-13, fix 1): an object born after the frames explains them too
     //  (and again after each camera's frame, so a view opened this frame carries its cover from its first frame)
     const bool cover_on = fr.cfg.exist_object_confusion and not fr.objects.empty();
-    const auto reprice = [&]
+    // the place's along-wall sd: the localisation chain's (the robot's pose posterior, which moves every view of the place with it). The
+    // fit's own s-variance is NOT added: a candidate place (typical_door_at) carries the belief's default identity Σ (1 m), which is no
+    // posterior, and would smear every candidate's cover over a metre. The claims' own covariance is the other posterior integrated over.
+    const float along_sd = std::sqrt(std::max(0.0f, th.chain_cov_xx));
+    // ★THE RE-PRICING IS A CHANNEL OF ITS OWN (owner 2026-12-14, tourDY door_25: L moved by 2.5 nats on alternate cycles with no channel's dl
+    //  showing it). Its ledger change is cover_dl and its change of L's evidence cover_dL; the camera channels' dl exclude it.
+    t.cover_dl = 0.0f; t.cover_dL = 0.0f;
+    const auto reprice = [&]() -> float
     {
+        const float s0 = b.ledger.sum();
+        const std::uint64_t v0 = b.ledger.version();
+        const float e0 = b.L_evidence();
         b.ledger.apply_cover(th.aperture.centre_xy(), th.aperture.across_u(), fr.geometry_may_refute, [&](const Eigen::Vector3d& cam)
         {
             if (not cover_on) return std::pair{0.0f, 0.0f};
-            const ObjectCover oc = object_cover(cam, th.aperture, fr.objects);
+            const ObjectCover oc = object_cover(cam, th.aperture, fr.objects, along_sd);
             return std::pair{oc.hidden, oc.confusion};
         });
+        const float ds = b.ledger.sum() - s0;
+        t.cover_dl += ds;
+        if (b.ledger.version() != v0) t.cover_dL += b.L_evidence() - e0;
+        return ds;
     };
     reprice();
+    t.n_claims = static_cast<int>(fr.objects.size());
     b.lookalike = fr.cfg.exist_lookalike_prob;   // (the sensor-model constant travels with the belief so L() needs no argument)
     // P(the leaf is open): the door's leaf posterior (the one leaf_mixture reports); a place with no leaf belief yet takes the prior the birth model uses
     float p_open = 0.0f;
@@ -252,8 +267,14 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
         const float before = b.ledger.sum();
         const CamResult r = observe_camera(b, th, fr, *fr.zed_spec, *fr.scene.room_T_zed, {}, false, Channel::Zed, fr.det.zed,
                                            0, visit, self_sensor, self_w, p_open);
-        if (r.v != ViewLedger::npos) reprice();
+        const float rz = r.v != ViewLedger::npos ? reprice() : 0.0f;
         t.zed_q = r.q; t.zed_hit = r.hit; t.kappa = r.kappa;
+        if (cover_on)
+        {   // the cover of the place from THIS frame's camera (door_existence_log.csv cover_o / cover_c)
+            const ObjectCover oc = object_cover(fr.scene.room_T_zed->block<3, 1>(0, 3), th.aperture, fr.objects, along_sd);
+            t.cover_o = oc.hidden; t.cover_c = oc.confusion;
+        }
+        else { t.cover_o = 0.0f; t.cover_c = 0.0f; }
         zed_view_kappa = r.kappa; zed_vis = r.g.vis; zed_v = r.v;
         if (r.v != ViewLedger::npos)
         {
@@ -262,7 +283,7 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
             t.zed_view = static_cast<int>(r.v);
             row(0, r);
         }
-        t.zed_dl = b.ledger.sum() - before;
+        t.zed_dl = b.ledger.sum() - before - rz;
     }
     // ── the ricoh ──
     if (fr.ricoh_ran and fr.ricoh_spec.has_value() and fr.room_T_ricoh.has_value())
@@ -271,7 +292,7 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
         const auto& w = fr.scene.pkt.ricoh_windows;
         const CamResult r = observe_camera(b, th, fr, *fr.ricoh_spec, *fr.room_T_ricoh, w, not w.empty(), Channel::Ricoh,
                                            fr.det.ricoh, 1, visit, self_sensor, self_w, p_open);
-        if (r.v != ViewLedger::npos) reprice();
+        const float rr = r.v != ViewLedger::npos ? reprice() : 0.0f;
         t.ric_q = r.q; t.ric_hit = r.hit;
         if (r.v != ViewLedger::npos)
         {
@@ -282,7 +303,7 @@ ExistenceTrace observe_place(PlaceBelief& b, const rc::DoorFitState& th, const E
         }
         else if (rows != nullptr and r.q > 0.0f and not (r.hit > 0.0f))   // a miss frame: no belief change, one log row (view_id -1: no view yet)
             rows->push_back({1, r.log_view == ViewLedger::npos ? -1 : static_cast<int>(r.log_view), r.q, r.g.fill_h, r.g.fill_v, r.g.vis, r.kappa, r.g.aspect, r.hit, true});
-        t.ric_dl = b.ledger.sum() - before;
+        t.ric_dl = b.ledger.sum() - before - rr;
     }
     else if (fr.ricoh_hits_only and fr.room_T_ricoh.has_value())
     {
