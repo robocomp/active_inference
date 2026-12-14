@@ -474,6 +474,61 @@ inline bool StallJudge::self_test()
                            "frozen from one bad window");
     }
 
+    // ── THE SHIPPED WINDOW (config: StuckSlipRatio 0.12, StuckConfirmMs 3000) ──────────────────────────
+    Params ps = p;
+    ps.slip_ratio = 0.12f;
+    ps.confirm_ms = 3000.f;
+
+    // (9) ★THE tourDJw_p2 PIVOT, REPLAYED (controller.log ~2516-2541, stall_events.csv t 1797243934309; the per-cycle
+    // command from proximity_obstacles.csv, the truth from gt_error.csv). The policy turned in place for 2.75 s (adv 0,
+    // rot decaying 0.74 -> 0.18 rad/s) - the ROTATION opened the window. Then the spline took over: asked 0.30 m/s, the
+    // limiter delivered 74.6%, and the window closed 0.30 s later. GT: the base stood still until ~0.10 s after the
+    // command (latency + the start-up ramp) and had covered 3 mm when the window closed. Logged: asked 0.092 m,
+    // commanded 0.069 m, achieved 0.003 m, pose sigma 0.039 m -> judged a WEDGE, standpoint handed back, mission failed
+    // door_left_open. The base did exactly what a free base does in the first 0.3 s of a command: it is NOT a wedge.
+    {
+        StallJudge j;
+        Report hit;
+        float th = 0.f;
+        for (int i = 0; i * 50 <= 3100; ++i)
+        {
+            const float t = static_cast<float>(i) * 0.05f;
+            const bool spline = t >= 2.775f;   // first commanded tick 2.80 s: 6 ticks = 0.30 s
+            const float rot = spline ? 1.0f : 0.74f - (0.74f - 0.18f) * t / 2.80f;
+            const float x = t < 2.90f ? 0.f : 0.003f * std::min(1.f, ((t - 2.90f) / 0.15f) * ((t - 2.90f) / 0.15f));
+            const auto r = j.note(true, spline ? 0.30f : 0.f, spline ? 0.30f * 0.746f : 0.f, 0.0387f,
+                                  Eigen::Vector2f{x, 0.f}, th, rot, static_cast<std::uint64_t>(i) * 50u, ps);
+            th += 0.77f * rot * 0.05f;   // achieved/asked heading 0.90/1.17 rad, as logged
+            if (r.window_s > 0.f and hit.window_s == 0.f) hit = r;
+        }
+        const bool old_rule = hit.delivered >= ps.slip_ratio and hit.achieved_m < ps.slip_ratio * hit.commanded_m;
+        std::printf("  tourDJ pivot replay: verdict %d  asked %.3f m, commanded %.3f m, achieved %.4f m, delivered %.3f "
+                    "(old 12%% rule: %s)\n", static_cast<int>(hit.verdict), hit.asked_m, hit.commanded_m, hit.achieved_m,
+                    hit.delivered, old_rule ? "WEDGE" : "no");
+        check(old_rule, "★the replay must reproduce the logged numbers the old rule called a wedge, or it proves nothing");
+        check(hit.window_s > 0.f and hit.verdict != StallVerdict::Wedge,
+              "★★a pivot whose translation started 0.3 s before the window closed is not a wedge (tourDJw_p2 leg 3)");
+    }
+
+    // (10) ★A REAL BLOCKED PUSH: 0.3 m commanded over the 3 s window (0.10 m/s, nothing limiting), the body does not move
+    // (1 cm pose wander). Must be a WEDGE at the first window, exactly as fast as before — and an absurd absolute pose
+    // sigma (1 m) must not change that: a bad covariance can never switch wedge detection off.
+    for (const float sigma : {0.0387f, 1.0f})
+    {
+        StallJudge j;
+        std::uint64_t first_ms = 0;
+        for (int i = 0; i * 50 <= 6000 and first_ms == 0; ++i)
+        {
+            const Eigen::Vector2f rep{wander(i, 0.010f), wander(i + 7, 0.010f)};
+            const auto r = j.note(true, 0.10f, 0.10f, sigma, rep, 0.f, 0.f, static_cast<std::uint64_t>(i) * 50u, ps);
+            if (r.verdict == StallVerdict::Wedge) first_ms = static_cast<std::uint64_t>(i) * 50u;
+        }
+        std::printf("  blocked 0.3 m push (abs sigma %.2f m): wedge at %.2f s\n", sigma, first_ms * 1e-3);
+        check(first_ms > 0 and first_ms <= static_cast<std::uint64_t>(ps.confirm_ms) + 50u,
+              "★a body that does not move under 0.3 m of command is wedged, at the first window (as fast as before), "
+              "whatever the absolute pose sigma says");
+    }
+
     std::printf("StallJudge::self_test %s\n", ok ? "PASS" : "FAIL");
     return ok;
 }
