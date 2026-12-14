@@ -78,3 +78,95 @@ Approach 1 is the model-level one; approach 2's log becomes its validation (the 
 
 The forgetting time constant's derivation, the exact class hyperprior form, and where in the persistent update λ̂
 enters R. Every constant introduced must be justified in a comment and flagged if not derived.
+
+---
+
+## Revision 1 (2026-12-14, owner: "3-way split plus the bed fixes")
+
+### Why the revision
+
+tourDYw_p2, bed_29: the engine ALREADY turns large innovations into a larger σ — the volatility path
+(`PersistentEngine::learn_volatility`, spike-and-slab on "moved in this interval"). There it misfired. A non-converged fit of a
+partial view while turning was scored as "moved"; the slab carries the class size prior on (H, w, h) ("a different instance may
+be in the slot"), so Q on the size grew ×500, σ blew up, and the association gate (centre Mahalanobis only) then admitted the
+robot's own tray (z 0.79–0.80 m, < 0.3 m from the camera) and a floor-spanning mask as "bed". A λ̂ on R stacked on top would
+double-count the same innovations and widen the gate further.
+
+### The model: every innovation has THREE explanations, and the responsibilities route it
+
+For each measured update with step s, predicted P̄ and posterior P:
+
+| hypothesis | likelihood of s | prior | updates |
+|---|---|---|---|
+| **noise** (inlier of an object that stayed; noise λ·R) | N(0, P̄ + λ̂R) | (1−π_m)(1−π_o) | λ's Gamma posterior (§GF2) |
+| **moved** (the object moved in the interval) | N(0, P̄ + M) on the data factor | π_m = 1 − e^{−r·Δt} | the volatility statistic (Q) |
+| **outlier** (the mask is another object's) | N(0, S + σ_o²) | (1−π_m)π_o | nothing (the frame is tempered) |
+
+* The engine's P(moved) becomes the THREE-way posterior: its log odds subtract log[(1 − π_o) + π_o·N_out/N_in] (GF1's outlier
+  mixture evidence, `outlier_mixture_log_evidence`) from the stayed side. This is "volatility's own statistic gets the matching
+  factor": E[w²] = P₃(moved)·E[v² | moved, data].
+* GF1's existing combination P(outlier) = (1 − w_raw)(1 − P(moved)) is then EXACTLY the three-way posterior of "outlier", and
+  r_noise = w_raw·(1 − P(moved)) is exactly the three-way posterior of "noise" (algebra in `countable_frame_fe.h`). λ learns only
+  from r_noise; a moved or an outlier frame does not inflate λ.
+* "noise" is relative to λ̂R: the update runs at λ̂R, so S, d² and the moved/outlier Bayes factors are all taken against the
+  learned noise. A run of large innovations raises λ̂ (the noise branch), which in turn lowers both the moved and the outlier
+  odds of the next one — the double-count the coordinator flagged cannot happen, because one innovation is split, not copied.
+
+### "Moved" needs a converged fit — a likelihood term, not a gate
+
+An update whose damped Gauss–Newton did not converge already reports P = P̄ + d·dᵀ (d the kept move, θ̂ − θ̄, F1 round 9 /
+WF1): "the frame told us nothing reliable about where θ is, beyond the point we stopped at". The move statistic must read the
+data the same way. The data factor (Λ, η) that feeds the moved/stayed Bayes factor is given the SAME location uncertainty d·dᵀ:
+Λ' = (Λ⁻¹ + ddᵀ)⁻¹ = Λ − Λd dᵀΛ/(1 + dᵀΛd), η' = η − Λd·(dᵀη)/(1 + dᵀΛd) (Sherman–Morrison, nothing singular inverted).
+A displacement ALONG the direction the fit was still moving then carries no move evidence; a converged update (the engine's
+existing, flagged stop rule) is unchanged bit for bit. Continuous in d; no new threshold (the converged/capped switch is the
+engine's existing flagged one; this term rides on its capped branch).
+
+### A move does not free the size unless the evidence is for "a different object in the slot"
+
+The single slab M = diag(move², move², σ²_H, σ²_w, σ²_h, rot²) is split into two hypotheses:
+* **same object moved**: M_same = diag(move², move², 0, 0, 0, rot²) — a pose jump; the size is the object's own.
+* **replaced** (a different instance of the class in the slot): M_repl = the full M (size by the class prior).
+
+with prior shares (1 − ρ_r, ρ_r) of the class's move rate, ρ_r = `replace_share` in the manifest's `[prior.permanence]`, with
+its own source. A class that does not declare it keeps today's single slab (ρ_r = 1, bit for bit). The size's E[w²] gets only
+P(replaced | data)·E[v² | replaced, data]; P(moved) for GF1 is the sum of both.
+
+### Self-body in UPDATES, and size-aware association (bed faults b, c)
+
+* (b) The robot's own body (top plate / tray, `rc::self_body`, the BirthSelfBody model) is owned in updates too: (i) the
+  association likelihood of a detection is multiplied by its world fraction f (its log enters the association statistic as
+  −2 ln f); (ii) each update point's information is multiplied by its own P_world (R/P_world, the mixture weight of "this point
+  is the world's"), so a body point that slips through carries no information. Same σ (AI2SigmaBaseM), same silhouette.
+* (c) Association scores extent and height, not only the centre: the detection's robust spans along the track's axes and its
+  vertical span are compared with the belief's solid envelope under a ONE-SIDED (censored) Gaussian — a partial view may show
+  less than the object, never more: t = Σ max(0, e_obs − e)²/(var_e + var_obs). The gate is the existing gate's TAIL
+  PROBABILITY carried to the joint statistic (χ²₂ + Σ one-sided χ²₁ terms, ½δ₀ + ½χ²₁ each), so no new gate constant.
+
+### Findings carried from the first build pass (the λ̂ part, §GF2)
+
+* **The offer stays at base R.** `predicted_gain` builds its own FrameLatents (noise_scale = 1) and reuses the latents'
+  UNSCALED marginals. If the offered look also ran at λ̂R its gain would be nearly invariant (Σ and the look's information scale
+  together), so the design's "a larger honest Σ raises the look value" REQUIRES the offer to price a calibrated, standing look.
+* **Ego-motion is already in R.** The update's camera R carries the fresh ego-motion latent (`fresh_cam`: MotionCm·motion·
+  periphery, or the measured ZED timing on the flagged path); the offer prices a STANDING look (no fresh share). A moving glance
+  is therefore already worth less than a stop; nothing is added.
+* **λ̂ < 1 is held by the class prior.** If R over-states a class's real noise, q < k and λ̂ falls; the hyperprior (shape
+  α₀ = 33 = n/2 of the 66-frame calibration of the camera boundary error, mean = the class's other instances' pooled λ) holds
+  it near the calibration until the data outweigh it. No floor at 1 (that would be a clamp).
+* **NEES caveat.** λ̂ makes σ honest about the MEASUREMENT noise. With no process noise, P still shrinks as 1/N_eff, so a
+  genuinely time-varying truth (a swinging size) keeps NEES ~ N_eff, not ~k. Covering a changing truth is the volatility's job
+  (Q), now gated by the converged/replaced terms above — the two no longer compete for the same innovation.
+* **Persistent latents do not rescale.** At ρ_cam = 1 (parked) the engine never rescales b_cam's marginal ("a change of our own
+  σ is not an observation"), so λ̂ reaches the shared-error cap only through its fresh share (1 − ρ²) as the view changes.
+* **Forgetting** of λ's data part is ρ_cam (the camera shared error's own view kernel), not a time constant (flagged).
+
+### Tests (red first)
+
+1. bed_29 replica: a partial view while turning, fit capped → P(moved) stays at its prior, σ stays honest, size kept.
+2. The tray mask (z ≈ 0.8, inside the body silhouette) is not associated to a bed.
+3. A floor-spanning "bed" mask is not associated to a settled bed.
+4. A swinging object gains σ and look value.
+5. A stable object is unchanged.
+6. One freak frame barely moves anything (λ̂, Q, σ).
+Plus a REPLAY (not a pass bound) on the tourDV/DW/DX/DY track logs.
