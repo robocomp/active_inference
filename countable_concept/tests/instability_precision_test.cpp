@@ -8,7 +8,8 @@
 //  (1) bed_29: a settled object, then a capped partial view while turning — no "moved" verdict, the size's Q does not grow, the size kept.
 //  (2) the robot's tray (z ≈ 0.8, on the body) is not associated to the object.
 //  (3) a floor-spanning mask is not associated to a settled object.
-//  (4) a swinging object gains σ and look value.
+//  (4) a swinging object raises the LOGGED λ̂; λ̂ is not applied to R (owner ruling 2026-12-14), so σ and the look are BASE's;
+//      the parked σ gap is documented by instability_sigma_parked_known_failing.
 //  (5) a stable object is unchanged (λ̂ within its own posterior sd of 1, the offer's gain with it).
 //  (6) one freak frame barely moves λ̂, Q or σ.
 // Run: ./instability_precision_test   (IP_V=1 for per-frame lines)
@@ -101,7 +102,8 @@ struct Track
     Track(const CountableBeliefState& s, bool g) : b(s, params(g)), gf2(g) {}
     void step(CountableFrame f)
     {
-        if (gf2) { ns.forget(f.rho_cam[0]); f.noise_scale = float(ns.lambda()); }
+        // λ̂ is LOGGED ONLY (Concept.NoiseScaleInR = false, owner ruling 2026-12-14): the update runs at base R
+        if (gf2) ns.forget(f.rho_cam[0]);
         const CountableBelief pre = b;
         b.update(f);
         const auto tw = rc::fe::weigh_frame(b, pre, f, first, kOutRate, kOutSpread, [&](const CountableFrame& t) { b = pre; b.update(t); });
@@ -279,20 +281,22 @@ int main(int argc, char** argv)
         std::printf("(5) stable: lambda %.3f (sd %.3f) ; sd_cx BASE %.4f GF2 %.4f ; gain BASE %.4f GF2 %.4f nats ; NEES_cx BASE %.2f GF2 %.2f\n",
                     gst.lambda, gst.lambda_sd, bst.sd_w, gst.sd_w, bst.gain, gst.gain, bst.nees_w, gst.nees_w);
         if (sigma_only)
-        {   // KNOWN FAILING (spec rev 1 finding): parked, λ̂ scales the per-point R (averaged away by the Woodbury common mode) and the
-            // per-frame common-mode budget fresh_cam (0 when parked); the persistent b_cam floor holds σ, so σ does not grow.
-            CHECK(gs.sd_w > bs.sd_w);
+        {   // KNOWN FAILING — documents the PARKED GAP (spec rev 3): nothing in the model widens σ for an object the parked robot
+            // watches rock. λ̂ notices (logged), but it is not applied to R (owner ruling 2026-12-14), and even applied it would scale
+            // only the per-point R (averaged away by the Woodbury common mode) and fresh_cam (0 parked); the persistent b_cam floor
+            // holds σ. The model statement that should hold: σ_cx covers the motion the robot watched, its rms A/√2.
+            CHECK(gs.sd_w >= double(kSwingM) / std::sqrt(2.0));
             std::printf(bad ? "FAILED (%d)\n" : "instability sigma OK\n", bad);
             return bad ? 1 : 0;
         }
-        CHECK(gs.lambda - 1.0 > 3.0 * gs.lambda_sd);   // the swing raises λ̂ beyond its own 3 sd
-        CHECK(gs.gain > bs.gain);                      // the look's value grows against BASE's
-        CHECK(gs.gain > gst.gain);                     // the swinging object offers more than the same object held still
+        CHECK(gs.lambda - 1.0 > 3.0 * gs.lambda_sd);   // the swing raises the LOGGED λ̂ beyond its own 3 sd
+        // λ̂ is logged only: the posterior and the look's value are BASE's (the three-way split does not fire on a ±σ rocking)
+        CHECK(std::abs(gs.sd_w / bs.sd_w - 1.0) < 3.0 * gs.lambda_sd / gs.lambda);
         // (5) the stable object: σ and the look's value move by less than the λ̂ posterior's own relative spread allows (3/√α).
         // λ̂ itself is NOT asserted ≈ 1: the engine's R carries more than this generator's σ_base, and BASE's own NEES_cx says so.
         const double rel = 3.0 * gst.lambda_sd / gst.lambda;
         CHECK(std::abs(gst.sd_w / bst.sd_w - 1.0) < rel);
-        CHECK(std::abs(gst.gain - bst.gain) < rel * std::abs(gs.gain - bs.gain));   // against what instability does to the gain
+        CHECK(std::abs(gst.gain - bst.gain) < rel * std::abs(bst.gain) + rel * std::abs(gs.gain - gst.gain));
     }
 
     // ── (6) one freak frame barely moves λ̂, Q or σ ────────────────────────────────────────────────────────────────────────────

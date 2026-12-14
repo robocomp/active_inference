@@ -526,6 +526,10 @@ struct CountableConfig
     // SELF-BODY birth term (common/self_body/self_body.h): multiply a ZED detection's birth evidence by the fraction of its
     // points that lie outside the robot's own body (Φ(s/σ), σ = AI2SigmaBaseM). false only for A/B.
     bool  birth_self_body = true;
+    // GF2 λ̂ (spec 2026-12-14): OWNER RULING 2026-12-14 — λ̂ is computed and LOGGED (track log lambda_hat) but NOT applied to R.
+    // The replay on tourDV/DW/DX/DY put λ̂ < 1 on every class (chairs 0.37 … bed 0.92): innovations see frame-to-frame scatter,
+    // while the error against GT is a persistent bias innovations cannot see, so λ̂·R would make σ more over-confident.
+    bool  noise_scale_in_r = false;
     // Physical exclusion: collapse two instances whose oriented footprints overlap by ≥ this fraction of
     // the SMALLER footprint (two beds cannot share space). 0 disables the merge.
     float tracker_merge_overlap = 0.05f;

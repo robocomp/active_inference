@@ -2138,7 +2138,8 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
 
         // GF2 (spec 2026-12-14 rev 1): the learned measurement-noise scale λ̂ (rc::fe::NoiseScale). Its class hyperprior's mean is the
         // pooled scale of the class's OTHER instances (an instance never forgets toward itself); its data part forgets by this
-        // frame's ρ (the camera shared error's view kernel, or the LiDAR's on a LiDAR-only frame); the update runs at λ̂·R.
+        // frame's ρ (the camera shared error's view kernel, or the LiDAR's on a LiDAR-only frame). LOGGED ONLY by default: the update
+        // runs at λ̂·R only with Concept.NoiseScaleInR (owner ruling 2026-12-14, spec rev 3); at base R the statistic is base-R's.
         if (cfg_.lidar_measures_on_gated)
         {
             std::vector<std::pair<double, double>> others;
@@ -2146,7 +2147,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                 if (&o != &inst) others.emplace_back(o.noise_scale.a, o.noise_scale.b);
             inst.noise_scale.set_prior_mean(rc::fe::class_hyperprior_mean(others));
             inst.noise_scale.forget(double(not frame.points.empty() ? frame.rho_cam[0] : frame.rho_L[0]));
-            frame.noise_scale = static_cast<float>(inst.noise_scale.lambda());
+            frame.noise_scale = cfg_.noise_scale_in_r ? static_cast<float>(inst.noise_scale.lambda()) : 1.0f;
         }
         // Divergence safety net: see update_guarded above (snapshot, update, step-bound reject).
         if (update_guarded(frame))

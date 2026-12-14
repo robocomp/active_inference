@@ -523,6 +523,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "a birth must be ≥ this (m) from every existing bed");
     out.birth_self_body          = getb("Tracker.BirthSelfBody", true,
             "SELF-BODY: scale a detection's birth evidence by the fraction of its points OUTSIDE the robot's own body (common/self_body/self_body.h)");
+    out.noise_scale_in_r         = getb("Concept.NoiseScaleInR", false,
+            "GF2: apply the learned noise scale λ̂ to R (default OFF: owner ruling 2026-12-14 — λ̂ < 1 on every class in the replay; bias is invisible to innovations; λ̂ is logged only)");
     out.tracker_merge_split_prob = getf("Tracker.MergeSplitProb", 0.0178f,
             "RO5: P(a detected object yields TWO masks), the merge's detector model. ⚑ FLAGGED: measured crudely on the chair logs (4 of 252 assigned masks a track's second; Jeffreys), an upper bound");
     out.tracker_merge_log_prior_two = getf("Tracker.MergeLogPriorTwo", 0.0f,

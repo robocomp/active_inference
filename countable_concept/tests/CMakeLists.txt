@@ -914,5 +914,5 @@ target_include_directories(instability_precision_test PRIVATE ../src ../../commo
 target_compile_options(instability_precision_test PRIVATE -O2)
 target_link_libraries(instability_precision_test PRIVATE Eigen3::Eigen)
 add_test(NAME instability_precision_test COMMAND instability_precision_test)
-# KNOWN FAILING (spec rev 1 finding, reported to the owner): a parked robot watching an object rock — λ̂ rises but σ does not.
+# KNOWN FAILING (spec rev 3, the parked gap): a parked robot watching an object rock — nothing widens σ (λ̂ is logged only).
 add_test(NAME instability_sigma_parked_known_failing COMMAND instability_precision_test sigma)

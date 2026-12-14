@@ -193,3 +193,34 @@ Plus a REPLAY (not a pass bound) on the tourDV/DW/DX/DY track logs.
   table 0.83, bed 0.92). Innovations measure frame-to-frame self-consistency; error against GT on these tours is dominated by a
   persistent bias innovations cannot see. Scaling R by λ̂ < 1 therefore risks a MORE over-confident σ against GT (upper bound:
   chairs median NEES 2.0 → 4.4). Recommend: log λ̂, do not feed it to R live until a model term separates the persistent bias.
+
+## Revision 3 — owner ruling 2026-12-14: λ̂ is LOGGED ONLY
+
+**Ruling.** λ̂ is computed and written to the track log (`lambda_hat`), but it is NOT applied to R. The switch is
+`Concept.NoiseScaleInR` and it defaults to false. The three-way split (noise / moved / outlier), self-body in updates and the
+shape gate are kept. At base R the VB statistic is base R's (λ_used = 1).
+
+**Why: the replay finding.** λ̂ fell below 1 on every class, and the error against GT is a persistent bias that innovations
+cannot see.
+
+The replay is approximate: diagonal σ, no three-way split, ρ from the view kernel, both passes, against the GT fixture. Its
+"NEES after" column assumes σ ∝ √λ̂, so it is an upper bound on the effect.
+
+| object | median λ̂ over nodes (range) | median NEES vs GT | NEES if λ̂ fed R (upper bound) |
+|---|---|---|---|
+| TABLE_ROUND | 0.83 (0.60–1.13) | 70.5 | 62.0 |
+| FRIDGE_0 | 0.72 (0.56–1.10) | 151.4 | 176.9 |
+| HOOD_0 | 0.62 (0.50–0.94) | 10.7 | 20.2 |
+| BED_1 | 0.92 (0.42–1.05) | 0.4 | 0.6 |
+| CHAIRs | 0.37 (0.13–1.60) | 2.0 | 4.4 |
+
+So λ̂ does not explain the table's or the fridge's NEES. Fed into R, a λ̂ below 1 would shrink σ further against GT.
+
+**Open (the parked gap, `instability_sigma_parked_known_failing`).** Nothing in the model widens σ for an object that a parked
+robot watches rock.
+- The logged λ̂ notices it: 3.8 ± 0.4 at a ±3 cm rocking.
+- Even if λ̂ were applied, it would scale only the per-point R, which the Woodbury common mode averages away, and fresh_cam,
+  which is 0 when parked.
+- The persistent b_cam floor (σ_cx ≈ 1 cm) holds σ below the motion's rms of 2.1 cm.
+
+λ̂ also needs its own time scale: the ρ_cam forgetting leaves about 3 frames of memory while the view changes.
