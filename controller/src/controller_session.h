@@ -30,6 +30,7 @@
 #include "route_failure_memory.h"
 #include "route_follower.h"
 #include "stall_judge.h"
+#include "planner_attrib.h"
 #include "trajectory_controller.h"
 #include "../../common/affordance_manager/affordance_manager.h"
 #include "mission_door_relation.h"
@@ -938,6 +939,7 @@ private:
     rc::chain::MarkSet chain_marks_;           ///< controller-local marks (room frame of chain_marks_room_)
     std::string chain_marks_room_;             ///< the room whose frame the marks are in (a room switch drops them)
     bool chain_marks_in_world_ = false;        ///< this cycle's planner world holds the marks (sync_world_state)
+    rc::attrib::PlannerInputs planner_inputs_;   ///< what set_world was given this cycle, named (planner_attrib.h; field dump only)
     bool chain_clear_check_ = false;            ///< a mark near the route cleared: next cycle, re-plan only if the route gets SHORTER
     bool chain_marks_off_ = false;             ///< no route WITH the marks to the current target: plan it on the map alone (WAIT = step 4)
     rc::chain::ProgressMonitor chain_progress_;

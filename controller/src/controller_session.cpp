@@ -681,20 +681,37 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
     }
     const ControllerPolygons &planner_polygons = chain_marks_in_world_ ? std::as_const(polygons_with_marks)
                                                : passed_leaf_known ? std::as_const(polygons_with_leaf) : obstacle_tracker.obstacle_polygons();
+    // planner_attrib.h: one name per planner polygon, in planner_polygons' order (the tracker's, then the passed leaf, then the
+    // chain marks — the order the two blocks above append in), so a hard cell in the policy's field dump names its layer.
+    std::vector<std::string> planner_labels = obstacle_tracker.obstacle_labels();
+    planner_labels.resize(obstacle_tracker.obstacle_polygons().size());
+    if (passed_leaf_known)
+        planner_labels.resize(polygons_with_leaf.size(), std::format("passed_leaf:{}@{}", policy_passed_leaf_room_, current_room_name_));
+    if (chain_marks_in_world_) planner_labels.resize(polygons_with_marks.size(), frozen ? "chain_mark:episode" : "chain_mark");
+    planner_labels.resize(planner_polygons.size());
+    // 1 = finite before harden_corroborated, +inf after (the leaf never hardens a cell)
+    for (std::size_t k = 0; k < live_hard.size(); ++k)
+        live_hard[k] = (live_hard[k] and k < residual_risk.size() and not std::isfinite(residual_risk[k])) ? 1 : 0;
     {
     RC_STAGE("session.grid_set_world");
     grid_planner_.set_world(room_polygon_, planner_polygons,
                             {.centres = obstacle_tracker.residual_cells(),
                              .cell_size_m = obstacle_tracker.residual_cell_size_m(),
                              .risk_nats = residual_risk,
-                             .live_hard = [&]
-                             {   // 1 = finite before harden_corroborated, +inf after (the leaf never hardens a cell)
-                                 for (std::size_t k = 0; k < live_hard.size(); ++k)
-                                     live_hard[k] = (live_hard[k] and k < residual_risk.size() and not std::isfinite(residual_risk[k])) ? 1 : 0;
-                                 return std::move(live_hard);
-                             }()},
+                             .live_hard = live_hard},
                             soft_objects);
     }
+    // ...and the inputs it was given, named — read only by the policy's field dump (controller_policy_drive.cpp).
+    planner_inputs_.room = room_polygon_;
+    planner_inputs_.passages = grid_planner_.passages();
+    planner_inputs_.polygons = planner_polygons;
+    planner_inputs_.polygon_labels = std::move(planner_labels);
+    planner_inputs_.cells = rc::OccupiedCells{.centres = obstacle_tracker.residual_cells(),
+                                              .cell_size_m = obstacle_tracker.residual_cell_size_m(),
+                                              .risk_nats = residual_risk, .live_hard = std::move(live_hard)};
+    planner_inputs_.objects = soft_objects;
+    planner_inputs_.object_labels = obstacle_tracker.soft_object_labels();
+    planner_inputs_.room_mask_usable = grid_planner_.room_mask_usable();
     // One line when the split changes materially — the soft/hard census is what says whether a "no route"
     // was decided by belief or by measurement.
     {

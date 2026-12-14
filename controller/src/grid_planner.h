@@ -226,6 +226,11 @@ public:
     float fit_nats_turning(const Eigen::Vector2f& pos_room, bool persistent_only = false) const;
     Eigen::Vector2f grid_origin() const { return cell_to_world(0, 0); }   // centre of cell (0, 0), room frame
     float cell_size() const { return cell_; }
+    bool room_mask_usable() const { return room_mask_usable_; }   // false = the room polygon was discarded (degraded mode)
+    // planner_attrib.h: the raster's lattice (lower-left corner of cell (0,0)) and one cell's hard flag
+    float lattice_xmin() const { return xmin_; }
+    float lattice_ymin() const { return ymin_; }
+    bool occupied_cell(int ix, int iy) const { return ix >= 0 and iy >= 0 and ix < w_ and iy < h_ and occ_[idx(ix, iy)] != 0; }
 
     // ── MIGRATION MONITOR (temporary; delete once the yaw correction is trusted) ───────────────────
     // The same question answered with the body oriented as it WAS before the correction — turned 90 deg

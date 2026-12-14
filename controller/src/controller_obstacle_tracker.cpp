@@ -313,6 +313,8 @@ ControllerPolygons ControllerObstacleTracker::read_obstacle_polygons(std::uint64
 {
     ControllerPolygons obstacles;
     soft_objects_.clear();
+    soft_object_labels_.clear();
+    read_labels_.clear();
     known_graph_obstacles_.clear();
     display_obstacle_polygons_.clear();
     object_label_counts_.clear();   // per-type object tags (t_1/c_1/b_1) restart each rebuild
@@ -671,11 +673,18 @@ ControllerPolygons ControllerObstacleTracker::read_obstacle_polygons(std::uint64
         // live hits). No cut on p anywhere: the price is continuous in p and infinite only at p = 1.
         // (live 12-09: bed_30 at P 0.02, a hard 1.75 x 2.10 m box, held the robot "no route" for over two minutes.)
         const float exist_nats = rc::object_existence_nats(graph_->get_attrib_by_name<obj_exist_prob_att>(node));
+        const std::string source = (kind == ControllerObstacleKind::Object ? "object:" : "obstacle:") + node.name();
         if (std::isfinite(exist_nats))
+        {
             soft_objects_.push_back(rc::ObjectObstacle{.polygon = std::move(polygon), .risk_nats = exist_nats, .live_hits = {},
                                                   .pos_cov = pos_cov.value_or(Eigen::Matrix2f::Zero().eval())});
+            soft_object_labels_.push_back(source);
+        }
         else
+        {
             obstacles.push_back(std::move(polygon));
+            read_labels_.push_back(source);
+        }
     }
 
     if (!adopted_temporary_obstacles.empty())
@@ -779,6 +788,8 @@ void ControllerObstacleTracker::update_active_obstacle_polygons(std::uint64_t ti
 {
     prune_expired_temporary_obstacles(timestamp_ms);
     obstacle_polygons_ = read_obstacle_polygons(timestamp_ms);
+    obstacle_labels_ = read_labels_;
+    obstacle_labels_.resize(obstacle_polygons_.size());   // a path that returned early pushed no label: unnamed, not misnamed
     retire_temporary_obstacles_explained_by_graph();
     for (const auto &instance : temporary_obstacles_)
     {
@@ -787,6 +798,7 @@ void ControllerObstacleTracker::update_active_obstacle_polygons(std::uint64_t ti
         display_obstacle_polygons_.push_back(ControllerObstacleVisual{.polygon = polygon,
                                                                       .kind = ControllerObstacleKind::Temporary,
                                                                       .label = "o_" + std::to_string(++obstacle_label_count_)});
+        obstacle_labels_.push_back("temp:" + display_obstacle_polygons_.back().label);
     }
     // Local-only virtual obstacles (stuck recovery): geometric discs the planner/MPPI must avoid,
     // aged out on their TTL. Appended to obstacle_polygons_ here but deliberately left OUT of
@@ -802,6 +814,7 @@ void ControllerObstacleTracker::update_active_obstacle_polygons(std::uint64_t ti
         display_obstacle_polygons_.push_back(ControllerObstacleVisual{.polygon = polygon,
                                                                       .kind = ControllerObstacleKind::Temporary,
                                                                       .label = "v_" + std::to_string(++obstacle_label_count_)});
+        obstacle_labels_.push_back("virtual:" + display_obstacle_polygons_.back().label);
     }
     // Per-cycle "Current obstacles debug" print removed (wobbling geometry → reprinted every frame).
     sync_temporary_obstacles_to_dsr(timestamp_ms);
