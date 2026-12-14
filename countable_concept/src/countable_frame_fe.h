@@ -107,52 +107,6 @@ inline double outlier_mixture_log_evidence(const Innovation& in, double outlier_
     return m + std::log(std::exp(a - m) + std::exp(b - m));
 }
 
-// ONE frame's update under the innovation likelihood. `belief` has just been updated from `pre` (its value before) with `frame`;
-// `first_update` ⇒ the move is the class prior's correction of the birth seed, not an innovation (not weighed). When the inlier
-// weight w < kRetemper the update is run again from `pre` with the frame's look weights scaled by w (`rerun(tempered)` does that:
-// it restores `pre`, logs, updates and returns the energy; `Frame` must have look_weight and lidar_look_weight).
-// ⚠ numerical shortcut (cost, not model): the second run is made only when the frame's outlier probability exceeds 1 %.
-inline constexpr double kRetemper = 0.99;
-struct TemperOut
-{
-    Innovation in; double w = 1.0; bool retempered = false;
-    NoiseStat noise;        // GF2: the untempered run's evidence about λ (noise_scale_statistic)
-    double r_noise = 0.0;   // GF2: P(inlier AND did not move) — the share of the frame that speaks about λ (0: not weighed)
-};
-template <class Belief, class Frame, class Rerun>
-TemperOut weigh_frame(const Belief& belief, const Belief& pre, const Frame& frame, bool first_update, double outlier_rate,
-                      double outlier_spread_m, Rerun&& rerun)
-{
-    TemperOut out;
-    if (first_update) return out;
-    Eigen::Matrix<float, 6, 1> step = belief.state().vec() - pre.state().vec();
-    step(5) = std::remainder(step(5), 2.0f * static_cast<float>(M_PI));   // yaw is an angle
-    out.in = step_innovation(belief.dbg_Pbar_tt(), belief.covariance(), step, outlier_spread_m);
-    out.w = inlier_weight(out.in, outlier_rate);
-    out.noise = noise_scale_statistic(belief.dbg_Pbar_tt(), belief.covariance(), step);
-    out.r_noise = out.w;
-    // THREE hypotheses, not two: the engine's own spike-and-slab already asked whether the object MOVED (P(moved | data), its
-    // jump evidence at this very update). A frame a real move explains is not an outlier: P(outlier) = P(outlier | stayed)·(1 − P(moved)).
-    // Without it a persistent move, whose lag grows frame by frame, would be weighed to zero for ever.
-    // GF2: of the three, only "an inlier of an object that stayed" speaks about the noise scale — a moved object's step is the
-    // move's, an outlier's is another object's: r_noise = P(inlier | stayed)·(1 − P(moved)).
-    if (const double pm = belief.last_jump_p(); std::isfinite(pm))
-    {
-        const double stay = 1.0 - std::clamp(pm, 0.0, 1.0);
-        out.r_noise = out.w * stay;
-        out.w = 1.0 - (1.0 - out.w) * stay;
-    }
-    if (out.w < kRetemper)
-    {
-        Frame tempered = frame;
-        tempered.look_weight       *= static_cast<float>(out.w);
-        tempered.lidar_look_weight *= static_cast<float>(out.w);
-        rerun(tempered);
-        out.retempered = true;
-    }
-    return out;
-}
-
 // ── GF2: the learned noise scale ──────────────────────────────────────────────────────────────────────────────────────
 // The frame's evidence about λ, in the state space (P̄ = the predicted covariance, P = the posterior, s = the step x − x̄). The
 // generalised eigenproblem (P̄ − P)v = μ P̄ v, vᵀP̄v = 1, diagonalises the update: in that basis the prior is I, the frame's
@@ -249,6 +203,56 @@ double class_hyperprior_mean(const Range& others, double alpha0 = kCalibrationSh
     double A = alpha0, B = alpha0;
     for (const auto& [a, b] : others) { A += a; B += b; }
     return B / A;
+}
+
+// ONE frame's update under the innovation likelihood. `belief` has just been updated from `pre` (its value before) with `frame`;
+// `first_update` ⇒ the move is the class prior's correction of the birth seed, not an innovation (not weighed). When the inlier
+// weight w < kRetemper the update is run again from `pre` with the frame's look weights scaled by w (`rerun(tempered)` does that:
+// it restores `pre`, logs, updates and returns the energy; `Frame` must have look_weight and lidar_look_weight).
+// ⚠ numerical shortcut (cost, not model): the second run is made only when the frame's outlier probability exceeds 1 %.
+inline constexpr double kRetemper = 0.99;
+struct TemperOut
+{
+    Innovation in; double w = 1.0; bool retempered = false;
+    NoiseStat noise;        // GF2: the untempered run's evidence about λ (noise_scale_statistic)
+    double r_noise = 0.0;   // GF2: P(inlier AND did not move) — the share of the frame that speaks about λ (0: not weighed)
+};
+template <class Belief, class Frame, class Rerun>
+TemperOut weigh_frame(const Belief& belief, const Belief& pre, const Frame& frame, bool first_update, double outlier_rate,
+                      double outlier_spread_m, Rerun&& rerun)
+{
+    TemperOut out;
+    if (first_update) return out;
+    Eigen::Matrix<float, 6, 1> step = belief.state().vec() - pre.state().vec();
+    step(5) = std::remainder(step(5), 2.0f * static_cast<float>(M_PI));   // yaw is an angle
+    out.in = step_innovation(belief.dbg_Pbar_tt(), belief.covariance(), step, outlier_spread_m);
+    out.w = inlier_weight(out.in, outlier_rate);
+    out.noise = noise_scale_statistic(belief.dbg_Pbar_tt(), belief.covariance(), step);
+    out.r_noise = out.w;
+    // THREE hypotheses, not two: the engine's own spike-and-slab already asked whether the object MOVED (P(moved | data), its
+    // jump evidence at this very update). A frame a real move explains is not an outlier: P(outlier) = P(outlier | stayed)·(1 − P(moved)).
+    // Without it a persistent move, whose lag grows frame by frame, would be weighed to zero for ever.
+    // GF2: of the three, only "an inlier of an object that stayed" speaks about the noise scale — a moved object's step is the
+    // move's, an outlier's is another object's: r_noise = P(inlier | stayed)·(1 − P(moved)).
+    if (const double pm = belief.last_jump_p(); std::isfinite(pm))
+    {
+        const double stay = 1.0 - std::clamp(pm, 0.0, 1.0);
+        out.r_noise = out.w * stay;
+        out.w = 1.0 - (1.0 - out.w) * stay;
+    }
+    // GF2: when the engine scored the three explanations on its data factor (the outlier branch on), its P(stayed, inlier | data)
+    // is the noise scale's responsibility — one basis with the move posterior. GF1's step-based weight above still tempers.
+    if constexpr (requires { belief.last_stay_inlier_p(); })
+        if (const double ps = belief.last_stay_inlier_p(); std::isfinite(ps)) out.r_noise = std::clamp(ps, 0.0, 1.0);
+    if (out.w < kRetemper)
+    {
+        Frame tempered = frame;
+        tempered.look_weight       *= static_cast<float>(out.w);
+        tempered.lidar_look_weight *= static_cast<float>(out.w);
+        rerun(tempered);
+        out.retempered = true;
+    }
+    return out;
 }
 
 // −log(1 − p + p·e^Δ), p = P(exists) BEFORE the increment Δ (nats; the increment is the existence step's log-likelihood ratio).

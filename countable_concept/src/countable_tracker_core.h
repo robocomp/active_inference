@@ -54,6 +54,12 @@ struct CoreParams
     bool  birth_fusion = false;
     float birth_fusion_gain = 0.0f, birth_fusion_mass_ref = 0.0f;
     bool  filter_enabled = true, filter_log = false, pmb = false, self_body = true;
+    // SHAPE GATE (spec 2026-12-14 rev 1, bed fault c; common/instance_tracker/shape_gate.h): association scores the detection's points
+    // against the believed solid (one-sided size/height excess + self-body), at the centre gate's tail probability. The agent sets it
+    // on; a tape written before the field replays with it off (the decisions it recorded). shape_edge_var = the detector's boundary
+    // error variance (kZedYoloBoundaryStdM², measured).
+    bool  shape_gate = false;
+    float shape_edge_var = 0.0f;
     CountableBeliefParams plaus;                       // the birth gate's plausibility params (run_instance_tracker's plaus_p)
     float periph_ref = 0.5f, absence_range_ref_m = 2.5f, absence_range_power = 2.0f;   // rc::birth::Detectability
     float birth_width_m = 1.0f, birth_depth_m = 0.6f, band_z0 = 0.0f, band_z1 = 0.75f;  // the candidate box for the claims
@@ -167,6 +173,8 @@ inline rc::TrackerParams tracker_params(const CoreParams& p, const rc::capture::
     tp.nll_cost         = true;
     tp.look_acf = &p.look_acf;
     tp.scene    = scene;
+    tp.shape_gate = p.shape_gate;
+    tp.shape_edge_var = p.shape_edge_var;
     return tp;
 }
 
@@ -185,6 +193,11 @@ inline std::vector<rc::DetectionView> build_detections(const CycleIn& in, const 
         dv.xy = {sl.centroid.x(), sl.centroid.y()};
         dv.slice_index = i;
         dv.birthable = true;
+        if (p.shape_gate)
+        {   // the shape gate reads the slice's points (alive in `in` through the tracker update) and its self-body share
+            dv.pts = &sl.points;
+            dv.world_fraction = p.self_body ? sl.world_fraction : 1.0f;
+        }
         if (p.birth_fusion and sl.residual_mass >= 0.0f)
         {
             const float m = sl.residual_mass;

@@ -33,6 +33,8 @@
 #include "countable_belief_params.h"   // rc::countable_belief_params — the ONE builder of the belief parameters (UB1)
 #include "countable_replay.h"           // Model.ReplayDump (shared-engine plan rev 2, Task R1)
 #include "countable_frame_fe.h"         // GF1: the innovation likelihood and the free energy's pieces
+#include "../../common/self_body/self_body.h"            // SELF-BODY in updates (spec 2026-12-14 rev 1)
+#include "../../common/robot_footprint/robot_footprint.h"  // rc::RobotFootprint::shadow()
 #include "../../common/place_memory/place_map.h"   // rc::place::inv_se2 (the robot in the room from T(robot←room))
 
 #include <algorithm>
@@ -1952,6 +1954,15 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
             if (inst.support_bank.hyps[ro.map].rejected) { ++inst.frames_diverged; return false; }   // the published hypothesis's verdict
         }
         inst.dbg_innov_d2 = static_cast<float>(tw.in.d2); inst.dbg_innov_k = tw.in.k; inst.dbg_inlier_w = static_cast<float>(tw.w);
+        // GF2 (spec 2026-12-14 rev 1): the update's evidence about the noise scale λ — only the share of the frame that is an inlier
+        // of an object that stayed (TemperOut::r_noise, the three-way posterior's "noise"), worth its nominal looks (the camera's
+        // tempering when the camera measured, else the LiDAR's), against the λ̂ it ran with.
+        if (cfg_.lidar_measures_on_gated)
+        {
+            const double w_look = not frame.points.empty() ? double(frame.look_weight) : double(frame.lidar_look_weight);
+            inst.noise_scale.observe(tw.noise, tw.r_noise, w_look, double(frame.noise_scale));
+            inst.dbg_noise_q = static_cast<float>(tw.noise.q); inst.dbg_noise_r = static_cast<float>(tw.r_noise);
+        }
         const double w_in = tw.w;
         inst.frames_diverged = w_in < 0.5 ? inst.frames_diverged + 1 : 0;   // consecutive frames judged outliers (a log counter)
         // Stated limit 1 (spec 7c.8): the rays the accepted θ refutes from behind (π > 0.99, e < −5c), a log only.
@@ -1971,6 +1982,23 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         frame.points.insert(frame.points.end(), observation.candidate_pts.begin(), observation.candidate_pts.end());
         frame.points.insert(frame.points.end(), observation.residual_pts.begin(), observation.residual_pts.end());
         frame.R.assign(frame.points.size(), R);
+        // SELF-BODY in UPDATES (spec 2026-12-14 rev 1, bed fault b; the BirthSelfBody model, common/self_body/self_body.h). A point is
+        // produced by the world or by the robot's own body (the top plate / tray the ZED's bottom rows graze). Its information is
+        // the world share: R / P_world, P_world = Φ(s/σ), s its signed distance to the body's silhouette in the ROBOT frame, carried
+        // there by the extrinsic at the mask stamp (room→zed) and the static body←zed mount (no rotation, ROBOT_GEOMETRY.md) — so
+        // the robot's pose error never enters. σ = AI2SigmaBaseM, as at birth. A point whose world share underflows to exactly 0
+        // carries no information and is dropped (that IS R = ∞, not a cut). Off with Tracker.BirthSelfBody (the one switch).
+        if (cfg_.birth_self_body and have_cam and not frame.points.empty())
+        {
+            static const rc::RobotFootprint body = rc::RobotFootprint::shadow();
+            const int on_body = rc::self_body::weigh_update_points(frame.points, frame.R, body.polygon(), cfg_.ai2_sigma_base_m,
+                [&](const Eigen::Vector3f& p)
+                {   // room → zed at the mask stamp, then body ← zed (the zed sits at body y = −0.075, no rotation)
+                    const Eigen::Vector4f pz = zed_T_room * p.homogeneous();
+                    return Eigen::Vector2f(pz.x(), pz.y() + rc::tracklog::kZedMountY);
+                });
+            inst.dbg_self_body_pts = static_cast<int>(on_body);
+        }
         if (cfg_.lidar_measures_on_gated)
         {   // G3: the neighbours' previous-cycle beliefs, a fixed foreign density (before feed_beam stages p_f)
             frame.foreign_boxes   = neighbours_of(inst.node_id);
@@ -2108,6 +2136,18 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         // (the footprint residual runs inside ai2_belief.update via accumulate_footprint; its tilt→yaw common-mode
         //  was folded into frame.chain_cov_yaw above so the engine Woodbury caps the total yaw information)
 
+        // GF2 (spec 2026-12-14 rev 1): the learned measurement-noise scale λ̂ (rc::fe::NoiseScale). Its class hyperprior's mean is the
+        // pooled scale of the class's OTHER instances (an instance never forgets toward itself); its data part forgets by this
+        // frame's ρ (the camera shared error's view kernel, or the LiDAR's on a LiDAR-only frame); the update runs at λ̂·R.
+        if (cfg_.lidar_measures_on_gated)
+        {
+            std::vector<std::pair<double, double>> others;
+            for (const auto& [oid, o] : instances_)
+                if (&o != &inst) others.emplace_back(o.noise_scale.a, o.noise_scale.b);
+            inst.noise_scale.set_prior_mean(rc::fe::class_hyperprior_mean(others));
+            inst.noise_scale.forget(double(not frame.points.empty() ? frame.rho_cam[0] : frame.rho_L[0]));
+            frame.noise_scale = static_cast<float>(inst.noise_scale.lambda());
+        }
         // Divergence safety net: see update_guarded above (snapshot, update, step-bound reject).
         if (update_guarded(frame))
         {

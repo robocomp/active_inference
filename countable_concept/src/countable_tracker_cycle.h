@@ -53,6 +53,23 @@ template <class Inst> InstIn inst_in(std::uint64_t id, const Inst& inst)
 
 // Tracks ← live instances: centre from the fit, XY cov from the belief's position covariance Σ (+ the localisation chain) so
 // association uses the Mahalanobis innovation S = P + R²I, not the Euclidean fallback (matters for multi-instance).
+// The believed solid the shape gate tests a detection against (common/instance_tracker/shape_gate.h): the belief's parts (the
+// solid the beam and the offer use) and the variances of its boundaries — a footprint edge = the centre's (the gate covariance's
+// mean axis variance, chain share included) + a half extent's ((σ_w² + σ_h²)/8: the mean of the two half-extent variances); the top
+// = H's; the bottom = H's for a hanging body, 0 for a floor-anchored one (the floor is known).
+template <class Belief> rc::assoc::ShapeEnvelope shape_envelope(const Belief& b, const Eigen::Matrix2f& cov)
+{
+    rc::assoc::ShapeEnvelope env;
+    for (const auto& p : b.solid_parts())
+        env.parts.push_back({Eigen::Vector2f(float(p.c.x()), float(p.c.y())), float(p.yaw), float(p.half.x()), float(p.half.y()),
+                             float(p.c.z() - p.half.z()), float(p.c.z() + p.half.z())});
+    const auto& S = b.covariance();
+    env.var_side = 0.5f * cov.trace() + (std::max(0.0f, S(3, 3)) + std::max(0.0f, S(4, 4))) / 8.0f;
+    env.var_top  = std::max(0.0f, S(2, 2));
+    env.var_bot  = b.params().span().hangs() ? env.var_top : 0.0f;
+    return env;
+}
+
 template <class Inst> rc::TrackView track_view(std::uint64_t id, const Inst& inst)
 {
     rc::TrackView t;
@@ -63,6 +80,10 @@ template <class Inst> rc::TrackView track_view(std::uint64_t id, const Inst& ins
     {
         t.cov = track_cov(inst.ai2_belief, inst.chain_cov_xx, inst.chain_cov_yy);
         t.has_cov = true;
+        // the shape gate's believed solid (read only when it is on). The tracker replay's BeliefView carries no solid: a replayed
+        // tape scores the centre only (⚑ a tape recorded with the shape gate on does not replay its shape term)
+        if constexpr (requires { inst.ai2_belief.solid_parts(); inst.ai2_belief.params(); })
+            t.shape = shape_envelope(inst.ai2_belief, t.cov);
     }
     return t;
 }

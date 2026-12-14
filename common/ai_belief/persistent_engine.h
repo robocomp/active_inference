@@ -177,6 +177,19 @@ struct VolatilityConfig
     // statistic below (item 2), for models with no permanence prior.
     std::vector<double> jump_var;
     double jump_prob = 0.0;
+    // GF2 (spec 2026-12-14 rev 1, "a move does not free the size unless the evidence is for a different object in the slot"):
+    // the move is TWO hypotheses — the SAME object moved (slab jump_var_same: a pose jump, the size its own) and REPLACED (a
+    // different instance in the slot: the full jump_var). replace_share = P(replaced | a move), the class manifest's
+    // [prior.permanence].replace_share. Empty jump_var_same (or replace_share = 1) ⇒ the single slab, bit for bit.
+    std::vector<double> jump_var_same;
+    double replace_share = 1.0;
+    // GF2: a CAPPED update's data factor carries the kept move d dᵀ as location uncertainty in the move statistic (see update()).
+    // false = BASE (TEST HOOK only: the red half of the synthetic comparison).
+    bool capped_discount = true;
+    // GF2: GF1's outlier component of "stayed" — a frame whose mask is another object's: a ONE-FRAME displacement v ~ N(0, σ_o²) on
+    // the metre DOFs (not yaw), prior π_o. 0 ⇒ no outlier branch (the two-way posterior, bit for bit).
+    double outlier_rate = 0.0;
+    double outlier_spread_m = 0.0;
 };
 
 // GnTrace (diagnostic): one row per GN step of the last update, and the finite-difference check.
@@ -1707,7 +1720,26 @@ public:
         // the first update does not (the class prior's entry): its step is a prior's correction of the mean, not evidence of motion.
         // Before N2 the entry was always on the first update and this was implied; now a capped first update defers it to a later
         // one, and the move statistic read the prior's pull from x̄ as a move (synthetic containment_test (f): jump_p = 1 on it).
-        if (had_posterior and not wall_enter) learn_volatility(m, q_used, x_bar.template head<N>(), P_bar, post_var, Lambda_data, eta_data, theta_post);
+        if (had_posterior and not wall_enter)
+        {
+            // GF2 (spec rev 1): a CAPPED update reports P = P̄ + d dᵀ — the frame told nothing reliable about θ beyond the point the
+            // solve stopped at. The move statistic reads the data the same way: the data factor gets the same location uncertainty
+            // d dᵀ (Sherman–Morrison, information form, nothing singular inverted), so a displacement along the direction the fit was
+            // still moving carries no move evidence. A converged update is untouched (the engine's existing flagged stop rule).
+            if (volatility_of(m).capped_discount and not converged and km.d.allFinite() and km.d.squaredNorm() > 0.0)
+            {
+                VecXd u = VecXd::Zero();
+                u.template head<N>() = km.d;
+                const VecXd Lu = Lambda_data * u;
+                const double den = 1.0 + u.dot(Lu);
+                if (std::isfinite(den) and den > 0.0)
+                {
+                    eta_data -= Lu * (u.dot(eta_data) / den);
+                    Lambda_data -= (Lu * Lu.transpose()) / den;
+                }
+            }
+            learn_volatility(m, q_used, x_bar.template head<N>(), P_bar, post_var, Lambda_data, eta_data, theta_post);
+        }
         steps_since_update_ = 0.0;
         dbg_Id_th_ = Id_th; dbg_Id_cam_ = Id_cam; dbg_Id_L_ = Id_L;
         // G5: what this update delivered (the θ-marginal entropy drop of the published Σ), and what the next offer's
@@ -2048,6 +2080,7 @@ public:
     long   gn_update_serial()  const { return gn_update_serial_; }
     bool   last_wall_entered() const { return last_wall_entered_; }
     double last_jump_log_bf() const { return last_jump_log_bf_; }   // log BF(moved : stayed) of the last update (NaN: none)
+    double last_stay_inlier_p() const { return last_stay_inlier_p_; }   // GF2: P(stayed, inlier | data): the noise scale's responsibility
     double last_jump_p() const { return last_jump_p_; }             // P(moved | data) of the last update   // F1.4: the last update entered the wall priors
     int    last_gn_iters()     const { return last_gn_iters_; }
     bool   last_gn_converged() const { return last_gn_converged_; }
@@ -2160,8 +2193,65 @@ private:
             for (int i = 0; i < N; ++i) Mj(i, i) = vc.jump_var[std::size_t(i)];
             // the Bayes factor in information form on the joint x (detail::jump_evidence, round 7 A2)
             const auto je = detail::jump_evidence<N, N + K>(Lambda_data, eta_data, P_bar, VecNd(Mj.diagonal()), pi_int);
-            for (int i = 0; i < N; ++i) ew2_jump(i) = je.p * (je.v_mean(i) * je.v_mean(i) + je.v_cov(i, i)) / k_steps;
-            last_jump_log_bf_ = je.log_bf; last_jump_p_ = je.p;
+            // GF2 (spec rev 1): THREE explanations of the innovation. "Stayed" is itself a mixture of an inlier (the noise branch) and
+            // an outlier (the mask is another object's, GF1); its likelihood relative to the inlier one is exp(mix), mix = the model's
+            // GF1 outlier-mixture log evidence (0 for a model without the hook ⇒ the two-way posterior, bit for bit). With the move
+            // split into SAME (pose slab) and REPLACED (full slab) when the model declares jump_var_same:
+            //   log w_stay = log(1 − π) + mix,  log w_same = log π(1 − ρ_r) + BF_same,  log w_repl = log π ρ_r + BF_repl.
+            // mix = log[(1 − π_o) + π_o·BF_out], BF_out the SAME data factor's evidence for a one-frame displacement of variance σ_o²
+            // (detail::jump_evidence with that slab): the outlier and the move branches are scored on one basis, the uncapped data
+            // factor. (Scoring the outlier on the posterior STEP instead — GF1's step_innovation — compared a capped, common-mode-limited
+            // step against the move's raw data pull: a 0.3 m mask bleed gave log BF_move 15603 vs log BF_out 152, "moved" at p = 1.)
+            // A single frame tells the two apart only by their priors and slab widths; the NEXT frame tells them apart by persistence.
+            double mix = 0.0, log_in_share = 0.0;   // log P(inlier | stayed, data) = log(1 − π_o) − mix
+            if (vc.outlier_rate > 0.0 and vc.outlier_spread_m > 0.0)
+            {
+                VecNd Mo = VecNd::Constant(vc.outlier_spread_m * vc.outlier_spread_m);
+                Mo(kYaw) = 0.0;
+                const auto jo = detail::jump_evidence<N, N + K>(Lambda_data, eta_data, P_bar, Mo, vc.outlier_rate);
+                const double po = std::min(vc.outlier_rate, 1.0 - 1e-12);
+                const double a = std::log1p(-po), b = std::log(po) + jo.log_bf;
+                if (std::isfinite(b)) { const double mm = std::max(a, b); mix = mm + std::log(std::exp(a - mm) + std::exp(b - mm)); }
+                log_in_share = a - mix;
+            }
+            const bool split = static_cast<int>(vc.jump_var_same.size()) == N and vc.replace_share < 1.0;
+            if (not split and mix == 0.0)
+            {   // the two-way posterior (every model without the hooks): BASE, bit for bit
+                for (int i = 0; i < N; ++i) ew2_jump(i) = je.p * (je.v_mean(i) * je.v_mean(i) + je.v_cov(i, i)) / k_steps;
+                last_jump_log_bf_ = je.log_bf; last_jump_p_ = je.p; last_stay_inlier_p_ = 1.0 - je.p;
+            }
+            else
+            {
+            const double rr = split ? std::clamp(vc.replace_share, 0.0, 1.0) : 1.0;
+            const double pi_c = std::clamp(pi_int, 0.0, 1.0);
+            const auto logp = [](double x) { return x > 0.0 ? std::log(x) : -std::numeric_limits<double>::infinity(); };
+            const double l_stay = std::log1p(-std::min(pi_c, 1.0 - 1e-300)) + mix;
+            const double l_repl = logp(pi_c * rr) + je.log_bf;
+            double l_same = -std::numeric_limits<double>::infinity();
+            detail::JumpEvidence<N> js;
+            if (split)
+            {
+                VecNd Ms;
+                for (int i = 0; i < N; ++i) Ms(i) = vc.jump_var_same[std::size_t(i)];
+                js = detail::jump_evidence<N, N + K>(Lambda_data, eta_data, P_bar, Ms, pi_int);
+                l_same = logp(pi_c * (1.0 - rr)) + js.log_bf;
+            }
+            const double mx = std::max({l_stay, l_repl, l_same});
+            const double ws = std::exp(l_stay - mx), wr = std::exp(l_repl - mx), wm = std::exp(l_same - mx);
+            const double Z = ws + wr + wm;
+            const double p_repl = wr / Z, p_same = wm / Z;
+            for (int i = 0; i < N; ++i)
+            {
+                double e2 = p_repl * (je.v_mean(i) * je.v_mean(i) + je.v_cov(i, i));
+                if (split) e2 += p_same * (js.v_mean(i) * js.v_mean(i) + js.v_cov(i, i));
+                ew2_jump(i) = e2 / k_steps;
+            }
+            // the reported log BF is the moved-vs-stayed one of the three-way posterior (both move kinds against the stay mixture)
+            last_jump_p_ = p_repl + p_same;
+            last_stay_inlier_p_ = (ws / Z) * std::exp(log_in_share);
+            last_jump_log_bf_ = (p_repl + p_same > 0.0 and ws > 0.0) ? std::log((wr + wm) / ws) - (logp(pi_c) - std::log1p(-std::min(pi_c, 1.0 - 1e-300)))
+                                                                    : je.log_bf;
+            }
         }
         // ET1: the running mean is over TIME, not over updates. The memory decays by λ^k over the interval, and the interval's
         // per-step statistic enters with weight k (its share of the elapsed time), so n∞ ≈ 1/(1 − λ) and the estimate do not depend
@@ -2513,6 +2603,7 @@ private:
     bool   wall_set_ = false;
     double last_jump_log_bf_ = std::numeric_limits<double>::quiet_NaN();   // the last update's move statistic (diagnostic)
     double last_jump_p_ = std::numeric_limits<double>::quiet_NaN();
+    double last_stay_inlier_p_ = std::numeric_limits<double>::quiet_NaN();
     std::vector<WallAnchor> walls_entered_;          // the physical walls whose priors have entered (once each)
     bool   last_wall_entered_ = false;
     // the inferred volatility (learn_volatility): ω = log Q per θ component, the running statistic S and count n

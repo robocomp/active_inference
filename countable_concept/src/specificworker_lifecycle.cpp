@@ -24,6 +24,7 @@
 #include "../../common/instance_tracker/birth_evidence.h"   // rc::birth — the SHARED CREATE policy
 #include "../../common/exclusion/exclusion.h"               // rc::exclusion — the SHARED no-two-objects rule
 #include "../../common/robot_footprint/robot_footprint.h"   // rc::RobotFootprint — the robot's own silhouette
+#include "countable_latent_inputs.h"   // rc::kZedYoloBoundaryStdM (the shape gate's edge variance)
 #include "../../common/self_body/self_body.h"                                // rc::self_body — a point on the robot is not a bed
 
 #include <algorithm>
@@ -203,6 +204,8 @@ void SpecificWorker::fill_core_params()
     p.filter_log = cfg_.countable_filter_log;
     p.pmb = cfg_.pmb_birth();
     p.self_body = cfg_.birth_self_body;
+    p.shape_gate = true;                                                        // spec 2026-12-14 rev 1 (bed fault c)
+    p.shape_edge_var = rc::kZedYoloBoundaryStdM * rc::kZedYoloBoundaryStdM;   // the detector's measured boundary error
     // Plausibility params for the BIRTH-GATE (candidate-cloud "is this really a bed?" score).
     rc::CountableBeliefParams plaus_p;
     plaus_p.plaus_aspect_scale = cfg_.plaus_aspect_scale;

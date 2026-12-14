@@ -3,7 +3,8 @@
 
 One CSV per agent per run, one row per belief-update cycle per owned instance, in the ROOM frame:
   wall_ms,capture_ms,agent,node,node_id,class,room_id,cx,cy,cz,yaw,w,d,h,sd_x,sd_y,sd_yaw,sd_w,sd_d,sd_h,
-  exist_L,exist_p,measured,mask_px,cam_pts,lidar_pts,robot_x,robot_y,robot_yaw
+  exist_L,exist_p,measured,mask_px,cam_pts,lidar_pts,robot_x,robot_y,robot_yaw,
+  lambda_hat,innov_d2,innov_k,p_moved   (GF2; innov_*, p_moved NaN on an aging row)
 (measured=1: the cycle took a measurement; 0: the belief only aged. capture_ms is 0 on an aging cycle.)
 
   python3 tools/track_log_load.py RUN_DIR_OR_FILE...          # summary per object

@@ -115,6 +115,8 @@ template <class V> void fields(V& v, CountableBeliefParams& x)
     v("wall_no_cross_precision", x.wall_no_cross_precision); v("wall_no_cross_margin_m", x.wall_no_cross_margin_m);
     v("wall_standoff_m", x.wall_standoff_m); v("wall_standoff_std_m", x.wall_standoff_std_m);
     v("move_rate_per_day", x.move_rate_per_day); v("move_scale_m", x.move_scale_m); v("move_scale_rad", x.move_scale_rad);
+    v("replace_share", x.replace_share); v("frame_outlier_rate", x.frame_outlier_rate); v("frame_outlier_spread_m", x.frame_outlier_spread_m);   // GF2; absent ⇒ 1, 0, 0 (BASE)
+    v("capped_move_discount", x.capped_move_discount);   // GF2 test hook; absent ⇒ true (a dump recorded before GF2 replays with it ON)
     v("predict_period_s", x.predict_period_s);
     v("door_clearance_gain", x.door_clearance_gain); v("placement_p_against_wall", x.placement_p_against_wall);
     v("volatility_infer", x.volatility_infer); v("volatility_lr", x.volatility_lr);

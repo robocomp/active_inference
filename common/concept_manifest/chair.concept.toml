@@ -263,6 +263,8 @@ move_rate_per_day = 3.0
 move_scale_m = 0.3
 move_scale_rad = 0.5
 source = "uncited convention: a dining chair is pulled out and pushed back at each meal (about 3 times a day), by about a seat depth (0.3 m) and turned up to about 30 degrees (0.5 rad). Not measured; not from the Webots world."
+replace_share = 9e-5
+replace_source = "uncited convention (GF2, spec 2026-12-14 rev 1; ⚑ owner to confirm): a dining chair is pulled out about 3 times a day (the move rate above) and replaced by a different chair about once a decade (1/3650 per day): (1/3650)/3 = 9e-5. Only a replacement changes the size."
 
 [prior.class]
 kind = "label_reliability"

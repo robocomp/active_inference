@@ -900,6 +900,12 @@ void SpecificWorker::log_track_row(const rc::CountableInstance& inst, std::uint6
         r.lidar_pts = inst.dbg_lidar_rays;
     }
     r.robot = fitter_->robot_pose();
+    r.lambda_hat = static_cast<float>(inst.noise_scale.lambda());   // GF2
+    if (measured)
+    {
+        r.innov_d2 = inst.dbg_innov_d2; r.innov_k = static_cast<float>(inst.dbg_innov_k);
+        r.p_moved = static_cast<float>(b.last_jump_p());
+    }
     track_log_.append(r);
 }
 

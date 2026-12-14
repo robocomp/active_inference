@@ -101,4 +101,29 @@ inline float world_fraction(const std::vector<Eigen::Vector2f>& poly, std::span<
     return static_cast<float>(acc / static_cast<double>(pts_robot.size()));
 }
 
+// SELF-BODY in UPDATES (spec 2026-12-14 rev 1, bed fault b): each update point's information is its WORLD share, R ← R / P_world
+// (the mixture weight of "this point is the world's"). `to_robot` carries a point to the ROBOT frame (x right, y forward); a point
+// whose world share underflows to exactly 0 carries no information (R = ∞) and is removed. Returns the number of points more
+// likely the body's than the world's (P_world < ½), a log only.
+template <class ToRobot>
+int weigh_update_points(std::vector<Eigen::Vector3f>& pts, std::vector<float>& R, const std::vector<Eigen::Vector2f>& poly,
+                        float sigma_m, ToRobot&& to_robot)
+{
+    if (poly.size() < 3 or pts.size() != R.size()) return 0;
+    std::size_t keep = 0;
+    int on_body = 0;
+    for (std::size_t i = 0; i < pts.size(); ++i)
+    {
+        const Eigen::Vector2f q = to_robot(pts[i]);
+        const float pw = p_world(signed_distance(poly, q), sigma_m);
+        if (pw < 0.5f) ++on_body;
+        if (not (pw > 0.0f)) continue;
+        pts[keep] = pts[i];
+        R[keep] = R[i] / pw;
+        ++keep;
+    }
+    pts.resize(keep); R.resize(keep);
+    return on_body;
+}
+
 }  // namespace rc::self_body

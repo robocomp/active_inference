@@ -329,6 +329,8 @@ move_rate_per_day = 0.14
 move_scale_m = 0.1
 move_scale_rad = 0.1
 source = "uncited convention: a table is nudged when chairs are pulled against it or the floor is cleaned, about once a week (1/7 per day), by about 0.1 m and 0.1 rad; rearranged far more rarely. Not measured; not from the Webots world."
+replace_share = 0.0019
+replace_source = "uncited convention (GF2, spec 2026-12-14 rev 1; ⚑ owner to confirm): a table is nudged about once a week (the move rate above) and replaced by a different table about once a decade (1/3650 per day): (1/3650)/(1/7) = 0.0019. Only a replacement changes the size."
 
 [prior.class]
 kind = "label_reliability"

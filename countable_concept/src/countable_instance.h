@@ -18,6 +18,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "countable_frame_fe.h"   // GF2: rc::fe::NoiseScale
+
 #include <Eigen/Dense>
 
 #include "countable_model.h"        // CountableModel / CountableState
@@ -330,6 +332,11 @@ struct CountableInstance
     double fe_total_nats = 0.0;                                  // what is published
     // The last frame's innovation likelihood (rc::fe::step_innovation): chi-square, its DOF, and the inlier weight it produced.
     float dbg_innov_d2 = 0.0f; int dbg_innov_k = 0; float dbg_inlier_w = 1.0f;
+    // GF2 (spec 2026-12-14 rev 1): the learned measurement-noise scale λ (Gamma posterior on 1/λ, countable_frame_fe.h), and the last
+    // update's evidence about it (q = the VB statistic, r = the three-way "noise" responsibility).
+    rc::fe::NoiseScale noise_scale;
+    float dbg_noise_q = 0.0f, dbg_noise_r = 0.0f;
+    int   dbg_self_body_pts = 0;   // SELF-BODY in updates: this frame's points more likely the robot's body than the world's (P_world < ½; a log)
     bool  dbg_gated   = false;    // truncation-gated (predict-only, no geometric update) this frame
     // ★★AND WHETHER THAT VERDICT MEANS ANYTHING THIS CYCLE. run_inference returns EARLY when no fresh mask
     // reaches it, before `gated` is recomputed — so dbg_gated keeps whatever it held on the last cycle that

@@ -54,6 +54,9 @@ inline CountableBeliefParams countable_belief_params(const CountableConfig& cfg,
     p.move_rate_per_day       = cfg.move_rate_per_day;     // [prior.permanence] (F1 round 6): the volatility's hyperprior
     p.move_scale_m            = cfg.move_scale_m;
     p.move_scale_rad          = cfg.move_scale_rad;
+    p.replace_share           = cfg.replace_share;         // GF2: [prior.permanence].replace_share (1 when absent)
+    p.frame_outlier_rate      = cfg.frame_outlier_rate;    // GF2: GF1's π_o, so the engine's move posterior is three-way
+    p.frame_outlier_spread_m  = cfg.tracker_gate_fallback_m;   // GF1's σ_o (the association gate's radius), as the fitter passes it
     if (cfg.ai2_age_nominal_dt_s > 0.0f) p.predict_period_s = cfg.ai2_age_nominal_dt_s;
     // The wall may only explain away mask points to the extent the room itself is trusted: with no room
     // polygon pushed this session there is nothing to explain away with, so the component is OFF and the

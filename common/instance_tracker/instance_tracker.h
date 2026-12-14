@@ -33,6 +33,8 @@
 #include <vector>
 
 #include "../capture_clock/capture_clock.h"   // rc::capture::LookAcf / LookHistory (ET1)
+#include "shape_gate.h"                       // rc::assoc — size/height-aware association (spec 2026-12-14 rev 1)
+#include <optional>
 #include <Eigen/Dense>
 
 namespace rc {
@@ -88,6 +90,12 @@ struct TrackerParams
     // nullptr (default, every other agent) ⇒ birth_evidence per detection, exactly as before.
     const rc::capture::LookAcf*   look_acf = nullptr;
     const rc::capture::SceneTime* scene    = nullptr;
+    // SHAPE GATE (spec 2026-12-14 rev 1, bed fault c; shape_gate.h): when on, a cov-bearing pair whose track carries a ShapeEnvelope
+    // and whose detection carries its points is scored on T = m²_centre + the one-sided excess of its points beyond the believed
+    // solid + the self-body term, gated at the CENTRE gate's tail probability (rc::assoc::joint_gate). shape_edge_var = the
+    // detector's boundary error variance (m²). false (default, every other agent) ⇒ the centre gate alone, bit for bit.
+    bool  shape_gate = false;
+    float shape_edge_var = 0.0f;
 };
 
 // One live instance the tracker reasons about (filled by the agent from its instances each cycle).
@@ -103,6 +111,7 @@ struct TrackView
     // was removed. Out-of-FoV absence is NOT evidence: with expected_visible=false the miss timer is
     // HELD, so the instance persists. Default true = legacy (every unsupported frame counts).
     bool            expected_visible = true;
+    std::optional<rc::assoc::ShapeEnvelope> shape;   // the believed solid (TrackerParams::shape_gate); absent ⇒ the centre gate
 };
 
 // One incoming detection (the agent's mask slice). slice_index maps the assignment back to the packet.
@@ -135,6 +144,10 @@ struct DetectionView
     std::uint64_t   wall_ms = 0;          // ET1: the detection's RAW capture stamp (0 = unstamped: birth_evidence as is); see look_acf
     float           dbg_size_w = 1.0f;   // diagnostic passenger: a candidate observation weight that
                                         // is NOT applied, carried so the agent can log it beside the det
+    // SHAPE GATE (TrackerParams::shape_gate): the detection's support points (room frame; the caller keeps them alive through
+    // update()) and its world fraction (self-body, 1 = every point the world's). nullptr ⇒ the centre gate.
+    const std::vector<Eigen::Vector3f>* pts = nullptr;
+    float           world_fraction = 1.0f;
 };
 
 // One cycle's decision: det→track assignment + which detections birth + which tracks die.
@@ -194,8 +207,16 @@ public:
                     const float r2n = dets[d].xy_var >= 0.0f ? dets[d].xy_var
                                                               : params_.detection_noise_m * params_.detection_noise_m;
                     const Eigen::Matrix2f S = tracks[t].cov + r2n * Eigen::Matrix2f::Identity();
-                    const float m2 = e.dot(S.inverse() * e);   // squared Mahalanobis vs innovation cov
-                    ok = std::isfinite(m2) and m2 <= params_.gate_mahalanobis;   // gate is ALWAYS m²
+                    float m2 = e.dot(S.inverse() * e);   // squared Mahalanobis vs innovation cov
+                    float gate = params_.gate_mahalanobis;
+                    if (params_.shape_gate and tracks[t].shape.has_value() and dets[d].pts != nullptr)
+                    {   // size/height + self-body (shape_gate.h): the joint statistic at the centre gate's tail probability
+                        const auto st = rc::assoc::shape_statistic(*tracks[t].shape, *dets[d].pts, params_.shape_edge_var,
+                                                                   dets[d].world_fraction);
+                        m2 = static_cast<float>(double(m2) + st.t);
+                        gate = static_cast<float>(rc::assoc::joint_gate(params_.gate_mahalanobis, st.k));
+                    }
+                    ok = std::isfinite(m2) and m2 <= gate;   // gate is ALWAYS m² (or its joint extension)
                     if (params_.nll_cost)
                     {
                         // Gaussian NLL cost ½(m² + ln|S|); +½d·ln(2π) constant dropped (argmin-neutral).

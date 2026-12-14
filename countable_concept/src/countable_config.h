@@ -190,6 +190,7 @@ struct CountableConfig
     std::optional<float> placement_p_against_wall;
     // [prior.permanence] (manifest; F1 round 6): the volatility's hyperprior on the persistent path
     float move_rate_per_day = 0.0f, move_scale_m = 0.0f, move_scale_rad = 0.0f;
+    float replace_share = 1.0f;   // GF2: [prior.permanence].replace_share (absent ⇒ 1, the single move slab)
     float ai2_process_std_m   = 0.005f;  // predict process-noise std, length DOFs (m/frame)
     float ai2_process_std_yaw = 0.01f;   // predict process-noise std, yaw (rad/frame)
     // Stale-belief aging (measurement-age → covariance). Nominal inter-frame period (s) of the mask stream,

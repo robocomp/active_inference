@@ -418,6 +418,15 @@ struct CountableBeliefParams
     float move_rate_per_day = 0.0f;
     float move_scale_m      = 0.0f;
     float move_scale_rad    = 0.0f;
+    // GF2 (spec 2026-12-14 rev 1): P(a move puts a DIFFERENT instance in the slot | a move) — the manifest's
+    // [prior.permanence].replace_share (with its own source). < 1 ⇒ the move is split into "same object moved" (a pose jump, the
+    // size its own) and "replaced" (the size by the class prior); 1 (absent key) ⇒ the single slab, as before.
+    float replace_share = 1.0f;
+    // GF2: GF1's outlier component, so the engine's move posterior is the THREE-way one (VolatilityConfig::outlier_rate/_spread):
+    // π_o = CountableConfig::frame_outlier_rate, σ_o = Tracker.GateFallbackM. 0 ⇒ no outlier term.
+    float frame_outlier_rate = 0.0f;
+    float frame_outlier_spread_m = 0.0f;
+    bool  capped_move_discount = true;   // GF2 TEST HOOK: false = BASE's move statistic on a capped update (the red comparison only)
     // The period Q is stated per (Model.AI2AgeNominalDtS, the mask stream's nominal period; default 0.1 s). ET1: every predict
     // spans elapsed_time / predict_period_s of these, so it is a UNIT, not the rate the agent happens to run at.
     float predict_period_s  = 0.1f;
@@ -959,6 +968,8 @@ public:
     double proportion_std(int k = 0) const
     { return uses_q() and k < CountableEngineModel::kProportions ? std::get<EngineQ>(engine_).latent_std()(EngineQ::kProp + k) : 0.0; }
     std::vector<rc::ai::beam::BeamPart> beam_parts_for_test(const CountableBeliefState& s) const { return beam_parts(s); }
+    // The believed solid at the current state (the shape gate's envelope, countable_tracker_cycle.h shape_envelope).
+    std::vector<rc::ai::beam::BeamPart> solid_parts() const { return beam_parts(state()); }
     float sdf_dq_for_test(const Eigen::Vector3f& p, const CountableBeliefState& s) const { return model().sdf_jacobian_q(p, s, 0)(0); }
     // The last persistent update's beam log (spec 7c.8 stated limit 1): the staged ray count of the frame (0 when the LiDAR
     // channel did not measure), and the count of rays with π_i > 0.99 and e_i < −5c at the returned θ (e at the model's
@@ -1081,6 +1092,7 @@ public:
     // Without a headboard every share is 1. The p95 of the WHOLE cloud took the bed's headboard (1.02 against a box top 0.65).
     float seed_height(const std::vector<Eigen::Vector3f>& pts, float sigma_top) const;
     bool  last_wall_entered() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_wall_entered(); }); }
+    double last_stay_inlier_p() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_stay_inlier_p(); }); }   // GF2 (NaN: none)
     double last_jump_p() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_jump_p(); }); }   // P(moved | data) of the last update (NaN: none)
     bool axis_prior_added() const { return axis_prior_added_; }
     void set_axis_prior_added(bool axis) { axis_prior_added_ = axis; }
