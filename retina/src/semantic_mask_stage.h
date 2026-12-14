@@ -31,6 +31,11 @@ public:
     SemanticMaskStage(std::vector<std::pair<int, std::string>> accepted_classes,
                       float min_area_frac, float overlap_drop_frac, int morph_kernel, float score_default);
 
+    // The robot's body (self_body_mask.h). Valid ⇒ every component's body pixels are carved on ZED frames that carry
+    // the mount, and a component left smaller than this stage's own min_area is dropped (no new floor). Default:
+    // empty footprint = off.
+    void set_self_body(SelfBodyModel m) { self_body_ = std::move(m); }
+
     const char* name() const override { return "semantic_masks"; }
     bool ready() const override { return not accepted_.empty(); }
     void run(const PerceptionFrame& in, PerceptionResult& out) override;
@@ -61,6 +66,7 @@ private:
     int       last_min_area_    = 0;
     long long last_inferred_px_ = 0;
 
+    SelfBodyModel  self_body_;                            // empty footprint ⇒ off
     std::vector<std::pair<int, std::string>> accepted_;   // (ade_id, label)
     float          min_area_frac_    = 0.003f;
     float          overlap_drop_frac_= 0.5f;

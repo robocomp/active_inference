@@ -17,6 +17,7 @@ LIST(APPEND LIBS
   ai_common::media        # zero-copy DDS for RGBD pixels, carried OUT of the DSR graph
   ai_common::presence     # agent presence monitor + coordinator
   ai_common::core         # header-only beliefs/geometry
+  ai_common::geometry     # rc::RobotFootprint — the robot's silhouette for the self-body mask model
 )
 
 # Sources set
@@ -74,6 +75,9 @@ LIST(APPEND HEADERS
   ../src/zed_frame_aligner.h
   ../src/yolo_processor.h
   ../src/yolo_seg_detector.h
+  ../src/seg_detection.h
+  ../src/detection_dedup.h
+  ../src/self_body_mask.h
   ../src/ricoh_source.h
   ../src/zed_source.h
   ../src/perception_worker.h

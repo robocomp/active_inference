@@ -29,7 +29,7 @@ INSTALL(FILES etc/config DESTINATION ${RC_COMPONENT_INSTALL_PATH}/etc-default/ R
 option(RETINA_BUILD_TESTS "Build retina's standalone unit tests (ctest)" OFF)
 if (RETINA_BUILD_TESTS)
   enable_testing()
-  find_package(OpenCV REQUIRED COMPONENTS core imgcodecs)
+  find_package(OpenCV REQUIRED COMPONENTS core imgcodecs imgproc)
   find_package(Eigen3 REQUIRED)
   add_executable(test_mask_dump
     tests/test_mask_dump.cpp
@@ -39,4 +39,13 @@ if (RETINA_BUILD_TESTS)
   target_include_directories(test_mask_dump PRIVATE ${OpenCV_INCLUDE_DIRS} /usr/local/include)
   target_link_libraries(test_mask_dump PRIVATE ${OpenCV_LIBS} Eigen3::Eigen)
   add_test(NAME mask_dump COMMAND test_mask_dump)
+  # Same-label dedup + self-body explaining-away (detection_dedup.h, self_body_mask.h): ONNX-free, DSR-free.
+  add_executable(test_seg_postprocess
+    tests/test_seg_postprocess.cpp
+    ../common/robot_footprint/robot_footprint.cpp
+    ../common/robot_footprint/mesh_hull.cpp)
+  target_compile_features(test_seg_postprocess PRIVATE cxx_std_23)
+  target_include_directories(test_seg_postprocess PRIVATE ${OpenCV_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/../common)
+  target_link_libraries(test_seg_postprocess PRIVATE ${OpenCV_LIBS} Eigen3::Eigen)
+  add_test(NAME seg_postprocess COMMAND test_seg_postprocess)
 endif()
