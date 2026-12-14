@@ -130,6 +130,13 @@ struct FrameLatents
     // = R + that face's σ along the ray. Where the neighbour is the front-most surface the pixel is the neighbour's (occlusion holds);
     // where this object is in front (ρ ≪ t_k) or the ray misses every neighbour, W = 0 and ε_p = ε exactly. Absent ⇒ ε, bit for bit.
     std::optional<Eigen::Vector3f> camera_origin;
+    // GF2 (spec 2026-12-14 instability-raises-look-value): the instance's learned MEASUREMENT-NOISE SCALE λ̂ (rc::fe::NoiseScale).
+    // The frame's whole measurement covariance is λ̂·R: both channels' white parts (their tempering powers ÷ λ̂, the Gaussian
+    // equivalent of R·λ̂) and their shared/fresh/run latent marginals (σ_now², fresh, run × λ̂). NOT the robot's pose chain e (the
+    // localiser's error, not this object's measurement) and NOT the θ-only class terms (priors, not measurements). The offer
+    // (predicted_gain) builds its own FrameLatents and keeps 1: it prices a standing look under the CALIBRATED sensor model, and the
+    // latents' marginals it reuses (last_sig2_*) are stored unscaled. 1 = BASE, bit-identical.
+    float noise_scale = 1.0f;
 };
 
 // Solver constants (spec 7c.7 d, 7c.8 rev 3.3.7/3.3.8), not modelling thresholds.
@@ -731,6 +738,19 @@ public:
         namespace vw = rc::ai::view;
         const bool camera = fl.camera_measured, lidar = fl.lidar_measured;
         if (not camera and not lidar) return;
+        if (fl.noise_scale != 1.0f and std::isfinite(fl.noise_scale) and fl.noise_scale > 0.0f)
+        {   // GF2: the channels' latent marginals at λ̂ (FrameLatents::noise_scale); the chain's Σ_pose is not scaled
+            FrameLatents<N> s = fl;
+            const float l = fl.noise_scale;
+            for (int j = 0; j < N; ++j)
+            {
+                s.sig2_cam[j] *= l; s.sig2_L[j] *= l; s.fresh_c[j] *= l; s.fresh_L[j] *= l; s.run_cam[j] *= l;
+            }
+            s.fresh_c_01 *= l;
+            s.noise_scale = 1.0f;
+            predict_latents_on(m, s, P_, b_, sig_prev_, lever_, last_sigma_pose_, fresh_rot_c_, run_staged_);
+            return;
+        }
         const VecNf th = m.state().vec();
         VecXd x; x << th.template cast<double>(), b_;
         {
@@ -1015,8 +1035,10 @@ public:
 
         predict(m, fl.q_scale);                                            // step 1, θ (ET1: over the elapsed interval)
         // FX1: the camera channel's tempering for this update only (accumulate_channels / data_energy read it); restored on exit
-        struct CamW { float& w; explicit CamW(float& x, float v) : w(x) { w = v; } ~CamW() { w = 1.0f; } } cam_w_scope(cam_w_, fl.camera_weight);
-        CamW lid_w_scope(lid_w_, fl.lidar_weight);                          // FX2: and the LiDAR channel's
+        // GF2: the learned noise scale λ̂ enters the white parts as the power ÷ λ̂ (R·λ̂); 1 ⇒ bit-identical
+        const float ns = (std::isfinite(fl.noise_scale) and fl.noise_scale > 0.0f) ? fl.noise_scale : 1.0f;
+        struct CamW { float& w; explicit CamW(float& x, float v) : w(x) { w = v; } ~CamW() { w = 1.0f; } } cam_w_scope(cam_w_, ns == 1.0f ? fl.camera_weight : fl.camera_weight / ns);
+        CamW lid_w_scope(lid_w_, ns == 1.0f ? fl.lidar_weight : fl.lidar_weight / ns);   // FX2: and the LiDAR channel's
         dbg_iterates_.clear();
         dbg_gn_energy_.clear();
         dbg_gn_steps_.clear(); dbg_gn_fd_.clear(); ++gn_update_serial_;   // GnTrace (diagnostic)

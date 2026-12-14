@@ -19,6 +19,14 @@
  *     −log(1 − p + p·e^Δ) nats of surprise: negative when a probable object is seen, positive when it is not.
  *
  *  3. information_loss_nats / information_gained_nats — the log-det terms of an UNMEASURED object and of "STABLE".
+ *
+ *  4. GF2 (spec 2026-12-14 instability-raises-look-value): the per-instance MEASUREMENT-NOISE SCALE λ. The frame's noise is λ·R,
+ *     λ unknown, with a Gamma posterior on its precision 1/λ (shape α, rate β): the variational-Bayes adaptive-noise filter
+ *     (Särkkä & Nummenmaa 2009, IEEE TAC 54(3)) written in state space, the only space the engine reports. Each measured update
+ *     adds ½k to α and ½·λ_used·q to β, q = E_q[ residualᵀ R_used⁻¹ residual ] + tr(R_used⁻¹ P) (noise_scale_statistic); λ̂ = β/α
+ *     (= E[1/λ]⁻¹, the VB plug-in) scales the NEXT update's R. A run of innovations larger than the frame's own S raises λ̂, so the
+ *     covariance becomes honest instead of the frames being tempered away one by one; a stable object's q ≈ k keeps λ̂ ≈ 1.
+ *     Recovery is stabilised forgetting (Kulhavý & Kraus 1996): the data part of (α, β) decays by ρ toward the class hyperprior.
  */
 #pragma once
 
@@ -27,6 +35,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace rc::fe
 {
@@ -104,7 +113,12 @@ inline double outlier_mixture_log_evidence(const Innovation& in, double outlier_
 // it restores `pre`, logs, updates and returns the energy; `Frame` must have look_weight and lidar_look_weight).
 // ⚠ numerical shortcut (cost, not model): the second run is made only when the frame's outlier probability exceeds 1 %.
 inline constexpr double kRetemper = 0.99;
-struct TemperOut { Innovation in; double w = 1.0; bool retempered = false; };
+struct TemperOut
+{
+    Innovation in; double w = 1.0; bool retempered = false;
+    NoiseStat noise;        // GF2: the untempered run's evidence about λ (noise_scale_statistic)
+    double r_noise = 0.0;   // GF2: P(inlier AND did not move) — the share of the frame that speaks about λ (0: not weighed)
+};
 template <class Belief, class Frame, class Rerun>
 TemperOut weigh_frame(const Belief& belief, const Belief& pre, const Frame& frame, bool first_update, double outlier_rate,
                       double outlier_spread_m, Rerun&& rerun)
@@ -115,10 +129,19 @@ TemperOut weigh_frame(const Belief& belief, const Belief& pre, const Frame& fram
     step(5) = std::remainder(step(5), 2.0f * static_cast<float>(M_PI));   // yaw is an angle
     out.in = step_innovation(belief.dbg_Pbar_tt(), belief.covariance(), step, outlier_spread_m);
     out.w = inlier_weight(out.in, outlier_rate);
+    out.noise = noise_scale_statistic(belief.dbg_Pbar_tt(), belief.covariance(), step);
+    out.r_noise = out.w;
     // THREE hypotheses, not two: the engine's own spike-and-slab already asked whether the object MOVED (P(moved | data), its
     // jump evidence at this very update). A frame a real move explains is not an outlier: P(outlier) = P(outlier | stayed)·(1 − P(moved)).
     // Without it a persistent move, whose lag grows frame by frame, would be weighed to zero for ever.
-    if (const double pm = belief.last_jump_p(); std::isfinite(pm)) out.w = 1.0 - (1.0 - out.w) * (1.0 - std::clamp(pm, 0.0, 1.0));
+    // GF2: of the three, only "an inlier of an object that stayed" speaks about the noise scale — a moved object's step is the
+    // move's, an outlier's is another object's: r_noise = P(inlier | stayed)·(1 − P(moved)).
+    if (const double pm = belief.last_jump_p(); std::isfinite(pm))
+    {
+        const double stay = 1.0 - std::clamp(pm, 0.0, 1.0);
+        out.r_noise = out.w * stay;
+        out.w = 1.0 - (1.0 - out.w) * stay;
+    }
     if (out.w < kRetemper)
     {
         Frame tempered = frame;
@@ -128,6 +151,104 @@ TemperOut weigh_frame(const Belief& belief, const Belief& pre, const Frame& fram
         out.retempered = true;
     }
     return out;
+}
+
+// ── GF2: the learned noise scale ──────────────────────────────────────────────────────────────────────────────────────
+// The frame's evidence about λ, in the state space (P̄ = the predicted covariance, P = the posterior, s = the step x − x̄). The
+// generalised eigenproblem (P̄ − P)v = μ P̄ v, vᵀP̄v = 1, diagonalises the update: in that basis the prior is I, the frame's
+// information is g = μ/(1 − μ), and the step's coordinate is c = vᵀs. Per measured direction (μ above the rank cut):
+//     d²ᵢ = c²/μ                                 (the innovation chi-square, the same d² as step_innovation)
+//     qᵢ  = c²(1 − μ)/μ + μ = (d²ᵢ + g)/(1 + g)  (the VB statistic: the posterior residual's quadratic + the trace term)
+// Under the model E[qᵢ] = 1 exactly (any g): a frame weak against the prior (g → 0) gives qᵢ → d²ᵢ, the clean noise draw; a frame
+// that dominates its prior (g → ∞) gives qᵢ → 1, no information about λ, which is right: its innovation is mostly prior spread.
+// The rank cut is step_innovation's (roundoff, not a model threshold). A P̄ that is not positive definite ⇒ no statistic.
+struct NoiseStat
+{
+    double q  = 0.0;   // Σᵢ qᵢ over the measured directions
+    double d2 = 0.0;   // Σᵢ d²ᵢ (= step_innovation's d², for the log)
+    int    k  = 0;     // measured directions
+};
+inline NoiseStat noise_scale_statistic(const Eigen::Matrix<float, 6, 6>& P_pred, const Eigen::Matrix<float, 6, 6>& P_post,
+                                       const Eigen::Matrix<float, 6, 1>& step)
+{
+    using M6 = Eigen::Matrix<double, 6, 6>;
+    M6 A = P_pred.cast<double>();
+    A = 0.5 * (A + A.transpose());
+    M6 D = A - P_post.cast<double>();
+    D = 0.5 * (D + D.transpose());
+    if (not A.allFinite() or not D.allFinite() or not step.allFinite()) return {};
+    if (Eigen::LLT<M6>(A).info() != Eigen::Success) return {};
+    const Eigen::GeneralizedSelfAdjointEigenSolver<M6> es(D, A);   // D v = μ A v, vᵀ A v = 1
+    if (es.info() != Eigen::Success) return {};
+    const double mmax = es.eigenvalues().maxCoeff();
+    if (not (mmax > 0.0)) return {};
+    const double tol = std::numeric_limits<double>::epsilon() * 6.0 * std::max(1.0, mmax);
+    const Eigen::Matrix<double, 6, 1> s = step.cast<double>();
+    NoiseStat out;
+    for (int i = 0; i < 6; ++i)
+    {
+        // μ ∈ [0, 1) in exact arithmetic (P ≼ P̄, P ≻ 0); roundoff can reach 1 when the posterior collapses a direction to ~0
+        const double mu = std::min(es.eigenvalues()(i), 1.0 - tol);
+        if (mu <= tol) continue;
+        const double c = es.eigenvectors().col(i).dot(s);
+        const double d2 = c * c / mu;
+        out.d2 += d2;
+        out.q  += d2 * (1.0 - mu) + mu;
+        ++out.k;
+    }
+    return out;
+}
+
+// The Gamma posterior on 1/λ of ONE instance: (α, β) = the class hyperprior (α₀, β₀) + the instance's forgotten data part.
+//   α₀ = kCalibrationShape: the prior's strength is the sampling precision of the calibration R was set from — the camera
+//        boundary error kZedYoloBoundaryStdM (countable_latent_inputs.h) is a variance measured on n = 66 frames, whose Gamma
+//        posterior on the precision has shape n/2 = 33. A model-derived number, not tuned; ⚠ FLAGGED: it is the camera's, and the
+//        LiDAR's and the per-point R's own calibration sizes are not on record.
+//   β₀ = α₀·λ̄, λ̄ the CLASS's pooled scale from its OTHER instances (class_hyperprior_mean) — the hyperprior is learned from the
+//        class, and an instance never forgets toward itself.
+// Forgetting: the data part decays by ρ per measured update — ρ = the frame's ρ_cam, the camera's shared error's lag-1 correlation
+// since its last update (1 parked, → 0 a new view; the view kernel the engine already carries b_cam with). λ multiplies the same
+// channel errors, so it persists exactly as long as they do: no new time constant. ⚠ FLAGGED (design §Recovery asked for an
+// exponential in updates from the class's update rate): a time constant would be a second, unmeasured persistence of the same error.
+inline constexpr double kCalibrationShape = 66.0 / 2.0;
+struct NoiseScale
+{
+    double a = 0.0, b = 0.0;           // the data part (forgotten): Σ ½·r·w·k and Σ ½·r·λ_used·q
+    double alpha0 = kCalibrationShape;
+    double beta0  = kCalibrationShape; // λ̄ = 1 until the class says otherwise
+    double alpha() const { return alpha0 + a; }
+    double beta()  const { return beta0 + b; }
+    double lambda() const { return beta() / alpha(); }
+    void set_prior_mean(double lambda_bar)
+    {
+        if (std::isfinite(lambda_bar) and lambda_bar > 0.0) beta0 = alpha0 * lambda_bar;
+    }
+    void forget(double rho)
+    {
+        if (not std::isfinite(rho)) return;
+        const double r = std::clamp(rho, 0.0, 1.0);
+        a *= r; b *= r;
+    }
+    // One measured update's evidence. r = P(the frame is an inlier of an object that did not move) (TemperOut::r_noise), w = the
+    // frame's worth in nominal looks (its tempering power, FX1), λ_used = the scale the update ran with. With the frame tempered by
+    // w and scaled by λ_used, its λ-likelihood is [λ^{−k/2} exp(−q₀/2λ)]^w, q₀ = λ_used·q/w the quadratic under the BASE R, so
+    // α += ½·r·w·k, β += ½·r·λ_used·q.
+    void observe(const NoiseStat& st, double r, double w, double lambda_used)
+    {
+        if (st.k == 0 or not std::isfinite(st.q) or not (r > 0.0) or not (w > 0.0) or not (lambda_used > 0.0)) return;
+        a += 0.5 * r * w * st.k;
+        b += 0.5 * r * lambda_used * st.q;
+    }
+};
+
+// The class hyperprior's mean for one instance: the pooled scale of the class's OTHER instances' data, with the calibration
+// (shape α₀ at λ = 1) as the pool's own prior. `others` yields (a, b) of each other instance's data part.
+template <class Range>
+double class_hyperprior_mean(const Range& others, double alpha0 = kCalibrationShape)
+{
+    double A = alpha0, B = alpha0;
+    for (const auto& [a, b] : others) { A += a; B += b; }
+    return B / A;
 }
 
 // −log(1 − p + p·e^Δ), p = P(exists) BEFORE the increment Δ (nats; the increment is the existence step's log-likelihood ratio).

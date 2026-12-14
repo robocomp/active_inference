@@ -194,6 +194,7 @@ template <class V> void fields(V& v, CountableFrame& x)
     v("dt_s", x.dt_s);   // ET1; a dump recorded before ET1 lacks it ⇒ −1, one nominal period (the replay tool warns)
     v("look_weight", x.look_weight);   // FX1; a dump recorded before FX1 lacks it ⇒ 1, one nominal look (BASE)
     v("lidar_look_weight", x.lidar_look_weight);   // FX2; absent ⇒ 1 (BASE)
+    v("noise_scale", x.noise_scale);               // GF2: the learned noise scale λ̂ the update ran with; absent ⇒ 1 (BASE)
     v("view_cam", x.view_cam);                     // dining free space: per-pixel neighbour ownership (absent ⇒ the constant ε)
     v("complement", x.complement);                 // dining free space: scalars only (see its fields(): inert on replay)
 }

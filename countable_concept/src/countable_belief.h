@@ -547,6 +547,10 @@ struct CountableFrame
     float look_weight = 1.0f;
     // FX2 (FX1 review M2): the same for the LiDAR beam channel — this sweep's nominal looks under the LiDAR channel's own ACF.
     float lidar_look_weight = 1.0f;
+    // GF2 (spec 2026-12-14 instability-raises-look-value): the instance's learned measurement-noise scale λ̂ (rc::fe::NoiseScale,
+    // countable_frame_fe.h): the persistent update runs with the frame's whole measurement covariance at λ̂·R
+    // (FrameLatents::noise_scale). 1 = BASE (every frame a test, a replay dump or the flag-off path builds).
+    float noise_scale = 1.0f;
 
     // ── Persistent shared errors (spec lidar-measures §7c.2). READ ONLY WHEN params.persistent; the defaults (ρ = 0, zero
     //    variances) are never read on the flag-off path. Order of the 6-vectors: θ's [cx, cy, H, w, h, yaw]. ──────────────

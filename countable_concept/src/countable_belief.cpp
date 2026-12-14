@@ -1533,6 +1533,7 @@ rc::ai::engine::FrameLatents<CountableBelief::N> CountableBelief::frame_latents(
     fl.q_scale         = q_scale_of(f.dt_s);   // ET1: the θ predict spans the elapsed capture time
     fl.camera_weight   = f.look_weight;        // FX1: the camera channel tempered by this capture's nominal looks
     fl.lidar_weight    = f.lidar_look_weight;  // FX2: the beam channel by this sweep's (the LiDAR's own ACF)
+    fl.noise_scale     = f.noise_scale;        // GF2: the learned noise scale λ̂ (R·λ̂ on both channels)
     return fl;
 }
 
