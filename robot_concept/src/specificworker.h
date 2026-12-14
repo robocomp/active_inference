@@ -157,11 +157,11 @@ private:
 		// "ice". Said plainly here rather than left to look like a bug: use "dds" explicitly when an
 		// external IMU owns the topic.
 		std::string IMU_SOURCE    = "auto";
-		// Zero-copy SHM data-sharing QoS (Media.data_sharing). Default OFF = churn-safe
-		// (one memcpy/frame over the SHM transport). Set true ONLY on a static, non-churning
-		// topology to test true zero-copy loans — see rc::media::PublisherConfig::data_sharing.
-		// Advertised in the descriptor so consumers (retina/room_concept) adopt it.
-		bool        MEDIA_DATA_SHARING = false;
+		// Zero-copy SHM data-sharing QoS (Media.data_sharing). Default ON: writer/reader loans, no
+		// per-frame copy. Set false to fall back to the SHM transport (one memcpy/frame). History of
+		// the old OFF default: rc::media::PublisherConfig::data_sharing.
+		// Advertised in the descriptor so every consumer adopts it.
+		bool        MEDIA_DATA_SHARING = true;
 		int         MEDIA_DOMAIN_ID   = 0;
 		std::string MEDIA_RGB_TOPIC   = "rc/zed/rgb";
 		std::string MEDIA_DEPTH_TOPIC = "rc/zed/depth";

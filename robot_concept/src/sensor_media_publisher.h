@@ -62,10 +62,10 @@ public:
     {
         std::uint32_t            domain_id     = 0;
         int                      history_depth = 8;
-        // Zero-copy SHM data-sharing QoS. Default OFF (churn-safe): opt in only on a
-        // static, non-churning topology — see rc::media::PublisherConfig::data_sharing.
+        // Zero-copy SHM data-sharing QoS. Default ON — see rc::media::PublisherConfig::data_sharing
+        // for why the old "OFF = churn-safe" default was never grounded.
         // Advertised in the descriptor so consumers adopt the same setting.
-        bool                     data_sharing  = false;
+        bool                     data_sharing  = true;
         std::vector<StreamSpec>  image_streams;   // rgb, depth, …
         std::optional<StreamSpec> image360_stream;// nullopt ⇒ ricoh panorama not published (wide Image360Frame)
         std::optional<StreamSpec> lidar_stream;   // nullopt ⇒ lidar not published
