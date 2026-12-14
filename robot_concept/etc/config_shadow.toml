@@ -184,11 +184,12 @@ enable_ricoh = true    # RGBD_360 360 panorama
 enable_lidar = true    # 3D LiDAR cloud
 enable_imu   = true    # IMU
 
-# Zero-copy SHM data-sharing QoS. false (default) = churn-safe: payload rides the SHM
-# TRANSPORT (one memcpy/frame), safe while concept agents join/leave. true = true zero-copy
-# writer/reader loans into a mapped SHM segment — ONLY for a static, non-churning topology
-# (a consumer holding a mapped frame across a discovery event reads a remapped segment →
-# heap corruption). Advertised in the descriptor, so consumers adopt the same setting.
+# Zero-copy SHM data-sharing QoS (default true): writer/reader loans into a mapped
+# fast_datasharing segment, no per-frame serialise/copy. Advertised in the descriptor, so
+# every consumer adopts the same setting. The old "false = churn-safe" advice predates the
+# 2026-10-10 @key removal (48543c5): before it data sharing was never actually active, so
+# the churn crashes it was blamed for were not caused by it. Each endpoint logs
+# "[media] data-sharing ACTIVE|inactive" once at init; tools/check_zero_copy.sh reads them.
 # Env MEDIA_NO_DATASHARING force-disables regardless. See media_transport.h.
 data_sharing = true
 

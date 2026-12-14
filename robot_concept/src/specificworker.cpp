@@ -665,7 +665,7 @@ void SpecificWorker::initialize()
 		SensorMediaPublisher::Config mcfg;
 		mcfg.domain_id     = static_cast<std::uint32_t>(params.MEDIA_DOMAIN_ID);
 		mcfg.history_depth = 8;
-		mcfg.data_sharing  = params.MEDIA_DATA_SHARING;   // zero-copy SHM loans (static topology only)
+		mcfg.data_sharing  = params.MEDIA_DATA_SHARING;   // zero-copy SHM loans (default on)
 		// Each stream is registered only when its [Media].enable_* gate is on.
 		if (params.ENABLE_ZED)
 			mcfg.image_streams = {{"rgb",   params.MEDIA_RGB_TOPIC,   rc::media::STREAM_ZED_RGB},
