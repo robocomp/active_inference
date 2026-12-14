@@ -198,6 +198,13 @@ void read_door_config_fields(DoorConfig& out, GetF&& getf, GetI&& geti, GetS&& g
             "Existence.ObjectConfusion - (2026-12-13, door_22) a modelled non-door object (a foreign claim: fridge, cabinet, chair, ...) on a camera's sightlines to a place "
             "hides that share of the place (q -> q (1 - o)) and reports a door there at its class's generic rate c (object_confusion.h): P(mask | door) = q' + c - q'c, "
             "P(mask | none) = f' + c - f'c. false = today's behaviour; no object on the sightlines = today's behaviour exactly.");
+    out.exist_passage_eps_immovable = getf("Existence.PassageEpsImmovable", 1.0f,
+            "Existence.PassageEpsImmovable - (owner ruling 2026-12-14, tourDY door_25) P(a real door is blocked by an IMMOVABLE panel-front solid "
+            "(refrigerator, wardrobe, cabinet, shelving: object_confusion.h confusion_prior's list) standing in its passage). The passage-occupancy term "
+            "ln[(1 - p) + p eps] enters the place prior (object_confusion.h passage_occupancy). GENERIC, owner-approved 0.02, NOT fitted. 1 = no term.");
+    out.exist_passage_eps_movable   = getf("Existence.PassageEpsMovable", 1.0f,
+            "Existence.PassageEpsMovable - (owner ruling 2026-12-14) the same for a MOVABLE thing (chair, box, person, every other class): ~1, "
+            "a chair standing in a doorway says nothing against the door. GENERIC, owner-approved, NOT fitted.");
     out.exist_view_rate_model    = getb("Existence.ViewRateModel", false,
             "Existence.ViewRateModel - (2026-12-12, door_22) the frames of a view share one detection rate (Beta, measured on real doors) and a look-alike is "
             "reported at one unknown fraction of a door's rate over the whole place (view_ledger.h view_bern_llr / lookalike_sum). false = one trial at the view's mean frame, a look-alike scored as a door.");

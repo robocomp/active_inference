@@ -45,6 +45,12 @@ struct Claim
     rc::geom::Footprint fp{};
     float              z0 = 0.0f;   // base, room frame (m)
     float              z1 = 0.0f;   // top; <= z0 ⇒ height unknown ⇒ spans every height
+    // ★THE CLAIM AS ITS PRODUCER BELIEVES IT (door passage occupancy, owner 2026-12-14; the same two facts nbv::Obstacle carries, CS1):
+    //  p_exists = P(the object exists) — 1 when the producer states no belief (OX1's no-belief rule) — and the room-frame covariance of
+    //  its footprint's position (m²): given that it exists it sits at (cx, cy) + δ, δ ~ N(0, cov). cov = 0 ⇒ the mean footprint exactly.
+    //  Consumers that read only the footprint are unchanged.
+    float              p_exists = 1.0f;
+    float              cov_xx = 0.0f, cov_xy = 0.0f, cov_yy = 0.0f;
 
     bool has_z() const { return z1 > z0; }
 
@@ -71,7 +77,8 @@ inline std::vector<Claim> foreign_claims_from(const std::vector<rc::nbv::Identif
     {
         if (std::string_view(o.name).starts_with(my_prefix))
             continue;                        // one of ours — merge_overlapping_instances owns that case
-        out.push_back({o.name, o.id, {o.fp.cx, o.fp.cy, o.fp.w, o.fp.h, o.fp.yaw}, o.z0, o.z1});
+        out.push_back({o.name, o.id, {o.fp.cx, o.fp.cy, o.fp.w, o.fp.h, o.fp.yaw}, o.z0, o.z1,
+                       o.fp.p_exists, o.fp.cov_xx, o.fp.cov_xy, o.fp.cov_yy});
     }
     return out;
 }
