@@ -244,6 +244,13 @@ target_compile_options(gf1_gates_fe_test PRIVATE -O2)
 target_link_libraries(gf1_gates_fe_test PRIVATE Eigen3::Eigen)
 add_test(NAME gf1_gates_fe_test COMMAND gf1_gates_fe_test)
 
+# A phantom sliver labelled "bed" is not reset to the bare class prior when capped updates leave the prior pending (tourDYw/tourEAw).
+add_executable(bed_prior_reset_test bed_prior_reset_test.cpp ../src/countable_belief.cpp)
+target_include_directories(bed_prior_reset_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(bed_prior_reset_test PRIVATE -O2)
+target_link_libraries(bed_prior_reset_test PRIVATE Eigen3::Eigen)
+add_test(NAME bed_prior_reset_test COMMAND bed_prior_reset_test)
+
 # Per-tick transform memo (tick_memo.h): same key -> one call, new tick -> recompute. Header-only, no graph.
 add_executable(tick_memo_test tick_memo_test.cpp)
 target_include_directories(tick_memo_test PRIVATE ../src)

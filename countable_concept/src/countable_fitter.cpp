@@ -1874,8 +1874,9 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
             -> rc::countable::support::GuardedResult
         {
             const CountableBelief pre_belief = bel;   // value copy (state + Σ + prior + flip_evidence)
-            // T6c-1 / TB1 r3 (R2-2): the FIRST MEASURED update starts from the birth seed — its move is the class prior's
-            // correction, not an innovation — so it is not weighed (the finite check stays).
+            // T6c-1: an update with the class prior still PENDING (the first, and every capped one after it: N2) starts from the
+            // class mean with the class P — its move is the class prior's correction, not an innovation — so it is not weighed (the
+            // finite check stays). See CountableBelief::step_bound_exempt (the bed-prior-reset fix).
             const bool first_update = pre_belief.step_bound_exempt();
             if (record and inst.replay) inst.replay->update(inst.processed_cycles, gated, frame);
             float e = bel.update(frame);

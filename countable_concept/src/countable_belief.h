@@ -1109,12 +1109,21 @@ public:
     // `inst.ai2_belief = CountableBelief(s0, p)`), from THIS frame's cloud seed (or the tracker's birth defaults) — a data
     // seed, so the first-update class prior is correct there. A future path that restores a remembered state must call
     // set_first_update_done(true) behind params.persistent.
-    // TB1 r3 (R2-2): the measured updates this instance has run (persistent path), converged or capped. The fitter's step-bound
-    // exemption is for the FIRST one only (its move is the class prior correcting the birth seed); first_update_done() can stay
-    // false across many capped updates (N2), and an exemption tied to it would leave a capping instance with no bound for life.
+    // TB1 r3 (R2-2): the measured updates this instance has run (persistent path), converged or capped. Diagnostic since the
+    // bed-prior-reset fix (below): the exemption no longer reads it.
     int  measured_updates() const { return measured_updates_; }
-    // The fitter's step-bound exemption (countable_fitter.cpp update_guarded): the persistent path's first measured update only.
-    bool step_bound_exempt() const { return params_.persistent and measured_updates_ == 0; }
+    // The fitter's exemption from the innovation weighing (countable_fitter.cpp guard_one → rc::fe::weigh_frame): every update the
+    // persistent engine runs WITH THE CLASS PRIOR PENDING (not first_update_done()). Such an update has x̄ = the class mean and
+    // P̄ = the class P (persistent_engine.h, the first-update branch), so it has no predicted posterior to measure an innovation
+    // against: its move IS the class prior's correction of the seed, the same as on the very first update. weigh_frame instead
+    // pairs the step from the PRE-update state with that P̄ — a mean from one belief and a covariance from another — and on a
+    // sliver far from the class mean χ² reached 1.6e7, weight 0, and the frame-free re-run left the bare class prior, converged
+    // (tourDYw/tourEAw bed_29/bed_30; bed_prior_reset_test). The other option, the step measured from the x̄ the engine used,
+    // was rejected: the class mean is the reference there, so a real object of an unusual size (the evidence the size channel
+    // needs) is the outlier it would temper. R2-2's worry (an instance that caps for life is never weighed) is the price, and it
+    // is a consistent one: while the prior is pending there is no posterior for a frame to be an outlier FROM; the weighing
+    // starts with the first converged update, as the volatility does (persistent_engine.h had_posterior).
+    bool step_bound_exempt() const { return params_.persistent and not first_update_done(); }
     bool first_update_done() const { return with_engine([](const auto& e) -> decltype(auto) { return e.first_update_done(); }); }
     void set_first_update_done(bool v) { with_engine_mut([&](auto& e) { e.set_first_update_done(v); }); }
     // spec 7c.8 rev 3.3.14: the birth cloud's EXCESS position covariance (room frame), added to σ_pos² on the (cx, cy) block of

@@ -521,11 +521,13 @@ int main()
                     int(normal.first_update_done()));
         CHECK(not capped.last_gn_converged() and not capped.first_update_done());
         CHECK(normal.first_update_done() == normal.last_gn_converged());
-        // R2-2 (round 3): the step-bound exemption is for the FIRST measured update only. Before it the instance is exempt; after
-        // it, an instance that capped every update (class prior still pending) is step-bounded again.
+        // R2-2 (round 3), revised by the bed-prior-reset fix: the exemption from the innovation weighing holds while the class prior is
+        // PENDING (each such update starts from the class mean with the class P: no predicted posterior to weigh against), so an
+        // instance that capped every update is still exempt, and the one whose update converged is weighed (bed_prior_reset_test).
         rc::CountableBelief fresh(seed_of(f, c), pc);
         CHECK(fresh.step_bound_exempt());
-        CHECK(capped.measured_updates() == 3 and not capped.first_update_done() and not capped.step_bound_exempt());
+        CHECK(capped.measured_updates() == 3 and not capped.first_update_done() and capped.step_bound_exempt());
+        CHECK(normal.step_bound_exempt() == not normal.first_update_done());
         std::printf("R2-2: exempt before any update %d; after 3 capped updates (prior pending %d): exempt %d\n", int(fresh.step_bound_exempt()),
                     int(not capped.first_update_done()), int(capped.step_bound_exempt()));
     }
