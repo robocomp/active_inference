@@ -1877,10 +1877,11 @@ int RoomEviction::sync_found_doors()
 {
     const auto robot = robot_node();
     if (not robot.has_value()) return 0;
-    const auto rp = live_->get_attrib_by_name<parent_att>(robot.value());
-    if (not rp.has_value()) return 0;
-    const auto room = live_->get_node(rp.value());
-    if (not room.has_value() or room->type() != "room") return 0;
+    // The current room is the one hanging UNDER the robot (room_concept's topology, the one detect() reads); the robot's own
+    // `parent` is root, never a room. Under no room there is nothing to sync; under two it is a transition, which eviction owns.
+    const auto under = rooms_under_robot(robot.value());
+    if (under.size() != 1) return 0;
+    const std::optional<DSR::Node> room = under.front();
     const auto mem_room = remembered(room.value());
     if (not mem_room.has_value()) return 0;   // a room memory does not hold yet: its eviction archives it whole
     const auto idx = mem_->get_attrib_by_name<room_id_att>(mem_room.value());
@@ -1905,8 +1906,7 @@ int RoomEviction::sync_found_doors()
     // A REMEMBERED DOOR'S BELIEF FOLLOWS THE LIVE ONE while the robot is in its room (I5): the room the fleet stops in is never
     // evicted again, so its twins would keep whatever the last eviction left. Not while memory's room is read-only (RoomSwap
     // holds it / it is a staged draft) and not in a transition (the robot hangs under two rooms: eviction owns that moment).
-    const bool may_refresh = not held(mem_room->name()) and not is_staged_room(*mem_, mem_room.value())
-                             and rooms_under_robot(robot.value()).size() <= 1;
+    const bool may_refresh = not held(mem_room->name()) and not is_staged_room(*mem_, mem_room.value());
     for (const auto &d : doors)
     {
         const auto synced = synced_doors_.find(d.id());
