@@ -88,6 +88,14 @@ SpecificWorker::SpecificWorker(const ConfigLoader& configLoader, TuplePrx tprx, 
 SpecificWorker::~SpecificWorker()
 {
 	std::cout << "Destroying SpecificWorker" << std::endl;
+	// The room the robot stops in is never evicted again: one last door sync, so the final decay of its doors reaches the
+	// graceful-shutdown save below instead of the last 2 s tick's (or the last eviction's) snapshot.
+	if (evictor)
+		if (const int n = evictor->sync_found_doors(); n > 0 and store)
+		{
+			store->mark_dirty();
+			std::cout << "[memory] " << n << " door change(s) synced on shutdown" << std::endl;
+		}
 	// Graceful exit (SIGTERM/SIGINT, never kill -9): let go of the live passages this agent owns.
 	if (recognizer_)
 		if (const int n = recognizer_->remove_owned(); n > 0)

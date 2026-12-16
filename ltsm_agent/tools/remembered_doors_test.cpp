@@ -101,12 +101,10 @@ static void build_refresh(bool staged = false, bool two_rooms = false)
     live->add_or_modify_attrib_local<depth_m_att>(d, 0.1f);
     live->add_or_modify_attrib_local<door_exist_evidence_att>(d, 5.0f);
     live->add_or_modify_attrib_local<door_seen_ms_att>(d, std::uint64_t{1234});
+    live->add_or_modify_attrib_local<door_view_ledger_att>(d, std::string("v0:1/2"));
     live_door1 = live->insert_node(d).value();
     put_edge(*live, live_room, live_door1, -2.0, -3, 0.2);
-    // sync reads the robot's parent: hang it under the room (the real fleet's robot_node/parent_att)
-    auto rb = live->get_node(robot_id).value();
-    live->add_or_modify_attrib_local<parent_att>(rb, live_room);
-    live->update_node(rb);
+    // THE FLEET'S TOPOLOGY: the room hangs UNDER the robot (room_scene_graph.cpp), the robot's `parent` is root -- never the room.
 }
 static float mem_evidence() { return mem->get_attrib_by_name<door_exist_evidence_att>(mem->get_node("r3_door_1").value()).value_or(-1.f); }
 
@@ -240,6 +238,10 @@ int main(int argc, char **argv)
         check(m.has_value() and m->id() == mem_door1, "memory node is still r3_door_1");
         check(m.has_value() and std::fabs(mem_evidence() - 5.0f) < 1e-6f, "evidence 1.0 -> 5.0");
         check(m.has_value() and mem->get_attrib_by_name<door_seen_ms_att>(m.value()).value_or(0) == 1234, "door_seen_ms 1234 copied");
+        check(m.has_value() and mem->get_attrib_by_name<door_view_ledger_att>(m.value()).has_value()
+              and std::string(mem->get_attrib_by_name<door_view_ledger_att>(m.value()).value().get()) == "v0:1/2", "door_view_ledger copied");
+        check(live->get_attrib_by_name<parent_att>(live->get_node(robot_id).value()).value_or(0) != live_room,
+              "fixture: robot parent is not the room (room hangs under the robot)");
         check(mem->get_nodes_by_type("object").size() == doors_before, "no second door created");
         std::printf("sync_refresh_is_write_on_change\n");
         check(ev.sync_found_doors() == 0, "second sync with nothing changed returns 0");
