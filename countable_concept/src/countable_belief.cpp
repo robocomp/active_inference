@@ -11,6 +11,7 @@
  */
 
 #include "countable_belief.h"
+#include "countable_frame_fe.h"   // GF2: the outlier mixture in the engine's three-way move posterior
 #include "countable_containment.h"
 #include "countable_interpenetration.h"   // NI1 v2: the published pose as an estimate projection (project_published)
 #include "countable_room_walls.h"   // WF1: polygon edges as walls
@@ -1456,6 +1457,18 @@ rc::ai::engine::VolatilityConfig CountableEngineModel::volatility() const
     const Vec6 M = jump_var();
     v.jump_var.assign(M.data(), M.data() + 6);
     v.jump_prob = jump_prob();
+    v.capped_discount = P.capped_move_discount;
+    v.outlier_rate = P.frame_outlier_rate;
+    v.outlier_spread_m = P.frame_outlier_spread_m;
+    // GF2 (spec rev 1): the same object moved changes its pose, not its size — the size jumps only if a DIFFERENT instance is put in
+    // the slot (replace_share of the moves; the manifest's [prior.permanence]). 1 ⇒ the single slab (jump_var_same left empty).
+    if (P.replace_share < 1.0f)
+    {
+        Vec6 Ms = M;
+        Ms(2) = 0.0f; Ms(3) = 0.0f; Ms(4) = 0.0f;   // H, w, h
+        v.jump_var_same.assign(Ms.data(), Ms.data() + 6);
+        v.replace_share = std::max(0.0, double(P.replace_share));
+    }
     return v;
 }
 
@@ -1533,6 +1546,7 @@ rc::ai::engine::FrameLatents<CountableBelief::N> CountableBelief::frame_latents(
     fl.q_scale         = q_scale_of(f.dt_s);   // ET1: the θ predict spans the elapsed capture time
     fl.camera_weight   = f.look_weight;        // FX1: the camera channel tempered by this capture's nominal looks
     fl.lidar_weight    = f.lidar_look_weight;  // FX2: the beam channel by this sweep's (the LiDAR's own ACF)
+    fl.noise_scale     = f.noise_scale;        // GF2: the learned noise scale λ̂ (R·λ̂ on both channels)
     return fl;
 }
 

@@ -444,6 +444,12 @@ struct DoorConfig
     float exist_mask_seg_sigma_px  = 4.0f;    // Existence.MaskSegSigmaPx — a mask edge's segmentation sd (px); PROVISIONAL, to be measured live (mask_extent_lr)
     float exist_mask_fragment_prob = 0.5f;    // Existence.MaskFragmentProb — P(a door's mask covers only part of it); PROVISIONAL (U(0,1) mean), to be measured live
     bool  exist_object_confusion   = false;   // Existence.ObjectConfusion — a door mask on a MODELLED object is explained by p(door label | its class) (object_confusion.h, 2026-12-13); false = today's behaviour exactly
+    // Existence.PassageEpsImmovable / PassageEpsMovable — PASSAGE OCCUPANCY (object_confusion.h passage_occupancy; owner ruling 2026-12-14,
+    // tourDY door_25): P(a real door is blocked by a solid of this kind standing in its passage). GENERIC, owner-approved, NOT fitted:
+    // 0.02 an immovable panel front (the confusion_prior list: refrigerator, wardrobe, cabinet, shelving, ...), 1 a movable thing (chair,
+    // box, person, any other class). 1 = no constraint (the term is exactly 0): the struct default is today's behaviour, etc/config.toml sets the ruling.
+    float exist_passage_eps_immovable = 1.0f;
+    float exist_passage_eps_movable   = 1.0f;
     bool  exist_view_rate_model    = true;   // Existence.ViewRateModel — one detection rate per view + a look-alike likelihood (view_ledger.h view_bern_llr, 2026-12-12)
     bool  exist_one_model          = false;   // Existence.OneModel — the one-model rebuild of the door decisions (spec 2026-11-14); false = today's behaviour exactly
     float exist_typical_w_m = 0.85f, exist_typical_w_std = 0.12f;   // Existence.TypicalWidthM/Std — the typical-door SIZE PRIOR of the existence prior only (one-model); Door.Prior* stay the fit's

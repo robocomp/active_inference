@@ -19,6 +19,7 @@
 
 #include "rgbd_data.h"              // RGBDData
 #include "yolo_processor.h"         // SegDetection
+#include "self_body_mask.h"         // rc::SelfBodyView
 #include "yolo_human.h"            // rc::human_pose::PoseDetection
 #include "yolo_semantic.h"        // rc::semantic::SemanticMap
 #include "depth_processor.h"      // rc::depth::DepthMap (ricoh 360 monocular depth)
@@ -37,7 +38,31 @@ struct PerceptionFrame
     std::uint64_t  stamp = 0;                             // acquisition stamp
     double         azimuth_tune_rad = 0.0;                // ricoh: live yaw fine-tune (already folded into room_T_sensor)
     bool           is_360 = false;                        // equirect source → 3-strip seg / bearing publish
+    // The STATIC body←sensor mount (shadow.json body→zed), for the self-body model (self_body_mask.h). Empty when
+    // the graph has not resolved it yet, or for a source the model does not cover (ricoh) — the stages then fall back.
+    std::optional<Mat::RTMat> body_T_sensor;
 };
+
+// The frame as the robot's body sees it (depth + intrinsics + mount), or nullopt when any of it is missing. The
+// span points INTO `f.rgbd.depth`: valid only while `f` lives (a stage's run() — never stored across frames).
+inline std::optional<SelfBodyView> make_self_body_view(const PerceptionFrame& f)
+{
+    const RGBDData& d = f.rgbd;
+    if (f.is_360 or not f.body_T_sensor or d.depth.empty() or d.width <= 0 or d.height <= 0
+        or d.focal_x <= 0.f or d.focal_y <= 0.f
+        or d.depth.size() < static_cast<std::size_t>(d.width) * static_cast<std::size_t>(d.height))
+        return std::nullopt;
+    SelfBodyView v;
+    v.depth  = d.depth;
+    v.width  = d.width;
+    v.height = d.height;
+    v.fx = d.focal_x;
+    v.fy = d.focal_y;
+    v.cx = static_cast<float>(d.width) * 0.5f;    // the principal point GraphPublisher::upload_masks deprojects with
+    v.cy = static_cast<float>(d.height) * 0.5f;
+    v.body_T_cam = f.body_T_sensor->cast<float>();
+    return v;
+}
 
 // Outcome of the door second-opinion channel for one frame. See door_specialist_stage.h.
 struct DoorSpecialistResult

@@ -202,23 +202,6 @@ bool DoorCore::frame_admissible(const MaskSlice& sl, const EgoMotion& ego, const
        and sl.centroid_radius <= cfg.ai2_moving_update_center_radius;
 }
 
-std::vector<rc::exclusion::Claim> DoorCore::claims_from(const std::vector<ObjectInfo>& objects)
-{
-    // rc::exclusion::foreign_claims(G, inner, "door") = collect_graph_obstacles_identified over the object/box nodes
-    // (skip the passage anchor; true extents only; the ts=0 room-frame pose) then drop our own prefix. The snapshot
-    // recorded exactly those attributes and that pose for every foreign object/box node, in the same type order.
-    std::vector<rc::nbv::IdentifiedObstacle> obs;
-    for (const auto& o : objects)
-    {
-        if (o.is_anchor) continue;
-        if (not rc::nbv::has_footprint(o.width_m, o.depth_m)) continue;
-        if (not o.room_T_node.has_value()) continue;   // the transform did not resolve when it was recorded
-        obs.push_back(rc::nbv::identified_obstacle(o.name, o.id, o.width_m.value(), o.depth_m.value(), o.height_m,
-                                                   o.room_T_node.value()));
-    }
-    return rc::exclusion::foreign_claims_from(obs, "door");
-}
-
 DoorCycleOutput DoorCore::step(const DoorCycleInput& in)
 {
     reg_cache_.clear();   // one LiDAR registration per aperture per cycle (registered())
@@ -252,7 +235,8 @@ DoorCycleOutput DoorCore::step(const DoorCycleInput& in)
     // ★ONE claim set per cycle for the SHARED mutual-exclusion rule: who else claims room space (was the graph walk at
     // the top of compute(); now the snapshot of the same nodes taken at the top of the cycle). The birth filter AND the
     // fit's point exclusion read it (Task 4b: the worker's own second walk, foreign_claims_, is gone).
-    claims_ = claims_from(in.objects);
+    // (ClaimMemory: a node in the snapshot whose pose or extents did not read this cycle keeps its last claim, owner 2026-12-14)
+    claims_ = claim_memory_.update(in.objects, std::to_string(out.room_id));
     // The containment prior's polygon, as the world holds it (live: the fit's own copy, set by refresh_room_geometry).
     fit_.set_room_polygon(world_->room_polygon());
     // …and what that polygon IS: a provisional room's is a free-space frontier, not walls (DoorFit::set_room_is_proto).

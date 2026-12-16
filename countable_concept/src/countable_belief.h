@@ -418,6 +418,15 @@ struct CountableBeliefParams
     float move_rate_per_day = 0.0f;
     float move_scale_m      = 0.0f;
     float move_scale_rad    = 0.0f;
+    // GF2 (spec 2026-12-14 rev 1): P(a move puts a DIFFERENT instance in the slot | a move) — the manifest's
+    // [prior.permanence].replace_share (with its own source). < 1 ⇒ the move is split into "same object moved" (a pose jump, the
+    // size its own) and "replaced" (the size by the class prior); 1 (absent key) ⇒ the single slab, as before.
+    float replace_share = 1.0f;
+    // GF2: GF1's outlier component, so the engine's move posterior is the THREE-way one (VolatilityConfig::outlier_rate/_spread):
+    // π_o = CountableConfig::frame_outlier_rate, σ_o = Tracker.GateFallbackM. 0 ⇒ no outlier term.
+    float frame_outlier_rate = 0.0f;
+    float frame_outlier_spread_m = 0.0f;
+    bool  capped_move_discount = true;   // GF2 TEST HOOK: false = BASE's move statistic on a capped update (the red comparison only)
     // The period Q is stated per (Model.AI2AgeNominalDtS, the mask stream's nominal period; default 0.1 s). ET1: every predict
     // spans elapsed_time / predict_period_s of these, so it is a UNIT, not the rate the agent happens to run at.
     float predict_period_s  = 0.1f;
@@ -547,6 +556,10 @@ struct CountableFrame
     float look_weight = 1.0f;
     // FX2 (FX1 review M2): the same for the LiDAR beam channel — this sweep's nominal looks under the LiDAR channel's own ACF.
     float lidar_look_weight = 1.0f;
+    // GF2 (spec 2026-12-14 instability-raises-look-value): the instance's learned measurement-noise scale λ̂ (rc::fe::NoiseScale,
+    // countable_frame_fe.h): the persistent update runs with the frame's whole measurement covariance at λ̂·R
+    // (FrameLatents::noise_scale). 1 = BASE (every frame a test, a replay dump or the flag-off path builds).
+    float noise_scale = 1.0f;
 
     // ── Persistent shared errors (spec lidar-measures §7c.2). READ ONLY WHEN params.persistent; the defaults (ρ = 0, zero
     //    variances) are never read on the flag-off path. Order of the 6-vectors: θ's [cx, cy, H, w, h, yaw]. ──────────────
@@ -955,6 +968,8 @@ public:
     double proportion_std(int k = 0) const
     { return uses_q() and k < CountableEngineModel::kProportions ? std::get<EngineQ>(engine_).latent_std()(EngineQ::kProp + k) : 0.0; }
     std::vector<rc::ai::beam::BeamPart> beam_parts_for_test(const CountableBeliefState& s) const { return beam_parts(s); }
+    // The believed solid at the current state (the shape gate's envelope, countable_tracker_cycle.h shape_envelope).
+    std::vector<rc::ai::beam::BeamPart> solid_parts() const { return beam_parts(state()); }
     float sdf_dq_for_test(const Eigen::Vector3f& p, const CountableBeliefState& s) const { return model().sdf_jacobian_q(p, s, 0)(0); }
     // The last persistent update's beam log (spec 7c.8 stated limit 1): the staged ray count of the frame (0 when the LiDAR
     // channel did not measure), and the count of rays with π_i > 0.99 and e_i < −5c at the returned θ (e at the model's
@@ -1077,6 +1092,7 @@ public:
     // Without a headboard every share is 1. The p95 of the WHOLE cloud took the bed's headboard (1.02 against a box top 0.65).
     float seed_height(const std::vector<Eigen::Vector3f>& pts, float sigma_top) const;
     bool  last_wall_entered() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_wall_entered(); }); }
+    double last_stay_inlier_p() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_stay_inlier_p(); }); }   // GF2 (NaN: none)
     double last_jump_p() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_jump_p(); }); }   // P(moved | data) of the last update (NaN: none)
     bool axis_prior_added() const { return axis_prior_added_; }
     void set_axis_prior_added(bool axis) { axis_prior_added_ = axis; }
@@ -1093,12 +1109,21 @@ public:
     // `inst.ai2_belief = CountableBelief(s0, p)`), from THIS frame's cloud seed (or the tracker's birth defaults) — a data
     // seed, so the first-update class prior is correct there. A future path that restores a remembered state must call
     // set_first_update_done(true) behind params.persistent.
-    // TB1 r3 (R2-2): the measured updates this instance has run (persistent path), converged or capped. The fitter's step-bound
-    // exemption is for the FIRST one only (its move is the class prior correcting the birth seed); first_update_done() can stay
-    // false across many capped updates (N2), and an exemption tied to it would leave a capping instance with no bound for life.
+    // TB1 r3 (R2-2): the measured updates this instance has run (persistent path), converged or capped. Diagnostic since the
+    // bed-prior-reset fix (below): the exemption no longer reads it.
     int  measured_updates() const { return measured_updates_; }
-    // The fitter's step-bound exemption (countable_fitter.cpp update_guarded): the persistent path's first measured update only.
-    bool step_bound_exempt() const { return params_.persistent and measured_updates_ == 0; }
+    // The fitter's exemption from the innovation weighing (countable_fitter.cpp guard_one → rc::fe::weigh_frame): every update the
+    // persistent engine runs WITH THE CLASS PRIOR PENDING (not first_update_done()). Such an update has x̄ = the class mean and
+    // P̄ = the class P (persistent_engine.h, the first-update branch), so it has no predicted posterior to measure an innovation
+    // against: its move IS the class prior's correction of the seed, the same as on the very first update. weigh_frame instead
+    // pairs the step from the PRE-update state with that P̄ — a mean from one belief and a covariance from another — and on a
+    // sliver far from the class mean χ² reached 1.6e7, weight 0, and the frame-free re-run left the bare class prior, converged
+    // (tourDYw/tourEAw bed_29/bed_30; bed_prior_reset_test). The other option, the step measured from the x̄ the engine used,
+    // was rejected: the class mean is the reference there, so a real object of an unusual size (the evidence the size channel
+    // needs) is the outlier it would temper. R2-2's worry (an instance that caps for life is never weighed) is the price, and it
+    // is a consistent one: while the prior is pending there is no posterior for a frame to be an outlier FROM; the weighing
+    // starts with the first converged update, as the volatility does (persistent_engine.h had_posterior).
+    bool step_bound_exempt() const { return params_.persistent and not first_update_done(); }
     bool first_update_done() const { return with_engine([](const auto& e) -> decltype(auto) { return e.first_update_done(); }); }
     void set_first_update_done(bool v) { with_engine_mut([&](auto& e) { e.set_first_update_done(v); }); }
     // spec 7c.8 rev 3.3.14: the birth cloud's EXCESS position covariance (room frame), added to σ_pos² on the (cx, cy) block of

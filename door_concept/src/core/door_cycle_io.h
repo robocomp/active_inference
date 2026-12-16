@@ -85,7 +85,7 @@ using Mat3f = Eigen::Matrix3f;
 using Mat4d = Eigen::Matrix4d;
 using Mat6d = Eigen::Matrix<double, 6, 6>;
 
-inline constexpr std::uint32_t kCycleIoVersion = 5;     // written (v4: DoorCycleInput::backed_faces; v5: ricoh camera, body_T_ricoh, route_faces)
+inline constexpr std::uint32_t kCycleIoVersion = 6;     // written (v4: DoorCycleInput::backed_faces; v5: ricoh camera, body_T_ricoh, route_faces; v6: objects' exist_prob + pos_cov)
 inline constexpr std::uint32_t kCycleIoOldestReadable = 1;   // read (v1: unpacked arrays)
 
 /// DSR ids carry the generating agent's id in their low bits (cortex core/id_generator.h, agent_id_size = 12).
@@ -152,6 +152,10 @@ struct ObjectInfo
     bool is_anchor = false;                        // rc::interaction::is_anchor
     std::optional<bool>  epistemic_pending;        // the controller CLEARS this on our door nodes (rc::poll_protocol)
     std::optional<float> door_open_prob, door_phi_rad;   // read by the entry-mirror copy (mirrors of foreign rooms)
+    // v6 (owner 2026-12-14, door passage occupancy): the producer's belief about the object — P(exists) (obj_exist_prob) and the
+    // room-frame xy covariance of its position (the RT edge's rt_covariance when the room IS its parent: xx, xy, yy). nullopt = not stated.
+    std::optional<float> exist_prob;
+    std::optional<std::array<float, 3>> pos_cov;
     bool operator==(const ObjectInfo&) const = default;
 };
 

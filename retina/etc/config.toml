@@ -560,3 +560,13 @@ score_floor = 0.05          # a REPORTING floor; nothing here decides whether a 
 # Counts SILENT frames only. At ~40 fps with ~37% silence, 8 gives ~1.8 calls/s — the 1.5-2 Hz the
 # offline study recommended, first call within ~0.5 s, inside door_concept's ~1.6 s removal budget.
 decimation  = 8
+
+# ── SELF-BODY (src/self_body_mask.h) ────────────────────────────────────────────────────────────────────────
+# The ZED's bottom rows see the robot's own plate, and YOLOE names it whatever it resembles (tourDY dump: 653
+# masks — bathtub 507, bed 67, sink 66, mirror 10, chair 3 — none "table", the only label [Yolo] tray_mask_polygon
+# ever dropped). With depth + the body<-zed mount from the graph, the robot's silhouette extruded to the plate top
+# explains those pixels for EVERY label; [Yolo] mask_tray/tray_mask_polygon is used only until the mount resolves.
+[SelfBody]
+enabled = true
+top_z_m = 0.770   # plate top, BODY frame = max z of the plate in webots-shadow/protos/meshes/shadow.stl (0.7696)
+sigma_m = 0.03    # per-point surface noise (m) = the countable agents' AI2SigmaBaseM

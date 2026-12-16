@@ -36,7 +36,7 @@ int main()
     CHECK(line.find('"') == std::string::npos);
     const auto cols = split(line.substr(0, line.size() - 1));
     const auto head = split(std::string(rc::tracklog::kHeader.substr(0, rc::tracklog::kHeader.size() - 1)));
-    CHECK(cols.size() == head.size() and head.size() == 29);
+    CHECK(cols.size() == head.size() and head.size() == 33);   // 29 + GF2 lambda_hat, innov_d2, innov_k, p_moved
     CHECK(cols[0] == "1785763853131");                 // no thousands separators
     CHECK(cols[7] == "1.25" and cols[8] == "-2.5");    // points, not commas
     CHECK(std::atof(cols[11].c_str()) >= 0.0);         // parses

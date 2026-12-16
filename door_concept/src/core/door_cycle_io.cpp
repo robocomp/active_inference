@@ -513,6 +513,13 @@ void fields(Writer& w, const DoorCycleInput& x)
     if (w.version >= 5)
         w(x.ricoh, x.ricoh.equirect_az_sign, x.ricoh.equirect_az_offset, x.camera.equirect_az_sign,
           x.camera.equirect_az_offset, x.robot.body_T_ricoh, x.route_faces);
+    if (w.version >= 6)
+    {   // the objects' beliefs, one entry per x.objects entry, in order (ObjectInfo's own field list stays the v1..v5 one)
+        std::vector<std::optional<float>> pe;
+        std::vector<std::optional<std::array<float, 3>>> pc;
+        for (const auto& o : x.objects) { pe.push_back(o.exist_prob); pc.push_back(o.pos_cov); }
+        w(pe, pc);
+    }
 }
 void fields(Reader& r, DoorCycleInput& x)
 {
@@ -523,6 +530,14 @@ void fields(Reader& r, DoorCycleInput& x)
     if (r.version >= 5 and r.ok)
         r(x.ricoh, x.ricoh.equirect_az_sign, x.ricoh.equirect_az_offset, x.camera.equirect_az_sign,
           x.camera.equirect_az_offset, x.robot.body_T_ricoh, x.route_faces);
+    if (r.version >= 6 and r.ok)
+    {
+        std::vector<std::optional<float>> pe;
+        std::vector<std::optional<std::array<float, 3>>> pc;
+        r(pe, pc);
+        if (r.ok and (pe.size() != x.objects.size() or pc.size() != x.objects.size())) r.ok = false;   // misaligned: corruption
+        for (std::size_t i = 0; r.ok and i < x.objects.size(); ++i) { x.objects[i].exist_prob = pe[i]; x.objects[i].pos_cov = pc[i]; }
+    }
 }
 void fields(Writer& w, const BpearlSweep& x)
 {

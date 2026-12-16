@@ -105,6 +105,12 @@ std::optional<PerceptionFrame> ZedSource::operator()()
             T.has_value())
             pf.room_T_sensor = T.value();
     }
+    // The static body←zed mount for the self-body model (self_body_mask.h). ts==0 on the main-owned instance,
+    // the same way the static robot->zed leg above is resolved; nullopt (mount not in the graph yet) leaves the
+    // seg stage on its legacy tray fallback for this frame.
+    if (inner_eigen_)
+        if (auto M = inner_eigen_->get_transformation_matrix("body", "zed", 0); M.has_value())
+            pf.body_T_sensor = M.value();
     return pf;
 }
 

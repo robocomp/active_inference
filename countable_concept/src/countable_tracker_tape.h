@@ -174,6 +174,7 @@ template <class V> void fields(V& v, CoreParams& x)
     v("birth_frames", x.birth_frames); v("birth_min_sep_m", x.birth_min_sep_m); v("look_acf", x.look_acf);
     v("birth_fusion", x.birth_fusion); v("birth_fusion_gain", x.birth_fusion_gain); v("birth_fusion_mass_ref", x.birth_fusion_mass_ref);
     v("filter_enabled", x.filter_enabled); v("filter_log", x.filter_log); v("pmb", x.pmb); v("self_body", x.self_body);
+    v("shape_gate", x.shape_gate); v("shape_edge_var", x.shape_edge_var);   // spec 2026-12-14 rev 1; absent ⇒ off
     v("plaus", x.plaus);
     v("periph_ref", x.periph_ref); v("absence_range_ref_m", x.absence_range_ref_m); v("absence_range_power", x.absence_range_power);
     v("birth_width_m", x.birth_width_m); v("birth_depth_m", x.birth_depth_m); v("band_z0", x.band_z0); v("band_z1", x.band_z1);

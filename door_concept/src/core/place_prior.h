@@ -74,7 +74,11 @@ struct PlacePrior
 {
     float band = 0, base_rate = 0, size = 0;
     float extent = 0;   ///< log P(the aperture lies inside its wall segment) — door_wall_support.h; 0 deep inside / unknown wall
-    [[nodiscard]] float total() const { return band + base_rate + size + extent; }
+    /// ★PASSAGE OCCUPANCY (owner 2026-12-14): Σ_k ln[(1 − p_k) + p_k eps_k] over the claimed solids standing in the door's passage
+    /// (object_confusion.h passage_occupancy). Set by observe_place every cycle from the current claims; place_prior() leaves it 0, so a
+    /// prior adopted from the room carries none until the place's next update. Not remembered (memory rows store L − total()).
+    float passage = 0;
+    [[nodiscard]] float total() const { return band + base_rate + size + extent + passage; }
 };
 
 namespace detail

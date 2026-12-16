@@ -1,6 +1,7 @@
 #pragma once
 
 #include "yolo_seg_detector.h"   // SegDetection + YoloSegDetector (ONNX engine)
+#include "self_body_mask.h"      // rc::SelfBodyModel / SelfBodyView — label-independent self-body explaining-away
 
 #include <opencv2/opencv.hpp>
 
@@ -36,6 +37,12 @@ public:
         bool use_gpu = true;
         bool use_trt = true;
         int mask_erode_kernel = 2;
+        // ── SELF-BODY (label-independent; see self_body_mask.h) ──────────────────────────────────────
+        // The robot's body explains the mask pixels that land on it, whatever YOLO named them. Used whenever
+        // detect_segmentation() is handed a view (ZED frame with depth + the body←zed mount); the 2-D tray
+        // polygon below is then NOT applied. An invalid model (empty footprint) disables it.
+        rc::SelfBodyModel self_body;
+        // ── LEGACY tray filter: the FALLBACK when no view is available (mount unresolved at startup) ───
         bool mask_tray = true;
         int tray_mask_ref_width = 1280;
         int tray_mask_ref_height = 720;
@@ -56,10 +63,14 @@ public:
 
     void configure(const Config& config);
 
-    std::vector<SegDetection> detect_segmentation(const cv::Mat& rgb_frame);
+    // `self_body`: the frame's depth + body←camera mount. Given (and Config::self_body valid) ⇒ the robot's body
+    // explains its own pixels for EVERY label; null ⇒ the legacy table-only tray polygon (startup fallback).
+    std::vector<SegDetection> detect_segmentation(const cv::Mat& rgb_frame,
+                                                  const rc::SelfBodyView* self_body = nullptr);
     // Runs detection on the given frame and applies postprocess (label normalization, accepted-label
-    // filtering, tray-region suppression). detect_segmentation forwards the clean frame here.
-    std::vector<SegDetection> detect_segmentation_on(const cv::Mat& rgb_frame);
+    // filtering, same-label dedup, self-body / tray suppression). detect_segmentation forwards here.
+    std::vector<SegDetection> detect_segmentation_on(const cv::Mat& rgb_frame,
+                                                     const rc::SelfBodyView* self_body = nullptr);
     // 360-panorama detection: splits a wide equirectangular/cylindrical frame into n_strips vertical
     // strips (mitigates the aspect-ratio distortion of squashing e.g. 1920x960 straight to 640x640),
     // runs the SAME model/session on each, and merges duplicate detections across strip seams. Output
@@ -83,11 +94,12 @@ private:
     std::vector<cv::Point> get_tray_mask_polygon(const cv::Size& image_size) const;
     std::string normalize_yolo_label(const std::string& label) const;
     bool is_accepted_yolo_label(const std::string& label) const;
-    // Label-normalize + accepted-label filter + target-mask erode. Shared by the zed path (which then
-    // ALSO applies tray-phantom suppression) and the ricoh strip path (which does not — different
-    // camera mount, the tray polygon calibration doesn't apply).
+    // Label-normalize + accepted-label filter + same-label dedup + target-mask erode. Shared by the zed path
+    // (which then ALSO applies self-body / tray-phantom suppression) and the ricoh strip path (which does not —
+    // different camera mount, neither the zed view nor the tray polygon applies).
     void normalize_filter_and_erode(std::vector<SegDetection>& detections) const;
-    void postprocess_yolo_detections(std::vector<SegDetection>& detections) const;
+    void postprocess_yolo_detections(std::vector<SegDetection>& detections,
+                                     const rc::SelfBodyView* self_body) const;
     [[nodiscard]] std::vector<SegDetection> detect_on_strip(const cv::Mat& rgb_strip) const;
 
     Config config_;
