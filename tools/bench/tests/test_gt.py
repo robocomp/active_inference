@@ -46,5 +46,46 @@ def test_load_living():
     # the protos resolved from the Webots asset cache
     for n in ("CHAIR_0", "BED_1", "TOILET_1"):
         assert by[n].size_source != "none" and by[n].w > 0.3, n
-    assert abs(by["BED_1"].w - 1.75) < 0.2 and abs(by["BED_1"].d - 2.1) < 0.2  # w = width (local Y of the proto)
-    assert abs(by["CHAIR_0"].yaw - 1.0472) < 1e-3
+    
+    assert abs(by["CHAIR_0"].yaw - (1.0472 + math.pi / 2)) < 1e-3  # node yaw + the chair offset
+
+
+def _raw():
+    return {l.split()[0]: [float(v) for v in l.split()[1:3]] for l in open(TSV)}
+
+
+def test_pinned_sizes_and_centres():
+    """w, d, h and the centre shift (centre - raw origin), with the evidence in gt.py's docstring."""
+    by = {o.name: o for o in gt.load(TSV, WBT)}
+    raw = _raw()
+    # name: (w, d, h, centre shift in the room frame)
+    want = {"FRIDGE_0": (0.679, 0.539, 1.989, (-0.2695, 0.0)),    # c3a_objects.py REF_OFFSET (0.2695, 0) rotated by yaw pi
+            "HOOD_0": (1.296, 0.5, 0.85, (0.0, 0.0)),
+            "NIGHTSTAND_L": (0.5046, 0.5087, 0.6155, (0.0, 0.0)),
+            "TOILET_1": (0.589, 0.738, 1.010, (-0.0087, 0.0657)),  # c3a: "toilet 0.06 m"; (-0.066, -0.0085) rotated by -pi/2
+            "CHAIR_1": (0.5, 0.534, 0.999, (-0.017, 0.0))}          # node yaw 0: (-0.017, 0)
+    for n, (w, d, h, (dx, dy)) in want.items():
+        o = by[n]
+        assert all(
+            abs(a - b) < 0.002 for a, b in ((o.w, w), (o.d, d), (o.h, h))), (n, o.w, o.d, o.h)
+        assert abs(o.x - raw[n][0] - dx) < 0.002 and abs(o.y - raw[n][1] - dy) < 0.002, (n, o.x, o.y)
+
+
+def test_yaw_offsets():
+    by = {o.name: o for o in gt.load(TSV, WBT)}
+    assert gt.YAW_OFFSET == {"chair": math.pi / 2, "bed": math.pi / 2, "toilet": math.pi / 2, "hood": math.pi / 2,
+                             "refrigerator": -math.pi / 2, "nightstand": 0.0, "table": 0.0}
+    # engine +y must point at the back: BED_1/TOILET_1/NIGHTSTAND/HOOD_0/FRIDGE_0 all stand with their back to a wall
+    for n, back in {"BED_1": (0, 1), "TOILET_1": (0, 1), "NIGHTSTAND_L": (0, 1), "HOOD_0": (-1, 0), "FRIDGE_0": (-1, 0)}.items():
+        y = (-math.sin(by[n].yaw), math.cos(by[n].yaw))
+        assert abs(y[0] - back[0]) < 1e-4 and abs(y[1] - back[1]) < 1e-4, n
+    assert by["CHAIR_0"].yaw_note is None
+
+
+def test_loud_failures(monkeypatch, tmp_path):
+    monkeypatch.setattr(gt, "CACHE", tmp_path)  # an empty asset cache
+    by = {o.name: o for o in gt.load(TSV, WBT)}
+    for n in ("CHAIR_0", "BED_1", "TOILET_1"):
+        assert by[n].w is None and by[n].size_source == "none" and "cache file" in by[n].size_note, n
+    assert by["TABLE_ROUND"].w == 1.2 and by["TABLE_ROUND"].size_note is None
+    assert by["TABLE_1"].size_note and by["TABLE_1"].yaw_note

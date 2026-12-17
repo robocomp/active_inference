@@ -1,18 +1,29 @@
 """Ground truth for the object replay bench: poses from gt_objects.tsv, sizes read from the living .wbt as found.
 
-Axes. The engine state is theta = (cx, cy, H, w, h, yaw) with w = width along local X and h = depth along local Y of the
-yaw-rotated box (countable_belief.h:12); the bench's `d` is that h. The node's rotation is applied ONLY through yaw: extents
-are measured in the node's own local frame, never rotated into the room frame. Local X/Y are Webots' for every class
-except where a manifest says otherwise (AXES below, evidence in the comments):
-  chair, nightstand, refrigerator, table: w = Webots local X, d = Webots local Y (square or unlabelled in the manifests).
-  bed:    w = Webots local Y (1.75), d = Webots local X (2.10): bed.concept.toml says w is the 1.75 width and the
-          Bed.proto bounding boxes are 2.1 long along x.
-  hood:   w = Webots local Y (along the wall), d = Webots local X (out from the wall): hood.concept.toml.
-  toilet: w = Webots local Y (0.59, tank width), d = Webots local X (0.74, front-to-back): toilet.concept.toml has w 0.496
-          (tank) and depth 0.713, and the proto is longer in x.
-H is the node's vertical extent (h in the track log). The YAW is the GT yaw of the node, NOT shifted into the engine's
-local frame: for a class whose axes are swapped (bed, hood, toilet) the engine yaw differs from it by a quarter turn; that is
-not applied here (unverified)."""
+DEPENDS ON THE LOCAL WEBOTS ASSET CACHE (~/.cache/Cyberbotics/Webots/assets, files named by the sha1 of the URL): the sizes
+of Chair, Bed, Toilet and their meshes come from there. If a cache file or mesh is missing or unsupported, that object's
+size is None and `size_note` says why; a partial bounding box is never reported.
+
+Frames. Sizes and the footprint centre are measured in the node's own local frame, and the node rotation is applied only
+through yaw. The engine frame (countable_belief.h:12; nees_agents.py:22-28) is: w along local x, d (the state's h) along
+local y, and R(yaw)*y_hat points from the FRONT into the BACK (+y = a bed's headboard, a toilet's tank, a chair's backrest).
+So the engine yaw = the node yaw + YAW_OFFSET[cls], and w, d are the node's extents along the engine's x, y: AXES[cls].
+  class        back (node frame)  yaw_offset  w from      evidence
+  chair        -x                 +pi/2       node y       Chair.proto: every point above z=0.6 has x in [-0.284,-0.224]
+  bed          -x                 +pi/2       node y       Bed.proto boundingObject: headboard 1.25 m at x=-1.01, footboard 0.83 at +1.01
+  toilet       -x                 +pi/2       node y       Toilet.proto: the tank (z>0.6) lies at x in [-0.435,-0.212]
+  hood         -x (wall side)     +pi/2       node y       HOOD_0 x=-8.15 +-0.25 against the wall face x=-8.39; chimney box offset -x
+  refrigerator +x                 -pi/2       node y       FRIDGE_0 (rot pi) mesh x in [0,0.539] fills world x [-8.33,-7.79]
+                                                           against the wall face -8.39, so node +x is the back. NOTE: the
+                                                           coordinator's brief said the handle is at +x; the placement
+                                                           contradicts that, and the placement is what is used.
+  nightstand   +y                 0           node x       NIGHTSTAND_L/R y=13.216, y extent 0.509, wall face y=13.48
+  table        none (c2v)         0           node x       no front; period pi (see gt_symmetry.toml)
+The hood, fridge and nightstand fronts rest on one placed instance against a wall (c3a_objects.py's world), not on a labelled
+mesh; the yaw is graded, but the note is in the report. H is the node's vertical extent (the track log's h).
+The footprint CENTRE is the bbox centre rotated by the node yaw (c3a_objects.py:80-90 REF_OFFSET: fridge 0.2695 along +x,
+toilet ~0.06; the other origins are within a few cm of the centre and are corrected anyway).
+"""
 from __future__ import annotations
 
 import math
@@ -40,6 +51,8 @@ class GtObject:
     h: float | None
     size_source: str
     pose_note: str | None = None  # why the pose is ungraded, else None
+    size_note: str | None = None  # why the size is None, else None
+    yaw_note: str | None = None  # why the yaw is ungraded, else None
 
 
 def class_of(name: str) -> str | None:
@@ -236,38 +249,53 @@ def _apply(pts, node: Node):
 CACHE = Path.home() / ".cache/Cyberbotics/Webots/assets"
 
 
+class SizeError(Exception):
+    """The size of an object cannot be found completely; the message is the reason."""
+
+
 def _cache_file(url: str) -> Path:
     """Webots names its asset cache by the sha1 of the full URL (verified: sha1 of the Chair.proto URL is the Chair file)."""
     return CACHE / hashlib.sha1(url.encode()).hexdigest()
 
 
+def _obj_points(f: Path):
+    v = [[float(x) for x in ln.split()[1:4]] for ln in f.read_text().splitlines() if ln.startswith("v ")]
+    if not v:
+        raise SizeError(f"mesh {f.name} has no vertices")
+    return v
+
+
 def _mesh_points(url: str, world_dir, base_url: str | None = None):
-    if base_url is not None:
+    if base_url is not None:  # a proto's relative mesh: lives in the asset cache under the sha1 of its absolute URL
+        if not url.endswith(".obj"):
+            raise SizeError(f"proto mesh {url}: only .obj is supported in the cache path")
         f = _cache_file(base_url.rsplit("/", 1)[0] + "/" + url)
         if not f.exists():
-            return None
-        if "<COLLADA" in f.read_text(errors="ignore")[:200]:
-            return None
-        return [[float(v) for v in ln.split()[1:4]] for ln in f.read_text().splitlines() if ln.startswith("v ")]
+            raise SizeError(f"proto mesh {url}: cache file {f.name} missing")
+        return _obj_points(f)
     f = world_dir / url
     if not f.exists():
-        return None
+        raise SizeError(f"mesh {url} not found next to the world")
     if f.suffix == ".obj":
-        return [[float(v) for v in ln.split()[1:4]] for ln in f.read_text().splitlines() if ln.startswith("v ")]
+        return _obj_points(f)
     if f.suffix == ".dae":
         txt = f.read_text()
-        if "<up_axis>Z_UP" not in txt or re.search(r"<node[^>]*>\s*<matrix[^>]*>\s*(?!1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1)", txt):
-            return None  # axis conversion / node transform we do not model: size not found
+        if "<up_axis>Z_UP" not in txt:
+            raise SizeError(f"{url}: not Z_UP, axis conversion not modelled")
+        if re.search(r"<node[^>]*>\s*<matrix[^>]*>\s*(?!1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1)", txt):
+            raise SizeError(f"{url}: non-identity node matrix, not modelled")
         m = re.search(r'<source id="[^"]*positions"[^>]*>\s*<float_array[^>]*>([^<]*)<', txt)
         if not m:
-            return None
+            raise SizeError(f"{url}: no positions array")
         v = [float(x) for x in m.group(1).split()]
         return [v[i:i + 3] for i in range(0, len(v) - 2, 3)]
-    return None
+    raise SizeError(f"mesh {url}: unsupported extension {f.suffix}")
 
 
 def _geom_points(g, world_dir: Path, base_url: str | None = None):
-    """(points, source) of one geometry node, or (None, None)."""
+    """(points, source) of one geometry node; raises SizeError if it cannot be taken completely."""
+    if not isinstance(g, Node):
+        raise SizeError(f"unresolved geometry {g!r}")
     if g.type == "Box":
         sx, sy, sz = g.fields["size"]
         return [[a * sx / 2, b * sy / 2, c * sz / 2] for a in (-1, 1) for b in (-1, 1) for c in (-1, 1)], "Box.size"
@@ -275,35 +303,45 @@ def _geom_points(g, world_dir: Path, base_url: str | None = None):
         r, h = g.fields["radius"][0], g.fields["height"][0]
         return [[a * r, b * r, c * h / 2] for a in (-1, 1) for b in (-1, 1) for c in (-1, 1)], "Cylinder.radius/height"
     if g.type == "IndexedFaceSet":
-        pts = g.fields["coord"].fields["point"]
+        coord = g.fields.get("coord")
+        if not isinstance(coord, Node):
+            raise SizeError("IndexedFaceSet.coord unresolved (USE of an unknown DEF)")
+        pts = coord.fields["point"]
         return [pts[i:i + 3] for i in range(0, len(pts), 3)], "IndexedFaceSet.coord"
     if g.type == "Mesh":
         urls = g.fields.get("url", [])
-        pts = _mesh_points(urls[0] if isinstance(urls, list) else urls, world_dir, base_url) if urls else None
-        u0 = urls[0] if isinstance(urls, list) else urls
-        return (pts, f"Mesh:{u0}") if pts else (None, None)
-    return None, None
+        u0 = urls[0] if isinstance(urls, list) and urls else urls
+        if not u0 or not isinstance(u0, str):
+            raise SizeError("Mesh without url")
+        return _mesh_points(u0, world_dir, base_url), f"Mesh:{u0}"
+    raise SizeError(f"unsupported geometry {g.type}")
+
+
+_CONTAINERS = ("Pose", "Transform", "Group", "Solid")
 
 
 def _walk(n: Node, world_dir: Path, acc: list, srcs: set, base_url: str | None = None):
     if n.type == "Shape":
-        g = n.fields.get("geometry")
-        if isinstance(g, Node):
-            pts, src = _geom_points(g, world_dir, base_url)
-            if pts:
-                acc.extend(pts); srcs.add(src)
+        pts, src = _geom_points(n.fields.get("geometry"), world_dir, base_url)
+        acc.extend(pts); srcs.add(src)
         return
     for c in n.fields.get("children", []):
-        if isinstance(c, Node):
-            sub, ss = [], set()
-            _walk(c, world_dir, sub, ss, base_url)
-            if c.type in ("Pose", "Transform"):
-                sub = _apply(sub, c)
-            acc.extend(sub); srcs |= ss
+        if not isinstance(c, Node):
+            raise SizeError(f"unresolved child {c!r}")
+        if c.type not in _CONTAINERS and c.type != "Shape":
+            raise SizeError(f"unsupported child node {c.type}")
+        sub, ss = [], set()
+        _walk(c, world_dir, sub, ss, base_url)
+        if c.type in ("Pose", "Transform"):
+            sub = _apply(sub, c)
+        acc.extend(sub); srcs |= ss
 
 
-# per-class mapping (engine w, d) <- Webots local extents; "xy" = (X, Y), "yx" = (Y, X). Evidence in the module docstring.
-AXES = {"chair": "xy", "table": "xy", "refrigerator": "xy", "nightstand": "xy", "bed": "yx", "hood": "yx", "toilet": "yx"}
+# Engine axes: w from the node's local "x" or "y" extent, d from the other (module docstring has the evidence).
+AXES = {"chair": "yx", "table": "xy", "refrigerator": "yx", "nightstand": "xy", "bed": "yx", "hood": "yx", "toilet": "yx"}
+# engine yaw = node yaw + YAW_OFFSET[cls] (module docstring has the evidence). A class absent here has its yaw ungraded.
+YAW_OFFSET = {"chair": math.pi / 2, "bed": math.pi / 2, "toilet": math.pi / 2, "hood": math.pi / 2,
+              "refrigerator": -math.pi / 2, "nightstand": 0.0, "table": 0.0}
 
 
 def externprotos(world_wbt: str | Path) -> dict[str, str]:
@@ -334,40 +372,71 @@ def parse_proto(path: Path):
         return defaults, None
 
 
-def node_size(n: Node, world_dir: Path, protos: dict[str, str] | None = None):
-    """(ex, ey, ez, source): extents along the node's local x, y, z as found, else (None, None, None, 'none')."""
-    sz = n.fields.get("size")
-    if isinstance(sz, list) and len(sz) == 3 and n.type != "Solid":
-        return sz[0], sz[1], sz[2], f"{n.type}.size"
-    url = (protos or {}).get(n.type)
-    if url is not None:
-        f = _cache_file(url)
-        if not f.exists():
-            return None, None, None, "none"
-        defaults, body = parse_proto(f)
-        sz = defaults.get("size")
-        if isinstance(sz, list) and len(sz) == 3:  # a size field: the node's own value was handled above, else the default
-            return sz[0], sz[1], sz[2], f"{f.name}:size(default)"
-        if body is None:
-            return None, None, None, "none"
-        acc, srcs = [], set()
-        _walk(body, world_dir, acc, srcs, url)
-        field = "children"
+def parse_proto(path: Path):
+    """(field defaults, body root node). Raises on a proto that cannot be parsed (the caller turns it into a size_note)."""
+    p = _Parser(_tokens(path.read_text()))
+    while p.peek() != "PROTO":
+        p.next()
+    p.next(); p.next()
+    assert p.next() == "["
+    defaults = {}
+    while p.peek() != "]":
+        p.next(); p.next()
+        name = p.next()
+        defaults[name] = p.value()
+    p.next()
+    body = None
+    try:
+        assert p.next() == "{"
+        body = p.node()
+    except Exception as e:
+        defaults["__body_error__"] = f"{type(e).__name__}: {e}"
+    return defaults, body
+
+
+@dataclass
+class Size:
+    ex: float | None = None
+    ey: float | None = None
+    ez: float | None = None
+    source: str = "none"
+    centre: tuple[float, float] = (0.0, 0.0)  # bbox centre in the node's local frame
+    note: str | None = None
+
+
+def _bbox(acc):
+    lo = [min(p[k] for p in acc) for k in range(3)]
+    hi = [max(p[k] for p in acc) for k in range(3)]
+    return [hi[k] - lo[k] for k in range(3)], ((hi[0] + lo[0]) / 2, (hi[1] + lo[1]) / 2)
+
+
+def node_size(n: Node, world_dir: Path, protos: dict[str, str] | None = None) -> Size:
+    try:
+        sz = n.fields.get("size")
+        if isinstance(sz, list) and len(sz) == 3 and n.type != "Solid":
+            return Size(sz[0], sz[1], sz[2], f"{n.type}.size", (0.0, 0.0))  # Table-like protos: origin = centre
+        url = (protos or {}).get(n.type)
+        acc, srcs, field, tag = [], set(), "children", ""
+        if url is not None:
+            f = _cache_file(url)
+            if not f.exists():
+                raise SizeError(f"proto {n.type}: cache file {f} missing")
+            defaults, body = parse_proto(f)
+            sz = defaults.get("size")
+            if isinstance(sz, list) and len(sz) == 3:
+                return Size(sz[0], sz[1], sz[2], f"{f.name}:size(default)", (0.0, 0.0))
+            if body is None:
+                raise SizeError(f"proto {n.type}: body not parsed ({defaults.get('__body_error__')})")
+            _walk(body, world_dir, acc, srcs, url)
+            tag = f.name + ":"
+        else:
+            _walk(n, world_dir, acc, srcs)
         if not acc:
-            bo = body.fields.get("boundingObject")
-            if isinstance(bo, Node):
-                tmp = Node("Solid", {"children": [bo]})
-                _walk(tmp, world_dir, acc, srcs, url); field = "boundingObject"
-        if acc:
-            e = [max(p[k] for p in acc) - min(p[k] for p in acc) for k in range(3)]
-            return e[0], e[1], e[2], f"{f.name}:{field}:" + "+".join(sorted(srcs))
-        return None, None, None, "none"
-    acc, srcs = [], set()
-    _walk(n, world_dir, acc, srcs)
-    if acc:
-        e = [max(p[k] for p in acc) - min(p[k] for p in acc) for k in range(3)]
-        return e[0], e[1], e[2], "children:" + "+".join(sorted(srcs))
-    return None, None, None, "none"
+            raise SizeError(f"{n.type}: no geometry found")
+        e, c = _bbox(acc)
+        return Size(e[0], e[1], e[2], tag + field + ":" + "+".join(sorted(srcs)), c)
+    except SizeError as ex:
+        return Size(note=str(ex))
 
 
 def quat_yaw(qx, qy, qz, qw) -> float:
@@ -375,8 +444,8 @@ def quat_yaw(qx, qy, qz, qw) -> float:
 
 
 def period_of(o: GtObject):
-    """The yaw period for this object, or the string "unknown pose" when its pose is ungraded."""
-    if o.pose_note is not None or o.cls is None:
+    """The yaw period for this object, or the string "unknown pose" when its pose or yaw is ungraded."""
+    if o.pose_note is not None or o.yaw_note is not None or o.cls is None:
         return "unknown pose"
     return yaw_period(o.cls, o.name)
 
@@ -394,11 +463,24 @@ def load(gt_tsv: str, world_wbt: str) -> list[GtObject]:
         x, y, _z, qx, qy, qz, qw = (float(v) for v in f[1:8])
         cls = class_of(name)
         n = defs.get(name)
-        ex, ey, ez, src = node_size(n, wdir, protos) if (n and cls) else (None, None, None, "none")
-        w, d = (ex, ey) if AXES.get(cls, "xy") == "xy" else (ey, ex)
+        if cls is None:
+            sz = Size(note="not a bench class")
+        elif n is None:
+            sz = Size(note=f"{name} is not a DEF in the world file")
+        else:
+            sz = node_size(n, wdir, protos)
+        w, d = (sz.ex, sz.ey) if AXES.get(cls, "xy") == "xy" else (sz.ey, sz.ex)
         if qx == qy == qz == qw == 0:  # not a unit quaternion: the pose is not known
-            out.append(GtObject(name, cls, math.nan, math.nan, math.nan, w, d, ez, src,
-                                "invalid quaternion 0 0 0 0 in gt_objects.tsv: pose ungraded"))
+            out.append(GtObject(name, cls, math.nan, math.nan, math.nan, w, d, sz.ez, sz.source,
+                                "invalid quaternion 0 0 0 0 in gt_objects.tsv: pose ungraded", sz.note,
+                                "pose unknown"))
             continue
-        out.append(GtObject(name, cls, x, y, quat_yaw(qx, qy, qz, qw), w, d, ez, src))
+        th = quat_yaw(qx, qy, qz, qw)
+        cx, cy = sz.centre
+        x, y = x + math.cos(th) * cx - math.sin(th) * cy, y + math.sin(th) * cx + math.cos(th) * cy
+        if cls in YAW_OFFSET:
+            yaw, ynote = math.remainder(th + YAW_OFFSET[cls], 2 * math.pi), None
+        else:
+            yaw, ynote = math.nan, "no engine front/back convention for this class"
+        out.append(GtObject(name, cls, x, y, yaw, w, d, sz.ez, sz.source, None, sz.note, ynote))
     return out
