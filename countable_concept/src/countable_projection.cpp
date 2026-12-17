@@ -504,23 +504,38 @@ std::optional<Eigen::Vector3f> CountableProjection::project_to_zed(const Eigen::
                                                                       const Eigen::Vector3f& p_room,
                                                                       int frame_cols, int frame_rows) const
 {
-    if (not camera_api_ or frame_cols <= 0 or frame_rows <= 0)
+    if (not camera_api_)
         return std::nullopt;
-    const float W = static_cast<float>(camera_api_->get_width());
-    const float H = static_cast<float>(camera_api_->get_height());
-    if (W <= 0.f or H <= 0.f)
-        return std::nullopt;
-    const float sx = static_cast<float>(frame_cols) / W, sy = static_cast<float>(frame_rows) / H;
-    const Eigen::Vector4f Pc = zed_T_room * p_room.homogeneous();
-    if (Pc.y() < 0.20f)                                              // behind / at the image plane (near clip)
-        return std::nullopt;
-    const Eigen::Vector2d uv = camera_api_->project(Eigen::Vector3d(Pc.x(), Pc.y(), Pc.z()));
-    if (not std::isfinite(uv.x()) or not std::isfinite(uv.y()))
-        return std::nullopt;
-    const float col = static_cast<float>(uv.x()) * sx, row = static_cast<float>(uv.y()) * sy;
-    if (col < 0.f or col >= static_cast<float>(frame_cols) or row < 0.f or row >= static_cast<float>(frame_rows))
-        return std::nullopt;
-    return Eigen::Vector3f(col, row, Pc.y());   // depth = camera-frame forward coordinate (y), as the depth plane stores it
+    // The arithmetic is rc::image::project_room_to_frame (shared with the replay's rebuild of the mask complement, Task 1b).
+    return rc::image::project_room_to_frame(zed_T_room, p_room, frame_cols, frame_rows, camera_api_->get_width(),
+                                            camera_api_->get_height(),
+                                            [this](const Eigen::Vector3d& p) { return camera_api_->project(p); });
+}
+
+static_assert(static_cast<int>(DSR::CameraAPI::ProjectionModel::Pinhole) == rc::image::kModelPinhole
+              and static_cast<int>(DSR::CameraAPI::ProjectionModel::Equirectangular) == rc::image::kModelEquirectangular
+              and static_cast<int>(DSR::CameraAPI::ProjectionModel::Cylindrical) == rc::image::kModelCylindrical);
+
+rc::image::CameraIntrinsics CountableProjection::intrinsics() const
+{
+    rc::image::CameraIntrinsics k;
+    if (not camera_api_)
+        return k;
+    k.width = camera_api_->get_width();
+    k.height = camera_api_->get_height();
+    k.focal_x = camera_api_->get_focal_x();
+    k.focal_y = camera_api_->get_focal_y();
+    k.model = static_cast<std::int32_t>(camera_api_->get_projection_model());
+    // The principal point project() uses (its default arguments, centre truncated to an int) has no getter: read it back from
+    // project() itself at the optical axis, where fx·0/1 + cx = cx and −fy·0/1 + cy = cy exactly. Pinhole only (a 360 model's
+    // project() has no principal point; the replay does not rebuild those).
+    if (k.model == rc::image::kModelPinhole)
+    {
+        const Eigen::Vector2d c = camera_api_->project(Eigen::Vector3d(0.0, 1.0, 0.0));
+        k.centre_x = static_cast<float>(c.x());
+        k.centre_y = static_cast<float>(c.y());
+    }
+    return k;
 }
 
 float CountableProjection::focal_px(int frame_cols, int frame_rows) const

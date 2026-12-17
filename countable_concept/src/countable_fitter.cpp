@@ -780,6 +780,13 @@ std::optional<rc::complement::MaskComplement> CountableFitter::build_complement(
     mc.occluders.floor = false;   // a floor-standing object's own footprint is not hidden by the floor
     mc.occluders.walls = lidar_channel_.room_walls();
     mc.occluders.neighbours = neighbours;
+    // The inputs of project and signed_px, for the replay dump (rc::replay::rebuild_complement rebuilds both from them); the term
+    // never reads them.
+    mc.source.zed_T_room = zed_T_room;
+    mc.source.cols = cols;
+    mc.source.rows = rows;
+    mc.source.camera = projection_->intrinsics();
+    mc.source.mask_pixels.assign(pkt.mask_pixels.begin() + std::ptrdiff_t(b), pkt.mask_pixels.begin() + std::ptrdiff_t(e));
     if (not mc.ok()) return std::nullopt;
     return mc;
 }

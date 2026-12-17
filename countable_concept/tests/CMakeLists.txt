@@ -337,20 +337,21 @@ add_test(NAME latent_inputs_test COMMAND latent_inputs_test)
 # tap on replays bit-identically (θ and the joint P), every recorded struct member has a fields() line (Boost.PFR), the
 # by-name reader keeps defaults for missing fields, and the bytes of one bed-sized update. Run: ./replay_test
 find_package(Boost REQUIRED)   # header-only Boost.PFR, test only (the agent does not use it)
-add_executable(replay_test replay_test.cpp ../src/countable_belief.cpp)
-target_include_directories(replay_test PRIVATE ../src ../../common ../../common/media_transport ${Boost_INCLUDE_DIRS})
+# countable_mask_membership.cpp (OpenCV): the camera mask complement is staged by the test and rebuilt by the replay (Task 1b).
+add_executable(replay_test replay_test.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp)
+target_include_directories(replay_test PRIVATE ../src ../../common ../../common/media_transport ${Boost_INCLUDE_DIRS} ${OpenCV_INCLUDE_DIRS})
 target_compile_options(replay_test PRIVATE -O2)
-target_link_libraries(replay_test PRIVATE Eigen3::Eigen)
+target_link_libraries(replay_test PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
 add_test(NAME replay_test COMMAND replay_test)
 
 # Offline replay of a Model.ReplayDump dump through the current engine, one ai2-style row per update.
 # Run: ./replay ../../../bed_concept/etc/replay/<node>_<run>_<serial>.bin > rows.csv
-add_executable(replay ../tools/replay/replay.cpp ../src/countable_belief.cpp)
+add_executable(replay ../tools/replay/replay.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp)
 # -O3 as the agent builds countable_belief.cpp (build/generated flags.make): the same code at the same optimisation, so on an
 # unchanged engine the tool's dth_live / dP_live against the agent's recorded results read 0.
-target_include_directories(replay PRIVATE ../src ../../common ../../common/media_transport)
+target_include_directories(replay PRIVATE ../src ../../common ../../common/media_transport ${OpenCV_INCLUDE_DIRS})
 target_compile_options(replay PRIVATE -O3)
-target_link_libraries(replay PRIVATE Eigen3::Eigen)
+target_link_libraries(replay PRIVATE Eigen3::Eigen ${OpenCV_LIBS})   # the mask complement's rebuild (MaskMembership)
 
 # TR1: the tracker tape (src/countable_tracker_tape.h) and its replay (src/countable_tracker_replay.h): a synthetic closed loop run
 # through the agent's lifecycle sequence (the same core functions + rc::InstanceTracker + the engine with its replay dumps) must
@@ -362,11 +363,11 @@ add_custom_target(rc_build_id ALL
   COMMAND ${CMAKE_COMMAND} -DREPO=${CMAKE_CURRENT_LIST_DIR}/../.. -DOUT=${RC_BUILD_ID_DIR}/rc_build_id.h
           -P ${CMAKE_CURRENT_LIST_DIR}/../cmake/build_id.cmake
   BYPRODUCTS ${RC_BUILD_ID_DIR}/rc_build_id.h)
-add_executable(tracker_replay_test tracker_replay_test.cpp ../src/countable_belief.cpp)
+add_executable(tracker_replay_test tracker_replay_test.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp)
 add_dependencies(tracker_replay_test rc_build_id)
-target_include_directories(tracker_replay_test PRIVATE ../src ../../common ../../common/media_transport ${RC_BUILD_ID_DIR})
+target_include_directories(tracker_replay_test PRIVATE ../src ../../common ../../common/media_transport ${RC_BUILD_ID_DIR} ${OpenCV_INCLUDE_DIRS})
 target_compile_options(tracker_replay_test PRIVATE -O3)
-target_link_libraries(tracker_replay_test PRIVATE Eigen3::Eigen)
+target_link_libraries(tracker_replay_test PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
 set(TR1_FIXTURE "${CMAKE_CURRENT_LIST_DIR}/fixtures/tr1/tracker.bin")
 if (EXISTS ${TR1_FIXTURE})
   add_test(NAME tracker_replay_test COMMAND tracker_replay_test ${TR1_FIXTURE})
@@ -376,11 +377,11 @@ endif()
 set_tests_properties(tracker_replay_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" LABELS slow)
 
 # TR1: replay a live run's tracker tape. Run: ./tracker_replay <bed_concept/etc/replay/tracker_bed_<run>.bin> [DUMP_DIR] [--verbose]
-add_executable(tracker_replay ../tools/replay/tracker_replay.cpp ../src/countable_belief.cpp)
+add_executable(tracker_replay ../tools/replay/tracker_replay.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp)
 add_dependencies(tracker_replay rc_build_id)
-target_include_directories(tracker_replay PRIVATE ../src ../../common ../../common/media_transport ${RC_BUILD_ID_DIR})
+target_include_directories(tracker_replay PRIVATE ../src ../../common ../../common/media_transport ${RC_BUILD_ID_DIR} ${OpenCV_INCLUDE_DIRS})
 target_compile_options(tracker_replay PRIVATE -O3)
-target_link_libraries(tracker_replay PRIVATE Eigen3::Eigen)
+target_link_libraries(tracker_replay PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
 
 # CB1: the chair's birth placement from the first view (render-predicted cloud middle, derived σ, the free hypothesis's room-span
 # prior) on reconstructed G1x first views, and the yaw-mode prior's wall-side face + adoption. Run: LANG=es_ES.UTF-8 ./birth_view_placement_test
@@ -398,11 +399,12 @@ set_tests_properties(birth_view_placement_test PROPERTIES ENVIRONMENT "LANG=es_E
 # belief from it through the current engine (COUNTERFACTUAL). Not a ctest test (it reads tour data).
 # Run: ./birth_placement ../../../chair_concept etc/countable.toml ../../../common/concept_manifest DUMP.bin [DUMP.bin ...]
 add_executable(birth_placement ../tools/replay/birth_placement.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+               ../src/countable_mask_membership.cpp
                $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
 target_include_directories(birth_placement PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
-                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes ${OpenCV_INCLUDE_DIRS})
 target_compile_options(birth_placement PRIVATE -O3)
-target_link_libraries(birth_placement PRIVATE Eigen3::Eigen)
+target_link_libraries(birth_placement PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
 
 # F1.7 (plan rev 2): a neighbour's size std until the published attribute (S1) — its class from the node name, Δ_w/√12 and
 # Δ_h/√12 from that class's manifest. Run: ./neighbour_size_test ../../../common/concept_manifest

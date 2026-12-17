@@ -33,6 +33,7 @@
 #include <Eigen/Dense>
 #include "countable_tracker_replay.h"
 #include "beam_fixture.h"
+#include "complement_fixture.h"
 #include "rc_build_id.h"
 
 using namespace rc;
@@ -56,6 +57,7 @@ struct Lcg
 // The test object: the nightstand of engine_golden_test / replay_test.
 static constexpr float kH = 0.62f, kW = 0.51f;
 static bool g_persistent = false;   // 5: the persistent-path closed loop (the published covariance is then the engine's mirror)
+static bool g_complement = true;    // 5: on the persistent path, each frame carries the camera mask complement (as the agent stages it)
 static CountableBeliefParams engine_params()
 {
     CountableBeliefParams p;
@@ -117,6 +119,19 @@ static CountableFrame frame_of(const trk::SliceIn& s)
     f.robot_xy = Eigen::Vector2f(0.0f, -2.0f);
     f.camera_xy = f.robot_xy;
     f.mask_error_rate = 0.085;
+    if (g_persistent and g_complement)
+    {   // the camera free-space term (the agent stages it on every persistent camera frame): the ZED above the robot, the mask of the
+        // slice's box (its centre from the points: the front face at min y), the room outline's walls; off-image ⇒ no complement
+        ts::ComplementRig rig;
+        rig.cam = Eigen::Vector3f(f.robot_xy.x(), f.robot_xy.y(), 1.2f);
+        float y0 = s.points.front().y();
+        for (const auto& q : s.points) y0 = std::min(y0, q.y());
+        const auto pixels = ts::rig_box_mask(rig, Eigen::Vector2f(s.centroid.x(), y0 + 0.5f * kW), kW, kW, kH);
+        const std::vector<Eigen::Vector2f> poly{{-3, -3}, {3, -3}, {3, 3}, {-3, 3}};
+        std::vector<rc::ai::beam::RoomWall> walls;
+        for (std::size_t i = 0; i < poly.size(); ++i) walls.push_back({poly[i].cast<double>(), poly[(i + 1) % poly.size()].cast<double>(), 0.02});
+        f.complement = ts::rig_complement(rig, pixels, f.points.size(), std::move(walls), f.foreign_boxes);
+    }
     return f;
 }
 
@@ -621,6 +636,23 @@ int main(int argc, char** argv)
         float max_cov = 0.0f;
         for (const auto& b : rows) max_cov = std::max(max_cov, b.cov.cwiseAbs().maxCoeff());
         CHECK(max_cov > 0.0f);
+        // the complement is not inert: the same closed loop without it publishes other beliefs (so the bit-identity above cannot
+        // hold with the term off on both sides)
+        g_complement = false;
+        std::map<RowKey, LiveRow> live_off;
+        int births_off = 0;
+        (void)live_run(dir / "persistent_nocomp", births_off, &live_off);
+        g_complement = true;
+        int differ = 0, common = 0;
+        for (const auto& [key, r] : live_p)
+            if (auto it = live_off.find(key); it != live_off.end())
+            {
+                ++common;
+                differ += std::memcmp(&r.cx, &it->second.cx, sizeof r.cx) != 0 or std::memcmp(&r.w, &it->second.w, sizeof r.w) != 0
+                          or std::memcmp(&r.h, &it->second.h, sizeof r.h) != 0 or std::memcmp(&r.d, &it->second.d, sizeof r.d) != 0;
+            }
+        std::printf("tracker_replay_test: persistent: the complement changed %d of %d common belief rows\n", differ, common);
+        CHECK(common > 0 and differ > 0);
         g_persistent = false;
     }
 

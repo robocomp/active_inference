@@ -30,6 +30,7 @@
 
 #include "countable_instance.h"      // rc::CountableInstance, CountableState, rc::FrontCue
 #include "countable_vertical_span.h" // the body's z-band
+#include "countable_image_projection.h"   // rc::image::project_room_to_frame (project_to_zed's arithmetic, shared with the replay)
 #include "../../common/mask_ingestor/mask_ingestor.h"
 
 namespace cv { class Mat; }             // forward-decl: OpenCV lives only in countable_projection.cpp
@@ -166,6 +167,9 @@ public:
                                                   int frame_cols, int frame_rows) const;
     // Mean focal length in DELIVERED pixels, 1/2 (fx*sx + fy*sy); 0 when unavailable.
     float focal_px(int frame_cols, int frame_rows) const;
+    // The bound camera's intrinsics as project_to_zed uses them (the replay dump records them with the mask complement, so the
+    // replay rebuilds the same projection: rc::image::pinhole_project). Default (model unknown) when there is no CameraAPI.
+    rc::image::CameraIntrinsics intrinsics() const;
 
     // Config knobs for detect_front: minimum projected face area (px²) to score, and the minimum door-ness
     // margin (confidence) below which the cue is suppressed (returned as nullopt). Set once from config.
