@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+from scipy.spatial import ConvexHull, QhullError
 
 
 @dataclass
@@ -24,6 +25,9 @@ class RoomFit:
     reason: str
     n_rejected: int = 0
     sigma_theta: float = math.nan
+    cx0: float = math.nan  # room-frame centroid of the fitted robot positions (the fit's rotation pivot)
+    cy0: float = math.nan
+    area_m2: float = math.nan  # convex-hull area of the fitted robot positions (score.py's phantom-density fallback)
 
     def to_world(self, x, y, yaw):
         c, s = math.cos(self.theta), math.sin(self.theta)
@@ -53,9 +57,13 @@ def _fit(room_id, P, n_rejected=0):
     spread = float((a ** 2).sum())
     rms = math.sqrt(float((r ** 2).mean()))
     sig = rms / math.sqrt(spread) if spread > 0 else math.inf
+    try:  # 2-D hull: .volume is the area; Qhull can still refuse a nearly collinear set that det > 0 let through
+        area = 0.0 if degenerate else float(ConvexHull(P[:, :2]).volume)
+    except QhullError:
+        area = math.nan
     return RoomFit(room_id, th, float(tx), float(ty), n, float(np.median(r)), float(np.percentile(r, 90)),
                    not degenerate, "degenerate: collinear points" if degenerate else "",
-                   n_rejected, sig)
+                   n_rejected, sig, float(e[0]), float(e[1]), area)
 
 
 def fit_rooms(track_rows: pd.DataFrame, gt_error_csv: str) -> dict:

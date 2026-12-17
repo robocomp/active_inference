@@ -107,3 +107,15 @@ def test_sigma_theta_thin_spread_larger(tmp_path):
         track = pd.DataFrame(dict(wall_ms=ts, room_id=1, robot_x=x, robot_y=y, robot_yaw=0 * x))
         out.append(room_fit.fit_rooms(track, gt)[1].sigma_theta)
     assert out[1] > 10 * out[0]
+
+
+def test_centroid_and_hull_area(tmp_path):
+    """cx0, cy0 = the room-frame centroid of the fitted robot positions; area_m2 = their convex hull's area."""
+    x = np.array([0, 4, 4, 0, 2, 1.0])
+    y = np.array([0, 0, 3, 3, 1, 2.0])
+    ts = np.arange(len(x)) * 100
+    gt = _write(tmp_path, "gt.csv", [(x + 1, y + 2, ts, 0 * x)])
+    track = pd.DataFrame(dict(wall_ms=ts, room_id=1, robot_x=x, robot_y=y, robot_yaw=0 * x))
+    f = room_fit.fit_rooms(track, gt)[1]
+    assert abs(f.cx0 - x.mean()) < 1e-12 and abs(f.cy0 - y.mean()) < 1e-12
+    assert abs(f.area_m2 - 12.0) < 1e-9
