@@ -14,6 +14,7 @@
 //    updated with no writer at all.
 // 6. The reader: a truncated last event and a bad version are reported, not read.
 // Run: ./replay_test [DUMP.bin]   (with a path, the sequence's dump is written there and kept, for ./replay DUMP.bin)
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -27,6 +28,7 @@
 #include "countable_replay.h"
 #include "test_scene.h"
 #include "beam_fixture.h"
+#include "complement_fixture.h"
 
 using namespace rc;
 namespace ts = rc::test;
@@ -70,6 +72,7 @@ struct Step
     float rho = 1.0f, fresh = 0.0f;
     Eigen::Vector2f chain_dr = Eigen::Vector2f::Zero();
     int grid = 12;   // camera points per face edge (the size check uses a bed-sized cloud)
+    bool complement = false;   // stage the camera mask complement (complement_fixture.h) on a camera frame
 };
 
 static CountableFrame make_frame(const Step& st, Lcg& rng)
@@ -109,6 +112,15 @@ static CountableFrame make_frame(const Step& st, Lcg& rng)
     f.foreign_boxes.push_back({Eigen::Vector2f(1.4f, -0.3f), 0.7f, 0.5f, 0.4f, 0.1f,
                                (Eigen::Matrix<float, 6, 1>() << 0.02f, 0.02f, 0.03f, 0.03f, 0.03f, 0.05f).finished(), 0.0f});
     f.mask_error_rate = 0.085;
+    if (st.camera and st.complement)
+    {   // the camera free-space term, as build_complement stages it: the ZED at the robot, the true box's mask, the wall, the neighbour
+        ts::ComplementRig rig;
+        rig.cam = Eigen::Vector3f(st.robot.x(), st.robot.y(), 1.2f);
+        const auto pixels = ts::rig_box_mask(rig, Eigen::Vector2f(tx, ty), tw, tw, tH);
+        f.complement = ts::rig_complement(rig, pixels, f.points.size(),
+                                          {{kWall.a.cast<double>(), kWall.b.cast<double>(), 0.02}}, f.foreign_boxes);
+        CHECK(f.complement.has_value());
+    }
     return f;
 }
 
@@ -132,7 +144,8 @@ static bool same_bits(const Snap& a, const Snap& b)
 }
 
 // The live run with the tap on, calling the writer exactly where the fitter does (countable_fitter.cpp run_inference).
-static std::vector<Snap> live_run(const std::string& path)
+// with_complement: the parked camera frames carry the camera mask complement (the replay must rebuild it from the dump).
+static std::vector<Snap> live_run(const std::string& path, bool with_complement = true)
 {
     std::vector<Snap> out;
     Lcg rng;
@@ -158,7 +171,7 @@ static std::vector<Snap> live_run(const std::string& path)
         out.push_back(snap(b, fe));
     };
     const Eigen::Vector2f park(tx, ty - 0.5f * tw - 1.5f);
-    for (int k = 0; k < 4; ++k) update(Step{park});
+    for (int k = 0; k < 4; ++k) { Step s{park}; s.complement = with_complement; update(s); }
     w->inflate(2.0f, 0.5f);
     b.inflate_for_age(2.0f, 0.5f);
     for (int k = 0; k < 2; ++k) { Step s{park}; s.lidar = false; update(s); }
@@ -199,6 +212,14 @@ template <class V> void fields(V& v, WallRefV0& x) { v("ok", x.ok); v("p", x.p);
 // a ForeignBox as recorded before NI1: no "solid"
 struct ForeignBoxV0 { Eigen::Vector2f c = Eigen::Vector2f(0.5f, 0.5f); float H = 0.7f, w = 0.5f, h = 0.4f, yaw = 0.1f; };
 template <class V> void fields(V& v, ForeignBoxV0& x) { v("c", x.c); v("H", x.H); v("w", x.w); v("h", x.h); v("yaw", x.yaw); }
+// a MaskComplement as recorded before Task 1b: the scalars only
+struct MaskComplementV0 { Eigen::Vector3f origin = Eigen::Vector3f(0.1f, -2.0f, 1.2f); float f_px = 400.0f, stride_px = 2.0f;
+                          float sigma_range_m = 0.03f, sigma_chain_m = 0.01f, mot_pos_var_m2 = 0.0f; double eps = 0.085, px_per_point = 3.5; };
+template <class V> void fields(V& v, MaskComplementV0& x)
+{
+    v("origin", x.origin); v("f_px", x.f_px); v("stride_px", x.stride_px); v("sigma_range_m", x.sigma_range_m);
+    v("sigma_chain_m", x.sigma_chain_m); v("mot_pos_var_m2", x.mot_pos_var_m2); v("eps", x.eps); v("px_per_point", x.px_per_point);
+}
 }
 
 int main(int argc, char** argv)
@@ -221,6 +242,17 @@ int main(int argc, char** argv)
     CHECK(replay::field_count<rc::ai::view::Viewpoint>()  == int(boost::pfr::tuple_size_v<rc::ai::view::Viewpoint>));
     CHECK(replay::field_count<rc::ai::view::ViewAnchor>() == int(boost::pfr::tuple_size_v<rc::ai::view::ViewAnchor>));
     CHECK(replay::field_count<rc::ai::view::ViewState>()  == int(boost::pfr::tuple_size_v<rc::ai::view::ViewState>));
+    CHECK(replay::field_count<rc::complement::MaskComplement>() == int(boost::pfr::tuple_size_v<rc::complement::MaskComplement>));
+    CHECK(replay::field_count<rc::manifest::SizeComponent>() == int(boost::pfr::tuple_size_v<rc::manifest::SizeComponent>));
+    CHECK(replay::field_count<rc::ai::beam::RoomSurfaces>() == int(boost::pfr::tuple_size_v<rc::ai::beam::RoomSurfaces>));
+    CHECK(replay::field_count<rc::ai::beam::RoomWall>() == int(boost::pfr::tuple_size_v<rc::ai::beam::RoomWall>));
+    CHECK(replay::field_count<rc::image::CameraIntrinsics>() == int(boost::pfr::tuple_size_v<rc::image::CameraIntrinsics>));
+    CHECK(replay::field_count<rc::complement::ComplementSource>() == int(boost::pfr::tuple_size_v<rc::complement::ComplementSource>));
+    std::printf("replay_test: PFR members: MaskComplement %d, SizeComponent %d, RoomSurfaces %d, RoomWall %d, CameraIntrinsics %d, "
+                "ComplementSource %d\n", int(boost::pfr::tuple_size_v<rc::complement::MaskComplement>),
+                int(boost::pfr::tuple_size_v<rc::manifest::SizeComponent>), int(boost::pfr::tuple_size_v<rc::ai::beam::RoomSurfaces>),
+                int(boost::pfr::tuple_size_v<rc::ai::beam::RoomWall>), int(boost::pfr::tuple_size_v<rc::image::CameraIntrinsics>),
+                int(boost::pfr::tuple_size_v<rc::complement::ComplementSource>));
 
     // 1. bit-identity
     const bool keep = argc > 1;
@@ -259,6 +291,18 @@ int main(int argc, char** argv)
                 "%d/%d live results matched\n", live.size(), measured, same, live.size(), long(live.front().P.rows()),
                 long(live.front().P.cols()), results_same, results);
     if (not keep) std::filesystem::remove(path);
+    {   // 1b. the complement is not inert: without it the same sequence ends elsewhere (so 1 cannot pass with the term off on both sides)
+        const std::string p2 = (std::filesystem::temp_directory_path() / "countable_replay_test_nocomp.bin").string();
+        const std::vector<Snap> off = live_run(p2, false);
+        std::filesystem::remove(p2);
+        CHECK(off.size() == live.size());
+        CHECK(not off.empty() and not same_bits(off.front(), live.front()));
+        CHECK(not off.empty() and not same_bits(off.back(), live.back()));
+        std::printf("replay_test: the complement moved the first update by d(cx, cy, H, w, h) = (%.3g, %.3g, %.3g, %.3g, %.3g)\n",
+                    double(live.front().theta.cx - off.front().theta.cx), double(live.front().theta.cy - off.front().theta.cy),
+                    double(live.front().theta.H - off.front().theta.H), double(live.front().theta.w - off.front().theta.w),
+                    double(live.front().theta.h - off.front().theta.h));
+    }
 
     // 3. by name
     {
@@ -290,6 +334,83 @@ int main(int argc, char** argv)
         CHECK(replay::decode(replay::encode(src), back, d2));
         CHECK(back.solid.known and back.solid.parts.size() == 1 and back.solid.parts[0].z0_f == 0.4f and back.solid.panel_h_m == 1.0f);
         CHECK(d2.missing.empty() and d2.bad.empty());
+    }
+
+    // 3c. Task 1b: a complement recorded before its inputs were (scalars only) reads, reports the inputs missing (so the replay tool
+    //     fails without --allow-defaults), and is not rebuilt: the term stays off on that replay, as it did before
+    {
+        const std::string bytes = replay::encode(replay::testing::MaskComplementV0{});
+        CountableFrame f;
+        f.complement.emplace();
+        replay::Diag d;
+        CHECK(replay::decode(bytes, *f.complement, d));
+        CHECK(f.complement->f_px == 400.0f and f.complement->px_per_point == 3.5);
+        CHECK(d.missing == (std::set<std::string>{"occluders", "source"}) and d.unknown.empty() and d.bad.empty());
+        CHECK(not replay::rebuild_complement(f) and not f.complement->ok());
+        // and the current record round-trips the inputs, the neighbours excepted (rebuilt from the frame's foreign boxes)
+        ts::ComplementRig rig;
+        rig.cam = Eigen::Vector3f(tx, ty - 2.0f, 1.2f);
+        CountableFrame g;
+        g.foreign_boxes.push_back({Eigen::Vector2f(1.4f, -0.3f), 0.7f, 0.5f, 0.4f, 0.1f, Eigen::Matrix<float, 6, 1>::Constant(0.02f), 0.0f});
+        g.complement = ts::rig_complement(rig, ts::rig_box_mask(rig, Eigen::Vector2f(tx, ty), tw, tw, tH), 100,
+                                          {{kWall.a.cast<double>(), kWall.b.cast<double>(), 0.02}}, g.foreign_boxes);
+        CHECK(g.complement.has_value());
+        CountableFrame back;
+        replay::Diag d2;
+        CHECK(replay::decode(replay::encode(g), back, d2));
+        CHECK(d2.missing.empty() and d2.unknown.empty() and d2.bad.empty());
+        CHECK(back.complement and not back.complement->ok() and back.complement->occluders.neighbours.empty());
+        CHECK(replay::rebuild_complement(back) and back.complement->ok() and back.complement->occluders.neighbours.size() == 1);
+        CHECK(back.complement->source.mask_pixels == g.complement->source.mask_pixels and not back.complement->occluders.floor
+              and back.complement->occluders.walls.size() == 1);
+        // the rebuilt functions agree with the staged ones bit for bit on a grid over (and beyond) the image
+        int probes = 0, agree = 0;
+        for (float x = -1.0f; x <= 1.6f; x += 0.1f)
+            for (float z = -0.2f; z <= 1.4f; z += 0.1f)
+            {
+                const Eigen::Vector3f p(x, ty - 0.2f, z);
+                const auto a = g.complement->project(p), b = back.complement->project(p);
+                ++probes;
+                agree += a.has_value() == b.has_value()
+                         and (not a or (std::memcmp(a->data(), b->data(), 3 * sizeof(float)) == 0
+                                        and g.complement->signed_px((*a)(0), (*a)(1)) == back.complement->signed_px((*b)(0), (*b)(1))));
+            }
+        CHECK(agree == probes);
+        const auto edge = back.complement->project(Eigen::Vector3f(5.0f, ty - 0.2f, 0.6f));
+        CHECK(not edge.has_value());   // the bounds check is in the rebuilt projection (off the image ⇒ nullopt)
+        // the probe guard (fix round 1): the recorded CameraAPI samples are reproduced; one bit off in one sample is caught,
+        // and the Stepper counts the frame
+        CHECK(back.complement->source.probe_cam.size() == rc::image::kProbePoints.size());
+        CHECK(replay::complement_probe_mismatches(back) == 0);
+        CountableFrame drift = back;
+        drift.complement->source.probe_uv[1].x() = std::nextafter(drift.complement->source.probe_uv[1].x(), 1e9);
+        CHECK(replay::complement_probe_mismatches(drift) == 1);
+        CHECK(replay::complement_probe_mismatches(f) == 0);   // an older record carries no probes: nothing to check
+        {
+            const std::string pp = (std::filesystem::temp_directory_path() / "countable_replay_probe.bin").string();
+            const CountableBeliefState s0{tx + 0.05f, ty - 0.04f, tH + 0.03f, tw + 0.02f, tw - 0.01f, 0.03f};
+            auto w = replay::Writer::open(pp);
+            w->seed("probe", s0, params());
+            Lcg rng;
+            Step st{Eigen::Vector2f(tx, ty - 0.5f * tw - 1.5f)};
+            st.complement = true;
+            CountableFrame good = make_frame(st, rng), bad = good, old = good;
+            bad.complement->source.probe_uv[0].y() += 0.5;
+            // (final fix I3) a pre-1b record: the inputs absent, so the camera model stays unknown -- counted as UNRECORDED
+            old.complement->source = {};
+            w->update(1, false, good);
+            w->update(2, false, bad);
+            w->update(3, false, old);
+            w.reset();
+            replay::Stepper sp;
+            CHECK(sp.open(pp));
+            sp.advance_to(4);
+            std::printf("replay_test: Stepper complements %d rebuilt %d probe-failed %d unrecorded %d\n", sp.complements(),
+                        sp.complements_rebuilt(), sp.complement_probe_frames(), sp.complements_unrecorded());
+            CHECK(sp.updates() == 3 and sp.complements() == 3 and sp.complements_rebuilt() == 2 and sp.complement_probe_frames() == 1);
+            CHECK(sp.complements_unrecorded() == 1);
+            std::filesystem::remove(pp);
+        }
     }
 
     // 4. size of one bed update (35k camera points, a staged Helios sweep)

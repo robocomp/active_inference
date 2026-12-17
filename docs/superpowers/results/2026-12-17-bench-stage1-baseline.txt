@@ -1,0 +1,376 @@
+OBJECT REPLAY BENCH, stage 1
+tape set: tools/bench/tapesets/stage1.tsv (6 passes)
+
+UNTRUSTED: 4 OF 6 PASSES FAILED THE SELF-CHECK; THEIR SCORES ARE UNTRUSTED: TOURED_P1, TOUREDW_P2, TOUREE_P1, TOUREEW_P2
+SELF-CHECK FAILED: TOURED_P1: NO TRACKLOGS/ DIRECTORY: NO LIVE LOG, SO NO SELF-CHECK AND NO ROOM_ID (EVERY NODE UNGRADABLE)
+SELF-CHECK FAILED: TOURED_P1: BED_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOURED_P1: CHAIR_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOURED_P1: HOOD_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOURED_P1: NIGHTSTAND_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOURED_P1: REFRIGERATOR_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOURED_P1: TABLE_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOURED_P1: TOILET_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREDW_P2: BED_CONCEPT: TRACK-LOG FILES EXIST BUT NONE BELONGS TO THIS PASS
+SELF-CHECK FAILED: TOUREDW_P2: NIGHTSTAND_CONCEPT: TRACK-LOG FILES EXIST BUT NONE BELONGS TO THIS PASS
+SELF-CHECK FAILED: TOUREDW_P2: TOILET_CONCEPT: TRACK-LOG FILES EXIST BUT NONE BELONGS TO THIS PASS
+SELF-CHECK FAILED: TOUREDW_P2: BED_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREDW_P2: CHAIR_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREDW_P2: HOOD_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREDW_P2: NIGHTSTAND_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREDW_P2: REFRIGERATOR_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREDW_P2: TABLE_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREDW_P2: TOILET_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREE_P1: BED_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREE_P1: CHAIR_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREE_P1: HOOD_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREE_P1: NIGHTSTAND_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREE_P1: REFRIGERATOR_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREE_P1: TABLE_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREE_P1: TOILET_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREEW_P2: BED_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREEW_P2: CHAIR_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREEW_P2: HOOD_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREEW_P2: NIGHTSTAND_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREEW_P2: REFRIGERATOR_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREEW_P2: TABLE_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+SELF-CHECK FAILED: TOUREEW_P2: TOILET_CONCEPT: NO RECORDING BUILD GIVEN (TAPE RECORDED BY 426FB3267E77; BUILDS: A=4A416F5FE34B; NO REFERENCE_REPLAYER)
+
+== 1. Builds
+  A  build 4a416f5fe34b  /home/pbustos/robocomp/components/active_inference.worktrees/live-bins/rb1b-ref/tracker_replay
+
+== 2. Self-check per pass and agent (the recording-equivalent replay vs the live track log), replay inputs, complement, room fits
+pass tourED_p1  UNTRUSTED  (manifest recorded_build 426fb3267e77)
+  note: replay inputs (build A): missing dumps 0, truncated dumps 0, instances with no dump 0, centre-only under the shape gate (no dump) 0
+  complement (build A): not recorded (pre-1b tape)  PROBLEM
+  note: build A ran with complement OFF on 483 frames
+  bed_concept            A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check no live log
+      tracks 1: decisions REPRODUCED 0 DIFFERS 1; values REPRODUCED 0 DIFFERS 1; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 63 candidates 10 track order 0 hold 0
+  chair_concept          A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check no live log
+      tracks 8: decisions REPRODUCED 2 DIFFERS 6; values REPRODUCED 0 DIFFERS 8; not replayed (no dump) 0;  mismatching cycles: births 0 merges 233 assignment 17 candidates 1 track order 233 hold 0
+  hood_concept           A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check no live log
+      tracks 1: decisions REPRODUCED 1 DIFFERS 0; values REPRODUCED 0 DIFFERS 1; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 8 candidates 0 track order 0 hold 0
+  nightstand_concept     A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check no live log
+      tracks 2: decisions REPRODUCED 1 DIFFERS 1; values REPRODUCED 0 DIFFERS 2; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 7 candidates 24 track order 0 hold 0
+  refrigerator_concept   A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check no live log
+      tracks 1: decisions REPRODUCED 0 DIFFERS 1; values REPRODUCED 0 DIFFERS 1; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 150 candidates 8 track order 0 hold 0
+  table_concept          A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check no live log
+      tracks 4: decisions REPRODUCED 1 DIFFERS 3; values REPRODUCED 0 DIFFERS 4; not replayed (no dump) 0;  mismatching cycles: births 3 merges 0 assignment 7 candidates 761 track order 0 hold 0
+  toilet_concept         A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check no live log
+      tracks 1: decisions REPRODUCED 1 DIFFERS 0; values REPRODUCED 0 DIFFERS 1; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+pass tourEDw_p2  UNTRUSTED  (manifest recorded_build 426fb3267e77)
+  note: replay inputs (build A): missing dumps 0, truncated dumps 0, instances with no dump 0, centre-only under the shape gate (no dump) 0
+  complement (build A): not recorded (pre-1b tape)  PROBLEM
+  note: build A ran with complement OFF on 200 frames
+  bed_concept            A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by 426fb3267e77; self-check no live log
+      tracks 0: decisions REPRODUCED 0 DIFFERS 0; values REPRODUCED 0 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  chair_concept          A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 7, live 7, matched 7, fallback 0, dup keys 0, max|diff| cx=0.239 cy=0.0695 d=0.223 h=0.0402 sd_d=0.185 sd_h=0.0936 sd_w=0.0684 sd_x=0.272 sd_y=0.264 sd_yaw=0.498 w=0.169 yaw=0.123)
+      tracks 4: decisions REPRODUCED 0 DIFFERS 4; values REPRODUCED 0 DIFFERS 4; not replayed (no dump) 0;  mismatching cycles: births 2 merges 1842 assignment 15 candidates 60 track order 1842 hold 0
+  hood_concept           A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 1, live 1, matched 1, fallback 0, dup keys 0, max|diff| cx=0.0581 cy=0.0227 d=0.103 sd_d=0.119 sd_h=0.394 sd_w=0.227 sd_x=0.2 sd_y=0.285 sd_yaw=0.568 w=0.0456 yaw=0.0536)
+      tracks 1: decisions REPRODUCED 0 DIFFERS 1; values REPRODUCED 0 DIFFERS 1; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 123 candidates 1 track order 0 hold 0
+  nightstand_concept     A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by 426fb3267e77; self-check no live log
+      tracks 0: decisions REPRODUCED 0 DIFFERS 0; values REPRODUCED 0 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  refrigerator_concept   A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 147, live 147, matched 147, fallback 0, dup keys 0, max|diff| cx=0.00963 cy=0.0251 d=0.0472 h=0.442 sd_d=0.0129 sd_h=0.269 sd_w=0.294 sd_x=0.00738 sd_y=0.0232 sd_yaw=0.0238 w=0.592 yaw=0.191)
+      tracks 1: decisions REPRODUCED 0 DIFFERS 1; values REPRODUCED 0 DIFFERS 1; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 10 candidates 0 track order 0 hold 0
+  table_concept          A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 39, live 39, matched 39, fallback 0, dup keys 0, max|diff| cx=0.439 cy=0.563 d=0.276 h=0.0216 sd_d=0.419 sd_h=0.237 sd_w=0.559 sd_x=0.494 sd_y=0.278 sd_yaw=0.802 w=1.33 yaw=0.251)
+      tracks 4: decisions REPRODUCED 1 DIFFERS 3; values REPRODUCED 0 DIFFERS 4; not replayed (no dump) 0;  mismatching cycles: births 1 merges 0 assignment 68 candidates 135 track order 0 hold 0
+  toilet_concept         A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by 426fb3267e77; self-check no live log
+      tracks 0: decisions REPRODUCED 0 DIFFERS 0; values REPRODUCED 0 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  room 34419880291729413: n=3881 rejected=22 theta=+0.0008 sigma_theta=0.00022 resid median=0.012 m p90=0.042 m gradable
+      area: world room_1 60.88 m2 (fit centroid at world (-6.39, 4.93))
+      cross-check vs gt_error room_1 (100% of this room's rows): room_est fit n=4269 theta=+0.0002 resid median=0.008 m p90=0.039 m; theta(track log) - theta(room_est) = +0.0006
+pass tourEE_p1  UNTRUSTED  (manifest recorded_build 426fb3267e77)
+  note: replay inputs (build A): missing dumps 0, truncated dumps 0, instances with no dump 0, centre-only under the shape gate (no dump) 0
+  complement (build A): not recorded (pre-1b tape)  PROBLEM
+  note: build A ran with complement OFF on 714 frames
+  bed_concept            A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 76, live 76, matched 76, fallback 0, dup keys 0, max|diff| cx=0.653 cy=0.4 d=1.05 h=0.0656 sd_d=0.748 sd_h=0.0439 sd_w=0.244 sd_x=0.767 sd_y=0.207 sd_yaw=1.06 w=0.466 yaw=0.613)
+      tracks 1: decisions REPRODUCED 0 DIFFERS 1; values REPRODUCED 0 DIFFERS 1; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 78 candidates 10 track order 0 hold 0
+  chair_concept          A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 11, live 11, matched 11, fallback 0, dup keys 0, max|diff| cx=0.175 cy=0.848 d=0.242 h=0.109 sd_d=0.156 sd_h=0.081 sd_w=0.0137 sd_x=0.288 sd_y=0.703 sd_yaw=0.455 w=0.048 yaw=3.54)
+      tracks 7: decisions REPRODUCED 0 DIFFERS 7; values REPRODUCED 0 DIFFERS 7; not replayed (no dump) 0;  mismatching cycles: births 7 merges 0 assignment 3 candidates 266 track order 0 hold 0
+  hood_concept           A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 54, live 54, matched 54, fallback 0, dup keys 0, max|diff| cx=0.161 cy=0.262 d=0.278 sd_d=0.387 sd_h=0.303 sd_w=0.607 sd_x=0.54 sd_y=0.264 sd_yaw=0.645 w=0.67 yaw=0.426)
+      tracks 1: decisions REPRODUCED 0 DIFFERS 1; values REPRODUCED 0 DIFFERS 1; not replayed (no dump) 0;  mismatching cycles: births 1 merges 0 assignment 43 candidates 64 track order 0 hold 0
+  nightstand_concept     A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 207, live 207, matched 207, fallback 0, dup keys 0, max|diff| cx=0.152 cy=0.0285 d=0.0538 h=0.0247 sd_d=0.0265 sd_h=0.046 sd_w=0.0597 sd_x=0.231 sd_y=0.251 sd_yaw=0.552 w=0.204 yaw=0.113)
+      tracks 2: decisions REPRODUCED 1 DIFFERS 1; values REPRODUCED 0 DIFFERS 2; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 20 candidates 0 track order 0 hold 0
+  refrigerator_concept   A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 327, live 327, matched 327, fallback 0, dup keys 0, max|diff| cx=0.1 cy=0.0292 d=0.261 h=0.0388 sd_d=0.208 sd_h=0.0463 sd_w=0.0169 sd_x=0.14 sd_y=0.133 sd_yaw=0.0995 w=0.0508 yaw=6.28)
+      tracks 2: decisions REPRODUCED 2 DIFFERS 0; values REPRODUCED 0 DIFFERS 2; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 2 candidates 0 track order 0 hold 0
+  table_concept          A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 35, live 35, matched 35, fallback 0, dup keys 0, max|diff| cx=0.401 cy=0.218 d=0.795 h=0.0229 sd_d=0.418 sd_h=0.234 sd_w=0.381 sd_x=0.287 sd_y=0.272 sd_yaw=0.743 w=0.47 yaw=0.22)
+      tracks 5: decisions REPRODUCED 5 DIFFERS 0; values REPRODUCED 0 DIFFERS 5; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  toilet_concept         A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 1, live 1, matched 1, fallback 0, dup keys 0, max|diff| cx=0.00025 cy=0.0402 d=0.000687 h=0.00465 sd_d=9.91e-05 sd_h=2.5e-06 sd_w=2.2e-06 sd_x=0.0025 sd_y=0.000368 sd_yaw=0.000187 w=0.00664 yaw=0.0293)
+      tracks 1: decisions REPRODUCED 0 DIFFERS 1; values REPRODUCED 0 DIFFERS 1; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 1 candidates 0 track order 0 hold 0
+  room 34548157878632453: n=2906 rejected=0 theta=-0.0080 sigma_theta=0.0007 resid median=0.031 m p90=0.119 m gradable
+      area: world room_1 60.88 m2 (fit centroid at world (-3.32, 4.40))
+      cross-check vs gt_error room_1 (99% of this room's rows): room_est fit n=3940 theta=-0.0030 resid median=0.019 m p90=0.059 m; theta(track log) - theta(room_est) = -0.0050
+  room 34548407573938181: n=2425 rejected=0 theta=+0.0068 sigma_theta=0.00042 resid median=0.015 m p90=0.030 m gradable
+      area: world room_3 31.77 m2 (fit centroid at world (-5.42, 11.25))
+      cross-check vs gt_error room_2 (99% of this room's rows): room_est fit n=2010 theta=+0.0088 resid median=0.011 m p90=0.020 m; theta(track log) - theta(room_est) = -0.0019
+  room 34548585680863237: n=3 rejected=0 theta=-1.5777 sigma_theta=0.043 resid median=0.071 m p90=0.077 m gradable
+      area: world room_2 25.10 m2 (fit centroid at world (-0.29, 9.85))
+      cross-check vs gt_error room_3 (100% of this room's rows): room_est fit n=2065 theta=-1.5621 resid median=0.022 m p90=0.067 m; theta(track log) - theta(room_est) = -0.0156
+  room 34548764039446533: n=519 rejected=13 theta=-0.0076 sigma_theta=0.0012 resid median=0.013 m p90=0.031 m gradable
+      area: world room_1 60.88 m2 (fit centroid at world (-5.10, 5.73))
+      cross-check vs gt_error room_1 (100% of this room's rows): room_est fit n=3940 theta=-0.0030 resid median=0.019 m p90=0.059 m; theta(track log) - theta(room_est) = -0.0046
+pass tourEEw_p2  UNTRUSTED  (manifest recorded_build 426fb3267e77)
+  note: replay inputs (build A): missing dumps 0, truncated dumps 0, instances with no dump 0, centre-only under the shape gate (no dump) 0
+  complement (build A): not recorded (pre-1b tape)  PROBLEM
+  note: build A ran with complement OFF on 572 frames
+  bed_concept            A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 104, live 104, matched 104, fallback 0, dup keys 0, max|diff| cx=1.24 cy=0.754 d=1.77 h=0.0393 sd_d=1.67 sd_h=0.0725 sd_w=1.56 sd_x=0.558 sd_y=0.511 sd_yaw=0.259 w=1.58 yaw=2.79)
+      tracks 2: decisions REPRODUCED 0 DIFFERS 2; values REPRODUCED 0 DIFFERS 2; not replayed (no dump) 0;  mismatching cycles: births 1 merges 0 assignment 68 candidates 144 track order 0 hold 0
+  chair_concept          A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 17, live 17, matched 17, fallback 0, dup keys 0, max|diff| cx=0.154 cy=0.0446 d=0.192 h=0.135 sd_d=0.201 sd_h=0.143 sd_w=0.0786 sd_x=0.271 sd_y=0.283 sd_yaw=0.259 w=0.0624 yaw=0.271)
+      tracks 7: decisions REPRODUCED 6 DIFFERS 1; values REPRODUCED 0 DIFFERS 7; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 3 candidates 0 track order 0 hold 0
+  hood_concept           A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 46, live 46, matched 46, fallback 0, dup keys 0, max|diff| cx=0.0826 cy=0.256 d=0.165 sd_d=0.107 sd_h=0.358 sd_w=0.213 sd_x=0.178 sd_y=0.27 sd_yaw=0.553 w=0.294 yaw=0.356)
+      tracks 1: decisions REPRODUCED 0 DIFFERS 1; values REPRODUCED 0 DIFFERS 1; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 26 candidates 0 track order 0 hold 0
+  nightstand_concept     A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 129, live 129, matched 129, fallback 0, dup keys 0, max|diff| cx=0.0835 cy=0.0472 d=0.0272 h=0.121 sd_d=0.0422 sd_h=0.0735 sd_w=0.237 sd_x=0.271 sd_y=0.569 sd_yaw=0.757 w=0.291 yaw=0.502)
+      tracks 2: decisions REPRODUCED 0 DIFFERS 2; values REPRODUCED 0 DIFFERS 2; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 35 candidates 0 track order 0 hold 0
+  refrigerator_concept   A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 241, live 241, matched 241, fallback 0, dup keys 0, max|diff| cx=0.116 cy=0.0416 d=0.157 h=0.0227 sd_d=0.115 sd_h=0.0749 sd_w=0.00942 sd_x=0.177 sd_y=0.159 sd_yaw=0.101 w=0.0454 yaw=0.0708)
+      tracks 1: decisions REPRODUCED 1 DIFFERS 0; values REPRODUCED 0 DIFFERS 1; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 9 candidates 0 track order 0 hold 0
+  table_concept          A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 29, live 29, matched 29, fallback 0, dup keys 0, max|diff| cx=0.375 cy=0.367 d=0.655 h=0.0175 sd_d=0.461 sd_h=0.236 sd_w=1.41 sd_x=0.322 sd_y=0.318 sd_yaw=0.812 w=0.818 yaw=0.7)
+      tracks 4: decisions REPRODUCED 1 DIFFERS 3; values REPRODUCED 0 DIFFERS 4; not replayed (no dump) 0;  mismatching cycles: births 3 merges 0 assignment 0 candidates 415 track order 0 hold 0
+  toilet_concept         A: COUNTERFACTUAL, DIFFERS (not the recording build: diagnostic only); tape by 426fb3267e77; self-check NOT OK (rows 5, live 5, matched 5, fallback 0, dup keys 0, max|diff| cx=0.236 cy=0.0665 d=0.214 h=0.0163 sd_d=0.101 sd_h=0.0133 sd_w=0.0432 sd_x=0.194 sd_y=0.105 sd_yaw=0.362 w=0.106 yaw=0.531)
+      tracks 1: decisions REPRODUCED 1 DIFFERS 0; values REPRODUCED 0 DIFFERS 1; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  room 34548948874035205: n=2690 rejected=0 theta=-0.0127 sigma_theta=0.00043 resid median=0.026 m p90=0.073 m gradable
+      area: world room_1 60.88 m2 (fit centroid at world (-3.37, 4.67))
+      cross-check vs gt_error room_1 (100% of this room's rows): room_est fit n=3559 theta=-0.0058 resid median=0.023 m p90=0.064 m; theta(track log) - theta(room_est) = -0.0068
+  room 34549169511202821: n=2468 rejected=0 theta=+0.0080 sigma_theta=0.00025 resid median=0.013 m p90=0.036 m gradable
+      area: world room_3 31.77 m2 (fit centroid at world (-4.86, 10.08))
+      cross-check vs gt_error room_2 (99% of this room's rows): room_est fit n=1723 theta=+0.0086 resid median=0.011 m p90=0.030 m; theta(track log) - theta(room_est) = -0.0005
+  room 34549323811258373: n=6 rejected=0 theta=-1.5528 sigma_theta=0.01 resid median=0.013 m p90=0.016 m gradable
+      area: world room_2 25.10 m2 (fit centroid at world (0.73, 10.73))
+      cross-check vs gt_error room_3 (100% of this room's rows): room_est fit n=1475 theta=-1.5464 resid median=0.018 m p90=0.064 m; theta(track log) - theta(room_est) = -0.0064
+  room 34549452207292421: n=401 rejected=19 theta=-0.0076 sigma_theta=0.0014 resid median=0.015 m p90=0.042 m gradable
+      area: world room_1 60.88 m2 (fit centroid at world (-4.69, 5.40))
+      cross-check vs gt_error room_1 (100% of this room's rows): room_est fit n=3559 theta=-0.0058 resid median=0.023 m p90=0.064 m; theta(track log) - theta(room_est) = -0.0018
+pass tourEF_p1  trusted  (manifest recorded_build dbc665ab39d2)
+  reference replayer: /home/pbustos/robocomp/components/active_inference.worktrees/live-bins/rb1b-ref/tracker_replay (build 4a416f5fe34b; recording-equivalent, whatever its id)
+  note: replay inputs (build A): missing dumps 0, truncated dumps 0, instances with no dump 0, centre-only under the shape gate (no dump) 0
+  complement (build A): 476 carry, 476 rebuilt, 0 failed the probe guard
+  note: replay inputs (build ref): missing dumps 0, truncated dumps 0, instances with no dump 0, centre-only under the shape gate (no dump) 0
+  complement (build ref): 476 carry, 476 rebuilt, 0 failed the probe guard
+  bed_concept            A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by dbc665ab39d2; self-check ok (rows 50, live 50, matched 50, fallback 0, dup keys 0)
+      tracks 2: decisions REPRODUCED 2 DIFFERS 0; values REPRODUCED 2 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  bed_concept            ref: COUNTERFACTUAL, AGREES (reference replayer (recording-equivalent)); tape by dbc665ab39d2; self-check ok (rows 50, live 50, matched 50, fallback 0, dup keys 0)
+  chair_concept          A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by dbc665ab39d2; self-check ok (rows 12, live 12, matched 12, fallback 0, dup keys 0)
+      tracks 8: decisions REPRODUCED 8 DIFFERS 0; values REPRODUCED 8 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  chair_concept          ref: COUNTERFACTUAL, AGREES (reference replayer (recording-equivalent)); tape by dbc665ab39d2; self-check ok (rows 12, live 12, matched 12, fallback 0, dup keys 0)
+  hood_concept           A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by dbc665ab39d2; self-check ok (rows 33, live 33, matched 33, fallback 0, dup keys 0)
+      tracks 1: decisions REPRODUCED 1 DIFFERS 0; values REPRODUCED 1 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  hood_concept           ref: COUNTERFACTUAL, AGREES (reference replayer (recording-equivalent)); tape by dbc665ab39d2; self-check ok (rows 33, live 33, matched 33, fallback 0, dup keys 0)
+  nightstand_concept     A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by dbc665ab39d2; self-check ok (rows 212, live 212, matched 212, fallback 0, dup keys 0)
+      tracks 2: decisions REPRODUCED 2 DIFFERS 0; values REPRODUCED 2 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  nightstand_concept     ref: COUNTERFACTUAL, AGREES (reference replayer (recording-equivalent)); tape by dbc665ab39d2; self-check ok (rows 212, live 212, matched 212, fallback 0, dup keys 0)
+  refrigerator_concept   A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by dbc665ab39d2; self-check ok (rows 128, live 128, matched 128, fallback 0, dup keys 0)
+      tracks 1: decisions REPRODUCED 1 DIFFERS 0; values REPRODUCED 1 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  refrigerator_concept   ref: COUNTERFACTUAL, AGREES (reference replayer (recording-equivalent)); tape by dbc665ab39d2; self-check ok (rows 128, live 128, matched 128, fallback 0, dup keys 0)
+  table_concept          A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by dbc665ab39d2; self-check ok (rows 31, live 31, matched 31, fallback 0, dup keys 0)
+      tracks 4: decisions REPRODUCED 4 DIFFERS 0; values REPRODUCED 4 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  table_concept          ref: COUNTERFACTUAL, AGREES (reference replayer (recording-equivalent)); tape by dbc665ab39d2; self-check ok (rows 31, live 31, matched 31, fallback 0, dup keys 0)
+  toilet_concept         A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by dbc665ab39d2; self-check ok (rows 2, live 2, matched 2, fallback 0, dup keys 0)
+      tracks 1: decisions REPRODUCED 1 DIFFERS 0; values REPRODUCED 1 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  toilet_concept         ref: COUNTERFACTUAL, AGREES (reference replayer (recording-equivalent)); tape by dbc665ab39d2; self-check ok (rows 2, live 2, matched 2, fallback 0, dup keys 0)
+  room 34574277336367109: n=1773 rejected=0 theta=-0.0011 sigma_theta=0.00055 resid median=0.035 m p90=0.057 m gradable
+      area: world room_1 60.88 m2 (fit centroid at world (-4.58, 5.46))
+      cross-check vs gt_error room_1 (99% of this room's rows): room_est fit n=3157 theta=-0.0003 resid median=0.015 m p90=0.045 m; theta(track log) - theta(room_est) = -0.0008
+  room 34574452406616069: n=1924 rejected=0 theta=+0.0140 sigma_theta=0.00061 resid median=0.011 m p90=0.035 m gradable
+      area: world room_3 31.77 m2 (fit centroid at world (-5.86, 11.42))
+      cross-check vs gt_error room_2 (99% of this room's rows): room_est fit n=1700 theta=+0.0127 resid median=0.007 m p90=0.018 m; theta(track log) - theta(room_est) = +0.0013
+  room 34574601186967557: n=4 rejected=0 theta=-1.5595 sigma_theta=0.0041 resid median=0.010 m p90=0.011 m gradable
+      area: world room_2 25.10 m2 (fit centroid at world (-0.13, 9.70))
+      cross-check vs gt_error room_3 (100% of this room's rows): room_est fit n=2192 theta=-1.5596 resid median=0.015 m p90=0.031 m; theta(track log) - theta(room_est) = +0.0001
+  room 34574794225614853: n=281 rejected=15 theta=-0.0132 sigma_theta=0.0013 resid median=0.010 m p90=0.023 m gradable
+      area: world room_1 60.88 m2 (fit centroid at world (-4.82, 5.99))
+      cross-check vs gt_error room_1 (100% of this room's rows): room_est fit n=3157 theta=-0.0003 resid median=0.015 m p90=0.045 m; theta(track log) - theta(room_est) = -0.0128
+pass tourEFw_p2  trusted  (manifest recorded_build dbc665ab39d2)
+  reference replayer: /home/pbustos/robocomp/components/active_inference.worktrees/live-bins/rb1b-ref/tracker_replay (build 4a416f5fe34b; recording-equivalent, whatever its id)
+  note: replay inputs (build A): missing dumps 0, truncated dumps 0, instances with no dump 0, centre-only under the shape gate (no dump) 0
+  complement (build A): 650 carry, 650 rebuilt, 0 failed the probe guard
+  note: replay inputs (build ref): missing dumps 0, truncated dumps 0, instances with no dump 0, centre-only under the shape gate (no dump) 0
+  complement (build ref): 650 carry, 650 rebuilt, 0 failed the probe guard
+  bed_concept            A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by dbc665ab39d2; self-check ok (rows 132, live 132, matched 132, fallback 0, dup keys 0)
+      tracks 1: decisions REPRODUCED 1 DIFFERS 0; values REPRODUCED 1 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  bed_concept            ref: COUNTERFACTUAL, AGREES (reference replayer (recording-equivalent)); tape by dbc665ab39d2; self-check ok (rows 132, live 132, matched 132, fallback 0, dup keys 0)
+  chair_concept          A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by dbc665ab39d2; self-check ok (rows 18, live 18, matched 18, fallback 0, dup keys 0)
+      tracks 7: decisions REPRODUCED 7 DIFFERS 0; values REPRODUCED 7 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  chair_concept          ref: COUNTERFACTUAL, AGREES (reference replayer (recording-equivalent)); tape by dbc665ab39d2; self-check ok (rows 18, live 18, matched 18, fallback 0, dup keys 0)
+  hood_concept           A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by dbc665ab39d2; self-check ok (rows 29, live 29, matched 29, fallback 0, dup keys 0)
+      tracks 1: decisions REPRODUCED 1 DIFFERS 0; values REPRODUCED 1 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  hood_concept           ref: COUNTERFACTUAL, AGREES (reference replayer (recording-equivalent)); tape by dbc665ab39d2; self-check ok (rows 29, live 29, matched 29, fallback 0, dup keys 0)
+  nightstand_concept     A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by dbc665ab39d2; self-check ok (rows 245, live 245, matched 245, fallback 0, dup keys 0)
+      tracks 2: decisions REPRODUCED 2 DIFFERS 0; values REPRODUCED 2 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  nightstand_concept     ref: COUNTERFACTUAL, AGREES (reference replayer (recording-equivalent)); tape by dbc665ab39d2; self-check ok (rows 245, live 245, matched 245, fallback 0, dup keys 0)
+  refrigerator_concept   A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by dbc665ab39d2; self-check ok (rows 186, live 186, matched 186, fallback 0, dup keys 0)
+      tracks 1: decisions REPRODUCED 1 DIFFERS 0; values REPRODUCED 1 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  refrigerator_concept   ref: COUNTERFACTUAL, AGREES (reference replayer (recording-equivalent)); tape by dbc665ab39d2; self-check ok (rows 186, live 186, matched 186, fallback 0, dup keys 0)
+  table_concept          A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by dbc665ab39d2; self-check ok (rows 30, live 30, matched 30, fallback 0, dup keys 0)
+      tracks 4: decisions REPRODUCED 4 DIFFERS 0; values REPRODUCED 4 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  table_concept          ref: COUNTERFACTUAL, AGREES (reference replayer (recording-equivalent)); tape by dbc665ab39d2; self-check ok (rows 30, live 30, matched 30, fallback 0, dup keys 0)
+  toilet_concept         A: COUNTERFACTUAL, AGREES (not the recording build: diagnostic only); tape by dbc665ab39d2; self-check ok (rows 1, live 1, matched 1, fallback 0, dup keys 0)
+      tracks 1: decisions REPRODUCED 1 DIFFERS 0; values REPRODUCED 1 DIFFERS 0; not replayed (no dump) 0;  mismatching cycles: births 0 merges 0 assignment 0 candidates 0 track order 0 hold 0
+  toilet_concept         ref: COUNTERFACTUAL, AGREES (reference replayer (recording-equivalent)); tape by dbc665ab39d2; self-check ok (rows 1, live 1, matched 1, fallback 0, dup keys 0)
+  room 34574981895553029: n=2035 rejected=0 theta=-0.0069 sigma_theta=0.00035 resid median=0.020 m p90=0.042 m gradable
+      area: world room_1 60.88 m2 (fit centroid at world (-4.81, 5.23))
+      cross-check vs gt_error room_1 (99% of this room's rows): room_est fit n=3156 theta=-0.0019 resid median=0.016 m p90=0.041 m; theta(track log) - theta(room_est) = -0.0050
+  room 34575153694244869: n=1642 rejected=0 theta=+0.0026 sigma_theta=0.0006 resid median=0.023 m p90=0.062 m gradable
+      area: world room_3 31.77 m2 (fit centroid at world (-5.75, 9.90))
+      cross-check vs gt_error room_2 (99% of this room's rows): room_est fit n=1444 theta=+0.0040 resid median=0.018 m p90=0.051 m; theta(track log) - theta(room_est) = -0.0015
+  room 34575286469132293: n=2 rejected=0 theta=+0.0000 sigma_theta=nan resid median=nan m p90=nan m UNGRADABLE (n=2 < 3)
+      cross-check vs gt_error room_3 (100% of this room's rows): room_est fit n=1397 theta=-1.5491 resid median=0.019 m p90=0.039 m; theta(track log) - theta(room_est) = +nan
+  room 34575409798447109: n=671 rejected=15 theta=+0.0017 sigma_theta=0.00073 resid median=0.013 m p90=0.029 m gradable
+      area: world room_1 60.88 m2 (fit centroid at world (-4.53, 5.15))
+      cross-check vs gt_error room_1 (100% of this room's rows): room_est fit n=3156 theta=-0.0019 resid median=0.016 m p90=0.041 m; theta(track log) - theta(room_est) = +0.0036
+
+== 3. Per-class summary per build, pooled over TRUSTED passes (untrusted passes reported apart below); tracks whose replayed DECISIONS differ are scored apart on their own line; 95% CI = percentile bootstrap over passes (N=2000, seed 20261217)
+  errors: per-object time-mean and final value, averaged over objects (m, rad, m); NEES: median / p90 over rows
+build A  (trusted passes: tourEF_p1, tourEFw_p2)
+  bed           passes holding the class 2  objects 2  phantoms 1  misses 0  ungraded 0
+      e_xy_mean 0.108 [0.036, 0.180] (2 passes)  e_xy_final 0.128 [0.122, 0.134] (2 passes)  e_yaw_mean 0.019 [0.009, 0.029] (2 passes)  e_yaw_final 0.070 [0.027, 0.113] (2 passes)  e_size_mean 0.215 [0.098, 0.333] (2 passes)  e_size_final 0.269 [0.221, 0.317] (2 passes)
+      nees_pos 1.75 [1.02, 2.13] (2 passes) / 2.66 [2.65, 2.73] (2 passes)  nees_pos_fit 1.10 [1.02, 1.11] (2 passes) / 1.96 [1.38, 2.72] (2 passes)  nees_yaw 0.02 [0.01, 0.03] (2 passes) / 0.06 [0.06, 0.11] (2 passes)  nees_yaw_fit 0.02 [0.01, 0.03] (2 passes) / 0.06 [0.06, 0.11] (2 passes)  nees_size 8.41 [4.63, 12.46] (2 passes) / 19.10 [8.49, 19.29] (2 passes)
+  chair         passes holding the class 2  objects 10  phantoms 4  misses 1  ungraded 2
+      e_xy_mean 0.182 [0.129, 0.217] (2 passes)  e_xy_final 0.136 [0.130, 0.140] (2 passes)  e_yaw_mean 0.766 [0.448, 0.978] (2 passes)  e_yaw_final 0.700 [0.374, 0.918] (2 passes)  e_size_mean 0.112 [0.106, 0.115] (2 passes)  e_size_final 0.119 [0.108, 0.127] (2 passes)
+      nees_pos 0.64 [0.40, 0.72] (2 passes) / 4.33 [1.76, 7.27] (2 passes)  nees_pos_fit 0.64 [0.39, 0.71] (2 passes) / 4.21 [1.72, 7.07] (2 passes)  nees_yaw 0.13 [0.02, 0.66] (2 passes) / 0.99 [0.59, 1.18] (2 passes)  nees_yaw_fit 0.13 [0.02, 0.66] (2 passes) / 0.99 [0.59, 1.18] (2 passes)  nees_size 7.62 [7.55, 7.92] (2 passes) / 13.46 [9.79, 16.54] (2 passes)
+  hood          passes holding the class 2  objects 2  phantoms 0  misses 0  ungraded 0
+      e_xy_mean 0.216 [0.185, 0.246] (2 passes)  e_xy_final 0.119 [0.093, 0.146] (2 passes)  e_yaw_mean 0.163 [0.113, 0.212] (2 passes)  e_yaw_final 0.061 [0.014, 0.108] (2 passes)  e_size_mean 0.429 [0.393, 0.464] (2 passes)  e_size_final 0.435 [0.424, 0.446] (2 passes)
+      nees_pos 3.47 [3.19, 9.87] (2 passes) / 32.35 [24.68, 111.22] (2 passes)  nees_pos_fit 3.38 [3.05, 7.35] (2 passes) / 23.60 [18.88, 101.81] (2 passes)  nees_yaw 0.40 [0.35, 0.41] (2 passes) / 1.14 [0.99, 1.16] (2 passes)  nees_yaw_fit 0.40 [0.35, 0.41] (2 passes) / 1.14 [0.99, 1.16] (2 passes)  nees_size 22.56 [22.28, 25.69] (2 passes) / 44.72 [40.53, 71.82] (2 passes)
+  nightstand    passes holding the class 2  objects 4  phantoms 0  misses 0  ungraded 0
+      e_xy_mean 0.024 [0.024, 0.024] (2 passes)  e_xy_final 0.028 [0.014, 0.042] (2 passes)  e_yaw_mean 0.033 [0.033, 0.033] (2 passes)  e_yaw_final 0.045 [0.018, 0.071] (2 passes)  e_size_mean 0.052 [0.044, 0.059] (2 passes)  e_size_final 0.048 [0.039, 0.057] (2 passes)
+      nees_pos 0.25 [0.20, 0.31] (2 passes) / 1.88 [1.51, 1.93] (2 passes)  nees_pos_fit 0.20 [0.19, 0.21] (2 passes) / 1.15 [1.15, 1.33] (2 passes)  nees_yaw 0.21 [0.19, 0.21] (2 passes) / 0.67 [0.67, 0.70] (2 passes)  nees_yaw_fit 0.21 [0.19, 0.21] (2 passes) / 0.67 [0.67, 0.70] (2 passes)  nees_size 25.42 [19.16, 29.77] (2 passes) / 68.14 [26.79, 70.12] (2 passes)
+  refrigerator  passes holding the class 2  objects 2  phantoms 0  misses 0  ungraded 0
+      e_xy_mean 0.093 [0.070, 0.115] (2 passes)  e_xy_final 0.064 [0.042, 0.087] (2 passes)  e_yaw_mean 0.023 [0.012, 0.033] (2 passes)  e_yaw_final 0.018 [0.018, 0.018] (2 passes)  e_size_mean 0.065 [0.053, 0.076] (2 passes)  e_size_final 0.060 [0.053, 0.066] (2 passes)
+      nees_pos 6.50 [2.29, 7.52] (2 passes) / 105.15 [9.03, 108.94] (2 passes)  nees_pos_fit 2.24 [1.88, 2.28] (2 passes) / 46.38 [7.84, 51.53] (2 passes)  nees_yaw 0.00 [0.00, 0.00] (2 passes) / 0.01 [0.00, 0.01] (2 passes)  nees_yaw_fit 0.00 [0.00, 0.00] (2 passes) / 0.01 [0.00, 0.01] (2 passes)  nees_size 31.43 [16.61, 39.73] (2 passes) / 53.77 [20.46, 64.59] (2 passes)
+  table         passes holding the class 2  objects 1  phantoms 7  misses 1  ungraded 4
+      e_xy_mean 0.373 CI n/a (1 pass)  e_xy_final 0.373 CI n/a (1 pass)  e_yaw_mean 0.000 CI n/a (1 pass)  e_yaw_final 0.000 CI n/a (1 pass)  e_size_mean 0.322 CI n/a (1 pass)  e_size_final 0.322 CI n/a (1 pass)
+      nees_pos 1.46 CI n/a (1 pass) / 1.46 CI n/a (1 pass)  nees_pos_fit 1.46 CI n/a (1 pass) / 1.46 CI n/a (1 pass)  nees_yaw n/a (0 passes) / n/a (0 passes)  nees_yaw_fit n/a (0 passes) / n/a (0 passes)  nees_size 1.63 CI n/a (1 pass) / 1.63 CI n/a (1 pass)
+  toilet        passes holding the class 2  objects 1  phantoms 0  misses 0  ungraded 2
+      e_xy_mean 0.094 CI n/a (1 pass)  e_xy_final 0.078 CI n/a (1 pass)  e_yaw_mean 0.021 CI n/a (1 pass)  e_yaw_final 0.024 CI n/a (1 pass)  e_size_mean 0.072 CI n/a (1 pass)  e_size_final 0.070 CI n/a (1 pass)
+      nees_pos 0.15 CI n/a (1 pass) / 0.16 CI n/a (1 pass)  nees_pos_fit 0.15 CI n/a (1 pass) / 0.16 CI n/a (1 pass)  nees_yaw 0.00 CI n/a (1 pass) / 0.00 CI n/a (1 pass)  nees_yaw_fit 0.00 CI n/a (1 pass) / 0.00 CI n/a (1 pass)  nees_size 3.92 CI n/a (1 pass) / 4.03 CI n/a (1 pass)
+
+UNTRUSTED PASSES (failed the self-check; NOT in the summary above): tourED_p1, tourEDw_p2, tourEE_p1, tourEEw_p2
+build A  UNTRUSTED
+  bed           passes holding the class 4  objects 0  phantoms 1  misses 0  ungraded 3
+      e_xy_mean n/a (0 passes)  e_xy_final n/a (0 passes)  e_yaw_mean n/a (0 passes)  e_yaw_final n/a (0 passes)  e_size_mean n/a (0 passes)  e_size_final n/a (0 passes)
+      nees_pos n/a (0 passes) / n/a (0 passes)  nees_pos_fit n/a (0 passes) / n/a (0 passes)  nees_yaw n/a (0 passes) / n/a (0 passes)  nees_yaw_fit n/a (0 passes) / n/a (0 passes)  nees_size n/a (0 passes) / n/a (0 passes)
+    bed (decision DIFFERS: scored apart) objects 2
+      e_xy_mean 0.044 [0.030, 0.058] (2 passes)  e_xy_final 0.044 [0.033, 0.054] (2 passes)  e_yaw_mean 0.017 [0.011, 0.022] (2 passes)  e_yaw_final 0.017 [0.011, 0.023] (2 passes)  e_size_mean 0.055 [0.040, 0.069] (2 passes)  e_size_final 0.045 [0.028, 0.062] (2 passes)
+      nees_pos 1.24 [1.11, 4.20] (2 passes) / 5.09 [1.61, 5.74] (2 passes)  nees_pos_fit 0.95 [0.87, 3.23] (2 passes) / 4.23 [1.17, 4.58] (2 passes)  nees_yaw 0.08 [0.04, 0.13] (2 passes) / 0.33 [0.22, 0.55] (2 passes)  nees_yaw_fit 0.08 [0.04, 0.13] (2 passes) / 0.33 [0.22, 0.55] (2 passes)  nees_size 1.05 [0.80, 4.93] (2 passes) / 5.32 [1.71, 5.90] (2 passes)
+  chair         passes holding the class 4  objects 5  phantoms 4  misses 1  ungraded 17
+      e_xy_mean 0.073 CI n/a (1 pass)  e_xy_final 0.091 CI n/a (1 pass)  e_yaw_mean 0.522 CI n/a (1 pass)  e_yaw_final 0.668 CI n/a (1 pass)  e_size_mean 0.105 CI n/a (1 pass)  e_size_final 0.119 CI n/a (1 pass)
+      nees_pos 0.29 CI n/a (1 pass) / 2.64 CI n/a (1 pass)  nees_pos_fit 0.28 CI n/a (1 pass) / 2.46 CI n/a (1 pass)  nees_yaw 0.04 CI n/a (1 pass) / 0.54 CI n/a (1 pass)  nees_yaw_fit 0.04 CI n/a (1 pass) / 0.54 CI n/a (1 pass)  nees_size 13.25 CI n/a (1 pass) / 50.44 CI n/a (1 pass)
+    chair (decision DIFFERS: scored apart) objects 9
+      e_xy_mean 0.212 [0.192, 0.262] (3 passes)  e_xy_final 0.209 [0.197, 0.247] (3 passes)  e_yaw_mean 0.959 [0.010, 1.546] (3 passes)  e_yaw_final 1.067 [0.001, 1.546] (3 passes)  e_size_mean 0.101 [0.085, 0.117] (3 passes)  e_size_final 0.099 [0.085, 0.115] (3 passes)
+      nees_pos 1.02 [0.54, 2.17] (3 passes) / 6.65 [0.93, 9.12] (3 passes)  nees_pos_fit 0.78 [0.54, 2.09] (3 passes) / 6.56 [0.93, 8.91] (3 passes)  nees_yaw 0.16 [0.00, 0.67] (3 passes) / 0.99 [0.00, 1.69] (3 passes)  nees_yaw_fit 0.16 [0.00, 0.67] (3 passes) / 0.99 [0.00, 1.69] (3 passes)  nees_size 7.66 [3.36, 8.26] (3 passes) / 8.59 [4.88, 8.68] (3 passes)
+  hood          passes holding the class 4  objects 0  phantoms 0  misses 0  ungraded 2
+      e_xy_mean n/a (0 passes)  e_xy_final n/a (0 passes)  e_yaw_mean n/a (0 passes)  e_yaw_final n/a (0 passes)  e_size_mean n/a (0 passes)  e_size_final n/a (0 passes)
+      nees_pos n/a (0 passes) / n/a (0 passes)  nees_pos_fit n/a (0 passes) / n/a (0 passes)  nees_yaw n/a (0 passes) / n/a (0 passes)  nees_yaw_fit n/a (0 passes) / n/a (0 passes)  nees_size n/a (0 passes) / n/a (0 passes)
+    hood (decision DIFFERS: scored apart) objects 3
+      e_xy_mean 0.167 [0.094, 0.214] (3 passes)  e_xy_final 0.137 [0.094, 0.205] (3 passes)  e_yaw_mean 0.111 [0.041, 0.198] (3 passes)  e_yaw_final 0.033 [0.027, 0.041] (3 passes)  e_size_mean 0.390 [0.318, 0.446] (3 passes)  e_size_final 0.354 [0.309, 0.408] (3 passes)
+      nees_pos 5.11 [0.09, 35.06] (3 passes) / 36.22 [0.09, 40.33] (3 passes)  nees_pos_fit 5.07 [0.09, 25.32] (3 passes) / 26.17 [0.09, 27.81] (3 passes)  nees_yaw 0.59 [0.00, 2.17] (3 passes) / 2.45 [0.00, 2.58] (3 passes)  nees_yaw_fit 0.59 [0.00, 2.17] (3 passes) / 2.45 [0.00, 2.58] (3 passes)  nees_size 24.09 [2.70, 66.07] (3 passes) / 66.61 [2.70, 69.61] (3 passes)
+  nightstand    passes holding the class 4  objects 1  phantoms 0  misses 0  ungraded 6
+      e_xy_mean 0.075 CI n/a (1 pass)  e_xy_final 0.064 CI n/a (1 pass)  e_yaw_mean 0.019 CI n/a (1 pass)  e_yaw_final 0.021 CI n/a (1 pass)  e_size_mean 0.032 CI n/a (1 pass)  e_size_final 0.032 CI n/a (1 pass)
+      nees_pos 2.75 CI n/a (1 pass) / 3.15 CI n/a (1 pass)  nees_pos_fit 2.45 CI n/a (1 pass) / 2.79 CI n/a (1 pass)  nees_yaw 0.18 CI n/a (1 pass) / 0.33 CI n/a (1 pass)  nees_yaw_fit 0.18 CI n/a (1 pass) / 0.33 CI n/a (1 pass)  nees_size 3.51 CI n/a (1 pass) / 4.32 CI n/a (1 pass)
+    nightstand (decision DIFFERS: scored apart) objects 3
+      e_xy_mean 0.035 [0.030, 0.044] (2 passes)  e_xy_final 0.028 [0.026, 0.033] (2 passes)  e_yaw_mean 0.021 [0.017, 0.023] (2 passes)  e_yaw_final 0.021 [0.020, 0.024] (2 passes)  e_size_mean 0.018 [0.010, 0.022] (2 passes)  e_size_final 0.021 [0.012, 0.025] (2 passes)
+      nees_pos 0.79 [0.61, 0.85] (2 passes) / 1.55 [1.20, 1.84] (2 passes)  nees_pos_fit 0.70 [0.52, 0.74] (2 passes) / 1.41 [1.05, 1.70] (2 passes)  nees_yaw 0.11 [0.10, 0.11] (2 passes) / 0.67 [0.24, 0.77] (2 passes)  nees_yaw_fit 0.11 [0.10, 0.11] (2 passes) / 0.67 [0.24, 0.77] (2 passes)  nees_size 1.05 [0.67, 2.64] (2 passes) / 3.81 [0.89, 4.63] (2 passes)
+  refrigerator  passes holding the class 4  objects 2  phantoms 2  misses 1  ungraded 2
+      e_xy_mean 0.066 [0.051, 0.082] (2 passes)  e_xy_final 0.031 [0.019, 0.042] (2 passes)  e_yaw_mean 0.010 [0.009, 0.011] (2 passes)  e_yaw_final 0.003 [0.003, 0.003] (2 passes)  e_size_mean 0.050 [0.041, 0.060] (2 passes)  e_size_final 0.042 [0.038, 0.047] (2 passes)
+      nees_pos 7.22 [6.77, 26.01] (2 passes) / 28.73 [8.34, 32.84] (2 passes)  nees_pos_fit 2.50 [2.11, 7.18] (2 passes) / 8.87 [2.69, 11.30] (2 passes)  nees_yaw 0.00 [0.00, 0.00] (2 passes) / 0.00 [0.00, 0.00] (2 passes)  nees_yaw_fit 0.00 [0.00, 0.00] (2 passes) / 0.00 [0.00, 0.00] (2 passes)  nees_size 23.08 [18.13, 23.85] (2 passes) / 33.51 [31.67, 38.51] (2 passes)
+  table         passes holding the class 4  objects 1  phantoms 10  misses 0  ungraded 13
+      e_xy_mean 0.151 CI n/a (1 pass)  e_xy_final 0.060 CI n/a (1 pass)  e_yaw_mean 0.000 CI n/a (1 pass)  e_yaw_final 0.000 CI n/a (1 pass)  e_size_mean 0.179 CI n/a (1 pass)  e_size_final 0.160 CI n/a (1 pass)
+      nees_pos 0.88 CI n/a (1 pass) / 2.38 CI n/a (1 pass)  nees_pos_fit 0.80 CI n/a (1 pass) / 2.31 CI n/a (1 pass)  nees_yaw n/a (0 passes) / n/a (0 passes)  nees_yaw_fit n/a (0 passes) / n/a (0 passes)  nees_size 1.85 CI n/a (1 pass) / 2.61 CI n/a (1 pass)
+    table (decision DIFFERS: scored apart) objects 2
+      e_xy_mean 0.261 [0.242, 0.280] (2 passes)  e_xy_final 0.267 [0.234, 0.300] (2 passes)  e_yaw_mean 0.000 [0.000, 0.000] (2 passes)  e_yaw_final 0.000 [0.000, 0.000] (2 passes)  e_size_mean 0.249 [0.224, 0.275] (2 passes)  e_size_final 0.307 [0.266, 0.347] (2 passes)
+      nees_pos 2.30 [1.39, 11.14] (2 passes) / 16.39 [2.30, 17.83] (2 passes)  nees_pos_fit 2.29 [1.39, 9.99] (2 passes) / 14.00 [2.29, 15.04] (2 passes)  nees_yaw n/a (0 passes) / n/a (0 passes)  nees_yaw_fit n/a (0 passes) / n/a (0 passes)  nees_size 3.17 [1.99, 9.67] (2 passes) / 14.13 [3.17, 14.94] (2 passes)
+  toilet        passes holding the class 4  objects 1  phantoms 0  misses 0  ungraded 3
+      e_xy_mean 0.123 CI n/a (1 pass)  e_xy_final 0.110 CI n/a (1 pass)  e_yaw_mean 0.104 CI n/a (1 pass)  e_yaw_final 0.244 CI n/a (1 pass)  e_size_mean 0.065 CI n/a (1 pass)  e_size_final 0.063 CI n/a (1 pass)
+      nees_pos 2.82 CI n/a (1 pass) / 2.93 CI n/a (1 pass)  nees_pos_fit 2.70 CI n/a (1 pass) / 2.80 CI n/a (1 pass)  nees_yaw 0.38 CI n/a (1 pass) / 1.71 CI n/a (1 pass)  nees_yaw_fit 0.37 CI n/a (1 pass) / 1.71 CI n/a (1 pass)  nees_size 3.60 CI n/a (1 pass) / 3.75 CI n/a (1 pass)
+    toilet (decision DIFFERS: scored apart) objects 1
+      e_xy_mean 0.160 CI n/a (1 pass)  e_xy_final 0.160 CI n/a (1 pass)  e_yaw_mean 0.021 CI n/a (1 pass)  e_yaw_final 0.021 CI n/a (1 pass)  e_size_mean 0.073 CI n/a (1 pass)  e_size_final 0.073 CI n/a (1 pass)
+      nees_pos 4.76 CI n/a (1 pass) / 4.76 CI n/a (1 pass)  nees_pos_fit 1.99 CI n/a (1 pass) / 1.99 CI n/a (1 pass)  nees_yaw 0.18 CI n/a (1 pass) / 0.18 CI n/a (1 pass)  nees_yaw_fit 0.10 CI n/a (1 pass) / 0.10 CI n/a (1 pass)  nees_size 4.82 CI n/a (1 pass) / 4.82 CI n/a (1 pass)
+
+== 4. Paired differences B - A per class (tracks scored in both builds, matched to the SAME GT object, whose replayed decisions reproduce in both: decision_verdict REPRODUCED; a value-only difference is the measured effect)
+  one build: no paired differences
+
+== 5. Phantoms and misses per pass
+  tourED_p1 A UNTRUSTED: phantoms 0 []  misses 0 []
+  tourEDw_p2 A UNTRUSTED: phantoms 6 [chair_320, chair_327, refrigerator_27, table_66, table_68, table_69]  misses 2 [CHAIR_2, FRIDGE_0]
+  tourEE_p1 A UNTRUSTED: phantoms 6 [chair_321, refrigerator_26, table_65, table_66, table_68, table_69]  misses 0 []
+  tourEEw_p2 A UNTRUSTED: phantoms 5 [bed_29, chair_329, table_66, table_68, table_70]  misses 0 []
+  tourEF_p1 A: phantoms 6 [bed_28, chair_322, chair_326, table_65, table_66, table_67]  misses 0 []
+  tourEFw_p2 A: phantoms 6 [chair_320, chair_327, table_66, table_67, table_69, table_70]  misses 2 [CHAIR_5, TABLE_ROUND]
+
+== 6. Ungraded objects, with the reason
+  tourED_p1 A UNTRUSTED  class bed           bed                    [h] GT/engine height definition differ
+  tourED_p1 A UNTRUSTED  gt    bed           BED_1                  [all] claimed by bed_28: no room_id (no row in the live track log)
+  tourED_p1 A UNTRUSTED  node  bed           bed_28                 [all] no room_id (no row in the live track log) (claims BED_1)
+  tourED_p1 A UNTRUSTED  gt    chair         CHAIR_0                [all] claimed by chair_320: no room_id (no row in the live track log)
+  tourED_p1 A UNTRUSTED  gt    chair         CHAIR_1                [all] claimed by chair_321: no room_id (no row in the live track log)
+  tourED_p1 A UNTRUSTED  gt    chair         CHAIR_2                [all] claimed by chair_322: no room_id (no row in the live track log)
+  tourED_p1 A UNTRUSTED  gt    chair         CHAIR_3                [all] claimed by chair_323: no room_id (no row in the live track log)
+  tourED_p1 A UNTRUSTED  gt    chair         CHAIR_4                [all] claimed by chair_324: no room_id (no row in the live track log)
+  tourED_p1 A UNTRUSTED  gt    chair         CHAIR_5                [all] claimed by chair_325: no room_id (no row in the live track log)
+  tourED_p1 A UNTRUSTED  node  chair         chair_320              [all] no room_id (no row in the live track log) (claims CHAIR_0)
+  tourED_p1 A UNTRUSTED  node  chair         chair_321              [all] no room_id (no row in the live track log) (claims CHAIR_1)
+  tourED_p1 A UNTRUSTED  node  chair         chair_322              [all] no room_id (no row in the live track log) (claims CHAIR_2)
+  tourED_p1 A UNTRUSTED  node  chair         chair_323              [all] no room_id (no row in the live track log) (claims CHAIR_3)
+  tourED_p1 A UNTRUSTED  node  chair         chair_324              [all] no room_id (no row in the live track log) (claims CHAIR_4)
+  tourED_p1 A UNTRUSTED  node  chair         chair_325              [all] no room_id (no row in the live track log) (claims CHAIR_5)
+  tourED_p1 A UNTRUSTED  node  chair         chair_326              [all] no room_id (no row in the live track log) (claims nothing)
+  tourED_p1 A UNTRUSTED  node  chair         chair_327              [all] no room_id (no row in the live track log) (claims nothing)
+  tourED_p1 A UNTRUSTED  class hood          hood                   [h] hangs: h is the manifest's constant extent_m, not a belief DOF
+  tourED_p1 A UNTRUSTED  gt    hood          HOOD_0                 [all] claimed by hood_29: no room_id (no row in the live track log)
+  tourED_p1 A UNTRUSTED  node  hood          hood_29                [all] no room_id (no row in the live track log) (claims HOOD_0)
+  tourED_p1 A UNTRUSTED  gt    nightstand    NIGHTSTAND_L           [all] claimed by nightstand_49: no room_id (no row in the live track log)
+  tourED_p1 A UNTRUSTED  gt    nightstand    NIGHTSTAND_R           [all] claimed by nightstand_50: no room_id (no row in the live track log)
+  tourED_p1 A UNTRUSTED  node  nightstand    nightstand_49          [all] no room_id (no row in the live track log) (claims NIGHTSTAND_L)
+  tourED_p1 A UNTRUSTED  node  nightstand    nightstand_50          [all] no room_id (no row in the live track log) (claims NIGHTSTAND_R)
+  tourED_p1 A UNTRUSTED  gt    refrigerator  FRIDGE_0               [all] claimed by refrigerator_26: no room_id (no row in the live track log)
+  tourED_p1 A UNTRUSTED  node  refrigerator  refrigerator_26        [all] no room_id (no row in the live track log) (claims FRIDGE_0)
+  tourED_p1 A UNTRUSTED  gt    table         TABLE_1                [all] invalid quaternion 0 0 0 0 in gt_objects.tsv: pose ungraded
+  tourED_p1 A UNTRUSTED  gt    table         TABLE_1B               [all] invalid quaternion 0 0 0 0 in gt_objects.tsv: pose ungraded
+  tourED_p1 A UNTRUSTED  gt    table         TABLE_ROUND            [all] claimed by table_65: no room_id (no row in the live track log)
+  tourED_p1 A UNTRUSTED  node  table         table_65               [all] no room_id (no row in the live track log) (claims TABLE_ROUND)
+  tourED_p1 A UNTRUSTED  node  table         table_66               [all] no room_id (no row in the live track log) (claims nothing)
+  tourED_p1 A UNTRUSTED  node  table         table_67               [all] no room_id (no row in the live track log) (claims nothing)
+  tourED_p1 A UNTRUSTED  node  table         table_68               [all] no room_id (no row in the live track log) (claims nothing)
+  tourED_p1 A UNTRUSTED  class toilet        toilet                 [h] GT/engine height definition differ
+  tourED_p1 A UNTRUSTED  gt    toilet        TOILET_1               [all] claimed by toilet_14: no room_id (no row in the live track log)
+  tourED_p1 A UNTRUSTED  node  toilet        toilet_14              [all] no room_id (no row in the live track log) (claims TOILET_1)
+  tourEDw_p2 A UNTRUSTED  class bed           bed                    [h] GT/engine height definition differ
+  tourEDw_p2 A UNTRUSTED  gt    bed           BED_1                  [all] in world room_3, which the robot never entered in this pass (no gt_error pose inside it) and no belief claims: not a miss
+  tourEDw_p2 A UNTRUSTED  gt    chair         CHAIR_3                [all] in world room_3, which the robot never entered in this pass (no gt_error pose inside it) and no belief claims: not a miss
+  tourEDw_p2 A UNTRUSTED  gt    chair         CHAIR_4                [all] in world room_3, which the robot never entered in this pass (no gt_error pose inside it) and no belief claims: not a miss
+  tourEDw_p2 A UNTRUSTED  gt    chair         CHAIR_5                [all] in world room_2, which the robot never entered in this pass (no gt_error pose inside it) and no belief claims: not a miss
+  tourEDw_p2 A UNTRUSTED  class hood          hood                   [h] hangs: h is the manifest's constant extent_m, not a belief DOF
+  tourEDw_p2 A UNTRUSTED  gt    nightstand    NIGHTSTAND_L           [all] in world room_3, which the robot never entered in this pass (no gt_error pose inside it) and no belief claims: not a miss
+  tourEDw_p2 A UNTRUSTED  gt    nightstand    NIGHTSTAND_R           [all] in world room_3, which the robot never entered in this pass (no gt_error pose inside it) and no belief claims: not a miss
+  tourEDw_p2 A UNTRUSTED  gt    table         TABLE_1                [all] invalid quaternion 0 0 0 0 in gt_objects.tsv: pose ungraded
+  tourEDw_p2 A UNTRUSTED  gt    table         TABLE_1B               [all] invalid quaternion 0 0 0 0 in gt_objects.tsv: pose ungraded
+  tourEDw_p2 A UNTRUSTED  class toilet        toilet                 [h] GT/engine height definition differ
+  tourEDw_p2 A UNTRUSTED  gt    toilet        TOILET_1               [all] in world room_2, which the robot never entered in this pass (no gt_error pose inside it) and no belief claims: not a miss
+  tourEE_p1 A UNTRUSTED  class bed           bed                    [h] GT/engine height definition differ
+  tourEE_p1 A UNTRUSTED  class hood          hood                   [h] hangs: h is the manifest's constant extent_m, not a belief DOF
+  tourEE_p1 A UNTRUSTED  gt    table         TABLE_1                [all] invalid quaternion 0 0 0 0 in gt_objects.tsv: pose ungraded
+  tourEE_p1 A UNTRUSTED  gt    table         TABLE_1B               [all] invalid quaternion 0 0 0 0 in gt_objects.tsv: pose ungraded
+  tourEE_p1 A UNTRUSTED  class toilet        toilet                 [h] GT/engine height definition differ
+  tourEEw_p2 A UNTRUSTED  class bed           bed                    [h] GT/engine height definition differ
+  tourEEw_p2 A UNTRUSTED  class hood          hood                   [h] hangs: h is the manifest's constant extent_m, not a belief DOF
+  tourEEw_p2 A UNTRUSTED  gt    table         TABLE_1                [all] invalid quaternion 0 0 0 0 in gt_objects.tsv: pose ungraded
+  tourEEw_p2 A UNTRUSTED  gt    table         TABLE_1B               [all] invalid quaternion 0 0 0 0 in gt_objects.tsv: pose ungraded
+  tourEEw_p2 A UNTRUSTED  class toilet        toilet                 [h] GT/engine height definition differ
+  tourEF_p1 A  class bed           bed                    [h] GT/engine height definition differ
+  tourEF_p1 A  class hood          hood                   [h] hangs: h is the manifest's constant extent_m, not a belief DOF
+  tourEF_p1 A  gt    table         TABLE_1                [all] invalid quaternion 0 0 0 0 in gt_objects.tsv: pose ungraded
+  tourEF_p1 A  gt    table         TABLE_1B               [all] invalid quaternion 0 0 0 0 in gt_objects.tsv: pose ungraded
+  tourEF_p1 A  class toilet        toilet                 [h] GT/engine height definition differ
+  tourEFw_p2 A  class bed           bed                    [h] GT/engine height definition differ
+  tourEFw_p2 A  gt    chair         CHAIR_0                [all] claimed by chair_328: room 34575286469132293: n=2 < 3
+  tourEFw_p2 A  node  chair         chair_328              [all] room 34575286469132293: n=2 < 3 (claims CHAIR_0)
+  tourEFw_p2 A  class hood          hood                   [h] hangs: h is the manifest's constant extent_m, not a belief DOF
+  tourEFw_p2 A  gt    table         TABLE_1                [all] invalid quaternion 0 0 0 0 in gt_objects.tsv: pose ungraded
+  tourEFw_p2 A  gt    table         TABLE_1B               [all] invalid quaternion 0 0 0 0 in gt_objects.tsv: pose ungraded
+  tourEFw_p2 A  class toilet        toilet                 [h] GT/engine height definition differ
+  tourEFw_p2 A  gt    toilet        TOILET_1               [all] claimed by toilet_15: room 34575286469132293: n=2 < 3
+  tourEFw_p2 A  node  toilet        toilet_15              [all] room 34575286469132293: n=2 < 3 (claims TOILET_1)
+
+== 7. Known limits (spec, verbatim)
+- Stage 1 cannot see changes upstream of the tape: retina, the mask front-end, pixel ownership, or the self-body handling in
+  frame construction.
+- With a changed tracker, replayed births and associations can diverge from the recording. The per-belief frames are still
+  the ones the live run built, so a counterfactual birth that the live run never made has no frames. tracker_replay already
+  classifies AGREES / DIFFERS; the report must show how much of each run diverged.

@@ -46,6 +46,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <numbers>
 #include <optional>
@@ -56,11 +57,28 @@
 
 #include "../../common/ai_belief/beam_room.h"   // rc::ai::beam::RoomSurfaces, first_room_crossing (walls + neighbours)
 #include "countable_mask_membership.h"          // projection_sigma_px (inline; the class's OpenCV build() is not used here)
+#include "countable_image_projection.h"         // rc::image::CameraIntrinsics (the recorded camera, ComplementSource)
 
 namespace rc::complement
 {
 
 inline constexpr int kFaceGrid = 6;   // NUMERICAL: the quadrature's samples per face edge (kFaceGrid² per face)
+
+// The inputs the complement's two functions are built from, recorded by the replay dump (object replay bench, Task 1b) so that a
+// replay rebuilds `project` and `signed_px` exactly (rc::replay::rebuild_complement): the camera pose and the delivered image size
+// (project_to_zed's arguments), the camera (CameraAPI's intrinsics), and the slice's mask pixels (MaskMembership::build's input).
+// Staged by CountableFitter::build_complement; the term itself never reads it.
+struct ComplementSource
+{
+    Eigen::Matrix4f zed_T_room = Eigen::Matrix4f::Zero();   // room → camera, at the mask's stamp
+    std::int32_t cols = 0, rows = 0;                         // the DELIVERED image (the mask pixels live there)
+    rc::image::CameraIntrinsics camera;                      // model kModelUnknown ⇔ not recorded (an older dump)
+    std::vector<Eigen::Vector2f> mask_pixels;                // the slice's pkt.mask_pixels[pixel_begin, pixel_end)
+    // The probe guard (countable_image_projection.h kProbePoints): CameraAPI::project's input and output, recorded live, so the
+    // replay can check its copy of the pinhole projection against the real libdsr bit for bit.
+    std::vector<Eigen::Vector3d> probe_cam;
+    std::vector<Eigen::Vector2d> probe_uv;
+};
 
 // One cycle's camera complement, staged by the fitter from the assigned ZED slice (the same inputs as the LiDAR membership).
 struct MaskComplement
@@ -73,6 +91,7 @@ struct MaskComplement
     double eps = 0.0;                                                                     // Model.MaskPixelErrorRate
     double px_per_point = 0.0;                                                            // image area (px²) one camera point stands for
     rc::ai::beam::RoomSurfaces occluders;                                                 // walls + neighbours (floor off)
+    ComplementSource source;                                                              // project's and signed_px's inputs (replay)
     bool ok() const
     {
         return project and signed_px and f_px > 0.0f and px_per_point > 0.0 and eps > 0.0 and eps < 0.5;

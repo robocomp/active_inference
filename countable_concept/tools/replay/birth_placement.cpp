@@ -169,6 +169,7 @@ int main(int argc, char** argv)
                 else if constexpr (std::is_same_v<E, rc::replay::UpdateEv>)
                 {
                     pre = b;
+                    rc::replay::rebuild_complement(ev.frame);   // the camera mask complement, as play() rebuilds it (Task 1b)
                     b.update(ev.frame);
                     if (nupd == 0)
                     {

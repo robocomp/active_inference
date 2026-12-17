@@ -780,6 +780,23 @@ std::optional<rc::complement::MaskComplement> CountableFitter::build_complement(
     mc.occluders.floor = false;   // a floor-standing object's own footprint is not hidden by the floor
     mc.occluders.walls = lidar_channel_.room_walls();
     mc.occluders.neighbours = neighbours;
+    // The inputs of project and signed_px, for the replay dump (rc::replay::rebuild_complement rebuilds both from them), and the
+    // probe guard on the replay's pinhole copy. Only when this belief writes a dump: the term never reads them, so the update is the
+    // same with or without (the mask pixels are ~140 KB on a bed frame, copied again with every frame copy).
+    if (inst.replay)
+    {
+        mc.source.zed_T_room = zed_T_room;
+        mc.source.cols = cols;
+        mc.source.rows = rows;
+        mc.source.camera = projection_->intrinsics();
+        mc.source.mask_pixels.assign(pkt.mask_pixels.begin() + std::ptrdiff_t(b), pkt.mask_pixels.begin() + std::ptrdiff_t(e));
+        for (const auto& q : rc::image::kProbePoints)
+        {
+            const Eigen::Vector3d pc(q[0], q[1], q[2]);
+            mc.source.probe_cam.push_back(pc);
+            mc.source.probe_uv.push_back(projection_->camera_project(pc));
+        }
+    }
     if (not mc.ok()) return std::nullopt;
     return mc;
 }

@@ -1,0 +1,21 @@
+# Object replay bench, stage-1 tape set (spec 2026-12-17, amended 12-17). Versioned: a change is judged on this fixed list.
+# Tapes are NOT in git (hundreds of MB); they live in the main checkout under crossing/ (gitignored).
+# recorded_build = the build id every tape of the pass prints ("tape v3 recorded by build ...").
+# reference_replayer = a PINNED tracker_replay that reproduces the pass (the driver runs it and treats it as the recording build,
+#   whatever its id: the tracker shape-gate replay fix changed the replayer's id, not the recorded agent code). Empty = none.
+#   The tourEF path below is a placeholder until the controller pins the reviewed binary there; until then those passes are
+#   UNTRUSTED ("reference replayer missing").
+# STAGE-1 SET = tourEF (tourEF_p1, tourEFw_p2): the first recording with the camera mask complement's inputs (Task 1b).
+# COUNTERFACTUAL rows (pre-1b tapes: the complement term was not recorded, so no build can reproduce them; every one of these
+# passes is UNTRUSTED and kept only for counterfactual comparisons):
+#   tourED_p1: no tracklogs/ (the runner copied pass-1 logs only from tourEE on): no live log, so no self-check and no
+#     room_id; every node is listed ungradable.
+#   tourEDw_p2: gt_error.csv covers room_1 only (the robot stayed there), so only room_1 can be fitted.
+#   tourEE_p1, tourEEw_p2.
+run_dir	world_wbt	gt_tsv	recorded_build	reference_replayer
+/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/tourED_p1	/home/pbustos/robocomp/components/webots-shadow/worlds/piso/threerooms-piso-living.wbt	/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_objects_live1212/gt_objects.tsv	426fb3267e77	
+/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/tourEDw_p2	/home/pbustos/robocomp/components/webots-shadow/worlds/piso/threerooms-piso-living.wbt	/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_objects_live1212/gt_objects.tsv	426fb3267e77	
+/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/tourEE_p1	/home/pbustos/robocomp/components/webots-shadow/worlds/piso/threerooms-piso-living.wbt	/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_objects_live1212/gt_objects.tsv	426fb3267e77	
+/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/tourEEw_p2	/home/pbustos/robocomp/components/webots-shadow/worlds/piso/threerooms-piso-living.wbt	/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_objects_live1212/gt_objects.tsv	426fb3267e77	
+/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/tourEF_p1	/home/pbustos/robocomp/components/webots-shadow/worlds/piso/threerooms-piso-living.wbt	/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_objects_live1212/gt_objects.tsv	dbc665ab39d2	/home/pbustos/robocomp/components/active_inference.worktrees/live-bins/rb1b-ref/tracker_replay
+/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/tourEFw_p2	/home/pbustos/robocomp/components/webots-shadow/worlds/piso/threerooms-piso-living.wbt	/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_objects_live1212/gt_objects.tsv	dbc665ab39d2	/home/pbustos/robocomp/components/active_inference.worktrees/live-bins/rb1b-ref/tracker_replay

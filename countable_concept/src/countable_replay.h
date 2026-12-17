@@ -17,7 +17,8 @@
 // (reported as "missing"), a field the dump has and the code lacks is skipped (reported as "unknown"), so a dump stays
 // replayable after the params or the frame gain or lose a member. A field whose stored size disagrees with its type is an
 // error ("bad"). The tests check, with Boost.PFR, that every member of each recorded struct is listed below — a new member
-// with no line here fails replay_test, not a live run.
+// with no line here fails replay_test, not a live run. A member that cannot be stored (a function) and is REBUILT by the reader
+// from recorded fields is listed with rebuilt(v, name): it counts as listed, but is neither written nor read.
 #pragma once
 
 #include <algorithm>
@@ -28,10 +29,12 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <locale>
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -53,6 +56,9 @@ inline constexpr char          kMagic[8] = {'R', 'C', 'R', 'P', 'L', 'A', 'Y', '
 inline constexpr std::uint32_t kVersion  = 1;
 
 // ── The recorded structs' fields (one line per member; the tests check the count against Boost.PFR) ─────────────────────
+// A member the dump does not hold because the reader rebuilds it (rebuild_complement): only field_count's member counter sees it.
+template <class V> void rebuilt(V& v, const char* name) { if constexpr (requires { v.rebuilt(name); }) v.rebuilt(name); }
+
 template <class V> void fields(V& v, CountableBeliefState& x)
 { v("cx", x.cx); v("cy", x.cy); v("H", x.H); v("w", x.w); v("h", x.h); v("yaw", x.yaw); }
 
@@ -73,13 +79,34 @@ template <class V> void fields(V& v, rc::manifest::ShapePart& x)
     v("outline_variant", x.outline_variant);   // NI1 F1 (an older dump lacks it: a box outline, as it was)
     v("transmission", x.transmission);         // dining free space (an older dump lacks it: opaque, as it was)
 }
-// Dining free space: the mask complement's SCALARS only. Its two functions (the camera projection and the mask's signed distance) and the
-// occluders are NOT dumped — the delivered mask raster and the camera intrinsics are not in the dump — so a replayed complement is
-// not ok() and the term is inert on replay (a STATED limit: replays reproduce the per-pixel ownership, view_cam, but not this term).
+// Dining free space: the mask complement. Its two functions (the camera projection and the mask's signed distance) cannot be stored;
+// the dump holds their INPUTS (source: the camera pose, the delivered image size, the camera's intrinsics, the slice's mask pixels)
+// and the occluders' walls, and the reader rebuilds project, signed_px and the occluders' neighbours (= the frame's foreign_boxes,
+// recorded once there) with rebuild_complement before each replayed update (object replay bench, Task 1b).
+// An OLDER dump (recorded before Task 1b) has the scalars only: "complement.occluders" and "complement.source" are reported MISSING
+// (so tools/replay/replay exits 1 unless --allow-defaults), source.camera.model stays unknown, nothing is rebuilt, and the term is
+// OFF on that replay although it was on live — the replay is then not the live run, which is why the missing fields fail it.
+template <class V> void fields(V& v, rc::image::CameraIntrinsics& x)
+{
+    v("width", x.width); v("height", x.height); v("focal_x", x.focal_x); v("focal_y", x.focal_y); v("centre_x", x.centre_x);
+    v("centre_y", x.centre_y); v("model", x.model);
+}
+template <class V> void fields(V& v, rc::complement::ComplementSource& x)
+{
+    v("zed_T_room", x.zed_T_room); v("cols", x.cols); v("rows", x.rows); v("camera", x.camera); v("mask_pixels", x.mask_pixels);
+    v("probe_cam", x.probe_cam); v("probe_uv", x.probe_uv);   // the probe guard (fix round 1); absent ⇒ none, nothing checked
+}
+template <class V> void fields(V& v, rc::ai::beam::RoomWall& x) { v("a", x.a); v("b", x.b); v("sigma", x.sigma); }
+template <class V> void fields(V& v, rc::ai::beam::RoomSurfaces& x)
+{
+    v("floor", x.floor); v("floor_z", x.floor_z); v("floor_sigma", x.floor_sigma); v("walls", x.walls);
+    rebuilt(v, "neighbours");   // = the frame's foreign_boxes (build_complement's argument), not stored twice
+}
 template <class V> void fields(V& v, rc::complement::MaskComplement& x)
 {
-    v("origin", x.origin); v("f_px", x.f_px); v("stride_px", x.stride_px); v("sigma_range_m", x.sigma_range_m);
-    v("sigma_chain_m", x.sigma_chain_m); v("mot_pos_var_m2", x.mot_pos_var_m2); v("eps", x.eps); v("px_per_point", x.px_per_point);
+    v("origin", x.origin); rebuilt(v, "project"); rebuilt(v, "signed_px"); v("f_px", x.f_px); v("stride_px", x.stride_px);
+    v("sigma_range_m", x.sigma_range_m); v("sigma_chain_m", x.sigma_chain_m); v("mot_pos_var_m2", x.mot_pos_var_m2); v("eps", x.eps);
+    v("px_per_point", x.px_per_point); v("occluders", x.occluders); v("source", x.source);
 }
 template <class V> void fields(V& v, rc::manifest::SizeComponent& x)
 { v("weight", x.weight); v("mean", x.mean); v("std", x.std); v("round_frac", x.round_frac); }   // round_frac: NI1 F1 (missing ⇒ 0)
@@ -198,7 +225,7 @@ template <class V> void fields(V& v, CountableFrame& x)
     v("lidar_look_weight", x.lidar_look_weight);   // FX2; absent ⇒ 1 (BASE)
     v("noise_scale", x.noise_scale);               // GF2: the learned noise scale λ̂ the update ran with; absent ⇒ 1 (BASE)
     v("view_cam", x.view_cam);                     // dining free space: per-pixel neighbour ownership (absent ⇒ the constant ε)
-    v("complement", x.complement);                 // dining free space: scalars only (see its fields(): inert on replay)
+    v("complement", x.complement);                 // dining free space: rebuilt on replay (rebuild_complement; see its fields())
 }
 
 template <class V> void fields(V& v, FrontCue& x)
@@ -247,7 +274,9 @@ template <class E, std::size_t I = 0> constexpr std::uint32_t event_type()
 // ── Encoding ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 namespace detail
 {
-struct Counter { int n = 0; template <class T> void operator()(const char*, T&) { ++n; } };
+struct Counter { int n = 0; template <class T> void operator()(const char*, T&) { ++n; } };   // the STORED fields (the encoder's count)
+// Every listed member, the rebuilt ones included (field_count, the completeness check against Boost.PFR).
+struct MemberCounter : Counter { void rebuilt(const char*) { ++n; } };
 template <class T> concept Record = requires(Counter& c, T& t) { fields(c, t); };
 template <class T> concept Scalar = std::is_arithmetic_v<T>;
 template <class T> struct is_fixed_eigen : std::false_type {};
@@ -418,7 +447,7 @@ template <class T> void dec(In& in, T& v, Diag& d, const std::string& path)
 }   // namespace detail
 
 // The number of fields() lines of a recorded struct (the tests compare it with Boost.PFR's member count).
-template <detail::Record T> int field_count() { T t{}; detail::Counter c; fields(c, t); return c.n; }
+template <detail::Record T> int field_count() { T t{}; detail::MemberCounter c; fields(c, t); return c.n; }
 
 // One event's payload, encoded / decoded alone (the tests use these to exercise the by-name reader).
 template <detail::Record T> std::string encode(const T& rec) { detail::Out o; detail::enc_record(o, rec); return std::move(o.b); }
@@ -625,13 +654,55 @@ private:
     int skipped_ = 0;
 };
 
+// ── The camera mask complement's functions, rebuilt from the recorded inputs (object replay bench, Task 1b) ───────────────────
+// project = rc::image::project_room_to_frame (project_to_zed's arithmetic, the agent's own function) over the recorded pinhole
+// camera (rc::image::pinhole_project, CameraAPI::project's pinhole branch); signed_px = MaskMembership::build(the recorded mask
+// pixels) — the same calls build_complement makes on the same values, so the term replays bit for bit; the occluders' neighbours
+// = the frame's foreign_boxes, as build_complement stages them. true when rebuilt. false (the term stays OFF on replay) when the
+// frame has no complement, when the dump predates the recorded inputs (camera model unknown: see fields(MaskComplement)), or for
+// a 360 camera (not rebuilt: its CameraAPI projection is not copied here; the ZED is a pinhole).
+inline bool rebuild_complement(CountableFrame& f)
+{
+    if (not f.complement) return false;
+    auto& mc = *f.complement;
+    const auto& src = mc.source;
+    if (src.camera.model != rc::image::kModelPinhole) return false;
+    auto mm = rc::MaskMembership::build(std::span<const Eigen::Vector2f>(src.mask_pixels));
+    if (mm.empty()) return false;
+    mc.project = [T = src.zed_T_room, cols = int(src.cols), rows = int(src.rows), cam = src.camera](const Eigen::Vector3f& p)
+    {
+        return rc::image::project_room_to_frame(T, p, cols, rows, cam.width, cam.height,
+                                                [&cam](const Eigen::Vector3d& q) { return rc::image::pinhole_project(cam, q); });
+    };
+    mc.signed_px = [mm = std::move(mm)](float c, float r) { return mm.signed_distance_px(c, r); };
+    mc.occluders.neighbours = f.foreign_boxes;
+    return true;
+}
+
+// The probe guard: how many of the recorded live CameraAPI::project samples the replay's pinhole copy does NOT reproduce bit for
+// bit (0 when none were recorded, or for a frame without a complement). Non-zero = libdsr's projection drifted from the copy in
+// countable_image_projection.h: the complement replays, but not as it ran live — the tools say so loudly.
+inline int complement_probe_mismatches(const CountableFrame& f)
+{
+    if (not f.complement) return 0;
+    const auto& src = f.complement->source;
+    int bad = int(src.probe_cam.size() != src.probe_uv.size());
+    for (std::size_t i = 0; i < std::min(src.probe_cam.size(), src.probe_uv.size()); ++i)
+    {
+        const Eigen::Vector2d uv = rc::image::pinhole_project(src.camera, src.probe_cam[i]);
+        bad += std::memcmp(uv.data(), src.probe_uv[i].data(), 2 * sizeof(double)) != 0;
+    }
+    return bad;
+}
+
 // ── Player: rebuilds the belief from the seed and re-runs every call through the CURRENT engine ──────────────────────────
 // on_update(const UpdateEv&, const CountableBelief& after, float fe) runs after each replayed update; on_result(const
 // ResultEv& live, const CountableBelief& replayed) after each recorded live result (the same update's). Returns false on
 // a stream error (reader.error()) or an event before the seed. on_change(const CountableBelief&), when given, runs after
 // EVERY event that changes the belief (predicts, ageing and restores included), e.g. to track σ between updates.
 // on_frame(CountableFrame&), when given, may rewrite each recorded frame BEFORE it is replayed (a tool re-staging an input
-// whose rule changed since the dump was recorded; the live result then measures that change).
+// whose rule changed since the dump was recorded; the live result then measures that change). After on_frame, each frame's mask
+// complement is rebuilt (rebuild_complement), so its neighbours are the frame's foreign_boxes as on_frame left them.
 struct NoChange { void operator()(const CountableBelief&) const {} };
 struct NoFrame  { void operator()(CountableFrame&) const {} };
 struct NoSeed   { void operator()(SeedEv&) const {} };
@@ -660,6 +731,7 @@ bool play(Reader& reader, CountableBelief& b, OnUpdate&& on_update, OnResult&& o
             {
                 pre = b;
                 on_frame(ev.frame);
+                rebuild_complement(ev.frame);
                 const float fe = b.update(ev.frame);
                 on_update(ev, std::as_const(b), fe);
             }
@@ -682,6 +754,9 @@ bool play(Reader& reader, CountableBelief& b, OnUpdate&& on_update, OnResult&& o
 class Stepper
 {
 public:
+    // on_seed, when set, may rewrite the recorded seed (its params) before the belief is built from it: a test's stand-in for a
+    // code change to the engine (tracker replay, final fix C1: an engine-VALUE-only change).
+    std::function<void(SeedEv&)> on_seed;
     bool open(const std::string& path) { return reader_.open(path); }
     // Read and apply events until `n` whole events have been read (the seed is the first). false when the stream ends or fails
     // before that (reader().error()) or an event precedes the seed.
@@ -692,13 +767,31 @@ public:
         {
             if (not reader_.next(e)) return false;
             ++at_;
-            if (auto* s = std::get_if<SeedEv>(&e)) { b_ = CountableBelief(s->state, s->params); seeded_ = true; continue; }
+            if (auto* s = std::get_if<SeedEv>(&e))
+            {
+                if (on_seed) on_seed(*s);
+                b_ = CountableBelief(s->state, s->params);
+                seeded_ = true;
+                continue;
+            }
             if (not seeded_) return false;
             std::visit([&]<class E>(E& ev)
             {
                 if constexpr (std::is_same_v<E, BirthPosCovEv>) b_.set_birth_position_cov(ev.excess);
                 else if constexpr (std::is_same_v<E, RoomInteriorEv>) b_.set_room_interior(ev.c);
-                else if constexpr (std::is_same_v<E, UpdateEv>) { pre_ = b_; b_.update(ev.frame); ++updates_; }
+                else if constexpr (std::is_same_v<E, UpdateEv>)
+                {
+                    pre_ = b_;
+                    if (ev.frame.complement)
+                    {
+                        ++complements_;
+                        complements_unrecorded_ += ev.frame.complement->source.camera.model == rc::image::kModelUnknown;
+                        complements_rebuilt_ += rebuild_complement(ev.frame);
+                        complement_probe_frames_ += complement_probe_mismatches(ev.frame) > 0;
+                    }
+                    b_.update(ev.frame);
+                    ++updates_;
+                }
                 else if constexpr (std::is_same_v<E, ResultEv>)
                 {
                     if (std::memcmp(&ev.theta, &b_.state(), sizeof ev.theta) != 0) ++result_mismatches_;
@@ -720,6 +813,14 @@ public:
     int updates() const { return updates_; }
     int results() const { return results_; }
     int result_mismatches() const { return result_mismatches_; }
+    // Updates whose frame carried a mask complement, and how many of those were rebuilt (the rest replay with the term OFF).
+    int complements() const { return complements_; }
+    int complements_rebuilt() const { return complements_rebuilt_; }
+    // ... and how many failed the probe guard (complement_probe_mismatches > 0: libdsr drifted from the replay's pinhole copy).
+    int complement_probe_frames() const { return complement_probe_frames_; }
+    // ... and how many carry no recorded inputs (camera model unknown: a dump from before Task 1b, whose complement can never be
+    // rebuilt — the term replays OFF there, as a property of the TAPE, not of this build)
+    int complements_unrecorded() const { return complements_unrecorded_; }
     const Reader& reader() const { return reader_; }
 
 private:
@@ -727,7 +828,8 @@ private:
     CountableBelief b_, pre_;
     bool seeded_ = false;
     std::uint64_t at_ = 0;
-    int updates_ = 0, results_ = 0, result_mismatches_ = 0;
+    int updates_ = 0, results_ = 0, result_mismatches_ = 0, complements_ = 0, complements_rebuilt_ = 0;
+    int complement_probe_frames_ = 0, complements_unrecorded_ = 0;
 };
 
 // The first camera frame's points of a dump (a stand-in for the birth cloud, which the dump does not record: the birth happens

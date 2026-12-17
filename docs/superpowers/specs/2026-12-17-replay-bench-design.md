@@ -139,3 +139,37 @@ Marked (call) = my call, for the owner to check.
 - With a changed tracker, replayed births and associations can diverge from the recording. The per-belief frames are still
   the ones the live run built, so a counterfactual birth that the live run never made has no frames. tracker_replay already
   classifies AGREES / DIFFERS; the report must show how much of each run diverged.
+
+## Amendments 12-17 (implementation)
+
+Added after the final whole-branch review; the text above is unchanged.
+
+1. **Stage-1 tape set = tourEF** (`tourEF_p1`, `tourEFw_p2`), the first recording that carries the camera mask complement's
+   inputs (Task 1b). tourED / tourEE stay in the manifest as COUNTERFACTUAL-only rows: their complement was not recorded, so no
+   build reproduces them and their passes are always UNTRUSTED.
+2. **Self-check equality.** The engine results, footprint and gate covariance are compared bit for bit inside tracker_replay
+   (C++). Against the live track log, cx/cy/yaw/w/d/h and the `sd_*` columns are compared at the log's own print resolution
+   (6 significant digits, `{:.6g}`): the log is the only live record of them.
+3. **Unvisited rooms.** A GT object left unmatched in a room the robot never entered in the pass (no gt_error pose inside its
+   world polygon) is ungraded, not a miss.
+4. **NEES is reported twice**: with the belief covariance only (decision 6, `nees_*`) and with the room-fit error added
+   (`nees_*_fit`: the fit residual and its rotation uncertainty).
+5. **Not replayed.** A node with no replayed row (rests_on / support-bank instances with no dump, a missing or truncated dump)
+   is ungraded "not replayed (no dump)" in stage 1: never scored, never paired. Missing / truncated dumps and instances with no
+   dump are printed per pass as a note.
+6. **Per-instance verdicts; pairing on decisions.** tracker_replay gives each instance two sticky verdicts, DECISIONS (births,
+   merges, track order, assignment) and VALUES (engine results, footprint, gate covariance). Decision 7's "replayed decisions
+   DIFFER" means the decision verdict: paired differences use tracks whose decisions reproduce in both builds (a value
+   difference is the measured effect); decision-DIFFERS tracks get their own per-class line. The tape-level verdict is
+   unchanged.
+7. **Tracker shape gate is replayed.** The live agent associates with the shape gate on; the replay now builds each track's
+   shape envelope from the replayed belief. An initialised instance with no usable dump gates on its centre only, counted and
+   printed ("shape gate: N tracks centre-only"). Before this fix every tourEF tape replayed NOT REPRODUCED.
+8. **Recording-build identity is a pinned reference replayer.** The manifest's `reference_replayer` column names a pinned
+   tracker_replay that is the recording-equivalent replay of the pass whatever its build id (the shape-gate fix changed the
+   replayer's id, not the recorded agent code). Empty for the counterfactual rows. The tape's recorded build id stays printed.
+9. **Complement check.** Per pass and build the report prints the complement counts (carried / rebuilt / probe-guard
+   failures); a recording-equivalent replay that did not rebuild every carried complement, or failed the probe guard, makes the
+   pass UNTRUSTED; another build gets a note; a pre-1b tape prints "not recorded (pre-1b tape)".
+10. **Section 3 headline pools trusted passes only**; untrusted passes are reported in a separate block below it.
+
