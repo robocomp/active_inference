@@ -743,7 +743,9 @@ QJsonArray ChatSession::tools_json() const
         "move: \"go slower\", \"don't go faster than 0.3\", \"keep a metre from the table\", \"slow down near that "
         "chair\" (kind prefers with pref max_speed, max_turn_rate, clearance, slow_near). Give a number only if the "
         "person said one; the card shows every number to them. ALSO when they tell you "
-        "what they saw in the world: \"door_2 is shut\", \"the chair in the kitchen is gone\" (kind observes; not an "
+        "what they saw in the world: \"door_2 is shut\", \"the chair in the kitchen is gone\" (kind observes: put in "
+        "object the door or object EXACTLY as they named it, even one not in the STATE; never put a door or object you "
+        "can see in its place, the robot decides what the name refers to; not an "
         "instruction: \"I shut door_2\" is not a place preference).",
         QJsonObject{{"kind", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"name", "owns", "disowns", "forget", "names", "names_room", "prefers", "observes"}},
                                          {"description", "name: they tell their name; owns: an object is theirs; disowns: "
