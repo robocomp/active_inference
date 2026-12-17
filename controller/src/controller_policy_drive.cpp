@@ -13,6 +13,7 @@
 // its (v, w).
 #include "controller_session.h"
 #include "standpoint_fit.h"   // D4: rc::standpoint::place_unreachable
+#include "local_policy/control_period.h"   // C9: rollout_latency_s — the measured control period priced as latency
 
 #include <chrono>
 #include <cmath>
@@ -182,23 +183,14 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
     if (not grid_planner_.has_world()) { hold("no planner map yet — no cost-to-go"); return out; }
     // ★ C9 (spec 2026-11-02): the CONTROL PERIOD (measured per control cycle in sync_world_state — see below). It enters the rollouts below as part of the latency (the command
     //   decided now stays in force one period beyond the data it was decided on), so a slower loop is more cautious THROUGH the
-    //   contact probability itself. Below Policy.MinControlHz the policy does not drive at all.
+    //   contact probability itself. That is the ONLY place the rate enters: the Policy.MinControlHz hold was RETIRED by the
+    //   owner 2026-12-17 (tourEDw_p2: 200-290 ms ticks in a kitchen corner fell below 10 Hz, the gate held the base on 650 ticks
+    //   over 1m55s, and the held robot could never leave the spot that made the loop slow — the gate fed itself).
     // ★ MEASURED ON THE CONTROL LOOP, not between the policy's own ticks (2026-11-11, warm67 leg 3): during a door passage
     //   the cycles alternate between the policy and the passage's waits / refused steps, those ~180 ms gaps between POLICY
     //   ticks entered the period as if the loop were slow, read "5.6 Hz below the minimum 10 Hz", and the policy held the
     //   robot pinned at the door frame while the loop ran at 19 Hz. The period is now measured once per control cycle in
     //   sync_world_state (policy_period_s_), which is what the latency term also wants.
-    if (prm.policy_min_control_hz > 0.f and policy_period_s_ > 1.f / prm.policy_min_control_hz)
-    {
-        const std::string why = std::format("control rate {:.1f} Hz below the minimum {:.1f} Hz — holding", 1.f / policy_period_s_,
-                                            prm.policy_min_control_hz);
-        if (why.substr(0, 30) != policy_last_why_.substr(0, 30) or policy_last_mode_ != -2)
-            std::println("[policy] {}", why);
-        policy_last_why_ = why;
-        policy_last_mode_ = -2;
-        hold(why);
-        return out;
-    }
     // ★ Live fix 2 — A ROOM-FRAME CHANGE (policy_tick_gate.h RoomFrameGuard): everything held is in the old frame — reset
     //   it (goal, field, plan, evidence), and hold until a scan accepted after the change (registered in the new frame).
     if (policy_frame_.on_room(current_room_name_, steady_now_ms()))
@@ -551,7 +543,7 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
     //    circumscribed radius + v_max over (2 horizons + latency) + the brake + 6 sigma — beyond it a return is dropped
     //    (the contact model would prune it anyway; this keeps the denoising cheap).
     std::vector<rc::policy::Return> returns;
-    const float latency_s = pose_age_s + cmd_latency + policy_period_s_;   // C9: + the measured control period
+    const float latency_s = rc::policy::rollout_latency_s(pose_age_s, cmd_latency, policy_period_s_);   // C9: + the measured control period
     const float sigma_r = prm.lidar_range_sigma_m;
     const float reach = body.circumscribed_radius() + limits.v_max * (2.f * pp.horizon_s + latency_s)
                       + limits.v_max * limits.v_max / (2.f * std::max(0.05f, limits.d_lin)) + 6.f * sigma_r;

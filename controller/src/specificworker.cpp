@@ -1130,7 +1130,9 @@ void SpecificWorker::load_params()
 	cfgr.opt_cast<double>("Policy.ReleaseRiskMax", params.policy_release_risk_max, "a Release only below this P(contact)");
 	cfgr.opt_cast<double>("Policy.ProgressScaleM", params.policy_progress_scale_m, "metres of progress worth one nat over one horizon");
 	cfgr.opt_cast<double>("Policy.HorizonS", params.policy_horizon_s, "candidate hold time (s) before the brake tail");
-	cfgr.opt_cast<double>("Policy.MinControlHz", params.policy_min_control_hz, "FLAGGED SAFETY CONSTANT: below this control rate (Hz) the policy holds the base (2x the nominal 50 ms period); 0 = never");
+	// RETIRED 2026-12-17 (owner ruling, tourEDw_p2): the control-rate hold is gone; an old config's key is tolerated and ignored.
+	if (cfgr.maybe<double>("Policy.MinControlHz", "RETIRED 2026-12-17: the control-rate hold is gone; the measured period is priced as rollout latency").has_value())
+		std::println("[cfg] Policy.MinControlHz is RETIRED (owner ruling 2026-12-17) and ignored: the control period is priced as rollout latency, never gated");
 	cfgr.opt_cast<double>("ExploreTour.MaxRoomS", params.explore_max_room_s, "FLAGGED (decision 5): the exploration drive leaves a room not yet promoted after this many seconds — every such leave is logged as max-time");
 	cfgr.opt_cast<double>("Policy.CommandLatencyS", params.policy_command_latency_s, "PROVISIONAL: send -> wheels latency (s)");
 	cfgr.opt_cast<double>("Policy.MinLinearSpeedMps", params.policy_min_linear_speed_mps, "PROVISIONAL deadband when the capability is absent");

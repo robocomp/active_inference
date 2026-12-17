@@ -13,6 +13,7 @@
 #include "controller_approach_view.h"   // the canvas draws an object-approach's options (one arrow per side)
 #include "door_route.h"                 // the door route's waypoints (controller_door_passage.h ROUTE MODE)
 #include "local_policy/contact.h"       // Task 6: denoise_returns, the policy's surface model
+#include "local_policy/control_period.h"   // C9: the measured control period (EMA) the rollouts are priced with
 
 #include "controller_stage_timer.h"
 #include <algorithm>
@@ -127,14 +128,12 @@ bool ControllerSession::sync_world_state(std::uint64_t timestamp_ms,
                                          ControllerDisplay &display)
 {
     // C9 — THE CONTROL PERIOD, measured here once per control cycle (EMA; a gap beyond the tick gate's longest legitimate
-    // interval restarts it). The policy reads it for its minimum-rate hold and its rollouts' latency (controller_policy_drive.cpp).
+    // interval restarts it AT that interval — local_policy/control_period.h). The policy reads it for its rollouts' latency only
+    // (controller_policy_drive.cpp); the minimum-rate hold was retired by the owner 2026-12-17 (tourEDw_p2).
     {
         const double now_s = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        const double dt = policy_period_prev_s_ > 0.0 ? now_s - policy_period_prev_s_ : -1.0;
+        policy_period_s_ = rc::policy::control_period_ema(policy_period_s_, policy_period_prev_s_, now_s);
         policy_period_prev_s_ = now_s;
-        if (dt > 0.0 and dt <= rc::policy::PolicyTickGate::kMaxTickGapS)
-            policy_period_s_ = policy_period_s_ > 0.f ? 0.8f * policy_period_s_ + 0.2f * static_cast<float>(dt) : static_cast<float>(dt);
-        else policy_period_s_ = 0.f;
     }
     // ★ MOTION PREFERENCES: re-read from the graph HERE, every cycle and in every drive mode (read_target_in_room, the place
     //   preferences' refresh, is skipped in the mission / Target / Command-without-order modes), then the world model's

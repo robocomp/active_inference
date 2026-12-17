@@ -442,7 +442,8 @@ struct PassageFacts
 };
 
 /// The passage's note for this cycle, or nullopt when the passage is not what holds the robot (idle, or its step is
-/// on offer / executing — then the drive itself, or the selector, is what the verdict must describe).
+/// on offer / executing, or it is DRIVING its route leg — then the drive itself, or the selector, is what the verdict must
+/// describe).
 [[nodiscard]] inline std::optional<Note> passage_note(const PassageFacts &f, const AffordanceMemory &mem,
                                                       std::uint64_t now_ms,
                                                       std::source_location loc = std::source_location::current())
@@ -454,6 +455,10 @@ struct PassageFacts
                                 f.door),
                     site_of(loc)};
     if (f.state == "offered" or f.state == "executing") return std::nullopt;
+    // ROUTE MODE (controller_door_passage.h: step_state "route" / "driving in"): the passage is driving its leg, not waiting.
+    // tourEDw_p2 (owner ruling 2026-12-17): reported as PassageWaiting ("falls back once an earlier step is on offer (none is)"),
+    // it masked the real cause (a POLICY HOLD) and the stall clock gave up on a wait that was not one.
+    if (f.state == "route" or f.state == "driving in") return std::nullopt;
     std::string d = std::format("door passage step {}: ", f.step);
     if (f.state == "completed")
         d += std::format("'{}' completed {} (attempt {}) — waiting for {} to offer it again", f.required,
