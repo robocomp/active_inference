@@ -1,0 +1,14 @@
+# Yaw period per bench class (radians as a multiple of pi in the comment). 0 means any yaw is the same object.
+# common/concept_manifest/<cls>.concept.toml has no [prior.symmetry]; its [shape] symmetry is only "none" or "c2v",
+# which gt.py reads first (c2v -> pi). This file supplies the rest, and per-object overrides.
+[class]
+chair        = 6.283185307179586   # 2*pi: a chair has a front (backrest on the -y edge, chair.concept.toml)
+refrigerator = 6.283185307179586   # 2*pi: hinged front face (refrigerator.concept.toml symmetry none)
+bed          = 6.283185307179586   # 2*pi: head end differs from foot end
+nightstand   = 6.283185307179586   # 2*pi: drawer front
+toilet       = 6.283185307179586   # 2*pi: tank at the back
+hood         = 6.283185307179586   # 2*pi: manifest says the 180 deg front/back is NOT folded
+table        = 3.141592653589793   # pi: c2v, no front (table.concept.toml); w<->h swap is graded as an extent error
+
+[object]
+TABLE_ROUND  = 0.0                 # a cylinder top: any yaw is the same table
