@@ -23,12 +23,19 @@
 // (replayed = false; height, yaw variance and covariance NaN; measured from its matched_frames). An instance that vanishes between
 // two snapshots other than by a tracker merge (existence, class factor, a room change) loses its last row, as does a tape-only
 // instance at the end; dropped_last_rows counts them (an upper bound: a removal before the engine step logged no live row either).
+// SUPERSET: the replay emits a row for EVERY initialised instance on EVERY cycle, but the live agent skips its row on an unmeasured
+// cycle while the instance is barely born (matched_looks < MatchedFramesBeforeAging: SpecificWorker::process_countable_node returns
+// before log_track_row). The tape does not carry matched_looks, so those unmeasured rows are in the replay and not in the live log
+// (their values repeat the previous row: such a belief is not aged either). The MEASURED rows are one-to-one with the live log's.
+// A consumer that compares with the live log, or averages over updates as the live log would, must filter measured == 1.
 // BUILD (review I3): the tape names the build that recorded it (ParamsEv.build_id); a replay by another build — or of a v1 tape,
 // which names none — is a COUNTERFACTUAL even when every decision agrees; REPRODUCED needs the same build and no difference.
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -51,7 +58,9 @@ struct ReplayReport
     int merges_live = 0, merges_replay = 0, merge_mismatches = 0;
     int assign_mismatches = 0, cand_mismatches = 0, track_order_mismatches = 0, hold_mismatches = 0;
     int replayed_tracks = 0, recorded_tracks = 0, missing_dumps = 0;
-    int belief_rows = 0, dropped_last_rows = 0;      // on_belief's rows; the instances' last rows the tape cannot give (see BELIEFS)
+    // on_belief's rows; the instances' last rows the tape cannot give (see BELIEFS). belief_rows is a SUPERSET of the live track
+    // log's rows (the unmeasured rows of barely-born instances, which the live log skips): compare or average on measured == 1 only.
+    int belief_rows = 0, dropped_last_rows = 0;
     double max_fp_diff = 0.0, max_cov_diff = 0.0;     // replayed vs recorded instance footprint / gate covariance
     int engine_results = 0, engine_result_mismatches = 0;   // the live ResultEv vs the replayed belief (bit for bit)
     double scene_span_s = 0.0, wall_s = 0.0;

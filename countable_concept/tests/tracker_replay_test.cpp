@@ -26,6 +26,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <string>
 #include <vector>
@@ -143,13 +144,18 @@ struct LiveRow
 {
     std::uint64_t capture_ms = 0;
     bool measured = false;
+    double t_s = 0.0;   // scene seconds since the first packet, as the replay states them
     float cx = 0, cy = 0, h = 0, w = 0, d = 0, yaw = 0, var_yaw = 0;
     Eigen::Matrix<float, 6, 6> cov;
 };
+// Optional disturbances of the live run (1c): from cycle steer_from, the second-born instance fuses frames of object A instead of
+// its own slices, so its belief walks onto A's and the tracker's merge sweep drops one of the two; at cycle remove_at, after its
+// row is logged, the first-born instance is removed outside the tracker (as an existence removal would).
+struct LiveOpts { int steer_from = 0; int remove_at = 0; };
 using RowKey = std::pair<std::uint64_t, std::int64_t>;   // (node id, cycle)
 
 // The live run (see 1): the agent's cycle, trk::run_cycle, with hooks doing what the agent's do minus the graph. Returns the tape.
-static std::string live_run(const fs::path& dir, int& births_out, std::map<RowKey, LiveRow>* rows = nullptr)
+static std::string live_run(const fs::path& dir, int& births_out, std::map<RowKey, LiveRow>* rows = nullptr, LiveOpts opts = {})
 {
     fs::create_directories(dir);
     const std::string tape_path = (dir / "tracker_nightstand_1.bin").string();
@@ -169,6 +175,8 @@ static std::string live_run(const fs::path& dir, int& births_out, std::map<RowKe
     std::int64_t frame = 0;
     std::vector<trk::SliceIn> last_slices;
     births_out = 0;
+    Lcg steer_rng;
+    std::uint64_t first_stamp = 0;
 
     struct Hooks
     {
@@ -235,18 +243,19 @@ static std::string live_run(const fs::path& dir, int& births_out, std::map<RowKe
             last_slices = in.slices;
         }
         scene.observe_wall(in.stamp_ms);
+        if (first_stamp == 0) first_stamp = in.stamp_ms;
 
         trk::CycleEv rec = trk::run_cycle(st, std::move(in), P, scene, hooks, true);
 
         // the engine, after the tracker as in the agent's compute(): each instance fuses its assigned slices on a NEW observation
         // (the fitter's frame_id gate); the localisation chain's variance (I2) follows the robot's pose uncertainty, here a
         // made-up sawtooth so that the gate's share of it is never constant
+        std::set<std::uint64_t> fused;   // the instances that fused a frame this cycle (the live log's `measured`)
         for (auto& [id, inst] : insts)
         {
             if (not rec.in.new_observation) continue;
-            for (const int si : inst.assigned_mask_idxs)
+            const auto fuse = [&](const CountableFrame& f)
             {
-                const trk::SliceIn* s = trk::slice_of(rec.in, si);
                 if (not inst.ai2_initialized)
                 {
                     inst.ai2_belief = CountableBelief(inst.model.s, engine_params());
@@ -255,13 +264,24 @@ static std::string live_run(const fs::path& dir, int& births_out, std::map<RowKe
                     inst.replay->seed(inst.node_name, inst.model.s, engine_params());
                     inst.ai2_initialized = true;
                 }
-                const CountableFrame f = frame_of(*s);
                 inst.replay->update(k, false, f);
                 const float fe = inst.ai2_belief.update(f);
                 inst.replay->result(inst.ai2_belief, fe);
                 ++inst.matched_frames;
                 inst.model.s = inst.ai2_belief.state();
+                fused.insert(id);
+            };
+            // 1c's steer: the second-born instance, once initialised, fuses a frame of a box sliding onto A every new observation
+            // (whatever it was assigned), so its belief walks onto A's
+            if (opts.steer_from > 0 and k >= opts.steer_from and id == 101 and inst.ai2_initialized)
+            {   // a box sliding from B to A over 45 cycles: small steps, each within the belief's reach (a far box is clutter to it)
+                const float u = std::min(1.0f, float(k - opts.steer_from) / 45.0f);
+                inst.replay->inflate(5.0f, 0.1f);           // the box moves: let the belief forget (recorded, so the replay follows)
+                inst.ai2_belief.inflate_for_age(5.0f, 0.1f);
+                fuse(frame_of(slice_of_box(0, B + u * (A - B), steer_rng, 0.9f)));
+                continue;
             }
+            for (const int si : inst.assigned_mask_idxs) fuse(frame_of(*trk::slice_of(rec.in, si)));
             inst.chain_cov_xx = 0.004f * float(1 + k % 5);
             inst.chain_cov_yy = 0.002f * float(1 + k % 3);
         }
@@ -273,13 +293,15 @@ static std::string live_run(const fs::path& dir, int& births_out, std::map<RowKe
                 const auto& b = inst.ai2_belief;
                 const auto& s = b.state();
                 LiveRow r;
-                r.measured = rec.in.new_observation and not inst.assigned_mask_idxs.empty();
+                r.measured = fused.contains(id);
                 r.capture_ms = r.measured ? rec.in.stamp_ms : 0;
                 r.cx = s.cx; r.cy = s.cy; r.h = b.params().span().height(s.H); r.w = s.w; r.d = s.h; r.yaw = s.yaw;
                 r.var_yaw = b.yaw_marginal_var();
+                r.t_s = scene.interval_s(first_stamp, rec.in.stamp_ms);
                 r.cov = b.covariance();
                 (*rows)[{id, rec.in.cycle}] = r;
             }
+        if (opts.remove_at == k) insts.erase(100);   // after its row: the live log has this cycle, the tape's next snapshot has no 100
         tape->cycle(std::move(rec));
     }
     return tape_path;
@@ -358,9 +380,10 @@ static bool to_v1(const std::string& src, const std::string& dst)
 // yaw marginal variance and covariance. The instance `recorded_id` (its dump deleted) must come from the tape instead: replayed =
 // false, the footprint as recorded (bit for bit), the height, yaw variance and covariance NaN.
 static bool bits_eq(const void* a, const void* b, std::size_t n) { return std::memcmp(a, b, n) == 0; }
-static void check_rows(const char* what, const std::map<RowKey, LiveRow>& live, const std::vector<trk::BeliefRow>& rows,
-                       const trk::ReplayReport& rep, std::uint64_t recorded_id)
+static std::vector<RowKey> check_rows(const char* what, const std::map<RowKey, LiveRow>& live, const std::vector<trk::BeliefRow>& rows,
+                                     const trk::ReplayReport& rep, std::uint64_t recorded_id)
 {
+    std::vector<RowKey> missing_keys;
     std::map<RowKey, const trk::BeliefRow*> by;
     int dup = 0, missing = 0, extra = 0, meas = 0, flag = 0, state = 0, cov = 0, n_rec = 0, n_measured = 0;
     for (const auto& r : rows) if (not by.emplace(RowKey{r.node_id, r.cycle}, &r).second) ++dup;
@@ -368,12 +391,12 @@ static void check_rows(const char* what, const std::map<RowKey, LiveRow>& live, 
     for (const auto& [key, l] : live)
     {
         const auto it = by.find(key);
-        if (it == by.end()) { ++missing; continue; }
+        if (it == by.end()) { ++missing; missing_keys.push_back(key); continue; }
         const trk::BeliefRow& r = *it->second;
         const bool rec = r.node_id == recorded_id;
         n_rec += rec ? 1 : 0;
         n_measured += r.measured ? 1 : 0;
-        if (r.measured != l.measured or r.capture_ms != l.capture_ms or not (r.t_s >= 0.0)) ++meas;
+        if (r.measured != l.measured or r.capture_ms != l.capture_ms or not bits_eq(&r.t_s, &l.t_s, sizeof r.t_s)) ++meas;
         if (r.replayed == rec) ++flag;
         if (not (bits_eq(&r.cx, &l.cx, 4) and bits_eq(&r.cy, &l.cy, 4) and bits_eq(&r.w, &l.w, 4) and bits_eq(&r.d, &l.d, 4)
                  and bits_eq(&r.yaw, &l.yaw, 4))) ++state;
@@ -395,6 +418,7 @@ static void check_rows(const char* what, const std::map<RowKey, LiveRow>& live, 
     CHECK(meas == 0 and flag == 0 and state == 0 and cov == 0);
     CHECK(n_measured > 0);
     CHECK((recorded_id == 0) == (n_rec == 0));
+    return missing_keys;
 }
 static trk::ReplayReport replay_rows(const std::string& tape, const std::string& dump_dir, std::vector<trk::BeliefRow>& out)
 {
@@ -453,6 +477,39 @@ int main(int argc, char** argv)
         const auto rm = replay_rows(tape, dir2.string(), rows);
         CHECK(rm.missing_dumps == 1 and rm.recorded_tracks > 0 and rm.dropped_last_rows == 1);
         check_rows("one dump deleted", live_rows, rows, rm, victim);
+    }
+
+    // 1c. instances that vanish between two snapshots. (a) A merge: the dropped instance's last row is the cycle before the merge
+    //     (the merge runs in the tracker, before that cycle's engine step: the live log has no row for it), so nothing is lost and
+    //     dropped_last_rows stays 0 — the merge exclusion. (b) A removal outside the tracker after the cycle's row was logged: the
+    //     next snapshot has no instance, so that row is lost and counted (dropped_last_rows = 1, the one missing key).
+    {
+        int bm = 0;
+        std::map<RowKey, LiveRow> live_m;
+        const fs::path dm = dir / "merge";
+        const std::string tape_m = live_run(dm, bm, &live_m, {.steer_from = 100});
+        std::vector<trk::BeliefRow> rows;
+        const auto rm = replay_rows(tape_m, dm.string(), rows);
+        std::printf("tracker_replay_test: merge case: births %d, merges live %d replay %d, %s\n", bm, rm.merges_live, rm.merges_replay,
+                    rm.verdict().c_str());
+        // the merged-away instance vanished mid-run: its live rows end before the last cycle, and the replay still has every one
+        std::map<std::uint64_t, std::int64_t> last_cycle;
+        for (const auto& [key, l] : live_m) last_cycle[key.first] = std::max(last_cycle[key.first], key.second);
+        CHECK(std::ranges::count_if(last_cycle, [](const auto& kv) { return kv.second < 160; }) == 1);
+        CHECK(rm.reproduced() and rm.merges_live >= 1 and rm.dropped_last_rows == 0);
+        const auto miss_m = check_rows("merge", live_m, rows, rm, 0);
+        CHECK(miss_m.empty());
+
+        int br = 0;
+        std::map<RowKey, LiveRow> live_r;
+        const fs::path dr = dir / "removal";
+        const std::string tape_r = live_run(dr, br, &live_r, {.remove_at = 120});
+        const auto rr = replay_rows(tape_r, dr.string(), rows);
+        std::printf("tracker_replay_test: removal case: births %d, %s\n", br, rr.verdict().c_str());
+        CHECK(rr.reproduced() and rr.dropped_last_rows == 1);
+        CHECK(live_r.contains({100, 120}) and not live_r.contains({100, 121}));
+        const auto miss_r = check_rows("removal", live_r, rows, rr, 0);
+        CHECK(miss_r.size() == 1 and miss_r.front() == RowKey(100, 120));
     }
 
     // 2. teeth
