@@ -13,6 +13,16 @@
 //      with the live cycle's; the replayed footprints/covariances with the recorded ones; each live engine result bit for bit.
 // The instance SET is the tape's: removals made outside the tracker (existence, class factor, a room change) are read from the
 // next cycle's instance list, not re-decided — exact for reproduction, the honest limit for a counterfactual.
+// BELIEFS (object replay bench, Task 1): replay_tape's on_belief receives the replayed PUBLISHED belief of every initialised
+// instance per cycle, as SpecificWorker::log_track_row writes it to the live track log (state, height = span().height(H), the
+// float covariance(), yaw_marginal_var()). TIMING: the tape's instance snapshot is taken in the tracker, BEFORE the cycle's engine
+// step, so the stream stepped at tape cycle k holds the belief at the END of cycle k-1 — the live row of cycle k-1. The row emitted
+// at cycle k therefore describes cycle k-1 (its cycle, capture stamp and scene time); measured = the stream absorbed an update
+// since the instance's previous row (capture_ms = cycle k-1's stamp, else 0, as the live log). The last cycle's rows come from a
+// final flush of each replayed stream to its end. An instance with no usable dump gives a row from the tape's footprint
+// (replayed = false; height, yaw variance and covariance NaN; measured from its matched_frames). An instance that vanishes between
+// two snapshots other than by a tracker merge (existence, class factor, a room change) loses its last row, as does a tape-only
+// instance at the end; dropped_last_rows counts them (an upper bound: a removal before the engine step logged no live row either).
 // BUILD (review I3): the tape names the build that recorded it (ParamsEv.build_id); a replay by another build — or of a v1 tape,
 // which names none — is a COUNTERFACTUAL even when every decision agrees; REPRODUCED needs the same build and no difference.
 #pragma once
@@ -23,6 +33,7 @@
 #include <filesystem>
 #include <format>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -40,6 +51,7 @@ struct ReplayReport
     int merges_live = 0, merges_replay = 0, merge_mismatches = 0;
     int assign_mismatches = 0, cand_mismatches = 0, track_order_mismatches = 0, hold_mismatches = 0;
     int replayed_tracks = 0, recorded_tracks = 0, missing_dumps = 0;
+    int belief_rows = 0, dropped_last_rows = 0;      // on_belief's rows; the instances' last rows the tape cannot give (see BELIEFS)
     double max_fp_diff = 0.0, max_cov_diff = 0.0;     // replayed vs recorded instance footprint / gate covariance
     int engine_results = 0, engine_result_mismatches = 0;   // the live ResultEv vs the replayed belief (bit for bit)
     double scene_span_s = 0.0, wall_s = 0.0;
@@ -64,8 +76,44 @@ struct ReplayReport
     }
 };
 
+// One replayed belief row (BELIEFS above): the published belief at the end of tape cycle `cycle`'s engine step, in the track
+// log's names: h = the vertical extent (span().height(H)), d = the state's h (depth); cov over θ = (cx, cy, H, w, h, yaw) =
+// (cx, cy, h, w, d, yaw) in track-log names, the float covariance() every reader sees.
+struct BeliefRow
+{
+    std::uint64_t node_id = 0;
+    std::string node;
+    std::int64_t cycle = 0;           // the tape cycle described (the live run's tracker cycle)
+    std::uint64_t capture_ms = 0;     // the cycle's packet stamp when measured, else 0 (as the live log)
+    double t_s = 0.0;                 // scene seconds since the tape's first packet, at that cycle
+    bool measured = false, replayed = false;
+    float cx = 0, cy = 0, h = 0, w = 0, d = 0, yaw = 0;
+    float var_yaw_marg = 0;           // yaw_marginal_var(): the live log's sd_yaw is its sqrt
+    Eigen::Matrix<float, 6, 6> cov = Eigen::Matrix<float, 6, 6>::Zero();
+};
+
 namespace detail
 {
+inline BeliefRow belief_row(const CountableBelief& b)
+{
+    BeliefRow r;
+    const auto& s = b.state();
+    r.cx = s.cx; r.cy = s.cy; r.h = b.params().span().height(s.H); r.w = s.w; r.d = s.h; r.yaw = s.yaw;
+    r.var_yaw_marg = b.yaw_marginal_var();
+    r.cov = b.covariance();
+    r.replayed = true;
+    return r;
+}
+inline BeliefRow recorded_row(const rc::geom::Footprint& fp)
+{
+    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+    BeliefRow r;
+    r.cx = fp.cx; r.cy = fp.cy; r.h = nan; r.w = fp.w; r.d = fp.h; r.yaw = fp.yaw;
+    r.var_yaw_marg = nan;
+    r.cov.setConstant(nan);
+    return r;
+}
+
 // The replay's view of an instance: the fields the agent's templates (track_view, merge_sweep) read.
 struct BeliefView
 {
@@ -106,9 +154,10 @@ inline double fp_diff(const rc::geom::Footprint& a, const ModelView::S& b)
 
 // tape: the tracker tape; dump_dir: where the instances' dumps are (looked up by file name; default the tape's directory);
 // replay_build: this binary's build id (RC_BUILD_ID); tweak: a test hook that alters the core's params before the replay (a stand-in
-// for a code change to a gate — the teeth check).
+// for a code change to a gate — the teeth check); on_belief: the replayed beliefs (BELIEFS above), one call per row.
 inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, const std::string& replay_build, bool verbose = false,
-                                const std::function<void(CoreParams&)>& tweak = {})
+                                const std::function<void(CoreParams&)>& tweak = {},
+                                const std::function<void(const BeliefRow&)>& on_belief = {})
 {
     namespace fs = std::filesystem;
     ReplayReport rep;
@@ -131,6 +180,31 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
     std::uint64_t wall_first = 0;
     const auto miss = [&](std::string s) { if (rep.mismatches.size() < 200) rep.mismatches.push_back(std::move(s)); };
 
+    // BELIEFS: the previous tape cycle (the one this cycle's snapshot closes), each stream's update count at its last row, each
+    // instance's matched_frames at its last row (the tape-only rows' measured flag), and the previous snapshot's instances
+    struct PrevCycle { bool valid = false; std::int64_t cycle = 0; std::uint64_t stamp_ms = 0; double t_s = 0.0; };
+    struct SnapInst { std::uint64_t id = 0; bool initialized = false; bool replayed = false; std::string node, stream; };
+    PrevCycle prev;
+    std::map<std::string, int> updates_at_row;
+    std::map<std::uint64_t, std::int32_t> matched_at_row;
+    std::vector<SnapInst> prev_snap;
+    std::vector<std::uint64_t> prev_merge_drop;
+    const auto emit = [&](BeliefRow row, std::uint64_t id, const std::string& node, bool measured)
+    {
+        row.node_id = id; row.node = node; row.cycle = prev.cycle; row.t_s = prev.t_s;
+        row.measured = measured; row.capture_ms = measured ? prev.stamp_ms : 0;
+        ++rep.belief_rows;
+        if (on_belief) on_belief(row);
+    };
+    // the stream's updates since its last row (and remember the count)
+    const auto absorbed = [&](const std::string& stream, const rc::replay::Stepper& sp)
+    {
+        int& at = updates_at_row[stream];
+        const bool m = sp.updates() > at;
+        at = sp.updates();
+        return m;
+    };
+
     while (rd.next(e))
     {
         auto* evp = std::get_if<CycleEv>(&e);
@@ -140,6 +214,15 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
         const rc::capture::SceneTime scene = rec.scene.scene();
         if (wall_first == 0 and rec.in.pkt_valid) wall_first = rec.in.stamp_ms;
         const double t_s = scene.interval_s(wall_first, rec.in.stamp_ms);
+
+        // BELIEFS: an instance initialised in the previous snapshot, gone from this one and not merged away by the previous cycle's
+        // tracker, lost its last row
+        if (prev.valid)
+            for (const auto& p : prev_snap)
+                if (p.initialized and not std::ranges::contains(prev_merge_drop, p.id)
+                    and std::ranges::none_of(rec.insts, [&](const InstIn& i) { return i.id == p.id; }))
+                    ++rep.dropped_last_rows;
+        std::vector<SnapInst> snap;
 
         // 1. the instances, from the replayed engine where the dump holds them
         detail::Ordered insts;
@@ -170,6 +253,21 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                     replayed = true;
                 }
             }
+            // BELIEFS: this snapshot closes the previous cycle's engine step (a snapshot with no previous cycle has no row)
+            SnapInst si{ri.id, ri.initialized, replayed, ri.node, ri.dump.empty() ? std::string{} : fs::path(ri.dump).filename().string()};
+            if (prev.valid and ri.initialized)
+            {
+                std::int32_t& mf = matched_at_row[ri.id];
+                const bool mf_grew = ri.matched_frames > mf;
+                mf = ri.matched_frames;
+                if (replayed)
+                {
+                    const auto& sp = *streams.at(si.stream);
+                    emit(detail::belief_row(sp.belief()), ri.id, ri.node, absorbed(si.stream, sp));
+                }
+                else emit(detail::recorded_row(ri.fp), ri.id, ri.node, mf_grew);
+            }
+            snap.push_back(std::move(si));
             if (replayed)
             {
                 ++rep.replayed_tracks;
@@ -247,8 +345,22 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
         }
         if (not same) { ++rep.birth_mismatches; miss(std::format("cycle {} t={:.2f}s: births differ", rec.in.cycle, t_s)); }
         if (wall_first != 0 and rec.in.pkt_valid) rep.scene_span_s = std::max(rep.scene_span_s, t_s);
+        prev = {true, rec.in.cycle, rec.in.stamp_ms, t_s};
+        prev_snap = std::move(snap);
+        prev_merge_drop = rec.out.merge_drop;
     }
     if (not rd.error().empty()) rep.error = "tape: " + rd.error();
+    // BELIEFS: the last cycle's rows — each replayed stream of the last snapshot stepped to its end (the events after the snapshot are
+    // the last cycle's engine step); a tape-only instance has no state after the snapshot
+    if (prev.valid)
+        for (const auto& p : prev_snap)
+        {
+            if (not p.initialized or std::ranges::contains(prev_merge_drop, p.id)) continue;
+            if (not p.replayed) { ++rep.dropped_last_rows; continue; }
+            auto& sp = *streams.at(p.stream);
+            sp.advance_to(std::numeric_limits<std::uint64_t>::max());   // false at the stream's end: expected
+            emit(detail::belief_row(sp.belief()), p.id, p.node, absorbed(p.stream, sp));
+        }
     for (const auto& [name, sp] : streams)
     {
         rep.engine_results += sp->results();

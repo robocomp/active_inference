@@ -19,6 +19,7 @@
 //    require REPRODUCED. ctest passes the committed fixture when one exists (none can yet: see task-TR1-report).
 // Speed: the replay's scene seconds per wall second is printed.
 // Run: ./tracker_replay_test [--keep] [TAPE.bin [DUMP_DIR]]
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -53,12 +54,13 @@ struct Lcg
 
 // The test object: the nightstand of engine_golden_test / replay_test.
 static constexpr float kH = 0.62f, kW = 0.51f;
+static bool g_persistent = false;   // 5: the persistent-path closed loop (the published covariance is then the engine's mirror)
 static CountableBeliefParams engine_params()
 {
     CountableBeliefParams p;
     p.prior_footprint_m = kW; p.prior_footprint_std = 0.06f; p.prior_height_m = kH; p.prior_height_std = 0.10f;
     p.plaus_height_min = 0.40f; p.plaus_height_soft = 0.08f;
-    p.persistent = false;   // the localisation chain enters the gate only off the persistent path (review I2 needs it to count)
+    p.persistent = g_persistent;   // off: the localisation chain enters the gate only off the persistent path (review I2 needs it to count)
     p.beam = ts::test_beam_config();
     p.layer_spread_m = {0.025f, 0.025f, 0.0f, 0.04f, 0.05f, 0.0f};
     return p;
@@ -135,8 +137,19 @@ struct TestInst
     std::vector<int> assigned_mask_idxs;
 };
 
+// One live belief row, as SpecificWorker::log_track_row writes it: the PUBLISHED belief after the cycle's engine step, for every
+// initialised instance; capture_ms = the packet's stamp when the instance fused a slice this cycle, else 0.
+struct LiveRow
+{
+    std::uint64_t capture_ms = 0;
+    bool measured = false;
+    float cx = 0, cy = 0, h = 0, w = 0, d = 0, yaw = 0, var_yaw = 0;
+    Eigen::Matrix<float, 6, 6> cov;
+};
+using RowKey = std::pair<std::uint64_t, std::int64_t>;   // (node id, cycle)
+
 // The live run (see 1): the agent's cycle, trk::run_cycle, with hooks doing what the agent's do minus the graph. Returns the tape.
-static std::string live_run(const fs::path& dir, int& births_out)
+static std::string live_run(const fs::path& dir, int& births_out, std::map<RowKey, LiveRow>* rows = nullptr)
 {
     fs::create_directories(dir);
     const std::string tape_path = (dir / "tracker_nightstand_1.bin").string();
@@ -252,6 +265,21 @@ static std::string live_run(const fs::path& dir, int& births_out)
             inst.chain_cov_xx = 0.004f * float(1 + k % 5);
             inst.chain_cov_yy = 0.002f * float(1 + k % 3);
         }
+        // the live track log's rows (log_track_row): the published belief after this cycle's engine step
+        if (rows)
+            for (const auto& [id, inst] : insts)
+            {
+                if (not inst.ai2_initialized) continue;
+                const auto& b = inst.ai2_belief;
+                const auto& s = b.state();
+                LiveRow r;
+                r.measured = rec.in.new_observation and not inst.assigned_mask_idxs.empty();
+                r.capture_ms = r.measured ? rec.in.stamp_ms : 0;
+                r.cx = s.cx; r.cy = s.cy; r.h = b.params().span().height(s.H); r.w = s.w; r.d = s.h; r.yaw = s.yaw;
+                r.var_yaw = b.yaw_marginal_var();
+                r.cov = b.covariance();
+                (*rows)[{id, rec.in.cycle}] = r;
+            }
         tape->cycle(std::move(rec));
     }
     return tape_path;
@@ -325,6 +353,55 @@ static bool to_v1(const std::string& src, const std::string& dst)
     return bool(f);
 }
 
+// The replayed belief rows (replay_tape's on_belief) against the live run's: one per (instance, cycle) the live run logged — less
+// the ones the report counts as dropped — with the same measured flag and capture stamp and, bit for bit, the same published state,
+// yaw marginal variance and covariance. The instance `recorded_id` (its dump deleted) must come from the tape instead: replayed =
+// false, the footprint as recorded (bit for bit), the height, yaw variance and covariance NaN.
+static bool bits_eq(const void* a, const void* b, std::size_t n) { return std::memcmp(a, b, n) == 0; }
+static void check_rows(const char* what, const std::map<RowKey, LiveRow>& live, const std::vector<trk::BeliefRow>& rows,
+                       const trk::ReplayReport& rep, std::uint64_t recorded_id)
+{
+    std::map<RowKey, const trk::BeliefRow*> by;
+    int dup = 0, missing = 0, extra = 0, meas = 0, flag = 0, state = 0, cov = 0, n_rec = 0, n_measured = 0;
+    for (const auto& r : rows) if (not by.emplace(RowKey{r.node_id, r.cycle}, &r).second) ++dup;
+    for (const auto& [key, r] : by) if (not live.contains(key)) ++extra;
+    for (const auto& [key, l] : live)
+    {
+        const auto it = by.find(key);
+        if (it == by.end()) { ++missing; continue; }
+        const trk::BeliefRow& r = *it->second;
+        const bool rec = r.node_id == recorded_id;
+        n_rec += rec ? 1 : 0;
+        n_measured += r.measured ? 1 : 0;
+        if (r.measured != l.measured or r.capture_ms != l.capture_ms or not (r.t_s >= 0.0)) ++meas;
+        if (r.replayed == rec) ++flag;
+        if (not (bits_eq(&r.cx, &l.cx, 4) and bits_eq(&r.cy, &l.cy, 4) and bits_eq(&r.w, &l.w, 4) and bits_eq(&r.d, &l.d, 4)
+                 and bits_eq(&r.yaw, &l.yaw, 4))) ++state;
+        if (rec)
+        {
+            if (not (std::isnan(r.h) and std::isnan(r.var_yaw_marg) and r.cov.array().isNaN().all())) ++cov;
+        }
+        else
+        {
+            if (not (bits_eq(&r.h, &l.h, 4) and bits_eq(&r.var_yaw_marg, &l.var_yaw, 4))) ++state;
+            if (not bits_eq(r.cov.data(), l.cov.data(), sizeof(float) * 36)) ++cov;
+        }
+    }
+    std::printf("tracker_replay_test: belief rows (%s): live %zu, replayed %zu (measured %d, from the tape %d), dropped last rows %d; "
+                "missing %d extra %d duplicate %d; differ: measured/stamp %d, replayed flag %d, state %d, covariance %d\n", what,
+                live.size(), rows.size(), n_measured, n_rec, rep.dropped_last_rows, missing, extra, dup, meas, flag, state, cov);
+    CHECK(rows.size() + std::size_t(rep.dropped_last_rows) == live.size());
+    CHECK(missing == rep.dropped_last_rows and extra == 0 and dup == 0);
+    CHECK(meas == 0 and flag == 0 and state == 0 and cov == 0);
+    CHECK(n_measured > 0);
+    CHECK((recorded_id == 0) == (n_rec == 0));
+}
+static trk::ReplayReport replay_rows(const std::string& tape, const std::string& dump_dir, std::vector<trk::BeliefRow>& out)
+{
+    out.clear();
+    return trk::replay_tape(tape, dump_dir, RC_BUILD_ID, false, {}, [&](const trk::BeliefRow& r) { out.push_back(r); });
+}
+
 int main(int argc, char** argv)
 {
     // --keep: leave the tape and dumps in the temp dir (to replay them with tools/replay/tracker_replay, e.g. after a code change)
@@ -335,7 +412,8 @@ int main(int argc, char** argv)
 
     // 1. closed loop
     int births = 0;
-    const std::string tape = live_run(dir, births);
+    std::map<RowKey, LiveRow> live_rows;
+    const std::string tape = live_run(dir, births, &live_rows);
     CHECK(births == 2);   // A and B; the 3-frame phantom never matures
     const auto r = trk::replay_tape(tape, dir.string(), RC_BUILD_ID);
     for (const auto& m : r.mismatches) std::printf("  %s\n", m.c_str());
@@ -351,6 +429,31 @@ int main(int argc, char** argv)
     CHECK(r.births_live == 2 and r.births_replay == 2);
     CHECK(r.replayed_tracks > 200 and r.engine_results > 200);
     CHECK(r.reproduced() and r.verdict() == "REPRODUCED");
+
+    // 1b. the replayed beliefs (object replay bench, Task 1): the row emitted at tape cycle k is the belief at the end of cycle
+    //     k-1's engine step (the tape's snapshot precedes the cycle's update), the last cycle's from a final flush of each stream
+    {
+        std::vector<trk::BeliefRow> rows;
+        const auto rb = replay_rows(tape, dir.string(), rows);
+        CHECK(rb.reproduced() and rb.dropped_last_rows == 0);
+        check_rows("all dumps", live_rows, rows, rb, 0);
+        // one instance's dump deleted: its rows come from the tape (counted, never dropped silently); its last row has no
+        // recorded state after the last cycle, so it is counted in dropped_last_rows
+        const std::uint64_t victim = live_rows.begin()->first.first;
+        const fs::path dir2 = dir / "missing_dump";
+        fs::create_directories(dir2);
+        int deleted = 0;
+        for (const auto& f : fs::directory_iterator(dir))
+        {
+            if (not f.is_regular_file()) continue;
+            if (f.path().filename().string().starts_with(std::format("nightstand_{}_", victim))) { ++deleted; continue; }
+            fs::copy_file(f.path(), dir2 / f.path().filename());
+        }
+        CHECK(deleted == 1);
+        const auto rm = replay_rows(tape, dir2.string(), rows);
+        CHECK(rm.missing_dumps == 1 and rm.recorded_tracks > 0 and rm.dropped_last_rows == 1);
+        check_rows("one dump deleted", live_rows, rows, rm, victim);
+    }
 
     // 2. teeth
     // 2a. the input: one slice of A moved 0.5 m in the cycle of the first birth
@@ -442,6 +545,26 @@ int main(int argc, char** argv)
         std::printf("tracker_replay_test: fixture %s: %d cycles, births live %d replay %d, %s\n", argv[1], rf.cycles, rf.births_live,
                     rf.births_replay, (rf.verdict() + " " + rf.error).c_str());
         CHECK(rf.reproduced());
+    }
+
+    // 5. the persistent path (the agents' live setting, Model.LidarMeasuresOnGated): the rows carry the published state and the
+    //    float covariance the engine mirrors, bit for bit — the check is not run on a flag-off covariance only
+    {
+        g_persistent = true;
+        const fs::path dirp = dir / "persistent";
+        int births_p = 0;
+        std::map<RowKey, LiveRow> live_p;
+        const std::string tape_p = live_run(dirp, births_p, &live_p);
+        std::vector<trk::BeliefRow> rows;
+        const auto rp = replay_rows(tape_p, dirp.string(), rows);
+        std::printf("tracker_replay_test: persistent: births %d, %d cycles, engine %d/%d results bit-identical: %s\n", births_p, rp.cycles,
+                    rp.engine_results - rp.engine_result_mismatches, rp.engine_results, rp.verdict().c_str());
+        CHECK(births_p >= 1 and rp.reproduced() and rp.engine_results > 0);
+        check_rows("persistent", live_p, rows, rp, 0);
+        float max_cov = 0.0f;
+        for (const auto& b : rows) max_cov = std::max(max_cov, b.cov.cwiseAbs().maxCoeff());
+        CHECK(max_cov > 0.0f);
+        g_persistent = false;
     }
 
     if (not keep) fs::remove_all(dir);
