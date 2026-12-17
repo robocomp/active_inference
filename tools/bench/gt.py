@@ -1,9 +1,24 @@
-"""Ground truth for the object replay bench: poses from gt_objects.tsv, sizes read from the living .wbt as found."""
+"""Ground truth for the object replay bench: poses from gt_objects.tsv, sizes read from the living .wbt as found.
+
+Axes. The engine state is theta = (cx, cy, H, w, h, yaw) with w = width along local X and h = depth along local Y of the
+yaw-rotated box (countable_belief.h:12); the bench's `d` is that h. The node's rotation is applied ONLY through yaw: extents
+are measured in the node's own local frame, never rotated into the room frame. Local X/Y are Webots' for every class
+except where a manifest says otherwise (AXES below, evidence in the comments):
+  chair, nightstand, refrigerator, table: w = Webots local X, d = Webots local Y (square or unlabelled in the manifests).
+  bed:    w = Webots local Y (1.75), d = Webots local X (2.10): bed.concept.toml says w is the 1.75 width and the
+          Bed.proto bounding boxes are 2.1 long along x.
+  hood:   w = Webots local Y (along the wall), d = Webots local X (out from the wall): hood.concept.toml.
+  toilet: w = Webots local Y (0.59, tank width), d = Webots local X (0.74, front-to-back): toilet.concept.toml has w 0.496
+          (tank) and depth 0.713, and the proto is longer in x.
+H is the node's vertical extent (h in the track log). The YAW is the GT yaw of the node, NOT shifted into the engine's
+local frame: for a class whose axes are swapped (bed, hood, toilet) the engine yaw differs from it by a quarter turn; that is
+not applied here (unverified)."""
 from __future__ import annotations
 
 import math
 import re
 import tomllib
+import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -24,6 +39,7 @@ class GtObject:
     d: float | None
     h: float | None
     size_source: str
+    pose_note: str | None = None  # why the pose is ungraded, else None
 
 
 def class_of(name: str) -> str | None:
@@ -105,6 +121,7 @@ def _is_num(t: str) -> bool:
 class _Parser:
     def __init__(self, toks: list[str]):
         self.t, self.i = toks, 0
+        self.defs: dict[str, Node] = {}
 
     def peek(self):
         return self.t[self.i] if self.i < len(self.t) else None
@@ -119,12 +136,12 @@ class _Parser:
         fields = {}
         while self.peek() != "}":
             name = self.next()
-            if name == "IS":  # proto field binding: skip
-                self.next()
-                continue
             fields[name] = self.value()
         self.next()
-        return Node(typ, fields, def_name)
+        nd = Node(typ, fields, def_name)
+        if def_name:
+            self.defs[def_name] = nd
+        return nd
 
     def value(self):
         t = self.peek()
@@ -132,9 +149,13 @@ class _Parser:
             self.next()
             d = self.next()
             return self.node(d)
+        if t == "IS":
+            self.next()
+            return ("IS", self.next())
         if t == "USE":
             self.next()
-            return ("USE", self.next())
+            u = self.next()
+            return self.defs.get(u, ("USE", u))
         if t == "[":
             self.next()
             items = []
@@ -212,7 +233,22 @@ def _apply(pts, node: Node):
     return out
 
 
-def _mesh_points(url: str, world_dir: Path):
+CACHE = Path.home() / ".cache/Cyberbotics/Webots/assets"
+
+
+def _cache_file(url: str) -> Path:
+    """Webots names its asset cache by the sha1 of the full URL (verified: sha1 of the Chair.proto URL is the Chair file)."""
+    return CACHE / hashlib.sha1(url.encode()).hexdigest()
+
+
+def _mesh_points(url: str, world_dir, base_url: str | None = None):
+    if base_url is not None:
+        f = _cache_file(base_url.rsplit("/", 1)[0] + "/" + url)
+        if not f.exists():
+            return None
+        if "<COLLADA" in f.read_text(errors="ignore")[:200]:
+            return None
+        return [[float(v) for v in ln.split()[1:4]] for ln in f.read_text().splitlines() if ln.startswith("v ")]
     f = world_dir / url
     if not f.exists():
         return None
@@ -230,7 +266,7 @@ def _mesh_points(url: str, world_dir: Path):
     return None
 
 
-def _geom_points(g, world_dir: Path):
+def _geom_points(g, world_dir: Path, base_url: str | None = None):
     """(points, source) of one geometry node, or (None, None)."""
     if g.type == "Box":
         sx, sy, sz = g.fields["size"]
@@ -243,33 +279,89 @@ def _geom_points(g, world_dir: Path):
         return [pts[i:i + 3] for i in range(0, len(pts), 3)], "IndexedFaceSet.coord"
     if g.type == "Mesh":
         urls = g.fields.get("url", [])
-        pts = _mesh_points(urls[0], world_dir) if urls else None
-        return (pts, f"Mesh:{urls[0]}") if pts else (None, None)
+        pts = _mesh_points(urls[0] if isinstance(urls, list) else urls, world_dir, base_url) if urls else None
+        u0 = urls[0] if isinstance(urls, list) else urls
+        return (pts, f"Mesh:{u0}") if pts else (None, None)
     return None, None
 
 
-def _walk(n: Node, world_dir: Path, acc: list, srcs: set):
+def _walk(n: Node, world_dir: Path, acc: list, srcs: set, base_url: str | None = None):
     if n.type == "Shape":
         g = n.fields.get("geometry")
         if isinstance(g, Node):
-            pts, src = _geom_points(g, world_dir)
+            pts, src = _geom_points(g, world_dir, base_url)
             if pts:
                 acc.extend(pts); srcs.add(src)
         return
     for c in n.fields.get("children", []):
         if isinstance(c, Node):
             sub, ss = [], set()
-            _walk(c, world_dir, sub, ss)
+            _walk(c, world_dir, sub, ss, base_url)
             if c.type in ("Pose", "Transform"):
                 sub = _apply(sub, c)
             acc.extend(sub); srcs |= ss
 
 
-def node_size(n: Node, world_dir: Path):
-    """(w, d, h, source) as found on the node, else (None, None, None, 'none')."""
+# per-class mapping (engine w, d) <- Webots local extents; "xy" = (X, Y), "yx" = (Y, X). Evidence in the module docstring.
+AXES = {"chair": "xy", "table": "xy", "refrigerator": "xy", "nightstand": "xy", "bed": "yx", "hood": "yx", "toilet": "yx"}
+
+
+def externprotos(world_wbt: str | Path) -> dict[str, str]:
+    """PROTO name -> URL, from the world's EXTERNPROTO lines."""
+    return {re.search(r"/(\w+)\.proto", u).group(1): u
+            for u in re.findall(r'^EXTERNPROTO\s+"([^"]+)"', Path(world_wbt).read_text(), re.M) if u.startswith("http")}
+
+
+def parse_proto(path: Path):
+    """(field defaults, body root node or None) of a cached .proto file. The body is None if it cannot be parsed
+    (e.g. a template body)."""
+    p = _Parser(_tokens(path.read_text()))
+    while p.peek() != "PROTO":
+        p.next()
+    p.next(); p.next()
+    assert p.next() == "["
+    defaults = {}
+    while p.peek() != "]":
+        p.next()  # field / hiddenField
+        p.next()  # type
+        name = p.next()
+        defaults[name] = p.value()
+    p.next()
+    try:
+        assert p.next() == "{"
+        return defaults, p.node()
+    except Exception:
+        return defaults, None
+
+
+def node_size(n: Node, world_dir: Path, protos: dict[str, str] | None = None):
+    """(ex, ey, ez, source): extents along the node's local x, y, z as found, else (None, None, None, 'none')."""
     sz = n.fields.get("size")
-    if isinstance(sz, list) and len(sz) == 3 and n.type not in ("Solid",):
+    if isinstance(sz, list) and len(sz) == 3 and n.type != "Solid":
         return sz[0], sz[1], sz[2], f"{n.type}.size"
+    url = (protos or {}).get(n.type)
+    if url is not None:
+        f = _cache_file(url)
+        if not f.exists():
+            return None, None, None, "none"
+        defaults, body = parse_proto(f)
+        sz = defaults.get("size")
+        if isinstance(sz, list) and len(sz) == 3:  # a size field: the node's own value was handled above, else the default
+            return sz[0], sz[1], sz[2], f"{f.name}:size(default)"
+        if body is None:
+            return None, None, None, "none"
+        acc, srcs = [], set()
+        _walk(body, world_dir, acc, srcs, url)
+        field = "children"
+        if not acc:
+            bo = body.fields.get("boundingObject")
+            if isinstance(bo, Node):
+                tmp = Node("Solid", {"children": [bo]})
+                _walk(tmp, world_dir, acc, srcs, url); field = "boundingObject"
+        if acc:
+            e = [max(p[k] for p in acc) - min(p[k] for p in acc) for k in range(3)]
+            return e[0], e[1], e[2], f"{f.name}:{field}:" + "+".join(sorted(srcs))
+        return None, None, None, "none"
     acc, srcs = [], set()
     _walk(n, world_dir, acc, srcs)
     if acc:
@@ -278,15 +370,20 @@ def node_size(n: Node, world_dir: Path):
     return None, None, None, "none"
 
 
-# ---- loader ---------------------------------------------------------------------------------------------------------
 def quat_yaw(qx, qy, qz, qw) -> float:
-    if qx == qy == qz == qw == 0:
-        return 0.0
     return math.atan2(2 * (qw * qz + qx * qy), 1 - 2 * (qy * qy + qz * qz))
+
+
+def period_of(o: GtObject):
+    """The yaw period for this object, or the string "unknown pose" when its pose is ungraded."""
+    if o.pose_note is not None or o.cls is None:
+        return "unknown pose"
+    return yaw_period(o.cls, o.name)
 
 
 def load(gt_tsv: str, world_wbt: str) -> list[GtObject]:
     defs = parse_wbt(world_wbt)
+    protos = externprotos(world_wbt)
     wdir = Path(world_wbt).parent
     out = []
     for ln in Path(gt_tsv).read_text().splitlines():
@@ -295,7 +392,13 @@ def load(gt_tsv: str, world_wbt: str) -> list[GtObject]:
             continue
         name = f[0]
         x, y, _z, qx, qy, qz, qw = (float(v) for v in f[1:8])
+        cls = class_of(name)
         n = defs.get(name)
-        w, d, h, src = node_size(n, wdir) if n else (None, None, None, "none")
-        out.append(GtObject(name, class_of(name), x, y, quat_yaw(qx, qy, qz, qw), w, d, h, src))
+        ex, ey, ez, src = node_size(n, wdir, protos) if (n and cls) else (None, None, None, "none")
+        w, d = (ex, ey) if AXES.get(cls, "xy") == "xy" else (ey, ex)
+        if qx == qy == qz == qw == 0:  # not a unit quaternion: the pose is not known
+            out.append(GtObject(name, cls, math.nan, math.nan, math.nan, w, d, ez, src,
+                                "invalid quaternion 0 0 0 0 in gt_objects.tsv: pose ungraded"))
+            continue
+        out.append(GtObject(name, cls, x, y, quat_yaw(qx, qy, qz, qw), w, d, ez, src))
     return out
