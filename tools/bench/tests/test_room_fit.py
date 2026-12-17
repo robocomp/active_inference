@@ -119,3 +119,13 @@ def test_centroid_and_hull_area(tmp_path):
     f = room_fit.fit_rooms(track, gt)[1]
     assert abs(f.cx0 - x.mean()) < 1e-12 and abs(f.cy0 - y.mean()) < 1e-12
     assert abs(f.area_m2 - 12.0) < 1e-9
+
+
+def test_float_room_id_rejected(tmp_path):
+    import pytest
+    ts = np.arange(5) * 100
+    x = np.array([0, 1, 0, 1, 0.5])
+    gt = _write(tmp_path, "gt.csv", [(x, x, ts, 0 * x)])
+    track = pd.DataFrame(dict(wall_ms=ts, room_id=1.0, robot_x=x, robot_y=x[::-1], robot_yaw=0 * x))
+    with pytest.raises(TypeError, match="room_id"):
+        room_fit.fit_rooms(track, gt)

@@ -35,6 +35,14 @@ class RoomFit:
         return c * x - s * y + self.tx, s * x + c * y + self.ty, w
 
 
+def require_int_room_id(df: pd.DataFrame, who: str) -> None:
+    """room ids are DSR node ids (~3e16 > 2^53): a float64 column has already rounded them, so it matches the wrong fit or
+    none. Read the CSV with pandas' default (int64) and keep gaps as Int64; never let the column become float64."""
+    if "room_id" in df and not pd.api.types.is_integer_dtype(df["room_id"]):
+        raise TypeError(f"{who}: room_id must be an integer dtype (int64 / Int64), got {df['room_id'].dtype}: room ids "
+                        "are DSR node ids above 2^53, which float64 cannot hold")
+
+
 def _fit(room_id, P, n_rejected=0):
     """P: (n,4) array of (room_x, room_y, world_x, world_y)."""
     n = len(P)
@@ -67,6 +75,7 @@ def _fit(room_id, P, n_rejected=0):
 
 
 def fit_rooms(track_rows: pd.DataFrame, gt_error_csv: str) -> dict:
+    require_int_room_id(track_rows, "fit_rooms")
     gt = pd.read_csv(gt_error_csv, usecols=["ts_ms", "gt_x", "gt_y", "gt_theta"]).sort_values("ts_ms")
     ts = np.unique(gt.ts_ms.to_numpy(dtype=np.int64))
     if len(ts) < 2:

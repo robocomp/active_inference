@@ -76,7 +76,7 @@ def test_calibrated_stream_median_nees():
     assert len(o) == n
 
     def check(col, k):
-        # chi-square median and density at the median, closed forms for k = 1, 2, 3 by numerical inversion
+        # the chi-square median and its density there, from scipy (no closed form for the median when k is odd)
         from scipy.stats import chi2
         m = chi2.median(k)
         se = 1.0 / (2.0 * chi2.pdf(m, k) * math.sqrt(n))
@@ -98,6 +98,8 @@ def test_ungradable_room_listed_with_reason():
     u = [x for x in a.ungraded if x.name == "chair_9"]
     assert len(u) == 1 and u[0].columns == "all" and "n=2 < 3" in u[0].reason and "room 9" in u[0].reason
     assert a.phantoms == [] and "chair_9" not in a.matches
+    assert a.misses == []  # the unplaceable node still claims CHAIR_A: an unverifiable miss is not counted
+    assert any(x.name == "CHAIR_A" and x.reason.startswith("claimed by chair_9:") for x in a.ungraded)
     s = score.summary(score.object_scores(a, b), a).set_index("class").loc["chair"]
     assert s.n_ungraded >= 1 and "chair_9" in s.ungraded_reasons and "n=2 < 3" in s.ungraded_reasons
 
@@ -134,6 +136,7 @@ def test_restored_not_on_tape_listed():
     assert set(o.node) == {"chair_1"}
     s = score.summary(o, a).set_index("class").loc["chair"]
     assert "chair_7: not on tape" in s.ungraded_reasons
+    assert s.n_ungraded == 2  # OBJECTS: chair_7 and the CHAIR_B it claims (reasons are listed separately)
 
 
 def test_recorded_fallback_rows_ungraded_not_dropped():
@@ -215,3 +218,95 @@ def test_merge_live_keeps_large_room_ids():
     assert int(b.room_id.iloc[0]) == big and b.room_id.isna().iloc[1]
     a = score.assign(b, [_gt("CHAIR_A", "chair", 0.0, 0.0)], fits)
     assert a.matches == {"chair_1": "CHAIR_A"}
+
+
+def test_bed_toilet_h_ungraded_hood_keeps_reason():
+    for cls, name, why in (("bed", "BED_1", "GT/engine height definition differ"),
+                           ("toilet", "TOILET_1", "GT/engine height definition differ"),
+                           ("hood", "HOOD_0", "hangs")):
+        gt = [_gt(name, cls, 0.0, 0.0, w=1.0, d=1.0, h=1.0)]
+        b = _rows(f"{cls}_1", cls, [[0.01, 0.0, 0.7, 1.02, 0.98, 0]], _cov())
+        a = score.assign(b, gt, IDENT)
+        o = score.object_scores(a, b)
+        assert any(u.kind == "class" and u.columns == "h" and why in u.reason for u in a.ungraded), cls
+        assert math.isnan(o.e_h.iloc[0]) and o.nees_size_dof.iloc[0] == 2 and math.isfinite(o.nees_size.iloc[0])
+
+
+def test_recorded_only_node_scored_without_nees():
+    """A node whose rows are all recorded fallbacks (a rests_on class whose support path writes no dump) is kept: matched,
+    scored on e_xy and e_yaw, its NEES and size columns ungraded with a reason. Its GT object is not a miss."""
+    gt = [_gt("CHAIR_A", "chair", 0.0, 0.0), _gt("CHAIR_B", "chair", 3.0, 0.0)]
+    rec = _rows("chair_1", "chair", [[2.9, 0.1, math.nan, .5, .5, 0.05]] * 3, np.full((6, 6), math.nan), replayed=0)
+    rec["var_yaw_marg"] = math.nan
+    a = score.assign(rec, gt, IDENT)
+    assert a.matches == {"chair_1": "CHAIR_B"} and a.misses == ["CHAIR_A"]
+    o = score.object_scores(a, rec)
+    assert len(o) == 3 and o.e_xy_m.notna().all() and o.e_yaw_rad.notna().all()
+    assert o.nees_pos.isna().all() and o.nees_yaw.isna().all() and o.e_size_m.isna().all()
+    assert o.ungraded.str.contains("recorded fallback").all()
+
+
+def test_nees_plain_and_fit_versions():
+    fit = {1: room_fit.RoomFit(1, 0.0, 0.0, 0.0, 50, 0.1, 0.2, True, "", 0, 0.05, cx0=0.0, cy0=0.0, area_m2=20.0)}
+    C = _cov(sx=0.1, sy=0.1, syaw=0.1)
+    gt = [_gt("CHAIR_A", "chair", 0.0, 0.0, 0.0)]
+    b = _rows("chair_1", "chair", [[0.1, 0.0, 1, .5, .5, 0.1]], C)
+    a = score.assign(b, gt, fit)
+    r = score.object_scores(a, b).iloc[0]
+    assert abs(r.nees_pos - 1.0) < 1e-9 and abs(r.nees_yaw - 1.0) < 1e-9          # the belief's own covariance only
+    Sf = np.diag([0.01 + 0.01, 0.01 + 0.01 + 0.05 ** 2 * 0.1 ** 2])                  # + resid^2 I + sigma_theta^2 p p^T
+    assert abs(r.nees_pos_fit - 0.01 / Sf[0, 0]) < 1e-9
+    assert abs(r.nees_yaw_fit - 0.01 / (0.01 + 0.05 ** 2)) < 1e-9
+    s = score.summary(score.object_scores(a, b), a)
+    for c in ("nees_pos_fit_med", "nees_pos_fit_p90", "nees_yaw_fit_med", "nees_yaw_fit_p90"):
+        assert c in s.columns
+
+
+def test_period_pi_split_front_uses_sigma_yaw():
+    """A period-pi class whose front mass is split: var_yaw_marg carries the {0, +-pi/2, pi} mixture spread, which the
+    period-pi fold has already removed, so nees_yaw uses c55 and says so."""
+    C = _cov(syaw=0.1)
+    gt = [_gt("TABLE_X", "table", 0.0, 0.0, 0.0, w=1.2, d=0.8, h=0.75)]
+    b = _rows("table_1", "table", [[0.0, 0.0, 0.75, 1.2, 0.8, math.pi + 0.1]], C)
+    b["var_yaw_marg"] = 0.01 + 0.5 * (math.pi / 2) ** 2  # half the front mass a quarter turn away
+    a = score.assign(b, gt, IDENT)
+    r = score.object_scores(a, b).iloc[0]
+    assert abs(r.e_yaw_rad - 0.1) < 1e-6 and abs(r.nees_yaw - 1.0) < 1e-6
+    assert "front-mixture variance not folded" in r.notes
+    # period 2 pi: var_yaw_marg is the variance
+    gt2 = [_gt("CHAIR_A", "chair", 0.0, 0.0, 0.0)]
+    b2 = _rows("chair_1", "chair", [[0.0, 0.0, 1, .5, .5, 0.1]], C)
+    b2["var_yaw_marg"] = 0.04
+    r2 = score.object_scores(score.assign(b2, gt2, IDENT), b2).iloc[0]
+    assert abs(r2.nees_yaw - 0.25) < 1e-6 and r2.notes == ""
+
+
+def test_float_room_id_rejected():
+    import pytest
+    b = _rows("chair_1", "chair", [[0.0, 0.0, 1, .5, .5, 0]], _cov())
+    b["room_id"] = b["room_id"].astype("float64")
+    with pytest.raises(TypeError, match="room_id"):
+        score.assign(b, [_gt("CHAIR_A", "chair", 0.0, 0.0)], IDENT)
+    live = pd.DataFrame(dict(wall_ms=[100], capture_ms=[0], agent="chair_concept", node=["chair_1"], node_id=[1],
+                             **{"class": ["chair"]}, room_id=[1.0], cx=[0.0], cy=[0.0], cz=0.5, yaw=0.0, w=.5, d=.5,
+                             h=1.0, sd_x=.05, sd_y=.05, sd_yaw=.05, sd_w=.04, sd_d=.04, sd_h=.03, measured=1))
+    with pytest.raises(TypeError, match="room_id"):
+        score.live_beliefs(live)
+
+
+def test_merge_live_class_never_nan():
+    """A replayed node absent from the live log takes its class from the tape's class (or its node name); a row whose class
+    is still unknown is listed UNGRADED."""
+    live = pd.DataFrame(dict(wall_ms=[100], capture_ms=[0], agent="chair_concept", node=["table_1"], node_id=[1],
+                             **{"class": ["table"]}, room_id=[1], cx=[0.0], cy=[0.0], cz=0.5, yaw=0.0, w=.5, d=.5,
+                             h=1.0, sd_x=.05, sd_y=.05, sd_yaw=.05, sd_w=.04, sd_d=.04, sd_h=.03, measured=1))
+    live = pd.concat([live, live.assign(node="chair_2", node_id=2, **{"class": "chair"}, capture_ms=5)])
+    rep = pd.concat([_rows("chair_9", "chair", [[0.0, 0.0, 1, .5, .5, 0]], _cov()),
+                     _rows("zz_4", "chair", [[0.0, 0.0, 1, .5, .5, 0]], _cov())]).drop(columns=["room_id", "class"])
+    b = score.merge_live(rep, live)
+    assert b.loc[b.node == "chair_9", "class"].eq("chair").all()
+    assert b.loc[b.node == "zz_4", "class"].isna().all()
+    b2 = score.merge_live(rep, live, cls="chair")
+    assert b2.loc[b2.node == "zz_4", "class"].eq("chair").all()
+    a = score.assign(b, [_gt("CHAIR_A", "chair", 0.0, 0.0)], IDENT)
+    assert any(u.name == "zz_4" and "class unknown" in u.reason for u in a.ungraded)
