@@ -831,12 +831,12 @@ set_tests_properties(of1_belief_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 # table, the overhang; a 50/50 prior, the bank {B} vs the single engine at B, a recalled posterior (per-support engines).
 # Run: LANG=es_ES.UTF-8 ./of1_end_to_end_test
 add_executable(of1_end_to_end_test of1_end_to_end_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
-               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+               ../src/countable_mask_membership.cpp $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
 target_include_directories(of1_end_to_end_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
-                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes ${OpenCV_INCLUDE_DIRS})
 target_compile_definitions(of1_end_to_end_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
 target_compile_options(of1_end_to_end_test PRIVATE -O2)
-target_link_libraries(of1_end_to_end_test PRIVATE Eigen3::Eigen)
+target_link_libraries(of1_end_to_end_test PRIVATE Eigen3::Eigen ${OpenCV_LIBS})   # the replay's mask-complement rebuild (MaskMembership)
 add_test(NAME of1_end_to_end_test COMMAND of1_end_to_end_test)
 set_tests_properties(of1_end_to_end_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 # (3) the cup under the table left the known failures with the per-support engines (12-10: each hypothesis enters its own prior

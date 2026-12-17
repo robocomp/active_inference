@@ -14,6 +14,7 @@
 //    updated with no writer at all.
 // 6. The reader: a truncated last event and a bad version are reported, not read.
 // Run: ./replay_test [DUMP.bin]   (with a path, the sequence's dump is written there and kept, for ./replay DUMP.bin)
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -243,6 +244,15 @@ int main(int argc, char** argv)
     CHECK(replay::field_count<rc::ai::view::ViewState>()  == int(boost::pfr::tuple_size_v<rc::ai::view::ViewState>));
     CHECK(replay::field_count<rc::complement::MaskComplement>() == int(boost::pfr::tuple_size_v<rc::complement::MaskComplement>));
     CHECK(replay::field_count<rc::manifest::SizeComponent>() == int(boost::pfr::tuple_size_v<rc::manifest::SizeComponent>));
+    CHECK(replay::field_count<rc::ai::beam::RoomSurfaces>() == int(boost::pfr::tuple_size_v<rc::ai::beam::RoomSurfaces>));
+    CHECK(replay::field_count<rc::ai::beam::RoomWall>() == int(boost::pfr::tuple_size_v<rc::ai::beam::RoomWall>));
+    CHECK(replay::field_count<rc::image::CameraIntrinsics>() == int(boost::pfr::tuple_size_v<rc::image::CameraIntrinsics>));
+    CHECK(replay::field_count<rc::complement::ComplementSource>() == int(boost::pfr::tuple_size_v<rc::complement::ComplementSource>));
+    std::printf("replay_test: PFR members: MaskComplement %d, SizeComponent %d, RoomSurfaces %d, RoomWall %d, CameraIntrinsics %d, "
+                "ComplementSource %d\n", int(boost::pfr::tuple_size_v<rc::complement::MaskComplement>),
+                int(boost::pfr::tuple_size_v<rc::manifest::SizeComponent>), int(boost::pfr::tuple_size_v<rc::ai::beam::RoomSurfaces>),
+                int(boost::pfr::tuple_size_v<rc::ai::beam::RoomWall>), int(boost::pfr::tuple_size_v<rc::image::CameraIntrinsics>),
+                int(boost::pfr::tuple_size_v<rc::complement::ComplementSource>));
 
     // 1. bit-identity
     const bool keep = argc > 1;
@@ -368,6 +378,33 @@ int main(int argc, char** argv)
         CHECK(agree == probes);
         const auto edge = back.complement->project(Eigen::Vector3f(5.0f, ty - 0.2f, 0.6f));
         CHECK(not edge.has_value());   // the bounds check is in the rebuilt projection (off the image ⇒ nullopt)
+        // the probe guard (fix round 1): the recorded CameraAPI samples are reproduced; one bit off in one sample is caught,
+        // and the Stepper counts the frame
+        CHECK(back.complement->source.probe_cam.size() == rc::image::kProbePoints.size());
+        CHECK(replay::complement_probe_mismatches(back) == 0);
+        CountableFrame drift = back;
+        drift.complement->source.probe_uv[1].x() = std::nextafter(drift.complement->source.probe_uv[1].x(), 1e9);
+        CHECK(replay::complement_probe_mismatches(drift) == 1);
+        CHECK(replay::complement_probe_mismatches(f) == 0);   // an older record carries no probes: nothing to check
+        {
+            const std::string pp = (std::filesystem::temp_directory_path() / "countable_replay_probe.bin").string();
+            const CountableBeliefState s0{tx + 0.05f, ty - 0.04f, tH + 0.03f, tw + 0.02f, tw - 0.01f, 0.03f};
+            auto w = replay::Writer::open(pp);
+            w->seed("probe", s0, params());
+            Lcg rng;
+            Step st{Eigen::Vector2f(tx, ty - 0.5f * tw - 1.5f)};
+            st.complement = true;
+            CountableFrame good = make_frame(st, rng), bad = good;
+            bad.complement->source.probe_uv[0].y() += 0.5;
+            w->update(1, false, good);
+            w->update(2, false, bad);
+            w.reset();
+            replay::Stepper sp;
+            CHECK(sp.open(pp));
+            sp.advance_to(3);
+            CHECK(sp.updates() == 2 and sp.complements() == 2 and sp.complements_rebuilt() == 2 and sp.complement_probe_frames() == 1);
+            std::filesystem::remove(pp);
+        }
     }
 
     // 4. size of one bed update (35k camera points, a staged Helios sweep)

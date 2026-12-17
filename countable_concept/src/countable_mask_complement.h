@@ -74,6 +74,10 @@ struct ComplementSource
     std::int32_t cols = 0, rows = 0;                         // the DELIVERED image (the mask pixels live there)
     rc::image::CameraIntrinsics camera;                      // model kModelUnknown ⇔ not recorded (an older dump)
     std::vector<Eigen::Vector2f> mask_pixels;                // the slice's pkt.mask_pixels[pixel_begin, pixel_end)
+    // The probe guard (countable_image_projection.h kProbePoints): CameraAPI::project's input and output, recorded live, so the
+    // replay can check its copy of the pinhole projection against the real libdsr bit for bit.
+    std::vector<Eigen::Vector3d> probe_cam;
+    std::vector<Eigen::Vector2d> probe_uv;
 };
 
 // One cycle's camera complement, staged by the fitter from the assigned ZED slice (the same inputs as the LiDAR membership).

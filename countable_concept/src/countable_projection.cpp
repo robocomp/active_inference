@@ -19,6 +19,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <unordered_set>
 #include <vector>
 
@@ -536,6 +537,13 @@ rc::image::CameraIntrinsics CountableProjection::intrinsics() const
         k.centre_y = static_cast<float>(c.y());
     }
     return k;
+}
+
+Eigen::Vector2d CountableProjection::camera_project(const Eigen::Vector3d& p) const
+{
+    if (not camera_api_)
+        return Eigen::Vector2d::Constant(std::numeric_limits<double>::quiet_NaN());
+    return camera_api_->project(p);
 }
 
 float CountableProjection::focal_px(int frame_cols, int frame_rows) const

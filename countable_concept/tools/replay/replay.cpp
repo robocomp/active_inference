@@ -313,7 +313,7 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "replay: rebirth %s\n", rebirth ? "from the re-derived birth (COUNTERFACTUAL)" : "none for this dump (as recorded)");
     }
     double worst_th = 0.0, worst_P = 0.0;
-    long compared = 0, gn_total = 0, complements = 0, complements_rebuilt = 0;
+    long compared = 0, gn_total = 0, complements = 0, complements_rebuilt = 0, probe_frames = 0;
     std::array<double, 6> sd_max{};
     long upd = -1;
     const auto track = [&](const rc::CountableBelief& b)
@@ -327,7 +327,12 @@ int main(int argc, char** argv)
             const double nan = std::numeric_limits<double>::quiet_NaN();
             flush(nan, nan);   // the previous update had no live result recorded
             ++upd;
-            if (ev.frame.complement) { ++complements; complements_rebuilt += ev.frame.complement->ok(); }   // play rebuilt it (Task 1b)
+            if (ev.frame.complement)
+            {   // play rebuilt it (Task 1b); the probe guard checks the rebuilt projection against the live libdsr samples
+                ++complements;
+                complements_rebuilt += ev.frame.complement->ok();
+                probe_frames += rc::replay::complement_probe_mismatches(ev.frame) > 0;
+            }
             if (upd < from or upd > to) return;
             const auto& s = b.state();
             const auto& S = b.covariance();
@@ -566,6 +571,10 @@ int main(int argc, char** argv)
             std::fprintf(stderr, "replay: %ld frames carry the camera mask complement, %ld rebuilt%s\n", complements, complements_rebuilt,
                          complements_rebuilt < complements ? " (the rest replay with the term OFF: a dump older than its recorded inputs, "
                                                              "or a non-pinhole camera)" : "");
+        if (probe_frames > 0)
+            std::fprintf(stderr, "replay: WARNING — PROBE GUARD: on %ld frames the replay's pinhole copy does NOT reproduce the live "
+                         "CameraAPI::project samples bit for bit (libdsr drifted from countable_image_projection.h): the complement "
+                         "term replays, but not as it ran live\n", probe_frames);
         if (not belief.params().shape_proportions.empty())
             std::fprintf(stderr, "replay: final proportion %s %.6f std %.6f (prior mean %.6f std %.6f)\n",
                          belief.params().shape_proportions[0].name.c_str(), belief.proportion_value(0), belief.proportion_std(0),

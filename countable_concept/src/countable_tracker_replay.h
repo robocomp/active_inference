@@ -28,6 +28,13 @@
 // before log_track_row). The tape does not carry matched_looks, so those unmeasured rows are in the replay and not in the live log
 // (their values repeat the previous row: such a belief is not aged either). The MEASURED rows are one-to-one with the live log's.
 // A consumer that compares with the live log, or averages over updates as the live log would, must filter measured == 1.
+// PER INSTANCE (Task 1c): an instance DIFFERS from the first discrepancy that names it, and stays so (sticky): its stream's live engine
+// results not reproduced bit for bit, its replayed footprint or gate covariance not equal to the recorded one, or a tracker decision
+// that differs on it (a merge it is kept or dropped in, its place in the track order, a detection assigned to it in one run and
+// not the other, a birth that created it). The birth HOLD is global and names no instance. Each BeliefRow carries the verdict of
+// its instance AS OF THAT ROW (`reproduced`): every discrepancy found up to and including the tape cycle the row describes; the
+// instance's last row therefore carries its final verdict. ReplayReport::differing lists the instances that differ at the end.
+// Every mismatch line names the instance (node) ids involved; the lines are not capped.
 // BUILD (review I3): the tape names the build that recorded it (ParamsEv.build_id); a replay by another build — or of a v1 tape,
 // which names none — is a COUNTERFACTUAL even when every decision agrees; REPRODUCED needs the same build and no difference.
 #pragma once
@@ -43,6 +50,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -63,6 +71,9 @@ struct ReplayReport
     int belief_rows = 0, dropped_last_rows = 0;
     double max_fp_diff = 0.0, max_cov_diff = 0.0;     // replayed vs recorded instance footprint / gate covariance
     int engine_results = 0, engine_result_mismatches = 0;   // the live ResultEv vs the replayed belief (bit for bit)
+    // the camera mask complement (Task 1b): updates whose frame carried one, how many were rebuilt, how many failed the probe guard
+    int complements = 0, complements_rebuilt = 0, complement_probe_frames = 0;
+    std::set<std::uint64_t> differing;                // PER INSTANCE: the instances whose verdict is DIFFERS at the end
     double scene_span_s = 0.0, wall_s = 0.0;
     std::uint32_t tape_version = 0;
     std::string tape_build, replay_build;
@@ -96,6 +107,7 @@ struct BeliefRow
     std::uint64_t capture_ms = 0;     // the cycle's packet stamp when measured, else 0 (as the live log)
     double t_s = 0.0;                 // scene seconds since the tape's first packet, at that cycle
     bool measured = false, replayed = false;
+    bool reproduced = true;           // PER INSTANCE: no discrepancy names this instance up to this row (REPRODUCED / DIFFERS)
     float cx = 0, cy = 0, h = 0, w = 0, d = 0, yaw = 0;
     float var_yaw_marg = 0;           // yaw_marginal_var(): the live log's sd_yaw is its sqrt
     Eigen::Matrix<float, 6, 6> cov = Eigen::Matrix<float, 6, 6>::Zero();
@@ -187,7 +199,16 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
     CycleState st;
     std::map<std::string, std::unique_ptr<rc::replay::Stepper>> streams;   // by dump file name
     std::uint64_t wall_first = 0;
-    const auto miss = [&](std::string s) { if (rep.mismatches.size() < 200) rep.mismatches.push_back(std::move(s)); };
+    const auto miss = [&](std::string s) { rep.mismatches.push_back(std::move(s)); };
+    // PER INSTANCE: mark an instance as differing (sticky); `ids` joins a list of ids for a mismatch line
+    const auto differs = [&](std::uint64_t id) { if (id != 0) rep.differing.insert(id); };
+    const auto ids = [](const auto& v)
+    {
+        std::string out = "[";
+        for (std::size_t i = 0; i < v.size(); ++i) out += (i ? " " : "") + std::to_string(v[i]);
+        return out + "]";
+    };
+    std::map<std::string, int> engine_mismatch_seen;   // per stream: result mismatches already reported
 
     // BELIEFS: the previous tape cycle (the one this cycle's snapshot closes), each stream's update count at its last row, each
     // instance's matched_frames at its last row (the tape-only rows' measured flag), and the previous snapshot's instances
@@ -202,6 +223,7 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
     {
         row.node_id = id; row.node = node; row.cycle = prev.cycle; row.t_s = prev.t_s;
         row.measured = measured; row.capture_ms = measured ? prev.stamp_ms : 0;
+        row.reproduced = not rep.differing.contains(id);
         ++rep.belief_rows;
         if (on_belief) on_belief(row);
     };
@@ -256,12 +278,36 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                 }
                 if (sp->reader().error().empty() and sp->advance_to(ri.dump_events) and sp->seeded())
                 {
+                    if (int& seen = engine_mismatch_seen[name]; sp->result_mismatches() > seen)
+                    {   // the stream's live engine results stopped reproducing: name the instance (once per new mismatch count)
+                        differs(ri.id);
+                        miss(std::format("cycle {} t={:.2f}s: instance {} ({}): {} engine result(s) not reproduced bit for bit "
+                                         "(dump {})", rec.in.cycle, t_s, ri.id, ri.node, sp->result_mismatches() - seen, name));
+                        seen = sp->result_mismatches();
+                    }
                     const auto& s = sp->belief().state();
                     r.model.s = {s.cx, s.cy, s.w, s.h, s.yaw};
                     r.ai2_belief.b = &sp->belief();
                     replayed = true;
                 }
             }
+            // PER INSTANCE before the row: the footprint compared here IS the belief the row reports (the end of the previous cycle)
+            if (replayed)
+            {
+                ++rep.replayed_tracks;
+                const double dfp = detail::fp_diff(ri.fp, r.model.s);
+                rep.max_fp_diff = std::max(rep.max_fp_diff, dfp);
+                const Eigen::Matrix2f c = track_cov(r.ai2_belief, r.chain_cov_xx, r.chain_cov_yy);
+                const double dcov = double((c - ri.cov).cwiseAbs().maxCoeff());
+                rep.max_cov_diff = std::max(rep.max_cov_diff, dcov);
+                if ((dfp != 0.0 or dcov != 0.0) and not rep.differing.contains(ri.id))
+                {   // the first time only (it repeats every cycle after)
+                    differs(ri.id);
+                    miss(std::format("cycle {} t={:.2f}s: instance {} ({}): replayed footprint/gate covariance differs from the tape "
+                                     "(|fp| {:.3g}, |cov| {:.3g})", rec.in.cycle, t_s, ri.id, ri.node, dfp, dcov));
+                }
+            }
+            else ++rep.recorded_tracks;
             // BELIEFS: this snapshot closes the previous cycle's engine step (a snapshot with no previous cycle has no row)
             SnapInst si{ri.id, ri.initialized, replayed, ri.node, ri.dump.empty() ? std::string{} : fs::path(ri.dump).filename().string()};
             if (prev.valid and ri.initialized)
@@ -277,14 +323,6 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                 else emit(detail::recorded_row(ri.fp), ri.id, ri.node, mf_grew);
             }
             snap.push_back(std::move(si));
-            if (replayed)
-            {
-                ++rep.replayed_tracks;
-                rep.max_fp_diff = std::max(rep.max_fp_diff, detail::fp_diff(ri.fp, r.model.s));
-                const Eigen::Matrix2f c = track_cov(r.ai2_belief, r.chain_cov_xx, r.chain_cov_yy);
-                rep.max_cov_diff = std::max(rep.max_cov_diff, double((c - ri.cov).cwiseAbs().maxCoeff()));
-            }
-            else ++rep.recorded_tracks;
             insts.v.emplace_back(ri.id, r);
         }
 
@@ -324,12 +362,64 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
         rep.merges_live += int(rec.out.merge_drop.size());
         rep.merges_replay += int(got.out.merge_drop.size());
         if (got.out.merge_keep != rec.out.merge_keep or got.out.merge_drop != rec.out.merge_drop)
-        { ++rep.merge_mismatches; miss(std::format("cycle {} t={:.2f}s: merges differ (live {} / replay {})", rec.in.cycle, t_s,
-                                                   rec.out.merge_drop.size(), got.out.merge_drop.size())); }
-        if (got.out.track_ids != rec.out.track_ids) { ++rep.track_order_mismatches; miss(std::format("cycle {}: track set/order differs", rec.in.cycle)); }
-        if (got.out.assignment != rec.out.assignment) { ++rep.assign_mismatches; miss(std::format("cycle {} t={:.2f}s: assignment differs", rec.in.cycle, t_s)); }
-        if (got.out.cand_of_det != rec.out.cand_of_det) { ++rep.cand_mismatches; miss(std::format("cycle {}: candidate ids differ", rec.in.cycle)); }
-        if (got.out.hold != rec.out.hold) { ++rep.hold_mismatches; miss(std::format("cycle {}: hold differs", rec.in.cycle)); }
+        {
+            ++rep.merge_mismatches;
+            // every instance kept (or dropped) in one run's merges and not in the other's
+            const auto either = [&](const std::vector<std::uint64_t>& a, const std::vector<std::uint64_t>& b)
+            {
+                for (const auto id : a) if (not std::ranges::contains(b, id)) differs(id);
+                for (const auto id : b) if (not std::ranges::contains(a, id)) differs(id);
+            };
+            either(rec.out.merge_keep, got.out.merge_keep);
+            either(rec.out.merge_drop, got.out.merge_drop);
+            miss(std::format("cycle {} t={:.2f}s: merges differ: live keep {} drop {} / replay keep {} drop {}", rec.in.cycle, t_s,
+                             ids(rec.out.merge_keep), ids(rec.out.merge_drop), ids(got.out.merge_keep), ids(got.out.merge_drop)));
+        }
+        if (got.out.track_ids != rec.out.track_ids)
+        {
+            ++rep.track_order_mismatches;
+            const std::size_t n = std::max(got.out.track_ids.size(), rec.out.track_ids.size());
+            for (std::size_t k = 0; k < n; ++k)
+            {
+                const std::uint64_t l = k < rec.out.track_ids.size() ? rec.out.track_ids[k] : 0;
+                const std::uint64_t g = k < got.out.track_ids.size() ? got.out.track_ids[k] : 0;
+                if (l != g) { differs(l); differs(g); }
+            }
+            miss(std::format("cycle {} t={:.2f}s: track set/order differs: live {} / replay {}", rec.in.cycle, t_s,
+                             ids(rec.out.track_ids), ids(got.out.track_ids)));
+        }
+        if (got.out.assignment != rec.out.assignment)
+        {
+            ++rep.assign_mismatches;
+            // per detection: the track id it went to in each run (0 = none)
+            const auto tid = [](const CycleOut& o, std::size_t d) -> std::uint64_t
+            {
+                if (d >= o.assignment.size() or o.assignment[d] < 0 or std::size_t(o.assignment[d]) >= o.track_ids.size()) return 0;
+                return o.track_ids[std::size_t(o.assignment[d])];
+            };
+            std::string dets;
+            const std::size_t n = std::max(got.out.assignment.size(), rec.out.assignment.size());
+            for (std::size_t d = 0; d < n; ++d)
+            {
+                const std::uint64_t l = tid(rec.out, d), g = tid(got.out, d);
+                if (l == g) continue;
+                differs(l); differs(g);
+                dets += std::format(" det {}: live {} / replay {};", d, l ? std::to_string(l) : "none", g ? std::to_string(g) : "none");
+            }
+            miss(std::format("cycle {} t={:.2f}s: assignment differs:{}", rec.in.cycle, t_s, dets));
+        }
+        if (got.out.cand_of_det != rec.out.cand_of_det)
+        {   // birth candidates, not instances (an instance a candidate becomes is named by the births line)
+            ++rep.cand_mismatches;
+            miss(std::format("cycle {} t={:.2f}s: candidate ids per detection differ: live {} / replay {} (candidates, not instances)",
+                             rec.in.cycle, t_s, ids(rec.out.cand_of_det), ids(got.out.cand_of_det)));
+        }
+        if (got.out.hold != rec.out.hold)
+        {
+            ++rep.hold_mismatches;
+            miss(std::format("cycle {} t={:.2f}s: birth hold differs (live {} / replay {}; global, names no instance)", rec.in.cycle, t_s,
+                             rec.out.hold, got.out.hold));
+        }
 
         static constexpr const char* kFate[] = {"born", "suppressed", "deferred", "refused"};
         const auto line = [&](const char* who, const BirthRec& b)
@@ -352,7 +442,17 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             }
             rep.births.push_back(line("replay", b));
         }
-        if (not same) { ++rep.birth_mismatches; miss(std::format("cycle {} t={:.2f}s: births differ", rec.in.cycle, t_s)); }
+        if (not same)
+        {
+            ++rep.birth_mismatches;
+            std::vector<std::uint64_t> live_ids, rep_ids;
+            for (const auto& b : rec.out.births) if (b.new_id) live_ids.push_back(b.new_id);
+            for (const auto& b : got.out.births) if (b.new_id) rep_ids.push_back(b.new_id);
+            for (const auto id : live_ids) differs(id);   // the instance the live birth created (a replay birth reuses the live id)
+            for (const auto id : rep_ids) differs(id);
+            miss(std::format("cycle {} t={:.2f}s: births differ: live {} birth(s), new ids {} / replay {} birth(s), new ids {}",
+                             rec.in.cycle, t_s, rec.out.births.size(), ids(live_ids), got.out.births.size(), ids(rep_ids)));
+        }
         if (wall_first != 0 and rec.in.pkt_valid) rep.scene_span_s = std::max(rep.scene_span_s, t_s);
         prev = {true, rec.in.cycle, rec.in.stamp_ms, t_s};
         prev_snap = std::move(snap);
@@ -368,12 +468,22 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             if (not p.replayed) { ++rep.dropped_last_rows; continue; }
             auto& sp = *streams.at(p.stream);
             sp.advance_to(std::numeric_limits<std::uint64_t>::max());   // false at the stream's end: expected
+            if (int& seen = engine_mismatch_seen[p.stream]; sp.result_mismatches() > seen)
+            {
+                differs(p.id);
+                miss(std::format("end of tape: instance {} ({}): {} engine result(s) not reproduced bit for bit (dump {})", p.id, p.node,
+                                 sp.result_mismatches() - seen, p.stream));
+                seen = sp.result_mismatches();
+            }
             emit(detail::belief_row(sp.belief()), p.id, p.node, absorbed(p.stream, sp));
         }
     for (const auto& [name, sp] : streams)
     {
         rep.engine_results += sp->results();
         rep.engine_result_mismatches += sp->result_mismatches();
+        rep.complements += sp->complements();
+        rep.complements_rebuilt += sp->complements_rebuilt();
+        rep.complement_probe_frames += sp->complement_probe_frames();
     }
     rep.wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return rep;

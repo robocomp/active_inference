@@ -170,6 +170,8 @@ public:
     // The bound camera's intrinsics as project_to_zed uses them (the replay dump records them with the mask complement, so the
     // replay rebuilds the same projection: rc::image::pinhole_project). Default (model unknown) when there is no CameraAPI.
     rc::image::CameraIntrinsics intrinsics() const;
+    // CameraAPI::project at `p` (camera frame), for the replay's probe guard; NaN when there is no CameraAPI.
+    Eigen::Vector2d camera_project(const Eigen::Vector3d& p) const;
 
     // Config knobs for detect_front: minimum projected face area (px²) to score, and the minimum door-ness
     // margin (confidence) below which the cue is suppressed (returned as nullopt). Set once from config.

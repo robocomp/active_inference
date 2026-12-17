@@ -91,7 +91,10 @@ template <class V> void fields(V& v, rc::image::CameraIntrinsics& x)
     v("centre_y", x.centre_y); v("model", x.model);
 }
 template <class V> void fields(V& v, rc::complement::ComplementSource& x)
-{ v("zed_T_room", x.zed_T_room); v("cols", x.cols); v("rows", x.rows); v("camera", x.camera); v("mask_pixels", x.mask_pixels); }
+{
+    v("zed_T_room", x.zed_T_room); v("cols", x.cols); v("rows", x.rows); v("camera", x.camera); v("mask_pixels", x.mask_pixels);
+    v("probe_cam", x.probe_cam); v("probe_uv", x.probe_uv);   // the probe guard (fix round 1); absent ⇒ none, nothing checked
+}
 template <class V> void fields(V& v, rc::ai::beam::RoomWall& x) { v("a", x.a); v("b", x.b); v("sigma", x.sigma); }
 template <class V> void fields(V& v, rc::ai::beam::RoomSurfaces& x)
 {
@@ -675,6 +678,22 @@ inline bool rebuild_complement(CountableFrame& f)
     return true;
 }
 
+// The probe guard: how many of the recorded live CameraAPI::project samples the replay's pinhole copy does NOT reproduce bit for
+// bit (0 when none were recorded, or for a frame without a complement). Non-zero = libdsr's projection drifted from the copy in
+// countable_image_projection.h: the complement replays, but not as it ran live — the tools say so loudly.
+inline int complement_probe_mismatches(const CountableFrame& f)
+{
+    if (not f.complement) return 0;
+    const auto& src = f.complement->source;
+    int bad = int(src.probe_cam.size() != src.probe_uv.size());
+    for (std::size_t i = 0; i < std::min(src.probe_cam.size(), src.probe_uv.size()); ++i)
+    {
+        const Eigen::Vector2d uv = rc::image::pinhole_project(src.camera, src.probe_cam[i]);
+        bad += std::memcmp(uv.data(), src.probe_uv[i].data(), 2 * sizeof(double)) != 0;
+    }
+    return bad;
+}
+
 // ── Player: rebuilds the belief from the seed and re-runs every call through the CURRENT engine ──────────────────────────
 // on_update(const UpdateEv&, const CountableBelief& after, float fe) runs after each replayed update; on_result(const
 // ResultEv& live, const CountableBelief& replayed) after each recorded live result (the same update's). Returns false on
@@ -753,7 +772,12 @@ public:
                 else if constexpr (std::is_same_v<E, UpdateEv>)
                 {
                     pre_ = b_;
-                    if (ev.frame.complement) { ++complements_; complements_rebuilt_ += rebuild_complement(ev.frame); }
+                    if (ev.frame.complement)
+                    {
+                        ++complements_;
+                        complements_rebuilt_ += rebuild_complement(ev.frame);
+                        complement_probe_frames_ += complement_probe_mismatches(ev.frame) > 0;
+                    }
                     b_.update(ev.frame);
                     ++updates_;
                 }
@@ -781,6 +805,8 @@ public:
     // Updates whose frame carried a mask complement, and how many of those were rebuilt (the rest replay with the term OFF).
     int complements() const { return complements_; }
     int complements_rebuilt() const { return complements_rebuilt_; }
+    // ... and how many failed the probe guard (complement_probe_mismatches > 0: libdsr drifted from the replay's pinhole copy).
+    int complement_probe_frames() const { return complement_probe_frames_; }
     const Reader& reader() const { return reader_; }
 
 private:
@@ -789,6 +815,7 @@ private:
     bool seeded_ = false;
     std::uint64_t at_ = 0;
     int updates_ = 0, results_ = 0, result_mismatches_ = 0, complements_ = 0, complements_rebuilt_ = 0;
+    int complement_probe_frames_ = 0;
 };
 
 // The first camera frame's points of a dump (a stand-in for the birth cloud, which the dump does not record: the birth happens

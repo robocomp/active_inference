@@ -4,11 +4,13 @@
 // replay it is pinhole_project below, fed the intrinsics the dump recorded.
 #pragma once
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <optional>
 
 #include <Eigen/Core>
+#include <Eigen/Geometry>   // .homogeneous()
 
 namespace rc::image
 {
@@ -35,6 +37,13 @@ inline Eigen::Vector2d pinhole_project(const CameraIntrinsics& k, const Eigen::V
     proj << k.focal_x * p.x() / p.y() + cx, -k.focal_y * p.z() / p.y() + cy;   // Y forward, Z up; rows grow downwards
     return proj;
 }
+
+// The PROBE GUARD on that copy: camera-frame points (X right, Y forward, Z up) at which the agent samples the live
+// CameraAPI::project and records input and output with the complement (ComplementSource::probe_*); the replay re-projects them
+// with pinhole_project and requires the same bits (rc::replay::complement_probe_mismatches). A drift of libdsr from the copy then
+// shows on the first real tape instead of as an unexplained dth_live. Near the axis, off-centre low right, off-centre high left;
+// mantissas deliberately not round.
+inline constexpr std::array<std::array<double, 3>, 3> kProbePoints{{{0.0137, 2.0, -0.0291}, {0.4113, 1.7, -0.3301}, {-0.7219, 2.9, 0.5167}}};
 
 // project_to_zed's body: the camera frame's 0.20 m near clip, the camera's projection at sensor size, the scale to the DELIVERED
 // image (frame_cols × frame_rows) and its bounds. (col, row, depth = the camera-frame forward coordinate); nullopt off the image.

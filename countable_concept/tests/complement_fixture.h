@@ -114,6 +114,12 @@ inline std::optional<rc::complement::MaskComplement> rig_complement(const Comple
     mc.source.rows = r.rows;
     mc.source.camera = rig_intrinsics(r);
     mc.source.mask_pixels = pixels;
+    for (const auto& q : rc::image::kProbePoints)   // the probe guard, as build_complement samples CameraAPI::project
+    {
+        const Eigen::Vector3d pc(q[0], q[1], q[2]);
+        mc.source.probe_cam.push_back(pc);
+        mc.source.probe_uv.push_back(rig_camera_project(r, pc));
+    }
     if (not mc.ok()) return std::nullopt;
     return mc;
 }

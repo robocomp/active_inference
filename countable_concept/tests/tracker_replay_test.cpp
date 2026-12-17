@@ -19,6 +19,7 @@
 //    require REPRODUCED. ctest passes the committed fixture when one exists (none can yet: see task-TR1-report).
 // Speed: the replay's scene seconds per wall second is printed.
 // Run: ./tracker_replay_test [--keep] [TAPE.bin [DUMP_DIR]]
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -433,6 +434,8 @@ static std::vector<RowKey> check_rows(const char* what, const std::map<RowKey, L
     CHECK(meas == 0 and flag == 0 and state == 0 and cov == 0);
     CHECK(n_measured > 0);
     CHECK((recorded_id == 0) == (n_rec == 0));
+    // PER INSTANCE (1c): a reproduced run names no instance, and every row says REPRODUCED
+    CHECK(rep.differing.empty() and std::ranges::all_of(rows, [](const trk::BeliefRow& r) { return r.reproduced; }));
     return missing_keys;
 }
 static trk::ReplayReport replay_rows(const std::string& tape, const std::string& dump_dir, std::vector<trk::BeliefRow>& out)
@@ -543,6 +546,11 @@ int main(int argc, char** argv)
         const auto rb = trk::replay_tape(bad, dir.string(), RC_BUILD_ID);
         CHECK(not rb.reproduced());
         CHECK(rb.birth_mismatches + rb.assign_mismatches + rb.cand_mismatches > 0);
+        // 1c: the lines name the instances (a birth's new ids, a detection's track ids), and the instances are marked DIFFERS
+        CHECK(not rb.differing.empty());
+        CHECK(std::ranges::any_of(rb.mismatches, [](const std::string& m) { return m.find("new ids [1") != std::string::npos
+                                                                                    or m.find("det ") != std::string::npos; }));
+        for (const auto& m : rb.mismatches) std::printf("    %s\n", m.c_str());
         std::printf("tracker_replay_test: a moved slice is caught (%d birth, %d assignment mismatching cycles)\n", rb.birth_mismatches,
                     rb.assign_mismatches);
     }
@@ -562,6 +570,8 @@ int main(int argc, char** argv)
                         "assignment %d, candidates %d)\n", what, rc_.verdict().c_str(), rc_.births_live, rc_.births_replay,
                         rc_.birth_mismatches, rc_.assign_mismatches, rc_.cand_mismatches);
             CHECK(not rc_.decisions_equal() and not rc_.reproduced());
+            // 1c: no cap on the lines: every mismatching cycle has its line
+            CHECK(int(rc_.mismatches.size()) >= rc_.birth_mismatches + rc_.assign_mismatches + rc_.cand_mismatches);
         }
     }
     // 2c. the chain variances (review I2): a tape whose instances carry no chain variance must not reproduce the live gate
@@ -571,6 +581,28 @@ int main(int argc, char** argv)
         const auto rn = trk::replay_tape(nochain, dir.string(), RC_BUILD_ID);
         std::printf("tracker_replay_test: chain variances dropped: max cov diff %.3g -> %s\n", rn.max_cov_diff, rn.verdict().c_str());
         CHECK(rn.max_cov_diff > 0.0 and not rn.reproduced());
+        CHECK(not rn.differing.empty());
+    }
+    // 2d. PER INSTANCE (1c): the tape's footprint of ONE instance (B, id 101) altered from cycle 100 — every decision and engine result
+    //     still agrees, so only that instance DIFFERS, from the row of cycle 99 on (the snapshot at 100 closes cycle 99); A stays REPRODUCED
+    {
+        const std::string one = (dir / "tracker_nightstand_one.bin").string();
+        CHECK(rewrite(tape, one, [](trk::CycleEv& c) { if (c.in.cycle >= 100) for (auto& i : c.insts) if (i.id == 101) i.fp.cx += 1e-3f; }));
+        std::vector<trk::BeliefRow> rows;
+        const auto ro = replay_rows(one, dir.string(), rows);
+        CHECK(not ro.reproduced() and ro.differing == (std::set<std::uint64_t>{101}));
+        int a_rows = 0, a_diff = 0, b_before = 0, b_before_diff = 0, b_after = 0, b_after_rep = 0;
+        for (const auto& b : rows)
+        {
+            if (b.node_id == 100) { ++a_rows; a_diff += not b.reproduced; }
+            if (b.node_id == 101 and b.cycle < 99) { ++b_before; b_before_diff += not b.reproduced; }
+            if (b.node_id == 101 and b.cycle >= 99) { ++b_after; b_after_rep += b.reproduced; }
+        }
+        std::printf("tracker_replay_test: one instance's tape footprint altered: differing {101} = %d; rows A %d (DIFFERS %d), B before %d "
+                    "(DIFFERS %d), B from cycle 99 %d (REPRODUCED %d)\n", ro.differing == (std::set<std::uint64_t>{101}), a_rows, a_diff,
+                    b_before, b_before_diff, b_after, b_after_rep);
+        CHECK(a_rows > 0 and a_diff == 0 and b_before > 0 and b_before_diff == 0 and b_after > 0 and b_after_rep == 0);
+        CHECK(std::ranges::any_of(ro.mismatches, [](const std::string& m) { return m.find("instance 101") != std::string::npos; }));
     }
 
     // 2d. the build (review I3): the same tape replayed by another build is a counterfactual, even when every decision agrees
@@ -632,6 +664,9 @@ int main(int argc, char** argv)
         std::printf("tracker_replay_test: persistent: births %d, %d cycles, engine %d/%d results bit-identical: %s\n", births_p, rp.cycles,
                     rp.engine_results - rp.engine_result_mismatches, rp.engine_results, rp.verdict().c_str());
         CHECK(births_p >= 1 and rp.reproduced() and rp.engine_results > 0);
+        std::printf("tracker_replay_test: persistent: complement on %d updates, %d rebuilt, %d failed the probe guard\n", rp.complements,
+                    rp.complements_rebuilt, rp.complement_probe_frames);
+        CHECK(rp.complements > 0 and rp.complements_rebuilt == rp.complements and rp.complement_probe_frames == 0);
         check_rows("persistent", live_p, rows, rp, 0);
         float max_cov = 0.0f;
         for (const auto& b : rows) max_cov = std::max(max_cov, b.cov.cwiseAbs().maxCoeff());

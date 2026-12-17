@@ -7,7 +7,10 @@
 //   --csv: the replayed beliefs (countable_tracker_replay.h, BELIEFS), one row per instance per cycle, in the live track log's
 //   names: node_id,node,capture_ms,t_s,measured,replayed,cx,cy,h,w,d,yaw,var_yaw_marg,c00..c55 (the published float covariance over
 //   (cx,cy,h,w,d,yaw), row-major). Numbers are the shortest text that reads back to the same float/double (std::format "{}"), in
-//   the classic locale; a row from the tape (no usable dump) has h, var_yaw_marg and c** = nan.
+//   the classic locale; a row from the tape (no usable dump) has h, var_yaw_marg and c** = nan. The last column, verdict, is the
+//   instance's verdict AS OF THAT ROW (countable_tracker_replay.h, PER INSTANCE): REPRODUCED while no discrepancy has named the
+//   instance up to the cycle the row describes, DIFFERS from the first one on (sticky); the instance's last row is its final verdict.
+//   It is per instance and says nothing about the build: under another build REPRODUCED means "agrees bit for bit with the tape".
 // Prints the births (live and replay, scene seconds since the first packet), the first mismatches, a summary and the speed
 // (scene seconds replayed per wall second), then the verdict: REPRODUCED only when this binary is the build that recorded the tape
 // (its git sha + dirty hash, cmake/build_id.cmake) and nothing differs; another build, or a v1 tape (which names none), is a
@@ -47,14 +50,14 @@ int main(int argc, char** argv)
         out.imbue(std::locale::classic());
         out << "node_id,node,capture_ms,t_s,measured,replayed,cx,cy,h,w,d,yaw,var_yaw_marg";
         for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) out << std::format(",c{}{}", i, j);
-        out << '\n';
+        out << ",verdict\n";
     }
     const auto write_row = [&](const rc::countable::trk::BeliefRow& b)
     {
         std::string line = std::format("{},{},{},{},{},{},{},{},{},{},{},{},{}", b.node_id, b.node, b.capture_ms, b.t_s, b.measured ? 1 : 0,
                                        b.replayed ? 1 : 0, b.cx, b.cy, b.h, b.w, b.d, b.yaw, b.var_yaw_marg);
         for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) line += std::format(",{}", b.cov(i, j));
-        line += '\n';
+        line += b.reproduced ? ",REPRODUCED\n" : ",DIFFERS\n";
         out << line;
     };
     const auto r = rc::countable::trk::replay_tape(tape, dir, RC_BUILD_ID, verbose, {},
@@ -70,6 +73,17 @@ int main(int argc, char** argv)
     std::println("tracks from the replayed engine {}, from the tape {} (missing dumps {}); max |footprint| diff {:.3g}, max |cov| diff {:.3g}",
                  r.replayed_tracks, r.recorded_tracks, r.missing_dumps, r.max_fp_diff, r.max_cov_diff);
     std::println("engine: {} live results, {} differ from the replay", r.engine_results, r.engine_result_mismatches);
+    std::println("camera mask complement: {} updates carry it, {} rebuilt, {} failed the probe guard", r.complements,
+                 r.complements_rebuilt, r.complement_probe_frames);
+    if (r.complement_probe_frames > 0)
+        std::println("WARNING — PROBE GUARD: on {} frames the replay's pinhole copy does NOT reproduce the live CameraAPI::project samples "
+                     "bit for bit (libdsr drifted from countable_image_projection.h): the complement does not replay as it ran live",
+                     r.complement_probe_frames);
+    {
+        std::string d;
+        for (const auto id : r.differing) d += " " + std::to_string(id);
+        std::println("instances that DIFFER: {}", r.differing.empty() ? std::string(" none") : d);
+    }
     std::println("belief rows {} (dropped last rows {}){}", r.belief_rows, r.dropped_last_rows, csv.empty() ? "" : " -> " + csv);
     if (out.is_open() and not out.flush()) { std::println(stderr, "tracker_replay: write failed: {}", csv); return 2; }
     std::println("wall time {:.3f} s; speed: {:.2f} scene s in {:.3f} wall s = {:.1f}x real time", r.wall_s, r.scene_span_s, r.wall_s,
