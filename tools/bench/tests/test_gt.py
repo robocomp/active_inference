@@ -63,6 +63,7 @@ def test_pinned_sizes_and_centres():
             "HOOD_0": (1.296, 0.5, 0.85, (0.0, 0.0)),
             "NIGHTSTAND_L": (0.5046, 0.5087, 0.6155, (0.0, 0.0)),
             "TOILET_1": (0.589, 0.738, 1.010, (-0.0087, 0.0657)),  # c3a: "toilet 0.06 m"; (-0.066, -0.0085) rotated by -pi/2
+            "BED_1": (1.766, 2.090, 1.250, (0.0077, 0.0)),         # node yaw -pi/2: local bbox centre (0, -0.0077) rotated
             "CHAIR_1": (0.5, 0.534, 0.999, (-0.017, 0.0))}          # node yaw 0: (-0.017, 0)
     for n, (w, d, h, (dx, dy)) in want.items():
         o = by[n]

@@ -10,7 +10,7 @@ local y, and R(yaw)*y_hat points from the FRONT into the BACK (+y = a bed's head
 So the engine yaw = the node yaw + YAW_OFFSET[cls], and w, d are the node's extents along the engine's x, y: AXES[cls].
   class        back (node frame)  yaw_offset  w from      evidence
   chair        -x                 +pi/2       node y       Chair.proto: every point above z=0.6 has x in [-0.284,-0.224]
-  bed          -x                 +pi/2       node y       Bed.proto boundingObject: headboard 1.25 m at x=-1.01, footboard 0.83 at +1.01
+  bed          -x                 +pi/2       node y       Bed.proto children (the geometry the size uses): pillows at x in [-1.00,-0.38] (head end), blanket reaching x=+1.00
   toilet       -x                 +pi/2       node y       Toilet.proto: the tank (z>0.6) lies at x in [-0.435,-0.212]
   hood         -x (wall side)     +pi/2       node y       HOOD_0 x=-8.15 +-0.25 against the wall face x=-8.39; chimney box offset -x
   refrigerator +x                 -pi/2       node y       FRIDGE_0 (rot pi) mesh x in [0,0.539] fills world x [-8.33,-7.79]
@@ -348,28 +348,6 @@ def externprotos(world_wbt: str | Path) -> dict[str, str]:
     """PROTO name -> URL, from the world's EXTERNPROTO lines."""
     return {re.search(r"/(\w+)\.proto", u).group(1): u
             for u in re.findall(r'^EXTERNPROTO\s+"([^"]+)"', Path(world_wbt).read_text(), re.M) if u.startswith("http")}
-
-
-def parse_proto(path: Path):
-    """(field defaults, body root node or None) of a cached .proto file. The body is None if it cannot be parsed
-    (e.g. a template body)."""
-    p = _Parser(_tokens(path.read_text()))
-    while p.peek() != "PROTO":
-        p.next()
-    p.next(); p.next()
-    assert p.next() == "["
-    defaults = {}
-    while p.peek() != "]":
-        p.next()  # field / hiddenField
-        p.next()  # type
-        name = p.next()
-        defaults[name] = p.value()
-    p.next()
-    try:
-        assert p.next() == "{"
-        return defaults, p.node()
-    except Exception:
-        return defaults, None
 
 
 def parse_proto(path: Path):
