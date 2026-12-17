@@ -983,11 +983,11 @@ ReleaseRiskMax = 0.5
 ProgressScaleM = 0.10
 # candidate hold time (s) before the brake tail
 HorizonS = 1.0
-# FLAGGED SAFETY CONSTANT (user, contract C9, 2026-11-02): below this control rate (Hz) the policy does not drive -- the base
-# holds, the passage waits, and the log says `[policy] control rate X Hz below the minimum -- holding`. 10 Hz = 2x the nominal
-# 50 ms period. The measured period also enters every rollout's latency (continuous caution above it). tests/bench_c1_door.cpp
-# RATES=1: no degradation down to 6 Hz in the bench, so 10 is a stated floor, not a fitted one. 0 = never hold on rate.
-MinControlHz = 10.0
+# MinControlHz RETIRED (owner ruling 2026-12-17). It was a FLAGGED SAFETY CONSTANT (C9, 2026-11-02): below 10 Hz the policy held
+# the base. Evidence tourEDw_p2 (controller.log): the look-round left the robot in a kitchen corner where policy ticks cost
+# 200-290 ms; the rate EMA fell below 10 Hz and the gate held the base on 650 ticks over 1m55s until the stall clock gave up --
+# held, the robot could never leave the spot that made the loop slow. The measured control period (EMA) still enters every
+# rollout's latency (src/local_policy/control_period.h), which is the model term the gate duplicated. The key is ignored if set.
 # PROVISIONAL: command latency (s) from send_speed_command to the wheels (the output loop period + the bridge); the policy
 # rolls out from the pose reached after pose age + this. 0.06 = the Task-6 harness's plant value — measure it live.
 CommandLatencyS = 0.06

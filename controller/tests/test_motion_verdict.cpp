@@ -115,6 +115,21 @@ int main()
         f.state = "executing";
         check(not passage_note(f, mem, 500000).has_value(), "an executing step is not a passage wait");
     }
+    // tourEDw_p2 (owner ruling 2026-12-17): in ROUTE mode the passage is DRIVING its leg (controller_door_passage.h sets
+    // step_state "route" / "driving in"); whatever stops the robot there (a policy hold, ...) must be reported under its own
+    // name, not as "PassageWaiting ... falls back once an earlier step is on offer (none is)".
+    {
+        AffordanceMemory mem;
+        for (const char *st : {"route", "driving in"})
+        {
+            PassageFacts f{.door = "door_1", .step = "approach", .required = "aff_door_1_approach#route", .state = st};
+            check(not passage_note(f, mem, 1000).has_value(), std::format("a passage in state '{}' is not a passage wait", st));
+            f.reached_door = true;
+            f.opened = true;
+            check(not passage_note(f, mem, 1000).has_value(),
+                  std::format("a passage in state '{}' at the door is not a passage wait either", st));
+        }
+    }
     // warm61 leg 3: the cross CLAIMED and still in the graph (active, not pending) was reported "withdrawn" for 9 minutes.
     {
         AffordanceMemory mem;
