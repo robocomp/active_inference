@@ -232,18 +232,20 @@ def test_bed_toilet_h_ungraded_hood_keeps_reason():
         assert math.isnan(o.e_h.iloc[0]) and o.nees_size_dof.iloc[0] == 2 and math.isfinite(o.nees_size.iloc[0])
 
 
-def test_recorded_only_node_scored_without_nees():
-    """A node whose rows are all recorded fallbacks (a rests_on class whose support path writes no dump) is kept: matched,
-    scored on e_xy and e_yaw, its NEES and size columns ungraded with a reason. Its GT object is not a miss."""
+def test_not_replayed_node_ungraded_not_scored():
+    """Final fix I2: a node whose rows are all recorded fallbacks (replayed == 0: a missing or truncated dump, a rests_on
+    support-bank instance) carries the TAPE's values, not the replay's: it is UNGRADED 'not replayed (no dump)', never scored
+    (a two-build diff of it would be a fake zero). It still claims its GT object (nearest), which is then not a miss."""
     gt = [_gt("CHAIR_A", "chair", 0.0, 0.0), _gt("CHAIR_B", "chair", 3.0, 0.0)]
     rec = _rows("chair_1", "chair", [[2.9, 0.1, math.nan, .5, .5, 0.05]] * 3, np.full((6, 6), math.nan), replayed=0)
     rec["var_yaw_marg"] = math.nan
     a = score.assign(rec, gt, IDENT)
-    assert a.matches == {"chair_1": "CHAIR_B"} and a.misses == ["CHAIR_A"]
-    o = score.object_scores(a, rec)
-    assert len(o) == 3 and o.e_xy_m.notna().all() and o.e_yaw_rad.notna().all()
-    assert o.nees_pos.isna().all() and o.nees_yaw.isna().all() and o.e_size_m.isna().all()
-    assert o.ungraded.str.contains("recorded fallback").all()
+    assert a.matches == {} and a.misses == ["CHAIR_A"]
+    u = {(x.kind, x.name): x for x in a.ungraded}
+    assert u[("node", "chair_1")].columns == "all" and "not replayed (no dump)" in u[("node", "chair_1")].reason
+    assert "claims CHAIR_B" in u[("node", "chair_1")].reason
+    assert "not replayed (no dump)" in u[("gt", "CHAIR_B")].reason
+    assert len(score.object_scores(a, rec)) == 0
 
 
 def test_nees_plain_and_fit_versions():

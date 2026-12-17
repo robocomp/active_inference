@@ -4,26 +4,33 @@
     python3 tools/bench/bench.py --set tools/bench/tapesets/stage1.tsv --build A=/path/tracker_replay [--build B=/path2]
                                  [--out DIR] [--jobs N]
 
-For each pass of the tape set (a manifest: run_dir, world_wbt, gt_tsv, recorded_build), each agent tape
+For each pass of the tape set (a manifest: run_dir, world_wbt, gt_tsv, recorded_build[, reference_replayer]), each agent tape
 (<run>/replay/<agent>/tracker_<class>_<t>.bin) and each build (a tracker_replay binary; the driver builds nothing):
   1. run `tracker_replay TAPE --csv OUT.csv` (all runs in parallel; each is one process of ~20 MB);
-  2. self-check: the replay by the RECORDING build (the one whose printed build id is the tape's) must be REPRODUCED and must
-     equal the live track log (selfcheck.compare). Any failure -- not the recording build, NOT REPRODUCED, a row that differs,
-     no live log, an ambiguous or clock-mismatched pass -- marks that pass UNTRUSTED, printed in capitals at the top;
+  2. self-check: the RECORDING-EQUIVALENT replay (TRUST below) must reproduce the tape and must equal the live track log
+     (selfcheck.compare). Any failure -- no recording-equivalent replay, NOT REPRODUCED, a row that differs, no live log, an
+     ambiguous or clock-mismatched pass, a run dir that does not exist, a complement not rebuilt -- marks that pass UNTRUSTED,
+     printed in capitals at the top;
   3. score: room fits from the live log (room_fit), GT (gt.load), assignment and per-object scores (score.py).
-Writes DIR/bench_report.txt, DIR/objects.csv (every scored row, with pass, build and the track's verdict), DIR/paired.csv
+Writes DIR/bench_report.txt, DIR/objects.csv (every scored row, with pass, build and the track's two verdicts), DIR/paired.csv
 (two builds: the paired per-track differences) and DIR/replay/<pass>/<build>/<agent>.{csv,out}. DIR defaults to $BENCH_OUT,
 else ./bench_out. The report holds nothing that varies between runs of the same tapes and builds (no wall time, no output
 path): it is byte-identical. The wall time goes to the console and DIR/timing.txt.
 
-PER-TRACK VERDICT (two-build mode). tracker_replay prints one verdict per TAPE and up to 200 `MISMATCH` lines, each naming a
-cycle and, for births / merges / assignment, the scene time t (2 decimals); the replay CSV gives every live instance a row
-per cycle with that same t_s. A track is DIFFERS when it has a row at the time of a mismatch (a mismatch at a cycle
-"involves" every track alive then: the output does not name the track, so this is the conservative reading). A cycle-only
-line (candidates / track order / hold) takes its time from another line of the same cycle, if any. If every mismatch counted
-was printed and attributed and there are no engine / footprint / covariance differences (which carry no cycle), the other
-tracks AGREE; otherwise they are `unknown`. A tape whose verdict is REPRODUCED or AGREES: every track AGREES. Paired
-differences use only tracks that AGREE in both builds; the DIFFERS and unknown shares are printed per class.
+PER-TRACK VERDICTS. tracker_replay's CSV carries two sticky per-instance verdicts on every row; the bench reads each node's
+LAST row (its final verdicts). decision_verdict: REPRODUCED unless a tracker decision differed on the instance (births, merges,
+track order, assignment); value_verdict: REPRODUCED unless its engine results, footprint or gate covariance differed. A
+tracker_replay built before that split writes one `verdict` column: it is read as both (conservative). Spec decision 7: a
+different engine VALUE is the measured effect, so paired differences use every track whose decision_verdict is REPRODUCED in
+BOTH builds and that both builds match to the same GT object; decision-DIFFERS tracks followed another history and are scored
+apart (their own line per class in section 3), with their count and share in section 4.
+NOT REPLAYED: a node whose rows are all replayed == 0 (no usable dump) is ungraded, never scored, never paired (score.py).
+
+TRUST. A pass is trusted when its recording-equivalent replay REPRODUCES the tape (decisions AND values) and equals the live
+track log, and its camera mask complement was rebuilt on every frame that carried one with no probe-guard failure. The
+recording-equivalent replay is the manifest's reference_replayer when the row names one (a pinned tracker_replay, run by the
+driver in addition to the --build binaries, whatever its build id: a replay-side fix changes the id while the recorded agent
+code is the same); otherwise it is the --build whose printed build id is the tape's.
 
 POOLING. Per class and build, over passes: per-object errors (the time-mean and the final value of e_xy / e_yaw / e_size, as
 score.summary) are averaged over every object of every pass; NEES quantiles are over every row of every pass. 95 % CIs are a
@@ -75,6 +82,7 @@ class Pass:
     world_wbt: str
     gt_tsv: str
     recorded_build: str
+    reference_replayer: str = ""   # a pinned tracker_replay: the recording-equivalent replay of this pass (empty: none)
 
     @property
     def name(self) -> str:
@@ -82,7 +90,9 @@ class Pass:
 
 
 def read_manifest(path) -> list[Pass]:
-    """TSV with the header run_dir world_wbt gt_tsv recorded_build; '#' starts a comment line. ~ and $VARS are expanded."""
+    """TSV with the header run_dir world_wbt gt_tsv recorded_build [reference_replayer]; '#' starts a comment line; an empty
+    reference_replayer cell (or the 4-column form) means none. ~ and $VARS are expanded."""
+    cols4 = ["run_dir", "world_wbt", "gt_tsv", "recorded_build"]
     out, head = [], None
     for ln in Path(path).read_text().splitlines():
         if not ln.strip() or ln.lstrip().startswith("#"):
@@ -90,11 +100,13 @@ def read_manifest(path) -> list[Pass]:
         f = ln.split("\t")
         if head is None:
             head = f
-            if head != ["run_dir", "world_wbt", "gt_tsv", "recorded_build"]:
+            if head not in (cols4, cols4 + ["reference_replayer"]):
                 raise ValueError(f"{path}: bad header {head}")
             continue
-        if len(f) != 4:
-            raise ValueError(f"{path}: expected 4 tab-separated fields: {ln!r}")
+        if len(f) == 4 and len(head) == 5:
+            f = f + [""]
+        if len(f) != len(head):
+            raise ValueError(f"{path}: expected {len(head)} tab-separated fields: {ln!r}")
         out.append(Pass(*(os.path.expandvars(os.path.expanduser(x.strip())) for x in f)))
     names = [p.name for p in out]
     if len(set(names)) != len(names):
@@ -103,8 +115,11 @@ def read_manifest(path) -> list[Pass]:
 
 
 # ---- tracker_replay output ------------------------------------------------------------------------------------------
-_T = re.compile(r"t=\s*(-?[0-9.]+)s")
-_CYC = re.compile(r"cycle\s+(\d+)")
+_INPUTS = re.compile(r"\(missing dumps (\d+)(?:, truncated dumps (\d+), instances with no dump (\d+))?\)")
+_COMP = re.compile(r"camera mask complement: (\d+) updates carry it, (\d+) rebuilt, (\d+) failed the probe guard"
+                   r"(?:, (\d+) without recorded inputs)?")
+_SHAPE = re.compile(r"shape gate: (\d+) tracks? centre-only")
+REF = "ref"   # the name the reference replayer's runs go under (replay/<pass>/ref/)
 
 
 @dataclass
@@ -121,6 +136,12 @@ class ReplayOut:
     error: str = ""
     summary: list = field(default_factory=list)  # the tool's own summary lines (no wall time)
     rc: int = 0
+    # replay inputs (tape properties): None when this tracker_replay does not print the count (built before the final fix)
+    missing_dumps: int | None = None
+    truncated_dumps: int | None = None
+    no_dump_instances: int | None = None
+    complement: tuple | None = None    # (carry, rebuilt, failed the probe guard, without recorded inputs | None)
+    shape_centre_only: int | None = None
 
 
 def parse_replay_out(text: str, rc: int = 0) -> ReplayOut:
@@ -137,6 +158,21 @@ def parse_replay_out(text: str, rc: int = 0) -> ReplayOut:
             m = re.search(r"max \|footprint\| diff (\S+), max \|cov\| diff (\S+)", ln)
             if m:
                 r.fp_diff, r.cov_diff = float(m.group(1)), float(m.group(2))
+            m = _INPUTS.search(ln)
+            if m:
+                r.missing_dumps = int(m.group(1))
+                r.truncated_dumps = None if m.group(2) is None else int(m.group(2))
+                r.no_dump_instances = None if m.group(3) is None else int(m.group(3))
+            r.summary.append(ln)
+        elif ln.startswith("camera mask complement:"):
+            m = _COMP.search(ln)
+            if m:
+                r.complement = (int(m.group(1)), int(m.group(2)), int(m.group(3)),
+                                None if m.group(4) is None else int(m.group(4)))
+        elif ln.startswith("shape gate:"):
+            m = _SHAPE.search(ln)
+            if m:
+                r.shape_centre_only = int(m.group(1))
             r.summary.append(ln)
         elif ln.startswith("engine:"):
             m = re.search(r"(\d+) differ", ln)
@@ -160,30 +196,42 @@ def decisions_equal(r: ReplayOut) -> bool:
     return r.verdict in ("REPRODUCED", "COUNTERFACTUAL, AGREES")
 
 
-def track_verdicts(r: ReplayOut, replay: pd.DataFrame) -> dict:
-    """node -> AGREES | DIFFERS | unknown (module docstring)."""
-    nodes = sorted(set(replay["node"]))
-    if decisions_equal(r):
-        return dict.fromkeys(nodes, "AGREES")
-    t_of_cycle: dict[int, str] = {}
-    for ln in r.births + r.mismatches:
-        c, t = _CYC.search(ln), _T.search(ln)
-        if c and t:
-            t_of_cycle.setdefault(int(c.group(1)), f"{float(t.group(1)):.2f}")
-    times, unattributed = set(), 0
-    for ln in r.mismatches:
-        t = _T.search(ln)
-        c = _CYC.search(ln)
-        if t:
-            times.add(f"{float(t.group(1)):.2f}")
-        elif c and int(c.group(1)) in t_of_cycle:
-            times.add(t_of_cycle[int(c.group(1))])
-        else:
-            unattributed += 1
-    complete = (unattributed == 0 and len(r.mismatches) == sum(r.counters.values()) and r.engine_mismatches == 0
-                and r.fp_diff == 0.0 and r.cov_diff == 0.0 and not r.error)
-    hit = {n for n, t in zip(replay["node"], replay["t_s"]) if f"{float(t):.2f}" in times}
-    return {n: "DIFFERS" if n in hit else ("AGREES" if complete else "unknown") for n in nodes}
+def csv_verdicts(replay: pd.DataFrame) -> dict:
+    """node -> (decision_verdict, value_verdict), from each node's LAST row of the replay CSV (the verdicts are sticky, so the
+    last row is final). A CSV from a tracker_replay built before the split has one `verdict` column: read as both."""
+    if not len(replay):
+        return {}
+    last = replay.drop_duplicates("node", keep="last")
+    if {"decision_verdict", "value_verdict"} <= set(replay.columns):
+        return {n: (str(d), str(v)) for n, d, v in zip(last["node"], last["decision_verdict"], last["value_verdict"])}
+    if "verdict" in replay.columns:
+        return {n: (str(v), str(v)) for n, v in zip(last["node"], last["verdict"])}
+    return {n: ("unknown", "unknown") for n in last["node"]}
+
+
+def not_replayed(replay: pd.DataFrame) -> set:
+    """Nodes whose rows are ALL replayed == 0 (no usable dump): ungraded, never scored, never paired."""
+    if not len(replay):
+        return set()
+    g = replay.groupby("node")["replayed"].max()
+    return set(g.index[g == 0])
+
+
+def complement_status(outs: list) -> tuple[str, bool, int, int]:
+    """(text, problem, frames run with the term OFF, frames that failed the probe guard) over one pass's agents for one build.
+    problem = rebuilt < carried or any probe failure. A pass whose complements all lack recorded inputs is a pre-1b tape."""
+    cs = [o.complement for o in outs]
+    if not cs or any(c is None for c in cs):
+        return "not reported by this tracker_replay", False, 0, 0
+    carry, reb, fail = (sum(c[k] for c in cs) for k in range(3))
+    unrec = None if any(c[3] is None for c in cs) else sum(c[3] for c in cs)
+    if carry == 0:
+        return "none on this pass's tapes", False, 0, 0
+    problem = reb < carry or fail > 0
+    if unrec is not None and unrec == carry:
+        return "not recorded (pre-1b tape)", problem, carry - reb, fail
+    txt = f"{carry} carry, {reb} rebuilt, {fail} failed the probe guard" + (f", {unrec} without recorded inputs" if unrec else "")
+    return txt, problem, carry - reb, fail
 
 
 # ---- running ----------------------------------------------------------------------------------------------------------
@@ -242,6 +290,8 @@ def _live_frames(pd_: PassData) -> dict:
 
 
 def _prepare_pass(p: Pass, builds, polys_future) -> PassData:
+    if not Path(p.run_dir).is_dir():   # a manifest row recorded ahead of its tour, or a moved directory: reported, not a crash
+        return PassData(p, {}, problems=[f"run dir missing: {p.run_dir}"])
     tapes, tape_problems = tapes_of(p.run_dir)
     d = PassData(p, tapes, problems=list(tape_problems))
     if not d.tapes and not tape_problems:
@@ -358,12 +408,13 @@ class Scored:
     assignment: score.Assignment | None
     objects: pd.DataFrame
     summary: pd.DataFrame
-    verdicts: dict            # node -> verdict
+    verdicts: dict            # node -> (decision_verdict, value_verdict), from the replay CSV's last row
     node_cls: dict            # node -> class (every replayed node)
+    not_replayed: set = field(default_factory=set)   # nodes with no replayed row (no usable dump)
 
 
 def _score(d: PassData, csvs: dict, outs: dict, lives: dict) -> Scored:
-    frames, verdicts, node_cls, classes = [], {}, {}, []
+    frames, verdicts, node_cls, classes, unrep = [], {}, {}, [], set()
     for a, tape in d.tapes.items():
         cls = class_of_tape(tape)
         classes.append(cls)
@@ -372,7 +423,8 @@ def _score(d: PassData, csvs: dict, outs: dict, lives: dict) -> Scored:
             continue
         for n in set(rep["node"]):
             node_cls[n] = cls
-        verdicts.update(track_verdicts(outs[a], rep))
+        verdicts.update(csv_verdicts(rep))
+        unrep |= not_replayed(rep)
         if a in lives:
             frames.append(score.merge_live(rep, lives[a], cls))
         else:
@@ -383,7 +435,7 @@ def _score(d: PassData, csvs: dict, outs: dict, lives: dict) -> Scored:
             r["on_tape"] = True
             frames.append(r)
     if not frames:
-        return Scored(None, pd.DataFrame(columns=score.OUT_COLS), pd.DataFrame(), verdicts, node_cls)
+        return Scored(None, pd.DataFrame(columns=score.OUT_COLS), pd.DataFrame(), verdicts, node_cls, unrep)
     with warnings.catch_warnings():  # an all-NA Int64 room_id (a pass with no live log) keeps its Int64 dtype either way
         warnings.simplefilter("ignore", FutureWarning)
         b = pd.concat(frames, ignore_index=True)
@@ -394,7 +446,7 @@ def _score(d: PassData, csvs: dict, outs: dict, lives: dict) -> Scored:
                                          "entered in this pass (no gt_error pose inside it) and no belief claims: not a miss"))
     a.ungraded.sort(key=lambda u: (u.cls, u.kind, u.name, u.columns))
     o = score.object_scores(a, b)
-    return Scored(a, o, score.summary(o, a), verdicts, node_cls)
+    return Scored(a, o, score.summary(o, a), verdicts, node_cls, unrep)
 
 
 # ---- statistics ------------------------------------------------------------------------------------------------------
@@ -455,7 +507,7 @@ def run(set_path: str, builds: list[tuple[str, str]], out_dir: Path, jobs: int |
         runs = {}
         for p in passes:
             for a, tape in tapes_of(p.run_dir)[0].items():
-                for bname, exe in builds:
+                for bname, exe in builds + _ref_build(p):
                     csv = out_dir / "replay" / p.name / bname / f"{a}.csv"
                     runs[(p.name, bname, a)] = (csv, ex.submit(_run_one, exe, tape, csv))
         prep = {p.name: ex.submit(_prepare_pass, p, builds, polys_f[p.world_wbt]) for p in passes}
@@ -466,34 +518,49 @@ def run(set_path: str, builds: list[tuple[str, str]], out_dir: Path, jobs: int |
     # self-check + scoring, one (pass, build) per job
     build_id = {}
     for (pn, bn, a), o in sorted(outs.items()):
-        build_id.setdefault(bn, o.replay_build)
+        build_id.setdefault((pn, bn) if bn == REF else bn, o.replay_build)
     checks: dict = {}
     trusted: dict[str, bool] = {}
     for p in passes:
         d = pdata[p.name]
         fails = list(d.problems)
+        ref = _ref_build(p)
+        if p.reference_replayer and not ref:
+            fails.append(f"reference replayer missing or not executable: {p.reference_replayer}")
         for a in d.tapes:
-            for bn, _ in builds:
+            for bn, _ in builds + ref:
                 o = outs[(p.name, bn, a)]
                 if o.rc not in (0, 1) or o.verdict == "?":
                     fails.append(f"{a}: build {bn} tracker_replay failed: rc={o.rc}, verdict {o.verdict}"
                                  + (f", error {o.error}" if o.error else "") + " (its rows for this pass are missing)")
-                rec = o.replay_build == o.tape_build and o.tape_build not in ("?", "unknown", "")
+                rec = bn == REF or (not ref and o.replay_build == o.tape_build and o.tape_build not in ("?", "unknown", ""))
                 csv = runs[(p.name, bn, a)][0]
                 sc = selfcheck.compare(str(csv), d.live[a]) if a in d.live and csv.exists() and csv.stat().st_size else None
                 checks[(p.name, a, bn)] = (o, rec, sc)
-            recs = [bn for bn, _ in builds if checks[(p.name, a, bn)][1]]
+            recs = [bn for bn, _ in builds + ref if checks[(p.name, a, bn)][1]]
             if o.tape_build != p.recorded_build:
                 fails.append(f"{a}: tape says recorded by {o.tape_build}, manifest says {p.recorded_build}")
             if not recs:
+                if p.reference_replayer:
+                    continue   # already a failure of the pass: the reference replayer cannot run
                 fails.append(f"{a}: NO RECORDING BUILD GIVEN (tape recorded by {o.tape_build}; builds: "
-                             + ", ".join(f"{bn}={build_id.get(bn)}" for bn, _ in builds) + ")")
+                             + ", ".join(f"{bn}={build_id.get(bn)}" for bn, _ in builds) + "; no reference_replayer)")
                 continue
             o, _, sc = checks[(p.name, a, recs[0])]
-            if o.verdict != "REPRODUCED":
-                fails.append(f"{a}: recording build {recs[0]} gives {o.verdict}")
+            # the reference replayer is another build id by construction: "COUNTERFACTUAL, AGREES" = nothing differs
+            ok_v = ("REPRODUCED", "COUNTERFACTUAL, AGREES") if recs[0] == REF else ("REPRODUCED",)
+            if o.verdict not in ok_v:
+                fails.append(f"{a}: {'reference replayer' if recs[0] == REF else 'recording build ' + recs[0]} gives {o.verdict}")
             if a in d.live and (sc is None or not sc.ok):
                 fails.append(f"{a}: replay != live track log" + ("" if sc is None else _sc_why(sc)))
+        # the camera mask complement, per build over the pass's agents (final fix I3)
+        for bn, _ in builds + ref:
+            os_ = [checks[(p.name, a, bn)][0] for a in d.tapes]
+            txt, problem, off, fail = complement_status(os_)
+            is_rec = bool(d.tapes) and all(checks[(p.name, a, bn)][1] for a in d.tapes)
+            checks[(p.name, "complement", bn)] = (txt, problem, off, fail, is_rec)
+            if problem and is_rec:
+                fails.append(f"recording-equivalent build {bn}: camera mask complement {txt} (the replay is not the live run)")
         trusted[p.name] = not fails
         checks[(p.name, None, None)] = fails
     with cf.ProcessPoolExecutor(max_workers=min(jobs, max(1, len(passes) * len(builds))),
@@ -515,6 +582,12 @@ def run(set_path: str, builds: list[tuple[str, str]], out_dir: Path, jobs: int |
     print(f"bench: {len(runs)} tracker runs, {len(passes)} passes x {len(builds)} builds; wall {wall:.1f} s "
           f"(replays + preparation {t_replay:.1f} s) -> {out_dir / 'bench_report.txt'}")
     return report
+
+
+def _ref_build(p: Pass) -> list[tuple[str, str]]:
+    """[(REF, path)] when the pass names an executable reference replayer, else []."""
+    r = p.reference_replayer
+    return [(REF, r)] if r and os.path.isfile(r) and os.access(r, os.X_OK) else []
 
 
 def _sc_why(sc) -> str:
@@ -548,88 +621,104 @@ def _report(set_path, passes, builds, build_id, pdata, checks, trusted, scored, 
         w(f"  {bn}  build {build_id.get(bn, '?')}  {exe}")
     w("")
 
-    w("== 2. Self-check per pass and agent (the recording build's replay vs the live track log), room fits")
+    w("== 2. Self-check per pass and agent (the recording-equivalent replay vs the live track log), replay inputs, "
+      "complement, room fits")
     for p in passes:
         d = pdata[p.name]
+        ref = _ref_build(p)
         w(f"pass {p.name}  {'trusted' if trusted[p.name] else 'UNTRUSTED'}  (manifest recorded_build {p.recorded_build})")
+        if p.reference_replayer:
+            w(f"  reference replayer: {p.reference_replayer}"
+              + (f" (build {build_id.get((p.name, REF), '?')}; recording-equivalent, whatever its id)" if ref else "  MISSING"))
         for msg in d.notes:
             w(f"  note: {msg}")
+        for bn, _ in builds + ref:
+            os_ = [checks[(p.name, a, bn)][0] for a in sorted(d.tapes)]
+            if not os_:
+                continue
+            def tot(k):
+                v = [getattr(o, k) for o in os_]
+                return "n/a (older tracker_replay)" if any(x is None for x in v) else str(sum(v))
+            w(f"  note: replay inputs (build {bn}): missing dumps {tot('missing_dumps')}, truncated dumps "
+              f"{tot('truncated_dumps')}, instances with no dump {tot('no_dump_instances')}, centre-only under the shape gate (no dump) "
+              f"{tot('shape_centre_only')}")
+            txt, problem, off, fail, is_rec = checks[(p.name, "complement", bn)]
+            w(f"  complement (build {bn}): {txt}" + ("  PROBLEM" if problem else ""))
+            if problem and not is_rec:
+                w(f"  note: build {bn} ran with complement OFF on {off} frames"
+                  + (f" and failed the probe guard on {fail}" if fail else ""))
         for a in sorted(d.tapes):
-            for bn, _ in builds:
+            for bn, _ in builds + ref:
                 o, rec, sc = checks[(p.name, a, bn)]
-                role = "recording build" if rec else "not the recording build: diagnostic only"
+                role = ("reference replayer (recording-equivalent)" if bn == REF
+                        else "recording build" if rec else "not the recording build: diagnostic only")
                 scs = "no live log" if sc is None else (("ok" if sc.ok else "NOT OK") + _sc_why(sc))
                 w(f"  {a:<22} {bn}: {o.verdict} ({role}); tape by {o.tape_build}; self-check {scs}")
+                if bn == REF:
+                    continue
                 sc_ = scored[(p.name, bn)]
                 cls_a = class_of_tape(d.tapes[a])
-                v = [sc_.verdicts.get(n) for n, c in sorted(sc_.node_cls.items()) if c == cls_a]
-                w(f"      tracks {len(v)} (coarse: a track is DIFFERS if alive at a mismatching cycle; tracker_replay gives "
-                  f"no track ids yet): AGREES {v.count('AGREES')}  DIFFERS {v.count('DIFFERS')}  unknown {v.count('unknown')}"
+                nodes = [n for n, c in sorted(sc_.node_cls.items()) if c == cls_a]
+                v = [sc_.verdicts.get(n, ("unknown", "unknown")) for n in nodes]
+                dec, val = [x[0] for x in v], [x[1] for x in v]
+                unk = sum(x not in ("REPRODUCED", "DIFFERS") for x in dec)
+                w(f"      tracks {len(v)}: decisions REPRODUCED {dec.count('REPRODUCED')} DIFFERS {dec.count('DIFFERS')}; "
+                  f"values REPRODUCED {val.count('REPRODUCED')} DIFFERS {val.count('DIFFERS')}"
+                  + (f"; unknown {unk}" if unk else "")
+                  + f"; not replayed (no dump) {sum(n in sc_.not_replayed for n in nodes)}"
                   f";  {o.summary[1] if len(o.summary) > 1 else ''}")
         for ln in d.fit_lines:
             w(f"  {ln}")
     w("")
 
     classes = sorted({c for s in scored.values() if s.assignment for c in s.assignment.classes})
-    w(f"== 3. Per-class summary per build, pooled over passes; 95% CI = percentile bootstrap over passes "
+    w(f"== 3. Per-class summary per build, pooled over TRUSTED passes (untrusted passes reported apart below); tracks whose "
+      f"replayed DECISIONS differ are scored apart on their own line; 95% CI = percentile bootstrap over passes "
       f"(N={BOOT_N}, seed {BOOT_SEED})")
     w("  errors: per-object time-mean and final value, averaged over objects (m, rad, m); NEES: median / p90 over rows")
+    good = [p for p in passes if trusted[p.name]]
+    bad = [p for p in passes if not trusted[p.name]]
     for bn, _ in builds:
-        contrib = [p.name for p in passes if scored[(p.name, bn)].assignment is not None]
-        bad = [n for n in contrib if not trusted[n]]
-        tag = f"  UNTRUSTED: pooled over passes that failed the self-check ({', '.join(bad)})" if bad else ""
-        w(f"build {bn}{tag}")
+        w(f"build {bn}  (trusted passes: {', '.join(p.name for p in good) or 'none'})")
         for cls in classes:
-            per, nees, counts = {}, {}, dict(n_objects=0, n_phantom=0, n_miss=0, n_ungraded=0, n_pass=0)
-            groups_o, groups_r = [], []
-            for p in passes:
-                s = scored[(p.name, bn)]
-                if s.assignment is None or cls not in s.assignment.classes:
-                    continue
-                counts["n_pass"] += 1
-                o = s.objects[s.objects["class"] == cls]
-                groups_o.append(_per_object(o))
-                groups_r.append(o)
-                row = s.summary.set_index("class").loc[cls]
-                for k in ("n_objects", "n_phantom", "n_miss", "n_ungraded"):
-                    counts[k] += int(row[k])
-            w(f"  {cls:<13} passes holding the class {counts['n_pass']}  objects {counts['n_objects']}  phantoms {counts['n_phantom']}  "
-              f"misses {counts['n_miss']}  ungraded {counts['n_ungraded']}")
-            for short, _ in PER_OBJ:
-                for k in ("_mean", "_final"):
-                    per[short + k] = _boot([g[short + k].to_numpy() for g in groups_o], np.mean)
-            w("      " + "  ".join(f"{k} {_ci(v)}" for k, v in per.items()))
-            for c in NEES:
-                if groups_r and c in groups_r[0]:
-                    nees[c] = (_boot([g[c].to_numpy() for g in groups_r], np.median),
-                               _boot([g[c].to_numpy() for g in groups_r], lambda x: np.quantile(x, 0.9)))
-            w("      " + "  ".join(f"{c} {_ci(m, '.2f')} / {_ci(q, '.2f')}" for c, (m, q) in nees.items()))
+            _class_block(w, good, scored, bn, cls)
+    if bad:
+        w("")
+        w(f"UNTRUSTED PASSES (failed the self-check; NOT in the summary above): {', '.join(p.name for p in bad)}")
+        for bn, _ in builds:
+            w(f"build {bn}  UNTRUSTED")
+            for cls in classes:
+                _class_block(w, bad, scored, bn, cls)
     w("")
 
     paired, gt_changed = _paired(passes, builds, scored, trusted)
     bad4 = sorted(set(paired.loc[~paired["trusted"].astype(bool), "pass"])) if len(paired) else []
-    w("== 4. Paired differences B - A per class (tracks scored in both builds, matched to the SAME GT object, whose replay "
-      "verdict AGREES in both; coarse: a track is DIFFERS if alive at a mismatching cycle; tracker_replay gives no track "
-      "ids yet)" + (f"  UNTRUSTED: pooled over passes that failed the self-check ({', '.join(bad4)})" if bad4 else ""))
+    w("== 4. Paired differences B - A per class (tracks scored in both builds, matched to the SAME GT object, whose replayed "
+      "decisions reproduce in both: decision_verdict REPRODUCED; a value-only difference is the measured effect)"
+      + (f"  UNTRUSTED: pooled over passes that failed the self-check ({', '.join(bad4)})" if bad4 else ""))
     if len(builds) < 2:
         w("  one build: no paired differences")
     else:
         (an, _), (bn, _) = builds[0], builds[1]
         for cls in classes:
-            n_all, n_diff, n_unk = 0, 0, 0
+            n_all, n_diff, n_unk, n_val, n_unrep = 0, 0, 0, 0, 0
             for p in passes:
                 sa, sb = scored[(p.name, an)], scored[(p.name, bn)]
                 nodes = {n for n, c in {**sa.node_cls, **sb.node_cls}.items() if c == cls}
                 for n in nodes:
-                    va, vb = sa.verdicts.get(n, "absent"), sb.verdicts.get(n, "absent")
+                    va = sa.verdicts.get(n, ("absent", "absent"))
+                    vb = sb.verdicts.get(n, ("absent", "absent"))
                     n_all += 1
-                    if "DIFFERS" in (va, vb):
+                    n_unrep += n in sa.not_replayed or n in sb.not_replayed
+                    n_val += "DIFFERS" in (va[1], vb[1])
+                    if "DIFFERS" in (va[0], vb[0]):
                         n_diff += 1
-                    elif va != "AGREES" or vb != "AGREES":
+                    elif va[0] != "REPRODUCED" or vb[0] != "REPRODUCED":
                         n_unk += 1
             pc = paired[paired["class"] == cls]
-            share = (f"DIFFERS {n_diff}/{n_all} ({_f(n_diff / n_all if n_all else math.nan, '.3f')})  "
-                     f"unknown {n_unk}/{n_all}  GT changed {gt_changed.get(cls, 0)}/{n_all}")
+            share = (f"decision DIFFERS {n_diff}/{n_all} ({_f(n_diff / n_all if n_all else math.nan, '.3f')})  "
+                     f"value DIFFERS {n_val}/{n_all}  unknown/absent {n_unk}/{n_all}  not replayed {n_unrep}/{n_all}  "
+                     f"GT changed {gt_changed.get(cls, 0)}/{n_all}")
             stats = []
             for short, _ in PER_OBJ:
                 for k in ("_mean", "_final"):
@@ -671,7 +760,8 @@ def _report(set_path, passes, builds, build_id, pdata, checks, trusted, scored, 
         o = s.objects.copy()
         o.insert(0, "build", bn)
         o.insert(0, "pass", pn)
-        o["verdict"] = [s.verdicts.get(n, "absent") for n in o["node"]]
+        o["decision_verdict"] = [s.verdicts.get(n, ("absent", "absent"))[0] for n in o["node"]]
+        o["value_verdict"] = [s.verdicts.get(n, ("absent", "absent"))[1] for n in o["node"]]
         o["trusted"] = trusted[pn]
         objs.append(o)
     objs = [o for o in objs if len(o)] or [objs[0]]
@@ -682,8 +772,50 @@ def _report(set_path, passes, builds, build_id, pdata, checks, trusted, scored, 
     return "\n".join(L) + "\n"
 
 
+def _class_block(w, passes, scored, bn, cls):
+    """One class's lines for one build over `passes`: the headline over tracks whose decisions reproduce, then (spec decision 7,
+    "scored separately") a line of its own for the decision-DIFFERS (or verdict-less) tracks, if any."""
+    counts = dict(n_phantom=0, n_miss=0, n_ungraded=0, n_pass=0)
+    groups = {True: ([], []), False: ([], [])}   # decision REPRODUCED? -> (per-object frames, row frames), one per pass
+    for p in passes:
+        s = scored[(p.name, bn)]
+        if s.assignment is None or cls not in s.assignment.classes:
+            continue
+        counts["n_pass"] += 1
+        o = s.objects[s.objects["class"] == cls]
+        keep = np.array([s.verdicts.get(n, ("absent",))[0] == "REPRODUCED" for n in o["node"]], bool)
+        for k in (True, False):
+            sel = o[keep == k]
+            groups[k][0].append(_per_object(sel))
+            groups[k][1].append(sel)
+        row = s.summary.set_index("class").loc[cls]
+        for k in ("n_phantom", "n_miss", "n_ungraded"):
+            counts[k] += int(row[k])
+    n_obj = {k: sum(len(g) for g in groups[k][0]) for k in (True, False)}
+    w(f"  {cls:<13} passes holding the class {counts['n_pass']}  objects {n_obj[True]}  phantoms {counts['n_phantom']}  "
+      f"misses {counts['n_miss']}  ungraded {counts['n_ungraded']}")
+    _stat_lines(w, *groups[True])
+    if n_obj[False]:
+        w(f"    {cls} (decision DIFFERS: scored apart) objects {n_obj[False]}")
+        _stat_lines(w, *groups[False])
+
+
+def _stat_lines(w, groups_o, groups_r):
+    per, nees = {}, {}
+    for short, _ in PER_OBJ:
+        for k in ("_mean", "_final"):
+            per[short + k] = _boot([g[short + k].to_numpy() for g in groups_o], np.mean)
+    w("      " + "  ".join(f"{k} {_ci(v)}" for k, v in per.items()))
+    for c in NEES:
+        if groups_r and c in groups_r[0]:
+            nees[c] = (_boot([g[c].to_numpy() for g in groups_r], np.median),
+                       _boot([g[c].to_numpy() for g in groups_r], lambda x: np.quantile(x, 0.9)))
+    w("      " + "  ".join(f"{c} {_ci(m, '.2f')} / {_ci(q, '.2f')}" for c, (m, q) in nees.items()))
+
+
 def _paired(passes, builds, scored, trusted) -> tuple[pd.DataFrame, dict]:
-    """(paired rows, class -> number of AGREES-in-both tracks left out because B matched them to another GT object)."""
+    """(paired rows, class -> number of decision-REPRODUCED-in-both tracks left out because B matched them to another GT
+    object). A value_verdict DIFFERS track IS paired: a different engine value is the effect being measured (decision 7)."""
     cols = (["pass", "trusted", "class", "node", "gt_A", "gt_B"]
             + ["d_" + s + k for s, _ in PER_OBJ for k in ("_mean", "_final")])
     changed: dict[str, int] = {}
@@ -695,7 +827,7 @@ def _paired(passes, builds, scored, trusted) -> tuple[pd.DataFrame, dict]:
         sa, sb = scored[(p.name, an)], scored[(p.name, bn)]
         oa, ob = _per_object(sa.objects).set_index("node"), _per_object(sb.objects).set_index("node")
         for n in sorted(set(oa.index) & set(ob.index)):
-            if sa.verdicts.get(n) != "AGREES" or sb.verdicts.get(n) != "AGREES":
+            if sa.verdicts.get(n, ("absent",))[0] != "REPRODUCED" or sb.verdicts.get(n, ("absent",))[0] != "REPRODUCED":
                 continue
             if oa.loc[n, "gt_name"] != ob.loc[n, "gt_name"]:
                 changed[oa.loc[n, "class"]] = changed.get(oa.loc[n, "class"], 0) + 1
@@ -724,6 +856,8 @@ def main(argv=None) -> int:
         builds.append((name, exe))
     if len(builds) > 2 or len({n for n, _ in builds}) != len(builds):
         ap.error("one or two builds, with distinct names")
+    if any(n == REF for n, _ in builds):
+        ap.error(f"the build name {REF!r} is reserved for the manifest's reference replayer")
     out = Path(a.out or os.environ.get("BENCH_OUT") or "bench_out")
     run(a.set, builds, out, a.jobs)
     return 0

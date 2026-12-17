@@ -36,9 +36,13 @@ ASSIGNMENT (`assign`), per class, in two stages on each node's final belief (its
   asserted a miss, so each CLAIMS one of the GT objects stage 1 left unmatched (no phantom option; a surplus claimant is
   listed "claims nothing"). Cost: -log N with whatever is known -- the position when the room fit is gradable, its own
   covariance if finite plus R_fit -- and 0 (no information: uniform) when the position is not known in the world; GT objects
-  then go in name order, which is arbitrary and says nothing. A claimant WITH a world position but no covariance (a
-  recorded-fallback-only node on the tape) is SCORED (e_xy, e_yaw; NEES and size ungraded); every other claimant is
+  then go in name order, which is arbitrary and says nothing. A claimant WITH a world position but no covariance (placed rows
+  all recorded fallbacks while other rows were replayed) is SCORED (e_xy, e_yaw; NEES and size ungraded); every other claimant is
   ungraded, and its claimed GT object is listed "claimed by <node>: <reason>", not a miss.
+  NOT REPLAYED (final fix I2): an on-tape node of a REPLAY frame (cov_source replay_full; a live_beliefs frame is graded as
+  the live log it is) with NO replayed row at all (every row replayed == 0: a missing or truncated
+  dump, an instance with no dump) carries only the tape's recorded footprint. It is a stage-2 claimant ungraded "not replayed
+  (no dump)", never scored -- scoring it would grade the live run whatever the build, a fake zero in a two-build diff.
 
 SCORES (`object_scores`), one row per matched node per measured update, in the world frame:
   e_xy_m (centre distance), e_yaw_rad (modulo the GT object's yaw period; 0 for period 0), e_w, e_d, e_h (belief - GT),
@@ -86,6 +90,9 @@ OUT_COLS = ["node", "gt_name", "class", "room_id", "capture_ms", "t_s", "replaye
             "nees_yaw_fit", "fit_resid_m", "fit_sigma_theta", "ungraded", "notes"]
 HANGS_REASON = "hangs: h is the manifest's constant extent_m, not a belief DOF"
 H_DEF_REASON = "GT/engine height definition differ"
+# the reason a node whose rows are ALL recorded fallbacks (replayed == 0) is ungraded (final fix I2)
+NOT_REPLAYED = "not replayed (no dump): every row is the tape's recorded footprint (a missing or truncated dump, or an instance " \
+               "with no dump such as a support-bank one)"
 # class -> why its h is not graded (a manifest-hanging class is added by _h_ungraded with HANGS_REASON)
 H_UNGRADED = {"hood": HANGS_REASON, "bed": H_DEF_REASON, "toilet": H_DEF_REASON}
 YAW_NOTE = "front-mixture variance not folded: nees_yaw uses Sigma_yaw only (lower bound on variance)"
@@ -271,6 +278,16 @@ def assign(beliefs: pd.DataFrame, gt: list[GtObject], fits: dict[int, RoomFit],
             has_room = rows["room_id"].notna()
             rgrad = pd.Series([(not pd.isna(r)) and _fit_problem(fits.get(int(r)), int(r)) is None
                                for r in rows["room_id"]], index=rows.index, dtype=bool)
+            if on_tape and not (rows["replayed"] == 1).any() and (rows["cov_source"] == "replay_full").all():
+                # NOT REPLAYED (final fix I2): every row is the tape's recorded footprint, not the replay's output -- scoring it
+                # would grade the live run under any build (a two-build diff of it is a fake zero). It only claims a GT object.
+                m = S = None
+                if rgrad.any():
+                    last = rows[rgrad].iloc[-1]
+                    m, _, _ = _world(last, fits[int(last["room_id"])])
+                    S = _fit_cov(last, fits[int(last["room_id"])])
+                stage2.append((node, on_tape, m, S, NOT_REPLAYED))
+                continue
             cov = _cov_ok(rows)
             full = rows[rgrad & cov]
             if len(full):
@@ -351,7 +368,7 @@ def assign(beliefs: pd.DataFrame, gt: list[GtObject], fits: dict[int, RoomFit],
                 out.match_cost[stage2[i][0]] = float(C2[i, j])
         for node, on_tape, m, S, why in stage2:
             g = claim.get(node)
-            scored = on_tape and m is not None and why.startswith("no covariance")
+            scored = on_tape and m is not None and why.startswith("no covariance") and why != NOT_REPLAYED
             if g is not None and scored:
                 out.matches[node] = g
                 out.ungraded.append(Ungraded("node", node, cls, "nees+size", why + f"; matched as nearest remaining {g}"))
