@@ -83,6 +83,9 @@ DATA = pathlib.Path({data!r})
 tape = pathlib.Path(sys.argv[1])
 csv = sys.argv[sys.argv.index("--csv") + 1]
 key = tape.parent.parent.parent.name + "_" + tape.name
+out = (DATA / (key + ".out")).read_text()
+if out.startswith("EXIT "):          # a crashing build: no CSV, nothing on stdout
+    sys.exit(int(out.split()[1]))
 shutil.copy(DATA / (key + ".csv"), csv)
 out = (DATA / (key + ".out")).read_text()
 sys.stdout.write(out)
@@ -200,8 +203,10 @@ def test_two_build_excludes_differs(tmp_path):
     assert ("run0", "chair_2") not in pairs                  # DIFFERS in build B: kept out
     assert ("run1", "chair_2") in pairs and ("run0", "chair_1") in pairs and len(pairs) == 5
     sec4 = rep.split("== 4.", 1)[1].split("== 5.", 1)[0]
+    assert "coarse" in sec4.splitlines()[0] and "UNTRUSTED" not in sec4
+    assert set(p["trusted"]) == {True}
     line = next(ln for ln in sec4.splitlines() if ln.lstrip().startswith("chair"))
-    assert "DIFFERS 1/6" in line
+    assert "DIFFERS 1/6" in line and "GT changed 0/" in line
     # the paired e_xy_mean difference is the mean over the 5 kept tracks only
     want = p["d_e_xy_mean"].mean()
     assert f"{want:+.4f}" in line
@@ -262,3 +267,70 @@ def test_gt_in_unvisited_room_is_listed_not_missed(tmp_path, monkeypatch):
     assert "misses 0 []" in rep.split("== 5.", 1)[1]
     sec6 = rep.split("== 6.", 1)[1].split("== 7.", 1)[0]
     assert "CHAIR_D" in sec6 and "never entered" in sec6
+
+
+def test_coarse_label_in_section2(tmp_path):
+    m, a, _ = make_set(tmp_path, n_pass=1)
+    sec2 = _run(m, [("A", a)], tmp_path / "out").split("== 2.", 1)[1].split("== 3.", 1)[0]
+    tl = [ln for ln in sec2.splitlines() if "tracks " in ln]
+    assert tl and all("coarse" in ln for ln in tl)
+
+
+def test_untrusted_pass_tags_paired_and_ungraded(tmp_path):
+    m, a, b = make_set(tmp_path, b_build="buildB00000002", live_tamper=True)
+    with open(tmp_path / "gt.tsv", "a") as f:
+        f.write("CHAIR_Z 1 1 0 0 0 0 0\n")          # invalid quaternion: an ungraded GT object in every pass
+    rep = _run(m, [("A", a), ("B", b)], tmp_path / "out")
+    sec4 = rep.split("== 4.", 1)[1].split("== 5.", 1)[0]
+    assert "UNTRUSTED" in sec4.splitlines()[0] and "run0" in sec4.splitlines()[0]
+    p = pd.read_csv(tmp_path / "out" / "paired.csv")
+    assert set(p.loc[p["pass"] == "run0", "trusted"]) == {False} and set(p.loc[p["pass"] == "run1", "trusted"]) == {True}
+    sec6 = [ln for ln in rep.split("== 6.", 1)[1].split("== 7.", 1)[0].splitlines() if "CHAIR_Z" in ln]
+    assert len(sec6) == 4
+    assert all("UNTRUSTED" in ln for ln in sec6 if ln.lstrip().startswith("run0"))
+    assert not any("UNTRUSTED" in ln for ln in sec6 if ln.lstrip().startswith("run1"))
+
+
+def test_paired_excludes_changed_gt(tmp_path):
+    """Same node, AGREES in both builds, but matched to a different GT object in B: not a pair, and counted."""
+    m, a, b = make_set(tmp_path, b_build="buildB00000002")
+    f = tmp_path / "fake_B" / "run1_tracker_chair_100.bin.csv"
+    rows = list(csv.DictReader(open(f)))
+    pos = {r["node"]: (r["cx"], r["cy"]) for r in rows}
+    for r in rows:   # chair_1 <-> chair_2 positions swapped
+        other = {"chair_1": "chair_2", "chair_2": "chair_1"}.get(r["node"])
+        if other:
+            r["cx"], r["cy"] = pos[other]
+    _write_csv(f, rows)
+    rep = _run(m, [("A", a), ("B", b)], tmp_path / "out")
+    p = pd.read_csv(tmp_path / "out" / "paired.csv")
+    pairs = set(zip(p["pass"], p["node"]))
+    assert ("run1", "chair_1") not in pairs and ("run1", "chair_2") not in pairs and len(pairs) == 4
+    assert (p["gt_A"] == p["gt_B"]).all()
+    line = next(ln for ln in rep.split("== 4.", 1)[1].splitlines() if ln.lstrip().startswith("chair"))
+    assert "GT changed 2/6" in line
+
+
+def test_single_pass_ci_is_na(tmp_path):
+    m, a, _ = make_set(tmp_path, n_pass=1)
+    sec3 = _run(m, [("A", a)], tmp_path / "out").split("== 3.", 1)[1].split("== 4.", 1)[0]
+    assert "CI n/a (1 pass)" in sec3 and "[" not in sec3.split("e_xy_mean", 1)[1].split("e_xy_final", 1)[0]
+    # passes counted are those with finite values, not those that merely hold the class
+    v = bench._boot([np.array([1.0, 2.0]), np.array([math.nan])], np.mean)
+    assert v[3] == 1 and bench._ci(v) == "1.500 CI n/a (1 pass)"
+    v = bench._boot([np.array([1.0]), np.array([3.0])], np.mean)
+    assert v[3] == 2 and bench._ci(v).endswith("(2 passes)")
+
+
+def test_broken_inputs_mark_the_pass_not_abort(tmp_path):
+    m, a, b = make_set(tmp_path, n_pass=3, b_build="buildB00000002")
+    (tmp_path / "fake_B" / "run0_tracker_chair_100.bin.out").write_text("EXIT 139\n")   # B crashes on run0
+    (tmp_path / "run1" / "gt_error.csv").unlink()                                       # run1: no gt_error
+    (tmp_path / "run2" / "replay" / "chair_concept" / "tracker_chair_200.bin").write_bytes(b"")  # run2: two tapes
+    rep = _run(m, [("A", a), ("B", b)], tmp_path / "out")
+    top = rep.split("== 1.", 1)[0]
+    assert "RUN0" in top and "RC=139" in top
+    assert "RUN1" in top and "GT_ERROR.CSV" in top
+    assert "RUN2" in top and "2 TRACKER TAPES" in top
+    sec2 = rep.split("== 2.", 1)[1].split("== 3.", 1)[0]
+    assert "pass run0  UNTRUSTED" in sec2 and "pass run1  UNTRUSTED" in sec2 and "pass run2  UNTRUSTED" in sec2

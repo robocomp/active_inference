@@ -187,18 +187,20 @@ def track_verdicts(r: ReplayOut, replay: pd.DataFrame) -> dict:
 
 
 # ---- running ----------------------------------------------------------------------------------------------------------
-def tapes_of(run_dir: str) -> dict[str, Path]:
-    """agent -> its tracker tape. An agent dir with no tape or two tapes is an error (raised): never a silent pick."""
-    out = {}
+def tapes_of(run_dir: str) -> tuple[dict[str, Path], list[str]]:
+    """(agent -> its tracker tape, problems). An agent dir with no tape or two tapes is not replayed and is a problem of the
+    pass (never a silent pick, never an abort of the whole run)."""
+    out, problems = {}, []
     rd = Path(run_dir) / "replay"
     if not rd.is_dir():
-        return out
+        return out, [f"no replay/ directory in {run_dir}"]
     for a in sorted(p for p in rd.iterdir() if p.is_dir()):
         t = sorted(a.glob("tracker_*.bin"))
         if len(t) != 1:
-            raise ValueError(f"{a}: {len(t)} tracker tapes")
+            problems.append(f"{a.name}: {len(t)} tracker tapes in replay/{a.name} (not replayed)")
+            continue
         out[a.name] = t[0]
-    return out
+    return out, problems
 
 
 def class_of_tape(tape: Path) -> str:
@@ -214,6 +216,10 @@ def _run_one(exe: str, tape: Path, csv: Path) -> tuple[str, int]:
 
 def read_csv(path) -> pd.DataFrame:
     return pd.read_csv(path, dtype=DTYPES)
+
+
+class _NoGtError(Exception):
+    pass
 
 
 # ---- per pass ---------------------------------------------------------------------------------------------------------
@@ -236,10 +242,17 @@ def _live_frames(pd_: PassData) -> dict:
 
 
 def _prepare_pass(p: Pass, builds, polys_future) -> PassData:
-    d = PassData(p, tapes_of(p.run_dir))
-    if not d.tapes:
+    tapes, tape_problems = tapes_of(p.run_dir)
+    d = PassData(p, tapes, problems=list(tape_problems))
+    if not d.tapes and not tape_problems:
         d.problems.append("no tapes under replay/")
+    gte = Path(p.run_dir) / "gt_error.csv"
+    if not gte.exists():
+        d.problems.append("no gt_error.csv: no pass window (so no live log) and no room fit (every node ungradable)")
     try:
+        if not gte.exists():
+            raise _NoGtError
+
         logs, missing = tracklogs.pass_logs(p.run_dir)
         d.live = {a: v for a, v in logs.items() if a in d.tapes}
         for a in missing:
@@ -248,6 +261,8 @@ def _prepare_pass(p: Pass, builds, polys_future) -> PassData:
             d.notes.append(f"{a}: live track log but no tape (not scored)")
         for a in sorted(set(d.tapes) - set(d.live) - set(missing)):
             d.problems.append(f"{a}: no live track log for this pass")
+    except _NoGtError:
+        pass
     except FileNotFoundError:
         d.problems.append("no tracklogs/ directory: no live log, so no self-check and no room_id (every node ungradable)")
     except (tracklogs.AmbiguousPassLog, tracklogs.ClockMismatch) as e:
@@ -259,8 +274,7 @@ def _prepare_pass(p: Pass, builds, polys_future) -> PassData:
         {"wall_ms": pd.array([], "int64"), "robot_x": [], "robot_y": [], "robot_yaw": [], "room_id": pd.array([], "Int64")})
     rows = rows[rows["room_id"].notna()].sort_values(["wall_ms", "robot_x", "robot_y"], kind="mergesort")
     rows = rows.drop_duplicates().reset_index(drop=True)
-    gte = Path(p.run_dir) / "gt_error.csv"
-    d.fits = room_fit.fit_rooms(rows, str(gte)) if len(rows) else {}
+    d.fits = room_fit.fit_rooms(rows, str(gte)) if len(rows) and gte.exists() else {}
     try:
         polys, why_no_polys = polys_future.result(), None
     except Exception as e:  # noqa: BLE001 -- any failure of the polygon reader is reported, and the hull fallback used
@@ -311,9 +325,14 @@ def _cross_check(rows: pd.DataFrame, gte: Path, fits: dict) -> dict:
         return {rid: "cross-check: gt_error.csv has no room_est_* columns" for rid in fits}
     g = g.sort_values("ts_ms", kind="mergesort").drop_duplicates("ts_ms").reset_index(drop=True)
     ts = g["ts_ms"].to_numpy(np.int64)
+    if len(ts) < 2:
+        return {rid: "cross-check: gt_error.csv has fewer than 2 ticks" for rid in fits}
+    # the nearest tick, kept only within the median tick spacing: room_fit's matching rule
+    tol = float(np.median(np.diff(ts)))
     t = rows["wall_ms"].to_numpy(np.int64)
-    i = np.clip(np.searchsorted(ts, t), 0, len(ts) - 1)
-    names = g["room_name"].to_numpy(object)[i]
+    i = np.clip(np.searchsorted(ts, t), 1, len(ts) - 1)
+    i = np.where(np.abs(ts[i - 1] - t) <= np.abs(ts[i] - t), i - 1, i)
+    names = np.where(np.abs(ts[i] - t) <= tol, g["room_name"].to_numpy(object)[i], None)
     for rid in sorted(fits):
         sel = names[(rows["room_id"] == rid).to_numpy(bool)]
         sel = [s for s in sel if isinstance(s, str)]
@@ -393,20 +412,21 @@ def _per_object(o: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(recs, columns=cols)
 
 
-def _boot(groups: list[np.ndarray], stat) -> tuple[float, float, float]:
-    """(value, lo, hi): stat over the concatenation; percentile CI over resampled groups (passes)."""
+def _boot(groups: list[np.ndarray], stat) -> tuple[float, float, float, int]:
+    """(value, lo, hi, n): stat over the concatenation; percentile CI over resampled groups (passes); n = the passes that
+    contribute a finite value. With n < 2 there is no interval (lo = hi = nan), not a zero-width one."""
     groups = [np.asarray(g, float)[np.isfinite(np.asarray(g, float))] for g in groups]
     groups = [g for g in groups if len(g)]
     if not groups:
-        return math.nan, math.nan, math.nan
+        return math.nan, math.nan, math.nan, 0
     val = float(stat(np.concatenate(groups)))
     if len(groups) == 1:
-        return val, val, val
+        return val, math.nan, math.nan, 1
     rng = np.random.default_rng(BOOT_SEED)
     idx = rng.integers(0, len(groups), size=(BOOT_N, len(groups)))
     bs = np.array([stat(np.concatenate([groups[j] for j in row])) for row in idx], float)
     lo, hi = np.quantile(bs, [0.025, 0.975])
-    return val, float(lo), float(hi)
+    return val, float(lo), float(hi), len(groups)
 
 
 def _f(x, fmt=".3f") -> str:
@@ -414,8 +434,12 @@ def _f(x, fmt=".3f") -> str:
 
 
 def _ci(v, fmt=".3f") -> str:
-    val, lo, hi = v
-    return f"{_f(val, fmt)} [{_f(lo, fmt)}, {_f(hi, fmt)}]"
+    val, lo, hi, n = v
+    if n == 0:
+        return "n/a (0 passes)"
+    if n == 1:
+        return f"{_f(val, fmt)} CI n/a (1 pass)"
+    return f"{_f(val, fmt)} [{_f(lo, fmt)}, {_f(hi, fmt)}] ({n} passes)"
 
 
 # ---- the run ---------------------------------------------------------------------------------------------------------
@@ -430,7 +454,7 @@ def run(set_path: str, builds: list[tuple[str, str]], out_dir: Path, jobs: int |
         # every tracker run at once
         runs = {}
         for p in passes:
-            for a, tape in tapes_of(p.run_dir).items():
+            for a, tape in tapes_of(p.run_dir)[0].items():
                 for bname, exe in builds:
                     csv = out_dir / "replay" / p.name / bname / f"{a}.csv"
                     runs[(p.name, bname, a)] = (csv, ex.submit(_run_one, exe, tape, csv))
@@ -451,6 +475,9 @@ def run(set_path: str, builds: list[tuple[str, str]], out_dir: Path, jobs: int |
         for a in d.tapes:
             for bn, _ in builds:
                 o = outs[(p.name, bn, a)]
+                if o.rc not in (0, 1) or o.verdict == "?":
+                    fails.append(f"{a}: build {bn} tracker_replay failed: rc={o.rc}, verdict {o.verdict}"
+                                 + (f", error {o.error}" if o.error else "") + " (its rows for this pass are missing)")
                 rec = o.replay_build == o.tape_build and o.tape_build not in ("?", "unknown", "")
                 csv = runs[(p.name, bn, a)][0]
                 sc = selfcheck.compare(str(csv), d.live[a]) if a in d.live and csv.exists() and csv.stat().st_size else None
@@ -536,7 +563,8 @@ def _report(set_path, passes, builds, build_id, pdata, checks, trusted, scored, 
                 sc_ = scored[(p.name, bn)]
                 cls_a = class_of_tape(d.tapes[a])
                 v = [sc_.verdicts.get(n) for n, c in sorted(sc_.node_cls.items()) if c == cls_a]
-                w(f"      tracks {len(v)}: AGREES {v.count('AGREES')}  DIFFERS {v.count('DIFFERS')}  unknown {v.count('unknown')}"
+                w(f"      tracks {len(v)} (coarse: a track is DIFFERS if alive at a mismatching cycle; tracker_replay gives "
+                  f"no track ids yet): AGREES {v.count('AGREES')}  DIFFERS {v.count('DIFFERS')}  unknown {v.count('unknown')}"
                   f";  {o.summary[1] if len(o.summary) > 1 else ''}")
         for ln in d.fit_lines:
             w(f"  {ln}")
@@ -565,7 +593,7 @@ def _report(set_path, passes, builds, build_id, pdata, checks, trusted, scored, 
                 row = s.summary.set_index("class").loc[cls]
                 for k in ("n_objects", "n_phantom", "n_miss", "n_ungraded"):
                     counts[k] += int(row[k])
-            w(f"  {cls:<13} passes {counts['n_pass']}  objects {counts['n_objects']}  phantoms {counts['n_phantom']}  "
+            w(f"  {cls:<13} passes holding the class {counts['n_pass']}  objects {counts['n_objects']}  phantoms {counts['n_phantom']}  "
               f"misses {counts['n_miss']}  ungraded {counts['n_ungraded']}")
             for short, _ in PER_OBJ:
                 for k in ("_mean", "_final"):
@@ -578,8 +606,11 @@ def _report(set_path, passes, builds, build_id, pdata, checks, trusted, scored, 
             w("      " + "  ".join(f"{c} {_ci(m, '.2f')} / {_ci(q, '.2f')}" for c, (m, q) in nees.items()))
     w("")
 
-    w("== 4. Paired differences B - A per class (tracks scored in both builds whose replay verdict AGREES in both)")
-    paired = _paired(passes, builds, scored)
+    paired, gt_changed = _paired(passes, builds, scored, trusted)
+    bad4 = sorted(set(paired.loc[~paired["trusted"].astype(bool), "pass"])) if len(paired) else []
+    w("== 4. Paired differences B - A per class (tracks scored in both builds, matched to the SAME GT object, whose replay "
+      "verdict AGREES in both; coarse: a track is DIFFERS if alive at a mismatching cycle; tracker_replay gives no track "
+      "ids yet)" + (f"  UNTRUSTED: pooled over passes that failed the self-check ({', '.join(bad4)})" if bad4 else ""))
     if len(builds) < 2:
         w("  one build: no paired differences")
     else:
@@ -598,13 +629,13 @@ def _report(set_path, passes, builds, build_id, pdata, checks, trusted, scored, 
                         n_unk += 1
             pc = paired[paired["class"] == cls]
             share = (f"DIFFERS {n_diff}/{n_all} ({_f(n_diff / n_all if n_all else math.nan, '.3f')})  "
-                     f"unknown {n_unk}/{n_all}")
+                     f"unknown {n_unk}/{n_all}  GT changed {gt_changed.get(cls, 0)}/{n_all}")
             stats = []
             for short, _ in PER_OBJ:
                 for k in ("_mean", "_final"):
                     col = "d_" + short + k
                     v = _boot([pc.loc[pc["pass"] == p.name, col].to_numpy() for p in passes], np.mean)
-                    stats.append(f"{col} {_f(v[0], '+.4f')} [{_f(v[1], '+.4f')}, {_f(v[2], '+.4f')}]")
+                    stats.append(f"{col} {_ci(v, '+.4f')}")
             w(f"  {cls:<13} paired {len(pc)}  {share}  " + "  ".join(stats))
     paired.to_csv(out_dir / "paired.csv", index=False, lineterminator="\n")
     w("")
@@ -624,11 +655,12 @@ def _report(set_path, passes, builds, build_id, pdata, checks, trusted, scored, 
     for p in passes:
         for bn, _ in builds:
             a = scored[(p.name, bn)].assignment
+            tag = "" if trusted[p.name] else " UNTRUSTED"
             if a is None:
-                w(f"  {p.name} {bn}: no replayed rows at all")
+                w(f"  {p.name} {bn}{tag}: no replayed rows at all")
                 continue
             for u in a.ungraded:
-                w(f"  {p.name} {bn}  {u.kind:<5} {u.cls or '?':<13} {u.name:<22} [{u.columns}] {u.reason}")
+                w(f"  {p.name} {bn}{tag}  {u.kind:<5} {u.cls or '?':<13} {u.name:<22} [{u.columns}] {u.reason}")
     w("")
 
     w("== 7. Known limits (spec, verbatim)")
@@ -650,10 +682,13 @@ def _report(set_path, passes, builds, build_id, pdata, checks, trusted, scored, 
     return "\n".join(L) + "\n"
 
 
-def _paired(passes, builds, scored) -> pd.DataFrame:
-    cols = ["pass", "class", "node", "gt_A", "gt_B"] + ["d_" + s + k for s, _ in PER_OBJ for k in ("_mean", "_final")]
+def _paired(passes, builds, scored, trusted) -> tuple[pd.DataFrame, dict]:
+    """(paired rows, class -> number of AGREES-in-both tracks left out because B matched them to another GT object)."""
+    cols = (["pass", "trusted", "class", "node", "gt_A", "gt_B"]
+            + ["d_" + s + k for s, _ in PER_OBJ for k in ("_mean", "_final")])
+    changed: dict[str, int] = {}
     if len(builds) < 2:
-        return pd.DataFrame(columns=cols)
+        return pd.DataFrame(columns=cols), changed
     (an, _), (bn, _) = builds[0], builds[1]
     recs = []
     for p in passes:
@@ -662,13 +697,16 @@ def _paired(passes, builds, scored) -> pd.DataFrame:
         for n in sorted(set(oa.index) & set(ob.index)):
             if sa.verdicts.get(n) != "AGREES" or sb.verdicts.get(n) != "AGREES":
                 continue
-            r = {"pass": p.name, "class": oa.loc[n, "class"], "node": n, "gt_A": oa.loc[n, "gt_name"],
-                 "gt_B": ob.loc[n, "gt_name"]}
+            if oa.loc[n, "gt_name"] != ob.loc[n, "gt_name"]:
+                changed[oa.loc[n, "class"]] = changed.get(oa.loc[n, "class"], 0) + 1
+                continue
+            r = {"pass": p.name, "trusted": trusted[p.name], "class": oa.loc[n, "class"], "node": n,
+                 "gt_A": oa.loc[n, "gt_name"], "gt_B": ob.loc[n, "gt_name"]}
             for s, _ in PER_OBJ:
                 for k in ("_mean", "_final"):
                     r["d_" + s + k] = ob.loc[n, s + k] - oa.loc[n, s + k]
             recs.append(r)
-    return pd.DataFrame(recs, columns=cols)
+    return pd.DataFrame(recs, columns=cols), changed
 
 
 def main(argv=None) -> int:
