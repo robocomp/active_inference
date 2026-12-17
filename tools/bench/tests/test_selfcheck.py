@@ -115,3 +115,7 @@ def test_sd_yaw_uses_var_yaw_marg(tmp_path):
     r_bad = replay_row(vym=0.0036)
     res = selfcheck.compare(*write(tmp_path, [r_bad], [live]))
     assert not res.ok and res.max_abs_diff["sd_yaw"] > 0 and res.max_abs_diff["cx"] == 0
+
+
+def test_nan_diag_gives_sd_zero_like_cpp_max():
+    assert selfcheck._sd(float("nan")) == 0.0 and selfcheck._sd(-1.0) == 0.0

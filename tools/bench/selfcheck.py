@@ -42,7 +42,9 @@ def _g(x: float) -> float:
 
 
 def _sd(v: float) -> float:
-    return float(np.sqrt(np.maximum(np.float32(0.0), np.float32(v))))
+    x = np.float32(v)
+    # C++ std::max(0.0f, x) is (0 < x ? x : 0): a NaN diagonal gives 0, not NaN (np.maximum would propagate it)
+    return float(np.sqrt(x if np.float32(0.0) < x else np.float32(0.0)))
 
 
 def _replay_values(r: dict) -> dict:
