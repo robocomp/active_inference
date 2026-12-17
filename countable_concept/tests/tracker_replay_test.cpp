@@ -81,6 +81,10 @@ static trk::CoreParams core_params()
     p.admit_plausibility = 0.05f;
     p.prior_footprint_m = kW;
     p.merge_overlap = 0.05f;
+    // the SHAPE GATE on, as the agent runs it (specificworker_lifecycle.cpp): association scores each detection's points against
+    // the believed solid, so the replay must rebuild every track's shape envelope from the replayed belief (final fix, item A)
+    p.shape_gate = true;
+    p.shape_edge_var = 0.02f * 0.02f;
     return p;
 }
 
@@ -434,8 +438,9 @@ static std::vector<RowKey> check_rows(const char* what, const std::map<RowKey, L
     CHECK(meas == 0 and flag == 0 and state == 0 and cov == 0);
     CHECK(n_measured > 0);
     CHECK((recorded_id == 0) == (n_rec == 0));
-    // PER INSTANCE (1c): a reproduced run names no instance, and every row says REPRODUCED
-    CHECK(rep.differing.empty() and std::ranges::all_of(rows, [](const trk::BeliefRow& r) { return r.reproduced; }));
+    // PER INSTANCE (1c, final fix C1): a reproduced run names no instance, and every row says REPRODUCED on both verdicts
+    CHECK(rep.differing_decisions.empty() and rep.differing_values.empty());
+    CHECK(std::ranges::all_of(rows, [](const trk::BeliefRow& r) { return r.decisions_reproduced and r.values_reproduced; }));
     return missing_keys;
 }
 static trk::ReplayReport replay_rows(const std::string& tape, const std::string& dump_dir, std::vector<trk::BeliefRow>& out)
@@ -477,7 +482,7 @@ int main(int argc, char** argv)
     {
         std::vector<trk::BeliefRow> rows;
         const auto rb = replay_rows(tape, dir.string(), rows);
-        CHECK(rb.reproduced() and rb.dropped_last_rows == 0);
+        CHECK(rb.reproduced() and rb.dropped_last_rows == 0 and rb.shape_centre_only == 0);
         check_rows("all dumps", live_rows, rows, rb, 0);
         // one instance's dump deleted: its rows come from the tape (counted, never dropped silently); its last row has no
         // recorded state after the last cycle, so it is counted in dropped_last_rows
@@ -493,8 +498,25 @@ int main(int argc, char** argv)
         }
         CHECK(deleted == 1);
         const auto rm = replay_rows(tape, dir2.string(), rows);
-        CHECK(rm.missing_dumps == 1 and rm.recorded_tracks > 0 and rm.dropped_last_rows == 1);
+        CHECK(rm.missing_dumps == 1 and rm.truncated_dumps == 0 and rm.recorded_tracks > 0 and rm.dropped_last_rows == 1);
+        // with no dump the instance has no replayed solid: its track-cycles gate on the centre alone, and are counted
+        std::printf("tracker_replay_test: one dump deleted: shape gate centre-only track-cycles %d\n", rm.shape_centre_only);
+        CHECK(rm.shape_centre_only > 0);
         check_rows("one dump deleted", live_rows, rows, rm, victim);
+        // (final fix I2) the same dump cut short instead of deleted: counted as TRUNCATED (not missing), never silently
+        const fs::path dir3 = dir / "truncated_dump";
+        fs::create_directories(dir3);
+        for (const auto& f : fs::directory_iterator(dir))
+        {
+            if (not f.is_regular_file()) continue;
+            fs::copy_file(f.path(), dir3 / f.path().filename());
+            if (f.path().filename().string().starts_with(std::format("nightstand_{}_", victim)))
+                fs::resize_file(dir3 / f.path().filename(), fs::file_size(f.path()) - 7);
+        }
+        const auto rt = replay_rows(tape, dir3.string(), rows);
+        std::printf("tracker_replay_test: one dump truncated: missing %d, truncated %d, from the tape %d\n", rt.missing_dumps,
+                    rt.truncated_dumps, rt.recorded_tracks);
+        CHECK(rt.missing_dumps == 0 and rt.truncated_dumps == 1 and rt.no_dump_instances == 0);
     }
 
     // 1c. instances that vanish between two snapshots. (a) A merge: the dropped instance's last row is the cycle before the merge
@@ -547,7 +569,8 @@ int main(int argc, char** argv)
         CHECK(not rb.reproduced());
         CHECK(rb.birth_mismatches + rb.assign_mismatches + rb.cand_mismatches > 0);
         // 1c: the lines name the instances (a birth's new ids, a detection's track ids), and the instances are marked DIFFERS
-        CHECK(not rb.differing.empty());
+        //     -- on their DECISIONS (final fix C1)
+        CHECK(not rb.differing_decisions.empty());
         CHECK(std::ranges::any_of(rb.mismatches, [](const std::string& m) { return m.find("new ids [1") != std::string::npos
                                                                                     or m.find("det ") != std::string::npos; }));
         for (const auto& m : rb.mismatches) std::printf("    %s\n", m.c_str());
@@ -581,7 +604,7 @@ int main(int argc, char** argv)
         const auto rn = trk::replay_tape(nochain, dir.string(), RC_BUILD_ID);
         std::printf("tracker_replay_test: chain variances dropped: max cov diff %.3g -> %s\n", rn.max_cov_diff, rn.verdict().c_str());
         CHECK(rn.max_cov_diff > 0.0 and not rn.reproduced());
-        CHECK(not rn.differing.empty());
+        CHECK(not rn.differing_values.empty());
     }
     // 2d. PER INSTANCE (1c): the tape's footprint of ONE instance (B, id 101) altered from cycle 100 — every decision and engine result
     //     still agrees, so only that instance DIFFERS, from the row of cycle 99 on (the snapshot at 100 closes cycle 99); A stays REPRODUCED
@@ -590,19 +613,48 @@ int main(int argc, char** argv)
         CHECK(rewrite(tape, one, [](trk::CycleEv& c) { if (c.in.cycle >= 100) for (auto& i : c.insts) if (i.id == 101) i.fp.cx += 1e-3f; }));
         std::vector<trk::BeliefRow> rows;
         const auto ro = replay_rows(one, dir.string(), rows);
-        CHECK(not ro.reproduced() and ro.differing == (std::set<std::uint64_t>{101}));
-        int a_rows = 0, a_diff = 0, b_before = 0, b_before_diff = 0, b_after = 0, b_after_rep = 0;
+        // a footprint is a VALUE: every decision still agrees (final fix C1)
+        CHECK(not ro.reproduced() and ro.differing_values == (std::set<std::uint64_t>{101}) and ro.differing_decisions.empty());
+        int a_rows = 0, a_diff = 0, b_before = 0, b_before_diff = 0, b_after = 0, b_after_rep = 0, dec_diff = 0;
         for (const auto& b : rows)
         {
-            if (b.node_id == 100) { ++a_rows; a_diff += not b.reproduced; }
-            if (b.node_id == 101 and b.cycle < 99) { ++b_before; b_before_diff += not b.reproduced; }
-            if (b.node_id == 101 and b.cycle >= 99) { ++b_after; b_after_rep += b.reproduced; }
+            if (b.node_id == 100) { ++a_rows; a_diff += not b.values_reproduced; }
+            if (b.node_id == 101 and b.cycle < 99) { ++b_before; b_before_diff += not b.values_reproduced; }
+            if (b.node_id == 101 and b.cycle >= 99) { ++b_after; b_after_rep += b.values_reproduced; }
+            dec_diff += not b.decisions_reproduced;
         }
-        std::printf("tracker_replay_test: one instance's tape footprint altered: differing {101} = %d; rows A %d (DIFFERS %d), B before %d "
-                    "(DIFFERS %d), B from cycle 99 %d (REPRODUCED %d)\n", ro.differing == (std::set<std::uint64_t>{101}), a_rows, a_diff,
-                    b_before, b_before_diff, b_after, b_after_rep);
-        CHECK(a_rows > 0 and a_diff == 0 and b_before > 0 and b_before_diff == 0 and b_after > 0 and b_after_rep == 0);
+        std::printf("tracker_replay_test: one instance's tape footprint altered: values differ {101} = %d; rows A %d (DIFFERS %d), B before "
+                    "%d (DIFFERS %d), B from cycle 99 %d (REPRODUCED %d); rows with decision DIFFERS %d\n",
+                    ro.differing_values == (std::set<std::uint64_t>{101}), a_rows, a_diff, b_before, b_before_diff, b_after, b_after_rep,
+                    dec_diff);
+        CHECK(a_rows > 0 and a_diff == 0 and b_before > 0 and b_before_diff == 0 and b_after > 0 and b_after_rep == 0 and dec_diff == 0);
         CHECK(std::ranges::any_of(ro.mismatches, [](const std::string& m) { return m.find("instance 101") != std::string::npos; }));
+    }
+
+    // 2e. (final fix C1) an ENGINE-VALUE-only change: instance B's (101) engine seeded with a 1 % wider footprint prior --
+    //     a stand-in for a code change to the update. Its engine results stop reproducing bit for bit (value DIFFERS), but the tracker
+    //     takes every decision as live did (decision REPRODUCED for every instance); A (100) reproduces on both. The tape-level
+    //     verdict is unchanged: something differs, so NOT REPRODUCED.
+    {
+        std::vector<trk::BeliefRow> rows;
+        const auto re = trk::replay_tape(tape, dir.string(), RC_BUILD_ID, false, {}, [&](const trk::BeliefRow& r) { rows.push_back(r); },
+                                         [](std::uint64_t id, CountableBeliefParams& p) { if (id == 101) p.prior_footprint_std *= 1.01f; });
+        int dec_diff = 0, a_val_diff = 0, b_val_last = -1;
+        for (const auto& b : rows)
+        {
+            dec_diff += not b.decisions_reproduced;
+            if (b.node_id == 100) a_val_diff += not b.values_reproduced;
+            if (b.node_id == 101) b_val_last = b.values_reproduced ? 1 : 0;
+        }
+        std::printf("tracker_replay_test: engine value changed on 101: %s; engine mismatches %d; decisions differ %zu, values differ %zu "
+                    "{101} = %d; rows: decision DIFFERS %d, A value DIFFERS %d, B last row value %s\n", re.verdict().c_str(),
+                    re.engine_result_mismatches, re.differing_decisions.size(), re.differing_values.size(),
+                    re.differing_values == (std::set<std::uint64_t>{101}), dec_diff, a_val_diff,
+                    b_val_last == 0 ? "DIFFERS" : "REPRODUCED");
+        for (const auto& m : re.mismatches) std::printf("    %s\n", m.c_str());
+        CHECK(re.engine_result_mismatches > 0 and re.verdict() == "NOT REPRODUCED");
+        CHECK(re.differing_decisions.empty() and re.differing_values == (std::set<std::uint64_t>{101}));
+        CHECK(dec_diff == 0 and a_val_diff == 0 and b_val_last == 0);
     }
 
     // 2d. the build (review I3): the same tape replayed by another build is a counterfactual, even when every decision agrees
@@ -667,6 +719,7 @@ int main(int argc, char** argv)
         std::printf("tracker_replay_test: persistent: complement on %d updates, %d rebuilt, %d failed the probe guard\n", rp.complements,
                     rp.complements_rebuilt, rp.complement_probe_frames);
         CHECK(rp.complements > 0 and rp.complements_rebuilt == rp.complements and rp.complement_probe_frames == 0);
+        CHECK(rp.complements_unrecorded == 0);   // (final fix I3) every complement carries its recorded inputs
         check_rows("persistent", live_p, rows, rp, 0);
         float max_cov = 0.0f;
         for (const auto& b : rows) max_cov = std::max(max_cov, b.cov.cwiseAbs().maxCoeff());

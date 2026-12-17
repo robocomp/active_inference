@@ -80,8 +80,9 @@ template <class Inst> rc::TrackView track_view(std::uint64_t id, const Inst& ins
     {
         t.cov = track_cov(inst.ai2_belief, inst.chain_cov_xx, inst.chain_cov_yy);
         t.has_cov = true;
-        // the shape gate's believed solid (read only when it is on). The tracker replay's BeliefView carries no solid: a replayed
-        // tape scores the centre only (⚑ a tape recorded with the shape gate on does not replay its shape term)
+        // the shape gate's believed solid (read only when it is on). The tracker replay's BeliefView carries no solid, so this
+        // leaves it unset there; the replay's Hooks::tracks() sets it from the REPLAYED belief (countable_tracker_replay.h), and
+        // only an instance with no usable dump gates on its centre alone (counted: ReplayReport::shape_centre_only)
         if constexpr (requires { inst.ai2_belief.solid_parts(); inst.ai2_belief.params(); })
             t.shape = shape_envelope(inst.ai2_belief, t.cov);
     }

@@ -394,15 +394,21 @@ int main(int argc, char** argv)
             Lcg rng;
             Step st{Eigen::Vector2f(tx, ty - 0.5f * tw - 1.5f)};
             st.complement = true;
-            CountableFrame good = make_frame(st, rng), bad = good;
+            CountableFrame good = make_frame(st, rng), bad = good, old = good;
             bad.complement->source.probe_uv[0].y() += 0.5;
+            // (final fix I3) a pre-1b record: the inputs absent, so the camera model stays unknown -- counted as UNRECORDED
+            old.complement->source = {};
             w->update(1, false, good);
             w->update(2, false, bad);
+            w->update(3, false, old);
             w.reset();
             replay::Stepper sp;
             CHECK(sp.open(pp));
-            sp.advance_to(3);
-            CHECK(sp.updates() == 2 and sp.complements() == 2 and sp.complements_rebuilt() == 2 and sp.complement_probe_frames() == 1);
+            sp.advance_to(4);
+            std::printf("replay_test: Stepper complements %d rebuilt %d probe-failed %d unrecorded %d\n", sp.complements(),
+                        sp.complements_rebuilt(), sp.complement_probe_frames(), sp.complements_unrecorded());
+            CHECK(sp.updates() == 3 and sp.complements() == 3 and sp.complements_rebuilt() == 2 and sp.complement_probe_frames() == 1);
+            CHECK(sp.complements_unrecorded() == 1);
             std::filesystem::remove(pp);
         }
     }

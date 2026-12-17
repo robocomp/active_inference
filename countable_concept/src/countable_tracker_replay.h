@@ -6,7 +6,10 @@
 // Per cycle:
 //   1. each live instance's engine stream is stepped to its recorded event count (rc::replay::Stepper); its footprint and gate
 //      covariance come from the REPLAYED belief, with the recorded localisation-chain variances (review I2); an instance with no
-//      dump or not yet initialised keeps the recorded footprint and covariance (counted as `recorded_tracks`);
+//      dump or not yet initialised keeps the recorded footprint and covariance (counted as `recorded_tracks`); with the SHAPE
+//      GATE on (CoreParams::shape_gate, recorded in the tape's params), each replayed track's shape envelope is built from the
+//      replayed belief (shape_envelope), as the live track_view builds it; an initialised instance with no usable dump has no
+//      solid and gates on its centre only (counted per track-cycle as `shape_centre_only`: a known limit, not silent);
 //   2. run_cycle with the replay's hooks: the merge sweep runs on those instances, the recall candidates are the ones the live
 //      cycle was offered, a born candidate takes the node id the live run created;
 //   3. merges, track order, assignment, candidate ids, the WAIT hold and births (det, position, fate, resurrection) are compared
@@ -28,13 +31,22 @@
 // before log_track_row). The tape does not carry matched_looks, so those unmeasured rows are in the replay and not in the live log
 // (their values repeat the previous row: such a belief is not aged either). The MEASURED rows are one-to-one with the live log's.
 // A consumer that compares with the live log, or averages over updates as the live log would, must filter measured == 1.
-// PER INSTANCE (Task 1c): an instance DIFFERS from the first discrepancy that names it, and stays so (sticky): its stream's live engine
-// results not reproduced bit for bit, its replayed footprint or gate covariance not equal to the recorded one, or a tracker decision
-// that differs on it (a merge it is kept or dropped in, its place in the track order, a detection assigned to it in one run and
-// not the other, a birth that created it). The birth HOLD is global and names no instance. Each BeliefRow carries the verdict of
-// its instance AS OF THAT ROW (`reproduced`): every discrepancy found up to and including the tape cycle the row describes; the
-// instance's last row therefore carries its final verdict. ReplayReport::differing lists the instances that differ at the end.
+// PER INSTANCE (Task 1c; split in two by the final fix C1): each instance carries TWO sticky verdicts, each DIFFERS from the first
+// discrepancy of its kind that names it.
+//   DECISIONS — a tracker decision that differs on it: a merge it is kept or dropped in, its place in the track order, a detection
+//     assigned to it in one run and not the other, a birth that created it. (The birth HOLD is global and names no instance.)
+//   VALUES — its stream's live engine results not reproduced bit for bit, or its replayed footprint / gate covariance not equal to
+//     the recorded one.
+// The split is what two-build mode pairs on (spec decision 7): a changed engine that only moves VALUES is the effect being measured,
+// and its tracks stay comparable; a track whose DECISIONS differ followed another history and is scored apart. Each BeliefRow
+// carries both verdicts of its instance AS OF THAT ROW (`decisions_reproduced`, `values_reproduced`): every discrepancy found up to
+// and including the tape cycle the row describes; the instance's last row therefore carries its final verdicts.
+// ReplayReport::differing_decisions / differing_values list the instances that differ at the end. The TAPE-level verdict (verdict())
+// is unchanged: any discrepancy of either kind is NOT REPRODUCED / COUNTERFACTUAL, DIFFERS.
 // Every mismatch line names the instance (node) ids involved; the lines are not capped.
+// INPUTS (final fix I2): missing_dumps = dump files that could not be opened; truncated_dumps = dumps that ended on a read error
+// (a truncated or malformed event: the instance falls back to the tape from there); no_dump_instances = initialised instances whose
+// tape entry names no dump at all (e.g. a support-bank instance). All three are properties of the TAPE, not of the replaying build.
 // BUILD (review I3): the tape names the build that recorded it (ParamsEv.build_id); a replay by another build — or of a v1 tape,
 // which names none — is a COUNTERFACTUAL even when every decision agrees; REPRODUCED needs the same build and no difference.
 #pragma once
@@ -65,15 +77,20 @@ struct ReplayReport
     int births_live = 0, births_replay = 0, birth_mismatches = 0;
     int merges_live = 0, merges_replay = 0, merge_mismatches = 0;
     int assign_mismatches = 0, cand_mismatches = 0, track_order_mismatches = 0, hold_mismatches = 0;
-    int replayed_tracks = 0, recorded_tracks = 0, missing_dumps = 0;
+    int replayed_tracks = 0, recorded_tracks = 0, missing_dumps = 0, truncated_dumps = 0, no_dump_instances = 0;
+    // SHAPE GATE (params.shape_gate): track-cycles an initialised instance was offered to association with NO shape envelope (no
+    // usable dump, so no replayed solid): those gate on the centre alone, where the live run also tested the shape
+    int shape_centre_only = 0;
     // on_belief's rows; the instances' last rows the tape cannot give (see BELIEFS). belief_rows is a SUPERSET of the live track
     // log's rows (the unmeasured rows of barely-born instances, which the live log skips): compare or average on measured == 1 only.
     int belief_rows = 0, dropped_last_rows = 0;
     double max_fp_diff = 0.0, max_cov_diff = 0.0;     // replayed vs recorded instance footprint / gate covariance
     int engine_results = 0, engine_result_mismatches = 0;   // the live ResultEv vs the replayed belief (bit for bit)
-    // the camera mask complement (Task 1b): updates whose frame carried one, how many were rebuilt, how many failed the probe guard
-    int complements = 0, complements_rebuilt = 0, complement_probe_frames = 0;
-    std::set<std::uint64_t> differing;                // PER INSTANCE: the instances whose verdict is DIFFERS at the end
+    // the camera mask complement (Task 1b): updates whose frame carried one, how many were rebuilt, how many failed the probe guard,
+    // how many carry no recorded inputs (a pre-1b dump: never rebuildable)
+    int complements = 0, complements_rebuilt = 0, complement_probe_frames = 0, complements_unrecorded = 0;
+    // PER INSTANCE: the instances whose DECISIONS / VALUES verdict is DIFFERS at the end
+    std::set<std::uint64_t> differing_decisions, differing_values;
     double scene_span_s = 0.0, wall_s = 0.0;
     std::uint32_t tape_version = 0;
     std::string tape_build, replay_build;
@@ -107,7 +124,8 @@ struct BeliefRow
     std::uint64_t capture_ms = 0;     // the cycle's packet stamp when measured, else 0 (as the live log)
     double t_s = 0.0;                 // scene seconds since the tape's first packet, at that cycle
     bool measured = false, replayed = false;
-    bool reproduced = true;           // PER INSTANCE: no discrepancy names this instance up to this row (REPRODUCED / DIFFERS)
+    bool decisions_reproduced = true; // PER INSTANCE: no DECISION discrepancy names this instance up to this row
+    bool values_reproduced = true;    // PER INSTANCE: no VALUE discrepancy names this instance up to this row
     float cx = 0, cy = 0, h = 0, w = 0, d = 0, yaw = 0;
     float var_yaw_marg = 0;           // yaw_marginal_var(): the live log's sd_yaw is its sqrt
     Eigen::Matrix<float, 6, 6> cov = Eigen::Matrix<float, 6, 6>::Zero();
@@ -175,10 +193,12 @@ inline double fp_diff(const rc::geom::Footprint& a, const ModelView::S& b)
 
 // tape: the tracker tape; dump_dir: where the instances' dumps are (looked up by file name; default the tape's directory);
 // replay_build: this binary's build id (RC_BUILD_ID); tweak: a test hook that alters the core's params before the replay (a stand-in
-// for a code change to a gate — the teeth check); on_belief: the replayed beliefs (BELIEFS above), one call per row.
+// for a code change to a gate — the teeth check); on_belief: the replayed beliefs (BELIEFS above), one call per row; engine_tweak: a
+// test hook that alters an instance's engine params at its seed (a stand-in for a code change to the engine: VALUES only).
 inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, const std::string& replay_build, bool verbose = false,
                                 const std::function<void(CoreParams&)>& tweak = {},
-                                const std::function<void(const BeliefRow&)>& on_belief = {})
+                                const std::function<void(const BeliefRow&)>& on_belief = {},
+                                const std::function<void(std::uint64_t, CountableBeliefParams&)>& engine_tweak = {})
 {
     namespace fs = std::filesystem;
     ReplayReport rep;
@@ -200,8 +220,11 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
     std::map<std::string, std::unique_ptr<rc::replay::Stepper>> streams;   // by dump file name
     std::uint64_t wall_first = 0;
     const auto miss = [&](std::string s) { rep.mismatches.push_back(std::move(s)); };
-    // PER INSTANCE: mark an instance as differing (sticky); `ids` joins a list of ids for a mismatch line
-    const auto differs = [&](std::uint64_t id) { if (id != 0) rep.differing.insert(id); };
+    // PER INSTANCE: mark an instance's DECISIONS / VALUES as differing (sticky); `ids` joins a list of ids for a mismatch line
+    const auto differs = [&](std::uint64_t id) { if (id != 0) rep.differing_decisions.insert(id); };
+    const auto differs_value = [&](std::uint64_t id) { if (id != 0) rep.differing_values.insert(id); };
+    std::set<std::string> missing_streams;            // dump files that could not be opened (not also counted as truncated)
+    std::set<std::uint64_t> no_dump;                  // initialised instances whose tape entry names no dump
     const auto ids = [](const auto& v)
     {
         std::string out = "[";
@@ -223,7 +246,8 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
     {
         row.node_id = id; row.node = node; row.cycle = prev.cycle; row.t_s = prev.t_s;
         row.measured = measured; row.capture_ms = measured ? prev.stamp_ms : 0;
-        row.reproduced = not rep.differing.contains(id);
+        row.decisions_reproduced = not rep.differing_decisions.contains(id);
+        row.values_reproduced = not rep.differing_values.contains(id);
         ++rep.belief_rows;
         if (on_belief) on_belief(row);
     };
@@ -267,6 +291,7 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             r.ai2_belief.rec(0, 0) = ri.cov(0, 0);
             r.ai2_belief.rec(1, 1) = ri.cov(1, 1);
             bool replayed = false;
+            if (ri.initialized and ri.dump.empty()) no_dump.insert(ri.id);
             if (ri.initialized and not ri.dump.empty())
             {
                 const std::string name = fs::path(ri.dump).filename().string();
@@ -274,13 +299,19 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                 if (not sp)
                 {
                     sp = std::make_unique<rc::replay::Stepper>();
-                    if (not sp->open((fs::path(dump_dir) / name).string())) { ++rep.missing_dumps; miss("missing dump " + name); }
+                    if (engine_tweak) sp->on_seed = [&engine_tweak, id = ri.id](rc::replay::SeedEv& s) { engine_tweak(id, s.params); };
+                    if (not sp->open((fs::path(dump_dir) / name).string()))
+                    {
+                        ++rep.missing_dumps;
+                        missing_streams.insert(name);
+                        miss("missing dump " + name);
+                    }
                 }
                 if (sp->reader().error().empty() and sp->advance_to(ri.dump_events) and sp->seeded())
                 {
                     if (int& seen = engine_mismatch_seen[name]; sp->result_mismatches() > seen)
                     {   // the stream's live engine results stopped reproducing: name the instance (once per new mismatch count)
-                        differs(ri.id);
+                        differs_value(ri.id);
                         miss(std::format("cycle {} t={:.2f}s: instance {} ({}): {} engine result(s) not reproduced bit for bit "
                                          "(dump {})", rec.in.cycle, t_s, ri.id, ri.node, sp->result_mismatches() - seen, name));
                         seen = sp->result_mismatches();
@@ -300,9 +331,9 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                 const Eigen::Matrix2f c = track_cov(r.ai2_belief, r.chain_cov_xx, r.chain_cov_yy);
                 const double dcov = double((c - ri.cov).cwiseAbs().maxCoeff());
                 rep.max_cov_diff = std::max(rep.max_cov_diff, dcov);
-                if ((dfp != 0.0 or dcov != 0.0) and not rep.differing.contains(ri.id))
+                if ((dfp != 0.0 or dcov != 0.0) and not rep.differing_values.contains(ri.id))
                 {   // the first time only (it repeats every cycle after)
-                    differs(ri.id);
+                    differs_value(ri.id);
                     miss(std::format("cycle {} t={:.2f}s: instance {} ({}): replayed footprint/gate covariance differs from the tape "
                                      "(|fp| {:.3g}, |cov| {:.3g})", rec.in.cycle, t_s, ri.id, ri.node, dfp, dcov));
                 }
@@ -332,13 +363,22 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             detail::Ordered& insts;
             const CycleEv& rec;
             const CoreParams& p;
+            int& centre_only;
             std::vector<InstIn> snapshot() { return rec.insts; }
             std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last, float area)
             { return merge_sweep(insts, last, area, p, [&](std::uint64_t, std::uint64_t drop, float) { insts.erase(drop); }); }
             std::vector<rc::TrackView> tracks()
             {
                 std::vector<rc::TrackView> t;
-                for (const auto& [id, r] : insts.v) t.push_back(track_view(id, r));
+                for (const auto& [id, r] : insts.v)
+                {
+                    rc::TrackView v = track_view(id, r);
+                    // the SHAPE GATE's believed solid, from the REPLAYED belief (the BeliefView carries no solid of its own, so
+                    // track_view leaves it unset); an instance with no usable dump has no belief and gates on its centre only
+                    if (r.ai2_initialized and r.ai2_belief.b != nullptr) v.shape = shape_envelope(*r.ai2_belief.b, v.cov);
+                    else if (r.ai2_initialized and p.shape_gate) ++centre_only;
+                    t.push_back(std::move(v));
+                }
                 return t;
             }
             void on_hold(bool) {}
@@ -354,7 +394,7 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             }
             std::uint64_t birth(const BirthDecision&, std::size_t k, const std::vector<rc::DetectionView>&)
             { return k < rec.out.births.size() ? rec.out.births[k].new_id : 0; }
-        } hooks{insts, rec, params};
+        } hooks{insts, rec, params, rep.shape_centre_only};
         const CycleEv got = run_cycle(st, rec.in, params, scene, hooks, not verbose);
         if (not st.last_dets_xy.empty()) ++rep.cycles_with_dets;
 
@@ -470,7 +510,7 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             sp.advance_to(std::numeric_limits<std::uint64_t>::max());   // false at the stream's end: expected
             if (int& seen = engine_mismatch_seen[p.stream]; sp.result_mismatches() > seen)
             {
-                differs(p.id);
+                differs_value(p.id);
                 miss(std::format("end of tape: instance {} ({}): {} engine result(s) not reproduced bit for bit (dump {})", p.id, p.node,
                                  sp.result_mismatches() - seen, p.stream));
                 seen = sp.result_mismatches();
@@ -484,7 +524,15 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
         rep.complements += sp->complements();
         rep.complements_rebuilt += sp->complements_rebuilt();
         rep.complement_probe_frames += sp->complement_probe_frames();
+        rep.complements_unrecorded += sp->complements_unrecorded();
+        // a dump that opened and later ended on a read error (truncated / malformed): the instance fell back to the tape from there
+        if (not missing_streams.contains(name) and not sp->reader().error().empty())
+        {
+            ++rep.truncated_dumps;
+            miss("truncated dump " + name + ": " + sp->reader().error());
+        }
     }
+    rep.no_dump_instances = int(no_dump.size());
     rep.wall_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     return rep;
 }

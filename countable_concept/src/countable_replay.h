@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <locale>
 #include <memory>
 #include <optional>
@@ -753,6 +754,9 @@ bool play(Reader& reader, CountableBelief& b, OnUpdate&& on_update, OnResult&& o
 class Stepper
 {
 public:
+    // on_seed, when set, may rewrite the recorded seed (its params) before the belief is built from it: a test's stand-in for a
+    // code change to the engine (tracker replay, final fix C1: an engine-VALUE-only change).
+    std::function<void(SeedEv&)> on_seed;
     bool open(const std::string& path) { return reader_.open(path); }
     // Read and apply events until `n` whole events have been read (the seed is the first). false when the stream ends or fails
     // before that (reader().error()) or an event precedes the seed.
@@ -763,7 +767,13 @@ public:
         {
             if (not reader_.next(e)) return false;
             ++at_;
-            if (auto* s = std::get_if<SeedEv>(&e)) { b_ = CountableBelief(s->state, s->params); seeded_ = true; continue; }
+            if (auto* s = std::get_if<SeedEv>(&e))
+            {
+                if (on_seed) on_seed(*s);
+                b_ = CountableBelief(s->state, s->params);
+                seeded_ = true;
+                continue;
+            }
             if (not seeded_) return false;
             std::visit([&]<class E>(E& ev)
             {
@@ -775,6 +785,7 @@ public:
                     if (ev.frame.complement)
                     {
                         ++complements_;
+                        complements_unrecorded_ += ev.frame.complement->source.camera.model == rc::image::kModelUnknown;
                         complements_rebuilt_ += rebuild_complement(ev.frame);
                         complement_probe_frames_ += complement_probe_mismatches(ev.frame) > 0;
                     }
@@ -807,6 +818,9 @@ public:
     int complements_rebuilt() const { return complements_rebuilt_; }
     // ... and how many failed the probe guard (complement_probe_mismatches > 0: libdsr drifted from the replay's pinhole copy).
     int complement_probe_frames() const { return complement_probe_frames_; }
+    // ... and how many carry no recorded inputs (camera model unknown: a dump from before Task 1b, whose complement can never be
+    // rebuilt — the term replays OFF there, as a property of the TAPE, not of this build)
+    int complements_unrecorded() const { return complements_unrecorded_; }
     const Reader& reader() const { return reader_; }
 
 private:
@@ -815,7 +829,7 @@ private:
     bool seeded_ = false;
     std::uint64_t at_ = 0;
     int updates_ = 0, results_ = 0, result_mismatches_ = 0, complements_ = 0, complements_rebuilt_ = 0;
-    int complement_probe_frames_ = 0;
+    int complement_probe_frames_ = 0, complements_unrecorded_ = 0;
 };
 
 // The first camera frame's points of a dump (a stand-in for the birth cloud, which the dump does not record: the birth happens
