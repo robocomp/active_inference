@@ -1,0 +1,13 @@
+# Object replay bench, stage-1 tape set (spec 2026-12-17). Versioned: a change is judged on this fixed list.
+# Tapes are NOT in git (hundreds of MB); they live in the main checkout under crossing/ (gitignored).
+# recorded_build = the build id every tape of the pass prints ("tape v3 recorded by build ...").
+# All four passes are COUNTERFACTUAL-only (the complement term was not recorded): the self-check fails, every pass is
+# UNTRUSTED, until a new tour is recorded with the recording build kept.
+# tourED_p1: no tracklogs/ (the runner copied pass-1 logs only from tourEE on): no live log, so no self-check and no
+#   room_id; every node is listed ungradable.
+# tourEDw_p2: gt_error.csv covers room_1 only (the robot stayed there), so only room_1 can be fitted.
+run_dir	world_wbt	gt_tsv	recorded_build
+/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/tourED_p1	/home/pbustos/robocomp/components/webots-shadow/worlds/piso/threerooms-piso-living.wbt	/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_objects_live1212/gt_objects.tsv	426fb3267e77
+/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/tourEDw_p2	/home/pbustos/robocomp/components/webots-shadow/worlds/piso/threerooms-piso-living.wbt	/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_objects_live1212/gt_objects.tsv	426fb3267e77
+/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/tourEE_p1	/home/pbustos/robocomp/components/webots-shadow/worlds/piso/threerooms-piso-living.wbt	/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_objects_live1212/gt_objects.tsv	426fb3267e77
+/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/tourEEw_p2	/home/pbustos/robocomp/components/webots-shadow/worlds/piso/threerooms-piso-living.wbt	/home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_objects_live1212/gt_objects.tsv	426fb3267e77

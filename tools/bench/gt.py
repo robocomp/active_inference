@@ -462,3 +462,61 @@ def load(gt_tsv: str, world_wbt: str) -> list[GtObject]:
             yaw, ynote = math.nan, "no engine front/back convention for this class"
         out.append(GtObject(name, cls, x, y, yaw, w, d, sz.ez, sz.source, None, sz.note, ynote))
     return out
+
+
+# ---- room polygons (phantom / miss density) -------------------------------------------------------------------------
+_SCRIPTS = HERE.parents[1] / "room_concept" / "estimation_scripts" / "scripts"
+_ROOMS_CACHE: dict[str, dict] = {}
+
+
+def room_polygons(world_wbt: str) -> dict:
+    """{room_name: (N, 2) world polygon} of a world with the SAME walls, wall meshes and doors as the base three-room world.
+
+    The reader is wbt_rooms (room_concept/estimation_scripts/scripts): walls rasterised on a 1 cm grid, door openings closed,
+    a flood fill from a seed per room. Its seeds and door lines are constants of the base world (threerooms-piso.wbt), so a
+    world is accepted only when its Wall / Door / wall-mesh set parses EQUAL to the base world's (the living world's does:
+    it only adds furniture); any other world raises ValueError and the caller falls back. Cached per world path (the
+    rasterisation takes a few seconds)."""
+    key = str(Path(world_wbt).resolve())
+    if key in _ROOMS_CACHE:
+        return _ROOMS_CACHE[key]
+    import sys
+    if str(_SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(_SCRIPTS))
+    import os
+    import wbt_rooms as W
+    base = W.parse_wbt(W.WBT)
+    mine = W.parse_wbt(key)
+    if (base[0], base[1], [os.path.basename(m) for m in base[2]]) != (mine[0], mine[1],
+                                                                        [os.path.basename(m) for m in mine[2]]):
+        raise ValueError(f"{world_wbt}: its walls/doors differ from {W.WBT}, whose constants wbt_rooms' seeds describe")
+    import numpy as np
+    out, _, _ = W.rooms()  # the base world: same walls, so the same rooms
+    _ROOMS_CACHE[key] = {k: np.asarray(v["poly"], float) for k, v in sorted(out.items())}
+    return _ROOMS_CACHE[key]
+
+
+def polygon_area(poly) -> float:
+    s = 0.0
+    n = len(poly)
+    for i in range(n):
+        x0, y0 = poly[i]
+        x1, y1 = poly[(i + 1) % n]
+        s += x0 * y1 - x1 * y0
+    return abs(s) / 2.0
+
+
+def _inside(poly, x: float, y: float) -> bool:
+    res = False
+    n = len(poly)
+    for i in range(n):
+        ax, ay = poly[i]
+        bx, by = poly[(i + 1) % n]
+        if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
+            res = not res
+    return res
+
+
+def room_of(polys: dict, x: float, y: float) -> str | None:
+    """The (first, by name) room polygon containing (x, y), or None (a doorway, a wall, outside)."""
+    return next((k for k in sorted(polys) if _inside(polys[k], x, y)), None)

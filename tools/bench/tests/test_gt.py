@@ -90,3 +90,24 @@ def test_loud_failures(monkeypatch, tmp_path):
         assert by[n].w is None and by[n].size_source == "none" and "cache file" in by[n].size_note, n
     assert by["TABLE_ROUND"].w == 1.2 and by["TABLE_ROUND"].size_note is None
     assert by["TABLE_1"].size_note and by["TABLE_1"].yaw_note
+
+
+def test_room_polygons_living_world():
+    """The living world's rooms: three polygons, the areas wbt_rooms gives the base world (same walls and doors), and every
+    bench-class GT object lies in exactly one room."""
+    polys = gt.room_polygons(WBT)
+    assert sorted(polys) == ["room_1", "room_2", "room_3"]
+    areas = {k: round(gt.polygon_area(p), 2) for k, p in polys.items()}
+    assert areas == {"room_1": 60.88, "room_2": 25.1, "room_3": 31.77}
+    for o in gt.load(TSV, WBT):
+        if o.cls is not None and math.isfinite(o.x):
+            assert gt.room_of(polys, o.x, o.y) is not None, o.name
+    assert gt.room_of(polys, 100.0, 100.0) is None
+
+
+def test_room_polygons_refuses_other_walls(tmp_path):
+    w = tmp_path / "other.wbt"
+    w.write_text('#VRML_SIM R2023b utf8\nWall {\n  translation 0 0 0\n  size 0.1 4 2.4\n  name "w"\n}\n')
+    import pytest
+    with pytest.raises(ValueError):
+        gt.room_polygons(str(w))
