@@ -150,3 +150,14 @@ def test_double_apostrophe_page_matches():
 ])
 def test_qualified_labels_are_not_overall(quote, expected):
     assert parse_dims(quote) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("quote,expected", [
+    ("Package dimensions: 90 x 40 x 38 in (W x D x H)", {}),
+    ("Box: 213 x 95 x 85 cm (W x D x H)", {}),
+    ("Seat dimensions 60 x 55 x 45 cm (W x D x H)", {}),
+    ("Overall dimensions: 213 x 95 x 85 cm (W x D x H)", {"W": 2.13, "D": 0.95, "H": 0.85}),
+    ("Box: 90 x 40 x 38 in. Overall: 213 x 95 x 85 cm (W x D x H)", {"W": 2.13, "D": 0.95, "H": 0.85}),
+])
+def test_qualified_triples(quote, expected):
+    assert parse_dims(quote) == pytest.approx(expected)

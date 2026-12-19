@@ -93,6 +93,15 @@ _AMBIG = object()
 # A label preceded by one of these names a PART or the packaging, not the overall size ("Seat Height").
 _QUAL = re.compile(r"(?<![A-Za-z])(?:seat|arm|armrest|back|backrest|leg|cushion|interior|inside|inner|clearance|"
                    r"shelf|drawer|door|opening|box|packaging|package|carton|shipping)s?[\s-]*$", re.I)
+_QUAL_ANY = re.compile(_QUAL.pattern.replace("[\\s-]*$", "(?![A-Za-z])"), re.I)
+
+
+def _qualified_clause(q: str, start: int) -> bool:
+    """A qualifier word anywhere in the clause before `start` (clause = back to . ; , | or the quote start)."""
+    clause = re.split(r"[;,|]|\.(?!\d)", q[:start])[-1]
+    return bool(_QUAL_ANY.search(clause))
+
+
 
 
 def _mk(sfx: str, unit_optional: bool = False) -> str:
@@ -182,7 +191,7 @@ def _parse(quote: str) -> tuple[dict[str, float], bool]:
     pats = [rf"{trip}\s*[(\[]?\s*{labs}", rf"\b{labs}\s*[:=]?\s*{trip}"]
     for pat in pats:
         for m in re.finditer(pat, q, re.I):
-            if not free(m.span()) or _QUAL.search(q[:m.start()]):
+            if not free(m.span()) or _qualified_clause(q, m.start()):
                 continue
             keys = [lab(m.group(f"l{i}")) for i in (1, 2, 3)]
             last = m.group("u3")
