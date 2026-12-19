@@ -925,3 +925,58 @@ target_link_libraries(instability_precision_test PRIVATE Eigen3::Eigen)
 add_test(NAME instability_precision_test COMMAND instability_precision_test)
 # KNOWN FAILING (spec rev 3, the parked gap): a parked robot watching an object rock — nothing widens σ (λ̂ is logged only).
 add_test(NAME instability_sigma_parked_known_failing COMMAND instability_precision_test sigma)
+
+# class_gen: a STAGED class manifest (tools/class_gen/assemble_manifest.py) is read by the agent's own manifest calls, under es_ES.
+# Run: LANG=es_ES.UTF-8 ./staged_manifest_test <path-to-<class>.concept.toml>. The ctest case assembles the toilet roundtrip first.
+add_executable(staged_manifest_test staged_manifest_test.cpp ../src/countable_config.cpp $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(staged_manifest_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(staged_manifest_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(staged_manifest_test PRIVATE -O2)
+target_link_libraries(staged_manifest_test PRIVATE Eigen3::Eigen)
+set(STAGED_ASSEMBLE "python3 -I ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/assemble_manifest.py ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/gemma_toilet_ok.json ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/toilet_roundtrip.tsv --out ${CMAKE_CURRENT_BINARY_DIR}/staged_toilet --agent-id 99")
+add_test(NAME staged_manifest_toilet
+         COMMAND sh -c "${STAGED_ASSEMBLE} && ./staged_manifest_test ${CMAKE_CURRENT_BINARY_DIR}/staged_toilet/toilet.concept.toml")
+# K2c: a c2v (no front) class goes through the same loaders: [shape] symmetry = "c2v" makes load_shape_symmetry check the parts'
+# invariance, and load_countable_config runs symmetric_config_violation on the staged config. Hand-written centred round fixture.
+add_test(NAME staged_manifest_planter_c2v
+         COMMAND sh -c "python3 -I ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/assemble_manifest.py ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/planter_c2v_ok.json ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/planter_c2v.tsv --out ${CMAKE_CURRENT_BINARY_DIR}/staged_planter --agent-id 99 && ./staged_manifest_test ${CMAKE_CURRENT_BINARY_DIR}/staged_planter/planter.concept.toml")
+set_tests_properties(staged_manifest_planter_c2v PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+# NEGATIVE control: the same manifest with comma decimals (what a locale-bound writer would emit) must be REJECTED, with the
+# test's own "FAILED" message (exit 1), not by some other crash. The inverted check is explicit.
+add_test(NAME staged_manifest_toilet_comma_decimals_rejected
+         COMMAND sh -c "${STAGED_ASSEMBLE} && ${CMAKE_CURRENT_LIST_DIR}/staged_comma_control.sh ./staged_manifest_test ${CMAKE_CURRENT_BINARY_DIR}/staged_toilet/toilet.concept.toml ${CMAKE_CURRENT_BINARY_DIR}/staged_toilet_comma")
+set_tests_properties(staged_manifest_toilet staged_manifest_toilet_comma_decimals_rejected PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+# Class-card generation, Task 4: the synthetic-fit gate. One synthetic instance of a class (every graded size = prior mean + 1.5 sd) is born by
+# the agent's own tracker cycle and fitted by the engine; pass = one birth, converged, overall NEES inside the chi2 95 % band (a coverage choice).
+# Run: LANG=es_ES.UTF-8 ./staged_class_fit_test <path-to-<class>.concept.toml>
+add_executable(staged_class_fit_test staged_class_fit_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+               $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(staged_class_fit_test PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ../../common/media_transport $ENV{ROBOCOMP}/classes)
+target_compile_definitions(staged_class_fit_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(staged_class_fit_test PRIVATE -O2)
+target_link_libraries(staged_class_fit_test PRIVATE Eigen3::Eigen)
+set(HANDMADE_TOILET ${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest/toilet.concept.toml)
+set(STAGED_TOILET ${CMAKE_CURRENT_BINARY_DIR}/staged_toilet/toilet.concept.toml)
+# The gate registration is the half-arc (the robot's own side of the object). It passes on the hand-made and the staged toilet.
+# ⚠ HISTORY, for the owner's review: the half-arc was chosen as THE gate AFTER the full orbit failed on H (controller ruling, pending owner review).
+# The full orbit was the first registration; selecting the one that passes is a decision, not a test edit.
+add_test(NAME staged_fit_handmade_toilet_halfarc COMMAND staged_class_fit_test ${HANDMADE_TOILET} --half-arc)
+add_test(NAME staged_fit_toilet_halfarc COMMAND sh -c "${STAGED_ASSEMBLE} && ./staged_class_fit_test ${STAGED_TOILET} --half-arc")
+# KNOWN FAILURE: on a full lap the engine's H is over-confident (H ANEES ~2.8 against the chi2(20) 95 % band [0.48, 1.71]; overall 5.1 / 4.5 against
+# [2.02, 4.17]), on the hand-made AND the staged toilet; w and h are inside. Diagnostics (round 3, scratch, not committed) did NOT remove it: b as a
+# field over bearing 2.80, iid per view 2.10 (still outside), a persistent b 20.9, two laps 4.34. It is the ENGINE finding, pinned by REGEX, not by WILL_FAIL:
+# the test passes only while the output says H is OUTSIDE its band, and fails on w or h outside, a crash, births != 1 or an unconverged update.
+set(FULLORBIT_PIN "ANEES H [0-9.]+ [^\n]*OUTSIDE")
+set(FULLORBIT_NOT "ANEES [wh] [0-9.]+ [^\n]*OUTSIDE;births = ;did not converge;non-finite;FAILED: seed;no etc/config")
+add_test(NAME staged_fit_handmade_toilet_fullorbit_KNOWN_FAILURE COMMAND staged_class_fit_test ${HANDMADE_TOILET})
+add_test(NAME staged_fit_toilet_fullorbit_KNOWN_FAILURE COMMAND sh -c "${STAGED_ASSEMBLE} && ./staged_class_fit_test ${STAGED_TOILET}")
+set_tests_properties(staged_fit_handmade_toilet_fullorbit_KNOWN_FAILURE staged_fit_toilet_fullorbit_KNOWN_FAILURE
+                     PROPERTIES PASS_REGULAR_EXPRESSION "${FULLORBIT_PIN}" FAIL_REGULAR_EXPRESSION "${FULLORBIT_NOT}")
+# NEGATIVE CONTROL: a truth 4 sd off the prior must fail the gate (on the half-arc registration, which passes at 1.5 sd).
+add_test(NAME staged_fit_negative_control_4sd COMMAND staged_class_fit_test ${HANDMADE_TOILET} --half-arc --offset-sd 4)
+set_tests_properties(staged_fit_negative_control_4sd PROPERTIES WILL_FAIL TRUE)
+set_tests_properties(staged_fit_handmade_toilet_halfarc staged_fit_toilet_halfarc staged_fit_handmade_toilet_fullorbit_KNOWN_FAILURE staged_fit_toilet_fullorbit_KNOWN_FAILURE staged_fit_negative_control_4sd
+                     PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})

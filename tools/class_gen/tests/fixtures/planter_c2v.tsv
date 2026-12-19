@@ -1,0 +1,18 @@
+quantity	value_m	maker	product	url	note
+H	0.8	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement
+H	0.95	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement
+H	0.88	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement
+H	0.91	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement
+H	0.84	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement
+pot_d	0.22	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement
+pot_d	0.25	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement
+pot_d	0.21	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement
+pot_d	0.24	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement
+footprint	0.45	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement
+footprint	0.52	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement
+footprint	0.48	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement
+footprint	0.5	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement
+pot_h_over_h	0.25	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement
+pot_h_over_h	0.28	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement
+pot_h_over_h	0.24	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement
+pot_h_over_h	0.27	SYNTHETIC	SYNTHETIC	https://example.invalid	SYNTHETIC test row, not a measurement

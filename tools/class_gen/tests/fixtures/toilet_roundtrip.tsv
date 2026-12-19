@@ -1,0 +1,28 @@
+quantity	value_m	maker	product	url	note
+H	0.775	TOTO	CST744SL Drake	https://cdn11.bigcommerce.com/s-h7xitcpvze/content/products/specifications/TOTOST743SR01.pdf	lid height (PR1c)
+H	0.814	TOTO	CST794EF Nexus	https://www.terrylove.com/pdf/cst794ef.pdf	lid height (PR1c)
+H	0.781	TOTO	CST754EF Dartmouth	https://www.terrylove.com/pdf/cst754ef.pdf	lid height (PR1c)
+H	0.729	Gerber	G0020311	https://s3.amazonaws.com/s3.supplyhouse.com/product_files/Gerber_G0028385_Specification_Sheet.pdf	lid height (PR1c)
+H	0.790	FGI	TL-5800AFH-EW Easley	https://pdf.lowes.com/productdocuments/560003b3-b230-4093-a61c-549afaa04218/67184399.pdf	lid height (PR1c)
+H	0.794	Kohler	PR1c Kohler sheet 1	n/a: manufacturer-sizes.md table, no URL	lid height (PR1c)
+H	0.794	Kohler	PR1c Kohler sheet 2	n/a: manufacturer-sizes.md table, no URL	lid height (PR1c)
+bowl_w	0.36	SYNTHETIC	test-fixture-0	https://example.invalid/bowl_w/0	SYNTHETIC test row, not a measurement
+bowl_w	0.371	SYNTHETIC	test-fixture-1	https://example.invalid/bowl_w/1	SYNTHETIC test row, not a measurement
+bowl_w	0.355	SYNTHETIC	test-fixture-2	https://example.invalid/bowl_w/2	SYNTHETIC test row, not a measurement
+bowl_w	0.376	SYNTHETIC	test-fixture-3	https://example.invalid/bowl_w/3	SYNTHETIC test row, not a measurement
+tank_w	0.481	SYNTHETIC	test-fixture-0	https://example.invalid/tank_w/0	SYNTHETIC test row, not a measurement
+tank_w	0.503	SYNTHETIC	test-fixture-1	https://example.invalid/tank_w/1	SYNTHETIC test row, not a measurement
+tank_w	0.512	SYNTHETIC	test-fixture-2	https://example.invalid/tank_w/2	SYNTHETIC test row, not a measurement
+tank_w	0.489	SYNTHETIC	test-fixture-3	https://example.invalid/tank_w/3	SYNTHETIC test row, not a measurement
+tank_d	0.201	SYNTHETIC	test-fixture-0	https://example.invalid/tank_d/0	SYNTHETIC test row, not a measurement
+tank_d	0.213	SYNTHETIC	test-fixture-1	https://example.invalid/tank_d/1	SYNTHETIC test row, not a measurement
+tank_d	0.224	SYNTHETIC	test-fixture-2	https://example.invalid/tank_d/2	SYNTHETIC test row, not a measurement
+tank_d	0.207	SYNTHETIC	test-fixture-3	https://example.invalid/tank_d/3	SYNTHETIC test row, not a measurement
+depth	0.702	SYNTHETIC	test-fixture-0	https://example.invalid/depth/0	SYNTHETIC test row, not a measurement
+depth	0.721	SYNTHETIC	test-fixture-1	https://example.invalid/depth/1	SYNTHETIC test row, not a measurement
+depth	0.713	SYNTHETIC	test-fixture-2	https://example.invalid/depth/2	SYNTHETIC test row, not a measurement
+depth	0.732	SYNTHETIC	test-fixture-3	https://example.invalid/depth/3	SYNTHETIC test row, not a measurement
+bowl_top_over_h	0.561	SYNTHETIC	test-fixture-0	https://example.invalid/bowl_top_over_h/0	SYNTHETIC test row, not a measurement
+bowl_top_over_h	0.583	SYNTHETIC	test-fixture-1	https://example.invalid/bowl_top_over_h/1	SYNTHETIC test row, not a measurement
+bowl_top_over_h	0.572	SYNTHETIC	test-fixture-2	https://example.invalid/bowl_top_over_h/2	SYNTHETIC test row, not a measurement
+bowl_top_over_h	0.552	SYNTHETIC	test-fixture-3	https://example.invalid/bowl_top_over_h/3	SYNTHETIC test row, not a measurement

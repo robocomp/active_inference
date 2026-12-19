@@ -1,0 +1,81 @@
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import predictive  # noqa: E402
+
+FIX = Path(__file__).parent / "fixtures" / "toilet_pr1c.tsv"
+HDR = "quantity\tvalue_m\tmaker\tproduct\turl\tnote\n"
+
+
+def tsv(tmp_path, rows):
+    p = tmp_path / "s.tsv"
+    p.write_text(HDR + "".join(f"H\t{v}\tM\tP{i}\t{u}\t\n" for i, (v, u) in enumerate(rows)))
+    return p
+
+
+def test_reproduces_pr1c_toilet_lid():
+    r = predictive.predict([.775, .814, .781, .729, .790, .794, .794])
+    assert r["n"] == 7
+    assert r["mean"] == pytest.approx(0.7824, abs=1e-4)
+    assert r["sd"] == pytest.approx(0.0348, abs=1e-4)
+    # bounds are log-space now (ruling 2026-12-08): the old LINEAR top was 0.930, the log-space top is 0.948 (+0.018 m, +1.9 %); mean/sd unchanged
+    assert r["band_top_999"] == pytest.approx(0.948, abs=1e-3)
+    assert r["band_bottom_999"] == pytest.approx(0.645, abs=1e-3)
+    out = predictive.numbers_for(FIX, "toilet", "floor_furniture", [])
+    assert out["H"]["from"] == "sources" and out["H"]["n"] == 7
+
+
+def test_n3_falls_back_flagged(tmp_path):
+    p = tsv(tmp_path, [(.7, "https://a.com/x"), (.8, "https://b.com/x"), (.9, "https://c.com/x")])
+    h = predictive.numbers_for(p, "x", "floor_furniture", [])["H"]
+    assert h["from"] == "hyperprior"
+    assert "n 3 < N_MIN 4" in h["reason"]
+
+
+def test_refuses_webots_host(tmp_path):
+    rows = [(.7, "https://a.com/x"), (.8, "https://b.com/x"), (.9, "https://c.com/x"),
+            (1.0, "https://d.com/x"), (1.1, "https://cyberbotics.com/doc/guide")]
+    h = predictive.numbers_for(tsv(tmp_path, rows), "x", "floor_furniture", [])["H"]
+    assert h["n"] == 4 and len(h["refused"]) == 1
+
+
+def test_refuses_proto_match(tmp_path):
+    rows = [(.6000, "https://a.com/x"), (.8, "https://b.com/x")]
+    h = predictive.numbers_for(tsv(tmp_path, rows), "x", "floor_furniture", [0.6005])["H"]
+    assert len(h["refused"]) == 1 and h["refused"][0][0]["product"] == "P0"
+    assert "PROTO" in h["refused"][0][1]
+
+
+def test_comma_decimal_rejected(tmp_path):
+    p = tsv(tmp_path, [("0,775", "https://a.com/x")])
+    with pytest.raises(ValueError, match="row 2"):
+        predictive.numbers_for(p, "x", "floor_furniture", [])
+
+
+def test_host_match_is_on_host_not_path(tmp_path):
+    rows = [(.7, "https://a.com/x"), (.8, "https://b.com/webots-guide"), (.9, "https://c.com/x"),
+            (1.0, "https://d.com/x")]
+    h = predictive.numbers_for(tsv(tmp_path, rows), "x", "floor_furniture", [])["H"]
+    assert h["n"] == 4 and not h["refused"]
+
+
+def test_ratio_quantity_skips_proto_match(tmp_path):
+    p = tmp_path / "s.tsv"
+    p.write_text(HDR + "".join(f"seat_top_over_H\t{v}\tM\tP{v}\thttps://a.com/x\t\n" for v in (0.6, 0.5, 0.55, 0.45)))
+    out = predictive.numbers_for(p, "x", "floor_furniture", [0.6])
+    assert not out["seat_top_over_H"]["refused"] and out["seat_top_over_H"]["n"] == 4
+
+
+def test_wide_positive_sample_has_positive_lower_bound():
+    plants = [1.016, 0.9144, 1.7272, 1.905, 1.524, 1.8288, 1.524]   # the potted-plant heights: the linear bound was -0.667 m
+    r = predictive.predict(plants)
+    assert r["mean"] - 5.208 * r["t_scale"] < 0.0 or r["band_bottom_999"] > 0.0   # (the linear form is the one that broke)
+    assert r["band_bottom_999"] > 0.0 and r["band_bottom_999"] < min(plants) < max(plants) < r["band_top_999"]
+
+
+def test_ratio_bounds_stay_inside_the_unit_interval():
+    r = predictive.predict([0.125, 0.088, 0.108, 0.170], ratio=True)
+    assert 0.0 < r["band_bottom_999"] < 0.088 and 0.170 < r["band_top_999"] < 1.0

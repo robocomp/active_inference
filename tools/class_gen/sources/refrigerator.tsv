@@ -1,0 +1,28 @@
+quantity	value_m	maker	product	url	note
+w	0.54	Beko	CSG4571 fridge freezer	https://www.beko.co.uk/appliances/refrigerators/fridge-freezers/product/fridge-freezer-csg4571-white	fetched 2026-12-17 (product page key features, curl); cm
+d	0.574	Beko	CSG4571 fridge freezer	https://www.beko.co.uk/appliances/refrigerators/fridge-freezers/product/fridge-freezer-csg4571-white	fetched 2026-12-17 (product page key features, curl); cm
+H	1.708	Beko	CSG4571 fridge freezer	https://www.beko.co.uk/appliances/refrigerators/fridge-freezers/product/fridge-freezer-csg4571-white	fetched 2026-12-17 (product page key features, curl); cm
+w	0.595	Beko	CFG4686 fridge freezer	https://www.beko.co.uk/appliances/refrigerators/fridge-freezers/product/frost-free-combi-fridge-freezer-cfg4686-white	fetched 2026-12-17 (product page key features, curl); cm
+d	0.663	Beko	CFG4686 fridge freezer	https://www.beko.co.uk/appliances/refrigerators/fridge-freezers/product/frost-free-combi-fridge-freezer-cfg4686-white	fetched 2026-12-17 (product page key features, curl); cm
+H	1.865	Beko	CFG4686 fridge freezer	https://www.beko.co.uk/appliances/refrigerators/fridge-freezers/product/frost-free-combi-fridge-freezer-cfg4686-white	fetched 2026-12-17 (product page key features, curl); cm
+w	0.54	Beko	CNG4582DV fridge freezer	https://www.beko.co.uk/appliances/refrigerators/fridge-freezers/product/frost-free-combi-fridge-freezer-cng4582dv-stainless-steel-effect	fetched 2026-12-17 (product page key features, curl); cm
+d	0.575	Beko	CNG4582DV fridge freezer	https://www.beko.co.uk/appliances/refrigerators/fridge-freezers/product/frost-free-combi-fridge-freezer-cng4582dv-stainless-steel-effect	fetched 2026-12-17 (product page key features, curl); cm
+H	1.824	Beko	CNG4582DV fridge freezer	https://www.beko.co.uk/appliances/refrigerators/fridge-freezers/product/frost-free-combi-fridge-freezer-cng4582dv-stainless-steel-effect	fetched 2026-12-17 (product page key features, curl); cm
+w	0.90805	LG	LF24Z6330S French door refrigerator	https://media.us.lg.com/asset/f8885a1c-fe6b-4df4-8343-7cc21725c096/LF24Z6330S_2025_Refrigeration_Spec_Sheet_100725.pdf	fetched 2026-12-17 (spec sheet PDF, Total WxHxD); in->cm
+d	0.758825	LG	LF24Z6330S French door refrigerator	https://media.us.lg.com/asset/f8885a1c-fe6b-4df4-8343-7cc21725c096/LF24Z6330S_2025_Refrigeration_Spec_Sheet_100725.pdf	fetched 2026-12-17 (spec sheet PDF, Total WxHxD); in->cm
+H	1.78435	LG	LF24Z6330S French door refrigerator	https://media.us.lg.com/asset/f8885a1c-fe6b-4df4-8343-7cc21725c096/LF24Z6330S_2025_Refrigeration_Spec_Sheet_100725.pdf	fetched 2026-12-17 (spec sheet PDF, Total WxHxD); in->cm
+w	0.595	Bosch	KGN39NWEKG fridge freezer	https://www.currys.co.uk/products/bosch-series-2-kgn39nwekg-7030-smart-fridge-freezer-white-10310028.html	search-result listing text 2026-12-17, page not fetched; cm
+d	0.663	Bosch	KGN39NWEKG fridge freezer	https://www.currys.co.uk/products/bosch-series-2-kgn39nwekg-7030-smart-fridge-freezer-white-10310028.html	search-result listing text 2026-12-17, page not fetched; cm
+H	2.032	Bosch	KGN39NWEKG fridge freezer	https://www.currys.co.uk/products/bosch-series-2-kgn39nwekg-7030-smart-fridge-freezer-white-10310028.html	search-result listing text 2026-12-17, page not fetched; cm
+w	0.7	Bosch	KGN492LDFG fridge freezer	https://www.currys.co.uk/products/bosch-series-4-kgn492ldfg-7030-fridge-freezer-inoxlook-10249296.html	search-result listing text 2026-12-17, page not fetched; cm
+d	0.67	Bosch	KGN492LDFG fridge freezer	https://www.currys.co.uk/products/bosch-series-4-kgn492ldfg-7030-fridge-freezer-inoxlook-10249296.html	search-result listing text 2026-12-17, page not fetched; cm
+H	2.03	Bosch	KGN492LDFG fridge freezer	https://www.currys.co.uk/products/bosch-series-4-kgn492ldfg-7030-fridge-freezer-inoxlook-10249296.html	search-result listing text 2026-12-17, page not fetched; cm
+w	0.6	Bosch	KGN362LDFG fridge freezer	https://www.currys.co.uk/products/bosch-series-4-kgn362ldfg-7030-fridge-freezer-inox-10237005.html	search-result listing text 2026-12-17, page not fetched; cm
+d	0.665	Bosch	KGN362LDFG fridge freezer	https://www.currys.co.uk/products/bosch-series-4-kgn362ldfg-7030-fridge-freezer-inox-10237005.html	search-result listing text 2026-12-17, page not fetched; cm
+H	1.86	Bosch	KGN362LDFG fridge freezer	https://www.currys.co.uk/products/bosch-series-4-kgn362ldfg-7030-fridge-freezer-inox-10237005.html	search-result listing text 2026-12-17, page not fetched; cm
+w	0.6	Bosch	KGN33NWEBG fridge freezer	https://www.currys.co.uk/products/bosch-series-2-kgn33nwebg-7030-fridge-freezer-white-10274997.html	search-result listing text 2026-12-17, page not fetched; cm
+d	0.66	Bosch	KGN33NWEBG fridge freezer	https://www.currys.co.uk/products/bosch-series-2-kgn33nwebg-7030-fridge-freezer-white-10274997.html	search-result listing text 2026-12-17, page not fetched; cm
+H	1.76	Bosch	KGN33NWEBG fridge freezer	https://www.currys.co.uk/products/bosch-series-2-kgn33nwebg-7030-fridge-freezer-white-10274997.html	search-result listing text 2026-12-17, page not fetched; cm
+w	0.595	Samsung	RB38C602EWW fridge freezer (390L RB38)	https://www.samsung.com/uk/refrigerators/bottom-mount-freezer/rb7300t-390l-white-rb38c602eww-eu/	search-result listing text 2026-12-17, page not fetched; depth with door handle; cm
+d	0.658	Samsung	RB38C602EWW fridge freezer (390L RB38)	https://www.samsung.com/uk/refrigerators/bottom-mount-freezer/rb7300t-390l-white-rb38c602eww-eu/	search-result listing text 2026-12-17, page not fetched; depth with door handle; cm
+H	2.03	Samsung	RB38C602EWW fridge freezer (390L RB38)	https://www.samsung.com/uk/refrigerators/bottom-mount-freezer/rb7300t-390l-white-rb38c602eww-eu/	search-result listing text 2026-12-17, page not fetched; depth with door handle; cm

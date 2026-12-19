@@ -1,0 +1,233 @@
+import json
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import assemble_manifest as am  # noqa: E402
+
+FIX = Path(__file__).parent / "fixtures"
+SK = FIX / "gemma_toilet_ok.json"
+# toilet_pr1c.tsv (the 7 lid heights) plus SYNTHETIC rows for the skeleton's other quantities (not measurements)
+TSV = FIX / "toilet_roundtrip.tsv"
+
+
+def _qmean(q):
+    v = [float(l.split("\t")[1]) for l in TSV.read_text().splitlines()[1:] if l.split("\t")[0] == q]
+    return sum(v) / len(v)
+
+
+def test_toilet_roundtrip(tmp_path):
+    manifest = am.assemble(SK, TSV, tmp_path, agent_id=99)
+    m = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    assert round(m["prior"]["height"]["mean_m"], 4) == 0.7824
+    assert round(m["prior"]["height"]["std_m"], 4) == 0.0348
+    assert round(m["model"]["geometry"]["z_top_m"], 4) == 0.7824
+    assert m["concept"]["agent_id"] == 99 and m["concept"]["subtype"] == "toilet"
+    bowl, tank = m["shape"]["part"]
+    assert tank["y_f"] == pytest.approx(0.5 * (1 - _qmean("tank_d") / _qmean("depth")), rel=1e-6)
+    assert bowl["h_f"] == 1.0 and bowl["x_f"] == 0.0 and bowl["z0_f"] == 0.0
+    # I1: the footprint IS the quantities the parts divide by (tank_w, depth), so the two cannot disagree
+    fp = m["prior"]["footprint"]
+    assert fp["mean_m"] == pytest.approx(_qmean("tank_w")) and fp["depth_mean_m"] == pytest.approx(_qmean("depth"))
+    assert bowl["w_f"] == pytest.approx(_qmean("bowl_w") / fp["mean_m"])
+    assert "skeleton quantity tank_w" in fp["why"] and "FLAG" not in fp["why"]
+    assert "FLAG: family hyperprior floor_furniture.permanence" in m["prior"]["permanence"]["source"]
+    # I3: identity height from the class's own H prior (lower predictive bound at 0.999), not the toilet's 0.50 / 0.08
+    idn = m["prior"]["identity"]
+    assert idn["height_min_m"] == pytest.approx(0.645, abs=1e-3)   # log-space bound; the linear form gave 0.6345 (-0.0105 m, -1.6 %) and idn["height_soft_m"] == pytest.approx(0.0348, abs=1e-4)
+    assert not (tmp_path / "etc" / "countable.toml").exists()
+    cfg = (tmp_path / "etc" / "config.toml").read_text(encoding="utf-8")
+    c = tomllib.loads(cfg)
+    assert c["Agent"]["id"] == 99 and c["Agent"]["name"] == "toilet_concept"
+    assert c["Owns"]["nodes"] == ["toilet_concept 99", "toilet_*"]
+    assert c["Concept"]["Class"] == "toilet"
+    assert c["Model"]["AI2PriorFootprintM"] == pytest.approx(fp["mean_m"]) and c["Tracker"]["BirthHeightM"] == pytest.approx(0.7824, abs=1e-4)
+    lines = cfg.splitlines()
+    for key in ("SizeScale", "WallFlushPrior", "AI2WallReachM"):
+        k = next(i for i, l in enumerate(lines) if l.startswith(key + " "))
+        assert lines[k - 1].startswith("# COPIED FROM TOILET"), key
+    k = next(i for i, l in enumerate(lines) if l.startswith("AI2PriorHeightM"))
+    assert lines[k - 1].startswith("# FROM MANIFEST")
+    assert json.loads((tmp_path / "numbers.json").read_text())["H"]["n"] == 7
+    assert "| H | 7 |" in (tmp_path / "REVIEW.md").read_text()
+
+
+def test_point_decimals_under_es_ES(tmp_path):
+    """A subprocess that really switches the C locale to es_ES: float formatting and parsing stay point-decimal."""
+    code = (f"import locale,sys; locale.setlocale(locale.LC_ALL,'es_ES.UTF-8'); sys.path.insert(0,{str(am.HERE)!r}); "
+            f"import assemble_manifest as am; p=am.assemble({str(SK)!r},{str(TSV)!r},{str(tmp_path)!r},agent_id=99); "
+            f"t=open(p).read(); import re; "
+            f"assert not re.search(r'= -?[0-9]+,[0-9]', t); assert 'mean_m = 0.7824' in t; print('ok')")
+    r = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+    if "unsupported locale" in r.stderr:
+        pytest.skip("es_ES.UTF-8 not installed")
+    assert r.returncode == 0 and "ok" in r.stdout, r.stderr
+
+
+def test_unfilled_placeholder_fails(tmp_path):
+    only_h = tmp_path / "h.tsv"
+    only_h.write_text((FIX / "toilet_pr1c.tsv").read_text())
+    with pytest.raises(am.AssembleError) as e:
+        am.assemble(SK, only_h, tmp_path / "out", agent_id=99)
+    # the first quantity in envelope-then-measurement order that has neither rows nor a family entry
+    assert e.value.quantity == "tank_w"
+
+
+def test_conflicting_denominators_raise(tmp_path):
+    sk = json.loads(SK.read_text())
+    sk["parts"][1]["w_f"] = "{bowl_w}/{tank_d}"   # a second denominator in a w_f field
+    with pytest.raises(am.AssembleError) as e:
+        am.assemble(sk, TSV, tmp_path, agent_id=99)
+    assert e.value.quantity == "envelope w"
+
+
+def test_c2v_fixture_assembles_with_shape_symmetry(tmp_path):
+    m = tomllib.loads(am.assemble(FIX / "planter_c2v_ok.json", FIX / "planter_c2v.tsv", tmp_path, agent_id=99).read_text(encoding="utf-8"))
+    assert m["shape"]["symmetry"] == "c2v" and m["model"]["symmetry"] == "c2v"
+    cfg = (tmp_path / "etc" / "config.toml").read_text()
+    assert re.search(r"^WallFlushPrior = 0\.0$", cfg, re.M) and re.search(r"^AI2WallPrecision = 0\.0$", cfg, re.M)
+
+
+def test_hyperprior_height_has_band_top_and_lower_bound(tmp_path):
+    h = am.predictive._hyperprior("floor_furniture", "H")
+    assert h["band_top_999"] == pytest.approx(2.21)
+    h.update({"from": "hyperprior"})
+    assert am.height_lower_bound(h) == pytest.approx(0.61, abs=1e-6)  # the uniform's lo_m
+    # a hyperprior H missing its band top raises AssembleError, not TypeError
+    sk = json.loads(SK.read_text())
+    orig = am.predictive._hyperprior
+    am.predictive._hyperprior = lambda f, q: {**orig(f, q), "band_top_999": None}
+    try:
+        nh = tmp_path / "nh.tsv"
+        nh.write_text("".join(l for l in TSV.read_text().splitlines(True) if not l.startswith("H\t")))
+        with pytest.raises(am.AssembleError) as e:
+            am.assemble(sk, nh, tmp_path / "o", agent_id=99)
+        assert e.value.quantity == "H"
+    finally:
+        am.predictive._hyperprior = orig
+
+
+def test_evaluator_refuses_calls():
+    with pytest.raises(ValueError):
+        am.evaluate("{full}**2", {"full": 1.0})
+    with pytest.raises(ValueError):
+        am.evaluate("__import__('os')", {})
+
+
+def test_next_free_agent_id_is_above_the_registry():
+    ids = {int(x) for l in (am.REPO / "CONCEPT_AGENT_RECIPE.md").read_text().split("Agent-ID registry")[1].split("### ★ Node type")[0].splitlines()
+           if l.startswith("|") for x in re.findall(r"\|\s*(\d+)\s*(?=\|)", l)}
+    for cfg in am.REPO.glob("*/etc/*.toml"):
+        m = re.search(r"^\s*id\s*=\s*(\d+)", cfg.read_text(errors="replace"), re.M)
+        if m:
+            ids.add(int(m.group(1)))
+    got = am.next_free_agent_id()
+    assert got not in ids and got == max(ids) + 1
+
+
+def test_slug_names_the_directory_files_and_nodes(tmp_path):
+    sk = json.loads(SK.read_text()); sk["class"] = "Toilet Seat"
+    assert am.slug("Toilet Seat") == "toilet_seat"
+    mf = am.assemble(sk, TSV, tmp_path, agent_id=99)
+    assert mf.name == "toilet_seat.concept.toml"
+    m = tomllib.loads(mf.read_text(encoding="utf-8"))
+    assert m["concept"]["name"] == "toilet_seat" and m["concept"]["subtype"] == "toilet_seat"
+    cfg = (tmp_path / "etc" / "config.toml").read_text()
+    assert 'name = "toilet_seat_concept"' in cfg and '"toilet_seat_*"' in cfg and 'Class = "toilet_seat"' in cfg
+    assert 'name = "toilet seat' not in cfg and 'Class = "Toilet Seat"' not in cfg and 'seat_concept' in cfg
+
+
+def test_class_key_is_the_slug_and_label_is_the_display_name(tmp_path):
+    """Concept.Class names files/nodes/subtype (slug); Concept.Label is the exact retina mask label the agent claims."""
+    sk = json.loads(SK.read_text()); sk["class"] = "Toilet Seat"
+    am.assemble(sk, TSV, tmp_path, agent_id=99)
+    cfg = (tmp_path / "etc" / "config.toml").read_text()
+    assert re.search(r'^Class = "toilet_seat"', cfg, re.M) and re.search(r'^Label = "Toilet Seat"', cfg, re.M)
+    assert re.search(r'^name = "toilet_seat_concept"', cfg, re.M)
+    m = tomllib.loads((tmp_path / "toilet_seat.concept.toml").read_text(encoding="utf-8"))
+    assert m["sensing"]["primary"] == "zed.masks:Toilet Seat"
+
+
+def test_header_names_the_real_provenance_and_numbers_record_the_refusal(tmp_path):
+    prov = {"drafted_by": "claude-opus-5-5", "gemma_attempts": 3}
+    mf = am.assemble(SK, TSV, tmp_path / "a", agent_id=99, provenance=prov)
+    head = mf.read_text(encoding="utf-8").splitlines()[0:4]
+    assert any("claude-opus-5-5" in l for l in head) and not any("rationale (Gemma)" in l for l in head)
+    assert json.loads((tmp_path / "a" / "numbers.json").read_text())["webots_refusal"] == "not run"
+    am.assemble(SK, TSV, tmp_path / "b", agent_id=99, proto_dims=[0.04, 1.3])
+    assert json.loads((tmp_path / "b" / "numbers.json").read_text())["webots_refusal"] == {"proto_dims_m": [0.04, 1.3]}
+
+
+def test_owner_override_wins_over_the_tsv_and_has_positive_bounds(tmp_path):
+    od = tmp_path / "owner"; od.mkdir()
+    (od / "toilet.toml").write_text('[H]\nmean_m = 1.0\nsd_m = 0.3\nsource = "owner ruling test"\n')
+    mf = am.assemble(SK, TSV, tmp_path / "o", agent_id=99, owner_dir=od)
+    m = tomllib.loads(mf.read_text(encoding="utf-8"))
+    assert m["prior"]["height"]["mean_m"] == 1.0 and m["prior"]["height"]["std_m"] == 0.3   # not the TSV's 0.7824 / 0.0348
+    assert m["prior"]["height"]["band_top_m"] == pytest.approx(2.37, abs=0.02)
+    assert m["prior"]["identity"]["height_min_m"] == pytest.approx(0.387, abs=0.005) and m["prior"]["identity"]["height_min_m"] > 0
+    assert "OWNER-SET, not derived" in m["prior"]["height"]["why"] and "OWNER-SET (not derived): H" in mf.read_text(encoding="utf-8")
+    assert "OWNER-SET" in (tmp_path / "o" / "REVIEW.md").read_text(encoding="utf-8")
+    nums = json.loads((tmp_path / "o" / "numbers.json").read_text())
+    assert nums["H"]["from"] == "owner" and nums["H"]["source_derived"]["n"] == 7   # the TSV rows stay as evidence
+
+
+def _owner(tmp_path, body):
+    od = tmp_path / "owner"; od.mkdir()
+    (od / "toilet.toml").write_text(body)
+    return od
+
+
+def test_owner_override_unknown_key_raises(tmp_path):
+    od = _owner(tmp_path, '[nonsense]\nmean_m = 1.0\nsd_m = 0.3\nsource = "t"\n')
+    with pytest.raises(am.AssembleError, match="nonsense"):
+        am.assemble(SK, TSV, tmp_path / "o", agent_id=99, owner_dir=od)
+
+
+def _ratio_name():
+    sk = SK if isinstance(SK, dict) else json.loads(Path(SK).read_text())
+    return next(m["quantity"] for m in sk["measurements"] if am.predictive._is_ratio(m["quantity"]))
+
+
+def test_owner_ratio_override_round_trip_and_bounds(tmp_path):
+    r = _ratio_name()
+    od = _owner(tmp_path, f'[{r}]\nmean = 0.05\nsd = 0.03\nsource = "t"\n')
+    am.assemble(SK, TSV, tmp_path / "o", agent_id=99, owner_dir=od)
+    d = json.loads((tmp_path / "o" / "numbers.json").read_text())[r]
+    assert d["from"] == "owner" and d["mean"] == 0.05 and d["sd"] == 0.03
+    m, s = am.predictive.logit_normal_moments(d["logit_mu"], d["logit_sigma"])
+    assert abs(m - 0.05) < 1e-9 and abs(s - 0.03) < 1e-9
+    assert 0.0 < d["band_bottom_999"] < 0.05 < d["band_top_999"] < 1.0
+    assert "OWNER-SET" in (tmp_path / "o" / "REVIEW.md").read_text(encoding="utf-8")
+
+
+def test_owner_ratio_override_metre_keys_warn(tmp_path, capsys):
+    r = _ratio_name()
+    od = _owner(tmp_path, f'[{r}]\nmean_m = 0.3\nsd_m = 0.1\nsource = "t"\n')
+    am.assemble(SK, TSV, tmp_path / "o", agent_id=99, owner_dir=od)
+    assert "WARNING" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("mean,sd", [(0.05, 0.3), (0.5, 0.5), (1.2, 0.1), (0.0, 0.1), (0.3, -0.1)])
+def test_owner_ratio_override_infeasible_raises(tmp_path, mean, sd):
+    od = _owner(tmp_path, f'[{_ratio_name()}]\nmean = {mean}\nsd = {sd}\nsource = "t"\n')
+    with pytest.raises(am.AssembleError):
+        am.assemble(SK, TSV, tmp_path / "o", agent_id=99, owner_dir=od)
+
+
+def test_owner_override_prints_one_line(tmp_path, capsys):
+    od = _owner(tmp_path, '[H]\nmean_m = 1.0\nsd_m = 0.3\nsource = "owner ruling test"\n')
+    am.assemble(SK, TSV, tmp_path / "o", agent_id=99, owner_dir=od)
+    lines = [l for l in capsys.readouterr().out.splitlines() if l.startswith("[owner override]")]
+    assert len(lines) == 1 and "H" in lines[0] and "owner ruling test" in lines[0]
+
+
+def test_manifest_line_one_follows_the_provenance(tmp_path):
+    mf = am.assemble(SK, TSV, tmp_path / "o", agent_id=99, provenance={"drafted_by": "claude-opus-5-5", "gemma_attempts": 3})
+    first = mf.read_text(encoding="utf-8").splitlines()[0]
+    assert "from a Gemma skeleton" not in first and "claude-opus-5-5" in first

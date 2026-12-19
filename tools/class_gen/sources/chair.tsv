@@ -1,0 +1,55 @@
+quantity	value_m	maker	product	url	note
+w	0.40004999999999996	IKEA	HAUGA chair	https://www.ikea.com/us/en/p/hauga-chair-white-10576718/	fetched 2026-12-17 (product page Measurements block, curl); inches
+d	0.48895	IKEA	HAUGA chair	https://www.ikea.com/us/en/p/hauga-chair-white-10576718/	fetched 2026-12-17 (product page Measurements block, curl); inches
+H	0.86995	IKEA	HAUGA chair	https://www.ikea.com/us/en/p/hauga-chair-white-10576718/	fetched 2026-12-17 (product page Measurements block, curl); inches
+seat_top_over_h	0.5182481751824817	IKEA	HAUGA chair	https://www.ikea.com/us/en/p/hauga-chair-white-10576718/	fetched 2026-12-17 (product page Measurements block, curl); seat height / overall height, same product (ratio)
+w	0.460375	IKEA	TEODORES chair	https://www.ikea.com/us/en/p/teodores-chair-white-30486156/	fetched 2026-12-17 (product page Measurements block, curl); inches
+d	0.53975	IKEA	TEODORES chair	https://www.ikea.com/us/en/p/teodores-chair-white-30486156/	fetched 2026-12-17 (product page Measurements block, curl); inches
+H	0.8000999999999999	IKEA	TEODORES chair	https://www.ikea.com/us/en/p/teodores-chair-white-30486156/	fetched 2026-12-17 (product page Measurements block, curl); inches
+seat_top_over_h	0.5634920634920635	IKEA	TEODORES chair	https://www.ikea.com/us/en/p/teodores-chair-white-30486156/	fetched 2026-12-17 (product page Measurements block, curl); seat height / overall height, same product (ratio)
+w	0.4191	IKEA	NASINGE chair	https://www.ikea.com/us/en/p/naesinge-chair-white-tibbleby-beige-grey-80587582/	fetched 2026-12-17 (product page Measurements block, curl); inches
+d	0.53975	IKEA	NASINGE chair	https://www.ikea.com/us/en/p/naesinge-chair-white-tibbleby-beige-grey-80587582/	fetched 2026-12-17 (product page Measurements block, curl); inches
+H	0.898525	IKEA	NASINGE chair	https://www.ikea.com/us/en/p/naesinge-chair-white-tibbleby-beige-grey-80587582/	fetched 2026-12-17 (product page Measurements block, curl); inches
+seat_top_over_h	0.5335689045936396	IKEA	NASINGE chair	https://www.ikea.com/us/en/p/naesinge-chair-white-tibbleby-beige-grey-80587582/	fetched 2026-12-17 (product page Measurements block, curl); seat height / overall height, same product (ratio)
+H	0.86995	IKEA	HAGERNAS chair	https://www.ikea.com/us/en/p/haegernaes-chair-antique-stain-pine-50606624/	fetched 2026-12-17 (product page Measurements block, curl); inches
+seat_top_over_h	0.5182481751824817	IKEA	HAGERNAS chair	https://www.ikea.com/us/en/p/haegernaes-chair-antique-stain-pine-50606624/	fetched 2026-12-17 (product page Measurements block, curl); seat height / overall height, same product (ratio)
+w	0.4191	IKEA	STEFAN chair	https://www.ikea.com/us/en/p/stefan-chair-brown-black-knisa-gray-beige-00512091/	fetched 2026-12-17 (product page Measurements block, curl); inches
+d	0.48895	IKEA	STEFAN chair	https://www.ikea.com/us/en/p/stefan-chair-brown-black-knisa-gray-beige-00512091/	fetched 2026-12-17 (product page Measurements block, curl); inches
+H	0.898525	IKEA	STEFAN chair	https://www.ikea.com/us/en/p/stefan-chair-brown-black-knisa-gray-beige-00512091/	fetched 2026-12-17 (product page Measurements block, curl); inches
+seat_top_over_h	0.5123674911660777	IKEA	STEFAN chair	https://www.ikea.com/us/en/p/stefan-chair-brown-black-knisa-gray-beige-00512091/	fetched 2026-12-17 (product page Measurements block, curl); seat height / overall height, same product (ratio)
+w	0.549275	IKEA	TOBIAS chair	https://www.ikea.com/us/en/p/tobias-chair-clear-chrome-plated-80349671/	fetched 2026-12-17 (product page Measurements block, curl); inches
+d	0.5588	IKEA	TOBIAS chair	https://www.ikea.com/us/en/p/tobias-chair-clear-chrome-plated-80349671/	fetched 2026-12-17 (product page Measurements block, curl); inches
+H	0.8191499999999999	IKEA	TOBIAS chair	https://www.ikea.com/us/en/p/tobias-chair-clear-chrome-plated-80349671/	fetched 2026-12-17 (product page Measurements block, curl); inches
+seat_top_over_h	0.5387596899224806	IKEA	TOBIAS chair	https://www.ikea.com/us/en/p/tobias-chair-clear-chrome-plated-80349671/	fetched 2026-12-17 (product page Measurements block, curl); seat height / overall height, same product (ratio)
+w	0.479425	IKEA	LILLANAS chair	https://www.ikea.com/us/en/p/lillanaes-chair-chrome-plated-glose-black-00534776/	fetched 2026-12-17 (product page Measurements block, curl); inches
+d	0.53975	IKEA	LILLANAS chair	https://www.ikea.com/us/en/p/lillanaes-chair-chrome-plated-glose-black-00534776/	fetched 2026-12-17 (product page Measurements block, curl); inches
+H	0.86995	IKEA	LILLANAS chair	https://www.ikea.com/us/en/p/lillanaes-chair-chrome-plated-glose-black-00534776/	fetched 2026-12-17 (product page Measurements block, curl); inches
+seat_top_over_h	0.5401459854014599	IKEA	LILLANAS chair	https://www.ikea.com/us/en/p/lillanaes-chair-chrome-plated-glose-black-00534776/	fetched 2026-12-17 (product page Measurements block, curl); seat height / overall height, same product (ratio)
+w	0.45085	IKEA	LYCKAN chair	https://www.ikea.com/us/en/p/lyckan-chair-birch-veneer-00569191/	fetched 2026-12-17 (product page Measurements block, curl); inches
+d	0.5111749999999999	IKEA	LYCKAN chair	https://www.ikea.com/us/en/p/lyckan-chair-birch-veneer-00569191/	fetched 2026-12-17 (product page Measurements block, curl); inches
+H	0.8286749999999999	IKEA	LYCKAN chair	https://www.ikea.com/us/en/p/lyckan-chair-birch-veneer-00569191/	fetched 2026-12-17 (product page Measurements block, curl); inches
+seat_top_over_h	0.5555555555555556	IKEA	LYCKAN chair	https://www.ikea.com/us/en/p/lyckan-chair-birch-veneer-00569191/	fetched 2026-12-17 (product page Measurements block, curl); seat height / overall height, same product (ratio)
+w	0.49022	West Elm	Baltimore dining chair	https://www.westelm.com/products/baltimore-dining-chair-h4701/pip-print.html	search-result listing text 2026-12-17, page not fetched; inches
+d	0.6248400000000001	West Elm	Baltimore dining chair	https://www.westelm.com/products/baltimore-dining-chair-h4701/pip-print.html	search-result listing text 2026-12-17, page not fetched; inches
+H	0.76835	West Elm	Baltimore dining chair	https://www.westelm.com/products/baltimore-dining-chair-h4701/pip-print.html	search-result listing text 2026-12-17, page not fetched; inches
+seat_top_over_h	0.6115702479338843	West Elm	Baltimore dining chair	https://www.westelm.com/products/baltimore-dining-chair-h4701/pip-print.html	search-result listing text 2026-12-17, page not fetched; seat height / overall height, same product (ratio)
+w	0.47497999999999996	West Elm	Lacey dining chair	https://www.westelm.com/products/lacey-dining-chair-h13945/	search-result listing text 2026-12-17, page not fetched; inches
+d	0.5461	West Elm	Lacey dining chair	https://www.westelm.com/products/lacey-dining-chair-h13945/	search-result listing text 2026-12-17, page not fetched; inches
+H	0.8128	West Elm	Lacey dining chair	https://www.westelm.com/products/lacey-dining-chair-h13945/	search-result listing text 2026-12-17, page not fetched; inches
+seat_top_over_h	0.5625	West Elm	Lacey dining chair	https://www.westelm.com/products/lacey-dining-chair-h13945/	search-result listing text 2026-12-17, page not fetched; seat height / overall height, same product (ratio)
+w	0.47497999999999996	West Elm	Framework dining chair	https://www.westelm.com/products/framework-upholstered-dining-chair-h2408/pip-print.html	search-result listing text 2026-12-17, page not fetched; inches
+d	0.5334	West Elm	Framework dining chair	https://www.westelm.com/products/framework-upholstered-dining-chair-h2408/pip-print.html	search-result listing text 2026-12-17, page not fetched; inches
+H	0.8382	West Elm	Framework dining chair	https://www.westelm.com/products/framework-upholstered-dining-chair-h2408/pip-print.html	search-result listing text 2026-12-17, page not fetched; inches
+seat_top_over_h	0.5454545454545455	West Elm	Framework dining chair	https://www.westelm.com/products/framework-upholstered-dining-chair-h2408/pip-print.html	search-result listing text 2026-12-17, page not fetched; seat height / overall height, same product (ratio)
+w	0.45085	Herman Miller	Eames Molded Plastic Side Chair (dowel base)	https://store.hermanmiller.com/dining-furniture-chairs-stools/eames-molded-plastic-side-chair/1104.html	search-result listing text 2026-12-17, page not fetched; inches
+d	0.530225	Herman Miller	Eames Molded Plastic Side Chair (dowel base)	https://store.hermanmiller.com/dining-furniture-chairs-stools/eames-molded-plastic-side-chair/1104.html	search-result listing text 2026-12-17, page not fetched; inches
+H	0.8000999999999999	Herman Miller	Eames Molded Plastic Side Chair (dowel base)	https://store.hermanmiller.com/dining-furniture-chairs-stools/eames-molded-plastic-side-chair/1104.html	search-result listing text 2026-12-17, page not fetched; inches
+seat_top_over_h	0.5396825396825397	Herman Miller	Eames Molded Plastic Side Chair (dowel base)	https://store.hermanmiller.com/dining-furniture-chairs-stools/eames-molded-plastic-side-chair/1104.html	search-result listing text 2026-12-17, page not fetched; seat height / overall height, same product (ratio)
+w	0.622	Herman Miller	Always Side Chair	https://www.hermanmiller.com/en_gb/products/seating/side-chairs/always-side-chair/	search-result listing text 2026-12-17, page not fetched; mm
+d	0.597	Herman Miller	Always Side Chair	https://www.hermanmiller.com/en_gb/products/seating/side-chairs/always-side-chair/	search-result listing text 2026-12-17, page not fetched; mm
+H	0.775	Herman Miller	Always Side Chair	https://www.hermanmiller.com/en_gb/products/seating/side-chairs/always-side-chair/	search-result listing text 2026-12-17, page not fetched; mm
+seat_top_over_h	0.5896774193548387	Herman Miller	Always Side Chair	https://www.hermanmiller.com/en_gb/products/seating/side-chairs/always-side-chair/	search-result listing text 2026-12-17, page not fetched; seat height / overall height, same product (ratio)
+w	0.44	HAY	Rey Chair	https://ukstore.hermanmiller.com/products/hay-rey-chair	search-result listing text 2026-12-17, page not fetched; cm
+d	0.49	HAY	Rey Chair	https://ukstore.hermanmiller.com/products/hay-rey-chair	search-result listing text 2026-12-17, page not fetched; cm
+H	0.8	HAY	Rey Chair	https://ukstore.hermanmiller.com/products/hay-rey-chair	search-result listing text 2026-12-17, page not fetched; cm
+seat_top_over_h	0.58125	HAY	Rey Chair	https://ukstore.hermanmiller.com/products/hay-rey-chair	search-result listing text 2026-12-17, page not fetched; seat height / overall height, same product (ratio)
