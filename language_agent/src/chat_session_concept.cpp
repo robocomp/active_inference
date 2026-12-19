@@ -358,8 +358,9 @@ void ChatSession::concept_send_vlm()
         return;
     }
     const bool with_crop = not concept_crop_jpeg_.isEmpty();
-    QJsonArray images{QString::fromLatin1(concept_frame_jpeg_.toBase64())};
-    if (with_crop) images.append(QString::fromLatin1(concept_crop_jpeg_.toBase64()));
+    // With a crop the VLM gets the crop ONLY: given the whole frame too, gemma named whatever was salient in it (live
+    // 12-19: the radiator at the frame's edge, twice, while the crop showed the sofa). frame.jpg stays in the run folder.
+    const QJsonArray images{QString::fromLatin1((with_crop ? concept_crop_jpeg_ : concept_frame_jpeg_).toBase64())};
     const QJsonArray msgs{QJsonObject{{"role", "user"}, {"content", q(concept_view::vlm_prompt(labels, with_crop))}, {"images", images}}};
     concept_vlm_reply_.clear();
     concept_phase_ = ConceptPhase::vlm_sent;

@@ -178,7 +178,8 @@ inline constexpr double kNearPlane = 0.3;
         "What is it? Answer with ONE JSON object and nothing else: "
         "{{\"label\": \"<the single best word from the allowed list>\", \"description\": \"<one paragraph describing the object>\"}}. "
         "The label must be exactly one entry of this list: {}.",
-        with_crop ? "The first image is the whole front frame; the second is a crop around the unexplained object."
+        with_crop ? "The image is a crop around the unexplained object: name the object that fills most of the image, "
+                    "not something at its edges."
                   : "The image is the whole front frame; the unexplained object is in it, near the middle of the robot's view.",
         list);
 }

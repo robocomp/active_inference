@@ -82,8 +82,8 @@ int main()
     CHECK(parse_accepted_labels("[Yolo]\nmodel = 1\n").empty());
 
     const auto p = vlm_prompt({"sofa", "chair"}, true);
-    CHECK(p.contains("sofa, chair") and p.contains("second is a crop") and p.contains("\"label\""));
-    CHECK(not vlm_prompt({"sofa"}, false).contains("second is a crop"));
+    CHECK(p.contains("sofa, chair") and p.contains("fills most of the image") and p.contains("\"label\""));
+    CHECK(not vlm_prompt({"sofa"}, false).contains("fills most of the image"));
 
     CHECK(slug("Potted  Plant") == "potted_plant" and slug("sofa") == "sofa" and slug("tv2") == "tv");
     const std::vector<std::string> vocab{"cube shelf", "monitor", "potted plant", "sofa", "table", "Chair"};
