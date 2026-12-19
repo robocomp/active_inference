@@ -125,6 +125,8 @@ struct ConceptConfig
     bool accept_failed_fit = false;
     /// Seconds a yes still counts after the question; 0 = the question stays open until the person's next message.
     int confirm_window_s = 0;
+    /// TEST ONLY (owner 12-19): pass --box-only to create_concept (the card is one solid box over the sourced envelope).
+    bool box_only = false;
 };
 
 struct SessionConfig

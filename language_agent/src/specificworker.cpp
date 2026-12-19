@@ -214,6 +214,8 @@ rc::chat::SessionConfig SpecificWorker::load_session_config(const ConfigLoader& 
             "a create / install driver not ended after this long is terminated and the stage reports failed (s)");
     cl.accept_failed_fit = r.b("ConceptLoop.AcceptFailedFit", cl.accept_failed_fit,
             "TEST ONLY: install a card whose synthetic-fit gate failed (flagged in its REVIEW.md); default false = the gate blocks");
+    cl.box_only = r.b("ConceptLoop.BoxOnly", cl.box_only,
+            "TEST ONLY: create_concept --box-only (one solid box over the sourced envelope, no part priors)");
     cl.confirm_window_s = r.i("ConceptLoop.ConfirmWindowS", cl.confirm_window_s,
             "seconds a yes still counts after the concept question; 0 = open until the person's next message (owner 12-19)");
     return c;

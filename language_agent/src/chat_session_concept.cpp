@@ -375,7 +375,9 @@ void ChatSession::concept_handle(const ConceptLoop::Action& act)
                              "--run-dir", concept_run_dir_, "--description-file",
                              QDir(concept_run_dir_).absoluteFilePath("description.txt"), "--repo", repo.absolutePath(),
                              "--ollama-url", cfg_.llm.url, "--model", cfg_.llm.model};
+            if (cfg_.llm_backend == "anthropic") args << "--llm" << "claude";   // Gemma may be unloaded: the card is drafted on Claude
             if (cfg_.concept_cfg.accept_failed_fit) args << "--accept-failed-fit";
+            if (cfg_.concept_cfg.box_only) args << "--box-only";
             concept_run_driver(true, args);
             break;
         }

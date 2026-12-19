@@ -65,7 +65,7 @@ def _log(path: Path, rec: dict) -> None:
         f.write(json.dumps(rec) + "\n")
 
 
-def real_stages(cls: str, repo: Path, bin_dir, ollama_url: str = None, model: str = None) -> dict:
+def real_stages(cls: str, repo: Path, bin_dir, ollama_url: str = None, model: str = None, llm: str = "gemma") -> dict:
     import assemble_manifest
     import claude_fallback
     import draft_structure
@@ -76,11 +76,19 @@ def real_stages(cls: str, repo: Path, bin_dir, ollama_url: str = None, model: st
 
     def draft(cls_, description, objections, staged):
         fb = functools.partial(claude_fallback.claude_chat, log_path=Path(staged) / "fallback_log.jsonl")
+        if llm == "claude":   # owner 12-19: the agent runs on Claude and Gemma is unloaded; the description came from Claude
+            schema = json.loads(draft_structure.SCHEMA_PATH.read_text())
+            return draft_structure.draft_structure(cls_, chat=lambda p: fb(p, schema), wait=lambda: None, fallback=fb,
+                                                   raw_log=Path(staged) / "draft_raw.jsonl", context=description or None,
+                                                   objections=objections, model=claude_fallback.CLAUDE_MODEL)
         return draft_structure.draft_structure(cls_, fallback=fb, raw_log=Path(staged) / "draft_raw.jsonl",
                                                context=description or None, objections=objections, **kw)
 
     def sources(cls_, sk, tsv, log, feedback):
         # only the envelope is searched; part ratios fall back to the family hyperprior
+        if llm == "claude":   # no Gemma page reading: Claude's web search finds the sources
+            return find_sources.find_sources(cls_, ["W", "D", "H"], tsv, log, names=search_names(sk), feedback=feedback,
+                                             gemma=lambda *a, **k: [])
         draft_structure.wait_for_retina()
         return find_sources.find_sources(cls_, ["W", "D", "H"], tsv, log, names=search_names(sk), feedback=feedback, **kw)
 
@@ -95,9 +103,27 @@ def real_stages(cls: str, repo: Path, bin_dir, ollama_url: str = None, model: st
                 fit_gate=lambda m: real_fit_gate(m, bin_dir), review=review)
 
 
+# w_f / h_f divide the envelope by itself (= the whole footprint): the validator wants every measurement used by a part, and
+# envelope_names reads the envelope width / depth from those denominators.
+BOX_PART = {"name": "body", "x_f": "{centre}", "y_f": "{centre}", "w_f": "{width}/{width}", "h_f": "{depth}/{depth}",
+            "z0_f": "{zero}", "z1_f": "{full}"}
+
+
+def box_only_skeleton(sk: dict) -> dict:
+    """TEST ONLY (owner 12-19): keep the draft's class, family, support and attachment, replace its parts by ONE solid box over
+    the whole envelope (w, d, H: the family quantities the source search covers), so no unsourced part quantity remains.
+    Real part priors (e.g. a SAM 3D shape channel) replace this later."""
+    out = dict(sk)
+    out["parts"] = [dict(BOX_PART)]
+    out["measurements"] = [{"quantity": "width", "meaning": "envelope width (m)", "used_by": ["body"]},
+                           {"quantity": "depth", "meaning": "envelope depth (m)", "used_by": ["body"]}]   # H is always the family quantity
+    out["rationale"] = "box-only test card (--box-only): the draft's parts were dropped; " + str(sk.get("rationale", ""))[:300]
+    return out
+
+
 def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = REPO, bin_dir=None,
                  description_file=None, ollama_url: str | None = None, model: str | None = None,
-                 accept_failed_fit: bool = False) -> dict:
+                 accept_failed_fit: bool = False, box_only: bool = False, llm: str = "gemma") -> dict:
     cls = slug(label)
     staged = Path(run_dir) / "staging" / cls
     res = {"status": "failed", "stage": "", "reason": "", "staged_dir": str(staged), "class": cls}
@@ -109,7 +135,7 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
     if not cls or cls != label:
         return fail("label", f"label {label!r} has slug {cls!r}: needs the Label engine change")
     try:
-        stages = stages or real_stages(cls, Path(repo), bin_dir, ollama_url, model)
+        stages = stages or real_stages(cls, Path(repo), bin_dir, ollama_url, model, llm)
         staged.mkdir(parents=True, exist_ok=True)
         log = staged / "pipeline_log.jsonl"
         description = Path(description_file).read_text(encoding="utf-8").strip() if description_file else ""
@@ -127,6 +153,8 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
                     # the description (VLM free text) never reaches Claude: draft gets it apart from the objections
                     _log(log, {"round": round_, "stage": "draft", "description": description or None, "objections": obj})
                     st["sk"], st["prov"] = stages["draft"](cls, description or None, list(obj), staged)
+                    if box_only:
+                        st["sk"] = box_only_skeleton(st["sk"])
                     (staged / "skeleton.json").write_text(json.dumps(st["sk"], indent=2) + "\n", encoding="utf-8")
                 elif name == "sources":
                     feedback = " | ".join(obj) or None
@@ -173,11 +201,16 @@ def main(argv=None) -> int:
     ap.add_argument("--repo", type=Path, default=REPO)
     ap.add_argument("--test-bin-dir", type=Path, default=None,
                     help="dir holding staged_manifest_test and staged_class_fit_test (default: the repo's and the main checkout's test build dirs)")
+    ap.add_argument("--llm", choices=["gemma", "claude"], default="gemma",
+                    help="the model for the draft and source stages: local Gemma (default) or Claude (when Gemma is unloaded)")
+    ap.add_argument("--box-only", action="store_true",
+                    help="TEST ONLY: replace the draft's parts by one solid box over the envelope")
     ap.add_argument("--accept-failed-fit", action="store_true",
                     help="TEST ONLY: a failed synthetic-fit gate is flagged in REVIEW.md and the pipeline carries on")
     a = ap.parse_args(argv)
     res = run_pipeline(a.label, a.run_dir, repo=a.repo, bin_dir=a.test_bin_dir, description_file=a.description_file,
-                       ollama_url=a.ollama_url, model=a.model, accept_failed_fit=a.accept_failed_fit)
+                       ollama_url=a.ollama_url, model=a.model, accept_failed_fit=a.accept_failed_fit,
+                       box_only=a.box_only, llm=a.llm)
     print(json.dumps(res))
     return 0 if res["status"] == "ok" else 1
 
