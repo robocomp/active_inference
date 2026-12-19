@@ -172,6 +172,7 @@ void ChatSession::tick_concept()
             if (now - concept_asked_ms_ > fleet::kConfirmWindowMs)
             {
                 log_.write("concept_ask_expired", QJsonObject{{"residual", q(concept_obs_.name)}});
+                concept_quiet_until_turn_ = user_turn_ + 1;   // unanswered: no new question until the person writes again
                 concept_handle(concept_loop_.on_owner_message("", true, now));
             }
             break;
@@ -202,7 +203,7 @@ void ChatSession::tick_concept()
             // Raise a candidate only when nothing else is waiting on the person (the same quiet test as LTOM's questions).
             const bool quiet = not llm_.busy() and not planner_.has_value() and not pending_mission_.has_value() and
                                not pending_claim_.has_value() and not posted_claim_.has_value() and not raised_.has_value();
-            if (not quiet) break;
+            if (not quiet or user_turn_ < concept_quiet_until_turn_) break;
             const auto cand = residual_watch_.candidate();
             if (not cand.has_value()) break;
             // Where it lies from the robot, in the words a person uses ("in front of me"); the room when it cannot be placed.

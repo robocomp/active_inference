@@ -441,6 +441,9 @@ private:
     ConceptLoop concept_loop_{static_cast<std::int64_t>(cfg_.concept_cfg.confirm_timeout_s) * 1000};
     ResidualObs concept_obs_;                  ///< the residual the loop is about
     std::string concept_label_, concept_agent_;
+    /// An unanswered question holds the loop until user_turn_ reaches this (the person wrote again): without it the loop
+    /// asked about a new cluster every confirm window, once a minute (live 12-19). The surprise trigger replaces it.
+    std::uint64_t concept_quiet_until_turn_ = 0;
     std::uint64_t concept_ask_turn_ = 0;       ///< user_turn_ when asked: only a LATER message answers (fleet's notion)
     std::int64_t concept_asked_ms_ = 0;
     QString concept_run_dir_;                  ///< absolute; renamed to <ts>_<label> once the label is known
