@@ -5,6 +5,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <expected>
 #include <format>
 #include <optional>
 #include <string>
@@ -53,6 +54,14 @@ struct PinholeCamera
     const int ix0 = static_cast<int>(std::floor(x0)), iy0 = static_cast<int>(std::floor(y0));
     const int ix1 = static_cast<int>(std::ceil(x1)), iy1 = static_cast<int>(std::ceil(y1));
     return PixelRect{ix0, iy0, std::max(1, ix1 - ix0), std::max(1, iy1 - iy0)};
+}
+
+/// The look's decision (spec step 3): a crop rectangle means go on to the VLM; none means the robot cannot see the cluster
+/// from where it can turn in place, so the loop says so and stops (the reason is the one line the owner reads).
+[[nodiscard]] inline std::expected<PixelRect, std::string> look_verdict(const std::optional<PixelRect>& rect)
+{
+    if (rect.has_value()) return *rect;
+    return std::unexpected("I cannot see the unexplained object from where I can turn in place, so I cannot ask what it is.");
 }
 
 /// Retina's own label normalisation, MIRRORED here because retina's is a private member of YoloProcessor

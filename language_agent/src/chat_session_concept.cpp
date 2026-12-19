@@ -103,8 +103,8 @@ void ChatSession::tick_concept()
                 const IntentionStatus s = intention_.read();
                 if (s.stamp == concept_turn_stamp_ and not s.state.empty() and s.state != "in_progress")
                 {
-                    if (s.state == "completed" or s.state == "aborted") concept_capture();
-                    else concept_handle(concept_loop_.on_look_done(false, "the turn toward it failed: " + s.state));
+                    if (s.state == "completed") concept_capture();
+                    else concept_handle(concept_loop_.on_look_done(false, "turn " + s.state));
                 }
                 else if (now - concept_phase_ms_ > fleet::kStartWaitMs)
                     concept_handle(concept_loop_.on_look_done(false, "the turn toward it did not finish in time"));
@@ -297,7 +297,9 @@ void ChatSession::concept_capture()
                           {"h", concept_obs_.h}, {"crop", rect.has_value()}};
     concept_write("residual.json", QJsonDocument(res).toJson());
     log_.write("concept_look", res);
-    concept_handle(concept_loop_.on_look_done(true, {}));
+    // No corner projects even after turning: say so and stop; the VLM is not asked (spec step 3).
+    const auto verdict = concept_view::look_verdict(rect);
+    concept_handle(concept_loop_.on_look_done(verdict.has_value(), verdict.has_value() ? std::string{} : verdict.error()));
 }
 
 // ── the VLM question ────────────────────────────────────────────────────────────────────────────────────────────
@@ -399,9 +401,10 @@ void ChatSession::concept_start_agent(const std::string& agent)
     concept_agent_ = agent;
     if (std::ranges::find(fleet_policy_.agents, agent) == fleet_policy_.agents.end()) fleet_policy_.agents.push_back(agent);
     const QString res = do_agent_control(QJsonObject{{"action", "start"}, {"agent", q(agent)}});
-    if (fleet_op_.has_value()) return;   // the start is in progress: the fleet timer delivers its end
     const bool ok = res.startsWith("OK");
-    if (not ok) window_->append_system(QStringLiteral("agents — ") + res);
+    if (not ok) window_->append_system(QStringLiteral("agents — ") + res);   // refused / busy with another op / no executable
+    // Defer to the fleet timer only when the op in progress is OUR start; anything else would never end for us.
+    if (ok and fleet_op_.has_value() and fleet_op_->agent() == agent and fleet_op_->action() == fleet::Action::start) return;
     concept_handle(concept_loop_.on_agent_started(ok));
 }
 

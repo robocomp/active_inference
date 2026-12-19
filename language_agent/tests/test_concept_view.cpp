@@ -41,6 +41,9 @@ int main()
     CHECK(crop_of_corners(mixed, cam) == r);
     CHECK(not crop_of_corners(box, PinholeCamera{0, 0, 1, 1}).has_value());
 
+    CHECK(look_verdict(r).has_value() and *look_verdict(r) == *r);
+    CHECK(not look_verdict(std::nullopt).has_value() and look_verdict(std::nullopt).error().contains("cannot see"));
+
     CHECK(normalize_label("TV") == "monitor");
     CHECK(normalize_label(" Dining Table ") == "table");
     CHECK(normalize_label("range hood") == "hood");
