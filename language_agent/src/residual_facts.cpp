@@ -22,7 +22,6 @@ std::optional<std::vector<ResidualObs>> ResidualReader::read_residuals(DSR::DSRG
     const auto cs = G.get_attrib_by_name<grid_cell_size_att>(g.value());
     const auto cells = G.get_attrib_by_name<grid_occupied_cells_att>(g.value());
     if (not (cs.has_value() and cells.has_value())) return std::nullopt;
-    stamp_ = stamp;
 
     float ox = 0.f, oy = 0.f;
     if (const auto m = G.get_attrib_by_name<grid_field_meta_att>(g.value()); m.has_value() and m->get().size() >= 5)
@@ -44,6 +43,7 @@ std::optional<std::vector<ResidualObs>> ResidualReader::read_residuals(DSR::DSRG
             xyz[k] = static_cast<float>(p.x()); xyz[k + 1] = static_cast<float>(p.y()); xyz[k + 2] = static_cast<float>(p.z());
         }
 
+    stamp_ = stamp;   // only now: a read that failed above must be retried on the same stamp
     components_ = residual_grid::cluster(xyz, cs.value(), ox, oy);
     tracker_.assign(components_);
 
@@ -60,7 +60,7 @@ std::optional<std::vector<ResidualObs>> ResidualReader::read_residuals(DSR::DSRG
         o.room_id = room_id;
         o.room_name = room->name();
         o.x = c.centre.x(); o.y = c.centre.y(); o.w = c.w; o.d = c.d; o.h = c.h;
-        o.yaw = c.yaw; o.z = 0.5f * c.h;   // cells carry the top z; the box stands on the floor
+        o.n_cells = c.n_cells; o.yaw = c.yaw; o.z = 0.5f * c.h;   // cells carry the top z; the box stands on the floor
         o.pos_cov = c.pos_cov;
         o.stamp_ms = stamp_ms;
         obs_.push_back(std::move(o));

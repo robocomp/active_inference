@@ -28,6 +28,7 @@ struct ResidualObs
     float x = 0, y = 0, w = 0, d = 0, h = 0;
     float yaw = 0;   ///< box orientation in the room frame (rad); w runs along it
     float z = 0;     ///< box centre height in the room frame
+    int n_cells = 0; ///< occupied cells of the component: the evidence behind it (candidate order)
     Eigen::Matrix2f pos_cov = Eigen::Matrix2f::Zero();
     std::int64_t stamp_ms = 0;
 };
@@ -57,7 +58,9 @@ public:
         for (const auto& [id, t] : tracks_)
         {
             if (t.streak < 2 or parked_.contains(id)) continue;
-            if (best == nullptr or t.first_ms < best->first_ms) best = &t;   // map order breaks ties by id
+            // most occupied cells first (a sofa before a speckle), oldest as the tie-break, then map order (by id)
+            if (best == nullptr or t.obs.n_cells > best->obs.n_cells or
+                (t.obs.n_cells == best->obs.n_cells and t.first_ms < best->first_ms)) best = &t;
         }
         if (best == nullptr) return std::nullopt;
         return best->obs;

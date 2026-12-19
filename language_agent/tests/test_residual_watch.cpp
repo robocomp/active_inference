@@ -62,10 +62,21 @@ static void test_busy_suppresses()
     CHECK(w.candidate().has_value());
 }
 
+static void test_bigger_first()
+{
+    ResidualWatch w;                                // a 2-cell speckle seen first, a 200-cell blob seen later
+    auto speckle = obs(1, 0.1f); speckle.n_cells = 2;
+    auto blob = obs(2, 0.1f); blob.n_cells = 200;
+    w.update({speckle}, 1000);
+    w.update({speckle, blob}, 2000);
+    w.update({speckle, blob}, 3000);
+    CHECK(w.candidate().has_value() and w.candidate()->id == 2);
+}
+
 static void test_oldest_first()
 {
     ResidualWatch w;
-    w.update({obs(7, 0.1f)}, 1000);
+    w.update({obs(7, 0.1f)}, 1000);   // equal cell counts: the older one goes first
     w.update({obs(7, 0.1f), obs(3, 0.1f)}, 2000);
     w.update({obs(7, 0.1f), obs(3, 0.1f)}, 3000);
     CHECK(w.candidate().has_value() and w.candidate()->id == 7);   // 7 seen first, though id 3 is smaller
@@ -79,6 +90,7 @@ int main()
     test_spread_is_not_candidate();
     test_parked_never_raised();
     test_busy_suppresses();
+    test_bigger_first();
     test_oldest_first();
     std::puts("test_residual_watch OK");
 }
