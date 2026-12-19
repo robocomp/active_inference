@@ -8,6 +8,7 @@ CONCEPT_AGENT_RECIPE.md. Prints {"status","agent","agent_id","reason"}; exit 0 i
 import argparse
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -66,12 +67,22 @@ def install(staged: Path, live_ids, repo: Path = REPO) -> dict:
         return res
     card = cards[0].read_text(encoding="utf-8")
     card, n3 = re.subn(r'^(agent_id\s*=\s*)\d+', rf"\g<1>{agent_id}", card, count=1, flags=re.M)
-    (folder / "bin").mkdir(parents=True)
-    (folder / "etc").mkdir()
-    (folder / "bin" / agent).symlink_to(BIN_TARGET)
-    (folder / "etc" / "config.toml").write_text(cfg, encoding="utf-8")
-    manifest.write_text(card, encoding="utf-8")
-    _register(repo, cls, agent_id)
+    registry = repo / "CONCEPT_AGENT_RECIPE.md"
+    saved = registry.read_bytes() if registry.is_file() else None
+    try:
+        (folder / "bin").mkdir(parents=True)
+        (folder / "etc").mkdir()
+        (folder / "bin" / agent).symlink_to(BIN_TARGET)
+        (folder / "etc" / "config.toml").write_text(cfg, encoding="utf-8")
+        manifest.write_text(card, encoding="utf-8")
+        _register(repo, cls, agent_id)
+    except Exception as e:   # roll back exactly what this run created (both paths were checked absent above)
+        shutil.rmtree(folder, ignore_errors=True)
+        manifest.unlink(missing_ok=True)
+        if saved is not None:
+            registry.write_bytes(saved)
+        res["reason"] = f"install failed and was rolled back: {type(e).__name__}: {e}"
+        return res
     res.update(status="ok", agent_id=agent_id)
     return res
 

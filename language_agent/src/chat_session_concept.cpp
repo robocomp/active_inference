@@ -2,6 +2,7 @@
 // machine; this file does the I/O): residuals from the graph, the question in the chat, the look (turn, frame, crop), the
 // VLM question, the two Python drivers as asynchronous QProcesses, the start of the new agent through the fleet tools, and
 // the graph confirmation. Everything runs on the main thread (the digest timer, queued Qt signals); no raw threads.
+#include <set>
 #include "chat_session.h"
 
 #include <array>
@@ -195,7 +196,8 @@ void ChatSession::concept_handle(const ConceptLoop::Action& act)
             const QDir repo(q(cfg_.concept_cfg.repo));
             concept_run_driver(true, {repo.absoluteFilePath("tools/class_gen/create_concept.py"), q(concept_label_),
                                       "--run-dir", concept_run_dir_, "--description-file",
-                                      QDir(concept_run_dir_).absoluteFilePath("description.txt"), "--repo", repo.absolutePath()});
+                                      QDir(concept_run_dir_).absoluteFilePath("description.txt"), "--repo", repo.absolutePath(),
+                                      "--ollama-url", cfg_.llm.url, "--model", cfg_.llm.model});
             break;
         }
         case K::run_install:
@@ -314,12 +316,26 @@ std::vector<std::string> ChatSession::concept_accepted_labels()
     return concept_accepted_;
 }
 
+std::vector<std::string> ChatSession::concept_vocabulary()
+{
+    std::set<std::string> existing;
+    const QDir dir(QDir(q(cfg_.concept_cfg.repo)).absoluteFilePath("common/concept_manifest"));
+    for (const auto& f : dir.entryList({"*.concept.toml"}, QDir::Files))
+        existing.insert(f.chopped(QStringLiteral(".concept.toml").size()).toStdString());
+    return concept_view::usable_labels(concept_accepted_labels(), existing);
+}
+
 void ChatSession::concept_send_vlm()
 {
-    const auto labels = concept_accepted_labels();
-    if (labels.empty())
+    if (concept_accepted_labels().empty())
     {
         concept_handle(concept_loop_.on_vlm(std::unexpected("retina's accepted_labels could not be read from " + cfg_.concept_cfg.retina_config), {}));
+        return;
+    }
+    const auto labels = concept_vocabulary();
+    if (labels.empty())
+    {
+        concept_handle(concept_loop_.on_no_vocabulary());
         return;
     }
     if (llm_.busy() or planner_.has_value())   // one request at a time: ask again on the next tick
@@ -363,19 +379,19 @@ void ChatSession::concept_on_vlm_reply(const QString& reply)
     concept_write("vlm.json", QJsonDocument(QJsonObject{{"label", ans.has_value() ? q(ans->label) : QString{}},
                                                          {"description", concept_description_}, {"raw", reply},
                                                          {"error", ans.has_value() ? QString{} : q(ans.error())}}).toJson());
-    concept_handle(concept_loop_.on_vlm(ans, concept_accepted_labels()));
+    concept_handle(concept_loop_.on_vlm(ans, concept_vocabulary()));
 }
 
 // ── the two drivers ─────────────────────────────────────────────────────────────────────────────────────────────
 
 void ChatSession::concept_run_driver(bool create, const QStringList& args)
 {
+    concept_proc_create_ = create;   // before any early return: concept_driver_finished reads it
     if (concept_proc_.state() != QProcess::NotRunning)
     {
         concept_driver_finished(R"({"status":"failed","stage":"driver","reason":"a previous driver is still running"})");
         return;
     }
-    concept_proc_create_ = create;
     concept_proc_timed_out_ = false;
     concept_proc_out_.clear();
     concept_write("create.log", QStringLiteral("\n=== %1 %2 ===\n").arg(create ? "create" : "install", args.join(' ')).toUtf8());

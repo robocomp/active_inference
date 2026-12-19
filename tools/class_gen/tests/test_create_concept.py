@@ -14,8 +14,8 @@ class Fakes:
         self.calls, self.reviews, self.fit, self.objs = [], list(reviews), fit, {}
 
     def stages(self):
-        def draft(cls, context, staged):
-            self.calls.append("draft"); self.objs.setdefault("draft", []).append(context)
+        def draft(cls, description, objections, staged):
+            self.calls.append("draft"); self.objs.setdefault("draft", []).append((description, objections))
             return SK, {"drafted_by": "fake"}
 
         def sources(cls, sk, tsv, log, feedback):
@@ -84,8 +84,8 @@ def test_structure_objection_and_description_reach_draft(tmp_path):
     f = Fakes([Review(False, [Objection("structure", "no armrests")]), OK])
     run(tmp_path, f, description_file=d)
     first, second = f.objs["draft"]
-    assert first == "a three-seat sofa"
-    assert "a three-seat sofa" in second and "no armrests" in second
+    assert first == ("a three-seat sofa", [])
+    assert second == ("a three-seat sofa", ["no armrests"])
 
 
 def test_setup_failure_is_a_failed_result(tmp_path, monkeypatch, capsys):
@@ -118,3 +118,27 @@ def test_missing_gate_binaries(tmp_path):
     assert r is None
     ok, why = cc.real_manifest_gate(tmp_path / "x.toml", tmp_path / "nope")
     assert not ok and "staged_manifest_test" in why
+
+
+def test_ollama_url_and_model_reach_the_stage_calls(tmp_path, monkeypatch):
+    import draft_structure, find_sources
+    seen = {}
+
+    def fake_draft(cls, **kw):
+        seen["draft"] = (kw["ollama_url"], kw["model"]); return SK, {}
+
+    def fake_find(cls, q, tsv, log, **kw):
+        seen["sources"] = (kw["ollama_url"], kw["model"]); return {}
+    monkeypatch.setattr(draft_structure, "draft_structure", fake_draft)
+    monkeypatch.setattr(find_sources, "find_sources", fake_find)
+    monkeypatch.setattr(draft_structure, "wait_for_retina", lambda: None)
+    st = cc.real_stages("sofa", tmp_path, None, "http://h:1", "m1")
+    st["draft"]("sofa", "d", [], tmp_path)
+    st["sources"]("sofa", {"class": "sofa", "parts": []}, tmp_path / "t.tsv", tmp_path / "l", None)
+    assert seen == {"draft": ("http://h:1", "m1"), "sources": ("http://h:1", "m1")}
+    # standalone: nothing forced
+    seen.clear()
+    st = cc.real_stages("sofa", tmp_path, None)
+    monkeypatch.setattr(draft_structure, "draft_structure", lambda cls, **kw: seen.update(kw) or (SK, {}))
+    st["draft"]("sofa", "d", [], tmp_path)
+    assert "ollama_url" not in seen and "model" not in seen

@@ -57,3 +57,26 @@ def test_install_refuses_existing(repo, staged):
     shutil.rmtree(repo / "sofa_concept")
     r = ic.install(staged, set(), repo)
     assert r["status"] == "failed" and "manifest" in r["reason"]
+
+
+def test_failure_after_first_write_rolls_back(repo, staged, monkeypatch):
+    before = (repo / "CONCEPT_AGENT_RECIPE.md").read_bytes()
+
+    def boom(repo_, cls, agent_id):
+        (repo_ / "CONCEPT_AGENT_RECIPE.md").write_text("half written")
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(ic, "_register", boom)
+    r = ic.install(staged, set(), repo)
+    assert r["status"] == "failed" and "disk full" in r["reason"] and r["agent"] == "sofa_concept"
+    assert not (repo / "sofa_concept").exists()
+    assert not (repo / "common/concept_manifest/sofa.concept.toml").exists()
+    assert (repo / "CONCEPT_AGENT_RECIPE.md").read_bytes() == before
+    monkeypatch.undo()
+    assert ic.install(staged, set(), repo)["status"] == "ok"      # a retry is not blocked by leftovers
+
+
+def test_failed_main_prints_the_json_line(repo, staged, monkeypatch, capsys):
+    monkeypatch.setattr(ic, "_register", lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
+    assert ic.main([str(staged), "--repo", str(repo)]) == 1
+    out = capsys.readouterr().out.strip().splitlines()
+    assert len(out) == 1 and json.loads(out[0])["status"] == "failed"

@@ -9,6 +9,7 @@
 #include <format>
 #include <optional>
 #include <string>
+#include <set>
 #include <string_view>
 #include <vector>
 
@@ -114,6 +115,30 @@ struct PinholeCamera
     }
     std::ranges::sort(out);
     out.erase(std::ranges::unique(out).begin(), out.end());
+    return out;
+}
+
+/// assemble_manifest.slug: lower-case, every run of non [a-z] becomes ONE underscore, no leading / trailing underscore.
+[[nodiscard]] inline std::string slug(std::string_view label)
+{
+    std::string out;
+    for (const char ch : label)
+    {
+        const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (c >= 'a' and c <= 'z') out += c;
+        else if (not out.empty() and out.back() != '_') out += '_';
+    }
+    while (not out.empty() and out.back() == '_') out.pop_back();
+    return out;
+}
+
+/// The vocabulary the VLM may answer from: only labels create_concept can build (slug == label, so multi-word labels such as
+/// "potted plant" drop out) and that have no <label>.concept.toml yet (`existing`: the stems of common/concept_manifest/).
+[[nodiscard]] inline std::vector<std::string> usable_labels(const std::vector<std::string>& labels, const std::set<std::string>& existing)
+{
+    std::vector<std::string> out;
+    for (const auto& l : labels)
+        if (not l.empty() and slug(l) == l and not existing.contains(l)) out.push_back(l);
     return out;
 }
 

@@ -9,6 +9,7 @@
 #include "fleet_control.h"
 #include "residual_watch.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <expected>
@@ -123,6 +124,13 @@ public:
         if (not ok) return fail(std::format("I could not look at it: {}", why));
         stage_ = Stage::vlm;
         return {Action::ask_vlm, {}};
+    }
+
+    /// The filtered vocabulary (concept_view::usable_labels) is empty: nothing is left to ask the VLM, so say so and stop.
+    Action on_no_vocabulary()
+    {
+        if (stage_ != Stage::vlm) return {};
+        return fail("Every label retina detects already has a concept, or cannot be made into one, so there is nothing to ask the VLM.");
     }
 
     Action on_vlm(const std::expected<VlmAnswer, std::string>& ans, const std::vector<std::string>& accepted_labels)

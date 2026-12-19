@@ -313,3 +313,41 @@ def test_prompt_carries_context_text():
     p = ds.build_prompt("sofa", [], context="a three-seat sofa\nReviewer objection (structure): no armrests")
     assert "a three-seat sofa" in p and "no armrests" in p
     assert "Context about this object" not in ds.build_prompt("sofa", [])
+
+
+def test_claude_fallback_never_sees_the_description_but_sees_objections():
+    secret = "SECRET-VLM-DESCRIPTION a tall thing with a lid"
+    got = []
+
+    def gemma(p):
+        return "not json"
+
+    def claude(prompt, schema):
+        got.append(prompt); return json.dumps(ok())
+    sk, prov = ds.draft_structure("toilet", [], chat=gemma, fallback=claude, context=secret,
+                                  objections=["no armrests please"])
+    assert prov["drafted_by"] == "claude-opus-5-5"
+    assert len(got) == 1 and secret not in got[0] and "no armrests please" in got[0]
+    # and Gemma did get both
+    seen = []
+    replies = iter([json.dumps(ok())])
+    ds.draft_structure("toilet", [], chat=lambda p: seen.append(p) or next(replies), context=secret, objections=["no armrests please"])
+    assert secret in seen[0] and "no armrests please" in seen[0]
+
+
+def test_ollama_url_and_model_reach_ollama_chat(monkeypatch):
+    bodies = []
+
+    class R:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def read(self): return json.dumps({"message": {"content": "x"}}).encode()
+
+    def fake_open(req, timeout):
+        bodies.append((req.full_url, json.loads(req.data)["model"])); return R()
+    monkeypatch.setattr(ds.urllib.request, "urlopen", fake_open)
+    monkeypatch.setattr(ds, "_find_num_ctx", lambda: 1)
+    monkeypatch.setattr(ds, "wait_for_retina", lambda: None)
+    with pytest.raises(ds.SkeletonError):
+        ds.draft_structure("toilet", [], ollama_url="http://h:9", model="m9")
+    assert bodies and all(b == ("http://h:9/api/chat", "m9") for b in bodies)

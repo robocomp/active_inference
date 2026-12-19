@@ -52,6 +52,16 @@ static void test_yes_must_be_new_message()
     CHECK(n.on_owner_message("yes", true, 100).kind == K::look);
 }
 
+static void test_empty_vocabulary_stops_before_the_vlm()
+{
+    ConceptLoop l;
+    CHECK(l.on_no_vocabulary().kind == K::none);   // not in the vlm stage: ignored
+    l.on_candidate(cand(), 0); l.on_owner_message("yes", true, 10); l.on_look_done(true, "");
+    const auto a = l.on_no_vocabulary();
+    CHECK(a.kind == K::report and a.text.find("nothing to ask the VLM") != std::string::npos);
+    CHECK(l.stage() == ConceptLoop::Stage::failed);
+}
+
 static void test_label_not_accepted_fails_with_message()
 {
     ConceptLoop l;
@@ -173,7 +183,7 @@ static void test_parsers()
 
 int main()
 {
-    test_yes_must_be_new_message(); test_label_not_accepted_fails_with_message(); test_happy_path_sequence();
+    test_yes_must_be_new_message(); test_label_not_accepted_fails_with_message(); test_empty_vocabulary_stops_before_the_vlm(); test_happy_path_sequence();
     test_create_failure_reports_stage_and_reason(); test_confirm_timeout_reports_and_keeps_agent();
     test_done_needs_both_object_and_dissolve(); test_terminal_outcomes_park_the_node();
     test_timeout_names_last_reading_only(); test_parsers();

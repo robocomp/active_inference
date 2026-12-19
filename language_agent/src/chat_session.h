@@ -115,8 +115,8 @@ struct ConceptConfig
     std::string repo = "..";                        ///< the active_inference checkout: tools/class_gen/ lives here
     std::string retina_config = "../retina/etc/config.toml";   ///< its [Yolo] accepted_labels is the VLM's vocabulary
     /// A driver that has not ended after this long is terminated and the stage reports failed. 3600 s: create = Gemma draft
-    /// + web search + up to kMaxReviewRounds (3) Claude reviews with reruns + the 20-seed fit gate; install compiles a new
-    /// agent at -j8. Both take minutes to tens of minutes, so this only has to be above the slowest honest run.
+    /// + web search + up to kMaxReviewRounds (3) Claude reviews with reruns + the 20-seed fit gate; install only links
+    /// the agent folder and writes files. The create driver takes minutes to tens of minutes, so this only has to be above the slowest honest run.
     int driver_timeout_s = 3600;
 };
 
@@ -419,6 +419,8 @@ private:
     void concept_write(const char* file, const QByteArray& bytes) const;
     [[nodiscard]] bool concept_object_covers_centre() const;
     [[nodiscard]] std::vector<std::string> concept_accepted_labels();
+    /// concept_accepted_labels() filtered to the labels create_concept can build and that have no manifest yet (read fresh each call).
+    [[nodiscard]] std::vector<std::string> concept_vocabulary();
     ResidualWatch residual_watch_;
     ConceptLoop concept_loop_{static_cast<std::int64_t>(cfg_.concept_cfg.confirm_timeout_s) * 1000};
     ResidualObs concept_obs_;                  ///< the residual the loop is about

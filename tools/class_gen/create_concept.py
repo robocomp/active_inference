@@ -65,21 +65,24 @@ def _log(path: Path, rec: dict) -> None:
         f.write(json.dumps(rec) + "\n")
 
 
-def real_stages(cls: str, repo: Path, bin_dir) -> dict:
+def real_stages(cls: str, repo: Path, bin_dir, ollama_url: str = None, model: str = None) -> dict:
     import assemble_manifest
     import claude_fallback
     import draft_structure
     import find_sources
     import review_card
 
-    def draft(cls_, context, staged):
+    kw = {k: v for k, v in (("ollama_url", ollama_url), ("model", model)) if v}
+
+    def draft(cls_, description, objections, staged):
         fb = functools.partial(claude_fallback.claude_chat, log_path=Path(staged) / "fallback_log.jsonl")
-        return draft_structure.draft_structure(cls_, fallback=fb, raw_log=Path(staged) / "draft_raw.jsonl", context=context)
+        return draft_structure.draft_structure(cls_, fallback=fb, raw_log=Path(staged) / "draft_raw.jsonl",
+                                               context=description or None, objections=objections, **kw)
 
     def sources(cls_, sk, tsv, log, feedback):
         # only the envelope is searched; part ratios fall back to the family hyperprior
         draft_structure.wait_for_retina()
-        return find_sources.find_sources(cls_, ["W", "D", "H"], tsv, log, names=search_names(sk), feedback=feedback)
+        return find_sources.find_sources(cls_, ["W", "D", "H"], tsv, log, names=search_names(sk), feedback=feedback, **kw)
 
     def assemble(sk, tsv, staged, prov):
         return assemble_manifest.assemble(sk, tsv, staged, agent_id=next_free_agent_id(repo), provenance=prov)
@@ -93,7 +96,7 @@ def real_stages(cls: str, repo: Path, bin_dir) -> dict:
 
 
 def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = REPO, bin_dir=None,
-                 description_file=None) -> dict:
+                 description_file=None, ollama_url: str | None = None, model: str | None = None) -> dict:
     cls = slug(label)
     staged = Path(run_dir) / "staging" / cls
     res = {"status": "failed", "stage": "", "reason": "", "staged_dir": str(staged), "class": cls}
@@ -105,7 +108,7 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
     if not cls or cls != label:
         return fail("label", f"label {label!r} has slug {cls!r}: needs the Label engine change")
     try:
-        stages = stages or real_stages(cls, Path(repo), bin_dir)
+        stages = stages or real_stages(cls, Path(repo), bin_dir, ollama_url, model)
         staged.mkdir(parents=True, exist_ok=True)
         log = staged / "pipeline_log.jsonl"
         description = Path(description_file).read_text(encoding="utf-8").strip() if description_file else ""
@@ -120,9 +123,9 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
             obj = st["objections"].get(name, [])
             try:
                 if name == "draft":
-                    context = "\n".join(x for x in [description, *(f"Reviewer objection (structure): {o}" for o in obj)] if x) or None
-                    _log(log, {"round": round_, "stage": "draft", "context": context})
-                    st["sk"], st["prov"] = stages["draft"](cls, context, staged)
+                    # the description (VLM free text) never reaches Claude: draft gets it apart from the objections
+                    _log(log, {"round": round_, "stage": "draft", "description": description or None, "objections": obj})
+                    st["sk"], st["prov"] = stages["draft"](cls, description or None, list(obj), staged)
                     (staged / "skeleton.json").write_text(json.dumps(st["sk"], indent=2) + "\n", encoding="utf-8")
                 elif name == "sources":
                     feedback = " | ".join(obj) or None
@@ -157,11 +160,14 @@ def main(argv=None) -> int:
     ap.add_argument("label")
     ap.add_argument("--run-dir", required=True, type=Path)
     ap.add_argument("--description-file", type=Path)
+    ap.add_argument("--ollama-url", default=None, help="Ollama base URL for the draft and source stages (default: draft_structure.OLLAMA)")
+    ap.add_argument("--model", default=None, help="Ollama model for the draft and source stages (default: draft_structure.MODEL)")
     ap.add_argument("--repo", type=Path, default=REPO)
     ap.add_argument("--test-bin-dir", type=Path, default=None,
                     help="dir holding staged_manifest_test and staged_class_fit_test (default: the repo's and the main checkout's test build dirs)")
     a = ap.parse_args(argv)
-    res = run_pipeline(a.label, a.run_dir, repo=a.repo, bin_dir=a.test_bin_dir, description_file=a.description_file)
+    res = run_pipeline(a.label, a.run_dir, repo=a.repo, bin_dir=a.test_bin_dir, description_file=a.description_file,
+                       ollama_url=a.ollama_url, model=a.model)
     print(json.dumps(res))
     return 0 if res["status"] == "ok" else 1
 

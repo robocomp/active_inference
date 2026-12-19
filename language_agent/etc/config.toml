@@ -191,5 +191,5 @@ Repo = ".."
 # Its [Yolo] accepted_labels (normalised like retina does) is the vocabulary the VLM must answer from.
 RetinaConfig = "../retina/etc/config.toml"
 # A create / install driver still running after this is terminated and the stage reports failed. 3600 s: create = Gemma
-# draft + web search + up to 3 Claude review rounds + the 20-seed fit gate; install compiles a new agent at -j8.
+# draft + web search + up to 3 Claude review rounds + the 20-seed fit gate; install only links the agent folder and writes files (no compile).
 DriverTimeoutS = 3600

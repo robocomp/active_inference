@@ -9,6 +9,7 @@ dimension words. Only the envelope quantities (parse_dims keys W/D/H) are search
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import re
 import sys
@@ -98,12 +99,12 @@ def _parse_candidates(text: str, found_by: str) -> list[Candidate]:
     return out
 
 
-def gemma_chat(prompt: str, schema: dict) -> str:
+def gemma_chat(prompt: str, schema: dict, url: str | None = None, model: str | None = None) -> str:
     """Own /api/chat call with `format` = a JSON schema; host, model and num_ctx as draft_structure resolves them."""
-    body = {"model": ds.MODEL, "stream": False, "think": False, "format": schema,
+    body = {"model": model or ds.MODEL, "stream": False, "think": False, "format": schema,
             "messages": [{"role": "user", "content": prompt}],
             "options": {"temperature": 0, "num_ctx": ds._find_num_ctx()}}
-    req = urllib.request.Request(f"{ds.OLLAMA}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    req = urllib.request.Request(f"{url or ds.OLLAMA}/api/chat", json.dumps(body).encode(), {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=900) as r:
         return json.loads(r.read())["message"]["content"]
 
@@ -228,7 +229,8 @@ def _write_tsv(path: Path, rows: list[dict]) -> None:
 
 def find_sources(cls: str, quantities: list[str], out_tsv: Path, log_path: Path, search=searx_search,
                  gemma=gemma_candidates, claude=claude_candidates, fetch=fetch_text,
-                 names: dict[str, str] | None = None, feedback: str | None = None) -> dict[str, int]:
+                 names: dict[str, str] | None = None, feedback: str | None = None,
+                 ollama_url: str | None = None, model: str | None = None) -> dict[str, int]:
     names = names or {}
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     queries = [f"{cls} dimensions", f"{cls} overall width depth height", f"{cls} specifications",
@@ -275,7 +277,8 @@ def find_sources(cls: str, quantities: list[str], out_tsv: Path, log_path: Path,
         return {q: sum(v.ok and v.candidate.quantity == q for v in verdicts) for q in quantities}
 
     try:
-        take(gemma(cls, list(quantities), _fetch_pages(results, cached_fetch)))
+        kw = {"chat": functools.partial(gemma_chat, url=ollama_url, model=model)} if (ollama_url or model) else {}
+        take(gemma(cls, list(quantities), _fetch_pages(results, cached_fetch), **kw))
     except GemmaUnavailable as e:
         _log(log_path, {"kind": "gemma_failed", "error": str(e)})
     have = counts()
@@ -298,6 +301,8 @@ def main(argv=None) -> int:
     ap.add_argument("--quantities", nargs="+", default=["W", "D", "H"], choices=sorted(WORD))
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--log", required=True, type=Path)
+    ap.add_argument("--ollama-url", default=None)
+    ap.add_argument("--model", default=None)
     ap.add_argument("--skeleton", type=Path, help="skeleton.json: derive the TSV quantity names via envelope_names")
     a = ap.parse_args(argv)
     names = None
@@ -305,7 +310,7 @@ def main(argv=None) -> int:
         from assemble_manifest import search_names
         names = search_names(json.loads(a.skeleton.read_text()))
     ds.wait_for_retina()
-    n = find_sources(a.cls, a.quantities, a.out, a.log, names=names)
+    n = find_sources(a.cls, a.quantities, a.out, a.log, names=names, ollama_url=a.ollama_url, model=a.model)
     print(json.dumps(n))
     return 0
 

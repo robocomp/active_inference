@@ -337,3 +337,23 @@ def test_main_maps_envelope_letters_to_skeleton_names(tmp_path, monkeypatch):
     from assemble_manifest import envelope_names
     en = envelope_names(sk)
     assert got["names"] == {"W": en["w"], "D": en["d"], "H": en["H"]}
+
+
+def test_ollama_url_and_model_reach_gemma_chat(tmp_path, monkeypatch):
+    seen = {}
+
+    def gemma(cls, quantities, pages, chat=None, **kw):
+        seen["chat"] = chat; return []
+    rs = urls(2)
+    fs.find_sources("sofa", ["W"], tmp_path / "o.tsv", tmp_path / "l.jsonl", search=fake_search(rs), gemma=gemma,
+                    claude=make_claude(rs), fetch=fake_fetch(set(rs)), ollama_url="http://h:9", model="m9")
+    bodies = []
+
+    class R:
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+        def read(self): return b'{"message": {"content": "x"}}'
+    monkeypatch.setattr(fs.urllib.request, "urlopen", lambda req, timeout: bodies.append((req.full_url, json.loads(req.data)["model"])) or R())
+    monkeypatch.setattr(fs.ds, "_find_num_ctx", lambda: 1)
+    seen["chat"]("p", {})
+    assert bodies == [("http://h:9/api/chat", "m9")]

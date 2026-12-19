@@ -326,12 +326,12 @@ def wait_for_retina(run=subprocess.run, sleep=time.sleep) -> None:
         sleep(RETINA_MIN_AGE_S - min(ages) + 1)
 
 
-def ollama_chat(prompt: str) -> str:
-    body = {"model": MODEL, "stream": False, # think=False: with thinking on, a 262144-ctx structured call ran past 15 min without a reply.
+def ollama_chat(prompt: str, url: str = OLLAMA, model: str = MODEL) -> str:
+    body = {"model": model, "stream": False, # think=False: with thinking on, a 262144-ctx structured call ran past 15 min without a reply.
             "think": False, "format": json.loads(SCHEMA_PATH.read_text()),
             "messages": [{"role": "user", "content": prompt}],
             "options": {"temperature": 0, "num_ctx": _find_num_ctx()}}
-    req = urllib.request.Request(f"{OLLAMA}/api/chat", json.dumps(body).encode(),
+    req = urllib.request.Request(f"{url}/api/chat", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=900) as r:
         return json.loads(r.read())["message"]["content"]
@@ -346,18 +346,23 @@ def parse_and_validate(text: str) -> dict:
 
 
 def draft_structure(cls: str, examples: list[Path] | None = None, chat=None, wait=None, fallback=None,
-                    raw_log: Path | None = None, context: str | None = None) -> tuple[dict, dict]:
-    """`fallback(prompt, schema) -> str` (shaped like claude_fallback.claude_chat) is called ONCE, with the original prompt,
+                    raw_log: Path | None = None, context: str | None = None, objections: list[str] | None = None,
+                    ollama_url: str = OLLAMA, model: str = MODEL) -> tuple[dict, dict]:
+    """`fallback(prompt, schema) -> str` (shaped like claude_fallback.claude_chat) is called ONCE, with the prompt WITHOUT the description (label + objections only),
     only after 1 + MAX_REPAIRS rejected Gemma attempts; its text goes through the same parse_and_validate. Returns (skeleton, provenance):
     the skeleton is exactly what validate() accepted (strict, no extra keys); provenance is
     {"drafted_by": ..., "gemma_attempts": n} and lives outside it. raw_log: append every attempt's prompt and RAW reply there (JSONL),
     accepted or not, so the model's own words are kept beside the validated skeleton."""
     if examples is None:
         examples = [MANIFEST_DIR / f"{c}.concept.toml" for c in EXAMPLE_CLASSES if c != cls]
-    prompt = build_prompt(cls, examples, context)
+    obj_text = "\n".join(f"Reviewer objection (structure): {o}" for o in objections or []) or None
+    # PRIVACY (ruling 11): `context` is the VLM's free-text description. It may go to the local Gemma only; the Claude
+    # fallback prompt is built from the label and the reviewer objections alone.
+    prompt = build_prompt(cls, examples, "\n".join(x for x in (context, obj_text) if x) or None)
+    claude_prompt = build_prompt(cls, examples, obj_text)
     if chat is None:
         (wait or wait_for_retina)()
-        chat = ollama_chat
+        chat = ollama_chat if (ollama_url, model) == (OLLAMA, MODEL) else (lambda q: ollama_chat(q, ollama_url, model))
     last = prev = None
     for attempt in range(1, 2 + MAX_REPAIRS):
         p = prompt if last is None else (
@@ -367,16 +372,16 @@ def draft_structure(cls: str, examples: list[Path] | None = None, chat=None, wai
             prev = chat(p)
             if raw_log is not None:
                 with open(raw_log, "a", encoding="utf-8") as f:
-                    f.write(json.dumps({"model": MODEL, "attempt": attempt, "prompt": p, "reply": prev}) + "\n")
+                    f.write(json.dumps({"model": model, "attempt": attempt, "prompt": p, "reply": prev}) + "\n")
             sk = parse_and_validate(prev)
             if sk["class"] != cls:
                 raise SkeletonError("class", f"{sk['class']!r} != requested {cls!r}")
-            return sk, {"drafted_by": MODEL}
+            return sk, {"drafted_by": model}
         except SkeletonError as e:
             last = e
     if fallback is None:
         raise last
-    sk = parse_and_validate(fallback(prompt, json.loads(SCHEMA_PATH.read_text())))
+    sk = parse_and_validate(fallback(claude_prompt, json.loads(SCHEMA_PATH.read_text())))
     if sk["class"] != cls:
         raise SkeletonError("class", f"{sk['class']!r} != requested {cls!r}")
     return sk, {"drafted_by": "claude-opus-5-5", "gemma_attempts": 1 + MAX_REPAIRS}

@@ -60,6 +60,12 @@ int main()
     CHECK(p.contains("sofa, chair") and p.contains("second is a crop") and p.contains("\"label\""));
     CHECK(not vlm_prompt({"sofa"}, false).contains("second is a crop"));
 
+    CHECK(slug("Potted  Plant") == "potted_plant" and slug("sofa") == "sofa" and slug("tv2") == "tv");
+    const std::vector<std::string> vocab{"cube shelf", "monitor", "potted plant", "sofa", "table", "Chair"};
+    CHECK((usable_labels(vocab, {"table"}) == std::vector<std::string>{"monitor", "sofa"}));
+    CHECK(usable_labels({"table"}, {"table"}).empty());
+    CHECK(usable_labels({}, {}).empty());
+
     CHECK(extract_json_object("Sure:\n```json\n{\"label\": \"sofa\"}\n```") == "{\"label\": \"sofa\"}");
     CHECK(extract_json_object("no json").empty());
     CHECK(last_line("log line\n{\"status\":\"ok\"}\n\n") == "{\"status\":\"ok\"}");
