@@ -255,7 +255,7 @@ void ChatSession::tick_concept()
                 }
             }
             // An unanswered question: the loop's own window rule turns a late message into "no" and parks the node.
-            if (now - concept_asked_ms_ > fleet::kConfirmWindowMs)
+            if (cfg_.concept_cfg.confirm_window_s > 0 and now - concept_asked_ms_ > concept_loop_.confirm_window_ms())
             {
                 log_.write("concept_ask_expired", QJsonObject{{"residual", q(concept_obs_.name)}});
                 concept_quiet_until_turn_ = user_turn_ + 1;   // unanswered: no new question until the person writes again

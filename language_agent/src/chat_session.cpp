@@ -117,6 +117,11 @@ ChatSession::~ChatSession()
 
 void ChatSession::start()
 {
+    concept_loop_.set_confirm_window_ms(cfg_.concept_cfg.confirm_window_s > 0
+                                            ? static_cast<std::int64_t>(cfg_.concept_cfg.confirm_window_s) * 1000
+                                            : std::numeric_limits<std::int64_t>::max() / 2);   // open until the next message
+    if (not cfg_.test_transcript.empty()) window_->set_transcript_log(q(cfg_.test_transcript));
+
     start_ms_ = rc::provenance::now_ms();
     window_ = std::make_unique<ChatWindow>(ChatWindow::Callbacks{
         .on_send = [this](const QString& t) { on_user_text(t); },
@@ -375,6 +380,7 @@ void ChatSession::tick_digest()
     track_object_changes();
     check_claim_answer();
     track_questions();
+    poll_test_inbox();
     tick_concept();   // concept-creation loop (off unless [ConceptLoop] Enabled)
 }
 
@@ -3544,4 +3550,24 @@ bool ChatSession::launch_agent(const std::string& agent)
     return p.startDetached();
 }
 
-}   // namespace rc::chat
+
+void ChatSession::poll_test_inbox()
+{
+    if (cfg_.test_inbox.empty()) return;
+    QFile f(q(cfg_.test_inbox));
+    if (not f.exists()) return;
+    if (inbox_offset_ < 0 or f.size() < inbox_offset_) { inbox_offset_ = f.size(); return; }   // start at the end; a truncated file restarts
+    if (f.size() == inbox_offset_ or not f.open(QIODevice::ReadOnly)) return;
+    f.seek(inbox_offset_);
+    const QByteArray chunk = f.readAll();
+    const qsizetype last_nl = chunk.lastIndexOf('\n');
+    if (last_nl < 0) return;   // a partial line: wait for its newline
+    inbox_offset_ += last_nl + 1;
+    for (const QByteArray& line : chunk.left(last_nl).split('\n'))
+        if (const QString t = QString::fromUtf8(line).trimmed(); not t.isEmpty())
+        {
+            log_.write("test_inbox", QJsonObject{{"text", t}});
+            on_user_text(t);
+        }
+}
+}

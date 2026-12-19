@@ -158,6 +158,8 @@ rc::chat::SessionConfig SpecificWorker::load_session_config(const ConfigLoader& 
     c.digest_period_ms = r.i("Chat.digest_period_ms", 500, "period of the graph STATE digest (main thread poll)");
     c.status_period_ms = r.i("Chat.status_period_ms", 250, "period of the chat_intention state poll");
     c.log_dir = r.s("Chat.log_dir", "logs", "directory for logs/chat_<date>.jsonl");
+    c.test_inbox = r.s("Chat.test_inbox", "", "TEST ONLY: lines appended to this file are delivered as if typed in the chat ('' = off)");
+    c.test_transcript = r.s("Chat.test_transcript", "", "TEST ONLY: the chat transcript as plain lines, for a test to read ('' = off)");
     c.system_prompt_path = r.s("Chat.system_prompt_path", "etc/system_prompt.md",
             "robot description prepended to the system message (read once at start; missing => built-in)");
     c.skills_dir = r.s("Skills.dir", "etc/skills", "markdown skills the model reads on demand (use_skill); missing => none");
@@ -212,6 +214,8 @@ rc::chat::SessionConfig SpecificWorker::load_session_config(const ConfigLoader& 
             "a create / install driver not ended after this long is terminated and the stage reports failed (s)");
     cl.accept_failed_fit = r.b("ConceptLoop.AcceptFailedFit", cl.accept_failed_fit,
             "TEST ONLY: install a card whose synthetic-fit gate failed (flagged in its REVIEW.md); default false = the gate blocks");
+    cl.confirm_window_s = r.i("ConceptLoop.ConfirmWindowS", cl.confirm_window_s,
+            "seconds a yes still counts after the concept question; 0 = open until the person's next message (owner 12-19)");
     return c;
 }
 

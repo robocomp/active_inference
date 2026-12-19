@@ -117,10 +117,15 @@ public:
 
     /// Only a NEW message from the owner, within the confirm window, that is a plain yes starts the work; any other
     /// new message answers "no" and parks the node. A message already seen when the question was asked is ignored.
+    /// How long a yes still counts after the question (default: fleet's window). The agent widens it to "until the next
+    /// message" (owner 12-19: a person may answer minutes later; the question is held, not nagged).
+    void set_confirm_window_ms(std::int64_t ms) { confirm_window_ms_ = ms; }
+    [[nodiscard]] std::int64_t confirm_window_ms() const { return confirm_window_ms_; }
+
     Action on_owner_message(std::string_view text, bool is_new_message, std::int64_t now_ms)
     {
         if (stage_ != Stage::asked or not is_new_message) return {};
-        if (now_ms - asked_ms_ > fleet::kConfirmWindowMs or not fleet::is_yes(text))
+        if (now_ms - asked_ms_ > confirm_window_ms_ or not fleet::is_yes(text))
         {
             parked_.insert(obs_.id);
             stage_ = Stage::idle;
@@ -239,6 +244,7 @@ private:
     std::string label_, staged_dir_, agent_;
     bool object_seen_ = false, residual_gone_ = false;
     std::set<std::uint64_t> parked_;
+    std::int64_t confirm_window_ms_ = fleet::kConfirmWindowMs;
 };
 
 }   // namespace rc::chat

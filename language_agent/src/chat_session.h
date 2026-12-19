@@ -72,6 +72,7 @@
 #include <QProcess>
 #include <QString>
 #include <QTimer>
+#include <limits>
 
 #include <dsr/api/dsr_api.h>
 #include <dsr/api/dsr_inner_eigen_api.h>
@@ -122,6 +123,8 @@ struct ConceptConfig
     /// TEST ONLY (owner 12-19): pass --accept-failed-fit to create_concept, so a card whose synthetic-fit gate fails is still
     /// installed and started, FLAGGED in its REVIEW.md. Default false: the gate blocks.
     bool accept_failed_fit = false;
+    /// Seconds a yes still counts after the question; 0 = the question stays open until the person's next message.
+    int confirm_window_s = 0;
 };
 
 struct SessionConfig
@@ -136,6 +139,10 @@ struct SessionConfig
     int digest_period_ms = 500;
     int status_period_ms = 250;
     std::string log_dir = "logs";
+    /// TEST ONLY: a file whose newly appended lines are delivered as if typed in the chat ("" = off), and a file that
+    /// receives the transcript as plain lines ("you: ...", "robot: ...", "system: ...") so a test can read the answers.
+    std::string test_inbox;
+    std::string test_transcript;
     std::string system_prompt_path = "etc/system_prompt.md";   ///< robot description; empty/missing ⇒ built-in
     std::string skills_dir = "etc/skills";   ///< *.md skills the model reads on demand (use_skill); missing ⇒ none
     GateLimits limits;                 ///< move_relative ranges
@@ -429,6 +436,8 @@ private:
     std::optional<ResidualObs> concept_pick_visible();
     bool concept_select_dirty_ = false;   ///< a new grid stamp since the last ranking
     std::string concept_where_;
+    void poll_test_inbox();          ///< TEST ONLY ([Chat] test_inbox): new lines are delivered as typed messages
+    qint64 inbox_offset_ = -1;       ///< bytes of the inbox already delivered (-1 = not opened yet: skip what is there)
     bool concept_overlay_pending_ = false;   ///< the question is out, its overlay not drawn yet (no front frame yet)
     bool concept_overlay_logged_ = false;    ///< the wait was logged once   ///< "in front of me" / ... as the question said it
     void concept_capture();                                    ///< frame + crop + residual.json, then on_look_done
