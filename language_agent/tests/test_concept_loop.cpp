@@ -136,6 +136,34 @@ static void test_done_needs_both_object_and_dissolve()
     CHECK(l.on_graph(true, true, 30).kind == K::report);
 }
 
+static void test_terminal_outcomes_park_the_node()
+{
+    ConceptLoop l;
+    l.on_candidate(cand(), 0); l.on_owner_message("yes", true, 10); l.on_look_done(true, "");
+    l.on_vlm(VlmAnswer{"sofa", "d"}, kAccepted);
+    l.on_create(R"({"status":"failed","stage":"gate","reason":"x","staged_dir":"","class":"sofa"})");
+    CHECK(l.on_candidate(cand(), 20).kind == K::none);
+    ConceptLoop m;
+    to_confirming(m);
+    m.on_graph(true, true, 5);
+    CHECK(m.on_candidate(cand(), 6).kind == K::none);
+    ConceptLoop k(100);
+    to_confirming(k);
+    k.on_tick(0); k.on_tick(101);
+    CHECK(k.on_candidate(cand(), 200).kind == K::none);
+}
+
+static void test_timeout_names_last_reading_only()
+{
+    ConceptLoop l(1000);
+    to_confirming(l);
+    CHECK(l.on_graph(true, false, 0).kind == K::none);
+    CHECK(l.on_tick(500).kind == K::none);
+    const auto a = l.on_tick(1001);
+    CHECK(a.kind == K::report and a.text.find("dissolved") != std::string::npos
+          and a.text.find("object") == std::string::npos);
+}
+
 static void test_parsers()
 {
     CHECK(parse_vlm_answer(R"({"label":" Sofa ","description":"grey"})").value().label == "sofa");
@@ -147,6 +175,7 @@ int main()
 {
     test_yes_must_be_new_message(); test_label_not_accepted_fails_with_message(); test_happy_path_sequence();
     test_create_failure_reports_stage_and_reason(); test_confirm_timeout_reports_and_keeps_agent();
-    test_done_needs_both_object_and_dissolve(); test_parsers();
+    test_done_needs_both_object_and_dissolve(); test_terminal_outcomes_park_the_node();
+    test_timeout_names_last_reading_only(); test_parsers();
     std::printf("test_concept_loop: all passed\n");
 }

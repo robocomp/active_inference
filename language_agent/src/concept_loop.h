@@ -97,6 +97,7 @@ public:
         if (busy() or parked_.contains(o.id)) return {};
         obs_ = o; asked_ms_ = now_ms; stage_ = Stage::asked;
         label_.clear(); staged_dir_.clear(); agent_.clear(); confirm_start_ms_ = -1;
+        object_seen_ = residual_gone_ = false;
         return {Action::say, std::format("There is something unexplained in {}, about {:.1f} x {:.1f} m; shall I find out what it is?",
                                          o.room_name, std::max(o.w, o.d), std::min(o.w, o.d))};
     }
@@ -171,31 +172,43 @@ public:
     Action on_graph(bool object_covers_centre, bool residual_gone, std::int64_t now_ms)
     {
         if (stage_ != Stage::confirming) return {};
+        object_seen_ = object_covers_centre;
+        residual_gone_ = residual_gone;
         if (confirm_start_ms_ < 0) confirm_start_ms_ = now_ms;
-        if (object_covers_centre and residual_gone)
+        if (object_seen_ and residual_gone_)
         {
             stage_ = Stage::done;
+            parked_.insert(obs_.id);
             return {Action::report, std::format("done: {} now has an object covering the cluster and the residual has dissolved.", agent_)};
         }
-        if (now_ms - confirm_start_ms_ <= confirm_timeout_ms_) return {};
-        stage_ = Stage::failed;
-        std::string missing;
-        if (not object_covers_centre) missing += "no object of the new class covers the cluster's centre yet";
-        if (not residual_gone) missing += std::string(missing.empty() ? "" : " and ") + "the residual has not dissolved";
-        return {Action::report, std::format("{} is running, but {}. I left it running.", agent_, missing)};
+        return check_timeout(now_ms);
     }
 
+    /// Advances the clock only: the timeout report names what the LAST graph reading says is missing.
     Action on_tick(std::int64_t now_ms)
     {
         if (stage_ != Stage::confirming) return {};
         if (confirm_start_ms_ < 0) confirm_start_ms_ = now_ms;
-        return on_graph(false, false, now_ms);   // the tick has no graph reading: both are reported missing
+        return check_timeout(now_ms);
     }
 
 private:
+    Action check_timeout(std::int64_t now_ms)
+    {
+        if (now_ms - confirm_start_ms_ <= confirm_timeout_ms_) return {};
+        stage_ = Stage::failed;
+        parked_.insert(obs_.id);
+        std::string missing;
+        if (not object_seen_) missing += "no object of the new class covers the cluster's centre yet";
+        if (not residual_gone_) missing += std::string(missing.empty() ? "" : " and ") + "the residual has not dissolved";
+        return {Action::report, std::format("{} is running, but {}. I left it running.", agent_, missing)};
+    }
+
+    /// Every terminal outcome parks the node: the owner is not asked again about a residual already handled.
     Action fail(std::string why)
     {
         stage_ = Stage::failed;
+        parked_.insert(obs_.id);
         return {Action::report, std::move(why)};
     }
 
@@ -204,6 +217,7 @@ private:
     ResidualObs obs_;
     std::int64_t asked_ms_ = 0, confirm_start_ms_ = -1;
     std::string label_, staged_dir_, agent_;
+    bool object_seen_ = false, residual_gone_ = false;
     std::set<std::uint64_t> parked_;
 };
 
