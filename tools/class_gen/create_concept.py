@@ -1,0 +1,164 @@
+"""Create a staged concept card from a label: draft -> sources -> assemble -> C++ gates -> Claude review loop.
+
+    create_concept.py <label> --run-dir <dir> [--description-file f] [--repo R] [--test-bin-dir D]
+
+Stages in <run-dir>/staging/<cls>/. Prints ONE final JSON line {"status","stage","reason","staged_dir","class"}; exit 0 iff ok.
+Every stage is an injectable callable (run_pipeline(stages=...)) so tests run without Gemma, Claude, C++ or network.
+A review objection reruns its step and everything after it: structure -> draft, sources -> find_sources, numbers -> assemble.
+"""
+import argparse
+import functools
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from assemble_manifest import envelope_names, next_free_agent_id, slug  # noqa: E402
+
+REPO = HERE.parents[1]
+MAIN_CHECKOUT = Path("/home/pbustos/robocomp/components/active_inference")
+kMaxReviewRounds = 3          # budget on Claude review rounds (not a model term)
+GATE_TIMEOUT_S = 1800
+ORDER = ("draft", "sources", "assemble", "manifest_gate", "fit_gate", "review")
+RERUN_FROM = {"structure": "draft", "sources": "sources", "numbers": "assemble"}
+
+
+def _bin_dirs(repo: Path) -> list[Path]:
+    return [r / sub for r in (repo, MAIN_CHECKOUT) for sub in ("countable_concept/build/tests", "countable_concept/tests/build")]
+
+
+def find_test_bin(bin_dir, name: str):
+    """bin_dir: a directory, or None to search the repo and the main checkout. Returns the executable's path or None."""
+    dirs = [Path(bin_dir)] if bin_dir else _bin_dirs(REPO)
+    for d in dirs:
+        p = d / name
+        if p.is_file() and os.access(p, os.X_OK):
+            return p
+    return None
+
+
+def _run_gate(name: str, args: list, bin_dir):
+    exe = find_test_bin(bin_dir, name)
+    if exe is None:
+        return False, f"{name} binary not found (build countable_concept/tests first; the driver does not build)"
+    env = {**os.environ, "LANG": "es_ES.UTF-8"}
+    p = subprocess.run([str(exe), *map(str, args)], capture_output=True, text=True, env=env, timeout=GATE_TIMEOUT_S)
+    tail = "\n".join((p.stdout + p.stderr).strip().splitlines()[-8:])
+    return p.returncode == 0, f"{name} exit {p.returncode}: {tail}"
+
+
+def real_manifest_gate(manifest, bin_dir=None):
+    return _run_gate("staged_manifest_test", [manifest], bin_dir)
+
+
+def real_fit_gate(manifest, bin_dir=None):
+    # half-arc is THE gate (ledger Ruling 4); the full orbit is a known engine failure
+    return _run_gate("staged_class_fit_test", [manifest, "--half-arc"], bin_dir)
+
+
+def _log(path: Path, rec: dict) -> None:
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec) + "\n")
+
+
+def real_stages(cls: str, repo: Path, bin_dir) -> dict:
+    import assemble_manifest
+    import claude_fallback
+    import draft_structure
+    import find_sources
+    import review_card
+
+    def draft(cls_, objections, staged):
+        fb = functools.partial(claude_fallback.claude_chat, log_path=Path(staged) / "fallback_log.jsonl")
+        return draft_structure.draft_structure(cls_, fallback=fb, raw_log=Path(staged) / "draft_raw.jsonl")
+
+    def sources(cls_, sk, tsv, log, objections):
+        en = envelope_names(sk)   # only the envelope is searched; part ratios fall back to the family hyperprior
+        names = {"W": en["w"], "D": en["d"], "H": en["H"]}
+        draft_structure.wait_for_retina()
+        return find_sources.find_sources(cls_, ["W", "D", "H"], tsv, log, names=names)
+
+    def assemble(sk, tsv, staged, prov, objections):
+        return assemble_manifest.assemble(sk, tsv, staged, agent_id=next_free_agent_id(repo), provenance=prov)
+
+    def review(staged, tsv, log):
+        return review_card.review(staged, tsv, log_path=log)
+
+    return dict(draft=draft, sources=sources, assemble=assemble,
+                manifest_gate=lambda m: real_manifest_gate(m, bin_dir),
+                fit_gate=lambda m: real_fit_gate(m, bin_dir), review=review)
+
+
+def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = REPO, bin_dir=None,
+                 description_file=None) -> dict:
+    cls = slug(label)
+    staged = Path(run_dir) / "staging" / cls
+    res = {"status": "failed", "stage": "", "reason": "", "staged_dir": str(staged), "class": cls}
+
+    def fail(stage, reason):
+        res.update(stage=stage, reason=reason)
+        return res
+
+    if not cls or cls != label:
+        return fail("label", f"label {label!r} has slug {cls!r}: needs the Label engine change")
+    stages = stages or real_stages(cls, Path(repo), bin_dir)
+    staged.mkdir(parents=True, exist_ok=True)
+    log = staged / "pipeline_log.jsonl"
+    if description_file:
+        _log(log, {"description": Path(description_file).read_text(encoding="utf-8")})
+    tsv = staged / "sources.tsv"
+    st: dict = {"objections": {"draft": [], "sources": [], "assemble": []}}
+    start = 0
+    last_objs: list[str] = []
+    for round_ in range(1, kMaxReviewRounds + 1):
+        for name in ORDER[start:]:
+            obj = st["objections"].get(name, [])
+            try:
+                if name == "draft":
+                    st["sk"], st["prov"] = stages["draft"](cls, obj, staged)
+                    (staged / "skeleton.json").write_text(json.dumps(st["sk"], indent=2) + "\n", encoding="utf-8")
+                elif name == "sources":
+                    st["counts"] = stages["sources"](cls, st["sk"], tsv, staged / "sources_log.jsonl", obj)
+                elif name == "assemble":
+                    st["manifest"] = stages["assemble"](st["sk"], tsv, staged, st["prov"], obj)
+                elif name in ("manifest_gate", "fit_gate"):
+                    ok, why = stages[name](st["manifest"])
+                    _log(log, {"round": round_, "stage": name, "ok": ok, "reason": why})
+                    if not ok:
+                        return fail(name, why)
+                else:
+                    rv = stages["review"](staged, tsv, staged / "review_log.jsonl")
+                    last_objs = [f"{o.step}: {o.text}" for o in rv.objections]
+                    _log(log, {"round": round_, "stage": "review", "approve": rv.approve, "objections": last_objs})
+                    if rv.approve:
+                        res.update(status="ok", stage="review", reason=f"approved in round {round_}")
+                        return res
+                    if round_ == kMaxReviewRounds:
+                        return fail("review", f"not approved after {kMaxReviewRounds} rounds; last objections: " + " | ".join(last_objs))
+                    steps = [RERUN_FROM[o.step] for o in rv.objections] or ["assemble"]
+                    start = min(ORDER.index(s) for s in steps)
+                    st["objections"] = {s: [o.text for o in rv.objections if RERUN_FROM[o.step] == s] for s in ("draft", "sources", "assemble")}
+            except Exception as e:   # a stage crash is a failed stage, never a traceback with no final line
+                return fail(name, f"{type(e).__name__}: {e}")
+    return fail("review", "no rounds ran")
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("label")
+    ap.add_argument("--run-dir", required=True, type=Path)
+    ap.add_argument("--description-file", type=Path)
+    ap.add_argument("--repo", type=Path, default=REPO)
+    ap.add_argument("--test-bin-dir", type=Path, default=None,
+                    help="dir holding staged_manifest_test and staged_class_fit_test (default: the repo's and the main checkout's test build dirs)")
+    a = ap.parse_args(argv)
+    res = run_pipeline(a.label, a.run_dir, repo=a.repo, bin_dir=a.test_bin_dir, description_file=a.description_file)
+    print(json.dumps(res))
+    return 0 if res["status"] == "ok" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
