@@ -185,16 +185,17 @@ def _parse(quote: str) -> tuple[dict[str, float], bool]:
             last = m.group("u3")
             for i, k in enumerate(keys, start=1):
                 take(k, _measure(m, str(i), m.group(f"u{i}") or last), m.span())
-    # suffix pairs "<num><unit> <label>" (zero or more spaces) first, unless the number already carries
-    # a prefix label ("Width 84 in Height 36 in": 84 belongs to Width). Then prefix "<label>: <num><unit>".
-    for m in re.finditer(rf"{_mk('')}\s*(?P<l>{_LAB})(?![A-Za-z])", q, re.I):
-        pre = q[:m.start()]
-        prefix_owned = (re.search(rf"(?<![A-Za-z]){_LAB}\s*[:=]?\s*$", pre, re.I)
-                        and not re.search(rf"\d\s*{_UNIT}\s*{_LAB}\s*$", pre, re.I))   # that label is a suffix of the previous number
-        if prefix_owned or not free(m.span()):
-            continue
-        take(lab(m.group("l")), _measure(m, ""), m.span())
-    for m in re.finditer(rf"(?<![A-Za-z])(?P<l>{_LAB})\s*[:=]?\s*{_mk('')}", q, re.I):
+    # Labelling STYLE is decided once, by whichever comes first: "<label> <num><unit>" (prefix) or
+    # "<num><unit> <label>" (suffix). Every pair is then read in that one direction, so a label can never
+    # bind to the neighbouring number on its other side. Pairs of the other style are not read.
+    pre_re = re.compile(rf"(?<![A-Za-z])(?P<l>{_LAB})\s*[:=]?\s*{_mk('')}", re.I)
+    suf_re = re.compile(rf"{_mk('')}\s*(?P<l>{_LAB})(?![A-Za-z])", re.I)
+    fp, fs = pre_re.search(q), suf_re.search(q)
+    if fp and (not fs or fp.start() < fs.start()):
+        style = pre_re
+    else:
+        style = suf_re
+    for m in style.finditer(q):
         if free(m.span()):
             take(lab(m.group("l")), _measure(m, ""), m.span())
     return dims, ambiguous

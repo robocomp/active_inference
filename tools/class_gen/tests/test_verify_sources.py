@@ -125,6 +125,9 @@ def test_fetch_text_user_agent_generic(monkeypatch):
     ("7'W", {"W": 2.1336}),
     ('84"L x 36"W x 34"H', {"W": 2.1336, "D": 0.9144, "H": 0.8636}),   # L and W both labelled: L->W, W->D
     ("Overall: 84'' W x 36'' D", {"W": 2.1336, "D": 0.9144}),
+    ('Length 84" Width 36" Height 34"', {"W": 2.1336, "D": 0.9144, "H": 0.8636}),
+    ('Width 84" Height 36"', {"W": 2.1336, "H": 0.9144}),
+    ('W 84" x D 36"', {"W": 2.1336, "D": 0.9144}),
     ('84" W 36" D 34" H', {"W": 2.1336, "D": 0.9144, "H": 0.8636}),
 ])
 def test_parse_dims_retail_formats(quote, expected):
