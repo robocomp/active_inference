@@ -360,6 +360,14 @@ def run_launcher(toml_path, launcher, layer, start_webots=False, start_rcnode=Fa
     start_webots = general.get("start_webots", start_webots)
     start_rcnode = general.get("start_rcnode", start_rcnode)
     battery_port = general.get("battery_port", battery_port)
+    # [general] simulator = "webots" | "mujoco" | "habitat" | "isaac" selects the bridge backend:
+    # it fills "{simulator}" in any component cmd, and Webots is only autostarted for "webots".
+    simulator = general.get("simulator")
+    if simulator is not None:
+        for c in components:
+            c["cmd"] = c["cmd"].replace("{simulator}", simulator)
+        if simulator != "webots":
+            start_webots = False
 
     rcnode = _check_rcnode(console) if start_rcnode else None
     webots = _check_webots(console) if start_webots else None

@@ -1,4 +1,8 @@
-# Shadow in Webots, with the DDS-native bridge (webots-shadow/components/shadow-bridge-dds).
+# Shadow with the DDS-native MULTI-SIMULATOR bridge (webots-shadow/components/shadow-bridge-multi-dds).
+#
+# Pick the simulator with [general] simulator below ("webots" | "mujoco" | "habitat" | "isaac"); it fills
+# {simulator} in the bridge cmd, and Webots is autostarted only for "webots". The old Webots-only bridge
+# (shadow-bridge-dds, bin/shadow_bridge_dds etc/config.toml) is kept in its folder for A/B.
 #
 # The bridge publishes LiDAR (helios + bpearl), ZED rgb/depth, the ricoh 360 and the IMU straight onto
 # the media plane (domain 7) and serves their MediaPlaneDDS descriptors on the drivers' old ports
@@ -6,10 +10,13 @@
 # NOT started here. sub_shadow.toml keeps the old webots-bridge + drivers chain for A/B and fallback.
 # Run ONE of the two: both bridges are the extern controller of the same Webots robot.
 
+[general]
+simulator = "webots"
+
 [[components]]
 name = "bridge"
-cwd = "~/robocomp/components/webots-shadow/components/shadow-bridge-dds"
-cmd = "bin/shadow_bridge_dds etc/config.toml"
+cwd = "~/robocomp/components/webots-shadow/components/shadow-bridge-multi-dds"
+cmd = "python3 tools/start_bridge.py --simulator {simulator}"
 ice_name = "Webots2Robocomp:tcp -h localhost -p 10006"
 
 [[components]]
