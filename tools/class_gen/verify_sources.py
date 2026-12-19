@@ -179,8 +179,32 @@ def _measure(m: re.Match, sfx: str, unit: str | None = None):
     return v
 
 
+_METRIC = {"mm", "cm", "m", "meter", "meters", "metre", "metres"}
+
+
+def _collapse_dual(q: str) -> str:
+    """"38" | 96.5 cm" is ONE measurement in two units. When an imperial and a metric value are joined by "|" and agree
+    within the imperial rounding (half an inch), keep only the metric one; when they disagree, leave both (the label then
+    binds the first and the conflict surfaces as before). Never emits two measurements."""
+    pat = re.compile(rf"{_mk('a')}\s*\|\s*{_mk('b')}", re.I)
+    out, pos = [], 0
+    for m in pat.finditer(q):
+        va, vb = _measure(m, "a"), _measure(m, "b")
+        if va is None or vb is None or va is _AMBIG or vb is _AMBIG:
+            continue
+        ma, mb = m.group("ua").lower() in _METRIC, m.group("ub").lower() in _METRIC
+        if ma == mb or abs(va - vb) > 0.5 * 0.0254 + 1e-9:
+            continue
+        metric_txt = (q[m.start():m.end("ua")] if ma else q[m.start("nb"):m.end()])
+        out.append(q[pos:m.start()] + metric_txt)
+        pos = m.end()
+    return "".join(out) + q[pos:] if out else q
+
+
 def _parse(quote: str) -> tuple[dict[str, float], bool]:
-    q = normalise(quote.replace("\n", " | "))
+    # "Width:\n\n38" -> "Width: 38": a label's value on the next line belongs to the label
+    quote = re.sub(r"([:=])[ \t]*\n\s*", r"\1 ", quote)
+    q = _collapse_dual(normalise(quote.replace("\n", " | ")))
     scopes, adj = _qualifier_scopes(q)
     dims: dict[str, float] = {}
     ambiguous = False

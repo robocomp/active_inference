@@ -74,8 +74,9 @@ def test_unfilled_placeholder_fails(tmp_path):
     only_h.write_text((FIX / "toilet_pr1c.tsv").read_text())
     with pytest.raises(am.AssembleError) as e:
         am.assemble(SK, only_h, tmp_path / "out", agent_id=99)
-    # the first quantity in envelope-then-measurement order that has neither rows nor a family entry
-    assert e.value.quantity == "tank_w"
+    # the first quantity in envelope-then-measurement order that has neither rows nor a family entry. The envelope names
+    # (tank_w, depth) now fall back to the family w / d keys, so the first gap is the first non-envelope measurement.
+    assert e.value.quantity == "bowl_w"
 
 
 def test_conflicting_denominators_raise(tmp_path):
@@ -231,3 +232,29 @@ def test_manifest_line_one_follows_the_provenance(tmp_path):
     mf = am.assemble(SK, TSV, tmp_path / "o", agent_id=99, provenance={"drafted_by": "claude-opus-5-5", "gemma_attempts": 3})
     first = mf.read_text(encoding="utf-8").splitlines()[0]
     assert "from a Gemma skeleton" not in first and "claude-opus-5-5" in first
+
+
+def test_custom_envelope_names_fall_back_to_the_family_envelope_key(tmp_path):
+    """A skeleton that names its own envelope (bathtub_width / bathtub_depth) and has NO sources: the hyperprior is looked up
+    under the family key w / d / H, and the numbers are flagged as hyperpriors."""
+    sk = {"class": "bathtub", "family": "floor_furniture",
+          "model": {"shape": "solid_box", "support": "floor_anchored", "symmetry": "none", "opens": "front"},
+          "attachment": {"kind": "none", "face": "none"}, "alignment_fold": 2, "clearance_face": "front",
+          "parts": [{"name": "basin", "x_f": "{centre}", "y_f": "{centre}", "w_f": "{full}/{bathtub_width}",
+                     "h_f": "{full}/{bathtub_depth}", "z0_f": "{zero}", "z1_f": "{full}"}],
+          "measurements": [{"quantity": "bathtub_width", "meaning": "total width", "used_by": ["basin"]},
+                           {"quantity": "bathtub_depth", "meaning": "total depth", "used_by": ["basin"]}],
+          "rationale": "test"}
+    assert am.envelope_names(sk) == {"H": "H", "w": "bathtub_width", "d": "bathtub_depth"}
+    empty = tmp_path / "empty.tsv"
+    empty.write_text("quantity\tvalue_m\tmaker\tproduct\turl\tnote\n")
+    nums = am.resolve_numbers(sk, empty, [])
+    for q, key in (("bathtub_width", "w"), ("bathtub_depth", "d"), ("H", "H")):
+        want = am.predictive._hyperprior("floor_furniture", key)
+        assert nums[q]["from"] == "hyperprior" and nums[q]["mean"] == pytest.approx(want["mean"])
+    out = tmp_path / "out"
+    am.assemble(sk, empty, out, agent_id=99)
+    review = (out / "REVIEW.md").read_text(encoding="utf-8")
+    for q in ("bathtub_width", "bathtub_depth", "H"):
+        row = next(l for l in review.splitlines() if l.startswith(f"| {q} |"))
+        assert "**FLAG: family hyperprior**" in row

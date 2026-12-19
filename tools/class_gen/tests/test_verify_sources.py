@@ -184,3 +184,23 @@ def test_qualified_triples(quote, expected):
 ])
 def test_qualifier_scope(quote, expected):
     assert parse_dims(quote) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("quote,expected", [
+    ("Width:\n\n38\u201d | 96.5 cm", {"W": 0.965}),
+    ("Height:\n\n24\u201d | 60 cm", {"H": 0.60}),
+    ("Depth:\n\n20\u201d | 50.8 cm", {"D": 0.508}),
+    ("Width: 38\u2033 | 96.5 cm", {"W": 0.965}),
+    ('Width: 60 cm | 24"', {"W": 0.60}),
+])
+def test_label_colon_newline_value_with_dual_units(quote, expected):
+    assert parse_dims(quote) == pytest.approx(expected)
+
+
+def test_dual_units_that_disagree_are_not_collapsed():
+    # 38" vs 120 cm are not one measurement: no silent pick
+    assert parse_dims("Width: 38\" | 120 cm") == pytest.approx({"W": 0.9652})
+
+
+def test_gemma_unlabelled_table_row_stays_rejected():
+    assert parse_dims("Alcove bathtub 54-60 inches 30-32 inches 15 inches") == {}

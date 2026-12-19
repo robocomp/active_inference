@@ -124,7 +124,14 @@ def resolve_numbers(sk: dict, sources_tsv, proto_dims, owner_dir: Path | None = 
         if q in nums:
             continue
         try:
-            d = predictive._hyperprior(sk["family"], q)
+            try:
+                d = predictive._hyperprior(sk["family"], q)
+            except ValueError:
+                # an ENVELOPE quantity the skeleton named itself ("bathtub_width") falls back to its family key (w/d/H)
+                key = next((k for k, v in envelope_names(sk).items() if v == q), None)
+                if key is None:
+                    raise
+                d = predictive._hyperprior(sk["family"], key)
         except ValueError as e:
             raise AssembleError(q, f"no sources in the table and no family hyperprior ({e})") from e
         d.update({"from": "hyperprior", "reason": "no rows in the sources table", "cited": [], "refused": []})
