@@ -98,7 +98,7 @@
 #include "mission_plan.h"
 #include "mission_watch.h"
 #include "system_reader.h"
-#include "ollama_client.h"
+#include "llm_factory.h"
 #include "topology.h"
 #include "whereabouts.h"
 #include "world_digest.h"
@@ -127,6 +127,8 @@ struct ConceptConfig
 struct SessionConfig
 {
     OllamaConfig llm;
+    QString llm_backend = "ollama";   ///< [LLM] backend: "ollama" | "anthropic"
+    ClaudeConfig claude;              ///< used when llm_backend == "anthropic"
     ConceptConfig concept_cfg;
     int max_history = 16;
     int history_trim_to = 0;                 ///< a full history is cut down to this many messages at once (<= 0 ⇒ max_history/2)
@@ -339,7 +341,7 @@ private:
     std::uint64_t fix_turn_ = 0;               ///< user_turn_ at that delivery (fix_still_open)
     HeldMessages held_;                        ///< the person typed while the model was busy: answered next
     bool wake_turn_ = false;                   ///< the model's current turn answers a robot event, not the person
-    OllamaClient llm_;
+    std::unique_ptr<LlmClient> llm_;
     std::unique_ptr<ChatWindow> window_;
     ChatLog log_;
     CameraGrabber cameras_;

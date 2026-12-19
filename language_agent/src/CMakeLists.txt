@@ -32,6 +32,7 @@ LIST(APPEND SOURCES
   ../src/chat_session.cpp
   ../src/chat_window.cpp
   ../src/ollama_client.cpp
+  ../src/claude_client.cpp
   ../src/world_digest.cpp
   ../src/intention_node.cpp
   ../src/camera_grabber.cpp

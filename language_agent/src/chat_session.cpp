@@ -90,7 +90,7 @@ QJsonObject tool_def(const QString& name, const QString& description, QJsonObjec
 
 ChatSession::ChatSession(std::shared_ptr<DSR::DSRGraph> G, SessionConfig cfg)
     : G_(std::move(G)), cfg_(std::move(cfg)), inner_(G_->get_inner_eigen_api()), digest_builder_(G_, "body", cfg_.objects_nearest),
-      intention_(G_), mission_watch_(G_), llm_(cfg_.llm), cameras_(G_),
+      intention_(G_), mission_watch_(G_), llm_(make_llm_client(cfg_.llm_backend, cfg_.llm, cfg_.claude)), cameras_(G_),
       canvas_runner_(CanvasRunConfig{.canvas_dir = q(cfg_.canvas_dir), .timeout_ms = cfg_.canvas_timeout_ms,
                                      .memory_max = q(cfg_.canvas_memory_max)})
 {
@@ -100,7 +100,7 @@ ChatSession::ChatSession(std::shared_ptr<DSR::DSRGraph> G, SessionConfig cfg)
                                   .confirm = fleet::split_names(cfg_.fleet_confirm)};
     if (not log_.open(cfg_.log_dir)) std::println("[language_agent] WARNING: cannot open a log under '{}'", cfg_.log_dir);
     else std::println("[language_agent] logging to {}", log_.path());
-    log_.write("start", QJsonObject{{"model", cfg_.llm.model}, {"url", cfg_.llm.url}, {"num_ctx", cfg_.llm.num_ctx},
+    log_.write("start", QJsonObject{{"backend", cfg_.llm_backend}, {"model", llm_->model()}, {"url", cfg_.llm.url}, {"num_ctx", cfg_.llm.num_ctx},
                                     {"temperature", cfg_.llm.temperature},
                                     {"system_prompt", q(cfg_.system_prompt_path)},
                                     {"system_prompt_loaded", not robot_description_.isEmpty()}});
@@ -109,7 +109,7 @@ ChatSession::ChatSession(std::shared_ptr<DSR::DSRGraph> G, SessionConfig cfg)
 ChatSession::~ChatSession()
 {
     QObject::disconnect(&gpu_proc_, nullptr, nullptr, nullptr);   // its destructor may still finish a query: no callback then
-    llm_.cancel();
+    llm_->cancel();
     QObject::disconnect(&concept_proc_, nullptr, nullptr, nullptr);
     if (concept_proc_.state() != QProcess::NotRunning) concept_proc_.terminate();   // SIGTERM; never waited on
     log_.write("stop");
@@ -122,7 +122,7 @@ void ChatSession::start()
         .on_send = [this](const QString& t) { on_user_text(t); },
         .on_cancel = [this]()
         {
-            if (llm_.busy()) { llm_.cancel(); }   // the planner's own request ends in its on_error ("cancelled")
+            if (llm_->busy()) { llm_->cancel(); }   // the planner's own request ends in its on_error ("cancelled")
             else if (planner_.has_value())        // Esc in the gap before the planner request starts
             {
                 window_->append_system(QStringLiteral("(planning cancelled)"));
@@ -136,7 +136,7 @@ void ChatSession::start()
             fix_key_.clear();            // a failure's fix, and the robot events still queued, belong to the
             wakes_.clear();              // conversation that was cleared: never delivered into the new one
             held_.clear();
-            llm_.cancel();
+            llm_->cancel();
             window_->set_busy(false);
             history_.clear();
             look_jpeg_.clear();
@@ -280,7 +280,7 @@ void ChatSession::set_controller_present(bool present)
 
 void ChatSession::ping_llm()
 {
-    llm_.ping([this](const OllamaClient::PingResult& r)
+    llm_->ping([this](const LlmClient::PingResult& r)
     {
         const bool was_ok = ollama_ok_;
         ollama_ok_ = r.server_up and r.model_present;
@@ -291,7 +291,7 @@ void ChatSession::ping_llm()
             if (window_ and not ollama_ok_) window_->append_system(r.message);
         }
         ollama_msg_ = r.message;
-        if (ollama_ok_ and not was_ok) llm_.warmup();   // load the model before the first question pays for it
+        if (ollama_ok_ and not was_ok) llm_->warmup();   // load the model before the first question pays for it
         refresh_status_bar();
     });
 }
@@ -299,7 +299,7 @@ void ChatSession::ping_llm()
 void ChatSession::refresh_status_bar()
 {
     if (window_)
-        window_->set_status(cfg_.llm.model, ollama_ok_ ? QStringLiteral("ollama ok") : ollama_msg_, ollama_ok_,
+        window_->set_status(llm_->model(), ollama_ok_ ? llm_->backend_name() + QStringLiteral(" ok") : ollama_msg_, ollama_ok_,
                             controller_present_, gpu_label_);
 }
 
@@ -313,6 +313,7 @@ void ChatSession::poll_gpu()
 
 void ChatSession::setup_vlm_status()
 {
+    if (cfg_.llm_backend != "ollama") return;   // a hosted API: no remote GPU to report on
     const QUrl url(cfg_.llm.url);
     const QString host = url.host();
     std::vector<std::string> mine;
@@ -608,7 +609,7 @@ void ChatSession::on_user_text(const QString& text)
     // 3. the model.
     // ★ Busy (the person's previous message, or a robot event's turn): HOLD it, never drop it. drain_wakes answers
     //   it as soon as the model is free, before any robot event.
-    if (llm_.busy() or planner_.has_value() or not held_.empty())
+    if (llm_->busy() or planner_.has_value() or not held_.empty())
     {
         held_.hold(text.toStdString());
         wake_turn_ = wake_in_flight;
@@ -1214,7 +1215,7 @@ void ChatSession::ask_model(bool followup, bool offer_tools)
     }
     log_.write("request", QJsonObject{{"followup", followup}, {"state", q(digest_.text)}, {"n_messages", msgs.size()},
                                       {"tools", tools}, {"history", redact_images(hist)}});
-    const bool ok = llm_.chat(msgs, tools, OllamaClient::Callbacks{
+    const bool ok = llm_->chat(msgs, tools, LlmClient::Callbacks{
         .on_token = [this](const QString& tok)
         {
             if (not turn_.streaming) { window_->begin_assistant(); turn_.streaming = true; }
@@ -2253,7 +2254,7 @@ void ChatSession::track_questions()
         raised_.reset();   // LTOM closed it (answered, the link cut, or the object gone)
         reraise_due_ = false;
     }
-    const bool quiet = not llm_.busy() and not planner_.has_value() and not pending_mission_.has_value() and
+    const bool quiet = not llm_->busy() and not planner_.has_value() and not pending_mission_.has_value() and
                        not pending_claim_.has_value() and not posted_claim_.has_value();
     if (not quiet) return;
     const auto find_q = [&](std::uint64_t stamp) { return std::ranges::find(questions_, stamp, &rc::chat::OpenQuestion::stamp); };
@@ -2325,7 +2326,7 @@ void ChatSession::check_claim_answer()
         window_->begin_assistant();
         window_->append_token(q(text));
         window_->end_assistant();
-        if (not llm_.busy()) push_history({{"role", "assistant"}, {"content", q(text)}});
+        if (not llm_->busy()) push_history({{"role", "assistant"}, {"content", q(text)}});
     };
     const auto now = static_cast<std::int64_t>(rc::provenance::now_ms());
     if (human_.answer_stamp == posted_claim_->stamp)
@@ -2486,7 +2487,7 @@ void ChatSession::run_planner()
 {
     if (not planner_.has_value())   // dropped meanwhile (the person spoke, Esc, new conversation)
     {
-        if (not llm_.busy()) window_->set_busy(false);   // a message that went to the model keeps its own indicator
+        if (not llm_->busy()) window_->set_busy(false);   // a message that went to the model keeps its own indicator
         return;
     }
     QString skills;
@@ -2506,14 +2507,14 @@ void ChatSession::run_planner()
                                                                                 planner_->from_wake))}}};
     for (const auto& m : planner_->rounds) msgs.append(m);
     planner_->reply.clear();
-    const QString model = cfg_.llm.planner_model.isEmpty() ? cfg_.llm.model : cfg_.llm.planner_model;
+    const QString model = llm_->planner_model();
     log_.write("planner_request", QJsonObject{{"model", model}, {"request", planner_->request},
                                               {"said", planner_->from_wake ? QString{} : planner_->request_text},
                                               {"fixes", planner_->fixes},
                                               // what the planner was told: a plan is judged against this, not a guess
                                               // (live 2026-11-10 the log could not show whether it had the poses)
                                               {"state", state}});
-    const bool ok = llm_.chat(msgs, {}, OllamaClient::Callbacks{
+    const bool ok = llm_->chat(msgs, {}, LlmClient::Callbacks{
         .on_token = [this](const QString& tok) { if (planner_.has_value()) planner_->reply += tok; },
         .on_tool_calls = {},
         .on_done = [this](const ChatStats& st)
@@ -2614,7 +2615,7 @@ void ChatSession::drop_planner(const QString& result)
     if (not planner_.has_value()) return;
     const QString request = planner_->request;
     planner_.reset();   // before cancel(): the request's on_error then finds no job
-    if (llm_.busy()) llm_.cancel();
+    if (llm_->busy()) llm_->cancel();
     window_->set_busy(false);
     log_.write("query", QJsonObject{{"tool", "plan_mission"}, {"args", QJsonObject{{"request", request}}}, {"result", result}});
     push_history({{"role", "tool"}, {"tool_name", "plan_mission"}, {"content", result}});
@@ -3368,7 +3369,7 @@ void ChatSession::drain_wakes()
 {
     // ★ Never while a model request or a planner job is in flight: a wake is not the person speaking, so it must not
     //   resolve a plan (on_user_text's rule) nor interleave with a tool round.
-    auto turn = next_idle_turn(held_, wakes_, llm_.busy() or planner_.has_value());
+    auto turn = next_idle_turn(held_, wakes_, llm_->busy() or planner_.has_value());
     if (not turn.has_value()) return;
     if (turn->from_person)
     {
