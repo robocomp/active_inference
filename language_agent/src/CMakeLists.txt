@@ -43,6 +43,7 @@ LIST(APPEND SOURCES
   ../src/canvas_lidar.cpp
   ../src/mission_watch.cpp
   ../src/system_reader.cpp
+  ../src/residual_facts.cpp
 )
 
 # no-char8_t to avoid a problem with ICE Connection lib.
