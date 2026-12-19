@@ -167,6 +167,8 @@ rc::chat::SessionConfig SpecificWorker::load_session_config(const ConfigLoader& 
             "look(): the same for the 2:1 Ricoh panorama (1280x640 ~1070 tokens; 1920x960 ~1800 and saw no more)");
     c.look_jpeg_quality = r.i("Chat.look_jpeg_quality", 80, "look(): JPEG quality 1..100 of the attached frame");
     c.canvas_dir = r.s("Canvas.dir", "canvas", "side canvas: bootstrap.py, rcanvas.py, stock/ and library/ scripts");
+    c.canvas_library_dir = r.s("Canvas.library_dir", "~/.local/share/robocomp/canvas_library",
+            "side canvas: where saved drawing scripts live; outside any checkout so every worktree shares one library");
     c.canvas_timeout_ms = r.i("Canvas.timeout_ms", 10000, "side canvas: a drawing script is killed after this long");
     c.canvas_live_period_ms = r.i("Canvas.live_period_ms", 100,
             "side canvas: a live drawing redraws at most this often (a redraw still in flight skips the tick)");

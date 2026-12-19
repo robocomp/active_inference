@@ -149,7 +149,8 @@ struct SessionConfig
     int look_max_side = 1280;          ///< look(): front frame shrunk to this longest side (px); see image_prep.h
     int look_max_side_360 = 1280;      ///< look(): the same for the 2:1 panorama
     int look_jpeg_quality = 80;
-    std::string canvas_dir = "canvas";   ///< bootstrap.py, rcanvas.py, stock/, library/ (canvas_runner.h)
+    std::string canvas_dir = "canvas";   ///< bootstrap.py, rcanvas.py, stock/ (canvas_runner.h)
+    std::string canvas_library_dir = "~/.local/share/robocomp/canvas_library";   ///< saved scripts, SHARED by every checkout
     int canvas_timeout_ms = 10000;       ///< a canvas script is killed after this long
     int canvas_live_period_ms = 100;     ///< live drawings redraw at most this often (a redraw in flight skips a tick)
     std::string canvas_memory_max = "1G";
@@ -231,7 +232,13 @@ private:
     QStringList canvas_library() const;   ///< stock + saved script names
     void write_canvas_inputs(const CanvasJob& job);
     void tick_canvas();                   ///< live re-run
-    void save_canvas_script(const QString& name);
+    QString save_canvas_script(const QString& name);   ///< the outcome line (also shown in the chat)
+    [[nodiscard]] QString canvas_library_dir() const;   ///< canvas_library_dir with ~ expanded, absolute
+    /// Write the current canvas script to the library as `name`. replace=false: an identical script already there is just
+    /// marked used, a different one gets name_2, _3, ... Returns the name written ("" if the file could not be written).
+    QString write_library_script(const QString& name, bool replace);
+    void auto_save_canvas_script();   ///< after a model-written drawing ran: keep it under its title
+    [[nodiscard]] bool is_reserved_canvas_name(const QString& name) const;
     /// plan_mission(request): queue the planner request (run_planner, after this turn's on_done); "" = queued, else
     /// the tool result at once (a refusal).
     QString queue_planner(const QJsonObject& args);

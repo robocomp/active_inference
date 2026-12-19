@@ -1116,6 +1116,10 @@ QJsonArray ChatSession::tools_json() const
                                              {"description", "one list of cells per row, as many cells as the header"}}}},
             QJsonArray{"title", "rows"}));
         tools.append(tool_def("hide_canvas", "Close the drawing canvas beside the chat.", QJsonObject{}, {}));
+        tools.append(tool_def("save_drawing",
+            "Every drawing draw makes is already kept under its title. Use this only when the person asks to keep, save "
+            "or name the picture now on the canvas under a name THEY choose; show then draws it by that name later.",
+            QJsonObject{{"name", str("a short name, letters/digits/_, e.g. 'object_distances'")}}, QJsonArray{"name"}));
     }
     tools.append(tool_def("look",
         "Look through a camera now: the current picture is shown to YOU (not to the person) in the next message, so you "
@@ -1421,6 +1425,7 @@ QString ChatSession::answer_query(const QString& name, const QJsonObject& args)
     if (name == "look") return do_look(args);
     if (name == "draw" or name == "show") return do_draw(name, args);
     if (name == "table") return do_table(args);
+    if (name == "save_drawing") return save_canvas_script(args.value("name").toString());
     if (name == "hide_canvas")
     {
         canvas_stop();
@@ -2704,8 +2709,8 @@ void ChatSession::on_sim_door_done(int code)
 QStringList ChatSession::canvas_library() const
 {
     QStringList names;
-    for (const char* sub : {"/stock", "/library"})
-        for (const QFileInfo& f : QDir(canvas_runner_.canvas_dir() + sub).entryInfoList({"*.py"}, QDir::Files, QDir::Name))
+    for (const QString& dir : {canvas_runner_.canvas_dir() + "/stock", canvas_library_dir()})
+        for (const QFileInfo& f : QDir(dir).entryInfoList({"*.py"}, QDir::Files, QDir::Name))
             if (not names.contains(f.completeBaseName()) and f.completeBaseName() != "table")   // the table tool's
                 names.append(f.completeBaseName());
     if (not names.contains("plan")) names.append("plan");     // not a script: the plan page of the canvas
@@ -2716,12 +2721,14 @@ QStringList ChatSession::canvas_library() const
 
 std::optional<CanvasJob> ChatSession::library_job(const QString& name, const QStringList& args) const
 {
-    for (const char* sub : {"/stock/", "/library/"})
+    for (const QString& dir : {canvas_runner_.canvas_dir() + "/stock", canvas_library_dir()})
     {
-        const QString path = canvas_runner_.canvas_dir() + sub + name + ".py";
+        const QString path = dir + "/" + name + ".py";
         QFile f(path);
         if (not f.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
         CanvasJob job{.title = name, .script_path = path, .args = args, .source = QString::fromUtf8(f.readAll())};
+        if (dir == canvas_library_dir())   // last use = the file's mtime: what a later clean-up of unused scripts reads
+            if (QFile used(path); used.open(QIODevice::Append)) used.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
         job.wants_images = job.source.contains("image(");
         job.wants_graph = job.source.contains("graph(");
         return job;
@@ -2807,6 +2814,7 @@ QString ChatSession::draw_now(CanvasJob job, bool savable)
     canvas_job_ = std::move(job);
     canvas_savable_ = savable;
     canvas_live_ = canvas_job_.live;
+    if (savable) auto_save_canvas_script();   // every model-written drawing that ran is kept (owner 12-19)
     return {};
 }
 
@@ -3061,27 +3069,73 @@ QString ChatSession::do_table(const QJsonObject& args)
     return QStringLiteral("OK: the table '%1' is on the canvas beside the chat.").arg(shown);
 }
 
-void ChatSession::save_canvas_script(const QString& raw)
+QString ChatSession::canvas_library_dir() const
 {
-    const QString name = q(canvas_script_name(raw.toStdString()));
-    if (name.isEmpty() or canvas_job_.source.isEmpty())
-    {
-        window_->append_system(QStringLiteral("canvas: nothing to save under that name"));
-        return;
-    }
-    const QString dir = canvas_runner_.canvas_dir() + QStringLiteral("/library");
+    QString d = q(cfg_.canvas_library_dir);
+    if (d.startsWith("~/")) d = QDir::homePath() + d.mid(1);
+    return QFileInfo(d).absoluteFilePath();
+}
+
+namespace
+{
+/// The script body without the "# <title> — saved from the chat canvas <date>" header a library file carries.
+QString script_body(const QString& src)
+{
+    if (src.startsWith("# ") and src.section('\n', 0, 0).contains(" — saved from the chat canvas ")) return src.section('\n', 1);
+    return src;
+}
+}   // namespace
+
+QString ChatSession::write_library_script(const QString& name, bool replace)
+{
+    const QString dir = canvas_library_dir();
     QDir().mkpath(dir);
-    QFile f(dir + "/" + name + ".py");
-    if (not f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+    const QString body = script_body(canvas_job_.source);
+    QString chosen = name;
+    for (int k = 2; not replace and QFile::exists(dir + "/" + chosen + ".py"); ++k)
     {
-        window_->append_system(QStringLiteral("canvas: cannot save — ") + f.errorString());
-        return;
+        QFile old(dir + "/" + chosen + ".py");
+        if (old.open(QIODevice::ReadOnly | QIODevice::Text) and script_body(QString::fromUtf8(old.readAll())) == body)
+        {   // the same script again: keep the file, mark it used
+            old.close();
+            old.open(QIODevice::Append);
+            old.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
+            return chosen;
+        }
+        chosen = name.left(37) + "_" + QString::number(k);
     }
+    QFile f(dir + "/" + chosen + ".py");
+    if (not f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) return {};
     f.write(QStringLiteral("# %1 — saved from the chat canvas %2\n")
                 .arg(canvas_job_.title, QDateTime::currentDateTime().toString(Qt::ISODate)).toUtf8());
-    f.write(canvas_job_.source.toUtf8());
-    log_.write("draw_saved", QJsonObject{{"name", name}, {"title", canvas_job_.title}});
-    window_->append_system(QStringLiteral("canvas: saved as '%1' — ask for it by name next time").arg(name));
+    f.write(body.toUtf8());
+    log_.write("draw_saved", QJsonObject{{"name", chosen}, {"title", canvas_job_.title}, {"dir", dir}});
+    return chosen;
+}
+
+bool ChatSession::is_reserved_canvas_name(const QString& name) const
+{
+    return QFile::exists(canvas_runner_.canvas_dir() + "/stock/" + name + ".py") or name == "plan" or name == "model" or name == "lidar";
+}
+
+void ChatSession::auto_save_canvas_script()
+{
+    QString name = q(canvas_script_name(canvas_job_.title.toStdString()));
+    if (name.isEmpty()) name = QStringLiteral("drawing");
+    if (is_reserved_canvas_name(name)) name += QStringLiteral("_mine");
+    const QString kept = write_library_script(name, false);
+    if (not kept.isEmpty()) window_->append_system(QStringLiteral("canvas: kept as '%1'").arg(kept));
+}
+
+QString ChatSession::save_canvas_script(const QString& raw)
+{
+    const auto said = [this](const QString& line) { window_->append_system(QStringLiteral("canvas: ") + line); return line; };
+    const QString name = q(canvas_script_name(raw.toStdString()));
+    if (name.isEmpty()) return said(QStringLiteral("FAILED: give a name of letters, digits or _"));
+    if (canvas_job_.source.isEmpty()) return said(QStringLiteral("FAILED: the canvas shows no script-drawn picture to save"));
+    if (is_reserved_canvas_name(name)) return said(QStringLiteral("FAILED: '%1' is a ready-made drawing; choose another name").arg(name));
+    if (write_library_script(name, true).isEmpty()) return said(QStringLiteral("FAILED: cannot write to ") + canvas_library_dir());
+    return said(QStringLiteral("OK: saved as '%1'; show it by that name next time").arg(name));
 }
 
 QString ChatSession::do_look(const QJsonObject& args)
