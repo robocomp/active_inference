@@ -123,7 +123,7 @@ def test_fetch_text_user_agent_generic(monkeypatch):
     ('84"W', {"W": 2.1336}),
     ('84.5"W', {"W": 2.1463}),
     ("7'W", {"W": 2.1336}),
-    ('84"L x 36"W x 34"H', {"H": 0.8636}),   # L and W both map to W with different values: W rejected, never guessed
+    ('84"L x 36"W x 34"H', {"W": 2.1336, "D": 0.9144, "H": 0.8636}),   # L and W both labelled: L->W, W->D
     ("Overall: 84'' W x 36'' D", {"W": 2.1336, "D": 0.9144}),
     ('84" W 36" D 34" H', {"W": 2.1336, "D": 0.9144, "H": 0.8636}),
 ])

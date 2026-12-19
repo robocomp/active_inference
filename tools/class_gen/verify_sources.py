@@ -145,6 +145,14 @@ def _parse(quote: str) -> tuple[dict[str, float], bool]:
     dims: dict[str, float] = {}
     ambiguous = False
     spans: list[tuple[int, int]] = []
+    # furniture L x W x H convention: when a quote labels BOTH length and width, L is the width axis
+    # and W is the depth; W alone stays W.
+    has_l = re.search(r"(?<![A-Za-z])(?:L|length|largo)(?![A-Za-z])", q, re.I)
+    has_w = re.search(r"(?<![A-Za-z])(?:W|width|ancho)(?![A-Za-z])", q, re.I)
+
+    def lab(name: str) -> str:
+        k = _LABEL[name.lower()]
+        return "D" if (has_l and has_w and name.lower() in ("w", "width", "ancho")) else k
     conflicted: set[str] = set()
 
     def take(key: str, v, span) -> None:
@@ -173,7 +181,7 @@ def _parse(quote: str) -> tuple[dict[str, float], bool]:
         for m in re.finditer(pat, q, re.I):
             if not free(m.span()):
                 continue
-            keys = [_LABEL[m.group(f"l{i}").lower()] for i in (1, 2, 3)]
+            keys = [lab(m.group(f"l{i}")) for i in (1, 2, 3)]
             last = m.group("u3")
             for i, k in enumerate(keys, start=1):
                 take(k, _measure(m, str(i), m.group(f"u{i}") or last), m.span())
@@ -185,10 +193,10 @@ def _parse(quote: str) -> tuple[dict[str, float], bool]:
                         and not re.search(rf"\d\s*{_UNIT}\s*{_LAB}\s*$", pre, re.I))   # that label is a suffix of the previous number
         if prefix_owned or not free(m.span()):
             continue
-        take(_LABEL[m.group("l").lower()], _measure(m, ""), m.span())
+        take(lab(m.group("l")), _measure(m, ""), m.span())
     for m in re.finditer(rf"(?<![A-Za-z])(?P<l>{_LAB})\s*[:=]?\s*{_mk('')}", q, re.I):
         if free(m.span()):
-            take(_LABEL[m.group("l").lower()], _measure(m, ""), m.span())
+            take(lab(m.group("l")), _measure(m, ""), m.span())
     return dims, ambiguous
 
 
