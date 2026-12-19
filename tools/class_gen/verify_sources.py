@@ -90,6 +90,9 @@ _NUM = r"\d+(?:[.,]\d+)*"
 _FR = r"(?:[½¼¾⅓⅔⅛⅜⅝⅞]|\d/\d)"
 _UNIT = r"(?:mm|cm|meters|metres|meter|metre|m|inches|inch|in|feet|foot|ft|\"|')"
 _AMBIG = object()
+# A label preceded by one of these names a PART or the packaging, not the overall size ("Seat Height").
+_QUAL = re.compile(r"(?<![A-Za-z])(?:seat|arm|armrest|back|backrest|leg|cushion|interior|inside|inner|clearance|"
+                   r"shelf|drawer|door|opening|box|packaging|package|carton|shipping)s?[\s-]*$", re.I)
 
 
 def _mk(sfx: str, unit_optional: bool = False) -> str:
@@ -179,7 +182,7 @@ def _parse(quote: str) -> tuple[dict[str, float], bool]:
     pats = [rf"{trip}\s*[(\[]?\s*{labs}", rf"\b{labs}\s*[:=]?\s*{trip}"]
     for pat in pats:
         for m in re.finditer(pat, q, re.I):
-            if not free(m.span()):
+            if not free(m.span()) or _QUAL.search(q[:m.start()]):
                 continue
             keys = [lab(m.group(f"l{i}")) for i in (1, 2, 3)]
             last = m.group("u3")
@@ -196,7 +199,7 @@ def _parse(quote: str) -> tuple[dict[str, float], bool]:
     else:
         style = suf_re
     for m in style.finditer(q):
-        if free(m.span()):
+        if free(m.span()) and not _QUAL.search(q[:m.start()]):
             take(lab(m.group("l")), _measure(m, ""), m.span())
     return dims, ambiguous
 

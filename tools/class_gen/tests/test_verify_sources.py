@@ -137,3 +137,16 @@ def test_parse_dims_retail_formats(quote, expected):
 def test_double_apostrophe_page_matches():
     page = lambda u: "Overall: 84\u2019\u2019 W x 36\u2019\u2019 D"
     assert verify(cand("Overall: 84'' W"), fetch=page).ok
+
+
+@pytest.mark.parametrize("quote,expected", [
+    ('Seat Height 18" Width 84"', {"W": 2.1336}),
+    ('Arm Height 25" Width 84" Depth 36"', {"W": 2.1336, "D": 0.9144}),
+    ('Overall Height 34" Seat Height 18"', {"H": 0.8636}),
+    ('84" W x 36" D x 34" H, seat height 18"', {"W": 2.1336, "D": 0.9144, "H": 0.8636}),
+    ('Seat Depth 22" Depth 36"', {"D": 0.9144}),
+    ("Package dimensions: 90 x 40 x 38 in", {}),
+    ('Package Height 40" Product Height 34"', {"H": 0.8636}),
+])
+def test_qualified_labels_are_not_overall(quote, expected):
+    assert parse_dims(quote) == pytest.approx(expected)
