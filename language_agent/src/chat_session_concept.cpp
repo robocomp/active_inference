@@ -180,6 +180,19 @@ void ChatSession::tick_concept()
     switch (concept_loop_.stage())
     {
         case St::asked:
+            if (concept_overlay_pending_)
+            {
+                if (auto fr = cameras_.grab(Camera::front); fr.has_value())
+                {
+                    concept_overlay_pending_ = false;
+                    concept_show_overlay(fr->bgr.clone(), false);
+                }
+                else if (not concept_overlay_logged_)
+                {
+                    concept_overlay_logged_ = true;
+                    log_.write("concept_overlay_wait", QJsonObject{{"why", q(fr.error())}});
+                }
+            }
             // An unanswered question: the loop's own window rule turns a late message into "no" and parks the node.
             if (now - concept_asked_ms_ > fleet::kConfirmWindowMs)
             {
@@ -231,8 +244,7 @@ void ChatSession::tick_concept()
             concept_where_ = where.empty() ? "in " + cand->room_name : std::string(where);
             log_.write("concept_candidate", QJsonObject{{"residual", q(cand->name)}, {"x", cand->x}, {"y", cand->y}, {"w", cand->w},
                                                         {"d", cand->d}, {"h", cand->h}, {"n", cand->n_cells}, {"where", q(concept_where_)}});
-            if (auto fr = cameras_.grab(Camera::front); fr.has_value())
-                concept_show_overlay(fr->bgr.clone(), false);   // shown WITH the question, before any yes (owner 12-19)
+            concept_overlay_pending_ = true;   // shown WITH the question, before any yes (owner 12-19); retried below until a frame exists
             concept_ask_turn_ = user_turn_;
             concept_asked_ms_ = now;
             concept_label_.clear();
@@ -373,7 +385,11 @@ void ChatSession::concept_show_overlay(const cv::Mat& frame, bool save)
 {
     const auto cam = zed_camera(*G_, frame.cols, frame.rows);
     const auto T = inner_->get_transformation_matrix("zed", concept_obs_.room_name);
-    if (not cam.has_value() or not T.has_value()) return;
+    if (not cam.has_value() or not T.has_value())
+    {
+        log_.write("concept_overlay_skip", QJsonObject{{"camera", cam.has_value()}, {"zed_from_room", T.has_value()}});
+        return;
+    }
     const auto corners = corners_in_zed(*inner_, concept_obs_);
     const auto rect = corners.has_value() ? concept_view::crop_of_corners(*corners, *cam) : std::nullopt;
     const cv::Mat ov = residual_overlay(frame, *T, residual_reader_.cells_of(concept_obs_.id), residual_reader_.cell_size(),
