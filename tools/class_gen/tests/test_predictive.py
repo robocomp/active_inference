@@ -32,7 +32,7 @@ def test_n3_falls_back_flagged(tmp_path):
     p = tsv(tmp_path, [(.7, "https://a.com/x"), (.8, "https://b.com/x"), (.9, "https://c.com/x")])
     h = predictive.numbers_for(p, "x", "floor_furniture", [])["H"]
     assert h["from"] == "hyperprior"
-    assert "n 3 < N_MIN 4" in h["reason"]
+    assert "3 verified sources (< N_MIN 4)" in h["reason"] and h["n_sources"] == 3 and h["n"] == 0
 
 
 def test_refuses_webots_host(tmp_path):
@@ -79,3 +79,31 @@ def test_wide_positive_sample_has_positive_lower_bound():
 def test_ratio_bounds_stay_inside_the_unit_interval():
     r = predictive.predict([0.125, 0.088, 0.108, 0.170], ratio=True)
     assert 0.0 < r["band_bottom_999"] < 0.088 and 0.170 < r["band_top_999"] < 1.0
+
+
+SOFA_PRIOR = {"H": {"mean": 0.83, "sd": 0.07, "min": 0.65, "max": 1.0, "source": "model"},
+              "w": {"mean": 1.65, "sd": 0.12, "min": 1.3, "max": 2.0, "source": "model"},
+              "d": {"mean": 0.90, "sd": 0.07, "min": 0.7, "max": 1.1, "source": "model"}}
+
+
+def test_class_prior_comes_before_the_family_hyperprior(tmp_path):
+    """Live 12-19: one sofa source (< N_MIN) fell back to a floor-furniture pool, H mean 1.41 m. The class's own range wins."""
+    p = tsv(tmp_path, [(0.89, "https://a.com/x")])
+    h = predictive.numbers_for(p, "sofa", "floor_furniture", [], class_prior=SOFA_PRIOR)["H"]
+    assert h["from"] == "class_knowledge" and h["mean"] == 0.83
+    assert h["band_bottom_999"] == 0.65 and h["band_top_999"] == 1.0
+    assert h["sd"] == pytest.approx(0.35 / 12 ** 0.5)          # the stated range, wider than the model's own 0.07
+    assert h["n_sources"] == 1 and len(h["cited"]) == 1
+
+
+def test_class_prior_through_an_alias_and_not_for_parts():
+    al = {"sofa_width": "w"}
+    assert predictive.prior_for("floor_furniture", "sofa_width", al, SOFA_PRIOR)["mean"] == 1.65
+    part = predictive.prior_for("floor_furniture", "seat_top_over_h", al, SOFA_PRIOR)
+    assert part["from"] == "hyperprior" and part["band_top_999"] == 1.0
+
+
+def test_enough_sources_ignore_the_class_prior(tmp_path):
+    p = tsv(tmp_path, [(.7, "https://a.com/x"), (.8, "https://b.com/x"), (.9, "https://c.com/x"), (.85, "https://d.com/x")])
+    h = predictive.numbers_for(p, "sofa", "floor_furniture", [], class_prior=SOFA_PRIOR)["H"]
+    assert h["from"] == "sources" and h["n_sources"] == 4

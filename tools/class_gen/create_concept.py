@@ -65,8 +65,10 @@ def _log(path: Path, rec: dict) -> None:
         f.write(json.dumps(rec) + "\n")
 
 
-def real_stages(cls: str, repo: Path, bin_dir, ollama_url: str = None, model: str = None, llm: str = "gemma") -> dict:
+def real_stages(cls: str, repo: Path, bin_dir, ollama_url: str = None, model: str = None, llm: str = "gemma",
+                box_only: bool = False) -> dict:
     import assemble_manifest
+    import class_knowledge
     import claude_fallback
     import draft_structure
     import find_sources
@@ -93,10 +95,18 @@ def real_stages(cls: str, repo: Path, bin_dir, ollama_url: str = None, model: st
         return find_sources.find_sources(cls_, ["W", "D", "H"], tsv, log, names=search_names(sk), feedback=feedback, **kw)
 
     def assemble(sk, tsv, staged, prov):
-        return assemble_manifest.assemble(sk, tsv, staged, agent_id=next_free_agent_id(repo), provenance=prov)
+        # owner 12-19: the class's own typical size (Claude, label only) is the fallback before the family hyperprior.
+        # A failed call leaves the hyperprior in place and says so; it never stops the card.
+        try:
+            cp = class_knowledge.class_size_prior(cls, cache=Path(staged) / "class_prior.json",
+                                                  log_path=Path(staged) / "class_prior_log.jsonl")
+        except Exception as e:
+            print(f"[class prior] unavailable ({type(e).__name__}: {e}); family hyperprior only", file=sys.stderr)
+            cp = None
+        return assemble_manifest.assemble(sk, tsv, staged, agent_id=next_free_agent_id(repo), provenance=prov, class_prior=cp)
 
     def review(staged, tsv, log):
-        return review_card.review(staged, tsv, log_path=log)
+        return review_card.review(staged, tsv, log_path=log, box_only=box_only)
 
     return dict(draft=draft, sources=sources, assemble=assemble,
                 manifest_gate=lambda m: real_manifest_gate(m, bin_dir),
@@ -135,7 +145,7 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
     if not cls or cls != label:
         return fail("label", f"label {label!r} has slug {cls!r}: needs the Label engine change")
     try:
-        stages = stages or real_stages(cls, Path(repo), bin_dir, ollama_url, model, llm)
+        stages = stages or real_stages(cls, Path(repo), bin_dir, ollama_url, model, llm, box_only)
         staged.mkdir(parents=True, exist_ok=True)
         log = staged / "pipeline_log.jsonl"
         description = Path(description_file).read_text(encoding="utf-8").strip() if description_file else ""

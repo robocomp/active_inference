@@ -93,11 +93,44 @@ def _hyperprior(family: str, quantity: str) -> dict:
             "hyperprior_source": e["source"]}
 
 
-def prior_for(family: str, quantity: str, aliases: dict[str, str] | None = None) -> dict:
+ENVELOPE_KEYS = ("H", "w", "d")
+
+
+def _envelope_key(quantity: str, aliases: dict[str, str] | None) -> str | None:
+    """The family envelope key ("H", "w", "d") a quantity stands for, by its own name or through the skeleton's alias."""
+    if quantity in ENVELOPE_KEYS:
+        return quantity
+    k = (aliases or {}).get(quantity)
+    return k if k in ENVELOPE_KEYS else None
+
+
+def knowledge_prior(entry: dict) -> dict:
+    """The CLASS prior from model knowledge (class_knowledge.py, owner 12-19): Claude's typical size range of the class itself, asked
+    by its label alone. It is knowledge, not a measurement, so its spread is the honest one of its own stated range: the mean is the
+    model's, the sd that of a uniform over [min, max] (wider than the model's own sd, which is kept in the why), the 0.999 bounds the
+    range ends. Positive by construction (min > 0 is validated where it is read)."""
+    lo, hi, mean = float(entry["min"]), float(entry["max"]), float(entry["mean"])
+    sd = (hi - lo) / math.sqrt(12)
+    return {"n": 0, "mean": mean, "s": sd, "t_scale": sd, "sd": sd, "band_top_999": hi, "band_bottom_999": lo,
+            "from": "class_knowledge", "knowledge_source": str(entry.get("source", "model knowledge")),
+            "knowledge_sd": float(entry["sd"])}
+
+
+def prior_for(family: str, quantity: str, aliases: dict[str, str] | None = None,
+              class_prior: dict[str, dict] | None = None) -> dict:
     """The fallback prior of a quantity short of N_MIN sources: the family hyperprior under its own name, else under its envelope
     key (aliases: "sofa_width" -> "w"), else (owner 12-19) the UNINFORMATIVE prior of a part quantity, which no web search covers:
     a ratio is uniform over (0, 1), a part length uniform over (0, the family's largest envelope bound). Maximum entropy on the
-    only support the model knows, so the sigma is honest; REVIEW.md flags it like every hyperprior."""
+    only support the model knows, so the sigma is honest; REVIEW.md flags it like every hyperprior.
+    class_prior (owner 12-19), keyed by envelope key, comes FIRST for an envelope quantity: the class's own typical range beats a
+    family range pooled over other classes (a sofa is not a wardrobe). Every return carries its "from"."""
+    k = _envelope_key(quantity, aliases)
+    if class_prior and k in class_prior:
+        return knowledge_prior(class_prior[k])
+    return {**_prior_for_family(family, quantity, aliases), "from": "hyperprior"}
+
+
+def _prior_for_family(family: str, quantity: str, aliases: dict[str, str] | None = None) -> dict:
     try:
         return _hyperprior(family, quantity)
     except ValueError:
@@ -128,7 +161,7 @@ def quantity_key(row: dict) -> str:
 
 
 def numbers_for(sources_tsv: Path, cls: str, family: str, proto_dims: list[float],
-                aliases: dict[str, str] | None = None) -> dict[str, dict]:
+                aliases: dict[str, str] | None = None, class_prior: dict[str, dict] | None = None) -> dict[str, dict]:
     """aliases maps a skeleton's own name for an envelope quantity ("sofa_width") to its family key ("w"), so a quantity
     with too few sources falls back to the family hyperprior under either name."""
     rows = _read(Path(sources_tsv))
@@ -155,9 +188,12 @@ def numbers_for(sources_tsv: Path, cls: str, family: str, proto_dims: list[float
             d = predict(q["vals"], ratio=_is_ratio(quantity))
             d["from"] = "sources"
         else:
-            d = prior_for(family, quantity, aliases)
-            d["from"] = "hyperprior"
-            d["reason"] = f"n {n} < N_MIN {N_MIN}"
+            d = prior_for(family, quantity, aliases, class_prior)
+            # n stays the predictive's own count (0: nothing was fitted); n_sources says what the table held (live 12-19: the
+            # reviewer read "n=0" beside "n 1" as a contradiction)
+            d["reason"] = (f"{n} verified source{'s' if n != 1 else ''} (< N_MIN {N_MIN}) cited as evidence, not fitted"
+                           if n else "no verified source")
+        d["n_sources"] = n
         d["cited"] = q["cited"]
         d["refused"] = q["refused"]
         result[quantity] = d

@@ -290,3 +290,36 @@ def test_custom_envelope_names_with_too_few_sources_fall_back_to_the_family_key(
         assert nums[q]["from"] == "hyperprior" and nums[q]["mean"] == pytest.approx(want["mean"])
         assert len(nums[q]["cited"]) == 1   # the verified row is still cited
     am.assemble(sk, one, tmp_path / "out", agent_id=99)
+
+
+def test_drafted_by_names_the_model_that_drafted():
+    assert am._drafted_by({"drafted_by": "claude-opus-5-5"}) == "claude-opus-5-5"          # --llm claude: no Gemma at all
+    assert am._drafted_by(None) == "gemma4:26b"
+    assert "fallback after 3 Gemma attempts" in am._drafted_by({"drafted_by": "claude-opus-5-5", "gemma_attempts": 3})
+
+
+def test_class_prior_reaches_the_card_and_review(tmp_path):
+    import class_knowledge
+    sk = json.loads(Path(SK).read_text())
+    empty = tmp_path / "empty.tsv"
+    empty.write_text("quantity\tvalue_m\tmaker\tproduct\turl\tnote\n")
+    cp = class_knowledge.validate({"width": {"mean": 1.65, "sd": 0.12, "min": 1.3, "max": 2.0},
+                                   "depth": {"mean": 0.9, "sd": 0.07, "min": 0.7, "max": 1.1},
+                                   "height": {"mean": 0.83, "sd": 0.07, "min": 0.65, "max": 1.0}, "note": "n"})
+    out = tmp_path / "out"
+    am.assemble(sk, empty, out, agent_id=99, class_prior=cp)
+    nums = json.loads((out / "numbers.json").read_text())
+    assert nums["H"]["from"] == "class_knowledge" and nums["H"]["mean"] == 0.83
+    review = (out / "REVIEW.md").read_text(encoding="utf-8")
+    row = next(l for l in review.splitlines() if l.startswith("| H |"))
+    assert "**FLAG: class prior from model knowledge**" in row
+    assert "class prior from model knowledge" in (out / f"{sk['class']}.concept.toml").read_text()
+
+
+def test_class_knowledge_rejects_an_inverted_range():
+    import class_knowledge
+    bad = {"width": {"mean": 1.0, "sd": 0.1, "min": 1.2, "max": 2.0},
+           "depth": {"mean": 0.9, "sd": 0.07, "min": 0.7, "max": 1.1},
+           "height": {"mean": 0.83, "sd": 0.07, "min": 0.65, "max": 1.0}, "note": ""}
+    with pytest.raises(ValueError):
+        class_knowledge.validate(bad)

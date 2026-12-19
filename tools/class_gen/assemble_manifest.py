@@ -86,11 +86,12 @@ def search_names(sk: dict) -> dict[str, str]:
 OWNER_DIR = HERE / "owner_priors"
 
 
-def resolve_numbers(sk: dict, sources_tsv, proto_dims, owner_dir: Path | None = None) -> dict[str, dict]:
+def resolve_numbers(sk: dict, sources_tsv, proto_dims, owner_dir: Path | None = None,
+                    class_prior: dict[str, dict] | None = None) -> dict[str, dict]:
     """numbers_for plus the quantities the sheets did not cover: the envelope names and any token with a family entry, then the OWNER
     overrides (owner_priors/<slug>.toml), which replace a quantity's derived predictive; the derived one is kept under 'source_derived'."""
     nums = predictive.numbers_for(Path(sources_tsv), sk["class"], sk["family"], list(proto_dims),
-                                  aliases={v: k for k, v in envelope_names(sk).items()})
+                                  aliases={v: k for k, v in envelope_names(sk).items()}, class_prior=class_prior)
     ov_path = (owner_dir or OWNER_DIR) / f"{slug(sk['class'])}.toml"
     if ov_path.exists():
         with open(ov_path, "rb") as f:
@@ -126,10 +127,10 @@ def resolve_numbers(sk: dict, sources_tsv, proto_dims, owner_dir: Path | None = 
             continue
         try:
             # own name, else the envelope key ("bathtub_width" -> w), else the uninformative part prior (owner 12-19)
-            d = predictive.prior_for(sk["family"], q, {v: k for k, v in envelope_names(sk).items()})
+            d = predictive.prior_for(sk["family"], q, {v: k for k, v in envelope_names(sk).items()}, class_prior)
         except ValueError as e:
             raise AssembleError(q, f"no sources in the table and no family hyperprior ({e})") from e
-        d.update({"from": "hyperprior", "reason": "no rows in the sources table", "cited": [], "refused": []})
+        d.update({"reason": "no rows in the sources table", "n_sources": 0, "cited": [], "refused": []})
         nums[q] = d
     for q, d in nums.items():
         if d["sd"] is None:
@@ -141,6 +142,8 @@ def height_lower_bound(H: dict) -> float:
     """Lower end of the class's height at the SAME chosen 0.999 coverage as the band top (a CHOSEN level, not derived)."""
     if H["from"] == "hyperprior":
         return H["mean"] - H["sd"] * 3 ** 0.5   # uniform over the family range: its lower bound
+    if H["from"] == "class_knowledge":
+        return H["band_bottom_999"]             # the lower end of the class's stated range
     # FLAG: the BOUND is the log-space predictive quantile exp(m_log - t*scale_log) (predictive.py), positive by construction; the
     # manifest's mean/sd stay the linear PR1c moments. A linear mean - t*scale went to -0.67 m for a wide sample of plants.
     return H["band_bottom_999"]
@@ -153,6 +156,11 @@ def _why(q: str, d: dict) -> str:
                 + (f". Evidence kept, NOT used: n={ev['n']} sources, mean {ev['mean']!r}, sd {ev['sd']!r}" if ev else ""))
     if d["from"] == "hyperprior":
         return (f"FLAG: family hyperprior {q}: {d['reason']}; range source: {d['hyperprior_source']}")
+    if d["from"] == "class_knowledge":
+        cited = f"; evidence cited, not fitted: {'; '.join(d['cited'])}" if d.get("cited") else ""
+        return (f"FLAG: class prior from model knowledge (not a measurement) {q}: {d['reason']}; mean {d['mean']!r}, sd {d['sd']!r} = the "
+                f"spread of its stated range [{d['band_bottom_999']!r}, {d['band_top_999']!r}] (the model's own sd {d['knowledge_sd']!r} is "
+                f"narrower); {d['knowledge_source']}{cited}")
     return (f"n={d['n']} cited sources, Student-t predictive (mean {d['mean']!r}, sd {d['sd']!r}); "
             + "; ".join(d["cited"]))
 
@@ -292,7 +300,7 @@ def agent_config(cls: str, agent_id: int, tied: dict[str, float], repo: Path = R
 def _drafted_by(prov) -> str:
     prov = prov or {}
     who = prov.get("drafted_by", "gemma4:26b")
-    if who == "gemma4:26b":
+    if who == "gemma4:26b" or "gemma_attempts" not in prov:   # drafted directly (Gemma, or Claude with --llm claude)
         return who
     return f"gemma4:26b | {who} (fallback after {prov.get('gemma_attempts', '?')} Gemma attempts)"
 
@@ -302,11 +310,13 @@ def review(sk, nums, parts, agent_id, provenance=None) -> str:
          f"Structure drafted by: {_drafted_by(provenance)}\n",
          f"Skeleton: support {sk['model']['support']}, shape {sk['model']['shape']}, opens {sk['model']['opens']}, "
          f"attachment {sk['attachment']['kind']}, alignment fold {sk['alignment_fold']}, clearance {sk['clearance_face']}.\n",
-         "## Numbers\n", "| quantity | n | mean | sd | band top | from |", "|---|---|---|---|---|---|"]
+         "## Numbers\n", "| quantity | n fitted | sources found | mean | sd | band top | from |", "|---|---|---|---|---|---|---|"]
+    label = {"hyperprior": "**FLAG: family hyperprior**", "owner": "**OWNER-SET, not derived**",
+             "class_knowledge": "**FLAG: class prior from model knowledge**"}
     for q, d in nums.items():
         top = _f(d["band_top_999"]) if d["band_top_999"] is not None else "-"
-        L.append(f"| {q} | {d['n']} | {_f(d['mean'])} | {_f(d['sd'])} | {top} | "
-                 f"{'**FLAG: family hyperprior**' if d['from'] == 'hyperprior' else ('**OWNER-SET, not derived**' if d['from'] == 'owner' else 'sources')} |")
+        L.append(f"| {q} | {d['n']} | {d.get('n_sources', d['n'])} | {_f(d['mean'])} | {_f(d['sd'])} | {top} | "
+                 f"{label.get(d['from'], 'sources')} |")
     L.append("\n## Refused sources\n")
     ref = [(q, r) for q, d in nums.items() for r in d["refused"]]
     L += [f"- {q}: {r[0].get('maker')} {r[0].get('product')} — {r[1]}" for q, r in ref] or ["- none"]
@@ -327,9 +337,10 @@ def review(sk, nums, parts, agent_id, provenance=None) -> str:
     return "\n".join(L) + "\n"
 
 
-def assemble(skeleton, sources_tsv, out_dir, proto_dims=(), agent_id=None, provenance=None, owner_dir=None) -> Path:
+def assemble(skeleton, sources_tsv, out_dir, proto_dims=(), agent_id=None, provenance=None, owner_dir=None,
+             class_prior: dict[str, dict] | None = None) -> Path:
     sk = validate(skeleton if isinstance(skeleton, dict) else json.loads(Path(skeleton).read_text(encoding="utf-8")))
-    nums = resolve_numbers(sk, sources_tsv, proto_dims, owner_dir)
+    nums = resolve_numbers(sk, sources_tsv, proto_dims, owner_dir, class_prior)
     with open(HERE / "family_hyperpriors.toml", "rb") as f:
         hp = tomllib.load(f)
     try:

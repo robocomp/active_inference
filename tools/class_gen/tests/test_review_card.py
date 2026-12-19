@@ -76,3 +76,9 @@ def test_main_exit_codes(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(rc, "review", lambda *a, **k: rc.Review(False, [rc.Objection("numbers", "x")]))
     assert rc.main([str(d), str(t)]) == 1
     assert '"numbers"' in capsys.readouterr().out
+
+
+def test_box_only_note_reaches_the_reviewer_only_when_set(tmp_path):
+    d, t = staged(tmp_path)
+    assert "BOX-ONLY TEST CARD" not in rc._payload(d, t)
+    assert "BOX-ONLY TEST CARD" in rc._payload(d, t, box_only=True)
