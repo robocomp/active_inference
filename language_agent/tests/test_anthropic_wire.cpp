@@ -61,6 +61,20 @@ int main()
         ok(c.size() == 2 and c[0].toObject().value("type").toString() == "tool_result" and c[1].toObject().value("text").toString() == "next", "result then text");
         ok(o[1].toObject().value("content").toArray()[0].toObject().value("type").toString() == "text", "assistant text kept before tool_use");
     }
+    {   // live 12-20: a look() tool message's picture must reach Claude inside the tool_result (it was dropped)
+        QJsonObject t = m("tool", "OK: image attached — front camera");
+        t["images"] = QJsonArray{"QUJD"};
+        QJsonArray msgs{m("user", "what is in front?"), QJsonObject{{"role", "assistant"}, {"content", ""}, {"tool_calls", QJsonArray{call("look", {})}}},
+                        t, m("tool", "a later note")};
+        const auto o = build_request(msgs, {}, {}).value("messages").toArray();
+        const auto r = o[2].toObject().value("content").toArray();
+        ok(r.size() == 1 and r[0].toObject().value("type").toString() == "tool_result", "one tool_result for the look");
+        const auto c = r[0].toObject().value("content").toArray();
+        ok(c.size() == 3 and c[0].toObject().value("text").toString() == "OK: image attached — front camera"
+           and c[1].toObject().value("type").toString() == "image"
+           and c[1].toObject().value("source").toObject().value("data").toString() == "QUJD", "tool_result carries text then the image block");
+        ok(c[2].toObject().value("text").toString() == "a later note", "orphan text after an image result appends a text block");
+    }
     {   // images: base64 jpeg image blocks BEFORE the text; no system / tools => keys absent
         QJsonObject u = m("user", "what is this?");
         u["images"] = QJsonArray{"QUJD", "REVG"};

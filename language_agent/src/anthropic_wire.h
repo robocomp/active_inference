@@ -76,15 +76,35 @@ inline QJsonObject build_request(const QJsonArray& messages, const QJsonArray& t
         }
         else if (role == "tool")
         {
+            // A tool message may carry pictures (look(): the camera frame). Live 12-20: they were DROPPED here, so Claude read
+            // "OK: image attached" with no image and said it could not tell. A tool_result's content may hold image blocks:
+            // text first, then the images, as a block array; a text-only result stays a plain string.
+            const bool has_images = not m.value("images").toArray().isEmpty();
+            const auto result_blocks = [&](const QString& text) {
+                QJsonArray b{QJsonObject{{"type", "text"}, {"text", text}}};
+                for (const auto& im : m.value("images").toArray())
+                    b.append(QJsonObject{{"type", "image"},
+                                         {"source", QJsonObject{{"type", "base64"}, {"media_type", "image/jpeg"}, {"data", im.toString()}}}});
+                return b;
+            };
             if (not last_ids.empty())
             {
-                pending.append(QJsonObject{{"type", "tool_result"}, {"tool_use_id", last_ids.front()}, {"content", content}});
+                pending.append(QJsonObject{{"type", "tool_result"}, {"tool_use_id", last_ids.front()},
+                                           {"content", has_images ? QJsonValue(result_blocks(content)) : QJsonValue(content)}});
                 last_ids.erase(last_ids.begin());
             }
             else if (not pending.isEmpty())   // orphan: same result block
             {
                 QJsonObject last = pending.last().toObject();
-                last.insert("content", last.value("content").toString() + "\n" + content);
+                const QJsonValue prev = last.value("content");
+                if (has_images or prev.isArray())
+                {
+                    QJsonArray merged = prev.isArray() ? prev.toArray() : QJsonArray{QJsonObject{{"type", "text"}, {"text", prev.toString()}}};
+                    for (const auto& b : result_blocks(content)) merged.append(b);
+                    last.insert("content", merged);
+                }
+                else
+                    last.insert("content", prev.toString() + "\n" + content);
                 pending.replace(pending.size() - 1, last);
             }
         }
