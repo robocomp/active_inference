@@ -44,6 +44,7 @@ LIST(APPEND SOURCES
   ../src/mission_watch.cpp
   ../src/system_reader.cpp
   ../src/residual_facts.cpp
+  ../src/chat_session_concept.cpp
 )
 
 # no-char8_t to avoid a problem with ICE Connection lib.

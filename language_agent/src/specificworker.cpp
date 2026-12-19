@@ -186,6 +186,17 @@ rc::chat::SessionConfig SpecificWorker::load_session_config(const ConfigLoader& 
     c.sim_door_script = r.s("SimDoor.script", c.sim_door_script, "sim_door: the helper that talks to DoorControl");
     c.sim_door_match_max_m = r.d("SimDoor.match_max_m", c.sim_door_match_max_m,
             "sim_door: the nearest Webots door farther than this from our door is refused (m)");
+    auto& cl = c.concept_cfg;
+    cl.enabled = r.b("ConceptLoop.Enabled", cl.enabled,
+            "concept-creation loop: raise a stable unexplained residual, ask the owner, look, ask the VLM, create + install + start a concept agent");
+    cl.confirm_timeout_s = r.i("ConceptLoop.ConfirmTimeoutS", cl.confirm_timeout_s,
+            "after the new agent starts: how long the graph has to show its object over the cluster and the residual dissolved (s)");
+    cl.runs_dir = r.s("ConceptLoop.RunsDir", cl.runs_dir, "one folder per run (residual.json, crop.jpg, frame.jpg, vlm.json, create.log, install.json, verdict.json)");
+    cl.python = r.s("ConceptLoop.Python", cl.python, "interpreter of tools/class_gen/create_concept.py and install_concept.py");
+    cl.repo = r.s("ConceptLoop.Repo", cl.repo, "the active_inference checkout holding tools/class_gen (and the registry the install writes)");
+    cl.retina_config = r.s("ConceptLoop.RetinaConfig", cl.retina_config, "retina's config.toml: its [Yolo] accepted_labels is the VLM's vocabulary");
+    cl.driver_timeout_s = r.i("ConceptLoop.DriverTimeoutS", cl.driver_timeout_s,
+            "a create / install driver not ended after this long is terminated and the stage reports failed (s)");
     return c;
 }
 

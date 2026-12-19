@@ -177,3 +177,19 @@ reference_turn_rps = 1.0
 slower_fraction = 0.5
 # slow_near with no radius said: the distance over which the slow-down fades.
 slow_near_radius_m = 1.0
+
+[ConceptLoop]
+# The concept-creation loop (docs/superpowers/specs/2026-12-19-concept-creation-loop-design.md). OFF in the committed file:
+# only the live test turns it on. When on, a stable unexplained residual makes the chat ask whether to find out what it is.
+Enabled = false
+# After the new agent starts: how long the graph has to show its object over the cluster AND the residual dissolved.
+ConfirmTimeoutS = 180
+RunsDir = "etc/concept_runs"
+Python = "python3"
+# The checkout holding tools/class_gen (language_agent runs from <checkout>/language_agent).
+Repo = ".."
+# Its [Yolo] accepted_labels (normalised like retina does) is the vocabulary the VLM must answer from.
+RetinaConfig = "../retina/etc/config.toml"
+# A create / install driver still running after this is terminated and the stage reports failed. 3600 s: create = Gemma
+# draft + web search + up to 3 Claude review rounds + the 20-seed fit gate; install compiles a new agent at -j8.
+DriverTimeoutS = 3600

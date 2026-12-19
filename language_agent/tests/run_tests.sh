@@ -82,6 +82,8 @@ g++ -std=c++23 -O0 -g -Wall -Wextra -Wno-deprecated-literal-operator -fPIC -o "$
 "$out/test_topology"
 g++ -std=c++23 -O0 -g -Wall -Wextra -isystem /usr/include/eigen3 -o "$out/test_concept_loop" test_concept_loop.cpp
 "$out/test_concept_loop"
+g++ -std=c++23 -O0 -g -Wall -Wextra -o "$out/test_concept_view" test_concept_view.cpp
+"$out/test_concept_view"
 g++ -std=c++23 -O0 -g -Wall -Wextra -Wno-deprecated-literal-operator -isystem /usr/include/eigen3 -I../../common \
     -I../../common/media_transport -o "$out/test_can_see" test_can_see.cpp
 "$out/test_can_see"

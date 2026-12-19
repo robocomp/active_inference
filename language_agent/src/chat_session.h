@@ -88,6 +88,7 @@
 #include "chat_window.h"
 #include "command_gate.h"
 #include "fleet_control.h"
+#include "concept_loop.h"     // the concept-creation loop (state machine) + residual_watch.h
 #include "../../common/episodic/em_answers.h"
 #include "intention_node.h"
 #include "human_claim.h"
@@ -104,9 +105,25 @@
 namespace rc::chat
 {
 
+/// [ConceptLoop] (etc/config.toml): the concept-creation loop's wiring. Off by default.
+struct ConceptConfig
+{
+    bool enabled = false;
+    int confirm_timeout_s = 180;                    ///< how long the graph has to show the new object + the dissolved residual
+    std::string runs_dir = "etc/concept_runs";      ///< one folder per run: residual.json, crop.jpg, frame.jpg, vlm.json, create.log, ...
+    std::string python = "python3";                 ///< runs tools/class_gen/create_concept.py and install_concept.py
+    std::string repo = "..";                        ///< the active_inference checkout: tools/class_gen/ lives here
+    std::string retina_config = "../retina/etc/config.toml";   ///< its [Yolo] accepted_labels is the VLM's vocabulary
+    /// A driver that has not ended after this long is terminated and the stage reports failed. 3600 s: create = Gemma draft
+    /// + web search + up to kMaxReviewRounds (3) Claude reviews with reruns + the 20-seed fit gate; install compiles a new
+    /// agent at -j8. Both take minutes to tens of minutes, so this only has to be above the slowest honest run.
+    int driver_timeout_s = 3600;
+};
+
 struct SessionConfig
 {
     OllamaConfig llm;
+    ConceptConfig concept_cfg;
     int max_history = 16;
     int history_trim_to = 0;                 ///< a full history is cut down to this many messages at once (<= 0 ⇒ max_history/2)
     double history_token_budget_frac = 0.75; ///< request estimate above this share of num_ctx ⇒ drop a block from the front
@@ -279,7 +296,7 @@ private:
     void poll_vlm();   ///< GET <url>/api/ps asynchronously (none stacked); its result lands in gpu_label_
     /// agent_control: start / stop / restart a fleet agent (fleet_control.h); the outcome is told later by tick_fleet.
     QString do_agent_control(const QJsonObject& args);
-    struct FleetEnd { bool ok = false; std::string note; };   ///< how a start / stop / restart ended, for the model
+    struct FleetEnd { bool ok = false; std::string note; std::string agent; };   ///< how a start / stop / restart ended, for the model
     /// One look at the start / stop / restart in progress; when it has ended, whether it worked and the robot-event
     /// note telling the model (fleet::control_done_note). The timer's ticks queue the note as a wake;
     /// do_agent_control's first tick returns it as the tool result instead.
@@ -385,6 +402,40 @@ private:
     fleet::Confirmations fleet_confirmations_;
     std::optional<fleet::Op> fleet_op_;   ///< the start / stop / restart in progress
     QTimer fleet_timer_;
+
+    // ── the concept-creation loop (concept_loop.h; wiring in chat_session_concept.cpp) ──────────────────────────────
+    void tick_concept();                                       ///< every digest tick: residuals -> watch -> candidate; graph poll
+    bool concept_consume_message(const QString& text);         ///< a NEW message while the question is open (true = consumed)
+    void concept_handle(const ConceptLoop::Action& act);       ///< carry out the next action
+    void concept_park_sync();                                  ///< a terminal loop parks the residual in the watch too
+    void concept_look();                                       ///< turn toward the cluster if it is out of view, then capture
+    void concept_capture();                                    ///< frame + crop + residual.json, then on_look_done
+    void concept_send_vlm();                                   ///< the VLM question (waits while the chat model is busy)
+    void concept_on_vlm_reply(const QString& reply);
+    void concept_run_driver(bool create, const QStringList& args);
+    void concept_driver_finished(const std::string& line);
+    void concept_start_agent(const std::string& agent);
+    void concept_report(const std::string& text);
+    void concept_write(const char* file, const QByteArray& bytes) const;
+    [[nodiscard]] bool concept_object_covers_centre() const;
+    [[nodiscard]] std::vector<std::string> concept_accepted_labels();
+    ResidualWatch residual_watch_;
+    ConceptLoop concept_loop_{static_cast<std::int64_t>(cfg_.concept_cfg.confirm_timeout_s) * 1000};
+    ResidualObs concept_obs_;                  ///< the residual the loop is about
+    std::string concept_label_, concept_agent_;
+    std::uint64_t concept_ask_turn_ = 0;       ///< user_turn_ when asked: only a LATER message answers (fleet's notion)
+    std::int64_t concept_asked_ms_ = 0;
+    QString concept_run_dir_;                  ///< absolute; renamed to <ts>_<label> once the label is known
+    QByteArray concept_frame_jpeg_, concept_crop_jpeg_;
+    enum class ConceptPhase { none, turning, vlm_wait, vlm_sent } concept_phase_ = ConceptPhase::none;
+    std::int64_t concept_phase_ms_ = 0;
+    std::uint64_t concept_turn_stamp_ = 0;
+    QString concept_vlm_reply_, concept_description_;
+    std::vector<std::string> concept_accepted_;
+    QProcess concept_proc_;                    ///< the create / install driver: asynchronous, never waited on
+    QTimer concept_proc_timer_;                ///< ConceptConfig::driver_timeout_s
+    QByteArray concept_proc_out_;
+    bool concept_proc_create_ = true, concept_proc_timed_out_ = false;
     QProcess sim_door_proc_;     ///< the sim_door.py request in flight (never waited on in the GUI thread)
     QString sim_door_what_;      ///< "open door_1" — what the in-flight request is for
     std::uint64_t user_turn_ = 0;          ///< messages typed by the person: a yes must come in a later one

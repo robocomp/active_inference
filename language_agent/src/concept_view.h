@@ -1,0 +1,143 @@
+#pragma once
+// Pure helpers of the concept-creation loop's wiring (std only): the crop of a residual box in the camera frame, retina's
+// label vocabulary, and the VLM question. No graph, no Qt: tests/test_concept_view.cpp.
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cmath>
+#include <format>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace rc::chat::concept_view
+{
+
+struct PixelRect
+{
+    int x = 0, y = 0, w = 0, h = 0;
+    bool operator==(const PixelRect&) const = default;
+};
+
+/// Pinhole intrinsics of the ZED; the principal point is the frame centre (the graph carries no cx/cy).
+struct PinholeCamera
+{
+    int w = 0, h = 0;
+    double fx = 0, fy = 0;
+};
+
+/// The bounding rectangle of the box corners that project into the image, grown by `grow` of its size on each side
+/// (spec: 20 %), clipped to the image. Points are in the ZED frame (x right, y DEPTH, z up); a point with y <= 0 is not
+/// in front of the lens and does not project. nullopt: no corner projects, or the grown rectangle misses the image.
+[[nodiscard]] inline std::optional<PixelRect> crop_of_corners(const std::vector<std::array<double, 3>>& corners,
+                                                              const PinholeCamera& cam, double grow = 0.2)
+{
+    if (cam.w <= 0 or cam.h <= 0 or cam.fx <= 0 or cam.fy <= 0) return std::nullopt;
+    double u0 = 0, v0 = 0, u1 = 0, v1 = 0;
+    bool any = false;
+    for (const auto& p : corners)
+    {
+        if (not (p[1] > 0.0)) continue;
+        const double u = cam.w / 2.0 + cam.fx * p[0] / p[1];
+        const double v = cam.h / 2.0 - cam.fy * p[2] / p[1];
+        if (not any) { u0 = u1 = u; v0 = v1 = v; any = true; continue; }
+        u0 = std::min(u0, u); u1 = std::max(u1, u);
+        v0 = std::min(v0, v); v1 = std::max(v1, v);
+    }
+    if (not any) return std::nullopt;
+    const double gu = grow * (u1 - u0), gv = grow * (v1 - v0);
+    const double x0 = std::max(0.0, u0 - gu), y0 = std::max(0.0, v0 - gv);
+    const double x1 = std::min(static_cast<double>(cam.w), u1 + gu), y1 = std::min(static_cast<double>(cam.h), v1 + gv);
+    if (not (x1 > x0 and y1 > y0)) return std::nullopt;
+    const int ix0 = static_cast<int>(std::floor(x0)), iy0 = static_cast<int>(std::floor(y0));
+    const int ix1 = static_cast<int>(std::ceil(x1)), iy1 = static_cast<int>(std::ceil(y1));
+    return PixelRect{ix0, iy0, std::max(1, ix1 - ix0), std::max(1, iy1 - iy0)};
+}
+
+/// Retina's own label normalisation, MIRRORED here because retina's is a private member of YoloProcessor
+/// (retina/src/yolo_processor.cpp normalize_yolo_label) and retina is frozen. Keep the two in step: this is the ONLY copy
+/// in the language agent, used for the VLM's label AND for retina's accepted_labels.
+[[nodiscard]] inline std::string normalize_label(std::string_view label)
+{
+    std::string n(label);
+    for (auto& c : n) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    while (not n.empty() and std::isspace(static_cast<unsigned char>(n.front()))) n.erase(n.begin());
+    while (not n.empty() and std::isspace(static_cast<unsigned char>(n.back()))) n.pop_back();
+    if (n == "dining table" or n == "coffee table") return "table";
+    if (n == "range hood") return "hood";
+    if (n == "tv") return "monitor";
+    return n;
+}
+
+/// The [Yolo] accepted_labels of retina's config.toml, each normalised, sorted, unique (as retina does at start).
+/// Reads the quoted strings of that one line; no numbers. Empty when the section or the key is missing.
+[[nodiscard]] inline std::vector<std::string> parse_accepted_labels(std::string_view toml)
+{
+    std::vector<std::string> out;
+    bool in_yolo = false;
+    for (std::size_t pos = 0; pos < toml.size();)
+    {
+        auto eol = toml.find('\n', pos);
+        if (eol == std::string_view::npos) eol = toml.size();
+        std::string_view line = toml.substr(pos, eol - pos);
+        pos = eol + 1;
+        while (not line.empty() and std::isspace(static_cast<unsigned char>(line.front()))) line.remove_prefix(1);
+        if (line.starts_with('['))
+        {
+            in_yolo = line.starts_with("[Yolo]");
+            continue;
+        }
+        if (not in_yolo or not line.starts_with("accepted_labels")) continue;
+        const auto open = line.find('[');
+        const auto close = line.find(']');
+        if (open == std::string_view::npos or close == std::string_view::npos or close < open) break;
+        const auto body = line.substr(open + 1, close - open - 1);
+        for (std::size_t i = 0; i < body.size(); ++i)
+        {
+            if (body[i] != '"') continue;
+            const auto end = body.find('"', i + 1);
+            if (end == std::string_view::npos) break;
+            out.push_back(normalize_label(body.substr(i + 1, end - i - 1)));
+            i = end;
+        }
+        break;
+    }
+    std::ranges::sort(out);
+    out.erase(std::ranges::unique(out).begin(), out.end());
+    return out;
+}
+
+/// The question to the VLM. `with_crop`: the second image is a crop around the object.
+[[nodiscard]] inline std::string vlm_prompt(const std::vector<std::string>& labels, bool with_crop)
+{
+    std::string list;
+    for (const auto& l : labels) list += (list.empty() ? "" : ", ") + l;
+    return std::format(
+        "You are looking through a robot's camera. {} There is an object here that the robot has no concept for. "
+        "What is it? Answer with ONE JSON object and nothing else: "
+        "{{\"label\": \"<the single best word from the allowed list>\", \"description\": \"<one paragraph describing the object>\"}}. "
+        "The label must be exactly one entry of this list: {}.",
+        with_crop ? "The first image is the whole front frame; the second is a crop around the unexplained object."
+                  : "The image is the whole front frame; the unexplained object is in it, near the middle of the robot's view.",
+        list);
+}
+
+/// The first {...} of a model reply (a reply may wrap the JSON in a fence or a sentence); "" when there is none.
+[[nodiscard]] inline std::string extract_json_object(std::string_view reply)
+{
+    const auto a = reply.find('{');
+    const auto b = reply.rfind('}');
+    if (a == std::string_view::npos or b == std::string_view::npos or b < a) return {};
+    return std::string(reply.substr(a, b - a + 1));
+}
+
+/// The last non-empty line of a driver's stdout: the one final JSON line it prints.
+[[nodiscard]] inline std::string last_line(std::string_view out)
+{
+    while (not out.empty() and std::isspace(static_cast<unsigned char>(out.back()))) out.remove_suffix(1);
+    const auto nl = out.rfind('\n');
+    return std::string(nl == std::string_view::npos ? out : out.substr(nl + 1));
+}
+
+}   // namespace rc::chat::concept_view

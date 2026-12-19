@@ -33,6 +33,7 @@
 #include "approach.h"
 #include "name_norm.h"
 #include "body_model.h"
+#include "concept_view.h"
 #include "canvas_model.h"
 #include "canvas_snapshot.h"
 #include "controller_facts.h"
@@ -109,6 +110,8 @@ ChatSession::~ChatSession()
 {
     QObject::disconnect(&gpu_proc_, nullptr, nullptr, nullptr);   // its destructor may still finish a query: no callback then
     llm_.cancel();
+    QObject::disconnect(&concept_proc_, nullptr, nullptr, nullptr);
+    if (concept_proc_.state() != QProcess::NotRunning) concept_proc_.terminate();   // SIGTERM; never waited on
     log_.write("stop");
 }
 
@@ -172,7 +175,54 @@ void ChatSession::start()
         {
             log_.write("wake_queued", QJsonObject{{"kind", "agent_control"}, {"note", q(end->note)}});
             wakes_.push(std::move(end->note));
+            // The concept loop's own start of the new agent: its outcome is the loop's next event.
+            if (cfg_.concept_cfg.enabled and concept_loop_.stage() == ConceptLoop::Stage::starting and end->agent == concept_agent_)
+                concept_handle(concept_loop_.on_agent_started(end->ok));
         }
+    });
+    // The concept loop's driver process: output teed to create.log by the handlers; a hung driver is ended by the timer.
+    // Plain (queued-safe, same-thread) connections only.
+    QObject::connect(&concept_proc_, &QProcess::readyReadStandardOutput, &ctx_, [this]()
+    {
+        const QByteArray b = concept_proc_.readAllStandardOutput();
+        concept_proc_out_ += b;
+        concept_write("create.log", b);
+    });
+    QObject::connect(&concept_proc_, &QProcess::readyReadStandardError, &ctx_,
+                     [this]() { concept_write("create.log", concept_proc_.readAllStandardError()); });
+    QObject::connect(&concept_proc_, &QProcess::finished, &ctx_, [this](int code, QProcess::ExitStatus status)
+    {
+        concept_proc_timer_.stop();
+        concept_proc_out_ += concept_proc_.readAllStandardOutput();
+        std::string line = rc::chat::concept_view::last_line(concept_proc_out_.toStdString());
+        if (concept_proc_timed_out_)
+            line = QJsonDocument(QJsonObject{{"status", "failed"}, {"stage", "driver"},
+                                             {"reason", QStringLiteral("the driver did not end within %1 s and was terminated")
+                                                            .arg(cfg_.concept_cfg.driver_timeout_s)}}).toJson(QJsonDocument::Compact).toStdString();
+        else if (status != QProcess::NormalExit and line.empty())
+            line = QJsonDocument(QJsonObject{{"status", "failed"}, {"stage", "driver"}, {"reason", "the driver crashed"}})
+                       .toJson(QJsonDocument::Compact).toStdString();
+        else if (line.empty())
+            line = QJsonDocument(QJsonObject{{"status", "failed"}, {"stage", "driver"},
+                                             {"reason", QStringLiteral("the driver exited with code %1 and printed no result").arg(code)}})
+                       .toJson(QJsonDocument::Compact).toStdString();
+        concept_driver_finished(line);
+    });
+    QObject::connect(&concept_proc_, &QProcess::errorOccurred, &ctx_, [this](QProcess::ProcessError e)
+    {
+        if (e != QProcess::FailedToStart) return;   // the other errors end in finished() too
+        concept_proc_timer_.stop();
+        concept_driver_finished(QJsonDocument(QJsonObject{{"status", "failed"}, {"stage", "driver"},
+                                                          {"reason", "the driver could not be started: " + concept_proc_.errorString()}})
+                                    .toJson(QJsonDocument::Compact).toStdString());
+    });
+    concept_proc_timer_.setSingleShot(true);
+    QObject::connect(&concept_proc_timer_, &QTimer::timeout, &ctx_, [this]()
+    {
+        if (concept_proc_.state() == QProcess::NotRunning) return;
+        concept_proc_timed_out_ = true;
+        concept_proc_.terminate();   // SIGTERM first; a driver that ignores it is killed after a short grace
+        QTimer::singleShot(10000, &ctx_, [this]() { if (concept_proc_.state() != QProcess::NotRunning) concept_proc_.kill(); });
     });
     QObject::connect(&gpu_proc_, &QProcess::finished, &ctx_, [this](int code, QProcess::ExitStatus status)
     {
@@ -324,6 +374,7 @@ void ChatSession::tick_digest()
     track_object_changes();
     check_claim_answer();
     track_questions();
+    tick_concept();   // concept-creation loop (off unless [ConceptLoop] Enabled)
 }
 
 // Births/removals of the current room's objects. Two baselines: the window's (flushed at most every
@@ -441,6 +492,14 @@ void ChatSession::on_user_text(const QString& text)
         push_history({{"role", "assistant"}, {"content", result.startsWith(QStringLiteral("OK"))
                                                              ? QStringLiteral("Doing it: ") + result.mid(4)
                                                              : result}});
+        return;
+    }
+    // 1g. the concept-creation loop's question ("something unexplained ... shall I find out what it is?"): a plain yes in a
+    //     NEW message starts the look; any other new message answers no (and goes on to the normal path). A mission or
+    //     claim card still waiting for ITS yes keeps it (cards are resolved above).
+    if (not card.has_value() and not claim.has_value() and concept_consume_message(text))
+    {
+        push_history({{"role", "user"}, {"content", text}});
         return;
     }
     // 1f. a plain yes to a claim card: posted here for ltom_agent, never by the model (anti-goal: nothing about the person
@@ -3410,7 +3469,7 @@ std::optional<ChatSession::FleetEnd> ChatSession::tick_fleet()
     const fleet::Action action = fleet_op_->action();
     fleet_op_.reset();
     fleet_timer_.stop();
-    return FleetEnd{.ok = ok, .note = fleet::control_done_note(action, agent, ok, step.report, log.toStdString())};
+    return FleetEnd{.ok = ok, .note = fleet::control_done_note(action, agent, ok, step.report, log.toStdString()), .agent = agent};
 }
 
 bool ChatSession::launch_agent(const std::string& agent)

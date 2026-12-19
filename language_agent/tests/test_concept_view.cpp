@@ -1,0 +1,67 @@
+#include "../src/concept_view.h"
+
+#include <cstdio>
+#include <cstdlib>
+
+using namespace rc::chat::concept_view;
+
+static int fails = 0;
+#define CHECK(c) do { if (not (c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
+
+int main()
+{
+    const PinholeCamera cam{1280, 720, 640.0, 640.0};
+    // A 1 m cube centred 4 m ahead: x,z in +-0.5, y 3.5..4.5 -> in front, centred.
+    std::vector<std::array<double, 3>> box;
+    for (double x : {-0.5, 0.5}) for (double y : {3.5, 4.5}) for (double z : {-0.5, 0.5}) box.push_back({x, y, z});
+    const auto r = crop_of_corners(box, cam);
+    CHECK(r.has_value());
+    if (r)
+    {
+        CHECK(r->x > 0 and r->y > 0 and r->x + r->w < cam.w and r->y + r->h < cam.h);
+        // centred horizontally and vertically (within a pixel of rounding)
+        CHECK(std::abs((r->x + r->w / 2.0) - 640.0) <= 1.5);
+        CHECK(std::abs((r->y + r->h / 2.0) - 360.0) <= 1.5);
+        // the unclipped box spans 640*(0.5/3.5)*2 .. 640*(0.5/4.5)*2 ; grown 20 % each side the crop is wider than 1.4x it
+        const double near_w = 2 * 640.0 * 0.5 / 3.5;
+        CHECK(r->w > 1.3 * near_w and r->w < 1.5 * near_w + 4);
+    }
+    // behind the lens: nothing projects
+    std::vector<std::array<double, 3>> behind{{0, -2, 0}, {0.5, -3, 0.2}};
+    CHECK(not crop_of_corners(behind, cam).has_value());
+    // far to the side: the grown rectangle misses the image
+    std::vector<std::array<double, 3>> side{{20, 2, 0}, {21, 2, 0.5}};
+    CHECK(not crop_of_corners(side, cam).has_value());
+    // straddling the left edge: clipped to x=0
+    std::vector<std::array<double, 3>> edge{{-5, 4, 0}, {-2, 4, 0.3}};
+    const auto e = crop_of_corners(edge, cam);
+    CHECK(e.has_value() and e->x == 0);
+    // a corner behind the lens is ignored, the others still crop
+    auto mixed = box; mixed.push_back({0, -1, 0});
+    CHECK(crop_of_corners(mixed, cam) == r);
+    CHECK(not crop_of_corners(box, PinholeCamera{0, 0, 1, 1}).has_value());
+
+    CHECK(normalize_label("TV") == "monitor");
+    CHECK(normalize_label(" Dining Table ") == "table");
+    CHECK(normalize_label("range hood") == "hood");
+    CHECK(normalize_label("Sofa") == "sofa");
+
+    const std::string toml =
+        "[Other]\naccepted_labels = [\"nope\"]\n[Yolo]\nmodel = \"m\"\n"
+        "accepted_labels = [\"table\", \"tv\", \"sofa\", \"cube shelf\", \"monitor\"]   # \"ignored\"\n[Semantic]\naccepted_labels = [\"mirror\"]\n";
+    const auto labels = parse_accepted_labels(toml);
+    CHECK((labels == std::vector<std::string>{"cube shelf", "monitor", "sofa", "table"}));
+    CHECK(parse_accepted_labels("[Yolo]\nmodel = 1\n").empty());
+
+    const auto p = vlm_prompt({"sofa", "chair"}, true);
+    CHECK(p.contains("sofa, chair") and p.contains("second is a crop") and p.contains("\"label\""));
+    CHECK(not vlm_prompt({"sofa"}, false).contains("second is a crop"));
+
+    CHECK(extract_json_object("Sure:\n```json\n{\"label\": \"sofa\"}\n```") == "{\"label\": \"sofa\"}");
+    CHECK(extract_json_object("no json").empty());
+    CHECK(last_line("log line\n{\"status\":\"ok\"}\n\n") == "{\"status\":\"ok\"}");
+    CHECK(last_line("").empty());
+
+    if (fails == 0) std::puts("test_concept_view: all ok");
+    return fails == 0 ? 0 : 1;
+}

@@ -1,0 +1,444 @@
+// chat_session_concept.cpp — the concept-creation loop wired into the chat session (concept_loop.h is the pure state
+// machine; this file does the I/O): residuals from the graph, the question in the chat, the look (turn, frame, crop), the
+// VLM question, the two Python drivers as asynchronous QProcesses, the start of the new agent through the fleet tools, and
+// the graph confirmation. Everything runs on the main thread (the digest timer, queued Qt signals); no raw threads.
+#include "chat_session.h"
+
+#include <array>
+#include <chrono>
+#include <filesystem>
+#include <numbers>
+#include <print>
+
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QRegularExpression>
+
+#include <opencv2/core.hpp>
+
+#include "concept_view.h"
+#include "image_prep.h"
+#include "remembered_goto.h"   // turn_to_face_deg
+#include "residual_facts.h"
+
+namespace rc::chat
+{
+
+namespace
+{
+QString q(const std::string& s) { return QString::fromStdString(s); }
+
+std::int64_t wall_ms()   // the clock read_residuals stamps ResidualObs with (system_clock, ms)
+{
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+QString strip_think_c(QString s)
+{
+    static const QRegularExpression re(QStringLiteral("<think>.*?</think>"), QRegularExpression::DotMatchesEverythingOption);
+    return s.remove(re).trimmed();
+}
+
+/// The ZED's pinhole model for a frame of cols x rows (the graph's intrinsics scaled to it); nullopt if unreadable.
+std::optional<concept_view::PinholeCamera> zed_camera(DSR::DSRGraph& G, int cols, int rows)
+{
+    const auto zn = G.get_node("zed");
+    if (not zn.has_value()) return std::nullopt;
+    const auto w = G.get_attrib_by_name<cam_rgb_width_att>(*zn);
+    const auto h = G.get_attrib_by_name<cam_rgb_height_att>(*zn);
+    const auto fx = G.get_attrib_by_name<cam_rgb_focalx_att>(*zn);
+    const auto fy = G.get_attrib_by_name<cam_rgb_focaly_att>(*zn);
+    if (not (w and h and fx and fy) or *w <= 0 or *h <= 0 or *fx <= 0 or *fy <= 0) return std::nullopt;
+    return concept_view::PinholeCamera{cols, rows, static_cast<double>(*fx) * cols / *w, static_cast<double>(*fy) * rows / *h};
+}
+
+/// The residual box's 8 corners in the ZED frame (zed <- node at ts 0, main thread); nullopt if there is no transform.
+std::optional<std::vector<std::array<double, 3>>> corners_in_zed(DSR::InnerEigenAPI& inner, const ResidualObs& o)
+{
+    const auto T = inner.get_transformation_matrix("zed", o.name);
+    if (not T.has_value()) return std::nullopt;
+    std::vector<std::array<double, 3>> out;
+    for (const double sx : {-0.5, 0.5})
+        for (const double sy : {-0.5, 0.5})
+            for (const double sz : {-0.5, 0.5})
+            {
+                const Eigen::Vector3d p = *T * Eigen::Vector3d(sx * o.w, sy * o.d, sz * o.h);
+                out.push_back({p.x(), p.y(), p.z()});
+            }
+    return out;
+}
+
+std::string dir_safe(std::string_view label)
+{
+    std::string s(label);
+    for (auto& c : s) if (not std::isalnum(static_cast<unsigned char>(c))) c = '_';
+    return s;
+}
+}   // namespace
+
+// ── every digest tick ───────────────────────────────────────────────────────────────────────────────────────────
+
+void ChatSession::tick_concept()
+{
+    if (not cfg_.concept_cfg.enabled or not inner_ or not G_) return;
+    const std::int64_t now = wall_ms();
+    residual_watch_.update(read_residuals(*G_, *inner_), now);
+    residual_watch_.set_busy(concept_loop_.busy());
+    using St = ConceptLoop::Stage;
+    switch (concept_loop_.stage())
+    {
+        case St::asked:
+            // An unanswered question: the loop's own window rule turns a late message into "no" and parks the node.
+            if (now - concept_asked_ms_ > fleet::kConfirmWindowMs)
+            {
+                log_.write("concept_ask_expired", QJsonObject{{"residual", q(concept_obs_.name)}});
+                concept_handle(concept_loop_.on_owner_message("", true, now));
+            }
+            break;
+        case St::looking:
+            if (concept_phase_ == ConceptPhase::turning)
+            {
+                const IntentionStatus s = intention_.read();
+                if (s.stamp == concept_turn_stamp_ and not s.state.empty() and s.state != "in_progress")
+                {
+                    if (s.state == "completed" or s.state == "aborted") concept_capture();
+                    else concept_handle(concept_loop_.on_look_done(false, "the turn toward it failed: " + s.state));
+                }
+                else if (now - concept_phase_ms_ > fleet::kStartWaitMs)
+                    concept_handle(concept_loop_.on_look_done(false, "the turn toward it did not finish in time"));
+            }
+            break;
+        case St::vlm:
+            if (concept_phase_ == ConceptPhase::vlm_wait) concept_send_vlm();   // the chat model was busy
+            break;
+        case St::confirming:
+            concept_handle(concept_loop_.on_graph(concept_object_covers_centre(),
+                                                  not G_->get_node(concept_obs_.id).has_value(), now));
+            break;
+        case St::idle:
+        case St::done:
+        case St::failed:
+        {
+            // Raise a candidate only when nothing else is waiting on the person (the same quiet test as LTOM's questions).
+            const bool quiet = not llm_.busy() and not planner_.has_value() and not pending_mission_.has_value() and
+                               not pending_claim_.has_value() and not posted_claim_.has_value() and not raised_.has_value();
+            if (not quiet) break;
+            const auto cand = residual_watch_.candidate();
+            if (not cand.has_value()) break;
+            const auto act = concept_loop_.on_candidate(*cand, now);
+            if (act.kind == ConceptLoop::Action::none) break;
+            concept_obs_ = *cand;
+            concept_ask_turn_ = user_turn_;
+            concept_asked_ms_ = now;
+            concept_label_.clear();
+            concept_agent_.clear();
+            concept_phase_ = ConceptPhase::none;
+            concept_run_dir_.clear();
+            concept_handle(act);
+            break;
+        }
+        default: break;
+    }
+}
+
+bool ChatSession::concept_consume_message(const QString& text)
+{
+    if (not cfg_.concept_cfg.enabled or concept_loop_.stage() != ConceptLoop::Stage::asked) return false;
+    // Same notion as fleet_control's confirmation: only a message typed AFTER the question can answer it.
+    const bool is_new = user_turn_ > concept_ask_turn_;
+    const auto act = concept_loop_.on_owner_message(text.toStdString(), is_new, wall_ms());
+    log_.write("concept_owner_message", QJsonObject{{"text", text}, {"new", is_new}, {"started", act.kind != ConceptLoop::Action::none}});
+    if (act.kind == ConceptLoop::Action::none)
+    {
+        concept_park_sync();   // a "no": the loop parked the node, the watch must agree
+        return false;          // the message is the person's business as usual
+    }
+    concept_handle(act);
+    return true;
+}
+
+void ChatSession::concept_park_sync()
+{
+    using St = ConceptLoop::Stage;
+    const auto st = concept_loop_.stage();
+    if ((st == St::idle or st == St::done or st == St::failed) and concept_obs_.id != 0) residual_watch_.park(concept_obs_.id);
+    residual_watch_.set_busy(concept_loop_.busy());
+}
+
+// ── action -> handler ───────────────────────────────────────────────────────────────────────────────────────────
+
+void ChatSession::concept_handle(const ConceptLoop::Action& act)
+{
+    using K = ConceptLoop::Action;
+    if (act.kind != K::none)
+        log_.write("concept_action", QJsonObject{{"kind", static_cast<int>(act.kind)}, {"text", q(act.text)}});
+    switch (act.kind)
+    {
+        case K::none: break;
+        case K::say: say_now(act.text); break;
+        case K::look:
+            say_now("Looking at it now.");
+            concept_look();
+            break;
+        case K::ask_vlm: concept_send_vlm(); break;
+        case K::run_create:
+        {
+            concept_label_ = act.text;
+            // The run folder takes the label's name now that it is known.
+            const QDir old(concept_run_dir_);
+            const QString renamed = QDir::cleanPath(old.absolutePath() + "/../" +
+                                    old.dirName().section('_', 0, 1) + "_" + q(dir_safe(concept_label_)));
+            if (QDir().rename(concept_run_dir_, renamed)) concept_run_dir_ = renamed;
+            concept_write("description.txt", concept_description_.toUtf8());
+            const QDir repo(q(cfg_.concept_cfg.repo));
+            concept_run_driver(true, {repo.absoluteFilePath("tools/class_gen/create_concept.py"), q(concept_label_),
+                                      "--run-dir", concept_run_dir_, "--description-file",
+                                      QDir(concept_run_dir_).absoluteFilePath("description.txt"), "--repo", repo.absolutePath()});
+            break;
+        }
+        case K::run_install:
+        {
+            QStringList ids;
+            for (const auto& a : system_.agents()) ids << QString::number(a.id);   // every [Agent] id in the graph, stale ones too
+            const QDir repo(q(cfg_.concept_cfg.repo));
+            concept_run_driver(false, {repo.absoluteFilePath("tools/class_gen/install_concept.py"), q(act.text),
+                                       "--live-ids", ids.join(','), "--repo", repo.absolutePath()});
+            break;
+        }
+        case K::start_agent: concept_start_agent(act.text); break;
+        case K::report: concept_report(act.text); break;
+    }
+    concept_park_sync();
+}
+
+// ── look: turn if out of view, then frame + crop ────────────────────────────────────────────────────────────────
+
+void ChatSession::concept_look()
+{
+    const QString ts = QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss");
+    concept_run_dir_ = QDir(q(cfg_.concept_cfg.runs_dir)).absoluteFilePath(ts + "_unlabelled");
+    if (not QDir().mkpath(concept_run_dir_))
+    {
+        concept_handle(concept_loop_.on_look_done(false, "the run folder could not be created: " + concept_run_dir_.toStdString()));
+        return;
+    }
+    concept_phase_ = ConceptPhase::none;
+    auto fr = cameras_.grab(Camera::front);
+    if (not fr.has_value())
+    {
+        concept_handle(concept_loop_.on_look_done(false, fr.error()));
+        return;
+    }
+    const auto cam = zed_camera(*G_, fr->bgr.cols, fr->bgr.rows);
+    const auto corners = corners_in_zed(*inner_, concept_obs_);
+    if (cam.has_value() and corners.has_value() and concept_view::crop_of_corners(*corners, *cam).has_value())
+    {
+        concept_capture();   // already in view
+        return;
+    }
+    // Out of view: turn in place toward the cluster centre (body frame), through the same gate the chat's move_relative uses.
+    const auto Tb = inner_->get_transformation_matrix("body", concept_obs_.name);
+    if (not Tb.has_value())
+    {
+        concept_handle(concept_loop_.on_look_done(false, "I cannot place the cluster relative to myself"));
+        return;
+    }
+    const int turn = turn_to_face_deg(Tb->translation().x(), Tb->translation().y());
+    if (turn == 0)
+    {
+        concept_capture();
+        return;
+    }
+    const QString res = dispatch({.name = "move_relative", .distance_m = 0.0, .turn_deg = static_cast<double>(turn)}, "concept_loop");
+    if (not res.startsWith("OK"))
+    {
+        concept_handle(concept_loop_.on_look_done(false, "the turn toward it was not possible: " + res.toStdString()));
+        return;
+    }
+    concept_turn_stamp_ = sent_stamp_;
+    concept_phase_ = ConceptPhase::turning;
+    concept_phase_ms_ = wall_ms();
+}
+
+void ChatSession::concept_capture()
+{
+    concept_phase_ = ConceptPhase::none;
+    auto fr = cameras_.grab(Camera::front);
+    if (not fr.has_value())
+    {
+        concept_handle(concept_loop_.on_look_done(false, fr.error()));
+        return;
+    }
+    const cv::Mat frame = fr->bgr.clone();   // deep copy: the grabber's cache is not ours
+    const auto full = prepare_image(frame, cfg_.look_max_side, cfg_.look_jpeg_quality);
+    if (not full.has_value())
+    {
+        concept_handle(concept_loop_.on_look_done(false, "the frame could not be encoded"));
+        return;
+    }
+    concept_frame_jpeg_ = QByteArray(reinterpret_cast<const char*>(full->jpeg.data()), static_cast<qsizetype>(full->jpeg.size()));
+    concept_crop_jpeg_.clear();
+    std::optional<concept_view::PixelRect> rect;
+    const auto cam = zed_camera(*G_, frame.cols, frame.rows);
+    const auto corners = corners_in_zed(*inner_, concept_obs_);
+    if (cam.has_value() and corners.has_value()) rect = concept_view::crop_of_corners(*corners, *cam);
+    if (rect.has_value())
+    {
+        const cv::Mat crop = frame(cv::Rect(rect->x, rect->y, rect->w, rect->h)).clone();
+        if (const auto c = prepare_image(crop, cfg_.look_max_side, cfg_.look_jpeg_quality); c.has_value())
+            concept_crop_jpeg_ = QByteArray(reinterpret_cast<const char*>(c->jpeg.data()), static_cast<qsizetype>(c->jpeg.size()));
+    }
+    concept_write("frame.jpg", concept_frame_jpeg_);
+    if (not concept_crop_jpeg_.isEmpty()) concept_write("crop.jpg", concept_crop_jpeg_);
+    const QJsonObject res{{"id", static_cast<qint64>(concept_obs_.id)}, {"name", q(concept_obs_.name)}, {"room", q(concept_obs_.room_name)},
+                          {"x", concept_obs_.x}, {"y", concept_obs_.y}, {"w", concept_obs_.w}, {"d", concept_obs_.d},
+                          {"h", concept_obs_.h}, {"crop", rect.has_value()}};
+    concept_write("residual.json", QJsonDocument(res).toJson());
+    log_.write("concept_look", res);
+    concept_handle(concept_loop_.on_look_done(true, {}));
+}
+
+// ── the VLM question ────────────────────────────────────────────────────────────────────────────────────────────
+
+std::vector<std::string> ChatSession::concept_accepted_labels()
+{
+    if (concept_accepted_.empty())
+    {
+        QFile f(q(cfg_.concept_cfg.retina_config));
+        if (f.open(QIODevice::ReadOnly)) concept_accepted_ = concept_view::parse_accepted_labels(f.readAll().toStdString());
+    }
+    return concept_accepted_;
+}
+
+void ChatSession::concept_send_vlm()
+{
+    const auto labels = concept_accepted_labels();
+    if (labels.empty())
+    {
+        concept_handle(concept_loop_.on_vlm(std::unexpected("retina's accepted_labels could not be read from " + cfg_.concept_cfg.retina_config), {}));
+        return;
+    }
+    if (llm_.busy() or planner_.has_value())   // one request at a time: ask again on the next tick
+    {
+        concept_phase_ = ConceptPhase::vlm_wait;
+        return;
+    }
+    const bool with_crop = not concept_crop_jpeg_.isEmpty();
+    QJsonArray images{QString::fromLatin1(concept_frame_jpeg_.toBase64())};
+    if (with_crop) images.append(QString::fromLatin1(concept_crop_jpeg_.toBase64()));
+    const QJsonArray msgs{QJsonObject{{"role", "user"}, {"content", q(concept_view::vlm_prompt(labels, with_crop))}, {"images", images}}};
+    concept_vlm_reply_.clear();
+    concept_phase_ = ConceptPhase::vlm_sent;
+    const bool ok = llm_.chat(msgs, {}, OllamaClient::Callbacks{
+        .on_token = [this](const QString& tok) { concept_vlm_reply_ += tok; },
+        .on_tool_calls = {},
+        .on_done = [this](const ChatStats&) { concept_on_vlm_reply(strip_think_c(concept_vlm_reply_)); },
+        .on_error = [this](const QString& err)
+        {
+            if (concept_loop_.stage() != ConceptLoop::Stage::vlm) return;
+            concept_phase_ = ConceptPhase::none;
+            concept_handle(concept_loop_.on_vlm(std::unexpected(err.toStdString()), {}));
+        },
+    }, RequestOptions{.model = {}, .temperature = 0.0, .stream = false});
+    if (not ok)
+    {
+        concept_phase_ = ConceptPhase::vlm_wait;   // the client was busy after all: try again next tick
+    }
+}
+
+void ChatSession::concept_on_vlm_reply(const QString& reply)
+{
+    if (concept_loop_.stage() != ConceptLoop::Stage::vlm) return;
+    concept_phase_ = ConceptPhase::none;
+    auto ans = parse_vlm_answer(concept_view::extract_json_object(reply.toStdString()));
+    if (ans.has_value())
+    {
+        ans->label = concept_view::normalize_label(ans->label);   // retina's own normalisation (tv -> monitor)
+        concept_description_ = q(ans->description);
+    }
+    concept_write("vlm.json", QJsonDocument(QJsonObject{{"label", ans.has_value() ? q(ans->label) : QString{}},
+                                                         {"description", concept_description_}, {"raw", reply},
+                                                         {"error", ans.has_value() ? QString{} : q(ans.error())}}).toJson());
+    concept_handle(concept_loop_.on_vlm(ans, concept_accepted_labels()));
+}
+
+// ── the two drivers ─────────────────────────────────────────────────────────────────────────────────────────────
+
+void ChatSession::concept_run_driver(bool create, const QStringList& args)
+{
+    if (concept_proc_.state() != QProcess::NotRunning)
+    {
+        concept_driver_finished(R"({"status":"failed","stage":"driver","reason":"a previous driver is still running"})");
+        return;
+    }
+    concept_proc_create_ = create;
+    concept_proc_timed_out_ = false;
+    concept_proc_out_.clear();
+    concept_write("create.log", QStringLiteral("\n=== %1 %2 ===\n").arg(create ? "create" : "install", args.join(' ')).toUtf8());
+    concept_proc_.setProgram(q(cfg_.concept_cfg.python));
+    concept_proc_.setArguments(args);
+    concept_proc_.setWorkingDirectory(QDir(q(cfg_.concept_cfg.repo)).absolutePath());
+    concept_proc_.setStandardInputFile(QProcess::nullDevice());
+    concept_proc_.setProcessChannelMode(QProcess::SeparateChannels);
+    concept_proc_timer_.start(cfg_.concept_cfg.driver_timeout_s * 1000);
+    concept_proc_.start();   // asynchronous: finished() / errorOccurred() (connected in start()) carry on
+}
+
+void ChatSession::concept_driver_finished(const std::string& line)
+{
+    log_.write("concept_driver", QJsonObject{{"create", concept_proc_create_}, {"line", q(line)}});
+    if (not concept_proc_create_) concept_write("install.json", QByteArray::fromStdString(line) + "\n");
+    const auto act = concept_proc_create_ ? concept_loop_.on_create(line) : concept_loop_.on_install(line);
+    concept_handle(act);
+}
+
+void ChatSession::concept_start_agent(const std::string& agent)
+{
+    concept_agent_ = agent;
+    if (std::ranges::find(fleet_policy_.agents, agent) == fleet_policy_.agents.end()) fleet_policy_.agents.push_back(agent);
+    const QString res = do_agent_control(QJsonObject{{"action", "start"}, {"agent", q(agent)}});
+    if (fleet_op_.has_value()) return;   // the start is in progress: the fleet timer delivers its end
+    const bool ok = res.startsWith("OK");
+    if (not ok) window_->append_system(QStringLiteral("agents — ") + res);
+    concept_handle(concept_loop_.on_agent_started(ok));
+}
+
+void ChatSession::concept_report(const std::string& text)
+{
+    say_now(text);
+    concept_write("verdict.json", QJsonDocument(QJsonObject{{"text", q(text)}, {"label", q(concept_label_)}, {"agent", q(concept_agent_)},
+                                                             {"residual", q(concept_obs_.name)}}).toJson());
+}
+
+void ChatSession::concept_write(const char* file, const QByteArray& bytes) const
+{
+    if (concept_run_dir_.isEmpty()) return;
+    QFile f(QDir(concept_run_dir_).absoluteFilePath(file));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Append)) f.write(bytes);
+}
+
+// ── confirmation poll ───────────────────────────────────────────────────────────────────────────────────────────
+
+bool ChatSession::concept_object_covers_centre() const
+{
+    if (concept_label_.empty()) return false;
+    for (const auto& n : G_->get_nodes_by_type("object"))
+    {
+        const auto st = G_->get_attrib_by_name<object_subtype_att>(n);
+        const std::string cls = st.has_value() and not st->empty() ? st.value() : n.name().substr(0, n.name().find('_'));
+        if (cls != concept_label_) continue;
+        const auto w = G_->get_attrib_by_name<width_m_att>(n);
+        const auto d = G_->get_attrib_by_name<depth_m_att>(n);
+        if (not (w.has_value() and d.has_value())) continue;
+        const auto T = inner_->get_transformation_matrix(concept_obs_.room_name, n.name());
+        if (not T.has_value()) continue;
+        // The cluster centre in the object's own frame; its footprint is the w x d rectangle there.
+        const Eigen::Vector3d local = T->inverse() * Eigen::Vector3d(concept_obs_.x, concept_obs_.y, T->translation().z());
+        if (std::abs(local.x()) <= 0.5 * w.value() and std::abs(local.y()) <= 0.5 * d.value()) return true;
+    }
+    return false;
+}
+
+}   // namespace rc::chat
