@@ -55,6 +55,22 @@ inline constexpr double kNearPlane = 0.3;
     return out;
 }
 
+/// How the ZED's measured depth at a pixel relates to an unexplained cell drawn there (near/far = the cell's nearest and
+/// farthest depth along the camera's depth axis). The stereo depth noise grows with the square of the range
+/// (sigma = 0.02 + 0.0025 d^2 m: ~0.08 m at 5 m); a pixel is called hidden or seen-through only beyond 2 sigma of it.
+/// This is the CANVAS classification (owner 12-19, "what is behind the sofa"); the evidence the surprise trigger will use
+/// is the continuous likelihood, not these classes.
+enum class CellView { seen, hidden, through, unknown };
+[[nodiscard]] inline double depth_sigma(double d) { return 0.02 + 0.0025 * d * d; }
+[[nodiscard]] inline CellView classify_view(double scene, double near, double far)
+{
+    if (not std::isfinite(scene) or scene <= 0.0) return CellView::unknown;   // no return at this pixel
+    const double s = 2.0 * depth_sigma(scene);
+    if (scene < near - s) return CellView::hidden;    // something nearer covers the cell
+    if (scene > far + s) return CellView::through;    // the camera sees past it: the cell is empty space here
+    return CellView::seen;
+}
+
 /// The bounding rectangle of the box's visible part (clip_at_near), grown by `grow` of its size on each side
 /// (spec: 20 %), clipped to the image. Points are in the ZED frame (x right, y DEPTH, z up). nullopt: the box is entirely
 /// behind the near plane, or the grown rectangle misses the image.

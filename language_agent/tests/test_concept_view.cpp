@@ -1,3 +1,4 @@
+#include <limits>
 #include "../src/concept_view.h"
 
 #include <cstdio>
@@ -8,8 +9,19 @@ using namespace rc::chat::concept_view;
 static int fails = 0;
 #define CHECK(c) do { if (not (c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++fails; } } while (0)
 
+static void test_classify_view()
+{
+    CHECK(classify_view(2.0, 2.0, 2.05) == CellView::seen);
+    CHECK(classify_view(1.2, 4.9, 5.0) == CellView::hidden);     // the sofa back in front of a cell 5 m away
+    CHECK(classify_view(7.0, 4.9, 5.0) == CellView::through);    // the kitchen seen past it
+    CHECK(classify_view(5.12, 4.9, 5.0) == CellView::seen);      // within 2 sigma at 5 m (0.165 m)
+    CHECK(classify_view(0.0, 1.0, 1.1) == CellView::unknown);
+    CHECK(classify_view(std::numeric_limits<double>::quiet_NaN(), 1.0, 1.1) == CellView::unknown);
+}
+
 int main()
 {
+    test_classify_view();
     const PinholeCamera cam{1280, 720, 640.0, 640.0};
     // A 1 m cube centred 4 m ahead: x,z in +-0.5, y 3.5..4.5 -> in front, centred.
     std::vector<std::array<double, 3>> box;

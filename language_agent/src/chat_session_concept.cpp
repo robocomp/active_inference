@@ -8,6 +8,7 @@
 #include <array>
 #include <chrono>
 #include <filesystem>
+#include <limits>
 #include <numbers>
 #include <print>
 
@@ -80,21 +81,30 @@ cv::Point2d to_pixel(const std::array<double, 3>& p, const concept_view::Pinhole
     return {c.w / 2.0 + c.fx * p[0] / p[1], c.h / 2.0 - c.fy * p[2] / p[1]};
 }
 
-/// What the owner sees on the canvas when the loop looks (owner 12-19): the ZED frame with the unexplained cells as a red
-/// mask (each cell a cell x cell column from the floor to its top, projected), the cluster's box in green and the crop the
-/// VLM gets in yellow. Everything is clipped at the near plane before projecting, as the crop is.
+/// Pixel counts of the cluster's footprint by how the ZED depth relates to it (concept_view::classify_view).
+struct OverlayStats { int seen = 0, hidden = 0, through = 0, unknown = 0; };
+
+/// What the owner sees on the canvas (owner 12-19): the ZED frame with the cluster's unexplained cells (each a cell x cell
+/// column from the floor to its top, near-plane clipped and projected), its box in green and the VLM crop in yellow. With a
+/// depth image each covered pixel is compared with the cells' nearest/farthest depth there: cells the camera SEES are
+/// filled red, cells HIDDEN behind something nearer are only outlined red, and where the camera SEES THROUGH them (the
+/// scene is farther than the cells: they are empty space from here) they are filled magenta.
 cv::Mat residual_overlay(const cv::Mat& frame, const Eigen::Transform<double, 3, Eigen::Affine>& zed_from_room,
                          const std::vector<std::array<float, 3>>& cells, float cell, const std::vector<std::array<double, 3>>& box,
-                         const concept_view::PinholeCamera& cam, const std::optional<concept_view::PixelRect>& rect)
+                         const concept_view::PinholeCamera& cam, const std::optional<concept_view::PixelRect>& rect,
+                         const cv::Mat& depth, OverlayStats& stats)
 {
     cv::Mat out = frame.clone();
-    cv::Mat mask = cv::Mat::zeros(frame.size(), CV_8U);
+    const double inf = std::numeric_limits<double>::infinity();
+    cv::Mat dnear(frame.size(), CV_64F, cv::Scalar(inf)), dfar(frame.size(), CV_64F, cv::Scalar(0.0));
+    cv::Mat any = cv::Mat::zeros(frame.size(), CV_8U);
     const double lim = 4.0 * std::max(cam.w, cam.h);   // far-off-image points stay finite for fillConvexPoly
     const auto ipt = [&](const std::array<double, 3>& p)
     {
         const cv::Point2d u = to_pixel(p, cam);
         return cv::Point(static_cast<int>(std::clamp(u.x, -lim, lim)), static_cast<int>(std::clamp(u.y, -lim, lim)));
     };
+    const cv::Rect img(0, 0, frame.cols, frame.rows);
     for (const auto& c : cells)
     {
         std::vector<std::array<double, 3>> cube;   // corner bits 4*ix + 2*iy + iz, as clip_at_near expects
@@ -109,16 +119,53 @@ cv::Mat residual_overlay(const cv::Mat& frame, const Eigen::Transform<double, 3,
         const auto vis = concept_view::clip_at_near(cube);
         if (vis.size() < 3) continue;
         std::vector<cv::Point> pts, hull;
-        for (const auto& p : vis) pts.push_back(ipt(p));
+        double nr = inf, fr = 0.0;
+        for (const auto& p : vis) { pts.push_back(ipt(p)); nr = std::min(nr, p[1]); fr = std::max(fr, p[1]); }
         cv::convexHull(pts, hull);
-        cv::fillConvexPoly(mask, hull, 255);
+        const cv::Rect bb = cv::boundingRect(hull) & img;
+        if (bb.empty()) continue;
+        cv::Mat m = cv::Mat::zeros(bb.size(), CV_8U);
+        for (auto& h : hull) h -= bb.tl();
+        cv::fillConvexPoly(m, hull, 255);
+        cv::Mat n = dnear(bb), f = dfar(bb);
+        cv::Mat nmin, fmax;
+        cv::min(n, nr, nmin); nmin.copyTo(n, m);
+        cv::max(f, fr, fmax); fmax.copyTo(f, m);
+        any(bb).setTo(255, m);
     }
-    cv::Mat tinted;
-    cv::addWeighted(out, 0.55, cv::Mat(out.size(), out.type(), cv::Scalar(0, 0, 255)), 0.45, 0.0, tinted);
-    tinted.copyTo(out, mask);
-    std::vector<std::vector<cv::Point>> contours;
-    cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-    cv::drawContours(out, contours, -1, cv::Scalar(0, 0, 255), 2);
+    cv::Mat seen = cv::Mat::zeros(frame.size(), CV_8U), hidden = seen.clone(), through = seen.clone();
+    cv::Mat d;
+    if (not depth.empty()) cv::resize(depth, d, frame.size(), 0, 0, cv::INTER_NEAREST);
+    for (int y = 0; y < frame.rows; ++y)
+        for (int x = 0; x < frame.cols; ++x)
+        {
+            if (not any.at<uchar>(y, x)) continue;
+            const double sc = d.empty() ? std::numeric_limits<double>::quiet_NaN() : static_cast<double>(d.at<float>(y, x));
+            switch (concept_view::classify_view(sc, dnear.at<double>(y, x), dfar.at<double>(y, x)))
+            {
+                case concept_view::CellView::seen: seen.at<uchar>(y, x) = 255; ++stats.seen; break;
+                case concept_view::CellView::hidden: hidden.at<uchar>(y, x) = 255; ++stats.hidden; break;
+                case concept_view::CellView::through: through.at<uchar>(y, x) = 255; ++stats.through; break;
+                case concept_view::CellView::unknown: seen.at<uchar>(y, x) = 255; ++stats.unknown; break;   // no depth: draw as before
+            }
+        }
+    const auto tint = [&](const cv::Mat& mask, const cv::Scalar& colour)
+    {
+        cv::Mat t;
+        cv::addWeighted(out, 0.55, cv::Mat(out.size(), out.type(), colour), 0.45, 0.0, t);
+        t.copyTo(out, mask);
+    };
+    const auto outline = [&](const cv::Mat& mask, const cv::Scalar& colour, int th)
+    {
+        std::vector<std::vector<cv::Point>> contours;
+        cv::findContours(mask.clone(), contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+        cv::drawContours(out, contours, -1, colour, th, cv::LINE_AA);
+    };
+    tint(seen, cv::Scalar(0, 0, 255));
+    tint(through, cv::Scalar(255, 0, 255));
+    outline(seen, cv::Scalar(0, 0, 255), 2);
+    outline(hidden, cv::Scalar(0, 0, 255), 1);
+    outline(through, cv::Scalar(255, 0, 255), 2);
     if (box.size() == 8)
         for (int i = 0; i < 8; ++i)
             for (const int bit : {1, 2, 4})
@@ -138,8 +185,9 @@ cv::Mat residual_overlay(const cv::Mat& frame, const Eigen::Transform<double, 3,
                 cv::line(out, ipt(a), ipt(b), cv::Scalar(0, 200, 0), 2, cv::LINE_AA);
             }
     if (rect.has_value()) cv::rectangle(out, cv::Rect(rect->x, rect->y, rect->w, rect->h), cv::Scalar(0, 220, 255), 2);
-    cv::putText(out, "unexplained cells (red)  box (green)  what I ask about (yellow)", {12, 28}, cv::FONT_HERSHEY_SIMPLEX,
-                0.7, cv::Scalar(255, 255, 255), 2, cv::LINE_AA);
+    cv::putText(out, depth.empty() ? "unexplained cells (red)  box (green)  crop (yellow)  [no depth]"
+                                   : "seen (red)  hidden (red outline)  seen through = empty (magenta)  box (green)  crop (yellow)",
+                {12, 28}, cv::FONT_HERSHEY_SIMPLEX, 0.6, cv::Scalar(255, 255, 255), 2, cv::LINE_AA);
     return out;
 }
 
@@ -392,13 +440,24 @@ void ChatSession::concept_show_overlay(const cv::Mat& frame, bool save)
     }
     const auto corners = corners_in_zed(*inner_, concept_obs_);
     const auto rect = corners.has_value() ? concept_view::crop_of_corners(*corners, *cam) : std::nullopt;
+    const auto depth = cameras_.grab_depth();
+    OverlayStats st;
     const cv::Mat ov = residual_overlay(frame, *T, residual_reader_.cells_of(concept_obs_.id), residual_reader_.cell_size(),
-                                        corners.value_or(std::vector<std::array<double, 3>>{}), *cam, rect);
+                                        corners.value_or(std::vector<std::array<double, 3>>{}), *cam, rect,
+                                        depth.has_value() ? *depth : cv::Mat{}, st);
+    // The phantom check (owner 12-19): how much of the cluster the camera sees, cannot see, or sees straight through.
+    const int covered = st.seen + st.hidden + st.through;
+    log_.write("concept_overlay", QJsonObject{{"residual", q(concept_obs_.name)}, {"seen_px", st.seen}, {"hidden_px", st.hidden},
+                                              {"through_px", st.through}, {"no_depth_px", st.unknown},
+                                              {"depth", depth.has_value() ? QString("ok") : q(depth.error())}});
     canvas_stop();
     canvas_job_ = CanvasJob{};   // nothing script-drawn is on the canvas now: save_drawing must not keep an older script
     window_->show_canvas();
-    const QString title = rect.has_value() ? QStringLiteral("unexplained, %1").arg(q(concept_where_))
-                                           : QStringLiteral("unexplained, %1 (out of view)").arg(q(concept_where_));
+    QString title = rect.has_value() ? QStringLiteral("unexplained, %1").arg(q(concept_where_))
+                                     : QStringLiteral("unexplained, %1 (out of view)").arg(q(concept_where_));
+    if (covered > 0)
+        title += QStringLiteral(" — camera: %1% seen, %2% hidden, %3% seen through")
+                     .arg(100 * st.seen / covered).arg(100 * st.hidden / covered).arg(100 * st.through / covered);
     window_->canvas()->show_drawing(title, bgr_to_qimage(ov), false, QString(), false);
     if (save)
         if (std::vector<uchar> buf; cv::imencode(".jpg", ov, buf))
