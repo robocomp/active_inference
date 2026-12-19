@@ -90,18 +90,45 @@ _NUM = r"\d+(?:[.,]\d+)*"
 _FR = r"(?:[½¼¾⅓⅔⅛⅜⅝⅞]|\d/\d)"
 _UNIT = r"(?:mm|cm|meters|metres|meter|metre|m|inches|inch|in|feet|foot|ft|\"|')"
 _AMBIG = object()
-# A label preceded by one of these names a PART or the packaging, not the overall size ("Seat Height").
+# Qualifier words name a PART or the packaging, not the overall size ("Seat Height", "Box dimensions:").
 _QUAL = re.compile(r"(?<![A-Za-z])(?:seat|arm|armrest|back|backrest|leg|cushion|interior|inside|inner|clearance|"
-                   r"shelf|drawer|door|opening|box|packaging|package|carton|shipping)s?[\s-]*$", re.I)
-_QUAL_ANY = re.compile(_QUAL.pattern.replace("[\\s-]*$", "(?![A-Za-z])"), re.I)
+                   r"shelf|shelves|drawer|door|opening|box|boxes|packaging|package|carton|shipping)s?(?![A-Za-z])",
+                   re.I)
+# Overall words restart a qualifier's scope ("Box: 90 x 40 x 38 in. Overall: ...").
+_OVERALL = re.compile(r"(?<![A-Za-z])(?:overall|product|assembled|exterior|outer)(?![A-Za-z])", re.I)
+_ADJ = re.compile(rf"[\s-]*{_LAB}(?![A-Za-z])", re.I)
+# Clause boundary: ; | (newlines become |) or a full stop that is not inside a number and not a unit
+# abbreviation ("38 in."). A boundary only counts if the text since the last one holds a number, so
+# "Box approx. 90 x 40" stays one clause: a boundary can only ever SHORTEN a qualifier's scope.
+_BOUND = re.compile(r"[;|]|(?<![^A-Za-z](?:in|ft|cm|mm))(?<![^A-Za-z]m)\.(?!\d)")
 
 
-def _qualified_clause(q: str, start: int) -> bool:
-    """A qualifier word anywhere in the clause before `start` (clause = back to . ; , | or the quote start)."""
-    clause = re.split(r"[;,|]|\.(?!\d)", q[:start])[-1]
-    return bool(_QUAL_ANY.search(clause))
+def _qualifier_scopes(q: str) -> tuple[list[tuple[int, int]], list[int]]:
+    """ONE scoping rule for qualifier words. A qualifier directly followed by a label ("Seat Height",
+    "seat W x D x H") is an ADJECTIVE: it disqualifies only the measurement holding that label. Any other
+    qualifier ("Seat:", "Box dimensions", "Package (", "Seat 18\"") is a HEADING: it disqualifies every
+    measurement from it to the end of its clause or to the next overall word, whichever comes first.
+    Returns (heading scopes as [start, end) ranges, adjective label positions)."""
+    bounds, last = [], 0
+    for m in _BOUND.finditer(q):
+        if re.search(r"\d", q[last:m.start()]):
+            bounds.append(m.start())
+            last = m.end()
+    scopes, adj = [], []
+    for m in _QUAL.finditer(q):
+        a = _ADJ.match(q, m.end())
+        if a:
+            adj.append(a.end() - len(a.group().lstrip(" \t-")))
+            continue
+        end = min([b for b in bounds if b > m.start()] + [len(q)])
+        o = _OVERALL.search(q, m.end(), end)
+        scopes.append((m.start(), o.start() if o else end))
+    return scopes, adj
 
 
+def _disqualified(span: tuple[int, int], scopes, adj) -> bool:
+    s, e = span
+    return any(a < e and b > s for a, b in scopes) or any(s <= p < e for p in adj)
 
 
 def _mk(sfx: str, unit_optional: bool = False) -> str:
@@ -153,7 +180,8 @@ def _measure(m: re.Match, sfx: str, unit: str | None = None):
 
 
 def _parse(quote: str) -> tuple[dict[str, float], bool]:
-    q = normalise(quote)
+    q = normalise(quote.replace("\n", " | "))
+    scopes, adj = _qualifier_scopes(q)
     dims: dict[str, float] = {}
     ambiguous = False
     spans: list[tuple[int, int]] = []
@@ -191,7 +219,7 @@ def _parse(quote: str) -> tuple[dict[str, float], bool]:
     pats = [rf"{trip}\s*[(\[]?\s*{labs}", rf"\b{labs}\s*[:=]?\s*{trip}"]
     for pat in pats:
         for m in re.finditer(pat, q, re.I):
-            if not free(m.span()) or _qualified_clause(q, m.start()):
+            if not free(m.span()) or _disqualified(m.span(), scopes, adj):
                 continue
             keys = [lab(m.group(f"l{i}")) for i in (1, 2, 3)]
             last = m.group("u3")
@@ -208,7 +236,7 @@ def _parse(quote: str) -> tuple[dict[str, float], bool]:
     else:
         style = suf_re
     for m in style.finditer(q):
-        if free(m.span()) and not _QUAL.search(q[:m.start()]):
+        if free(m.span()) and not _disqualified(m.span(), scopes, adj):
             take(lab(m.group("l")), _measure(m, ""), m.span())
     return dims, ambiguous
 

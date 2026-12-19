@@ -161,3 +161,26 @@ def test_qualified_labels_are_not_overall(quote, expected):
 ])
 def test_qualified_triples(quote, expected):
     assert parse_dims(quote) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("quote,expected", [
+    # a HEADING qualifier (not directly followed by a label) scopes the whole clause
+    ('Seat: Height 18" Width 84"', {}),
+    ('Seat (Height 18") Width 84"', {}),
+    ('Arm: Height 25"', {}),
+    ('Box dimensions: Width 90" Depth 40" Height 38"', {}),
+    ('Box Dimensions Width 90" Depth 40"', {}),
+    ('Package: 84" W x 36" D x 34" H', {}),
+    ('Seat: 18" H, 84" W', {}),
+    ("Box dimensions: Width 90 in. Depth 40 in. Height 38 in.", {}),   # "in." is not a clause end
+    ('Box approx. 90" W', {}),                                         # numberless "approx." is not either
+    ("60 x 55 x 45 cm (seat W x D x H)", {}),                          # adjective inside the label group
+    # an ADJECTIVE qualifier ("Seat Height") disqualifies only its own measurement
+    ('Overall Height 34" Seat Height 18"', {"H": 0.8636}),
+    ('84" W x 36" D x 34" H, seat height 18"', {"W": 2.1336, "D": 0.9144, "H": 0.8636}),
+    # a clause that carried a number ends the heading scope
+    ('Seat height 18". Width 84"', {"W": 2.1336}),
+    ('Seat: 18"; Width 84"', {"W": 2.1336}),
+])
+def test_qualifier_scope(quote, expected):
+    assert parse_dims(quote) == pytest.approx(expected)
