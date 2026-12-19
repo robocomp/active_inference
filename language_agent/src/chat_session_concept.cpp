@@ -162,7 +162,19 @@ void ChatSession::tick_concept()
 {
     if (not cfg_.concept_cfg.enabled or not inner_ or not G_) return;
     const std::int64_t now = wall_ms();
-    if (const auto obs = residual_reader_.read_residuals(*G_, *inner_); obs.has_value()) residual_watch_.update(*obs, now);   // only on a new grid stamp
+    if (const auto obs = residual_reader_.read_residuals(*G_, *inner_); obs.has_value())   // only on a new grid stamp
+    {
+        residual_watch_.update(*obs, now);
+        // Diagnostic (12-19, "a vertical bar at different places"): the components of the latest grid read, overwritten
+        // each stamp, so what the loop can ask about is inspectable from outside.
+        QJsonArray comps;
+        for (const auto& o : *obs)
+            comps.append(QJsonObject{{"id", static_cast<qint64>(o.id)}, {"x", o.x}, {"y", o.y}, {"w", o.w}, {"d", o.d}, {"h", o.h},
+                                     {"yaw", o.yaw}, {"n", o.n_cells}, {"room", q(o.room_name)}});
+        if (QFile f(q(cfg_.log_dir) + "/residual_components.json"); f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            f.write(QJsonDocument(QJsonObject{{"t", static_cast<qint64>(now)}, {"cell", residual_reader_.cell_size()},
+                                              {"components", comps}}).toJson(QJsonDocument::Compact));
+    }
     residual_watch_.set_busy(concept_loop_.busy());
     using St = ConceptLoop::Stage;
     switch (concept_loop_.stage())
@@ -217,6 +229,8 @@ void ChatSession::tick_concept()
             if (act.kind == ConceptLoop::Action::none) break;
             concept_obs_ = *cand;
             concept_where_ = where.empty() ? "in " + cand->room_name : std::string(where);
+            log_.write("concept_candidate", QJsonObject{{"residual", q(cand->name)}, {"x", cand->x}, {"y", cand->y}, {"w", cand->w},
+                                                        {"d", cand->d}, {"h", cand->h}, {"n", cand->n_cells}, {"where", q(concept_where_)}});
             if (auto fr = cameras_.grab(Camera::front); fr.has_value())
                 concept_show_overlay(fr->bgr.clone(), false);   // shown WITH the question, before any yes (owner 12-19)
             concept_ask_turn_ = user_turn_;
