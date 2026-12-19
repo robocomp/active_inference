@@ -420,6 +420,10 @@ private:
     void concept_handle(const ConceptLoop::Action& act);       ///< carry out the next action
     void concept_park_sync();                                  ///< a terminal loop parks the residual in the watch too
     void concept_look();                                       ///< turn toward the cluster if it is out of view, then capture
+    /// The ZED frame with the cluster's unexplained cells (red), its box (green) and the crop (yellow) on the canvas; save =
+    /// also overlay.jpg in the run folder. Shown when the question is asked and again on the look.
+    void concept_show_overlay(const cv::Mat& frame, bool save);
+    std::string concept_where_;   ///< "in front of me" / ... as the question said it
     void concept_capture();                                    ///< frame + crop + residual.json, then on_look_done
     void concept_send_vlm();                                   ///< the VLM question (waits while the chat model is busy)
     void concept_on_vlm_reply(const QString& reply);

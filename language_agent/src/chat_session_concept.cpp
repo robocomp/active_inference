@@ -215,6 +215,9 @@ void ChatSession::tick_concept()
             const auto act = concept_loop_.on_candidate(*cand, now, where);
             if (act.kind == ConceptLoop::Action::none) break;
             concept_obs_ = *cand;
+            concept_where_ = where.empty() ? "in " + cand->room_name : std::string(where);
+            if (auto fr = cameras_.grab(Camera::front); fr.has_value())
+                concept_show_overlay(fr->bgr.clone(), false);   // shown WITH the question, before any yes (owner 12-19)
             concept_ask_turn_ = user_turn_;
             concept_asked_ms_ = now;
             concept_label_.clear();
@@ -351,6 +354,26 @@ void ChatSession::concept_look()
     concept_phase_ms_ = wall_ms();
 }
 
+void ChatSession::concept_show_overlay(const cv::Mat& frame, bool save)
+{
+    const auto cam = zed_camera(*G_, frame.cols, frame.rows);
+    const auto T = inner_->get_transformation_matrix("zed", concept_obs_.room_name);
+    if (not cam.has_value() or not T.has_value()) return;
+    const auto corners = corners_in_zed(*inner_, concept_obs_);
+    const auto rect = corners.has_value() ? concept_view::crop_of_corners(*corners, *cam) : std::nullopt;
+    const cv::Mat ov = residual_overlay(frame, *T, residual_reader_.cells_of(concept_obs_.id), residual_reader_.cell_size(),
+                                        corners.value_or(std::vector<std::array<double, 3>>{}), *cam, rect);
+    canvas_stop();
+    canvas_job_ = CanvasJob{};   // nothing script-drawn is on the canvas now: save_drawing must not keep an older script
+    window_->show_canvas();
+    const QString title = rect.has_value() ? QStringLiteral("unexplained, %1").arg(q(concept_where_))
+                                           : QStringLiteral("unexplained, %1 (out of view)").arg(q(concept_where_));
+    window_->canvas()->show_drawing(title, bgr_to_qimage(ov), false, QString(), false);
+    if (save)
+        if (std::vector<uchar> buf; cv::imencode(".jpg", ov, buf))
+            concept_write("overlay.jpg", QByteArray(reinterpret_cast<const char*>(buf.data()), static_cast<qsizetype>(buf.size())));
+}
+
 void ChatSession::concept_capture()
 {
     concept_phase_ = ConceptPhase::none;
@@ -380,19 +403,7 @@ void ChatSession::concept_capture()
             concept_crop_jpeg_ = QByteArray(reinterpret_cast<const char*>(c->jpeg.data()), static_cast<qsizetype>(c->jpeg.size()));
     }
     concept_write("frame.jpg", concept_frame_jpeg_);
-    // The canvas (owner 12-19): what the robot is about to ask about, drawn on the frame it saw.
-    if (const auto T = inner_->get_transformation_matrix("zed", concept_obs_.room_name); cam.has_value() and T.has_value())
-    {
-        const cv::Mat ov = residual_overlay(frame, *T, residual_reader_.cells_of(concept_obs_.id), residual_reader_.cell_size(),
-                                            corners.value_or(std::vector<std::array<double, 3>>{}), *cam, rect);
-        canvas_stop();
-        canvas_job_ = CanvasJob{};   // nothing script-drawn is on the canvas now: save_drawing must not keep an older script
-        window_->show_canvas();
-        window_->canvas()->show_drawing(QStringLiteral("unexplained in %1").arg(q(concept_obs_.room_name)), bgr_to_qimage(ov),
-                                        false, QString(), false);
-        if (std::vector<uchar> buf; cv::imencode(".jpg", ov, buf))
-            concept_write("overlay.jpg", QByteArray(reinterpret_cast<const char*>(buf.data()), static_cast<qsizetype>(buf.size())));
-    }
+    concept_show_overlay(frame, true);   // the canvas (owner 12-19): what it asks about, on the frame it saw
     if (not concept_crop_jpeg_.isEmpty()) concept_write("crop.jpg", concept_crop_jpeg_);
     const QJsonObject res{{"id", static_cast<qint64>(concept_obs_.id)}, {"name", q(concept_obs_.name)}, {"room", q(concept_obs_.room_name)},
                           {"x", concept_obs_.x}, {"y", concept_obs_.y}, {"w", concept_obs_.w}, {"d", concept_obs_.d},
