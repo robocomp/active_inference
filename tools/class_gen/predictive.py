@@ -93,6 +93,32 @@ def _hyperprior(family: str, quantity: str) -> dict:
             "hyperprior_source": e["source"]}
 
 
+def prior_for(family: str, quantity: str, aliases: dict[str, str] | None = None) -> dict:
+    """The fallback prior of a quantity short of N_MIN sources: the family hyperprior under its own name, else under its envelope
+    key (aliases: "sofa_width" -> "w"), else (owner 12-19) the UNINFORMATIVE prior of a part quantity, which no web search covers:
+    a ratio is uniform over (0, 1), a part length uniform over (0, the family's largest envelope bound). Maximum entropy on the
+    only support the model knows, so the sigma is honest; REVIEW.md flags it like every hyperprior."""
+    try:
+        return _hyperprior(family, quantity)
+    except ValueError:
+        pass
+    if quantity in (aliases or {}):
+        return _hyperprior(family, aliases[quantity])
+    with open(HYPERPRIORS, "rb") as f:
+        hp = tomllib.load(f)
+    if family not in hp:
+        raise ValueError(f"no family {family} in {HYPERPRIORS.name}")
+    if _is_ratio(quantity):
+        lo, hi, why = 0.0, 1.0, "uninformative part ratio: uniform over (0, 1) (owner 12-19)"
+    else:
+        lo = 0.0
+        hi = max(float(hp[family][k]["hi_m"]) for k in ("H", "w", "d") if k in hp[family])
+        why = f"uninformative part length: uniform over (0, {hi} m), the largest {family} envelope bound (owner 12-19)"
+    mean, sd = (lo + hi) / 2, (hi - lo) / math.sqrt(12)
+    return {"n": 0, "mean": mean, "s": sd, "t_scale": sd, "sd": sd, "band_top_999": hi, "band_bottom_999": lo,
+            "hyperprior_source": why}
+
+
 def _is_ratio(quantity: str) -> bool:
     return "_over_" in quantity or quantity.endswith("_ratio")
 
@@ -129,12 +155,7 @@ def numbers_for(sources_tsv: Path, cls: str, family: str, proto_dims: list[float
             d = predict(q["vals"], ratio=_is_ratio(quantity))
             d["from"] = "sources"
         else:
-            try:
-                d = _hyperprior(family, quantity)
-            except ValueError:
-                if quantity not in (aliases or {}):
-                    raise
-                d = _hyperprior(family, aliases[quantity])
+            d = prior_for(family, quantity, aliases)
             d["from"] = "hyperprior"
             d["reason"] = f"n {n} < N_MIN {N_MIN}"
         d["cited"] = q["cited"]

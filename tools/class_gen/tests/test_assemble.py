@@ -69,14 +69,22 @@ def test_point_decimals_under_es_ES(tmp_path):
     assert r.returncode == 0 and "ok" in r.stdout, r.stderr
 
 
-def test_unfilled_placeholder_fails(tmp_path):
+def test_unsourced_part_quantity_gets_the_uninformative_prior(tmp_path):
+    """Owner 12-19: a part quantity no source covers (bowl_w) no longer fails the card; it takes the uninformative part prior
+    (a length: uniform over (0, the family's largest envelope bound)), flagged in REVIEW.md like every hyperprior."""
     only_h = tmp_path / "h.tsv"
     only_h.write_text((FIX / "toilet_pr1c.tsv").read_text())
-    with pytest.raises(am.AssembleError) as e:
-        am.assemble(SK, only_h, tmp_path / "out", agent_id=99)
-    # the first quantity in envelope-then-measurement order that has neither rows nor a family entry. The envelope names
-    # (tank_w, depth) now fall back to the family w / d keys, so the first gap is the first non-envelope measurement.
-    assert e.value.quantity == "bowl_w"
+    nums = am.resolve_numbers(json.loads(Path(SK).read_text()), only_h, [])
+    assert nums["bowl_w"]["from"] == "hyperprior" and "uninformative part length" in nums["bowl_w"]["hyperprior_source"]
+    assert nums["bowl_w"]["band_bottom_999"] == 0.0
+    am.assemble(SK, only_h, tmp_path / "out", agent_id=99)
+    row = next(l for l in (tmp_path / "out" / "REVIEW.md").read_text(encoding="utf-8").splitlines() if l.startswith("| bowl_w |"))
+    assert "**FLAG: family hyperprior**" in row
+
+
+def test_uninformative_ratio_prior_is_uniform_on_the_unit_interval():
+    d = am.predictive.prior_for("floor_furniture", "seat_top_over_h")
+    assert (d["band_bottom_999"], d["band_top_999"], d["mean"]) == (0.0, 1.0, 0.5)
 
 
 def test_conflicting_denominators_raise(tmp_path):
