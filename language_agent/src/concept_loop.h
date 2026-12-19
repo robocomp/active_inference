@@ -76,6 +76,16 @@ namespace concept_detail
     return a;
 }
 
+/// The way a person says where a thing lies, from the turn that would face it (turn_to_face_deg: + = to the left).
+/// The four quarters are the words' own partition of the circle, not a tuned cut.
+[[nodiscard]] inline std::string_view where_of_turn(int turn_deg)
+{
+    const int a = turn_deg < 0 ? -turn_deg : turn_deg;
+    if (a <= 45) return "in front of me";
+    if (a >= 135) return "behind me";
+    return turn_deg > 0 ? "to my left" : "to my right";
+}
+
 class ConceptLoop
 {
 public:
@@ -93,14 +103,16 @@ public:
     [[nodiscard]] Stage stage() const { return stage_; }
     [[nodiscard]] bool busy() const { return stage_ != Stage::idle and stage_ != Stage::done and stage_ != Stage::failed; }
 
-    Action on_candidate(const ResidualObs& o, std::int64_t now_ms)
+    /// `where` is where the cluster lies from the robot (where_of_turn, e.g. "in front of me"); empty when the robot
+    /// cannot place it relative to itself, and then the room names it.
+    Action on_candidate(const ResidualObs& o, std::int64_t now_ms, std::string_view where = {})
     {
         if (busy() or parked_.contains(o.id)) return {};
         obs_ = o; asked_ms_ = now_ms; stage_ = Stage::asked;
         label_.clear(); staged_dir_.clear(); agent_.clear(); confirm_start_ms_ = -1;
         object_seen_ = residual_gone_ = false;
-        return {Action::say, std::format("There is something unexplained in {}, about {:.1f} x {:.1f} m; shall I find out what it is?",
-                                         o.room_name, std::max(o.w, o.d), std::min(o.w, o.d))};
+        const std::string place = where.empty() ? std::format("in {}", o.room_name) : std::string(where);
+        return {Action::say, std::format("There is something unexplained {}. Shall I find out what it is?", place)};
     }
 
     /// Only a NEW message from the owner, within the confirm window, that is a plain yes starts the work; any other

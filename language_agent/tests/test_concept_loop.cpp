@@ -33,6 +33,19 @@ static void to_confirming(ConceptLoop& l)
     CHECK(l.stage() == ConceptLoop::Stage::confirming);
 }
 
+static void test_question_says_where_it_is()
+{
+    CHECK(where_of_turn(0) == "in front of me");
+    CHECK(where_of_turn(-45) == "in front of me");
+    CHECK(where_of_turn(90) == "to my left");
+    CHECK(where_of_turn(-100) == "to my right");
+    CHECK(where_of_turn(180) == "behind me");
+    CHECK(where_of_turn(-150) == "behind me");
+    ConceptLoop l;
+    const auto a = l.on_candidate(cand(), 0, where_of_turn(10));
+    CHECK(a.kind == K::say and a.text == "There is something unexplained in front of me. Shall I find out what it is?");
+}
+
 static void test_yes_must_be_new_message()
 {
     ConceptLoop l;
@@ -183,6 +196,7 @@ static void test_parsers()
 
 int main()
 {
+    test_question_says_where_it_is();
     test_yes_must_be_new_message(); test_label_not_accepted_fails_with_message(); test_empty_vocabulary_stops_before_the_vlm(); test_happy_path_sequence();
     test_create_failure_reports_stage_and_reason(); test_confirm_timeout_reports_and_keeps_agent();
     test_done_needs_both_object_and_dissolve(); test_terminal_outcomes_park_the_node();

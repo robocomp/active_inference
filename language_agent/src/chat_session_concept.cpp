@@ -130,7 +130,14 @@ void ChatSession::tick_concept()
             if (not quiet) break;
             const auto cand = residual_watch_.candidate();
             if (not cand.has_value()) break;
-            const auto act = concept_loop_.on_candidate(*cand, now);
+            // Where it lies from the robot, in the words a person uses ("in front of me"); the room when it cannot be placed.
+            std::string_view where;
+            if (const auto Tb = inner_->get_transformation_matrix("body", cand->room_name); Tb.has_value())   // body <- room
+            {
+                const Eigen::Vector3d p = *Tb * Eigen::Vector3d(cand->x, cand->y, cand->z);
+                where = where_of_turn(turn_to_face_deg(p.x(), p.y()));
+            }
+            const auto act = concept_loop_.on_candidate(*cand, now, where);
             if (act.kind == ConceptLoop::Action::none) break;
             concept_obs_ = *cand;
             concept_ask_turn_ = user_turn_;
