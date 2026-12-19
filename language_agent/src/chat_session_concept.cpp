@@ -18,6 +18,8 @@
 #include <QRegularExpression>
 
 #include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
 
 #include "concept_view.h"
 #include "image_prep.h"
@@ -71,6 +73,79 @@ std::optional<std::vector<std::array<double, 3>>> corners_in_zed(DSR::InnerEigen
                 out.push_back({p.x(), p.y(), p.z()});
             }
     return out;
+}
+
+cv::Point2d to_pixel(const std::array<double, 3>& p, const concept_view::PinholeCamera& c)   // ZED frame: x right, y depth, z up
+{
+    return {c.w / 2.0 + c.fx * p[0] / p[1], c.h / 2.0 - c.fy * p[2] / p[1]};
+}
+
+/// What the owner sees on the canvas when the loop looks (owner 12-19): the ZED frame with the unexplained cells as a red
+/// mask (each cell a cell x cell column from the floor to its top, projected), the cluster's box in green and the crop the
+/// VLM gets in yellow. Everything is clipped at the near plane before projecting, as the crop is.
+cv::Mat residual_overlay(const cv::Mat& frame, const Eigen::Transform<double, 3, Eigen::Affine>& zed_from_room,
+                         const std::vector<std::array<float, 3>>& cells, float cell, const std::vector<std::array<double, 3>>& box,
+                         const concept_view::PinholeCamera& cam, const std::optional<concept_view::PixelRect>& rect)
+{
+    cv::Mat out = frame.clone();
+    cv::Mat mask = cv::Mat::zeros(frame.size(), CV_8U);
+    const double lim = 4.0 * std::max(cam.w, cam.h);   // far-off-image points stay finite for fillConvexPoly
+    const auto ipt = [&](const std::array<double, 3>& p)
+    {
+        const cv::Point2d u = to_pixel(p, cam);
+        return cv::Point(static_cast<int>(std::clamp(u.x, -lim, lim)), static_cast<int>(std::clamp(u.y, -lim, lim)));
+    };
+    for (const auto& c : cells)
+    {
+        std::vector<std::array<double, 3>> cube;   // corner bits 4*ix + 2*iy + iz, as clip_at_near expects
+        for (const double sx : {-0.5, 0.5})
+            for (const double sy : {-0.5, 0.5})
+                for (const double top : {0.0, 1.0})
+                {
+                    const Eigen::Vector3d q = zed_from_room * Eigen::Vector3d(c[0] + sx * cell, c[1] + sy * cell,
+                                                                              top * std::max(c[2], cell));
+                    cube.push_back({q.x(), q.y(), q.z()});
+                }
+        const auto vis = concept_view::clip_at_near(cube);
+        if (vis.size() < 3) continue;
+        std::vector<cv::Point> pts, hull;
+        for (const auto& p : vis) pts.push_back(ipt(p));
+        cv::convexHull(pts, hull);
+        cv::fillConvexPoly(mask, hull, 255);
+    }
+    cv::Mat tinted;
+    cv::addWeighted(out, 0.55, cv::Mat(out.size(), out.type(), cv::Scalar(0, 0, 255)), 0.45, 0.0, tinted);
+    tinted.copyTo(out, mask);
+    std::vector<std::vector<cv::Point>> contours;
+    cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+    cv::drawContours(out, contours, -1, cv::Scalar(0, 0, 255), 2);
+    if (box.size() == 8)
+        for (int i = 0; i < 8; ++i)
+            for (const int bit : {1, 2, 4})
+            {
+                const int j = i ^ bit;
+                if (j < i) continue;
+                auto a = box[i], b = box[j];
+                const double near = concept_view::kNearPlane;
+                if (a[1] < near and b[1] < near) continue;
+                if (a[1] < near or b[1] < near)
+                {
+                    auto& behind = a[1] < near ? a : b;
+                    const auto& front = a[1] < near ? b : a;
+                    const double t = (near - behind[1]) / (front[1] - behind[1]);
+                    behind = {behind[0] + t * (front[0] - behind[0]), near, behind[2] + t * (front[2] - behind[2])};
+                }
+                cv::line(out, ipt(a), ipt(b), cv::Scalar(0, 200, 0), 2, cv::LINE_AA);
+            }
+    if (rect.has_value()) cv::rectangle(out, cv::Rect(rect->x, rect->y, rect->w, rect->h), cv::Scalar(0, 220, 255), 2);
+    cv::putText(out, "unexplained cells (red)  box (green)  what I ask about (yellow)", {12, 28}, cv::FONT_HERSHEY_SIMPLEX,
+                0.7, cv::Scalar(255, 255, 255), 2, cv::LINE_AA);
+    return out;
+}
+
+QImage bgr_to_qimage(const cv::Mat& bgr)
+{
+    return QImage(bgr.data, bgr.cols, bgr.rows, static_cast<qsizetype>(bgr.step), QImage::Format_BGR888).copy();
 }
 
 std::string dir_safe(std::string_view label)
@@ -305,6 +380,19 @@ void ChatSession::concept_capture()
             concept_crop_jpeg_ = QByteArray(reinterpret_cast<const char*>(c->jpeg.data()), static_cast<qsizetype>(c->jpeg.size()));
     }
     concept_write("frame.jpg", concept_frame_jpeg_);
+    // The canvas (owner 12-19): what the robot is about to ask about, drawn on the frame it saw.
+    if (const auto T = inner_->get_transformation_matrix("zed", concept_obs_.room_name); cam.has_value() and T.has_value())
+    {
+        const cv::Mat ov = residual_overlay(frame, *T, residual_reader_.cells_of(concept_obs_.id), residual_reader_.cell_size(),
+                                            corners.value_or(std::vector<std::array<double, 3>>{}), *cam, rect);
+        canvas_stop();
+        canvas_job_ = CanvasJob{};   // nothing script-drawn is on the canvas now: save_drawing must not keep an older script
+        window_->show_canvas();
+        window_->canvas()->show_drawing(QStringLiteral("unexplained in %1").arg(q(concept_obs_.room_name)), bgr_to_qimage(ov),
+                                        false, QString(), false);
+        if (std::vector<uchar> buf; cv::imencode(".jpg", ov, buf))
+            concept_write("overlay.jpg", QByteArray(reinterpret_cast<const char*>(buf.data()), static_cast<qsizetype>(buf.size())));
+    }
     if (not concept_crop_jpeg_.isEmpty()) concept_write("crop.jpg", concept_crop_jpeg_);
     const QJsonObject res{{"id", static_cast<qint64>(concept_obs_.id)}, {"name", q(concept_obs_.name)}, {"room", q(concept_obs_.room_name)},
                           {"x", concept_obs_.x}, {"y", concept_obs_.y}, {"w", concept_obs_.w}, {"d", concept_obs_.d},

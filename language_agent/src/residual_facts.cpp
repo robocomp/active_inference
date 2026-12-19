@@ -1,6 +1,8 @@
 #include "residual_facts.h"
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 
 #include "../../common/world_query/door_query.h"
 
@@ -45,6 +47,7 @@ std::optional<std::vector<ResidualObs>> ResidualReader::read_residuals(DSR::DSRG
 
     stamp_ = stamp;   // only now: a read that failed above must be retried on the same stamp
     components_ = residual_grid::cluster(xyz, cs.value(), ox, oy);
+    xyz_ = xyz; cell_ = cs.value(); ox_ = ox; oy_ = oy;
     tracker_.assign(components_);
 
     // stamp_ms is the grid attribute's own stamp (ms since epoch), the clock ResidualWatch is fed with.
@@ -66,6 +69,20 @@ std::optional<std::vector<ResidualObs>> ResidualReader::read_residuals(DSR::DSRG
         obs_.push_back(std::move(o));
     }
     return obs_;
+}
+
+std::vector<std::array<float, 3>> ResidualReader::cells_of(std::uint64_t id) const
+{
+    std::vector<std::array<float, 3>> out;
+    const auto it = std::ranges::find(components_, id, &residual_grid::Component::id);
+    if (it == components_.end() or not (cell_ > 0.f)) return out;
+    for (std::size_t k = 0; k + 2 < xyz_.size(); k += 3)
+    {
+        const residual_grid::CellKey key{static_cast<int>(std::lround((xyz_[k] - ox_) / cell_ - 0.5f)),
+                                         static_cast<int>(std::lround((xyz_[k + 1] - oy_) / cell_ - 0.5f))};
+        if (std::ranges::binary_search(it->keys, key)) out.push_back({xyz_[k], xyz_[k + 1], xyz_[k + 2]});
+    }
+    return out;
 }
 
 }   // namespace rc::chat
