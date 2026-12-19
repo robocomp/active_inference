@@ -1,0 +1,20 @@
+# secret_key is injected by up.sh through SEARXNG_SECRET (never committed).
+use_default_settings: true
+general:
+  instance_name: class_gen_searxng
+  enable_metrics: false
+search:
+  formats: [html, json]
+server:
+  limiter: false
+  public_instance: false
+  secret_key: "REPLACED_BY_ENV_SEARXNG_SECRET"
+engines:
+  - name: duckduckgo
+    disabled: false
+  - name: bing
+    disabled: false
+  - name: brave
+    disabled: false
+  - name: google
+    disabled: false
