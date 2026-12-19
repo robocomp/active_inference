@@ -425,6 +425,9 @@ private:
     /// The ZED frame with the cluster's unexplained cells (red), its box (green) and the crop (yellow) on the canvas; save =
     /// also overlay.jpg in the run folder. Shown when the question is asked and again on the look.
     void concept_show_overlay(const cv::Mat& frame, bool save);
+    /// The candidate the camera sees most of from here (seen pixels of the depth check); nullopt = nothing visible to ask about.
+    std::optional<ResidualObs> concept_pick_visible();
+    bool concept_select_dirty_ = false;   ///< a new grid stamp since the last ranking
     std::string concept_where_;
     bool concept_overlay_pending_ = false;   ///< the question is out, its overlay not drawn yet (no front frame yet)
     bool concept_overlay_logged_ = false;    ///< the wait was logged once   ///< "in front of me" / ... as the question said it

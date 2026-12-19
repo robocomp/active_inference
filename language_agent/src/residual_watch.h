@@ -51,6 +51,17 @@ public:
         tracks_ = std::move(next);
     }
 
+    /// Every residual the loop may ask about now (stable over two grid stamps, not parked), most cells first.
+    [[nodiscard]] std::vector<ResidualObs> candidates() const
+    {
+        std::vector<ResidualObs> out;
+        if (busy_) return out;
+        for (const auto& [id, t] : tracks_)
+            if (t.streak >= 2 and not parked_.contains(id)) out.push_back(t.obs);
+        std::ranges::stable_sort(out, std::greater{}, &ResidualObs::n_cells);
+        return out;
+    }
+
     [[nodiscard]] std::optional<ResidualObs> candidate() const
     {
         if (busy_) return std::nullopt;

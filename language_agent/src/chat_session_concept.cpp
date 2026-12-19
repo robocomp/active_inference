@@ -82,7 +82,7 @@ cv::Point2d to_pixel(const std::array<double, 3>& p, const concept_view::Pinhole
 }
 
 /// Pixel counts of the cluster's footprint by how the ZED depth relates to it (concept_view::classify_view).
-struct OverlayStats { int seen = 0, hidden = 0, through = 0, unknown = 0; };
+struct OverlayStats { int seen = 0, hidden = 0, through = 0, unknown = 0; double scene_median = 0, near_median = 0; };
 
 /// What the owner sees on the canvas (owner 12-19): the ZED frame with the cluster's unexplained cells (each a cell x cell
 /// column from the floor to its top, near-plane clipped and projected), its box in green and the VLM crop in yellow. With a
@@ -134,13 +134,16 @@ cv::Mat residual_overlay(const cv::Mat& frame, const Eigen::Transform<double, 3,
         any(bb).setTo(255, m);
     }
     cv::Mat seen = cv::Mat::zeros(frame.size(), CV_8U), hidden = seen.clone(), through = seen.clone();
+    std::vector<double> scene_s, near_s;   // a sample for the log's medians (units sanity check)
     cv::Mat d;
     if (not depth.empty()) cv::resize(depth, d, frame.size(), 0, 0, cv::INTER_NEAREST);
-    for (int y = 0; y < frame.rows; ++y)
-        for (int x = 0; x < frame.cols; ++x)
+    const cv::Rect roi = cv::boundingRect(any);
+    for (int y = roi.y; y < roi.y + roi.height; ++y)
+        for (int x = roi.x; x < roi.x + roi.width; ++x)
         {
             if (not any.at<uchar>(y, x)) continue;
             const double sc = d.empty() ? std::numeric_limits<double>::quiet_NaN() : static_cast<double>(d.at<float>(y, x));
+            if (((x + y) % 7) == 0) { scene_s.push_back(sc); near_s.push_back(dnear.at<double>(y, x)); }
             switch (concept_view::classify_view(sc, dnear.at<double>(y, x), dfar.at<double>(y, x)))
             {
                 case concept_view::CellView::seen: seen.at<uchar>(y, x) = 255; ++stats.seen; break;
@@ -149,6 +152,15 @@ cv::Mat residual_overlay(const cv::Mat& frame, const Eigen::Transform<double, 3,
                 case concept_view::CellView::unknown: seen.at<uchar>(y, x) = 255; ++stats.unknown; break;   // no depth: draw as before
             }
         }
+    const auto median = [](std::vector<double> v)
+    {
+        std::erase_if(v, [](double a) { return not std::isfinite(a); });
+        if (v.empty()) return std::numeric_limits<double>::quiet_NaN();
+        std::ranges::nth_element(v, v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2));
+        return v[v.size() / 2];
+    };
+    stats.scene_median = median(scene_s);
+    stats.near_median = median(near_s);
     const auto tint = [&](const cv::Mat& mask, const cv::Scalar& colour)
     {
         cv::Mat t;
@@ -213,6 +225,7 @@ void ChatSession::tick_concept()
     if (const auto obs = residual_reader_.read_residuals(*G_, *inner_); obs.has_value())   // only on a new grid stamp
     {
         residual_watch_.update(*obs, now);
+        concept_select_dirty_ = true;   // a new grid: the visibility ranking below is recomputed once
         // Diagnostic (12-19, "a vertical bar at different places"): the components of the latest grid read, overwritten
         // each stamp, so what the loop can ask about is inspectable from outside.
         QJsonArray comps;
@@ -277,7 +290,9 @@ void ChatSession::tick_concept()
             const bool quiet = not llm_->busy() and not planner_.has_value() and not pending_mission_.has_value() and
                                not pending_claim_.has_value() and not posted_claim_.has_value() and not raised_.has_value();
             if (not quiet or user_turn_ < concept_quiet_until_turn_) break;
-            const auto cand = residual_watch_.candidate();
+            if (not concept_select_dirty_) break;
+            concept_select_dirty_ = false;
+            const auto cand = concept_pick_visible();
             if (not cand.has_value()) break;
             // Where it lies from the robot, in the words a person uses ("in front of me"); the room when it cannot be placed.
             std::string_view where;
@@ -429,6 +444,38 @@ void ChatSession::concept_look()
     concept_phase_ms_ = wall_ms();
 }
 
+std::optional<ResidualObs> ChatSession::concept_pick_visible()
+{
+    // Owner 12-19: it asked about a cluster behind a wall. Rank the candidates by how much of each the camera SEES from
+    // here (pixels whose measured depth matches the cells): a look is worth what it can see, so a fully hidden cluster is
+    // worth nothing from this spot and is not asked about. No depth or no frame yet: nothing is asked (a crop of the
+    // occluder is what made the VLM say "sofa" for a cluster behind the sofa).
+    const auto all = residual_watch_.candidates();
+    if (all.empty()) return std::nullopt;
+    auto fr = cameras_.grab(Camera::front);
+    auto depth = cameras_.grab_depth();
+    if (not fr.has_value() or not depth.has_value()) return std::nullopt;
+    const auto cam = zed_camera(*G_, fr->bgr.cols, fr->bgr.rows);
+    if (not cam.has_value()) return std::nullopt;
+    std::optional<ResidualObs> best;
+    int best_px = 0;
+    QJsonArray ranked;
+    for (const auto& c : all)
+    {
+        const auto T = inner_->get_transformation_matrix("zed", c.room_name);
+        if (not T.has_value()) continue;
+        const auto corners = corners_in_zed(*inner_, c);
+        OverlayStats st;
+        (void)residual_overlay(fr->bgr, *T, residual_reader_.cells_of(c.id), residual_reader_.cell_size(),
+                               corners.value_or(std::vector<std::array<double, 3>>{}), *cam, std::nullopt, *depth, st);
+        ranked.append(QJsonObject{{"residual", q(c.name)}, {"n", c.n_cells}, {"seen_px", st.seen}, {"hidden_px", st.hidden},
+                                  {"through_px", st.through}});
+        if (st.seen > best_px) { best_px = st.seen; best = c; }
+    }
+    log_.write("concept_ranking", QJsonObject{{"candidates", ranked}, {"picked", best.has_value() ? q(best->name) : QString()}});
+    return best;
+}
+
 void ChatSession::concept_show_overlay(const cv::Mat& frame, bool save)
 {
     const auto cam = zed_camera(*G_, frame.cols, frame.rows);
@@ -445,10 +492,28 @@ void ChatSession::concept_show_overlay(const cv::Mat& frame, bool save)
     const cv::Mat ov = residual_overlay(frame, *T, residual_reader_.cells_of(concept_obs_.id), residual_reader_.cell_size(),
                                         corners.value_or(std::vector<std::array<double, 3>>{}), *cam, rect,
                                         depth.has_value() ? *depth : cv::Mat{}, st);
+    // Debug (12-19): the depth image, colour-coded (0..8 m), with the RGB frame blended in, to check the two line up.
+    if (depth.has_value() and not depth->empty())
+    {
+        cv::Mat d8, dc, dr, blend;
+        cv::Mat clipped;
+        cv::min(cv::max(*depth, 0.0), 8.0, clipped);
+        clipped.convertTo(d8, CV_8U, 255.0 / 8.0);
+        cv::applyColorMap(d8, dc, cv::COLORMAP_TURBO);
+        cv::resize(dc, dr, frame.size(), 0, 0, cv::INTER_NEAREST);
+        cv::addWeighted(dr, 0.6, ov, 0.4, 0.0, blend);
+        for (int m = 1; m <= 8; ++m)
+            cv::putText(blend, std::format("{} m", m), {12 + (m - 1) * 70, frame.rows - 12}, cv::FONT_HERSHEY_SIMPLEX, 0.6,
+                        cv::Scalar(255, 255, 255), 2);
+        cv::imwrite(cfg_.log_dir + "/depth_debug.png", blend);
+        cv::imwrite(cfg_.log_dir + "/overlay_debug.png", ov);
+        log_.write("concept_depth_size", QJsonObject{{"depth_w", depth->cols}, {"depth_h", depth->rows}, {"rgb_w", frame.cols}, {"rgb_h", frame.rows}});
+    }
     // The phantom check (owner 12-19): how much of the cluster the camera sees, cannot see, or sees straight through.
     const int covered = st.seen + st.hidden + st.through;
     log_.write("concept_overlay", QJsonObject{{"residual", q(concept_obs_.name)}, {"seen_px", st.seen}, {"hidden_px", st.hidden},
                                               {"through_px", st.through}, {"no_depth_px", st.unknown},
+                                              {"scene_depth_median_m", st.scene_median}, {"cell_near_median_m", st.near_median},
                                               {"depth", depth.has_value() ? QString("ok") : q(depth.error())}});
     canvas_stop();
     canvas_job_ = CanvasJob{};   // nothing script-drawn is on the canvas now: save_drawing must not keep an older script
