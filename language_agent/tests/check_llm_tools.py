@@ -32,6 +32,11 @@ if "--backend" in _argv:
     _i = _argv.index("--backend")
     BACKEND = _argv[_i + 1]
     del _argv[_i:_i + 2]
+EFFORT = "low"   # --effort low|medium|high: output_config effort, anthropic backend only
+if "--effort" in _argv:
+    _i = _argv.index("--effort")
+    EFFORT = _argv[_i + 1]
+    del _argv[_i:_i + 2]
 _ARGS = [a for a in _argv if not a.startswith("--")]
 MODEL = _ARGS[0] if len(_ARGS) > 0 else ("claude-haiku-5-5" if BACKEND == "anthropic" else DEFAULT_MODEL)
 REPEATS = int(_ARGS[1]) if len(_ARGS) > 1 else 3
@@ -399,7 +404,11 @@ def state(last_move="none", extra=""):
 
 ANTHROPIC_MAX_TOKENS = 4096   # generous on purpose: not the agent's num_predict, so a long answer is never what fails a case
 ANTHROPIC_USAGE = []          # one (input, cache_read, cache_write, output) per call; priced by anthropic_cost()
-PRICE_IN, PRICE_OUT = 0.10, 0.50   # USD per 1M tokens, claude-haiku-5-5 (prompts up to 100K); cache read = 10% of input, write = 125%
+PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.0, 10.0)}   # USD per 1M tokens in/out; cache read = 10% of input, write = 125%
+
+
+def prices():
+    return PRICES.get(MODEL, PRICES["claude-haiku-5-5"])
 
 
 def anthropic_request(messages, tool_list=None):
@@ -439,7 +448,7 @@ def anthropic_request(messages, tool_list=None):
                 out.append({"role": role, "content": content})
     if pending:
         out.append({"role": "user", "content": pending})
-    kw = {"model": MODEL, "max_tokens": ANTHROPIC_MAX_TOKENS, "output_config": {"effort": "low"},
+    kw = {"model": MODEL, "max_tokens": ANTHROPIC_MAX_TOKENS, "output_config": {"effort": EFFORT},
           "cache_control": {"type": "ephemeral"},   # top-level: caches the last block; the explicit breakpoint on the system block
           # keeps tools+system cached across cases, whose trailing STATE differs
           "system": [{"type": "text", "text": "\n\n".join(system), "cache_control": {"type": "ephemeral"}}], "messages": out}
@@ -477,16 +486,18 @@ def anthropic_cost():
     cr = sum(u[1] for u in ANTHROPIC_USAGE)
     cw = sum(u[2] for u in ANTHROPIC_USAGE)
     o = sum(u[3] for u in ANTHROPIC_USAGE)
-    usd = (i + 0.1 * cr + 1.25 * cw) * PRICE_IN / 1e6 + o * PRICE_OUT / 1e6
+    pin, pout = prices()
+    usd = (i + 0.1 * cr + 1.25 * cw) * pin / 1e6 + o * pout / 1e6
     return i, cr, cw, o, usd
 
 
 def print_anthropic_totals(lat):
     i, cr, cw, o, usd = anthropic_cost()
     ls = sorted(lat)
-    print(f"anthropic {MODEL}: {len(ANTHROPIC_USAGE)} calls; tokens uncached-in {i}, cache-read {cr}, cache-write {cw}, out {o}; "
-          f"latency p90 {ls[int(0.9 * (len(ls) - 1))]:.2f} s; est. cost ${usd:.4f} "
-          f"(${PRICE_IN}/M in, ${PRICE_OUT}/M out, cache read 10%, cache write 125%)")
+    pin, pout = prices()
+    print(f"anthropic {MODEL} effort {EFFORT}: {len(ANTHROPIC_USAGE)} calls; tokens uncached-in {i}, cache-read {cr}, cache-write {cw}, out {o}; "
+          f"latency median {ls[len(ls) // 2]:.2f} s, p90 {ls[int(0.9 * (len(ls) - 1))]:.2f} s; est. cost ${usd:.4f} "
+          f"(${pin}/M in, ${pout}/M out, cache read 10%, cache write 125%)")
 
 
 def ask(messages):

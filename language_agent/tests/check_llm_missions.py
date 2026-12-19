@@ -43,6 +43,11 @@ if "--backend" in _args:
     i = _args.index("--backend")
     BACKEND = _args[i + 1]
     del _args[i:i + 2]
+EFFORT = "low"   # --effort low|medium|high (anthropic backend)
+if "--effort" in _args:
+    i = _args.index("--effort")
+    EFFORT = _args[i + 1]
+    del _args[i:i + 2]
 MODEL = _args[0] if _args else ("claude-haiku-5-5" if BACKEND == "anthropic" else "qwen3-vl:8b-instruct")
 REPEATS = int(_args[1]) if len(_args) > 1 else 3
 URL = os.environ.get("OLLAMA", "http://localhost:11434") + "/api/chat"
@@ -56,6 +61,7 @@ sys.argv = ["check_llm_tools.py"]
 exec(compile(_src, str(_tools_path), "exec"), _ns)
 sys.argv = _saved
 _ns["MODEL"] = MODEL
+_ns["EFFORT"] = EFFORT
 NUM_PREDICT = _ns["NUM_PREDICT"]
 # These cases (names_room_2) assume NO remembered rooms: room_2 is a name the STATE does not hold. The tools eval's STATE
 # gained a long-term-memory line (room_2, room_3) for known_rooms/route_to; drop it here so the premise stays true.
@@ -133,7 +139,7 @@ CHECKER = build_checker()
 
 
 def check(reply):
-    r = subprocess.run([CHECKER], input=reply, capture_output=True, text=True, timeout=20)
+    r = subprocess.run([CHECKER], input=reply, capture_output=True, text=True, errors="replace", timeout=20)
     lines = r.stdout.strip().split("\n")
     if lines[0] != "OK":
         return None, lines[0]

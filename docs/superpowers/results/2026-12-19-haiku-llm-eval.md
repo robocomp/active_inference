@@ -116,3 +116,52 @@ mission losses coming from one behaviour (asking instead of planning). Whether t
 cautious reading of the STATE is a judgement for the owner; a prompt or STATE change might move it, and none was tried.
 Single run per script at temperature default, so a few-point swing between runs is plausible (Haiku 5.5 accepts no
 non-default sampling parameters; the Ollama runs used temperature 0.2 / 0).
+
+## Comparison on the same cases (2026-12-19 evening)
+
+Same scripts, same cases, same graders, 3 repeats each. The Orin with `gemma4:26b` was unreachable, so the Gemma column is
+`gemma4:12b` on the local ollama server (`OLLAMA=http://127.0.0.1:11434`), run sequentially (tools, then missions). The
+Anthropic runs use the new `--effort` flag (`low|medium|high`, default `low`) with per-model prices (Haiku $0.10 / $0.50,
+Sonnet $2 / $10 per M tokens in / out; cache read 10 % and write 125 % of input). No `thinking` field is sent. The Haiku-low
+column is the earlier run above, not repeated.
+
+| Configuration | Tools (of 435) | Missions (of 144) | Latency median / p90, tools | Latency median / p90, missions | Cost tools | Cost missions |
+|---|---|---|---|---|---|---|
+| gemma4:12b (local ollama) | 407 | 116 | 0.39 s / not printed | 1.64 s / not printed | local, $0 | local, $0 |
+| Haiku 5.5, effort low (existing) | 400 | 121 | 0.97 s / 1.60 s | 0.92 s / 3.37 s | $0.107 | $0.026 |
+| Haiku 5.5, effort medium | 405 | 118 | 1.07 s / 1.72 s | 2.53 s / 4.51 s | $0.114 | $0.041 |
+| Sonnet 5.5, effort low | 418 | 136 | 0.87 s / 1.36 s | 1.49 s / 1.85 s | $1.93 | $0.24 |
+
+The Gemma script prints median, mean and max latency only; p90 was not recorded. Gemma's ollama run also had occasional
+HTTP 500s (for example one in "paraphrase ES 2"), counted as FAIL.
+
+### The two failure families that dominated Haiku-low
+
+(i) Missions: door_1 behind-right with no "to face it" turn, the model asks instead of planning. Counted over the 13 cases
+in which Haiku-low produced such an ask (13 cases x 3 = 39 runs; the cases are the ones listed in the missions table above).
+
+(ii) Tools: stated facts / preferences not recorded through `human_claim`. Counted over the 6 cases where Haiku-low answered
+in prose (rather not door_2, no faster than 0.3, door_2 is shut, go slower, my name is Pablo, never the bathroom;
+6 x 3 = 18 runs).
+
+| Configuration | (i) runs passed, of 39 | (i) door_1 "asked instead" fails, all cases | (ii) runs passed, of 18 |
+|---|---|---|---|
+| gemma4:12b | 24 | 0 (its failures are other: undefined `start` anchor, 500s, malformed `face` lines) | 11 |
+| Haiku 5.5 low (existing) | 18 | 21 | 6 |
+| Haiku 5.5 medium | 24 | 24 | 15 |
+| Sonnet 5.5 low | 33 | 0 | 18 |
+
+Sonnet's 8 missions fails are all plans with a different checklist shape (turn -120 then cross, with the report or the
+second cross arranged differently from what the grader accepts), in "spec 5.1 (EN)" (2), "paraphrase ES" (3) and "cross
+door_1 twice" (3); it never asked. Haiku medium's `human_claim` misses are all in "rather not door_2" (3 of 3 prose).
+
+### Notes on this run
+
+* Spend on the Anthropic API this evening: about $3.4 (Sonnet: a 1-repeat tools probe $0.84, the full tools run $1.93, a
+  missions run that crashed at case 140 about $0.23, the full missions run $0.24; Haiku medium $0.155 in total).
+  The Sonnet probe projected about $2.7 for both full scripts, under the $4 limit, so the full set went ahead.
+* `check_llm_missions.py` crashed once on a `UnicodeDecodeError` when the C++ `mission_check` echoed a model line cut in the
+  middle of a multi-byte character (Sonnet reply with non-ASCII). The harness now reads that subprocess output with
+  `errors="replace"`; grading logic is unchanged and the missions run was repeated in full.
+
+On these cases Sonnet 5.5 at low effort scored highest on both evals and planned instead of asking, at about 18 times Haiku's cost.
