@@ -58,6 +58,11 @@ def label_words(q: str) -> list[str]:
     return sorted(k for k, v in _LABEL.items() if v == q and len(k) > 1)
 
 
+def _gemma_rule(cls: str, quantities: list[str]) -> str:
+    return (_rule(cls, quantities) + " Give one candidate for every labelled dimension the page states; the same quote may "
+            "serve several quantities if each is labelled in it.")
+
+
 def _rule(cls: str, quantities: list[str]) -> str:
     labels = "; ".join(f"{q} = {'/'.join(label_words(q))}" for q in quantities)
     return (f"Find published overall product dimensions of a {cls} from manufacturer or retailer pages. "
@@ -66,7 +71,6 @@ def _rule(cls: str, quantities: list[str]) -> str:
             f"compute, convert or round anything. `quantity` is one of {', '.join(quantities)} ({labels}). "
             f"The quote MUST contain the dimension's label word immediately next to its number and unit, "
             f"for example 'Width 89 3/8 in' or 'Height: 82 cm'. Skip unlabelled triples such as '200 x 100 x 70 cm'. "
-            f"One candidate per quantity; the same quote may serve several quantities if each is labelled in it. "
             f"Overall dimensions only, not parts (seat, arm, box, package).")
 
 
@@ -76,7 +80,8 @@ def _claude_rule(cls: str, quantities: list[str], have: dict[str, int] | None) -
                      for q in quantities)
     return (_rule(cls, quantities) + f" The goal is at least {predictive.N_MIN} verified sources per quantity. Needed: {need}. "
             f"Give distinct products from distinct makers, each on its own page (a different url each), so that "
-            f"the sources are independent. Use web search.")
+            f"the sources are independent; several products from the same maker count once. Give as many "
+            f"candidates per quantity as the shortfall above, one per distinct maker. Use web search.")
 
 
 def _parse_candidates(text: str, found_by: str) -> list[Candidate]:
@@ -134,11 +139,13 @@ class GemmaUnavailable(Exception):
 def gemma_candidates(cls: str, quantities: list[str], pages: list[dict], chat=gemma_chat) -> list[Candidate]:
     out: list[Candidate] = []
     for p in pages:
-        prompt = (f"{_rule(cls, quantities)}\nIf the page below states none of them, answer {{\"candidates\": []}}.\n"
+        prompt = (f"{_gemma_rule(cls, quantities)}\nIf the page below states none of them, answer {{\"candidates\": []}}.\n"
                   f"Answer JSON only.\n\nPAGE url: {p['url']}\nPAGE title: {p.get('title', '')}\n"
                   f"PAGE text:\n{window_text(p.get('text', ''))}\n")
         try:
             out += _parse_candidates(chat(prompt, CANDIDATE_SCHEMA), "gemma")
+        except urllib.error.HTTPError as e:  # ollama answered with an error for this page: skip it, keep going
+            print(f"[find_sources] gemma HTTP {e.code} on {p['url']}", file=sys.stderr)
         except (urllib.error.URLError, ConnectionError) as e:
             raise GemmaUnavailable(f"ollama unreachable: {type(e).__name__}") from e
         except Exception as e:  # one unreadable page must not lose the others
@@ -273,7 +280,7 @@ def find_sources(cls: str, quantities: list[str], out_tsv: Path, log_path: Path,
     short = [q for q, n in have.items() if n < predictive.N_MIN]
     if short:
         try:
-            take(claude(cls, short, have={q: have[q] for q in short}))
+            take(claude(cls, short, have={q: have[q] for q in short}, log_path=log_path))
         except FallbackError as e:
             _log(log_path, {"kind": "claude_failed", "error": str(e)})
     rows = to_tsv_rows(verdicts, time.strftime("%Y-%m-%d"))

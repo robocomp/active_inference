@@ -265,3 +265,42 @@ def test_failed_fetch_not_refetched_and_ollama_down_logged_once(tmp_path):
     assert n["c"] == 1
     recs = [json.loads(x) for x in (tmp_path / "l.jsonl").read_text().splitlines()]
     assert sum(r["kind"] == "gemma_failed" for r in recs) == 1
+
+
+# ---- fix round 2
+def test_claude_prompt_has_no_one_per_quantity_and_counts_makers_once():
+    c = FakeClient(json.dumps({"candidates": []}))
+    fs.claude_candidates("sofa", ["H"], client=c, have={"H": 0})
+    p = c.kw[0]["messages"][0]["content"]
+    assert "One candidate per quantity" not in p
+    assert "same maker count once" in p
+
+
+def test_gemma_prompt_asks_every_labelled_dimension():
+    seen = []
+    fs.gemma_candidates("sofa", ["W"], [{"url": "u", "title": "t", "text": "x"}],
+                        chat=lambda p, s: seen.append(p) or '{"candidates": []}')
+    assert "every labelled dimension the page states" in seen[0]
+
+
+def test_http_error_skips_page_and_continues():
+    import urllib.error
+    n = {"i": 0}
+
+    def chat(prompt, schema):
+        n["i"] += 1
+        if n["i"] == 1:
+            raise urllib.error.HTTPError("u", 500, "boom", {}, None)
+        return json.dumps({"candidates": [{"url": "v", "maker": "m", "product": "p", "quote": "W 1 cm", "quantity": "W"}]})
+    pages = [{"url": "u", "title": "", "text": "x"}, {"url": "v", "title": "", "text": "x"}]
+    out = fs.gemma_candidates("sofa", ["W"], pages, chat=chat)
+    assert [c.url for c in out] == ["v"]
+
+
+def test_connection_refused_still_raises_unavailable():
+    import urllib.error
+
+    def chat(prompt, schema):
+        raise urllib.error.URLError("refused")
+    with pytest.raises(fs.GemmaUnavailable):
+        fs.gemma_candidates("sofa", ["W"], [{"url": "u", "title": "", "text": "x"}], chat=chat)
