@@ -91,8 +91,10 @@ def test_class_prior_comes_before_the_family_hyperprior(tmp_path):
     p = tsv(tmp_path, [(0.89, "https://a.com/x")])
     h = predictive.numbers_for(p, "sofa", "floor_furniture", [], class_prior=SOFA_PRIOR)["H"]
     assert h["from"] == "class_knowledge" and h["mean"] == 0.83
-    assert h["band_bottom_999"] == 0.65 and h["band_top_999"] == 1.0
-    assert h["sd"] == pytest.approx(0.35 / 12 ** 0.5)          # the stated range, wider than the model's own 0.07
+    assert h["sd"] == 0.07                                     # the model's own sd
+    o = predictive.owner_override(0.83, 0.07, "")              # bounds: the matched-moment log-normal, as an owner prior
+    assert h["band_bottom_999"] == pytest.approx(o["band_bottom_999"]) and h["band_top_999"] == pytest.approx(o["band_top_999"])
+    assert 0.0 < h["band_bottom_999"] < 0.83 < h["band_top_999"]
     assert h["n_sources"] == 1 and len(h["cited"]) == 1
 
 

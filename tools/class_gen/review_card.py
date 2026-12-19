@@ -31,7 +31,10 @@ INSTRUCTIONS = """You review a generated object-concept card for a robot's world
 - sources: do the quoted sources actually support the numbers in the card;
 - numbers: are the priors physically sane for this class.
 Reply with JSON {approve, objections:[{step, text}]}, step one of structure|sources|numbers. Approve only if you
-have no objection. Never propose a replacement number; just say what is wrong. The files follow."""
+have no objection. Never propose a replacement number; just say what is wrong.
+OWNER RULING (12-19): when a class has fewer cited sources than the card needs, a size prior from MODEL KNOWLEDGE of the class (flagged
+"class prior from model knowledge" in the card) is an accepted basis. Its lack of citations alone is not an objection; still judge
+whether its numbers are physically sane for the class. The files follow."""
 
 BOX_ONLY_NOTE = """THIS IS A BOX-ONLY TEST CARD (the owner ran it with --box-only on purpose). Its parts were replaced by ONE solid box
 over the whole envelope; the rationale still describes the drafted parts. Do NOT object to the single box, to the parts the

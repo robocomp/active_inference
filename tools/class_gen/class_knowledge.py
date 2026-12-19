@@ -31,8 +31,10 @@ def prompt(cls: str) -> str:
             "Give the typical overall OUTER dimensions of this class across its common household variants, in metres: "
             "width = the longer horizontal side as it normally stands (for seating, along the back), depth = the other horizontal side "
             "(front to back), height = from the floor or supporting surface to its highest point. For each give the mean, the "
-            "standard deviation and a plausible min-max range covering nearly all common variants (not one particular product). "
-            "Use 'note' to say briefly what the range covers. JSON only.")
+            "standard deviation across those variants, and a plausible min-max range (not one particular product). "
+            "The robot models the object as ONE rectangular box, so describe only the variants a single box fits; leave out "
+            "L-shaped, sectional, corner or attached-extension forms and any piece not normally found in a home. "
+            "Use 'note' to say briefly which variants the numbers cover. JSON only.")
 
 
 def validate(reply: dict) -> dict[str, dict]:

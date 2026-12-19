@@ -105,15 +105,16 @@ def _envelope_key(quantity: str, aliases: dict[str, str] | None) -> str | None:
 
 
 def knowledge_prior(entry: dict) -> dict:
-    """The CLASS prior from model knowledge (class_knowledge.py, owner 12-19): Claude's typical size range of the class itself, asked
-    by its label alone. It is knowledge, not a measurement, so its spread is the honest one of its own stated range: the mean is the
-    model's, the sd that of a uniform over [min, max] (wider than the model's own sd, which is kept in the why), the 0.999 bounds the
-    range ends. Positive by construction (min > 0 is validated where it is read)."""
-    lo, hi, mean = float(entry["min"]), float(entry["max"]), float(entry["mean"])
-    sd = (hi - lo) / math.sqrt(12)
-    return {"n": 0, "mean": mean, "s": sd, "t_scale": sd, "sd": sd, "band_top_999": hi, "band_bottom_999": lo,
-            "from": "class_knowledge", "knowledge_source": str(entry.get("source", "model knowledge")),
-            "knowledge_sd": float(entry["sd"])}
+    """The CLASS prior from model knowledge (class_knowledge.py, owner 12-19): Claude's typical size of the class itself, asked by its
+    label alone. It is knowledge, not a measurement, and is flagged as such. The moments are the model's own mean and sd; the 0.999
+    bounds are those of the LOG-NORMAL with matched moments, as for an owner-set prior (owner_override): positive and consistent with
+    the stated sd by construction. (Live 12-19: a uniform over the model's min..max gave a sofa depth band 0.7..1.7 around a 0.92 mean
+    and sd 0.29 — lopsided, and so wide that the fit gate's +1.5 sd truth was a 2.9 m sofa.) min/max are kept for the record."""
+    d = owner_override(float(entry["mean"]), float(entry["sd"]), "")
+    d.pop("owner_source")
+    d.update({"from": "class_knowledge", "knowledge_source": str(entry.get("source", "model knowledge")),
+              "knowledge_range": [float(entry["min"]), float(entry["max"])]})
+    return d
 
 
 def prior_for(family: str, quantity: str, aliases: dict[str, str] | None = None,

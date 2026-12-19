@@ -158,9 +158,10 @@ def _why(q: str, d: dict) -> str:
         return (f"FLAG: family hyperprior {q}: {d['reason']}; range source: {d['hyperprior_source']}")
     if d["from"] == "class_knowledge":
         cited = f"; evidence cited, not fitted: {'; '.join(d['cited'])}" if d.get("cited") else ""
-        return (f"FLAG: class prior from model knowledge (not a measurement) {q}: {d['reason']}; mean {d['mean']!r}, sd {d['sd']!r} = the "
-                f"spread of its stated range [{d['band_bottom_999']!r}, {d['band_top_999']!r}] (the model's own sd {d['knowledge_sd']!r} is "
-                f"narrower); {d['knowledge_source']}{cited}")
+        lo, hi = d["knowledge_range"]
+        return (f"FLAG: class prior from model knowledge (not a measurement) {q}: {d['reason']}; the model's mean {d['mean']!r} and sd "
+                f"{d['sd']!r}, 0.999 bounds [{d['band_bottom_999']!r}, {d['band_top_999']!r}] from the matched-moment log-normal (the model's "
+                f"stated range {lo!r}..{hi!r} is not used as a bound); {d['knowledge_source']}{cited}")
     return (f"n={d['n']} cited sources, Student-t predictive (mean {d['mean']!r}, sd {d['sd']!r}); "
             + "; ".join(d["cited"]))
 
@@ -201,7 +202,9 @@ def build_manifest(sk: dict, nums: dict[str, dict], family_prior: dict, provenan
              f'band_top_m = {_f(H["band_top_999"])}   # compute band at the CHOSEN 0.999 coverage level\nfrom = "nominal"\n'
              f'why = {_s(_why(en["H"], H))}\n')
     o.append(f'[prior.depth_observability]\nkind = "conditional_precision"\ndim = "h"\nprecision = 20000.0\nobserved_band_m = 0.10\n'
-             f'from = "nominal"\n{const}\n')
+             f'from = "nominal"\nwhy = "sensor-geometry constant, the same on every box card (toilet, bed, nightstand, refrigerator): '
+             f'a view whose cloud spreads less than observed_band_m in depth is ONE flat face, so depth is held at the class prior until a '
+             f'view spans it; the band is the cloud flatness, not the object size"\n')
     o.append(f'[prior.top]\nkind = "two_sided_anchor"\ndim = "H"\nprecision = 10000.0\nmargin_m = 0.02\n'
              f'target = "observed_robust_top"\nfrom = "nominal"\n{const}\n')
     att = sk["attachment"]
