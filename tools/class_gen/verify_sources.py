@@ -40,7 +40,7 @@ _TRANS = str.maketrans({"“": '"', "”": '"', "″": '"', "„": '"', "‘": "
 
 
 def normalise(s: str) -> str:
-    return " ".join(s.translate(_TRANS).split())
+    return " ".join(s.translate(_TRANS).replace("''", '"').split())
 
 
 class _Text(HTMLParser):
@@ -93,11 +93,11 @@ _AMBIG = object()
 
 
 def _mk(sfx: str, unit_optional: bool = False) -> str:
-    u = rf"(?:\s*(?P<u{sfx}>{_UNIT})(?![A-Za-z]))"
+    u = rf"(?:\s*(?P<u{sfx}>{_UNIT})(?:(?<=[\"'])|(?![A-Za-z])))"
     if unit_optional:
         u += "?"
     return (rf"(?P<n{sfx}>{_NUM})(?:[\s-]*(?P<f{sfx}>{_FR}))?" + u +
-            rf"(?:\s*(?P<i{sfx}>{_NUM})(?:[\s-]*(?P<if{sfx}>{_FR}))?\s*\")?")
+            rf"(?:(?<=['t])\s*(?P<i{sfx}>{_NUM})(?:[\s-]*(?P<if{sfx}>{_FR}))?\s*\")?")
 
 
 def _number(txt: str, frac: str | None):
@@ -145,14 +145,22 @@ def _parse(quote: str) -> tuple[dict[str, float], bool]:
     dims: dict[str, float] = {}
     ambiguous = False
     spans: list[tuple[int, int]] = []
+    conflicted: set[str] = set()
 
     def take(key: str, v, span) -> None:
         nonlocal ambiguous
         spans.append(span)
         if v is _AMBIG:
             ambiguous = True
-        elif v is not None and key not in dims:
-            dims[key] = v
+        elif v is not None:
+            if key in conflicted:
+                return
+            if key in dims and abs(dims[key] - v) > 1e-9:   # same axis twice, different values
+                del dims[key]
+                conflicted.add(key)
+                ambiguous = True
+            else:
+                dims[key] = v
 
     def free(span) -> bool:
         return all(span[1] <= a or span[0] >= b for a, b in spans)
@@ -169,17 +177,16 @@ def _parse(quote: str) -> tuple[dict[str, float], bool]:
             last = m.group("u3")
             for i, k in enumerate(keys, start=1):
                 take(k, _measure(m, str(i), m.group(f"u{i}") or last), m.span())
-    # "<label>: <num><unit>" first (explicit), then "<num><unit> <label>". A label that directly follows
-    # a measurement AND directly precedes another is associated both ways -> neither is trusted.
-    for m in re.finditer(rf"(?<![A-Za-z])(?P<l>{_LAB})\s*[:=]?\s*{_mk('')}", q, re.I):
+    # suffix pairs "<num><unit> <label>" (zero or more spaces) first, unless the number already carries
+    # a prefix label ("Width 84 in Height 36 in": 84 belongs to Width). Then prefix "<label>: <num><unit>".
+    for m in re.finditer(rf"{_mk('')}\s*(?P<l>{_LAB})(?![A-Za-z])", q, re.I):
         pre = q[:m.start()]
-        if (re.search(rf"\d\s*{_UNIT}\s*$", pre, re.I)
-                and not re.search(rf"(?<![A-Za-z]){_LAB}\s*[:=]?\s*{_mk('p')}\s*$", pre, re.I)):
-            ambiguous = True
+        prefix_owned = (re.search(rf"(?<![A-Za-z]){_LAB}\s*[:=]?\s*$", pre, re.I)
+                        and not re.search(rf"\d\s*{_UNIT}\s*{_LAB}\s*$", pre, re.I))   # that label is a suffix of the previous number
+        if prefix_owned or not free(m.span()):
             continue
-        if free(m.span()):
-            take(_LABEL[m.group("l").lower()], _measure(m, ""), m.span())
-    for m in re.finditer(rf"{_mk('')}\s*(?P<l>{_LAB})(?![A-Za-z])(?!\s*[:=]?\s*\d)", q, re.I):
+        take(_LABEL[m.group("l").lower()], _measure(m, ""), m.span())
+    for m in re.finditer(rf"(?<![A-Za-z])(?P<l>{_LAB})\s*[:=]?\s*{_mk('')}", q, re.I):
         if free(m.span()):
             take(_LABEL[m.group("l").lower()], _measure(m, ""), m.span())
     return dims, ambiguous

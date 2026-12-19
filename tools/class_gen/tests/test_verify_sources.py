@@ -52,7 +52,7 @@ def test_parse_dims_units():
     assert parse_dims("Height 850 mm, Width 1,234 mm") == pytest.approx({"H": 0.85})
     # association is never guessed across a shared label
     assert parse_dims("Width 84 in Height 36 in") == pytest.approx({"W": 2.1336, "H": 0.9144})
-    assert parse_dims('84" W 36" D') == pytest.approx({"D": 0.9144})
+    assert parse_dims('84" W 36" D') == pytest.approx({"W": 2.1336, "D": 0.9144})
     assert parse_dims('Width 84" Depth 36"') == pytest.approx({"W": 2.1336, "D": 0.9144})
 
 
@@ -116,3 +116,21 @@ def test_fetch_text_user_agent_generic(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", fake)
     assert fetch_text("http://x") == 'Width 84"'
     assert seen["ua"].startswith("Mozilla/5.0") and "claude" not in seen["ua"].lower()
+
+
+@pytest.mark.parametrize("quote,expected", [
+    ('84"W x 36"D x 34"H', {"W": 2.1336, "D": 0.9144, "H": 0.8636}),
+    ('84"W', {"W": 2.1336}),
+    ('84.5"W', {"W": 2.1463}),
+    ("7'W", {"W": 2.1336}),
+    ('84"L x 36"W x 34"H', {"H": 0.8636}),   # L and W both map to W with different values: W rejected, never guessed
+    ("Overall: 84'' W x 36'' D", {"W": 2.1336, "D": 0.9144}),
+    ('84" W 36" D 34" H', {"W": 2.1336, "D": 0.9144, "H": 0.8636}),
+])
+def test_parse_dims_retail_formats(quote, expected):
+    assert parse_dims(quote) == pytest.approx(expected)
+
+
+def test_double_apostrophe_page_matches():
+    page = lambda u: "Overall: 84\u2019\u2019 W x 36\u2019\u2019 D"
+    assert verify(cand("Overall: 84'' W"), fetch=page).ok
