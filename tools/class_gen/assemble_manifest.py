@@ -89,7 +89,8 @@ OWNER_DIR = HERE / "owner_priors"
 def resolve_numbers(sk: dict, sources_tsv, proto_dims, owner_dir: Path | None = None) -> dict[str, dict]:
     """numbers_for plus the quantities the sheets did not cover: the envelope names and any token with a family entry, then the OWNER
     overrides (owner_priors/<slug>.toml), which replace a quantity's derived predictive; the derived one is kept under 'source_derived'."""
-    nums = predictive.numbers_for(Path(sources_tsv), sk["class"], sk["family"], list(proto_dims))
+    nums = predictive.numbers_for(Path(sources_tsv), sk["class"], sk["family"], list(proto_dims),
+                                  aliases={v: k for k, v in envelope_names(sk).items()})
     ov_path = (owner_dir or OWNER_DIR) / f"{slug(sk['class'])}.toml"
     if ov_path.exists():
         with open(ov_path, "rb") as f:

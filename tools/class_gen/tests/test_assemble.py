@@ -258,3 +258,27 @@ def test_custom_envelope_names_fall_back_to_the_family_envelope_key(tmp_path):
     for q in ("bathtub_width", "bathtub_depth", "H"):
         row = next(l for l in review.splitlines() if l.startswith(f"| {q} |"))
         assert "**FLAG: family hyperprior**" in row
+
+
+def test_custom_envelope_names_with_too_few_sources_fall_back_to_the_family_key(tmp_path):
+    """Live 12-19 (sofa): ONE verified row per envelope quantity (< N_MIN) went through predictive.numbers_for, whose hyperprior
+    lookup used the skeleton's own name ("sofa_width") and raised. The short-of-N_MIN path must use the family key too."""
+    sk = {"class": "sofa", "family": "floor_furniture",
+          "model": {"shape": "solid_box", "support": "floor_anchored", "symmetry": "none", "opens": "front"},
+          "attachment": {"kind": "none", "face": "none"}, "alignment_fold": 2, "clearance_face": "front",
+          "parts": [{"name": "seat", "x_f": "{centre}", "y_f": "{centre}", "w_f": "{full}/{sofa_width}",
+                     "h_f": "{full}/{sofa_depth}", "z0_f": "{zero}", "z1_f": "{full}"}],
+          "measurements": [{"quantity": "sofa_width", "meaning": "total width", "used_by": ["seat"]},
+                           {"quantity": "sofa_depth", "meaning": "total depth", "used_by": ["seat"]}],
+          "rationale": "test"}
+    one = tmp_path / "one.tsv"
+    one.write_text("quantity\tvalue_m\tmaker\tproduct\turl\tnote\n"
+                   "sofa_width\t2.36\tItemFits\tSofa\thttps://example.com/a\tq\n"
+                   "sofa_depth\t1.02\tItemFits\tSofa\thttps://example.com/a\tq\n"
+                   "H\t1.11\tItemFits\tSofa\thttps://example.com/a\tq\n")
+    nums = am.resolve_numbers(sk, one, [])
+    for q, key in (("sofa_width", "w"), ("sofa_depth", "d"), ("H", "H")):
+        want = am.predictive._hyperprior("floor_furniture", key)
+        assert nums[q]["from"] == "hyperprior" and nums[q]["mean"] == pytest.approx(want["mean"])
+        assert len(nums[q]["cited"]) == 1   # the verified row is still cited
+    am.assemble(sk, one, tmp_path / "out", agent_id=99)

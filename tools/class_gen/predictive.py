@@ -101,7 +101,10 @@ def quantity_key(row: dict) -> str:
     return row["quantity"]
 
 
-def numbers_for(sources_tsv: Path, cls: str, family: str, proto_dims: list[float]) -> dict[str, dict]:
+def numbers_for(sources_tsv: Path, cls: str, family: str, proto_dims: list[float],
+                aliases: dict[str, str] | None = None) -> dict[str, dict]:
+    """aliases maps a skeleton's own name for an envelope quantity ("sofa_width") to its family key ("w"), so a quantity
+    with too few sources falls back to the family hyperprior under either name."""
     rows = _read(Path(sources_tsv))
     by_q: dict[str, dict] = {}
     for i, row, v in rows:
@@ -126,7 +129,12 @@ def numbers_for(sources_tsv: Path, cls: str, family: str, proto_dims: list[float
             d = predict(q["vals"], ratio=_is_ratio(quantity))
             d["from"] = "sources"
         else:
-            d = _hyperprior(family, quantity)
+            try:
+                d = _hyperprior(family, quantity)
+            except ValueError:
+                if quantity not in (aliases or {}):
+                    raise
+                d = _hyperprior(family, aliases[quantity])
             d["from"] = "hyperprior"
             d["reason"] = f"n {n} < N_MIN {N_MIN}"
         d["cited"] = q["cited"]
