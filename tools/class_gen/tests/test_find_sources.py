@@ -191,3 +191,77 @@ def test_claude_candidates_generic_request(tmp_path):
     assert "sofa" in blob
     for bad in FORBIDDEN:
         assert bad not in blob, bad
+
+
+# ---- fix round 1
+def test_claude_prompt_asks_for_shortfall_and_distinct_makers():
+    c = FakeClient(json.dumps({"candidates": []}))
+    fs.claude_candidates("sofa", ["H", "D"], client=c, have={"H": 1, "D": 3})
+    prompt = c.kw[0]["messages"][0]["content"]
+    assert f"at least {predictive.N_MIN}" in prompt
+    assert "at least 3 more (already have 1)" in prompt and "at least 1 more (already have 3)" in prompt
+    assert "distinct makers" in prompt and "own page" in prompt
+    assert "Width 89 3/8 in" in prompt
+
+
+def test_find_sources_passes_counts_to_claude(tmp_path):
+    seen = {}
+
+    def claude(cls, quantities, **kw):
+        seen.update(kw)
+        return []
+    run(tmp_path, make_gemma({"W": 4, "D": 4, "H": 1}), claude)
+    assert seen["have"] == {"H": 1}
+
+
+def test_gemma_prompt_requires_labelled_quote():
+    seen = []
+    fs.gemma_candidates("sofa", ["W", "H"], [{"url": "u", "title": "t", "text": "x"}],
+                        chat=lambda p, s: seen.append(p) or '{"candidates": []}')
+    p = seen[0]
+    assert "label word immediately next to its number" in p and "Skip unlabelled triples" in p
+    assert "width" in p and "height" in p  # label words come from verify_sources
+
+
+def test_round_robin_and_domain_cap():
+    qa = [{"url": f"https://a.com/{i}", "title": "", "content": ""} for i in range(5)]
+    qb = [{"url": "https://b.com/0", "title": "", "content": ""}, {"url": "https://c.com/0", "title": "", "content": ""}]
+    pages = fs._fetch_pages([qa, qb], lambda u: "t")
+    got = [p["url"] for p in pages]
+    assert got[:3] == ["https://a.com/0", "https://b.com/0", "https://a.com/1"]
+    assert sum("a.com" in u for u in got) == fs.PER_DOMAIN
+    assert "https://c.com/0" in got
+
+
+def test_rejected_gemma_candidate_does_not_block_claude(tmp_path):
+    rs = urls(6)
+
+    def gemma(cls, quantities, pages, **kw):
+        return [Candidate(rs[0], "M", "P", "not on the page", "W", "gemma")]
+
+    def claude(cls, quantities, **kw):
+        return [cand(rs[0], "W", "claude")]
+    out, _ = run(tmp_path, gemma, claude, quantities=("W",))
+    assert out["W"] == 1
+
+
+def test_window_text_keeps_late_dimension_line():
+    text = "filler " * 3000 + "Overall Width 89 3/8 in" + " tail" * 3000
+    w = fs.window_text(text)
+    assert "Width 89 3/8 in" in w and len(w) <= fs.PAGE_CHARS + 10
+    assert fs.window_text("nothing here " * 1000) == ("nothing here " * 1000)[:fs.PAGE_CHARS]
+
+
+def test_failed_fetch_not_refetched_and_ollama_down_logged_once(tmp_path):
+    n = {"c": 0}
+
+    def fetch(url, timeout_s=15.0):
+        n["c"] += 1
+        raise OSError("down")
+
+    fs.find_sources("sofa", ["W"], tmp_path / "o.tsv", tmp_path / "l.jsonl", search=fake_search(["https://x.com/a"]),
+                    gemma=lambda c, q, p, **kw: (_ for _ in ()).throw(fs.GemmaUnavailable("ollama unreachable: URLError")) if p == [] else
+                    [cand("https://x.com/a", "W")], claude=lambda c, q, **kw: [cand("https://x.com/a", "W", "claude")], fetch=fetch)
+    assert n["c"] == 1
+    recs = [json.loads(x) for x in (tmp_path / "l.jsonl").read_text().splitlines()]
+    assert sum(r["kind"] == "gemma_failed" for r in recs) == 1
