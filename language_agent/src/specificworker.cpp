@@ -139,6 +139,17 @@ rc::chat::SessionConfig SpecificWorker::load_session_config(const ConfigLoader& 
             "cap on generated tokens per request (options.num_predict); <= 0 = no cap (a runaway answer is cut, not stopped)");
     c.llm.planner_model = QString::fromStdString(r.s("LLM.planner_model", c.llm.model.toStdString(),
             "model of plan_mission's planner request (missions from the skills); default = LLM.model"));
+    c.llm_backend = QString::fromStdString(r.s("LLM.backend", "ollama",
+            "chat backend: \"ollama\" (local model, the keys above) or \"anthropic\" (Claude API, the anthropic_* keys below)"));
+    c.claude.model = QString::fromStdString(r.s("LLM.anthropic_model", "claude-sonnet-5-5", "anthropic backend: chat model id"));
+    c.claude.planner_model = QString::fromStdString(r.s("LLM.anthropic_planner_model", "",
+            "anthropic backend: model of plan_mission's planner request; empty = anthropic_model"));
+    c.claude.max_tokens = r.i("LLM.anthropic_max_tokens", 4096, "anthropic backend: max_tokens per request");
+    c.claude.effort = QString::fromStdString(r.s("LLM.anthropic_effort", "low",
+            "anthropic backend: output_config.effort (low | medium | high); empty = not sent"));
+    c.claude.base_url = QString::fromStdString(r.s("LLM.anthropic_url", "https://api.anthropic.com", "anthropic backend: API base URL"));
+    c.claude.first_token_timeout_ms = c.llm.first_token_timeout_ms;
+    c.claude.transfer_timeout_ms = c.llm.transfer_timeout_ms;
     c.max_history = r.i("Chat.max_history", 16, "messages of history sent with each request (tool pairs kept together)");
     c.history_trim_to = r.i("Chat.history_trim_to", c.max_history / 2,
             "a history over max_history is cut down to this many messages AT ONCE, so the prompt prefix (and ollama's cache) changes only every max_history - history_trim_to messages");

@@ -201,7 +201,7 @@ void ChatSession::tick_concept()
         case St::failed:
         {
             // Raise a candidate only when nothing else is waiting on the person (the same quiet test as LTOM's questions).
-            const bool quiet = not llm_.busy() and not planner_.has_value() and not pending_mission_.has_value() and
+            const bool quiet = not llm_->busy() and not planner_.has_value() and not pending_mission_.has_value() and
                                not pending_claim_.has_value() and not posted_claim_.has_value() and not raised_.has_value();
             if (not quiet or user_turn_ < concept_quiet_until_turn_) break;
             const auto cand = residual_watch_.candidate();
@@ -461,7 +461,7 @@ void ChatSession::concept_send_vlm()
         concept_handle(concept_loop_.on_no_vocabulary());
         return;
     }
-    if (llm_.busy() or planner_.has_value())   // one request at a time: ask again on the next tick
+    if (llm_->busy() or planner_.has_value())   // one request at a time: ask again on the next tick
     {
         concept_phase_ = ConceptPhase::vlm_wait;
         return;
@@ -473,7 +473,7 @@ void ChatSession::concept_send_vlm()
     const QJsonArray msgs{QJsonObject{{"role", "user"}, {"content", q(concept_view::vlm_prompt(labels, with_crop))}, {"images", images}}};
     concept_vlm_reply_.clear();
     concept_phase_ = ConceptPhase::vlm_sent;
-    const bool ok = llm_.chat(msgs, {}, OllamaClient::Callbacks{
+    const bool ok = llm_->chat(msgs, {}, LlmClient::Callbacks{
         .on_token = [this](const QString& tok) { concept_vlm_reply_ += tok; },
         .on_tool_calls = {},
         .on_done = [this](const ChatStats&) { concept_on_vlm_reply(strip_think_c(concept_vlm_reply_)); },
