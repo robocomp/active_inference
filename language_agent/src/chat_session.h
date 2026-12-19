@@ -89,6 +89,7 @@
 #include "command_gate.h"
 #include "fleet_control.h"
 #include "concept_loop.h"     // the concept-creation loop (state machine) + residual_watch.h
+#include "residual_facts.h"  // ResidualReader: the clusters of the residual grid node
 #include "../../common/episodic/em_answers.h"
 #include "intention_node.h"
 #include "human_claim.h"
@@ -422,6 +423,7 @@ private:
     /// concept_accepted_labels() filtered to the labels create_concept can build and that have no manifest yet (read fresh each call).
     [[nodiscard]] std::vector<std::string> concept_vocabulary();
     ResidualWatch residual_watch_;
+    ResidualReader residual_reader_;           ///< clusters of the `residual` grid node + their persistent ids (main thread)
     ConceptLoop concept_loop_{static_cast<std::int64_t>(cfg_.concept_cfg.confirm_timeout_s) * 1000};
     ResidualObs concept_obs_;                  ///< the residual the loop is about
     std::string concept_label_, concept_agent_;

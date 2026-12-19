@@ -58,14 +58,16 @@ std::optional<concept_view::PinholeCamera> zed_camera(DSR::DSRGraph& G, int cols
 /// The residual box's 8 corners in the ZED frame (zed <- node at ts 0, main thread); nullopt if there is no transform.
 std::optional<std::vector<std::array<double, 3>>> corners_in_zed(DSR::InnerEigenAPI& inner, const ResidualObs& o)
 {
-    const auto T = inner.get_transformation_matrix("zed", o.name);
+    const auto T = inner.get_transformation_matrix("zed", o.room_name);   // the cluster is a box in the ROOM frame
     if (not T.has_value()) return std::nullopt;
+    const Eigen::Vector3d centre(o.x, o.y, o.z);
+    const Eigen::AngleAxisd R(static_cast<double>(o.yaw), Eigen::Vector3d::UnitZ());
     std::vector<std::array<double, 3>> out;
     for (const double sx : {-0.5, 0.5})
         for (const double sy : {-0.5, 0.5})
             for (const double sz : {-0.5, 0.5})
             {
-                const Eigen::Vector3d p = *T * Eigen::Vector3d(sx * o.w, sy * o.d, sz * o.h);
+                const Eigen::Vector3d p = *T * (centre + R * Eigen::Vector3d(sx * o.w, sy * o.d, sz * o.h));
                 out.push_back({p.x(), p.y(), p.z()});
             }
     return out;
@@ -85,7 +87,7 @@ void ChatSession::tick_concept()
 {
     if (not cfg_.concept_cfg.enabled or not inner_ or not G_) return;
     const std::int64_t now = wall_ms();
-    residual_watch_.update(read_residuals(*G_, *inner_), now);
+    if (const auto obs = residual_reader_.read_residuals(*G_, *inner_); obs.has_value()) residual_watch_.update(*obs, now);   // only on a new grid stamp
     residual_watch_.set_busy(concept_loop_.busy());
     using St = ConceptLoop::Stage;
     switch (concept_loop_.stage())
@@ -116,7 +118,7 @@ void ChatSession::tick_concept()
             break;
         case St::confirming:
             concept_handle(concept_loop_.on_graph(concept_object_covers_centre(),
-                                                  not G_->get_node(concept_obs_.id).has_value(), now));
+                                                  residual_grid::gone(residual_reader_.components(), concept_obs_.x, concept_obs_.y), now));   // no component holds the old centre
             break;
         case St::idle:
         case St::done:
@@ -241,13 +243,14 @@ void ChatSession::concept_look()
         return;
     }
     // Out of view: turn in place toward the cluster centre (body frame), through the same gate the chat's move_relative uses.
-    const auto Tb = inner_->get_transformation_matrix("body", concept_obs_.name);
+    const auto Tb = inner_->get_transformation_matrix("body", concept_obs_.room_name);   // body <- room
     if (not Tb.has_value())
     {
         concept_handle(concept_loop_.on_look_done(false, "I cannot place the cluster relative to myself"));
         return;
     }
-    const int turn = turn_to_face_deg(Tb->translation().x(), Tb->translation().y());
+    const Eigen::Vector3d in_body = *Tb * Eigen::Vector3d(concept_obs_.x, concept_obs_.y, concept_obs_.z);
+    const int turn = turn_to_face_deg(in_body.x(), in_body.y());
     if (turn == 0)
     {
         concept_capture();

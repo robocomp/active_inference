@@ -7,48 +7,65 @@
 namespace rc::chat
 {
 
-std::vector<ResidualObs> read_residuals(DSR::DSRGraph& G, DSR::InnerEigenAPI& inner)
+std::optional<std::vector<ResidualObs>> ResidualReader::read_residuals(DSR::DSRGraph& G, DSR::InnerEigenAPI& inner)
 {
-    std::vector<ResidualObs> out;
+    const auto g = G.get_node("residual");
+    if (not g.has_value() or g->type() != "grid")
+    {
+        components_.clear();   // no grid: nothing is occupied, so nothing remains to be explained
+        stamp_ = 0;
+        return std::vector<ResidualObs>{};
+    }
+    // residual republishes at its own rate: the attribute's stamp changes on every write (the controller keys on it too).
+    const std::uint64_t stamp = G.get_attrib_timestamp<grid_occupied_cells_att>(g.value()).value_or(0);
+    if (stamp != 0 and stamp == stamp_) return std::nullopt;
+    const auto cs = G.get_attrib_by_name<grid_cell_size_att>(g.value());
+    const auto cells = G.get_attrib_by_name<grid_occupied_cells_att>(g.value());
+    if (not (cs.has_value() and cells.has_value())) return std::nullopt;
+    stamp_ = stamp;
+
+    float ox = 0.f, oy = 0.f;
+    if (const auto m = G.get_attrib_by_name<grid_field_meta_att>(g.value()); m.has_value() and m->get().size() >= 5)
+        { ox = m->get()[0]; oy = m->get()[1]; }
+
+    const std::uint64_t room_id = rc::world::room_of(G, g->id());
+    const auto room = room_id != 0 ? G.get_node(room_id) : std::nullopt;
+    if (not room.has_value()) { components_.clear(); obs_.clear(); return obs_; }
+
+    // The cells are in the room frame (the node hangs from the room with an identity RT). Apply the node->room transform
+    // anyway when the graph gives one, so a moved node stays right; no transform => the cells cannot be placed.
+    std::vector<float> xyz = cells->get();
+    const auto T = inner.get_transformation_matrix(room->name(), g->name());
+    if (not T.has_value()) return std::nullopt;
+    if (not T->matrix().isApprox(Eigen::Matrix4d::Identity(), 1e-9))
+        for (std::size_t k = 0; k + 2 < xyz.size(); k += 3)
+        {
+            const Eigen::Vector3d p = *T * Eigen::Vector3d(xyz[k], xyz[k + 1], xyz[k + 2]);
+            xyz[k] = static_cast<float>(p.x()); xyz[k + 1] = static_cast<float>(p.y()); xyz[k + 2] = static_cast<float>(p.z());
+        }
+
+    components_ = residual_grid::cluster(xyz, cs.value(), ox, oy);
+    tracker_.assign(components_);
+
+    // stamp_ms is the grid attribute's own stamp (ms since epoch), the clock ResidualWatch is fed with.
     const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::system_clock::now().time_since_epoch()).count();
-    for (const auto& n : G.get_nodes_by_type("obstacle"))
+    const std::int64_t stamp_ms = stamp != 0 ? static_cast<std::int64_t>(stamp) : now_ms;
+    obs_.clear();
+    for (const auto& c : components_)
     {
-        if (not n.name().starts_with("residual_")) continue;
-        const std::uint64_t room_id = rc::world::room_of(G, n.id());
-        if (room_id == 0) continue;
-        const auto room = G.get_node(room_id);
-        if (not room.has_value()) continue;
-
-        const auto w = G.get_attrib_by_name<width_m_att>(n);
-        const auto d = G.get_attrib_by_name<depth_m_att>(n);
-        const auto h = G.get_attrib_by_name<height_m_att>(n);
-        if (not (w.has_value() and d.has_value() and h.has_value())) continue;
-
-        // Pose and covariance from the room -> node RT edge (6x6 row-major, [x,y,z,rx,ry,rz]).
-        const auto edge = G.get_edge(room_id, n.id(), "RT");
-        if (not edge.has_value()) continue;
-        const auto cov = G.get_attrib_by_name<rt_covariance_att>(edge.value());
-        if (not (cov.has_value() and cov->get().size() >= 36)) continue;
-        const auto T = inner.get_transformation_matrix(room->name(), n.name());
-        if (not T.has_value()) continue;
-
         ResidualObs o;
-        o.id = n.id();
-        o.name = n.name();
+        o.id = c.id;
+        o.name = "residual_" + std::to_string(c.id);
         o.room_id = room_id;
         o.room_name = room->name();
-        o.x = static_cast<float>(T->translation().x());
-        o.y = static_cast<float>(T->translation().y());
-        o.w = w.value();
-        o.d = d.value();
-        o.h = h.value();
-        const auto& c = cov->get();
-        o.pos_cov << c[0], c[1], c[6], c[7];
-        o.stamp_ms = now_ms;
-        out.push_back(std::move(o));
+        o.x = c.centre.x(); o.y = c.centre.y(); o.w = c.w; o.d = c.d; o.h = c.h;
+        o.yaw = c.yaw; o.z = 0.5f * c.h;   // cells carry the top z; the box stands on the floor
+        o.pos_cov = c.pos_cov;
+        o.stamp_ms = stamp_ms;
+        obs_.push_back(std::move(o));
     }
-    return out;
+    return obs_;
 }
 
 }   // namespace rc::chat

@@ -15,6 +15,8 @@ g++ -std=c++23 -O0 -g -Wall -Wextra -isystem /usr/include/eigen3 -o "$out/test_s
 "$out/test_sim_door"
 g++ -std=c++23 -O0 -g -Wall -Wextra -isystem /usr/include/eigen3 -o "$out/test_residual_watch" test_residual_watch.cpp
 "$out/test_residual_watch"
+g++ -std=c++23 -O0 -g -Wall -Wextra -isystem /usr/include/eigen3 -o "$out/test_residual_grid" test_residual_grid.cpp
+"$out/test_residual_grid"
 g++ -std=c++23 -O0 -g -Wall -Wextra -Wno-deprecated-enum-enum-conversion -Wno-deprecated-literal-operator -fPIC \
     -o "$out/test_look" test_look.cpp \
     $(pkg-config --cflags opencv4 Qt6Core | sed "s/-I/-isystem /g") $(pkg-config --libs opencv4 Qt6Core)

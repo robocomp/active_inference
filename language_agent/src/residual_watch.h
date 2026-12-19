@@ -1,5 +1,5 @@
 #pragma once
-// Watches the residual clusters residual_concept publishes (obstacle nodes "residual_N") and says which one the
+// Watches the residual clusters residual_concept publishes (components of the `residual` grid node, named "residual_N", see residual_grid.h) and says which one the
 // language agent may ask the owner about. Pure (std + Eigen): the graph reader is residual_facts.h.
 //
 // Stability comes from the node's OWN posterior, not a size cutoff: a cluster is localised when the standard
@@ -26,6 +26,8 @@ struct ResidualObs
     std::uint64_t room_id = 0;
     std::string room_name;
     float x = 0, y = 0, w = 0, d = 0, h = 0;
+    float yaw = 0;   ///< box orientation in the room frame (rad); w runs along it
+    float z = 0;     ///< box centre height in the room frame
     Eigen::Matrix2f pos_cov = Eigen::Matrix2f::Zero();
     std::int64_t stamp_ms = 0;
 };
