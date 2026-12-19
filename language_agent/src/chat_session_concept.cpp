@@ -300,8 +300,19 @@ void ChatSession::concept_capture()
     const QJsonObject res{{"id", static_cast<qint64>(concept_obs_.id)}, {"name", q(concept_obs_.name)}, {"room", q(concept_obs_.room_name)},
                           {"x", concept_obs_.x}, {"y", concept_obs_.y}, {"w", concept_obs_.w}, {"d", concept_obs_.d},
                           {"h", concept_obs_.h}, {"crop", rect.has_value()}};
+    // Diagnostic: what the crop was computed from (zed-frame corners, camera, resulting rect) so a bad crop is visible in the log.
+    QJsonArray zc;
+    if (corners.has_value())
+        for (const auto& p : *corners) zc.append(QJsonArray{p[0], p[1], p[2]});
+    QJsonObject ev = res;
+    ev.insert("yaw", static_cast<double>(concept_obs_.yaw));
+    ev.insert("z", static_cast<double>(concept_obs_.z));
+    ev.insert("zed_corners", zc);
+    ev.insert("frame_wh", QJsonArray{frame.cols, frame.rows});
+    if (cam.has_value()) ev.insert("cam", QJsonObject{{"fx", cam->fx}, {"fy", cam->fy}});
+    if (rect.has_value()) ev.insert("rect", QJsonArray{rect->x, rect->y, rect->w, rect->h});
     concept_write("residual.json", QJsonDocument(res).toJson());
-    log_.write("concept_look", res);
+    log_.write("concept_look", ev);
     // No corner projects even after turning: say so and stop; the VLM is not asked (spec step 3).
     const auto verdict = concept_view::look_verdict(rect);
     concept_handle(concept_loop_.on_look_done(verdict.has_value(), verdict.has_value() ? std::string{} : verdict.error()));

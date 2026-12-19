@@ -41,6 +41,31 @@ int main()
     CHECK(crop_of_corners(mixed, cam) == r);
     CHECK(not crop_of_corners(box, PinholeCamera{0, 0, 1, 1}).has_value());
 
+    // Regression (live 2026-12-19, sofa read as "bathtub"): a box close to the lens, one face a few cm in front of it. The old
+    // code projected that face (u = fx*x/0.02, thousands of px) and the rect became the full frame. Clipped at the near plane it
+    // is the visible part only, and still a proper sub-rectangle.
+    const auto boxy = [](double y0, double y1, double hx = 0.6, double hz = 0.4) {
+        std::vector<std::array<double, 3>> b;
+        for (double x : {-hx, hx}) for (double y : {y0, y1}) for (double z : {-hz, hz}) b.push_back({x, y, z});
+        return b;
+    };
+    const auto close = crop_of_corners(boxy(0.02, 1.5, 0.1, 0.1), cam);
+    CHECK(close.has_value());
+    if (close) CHECK(close->w < cam.w and close->h < cam.h);
+    // partly behind the camera: only the visible part counts. Same rect as a box that starts exactly at the near plane.
+    const auto part = crop_of_corners(boxy(-1.0, 2.0), cam);
+    const auto atnear = crop_of_corners(boxy(kNearPlane, 2.0), cam);
+    CHECK(part.has_value() and atnear.has_value() and *part == *atnear);
+    // the far face (y=2) is the narrowest: the visible part is bounded by the near-plane cut, not by the behind-camera corners
+    // (those would otherwise flip sign and span the frame)
+    // entirely behind the camera: no rect
+    CHECK(not crop_of_corners(boxy(-3.0, -1.0), cam).has_value());
+    // entirely in front, centred straight ahead: centred rect, not the full frame
+    const auto ahead = crop_of_corners(boxy(3.0, 4.0), cam);
+    CHECK(ahead.has_value() and ahead->w < cam.w / 2 and std::abs((ahead->x + ahead->w / 2.0) - 640.0) <= 1.5);
+    // clip_at_near keeps in-front corners and adds the 4 edge crossings of a straddling box
+    CHECK(clip_at_near(boxy(-1.0, 2.0)).size() == 8);   // 4 far corners + 4 crossings
+
     CHECK(look_verdict(r).has_value() and *look_verdict(r) == *r);
     CHECK(not look_verdict(std::nullopt).has_value() and look_verdict(std::nullopt).error().contains("cannot see"));
 

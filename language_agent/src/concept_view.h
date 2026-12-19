@@ -29,18 +29,44 @@ struct PinholeCamera
     double fx = 0, fy = 0;
 };
 
-/// The bounding rectangle of the box corners that project into the image, grown by `grow` of its size on each side
-/// (spec: 20 %), clipped to the image. Points are in the ZED frame (x right, y DEPTH, z up); a point with y <= 0 is not
-/// in front of the lens and does not project. nullopt: no corner projects, or the grown rectangle misses the image.
-[[nodiscard]] inline std::optional<PixelRect> crop_of_corners(const std::vector<std::array<double, 3>>& corners,
+/// The ZED's nearest usable depth (m): the near plane the box is clipped at before projecting. Physical (the sensor's minimum
+/// range), not a tuned gate; any positive value fixes the blow-up, this one also means "nothing nearer is seen".
+inline constexpr double kNearPlane = 0.3;
+
+/// The points of the 8-corner box (corner index bits: 4*ix + 2*iy + iz, as corners_in_zed builds it) that lie in front of the
+/// near plane: the corners with y >= near, plus the points where the 12 edges cross y = near. A corner a few cm in front of the
+/// lens projects to thousands of pixels and would blow the rectangle up to the full frame; clipping the edges keeps the visible
+/// part only. Any other point count (not a box) is kept per point.
+[[nodiscard]] inline std::vector<std::array<double, 3>> clip_at_near(const std::vector<std::array<double, 3>>& c, double near = kNearPlane)
+{
+    std::vector<std::array<double, 3>> out;
+    for (const auto& p : c) if (p[1] >= near) out.push_back(p);
+    if (c.size() != 8) return out;
+    for (int i = 0; i < 8; ++i)
+        for (const int bit : {1, 2, 4})
+        {
+            const int j = i ^ bit;
+            if (j < i) continue;
+            const auto &a = c[i], &b = c[j];
+            if ((a[1] >= near) == (b[1] >= near)) continue;
+            const double t = (near - a[1]) / (b[1] - a[1]);
+            out.push_back({a[0] + t * (b[0] - a[0]), near, a[2] + t * (b[2] - a[2])});
+        }
+    return out;
+}
+
+/// The bounding rectangle of the box's visible part (clip_at_near), grown by `grow` of its size on each side
+/// (spec: 20 %), clipped to the image. Points are in the ZED frame (x right, y DEPTH, z up). nullopt: the box is entirely
+/// behind the near plane, or the grown rectangle misses the image.
+[[nodiscard]] inline std::optional<PixelRect> crop_of_corners(const std::vector<std::array<double, 3>>& corners_in,
                                                               const PinholeCamera& cam, double grow = 0.2)
 {
     if (cam.w <= 0 or cam.h <= 0 or cam.fx <= 0 or cam.fy <= 0) return std::nullopt;
+    const auto corners = clip_at_near(corners_in);
     double u0 = 0, v0 = 0, u1 = 0, v1 = 0;
     bool any = false;
     for (const auto& p : corners)
     {
-        if (not (p[1] > 0.0)) continue;
         const double u = cam.w / 2.0 + cam.fx * p[0] / p[1];
         const double v = cam.h / 2.0 - cam.fy * p[2] / p[1];
         if (not any) { u0 = u1 = u; v0 = v1 = v; any = true; continue; }
