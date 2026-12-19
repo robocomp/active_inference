@@ -142,3 +142,14 @@ def test_ollama_url_and_model_reach_the_stage_calls(tmp_path, monkeypatch):
     monkeypatch.setattr(draft_structure, "draft_structure", lambda cls, **kw: seen.update(kw) or (SK, {}))
     st["draft"]("sofa", "d", [], tmp_path)
     assert "ollama_url" not in seen and "model" not in seen
+
+
+def test_accept_failed_fit_carries_on_and_flags(tmp_path):
+    """TEST ONLY flag (owner 12-19): a failed fit gate is flagged in REVIEW.md and the pipeline reaches the review."""
+    f = Fakes([OK], fit=(False, "ANEES H 4.901 OUTSIDE"))
+    staged = tmp_path / "staging" / "sofa"
+    staged.mkdir(parents=True)
+    (staged / "REVIEW.md").write_text("# REVIEW\n", encoding="utf-8")
+    r = run(tmp_path, f, accept_failed_fit=True)
+    assert r["status"] == "ok" and r.get("fit_gate") == "failed_accepted" and "review" in f.calls
+    assert "synthetic-fit gate FAILED" in (staged / "REVIEW.md").read_text(encoding="utf-8")

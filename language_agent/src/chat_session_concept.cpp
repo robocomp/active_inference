@@ -196,10 +196,12 @@ void ChatSession::concept_handle(const ConceptLoop::Action& act)
             if (QDir().rename(concept_run_dir_, renamed)) concept_run_dir_ = renamed;
             concept_write("description.txt", concept_description_.toUtf8());
             const QDir repo(q(cfg_.concept_cfg.repo));
-            concept_run_driver(true, {repo.absoluteFilePath("tools/class_gen/create_concept.py"), q(concept_label_),
-                                      "--run-dir", concept_run_dir_, "--description-file",
-                                      QDir(concept_run_dir_).absoluteFilePath("description.txt"), "--repo", repo.absolutePath(),
-                                      "--ollama-url", cfg_.llm.url, "--model", cfg_.llm.model});
+            QStringList args{repo.absoluteFilePath("tools/class_gen/create_concept.py"), q(concept_label_),
+                             "--run-dir", concept_run_dir_, "--description-file",
+                             QDir(concept_run_dir_).absoluteFilePath("description.txt"), "--repo", repo.absolutePath(),
+                             "--ollama-url", cfg_.llm.url, "--model", cfg_.llm.model};
+            if (cfg_.concept_cfg.accept_failed_fit) args << "--accept-failed-fit";
+            concept_run_driver(true, args);
             break;
         }
         case K::run_install:

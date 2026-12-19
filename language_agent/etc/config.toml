@@ -193,3 +193,5 @@ RetinaConfig = "../retina/etc/config.toml"
 # A create / install driver still running after this is terminated and the stage reports failed. 3600 s: create = Gemma
 # draft + web search + up to 3 Claude review rounds + the 20-seed fit gate; install only links the agent folder and writes files (no compile).
 DriverTimeoutS = 3600
+# TEST ONLY (owner 12-19): install a card whose synthetic-fit gate failed, flagged in its REVIEW.md. false = the gate blocks.
+AcceptFailedFit = false

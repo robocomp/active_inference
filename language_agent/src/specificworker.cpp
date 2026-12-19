@@ -197,6 +197,8 @@ rc::chat::SessionConfig SpecificWorker::load_session_config(const ConfigLoader& 
     cl.retina_config = r.s("ConceptLoop.RetinaConfig", cl.retina_config, "retina's config.toml: its [Yolo] accepted_labels is the VLM's vocabulary");
     cl.driver_timeout_s = r.i("ConceptLoop.DriverTimeoutS", cl.driver_timeout_s,
             "a create / install driver not ended after this long is terminated and the stage reports failed (s)");
+    cl.accept_failed_fit = r.b("ConceptLoop.AcceptFailedFit", cl.accept_failed_fit,
+            "TEST ONLY: install a card whose synthetic-fit gate failed (flagged in its REVIEW.md); default false = the gate blocks");
     return c;
 }
 

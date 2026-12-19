@@ -96,7 +96,8 @@ def real_stages(cls: str, repo: Path, bin_dir, ollama_url: str = None, model: st
 
 
 def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = REPO, bin_dir=None,
-                 description_file=None, ollama_url: str | None = None, model: str | None = None) -> dict:
+                 description_file=None, ollama_url: str | None = None, model: str | None = None,
+                 accept_failed_fit: bool = False) -> dict:
     cls = slug(label)
     staged = Path(run_dir) / "staging" / cls
     res = {"status": "failed", "stage": "", "reason": "", "staged_dir": str(staged), "class": cls}
@@ -135,8 +136,15 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
                     st["manifest"] = stages["assemble"](st["sk"], tsv, staged, st["prov"])
                 elif name in ("manifest_gate", "fit_gate"):
                     ok, why = stages[name](st["manifest"])
-                    _log(log, {"round": round_, "stage": name, "ok": ok, "reason": why})
-                    if not ok:
+                    accepted = (not ok) and name == "fit_gate" and accept_failed_fit
+                    _log(log, {"round": round_, "stage": name, "ok": ok, "reason": why, "accepted_failed": accepted})
+                    if accepted:
+                        # TEST ONLY (owner 12-19): carry on, and say so where the owner and the Claude review read the card
+                        res["fit_gate"] = "failed_accepted"
+                        with open(staged / "REVIEW.md", "a", encoding="utf-8") as f:
+                            f.write("\n## FLAG: synthetic-fit gate FAILED, accepted by --accept-failed-fit (test only)\n\n```\n"
+                                    + why.strip()[:1500] + "\n```\n")
+                    elif not ok:
                         return fail(name, why)
                 else:
                     rv = stages["review"](staged, tsv, staged / "review_log.jsonl")
@@ -165,9 +173,11 @@ def main(argv=None) -> int:
     ap.add_argument("--repo", type=Path, default=REPO)
     ap.add_argument("--test-bin-dir", type=Path, default=None,
                     help="dir holding staged_manifest_test and staged_class_fit_test (default: the repo's and the main checkout's test build dirs)")
+    ap.add_argument("--accept-failed-fit", action="store_true",
+                    help="TEST ONLY: a failed synthetic-fit gate is flagged in REVIEW.md and the pipeline carries on")
     a = ap.parse_args(argv)
     res = run_pipeline(a.label, a.run_dir, repo=a.repo, bin_dir=a.test_bin_dir, description_file=a.description_file,
-                       ollama_url=a.ollama_url, model=a.model)
+                       ollama_url=a.ollama_url, model=a.model, accept_failed_fit=a.accept_failed_fit)
     print(json.dumps(res))
     return 0 if res["status"] == "ok" else 1
 
