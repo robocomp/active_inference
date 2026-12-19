@@ -120,7 +120,6 @@ void ChatSession::start()
     concept_loop_.set_confirm_window_ms(cfg_.concept_cfg.confirm_window_s > 0
                                             ? static_cast<std::int64_t>(cfg_.concept_cfg.confirm_window_s) * 1000
                                             : std::numeric_limits<std::int64_t>::max() / 2);   // open until the next message
-    if (not cfg_.test_transcript.empty()) window_->set_transcript_log(q(cfg_.test_transcript));
 
     start_ms_ = rc::provenance::now_ms();
     window_ = std::make_unique<ChatWindow>(ChatWindow::Callbacks{
@@ -160,6 +159,7 @@ void ChatSession::start()
         },
     });
     window_->show();
+    if (not cfg_.test_transcript.empty()) window_->set_transcript_log(q(cfg_.test_transcript));
     // The canvas is open from the start (× closes it; any drawing reopens it), with a hint until the first drawing.
     window_->show_canvas();
     window_->canvas()->show_message(QStringLiteral("Canvas"),

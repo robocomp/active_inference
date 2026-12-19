@@ -174,7 +174,17 @@ def _f(x: float) -> str:
     return repr(float(x))
 
 
-def build_manifest(sk: dict, nums: dict[str, dict], family_prior: dict, provenance=None) -> tuple[str, list[dict]]:
+def wall_prior(class_prior: dict | None) -> tuple[float, str]:
+    """P(the back stands against a wall) and its why. The class's own value from model knowledge (owner 12-19: a sofa often stands
+    free; the toilet's 0.95 pulled it to walls), else the toilet's value, flagged."""
+    w = (class_prior or {}).get("wall")
+    if w:
+        return float(w["p"]), f"FLAG: P(against a wall) from model knowledge of the class (not measured): {w['source']}"
+    return 0.95, "FLAG: uncited convention copied from toilet: P(against a wall)"
+
+
+def build_manifest(sk: dict, nums: dict[str, dict], family_prior: dict, provenance=None,
+                   class_prior: dict | None = None) -> tuple[str, list[dict]]:
     cls, support = slug(sk["class"]), sk["model"]["support"]
     env = {**{k: v["mean"] for k, v in nums.items()}, **RESERVED}
     en = envelope_names(sk)
@@ -209,9 +219,10 @@ def build_manifest(sk: dict, nums: dict[str, dict], family_prior: dict, provenan
              f'target = "observed_robust_top"\nfrom = "nominal"\n{const}\n')
     att = sk["attachment"]
     if att["kind"] == "wall_flush":
+        p_wall, wall_why = wall_prior(class_prior)
         o.append(f'[prior.attachment]\nkind = "wall_flush"\nface = "{att["face"]}"\nprecision = 400.0\nreach_m = 0.25\n'
-                 f'no_cross_precision = 2000.0\nclass_prior = 0.95\nfrom = "nominal"\n'
-                 f'why = "{flagged_conv}: precision, reach, no-cross precision and P(against a wall); no stand-off declared (not in the skeleton)"\n')
+                 f'no_cross_precision = 2000.0\nclass_prior = {_f(p_wall)}\nfrom = "nominal"\n'
+                 f'why = {_s(flagged_conv + ": precision, reach, no-cross precision; no stand-off declared (not in the skeleton). class_prior: " + wall_why)}\n')
     else:
         o.append(f'[prior.attachment]\nkind = "none"\nfrom = "nominal"\nwhy = "skeleton: the class stands free of walls"\n')
     o.append(f'[prior.alignment]\nkind = "room_axis"\nfold = {sk["alignment_fold"]}\nstd_deg = 3.0\nfrom = "nominal"\n'
@@ -262,7 +273,7 @@ def next_free_agent_id(repo: Path = REPO) -> int:
 
 
 # [Model] keys whose value is the class's own and was tuned on the toilet (and a few Webots-derived): copied, NOT re-derived.
-TOILET_TUNED = ("AspectScale", "SizeScale", "PlausHeightPriorGain", "AI2WallReachM", "WallFlushPrior", "BirthMinSepM", "FeRef",
+TOILET_TUNED = ("AspectScale", "SizeScale", "PlausHeightPriorGain", "AI2WallReachM", "BirthMinSepM", "FeRef",
                 "SingletonInhibition", "FrontDetectEnabled", "RecallPiMove", "AI2PriorSizeStd", "AI2AngLeverM", "MaxStepM",
                 "FootprintMomentPrecision", "ExistenceVerifySurprise", "ExistenceVerifyGain")
 
@@ -334,7 +345,7 @@ def review(sk, nums, parts, agent_id, provenance=None) -> str:
              "always-countable like nightstand/bed/toilet (concept_agents.sh launches bin/<agent> with etc/config.toml; countable.toml is only for "
              "COUNTABLE_AGENTS). etc/object_priors.toml is NOT staged: no code reads it (grep: no reader in countable_concept or the launcher). "
              "Keys tied to the manifest (footprint, height, birth, select band, identity height) are "
-             "rewritten, marked 'FROM MANIFEST'. Toilet-tuned keys (SizeScale, WallFlushPrior, AI2WallReachM, BirthMinSepM, ...) are kept and "
+             "rewritten, marked 'FROM MANIFEST'. Toilet-tuned keys (SizeScale, AI2WallReachM, BirthMinSepM, ...) are kept and "
              "marked 'COPIED FROM TOILET' on the line above.\n"
              "- No [shape].layer_spread_m (the reader treats it as none declared).\n")
     return "\n".join(L) + "\n"
@@ -351,7 +362,7 @@ def assemble(skeleton, sources_tsv, out_dir, proto_dims=(), agent_id=None, prove
     except KeyError as k:
         raise AssembleError(f"{sk['family']}.{k.args[0]}", "no family prior in family_hyperpriors.toml") from k
     agent_id = next_free_agent_id() if agent_id is None else agent_id
-    text, parts = build_manifest(sk, nums, family_prior, provenance)
+    text, parts = build_manifest(sk, nums, family_prior, provenance, class_prior)
     cls = slug(sk["class"])
     out = Path(out_dir)
     (out / "etc").mkdir(parents=True, exist_ok=True)
@@ -363,6 +374,8 @@ def assemble(skeleton, sources_tsv, out_dir, proto_dims=(), agent_id=None, prove
             "AI2PriorDepthStd": D["sd"], "AI2PriorHeightM": H["mean"], "AI2PriorHeightStd": H["sd"],
             "BirthWidthM": W["mean"], "BirthDepthM": D["mean"], "BirthHeightM": H["mean"], "SelectBandTopM": H["band_top_999"],
             "HeightPlausibleMin": height_lower_bound(H), "HeightSoft": H["sd"], "RoomAxisStdDeg": 3.0}
+    if sk["attachment"]["kind"] == "wall_flush":
+        tied["WallFlushPrior"] = wall_prior(class_prior)[0]   # the config value IS the manifest's class_prior
     if sk["model"]["symmetry"] == "c2v":   # no back face: the toilet's wall terms would tell the yaw modes apart (symmetric_config_violation)
         tied |= {"WallFlushPrior": 0.0, "AI2WallPrecision": 0.0, "WallNoCrossPrecision": 0.0}
     (out / "etc" / "config.toml").write_text(agent_config(cls, agent_id, tied, label=sk["class"]), encoding="utf-8")

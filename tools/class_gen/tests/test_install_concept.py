@@ -48,6 +48,9 @@ def test_install_layout(repo, staged):
     m = (repo / "common/concept_manifest/sofa.concept.toml").read_text()
     assert "agent_id = 34" in m
     assert "sofa_concept" in (repo / "CONCEPT_AGENT_RECIPE.md").read_text().split("Agent-ID registry")[1]
+    before = (REAL / "CONCEPT_AGENT_RECIPE.md").read_text().split("Agent-ID registry")[0]
+    after = (repo / "CONCEPT_AGENT_RECIPE.md").read_text()
+    assert after.startswith(before) and len(after) > len((REAL / "CONCEPT_AGENT_RECIPE.md").read_text())   # nothing above the registry lost
 
 
 def test_install_refuses_existing(repo, staged):

@@ -20,8 +20,9 @@ DIM = {"type": "object",
        "properties": {k: {"type": "number"} for k in ("mean", "sd", "min", "max")},
        "required": ["mean", "sd", "min", "max"], "additionalProperties": False}
 SCHEMA = {"type": "object",
-          "properties": {"width": DIM, "depth": DIM, "height": DIM, "note": {"type": "string"}},
-          "required": ["width", "depth", "height", "note"], "additionalProperties": False}
+          "properties": {"width": DIM, "depth": DIM, "height": DIM, "note": {"type": "string"},
+                         "p_against_wall": {"type": "number"}, "wall_note": {"type": "string"}},
+          "required": ["width", "depth", "height", "note", "p_against_wall", "wall_note"], "additionalProperties": False}
 # the envelope keys of the family hyperpriors (predictive.ENVELOPE_KEYS)
 KEYS = {"width": "w", "depth": "d", "height": "H"}
 
@@ -34,7 +35,9 @@ def prompt(cls: str) -> str:
             "standard deviation across those variants, and a plausible min-max range (not one particular product). "
             "The robot models the object as ONE rectangular box, so describe only the variants a single box fits; leave out "
             "L-shaped, sectional, corner or attached-extension forms and any piece not normally found in a home. "
-            "Use 'note' to say briefly which variants the numbers cover. JSON only.")
+            "Use 'note' to say briefly which variants the numbers cover. "
+            "Also give p_against_wall: the probability that an object of this class, in the room where it is normally found, stands "
+            "with its back flush against a room wall (rather than free-standing in the room), and say why in 'wall_note'. JSON only.")
 
 
 def validate(reply: dict) -> dict[str, dict]:
@@ -47,6 +50,11 @@ def validate(reply: dict) -> dict[str, dict]:
         out[key] = {"mean": mean, "sd": sd, "min": lo, "max": hi,
                     "source": f"{claude_fallback.CLAUDE_MODEL} asked for the class's typical size by its label alone; "
                               f"note: {str(reply.get('note', ''))[:300]}"}
+    p = float(reply["p_against_wall"])
+    if not 0.0 < p < 1.0:
+        raise ValueError(f"class prior p_against_wall must be in (0, 1), got {p}")
+    out["wall"] = {"p": p, "source": f"{claude_fallback.CLAUDE_MODEL} asked by the class label alone; note: "
+                                      f"{str(reply.get('wall_note', ''))[:300]}"}
     return out
 
 

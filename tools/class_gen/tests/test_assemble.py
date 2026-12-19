@@ -48,10 +48,12 @@ def test_toilet_roundtrip(tmp_path):
     assert c["Concept"]["Class"] == "toilet"
     assert c["Model"]["AI2PriorFootprintM"] == pytest.approx(fp["mean_m"]) and c["Tracker"]["BirthHeightM"] == pytest.approx(0.7824, abs=1e-4)
     lines = cfg.splitlines()
-    for key in ("SizeScale", "WallFlushPrior", "AI2WallReachM"):
+    for key in ("SizeScale", "AI2WallReachM"):
         k = next(i for i, l in enumerate(lines) if l.startswith(key + " "))
         assert lines[k - 1].startswith("# COPIED FROM TOILET"), key
     k = next(i for i, l in enumerate(lines) if l.startswith("AI2PriorHeightM"))
+    assert lines[k - 1].startswith("# FROM MANIFEST")
+    k = next(i for i, l in enumerate(lines) if l.startswith("WallFlushPrior "))   # 12-20: tied to [prior.attachment].class_prior
     assert lines[k - 1].startswith("# FROM MANIFEST")
     assert json.loads((tmp_path / "numbers.json").read_text())["H"]["n"] == 7
     assert "| H | 7 |" in (tmp_path / "REVIEW.md").read_text()
@@ -305,7 +307,8 @@ def test_class_prior_reaches_the_card_and_review(tmp_path):
     empty.write_text("quantity\tvalue_m\tmaker\tproduct\turl\tnote\n")
     cp = class_knowledge.validate({"width": {"mean": 1.65, "sd": 0.12, "min": 1.3, "max": 2.0},
                                    "depth": {"mean": 0.9, "sd": 0.07, "min": 0.7, "max": 1.1},
-                                   "height": {"mean": 0.83, "sd": 0.07, "min": 0.65, "max": 1.0}, "note": "n"})
+                                   "height": {"mean": 0.83, "sd": 0.07, "min": 0.65, "max": 1.0}, "note": "n",
+                                   "p_against_wall": 0.6, "wall_note": "often free-standing"})
     out = tmp_path / "out"
     am.assemble(sk, empty, out, agent_id=99, class_prior=cp)
     nums = json.loads((out / "numbers.json").read_text())
@@ -320,6 +323,37 @@ def test_class_knowledge_rejects_an_inverted_range():
     import class_knowledge
     bad = {"width": {"mean": 1.0, "sd": 0.1, "min": 1.2, "max": 2.0},
            "depth": {"mean": 0.9, "sd": 0.07, "min": 0.7, "max": 1.1},
-           "height": {"mean": 0.83, "sd": 0.07, "min": 0.65, "max": 1.0}, "note": ""}
+           "height": {"mean": 0.83, "sd": 0.07, "min": 0.65, "max": 1.0}, "note": "", "p_against_wall": 0.5, "wall_note": ""}
     with pytest.raises(ValueError):
         class_knowledge.validate(bad)
+
+
+def test_wall_prior_from_the_class_reaches_card_and_config(tmp_path):
+    """Live 12-19 review: P(against a wall) 0.95 copied from toilet is too high for a sofa. The class's own value is used, in both
+    the manifest and the config's WallFlushPrior (which must agree)."""
+    import class_knowledge
+    sk = json.loads(Path(SK).read_text())
+    assert sk["attachment"]["kind"] == "wall_flush"
+    empty = tmp_path / "empty.tsv"
+    empty.write_text("quantity\tvalue_m\tmaker\tproduct\turl\tnote\n")
+    cp = class_knowledge.validate({"width": {"mean": 1.65, "sd": 0.12, "min": 1.3, "max": 2.0},
+                                   "depth": {"mean": 0.9, "sd": 0.07, "min": 0.7, "max": 1.1},
+                                   "height": {"mean": 0.83, "sd": 0.07, "min": 0.65, "max": 1.0}, "note": "n",
+                                   "p_against_wall": 0.6, "wall_note": "often free-standing"})
+    out = tmp_path / "out"
+    am.assemble(sk, empty, out, agent_id=99, class_prior=cp)
+    card = tomllib.loads((out / f"{sk['class']}.concept.toml").read_text())
+    assert card["prior"]["attachment"]["class_prior"] == 0.6
+    assert "model knowledge" in card["prior"]["attachment"]["why"]
+    cfg = (out / "etc" / "config.toml").read_text()
+    assert re.search(r"^WallFlushPrior\s*=\s*0\.6\b", cfg, re.M)
+    am.assemble(sk, empty, tmp_path / "out2", agent_id=99)            # no class prior: the flagged toilet value
+    assert tomllib.loads((tmp_path / "out2" / f"{sk['class']}.concept.toml").read_text())["prior"]["attachment"]["class_prior"] == 0.95
+
+
+def test_class_knowledge_rejects_a_wall_probability_outside_the_unit_interval():
+    import class_knowledge
+    r = {"width": {"mean": 1.65, "sd": 0.12, "min": 1.3, "max": 2.0}, "depth": {"mean": 0.9, "sd": 0.07, "min": 0.7, "max": 1.1},
+         "height": {"mean": 0.83, "sd": 0.07, "min": 0.65, "max": 1.0}, "note": "", "p_against_wall": 1.0, "wall_note": ""}
+    with pytest.raises(ValueError):
+        class_knowledge.validate(r)

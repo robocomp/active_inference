@@ -36,7 +36,8 @@ def _register(repo: Path, cls: str, agent_id: int) -> None:
         table[last] = re.sub(r"\|\s*\|\s*\|\s*$", f"| {cell} |", table[last])
     else:
         table.append(f"| {cell} | | | | |")
-    new = "\n".join(table) + "\n\n" + text[end:]
+    # live 12-20: without text[:start] the install deleted the whole recipe above the registry (500 lines)
+    new = text[:start] + "\n".join(table) + "\n\n" + text[end:]
     new = re.sub(r"Next free: \*\*\d+\*\*", f"Next free: **{agent_id + 1}**", new, count=1)
     path.write_text(new, encoding="utf-8")
 
