@@ -4,7 +4,7 @@
 
 Stages in <run-dir>/staging/<cls>/. Prints ONE final JSON line {"status","stage","reason","staged_dir","class"}; exit 0 iff ok.
 Every stage is an injectable callable (run_pipeline(stages=...)) so tests run without Gemma, Claude, C++ or network.
-A review objection reruns its step and everything after it: structure -> draft, sources -> find_sources, numbers -> assemble.
+A review objection reruns its step and everything after it: structure -> draft, sources -> find_sources, numbers -> find_sources (assemble alone would be a no-op).
 """
 import argparse
 import functools
@@ -16,14 +16,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from assemble_manifest import envelope_names, next_free_agent_id, slug  # noqa: E402
+from assemble_manifest import next_free_agent_id, search_names, slug  # noqa: E402
 
 REPO = HERE.parents[1]
 MAIN_CHECKOUT = Path("/home/pbustos/robocomp/components/active_inference")
 kMaxReviewRounds = 3          # budget on Claude review rounds (not a model term)
 GATE_TIMEOUT_S = 1800
 ORDER = ("draft", "sources", "assemble", "manifest_gate", "fit_gate", "review")
-RERUN_FROM = {"structure": "draft", "sources": "sources", "numbers": "assemble"}
+# assemble is deterministic on its inputs, so a "numbers" objection can only change the sources it reads
+RERUN_FROM = {"structure": "draft", "sources": "sources", "numbers": "sources"}
 
 
 def _bin_dirs(repo: Path) -> list[Path]:
@@ -71,17 +72,16 @@ def real_stages(cls: str, repo: Path, bin_dir) -> dict:
     import find_sources
     import review_card
 
-    def draft(cls_, objections, staged):
+    def draft(cls_, context, staged):
         fb = functools.partial(claude_fallback.claude_chat, log_path=Path(staged) / "fallback_log.jsonl")
-        return draft_structure.draft_structure(cls_, fallback=fb, raw_log=Path(staged) / "draft_raw.jsonl")
+        return draft_structure.draft_structure(cls_, fallback=fb, raw_log=Path(staged) / "draft_raw.jsonl", context=context)
 
-    def sources(cls_, sk, tsv, log, objections):
-        en = envelope_names(sk)   # only the envelope is searched; part ratios fall back to the family hyperprior
-        names = {"W": en["w"], "D": en["d"], "H": en["H"]}
+    def sources(cls_, sk, tsv, log, feedback):
+        # only the envelope is searched; part ratios fall back to the family hyperprior
         draft_structure.wait_for_retina()
-        return find_sources.find_sources(cls_, ["W", "D", "H"], tsv, log, names=names)
+        return find_sources.find_sources(cls_, ["W", "D", "H"], tsv, log, names=search_names(sk), feedback=feedback)
 
-    def assemble(sk, tsv, staged, prov, objections):
+    def assemble(sk, tsv, staged, prov):
         return assemble_manifest.assemble(sk, tsv, staged, agent_id=next_free_agent_id(repo), provenance=prov)
 
     def review(staged, tsv, log):
@@ -104,13 +104,15 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
 
     if not cls or cls != label:
         return fail("label", f"label {label!r} has slug {cls!r}: needs the Label engine change")
-    stages = stages or real_stages(cls, Path(repo), bin_dir)
-    staged.mkdir(parents=True, exist_ok=True)
-    log = staged / "pipeline_log.jsonl"
-    if description_file:
-        _log(log, {"description": Path(description_file).read_text(encoding="utf-8")})
+    try:
+        stages = stages or real_stages(cls, Path(repo), bin_dir)
+        staged.mkdir(parents=True, exist_ok=True)
+        log = staged / "pipeline_log.jsonl"
+        description = Path(description_file).read_text(encoding="utf-8").strip() if description_file else ""
+    except Exception as e:
+        return fail("setup", f"{type(e).__name__}: {e}")
     tsv = staged / "sources.tsv"
-    st: dict = {"objections": {"draft": [], "sources": [], "assemble": []}}
+    st: dict = {"objections": {"draft": [], "sources": []}}
     start = 0
     last_objs: list[str] = []
     for round_ in range(1, kMaxReviewRounds + 1):
@@ -118,12 +120,16 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
             obj = st["objections"].get(name, [])
             try:
                 if name == "draft":
-                    st["sk"], st["prov"] = stages["draft"](cls, obj, staged)
+                    context = "\n".join(x for x in [description, *(f"Reviewer objection (structure): {o}" for o in obj)] if x) or None
+                    _log(log, {"round": round_, "stage": "draft", "context": context})
+                    st["sk"], st["prov"] = stages["draft"](cls, context, staged)
                     (staged / "skeleton.json").write_text(json.dumps(st["sk"], indent=2) + "\n", encoding="utf-8")
                 elif name == "sources":
-                    st["counts"] = stages["sources"](cls, st["sk"], tsv, staged / "sources_log.jsonl", obj)
+                    feedback = " | ".join(obj) or None
+                    _log(log, {"round": round_, "stage": "sources", "feedback": feedback})
+                    st["counts"] = stages["sources"](cls, st["sk"], tsv, staged / "sources_log.jsonl", feedback)
                 elif name == "assemble":
-                    st["manifest"] = stages["assemble"](st["sk"], tsv, staged, st["prov"], obj)
+                    st["manifest"] = stages["assemble"](st["sk"], tsv, staged, st["prov"])
                 elif name in ("manifest_gate", "fit_gate"):
                     ok, why = stages[name](st["manifest"])
                     _log(log, {"round": round_, "stage": name, "ok": ok, "reason": why})
@@ -138,9 +144,9 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
                         return res
                     if round_ == kMaxReviewRounds:
                         return fail("review", f"not approved after {kMaxReviewRounds} rounds; last objections: " + " | ".join(last_objs))
-                    steps = [RERUN_FROM[o.step] for o in rv.objections] or ["assemble"]
+                    steps = [RERUN_FROM[o.step] for o in rv.objections] or ["sources"]
                     start = min(ORDER.index(s) for s in steps)
-                    st["objections"] = {s: [o.text for o in rv.objections if RERUN_FROM[o.step] == s] for s in ("draft", "sources", "assemble")}
+                    st["objections"] = {s: [o.text for o in rv.objections if RERUN_FROM[o.step] == s] for s in ("draft", "sources")}
             except Exception as e:   # a stage crash is a failed stage, never a traceback with no final line
                 return fail(name, f"{type(e).__name__}: {e}")
     return fail("review", "no rounds ran")

@@ -307,3 +307,9 @@ def test_unloadable_support_reaches_the_repair_loop():
     seen = []
     sk, _ = ds.draft_structure("toilet", [], chat=lambda p: seen.append(p) or next(replies))
     assert sk["model"]["support"] == "floor_anchored" and "model.support" in seen[1]
+
+
+def test_prompt_carries_context_text():
+    p = ds.build_prompt("sofa", [], context="a three-seat sofa\nReviewer objection (structure): no armrests")
+    assert "a three-seat sofa" in p and "no armrests" in p
+    assert "Context about this object" not in ds.build_prompt("sofa", [])

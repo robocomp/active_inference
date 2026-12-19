@@ -74,14 +74,15 @@ def _rule(cls: str, quantities: list[str]) -> str:
             f"Overall dimensions only, not parts (seat, arm, box, package).")
 
 
-def _claude_rule(cls: str, quantities: list[str], have: dict[str, int] | None) -> str:
+def _claude_rule(cls: str, quantities: list[str], have: dict[str, int] | None, feedback: str | None = None) -> str:
     have = have or {}
     need = "; ".join(f"{q}: at least {max(predictive.N_MIN - have.get(q, 0), 1)} more (already have {have.get(q, 0)})"
                      for q in quantities)
     return (_rule(cls, quantities) + f" The goal is at least {predictive.N_MIN} verified sources per quantity. Needed: {need}. "
             f"Give distinct products from distinct makers, each on its own page (a different url each), so that "
             f"the sources are independent; several products from the same maker count once. Give as many "
-            f"candidates per quantity as the shortfall above, one per distinct maker. Use web search.")
+            f"candidates per quantity as the shortfall above, one per distinct maker. Use web search."
+            + (f" A reviewer objected: {feedback}" if feedback else ""))
 
 
 def _parse_candidates(text: str, found_by: str) -> list[Candidate]:
@@ -153,10 +154,11 @@ def gemma_candidates(cls: str, quantities: list[str], pages: list[dict], chat=ge
     return out
 
 
-def claude_candidates(cls: str, quantities: list[str], client=None, log_path=None, have=None) -> list[Candidate]:
+def claude_candidates(cls: str, quantities: list[str], client=None, log_path=None, have=None,
+                      feedback: str | None = None) -> list[Candidate]:
     if client is None:
         client = _make_client()
-    messages = [{"role": "user", "content": _claude_rule(cls, quantities, have) + " Answer JSON only."}]
+    messages = [{"role": "user", "content": _claude_rule(cls, quantities, have, feedback) + " Answer JSON only."}]
     rec = {"model": CLAUDE_MODEL, "stop_reason": None, "usage": None, "ok": False}
     try:
         for _ in range(MAX_PAUSES + 1):
@@ -226,7 +228,7 @@ def _write_tsv(path: Path, rows: list[dict]) -> None:
 
 def find_sources(cls: str, quantities: list[str], out_tsv: Path, log_path: Path, search=searx_search,
                  gemma=gemma_candidates, claude=claude_candidates, fetch=fetch_text,
-                 names: dict[str, str] | None = None) -> dict[str, int]:
+                 names: dict[str, str] | None = None, feedback: str | None = None) -> dict[str, int]:
     names = names or {}
     Path(log_path).parent.mkdir(parents=True, exist_ok=True)
     queries = [f"{cls} dimensions", f"{cls} overall width depth height", f"{cls} specifications",
@@ -280,7 +282,7 @@ def find_sources(cls: str, quantities: list[str], out_tsv: Path, log_path: Path,
     short = [q for q, n in have.items() if n < predictive.N_MIN]
     if short:
         try:
-            take(claude(cls, short, have={q: have[q] for q in short}, log_path=log_path))
+            take(claude(cls, short, have={q: have[q] for q in short}, log_path=log_path, feedback=feedback))
         except FallbackError as e:
             _log(log_path, {"kind": "claude_failed", "error": str(e)})
     rows = to_tsv_rows(verdicts, time.strftime("%Y-%m-%d"))
@@ -300,8 +302,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     names = None
     if a.skeleton:
-        from assemble_manifest import envelope_names
-        names = envelope_names(json.loads(a.skeleton.read_text()))
+        from assemble_manifest import search_names
+        names = search_names(json.loads(a.skeleton.read_text()))
     ds.wait_for_retina()
     n = find_sources(a.cls, a.quantities, a.out, a.log, names=names)
     print(json.dumps(n))

@@ -304,3 +304,36 @@ def test_connection_refused_still_raises_unavailable():
         raise urllib.error.URLError("refused")
     with pytest.raises(fs.GemmaUnavailable):
         fs.gemma_candidates("sofa", ["W"], [{"url": "u", "title": "", "text": "x"}], chat=chat)
+
+
+def test_feedback_reaches_claude_prompt_only():
+    c = FakeClient(json.dumps({"candidates": []}))
+    fs.claude_candidates("sofa", ["H"], client=c, feedback="quote does not say 0.9")
+    assert "A reviewer objected: quote does not say 0.9" in c.kw[0]["messages"][0]["content"]
+    c2 = FakeClient(json.dumps({"candidates": []}))
+    fs.claude_candidates("sofa", ["H"], client=c2)
+    assert "reviewer objected" not in c2.kw[0]["messages"][0]["content"]
+
+
+def test_find_sources_passes_feedback_to_claude(tmp_path):
+    seen = {}
+
+    def claude(cls, quantities, **kw):
+        seen.update(kw)
+        return []
+    out = fs.find_sources("sofa", ["W", "D", "H"], tmp_path / "o.tsv", tmp_path / "l.jsonl", search=fake_search(urls(6)),
+                          gemma=make_gemma({"W": 4, "D": 4, "H": 1}), claude=claude, fetch=fake_fetch(set(urls(6))), feedback="bad")
+    assert seen["feedback"] == "bad"
+
+
+def test_main_maps_envelope_letters_to_skeleton_names(tmp_path, monkeypatch):
+    sk = json.loads((Path(__file__).parent / "fixtures" / "gemma_toilet_ok.json").read_text())
+    skp = tmp_path / "sk.json"
+    skp.write_text(json.dumps(sk))
+    got = {}
+    monkeypatch.setattr(fs.ds, "wait_for_retina", lambda: None)
+    monkeypatch.setattr(fs, "find_sources", lambda *a, **k: got.update(k) or {})
+    fs.main(["toilet", "--out", str(tmp_path / "o.tsv"), "--log", str(tmp_path / "l"), "--skeleton", str(skp)])
+    from assemble_manifest import envelope_names
+    en = envelope_names(sk)
+    assert got["names"] == {"W": en["w"], "D": en["d"], "H": en["H"]}

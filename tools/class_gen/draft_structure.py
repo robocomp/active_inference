@@ -257,7 +257,7 @@ def _structure_only(text: str) -> str:
     return "\n".join(out)
 
 
-def build_prompt(cls: str, examples: list[Path]) -> str:
+def build_prompt(cls: str, examples: list[Path], context: str | None = None) -> str:
     schema = SCHEMA_PATH.read_text()
     ex = "\n\n".join(f"### {p.name}\n{_structure_only(p.read_text())}" for p in examples)
     return f"""You design the STRUCTURE of a manifest for a new object class "{cls}" in a robot's countable-object engine.
@@ -299,6 +299,9 @@ Rules:
   A size such as the pot width is listed only if some part writes "{{...}}" with exactly that name.
 - "rationale": two sentences at most.
 """ + (f"""
+Context about this object, from an earlier description and reviewer objections (use it to choose the structure; it carries no numbers):
+{context}
+""" if context else "") + (f"""
 Existing manifests, structure only (numbers masked), for reference of the conventions:
 {ex}
 """ if examples else "")
@@ -343,7 +346,7 @@ def parse_and_validate(text: str) -> dict:
 
 
 def draft_structure(cls: str, examples: list[Path] | None = None, chat=None, wait=None, fallback=None,
-                    raw_log: Path | None = None) -> tuple[dict, dict]:
+                    raw_log: Path | None = None, context: str | None = None) -> tuple[dict, dict]:
     """`fallback(prompt, schema) -> str` (shaped like claude_fallback.claude_chat) is called ONCE, with the original prompt,
     only after 1 + MAX_REPAIRS rejected Gemma attempts; its text goes through the same parse_and_validate. Returns (skeleton, provenance):
     the skeleton is exactly what validate() accepted (strict, no extra keys); provenance is
@@ -351,7 +354,7 @@ def draft_structure(cls: str, examples: list[Path] | None = None, chat=None, wai
     accepted or not, so the model's own words are kept beside the validated skeleton."""
     if examples is None:
         examples = [MANIFEST_DIR / f"{c}.concept.toml" for c in EXAMPLE_CLASSES if c != cls]
-    prompt = build_prompt(cls, examples)
+    prompt = build_prompt(cls, examples, context)
     if chat is None:
         (wait or wait_for_retina)()
         chat = ollama_chat
@@ -388,6 +391,7 @@ def main(argv=None) -> int:
     ap.add_argument("--no-examples", action="store_true",
                     help="BLIND: feed no existing manifest to the prompt (card bench 12-17: the schema and the rules only)")
     ap.add_argument("--raw-log", default=None, help="append every attempt's prompt and raw reply to this JSONL file")
+    ap.add_argument("--context-file", default=None, help="text (a description, reviewer objections) added to the prompt")
     a = ap.parse_args(argv)
     fb = None
     if a.claude_fallback:
@@ -397,7 +401,8 @@ def main(argv=None) -> int:
         fb = functools.partial(claude_fallback.claude_chat,
                                log_path=HERE.parents[1] / "staging" / a.cls / "fallback_log.jsonl")
     sk, prov = draft_structure(a.cls, [] if a.no_examples else None, fallback=fb,
-                               raw_log=Path(a.raw_log) if a.raw_log else None)
+                               raw_log=Path(a.raw_log) if a.raw_log else None,
+                               context=Path(a.context_file).read_text(encoding="utf-8") if a.context_file else None)
     if a.no_examples:
         prov["examples"] = "none (--no-examples: blind to the hand manifests)"
     out = Path(a.out)

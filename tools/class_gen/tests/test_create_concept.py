@@ -14,16 +14,16 @@ class Fakes:
         self.calls, self.reviews, self.fit, self.objs = [], list(reviews), fit, {}
 
     def stages(self):
-        def draft(cls, objections, staged):
-            self.calls.append("draft"); self.objs["draft"] = objections
+        def draft(cls, context, staged):
+            self.calls.append("draft"); self.objs.setdefault("draft", []).append(context)
             return SK, {"drafted_by": "fake"}
 
-        def sources(cls, sk, tsv, log, objections):
-            self.calls.append("sources"); self.objs["sources"] = objections
+        def sources(cls, sk, tsv, log, feedback):
+            self.calls.append("sources"); self.objs.setdefault("sources", []).append(feedback)
             Path(tsv).write_text("quantity\tvalue_m\n")
             return {"W": 4}
 
-        def assemble(sk, tsv, staged, prov, objections):
+        def assemble(sk, tsv, staged, prov):
             self.calls.append("assemble")
             p = Path(staged) / "sofa.concept.toml"
             p.write_text("x")
@@ -44,8 +44,8 @@ class Fakes:
 OK = Review(True, [])
 
 
-def run(tmp_path, f, label="sofa"):
-    return cc.run_pipeline(label, tmp_path, stages=f.stages())
+def run(tmp_path, f, label="sofa", **kw):
+    return cc.run_pipeline(label, tmp_path, stages=f.stages(), **kw)
 
 
 def test_ok_path(tmp_path):
@@ -68,13 +68,35 @@ def test_review_reruns_from_objected_step(tmp_path):
     r = run(tmp_path, f)
     assert r["status"] == "ok"
     assert f.calls.count("draft") == 1 and f.calls.count("sources") == 2 and f.calls.count("fit_gate") == 2
-    assert f.objs["sources"] == ["quote does not say 0.9"]
+    assert f.objs["sources"] == [None, "quote does not say 0.9"]
 
 
-def test_review_numbers_reruns_assemble_only(tmp_path):
+def test_review_numbers_reruns_from_sources(tmp_path):
     f = Fakes([Review(False, [Objection("numbers", "H too low")]), OK])
     run(tmp_path, f)
-    assert f.calls.count("sources") == 1 and f.calls.count("assemble") == 2
+    assert f.calls.count("draft") == 1 and f.calls.count("sources") == 2 and f.calls.count("assemble") == 2
+    assert f.objs["sources"] == [None, "H too low"]
+
+
+def test_structure_objection_and_description_reach_draft(tmp_path):
+    d = tmp_path / "desc.txt"
+    d.write_text("a three-seat sofa\n")
+    f = Fakes([Review(False, [Objection("structure", "no armrests")]), OK])
+    run(tmp_path, f, description_file=d)
+    first, second = f.objs["draft"]
+    assert first == "a three-seat sofa"
+    assert "a three-seat sofa" in second and "no armrests" in second
+
+
+def test_setup_failure_is_a_failed_result(tmp_path, monkeypatch, capsys):
+    def boom(*a, **k):
+        raise ImportError("no anthropic")
+    monkeypatch.setattr(cc, "real_stages", boom)
+    r = cc.run_pipeline("sofa", tmp_path)
+    assert r["status"] == "failed" and r["stage"] == "setup" and "no anthropic" in r["reason"]
+    monkeypatch.setattr(sys, "argv", ["x"])
+    assert cc.main(["sofa", "--run-dir", str(tmp_path)]) == 1
+    assert len(capsys.readouterr().out.strip().splitlines()) == 1
 
 
 def test_review_budget(tmp_path):

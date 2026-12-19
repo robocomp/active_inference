@@ -77,6 +77,12 @@ def envelope_names(sk: dict) -> dict[str, str]:
     return out
 
 
+def search_names(sk: dict) -> dict[str, str]:
+    """find_sources quantity letters (W, D, H) -> the skeleton's envelope quantity names, for the TSV's `quantity` column."""
+    en = envelope_names(sk)
+    return {"W": en["w"], "D": en["d"], "H": en["H"]}
+
+
 OWNER_DIR = HERE / "owner_priors"
 
 
