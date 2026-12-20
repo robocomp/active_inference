@@ -29,7 +29,7 @@
 int main(int argc, char** argv)
 {
     std::setlocale(LC_ALL, "");   // as the agent (Qt) runs; every number read here is binary
-    std::string tape, dir, csv;
+    std::string tape, dir, csv, xcsv;
     bool verbose = false;
     for (int i = 1; i < argc; ++i)
     {
@@ -40,10 +40,15 @@ int main(int argc, char** argv)
             if (i + 1 >= argc) { std::println(stderr, "tracker_replay: --csv needs a file"); return 2; }
             csv = argv[++i];
         }
+        else if (a == "--existence-csv")
+        {
+            if (i + 1 >= argc) { std::println(stderr, "tracker_replay: --existence-csv needs a file"); return 2; }
+            xcsv = argv[++i];
+        }
         else if (tape.empty()) tape = a;
         else dir = a;
     }
-    if (tape.empty()) { std::println(stderr, "usage: tracker_replay TAPE.bin [DUMP_DIR] [--csv OUT.csv] [--verbose]"); return 2; }
+    if (tape.empty()) { std::println(stderr, "usage: tracker_replay TAPE.bin [DUMP_DIR] [--csv OUT.csv] [--existence-csv OUT.csv] [--verbose]"); return 2; }
     std::ofstream out;
     if (not csv.empty())
     {
@@ -63,10 +68,20 @@ int main(int argc, char** argv)
         line += b.values_reproduced ? ",REPRODUCED\n" : ",DIFFERS\n";
         out << line;
     };
+    std::ofstream xout;
+    if (not xcsv.empty())
+    {
+        xout.open(xcsv, std::ios::trunc);
+        if (not xout) { std::println(stderr, "tracker_replay: cannot write {}", xcsv); return 2; }
+        xout.imbue(std::locale::classic());
+        xout << rc::countable::trk::existence_csv_header();
+    }
     const auto r = rc::countable::trk::replay_tape(tape, dir, RC_BUILD_ID, verbose, {},
                                                    csv.empty() ? std::function<void(const rc::countable::trk::BeliefRow&)>{}
                                                                : std::function<void(const rc::countable::trk::BeliefRow&)>(write_row),
-                                                   {});
+                                                   {},
+                                                   xcsv.empty() ? std::function<void(const std::string&)>{}
+                                                                : std::function<void(const std::string&)>([&](const std::string& l) { xout << l; }));
     if (not r.error.empty() and r.cycles == 0) { std::println(stderr, "tracker_replay: {}", r.error); return 2; }
     for (const auto& b : r.births) std::println("{}", b);
     for (const auto& m : r.mismatches) std::println("MISMATCH {}", m);

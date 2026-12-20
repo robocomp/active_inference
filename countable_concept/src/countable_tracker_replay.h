@@ -206,10 +206,14 @@ inline double fp_diff(const rc::geom::Footprint& a, const ModelView::S& b)
 // replay_build: this binary's build id (RC_BUILD_ID); tweak: a test hook that alters the core's params before the replay (a stand-in
 // for a code change to a gate — the teeth check); on_belief: the replayed beliefs (BELIEFS above), one call per row; engine_tweak: a
 // test hook that alters an instance's engine params at its seed (a stand-in for a code change to the engine: VALUES only).
+inline const char* existence_csv_header()
+{ return "t_s,id,node,looked,first,hit,dt,pd,pf,cell,m_cell,unoccluded,frame,own,absent_q,pd_cell,L0,L,in_room,keep_replay,removed_live\n"; }
 inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, const std::string& replay_build, bool verbose = false,
                                 const std::function<void(CoreParams&)>& tweak = {},
                                 const std::function<void(const BeliefRow&)>& on_belief = {},
-                                const std::function<void(std::uint64_t, CountableBeliefParams&)>& engine_tweak = {})
+                                const std::function<void(std::uint64_t, CountableBeliefParams&)>& engine_tweak = {},
+                                // EXISTENCE rows: one CSV line per replayed look (header from existence_csv_header())
+                                const std::function<void(const std::string&)>& on_exist_row = {})
 {
     namespace fs = std::filesystem;
     ReplayReport rep;
@@ -323,6 +327,11 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                 differs_value(lk.id);
             }
             const bool live_rm = std::ranges::contains(fr.removed, lk.id);
+            if (on_exist_row)
+                on_exist_row(std::format("{:.3f},{},{},{:d},{:d},{:d},{},{},{},{},{},{},{},{},{},{},{},{},{},{:d},{:d}\n", t, lk.id, lk.node,
+                                         lk.looked, lk.first, lk.hit, lk.dt, lk.pd, lk.pf, lk.cell, lk.m_cell, lk.unoccluded, lk.frame,
+                                         res[k].own, res[k].absent_q, res[k].pd_cell, res[k].L0, res[k].L, res[k].in_room, res[k].keep,
+                                         live_rm));
             const bool rep_rm = lk.looked and not res[k].keep;
             if (live_rm) { ++rep.ex_removals_live; rep.removals.push_back(std::format("live    t={:.2f}s remove {} ({}) L {:.2f} in-room {:.2f}", t, lk.id, lk.node, nr.L_occ1, nr.in_room)); }
             if (rep_rm)
