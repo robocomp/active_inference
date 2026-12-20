@@ -24,6 +24,9 @@
 //   dP_live             max relative |diag P_replay − diag P_live| over the joint P (θ and every latent)
 // Run: ./replay DUMP.bin [--from N] [--to N] [--allow-defaults] [--sig2-cam-measured] [--neighbour-size-std MANIFEST_DIR]
 //              [--standoff MANIFEST_DIR] [--permanence MANIFEST_DIR] [--parts MANIFEST_DIR] [--size-mixture MANIFEST_DIR]
+//   --lidar-sensor-model FILE gives the Helios SensorModel to frames whose dump predates it (their lidar_sensor is not ok). FILE
+//   holds `key = value` lines (`#` comments): azimuth_step_deg, range_sigma_floor_m, range_k_rel, ring_elev_room_deg (comma-separated,
+//   ROOM frame) — the line "[lidar-measures] sensor-model-file: …" the agent prints at start has exactly these.
 //   (N = update index; rows outside are computed, not printed). --sig2-cam-measured re-stages every frame's camera latent
 //   marginal with today's rule (rc::persistent_latent_inputs: the measured ZED boundary std, F1.6) from the frame's yaw entry,
 //   so a dump recorded before that change replays with it; dth_live / dP_live then measure the change, not a stream defect.
@@ -84,6 +87,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <set>
@@ -97,6 +101,7 @@
 #include "../../common/concept_manifest/shape_parts.h"
 #include "../../common/concept_manifest/size_mixture.h"
 #include "countable_replay.h"
+#include "countable_lidar_sensor_file.h"
 #include "countable_containment.h"
 #include "countable_room_walls.h"
 
@@ -121,7 +126,7 @@ int main(int argc, char** argv)
 {
     if (argc < 2)
     {
-        std::fprintf(stderr, "usage: %s DUMP.bin [--from N] [--to N] [--allow-defaults] [--sig2-cam-measured] [--neighbour-size-std DIR] [--standoff DIR] [--placement DIR] [--rebirth FILE] [--permanence DIR] [--parts DIR] [--size-mixture DIR] [--seed-h-rule] [--theta-cov] [--wall-geom] [--f1-restage GAP]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s DUMP.bin [--from N] [--to N] [--allow-defaults] [--sig2-cam-measured] [--neighbour-size-std DIR] [--standoff DIR] [--placement DIR] [--rebirth FILE] [--permanence DIR] [--parts DIR] [--size-mixture DIR] [--seed-h-rule] [--theta-cov] [--wall-geom] [--f1-restage GAP] [--lidar-sensor-model FILE]\n", argv[0]);
         return 2;
     }
     long from = 0, to = std::numeric_limits<long>::max();
@@ -133,6 +138,7 @@ int main(int argc, char** argv)
     bool restage_wall = false;   // WF1: re-stage each frame's wall by today's rule (COUNTERFACTUAL)
     bool no_complement = false;
     bool face_occ = false;         // --face-occ (COUNTERFACTUAL): step 3 renderer with walls/neighbours as occluders
+    std::string lidar_sensor_file;   // --lidar-sensor-model FILE: the Helios SensorModel for frames whose dump predates it
     bool face_resolved = false;    // --face-resolved (COUNTERFACTUAL): the renderer multiplies faces by P(>=1 sample)
     bool face_obs = false;         // --face-obs (COUNTERFACTUAL): step 3b face observations instead of the camera point term
     float depth_unobs = -1.0f;     // --depth-unobs X (COUNTERFACTUAL): footprint unobserved-axis boost precision (0 = off)
@@ -160,6 +166,7 @@ int main(int argc, char** argv)
         if (k == "--seed-h-rule") { seed_h_rule = true; continue; }
         if (k == "--no-complement") { no_complement = true; continue; }
         if (k == "--frames" and i + 1 < argc) { frames_file = argv[++i]; continue; }
+        if (k == "--lidar-sensor-model" and i + 1 < argc) { lidar_sensor_file = argv[++i]; continue; }
         if (k == "--face-resolved") { face_resolved = true; continue; }
         if (k == "--face-obs") { face_obs = true; continue; }
         if (k == "--face-occ") { face_occ = true; continue; }
@@ -205,6 +212,22 @@ int main(int argc, char** argv)
     }
 
     rc::replay::Reader reader;
+    rc::LidarSensor lidar_sensor;   // from --lidar-sensor-model; not ok ⇒ frames keep what the dump carries
+    long sensor_applied = 0;
+    if (not lidar_sensor_file.empty())
+    {
+        std::ifstream sf(lidar_sensor_file, std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(sf)), std::istreambuf_iterator<char>());
+        std::string err;
+        if (not sf or not rc::replay::parse_lidar_sensor(text, lidar_sensor, err) or not lidar_sensor.ok())
+        {
+            std::fprintf(stderr, "replay: bad --lidar-sensor-model %s: %s\n", lidar_sensor_file.c_str(),
+                         err.empty() ? "unreadable or not ok (>= 2 rings, azimuth step > 0, range sigma floor > 0)" : err.c_str());
+            return 2;
+        }
+        std::fprintf(stderr, "replay: --lidar-sensor-model %s: %zu rings (applies to frames whose dump lacks the SensorModel)\n",
+                     lidar_sensor_file.c_str(), lidar_sensor.ring_elev_rad.size());
+    }
     std::vector<Eigen::Vector2f> outline;
     if (not outline_file.empty())
     {   // "x y" per line, decimal points, std::from_chars (locale-independent)
@@ -481,6 +504,7 @@ int main(int argc, char** argv)
         [&](rc::CountableFrame& f)
         {
             if (no_complement) f.complement.reset();
+            if (lidar_sensor.ok() and not f.lidar_sensor.ok()) { f.lidar_sensor = lidar_sensor; ++sensor_applied; }
             if (f1_restage) f1_frame(f);
             const bool inject = not outline.empty() and f.room_polygon.size() < 3;
             if (inject)
@@ -619,6 +643,9 @@ int main(int argc, char** argv)
             const std::string& n = *it;
             if (n == "dt_s" or (n.size() > 5 and n.ends_with(".dt_s"))) { no_dt = true; it = missing.erase(it); }
             // step 3b: a dump older than Model.FaceObservations was recorded with the point term — the default (false) IS the live run
+            // task 3: a dump older than the staged unfloored labels / the SensorModel lacks them (empty / not ok): no default is lived
+            else if (n == "q" or n.ends_with(".q") or n.ends_with("lidar_sensor") or n.starts_with("lidar_sensor.")
+                     or n.find(".lidar_sensor.") != std::string::npos) it = missing.erase(it);
             else if (n.ends_with("face_observations") or n.ends_with("face_occlusion") or n.ends_with("face_resolved") or n.ends_with("openings")) it = missing.erase(it);
             else ++it;
         }
@@ -627,6 +654,7 @@ int main(int argc, char** argv)
                          "period (predict_period_s), as the recording run did\n");
     }
     print_set("missing (default kept)", missing);
+    if (not lidar_sensor_file.empty()) std::fprintf(stderr, "replay: --lidar-sensor-model applied to %ld frames\n", sensor_applied);
     print_set("unknown (skipped)", reader.diag().unknown);
     print_set("BAD (size mismatch, default kept)", reader.diag().bad);
     if (reader.skipped_events() > 0) std::fprintf(stderr, "replay: %d events of unknown type skipped\n", reader.skipped_events());

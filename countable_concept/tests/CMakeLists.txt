@@ -343,6 +343,7 @@ target_include_directories(replay_test PRIVATE ../src ../../common ../../common/
 target_compile_options(replay_test PRIVATE -O2)
 target_link_libraries(replay_test PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
 add_test(NAME replay_test COMMAND replay_test)
+set_tests_properties(replay_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 
 # Offline replay of a Model.ReplayDump dump through the current engine, one ai2-style row per update.
 # Run: ./replay ../../../bed_concept/etc/replay/<node>_<run>_<serial>.bin > rows.csv

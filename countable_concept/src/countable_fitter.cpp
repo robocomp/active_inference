@@ -253,6 +253,8 @@ void CountableFitter::read_odometry_and_pose(const std::optional<Eigen::Matrix4d
             // Once per run (the lookup stops when both are done, as before for the ring gap alone).
             if (not helios_sigma_logged_)
             {
+                if (sm->range_sigma_floor_m.has_value()) helios_range_sigma_floor_m_ = *sm->range_sigma_floor_m;
+                if (sm->range_k_rel.has_value()) helios_range_k_rel_ = *sm->range_k_rel;
                 if (sm->range_sigma_floor_m.has_value())
                     std::print("[lidar-measures] Helios SensorModel: range sigma floor {} m (the beam density uses {} m)\n",
                                *sm->range_sigma_floor_m, rc::kHeliosRangeSigmaM);
@@ -2154,6 +2156,18 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         {   // G3: the neighbours' previous-cycle beliefs, a fixed foreign density (before feed_beam stages p_f)
             frame.foreign_boxes   = neighbours_of(inst.node_id);
             frame.mask_error_rate = cfg_.mask_pixel_error_rate;
+            if (const auto ls = lidar_sensor_now(); ls.has_value())
+            {
+                frame.lidar_sensor = *ls;
+                if (not lidar_sensor_logged_ and ls->ok())
+                {   // once: the numbers, in the format `replay --lidar-sensor-model FILE` reads (an old dump has none)
+                    std::string rings;
+                    for (const double e : ls->ring_elev_rad) rings += (rings.empty() ? "" : ",") + std::format("{}", e * 180.0 / M_PI);
+                    std::print("[lidar-measures] sensor-model-file: azimuth_step_deg={}; range_sigma_floor_m={}; range_k_rel={}; "
+                               "ring_elev_room_deg={}\n", ls->az_step_rad * 180.0 / M_PI, ls->range_sigma_floor_m, ls->range_k_rel, rings);
+                    lidar_sensor_logged_ = true;
+                }
+            }
         }
         // Robust observed cloud TOP (z-p97): the top-no-float factor caps the box top here so a floor-anchored H
         // cannot ratchet ABOVE the mask. p97 (not max) ignores a handful of stray high points.
@@ -2724,6 +2738,24 @@ void CountableFitter::log_delivered(const CountableInstance& inst)
     delivered_csv_.flush();
 }
 
+std::optional<LidarSensor> CountableFitter::lidar_sensor_now() const
+{
+    if (not G_ or not inner_eigen_ or helios_ring_elev_dev_deg_.empty() or not (helios_az_step_rad_ > 0.0f)) return std::nullopt;
+    // room←helios: its rotation carries the device-frame ring table into the room. The mount is level up to its 180° flip
+    // (ROBOT_GEOMETRY.md: body←helios = Ry(π)), so a ring's room elevation is asin(R₂₂ sin e) — the R₂₀/R₂₁ tilt terms,
+    // which would make it depend on azimuth, are dropped (they vanish on this mount).
+    const auto rth = rc::cached_rt(inner_eigen_, rc::room::current_room_frame(*G_), "helios", 0);
+    if (not rth.has_value()) return std::nullopt;
+    const double r22 = rth->linear()(2, 2);
+    LidarSensor s;
+    for (const float e : helios_ring_elev_dev_deg_)
+        s.ring_elev_rad.push_back(std::asin(std::clamp(r22 * std::sin(double(e) * M_PI / 180.0), -1.0, 1.0)));
+    s.az_step_rad          = helios_az_step_rad_;
+    s.range_sigma_floor_m  = helios_range_sigma_floor_m_;
+    s.range_k_rel          = helios_range_k_rel_;
+    return s;
+}
+
 std::optional<rc::ai::offer::OfferLidar> CountableFitter::offer_lidar(const CountableInstance& inst) const
 {
     if (not cfg_.lidar_measures_on_gated or not have_pose_now_ or not G_ or not inner_eigen_
@@ -2736,9 +2768,9 @@ std::optional<rc::ai::offer::OfferLidar> CountableFitter::offer_lidar(const Coun
     // which would make it depend on azimuth, are dropped (they vanish on this mount).
     const auto rth = rc::cached_rt(inner_eigen_, rc::room::current_room_frame(*G_), "helios", 0);
     if (not rth.has_value()) return std::nullopt;
-    const double r22 = rth->linear()(2, 2);
-    for (const float e : helios_ring_elev_dev_deg_)
-        L->ring_elev_rad.push_back(std::asin(std::clamp(r22 * std::sin(double(e) * M_PI / 180.0), -1.0, 1.0)));
+    const auto sensor = lidar_sensor_now();   // the room-frame ring table (the R22 rule lives there)
+    if (not sensor.has_value()) return std::nullopt;
+    L->ring_elev_rad = sensor->ring_elev_rad;
     L->azimuth_step_rad = helios_az_step_rad_;
     L->eps_px = cfg_.mask_pixel_error_rate;
     if (helios_range_max_m_ > 0.0f) L->range_max = helios_range_max_m_;

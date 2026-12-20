@@ -189,6 +189,7 @@ template <class V> void fields(V& v, rc::ai::beam::BeamRays& x)
 {
     v("origin", x.origin); v("endpoints", x.endpoints); v("m", x.m); v("kappa", x.kappa); v("q_sum", x.q_sum);
     v("rho_max", x.rho_max); v("sigma_s", x.sigma_s); v("p_f", x.p_f);
+    v("q", x.q);   // task 3: the unfloored labels (an older dump lacks it: empty)
 }
 
 template <class V> void fields(V& v, rc::ai::beam::NeighbourSolid& x)
@@ -211,6 +212,10 @@ template <class V> void fields(V& v, rc::ai::view::ViewState& x)
     v("a_cam", x.a_cam); v("a_lat", x.a_lat); v("a_H", x.a_H);
 }
 
+template <class V> void fields(V& v, LidarSensor& x)
+{ v("ring_elev_rad", x.ring_elev_rad); v("az_step_rad", x.az_step_rad); v("range_sigma_floor_m", x.range_sigma_floor_m);
+  v("range_k_rel", x.range_k_rel); }
+
 template <class V> void fields(V& v, CountableFrame& x)
 {
     v("points", x.points); v("R", x.R); v("cam_origin", x.cam_origin); v("has_rays", x.has_rays);
@@ -224,6 +229,7 @@ template <class V> void fields(V& v, CountableFrame& x)
     v("sig2_cam", x.sig2_cam); v("sig2_L", x.sig2_L); v("fresh_cam", x.fresh_cam); v("fresh_L", x.fresh_L);
     v("fresh_cam_xy", x.fresh_cam_xy); v("run_cam", x.run_cam);
     v("beam", x.beam); v("foreign_boxes", x.foreign_boxes); v("mask_error_rate", x.mask_error_rate);
+    v("lidar_sensor", x.lidar_sensor);   // task 3 (an older dump lacks it: not ok ⇒ no SensorModel on the frame)
     v("dt_s", x.dt_s);   // ET1; a dump recorded before ET1 lacks it ⇒ −1, one nominal period (the replay tool warns)
     v("look_weight", x.look_weight);   // FX1; a dump recorded before FX1 lacks it ⇒ 1, one nominal look (BASE)
     v("lidar_look_weight", x.lidar_look_weight);   // FX2; absent ⇒ 1 (BASE)

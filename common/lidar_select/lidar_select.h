@@ -184,6 +184,7 @@ inline int select_rays_beam(const std::vector<Eigen::Vector3f>& sweep, const Eig
     out.origin = origin.cast<double>();
     out.endpoints.clear();
     out.m.clear();
+    out.q.clear();
     out.rho_max = rho_max;
     out.kappa   = 0.0;
     out.q_sum   = 0.0;
@@ -245,6 +246,7 @@ inline int select_rays_beam(const std::vector<Eigen::Vector3f>& sweep, const Eig
         const double r = std::min(rho, rho_max);
         out.endpoints.push_back(o + (v / rho) * r);
         out.m.push_back(lb->first);
+        out.q.push_back(static_cast<double>(lb->second));
         qs += static_cast<double>(lb->second);
     }
     st.staged = static_cast<int>(out.endpoints.size());

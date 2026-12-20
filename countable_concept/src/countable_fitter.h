@@ -280,6 +280,10 @@ public:
     // σ, ε_px, the room's known surfaces with the neighbours, and the beam density. nullopt (⇒ a camera-only offer) on the
     // flag-off path or while any of these is not available yet.
     std::optional<rc::ai::offer::OfferLidar> offer_lidar(const CountableInstance& inst) const;
+    // The Helios SensorModel as a frame carries it: ring elevations asin(R22 sin e) in the ROOM frame (room←helios), azimuth step,
+    // range σ floor and per-metre factor. nullopt while the pattern, the room frame or the transform is absent; the optional can be
+    // present with ok() false (no range σ floor advertised yet).
+    std::optional<LidarSensor> lidar_sensor_now() const;
 
     // YOLO-independent LiDAR range channel: stage this cycle's sweep (room frame) + sensor origin for the
     // range factor. clear_lidar_sweep() each cycle first so a stale sweep never leaks into a frame with no
@@ -404,6 +408,8 @@ private:
     float           helios_ring_gap_rad_ = 0.0f;     // max_ring_gap_rad of the Helios SensorModel; ≤ 0 ⇒ absent ⇒ ρ_L = 1
     std::vector<float> helios_ring_elev_dev_deg_;     // its per-ring elevations, DEVICE frame (the offer's ray pattern, G5)
     float           helios_az_step_rad_ = 0.0f;      // its azimuth step; ≤ 0 ⇒ absent ⇒ the offer is camera-only
+    float           helios_range_sigma_floor_m_ = 0.0f;   // its range σ floor (SensorModel); ≤ 0 ⇒ absent
+    float           helios_range_k_rel_ = 0.0f;      // its range σ per metre; absent ⇒ 0
     float           helios_range_max_m_ = 0.0f;      // its range; ≤ 0 ⇒ absent ⇒ ρ_max (the staging's)
     void read_odometry_and_pose(const std::optional<Eigen::Matrix4d>& room_T_zed);   // fills the members above
     // Per instance, every run_inference call (stale ones included): integrate the odometry since inst.last_odo_ts into
@@ -448,6 +454,7 @@ private:
     // Helios σ_sensor (kHeliosRangeSigmaM) and handed to every belief (CountableBeliefParams::beam) and to the LiDAR channel
     // (its Student-t, for p_f). Default (no quantile levels) with the flag off — then nothing reads it.
     rc::ai::beam::BeamConfig beam_config_;
+    bool lidar_sensor_logged_ = false;   // "[lidar-measures] sensor-model-file: …" printed once
     bool helios_sigma_logged_ = false;   // "Helios SensorModel range sigma floor" printed once
     // Measurement only (spec 7c.8 a0): set by build_membership when cfg_.label_dump_enabled, the components behind m(p).
     std::function<rc::MembershipComponents(const Eigen::Vector3f&)> label_components_;

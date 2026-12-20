@@ -515,6 +515,14 @@ struct CountableBeliefParams
 
 // One fitted frame's evidence: room-frame points and per-point measurement variance R (m²). Empty R ⇒ base
 // σ² for every point. The chain/range/motion common-mode variances are folded into common_mode_inv_diag.
+// The Helios LiDAR's sampling and noise (its SensorModel), as a frame carries them. Ring elevations are in the ROOM frame.
+struct LidarSensor
+{
+    std::vector<double> ring_elev_rad;
+    double az_step_rad = 0.0, range_sigma_floor_m = 0.0, range_k_rel = 0.0;
+    bool ok() const { return ring_elev_rad.size() >= 2 and az_step_rad > 0.0 and range_sigma_floor_m > 0.0; }
+};
+
 struct CountableFrame
 {
     std::vector<Eigen::Vector3f> points;
@@ -613,6 +621,9 @@ struct CountableFrame
     // feed_beam, the rays' p_f. mask_error_rate = ε, their prior weight (Model.MaskPixelErrorRate). Empty ⇒ the old path.
     std::vector<rc::ai::beam::ForeignBox> foreign_boxes;
     double mask_error_rate = 0.0;
+    // The Helios sampling and noise numbers the LiDAR face observations need (ring elevations in the ROOM frame, azimuth step,
+    // range σ floor and per-metre factor), from its SensorModel. Not ok ⇒ no SensorModel on this frame (an older dump).
+    LidarSensor lidar_sensor;
     // Dining free space (owner 12-13): the camera origin of THIS slice's points, for the per-pixel neighbour ownership (the points'
     // rays against the neighbours' boxes, FrameLatents::camera_origin). Absent ⇒ the constant ε share, as before.
     std::optional<Eigen::Vector3f> view_cam;

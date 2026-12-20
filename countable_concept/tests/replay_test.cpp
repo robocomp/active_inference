@@ -14,6 +14,7 @@
 //    updated with no writer at all.
 // 6. The reader: a truncated last event and a bad version are reported, not read.
 // Run: ./replay_test [DUMP.bin]   (with a path, the sequence's dump is written there and kept, for ./replay DUMP.bin)
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -26,6 +27,8 @@
 #include <Eigen/Dense>
 #include "countable_belief.h"
 #include "countable_replay.h"
+#include "countable_lidar_sensor_file.h"
+#include <clocale>
 #include "test_scene.h"
 #include "beam_fixture.h"
 #include "complement_fixture.h"
@@ -478,6 +481,46 @@ int main(int argc, char** argv)
         replay::Reader rv;
         CHECK(not rv.open(src) and rv.error().find("version") != std::string::npos);
         std::filesystem::remove(src);
+    }
+
+    // 7. the Helios SensorModel and the unfloored labels on the frame: round trip
+    {
+        CountableFrame f;
+        f.beam.q = {0.0, 0.5, 1.0};
+        f.beam.m = {0.05, 0.5, 0.95};
+        f.lidar_sensor.ring_elev_rad = {0.26, 0.09, -0.09, -0.26};
+        f.lidar_sensor.az_step_rad = 0.0035;
+        f.lidar_sensor.range_sigma_floor_m = 0.02;
+        f.lidar_sensor.range_k_rel = 0.001;
+        CHECK(f.lidar_sensor.ok());
+        CountableFrame back;
+        replay::Diag d;
+        CHECK(replay::decode(replay::encode(f), back, d));
+        CHECK(d.missing.empty() and d.bad.empty());
+        CHECK(back.beam.q == f.beam.q and back.lidar_sensor.ring_elev_rad == f.lidar_sensor.ring_elev_rad);
+        CHECK(back.lidar_sensor.az_step_rad == f.lidar_sensor.az_step_rad and back.lidar_sensor.range_sigma_floor_m == 0.02
+              and back.lidar_sensor.range_k_rel == 0.001 and back.lidar_sensor.ok());
+        CHECK(not CountableFrame{}.lidar_sensor.ok());
+        CHECK(replay::field_count<rc::LidarSensor>() == int(boost::pfr::tuple_size_v<rc::LidarSensor>));
+    }
+
+    // 8. the sensor-model file: key = value, parsed with from_chars whatever the C locale (the agents run es_ES)
+    {
+        std::setlocale(LC_ALL, "");
+        const std::string text = "# a Helios\n azimuth_step_deg = 0.2 \nrange_sigma_floor_m=0.02\n"
+                                 "range_k_rel = 0.001   # per metre\nring_elev_room_deg = 15.0, -15.0,1.5\n";
+        rc::LidarSensor ls;
+        std::string err;
+        CHECK(rc::replay::parse_lidar_sensor(text, ls, err));
+        double az = 0.0; const std::string_view sv = "0.2";
+        std::from_chars(sv.data(), sv.data() + sv.size(), az);
+        CHECK(ls.az_step_rad == az * M_PI / 180.0);
+        CHECK(ls.ring_elev_rad.size() == 3 and ls.ok());
+        CHECK(std::abs(ls.ring_elev_rad[1] + 15.0 * M_PI / 180.0) < 1e-15 and std::abs(ls.ring_elev_rad[2] - 1.5 * M_PI / 180.0) < 1e-15);
+        CHECK(ls.range_sigma_floor_m == 0.02 and ls.range_k_rel == 0.001);
+        rc::LidarSensor bad_ls;
+        CHECK(not rc::replay::parse_lidar_sensor("azimuth_step_deg = 0.2x\n", bad_ls, err) and not err.empty());
+        CHECK(not rc::replay::parse_lidar_sensor("nonsense = 1\n", bad_ls, err));
     }
 
     if (g_fail == 0) std::printf("replay_test: PASS\n");

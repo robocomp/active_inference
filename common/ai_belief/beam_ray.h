@@ -467,6 +467,9 @@ struct BeamRays
     // p_pass = 1/ρ_max in every formula of the ray (p, r, o, the normaliser (1 − m)p_f, the atom, the gradient) as a constant
     // per ray. EMPTY ⇒ p_pass for every ray, bit for bit (the Task 17/18 fixtures).
     std::vector<double> p_f;
+    // The UNFLOORED camera label q_i of each staged ray, beside m_i = ε + (1 − 2ε) q_i (Σ q_i = q_sum). One per ray; EMPTY in a
+    // dump recorded before it was staged. A consumer that does not read it ignores it.
+    std::vector<double> q;
 };
 
 // Build with BeamConfig::make (the quantile levels of G are tabulated once, ν is fixed at load).
