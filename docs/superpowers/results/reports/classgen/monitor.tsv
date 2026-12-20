@@ -1,0 +1,47 @@
+quantity	value_m	maker	product	url	note
+width	0.6108	LG	27BA560-B	https://lg.com/hk_en/monitors/fhd-qhd/27ba560-b/buy	spec-sheet figures from search-result text 2026-12-08, page not fetched
+depth	0.2399	LG	27BA560-B	https://lg.com/hk_en/monitors/fhd-qhd/27ba560-b/buy	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+H	0.5366	LG	27BA560-B	https://lg.com/hk_en/monitors/fhd-qhd/27ba560-b/buy	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+screen_d	0.0508	LG	27BA560-B	https://lg.com/hk_en/monitors/fhd-qhd/27ba560-b/buy	spec-sheet figures from search-result text 2026-12-08, page not fetched; depth without stand
+screen_bottom_over_h	0.3286	LG	27BA560-B	https://lg.com/hk_en/monitors/fhd-qhd/27ba560-b/buy	spec-sheet figures from search-result text 2026-12-08, page not fetched; (H_stand-H_nostand)/H_stand; ratio; assumes screen bottom = stand exposure (fixed stand)
+width	0.6202	ViewSonic	VA2719 2K SMHD	https://www.viewsonic.com/uk/education/products/lcd/VA2719-2K-SMHD	spec-sheet figures from search-result text 2026-12-08, page not fetched
+depth	0.2500	ViewSonic	VA2719 2K SMHD	https://www.viewsonic.com/uk/education/products/lcd/VA2719-2K-SMHD	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+H	0.4438	ViewSonic	VA2719 2K SMHD	https://www.viewsonic.com/uk/education/products/lcd/VA2719-2K-SMHD	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+screen_d	0.0451	ViewSonic	VA2719 2K SMHD	https://www.viewsonic.com/uk/education/products/lcd/VA2719-2K-SMHD	spec-sheet figures from search-result text 2026-12-08, page not fetched; depth without stand
+screen_bottom_over_h	0.1839	ViewSonic	VA2719 2K SMHD	https://www.viewsonic.com/uk/education/products/lcd/VA2719-2K-SMHD	spec-sheet figures from search-result text 2026-12-08, page not fetched; (H_stand-H_nostand)/H_stand; ratio; assumes screen bottom = stand exposure (fixed stand)
+width	0.5400	LG	24MR400	https://www.manualslib.com/manual/3418390/Lg-24mr400-B.html?page=21	spec-sheet figures from search-result text 2026-12-08, page not fetched
+depth	0.2000	LG	24MR400	https://www.manualslib.com/manual/3418390/Lg-24mr400-B.html?page=21	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+H	0.4140	LG	24MR400	https://www.manualslib.com/manual/3418390/Lg-24mr400-B.html?page=21	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+screen_d	0.0505	LG	24MR400	https://www.manualslib.com/manual/3418390/Lg-24mr400-B.html?page=21	spec-sheet figures from search-result text 2026-12-08, page not fetched; depth without stand
+screen_bottom_over_h	0.2256	LG	24MR400	https://www.manualslib.com/manual/3418390/Lg-24mr400-B.html?page=21	spec-sheet figures from search-result text 2026-12-08, page not fetched; (H_stand-H_nostand)/H_stand; ratio; assumes screen bottom = stand exposure (fixed stand)
+width	0.6117	LG	27MR400	https://www.manualslib.com/manual/3418390/Lg-24mr400-B.html?page=21	spec-sheet figures from search-result text 2026-12-08, page not fetched
+depth	0.2000	LG	27MR400	https://www.manualslib.com/manual/3418390/Lg-24mr400-B.html?page=21	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+H	0.4561	LG	27MR400	https://www.manualslib.com/manual/3418390/Lg-24mr400-B.html?page=21	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+screen_d	0.0505	LG	27MR400	https://www.manualslib.com/manual/3418390/Lg-24mr400-B.html?page=21	spec-sheet figures from search-result text 2026-12-08, page not fetched; depth without stand
+screen_bottom_over_h	0.2057	LG	27MR400	https://www.manualslib.com/manual/3418390/Lg-24mr400-B.html?page=21	spec-sheet figures from search-result text 2026-12-08, page not fetched; (H_stand-H_nostand)/H_stand; ratio; assumes screen bottom = stand exposure (fixed stand)
+width	0.5410	Samsung	S24D408GAN	https://m.cdw.com/product/samsung-s24d408gan-s40gd-series-led-monitor-full-hd-1080p-24/8215890	spec-sheet figures from search-result text 2026-12-08, page not fetched
+depth	0.2184	Samsung	S24D408GAN	https://m.cdw.com/product/samsung-s24d408gan-s40gd-series-led-monitor-full-hd-1080p-24/8215890	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+H	0.4978	Samsung	S24D408GAN	https://m.cdw.com/product/samsung-s24d408gan-s40gd-series-led-monitor-full-hd-1080p-24/8215890	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+screen_d	0.0406	Samsung	S24D408GAN	https://m.cdw.com/product/samsung-s24d408gan-s40gd-series-led-monitor-full-hd-1080p-24/8215890	spec-sheet figures from search-result text 2026-12-08, page not fetched; depth without stand
+screen_bottom_over_h	0.3571	Samsung	S24D408GAN	https://m.cdw.com/product/samsung-s24d408gan-s40gd-series-led-monitor-full-hd-1080p-24/8215890	spec-sheet figures from search-result text 2026-12-08, page not fetched; (H_stand-H_nostand)/H_stand; ratio; assumes screen bottom = stand exposure (fixed stand)
+width	0.5378	Dell	S2421HN	https://www.dell.com/yu/business/p/dell-s2421hn-monitor/pd?~ck=anav	spec-sheet figures from search-result text 2026-12-08, page not fetched
+depth	0.1528	Dell	S2421HN	https://www.dell.com/yu/business/p/dell-s2421hn-monitor/pd?~ck=anav	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+H	0.4128	Dell	S2421HN	https://www.dell.com/yu/business/p/dell-s2421hn-monitor/pd?~ck=anav	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+width	0.5396	HP	V24i	search result (retailer listing)	spec-sheet figures from search-result text 2026-12-08, page not fetched
+depth	0.1861	HP	V24i	search result (retailer listing)	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+H	0.4050	HP	V24i	search result (retailer listing)	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+width	0.6140	Philips	27M2N5201P	https://www.displayspecifications.com/en/model/c2a648ff	spec-sheet figures from search-result text 2026-12-08, page not fetched
+depth	0.2610	Philips	27M2N5201P	https://www.displayspecifications.com/en/model/c2a648ff	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+H	0.3940	Philips	27M2N5201P	https://www.displayspecifications.com/en/model/c2a648ff	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+width	0.6256	LG	27MK400H	https://www.lg.com/uk/monitors/lg-27MK400H	spec-sheet figures from search-result text 2026-12-08, page not fetched
+depth	0.2041	LG	27MK400H	https://www.lg.com/uk/monitors/lg-27MK400H	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+H	0.4687	LG	27MK400H	https://www.lg.com/uk/monitors/lg-27MK400H	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+width	0.6166	AOC	27B3HA2	https://aoc.com/vn/products/monitors/27b3ha2/specification	spec-sheet figures from search-result text 2026-12-08, page not fetched
+depth	0.2295	AOC	27B3HA2	https://aoc.com/vn/products/monitors/27b3ha2/specification	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+H	0.4529	AOC	27B3HA2	https://aoc.com/vn/products/monitors/27b3ha2/specification	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+width	0.6213	Fujitsu	B27-8 TS Pro	https://www.fujitsu.com/hk/products/computing/pc/ap/display/b27-8-ts-pro/index.html	spec-sheet figures from search-result text 2026-12-08, page not fetched
+depth	0.2694	Fujitsu	B27-8 TS Pro	https://www.fujitsu.com/hk/products/computing/pc/ap/display/b27-8-ts-pro/index.html	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+H	0.3880	Fujitsu	B27-8 TS Pro	https://www.fujitsu.com/hk/products/computing/pc/ap/display/b27-8-ts-pro/index.html	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+width	0.6113	Xiaomi	A27i	https://www.mi.com/sa-ar/product/xiaomi-monitor-a27i-2026/specs/	spec-sheet figures from search-result text 2026-12-08, page not fetched
+depth	0.1700	Xiaomi	A27i	https://www.mi.com/sa-ar/product/xiaomi-monitor-a27i-2026/specs/	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
+H	0.4746	Xiaomi	A27i	https://www.mi.com/sa-ar/product/xiaomi-monitor-a27i-2026/specs/	spec-sheet figures from search-result text 2026-12-08, page not fetched; with stand
