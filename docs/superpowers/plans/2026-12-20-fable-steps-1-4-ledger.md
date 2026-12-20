@@ -24,6 +24,36 @@ Branch `feat/view-information`, worktree `active_inference.worktrees/view-inform
 - TODO: replay go-criterion: "sofa and bed tapes replay with the sofa kept and the phantom removed" — the replay tool covers
   one instance's belief only; merge/existence need the tracker tape (`tracker_replay_test`). Check what it can show.
 
+## Order after the 12-20 live tour (owner 12-20: "do not skip steps")
+The live tour (sofa re-birth loop) was a step-4 run before steps 1-close and 2. Replay of sofa_25 upd 0: the LiDAR beam term
+(-1900 nats, 2383 rays) sets the depth through the card's FIXED seat/back split (h·(1−0.355) ≈ 0.69 for every split tried);
+the face term is ~2.5 nats. Not fixed: noted as a card fact (back-fraction spread 0.355 ± 0.069 unmodelled) to revisit only if
+Stage A shows it. Order now:
+1. Instrument: existence inputs on the tracker tape; tracker_replay re-decides removals (no model change).
+2. Close step 1 on a fresh tape of the sofa + bed/radiator scenes (sofa kept, phantom removed).
+3. Step 2 Stage A tapes (living world emptied but one object; sofa, box object, chair; 8 manoeuvres; GT from the world file).
+4. Step 3 LiDAR half (mask-labelled rays through visible_part), then step 3 go/stop on Stage A (I1–I4, 60 replays).
+5. Step 4 live.
+
+## Item 1 — existence tape instrument (12-20 evening)
+- Pass 2 of CountableExistence::update_and_remove moved VERBATIM into `ex::step` (countable_existence_step.h), called by the agent
+  and by tracker_replay. Pass 1 (look geometry: P_D, p_f, cell, predicted centroid) is recorded as `ExistEv` (tape event 3; older
+  readers skip it, older tapes replay with ex_frames 0). `existence_p` (countable_class_evidence.h) is the one P(exists) both read.
+- tracker_replay carries occupancy L, the chain and the class's pooled cells; the class factor's L is read per frame from the tape
+  (another channel moves it). Reports removals live/replay, removal decisions that differ (DECISIONS), L after bit for bit and
+  carried-state drift (VALUES). A node the replay removes is dropped from its later steps; a node only the live run removed has
+  no further inputs on the tape (stated limit). Pass 1 is the recorded geometry: exact for decision-rule changes, approximate
+  for engine changes.
+- existence_tape_test: reproduction, phantom removed / real kept in both, teeth on a recorded value and a recorded input, older tape.
+  Finding while writing it: with the class factor at 0 (P 0.5) the PRODUCT never reaches ½, so even a well-seen node is deleted;
+  the agent starts it at logit(π_cls) (Concept class_p_label_true) — a newborn's keep needs p_occ·p_cls ≥ ½.
+- ★ STEP 1 DEFECT (found by the test, confirmed live): (b) was implemented as keep ⇔ p·in-room ≥ ½, read as "L ≥ 0". But p is
+  occupancy × class (existence_product); with p_label_true 0.8 a newborn (L_occ 0) starts at p 0.40 < ½ — on the deletion side at
+  birth. Live 12-20 tour: "removing sofa … L=0.3" (σ(0.3)·0.8 = 0.46). The owner's 12-19 ruling says "delete when L < 0"; the code
+  deletes at L_occ < logit(0.5/0.8) = +0.51 when the class factor is 0.8. Needs the owner's reading: which L (occupancy, or the
+  product's log-odds) and whether the class factor enters the delete decision.
+- Ruling: no tape version bump (a new event type, no field changed meaning) — cost if wrong: none, readers skip unknown types.
+
 ## Step 2 — Stage A tapes (live): 3 objects × 8 manoeuvres in an empty room. Needs the sim world + fleet. Not started.
 ## Step 3 — visibility layer (design: docs/superpowers/specs/2026-12-20-step3-visibility-design.md)
 - 3a per-view-cell camera look history: DONE (b281b387).

@@ -78,6 +78,13 @@ int main(int argc, char** argv)
                  "max |footprint| diff {:.3g}, max |cov| diff {:.3g}", r.replayed_tracks, r.recorded_tracks, r.missing_dumps,
                  r.truncated_dumps, r.no_dump_instances, r.max_fp_diff, r.max_cov_diff);
     std::println("engine: {} live results, {} differ from the replay", r.engine_results, r.engine_result_mismatches);
+    for (const auto& l : r.removals) std::println("REMOVAL {}", l);
+    if (r.ex_frames == 0)
+        std::println("existence: no existence events on this tape (recorded before the instrument): removals are read from the tape, not re-decided");
+    else
+        std::println("existence: {} frames, {} looks replayed; removals live {} replay {} ({} differ); values differing {}, carried-state drift {}",
+                     r.ex_frames, r.ex_looks, r.ex_removals_live, r.ex_removals_replay, r.ex_removal_mismatches, r.ex_value_mismatches,
+                     r.ex_state_drift);
     std::println("shape gate: {} tracks centre-only (no dump){}", r.shape_centre_only,
                  r.shape_centre_only > 0 ? " -- these track-cycles gate on the centre alone, where the live run tested the shape" : "");
     std::println("camera mask complement: {} updates carry it, {} rebuilt, {} failed the probe guard, {} without recorded inputs "

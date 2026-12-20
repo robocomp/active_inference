@@ -57,6 +57,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <bit>
 #include <format>
 #include <functional>
 #include <limits>
@@ -89,6 +90,14 @@ struct ReplayReport
     // the camera mask complement (Task 1b): updates whose frame carried one, how many were rebuilt, how many failed the probe guard,
     // how many carry no recorded inputs (a pre-1b dump: never rebuildable)
     int complements = 0, complements_rebuilt = 0, complement_probe_frames = 0, complements_unrecorded = 0;
+    // EXISTENCE (Fable step 1 instrument; ExistEv, countable_tracker_tape.h): each recorded existence step re-run through ex::step on
+    // the state this replay carries (occupancy, chain, the class's view cells), the class factor's input read from the tape (another
+    // channel moves it). frames/looks replayed; value mismatches (L after, bit for bit); state drift (the carried L at a frame's start
+    // ≠ the recorded one: an earlier difference propagated, or a set outside the step, e.g. a recall re-seed); removals live / replay
+    // and the removal decisions that differ (a DECISION). A tape without the event (older) replays no existence: ex_frames 0.
+    int ex_frames = 0, ex_looks = 0, ex_value_mismatches = 0, ex_state_drift = 0;
+    int ex_removals_live = 0, ex_removals_replay = 0, ex_removal_mismatches = 0;
+    std::vector<std::string> removals;                // one line per removal (live and replay, on the scene clock)
     // PER INSTANCE: the instances whose DECISIONS / VALUES verdict is DIFFERS at the end
     std::set<std::uint64_t> differing_decisions, differing_values;
     double scene_span_s = 0.0, wall_s = 0.0;
@@ -101,7 +110,7 @@ struct ReplayReport
     {
         return error.empty() and birth_mismatches == 0 and merge_mismatches == 0 and assign_mismatches == 0 and cand_mismatches == 0
                and track_order_mismatches == 0 and hold_mismatches == 0 and engine_result_mismatches == 0 and max_fp_diff == 0.0
-               and max_cov_diff == 0.0;
+               and max_cov_diff == 0.0 and ex_value_mismatches == 0 and ex_state_drift == 0 and ex_removal_mismatches == 0;
     }
     bool reproduced() const { return decisions_equal() and same_build(); }
     // REPRODUCED (same build, nothing differs) · NOT REPRODUCED (same build, something differs: the record or the replay is wrong) ·
@@ -262,13 +271,84 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
         return m;
     };
 
+    // EXISTENCE: the carried state per node and the class's pooled view cells (both start empty, as the agent's do)
+    struct ExState { rc::exist::ExistenceBelief occ, cls; int run = 0; };
+    std::map<std::uint64_t, ExState> exs;
+    rc::countable::existence::ClassCells ex_cells;
+    std::set<std::uint64_t> ex_gone_replay;           // removed by the replay: excluded from later steps (a counterfactual)
+    rc::capture::SceneTime last_scene;
+    const auto replay_existence = [&](const rc::countable::existence::FrameRecord& fr)
+    {
+        namespace ex = rc::countable::existence;
+        ++rep.ex_frames;
+        const double t = wall_first != 0 ? last_scene.interval_s(wall_first, fr.stamp_ms) : 0.0;
+        constexpr float kInf = std::numeric_limits<float>::infinity();
+        std::vector<ex::LookIn> looks;
+        std::vector<ex::NodeState> nst;
+        std::vector<std::size_t> idx;                 // into fr.looks / fr.nodes
+        for (std::size_t n = 0; n < fr.looks.size() and n < fr.nodes.size(); ++n)
+        {
+            const auto& lk = fr.looks[n];
+            const auto& nr = fr.nodes[n];
+            if (ex_gone_replay.contains(lk.id)) continue;
+            auto [it, fresh] = exs.try_emplace(lk.id);
+            auto& xs = it->second;
+            if (fresh) { xs.occ = rc::exist::ExistenceBelief(nr.L_occ0, kInf); xs.run = nr.run0; }   // birth / recall: the agent's seed
+            else if (std::bit_cast<std::uint32_t>(xs.occ.logodds()) != std::bit_cast<std::uint32_t>(nr.L_occ0) or xs.run != nr.run0)
+            {
+                if (rep.ex_state_drift++ == 0 or verbose)
+                    miss(std::format("t={:.2f}s existence: {} ({}) carried L {} run {} / recorded L {} run {} at the step's start",
+                                     t, lk.id, lk.node, xs.occ.logodds(), xs.run, nr.L_occ0, nr.run0));
+                differs_value(lk.id);
+            }
+            xs.cls = rc::exist::ExistenceBelief(nr.L_cls0, kInf);   // the class factor's other channel, as recorded
+            looks.push_back(lk);
+            nst.push_back({&xs.occ, &xs.cls, &xs.run, nr.label_in_occupancy, nr.label_prior_L});
+            idx.push_back(n);
+        }
+        const ex::Params prm{fr.hazard, fr.gate_chi2, fr.R2, &params.look_acf};
+        const auto res = ex::step(looks, nst, ex_cells, prm, fr.poly);
+        rep.ex_looks += int(std::ranges::count_if(looks, [](const auto& l) { return l.looked; }));
+        for (std::size_t k = 0; k < looks.size(); ++k)
+        {
+            const auto& lk = looks[k];
+            const auto& nr = fr.nodes[idx[k]];
+            const auto& xs = exs.at(lk.id);
+            if (std::bit_cast<std::uint32_t>(xs.occ.logodds()) != std::bit_cast<std::uint32_t>(nr.L_occ1)
+                or std::bit_cast<std::uint32_t>(xs.cls.logodds()) != std::bit_cast<std::uint32_t>(nr.L_cls1))
+            {
+                if (rep.ex_value_mismatches++ == 0 or verbose)
+                    miss(std::format("t={:.2f}s existence: {} ({}) L after {} / live {} (class {} / {})", t, lk.id, lk.node,
+                                     xs.occ.logodds(), nr.L_occ1, xs.cls.logodds(), nr.L_cls1));
+                differs_value(lk.id);
+            }
+            const bool live_rm = std::ranges::contains(fr.removed, lk.id);
+            const bool rep_rm = lk.looked and not res[k].keep;
+            if (live_rm) { ++rep.ex_removals_live; rep.removals.push_back(std::format("live    t={:.2f}s remove {} ({}) L {:.2f} in-room {:.2f}", t, lk.id, lk.node, nr.L_occ1, nr.in_room)); }
+            if (rep_rm)
+            {
+                ++rep.ex_removals_replay;
+                ex_gone_replay.insert(lk.id);
+                rep.removals.push_back(std::format("replay  t={:.2f}s remove {} ({}) L {:.2f} in-room {:.2f}", t, lk.id, lk.node, res[k].L, res[k].in_room));
+            }
+            if (live_rm != rep_rm)
+            {
+                ++rep.ex_removal_mismatches;
+                differs(lk.id);
+                miss(std::format("t={:.2f}s existence: {} ({}) removed by {} only", t, lk.id, lk.node, live_rm ? "the live run" : "the replay"));
+            }
+        }
+    };
+
     while (rd.next(e))
     {
+        if (const auto* xe = std::get_if<ExistEv>(&e)) { replay_existence(xe->rec); continue; }
         auto* evp = std::get_if<CycleEv>(&e);
         if (not evp) continue;
         CycleEv& rec = *evp;
         ++rep.cycles;
         const rc::capture::SceneTime scene = rec.scene.scene();
+        last_scene = scene;
         if (wall_first == 0 and rec.in.pkt_valid) wall_first = rec.in.stamp_ms;
         const double t_s = scene.interval_s(wall_first, rec.in.stamp_ms);
 

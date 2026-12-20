@@ -300,12 +300,7 @@ struct CountableInstance
     // here (restart, external node) keeps the product. label_prior_L is logit(π_cls), set with class_belief.
     bool  label_in_occupancy = false;
     float label_prior_L      = 0.0f;
-    float p_exists() const
-    {
-        if (label_in_occupancy)
-            return 1.0f / (1.0f + std::exp(-(existence.logodds() + class_belief.logodds() - label_prior_L)));
-        return rc::countable::existence_product(existence, class_belief);   // the product
-    }
+    float p_exists() const { return rc::countable::existence_p(existence, class_belief, label_in_occupancy, label_prior_L); }
     // Verification-gated removal (active-inference): a predicted-visible-but-absent observation from a view that
     // CANNOT resolve the bed (far / peripheral / edge-on) does NOT vote removal; P(exists) stays open, and the
     // epistemic offer prices a resolving look at I(E;Y) (EG1: replaced the wants_verification flag + its floor).

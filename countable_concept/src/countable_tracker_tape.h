@@ -17,6 +17,10 @@
 //              covariance the live run used (for the replay's self-check), matched frames (the merge's tie-break);
 //     out    — what the live cycle decided: merges, the tracks' order, the assignment, the candidate each detection fed, the
 //              births with their fates and node ids, and the ltom recall candidates offered on a birth cycle.
+//   ExistEv (event 3, 2026-12-20, Fable step 1 instrument) once per evaluated mask frame, after that tick's CycleEv: the existence
+//     step's inputs (each node's look geometry, countable_existence_step.h LookIn), every node's existence state before and after,
+//     and the removals. tracker_replay re-runs ex::step on them and re-decides every existence removal. An older tape has none
+//     (the reader skips unknown event types; an older reader skips this one).
 // A repeated packet (same frame id as the previous cycle) omits the slices' points (points_repeat); the reader restores them.
 #pragma once
 
@@ -30,6 +34,7 @@
 
 #include "countable_replay.h"         // the named-record encoding (rc::replay::detail)
 #include "countable_tracker_core.h"   // the recorded structs
+#include "countable_existence_step.h"  // ExistEv: the existence step's FrameRecord (Fable step 1 instrument)
 
 namespace rc::exclusion
 {
@@ -225,7 +230,34 @@ template <class V> void fields(V& v, ParamsEv& x) { v("agent", x.agent); v("run"
 template <class V> void fields(V& v, CycleEv& x)
 { v("in", x.in); v("scene", x.scene); v("points_repeat", x.points_repeat); v("insts", x.insts); v("out", x.out); }
 
-using TapeEvent = std::variant<ParamsEv, CycleEv>;   // on disk: the variant index + 1; append new events at the END only
+struct ExistEv { rc::countable::existence::FrameRecord rec; };
+
+}   // namespace rc::countable::trk
+namespace rc::countable::existence
+{
+template <class V> void fields(V& v, LookIn& x)
+{
+    v("id", x.id); v("node", x.node); v("looked", x.looked); v("first", x.first); v("dt", x.dt); v("hit", x.hit); v("pd", x.pd);
+    v("pf", x.pf); v("cell", x.cell); v("m_cell", x.m_cell); v("mean", x.mean); v("P", x.P); v("det_mean", x.det_mean);
+    v("det_cov", x.det_cov); v("unoccluded", x.unoccluded); v("frame", x.frame);
+}
+template <class V> void fields(V& v, NodeRec& x)
+{
+    v("L_occ0", x.L_occ0); v("L_cls0", x.L_cls0); v("run0", x.run0); v("label_in_occupancy", x.label_in_occupancy);
+    v("label_prior_L", x.label_prior_L); v("L_occ1", x.L_occ1); v("L_cls1", x.L_cls1); v("in_room", x.in_room); v("p_room", x.p_room);
+    v("keep", x.keep);
+}
+template <class V> void fields(V& v, FrameRecord& x)
+{
+    v("stamp_ms", x.stamp_ms); v("hazard", x.hazard); v("gate_chi2", x.gate_chi2); v("R2", x.R2); v("poly", x.poly);
+    v("looks", x.looks); v("nodes", x.nodes); v("removed", x.removed);
+}
+}   // namespace rc::countable::existence
+namespace rc::countable::trk
+{
+template <class V> void fields(V& v, ExistEv& x) { v("rec", x.rec); }
+
+using TapeEvent = std::variant<ParamsEv, CycleEv, ExistEv>;   // on disk: the variant index + 1; append new events at the END only
 
 // ── Writer: one per agent run (the agent's tracker) ───────────────────────────────────────────────────────────────────────
 class TapeWriter
@@ -254,6 +286,7 @@ public:
         if (ev.in.pkt_valid) { last_frame_ = ev.in.frame_id; have_last_ = true; }
         write(2, rc::replay::encode(ev));
     }
+    void exist(const ExistEv& e) { write(3, rc::replay::encode(e)); }
     const std::string& path() const { return path_; }
     bool dead() const { return dead_; }
     std::uint64_t bytes() const { return bytes_; }
@@ -329,6 +362,7 @@ public:
                 e = std::move(c);
                 return true;
             }
+            if (type == 3) { ExistEv x; if (not rc::replay::decode(buf_, x, diag_)) { err_ = "malformed existence event"; return false; } e = std::move(x); return true; }
             ++skipped_;
         }
     }

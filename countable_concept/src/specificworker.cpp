@@ -281,6 +281,10 @@ void SpecificWorker::initialize()
     fitter_ = std::make_unique<rc::CountableFitter>(
         G, inner_eigen_.get(), cfg_, mask_ingestor_.get(), scene_graph_.get());
     existence_ = std::make_unique<rc::CountableExistence>(G, cfg_);   // evidence-based removal (existence log-odds)
+    // Fable step 1 instrument: each existence step onto the tracker tape (after that tick's cycle record), so tracker_replay re-decides
+    // every removal. The tape opens on the first tracker call; a step before it is not recorded (no tape yet).
+    existence_->set_record_sink([this](const rc::countable::existence::FrameRecord& r)
+                                { if (tracker_tape_ and not tracker_tape_->dead()) tracker_tape_->exist({r}); });
 
     // Part B: localization/chain covariance on the published RT edge (mirrors bottle_concept).
     gaussian_api_ = std::make_unique<DSR::InnerGaussianAPI>(G.get());

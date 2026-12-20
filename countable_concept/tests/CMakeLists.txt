@@ -376,6 +376,17 @@ else()
 endif()
 set_tests_properties(tracker_replay_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" LABELS slow)
 
+# Fable step 1 instrument (2026-12-20): the existence step on the tracker tape (ExistEv) and tracker_replay's re-decided removals —
+# reproduction bit for bit, the phantom removed in both, teeth on a recorded value and a recorded input, an older tape.
+# Run: ./existence_tape_test
+add_executable(existence_tape_test existence_tape_test.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp)
+add_dependencies(existence_tape_test rc_build_id)
+target_include_directories(existence_tape_test PRIVATE ../src ../../common ../../common/media_transport ${RC_BUILD_ID_DIR} ${OpenCV_INCLUDE_DIRS})
+target_compile_options(existence_tape_test PRIVATE -O2)
+target_link_libraries(existence_tape_test PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
+add_test(NAME existence_tape_test COMMAND existence_tape_test)
+set_tests_properties(existence_tape_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
 # TR1: replay a live run's tracker tape. Run: ./tracker_replay <bed_concept/etc/replay/tracker_bed_<run>.bin> [DUMP_DIR] [--verbose]
 add_executable(tracker_replay ../tools/replay/tracker_replay.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp)
 add_dependencies(tracker_replay rc_build_id)

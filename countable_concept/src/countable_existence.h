@@ -27,6 +27,7 @@
 #include "countable_config.h"      // rc::CountableConfig
 #include "countable_elapsed.h"     // rc::EvidenceSpan (ET1)
 #include "countable_pmb.h"         // the PMB observation geometry the existence model shares
+#include "countable_existence_step.h"   // pass 2 (ex::step) and the tape's FrameRecord
 #include "../../common/capture_clock/mask_detection_table.h"   // rc::capture::DetectionTable
 
 namespace rc {
@@ -61,6 +62,8 @@ public:
                            const std::function<void(std::uint64_t, const CountableInstance&)>& on_remove = {});
 
     double hazard_per_s() const { return hazard_; }
+    // Fable step 1 instrument: every evaluated mask frame's existence step (inputs, state before/after, removals) to the tracker tape.
+    void set_record_sink(std::function<void(const rc::countable::existence::FrameRecord&)> f) { on_record_ = std::move(f); }
 
     // ── what the LOOK GAIN prices (EG1 with the SAME P_D and p_f the update uses, EX1 follow-up) ─────────────────────────────
     // P_D of a look at `inst` from a camera at `cam` looking along `heading`: the table over its pose belief, line of sight through
@@ -84,7 +87,8 @@ private:
     // instance from its own misses, "absent" and "blind from here" were not separately identifiable for one node, and the blind
     // explanation absorbed the evidence that should remove a phantom (bed_30 on the radiator). Across instances a real class rate
     // emerges; a phantom's misses are outvoted by the hits of the real ones seen from the same cell.
-    std::map<int, std::array<double, 64>> class_cells_;
+    rc::countable::existence::ClassCells class_cells_;
+    std::function<void(const rc::countable::existence::FrameRecord&)> on_record_;
     float  short_side_ = 0.0f;                            // the class prior's short side (m)
     std::vector<rc::countable::pmb::Occluder> occluders_; // the last update's known furniture (look_p_detect's line of sight)
     std::vector<std::uint64_t> occluder_owner_;           // ... and each one's node id (0 = a foreign claim)

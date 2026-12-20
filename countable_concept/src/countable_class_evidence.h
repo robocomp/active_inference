@@ -274,4 +274,14 @@ inline float existence_product(const rc::exist::ExistenceBelief& occupancy, cons
 {
     return occupancy.p_exists() * class_belief.p_exists();
 }
+// The P(exists) consumers read (CountableInstance::p_exists): a PMB1-born node carries the label confusion in its occupancy, so the
+// class factor adds only its evidence, P = σ(L_occ + L_cls − logit π); any other node the product. One function, so the existence
+// step (countable_existence_step.h) and its tape replay decide on the same number the agent publishes.
+inline float existence_p(const rc::exist::ExistenceBelief& occupancy, const rc::exist::ExistenceBelief& class_belief,
+                         bool label_in_occupancy, float label_prior_L)
+{
+    if (label_in_occupancy)
+        return 1.0f / (1.0f + std::exp(-(occupancy.logodds() + class_belief.logodds() - label_prior_L)));
+    return existence_product(occupancy, class_belief);
+}
 }
