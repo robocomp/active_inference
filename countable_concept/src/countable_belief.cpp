@@ -1049,6 +1049,94 @@ void CountableBelief::accumulate_faces(const CountableBeliefState& s, const Coun
     last_face_diag_ = {dg.e, dg.r, dg.m, dg.sigma, {0.5 * s.w, 0.5 * s.w, 0.5 * s.h, 0.5 * s.h}, dg.v_top, cm.origin, f.points.size()};
 }
 
+// ─── LiDAR face observations (LIKELIHOOD.md §3.2; spec 2026-12-20-lidar-face-observations-design.md §4) ────────────────────────
+// The unfloored label of each staged ray. beam.q when the fitter staged it; an older dump has only m_i = ε + (1 − 2ε) q_i, which
+// inverts exactly (the max(0, ·) only absorbs float rounding of an m_i that sat at the floor ε).
+std::vector<double> CountableBelief::lidar_q(const CountableFrame& f) const
+{
+    const auto n = f.beam.endpoints.size();
+    if (n > 0 and f.beam.q.size() == n) return f.beam.q;
+    const double eps = f.mask_error_rate;
+    if (n == 0 or f.beam.m.size() != n or not (eps > 0.0 and eps < 0.5)) return {};
+    std::vector<double> q(n);
+    for (std::size_t i = 0; i < n; ++i) q[i] = std::max(0.0, (f.beam.m[i] - eps) / (1.0 - 2.0 * eps));
+    return q;
+}
+
+bool CountableBelief::lidar_faces_apply(const CountableFrame& f) const
+{
+    if (not params_.lidar_face_observations or f.beam.endpoints.empty() or not (f.beam.q_sum > 0.0)) return false;
+    if (not f.lidar_sensor.ok())
+    {   // reported once: the beam term is used for this frame (and every frame without a SensorModel)
+        if (not lidar_faces_no_sensor_logged_)
+            std::fprintf(stderr, "LiDAR faces requested but no SensorModel on the frame: the beam term is used\n");
+        lidar_faces_no_sensor_logged_ = true;
+        return false;
+    }
+    // the labels exist (cheap form of "lidar_q(f) non-empty": no allocation, this is also the engine's readiness probe)
+    const auto n = f.beam.endpoints.size();
+    return f.beam.q.size() == n or (f.beam.m.size() == n and f.mask_error_rate > 0.0 and f.mask_error_rate < 0.5);
+}
+
+void CountableBelief::accumulate_lidar_faces(const CountableBeliefState& s, const CountableFrame& f, Eigen::Matrix<float, 6, 6>& Id,
+                                             Eigen::Matrix<float, 6, 1>& bd, double* E) const
+{
+    const auto& bm = f.beam;
+    std::vector<Eigen::Vector3f> pts(bm.endpoints.size());
+    for (std::size_t i = 0; i < pts.size(); ++i) pts[i] = bm.endpoints[i].cast<float>();
+    const std::vector<double> q = lidar_q(f);
+    const Eigen::Vector3d o = bm.origin;
+    rc::face::Input in;
+    in.points = &pts;
+    in.weights = &q;
+    in.sigma2 = sigma2();
+    in.cam = o.cast<float>();
+    in.q = 0.25f * params_.clutter_frac;   // as the camera: the clutter prior's share beyond ONE of the four sides
+    in.sigma_s2 = double(params_.model_sigma_m) * double(params_.model_sigma_m);
+    const auto& S = covariance();
+    in.sigma_yaw = std::sqrt(std::max(1e-8f, S(5, 5)));
+    in.sigma_H = std::sqrt(std::max(1e-8f, S(2, 2)));
+    const bool labeller = f.complement.has_value() and f.complement->ok();
+    if (labeller)
+        in.touch = rc::face::border_touch(f.complement->source.mask_pixels, f.complement->source.cols, f.complement->source.rows,
+                                          f.complement->stride_px);
+    rc::vis::Camera vc;
+    if (labeller) vc = labeller_camera(f, in);
+    const rc::vis::Uncertainty vu{double(in.sigma_yaw), double(in.sigma_H)};
+    const rc::vis::Ranger ranger{o, f.lidar_sensor.ring_elev_rad, f.lidar_sensor.az_step_rad};
+    const std::vector<double> rings = rc::vis::detail::sorted_rings(ranger);
+    const double az = f.lidar_sensor.az_step_rad, floor_m = f.lidar_sensor.range_sigma_floor_m, k_rel = f.lidar_sensor.range_k_rel;
+    const auto span = params_.span();
+    std::array<double, 4> top_share{};   // at the iterate: set by `measured`, read by `noise` (accumulate calls measured first)
+    in.measured = [&](float cx, float cy, float H, float w, float h, float yaw) -> std::array<double, 4>
+    {
+        if (not labeller) { top_share = {}; return {0.0, 0.0, 0.0, 0.0};   // no labeller: every face is censored
+        }
+        const double z0 = span.z0(double(H));
+        const auto vp = rc::vis::visible_part({cx, cy, z0, double(H) - z0, w, h, yaw}, ranger, vc, vu);
+        top_share = vp.top_share;
+        return vp.measured;
+    };
+    // σ_lat = ρ·sqrt(s_k·gap(el)² + (1 − s_k)·az²)/√12: across the ray, the LiDAR's sample spacing (a top-reached face is spaced by the
+    // ring gap, a side one by the azimuth step); σ_rng = hypot(floor, k_rel·ρ). Never 0: ρ > 0 at any point off the sensor, az > 0.
+    in.noise = [&](int k, const Eigen::Vector3d& at) -> rc::face::FaceNoise
+    {
+        const Eigen::Vector3d d = at - o;
+        const double rho = d.norm();
+        const double el = std::atan2(d.z(), d.head<2>().norm());
+        const double gap = rc::vis::detail::local_gap(rings, el);
+        const double sk = top_share[std::size_t(k)];
+        return {rho * std::sqrt(sk * gap * gap + (1.0 - sk) * az * az) / std::sqrt(12.0), std::hypot(floor_m, k_rel * rho)};
+    };
+    rc::face::Diag dg;
+    Eigen::Matrix<float, 6, 6> I0 = Eigen::Matrix<float, 6, 6>::Zero();
+    Eigen::Matrix<float, 6, 1> b0 = Eigen::Matrix<float, 6, 1>::Zero();
+    rc::face::accumulate(in, s.cx, s.cy, s.H, s.w, s.h, s.yaw, I0, b0, E, &dg);
+    Id += I0; bd += b0;
+    last_lidar_face_diag_ = {dg.e, dg.r, dg.m, dg.sigma, {0.5 * s.w, 0.5 * s.w, 0.5 * s.h, 0.5 * s.h}, dg.v_top, o.cast<float>(), pts.size(),
+                             top_share, bm.q_sum, last_lidar_face_diag_.seq + 1};
+}
+
 void CountableEngineModel::accumulate_camera_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
 {
     b->accumulate_top(s, f, Id, bd, E);
@@ -1457,7 +1545,17 @@ static_assert(rc::ai::engine::PersistentEngine<CountableEngineModel>::kAxis and 
 // Test hook (set_first_crossing_for_test): the 7c.6 first-crossing factor of f.lidar / f.lidar_extra in place of the beam set.
 bool CountableEngineModel::accumulate_lidar_override(const State& s, const Frame& f, Mat6* Id, Vec6* bd, double* E) const
 {
-    if (not b->first_crossing_for_test_) return false;
+    if (not b->first_crossing_for_test_)
+    {   // LiDAR face observations: the readiness probe (all null) and the information / energy calls, one decision (lidar_faces_apply)
+        if (not b->lidar_faces_apply(f)) return false;
+        if (Id or bd or E)
+        {
+            Mat6 I0 = Mat6::Zero();
+            Vec6 b0 = Vec6::Zero();
+            b->accumulate_lidar_faces(s, f, Id ? *Id : I0, bd ? *bd : b0, E);
+        }
+        return true;
+    }
     if (Id and bd) b->accumulate_rays(s, f, *Id, *bd, /*first_crossing*/ true);
     if (E)
     {

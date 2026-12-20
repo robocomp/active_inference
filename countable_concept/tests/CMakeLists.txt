@@ -388,6 +388,16 @@ target_link_libraries(existence_tape_test PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
 add_test(NAME existence_tape_test COMMAND existence_tape_test)
 set_tests_properties(existence_tape_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 
+# LiDAR face observations (2026-12-20, task 4): the LiDAR channel through the camera's face likelihood, behind Model.LidarFaceObservations.
+# Run: ./lidar_face_test
+add_executable(lidar_face_test lidar_face_test.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp)
+add_dependencies(lidar_face_test rc_build_id)
+target_include_directories(lidar_face_test PRIVATE ../src ../../common ../../common/media_transport ${RC_BUILD_ID_DIR} ${OpenCV_INCLUDE_DIRS})
+target_compile_options(lidar_face_test PRIVATE -O2)
+target_link_libraries(lidar_face_test PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
+add_test(NAME lidar_face_test COMMAND lidar_face_test)
+set_tests_properties(lidar_face_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
 # TR1: replay a live run's tracker tape. Run: ./tracker_replay <bed_concept/etc/replay/tracker_bed_<run>.bin> [DUMP_DIR] [--verbose]
 add_executable(tracker_replay ../tools/replay/tracker_replay.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp)
 add_dependencies(tracker_replay rc_build_id)

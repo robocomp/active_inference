@@ -281,6 +281,7 @@ struct CountableConfig
     // real grazing-yaw fix). depth_bias/scale_std are the ZED depth-affine priors (physical). See belief params.
     bool  camera_visibility      = false;   // Model.CameraVisibility (TB1 round 1, C1): CountableBeliefParams::camera_visibility
     bool  face_occlusion         = false;   // Model.FaceOcclusion (step 3, 2026-12-20): CountableBeliefParams::face_occlusion
+    bool  lidar_face_observations = false;   // Model.LidarFaceObservations (2026-12-20): CountableBeliefParams::lidar_face_observations
     bool  face_resolved          = false;   // Model.FaceResolved (2026-12-20): CountableBeliefParams::face_resolved
     bool  face_observations      = false;   // Model.FaceObservations (step 3b, 2026-12-20): CountableBeliefParams::face_observations
     bool  footprint_residual     = false;

@@ -140,6 +140,7 @@ int main(int argc, char** argv)
     bool face_occ = false;         // --face-occ (COUNTERFACTUAL): step 3 renderer with walls/neighbours as occluders
     std::string lidar_sensor_file;   // --lidar-sensor-model FILE: the Helios SensorModel for frames whose dump predates it
     bool face_resolved = false;    // --face-resolved (COUNTERFACTUAL): the renderer multiplies faces by P(>=1 sample)
+    bool lidar_face_obs = false;   // --lidar-face-obs (COUNTERFACTUAL): the LiDAR as face observations (needs --lidar-sensor-model on an older dump)
     bool face_obs = false;         // --face-obs (COUNTERFACTUAL): step 3b face observations instead of the camera point term
     float depth_unobs = -1.0f;     // --depth-unobs X (COUNTERFACTUAL): footprint unobserved-axis boost precision (0 = off)
     float top_precision = -1.0f;   // --top-precision X (COUNTERFACTUAL): the top anchor's precision (1/m²; 0 = off)
@@ -147,6 +148,7 @@ int main(int argc, char** argv)
     bool to_given = false;   // --no-complement (COUNTERFACTUAL): drop the camera mask-complement term from every frame
     std::string frames_file;     // --frames FILE: per update, the frame weights the engine was given (diagnostic)
     std::string gn_trace_file;
+    std::string lidar_face_diag_file;   // --lidar-face-diag FILE: the LiDAR face terms per update
     std::string face_diag_file;   // --face-diag FILE: the face terms per update (step 3b)   // --gn-trace FILE: one row per GN step of every update in [--from, --to] (Model.GnTrace = 2)
     std::string outline_file;    // WF1 round 1: a room outline for frames recorded without one (COUNTERFACTUAL)
     float f1_gap = 0.0f;
@@ -169,6 +171,8 @@ int main(int argc, char** argv)
         if (k == "--lidar-sensor-model" and i + 1 < argc) { lidar_sensor_file = argv[++i]; continue; }
         if (k == "--face-resolved") { face_resolved = true; continue; }
         if (k == "--face-obs") { face_obs = true; continue; }
+        if (k == "--lidar-face-obs") { lidar_face_obs = true; continue; }
+        if (k == "--lidar-face-diag" and i + 1 < argc) { lidar_face_diag_file = argv[++i]; continue; }
         if (k == "--face-occ") { face_occ = true; continue; }
         if (k == "--face-diag" and i + 1 < argc) { face_diag_file = argv[++i]; continue; }
         if (k == "--depth-unobs" and i + 1 < argc)
@@ -252,6 +256,9 @@ int main(int argc, char** argv)
     if (frames_out) std::fprintf(frames_out, "upd,cycle,npts,look_weight,lidar_look_weight,fresh_cam0,fresh_cam3,dt_s,rays,converged,gn_it\n");
     std::FILE* face_out = face_diag_file.empty() ? nullptr : std::fopen(face_diag_file.c_str(), "w");
     if (face_out) std::fprintf(face_out, "upd,cycle,n,cam_x,cam_y,cam_z,v_top,e_px,e_nx,e_py,e_ny,half_x,half_y,r_px,r_nx,r_py,r_ny,m_px,m_nx,m_py,m_ny,s_px,s_nx,s_py,s_ny\n");
+    std::FILE* lface_out = lidar_face_diag_file.empty() ? nullptr : std::fopen(lidar_face_diag_file.c_str(), "w");
+    if (lface_out) std::fprintf(lface_out, "t,upd,k,e,r,m,sigma,top_share,sum_q,n_rays\n");
+    std::uint64_t lface_seq = 0;
     std::FILE* gn_trace = gn_trace_file.empty() ? nullptr : std::fopen(gn_trace_file.c_str(), "w");
     if (gn_trace)
         std::fprintf(gn_trace, "upd,cycle,step,lambda,rho,pred,J_before,J_after,accepted,db_norm,"
@@ -401,6 +408,15 @@ int main(int argc, char** argv)
                 std::fprintf(frames_out, "%ld,%lld,%zu,%.6g,%.6g,%.6g,%.6g,%.4g,%zu,%d,%d\n", upd, static_cast<long long>(ev.cycle), ev.frame.points.size(),
                              ev.frame.look_weight, ev.frame.lidar_look_weight, ev.frame.fresh_cam[0], ev.frame.fresh_cam[3], ev.frame.dt_s,
                              ev.frame.beam.endpoints.size(), b.last_gn_converged() ? 1 : 0, b.last_gn_iters());
+            if (lface_out and b.last_lidar_face_diag().seq != lface_seq)
+            {   // one block of 4 rows per update whose LiDAR went through the face term (a frame on the beam writes none)
+                const auto& d = b.last_lidar_face_diag();
+                lface_seq = d.seq;
+                for (int k = 0; k < 4; ++k)
+                    std::fprintf(lface_out, "%lld,%ld,%d,%.5f,%.4f,%.4f,%.5f,%.4f,%.5f,%zu\n", static_cast<long long>(ev.cycle), upd, k,
+                                 d.e[std::size_t(k)], d.r[std::size_t(k)], d.m[std::size_t(k)], d.sigma[std::size_t(k)],
+                                 d.top_share[std::size_t(k)], d.q_sum, d.n);
+            }
             if (face_out)
             {
                 const auto& d = b.last_face_diag();
@@ -560,6 +576,7 @@ int main(int argc, char** argv)
             if (top_precision >= 0.0f) seed.params.top_no_float_precision = top_precision;
             if (depth_unobs >= 0.0f) seed.params.depth_unobs_precision = depth_unobs;
             if (face_obs) seed.params.face_observations = true;
+            if (lidar_face_obs) seed.params.lidar_face_observations = true;
             if (face_occ) seed.params.face_occlusion = true;
             if (face_resolved) seed.params.face_resolved = true;
             if (gn_iters > 0) seed.params.gn_iters_max = int(gn_iters);
@@ -646,7 +663,7 @@ int main(int argc, char** argv)
             // task 3: a dump older than the staged unfloored labels / the SensorModel lacks them (empty / not ok): no default is lived
             else if (n == "q" or n.ends_with(".q") or n.ends_with("lidar_sensor") or n.starts_with("lidar_sensor.")
                      or n.find(".lidar_sensor.") != std::string::npos) it = missing.erase(it);
-            else if (n.ends_with("face_observations") or n.ends_with("face_occlusion") or n.ends_with("face_resolved") or n.ends_with("openings")) it = missing.erase(it);
+            else if (n.ends_with("face_observations") or n.ends_with("face_occlusion") or n.ends_with("face_resolved") or n.ends_with("lidar_face_observations") or n.ends_with("openings")) it = missing.erase(it);
             else ++it;
         }
         if (no_dt)

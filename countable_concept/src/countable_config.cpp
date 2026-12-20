@@ -391,6 +391,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "step 3: the face observations' visibility renderer also censors a face plane hidden by walls / neighbours (mask-conditioned); off until the model has P(wall solid)");
     out.face_resolved          = getb("Model.FaceResolved", false,
             "step 3: the camera renderer's face visibility is also multiplied by P(the face receives >= 1 sample) = 1 - exp(-N), N = solid angle / pixel solid angle (a grazing face no pixel resolves is not measured)");
+    out.lidar_face_observations = getb("Model.LidarFaceObservations", false,
+            "LiDAR as face observations: the mask-labelled rays are scored by the camera's face likelihood (<=4 faces per frame, weights = the unfloored labels, the LiDAR's own noise and visibility) instead of the per-ray beam term; needs the frame's SensorModel");
     out.quotient_chart         = getb("Model.QuotientChart", false,
             "C2v symmetry-quotient chart (PRECISION_AS_INFORMATION.md Stage 3): optimise the footprint in [s,a₁,a₂] so the 4 box representatives collapse to one…");
     out.depth_tilt_std         = getf("Model.DepthTiltStd", 0.020f,
