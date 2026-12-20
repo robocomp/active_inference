@@ -216,6 +216,22 @@ int main()
             const double want = std::sqrt(0.02 * 0.02 * (1.0 - c2) + 0.01 * 0.01 * c2 + 0.02 * 0.02 + 1e-4) * std::sqrt(1.0 + 1.0 / std::max(1.0, qW));
             worst = std::max(worst, std::abs(dg.sigma[std::size_t(k)] - want));
         }
+        // noise hook that depends on the point, weights null vs all ones: the same
+        {
+            const Eigen::Vector3d cam(0.0, 0.0, double(sc.zc));
+            auto inA = sc.input(); inA.sigma_s2 = 1e-4;
+            inA.noise = [cam](int, const Eigen::Vector3d& at) { return rc::face::FaceNoise{0.005 * (at - cam).norm(), 0.01}; };
+            auto inB = inA; inB.weights = &ones;
+            Mat6 IA, IB; Vec6 bA, bB; double EA, EB;
+            run(inA, IA, bA, EA); run(inB, IB, bB, EB);
+            std::printf("(6e) point-dependent noise, null vs ones: dE %.3g\n", std::abs(EA - EB));
+            CHECK(std::abs(EA - EB) < 1e-12);
+            CHECK(double((IA - IB).norm()) < 1e-6);
+            // and it is not evaluated at the origin: a noise that reads |at| must differ from a constant one
+            auto inC = inA; inC.noise = [](int, const Eigen::Vector3d&) { return rc::face::FaceNoise{0.005 * 3.0, 0.01}; };
+            Mat6 IC; Vec6 bC; double EC; run(inC, IC, bC, EC);
+            CHECK(std::abs(EA - EC) > 1e-9);
+        }
         std::printf("(6d) noise hook: worst |sigma - expected| %.3g\n", worst);
         CHECK(worst < 1e-9);
     }

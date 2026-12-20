@@ -224,10 +224,10 @@ inline void accumulate(const Input& in, float cx, float cy, float H, float wdt, 
         const double Ri = (in.R and i < in.R->size() and (*in.R)[i] > 0.0f) ? double((*in.R)[i]) : double(in.sigma2);
         const double ri = double((P[i] - in.cam).norm());
         if (in.weights) { Rbar += wi * Ri; rng += wi * ri; pmean += wi * P[i].cast<double>(); }
-        else { Rbar += Ri; rng += ri; }
+        else { Rbar += Ri; rng += ri; if (in.noise) pmean += P[i].cast<double>(); }   // weight 1 per point
     }
     Rbar /= W; rng /= W;
-    if (in.weights) pmean /= W;
+    if (in.weights or in.noise) pmean /= W;
     // across the ray: the pixel noise and the mask raster's quantisation (stride²/12), both per metre of range
     const double q_over_f = in.f_px > 0.0f ? double(in.stride_px) / double(in.f_px) : 0.0;
     const double sig_lat = std::max(1e-4, rng * std::sqrt(double(in.pixel_sigma_over_f) * double(in.pixel_sigma_over_f) + q_over_f * q_over_f / 12.0));
