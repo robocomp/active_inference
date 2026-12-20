@@ -39,7 +39,7 @@ Branch `feat/view-information`, worktree `active_inference.worktrees/view-inform
   above the seat (0.45 m) and below the box top read as free space inside a solid box (an L-shaped object as a box).
   A guessed seat+back split (unsourced fractions, /tmp only) ended at d 0.90 but wandered mid-tape (yaw 3.08, w 0.43) —
   the parts need sourced fractions and the yaw's front/back asymmetry; not done.
-- 3c censored birth, 3d association by visible part: not started.
+- 3c censored birth: done 278c00c9. 3d association by visible part: done (below).
 ## Step 4 — live single-object runs, then clutter. Not started.
 
 ## Step 3 — visible_part, the renderer (12-20, owner: "build visible_part as the renderer in step 3")
@@ -72,3 +72,18 @@ Branch `feat/view-information`, worktree `active_inference.worktrees/view-inform
   uncut end; never the cut cloud's extent. In the free cold-start seed under Model.FaceObservations (log "[birth censored width (3c)]").
   Test birth_censored_test (6 cases). Wall-seeded classes unchanged (already class means).
 - Replays with defaults identical to vp3 (births and doors are not re-run from tapes): verification is live.
+
+## Step 3d — association by the visible part (12-20)
+- Renderer: VisiblePart gains `centroid_xy` (room XY, pixel-area weighted — what a mask's cloud centroid measures) and
+  `centroid_xy_var`: the delta-method variance of that centroid from the uncertain visibility (one Bernoulli per face for facing, one
+  per sample for in-image·unoccluded). ⚑ flagged: samples independent given the faces (a cut line is one random line ⇒ under-stated).
+- Shared tracker (common/instance_tracker): `rc::PredictedDetection {xy, cov}` and `DetectionView::predict(track)`; when set and
+  non-null the innovation is det.xy − pred.xy with S = P + pred.cov + R²I. Empty ⇒ unchanged (every other agent).
+- countable: `CountableFitter::predicted_detection(inst, slice)` renders the instance at the slice's stamp, cut on the borders that
+  slice's mask touches (ZED slices only, no occluders: FaceOcclusion's default); `predicted_detection_frame(inst, stamp)` the same
+  before any mask (every border may cut) for existence's association shares and p_false, so existence and the tracker agree.
+  run_cycle attaches the hook when the Hooks has `predict_detection` (the agent's does; the tracker replay's does not, so a tape
+  recorded with FaceObservations on will not replay association byte-exact — stated). All of it only under Model.FaceObservations.
+- Test (visible_part_test §6): uncut frontal centroid on axis, in front of the centre; right-border cut moves it to x −0.64 (seen part
+  [−0.975, −0.13]); σ_yaw 0.6 raises the variance 10⁵×; the tracker rejects the sofa's own cut mask by its centre (m² 9.9) and keeps it
+  with the prediction; a mask on the unseen side is rejected with the prediction (accepted by the centre gate before).

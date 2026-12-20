@@ -12,11 +12,16 @@
 //   h.pmb_births(in, dets, res, tracks) → vector<BirthReq> the PMB arm's promotions (pmb only; the replay refuses pmb)
 //   h.recall()                  → vector<RecallCand>      the ltom recall candidates (asked only when a birth is requested)
 //   h.birth(decision, k, dets)  → uint64 node id          the side effects of one decided birth (0 = no node)
+//   h.predict_detection(slice, track) → optional<PredictedDetection>   OPTIONAL (step 3d): where the track puts that slice's
+//                                                          detection (the visible part's centroid); a Hooks without it gates on
+//                                                          the centre (the replay: it has no camera)
 // The per-instance helpers (inst_in, track_view, merge_sweep) are templates over the AGENT's instance fields (node_name, replay,
 // ai2_initialized, matched_frames, model.state(), ai2_belief, chain_cov_xx/yy), so the test instantiates them on a type with the
 // same members and the agent's snapshot / track / merge code is exercised off-line.
 #pragma once
 
+#include <concepts>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -167,7 +172,10 @@ CycleEv run_cycle(CycleState& st, CycleIn in, const CoreParams& p, const rc::cap
     for (const auto& [k, d] : h.merge(st.last_dets_xy, merge_room_area(in))) { ev.out.merge_keep.push_back(k); ev.out.merge_drop.push_back(d); }
     const std::vector<rc::TrackView> tracks = h.tracks();
     st.tracker.set_params(tracker_params(p, &scene));
-    const std::vector<rc::DetectionView> dets = build_detections(in, p, quiet);
+    std::vector<rc::DetectionView> dets = build_detections(in, p, quiet);
+    if constexpr (requires(const rc::TrackView& t) { { h.predict_detection(0, t) } -> std::same_as<std::optional<rc::PredictedDetection>>; })
+        for (auto& d : dets)
+            d.predict = [&h, si = d.slice_index](const rc::TrackView& t) { return h.predict_detection(si, t); };
     st.last_dets_xy.clear();
     for (const auto& d : dets) st.last_dets_xy.push_back(d.xy);
     // WAIT: no usable outline for the working room, or ltom has not yet said what it offers there (RO1) ⇒ hold births

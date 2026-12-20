@@ -92,6 +92,11 @@ struct VisiblePart
     double area_px_uncut = 0.0;          // the same with every sample in the image and unoccluded (facing only): A / this = P_D's visible fraction
     Eigen::Vector2d centroid_px = Eigen::Vector2d::Zero();
     Eigen::Matrix2d cov_px = Eigen::Matrix2d::Zero();
+    // the same mask's centroid on the ROOM plane (x, y of the visible surface, pixel-area weighted — what a mask's point-cloud
+    // centroid measures) and the variance of that prediction from the visibility being uncertain (see the end of visible_part):
+    // association's predicted detection (3d)
+    Eigen::Vector2d centroid_xy = Eigen::Vector2d::Zero();
+    Eigen::Matrix2d centroid_xy_var = Eigen::Matrix2d::Zero();
     std::vector<Sample> samples;         // filled only when asked
 };
 
@@ -128,6 +133,10 @@ inline VisiblePart visible_part(const Box& b, const Camera& cam, const Uncertain
     double W = 0.0, Wu = 0.0;
     Eigen::Vector2d m1 = Eigen::Vector2d::Zero();
     Eigen::Matrix2d m2 = Eigen::Matrix2d::Zero();
+    Eigen::Vector2d mx = Eigen::Vector2d::Zero();
+    struct Acc { Eigen::Vector2d x; double a, q; int face; };   // a sample's plan point, facing-free area weight, P(in·unocc)
+    std::vector<Acc> acc;
+    acc.reserve(5 * kVisGrid * kVisGrid);
     for (int j = 0; j < 5; ++j)
     {
         const F& f = faces[std::size_t(j)];
@@ -241,6 +250,8 @@ inline VisiblePart visible_part(const Box& b, const Camera& cam, const Uncertain
                     W += wgt; Wu += facing * area_px;
                     m1 += wgt * smp.px;
                     m2 += wgt * smp.px * smp.px.transpose();
+                    mx += wgt * x.head<2>();
+                    acc.push_back({x.head<2>(), area_px, pin * pun, j});
                     smp.weight = wgt;
                     sun += pun; nin += 1.0;
                 }
@@ -274,6 +285,29 @@ inline VisiblePart visible_part(const Box& b, const Camera& cam, const Uncertain
     {
         out.centroid_px = m1 / W;
         out.cov_px = m2 / W - out.centroid_px * out.centroid_px.transpose();
+        // c = Σ a_i B_i x_i / Σ a_i B_i with B_i = F_j·V_i: F_j a face's facing (ONE Bernoulli per face, P = f_j), V_i a sample's
+        // in-image·unoccluded (P = q_i). Delta method about the means, ∂c/∂B_i = a_i (x_i − c)/W:
+        //   Var(c) ≈ Σ_j f_j(1−f_j)·g_j g_jᵀ  (g_j = Σ_{i∈j} q_i a_i (x_i − c)/W: a whole face shown or not)
+        //          + Σ_i f_j q_i(1−q_i)·d_i d_iᵀ  (d_i = a_i (x_i − c)/W: a sample cut or hidden, given its face shows)
+        // ⚑ APPROXIMATION (flagged): samples' V_i independent given the faces. A cut line is ONE random line, so neighbouring samples'
+        // V_i are correlated and this under-states the cut's share; the occlusion term shares the same caveat.
+        const Eigen::Vector2d c = mx / W;
+        out.centroid_xy = c;
+        std::array<Eigen::Vector2d, 5> g;
+        g.fill(Eigen::Vector2d::Zero());
+        Eigen::Matrix2d V = Eigen::Matrix2d::Zero();
+        for (const auto& e : acc)
+        {
+            const Eigen::Vector2d d = e.a * (e.x - c) / W;
+            g[std::size_t(e.face)] += e.q * d;
+            V += out.facing[std::size_t(e.face)] * e.q * (1.0 - e.q) * d * d.transpose();
+        }
+        for (int j = 0; j < 5; ++j)
+        {
+            const double f = out.facing[std::size_t(j)];
+            V += f * (1.0 - f) * g[std::size_t(j)] * g[std::size_t(j)].transpose();
+        }
+        out.centroid_xy_var = V;
     }
     return out;
 }

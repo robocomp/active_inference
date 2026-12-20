@@ -1,12 +1,15 @@
 // visible_part_test — step 3 (2026-12-20): the visibility renderer (countable_visible_part.h) on a synthetic sofa box and a pinhole
 // camera (the Webots ZED: 1280×720, f 448). Checks: a frontal uncut view measures every plane it reaches; a low view loses the back
 // plane; a right-border cut censors the right plane only; a wall in front of the left end censors the left plane only; the predicted
-// mask centroid and area match the projected box; the visible fraction drops under occlusion.
+// mask centroid and area match the projected box; the visible fraction drops under occlusion. Step 3d: the predicted mask centroid on
+// the room plane follows the seen part (a cut sofa's centroid moves toward its seen end) and the tracker, given that prediction,
+// keeps the sofa's own cut mask that the centre gate rejects.
 #include <cmath>
 #include <cstdio>
 #include <optional>
 #include <Eigen/Dense>
 #include "countable_visible_part.h"
+#include "../../common/instance_tracker/instance_tracker.h"
 
 static int bad = 0;
 #define CHECK(c) do { if (not (c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++bad; } } while (0)
@@ -164,6 +167,60 @@ int main()
         std::printf("end view:     m = %.3f %.3f %.3f %.3f\n", v.measured[0], v.measured[1], v.measured[2], v.measured[3]);
         CHECK(v.facing[rc::vis::kNX] > 0.99 and v.facing[rc::vis::kPX] < 0.01);
         CHECK(v.measured[rc::vis::kNX] > 0.95);
+    }
+    // 6. step 3d: the predicted detection. Uncut frontal: centred in x, in front of the box centre (the front face dominates).
+    //    The right border cuts at x ≈ −0.13 on the front face (col 899, camera at x −1.6): the centroid moves to the seen left part.
+    {
+        const auto v = rc::vis::visible_part(sofa, pinhole({0.0, 0.0, 1.2}), u);
+        std::printf("centroid xy:  uncut (%.3f, %.3f) var tr %.2e\n", v.centroid_xy.x(), v.centroid_xy.y(), v.centroid_xy_var.trace());
+        CHECK(std::abs(v.centroid_xy.x()) < 0.01 and v.centroid_xy.y() < 3.0 and v.centroid_xy.y() > 2.54);
+        CHECK(v.centroid_xy_var.trace() < 1e-3);   // a certain view of a certain box: nothing to vary
+        auto cam = pinhole({-1.6, 0.0, 1.2}, 900);
+        cam.touch = {false, true, false, false};
+        const auto vc = rc::vis::visible_part(sofa, cam, u);
+        auto cam0 = pinhole({-1.6, 0.0, 1.2}, 3000);   // the same view on an image wide enough to hold the whole sofa
+        const auto v0 = rc::vis::visible_part(sofa, cam0, u);
+        std::printf("centroid xy:  right cut (%.3f, %.3f) var tr %.2e | not cut (%.3f, %.3f)\n", vc.centroid_xy.x(), vc.centroid_xy.y(),
+                    vc.centroid_xy_var.trace(), v0.centroid_xy.x(), v0.centroid_xy.y());
+        CHECK(vc.centroid_xy.x() < -0.4 and vc.centroid_xy.x() > -0.98);   // the seen part: x ∈ [−0.975, ≈ −0.13]
+        CHECK(v0.centroid_xy.x() > vc.centroid_xy.x() + 0.3);
+        // a doubtful yaw on an oblique view: the end face may or may not show ⇒ the prediction carries variance
+        const auto vy = rc::vis::visible_part(sofa, cam0, rc::vis::Uncertainty{0.6, 0.05});
+        std::printf("centroid xy:  σ_yaw 0.6 var tr %.2e (σ_yaw 0.05: %.2e)\n", vy.centroid_xy_var.trace(), v0.centroid_xy_var.trace());
+        CHECK(vy.centroid_xy_var.trace() > v0.centroid_xy_var.trace());
+
+        // the tracker: track at the box centre (P 0.01 I), the cut mask's centroid where the renderer predicts it. R 0.35, gate 9.
+        rc::TrackerParams tp;
+        tp.gate_mahalanobis = 9.0f; tp.detection_noise_m = 0.35f; tp.multi_det_per_track = true; tp.nll_cost = true;
+        rc::TrackView t;
+        t.id = 7; t.xy = {0.0f, 3.0f}; t.cov = Eigen::Matrix2f::Identity() * 0.01f; t.has_cov = true;
+        rc::DetectionView d;
+        d.slice_index = 0;
+        d.xy = {float(vc.centroid_xy.x()) - 0.3f, float(vc.centroid_xy.y()) - 0.3f};   // the seen part's centroid + a noise draw
+        const float m2c = (d.xy - t.xy).squaredNorm() / (0.01f + 0.35f * 0.35f);
+        std::printf("tracker:      det (%.2f, %.2f) centre m² %.1f\n", d.xy.x(), d.xy.y(), m2c);
+        {
+            rc::InstanceTracker trk; trk.set_params(tp);
+            const auto r = trk.update({t}, {d}, true);
+            CHECK(m2c > 9.0f and r.assignment[0] == -1);   // the centre gate rejects the sofa's own cut mask (Fable §2.1)
+        }
+        d.predict = [&](const rc::TrackView& tv) -> std::optional<rc::PredictedDetection>
+        {
+            if (tv.id != 7) return std::nullopt;
+            return rc::PredictedDetection{vc.centroid_xy.cast<float>(), vc.centroid_xy_var.cast<float>()};
+        };
+        {
+            rc::InstanceTracker trk; trk.set_params(tp);
+            const auto r = trk.update({t}, {d}, true);
+            CHECK(r.assignment[0] == 0);   // the visible part's centroid explains it
+        }
+        // and a mask on the OTHER side of the box is still not this track's cut view
+        d.xy = {0.9f, 2.6f};
+        {
+            rc::InstanceTracker trk; trk.set_params(tp);
+            const auto r = trk.update({t}, {d}, true);
+            CHECK(r.assignment[0] == -1);
+        }
     }
     std::printf("visible_part_test: %s\n", bad ? "FAILED" : "all passed");
     return bad ? 1 : 0;

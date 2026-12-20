@@ -114,6 +114,8 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
         int cell = -1;
         Eigen::Vector2f mean;
         Eigen::Matrix2f P;
+        Eigen::Vector2f det_mean;                                   // where its mask's centroid is predicted (3d; the centre when off)
+        Eigen::Matrix2f det_cov = Eigen::Matrix2f::Zero();          // that prediction's variance (beyond P)
     };
     std::vector<Look> looks;
     for (auto& [id, inst] : fitter.instances())
@@ -133,6 +135,8 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
         lk.P << static_cast<float>(S(0, 0)), static_cast<float>(S(0, 1)), static_cast<float>(S(1, 0)), static_cast<float>(S(1, 1));
         if (not lk.P.allFinite()) lk.P.setZero();                   // a non-finite covariance: the mean alone
         lk.mean = {bs.cx, bs.cy};
+        lk.det_mean = lk.mean;
+        if (const auto pd = fitter.predicted_detection_frame(inst, mask_stamp_ms); pd) { lk.det_mean = pd->xy; lk.det_cov = pd->cov; }
 
         // ── the camera's look at this node: P_D over its pose belief, minus what nearer masks of other classes cover ─────────
         if (lk.looked)
@@ -150,7 +154,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
             if (owner[k] != id) vi.occluders.push_back(v.occluders[k]);
         const pmb::ClassBox box{bs.w, bs.h, span.z0(bs.H), bs.H};
         lk.pd = pmb::P_D_marginal(rates_, vi, box, poly, lk.mean, lk.P, lk.unoccluded);
-        lk.pf = ex::p_false(rates_.lambda_fa, a_view, lk.P + R2 * Eigen::Matrix2f::Identity(), cfg_.tracker_gate_mahalanobis);
+        lk.pf = ex::p_false(rates_.lambda_fa, a_view, lk.P + lk.det_cov + R2 * Eigen::Matrix2f::Identity(), cfg_.tracker_gate_mahalanobis);
         // the look is judged at its VIEW CELL's own detectability (a systematic miss from one place lowers that place's P_D)
         lk.cell = ex::view_cell(v.cam, lk.mean, rates_.pd);
         lk.m_cell = ex::cell_reference_pd(rates_.pd, lk.cell);
@@ -167,7 +171,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
     std::vector<double> emission;
     for (const auto& lk : looks)
     {
-        an.push_back({lk.mean, lk.P + R2 * Eigen::Matrix2f::Identity()});
+        an.push_back({lk.det_mean, lk.P + lk.det_cov + R2 * Eigen::Matrix2f::Identity()});   // the tracker's innovation (3d)
         emission.push_back(static_cast<double>(lk.inst->existence.p_exists()) * lk.pd_pred);   // occupancy E × its predictive P_D, before update
     }
     const auto share = ex::association_shares(an, cfg_.tracker_gate_mahalanobis);

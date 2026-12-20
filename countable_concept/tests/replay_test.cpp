@@ -345,7 +345,7 @@ int main(int argc, char** argv)
         replay::Diag d;
         CHECK(replay::decode(bytes, *f.complement, d));
         CHECK(f.complement->f_px == 400.0f and f.complement->px_per_point == 3.5);
-        CHECK(d.missing == (std::set<std::string>{"occluders", "source"}) and d.unknown.empty() and d.bad.empty());
+        CHECK(d.missing == (std::set<std::string>{"occluders", "source", "openings"}) and d.unknown.empty() and d.bad.empty());   // openings: 278c00c9 (absent ⇒ every wall solid)
         CHECK(not replay::rebuild_complement(f) and not f.complement->ok());
         // and the current record round-trips the inputs, the neighbours excepted (rebuilt from the frame's foreign boxes)
         ts::ComplementRig rig;

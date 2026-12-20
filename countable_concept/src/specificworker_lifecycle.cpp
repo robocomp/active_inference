@@ -397,6 +397,13 @@ void SpecificWorker::run_instance_tracker()
             }
             return t;
         }
+        // step 3d: the visible part's centroid as the track's predicted detection (nullopt ⇒ the centre)
+        std::optional<rc::PredictedDetection> predict_detection(int slice_index, const rc::TrackView& t) const
+        {
+            const auto& insts = w.fitter_->instances();
+            const auto it = insts.find(t.id);
+            return it == insts.end() ? std::nullopt : w.fitter_->predicted_detection(it->second, slice_index);
+        }
         void on_hold(bool hold)
         {
             if (hold != w.births_held_)

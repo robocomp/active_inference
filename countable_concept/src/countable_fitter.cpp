@@ -774,6 +774,66 @@ double CountableFitter::birth_end_cut(int slice_index, const Eigen::Matrix4f& ze
     return 1.0 - keep;
 }
 
+std::optional<rc::PredictedDetection> CountableFitter::render_detection(const CountableInstance& inst, std::uint64_t stamp,
+                                                                        const std::array<bool, 4>& touch, float stride) const
+{
+    if (not cfg_.face_observations or not inst.ai2_initialized) return std::nullopt;
+    if (rgb_frame_.empty() or not projection_->ensure_camera()) return std::nullopt;
+    const int cols = rgb_frame_.cols, rows = rgb_frame_.rows;
+    const float f = projection_->focal_px(cols, rows);
+    if (not (f > 0.0f)) return std::nullopt;
+    const auto rTz = projection_->room_T_zed_matrix(stamp);   // the extrinsic at the MASK stamp
+    if (not rTz) return std::nullopt;
+    const Eigen::Matrix4f zTr = rTz->inverse().cast<float>();
+    const Eigen::Matrix3d Sp = pose_at_stamp(stamp).sigma;
+    const float sigma_chain = static_cast<float>(std::sqrt(std::max(0.0, 0.5 * (Sp(0, 0) + Sp(1, 1)))));
+    const CountableProjection* proj = projection_.get();
+    rc::vis::Camera vc;
+    vc.origin = rTz->block<3, 1>(0, 3).cast<double>();
+    vc.project = [proj, zTr, cols, rows](const Eigen::Vector3f& p) { return proj->project_to_zed(zTr, p, cols, rows); };
+    vc.cols = cols; vc.rows = rows;
+    vc.f_px = f; vc.stride_px = stride;
+    vc.touch = touch;
+    vc.sigma_px = [f, stride, sigma_chain, s_r = cfg_.existence_sensor_sigma_m](double depth)
+    { return double(rc::projection_sigma_px(f, float(std::max(1e-3, depth)), s_r, sigma_chain, 0.0f, stride)); };
+    // no occluders: the fit's own default (Model.FaceOcclusion off, countable_visible_part.h's stated limit)
+    const auto& bel = inst.ai2_belief;
+    const auto& s = bel.state();
+    const auto& S = bel.covariance();
+    const rc::vis::Uncertainty vu{std::sqrt(std::max(1e-8, double(S(5, 5)))), std::sqrt(std::max(1e-8, double(S(2, 2))))};
+    const double z0 = bel.params().span().z0(double(s.H));
+    const auto vp = rc::vis::visible_part({s.cx, s.cy, z0, double(s.H) - z0, s.w, s.h, s.yaw}, vc, vu);
+    if (not (vp.area_px > 0.0)) return std::nullopt;   // nothing of it predicted in view: the centre, as before
+    rc::PredictedDetection pd;
+    pd.xy = vp.centroid_xy.cast<float>();
+    pd.cov = vp.centroid_xy_var.cast<float>();
+    if (not pd.xy.allFinite() or not pd.cov.allFinite()) return std::nullopt;
+    return pd;
+}
+
+std::optional<rc::PredictedDetection> CountableFitter::predicted_detection(const CountableInstance& inst, int slice_index) const
+{
+    if (slice_index < 0 or not mask_ingestor_ or rgb_frame_.empty()) return std::nullopt;
+    const auto& pkt = mask_ingestor_->packet();
+    if (not pkt.valid or slice_index >= static_cast<int>(pkt.slices.size())) return std::nullopt;
+    const auto& sl = pkt.slices[slice_index];
+    if (not sl.may_fit_geometry()) return std::nullopt;   // the ZED's image only (the renderer projects through it)
+    const std::size_t b = std::min(sl.pixel_begin, pkt.mask_pixels.size()), e = std::min(sl.pixel_end, pkt.mask_pixels.size());
+    if (e <= b) return std::nullopt;
+    const auto mm = rc::MaskMembership::build(std::span<const Eigen::Vector2f>(pkt.mask_pixels.data() + b, e - b));
+    if (mm.empty()) return std::nullopt;
+    const float stride = mm.stride_px();
+    const std::vector<Eigen::Vector2f> px(pkt.mask_pixels.begin() + std::ptrdiff_t(b), pkt.mask_pixels.begin() + std::ptrdiff_t(e));
+    return render_detection(inst, sl.timestamp_ms ? sl.timestamp_ms : pkt.timestamp_ms,
+                            rc::face::border_touch(px, rgb_frame_.cols, rgb_frame_.rows, stride), stride);
+}
+
+std::optional<rc::PredictedDetection> CountableFitter::predicted_detection_frame(const CountableInstance& inst, std::uint64_t stamp) const
+{
+    // before any mask: every image border can cut the object (a mask the border cuts touches it), the pixel grid at 1 px
+    return render_detection(inst, stamp, {true, true, true, true}, 1.0f);
+}
+
 std::optional<rc::complement::MaskComplement> CountableFitter::build_complement(const CountableInstance& inst, int slice_index,
                                                                                 const Eigen::Matrix4f& zed_T_room,
                                                                                 const Eigen::Vector3f& cam_origin, float mot_pos_var,

@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <unordered_map>
 #include <map>
@@ -114,6 +115,16 @@ struct TrackView
     std::optional<rc::assoc::ShapeEnvelope> shape;   // the believed solid (TrackerParams::shape_gate); absent ⇒ the centre gate
 };
 
+// Where a track would put THIS detection: the predicted detection position (room XY) and the covariance that prediction adds to
+// the innovation (beyond the track's P and the detection noise). A mask's centroid is the centroid of the part of the object the
+// view shows, not the object's centre: for a 1.9 m sofa cut by the image border they differ by up to 0.9 m (spec Fable verdict
+// 12-20 §2.1, "Detection"). The agent computes it (it owns the camera and the renderer); the tracker only uses it.
+struct PredictedDetection
+{
+    Eigen::Vector2f xy  = Eigen::Vector2f::Zero();
+    Eigen::Matrix2f cov = Eigen::Matrix2f::Zero();
+};
+
 // One incoming detection (the agent's mask slice). slice_index maps the assignment back to the packet.
 struct DetectionView
 {
@@ -148,6 +159,9 @@ struct DetectionView
     // update()) and its world fraction (self-body, 1 = every point the world's). nullptr ⇒ the centre gate.
     const std::vector<Eigen::Vector3f>* pts = nullptr;
     float           world_fraction = 1.0f;
+    // VISIBLE-PART ASSOCIATION (step 3d): given a track (with a covariance), where it predicts this detection. Empty, or nullopt for
+    // a track ⇒ the track's centre, exactly as before. Births and candidates still use xy (a detection's own position).
+    std::function<std::optional<PredictedDetection>(const TrackView&)> predict;
 };
 
 // One cycle's decision: det→track assignment + which detections birth + which tracks die.
@@ -198,15 +212,19 @@ public:
                 // Vertical separation gate: an upper-tier det never associates to a base-tier track.
                 if (params_.z_gate_m > 0.0f and std::abs(dets[d].z - tracks[t].z) > params_.z_gate_m)
                     continue;
-                const Eigen::Vector2f e = dets[d].xy - tracks[t].xy;
+                Eigen::Vector2f e = dets[d].xy - tracks[t].xy;
+                Eigen::Matrix2f pred_cov = Eigen::Matrix2f::Zero();
                 float cost; bool ok;
                 if (tracks[t].has_cov)
                 {
+                    if (dets[d].predict)
+                        if (const auto pd = dets[d].predict(tracks[t]); pd)
+                        { e = dets[d].xy - pd->xy; pred_cov = pd->cov; }
                     // Innovation covariance S = P + R²I (fit cov + detection noise). Gating on P alone
                     // makes an overconfident fit reject every real detection — see detection_noise_m.
                     const float r2n = dets[d].xy_var >= 0.0f ? dets[d].xy_var
                                                               : params_.detection_noise_m * params_.detection_noise_m;
-                    const Eigen::Matrix2f S = tracks[t].cov + r2n * Eigen::Matrix2f::Identity();
+                    const Eigen::Matrix2f S = tracks[t].cov + pred_cov + r2n * Eigen::Matrix2f::Identity();
                     float m2 = e.dot(S.inverse() * e);   // squared Mahalanobis vs innovation cov
                     float gate = params_.gate_mahalanobis;
                     if (params_.shape_gate and tracks[t].shape.has_value() and dets[d].pts != nullptr)

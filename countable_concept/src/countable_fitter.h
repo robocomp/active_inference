@@ -41,6 +41,7 @@
 #include "countable_config.h"        // rc::CountableConfig
 #include "countable_latent_inputs.h" // rc::LatentInputs, persistent_latent_inputs
 #include "countable_visible_part.h"    // rc::vis::Opening (the working room's doors, set_room_openings)
+#include "../../common/instance_tracker/instance_tracker.h"   // rc::PredictedDetection (step 3d)
 #include "../../common/track_log/track_log.h"   // rc::tracklog::RobotPose
 #include "countable_motion.h"        // rc::motion_cm — the fresh ego-motion common-mode (BB2)
 #include "countable_instance.h"      // rc::CountableInstance, CountableState
@@ -215,6 +216,13 @@ public:
     // The doors of the working room (door_concept's nodes), each on the outline edge it stands in: the visibility renderer's wall
     // openings (countable_visible_part.h). Staged with set_room_geometry by the worker; empty ⇒ every wall is solid.
     void set_room_openings(std::vector<rc::vis::Opening> o) { room_openings_ = std::move(o); }
+    // Step 3d: where instance `inst` would put the current packet's slice `slice_index` — the centroid (room XY) of the part of its
+    // box the slice's view shows (the visibility renderer at the mask stamp, cut on the borders the slice's mask touches) and that
+    // prediction's variance. nullopt when the visibility layer is off (Model.FaceObservations), the instance is not fitted, or any
+    // input is missing (no slice, image, camera, extrinsic) — the tracker then compares the box centre, as before.
+    std::optional<rc::PredictedDetection> predicted_detection(const CountableInstance& inst, int slice_index) const;
+    // the same before any mask is known (existence's association, PH1): the view at `stamp`, every image border able to cut
+    std::optional<rc::PredictedDetection> predicted_detection_frame(const CountableInstance& inst, std::uint64_t stamp) const;
     WallRef nearest_wall(const Eigen::Vector2f& q) const;
     float   room_span(const WallRef& w) const;   // CB1: the room's extent along w's inward normal (0 = unknown)
     // Part B (chain covariance): enable adding the localization/chain term J·Σ_chain·Jᵀ (measurement
@@ -423,6 +431,9 @@ private:
     // Step 3c: P(the cloud is CUT at room point p) — p's pixel past a border the slice's mask touches (soft by the projection σ at
     // p's depth), 1 off the image. 0 when no image/mask is staged (nothing says cut: the cloud's extent, as before).
     double birth_end_cut(int slice_index, const Eigen::Matrix4f& zed_T_room, const Eigen::Vector3f& p) const;
+    // step 3d: the visibility renderer's predicted mask centroid (room XY) and its variance for `inst` seen at `stamp`
+    std::optional<rc::PredictedDetection> render_detection(const CountableInstance& inst, std::uint64_t stamp,
+                                                           const std::array<bool, 4>& touch, float stride) const;
     std::optional<rc::complement::MaskComplement> build_complement(const CountableInstance& inst, int slice_index,
                                                                    const Eigen::Matrix4f& zed_T_room, const Eigen::Vector3f& cam_origin,
                                                                    float mot_pos_var,
