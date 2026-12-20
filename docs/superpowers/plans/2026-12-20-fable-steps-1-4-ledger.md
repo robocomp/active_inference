@@ -41,3 +41,21 @@ Branch `feat/view-information`, worktree `active_inference.worktrees/view-inform
   the parts need sourced fractions and the yaw's front/back asymmetry; not done.
 - 3c censored birth, 3d association by visible part: not started.
 ## Step 4 — live single-object runs, then clutter. Not started.
+
+## Step 3 — visible_part, the renderer (12-20, owner: "build visible_part as the renderer in step 3")
+- `countable_visible_part.h`: rc::vis::visible_part(box, camera, uncertainty) renders the box surface forward through the camera's own
+  `project` (8×8 samples per face, bottom never). Per sample: facing Φ(α/σ_yaw) (top Φ((z_cam−H)/σ_H)), in-image (cut only on borders
+  the MASK touches, soft by the projection σ), unoccluded (walls + neighbours, a neighbour never hides a sample inside it; prior then
+  conditioned on the mask with ε). Out: m_k per face plane = 1 − Π_j (1 − facing_j·vis_j(band_k)); predicted mask area / centroid /
+  covariance (px) via the projection's finite-difference Jacobian; visible fraction A/A_uncut. Test `visible_part_test` (8 cases).
+- The face term reads m_k from the renderer (Input::measured); legacy (1 − cut)·seen kept when unset.
+- `Model.FaceOcclusion` (default false; replay `--face-occ`): occluders in the renderer. OFF because walls of the estimated polygon
+  censored measured planes (b30 slab 1.93 → 0.18, s11 parts caps 0 → 13 %; neighbours not containing the box: s13 caps 39 %), and a
+  certain wall (prior P(occ) = 1) cannot be overturned by the mask — the model has no P(wall/neighbour solid along the ray) (doors,
+  openings, neighbour existence). Open question for the owner.
+- Replays (default, renderer cut only), fo3 → vp3 / fo3p → vpp3: box-only unchanged except b29 slab d 1.93 → 1.62; parts: s12
+  1.73×0.91 → 1.69×0.90, s17 1.45×0.82 (4 % caps) → 1.76×0.81 (0 %), s13 0.85×0.86 σ_w .159 → 1.11×0.73 σ_w .032, s11 0.81×0.88 →
+  0.60×1.11, s16 (armchair) 1.09×0.76 → 1.01×0.98.
+- ctest: all pass except the 5 registered known failures (class_mixup_armchair, motion_weight_spin/rho0, pmb_calibration,
+  instability_sigma_parked); all changed code is behind face_observations = true, which none of them set.
+- Not yet wired: predicted mask → association (3d), visible fraction → P_D, the canvas overlay.

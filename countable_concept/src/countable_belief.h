@@ -283,6 +283,9 @@ struct CountableBeliefParams
     // the mask complement are off with it (the face terms carry what they did). Needs the frame's staged camera (complement);
     // a frame without one falls back to the point term. false ⇒ as before.
     bool face_observations = false;
+    // Step 3 (2026-12-20): the face term's renderer (countable_visible_part.h) also treats walls and neighbours as occluders (prior
+    // conditioned on the mask). false ⇒ the renderer censors by the image border only (the model has no P(wall solid) yet).
+    bool face_occlusion = false;
     rc::ai::parts::Table parts_table() const
     { return {std::span<const rc::manifest::ShapePart>(shape_parts), solid_parts, headboard_h_m, headboard_t_m}; }
 

@@ -132,6 +132,7 @@ int main(int argc, char** argv)
     bool f1_restage = false;
     bool restage_wall = false;   // WF1: re-stage each frame's wall by today's rule (COUNTERFACTUAL)
     bool no_complement = false;
+    bool face_occ = false;         // --face-occ (COUNTERFACTUAL): step 3 renderer with walls/neighbours as occluders
     bool face_obs = false;         // --face-obs (COUNTERFACTUAL): step 3b face observations instead of the camera point term
     float depth_unobs = -1.0f;     // --depth-unobs X (COUNTERFACTUAL): footprint unobserved-axis boost precision (0 = off)
     float top_precision = -1.0f;   // --top-precision X (COUNTERFACTUAL): the top anchor's precision (1/m²; 0 = off)
@@ -159,6 +160,7 @@ int main(int argc, char** argv)
         if (k == "--no-complement") { no_complement = true; continue; }
         if (k == "--frames" and i + 1 < argc) { frames_file = argv[++i]; continue; }
         if (k == "--face-obs") { face_obs = true; continue; }
+        if (k == "--face-occ") { face_occ = true; continue; }
         if (k == "--face-diag" and i + 1 < argc) { face_diag_file = argv[++i]; continue; }
         if (k == "--depth-unobs" and i + 1 < argc)
         {
@@ -532,6 +534,7 @@ int main(int argc, char** argv)
             if (top_precision >= 0.0f) seed.params.top_no_float_precision = top_precision;
             if (depth_unobs >= 0.0f) seed.params.depth_unobs_precision = depth_unobs;
             if (face_obs) seed.params.face_observations = true;
+            if (face_occ) seed.params.face_occlusion = true;
             if (gn_iters > 0) seed.params.gn_iters_max = int(gn_iters);
             if (rebirth)
             {
@@ -613,7 +616,7 @@ int main(int argc, char** argv)
             const std::string& n = *it;
             if (n == "dt_s" or (n.size() > 5 and n.ends_with(".dt_s"))) { no_dt = true; it = missing.erase(it); }
             // step 3b: a dump older than Model.FaceObservations was recorded with the point term — the default (false) IS the live run
-            else if (n.ends_with("face_observations")) it = missing.erase(it);
+            else if (n.ends_with("face_observations") or n.ends_with("face_occlusion")) it = missing.erase(it);
             else ++it;
         }
         if (no_dt)

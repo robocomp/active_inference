@@ -939,3 +939,10 @@ target_include_directories(face_obs_test PRIVATE ../src)
 target_compile_options(face_obs_test PRIVATE -O2)
 target_link_libraries(face_obs_test PRIVATE Eigen3::Eigen)
 add_test(NAME face_obs_test COMMAND face_obs_test)
+
+# Step 3 (2026-12-20): visible_part, the visibility renderer (planes measured under border cut + occluders, predicted mask moments).
+add_executable(visible_part_test visible_part_test.cpp)
+target_include_directories(visible_part_test PRIVATE ../src ../../common)
+target_compile_options(visible_part_test PRIVATE -O2)
+target_link_libraries(visible_part_test PRIVATE Eigen3::Eigen)
+add_test(NAME visible_part_test COMMAND visible_part_test)

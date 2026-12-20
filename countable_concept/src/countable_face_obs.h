@@ -43,6 +43,9 @@ struct Input
     float stride_px = 1.0f, f_px = 0.0f;                     // the mask raster's stride and the focal length (px)
     std::array<bool, 4> touch{false, false, false, false};  // left, right, top, bottom
     bool cut_unknown_all = false;                            // no camera model and the mask touched a border: every end may be cut
+    // the RENDERER's answer (countable_visible_part.h, step 3): m_k = P(plane k is measured) asked of the model's own surface,
+    // occluders included. Set ⇒ it replaces the cloud-based (1 − cut)·seen below; unset ⇒ that legacy estimate (tests, no camera).
+    std::function<std::array<double, 4>(float cx, float cy, float H, float w, float h, float yaw)> measured;
 };
 
 struct Diag { std::array<double, 4> e{}, r{}, m{}, sigma{}; double v_top = 0.0; };
@@ -192,6 +195,8 @@ inline void accumulate(const Input& in, float cx, float cy, float H, float wdt, 
 
     // which faces look toward the camera: v_j = Φ(α_j / σ_yaw), α_j the signed angle between face j and the ray to its centre. A face
     // PLANE is reached by the visible surface when the face itself, either face perpendicular to it (its edge), or the top is seen.
+    std::optional<std::array<double, 4>> rendered;
+    if (in.measured) rendered = in.measured(cx, cy, H, wdt, dep, yaw);
     std::array<double, 4> vis{};
     for (int j = 0; j < 4; ++j)
     {
@@ -267,7 +272,7 @@ inline void accumulate(const Input& in, float cx, float cy, float H, float wdt, 
                 cut = std::max(cut, 1.0 - keep);
             }
         }
-        const double m = (1.0 - cut) * seen;
+        const double m = rendered ? (*rendered)[std::size_t(k)] : (1.0 - cut) * seen;
         const double r = (half[k] - e) / sigma;
         // dr/dθ (the corrections and the weights held fixed: the GN convention for mixture-like weights)
         Eigen::Matrix<double, 6, 1> J = Eigen::Matrix<double, 6, 1>::Zero();

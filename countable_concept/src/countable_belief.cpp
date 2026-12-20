@@ -12,6 +12,8 @@
 
 #include "countable_belief.h"
 #include "countable_face_obs.h"   // step 3b
+#include "countable_visible_part.h"   // step 3: the renderer
+#include "countable_mask_membership.h"   // projection_sigma_px
 #include "countable_frame_fe.h"   // GF2: the outlier mixture in the engine's three-way move posterior
 #include "countable_containment.h"
 #include "countable_interpenetration.h"   // NI1 v2: the published pose as an estimate projection (project_published)
@@ -1013,6 +1015,26 @@ void CountableBelief::accumulate_faces(const CountableBeliefState& s, const Coun
     in.cols = cm.source.cols; in.rows = cm.source.rows;
     in.stride_px = cm.stride_px; in.f_px = cm.f_px;
     in.touch = rc::face::border_touch(cm.source.mask_pixels, cm.source.cols, cm.source.rows, cm.stride_px);
+    // step 3: which planes this frame can measure, rendered from the model at the iterate (image border + occluders)
+    rc::vis::Camera vc;
+    vc.origin = cm.origin.cast<double>();
+    vc.project = cm.project;
+    vc.cols = cm.source.cols; vc.rows = cm.source.rows;
+    vc.f_px = cm.f_px; vc.stride_px = cm.stride_px;
+    vc.touch = in.touch;
+    vc.sigma_px = [&cm](double depth)
+    { return double(rc::projection_sigma_px(cm.f_px, float(std::max(1e-3, depth)), cm.sigma_range_m, cm.sigma_chain_m, cm.mot_pos_var_m2, cm.stride_px)); };
+    vc.point_var = [s2 = double(in.sigma2)](double) { return s2; };   // the per-point variance (the face term's R̄ default)
+    vc.occluders = params_.face_occlusion ? &cm.occluders : nullptr;   // off by default: no P(wall solid) yet (countable_visible_part.h)
+    vc.signed_px = [&cm](double c, double r) { return double(cm.signed_px(float(c), float(r))); };
+    vc.eps = cm.eps;
+    const rc::vis::Uncertainty vu{double(in.sigma_yaw), double(in.sigma_H)};
+    const auto span = params_.span();
+    in.measured = [&](float cx, float cy, float H, float w, float h, float yaw)
+    {
+        const double z0 = span.z0(double(H));
+        return rc::vis::visible_part({cx, cy, z0, double(H) - z0, w, h, yaw}, vc, vu).measured;
+    };
     rc::face::Diag dg;
     rc::face::accumulate(in, s.cx, s.cy, s.H, s.w, s.h, s.yaw, Id, bd, E, &dg);
     last_face_diag_ = {dg.e, dg.r, dg.m, dg.sigma, {0.5 * s.w, 0.5 * s.w, 0.5 * s.h, 0.5 * s.h}, dg.v_top, cm.origin, f.points.size()};
