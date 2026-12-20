@@ -506,17 +506,22 @@ int main(int argc, char** argv)
 
     // 8. the sensor-model file: key = value, parsed with from_chars whatever the C locale (the agents run es_ES)
     {
-        std::setlocale(LC_ALL, "");
+        const char* loc = std::setlocale(LC_ALL, "");
+        if (loc == nullptr or std::localeconv()->decimal_point[0] != ',')
+        {
+            std::printf("FAIL: case 8 needs the es_ES locale (LANG=es_ES.UTF-8, decimal comma) — without it this test proves nothing\n");
+            ++g_fail;
+        }
+        CHECK(std::strtod("0.2", nullptr) == 0.0);   // the hazard is live: strtod stops at the '.', which is why from_chars is used
         const std::string text = "# a Helios\n azimuth_step_deg = 0.2 \nrange_sigma_floor_m=0.02\n"
                                  "range_k_rel = 0.001   # per metre\nring_elev_room_deg = 15.0, -15.0,1.5\n";
         rc::LidarSensor ls;
         std::string err;
         CHECK(rc::replay::parse_lidar_sensor(text, ls, err));
-        double az = 0.0; const std::string_view sv = "0.2";
-        std::from_chars(sv.data(), sv.data() + sv.size(), az);
-        CHECK(ls.az_step_rad == az * M_PI / 180.0);
+        CHECK(ls.az_step_rad == 0.2 * M_PI / 180.0);
         CHECK(ls.ring_elev_rad.size() == 3 and ls.ok());
-        CHECK(std::abs(ls.ring_elev_rad[1] + 15.0 * M_PI / 180.0) < 1e-15 and std::abs(ls.ring_elev_rad[2] - 1.5 * M_PI / 180.0) < 1e-15);
+        CHECK(ls.ring_elev_rad[0] == 15.0 * M_PI / 180.0 and ls.ring_elev_rad[1] == -15.0 * M_PI / 180.0
+              and ls.ring_elev_rad[2] == 1.5 * M_PI / 180.0);
         CHECK(ls.range_sigma_floor_m == 0.02 and ls.range_k_rel == 0.001);
         rc::LidarSensor bad_ls;
         CHECK(not rc::replay::parse_lidar_sensor("azimuth_step_deg = 0.2x\n", bad_ls, err) and not err.empty());
