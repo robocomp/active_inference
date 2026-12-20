@@ -45,7 +45,7 @@ struct Input
     bool cut_unknown_all = false;                            // no camera model and the mask touched a border: every end may be cut
 };
 
-struct Diag { std::array<double, 4> e{}, r{}, m{}, sigma{}; };
+struct Diag { std::array<double, 4> e{}, r{}, m{}, sigma{}; double v_top = 0.0; };
 
 inline double Phi(double x) { return 0.5 * std::erfc(-x / std::sqrt(2.0)); }
 inline double log_Phi(double x)
@@ -65,12 +65,21 @@ inline double mills(double x)
 //  · EDGE (the end of a surface spread along the axis, smeared by noise): κ = (uΦ(u) + φ(u)) / Φ(u) ⇒ edge = e + u·σ.
 // Both monotone in their unknown; solved by bisection (a numerical solve, no model constant).
 inline double phi(double x) { return std::exp(-0.5 * x * x) / std::sqrt(2.0 * M_PI); }
+// (1 − Φ(z)) / φ(z), the upper-tail Mills ratio
+inline double mills_upper(double z) { return (1.0 - Phi(z)) / std::max(phi(z), 1e-300); }
+inline double Phi_inv(double p)
+{
+    double lo = -8.0, hi = 8.0;
+    for (int i = 0; i < 60; ++i) { const double m = 0.5 * (lo + hi); (Phi(m) < p ? lo : hi) = m; }
+    return 0.5 * (lo + hi);
+}
 inline double sheet_z(double kappa)
 {
     double lo = -8.0, hi = 8.0;   // (1 − Φ(z))/φ(z) falls with z
     for (int i = 0; i < 60; ++i) { const double m = 0.5 * (lo + hi); ((1.0 - Phi(m)) / std::max(phi(m), 1e-300) > kappa ? lo : hi) = m; }
     return 0.5 * (lo + hi);
 }
+inline double edge_kappa(double u) { return (u * Phi(u) + phi(u)) / std::max(Phi(u), 1e-300); }
 inline double edge_u(double kappa)
 {
     double lo = -8.0, hi = 8.0;   // (uΦ(u) + φ(u))/Φ(u) rises with u
@@ -92,24 +101,39 @@ inline std::array<bool, 4> border_touch(const std::vector<Eigen::Vector2f>& px, 
     return t;
 }
 
-// The soft upper q-quantile of x (logistic temperature tau): e with Σ S((x_i − e)/τ) = q·n. Returns e and, through w, each
-// point's weight in de/dθ (σ'_i / Σσ'). x need not be sorted.
-inline double soft_upper_quantile(const std::vector<double>& x, double q, double tau, std::vector<double>* w, double* density = nullptr)
+// The soft upper q-quantile of x (logistic temperature tau): e with Σ S((x_i − e)/τ) = q·n. Returns e, ρ(e) = Σ S'(·)/τ (points per
+// metre at e) and, through w, the (index, weight) pairs of de/dθ (σ'_i / Σσ'). Only points within ±kWin·τ of e are summed: beyond
+// it S is 0 or 1 to double precision (kWin = 40: e^-40 ≈ 4e-18 — a numerical truncation, not a model constant). O(n).
+inline double soft_upper_quantile(const std::vector<double>& x, double q, double tau, std::vector<std::pair<std::size_t, double>>* w,
+                                  double* density = nullptr)
 {
+    constexpr double kWin = 40.0;
     const std::size_t n = x.size();
-    std::vector<double> s = x;
-    const std::size_t k = std::min(n - 1, std::size_t(std::max(0.0, std::floor(q * double(n)))));
-    std::nth_element(s.begin(), s.begin() + long(k), s.end(), std::greater<double>());
-    double e = s[k];
     const double target = q * double(n);
+    double e;
+    {   // the hard quantile, O(n)
+        std::vector<double> c = x;
+        const std::size_t k0 = std::min(n - 1, std::size_t(std::max(0.0, std::floor(target))));
+        std::nth_element(c.begin(), c.begin() + long(k0), c.end(), std::greater<double>());
+        e = c[k0];
+    }
+    // the window: points within (kWin + 20)·τ of the start (Newton moves e by far less than 20τ from the hard quantile); above it count 1
+    std::vector<std::size_t> idx;
+    double above = 0.0;
+    const double reach = (kWin + 20.0) * tau;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        if (x[i] > e + reach) above += 1.0;
+        else if (x[i] >= e - reach) idx.push_back(i);
+    }
     for (int it = 0; it < 30; ++it)   // Newton on a monotone function (the sum falls as e rises)
     {
-        double g = -target, dg = 0.0;
-        for (const double xi : x)
+        double g = above - target, dg = 0.0;
+        for (const std::size_t i : idx)
         {
-            const double z = (xi - e) / tau;
-            if (z > 40.0) { g += 1.0; continue; }
-            if (z < -40.0) continue;
+            const double z = (x[i] - e) / tau;
+            if (z > kWin) { g += 1.0; continue; }
+            if (z < -kWin) continue;
             const double S = 1.0 / (1.0 + std::exp(-z));
             g += S; dg += S * (1.0 - S) / tau;
         }
@@ -118,32 +142,19 @@ inline double soft_upper_quantile(const std::vector<double>& x, double q, double
         e += std::clamp(step, -10.0 * tau, 10.0 * tau);   // ⚠ a numerical step bound (Newton safeguard), not a model constant
         if (std::abs(step) < 1e-6 * tau) break;
     }
-    if (density)
-    {   // ρ(e): points per metre at the quantile (the Newton derivative's sum)
-        double dg = 0.0;
-        for (const double xi : x)
-        {
-            const double z = (xi - e) / tau;
-            if (std::abs(z) > 40.0) continue;
-            const double S = 1.0 / (1.0 + std::exp(-z));
-            dg += S * (1.0 - S) / tau;
-        }
-        *density = dg;
-    }
-    if (w)
+    double sum = 0.0;
+    if (w) w->clear();
+    for (const std::size_t i : idx)
     {
-        w->assign(n, 0.0);
-        double sum = 0.0;
-        for (std::size_t i = 0; i < n; ++i)
-        {
-            const double z = (x[i] - e) / tau;
-            if (std::abs(z) > 40.0) continue;
-            const double S = 1.0 / (1.0 + std::exp(-z));
-            (*w)[i] = S * (1.0 - S);
-            sum += (*w)[i];
-        }
-        if (sum > 0.0) for (auto& v : *w) v /= sum;
+        const double z = (x[i] - e) / tau;
+        if (std::abs(z) > kWin) continue;
+        const double S = 1.0 / (1.0 + std::exp(-z));
+        const double v = S * (1.0 - S);
+        sum += v;
+        if (w and v > 0.0) w->emplace_back(i, v);
     }
+    if (density) *density = sum / tau;
+    if (w and sum > 0.0) for (auto& [i, v] : *w) v /= sum;
     return e;
 }
 
@@ -177,6 +188,7 @@ inline void accumulate(const Input& in, float cx, float cy, float H, float wdt, 
     const double sig_lat = std::max(1e-4, rng * std::sqrt(double(in.pixel_sigma_over_f) * double(in.pixel_sigma_over_f) + q_over_f * q_over_f / 12.0));
     const double tau = sig_lat * std::sqrt(3.0) / M_PI;   // the logistic's scale whose std (πτ/√3) is the lateral noise
     const double v_top = Phi((double(in.cam.z()) - double(H)) / std::max(1e-4, double(in.sigma_H)));
+    if (diag) diag->v_top = v_top;
 
     // which faces look toward the camera: v_j = Φ(α_j / σ_yaw), α_j the signed angle between face j and the ray to its centre. A face
     // PLANE is reached by the visible surface when the face itself, either face perpendicular to it (its edge), or the top is seen.
@@ -199,17 +211,16 @@ inline void accumulate(const Input& in, float cx, float cy, float H, float wdt, 
     }
     for (int k = 0; k < 4; ++k)
     {
-        std::vector<double> wk;
+        std::vector<std::pair<std::size_t, double>> wk;
         double rho = 0.0;
         const double eq = soft_upper_quantile(xs[k], double(in.q), tau, &wk, &rho);
         // the points at the quantile: their weighted mean (ray angle, projection) and de/dyaw (implicit function, exact for c)
         Eigen::Vector3d pstar = Eigen::Vector3d::Zero();
         double de_dyaw = 0.0;
-        for (std::size_t i = 0; i < n; ++i)
+        for (const auto& [i, wi] : wk)
         {
-            if (wk[i] == 0.0) continue;
-            pstar += wk[i] * P[i].cast<double>();
-            de_dyaw += wk[i] * (P[i].head<2>().cast<double>() - c).dot(ddir[k]);
+            pstar += wi * P[i].cast<double>();
+            de_dyaw += wi * (P[i].head<2>().cast<double>() - c).dot(ddir[k]);
         }
         // the noise along d_k at the extreme: lateral (pixel) across the ray, range along it, plus the smoothing τ
         Eigen::Vector2d ray = (pstar.head<2>() - in.cam.head<2>().cast<double>());
@@ -220,7 +231,18 @@ inline void accumulate(const Input& in, float cx, float cy, float H, float wdt, 
         // the edge: SHEET where face k is seen head-on (its visibility × the ray along its normal), EDGE (a surface's end) otherwise
         const double kappa = rho > 0.0 ? double(in.q) * double(n) / (rho * sig_a) : 1.0;
         const double head_on = vis[std::size_t(k)] * cpsi * cpsi;
-        const double e = eq + sig_a * (head_on * (-sheet_z(kappa)) + (1.0 - head_on) * edge_u(kappa));
+        // SHEET support: the face holds at most all n points, so the tail past e is at least the fraction q of it: 1 − Φ(z) ≥ q ⇒
+        // z ≤ Φ⁻¹(1 − q). A density ρ that σ_a cannot produce (κ below that bound's) means the face is sharper than σ_a: z sits at
+        // the bound and the sheet's own σ is the one the observed density implies, q·n / (ρ·M(z)) (M the Mills ratio (1 − Φ)/φ).
+        // Without it the bisection runs to its ±8 bracket and puts the plane 8σ_a inside a crisp face.
+        const double z_max = Phi_inv(1.0 - double(in.q));
+        double z_s = sheet_z(kappa), sig_s = sig_a;
+        if (z_s > z_max) { z_s = z_max; sig_s = rho > 0.0 ? double(in.q) * double(n) / (rho * mills_upper(z_max)) : sig_a; }
+        // EDGE: past the edge a smeared step's tail is the same Gaussian tail, so the same support holds from the other side,
+        // u ≥ −Φ⁻¹(1 − q), and at the bound the smear is the one the density implies, q·n / (ρ·κ_edge(u)).
+        double u_e = edge_u(kappa), sig_e = sig_a;
+        if (u_e < -z_max) { u_e = -z_max; sig_e = rho > 0.0 ? double(in.q) * double(n) / (rho * edge_kappa(-z_max)) : sig_a; }
+        const double e = eq + head_on * (-z_s * sig_s) + (1.0 - head_on) * u_e * sig_e;
         // σ_k: the edge estimate's along-axis noise (its q·n tail points average it down; the two-model blend is the stated limit)
         const double sigma = sig_a * std::sqrt(1.0 + 1.0 / std::max(1.0, double(in.q) * double(n)));
         pstar.head<2>() += (e - eq) * dir[k];   // the EDGE itself (projected for the cut test)

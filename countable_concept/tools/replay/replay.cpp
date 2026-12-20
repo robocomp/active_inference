@@ -132,12 +132,14 @@ int main(int argc, char** argv)
     bool f1_restage = false;
     bool restage_wall = false;   // WF1: re-stage each frame's wall by today's rule (COUNTERFACTUAL)
     bool no_complement = false;
+    bool face_obs = false;         // --face-obs (COUNTERFACTUAL): step 3b face observations instead of the camera point term
     float depth_unobs = -1.0f;     // --depth-unobs X (COUNTERFACTUAL): footprint unobserved-axis boost precision (0 = off)
     float top_precision = -1.0f;   // --top-precision X (COUNTERFACTUAL): the top anchor's precision (1/m²; 0 = off)
     long gn_iters = -1;            // --gn-iters N (COUNTERFACTUAL): the GN iteration cap
     bool to_given = false;   // --no-complement (COUNTERFACTUAL): drop the camera mask-complement term from every frame
     std::string frames_file;     // --frames FILE: per update, the frame weights the engine was given (diagnostic)
-    std::string gn_trace_file;   // --gn-trace FILE: one row per GN step of every update in [--from, --to] (Model.GnTrace = 2)
+    std::string gn_trace_file;
+    std::string face_diag_file;   // --face-diag FILE: the face terms per update (step 3b)   // --gn-trace FILE: one row per GN step of every update in [--from, --to] (Model.GnTrace = 2)
     std::string outline_file;    // WF1 round 1: a room outline for frames recorded without one (COUNTERFACTUAL)
     float f1_gap = 0.0f;
     long neighbours_without_class = 0;
@@ -156,6 +158,8 @@ int main(int argc, char** argv)
         if (k == "--seed-h-rule") { seed_h_rule = true; continue; }
         if (k == "--no-complement") { no_complement = true; continue; }
         if (k == "--frames" and i + 1 < argc) { frames_file = argv[++i]; continue; }
+        if (k == "--face-obs") { face_obs = true; continue; }
+        if (k == "--face-diag" and i + 1 < argc) { face_diag_file = argv[++i]; continue; }
         if (k == "--depth-unobs" and i + 1 < argc)
         {
             const std::string_view a = argv[++i];
@@ -219,6 +223,8 @@ int main(int argc, char** argv)
     }
     std::FILE* frames_out = frames_file.empty() ? nullptr : std::fopen(frames_file.c_str(), "w");
     if (frames_out) std::fprintf(frames_out, "upd,cycle,npts,look_weight,lidar_look_weight,fresh_cam0,fresh_cam3,dt_s,rays,converged,gn_it\n");
+    std::FILE* face_out = face_diag_file.empty() ? nullptr : std::fopen(face_diag_file.c_str(), "w");
+    if (face_out) std::fprintf(face_out, "upd,cycle,n,cam_x,cam_y,cam_z,v_top,e_px,e_nx,e_py,e_ny,half_x,half_y,r_px,r_nx,r_py,r_ny,m_px,m_nx,m_py,m_ny,s_px,s_nx,s_py,s_ny\n");
     std::FILE* gn_trace = gn_trace_file.empty() ? nullptr : std::fopen(gn_trace_file.c_str(), "w");
     if (gn_trace)
         std::fprintf(gn_trace, "upd,cycle,step,lambda,rho,pred,J_before,J_after,accepted,db_norm,"
@@ -368,6 +374,14 @@ int main(int argc, char** argv)
                 std::fprintf(frames_out, "%ld,%lld,%zu,%.6g,%.6g,%.6g,%.6g,%.4g,%zu,%d,%d\n", upd, static_cast<long long>(ev.cycle), ev.frame.points.size(),
                              ev.frame.look_weight, ev.frame.lidar_look_weight, ev.frame.fresh_cam[0], ev.frame.fresh_cam[3], ev.frame.dt_s,
                              ev.frame.beam.endpoints.size(), b.last_gn_converged() ? 1 : 0, b.last_gn_iters());
+            if (face_out)
+            {
+                const auto& d = b.last_face_diag();
+                std::fprintf(face_out, "%ld,%lld,%zu,%.3f,%.3f,%.3f,%.3f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.4f,%.4f,%.4f,%.4f\n",
+                             upd, static_cast<long long>(ev.cycle), d.n, d.cam.x(), d.cam.y(), d.cam.z(), d.v_top, d.e[0], d.e[1], d.e[2], d.e[3],
+                             d.half[0], d.half[2], d.r[0], d.r[1], d.r[2], d.r[3], d.m[0], d.m[1], d.m[2], d.m[3], d.sigma[0], d.sigma[1],
+                             d.sigma[2], d.sigma[3]);
+            }
             if ((gn_trace or to_given) and upd > to) { if (gn_trace) std::fclose(gn_trace); std::fprintf(stderr, "replay: --gn-trace stops after update %ld\n", to); std::exit(0); }
             if (upd < from or upd > to) return;
             const auto& s = b.state();
@@ -517,6 +531,7 @@ int main(int argc, char** argv)
             if (not gn_trace_file.empty()) seed.params.gn_trace = 2;   // diagnostic only: no model effect
             if (top_precision >= 0.0f) seed.params.top_no_float_precision = top_precision;
             if (depth_unobs >= 0.0f) seed.params.depth_unobs_precision = depth_unobs;
+            if (face_obs) seed.params.face_observations = true;
             if (gn_iters > 0) seed.params.gn_iters_max = int(gn_iters);
             if (rebirth)
             {
@@ -597,6 +612,8 @@ int main(int argc, char** argv)
         {
             const std::string& n = *it;
             if (n == "dt_s" or (n.size() > 5 and n.ends_with(".dt_s"))) { no_dt = true; it = missing.erase(it); }
+            // step 3b: a dump older than Model.FaceObservations was recorded with the point term — the default (false) IS the live run
+            else if (n.ends_with("face_observations")) it = missing.erase(it);
             else ++it;
         }
         if (no_dt)

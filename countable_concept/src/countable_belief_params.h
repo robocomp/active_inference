@@ -37,6 +37,7 @@ inline CountableBeliefParams countable_belief_params(const CountableConfig& cfg,
     p.shape_parts         = cfg.shape_parts;   // the solid: one table for the SDF, the beam parts and the carve (K2a)
     p.solid_parts         = cfg.solid_parts;
     p.shape_proportions   = cfg.shape_proportions;   // the class proportions, ρ = 1 latents (K2a-L)
+    p.face_observations   = cfg.face_observations;   // step 3b
     p.camera_visibility   = cfg.camera_visibility;   // TB1 r1 (C1): the camera scores the surface its rays see
     p.size_mixture        = cfg.size_mixture;        // TB1: the class size prior as a type × swap mixture (empty = one Gaussian)
     p.prior_height_m      = cfg.ai2_prior_height_m;

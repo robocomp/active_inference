@@ -280,6 +280,7 @@ struct CountableConfig
     // a1′+a2′: weighted 2-D footprint residual + shared depth-affine nuisance (replaces the moment channel; the
     // real grazing-yaw fix). depth_bias/scale_std are the ZED depth-affine priors (physical). See belief params.
     bool  camera_visibility      = false;   // Model.CameraVisibility (TB1 round 1, C1): CountableBeliefParams::camera_visibility
+    bool  face_observations      = false;   // Model.FaceObservations (step 3b, 2026-12-20): CountableBeliefParams::face_observations
     bool  footprint_residual     = false;
     // C2v symmetry-quotient chart (PRECISION_AS_INFORMATION.md Stage 3): optimise the footprint in [s,a₁,a₂]
     // so the 4 box representatives collapse to one point — no fold/flip/mode-accumulator, no 90°/180° yaw snaps,

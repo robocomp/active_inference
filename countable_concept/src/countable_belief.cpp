@@ -11,6 +11,7 @@
  */
 
 #include "countable_belief.h"
+#include "countable_face_obs.h"   // step 3b
 #include "countable_frame_fe.h"   // GF2: the outlier mixture in the engine's three-way move posterior
 #include "countable_containment.h"
 #include "countable_interpenetration.h"   // NI1 v2: the published pose as an estimate projection (project_published)
@@ -989,9 +990,38 @@ double CountableEngineModel::point_energy(const Eigen::Vector3f& p, const State&
 //     (sanitize, then a divergence the live step bound would have to catch). The rays do not replace it here; dropping it needs
 //     the free-space term to carry that information first (and the joint-covariance degeneracy understood).
 // The legacy path keeps both.
+bool CountableEngineModel::camera_points_off(const Frame& f) const
+{
+    return b->params_.face_observations and f.complement.has_value() and f.complement->ok();
+}
+
+void CountableBelief::accumulate_faces(const CountableBeliefState& s, const CountableFrame& f, Eigen::Matrix<float, 6, 6>& Id,
+                                       Eigen::Matrix<float, 6, 1>& bd, double* E) const
+{
+    const auto& cm = *f.complement;
+    rc::face::Input in;
+    in.points = &f.points;
+    in.R = &f.R;
+    in.sigma2 = sigma2();
+    in.cam = cm.origin;
+    in.pixel_sigma_over_f = params_.pixel_sigma_over_f;
+    in.q = 0.25f * params_.clutter_frac;   // the clutter prior's share beyond ONE of the four sides (countable_face_obs.h, stated)
+    const auto& S = covariance();          // the engine's mirror: the predicted P̄ during the update's linearisations
+    in.sigma_yaw = std::sqrt(std::max(1e-8f, S(5, 5)));
+    in.sigma_H = std::sqrt(std::max(1e-8f, S(2, 2)));
+    in.project = cm.project;
+    in.cols = cm.source.cols; in.rows = cm.source.rows;
+    in.stride_px = cm.stride_px; in.f_px = cm.f_px;
+    in.touch = rc::face::border_touch(cm.source.mask_pixels, cm.source.cols, cm.source.rows, cm.stride_px);
+    rc::face::Diag dg;
+    rc::face::accumulate(in, s.cx, s.cy, s.H, s.w, s.h, s.yaw, Id, bd, E, &dg);
+    last_face_diag_ = {dg.e, dg.r, dg.m, dg.sigma, {0.5 * s.w, 0.5 * s.w, 0.5 * s.h, 0.5 * s.h}, dg.v_top, cm.origin, f.points.size()};
+}
+
 void CountableEngineModel::accumulate_camera_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
 {
     b->accumulate_top(s, f, Id, bd, E);
+    if (camera_points_off(f)) { b->accumulate_faces(s, f, Id, bd, E); return; }   // step 3b: no footprint boost, no complement
     if (not b->size_prior_off_)
         b->accumulate_footprint(s, f, Id, bd, /*anchor*/ false, E);
     b->accumulate_mask_complement(s, f, Id, bd, E);   // dining free space: only when the fitter staged the complement

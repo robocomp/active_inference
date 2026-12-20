@@ -278,6 +278,11 @@ struct CountableBeliefParams
     // Round 3 (R2-1): the residual is the range t_c − ρ itself; a ray that misses the solid has no box term.
     // false ⇒ the nearest-face SDF, as before.
     bool camera_visibility = false;
+    // Step 3b (2026-12-20, box-only classes): the camera measures the box by FACE OBSERVATIONS (countable_face_obs.h) — ≤ 4 face
+    // positions per frame, each seen (Gaussian) or cut/hidden (one-sided) — instead of the per-point term; the footprint boost and
+    // the mask complement are off with it (the face terms carry what they did). Needs the frame's staged camera (complement);
+    // a frame without one falls back to the point term. false ⇒ as before.
+    bool face_observations = false;
     rc::ai::parts::Table parts_table() const
     { return {std::span<const rc::manifest::ShapePart>(shape_parts), solid_parts, headboard_h_m, headboard_t_m}; }
 
@@ -687,8 +692,10 @@ struct CountableEngineModel
     OfferContext offer_context(const Frame& f) const;
     Frame offer_frame(const OfferContext& c) const;
     void  offer_look(Frame& f, std::span<const Eigen::Vector3f> pts, std::span<const float> R) const;
-    // the camera channel's non-point terms: (2d) top and the depth_unobs_precision shares (flush boost, footprint boost)
+    // the camera channel's non-point terms: (2d) top and the depth_unobs_precision shares (flush boost, footprint boost); with
+    // face_observations and a staged camera, (2d) top + the face observations instead (step 3b)
     void accumulate_camera_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const;
+    bool camera_points_off(const Frame& f) const;   // step 3b: the face terms measure this frame (persistent_engine.h points_off)
     // the θ-only channel
     void accumulate_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E = nullptr) const;
     // TB1 round 1 (review I2): the first update's covariance correction for the size MIXTURE (persistent_engine.h hook): the
@@ -1368,6 +1375,15 @@ private:
                               Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd, bool anchor,
                               double* E = nullptr) const;
     void accumulate_height(const CountableBeliefState& s, Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd) const;
+    // Step 3b: the face observations of this frame (countable_face_obs.h) at s; needs f.complement (the staged camera).
+    void accumulate_faces(const CountableBeliefState& s, const CountableFrame& f, Eigen::Matrix<float, 6, 6>& Id,
+                          Eigen::Matrix<float, 6, 1>& bd, double* E) const;
+public:
+    // step 3b diagnostic: the face terms' last evaluation (e, r, m, σ per face +x −x +y −y; v_top) — a log, never read by the model
+    struct FaceDiagOut { std::array<double, 4> e{}, r{}, m{}, sigma{}, half{}; double v_top = 0.0; Eigen::Vector3f cam = Eigen::Vector3f::Zero(); std::size_t n = 0; };
+    const FaceDiagOut& last_face_diag() const { return last_face_diag_; }
+private:
+    mutable FaceDiagOut last_face_diag_;
     void accumulate_top(const CountableBeliefState& s, const CountableFrame& f,
                         Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd, double* E = nullptr) const;
     // Dining free space (countable_mask_complement.h): the object's predicted pixels its own mask leaves out, against the extent; a

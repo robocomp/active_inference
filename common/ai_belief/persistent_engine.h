@@ -1005,11 +1005,12 @@ public:
             if (bb) set_q_channel(m, *bb, true);
             const float sig2 = m.sigma2();
             double Ec = 0.0;
-            for (std::size_t i = 0; i < f.points.size(); ++i)
-            {
-                const float R = R_of(f, i, sig2);
-                Ec += neighbour_mix(m.point_energy(f.points[i], s_cam, R), f.points[i], R, nullptr);
-            }
+            if (not points_off(m, f))   // step 3b
+                for (std::size_t i = 0; i < f.points.size(); ++i)
+                {
+                    const float R = R_of(f, i, sig2);
+                    Ec += neighbour_mix(m.point_energy(f.points[i], s_cam, R), f.points[i], R, nullptr);
+                }
             const double Ec_pts = Ec;
             camera_extra(m, s_cam, f, Id, bd, &Ec);
             if (parts) { (*parts)[0] = double(cam_w_) * Ec_pts; (*parts)[1] = double(cam_w_) * (Ec - Ec_pts); }
@@ -2390,6 +2391,7 @@ private:
     // responsibilities are scaled by the model's share ω of the neighbour mixture: the EM identity of neighbour_mix's energy.
     void accumulate_points(const M& m, const State& s, const Frame& f, MatNf& Id, VecNf& bd, QInfo* qi = nullptr) const
     {
+        if (points_off(m, f)) return;   // step 3b: the model's face terms measure this frame
         const float sig2 = m.sigma2();
         const int   n_prims = m.n_prims();
         for (std::size_t i = 0; i < f.points.size(); ++i)
@@ -2501,6 +2503,14 @@ private:
         NeighbourScope(const NeighbourScope&) = delete;
         NeighbourScope& operator=(const NeighbourScope&) = delete;
     };
+
+    // Step 3b (2026-12-20): the model may measure the camera by its own non-point terms for this frame (face observations): the point
+    // loop is then skipped while the camera channel still measures (camera_measured unchanged). Absent ⇒ never (every other model).
+    static bool points_off(const M& m, const Frame& f)
+    {
+        if constexpr (requires { { m.camera_points_off(f) } -> std::convertible_to<bool>; }) return m.camera_points_off(f);
+        else return false;
+    }
 
     // The model's optional camera extra terms: none when absent.
     static void camera_extra(const M& m, const State& s, const Frame& f, MatNf& Id, VecNf& bd, double* E)

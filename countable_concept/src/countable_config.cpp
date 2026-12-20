@@ -385,6 +385,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "a1′+a2′: weighted 2-D footprint residual + shared depth-affine nuisance (replaces the moment channel; the real grazing-yaw fix). depth_bias/scale_std…");
     out.camera_visibility      = getb("Model.CameraVisibility", false,
             "TB1 r1: camera FREE SPACE — the ray from the camera to each camera point is empty; the length of it the solid occupies is a residual (needs the frame's camera origin)");
+    out.face_observations      = getb("Model.FaceObservations", false,
+            "step 3b: the camera measures the box by <=4 face observations per frame (seen = Gaussian, cut/hidden = one-sided) instead of per-point residuals (box-only classes)");
     out.quotient_chart         = getb("Model.QuotientChart", false,
             "C2v symmetry-quotient chart (PRECISION_AS_INFORMATION.md Stage 3): optimise the footprint in [s,a₁,a₂] so the 4 box representatives collapse to one…");
     out.depth_tilt_std         = getf("Model.DepthTiltStd", 0.020f,
