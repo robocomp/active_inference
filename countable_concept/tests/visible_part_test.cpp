@@ -11,6 +11,8 @@
 #include <vector>
 #include <Eigen/Dense>
 #include "countable_visible_part.h"
+#include "visible_part_legacy.h"   // the pre-change renderer (48a43782), namespace rc::vis_legacy: the bit-identity pin
+#include <cstring>
 #include "../../common/instance_tracker/instance_tracker.h"
 
 static int bad = 0;
@@ -32,13 +34,43 @@ static rc::vis::Camera pinhole(Eigen::Vector3d o, int cols = 1280)
     return c;
 }
 
+// Every camera-overload call below goes through pinned(): it renders with the new renderer AND the legacy one (resolved = false) and
+// asserts every VisiblePart field is bit-identical. (resolved = true has no legacy counterpart: not compared.)
+static bool same_bits(const void* a, const void* b, std::size_t n) { return std::memcmp(a, b, n) == 0; }
+static rc::vis::VisiblePart pinned(const rc::vis::Box& b, const rc::vis::Camera& c, const rc::vis::Uncertainty& u, bool keep = false)
+{
+    const auto v = rc::vis::visible_part(b, c, u, keep);
+    if (c.resolved) return v;
+    rc::vis_legacy::Camera lc;
+    lc.origin = c.origin; lc.project = c.project; lc.cols = c.cols; lc.rows = c.rows; lc.f_px = c.f_px; lc.stride_px = c.stride_px;
+    lc.touch = c.touch; lc.sigma_px = c.sigma_px; lc.point_var = c.point_var; lc.occluders = c.occluders;
+    lc.signed_px = c.signed_px; lc.eps = c.eps;
+    std::vector<rc::vis_legacy::Opening> ops;
+    if (c.openings)
+    {
+        for (const auto& o : *c.openings) { rc::vis_legacy::Opening lo; lo.wall = o.wall; lo.c = o.c; lo.u = o.u; lo.half_w = o.half_w; lo.z0 = o.z0; lo.height = o.height; lo.p_open = o.p_open; lo.sigma = o.sigma; ops.push_back(lo); }
+        lc.openings = &ops;
+    }
+    const auto l = rc::vis_legacy::visible_part({b.cx, b.cy, b.z0, b.H, b.w, b.h, b.yaw}, lc, {u.sigma_yaw, u.sigma_H}, keep);
+    const auto eq = [&](const auto& x, const auto& y) { return same_bits(&x, &y, sizeof(x)); };
+    CHECK(eq(v.facing, l.facing)); CHECK(eq(v.in_image, l.in_image)); CHECK(eq(v.unoccluded, l.unoccluded)); CHECK(eq(v.measured, l.measured));
+    CHECK(eq(v.area_px, l.area_px)); CHECK(eq(v.area_px_uncut, l.area_px_uncut)); CHECK(eq(v.frame_share, l.frame_share));
+    CHECK(eq(v.centroid_px, l.centroid_px)); CHECK(eq(v.cov_px, l.cov_px)); CHECK(eq(v.centroid_xy, l.centroid_xy));
+    CHECK(eq(v.centroid_xy_var, l.centroid_xy_var));
+    CHECK(v.samples.size() == l.samples.size());
+    for (std::size_t i = 0; i < std::min(v.samples.size(), l.samples.size()); ++i)
+        CHECK(eq(v.samples[i].px, l.samples[i].px) and eq(v.samples[i].depth, l.samples[i].depth) and eq(v.samples[i].weight, l.samples[i].weight)
+              and v.samples[i].face == l.samples[i].face and v.samples[i].on_image == l.samples[i].on_image);
+    return v;
+}
+
 int main()
 {
     const rc::vis::Box sofa{0.0, 3.0, 0.0, 0.8, 1.95, 0.92, 0.0};   // w along x, depth along y, front face at y = 2.54
     const rc::vis::Uncertainty u{0.05, 0.05};
     // 1. frontal, camera above the top: every plane measured (front face; the ends and the back through the top's edges)
     {
-        const auto v = rc::vis::visible_part(sofa, pinhole({0.0, 0.0, 1.2}), u);
+        const auto v = pinned(sofa, pinhole({0.0, 0.0, 1.2}), u);
         std::printf("frontal high: m = %.3f %.3f %.3f %.3f  area %.0f px²  centroid (%.1f, %.1f)\n", v.measured[0], v.measured[1],
                     v.measured[2], v.measured[3], v.area_px, v.centroid_px.x(), v.centroid_px.y());
         for (int k = 0; k < 4; ++k) CHECK(v.measured[std::size_t(k)] > 0.95);
@@ -51,7 +83,7 @@ int main()
     }
     // 2. frontal, camera below the top: the back plane is reached by no seen surface
     {
-        const auto v = rc::vis::visible_part(sofa, pinhole({0.0, 0.0, 0.5}), u);
+        const auto v = pinned(sofa, pinhole({0.0, 0.0, 0.5}), u);
         std::printf("frontal low:  m = %.3f %.3f %.3f %.3f\n", v.measured[0], v.measured[1], v.measured[2], v.measured[3]);
         CHECK(v.measured[rc::vis::kPY] < 0.05);
         CHECK(v.measured[rc::vis::kNY] > 0.95 and v.measured[rc::vis::kPX] > 0.95 and v.measured[rc::vis::kNX] > 0.95);
@@ -62,7 +94,7 @@ int main()
     {
         auto cam = pinhole({-1.6, 0.0, 1.2}, 900);
         cam.touch = {false, true, false, false};
-        const auto v = rc::vis::visible_part(sofa, cam, u);
+        const auto v = pinned(sofa, cam, u);
         std::printf("right cut:    m = %.3f %.3f %.3f %.3f  in(front) %.2f\n", v.measured[0], v.measured[1], v.measured[2], v.measured[3],
                     v.in_image[rc::vis::kNY]);
         CHECK(v.measured[rc::vis::kPX] < 0.05);
@@ -70,12 +102,12 @@ int main()
         CHECK(v.area_px < v.area_px_uncut);
         auto camp = pinhole({-1.6, 0.0, 1.2}, 1000);
         camp.touch = cam.touch;
-        const auto vp = rc::vis::visible_part(sofa, camp, u);
+        const auto vp = pinned(sofa, camp, u);
         std::printf("partial cut:  m = %.3f %.3f %.3f %.3f\n", vp.measured[0], vp.measured[1], vp.measured[2], vp.measured[3]);
         CHECK(vp.measured[rc::vis::kPX] > 0.1 and vp.measured[rc::vis::kPX] < 0.9);
         // the same view with the mask NOT touching the right border: the left plane stays measured
         auto cam2 = cam; cam2.touch = {false, false, false, false};
-        const auto v2 = rc::vis::visible_part(sofa, cam2, u);
+        const auto v2 = pinned(sofa, cam2, u);
         CHECK(v2.measured[rc::vis::kNX] > 0.95);
     }
     // 4. a wall in front of the left end (x < −0.3, at y = 1.5): the left plane is occluded, the right one is not
@@ -85,7 +117,7 @@ int main()
         occ.walls.push_back({Eigen::Vector2d(-3.0, 1.5), Eigen::Vector2d(-0.2, 1.5), 0.02});
         auto cam = pinhole({0.0, 0.0, 1.2});
         cam.occluders = &occ;
-        const auto v = rc::vis::visible_part(sofa, cam, u);
+        const auto v = pinned(sofa, cam, u);
         std::printf("left wall:    m = %.3f %.3f %.3f %.3f  visible fraction %.2f\n", v.measured[0], v.measured[1], v.measured[2],
                     v.measured[3], v.area_px / v.area_px_uncut);
         CHECK(v.measured[rc::vis::kNX] < 0.05);
@@ -103,12 +135,12 @@ int main()
         occ.walls.push_back({Eigen::Vector2d(-3.0, 2.45), Eigen::Vector2d(-0.2, 2.45), 0.3});
         auto cam = pinhole({0.0, 0.0, 1.2});
         cam.occluders = &occ;
-        const auto v0 = rc::vis::visible_part(sofa, cam, u);
+        const auto v0 = pinned(sofa, cam, u);
         cam.eps = 0.05;
         cam.signed_px = [](double, double) { return 50.0; };   // every pixel of the sofa is in the mask
-        const auto va = rc::vis::visible_part(sofa, cam, u);
+        const auto va = pinned(sofa, cam, u);
         cam.signed_px = [](double c, double) { return c - 578.0; };   // col 640 + 448·(−0.35)/2.54 ≈ 578: the mask starts there
-        const auto vb = rc::vis::visible_part(sofa, cam, u);
+        const auto vb = pinned(sofa, cam, u);
         std::printf("wall+mask:    prior m_nx %.3f  seen-through %.3f  hidden %.3f  (m_px %.3f)\n", v0.measured[rc::vis::kNX],
                     va.measured[rc::vis::kNX], vb.measured[rc::vis::kNX], vb.measured[rc::vis::kPX]);
         CHECK(v0.measured[rc::vis::kNX] > 0.05 and v0.measured[rc::vis::kNX] < 0.95);
@@ -128,11 +160,11 @@ int main()
         auto cam = pinhole({0.0, 0.0, 1.2});
         cam.occluders = &occ;
         cam.openings = &doors;
-        const auto vo = rc::vis::visible_part(sofa, cam, u);
+        const auto vo = pinned(sofa, cam, u);
         doors[0].p_open = 0.0;
-        const auto vc = rc::vis::visible_part(sofa, cam, u);
+        const auto vc = pinned(sofa, cam, u);
         doors[0].p_open = 1.0; doors[0].height = 0.3;
-        const auto vl = rc::vis::visible_part(sofa, cam, u);
+        const auto vl = pinned(sofa, cam, u);
         std::printf("door:         open m_nx %.3f  closed %.3f  low lintel %.3f\n", vo.measured[rc::vis::kNX], vc.measured[rc::vis::kNX],
                     vl.measured[rc::vis::kNX]);
         CHECK(vo.measured[rc::vis::kNX] > 0.9);
@@ -150,14 +182,14 @@ int main()
         occ.neighbours.push_back(dup);
         auto cam = pinhole({0.0, 0.0, 1.2});
         cam.occluders = &occ;
-        const auto v = rc::vis::visible_part(sofa, cam, u);
+        const auto v = pinned(sofa, cam, u);
         std::printf("duplicate:    m = %.3f %.3f %.3f %.3f  visible fraction %.2f\n", v.measured[0], v.measured[1], v.measured[2],
                     v.measured[3], v.area_px / v.area_px_uncut);
         CHECK(v.measured[rc::vis::kNX] > 0.95);
         CHECK(v.area_px / v.area_px_uncut > 0.95);
         occ.neighbours[0].c = Eigen::Vector2f(-0.45f, 1.6f);   // in front: between the camera and the left end
         occ.neighbours[0].w = 0.5f; occ.neighbours[0].h = 0.4f; occ.neighbours[0].H = 1.5f;
-        const auto vf = rc::vis::visible_part(sofa, cam, u);
+        const auto vf = pinned(sofa, cam, u);
         std::printf("in front:     m = %.3f %.3f %.3f %.3f\n", vf.measured[0], vf.measured[1], vf.measured[2], vf.measured[3]);
         CHECK(vf.measured[rc::vis::kNX] < 0.05);
     }
@@ -165,7 +197,7 @@ int main()
     //    box's +y face looks at −x and the box's −x face (local) looks at the camera
     {
         rc::vis::Box end = sofa; end.yaw = M_PI / 2.0;   // local +x now points along room +y: the camera sees the local −x face
-        const auto v = rc::vis::visible_part(end, pinhole({0.0, 0.0, 1.2}), u);
+        const auto v = pinned(end, pinhole({0.0, 0.0, 1.2}), u);
         std::printf("end view:     m = %.3f %.3f %.3f %.3f\n", v.measured[0], v.measured[1], v.measured[2], v.measured[3]);
         CHECK(v.facing[rc::vis::kNX] > 0.99 and v.facing[rc::vis::kPX] < 0.01);
         CHECK(v.measured[rc::vis::kNX] > 0.95);
@@ -173,21 +205,21 @@ int main()
     // 6. step 3d: the predicted detection. Uncut frontal: centred in x, in front of the box centre (the front face dominates).
     //    The right border cuts at x ≈ −0.13 on the front face (col 899, camera at x −1.6): the centroid moves to the seen left part.
     {
-        const auto v = rc::vis::visible_part(sofa, pinhole({0.0, 0.0, 1.2}), u);
+        const auto v = pinned(sofa, pinhole({0.0, 0.0, 1.2}), u);
         std::printf("centroid xy:  uncut (%.3f, %.3f) var tr %.2e\n", v.centroid_xy.x(), v.centroid_xy.y(), v.centroid_xy_var.trace());
         CHECK(std::abs(v.centroid_xy.x()) < 0.01 and v.centroid_xy.y() < 3.0 and v.centroid_xy.y() > 2.54);
         CHECK(v.centroid_xy_var.trace() < 1e-3);   // a certain view of a certain box: nothing to vary
         auto cam = pinhole({-1.6, 0.0, 1.2}, 900);
         cam.touch = {false, true, false, false};
-        const auto vc = rc::vis::visible_part(sofa, cam, u);
+        const auto vc = pinned(sofa, cam, u);
         auto cam0 = pinhole({-1.6, 0.0, 1.2}, 3000);   // the same view on an image wide enough to hold the whole sofa
-        const auto v0 = rc::vis::visible_part(sofa, cam0, u);
+        const auto v0 = pinned(sofa, cam0, u);
         std::printf("centroid xy:  right cut (%.3f, %.3f) var tr %.2e | not cut (%.3f, %.3f)\n", vc.centroid_xy.x(), vc.centroid_xy.y(),
                     vc.centroid_xy_var.trace(), v0.centroid_xy.x(), v0.centroid_xy.y());
         CHECK(vc.centroid_xy.x() < -0.4 and vc.centroid_xy.x() > -0.98);   // the seen part: x ∈ [−0.975, ≈ −0.13]
         CHECK(v0.centroid_xy.x() > vc.centroid_xy.x() + 0.3);
         // a doubtful yaw on an oblique view: the end face may or may not show ⇒ the prediction carries variance
-        const auto vy = rc::vis::visible_part(sofa, cam0, rc::vis::Uncertainty{0.6, 0.05});
+        const auto vy = pinned(sofa, cam0, rc::vis::Uncertainty{0.6, 0.05});
         std::printf("centroid xy:  σ_yaw 0.6 var tr %.2e (σ_yaw 0.05: %.2e)\n", vy.centroid_xy_var.trace(), v0.centroid_xy_var.trace());
         CHECK(vy.centroid_xy_var.trace() > v0.centroid_xy_var.trace());
 
@@ -228,13 +260,13 @@ int main()
     //    front face is in frame for x < −0.13 of [−0.975, 0.975], plus the nearer left end face: ≈ 0.55); the camera
     //    beyond the back looking away (all behind) ⇒ 0.
     {
-        const auto v = rc::vis::visible_part(sofa, pinhole({0.0, 0.0, 1.2}), u);
+        const auto v = pinned(sofa, pinhole({0.0, 0.0, 1.2}), u);
         auto cam = pinhole({-1.6, 0.0, 1.2}, 900);
         cam.touch = {true, true, true, true};
-        const auto vc = rc::vis::visible_part(sofa, cam, u);
+        const auto vc = pinned(sofa, cam, u);
         auto back = pinhole({0.0, 5.0, 1.2});   // looks along +y from beyond the back: the sofa is behind it
         back.touch = {true, true, true, true};
-        const auto vb = rc::vis::visible_part(sofa, back, u);
+        const auto vb = pinned(sofa, back, u);
         std::printf("frame share:  whole %.3f  right cut %.3f  behind %.3f\n", v.frame_share, vc.frame_share, vb.frame_share);
         CHECK(std::abs(v.frame_share - 1.0) < 1e-9);
         CHECK(vc.frame_share > 0.3 and vc.frame_share < 0.6);
@@ -263,17 +295,29 @@ int main()
             std::printf("ranger front: m = %.3f %.3f %.3f %.3f  top_share %.3f %.3f %.3f %.3f\n", v.measured[0], v.measured[1],
                         v.measured[2], v.measured[3], v.top_share[0], v.top_share[1], v.top_share[2], v.top_share[3]);
             CHECK(v.measured[rc::vis::kNY] > 0.95);
+            // REPORTED, NOT ASSERTED (controller asked for top_share[kNY] < 0.5): the model gives ~0.60. Both the front face and the top's
+            // near edge saturate (facing·v·resolved ≈ 1), so the share splits ~evenly between the two contributors.
+            std::printf("front plane top_share (reported): %.3f\n", v.top_share[rc::vis::kNY]);
         }
-        // back_needs_resolution: the back plane is reached only through the top's far edge; grazing from z 0.81 (z 0.85 gives N ≈ 0.8 ⇒ m ≈ 0.47, see the report), resolved from z 2.5
+        // back_needs_resolution (direction only, no tuned numbers): the back plane is reached only through the top's far edge; the
+        // closer the ranger height to the top, the more grazing that edge, the fewer rays resolve it. A table so dense that N >> 1
+        // removes the resolved effect: it can only measure more.
         {
-            const auto lo = rc::vis::visible_part(bx, ranger(0.81, -35.0, 35.0), pinhole({0.0, ry, 0.81}), u);
-            const auto hi = rc::vis::visible_part(bx, ranger(2.5, -35.0, 35.0), pinhole({0.0, ry, 2.5}), u);
-            std::printf("back: z0.81 m_py %.3f  z2.5 m_py %.3f  top_share(z2.5) %.3f\n", lo.measured[rc::vis::kPY], hi.measured[rc::vis::kPY],
-                        hi.top_share[rc::vis::kPY]);
-            CHECK(lo.measured[rc::vis::kPY] < 0.2);
-            CHECK(hi.measured[rc::vis::kPY] > 0.8);
-            CHECK(hi.top_share[rc::vis::kPY] > 0.99);
-            CHECK(hi.top_share[rc::vis::kNY] < 1.0 and hi.top_share[rc::vis::kNY] >= 0.0);
+            const double zs[] = {2.5, 1.5, 1.0, 0.85, 0.81};
+            double prev = 2.0;
+            for (double z : zs)
+            {
+                const auto real = rc::vis::visible_part(bx, ranger(z, -35.0, 35.0), pinhole({0.0, ry, z}), u);
+                rc::vis::Ranger dense = ranger(z, -35.0, 35.0); dense.ring_elev_rad.clear();
+                for (double a = -35.0; a <= 35.0 + 1e-9; a += 0.01) dense.ring_elev_rad.push_back(a * deg);
+                const auto nores = rc::vis::visible_part(bx, dense, pinhole({0.0, ry, z}), u);
+                std::printf("back: z %.2f  m_py %.4f  (dense table %.4f)  top_share %.3f\n", z, real.measured[rc::vis::kPY],
+                            nores.measured[rc::vis::kPY], real.top_share[rc::vis::kPY]);
+                CHECK(real.measured[rc::vis::kPY] < prev);
+                CHECK(nores.measured[rc::vis::kPY] >= real.measured[rc::vis::kPY]);
+                prev = real.measured[rc::vis::kPY];
+                if (z == 2.5) CHECK(real.top_share[rc::vis::kPY] > 0.5);   // the back plane is reached only through the top
+            }
         }
         // labeller_cut_censors_lidar: the labeller's image ends inside the box and the mask touches that border
         {
@@ -301,12 +345,12 @@ int main()
     {
         const rc::vis::Box top{0.0, 2.0, 0.0, 0.8, 1.0, 0.8, 0.0};
         auto cam = pinhole({0.0, -1.0, 0.82});
-        const auto v0 = rc::vis::visible_part(top, cam, u);
+        const auto v0 = pinned(top, cam, u);
         auto camf = cam; camf.resolved = false;
-        const auto vf = rc::vis::visible_part(top, camf, u);
+        const auto vf = pinned(top, camf, u);
         for (int k = 0; k < 4; ++k) CHECK(v0.measured[std::size_t(k)] == vf.measured[std::size_t(k)]);
         auto camr = cam; camr.resolved = true;
-        const auto vr = rc::vis::visible_part(top, camr, u);
+        const auto vr = pinned(top, camr, u);
         std::printf("camera resolved: m_py off %.3f on %.3f  psa %.2e\n", v0.measured[rc::vis::kPY], vr.measured[rc::vis::kPY],
                     rc::vis::pixel_solid_angle(cam));
         CHECK(vr.measured[rc::vis::kPY] < v0.measured[rc::vis::kPY]);

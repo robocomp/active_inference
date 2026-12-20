@@ -1,0 +1,325 @@
+#pragma once
+// Step 3 (2026-12-20) — visible_part(box, camera, image, occluders): the RENDERER of the visibility layer (Fable verdict §7 step 3).
+//
+// It answers, for a box hypothesis θ, the one question every step-3 consumer asks: WHICH PART of the object can this frame show?
+// The box's surface is rendered forward through the camera's own projection (any model: pinhole, fisheye, equirect — only
+// `project` is used, never an inverse), on a quadrature grid of samples per face. Each sample carries three probabilities:
+//   facing   P(its face looks toward the camera) = Φ(α / σ_yaw) for a side (α the signed angle between the face plane and the ray to
+//            the face centre, σ_yaw the predicted yaw std), Φ((z_cam − z_top) / σ_H) for the top. A box is convex, so a facing face is
+//            never hidden by the box itself: back-face culling is exact self-occlusion.
+//   in       P(its pixel is inside the delivered image): 0 off the image; otherwise, on each border the MASK touches, the chance the
+//            pixel lies past the border's raster cell, Φ((stride − d_b) / s_px), s_px the projection's pixel σ (the same cut test the
+//            face term used on the cloud's extreme, now asked of the model's own surface). A border the mask does not touch cuts
+//            nothing: the object visibly ends before it.
+//   unocc    P(nothing known stands in front of it) = Φ((t_occ − ρ) / √(σ_occ² + σ_ρ²)) against the occluders (walls + the other
+//            objects' published boxes) — the same V the mask complement uses, except that a neighbour never hides a sample that lies
+//            inside it (nor when the camera does): overlapping solids compete for the space, they do not occlude each other.
+//            That prior is then conditioned on the MASK along the ray (Bayes with the mask pixel error rate ε): an estimated wall or a
+//            neighbour the mask visibly sees past does not censor; one that hides the end (no mask there) does.
+// From the samples, what the consumers need:
+//   · per face plane k ∈ {+x, −x, +y, −y}: m_k = P(the plane's position is MEASURED) = 1 − Π_j (1 − facing_j · vis_j(band_k)), over the
+//     faces j whose surface reaches plane k (the face itself, its two perpendicular sides and the top), vis_j(band_k) the mean in·unocc
+//     of j's samples in the grid column on plane k. A plane is measured when any surface that ends on it is seen and uncut. This is
+//     the face term's (1 − cut)·seen with the cut asked of the model and occlusion added (the step-3 design's deferred v2).
+//   · the predicted MASK: visible pixel area A = Σ facing·in·unocc·(projected sample area), its centroid and covariance (pixels) —
+//     association's predicted centroid and spread (3d), P_D's visible fraction (existence), the canvas overlay.
+//   · the samples themselves (optional), for drawing.
+// STATED LIMITS. A known occluder's prior P(occluded) can be exactly 1 (a map wall 1 m in front of the sample with a 2 cm σ); the mask
+// cannot overturn it, because the model has no P(the wall / the neighbour is solid along this ray) — no door or opening term for walls,
+// no existence probability carried on a ForeignBox. Until it has one, the face term runs with occlusion OFF by default
+// (Model.FaceOcclusion; replays 12-20: walls of the estimated polygon censored measured planes on b30 and s11). The grid (kVisGrid samples per face edge) is a numerical quadrature, not a model constant. The bottom face is never
+// rendered (it stands on the floor). `in` is a pixel test per sample: a face half in the image counts half (a mean, not "any"),
+// the conservative reading for the quantile-based extreme the face term inverts.
+#include <array>
+#include <cmath>
+#include <functional>
+#include <optional>
+#include <vector>
+
+#include <Eigen/Dense>
+
+#include "../../common/ai_belief/beam_room.h"   // rc::ai::beam::RoomSurfaces, first_room_crossing
+
+namespace rc::vis_legacy
+{
+inline constexpr int kVisGrid = 8;   // NUMERICAL: quadrature samples per face edge (kVisGrid² per face)
+
+// A door in a wall of the room outline (door_concept's node: local x along the wall, width_m, height_m, door_open_prob). The wall is
+// solid at a crossing point p unless p lies in the door's span (|s| < w/2 along the wall, z < height) and the leaf is open:
+// P(solid) = 1 − p_open · Φ((w/2 − |s|)/σ) · Φ((z0 + height − z)/σ). `wall` is the outline edge it stands in (nearest at staging).
+struct Opening
+{
+    int wall = -1;
+    Eigen::Vector2d c = Eigen::Vector2d::Zero(), u = Eigen::Vector2d::UnitX();   // centre and along-wall unit, room frame
+    double half_w = 0.0, z0 = 0.0, height = 0.0, p_open = 0.5, sigma = 0.02;
+};
+
+struct Box   // the hypothesis θ, room frame
+{
+    double cx = 0.0, cy = 0.0, z0 = 0.0, H = 0.0, w = 0.0, h = 0.0, yaw = 0.0;   // w along the box x axis, h along its y axis
+};
+
+struct Camera
+{
+    Eigen::Vector3d origin = Eigen::Vector3d::Zero();
+    std::function<std::optional<Eigen::Vector3f>(const Eigen::Vector3f&)> project;   // room → (col, row, depth); nullopt off the image
+    int cols = 0, rows = 0;
+    double f_px = 0.0, stride_px = 1.0;
+    std::array<bool, 4> touch{false, false, false, false};   // the observed mask touches: left, right, top, bottom
+    std::function<double(double depth)> sigma_px;            // the projection's pixel σ at a depth (empty ⇒ the raster's stride/√12)
+    std::function<double(double rho)> point_var;             // the sensor's range variance at ρ (m²); empty ⇒ 0
+    const rc::ai::beam::RoomSurfaces* occluders = nullptr;   // walls + neighbours (floor off); null ⇒ nothing in front
+    // the observed mask: signed px distance to it (+ inside) and its pixel error rate ε (Model.MaskPixelErrorRate). Set ⇒ a known
+    // occluder's prior P(occluded) is updated by whether the mask shows the object along the sample's ray; unset ⇒ the prior alone.
+    std::function<double(double col, double row)> signed_px;
+    double eps = 0.0;
+    const std::vector<Opening>* openings = nullptr;          // doors in occluders->walls (by wall index); null ⇒ every wall is solid
+};
+
+struct Uncertainty { double sigma_yaw = 0.1, sigma_H = 0.1; };   // predicted stds (posterior quantities)
+
+enum Face : int { kPX = 0, kNX = 1, kPY = 2, kNY = 3, kTop = 4 };
+
+struct Sample { Eigen::Vector2d px = Eigen::Vector2d::Zero(); double depth = 0.0, weight = 0.0; int face = 0; bool on_image = false; };
+
+struct VisiblePart
+{
+    std::array<double, 5> facing{};      // per face (kPX..kTop)
+    std::array<double, 5> in_image{};    // per face: mean P(in) over its samples
+    std::array<double, 5> unoccluded{};  // per face: mean P(unoccluded) over its samples (on the image)
+    std::array<double, 4> measured{};    // per face PLANE (kPX..kNY): m_k
+    double area_px = 0.0;                // predicted visible mask area (px²)
+    double area_px_uncut = 0.0;          // the same with every sample in the image and unoccluded (facing only, on-image samples only)
+    // the share of the object's visible surface INSIDE the frame (in-image only, occlusion excluded), solid-angle weighted over every
+    // facing sample on or off the image: P_D's field-of-view share (existence). With touch all four borders it is the frame's cut.
+    double frame_share = 0.0;
+    Eigen::Vector2d centroid_px = Eigen::Vector2d::Zero();
+    Eigen::Matrix2d cov_px = Eigen::Matrix2d::Zero();
+    // the same mask's centroid on the ROOM plane (x, y of the visible surface, pixel-area weighted — what a mask's point-cloud
+    // centroid measures) and the variance of that prediction from the visibility being uncertain (see the end of visible_part):
+    // association's predicted detection (3d)
+    Eigen::Vector2d centroid_xy = Eigen::Vector2d::Zero();
+    Eigen::Matrix2d centroid_xy_var = Eigen::Matrix2d::Zero();
+    std::vector<Sample> samples;         // filled only when asked
+};
+
+inline double vis_Phi(double x) { return 0.5 * std::erfc(-x / std::sqrt(2.0)); }
+
+// x inside a neighbour's solid (its footprint, and its vertical band)
+inline bool inside_box(const rc::ai::beam::ForeignBox& nb, const Eigen::Vector3d& x)
+{
+    const double c = std::cos(double(nb.yaw)), s = std::sin(double(nb.yaw));
+    const double dx = x.x() - double(nb.c.x()), dy = x.y() - double(nb.c.y());
+    return std::abs(c * dx + s * dy) <= 0.5 * double(nb.w) and std::abs(-s * dx + c * dy) <= 0.5 * double(nb.h)
+           and x.z() >= double(nb.z0) and x.z() <= double(nb.z0) + double(nb.H);
+}
+
+inline VisiblePart visible_part(const Box& b, const Camera& cam, const Uncertainty& u, bool keep_samples = false)
+{
+    VisiblePart out;
+    const double c = std::cos(b.yaw), s = std::sin(b.yaw);
+    const Eigen::Vector3d ex(c, s, 0.0), ey(-s, c, 0.0), ez = Eigen::Vector3d::UnitZ();
+    const Eigen::Vector3d ctr(b.cx, b.cy, b.z0 + 0.5 * b.H);
+    const std::array<double, 3> half{0.5 * b.w, 0.5 * b.h, 0.5 * b.H};
+    // face k: outward normal n, in-plane axes (a, bb) with half extents (ha, hb); the plane index of each in-plane axis's ends
+    struct F { Eigen::Vector3d n, a, bb; double off, ha, hb; int plane_a_lo, plane_a_hi, plane_b_lo, plane_b_hi; };
+    // planes: kPX (+ex), kNX (−ex), kPY (+ey), kNY (−ey); −1 = a top/bottom edge (no vertical plane)
+    const std::array<F, 5> faces{{
+        {ex, ey, ez, half[0], half[1], half[2], kNY, kPY, -1, -1},
+        {-ex, ey, ez, half[0], half[1], half[2], kNY, kPY, -1, -1},
+        {ey, ex, ez, half[1], half[0], half[2], kNX, kPX, -1, -1},
+        {-ey, ex, ez, half[1], half[0], half[2], kNX, kPX, -1, -1},
+        {ez, ex, ey, half[2], half[0], half[1], kNX, kPX, kNY, kPY},
+    }};
+    // band_vis[j][k]: Σ in·unocc and the count over face j's samples in the grid column on plane k (j == k: the whole face)
+    std::array<std::array<double, 4>, 5> band_sum{}, band_n{};
+    double W = 0.0, Wu = 0.0, Om = 0.0, Om_in = 0.0;
+    Eigen::Vector2d m1 = Eigen::Vector2d::Zero();
+    Eigen::Matrix2d m2 = Eigen::Matrix2d::Zero();
+    Eigen::Vector2d mx = Eigen::Vector2d::Zero();
+    struct Acc { Eigen::Vector2d x; double a, q; int face; };   // a sample's plan point, facing-free area weight, P(in·unocc)
+    std::vector<Acc> acc;
+    acc.reserve(5 * kVisGrid * kVisGrid);
+    for (int j = 0; j < 5; ++j)
+    {
+        const F& f = faces[std::size_t(j)];
+        const Eigen::Vector3d fc = ctr + f.off * f.n;
+        const Eigen::Vector3d tocam = cam.origin - fc;
+        const double tn = tocam.norm();
+        double facing;
+        if (j == kTop) facing = vis_Phi((cam.origin.z() - (b.z0 + b.H)) / std::max(1e-4, u.sigma_H));
+        else
+        {   // the signed angle between the face plane and the ray, horizontal (the yaw is what rotates a side away)
+            const Eigen::Vector2d t2 = tocam.head<2>();
+            const double t2n = t2.norm();
+            const double alpha = t2n > 0.0 ? std::asin(std::clamp(f.n.head<2>().dot(t2 / t2n), -1.0, 1.0)) : 0.0;
+            facing = vis_Phi(alpha / std::max(1e-4, u.sigma_yaw));
+        }
+        out.facing[std::size_t(j)] = facing;
+        const double A = (2.0 * f.ha / kVisGrid) * (2.0 * f.hb / kVisGrid);   // a sample's surface area
+        double sin_ = 0.0, sun = 0.0, nin = 0.0;
+        for (int ia = 0; ia < kVisGrid; ++ia)
+            for (int ib = 0; ib < kVisGrid; ++ib)
+            {
+                const double ua = -1.0 + (2.0 * ia + 1.0) / kVisGrid, ub = -1.0 + (2.0 * ib + 1.0) / kVisGrid;
+                const Eigen::Vector3d x = fc + ua * f.ha * f.a + ub * f.hb * f.bb;
+                const Eigen::Vector3d d = x - cam.origin;
+                const double rho = d.norm();
+                double pin = 0.0, pun = 1.0, area_px = 0.0;
+                Sample smp; smp.face = j;
+                const auto uv = (cam.project and rho > 0.0) ? cam.project(x.cast<float>()) : std::nullopt;
+                if (uv and (*uv)(2) > 0.0f)
+                {
+                    const double col = (*uv)(0), row = (*uv)(1), depth = (*uv)(2);
+                    smp.px = {col, row}; smp.depth = depth; smp.on_image = true;
+                    const double spx = cam.sigma_px ? cam.sigma_px(depth) : cam.stride_px / std::sqrt(12.0);
+                    const double dist[4] = {col, double(cam.cols) - 1.0 - col, row, double(cam.rows) - 1.0 - row};
+                    pin = 1.0;
+                    for (int bd = 0; bd < 4; ++bd)
+                        if (cam.touch[std::size_t(bd)]) pin *= 1.0 - vis_Phi((cam.stride_px - dist[bd]) / std::max(1e-3, spx));
+                    if (cam.occluders)
+                    {
+                        const double vx = cam.point_var ? cam.point_var(rho) : 0.0;
+                        const double rmax = rho + 10.0 * std::sqrt(vx) + 1.0;
+                        const Eigen::Vector3d uu = d / rho;
+                        // P(nothing in front) = Π over every surface the ray crosses of (1 − P(solid there)·P(it is in front of x)):
+                        // a ray through an open door can still be stopped by the wall behind it, so not only the first crossing counts
+                        const auto hide = [&](double t, double sigma_r, double p_solid)
+                        { pun *= 1.0 - p_solid * vis_Phi((rho - t) / std::max(1e-4, std::sqrt(sigma_r * sigma_r + vx))); };
+                        const auto& walls = cam.occluders->walls;
+                        for (std::size_t wi = 0; wi < walls.size(); ++wi)
+                        {
+                            const auto& w = walls[wi];
+                            const Eigen::Vector2d e = w.b - w.a, dd = uu.head<2>();
+                            const double den = dd.x() * e.y() - dd.y() * e.x();
+                            if (den == 0.0) continue;
+                            const Eigen::Vector2d q = w.a - cam.origin.head<2>();
+                            const double t = (q.x() * e.y() - q.y() * e.x()) / den, sg = (q.x() * dd.y() - q.y() * dd.x()) / den;
+                            if (not (t > 0.0 and t <= rmax and sg >= 0.0 and sg <= 1.0)) continue;
+                            const double sigma_r = w.sigma / (std::abs(den) / e.norm());
+                            double p_solid = 1.0;
+                            if (cam.openings)
+                            {
+                                const Eigen::Vector3d pc = cam.origin + t * uu;
+                                for (const auto& op : *cam.openings)
+                                {
+                                    if (op.wall != int(wi)) continue;
+                                    const double s_al = std::abs((pc.head<2>() - op.c).dot(op.u));
+                                    const double in_span = vis_Phi((op.half_w - s_al) / std::max(1e-4, op.sigma))
+                                                         * vis_Phi((op.z0 + op.height - pc.z()) / std::max(1e-4, op.sigma));
+                                    p_solid *= 1.0 - op.p_open * in_span;
+                                }
+                            }
+                            hide(t, sigma_r, p_solid);
+                        }
+                        // a neighbour hides x only if x is not inside it, nor the camera: two solids do not overlap, so a neighbour that
+                        // contains part of this hypothesis competes for the same space (a duplicate fragment) rather than standing in
+                        // front of it — the existence layer's rule (countable_pmb.h: "not the one it stands in, not one the camera
+                        // stands in"), asked per surface sample. (The floor is never an occluder here: the complement stages it off.)
+                        for (const auto& nb : cam.occluders->neighbours)
+                        {
+                            if (not rc::ai::beam::usable(nb) or inside_box(nb, x) or inside_box(nb, cam.origin)) continue;
+                            const auto bx = rc::ai::beam::first_box_crossing(nb, cam.origin, uu, rmax);
+                            if (std::isfinite(bx.t)) hide(bx.t, bx.sigma_r, 1.0);
+                        }
+                        // the posterior given the mask: an object pixel along the ray says the object is seen there (a map wall or a
+                        // neighbour in front would have given its own pixel, an object label only at the error rate ε); a pixel off
+                        // the mask says the reverse. P(in mask) is soft, Φ(signed_px / σ_px). No known occluder (pun = 1) ⇒ unchanged.
+                        if (pun < 1.0 and cam.signed_px and cam.eps > 0.0 and cam.eps < 0.5)
+                        {
+                            const double pm = vis_Phi(cam.signed_px(col, row) / std::max(1e-3, spx));
+                            const double l_vis = (1.0 - cam.eps) * pm + cam.eps * (1.0 - pm);
+                            const double l_occ = cam.eps * pm + (1.0 - cam.eps) * (1.0 - pm);
+                            pun = pun * l_vis / std::max(1e-300, pun * l_vis + (1.0 - pun) * l_occ);
+                        }
+                    }
+                    // the sample's projected area: |∂uv/∂a × ∂uv/∂b|·(patch extents), by finite differences of the camera's own
+                    // projection (exact for any model to O(δ²); a pinhole's f²A·cos/ρ² holds only on the optical axis). The step is
+                    // a quarter patch: NUMERICAL.
+                    const double da = 0.25 * (2.0 * f.ha / kVisGrid), db = 0.25 * (2.0 * f.hb / kVisGrid);
+                    const auto ua_ = da > 0.0 ? cam.project((x + da * f.a).cast<float>()) : std::nullopt;
+                    const auto ub_ = db > 0.0 ? cam.project((x + db * f.bb).cast<float>()) : std::nullopt;
+                    if (ua_ and ub_)
+                    {
+                        const Eigen::Vector2d ga = ((*ua_).head<2>().cast<double>() - smp.px) / da, gb = ((*ub_).head<2>().cast<double>() - smp.px) / db;
+                        area_px = std::abs(ga.x() * gb.y() - ga.y() * gb.x()) * A;
+                    }
+                    else
+                    {   // at the image edge: the pinhole on-axis form (the sample's own pixel is still on the image)
+                        const double cosi = std::abs(f.n.dot(d / rho));
+                        area_px = cam.f_px * cam.f_px * A * cosi / (rho * rho);
+                    }
+                    const double wgt = facing * pin * pun * area_px;
+                    W += wgt; Wu += facing * area_px;
+                    m1 += wgt * smp.px;
+                    m2 += wgt * smp.px * smp.px.transpose();
+                    mx += wgt * x.head<2>();
+                    acc.push_back({x.head<2>(), area_px, pin * pun, j});
+                    smp.weight = wgt;
+                    sun += pun; nin += 1.0;
+                }
+                if (rho > 0.0)
+                {   // the frame share, in SOLID ANGLE (one measure on and off the image: an off-image sample has no pixel Jacobian)
+                    const double omega = A * std::abs(f.n.dot(d / rho)) / (rho * rho);
+                    Om += facing * omega;
+                    Om_in += facing * pin * omega;
+                }
+                sin_ += pin;
+                const double v = pin * pun;
+                if (j < 4) { band_sum[std::size_t(j)][std::size_t(j)] += v; band_n[std::size_t(j)][std::size_t(j)] += 1.0; }
+                // the grid columns on the vertical planes this face ends on
+                if (ia == 0 and f.plane_a_lo >= 0) { band_sum[std::size_t(j)][std::size_t(f.plane_a_lo)] += v; band_n[std::size_t(j)][std::size_t(f.plane_a_lo)] += 1.0; }
+                if (ia == kVisGrid - 1 and f.plane_a_hi >= 0) { band_sum[std::size_t(j)][std::size_t(f.plane_a_hi)] += v; band_n[std::size_t(j)][std::size_t(f.plane_a_hi)] += 1.0; }
+                if (ib == 0 and f.plane_b_lo >= 0) { band_sum[std::size_t(j)][std::size_t(f.plane_b_lo)] += v; band_n[std::size_t(j)][std::size_t(f.plane_b_lo)] += 1.0; }
+                if (ib == kVisGrid - 1 and f.plane_b_hi >= 0) { band_sum[std::size_t(j)][std::size_t(f.plane_b_hi)] += v; band_n[std::size_t(j)][std::size_t(f.plane_b_hi)] += 1.0; }
+                if (keep_samples) out.samples.push_back(smp);
+            }
+        out.in_image[std::size_t(j)] = sin_ / double(kVisGrid * kVisGrid);
+        out.unoccluded[std::size_t(j)] = nin > 0.0 ? sun / nin : 0.0;
+    }
+    for (int k = 0; k < 4; ++k)
+    {
+        double none = 1.0;
+        for (int j = 0; j < 5; ++j)
+        {
+            const double n = band_n[std::size_t(j)][std::size_t(k)];
+            if (not (n > 0.0)) continue;
+            none *= 1.0 - out.facing[std::size_t(j)] * band_sum[std::size_t(j)][std::size_t(k)] / n;
+        }
+        out.measured[std::size_t(k)] = 1.0 - none;
+    }
+    out.area_px = W;
+    out.area_px_uncut = Wu;
+    out.frame_share = Om > 0.0 ? Om_in / Om : 0.0;
+    if (W > 0.0)
+    {
+        out.centroid_px = m1 / W;
+        out.cov_px = m2 / W - out.centroid_px * out.centroid_px.transpose();
+        // c = Σ a_i B_i x_i / Σ a_i B_i with B_i = F_j·V_i: F_j a face's facing (ONE Bernoulli per face, P = f_j), V_i a sample's
+        // in-image·unoccluded (P = q_i). Delta method about the means, ∂c/∂B_i = a_i (x_i − c)/W:
+        //   Var(c) ≈ Σ_j f_j(1−f_j)·g_j g_jᵀ  (g_j = Σ_{i∈j} q_i a_i (x_i − c)/W: a whole face shown or not)
+        //          + Σ_i f_j q_i(1−q_i)·d_i d_iᵀ  (d_i = a_i (x_i − c)/W: a sample cut or hidden, given its face shows)
+        // ⚑ APPROXIMATION (flagged): samples' V_i independent given the faces. A cut line is ONE random line, so neighbouring samples'
+        // V_i are correlated and this under-states the cut's share; the occlusion term shares the same caveat.
+        const Eigen::Vector2d c = mx / W;
+        out.centroid_xy = c;
+        std::array<Eigen::Vector2d, 5> g;
+        g.fill(Eigen::Vector2d::Zero());
+        Eigen::Matrix2d V = Eigen::Matrix2d::Zero();
+        for (const auto& e : acc)
+        {
+            const Eigen::Vector2d d = e.a * (e.x - c) / W;
+            g[std::size_t(e.face)] += e.q * d;
+            V += out.facing[std::size_t(e.face)] * e.q * (1.0 - e.q) * d * d.transpose();
+        }
+        for (int j = 0; j < 5; ++j)
+        {
+            const double f = out.facing[std::size_t(j)];
+            V += f * (1.0 - f) * g[std::size_t(j)] * g[std::size_t(j)].transpose();
+        }
+        out.centroid_xy_var = V;
+    }
+    return out;
+}
+
+}  // namespace rc::vis_legacy_legacy
