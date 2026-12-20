@@ -12,6 +12,8 @@
 #include "countable_data_solid.h"   // NI1 v3 R16: the neighbours' data-only solids for the recursion
 #include "countable_fitter.h"
 #include "countable_birth_seed.h"
+#include "countable_birth_censored.h"   // step 3c: the free seed's censored extent
+#include "countable_face_obs.h"         // rc::face::border_touch (the mask's border contact)
 #include "countable_room_walls.h"   // WF1: a polygon edge as a wall (orientation normal)
 #include "../../common/detectability/detectability.h"   // rc::detect::p_detect (K2b ghost_p_vis)
 
@@ -746,6 +748,32 @@ std::function<float(const Eigen::Vector3f&)> CountableFitter::build_membership(c
                                sl.confidence);
 }
 
+double CountableFitter::birth_end_cut(int slice_index, const Eigen::Matrix4f& zed_T_room, const Eigen::Vector3f& p) const
+{
+    if (slice_index < 0 or not mask_ingestor_ or rgb_frame_.empty()) return 0.0;
+    const auto& pkt = mask_ingestor_->packet();
+    if (not pkt.valid or slice_index >= static_cast<int>(pkt.slices.size())) return 0.0;
+    const auto& sl = pkt.slices[slice_index];
+    const std::size_t b = std::min(sl.pixel_begin, pkt.mask_pixels.size()), e = std::min(sl.pixel_end, pkt.mask_pixels.size());
+    if (e <= b or not projection_->ensure_camera()) return 0.0;
+    const int cols = rgb_frame_.cols, rows = rgb_frame_.rows;
+    const float f = projection_->focal_px(cols, rows);
+    if (not (f > 0.0f)) return 0.0;
+    const auto mm = rc::MaskMembership::build(std::span<const Eigen::Vector2f>(pkt.mask_pixels.data() + b, e - b));
+    if (mm.empty()) return 0.0;
+    const float stride = mm.stride_px();
+    const std::vector<Eigen::Vector2f> px(pkt.mask_pixels.begin() + std::ptrdiff_t(b), pkt.mask_pixels.begin() + std::ptrdiff_t(e));
+    const auto touch = rc::face::border_touch(px, cols, rows, stride);
+    const auto uv = projection_->project_to_zed(zed_T_room, p, cols, rows);
+    if (not uv) return 1.0;   // off the image: certainly cut
+    const double spx = rc::projection_sigma_px(f, std::max(1e-3f, (*uv)(2)), cfg_.existence_sensor_sigma_m, 0.0f, 0.0f, stride);
+    const double d[4] = {double((*uv)(0)), double(cols) - 1.0 - double((*uv)(0)), double((*uv)(1)), double(rows) - 1.0 - double((*uv)(1))};
+    double keep = 1.0;
+    for (int k = 0; k < 4; ++k)
+        if (touch[std::size_t(k)]) keep *= 1.0 - rc::face::Phi((double(stride) - d[k]) / std::max(1e-3, spx));
+    return 1.0 - keep;
+}
+
 std::optional<rc::complement::MaskComplement> CountableFitter::build_complement(const CountableInstance& inst, int slice_index,
                                                                                 const Eigen::Matrix4f& zed_T_room,
                                                                                 const Eigen::Vector3f& cam_origin, float mot_pos_var,
@@ -780,6 +808,7 @@ std::optional<rc::complement::MaskComplement> CountableFitter::build_complement(
     mc.occluders.floor = false;   // a floor-standing object's own footprint is not hidden by the floor
     mc.occluders.walls = lidar_channel_.room_walls();
     mc.occluders.neighbours = neighbours;
+    mc.openings = room_openings_;
     // The inputs of project and signed_px, for the replay dump (rc::replay::rebuild_complement rebuilds both from them), and the
     // probe guard on the replay's pinhole copy. Only when this belief writes a dump: the term never reads them, so the update is the
     // same with or without (the mask pixels are ~140 KB on a bed frame, copied again with every frame copy).
@@ -1568,6 +1597,37 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                     if (conditional_seed)
                         if (const auto rTz = projection_->room_T_zed_matrix(inst.last_mask_timestamp_ms); rTz)
                             rc::seed_unseen_behind(s0.cx, s0.cy, s0.h, s0.yaw, mom, rTz->block<2, 1>(0, 3).cast<float>());
+                    // Step 3c (Model.FaceObservations): the width along the box axis is CENSORED by what the first view could see.
+                    // Each end of the banded cloud is cut (the mask touches the image border there) or not; a cut end bounds the
+                    // width instead of setting it (rc::censored_extent: the class prior given w ≥ the seen extent, anchored at the
+                    // uncut end). Never the extent of a cut cloud (12-20 sofa_11 was born 0.8 m from a cut mask).
+                    if (cfg_.face_observations)
+                        if (const auto rTz = projection_->room_T_zed_matrix(inst.last_mask_timestamp_ms); rTz)
+                        {
+                            const Eigen::Matrix4f zTr = rTz->inverse().cast<float>();
+                            const Eigen::Vector2f u(std::cos(s0.yaw), std::sin(s0.yaw)), c0(s0.cx, s0.cy);
+                            std::vector<float> a;
+                            for (const auto& q : pts)
+                                if (q.z() >= z_lo and q.z() <= z_hi) a.push_back((q.head<2>() - c0).dot(u));
+                            if (a.size() >= 10)
+                            {
+                                const auto ends = rc::censored_extent(a, 0.0, 0.0, cfg_.ai2_prior_footprint_m, cfg_.ai2_prior_footprint_std);
+                                const float zm = 0.5f * (z_lo + z_hi);
+                                const auto at = [&](double s) { const Eigen::Vector2f xy = c0 + float(s) * u; return Eigen::Vector3f(xy.x(), xy.y(), zm); };
+                                const double pl = birth_end_cut(observation.slice_index, zTr, at(ends.lo));
+                                const double ph = birth_end_cut(observation.slice_index, zTr, at(ends.hi));
+                                const auto r = rc::censored_extent(a, pl, ph, cfg_.ai2_prior_footprint_m, cfg_.ai2_prior_footprint_std);
+                                if (r.ok)
+                                {
+                                    std::print("[{}] birth censored width (3c): seen {:.2f} m [{:+.2f},{:+.2f}] P(cut) lo {:.2f} hi {:.2f} → w {:.2f} "
+                                               "(prior | w≥seen {:.2f}), centre shift {:+.2f} along yaw {:.1f}°\n", inst.node_name,
+                                               r.hi - r.lo, r.lo, r.hi, pl, ph, r.w, r.w_trunc, r.centre, s0.yaw * 57.29578f);
+                                    s0.w = float(r.w);
+                                    const Eigen::Vector2f c1 = c0 + float(r.centre) * u;
+                                    s0.cx = c1.x(); s0.cy = c1.y();
+                                }
+                            }
+                        }
                     // ★BORN ON THE FURNITURE PRIORS (owner 2026-11-14): room-axis yaw, back on the nearest wall — for a class that
                     // declares a back-face attachment only (F1 round 9 a, rc::birth_on_wall); any other keeps this cold-start seed.
                     // CB1: the first view — the camera origin and the robot's pose covariance at the mask's capture stamp, and

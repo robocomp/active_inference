@@ -44,6 +44,16 @@ namespace rc::vis
 {
 inline constexpr int kVisGrid = 8;   // NUMERICAL: quadrature samples per face edge (kVisGrid² per face)
 
+// A door in a wall of the room outline (door_concept's node: local x along the wall, width_m, height_m, door_open_prob). The wall is
+// solid at a crossing point p unless p lies in the door's span (|s| < w/2 along the wall, z < height) and the leaf is open:
+// P(solid) = 1 − p_open · Φ((w/2 − |s|)/σ) · Φ((z0 + height − z)/σ). `wall` is the outline edge it stands in (nearest at staging).
+struct Opening
+{
+    int wall = -1;
+    Eigen::Vector2d c = Eigen::Vector2d::Zero(), u = Eigen::Vector2d::UnitX();   // centre and along-wall unit, room frame
+    double half_w = 0.0, z0 = 0.0, height = 0.0, p_open = 0.5, sigma = 0.02;
+};
+
 struct Box   // the hypothesis θ, room frame
 {
     double cx = 0.0, cy = 0.0, z0 = 0.0, H = 0.0, w = 0.0, h = 0.0, yaw = 0.0;   // w along the box x axis, h along its y axis
@@ -63,6 +73,7 @@ struct Camera
     // occluder's prior P(occluded) is updated by whether the mask shows the object along the sample's ray; unset ⇒ the prior alone.
     std::function<double(double col, double row)> signed_px;
     double eps = 0.0;
+    const std::vector<Opening>* openings = nullptr;          // doors in occluders->walls (by wall index); null ⇒ every wall is solid
 };
 
 struct Uncertainty { double sigma_yaw = 0.1, sigma_H = 0.1; };   // predicted stds (posterior quantities)
@@ -98,8 +109,6 @@ inline bool inside_box(const rc::ai::beam::ForeignBox& nb, const Eigen::Vector3d
 inline VisiblePart visible_part(const Box& b, const Camera& cam, const Uncertainty& u, bool keep_samples = false)
 {
     VisiblePart out;
-    rc::ai::beam::RoomSurfaces walls_only;   // the room surfaces; the neighbours are tested per sample below
-    if (cam.occluders) { walls_only = *cam.occluders; walls_only.neighbours.clear(); }
     const double c = std::cos(b.yaw), s = std::sin(b.yaw);
     const Eigen::Vector3d ex(c, s, 0.0), ey(-s, c, 0.0), ez = Eigen::Vector3d::UnitZ();
     const Eigen::Vector3d ctr(b.cx, b.cy, b.z0 + 0.5 * b.H);
@@ -161,18 +170,46 @@ inline VisiblePart visible_part(const Box& b, const Camera& cam, const Uncertain
                         const double vx = cam.point_var ? cam.point_var(rho) : 0.0;
                         const double rmax = rho + 10.0 * std::sqrt(vx) + 1.0;
                         const Eigen::Vector3d uu = d / rho;
-                        auto oc = rc::ai::beam::first_room_crossing(cam.origin, uu, rmax, walls_only);
+                        // P(nothing in front) = Π over every surface the ray crosses of (1 − P(solid there)·P(it is in front of x)):
+                        // a ray through an open door can still be stopped by the wall behind it, so not only the first crossing counts
+                        const auto hide = [&](double t, double sigma_r, double p_solid)
+                        { pun *= 1.0 - p_solid * vis_Phi((rho - t) / std::max(1e-4, std::sqrt(sigma_r * sigma_r + vx))); };
+                        const auto& walls = cam.occluders->walls;
+                        for (std::size_t wi = 0; wi < walls.size(); ++wi)
+                        {
+                            const auto& w = walls[wi];
+                            const Eigen::Vector2d e = w.b - w.a, dd = uu.head<2>();
+                            const double den = dd.x() * e.y() - dd.y() * e.x();
+                            if (den == 0.0) continue;
+                            const Eigen::Vector2d q = w.a - cam.origin.head<2>();
+                            const double t = (q.x() * e.y() - q.y() * e.x()) / den, sg = (q.x() * dd.y() - q.y() * dd.x()) / den;
+                            if (not (t > 0.0 and t <= rmax and sg >= 0.0 and sg <= 1.0)) continue;
+                            const double sigma_r = w.sigma / (std::abs(den) / e.norm());
+                            double p_solid = 1.0;
+                            if (cam.openings)
+                            {
+                                const Eigen::Vector3d pc = cam.origin + t * uu;
+                                for (const auto& op : *cam.openings)
+                                {
+                                    if (op.wall != int(wi)) continue;
+                                    const double s_al = std::abs((pc.head<2>() - op.c).dot(op.u));
+                                    const double in_span = vis_Phi((op.half_w - s_al) / std::max(1e-4, op.sigma))
+                                                         * vis_Phi((op.z0 + op.height - pc.z()) / std::max(1e-4, op.sigma));
+                                    p_solid *= 1.0 - op.p_open * in_span;
+                                }
+                            }
+                            hide(t, sigma_r, p_solid);
+                        }
                         // a neighbour hides x only if x is not inside it, nor the camera: two solids do not overlap, so a neighbour that
                         // contains part of this hypothesis competes for the same space (a duplicate fragment) rather than standing in
                         // front of it — the existence layer's rule (countable_pmb.h: "not the one it stands in, not one the camera
-                        // stands in"), asked per surface sample
+                        // stands in"), asked per surface sample. (The floor is never an occluder here: the complement stages it off.)
                         for (const auto& nb : cam.occluders->neighbours)
                         {
                             if (not rc::ai::beam::usable(nb) or inside_box(nb, x) or inside_box(nb, cam.origin)) continue;
                             const auto bx = rc::ai::beam::first_box_crossing(nb, cam.origin, uu, rmax);
-                            if (bx.t < oc.t) { oc.t = bx.t; oc.sigma_r = bx.sigma_r; }
+                            if (std::isfinite(bx.t)) hide(bx.t, bx.sigma_r, 1.0);
                         }
-                        if (std::isfinite(oc.t)) pun = vis_Phi((oc.t - rho) / std::max(1e-4, std::sqrt(oc.sigma_r * oc.sigma_r + vx)));
                         // the posterior given the mask: an object pixel along the ray says the object is seen there (a map wall or a
                         // neighbour in front would have given its own pixel, an object label only at the error rate ε); a pixel off
                         // the mask says the reverse. P(in mask) is soft, Φ(signed_px / σ_px). No known occluder (pun = 1) ⇒ unchanged.

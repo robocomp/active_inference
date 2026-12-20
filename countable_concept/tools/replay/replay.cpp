@@ -616,7 +616,7 @@ int main(int argc, char** argv)
             const std::string& n = *it;
             if (n == "dt_s" or (n.size() > 5 and n.ends_with(".dt_s"))) { no_dt = true; it = missing.erase(it); }
             // step 3b: a dump older than Model.FaceObservations was recorded with the point term — the default (false) IS the live run
-            else if (n.ends_with("face_observations") or n.ends_with("face_occlusion")) it = missing.erase(it);
+            else if (n.ends_with("face_observations") or n.ends_with("face_occlusion") or n.ends_with("openings")) it = missing.erase(it);
             else ++it;
         }
         if (no_dt)

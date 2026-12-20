@@ -946,3 +946,9 @@ target_include_directories(visible_part_test PRIVATE ../src ../../common)
 target_compile_options(visible_part_test PRIVATE -O2)
 target_link_libraries(visible_part_test PRIVATE Eigen3::Eigen)
 add_test(NAME visible_part_test COMMAND visible_part_test)
+
+# Step 3c (2026-12-20): birth with censored extents (a cut end bounds the width; the seed anchors at the uncut end).
+add_executable(birth_censored_test birth_censored_test.cpp)
+target_include_directories(birth_censored_test PRIVATE ../src)
+target_compile_options(birth_censored_test PRIVATE -O2)
+add_test(NAME birth_censored_test COMMAND birth_censored_test)

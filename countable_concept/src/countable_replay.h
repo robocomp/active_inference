@@ -102,11 +102,14 @@ template <class V> void fields(V& v, rc::ai::beam::RoomSurfaces& x)
     v("floor", x.floor); v("floor_z", x.floor_z); v("floor_sigma", x.floor_sigma); v("walls", x.walls);
     rebuilt(v, "neighbours");   // = the frame's foreign_boxes (build_complement's argument), not stored twice
 }
+template <class V> void fields(V& v, rc::vis::Opening& x)
+{ v("wall", x.wall); v("c", x.c); v("u", x.u); v("half_w", x.half_w); v("z0", x.z0); v("height", x.height); v("p_open", x.p_open); v("sigma", x.sigma); }
 template <class V> void fields(V& v, rc::complement::MaskComplement& x)
 {
     v("origin", x.origin); rebuilt(v, "project"); rebuilt(v, "signed_px"); v("f_px", x.f_px); v("stride_px", x.stride_px);
     v("sigma_range_m", x.sigma_range_m); v("sigma_chain_m", x.sigma_chain_m); v("mot_pos_var_m2", x.mot_pos_var_m2); v("eps", x.eps);
     v("px_per_point", x.px_per_point); v("occluders", x.occluders); v("source", x.source);
+    v("openings", x.openings);   // step 3 (an older dump lacks it: no doors, every wall solid — as it ran)
 }
 template <class V> void fields(V& v, rc::manifest::SizeComponent& x)
 { v("weight", x.weight); v("mean", x.mean); v("std", x.std); v("round_frac", x.round_frac); }   // round_frac: NI1 F1 (missing ⇒ 0)

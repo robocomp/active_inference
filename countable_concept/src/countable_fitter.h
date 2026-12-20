@@ -40,6 +40,7 @@
 
 #include "countable_config.h"        // rc::CountableConfig
 #include "countable_latent_inputs.h" // rc::LatentInputs, persistent_latent_inputs
+#include "countable_visible_part.h"    // rc::vis::Opening (the working room's doors, set_room_openings)
 #include "../../common/track_log/track_log.h"   // rc::tracklog::RobotPose
 #include "countable_motion.h"        // rc::motion_cm — the fresh ego-motion common-mode (BB2)
 #include "countable_instance.h"      // rc::CountableInstance, CountableState
@@ -211,6 +212,9 @@ public:
     bool has_room_polygon() const { return room_polygon_.size() >= 3; }
     std::optional<float> room_axis() const;   // the room's principal axis (rad, mod 90°)
     const std::vector<Eigen::Vector2f>& room_polygon() const { return room_polygon_; }
+    // The doors of the working room (door_concept's nodes), each on the outline edge it stands in: the visibility renderer's wall
+    // openings (countable_visible_part.h). Staged with set_room_geometry by the worker; empty ⇒ every wall is solid.
+    void set_room_openings(std::vector<rc::vis::Opening> o) { room_openings_ = std::move(o); }
     WallRef nearest_wall(const Eigen::Vector2f& q) const;
     float   room_span(const WallRef& w) const;   // CB1: the room's extent along w's inward normal (0 = unknown)
     // Part B (chain covariance): enable adding the localization/chain term J·Σ_chain·Jᵀ (measurement
@@ -368,6 +372,7 @@ private:
 
     Eigen::Vector2f                room_interior_ = Eigen::Vector2f::Zero();   // vertex mean: logged to the replay only (WF1: no longer picks the back face or a normal)
     std::vector<Eigen::Vector2f>   room_polygon_;                              // room walls: wall-flush factor
+    std::vector<rc::vis::Opening>  room_openings_;                             // doors in those walls (set_room_openings)
     bool                           have_room_geometry_ = false;
 
     // ── Camera attributes, LiDAR measures (Model.LidarMeasuresOnGated; spec 2026-11-15 lidar-measures §7c) ──────────
@@ -415,6 +420,9 @@ private:
     // Dining free space (owner 12-13): this slice's mask COMPLEMENT for the camera free-space term (countable_mask_complement.h) — the
     // same slice pixels, extrinsic at the mask stamp and projection σ as build_membership; walls + the neighbours as occluders.
     // nullopt when any input is missing (no slice, no delivered size, no camera): no term this update.
+    // Step 3c: P(the cloud is CUT at room point p) — p's pixel past a border the slice's mask touches (soft by the projection σ at
+    // p's depth), 1 off the image. 0 when no image/mask is staged (nothing says cut: the cloud's extent, as before).
+    double birth_end_cut(int slice_index, const Eigen::Matrix4f& zed_T_room, const Eigen::Vector3f& p) const;
     std::optional<rc::complement::MaskComplement> build_complement(const CountableInstance& inst, int slice_index,
                                                                    const Eigen::Matrix4f& zed_T_room, const Eigen::Vector3f& cam_origin,
                                                                    float mot_pos_var,

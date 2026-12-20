@@ -1028,6 +1028,7 @@ void CountableBelief::accumulate_faces(const CountableBeliefState& s, const Coun
     vc.occluders = params_.face_occlusion ? &cm.occluders : nullptr;   // off by default: no P(wall solid) yet (countable_visible_part.h)
     vc.signed_px = [&cm](double c, double r) { return double(cm.signed_px(float(c), float(r))); };
     vc.eps = cm.eps;
+    vc.openings = &cm.openings;
     const rc::vis::Uncertainty vu{double(in.sigma_yaw), double(in.sigma_H)};
     const auto span = params_.span();
     in.measured = [&](float cx, float cy, float H, float w, float h, float yaw)

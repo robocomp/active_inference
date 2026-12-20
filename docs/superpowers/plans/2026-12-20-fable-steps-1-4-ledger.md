@@ -59,3 +59,16 @@ Branch `feat/view-information`, worktree `active_inference.worktrees/view-inform
 - ctest: all pass except the 5 registered known failures (class_mixup_armchair, motion_weight_spin/rho0, pmb_calibration,
   instability_sigma_parked); all changed code is behind face_observations = true, which none of them set.
 - Not yet wired: predicted mask → association (3d), visible fraction → P_D, the canvas overlay.
+
+## Step 3 — door openings + 3c (12-20, owner: "use the door nodes for wall openings, then continue with 3c")
+- Doors: the worker reads the working room's doors (rc::world::doors_of_room: door_concept `object` nodes, local x along the wall,
+  width_m, height_m, door_open_prob; missing P(open) ⇒ 1/2) into rc::vis::Opening on the nearest outline edge; staged through the
+  fitter into every frame's MaskComplement (`openings`, dumped; older dumps lack it ⇒ every wall solid). The renderer's wall term is
+  now P(solid at the crossing) = Π_doors (1 − p_open·Φ(span)·Φ(below lintel)) and occlusion is a PRODUCT over every crossing in front
+  of the sample (a ray through an open door can still hit the wall behind). Test: open / closed / low-lintel door. Model.FaceOcclusion
+  stays default OFF until a live run with doors shows it (the tapes carry no doors); neighbours still lack an existence probability.
+- 3c: `countable_birth_censored.h` rc::censored_extent — per end P(cut) (fitter birth_end_cut: projection past a border the slice's
+  mask touches, 1 off-image), mixture over the four cut cases; a cut end gives E[w | w ≥ seen] under the class prior, anchored at the
+  uncut end; never the cut cloud's extent. In the free cold-start seed under Model.FaceObservations (log "[birth censored width (3c)]").
+  Test birth_censored_test (6 cases). Wall-seeded classes unchanged (already class means).
+- Replays with defaults identical to vp3 (births and doors are not re-run from tapes): verification is live.

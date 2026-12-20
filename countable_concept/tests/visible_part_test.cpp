@@ -111,6 +111,29 @@ int main()
         CHECK(vb.measured[rc::vis::kNX] < v0.measured[rc::vis::kNX]);
         CHECK(vb.measured[rc::vis::kPX] > 0.95);
     }
+    // 4c. the certain wall of case 4 with a DOOR in it (x ∈ [−1.0, −0.3], 2 m high): open ⇒ the left end is seen through it; closed
+    //     (p_open 0) ⇒ hidden as before; open but a 0.3 m-high opening (the rays cross the wall plane at z ≈ 0.5–1.0) ⇒ hidden
+    {
+        rc::ai::beam::RoomSurfaces occ;
+        occ.floor = false;
+        occ.walls.push_back({Eigen::Vector2d(-3.0, 1.5), Eigen::Vector2d(-0.2, 1.5), 0.02});
+        std::vector<rc::vis::Opening> doors(1);
+        doors[0].wall = 0; doors[0].c = {-0.65, 1.5}; doors[0].u = {1.0, 0.0}; doors[0].half_w = 0.35; doors[0].height = 2.0;
+        doors[0].p_open = 1.0;
+        auto cam = pinhole({0.0, 0.0, 1.2});
+        cam.occluders = &occ;
+        cam.openings = &doors;
+        const auto vo = rc::vis::visible_part(sofa, cam, u);
+        doors[0].p_open = 0.0;
+        const auto vc = rc::vis::visible_part(sofa, cam, u);
+        doors[0].p_open = 1.0; doors[0].height = 0.3;
+        const auto vl = rc::vis::visible_part(sofa, cam, u);
+        std::printf("door:         open m_nx %.3f  closed %.3f  low lintel %.3f\n", vo.measured[rc::vis::kNX], vc.measured[rc::vis::kNX],
+                    vl.measured[rc::vis::kNX]);
+        CHECK(vo.measured[rc::vis::kNX] > 0.9);
+        CHECK(vc.measured[rc::vis::kNX] < 0.05);
+        CHECK(vl.measured[rc::vis::kNX] < 0.05);
+    }
     // 4b. a duplicate fragment (a neighbour box over the sofa's left half) does not hide the sofa: overlapping solids compete for the
     //     space; the same box 1 m in front of the camera's line to the left end does hide it
     {
