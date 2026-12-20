@@ -145,6 +145,25 @@ int main()
         const auto r = trk::replay_tape(write_tape(dir / "d.bin", {}), dir.string(), RC_BUILD_ID);
         check(r.error.empty() and r.ex_frames == 0 and r.ex_removals_replay == 0, "(d) an older tape: no existence replayed");
     }
+    // (e) the keep rule reads OCCUPANCY (owner 12-20): a newborn with the class prior 0.8, looked at but out of view (P_D 0: no
+    // evidence), stays at L_occ 0 and is KEPT; under the product rule it sat at 0.4 and was deleted.
+    {
+        constexpr float kInf = std::numeric_limits<float>::infinity();
+        const float L8 = std::log(0.8f / 0.2f);
+        rc::exist::ExistenceBelief occ(0.0f, kInf), cls(L8, kInf);
+        int run = 0;
+        ex::ClassCells cells;
+        ex::LookIn lk;
+        lk.id = 7; lk.looked = true; lk.first = true; lk.pd = 0.0f; lk.cell = 0; lk.m_cell = 0.8;
+        lk.mean = {1.0f, 2.0f}; lk.P = 0.01f * Eigen::Matrix2f::Identity(); lk.det_mean = lk.mean;
+        const std::vector<ex::LookIn> looks{lk};
+        const std::vector<ex::NodeState> st{{&occ, &cls, &run, false, L8}};
+        const rc::capture::LookAcf acf;
+        const auto res = ex::step(looks, st, cells, {1e-6, 9.21, 0.01f, &acf}, {{-2.0f, -2.0f}, {5.0f, -2.0f}, {5.0f, 6.0f}, {-2.0f, 6.0f}});
+        check(res[0].keep and std::abs(res[0].p_room - 0.5f) < 1e-6f,
+              std::format("(e) newborn, class prior 0.8, no evidence: kept at p_occ·in-room {:.3f} (product would be {:.3f})", res[0].p_room,
+                          0.5f * 0.8f));
+    }
     fs::remove_all(dir);
     std::printf("%s (%d failure%s)\n", fails == 0 ? "ALL PASS" : "FAILED", fails, fails == 1 ? "" : "s");
     return fails == 0 ? 0 : 1;

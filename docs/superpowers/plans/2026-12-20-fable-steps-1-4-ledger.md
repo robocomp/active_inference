@@ -52,6 +52,8 @@ Stage A shows it. Order now:
   birth. Live 12-20 tour: "removing sofa … L=0.3" (σ(0.3)·0.8 = 0.46). The owner's 12-19 ruling says "delete when L < 0"; the code
   deletes at L_occ < logit(0.5/0.8) = +0.51 when the class factor is 0.8. Needs the owner's reading: which L (occupancy, or the
   product's log-odds) and whether the class factor enters the delete decision.
+- OWNER RULING 12-20 (on the defect above): delete on OCCUPANCY only, p_occ·in-room < ½ (L_occ < 0); the class factor removes on
+  its own evidence (apply_class_factor). Done in ex::step; existence_tape_test (e) pins the newborn case (kept at 0.5, product 0.4).
 - Ruling: no tape version bump (a new event type, no field changed meaning) — cost if wrong: none, readers skip unknown types.
 
 ## Step 2 — Stage A tapes (live): 3 objects × 8 manoeuvres in an empty room. Needs the sim world + fleet. Not started.

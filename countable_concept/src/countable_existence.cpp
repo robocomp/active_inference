@@ -213,7 +213,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
         const auto t_rm = rc::sub_stage(&rc::TickTiming::ex_removal);   // [timing] removal + graph delete
         if (auto it = fitter.instances().find(id); it != fitter.instances().end())
         {
-            std::print("{}: [existence] removing {} id={}: P(exists) x in-room = 0 (L={:.1f}, in-room {:.2f}), keeping it has no value\n",
+            std::print("{}: [existence] removing {} id={}: P(occupied) x in-room < 1/2 (L={:.2f}, in-room {:.2f})\n",
                        cfg_.agent_name, cfg_.concept_class, id, it->second.existence.logodds(), it->second.ex_in_room);
             // Record BEFORE teardown, while the existence state that justified the kill is readable.
             if (on_remove) on_remove(id, it->second);

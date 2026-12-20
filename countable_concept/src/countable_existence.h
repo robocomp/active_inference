@@ -4,8 +4,9 @@
  * ONE model (countable_existence_model.h): a node is a Bernoulli whose log-odds is predicted by the class's permanence hazard and
  * updated, on every NEW mask frame, by the tracker's association outcome under the MEASURED detector (P_D by visibility × range,
  * averaged over the node's pose belief, line of sight through the room's walls and the known furniture) and the class's measured
- * clutter. A node is deleted only when the P(exists) consumers read has underflowed (or its pose belief lies wholly outside the
- * room): consumers price p (the controller's OX1), so keeping a node with p > 0 costs nothing a consumer does not already price.
+ * clutter. A node is deleted when its OCCUPANCY data stop favouring it, P(occupied)·in-room < ½ (owner 12-19 option 2, "L < 0", read
+ * 12-20 as the occupancy log-odds: the class factor removes on its own evidence, apply_class_factor). Consumers still read the
+ * product p (the controller's OX1).
  * No clamp, no tanh, no debounce, no LiDAR/contour existence channel — see the model header for why each went.
  * Plain class (no Q_OBJECT); runs on the main thread.
  */

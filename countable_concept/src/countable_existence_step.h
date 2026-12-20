@@ -79,7 +79,7 @@ struct LookOut
     double own = 1.0;               // its own association share
     double absent_q = 0.0;          // P(a hit | ¬E): clutter or a neighbour's mask (the look gain's p_f)
     float  in_room = 1.0f;          // the pose belief's mass inside the room
-    float  p_room = 0.0f;           // P(exists) × in-room after the update
+    float  p_room = 0.0f;           // P(occupied) × in-room after the update (the keep decision's number)
     bool   keep = true;             // the decision (owner 12-19 option 2)
 };
 
@@ -173,8 +173,10 @@ inline std::vector<LookOut> step(std::span<const LookIn> looks, std::span<const 
         o.own = own;
         o.absent_q = absent.q;
         o.in_room = in_room_mass(poly, lk.mean, lk.P);
-        // the decision (owner 12-19, option 2): keep while the data favour the object, p·in-room ≥ ½ (L ≥ 0)
-        o.p_room = existence_p(*st[n].occ, *st[n].cls, st[n].label_in_occupancy, st[n].label_prior_L) * o.in_room;
+        // the decision (owner 12-19 option 2, read 12-20): keep while the OCCUPANCY data favour the object, p_occ·in-room ≥ ½ (L ≥ 0).
+        // The class factor does not enter: it has its own removal on its own evidence (apply_class_factor). With the product here a
+        // newborn (L_occ 0, p_label_true 0.8) started at 0.4, on the deletion side (live 12-20: "removing sofa … L=0.3").
+        o.p_room = st[n].occ->p_exists() * o.in_room;
         o.keep = keep(o.p_room);
     }
     return out;
