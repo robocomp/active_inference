@@ -343,21 +343,32 @@ inline std::optional<Visibility> fov_share(const View& v, const ClassBox& b, con
 // silhouette). It and the geometric share V measure the SAME hidden region — the known furniture of another class is what draws those
 // masks — so they combine as one: the larger hidden share, min(unoccluded, V) (nested hidden sets; their product would count the same
 // table twice). Fully hidden ⇒ exactly 0 ⇒ LR = 1 (occlusion HOLDS).
+// `frame` (step 3, default < 0 = unknown): the share of the object inside the camera FRAME from the visibility renderer
+// (countable_visible_part.h frame_share: the box's real surface, both image axes, solid-angle weighted). When given it replaces the
+// angular fov_share as the table's FOV covariate — the same quantity, measured on the model instead of a horizontal circle of radius
+// max(w, h)/2 — and the range is the centre's distance.
 inline float P_D(const Rates& r, const View& v, const ClassBox& b, const std::vector<Eigen::Vector2f>& poly, const Eigen::Vector2f& x,
-                 float unoccluded = 1.0f)
+                 float unoccluded = 1.0f, float frame = -1.0f)
 {
-    const auto vis = fov_share(v, b, x);
-    if (not vis) return 0.0f;
+    float fov = 0.0f, range = 0.0f;
+    if (frame >= 0.0f)
+    {
+        fov = std::clamp(frame, 0.0f, 1.0f);
+        range = (x - v.cam).norm();
+    }
+    else if (const auto vis = fov_share(v, b, x); vis) { fov = vis->fov; range = vis->range; }
+    if (not (fov > 0.0f)) return 0.0f;
     const float share = std::min(std::clamp(unoccluded, 0.0f, 1.0f), visible_share(v, b, poly, x));
     if (not (share > 0.0f)) return 0.0f;
-    return std::clamp(r.pd(vis->fov, vis->range), 0.0f, kPdMax) * share;
+    return std::clamp(r.pd(fov, range), 0.0f, kPdMax) * share;
 }
 
 // P_D of a candidate whose position is uncertain: E_{x ~ N(x̂, P) | x in the room}[P_D(x)], 3×3 Gauss–Hermite on P's principal axes (nodes 0, ±√3σ;
 // weights 2/3, 1/6, 1/6 — a quadrature, not a model term).
 inline float P_D_marginal(const Rates& r, const View& v, const ClassBox& b, const std::vector<Eigen::Vector2f>& poly,
-                          const Eigen::Vector2f& m, const Eigen::Matrix2f& P, float unoccluded = 1.0f)
-{
+                          const Eigen::Vector2f& m, const Eigen::Matrix2f& P, float unoccluded = 1.0f, float frame = -1.0f)
+{   // `frame`: rendered at the MEAN and held over the quadrature nodes (⚑ flagged: the frame share's dependence on the position spread
+    // is not integrated; the range and the occlusion still are)
     const Eigen::SelfAdjointEigenSolver<Eigen::Matrix2f> es(0.5f * (P + P.transpose()));
     const Eigen::Vector2f sd = es.eigenvalues().cwiseMax(0.0f).cwiseSqrt();
     const float k = std::sqrt(3.0f), wq[3] = {2.0f / 3.0f, 1.0f / 6.0f, 1.0f / 6.0f}, nq[3] = {0.0f, k, -k};
@@ -369,10 +380,10 @@ inline float P_D_marginal(const Rates& r, const View& v, const ClassBox& b, cons
     {
         const Eigen::Vector2f x = m + es.eigenvectors().col(0) * (nq[a] * sd(0)) + es.eigenvectors().col(1) * (nq[c] * sd(1));
         if (not inside(poly, x)) continue;
-        s += wq[a] * wq[c] * P_D(r, v, b, poly, x, unoccluded);
+        s += wq[a] * wq[c] * P_D(r, v, b, poly, x, unoccluded, frame);
         wsum += wq[a] * wq[c];
     }
-    return wsum > 0.0f ? s / wsum : P_D(r, v, b, poly, m, unoccluded);
+    return wsum > 0.0f ? s / wsum : P_D(r, v, b, poly, m, unoccluded, frame);
 }
 
 // The missed-detection update of a Bernoulli's POSITION (PMB: the spatial density after a miss is ∝ (1 − P_D(x)) N(x; x̂, P)):

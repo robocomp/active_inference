@@ -774,8 +774,8 @@ double CountableFitter::birth_end_cut(int slice_index, const Eigen::Matrix4f& ze
     return 1.0 - keep;
 }
 
-std::optional<rc::PredictedDetection> CountableFitter::render_detection(const CountableInstance& inst, std::uint64_t stamp,
-                                                                        const std::array<bool, 4>& touch, float stride) const
+std::optional<rc::vis::VisiblePart> CountableFitter::render_visible(const CountableInstance& inst, std::uint64_t stamp,
+                                                                    const std::array<bool, 4>& touch, float stride) const
 {
     if (not cfg_.face_observations or not inst.ai2_initialized) return std::nullopt;
     if (rgb_frame_.empty() or not projection_->ensure_camera()) return std::nullopt;
@@ -802,11 +802,17 @@ std::optional<rc::PredictedDetection> CountableFitter::render_detection(const Co
     const auto& S = bel.covariance();
     const rc::vis::Uncertainty vu{std::sqrt(std::max(1e-8, double(S(5, 5)))), std::sqrt(std::max(1e-8, double(S(2, 2))))};
     const double z0 = bel.params().span().z0(double(s.H));
-    const auto vp = rc::vis::visible_part({s.cx, s.cy, z0, double(s.H) - z0, s.w, s.h, s.yaw}, vc, vu);
-    if (not (vp.area_px > 0.0)) return std::nullopt;   // nothing of it predicted in view: the centre, as before
+    return rc::vis::visible_part({s.cx, s.cy, z0, double(s.H) - z0, s.w, s.h, s.yaw}, vc, vu);
+}
+
+std::optional<rc::PredictedDetection> CountableFitter::render_detection(const CountableInstance& inst, std::uint64_t stamp,
+                                                                        const std::array<bool, 4>& touch, float stride) const
+{
+    const auto vp = render_visible(inst, stamp, touch, stride);
+    if (not vp or not (vp->area_px > 0.0)) return std::nullopt;   // nothing of it predicted in view: the centre, as before
     rc::PredictedDetection pd;
-    pd.xy = vp.centroid_xy.cast<float>();
-    pd.cov = vp.centroid_xy_var.cast<float>();
+    pd.xy = vp->centroid_xy.cast<float>();
+    pd.cov = vp->centroid_xy_var.cast<float>();
     if (not pd.xy.allFinite() or not pd.cov.allFinite()) return std::nullopt;
     return pd;
 }
@@ -832,6 +838,13 @@ std::optional<rc::PredictedDetection> CountableFitter::predicted_detection_frame
 {
     // before any mask: every image border can cut the object (a mask the border cuts touches it), the pixel grid at 1 px
     return render_detection(inst, stamp, {true, true, true, true}, 1.0f);
+}
+
+std::optional<float> CountableFitter::frame_share(const CountableInstance& inst, std::uint64_t stamp) const
+{
+    const auto vp = render_visible(inst, stamp, {true, true, true, true}, 1.0f);
+    if (not vp or not std::isfinite(vp->frame_share)) return std::nullopt;
+    return static_cast<float>(vp->frame_share);
 }
 
 std::optional<rc::complement::MaskComplement> CountableFitter::build_complement(const CountableInstance& inst, int slice_index,

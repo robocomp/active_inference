@@ -222,6 +222,22 @@ int main()
             CHECK(r.assignment[0] == -1);
         }
     }
+    // 7. P_D's frame share: whole sofa in frame ⇒ 1; the 900 px camera at x −1.6 with every border cutting ⇒ the seen part only (the
+    //    front face is in frame for x < −0.13 of [−0.975, 0.975], plus the nearer left end face: ≈ 0.55); the camera
+    //    beyond the back looking away (all behind) ⇒ 0.
+    {
+        const auto v = rc::vis::visible_part(sofa, pinhole({0.0, 0.0, 1.2}), u);
+        auto cam = pinhole({-1.6, 0.0, 1.2}, 900);
+        cam.touch = {true, true, true, true};
+        const auto vc = rc::vis::visible_part(sofa, cam, u);
+        auto back = pinhole({0.0, 5.0, 1.2});   // looks along +y from beyond the back: the sofa is behind it
+        back.touch = {true, true, true, true};
+        const auto vb = rc::vis::visible_part(sofa, back, u);
+        std::printf("frame share:  whole %.3f  right cut %.3f  behind %.3f\n", v.frame_share, vc.frame_share, vb.frame_share);
+        CHECK(std::abs(v.frame_share - 1.0) < 1e-9);
+        CHECK(vc.frame_share > 0.3 and vc.frame_share < 0.6);
+        CHECK(vb.frame_share == 0.0);
+    }
     std::printf("visible_part_test: %s\n", bad ? "FAILED" : "all passed");
     return bad ? 1 : 0;
 }

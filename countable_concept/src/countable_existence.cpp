@@ -110,7 +110,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
         CountableInstance* inst = nullptr;
         bool looked = false, first = false;
         double dt = -1.0, pf = 0.0, m_cell = 0.0, pd_pred = 0.0;
-        float pd = 0.0f, unoccluded = 1.0f;
+        float pd = 0.0f, unoccluded = 1.0f, frame = -1.0f;
         int cell = -1;
         Eigen::Vector2f mean;
         Eigen::Matrix2f P;
@@ -153,7 +153,9 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
         for (std::size_t k = 0; k < v.occluders.size(); ++k)
             if (owner[k] != id) vi.occluders.push_back(v.occluders[k]);
         const pmb::ClassBox box{bs.w, bs.h, span.z0(bs.H), bs.H};
-        lk.pd = pmb::P_D_marginal(rates_, vi, box, poly, lk.mean, lk.P, lk.unoccluded);
+        // step 3: the share in the camera frame from the visibility renderer (Model.FaceObservations), else the angular share
+        lk.frame = fitter.frame_share(inst, mask_stamp_ms).value_or(-1.0f);
+        lk.pd = pmb::P_D_marginal(rates_, vi, box, poly, lk.mean, lk.P, lk.unoccluded, lk.frame);
         lk.pf = ex::p_false(rates_.lambda_fa, a_view, lk.P + lk.det_cov + R2 * Eigen::Matrix2f::Identity(), cfg_.tracker_gate_mahalanobis);
         // the look is judged at its VIEW CELL's own detectability (a systematic miss from one place lowers that place's P_D)
         lk.cell = ex::view_cell(v.cam, lk.mean, rates_.pd);

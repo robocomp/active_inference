@@ -89,7 +89,10 @@ struct VisiblePart
     std::array<double, 5> unoccluded{};  // per face: mean P(unoccluded) over its samples (on the image)
     std::array<double, 4> measured{};    // per face PLANE (kPX..kNY): m_k
     double area_px = 0.0;                // predicted visible mask area (px²)
-    double area_px_uncut = 0.0;          // the same with every sample in the image and unoccluded (facing only): A / this = P_D's visible fraction
+    double area_px_uncut = 0.0;          // the same with every sample in the image and unoccluded (facing only, on-image samples only)
+    // the share of the object's visible surface INSIDE the frame (in-image only, occlusion excluded), solid-angle weighted over every
+    // facing sample on or off the image: P_D's field-of-view share (existence). With touch all four borders it is the frame's cut.
+    double frame_share = 0.0;
     Eigen::Vector2d centroid_px = Eigen::Vector2d::Zero();
     Eigen::Matrix2d cov_px = Eigen::Matrix2d::Zero();
     // the same mask's centroid on the ROOM plane (x, y of the visible surface, pixel-area weighted — what a mask's point-cloud
@@ -130,7 +133,7 @@ inline VisiblePart visible_part(const Box& b, const Camera& cam, const Uncertain
     }};
     // band_vis[j][k]: Σ in·unocc and the count over face j's samples in the grid column on plane k (j == k: the whole face)
     std::array<std::array<double, 4>, 5> band_sum{}, band_n{};
-    double W = 0.0, Wu = 0.0;
+    double W = 0.0, Wu = 0.0, Om = 0.0, Om_in = 0.0;
     Eigen::Vector2d m1 = Eigen::Vector2d::Zero();
     Eigen::Matrix2d m2 = Eigen::Matrix2d::Zero();
     Eigen::Vector2d mx = Eigen::Vector2d::Zero();
@@ -255,6 +258,12 @@ inline VisiblePart visible_part(const Box& b, const Camera& cam, const Uncertain
                     smp.weight = wgt;
                     sun += pun; nin += 1.0;
                 }
+                if (rho > 0.0)
+                {   // the frame share, in SOLID ANGLE (one measure on and off the image: an off-image sample has no pixel Jacobian)
+                    const double omega = A * std::abs(f.n.dot(d / rho)) / (rho * rho);
+                    Om += facing * omega;
+                    Om_in += facing * pin * omega;
+                }
                 sin_ += pin;
                 const double v = pin * pun;
                 if (j < 4) { band_sum[std::size_t(j)][std::size_t(j)] += v; band_n[std::size_t(j)][std::size_t(j)] += 1.0; }
@@ -281,6 +290,7 @@ inline VisiblePart visible_part(const Box& b, const Camera& cam, const Uncertain
     }
     out.area_px = W;
     out.area_px_uncut = Wu;
+    out.frame_share = Om > 0.0 ? Om_in / Om : 0.0;
     if (W > 0.0)
     {
         out.centroid_px = m1 / W;

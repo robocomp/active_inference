@@ -87,3 +87,14 @@ Branch `feat/view-information`, worktree `active_inference.worktrees/view-inform
 - Test (visible_part_test §6): uncut frontal centroid on axis, in front of the centre; right-border cut moves it to x −0.64 (seen part
   [−0.975, −0.13]); σ_yaw 0.6 raises the variance 10⁵×; the tracker rejects the sofa's own cut mask by its centre (m² 9.9) and keeps it
   with the prediction; a mask on the unseen side is rejected with the prediction (accepted by the centre gate before).
+
+## Step 3 — visible fraction → P_D (12-20, owner: "wire the visible fraction first, then the tour")
+- Renderer: `frame_share` = Σ facing·P(in)·Ω / Σ facing·Ω over every facing sample on or off the image (Ω the sample's solid angle,
+  one measure everywhere; occlusion excluded). The pixel-Jacobian `area_px_uncut` counts on-image samples only, so it is not used.
+- P_D (countable_pmb.h): optional `frame` replaces the angular fov_share (a horizontal circle of radius max(w,h)/2) as the detection
+  table's FOV covariate; range = centre distance; the occlusion share (visible_share, unoccluded) unchanged ⇒ no double count.
+  ⚑ flagged: rendered at the mean, held over the P_D_marginal quadrature nodes.
+- Existence's look uses `fitter.frame_share(inst, mask_stamp)` (every border cuts) under Model.FaceObservations; look_p_detect (a
+  HYPOTHETICAL standpoint for planning, no camera pose at a stamp) keeps the angular share.
+- Test §7: whole 1.000, right-border cut 0.546 (front face left of x −0.13 + the nearer left end), behind the camera 0.
+- ctest: only the 5 known failures.

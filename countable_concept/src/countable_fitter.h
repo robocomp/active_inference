@@ -223,6 +223,9 @@ public:
     std::optional<rc::PredictedDetection> predicted_detection(const CountableInstance& inst, int slice_index) const;
     // the same before any mask is known (existence's association, PH1): the view at `stamp`, every image border able to cut
     std::optional<rc::PredictedDetection> predicted_detection_frame(const CountableInstance& inst, std::uint64_t stamp) const;
+    // the share of `inst`'s visible surface inside the frame at `stamp` (every border cuts; no occlusion — existence has its own):
+    // P_D's field-of-view share under Model.FaceObservations. nullopt ⇒ the angular fov_share, as before.
+    std::optional<float> frame_share(const CountableInstance& inst, std::uint64_t stamp) const;
     WallRef nearest_wall(const Eigen::Vector2f& q) const;
     float   room_span(const WallRef& w) const;   // CB1: the room's extent along w's inward normal (0 = unknown)
     // Part B (chain covariance): enable adding the localization/chain term J·Σ_chain·Jᵀ (measurement
@@ -431,7 +434,10 @@ private:
     // Step 3c: P(the cloud is CUT at room point p) — p's pixel past a border the slice's mask touches (soft by the projection σ at
     // p's depth), 1 off the image. 0 when no image/mask is staged (nothing says cut: the cloud's extent, as before).
     double birth_end_cut(int slice_index, const Eigen::Matrix4f& zed_T_room, const Eigen::Vector3f& p) const;
-    // step 3d: the visibility renderer's predicted mask centroid (room XY) and its variance for `inst` seen at `stamp`
+    // step 3d: the visibility renderer for `inst` seen at `stamp` (nullopt: off, unfitted, or an input missing); its predicted mask
+    // centroid (room XY) and that centroid's variance
+    std::optional<rc::vis::VisiblePart> render_visible(const CountableInstance& inst, std::uint64_t stamp,
+                                                       const std::array<bool, 4>& touch, float stride) const;
     std::optional<rc::PredictedDetection> render_detection(const CountableInstance& inst, std::uint64_t stamp,
                                                            const std::array<bool, 4>& touch, float stride) const;
     std::optional<rc::complement::MaskComplement> build_complement(const CountableInstance& inst, int slice_index,
