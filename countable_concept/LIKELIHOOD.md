@@ -86,9 +86,10 @@ E_L = Σ_i E_i(θ)        (κ ≡ 1, rev 3.3.11)
 
 **Target.** The same face form as §3.1, with:
 - weights q_i (unfloored membership, from m_i = ε + (1−2ε)·q_i);
-- σ_k² = σ_lat² sin²ψ + σ_rng² cos²ψ + σ_s², with σ_lat from the azimuth step or the ring gap / √12, and σ_rng from the
+- σ_k² = σ_lat² sin²ψ + σ_rng² cos²ψ + σ_s², with σ_lat = (sample spacing projected on the ending surface, ρΔang/|sin β|) / √12
+  (spec amendment A1), and σ_rng from the
   Helios SensorModel;
-- m_k = 1 − Π_j(1 − ranged_j · labelled_j · resolved_j).
+- m_k = 1 − Π_j(1 − ranged_j · labelled_j · resolved_j), resolved per lattice axis (1−e^{−N_el})(1−e^{−N_az}) (amendment A2).
 
 Flag `Model.LidarFaceObservations`. Spec: as for §3.1.
 

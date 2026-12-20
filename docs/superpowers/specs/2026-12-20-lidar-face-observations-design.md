@@ -84,6 +84,21 @@ Input per frame: the staged rays `f.beam` (origin o, endpoints p_i, labels m_i) 
 - σ_s: the model surface's σ (`BeamRays::sigma_s`, model_sigma_m), as the beam has it.
 No new constant. The camera uses σ_lat = pixel σ / f × range and R̄ along the ray: the same form.
 
+**Amendment A1 (owner 2026-12-21; found by Task 4's L-shape test).** The angular spacing must be projected onto the surface
+that ends at the edge. Between two consecutive samples the edge can lie anywhere on that surface, not anywhere in angle. For
+surface j ending at plane k, seen at grazing angle β_jk (the angle between the ray to the band and surface j's plane):
+
+  s_jk = ρ · Δang_j / |sin β_jk|.
+
+- Δang_j is the ring gap for the top (j = top, a horizontal edge) and the azimuth step for a vertical face (a vertical edge).
+- σ_lat,k² = Σ_j w_jk · s_jk² / 12, where w_jk is face j's share of plane k's measurement (top_share generalised to every j).
+- |sin β| carries a NUMERICAL floor (1e-6) only to avoid 0/0. A ray parallel to the surface gives an unbounded spacing:
+  "no information", which is the honest limit.
+
+Worked case (the test): the LiDAR is at 1.075 m and the backrest top at 0.81 m, about 2.4 m away, so β ≈ 6.3°. With 2° rings,
+s ≈ 0.76 m and σ_lat ≈ 0.22 m. The unprojected form gave 0.027 m, 8× too small, and that pinned the depth.
+The camera's pixel σ has the same omission. Projecting it is deferred (limit L5); only the LiDAR uses A1 here.
+
 ### 4.4 Visibility m_k (the renderer)
 m_k = P(the position of face plane k is measured by labelled rays this frame), from `rc::vis::visible_part` with two
 viewpoints:
@@ -105,6 +120,21 @@ ray); for a Poisson count P(at least one) = 1 − exp(−N_jk). This is a model 
 not a threshold. Solid angle per ray = azimuth step × the local ring gap. The same factor with the pixel solid angle belongs
 in the camera renderer; it is part of this work under its OWN flag `Model.FaceResolved` (default false), so the replays
 report the camera change and the LiDAR change separately (§7).
+
+**Amendment A2 (owner 2026-12-21; supersedes the Poisson count above).** The samples form a LATTICE, not a Poisson
+scatter: LiDAR rings × azimuth columns, and for the camera, pixel rows × columns at the raster stride. A band seen across many
+azimuth columns but thinner in elevation than one ring gap is hit only if a ring falls inside it, however many columns it
+spans. So the factor is a product over the two lattice axes:
+
+  resolved_jk = (1 − exp(−N_el,jk)) · (1 − exp(−N_az,jk))
+
+- **LiDAR:** N_el = the band's elevation span seen from o / the local ring gap; N_az = its azimuth span / the azimuth step.
+  A span is max − min over the band's samples, plus one sample's own angular extent.
+- **Camera (`Model.FaceResolved`):** N_row and N_col = the band's projected row and column spans / stride_px.
+- (1 − e^{−N}) per axis is the probability that a randomly phased lattice line falls inside a span N gaps wide. It is a model
+  quantity, not a threshold.
+- In the test, the backrest top spans 0.71° of elevation against 2° rings, so N_el ≈ 0.36 for the whole top and far less
+  for its far-edge band. The 2-D count had called the rear plane measured (m 0.88).
 
 ### 4.5 What it does to the sofa (prediction to verify, not a target)
 LiDAR at 1.075 m above a 0.81 m sofa: the front, the arms' outer faces and the backrest top are ranged. Rays on the seat
@@ -140,6 +170,8 @@ is held by the camera, the class prior and the wall prior — honestly wide inst
 - L3. The offer/look-gain path keeps pricing LiDAR information with the beam: what a look is predicted to give and what the
   update takes differ for the LiDAR until the gain path is moved (follow-up, flagged in the ledger).
 - L4. Parts classes are measured on the box envelope only (as the camera's face term); interior part surfaces measure nothing.
+- L5. (A1) The camera's across-edge pixel σ is not yet projected onto the surface (1/|sin β|); a grazing top seen by the camera
+  stays over-confident along its far edge until that is done (follow-up, same model argument).
 
 ## 7. Verification and go / stop
 1. Unit (synthetic, before code is wired): a box seen by a ray fan — measured faces recover the plane within σ_k; a face
