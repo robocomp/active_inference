@@ -925,3 +925,10 @@ target_link_libraries(instability_precision_test PRIVATE Eigen3::Eigen)
 add_test(NAME instability_precision_test COMMAND instability_precision_test)
 # KNOWN FAILING (spec rev 3, the parked gap): a parked robot watching an object rock — nothing widens σ (λ̂ is logged only).
 add_test(NAME instability_sigma_parked_known_failing COMMAND instability_precision_test sigma)
+
+# Fable plan step 0 (2026-12-20): synthetic reproductions of the cap (footprint-boost energy jump) and the look-history saturation.
+# A REPRODUCTION, not a guard: it exits non-zero while the faults are present, so it is not registered with add_test.
+add_executable(step0_cap_repro_test step0_cap_repro_test.cpp ../src/countable_belief.cpp)
+target_include_directories(step0_cap_repro_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(step0_cap_repro_test PRIVATE -O2)
+target_link_libraries(step0_cap_repro_test PRIVATE Eigen3::Eigen)

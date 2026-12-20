@@ -1,0 +1,6 @@
+replay: final theta cx 0.468127 cy -2.722100 H 0.663284 w 1.938346 h 1.083664 yaw 1.339678
+replay: final std   cx 0.064856 cy 0.089151 H 0.021986 w 0.147258 h 0.040160 yaw 0.139133
+replay: max std     cx 0.116303 cy 0.291019 H 0.094520 w 0.687426 h 0.198415 yaw 0.139133 (every event after the first update)
+replay: gn steps 15473
+replay: 1138 frames carry the camera mask complement, 1138 rebuilt
+replay: 1138 updates; against the 1138 live results: max dth_live 0, max dP_live 0 (bit-identical)

@@ -131,6 +131,13 @@ int main(int argc, char** argv)
     bool seed_h_rule = false, theta_cov = false, wall_geom = false;
     bool f1_restage = false;
     bool restage_wall = false;   // WF1: re-stage each frame's wall by today's rule (COUNTERFACTUAL)
+    bool no_complement = false;
+    float depth_unobs = -1.0f;     // --depth-unobs X (COUNTERFACTUAL): footprint unobserved-axis boost precision (0 = off)
+    float top_precision = -1.0f;   // --top-precision X (COUNTERFACTUAL): the top anchor's precision (1/m²; 0 = off)
+    long gn_iters = -1;            // --gn-iters N (COUNTERFACTUAL): the GN iteration cap
+    bool to_given = false;   // --no-complement (COUNTERFACTUAL): drop the camera mask-complement term from every frame
+    std::string frames_file;     // --frames FILE: per update, the frame weights the engine was given (diagnostic)
+    std::string gn_trace_file;   // --gn-trace FILE: one row per GN step of every update in [--from, --to] (Model.GnTrace = 2)
     std::string outline_file;    // WF1 round 1: a room outline for frames recorded without one (COUNTERFACTUAL)
     float f1_gap = 0.0f;
     long neighbours_without_class = 0;
@@ -147,6 +154,22 @@ int main(int argc, char** argv)
         if (k == "--parts" and i + 1 < argc) { parts_manifests = argv[++i]; continue; }
         if (k == "--size-mixture" and i + 1 < argc) { size_mixture_manifests = argv[++i]; continue; }
         if (k == "--seed-h-rule") { seed_h_rule = true; continue; }
+        if (k == "--no-complement") { no_complement = true; continue; }
+        if (k == "--frames" and i + 1 < argc) { frames_file = argv[++i]; continue; }
+        if (k == "--depth-unobs" and i + 1 < argc)
+        {
+            const std::string_view a = argv[++i];
+            if (std::from_chars(a.data(), a.data() + a.size(), depth_unobs).ec != std::errc{}) { std::fprintf(stderr, "replay: bad --depth-unobs\n"); return 2; }
+            continue;
+        }
+        if (k == "--top-precision" and i + 1 < argc)
+        {
+            const std::string_view a = argv[++i];
+            if (std::from_chars(a.data(), a.data() + a.size(), top_precision).ec != std::errc{}) { std::fprintf(stderr, "replay: bad --top-precision\n"); return 2; }
+            continue;
+        }
+        if (k == "--gn-iters" and i + 1 < argc and parse_int(argv[i + 1], gn_iters)) { ++i; continue; }
+        if (k == "--gn-trace" and i + 1 < argc) { gn_trace_file = argv[++i]; continue; }
         if (k == "--theta-cov") { theta_cov = true; continue; }
         if (k == "--wall-geom") { wall_geom = true; continue; }
         if (k == "--restage-wall") { restage_wall = true; continue; }
@@ -163,6 +186,7 @@ int main(int argc, char** argv)
             f1_restage = true;
             continue;
         }
+        if (k == "--to") to_given = true;
         long* dst = k == "--from" ? &from : k == "--to" ? &to : nullptr;
         if (dst == nullptr or i + 1 >= argc or not parse_int(argv[i + 1], *dst))
         {
@@ -193,6 +217,13 @@ int main(int argc, char** argv)
                      outline_file.c_str(), outline.size());
         if (outline.size() < 3) { std::fprintf(stderr, "replay: bad --outline %s\n", outline_file.c_str()); return 2; }
     }
+    std::FILE* frames_out = frames_file.empty() ? nullptr : std::fopen(frames_file.c_str(), "w");
+    if (frames_out) std::fprintf(frames_out, "upd,cycle,npts,look_weight,lidar_look_weight,fresh_cam0,fresh_cam3,dt_s,rays,converged,gn_it\n");
+    std::FILE* gn_trace = gn_trace_file.empty() ? nullptr : std::fopen(gn_trace_file.c_str(), "w");
+    if (gn_trace)
+        std::fprintf(gn_trace, "upd,cycle,step,lambda,rho,pred,J_before,J_after,accepted,db_norm,"
+                               "b_cam,b_camx,b_lidar,b_theta,b_prior,a_cam,a_camx,a_lidar,a_theta,a_prior,"
+                               "d_cx,d_cy,d_H,d_w,d_h,d_yaw,d0s_cx,d0s_cy,d0s_H,d0s_w,d0s_h,d0s_yaw\n");
     if (not reader.open(argv[1]))
     {
         std::fprintf(stderr, "replay: %s\n", reader.error().c_str());
@@ -333,6 +364,11 @@ int main(int argc, char** argv)
                 complements_rebuilt += ev.frame.complement->ok();
                 probe_frames += rc::replay::complement_probe_mismatches(ev.frame) > 0;
             }
+            if (frames_out)
+                std::fprintf(frames_out, "%ld,%lld,%zu,%.6g,%.6g,%.6g,%.6g,%.4g,%zu,%d,%d\n", upd, static_cast<long long>(ev.cycle), ev.frame.points.size(),
+                             ev.frame.look_weight, ev.frame.lidar_look_weight, ev.frame.fresh_cam[0], ev.frame.fresh_cam[3], ev.frame.dt_s,
+                             ev.frame.beam.endpoints.size(), b.last_gn_converged() ? 1 : 0, b.last_gn_iters());
+            if ((gn_trace or to_given) and upd > to) { if (gn_trace) std::fclose(gn_trace); std::fprintf(stderr, "replay: --gn-trace stops after update %ld\n", to); std::exit(0); }
             if (upd < from or upd > to) return;
             const auto& s = b.state();
             const auto& S = b.covariance();
@@ -358,6 +394,16 @@ int main(int argc, char** argv)
                           b.last_jump_p(), b.proportion_value(0), b.params().shape_proportions.empty()
                                                               ? std::numeric_limits<double>::quiet_NaN() : b.proportion_std(0));
             pending = row;
+            if (gn_trace) for (const auto& st : b.dbg_gn_steps())
+            {
+                std::fprintf(gn_trace, "%ld,%lld,%d,%.6g,%.6g,%.6g,%.9g,%.9g,%d,%.6g", upd, static_cast<long long>(ev.cycle), st.step, st.lambda,
+                             st.rho, st.pred, st.J_before, st.J_after, st.accepted, st.db_norm);
+                for (int c = 0; c < 5; ++c) std::fprintf(gn_trace, ",%.9g", st.parts_before[std::size_t(c)]);
+                for (int c = 0; c < 5; ++c) std::fprintf(gn_trace, ",%.9g", st.parts_after[std::size_t(c)]);
+                for (int k = 0; k < st.d.size(); ++k) std::fprintf(gn_trace, ",%.6g", st.d(k));
+                for (int k = 0; k < st.d0_sigma.size(); ++k) std::fprintf(gn_trace, ",%.6g", st.d0_sigma(k));
+                std::fputc('\n', gn_trace);
+            }
             geom_tail.clear();
             if (wall_geom)
             {
@@ -416,6 +462,7 @@ int main(int argc, char** argv)
         track,
         [&](rc::CountableFrame& f)
         {
+            if (no_complement) f.complement.reset();
             if (f1_restage) f1_frame(f);
             const bool inject = not outline.empty() and f.room_polygon.size() < 3;
             if (inject)
@@ -467,6 +514,10 @@ int main(int argc, char** argv)
         },
         [&](rc::replay::SeedEv& seed)
         {
+            if (not gn_trace_file.empty()) seed.params.gn_trace = 2;   // diagnostic only: no model effect
+            if (top_precision >= 0.0f) seed.params.top_no_float_precision = top_precision;
+            if (depth_unobs >= 0.0f) seed.params.depth_unobs_precision = depth_unobs;
+            if (gn_iters > 0) seed.params.gn_iters_max = int(gn_iters);
             if (rebirth)
             {
                 const auto& r = *rebirth;
