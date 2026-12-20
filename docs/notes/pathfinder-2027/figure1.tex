@@ -1,0 +1,42 @@
+\documentclass[tikz,border=2pt]{standalone}
+\usepackage{mathptmx}
+\usetikzlibrary{arrows.meta}
+\definecolor{belief}{HTML}{17496B}
+\definecolor{engine}{HTML}{913C25}
+\definecolor{guard}{HTML}{4A3B68}
+\begin{document}
+\begin{tikzpicture}[x=1mm,y=1mm,font=\normalsize,align=center,
+  box/.style={rounded corners=2mm,line width=.6pt},
+  path/.style={-{Stealth[length=2.3mm]},line width=1.1pt}]
+\foreach \x/\col in {0/belief,106/engine}{
+  \draw[box,draw=\col,fill=\col!4] (\x,0) rectangle ++(68,-67);
+  \fill[\col,rounded corners=2mm] (\x,0) rectangle ++(68,-13);
+  \fill[\col] (\x,-10) rectangle ++(68,-3);
+}
+\node[white] at (34,-6.5) {\large\bfseries Belief system\\Continuously active};
+\node[white] at (140,-6.5) {\large\bfseries Compositional system\\Called on demand};
+\node[text=belief] at (34,-23) {\textbf{1\quad Form a question}\\Identify the failed prediction or goal.\\Specify what would resolve it.};
+\node[text=engine] at (140,-23) {\textbf{2\quad Compose possible answers}\\Use a language model or a\\non-linguistic program learner.};
+\draw[path,belief] (68,-25) -- (106,-25);
+\node[text=belief] at (87,-20) {\textbf{Question}\\What? Why? How?};
+\draw[path,engine] (140,-32) -- (140,-48);
+\node[anchor=west,text=engine,font=\small] at (141,-40) {fixed grammar};
+\node[text=engine] at (140,-57) {\textbf{3\quad Return candidates}\\Send typed programs directly or\\via the robot's inner voice.};
+\draw[path,engine] (106,-57) -- (68,-57);
+\node[text=engine] at (87,-52) {\textbf{Proposals}\\Rules or skills};
+\node[text=belief] at (34,-57) {\textbf{4\quad Resolve or defer}\\Seek evidence, test and adopt.\\Monitor use and revoke if needed.};
+\draw[path,belief] (17,-32) -- (17,-48);
+\draw[path,belief] (51,-48) -- (51,-32);
+\node[text=belief,fill=belief!4,font=\small] at (17,-40) {original answer\\condition};
+\node[text=belief,fill=belief!4,font=\small] at (51,-40) {revised\\model};
+\draw[box,guard,fill=guard!6] (0,-70) rectangle (174,-83);
+\node[text=guard] at (87,-76.5) {\textbf{Human authority throughout}\\Permitted observations and tests $\cdot$ confirmation of personal rules $\cdot$ fixed motion limits $\cdot$ rollback};
+\node[text=belief] at (87,-89) {\large\bfseries Three experimental interventions};
+\foreach \x/\title/\linea/\lineb in {
+  28/Interrupt proposals/Does new rule acquisition/stop while old skills persist?,
+  87/Remove the stored condition/Can the robot still select/the decisive test?,
+  146/Replace the proposer/Does the same advantage/survive the change?}{
+   \node at (\x,-101) {\textbf{\title}\\\linea\\\lineb};
+}
+\end{tikzpicture}
+\end{document}
