@@ -28,6 +28,10 @@
 namespace rc::face
 {
 
+// The noise a caller (the LiDAR) states for the extreme along face k, at the weighted-mean point / the quantile point:
+// sig_lat across the ray (m), sig_rng along it (m). Unset in Input ⇒ the camera's own pixel/range model.
+struct FaceNoise { double sig_lat = 0.0, sig_rng = 0.0; };
+
 struct Input
 {
     const std::vector<Eigen::Vector3f>* points = nullptr;   // the mask's camera points, room frame
@@ -46,9 +50,15 @@ struct Input
     // the RENDERER's answer (countable_visible_part.h, step 3): m_k = P(plane k is measured) asked of the model's own surface,
     // occluders included. Set ⇒ it replaces the cloud-based (1 − cut)·seen below; unset ⇒ that legacy estimate (tests, no camera).
     std::function<std::array<double, 4>(float cx, float cy, float H, float w, float h, float yaw)> measured;
+    // Per-point weights (a probability each, e.g. the labeller's P(point on this object)); null ⇒ weight 1 per point (the camera).
+    const std::vector<double>* weights = nullptr;
+    // The caller's noise model (LiDAR); unset ⇒ today's camera sigma. Called with (k, weighted mean point) for τ_k and
+    // (k, quantile point) for σ_k.
+    std::function<FaceNoise(int k, const Eigen::Vector3d& at)> noise;
+    double sigma_s2 = 0.0;                                   // the model's own shape variance (m²), added to σ_k²
 };
 
-struct Diag { std::array<double, 4> e{}, r{}, m{}, sigma{}; double v_top = 0.0; };
+struct Diag { std::array<double, 4> e{}, r{}, m{}, sigma{}, cpsi{}; double v_top = 0.0; };
 
 inline double Phi(double x) { return 0.5 * std::erfc(-x / std::sqrt(2.0)); }
 inline double log_Phi(double x)
@@ -107,26 +117,45 @@ inline std::array<bool, 4> border_touch(const std::vector<Eigen::Vector2f>& px, 
 // The soft upper q-quantile of x (logistic temperature tau): e with Σ S((x_i − e)/τ) = q·n. Returns e, ρ(e) = Σ S'(·)/τ (points per
 // metre at e) and, through w, the (index, weight) pairs of de/dθ (σ'_i / Σσ'). Only points within ±kWin·τ of e are summed: beyond
 // it S is 0 or 1 to double precision (kWin = 40: e^-40 ≈ 4e-18 — a numerical truncation, not a model constant). O(n).
+// With weights: Σ weight_i·S((x_i − e)/τ) = q·Σ weight_i, density Σ weight_i·S'/τ; weights null ⇒ weight 1 (today's expressions).
 inline double soft_upper_quantile(const std::vector<double>& x, double q, double tau, std::vector<std::pair<std::size_t, double>>* w,
-                                  double* density = nullptr)
+                                  double* density = nullptr, const std::vector<double>* weight = nullptr)
 {
     constexpr double kWin = 40.0;
     const std::size_t n = x.size();
-    const double target = q * double(n);
+    double Wsum = double(n);
+    if (weight) { Wsum = 0.0; for (std::size_t i = 0; i < n; ++i) Wsum += (*weight)[i]; }
+    const double target = q * Wsum;
     double e;
+    if (not weight)
     {   // the hard quantile, O(n)
         std::vector<double> c = x;
         const std::size_t k0 = std::min(n - 1, std::size_t(std::max(0.0, std::floor(target))));
         std::nth_element(c.begin(), c.begin() + long(k0), c.end(), std::greater<double>());
         e = c[k0];
     }
+    else
+    {   // the weighted hard quantile: the first x (descending) whose cumulative weight passes the target (unit weights ⇒ the one above)
+        std::vector<std::size_t> ord(n);
+        for (std::size_t i = 0; i < n; ++i) ord[i] = i;
+        std::sort(ord.begin(), ord.end(), [&](std::size_t a, std::size_t b) { return x[a] > x[b]; });
+        double cum = 0.0;
+        e = x[ord.back()];
+        for (const std::size_t i : ord)
+        {
+            cum += (*weight)[i];
+            if (cum > target) { e = x[i]; break; }
+        }
+    }
+    const auto wt = [&](std::size_t i) { return weight ? (*weight)[i] : 1.0; };
     // the window: points within (kWin + 20)·τ of the start (Newton moves e by far less than 20τ from the hard quantile); above it count 1
     std::vector<std::size_t> idx;
     double above = 0.0;
     const double reach = (kWin + 20.0) * tau;
     for (std::size_t i = 0; i < n; ++i)
     {
-        if (x[i] > e + reach) above += 1.0;
+        if (weight and not ((*weight)[i] > 0.0)) continue;   // a zero-weight point is exactly absent
+        if (x[i] > e + reach) above += wt(i);
         else if (x[i] >= e - reach) idx.push_back(i);
     }
     for (int it = 0; it < 30; ++it)   // Newton on a monotone function (the sum falls as e rises)
@@ -135,10 +164,11 @@ inline double soft_upper_quantile(const std::vector<double>& x, double q, double
         for (const std::size_t i : idx)
         {
             const double z = (x[i] - e) / tau;
-            if (z > kWin) { g += 1.0; continue; }
+            if (z > kWin) { g += wt(i); continue; }
             if (z < -kWin) continue;
             const double S = 1.0 / (1.0 + std::exp(-z));
-            g += S; dg += S * (1.0 - S) / tau;
+            if (weight) { g += (*weight)[i] * S; dg += (*weight)[i] * (S * (1.0 - S) / tau); }
+            else { g += S; dg += S * (1.0 - S) / tau; }
         }
         if (not (dg > 0.0)) break;
         const double step = g / dg;
@@ -152,7 +182,7 @@ inline double soft_upper_quantile(const std::vector<double>& x, double q, double
         const double z = (x[i] - e) / tau;
         if (std::abs(z) > kWin) continue;
         const double S = 1.0 / (1.0 + std::exp(-z));
-        const double v = S * (1.0 - S);
+        const double v = weight ? (*weight)[i] * (S * (1.0 - S)) : S * (1.0 - S);
         sum += v;
         if (w and v > 0.0) w->emplace_back(i, v);
     }
@@ -166,9 +196,15 @@ template <class Mat6, class Vec6>
 inline void accumulate(const Input& in, float cx, float cy, float H, float wdt, float dep, float yaw, Mat6& Id, Vec6& bd, double* E,
                        Diag* diag = nullptr)
 {
-    if (not in.points or in.points->size() < 4) return;
+    if (not in.points) return;
+    if (not in.weights and in.points->size() < 4) return;   // the camera's guard; a weighted caller's evidence is Σw
     const auto& P = *in.points;
     const std::size_t n = P.size();
+    if (in.weights and in.weights->size() != n) return;
+    const auto wgt = [&](std::size_t i) { return in.weights ? (*in.weights)[i] : 1.0; };
+    double W = double(n);   // Σ weight: the evidence count (n on the camera path)
+    if (in.weights) { W = 0.0; for (std::size_t i = 0; i < n; ++i) W += (*in.weights)[i]; }
+    if (not (W > 0.0)) return;   // no evidence, no term
     const Eigen::Vector2d c(cx, cy);
     const double cy_ = std::cos(double(yaw)), sy_ = std::sin(double(yaw));
     const std::array<Eigen::Vector2d, 4> dir{Eigen::Vector2d(cy_, sy_), Eigen::Vector2d(-cy_, -sy_),
@@ -180,16 +216,22 @@ inline void accumulate(const Input& in, float cx, float cy, float H, float wdt, 
     const std::array<int, 4> size_idx{3, 3, 4, 4};
 
     double Rbar = 0.0, rng = 0.0;
+    Eigen::Vector3d pmean = Eigen::Vector3d::Zero();
     for (std::size_t i = 0; i < n; ++i)
     {
-        Rbar += (in.R and i < in.R->size() and (*in.R)[i] > 0.0f) ? double((*in.R)[i]) : double(in.sigma2);
-        rng += double((P[i] - in.cam).norm());
+        const double wi = wgt(i);
+        if (in.weights and not (wi > 0.0)) continue;
+        const double Ri = (in.R and i < in.R->size() and (*in.R)[i] > 0.0f) ? double((*in.R)[i]) : double(in.sigma2);
+        const double ri = double((P[i] - in.cam).norm());
+        if (in.weights) { Rbar += wi * Ri; rng += wi * ri; pmean += wi * P[i].cast<double>(); }
+        else { Rbar += Ri; rng += ri; }
     }
-    Rbar /= double(n); rng /= double(n);
+    Rbar /= W; rng /= W;
+    if (in.weights) pmean /= W;
     // across the ray: the pixel noise and the mask raster's quantisation (stride²/12), both per metre of range
     const double q_over_f = in.f_px > 0.0f ? double(in.stride_px) / double(in.f_px) : 0.0;
     const double sig_lat = std::max(1e-4, rng * std::sqrt(double(in.pixel_sigma_over_f) * double(in.pixel_sigma_over_f) + q_over_f * q_over_f / 12.0));
-    const double tau = sig_lat * std::sqrt(3.0) / M_PI;   // the logistic's scale whose std (πτ/√3) is the lateral noise
+    const double tau_cam = sig_lat * std::sqrt(3.0) / M_PI;   // the logistic's scale whose std (πτ/√3) is the lateral noise
     const double v_top = Phi((double(in.cam.z()) - double(H)) / std::max(1e-4, double(in.sigma_H)));
     if (diag) diag->v_top = v_top;
 
@@ -218,7 +260,9 @@ inline void accumulate(const Input& in, float cx, float cy, float H, float wdt, 
     {
         std::vector<std::pair<std::size_t, double>> wk;
         double rho = 0.0;
-        const double eq = soft_upper_quantile(xs[k], double(in.q), tau, &wk, &rho);
+        // a caller's noise model sets τ_k from the weighted mean point; the camera's is one τ for the cloud
+        const double tau = in.noise ? in.noise(k, pmean).sig_lat * std::sqrt(3.0) / M_PI : tau_cam;
+        const double eq = soft_upper_quantile(xs[k], double(in.q), tau, &wk, &rho, in.weights);
         // the points at the quantile: their weighted mean (ray angle, projection) and de/dyaw (implicit function, exact for c)
         Eigen::Vector3d pstar = Eigen::Vector3d::Zero();
         double de_dyaw = 0.0;
@@ -232,9 +276,18 @@ inline void accumulate(const Input& in, float cx, float cy, float H, float wdt, 
         const double rn = ray.norm();
         if (rn > 0.0) ray /= rn;
         const double cpsi = std::abs(ray.dot(dir[k]));
-        const double sig_a = std::sqrt(sig_lat * sig_lat * (1.0 - cpsi * cpsi) + Rbar * cpsi * cpsi + sig_lat * sig_lat);   // + the smoothing's
+        double sig_a;
+        if (in.noise)
+        {
+            const FaceNoise fn = in.noise(k, pstar);
+            sig_a = std::sqrt(fn.sig_lat * fn.sig_lat * (1.0 - cpsi * cpsi) + fn.sig_rng * fn.sig_rng * cpsi * cpsi + fn.sig_lat * fn.sig_lat
+                              + in.sigma_s2);   // + the smoothing's, + the model's shape variance
+        }
+        else
+            sig_a = std::sqrt(sig_lat * sig_lat * (1.0 - cpsi * cpsi) + Rbar * cpsi * cpsi + sig_lat * sig_lat + in.sigma_s2);   // + the smoothing's
         // the edge: SHEET where face k is seen head-on (its visibility × the ray along its normal), EDGE (a surface's end) otherwise
-        const double kappa = rho > 0.0 ? double(in.q) * double(n) / (rho * sig_a) : 1.0;
+        const double qW = double(in.q) * W;   // q·n, n → Σw
+        const double kappa = rho > 0.0 ? qW / (rho * sig_a) : 1.0;
         const double head_on = vis[std::size_t(k)] * cpsi * cpsi;
         // SHEET support: the face holds at most all n points, so the tail past e is at least the fraction q of it: 1 − Φ(z) ≥ q ⇒
         // z ≤ Φ⁻¹(1 − q). A density ρ that σ_a cannot produce (κ below that bound's) means the face is sharper than σ_a: z sits at
@@ -242,14 +295,14 @@ inline void accumulate(const Input& in, float cx, float cy, float H, float wdt, 
         // Without it the bisection runs to its ±8 bracket and puts the plane 8σ_a inside a crisp face.
         const double z_max = Phi_inv(1.0 - double(in.q));
         double z_s = sheet_z(kappa), sig_s = sig_a;
-        if (z_s > z_max) { z_s = z_max; sig_s = rho > 0.0 ? double(in.q) * double(n) / (rho * mills_upper(z_max)) : sig_a; }
+        if (z_s > z_max) { z_s = z_max; sig_s = rho > 0.0 ? qW / (rho * mills_upper(z_max)) : sig_a; }
         // EDGE: past the edge a smeared step's tail is the same Gaussian tail, so the same support holds from the other side,
         // u ≥ −Φ⁻¹(1 − q), and at the bound the smear is the one the density implies, q·n / (ρ·κ_edge(u)).
         double u_e = edge_u(kappa), sig_e = sig_a;
-        if (u_e < -z_max) { u_e = -z_max; sig_e = rho > 0.0 ? double(in.q) * double(n) / (rho * edge_kappa(-z_max)) : sig_a; }
+        if (u_e < -z_max) { u_e = -z_max; sig_e = rho > 0.0 ? qW / (rho * edge_kappa(-z_max)) : sig_a; }
         const double e = eq + head_on * (-z_s * sig_s) + (1.0 - head_on) * u_e * sig_e;
         // σ_k: the edge estimate's along-axis noise (its q·n tail points average it down; the two-model blend is the stated limit)
-        const double sigma = sig_a * std::sqrt(1.0 + 1.0 / std::max(1.0, double(in.q) * double(n)));
+        const double sigma = sig_a * std::sqrt(1.0 + 1.0 / std::max(1.0, qW));
         pstar.head<2>() += (e - eq) * dir[k];   // the EDGE itself (projected for the cut test)
         const double seen = 1.0 - (1.0 - vis[std::size_t(k)]) * (1.0 - v_top) * (1.0 - vis[std::size_t(perp_a[k])]) * (1.0 - vis[std::size_t(perp_b[k])]);
         // cut by the image border: P(the edge lies in a touched border's raster cell), the projected edge's pixel uncertainty being σ_k
@@ -294,7 +347,7 @@ inline void accumulate(const Input& in, float cx, float cy, float H, float wdt, 
         Id += (curv * J * J.transpose()).template cast<typename Mat6::Scalar>();
         bd -= g.template cast<typename Vec6::Scalar>();
         if (E) *E += Ek;
-        if (diag) { diag->e[std::size_t(k)] = e; diag->r[std::size_t(k)] = r; diag->m[std::size_t(k)] = m; diag->sigma[std::size_t(k)] = sigma; }
+        if (diag) { diag->e[std::size_t(k)] = e; diag->r[std::size_t(k)] = r; diag->m[std::size_t(k)] = m; diag->sigma[std::size_t(k)] = sigma; diag->cpsi[std::size_t(k)] = cpsi; }
     }
 }
 

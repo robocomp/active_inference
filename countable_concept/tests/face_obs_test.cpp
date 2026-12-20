@@ -4,6 +4,7 @@
 #include <cmath>
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <random>
 #include <vector>
 #include <Eigen/Dense>
@@ -167,6 +168,56 @@ int main()
         }
         std::printf("(5) 10 µm sweep: max |ΔE| %.4f, mean %.4f\n", worst, sum / 2000.0);
         CHECK(worst < 20.0 * (sum / 2000.0) + 1e-6);
+    }
+    // (6) weighted points and the caller's noise model (LiDAR faces, task 1)
+    {
+        Scene sc; sc.build();
+        Vec6 t; t << sc.cx, sc.cy, sc.H, sc.w, sc.d, 0.0f;
+        const auto run = [&](const rc::face::Input& in, Mat6& I, Vec6& b, double& E, rc::face::Diag* dg = nullptr)
+        {
+            I = Mat6::Zero(); b = Vec6::Zero(); E = 0.0;
+            rc::face::accumulate(in, t(0), t(1), t(2), t(3), t(4), t(5), I, b, &E, dg);
+        };
+        Mat6 I0, I1; Vec6 b0, b1; double E0, E1;
+        auto in0 = sc.input();
+        run(in0, I0, b0, E0);
+        // unit weights are bit-identical to no weights
+        const std::vector<double> ones(sc.pts.size(), 1.0);
+        auto in1 = sc.input(); in1.weights = &ones;
+        run(in1, I1, b1, E1);
+        const bool same = std::memcmp(&E0, &E1, sizeof E0) == 0 and std::memcmp(I0.data(), I1.data(), sizeof(float) * 36) == 0 and
+                          std::memcmp(b0.data(), b1.data(), sizeof(float) * 6) == 0;
+        std::printf("(6a) unit weights: E %.17g vs %.17g\n", E0, E1);
+        CHECK(same);
+        // zero-weight points far outside are ignored
+        std::vector<Eigen::Vector3f> ext = sc.pts;
+        std::vector<double> wz(sc.pts.size(), 1.0);
+        for (int i = 0; i < 500; ++i) { ext.push_back({1.0f + 0.001f * float(i), 6.5f, 0.4f}); wz.push_back(0.0); }
+        auto in2 = sc.input(); in2.points = &ext; in2.weights = &wz;
+        run(in2, I1, b1, E1);
+        std::printf("(6b) zero-weight extras: dE %.3g, dI %.3g\n", std::abs(E1 - E0), double((I1 - I0).norm()));
+        CHECK(std::abs(E1 - E0) < 1e-9);
+        CHECK(double((I1 - I0).norm()) < 1e-6);
+        // all-zero weights: no term
+        const std::vector<double> zeros(sc.pts.size(), 0.0);
+        auto in3 = sc.input(); in3.weights = &zeros;
+        run(in3, I1, b1, E1);
+        CHECK(E1 == 0.0); CHECK(I1.norm() == 0.0f); CHECK(b1.norm() == 0.0f);
+        // the noise hook sets sigma
+        auto in4 = sc.input(); in4.weights = &ones; in4.sigma_s2 = 1e-4;
+        in4.noise = [](int, const Eigen::Vector3d&) { return rc::face::FaceNoise{0.02, 0.01}; };
+        rc::face::Diag dg;
+        run(in4, I1, b1, E1, &dg);
+        const double qW = double(in4.q) * double(sc.pts.size());
+        double worst = 0.0;
+        for (int k = 0; k < 4; ++k)
+        {
+            const double c2 = dg.cpsi[std::size_t(k)] * dg.cpsi[std::size_t(k)];
+            const double want = std::sqrt(0.02 * 0.02 * (1.0 - c2) + 0.01 * 0.01 * c2 + 0.02 * 0.02 + 1e-4) * std::sqrt(1.0 + 1.0 / std::max(1.0, qW));
+            worst = std::max(worst, std::abs(dg.sigma[std::size_t(k)] - want));
+        }
+        std::printf("(6d) noise hook: worst |sigma - expected| %.3g\n", worst);
+        CHECK(worst < 1e-9);
     }
     std::printf("face_obs_test: %s\n", bad ? "FAILED" : "all passed");
     return bad ? 1 : 0;
