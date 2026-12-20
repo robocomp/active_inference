@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <compare>
 #include <limits>
 #include <span>
 #include <utility>
@@ -50,11 +51,23 @@ inline double latest_look_loglik(const Eigen::Vector2f& mu, const Eigen::Matrix2
     return hi + std::log(acc) - std::log(double(dets.size()));
 }
 
-// The merge sweep's "observed" key: the latest look's log-likelihood first, then matched frames (BASE) as the tie-break.
-inline std::pair<double, int> merge_keep_key(const Eigen::Vector2f& mu, const Eigen::Matrix2f& P, std::span<const Eigen::Vector2f> dets,
-                                             float R, int matched_frames)
+// The merge sweep's "observed" key (Fable step 1, 2026-12-20): the ABSORBED information first — the number of measured updates whose
+// fit converged — then the latest look's log-likelihood, then matched frames (BASE). An instance that never converged has absorbed
+// nothing and cannot win against one that has. The likelihood key used to come first: the instance born ON the latest centroid
+// always won, and a confident correct instance was penalised for being confident (sofa_12 lost to its cut-view fragment sofa_17
+// two seconds after the fragment's birth, verdict §1.4). ⚠ Cost (WF1 case e): a displaced instance with many converged updates now
+// beats a newborn on the data; the visibility-aware association (step 3) is what keeps a displaced instance from staying displaced.
+struct MergeKeepKey
 {
-    return {latest_look_loglik(mu, P, dets, R), matched_frames};
+    int absorbed = 0;
+    double loglik = 0.0;
+    int matched = 0;
+    auto operator<=>(const MergeKeepKey&) const = default;
+};
+inline MergeKeepKey merge_keep_key(const Eigen::Vector2f& mu, const Eigen::Matrix2f& P, std::span<const Eigen::Vector2f> dets,
+                                   float R, int matched_frames, int absorbed_updates = 0)
+{
+    return {absorbed_updates, latest_look_loglik(mu, P, dets, R), matched_frames};
 }
 
 /*

@@ -18,6 +18,8 @@
 #include <functional>
 #include <vector>
 #include <memory>
+#include <map>
+#include <array>
 #include <optional>
 
 #include <dsr/api/dsr_api.h>
@@ -44,6 +46,10 @@ public:
     void set_camera_view(const std::optional<rc::countable::pmb::View>& v) { view_ = v; }
 
     CountableExistence(std::shared_ptr<DSR::DSRGraph> graph, const CountableConfig& cfg);
+
+    // Step 3a: the view cell (bearing sector × range bin, existence::view_cell) the current camera sees room point x from; nullopt
+    // without a camera pose or a detection table.
+    std::optional<int> view_cell_at(const Eigen::Vector2f& x);
 
     // One NEW mask frame (fresh_masks, its raw capture stamp): every fitted node takes one look (predict + update) and the nodes whose
     // published P(exists) has underflowed are deleted (forgotten in the fitter, deleted from the graph; counters into ev_g). No-op
@@ -74,6 +80,11 @@ private:
     rc::countable::pmb::Rates rates_;
     rc::countable::pmb::UndetectedGrid view_grid_;        // geometry only: the room area in view (κ's support)
     double hazard_ = 0.0;                                 // [1/s] from the manifest's permanence
+    // Fable step 1(c) (2026-12-20): the view cells' detectability posterior is the CLASS's, pooled over its instances. Learned per
+    // instance from its own misses, "absent" and "blind from here" were not separately identifiable for one node, and the blind
+    // explanation absorbed the evidence that should remove a phantom (bed_30 on the radiator). Across instances a real class rate
+    // emerges; a phantom's misses are outvoted by the hits of the real ones seen from the same cell.
+    std::map<int, std::array<double, 64>> class_cells_;
     float  short_side_ = 0.0f;                            // the class prior's short side (m)
     std::vector<rc::countable::pmb::Occluder> occluders_; // the last update's known furniture (look_p_detect's line of sight)
     std::vector<std::uint64_t> occluder_owner_;           // ... and each one's node id (0 = a foreign claim)

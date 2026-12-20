@@ -823,7 +823,7 @@ void SpecificWorker::apply_class_factor()
         // ET1: warm-up and the debounce in nominal looks (MatchedFramesBeforeAging, ExistenceRemoveFrames), not frames
         const bool warm = inst.matched_looks >= static_cast<float>(cfg_.matched_frames_before_aging);   // nominal looks ≡ N_eff*
         // EX1: the class step sets L_cls; its debounced verdict is no longer a deletion. The node is deleted on the ONE rule
-        // (countable_existence_model.h): when the published P(exists) = occupancy x class, times the in-room mass, is 0.
+        // (countable_existence_model.h): when the published P(exists) = occupancy x class, times the in-room mass, is below ½ (owner 12-19, option 2).
         static_cast<void>(rc::countable::apply_class_step(inst.class_belief, inst.class_debounce, inst.class_lambda,
                                                           measured[k] != 0, warm, lambda[k], steps[k], policy,
                                                           inst.fit_looks.span));
@@ -840,7 +840,7 @@ void SpecificWorker::apply_class_factor()
     ev_g_.removals_cum += static_cast<long>(doomed.size());
     for (const std::uint64_t id : doomed)
     {
-        std::print("{}: [{}-class] removing id={}: P(exists) (occupancy x class) x in-room = 0\n", cfg_.agent_name, cfg_.concept_class, id);
+        std::print("{}: [{}-class] removing id={}: P(exists) (occupancy x class) x in-room < 1/2\n", cfg_.agent_name, cfg_.concept_class, id);
         if (const auto it = fitter_->instances().find(id); it != fitter_->instances().end()) pmb_return_mass(it->second);
         retire_instance(id);
     }

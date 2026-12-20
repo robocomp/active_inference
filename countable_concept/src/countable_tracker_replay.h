@@ -160,6 +160,8 @@ struct BeliefView
     Eigen::Matrix<float, 6, 6> rec = Eigen::Matrix<float, 6, 6>::Zero();
     Eigen::Matrix<float, 6, 6> covariance() const { return b ? b->covariance() : rec; }
     Eigen::Vector2f published_chain_var(float x, float y) const { return b ? b->published_chain_var(x, y) : Eigen::Vector2f::Zero(); }
+    // Fable step 1: the merge survivor key's absorbed updates (the replayed belief's; 0 for a recorded one ⇒ the old key order)
+    int absorbed_updates() const { return b ? b->absorbed_updates() : 0; }
 };
 struct ModelView
 {

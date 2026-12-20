@@ -811,7 +811,12 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     if (fresh_frame and fresh_capture)
     {
         // ET1: this capture's worth in nominal looks for THIS instance — the N_eff it raises under the measured detector ACF
-        inst.fit_cam_w.weigh(inst.fit_looks, pkt.timestamp_ms, clocks_.scene, cfg_.look_acf);   // FX2: and keep its span
+        // Step 3a: the object's looks (birth, warm-up, class debounce) on its lifelong history; the camera WEIGHT on the history of
+        // the view cell this capture sees it from (a new viewpoint is not a correlated repeat of the old one).
+        inst.fit_looks.add(pkt.timestamp_ms, clocks_.scene, cfg_.look_acf);
+        const auto cell = existence_ ? existence_->view_cell_at({inst.model.state().cx, inst.model.state().cy}) : std::nullopt;
+        inst.fit_cam_w.weigh(cell ? inst.fit_cam_cell_looks[*cell] : inst.fit_cam_looks_nocell, pkt.timestamp_ms, clocks_.scene,
+                             cfg_.look_acf);   // FX2: and keep its span
         // The FRONT camera's verdict on this mask frame (K2b): a ZED slice assigned to this instance. Once per new frame.
         inst.front_seen = std::ranges::any_of(inst.assigned_mask_idxs, [&](int idx)
             { return idx >= 0 and idx < static_cast<int>(pkt.slices.size()) and pkt.slices[idx].is_zed(); });

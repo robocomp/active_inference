@@ -392,9 +392,16 @@ int main()
         const auto kA = merge_keep_key(muA, PA, dets, R, 40), kB = merge_keep_key(muB, PB, dets, R, 2);
         const auto nA = merge_keep_key(muA, PA, {}, R, 40), nB = merge_keep_key(muB, PB, {}, R, 2);
         std::printf("  (e) detection (%.2f, %.2f): key A (displaced, 40 frames) %.2f, key B (on the data, 2 frames) %.2f → keep %s; "
-                    "no detection → keep %s\n", det.x(), det.y(), kA.first, kB.first, kB >= kA ? "B" : "A", nA >= nB ? "A" : "B");
+                    "no detection → keep %s\n", det.x(), det.y(), kA.loglik, kB.loglik, kB >= kA ? "B" : "A", nA >= nB ? "A" : "B");
         CHECK(kB > kA);
         CHECK(nA > nB);
+        // Fable step 1 (2026-12-20): absorbed information decides first. A fragment born on the latest centroid that never converged
+        // (absorbed 0) cannot beat an instance whose fit absorbed updates, however well it sits on the look; among two that both
+        // absorbed, the one that absorbed more wins (the likelihood only breaks the tie).
+        const auto aA = merge_keep_key(muA, PA, dets, R, 40, 30), aB = merge_keep_key(muB, PB, dets, R, 2, 0);
+        CHECK(aA > aB);
+        const auto cA = merge_keep_key(muA, PA, dets, R, 40, 30), cB = merge_keep_key(muB, PB, dets, R, 2, 31);
+        CHECK(cB > cA);
     }
 
     // ── (f) WF1 round 1 (review I3): an inflated capped instance must not steal its neighbour's detections ──────────────────────

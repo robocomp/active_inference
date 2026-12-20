@@ -1112,6 +1112,9 @@ public:
     // TB1 r3 (R2-2): the measured updates this instance has run (persistent path), converged or capped. Diagnostic since the
     // bed-prior-reset fix (below): the exemption no longer reads it.
     int  measured_updates() const { return measured_updates_; }
+    // Fable step 1 (2026-12-20): measured updates whose GN CONVERGED, i.e. whose information the posterior absorbed (a capped update
+    // keeps θ and returns P̄ + ddᵀ: it absorbed nothing). The merge survivor key and the publish gate (invariant I7) read it.
+    int  absorbed_updates() const { return absorbed_updates_; }
     // The fitter's exemption from the innovation weighing (countable_fitter.cpp guard_one → rc::fe::weigh_frame): every update the
     // persistent engine runs WITH THE CLASS PRIOR PENDING (not first_update_done()). Such an update has x̄ = the class mean and
     // P̄ = the class P (persistent_engine.h, the first-update branch), so it has no predicted posterior to measure an innovation
@@ -1448,6 +1451,7 @@ private:
     WallRef         point_wall_;
     std::optional<Eigen::Vector3f> view_origin_;   // TB1 r2 (N1): the camera origin of the update running (camera_visibility only)
     int measured_updates_ = 0;   // TB1 r3 (R2-2), see measured_updates()
+    int absorbed_updates_ = 0;   // Fable step 1, see absorbed_updates()
     std::vector<Eigen::Vector2f> point_polygon_;   // WF1 r2 (I-A): the outline staged with point_wall_ (the mode prior's attachment factor)
     mutable bool    report_curvature_ = false;     // WF1 r2 (I-D): see CountableEngineModel::set_report_curvature
     mutable Eigen::Matrix<double, 6, 6> wall_chan_cov_ = Eigen::Matrix<double, 6, 6>::Zero();   // WF1 r3 (N1)

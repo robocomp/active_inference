@@ -156,8 +156,8 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
         lk.m_cell = ex::cell_reference_pd(rates_.pd, lk.cell);
         if (lk.cell >= 0 and lk.pd > 0.0f)
         {
-            const auto it = inst.ex_cells.find(lk.cell);
-            lk.pd_pred = ex::cell_p_detect(lk.pd, lk.m_cell, it != inst.ex_cells.end() ? &it->second : nullptr);   // what the gain priced
+            const auto it = class_cells_.find(lk.cell);
+            lk.pd_pred = ex::cell_p_detect(lk.pd, lk.m_cell, it != class_cells_.end() ? &it->second : nullptr);   // what the gain priced
         }
         looks.push_back(lk);
     }
@@ -195,7 +195,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
         double pd_cell = 0.0;
         if (lk.cell >= 0 and lk.pd > 0.0f)
         {
-            auto& vd = inst.ex_cells.try_emplace(lk.cell, ex::ViewDetect{}).first->second;
+            auto& vd = class_cells_.try_emplace(lk.cell, ex::ViewDetect{}).first->second;   // the class's (step 1c)
             pd_cell = lk.pd_pred * own;   // the predictive BEFORE this look, of a mask that reaches THIS node (logged)
             L += ex::look_log_lr_assoc(hit, lk.pd, lk.m_cell, own, absent, first ? 0 : inst.ex_run, rho, vd);
         }
@@ -217,7 +217,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
         inst.dbg_ex_pdetect = static_cast<float>(pd_cell);
         inst.ex_in_room = ex::in_room_mass(poly, lk.mean, lk.P);
 
-        // ── the decision: keep unless the probability consumers read is 0 ───────────────────────────────────────────────
+        // ── the decision (owner 12-19, option 2): keep while the data favour the object, p·in-room ≥ ½ (L ≥ 0) ───────────────────────────────────────────────
         const float p_room = inst.p_exists() * inst.ex_in_room;
         if (fitter.should_log(inst))
             std::print("[{}] [existence] L={:.2f} p={:.3g} | {} P_D={:.3f} (table {:.3f}, cell {}, unoccluded {:.2f}, own share {:.3f}) "
@@ -268,9 +268,16 @@ float CountableExistence::look_p_detect(const CountableInstance& inst, std::uint
     const pmb::ClassBox box{bs.w, bs.h, span.z0(bs.H), bs.H};
     const float pd = pmb::P_D_marginal(rates_, v, box, poly, mean, P);
     const int cell = ex::view_cell(cam, mean, rates_.pd);
-    const auto it = inst.ex_cells.find(cell);
-    return static_cast<float>(ex::cell_p_detect(pd, ex::cell_reference_pd(rates_.pd, cell), it != inst.ex_cells.end() ? &it->second : nullptr)
+    const auto it = class_cells_.find(cell);
+    return static_cast<float>(ex::cell_p_detect(pd, ex::cell_reference_pd(rates_.pd, cell), it != class_cells_.end() ? &it->second : nullptr)
                               * std::clamp(inst.ex_own_share, 0.0f, 1.0f));   // PH1: of a mask that reaches THIS node
+}
+
+std::optional<int> CountableExistence::view_cell_at(const Eigen::Vector2f& x)
+{
+    if (not view_ or not ensure_table()) return std::nullopt;
+    const int c = ex::view_cell(view_->cam, x, rates_.pd);
+    return c >= 0 ? std::optional<int>(c) : std::nullopt;
 }
 
 float CountableExistence::look_p_false(const CountableInstance& inst, const std::vector<Eigen::Vector2f>& poly)

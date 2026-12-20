@@ -932,3 +932,10 @@ add_executable(step0_cap_repro_test step0_cap_repro_test.cpp ../src/countable_be
 target_include_directories(step0_cap_repro_test PRIVATE ../src ../../common ../../common/media_transport)
 target_compile_options(step0_cap_repro_test PRIVATE -O2)
 target_link_libraries(step0_cap_repro_test PRIVATE Eigen3::Eigen)
+
+# Step 3b (2026-12-20): the face-observation camera term on a synthetic sofa (seen = measured, cut/hidden = bounded, smooth, exact GN gradient).
+add_executable(face_obs_test face_obs_test.cpp)
+target_include_directories(face_obs_test PRIVATE ../src)
+target_compile_options(face_obs_test PRIVATE -O2)
+target_link_libraries(face_obs_test PRIVATE Eigen3::Eigen)
+add_test(NAME face_obs_test COMMAND face_obs_test)

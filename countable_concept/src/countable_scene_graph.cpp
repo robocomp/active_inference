@@ -164,7 +164,10 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
     // it NOTHING of the solid is written this cycle and last_solid is kept, so the whole solid goes out together once it appears.
     const auto span = inst.ai2_belief.params().span();
     const bool room_ok = room_id != 0 and rt_api_ and G_->get_node(room_id).has_value();
-    const bool geometry_changed = room_ok and rc::solid_changed(s, span.base_m, span.rests_on(), inst.last_solid, inst.pub_eps);
+    // Fable step 1, invariant I7: a node's geometry and σ are a POSTERIOR or nothing. Until the fit has absorbed one update (converged),
+    // the mean is the seed and the covariance the prior's moment about it (sofa_11 published w 0.30 with σ_w 1.73): write neither.
+    const bool absorbed = inst.ai2_initialized and inst.ai2_belief.absorbed_updates() > 0;
+    const bool geometry_changed = absorbed and room_ok and rc::solid_changed(s, span.base_m, span.rests_on(), inst.last_solid, inst.pub_eps);
 
     // Geometry attributes + mesh (+ the RT pose below, after the node update): all or nothing.
     if (geometry_changed)
@@ -318,7 +321,7 @@ void CountableSceneGraph::step_write_model(CountableInstance& inst, DSR::Node& n
     // Upload the bed pose covariance after the pose write (so an RT recreate doesn't clobber it). `force` on a solid
     // republish; otherwise the write self-gates on a meaningful uncertainty change, so a stationary-but-tightening bed
     // stays current without edge churn.
-    write_rt_covariance(room_id, inst, geometry_changed);
+    if (absorbed) write_rt_covariance(room_id, inst, geometry_changed);   // I7
 }
 
 // Map the belief's 6×6 Σ [cx,cy,H,w,h,yaw] onto the room→bed RT edge covariance (+ chain term), with

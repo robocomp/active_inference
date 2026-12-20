@@ -41,6 +41,8 @@ struct StubBelief
     Eigen::Matrix<float, 6, 6> S = Eigen::Matrix<float, 6, 6>::Identity() * 1e-4f;
     const Eigen::Matrix<float, 6, 6>& covariance() const { return S; }
     Eigen::Vector2f published_chain_var(float, float) const { return Eigen::Vector2f::Zero(); }
+    int absorbed = 10;   // Fable step 1: converged updates (the merge survivor key reads them first)
+    int absorbed_updates() const { return absorbed; }
 };
 struct TestInst
 {

@@ -1701,7 +1701,8 @@ float CountableBelief::update_persistent_cycle(const CountableFrame& frame)
     }
     const float fe = with_engine_mut([&](auto& e) { auto m = model_of(e); return e.update(m, frame, fl); });
     view_origin_.reset();
-    if (fl.camera_measured or fl.lidar_measured) ++measured_updates_;   // TB1 r3 (R2-2): the fitter's step-bound exemption reads it
+    if (fl.camera_measured or fl.lidar_measured) ++measured_updates_;
+    if ((fl.camera_measured or fl.lidar_measured) and last_gn_converged()) ++absorbed_updates_;   // Fable step 1   // TB1 r3 (R2-2): the fitter's step-bound exemption reads it
     prior_mean_ = before;                                              // the engine's θ predict, as predict_theta_joint
     if (fl.camera_measured and not frame.lidar_only)                   // each relational anchor has entered, once
     {

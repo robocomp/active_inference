@@ -139,7 +139,7 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>> merge_sweep(Insts& insts, c
             const Eigen::Matrix2f P = in.ai2_initialized ? track_cov(in.ai2_belief, in.chain_cov_xx, in.chain_cov_yy)
                                                          : Eigen::Matrix2f::Zero();
             return rc::merge_keep_key({in.model.state().cx, in.model.state().cy}, P, last_dets_xy, p.detection_noise_m,
-                                      in.matched_frames);
+                                      in.matched_frames, in.ai2_initialized ? in.ai2_belief.absorbed_updates() : 0);
         },
         [&](std::uint64_t keep, std::uint64_t drop, auto&, const auto&, float ratio)
         {
