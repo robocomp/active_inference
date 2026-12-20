@@ -389,6 +389,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "step 3b: the camera measures the box by <=4 face observations per frame (seen = Gaussian, cut/hidden = one-sided) instead of per-point residuals (box-only classes)");
     out.face_occlusion         = getb("Model.FaceOcclusion", false,
             "step 3: the face observations' visibility renderer also censors a face plane hidden by walls / neighbours (mask-conditioned); off until the model has P(wall solid)");
+    out.face_resolved          = getb("Model.FaceResolved", false,
+            "step 3: the camera renderer's face visibility is also multiplied by P(the face receives >= 1 sample) = 1 - exp(-N), N = solid angle / pixel solid angle (a grazing face no pixel resolves is not measured)");
     out.quotient_chart         = getb("Model.QuotientChart", false,
             "C2v symmetry-quotient chart (PRECISION_AS_INFORMATION.md Stage 3): optimise the footprint in [s,a₁,a₂] so the 4 box representatives collapse to one…");
     out.depth_tilt_std         = getf("Model.DepthTiltStd", 0.020f,

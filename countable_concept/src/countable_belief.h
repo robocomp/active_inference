@@ -35,6 +35,7 @@
 #include "../../common/ai_belief/parts_geometry.h"       // the solid from the manifest's one parts table (K2a)
 #include "../../common/concept_manifest/shape_parts.h"   // rc::manifest::ShapePart
 #include "countable_mask_complement.h"   // dining free space: the camera mask complement term
+#include "countable_face_obs.h"           // rc::face::Input (labeller_camera)
 #include "../../common/concept_manifest/size_mixture_math.h"   // rc::manifest::SizeComponent (TB1)
 #include "../../common/ai_belief/recursive_laplace.h"   // shared predict/MAP/Woodbury engine
 #include "../../common/ai_belief/lidar_ray_factor.h"     // shared YOLO-independent LiDAR first-hit factor
@@ -286,6 +287,9 @@ struct CountableBeliefParams
     // Step 3 (2026-12-20): the face term's renderer (countable_visible_part.h) also treats walls and neighbours as occluders (prior
     // conditioned on the mask). false ⇒ the renderer censors by the image border only (the model has no P(wall solid) yet).
     bool face_occlusion = false;
+    // 2026-12-20: the renderer multiplies each face band by resolved = 1 - exp(-N) (N = solid angle / the sensor's solid angle per sample): a
+    // face must receive samples to count as measured. false ⇒ as before.
+    bool face_resolved = false;
     rc::ai::parts::Table parts_table() const
     { return {std::span<const rc::manifest::ShapePart>(shape_parts), solid_parts, headboard_h_m, headboard_t_m}; }
 
@@ -1379,6 +1383,8 @@ private:
                               double* E = nullptr) const;
     void accumulate_height(const CountableBeliefState& s, Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd) const;
     // Step 3b: the face observations of this frame (countable_face_obs.h) at s; needs f.complement (the staged camera).
+    // the labeller camera of a frame as the renderer sees it (image border, occluders, mask): what accumulate_faces renders
+    rc::vis::Camera labeller_camera(const CountableFrame& f, const rc::face::Input& in) const;
     void accumulate_faces(const CountableBeliefState& s, const CountableFrame& f, Eigen::Matrix<float, 6, 6>& Id,
                           Eigen::Matrix<float, 6, 1>& bd, double* E) const;
 public:

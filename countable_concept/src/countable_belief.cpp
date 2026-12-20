@@ -997,6 +997,27 @@ bool CountableEngineModel::camera_points_off(const Frame& f) const
     return b->params_.face_observations and f.complement.has_value() and f.complement->ok();
 }
 
+rc::vis::Camera CountableBelief::labeller_camera(const CountableFrame& f, const rc::face::Input& in) const
+{
+    const auto& cm = *f.complement;
+    // step 3: which planes this frame can measure, rendered from the model at the iterate (image border + occluders)
+    rc::vis::Camera vc;
+    vc.origin = cm.origin.cast<double>();
+    vc.project = cm.project;
+    vc.cols = cm.source.cols; vc.rows = cm.source.rows;
+    vc.f_px = cm.f_px; vc.stride_px = cm.stride_px;
+    vc.touch = in.touch;
+    vc.sigma_px = [&cm](double depth)
+    { return double(rc::projection_sigma_px(cm.f_px, float(std::max(1e-3, depth)), cm.sigma_range_m, cm.sigma_chain_m, cm.mot_pos_var_m2, cm.stride_px)); };
+    vc.point_var = [s2 = double(in.sigma2)](double) { return s2; };   // the per-point variance (the face term's R̄ default)
+    vc.occluders = params_.face_occlusion ? &cm.occluders : nullptr;   // off by default: no P(wall solid) yet (countable_visible_part.h)
+    vc.signed_px = [&cm](double c, double r) { return double(cm.signed_px(float(c), float(r))); };
+    vc.eps = cm.eps;
+    vc.openings = &cm.openings;
+    vc.resolved = params_.face_resolved;
+    return vc;
+}
+
 void CountableBelief::accumulate_faces(const CountableBeliefState& s, const CountableFrame& f, Eigen::Matrix<float, 6, 6>& Id,
                                        Eigen::Matrix<float, 6, 1>& bd, double* E) const
 {
@@ -1015,20 +1036,7 @@ void CountableBelief::accumulate_faces(const CountableBeliefState& s, const Coun
     in.cols = cm.source.cols; in.rows = cm.source.rows;
     in.stride_px = cm.stride_px; in.f_px = cm.f_px;
     in.touch = rc::face::border_touch(cm.source.mask_pixels, cm.source.cols, cm.source.rows, cm.stride_px);
-    // step 3: which planes this frame can measure, rendered from the model at the iterate (image border + occluders)
-    rc::vis::Camera vc;
-    vc.origin = cm.origin.cast<double>();
-    vc.project = cm.project;
-    vc.cols = cm.source.cols; vc.rows = cm.source.rows;
-    vc.f_px = cm.f_px; vc.stride_px = cm.stride_px;
-    vc.touch = in.touch;
-    vc.sigma_px = [&cm](double depth)
-    { return double(rc::projection_sigma_px(cm.f_px, float(std::max(1e-3, depth)), cm.sigma_range_m, cm.sigma_chain_m, cm.mot_pos_var_m2, cm.stride_px)); };
-    vc.point_var = [s2 = double(in.sigma2)](double) { return s2; };   // the per-point variance (the face term's R̄ default)
-    vc.occluders = params_.face_occlusion ? &cm.occluders : nullptr;   // off by default: no P(wall solid) yet (countable_visible_part.h)
-    vc.signed_px = [&cm](double c, double r) { return double(cm.signed_px(float(c), float(r))); };
-    vc.eps = cm.eps;
-    vc.openings = &cm.openings;
+    const rc::vis::Camera vc = labeller_camera(f, in);
     const rc::vis::Uncertainty vu{double(in.sigma_yaw), double(in.sigma_H)};
     const auto span = params_.span();
     in.measured = [&](float cx, float cy, float H, float w, float h, float yaw)

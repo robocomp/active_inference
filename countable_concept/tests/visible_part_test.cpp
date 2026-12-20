@@ -4,9 +4,11 @@
 // mask centroid and area match the projected box; the visible fraction drops under occlusion. Step 3d: the predicted mask centroid on
 // the room plane follows the seen part (a cut sofa's centroid moves toward its seen end) and the tracker, given that prediction,
 // keeps the sofa's own cut mask that the centre gate rejects.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <optional>
+#include <vector>
 #include <Eigen/Dense>
 #include "countable_visible_part.h"
 #include "../../common/instance_tracker/instance_tracker.h"
@@ -237,6 +239,78 @@ int main()
         CHECK(std::abs(v.frame_share - 1.0) < 1e-9);
         CHECK(vc.frame_share > 0.3 and vc.frame_share < 0.6);
         CHECK(vb.frame_share == 0.0);
+    }
+    // 12. the ranger + labeller overload (2026-12-20): the LiDAR is the viewpoint, a camera labels the rays; resolved = P(>= 1 sample)
+    {
+        const double deg = M_PI / 180.0;
+        const rc::vis::Box bx{0.0, 2.0, 0.0, 0.8, 1.0, 0.9, 0.0};
+        const auto table = [&](double lo, double hi, bool desc)
+        {
+            std::vector<double> e;
+            for (double a = lo; a <= hi + 1e-9; a += 2.0) e.push_back(a * deg);
+            if (desc) std::reverse(e.begin(), e.end());
+            return e;
+        };
+        const double ry = -1.45;   // 3 m from the box's front face (y = 1.55)
+        const auto ranger = [&](double z, double lo, double hi, bool desc = false)
+        {
+            rc::vis::Ranger r; r.origin = {0.0, ry, z}; r.ring_elev_rad = table(lo, hi, desc); r.az_step_rad = 0.2 * deg;
+            return r;
+        };
+        // ranger_front_measured
+        {
+            const auto v = rc::vis::visible_part(bx, ranger(1.075, -15.0, 15.0), pinhole({0.0, ry, 1.075}), u);
+            std::printf("ranger front: m = %.3f %.3f %.3f %.3f  top_share %.3f %.3f %.3f %.3f\n", v.measured[0], v.measured[1],
+                        v.measured[2], v.measured[3], v.top_share[0], v.top_share[1], v.top_share[2], v.top_share[3]);
+            CHECK(v.measured[rc::vis::kNY] > 0.95);
+        }
+        // back_needs_resolution: the back plane is reached only through the top's far edge; grazing from z 0.81 (z 0.85 gives N ≈ 0.8 ⇒ m ≈ 0.47, see the report), resolved from z 2.5
+        {
+            const auto lo = rc::vis::visible_part(bx, ranger(0.81, -35.0, 35.0), pinhole({0.0, ry, 0.81}), u);
+            const auto hi = rc::vis::visible_part(bx, ranger(2.5, -35.0, 35.0), pinhole({0.0, ry, 2.5}), u);
+            std::printf("back: z0.81 m_py %.3f  z2.5 m_py %.3f  top_share(z2.5) %.3f\n", lo.measured[rc::vis::kPY], hi.measured[rc::vis::kPY],
+                        hi.top_share[rc::vis::kPY]);
+            CHECK(lo.measured[rc::vis::kPY] < 0.2);
+            CHECK(hi.measured[rc::vis::kPY] > 0.8);
+            CHECK(hi.top_share[rc::vis::kPY] > 0.99);
+            CHECK(hi.top_share[rc::vis::kNY] < 1.0 and hi.top_share[rc::vis::kNY] >= 0.0);
+        }
+        // labeller_cut_censors_lidar: the labeller's image ends inside the box and the mask touches that border
+        {
+            auto cam = pinhole({0.0, ry, 1.075}, 650);
+            cam.touch = {false, true, false, false};
+            const auto v = rc::vis::visible_part(bx, ranger(1.075, -15.0, 15.0), cam, u);
+            std::printf("labeller cut: m_px %.4f m_nx %.3f\n", v.measured[rc::vis::kPX], v.measured[rc::vis::kNX]);
+            CHECK(v.measured[rc::vis::kPX] < 0.05);
+            CHECK(v.measured[rc::vis::kNX] > 0.95);
+        }
+        // ring_order_irrelevant
+        {
+            const auto ra = ranger(1.5, -30.0, 30.0), rd = ranger(1.5, -30.0, 30.0, true);
+            for (double el : {-0.6, -0.1, 0.0, 0.3, 0.52, 0.9})
+                CHECK(rc::vis::ray_solid_angle(ra, el) == rc::vis::ray_solid_angle(rd, el));
+            const auto va = rc::vis::visible_part(bx, ra, pinhole({0.0, ry, 1.5}), u);
+            const auto vd = rc::vis::visible_part(bx, rd, pinhole({0.0, ry, 1.5}), u);
+            for (int k = 0; k < 4; ++k) CHECK(std::abs(va.measured[std::size_t(k)] - vd.measured[std::size_t(k)]) < 1e-12);
+            // interior gap = az × the ring spacing; end gap = the single adjacent gap
+            CHECK(std::abs(rc::vis::ray_solid_angle(ra, 0.0) - 0.2 * deg * 2.0 * deg) < 1e-12);
+            CHECK(std::abs(rc::vis::ray_solid_angle(ra, -1.0) - 0.2 * deg * 2.0 * deg) < 1e-12);
+        }
+    }
+    // 13. the camera's resolved factor (Model.FaceResolved)
+    {
+        const rc::vis::Box top{0.0, 2.0, 0.0, 0.8, 1.0, 0.8, 0.0};
+        auto cam = pinhole({0.0, -1.0, 0.82});
+        const auto v0 = rc::vis::visible_part(top, cam, u);
+        auto camf = cam; camf.resolved = false;
+        const auto vf = rc::vis::visible_part(top, camf, u);
+        for (int k = 0; k < 4; ++k) CHECK(v0.measured[std::size_t(k)] == vf.measured[std::size_t(k)]);
+        auto camr = cam; camr.resolved = true;
+        const auto vr = rc::vis::visible_part(top, camr, u);
+        std::printf("camera resolved: m_py off %.3f on %.3f  psa %.2e\n", v0.measured[rc::vis::kPY], vr.measured[rc::vis::kPY],
+                    rc::vis::pixel_solid_angle(cam));
+        CHECK(vr.measured[rc::vis::kPY] < v0.measured[rc::vis::kPY]);
+        CHECK(vr.measured[rc::vis::kNY] > 0.95);   // the front face resolves fine
     }
     std::printf("visible_part_test: %s\n", bad ? "FAILED" : "all passed");
     return bad ? 1 : 0;

@@ -30,9 +30,11 @@
 // (Model.FaceOcclusion; replays 12-20: walls of the estimated polygon censored measured planes on b30 and s11). The grid (kVisGrid samples per face edge) is a numerical quadrature, not a model constant. The bottom face is never
 // rendered (it stands on the floor). `in` is a pixel test per sample: a face half in the image counts half (a mean, not "any"),
 // the conservative reading for the quantile-based extreme the face term inverts.
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -74,6 +76,17 @@ struct Camera
     std::function<double(double col, double row)> signed_px;
     double eps = 0.0;
     const std::vector<Opening>* openings = nullptr;          // doors in occluders->walls (by wall index); null ⇒ every wall is solid
+    // 2026-12-20 (Model.FaceResolved): a face band counts as measured only if it receives at least one sample,
+    // P = 1 − exp(−N), N = (the band's solid angle from the camera) / (one pixel's solid angle). false ⇒ as before.
+    bool resolved = false;
+};
+
+// A ranging sensor (the LiDAR) as a viewpoint: where it is and how it samples. Its rays are labelled through a Camera (the labeller).
+struct Ranger
+{
+    Eigen::Vector3d origin = Eigen::Vector3d::Zero();
+    std::vector<double> ring_elev_rad;   // the ring elevations in the ROOM frame, any order
+    double az_step_rad = 0.0;
 };
 
 struct Uncertainty { double sigma_yaw = 0.1, sigma_H = 0.1; };   // predicted stds (posterior quantities)
@@ -88,6 +101,7 @@ struct VisiblePart
     std::array<double, 5> in_image{};    // per face: mean P(in) over its samples
     std::array<double, 5> unoccluded{};  // per face: mean P(unoccluded) over its samples (on the image)
     std::array<double, 4> measured{};    // per face PLANE (kPX..kNY): m_k
+    std::array<double, 4> top_share{};   // per plane: the top face's share of its measurement, 0 when nothing measures it
     double area_px = 0.0;                // predicted visible mask area (px²)
     double area_px_uncut = 0.0;          // the same with every sample in the image and unoccluded (facing only, on-image samples only)
     // the share of the object's visible surface INSIDE the frame (in-image only, occlusion excluded), solid-angle weighted over every
@@ -114,9 +128,47 @@ inline bool inside_box(const rc::ai::beam::ForeignBox& nb, const Eigen::Vector3d
            and x.z() >= double(nb.z0) and x.z() <= double(nb.z0) + double(nb.H);
 }
 
-inline VisiblePart visible_part(const Box& b, const Camera& cam, const Uncertainty& u, bool keep_samples = false)
+namespace detail
+{
+// the local ring gap of a SORTED elevation table at `el`: half the distance between the two neighbours of the nearest ring; at either
+// end of the table the single adjacent gap (a one-ring table has no gap: 0)
+inline double local_gap(const std::vector<double>& e, double el)
+{
+    if (e.size() < 2) return 0.0;
+    std::size_t i = std::size_t(std::lower_bound(e.begin(), e.end(), el) - e.begin());
+    if (i > 0 and (i == e.size() or std::abs(e[i - 1] - el) <= std::abs(e[i] - el))) --i;
+    if (i == 0) return e[1] - e[0];
+    if (i + 1 == e.size()) return e[i] - e[i - 1];
+    return 0.5 * (e[i + 1] - e[i - 1]);
+}
+inline std::vector<double> sorted_rings(const Ranger& r) { auto e = r.ring_elev_rad; std::sort(e.begin(), e.end()); return e; }
+// ω/Ω with Ω → 0 meaning "every sample resolves" (infinite count); NUMERICAL: avoids 0/0
+inline double count_ratio(double omega, double per_sample) { return per_sample > 0.0 ? omega / per_sample : std::numeric_limits<double>::infinity(); }
+}  // namespace detail
+
+// the solid angle of one ray of the ranger at an elevation: azimuth step × the local ring gap
+inline double ray_solid_angle(const Ranger& r, double elev_rad)
+{
+    return r.az_step_rad * detail::local_gap(detail::sorted_rings(r), elev_rad);
+}
+
+// the solid angle of one image sample (pixel stride)
+inline double pixel_solid_angle(const Camera& c)
+{
+    const double t = c.f_px > 0.0 ? c.stride_px / c.f_px : 0.0;
+    return t * t;
+}
+
+namespace detail
+{
+// the shared core: `r` null ⇒ the camera is the viewpoint and the labeller (the original renderer); else the ranger is the viewpoint
+// (facing, field of view, resolution) and `cam` only labels the samples (in-image · uncut · unoccluded)
+inline VisiblePart render(const Box& b, const Camera& cam, const Ranger* r, const Uncertainty& u, bool keep_samples)
 {
     VisiblePart out;
+    const Eigen::Vector3d vo = r ? r->origin : cam.origin;   // the viewpoint
+    const std::vector<double> rings = r ? sorted_rings(*r) : std::vector<double>{};
+    const double ray_az = r ? r->az_step_rad : 0.0;
     const double c = std::cos(b.yaw), s = std::sin(b.yaw);
     const Eigen::Vector3d ex(c, s, 0.0), ey(-s, c, 0.0), ez = Eigen::Vector3d::UnitZ();
     const Eigen::Vector3d ctr(b.cx, b.cy, b.z0 + 0.5 * b.H);
@@ -132,7 +184,7 @@ inline VisiblePart visible_part(const Box& b, const Camera& cam, const Uncertain
         {ez, ex, ey, half[2], half[0], half[1], kNX, kPX, kNY, kPY},
     }};
     // band_vis[j][k]: Σ in·unocc and the count over face j's samples in the grid column on plane k (j == k: the whole face)
-    std::array<std::array<double, 4>, 5> band_sum{}, band_n{};
+    std::array<std::array<double, 4>, 5> band_sum{}, band_n{}, band_N{};
     double W = 0.0, Wu = 0.0, Om = 0.0, Om_in = 0.0;
     Eigen::Vector2d m1 = Eigen::Vector2d::Zero();
     Eigen::Matrix2d m2 = Eigen::Matrix2d::Zero();
@@ -144,10 +196,10 @@ inline VisiblePart visible_part(const Box& b, const Camera& cam, const Uncertain
     {
         const F& f = faces[std::size_t(j)];
         const Eigen::Vector3d fc = ctr + f.off * f.n;
-        const Eigen::Vector3d tocam = cam.origin - fc;
+        const Eigen::Vector3d tocam = vo - fc;
         const double tn = tocam.norm();
         double facing;
-        if (j == kTop) facing = vis_Phi((cam.origin.z() - (b.z0 + b.H)) / std::max(1e-4, u.sigma_H));
+        if (j == kTop) facing = vis_Phi((vo.z() - (b.z0 + b.H)) / std::max(1e-4, u.sigma_H));
         else
         {   // the signed angle between the face plane and the ray, horizontal (the yaw is what rotates a side away)
             const Eigen::Vector2d t2 = tocam.head<2>();
@@ -258,35 +310,55 @@ inline VisiblePart visible_part(const Box& b, const Camera& cam, const Uncertain
                     smp.weight = wgt;
                     sun += pun; nin += 1.0;
                 }
-                if (rho > 0.0)
+                const Eigen::Vector3d dv = x - vo;      // from the viewpoint (the camera's own d when there is no ranger)
+                const double rho_v = dv.norm();
+                const double omega = rho_v > 0.0 ? A * std::abs(f.n.dot(dv / rho_v)) / (rho_v * rho_v) : 0.0;
+                double in_field = 1.0, nres = 0.0;   // the ranger's vertical field; the samples this one stands for (ω / one sample's solid angle)
+                if (r)
+                {
+                    const double el = rho_v > 0.0 ? std::asin(std::clamp(dv.z() / rho_v, -1.0, 1.0)) : 0.0;
+                    const double gap = local_gap(rings, el);
+                    const double sg = std::max(1e-6, gap / std::sqrt(12.0));   // NUMERICAL: a one-ring table has no gap
+                    in_field = rho_v > 0.0 and not rings.empty()
+                             ? vis_Phi((el - rings.front()) / sg) * vis_Phi((rings.back() - el) / sg) : 0.0;
+                    nres = count_ratio(omega, ray_az * gap);
+                }
+                else if (cam.resolved) nres = count_ratio(omega, pixel_solid_angle(cam));
+                if (rho_v > 0.0)
                 {   // the frame share, in SOLID ANGLE (one measure on and off the image: an off-image sample has no pixel Jacobian)
-                    const double omega = A * std::abs(f.n.dot(d / rho)) / (rho * rho);
                     Om += facing * omega;
                     Om_in += facing * pin * omega;
                 }
                 sin_ += pin;
-                const double v = pin * pun;
-                if (j < 4) { band_sum[std::size_t(j)][std::size_t(j)] += v; band_n[std::size_t(j)][std::size_t(j)] += 1.0; }
+                const double v = pin * pun * in_field;
+                const auto band = [&](int k) { band_sum[std::size_t(j)][std::size_t(k)] += v; band_n[std::size_t(j)][std::size_t(k)] += 1.0; band_N[std::size_t(j)][std::size_t(k)] += nres; };
+                if (j < 4) band(j);
                 // the grid columns on the vertical planes this face ends on
-                if (ia == 0 and f.plane_a_lo >= 0) { band_sum[std::size_t(j)][std::size_t(f.plane_a_lo)] += v; band_n[std::size_t(j)][std::size_t(f.plane_a_lo)] += 1.0; }
-                if (ia == kVisGrid - 1 and f.plane_a_hi >= 0) { band_sum[std::size_t(j)][std::size_t(f.plane_a_hi)] += v; band_n[std::size_t(j)][std::size_t(f.plane_a_hi)] += 1.0; }
-                if (ib == 0 and f.plane_b_lo >= 0) { band_sum[std::size_t(j)][std::size_t(f.plane_b_lo)] += v; band_n[std::size_t(j)][std::size_t(f.plane_b_lo)] += 1.0; }
-                if (ib == kVisGrid - 1 and f.plane_b_hi >= 0) { band_sum[std::size_t(j)][std::size_t(f.plane_b_hi)] += v; band_n[std::size_t(j)][std::size_t(f.plane_b_hi)] += 1.0; }
+                if (ia == 0 and f.plane_a_lo >= 0) band(f.plane_a_lo);
+                if (ia == kVisGrid - 1 and f.plane_a_hi >= 0) band(f.plane_a_hi);
+                if (ib == 0 and f.plane_b_lo >= 0) band(f.plane_b_lo);
+                if (ib == kVisGrid - 1 and f.plane_b_hi >= 0) band(f.plane_b_hi);
                 if (keep_samples) out.samples.push_back(smp);
             }
         out.in_image[std::size_t(j)] = sin_ / double(kVisGrid * kVisGrid);
         out.unoccluded[std::size_t(j)] = nin > 0.0 ? sun / nin : 0.0;
     }
+    const bool use_res = r != nullptr or cam.resolved;
     for (int k = 0; k < 4; ++k)
     {
-        double none = 1.0;
+        double none = 1.0, tot = 0.0, top = 0.0;
         for (int j = 0; j < 5; ++j)
         {
             const double n = band_n[std::size_t(j)][std::size_t(k)];
             if (not (n > 0.0)) continue;
-            none *= 1.0 - out.facing[std::size_t(j)] * band_sum[std::size_t(j)][std::size_t(k)] / n;
+            const double res = use_res ? 1.0 - std::exp(-band_N[std::size_t(j)][std::size_t(k)]) : 1.0;   // P(the band receives ≥ 1 sample)
+            const double term = out.facing[std::size_t(j)] * band_sum[std::size_t(j)][std::size_t(k)] / n * res;
+            none *= 1.0 - term;
+            tot += term;
+            if (j == kTop) top = term;
         }
         out.measured[std::size_t(k)] = 1.0 - none;
+        out.top_share[std::size_t(k)] = tot > 0.0 ? top / tot : 0.0;
     }
     out.area_px = W;
     out.area_px_uncut = Wu;
@@ -320,6 +392,19 @@ inline VisiblePart visible_part(const Box& b, const Camera& cam, const Uncertain
         out.centroid_xy_var = V;
     }
     return out;
+}
+}  // namespace detail
+
+inline VisiblePart visible_part(const Box& b, const Camera& cam, const Uncertainty& u, bool keep_samples = false)
+{
+    return detail::render(b, cam, nullptr, u, keep_samples);
+}
+
+// The LiDAR viewpoint: facing, vertical field and resolution from the ranger; the in-image · uncut · unoccluded probability of each
+// sample from the labeller camera (the one whose mask labelled the rays). Occlusion along the LiDAR ray itself is not modelled.
+inline VisiblePart visible_part(const Box& b, const Ranger& ranger, const Camera& labeller, const Uncertainty& u, bool keep_samples = false)
+{
+    return detail::render(b, labeller, &ranger, u, keep_samples);
 }
 
 }  // namespace rc::vis
