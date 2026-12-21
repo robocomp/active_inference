@@ -1,5 +1,7 @@
 # LiDAR face observations: four-arm replays (task 5)
 
+> **Correction 12-21:** the sofa is 1.00 m deep, not 0.92. Rescored in `2026-12-21-sofa-truth-erratum.md`; no verdict changes.
+
 > **Correction (2026-12-21).** Truth exists for all nine tapes (Webots world + camera clouds). s11, s12, s17, sofa_25 are the same sofa,
 > 1.80 × 0.92; s13, s16 the armchair, 1.10 × 1.00; b28, b29, b30 are the bedroom RADIATOR labelled bed (camera cloud 0.42 × 0.18 × 0.80 m).
 > So the "0.3 m beds" of the `lf` arm on b29/b30 are the closest of the four arms to the object, and the 1.66 × 2.23 boxes are the class

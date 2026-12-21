@@ -1,5 +1,7 @@
 # LiDAR face observations (step 3, LiDAR half): NEGATIVE result, 2026-12-21
 
+> **Correction 12-21:** the sofa is 1.00 m deep, not 0.92. Rescored in `2026-12-21-sofa-truth-erratum.md`; no verdict changes.
+
 **Verdict: FAIL** on the rule fixed before the run (spec 2026-12-20-lidar-face-observations-design.md §4.2 A3): every final size within 2σ of
 truth AND mean size error below base. The second holds (0.207 m vs 0.304 m), the first does not. Flags stay off, no term added.
 Truth: s11, s12, s17, sofa_25 = one sofa 1.80 × 0.92; s13, s16 = the armchair 1.10 × 1.00; b28–b30 = the radiator (visible 0.42 × 0.18).

@@ -5,7 +5,8 @@
 
 ## 1. What we know
 - For H-mask: `sofa_11` and `sofa_17` are masks cut by the image border; they are wrong by 0.6-1.4 m in every engine variant and carry most of the mean error.
-- Against H-mask as the only cause: `sofa_12`, parked in front: the mask's points contain the right depth (0.92 m at the 0.1 % quantile), the engine returned 0.67-0.73.
+- Against H-mask as the only cause: `sofa_12`, parked in front, true depth 1.00 m: the mask's points reach 0.92, the engine returned 0.64 (corrected 12-21, see the sofa-truth erratum).
+- Six tours of six other classes, many viewpoints (Fable, 12-21): size from data beats the prior in 25 of 122 numbers, mean width too small in all six classes. Eroded masks and a trimmed statistic would both do that.
 - Never measured: the engine with PERFECT masks; the same object from several sides with the number of frames held equal; YOLOE's sofa mask against a true mask.
 
 ## 2. Idea
@@ -46,6 +47,12 @@ MB against MO is the point of several views: independent errors average out, a r
 3. **Engine, camera only** (the LiDAR rays are labelled by the mask too; this shows which channel carries the fault).
 4. **Reference:** the mask's depth points of all looks put together, floor and wall points left in, smallest rectangle on the room axes. It says what the masks contain. No tuning.
 
+5. **Per-look box** (added after Fable's 12-21 report, which proposes it to REPLACE the raw-data likelihood). From one look's labelled points: the position of each of the four sides
+   on the room axes. A side where the mask touches the image border, or where a nearer surface hides the edge, gives nothing. Each side's bias and variance come from a table by viewing angle
+   (facing, lateral, far), measured beforehand on 40 OTHER synthetic sofas with boundary error MB 8 px, then frozen. The four sides are linear in (cx, cy, w, d), so the looks are combined with
+   the class prior by an ordinary Kalman filter, one measurement per look. No threshold, no fitted bound, no training.
+   Row 4 asks whether the answer is in the mask; row 5 whether this simple replacement gets it out with an honest uncertainty.
+
 ## 5. Rules, fixed now
 **Good posterior**, per condition over the 20 sofas, for each of w, d and centre: (a) nearer the truth than the prior in ≥ 16 of 20 (chance: p < 0.01);
 (b) truth within 2 sd in ≥ 17 of 20 (an honest estimator misses this 2 % of the time). Both needed: today's gate had only (b), and a useless estimate passed it.
@@ -58,6 +65,9 @@ MB against MO is the point of several views: independent errors average out, a r
 | good | good | - | neither, at that level: look at real mask errors (Webots) and association |
 | good | bad | bad | H-mask: the information is not in the mask; better masks or a learned measurement |
 | good | bad | good | the engine misreads masks that hold the answer |
+
+**For the per-look box** the same good-posterior rule, on V3, V5 and V8, with M0 and with MB 8 px. Pass: it becomes the candidate for Webots. Fail: hand-made measurements stop, and a
+pretrained 3D model is the next option (Fable's fallback). One attempt, no variants. The other mask faults are reported, to show where it breaks.
 
 Per axis: from the front only, the depth of a sofa is barely seen; V1 failing on depth is expected and is not a failure of the engine.
 
@@ -80,4 +90,4 @@ That is the direct test of H-mask, and it places YOLOE on the curves of stage 1.
 Real YOLOE errors (stage 2), soft or rounded shapes, moving views, association between objects, the real robot.
 
 ## 10. Expected (mine, before any run)
-Perfect masks, V5: width good, centre good, depth wrong or overconfident because of the trimmed edge (`sofa_12`), so H-lik in part. MB averages out over views; MO and MC do not. The bad last look moves the engine by more than 1 sd.
+The per-look box passes on M0 and MB 8 px (about two in three). Engine, perfect masks, V5: width good, centre good, depth wrong or overconfident because of the trimmed edge (`sofa_12`), so H-lik in part. MB averages out over views; MO and MC do not. The bad last look moves the engine by more than 1 sd.

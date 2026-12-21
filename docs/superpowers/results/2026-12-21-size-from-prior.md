@@ -1,5 +1,7 @@
 # Step 3.1 of the rethink: corrections, and size held at the class prior (2026-12-21)
 
+> **Correction 12-21:** the sofa is 1.00 m deep, not 0.92. Rescored in `2026-12-21-sofa-truth-erratum.md`; no verdict changes.
+
 Six tapes (sofa_11, 12, 17, 25 = one sofa 1.80 × 0.92; sofa_13, 16 = armchair 1.10 × 1.00), 24 replays, all exit 0. Table: `…/score.txt`.
 Centre truth = Webots pose + the room offset of `tools/stage_a/step1_scene.py` (proto origins, good to a few cm).
 

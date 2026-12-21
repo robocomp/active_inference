@@ -4,8 +4,9 @@ final (w, d) of each sofa / armchair tape against the Webots truth: (1) every |e
 Always printed: the row of the class PRIOR ALONE (no data), the do-nothing score every arm has to beat (12-21, Fable rethink §0), and the
 centre error against the Webots pose. Arms: base fr lf both, or those given after OUT_DIR.
 A box is the same with its axes swapped and yaw + 90 deg, so the assignment with the smaller total error is scored (both arms alike)."""
+# Truth: the Webots protos' own boxes (Sofa.proto 1.80 x 1.00, Armchair.proto 1.10 x 1.00). Until 12-21 the sofa depth was wrongly 0.92, the card's prior mean.
 import csv, glob, math, os, sys
-TRUTH = {'sofa_11': (1.80, .92), 'sofa_12': (1.80, .92), 'sofa_17': (1.80, .92), 'sofa_25': (1.80, .92),
+TRUTH = {'sofa_11': (1.80, 1.00), 'sofa_12': (1.80, 1.00), 'sofa_17': (1.80, 1.00), 'sofa_25': (1.80, 1.00),
          'sofa_13': (1.10, 1.00), 'sofa_16': (1.10, 1.00)}
 CENTRE = {**{k: (.725, -2.798) for k in ('sofa_11', 'sofa_12', 'sofa_17', 'sofa_25')}, **{k: (1.764, -1.123) for k in ('sofa_13', 'sofa_16')}}
 # room = world - (-4.2535, 4.628) (tools/stage_a/step1_scene.py); proto origins, so ~cm only
