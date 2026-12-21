@@ -97,6 +97,7 @@ int main(int argc, char** argv)
     fs::copy_file(cfgf, box / (cls + "_concept") / "etc" / "config.toml", fs::copy_options::overwrite_existing);
     fs::current_path(box / (cls + "_concept"));
     ConfigLoader cl; cl.load("etc/config.toml"); auto cfg = rc::load_countable_config(cl); cfg.replay_dump = false;
+    const char* dd = std::getenv("WM_DUMP_DIR"); if (dd) cfg.replay_dump = true;   // truth-stationary test
     if (cfg.concept_class != cls) { std::print(stderr, "config class {} != {}\n", cfg.concept_class, cls); return 2; }
     std::ofstream f(oc); f.imbue(std::locale::classic());
     f << "mask,look,est,w,d,cx,cy,H,yaw,sw,sd,cxx,cxy,cyy,points,trunc\n";
@@ -111,6 +112,7 @@ int main(int argc, char** argv)
         for (const bool li : {true, false})
         {
             const long p0 = out.n_pose, o0 = out.n_odo, s0 = out.n_sensor;
+            if (dd) g_dump_as = (fs::path(dd) / std::format("{}_{}_{}.bin", sd.filename().string(), mask, li ? "live" : "cam")).string();
             const auto r = run_engine(Ls, centre, 48, cfg, li, 0);
             if (out.n_pose == p0 or out.n_odo == o0 or out.n_sensor == s0) { std::print(stderr, "the graph lookups were not replaced\n"); return 3; }
             f << std::format("{},-1,{},{},0,0\n", mask, li ? "birth" : "birth_cam", csv(r.birth));

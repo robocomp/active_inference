@@ -8,6 +8,7 @@
 #include <charconv>
 #include <chrono>
 #include <clocale>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -169,6 +170,7 @@ struct Look
 // what webots_masks.cpp changes; the defaults are this experiment's
 static std::string g_label = "sofa"; static int g_class_id = 57;
 static Vector2f g_interior{0, 0};
+static std::string g_dump_as;   // non-empty + Model.ReplayDump: the run's dump is moved here (truth-stationary test)
 static std::vector<Vector2f> g_room{{-kHalf, -kHalf}, {kHalf, -kHalf}, {kHalf, kHalf}, {-kHalf, kHalf}};
 static Pose robot_for_camera(const Vector2f& cam, float yaw) { Pose p; p.yaw = yaw; p.xy = cam - kZedY * p.fwd(); return p; }
 static float bearing_yaw(const Vector2f& d) { return std::atan2(-d.x(), d.y()); }   // yaw whose forward axis is d
@@ -414,6 +416,12 @@ static EngineRun run_engine(const std::vector<Look>& looks, const Vector2f& cent
         for (int i = 0; i < frames_per_look; ++i) cycle(looks[k].pixels.empty() ? nullptr : &looks[k]);   // no mask: nothing this look
         res.after_look.push_back(state());
     }
+    if (not g_dump_as.empty() and fs::exists("etc/replay"))
+    {   // the fitter names its dumps <node>_<run>_<serial>.bin; this run's is the newest
+        fs::path newest; auto t0 = fs::file_time_type::min();
+        for (const auto& e : fs::directory_iterator("etc/replay")) if (e.path().extension() == ".bin" and e.last_write_time() >= t0) { t0 = e.last_write_time(); newest = e.path(); }
+        if (not newest.empty()) fs::rename(newest, g_dump_as);
+    }
     return res;
 }
 
@@ -604,11 +612,14 @@ int main(int argc, char** argv)
     {
         const fs::path box = od / std::format("box_{:03d}_{}", shard, sh);
         rc::CountableConfig cfg = load(box, man, cfgf, card, sh == 1); cfg.replay_dump = dump;
+        const char* dd = std::getenv("MV_DUMP_DIR");   // truth-stationary test: only sofa shape, M0, V5, with a named dump per run
+        if (dd) { if (sh != 1) continue; cfg.replay_dump = true; }
         for (int id = 0; id < (dump ? 1 : 20); ++id) for (int pl = 0; pl < 2; ++pl) for (int vi = 0; vi < 4; ++vi) for (std::size_t m = 0; m < kFaults.size(); ++m)
         {
             const Fault& fl = kFaults[m];
             if ((pl == 0 and vi == 3) or (fl.kind == 'P' and sh == 0) or (fl.kind == 'X' and vi != 2)) continue;
             if (dump and (vi != 2 or m != 0 or pl != 0)) continue;
+            if (dd and (vi != 2 or m != 0)) continue;
             if (job++ % nsh != shard) continue;
             const int oid = dump ? 2000 : id;   // the check run is not one of the 20
             const Obj o = draw_obj(oid, sh == 1, pl == 0); std::vector<Look> Ls;
@@ -622,6 +633,12 @@ int main(int argc, char** argv)
             for (const bool li : {true, false})
             {
                 const long p0 = out.n_pose, o0 = out.n_odo, s0 = out.n_sensor;
+                if (dd)
+                {
+                    const std::string nm = std::format("syn_{}{:02d}_{}", pl ? "free" : "wall", id, li ? "live" : "cam");
+                    g_dump_as = (fs::path(dd) / (nm + ".bin")).string();
+                    std::ofstream(fs::path(dd) / "truth.txt", std::ios::app) << std::format("{} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}\n", nm, o.c.x(), o.c.y(), o.H, o.w, o.d, o.yaw);
+                }
                 const auto r = run_engine(Ls, o.c, 240 / int(Ls.size()), cfg, li, key({44, std::uint64_t(oid), std::uint64_t(pl), std::uint64_t(vi)}));
                 if (out.n_pose == p0 or out.n_odo == o0 or out.n_sensor == s0) { std::print(stderr, "the graph lookups were not replaced\n"); return 3; }
                 const char* e = li ? "engine" : "engine_cam"; put(-1, li ? "birth" : "birth_cam", r.birth);

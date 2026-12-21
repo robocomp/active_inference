@@ -87,6 +87,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <optional>
@@ -123,6 +124,78 @@ void print_set(const char* what, const std::set<std::string>& s)
 }
 }   // namespace
 
+// ── the truth-stationary probe (spec 2026-12-21-truth-stationary) ──
+using Vec6d = Eigen::Matrix<double, 6, 1>;
+static rc::CountableBeliefState st6(const Vec6d& t) { return {float(t[0]), float(t[1]), float(t[2]), float(t[3]), float(t[4]), float(t[5])}; }
+static Vec6d nelder_mead(const std::function<double(const Vec6d&)>& f, Vec6d x0, const Vec6d& step, int max_eval, double& fbest)
+{
+    std::array<Vec6d, 7> P; std::array<double, 7> F; P[0] = x0;
+    for (int i = 0; i < 6; ++i) { P[std::size_t(i + 1)] = x0; P[std::size_t(i + 1)][i] += step[i]; }
+    int ev = 0; for (std::size_t i = 0; i < 7; ++i) { F[i] = f(P[i]); ++ev; }
+    while (ev < max_eval)
+    {
+        std::array<std::size_t, 7> o; for (std::size_t i = 0; i < 7; ++i) o[i] = i;
+        std::ranges::sort(o, [&](std::size_t a, std::size_t b) { return F[a] < F[b]; });
+        const std::size_t b = o[0], w = o[6], sw = o[5];
+        double size = 0; for (std::size_t i = 1; i < 7; ++i) size = std::max(size, ((P[o[i]] - P[b]).cwiseQuotient(step)).cwiseAbs().maxCoeff());
+        if (size < 1e-3) break;   // simplex below a thousandth of the initial steps (20 µm, 0.002°)
+        Vec6d c = Vec6d::Zero(); for (std::size_t i = 0; i < 6; ++i) c += P[o[i]]; c /= 6.0;
+        const Vec6d xr = c + (c - P[w]); const double fr = f(xr); ++ev;
+        if (fr < F[b]) { const Vec6d xe = c + 2.0 * (c - P[w]); const double fe = f(xe); ++ev; if (fe < fr) { P[w] = xe; F[w] = fe; } else { P[w] = xr; F[w] = fr; } }
+        else if (fr < F[sw]) { P[w] = xr; F[w] = fr; }
+        else
+        {
+            const Vec6d xc = fr < F[w] ? Vec6d(c + 0.5 * (xr - c)) : Vec6d(c + 0.5 * (P[w] - c)); const double fc = f(xc); ++ev;
+            if (fc < std::min(fr, F[w])) { P[w] = xc; F[w] = fc; }
+            else for (std::size_t i = 1; i < 7; ++i) { P[o[i]] = P[b] + 0.5 * (P[o[i]] - P[b]); F[o[i]] = f(P[o[i]]); ++ev; }
+        }
+    }
+    std::size_t b = 0; for (std::size_t i = 1; i < 7; ++i) if (F[i] < F[b]) b = i;
+    fbest = F[b]; return P[b];
+}
+static void energy_probe(const rc::CountableBelief& belief, const std::vector<rc::CountableFrame>& frames, std::string stem,
+                         const std::string& truth_file, const std::string& out_file)
+{
+    if (const auto sl = stem.find_last_of('/'); sl != std::string::npos) stem = stem.substr(sl + 1);
+    if (const auto dot = stem.rfind(".bin"); dot != std::string::npos) stem = stem.substr(0, dot);
+    std::ifstream tf(truth_file); std::string line; std::optional<Vec6d> truth;
+    while (std::getline(tf, line))
+    {
+        std::vector<std::string_view> tok;
+        for (std::size_t a = 0; a < line.size();) { const std::size_t b = line.find(' ', a), e = b == std::string::npos ? line.size() : b; if (e > a) tok.emplace_back(line.data() + a, e - a); a = e + 1; }
+        if (tok.size() != 7 or tok[0] != stem) continue;
+        Vec6d v; bool good = true;
+        for (int j = 0; j < 6; ++j) { const auto t = tok[std::size_t(j + 1)]; const auto [q, ec] = std::from_chars(t.data(), t.data() + t.size(), v[j]); good = good and ec == std::errc{}; }
+        if (good) truth = v;
+    }
+    if (not truth) { std::fprintf(stderr, "replay: --energy-probe: no truth line for %s\n", stem.c_str()); return; }
+    std::vector<rc::CountableFrame> sens = frames;
+    for (auto& f : sens) { f.wall = rc::WallRef{}; f.room_axis_ok = false; f.room_polygon.clear(); }   // camera + LiDAR only
+    const auto energy = [&](const std::vector<rc::CountableFrame>& F) { return [&belief, &F](const Vec6d& t)
+    {
+        const auto s = st6(t); double e = 0.0;
+        for (const auto& f : F) { const double x = belief.persistent_data_energy(s, s, s, f); e += std::isfinite(x) ? x : 1e30; }
+        return e;
+    }; };
+    const auto Es = energy(sens), Ef = energy(frames);
+    const auto& es = belief.state(); const Vec6d est(es.cx, es.cy, es.H, es.w, es.h, es.yaw);
+    Vec6d T = *truth;
+    // unwrap the truth's yaw to the estimate's branch (same angle, no flip: front and back differ)
+    T[5] = est[5] + std::remainder(T[5] - est[5], 2 * M_PI);
+    const Vec6d h(1e-3, 1e-3, 1e-3, 1e-3, 1e-3, 0.1 * M_PI / 180.0), step(0.02, 0.02, 0.02, 0.05, 0.05, 2.0 * M_PI / 180.0);
+    Vec6d g; for (int i = 0; i < 6; ++i) { Vec6d a = T, b = T; a[i] += h[i]; b[i] -= h[i]; g[i] = (Es(a) - Es(b)) / (2 * h[i]); }
+    double fs = 0, ff = 0;
+    // the frames carry no wall, room axis or outline: E_full IS E_sens, its minimum is the same (not searched twice)
+    const bool same = std::ranges::none_of(frames, [](const rc::CountableFrame& f) { return f.wall.ok or f.room_axis_ok or not f.room_polygon.empty(); });
+    const Vec6d ms = nelder_mead(Es, T, step, 2000, fs); const Vec6d mf = same ? ms : nelder_mead(Ef, T, step, 2000, ff); if (same) ff = fs;
+    std::ofstream o(out_file, std::ios::app); o.imbue(std::locale::classic());
+    const auto put = [&](const Vec6d& v) { for (int i = 0; i < 6; ++i) o << ',' << v[i]; };
+    o << stem << ',' << frames.size() << ',' << Es(T) << ',' << Es(est) << ',' << Ef(T) << ',' << Ef(est) << ',' << fs << ',' << ff;
+    put(T); put(est); put(g); put(ms); put(mf); o << '\n';
+    std::fprintf(stderr, "replay: energy probe %s: %zu frames, E_sens truth %.1f est %.1f min %.1f | E_full truth %.1f est %.1f min %.1f\n",
+                 stem.c_str(), frames.size(), Es(T), Es(est), fs, Ef(T), Ef(est), ff);
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2)
@@ -135,6 +208,9 @@ int main(int argc, char** argv)
     std::string neighbour_manifests, standoff_manifests, permanence_manifests, parts_manifests, placement_manifests, rebirth_file,
                 size_mixture_manifests;
     bool seed_h_rule = false, theta_cov = false, wall_geom = false;
+    // --energy-probe TRUTH OUT (spec 2026-12-21-truth-stationary): the data energy at the truth and at the final estimate, its
+    // gradient at the truth, and its minimum started at the truth, on every 12th update frame; one CSV row appended to OUT.
+    std::string probe_truth_file, probe_out_file; std::vector<rc::CountableFrame> probe_frames_v; long probe_k = 0;
     bool f1_restage = false;
     bool restage_wall = false;   // WF1: re-stage each frame's wall by today's rule (COUNTERFACTUAL)
     bool no_complement = false;
@@ -166,6 +242,7 @@ int main(int argc, char** argv)
         if (k == "--standoff" and i + 1 < argc) { standoff_manifests = argv[++i]; continue; }
         if (k == "--placement" and i + 1 < argc) { placement_manifests = argv[++i]; continue; }
         if (k == "--rebirth" and i + 1 < argc) { rebirth_file = argv[++i]; continue; }
+        if (k == "--energy-probe" and i + 2 < argc) { probe_truth_file = argv[++i]; probe_out_file = argv[++i]; continue; }
         if (k == "--permanence" and i + 1 < argc) { permanence_manifests = argv[++i]; continue; }
         if (k == "--parts" and i + 1 < argc) { parts_manifests = argv[++i]; continue; }
         if (k == "--size-mixture" and i + 1 < argc) { size_mixture_manifests = argv[++i]; continue; }
@@ -405,6 +482,7 @@ int main(int argc, char** argv)
             const double nan = std::numeric_limits<double>::quiet_NaN();
             flush(nan, nan);   // the previous update had no live result recorded
             ++upd;
+            if (not probe_truth_file.empty() and probe_k++ % 12 == 0) probe_frames_v.push_back(ev.frame);
             if (ev.frame.complement)
             {   // play rebuilt it (Task 1b); the probe guard checks the rebuilt projection against the live libdsr samples
                 ++complements;
@@ -721,6 +799,7 @@ int main(int argc, char** argv)
     if (neighbours_without_class > 0)
         std::fprintf(stderr, "replay: %ld recorded neighbours carry no class (a dump older than ForeignBox::cls): their size std "
                      "left as recorded\n", neighbours_without_class);
+    if (not probe_truth_file.empty() and ok) energy_probe(belief, probe_frames_v, argv[1], probe_truth_file, probe_out_file);
     const bool defaults = not missing.empty() or not reader.diag().bad.empty();
     if (defaults and not allow_defaults)
         std::fprintf(stderr, "replay: FAIL — fields ran at their defaults (missing/bad above); pass --allow-defaults if intended\n");
