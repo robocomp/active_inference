@@ -73,6 +73,31 @@ Input per frame: the staged rays `f.beam` (origin o, endpoints p_i, labels m_i) 
 - The frame's FX2 power (`frame.lidar_look_weight`, the LiDAR's own look ACF) tempers the LiDAR face energy exactly as
   it tempers the beam today.
 
+**Amendment A3 (owner 2026-12-21: "try A3", ONE attempt; found by the Task 5 replays).** The label q_i is P(the PIXEL the endpoint
+projects to belongs to the object). It says nothing about range: an endpoint BEHIND the object, hidden from the camera but not
+from the LiDAR, projects into the same pixel and gets q_i ≈ 1. Checked on the endpoints (first 40 updates of each tape): on the
+sofa / armchair tapes 9–31 % of Σq lies more than 0.15 m behind the camera's own surface at that pixel, up to 3.6 m from the
+object. The quantile fraction is clutter_frac/4, so that share sets the extreme. The weight of endpoint i is therefore
+
+  w_i = P(the endpoint is a return from this object | ρ_i, q_i) = m'_i A_i / p_i,   m'_i = (1 − ε) q_i,
+
+the beam's own member responsibility (`beam_ray.h`: p = (1−π)a + m'A + aB, a = (1−m')·p_f, the staged foreign density p_f included)
+on the box ENVELOPE, with
+- m'_i, not m_i: q_i = 0 must weigh exactly 0 (§4.2), and ε = mask_error_rate keeps m' < 1. No new constant;
+- evaluated at the update's PREDICTED state θ̄ (`state()`) and held fixed over the update, as every responsibility of this model is.
+  Re-weighting at the iterate would let a box shed its evidence by moving off it (Σw → 0 ⇒ E → 0);
+- the surface uncertainty MARGINALISED over the prediction: σ_i² = σ_s² + J_i P̄ J_iᵀ, J_i = ∂s(p_i; θ)/∂θ the gradient of the box's
+  signed distance at the endpoint, P̄ = `covariance()` (the predicted Σ during an update). With σ_s alone (~cm) a newborn box
+  would reject every return that disagrees with it and could never grow or move.
+Σ w_i replaces Σ q_i as the effective count; Σ w_i = 0 ⇒ no term. Rays that land inside the envelope (a seat, a backrest's front)
+get w ≈ 0: they measure no face (L4).
+
+**Pass rule, fixed before the run.** Truth from the Webots world: s11, s12, s17, sofa_25 are the same sofa (1.80 × 0.92); s13, s16
+the armchair (1.10 × 1.00). A3 passes when, over those six tapes' final states, (1) every |w − w_true| and |d − d_true| is within
+2σ of its own reported σ, AND (2) the mean absolute size error of `lf` is below `base`'s. Otherwise it is a negative result:
+flags stay off, no further term, report to Fable. b28–b30 are the RADIATOR (camera cloud 0.42 × 0.18 × 0.80 m), not beds:
+reported against that, not part of the rule.
+
 ### 4.3 Noise σ_k
 σ_k² = σ_lat² sin²ψ_k + σ_rng² cos²ψ_k + σ_s², ψ_k the angle between d_k and the ray from o to the face centre:
 - σ_rng: the sensor's advertised range noise at the face's range, σ_r(r) = hypot(range_sigma_floor_m, range_k_rel·r)
