@@ -1,0 +1,40 @@
+# Boxer and CuTR on Webots views — result (2026-12-21)
+
+Spec with rules fixed beforehand: `docs/superpowers/specs/2026-12-21-box-detector-test-design.md` (8e221737). Code `tools/box_detectors/`,
+data and raw output `/home/pbustos/replay_tapes/box_detectors/` (`score.txt`). One scored run, no retuning.
+
+**Verdict by the rules: A (size) FAIL, B (centre) FAIL, C (uncertainty) PASS → Boxer is not a candidate as it is, for all objects.**
+Both failures come from the chair; sofa and armchair pass A and are better than the visible points in the centre.
+
+| object (uncut views) | Boxer rms w / d / centre (m) | visible points rms centre | A: Boxer | A: visible points | A: prior mean |
+|---|---|---|---|---|---|
+| sofa (4) | 0.077 / 0.064 / 0.053 | 0.126 | 0.35 pass | 4.82 | 0.59 |
+| armchair (5) | 0.084 / 0.044 / 0.055 | 0.103 | 0.39 pass | 3.08 | 3.30 |
+| chair (8) | 0.091 / 0.123 / 0.053 | 0.022 | 1.36 FAIL | 0.12 | 0.17 |
+
+- A = mean (error / prior sd)² over w, d; must be < 1 for all three. The chair is oversized: +0.09 w, +0.12 d on average.
+- B: mean difference −0.016 m, 90 % interval [−0.036, +0.003].
+- C: log-variance higher in the cut twin in 9 of 9 views (p = 0.002); rank correlation with corner error 0.68 [0.57, 0.76].
+  Most of it separates cut from whole; inside one condition it is weaker (0.53 full uncut, 0.14 twin, 0.28 cut).
+  Sigma is about 3 times the actual corner error in every condition (ratio 0.26–0.37): too cautious by a near-constant factor.
+- Cut 25 %: width rms 0.374, centre 0.251 — the box itself is poor on a cut view; sigma rises 0.33 → 0.80.
+- 2D box off by 5 %: 9 of 170 draws have corner error > 0.25 m (worst 1.09 m); sigma is above its un-jittered value in all 9.
+- Height rms ≤ 0.036 m. Yaw within 10° except one cluttered chair (17°).
+- CuTR (comparison): found 17/18; sofa width rms 0.575, armchair 0.294, chair 0.095; corner error 2–4 times Boxer's; no uncertainty.
+- Time (CPU fully loaded by another run): Boxer 39 ms, CuTR 188 ms. GPU memory: 0.5 GB and 2.0 GB.
+
+## Inside the box (front and seat height)
+| box used | front right | seat rms | mean (error / prior sd)² |
+|---|---|---|---|
+| true | 16/17 | 0.049 m | 2.81, not useful |
+| Boxer's | 13/17 | 0.111 m | 7.68, not useful |
+
+By the rule neither is useful: the seat height is worse than the card's own spread. With the true box the error is a steady +2–3 cm
+(sofa, chair) and +5–7 cm (armchair, 14 cm in one view). Not investigated further.
+
+## Not covered / caveats
+- The 50 % cuts could not be made: no 720-wide window at that cut fits inside the frame. Only 25 % was tested, on 9 views.
+- The spec said clean depth favours the networks. It also favours the visible-points comparison, and it matters most on the chair, where
+  the legs and frame let the camera see the whole extent: 2 cm centre there needs a perfect mask and noise-free depth. This was noticed AFTER the run,
+  so it does not change the verdict; it is a reason for a new test with YOLOE masks, not for re-reading this one.
+- The armchair prior is a guess written before the run, not a card. 3 objects, one flat, rendered images.
