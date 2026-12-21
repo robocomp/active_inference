@@ -1,7 +1,7 @@
-# Several viewpoints, good and bad masks: which one limits the posterior? (design, 2026-12-21, WAITING owner approval)
+# Several viewpoints, good and bad masks: which one limits the posterior? (design, approved by the owner 2026-12-21)
 
 **Owner's hypothesis (H-mask):** the masks are the limiting cause. **Rival (H-lik):** the engine's likelihood gives a bad posterior even with perfect masks.
-**Owner's second question:** does walking round the object fix it? Synthetic first, then Webots. Nothing is built or run yet.
+**Owner's second question:** does walking round the object fix it? Synthetic first, then Webots. 
 
 ## 1. What we know
 - For H-mask: `sofa_11` and `sofa_17` are masks cut by the image border; they are wrong by 0.6-1.4 m in every engine variant and carry most of the mean error.

@@ -1,5 +1,7 @@
 # Edge transitions: the one offline candidate (approved by the owner 2026-12-21)
 
+> **CLOSED by the owner, 2026-12-21.** Gate 0 passed by its rule but the width was worse than the prior in 160/160 scans. No Webots recording, no variants.
+
 Implements `results/2026-12-21-fable-likelihood-rethink.md` §3.2–3.3. One attempt, offline Python, no engine code. Nothing has been run.
 
 **Idea.** A partial view says "the object reaches at least here". It says "the object ends here" only where the next ray is seen landing behind it.
