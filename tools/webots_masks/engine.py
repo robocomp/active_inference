@@ -3,7 +3,8 @@ usage: engine.py REC_DIR OUT_DIR [SCENE_SUBSTRING...]   Per class: sofa = the co
 concept-loop chair card + its countable.toml; armchair = the sofa's, size prior replaced by 0.85+-0.12 x 0.88+-0.08 (card AND config)."""
 import os, re, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
-rec, out = sys.argv[1], os.path.abspath(sys.argv[2]); pre = tuple(sys.argv[3:]) or ("",); os.makedirs(out, exist_ok=True)
+ORACLE = "--oracle" in sys.argv; A = [a for a in sys.argv if a != "--oracle"]   # --oracle: sofa/armchair cards with the TRUE part fractions
+rec, out = A[1], os.path.abspath(A[2]); pre = tuple(A[3:]) or ("",); os.makedirs(out, exist_ok=True)
 R = "/home/pbustos/robocomp/components/active_inference.worktrees"; V = f"{R}/view-information/countable_concept"; CL = f"{R}/concept-loop"
 MAN = f"{R}/view-information/common/concept_manifest"; SENS = f"{V}/tools/replay/helios_sensor_model_webots.txt"; EXE = f"{V}/tests/build/webots_masks"
 def sub(t, pat, val):
@@ -17,6 +18,9 @@ open(f"{out}/armchair.config.toml", "w").write(cfg)
 C = dict(sofa=(f"{CL}/sofa_concept/etc/config.tour.toml", f"{CL}/common/concept_manifest/sofa.concept.toml", "sofa"),
          armchair=(f"{out}/armchair.config.toml", f"{out}/armchair.concept.toml", "sofa"),
          chair=(f"{CL}/chair_concept/etc/countable.toml", f"{CL}/common/concept_manifest/chair.concept.toml", "chair"))
+if ORACLE:
+    subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "oracle_cards.py"), C["sofa"][1], C["armchair"][1], out], check=True)
+    C["sofa"] = (C["sofa"][0], f"{out}/sofa.oracle.concept.toml", "sofa"); C["armchair"] = (C["armchair"][0], f"{out}/armchair.oracle.concept.toml", "sofa")
 S = [s for s in sorted(os.listdir(rec)) if any(p in s for p in pre) and os.path.exists(f"{rec}/{s}/looks.txt")]
 def one(s):
     cf, cd, cls = C[s.split("_")[0]]

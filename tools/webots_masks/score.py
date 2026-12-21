@@ -6,13 +6,13 @@ Errors after the last GOOD look; w, d along the true axes (the estimate's axis n
 import csv, json, math, os, sys
 from math import comb
 import numpy as np
-rec, eng, bf, kind = sys.argv[1:5]; B = json.load(open(bf))
+rec, eng, bf, kind = sys.argv[1:5]; B = json.load(open(bf)); ONLY = tuple(sys.argv[5:])   # optional scene-name prefixes
 TRUTH = dict(sofa=(1.80, 1.00), armchair=(1.10, 1.00), chair=(0.50, 0.534)); CX = dict(sofa=0.0, armchair=0.0, chair=-0.017)
 PRIOR = dict(sofa=((1.95, .35), (0.92, .08)), armchair=((0.85, .12), (0.88, .08)), chair=((0.483, .0926), (0.483, .0926)))
 nan = float("nan")
 def ang(a): return math.remainder(a, math.pi)            # axis difference, mod 180
 def sign_p(k, n): return sum(comb(n, i) for i in range(k, n + 1)) / 2**n
-scenes = [s for s in sorted(os.listdir(rec)) if os.path.exists(f"{rec}/{s}/scene.json") and (("_dev" in s) == (kind == "dev"))]
+scenes = [s for s in sorted(os.listdir(rec)) if os.path.exists(f"{rec}/{s}/scene.json") and (("_dev" in s) == (kind == "dev")) and (not ONLY or s.startswith(ONLY))]
 def truth(s):
     sc = json.load(open(f"{rec}/{s}/scene.json")); v = sc["views"][0]; cls = sc["cls"]; y = v["obj_yaw"]
     c = np.array(v["obj_pos"][:2]) + CX[cls] * np.array([math.cos(y), math.sin(y)])
@@ -65,13 +65,14 @@ def R1():
 def R2(meth, m):
     r = {}
     for c in ("sofa", "armchair", "chair"):
-        L = [x for x in res[(meth, m)] if x["cls"] == c]; (_, sw), (_, sd) = PRIOR[c]
+        L = [x for x in res[(meth, m)] if x["cls"] == c]
+        if not L: continue; (_, sw), (_, sd) = PRIOR[c]
         v = [(x["at"]["w"] / sw)**2 for x in L if x["at"]] + [(x["at"]["d"] / sd)**2 for x in L if x["at"]]
         miss = sum(1 for x in L if not x["at"]); r[c] = (float(np.mean(v)) if v and not miss else float("inf"), miss)
     return r
 def R3(meth, m): return {k: sum(1 for x in res[(meth, m)] if x["at"] and abs(x["at"][k]) <= 2 * x["at"][sk]) for k, sk in (("w", "sw"), ("d", "sd"), ("c", "sc"))}
 def R4(meth, m): return sum(1 for r in res[(meth, m)] if r["at"] and r["bad"] and all(abs(r["bad"]["raw"][k] - r["at"]["raw"][k]) <= r["at"]["raw"][sk] for k, sk in (("w", "sw"), ("d", "sd"), ("cx", "scx"), ("cy", "scy"))))
-need = math.ceil(N * 17 / 24); need3 = math.ceil(N * 21 / 24)
+need = math.ceil(N * 17 / 24); need3 = math.ceil(N * 21 / 24)   # 24 scenes: 17 and 21; 16 scenes: 12 and 14
 r1 = R1(); P(f"R1 Boxer(YOLOE) better than live engine(YOLOE), need >= {need}/{N}: " + ", ".join(f"{k} {w}/{N} p={p:.3f}" for k, (w, p) in r1.items()))
 pass1 = all(w >= need for w, _ in r1.values()); P(f"   R1 {'PASS' if pass1 else 'FAIL'}")
 verdict = {}
