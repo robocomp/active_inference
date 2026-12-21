@@ -7,9 +7,11 @@ CONCEPT_AGENT_RECIPE.md. Prints {"status","agent","agent_id","reason"}; exit 0 i
 """
 import argparse
 import json
+import math
 import re
 import shutil
 import sys
+import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -42,6 +44,24 @@ def _register(repo: Path, cls: str, agent_id: int) -> None:
     path.write_text(new, encoding="utf-8")
 
 
+def layer_spread_fault(card: str) -> str:
+    """'' when the card declares a sourced [shape].layer_spread_m, else what is wrong. Without it the engine's shape latent is zero: it takes the
+    box for the exact object and its size sigma falls to the sensor's floor (12-20 sofa: 1.65 cm against errors of 10-90 cm)."""
+    shape = tomllib.loads(card).get("shape", {})
+    d, src = shape.get("layer_spread_m"), shape.get("layer_spread_source")
+    if d is None:
+        return "the card has no [shape].layer_spread_m (the distance between the object's layers per DOF, from sourced part dimensions)"
+    if not isinstance(src, str) or not src.strip():
+        return "[shape].layer_spread_m needs its layer_spread_source"
+    if not isinstance(d, list) or len(d) != 6:
+        return "[shape].layer_spread_m needs 6 numbers (cx, cy, H, w, h, yaw)"
+    if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or x < 0 for x in d):
+        return "[shape].layer_spread_m must be finite non-negative numbers"
+    if not any(d):
+        return "[shape].layer_spread_m is all zero: no real object is exactly its box"
+    return ""
+
+
 def install(staged: Path, live_ids, repo: Path = REPO) -> dict:
     staged, repo = Path(staged), Path(repo)
     res = {"status": "failed", "agent": "", "agent_id": 0, "reason": ""}
@@ -67,6 +87,9 @@ def install(staged: Path, live_ids, repo: Path = REPO) -> dict:
         res["reason"] = "staged config.toml has no [Agent] id or [Owns] node line to rewrite"
         return res
     card = cards[0].read_text(encoding="utf-8")
+    if fault := layer_spread_fault(card):
+        res["reason"] = fault
+        return res
     card, n3 = re.subn(r'^(agent_id\s*=\s*)\d+', rf"\g<1>{agent_id}", card, count=1, flags=re.M)
     registry = repo / "CONCEPT_AGENT_RECIPE.md"
     saved = registry.read_bytes() if registry.is_file() else None

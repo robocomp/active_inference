@@ -8,6 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import install_concept as ic  # noqa: E402
 
+SPREAD = '[shape]\nlayer_spread_m = [0.16, 0.16, 0.0, 0.304, 0.325, 0.0]\nlayer_spread_source = "15 products read"\n'
 REAL = Path(__file__).resolve().parents[3]
 
 
@@ -25,7 +26,7 @@ def repo(tmp_path):
 def staged(tmp_path, repo):
     s = tmp_path / "staging" / "sofa"
     (s / "etc").mkdir(parents=True)
-    (s / "sofa.concept.toml").write_text('[concept]\nname = "sofa"\nagent_id = 32\n')
+    (s / "sofa.concept.toml").write_text('[concept]\nname = "sofa"\nagent_id = 32\n' + SPREAD)
     cfg = (repo / "toilet_concept/etc/config.toml").read_text()
     cfg = cfg.replace("toilet_concept 31", "sofa_concept 32").replace("toilet_*", "sofa_*")
     cfg = cfg.replace("id = 31", "id = 32", 1)
@@ -83,3 +84,17 @@ def test_failed_main_prints_the_json_line(repo, staged, monkeypatch, capsys):
     assert ic.main([str(staged), "--repo", str(repo)]) == 1
     out = capsys.readouterr().out.strip().splitlines()
     assert len(out) == 1 and json.loads(out[0])["status"] == "failed"
+
+@pytest.mark.parametrize("shape, why", [
+    ("", "layer_spread_m"),                                                                # none: the shape latent would be zero
+    ("[shape]\nlayer_spread_m = [0.1, 0.1, 0.0, 0.2, 0.2, 0.0]\n", "layer_spread_source"),  # unsourced
+    ("[shape]\nlayer_spread_m = [0.1, 0.2]\nlayer_spread_source = \"x\"\n", "6"),           # wrong length
+    ("[shape]\nlayer_spread_m = [0.1, 0.1, 0.0, -0.2, 0.2, 0.0]\nlayer_spread_source = \"x\"\n", "non-negative"),
+    ("[shape]\nlayer_spread_m = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]\nlayer_spread_source = \"x\"\n", "zero"),
+])
+def test_install_refuses_a_card_without_its_layer_spread(repo, staged, shape, why):
+    """12-20: the generated sofa card had none, so the engine took a box for an exact sofa (sigma floor 1.65 cm, errors 10-90 cm)."""
+    (staged / "sofa.concept.toml").write_text('[concept]\nname = "sofa"\nagent_id = 32\n' + shape)
+    r = ic.install(staged, set(), repo)
+    assert r["status"] == "failed" and why in r["reason"]
+    assert not (repo / "sofa_concept").exists() and not (repo / "common/concept_manifest/sofa.concept.toml").exists()

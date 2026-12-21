@@ -347,7 +347,7 @@ def review(sk, nums, parts, agent_id, provenance=None) -> str:
              "Keys tied to the manifest (footprint, height, birth, select band, identity height) are "
              "rewritten, marked 'FROM MANIFEST'. Toilet-tuned keys (SizeScale, AI2WallReachM, BirthMinSepM, ...) are kept and "
              "marked 'COPIED FROM TOILET' on the line above.\n"
-             "- No [shape].layer_spread_m (the reader treats it as none declared).\n")
+             "- No [shape].layer_spread_m: add it from sourced part dimensions; install_concept.py refuses the card without it.\n")
     return "\n".join(L) + "\n"
 
 
