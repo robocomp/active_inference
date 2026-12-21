@@ -1,0 +1,25 @@
+sweeps 16000, scans not converged 0
+shape,case,both_in_2sd,(start prior),(start truth),unconverged,w_in,d_in,w_mean,w_sd,d_mean,d_sd,centre_err,H_mean
+solid,whole,20/20,20,20,0,20,20,2.064,0.293,0.929,0.047,0.081,0.816
+solid,wall,19/20,19,19,0,19,20,2.272,0.300,0.978,0.065,0.185,0.827
+solid,oblique,20/20,20,20,0,20,20,2.086,0.269,0.929,0.068,0.111,0.811
+solid,cut,20/20,20,20,0,20,20,2.032,0.326,0.927,0.058,0.109,0.829
+L,whole,20/20,20,20,0,20,20,2.035,0.307,0.897,0.082,0.153,0.818
+L,wall,20/20,20,20,0,20,20,2.285,0.301,0.900,0.081,0.418,0.847
+L,oblique,20/20,20,20,0,20,20,2.072,0.309,0.933,0.082,0.416,0.851
+L,cut,20/20,20,20,0,20,20,2.038,0.324,0.901,0.081,0.253,0.825
+GATE 0 RERUN: PASS
+
+2000 sweeps, 325 s: quantities where the two starts disagree 28 of 160 scans; worst mean gap w 0.56 d 0.52 sd, worst sd gap w 0.08 d 0.42
+    solid whole:13 wall:0 oblique:6 cut:5
+    L whole:4 wall:0 oblique:0 cut:0
+4000 sweeps, 634 s: quantities where the two starts disagree 15 of 160 scans; worst mean gap w 0.43 d 0.44 sd, worst sd gap w 0.08 d 0.18
+    solid whole:3 wall:0 oblique:6 cut:2
+    L whole:4 wall:0 oblique:0 cut:0
+8000 sweeps, 1252 s: quantities where the two starts disagree 5 of 160 scans; worst mean gap w 0.32 d 0.29 sd, worst sd gap w 0.09 d 0.15
+    solid whole:1 wall:0 oblique:4 cut:0
+    L whole:0 wall:0 oblique:0 cut:0
+16000 sweeps, 2491 s: quantities where the two starts disagree 0 of 160 scans; worst mean gap w 0.16 d 0.12 sd, worst sd gap w 0.05 d 0.05
+    solid whole:0 wall:0 oblique:0 cut:0
+    L whole:0 wall:0 oblique:0 cut:0
+CONVERGED
