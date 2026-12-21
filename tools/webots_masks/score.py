@@ -41,7 +41,7 @@ for s in scenes:
         for meth in ("engine", "engine_cam", "rect"):
             L = E.get((m, meth), {}); res.setdefault((meth, m), []).append(dict(scene=s, cls=cls, at=err(L.get(lg), t), bad=err(L.get(bad), t), t=t))
         bl = B[s][m]["looks"]; bl_g = [x["est"] for x in bl if not x["bad"]]; bl_good = next((e for e in reversed(bl_g) if e), None)
-        bl_bad = bl[-1]["est"] if bl[-1]["bad"] else None
+        bl_bad = (bl[-1]["est"] or bl_good) if bl[-1]["bad"] else None   # no detection on the bad look: nothing moves
         res.setdefault(("boxer", m), []).append(dict(scene=s, cls=cls, at=err(bl_good, t), bad=err(bl_bad, t), t=t, front=nan))
     (mw, sw), (md, sd) = PRIOR[cls]
     res.setdefault(("prior", "-"), []).append(dict(scene=s, cls=cls, at=dict(w=mw - t["w"], d=md - t["d"], c=nan, sw=sw, sd=sd, sc=nan, ayaw=nan), bad=None, t=t))
