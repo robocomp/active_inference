@@ -1,0 +1,627 @@
+// multiview.cpp — synthetic multi-viewpoint mask experiment (docs/superpowers/specs/2026-12-21-multiview-mask-experiment-design.md).
+// The UNMODIFIED CountableFitter (compiled from ../../src) is driven frame by frame as SpecificWorker does. Only what the fitter asks
+// the outside world for is answered here from a synthetic room: the camera (CountableProjection, whose .cpp is not linked) and the
+// three lookups that read the DSR graph (read_odometry_and_pose, pose_at_stamp, lidar_sensor_now; the linker takes these
+// definitions, see tests/CMakeLists.txt). Modes: --check | --table | --run SHARD NSHARDS | --dump (one run with a replay tape).
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <clocale>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <print>
+#include <random>
+#include <span>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+#include <Eigen/Dense>
+#include <dsr/api/dsr_api.h>
+#include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
+#define private public   // the harness builds an instance and fills the pose members the graph would fill
+#include "countable_fitter.h"
+#undef private
+#include "countable_existence.h"
+#include "countable_config.h"
+#include "countable_projection.h"
+#include "countable_lidar_sensor_file.h"
+#include <genericworker.h>
+#include "test_scene.h"
+
+namespace fs = std::filesystem;
+using Eigen::Vector2f, Eigen::Vector3f;
+constexpr int   kW = 1280, kH = 720;
+constexpr float kF = 448.1f, kCamZ = 0.9775f, kZedY = -0.075f, kHelY = -0.155f, kHelZ = 1.1075f;
+constexpr float kLidarSigma = 0.02f, kPosSd = 0.01f, kYawSd = 0.5f * float(M_PI) / 180.0f, kHalf = 4.0f;   // room 8 x 8 m
+constexpr float kRange = 2.4f;
+
+// ── the robot: body centre and the yaw of its forward (+y) axis ──
+struct Pose { Vector2f xy{0, 0}; float yaw = 0.0f;
+    Vector2f fwd() const { return {-std::sin(yaw), std::cos(yaw)}; }
+    Vector2f right() const { return {std::cos(yaw), std::sin(yaw)}; }
+    Vector2f at(float side, float adv) const { return xy + side * right() + adv * fwd(); }
+    Vector3f cam() const { const auto p = at(0, kZedY); return {p.x(), p.y(), kCamZ}; }
+    Vector3f helios() const { const auto p = at(0, kHelY); return {p.x(), p.y(), kHelZ}; }
+    Vector3f to_body(const Vector3f& p) const { const Vector2f d = p.head<2>() - xy; return {d.dot(right()), d.dot(fwd()), p.z()}; }
+    Vector3f to_room(const Vector3f& b) const { const auto q = at(b.x(), b.y()); return {q.x(), q.y(), b.z()}; }
+    Eigen::Matrix4d room_T_zed() const
+    {
+        Eigen::Matrix4d M = Eigen::Matrix4d::Identity();
+        M.block<2, 1>(0, 0) = right().cast<double>(); M.block<2, 1>(0, 1) = fwd().cast<double>();
+        M.block<3, 1>(0, 3) = cam().cast<double>();
+        return M;
+    }
+};
+struct Outside   // what the fitter would read from the graph this cycle
+{
+    Pose believed; Eigen::Vector3f twist{0, 0, 0};   // side, advance, omega
+    std::uint64_t stamp = 0; rc::LidarSensor lidar; long n_pose = 0, n_odo = 0, n_sensor = 0;
+} out;
+
+// ── the camera, in place of countable_projection.cpp ──
+namespace rc {
+std::optional<Eigen::Matrix4d> CountableProjection::room_T_zed_matrix(std::uint64_t) const { return out.believed.room_T_zed(); }
+bool CountableProjection::ensure_camera() { return true; }
+rc::image::CameraIntrinsics CountableProjection::intrinsics() const
+{ return {kW, kH, kF, kF, kW / 2.0f, kH / 2.0f, rc::image::kModelPinhole}; }
+Eigen::Vector2d CountableProjection::camera_project(const Eigen::Vector3d& p) const { return rc::image::pinhole_project(intrinsics(), p); }
+float CountableProjection::focal_px(int c, int r) const { return 0.5f * (kF * float(c) / kW + kF * float(r) / kH); }
+std::optional<Vector3f> CountableProjection::project_to_zed(const Eigen::Matrix4f& zTr, const Vector3f& p, int c, int r) const
+{ return rc::image::project_room_to_frame(zTr, p, c, r, kW, kH, [this](const Eigen::Vector3d& q) { return camera_project(q); }); }
+void CountableProjection::compute_projected_roi(CountableInstance& i) { i.roi_valid = false; }           // controller's lock-on only
+SilhouetteExistence CountableProjection::compute_silhouette_existence(const CountableInstance&) { return {}; }   // existence: not run
+std::optional<FrontCue> CountableProjection::detect_front(const CountableState&, const rc::countable::VerticalSpan&, const cv::Mat&,
+                                                          std::uint64_t) { return std::nullopt; }          // off in the sofa config
+rc::edges::ContourSet CountableProjection::compute_contour_set(const CountableInstance&, std::uint64_t, int, int) { return {}; }
+std::optional<float> CountableProjection::best_view_distance(float, float, float, float, float) { return std::nullopt; }
+bool CountableProjection::self_test() { return true; }
+
+// ── the three graph lookups ──
+void CountableFitter::read_odometry_and_pose(const std::optional<Eigen::Matrix4d>& M)
+{
+    ++out.n_odo;
+    have_pose_now_ = M.has_value();
+    robot_yaw_now_ = out.believed.yaw; zed_xy_now_ = out.believed.at(0, kZedY); robot_xy_now_ = out.believed.xy;
+    if (const auto o = lidar_channel_.helios_origin(); o) { helios_now_ = *o; have_helios_ = true; }
+    odo_side_ = out.twist.x(); odo_adv_ = out.twist.y(); odo_omega_ = out.twist.z(); odo_ts_ = out.stamp;
+    if (helios_ring_gap_rad_ <= 0.0f)
+    {
+        auto e = out.lidar.ring_elev_rad; std::ranges::sort(e);
+        for (std::size_t i = 1; i < e.size(); ++i) helios_ring_gap_rad_ = std::max(helios_ring_gap_rad_, float(e[i] - e[i - 1]));
+        helios_sigma_logged_ = true;
+    }
+}
+CountableFitter::PoseAtStamp CountableFitter::pose_at_stamp(std::uint64_t) const
+{
+    ++out.n_pose;
+    PoseAtStamp p; p.ok = true; p.robot_xy = out.believed.xy;
+    p.sigma.diagonal() << double(kPosSd) * kPosSd, double(kPosSd) * kPosSd, double(kYawSd) * kYawSd;
+    return p;
+}
+std::optional<LidarSensor> CountableFitter::lidar_sensor_now() const { ++out.n_sensor; return out.lidar; }
+}   // namespace rc
+
+// ── the object: fractions of (w, d, H); front = −y, back = +y (the card's own convention) ──
+struct Part { float x, y, w, h, z1; };
+static const std::vector<Part> kSofa{{0, -0.1775f, 0.844f, 0.645f, 0.571f}, {0, 0.3225f, 1, 0.355f, 1}, {-0.461f, 0, 0.078f, 1, 0.8f},
+                                     {0.461f, 0, 0.078f, 1, 0.8f}};
+static const std::vector<Part> kSolid{{0, 0, 1, 1, 1}};
+struct Obj { float w, d, H; Vector2f c; float yaw; bool sofa;
+    const std::vector<Part>& parts() const { return sofa ? kSofa : kSolid; }
+    std::vector<rc::test::SceneBox> boxes() const
+    {
+        std::vector<rc::test::SceneBox> b;
+        for (const auto& p : parts())
+        {
+            const Vector2f l(p.x * w, p.y * d), r(std::cos(yaw) * l.x() - std::sin(yaw) * l.y(), std::sin(yaw) * l.x() + std::cos(yaw) * l.y());
+            b.push_back({c + r, yaw, p.w * w, p.h * d, p.z1 * H});
+        }
+        return b;
+    }
+};
+static std::vector<rc::test::SceneWall> walls()
+{ return {{{-kHalf, -kHalf}, {kHalf, -kHalf}, 3}, {{kHalf, -kHalf}, {kHalf, kHalf}, 3}, {{kHalf, kHalf}, {-kHalf, kHalf}, 3}, {{-kHalf, kHalf}, {-kHalf, -kHalf}, 3}}; }
+static std::uint64_t key(std::initializer_list<std::uint64_t> v)
+{ std::uint64_t h = 1469598103934665603ull; for (auto x : v) { h ^= x + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); h *= 1099511628211ull; } return h; }
+static Obj draw_obj(int id, bool sofa, bool wall)
+{
+    std::mt19937_64 g(key({11, std::uint64_t(id)}));
+    std::normal_distribution<float> n;
+    const auto pos = [&](float m, float s) { float v; do v = m + s * n(g); while (v < 0.5f); return v; };
+    Obj o; o.w = pos(1.95f, 0.35f); o.d = pos(0.92f, 0.08f); o.H = pos(0.85f, 0.07f); o.sofa = sofa;
+    o.yaw = float(g() % 4) * float(M_PI) / 2;
+    std::uniform_real_distribution<float> u(-0.3f, 0.3f);
+    const float a = u(g), b = u(g);
+    const Vector2f back(-std::sin(o.yaw), std::cos(o.yaw)), side(std::cos(o.yaw), std::sin(o.yaw));   // local +y, +x
+    o.c = wall ? Vector2f(a * side + (kHalf - 0.05f - o.d / 2) * back) : Vector2f(a * side + b * back);
+    return o;
+}
+
+// ── masks ──
+struct Fault { std::string name; char kind; float level; };
+static const std::vector<Fault> kFaults{{"M0", '0', 0}, {"MC75", 'C', 0.75f}, {"MC50", 'C', 0.50f}, {"MB4", 'B', 4}, {"MB8", 'B', 8},
+                                        {"MB16", 'B', 16}, {"MO8", 'O', 8}, {"MO16", 'O', 16}, {"MP", 'P', 0}, {"BAD", 'X', 0.5f}};
+struct Look
+{
+    Pose tru, bel;
+    std::vector<Vector3f> pts;          // believed room frame (after the producer's filters)
+    std::vector<Vector3f> cam_pts;
+    std::vector<Eigen::Vector2f> pt_px, pixels;
+    float trunc = 0, range = 0;
+    std::vector<Vector3f> beam_dir;     // LiDAR directions in the true room frame and noise-free ranges
+    std::vector<float> beam_r;
+};
+static Pose robot_for_camera(const Vector2f& cam, float yaw) { Pose p; p.yaw = yaw; p.xy = cam - kZedY * p.fwd(); return p; }
+static float bearing_yaw(const Vector2f& d) { return std::atan2(-d.x(), d.y()); }   // yaw whose forward axis is d
+
+struct Rendered { cv::Mat label; cv::Mat_<float> depth; };   // label 0 = room, k = part k−1
+static Rendered render(const Obj& o, const Pose& p)
+{
+    const auto bx = o.boxes(); const auto wl = walls(); const Vector3f c = p.cam();
+    Rendered r{cv::Mat(kH, kW, CV_8U, cv::Scalar(0)), cv::Mat_<float>(kH, kW, 0.0f)};
+    for (int v = 0; v < kH; ++v)
+        for (int u = 0; u < kW; ++u)
+        {
+            const float x = (float(u) - kW / 2) / kF, z = (kH / 2 - float(v)) / kF;
+            const Vector2f h = x * p.right() + p.fwd(); const Vector3f d(h.x(), h.y(), z);   // t = optical-axis depth
+            float best = rc::test::first_hit(c, d, {}, wl, true); int lab = 0;
+            for (std::size_t k = 0; k < bx.size(); ++k)
+                if (const float t = rc::test::first_hit(c, d, std::span(&bx[k], 1), {}, false); t < best) { best = t; lab = int(k) + 1; }
+            r.label.at<std::uint8_t>(v, u) = std::uint8_t(lab); r.depth(v, u) = best;
+        }
+    return r;
+}
+// retina graph_publisher.cpp's two point filters (radius outlier 3 cm / 4 neighbours, 3 m foreground band)
+static std::vector<int> producer_filter(const std::vector<Vector3f>& g)
+{
+    constexpr float R = 0.03f;
+    std::map<std::array<int, 3>, std::vector<int>> grid;
+    const auto cell = [](const Vector3f& p) { return std::array<int, 3>{int(std::floor(p.x() / R)), int(std::floor(p.y() / R)), int(std::floor(p.z() / R))}; };
+    for (int i = 0; i < int(g.size()); ++i) grid[cell(g[i])].push_back(i);
+    std::vector<int> keep;
+    for (int i = 0; i < int(g.size()); ++i)
+    {
+        const auto b = cell(g[i]); int n = 0;
+        for (int dx = -1; dx <= 1 and n < 4; ++dx) for (int dy = -1; dy <= 1 and n < 4; ++dy) for (int dz = -1; dz <= 1 and n < 4; ++dz)
+            if (const auto it = grid.find({b[0] + dx, b[1] + dy, b[2] + dz}); it != grid.end())
+                for (int j : it->second) if (j != i and (g[i] - g[j]).squaredNorm() <= R * R and ++n >= 4) break;
+        if (n >= 4) keep.push_back(i);
+    }
+    if (keep.size() >= 8)
+    {
+        std::vector<float> dep; for (int i : keep) dep.push_back(g[i].y());
+        std::nth_element(dep.begin(), dep.begin() + dep.size() / 10, dep.end());
+        const float mx = dep[dep.size() / 10] + 3.0f;
+        std::erase_if(keep, [&](int i) { return g[i].y() > mx; });
+    }
+    return keep;
+}
+static cv::Mat shift_mask(const cv::Mat& m, float d)   // d > 0 outward, < 0 inward (px, Euclidean)
+{
+    if (d == 0) return m;
+    cv::Mat dist, res;
+    cv::distanceTransform(d > 0 ? cv::Mat(m == 0) : cv::Mat(m > 0), dist, cv::DIST_L2, cv::DIST_MASK_PRECISE);
+    res = d > 0 ? cv::Mat(dist <= d) : cv::Mat(dist > -d);
+    return res;
+}
+
+struct ViewSet { std::string name; std::vector<float> deg; };
+static const std::vector<ViewSet> kViews{{"V1", {0}}, {"V3", {0, 45, -45}}, {"V5", {0, 45, 80, -45, -80}}, {"V8", {0, 45, 90, 135, 180, 225, 270, 315}}};
+
+static Look make_look(const Obj& o, int id, int place, int view, int k, float deg, const Fault& fl, bool pose_err = true, bool lidar = true)
+{
+    const float a = deg * float(M_PI) / 180.0f;
+    const Vector2f back(-std::sin(o.yaw), std::cos(o.yaw)), side(std::cos(o.yaw), std::sin(o.yaw));
+    const Vector2f dir = -std::cos(a) * back + std::sin(a) * side;   // centre → camera; 0° = the front
+    // the whole object in the image with the largest boundary shift (16 px) to spare: step back from 2.4 m until it is
+    float r = kRange;
+    std::vector<Vector3f> corners;
+    for (const auto& b : o.boxes()) for (int i = 0; i < 8; ++i)
+    {
+        const Vector2f l((i & 1 ? 0.5f : -0.5f) * b.w, (i & 2 ? 0.5f : -0.5f) * b.h);
+        const Vector2f q = b.c + Vector2f(std::cos(b.yaw) * l.x() - std::sin(b.yaw) * l.y(), std::sin(b.yaw) * l.x() + std::cos(b.yaw) * l.y());
+        corners.emplace_back(q.x(), q.y(), i & 4 ? b.H : 0.0f);
+    }
+    const auto whole = [&](float rr)
+    {
+        const Pose p = robot_for_camera(o.c + rr * dir, bearing_yaw(-dir));
+        return std::ranges::all_of(corners, [&](const Vector3f& q)
+        {
+            const Vector3f b = p.to_body(q); const float y = b.y() - kZedY; if (y < 0.2f) return false;
+            return std::abs(b.x() / y * kF) < kW / 2 - 18 and std::abs((q.z() - kCamZ) / y * kF) < kH / 2 - 18;
+        });
+    };
+    while (not whole(r)) r += 0.05f;
+    float yaw = bearing_yaw(-dir);
+    std::mt19937_64 gm(key({22, std::uint64_t(id), std::uint64_t(place), std::uint64_t(view), std::uint64_t(k)}));   // mask draws, paired over levels
+    std::normal_distribution<float> n; std::uniform_real_distribution<float> u01;
+    const float z_b = n(gm); const bool left = u01(gm) < 0.5f; const int part = int(gm() % 3);
+    if (fl.kind == 'C')
+    {   // turn away until the image border lies at the wanted fraction of the object's bearing span
+        const Vector2f cam = o.c + r * dir; float lo = 9, hi = -9;
+        for (const auto& q : corners)
+        { const Vector2f d = q.head<2>() - cam; const float b = std::remainder(bearing_yaw(d) - yaw, 2 * float(M_PI)); lo = std::min(lo, b); hi = std::max(hi, b); }
+        const float half = std::atan(0.5f * kW / kF);
+        yaw += left ? (lo + fl.level * (hi - lo)) - half : (hi - fl.level * (hi - lo)) + half;
+    }
+    Look L; L.tru = robot_for_camera(o.c + r * dir, yaw); L.bel = L.tru;
+    if (pose_err)
+    {
+        std::mt19937_64 gp(key({33, std::uint64_t(id), std::uint64_t(place), std::uint64_t(view), std::uint64_t(k)}));
+        std::normal_distribution<float> m;
+        L.bel.xy += kPosSd * Vector2f(m(gp), m(gp)); L.bel.yaw += kYawSd * m(gp);
+    }
+    const auto R = render(o, L.tru);
+    cv::Mat m = R.label > 0;
+    if (fl.kind == 'B') m = shift_mask(m, fl.level * z_b);
+    if (fl.kind == 'O') m = shift_mask(m, fl.level);
+    if (fl.kind == 'P' and o.sofa) m.setTo(0, R.label == (part == 0 ? 2 : part == 1 ? 3 : 4));   // the back, or one arm
+    const cv::Rect bb = cv::boundingRect(m);
+    std::vector<Vector3f> g; std::vector<Eigen::Vector2f> gp; int border = 0;
+    for (int v = bb.y; v < bb.y + bb.height; v += 2) for (int c = bb.x; c < bb.x + bb.width; c += 2)
+        if (m.at<std::uint8_t>(v, c))
+        {
+            L.pixels.emplace_back(float(c), float(v)); border += c <= 0 or v <= 0 or c >= kW - 1 or v >= kH - 1;
+            const float z = R.depth(v, c); if (not std::isfinite(z)) continue;
+            g.emplace_back((float(c) - kW / 2) * z / kF, z, (kH / 2 - float(v)) * z / kF); gp.emplace_back(float(c), float(v));
+        }
+    L.trunc = L.pixels.empty() ? 0.0f : float(border) / float(L.pixels.size());
+    double sz = 0;
+    for (int i : producer_filter(g))
+    {
+        L.cam_pts.push_back(g[i]); L.pt_px.push_back(gp[i]); sz += g[i].y();
+        L.pts.push_back(L.bel.to_room({g[i].x(), g[i].y() + kZedY, g[i].z() + kCamZ}));
+    }
+    L.range = L.pts.empty() ? 0.0f : float(sz / double(L.pts.size()));
+    if (lidar)
+    {
+        const auto bx = o.boxes(); const auto wl = walls(); const Vector3f org = L.tru.helios();
+        const double az = out.lidar.az_step_rad; const int na = int(std::lround(2 * M_PI / az));
+        for (double e : out.lidar.ring_elev_rad) for (int i = 0; i < na; ++i)
+        {
+            const Vector3f d(float(std::cos(e) * std::cos(i * az)), float(std::cos(e) * std::sin(i * az)), float(std::sin(e)));
+            if (const float t = rc::test::first_hit(org, d, bx, wl, true); std::isfinite(t)) { L.beam_dir.push_back(d); L.beam_r.push_back(t); }
+        }
+    }
+    return L;
+}
+
+// ── estimates ──
+struct Est { double w = NAN, d = NAN, cx = NAN, cy = NAN, H = NAN, yaw = NAN, sw = NAN, sd = NAN, cxx = NAN, cxy = NAN, cyy = NAN; };
+static std::string csv(const Est& e)
+{ return std::format("{:.5f},{:.5f},{:.5f},{:.5f},{:.5f},{:.5f},{:.5f},{:.5f},{:.4e},{:.4e},{:.4e}", e.w, e.d, e.cx, e.cy, e.H, e.yaw, e.sw, e.sd, e.cxx, e.cxy, e.cyy); }
+
+struct EngineRun { std::vector<Est> after_look; Est birth; long updates = 0; };
+static EngineRun run_engine(const std::vector<Look>& looks, const Vector2f& centre, int frames_per_look, const rc::CountableConfig& cfg0, bool lidar, std::uint64_t noise_key)
+{
+    rc::CountableConfig cfg = cfg0;
+    rc::MaskIngestor ing(nullptr);
+    rc::CountableFitter f(nullptr, nullptr, cfg, &ing, nullptr);
+    rc::CountableExistence ex(nullptr, cfg);
+    rc::capture::SceneTime scene; scene.set_hardware();
+    f.set_room_geometry({0, 0}, {{-kHalf, -kHalf}, {kHalf, -kHalf}, {kHalf, kHalf}, {-kHalf, kHalf}}, 1);
+    f.room_node_id_ = 1;
+    const cv::Mat rgb(kH, kW, CV_8UC3, cv::Scalar(90, 90, 90));
+    // stamps start ahead of the wall clock: the fitter's "odometry older than 1 s of wall time is dead" rule then never fires on a slow run
+    std::uint64_t t = std::uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()) + 86400000ull;
+    std::mt19937_64 gl(noise_key); std::normal_distribution<float> n;
+    EngineRun res; rc::CountableInstance* inst = nullptr; int frame_id = 0;
+    const auto state = [&]
+    {
+        const auto& s = inst->ai2_belief.state(); const auto& P = inst->ai2_belief.covariance();
+        return Est{s.w, s.h, s.cx, s.cy, s.H, s.yaw, std::sqrt(double(P(3, 3))), std::sqrt(double(P(4, 4))), P(0, 0), P(0, 1), P(1, 1)};
+    };
+    const auto cycle = [&](const Look* L)   // SpecificWorker's order
+    {
+        t += 100; out.stamp = t; scene.observe_wall(t);
+        auto& pkt = ing.mutable_packet();
+        if (L)
+        {
+            pkt = {}; pkt.valid = true; pkt.frame_id = ++frame_id; pkt.timestamp_ms = t;
+            pkt.support_points = L->pts; pkt.support_points_cam = L->cam_pts; pkt.mask_pixels = L->pixels;
+            rc::MaskIngestor::MaskSlice s; s.label = "sofa"; s.class_id = 57; s.confidence = 0.9f; s.centroid_in_target = true;
+            Vector3f lo = Vector3f::Constant(1e9f), hi = -lo; Eigen::Vector3d sum = Eigen::Vector3d::Zero();
+            for (const auto& p : L->pts) { lo = lo.cwiseMin(p); hi = hi.cwiseMax(p); sum += p.cast<double>(); }
+            s.centroid = (sum / double(L->pts.size())).cast<float>(); s.bbox_min = lo; s.bbox_max = hi;
+            s.support_end = L->pts.size(); s.pixel_end = L->pixels.size(); s.trunc_frac = L->trunc; s.range = L->range;
+            Eigen::Vector2d c = Eigen::Vector2d::Zero(); for (const auto& q : L->pixels) c += q.cast<double>();
+            c /= double(L->pixels.size());
+            s.centroid_radius = float(std::hypot((c.x() - kW / 2) / kF, (c.y() - kH / 2) / kF));
+            s.timestamp_ms = t; s.node_index = 0; pkt.slices = {s};
+        }
+        f.clear_lidar_sweep();
+        if (L and lidar)
+        {
+            std::vector<Vector3f> sw; sw.reserve(L->beam_r.size()); const Vector3f o = L->tru.helios();
+            for (std::size_t i = 0; i < L->beam_r.size(); ++i)
+                sw.push_back(L->bel.to_room(L->tru.to_body(o + (L->beam_r[i] + kLidarSigma * n(gl)) * L->beam_dir[i])));
+            f.set_lidar_sweep(sw, L->bel.helios(), t);
+        }
+        f.clear_rgb_frame(); if (L) f.set_rgb_frame(rgb, t);
+        f.set_scene_clock(scene); f.update_ego_motion();
+        if (L and not inst)
+        {   // CountableFitter::ensure_instance without the node
+            rc::CountableState s0; const auto& c = pkt.slices[0].centroid;
+            s0.cx = c.x(); s0.cy = c.y(); s0.yaw = 0; s0.w = cfg.ai2_prior_footprint_m; s0.h = cfg.ai2_prior_depth_m; s0.countable_height = cfg.ai2_prior_height_m;
+            s0.leg_length = std::max(0.05f, s0.countable_height - rc::CountableModel::TOP_THICKNESS);
+            rc::CountableInstance i; i.node_id = 100; i.node_name = "sofa_1"; i.model = rc::CountableModel(s0, f.make_model_params());
+            auto p0 = i.ai2_belief.params(); p0.set_span(cfg.birth_span()); i.ai2_belief.set_params(p0); i.subtype = cfg.concept_class;
+            i.class_belief = rc::exist::ExistenceBelief(rc::countable::logit(cfg.class_p_label_true), cfg.existence_logodds_max);
+            i.label_prior_L = rc::countable::logit(cfg.class_p_label_true);
+            f.instances().emplace(100, std::move(i)); inst = &f.instances().at(100);
+        }
+        if (inst)
+        {
+            ++inst->processed_cycles; ++inst->frames_since_detection;
+            if (L)
+            {
+                inst->fit_looks.add(t, scene, cfg.look_acf);
+                const auto cell = ex.view_cell_at({inst->model.state().cx, inst->model.state().cy});
+                inst->fit_cam_w.weigh(cell ? inst->fit_cam_cell_looks[*cell] : inst->fit_cam_looks_nocell, t, scene, cfg.look_acf);
+                auto obs = f.observe_slice(*inst, 0);
+                if (obs.has_fresh_data) { f.run_inference(*inst, obs); ++res.updates; }
+                inst->last_masks_frame_seen = pkt.frame_id;
+                if (res.updates == 1) res.birth = state();
+            }
+            else if (inst->matched_looks >= float(cfg.matched_frames_before_aging))
+                f.run_inference(*inst, rc::CountableFitter::CountableObservation{});
+        }
+        rc::countable::pmb::View v; v.hfov = 2.0f * std::atan(0.5f * kW / kF); v.cam = out.believed.at(0, kZedY); v.cam_z = kCamZ;
+        const Vector2f fw = out.believed.fwd(); v.heading = std::atan2(fw.y(), fw.x()); ex.set_camera_view(v);
+    };
+    for (std::size_t k = 0; k < looks.size(); ++k)
+    {
+        if (k)
+        {   // drive round the object at 0.5 m/s, 10 Hz, no masks; the pose error drifts from one look's to the next
+            const Pose &A = looks[k - 1].tru, &B = looks[k].tru; const Vector2f c = centre;
+            const float a0 = std::atan2(A.xy.y() - c.y(), A.xy.x() - c.x()), da0 = std::remainder(std::atan2(B.xy.y() - c.y(), B.xy.x() - c.x()) - a0, 2 * float(M_PI));
+            const float r0 = (A.xy - c).norm(), r1 = (B.xy - c).norm(), dy = std::remainder(B.yaw - A.yaw, 2 * float(M_PI));
+            const Vector2f e0 = looks[k - 1].bel.xy - A.xy, e1 = looks[k].bel.xy - B.xy; const float q0 = looks[k - 1].bel.yaw - A.yaw, q1 = looks[k].bel.yaw - B.yaw;
+            const int N = std::max(2, int(std::ceil(std::abs(da0) * std::max(r0, r1) / 0.05f)));
+            Pose prev = A;
+            for (int i = 1; i <= N; ++i)
+            {
+                const float s = float(i) / float(N), a = a0 + s * da0, r = r0 + s * (r1 - r0);
+                Pose p; p.xy = i == N ? B.xy : Vector2f(c + r * Vector2f(std::cos(a), std::sin(a))); p.yaw = A.yaw + s * dy;
+                const Vector2f d = p.xy - prev.xy;
+                out.twist = {d.dot(prev.right()) * 10.0f, d.dot(prev.fwd()) * 10.0f, std::remainder(p.yaw - prev.yaw, 2 * float(M_PI)) * 10.0f};
+                out.believed = p; out.believed.xy += e0 + s * (e1 - e0); out.believed.yaw += q0 + s * (q1 - q0);
+                cycle(nullptr); prev = p;
+            }
+        }
+        out.believed = looks[k].bel; out.twist.setZero();
+        for (int i = 0; i < 3; ++i) cycle(nullptr);
+        for (int i = 0; i < frames_per_look; ++i) cycle(&looks[k]);
+        res.after_look.push_back(state());
+    }
+    return res;
+}
+
+// (4) reference: every mask point of every look, smallest rectangle on the room axes, longer side = w
+static Est reference(const std::vector<Look>& looks)
+{
+    Vector2f lo(1e9f, 1e9f), hi(-1e9f, -1e9f);
+    for (const auto& L : looks) for (const auto& p : L.pts) { lo = lo.cwiseMin(p.head<2>()); hi = hi.cwiseMax(p.head<2>()); }
+    const Vector2f e = hi - lo; Est r; r.w = e.maxCoeff(); r.d = e.minCoeff(); r.cx = 0.5 * (lo.x() + hi.x()); r.cy = 0.5 * (lo.y() + hi.y()); return r;
+}
+
+// (5) per-look box. Sides 0..3 = −x, +x, −y, +y of the room. Kind by cos(outward normal, direction to the camera): three equal 60° sectors.
+enum { kFacing, kLateral, kFar };
+struct Side { bool ok = false; int kind = 0; float pos = 0; };
+struct Table { std::array<double, 3> bias{}, var{1, 1, 1}; std::array<int, 3> n{}; };
+static std::array<Side, 4> look_sides(const Look& L, bool sofa, float yaw)
+{
+    std::array<Side, 4> S;
+    // points a known room surface explains (floor, walls) within 3σ of range + pose noise are not the object's
+    struct Ext { float v; Eigen::Vector2f px; }; std::array<Ext, 4> ext{{{1e9f, {}}, {-1e9f, {}}, {1e9f, {}}, {-1e9f, {}}}};
+    float top = 0; const Vector2f cam = L.bel.cam().head<2>(); int n = 0;
+    for (std::size_t i = 0; i < L.pts.size(); ++i)
+    {
+        const auto& p = L.pts[i]; const float r = (p.head<2>() - L.bel.xy).norm(), s3 = 3.0f * std::hypot(kPosSd, kYawSd * r);
+        if (p.z() < 3.0f * kPosSd or kHalf - std::abs(p.x()) < s3 or kHalf - std::abs(p.y()) < s3) continue;
+        ++n; top = std::max(top, p.z());
+        for (int a = 0; a < 2; ++a)
+        { if (p(a) < ext[2 * a].v) ext[2 * a] = {p(a), L.pt_px[i]}; if (p(a) > ext[2 * a + 1].v) ext[2 * a + 1] = {p(a), L.pt_px[i]}; }
+    }
+    if (n == 0) return S;
+    // the class's mean solid, put where this look saw it, says which sides an own nearer surface hides
+    const bool w_on_x = std::abs(std::cos(yaw)) > 0.5f; const float mw = 1.95f, md = 0.92f;
+    const Vector2f half = 0.5f * (w_on_x ? Vector2f(mw, md) : Vector2f(md, mw)); Vector2f c;
+    for (int a = 0; a < 2; ++a)
+    {
+        const float mid = 0.5f * (ext[2 * a].v + ext[2 * a + 1].v), dc = cam(a) - mid, r = (cam - Vector2f(0.5f * (ext[0].v + ext[1].v), 0.5f * (ext[2].v + ext[3].v))).norm();
+        c(a) = dc / r > 0.5f ? ext[2 * a + 1].v - half(a) : dc / r < -0.5f ? ext[2 * a].v + half(a) : mid;
+    }
+    Obj m{mw, md, top, c, yaw, sofa}; const auto bx = m.boxes(); const Vector3f o = L.bel.cam(); const Vector2f u = (cam - c).normalized();
+    for (int k = 0; k < 4; ++k)
+    {
+        const int a = k / 2; const float sg = k % 2 ? 1.0f : -1.0f, cs = sg * u(a);
+        S[k].kind = cs > 0.5f ? kFacing : cs < -0.5f ? kFar : kLateral; S[k].pos = ext[k].v;
+        const auto& q = ext[k].px; if (q.x() < 2 or q.y() < 2 or q.x() >= kW - 2 or q.y() >= kH - 2) continue;   // cut there (pixel grid 2)
+        bool seen = false;
+        for (const auto& b : bx)
+        {
+            const bool wx = std::abs(std::cos(b.yaw)) > 0.5f; const Vector2f h = 0.5f * (wx ? Vector2f(b.w, b.h) : Vector2f(b.h, b.w));
+            if (std::abs(b.c(a) + sg * h(a) - (c(a) + sg * half(a))) > 1e-3f) continue;   // this part does not reach that side
+            for (int i = 0; i <= 20 and not seen; ++i) for (int j = 0; j <= 20 and not seen; ++j)
+            {
+                Vector3f p; p(a) = b.c(a) + sg * h(a); p(1 - a) = b.c(1 - a) + (float(i) / 10.0f - 1.0f) * h(1 - a) * 0.999f; p.z() = b.H * float(j) / 20.0f;
+                const Vector3f d = p - o; seen = rc::test::first_hit(o, d, bx, {}, false) > 0.999f;
+            }
+        }
+        S[k].ok = seen;
+    }
+    return S;
+}
+struct BoxFilter   // state (cx, cy, w, d); each measured side is linear in it
+{
+    Eigen::Vector4d x; Eigen::Matrix4d P = Eigen::Matrix4d::Zero(); bool w_on_x;
+    explicit BoxFilter(float yaw) : x(0, 0, 1.95, 0.92), w_on_x(std::abs(std::cos(yaw)) > 0.5f)
+    { P.diagonal() << 64.0 / 12, 64.0 / 12, 0.35 * 0.35, 0.08 * 0.08; }
+    void add(const std::array<Side, 4>& S, const Table& T)
+    {
+        for (int k = 0; k < 4; ++k) if (S[k].ok)
+        {
+            Eigen::RowVector4d h = Eigen::RowVector4d::Zero(); const int a = k / 2; const double sg = k % 2 ? 1 : -1;
+            h(a) = 1; h((a == 0) == w_on_x ? 2 : 3) = 0.5 * sg;
+            const double z = S[k].pos - sg * T.bias[S[k].kind], s = h * P * h.transpose() + T.var[S[k].kind];
+            const Eigen::Vector4d K = P * h.transpose() / s; x += K * (z - h * x); P = (P - K * h * P).eval(); P = 0.5 * (P + P.transpose()).eval();
+        }
+    }
+    Est est() const { return {x(2), x(3), x(0), x(1), NAN, NAN, std::sqrt(P(2, 2)), std::sqrt(P(3, 3)), P(0, 0), P(0, 1), P(1, 1)}; }
+};
+static std::array<float, 4> true_sides(const Obj& o)
+{
+    const bool wx = std::abs(std::cos(o.yaw)) > 0.5f; const float hx = 0.5f * (wx ? o.w : o.d), hy = 0.5f * (wx ? o.d : o.w);
+    return {o.c.x() - hx, o.c.x() + hx, o.c.y() - hy, o.c.y() + hy};
+}
+
+// ── configuration: the live sofa files, in a sandbox laid out as the repository ──
+static rc::CountableConfig load(const fs::path& box, const fs::path& manifests, const fs::path& cfg_file, const fs::path& card, bool sofa)
+{
+    fs::create_directories(box / "common"); fs::create_directories(box / "sofa_concept" / "etc");
+    fs::copy(manifests, box / "common" / "concept_manifest", fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+    std::ifstream in(card); std::string txt((std::istreambuf_iterator<char>(in)), {});
+    if (not sofa) txt.resize(txt.find("\n[shape]") + 1);   // the solid truth gets the same card without its parts: a matching model
+    std::ofstream(box / "common" / "concept_manifest" / "sofa.concept.toml") << txt;
+    fs::copy_file(cfg_file, box / "sofa_concept" / "etc" / "config.toml", fs::copy_options::overwrite_existing);
+    fs::current_path(box / "sofa_concept");
+    ConfigLoader cl; cl.load("etc/config.toml");
+    auto c = rc::load_countable_config(cl); c.replay_dump = false; return c;
+}
+static bool read_table(const fs::path& p, std::array<Table, 2>& T)
+{
+    std::ifstream f(p); std::string l; int rows = 0;
+    while (std::getline(f, l))
+    {
+        if (l.empty() or l[0] == '#') continue;
+        std::vector<double> v; const char *b = l.data(), *e = b + l.size();
+        while (b < e) { double x = 0; const auto r = std::from_chars(b, e, x); if (r.ec != std::errc{}) return false; v.push_back(x); b = r.ptr + 1; }
+        if (v.size() != 5) return false;
+        auto& t = T[std::size_t(v[0])]; const auto k = std::size_t(v[1]); t.n[k] = int(v[2]); t.bias[k] = v[3]; t.var[k] = v[4]; ++rows;
+    }
+    return rows == 6;
+}
+
+int main(int argc, char** argv)
+{
+    std::setlocale(LC_ALL, "");
+    const std::vector<std::string> A(argv + 1, argv + argc);
+    if (A.size() < 6) { std::print(stderr, "usage: multiview MODE MANIFEST_DIR CONFIG CARD SENSOR_FILE OUT_DIR [SHARD NSHARDS]\n"); return 2; }
+    const std::string mode = A[0]; const fs::path man = fs::absolute(A[1]), cfgf = fs::absolute(A[2]), card = fs::absolute(A[3]), sens = fs::absolute(A[4]), od = fs::absolute(A[5]);
+    const int shard = A.size() > 7 ? std::stoi(A[6]) : 0, nsh = A.size() > 7 ? std::stoi(A[7]) : 1;
+    { std::ifstream f(sens); std::string t((std::istreambuf_iterator<char>(f)), {}), err; if (not rc::replay::parse_lidar_sensor(t, out.lidar, err)) { std::print(stderr, "{}\n", err); return 2; } }
+    fs::create_directories(od);
+    if (mode == "--check")
+    {
+        double worst = 0; long xr = 0, tot = 0; double wpx = 0; int whole = 0, looks_n = 0;
+        for (int id = 0; id < 20; ++id)
+        {
+            const Obj o = draw_obj(id, false, false); std::vector<Look> Ls;
+            Ls.resize(8); { std::vector<std::jthread> pool; for (int k = 0; k < 8; ++k) pool.emplace_back([&, k] { Ls[std::size_t(k)] = make_look(o, id, 1, 3, k, kViews[3].deg[std::size_t(k)], kFaults[0], false, false); }); }
+            const Est r = reference(Ls);
+            const double L = std::max(o.w, o.d), S = std::min(o.w, o.d);
+            worst = std::max({worst, std::abs(r.w - L), std::abs(r.d - S), std::abs(r.cx - o.c.x()), std::abs(r.cy - o.c.y())});
+            rc::CountableProjection pr(nullptr, nullptr, nullptr, "sofa");
+            for (const auto& l : Ls)
+            {
+                out.believed = l.bel; const Eigen::Matrix4f zTr = pr.room_T_zed_matrix(0)->inverse().cast<float>();
+                for (std::size_t i = 0; i < l.pts.size(); i += 7)
+                { const auto q = pr.project_to_zed(zTr, l.pts[i], kW, kH); wpx = std::max(wpx, q ? double((q->head<2>() - l.pt_px[i]).norm()) : 1e9); }
+                std::vector<cv::Point2f> cs; const auto b = o.boxes()[0];
+                for (int i = 0; i < 8; ++i)
+                {
+                    const Vector2f v((i & 1 ? .5f : -.5f) * b.w, (i & 2 ? .5f : -.5f) * b.h);
+                    const Vector3f p(b.c.x() + std::cos(b.yaw) * v.x() - std::sin(b.yaw) * v.y(), b.c.y() + std::sin(b.yaw) * v.x() + std::cos(b.yaw) * v.y(), i & 4 ? b.H : 0.0f);
+                    if (const auto q = pr.project_to_zed(zTr, p, kW, kH)) cs.emplace_back(q->x(), q->y());
+                }
+                whole += cs.size() == 8; ++looks_n; std::vector<cv::Point2f> hull; cv::convexHull(cs, hull); const auto R = render(o, l.tru);
+                for (int v = 0; v < kH; ++v) for (int u = 0; u < kW; ++u)
+                {
+                    const bool in = R.label.at<std::uint8_t>(v, u) > 0; tot += in; const double d = cv::pointPolygonTest(hull, cv::Point2f(float(u), float(v)), true);
+                    xr += std::abs(d) > 0.05 and (d > 0) != in;
+                }
+            }
+        }
+        std::print("reference, perfect masks, 8 views, solid, no pose error: worst error {:.4f} m\nre-projection of mask points: worst {:.4f} px\n"
+                   "mask vs projected outline: {} pixels differ of {} (0.05 px tolerance)\nwhole object in the image: {} of {}\n", worst, wpx, xr, tot, whole, looks_n);
+        return worst < 0.035 and wpx < 0.05 and xr == 0 and whole == looks_n ? 0 : 1;
+    }
+    if (mode == "--table")
+    {   // 40 OTHER objects (ids 1000..1039), MB 8 px; written once, then frozen
+        std::ofstream f(od / "side_table.csv"); f << "# shape(0 solid,1 sofa),kind(0 facing,1 lateral,2 far),n,bias_m(outward),var_m2\n";
+        for (int sh = 0; sh < 2; ++sh)
+        {
+            std::array<std::vector<double>, 3> e;
+            std::vector<std::jthread> pool; std::array<std::vector<std::array<double, 3>>, 40> per;
+            const auto one = [&](int id) { for (int pl = 0; pl < 2; ++pl) for (int vi : {2, 3}) if (vi == 2 or pl == 1)
+            {
+                const Obj o = draw_obj(id, sh == 1, pl == 0); const auto ts = true_sides(o);
+                for (std::size_t k = 0; k < kViews[vi].deg.size(); ++k)
+                {
+                    const auto S = look_sides(make_look(o, id, pl, vi, int(k), kViews[vi].deg[k], kFaults[4], true, false), o.sofa, o.yaw);
+                    for (int s = 0; s < 4; ++s) if (S[s].ok) per[std::size_t(id - 1000)].push_back({double(S[s].kind), (S[s].pos - ts[s]) * (s % 2 ? 1.0 : -1.0), 0.0});
+                }
+            } };
+            for (int w = 0; w < 24; ++w) pool.emplace_back([&, w] { for (int id = 1000 + w; id < 1040; id += 24) one(id); });
+            pool.clear();
+            for (const auto& v : per) for (const auto& q : v) e[std::size_t(q[0])].push_back(q[1]);
+            for (int k = 0; k < 3; ++k)
+            {
+                double m = 0, v = 0; for (double x : e[k]) m += x; m /= double(e[k].size()); for (double x : e[k]) v += (x - m) * (x - m); v /= double(e[k].size() - 1);
+                const auto l = std::format("{},{},{},{:.6f},{:.8f}\n", sh, k, e[k].size(), m, v); f << l; std::print("{}", l);
+            }
+        }
+        return 0;
+    }
+    const bool dump = mode == "--dump";
+    if (not dump and mode != "--run") return 2;
+    std::array<Table, 2> T; if (not read_table(od / "side_table.csv", T)) { std::print(stderr, "no side table\n"); return 2; }
+    std::ofstream f(od / std::format("part_{:03d}.csv", shard)); long job = 0;
+    f << "shape,place,view,mask,sofa,look,est,w,d,cx,cy,H,yaw,sw,sd,cxx,cxy,cyy\n";
+    for (int sh = 0; sh < 2; ++sh)
+    {
+        const fs::path box = od / std::format("box_{:03d}_{}", shard, sh);
+        rc::CountableConfig cfg = load(box, man, cfgf, card, sh == 1); cfg.replay_dump = dump;
+        for (int id = 0; id < (dump ? 1 : 20); ++id) for (int pl = 0; pl < 2; ++pl) for (int vi = 0; vi < 4; ++vi) for (std::size_t m = 0; m < kFaults.size(); ++m)
+        {
+            const Fault& fl = kFaults[m];
+            if ((pl == 0 and vi == 3) or (fl.kind == 'P' and sh == 0) or (fl.kind == 'X' and vi != 2)) continue;
+            if (dump and (vi != 2 or m != 0 or pl != 0)) continue;
+            if (job++ % nsh != shard) continue;
+            const int oid = dump ? 2000 : id;   // the check run is not one of the 20
+            const Obj o = draw_obj(oid, sh == 1, pl == 0); std::vector<Look> Ls;
+            for (std::size_t k = 0; k < kViews[vi].deg.size(); ++k)
+                Ls.push_back(make_look(o, oid, pl, vi, int(k), kViews[vi].deg[k], fl.kind == 'X' ? (k == 4 ? kFaults[2] : kFaults[0]) : fl));
+            const std::string pre = std::format("{},{},{},{},{}", sh ? "sofa" : "solid", pl ? "free" : "wall", kViews[vi].name, fl.name, id);
+            const auto put = [&](int k, const char* e, const Est& x) { f << pre << ',' << k << ',' << e << ',' << csv(x) << '\n'; };
+            put(-1, "truth", {o.w, o.d, o.c.x(), o.c.y(), o.H, o.yaw});
+            put(0, "reference", reference(Ls));
+            BoxFilter B(o.yaw); int k = 0; for (const auto& L : Ls) { B.add(look_sides(L, o.sofa, o.yaw), T[std::size_t(sh)]); put(k++, "box", B.est()); }
+            for (const bool li : {true, false})
+            {
+                const long p0 = out.n_pose, o0 = out.n_odo, s0 = out.n_sensor;
+                const auto r = run_engine(Ls, o.c, 240 / int(Ls.size()), cfg, li, key({44, std::uint64_t(oid), std::uint64_t(pl), std::uint64_t(vi)}));
+                if (out.n_pose == p0 or out.n_odo == o0 or out.n_sensor == s0) { std::print(stderr, "the graph lookups were not replaced\n"); return 3; }
+                const char* e = li ? "engine" : "engine_cam"; put(-1, li ? "birth" : "birth_cam", r.birth);
+                for (std::size_t q = 0; q < r.after_look.size(); ++q) put(int(q), e, r.after_look[q]);
+            }
+            f.flush();
+        }
+    }
+    return 0;
+}

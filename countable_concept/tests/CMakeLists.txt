@@ -974,3 +974,25 @@ add_executable(birth_censored_test birth_censored_test.cpp)
 target_include_directories(birth_censored_test PRIVATE ../src)
 target_compile_options(birth_censored_test PRIVATE -O2)
 add_test(NAME birth_censored_test COMMAND birth_censored_test)
+
+# Multi-viewpoint mask experiment (spec 2026-12-21-multiview-mask-experiment-design.md): the UNMODIFIED fitter on synthetic views.
+# countable_projection.cpp is NOT linked (the tool answers for the camera); -fPIC keeps the fitter's own calls interposable and
+# --allow-multiple-definition lets the tool's object (first on the link line) answer the three DSR-graph lookups. Not a ctest.
+add_library(multiview_fitter OBJECT ../src/countable_fitter.cpp)
+target_include_directories(multiview_fitter PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ${OpenCV_INCLUDE_DIRS} $ENV{ROBOCOMP}/classes)
+target_compile_options(multiview_fitter PRIVATE -O2 -fno-char8_t -fPIC -fsemantic-interposition)
+target_link_libraries(multiview_fitter PRIVATE ai_common::media ai_common::perception ai_common::core ai_common::affordance
+                      ai_common::geometry Qt6::Core Qt6::Gui Qt6::Widgets Eigen3::Eigen)
+add_executable(multiview ../tools/multiview/multiview.cpp $<TARGET_OBJECTS:multiview_fitter> ../src/countable_mask_membership.cpp
+  ../src/countable_lidar_range_channel.cpp ../src/countable_model.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp ../src/countable_support_stager.cpp
+  ../../common/rgb_ingestor/rgb_ingestor.cpp ../../common/rgb_ingestor/depth_ingestor.cpp
+  ../../common/contour_edge/contour_edge_check.cpp ../../common/contour_edge/contour_edge_project.cpp
+  ../../common/contour_edge/contour_depth_check.cpp $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(multiview PRIVATE . manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ${OpenCV_INCLUDE_DIRS} $ENV{ROBOCOMP}/classes)
+target_compile_options(multiview PRIVATE -O2 -fno-char8_t)
+target_link_options(multiview PRIVATE -Wl,--allow-multiple-definition)
+target_link_libraries(multiview PRIVATE ai_common::media ai_common::perception ai_common::core ai_common::affordance
+                      ai_common::geometry dsr_core dsr_api fastcdr fastdds Qt6::Core Qt6::Gui Qt6::Widgets ${OpenCV_LIBS} Eigen3::Eigen)

@@ -91,3 +91,14 @@ Real YOLOE errors (stage 2), soft or rounded shapes, moving views, association b
 
 ## 10. Expected (mine, before any run)
 The per-look box passes on M0 and MB 8 px (about two in three). Engine, perfect masks, V5: width good, centre good, depth wrong or overconfident because of the trimmed edge (`sofa_12`), so H-lik in part. MB averages out over views; MO and MC do not. The bad last look moves the engine by more than 1 sd.
+
+## 11. Details fixed while building, before the run (2026-12-21; no result of the 20 sofas seen)
+- **"It is the real engine" check, reworded:** the harness's own tape, replayed by the `replay` tool, gives the same states (`dth_live` 0). A recorded tape cannot be fed in: it holds staged frames, not camera images. One check scene (sofa 2000, not one of the 20).
+- ZED depth is noise-free, as in Webots. LiDAR 2 cm. Room 8 x 8 m. The camera steps back from 2.4 m when the object would not fit in the image with 18 px to spare.
+- The solid-box truth is fitted with the same card WITHOUT its parts, so each shape has a matching model.
+- Between looks the robot drives round the object at 0.5 m/s without masks. Look order for V5: 0, +45, +80, -45, -80 degrees.
+- "Birth estimate" for the centre = the engine's state after its first frame. Centre "within 2 sd" = the 95.45 % ellipse. w and d are taken as the engine reports them; a sofa turned by a quarter counts as wrong.
+- **Per-look box:** points a known floor or wall explains (3 sd of the pose noise) are left out; a side is the extreme of the rest. Kinds by the angle between the side's outward normal and the camera: facing < 60, lateral 60-120, far > 120 degrees.
+  A side is dropped when its extreme point lies on the image border, or when the card's mean solid, seen from there, hides that side. **Which side is the back, and the room axis, are GIVEN to the box** (the engine has to find them): an advantage to remember.
+- The side table (40 other sofas, MB 8 px) is `countable_concept/tools/multiview/side_table.csv`, frozen with this commit.
+- The reference has no uncertainty: only the first half of the rule applies to it.
