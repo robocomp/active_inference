@@ -1405,19 +1405,25 @@ private:
 public:
     // step 3b diagnostic: the face terms' last evaluation (e, r, m, σ per face +x −x +y −y; v_top) — a log, never read by the model
     struct FaceDiagOut { std::array<double, 4> e{}, r{}, m{}, sigma{}, half{}; double v_top = 0.0; Eigen::Vector3f cam = Eigen::Vector3f::Zero(); std::size_t n = 0;
-                         std::array<double, 4> top_share{}, across{}; double q_sum = 0.0; std::uint64_t seq = 0; };   // (the LiDAR face diag also: Σq, the update counter)
+                         std::array<double, 4> top_share{}, across{}; double q_sum = 0.0; std::uint64_t seq = 0; double sum_w = 0.0; };   // (the LiDAR face diag also: Σq, the update counter, Σw)
     const FaceDiagOut& last_face_diag() const { return last_face_diag_; }
     // LiDAR face observations (LIKELIHOOD.md §3.2, Model.LidarFaceObservations): the frame's rays as <= 4 face terms through the same
     // likelihood as accumulate_faces. lidar_faces_apply ⇔ the flag, a staged ray-set with Σq > 0, a SensorModel and the labels q_i.
     // lidar_q: the staged unfloored labels, else (an older dump) max(0, (m − ε)/(1 − 2ε)), else empty.
     bool lidar_faces_apply(const CountableFrame& f) const;
     std::vector<double> lidar_q(const CountableFrame& f) const;
+    // Amendment A3: w_i = P(endpoint i is a return from THIS object) = the beam's member responsibility m'_i·A_i/p_i of the box envelope
+    // at the PREDICTED state() with the surface std marginalised over the predicted covariance(), m' = (1 − ε)q. Held fixed over an
+    // update (the engine leaves state_ / Sigma_ at the prediction until it writes the posterior). One per staged ray, each in [0, 1].
+    std::vector<double> lidar_member_weights(const CountableFrame& f) const;
+    void set_lidar_weights_are_q_for_test(bool on) { lidar_weights_are_q_for_test_ = on; }   // the pre-A3 weights (test: prove it bites)
     void accumulate_lidar_faces(const CountableBeliefState& s, const CountableFrame& f, Eigen::Matrix<float, 6, 6>& Id,
                                 Eigen::Matrix<float, 6, 1>& bd, double* E) const;
     const FaceDiagOut& last_lidar_face_diag() const { return last_lidar_face_diag_; }
 private:
     mutable FaceDiagOut last_face_diag_;
     mutable FaceDiagOut last_lidar_face_diag_;
+    bool lidar_weights_are_q_for_test_ = false;
     mutable bool lidar_faces_no_sensor_logged_ = false;
     void accumulate_top(const CountableBeliefState& s, const CountableFrame& f,
                         Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd, double* E = nullptr) const;

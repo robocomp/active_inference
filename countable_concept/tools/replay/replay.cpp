@@ -257,7 +257,7 @@ int main(int argc, char** argv)
     std::FILE* face_out = face_diag_file.empty() ? nullptr : std::fopen(face_diag_file.c_str(), "w");
     if (face_out) std::fprintf(face_out, "upd,cycle,n,cam_x,cam_y,cam_z,v_top,e_px,e_nx,e_py,e_ny,half_x,half_y,r_px,r_nx,r_py,r_ny,m_px,m_nx,m_py,m_ny,s_px,s_nx,s_py,s_ny\n");
     std::FILE* lface_out = lidar_face_diag_file.empty() ? nullptr : std::fopen(lidar_face_diag_file.c_str(), "w");
-    if (lface_out) std::fprintf(lface_out, "t,upd,k,e,r,m,sigma,top_share,sum_q,n_rays\n");
+    if (lface_out) std::fprintf(lface_out, "t,upd,k,e,r,m,sigma,top_share,sum_q,n_rays,sum_w\n");
     std::uint64_t lface_seq = 0;
     std::FILE* gn_trace = gn_trace_file.empty() ? nullptr : std::fopen(gn_trace_file.c_str(), "w");
     if (gn_trace)
@@ -413,9 +413,9 @@ int main(int argc, char** argv)
                 const auto& d = b.last_lidar_face_diag();
                 lface_seq = d.seq;
                 for (int k = 0; k < 4; ++k)
-                    std::fprintf(lface_out, "%lld,%ld,%d,%.5f,%.4f,%.4f,%.5f,%.4f,%.5f,%zu\n", static_cast<long long>(ev.cycle), upd, k,
+                    std::fprintf(lface_out, "%lld,%ld,%d,%.5f,%.4f,%.4f,%.5f,%.4f,%.5f,%zu,%.5f\n", static_cast<long long>(ev.cycle), upd, k,
                                  d.e[std::size_t(k)], d.r[std::size_t(k)], d.m[std::size_t(k)], d.sigma[std::size_t(k)],
-                                 d.top_share[std::size_t(k)], d.q_sum, d.n);
+                                 d.top_share[std::size_t(k)], d.q_sum, d.n, d.sum_w);
             }
             if (face_out)
             {

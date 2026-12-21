@@ -1078,6 +1078,42 @@ bool CountableBelief::lidar_faces_apply(const CountableFrame& f) const
     return f.beam.q.size() == n or (f.beam.m.size() == n and f.mask_error_rate > 0.0 and f.mask_error_rate < 0.5);
 }
 
+std::vector<double> CountableBelief::lidar_member_weights(const CountableFrame& f) const
+{
+    const std::vector<double> q = lidar_q(f);
+    if (lidar_weights_are_q_for_test_) return q;
+    const auto& bm = f.beam;
+    const std::size_t n = q.size();
+    std::vector<double> w(n, 0.0);
+    if (n != bm.endpoints.size()) return w;
+    // the box ENVELOPE as one part at the predicted state (the engine holds state_ / Sigma_ at the prediction for the whole update)
+    const CountableBeliefState& s0 = state_;
+    const auto span = params_.span();
+    const std::array<rc::ai::beam::BeamPart, 1> env{rc::ai::parts::envelope_beam_part(s0.cx, s0.cy, s0.H, s0.w, s0.h, s0.yaw, span)};
+    const Eigen::Matrix<float, 6, 6>& S = covariance();
+    const double eps_fd = params_.fd_eps, s2 = double(params_.model_sigma_m) * double(params_.model_sigma_m);
+    const double eps = f.mask_error_rate;
+    rc::ai::beam::MemberScratch W;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        const double m = (1.0 - eps) * q[i];
+        if (not (m > 0.0)) continue;   // q = 0 weighs exactly 0
+        // J_i = ∂s(p_i; θ)/∂θ, the envelope's signed distance at the endpoint, central differences at the model's FD step
+        const Eigen::Vector3f p = bm.endpoints[i].cast<float>();
+        Eigen::Matrix<double, 6, 1> J;
+        for (int k = 0; k < 6; ++k)
+        {
+            Eigen::Matrix<float, 6, 1> th = s0.vec(), tl = th;
+            th(k) += float(eps_fd); tl(k) -= float(eps_fd);
+            J(k) = (double(sdf_box(p, CountableBeliefState::from_vec(th))) - double(sdf_box(p, CountableBeliefState::from_vec(tl)))) / (2.0 * eps_fd);
+        }
+        const double var = std::max(0.0, double(J.dot(S.cast<double>() * J)));
+        const double sigma = std::sqrt(s2 + var);
+        w[i] = rc::ai::beam::ray_membership(env, bm, i, m, sigma, params_.beam, W);
+    }
+    return w;
+}
+
 void CountableBelief::accumulate_lidar_faces(const CountableBeliefState& s, const CountableFrame& f, Eigen::Matrix<float, 6, 6>& Id,
                                              Eigen::Matrix<float, 6, 1>& bd, double* E) const
 {
@@ -1085,10 +1121,14 @@ void CountableBelief::accumulate_lidar_faces(const CountableBeliefState& s, cons
     std::vector<Eigen::Vector3f> pts(bm.endpoints.size());
     for (std::size_t i = 0; i < pts.size(); ++i) pts[i] = bm.endpoints[i].cast<float>();
     const std::vector<double> q = lidar_q(f);
+    const std::vector<double> wgt = lidar_member_weights(f);   // A3: P(the endpoint is a return from this object), fixed over the update
+    double sum_w = 0.0;
+    for (const double x : wgt) sum_w += x;
     const Eigen::Vector3d o = bm.origin;
+    if (not (sum_w > 0.0)) return;   // Σw = 0 ⇒ no term
     rc::face::Input in;
     in.points = &pts;
-    in.weights = &q;
+    in.weights = &wgt;
     in.sigma2 = sigma2();
     in.cam = o.cast<float>();
     in.q = 0.25f * params_.clutter_frac;   // as the camera: the clutter prior's share beyond ONE of the four sides
@@ -1133,7 +1173,7 @@ void CountableBelief::accumulate_lidar_faces(const CountableBeliefState& s, cons
     rc::face::accumulate(in, s.cx, s.cy, s.H, s.w, s.h, s.yaw, I0, b0, E, &dg);
     Id += I0; bd += b0;
     last_lidar_face_diag_ = {dg.e, dg.r, dg.m, dg.sigma, {0.5 * s.w, 0.5 * s.w, 0.5 * s.h, 0.5 * s.h}, dg.v_top, o.cast<float>(), pts.size(),
-                             top_share, across, bm.q_sum, last_lidar_face_diag_.seq + 1};
+                             top_share, across, bm.q_sum, last_lidar_face_diag_.seq + 1, sum_w};
 }
 
 void CountableEngineModel::accumulate_camera_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const
