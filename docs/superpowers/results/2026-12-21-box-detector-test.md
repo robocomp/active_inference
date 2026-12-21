@@ -38,3 +38,19 @@ By the rule neither is useful: the seat height is worse than the card's own spre
   the legs and frame let the camera see the whole extent: 2 cm centre there needs a perfect mask and noise-free depth. This was noticed AFTER the run,
   so it does not change the verdict; it is a reason for a new test with YOLOE masks, not for re-reading this one.
 - The armchair prior is a guess written before the run, not a card. 3 objects, one flat, rendered images.
+
+## Erratum (12-21, found while preparing the Webots test)
+
+The "true" masks of this test were incomplete: the mesh extracted from the Webots protos lacks the outer side and arm faces, so
+the mesh-render mask (kept where depth agrees within 8 cm) covered only **51–89 % of the visible object** (19 views, typically about
+two-thirds). Every view was re-recorded from its stored pose with and without the object (scene depth matches the old frame to
+≤ 4 mm median in all 19; the one view with a recorded 5° robot tilt needed the tilt held and a 2-pixel opening to remove drift
+lines), and the mask redefined as the pixels the object's removal changes (`gt_mask_bg.png`; tool `tools/webots_masks/remask_old.py`).
+Boxer, CuTR, the inside-box part and the scorer were rerun unchanged with `GT_MASK=gt_mask_bg.png`
+(`replay_tapes/box_detectors/{boxer,cutr,inside}_bgmask.json`, `score_bgmask.txt`).
+
+**The verdicts do not change.** A size: sofa 0.32 pass, armchair 0.37 pass, chair 1.46 FAIL. B centre: Boxer rms 0.050 m vs
+visible points 0.068 m, mean diff −0.008 [−0.024, +0.007] → FAIL. C uncertainty: 9/9 cut views higher variance, rank correlation
+0.59 [0.45, 0.70] → PASS. Boxer's own errors barely move (uncut width rms 0.086 → 0.081 m); what moved is the visible-points
+baseline (centre 0.084 → 0.068 m) and the inside-box part: the front side is now right in 17/17 (true box) and 16/17 (Boxer box),
+was 16/17 and 13/17. Seat height is still not useful (mean (err/prior sd)² 1.27 true box, 2.97 Boxer box).

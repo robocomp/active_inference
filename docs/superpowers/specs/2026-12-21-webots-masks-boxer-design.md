@@ -19,6 +19,12 @@ Recorded per look: ZED colour and depth, 10 helios sweeps, simulator poses.
 
 ## Inputs
 - TRUE mask: the mesh drawn at the true pose, kept where the ZED depth agrees within 8 cm.
+  **AMENDED 12-21, before any scored scene was recorded:** the extracted proto meshes lack the outer side/arm faces, so the
+  mesh mask covered only 51–89 % of the visible object (found on the dev scenes, by looking at the masks, not at any estimate).
+  TRUE mask now = every look is recorded twice, with and without the object (robot not moved); pixels whose depth gets nearer
+  by > 5 mm with the object, kept in the connected parts that touch the mesh render (drops far-range depth flicker).
+  k_q and S_q are taken from the old views rerun with masks made the same way (`boxer_bgmask.json`), see the erratum in
+  `results/2026-12-21-box-detector-test.md`.
 - YOLOE mask: the live model (`yoloe-26x-seg-household-v5`), threshold 0.25 and decoding as in retina, on the CPU. Association is given: the accepted-label mask
   of a matching class (sofa/armchair count for both; chair) that overlaps the true mask most. No overlap = no detection, the look gives nothing.
 - Believed robot pose = true pose + 1 cm / 0.5° error, constant in a look, new at each look, the same for all methods.

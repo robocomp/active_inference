@@ -31,7 +31,7 @@ class View:
         self.rgb = cv2.cvtColor(cv2.imread(f"{d}/{name}/zed_rgb_raw.png"), cv2.COLOR_BGR2RGB)
         dep = cv2.imread(f"{d}/{name}/zed_depth_raw.tiff", cv2.IMREAD_UNCHANGED).astype(np.float32)
         self.depth = np.where(np.isfinite(dep), dep, 0)
-        self.mask = cv2.imread(f"{d}/{name}/gt_mask.png", 0) > 0
+        self.mask = cv2.imread(f"{d}/{name}/{os.environ.get('GT_MASK', 'gt_mask.png')}", 0) > 0   # GT_MASK=gt_mask_bg.png: the erratum masks
         self.cx, self.cy = (W - 1) / 2, (H - 1) / 2
         self.yaw = meta["target_yaw"]; c, s = math.cos(self.yaw), math.sin(self.yaw)
         ox, oy = CENTRE[self.cls]
