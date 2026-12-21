@@ -41,6 +41,8 @@ inline CountableBeliefParams countable_belief_params(const CountableConfig& cfg,
     p.face_occlusion      = cfg.face_occlusion;      // step 3
     p.face_resolved       = cfg.face_resolved;       // 2026-12-20
     p.lidar_face_observations = cfg.lidar_face_observations;   // 2026-12-20
+    p.room_axis_quarter   = cfg.room_axis_quarter;   // 2026-12-21
+    p.size_from_prior     = cfg.size_from_prior;     // 2026-12-21
     p.camera_visibility   = cfg.camera_visibility;   // TB1 r1 (C1): the camera scores the surface its rays see
     p.size_mixture        = cfg.size_mixture;        // TB1: the class size prior as a type × swap mixture (empty = one Gaussian)
     p.prior_height_m      = cfg.ai2_prior_height_m;

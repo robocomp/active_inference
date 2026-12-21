@@ -96,6 +96,7 @@
 #include "countable_belief.h"
 #include "countable_latent_inputs.h"
 #include "countable_neighbour_size.h"
+#include "../../../common/concept_manifest/layer_spread.h"
 #include "../../common/concept_manifest/wall_standoff.h"
 #include "../../common/concept_manifest/permanence.h"
 #include "../../common/concept_manifest/shape_parts.h"
@@ -141,6 +142,9 @@ int main(int argc, char** argv)
     std::string lidar_sensor_file;   // --lidar-sensor-model FILE: the Helios SensorModel for frames whose dump predates it
     bool face_resolved = false;    // --face-resolved (COUNTERFACTUAL): the renderer multiplies faces by P(>=1 sample)
     bool lidar_face_obs = false;   // --lidar-face-obs (COUNTERFACTUAL): the LiDAR as face observations (needs --lidar-sensor-model on an older dump)
+    bool axis_quarter = false;     // --axis-quarter (COUNTERFACTUAL): Model.RoomAxisQuarter
+    bool size_from_prior = false;  // --size-from-prior (COUNTERFACTUAL): (w, h) considered, not estimated (Model.SizeFromPrior)
+    std::string layer_spread_manifest;   // --layer-spread FILE.toml (COUNTERFACTUAL): the shape latent's spread from that card
     bool face_obs = false;         // --face-obs (COUNTERFACTUAL): step 3b face observations instead of the camera point term
     float depth_unobs = -1.0f;     // --depth-unobs X (COUNTERFACTUAL): footprint unobserved-axis boost precision (0 = off)
     float top_precision = -1.0f;   // --top-precision X (COUNTERFACTUAL): the top anchor's precision (1/m²; 0 = off)
@@ -171,6 +175,9 @@ int main(int argc, char** argv)
         if (k == "--lidar-sensor-model" and i + 1 < argc) { lidar_sensor_file = argv[++i]; continue; }
         if (k == "--face-resolved") { face_resolved = true; continue; }
         if (k == "--face-obs") { face_obs = true; continue; }
+        if (k == "--axis-quarter") { axis_quarter = true; continue; }
+        if (k == "--size-from-prior") { size_from_prior = true; continue; }
+        if (k == "--layer-spread" and i + 1 < argc) { layer_spread_manifest = argv[++i]; continue; }
         if (k == "--lidar-face-obs") { lidar_face_obs = true; continue; }
         if (k == "--lidar-face-diag" and i + 1 < argc) { lidar_face_diag_file = argv[++i]; continue; }
         if (k == "--face-occ") { face_occ = true; continue; }
@@ -576,6 +583,14 @@ int main(int argc, char** argv)
             if (top_precision >= 0.0f) seed.params.top_no_float_precision = top_precision;
             if (depth_unobs >= 0.0f) seed.params.depth_unobs_precision = depth_unobs;
             if (face_obs) seed.params.face_observations = true;
+            if (axis_quarter) seed.params.room_axis_quarter = true;
+            if (size_from_prior) seed.params.size_from_prior = true;
+            if (not layer_spread_manifest.empty())
+            {
+                const auto ls = rc::manifest::layer_spread(layer_spread_manifest, 6);
+                if (ls.delta_m.empty()) throw std::runtime_error(layer_spread_manifest + ": no [shape].layer_spread_m");
+                std::ranges::copy(ls.delta_m, seed.params.layer_spread_m.begin());
+            }
             if (lidar_face_obs) seed.params.lidar_face_observations = true;
             if (face_occ) seed.params.face_occlusion = true;
             if (face_resolved) seed.params.face_resolved = true;
@@ -663,7 +678,7 @@ int main(int argc, char** argv)
             // task 3: a dump older than the staged unfloored labels / the SensorModel lacks them (empty / not ok): no default is lived
             else if (n == "q" or n.ends_with(".q") or n.ends_with("lidar_sensor") or n.starts_with("lidar_sensor.")
                      or n.find(".lidar_sensor.") != std::string::npos) it = missing.erase(it);
-            else if (n.ends_with("face_observations") or n.ends_with("face_occlusion") or n.ends_with("face_resolved") or n.ends_with("lidar_face_observations") or n.ends_with("openings")) it = missing.erase(it);
+            else if (n.ends_with("face_observations") or n.ends_with("face_occlusion") or n.ends_with("face_resolved") or n.ends_with("lidar_face_observations") or n.ends_with("size_from_prior") or n.ends_with("room_axis_quarter") or n.ends_with("openings")) it = missing.erase(it);
             else ++it;
         }
         if (no_dt)

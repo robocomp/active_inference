@@ -294,6 +294,10 @@ struct CountableBeliefParams
     // observations per frame, weights = the rays' unfloored camera labels, the LiDAR's own noise and visibility (the frame's
     // SensorModel) — instead of the per-ray beam term. Needs the frame's lidar_sensor; a frame without one keeps the beam. false => as before.
     bool lidar_face_observations = false;
+    // 2026-12-21 (Fable rethink §3.1): the footprint size (w, h) is CONSIDERED, not estimated: it keeps the class prior (mean and σ)
+    // whatever the data say, and position / yaw / H take their optimal update, with the size's uncertainty in their σ (the engine's
+    // considered_dofs(), Schmidt-Kalman). On while no size likelihood beats the prior. Persistent path only. false ⇒ as before.
+    bool size_from_prior = false;
     rc::ai::parts::Table parts_table() const
     { return {std::span<const rc::manifest::ShapePart>(shape_parts), solid_parts, headboard_h_m, headboard_t_m}; }
 
@@ -368,8 +372,9 @@ struct CountableBeliefParams
     // ★A bed keeps 0: commonly against a wall, not definitionally. Only a hood declares 1.0.
     float wall_flush_prior        = 0.0f;
     // ROOM-AXIS ALIGNMENT (furniture prior, owner 2026-11-14): yaw prefers the room's axes, 4-fold, so it never
-    // decides front/back. Residual ¼·sin(4Δ) ≈ Δ near alignment ⇒ this is the angle's std (rad). ≤0 = OFF.
+    // decides front/back. Residual ¼·sin(4Δ) (or, room_axis_quarter, ½·sin(2Δ)) ≈ Δ near alignment ⇒ this is the angle's std (rad). ≤0 = OFF.
     float room_axis_std           = 0.0f;
+    bool  room_axis_quarter       = false;   // 2026-12-21: the residual ½·sin(2Δ), without ¼·sin(4Δ)'s second minimum at 45°
     // (WD3, owner 2026-12-04 "Remove it": the wall-parallel yaw term and its wall_parallel_precision are retired. Yaw relative to the
     // room is the class room-axis prior above; the config key Model.AI2WallParallelPrecision is refused by the loader.)
     // WALL NO-CROSS (one-sided): resist the back face penetrating PAST the wall into the wall/exterior. Active only
@@ -757,6 +762,7 @@ struct CountableEngineModel
     bool in_support(const State& s) const;   // SF1: the extents' domain (H, w, h > 0); the engine rejects a candidate outside it
     void canonicalize(State& s) const;
     Vec6 shape_spread() const;   // Δ, the class's layer spread (params.layer_spread_m)
+    std::array<bool, 6> considered_dofs() const;   // (w, h) under params.size_from_prior
     Vec6 prior_cov_diag() const;
     Vec6 process_noise_diag() const;
     // the class prior at the class mean (spec 7c.1 amendment 11-17): seed cx, cy; class H, w, depth; the room axis' multiple

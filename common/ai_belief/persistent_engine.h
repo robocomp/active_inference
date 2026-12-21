@@ -252,6 +252,9 @@ struct GnTraceFd
 //   volatility()                               VolatilityConfig (absent: infer = false, Q = Q₀ throughout);
 //   kWallLatents = 1, wall_anchor(f) -> WallAnchor, accumulate_wall_prior(s, f, I, b, E)   the wall latent and the wall priors
 //                                              it carries (see WallAnchor; absent: no wall latent, K unchanged);
+//   considered_dofs() -> array<bool, N>        DOFs only CONSIDERED (Schmidt-Kalman, 2026-12-21): they keep the predicted mean and
+//                                              variance whatever the data say; every other DOF keeps its optimal update, so its σ
+//                                              holds their uncertainty through the cross terms (absent / all false: none).
 //   accumulate_lidar_override(s, f, I*, b*, E*) -> bool   route the LiDAR channel elsewhere (a test hook; absent: never).
 //   accumulate_containment(s, f, wo, I, b, E)  CW1: the SUPPORT of the prior on θ (no part of the object past a room wall), a term
 //                                              that is exactly 0 on the legal side, on EVERY measured update. It is a prior on θ:
@@ -1642,7 +1645,8 @@ public:
             // Round 1's "yaw modulo π/2 alone" left Δw, Δh as if no relabel had happened (review I-B); remainder(2.4, π/2) = −0.74:
             // bed_18's was a half turn.
             P_ = P_bar;
-            P_.template topLeftCorner<N, N>() += km.d * km.d.transpose();
+            const VecNd kd = considered_zeroed(m, km.d);                   // a considered DOF makes no move (below)
+            P_.template topLeftCorner<N, N>() += kd * kd.transpose();
         }
         // Fix round 2 (N2): the attachment priors' ONE entry is committed only when this update absorbed it. An unconverged update
         // keeps P = P̄ (above), so the priors it carried in its energy are not in P; recording the wall as entered anyway lost them
@@ -1655,7 +1659,9 @@ public:
             if (wall_enter and converged) walls_entered_.push_back(wall_pending);
         last_wall_entered_ = wall_enter and converged;
         const VecNd post_var = P_.diagonal().template head<N>();          // the model's posterior, before the solver's last-step term
-        if (converged) P_.template topLeftCorner<N, N>() += d_last * d_last.transpose();
+        // With a considered DOF the term is left out: every look restarts the solve at the held value, so the last step (below tol_sigma·σ
+        // by the stop rule, ≤ 1 % of the variance) does not vanish on a repeated look and would accumulate, one per frame, as motion.
+        if (converged and not any_considered(m)) P_.template topLeftCorner<N, N>() += d_last * d_last.transpose();
         if (cfg.gn_trace >= 2 or (cfg.gn_trace == 1 and not converged))
         {   // GnTrace: does the solver's G / W match the energy J it accepts against? Per channel, the raw −bd, the
             // marginalised −g, central differences of data_energy with only that channel's state perturbed, and the
@@ -1713,6 +1719,23 @@ public:
             fd_check(theta0, b_bar0, 0);
             fd_check(theta_post, consistent ? b_post : b_, 1);
             build(theta_post, consistent ? b_post : b_);                   // restore the final linearisation for dbg_Id_* below
+        }
+        // CONSIDERED DOFs (Schmidt-Kalman; the model's considered_dofs(), 2026-12-21). With the optimal gain K the update is
+        // x̂ = x̄ + Kν, P = P̄ − D, D = KSKᵀ. Zeroing K's rows on the considered set (gain MK) gives, by Joseph's form,
+        //     x_s = x̄ + M(x̂ − x̄),   P_s = P̄ − MD − DM + MDM = P + (𝟙 − M) D (𝟙 − M):
+        // the optimum everywhere except that the considered DOFs keep x̄ and the block P̄. Exact for linear data, the Laplace step
+        // otherwise; P_s ⪰ P. The solve itself runs with the DOF free, so the others' update still pays for its uncertainty.
+        if constexpr (requires { m.considered_dofs(); })
+        {
+            const auto held = m.considered_dofs();
+            VecNd th = theta_post;
+            for (int i = 0; i < N; ++i)
+            {
+                if (not held[i]) continue;
+                th(i) = x_bar(i);
+                for (int j = 0; j < N; ++j) if (held[j]) P_(i, j) = P_bar(i, j);
+            }
+            if (th != theta_post) m.set_state(S(th));
         }
         b_ = b_post;
         set_q(m, b_);                                                      // the model evaluates at the posterior proportions
@@ -2556,6 +2579,22 @@ private:
     }
 
     // The model's optional LiDAR override (a test hook): true when it handled the channel.
+    static bool any_considered(const M& m)
+    {
+        if constexpr (requires { m.considered_dofs(); })
+            for (const bool c : m.considered_dofs()) if (c) return true;
+        return false;
+    }
+    // d with the model's considered DOFs set to 0 (they do not move); d itself for a model without the hook
+    static VecNd considered_zeroed(const M& m, VecNd d)
+    {
+        if constexpr (requires { m.considered_dofs(); })
+        {
+            const auto held = m.considered_dofs();
+            for (int i = 0; i < N; ++i) if (held[i]) d(i) = 0.0;
+        }
+        return d;
+    }
     static bool lidar_override(const M& m, const State& s, const Frame& f, MatNf* Id, VecNf* bd, double* E)
     {
         if constexpr (requires { { m.accumulate_lidar_override(s, f, Id, bd, E) } -> std::convertible_to<bool>; })

@@ -393,6 +393,10 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "step 3: the camera renderer's face visibility is also multiplied by P(the face receives >= 1 sample) = 1 - exp(-N), N = solid angle / pixel solid angle (a grazing face no pixel resolves is not measured)");
     out.lidar_face_observations = getb("Model.LidarFaceObservations", false,
             "LiDAR as face observations: the mask-labelled rays are scored by the camera's face likelihood (<=4 faces per frame, weights = the unfloored labels, the LiDAR's own noise and visibility) instead of the per-ray beam term; needs the frame's SensorModel");
+    out.room_axis_quarter      = getb("Model.RoomAxisQuarter", false,
+            "room-axis prior residual 1/2 sin(2D): aligned at every 90 deg only (off: 1/4 sin(4D), which also accepts 45 deg)");
+    out.size_from_prior        = getb("Model.SizeFromPrior", false,
+            "the footprint size (w, h) keeps the class prior (mean and std) whatever the data say; position, yaw and height are still estimated and carry the size's uncertainty (Schmidt-Kalman; persistent path)");
     out.quotient_chart         = getb("Model.QuotientChart", false,
             "C2v symmetry-quotient chart (PRECISION_AS_INFORMATION.md Stage 3): optimise the footprint in [s,a₁,a₂] so the 4 box representatives collapse to one…");
     out.depth_tilt_std         = getf("Model.DepthTiltStd", 0.020f,

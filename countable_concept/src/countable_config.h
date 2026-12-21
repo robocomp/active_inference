@@ -282,6 +282,8 @@ struct CountableConfig
     bool  camera_visibility      = false;   // Model.CameraVisibility (TB1 round 1, C1): CountableBeliefParams::camera_visibility
     bool  face_occlusion         = false;   // Model.FaceOcclusion (step 3, 2026-12-20): CountableBeliefParams::face_occlusion
     bool  lidar_face_observations = false;   // Model.LidarFaceObservations (2026-12-20): CountableBeliefParams::lidar_face_observations
+    bool  room_axis_quarter      = false;   // Model.RoomAxisQuarter (2026-12-21): CountableBeliefParams::room_axis_quarter
+    bool  size_from_prior        = false;   // Model.SizeFromPrior (2026-12-21): CountableBeliefParams::size_from_prior
     bool  face_resolved          = false;   // Model.FaceResolved (2026-12-20): CountableBeliefParams::face_resolved
     bool  face_observations      = false;   // Model.FaceObservations (step 3b, 2026-12-20): CountableBeliefParams::face_observations
     bool  footprint_residual     = false;

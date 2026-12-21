@@ -741,16 +741,19 @@ void CountableBelief::accumulate_extra(const CountableBeliefState& s, const Coun
 }
 
 // ROOM-AXIS ALIGNMENT (furniture prior): furniture is aligned with the room's axes whether or not it touches
-// a wall. ¼·sin(4Δ) vanishes at every multiple of 90°, so the four yaws a box can take on the room grid are
-// equally good and the front/back (and width/depth) decision stays with the data and the clearance prior.
+// a wall. room_axis_quarter: ½·sin(2Δ) vanishes at every multiple of 90°, so the four yaws a box can take on the room grid are
+// equally good and the front/back (and width/depth) decision stays with the data and the clearance prior. Its energy ⅛λ·sin²(2Δ) is
+// LARGEST at 45°. Flag off (the frozen engine): ¼·sin(4Δ), zero at 45°
+// too, so a diagonal box is as good as an aligned one (Fable rethink 2026-12-21 §1.5).
 void CountableBelief::accumulate_room_axis(const CountableBeliefState& s, const CountableFrame& f,
                                            Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd, double* E) const
 {
     if (f.room_axis_ok and params_.room_axis_std > 0.0f)
     {
         const float dlt = s.yaw - f.room_axis;
-        const float r   = 0.25f * std::sin(4.0f * dlt);
-        const float dr  = std::cos(4.0f * dlt);                 // ∂r/∂yaw
+        const bool  q   = params_.room_axis_quarter;
+        const float r   = q ? 0.5f * std::sin(2.0f * dlt) : 0.25f * std::sin(4.0f * dlt);
+        const float dr  = q ? std::cos(2.0f * dlt) : std::cos(4.0f * dlt);                 // ∂r/∂yaw
         const float lam = 1.0f / (params_.room_axis_std * params_.room_axis_std);
         Id(5, 5) += lam * dr * dr;
         bd(5)    += -lam * dr * r;
@@ -1180,7 +1183,7 @@ void CountableEngineModel::accumulate_camera_extra(const State& s, const Frame& 
 {
     b->accumulate_top(s, f, Id, bd, E);
     if (camera_points_off(f)) { b->accumulate_faces(s, f, Id, bd, E); return; }   // step 3b: no footprint boost, no complement
-    if (not b->size_prior_off_)
+    if (not b->size_prior_off_ and not b->params_.size_from_prior)   // size considered: no data on it, no boost to hold it
         b->accumulate_footprint(s, f, Id, bd, /*anchor*/ false, E);
     b->accumulate_mask_complement(s, f, Id, bd, E);   // dining free space: only when the fitter staged the complement
 }
@@ -1613,6 +1616,8 @@ bool CountableEngineModel::in_support(const State& s) const { return b->in_suppo
 void CountableEngineModel::canonicalize(State& s) const { b->canonicalize(s); }
 CountableEngineModel::Vec6 CountableEngineModel::shape_spread() const
 { return Eigen::Map<const Vec6>(b->params_.layer_spread_m.data()); }
+std::array<bool, 6> CountableEngineModel::considered_dofs() const
+{ const bool on = b->params_.size_from_prior; return {false, false, false, on, on, false}; }
 CountableEngineModel::Vec6 CountableEngineModel::prior_cov_diag() const { return b->prior_cov_diag(); }
 // Q on the persistent path comes from the class PERMANENCE prior (owner ruling 11-25; MODEL_HISTORY.md §3, CONCEPT_AGENT_LIFECYCLE.md
 // §4.1): no constant AI2ProcessStd* Q (round 5 removed it), and no absorbing Q = 0 either (round 5's start at 0 locked stiffness for
