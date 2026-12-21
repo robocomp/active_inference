@@ -102,6 +102,11 @@ struct VisiblePart
     std::array<double, 5> unoccluded{};  // per face: mean P(unoccluded) over its samples (on the image)
     std::array<double, 4> measured{};    // per face PLANE (kPX..kNY): m_k
     std::array<double, 4> top_share{};   // per plane: the top face's share of its measurement, 0 when nothing measures it
+    // (ranger overload only; 0 for the camera, whose pixel σ is not projected: limit L5) per plane k: the sample spacing ACROSS the
+    // edge that ends at the plane, projected on the surface that ends there (amendment A1): sqrt(Σ_j w_jk · s_jk²),
+    // s_jk = ρ_jk · Δang_j / max(|sin β_jk|, 1e-6), Δang_j = the local ring gap (top) / the azimuth step (a vertical face), ρ and β
+    // (the angle between the ray and face j's plane) at the band's centre, w_jk = face j's normalised share of plane k's measurement.
+    std::array<double, 4> across_spacing_m{};
     double area_px = 0.0;                // predicted visible mask area (px²)
     double area_px_uncut = 0.0;          // the same with every sample in the image and unoccluded (facing only, on-image samples only)
     // the share of the object's visible surface INSIDE the frame (in-image only, occlusion excluded), solid-angle weighted over every
@@ -184,7 +189,18 @@ inline VisiblePart render(const Box& b, const Camera& cam, const Ranger* r, cons
         {ez, ex, ey, half[2], half[0], half[1], kNX, kPX, kNY, kPY},
     }};
     // band_vis[j][k]: Σ in·unocc and the count over face j's samples in the grid column on plane k (j == k: the whole face)
-    std::array<std::array<double, 4>, 5> band_sum{}, band_n{}, band_N{};
+    std::array<std::array<double, 4>, 5> band_sum{}, band_n{};
+    // Amendment A2 (the samples are a LATTICE): per band (face j, plane k) the span its samples cover on the two lattice axes, from the
+    // viewpoint — ranger: elevation and azimuth; camera (resolved): row and column, in px — each sample counting its own patch's extent.
+    // Also the mean sample position (the band's centre, for A1).
+    struct BandGeo
+    {
+        double n = 0.0, n_px = 0.0;
+        Eigen::Vector3d sx = Eigen::Vector3d::Zero();
+        double a_lo = std::numeric_limits<double>::infinity(), a_hi = -std::numeric_limits<double>::infinity();   // elevation | row
+        double b_lo = std::numeric_limits<double>::infinity(), b_hi = -std::numeric_limits<double>::infinity();   // azimuth (about the face centre's) | column
+    };
+    std::array<std::array<BandGeo, 4>, 5> bg{};
     double W = 0.0, Wu = 0.0, Om = 0.0, Om_in = 0.0;
     Eigen::Vector2d m1 = Eigen::Vector2d::Zero();
     Eigen::Matrix2d m2 = Eigen::Matrix2d::Zero();
@@ -313,7 +329,12 @@ inline VisiblePart render(const Box& b, const Camera& cam, const Ranger* r, cons
                 const Eigen::Vector3d dv = x - vo;      // from the viewpoint (the camera's own d when there is no ranger)
                 const double rho_v = dv.norm();
                 const double omega = rho_v > 0.0 ? A * std::abs(f.n.dot(dv / rho_v)) / (rho_v * rho_v) : 0.0;
-                double in_field = 1.0, nres = 0.0;   // the ranger's vertical field; the samples this one stands for (ω / one sample's solid angle)
+                double in_field = 1.0;   // the ranger's vertical field
+                // the sample's lattice coordinates (centre and its patch's own extent on each axis; the patch is a parallelogram, whose
+                // bounding extent is the sum of its two edge vectors' extents)
+                bool g_ok = false;
+                double g_a = 0.0, g_ea = 0.0, g_b = 0.0, g_eb = 0.0;
+                const double pa = f.ha / kVisGrid, pb = f.hb / kVisGrid;   // half a patch along (a, bb)
                 if (r)
                 {
                     const double el = rho_v > 0.0 ? std::asin(std::clamp(dv.z() / rho_v, -1.0, 1.0)) : 0.0;
@@ -321,9 +342,34 @@ inline VisiblePart render(const Box& b, const Camera& cam, const Ranger* r, cons
                     const double sg = std::max(1e-6, gap / std::sqrt(12.0));   // NUMERICAL: a one-ring table has no gap
                     in_field = rho_v > 0.0 and not rings.empty()
                              ? vis_Phi((el - rings.front()) / sg) * vis_Phi((rings.back() - el) / sg) : 0.0;
-                    nres = count_ratio(omega, ray_az * gap);
+                    if (rho_v > 0.0)
+                    {
+                        const auto elv = [&](const Eigen::Vector3d& p) { const Eigen::Vector3d q = p - vo; return std::asin(std::clamp(q.z() / q.norm(), -1.0, 1.0)); };
+                        const auto azv = [&](const Eigen::Vector3d& p)
+                        {   // about the face centre's azimuth, wrapped to (−π, π]: a band across ±π stays contiguous
+                            const Eigen::Vector3d q = p - vo;
+                            double d = std::atan2(q.y(), q.x()) - std::atan2(-tocam.y(), -tocam.x());
+                            return std::remainder(d, 2.0 * M_PI);
+                        };
+                        g_a = el; g_b = azv(x);
+                        g_ea = std::abs(elv(x + pa * f.a) - elv(x - pa * f.a)) + std::abs(elv(x + pb * f.bb) - elv(x - pb * f.bb));
+                        g_eb = std::abs(azv(x + pa * f.a) - azv(x - pa * f.a)) + std::abs(azv(x + pb * f.bb) - azv(x - pb * f.bb));
+                        g_ok = true;
+                    }
                 }
-                else if (cam.resolved) nres = count_ratio(omega, pixel_solid_angle(cam));
+                else if (cam.resolved and cam.project and smp.on_image)
+                {
+                    const auto px = [&](const Eigen::Vector3d& p) { return cam.project(p.cast<float>()); };
+                    const auto d1 = [&](const Eigen::Vector3d& dp, int axis) -> double
+                    {   // the extent of the patch edge dp along image axis (0 col, 1 row); 0 where the projection fails
+                        const auto u0 = px(x - dp), u1 = px(x + dp);
+                        return (u0 and u1) ? std::abs(double((*u1)(axis)) - double((*u0)(axis))) : 0.0;
+                    };
+                    g_a = smp.px.y(); g_b = smp.px.x();
+                    g_ea = d1(pa * f.a, 1) + d1(pb * f.bb, 1);
+                    g_eb = d1(pa * f.a, 0) + d1(pb * f.bb, 0);
+                    g_ok = true;
+                }
                 if (rho_v > 0.0)
                 {   // the frame share, in SOLID ANGLE (one measure on and off the image: an off-image sample has no pixel Jacobian)
                     Om += facing * omega;
@@ -331,7 +377,18 @@ inline VisiblePart render(const Box& b, const Camera& cam, const Ranger* r, cons
                 }
                 sin_ += pin;
                 const double v = pin * pun * in_field;
-                const auto band = [&](int k) { band_sum[std::size_t(j)][std::size_t(k)] += v; band_n[std::size_t(j)][std::size_t(k)] += 1.0; band_N[std::size_t(j)][std::size_t(k)] += nres; };
+                const auto band = [&](int k)
+                {
+                    band_sum[std::size_t(j)][std::size_t(k)] += v; band_n[std::size_t(j)][std::size_t(k)] += 1.0;
+                    auto& g = bg[std::size_t(j)][std::size_t(k)];
+                    g.n += 1.0; g.sx += x;
+                    if (g_ok)
+                    {
+                        g.n_px += 1.0;
+                        g.a_lo = std::min(g.a_lo, g_a - 0.5 * g_ea); g.a_hi = std::max(g.a_hi, g_a + 0.5 * g_ea);
+                        g.b_lo = std::min(g.b_lo, g_b - 0.5 * g_eb); g.b_hi = std::max(g.b_hi, g_b + 0.5 * g_eb);
+                    }
+                };
                 if (j < 4) band(j);
                 // the grid columns on the vertical planes this face ends on
                 if (ia == 0 and f.plane_a_lo >= 0) band(f.plane_a_lo);
@@ -347,18 +404,55 @@ inline VisiblePart render(const Box& b, const Camera& cam, const Ranger* r, cons
     for (int k = 0; k < 4; ++k)
     {
         double none = 1.0, tot = 0.0, top = 0.0;
+        std::array<double, 5> term{}, s2{};
+        std::array<bool, 5> has{};
         for (int j = 0; j < 5; ++j)
         {
             const double n = band_n[std::size_t(j)][std::size_t(k)];
             if (not (n > 0.0)) continue;
-            const double res = use_res ? 1.0 - std::exp(-band_N[std::size_t(j)][std::size_t(k)]) : 1.0;   // P(the band receives ≥ 1 sample)
-            const double term = out.facing[std::size_t(j)] * band_sum[std::size_t(j)][std::size_t(k)] / n * res;
-            none *= 1.0 - term;
-            tot += term;
-            if (j == kTop) top = term;
+            has[std::size_t(j)] = true;
+            const auto& g = bg[std::size_t(j)][std::size_t(k)];
+            double res = 1.0;
+            if (use_res)
+            {   // A2: a randomly phased lattice line falls inside a span of N gaps with P = 1 − e^{−N}, once per lattice axis
+                res = 0.0;
+                if (g.n_px > 0.0)
+                {
+                    const double sa = g.a_hi - g.a_lo, sb = g.b_hi - g.b_lo;
+                    const double gap_a = r ? local_gap(rings, 0.5 * (g.a_lo + g.a_hi)) : cam.stride_px;
+                    const double gap_b = r ? ray_az : cam.stride_px;
+                    res = (1.0 - std::exp(-count_ratio(sa, gap_a))) * (1.0 - std::exp(-count_ratio(sb, gap_b)));
+                }
+            }
+            term[std::size_t(j)] = out.facing[std::size_t(j)] * band_sum[std::size_t(j)][std::size_t(k)] / n * res;
+            none *= 1.0 - term[std::size_t(j)];
+            tot += term[std::size_t(j)];
+            if (j == kTop) top = term[std::size_t(j)];
+            if (r)
+            {   // A1: the spacing across the edge, projected on the surface j that ends at plane k
+                const Eigen::Vector3d c = g.sx / g.n, ray = c - vo;
+                const double rho_c = ray.norm();
+                if (rho_c > 0.0)
+                {
+                    const double sinb = std::abs(faces[std::size_t(j)].n.dot(ray / rho_c));
+                    const double dang = j == kTop ? local_gap(rings, std::asin(std::clamp(ray.z() / rho_c, -1.0, 1.0))) : ray_az;
+                    s2[std::size_t(j)] = std::pow(rho_c * dang / std::max(sinb, 1e-6), 2);   // NUMERICAL floor: avoids 0/0
+                }
+            }
         }
         out.measured[std::size_t(k)] = 1.0 - none;
         out.top_share[std::size_t(k)] = tot > 0.0 ? top / tot : 0.0;
+        if (r)
+        {   // w_jk = j's normalised share of the plane's measurement; nothing measures it (Σ = 0) ⇒ equal weights over the faces whose band exists
+            double nb = 0.0, acc_s = 0.0;
+            for (int j = 0; j < 5; ++j) nb += has[std::size_t(j)] ? 1.0 : 0.0;
+            for (int j = 0; j < 5; ++j)
+            {
+                const double w = tot > 0.0 ? term[std::size_t(j)] / tot : (has[std::size_t(j)] ? 1.0 / nb : 0.0);
+                acc_s += w * s2[std::size_t(j)];
+            }
+            out.across_spacing_m[std::size_t(k)] = std::sqrt(acc_s);
+        }
     }
     out.area_px = W;
     out.area_px_uncut = Wu;

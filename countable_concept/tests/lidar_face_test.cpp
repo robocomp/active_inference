@@ -233,8 +233,8 @@ static void lshape_backrest_does_not_pin_depth()
         const auto& d = b.last_lidar_face_diag();
         std::printf("  h=%.2f  E_face=%.4f  faces (+x -x +y -y):\n", depth[i], Ef[i]);
         for (int k = 0; k < 4; ++k)
-            std::printf("    k=%d  e=%+.4f  half=%.3f  r=%+.3f  m=%.3f  sigma=%.4f  top_share=%.3f\n", k, d.e[std::size_t(k)],
-                        d.half[std::size_t(k)], d.r[std::size_t(k)], d.m[std::size_t(k)], d.sigma[std::size_t(k)], d.top_share[std::size_t(k)]);
+            std::printf("    k=%d  e=%+.4f  half=%.3f  r=%+.3f  m=%.3f  sigma=%.4f  top_share=%.3f  across=%.4f\n", k, d.e[std::size_t(k)],
+                        d.half[std::size_t(k)], d.r[std::size_t(k)], d.m[std::size_t(k)], d.sigma[std::size_t(k)], d.top_share[std::size_t(k)], d.across[std::size_t(k)]);
         Eb[i] = beam_E(b, s, fx.f);
     }
     std::printf("  E_beam(0.92)=%.2f  E_beam(1.06)=%.2f  (information only)\n", Eb[0], Eb[1]);

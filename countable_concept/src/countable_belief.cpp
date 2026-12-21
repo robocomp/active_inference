@@ -1101,32 +1101,31 @@ void CountableBelief::accumulate_lidar_faces(const CountableBeliefState& s, cons
         in.touch = rc::face::border_touch(f.complement->source.mask_pixels, f.complement->source.cols, f.complement->source.rows,
                                           f.complement->stride_px);
     rc::vis::Camera vc;
-    if (labeller) vc = labeller_camera(f, in);
+    if (labeller) vc = labeller_camera(f, in);   // else the default Camera: nothing is labelled
     const rc::vis::Uncertainty vu{double(in.sigma_yaw), double(in.sigma_H)};
     const rc::vis::Ranger ranger{o, f.lidar_sensor.ring_elev_rad, f.lidar_sensor.az_step_rad};
-    const std::vector<double> rings = rc::vis::detail::sorted_rings(ranger);
-    const double az = f.lidar_sensor.az_step_rad, floor_m = f.lidar_sensor.range_sigma_floor_m, k_rel = f.lidar_sensor.range_k_rel;
+    const double floor_m = f.lidar_sensor.range_sigma_floor_m, k_rel = f.lidar_sensor.range_k_rel;
     const auto span = params_.span();
-    std::array<double, 4> top_share{};   // at the iterate: set by `measured`, read by `noise` (accumulate calls measured first)
+    std::array<double, 4> top_share{}, across{};   // at the iterate: set by `measured`, read by `noise` (accumulate calls measured first)
     in.measured = [&](float cx, float cy, float H, float w, float h, float yaw) -> std::array<double, 4>
     {
-        if (not labeller) { top_share = {}; return {0.0, 0.0, 0.0, 0.0};   // no labeller: every face is censored
-        }
         const double z0 = span.z0(double(H));
+        // without a labeller the default Camera labels nothing (no projection), so the renderer still gives the geometry (the spacing)
+        // and every face is censored: m_k = 0
         const auto vp = rc::vis::visible_part({cx, cy, z0, double(H) - z0, w, h, yaw}, ranger, vc, vu);
         top_share = vp.top_share;
+        across = vp.across_spacing_m;
+        if (not labeller) return {0.0, 0.0, 0.0, 0.0};
         return vp.measured;
     };
-    // σ_lat = ρ·sqrt(s_k·gap(el)² + (1 − s_k)·az²)/√12: across the ray, the LiDAR's sample spacing (a top-reached face is spaced by the
-    // ring gap, a side one by the azimuth step); σ_rng = hypot(floor, k_rel·ρ). Never 0: ρ > 0 at any point off the sensor, az > 0.
+    // σ_lat,k = (the spacing across the edge that ends at plane k, projected on the surface that ends there: A1, computed by the
+    // renderer at the iterate) / √12. The renderer's value is per plane at the iterate and ranges the band's centre, so `at` is not
+    // used (the same ρ scaling, without a second evaluation point). σ_rng = hypot(floor, k_rel·ρ) at `at`. Positive whenever the
+    // renderer has a band for the plane (across > 0: ρ > 0, spacing > 0); a plane with no band at all gives 0.
     in.noise = [&](int k, const Eigen::Vector3d& at) -> rc::face::FaceNoise
     {
-        const Eigen::Vector3d d = at - o;
-        const double rho = d.norm();
-        const double el = std::atan2(d.z(), d.head<2>().norm());
-        const double gap = rc::vis::detail::local_gap(rings, el);
-        const double sk = top_share[std::size_t(k)];
-        return {rho * std::sqrt(sk * gap * gap + (1.0 - sk) * az * az) / std::sqrt(12.0), std::hypot(floor_m, k_rel * rho)};
+        const double rho = (at - o).norm();
+        return {across[std::size_t(k)] / std::sqrt(12.0), std::hypot(floor_m, k_rel * rho)};
     };
     rc::face::Diag dg;
     Eigen::Matrix<float, 6, 6> I0 = Eigen::Matrix<float, 6, 6>::Zero();
@@ -1134,7 +1133,7 @@ void CountableBelief::accumulate_lidar_faces(const CountableBeliefState& s, cons
     rc::face::accumulate(in, s.cx, s.cy, s.H, s.w, s.h, s.yaw, I0, b0, E, &dg);
     Id += I0; bd += b0;
     last_lidar_face_diag_ = {dg.e, dg.r, dg.m, dg.sigma, {0.5 * s.w, 0.5 * s.w, 0.5 * s.h, 0.5 * s.h}, dg.v_top, o.cast<float>(), pts.size(),
-                             top_share, bm.q_sum, last_lidar_face_diag_.seq + 1};
+                             top_share, across, bm.q_sum, last_lidar_face_diag_.seq + 1};
 }
 
 void CountableEngineModel::accumulate_camera_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const

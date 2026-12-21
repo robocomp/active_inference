@@ -1405,7 +1405,7 @@ private:
 public:
     // step 3b diagnostic: the face terms' last evaluation (e, r, m, σ per face +x −x +y −y; v_top) — a log, never read by the model
     struct FaceDiagOut { std::array<double, 4> e{}, r{}, m{}, sigma{}, half{}; double v_top = 0.0; Eigen::Vector3f cam = Eigen::Vector3f::Zero(); std::size_t n = 0;
-                         std::array<double, 4> top_share{}; double q_sum = 0.0; std::uint64_t seq = 0; };   // (the LiDAR face diag also: Σq, the update counter)
+                         std::array<double, 4> top_share{}, across{}; double q_sum = 0.0; std::uint64_t seq = 0; };   // (the LiDAR face diag also: Σq, the update counter)
     const FaceDiagOut& last_face_diag() const { return last_face_diag_; }
     // LiDAR face observations (LIKELIHOOD.md §3.2, Model.LidarFaceObservations): the frame's rays as <= 4 face terms through the same
     // likelihood as accumulate_faces. lidar_faces_apply ⇔ the flag, a staged ray-set with Σq > 0, a SensorModel and the labels q_i.

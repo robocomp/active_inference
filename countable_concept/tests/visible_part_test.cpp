@@ -289,9 +289,11 @@ int main()
             rc::vis::Ranger r; r.origin = {0.0, ry, z}; r.ring_elev_rad = table(lo, hi, desc); r.az_step_rad = 0.2 * deg;
             return r;
         };
-        // ranger_front_measured
+        // ranger_front_measured. (A2: the table starts at −25°: the front face spans −19.7°..−5.2° from z 1.075, so the whole face is
+        // inside the vertical field. Before A2 the top's near-edge band also counted as resolved however thin it is in elevation, which
+        // hid that the −15° table cut the face; the factor is now per lattice axis.)
         {
-            const auto v = rc::vis::visible_part(bx, ranger(1.075, -15.0, 15.0), pinhole({0.0, ry, 1.075}), u);
+            const auto v = rc::vis::visible_part(bx, ranger(1.075, -25.0, 15.0), pinhole({0.0, ry, 1.075}), u);
             std::printf("ranger front: m = %.3f %.3f %.3f %.3f  top_share %.3f %.3f %.3f %.3f\n", v.measured[0], v.measured[1],
                         v.measured[2], v.measured[3], v.top_share[0], v.top_share[1], v.top_share[2], v.top_share[3]);
             CHECK(v.measured[rc::vis::kNY] > 0.95);
@@ -304,7 +306,7 @@ int main()
         // removes the resolved effect: it can only measure more.
         {
             const double zs[] = {2.5, 1.5, 1.0, 0.85, 0.81};
-            double prev = 2.0;
+            double prev = 2.0, prev_sp = 0.0;
             for (double z : zs)
             {
                 const auto real = rc::vis::visible_part(bx, ranger(z, -35.0, 35.0), pinhole({0.0, ry, z}), u);
@@ -316,6 +318,10 @@ int main()
                 CHECK(real.measured[rc::vis::kPY] < prev);
                 CHECK(nores.measured[rc::vis::kPY] >= real.measured[rc::vis::kPY]);
                 prev = real.measured[rc::vis::kPY];
+                // A1 (direction only): the more grazing the far edge, the wider the spacing across it, projected on the surface
+                std::printf("      across_spacing_m[py] %.3f\n", real.across_spacing_m[rc::vis::kPY]);
+                CHECK(real.across_spacing_m[rc::vis::kPY] > prev_sp);
+                prev_sp = real.across_spacing_m[rc::vis::kPY];
                 if (z == 2.5) CHECK(real.top_share[rc::vis::kPY] > 0.5);   // the back plane is reached only through the top
             }
         }
@@ -323,7 +329,7 @@ int main()
         {
             auto cam = pinhole({0.0, ry, 1.075}, 650);
             cam.touch = {false, true, false, false};
-            const auto v = rc::vis::visible_part(bx, ranger(1.075, -15.0, 15.0), cam, u);
+            const auto v = rc::vis::visible_part(bx, ranger(1.075, -25.0, 15.0), cam, u);   // −25°: the whole front face in the field (see above)
             std::printf("labeller cut: m_px %.4f m_nx %.3f\n", v.measured[rc::vis::kPX], v.measured[rc::vis::kNX]);
             CHECK(v.measured[rc::vis::kPX] < 0.05);
             CHECK(v.measured[rc::vis::kNX] > 0.95);
@@ -340,6 +346,43 @@ int main()
             CHECK(std::abs(rc::vis::ray_solid_angle(ra, 0.0) - 0.2 * deg * 2.0 * deg) < 1e-12);
             CHECK(std::abs(rc::vis::ray_solid_angle(ra, -1.0) - 0.2 * deg * 2.0 * deg) < 1e-12);
         }
+    }
+    // lattice_thin_band (A2): the far-edge column of a top seen at a grazing angle spans 0.3 ring gaps in elevation and ~100 azimuth steps.
+    // resolved is the PRODUCT over the two lattice axes, so it is ~ 1 − e^{−0.3}, not ~ 1 as a 2-D count of the many columns gave.
+    {
+        const double deg = M_PI / 180.0;
+        const double ry = -1.45, rz = 1.8, w = 1.05, Htop = 0.8, yfront = 1.55;
+        rc::vis::Ranger rg; rg.origin = {0.0, ry, rz}; rg.az_step_rad = 0.2 * deg;
+        for (double a = -35.0; a <= 35.0 + 1e-9; a += 2.0) rg.ring_elev_rad.push_back(a * deg);
+        // the band's own elevation span, from a dense grid over the far column's footprint (independent of the renderer's patch bound)
+        const auto n_el = [&](double h)
+        {
+            const double l = h / rc::vis::kVisGrid, yfar = yfront + h;
+            double lo = 1e9, hi = -1e9;
+            for (int i = 0; i <= 40; ++i)
+                for (int j = 0; j <= 40; ++j)
+                {
+                    const double x = -0.5 * w + w * i / 40.0, y = yfar - l + l * j / 40.0;
+                    const double el = std::atan2(Htop - rz, std::hypot(x, y - ry));
+                    lo = std::min(lo, el); hi = std::max(hi, el);
+                }
+            return (hi - lo) / (2.0 * deg);
+        };
+        double h = 0.2;
+        while (h < 8.0 and n_el(h) < 0.3) h += 0.005;
+        const rc::vis::Box bx{0.0, yfront + 0.5 * h, 0.0, Htop, w, h, 0.0};
+        const rc::vis::Uncertainty uu{0.001, 0.01};   // no soft facing: the side faces are exactly edge-on, the top exactly seen
+        const auto v = rc::vis::visible_part(bx, rg, pinhole({0.0, ry, rz}), uu);
+        const double N = n_el(h), want = 1.0 - std::exp(-N);
+        std::printf("lattice_thin_band: h %.3f  N_el %.3f  m_py %.4f  expected %.4f  (1-e^-0.3 = %.4f)  top_share %.3f\n", h, N,
+                    v.measured[rc::vis::kPY], want, 1.0 - std::exp(-0.3), v.top_share[rc::vis::kPY]);
+        // tolerance 0.03 absolute: the renderer bounds each sample's patch by its two edge extents (a parallelogram's bounding box), a
+        // little wider than the dense footprint's true span; and the N_az factor (~100 steps) is 1 − e^-100 ≈ 1
+        CHECK(std::abs(v.measured[rc::vis::kPY] - want) < 0.03);
+        CHECK(v.measured[rc::vis::kPY] < 0.5);   // clearly not ≈ 1
+        // the camera overload carries no spacing (limit L5)
+        const auto vc = rc::vis::visible_part(bx, pinhole({0.0, ry, rz}), uu);
+        for (int k = 0; k < 4; ++k) CHECK(vc.across_spacing_m[std::size_t(k)] == 0.0);
     }
     // 13. the camera's resolved factor (Model.FaceResolved)
     {
