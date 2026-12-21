@@ -66,7 +66,8 @@ def R2(meth, m):
     r = {}
     for c in ("sofa", "armchair", "chair"):
         L = [x for x in res[(meth, m)] if x["cls"] == c]
-        if not L: continue; (_, sw), (_, sd) = PRIOR[c]
+        if not L: continue
+        (_, sw), (_, sd) = PRIOR[c]
         v = [(x["at"]["w"] / sw)**2 for x in L if x["at"]] + [(x["at"]["d"] / sd)**2 for x in L if x["at"]]
         miss = sum(1 for x in L if not x["at"]); r[c] = (float(np.mean(v)) if v and not miss else float("inf"), miss)
     return r
