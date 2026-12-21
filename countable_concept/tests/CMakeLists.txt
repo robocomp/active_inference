@@ -996,3 +996,17 @@ target_compile_options(multiview PRIVATE -O2 -fno-char8_t)
 target_link_options(multiview PRIVATE -Wl,--allow-multiple-definition)
 target_link_libraries(multiview PRIVATE ai_common::media ai_common::perception ai_common::core ai_common::affordance
                       ai_common::geometry dsr_core dsr_api fastcdr fastdds Qt6::Core Qt6::Gui Qt6::Widgets ${OpenCV_LIBS} Eigen3::Eigen)
+
+# The Webots test (spec 2026-12-21-webots-masks-boxer-design.md): the same harness on recorded looks. Not a ctest.
+add_executable(webots_masks ../tools/multiview/webots_masks.cpp $<TARGET_OBJECTS:multiview_fitter> ../src/countable_mask_membership.cpp
+  ../src/countable_lidar_range_channel.cpp ../src/countable_model.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp ../src/countable_support_stager.cpp
+  ../../common/rgb_ingestor/rgb_ingestor.cpp ../../common/rgb_ingestor/depth_ingestor.cpp
+  ../../common/contour_edge/contour_edge_check.cpp ../../common/contour_edge/contour_edge_project.cpp
+  ../../common/contour_edge/contour_depth_check.cpp $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(webots_masks PRIVATE . manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ${OpenCV_INCLUDE_DIRS} $ENV{ROBOCOMP}/classes)
+target_compile_options(webots_masks PRIVATE -O2 -fno-char8_t)
+target_link_options(webots_masks PRIVATE -Wl,--allow-multiple-definition)
+target_link_libraries(webots_masks PRIVATE ai_common::media ai_common::perception ai_common::core ai_common::affordance
+                      ai_common::geometry dsr_core dsr_api fastcdr fastdds Qt6::Core Qt6::Gui Qt6::Widgets ${OpenCV_LIBS} Eigen3::Eigen)

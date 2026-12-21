@@ -164,7 +164,12 @@ struct Look
     float trunc = 0, range = 0;
     std::vector<Vector3f> beam_dir;     // LiDAR directions in the true room frame and noise-free ranges
     std::vector<float> beam_r;
+    std::vector<std::vector<Vector3f>> sweeps_body;   // recorded LiDAR sweeps, body frame (webots_masks.cpp); empty = ray-cast above
 };
+// what webots_masks.cpp changes; the defaults are this experiment's
+static std::string g_label = "sofa"; static int g_class_id = 57;
+static Vector2f g_interior{0, 0};
+static std::vector<Vector2f> g_room{{-kHalf, -kHalf}, {kHalf, -kHalf}, {kHalf, kHalf}, {-kHalf, kHalf}};
 static Pose robot_for_camera(const Vector2f& cam, float yaw) { Pose p; p.yaw = yaw; p.xy = cam - kZedY * p.fwd(); return p; }
 static float bearing_yaw(const Vector2f& d) { return std::atan2(-d.x(), d.y()); }   // yaw whose forward axis is d
 
@@ -313,13 +318,13 @@ static EngineRun run_engine(const std::vector<Look>& looks, const Vector2f& cent
     rc::CountableFitter f(nullptr, nullptr, cfg, &ing, nullptr);
     rc::CountableExistence ex(nullptr, cfg);
     rc::capture::SceneTime scene; scene.set_hardware();
-    f.set_room_geometry({0, 0}, {{-kHalf, -kHalf}, {kHalf, -kHalf}, {kHalf, kHalf}, {-kHalf, kHalf}}, 1);
+    f.set_room_geometry(g_interior, g_room, 1);
     f.room_node_id_ = 1;
     const cv::Mat rgb(kH, kW, CV_8UC3, cv::Scalar(90, 90, 90));
     // stamps start ahead of the wall clock: the fitter's "odometry older than 1 s of wall time is dead" rule then never fires on a slow run
     std::uint64_t t = std::uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()) + 86400000ull;
     std::mt19937_64 gl(noise_key); std::normal_distribution<float> n;
-    EngineRun res; rc::CountableInstance* inst = nullptr; int frame_id = 0;
+    EngineRun res; rc::CountableInstance* inst = nullptr; int frame_id = 0; std::size_t sweep_i = 0;
     const auto state = [&]
     {
         const auto& s = inst->ai2_belief.state(); const auto& P = inst->ai2_belief.covariance();
@@ -333,7 +338,7 @@ static EngineRun run_engine(const std::vector<Look>& looks, const Vector2f& cent
         {
             pkt = {}; pkt.valid = true; pkt.frame_id = ++frame_id; pkt.timestamp_ms = t;
             pkt.support_points = L->pts; pkt.support_points_cam = L->cam_pts; pkt.mask_pixels = L->pixels;
-            rc::MaskIngestor::MaskSlice s; s.label = "sofa"; s.class_id = 57; s.confidence = 0.9f; s.centroid_in_target = true;
+            rc::MaskIngestor::MaskSlice s; s.label = g_label; s.class_id = g_class_id; s.confidence = 0.9f; s.centroid_in_target = true;
             Vector3f lo = Vector3f::Constant(1e9f), hi = -lo; Eigen::Vector3d sum = Eigen::Vector3d::Zero();
             for (const auto& p : L->pts) { lo = lo.cwiseMin(p); hi = hi.cwiseMax(p); sum += p.cast<double>(); }
             s.centroid = (sum / double(L->pts.size())).cast<float>(); s.bbox_min = lo; s.bbox_max = hi;
@@ -347,6 +352,7 @@ static EngineRun run_engine(const std::vector<Look>& looks, const Vector2f& cent
         if (L and lidar)
         {
             std::vector<Vector3f> sw; sw.reserve(L->beam_r.size()); const Vector3f o = L->tru.helios();
+            if (not L->sweeps_body.empty()) for (const auto& b : L->sweeps_body[sweep_i++ % L->sweeps_body.size()]) sw.push_back(L->bel.to_room(b));
             for (std::size_t i = 0; i < L->beam_r.size(); ++i)
                 sw.push_back(L->bel.to_room(L->tru.to_body(o + (L->beam_r[i] + kLidarSigma * n(gl)) * L->beam_dir[i])));
             f.set_lidar_sweep(sw, L->bel.helios(), t);
@@ -358,7 +364,7 @@ static EngineRun run_engine(const std::vector<Look>& looks, const Vector2f& cent
             rc::CountableState s0; const auto& c = pkt.slices[0].centroid;
             s0.cx = c.x(); s0.cy = c.y(); s0.yaw = 0; s0.w = cfg.ai2_prior_footprint_m; s0.h = cfg.ai2_prior_depth_m; s0.countable_height = cfg.ai2_prior_height_m;
             s0.leg_length = std::max(0.05f, s0.countable_height - rc::CountableModel::TOP_THICKNESS);
-            rc::CountableInstance i; i.node_id = 100; i.node_name = "sofa_1"; i.model = rc::CountableModel(s0, f.make_model_params());
+            rc::CountableInstance i; i.node_id = 100; i.node_name = g_label + "_1"; i.model = rc::CountableModel(s0, f.make_model_params());
             auto p0 = i.ai2_belief.params(); p0.set_span(cfg.birth_span()); i.ai2_belief.set_params(p0); i.subtype = cfg.concept_class;
             i.class_belief = rc::exist::ExistenceBelief(rc::countable::logit(cfg.class_p_label_true), cfg.existence_logodds_max);
             i.label_prior_L = rc::countable::logit(cfg.class_p_label_true);
@@ -405,7 +411,7 @@ static EngineRun run_engine(const std::vector<Look>& looks, const Vector2f& cent
         }
         out.believed = looks[k].bel; out.twist.setZero();
         for (int i = 0; i < 3; ++i) cycle(nullptr);
-        for (int i = 0; i < frames_per_look; ++i) cycle(&looks[k]);
+        for (int i = 0; i < frames_per_look; ++i) cycle(looks[k].pixels.empty() ? nullptr : &looks[k]);   // no mask: nothing this look
         res.after_look.push_back(state());
     }
     return res;
@@ -517,6 +523,7 @@ static bool read_table(const fs::path& p, std::array<Table, 2>& T)
     return rows == 6;
 }
 
+#ifndef MULTIVIEW_NO_MAIN
 int main(int argc, char** argv)
 {
     std::setlocale(LC_ALL, "");
@@ -625,3 +632,4 @@ int main(int argc, char** argv)
     }
     return 0;
 }
+#endif
