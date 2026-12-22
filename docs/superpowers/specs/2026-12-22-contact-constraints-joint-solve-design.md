@@ -233,3 +233,44 @@ Owner: "Their RT has covariance and they could be used as constraints." Replaces
 | A2 | unknowns, prior N(drawn estimate, Σ_n) | deciding: R-S2 (≥ 19 of 20 within 2 cm / 2°) |
 | A2s | unknowns, mean wrong by 5 cm towards the sofa, Σ_n's centre sd raised to 5 cm on that axis so it says so | reported: the truth within 2 sd of the sofa in ≥ 19 of 20 means the covariance does its job |
 | A2f | held fixed at the truth (the old A2) | reported: what pretending certainty buys |
+
+## Amendment 2026-12-23 (owner, after the constraints result bfea3380, before any face solve): the faces arm
+Owner: "yes, run the faces arm with and without walls". The constraints failed because the frontal data energy pulls depth shallow
+by more than the bounded attachment can resist. Until now every arm used the camera SDF point term and the per-ray LiDAR beam
+term: `Model.FaceObservations` is off in every agent. The question here is whether the designed face form, whose hidden-face branch
+is meant to leave unseen extents flat, lets the walls decide depth.
+
+**Arms.** Same dumps, same solve, both flags on (`--face-obs --lidar-face-obs`: camera faces and LiDAR faces instead of the point and
+beam terms, in the per-frame run and in the joint solve):
+
+| arm | terms | data |
+|---|---|---|
+| F0 | faces only | S1, S1f, W, S2 |
+| F1 | faces + E_contain + E_attach | S1, S1f, W, S2 |
+| F2 | faces + walls + neighbours as unknowns (`neighbours_est.txt`) | S2 |
+
+**Rules (as §7, on the faces arms):**
+- R-S1 on F1 front;
+- R-W on F1 front;
+- R-S2 on F2 front;
+- R-free: F1 front against F0 front on the 28 free scenes.
+
+**Reported, not deciding:**
+- F0 against A0 (faces against SDF + beam, no walls);
+- the `all` solves;
+- front-wrong counts;
+- run time.
+
+**Reading:**
+- F1 passes ⇒ walls go into the attended solve, with the face likelihood.
+- F0 depth ≈ the prior's error and F1 fixes it ⇒ the hidden-face branch works as designed.
+- F0 still shallow ⇒ the face form also over-claims the hidden back, and the faces' m_k is the next item (the cut and hidden state
+  is read from the estimate, Fable's item 1).
+
+**Known before running (dev dump `sofa_dev1`, never scored):**
+- The face energy at the minimum is about 4 nats for 4 frames, bounded as designed.
+- The two fronts tie (3.976 against 3.977): the faces see only the outline, so the front is decided by a hair. Front-wrong counts
+  are reported.
+- The LiDAR faces' ray weights are computed by the engine around the belief's final state (`lidar_member_weights` reads `state_`).
+  In the joint solve they act as a fixed association: a harness limit, stated here.
+- Both synthetic sets carry the mask complement and the LiDAR sensor model (checked without reading any estimate).
