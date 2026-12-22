@@ -1705,6 +1705,7 @@ rc::ai::engine::SolverConfig CountableEngineModel::solver() const
     c.tol_sigma = P.gn_tol_sigma;
     c.reject_all_for_test = P.gn_reject_all_for_test;
     c.gn_trace = P.gn_trace;
+    c.diag_cam = P.diag_cam;
     c.restart = b->first_crossing_for_test_;   // the 7c.7 update the "Reduction" item compares against
     return c;
 }

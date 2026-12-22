@@ -148,6 +148,10 @@ struct SolverConfig
     double tol_sigma = 0.1;              // the stop rule: undamped step < tol_sigma·σ_k on every θ component
     bool   reject_all_for_test = false;  // TEST HOOK: every step rejected, as if J never fell
     int    gn_trace  = 0;                // GnTrace: 1 = steps + the FD check on unconverged updates, 2 = the check always
+    // REPLAY-ONLY diagnostic (spec 2026-12-22-joint-solve-gate, arms a/b; 0 = off, bit-exact): 1 = the camera channel's w, h rows and
+    // columns removed from its information and gradient; 2 = the camera channel's gradient replaced by the central difference of its
+    // own energy (data_energy, camera term only, at the camera state).
+    int    diag_cam  = 0;
     // The 7c.7 (d) restart scheme (x̃_k = (θ_k, b̄), θ-only damping, ×4/÷4 λ, the step-size convergence rule) in place of
     // the consistent linearisation. Kept for one test hook (the "Reduction" comparison); no model sets it in production.
     bool   restart   = false;
@@ -1201,6 +1205,17 @@ public:
         {
             accumulate_channels(m, S(th), S(th + B_cam * bb), S(th + B_L * bb), f, camera, lidar, Id_cam, bd_cam, Id_L, bd_L, Id_th, bd_th,
                                 &q_cam, &q_L, &bb);
+            if (camera and cfg.diag_cam == 1)
+                for (int k : {3, 4}) { Id_cam.row(k).setZero(); Id_cam.col(k).setZero(); bd_cam(k) = 0; }
+            if (camera and cfg.diag_cam == 2)
+            {   // −∇E_cam at the camera state, central differences (bd = −∇E, as accumulate_channels returns it)
+                const VecNd sc = th + B_cam * bb, sl = th + B_L * bb; const double h = 1e-5;
+                for (int k = 0; k < N; ++k)
+                {
+                    VecNd p = sc, q = sc; p(k) += h; q(k) -= h;
+                    bd_cam(k) = float(-(data_energy(m, S(p), S(sl), S(th), f, true, false, &bb) - data_energy(m, S(q), S(sl), S(th), f, true, false, &bb)) / (2 * h));
+                }
+            }
             channels.clear();
             if (camera) { Chan c; c.info = pu::marginalise_fresh<N>(Id_cam, bd_cam, Sf_cam); c.B = B_cam; add_q(c, q_cam, true); channels.push_back(c); }
             if (lidar)  { Chan c; c.info = pu::marginalise_fresh<N>(Id_L,   bd_L,   Sf_L);   c.B = B_L;   add_q(c, q_L, false);  channels.push_back(c); }

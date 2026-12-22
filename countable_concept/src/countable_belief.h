@@ -502,6 +502,7 @@ struct CountableBeliefParams
     // and, on updates that end unconverged (gn_conv = 0), a finite-difference check of each channel's gradient and curvature
     // at θ₀ and at the returned θ; 2 = the check on every update. Read by the fitter into gn_steps.csv / gn_fd.csv.
     int    gn_trace = 0;
+    int    diag_cam = 0;   // REPLAY-ONLY diagnostic (SolverConfig::diag_cam, spec 2026-12-22-joint-solve-gate); 0 = off
     float fd_eps   = 1e-3f;          // finite-difference step for SDF Jacobians (m / rad)
     float jac_slope_clamp = 5.0f;    // clamp per-DOF SDF slope (guards a seam-point info spike; recipe §2)
 

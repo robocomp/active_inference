@@ -83,6 +83,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -177,7 +178,7 @@ static void cut_below(rc::CountableFrame& f, float zmin)
 }
 // F1: the joint minimum over θ and the shared latents (s_cam, s_L: ρ = 1, prior Δ²/12; b_cam, b_L per view: prior sig2 at the
 // view's first frame), e and u held at 0; Levenberg–Marquardt on the channels' own GN blocks with energy acceptance.
-struct LatentFrame { rc::CountableFrame f; int vc, vl; };
+struct LatentFrame { rc::CountableFrame f; int vc, vl; int look = 0; };
 // one frame's data energy at (camera, LiDAR, θ-only) states, and its central-difference gradient in one of the three
 static double frame_E(const rc::CountableBelief& B, const rc::CountableFrame& f, const Vec6d& c, const Vec6d& l, const Vec6d& t)
 { const double v = B.persistent_data_energy(st6(c), st6(l), st6(t), f); return std::isfinite(v) ? v : 1e30; }
@@ -281,6 +282,200 @@ static void latent_probe(const rc::CountableBelief& belief, std::vector<LatentFr
     std::fprintf(stderr, "replay: latent probe %s: %zu frames, %d+%d views, J %.1f → %.1f, %d accepted, |g| %.3g\n", stem.c_str(), LF.size(), Vc, Vl, J0, Jz, acc, g.norm());
 }
 
+// ── the joint-solve gate (spec 2026-12-22-joint-solve-gate) ──
+// F1's energy J over θ and the shared latents, minimised from the engine's state after its FIRST update (both fronts), no truth used;
+// σ from the Laplace Hessian of J (central differences of its gradient) at the minimum.
+struct JointProblem
+{
+    using MatX = Eigen::MatrixXd; using VecX = Eigen::VectorXd;
+    const rc::CountableBelief& B; std::vector<LatentFrame> LF; int Vc = 0, Vl = 0, D = 0, oSc = 6, oSL = 12, oBc = 18, oBL = 18; VecX pv;
+    long evals = 0;
+    JointProblem(const rc::CountableBelief& b, std::vector<LatentFrame> lf) : B(b), LF(std::move(lf))
+    {
+        for (auto& x : LF) { x.f.wall = rc::WallRef{}; x.f.room_axis_ok = false; x.f.room_polygon.clear(); }
+        std::map<int, int> rc_, rl_; for (auto& x : LF) { x.vc = rc_.try_emplace(x.vc, int(rc_.size())).first->second; x.vl = rl_.try_emplace(x.vl, int(rl_.size())).first->second; }
+        Vc = int(rc_.size()); Vl = int(rl_.size()); D = 18 + 6 * (Vc + Vl); oBL = 18 + 6 * Vc; pv = VecX::Zero(D);
+        const auto& ls = B.params().layer_spread_m;
+        for (int i = 0; i < 6; ++i) pv[oSc + i] = pv[oSL + i] = double(ls[std::size_t(i)]) * ls[std::size_t(i)] / 12.0;
+        std::vector<bool> sc(std::size_t(Vc), false), sl(std::size_t(Vl), false);
+        for (const auto& x : LF)
+        {
+            if (not sc[std::size_t(x.vc)]) { sc[std::size_t(x.vc)] = true; for (int i = 0; i < 6; ++i) pv[oBc + 6 * x.vc + i] = x.f.sig2_cam[std::size_t(i)]; }
+            if (not sl[std::size_t(x.vl)]) { sl[std::size_t(x.vl)] = true; for (int i = 0; i < 6; ++i) pv[oBL + 6 * x.vl + i] = x.f.sig2_L[std::size_t(i)]; }
+        }
+    }
+    void states(const VecX& z, const LatentFrame& x, Vec6d& c, Vec6d& l) const
+    { const Vec6d th = z.head<6>(); c = th + z.segment<6>(oSc) + z.segment<6>(oBc + 6 * x.vc); l = th + z.segment<6>(oSL) + z.segment<6>(oBL + 6 * x.vl); }
+    double J(const VecX& z)
+    {
+        double e = 0.0;
+        for (const auto& x : LF) { Vec6d c, l; states(z, x, c, l); e += frame_E(B, x.f, c, l, z.head<6>()); ++evals; }
+        for (int k = 6; k < D; ++k) if (pv[k] > 0) e += 0.5 * z[k] * z[k] / pv[k];
+        return e;
+    }
+    void build(const VecX& z, MatX& H, VecX& g)
+    {
+        H = MatX::Zero(D, D); g = VecX::Zero(D);
+        for (const auto& x : LF)
+        {
+            Vec6d c, l; states(z, x, c, l); const Vec6d th = z.head<6>();
+            Eigen::Matrix<float, 6, 6> Ic, Il, It; Eigen::Matrix<float, 6, 1> bc, bl, bt;
+            B.accumulate_channels(st6(th), st6(c), st6(l), x.f, Ic, bc, Il, bl, It, bt);
+            const Vec6d gc = frame_fd(B, x.f, c, l, th, 0), gl = frame_fd(B, x.f, c, l, th, 1), gt = frame_fd(B, x.f, c, l, th, 2); evals += 72;
+            const std::array<int, 3> ic{0, oSc, oBc + 6 * x.vc}, il{0, oSL, oBL + 6 * x.vl};
+            for (int a : ic) { g.segment<6>(a) += gc; for (int b : ic) H.block<6, 6>(a, b) += Ic.cast<double>(); }
+            for (int a : il) { g.segment<6>(a) += gl; for (int b : il) H.block<6, 6>(a, b) += Il.cast<double>(); }
+            g.head<6>() += gt; H.block<6, 6>(0, 0) += It.cast<double>();
+        }
+        for (int k = 6; k < D; ++k) { if (pv[k] > 0) { H(k, k) += 1.0 / pv[k]; g[k] += z[k] / pv[k]; } else { H.row(k).setZero(); H.col(k).setZero(); H(k, k) = 1.0; g[k] = 0.0; } }
+    }
+    // LM from z (F1's solver, cap `cap`): returns J at the end; it = iterations, hit = the cap was reached
+    double lm(VecX& z, int cap, int& it, bool& hit)
+    {
+        double Jz = J(z), lam = 1e-3; MatX H; VecX g; hit = true;
+        for (it = 0; it < cap; ++it)
+        {
+            build(z, H, g);
+            bool moved = false, tiny = false;
+            for (int tries = 0; tries < 16 and not moved; ++tries)
+            {
+                MatX Hd = H; Hd.diagonal() += lam * H.diagonal().cwiseAbs().cwiseMax(1e-9);
+                const VecX zn = z - Hd.ldlt().solve(g); const double Jn = J(zn);
+                if (std::isfinite(Jn) and Jn < Jz) { tiny = (zn - z).cwiseAbs().maxCoeff() < 1e-5 or Jz - Jn < 1e-6 * std::abs(Jz); z = zn; Jz = Jn; lam = std::max(lam / 4.0, 1e-9); moved = true; }
+                else lam *= 4.0;
+            }
+            if (std::getenv("JOINT_TRACE")) std::fprintf(stderr, "  lm it %d J %.3f lam %.2g evals %ld\n", it, Jz, lam, evals);
+            if (not moved or tiny) { hit = false; ++it; break; }
+        }
+        return Jz;
+    }
+    // Laplace: the Hessian of J, frame by frame. A frame's data energy is a SUM of three terms, each at its own state (camera at
+    // c = θ + s_cam + b_cam^v, LiDAR at l = θ + s_L + b_L^v, θ-only at θ: persistent_data_energy), so its Hessian in (c, l, θ) is three
+    // 6×6 blocks with zero cross blocks. Each block by second differences of the energy (h = 3 mm / 3 mrad: the curvature scan on the
+    // development scene is flat from 1e-4 to 1e-2), mapped to z by the linear map, plus the priors.
+    MatX hessian(const VecX& z)
+    {
+        MatX Hs = MatX::Zero(D, D); const double h = 3e-3;
+        for (const auto& x : LF)
+        {
+            Vec6d c, l; states(z, x, c, l); const Vec6d th = z.head<6>();
+            for (int w = 0; w < 3; ++w)
+            {
+                const auto E = [&](const Vec6d& d) { std::array<Vec6d, 3> s{c, l, th}; s[std::size_t(w)] += d; ++evals; return frame_E(B, x.f, s[0], s[1], s[2]); };
+                const double E0 = E(Vec6d::Zero()); Eigen::Matrix<double, 6, 6> Hb;
+                for (int i = 0; i < 6; ++i)
+                {
+                    Vec6d ei = Vec6d::Zero(); ei[i] = h;
+                    Hb(i, i) = (E(ei) - 2 * E0 + E(-ei)) / (h * h);
+                    for (int j = 0; j < i; ++j)
+                    {
+                        Vec6d ej = Vec6d::Zero(); ej[j] = h;
+                        Hb(i, j) = Hb(j, i) = (E(ei + ej) - E(ei - ej) - E(-ei + ej) + E(-ei - ej)) / (4 * h * h);
+                    }
+                }
+                const std::array<int, 3> idx = w == 0 ? std::array<int, 3>{0, oSc, oBc + 6 * x.vc} : w == 1 ? std::array<int, 3>{0, oSL, oBL + 6 * x.vl} : std::array<int, 3>{0, -1, -1};
+                for (int a : idx) for (int b : idx) if (a >= 0 and b >= 0) Hs.block<6, 6>(a, b) += Hb;
+            }
+        }
+        for (int k = 6; k < D; ++k) { if (pv[k] > 0) Hs(k, k) += 1.0 / pv[k]; else { Hs.row(k).setZero(); Hs.col(k).setZero(); Hs(k, k) = 1.0; } }
+        return Hs;
+    }
+    // additivity check (JOINT_TRACE): the largest cross second difference between two channels' states at the first frame, against
+    // the largest diagonal one
+    void cross_check(const VecX& z)
+    {
+        const auto& x = LF.front(); Vec6d c, l; states(z, x, c, l); const Vec6d th = z.head<6>(); const double h = 3e-3; double cr = 0, dg = 0;
+        for (int w1 = 0; w1 < 3; ++w1) for (int w2 = w1 + 1; w2 < 3; ++w2) for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j)
+        {
+            const auto E = [&](double si, double sj) { std::array<Vec6d, 3> s{c, l, th}; s[std::size_t(w1)][i] += si * h; s[std::size_t(w2)][j] += sj * h; return frame_E(B, x.f, s[0], s[1], s[2]); };
+            cr = std::max(cr, std::abs((E(1, 1) - E(1, -1) - E(-1, 1) + E(-1, -1)) / (4 * h * h)));
+        }
+        for (int w = 0; w < 3; ++w) for (int i = 0; i < 6; ++i)
+        {
+            std::array<Vec6d, 3> p{c, l, th}, m{c, l, th}; p[std::size_t(w)][i] += h; m[std::size_t(w)][i] -= h;
+            dg = std::max(dg, std::abs((frame_E(B, x.f, p[0], p[1], p[2]) - 2 * frame_E(B, x.f, c, l, th) + frame_E(B, x.f, m[0], m[1], m[2])) / (h * h)));
+        }
+        std::fprintf(stderr, "  additivity: max |cross| %.3g vs max |diag| %.3g\n", cr, dg);
+    }
+    // the reference it replaces (a check only, JOINT_HCHECK): central differences of the full gradient
+    MatX hessian_full(const VecX& z)
+    {
+        MatX Hs(D, D), Hg; VecX gp, gm; const double h = 1e-3;
+        for (int j = 0; j < D; ++j) { VecX p = z, m = z; p[j] += h; m[j] -= h; build(p, Hg, gp); build(m, Hg, gm); Hs.col(j) = (gp - gm) / (2 * h); }
+        Hs = 0.5 * (Hs + Hs.transpose());
+        for (int k = 6; k < D; ++k) if (pv[k] <= 0) { Hs.row(k).setZero(); Hs.col(k).setZero(); Hs(k, k) = 1.0; }
+        return Hs;
+    }
+};
+static Vec6d frame_cov6(const Eigen::MatrixXd& C) { Vec6d v; for (int i = 0; i < 6; ++i) v[i] = C(i, i); return v; }
+// one solve set (frames with look < nlook): both fronts from `birth`, the lower J kept, Laplace + GN σ at it; one CSV row
+static void joint_solve(const rc::CountableBelief& belief, const std::vector<LatentFrame>& all, int nlook, const Vec6d& birth,
+                        const std::string& stem, const std::string& tag, std::ofstream& o)
+{
+    using MatX = Eigen::MatrixXd; using VecX = Eigen::VectorXd;
+    std::vector<LatentFrame> LF; for (const auto& x : all) if (x.look < nlook) LF.push_back(x);
+    JointProblem P(belief, LF);
+    std::fprintf(stderr, "replay: joint solve %s: D %d (views cam %d, LiDAR %d)\n", tag.c_str(), P.D, P.Vc, P.Vl);
+    const auto t0 = std::chrono::steady_clock::now();
+    std::array<VecX, 2> z; std::array<double, 2> Jm{}; std::array<int, 2> it{}; std::array<bool, 2> hit{};
+    for (int k = 0; k < 2; ++k)
+    {
+        z[std::size_t(k)] = VecX::Zero(P.D); z[std::size_t(k)].head<6>() = birth; z[std::size_t(k)][5] += k * M_PI;
+        Jm[std::size_t(k)] = P.lm(z[std::size_t(k)], 200, it[std::size_t(k)], hit[std::size_t(k)]);
+    }
+    const int best = Jm[1] < Jm[0] ? 1 : 0; const VecX& zb = z[std::size_t(best)];
+    const double ms_solve = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const long ev_solve = P.evals;
+    const MatX Hl = P.hessian(zb); MatX Hg; VecX g; P.build(zb, Hg, g);
+    if (std::getenv("JOINT_TRACE"))
+    {   // where the exit gradient sits, and the Laplace Hessian's lowest eigen-directions (block of the largest component)
+        const auto bn = [&](int o, int n) { return g.segment(o, n).norm(); };
+        std::fprintf(stderr, "  exit |g| theta %.3g s_cam %.3g s_L %.3g b_cam %.3g b_L %.3g; theta g:", bn(0, 6), bn(P.oSc, 6), bn(P.oSL, 6), bn(P.oBc, 6 * P.Vc), bn(P.oBL, 6 * P.Vl));
+        for (int i = 0; i < 6; ++i) std::fprintf(stderr, " %.3g", g[i]);
+        std::fputc('\n', stderr);
+        {   // step-size scan along θ: J's second difference and first difference
+            VecX zz = zb; const double J0 = P.J(zz);
+            for (int i = 0; i < 6; ++i)
+            {
+                std::fprintf(stderr, "  theta[%d] d2J/h2:", i);
+                for (double h : {1e-4, 1e-3, 3e-3, 1e-2, 3e-2}) { VecX p = zz, m = zz; p[i] += h; m[i] -= h; std::fprintf(stderr, " h%.0e %.4g", h, (P.J(p) - 2 * J0 + P.J(m)) / (h * h)); }
+                std::fprintf(stderr, " | dJ/dh:");
+                for (double h : {1e-5, 1e-4, 1e-3, 1e-2}) { VecX p = zz, m = zz; p[i] += h; m[i] -= h; std::fprintf(stderr, " %.4g", (P.J(p) - P.J(m)) / (2 * h)); }
+                std::fputc('\n', stderr);
+            }
+        }
+        P.cross_check(zb);
+        Eigen::SelfAdjointEigenSolver<MatX> es(Hl);
+        for (int k = 0; k < 6; ++k)
+        {
+            Eigen::Index im; es.eigenvectors().col(k).cwiseAbs().maxCoeff(&im);
+            const char* blk = im < 6 ? "theta" : im < P.oSL ? "s_cam" : im < P.oBc ? "s_L" : im < P.oBL ? "b_cam" : "b_L";
+            std::fprintf(stderr, "  eig %d %.4g  main %s[%d] (%.2f)\n", k, es.eigenvalues()[k], blk, int(im < 18 ? im % 6 : (im - (im < P.oBL ? P.oBc : P.oBL)) % 6), es.eigenvectors()(im, k));
+        }
+    }
+    if (std::getenv("JOINT_HCHECK") and tag == "front")
+    {
+        const MatX Hf = P.hessian_full(zb);
+        const MatX Cl = Hl.ldlt().solve(MatX::Identity(P.D, P.D)), Cf = Hf.ldlt().solve(MatX::Identity(P.D, P.D));
+        std::fprintf(stderr, "replay: HCHECK max|dH|/max|H| %.3g; theta sd frame-wise vs full:", (Hl - Hf).cwiseAbs().maxCoeff() / Hf.cwiseAbs().maxCoeff());
+        for (int i = 0; i < 6; ++i) std::fprintf(stderr, " %.4g/%.4g", std::sqrt(Cl(i, i)), std::sqrt(Cf(i, i)));
+        std::fputc('\n', stderr);
+    }
+    Eigen::LDLT<MatX> ld(Hl); const bool pd = ld.info() == Eigen::Success and ld.isPositive() and (ld.vectorD().array() > 0).all();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    MatX Cl = pd ? MatX(ld.solve(MatX::Identity(P.D, P.D))) : MatX::Constant(P.D, P.D, nan);
+    const MatX Cg = Hg.ldlt().solve(MatX::Identity(P.D, P.D));
+    const double ms_all = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const auto put = [&](const Vec6d& v) { for (int i = 0; i < 6; ++i) o << ',' << v[i]; };
+    o << stem << ',' << tag << ',' << LF.size() << ',' << nlook << ',' << P.Vc << ',' << P.Vl << ',' << best << ',' << Jm[0] << ',' << Jm[1]
+      << ',' << it[0] << ',' << it[1] << ',' << int(hit[0]) << ',' << int(hit[1]) << ',' << g.norm() << ',' << int(pd);
+    put(birth); put(zb.head<6>()); put(frame_cov6(Cl)); o << ',' << Cl(0, 1); put(frame_cov6(Cg)); o << ',' << Cg(0, 1);
+    o << ',' << ms_solve << ',' << ev_solve << ',' << ms_all << ',' << (ev_solve > 0 ? ms_solve / double(ev_solve) : nan) << '\n';
+    std::fprintf(stderr, "replay: joint solve %s %s: %zu frames, %d looks, J %.1f / %.1f (front %d), it %d/%d%s, PD %d, %.0f ms (%.3f ms/eval)\n",
+                 stem.c_str(), tag.c_str(), LF.size(), nlook, Jm[0], Jm[1], best, it[0], it[1], (hit[0] or hit[1]) ? " CAP" : "", int(pd), ms_all,
+                 ev_solve > 0 ? ms_solve / double(ev_solve) : nan);
+}
+
 static void energy_probe(const rc::CountableBelief& belief, const std::vector<rc::CountableFrame>& frames, std::string stem,
                          const std::string& truth_file, const std::string& out_file)
 {
@@ -342,6 +537,10 @@ int main(int argc, char** argv)
     // amendment 12-22: --latent-probe TRUTH OUT (F1) and --probe-zmin Z (F2: points/rays below Z dropped from the probe frames)
     std::string latent_truth_file, latent_out_file; std::vector<LatentFrame> latent_frames_v; long latent_k = 0; int view_c = -1, view_l = -1;
     float probe_zmin = -1e9f;
+    // spec 2026-12-22-joint-solve-gate: --joint-solve OUT NGOOD (looks < NGOOD are the good ones: solved alone too when more were found);
+    // --diag-cam N (arms a/b: SolverConfig::diag_cam)
+    std::string joint_out_file; int joint_ngood = 0, diag_cam = 0; std::vector<LatentFrame> joint_frames_v; long joint_k = 0;
+    int jview_c = -1, jview_l = -1, jlook = -1; Eigen::Vector3f jcam(NAN, NAN, NAN); std::optional<Vec6d> joint_birth;
     bool f1_restage = false;
     bool restage_wall = false;   // WF1: re-stage each frame's wall by today's rule (COUNTERFACTUAL)
     bool no_complement = false;
@@ -375,6 +574,8 @@ int main(int argc, char** argv)
         if (k == "--rebirth" and i + 1 < argc) { rebirth_file = argv[++i]; continue; }
         if (k == "--energy-probe" and i + 2 < argc) { probe_truth_file = argv[++i]; probe_out_file = argv[++i]; continue; }
         if (k == "--latent-probe" and i + 2 < argc) { latent_truth_file = argv[++i]; latent_out_file = argv[++i]; continue; }
+        if (k == "--joint-solve" and i + 2 < argc) { joint_out_file = argv[++i]; const std::string_view z = argv[++i]; std::from_chars(z.data(), z.data() + z.size(), joint_ngood); continue; }
+        if (k == "--diag-cam" and i + 1 < argc) { const std::string_view z = argv[++i]; std::from_chars(z.data(), z.data() + z.size(), diag_cam); continue; }
         if (k == "--probe-zmin" and i + 1 < argc) { const std::string_view z = argv[++i]; std::from_chars(z.data(), z.data() + z.size(), probe_zmin); continue; }
         if (k == "--permanence" and i + 1 < argc) { permanence_manifests = argv[++i]; continue; }
         if (k == "--parts" and i + 1 < argc) { parts_manifests = argv[++i]; continue; }
@@ -615,7 +816,17 @@ int main(int argc, char** argv)
             const double nan = std::numeric_limits<double>::quiet_NaN();
             flush(nan, nan);   // the previous update had no live result recorded
             ++upd;
+            if (upd == 0 and not joint_out_file.empty()) { const auto& s0 = b.state(); joint_birth = Vec6d(s0.cx, s0.cy, s0.H, s0.w, s0.h, double(s0.yaw)); }
             if (not probe_truth_file.empty() and probe_k++ % 12 == 0) { probe_frames_v.push_back(ev.frame); if (probe_zmin > -1e8f) cut_below(probe_frames_v.back(), probe_zmin); }
+            if (not joint_out_file.empty())
+            {   // views as F1; a look starts where the believed camera position changes (constant within a parked look)
+                if (jview_c < 0 or ev.frame.rho_cam[0] < 1.0f) ++jview_c;
+                if (jview_l < 0 or ev.frame.rho_L[0] < 1.0f) ++jview_l;
+                const Eigen::Vector3f cam = ev.frame.view_cam ? *ev.frame.view_cam
+                    : [&] { const Eigen::Vector2f c = ev.frame.camera_xy.value_or(ev.frame.robot_xy); return Eigen::Vector3f(c.x(), c.y(), 0.0f); }();
+                if (jlook < 0 or not (cam == jcam)) { ++jlook; jcam = cam; }
+                if (joint_k++ % 12 == 0) joint_frames_v.push_back({ev.frame, jview_c, jview_l, jlook});
+            }
             if (not latent_truth_file.empty())
             {   // a view starts where the engine re-draws b (ρ_x < 1), counted over EVERY frame, kept or not
                 if (view_c < 0 or ev.frame.rho_cam[0] < 1.0f) ++view_c;
@@ -812,6 +1023,7 @@ int main(int argc, char** argv)
             if (face_occ) seed.params.face_occlusion = true;
             if (face_resolved) seed.params.face_resolved = true;
             if (gn_iters > 0) seed.params.gn_iters_max = int(gn_iters);
+            if (diag_cam > 0) seed.params.diag_cam = diag_cam;
             if (rebirth)
             {
                 const auto& r = *rebirth;
@@ -961,6 +1173,16 @@ int main(int argc, char** argv)
             std::ofstream o(latent_out_file, std::ios::app); o.imbue(std::locale::classic());
             const Vec6d E6(es.cx, es.cy, es.H, es.w, es.h, double(es.yaw)); latent_probe(belief, latent_frames_v, T, E6, stem, o);
         }
+    }
+    if (not joint_out_file.empty() and ok and joint_birth)
+    {
+        std::string stem = argv[1]; if (const auto sl = stem.find_last_of('/'); sl != std::string::npos) stem = stem.substr(sl + 1);
+        if (const auto dot = stem.rfind(".bin"); dot != std::string::npos) stem = stem.substr(0, dot);
+        std::fprintf(stderr, "replay: joint solve: %d looks found (believed camera position changes), %zu kept frames\n", jlook + 1, joint_frames_v.size());
+        std::ofstream o(joint_out_file, std::ios::app); o.imbue(std::locale::classic());
+        if (not std::getenv("JOINT_ONLY_FRONT")) joint_solve(belief, joint_frames_v, jlook + 1, *joint_birth, stem, "all", o);
+        if (joint_ngood > 0 and joint_ngood < jlook + 1 and not std::getenv("JOINT_ONLY_FRONT")) joint_solve(belief, joint_frames_v, joint_ngood, *joint_birth, stem, "good", o);
+        joint_solve(belief, joint_frames_v, 1, *joint_birth, stem, "front", o);   // amendment: look 0 (frontal, ~2.4 m) alone, report-only
     }
     const bool defaults = not missing.empty() or not reader.diag().bad.empty();
     if (defaults and not allow_defaults)

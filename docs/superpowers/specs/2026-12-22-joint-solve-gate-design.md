@@ -55,3 +55,21 @@ Arms are reported, they do not enter the gate.
 Every 12th frame and final-belief parameters (as F1). Wall terms removed: wall scenes are solved without the wall prior that the live
 engine has (it can only help). Exact part proportions in Webots: an upper bound; the port must be shown on an unused object with the card's.
 One run, one scoring. Coding errors may be fixed only if found by a check that does not look at errors against the truth.
+
+## Amendment 2026-12-22 (owner, before any scored solve) — the single frontal look, report-only
+Owner: precision is needed on demand (when the robot will interact); an attended object gets an orient-and-approach look that gives
+optimal evidence, while other views count mostly for existence. Added: the same solve on look 0 alone (Webots: frontal, 2.4 m or the
+first free distance; synthetic: the first of the 5 looks), tagged `front`, scored with the same errors and σ beside the all-looks solve.
+Report-only: it does not enter the gate. Reading: front-only errors near the all-looks ones ⇒ one good approach look carries the
+geometry, and "approach and look" is the strategy for precision on demand.
+
+## Amendment 2026-12-22 — how the Laplace Hessian is computed (numerical, found on the development scene, no error against the truth read)
+On `sofa_dev1` (development, never scored) the Hessian built by differencing the central-difference GRADIENT was indefinite in all 6
+solves (eigenvalues to −7·10³ in directions where θ moves and the latents move back, whose true curvature is only the prior's ~10³):
+the gradient's rounding noise, differenced again. A step scan along θ showed J's curvature positive and flat (10⁵–10⁶) from h = 1e-4 to
+1e-2 and the exit gradient (≈ 20) equal to a displacement of micrometres: the solve had converged. Changed (no model change): each frame's
+energy is a sum of the camera term at its state, the LiDAR term at its state and the θ-only term at θ (persistent_data_energy), so its
+Hessian in (c, l, θ) is three 6×6 blocks with zero cross blocks (checked numerically: max |cross| 0 against max |diag| 6·10⁵); each block
+by second differences of the energy at h = 3 mm / 3 mrad, inside the flat range. Result on the development scene: positive definite, θ's
+σ equal to the old reference's where that one was defined (3.36/3.35 cm, 8.40/8.40 cm, ...). The non-PD rule stays as written.
+Run time measured there: ≈ 40 min per Webots dump (2.4–3.4 ms per energy evaluation).
