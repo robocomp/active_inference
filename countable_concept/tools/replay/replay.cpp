@@ -108,6 +108,7 @@
 #include "countable_lidar_sensor_file.h"
 #include "countable_containment.h"
 #include "countable_room_walls.h"
+#include "countable_interpenetration.h"   // spec 2026-12-22-contact-constraints: NI1 solids and penetration depth
 
 namespace
 {
@@ -285,16 +286,42 @@ static void latent_probe(const rc::CountableBelief& belief, std::vector<LatentFr
 // ── the joint-solve gate (spec 2026-12-22-joint-solve-gate) ──
 // F1's energy J over θ and the shared latents, minimised from the engine's state after its FIRST update (both fronts), no truth used;
 // σ from the Laplace Hessian of J (central differences of its gradient) at the minimum.
+// ── contact constraints (spec 2026-12-22-contact-constraints-joint-solve + its amendment) ──
+// Entered ONCE per solve, at θ (never per frame): E_attach (WF1 mixture, the engine's accumulate_wall_prior), E_contain (CW1, the
+// engine's accumulate_containment, WallOffset{} = no wall latent: every edge at its staged line with the stand-in σ) on a copy of the
+// look set's LAST frame (wall + outline kept), and E_nb (NI1 penetration ½p²/(σ_s² + outline vars) per part pair) against each
+// neighbour θ_n = mean_n + z_n, z_n an unknown with prior N(0, diag sd_n²) (sd 0 ⇒ held fixed at mean_n).
+struct NbSpec { rc::ai::beam::NeighbourSolid solid; Vec6d mean = Vec6d::Zero(), sd = Vec6d::Zero(); };
+struct Constraints
+{
+    bool wall = false; rc::CountableFrame f; std::vector<NbSpec> nbs;
+    static rc::ai::parts::Table table(const NbSpec& n)
+    {
+        rc::ai::parts::Table T{std::span<const rc::manifest::ShapePart>(n.solid.parts), n.solid.solid_is_parts, n.solid.panel_h_m, n.solid.panel_t_m};
+        T.round_p = rc::manifest::round_share(n.solid.size_mixture, {n.mean[2], n.mean[3], n.mean[4]});
+        return T;
+    }
+};
 struct JointProblem
 {
     using MatX = Eigen::MatrixXd; using VecX = Eigen::VectorXd;
     const rc::CountableBelief& B; std::vector<LatentFrame> LF; int Vc = 0, Vl = 0, D = 0, oSc = 6, oSL = 12, oBc = 18, oBL = 18; VecX pv;
     long evals = 0;
-    JointProblem(const rc::CountableBelief& b, std::vector<LatentFrame> lf) : B(b), LF(std::move(lf))
+    const Constraints* C = nullptr; int oN = 0;   // neighbour unknowns start at oN (6 each)
+    std::vector<int> cidx;                        // the coordinates the constraint energy depends on: θ and the neighbour unknowns
+    JointProblem(const rc::CountableBelief& b, std::vector<LatentFrame> lf, const Constraints* c = nullptr) : B(b), LF(std::move(lf)), C(c)
     {
         for (auto& x : LF) { x.f.wall = rc::WallRef{}; x.f.room_axis_ok = false; x.f.room_polygon.clear(); }
         std::map<int, int> rc_, rl_; for (auto& x : LF) { x.vc = rc_.try_emplace(x.vc, int(rc_.size())).first->second; x.vl = rl_.try_emplace(x.vl, int(rl_.size())).first->second; }
-        Vc = int(rc_.size()); Vl = int(rl_.size()); D = 18 + 6 * (Vc + Vl); oBL = 18 + 6 * Vc; pv = VecX::Zero(D);
+        Vc = int(rc_.size()); Vl = int(rl_.size()); D = 18 + 6 * (Vc + Vl); oBL = 18 + 6 * Vc; oN = D;
+        if (C) D += 6 * int(C->nbs.size());
+        pv = VecX::Zero(D);
+        if (C)
+        {
+            for (std::size_t n = 0; n < C->nbs.size(); ++n) for (int i = 0; i < 6; ++i) pv[oN + 6 * int(n) + i] = C->nbs[n].sd[i] * C->nbs[n].sd[i];
+            for (int i = 0; i < 6; ++i) cidx.push_back(i);
+            for (int k = oN; k < D; ++k) if (pv[k] > 0) cidx.push_back(k);
+        }
         const auto& ls = B.params().layer_spread_m;
         for (int i = 0; i < 6; ++i) pv[oSc + i] = pv[oSL + i] = double(ls[std::size_t(i)]) * ls[std::size_t(i)] / 12.0;
         std::vector<bool> sc(std::size_t(Vc), false), sl(std::size_t(Vl), false);
@@ -311,7 +338,89 @@ struct JointProblem
         double e = 0.0;
         for (const auto& x : LF) { Vec6d c, l; states(z, x, c, l); e += frame_E(B, x.f, c, l, z.head<6>()); ++evals; }
         for (int k = 6; k < D; ++k) if (pv[k] > 0) e += 0.5 * z[k] * z[k] / pv[k];
-        return e;
+        return e + Ec(z);
+    }
+    // the constraint energy, its parts (attach, contain, nb) when asked
+    double Ec(const VecX& z, std::array<double, 3>* parts = nullptr) const
+    {
+        if (not C) return 0.0;
+        std::array<double, 3> e{0, 0, 0};
+        if (C->wall)
+        {
+            rc::CountableEngineModel m; m.b = const_cast<rc::CountableBelief*>(&B);
+            rc::CountableEngineModel::Mat6 I = rc::CountableEngineModel::Mat6::Zero(); rc::CountableEngineModel::Vec6 bd = rc::CountableEngineModel::Vec6::Zero();
+            const auto s = st6(z.head<6>());
+            m.accumulate_wall_prior(s, C->f, I, bd, &e[0]);
+            m.accumulate_containment(s, C->f, rc::ai::engine::WallOffset{}, I, bd, &e[1]);
+        }
+        std::vector<double> p, v; pen(z, p, v);
+        for (std::size_t i = 0; i < p.size(); ++i) e[2] += 0.5 * p[i] * p[i] / v[i];
+        if (parts) *parts = e;
+        const double t = e[0] + e[1] + e[2];
+        return std::isfinite(t) ? t : 1e30;
+    }
+    // every (neighbour part, own part) pair's penetration depth and its variance σ_s² + both outline errors (NI1, Projector's form)
+    void pen(const VecX& z, std::vector<double>& p, std::vector<double>& v) const
+    {
+        p.clear(); v.clear();
+        if (not C or C->nbs.empty()) return;
+        const double s2 = double(B.params().model_sigma_m) * double(B.params().model_sigma_m);
+        const auto A = rc::interp::solid_of(z.head<6>(), B.params().parts_table(), 0.0);
+        for (std::size_t n = 0; n < C->nbs.size(); ++n)
+        {
+            const Vec6d th = C->nbs[n].mean + z.segment<6>(oN + 6 * int(n));
+            const auto T = Constraints::table(C->nbs[n]);
+            for (const auto& b : rc::interp::solid_of(th, T, 0.0))
+                for (const auto& a : A) { p.push_back(rc::interp::penetration(a, b)); v.push_back(s2 + rc::interp::outline_var(a, b) + rc::interp::outline_var(b, a)); }
+        }
+    }
+    // gradient (central differences) and Gauss–Newton metric of the constraint energy over cidx: the wall terms' own GN block for θ
+    // (accumulate_*'s Id), the NI pairs' JᵀJ/v with J the depth's central difference
+    void build_c(const VecX& z, MatX& H, VecX& g) const
+    {
+        if (not C) return;
+        const double h = 1e-6;
+        for (int k : cidx) { VecX a = z, b = z; a[k] += h; b[k] -= h; g[k] += (Ec(a) - Ec(b)) / (2 * h); }
+        if (C->wall)
+        {
+            rc::CountableEngineModel m; m.b = const_cast<rc::CountableBelief*>(&B);
+            rc::CountableEngineModel::Mat6 I = rc::CountableEngineModel::Mat6::Zero(); rc::CountableEngineModel::Vec6 bd = rc::CountableEngineModel::Vec6::Zero();
+            const auto s = st6(z.head<6>());
+            m.accumulate_wall_prior(s, C->f, I, bd, nullptr);
+            m.accumulate_containment(s, C->f, rc::ai::engine::WallOffset{}, I, bd, nullptr);
+            H.block<6, 6>(0, 0) += I.cast<double>();
+        }
+        std::vector<double> p0, v0; pen(z, p0, v0);
+        if (p0.empty()) return;
+        MatX Jp = MatX::Zero(Eigen::Index(p0.size()), Eigen::Index(cidx.size()));
+        for (std::size_t c = 0; c < cidx.size(); ++c)
+        {
+            VecX a = z, b = z; a[cidx[c]] += h; b[cidx[c]] -= h; std::vector<double> pa, pb, va, vb; pen(a, pa, va); pen(b, pb, vb);
+            for (std::size_t i = 0; i < p0.size(); ++i) Jp(Eigen::Index(i), Eigen::Index(c)) = (pa[i] - pb[i]) / (2 * h);
+        }
+        for (std::size_t r = 0; r < cidx.size(); ++r) for (std::size_t c = 0; c < cidx.size(); ++c)
+        {
+            double a = 0; for (std::size_t i = 0; i < p0.size(); ++i) a += Jp(Eigen::Index(i), Eigen::Index(r)) * Jp(Eigen::Index(i), Eigen::Index(c)) / v0[i];
+            H(cidx[r], cidx[c]) += a;
+        }
+    }
+    // Laplace block of the constraint energy: second differences over cidx (h = 3 mm / 3 mrad, as the data blocks)
+    void hess_c(const VecX& z, MatX& Hs) const
+    {
+        if (not C) return;
+        const double h = 3e-3, E0 = Ec(z);
+        const auto E = [&](int i, double si, int j, double sj) { VecX a = z; a[i] += si * h; if (j >= 0) a[j] += sj * h; return Ec(a); };
+        for (std::size_t r = 0; r < cidx.size(); ++r)
+        {
+            const int i = cidx[r];
+            Hs(i, i) += (E(i, 1, -1, 0) - 2 * E0 + E(i, -1, -1, 0)) / (h * h);
+            for (std::size_t c = 0; c < r; ++c)
+            {
+                const int j = cidx[c];
+                const double x = (E(i, 1, j, 1) - E(i, 1, j, -1) - E(i, -1, j, 1) + E(i, -1, j, -1)) / (4 * h * h);
+                Hs(i, j) += x; Hs(j, i) += x;
+            }
+        }
     }
     void build(const VecX& z, MatX& H, VecX& g)
     {
@@ -327,6 +436,7 @@ struct JointProblem
             for (int a : il) { g.segment<6>(a) += gl; for (int b : il) H.block<6, 6>(a, b) += Il.cast<double>(); }
             g.head<6>() += gt; H.block<6, 6>(0, 0) += It.cast<double>();
         }
+        build_c(z, H, g);
         for (int k = 6; k < D; ++k) { if (pv[k] > 0) { H(k, k) += 1.0 / pv[k]; g[k] += z[k] / pv[k]; } else { H.row(k).setZero(); H.col(k).setZero(); H(k, k) = 1.0; g[k] = 0.0; } }
     }
     // LM from z (F1's solver, cap `cap`): returns J at the end; it = iterations, hit = the cap was reached
@@ -377,6 +487,7 @@ struct JointProblem
                 for (int a : idx) for (int b : idx) if (a >= 0 and b >= 0) Hs.block<6, 6>(a, b) += Hb;
             }
         }
+        hess_c(z, Hs);
         for (int k = 6; k < D; ++k) { if (pv[k] > 0) Hs(k, k) += 1.0 / pv[k]; else { Hs.row(k).setZero(); Hs.col(k).setZero(); Hs(k, k) = 1.0; } }
         return Hs;
     }
@@ -410,11 +521,19 @@ struct JointProblem
 static Vec6d frame_cov6(const Eigen::MatrixXd& C) { Vec6d v; for (int i = 0; i < 6; ++i) v[i] = C(i, i); return v; }
 // one solve set (frames with look < nlook): both fronts from `birth`, the lower J kept, Laplace + GN σ at it; one CSV row
 static void joint_solve(const rc::CountableBelief& belief, const std::vector<LatentFrame>& all, int nlook, const Vec6d& birth,
-                        const std::string& stem, const std::string& tag, std::ofstream& o)
+                        const std::string& stem, const std::string& tag, std::ofstream& o, const Constraints* cons_in = nullptr)
 {
     using MatX = Eigen::MatrixXd; using VecX = Eigen::VectorXd;
     std::vector<LatentFrame> LF; for (const auto& x : all) if (x.look < nlook) LF.push_back(x);
-    JointProblem P(belief, LF);
+    std::optional<Constraints> cons;
+    if (cons_in)
+    {   // the constraint frame: the look set's LAST frame, wall + outline as staged (the per-frame copies are cleared by JointProblem)
+        cons = *cons_in; cons->f = LF.back().f;
+        if (cons->wall and (not cons->f.wall.ok or cons->f.room_polygon.size() < 3))
+            std::fprintf(stderr, "replay: constraints %s %s: last frame has wall.ok %d, outline %zu vertices (containment/attachment partly inert)\n",
+                         stem.c_str(), tag.c_str(), int(cons->f.wall.ok), cons->f.room_polygon.size());
+    }
+    JointProblem P(belief, LF, cons ? &*cons : nullptr);
     std::fprintf(stderr, "replay: joint solve %s: D %d (views cam %d, LiDAR %d)\n", tag.c_str(), P.D, P.Vc, P.Vl);
     const auto t0 = std::chrono::steady_clock::now();
     std::array<VecX, 2> z; std::array<double, 2> Jm{}; std::array<int, 2> it{}; std::array<bool, 2> hit{};
@@ -470,7 +589,16 @@ static void joint_solve(const rc::CountableBelief& belief, const std::vector<Lat
     o << stem << ',' << tag << ',' << LF.size() << ',' << nlook << ',' << P.Vc << ',' << P.Vl << ',' << best << ',' << Jm[0] << ',' << Jm[1]
       << ',' << it[0] << ',' << it[1] << ',' << int(hit[0]) << ',' << int(hit[1]) << ',' << g.norm() << ',' << int(pd);
     put(birth); put(zb.head<6>()); put(frame_cov6(Cl)); o << ',' << Cl(0, 1); put(frame_cov6(Cg)); o << ',' << Cg(0, 1);
-    o << ',' << ms_solve << ',' << ev_solve << ',' << ms_all << ',' << (ev_solve > 0 ? ms_solve / double(ev_solve) : nan) << '\n';
+    o << ',' << ms_solve << ',' << ev_solve << ',' << ms_all << ',' << (ev_solve > 0 ? ms_solve / double(ev_solve) : nan);
+    if (cons)
+    {   // constraint diagnostics at the minimum: E_attach, E_contain, E_nb, the attachment responsibility r, wall staged, outline size,
+        // neighbours, and each neighbour's offset z_n (its unknown, 6 each)
+        std::array<double, 3> ep{}; P.Ec(zb, &ep);
+        const double r = cons->wall and cons->f.wall.ok ? belief.attachment(st6(zb.head<6>()), cons->f).r : nan;
+        o << ',' << ep[0] << ',' << ep[1] << ',' << ep[2] << ',' << r << ',' << int(cons->f.wall.ok) << ',' << cons->f.room_polygon.size() << ',' << cons->nbs.size();
+        for (std::size_t n = 0; n < cons->nbs.size(); ++n) for (int i = 0; i < 6; ++i) o << ',' << zb[P.oN + 6 * int(n) + i];
+    }
+    o << '\n';
     std::fprintf(stderr, "replay: joint solve %s %s: %zu frames, %d looks, J %.1f / %.1f (front %d), it %d/%d%s, PD %d, %.0f ms (%.3f ms/eval)\n",
                  stem.c_str(), tag.c_str(), LF.size(), nlook, Jm[0], Jm[1], best, it[0], it[1], (hit[0] or hit[1]) ? " CAP" : "", int(pd), ms_all,
                  ev_solve > 0 ? ms_solve / double(ev_solve) : nan);
@@ -539,6 +667,8 @@ int main(int argc, char** argv)
     float probe_zmin = -1e9f;
     // spec 2026-12-22-joint-solve-gate: --joint-solve OUT NGOOD (looks < NGOOD are the good ones: solved alone too when more were found);
     // --diag-cam N (arms a/b: SolverConfig::diag_cam)
+    // spec 2026-12-22-contact-constraints: --constraints wall|wall+nb, --neighbours FILE (lines: STEM MANIFEST θ6 sd6)
+    std::string constraints_mode, neighbours_file;
     std::string joint_out_file; int joint_ngood = 0, diag_cam = 0; std::vector<LatentFrame> joint_frames_v; long joint_k = 0;
     int jview_c = -1, jview_l = -1, jlook = -1; Eigen::Vector3f jcam(NAN, NAN, NAN); std::optional<Vec6d> joint_birth;
     bool f1_restage = false;
@@ -574,6 +704,8 @@ int main(int argc, char** argv)
         if (k == "--rebirth" and i + 1 < argc) { rebirth_file = argv[++i]; continue; }
         if (k == "--energy-probe" and i + 2 < argc) { probe_truth_file = argv[++i]; probe_out_file = argv[++i]; continue; }
         if (k == "--latent-probe" and i + 2 < argc) { latent_truth_file = argv[++i]; latent_out_file = argv[++i]; continue; }
+        if (k == "--constraints" and i + 1 < argc) { constraints_mode = argv[++i]; continue; }
+        if (k == "--neighbours" and i + 1 < argc) { neighbours_file = argv[++i]; continue; }
         if (k == "--joint-solve" and i + 2 < argc) { joint_out_file = argv[++i]; const std::string_view z = argv[++i]; std::from_chars(z.data(), z.data() + z.size(), joint_ngood); continue; }
         if (k == "--diag-cam" and i + 1 < argc) { const std::string_view z = argv[++i]; std::from_chars(z.data(), z.data() + z.size(), diag_cam); continue; }
         if (k == "--probe-zmin" and i + 1 < argc) { const std::string_view z = argv[++i]; std::from_chars(z.data(), z.data() + z.size(), probe_zmin); continue; }
@@ -1180,9 +1312,35 @@ int main(int argc, char** argv)
         if (const auto dot = stem.rfind(".bin"); dot != std::string::npos) stem = stem.substr(0, dot);
         std::fprintf(stderr, "replay: joint solve: %d looks found (believed camera position changes), %zu kept frames\n", jlook + 1, joint_frames_v.size());
         std::ofstream o(joint_out_file, std::ios::app); o.imbue(std::locale::classic());
-        if (not std::getenv("JOINT_ONLY_FRONT")) joint_solve(belief, joint_frames_v, jlook + 1, *joint_birth, stem, "all", o);
-        if (joint_ngood > 0 and joint_ngood < jlook + 1 and not std::getenv("JOINT_ONLY_FRONT")) joint_solve(belief, joint_frames_v, joint_ngood, *joint_birth, stem, "good", o);
-        joint_solve(belief, joint_frames_v, 1, *joint_birth, stem, "front", o);   // amendment: look 0 (frontal, ~2.4 m) alone, report-only
+        std::optional<Constraints> cons;
+        if (not constraints_mode.empty())
+        {
+            if (constraints_mode != "wall" and constraints_mode != "wall+nb") { std::fprintf(stderr, "replay: --constraints wall|wall+nb\n"); return 2; }
+            cons.emplace(); cons->wall = true;
+            if (constraints_mode == "wall+nb")
+            {
+                std::ifstream nf(neighbours_file); std::string line; std::string key = stem;
+                if (const auto sl = key.find_last_of('/'); sl != std::string::npos) key = key.substr(sl + 1);
+                if (const auto dot = key.rfind(".bin"); dot != std::string::npos) key = key.substr(0, dot);
+                while (std::getline(nf, line))
+                {
+                    std::vector<std::string_view> tok;
+                    for (std::size_t a = 0; a < line.size();) { const std::size_t b = line.find(' ', a), e = b == std::string::npos ? line.size() : b; if (e > a) tok.emplace_back(line.data() + a, e - a); a = e + 1; }
+                    if (tok.size() != 14 or tok[0] != key) continue;
+                    NbSpec n; bool good = true;
+                    for (int j = 0; j < 12; ++j) { const auto t = tok[std::size_t(j + 2)]; double v = 0; const auto [q, ec] = std::from_chars(t.data(), t.data() + t.size(), v); good = good and ec == std::errc{}; (j < 6 ? n.mean : n.sd)[j % 6] = v; }
+                    n.solid = rc::interp::load_neighbour_solid(std::string(tok[1]));
+                    if (not good or not n.solid.known) { std::fprintf(stderr, "replay: --neighbours: bad line for %s\n", key.c_str()); return 2; }
+                    cons->nbs.push_back(std::move(n));
+                }
+                if (cons->nbs.empty()) { std::fprintf(stderr, "replay: --neighbours: no line for %s in %s\n", key.c_str(), neighbours_file.c_str()); return 2; }
+                std::fprintf(stderr, "replay: constraints: %zu neighbour(s) for %s\n", cons->nbs.size(), key.c_str());
+            }
+        }
+        const Constraints* cp = cons ? &*cons : nullptr;
+        if (not std::getenv("JOINT_ONLY_FRONT")) joint_solve(belief, joint_frames_v, jlook + 1, *joint_birth, stem, "all", o, cp);
+        if (joint_ngood > 0 and joint_ngood < jlook + 1 and not std::getenv("JOINT_ONLY_FRONT")) joint_solve(belief, joint_frames_v, joint_ngood, *joint_birth, stem, "good", o, cp);
+        joint_solve(belief, joint_frames_v, 1, *joint_birth, stem, "front", o, cp);   // amendment: look 0 (frontal, ~2.4 m) alone, report-only
     }
     const bool defaults = not missing.empty() or not reader.diag().bad.empty();
     if (defaults and not allow_defaults)
