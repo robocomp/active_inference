@@ -33,6 +33,7 @@
 #include <dsr/api/dsr_api.h>
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
+#include <opencv2/imgcodecs.hpp>
 #define private public   // the harness builds an instance and fills the pose members the graph would fill
 #include "countable_fitter.h"
 #undef private
@@ -122,6 +123,7 @@ static const std::vector<Part> kSofa{{0, -0.1775f, 0.844f, 0.645f, 0.571f}, {0, 
                                      {0.461f, 0, 0.078f, 1, 0.8f}};
 static const std::vector<Part> kSolid{{0, 0, 1, 1, 1}};
 struct Obj { float w, d, H; Vector2f c; float yaw; bool sofa;
+    std::vector<rc::test::SceneBox> nbx;   // S2 neighbours (real solids: they occlude and return LiDAR hits; never part of the sofa's mask or step-back)
     const std::vector<Part>& parts() const { return sofa ? kSofa : kSolid; }
     std::vector<rc::test::SceneBox> boxes() const
     {
@@ -179,6 +181,7 @@ struct Rendered { cv::Mat label; cv::Mat_<float> depth; };   // label 0 = room, 
 static Rendered render(const Obj& o, const Pose& p)
 {
     const auto bx = o.boxes(); const auto wl = walls(); const Vector3f c = p.cam();
+    auto bxn = bx; bxn.insert(bxn.end(), o.nbx.begin(), o.nbx.end());   // neighbours labelled 100 + j, outside the sofa's part labels
     Rendered r{cv::Mat(kH, kW, CV_8U, cv::Scalar(0)), cv::Mat_<float>(kH, kW, 0.0f)};
     for (int v = 0; v < kH; ++v)
         for (int u = 0; u < kW; ++u)
@@ -186,8 +189,8 @@ static Rendered render(const Obj& o, const Pose& p)
             const float x = (float(u) - kW / 2) / kF, z = (kH / 2 - float(v)) / kF;
             const Vector2f h = x * p.right() + p.fwd(); const Vector3f d(h.x(), h.y(), z);   // t = optical-axis depth
             float best = rc::test::first_hit(c, d, {}, wl, true); int lab = 0;
-            for (std::size_t k = 0; k < bx.size(); ++k)
-                if (const float t = rc::test::first_hit(c, d, std::span(&bx[k], 1), {}, false); t < best) { best = t; lab = int(k) + 1; }
+            for (std::size_t k = 0; k < bxn.size(); ++k)
+                if (const float t = rc::test::first_hit(c, d, std::span(&bxn[k], 1), {}, false); t < best) { best = t; lab = k < bx.size() ? int(k) + 1 : 100 + int(k - bx.size()); }
             r.label.at<std::uint8_t>(v, u) = std::uint8_t(lab); r.depth(v, u) = best;
         }
     return r;
@@ -273,7 +276,7 @@ static Look make_look(const Obj& o, int id, int place, int view, int k, float de
         L.bel.xy += kPosSd * Vector2f(m(gp), m(gp)); L.bel.yaw += kYawSd * m(gp);
     }
     const auto R = render(o, L.tru);
-    cv::Mat m = R.label > 0;
+    cv::Mat m = (R.label > 0) & (R.label < 100);   // the sofa's own parts only
     if (fl.kind == 'B') m = shift_mask(m, fl.level * z_b);
     if (fl.kind == 'O') m = shift_mask(m, fl.level);
     if (fl.kind == 'P' and o.sofa) m.setTo(0, R.label == (part == 0 ? 2 : part == 1 ? 3 : 4));   // the back, or one arm
@@ -296,7 +299,7 @@ static Look make_look(const Obj& o, int id, int place, int view, int k, float de
     L.range = L.pts.empty() ? 0.0f : float(sz / double(L.pts.size()));
     if (lidar)
     {
-        const auto bx = o.boxes(); const auto wl = walls(); const Vector3f org = L.tru.helios();
+        auto bx = o.boxes(); bx.insert(bx.end(), o.nbx.begin(), o.nbx.end()); const auto wl = walls(); const Vector3f org = L.tru.helios();
         const double az = out.lidar.az_step_rad; const int na = int(std::lround(2 * M_PI / az));
         for (double e : out.lidar.ring_elev_rad) for (int i = 0; i < na; ++i)
         {
@@ -504,6 +507,60 @@ static std::array<float, 4> true_sides(const Obj& o)
     return {o.c.x() - hx, o.c.x() + hx, o.c.y() - hy, o.c.y() + hy};
 }
 
+// ── S2: nightstand neighbours (spec 2026-12-22-contact-constraints-joint-solve-design.md §5) ──
+// size from common/concept_manifest/nightstand.concept.toml: [prior.footprint] mean_m = 0.51 (w and h), [prior.height] mean_m = 0.62
+constexpr float kNbSize = 0.51f, kNbH = 0.62f;
+struct NbTruth { rc::test::SceneBox box; Vector2f toward_sofa; };   // toward_sofa: unit room axis from the neighbour to the sofa
+static std::vector<NbTruth> add_neighbours(const Obj& o, int id)
+{
+    std::mt19937_64 g(key({55, std::uint64_t(id)}));
+    std::uniform_real_distribution<float> gap(0.02f, 0.10f);
+    const int s0 = int(g() % 2); const float g0 = gap(g), g1 = gap(g);
+    const Vector2f back(-std::sin(o.yaw), std::cos(o.yaw)), side(std::cos(o.yaw), std::sin(o.yaw));
+    std::vector<NbTruth> r;
+    const auto one = [&](float sg, float gp)
+    {
+        const Vector2f c = o.c + sg * (0.5f * o.w + gp + 0.5f * kNbSize) * side + (0.5f * o.d - 0.5f * kNbSize) * back;   // same 5 cm stand-off
+        Vector2f tow = -sg * side; tow = std::abs(tow.x()) > 0.5f ? Vector2f(tow.x() > 0 ? 1.0f : -1.0f, 0.0f) : Vector2f(0.0f, tow.y() > 0 ? 1.0f : -1.0f);
+        r.push_back({{c, o.yaw, kNbSize, kNbSize, kNbH}, tow});
+    };
+    if (id < 10) one(s0 ? 1.0f : -1.0f, g0); else { one(1.0f, g0); one(-1.0f, g1); }
+    return r;
+}
+static void write_nb_files(const fs::path& dir, const std::string& stem, const fs::path& manifest, const std::vector<NbTruth>& nb, int id)
+{
+    constexpr double rad = M_PI / 180.0, sd[6] = {0.034, 0.034, 0.10, 0.06, 0.06, 0.53 * rad};
+    const auto put = [&](const char* file, const std::array<double, 6>& th, const std::array<double, 6>& s)
+    {
+        std::ofstream f(dir / file, std::ios::app); f.imbue(std::locale::classic());
+        f << std::format("{} {} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}\n", stem, manifest.string(),
+                         th[0], th[1], th[2], th[3], th[4], th[5], s[0], s[1], s[2], s[3], s[4], s[5]);
+    };
+    for (std::size_t k = 0; k < nb.size(); ++k)
+    {
+        const auto& b = nb[k].box; const std::array<double, 6> t{b.c.x(), b.c.y(), b.H, b.w, b.h, b.yaw};
+        put("neighbours_true.txt", t, {});
+        std::mt19937_64 g(key({56, std::uint64_t(id), k})); std::normal_distribution<double> n;
+        auto e = t; for (int i = 0; i < 6; ++i) e[std::size_t(i)] += sd[i] * n(g);
+        const std::array<double, 6> S{sd[0], sd[1], sd[2], sd[3], sd[4], sd[5]};
+        put("neighbours_est.txt", e, S);
+        auto sh = t; auto ss = S;
+        sh[0] += 0.05 * nb[k].toward_sofa.x(); sh[1] += 0.05 * nb[k].toward_sofa.y();
+        if (std::abs(nb[k].toward_sofa.x()) > 0.5f) ss[0] = 0.05; else ss[1] = 0.05;
+        put("neighbours_shift.txt", sh, ss);
+    }
+}
+static void write_png(const std::string& path, const Obj& o, const Pose& p)
+{
+    const auto R = render(o, p); cv::Mat img(kH, kW, CV_8UC3);
+    for (int v = 0; v < kH; ++v) for (int u = 0; u < kW; ++u)
+    {
+        const int l = R.label.at<std::uint8_t>(v, u);
+        img.at<cv::Vec3b>(v, u) = l == 0 ? cv::Vec3b(40, 40, 40) : l < 100 ? cv::Vec3b(uchar(90 + 40 * l), uchar(200 - 30 * l), 60) : l == 100 ? cv::Vec3b(60, 60, 255) : cv::Vec3b(255, 120, 60);
+    }
+    cv::imwrite(path, img);
+}
+
 // ── configuration: the live sofa files, in a sandbox laid out as the repository ──
 static rc::CountableConfig load(const fs::path& box, const fs::path& manifests, const fs::path& cfg_file, const fs::path& card, bool sofa)
 {
@@ -612,7 +669,8 @@ int main(int argc, char** argv)
     {
         const fs::path box = od / std::format("box_{:03d}_{}", shard, sh);
         rc::CountableConfig cfg = load(box, man, cfgf, card, sh == 1); cfg.replay_dump = dump;
-        const char* dd = std::getenv("MV_DUMP_DIR");   // truth-stationary test: only sofa shape, M0, V5, with a named dump per run
+        const char* dd = std::getenv("MV_DUMP_DIR");
+        const bool nbm = dd and std::getenv("MV_NEIGHBOURS") and std::string(std::getenv("MV_NEIGHBOURS")) == "1";   // S2: wall sofas + nightstand neighbours   // truth-stationary test: only sofa shape, M0, V5, with a named dump per run
         if (dd) { if (sh != 1) continue; cfg.replay_dump = true; }
         for (int id = 0; id < (dump ? 1 : 20); ++id) for (int pl = 0; pl < 2; ++pl) for (int vi = 0; vi < 4; ++vi) for (std::size_t m = 0; m < kFaults.size(); ++m)
         {
@@ -620,9 +678,11 @@ int main(int argc, char** argv)
             if ((pl == 0 and vi == 3) or (fl.kind == 'P' and sh == 0) or (fl.kind == 'X' and vi != 2)) continue;
             if (dump and (vi != 2 or m != 0 or pl != 0)) continue;
             if (dd and (vi != 2 or m != 0)) continue;
+            if (nbm and (pl != 0 or id >= 20)) continue;
             if (job++ % nsh != shard) continue;
             const int oid = dump ? 2000 : id;   // the check run is not one of the 20
-            const Obj o = draw_obj(oid, sh == 1, pl == 0); std::vector<Look> Ls;
+            Obj o = draw_obj(oid, sh == 1, pl == 0); std::vector<Look> Ls;
+            std::vector<NbTruth> nbt; if (nbm) { nbt = add_neighbours(o, id); for (const auto& q : nbt) o.nbx.push_back(q.box); }
             for (std::size_t k = 0; k < kViews[vi].deg.size(); ++k)
                 Ls.push_back(make_look(o, oid, pl, vi, int(k), kViews[vi].deg[k], fl.kind == 'X' ? (k == 4 ? kFaults[2] : kFaults[0]) : fl));
             const std::string pre = std::format("{},{},{},{},{}", sh ? "sofa" : "solid", pl ? "free" : "wall", kViews[vi].name, fl.name, id);
@@ -632,12 +692,15 @@ int main(int argc, char** argv)
             BoxFilter B(o.yaw); int k = 0; for (const auto& L : Ls) { B.add(look_sides(L, o.sofa, o.yaw), T[std::size_t(sh)]); put(k++, "box", B.est()); }
             for (const bool li : {true, false})
             {
+                if (nbm and not li) continue;
                 const long p0 = out.n_pose, o0 = out.n_odo, s0 = out.n_sensor;
                 if (dd)
                 {
-                    const std::string nm = std::format("syn_{}{:02d}_{}", pl ? "free" : "wall", id, li ? "live" : "cam");
+                    const std::string nm = std::format("syn_{}{:02d}_{}", nbm ? "nb" : pl ? "free" : "wall", id, li ? "live" : "cam");
                     g_dump_as = (fs::path(dd) / (nm + ".bin")).string();
                     std::ofstream(fs::path(dd) / "truth.txt", std::ios::app) << std::format("{} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}\n", nm, o.c.x(), o.c.y(), o.H, o.w, o.d, o.yaw);
+                    if (nbm) write_nb_files(fs::path(dd), nm, man / "nightstand.concept.toml", nbt, id);
+                    if (nbm and id == 10 and std::getenv("MV_NB_PNG")) write_png(std::getenv("MV_NB_PNG"), o, Ls[0].tru);
                 }
                 const auto r = run_engine(Ls, o.c, 240 / int(Ls.size()), cfg, li, key({44, std::uint64_t(oid), std::uint64_t(pl), std::uint64_t(vi)}));
                 if (out.n_pose == p0 or out.n_odo == o0 or out.n_sensor == s0) { std::print(stderr, "the graph lookups were not replaced\n"); return 3; }
