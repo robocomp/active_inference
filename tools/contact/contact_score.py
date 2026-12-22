@@ -6,6 +6,8 @@ grows over A0's by more than A0's Laplace sd (GN sd when not PD; none => fail). 
 import csv, glob, math, os, sys
 import numpy as np
 run, gate, tf, tnb = sys.argv[1:5]
+FACES = len(sys.argv) > 5 and sys.argv[5] == "faces"   # amendment 12-23: rules on F1/F2, reference F0
+BASE, WALL, NB = ("F0", "F1", "F2") if FACES else ("A0", "A1", "A2")
 T = {}
 for f in (tf, tnb):
     for l in open(f):
@@ -21,7 +23,7 @@ def load(d):
         for r in csv.reader(open(f)):
             x = dict(zip(COLS, r)); x.update({k: float(v) for k, v in x.items() if k not in ("stem", "tag")}); rows[(x["stem"], x["tag"])] = x
     return rows
-A = {a: load(f"{run}/{a}") for a in ("A0", "A1", "A2", "A2s", "A2f")}
+A = {a: load(f"{run}/{a}") for a in ("A0", "A1", "A2", "A2s", "A2f", "F0", "F1", "F2")}
 A["A0"].update({k: v for k, v in load(gate).items() if k not in A["A0"]})   # A0 on S1/S1f/W = the gate's run
 amod = lambda a, p: math.remainder(a, p)
 def sd(d, i):
@@ -52,20 +54,20 @@ def syn_line(arm, pre, tag):
     cov = sum(all(abs(e) <= 2 * s_ for e, s_ in zip(*syn_err(d, T[s]))) for s, d in L)
     ra = [d.get("r_att", nan) for _, d in L]
     P(f"  {arm:<4} {tag:<5} {pre:<9} {k:>2}/{len(L)}  median |err| cx cy H w h (cm) yaw (deg) " + " ".join(f"{v:5.1f}" for v in np.median(E, axis=0))
-      + f" | truth in 2sd all 6: {cov}/{len(L)} | front wrong {fw} notPD {npd}" + (f" | median r_att {np.nanmedian(ra):.2f}" if arm != "A0" else ""))
+      + f" | truth in 2sd all 6: {cov}/{len(L)} | front wrong {fw} notPD {npd}" + (f" | median r_att {np.nanmedian(ra):.2f}" if arm not in ("A0", "F0") else ""))
     return k, len(L), cov
 P("SYNTHETIC (exact model). n within 2 cm / 2 deg (front counted)")
 res = {}
 for pre in ("syn_wall", "syn_free", "syn_nb"):
     for tag in ("front", "all"):
-        for arm in ("A0", "A1", "A2", "A2s", "A2f"):
+        for arm in (("A0", "F0", "F1", "F2") if FACES else ("A0", "A1", "A2", "A2s", "A2f")):
             r = syn_line(arm, pre, tag)
             if r: res[(arm, pre, tag)] = r
-R_S1 = res.get(("A1", "syn_wall", "front"), (0, 0, 0)); R_S2 = res.get(("A2", "syn_nb", "front"), (0, 0, 0))
+R_S1 = res.get((WALL, "syn_wall", "front"), (0, 0, 0)); R_S2 = res.get((NB, "syn_nb", "front"), (0, 0, 0))
 p_s1 = R_S1[0] >= 19 and R_S1[1] == 20; p_s2 = R_S2[0] >= 19 and R_S2[1] == 20
 A2s = res.get(("A2s", "syn_nb", "front"), (0, 0, 0))
-P(f"\n  R-S1 (A1 front, syn_wall, >= 19/20): {R_S1[0]}/{R_S1[1]} {'PASS' if p_s1 else 'FAIL'}")
-P(f"  R-S2 (A2 front, syn_nb, >= 19/20): {R_S2[0]}/{R_S2[1]} {'PASS' if p_s2 else 'FAIL'}")
+P(f"\n  R-S1 ({WALL} front, syn_wall, >= 19/20): {R_S1[0]}/{R_S1[1]} {'PASS' if p_s1 else 'FAIL'}")
+P(f"  R-S2 ({NB} front, syn_nb, >= 19/20): {R_S2[0]}/{R_S2[1]} {'PASS' if p_s2 else 'FAIL'}")
 P(f"  A2s (reported): truth within 2 sd on all six in {A2s[2]}/{A2s[1]} (>= 19 => the covariance does its job)")
 # ── Webots ──
 P("\nWEBOTS (TRUE masks, true part proportions). R2 mean (err/prior sd)^2 over w, d < 1 per class; R3 truth within 2 sd >= 7/8 for w, d, centre")
@@ -91,22 +93,22 @@ def web(arm, kind, tag):
     ra = [A[arm][(s, tag if tag == "front" else "all")].get("r_att", nan) for s in L]
     P(f"  {arm:<3} {tag:<5} {kind:<4} n {len(L)}: median |err| w/d/c {med('w'):.3f}/{med('d'):.3f}/{med('c'):.3f} m, yaw {np.median([abs(at[s]['yaw']) for s in L]):.1f} deg"
       f" | R2 sofa {r2['sofa']:.2f} arm {r2['armchair']:.2f} | R3 w {r3['w']} d {r3['d']} c {r3['c']}" + (f" | R4 {r4}/{len(L)}" if tag == "all" else "")
-      + f" | front wrong {fw}" + (f" | median r_att {np.nanmedian(ra):.2f}" if arm != "A0" else ""))
+      + f" | front wrong {fw}" + (f" | median r_att {np.nanmedian(ra):.2f}" if arm not in ("A0", "F0") else ""))
     return r2, r3, len(L), at
 W = {}
 for kind in ("wall", "free"):
     for tag in ("front", "all"):
-        for arm in ("A0", "A1"):
+        for arm in (("A0", "F0", "F1") if FACES else ("A0", "A1")):
             W[(arm, kind, tag)] = web(arm, kind, tag)
-rw = W[("A1", "wall", "front")]
+rw = W[(WALL, "wall", "front")]
 p_w = bool(rw) and rw[2] == 8 and all(v < 1 for v in rw[0].values()) and all(v >= 7 for v in rw[1].values())
-P(f"\n  R-W (A1 front, Webots wall): {'PASS' if p_w else 'FAIL'}")
+P(f"\n  R-W ({WALL} front, Webots wall): {'PASS' if p_w else 'FAIL'}")
 # ── R-free ──
-P("\nR-FREE (A1 front vs A0 front; growth of |err| over A0's Laplace sd, GN sd when not PD)")
+P(f"\nR-FREE ({WALL} front vs {BASE} front; growth of |err| over A0's Laplace sd, GN sd when not PD)")
 bad = []; capt = []
-for (s, tg), d1 in A["A1"].items():
+for (s, tg), d1 in A[WALL].items():
     if tg != "front" or not (s.startswith("syn_free") or "_free" in s and s.endswith("_true_live")): continue
-    d0 = A["A0"].get((s, "front"))
+    d0 = A[BASE].get((s, "front"))
     if d0 is None: bad.append((s, "no A0")); continue
     if d1.get("r_att", 0) > 0.5: capt.append(f"{s} r {d1['r_att']:.2f}")
     if s.startswith("syn"):
@@ -120,18 +122,19 @@ for (s, tg), d1 in A["A1"].items():
         for k, sk in (("w", "sw"), ("d", "sd"), ("c", "sc")):
             if not (a0[sk] == a0[sk]): bad.append((s, f"{k}: no A0 sd")); continue
             if abs(a1[k]) - abs(a0[k]) > a0[sk]: bad.append((s, f"{k} {abs(a0[k]):.3f} -> {abs(a1[k]):.3f} (sd {a0[sk]:.3f})"))
-nfree = sum(1 for (s, tg) in A["A1"] if tg == "front" and (s.startswith("syn_free") or "_free" in s and s.endswith("_true_live")))
+nfree = sum(1 for (s, tg) in A[WALL] if tg == "front" and (s.startswith("syn_free") or "_free" in s and s.endswith("_true_live")))
 p_free = not bad and nfree == 28
 P(f"  scenes {nfree}/28; growth beyond sd: {len(bad)}" + "".join(f"\n    {s}: {m}" for s, m in bad))
 P(f"  attached (r_att > 0.5): {len(capt)}" + "".join(f"\n    {c}" for c in capt))
 P(f"  R-FREE: {'PASS' if p_free else 'FAIL'}")
 # ── reported ──
 P("\nREPORTED: yaw spread on syn_wall / syn_nb (A1/A2 front) against 2*gap/w (gap 5 cm)")
-for arm, pre in (("A1", "syn_wall"), ("A2", "syn_nb")):
+for arm, pre in ((WALL, "syn_wall"), (NB, "syn_nb")):
     ys = [abs(math.degrees(syn_err(d, T[s])[0][5])) for (s, tg), d in A[arm].items() if tg == "front" and s.startswith(pre)]
     bound = [math.degrees(2 * 0.05 / T[s][3]) for (s, tg) in A[arm] if tg == "front" and s.startswith(pre)]
     if ys: P(f"  {arm} {pre}: |yaw err| median {np.median(ys):.2f} max {max(ys):.2f} deg; 2gap/w median {np.median(bound):.2f} deg")
-allr = [d for a in ("A1", "A2", "A2s", "A2f") for d in A[a].values()]
+allr = [d for a in ((BASE, WALL, NB) if FACES else ("A1", "A2", "A2s", "A2f")) for d in A[a].values()]
 if allr: P(f"  run time: median {np.median([d['ms_all'] for d in allr if d['tag'] == 'front']) / 1000:.0f} s front, {np.median([d['ms_all'] for d in allr if d['tag'] == 'all']) / 1000:.0f} s all")
-P(f"\nVERDICT: wall contact {'GOES INTO the attended-look solve' if p_s1 and p_w and p_free else 'does NOT go in'} (R-S1 {p_s1}, R-W {p_w}, R-free {p_free}); "
-  f"neighbours {'go in' if p_s2 and A2s[2] >= 19 else 'go in only with their own covariance carried (design question)' if p_s2 else 'do NOT go in'} (R-S2 {p_s2}, A2s {A2s[2]}/{A2s[1]})")
+P(f"\nVERDICT: wall contact {'GOES INTO the attended-look solve' if p_s1 and p_w and p_free else 'does NOT go in'} (R-S1 {p_s1}, R-W {p_w}, R-free {p_free}); " +
+  (f"neighbours {'go in' if p_s2 else 'do NOT go in'} (R-S2 {p_s2})" if FACES else
+   f"neighbours {'go in' if p_s2 and A2s[2] >= 19 else 'go in only with their own covariance carried (design question)' if p_s2 else 'do NOT go in'} (R-S2 {p_s2}, A2s {A2s[2]}/{A2s[1]})"))

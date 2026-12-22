@@ -20,8 +20,13 @@ def ngood(b):
 ARMS = {"A0": [], "A1": ["--constraints", "wall"], "A2": ["--constraints", "wall+nb", "--neighbours", f"{NB}/neighbours_est.txt"],
         "A2s": ["--constraints", "wall+nb", "--neighbours", f"{NB}/neighbours_shift.txt"],
         "A2f": ["--constraints", "wall+nb", "--neighbours", f"{NB}/neighbours_true.txt"]}
-JOBS = [("A1", b) for b in S1 + W] + [("A2", b) for b in S2] + [("A1", b) for b in S1f] + \
+FACES = ["--face-obs", "--lidar-face-obs"]   # amendment 12-23: the faces arm
+ARMS.update({"F0": FACES, "F1": FACES + ARMS["A1"], "F2": FACES + ARMS["A2"]})
+JOBS_A = [("A1", b) for b in S1 + W] + [("A2", b) for b in S2] + [("A1", b) for b in S1f] + \
        [("A0", b) for b in S2] + [("A1", b) for b in S2] + [("A2s", b) for b in S2] + [("A2f", b) for b in S2]
+JOBS_F = [("F1", b) for b in S1 + W] + [("F2", b) for b in S2] + [("F0", b) for b in S1f + S1 + W] + [("F1", b) for b in S1f] + \
+         [("F0", b) for b in S2] + [("F1", b) for b in S2]
+JOBS = JOBS_F if os.environ.get("CONTACT_FACES") else JOBS_A
 def one(j):
     arm, b = j; n = os.path.basename(b)[:-4]; os.makedirs(f"{out}/{arm}", exist_ok=True)
     r = subprocess.run([R, b, "--allow-defaults"] + ARMS[arm] + ["--joint-solve", f"{out}/{arm}/{n}.csv", str(ngood(b))],
