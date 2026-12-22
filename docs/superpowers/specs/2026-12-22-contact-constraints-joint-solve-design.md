@@ -197,3 +197,39 @@ gate's measured median centre error (4.8 cm, rounded to 5), with the sign that h
 - Runs, in parallel on 24 cores: a few hours (front solve median 37 s; all-looks about 4 min).
 - Scoring and write-up: 0.5 day.
 - About 2–2.5 days.
+
+## Amendment 2026-12-22 (owner, before any constrained solve): neighbours as uncertain unknowns, not fixed solids
+Owner: "Their RT has covariance and they could be used as constraints." Replaces A2/A2s of §6 and the "held fixed" of §4.
+
+**The model.**
+- Each neighbour n is a nuisance unknown θ_n (6 DOF) in the solve, with prior N(θ̂_n, Σ_n). E_nb is the NI1 penetration term at
+  (θ, θ_n), and its variance stays σ_s² + Var_a + Var_b.
+- Only θ is kept. θ_n is minimised over and its block enters the Laplace Hessian, so θ's σ is the marginal over the neighbours.
+- The split of a penetration between the object and a neighbour then follows their precisions. No new constant enters.
+
+**The neighbour's mean is its data-only estimate.**
+- Live, this is `data_solid` (R16), never the published RT. The RT is already projected out of its own neighbours, and using it again
+  would make that object yield twice (NI1 v3).
+- No ratchet: every object reads the others' data-only states, which no constraint ever moves.
+
+**The neighbour's Σ_n.**
+- Centre and yaw: from the RT covariance, with the yaw taken WITHIN its front mode. The marginal yaw adds the mode entropy
+  p(1−p)(π/2)², about 1.9 rad; that softened NI1 v1 a thousandfold. A box footprint is the same after a half-turn.
+- Size: the class prior's σ from its card. The RT carries no size covariance.
+- The robot-pose error shared by the two objects is ignored. That makes the constraint softer than it should be, which is the safe
+  side.
+
+**Synthetic (S2) neighbours.**
+- The "estimate" is truth + an error drawn (seed fixed before the run) from Σ_n:
+  - centre sd 3.4 cm per axis and yaw sd 0.53°: the medians of the gate's Laplace sds on its live solves (40 PD solves,
+    `gate/run/*_live.csv`);
+  - width and depth sd 0.06 m, height 0.10 m: the nightstand card's `[prior.size]` / `[prior.height]`.
+- The nightstand's mean size is the card's, 0.51 × 0.51 × 0.62 m (replaces the 0.45 × 0.40 × 0.55 of §5).
+
+**Arms (replace A2, A2s):**
+
+| arm | neighbours | role |
+|---|---|---|
+| A2 | unknowns, prior N(drawn estimate, Σ_n) | deciding: R-S2 (≥ 19 of 20 within 2 cm / 2°) |
+| A2s | unknowns, mean wrong by 5 cm towards the sofa, Σ_n's centre sd raised to 5 cm on that axis so it says so | reported: the truth within 2 sd of the sofa in ≥ 19 of 20 means the covariance does its job |
+| A2f | held fixed at the truth (the old A2) | reported: what pretending certainty buys |
