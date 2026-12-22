@@ -1,0 +1,36 @@
+F1 — the data minimum with the shared latents free (144 cases). Tolerance 2 cm / 2 deg.
+set          sensor  n  outside tol: zero-latent -> latents free   median |dtheta| (cm/deg) latents free
+syn_wall     live   20    0 -> 1    cx  0.2  cy  0.2  H  0.0  w  0.2  h  0.5  yaw  0.1
+syn_wall     cam    20   20 -> 20   cx  0.8  cy  0.8  H  0.6  w  6.5  h  1.5  yaw  0.5
+syn_free     live   20    1 -> 0    cx  0.2  cy  0.2  H  0.0  w  0.1  h  0.3  yaw  0.1
+syn_free     cam    20   20 -> 18   cx  0.9  cy  1.0  H  0.6  w  6.9  h  1.5  yaw  0.3
+webots_true  live   16   16 -> 16   cx  0.6  cy  0.6  H  0.2  w  1.0  h  3.5  yaw  0.9
+webots_true  cam    16   16 -> 16   cx  2.0  cy  1.6  H  2.1  w  4.0  h  4.4  yaw  1.8
+webots_yoloe live   16   16 -> 15   cx  0.7  cy  0.6  H  0.3  w  1.0  h  3.3  yaw  0.5
+webots_yoloe cam    16   16 -> 16   cx  2.6  cy  1.3  H  1.9  w  3.9  h  5.6  yaw  0.9
+
+median signed: theta displacement | camera shape latent s_cam | LiDAR shape latent s_L  (cm / deg; w, h, H shown)
+  syn_wall     live  dθ H  -0.0 w  -0.2 h  -0.5 | s_cam H  +0.0 w  -8.6 h  -3.4 | s_L H  +0.0 w  +0.1 h  +0.3
+  syn_wall     cam   dθ H  -0.0 w  -6.5 h  -1.5 | s_cam H  +0.0 w  -4.1 h  -1.5 | s_L H  +0.0 w  +0.0 h  +0.0
+  syn_free     live  dθ H  -0.0 w  -0.1 h  -0.3 | s_cam H  +0.0 w -10.8 h  -3.7 | s_L H  +0.0 w  +0.1 h  +0.2
+  syn_free     cam   dθ H  +0.0 w  -6.9 h  -1.5 | s_cam H  +0.0 w  -4.5 h  -1.4 | s_L H  +0.0 w  +0.0 h  +0.0
+  webots_true  live  dθ H  -0.2 w  -1.0 h  -3.5 | s_cam H  +0.0 w  -6.1 h  -6.2 | s_L H  +0.0 w  -0.5 h  -2.7
+  webots_true  cam   dθ H  -2.1 w  -4.0 h  -4.4 | s_cam H  +0.0 w  -3.6 h  -3.6 | s_L H  +0.0 w  +0.0 h  +0.0
+  webots_yoloe live  dθ H  -0.3 w  -1.0 h  -3.3 | s_cam H  +0.0 w  -5.9 h  -5.0 | s_L H  +0.0 w  -0.3 h  -2.4
+  webots_yoloe cam   dθ H  -1.9 w  -3.9 h  -5.6 | s_cam H  +0.0 w  -3.6 h  -4.3 | s_L H  +0.0 w  +0.0 h  +0.0
+
+GN pseudo-gradient vs the energy's gradient, per channel, summed over frames (median cosine; median relative error)
+  syn_wall     live  cam@truth cos +0.97 err 0.28 (cos<0: 0/20) | LiDAR@truth cos +1.00 err 0.00 (cos<0: 0/20) | cam@est cos +0.98 err 0.35 (cos<0: 0/20) | LiDAR@est cos +1.00 err 0.00 (cos<0: 0/20)
+  syn_wall     cam   cam@truth cos +0.98 err 0.21 (cos<0: 0/20) | LiDAR - | cam@est cos +0.98 err 0.31 (cos<0: 0/20) | LiDAR -
+  syn_free     live  cam@truth cos +0.98 err 0.29 (cos<0: 0/20) | LiDAR@truth cos +1.00 err 0.00 (cos<0: 0/20) | cam@est cos +0.75 err 7.95 (cos<0: 0/20) | LiDAR@est cos +1.00 err 0.00 (cos<0: 0/20)
+  syn_free     cam   cam@truth cos +0.98 err 0.27 (cos<0: 0/20) | LiDAR - | cam@est cos +0.96 err 0.32 (cos<0: 1/20) | LiDAR -
+  webots_true  live  cam@truth cos +0.96 err 0.30 (cos<0: 1/16) | LiDAR@truth cos +1.00 err 0.00 (cos<0: 0/16) | cam@est cos +0.93 err 0.38 (cos<0: 2/16) | LiDAR@est cos +1.00 err 0.00 (cos<0: 0/16)
+  webots_true  cam   cam@truth cos +0.95 err 0.32 (cos<0: 1/16) | LiDAR - | cam@est cos +0.98 err 0.21 (cos<0: 1/16) | LiDAR -
+  webots_yoloe live  cam@truth cos +0.99 err 0.16 (cos<0: 0/16) | LiDAR@truth cos +1.00 err 0.00 (cos<0: 0/16) | cam@est cos +0.98 err 0.18 (cos<0: 0/16) | LiDAR@est cos +1.00 err 0.00 (cos<0: 0/16)
+  webots_yoloe cam   cam@truth cos +0.99 err 0.15 (cos<0: 0/16) | LiDAR - | cam@est cos +0.95 err 0.38 (cos<0: 0/16) | LiDAR -
+
+F2 — Webots, zero-latent data minimum with points/rays below 0.12 m removed: median signed displacement (cm/deg)
+  webots_true  live  all z: cx  +0.5 cy  +0.1 H  -0.4 w  -0.9 h  -5.4 yaw  -0.5   | z>=0.12: cx  +0.5 cy  +0.1 H  -0.4 w  -0.8 h  -5.2 yaw  -0.4   outside tol 16->16/16
+  webots_true  cam   all z: cx  -0.5 cy  -1.5 H  -3.1 w  -3.9 h  -8.1 yaw  +0.6   | z>=0.12: cx  -0.6 cy  -0.8 H  -3.1 w  -3.6 h  -7.9 yaw  +1.2   outside tol 16->16/16
+  webots_yoloe live  all z: cx  +0.5 cy  -0.0 H  -0.4 w  -1.0 h  -5.6 yaw  -0.5   | z>=0.12: cx  +0.5 cy  -0.0 H  -0.4 w  -0.8 h  -5.2 yaw  -0.4   outside tol 16->16/16
+  webots_yoloe cam   all z: cx  -0.2 cy  -1.3 H  -2.8 w  -4.2 h  -9.2 yaw  +0.3   | z>=0.12: cx  -0.4 cy  -1.2 H  -2.8 w  -4.0 h  -9.2 yaw  +0.4   outside tol 16->16/16

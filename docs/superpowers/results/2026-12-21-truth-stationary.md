@@ -65,3 +65,27 @@ than its own objective says, and is the main caveat on the "inference" reading. 
 minimum from the truth. Every 12th update frame used. The rebirth starts at the truth with 0.3 m sd, not zero.
 The synthetic free-standing estimates' 180° yaw flip is the engine's front/back choice from its normal birth; started at the
 truth it keeps the right front.
+
+## Follow-ups (2026-12-22, spec amendment; output `2026-12-22-truth-stationary-followups.report.txt`)
+
+**F1 — shared latents free.** The minimum of the data term jointly over θ, the shape latents s_cam/s_L (prior Δ²/12) and the
+per-view biases b_cam/b_L (prior = the frame's sig2), started at the truth, energy gradients by central differences.
+- Synthetic, camera+LiDAR: the truth stays the minimum (θ within 0.5 cm median). The camera's shrink (w −6.5, h −4 cm in
+  the zero-latent probe) is absorbed by the camera shape latent s_cam (w −9 to −11, h −3.5 cm) — the latents do their job.
+- Camera only: θ still w −6.5 to −6.9 cm; with no LiDAR the shrink stays in θ.
+- Webots, camera+LiDAR: depth h −5.5 → −3.5 cm (still outside tolerance in 31/32); every other DOF ≤ 1 cm. The camera
+  latent takes w −6, h −6; the LiDAR latent h −2.5.
+So the zero-latent probe overstated the Webots depth offset by ~2 cm, but did not create it.
+
+**Gradient check (found while building F1).** The engine's Gauss–Newton step uses −bd as the gradient. Against the energy's
+own gradient (central differences, stable from 1e-3 to 1e-6): LiDAR exact (cos 1.00, error 0.00) everywhere; camera median
+cos 0.95–0.99 with relative error 0.15–0.35, and pointing against the energy (cos < 0) in 1–2 of 16 Webots cases per set
+(sofa_wall1_true_live: cos −0.39 at the truth). At the 180°-flipped synthetic free estimates the camera error is 8×. The
+header documents the cause (mixture weights held fixed). The engine's stop rule reads the GN proposal, so its fixed point is
+where −bd = 0, not where ∇E = 0 — a candidate part of the inference gap, not yet measured as such.
+
+**F2 — legs.** Removing every camera point and LiDAR ray below 0.12 m changes the Webots depth offset from −5.4 to −5.2 cm.
+The legs do not explain it.
+Remaining candidate (argument, not tested): the reclined back. The mesh's seat depth from the front to the backrest face is
+0.66–0.72 m at 0.5–0.68 m height; the oracle card's is 0.75·h (back fraction 0.25). A card box matching the seat surface
+needs h ≈ 0.92, which pulls the rear face 8 cm forward; with the rear partly seen, the fit compromises at about −5 cm.

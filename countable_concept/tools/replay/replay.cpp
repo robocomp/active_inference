@@ -91,6 +91,7 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -153,6 +154,133 @@ static Vec6d nelder_mead(const std::function<double(const Vec6d&)>& f, Vec6d x0,
     std::size_t b = 0; for (std::size_t i = 1; i < 7; ++i) if (F[i] < F[b]) b = i;
     fbest = F[b]; return P[b];
 }
+
+// ── follow-ups (spec 2026-12-21-truth-stationary, amendment 12-22) ──
+// F2: drop every camera point and LiDAR ray whose endpoint is below zmin (room frame, floor = 0), keeping the per-ray arrays aligned.
+static void cut_below(rc::CountableFrame& f, float zmin)
+{
+    std::vector<Eigen::Vector3f> P; std::vector<float> R, A;
+    const bool hasR = f.R.size() == f.points.size(), hasA = f.point_azim.size() == f.points.size();
+    for (std::size_t i = 0; i < f.points.size(); ++i)
+        if (f.points[i].z() >= zmin) { P.push_back(f.points[i]); if (hasR) R.push_back(f.R[i]); if (hasA) A.push_back(f.point_azim[i]); }
+    f.points = std::move(P); if (hasR) f.R = std::move(R); if (hasA) f.point_azim = std::move(A);
+    auto& b = f.beam; const std::size_t n = b.endpoints.size();
+    const bool hm = b.m.size() == n, hp = b.p_f.size() == n, hq = b.q.size() == n;
+    std::vector<Eigen::Vector3d> E; std::vector<double> m, pf, q; double qs = 0.0;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        if (b.endpoints[i].z() < zmin) continue;
+        E.push_back(b.endpoints[i]); if (hm) m.push_back(b.m[i]); if (hp) pf.push_back(b.p_f[i]); if (hq) { q.push_back(b.q[i]); qs += b.q[i]; }
+    }
+    if (hq) b.q_sum = qs; else if (n > 0) b.q_sum *= double(E.size()) / double(n);   // no per-ray q recorded: Σq scaled by the share kept
+    b.endpoints = std::move(E); if (hm) b.m = std::move(m); if (hp) b.p_f = std::move(pf); if (hq) b.q = std::move(q);
+}
+// F1: the joint minimum over θ and the shared latents (s_cam, s_L: ρ = 1, prior Δ²/12; b_cam, b_L per view: prior sig2 at the
+// view's first frame), e and u held at 0; Levenberg–Marquardt on the channels' own GN blocks with energy acceptance.
+struct LatentFrame { rc::CountableFrame f; int vc, vl; };
+// one frame's data energy at (camera, LiDAR, θ-only) states, and its central-difference gradient in one of the three
+static double frame_E(const rc::CountableBelief& B, const rc::CountableFrame& f, const Vec6d& c, const Vec6d& l, const Vec6d& t)
+{ const double v = B.persistent_data_energy(st6(c), st6(l), st6(t), f); return std::isfinite(v) ? v : 1e30; }
+static Vec6d frame_fd(const rc::CountableBelief& B, const rc::CountableFrame& f, const Vec6d& c, const Vec6d& l, const Vec6d& t, int which)
+{
+    Vec6d g; const double h = 1e-5;
+    for (int i = 0; i < 6; ++i)
+    {
+        std::array<Vec6d, 3> p{c, l, t}, m{c, l, t}; p[std::size_t(which)][i] += h; m[std::size_t(which)][i] -= h;
+        g[i] = (frame_E(B, f, p[0], p[1], p[2]) - frame_E(B, f, m[0], m[1], m[2])) / (2 * h);
+    }
+    return g;
+}
+// The GN pseudo-gradient −bd of each channel against the energy's own gradient, summed over the frames at one state s (all
+// latents 0): relative error ‖g_GN − g_E‖/‖g_E‖ and cosine, per channel (camera, LiDAR, θ-only).
+static void gn_vs_energy(const rc::CountableBelief& B, const std::vector<LatentFrame>& LF, const Vec6d& s, std::ofstream& o)
+{
+    std::array<Vec6d, 3> gn{Vec6d::Zero(), Vec6d::Zero(), Vec6d::Zero()}, ge = gn;
+    for (const auto& x : LF)
+    {
+        Eigen::Matrix<float, 6, 6> Ic, Il, It; Eigen::Matrix<float, 6, 1> bc, bl, bt;
+        B.accumulate_channels(st6(s), st6(s), st6(s), x.f, Ic, bc, Il, bl, It, bt);
+        gn[0] -= bc.cast<double>(); gn[1] -= bl.cast<double>(); gn[2] -= bt.cast<double>();
+        for (int w = 0; w < 3; ++w) ge[std::size_t(w)] += frame_fd(B, x.f, s, s, s, w);
+    }
+    for (int w = 0; w < 3; ++w)
+    {
+        const double n = ge[std::size_t(w)].norm(), d = (gn[std::size_t(w)] - ge[std::size_t(w)]).norm();
+        const double cs = n > 0 and gn[std::size_t(w)].norm() > 0 ? gn[std::size_t(w)].dot(ge[std::size_t(w)]) / (n * gn[std::size_t(w)].norm()) : 1.0;
+        o << ',' << n << ',' << (n > 0 ? d / n : 0.0) << ',' << cs;
+    }
+}
+// F1: the joint minimum over θ and the shared latents (s_cam, s_L: ρ = 1, prior Δ²/12; b_cam, b_L per view: prior sig2 at the
+// view's first frame), e and u held at 0. Levenberg–Marquardt with the ENERGY's gradient (central differences per frame and
+// channel) and the channels' GN information as the metric, energy acceptance.
+static void latent_probe(const rc::CountableBelief& belief, std::vector<LatentFrame> LF, const Vec6d& T, const Vec6d& est, const std::string& stem, std::ofstream& o)
+{
+    using MatX = Eigen::MatrixXd; using VecX = Eigen::VectorXd;
+    for (auto& x : LF) { x.f.wall = rc::WallRef{}; x.f.room_axis_ok = false; x.f.room_polygon.clear(); }
+    int Vc = 0, Vl = 0; for (const auto& x : LF) { Vc = std::max(Vc, x.vc + 1); Vl = std::max(Vl, x.vl + 1); }
+    const int D = 18 + 6 * (Vc + Vl), oSc = 6, oSL = 12, oBc = 18, oBL = 18 + 6 * Vc;
+    VecX pv = VecX::Zero(D);                                   // prior variance per latent coordinate (0 ⇒ held at 0)
+    const auto& ls = belief.params().layer_spread_m;
+    for (int i = 0; i < 6; ++i) { pv[oSc + i] = pv[oSL + i] = double(ls[std::size_t(i)]) * ls[std::size_t(i)] / 12.0; }
+    std::vector<bool> seen_c(std::size_t(Vc), false), seen_l(std::size_t(Vl), false);
+    for (const auto& x : LF)
+    {
+        if (not seen_c[std::size_t(x.vc)]) { seen_c[std::size_t(x.vc)] = true; for (int i = 0; i < 6; ++i) pv[oBc + 6 * x.vc + i] = x.f.sig2_cam[std::size_t(i)]; }
+        if (not seen_l[std::size_t(x.vl)]) { seen_l[std::size_t(x.vl)] = true; for (int i = 0; i < 6; ++i) pv[oBL + 6 * x.vl + i] = x.f.sig2_L[std::size_t(i)]; }
+    }
+    const auto states = [&](const VecX& z, const LatentFrame& x, Vec6d& c, Vec6d& l)
+    { const Vec6d th = z.head<6>(); c = th + z.segment<6>(oSc) + z.segment<6>(oBc + 6 * x.vc); l = th + z.segment<6>(oSL) + z.segment<6>(oBL + 6 * x.vl); };
+    const auto J = [&](const VecX& z)
+    {
+        double e = 0.0;
+        for (const auto& x : LF) { Vec6d c, l; states(z, x, c, l); e += frame_E(belief, x.f, c, l, z.head<6>()); }
+        for (int k = 6; k < D; ++k) if (pv[k] > 0) e += 0.5 * z[k] * z[k] / pv[k];
+        return e;
+    };
+    const auto build = [&](const VecX& z, MatX& H, VecX& g)
+    {
+        H = MatX::Zero(D, D); g = VecX::Zero(D);
+        for (const auto& x : LF)
+        {
+            Vec6d c, l; states(z, x, c, l); const Vec6d th = z.head<6>();
+            Eigen::Matrix<float, 6, 6> Ic, Il, It; Eigen::Matrix<float, 6, 1> bc, bl, bt;
+            belief.accumulate_channels(st6(th), st6(c), st6(l), x.f, Ic, bc, Il, bl, It, bt);
+            const Vec6d gc = frame_fd(belief, x.f, c, l, th, 0), gl = frame_fd(belief, x.f, c, l, th, 1), gt = frame_fd(belief, x.f, c, l, th, 2);
+            const std::array<int, 3> ic{0, oSc, oBc + 6 * x.vc}, il{0, oSL, oBL + 6 * x.vl};
+            for (int a : ic) { g.segment<6>(a) += gc; for (int b : ic) H.block<6, 6>(a, b) += Ic.cast<double>(); }
+            for (int a : il) { g.segment<6>(a) += gl; for (int b : il) H.block<6, 6>(a, b) += Il.cast<double>(); }
+            g.head<6>() += gt; H.block<6, 6>(0, 0) += It.cast<double>();
+        }
+        for (int k = 6; k < D; ++k) { if (pv[k] > 0) { H(k, k) += 1.0 / pv[k]; g[k] += z[k] / pv[k]; } else { H.row(k).setZero(); H.col(k).setZero(); H(k, k) = 1.0; g[k] = 0.0; } }
+    };
+    VecX z = VecX::Zero(D); z.head<6>() = T;
+    const double J0 = J(z); double Jz = J0, lam = 1e-3; int acc = 0; MatX H; VecX g;
+    for (int it = 0; it < 60; ++it)
+    {
+        build(z, H, g);
+        bool moved = false, tiny = false;
+        for (int tries = 0; tries < 16 and not moved; ++tries)
+        {
+            MatX Hd = H; Hd.diagonal() += lam * H.diagonal().cwiseAbs().cwiseMax(1e-9);
+            const VecX dz = -Hd.ldlt().solve(g);
+            const VecX zn = z + dz; const double Jn = J(zn);
+            if (std::isfinite(Jn) and Jn < Jz) { tiny = dz.cwiseAbs().maxCoeff() < 1e-5 or Jz - Jn < 1e-6 * std::abs(Jz); z = zn; Jz = Jn; lam = std::max(lam / 4.0, 1e-9); moved = true; ++acc; }
+            else lam *= 4.0;
+        }
+        if (not moved or tiny) break;
+    }
+    build(z, H, g);
+    const auto put = [&](const Vec6d& v) { for (int i = 0; i < 6; ++i) o << ',' << v[i]; };
+    o << stem << ',' << LF.size() << ',' << Vc << ',' << Vl << ',' << J0 << ',' << Jz << ',' << acc << ',' << g.norm();
+    put(T); put(z.head<6>()); put(z.segment<6>(oSc)); put(z.segment<6>(oSL)); put(z.segment<6>(oBc)); put(z.segment<6>(oBL));
+    for (int k = 6; k < 18; ++k) o << ',' << std::sqrt(pv[k]);
+    for (int k = 0; k < 6; ++k) o << ',' << std::sqrt(pv[oBc + k]);
+    for (int k = 0; k < 6; ++k) o << ',' << std::sqrt(pv[oBL + k]);
+    gn_vs_energy(belief, LF, T, o); gn_vs_energy(belief, LF, est, o);
+    o << '\n';
+    std::fprintf(stderr, "replay: latent probe %s: %zu frames, %d+%d views, J %.1f → %.1f, %d accepted, |g| %.3g\n", stem.c_str(), LF.size(), Vc, Vl, J0, Jz, acc, g.norm());
+}
+
 static void energy_probe(const rc::CountableBelief& belief, const std::vector<rc::CountableFrame>& frames, std::string stem,
                          const std::string& truth_file, const std::string& out_file)
 {
@@ -211,6 +339,9 @@ int main(int argc, char** argv)
     // --energy-probe TRUTH OUT (spec 2026-12-21-truth-stationary): the data energy at the truth and at the final estimate, its
     // gradient at the truth, and its minimum started at the truth, on every 12th update frame; one CSV row appended to OUT.
     std::string probe_truth_file, probe_out_file; std::vector<rc::CountableFrame> probe_frames_v; long probe_k = 0;
+    // amendment 12-22: --latent-probe TRUTH OUT (F1) and --probe-zmin Z (F2: points/rays below Z dropped from the probe frames)
+    std::string latent_truth_file, latent_out_file; std::vector<LatentFrame> latent_frames_v; long latent_k = 0; int view_c = -1, view_l = -1;
+    float probe_zmin = -1e9f;
     bool f1_restage = false;
     bool restage_wall = false;   // WF1: re-stage each frame's wall by today's rule (COUNTERFACTUAL)
     bool no_complement = false;
@@ -243,6 +374,8 @@ int main(int argc, char** argv)
         if (k == "--placement" and i + 1 < argc) { placement_manifests = argv[++i]; continue; }
         if (k == "--rebirth" and i + 1 < argc) { rebirth_file = argv[++i]; continue; }
         if (k == "--energy-probe" and i + 2 < argc) { probe_truth_file = argv[++i]; probe_out_file = argv[++i]; continue; }
+        if (k == "--latent-probe" and i + 2 < argc) { latent_truth_file = argv[++i]; latent_out_file = argv[++i]; continue; }
+        if (k == "--probe-zmin" and i + 1 < argc) { const std::string_view z = argv[++i]; std::from_chars(z.data(), z.data() + z.size(), probe_zmin); continue; }
         if (k == "--permanence" and i + 1 < argc) { permanence_manifests = argv[++i]; continue; }
         if (k == "--parts" and i + 1 < argc) { parts_manifests = argv[++i]; continue; }
         if (k == "--size-mixture" and i + 1 < argc) { size_mixture_manifests = argv[++i]; continue; }
@@ -482,7 +615,13 @@ int main(int argc, char** argv)
             const double nan = std::numeric_limits<double>::quiet_NaN();
             flush(nan, nan);   // the previous update had no live result recorded
             ++upd;
-            if (not probe_truth_file.empty() and probe_k++ % 12 == 0) probe_frames_v.push_back(ev.frame);
+            if (not probe_truth_file.empty() and probe_k++ % 12 == 0) { probe_frames_v.push_back(ev.frame); if (probe_zmin > -1e8f) cut_below(probe_frames_v.back(), probe_zmin); }
+            if (not latent_truth_file.empty())
+            {   // a view starts where the engine re-draws b (ρ_x < 1), counted over EVERY frame, kept or not
+                if (view_c < 0 or ev.frame.rho_cam[0] < 1.0f) ++view_c;
+                if (view_l < 0 or ev.frame.rho_L[0] < 1.0f) ++view_l;
+                if (latent_k++ % 12 == 0) { latent_frames_v.push_back({ev.frame, view_c, view_l}); if (probe_zmin > -1e8f) cut_below(latent_frames_v.back().f, probe_zmin); }
+            }
             if (ev.frame.complement)
             {   // play rebuilt it (Task 1b); the probe guard checks the rebuilt projection against the live libdsr samples
                 ++complements;
@@ -800,6 +939,29 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "replay: %ld recorded neighbours carry no class (a dump older than ForeignBox::cls): their size std "
                      "left as recorded\n", neighbours_without_class);
     if (not probe_truth_file.empty() and ok) energy_probe(belief, probe_frames_v, argv[1], probe_truth_file, probe_out_file);
+    if (not latent_truth_file.empty() and ok)
+    {   // renumber the views to the kept frames (a view with no kept frame has no latent)
+        std::map<int, int> rc_, rl_; for (auto& x : latent_frames_v) { x.vc = rc_.try_emplace(x.vc, int(rc_.size())).first->second; x.vl = rl_.try_emplace(x.vl, int(rl_.size())).first->second; }
+        std::string stem = argv[1]; if (const auto sl = stem.find_last_of('/'); sl != std::string::npos) stem = stem.substr(sl + 1);
+        if (const auto dot = stem.rfind(".bin"); dot != std::string::npos) stem = stem.substr(0, dot);
+        std::ifstream tf(latent_truth_file); std::string line; std::optional<Vec6d> truth;
+        while (std::getline(tf, line))
+        {
+            std::vector<std::string_view> tok;
+            for (std::size_t a = 0; a < line.size();) { const std::size_t b = line.find(' ', a), e = b == std::string::npos ? line.size() : b; if (e > a) tok.emplace_back(line.data() + a, e - a); a = e + 1; }
+            if (tok.size() != 7 or tok[0] != stem) continue;
+            Vec6d v; bool good = true;
+            for (int j = 0; j < 6; ++j) { const auto t = tok[std::size_t(j + 1)]; const auto [q, ec] = std::from_chars(t.data(), t.data() + t.size(), v[j]); good = good and ec == std::errc{}; }
+            if (good) truth = v;
+        }
+        if (not truth) std::fprintf(stderr, "replay: --latent-probe: no truth line for %s\n", stem.c_str());
+        else
+        {
+            const auto& es = belief.state(); Vec6d T = *truth; T[5] = double(es.yaw) + std::remainder(T[5] - double(es.yaw), 2 * M_PI);
+            std::ofstream o(latent_out_file, std::ios::app); o.imbue(std::locale::classic());
+            const Vec6d E6(es.cx, es.cy, es.H, es.w, es.h, double(es.yaw)); latent_probe(belief, latent_frames_v, T, E6, stem, o);
+        }
+    }
     const bool defaults = not missing.empty() or not reader.diag().bad.empty();
     if (defaults and not allow_defaults)
         std::fprintf(stderr, "replay: FAIL — fields ran at their defaults (missing/bad above); pass --allow-defaults if intended\n");
