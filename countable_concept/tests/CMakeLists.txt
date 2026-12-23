@@ -1018,9 +1018,17 @@ target_link_options(webots_masks PRIVATE -Wl,--allow-multiple-definition)
 target_link_libraries(webots_masks PRIVATE ai_common::media ai_common::perception ai_common::core ai_common::affordance
                       ai_common::geometry dsr_core dsr_api fastcdr fastdds Qt6::Core Qt6::Gui Qt6::Widgets ${OpenCV_LIBS} Eigen3::Eigen)
 
-# Task 6 (cylinder primitive): the card's shape = "cylinder" and its radius/height priors. Run: ./cylinder_card_test
-add_executable(cylinder_card_test cylinder_card_test.cpp)
-target_include_directories(cylinder_card_test PRIVATE ../../common/concept_manifest)
+# Task 6 (cylinder primitive): the card's shape = "cylinder" and its radius/height priors. Run: LANG=es_ES.UTF-8 ./cylinder_card_test
+# params_dump records the box cards' CountableBeliefParams as text (data/<class>.params.txt, built at the PRE-change commit);
+# the test loads every card through load_countable_config + countable_belief_params and compares field by field.
+foreach(t params_dump cylinder_card_test)
+  add_executable(${t} ${t}.cpp ../src/countable_config.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp
+                 $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+  target_include_directories(${t} PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest ../../common/config_report
+                             ../../common/media_transport ${OpenCV_INCLUDE_DIRS} $ENV{ROBOCOMP}/classes)
+  target_compile_options(${t} PRIVATE -O2)
+  target_link_libraries(${t} PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
+endforeach()
 target_compile_definitions(cylinder_card_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
-target_compile_options(cylinder_card_test PRIVATE -O2)
 add_test(NAME cylinder_card_test COMMAND cylinder_card_test)
+set_tests_properties(cylinder_card_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
