@@ -16,7 +16,7 @@ for s in "BC":
     cnt = dict(probe=0, front=0, all=0)
     for r in rows:
         v = [float(x) for x in r[1:]]
-        if len(v) != 28 or any(math.isnan(x) or math.isinf(x) for x in v): print("BAD ROW", r[0]); bad = True; continue
+        if len(v) != 27 or any(math.isnan(x) or math.isinf(x) for x in v): print("BAD ROW", r[0]); bad = True; continue
         T = v[0:4]; E = dict(probe=v[4:8], front=v[8:12], all=v[12:16])
         err = {k: [abs(e[i] - T[i]) for i in range(4)] for k, e in E.items()}
         ok = {k: all(err[k][i] <= TOL[s] for i in SCORED[s]) for k in err}
