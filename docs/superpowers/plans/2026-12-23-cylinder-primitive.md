@@ -8,8 +8,9 @@ LiDAR and θ-only terms. A synthetic test (bottles on tables, floor cylinders) i
 box path bit-identical.
 
 **Architecture:**
-- **Geometry kernels.** Pure closed-form kernels in `common/ai_belief/cylinder_geometry.h`, plus a cylinder beam kernel built on
-  the beam file's generic 1-D likelihood: `quantile_nodes_z` and `ray_likelihood`.
+- **Geometry kernels.** Closed-form kernels behind one primitive interface (`common/ai_belief/primitive.h`: Cyl and Box, gradients
+  in each primitive's own parameters), plus a beam kernel for any convex primitive built on the beam file's generic 1-D
+  likelihood: `quantile_nodes_z` and `ray_likelihood`.
 - **Engine model.** A `CylinderEngineModel` with N = 4 and kYaw = −1. The engine gains one optional model hook so the LiDAR
   channel can bypass the box-only `BeamPart` path.
 - **Belief.** `CylinderBelief` reuses the box belief's per-point camera mixture. The mixture is extracted into a shared component
@@ -97,76 +98,93 @@ box path bit-identical.
 - [ ] **Step 5: Commit** with the message "engine: kYaw guard in the outlier branch; optional model LiDAR hook (box path
   unchanged)".
 
-### Task 2: Cylinder geometry kernels
+### Task 2: Primitive interface and its first two primitives (cylinder, box)
+
+Owner 12-23: the kernels sit behind one primitive interface, so a card can later mix primitives in a union.
 
 **Files:**
-- Create: `common/ai_belief/cylinder_geometry.h` (namespace `rc::ai::cyl`).
-- Test: `common/ai_belief/tests/cylinder_geometry_test.cpp`.
+- Create: `common/ai_belief/primitive.h` (namespace `rc::ai::prim`).
+- Test: `common/ai_belief/tests/primitive_test.cpp`.
 
 **Interfaces (Produces):**
-- `struct Cyl { double cx, cy, z0, z1, r; };`
-- `Cyl cyl_of(const Eigen::Vector4d& th, double z0)`, where th = (cx, cy, H, r) and z1 = H.
-  - For a floor object z0 = 0. For a resting one, z0 is the support base.
-- `double sdf(const Cyl&, const Eigen::Vector3d& p, Eigen::Vector4d* d_dth = nullptr)`:
-  - the capped-cylinder SDF from the spec;
-  - the gradient is in θ = (cx, cy, H, r), with z0 held;
-  - on the axis, the radial part of the gradient is 0.
-- `struct RayHit { double t; double m; };` with `bool ray_entry(const Cyl&, const Eigen::Vector3d& o, const Eigen::Vector3d& u, double t_max, RayHit& h, Eigen::Vector4d* dt_dth = nullptr, Eigen::Vector4d* dm_dth = nullptr)`:
-  - `t` is the first entry (side quadratic, cap planes);
-  - `m` is the signed lateral margin of the ray inside the silhouette, as `CameraBoxRay::m` gives for boxes: distance from the
-    silhouette edge in the plane normal to the ray, positive inside.
-- `double support(const Cyl&, const Eigen::Vector2d& n, Eigen::Vector4d* d_dth = nullptr)` = c·n + r.
+- **The parameter vector.** Each primitive has a fixed parameter vector p in the room frame and `static constexpr int P`.
+  - The object's model owns the map from its θ to p as a `Eigen::Matrix<double, P, N>` J, the way `BeamPart::J` maps θ today.
+  - Primitives know nothing about θ.
+- `struct Cyl { double cx, cy, z0, z1, r; static constexpr int P = 5; };` with p = (cx, cy, z0, z1, r).
+- `struct Box { double cx, cy, z0, z1, yaw, hx, hy; static constexpr int P = 7; };` with p = (cx, cy, z0, z1, yaw, hx, hy).
+  - Box is an upright box with half extents (hx, hy). It is not wired into any model in this plan. It exists to prove the
+    interface on a second shape, and for later unions.
+- `struct RayHit { double t; double m; };`
+  - t is the first entry along the unit ray.
+  - m is the signed lateral margin of the ray inside the silhouette, positive inside: what `CameraBoxRay::m` is for boxes.
+- Free functions, overloaded per primitive (ADL), each with an optional gradient in p:
+  - `double sdf(const Prim&, const Eigen::Vector3d& x, Eigen::Matrix<double, Prim::P, 1>* d_dp = nullptr)`.
+    - The Cyl form is the spec's capped-cylinder SDF.
+    - On the axis, the radial part of the gradient is 0.
+  - `bool ray_entry(const Prim&, const Eigen::Vector3d& o, const Eigen::Vector3d& u, double t_max, RayHit&, Eigen::Matrix<double, Prim::P, 1>* dt_dp = nullptr, Eigen::Matrix<double, Prim::P, 1>* dm_dp = nullptr)`.
+  - `double support(const Prim&, const Eigen::Vector2d& n, Eigen::Matrix<double, Prim::P, 1>* d_dp = nullptr)`.
+    - Cyl gives c·n + r.
+    - Box gives c·n + hx·|n·e_x| + hy·|n·e_y|, with e_x and e_y its yaw axes.
+- `template <class T> concept Primitive = requires(...) { T::P; sdf(...); ray_entry(...); support(...); };`
+- `template <Primitive Pr> bool is_convex_v = true;` Both primitives are convex. Unions are not primitives.
 
-- [ ] **Step 1: Write the failing tests** (10⁴ random cylinders, points and rays, seeded `std::mt19937_64(1223)`):
-  - `sdf_matches_dense_sampling`: |sdf − brute| < 1e-5. The brute value is the min over a 2000 × 400 surface grid, plus the
-    inside/outside sign.
-  - `sdf_grad_fd`, `ray_entry_grad_fd`, `support_grad_fd`: relative error < 1e-4 against central differences, h = 1e-6.
+- [ ] **Step 1: Write the failing tests.** Run them on both `Cyl` and `Box` through one templated test body: 10⁴ random shapes,
+  points and rays, seeded `std::mt19937_64(1223)`.
+  - `sdf_matches_dense_sampling`: |sdf − brute| < 1e-5 m. The brute value is the min over a dense surface grid (2000 × 400 for
+    Cyl; 400 per edge per face for Box), plus the inside/outside sign.
+  - `box_sdf_matches_parts_geometry`: Box `sdf` equals `rc::ai::parts::box_sdf` on the same box in local coordinates to 1e-6.
   - `ray_entry_matches_bisection`: |t − t_bisect| < 1e-9 on hitting rays; `false` on missing rays.
-  - `sdf_on_axis_finite`: the gradient is finite and its radial part is 0 for p = (cx, cy, z).
+  - `grads_fd`: each gradient of sdf, t, m and support within relative 1e-4 of central differences, h = 1e-6.
+  - `cyl_sdf_on_axis_finite`: finite gradient with radial part 0 (Review Focus 2).
+  - `concept_holds`: `static_assert(Primitive<Cyl> and Primitive<Box>)`.
 - [ ] **Step 2:** Run. Expect a FAIL (header missing).
-- [ ] **Step 3:** Implement the four functions.
+- [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run. Expect a PASS.
-- [ ] **Step 5: Commit** "cylinder geometry kernels (SDF, ray entry + margin, support) with brute-force and FD tests (R4)".
+- [ ] **Step 5: Commit** "primitive interface (sdf, ray entry + margin, support; gradients in p) with Cyl and Box, brute-force and
+  FD tests (R4)".
 
-### Task 3: Cylinder beam kernel
+### Task 3: Beam kernel for any convex primitive
 
 **Files:**
-- Create: `common/ai_belief/beam_cylinder.h` (namespace `rc::ai::beam`).
-- Test: `common/ai_belief/tests/beam_cylinder_test.cpp`.
+- Create: `common/ai_belief/beam_convex.h` (namespace `rc::ai::beam`).
+- Test: `common/ai_belief/tests/beam_convex_test.cpp`.
 
 **Interfaces:**
-- Consumes: `rc::ai::cyl::Cyl`, `sdf`, `ray_entry` (Task 2). From `beam_ray.h`: `quantile_nodes_z`, `ray_likelihood`,
-  `StudentT`, `GaussLegendre01`, `kBeamZMax`, `kBeamZStep`, `kBeamN`, `kBeamFarSigmas`, `BeamRays`, `BeamConfig`.
+- Consumes: `rc::ai::prim::Primitive`, `sdf` (Task 2). From `beam_ray.h`: `quantile_nodes_z`, `ray_likelihood`, `StudentT`,
+  `GaussLegendre01`, `kBeamZMax`, `kBeamZStep`, `kBeamN`, `kBeamFarSigmas`, `BeamRays`, `BeamConfig`.
 - Produces:
-  - `double cyl_ray_energy(const Cyl&, const BeamRays&, std::size_t i, const BeamConfig&, Eigen::Vector4d* grad = nullptr)`;
-  - `template <int N> void accumulate_beam_rays_cyl(const Cyl&, const Eigen::Matrix<double,4,N>& dth, const BeamRays&, const BeamConfig&, Eigen::Matrix<double,N,N>* W, Eigen::Matrix<double,N,1>* g, double* E)`.
-  - `dth` maps the 4 cylinder parameters to the engine's N coordinates (identity for N = 4).
+  - `template <prim::Primitive Pr> double convex_ray_energy(const Pr&, const BeamRays&, std::size_t i, const BeamConfig&, Eigen::Matrix<double, Pr::P, 1>* grad = nullptr)`;
+  - `template <prim::Primitive Pr, int N> void accumulate_beam_rays_convex(const Pr&, const Eigen::Matrix<double, Pr::P, N>& J, const BeamRays&, const BeamConfig&, Eigen::Matrix<double, N, N>* W, Eigen::Matrix<double, N, 1>* g, double* E)`.
   - W follows exactly the information rule `accumulate_beam_rays` uses for a box (`beam_ray.h:1319-1345`: read it and reproduce
     it for one part), stated in a comment with the line it mirrors.
+  - One convex primitive per call. A union needs the first-crossing order over parts, which is the separate design the owner
+    queued (the ray-based term for unions).
 
-**The model** (same as the box's, on one convex solid). It is not determined by the signature, so it is given here:
-- d = min over t ∈ [0, ρ_max] of sdf(o + t·u), a convex 1-D minimum.
+**The model** is the box's, on one convex solid, through `sdf` only:
+- d = min over t ∈ [0, ρ_max] of sdf(o + t·u). The SDF along a ray into a convex solid is convex in t, so a 1-D convex minimum.
 - π = Φ(−d/σ_s).
-- Node levels z = {+∞ = kBeamZMax steps by kBeamZStep …, d/σ_s} into `quantile_nodes_z`, which gives δ_k and w_k.
+- Node levels z = {kBeamZMax, stepping down by kBeamZStep, …, d/σ_s} into `quantile_nodes_z`, which gives δ_k and w_k.
 - t_k = the smallest root of sdf(o + t·u) = δ_k in [0, t\*].
 - `ray_likelihood(st, ρ, m, π, ρ_max, t_k, w_k, dE_dt, &dE_dpi, dE_dw)`.
-- The gradient by the chain rule:
-  - ∂t_k/∂θ = −∂_θ sdf / ∂_t sdf at the root;
-  - plus the node and weight dependence on d through ∂d/∂θ = ∂_θ sdf at t\*.
+- The gradient in p by the chain rule:
+  - ∂t_k/∂p = −∂_p sdf / ∂_t sdf at the root;
+  - plus the nodes' and weights' dependence on d through ∂d/∂p = ∂_p sdf at t\*.
 - A ray with d > kBeamFarSigmas·σ_s gives exactly 0.
 
-- [ ] **Step 1: Write the failing tests.**
-  - `energy_matches_reference`: E against an independent reference, on 2000 random rays near a cylinder.
-    - The reference evaluates the spec's p(ρ|θ) integral directly: 20 000-point trapezoid in δ over the upper tail, with t(δ)
-      found by bisection.
-    - Relative error < 1e-4.
-  - `grad_fd`: relative error < 1e-4 against central differences, including rays grazing the rim (Review Focus 1).
+- [ ] **Step 1: Write the failing tests**, templated over `Cyl` and `Box`, with 2000 random rays near each shape.
+  - `energy_matches_reference`: relative error < 1e-4 against an independent evaluation of the spec's p(ρ|θ) integral: a
+    20 000-point trapezoid in δ over the upper tail, with t(δ) by bisection on `sdf`.
+  - `grad_fd`: relative error < 1e-4 against central differences, including rays grazing a rim or edge (Review Focus 1).
   - `far_ray_zero`: E == 0.0 exactly for d > 8σ_s.
   - `pi_zero_zero`: E == 0.0 when π underflows.
+  - `box_vs_existing_report`: for 200 rays on one Box, print the existing `beam_rays_energy` (one `BeamPart`) next to
+    `convex_ray_energy`: the median and maximum relative difference. Report-only, no assertion. The two quadratures place their
+    nodes differently, and the number goes into Task 9's results doc.
 - [ ] **Step 2:** Run. Expect a FAIL.
 - [ ] **Step 3:** Implement.
-- [ ] **Step 4:** Run. Expect a PASS. Also confirm that `beam_ray.h` is unchanged (`git diff --stat` shows only new files).
-- [ ] **Step 5: Commit** "cylinder beam kernel on the generic 1-D beam likelihood, reference + FD tests".
+- [ ] **Step 4:** Run. Expect a PASS. Confirm that `beam_ray.h` is unchanged (`git diff --stat` shows only new files).
+- [ ] **Step 5: Commit** "beam kernel for any convex primitive on the generic 1-D beam likelihood; reference + FD tests on Cyl
+  and Box".
 
 ### Task 4: Extract the camera point mixture from CountableBelief (box bit-identical)
 
@@ -199,18 +217,18 @@ box path bit-identical.
 - Test: `countable_concept/tests/cylinder_belief_test.cpp`. Register it like `headboard_sdf_test`, adding `cylinder_belief.cpp`.
 
 **Interfaces:**
-- Consumes: Task 1's hook; Task 2's kernels; Task 3's `accumulate_beam_rays_cyl<4>`; Task 4's `PointMixture`;
+- Consumes: Task 1's hook; Task 2's `prim::Cyl` + `sdf` / `ray_entry` / `support`; Task 3's `accumulate_beam_rays_convex<prim::Cyl, 4>`; Task 4's `PointMixture`;
   `CountableBeliefParams` (span, priors, mixture params, beam config); `CountableFrame`.
 - Produces:
   - `struct CylinderState { float cx, cy, H, r; Eigen::Matrix<float,4,1> vec() const; static CylinderState from_vec(const Eigen::Matrix<float,4,1>&); };`
   - `struct CylinderEngineModel`. It satisfies `PersistentModel` with N = 4 and kYaw = −1, has no kYawModePeriod or
     kQuarterPerm, and has kProportions = 0. Its hooks:
-    - camera points: `sdf_prim` / `sdf_jacobian` from `cyl::sdf`, or from `cyl::ray_entry` when
+    - camera points: `sdf_prim` / `sdf_jacobian` from `prim::sdf(Cyl)`, or from `prim::ray_entry(Cyl)` when
       `params.camera_visibility and frame.has_rays` (the same selection as the box). The mixture comes via `PointMixture`.
     - `accumulate_extra`: the top anchor on H, as the box does.
     - **No** `depth_unobs_precision` boosts.
-    - `accumulate_containment` via `cyl::support`. `accumulate_wall_prior` (attachment) only when the card declares one.
-    - `beam_accumulate`: Task 1's hook, via Task 3.
+    - `accumulate_containment` via `prim::support(Cyl)`. `accumulate_wall_prior` (attachment) only when the card declares one.
+    - `beam_accumulate`: Task 1's hook, via Task 3. The cylinder's J (5 × 4) maps θ = (cx, cy, H, r) to p = (cx, cy, z0, z1, r): z0's row is 0 (the support base is held), and z1 ← H.
     - `chain_jacobian`: the (cx, cy) rows of `rc::ai::view::chain_B(lever)`.
     - `class_prior_mean`: seed (cx, cy), the class H and r.
     - `prior_cov_diag` / `process_noise_diag`: the box's (cx, cy, H) entries, with r taking the box's w entry divided by 4

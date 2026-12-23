@@ -195,3 +195,11 @@ In this phase it is driven by the replay tool and the synthetic harness, not by 
   kernel template. Whatever is chosen must keep the box path bit-identical (R3).
 - How the multiview harness gains cylinders and tables, and how staging gets the cylinder's bounding box.
 - The replay flag that selects `CylinderBelief`.
+
+## Amendment (owner 12-23): one primitive interface
+
+The geometry kernels sit behind one primitive interface: SDF, ray entry with silhouette margin, and outline support, each with
+its gradient in the primitive's own parameters. The object model maps its θ to them.
+- The interface carries both the cylinder and an upright box, so a card can later mix primitives in a union.
+- The LiDAR kernel works for any convex primitive through its SDF.
+- Unions need the first-crossing order over parts, and stay with the separate design queued for the ray-based union term.
