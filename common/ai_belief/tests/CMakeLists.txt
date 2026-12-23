@@ -46,3 +46,10 @@ foreach(t engine_no_beam_test engine_predict_only_test engine_shape_latent_test 
     target_link_libraries(${t} PRIVATE Eigen3::Eigen)
     add_test(NAME ${t} COMMAND ${t})
 endforeach()
+
+# 12-23: the primitive interface (primitive.h): Cyl and Box, sdf / ray entry + margin / support with gradients in p. Run: ./primitive_test
+add_executable(primitive_test primitive_test.cpp)
+target_include_directories(primitive_test PRIVATE ../..)
+target_compile_options(primitive_test PRIVATE -O2)
+target_link_libraries(primitive_test PRIVATE Eigen3::Eigen)
+add_test(NAME primitive_test COMMAND primitive_test)
