@@ -26,6 +26,7 @@
 #include "../../common/concept_manifest/class_prior.h"   // rc::manifest (SHARED)
 #include "../../common/concept_manifest/wall_standoff.h"   // rc::manifest::wall_standoff (F1.4)
 #include "../../common/capture_clock/mask_detection_table.h"   // ET1: the measured detector ACF (one parser)
+#include "../../common/concept_manifest/cylinder_shape.h"   // [model] shape = "cylinder" (Task 6)
 #include "../../common/concept_manifest/cardinality.h"     // rc::manifest::cardinality (VO1)
 #include "../../common/concept_manifest/permanence.h"      // rc::manifest::permanence (F1 round 6)
 #include <string>
@@ -295,6 +296,21 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "mean of the H (vertical) static anchor (m) — a standard tall bed");
     out.ai2_prior_height_std    = getf("Model.AI2PriorHeightStd", 0.50f,
             "anchor std (m); stops the box top floating above the cloud");
+    // Task 6: a cylinder card states its radius and own-height priors; they ARE the engine's (a config key for them would be a second copy).
+    try
+    {
+        if (const auto cp = rc::manifest::cylinder_prior(manifest_path))
+        {
+            for (const char* k : {"Model.AI2PriorHeightM", "Model.AI2PriorHeightStd"})
+                if (cfg.exists(k))
+                    throw std::runtime_error(std::format("{} declares shape = \"cylinder\", so {} is its [prior.height], derived — remove the key "
+                                                         "from the config", manifest_path, k));
+            out.cylinder = true;
+            out.prior_radius_m = cp->radius_m;       out.prior_radius_std = cp->radius_std;
+            out.ai2_prior_height_m = cp->height_m;   out.ai2_prior_height_std = cp->height_std;
+        }
+    }
+    catch (const std::exception& e) { throw CountableConfigError(std::format("{}: ★ {}\n", out.agent_name, e.what())); }
     out.ai2_depth_unobs_precision = getf("Model.AI2DepthUnobsPrecision", 1500.0f,
             "extra 1/m² when depth extent is unobserved (single face)");
     out.ai2_depth_obs_band_m      = getf("Model.AI2DepthObsBandM", 0.10f,

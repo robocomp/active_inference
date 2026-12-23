@@ -1017,3 +1017,10 @@ target_compile_options(webots_masks PRIVATE -O2 -fno-char8_t)
 target_link_options(webots_masks PRIVATE -Wl,--allow-multiple-definition)
 target_link_libraries(webots_masks PRIVATE ai_common::media ai_common::perception ai_common::core ai_common::affordance
                       ai_common::geometry dsr_core dsr_api fastcdr fastdds Qt6::Core Qt6::Gui Qt6::Widgets ${OpenCV_LIBS} Eigen3::Eigen)
+
+# Task 6 (cylinder primitive): the card's shape = "cylinder" and its radius/height priors. Run: ./cylinder_card_test
+add_executable(cylinder_card_test cylinder_card_test.cpp)
+target_include_directories(cylinder_card_test PRIVATE ../../common/concept_manifest)
+target_compile_definitions(cylinder_card_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+target_compile_options(cylinder_card_test PRIVATE -O2)
+add_test(NAME cylinder_card_test COMMAND cylinder_card_test)

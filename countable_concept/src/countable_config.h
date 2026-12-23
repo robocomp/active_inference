@@ -132,6 +132,9 @@ struct CountableConfig
     float ai2_room_axis_std_deg   = 0.0f;    // room-axis alignment std (deg); <=0 = off
     float ai2_prior_depth_m       = -1.0f;   // depth (local Y) mean (m); ≤0 = same as the footprint (square)
     float ai2_prior_height_m      = 1.90f;   // mean of the H (vertical) static anchor (m) — a standard tall bed
+    // [model] shape = "cylinder" (cylinder primitive, Task 6): CylinderBelief instead of the box; the radius prior is [prior.radius].
+    bool  cylinder          = false;
+    float prior_radius_m    = -1.0f, prior_radius_std = -1.0f;
     float ai2_prior_height_std    = 0.30f;   // anchor std (m); stops the box top floating above the cloud
     // DEPTH-OBSERVABILITY prior: depth (h) is only identifiable when the cloud spans the depth extent (front AND
     // back face seen). A front-only view is a thin ly-slab; its many points still spuriously drag depth to the

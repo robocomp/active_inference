@@ -47,6 +47,9 @@ inline CountableBeliefParams countable_belief_params(const CountableConfig& cfg,
     p.size_mixture        = cfg.size_mixture;        // TB1: the class size prior as a type × swap mixture (empty = one Gaussian)
     p.prior_height_m      = cfg.ai2_prior_height_m;
     p.prior_height_std    = cfg.ai2_prior_height_std;
+    p.cylinder            = cfg.cylinder;            // Task 6: [model] shape = "cylinder"
+    p.prior_radius_m      = cfg.prior_radius_m;
+    p.prior_radius_std    = cfg.prior_radius_std;
     p.depth_unobs_precision = cfg.ai2_depth_unobs_precision;
     p.depth_obs_band_m      = cfg.ai2_depth_obs_band_m;
     p.top_no_float_precision = cfg.ai2_top_no_float_precision;
