@@ -37,6 +37,8 @@
 #define private public   // the harness builds an instance and fills the pose members the graph would fill
 #include "countable_fitter.h"
 #undef private
+#include "cylinder_belief.h"
+#include "countable_replay.h"   // the dump writer's frame tap (MV_CYL)
 #include "countable_existence.h"
 #include "countable_config.h"
 #include "countable_projection.h"
@@ -124,10 +126,12 @@ static const std::vector<Part> kSofa{{0, -0.1775f, 0.844f, 0.645f, 0.571f}, {0, 
 static const std::vector<Part> kSolid{{0, 0, 1, 1, 1}};
 struct Obj { float w, d, H; Vector2f c; float yaw; bool sofa;
     std::vector<rc::test::SceneBox> nbx;   // S2 neighbours (real solids: they occlude and return LiDAR hits; never part of the sofa's mask or step-back)
+    std::vector<rc::test::SceneCyl> cyl;   // MV_CYL: the object is these vertical cylinders (label 1) instead of boxes; w = d = 2r, H = the top
     const std::vector<Part>& parts() const { return sofa ? kSofa : kSolid; }
     std::vector<rc::test::SceneBox> boxes() const
     {
         std::vector<rc::test::SceneBox> b;
+        if (not cyl.empty()) return b;
         for (const auto& p : parts())
         {
             const Vector2f l(p.x * w, p.y * d), r(std::cos(yaw) * l.x() - std::sin(yaw) * l.y(), std::sin(yaw) * l.x() + std::cos(yaw) * l.y());
@@ -156,6 +160,39 @@ static Obj draw_obj(int id, bool sofa, bool wall, bool fridge = false)
     return o;
 }
 
+// MV_CYL sets B and C (spec 2026-12-23-cylinder-primitive, Data and test), seeded key({11, id}) as the box draws.
+//  B (bottle): a table, a rendered SceneBox 0.8 x 0.6 x 0.75 m, against the back wall; the bottle at a uniform point of its top at least r
+//      inside the edges; r ~ N(0.031, 0.005), own height ~ N(0.20, 0.03). The table is an occluder (label 100+, LiDAR hits, not in the mask).
+//  C (floor): free placement as the free boxes; r ~ U(0.15, 0.30), H ~ U(0.40, 0.90).
+// Stated draws: the spreads are the spec's test draws, not measurements.
+constexpr float kTableW = 0.8f, kTableD = 0.6f, kTableH = 0.75f;
+static Obj draw_cyl(int id, bool bottle)
+{
+    std::mt19937_64 g(key({11, std::uint64_t(id)}));
+    std::normal_distribution<float> n; std::uniform_real_distribution<float> u01(0.0f, 1.0f), u(-0.3f, 0.3f);
+    Obj o; o.sofa = false; o.yaw = 0.0f;
+    const float a = u(g), b = u(g);
+    const Vector2f back(0.0f, 1.0f), side(1.0f, 0.0f);   // yaw 0
+    float r, z0 = 0.0f, top; Vector2f c;
+    if (bottle)
+    {
+        r = 0.031f + 0.005f * n(g);
+        const float own = 0.20f + 0.03f * n(g);
+        const Vector2f tc = a * side + (kHalf - 0.05f - kTableD / 2) * back;
+        o.nbx.push_back({tc, 0.0f, kTableW, kTableD, kTableH});
+        c = tc + Vector2f((u01(g) - 0.5f) * (kTableW - 2 * r), (u01(g) - 0.5f) * (kTableD - 2 * r));
+        z0 = kTableH; top = kTableH + own;
+    }
+    else
+    {
+        r = 0.15f + 0.15f * u01(g);
+        top = 0.40f + 0.50f * u01(g);
+        c = a * side + b * back;
+    }
+    o.cyl.push_back({c, r, z0, top}); o.c = c; o.w = o.d = 2.0f * r; o.H = top;
+    return o;
+}
+
 // ── masks ──
 struct Fault { std::string name; char kind; float level; };
 static const std::vector<Fault> kFaults{{"M0", '0', 0}, {"MC75", 'C', 0.75f}, {"MC50", 'C', 0.50f}, {"MB4", 'B', 4}, {"MB8", 'B', 8},
@@ -174,6 +211,8 @@ struct Look
 // what webots_masks.cpp changes; the defaults are this experiment's
 static std::string g_label = "sofa"; static int g_class_id = 57;
 static Vector2f g_interior{0, 0};
+static bool  g_cyl = false;       // MV_CYL: a CylinderBelief runs beside the box instance and staging reads ITS estimate
+static float g_cyl_base = -1.0f;  // MV_CYL=bottle: the support's top the cylinder rests on (m); < 0 = floor
 static std::string g_dump_as;   // non-empty + Model.ReplayDump: the run's dump is moved here (truth-stationary test)
 static std::vector<Vector2f> g_room{{-kHalf, -kHalf}, {kHalf, -kHalf}, {kHalf, kHalf}, {-kHalf, kHalf}};
 static Pose robot_for_camera(const Vector2f& cam, float yaw) { Pose p; p.yaw = yaw; p.xy = cam - kZedY * p.fwd(); return p; }
@@ -193,6 +232,7 @@ static Rendered render(const Obj& o, const Pose& p)
             float best = rc::test::first_hit(c, d, {}, wl, true); int lab = 0;
             for (std::size_t k = 0; k < bxn.size(); ++k)
                 if (const float t = rc::test::first_hit(c, d, std::span(&bxn[k], 1), {}, false); t < best) { best = t; lab = k < bx.size() ? int(k) + 1 : 100 + int(k - bx.size()); }
+            if (const float t = rc::test::first_hit_cyl(c, d, o.cyl); t < best) { best = t; lab = 1; }   // MV_CYL: the cylinder, label 1
             r.label.at<std::uint8_t>(v, u) = std::uint8_t(lab); r.depth(v, u) = best;
         }
     return r;
@@ -257,6 +297,8 @@ static Look make_look(const Obj& o, int id, int place, int view, int k, float de
             return std::abs(b.x() / y * kF) < kW / 2 - 18 and std::abs((q.z() - kCamZ) / y * kF) < kH / 2 - 18;
         });
     };
+    for (const auto& q : o.cyl)   // MV_CYL: the corners of the cylinder's bounding box (w = d = 2r), z0..top
+        for (int i = 0; i < 8; ++i) corners.emplace_back(q.c.x() + (i & 1 ? q.r : -q.r), q.c.y() + (i & 2 ? q.r : -q.r), i & 4 ? q.z1 : q.z0);
     while (not whole(r)) r += 0.05f;
     float yaw = bearing_yaw(-dir);
     std::mt19937_64 gm(key({22, std::uint64_t(id), std::uint64_t(place), std::uint64_t(view), std::uint64_t(k)}));   // mask draws, paired over levels
@@ -306,7 +348,8 @@ static Look make_look(const Obj& o, int id, int place, int view, int k, float de
         for (double e : out.lidar.ring_elev_rad) for (int i = 0; i < na; ++i)
         {
             const Vector3f d(float(std::cos(e) * std::cos(i * az)), float(std::cos(e) * std::sin(i * az)), float(std::sin(e)));
-            if (const float t = rc::test::first_hit(org, d, bx, wl, true); std::isfinite(t)) { L.beam_dir.push_back(d); L.beam_r.push_back(t); }
+            const float t = o.cyl.empty() ? rc::test::first_hit(org, d, bx, wl, true) : rc::test::first_hit(org, d, bx, o.cyl, wl, true);
+            if (std::isfinite(t)) { L.beam_dir.push_back(d); L.beam_r.push_back(t); }
         }
     }
     return L;
@@ -332,6 +375,31 @@ static EngineRun run_engine(const std::vector<Look>& looks, const Vector2f& cent
     std::uint64_t t = std::uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()) + 86400000ull;
     std::mt19937_64 gl(noise_key); std::normal_distribution<float> n;
     EngineRun res; rc::CountableInstance* inst = nullptr; int frame_id = 0; std::size_t sweep_i = 0;
+    // MV_CYL: the cylinder belief. The fitter builds the frame inside run_inference and hands it to the dump writer; the writer's tap
+    // (a harness hook, unset elsewhere) gives it to the cylinder BEFORE the box belief's own update. The box belief is not the estimate:
+    // before every call into the fitter its state is overwritten with the cylinder's (below), so staging reads the cylinder.
+    std::unique_ptr<rc::CylinderBelief> cylb;
+    struct TapGuard { ~TapGuard() { rc::replay::Writer::tap = nullptr; } } tap_guard;
+    if (g_cyl)
+        rc::replay::Writer::tap = [&](const rc::CountableFrame& fr)
+        {
+            if (not cylb)
+            {   // the replay's rule (Task 8): the cylinder starts from the box's seed, r = (w + h) / 4, under the dump's params
+                const auto& b = inst->ai2_belief.state();
+                cylb = std::make_unique<rc::CylinderBelief>(rc::CylinderState{b.cx, b.cy, b.H, 0.25f * (b.w + b.h)}, inst->ai2_belief.params());
+            }
+            cylb->update(fr);
+        };
+    const auto stage_from_cylinder = [&]
+    {
+        if (not cylb) return;
+        const auto& c = cylb->state();
+        inst->ai2_belief.set_state({c.cx, c.cy, c.H, 2.0f * c.r, 2.0f * c.r, 0.0f});
+        rc::CountableState ms = inst->model.state();
+        ms.cx = c.cx; ms.cy = c.cy; ms.countable_height = c.H; ms.w = ms.h = 2.0f * c.r; ms.yaw = 0.0f;
+        ms.leg_length = std::max(0.05f, c.H - rc::CountableModel::TOP_THICKNESS);
+        inst->model.set_state(ms);
+    };
     const auto state = [&]
     {
         const auto& s = inst->ai2_belief.state(); const auto& P = inst->ai2_belief.covariance();
@@ -372,7 +440,13 @@ static EngineRun run_engine(const std::vector<Look>& looks, const Vector2f& cent
             s0.cx = c.x(); s0.cy = c.y(); s0.yaw = 0; s0.w = cfg.ai2_prior_footprint_m; s0.h = cfg.ai2_prior_depth_m; s0.countable_height = cfg.ai2_prior_height_m;
             s0.leg_length = std::max(0.05f, s0.countable_height - rc::CountableModel::TOP_THICKNESS);
             rc::CountableInstance i; i.node_id = 100; i.node_name = g_label + "_1"; i.model = rc::CountableModel(s0, f.make_model_params());
-            auto p0 = i.ai2_belief.params(); p0.set_span(cfg.birth_span()); i.ai2_belief.set_params(p0); i.subtype = cfg.concept_class;
+            auto p0 = i.ai2_belief.params(); p0.set_span(cfg.birth_span());
+            if (g_cyl_base >= 0.0f)
+            {   // ⚠ the spec's flagged stand-in: the table top as a support with σ = 1 cm (a table belief's RT z variance stands there)
+                auto sp = p0.span(); sp.extent_m = -1.0f; sp.rests = true; p0.set_span(sp);
+            }
+            i.ai2_belief.set_params(p0);
+            if (g_cyl_base >= 0.0f) i.ai2_belief.set_support_base(g_cyl_base, 0.01f * 0.01f); i.subtype = cfg.concept_class;
             i.class_belief = rc::exist::ExistenceBelief(rc::countable::logit(cfg.class_p_label_true), cfg.existence_logodds_max);
             i.label_prior_L = rc::countable::logit(cfg.class_p_label_true);
             f.instances().emplace(100, std::move(i)); inst = &f.instances().at(100);
@@ -385,13 +459,14 @@ static EngineRun run_engine(const std::vector<Look>& looks, const Vector2f& cent
                 inst->fit_looks.add(t, scene, cfg.look_acf);
                 const auto cell = ex.view_cell_at({inst->model.state().cx, inst->model.state().cy});
                 inst->fit_cam_w.weigh(cell ? inst->fit_cam_cell_looks[*cell] : inst->fit_cam_looks_nocell, t, scene, cfg.look_acf);
+                stage_from_cylinder();
                 auto obs = f.observe_slice(*inst, 0);
                 if (obs.has_fresh_data) { f.run_inference(*inst, obs); ++res.updates; }
                 inst->last_masks_frame_seen = pkt.frame_id;
                 if (res.updates == 1) res.birth = state();
             }
             else if (inst->matched_looks >= float(cfg.matched_frames_before_aging))
-                f.run_inference(*inst, rc::CountableFitter::CountableObservation{});
+                stage_from_cylinder(), f.run_inference(*inst, rc::CountableFitter::CountableObservation{});
         }
         rc::countable::pmb::View v; v.hfov = 2.0f * std::atan(0.5f * kW / kF); v.cam = out.believed.at(0, kZedY); v.cam_z = kCamZ;
         const Vector2f fw = out.believed.fwd(); v.heading = std::atan2(fw.y(), fw.x()); ex.set_camera_view(v);
@@ -426,6 +501,12 @@ static EngineRun run_engine(const std::vector<Look>& looks, const Vector2f& cent
         fs::path newest; auto t0 = fs::file_time_type::min();
         for (const auto& e : fs::directory_iterator("etc/replay")) if (e.path().extension() == ".bin" and e.last_write_time() >= t0) { t0 = e.last_write_time(); newest = e.path(); }
         if (not newest.empty()) fs::rename(newest, g_dump_as);
+    }
+    if (cylb)   // a log line only: the dump is the output, and the estimate is not read against the truth here
+    {
+        const auto& c = cylb->state(); const auto P = cylb->covariance();
+        std::print("[mv-cyl] estimate cx={:.4f} cy={:.4f} H={:.4f} r={:.4f}  sd=({:.4f}, {:.4f}, {:.4f}, {:.4f}) cylinder={}\n", c.cx, c.cy, c.H, c.r,
+                   std::sqrt(P(0, 0)), std::sqrt(P(1, 1)), std::sqrt(P(2, 2)), std::sqrt(P(3, 3)), cylb->params().cylinder);
     }
     return res;
 }
@@ -674,7 +755,12 @@ int main(int argc, char** argv)
         const char* dd = std::getenv("MV_DUMP_DIR");
         const bool nbm = dd and std::getenv("MV_NEIGHBOURS") and std::string(std::getenv("MV_NEIGHBOURS")) == "1";   // S2: wall sofas + nightstand neighbours   // truth-stationary test: only sofa shape, M0, V5, with a named dump per run
         const bool solid = dd and std::getenv("MV_SOLID") and std::string(std::getenv("MV_SOLID")) == "1";   // spec 2026-12-23: fridge-shaped boxes
-        if (dd) { if (sh != (solid ? 0 : 1)) continue; cfg.replay_dump = true; }
+        const std::string mvc = dd and std::getenv("MV_CYL") ? std::getenv("MV_CYL") : "";   // spec 2026-12-23-cylinder-primitive: sets B (bottle) / C (floor)
+        const bool cylm = not mvc.empty();
+        if (cylm and mvc != "bottle" and mvc != "floor") { std::print(stderr, "MV_CYL is bottle or floor\n"); return 2; }
+        g_cyl = cylm; g_cyl_base = mvc == "bottle" ? kTableH : -1.0f;
+        if (cylm) { g_label = mvc == "bottle" ? "bottle" : "cylinder"; }
+        if (dd) { if (sh != (solid or cylm ? 0 : 1)) continue; cfg.replay_dump = true; }
         for (int id = 0; id < (dump ? 1 : 20); ++id) for (int pl = 0; pl < 2; ++pl) for (int vi = 0; vi < 4; ++vi) for (std::size_t m = 0; m < kFaults.size(); ++m)
         {
             const Fault& fl = kFaults[m];
@@ -682,10 +768,10 @@ int main(int argc, char** argv)
             if (dump and (vi != 2 or m != 0 or pl != 0)) continue;
             if (dd and (vi != 2 or m != 0)) continue;
             if (nbm and (pl != 0 or id >= 20)) continue;
-            if (solid and pl != 0) continue;
+            if ((solid or cylm) and pl != 0) continue;
             if (job++ % nsh != shard) continue;
             const int oid = dump ? 2000 : id;   // the check run is not one of the 20
-            Obj o = draw_obj(oid, sh == 1, pl == 0, solid); std::vector<Look> Ls;
+            Obj o = cylm ? draw_cyl(oid, mvc == "bottle") : draw_obj(oid, sh == 1, pl == 0, solid); std::vector<Look> Ls;
             std::vector<NbTruth> nbt; if (nbm) { nbt = add_neighbours(o, id); for (const auto& q : nbt) o.nbx.push_back(q.box); }
             for (std::size_t k = 0; k < kViews[vi].deg.size(); ++k)
                 Ls.push_back(make_look(o, oid, pl, vi, int(k), kViews[vi].deg[k], fl.kind == 'X' ? (k == 4 ? kFaults[2] : kFaults[0]) : fl));
@@ -693,16 +779,18 @@ int main(int argc, char** argv)
             const auto put = [&](int k, const char* e, const Est& x) { f << pre << ',' << k << ',' << e << ',' << csv(x) << '\n'; };
             put(-1, "truth", {o.w, o.d, o.c.x(), o.c.y(), o.H, o.yaw});
             put(0, "reference", reference(Ls));
-            BoxFilter B(o.yaw); int k = 0; for (const auto& L : Ls) { B.add(look_sides(L, o.sofa, o.yaw), T[std::size_t(sh)]); put(k++, "box", B.est()); }
+            if (not cylm) { BoxFilter B(o.yaw); int k = 0; for (const auto& L : Ls) { B.add(look_sides(L, o.sofa, o.yaw), T[std::size_t(sh)]); put(k++, "box", B.est()); } }
             for (const bool li : {true, false})
             {
-                if ((nbm or solid) and not li) continue;
+                if ((nbm or solid or cylm) and not li) continue;
                 const long p0 = out.n_pose, o0 = out.n_odo, s0 = out.n_sensor;
                 if (dd)
                 {
-                    const std::string nm = std::format("syn_{}{:02d}_{}", nbm ? "nb" : solid ? "fridge" : pl ? "free" : "wall", id, li ? "live" : "cam");
+                    const std::string nm = std::format("syn_{}{:02d}_{}", nbm ? "nb" : solid ? "fridge" : cylm ? (mvc == "bottle" ? "bottle" : "cyl") : pl ? "free" : "wall", id, li ? "live" : "cam");
                     g_dump_as = (fs::path(dd) / (nm + ".bin")).string();
-                    std::ofstream(fs::path(dd) / "truth.txt", std::ios::app) << std::format("{} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}\n", nm, o.c.x(), o.c.y(), o.H, o.w, o.d, o.yaw);
+                    if (cylm)   // STEM cx cy H r z0 (H the cylinder's top above the floor)
+                    { std::ofstream t(fs::path(dd) / "truth.txt", std::ios::app); t.imbue(std::locale::classic()); t << std::format("{} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}\n", nm, o.c.x(), o.c.y(), o.H, o.cyl[0].r, o.cyl[0].z0); }
+                    else std::ofstream(fs::path(dd) / "truth.txt", std::ios::app) << std::format("{} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}\n", nm, o.c.x(), o.c.y(), o.H, o.w, o.d, o.yaw);
                     if (nbm) write_nb_files(fs::path(dd), nm, man / "nightstand.concept.toml", nbt, id);
                     if (nbm and id == 10 and std::getenv("MV_NB_PNG")) write_png(std::getenv("MV_NB_PNG"), o, Ls[0].tru);
                 }

@@ -502,8 +502,12 @@ public:
         room_ = c;
         put(RoomInteriorEv{c});
     }
+    // A harness hook (tools/multiview, MV_CYL): called with every frame the fitter hands the belief, before the dump encodes it. Unset in
+    // the agent and everywhere else; setting it changes nothing the writer writes.
+    static inline std::function<void(const CountableFrame&)> tap;   // static: the first frame is written inside the birth call that opens the writer
     void update(std::int64_t cycle, bool gated, const CountableFrame& f)
     {
+        if (tap) tap(f);
         if (dead_) return;
         // Encoded in place (a bed's frame is ~35k points): the event is written without copying the frame.
         detail::Out o;

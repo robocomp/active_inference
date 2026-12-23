@@ -993,7 +993,7 @@ target_link_libraries(multiview_fitter PRIVATE ai_common::media ai_common::perce
                       ai_common::geometry Qt6::Core Qt6::Gui Qt6::Widgets Eigen3::Eigen)
 add_executable(multiview ../tools/multiview/multiview.cpp $<TARGET_OBJECTS:multiview_fitter> ../src/countable_mask_membership.cpp
   ../src/countable_lidar_range_channel.cpp ../src/countable_model.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
-  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp ../src/countable_support_stager.cpp
+  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp ../src/countable_support_stager.cpp ../src/cylinder_belief.cpp
   ../../common/rgb_ingestor/rgb_ingestor.cpp ../../common/rgb_ingestor/depth_ingestor.cpp
   ../../common/contour_edge/contour_edge_check.cpp ../../common/contour_edge/contour_edge_project.cpp
   ../../common/contour_edge/contour_depth_check.cpp $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
@@ -1007,7 +1007,7 @@ target_link_libraries(multiview PRIVATE ai_common::media ai_common::perception a
 # The Webots test (spec 2026-12-21-webots-masks-boxer-design.md): the same harness on recorded looks. Not a ctest.
 add_executable(webots_masks ../tools/multiview/webots_masks.cpp $<TARGET_OBJECTS:multiview_fitter> ../src/countable_mask_membership.cpp
   ../src/countable_lidar_range_channel.cpp ../src/countable_model.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
-  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp ../src/countable_support_stager.cpp
+  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp ../src/countable_support_stager.cpp ../src/cylinder_belief.cpp
   ../../common/rgb_ingestor/rgb_ingestor.cpp ../../common/rgb_ingestor/depth_ingestor.cpp
   ../../common/contour_edge/contour_edge_check.cpp ../../common/contour_edge/contour_edge_project.cpp
   ../../common/contour_edge/contour_depth_check.cpp $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
@@ -1032,3 +1032,10 @@ endforeach()
 target_compile_definitions(cylinder_card_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
 add_test(NAME cylinder_card_test COMMAND cylinder_card_test)
 set_tests_properties(cylinder_card_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# Cylinder primitive, Task 7: the synthetic scene's vertical cylinder (first_hit_cyl) against bisection. Run: ./test_scene_cyl_test
+add_executable(test_scene_cyl_test test_scene_cyl_test.cpp)
+target_include_directories(test_scene_cyl_test PRIVATE .)
+target_compile_options(test_scene_cyl_test PRIVATE -O2)
+target_link_libraries(test_scene_cyl_test PRIVATE Eigen3::Eigen)
+add_test(NAME test_scene_cyl_test COMMAND test_scene_cyl_test)

@@ -1,0 +1,29 @@
+# cyl_floor.concept.toml — the synthetic FLOOR CYLINDER of set C (cylinder primitive spec 2026-12-23, Task 7). A test card, not a class:
+# it states the priors the set's own draws imply, so the test's model matches the world it is drawn from.
+# ⚠ STAND-INS, not sourced: every number below is the moment of the harness's draw (multiview.cpp draw_cyl, set C),
+#   r ~ U(0.15, 0.30) (mean 0.225, std 0.15/sqrt(12) = 0.0433), H ~ U(0.40, 0.90) (mean 0.65, std 0.50/sqrt(12) = 0.1443).
+
+[concept]
+name = "cyl_floor"
+label = "cylinder"
+
+[model]
+shape = "cylinder"
+state = ["cx", "cy", "H", "r"]
+
+[model.geometry]
+support = "floor_anchored"
+from    = "nominal"
+why     = "set C stands on the floor: z in [0, H]"
+
+[prior.radius]
+mean_m = 0.225
+std_m  = 0.0433
+from   = "nominal"
+why    = "⚠ STAND-IN: the moments of the synthetic draw r ~ U(0.15, 0.30)"
+
+[prior.height]
+mean_m = 0.65
+std_m  = 0.1443
+from   = "nominal"
+why    = "⚠ STAND-IN: the moments of the synthetic draw H ~ U(0.40, 0.90) (floor-anchored, so own height = H)"

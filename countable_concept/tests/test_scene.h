@@ -18,6 +18,8 @@ namespace rc::test
 // furniture"). w along the yaw axis, h across it.
 struct SceneBox  { Eigen::Vector2f c; float yaw, w, h, H; float z0 = 0.0f; };
 struct SceneWall { Eigen::Vector2f a, b; float height; };      // vertical rectangle on the segment a-b, z in [0, height]
+// A vertical solid cylinder (cylinder primitive, spec 2026-12-23): axis through c, radius r, z in [z0, z1] (z0 > 0 = on a support).
+struct SceneCyl  { Eigen::Vector2f c; float r, z0, z1; };
 
 // RS-Helios H32F70 as simulated (webots-shadow/components/shadow-bridge-dds/etc/config.toml):
 //  - [LidarChannels.helios] lines 236-250: Webots generates 50 symmetric layers over 110 deg (+-55); the window
@@ -61,6 +63,30 @@ inline float box_entry(const Eigen::Vector3f& origin, const Eigen::Vector3f& d, 
     const Eigen::Vector3f dl(cy * dd.x() + sy * dd.y(), -sy * dd.x() + cy * dd.y(), d.z());
     return slab(ol, dl, lo, hi);
 }
+// entry t (>= 0; 0 for an origin inside) of origin + t d into the vertical cylinder, or kInf. In double: the side quadratic
+// intersected with the z slab.
+inline float cyl_entry(const Eigen::Vector3f& origin, const Eigen::Vector3f& d, const SceneCyl& s)
+{
+    const double ox = double(origin.x()) - double(s.c.x()), oy = double(origin.y()) - double(s.c.y());
+    const double dx = d.x(), dy = d.y(), dz = d.z();
+    const double a = dx * dx + dy * dy, b = ox * dx + oy * dy, cc = ox * ox + oy * oy - double(s.r) * double(s.r);
+    double t0 = 0.0, t1 = std::numeric_limits<double>::infinity();
+    if (a > 0.0)
+    {
+        const double disc = b * b - a * cc;
+        if (disc < 0.0) return kInf;
+        const double q = std::sqrt(disc);
+        t0 = std::max(t0, (-b - q) / a); t1 = std::min(t1, (-b + q) / a);
+    }
+    else if (cc > 0.0) return kInf;
+    if (dz != 0.0)
+    {
+        const double ta = (double(s.z0) - origin.z()) / dz, tb = (double(s.z1) - origin.z()) / dz;
+        t0 = std::max(t0, std::min(ta, tb)); t1 = std::min(t1, std::max(ta, tb));
+    }
+    else if (origin.z() < s.z0 or origin.z() > s.z1) return kInf;
+    return t0 <= t1 ? float(t0) : kInf;
+}
 }
 
 // First hit (t along the unit d; kInf if none) of the ray origin + t d with the scene. `dilate` grows every box by that much on
@@ -90,6 +116,19 @@ inline float first_hit(const Eigen::Vector3f& origin, const Eigen::Vector3f& d, 
     }
     if (floor and d.z() < -1e-9f) best = std::min(best, -origin.z() / d.z());
     return best;
+}
+
+// The same with vertical cylinders in the scene (the existing signature is unchanged).
+inline float first_hit_cyl(const Eigen::Vector3f& origin, const Eigen::Vector3f& d, std::span<const SceneCyl> cyls)
+{
+    float best = detail::kInf;
+    for (const SceneCyl& c : cyls) best = std::min(best, detail::cyl_entry(origin, d, c));
+    return best;
+}
+inline float first_hit(const Eigen::Vector3f& origin, const Eigen::Vector3f& d, std::span<const SceneBox> boxes,
+                       std::span<const SceneCyl> cyls, std::span<const SceneWall> walls, bool floor, float dilate = 0.0f)
+{
+    return std::min(first_hit(origin, d, boxes, walls, floor, dilate), first_hit_cyl(origin, d, cyls));
 }
 
 // The unit direction of the (ring elevation, azimuth) beam.
