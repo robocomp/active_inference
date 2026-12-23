@@ -35,6 +35,7 @@
 #include "../../common/ai_belief/parts_geometry.h"       // the solid from the manifest's one parts table (K2a)
 #include "../../common/concept_manifest/shape_parts.h"   // rc::manifest::ShapePart
 #include "countable_mask_complement.h"   // dining free space: the camera mask complement term
+#include "countable_point_mixture.h"       // the camera point mixture (box/clutter/wall), shared with the cylinder
 #include "countable_face_obs.h"           // rc::face::Input (labeller_camera)
 #include "../../common/concept_manifest/size_mixture_math.h"   // rc::manifest::SizeComponent (TB1)
 #include "../../common/ai_belief/recursive_laplace.h"   // shared predict/MAP/Woodbury engine
@@ -644,6 +645,7 @@ struct CountableFrame
 };
 
 class CountableBelief;
+using PointMixture = PointMixtureT<CountableBeliefParams, WallRef>;
 // OF1 per-support engines: a resting body's COMMON-MODE base in the evidence. Given support k the body's base β is ONE unknown,
 // β ~ N(μ_k, σ_k²) (σ_k² = bottom_face_var()), shared by every camera point of every frame — not an independent error per point.
 // Each measured update adds its camera points' energy as a quadratic in β about the base it ran at (b_t):
@@ -855,7 +857,7 @@ public:
                                                                  // →1 ⇒ the cloud is a wall, not a bed
     // Stage the wall the per-point mixture explains with, WITHOUT running an update. Only self_test needs this
     // (production stages it via update(frame)); it lets the test score clouds against a known wall directly.
-    void set_frame_wall_for_test(const WallRef& w, std::vector<Eigen::Vector2f> outline = {}) { point_wall_ = w; point_polygon_ = std::move(outline); }
+    void set_frame_wall_for_test(const WallRef& w, std::vector<Eigen::Vector2f> outline = {}) { point_mix_.stage(w, outline); }
     // Centre of the BACK face: (cx,cy) + (h/2)·R(yaw)·ŷ, the state's local +Y face — the face the birth put on its wall
     // (R(yaw)·ŷ = −n, countable_birth_footprint.h) and the one the mode prior's front (local −Y) is opposite to. WF1: carried by
     // the state, not recomputed from the room. Public so the fitter can query the nearest wall at it.
@@ -953,8 +955,7 @@ public:
     float update_frame(const CountableFrame& frame)
     {
         if (params_.persistent) return update_persistent_cycle(frame);
-        point_wall_ = frame.wall;
-        point_polygon_ = frame.room_polygon;                 // WF1 r3 (re-review M2): the mode prior needs the outline on this path too
+        point_mix_.stage(frame.wall, frame.room_polygon);                 // WF1 r3 (re-review M2): the mode prior needs the outline on this path too
         sanitize_covariance();
         const Eigen::Matrix<float, 6, 1> before = state_.vec();
         const float qs = q_scale_of(frame.dt_s);
@@ -1512,11 +1513,10 @@ private:
     bool            has_room_interior_ = false;
     // This frame's nearest wall, stashed by update() so the const mixture hook can use it as a competing
     // explanation. ok==false (no room polygon) ⇒ the wall component is inert and the mixture is box+clutter.
-    WallRef         point_wall_;
+    PointMixture    point_mix_;     // the camera mixture + this frame's staged wall/outline (countable_point_mixture.h)
     std::optional<Eigen::Vector3f> view_origin_;   // TB1 r2 (N1): the camera origin of the update running (camera_visibility only)
     int measured_updates_ = 0;   // TB1 r3 (R2-2), see measured_updates()
     int absorbed_updates_ = 0;   // Fable step 1, see absorbed_updates()
-    std::vector<Eigen::Vector2f> point_polygon_;   // WF1 r2 (I-A): the outline staged with point_wall_ (the mode prior's attachment factor)
     mutable bool    report_curvature_ = false;     // WF1 r2 (I-D): see CountableEngineModel::set_report_curvature
     mutable Eigen::Matrix<double, 6, 6> wall_chan_cov_ = Eigen::Matrix<double, 6, 6>::Zero();   // WF1 r3 (N1)
     mutable bool    has_wall_chan_cov_ = false;
