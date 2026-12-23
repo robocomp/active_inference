@@ -522,6 +522,12 @@ struct CountableBeliefParams
     float footprint_moment_precision = 0.0f;
     float footprint_moment_completeness_gain = 0.0f;
     float footprint_moment_min_completeness  = 0.02f;
+    // Cylinder primitive (spec 2026-12-23-cylinder-primitive; cylinder_belief.h). Inert defaults: no box path reads them.
+    // cylinder: the class's solid is ONE vertical cylinder (θ = cx, cy, H, r) run by CylinderBelief. prior_radius_m / prior_radius_std:
+    // the class prior on r (m); ≤ 0 = unset (CylinderBelief then takes the box's footprint prior, w = 2r).
+    bool  cylinder         = false;
+    float prior_radius_m   = -1.0f;
+    float prior_radius_std = -1.0f;
 };
 
 // One fitted frame's evidence: room-frame points and per-point measurement variance R (m²). Empty R ⇒ base

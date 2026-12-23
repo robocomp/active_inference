@@ -64,6 +64,13 @@ target_compile_options(headboard_sdf_test PRIVATE -O2)
 target_link_libraries(headboard_sdf_test PRIVATE Eigen3::Eigen)
 add_test(NAME headboard_sdf_test COMMAND headboard_sdf_test)
 
+# Task 5 (cylinder primitive): CylinderBelief on the persistent engine. Run: ./cylinder_belief_test
+add_executable(cylinder_belief_test cylinder_belief_test.cpp ../src/countable_belief.cpp ../src/cylinder_belief.cpp)
+target_include_directories(cylinder_belief_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(cylinder_belief_test PRIVATE -O2)
+target_link_libraries(cylinder_belief_test PRIVATE Eigen3::Eigen)
+add_test(NAME cylinder_belief_test COMMAND cylinder_belief_test)
+
 # K1: a HANGING countable class (the hood): span, SDF, beam part, birth height evidence, select box. Run: ./hanging_box_test
 add_executable(hanging_box_test hanging_box_test.cpp ../src/countable_belief.cpp)
 target_include_directories(hanging_box_test PRIVATE ../src ../../common ../../common/media_transport ../../common/concept_manifest)
