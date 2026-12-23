@@ -2287,8 +2287,9 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         if (cfg_.lidar_measures_on_gated and have_cam)
         {
             frame.view_cam = cam_origin_room;
-            frame.complement = build_complement(inst, observation.slice_index, zed_T_room, cam_origin_room, mot_membership_var,
-                                                frame.foreign_boxes);
+            if (cfg_.mask_complement)   // Model.MaskComplement (12-23): false drops the camera free-space term (replay's --no-complement, live)
+                frame.complement = build_complement(inst, observation.slice_index, zed_T_room, cam_origin_room, mot_membership_var,
+                                                    frame.foreign_boxes);
         }
         frame.lidar_look_weight = lidar_look_weight(inst);   // FX2: the sweep's nominal looks (its own ACF)
         inst.dbg_ray_n = ray_count(frame);

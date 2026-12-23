@@ -403,6 +403,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "TB1 r1: camera FREE SPACE — the ray from the camera to each camera point is empty; the length of it the solid occupies is a residual (needs the frame's camera origin)");
     out.face_observations      = getb("Model.FaceObservations", false,
             "step 3b: the camera measures the box by <=4 face observations per frame (seen = Gaussian, cut/hidden = one-sided) instead of per-point residuals (box-only classes)");
+    out.mask_complement        = getb("Model.MaskComplement", true,
+            "the camera mask-complement (free-space) term on the persistent path; false = off (12-23: with face terms off it never helped and flipped yaw on masks missing a part; results 2026-12-23-complement-faces-off.md)");
     out.face_occlusion         = getb("Model.FaceOcclusion", false,
             "step 3: the face observations' visibility renderer also censors a face plane hidden by walls / neighbours (mask-conditioned); off until the model has P(wall solid)");
     out.face_resolved          = getb("Model.FaceResolved", false,

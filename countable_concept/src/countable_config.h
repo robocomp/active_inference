@@ -289,6 +289,7 @@ struct CountableConfig
     bool  size_from_prior        = false;   // Model.SizeFromPrior (2026-12-21): CountableBeliefParams::size_from_prior
     bool  face_resolved          = false;   // Model.FaceResolved (2026-12-20): CountableBeliefParams::face_resolved
     bool  face_observations      = false;   // Model.FaceObservations (step 3b, 2026-12-20): CountableBeliefParams::face_observations
+    bool  mask_complement        = true;    // Model.MaskComplement (2026-12-23): false = no camera mask-complement term (live counterpart of replay --no-complement)
     bool  footprint_residual     = false;
     // C2v symmetry-quotient chart (PRECISION_AS_INFORMATION.md Stage 3): optimise the footprint in [s,a₁,a₂]
     // so the 4 box representatives collapse to one point — no fold/flip/mode-accumulator, no 90°/180° yaw snaps,
