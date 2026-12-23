@@ -309,6 +309,7 @@ struct JointProblem
     long evals = 0;
     const Constraints* C = nullptr; int oN = 0;   // neighbour unknowns start at oN (6 each)
     std::vector<int> cidx;                        // the coordinates the constraint energy depends on: θ and the neighbour unknowns
+    std::vector<int> fixed;                       // spec 2026-12-23-frontal-depth-diagnostic: coordinates held (g = 0, identity row in H)
     JointProblem(const rc::CountableBelief& b, std::vector<LatentFrame> lf, const Constraints* c = nullptr) : B(b), LF(std::move(lf)), C(c)
     {
         for (auto& x : LF) { x.f.wall = rc::WallRef{}; x.f.room_axis_ok = false; x.f.room_polygon.clear(); }
@@ -438,6 +439,7 @@ struct JointProblem
         }
         build_c(z, H, g);
         for (int k = 6; k < D; ++k) { if (pv[k] > 0) { H(k, k) += 1.0 / pv[k]; g[k] += z[k] / pv[k]; } else { H.row(k).setZero(); H.col(k).setZero(); H(k, k) = 1.0; g[k] = 0.0; } }
+        for (int k : fixed) { H.row(k).setZero(); H.col(k).setZero(); H(k, k) = 1.0; g[k] = 0.0; }
     }
     // LM from z (F1's solver, cap `cap`): returns J at the end; it = iterations, hit = the cap was reached
     double lm(VecX& z, int cap, int& it, bool& hit)
@@ -604,12 +606,12 @@ static void joint_solve(const rc::CountableBelief& belief, const std::vector<Lat
                  ev_solve > 0 ? ms_solve / double(ev_solve) : nan);
 }
 
-static void energy_probe(const rc::CountableBelief& belief, const std::vector<rc::CountableFrame>& frames, std::string stem,
-                         const std::string& truth_file, const std::string& out_file)
+// one "STEM cx cy H w h yaw" line of a truth file (from_chars; the stem without directory or .bin)
+static std::optional<Vec6d> read_truth(const std::string& file, std::string stem)
 {
     if (const auto sl = stem.find_last_of('/'); sl != std::string::npos) stem = stem.substr(sl + 1);
     if (const auto dot = stem.rfind(".bin"); dot != std::string::npos) stem = stem.substr(0, dot);
-    std::ifstream tf(truth_file); std::string line; std::optional<Vec6d> truth;
+    std::ifstream tf(file); std::string line; std::optional<Vec6d> truth;
     while (std::getline(tf, line))
     {
         std::vector<std::string_view> tok;
@@ -619,6 +621,83 @@ static void energy_probe(const rc::CountableBelief& belief, const std::vector<rc
         for (int j = 0; j < 6; ++j) { const auto t = tok[std::size_t(j + 1)]; const auto [q, ec] = std::from_chars(t.data(), t.data() + t.size(), v[j]); good = good and ec == std::errc{}; }
         if (good) truth = v;
     }
+    return truth;
+}
+
+// spec 2026-12-23-frontal-depth-diagnostic: on the front set (look 0), the solve E, the truth T* (latents minimised), the
+// front-preserving depth line through T*, and four solver starts; channel energies relative to R = (truth, zero latents).
+static void front_diag(const rc::CountableBelief& belief, const std::vector<LatentFrame>& all, const Vec6d& birth, Vec6d T,
+                       const std::string& stem, const std::string& out_file)
+{
+    using VecX = Eigen::VectorXd;
+    std::vector<LatentFrame> LF; for (const auto& x : all) if (x.look < 1) LF.push_back(x);
+    JointProblem P(belief, LF, nullptr);
+    // E: the front joint solve exactly as joint_solve (both fronts from birth, the lower J kept)
+    std::array<VecX, 2> z; std::array<double, 2> Jm{}; std::array<int, 2> it{}; std::array<bool, 2> hit{};
+    for (int k = 0; k < 2; ++k)
+    {
+        z[std::size_t(k)] = VecX::Zero(P.D); z[std::size_t(k)].head<6>() = birth; z[std::size_t(k)][5] += k * M_PI;
+        Jm[std::size_t(k)] = P.lm(z[std::size_t(k)], 200, it[std::size_t(k)], hit[std::size_t(k)]);
+    }
+    const int best = Jm[1] < Jm[0] ? 1 : 0; const VecX zE = z[std::size_t(best)]; const double JE = Jm[std::size_t(best)];
+    const Vec6d E6 = zE.head<6>();
+    T[5] = E6[5] + std::remainder(T[5] - E6[5], 2 * M_PI);   // the estimate's branch, by 2π only (front and back stay distinct)
+    // channel energies relative to R = (T, zero latents): exact, the three parts of a frame are additive by construction
+    const auto chan = [&](const VecX& zz)
+    {
+        std::array<double, 4> e{0, 0, 0, 0};
+        for (const auto& x : LF)
+        {
+            Vec6d c, l; P.states(zz, x, c, l); const Vec6d th = zz.head<6>();
+            const double r = frame_E(belief, x.f, T, T, T);
+            e[0] += frame_E(belief, x.f, c, T, T) - r; e[1] += frame_E(belief, x.f, T, l, T) - r; e[2] += frame_E(belief, x.f, T, T, th) - r;
+        }
+        for (int k = 6; k < P.D; ++k) if (P.pv[k] > 0) e[3] += 0.5 * zz[k] * zz[k] / P.pv[k];
+        return e;
+    };
+    // θ held, latents minimised from zero
+    const auto at = [&](const Vec6d& th, double& J)
+    {
+        P.fixed = {0, 1, 2, 3, 4, 5}; VecX zz = VecX::Zero(P.D); zz.head<6>() = th; int i = 0; bool h = false;
+        J = P.lm(zz, 200, i, h); P.fixed.clear(); return zz;
+    };
+    // b̂: the local depth axis (yaw + π/2, the h direction) signed away from the look-0 camera
+    const auto& f0 = LF.front().f;
+    const Eigen::Vector3f cam = f0.view_cam ? *f0.view_cam
+        : [&] { const Eigen::Vector2f c = f0.camera_xy.value_or(f0.robot_xy); return Eigen::Vector3f(c.x(), c.y(), 0.0f); }();
+    Eigen::Vector2d bh(-std::sin(T[5]), std::cos(T[5]));
+    if (bh.dot(Eigen::Vector2d(T[0] - cam.x(), T[1] - cam.y())) < 0) bh = -bh;
+    const auto line = [&](double d) { Vec6d th = T; th[4] += d; th[0] += 0.5 * d * bh.x(); th[1] += 0.5 * d * bh.y(); return th; };
+    std::ofstream o(out_file, std::ios::app); o.imbue(std::locale::classic());
+    std::ofstream os(out_file + ".scan.csv", std::ios::app); os.imbue(std::locale::classic());
+    const auto put6 = [](std::ostream& s, const Vec6d& v) { for (int i = 0; i < 6; ++i) s << ',' << v[i]; };
+    const auto put4 = [](std::ostream& s, const std::array<double, 4>& v) { for (double x : v) s << ',' << x; };
+    // E row as joint_solve prints θ (default precision), for the bit-identity check against the gate's front row
+    o << stem << ",E," << best << ',' << JE; put6(o, E6); put4(o, chan(zE)); o << '\n';
+    double JT = 0; const VecX zT = at(T, JT);
+    o << stem << ",T," << 0 << ',' << JT; put6(o, T); put4(o, chan(zT)); o << '\n';
+    std::vector<double> ds; for (int k = -15; k <= 15; ++k) ds.push_back(0.02 * k); ds.push_back(E6[4] - T[4]);
+    for (double d : ds)
+    {
+        double J = 0; const VecX zz = at(line(d), J);
+        os << stem << ',' << d << ',' << J; put6(os, zz.head<6>()); put4(os, chan(zz)); os << '\n';
+    }
+    const std::array<double, 4> dy{0.0, 20.0 * M_PI / 180.0, -20.0 * M_PI / 180.0, M_PI};
+    for (int s = 0; s < 4; ++s)
+    {
+        VecX zz = VecX::Zero(P.D); zz.head<6>() = T; zz[5] += dy[std::size_t(s)]; int i = 0; bool h = false;
+        const double J = P.lm(zz, 200, i, h);
+        o << stem << ",S" << s << ',' << i << ',' << J; put6(o, zz.head<6>()); put4(o, chan(zz)); o << '\n';
+    }
+    std::fprintf(stderr, "replay: front diag %s: J(E) %.2f J(T*) %.2f, %zu frames, %ld evals\n", stem.c_str(), JE, JT, LF.size(), P.evals);
+}
+
+static void energy_probe(const rc::CountableBelief& belief, const std::vector<rc::CountableFrame>& frames, std::string stem,
+                         const std::string& truth_file, const std::string& out_file)
+{
+    const std::optional<Vec6d> truth = read_truth(truth_file, stem);
+    if (const auto sl = stem.find_last_of('/'); sl != std::string::npos) stem = stem.substr(sl + 1);
+    if (const auto dot = stem.rfind(".bin"); dot != std::string::npos) stem = stem.substr(0, dot);
     if (not truth) { std::fprintf(stderr, "replay: --energy-probe: no truth line for %s\n", stem.c_str()); return; }
     std::vector<rc::CountableFrame> sens = frames;
     for (auto& f : sens) { f.wall = rc::WallRef{}; f.room_axis_ok = false; f.room_polygon.clear(); }   // camera + LiDAR only
@@ -661,6 +740,7 @@ int main(int argc, char** argv)
     bool seed_h_rule = false, theta_cov = false, wall_geom = false;
     // --energy-probe TRUTH OUT (spec 2026-12-21-truth-stationary): the data energy at the truth and at the final estimate, its
     // gradient at the truth, and its minimum started at the truth, on every 12th update frame; one CSV row appended to OUT.
+    std::string fd_truth_file, fd_out_file;   // spec 2026-12-23-frontal-depth-diagnostic: --front-diag TRUTH OUT
     std::string probe_truth_file, probe_out_file; std::vector<rc::CountableFrame> probe_frames_v; long probe_k = 0;
     // amendment 12-22: --latent-probe TRUTH OUT (F1) and --probe-zmin Z (F2: points/rays below Z dropped from the probe frames)
     std::string latent_truth_file, latent_out_file; std::vector<LatentFrame> latent_frames_v; long latent_k = 0; int view_c = -1, view_l = -1;
@@ -702,6 +782,7 @@ int main(int argc, char** argv)
         if (k == "--standoff" and i + 1 < argc) { standoff_manifests = argv[++i]; continue; }
         if (k == "--placement" and i + 1 < argc) { placement_manifests = argv[++i]; continue; }
         if (k == "--rebirth" and i + 1 < argc) { rebirth_file = argv[++i]; continue; }
+        if (k == "--front-diag" and i + 2 < argc) { fd_truth_file = argv[++i]; fd_out_file = argv[++i]; joint_out_file = fd_out_file + ".joint.csv"; continue; }
         if (k == "--energy-probe" and i + 2 < argc) { probe_truth_file = argv[++i]; probe_out_file = argv[++i]; continue; }
         if (k == "--latent-probe" and i + 2 < argc) { latent_truth_file = argv[++i]; latent_out_file = argv[++i]; continue; }
         if (k == "--constraints" and i + 1 < argc) { constraints_mode = argv[++i]; continue; }
@@ -1338,9 +1419,15 @@ int main(int argc, char** argv)
             }
         }
         const Constraints* cp = cons ? &*cons : nullptr;
-        if (not std::getenv("JOINT_ONLY_FRONT")) joint_solve(belief, joint_frames_v, jlook + 1, *joint_birth, stem, "all", o, cp);
+        if (not fd_out_file.empty())
+        {
+            const auto truth = read_truth(fd_truth_file, stem);
+            if (not truth) { std::fprintf(stderr, "replay: --front-diag: no truth line for %s\n", stem.c_str()); return 2; }
+            front_diag(belief, joint_frames_v, *joint_birth, *truth, stem, fd_out_file);
+        }
+        else if (not std::getenv("JOINT_ONLY_FRONT")) joint_solve(belief, joint_frames_v, jlook + 1, *joint_birth, stem, "all", o, cp);
         if (joint_ngood > 0 and joint_ngood < jlook + 1 and not std::getenv("JOINT_ONLY_FRONT")) joint_solve(belief, joint_frames_v, joint_ngood, *joint_birth, stem, "good", o, cp);
-        joint_solve(belief, joint_frames_v, 1, *joint_birth, stem, "front", o, cp);   // amendment: look 0 (frontal, ~2.4 m) alone, report-only
+        if (fd_out_file.empty()) joint_solve(belief, joint_frames_v, 1, *joint_birth, stem, "front", o, cp);   // amendment: look 0 (frontal, ~2.4 m) alone, report-only
     }
     const bool defaults = not missing.empty() or not reader.diag().bad.empty();
     if (defaults and not allow_defaults)

@@ -140,12 +140,14 @@ static std::vector<rc::test::SceneWall> walls()
 { return {{{-kHalf, -kHalf}, {kHalf, -kHalf}, 3}, {{kHalf, -kHalf}, {kHalf, kHalf}, 3}, {{kHalf, kHalf}, {-kHalf, kHalf}, 3}, {{-kHalf, kHalf}, {-kHalf, -kHalf}, 3}}; }
 static std::uint64_t key(std::initializer_list<std::uint64_t> v)
 { std::uint64_t h = 1469598103934665603ull; for (auto x : v) { h ^= x + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2); h *= 1099511628211ull; } return h; }
-static Obj draw_obj(int id, bool sofa, bool wall)
+static Obj draw_obj(int id, bool sofa, bool wall, bool fridge = false)
 {
     std::mt19937_64 g(key({11, std::uint64_t(id)}));
     std::normal_distribution<float> n;
     const auto pos = [&](float m, float s) { float v; do v = m + s * n(g); while (v < 0.5f); return v; };
-    Obj o; o.w = pos(1.95f, 0.35f); o.d = pos(0.92f, 0.08f); o.H = pos(0.85f, 0.07f); o.sofa = sofa;
+    Obj o; o.sofa = sofa;
+    if (fridge) { o.w = pos(0.60f, 0.08f); o.d = pos(0.60f, 0.08f); o.H = pos(1.90f, 0.30f); }   // spec 2026-12-23: the refrigerator card's priors
+    else { o.w = pos(1.95f, 0.35f); o.d = pos(0.92f, 0.08f); o.H = pos(0.85f, 0.07f); }
     o.yaw = float(g() % 4) * float(M_PI) / 2;
     std::uniform_real_distribution<float> u(-0.3f, 0.3f);
     const float a = u(g), b = u(g);
@@ -567,7 +569,7 @@ static rc::CountableConfig load(const fs::path& box, const fs::path& manifests, 
     fs::create_directories(box / "common"); fs::create_directories(box / "sofa_concept" / "etc");
     fs::copy(manifests, box / "common" / "concept_manifest", fs::copy_options::recursive | fs::copy_options::overwrite_existing);
     std::ifstream in(card); std::string txt((std::istreambuf_iterator<char>(in)), {});
-    if (not sofa) txt.resize(txt.find("\n[shape]") + 1);   // the solid truth gets the same card without its parts: a matching model
+    if (const auto sp = txt.find("\n[shape]"); not sofa and sp != std::string::npos) txt.resize(sp + 1);   // the solid truth gets the same card without its parts: a matching model
     std::ofstream(box / "common" / "concept_manifest" / "sofa.concept.toml") << txt;
     fs::copy_file(cfg_file, box / "sofa_concept" / "etc" / "config.toml", fs::copy_options::overwrite_existing);
     fs::current_path(box / "sofa_concept");
@@ -671,7 +673,8 @@ int main(int argc, char** argv)
         rc::CountableConfig cfg = load(box, man, cfgf, card, sh == 1); cfg.replay_dump = dump;
         const char* dd = std::getenv("MV_DUMP_DIR");
         const bool nbm = dd and std::getenv("MV_NEIGHBOURS") and std::string(std::getenv("MV_NEIGHBOURS")) == "1";   // S2: wall sofas + nightstand neighbours   // truth-stationary test: only sofa shape, M0, V5, with a named dump per run
-        if (dd) { if (sh != 1) continue; cfg.replay_dump = true; }
+        const bool solid = dd and std::getenv("MV_SOLID") and std::string(std::getenv("MV_SOLID")) == "1";   // spec 2026-12-23: fridge-shaped boxes
+        if (dd) { if (sh != (solid ? 0 : 1)) continue; cfg.replay_dump = true; }
         for (int id = 0; id < (dump ? 1 : 20); ++id) for (int pl = 0; pl < 2; ++pl) for (int vi = 0; vi < 4; ++vi) for (std::size_t m = 0; m < kFaults.size(); ++m)
         {
             const Fault& fl = kFaults[m];
@@ -679,9 +682,10 @@ int main(int argc, char** argv)
             if (dump and (vi != 2 or m != 0 or pl != 0)) continue;
             if (dd and (vi != 2 or m != 0)) continue;
             if (nbm and (pl != 0 or id >= 20)) continue;
+            if (solid and pl != 0) continue;
             if (job++ % nsh != shard) continue;
             const int oid = dump ? 2000 : id;   // the check run is not one of the 20
-            Obj o = draw_obj(oid, sh == 1, pl == 0); std::vector<Look> Ls;
+            Obj o = draw_obj(oid, sh == 1, pl == 0, solid); std::vector<Look> Ls;
             std::vector<NbTruth> nbt; if (nbm) { nbt = add_neighbours(o, id); for (const auto& q : nbt) o.nbx.push_back(q.box); }
             for (std::size_t k = 0; k < kViews[vi].deg.size(); ++k)
                 Ls.push_back(make_look(o, oid, pl, vi, int(k), kViews[vi].deg[k], fl.kind == 'X' ? (k == 4 ? kFaults[2] : kFaults[0]) : fl));
@@ -692,11 +696,11 @@ int main(int argc, char** argv)
             BoxFilter B(o.yaw); int k = 0; for (const auto& L : Ls) { B.add(look_sides(L, o.sofa, o.yaw), T[std::size_t(sh)]); put(k++, "box", B.est()); }
             for (const bool li : {true, false})
             {
-                if (nbm and not li) continue;
+                if ((nbm or solid) and not li) continue;
                 const long p0 = out.n_pose, o0 = out.n_odo, s0 = out.n_sensor;
                 if (dd)
                 {
-                    const std::string nm = std::format("syn_{}{:02d}_{}", nbm ? "nb" : pl ? "free" : "wall", id, li ? "live" : "cam");
+                    const std::string nm = std::format("syn_{}{:02d}_{}", nbm ? "nb" : solid ? "fridge" : pl ? "free" : "wall", id, li ? "live" : "cam");
                     g_dump_as = (fs::path(dd) / (nm + ".bin")).string();
                     std::ofstream(fs::path(dd) / "truth.txt", std::ios::app) << std::format("{} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f} {:.6f}\n", nm, o.c.x(), o.c.y(), o.H, o.w, o.d, o.yaw);
                     if (nbm) write_nb_files(fs::path(dd), nm, man / "nightstand.concept.toml", nbt, id);
