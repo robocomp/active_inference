@@ -1,6 +1,10 @@
 # The countable object's generative model — one likelihood for every class
 
-Status 2026-12-20 (branch feat/view-information). This page is the **target**: every term the engine uses should appear here
+Status 2026-12-23 (branch feat/view-information). The engine's likelihood is unchanged since 12-20. What changed is the
+measurement of it: §3.1 now lists every camera term the default path actually runs, including the mask complement (§3.1.3),
+which this page had omitted. The 12-21…12-23 experiments that rule on its terms are in §7.
+
+This page is the **target**: every term the engine uses should appear here
 with its code location and status. Each change to the observation model must name the term it implements or corrects. A
 change that matches no term is a patch, and is refused, or the page is amended first.
 
@@ -34,17 +38,97 @@ The class prior is counted **once**: at the first update, at the class mean, wit
 
 ```
 log p(Z_t | θ, b, e=1) = log p(D_t | θ)                       detection / association  (§3.4)
-                       + w_cam · Σ_{k=1..4} log L^cam_k(θ + B_cam b)    camera faces (§3.1)
-                       + w_L   · Σ_k        log L^L_k(θ + B_L b)        LiDAR faces  (§3.2)
-                       + log p_struct(θ | room)                          structure    (§3.3)
+                       + w_cam · log L^cam(Z_cam | c)                   camera, c = θ + s_cam + b_cam  (§3.1)
+                       + w_L   · log L^L(Z_L | l)                       LiDAR,  l = θ + s_L + b_L     (§3.2)
+                       + log p_struct(θ | room)                          structure, θ only             (§3.3)
 ```
+
+- The three channels are evaluated at three different states: the camera at c, the LiDAR at l, the structure at θ. s_cam,
+  s_L are the per-channel shape latents (prior variance layer_spread²/12), b_cam, b_L the common-mode latents. Each channel
+  can therefore prefer its own box; θ is their compromise through the latent priors. This is what the 12-23 channel-state
+  measurement reads (§7).
 
 - w_cam and w_L are the per-frame tempering weights FX1 and FX2 (`FrameLatents::camera_weight`, `lidar_weight`).
 - Reference: `persistent_engine.h::accumulate_channels` and `data_energy` (≈ l. 924–1035).
 
-### 3.1 Camera faces (the face term) — LIVE when `Model.FaceObservations` and a complement is staged
+### 3.1 Camera
 
-Code: `src/countable_face_obs.h::accumulate`. Selected by `CountableEngineModel::camera_points_off`.
+The camera channel has two alternative data terms and a set of extras that run with the default one:
+
+```
+log L^cam(c) = Σ_points log u(p | c)                     point term (§3.1.1)        — LIVE, the default
+             − E_top(c) − E_footprint(c)                 extras (§3.1.2)            — LIVE with the point term
+             − E_complement(c)                           mask complement (§3.1.3)   — LIVE when the fitter stages it
+or, with Model.FaceObservations (default false):
+log L^cam(c) = Σ_{k=1..4} log L_k(c)                     face term (§3.1.4)         — FLAG; failed its tests (§7)
+```
+
+Dispatch: `CountableEngineModel::accumulate_camera_extra` (`src/countable_belief.cpp:1182`). `camera_points_off` selects the
+face term; then neither the footprint boost nor the complement runs.
+
+#### 3.1.1 Point term — LIVE
+
+Each mask point p is a mixture of box / clutter / wall (`countable_belief.cpp:174`, `mixture_unnormalized`):
+
+```
+u(p | c) = (1 − ε − π_w) · ℓ_box(p | c) + ε · clutter + π_w · wall(p)
+```
+
+ℓ_box has two forms, chosen per frame:
+- **Ray form** (`Model.CameraVisibility` and the frame carries rays; `camera_log_box`, `countable_belief.cpp:105`):
+  log ℓ_box = log Φ(m / σ_lat) − (t − ρ)² / 2R. t is where the ray from the camera through p enters the box, ρ the point's
+  range, m the signed lateral margin of the ray inside the silhouette, σ_lat = (pixel σ / f) · ρ. Box-only: it refuses a
+  union of parts (EC1).
+- **Nearest-face form** (otherwise, and for every parts class): ℓ_box = N(sdf(p; c); 0, R), the signed distance to the
+  nearest face of the union of parts.
+
+**GAP:** information grows with the point count, bounded only by b_cam (Fable §2.2: "counted per point").
+**Measured 12-23:** on the synthetic sofas the point term alone is unbiased in depth (§7, row P2). The earlier suspicion that
+the nearest-face form on a union pulls depth is refuted.
+
+#### 3.1.2 Extras — LIVE
+
+- **Top anchor** on H (`accumulate_top`).
+- **Footprint / depth-unobservability boosts** (`accumulate_footprint`, `Model.DepthUnobsPrecision`): skipped when the size
+  comes from the prior. Measured 12-23 (§7, P1): switching them off changes nothing in the sofa depth error.
+
+#### 3.1.3 Mask complement (the rendered-mask term) — LIVE when staged
+
+Code: `src/countable_mask_complement.h` (owner 12-13), `CountableBelief::accumulate_mask_complement`
+(`countable_belief.cpp:1218`). Staged by the fitter when `lidar_measures_on_gated` and a camera is present
+(`countable_fitter.cpp:2286`); replays rebuild it from the dump.
+
+The point term scores only "the object is HERE" (mask pixels). The complement is the other half of the mask's likelihood:
+"the object is NOT here". The model's camera-facing faces are rendered as quadrature samples x (grid per face, each solid part),
+and each sample's pixel is scored against the mask:
+
+```
+E_complement(c) = Σ_x  w_x · c_x · (−log(1 − a_x κ))          κ = (1 − 2ε)/(1 − ε)
+```
+
+- w_x: the sample's image area over the image area one camera point stands for (a complement pixel weighs what a mask pixel
+  weighs in §3.1.1).
+- c_x = 1 − Φ(s/σ_px): probability that the sample's pixel is OUTSIDE the mask (s the signed pixel distance to the mask
+  boundary, σ_px the projection σ of `countable_mask_membership.h`).
+- a_x = V · (1 − τ) · P_in: probability that the object is visible there. V = Φ((t_o − ρ)/σ_o), occlusion by walls and the
+  other objects' boxes (`first_room_crossing`); τ the part's transmission (no class sets one); P_in the box/disc outline
+  mixture (round tables).
+- ε = `Model.MaskPixelErrorRate`, the mask's per-pixel error rate. An outside label costs at most −log(ε/(1−ε)), never ∞.
+- **Stated limits** (in the header): self-occlusion among the object's own parts is not modelled; image-border samples give
+  nothing; the proportions' derivative is not taken.
+
+**Measured 12-23 (§7, P2).** This is the strongest depth term in the camera channel, in both directions:
+- single box (fridge): it is what bounds depth. Without it the camera state drifts ~30 cm deep and the solved depth error
+  grows by 17.5 cm (median, 20/20 scenes).
+- union of parts (sofa, armchair): it is the cause of the ~30 cm shallow pull of the camera state. Without it the camera state
+  at the truth sits at the true depth on the synthetic sofas (−30.1 → 0.0 cm), and the solved depth error drops by 14.9 cm
+  (synthetic) / 10.5 cm (Webots).
+- **GAP (open):** why a parts union makes it pull shallow. Candidates: card proportions ≠ the object's (predicted faces on
+  non-mask pixels unless the box shrinks); unmodelled self-occlusion; the wall occlusion V for objects against a wall.
+
+#### 3.1.4 Face term — FLAG (`Model.FaceObservations`, default false)
+
+Code: `src/countable_face_obs.h::accumulate`.
 
 For each vertical face k with outward direction d_k, the term is a two-state mixture:
 
@@ -92,6 +176,17 @@ E_L = Σ_i E_i(θ)        (κ ≡ 1, rev 3.3.11)
 - m_k = 1 − Π_j(1 − ranged_j · labelled_j · resolved_j), resolved per lattice axis (1−e^{−N_el})(1−e^{−N_az}) (amendment A2).
 
 Flag `Model.LidarFaceObservations`. Spec: as for §3.1.
+
+**Status 12-23.** Built behind the flag and FAILED its rule (12-21, A3: sizes not within 2σ); with the camera faces it failed
+every rule of the faces arm (12-23: faces leave the hidden depth free; walls then fix depth but width/yaw/front are lost). The
+beam term stays the LiDAR channel. Measured 12-23 on the synthetic sofas: the LiDAR state holds the true depth (§7, P2), so
+the "pins depth through the card's seat/back split" concern above is not what biases the sofa.
+
+**Generic primitives (in progress, cylinder plan 2026-12-23).** `common/ai_belief/primitive.h` (Cyl, Box: sdf, ray entry +
+margin, support, gradients in each primitive's parameters) and `common/ai_belief/beam_convex.h` (the same per-ray beam
+likelihood for any convex primitive through its sdf; W mirrors `accumulate_beam_rays`). Not wired into any box model; the
+cylinder (θ = cx, cy, H, r) uses them through the engine's optional `beam_accumulate` hook. Unions of primitives need the
+first-crossing order over parts, not yet designed.
 
 ### 3.3 Structure (class and room priors that enter every frame) — LIVE
 
@@ -155,7 +250,23 @@ These are Stage A, Fable §6. Each is a property of the terms above, not of tuni
 
 ## 6. Order of work implied by the gaps
 
-1. §3.2 LiDAR faces + resolved factor. This is the dominant term, and the root of the depth error and of §3.4 GAP 1.
+Revised 12-23 (the 12-20 order put LiDAR faces first; they failed, §3.2, and the sofa depth bias was traced to §3.1.3):
+
+1. §3.1.3 GAP: why the mask complement pulls a union of parts shallow. Per-part / per-face decomposition of its energy along
+   the depth line on the synthetic sofas, then a design for the term on unions (proportions, self-occlusion, wall V).
 2. §3.4 GAP 2: R_det from the face σ. This is small, but needed so that association reads the same model.
 3. §4 identifiability of P_D vs absence, and §3.4 GAP 3 (survivor key). These are the decision rules of Fable step 1.
-4. Point fallback → faces for the parts classes (§3.1 fallback). After Stage A.
+4. Unions of primitives (first-crossing order over parts) for the camera ray form and the beam, after the cylinder.
+
+## 7. Experiments that rule on these terms (12-21 … 12-23)
+
+All under `docs/superpowers/results/`. Rules fixed before each run; one run, one scoring.
+
+| id | question | result |
+|---|---|---|
+| T1 | is the truth a stationary point of the joint energy? (`2026-12-21-truth-stationary`, follow-ups 12-22) | with the exact geometry yes (39/40), but the engine leaves it by ~6 cm in width (inference, not likelihood); the mask term alone is biased small (w −6.5, h −4 cm); on Webots a ~5.5 cm depth offset comes from geometry vs card — the same ~6 cm residual P2 finds in both sensors |
+| G1 | joint solve from birth over all frames (`2026-12-22-joint-solve-gate`) | FAIL (synthetic 8/20, 0/20); a frontal look measures width to 2 cm |
+| C1 | walls and neighbours as constraints (`2026-12-22-contact-constraints`) | FAIL: frontal depth 15 → 6 cm synthetic, unchanged on Webots |
+| C2 | camera + LiDAR faces, ± walls (`2026-12-23-contact-faces`) | FAIL every rule (§3.1.4, §3.2) |
+| P1 | where does the frontal depth error come from? (`2026-12-23-frontal-depth-diagnostic`) | sofa: latent compromise between a camera state ~30 cm shallow and a LiDAR state at the truth; fridge box: depth flat; footprint boosts not the cause |
+| P2 | what does the mask complement contribute? (`2026-12-23-mask-complement-probe`) | box: it holds depth (−17.5 cm error); parts union: it causes the 30 cm shallow pull (camera at the truth −30.1 → 0.0 cm without it) |
