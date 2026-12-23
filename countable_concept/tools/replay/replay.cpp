@@ -676,6 +676,16 @@ static void front_diag(const rc::CountableBelief& belief, const std::vector<Late
     o << stem << ",E," << best << ',' << JE; put6(o, E6); put4(o, chan(zE)); o << '\n';
     double JT = 0; const VecX zT = at(T, JT);
     o << stem << ",T," << 0 << ',' << JT; put6(o, T); put4(o, chan(zT)); o << '\n';
+    // amendment 12-23 (report-only): the channel states at E and T*: s_cam, mean b_cam over views, s_L, mean b_L over views
+    const auto lat = [&](const char* tag, const VecX& zz)
+    {
+        Vec6d bc = Vec6d::Zero(), bl = Vec6d::Zero();
+        for (int v = 0; v < P.Vc; ++v) bc += zz.segment<6>(P.oBc + 6 * v) / double(P.Vc);
+        for (int v = 0; v < P.Vl; ++v) bl += zz.segment<6>(P.oBL + 6 * v) / double(P.Vl);
+        o << stem << ',' << tag << ',' << P.Vc << ',' << P.Vl; put6(o, zz.segment<6>(P.oSc)); put6(o, bc); put6(o, zz.segment<6>(P.oSL)); put6(o, bl); o << '\n';
+    };
+    lat("LE", zE); lat("LT", zT);
+    if (std::getenv("FRONT_DIAG_LAT_ONLY")) { std::fprintf(stderr, "replay: front diag %s: latents only\n", stem.c_str()); return; }
     std::vector<double> ds; for (int k = -15; k <= 15; ++k) ds.push_back(0.02 * k); ds.push_back(E6[4] - T[4]);
     for (double d : ds)
     {

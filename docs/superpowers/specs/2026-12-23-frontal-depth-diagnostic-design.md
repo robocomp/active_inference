@@ -144,3 +144,14 @@ channel is named by the L-line attribution applied along the line to the deeper 
   truth-stationary follow-up already flagged. It is not tested here.
 - The line holds yaw, width, H and the lateral centre at the truth, so a preference that needs them is only classed, not explained.
 - F runs a box through the sofa configuration. Class-specific live settings of the real fridge agent are not exercised.
+
+## Amendment (owner 12-23, after the result): the channel states, report-only
+
+New rows LE and LT give the latents at E and at T\*:
+- s_cam and the mean b_cam over views;
+- s_L and the mean b_L over views.
+
+So the camera state's depth is θ_h + s_cam,h + b_cam,h. Run with `FRONT_DIAG_LAT_ONLY=1` (E and T\* only), arm D0, every scene.
+
+This is report-only, with no rule attached. It checks the reading in the result: that at T\* the camera's own state sits at a
+shallower depth than θ.
