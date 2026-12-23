@@ -1,0 +1,37 @@
+phase,noise,class,n,dof,g_an,g_fd,absdiff
+# phase0 noise0 cx: analytic 0.0000  fd -0.0000  convex 0.0000  (E -13358.438, E_convex -13358.441)
+# phase0 noise0 cy: analytic -659.9578  fd -659.9565  convex -660.0932  (E -13358.438, E_convex -13358.441)
+# phase0 noise0 H: analytic -1170.5171  fd -1170.5171  convex -1170.5168  (E -13358.438, E_convex -13358.441)
+# phase0 noise0 w: analytic -281.2711  fd -281.2711  convex -281.2712  (E -13358.438, E_convex -13358.441)
+# phase0 noise0 h: analytic 329.9776  fd 329.9783  convex 330.0466  (E -13358.438, E_convex -13358.441)
+# phase0 noise0 Newton step at truth (mm, mdeg): cx -0.00 cy 0.25 H 2.65 w 4.27 h -0.00 yaw 0.00  front-face shift 0.25 mm
+# phase0 noise0 yaw: analytic -0.0006  fd 0.0000  convex 0.0000  (E -13358.438, E_convex -13358.441)
+# phase0 noise1 cx: analytic -5.7886  fd -5.7886  convex -5.7883  (E -12680.759, E_convex -12680.762)
+# phase0 noise1 cy: analytic -1870.0429  fd -1870.0429  convex -1870.3292  (E -12680.759, E_convex -12680.762)
+# phase0 noise1 H: analytic -1182.4577  fd -1182.4577  convex -1182.4571  (E -12680.759, E_convex -12680.762)
+# phase0 noise1 w: analytic -349.7208  fd -349.7208  convex -349.7208  (E -12680.759, E_convex -12680.762)
+# phase0 noise1 h: analytic 935.0215  fd 935.0214  convex 935.1646  (E -12680.759, E_convex -12680.762)
+# phase0 noise1 Newton step at truth (mm, mdeg): cx -0.22 cy 0.62 H 2.74 w 5.55 h -0.00 yaw 88.26  front-face shift 0.62 mm
+# phase0 noise1 yaw: analytic -1534.1429  fd -1534.1430  convex -1534.0609  (E -12680.759, E_convex -12680.762)
+# noise 0: rays with any DOF |g_an - g_fd| > 1e-3·max(1,|g_fd|):
+#   inside silhouette  0 / 28094  (worst rel 7.11e-07)
+#   edge |m|<=3sigma   0 / 5941  (worst rel 1.17e-06)
+#   outside            0 / 42797  (worst rel 1.49e-08)
+#   summed over 16 phases: dof analytic / fd / convex
+#     cx        0.0000       0.0000       0.0000
+#     cy   -12968.7964  -12968.7754  -12970.6645
+#     H    -18861.7618  -18861.7618  -18861.7579
+#     w      -590.8087    -590.8087    -590.8082
+#     h      6484.3771    6484.3877    6485.3322
+#     yaw      -0.0092      -0.0000       0.0000
+# noise 1: rays with any DOF |g_an - g_fd| > 1e-3·max(1,|g_fd|):
+#   inside silhouette  0 / 28087  (worst rel 1.19e-06)
+#   edge |m|<=3sigma   0 / 5947  (worst rel 6.71e-06)
+#   outside            0 / 42798  (worst rel 1.48e-08)
+#   summed over 16 phases: dof analytic / fd / convex
+#     cx     -273.9246    -273.9246    -273.9258
+#     cy    -2958.3857   -2958.3857   -2959.2376
+#     H    -20105.4070  -20105.4070  -20105.3909
+#     w     -1114.4924   -1114.4923   -1114.4899
+#     h      1479.1928    1479.1929    1479.6188
+#     yaw   -1584.5322   -1584.5323   -1585.9062
