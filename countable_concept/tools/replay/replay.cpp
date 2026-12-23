@@ -89,14 +89,18 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <iomanip>
 #include <iterator>
+#include <memory>
 #include <limits>
 #include <optional>
 #include <map>
 #include <set>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include "countable_belief.h"
+#include "cylinder_belief.h"
 #include "countable_latent_inputs.h"
 #include "countable_neighbour_size.h"
 #include "../../../common/concept_manifest/layer_spread.h"
@@ -130,30 +134,50 @@ void print_set(const char* what, const std::set<std::string>& s)
 // ── the truth-stationary probe (spec 2026-12-21-truth-stationary) ──
 using Vec6d = Eigen::Matrix<double, 6, 1>;
 static rc::CountableBeliefState st6(const Vec6d& t) { return {float(t[0]), float(t[1]), float(t[2]), float(t[3]), float(t[4]), float(t[5])}; }
-static Vec6d nelder_mead(const std::function<double(const Vec6d&)>& f, Vec6d x0, const Vec6d& step, int max_eval, double& fbest)
+// The joint solve and the probe are written once over the belief type: the box (6 DOFs, θ = cx cy H w h yaw) and the cylinder (4, cx cy H r).
+template <int N> using VecD = Eigen::Matrix<double, N, 1>;
+template <class Bel> struct BelTraits;
+template <> struct BelTraits<rc::CountableBelief>
 {
-    std::array<Vec6d, 7> P; std::array<double, 7> F; P[0] = x0;
-    for (int i = 0; i < 6; ++i) { P[std::size_t(i + 1)] = x0; P[std::size_t(i + 1)][i] += step[i]; }
-    int ev = 0; for (std::size_t i = 0; i < 7; ++i) { F[i] = f(P[i]); ++ev; }
+    static constexpr int N = 6;
+    static rc::CountableBeliefState st(const Vec6d& t) { return st6(t); }
+    static std::array<float, 6> spread(const rc::CountableBelief& b) { return b.params().layer_spread_m; }
+    static const std::array<float, 6>& sig2_cam(const rc::CountableFrame& f) { return f.sig2_cam; }
+    static const std::array<float, 6>& sig2_L(const rc::CountableFrame& f) { return f.sig2_L; }
+};
+template <> struct BelTraits<rc::CylinderBelief>
+{
+    static constexpr int N = 4;
+    static rc::CylinderState st(const VecD<4>& t) { return {float(t[0]), float(t[1]), float(t[2]), float(t[3])}; }
+    static std::array<float, 4> spread(const rc::CylinderBelief& b) { const auto v = rc::CylinderEngineModel{const_cast<rc::CylinderBelief*>(&b)}.shape_spread(); return {v(0), v(1), v(2), v(3)}; }
+    // the frame's 6-arrays onto (cx, cy, H, r): r takes the w entry's variance / 4 (w = 2r), as CylinderBelief::frame_latents
+    static std::array<float, 4> sig2_cam(const rc::CountableFrame& f) { return {f.sig2_cam[0], f.sig2_cam[1], f.sig2_cam[2], 0.25f * f.sig2_cam[3]}; }
+    static std::array<float, 4> sig2_L(const rc::CountableFrame& f) { return {f.sig2_L[0], f.sig2_L[1], f.sig2_L[2], 0.25f * f.sig2_L[3]}; }
+};
+template <int N> static VecD<N> nelder_mead(const std::function<double(const VecD<N>&)>& f, VecD<N> x0, const VecD<N>& step, int max_eval, double& fbest)
+{
+    using Vn = VecD<N>; constexpr std::size_t M = N + 1; std::array<Vn, M> P; std::array<double, M> F; P[0] = x0;
+    for (int i = 0; i < N; ++i) { P[std::size_t(i + 1)] = x0; P[std::size_t(i + 1)][i] += step[i]; }
+    int ev = 0; for (std::size_t i = 0; i < M; ++i) { F[i] = f(P[i]); ++ev; }
     while (ev < max_eval)
     {
-        std::array<std::size_t, 7> o; for (std::size_t i = 0; i < 7; ++i) o[i] = i;
+        std::array<std::size_t, M> o; for (std::size_t i = 0; i < M; ++i) o[i] = i;
         std::ranges::sort(o, [&](std::size_t a, std::size_t b) { return F[a] < F[b]; });
-        const std::size_t b = o[0], w = o[6], sw = o[5];
-        double size = 0; for (std::size_t i = 1; i < 7; ++i) size = std::max(size, ((P[o[i]] - P[b]).cwiseQuotient(step)).cwiseAbs().maxCoeff());
+        const std::size_t b = o[0], w = o[M - 1], sw = o[M - 2];
+        double size = 0; for (std::size_t i = 1; i < M; ++i) size = std::max(size, ((P[o[i]] - P[b]).cwiseQuotient(step)).cwiseAbs().maxCoeff());
         if (size < 1e-3) break;   // simplex below a thousandth of the initial steps (20 µm, 0.002°)
-        Vec6d c = Vec6d::Zero(); for (std::size_t i = 0; i < 6; ++i) c += P[o[i]]; c /= 6.0;
-        const Vec6d xr = c + (c - P[w]); const double fr = f(xr); ++ev;
-        if (fr < F[b]) { const Vec6d xe = c + 2.0 * (c - P[w]); const double fe = f(xe); ++ev; if (fe < fr) { P[w] = xe; F[w] = fe; } else { P[w] = xr; F[w] = fr; } }
+        Vn c = Vn::Zero(); for (std::size_t i = 0; i < M - 1; ++i) c += P[o[i]]; c /= double(N);
+        const Vn xr = c + (c - P[w]); const double fr = f(xr); ++ev;
+        if (fr < F[b]) { const Vn xe = c + 2.0 * (c - P[w]); const double fe = f(xe); ++ev; if (fe < fr) { P[w] = xe; F[w] = fe; } else { P[w] = xr; F[w] = fr; } }
         else if (fr < F[sw]) { P[w] = xr; F[w] = fr; }
         else
         {
-            const Vec6d xc = fr < F[w] ? Vec6d(c + 0.5 * (xr - c)) : Vec6d(c + 0.5 * (P[w] - c)); const double fc = f(xc); ++ev;
+            const Vn xc = fr < F[w] ? Vn(c + 0.5 * (xr - c)) : Vn(c + 0.5 * (P[w] - c)); const double fc = f(xc); ++ev;
             if (fc < std::min(fr, F[w])) { P[w] = xc; F[w] = fc; }
-            else for (std::size_t i = 1; i < 7; ++i) { P[o[i]] = P[b] + 0.5 * (P[o[i]] - P[b]); F[o[i]] = f(P[o[i]]); ++ev; }
+            else for (std::size_t i = 1; i < M; ++i) { P[o[i]] = P[b] + 0.5 * (P[o[i]] - P[b]); F[o[i]] = f(P[o[i]]); ++ev; }
         }
     }
-    std::size_t b = 0; for (std::size_t i = 1; i < 7; ++i) if (F[i] < F[b]) b = i;
+    std::size_t b = 0; for (std::size_t i = 1; i < M; ++i) if (F[i] < F[b]) b = i;
     fbest = F[b]; return P[b];
 }
 
@@ -181,14 +205,17 @@ static void cut_below(rc::CountableFrame& f, float zmin)
 // view's first frame), e and u held at 0; Levenberg–Marquardt on the channels' own GN blocks with energy acceptance.
 struct LatentFrame { rc::CountableFrame f; int vc, vl; int look = 0; };
 // one frame's data energy at (camera, LiDAR, θ-only) states, and its central-difference gradient in one of the three
-static double frame_E(const rc::CountableBelief& B, const rc::CountableFrame& f, const Vec6d& c, const Vec6d& l, const Vec6d& t)
-{ const double v = B.persistent_data_energy(st6(c), st6(l), st6(t), f); return std::isfinite(v) ? v : 1e30; }
-static Vec6d frame_fd(const rc::CountableBelief& B, const rc::CountableFrame& f, const Vec6d& c, const Vec6d& l, const Vec6d& t, int which)
+template <class Bel> static double frame_E(const Bel& B, const rc::CountableFrame& f, const VecD<BelTraits<Bel>::N>& c, const VecD<BelTraits<Bel>::N>& l,
+                          const VecD<BelTraits<Bel>::N>& t)
+{ using Tr = BelTraits<Bel>; const double v = B.persistent_data_energy(Tr::st(c), Tr::st(l), Tr::st(t), f); return std::isfinite(v) ? v : 1e30; }
+template <class Bel> static VecD<BelTraits<Bel>::N> frame_fd(const Bel& B, const rc::CountableFrame& f, const VecD<BelTraits<Bel>::N>& c,
+                                                            const VecD<BelTraits<Bel>::N>& l, const VecD<BelTraits<Bel>::N>& t, int which)
 {
-    Vec6d g; const double h = 1e-5;
-    for (int i = 0; i < 6; ++i)
+    constexpr int N = BelTraits<Bel>::N; using Vn = VecD<N>;
+    Vn g; const double h = 1e-5;
+    for (int i = 0; i < N; ++i)
     {
-        std::array<Vec6d, 3> p{c, l, t}, m{c, l, t}; p[std::size_t(which)][i] += h; m[std::size_t(which)][i] -= h;
+        std::array<Vn, 3> p{c, l, t}, m{c, l, t}; p[std::size_t(which)][i] += h; m[std::size_t(which)][i] -= h;
         g[i] = (frame_E(B, f, p[0], p[1], p[2]) - frame_E(B, f, m[0], m[1], m[2])) / (2 * h);
     }
     return g;
@@ -302,49 +329,53 @@ struct Constraints
         return T;
     }
 };
-struct JointProblem
+template <class Bel> struct JointProblem
 {
+    using Tr = BelTraits<Bel>; static constexpr int N = Tr::N; static constexpr bool kBox = std::is_same_v<Bel, rc::CountableBelief>;
+    using Vn = VecD<N>;
     using MatX = Eigen::MatrixXd; using VecX = Eigen::VectorXd;
-    const rc::CountableBelief& B; std::vector<LatentFrame> LF; int Vc = 0, Vl = 0, D = 0, oSc = 6, oSL = 12, oBc = 18, oBL = 18; VecX pv;
+    const Bel& B; std::vector<LatentFrame> LF; int Vc = 0, Vl = 0, D = 0, oSc = N, oSL = 2 * N, oBc = 3 * N, oBL = 3 * N; VecX pv;
     long evals = 0;
     const Constraints* C = nullptr; int oN = 0;   // neighbour unknowns start at oN (6 each)
     std::vector<int> cidx;                        // the coordinates the constraint energy depends on: θ and the neighbour unknowns
     std::vector<int> fixed;                       // spec 2026-12-23-frontal-depth-diagnostic: coordinates held (g = 0, identity row in H)
-    JointProblem(const rc::CountableBelief& b, std::vector<LatentFrame> lf, const Constraints* c = nullptr) : B(b), LF(std::move(lf)), C(c)
+    JointProblem(const Bel& b, std::vector<LatentFrame> lf, const Constraints* c = nullptr) : B(b), LF(std::move(lf)), C(c)
     {
         for (auto& x : LF) { x.f.wall = rc::WallRef{}; x.f.room_axis_ok = false; x.f.room_polygon.clear(); }
         std::map<int, int> rc_, rl_; for (auto& x : LF) { x.vc = rc_.try_emplace(x.vc, int(rc_.size())).first->second; x.vl = rl_.try_emplace(x.vl, int(rl_.size())).first->second; }
-        Vc = int(rc_.size()); Vl = int(rl_.size()); D = 18 + 6 * (Vc + Vl); oBL = 18 + 6 * Vc; oN = D;
+        Vc = int(rc_.size()); Vl = int(rl_.size()); D = 3 * N + N * (Vc + Vl); oBL = 3 * N + N * Vc; oN = D;
         if (C) D += 6 * int(C->nbs.size());
         pv = VecX::Zero(D);
         if (C)
         {
             for (std::size_t n = 0; n < C->nbs.size(); ++n) for (int i = 0; i < 6; ++i) pv[oN + 6 * int(n) + i] = C->nbs[n].sd[i] * C->nbs[n].sd[i];
-            for (int i = 0; i < 6; ++i) cidx.push_back(i);
+            for (int i = 0; i < N; ++i) cidx.push_back(i);
             for (int k = oN; k < D; ++k) if (pv[k] > 0) cidx.push_back(k);
         }
-        const auto& ls = B.params().layer_spread_m;
-        for (int i = 0; i < 6; ++i) pv[oSc + i] = pv[oSL + i] = double(ls[std::size_t(i)]) * ls[std::size_t(i)] / 12.0;
+        const auto ls = Tr::spread(B);
+        for (int i = 0; i < N; ++i) pv[oSc + i] = pv[oSL + i] = double(ls[std::size_t(i)]) * ls[std::size_t(i)] / 12.0;
         std::vector<bool> sc(std::size_t(Vc), false), sl(std::size_t(Vl), false);
         for (const auto& x : LF)
         {
-            if (not sc[std::size_t(x.vc)]) { sc[std::size_t(x.vc)] = true; for (int i = 0; i < 6; ++i) pv[oBc + 6 * x.vc + i] = x.f.sig2_cam[std::size_t(i)]; }
-            if (not sl[std::size_t(x.vl)]) { sl[std::size_t(x.vl)] = true; for (int i = 0; i < 6; ++i) pv[oBL + 6 * x.vl + i] = x.f.sig2_L[std::size_t(i)]; }
+            if (not sc[std::size_t(x.vc)]) { sc[std::size_t(x.vc)] = true; for (int i = 0; i < N; ++i) pv[oBc + N * x.vc + i] = Tr::sig2_cam(x.f)[std::size_t(i)]; }
+            if (not sl[std::size_t(x.vl)]) { sl[std::size_t(x.vl)] = true; for (int i = 0; i < N; ++i) pv[oBL + N * x.vl + i] = Tr::sig2_L(x.f)[std::size_t(i)]; }
         }
     }
-    void states(const VecX& z, const LatentFrame& x, Vec6d& c, Vec6d& l) const
-    { const Vec6d th = z.head<6>(); c = th + z.segment<6>(oSc) + z.segment<6>(oBc + 6 * x.vc); l = th + z.segment<6>(oSL) + z.segment<6>(oBL + 6 * x.vl); }
+    void states(const VecX& z, const LatentFrame& x, Vn& c, Vn& l) const
+    { const Vn th = z.head<N>(); c = th + z.segment<N>(oSc) + z.segment<N>(oBc + N * x.vc); l = th + z.segment<N>(oSL) + z.segment<N>(oBL + N * x.vl); }
     double J(const VecX& z)
     {
         double e = 0.0;
-        for (const auto& x : LF) { Vec6d c, l; states(z, x, c, l); e += frame_E(B, x.f, c, l, z.head<6>()); ++evals; }
-        for (int k = 6; k < D; ++k) if (pv[k] > 0) e += 0.5 * z[k] * z[k] / pv[k];
+        for (const auto& x : LF) { Vn c, l; states(z, x, c, l); e += frame_E(B, x.f, c, l, z.head<N>()); ++evals; }
+        for (int k = N; k < D; ++k) if (pv[k] > 0) e += 0.5 * z[k] * z[k] / pv[k];
         return e + Ec(z);
     }
     // the constraint energy, its parts (attach, contain, nb) when asked
     double Ec(const VecX& z, std::array<double, 3>* parts = nullptr) const
     {
         if (not C) return 0.0;
+        if constexpr (not kBox) return 0.0;   // constraints (wall, neighbours) are the box's
+        else {
         std::array<double, 3> e{0, 0, 0};
         if (C->wall)
         {
@@ -359,12 +390,14 @@ struct JointProblem
         if (parts) *parts = e;
         const double t = e[0] + e[1] + e[2];
         return std::isfinite(t) ? t : 1e30;
+        }
     }
     // every (neighbour part, own part) pair's penetration depth and its variance σ_s² + both outline errors (NI1, Projector's form)
     void pen(const VecX& z, std::vector<double>& p, std::vector<double>& v) const
     {
         p.clear(); v.clear();
         if (not C or C->nbs.empty()) return;
+        if constexpr (kBox) {
         const double s2 = double(B.params().model_sigma_m) * double(B.params().model_sigma_m);
         const auto A = rc::interp::solid_of(z.head<6>(), B.params().parts_table(), 0.0);
         for (std::size_t n = 0; n < C->nbs.size(); ++n)
@@ -374,12 +407,14 @@ struct JointProblem
             for (const auto& b : rc::interp::solid_of(th, T, 0.0))
                 for (const auto& a : A) { p.push_back(rc::interp::penetration(a, b)); v.push_back(s2 + rc::interp::outline_var(a, b) + rc::interp::outline_var(b, a)); }
         }
+        }
     }
     // gradient (central differences) and Gauss–Newton metric of the constraint energy over cidx: the wall terms' own GN block for θ
     // (accumulate_*'s Id), the NI pairs' JᵀJ/v with J the depth's central difference
     void build_c(const VecX& z, MatX& H, VecX& g) const
     {
         if (not C) return;
+        if constexpr (kBox) {
         const double h = 1e-6;
         for (int k : cidx) { VecX a = z, b = z; a[k] += h; b[k] -= h; g[k] += (Ec(a) - Ec(b)) / (2 * h); }
         if (C->wall)
@@ -404,11 +439,13 @@ struct JointProblem
             double a = 0; for (std::size_t i = 0; i < p0.size(); ++i) a += Jp(Eigen::Index(i), Eigen::Index(r)) * Jp(Eigen::Index(i), Eigen::Index(c)) / v0[i];
             H(cidx[r], cidx[c]) += a;
         }
+        }
     }
     // Laplace block of the constraint energy: second differences over cidx (h = 3 mm / 3 mrad, as the data blocks)
     void hess_c(const VecX& z, MatX& Hs) const
     {
         if (not C) return;
+        if constexpr (kBox) {
         const double h = 3e-3, E0 = Ec(z);
         const auto E = [&](int i, double si, int j, double sj) { VecX a = z; a[i] += si * h; if (j >= 0) a[j] += sj * h; return Ec(a); };
         for (std::size_t r = 0; r < cidx.size(); ++r)
@@ -422,23 +459,24 @@ struct JointProblem
                 Hs(i, j) += x; Hs(j, i) += x;
             }
         }
+        }
     }
     void build(const VecX& z, MatX& H, VecX& g)
     {
         H = MatX::Zero(D, D); g = VecX::Zero(D);
         for (const auto& x : LF)
         {
-            Vec6d c, l; states(z, x, c, l); const Vec6d th = z.head<6>();
-            Eigen::Matrix<float, 6, 6> Ic, Il, It; Eigen::Matrix<float, 6, 1> bc, bl, bt;
-            B.accumulate_channels(st6(th), st6(c), st6(l), x.f, Ic, bc, Il, bl, It, bt);
-            const Vec6d gc = frame_fd(B, x.f, c, l, th, 0), gl = frame_fd(B, x.f, c, l, th, 1), gt = frame_fd(B, x.f, c, l, th, 2); evals += 72;
-            const std::array<int, 3> ic{0, oSc, oBc + 6 * x.vc}, il{0, oSL, oBL + 6 * x.vl};
-            for (int a : ic) { g.segment<6>(a) += gc; for (int b : ic) H.block<6, 6>(a, b) += Ic.cast<double>(); }
-            for (int a : il) { g.segment<6>(a) += gl; for (int b : il) H.block<6, 6>(a, b) += Il.cast<double>(); }
-            g.head<6>() += gt; H.block<6, 6>(0, 0) += It.cast<double>();
+            Vn c, l; states(z, x, c, l); const Vn th = z.head<N>();
+            Eigen::Matrix<float, N, N> Ic, Il, It; Eigen::Matrix<float, N, 1> bc, bl, bt;
+            B.accumulate_channels(Tr::st(th), Tr::st(c), Tr::st(l), x.f, Ic, bc, Il, bl, It, bt);
+            const Vn gc = frame_fd(B, x.f, c, l, th, 0), gl = frame_fd(B, x.f, c, l, th, 1), gt = frame_fd(B, x.f, c, l, th, 2); evals += 12 * N;
+            const std::array<int, 3> ic{0, oSc, oBc + N * x.vc}, il{0, oSL, oBL + N * x.vl};
+            for (int a : ic) { g.segment<N>(a) += gc; for (int b : ic) H.block<N, N>(a, b) += Ic.template cast<double>(); }
+            for (int a : il) { g.segment<N>(a) += gl; for (int b : il) H.block<N, N>(a, b) += Il.template cast<double>(); }
+            g.head<N>() += gt; H.block<N, N>(0, 0) += It.template cast<double>();
         }
         build_c(z, H, g);
-        for (int k = 6; k < D; ++k) { if (pv[k] > 0) { H(k, k) += 1.0 / pv[k]; g[k] += z[k] / pv[k]; } else { H.row(k).setZero(); H.col(k).setZero(); H(k, k) = 1.0; g[k] = 0.0; } }
+        for (int k = N; k < D; ++k) { if (pv[k] > 0) { H(k, k) += 1.0 / pv[k]; g[k] += z[k] / pv[k]; } else { H.row(k).setZero(); H.col(k).setZero(); H(k, k) = 1.0; g[k] = 0.0; } }
         for (int k : fixed) { H.row(k).setZero(); H.col(k).setZero(); H(k, k) = 1.0; g[k] = 0.0; }
     }
     // LM from z (F1's solver, cap `cap`): returns J at the end; it = iterations, hit = the cap was reached
@@ -470,42 +508,42 @@ struct JointProblem
         MatX Hs = MatX::Zero(D, D); const double h = 3e-3;
         for (const auto& x : LF)
         {
-            Vec6d c, l; states(z, x, c, l); const Vec6d th = z.head<6>();
+            Vn c, l; states(z, x, c, l); const Vn th = z.head<N>();
             for (int w = 0; w < 3; ++w)
             {
-                const auto E = [&](const Vec6d& d) { std::array<Vec6d, 3> s{c, l, th}; s[std::size_t(w)] += d; ++evals; return frame_E(B, x.f, s[0], s[1], s[2]); };
-                const double E0 = E(Vec6d::Zero()); Eigen::Matrix<double, 6, 6> Hb;
-                for (int i = 0; i < 6; ++i)
+                const auto E = [&](const Vn& d) { std::array<Vn, 3> s{c, l, th}; s[std::size_t(w)] += d; ++evals; return frame_E(B, x.f, s[0], s[1], s[2]); };
+                const double E0 = E(Vn::Zero()); Eigen::Matrix<double, N, N> Hb;
+                for (int i = 0; i < N; ++i)
                 {
-                    Vec6d ei = Vec6d::Zero(); ei[i] = h;
+                    Vn ei = Vn::Zero(); ei[i] = h;
                     Hb(i, i) = (E(ei) - 2 * E0 + E(-ei)) / (h * h);
                     for (int j = 0; j < i; ++j)
                     {
-                        Vec6d ej = Vec6d::Zero(); ej[j] = h;
+                        Vn ej = Vn::Zero(); ej[j] = h;
                         Hb(i, j) = Hb(j, i) = (E(ei + ej) - E(ei - ej) - E(-ei + ej) + E(-ei - ej)) / (4 * h * h);
                     }
                 }
-                const std::array<int, 3> idx = w == 0 ? std::array<int, 3>{0, oSc, oBc + 6 * x.vc} : w == 1 ? std::array<int, 3>{0, oSL, oBL + 6 * x.vl} : std::array<int, 3>{0, -1, -1};
-                for (int a : idx) for (int b : idx) if (a >= 0 and b >= 0) Hs.block<6, 6>(a, b) += Hb;
+                const std::array<int, 3> idx = w == 0 ? std::array<int, 3>{0, oSc, oBc + N * x.vc} : w == 1 ? std::array<int, 3>{0, oSL, oBL + N * x.vl} : std::array<int, 3>{0, -1, -1};
+                for (int a : idx) for (int b : idx) if (a >= 0 and b >= 0) Hs.block<N, N>(a, b) += Hb;
             }
         }
         hess_c(z, Hs);
-        for (int k = 6; k < D; ++k) { if (pv[k] > 0) Hs(k, k) += 1.0 / pv[k]; else { Hs.row(k).setZero(); Hs.col(k).setZero(); Hs(k, k) = 1.0; } }
+        for (int k = N; k < D; ++k) { if (pv[k] > 0) Hs(k, k) += 1.0 / pv[k]; else { Hs.row(k).setZero(); Hs.col(k).setZero(); Hs(k, k) = 1.0; } }
         return Hs;
     }
     // additivity check (JOINT_TRACE): the largest cross second difference between two channels' states at the first frame, against
     // the largest diagonal one
     void cross_check(const VecX& z)
     {
-        const auto& x = LF.front(); Vec6d c, l; states(z, x, c, l); const Vec6d th = z.head<6>(); const double h = 3e-3; double cr = 0, dg = 0;
-        for (int w1 = 0; w1 < 3; ++w1) for (int w2 = w1 + 1; w2 < 3; ++w2) for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j)
+        const auto& x = LF.front(); Vn c, l; states(z, x, c, l); const Vn th = z.head<N>(); const double h = 3e-3; double cr = 0, dg = 0;
+        for (int w1 = 0; w1 < 3; ++w1) for (int w2 = w1 + 1; w2 < 3; ++w2) for (int i = 0; i < N; ++i) for (int j = 0; j < N; ++j)
         {
-            const auto E = [&](double si, double sj) { std::array<Vec6d, 3> s{c, l, th}; s[std::size_t(w1)][i] += si * h; s[std::size_t(w2)][j] += sj * h; return frame_E(B, x.f, s[0], s[1], s[2]); };
+            const auto E = [&](double si, double sj) { std::array<Vn, 3> s{c, l, th}; s[std::size_t(w1)][i] += si * h; s[std::size_t(w2)][j] += sj * h; return frame_E(B, x.f, s[0], s[1], s[2]); };
             cr = std::max(cr, std::abs((E(1, 1) - E(1, -1) - E(-1, 1) + E(-1, -1)) / (4 * h * h)));
         }
-        for (int w = 0; w < 3; ++w) for (int i = 0; i < 6; ++i)
+        for (int w = 0; w < 3; ++w) for (int i = 0; i < N; ++i)
         {
-            std::array<Vec6d, 3> p{c, l, th}, m{c, l, th}; p[std::size_t(w)][i] += h; m[std::size_t(w)][i] -= h;
+            std::array<Vn, 3> p{c, l, th}, m{c, l, th}; p[std::size_t(w)][i] += h; m[std::size_t(w)][i] -= h;
             dg = std::max(dg, std::abs((frame_E(B, x.f, p[0], p[1], p[2]) - 2 * frame_E(B, x.f, c, l, th) + frame_E(B, x.f, m[0], m[1], m[2])) / (h * h)));
         }
         std::fprintf(stderr, "  additivity: max |cross| %.3g vs max |diag| %.3g\n", cr, dg);
@@ -516,16 +554,20 @@ struct JointProblem
         MatX Hs(D, D), Hg; VecX gp, gm; const double h = 1e-3;
         for (int j = 0; j < D; ++j) { VecX p = z, m = z; p[j] += h; m[j] -= h; build(p, Hg, gp); build(m, Hg, gm); Hs.col(j) = (gp - gm) / (2 * h); }
         Hs = 0.5 * (Hs + Hs.transpose());
-        for (int k = 6; k < D; ++k) if (pv[k] <= 0) { Hs.row(k).setZero(); Hs.col(k).setZero(); Hs(k, k) = 1.0; }
+        for (int k = N; k < D; ++k) if (pv[k] <= 0) { Hs.row(k).setZero(); Hs.col(k).setZero(); Hs(k, k) = 1.0; }
         return Hs;
     }
 };
-static Vec6d frame_cov6(const Eigen::MatrixXd& C) { Vec6d v; for (int i = 0; i < 6; ++i) v[i] = C(i, i); return v; }
+template <int N> static VecD<N> frame_cov(const Eigen::MatrixXd& C) { VecD<N> v; for (int i = 0; i < N; ++i) v[i] = C(i, i); return v; }
+static Vec6d frame_cov6(const Eigen::MatrixXd& C) { return frame_cov<6>(C); }
+// what a solve reports besides its CSV row: θ at the kept start, its Laplace variances (NaN unless the Hessian is positive definite), J
+template <int N> struct SolveOut { VecD<N> theta = VecD<N>::Zero(), var = VecD<N>::Zero(); double J = 0.0; int best = 0; };
 // one solve set (frames with look < nlook): both fronts from `birth`, the lower J kept, Laplace + GN σ at it; one CSV row
-static void joint_solve(const rc::CountableBelief& belief, const std::vector<LatentFrame>& all, int nlook, const Vec6d& birth,
+template <class Bel> static SolveOut<BelTraits<Bel>::N> joint_solve(const Bel& belief, const std::vector<LatentFrame>& all, int nlook, const VecD<BelTraits<Bel>::N>& birth,
                         const std::string& stem, const std::string& tag, std::ofstream& o, const Constraints* cons_in = nullptr)
 {
     using MatX = Eigen::MatrixXd; using VecX = Eigen::VectorXd;
+    constexpr int N = BelTraits<Bel>::N; constexpr bool kBox = std::is_same_v<Bel, rc::CountableBelief>; constexpr int kStarts = kBox ? 2 : 1;   // the box has a front/back yaw ambiguity, the cylinder none
     std::vector<LatentFrame> LF; for (const auto& x : all) if (x.look < nlook) LF.push_back(x);
     std::optional<Constraints> cons;
     if (cons_in)
@@ -535,13 +577,13 @@ static void joint_solve(const rc::CountableBelief& belief, const std::vector<Lat
             std::fprintf(stderr, "replay: constraints %s %s: last frame has wall.ok %d, outline %zu vertices (containment/attachment partly inert)\n",
                          stem.c_str(), tag.c_str(), int(cons->f.wall.ok), cons->f.room_polygon.size());
     }
-    JointProblem P(belief, LF, cons ? &*cons : nullptr);
+    JointProblem<Bel> P(belief, LF, cons ? &*cons : nullptr);
     std::fprintf(stderr, "replay: joint solve %s: D %d (views cam %d, LiDAR %d)\n", tag.c_str(), P.D, P.Vc, P.Vl);
     const auto t0 = std::chrono::steady_clock::now();
-    std::array<VecX, 2> z; std::array<double, 2> Jm{}; std::array<int, 2> it{}; std::array<bool, 2> hit{};
-    for (int k = 0; k < 2; ++k)
+    std::array<VecX, 2> z; std::array<double, 2> Jm{0.0, std::numeric_limits<double>::quiet_NaN()}; std::array<int, 2> it{}; std::array<bool, 2> hit{};
+    for (int k = 0; k < kStarts; ++k)
     {
-        z[std::size_t(k)] = VecX::Zero(P.D); z[std::size_t(k)].head<6>() = birth; z[std::size_t(k)][5] += k * M_PI;
+        z[std::size_t(k)] = VecX::Zero(P.D); z[std::size_t(k)].head<N>() = birth; if constexpr (kBox) z[std::size_t(k)][5] += k * M_PI;
         Jm[std::size_t(k)] = P.lm(z[std::size_t(k)], 200, it[std::size_t(k)], hit[std::size_t(k)]);
     }
     const int best = Jm[1] < Jm[0] ? 1 : 0; const VecX& zb = z[std::size_t(best)];
@@ -551,12 +593,12 @@ static void joint_solve(const rc::CountableBelief& belief, const std::vector<Lat
     if (std::getenv("JOINT_TRACE"))
     {   // where the exit gradient sits, and the Laplace Hessian's lowest eigen-directions (block of the largest component)
         const auto bn = [&](int o, int n) { return g.segment(o, n).norm(); };
-        std::fprintf(stderr, "  exit |g| theta %.3g s_cam %.3g s_L %.3g b_cam %.3g b_L %.3g; theta g:", bn(0, 6), bn(P.oSc, 6), bn(P.oSL, 6), bn(P.oBc, 6 * P.Vc), bn(P.oBL, 6 * P.Vl));
-        for (int i = 0; i < 6; ++i) std::fprintf(stderr, " %.3g", g[i]);
+        std::fprintf(stderr, "  exit |g| theta %.3g s_cam %.3g s_L %.3g b_cam %.3g b_L %.3g; theta g:", bn(0, N), bn(P.oSc, N), bn(P.oSL, N), bn(P.oBc, N * P.Vc), bn(P.oBL, N * P.Vl));
+        for (int i = 0; i < N; ++i) std::fprintf(stderr, " %.3g", g[i]);
         std::fputc('\n', stderr);
         {   // step-size scan along θ: J's second difference and first difference
             VecX zz = zb; const double J0 = P.J(zz);
-            for (int i = 0; i < 6; ++i)
+            for (int i = 0; i < N; ++i)
             {
                 std::fprintf(stderr, "  theta[%d] d2J/h2:", i);
                 for (double h : {1e-4, 1e-3, 3e-3, 1e-2, 3e-2}) { VecX p = zz, m = zz; p[i] += h; m[i] -= h; std::fprintf(stderr, " h%.0e %.4g", h, (P.J(p) - 2 * J0 + P.J(m)) / (h * h)); }
@@ -567,11 +609,11 @@ static void joint_solve(const rc::CountableBelief& belief, const std::vector<Lat
         }
         P.cross_check(zb);
         Eigen::SelfAdjointEigenSolver<MatX> es(Hl);
-        for (int k = 0; k < 6; ++k)
+        for (int k = 0; k < N; ++k)
         {
             Eigen::Index im; es.eigenvectors().col(k).cwiseAbs().maxCoeff(&im);
-            const char* blk = im < 6 ? "theta" : im < P.oSL ? "s_cam" : im < P.oBc ? "s_L" : im < P.oBL ? "b_cam" : "b_L";
-            std::fprintf(stderr, "  eig %d %.4g  main %s[%d] (%.2f)\n", k, es.eigenvalues()[k], blk, int(im < 18 ? im % 6 : (im - (im < P.oBL ? P.oBc : P.oBL)) % 6), es.eigenvectors()(im, k));
+            const char* blk = im < N ? "theta" : im < P.oSL ? "s_cam" : im < P.oBc ? "s_L" : im < P.oBL ? "b_cam" : "b_L";
+            std::fprintf(stderr, "  eig %d %.4g  main %s[%d] (%.2f)\n", k, es.eigenvalues()[k], blk, int(im < 3 * N ? im % N : (im - (im < P.oBL ? P.oBc : P.oBL)) % N), es.eigenvectors()(im, k));
         }
     }
     if (std::getenv("JOINT_HCHECK") and tag == "front")
@@ -579,7 +621,7 @@ static void joint_solve(const rc::CountableBelief& belief, const std::vector<Lat
         const MatX Hf = P.hessian_full(zb);
         const MatX Cl = Hl.ldlt().solve(MatX::Identity(P.D, P.D)), Cf = Hf.ldlt().solve(MatX::Identity(P.D, P.D));
         std::fprintf(stderr, "replay: HCHECK max|dH|/max|H| %.3g; theta sd frame-wise vs full:", (Hl - Hf).cwiseAbs().maxCoeff() / Hf.cwiseAbs().maxCoeff());
-        for (int i = 0; i < 6; ++i) std::fprintf(stderr, " %.4g/%.4g", std::sqrt(Cl(i, i)), std::sqrt(Cf(i, i)));
+        for (int i = 0; i < N; ++i) std::fprintf(stderr, " %.4g/%.4g", std::sqrt(Cl(i, i)), std::sqrt(Cf(i, i)));
         std::fputc('\n', stderr);
     }
     Eigen::LDLT<MatX> ld(Hl); const bool pd = ld.info() == Eigen::Success and ld.isPositive() and (ld.vectorD().array() > 0).all();
@@ -587,12 +629,12 @@ static void joint_solve(const rc::CountableBelief& belief, const std::vector<Lat
     MatX Cl = pd ? MatX(ld.solve(MatX::Identity(P.D, P.D))) : MatX::Constant(P.D, P.D, nan);
     const MatX Cg = Hg.ldlt().solve(MatX::Identity(P.D, P.D));
     const double ms_all = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    const auto put = [&](const Vec6d& v) { for (int i = 0; i < 6; ++i) o << ',' << v[i]; };
+    const auto put = [&](const VecD<N>& v) { for (int i = 0; i < N; ++i) o << ',' << v[i]; };
     o << stem << ',' << tag << ',' << LF.size() << ',' << nlook << ',' << P.Vc << ',' << P.Vl << ',' << best << ',' << Jm[0] << ',' << Jm[1]
       << ',' << it[0] << ',' << it[1] << ',' << int(hit[0]) << ',' << int(hit[1]) << ',' << g.norm() << ',' << int(pd);
-    put(birth); put(zb.head<6>()); put(frame_cov6(Cl)); o << ',' << Cl(0, 1); put(frame_cov6(Cg)); o << ',' << Cg(0, 1);
+    put(birth); put(zb.head<N>()); put(frame_cov<N>(Cl)); o << ',' << Cl(0, 1); put(frame_cov<N>(Cg)); o << ',' << Cg(0, 1);
     o << ',' << ms_solve << ',' << ev_solve << ',' << ms_all << ',' << (ev_solve > 0 ? ms_solve / double(ev_solve) : nan);
-    if (cons)
+    if constexpr (kBox) if (cons)
     {   // constraint diagnostics at the minimum: E_attach, E_contain, E_nb, the attachment responsibility r, wall staged, outline size,
         // neighbours, and each neighbour's offset z_n (its unknown, 6 each)
         std::array<double, 3> ep{}; P.Ec(zb, &ep);
@@ -604,6 +646,8 @@ static void joint_solve(const rc::CountableBelief& belief, const std::vector<Lat
     std::fprintf(stderr, "replay: joint solve %s %s: %zu frames, %d looks, J %.1f / %.1f (front %d), it %d/%d%s, PD %d, %.0f ms (%.3f ms/eval)\n",
                  stem.c_str(), tag.c_str(), LF.size(), nlook, Jm[0], Jm[1], best, it[0], it[1], (hit[0] or hit[1]) ? " CAP" : "", int(pd), ms_all,
                  ev_solve > 0 ? ms_solve / double(ev_solve) : nan);
+    SolveOut<N> out; out.theta = zb.head<N>(); out.var = frame_cov<N>(Cl); out.J = Jm[std::size_t(best)]; out.best = best;
+    return out;
 }
 
 // one "STEM cx cy H w h yaw" line of a truth file (from_chars; the stem without directory or .bin)
@@ -631,7 +675,7 @@ static void front_diag(const rc::CountableBelief& belief, const std::vector<Late
 {
     using VecX = Eigen::VectorXd;
     std::vector<LatentFrame> LF; for (const auto& x : all) if (x.look < 1) LF.push_back(x);
-    JointProblem P(belief, LF, nullptr);
+    JointProblem<rc::CountableBelief> P(belief, LF, nullptr);
     // E: the front joint solve exactly as joint_solve (both fronts from birth, the lower J kept)
     std::array<VecX, 2> z; std::array<double, 2> Jm{}; std::array<int, 2> it{}; std::array<bool, 2> hit{};
     for (int k = 0; k < 2; ++k)
@@ -702,6 +746,69 @@ static void front_diag(const rc::CountableBelief& belief, const std::vector<Late
     std::fprintf(stderr, "replay: front diag %s: J(E) %.2f J(T*) %.2f, %zu frames, %ld evals\n", stem.c_str(), JE, JT, LF.size(), P.evals);
 }
 
+// ── --cylinder (spec 2026-12-23-cylinder-primitive, Task 8) ──
+// one "STEM cx cy H r z0" line of a cylinder truth file (from_chars; the stem without directory or .bin); z0 is not part of θ
+static std::optional<VecD<4>> read_truth_cyl(const std::string& file, std::string stem)
+{
+    if (const auto sl = stem.find_last_of('/'); sl != std::string::npos) stem = stem.substr(sl + 1);
+    if (const auto dot = stem.rfind(".bin"); dot != std::string::npos) stem = stem.substr(0, dot);
+    std::ifstream tf(file); std::string line; std::optional<VecD<4>> truth;
+    while (std::getline(tf, line))
+    {
+        std::vector<std::string_view> tok;
+        for (std::size_t a = 0; a < line.size();) { const std::size_t b = line.find(' ', a), e = b == std::string::npos ? line.size() : b; if (e > a) tok.emplace_back(line.data() + a, e - a); a = e + 1; }
+        if (tok.size() != 6 or tok[0] != stem) continue;
+        VecD<4> v; bool good = true;
+        for (int j = 0; j < 4; ++j) { const auto t = tok[std::size_t(j + 1)]; const auto [q, ec] = std::from_chars(t.data(), t.data() + t.size(), v[j]); good = good and ec == std::errc{}; }
+        if (good) truth = v;
+    }
+    return truth;
+}
+// the card's [prior.radius] mean_m / std_m (the two params members the replay codec does not record; from_chars, no TOML library)
+static std::optional<std::pair<float, float>> read_card_radius(const std::string& file)
+{
+    std::ifstream f(file); std::string line; bool in = false; std::optional<float> m, sd;
+    const auto num = [](std::string_view v, std::optional<float>& out)
+    {
+        while (not v.empty() and (v.front() == ' ' or v.front() == '\t')) v.remove_prefix(1);
+        float x = 0.0f; const auto [q, ec] = std::from_chars(v.data(), v.data() + v.size(), x);
+        if (ec == std::errc{}) out = x;
+    };
+    while (std::getline(f, line))
+    {
+        std::string_view l = line; while (not l.empty() and (l.front() == ' ' or l.front() == '\t')) l.remove_prefix(1);
+        if (l.starts_with('[')) { in = l.starts_with("[prior.radius]"); continue; }
+        if (not in) continue;
+        if (l.starts_with("mean_m")) { if (const auto eq = l.find('='); eq != std::string_view::npos) num(l.substr(eq + 1), m); }
+        else if (l.starts_with("std_m")) { if (const auto eq = l.find('='); eq != std::string_view::npos) num(l.substr(eq + 1), sd); }
+    }
+    if (m and sd) return std::pair<float, float>{*m, *sd};
+    return std::nullopt;
+}
+// The cylinder probe and joint solves on the kept frames. One CSV row: stem, truth4, probe4 (the minimum of Σ data_energy, Nelder-Mead
+// started at the truth), front4 / all4 (joint solves from the birth state: look 0 / every look), front_sd4 / all_sd4 (Laplace σ),
+// J_probe, J_front, J_all. The detail rows of the two solves go to OUT.joint.csv (joint_solve's own format).
+static void cylinder_rows(const rc::CylinderBelief& belief, const std::vector<LatentFrame>& frames, int nlooks, const VecD<4>& birth, const VecD<4>& T,
+                          const std::string& stem, std::ofstream& detail, std::ofstream& out)
+{
+    std::vector<rc::CountableFrame> sens;   // camera + LiDAR only, as the joint solve's own frames (JointProblem clears the same fields)
+    for (const auto& x : frames) { sens.push_back(x.f); auto& f = sens.back(); f.wall = rc::WallRef{}; f.room_axis_ok = false; f.room_polygon.clear(); }
+    const std::function<double(const VecD<4>&)> E = [&](const VecD<4>& t)
+    {
+        const auto s = BelTraits<rc::CylinderBelief>::st(t); double e = 0.0;
+        for (const auto& f : sens) { const double x = belief.persistent_data_energy(s, s, s, f); e += std::isfinite(x) ? x : 1e30; }
+        return e;
+    };
+    const VecD<4> step(0.02, 0.02, 0.02, 0.01);   // the simplex's initial edge per DOF (cx, cy, H, r): a search scale, not a gate
+    double Jp = 0.0; const VecD<4> probe = nelder_mead<4>(E, T, step, 2000, Jp);
+    const auto fr = joint_solve(belief, frames, 1, birth, stem, "front", detail);
+    const auto al = joint_solve(belief, frames, nlooks, birth, stem, "all", detail);
+    const auto put = [&](const VecD<4>& v) { for (int i = 0; i < 4; ++i) out << ',' << v[i]; };
+    const auto sd = [](const VecD<4>& v) { VecD<4> r; for (int i = 0; i < 4; ++i) r[i] = std::sqrt(v[i]); return r; };
+    out << stem; put(T); put(probe); put(fr.theta); put(al.theta); put(sd(fr.var)); put(sd(al.var)); out << ',' << Jp << ',' << fr.J << ',' << al.J << '\n';
+    std::fprintf(stderr, "replay: cylinder %s: %zu kept frames, %d looks, J probe %.1f front %.1f all %.1f\n", stem.c_str(), frames.size(), nlooks, Jp, fr.J, al.J);
+}
+
 static void energy_probe(const rc::CountableBelief& belief, const std::vector<rc::CountableFrame>& frames, std::string stem,
                          const std::string& truth_file, const std::string& out_file)
 {
@@ -727,7 +834,7 @@ static void energy_probe(const rc::CountableBelief& belief, const std::vector<rc
     double fs = 0, ff = 0;
     // the frames carry no wall, room axis or outline: E_full IS E_sens, its minimum is the same (not searched twice)
     const bool same = std::ranges::none_of(frames, [](const rc::CountableFrame& f) { return f.wall.ok or f.room_axis_ok or not f.room_polygon.empty(); });
-    const Vec6d ms = nelder_mead(Es, T, step, 2000, fs); const Vec6d mf = same ? ms : nelder_mead(Ef, T, step, 2000, ff); if (same) ff = fs;
+    const Vec6d ms = nelder_mead<6>(Es, T, step, 2000, fs); const Vec6d mf = same ? ms : nelder_mead<6>(Ef, T, step, 2000, ff); if (same) ff = fs;
     std::ofstream o(out_file, std::ios::app); o.imbue(std::locale::classic());
     const auto put = [&](const Vec6d& v) { for (int i = 0; i < 6; ++i) o << ',' << v[i]; };
     o << stem << ',' << frames.size() << ',' << Es(T) << ',' << Es(est) << ',' << Ef(T) << ',' << Ef(est) << ',' << fs << ',' << ff;
@@ -750,6 +857,7 @@ int main(int argc, char** argv)
     bool seed_h_rule = false, theta_cov = false, wall_geom = false;
     // --energy-probe TRUTH OUT (spec 2026-12-21-truth-stationary): the data energy at the truth and at the final estimate, its
     // gradient at the truth, and its minimum started at the truth, on every 12th update frame; one CSV row appended to OUT.
+    std::string cyl_truth_file, cyl_out_file, card_file; std::unique_ptr<rc::CylinderBelief> cylb; std::optional<VecD<4>> cyl_birth;   // --cylinder TRUTH OUT, --card FILE
     std::string fd_truth_file, fd_out_file;   // spec 2026-12-23-frontal-depth-diagnostic: --front-diag TRUTH OUT
     std::string probe_truth_file, probe_out_file; std::vector<rc::CountableFrame> probe_frames_v; long probe_k = 0;
     // amendment 12-22: --latent-probe TRUTH OUT (F1) and --probe-zmin Z (F2: points/rays below Z dropped from the probe frames)
@@ -793,6 +901,8 @@ int main(int argc, char** argv)
         if (k == "--placement" and i + 1 < argc) { placement_manifests = argv[++i]; continue; }
         if (k == "--rebirth" and i + 1 < argc) { rebirth_file = argv[++i]; continue; }
         if (k == "--front-diag" and i + 2 < argc) { fd_truth_file = argv[++i]; fd_out_file = argv[++i]; joint_out_file = fd_out_file + ".joint.csv"; continue; }
+        if (k == "--cylinder" and i + 2 < argc) { cyl_truth_file = argv[++i]; cyl_out_file = argv[++i]; joint_out_file = cyl_out_file + ".joint.csv"; continue; }
+        if (k == "--card" and i + 1 < argc) { card_file = argv[++i]; continue; }
         if (k == "--energy-probe" and i + 2 < argc) { probe_truth_file = argv[++i]; probe_out_file = argv[++i]; continue; }
         if (k == "--latent-probe" and i + 2 < argc) { latent_truth_file = argv[++i]; latent_out_file = argv[++i]; continue; }
         if (k == "--constraints" and i + 1 < argc) { constraints_mode = argv[++i]; continue; }
@@ -1024,6 +1134,13 @@ int main(int argc, char** argv)
         }
         std::fprintf(stderr, "replay: rebirth %s\n", rebirth ? "from the re-derived birth (COUNTERFACTUAL)" : "none for this dump (as recorded)");
     }
+    std::optional<std::pair<float, float>> card_radius;
+    if (not cyl_truth_file.empty())
+    {
+        card_radius = card_file.empty() ? std::nullopt : read_card_radius(card_file);
+        if (not card_radius) { std::fprintf(stderr, "replay: --cylinder needs --card FILE with a [prior.radius] mean_m and std_m\n"); return 2; }
+        std::fprintf(stderr, "replay: --cylinder: radius prior %.4f +- %.4f from %s\n", card_radius->first, card_radius->second, card_file.c_str());
+    }
     double worst_th = 0.0, worst_P = 0.0;
     long compared = 0, gn_total = 0, complements = 0, complements_rebuilt = 0, probe_frames = 0;
     std::array<double, 6> sd_max{};
@@ -1039,6 +1156,11 @@ int main(int argc, char** argv)
             const double nan = std::numeric_limits<double>::quiet_NaN();
             flush(nan, nan);   // the previous update had no live result recorded
             ++upd;
+            if (cylb)
+            {   // --cylinder: every frame updates the cylinder belief beside the box one; its birth is the state after the first update
+                cylb->update(ev.frame);
+                if (upd == 0) { const auto& c = cylb->state(); cyl_birth = VecD<4>(c.cx, c.cy, c.H, c.r); }
+            }
             if (upd == 0 and not joint_out_file.empty()) { const auto& s0 = b.state(); joint_birth = Vec6d(s0.cx, s0.cy, s0.H, s0.w, s0.h, double(s0.yaw)); }
             if (not probe_truth_file.empty() and probe_k++ % 12 == 0) { probe_frames_v.push_back(ev.frame); if (probe_zmin > -1e8f) cut_below(probe_frames_v.back(), probe_zmin); }
             if (not joint_out_file.empty())
@@ -1308,6 +1430,12 @@ int main(int argc, char** argv)
         [&](const rc::CountableBelief&) { f1.restored = true; },
         [&](rc::CountableBelief& b)
         {
+            if (not cyl_truth_file.empty())
+            {   // the cylinder starts from the box's seed state, r = (w + h) / 4, under the dump's params + the card's cylinder members
+                const auto& s0 = b.state(); auto p = b.params();
+                p.cylinder = true; p.prior_radius_m = card_radius->first; p.prior_radius_std = card_radius->second;
+                cylb = std::make_unique<rc::CylinderBelief>(rc::CylinderState{s0.cx, s0.cy, s0.H, 0.25f * (s0.w + s0.h)}, p);
+            }
             if (not rebirth or (*rebirth)[0] == 0.0f) return;
             const auto& r = *rebirth;
             Eigen::Matrix2f C;
@@ -1397,7 +1525,18 @@ int main(int argc, char** argv)
             const Vec6d E6(es.cx, es.cy, es.H, es.w, es.h, double(es.yaw)); latent_probe(belief, latent_frames_v, T, E6, stem, o);
         }
     }
-    if (not joint_out_file.empty() and ok and joint_birth)
+    if (cylb and ok and cyl_birth)
+    {
+        std::string stem = argv[1]; if (const auto sl = stem.find_last_of('/'); sl != std::string::npos) stem = stem.substr(sl + 1);
+        if (const auto dot = stem.rfind(".bin"); dot != std::string::npos) stem = stem.substr(0, dot);
+        const auto truth = read_truth_cyl(cyl_truth_file, stem);
+        if (not truth) { std::fprintf(stderr, "replay: --cylinder: no truth line for %s\n", stem.c_str()); return 2; }
+        std::ofstream detail(joint_out_file, std::ios::app); detail.imbue(std::locale::classic());
+        std::ofstream out(cyl_out_file, std::ios::app); out.imbue(std::locale::classic());
+        out << std::setprecision(9);
+        cylinder_rows(*cylb, joint_frames_v, jlook + 1, *cyl_birth, *truth, stem, detail, out);
+    }
+    if (not joint_out_file.empty() and ok and joint_birth and not cylb)
     {
         std::string stem = argv[1]; if (const auto sl = stem.find_last_of('/'); sl != std::string::npos) stem = stem.substr(sl + 1);
         if (const auto dot = stem.rfind(".bin"); dot != std::string::npos) stem = stem.substr(0, dot);

@@ -359,6 +359,14 @@ double CylinderBelief::data_energy(const CylinderState& s_cam, const CylinderSta
     return engine_.data_energy(m, s_cam, s_L, s_th, f, not f.points.empty(), lidar_measured(f, params_));
 }
 
+void CylinderBelief::accumulate_channels(const CylinderState& s_th, const CylinderState& s_cam, const CylinderState& s_L, const CountableFrame& f,
+                                         Eigen::Matrix<float, 4, 4>& Id_cam, Eigen::Matrix<float, 4, 1>& bd_cam, Eigen::Matrix<float, 4, 4>& Id_L,
+                                         Eigen::Matrix<float, 4, 1>& bd_L, Eigen::Matrix<float, 4, 4>& Id_th, Eigen::Matrix<float, 4, 1>& bd_th) const
+{
+    CylinderEngineModel m{const_cast<CylinderBelief*>(this)};
+    engine_.accumulate_channels(m, s_th, s_cam, s_L, f, not f.points.empty(), lidar_measured(f, params_), Id_cam, bd_cam, Id_L, bd_L, Id_th, bd_th);
+}
+
 double CylinderBelief::containment_energy(const CylinderState& s, const CountableFrame& f) const
 {
     CylinderEngineModel m{const_cast<CylinderBelief*>(this)};

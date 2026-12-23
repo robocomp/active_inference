@@ -354,7 +354,7 @@ set_tests_properties(replay_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 
 # Offline replay of a Model.ReplayDump dump through the current engine, one ai2-style row per update.
 # Run: ./replay ../../../bed_concept/etc/replay/<node>_<run>_<serial>.bin > rows.csv
-add_executable(replay ../tools/replay/replay.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp)
+add_executable(replay ../tools/replay/replay.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp ../src/cylinder_belief.cpp)
 # -O3 as the agent builds countable_belief.cpp (build/generated flags.make): the same code at the same optimisation, so on an
 # unchanged engine the tool's dth_live / dP_live against the agent's recorded results read 0.
 target_include_directories(replay PRIVATE ../src ../../common ../../common/media_transport ${OpenCV_INCLUDE_DIRS})

@@ -119,6 +119,7 @@ struct CylinderEngineModel
 class CylinderBelief
 {
 public:
+    static constexpr int N = 4;
     using Engine = rc::ai::engine::PersistentEngine<CylinderEngineModel>;
     using State = CylinderState;
     using Frame = CountableFrame;
@@ -133,6 +134,13 @@ public:
     // J = the data's energy at the channels' states (replay's joint solve; the box's persistent_data_energy): outside an update, so
     // the camera is scored by the SDF form, as the box's is (no staged origin).
     double data_energy(const CylinderState& s_cam, const CylinderState& s_L, const CylinderState& s_th, const CountableFrame& f) const;
+    // The replay's joint solve is written once over the belief type (box / cylinder): the box's name for the same energy, and the engine's
+    // per-channel information (Gauss-Newton metric; the energy's own gradient comes from central differences there).
+    double persistent_data_energy(const CylinderState& s_cam, const CylinderState& s_L, const CylinderState& s_th, const CountableFrame& f) const
+    { return data_energy(s_cam, s_L, s_th, f); }
+    void accumulate_channels(const CylinderState& s_th, const CylinderState& s_cam, const CylinderState& s_L, const CountableFrame& f,
+                             Eigen::Matrix<float, 4, 4>& Id_cam, Eigen::Matrix<float, 4, 1>& bd_cam, Eigen::Matrix<float, 4, 4>& Id_L,
+                             Eigen::Matrix<float, 4, 1>& bd_L, Eigen::Matrix<float, 4, 4>& Id_th, Eigen::Matrix<float, 4, 1>& bd_th) const;
     // the containment term's energy alone at a state (0 on the legal side)
     double containment_energy(const CylinderState& s, const CountableFrame& f) const;
 
