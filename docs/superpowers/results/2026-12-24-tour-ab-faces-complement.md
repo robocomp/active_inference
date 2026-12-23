@@ -47,3 +47,37 @@ final position is worse in B (+12 cm), and the nightstands are unchanged.
 This agrees with the corrected replay (results/2026-12-23-complement-faces-off.md): the complement never helped, and the face term
 pulls the sofa. It is one run per arm, with A cut short, so it is evidence, not proof. A repeat of each arm on the same route
 would turn it into a measurement.
+
+## Repeats (owner 12-24: "repeat both tours on the same route")
+The repeats tourEP (A) and tourEQ (B) used the same pins, start and route, with a fresh simulator stack before each. Both completed all
+3 legs. The verbatim output is in `2026-12-24-tour-ab-repeats.score.txt` (EN vs EP, EO vs EQ, EP vs EQ).
+
+**Run-to-run stability (same arm twice, mean paired |change| per class, final values):**
+- **A is unstable.** In EP the bed went 45 cm off in position and 94 cm off in width, the nightstands' yaw flipped (0.75 rad mean), and
+  the chairs' yaw changed by 0.72 rad. The fridge was the one object that stayed put.
+- **B is reproducible.** EO and EQ agree within about 2 cm on the bed, nightstands, fridge and toilet. The chairs' yaw moved by 0.34 rad,
+  and the round table's depth by 23 cm.
+
+**A vs B, second pair (EQ − EP, final values; negative = B better):**
+
+| Class | Position | Size / shape | Yaw |
+|---|---|---|---|
+| Bed | −45 cm | width −1.0 m | — |
+| Chairs | −2.4 cm | — | −0.54 rad |
+| Nightstands | — | — | −0.77 rad |
+| Round table | — | width −73 cm | — |
+| Fridge, toilet | neutral (±1.5 cm) | — | — |
+
+Phantoms: 4 in each arm.
+
+**The sofa is NOT reproducible in either arm.**
+- The main SOFA_0 instance: A gave 13.6 cm, then 19.5 cm; B gave 3.5 cm, then 20.6 cm (on only 25 updates).
+- Both arms re-birth the sofa several times. In EQ, two short-lived instances sat 77 cm off with a tiny footprint.
+- The armchair is born as "sofa" repeatedly in every run.
+
+The first pair's sofa gain does not survive the repeat. The sofa needs its own work: association and birth, and an armchair class.
+
+**Conclusion over the two pairs:**
+- B (faces off + complement off) is better or equal on every furniture class in both pairs, and it is the reproducible configuration.
+  A's failures (bed, yaw flips) do not occur in B.
+- The sofa is unresolved by either configuration.
