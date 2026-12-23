@@ -4,7 +4,8 @@ All with --front-diag on S1, W, F, MPB → ~/replay_tapes/webots_masks/maskprobe
 import os, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 jobs, R, arms = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
-X = {"N0": ["--no-face-obs"], "N2": ["--no-face-obs", "--no-complement"], "N3": ["--no-face-obs", "--soft-silhouette"]}
+X = {"N0": ["--no-face-obs"], "N2": ["--no-face-obs", "--no-complement"], "N3": ["--no-face-obs", "--soft-silhouette"],
+     "N4": ["--no-face-obs", "--silhouette"]}
 H = os.path.expanduser("~/replay_tapes/webots_masks"); out = f"{H}/maskprobe"; truth = f"{out}/truth.txt"
 ls = lambda d, f: sorted(f"{d}/{x}" for x in os.listdir(d) if f(x))
 S1 = ls(f"{H}/stationary/dumps_syn", lambda x: x.startswith("syn_wall") and x.endswith("_live.bin"))

@@ -92,3 +92,91 @@ Unit tests with the code:
 
 No other term changes. The work goes on branch `probe/complement-union` (worktree `../mask-probe`), so the cylinder plan's work is
 untouched; it is ported to `feat/view-information` only if it passes and the owner agrees. One run, one scoring.
+
+---
+
+## Revision 2 (12-23 evening): hard model silhouette, soft observed mask
+
+Owner 12-23: "yes, revise the soft-silhouette design to the hard-model form". Two things forced the revision.
+
+**What failed.** The first implementation (probe branch 07798775) failed this design's own zero-bias test. At the truth, its depth
+gradient was 4–10 % of the complement's, not ≤ 1 %, and the residual sat at the box corners. The cause is the model side's blur. With
+p_u = Φ(d_u/σ_px) and d_u the max of facet margins, the blurred model is not symmetric about its outline near a convex corner. A
+score that is linear in p_u then puts its minimum off the outline. The external review (CORTEX-review, 12-23, §4 and
+evidence/image-domain.md) reached the same conclusion independently. Its two-sided pixel score, with a HARD predicted union and a
+soft observed mask, had zero depth bias on the exact sofa in both views. It was also identical for a box, two or four slabs, and a
+coincident duplicate.
+
+**What was wrong in the premise.** Every recorded tape was made with `Model.FaceObservations = true`. With faces on, the
+complement was never in the objective of the D0 arm (camera_points_off → face term only), so P2/P3/P5's attribution of the sofa's
+30 cm pull to the complement is withdrawn. The complement's own bias is still real as a property of the function (P5; the
+review's direct evaluation: −300 mm frontal at 6×6 samples, +70 mm at 48×48, −240 mm at 30° at any density). The test arms below
+therefore run with face terms OFF, so that the complement or its replacement is really in the objective.
+
+### The term (replaces "The term (A)")
+
+The pixel set, the observed label and the weights are as before:
+- ROI fixed for the update;
+- c_u = 1 − Φ(s_u/σ_px), the probability that pixel u is outside the mask;
+- w = stride²/px_per_point.
+
+**Predicted label, hard.** h_u(θ) ∈ [0, 1] is the fraction of the pixel's grid cell, a stride × stride square, that the model's
+visible union covers. It is computed as the cell integral of the silhouette, not a blur: h_u = clamp(½ + d_u/stride, 0, 1), with
+d_u = f_px·max_b m_b(u)/ρ_b the signed pixel distance to the union's outline, positive inside. This is the exact area fraction for
+a straight outline, with an O(stride²) error at a corner cell. The clamp is the cell's own boundary, not a tuned threshold.
+- The model's outline carries no σ.
+- The observation's edge uncertainty stays in c_u, where it belongs.
+
+**Energy.** Per pixel, the Bernoulli likelihood of the soft observed label given the predicted label p_u = V_u(1 − τ)·h_u, with κ
+and κ_in as before:
+
+```
+E = Σ_u  w · [ c_u · (−log(1 − p_u κ))  +  (1 − c_u) · log((1 + κ_in) / (1 + p_u κ_in)) ]
+```
+
+**Zero bias by construction.** With V = 1 and τ = 0, a covered pixel costs D_u = (2c_u − 1)·L relative to an uncovered one, where
+L = log((1 − ε)/ε). D_u changes sign exactly at c_u = ½, the mask's edge. So the minimum puts the model's outline on the mask's
+edge, with no shrink and no growth, up to the O(stride²) corner-cell term. This is the property the first form lacked.
+
+**Invariants this form must show (review §10.B):**
+- **I-a, bounded information.** Halving the stride quarters w and quadruples the cell count, so E converges with resolution. A
+  coincident duplicate part leaves max_b unchanged, so E is identical.
+- **I-b, visibility.** Hidden parts don't change the union's outline. Each pixel is scored once, whatever the decomposition.
+
+**Gradient.** As before: central differences of the residuals r_u = √(2E_u), with Gauss–Newton. Only the cells within one cell
+plus fd_eps of the outline, and the cells whose V_u or τ change, have a non-zero derivative. The implementation may skip the
+others as an exact optimisation, if it proves they are constant.
+
+**Flags.** `Model.Silhouette` (default false), replay `--silhouette`. The soft form of revision 1 is removed (it stays in git
+history). With the term on, the complement is off and the ray form drops log Φ(m/σ_lat), as before. With the flag off, the output is
+bit-identical.
+
+### Test (replaces the rules above; fixed before any of these arms is scored)
+
+The arms all run with `--no-face-obs --front-diag` on S1, W, F and MPB:
+- **N0** = complement, today's legacy camera path;
+- **N2** = `--no-complement`;
+- **N4** = `--silhouette`.
+
+N0 and N2 were already running when this revision was written. Neither has been scored or looked at.
+
+**Unit tests (must all pass before N4 runs):**
+1. **FD Jacobian** of the residuals.
+2. **Zero bias.** Exact single box and two-part union, mask rendered from the model. At the truth, |dE/d(depth line)| of the new
+   term ≤ 1 % of the complement's on the same frame. Stride 2 and stride 4 both.
+3. **Decomposition.** Box vs two depth slabs vs coincident duplicate: E equal to float rounding (relative 1e-6).
+4. **Resolution.** E at stride 2 vs stride 4 on the exact box: reported, not gated. It converges as O(stride·perimeter/area).
+5. **Flag off.** Bit-identical replay on syn_wall00, sofa_wall1_true_live and syn_fridge00.
+
+**PASS for N4** needs all of:
+1. S1: the median camera depth offset at T* (the LT row) is within ±2 cm.
+2. F: depth h is not "hurts" against N0.
+3. S1 and W: depth h is not "hurts" against N0.
+
+Report only:
+- "helps" against N0 and N2 on every DOF and set;
+- MPB height;
+- the per-update cost.
+
+The bar is "not hurts" rather than "helps" for one reason: if the complement turns out unbiased once it is really in the objective,
+an unbiased replacement cannot also be required to beat it. The bar is fixed before N0 is seen.
