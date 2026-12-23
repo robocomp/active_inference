@@ -330,6 +330,19 @@ concept HasOfferContext =
         { cm.offer_frame(c) } -> std::same_as<typename M::Frame>;
         cm.offer_look(g, p, r);
     };
+// The model's own LiDAR channel (optional). A model whose LiDAR term is not the box beam model (beam_parts + BeamChannel) supplies
+//   beam_accumulate(s_L, f, I, b, E)   at the state s_L the rays measure, for the frame f; I, b (both non-null or both null) are
+//                                      N×N / N×1 float blocks, E a double* or null. SAME convention as BeamChannel::accumulate:
+//                                      with E the channel's energy E(s_L) >= 0 is ADDED to *E; with I and b, the Gauss-Newton
+//                                      curvature W (PSD, W ~ d2E/ds2) is ADDED to *I (I += W) and the NEGATIVE gradient to *b
+//                                      (b += -dE/ds, i.e. b -= g with g = grad E). Everything accumulates (never assigns).
+// The engine then prefers it at every LiDAR read site (GN build, energy, information-only build), counts no gap rays, and takes
+// the channel as ready by the model's own account (the model reads whatever it needs from f). The offer path (offer_parts) is
+// unchanged. beam_parts/beam_rays/beam_config remain required members of PersistentModel.
+template <class M>
+concept HasBeamHook =
+    requires(const M& cm, const typename M::State& s, const typename M::Frame& f, Eigen::Matrix<float, M::N, M::N>* I,
+             Eigen::Matrix<float, M::N, 1>* b, double* E) { cm.beam_accumulate(s, f, I, b, E); };
 // ── The wall latent (plan rev 2 F1.4; Fable order review §2.2; coordinator rulings 11-24) ──────────────────────────────────────
 // A model with M::kWallLatents = 1 carries ONE more ρ = 1 latent δ: the error of the staged wall line along its inward normal n
 // (the true wall is the staged line + δ·n), marginal σ_wall² from the room, born when the instance first associates with a wall
@@ -955,7 +968,9 @@ public:
         } lidar_w{lid_w_, Id_L, bd_L, qL};
         if (not lidar_override(m, s_L, f, &Id_L, &bd_L, nullptr) and lidar)
         {
-            if constexpr (NP == 0)
+            if constexpr (HasBeamHook<M>)
+                m.beam_accumulate(s_L, f, &Id_L, &bd_L, nullptr);   // the model's own LiDAR channel (no q coupling)
+            else if constexpr (NP == 0)
                 beam_.accumulate(key_of(m, s_L), [&] { return m.beam_parts(s_L); }, m.beam_rays(f), m.beam_config(), &Id_L, &bd_L);
             else
             {   // the beam on (θ, q): the parts carry Jq; split the NC-dimensional information into the θ and q blocks
@@ -1028,7 +1043,12 @@ public:
         double El = 0.0;
         double* const Ep = lid_w_ != 1.0f ? &El : &E;
         if (not lidar_override(m, s_L, f, nullptr, nullptr, Ep) and lidar)
+        {
+            if constexpr (HasBeamHook<M>)
+                m.beam_accumulate(s_L, f, nullptr, nullptr, Ep);
+            else
             *Ep += beam_.accumulate(key_of(m, s_L), [&] { return m.beam_parts(s_L); }, m.beam_rays(f), m.beam_config(), nullptr, nullptr);
+        }
         if (lid_w_ != 1.0f) E += double(lid_w_) * El;
         if (parts) (*parts)[2] = E - (*parts)[0] - (*parts)[1];
         const double E_before_extra = E;
@@ -1814,6 +1834,9 @@ public:
         {   // the beam log (spec 7c.8 a0 + stated limit 1), at the returned θ and what the rays measure there (θ + B_L b)
             last_beam_staged_ = static_cast<int>(m.beam_rays(f).endpoints.size());
             const State s_L = State::from_vec((theta_post + B_L * b_post).template cast<float>());
+            if constexpr (HasBeamHook<M>)
+                last_gap_rays_ = 0;                                    // the model's own channel has no box gap-ray notion
+            else
             last_gap_rays_ = rc::ai::beam::count_gap_rays(m.beam_parts(s_L), m.beam_rays(f), m.beam_config());
         }
         // TB1 round 2 (review N2): the class prior has ENTERED only when this update absorbed it. A capped update keeps P = P̄ + the
@@ -2246,7 +2269,7 @@ private:
             if (vc.outlier_rate > 0.0 and vc.outlier_spread_m > 0.0)
             {
                 VecNd Mo = VecNd::Constant(vc.outlier_spread_m * vc.outlier_spread_m);
-                Mo(kYaw) = 0.0;
+                if constexpr (kYaw >= 0) Mo(kYaw) = 0.0;
                 const auto jo = detail::jump_evidence<N, N + K>(Lambda_data, eta_data, P_bar, Mo, vc.outlier_rate);
                 const double po = std::min(vc.outlier_rate, 1.0 - 1e-12);
                 const double a = std::log1p(-po), b = std::log(po) + jo.log_bf;
@@ -2571,6 +2594,7 @@ private:
     bool lidar_ready(const M& m, const Frame& f) const
     {
         if (lidar_override(m, m.state(), f, nullptr, nullptr, nullptr)) return true;
+        if constexpr (HasBeamHook<M>) return true;   // the model's own LiDAR channel is ready by its own account
         namespace bm = rc::ai::beam;
         const bm::BeamRays& rays = m.beam_rays(f);
         switch (bm::beam_readiness(rays, m.beam_config()))
