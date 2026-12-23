@@ -53,3 +53,11 @@ target_include_directories(primitive_test PRIVATE ../..)
 target_compile_options(primitive_test PRIVATE -O2)
 target_link_libraries(primitive_test PRIVATE Eigen3::Eigen)
 add_test(NAME primitive_test COMMAND primitive_test)
+
+# 12-23: the beam kernel for any convex primitive (beam_convex.h) on Cyl and Box: reference quadrature, gradient vs FD, far/underflow = 0,
+# accumulate adds, and the report-only comparison with the box path. Run: ./beam_convex_test
+add_executable(beam_convex_test beam_convex_test.cpp)
+target_include_directories(beam_convex_test PRIVATE ../..)
+target_compile_options(beam_convex_test PRIVATE -O2)
+target_link_libraries(beam_convex_test PRIVATE Eigen3::Eigen)
+add_test(NAME beam_convex_test COMMAND beam_convex_test)
