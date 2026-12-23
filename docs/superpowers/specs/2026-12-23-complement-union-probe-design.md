@@ -67,3 +67,30 @@ Names `syn_mpb{NN}_live`. Unset, the dumps are `cmp`-identical to today's (check
 No change to any term. One generation, one run, one scoring; errors against the truth are read only after the run. Tools on
 a separate branch (`probe/complement-union`, worktree `../mask-probe`) so the cylinder plan's work is untouched; replay built
 there.
+
+## Amendment 1 (12-23, after P3) — per-sample inspection, fixed before running
+
+P3 classed the drop as "other", concentrated on edge-on / grazing faces. The decision table's next step is to inspect those
+samples. Hypothesis under test: a correct face whose image lies along the mask outline has s ≈ 0, hence c ≈ ½ per sample, and
+its cost grows with its projected area, which grows with depth (a shrink bias).
+
+**Tool:** `replay --complement-samples TRUTH OUT` on the same kept frames and depth line as `--complement-decomp`. Each
+(frame, slot) is classed ONCE, from its sample at the truth (δ = 0):
+- z-class from z = s/σ_px: **in** (z > 2), **strip** (|z| ≤ 2), **out** (z < −2);
+- angle bin from cos ψ = facing/ρ (face normal vs the direction to the camera): [0, 0.1), [0.1, 0.3), [0.3, 0.6), [0.6, 1].
+
+For every δ the tool sums E_i by (z-class, angle bin) of the slot's truth class: rows `stem,delta,zclass,abin,E,n`
+(`OUT`). It also writes the δ = 0 samples: `stem,frame,part,k,sign,a,b,s_px,sigma_px,z,c,cospsi,V,w,E` (`OUT.samples.csv`).
+The per-δ class sums must equal the term's energy (sum check, as before).
+
+**Measures:** per set (S1, W, F), with δ_min the complement's own minimum on the line (as P3):
+- the drop D = E(0) − E(δ_min) split by z-class and by angle bin;
+- the energy at the truth split the same way.
+
+**Rule:**
+- **confirmed** if the strip class carries ≥ D/2 of the drop on S1;
+- **refuted (projection/geometry mismatch)** if the out class carries ≥ D/2 — then the predicted faces truly fall outside
+  the mask, and the next question is the camera model / mask raster, not the term's outline treatment;
+- **mixed** otherwise.
+
+W and F are read the same way, report-only.
