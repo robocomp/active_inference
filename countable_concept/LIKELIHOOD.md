@@ -126,8 +126,11 @@ E_complement(c) = Σ_x  w_x · c_x · (−log(1 − a_x κ))          κ = (1 �
 - **GAP (open, narrowed 12-23 by P3):** the complement alone prefers a shallower box on every set, single boxes included; on
   a union the other terms no longer outweigh it. Self-occlusion, the supporting wall and (on synthetic data) proportions are
   refuted. The drop sits on faces seen edge-on or grazing (side ends, backrest top), whose image is a strip along the mask
-  outline. Hypothesis to test: such a correct face has s ≈ 0, so c ≈ ½ per sample, and its cost grows with its projected area —
-  a shrink bias of the expected-label form c = 1 − Φ(s/σ_px) on outline faces.
+  outline. **Confirmed by P5 (per-sample):** with an exact model and a perfect mask, 95 % of the term's energy at the truth is
+  on outline samples (|s/σ_px| ≤ 2), none on samples truly outside; the drop toward a shallower box is entirely theirs, on
+  head-on faces as much as grazing ones. Cause: c = 1 − Φ(s/σ_px) charges the label's outline uncertainty while the model's own
+  coverage a is taken as certain, so a correct outline pays ½ per sample and the term prefers a silhouette ~2σ_px inside the
+  mask — a built-in shrink bias. Fix direction (design pending): a symmetric, soft predicted silhouette.
 - **Missing parts (P3):** a mask missing the backrest costs 5.8 cm of height in 20/20 scenes with the complement, none without.
 
 #### 3.1.4 Face term — FLAG (`Model.FaceObservations`, default false)
@@ -256,8 +259,8 @@ These are Stage A, Fable §6. Each is a property of the terms above, not of tuni
 
 Revised 12-23 (the 12-20 order put LiDAR faces first; they failed, §3.2, and the sofa depth bias was traced to §3.1.3):
 
-1. §3.1.3 GAP: the complement's shrink bias on outline faces. Inspect the samples on edge-on/grazing faces at the truth
-   (s/σ_px, viewing angle), then a design for the term's treatment of the mask outline.
+1. §3.1.3: design the complement's outline as a symmetric soft predicted silhouette (P5 confirmed the shrink bias);
+   then rerun P2 (S1, W, F) with the new form.
 2. §3.4 GAP 2: R_det from the face σ. This is small, but needed so that association reads the same model.
 3. §4 identifiability of P_D vs absence, and §3.4 GAP 3 (survivor key). These are the decision rules of Fable step 1.
 4. Unions of primitives (first-crossing order over parts) for the camera ray form and the beam, after the cylinder.
@@ -275,4 +278,5 @@ All under `docs/superpowers/results/`. Rules fixed before each run; one run, one
 | P1 | where does the frontal depth error come from? (`2026-12-23-frontal-depth-diagnostic`) | sofa: latent compromise between a camera state ~30 cm shallow and a LiDAR state at the truth; fridge box: depth flat; footprint boosts not the cause |
 | P2 | what does the mask complement contribute? (`2026-12-23-mask-complement-probe`) | box: it holds depth (−17.5 cm error); parts union: it causes the 30 cm shallow pull (camera at the truth −30.1 → 0.0 cm without it) |
 | P3 | where does the complement's pull come from; what do part-missing masks do? (`2026-12-23-complement-union-probe`) | not self-occlusion, not the wall: edge-on/grazing faces, on every set; backrest-less masks: −5.8 cm height 20/20 with it |
+| P5 | which complement samples carry the pull? (`2026-12-23-complement-samples`) | outline strip: 95 % of the energy at the truth, 132 % of the drop (synthetic), fridge alike; Webots also a third truly outside |
 | P4 | beam gradient at edges (`2026-12-23-beam-gradient-edges`) | analytic = FD on 153k rays, edges included (worst 6.7e-6) |
