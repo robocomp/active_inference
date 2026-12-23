@@ -48,3 +48,27 @@ depth. Depth there must come from the prior or a wall.
 - The sofa's frontal depth error is not a hidden-face term pulling. It is the camera's small-box bias entering θ through the
   latents.
 - Censoring hidden faces would not change it. Removing the camera shrink, or the coupling that carries it, would.
+
+## Amendment result (12-23): the channel states (report-only)
+
+Rows LE and LT, 56/56 runs. Median of each channel's state minus θ, in cm:
+
+| set | at | camera depth | camera width | camera H | LiDAR depth | LiDAR width |
+|---|---|---|---|---|---|---|
+| S1 | T\* | −30.1 | −0.2 | −0.5 | 0.0 | 0.0 |
+| S1 | E | −16.8 | −0.1 | −0.3 | +14.5 | +0.2 |
+| W | T\* | −24.0 | −2.0 | −3.1 | −6.9 | −1.5 |
+| W | E | −8.7 | −1.2 | −1.6 | +7.6 | +0.6 |
+| F | T\* | −0.1 | −0.2 | −3.5 | 0.0 | +0.2 |
+| F | E | 0.0 | −0.1 | 0.0 | 0.0 | 0.0 |
+
+**The reading is confirmed, and sharpened:**
+- **On the synthetic sofas, the LiDAR knows the true depth.** At T\* its state sits on θ. At E it sits 14.5 cm deeper than θ,
+  which is back at the truth.
+- **The camera wants a box about 30 cm shallower.** At E, θ is the latent-prior compromise between the two channels.
+- **For the single fridge-shaped box, the camera does not pull depth at all.** So the pull belongs to the sofa's camera term on
+  its union of parts, not to boxes in general.
+- **Known context.** The soft-silhouette ray-entry camera term (EC1) is refused for unions. It "would need the first-crossing order
+  over boxes" (`countable_belief.cpp:1898`), so the sofa runs the nearest-face SDF. A point can then be explained by a face it is
+  not on.
+- This is a hypothesis for the next design, not tested here.
