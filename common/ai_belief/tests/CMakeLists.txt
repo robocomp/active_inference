@@ -61,3 +61,12 @@ target_include_directories(beam_convex_test PRIVATE ../..)
 target_compile_options(beam_convex_test PRIVATE -O2)
 target_link_libraries(beam_convex_test PRIVATE Eigen3::Eigen)
 add_test(NAME beam_convex_test COMMAND beam_convex_test)
+
+# 12-24: beam kernel bias diagnosis (spec 2026-12-24-beam-kernel-bias): noise-free valley minimum, reference, normaliser, sigma sweep.
+# NOT in ctest — it asserts nothing (except `selftest`). Run: ./beam_bias_test <D1|D2|D3|D4> <bottle|floor|box> <range> <sigma_s> <out.tsv>
+foreach(t beam_bias_test beam_bias_test_n24)
+    add_executable(${t} ${t}.cpp)
+    target_include_directories(${t} PRIVATE ../..)
+    target_compile_options(${t} PRIVATE -O2)
+    target_link_libraries(${t} PRIVATE Eigen3::Eigen)
+endforeach()
