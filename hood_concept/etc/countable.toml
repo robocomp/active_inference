@@ -66,6 +66,8 @@ MasksStallTimeoutMs = 3000   # 0 = disable the stall gate
 # ── AI2 belief (HOOD.md): full-covariance recursive filter; legs derived, soft mixture ──
 # This is the ONLY fit path (the legacy SDF-gradient/Fisher/queue/silhouette fit has been removed).
 [Model]
+FaceObservations = false     # live default 12-24: tours EN/EO/EP/EQ (results 2026-12-24-tour-ab-faces-complement.md)
+MaskComplement = false       # live default 12-24: no camera mask-complement term (same tours)
 # K1 hood: the depth's own std (manifest [prior.depth] std_m) — a hood's depth spreads less than its width
 AI2PriorDepthStd = 0.15
 # K1 hood: MEASURED on the hood (legacy hood config, 2026-08-13: lag-1 autocorrelation of the LiDAR's admitted absence)
