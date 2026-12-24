@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "ai_belief/beam_convex.h"
+#include "beam_reference.h"
 
 using namespace rc::ai;
 using Eigen::Vector3d;
@@ -80,49 +81,7 @@ static beam::BeamRays make_rays(const Pr& s, int n, bool graze)
 template <class M> static std::string pr(const M& v) { char b[400]; std::string o; for (int i = 0; i < v.size(); ++i) { std::snprintf(b, sizeof b, "%.17g ", v[i]); o += b; } return o; }
 static int N_ref = 20000;
 static int n_shapes = 40;   // 40 shapes x 50 rays = 2000 rays per type
-// ── the independent reference ──
-template <class Pr>
-static double reference_energy(const Pr& s, const beam::BeamRays& rays, std::size_t i, const beam::BeamConfig& cfg)
-{
-    const Vector3d du = rays.endpoints[i] - rays.origin;
-    const double rho = du.norm(), sg = rays.sigma_s, m = rays.m[i], rmax = rays.rho_max;
-    const Vector3d u = du / rho;
-    auto f = [&](double t) { return prim::sdf(s, rays.origin + t * u); };
-    double lo = 0.0, hi = rmax;
-    for (int it = 0; it < 300; ++it)   // ternary search on the convex f
-    {
-        const double a = lo + (hi - lo) / 3.0, b = hi - (hi - lo) / 3.0;
-        if (f(a) <= f(b)) hi = b; else lo = a;
-    }
-    double ts = 0.5 * (lo + hi), d = f(ts);
-    if (f(0.0) <= d) { ts = 0.0; d = f(0.0); }
-    if (f(rmax) < d) { ts = rmax; d = f(rmax); }
-    const double s0 = f(0.0), a_ref = (1.0 - m) / rmax;
-    if (not (d <= 8.0 * sg)) return 0.0;
-    const double pi = 0.5 * std::erfc(d / sg / std::numbers::sqrt2);
-    const double top = std::max(d, 0.0) + 10.0 * sg;
-    const int N = N_ref;
-    double integral = 0.0;
-    auto h = [&](double delta)
-    {
-        double t = 0.0;
-        if (s0 > delta)
-        {
-            double a = 0.0, b = ts;
-            for (int it = 0; it < 42; ++it) { const double mid = 0.5 * (a + b); if (f(mid) > delta) a = mid; else b = mid; }
-            t = 0.5 * (a + b);
-        }
-        const double ph = std::exp(-0.5 * delta * delta / (sg * sg)) / (sg * std::sqrt(2.0 * std::numbers::pi));
-        return ph * (m * cfg.st.pdf(t - rho) + a_ref * cfg.st.cdf(t - rho));
-    };
-    // trapezoid in v with delta = d + v^2: the same N-point trapezoid over the upper tail, with the sqrt end-point singularity of t(delta)
-    // at the minimum removed (in plain delta its error is O(h^1.5): 3e-4 relative to |E| where E is small, measured vs N = 1e5)
-    const double Vmax = std::sqrt(top - d), dv = Vmax / N;
-    for (int k = 0; k <= N; ++k) { const double v = k * dv; integral += h(d + v * v) * 2.0 * v * ((k == 0 or k == N) ? 0.5 : 1.0); }
-    integral *= dv;
-    const double p = (1.0 - pi) * a_ref + integral;
-    return -std::log(p / a_ref);
-}
+// the independent reference: tests/beam_reference.h (reference_energy, with N explicit)
 
 template <class Pr> static void energy_matches_reference(const char* nm)
 {
@@ -135,7 +94,7 @@ template <class Pr> static void energy_matches_reference(const char* nm)
         const auto rays = make_rays(s, 2000 / n_shapes, false);
         for (std::size_t i = 0; i < rays.endpoints.size(); ++i)
         {
-            const double E = beam::convex_ray_energy(s, rays, i, cfg), Er = reference_energy(s, rays, i, cfg);
+            const double E = beam::convex_ray_energy(s, rays, i, cfg), Er = reference_energy(s, rays, i, cfg, N_ref);
             if (Er != 0.0) ++seen;
             absd.push_back(std::abs(E - Er));
             if (std::abs(Er) >= 1e-2) rel.push_back(std::abs(E - Er) / std::abs(Er));
@@ -297,7 +256,7 @@ static void box_vs_existing_report()
         const double Ec = beam::convex_ray_energy(s, rays, i, cfg);
         if (Eb == 0.0 and Ec == 0.0) continue;
         ++nz;
-        const double Er = reference_energy(s, rays, i, cfg);
+        const double Er = reference_energy(s, rays, i, cfg, N_ref);
         rel.push_back(std::abs(Eb - Ec) / std::max(std::max(std::abs(Eb), std::abs(Ec)), 1e-300));
         absd.push_back(std::abs(Eb - Ec));
         eb_ref.push_back(std::abs(Eb - Er)); ec_ref.push_back(std::abs(Ec - Er));

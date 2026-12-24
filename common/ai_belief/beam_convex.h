@@ -55,11 +55,15 @@
 #include "beam_ray.h"
 #include "primitive.h"
 
+#ifndef BEAM_CONVEX_NODES
+#define BEAM_CONVEX_NODES 12   // test hook: beam_bias_test_n24 builds the 24-node rule; production keeps 12
+#endif
+
 namespace rc::ai::beam
 {
 namespace detail
 {
-inline constexpr int    kConvexNodes    = 12;     // Gauss-Legendre nodes per delta-panel (see QUADRATURE; the box's kBeamN = 4 is for its t-space rule)
+inline constexpr int    kConvexNodes    = BEAM_CONVEX_NODES;     // Gauss-Legendre nodes per delta-panel (see QUADRATURE; the box's kBeamN = 4 is for its t-space rule)
 inline constexpr double kConvexLevelTol = 1e-9;   // numerical dedupe of panel levels (z units); see the header comment
 
 template <prim::Primitive Pr>
