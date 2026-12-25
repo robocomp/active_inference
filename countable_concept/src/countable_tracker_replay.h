@@ -95,6 +95,7 @@ struct ReplayReport
     // channel moves it). frames/looks replayed; value mismatches (L after, bit for bit); state drift (the carried L at a frame's start
     // ≠ the recorded one: an earlier difference propagated, or a set outside the step, e.g. a recall re-seed); removals live / replay
     // and the removal decisions that differ (a DECISION). A tape without the event (older) replays no existence: ex_frames 0.
+    int det_rows = 0, det_slices = 0, det_slices_all = 0;   // DETECTION FATES: rows emitted / slices of the class over new-observation cycles
     int ex_frames = 0, ex_looks = 0, ex_value_mismatches = 0, ex_state_drift = 0;
     int ex_removals_live = 0, ex_removals_replay = 0, ex_removal_mismatches = 0;
     std::vector<std::string> removals;                // one line per removal (live and replay, on the scene clock)
@@ -208,12 +209,17 @@ inline double fp_diff(const rc::geom::Footprint& a, const ModelView::S& b)
 // test hook that alters an instance's engine params at its seed (a stand-in for a code change to the engine: VALUES only).
 inline const char* existence_csv_header()
 { return "t_s,id,node,looked,first,hit,dt,pd,pf,cell,m_cell,unoccluded,frame,own,absent_q,pd_cell,L0,L,in_room,keep_replay,removed_live,stamp_ms,rho,run0,L_pred\n"; }
+inline const char* det_csv_header()
+{ return "stamp_ms,cycle,det,label,x,y,assigned_id,cand_id,nearest_id,nearest_m,n_nodes\n"; }
 inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, const std::string& replay_build, bool verbose = false,
                                 const std::function<void(CoreParams&)>& tweak = {},
                                 const std::function<void(const BeliefRow&)>& on_belief = {},
                                 const std::function<void(std::uint64_t, CountableBeliefParams&)>& engine_tweak = {},
                                 // EXISTENCE rows: one CSV line per replayed look (header from existence_csv_header())
-                                const std::function<void(const std::string&)>& on_exist_row = {})
+                                const std::function<void(const std::string&)>& on_exist_row = {},
+                                // DETECTION FATES: one CSV line per detection of a new-observation cycle (header from det_csv_header()),
+                                // with the LIVE assignment / candidate from the tape
+                                const std::function<void(const std::string&)>& on_det_row = {})
 {
     namespace fs = std::filesystem;
     ReplayReport rep;
@@ -488,6 +494,40 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
         } hooks{insts, rec, params, rep.shape_centre_only};
         const CycleEv got = run_cycle(st, rec.in, params, scene, hooks, not verbose);
         if (not st.last_dets_xy.empty()) ++rep.cycles_with_dets;
+        if (on_det_row and rec.in.new_observation and rec.in.pkt_valid)
+        {   // the detections as run_cycle built them (same function, same input); det = index into them, as rec.out.assignment
+            const auto dets = build_detections(rec.in, params, true);
+            // det_slices: the class's slices build_detections admits (support, fit, ZED not ricoh); det_slices_all: every class slice
+            for (const auto& sl : rec.in.slices)
+                if (sl.label == params.concept_class)
+                {
+                    ++rep.det_slices_all;
+                    if (sl.support_ok and sl.may_fit and not (sl.depth_var > 0.0f)) ++rep.det_slices;
+                }
+            for (std::size_t d = 0; d < dets.size(); ++d)
+            {
+                const SliceIn* sl = nullptr;
+                for (const auto& s : rec.in.slices) if (s.index == dets[d].slice_index) { sl = &s; break; }
+                const float x = dets[d].xy.x(), y = dets[d].xy.y();
+                std::uint64_t assigned = 0, cand = 0, near_id = 0;
+                if (d < rec.out.assignment.size() and rec.out.assignment[d] >= 0
+                    and std::size_t(rec.out.assignment[d]) < rec.out.track_ids.size())
+                    assigned = rec.out.track_ids[std::size_t(rec.out.assignment[d])];
+                if (d < rec.out.cand_of_det.size()) cand = rec.out.cand_of_det[d];
+                double near_m = std::numeric_limits<double>::quiet_NaN();
+                int n_nodes = 0;
+                for (const auto& ri : rec.insts)
+                {
+                    if (not ri.initialized) continue;
+                    ++n_nodes;
+                    const double dm = std::hypot(double(ri.fp.cx) - x, double(ri.fp.cy) - y);
+                    if (std::isnan(near_m) or dm < near_m) { near_m = dm; near_id = ri.id; }
+                }
+                ++rep.det_rows;
+                on_det_row(std::format("{},{},{},{},{},{},{},{},{},{},{}\n", rec.in.stamp_ms, rec.in.cycle, d, sl ? sl->label : std::string{},
+                                       x, y, assigned, cand, near_id, near_m, n_nodes));
+            }
+        }
 
         // 3. compare
         rep.merges_live += int(rec.out.merge_drop.size());

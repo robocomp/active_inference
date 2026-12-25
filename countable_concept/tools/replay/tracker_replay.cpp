@@ -29,7 +29,7 @@
 int main(int argc, char** argv)
 {
     std::setlocale(LC_ALL, "");   // as the agent (Qt) runs; every number read here is binary
-    std::string tape, dir, csv, xcsv;
+    std::string tape, dir, csv, xcsv, dcsv;
     bool verbose = false;
     for (int i = 1; i < argc; ++i)
     {
@@ -45,10 +45,15 @@ int main(int argc, char** argv)
             if (i + 1 >= argc) { std::println(stderr, "tracker_replay: --existence-csv needs a file"); return 2; }
             xcsv = argv[++i];
         }
+        else if (a == "--dets-csv")
+        {
+            if (i + 1 >= argc) { std::println(stderr, "tracker_replay: --dets-csv needs a file"); return 2; }
+            dcsv = argv[++i];
+        }
         else if (tape.empty()) tape = a;
         else dir = a;
     }
-    if (tape.empty()) { std::println(stderr, "usage: tracker_replay TAPE.bin [DUMP_DIR] [--csv OUT.csv] [--existence-csv OUT.csv] [--verbose]"); return 2; }
+    if (tape.empty()) { std::println(stderr, "usage: tracker_replay TAPE.bin [DUMP_DIR] [--csv OUT.csv] [--existence-csv OUT.csv] [--dets-csv OUT.csv] [--verbose]"); return 2; }
     std::ofstream out;
     if (not csv.empty())
     {
@@ -76,12 +81,22 @@ int main(int argc, char** argv)
         xout.imbue(std::locale::classic());
         xout << rc::countable::trk::existence_csv_header();
     }
+    std::ofstream dout;
+    if (not dcsv.empty())
+    {
+        dout.open(dcsv, std::ios::trunc);
+        if (not dout) { std::println(stderr, "tracker_replay: cannot write {}", dcsv); return 2; }
+        dout.imbue(std::locale::classic());
+        dout << rc::countable::trk::det_csv_header();
+    }
     const auto r = rc::countable::trk::replay_tape(tape, dir, RC_BUILD_ID, verbose, {},
                                                    csv.empty() ? std::function<void(const rc::countable::trk::BeliefRow&)>{}
                                                                : std::function<void(const rc::countable::trk::BeliefRow&)>(write_row),
                                                    {},
                                                    xcsv.empty() ? std::function<void(const std::string&)>{}
-                                                                : std::function<void(const std::string&)>([&](const std::string& l) { xout << l; }));
+                                                                : std::function<void(const std::string&)>([&](const std::string& l) { xout << l; }),
+                                                   dcsv.empty() ? std::function<void(const std::string&)>{}
+                                                                : std::function<void(const std::string&)>([&](const std::string& l) { dout << l; }));
     if (not r.error.empty() and r.cycles == 0) { std::println(stderr, "tracker_replay: {}", r.error); return 2; }
     for (const auto& b : r.births) std::println("{}", b);
     for (const auto& m : r.mismatches) std::println("MISMATCH {}", m);
@@ -93,6 +108,7 @@ int main(int argc, char** argv)
                  "max |footprint| diff {:.3g}, max |cov| diff {:.3g}", r.replayed_tracks, r.recorded_tracks, r.missing_dumps,
                  r.truncated_dumps, r.no_dump_instances, r.max_fp_diff, r.max_cov_diff);
     std::println("engine: {} live results, {} differ from the replay", r.engine_results, r.engine_result_mismatches);
+    if (not dcsv.empty()) std::println("detections: {} rows written, {} admissible class slices ({} class slices in all) over new-observation cycles", r.det_rows, r.det_slices, r.det_slices_all);
     for (const auto& l : r.removals) std::println("REMOVAL {}", l);
     if (r.ex_frames == 0)
         std::println("existence: no existence events on this tape (recorded before the instrument): removals are read from the tape, not re-decided");
