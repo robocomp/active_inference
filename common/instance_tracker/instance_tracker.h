@@ -191,6 +191,83 @@ public:
     void set_params(const TrackerParams& p) { params_ = p; }
     const TrackerParams& params() const { return params_; }
 
+    // One (detection, track) pair's gate test, with every intermediate that decided it (update() uses ok and cost; the replay's
+    // gate CSV reads the rest to say WHY a pair failed).
+    struct PairGate
+    {
+        bool  z_rejected = false;        // vertical separation gate fired (params_.z_gate_m)
+        bool  has_cov = false;           // false => metric fallback gate
+        bool  predicted = false;         // dets[d].predict returned a value (e measured to the predicted visible centroid)
+        float e_raw_m = NAN;             // |det.xy - track.xy|
+        float e_pred_m = NAN;            // |det.xy - predicted.xy| (NaN when not predicted)
+        float m2_centre = NAN;           // e.S^-1.e with S = P + P_pred + r^2 I (the centre statistic actually used)
+        float m2_centre_raw = NAN;       // the same with e_raw and S without P_pred (what it would be without the prediction)
+        float shape_t = 0.f;             // shape statistic added (0 when not applied)
+        float shape_k = 0.f;             // its dof argument to joint_gate (0 when not applied)
+        bool  shape_applied = false;
+        float gate = NAN;                // the threshold compared with (gate_mahalanobis or joint_gate(...))
+        float S_xx = NAN, S_yy = NAN;    // S diagonal
+        float cost = NAN;
+        bool  ok = false;
+    };
+
+    PairGate pair_gate(const DetectionView& det, const TrackView& trk) const
+    {
+        PairGate g;
+        g.e_raw_m = (det.xy - trk.xy).norm();
+        g.has_cov = trk.has_cov;
+        // Vertical separation gate: an upper-tier det never associates to a base-tier track.
+        if (params_.z_gate_m > 0.0f and std::abs(det.z - trk.z) > params_.z_gate_m) { g.z_rejected = true; return g; }
+        Eigen::Vector2f e = det.xy - trk.xy;
+        Eigen::Matrix2f pred_cov = Eigen::Matrix2f::Zero();
+        if (trk.has_cov)
+        {
+            if (det.predict)
+                if (const auto pd = det.predict(trk); pd)
+                { e = det.xy - pd->xy; pred_cov = pd->cov; g.predicted = true; g.e_pred_m = e.norm(); }
+            // Innovation covariance S = P + R^2 I (fit cov + detection noise). Gating on P alone
+            // makes an overconfident fit reject every real detection - see detection_noise_m.
+            const float r2n = det.xy_var >= 0.0f ? det.xy_var : params_.detection_noise_m * params_.detection_noise_m;
+            const Eigen::Matrix2f S = trk.cov + pred_cov + r2n * Eigen::Matrix2f::Identity();
+            float m2 = e.dot(S.inverse() * e);   // squared Mahalanobis vs innovation cov
+            g.m2_centre = m2;
+            g.S_xx = S(0, 0); g.S_yy = S(1, 1);
+            if (g.predicted)
+            {
+                const Eigen::Matrix2f S0 = trk.cov + r2n * Eigen::Matrix2f::Identity();
+                const Eigen::Vector2f e0 = det.xy - trk.xy;
+                g.m2_centre_raw = e0.dot(S0.inverse() * e0);
+            }
+            else g.m2_centre_raw = m2;
+            float gate = params_.gate_mahalanobis;
+            if (params_.shape_gate and trk.shape.has_value() and det.pts != nullptr)
+            {   // size/height + self-body (shape_gate.h): the joint statistic at the centre gate's tail probability
+                const auto st = rc::assoc::shape_statistic(*trk.shape, *det.pts, params_.shape_edge_var, det.world_fraction);
+                m2 = static_cast<float>(double(m2) + st.t);
+                gate = static_cast<float>(rc::assoc::joint_gate(params_.gate_mahalanobis, st.k));
+                g.shape_applied = true; g.shape_t = static_cast<float>(st.t); g.shape_k = static_cast<float>(st.k);
+            }
+            g.gate = gate;
+            g.ok = std::isfinite(m2) and m2 <= gate;   // gate is ALWAYS m^2 (or its joint extension)
+            if (params_.nll_cost)
+            {
+                // Gaussian NLL cost 1/2(m^2 + ln|S|); +1/2 d ln(2 pi) constant dropped (argmin-neutral).
+                const float detS = S.determinant();
+                g.cost = 0.5f * (m2 + std::log(std::max(detS, 1e-12f)));
+            }
+            else
+                g.cost = m2;
+        }
+        else
+        {
+            const float r2 = e.squaredNorm();
+            g.gate = params_.gate_fallback_m;
+            g.ok = r2 <= params_.gate_fallback_m * params_.gate_fallback_m;
+            g.cost = r2;
+        }
+        return g;
+    }
+
     // Run one cycle: gate → greedy 1-to-1 associate → negative-information death → persisted-candidate birth.
     // `hold_births` (WAIT): candidates keep maturing and keep their evidence, but none is promoted this cycle — an
     // agent holds births while it cannot yet decide where a birth would belong (no room outline). The first cycle
@@ -203,55 +280,13 @@ public:
         out.assignment.assign(dets.size(), -1);
         out.cand_of_det.assign(dets.size(), 0);
 
-        // ── 1. Gated cost for every (det, track) pair ────────────────────────────────────────────
+        // ── 1. Gated cost for every (det, track) pair (pair_gate) ───────────────────────────────
         struct Pair { float cost; int det; int trk; };
         std::vector<Pair> pairs;
         for (int d = 0; d < static_cast<int>(dets.size()); ++d)
             for (int t = 0; t < static_cast<int>(tracks.size()); ++t)
-            {
-                // Vertical separation gate: an upper-tier det never associates to a base-tier track.
-                if (params_.z_gate_m > 0.0f and std::abs(dets[d].z - tracks[t].z) > params_.z_gate_m)
-                    continue;
-                Eigen::Vector2f e = dets[d].xy - tracks[t].xy;
-                Eigen::Matrix2f pred_cov = Eigen::Matrix2f::Zero();
-                float cost; bool ok;
-                if (tracks[t].has_cov)
-                {
-                    if (dets[d].predict)
-                        if (const auto pd = dets[d].predict(tracks[t]); pd)
-                        { e = dets[d].xy - pd->xy; pred_cov = pd->cov; }
-                    // Innovation covariance S = P + R²I (fit cov + detection noise). Gating on P alone
-                    // makes an overconfident fit reject every real detection — see detection_noise_m.
-                    const float r2n = dets[d].xy_var >= 0.0f ? dets[d].xy_var
-                                                              : params_.detection_noise_m * params_.detection_noise_m;
-                    const Eigen::Matrix2f S = tracks[t].cov + pred_cov + r2n * Eigen::Matrix2f::Identity();
-                    float m2 = e.dot(S.inverse() * e);   // squared Mahalanobis vs innovation cov
-                    float gate = params_.gate_mahalanobis;
-                    if (params_.shape_gate and tracks[t].shape.has_value() and dets[d].pts != nullptr)
-                    {   // size/height + self-body (shape_gate.h): the joint statistic at the centre gate's tail probability
-                        const auto st = rc::assoc::shape_statistic(*tracks[t].shape, *dets[d].pts, params_.shape_edge_var,
-                                                                   dets[d].world_fraction);
-                        m2 = static_cast<float>(double(m2) + st.t);
-                        gate = static_cast<float>(rc::assoc::joint_gate(params_.gate_mahalanobis, st.k));
-                    }
-                    ok = std::isfinite(m2) and m2 <= gate;   // gate is ALWAYS m² (or its joint extension)
-                    if (params_.nll_cost)
-                    {
-                        // Gaussian NLL cost ½(m² + ln|S|); +½d·ln(2π) constant dropped (argmin-neutral).
-                        const float detS = S.determinant();
-                        cost = 0.5f * (m2 + std::log(std::max(detS, 1e-12f)));
-                    }
-                    else
-                        cost = m2;
-                }
-                else
-                {
-                    const float r2 = e.squaredNorm();
-                    ok = r2 <= params_.gate_fallback_m * params_.gate_fallback_m;
-                    cost = r2;
-                }
-                if (ok) pairs.push_back({cost, d, t});
-            }
+                if (const PairGate g = pair_gate(dets[d], tracks[t]); g.ok)
+                    pairs.push_back({g.cost, d, t});
 
         // ── 2. Greedy global 1-to-1: lowest cost first, each det+track used once ──────────────────
         std::sort(pairs.begin(), pairs.end(), [](const Pair& a, const Pair& b){ return a.cost < b.cost; });
