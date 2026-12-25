@@ -180,3 +180,57 @@ not assigned. Suspects: the shape statistic in the gate, and the predicted visib
 
 **Class rule:** fixed in a0213b9f + 186d25c7 (spec `2026-12-25-class-removal-rule-design.md`). The class factor removes only when
 σ(L_cls) < ½. The published p is unchanged. Unit-tested. Same 7 known ctest failures. Not yet run live.
+
+## Follow-up 2 (12-25): why the masks go unassigned: the shape gate
+
+**Tools:**
+- `InstanceTracker::pair_gate`: the per-pair gate test factored out of `update`, c80cbc4c. The replay is byte-identical before and
+  after on the 8 tourEQ tapes.
+- `tracker_replay --gate-csv`, with the shape statistic's per-term breakdown (c901b74d, 7afa0eab).
+- `tools/existence/gate_why.py`.
+
+Full output: `2026-12-25-removal-census-gate-why.txt`.
+
+**Every** unassigned chair, table, toilet and hood detection within 0.5 m of a live node, on all four tours, fails on the shape
+statistic. None fails on the centre (z gate, centre Mahalanobis, no-covariance fallback, or lost to another detection).
+
+| class | centre m² (median) | shape t (median) | joint gate | dominant term | its 97 % excess vs √v |
+|---|---|---|---|---|---|
+| chair | 0.1 – 0.2 | 152 – 184 | 12.5 | bottom (alone > gate in 84–94 %) and top (80–93 %) | bottom 27–32 cm vs 2.9 cm; top ~48 cm vs 6–7 cm |
+| table | 0.3 – 0.6 | 335 – 527 | 12.5 | bottom (alone > gate in 99 %) | 53–66 cm vs 2.9 cm |
+| toilet | 0.2 – 0.3 | 148 – 164 | 12.5 | top | ~55 cm |
+| hood | 0.01 – 0.35 | 14 – 50 | 12.5 | mixed | smaller |
+
+The self-body term is 0 everywhere. The predicted visible centroid ẑ is never set in countable_concept, so it plays no part.
+
+**Mechanism** (one typical tourEQ chair mask, 1321 points, shape t = 175; `/tmp/census/tourEQ/chair_example_1.csv`):
+
+The believed chair has six parts:
+- a seat at z 0.41–0.46 m;
+- a back 3 cm thick, up to 0.84 m, placed 25 cm behind the seat centre;
+- four 2 cm legs.
+
+`shape_statistic` scores each point against the part NEAREST IN PLAN (the tallest if it is inside several), and takes that part's top and
+bottom:
+- The mask's backrest points stand 15 cm behind the seat centre, up to 1.03 m. They fall inside the seat's footprint, so they are scored
+  against the seat's top: about 50 cm "above the top".
+- The leg points miss the 2 cm leg boxes by a few centimetres. They are scored against the seat's bottom (0.41 m): 16–37 cm "below the
+  bottom".
+- The bottom variance of a floor-standing body is 0, so its allowance is the detector's edge σ alone, 2.9 cm.
+
+A few centimetres of horizontal misplacement of a thin part becomes tens of centimetres of vertical excess, against 3 cm. The table is the
+same: its legs, under the top, are scored against the top's bottom.
+
+**The loop this closes:**
+1. A newborn node has no covariance, so the 0.4 m metric gate admits its masks.
+2. Once it has a covariance, the shape gate rejects its own masks, every one for the chair on most cycles. The belief can no longer be
+   corrected.
+3. Existence counts a miss on each of those frames.
+4. L falls and the node is removed.
+5. The next mask births a fresh node through the metric gate.
+
+That is the chair/table/toilet churn of the census.
+
+**Reading** (a proposal for the owner, not a change): the gate's own model ("a detection puts its points ON the object's solid... only
+points BEYOND the believed solid cost") is right. Its implementation measures "beyond" per plan-nearest part, vertically, rather than as
+the distance outside the union of the parts in 3D. It also gives the parts' placement no uncertainty beyond the boundary σ.

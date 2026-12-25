@@ -233,7 +233,15 @@ p(D_t | θ) = N(z_det ; ẑ(θ), P_θ + P_pred + R_det)  ·  shape statistic
   43 of 2410 detections assigned. Each such frame is a MISS for existence (§4). Suspects:
   - the shape statistic (`shape_gate`, on for every agent, `specificworker_lifecycle.cpp:207`);
   - ẑ(θ) (GAP 1).
-  Neither is yet separated. Tool: `tracker_replay --dets-csv` + `tools/existence/det_fates.py`.
+  **Separated 12-25: it is the shape statistic.** All these failures pass the centre test, at median m² 0.1–0.6 against 9, and fail
+  on the shape term, at median 150–530 against a joint gate of 12.5. The bottom and top terms dominate.
+  - `shape_gate.h` scores each point against the part nearest in plan, using that part's top and bottom.
+  - A thin part (a 2 cm leg, a 3 cm back) misplaced by a few cm sends its points to a neighbouring part at another height. The
+    result is a vertical excess of 16–55 cm against a 2.9 cm allowance (`var_bot` = 0 for a floor body).
+  - Once a node has a covariance, its own masks are rejected, existence counts misses, and the node is removed and re-born through
+    the metric fallback gate.
+  - ẑ is never set in countable_concept, so it plays no part.
+  Tools: `tracker_replay --dets-csv/--gate-csv`, `tools/existence/det_fates.py` and `gate_why.py`; results `2026-12-25-removal-census`.
 
 ## 4. Existence — LIVE
 
@@ -286,7 +294,8 @@ Revised 12-23 (the 12-20 order put LiDAR faces first; they failed, §3.2, and th
 
 Added 12-25 (goal: stability, not cartography; removal census). These come before items 1–4 for the live fleet, in this order:
 
-5. §3.4 GAP 4: why masks next to their node go unassigned (shape statistic vs ẑ), on the tapes.
+5. §3.4 GAP 4: the shape statistic. Make the excess the 3D distance outside the union of parts, with part-placement uncertainty.
+   (Diagnosed 12-25.)
 6. §4 P_D calibration, re-measured after 5, because an unassigned mask now counts as a miss.
 7. §4 miss memory: a long-memory term for the detector outcomes (a per-object detectability latent, the common-mode pattern).
 
