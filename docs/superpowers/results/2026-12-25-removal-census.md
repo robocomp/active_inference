@@ -1,0 +1,164 @@
+# Removal census on tours EN/EO/EP/EQ (step 1 of removal and permanence, 2026-12-25)
+
+Spec: `docs/superpowers/specs/2026-12-24-removal-permanence-design.md` §4. Plan: `docs/superpowers/plans/2026-12-25-removal-census.md`.
+
+Tools:
+- `tools/existence/run_census.sh` replays every tracker tape (with the stamp_ms, rho, run0 and L_pred columns, 5f664588/7eee96e7) and
+  runs `tools/existence/census.py` (85a44a2f);
+- `tools/existence/detector_memory.py` does the Q3 analysis below.
+
+Tables: `2026-12-25-removal-census-<tour>-removals.csv`, `-summary.txt`, and `2026-12-25-removal-census-detector-memory.txt`.
+
+## Fidelity
+
+All 32 tapes replay. The occupancy removals match exactly: **86 live = 86 replay, 0 differ**, and the logs have 86
+`[existence] removing` lines.
+- The existence values match bit for bit on every tape.
+- On the EN and EP sofa tapes the verdict is DIFFERS, because of earlier tracker association/birth mismatches. These are identical with the
+  pre-change binary, and the existence step on them is identical too.
+- The new binary prints COUNTERFACTUAL, AGREES rather than REPRODUCED only because its build id differs from the recording's.
+
+The class-path removals (124) are decided in `apply_class_factor`, which the tape does not record. They come from the logs and the
+track logs.
+
+## Q1: which path removes real objects
+
+210 removals over the four tours:
+
+| | false (re-born ≤ 5 s) | real, not re-born | phantom | `?` GT | total |
+|---|---|---|---|---|---|
+| occupancy | 73 | 11 | 0 | 2 | 86 |
+| class | 90 | 27 | 1 | 6 | 124 |
+| total | **163** | 38 | **1** | 8 | 210 |
+
+- **78 % of all removals are false. Only one removal in four tours is of a phantom** (a hood, on the class path, at 0.3 s).
+- The class path carries 55 % of the false removals and the occupancy path 45 %. Neither dominates.
+- By agent:
+  - chair: 49 occupancy + 26 class;
+  - sofa: 15 occupancy + 42 class;
+  - the rest: 9 occupancy + 22 class.
+
+### The class path: newborns removed by the product rule
+
+The false class removals happen at a median age of **1.9 s** after a median of 16 looks and 1 hit. At the last look before removal:
+- the occupancy L on the tape has a median of **0.46** (p_occ ≈ 0.61);
+- the class log-odds is at its prior, 1.39 (π = 0.8);
+- p_occ × p_cls ≈ 0.49 < ½, so the node is removed.
+
+`apply_class_factor` (`specificworker_lifecycle.cpp:837`) deletes on `keep(p_exists() × in_room)` with p_exists = occupancy × class. A
+newborn at L_occ = 0 starts at 0.5 × 0.8 = 0.4, already on the deletion side. That is the case the `ex::step` comment
+(`countable_existence_step.h`) cites as the reason the class factor must NOT enter the occupancy decision. The comment says the class
+factor "has its own removal on its own evidence", but this code removes on the product.
+
+Λ is not in the logs (FilterLog = false), so I can't show whether Λ moved. The class log-odds at its prior and the young age say these
+nodes had no class evidence against them.
+
+## Q2: what carries the false occupancy falls
+
+There are 73 falls, all with tape rows. Each is measured from the last local maximum of L, or from the first look, to the removal.
+
+| | median | IQR |
+|---|---|---|
+| looks in the fall (all) | 59 | 19 – 139 |
+| looks where the look term applied (pd > 0) | 40 | 19 – 71 |
+| hits among those | 3 hits in 3875 looks, pooled | |
+| span | 6.3 s | 2.1 – 13.9 s |
+| robot displacement | 0.91 m | 0.19 – 1.60 m |
+| robot rotation | 0.73 rad | 0.33 – 1.14 rad |
+| view cells in the fall | 2 | 1 – 3 |
+| fall ΔL | −5.1 nats | −6.6 – −3.8 |
+| of which the hazard predict | −0.00 | |
+| per-look ΔL of a miss (median) | −0.05 nats | |
+| applied ρ (median) | 0.77 | |
+| predictive P_D of the look (pd_cell, median) | 0.22 | |
+
+- The falls are made of **many small misses**: about 40 at −0.05 nats each over about 6 s, while the robot moves about 0.9 m.
+- They are not the "four misses in 0.4 s" of the toilet_14 trace. Only **29 of 73** falls (40 %) stay within one view cell.
+- The detector reports nothing for these nodes during the whole fall: 3 hits in 3875 looks.
+
+## Q3: the detector's memory, measured against what the engine assumes
+
+The population is the looks where the engine applied the look term (pd > 0, cell ≥ 0), on nodes mapped to a real GT object: 17325
+looks. The truth is used only to choose present objects, as the spec's Q3 defines. No errors against the truth are used.
+
+Correlation of the detector outcomes (hit or miss) against the capture-time lag:
+
+| lag | r, all pairs | r, same view cell | P(miss \| miss) | applied model: first-order chain ρ(0.1 s)^k |
+|---|---|---|---|---|
+| ≤ 0.15 s | 0.855 | 0.854 | 0.973 | 0.77 |
+| 0.3 – 0.6 s | 0.753 | 0.748 | 0.955 | ≈ 0.3 – 0.6 |
+| 0.6 – 1.2 s | 0.706 | 0.698 | 0.945 | ≈ 0.1 – 0.3 |
+| 2.5 – 5 s | 0.521 | 0.517 | 0.900 | ≈ 0 |
+| 5 – 10 s | 0.413 | 0.445 | 0.851 | 0 |
+| 10 – 20 s | 0.306 | 0.355 | 0.806 | 0 |
+
+- **The detector's misses have long memory:** r ≈ 0.5 at 5 s and 0.3 at 20 s. The same-cell and all-pairs curves are equal, so the
+  memory is not a standpoint effect.
+- The engine conditions each look only on the previous one (`p_det_given(q, prev, ρ(dt))`, `look_log_lr_assoc`). A chain of 0.1 s
+  steps with ρ ≈ 0.77 decorrelates within about a second. A 6 s miss run is therefore counted as many nearly independent pieces of
+  evidence. The class cell's d latent (`vd`) adds memory per class view cell, not per object.
+
+**Calibration: the predictive P_D overstates detection on present objects:**
+
+| pd_cell (predicted) | 0.05 | 0.15 | 0.29 | 0.49 | 0.70 | 0.90 |
+|---|---|---|---|---|---|---|
+| hit rate | 0.08 | 0.10 | 0.12 | 0.24 | 0.47 | 0.75 |
+
+By class, predicted against measured:
+
+| class | predicted | measured |
+|---|---|---|
+| chair | 0.24 | 0.026 |
+| table | 0.22 | 0.022 |
+| toilet | 0.42 | 0.030 |
+| bed | 0.47 | 0.35 |
+| hood | 0.48 | 0.21 |
+| refrigerator | 0.66 | 0.74 |
+| nightstand | 0.30 | 0.51 |
+| sofa | 0.32 | 0.37 |
+
+On EQ, the chair tape has 3313 mask frames, and only 43 of them carry any chair hit. The chair nodes are measured 43 times in 5601
+node-cycles.
+
+**Open:** for chairs, the tracker log lines show chair detections that were mostly not assigned to existing nodes (122 detections, 2
+assigned, in the sampled lines). Those lines are printed on birth cycles, so the sample is biased. Whether chair masks exist but fail
+association, or the detector does not return them, is not settled by this census. The tape records the per-detection assignment
+(`CycleOut.assignment`, `cand_of_det`), so one replay counter would settle it.
+
+## Q4: phantom falls
+
+There are no phantom occupancy removals in the four tours, so there is nothing to compare. The single phantom removal is a hood on the
+class path.
+
+The pass rule "every phantom removed today is still removed" therefore constrains almost nothing on these tapes. Any fix must be
+checked on a run with phantoms, such as the radiator/bed_30 case.
+
+## Which branch (spec §5)
+
+- **(a) is not supported as written.**
+  - (a) needs the falls to come from misses repeated at one standpoint. Only 40 % of falls stay in one cell, and the robot moves about
+    0.9 m during a fall.
+  - The measured memory does not depend on the standpoint: same-cell and all-pairs correlations are equal.
+  - What the data show is a related but different defect: the miss memory is long in TIME (seconds), and the engine models it as a
+    first-order chain that forgets in about a second.
+  - On top of that, the predictive P_D overstates detection, by about 10× for chairs, tables and the toilet.
+- **(b) holds for 55 % of the false removals:** the class path removes newborns through the product rule, at about 2 s of age. This is
+  a decision-rule question rather than an evidence question. The engine's own comment says the class factor should not decide on the
+  product.
+- **So this is branch (c): neither (a) nor (b) alone explains the false removals.** As the spec says, I report and stop. Three
+  candidate directions:
+  1. the class-path removal rule;
+  2. the miss memory as a long-memory process: a per-object detectability latent, like the per-cell d but per node, which is the
+     codebase's common-mode pattern;
+  3. P_D calibration in tour conditions.
+
+  Plus one cheap measurement to settle the chair question (detector against association). Each needs the owner's decision.
+
+## Disclosure
+
+- The census tool's fall anchor and the Q3 population rule were corrected in review before the four-tour run. A fall that starts at
+  the first look was anchored to its own first falling look, and the population now counts only looks where the engine applied the
+  look term.
+- The calibration and memory analysis (`detector_memory.py`) was added after seeing the census output. It is descriptive and uses GT
+  only to select present objects.
+- No engine code was changed beyond the four replay CSV columns.

@@ -1,0 +1,13 @@
+removals: 32  kinds: {'false': 26, 'kept_gt': 4, 'phantom': 1, 'other': 1}
+Lambda (class log-odds term) is not in the logs (FilterLog=false): unavailable.
+Q1 false removals: 26; occupancy path 6, class path 20
+Q2 false occupancy falls with tape rows: 6; looks median 94 (max 601), span median 9.84 s, robot disp median 0.64 m, rot median 0.42 rad
+Q2 falls from at most one view cell: 3/6; fall dL from misses -22.18 of total -22.18 (predict part -0.10)
+Q3 population: present objects only (gt real; phantom and '?' excluded); pairs = consecutive looked, not-first looks.
+Q3 [restricted to pd>0 and cell>=0 on both looks (engine's condition)] same_cell=True: pairs after a miss 2386, P(miss|miss)=0.964, applied rho (mean)=0.801
+Q3 [restricted to pd>0 and cell>=0 on both looks (engine's condition)] same_cell=False: pairs after a miss 22, P(miss|miss)=0.864, applied rho (mean)=0.779
+Q3 [all pairs (old)] same_cell=True: pairs after a miss 9285, P(miss|miss)=0.990, applied rho (mean)=0.800
+Q3 [all pairs (old)] same_cell=False: pairs after a miss 93, P(miss|miss)=0.968, applied rho (mean)=0.791
+Q4 occupancy falls, phantom vs false: looks / cells / robot_disp_m / pd  (median | mean)
+   phantom n=0
+   false n=6: 94.50|198.00 / 2.00|2.17 / 0.64|0.92 / 0.000|0.124
