@@ -227,6 +227,13 @@ p(D_t | θ) = N(z_det ; ẑ(θ), P_θ + P_pred + R_det)  ·  shape statistic
 - **GAP 2.** R_det is a fixed per-class constant (`DetectionNoiseM`), not derived from the mask's visibility. A cut or oblique
   mask's centroid noise should come from the same σ_k as §3.1.
 - **GAP 3 (Fable §2.1).** The merge survivor key is the likelihood of the latest centroid. It is not the posterior evidence.
+- **GAP 4 (measured 12-25, `2026-12-25-removal-census`).** On four live tours, almost no chair, table, toilet or hood mask is
+  assigned to its own node, although it lands next to it. Unassigned detections with a node alive lie within 0.5 m of one in
+  81–87 % (chair), 46–74 % (table), 96–100 % (toilet) and 77–92 % (hood) of cases, at a median of about 0.1–0.2 m. tourEQ chair:
+  43 of 2410 detections assigned. Each such frame is a MISS for existence (§4). Suspects:
+  - the shape statistic (`shape_gate`, on for every agent, `specificworker_lifecycle.cpp:207`);
+  - ẑ(θ) (GAP 1).
+  Neither is yet separated. Tool: `tracker_replay --dets-csv` + `tools/existence/det_fates.py`.
 
 ## 4. Existence — LIVE
 
@@ -244,6 +251,17 @@ keep  ⇔  σ(L_occ) · P(in room) ≥ ½          (owner ruling 12-20: occupanc
 - **GAP (Fable §2.3).** P_D is learned from the same misses that test existence, so "absent" and "blind cell" are not
   separately identifiable for one instance.
 - **GAP.** Existence reads only hit / miss. Face evidence (§3.1–3.2) does not enter it: the fit carries no existence weight.
+- **GAP (measured 12-25, miss memory).** The look likelihood conditions each outcome on the previous one only:
+  `p_det_given(q, prev, ρ(dt))`, a first-order chain, plus a per-class view-cell rate `vd`. On present objects the measured hit/miss
+  correlation is 0.85 at 0.1 s, 0.70 at 1 s, 0.52 at 2.5–5 s and 0.31 at 10–20 s. It is the same within one view cell and across
+  cells. The chain decorrelates in about 1 s, so a multi-second miss run counts as many near-independent looks. The false
+  occupancy removals are about 40 misses of −0.05 nats each over about 6 s, while the robot moves about 0.9 m.
+- **GAP (measured 12-25, P_D calibration).** The predictive P_D of a look overstates detection on present objects in tour
+  conditions. Predicted → measured: chair 0.24 → 0.026, table 0.22 → 0.022, toilet 0.42 → 0.030, hood 0.48 → 0.21. The fridge,
+  sofa and nightstand are near calibrated. Part of this is GAP 4 of §3.4: an unassigned mask is scored as a miss.
+- **Census (12-25):** 163 of 210 removals on four tours were of real objects re-born within 5 s; one was a phantom.
+  - 90 of the false removals were newborns removed by the old class product rule (fixed 12-25, above).
+  - 73 were occupancy falls carried by the two gaps above.
 
 ## 5. Invariants the likelihood must satisfy
 
@@ -266,6 +284,12 @@ Revised 12-23 (the 12-20 order put LiDAR faces first; they failed, §3.2, and th
 3. §4 identifiability of P_D vs absence, and §3.4 GAP 3 (survivor key). These are the decision rules of Fable step 1.
 4. Unions of primitives (first-crossing order over parts) for the camera ray form and the beam, after the cylinder.
 
+Added 12-25 (goal: stability, not cartography; removal census). These come before items 1–4 for the live fleet, in this order:
+
+5. §3.4 GAP 4: why masks next to their node go unassigned (shape statistic vs ẑ), on the tapes.
+6. §4 P_D calibration, re-measured after 5, because an unassigned mask now counts as a miss.
+7. §4 miss memory: a long-memory term for the detector outcomes (a per-object detectability latent, the common-mode pattern).
+
 ## 7. Experiments that rule on these terms (12-21 … 12-23)
 
 All under `docs/superpowers/results/`. Rules fixed before each run; one run, one scoring.
@@ -281,3 +305,4 @@ All under `docs/superpowers/results/`. Rules fixed before each run; one run, one
 | P3 | where does the complement's pull come from; what do part-missing masks do? (`2026-12-23-complement-union-probe`) | not self-occlusion, not the wall: edge-on/grazing faces, on every set; backrest-less masks: −5.8 cm height 20/20 with it |
 | P5 | which complement samples carry the pull? (`2026-12-23-complement-samples`) | outline strip: 95 % of the energy at the truth, 132 % of the drop (synthetic), fridge alike; Webots also a third truly outside |
 | P4 | beam gradient at edges (`2026-12-23-beam-gradient-edges`) | analytic = FD on 153k rays, edges included (worst 6.7e-6) |
+| R1 | why are real objects removed on live tours? (`2026-12-25-removal-census`, counter in the same note's follow-up) | 163/210 removals false, 1 phantom; class product rule killed newborns (fixed); occupancy falls = long miss runs + P_D 10× high; chair/table/toilet/hood masks land 0.1–0.2 m from their node but are not assigned |

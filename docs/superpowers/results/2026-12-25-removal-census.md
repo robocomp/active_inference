@@ -162,3 +162,21 @@ checked on a run with phantoms, such as the radiator/bed_30 case.
 - The calibration and memory analysis (`detector_memory.py`) was added after seeing the census output. It is descriptive and uses GT
   only to select present objects.
 - No engine code was changed beyond the four replay CSV columns.
+
+## Follow-up (12-25): the chair counter, and the class rule fixed
+
+**Detection fates** (`tracker_replay --dets-csv`, a2f9a4dc, + `tools/existence/det_fates.py`; full table in
+`2026-12-25-removal-census-det-fates.txt`). Each detection the tracker received on a new mask frame is counted with its LIVE outcome
+from the tape.
+
+Chair masks exist; they fail association:
+- On every tour, 81–87 % of the unassigned chair detections lie within 0.5 m of a live chair node, at a median of about 0.1 m.
+- tourEQ: 43 of 2410 assigned, 526 fed a birth candidate, 1841 neither.
+- The same holds for the toilet (96–100 % within 0.5 m), the hood (77–92 %) and the table (46–74 %).
+- The sofa and the bed differ: their unassigned detections are mostly 0.7 m or more from any node, or have no node at all.
+
+So for these classes the "misses" that drive the occupancy falls are frames where the object's own mask was present but
+not assigned. Suspects: the shape statistic in the gate, and the predicted visible centroid ẑ(θ) (LIKELIHOOD.md §3.4 GAP 1, GAP 4).
+
+**Class rule:** fixed in a0213b9f + 186d25c7 (spec `2026-12-25-class-removal-rule-design.md`). The class factor removes only when
+σ(L_cls) < ½. The published p is unchanged. Unit-tested. Same 7 known ctest failures. Not yet run live.
