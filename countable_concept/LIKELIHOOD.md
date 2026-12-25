@@ -4,6 +4,12 @@ Status 2026-12-23 (branch feat/view-information). The engine's likelihood is unc
 measurement of it: §3.1 now lists every camera term the default path actually runs, including the mask complement (§3.1.3),
 which this page had omitted. The 12-21…12-23 experiments that rule on its terms are in §7.
 
+Corrected 12-25 (external synthesis review, `CORTEX-synthesis-2026-12-25`):
+- **§3.1.3 / P2.** The 30 cm shallow sofa pull was attributed to the mask complement. It belongs to the FACE-TERM path: every P2
+  tape had `Model.FaceObservations = true`, so P2's D0 never ran the complement. The corrected rerun with faces off
+  (`2026-12-23-complement-faces-off`) is the reference.
+- **§3.4.** The predicted visible centroid ẑ(θ) is labelled as intended, not executed: countable_concept never sets it.
+
 This page is the **target**: every term the engine uses should appear here
 with its code location and status. Each change to the observation model must name the term it implements or corrects. A
 change that matches no term is a patch, and is refused, or the page is amended first.
@@ -58,10 +64,15 @@ The camera channel has two alternative data terms and a set of extras that run w
 ```
 log L^cam(c) = Σ_points log u(p | c)                     point term (§3.1.1)        — LIVE, the default
              − E_top(c) − E_footprint(c)                 extras (§3.1.2)            — LIVE with the point term
-             − E_complement(c)                           mask complement (§3.1.3)   — LIVE when the fitter stages it
+             − E_complement(c)                           mask complement (§3.1.3)   — FLAG; off in every agent since 12-24
 or, with Model.FaceObservations (default false):
 log L^cam(c) = Σ_{k=1..4} log L_k(c)                     face term (§3.1.4)         — FLAG; failed its tests (§7)
 ```
+
+Live configuration since 12-24 (`<agent>/etc/countable.toml` or `config.toml`, `[Model]`, for bed, chair, hood, nightstand,
+refrigerator, table and toilet): `FaceObservations = false`, `MaskComplement = false`. The camera channel is the point term and
+its extras. The code default of `Model.MaskComplement` is still true; a config without the key runs it. Tapes recorded before
+12-24 ran with `FaceObservations = true`, i.e. the face term and no complement.
 
 Dispatch: `CountableEngineModel::accumulate_camera_extra` (`src/countable_belief.cpp:1182`). `camera_points_off` selects the
 face term; then neither the footprint boost nor the complement runs.
@@ -92,7 +103,7 @@ the nearest-face form on a union pulls depth is refuted.
 - **Footprint / depth-unobservability boosts** (`accumulate_footprint`, `Model.DepthUnobsPrecision`): skipped when the size
   comes from the prior. Measured 12-23 (§7, P1): switching them off changes nothing in the sofa depth error.
 
-#### 3.1.3 Mask complement (the rendered-mask term) — LIVE when staged
+#### 3.1.3 Mask complement (the rendered-mask term) — FLAG (`Model.MaskComplement`; off in every agent's config since 12-24)
 
 Code: `src/countable_mask_complement.h` (owner 12-13), `CountableBelief::accumulate_mask_complement`
 (`countable_belief.cpp:1218`). Staged by the fitter when `lidar_measures_on_gated` and a camera is present
@@ -117,25 +128,43 @@ E_complement(c) = Σ_x  w_x · c_x · (−log(1 − a_x κ))          κ = (1 �
 - **Stated limits** (in the header): self-occlusion among the object's own parts is not modelled; image-border samples give
   nothing; the proportions' derivative is not taken.
 
-**Measured 12-23 (§7, P2).** This is the strongest depth term in the camera channel, in both directions:
-- single box (fridge): it is what bounds depth. Without it the camera state drifts ~30 cm deep and the solved depth error
-  grows by 17.5 cm (median, 20/20 scenes).
-- union of parts (sofa, armchair): it is the cause of the ~30 cm shallow pull of the camera state. Without it the camera state
-  at the truth sits at the true depth on the synthetic sofas (−30.1 → 0.0 cm), and the solved depth error drops by 14.9 cm
-  (synthetic) / 10.5 cm (Webots).
-- **GAP (open, narrowed 12-23 by P3):** the complement alone prefers a shallower box on every set, single boxes included; on
-  a union the other terms no longer outweigh it. Self-occlusion, the supporting wall and (on synthetic data) proportions are
+**Measured 12-23, corrected (§7, P2c = `2026-12-23-complement-faces-off`).** The first P2 (12-23) credited this term with
+holding the fridge's depth and blamed it for the sofa's ~30 cm shallow pull. Both effects belonged to the face term (§3.1.4):
+P2's tapes ran `FaceObservations = true`, which skips the complement. With faces off, complement on (N0) against off (N2),
+median depth |error|:
+
+```
+                      N0 complement   N2 none
+synthetic sofas (S1)      0.6 cm       0.2 cm     no 30 cm pull in either arm
+Webots sofa/armchair      8.8 cm       6.5 cm
+fridges (F)              30.7 cm      30.8 cm     ~30 cm deep in BOTH: the point path does not bound a box's depth
+backrest-less (MPB)      24.4 cm       3.4 cm     N0 flips yaw by 180° in 20/20 scenes, H +25.7 cm
+```
+
+- With the complement really in the objective, it never helps on any set or DOF that matters, and it is catastrophic on a mask
+  that is missing a part. Hence off in every agent since 12-24 (live A/B, `2026-12-24-tour-ab-faces-complement`; that A/B
+  changed faces and complement together, and EN ended early, so it is a reference, not a per-term ruling).
+- No current camera configuration is right on both classes: the face term gives a good fridge and a bad sofa; the point path
+  without the complement gives a good sofa and a bad fridge. **The fridge's depth is an open regression case.**
+- **GAP (open, P3/P5 diagnostics of the term itself):** the complement alone prefers a shallower box on every set, single
+  boxes included. Self-occlusion, the supporting wall and (on synthetic data) proportions are
   refuted. The drop sits on faces seen edge-on or grazing (side ends, backrest top), whose image is a strip along the mask
   outline. **Confirmed by P5 (per-sample):** with an exact model and a perfect mask, 95 % of the term's energy at the truth is
   on outline samples (|s/σ_px| ≤ 2), none on samples truly outside; the drop toward a shallower box is entirely theirs, on
   head-on faces as much as grazing ones. Cause: c = 1 − Φ(s/σ_px) charges the label's outline uncertainty while the model's own
   coverage a is taken as certain, so a correct outline pays ½ per sample and the term prefers a silhouette ~2σ_px inside the
   mask — a built-in shrink bias. Fix direction (design pending): a symmetric, soft predicted silhouette.
-- **Missing parts (P3):** a mask missing the backrest costs 5.8 cm of height in 20/20 scenes with the complement, none without.
+- **Missing parts (P3; P2c):** a mask missing the backrest costs 5.8 cm of height in 20/20 scenes with the complement, none
+  without (P3, energy probe). In the full solve with faces off (P2c) it flips yaw by 180° in 20/20 scenes.
+- P3 and P5 measure where the term's energy sits; they establish its outline bias, not the cause of any live error.
 
 #### 3.1.4 Face term — FLAG (`Model.FaceObservations`, default false)
 
 Code: `src/countable_face_obs.h::accumulate`.
+
+Recorded tapes before 12-24 ran with this term ON (and so without the complement). The P1/P2 depth results of 12-23 belong to it
+(corrected 12-25, §3.1.3): the ~30 cm shallow camera state on the sofa, and the good fridge depth (−0.1 cm), which the point
+path does not reproduce.
 
 For each vertical face k with outward direction d_k, the term is a two-state mixture:
 
@@ -219,8 +248,17 @@ Code: `common/instance_tracker/instance_tracker.h::update`, with `countable_trac
 p(D_t | θ) = N(z_det ; ẑ(θ), P_θ + P_pred + R_det)  ·  shape statistic
 ```
 
-- **ẑ(θ)** is the **predicted centroid of the visible part**: `CountableFitter::predicted_detection` renders the instance
+- **ẑ(θ)**, INTENDED: the **predicted centroid of the visible part**: `CountableFitter::predicted_detection` renders the instance
   through the camera, with the mask's border contact (step 3d).
+  EXECUTED (checked 12-25):
+  - LIVE, the hook is wired: `run_cycle` sets `DetectionView::predict` (`countable_tracker_cycle.h:176`) to the fitter's
+    `predicted_detection` (`specificworker_lifecycle.cpp:401`). It returns ẑ only when the ZED image and the slice's mask pixels
+    are present and the render succeeds; otherwise nullopt ⇒ ẑ = the track's centre (cx, cy), P_pred = 0.
+  - REPLAY: the tracker replay has no such hook, so every replayed pair is centre-only (the gate CSVs: `predicted` = 0 on all
+    pairs). Yet on the census tapes (chair, table, toilet, hood, four tours) the replay reproduces every live assignment (0
+    mismatching cycles), so ẑ changed no recorded assignment there. Whether it was computed live is not on the tape.
+  - The census note's "ẑ is never set in countable_concept" is a replay fact; it is corrected here.
+  With no covariance yet (a newborn) the centre gate is the metric fallback, `gate_fallback_m` (0.4 m for the chair).
 - The gate is χ² on m² (+ shape statistic) ≤ `gate_mahalanobis`. ⚠ This is a hard gate: a decision rule, not a likelihood.
 - **GAP 1.** ẑ is only as good as θ. A wrong depth (§3.2) moves ẑ off the mask, and the gate rejects the object's own mask,
   which then births a duplicate. This is the step-1 live failure (2026-12-20).
@@ -240,7 +278,7 @@ p(D_t | θ) = N(z_det ; ẑ(θ), P_θ + P_pred + R_det)  ·  shape statistic
     result is a vertical excess of 16–55 cm against a 2.9 cm allowance (`var_bot` = 0 for a floor body).
   - Once a node has a covariance, its own masks are rejected, existence counts misses, and the node is removed and re-born through
     the metric fallback gate.
-  - ẑ is never set in countable_concept, so it plays no part.
+  - ẑ plays no part in the REPLAYED failures (no hook in the replay, which reproduces every live assignment; see ẑ above).
   Tools: `tracker_replay --dets-csv/--gate-csv`, `tools/existence/det_fates.py` and `gate_why.py`; results `2026-12-25-removal-census`.
 
 ## 4. Existence — LIVE
@@ -284,18 +322,21 @@ These are Stage A, Fable §6. Each is a property of the terms above, not of tuni
 
 ## 6. Order of work implied by the gaps
 
-Revised 12-23 (the 12-20 order put LiDAR faces first; they failed, §3.2, and the sofa depth bias was traced to §3.1.3):
+Revised 12-23 (the 12-20 order put LiDAR faces first; they failed, §3.2). The sofa depth bias was then traced to §3.1.3; that
+attribution was wrong (corrected 12-25: it was the face term, §3.1.4), and the complement is off live.
 
-1. §3.1.3: design the complement's outline as a symmetric soft predicted silhouette (P5 confirmed the shrink bias);
-   then rerun P2 (S1, W, F) with the new form.
+1. §3.1.3: a symmetric soft predicted silhouette (P5 confirmed the shrink bias) is a candidate, no longer a fix for a live error.
+   Any challenger is compared against the live camera path (points, faces and complement off), on P2c's sets (S1, W, F, MPB),
+   with the fridge's depth kept as a visible regression case.
 2. §3.4 GAP 2: R_det from the face σ. This is small, but needed so that association reads the same model.
 3. §4 identifiability of P_D vs absence, and §3.4 GAP 3 (survivor key). These are the decision rules of Fable step 1.
 4. Unions of primitives (first-crossing order over parts) for the camera ray form and the beam, after the cylinder.
 
 Added 12-25 (goal: stability, not cartography; removal census). These come before items 1–4 for the live fleet, in this order:
 
-5. §3.4 GAP 4: the shape statistic. Make the excess the 3D distance outside the union of parts, with part-placement uncertainty.
-   (Diagnosed 12-25.)
+5. §3.4 GAP 4: the shape statistic. Score the mask against the object's envelope (its oriented bounding box), not its parts
+   (spec `2026-12-25-shape-statistic-envelope-design`). The 3D distance outside the union of parts was the first proposal; it is
+   the fallback arm, because a mask fills the gaps between parts (18 % of the census chair's points lie under the seat).
 6. §4 P_D calibration, re-measured after 5, because an unassigned mask now counts as a miss.
 7. §4 miss memory: a long-memory term for the detector outcomes (a per-object detectability latent, the common-mode pattern).
 
@@ -309,8 +350,9 @@ All under `docs/superpowers/results/`. Rules fixed before each run; one run, one
 | G1 | joint solve from birth over all frames (`2026-12-22-joint-solve-gate`) | FAIL (synthetic 8/20, 0/20); a frontal look measures width to 2 cm |
 | C1 | walls and neighbours as constraints (`2026-12-22-contact-constraints`) | FAIL: frontal depth 15 → 6 cm synthetic, unchanged on Webots |
 | C2 | camera + LiDAR faces, ± walls (`2026-12-23-contact-faces`) | FAIL every rule (§3.1.4, §3.2) |
-| P1 | where does the frontal depth error come from? (`2026-12-23-frontal-depth-diagnostic`) | sofa: latent compromise between a camera state ~30 cm shallow and a LiDAR state at the truth; fridge box: depth flat; footprint boosts not the cause |
-| P2 | what does the mask complement contribute? (`2026-12-23-mask-complement-probe`) | box: it holds depth (−17.5 cm error); parts union: it causes the 30 cm shallow pull (camera at the truth −30.1 → 0.0 cm without it) |
+| P1 | where does the frontal depth error come from? (`2026-12-23-frontal-depth-diagnostic`) | sofa: latent compromise between a camera state ~30 cm shallow and a LiDAR state at the truth; fridge box: depth flat; footprint boosts not the cause. ⚠ Tapes ran the FACE term (corrected 12-25): the camera state is the face path's |
+| P2 | what does the mask complement contribute? (`2026-12-23-mask-complement-probe`) | ⚠ SUPERSEDED by P2c: its D0 ran the face term, not the complement. It reported: box, the complement holds depth; parts union, it causes the 30 cm shallow pull |
+| P2c | P2 rerun with faces off, complement on (N0) vs off (N2) (`2026-12-23-complement-faces-off`) | the complement never helps on any set; sofa 0.6 / 0.2 cm, Webots 8.8 / 6.5 cm, fridge 30.7 / 30.8 cm (deep in both), backrest-less 24.4 / 3.4 cm with yaw flipped 20/20 under N0. The 30 cm pull and the good fridge depth were the face term's |
 | P3 | where does the complement's pull come from; what do part-missing masks do? (`2026-12-23-complement-union-probe`) | not self-occlusion, not the wall: edge-on/grazing faces, on every set; backrest-less masks: −5.8 cm height 20/20 with it |
 | P5 | which complement samples carry the pull? (`2026-12-23-complement-samples`) | outline strip: 95 % of the energy at the truth, 132 % of the drop (synthetic), fridge alike; Webots also a third truly outside |
 | P4 | beam gradient at edges (`2026-12-23-beam-gradient-edges`) | analytic = FD on 153k rays, edges included (worst 6.7e-6) |

@@ -201,7 +201,7 @@ statistic. None fails on the centre (z gate, centre Mahalanobis, no-covariance f
 | toilet | 0.2 – 0.3 | 148 – 164 | 12.5 | top | ~55 cm |
 | hood | 0.01 – 0.35 | 14 – 50 | 12.5 | mixed | smaller |
 
-The self-body term is 0 everywhere. The predicted visible centroid ẑ is never set in countable_concept, so it plays no part.
+The self-body term is 0 everywhere. The predicted visible centroid ẑ plays no part in the replay: the replay has no prediction hook, and it reproduces every live assignment on these tapes. (Corrected 12-25: the live agent does wire the hook, `specificworker_lifecycle.cpp:401`; see LIKELIHOOD §3.4.)
 
 **Mechanism** (one typical tourEQ chair mask, 1321 points, shape t = 175; `/tmp/census/tourEQ/chair_example_1.csv`):
 
