@@ -82,7 +82,7 @@ struct LookOut
     float  p_room = 0.0f;           // P(occupied) × in-room after the update (the keep decision's number)
     bool   keep = true;             // the decision (owner 12-19 option 2)
     double rho = 0.0;               // the ρ step applied (0 on a first look or without a valid ACF)
-    int    run0 = 0;                // the run state passed to look_log_lr_assoc (0 on a first look)
+    int    run0 = 0;                // the carried run state at the look (passed to look_log_lr_assoc when the look term applies; 0 on a first look)
     double L_pred = 0.0;            // L after the predict, before the look term (= L0 on a first look)
 };
 

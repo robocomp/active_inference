@@ -181,6 +181,7 @@ int main()
         const auto r1 = ex::step(std::vector<ex::LookIn>{lk}, st, cells, {hazard, 9.21, 0.01f, &acf}, poly);
         check(r1[0].rho == 0.0 and r1[0].run0 == 0 and r1[0].L_pred == r1[0].L0, "RhoAndPredictColumns: first look rho 0, run0 0, L_pred = L0");
         const int run_after1 = run;
+        check(run_after1 == 1, "RhoAndPredictColumns: look 1 leaves a nonzero run state (discriminating setup)");
         ex::ClassCells cells_before = cells;
         lk.first = false; lk.hit = false; lk.dt = 0.1;
         const auto r2 = ex::step(std::vector<ex::LookIn>{lk}, st, cells, {hazard, 9.21, 0.01f, &acf}, poly);
