@@ -731,11 +731,11 @@ std::vector<rc::countable::pmb::Promotion> SpecificWorker::pmb_step(const std::v
 
 // ─── The class factor of existence: "is this really a <class>?" ────────────────────────────────────
 
-// existence = occupancy x class (spec 2026-11-14 countable class existence). The occupancy channels (sensor
+// The published p(exists) is occupancy x class (spec 2026-11-14 countable class existence). The occupancy channels (sensor
 // debounce, out-of-view HOLD) are untouched; this is the OTHER factor. Each fitted instance's likelihood-only
 // (H, w, h) summary is scored against the class prior as Λ (nats, rc::countable::class_log_evidence), L_cls =
-// logit(π_cls) + Λ − singleton, and the class factor removes an instance only on its own evidence, through the same
-// RemovalPolicy and debounce as occupancy. The worker owns it because the singleton term needs ALL instances at
+// logit(π_cls) + Λ − singleton, and the class factor REMOVES an instance only when its own posterior favours "not this
+// class", sigma(L_cls) < 1/2 (owner 12-25); the debounce inside apply_class_step no longer removes. The worker owns it because the singleton term needs ALL instances at
 // once (a stronger sibling, by Λ, inhibits a weaker one by its own existence probability). Nothing is accumulated:
 // L_cls is re-derived from the belief's summary on every MEASURED cycle, and an unmeasured cycle changes nothing.
 void SpecificWorker::apply_class_factor()
@@ -813,7 +813,8 @@ void SpecificWorker::apply_class_factor()
     const auto steps = rc::countable::class_factor_step(lambda, p_product, cfg_.class_p_label_true, cfg_.cardinality_rate, p_one);
 
     // The SAME policy the occupancy debounce uses (rc::exist::RemovalPolicy): a second, weaker streak on the same
-    // kind of belief would fire first and silently mask any fix applied to the first (existence_belief.h).
+    // kind of belief would fire first and silently mask any fix applied to the first (existence_belief.h). The policy now only
+    // feeds apply_class_step's internal state (class_belief, debounce); it no longer decides removal (class_keep does).
     rc::exist::RemovalPolicy policy;
     policy.logodds_max   = cfg_.existence_logodds_max;
     policy.removal_prob  = cfg_.existence_removal_prob;
