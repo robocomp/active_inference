@@ -29,7 +29,7 @@
 int main(int argc, char** argv)
 {
     std::setlocale(LC_ALL, "");   // as the agent (Qt) runs; every number read here is binary
-    std::string tape, dir, csv, xcsv, dcsv, gcsv;
+    std::string tape, dir, csv, xcsv, dcsv, gcsv, ex_key, ex_file;
     bool verbose = false;
     for (int i = 1; i < argc; ++i)
     {
@@ -49,6 +49,11 @@ int main(int argc, char** argv)
         {
             if (i + 1 >= argc) { std::println(stderr, "tracker_replay: --dets-csv needs a file"); return 2; }
             dcsv = argv[++i];
+        }
+        else if (a == "--gate-example")   // STAMP_MS,CYCLE,DET,TRACK_ID FILE: dump that pair's points and the track's shape parts
+        {
+            if (i + 2 >= argc) { std::println(stderr, "tracker_replay: --gate-example needs KEY and FILE"); return 2; }
+            ex_key = argv[++i]; ex_file = argv[++i];
         }
         else if (a == "--gate-csv")
         {
@@ -102,6 +107,27 @@ int main(int argc, char** argv)
         gout.imbue(std::locale::classic());
         gout << rc::countable::trk::gate_csv_header();
     }
+    std::function<void(const rc::countable::trk::CycleIn&, int, const rc::DetectionView&, const rc::TrackView&)> on_pair;
+    if (not ex_key.empty())
+        on_pair = [&](const rc::countable::trk::CycleIn& in, int d, const rc::DetectionView& dv, const rc::TrackView& tv)
+        {
+            if (std::format("{},{},{},{}", in.stamp_ms, in.cycle, d, tv.id) != ex_key or dv.pts == nullptr or not tv.shape) return;
+            std::ofstream o(ex_file, std::ios::trunc);
+            o.imbue(std::locale::classic());
+            o << "kind,x,y,z,e_out,e_top,e_bot,c_x,c_y,yaw,hx,hy,z_lo,z_hi\n";
+            for (const auto& b : tv.shape->parts)
+                o << std::format("part,,,,,,,{},{},{},{},{},{},{}\n", b.c.x(), b.c.y(), b.yaw, b.hx, b.hy, b.z_lo, b.z_hi);
+            for (const auto& p : *dv.pts)
+            {
+                float dmin = std::numeric_limits<float>::infinity(); const rc::assoc::ShapePart* nr = nullptr;
+                for (const auto& b : tv.shape->parts)
+                {
+                    const float dd = rc::assoc::detail::outside(b, Eigen::Vector2f(p.x(), p.y()));
+                    if (dd < dmin or (dd == dmin and nr and b.z_hi > nr->z_hi)) { dmin = dd; nr = &b; }
+                }
+                o << std::format("pt,{},{},{},{},{},{}\n", p.x(), p.y(), p.z(), dmin, std::max(0.0f, p.z() - nr->z_hi), std::max(0.0f, nr->z_lo - p.z()));
+            }
+        };
     const auto r = rc::countable::trk::replay_tape(tape, dir, RC_BUILD_ID, verbose, {},
                                                    csv.empty() ? std::function<void(const rc::countable::trk::BeliefRow&)>{}
                                                                : std::function<void(const rc::countable::trk::BeliefRow&)>(write_row),
@@ -111,7 +137,8 @@ int main(int argc, char** argv)
                                                    dcsv.empty() ? std::function<void(const std::string&)>{}
                                                                 : std::function<void(const std::string&)>([&](const std::string& l) { dout << l; }),
                                                    gcsv.empty() ? std::function<void(const std::string&)>{}
-                                                                : std::function<void(const std::string&)>([&](const std::string& l) { gout << l; }));
+                                                                : std::function<void(const std::string&)>([&](const std::string& l) { gout << l; }),
+                                                   on_pair);
     if (not r.error.empty() and r.cycles == 0) { std::println(stderr, "tracker_replay: {}", r.error); return 2; }
     for (const auto& b : r.births) std::println("{}", b);
     for (const auto& m : r.mismatches) std::println("MISMATCH {}", m);

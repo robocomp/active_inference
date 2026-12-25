@@ -209,6 +209,12 @@ public:
         float S_xx = NAN, S_yy = NAN;    // S diagonal
         float cost = NAN;
         bool  ok = false;
+        // diagnostic breakdown (copied from the ShapeStat when shape_applied; never read by the gate)
+        float gate_mahalanobis = NAN;    // the params' centre gate
+        float world_fraction = NAN;
+        int   n_pts = 0;
+        float t_self = 0.f, t_out = 0.f, t_top = 0.f, t_bot = 0.f;
+        float x_out = 0.f, x_top = 0.f, x_bot = 0.f, v_out = 0.f, v_top = 0.f, v_bot = 0.f;
     };
 
     PairGate pair_gate(const DetectionView& det, const TrackView& trk) const
@@ -216,6 +222,8 @@ public:
         PairGate g;
         g.e_raw_m = (det.xy - trk.xy).norm();
         g.has_cov = trk.has_cov;
+        g.gate_mahalanobis = params_.gate_mahalanobis;
+        g.world_fraction = det.world_fraction;
         // Vertical separation gate: an upper-tier det never associates to a base-tier track.
         if (params_.z_gate_m > 0.0f and std::abs(det.z - trk.z) > params_.z_gate_m) { g.z_rejected = true; return g; }
         Eigen::Vector2f e = det.xy - trk.xy;
@@ -246,6 +254,9 @@ public:
                 m2 = static_cast<float>(double(m2) + st.t);
                 gate = static_cast<float>(rc::assoc::joint_gate(params_.gate_mahalanobis, st.k));
                 g.shape_applied = true; g.shape_t = static_cast<float>(st.t); g.shape_k = static_cast<float>(st.k);
+                g.n_pts = st.n_pts;
+                g.t_self = float(st.t_self); g.t_out = float(st.t_out); g.t_top = float(st.t_top); g.t_bot = float(st.t_bot);
+                g.x_out = st.x_out; g.x_top = st.x_top; g.x_bot = st.x_bot; g.v_out = st.v_out; g.v_top = st.v_top; g.v_bot = st.v_bot;
             }
             g.gate = gate;
             g.ok = std::isfinite(m2) and m2 <= gate;   // gate is ALWAYS m^2 (or its joint extension)

@@ -24,6 +24,22 @@ def med(v):
     return f"{v[len(v) // 2]:.3g}" if v else "n/a"
 
 
+BREAK = ["t_self", "t_out", "t_top", "t_bot"]
+
+
+def breakdown(rs):
+    if not rs or "t_out" not in rs[0]:
+        return
+    cm = lambda k: [100 * r[k] for r in rs]
+    sq = lambda k: [100 * math.sqrt(r[k]) if r[k] >= 0 else float("nan") for r in rs]
+    print("   shape failures, medians: " + " ".join(f"{k} {med([r[k] for r in rs])}" for k in BREAK))
+    print("      excess x (cm): " + " ".join(f"{k} {med(cm(k))}" for k in ("x_out", "x_top", "x_bot"))
+          + "   sqrt(v) (cm): " + " ".join(f"{k} {med(sq(k))}" for k in ("v_out", "v_top", "v_bot"))
+          + f"   n_pts {med([r['n_pts'] for r in rs])}  world_fraction {med([r['world_fraction'] for r in rs])}")
+    print("      share where the term ALONE exceeds the joint gate: "
+          + " ".join(f"{k} {sum(1 for r in rs if r[k] > r['gate']) / len(rs):.1%}" for k in BREAK))
+
+
 def main(root, tours, cls, gm_arg):
     for tour in tours:
         path = os.path.join(root, tour, f"gate_{cls}.csv")
@@ -39,10 +55,14 @@ def main(root, tours, cls, gm_arg):
                         r[k] = float(r[k])
                 dets[(r["stamp_ms"], r["cycle"], r["det"])].append(r)
         gm = gm_arg
+        if gm is None and any("gate_mahalanobis" in rows[0] for rows in dets.values()):
+            gm = next(r["gate_mahalanobis"] for rows in dets.values() for r in rows)   # the params' centre gate, a CSV column
         if gm is None:
             g0 = [r["gate"] for rows in dets.values() for r in rows if r["shape_k"] == 0 and r["gate"] == r["gate"] and r["has_cov"] == 1]
             gm = min(g0) if g0 else 9.0   # TrackerParams default; a joint gate with k > 0 is larger, so it cannot be read back as gate_mahalanobis
         n_dets = len(dets)
+        live_pairs = [r for rows in dets.values() for r in rows if r["assigned_live"] == 1]
+        print(f"   live-assigned pairs: {len(live_pairs)}, of which no-cov fallback (has_cov=0): {sum(1 for r in live_pairs if r['has_cov'] == 0)}")
         n_live = sum(1 for rows in dets.values() if any(r["assigned_live"] == 1 for r in rows))
         near = n_far = 0
         by = defaultdict(list)
@@ -78,6 +98,8 @@ def main(root, tours, cls, gm_arg):
             if why == "centre":
                 p = [r for r in rs if r["m2_centre_raw"] <= gm]
                 rawok = f"{len(p)}/{len(rs)} would pass without the prediction"
+            if why == "shape":
+                breakdown(rs)
             print(f"   {why:8} {len(rs):5d} {len(rs) / near:6.1%} | {'':9}{med([r['e_raw_m'] for r in rs]):>6} {med([r['e_pred_m'] for r in rs]):>6} "
                   f"{med([r['m2_centre'] for r in rs]):>7} {med([r['m2_centre_raw'] for r in rs]):>7} {med([r['shape_t'] for r in rs]):>6} "
                   f"{med([r['gate'] for r in rs]):>6} {med([math.sqrt(r['S_xx']) if r['S_xx'] == r['S_xx'] and r['S_xx'] >= 0 else float('nan') for r in rs]):>7} | {rawok}")

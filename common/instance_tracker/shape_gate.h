@@ -57,7 +57,15 @@ struct ShapeEnvelope
     float var_bot  = 0.0f;   // the bottom's (0 for a floor-anchored body; H's for a hanging one)
 };
 
-struct ShapeStat { double t = 0.0; int k = 0; };
+// t, k: the statistic and its dof. The rest is a DIAGNOSTIC breakdown (never read by the gate): each term's contribution to t, its
+// robust-quantile excess x (m) and the total variance v (m²) it was divided by, and the number of points.
+struct ShapeStat
+{
+    double t = 0.0; int k = 0;
+    double t_self = 0.0, t_out = 0.0, t_top = 0.0, t_bot = 0.0;
+    float x_out = 0.f, x_top = 0.f, x_bot = 0.f, v_out = 0.f, v_top = 0.f, v_bot = 0.f;
+    int n_pts = 0;
+};
 
 namespace detail
 {
@@ -86,6 +94,8 @@ inline ShapeStat shape_statistic(const ShapeEnvelope& env, const std::vector<Eig
     ShapeStat st;
     const float f = std::clamp(world_fraction, 0.0f, 1.0f);
     st.t = f > 0.0f ? -2.0 * std::log(double(f)) : std::numeric_limits<double>::infinity();
+    st.t_self = st.t;
+    st.n_pts = int(pts.size());
     if (pts.empty() or env.parts.empty()) return st;
     std::vector<float> e_out, e_top, e_bot;
     e_out.reserve(pts.size()); e_top.reserve(pts.size()); e_bot.reserve(pts.size());
@@ -103,16 +113,18 @@ inline ShapeStat shape_statistic(const ShapeEnvelope& env, const std::vector<Eig
         e_top.push_back(std::max(0.0f, p.z() - near->z_hi));
         e_bot.push_back(std::max(0.0f, near->z_lo - p.z()));
     }
-    const auto term = [&](std::vector<float>& e, float var)
+    const auto term = [&](std::vector<float>& e, float var, double& t_term, float& x_rec, float& v_rec)
     {
         const double x = detail::quantile(e, kRobustQ);
         const double v = double(var) + double(var_edge);
-        st.t += v > 0.0 ? x * x / v : (x > 0.0 ? std::numeric_limits<double>::infinity() : 0.0);
+        const double c = v > 0.0 ? x * x / v : (x > 0.0 ? std::numeric_limits<double>::infinity() : 0.0);
+        st.t += c;
+        t_term = c; x_rec = float(x); v_rec = float(v);
         ++st.k;
     };
-    term(e_out, env.var_side);
-    term(e_top, env.var_top);
-    term(e_bot, env.var_bot);
+    term(e_out, env.var_side, st.t_out, st.x_out, st.v_out);
+    term(e_top, env.var_top, st.t_top, st.x_top, st.v_top);
+    term(e_bot, env.var_bot, st.t_bot, st.x_bot, st.v_bot);
     return st;
 }
 
