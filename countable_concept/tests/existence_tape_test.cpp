@@ -164,6 +164,33 @@ int main()
               std::format("(e) newborn, class prior 0.8, no evidence: kept at p_occ·in-room {:.3f} (product would be {:.3f})", res[0].p_room,
                           0.5f * 0.8f));
     }
+    {   // RhoAndPredictColumns: step exposes rho, the run state it used, and L after the predict
+        constexpr float kInf = std::numeric_limits<float>::infinity();
+        const float L8 = std::log(0.8f / 0.2f);
+        rc::exist::ExistenceBelief occ(0.0f, kInf), cls(L8, kInf);
+        int run = 0;
+        ex::ClassCells cells;
+        rc::capture::LookAcf acf;
+        acf.t_s = {0.0, 1.0}; acf.r = {1.0, 0.5}; acf.r_inf = 0.5;
+        const double hazard = 1e-3;
+        const std::vector<ex::NodeState> st{{&occ, &cls, &run, false, L8}};
+        const std::vector<Eigen::Vector2f> poly{{-2.0f, -2.0f}, {5.0f, -2.0f}, {5.0f, 6.0f}, {-2.0f, 6.0f}};
+        ex::LookIn lk;
+        lk.id = 7; lk.looked = true; lk.first = true; lk.hit = true; lk.pd = 0.7f; lk.pf = 0.05; lk.cell = 0; lk.m_cell = 0.8; lk.dt = 0.0;
+        lk.mean = {1.0f, 2.0f}; lk.P = 0.01f * Eigen::Matrix2f::Identity(); lk.det_mean = lk.mean;
+        const auto r1 = ex::step(std::vector<ex::LookIn>{lk}, st, cells, {hazard, 9.21, 0.01f, &acf}, poly);
+        check(r1[0].rho == 0.0 and r1[0].run0 == 0 and r1[0].L_pred == r1[0].L0, "RhoAndPredictColumns: first look rho 0, run0 0, L_pred = L0");
+        const int run_after1 = run;
+        ex::ClassCells cells_before = cells;
+        lk.first = false; lk.hit = false; lk.dt = 0.1;
+        const auto r2 = ex::step(std::vector<ex::LookIn>{lk}, st, cells, {hazard, 9.21, 0.01f, &acf}, poly);
+        const double rho = acf(0.1);
+        const auto absent = ex::absent_chain(lk.pf, rho, ex::Chain{});
+        const double lr = ex::look_log_lr_assoc(false, lk.pd, lk.m_cell, r2[0].own, absent, run_after1, rho, cells_before[0]);
+        check(r2[0].rho == rho and r2[0].run0 == run_after1, "RhoAndPredictColumns: second look rho = acf(dt), run0 = state left by look 1");
+        check(r2[0].L_pred == ex::predict(r2[0].L0, hazard, 0.1), "RhoAndPredictColumns: L_pred = predict(L0)");
+        check(std::abs((r2[0].L - r2[0].L_pred) - lr) < 1e-6 /* L is stored in a float belief */, std::format("RhoAndPredictColumns: L - L_pred = look LR ({:.6g} vs {:.6g})", r2[0].L - r2[0].L_pred, lr));
+    }
     fs::remove_all(dir);
     std::printf("%s (%d failure%s)\n", fails == 0 ? "ALL PASS" : "FAILED", fails, fails == 1 ? "" : "s");
     return fails == 0 ? 0 : 1;

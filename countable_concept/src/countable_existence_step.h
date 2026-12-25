@@ -81,6 +81,9 @@ struct LookOut
     float  in_room = 1.0f;          // the pose belief's mass inside the room
     float  p_room = 0.0f;           // P(occupied) × in-room after the update (the keep decision's number)
     bool   keep = true;             // the decision (owner 12-19 option 2)
+    double rho = 0.0;               // the ρ step applied (0 on a first look or without a valid ACF)
+    int    run0 = 0;                // the run state passed to look_log_lr_assoc (0 on a first look)
+    double L_pred = 0.0;            // L after the predict, before the look term (= L0 on a first look)
 };
 
 // One mask frame's existence step as the tape records it (countable_tracker_tape.h ExistEv): the inputs pass 2 read, each node's
@@ -151,6 +154,9 @@ inline std::vector<LookOut> step(std::span<const LookIn> looks, std::span<const 
         const Chain absent = absent_chain(lk.pf, rho, neighbour_leak(share, emission, static_cast<int>(n), rho));
 
         double L = first ? o.L0 : predict(o.L0, prm.hazard, dt);
+        o.rho = rho;
+        o.run0 = first ? 0 : static_cast<int>(*st[n].run);
+        o.L_pred = L;
         if (lk.cell >= 0 and lk.pd > 0.0f)
         {
             auto& vd = cells.try_emplace(lk.cell, ViewDetect{}).first->second;
