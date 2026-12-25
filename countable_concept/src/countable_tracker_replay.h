@@ -211,6 +211,10 @@ inline const char* existence_csv_header()
 { return "t_s,id,node,looked,first,hit,dt,pd,pf,cell,m_cell,unoccluded,frame,own,absent_q,pd_cell,L0,L,in_room,keep_replay,removed_live,stamp_ms,rho,run0,L_pred\n"; }
 inline const char* det_csv_header()
 { return "stamp_ms,cycle,det,label,x,y,assigned_id,cand_id,nearest_id,nearest_m,n_nodes\n"; }
+// GATE ROWS (replay_tape's on_gate_row): one line per (detection, track) pair with |det - track| <= 1.5 m, on new-observation cycles
+inline const char* gate_csv_header()
+{ return "stamp_ms,cycle,det,track_id,assigned_live,assigned_replay,z_rejected,has_cov,predicted,e_raw_m,e_pred_m,m2_centre,m2_centre_raw,"
+         "shape_applied,shape_t,shape_k,gate,S_xx,S_yy,cost,ok\n"; }
 inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, const std::string& replay_build, bool verbose = false,
                                 const std::function<void(CoreParams&)>& tweak = {},
                                 const std::function<void(const BeliefRow&)>& on_belief = {},
@@ -219,7 +223,9 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                                 const std::function<void(const std::string&)>& on_exist_row = {},
                                 // DETECTION FATES: one CSV line per detection of a new-observation cycle (header from det_csv_header()),
                                 // with the LIVE assignment / candidate from the tape
-                                const std::function<void(const std::string&)>& on_det_row = {})
+                                const std::function<void(const std::string&)>& on_det_row = {},
+                                // GATE ROWS: pair_gate of every (detection, track) pair within 1.5 m (header from gate_csv_header())
+                                const std::function<void(const std::string&)>& on_gate_row = {})
 {
     namespace fs = std::filesystem;
     ReplayReport rep;
@@ -461,6 +467,8 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             const CycleEv& rec;
             const CoreParams& p;
             int& centre_only;
+            const rc::InstanceTracker* tracker = nullptr;
+            const std::function<void(const std::string&)>* on_gate_row = nullptr;
             std::vector<InstIn> snapshot() { return rec.insts; }
             std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last, float area)
             { return merge_sweep(insts, last, area, p, [&](std::uint64_t, std::uint64_t drop, float) { insts.erase(drop); }); }
@@ -479,8 +487,28 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                 return t;
             }
             void on_hold(bool) {}
-            void on_tracked(const CycleIn&, const std::vector<rc::DetectionView>&, const rc::TrackerResult&,
-                            const std::vector<rc::TrackView>&) {}
+            void on_tracked(const CycleIn& in, const std::vector<rc::DetectionView>& dets, const rc::TrackerResult& res,
+                            const std::vector<rc::TrackView>& tracks)
+            {
+                if (on_gate_row == nullptr or not *on_gate_row or tracker == nullptr or not in.new_observation or not in.pkt_valid) return;
+                for (std::size_t d = 0; d < dets.size(); ++d)
+                {
+                    std::uint64_t live = 0;
+                    if (d < rec.out.assignment.size() and rec.out.assignment[d] >= 0
+                        and std::size_t(rec.out.assignment[d]) < rec.out.track_ids.size())
+                        live = rec.out.track_ids[std::size_t(rec.out.assignment[d])];
+                    for (std::size_t t = 0; t < tracks.size(); ++t)
+                    {
+                        const auto g = tracker->pair_gate(dets[d], tracks[t]);
+                        if (not (g.e_raw_m <= 1.5f)) continue;
+                        const bool rep = d < res.assignment.size() and res.assignment[d] == int(t);
+                        (*on_gate_row)(std::format("{},{},{},{},{:d},{:d},{:d},{:d},{:d},{},{},{},{},{:d},{},{},{},{},{},{},{:d}\n",
+                            in.stamp_ms, in.cycle, d, tracks[t].id, live == tracks[t].id, rep, g.z_rejected, g.has_cov, g.predicted,
+                            g.e_raw_m, g.e_pred_m, g.m2_centre, g.m2_centre_raw, g.shape_applied, g.shape_t, g.shape_k, g.gate,
+                            g.S_xx, g.S_yy, g.cost, g.ok));
+                    }
+                }
+            }
             std::vector<BirthReq> pmb_births(const CycleIn&, const std::vector<rc::DetectionView>&, const rc::TrackerResult&,
                                              const std::vector<rc::TrackView>&) { return {}; }
             std::vector<rc::RecallCand> recall()
@@ -491,7 +519,7 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             }
             std::uint64_t birth(const BirthDecision&, std::size_t k, const std::vector<rc::DetectionView>&)
             { return k < rec.out.births.size() ? rec.out.births[k].new_id : 0; }
-        } hooks{insts, rec, params, rep.shape_centre_only};
+        } hooks{insts, rec, params, rep.shape_centre_only, &st.tracker, &on_gate_row};
         const CycleEv got = run_cycle(st, rec.in, params, scene, hooks, not verbose);
         if (not st.last_dets_xy.empty()) ++rep.cycles_with_dets;
         if (on_det_row and rec.in.new_observation and rec.in.pkt_valid)
