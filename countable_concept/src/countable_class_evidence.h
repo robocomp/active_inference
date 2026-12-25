@@ -284,4 +284,9 @@ inline float existence_p(const rc::exist::ExistenceBelief& occupancy, const rc::
         return 1.0f / (1.0f + std::exp(-(occupancy.logodds() + class_belief.logodds() - label_prior_L)));
     return existence_product(occupancy, class_belief);
 }
+
+// The class factor removes ONLY on its own evidence (owner 12-25): keep iff σ(L_cls) >= 1/2, i.e. the same rule as
+// existence::keep(σ(L_cls)) (countable_existence_model.h, not included here: it drags the PMB), written on the log-odds.
+// A NaN L_cls (no verdict) is kept: removal needs evidence.
+inline bool class_keep(float L_cls) { return std::isnan(L_cls) or L_cls >= 0.0f; }
 }

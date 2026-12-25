@@ -239,7 +239,8 @@ L_occ ← L_occ + log-LR(hit/miss), predicted with the hazard
 keep  ⇔  σ(L_occ) · P(in room) ≥ ½          (owner ruling 12-20: occupancy only)
 ```
 
-- The class factor L_cls removes on its own evidence.
+- The class factor L_cls removes on its own evidence: keep ⇔ σ(L_cls) ≥ ½ (owner 12-25). The product occupancy × class × in-room is
+  NOT the removal test (a newborn is 0.5 × 0.8 = 0.4 and would be deleted at birth).
 - **GAP (Fable §2.3).** P_D is learned from the same misses that test existence, so "absent" and "blind cell" are not
   separately identifiable for one instance.
 - **GAP.** Existence reads only hit / miss. Face evidence (§3.1–3.2) does not enter it: the fit carries no existence weight.

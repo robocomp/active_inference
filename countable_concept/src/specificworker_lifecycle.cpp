@@ -829,12 +829,13 @@ void SpecificWorker::apply_class_factor()
         // has accrued its own shape evidence. A channel may only EXECUTE a removal it has ARGUED for (argued_against).
         // ET1: warm-up and the debounce in nominal looks (MatchedFramesBeforeAging, ExistenceRemoveFrames), not frames
         const bool warm = inst.matched_looks >= static_cast<float>(cfg_.matched_frames_before_aging);   // nominal looks ≡ N_eff*
-        // EX1: the class step sets L_cls; its debounced verdict is no longer a deletion. The node is deleted on the ONE rule
-        // (countable_existence_model.h): when the published P(exists) = occupancy x class, times the in-room mass, is below ½ (owner 12-19, option 2).
+        // The class factor removes ONLY on its own evidence (owner 12-25): keep iff σ(L_cls) >= 1/2. apply_class_step still updates
+        // class_belief / class_lambda / the debounce, but its verdict is not a deletion. The product P(occupied) x P(class) x in-room
+        // is NOT tested here: a newborn is 0.5 x 0.8 = 0.4 and would die at birth; occupancy removes through its own channel.
         static_cast<void>(rc::countable::apply_class_step(inst.class_belief, inst.class_debounce, inst.class_lambda,
                                                           measured[k] != 0, warm, lambda[k], steps[k], policy,
                                                           inst.fit_looks.span));
-        const bool doom = not rc::countable::existence::keep(inst.p_exists() * inst.ex_in_room);
+        const bool doom = not rc::countable::class_keep(inst.class_belief.logodds());
         if (measured[k] and cfg_.countable_filter_log)
             std::print("[{}-class] {} occL={:.2f} clsL={:.2f} Λ={:+.2f} p={:.2f} streak={:.1f}\n",
                        cfg_.concept_class, inst.node_name, inst.existence.logodds(), inst.class_belief.logodds(),
@@ -847,7 +848,9 @@ void SpecificWorker::apply_class_factor()
     ev_g_.removals_cum += static_cast<long>(doomed.size());
     for (const std::uint64_t id : doomed)
     {
-        std::print("{}: [{}-class] removing id={}: P(exists) (occupancy x class) x in-room < 1/2\n", cfg_.agent_name, cfg_.concept_class, id);
+        const auto cit = fitter_->instances().find(id);
+        std::print("{}: [{}-class] removing id={}: P(class) < 1/2 (L_cls={:.2f})\n", cfg_.agent_name, cfg_.concept_class, id,
+                   cit != fitter_->instances().end() ? cit->second.class_belief.logodds() : 0.0f);
         if (const auto it = fitter_->instances().find(id); it != fitter_->instances().end()) pmb_return_mass(it->second);
         retire_instance(id);
     }
