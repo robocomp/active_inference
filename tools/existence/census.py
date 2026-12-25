@@ -16,6 +16,8 @@ REBIRTH_WINDOW_S = 5.0  # fixed convention from the spec (false removal = same G
 
 RE_OCC = re.compile(r"^(\d+\.\d+) (\w+): \[existence\] removing \w+ id=(\d+): .*?\(L=(-?[\d.]+), in-room ([\d.]+)\)")
 RE_CLS = re.compile(r"^(\d+\.\d+) (\w+): \[\w+-class\] removing id=(\d+)")
+# Re-births (RESURRECT) are covered by BIRTH: on tourEQ every RESURRECT line is preceded by a BIRTH line for the new id
+# (same agent, same timestamp), so the false-removal rule uses the scorer's nodes table, which has every id.
 RE_BIRTH = re.compile(r"^(\d+\.\d+) (\w+): \[tracker\] BIRTH '([^']+)' id=(\d+)")
 
 REMOVAL_COLS = ["agent", "id", "name", "path", "t_wall", "age_s", "gt", "kind", "reborn_id", "reborn_gap_s", "L_occ", "L_cls",
@@ -70,12 +72,13 @@ def fall_decomposition(rows, traj):
     if rows.empty:
         return None, None
     s = fall_start(rows["L"].tolist())
-    fall = rows.iloc[s + 1:] if s > 0 else rows[rows["first"] == 0]
+    # Anchor = the peak (s > 0) or the node's earliest looked row (s == 0, normally its first==1 look; if the tape starts
+    # mid-life there is no first==1 row and the earliest looked row is the anchor). The anchor is excluded from the dL sums.
+    fall = rows.iloc[s + 1:]
     if fall.empty:
         return None, None
-    prev_stamp = [rows["stamp_ms"].iloc[s]] if s > 0 else []
     stamps = fall["stamp_ms"].tolist()
-    anchors = (prev_stamp + stamps[:-1]) if s > 0 else (stamps[:1] + stamps[:-1])
+    anchors = [rows["stamp_ms"].iloc[s]] + stamps[:-1]
     dxs, drots = [], []
     for a, b in zip(anchors, stamps):
         d, r = _motion(robot_pose_at(traj, b), robot_pose_at(traj, a))
@@ -142,6 +145,10 @@ def load_exist(edir):
     return pd.concat(frames, ignore_index=True)
 
 
+def _sigmoid(x):
+    return 1.0 / (1.0 + math.exp(-x)) if x >= 0 else math.exp(x) / (1.0 + math.exp(x))
+
+
 def _logit(p):
     return math.log(p / (1 - p)) if 0 < p < 1 else math.nan
 
@@ -161,10 +168,11 @@ def build_removals(rem, nodes, tracks, traj, ex):
                    t_wall=r["t_wall"], age_s=math.nan if info is None else r["t_wall"] - float(info["t"]),
                    gt="" if gt is None else gt, kind=kind, reborn_id=reborn, reborn_gap_s=gap,
                    L_occ=r["L_occ"], in_room=r["in_room"], no_tape_rows=r["id"] not in groups)
-        tr = tracks[(tracks["node_id"] == r["id"]) & (tracks["wall_ms"] <= r["t_wall"] * 1000.0 + 1000.0)]
+        tr = tracks[(tracks["node_id"] == r["id"]) & (tracks["agent"] == r["agent"])
+                    & (tracks["wall_ms"] <= r["t_wall"] * 1000.0 + 1000.0)].sort_values("wall_ms")
         if len(tr):
             last = tr.iloc[-1]
-            row["L_cls"] = _logit(last["exist_p"] / (1 / (1 + math.exp(-last["exist_L"]))))
+            row["L_cls"] = _logit(last["exist_p"] / _sigmoid(last["exist_L"]))
             if r["path"] == "class":
                 row["L_occ"] = float(last["exist_L"])
         if r["path"] == "occupancy" and r["id"] in groups:
@@ -178,23 +186,31 @@ def build_removals(rem, nodes, tracks, traj, ex):
     return rdf, fdf
 
 
+PERS_COLS = ["agent", "same_cell", "n_pairs_after_miss", "n_miss_after_miss", "p_miss_after_miss", "mean_rho_applied",
+             "restricted"]
+
+
 def persistence(ex, nodes):
+    """Consecutive looked, not-first look pairs of present (gt real; phantom and '?' excluded) nodes.
+    restricted=True: both looks had the look term applied (pd > 0 and cell >= 0, the engine's own condition in ex::step);
+    restricted=False: all pairs (old number, for comparison)."""
     gt = nodes.drop_duplicates("id").set_index("id")["gt"]
     real = {i for i, g in gt.items() if g != "" and not str(g).startswith("?")}
     d = ex[(ex["looked"] == 1) & (ex["id"].isin(real))].sort_values(["id", "stamp_ms"])
     prev = d.groupby("id").shift(1)
     ok = (d["first"] == 0) & prev["first"].notna()
+    applied = (d["pd"] > 0) & (d["cell"] >= 0) & (prev["pd"] > 0) & (prev["cell"] >= 0)
     pairs = pd.DataFrame({"agent": d["agent"], "same_cell": (d["cell"] == prev["cell"]) & (d["cell"] >= 0),
-                          "prev_miss": prev["hit"] == 0, "miss": d["hit"] == 0, "rho": d["rho"]})[ok]
+                          "prev_miss": prev["hit"] == 0, "miss": d["hit"] == 0, "rho": d["rho"], "applied": applied})[ok]
     out = []
-    for (a, sc), g in pairs.groupby(["agent", "same_cell"]):
-        am = g[g["prev_miss"]]
-        n = len(am)
-        out.append(dict(agent=a, same_cell=bool(sc), n_pairs_after_miss=n, n_miss_after_miss=int(am["miss"].sum()),
-                        p_miss_after_miss=(am["miss"].sum() / n) if n else math.nan,
-                        mean_rho_applied=float(am["rho"].mean()) if n else math.nan))
-    return pd.DataFrame(out, columns=["agent", "same_cell", "n_pairs_after_miss", "n_miss_after_miss", "p_miss_after_miss",
-                                      "mean_rho_applied"])
+    for restricted, sub in ((True, pairs[pairs["applied"]]), (False, pairs)):
+        for (a, sc), g in sub.groupby(["agent", "same_cell"]):
+            am = g[g["prev_miss"]]
+            n = len(am)
+            out.append(dict(agent=a, same_cell=bool(sc), n_pairs_after_miss=n, n_miss_after_miss=int(am["miss"].sum()),
+                            p_miss_after_miss=(am["miss"].sum() / n) if n else math.nan,
+                            mean_rho_applied=float(am["rho"].mean()) if n else math.nan, restricted=restricted))
+    return pd.DataFrame(out, columns=PERS_COLS)
 
 
 def summary(rdf, fdf, pdf):
@@ -214,20 +230,22 @@ def summary(rdf, fdf, pdf):
                  f"of total {fo['fall_dL'].sum():.2f} (predict part {fo['fall_dL_predict'].sum():.2f})")
     else:
         L.append("Q2 no false occupancy falls with tape rows")
-    for sc in (True, False):
-        g = pdf[pdf["same_cell"] == sc]
-        n = int(g["n_pairs_after_miss"].sum())
-        pm = g["n_miss_after_miss"].sum() / n if n else math.nan
-        rho = (g["mean_rho_applied"] * g["n_pairs_after_miss"]).sum() / n if n else math.nan
-        L.append(f"Q3 same_cell={sc}: pairs after a miss {n}, P(miss|miss)={pm:.3f}, applied rho (mean)={rho:.3f}")
+    L.append("Q3 population: present objects only (gt real; phantom and '?' excluded); pairs = consecutive looked, not-first looks.")
+    for restricted, label in ((True, "restricted to pd>0 and cell>=0 on both looks (engine's condition)"), (False, "all pairs (old)")):
+        for sc in (True, False):
+            g = pdf[(pdf["same_cell"] == sc) & (pdf["restricted"] == restricted)]
+            n = int(g["n_pairs_after_miss"].sum())
+            pm = g["n_miss_after_miss"].sum() / n if n else math.nan
+            rho = (g["mean_rho_applied"].fillna(0) * g["n_pairs_after_miss"]).sum() / n if n else math.nan
+            L.append(f"Q3 [{label}] same_cell={sc}: pairs after a miss {n}, P(miss|miss)={pm:.3f}, applied rho (mean)={rho:.3f}")
     ph = rdf[(rdf["kind"] == "phantom") & (rdf["path"] == "occupancy") & (~rdf["no_tape_rows"].astype(bool))]
-    L.append("Q4 occupancy falls, phantom vs false (median): looks / cells / robot_disp_m / mean pd")
-    fl = fdf.merge(rdf[["id", "kind"]], on="id", how="left") if len(fdf) else fdf
+    L.append("Q4 occupancy falls, phantom vs false: looks / cells / robot_disp_m / pd  (median | mean)")
     for name, g in (("phantom", ph), ("false", fo)):
-        pdm = fl[fl["id"].isin(g["id"])]["pd"].mean() if len(fl) else math.nan
+        pds = fdf[fdf["id"].isin(g["id"])]["pd"]
         if len(g):
-            L.append(f"   {name} n={len(g)}: {g['n_fall_looks'].median():.1f} / {g['n_cells_in_fall'].median():.1f} / "
-                     f"{g['robot_disp_m'].median():.2f} / {pdm:.3f}")
+            f = lambda col: f"{g[col].median():.2f}|{g[col].mean():.2f}"
+            L.append(f"   {name} n={len(g)}: {f('n_fall_looks')} / {f('n_cells_in_fall')} / {f('robot_disp_m')} / "
+                     f"{pds.median():.3f}|{pds.mean():.3f}")
         else:
             L.append(f"   {name} n=0")
     return "\n".join(L) + "\n"
