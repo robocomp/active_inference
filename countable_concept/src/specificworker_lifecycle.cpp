@@ -206,6 +206,7 @@ void SpecificWorker::fill_core_params()
     p.self_body = cfg_.birth_self_body;
     p.shape_gate = true;                                                        // spec 2026-12-14 rev 1 (bed fault c)
     p.shape_edge_var = rc::kZedYoloBoundaryStdM * rc::kZedYoloBoundaryStdM;   // the detector's measured boundary error
+    p.shape_envelope_bbox = true;                                               // spec 2026-12-25 §5: the gate scores the envelope of the belief's parts
     // Plausibility params for the BIRTH-GATE (candidate-cloud "is this really a bed?" score).
     rc::CountableBeliefParams plaus_p;
     plaus_p.plaus_aspect_scale = cfg_.plaus_aspect_scale;
@@ -392,7 +393,7 @@ void SpecificWorker::run_instance_tracker()
             t.reserve(w.fitter_->instances().size());
             for (auto& [id, inst] : w.fitter_->instances())
             {
-                t.push_back(trk::track_view(id, inst, false));
+                t.push_back(trk::track_view(id, inst, w.core_params_.shape_envelope_bbox));
                 inst.assigned_mask_idxs.clear();   // cleared; re-filled in on_tracked with every slice associated this cycle
             }
             return t;

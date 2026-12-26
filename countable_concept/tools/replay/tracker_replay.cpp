@@ -21,8 +21,10 @@
 #include <cstdio>
 #include <fstream>
 #include <locale>
+#include <optional>
 #include <print>
 #include <string>
+#include <string_view>
 #include "countable_tracker_replay.h"
 #include "rc_build_id.h"
 
@@ -31,6 +33,7 @@ int main(int argc, char** argv)
     std::setlocale(LC_ALL, "");   // as the agent (Qt) runs; every number read here is binary
     std::string tape, dir, csv, xcsv, dcsv, gcsv, ex_key, ex_file;
     bool verbose = false;
+    std::optional<bool> envelope_override;   // --shape-envelope-bbox on|off
     for (int i = 1; i < argc; ++i)
     {
         const std::string a = argv[i];
@@ -55,6 +58,12 @@ int main(int argc, char** argv)
             if (i + 2 >= argc) { std::println(stderr, "tracker_replay: --gate-example needs KEY and FILE"); return 2; }
             ex_key = argv[++i]; ex_file = argv[++i];
         }
+        else if (a == "--shape-envelope-bbox")
+        {
+            if (i + 1 >= argc or (std::string_view(argv[i + 1]) != "on" and std::string_view(argv[i + 1]) != "off"))
+            { std::println(stderr, "tracker_replay: --shape-envelope-bbox needs on or off"); return 2; }
+            envelope_override = std::string_view(argv[++i]) == "on";
+        }
         else if (a == "--gate-csv")
         {
             if (i + 1 >= argc) { std::println(stderr, "tracker_replay: --gate-csv needs a file"); return 2; }
@@ -63,7 +72,7 @@ int main(int argc, char** argv)
         else if (tape.empty()) tape = a;
         else dir = a;
     }
-    if (tape.empty()) { std::println(stderr, "usage: tracker_replay TAPE.bin [DUMP_DIR] [--csv OUT.csv] [--existence-csv OUT.csv] [--dets-csv OUT.csv] [--gate-csv OUT.csv] [--verbose]"); return 2; }
+    if (tape.empty()) { std::println(stderr, "usage: tracker_replay TAPE.bin [DUMP_DIR] [--csv OUT.csv] [--existence-csv OUT.csv] [--dets-csv OUT.csv] [--gate-csv OUT.csv] [--shape-envelope-bbox on|off] [--verbose]"); return 2; }
     std::ofstream out;
     if (not csv.empty())
     {
@@ -128,7 +137,14 @@ int main(int argc, char** argv)
                 o << std::format("pt,{},{},{},{},{},{}\n", p.x(), p.y(), p.z(), dmin, std::max(0.0f, p.z() - nr->z_hi), std::max(0.0f, nr->z_lo - p.z()));
             }
         };
-    const auto r = rc::countable::trk::replay_tape(tape, dir, RC_BUILD_ID, verbose, {},
+    bool env_recorded = false, env_replayed = false;
+    const auto tweak = [&](rc::countable::trk::CoreParams& p)
+    {
+        env_recorded = p.shape_envelope_bbox;
+        if (envelope_override) p.shape_envelope_bbox = *envelope_override;
+        env_replayed = p.shape_envelope_bbox;
+    };
+    const auto r = rc::countable::trk::replay_tape(tape, dir, RC_BUILD_ID, verbose, tweak,
                                                    csv.empty() ? std::function<void(const rc::countable::trk::BeliefRow&)>{}
                                                                : std::function<void(const rc::countable::trk::BeliefRow&)>(write_row),
                                                    {},
@@ -140,6 +156,7 @@ int main(int argc, char** argv)
                                                                 : std::function<void(const std::string&)>([&](const std::string& l) { gout << l; }),
                                                    on_pair);
     if (not r.error.empty() and r.cycles == 0) { std::println(stderr, "tracker_replay: {}", r.error); return 2; }
+    std::println("shape_envelope_bbox: recorded {}, replayed {}", env_recorded ? "on" : "off", env_replayed ? "on" : "off");
     for (const auto& b : r.births) std::println("{}", b);
     for (const auto& m : r.mismatches) std::println("MISMATCH {}", m);
     std::println("cycles {} (with detections {}), births live {} replay {}, merges live {} replay {}", r.cycles, r.cycles_with_dets,
