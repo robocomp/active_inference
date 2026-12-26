@@ -269,6 +269,7 @@ public:
     void set_route_reverse(bool reverse) { route_reverse_ = reverse; }
     [[nodiscard]] bool route_reverse() const { return route_reverse_; }
 
+    void set_focus_plan_step(std::string step) { focus_plan_step_ = std::move(step); }   // focus shadow log: the running mission step
     rc::DoorPassage &door_passage() { return door_passage_; }
     rc::ApproachOrder &approach_order() { return approach_order_; }
     /// Mission (Command) mode: the open affordance contest runs only while an `explore` order holds it open — and,
@@ -1410,6 +1411,7 @@ private:
     // Focus stage 1 SHADOW LOG (focus_log.h): who the robot would be looking at. Reads only; never touches control state.
     void log_focus(const ControllerRobotPose &robot_pose, const ControllerObstacleTracker &obstacle_tracker,
                    const rc::TrajectoryController &path_controller);
+    std::string focus_plan_step_;                            // the running mission step, set each cycle by SpecificWorker
     std::ofstream focus_csv_;
     bool focus_csv_open_ = false;
     std::uint64_t focus_cycle_ = 0;                          // control cycles seen with FocusLog on (the row's cycle column)

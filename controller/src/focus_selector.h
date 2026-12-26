@@ -116,6 +116,7 @@ struct ObjectOut
     std::int64_t node_id;
     std::string name;
     double p_exist, pos_var_m2, r_touch, s_peak_m;
+    double cx, cy;              // vertex mean of the object's polygon (the frame of the route); NaN for an empty polygon
     double q_zone, s_enter_m;   // zone probability (object within R of the robot centre) and s of first entry; NaN without poses
     bool path_focus, target_focus;
 };
@@ -185,7 +186,15 @@ inline std::vector<ObjectOut> select(const std::vector<Eigen::Vector2f>& route_s
     out.reserve(objects.size());
     for (const auto& o : objects)
     {
-        ObjectOut r{o.node_id, o.name, 0.0, double(o.pos_cov(0, 0)) + double(o.pos_cov(1, 1)), nan, nan, nan, nan, false, plan_matches(o.name, plan_target)};
+        ObjectOut r{o.node_id, o.name, 0.0, double(o.pos_cov(0, 0)) + double(o.pos_cov(1, 1)), nan, nan, nan, nan, nan, nan, false, plan_matches(o.name, plan_target)};
+        if (not o.polygon.empty())
+        {
+            Eigen::Vector2d m = Eigen::Vector2d::Zero();
+            for (const auto& q : o.polygon) m += q.cast<double>();
+            m /= double(o.polygon.size());
+            r.cx = m.x();
+            r.cy = m.y();
+        }
         r.p_exist = std::isinf(o.risk_nats) ? 1.0 : -std::expm1(-double(o.risk_nats));
         if (not poses.empty())
         {

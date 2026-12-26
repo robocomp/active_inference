@@ -15,7 +15,7 @@
 namespace rc::focus
 {
 inline constexpr std::string_view kLogHeader =
-    "stamp_ms,cycle,progress_m,robot_x,robot_y,robot_yaw,node_id,node_name,p_exist,pos_var_m2,r_touch,s_peak_m,path_focus,target_focus\n";
+    "stamp_ms,cycle,progress_m,robot_x,robot_y,robot_yaw,node_id,node_name,p_exist,pos_var_m2,r_touch,s_peak_m,path_focus,target_focus,q_zone,s_enter_m,obj_cx,obj_cy,plan_step,plan_target,plan_target_id\n";
 
 // What the selector sweeps: the route window the session hands it. A route with no valid progress is NOT swept from s = 0 (that would
 // log the first L metres of the route as if the robot were there): the sweep is empty, the rows are logged with progress NaN and r NaN.
@@ -49,44 +49,33 @@ inline Sweep make_sweep(const std::vector<Eigen::Vector2f>* curve, std::optional
     return sw;
 }
 
-// An approach affordance node is "aff_<object>_<verb>": the target object is the LONGEST known object name that fits (the trailing '_' is
-// required, so chair_1 never matches chair_10's affordance). No affordance (empty name, e.g. cleared on arrival), or one that is not an
-// object's (a door's), gives "".
-inline std::string target_object(std::string_view affordance_name, const std::vector<std::string>& object_names)
-{
-    std::string best;
-    for (const auto& n : object_names)
-        if (n.size() > best.size() and affordance_name.starts_with("aff_" + n + "_")) best = n;
-    return best;
-}
-
 // One cycle's rows: the pure part of the shadow log, shared by the session and the cost harness so both time the same path.
-// `affordance_name` is last_target_info_'s node name ("" when there is none).
+// `plan_target` is the object/door the running plan drives to ("" when none); zone_radius_m the planner's clearance radius.
 inline std::vector<ObjectOut> focus_cycle(const std::vector<Eigen::Vector2f>* curve, std::optional<double> progress_m, double lookahead_m,
                                           const std::function<std::vector<Eigen::Vector2f>(const Eigen::Vector2f&, float)>& place_body,
-                                          const std::vector<ObjectIn>& objects, std::string_view affordance_name)
+                                          const std::vector<ObjectIn>& objects, std::string_view plan_target, double zone_radius_m)
 {
-    std::vector<std::string> names;
-    names.reserve(objects.size());
-    for (const auto& o : objects) names.push_back(o.name);
     const Sweep sw = make_sweep(curve, progress_m, lookahead_m);
-    return select(sw.route, sw.progress_m, lookahead_m, place_body, objects, target_object(affordance_name, names));
+    return select(sw.route, sw.progress_m, lookahead_m, place_body, objects, plan_target, zone_radius_m);
 }
 
-inline constexpr std::uint64_t kFocusEveryCycles = 2;   // TIME decimation: 866 us per call at k=1 on the real path (tests/test_focus_cost.cpp) -> 433 us amortised < 500 us
+inline constexpr std::uint64_t kFocusEveryCycles = 7;   // TIME decimation: 3080 us per call at k=1 on the real path (zone integral included; tests/test_focus_cost.cpp) -> 440 us amortised < 500 us
 
 inline void write_header(std::ostream& os) { os << kLogHeader; }
 
-// A ',' or newline in a node name would split the row: it is written as '_' (the graph's names never contain one; documented, not quoted).
+// A ',' or newline in a node name or plan field would split the row: it is written as '_' (the graph's names never contain one; documented, not quoted).
 inline void write_rows(std::ostream& os, std::uint64_t stamp_ms, std::uint64_t cycle, double progress_m, double rx, double ry, double ryaw,
-                       const std::vector<ObjectOut>& rows)
+                       const std::vector<ObjectOut>& rows, std::string_view plan_step, std::string_view plan_target,
+                       std::int64_t plan_target_id)
 {
+    auto clean = [](std::string_view v) { std::string o(v); for (auto& c : o) if (c == ',' or c == '\n') c = '_'; return o; };
+    const std::string step = clean(plan_step), target = clean(plan_target);
     for (const auto& o : rows)
     {
         std::string name = o.name;
         for (auto& c : name) if (c == ',' or c == '\n') c = '_';
-        os << std::format("{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", stamp_ms, cycle, progress_m, rx, ry, ryaw, o.node_id, name,
-                          o.p_exist, o.pos_var_m2, o.r_touch, o.s_peak_m, o.path_focus ? 1 : 0, o.target_focus ? 1 : 0);
+        os << std::format("{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n", stamp_ms, cycle, progress_m, rx, ry, ryaw, o.node_id, name,
+                          o.p_exist, o.pos_var_m2, o.r_touch, o.s_peak_m, o.path_focus ? 1 : 0, o.target_focus ? 1 : 0, o.q_zone, o.s_enter_m, o.cx, o.cy, step, target, plan_target_id);
     }
 }
 }  // namespace rc::focus

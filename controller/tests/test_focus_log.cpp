@@ -1,9 +1,11 @@
-// Standalone: the pure parts of the focus shadow log (focus_log.h): route window, absent progress, target parse.
+// Standalone: the pure parts of the focus shadow log (focus_log.h): route window, absent progress, log columns.
 // Build + run (from the repo root):
 //   g++ -std=c++23 -O2 -I/usr/include/eigen3 controller/tests/test_focus_log.cpp -o /tmp/test_focus_log && /tmp/test_focus_log
 #include "../src/focus_log.h"
 #include <cstdio>
+#include <algorithm>
 #include <random>
+#include <sstream>
 
 using namespace rc::focus;
 static int fails = 0;
@@ -27,14 +29,14 @@ int main()
     {
         const Sweep sw = make_sweep(&route, std::nullopt, 1.5);
         CHECK(sw.route.empty() and std::isnan(sw.progress_m), "absent progress must give an empty sweep");
-        const auto rows = focus_cycle(&route, std::nullopt, 1.5, hull_at, objs, "");
+        const auto rows = focus_cycle(&route, std::nullopt, 1.5, hull_at, objs, "", 0.4);
         CHECK(rows.size() == 1 and std::isnan(rows[0].r_touch) and not rows[0].path_focus, "absent progress: r must be NaN (a sweep from s=0 would give r>0 for the chair at x=0.2..0.6)");
-        const auto start = focus_cycle(&route, 0.0, 1.5, hull_at, objs, "");
+        const auto start = focus_cycle(&route, 0.0, 1.5, hull_at, objs, "", 0.4);
         CHECK(start.size() == 1 and start[0].r_touch > 0.5, "control: progress 0 does touch the chair, r=%g", start[0].r_touch);
         CHECK(make_sweep(nullptr, 0.0, 1.5).route.empty(), "no curve");
         CHECK(make_sweep(&route, std::nan(""), 1.5).route.empty(), "NaN progress");
         std::ostringstream os;
-        write_rows(os, 1, 5, std::nan(""), 0, 0, 0, rows);
+        write_rows(os, 1, 5, std::nan(""), 0, 0, 0, rows, "", "", 0);
         CHECK(os.str().find(",nan,") != std::string::npos, "progress nan is written");
     }
     // The window cut is EXACT: select on the window == select on the whole route, bit for bit, at native spacing (no thinning).
@@ -51,8 +53,8 @@ int main()
                 os.push_back({k, "o" + std::to_string(k), {{cx - .2f, cy - .2f}, {cx + .2f, cy - .2f}, {cx + .2f, cy + .2f}, {cx - .2f, cy + .2f}}, 0.9f, Eigen::Matrix2f::Identity() * (0.0025f + 0.01f * std::abs(U(g)))});
             }
             const double prog = 6.0 * std::abs(U(g));
-            const auto whole = select(route, prog, 1.5, hull_at, os, "");
-            const auto win = focus_cycle(&route, prog, 1.5, hull_at, os, "");
+            const auto whole = select(route, prog, 1.5, hull_at, os, "", 0.4);
+            const auto win = focus_cycle(&route, prog, 1.5, hull_at, os, "", 0.4);
             const double off = prog - make_sweep(&route, prog, 1.5).progress_m;   // arc length of the window's first sample
             for (size_t k = 0; k < os.size(); ++k)
             {
@@ -64,19 +66,26 @@ int main()
         }
         CHECK(diff == 0, "%d window-vs-whole mismatches", diff);
     }
-    // M3: target parse.
+    // Log columns: exact header, 21 fields per row, plan fields on every row, ',' in a plan step written as '_'.
     {
-        const std::vector<std::string> names = {"chair_1", "chair_10", "chair_1x", "table_2"};
-        CHECK(target_object("aff_chair_1_approach", names) == "chair_1", "chair_1");
-        CHECK(target_object("aff_chair_10_approach", names) == "chair_10", "chair_10 must not read as chair_1");
-        CHECK(target_object("aff_table_2_approach", names) == "table_2", "table_2");
-        CHECK(target_object("aff_door_3_cross", names).empty(), "a door's affordance is no object's");
-        CHECK(target_object("aff_chair_9_approach", names).empty(), "unknown object");
-        CHECK(target_object("", names).empty(), "cleared on arrival (last_target_info_ empty) => no target");
-        const auto rows = focus_cycle(&route, 0.0, 1.5, hull_at, objs, "aff_chair_1_approach");
-        CHECK(rows[0].target_focus, "target_focus set from the affordance name");
-        const auto cleared = focus_cycle(&route, 0.0, 1.5, hull_at, objs, "");
-        CHECK(not cleared[0].target_focus, "target_focus clears on arrival");
+        CHECK(kLogHeader == "stamp_ms,cycle,progress_m,robot_x,robot_y,robot_yaw,node_id,node_name,p_exist,pos_var_m2,r_touch,s_peak_m,path_focus,target_focus,q_zone,s_enter_m,obj_cx,obj_cy,plan_step,plan_target,plan_target_id\n", "header");
+        std::vector<ObjectIn> two = objs;
+        two.push_back({8, "chair_2", {{1.f, 1.f}, {1.4f, 1.f}, {1.4f, 1.4f}, {1.f, 1.4f}}, 1.0f, Eigen::Matrix2f::Identity() * 0.01f});
+        const auto rows = focus_cycle(&route, 0.0, 1.5, hull_at, two, "chair_1", 0.4);
+        CHECK(rows.size() == 2 and rows[0].target_focus and not rows[1].target_focus, "plan_target sets target_focus");
+        CHECK(std::abs(rows[0].cx - 0.4) < 1e-6 and std::abs(rows[0].cy) < 1e-6, "vertex mean cx=%g cy=%g", rows[0].cx, rows[0].cy);
+        std::ostringstream os;
+        write_rows(os, 1, 5, 0.0, 0, 0, 0, rows, "2:cross room_2, now", "chair_1", 7);
+        std::istringstream is(os.str());
+        std::string line;
+        int n = 0;
+        while (std::getline(is, line))
+        {
+            ++n;
+            CHECK(std::count(line.begin(), line.end(), ',') == 20, "21 fields: %s", line.c_str());
+            CHECK(line.find(",2:cross room_2_ now,chair_1,7") != std::string::npos, "plan fields on every row: %s", line.c_str());
+        }
+        CHECK(n == 2, "rows %d", n);
     }
     std::printf("%s\n", fails ? "FAILED" : "ALL PASS");
     return fails != 0;

@@ -1833,6 +1833,7 @@ void SpecificWorker::finish_why_cycle(std::uint64_t steady_ms)
 	                                     std::format("adv {:+.2f} m/s rot {:+.2f} rad/s from {}", lc.adv_mps, lc.rot_rps,
 	                                                 last_site));
 	const auto why_out = why_tracker_.update(verdict, steady_ms);
+	session_.set_focus_plan_step(leaf);
 	stall_clock_.observe(verdict.cause, leaf, verdict.detail, steady_ms);   // CD2: read by MissionHost::poll
 	if (not why_out.log_line.empty())
 		std::println("{}", why_out.log_line);

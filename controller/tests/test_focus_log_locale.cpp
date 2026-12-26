@@ -25,13 +25,13 @@ int main()
     std::printf("locale = %s, strtod(\"0.25\") = %g (comma locale => 0)\n", loc ? loc : "(null)", std::strtod("0.25", nullptr));
     using namespace rc::focus;
     const std::vector<ObjectOut> rows = {
-        {101, "chair_1", 0.9375, 0.0123456789, 0.260417, 0.35, true, false},
-        {102, "sofa_2", 1.0, 9.2e-05, std::nan(""), 0.0, false, true},
-        {103, "table_3", 0.5, 1e-9, 0.8125, 1.25, false, false}};
+        {101, "chair_1", 0.9375, 0.0123456789, 0.260417, 0.35, 1.5, -2.25, 0.8125, 0.4, true, false},
+        {102, "sofa_2", 1.0, 9.2e-05, std::nan(""), 0.0, 0.125, 3.0e-3, std::nan(""), 1.0e-4, false, true},
+        {103, "table_3", 0.5, 1e-9, 0.8125, 1.25, -0.5, 7.75, 0.0625, 2.5, false, false}};
     std::ostringstream os;
     os.imbue(std::locale::classic());
     write_header(os);
-    write_rows(os, 1234567890123ULL, 4242, 1.234567, -2.5, 3.125e-3, -1.5707963267948966, rows);
+    write_rows(os, 1234567890123ULL, 4242, 1.234567, -2.5, 3.125e-3, -1.5707963267948966, rows, "2:go, now", "chair_1", 101);
     std::istringstream is(os.str());
     std::string line;
     std::getline(is, line);
@@ -43,14 +43,17 @@ int main()
         std::string_view sv = line;
         for (size_t p; (p = sv.find(',')) != std::string_view::npos; sv.remove_prefix(p + 1)) f.push_back(sv.substr(0, p));
         f.push_back(sv);
-        CHECK(f.size() == 14, "fields %zu", f.size());
-        if (f.size() != 14) continue;
+        CHECK(f.size() == 21, "fields %zu", f.size());
+        if (f.size() != 21) continue;
         CHECK(num(f[0]) == 1234567890123.0 and num(f[1]) == 4242.0, "stamp,cycle");
         CHECK(num(f[2]) == 1.234567 and num(f[3]) == -2.5 and num(f[4]) == 3.125e-3 and num(f[5]) == -1.5707963267948966, "pose");
         CHECK(num(f[6]) == double(o.node_id) and f[7] == o.name, "id/name");
         CHECK(num(f[8]) == o.p_exist and num(f[9]) == o.pos_var_m2 and num(f[11]) == o.s_peak_m, "values");
         if (std::isnan(o.r_touch)) CHECK(std::isnan(num(f[10])), "nan r"); else CHECK(num(f[10]) == o.r_touch, "r");
         CHECK(num(f[12]) == (o.path_focus ? 1 : 0) and num(f[13]) == (o.target_focus ? 1 : 0), "flags");
+        auto eq = [](double a, double b) { return (std::isnan(a) and std::isnan(b)) or a == b; };
+        CHECK(eq(num(f[14]), o.q_zone) and eq(num(f[15]), o.s_enter_m) and eq(num(f[16]), o.cx) and eq(num(f[17]), o.cy), "zone/centre");
+        CHECK(f[18] == "2:go_ now" and f[19] == "chair_1" and num(f[20]) == 101.0, "plan fields");
         CHECK(line.find("1,2") == std::string::npos, "no comma decimals");
     }
     std::printf("%s\n", fails ? "FAILED" : "OK: 3 rows round-trip under the comma locale (incl. 9.2e-05 and nan)");

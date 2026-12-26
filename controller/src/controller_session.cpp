@@ -5844,7 +5844,7 @@ ControllerSession::DrivenCurve ControllerSession::driven_curve() const
 //   route    = the point plan's curve (driven_curve), else the door route's; none => nothing swept (rows logged, progress and r NaN)
 //   progress = the tracker's arc length on the plan's curve, ABSENT outside PLAIN mode: then nothing is swept (never s = 0);
 //              RouteFollower::progress() on the door route
-//   target   = the object an approach affordance drives to (last_target_info_ "aff_<object>_..."), else ""
+//   target   = the plan's target: the door being crossed, else the approach order's object, else ""
 // The selector runs every kFocusEveryCycles-th cycle (decimation in TIME, never in space); every row carries its cycle number.
 void ControllerSession::log_focus(const ControllerRobotPose &robot_pose, const ControllerObstacleTracker &obstacle_tracker,
                                   const rc::TrajectoryController &path_controller)
@@ -5886,8 +5886,20 @@ void ControllerSession::log_focus(const ControllerRobotPose &robot_pose, const C
     const auto &body = policy_body_.has_value() ? *policy_body_ : approach_body_;
     const auto place_body = [&body](const Eigen::Vector2f &pos, float yaw) { return body.at_pose_yaw(pos, yaw, /*with_margin=*/false); };
     const double lookahead = path_controller.params.blockage_lookahead_m;
-    const auto rows = rc::focus::focus_cycle(curve_samples, progress, lookahead, place_body, objects,
-                                             last_target_info_.has_value() ? std::string_view(last_target_info_->node_name) : std::string_view{});
+    std::string plan_target;
+    if (door_passage_.active()) plan_target = door_passage_.view().door;
+    else if (const auto ao = approach_order_.view(); ao.active) plan_target = ao.object;
+    std::int64_t plan_target_id = 0;
+    if (not plan_target.empty())
+    {
+        auto it = focus_ids_.find(plan_target);
+        if (it == focus_ids_.end() and graph_ != nullptr)
+            if (const auto node = graph_->get_node(plan_target); node.has_value())
+                it = focus_ids_.emplace(plan_target, static_cast<std::int64_t>(node->id())).first;
+        if (it != focus_ids_.end()) plan_target_id = it->second;
+    }
+    const auto rows = rc::focus::focus_cycle(curve_samples, progress, lookahead, place_body, objects, plan_target,
+                                             params_->planner_clearance_pref_m);
 
     if (not focus_csv_open_)
     {
@@ -5906,7 +5918,8 @@ void ControllerSession::log_focus(const ControllerRobotPose &robot_pose, const C
     }
     if (not focus_csv_.is_open()) return;
     rc::focus::write_rows(focus_csv_, static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()),
-                          cycle, progress.value_or(std::numeric_limits<double>::quiet_NaN()), robot_pose.pos.x(), robot_pose.pos.y(), robot_pose.theta, rows);
+                          cycle, progress.value_or(std::numeric_limits<double>::quiet_NaN()), robot_pose.pos.x(), robot_pose.pos.y(), robot_pose.theta, rows,
+                          focus_plan_step_, plan_target, plan_target_id);
     if (const auto now = std::chrono::steady_clock::now(); now - focus_flush_at_ >= std::chrono::seconds(1))
     {
         focus_csv_.flush();
