@@ -31,7 +31,7 @@
 int main(int argc, char** argv)
 {
     std::setlocale(LC_ALL, "");   // as the agent (Qt) runs; every number read here is binary
-    std::string tape, dir, csv, xcsv, dcsv, gcsv, ex_key, ex_file;
+    std::string tape, dir, csv, xcsv, dcsv, gcsv, mcsv, ex_key, ex_file;
     bool verbose = false;
     std::optional<bool> envelope_override;   // --shape-envelope-bbox on|off
     for (int i = 1; i < argc; ++i)
@@ -64,6 +64,11 @@ int main(int argc, char** argv)
             { std::println(stderr, "tracker_replay: --shape-envelope-bbox needs on or off"); return 2; }
             envelope_override = std::string_view(argv[++i]) == "on";
         }
+        else if (a == "--merges-csv")
+        {
+            if (i + 1 >= argc) { std::println(stderr, "tracker_replay: --merges-csv needs a file"); return 2; }
+            mcsv = argv[++i];
+        }
         else if (a == "--gate-csv")
         {
             if (i + 1 >= argc) { std::println(stderr, "tracker_replay: --gate-csv needs a file"); return 2; }
@@ -72,7 +77,7 @@ int main(int argc, char** argv)
         else if (tape.empty()) tape = a;
         else dir = a;
     }
-    if (tape.empty()) { std::println(stderr, "usage: tracker_replay TAPE.bin [DUMP_DIR] [--csv OUT.csv] [--existence-csv OUT.csv] [--dets-csv OUT.csv] [--gate-csv OUT.csv] [--shape-envelope-bbox on|off] [--verbose]"); return 2; }
+    if (tape.empty()) { std::println(stderr, "usage: tracker_replay TAPE.bin [DUMP_DIR] [--csv OUT.csv] [--existence-csv OUT.csv] [--dets-csv OUT.csv] [--gate-csv OUT.csv] [--merges-csv OUT.csv] [--shape-envelope-bbox on|off] [--verbose]"); return 2; }
     std::ofstream out;
     if (not csv.empty())
     {
@@ -169,6 +174,14 @@ int main(int argc, char** argv)
     std::println("engine: {} live results, {} differ from the replay", r.engine_results, r.engine_result_mismatches);
     if (not dcsv.empty()) std::println("detections: {} rows written, {} admissible class slices ({} class slices in all) over new-observation cycles", r.det_rows, r.det_slices, r.det_slices_all);
     for (const auto& l : r.removals) std::println("REMOVAL {}", l);
+    if (not mcsv.empty())
+    {   // the replay's merges; written after the run, so it cannot change a decision
+        std::ofstream mout(mcsv, std::ios::trunc);
+        if (not mout) { std::println(stderr, "tracker_replay: cannot write {}", mcsv); return 2; }
+        mout.imbue(std::locale::classic());
+        mout << "stamp_ms,cycle,keep_id,drop_id\n";
+        for (const auto& m : r.merge_pairs) mout << std::format("{},{},{},{}\n", m.stamp_ms, m.cycle, m.keep, m.drop);
+    }
     if (r.ex_frames == 0)
         std::println("existence: no existence events on this tape (recorded before the instrument): removals are read from the tape, not re-decided");
     else

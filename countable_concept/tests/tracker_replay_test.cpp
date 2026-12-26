@@ -542,6 +542,9 @@ int main(int argc, char** argv)
         for (const auto& [key, l] : live_m) last_cycle[key.first] = std::max(last_cycle[key.first], key.second);
         CHECK(std::ranges::count_if(last_cycle, [](const auto& kv) { return kv.second < 160; }) == 1);
         CHECK(rm.reproduced() and rm.merges_live >= 1 and rm.dropped_last_rows == 0);
+        // --merges-csv: the replay's merge pairs, one per counted merge, each keep != drop, ids non-zero
+        CHECK(int(rm.merge_pairs.size()) == rm.merges_replay);
+        CHECK(std::ranges::all_of(rm.merge_pairs, [](const auto& m) { return m.keep != 0 and m.drop != 0 and m.keep != m.drop; }));
         const auto miss_m = check_rows("merge", live_m, rows, rm, 0);
         CHECK(miss_m.empty());
 

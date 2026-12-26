@@ -77,6 +77,9 @@ struct ReplayReport
     int cycles = 0, cycles_with_dets = 0;
     int births_live = 0, births_replay = 0, birth_mismatches = 0;
     int merges_live = 0, merges_replay = 0, merge_mismatches = 0;
+    // the REPLAY's merges, one per dropped instance (tracker_replay --merges-csv; written, never read back by the replay)
+    struct MergePair { std::int64_t stamp_ms = 0; std::int64_t cycle = 0; std::uint64_t keep = 0, drop = 0; };
+    std::vector<MergePair> merge_pairs;
     int assign_mismatches = 0, cand_mismatches = 0, track_order_mismatches = 0, hold_mismatches = 0;
     int replayed_tracks = 0, recorded_tracks = 0, missing_dumps = 0, truncated_dumps = 0, no_dump_instances = 0;
     // SHAPE GATE (params.shape_gate): track-cycles an initialised instance was offered to association with NO shape envelope (no
@@ -570,6 +573,8 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
         // 3. compare
         rep.merges_live += int(rec.out.merge_drop.size());
         rep.merges_replay += int(got.out.merge_drop.size());
+        for (std::size_t k = 0; k < got.out.merge_drop.size() and k < got.out.merge_keep.size(); ++k)
+            rep.merge_pairs.push_back({std::int64_t(rec.in.stamp_ms), std::int64_t(rec.in.cycle), got.out.merge_keep[k], got.out.merge_drop[k]});
         if (got.out.merge_keep != rec.out.merge_keep or got.out.merge_drop != rec.out.merge_drop)
         {
             ++rep.merge_mismatches;
