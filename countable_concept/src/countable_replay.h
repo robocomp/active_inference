@@ -169,6 +169,8 @@ template <class V> void fields(V& v, CountableBeliefParams& x)
     v("footprint_moment_precision", x.footprint_moment_precision);
     v("footprint_moment_completeness_gain", x.footprint_moment_completeness_gain);
     v("footprint_moment_min_completeness", x.footprint_moment_min_completeness);
+    v("cylinder", x.cylinder); v("prior_radius_m", x.prior_radius_m); v("prior_radius_std", x.prior_radius_std);   // cylinder primitive (an older dump lacks them: a box class, as it was)
+    rebuilt(v, "diag_cam");   // replay-only diagnostic: the replay tool sets it, a dump never holds it
 }
 
 template <class V> void fields(V& v, WallRef& x)

@@ -143,6 +143,8 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
                                       "Model.NonInterpenetration",         // NI1 (spec 2026-12-11), no old key
                                       "Tracker.SelectBandTopM",            // PR1c: the select-band top split from BirthHeightM
                                       "Tracker.BirthModel",                // PMB1: the birth A/B (base | pmb)
+                                      "Model.FaceObservations",            // step 3b (12-20), no old key; off in every agent since 12-24
+                                      "Model.MaskComplement",              // the 12-24 live A/B switch, no old key
                                       "Agent.start_minimized"};            // UI1 054eefb7: windows start iconified, no old key
     // keys removed by the class factor (spec 2026-11-14 countable class existence): the plaus_evidence accumulator's
     // clamp, its tanh gain into the existence log-odds, and the shape LLR's alternative footprint (class_log_evidence

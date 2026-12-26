@@ -83,7 +83,12 @@ int main()
             CHECK(not p.cylinder and p.prior_radius_m < 0.0f and p.prior_radius_std < 0.0f);
             std::ifstream f(repo + "/countable_concept/tests/data/" + cls + ".params.txt");
             const std::string fixture((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-            const auto want = lines_of(fixture), got = lines_of(ptext::params_text(p));
+            const auto want = lines_of(fixture);
+            auto got = lines_of(ptext::params_text(p));
+            // the fixture predates the cylinder fields; their inert values are checked above
+            const auto n_cyl = std::erase_if(got, [](const std::string& l)
+                { return l.starts_with("cylinder") or l.starts_with("prior_radius_m") or l.starts_with("prior_radius_std"); });
+            CHECK(n_cyl == 3);
             CHECK(not want.empty() and want.size() == got.size());
             int diff = 0;
             for (std::size_t i = 0; i < std::min(want.size(), got.size()); ++i)
