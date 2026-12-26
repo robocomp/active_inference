@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <unordered_map>
 #include <map>
@@ -35,9 +36,13 @@
 #include "../capture_clock/capture_clock.h"   // rc::capture::LookAcf / LookHistory (ET1)
 #include "shape_gate.h"                       // rc::assoc — size/height-aware association (spec 2026-12-14 rev 1)
 #include <optional>
+#include <span>
 #include <Eigen/Dense>
 
 namespace rc {
+
+struct TrackView;
+struct DetectionView;
 
 // Tunables for the birth/associate/death policy (gates, costs, birth/death debounce). Physical, not tuned.
 struct TrackerParams
@@ -96,6 +101,12 @@ struct TrackerParams
     // detector's boundary error variance (m²). false (default, every other agent) ⇒ the centre gate alone, bit for bit.
     bool  shape_gate = false;
     float shape_edge_var = 0.0f;
+    // EXPLAIN BEFORE BIRTH (spec 2026-12-26 one-question-same-object §4.1): P(detection d and track t are ONE object), the agent's merge
+    // model's answer. Asked only of a detection every gate left unassigned, over the tracks the z gate does not reject; the track with
+    // the largest P (NaN ignored) EXPLAINS the detection when that P > 1/2 (the MAP boundary of a two-hypothesis posterior): it is assigned
+    // (or, when the track is already used and multi_det_per_track is off, only marked explained), so the node is charged no miss and the
+    // detection never reaches the birth step. Empty (default, every other agent) ⇒ no step, bit for bit.
+    std::function<double(int det, const TrackView&, std::span<const DetectionView> dets)> one_object;
 };
 
 // One live instance the tracker reasons about (filled by the agent from its instances each cycle).
@@ -112,6 +123,16 @@ struct TrackView
     // HELD, so the instance persists. Default true = legacy (every unsupported frame counts).
     bool            expected_visible = true;
     std::optional<rc::assoc::ShapeEnvelope> shape;   // the believed solid (TrackerParams::shape_gate); absent ⇒ the centre gate
+};
+
+// Where a track would put THIS detection: the predicted detection position (room XY) and the covariance that prediction adds to
+// the innovation (beyond the track's P and the detection noise). A mask's centroid is the centroid of the part of the object the
+// view shows, not the object's centre: for a 1.9 m sofa cut by the image border they differ by up to 0.9 m (spec Fable verdict
+// 12-20 §2.1, "Detection"). The agent computes it (it owns the camera and the renderer); the tracker only uses it.
+struct PredictedDetection
+{
+    Eigen::Vector2f xy  = Eigen::Vector2f::Zero();
+    Eigen::Matrix2f cov = Eigen::Matrix2f::Zero();
 };
 
 // One incoming detection (the agent's mask slice). slice_index maps the assignment back to the packet.
@@ -148,6 +169,9 @@ struct DetectionView
     // update()) and its world fraction (self-body, 1 = every point the world's). nullptr ⇒ the centre gate.
     const std::vector<Eigen::Vector3f>* pts = nullptr;
     float           world_fraction = 1.0f;
+    // VISIBLE-PART ASSOCIATION (step 3d): given a track (with a covariance), where it predicts this detection. Empty, or nullopt for
+    // a track ⇒ the track's centre, exactly as before. Births and candidates still use xy (a detection's own position).
+    std::function<std::optional<PredictedDetection>(const TrackView&)> predict;
 };
 
 // One cycle's decision: det→track assignment + which detections birth + which tracks die.
@@ -168,6 +192,13 @@ struct TrackerResult
     std::vector<std::uint64_t> cand_of_det;        // per detection: candidate id it fed (0 = none)
     std::vector<std::uint64_t> expired_candidates; // candidate ids dropped this cycle (free their burst)
     std::vector<std::uint64_t> birth_cand_ids;     // parallel to `births`: the promoted candidate's id
+
+    // ── One-question record (TrackerParams::one_object); every vector is sized to the detections ──
+    std::vector<char>  explained;   // 1 when the one_object step assigned the detection or marked it explained (0 otherwise)
+    std::vector<float> p_one;       // P(one) of the track the step chose for the detection (NaN when the step did not decide it)
+    std::vector<float> assign_T;    // per ASSIGNED detection (gate or one_object): its pair's statistic T = m2_centre (+ shape_t when
+                                    // shape_applied); NaN when unassigned or the track has no cov
+    std::vector<float> assign_k;    // its dof argument: 2 (+ shape_k when shape_applied); NaN as assign_T
 };
 
 // Stateful multi-object tracker: carries the miss-counters and pending birth candidates across cycles.
@@ -176,6 +207,94 @@ class InstanceTracker
 public:
     void set_params(const TrackerParams& p) { params_ = p; }
     const TrackerParams& params() const { return params_; }
+
+    // One (detection, track) pair's gate test, with every intermediate that decided it (update() uses ok and cost; the replay's
+    // gate CSV reads the rest to say WHY a pair failed).
+    struct PairGate
+    {
+        bool  z_rejected = false;        // vertical separation gate fired (params_.z_gate_m)
+        bool  has_cov = false;           // false => metric fallback gate
+        bool  predicted = false;         // dets[d].predict returned a value (e measured to the predicted visible centroid)
+        float e_raw_m = NAN;             // |det.xy - track.xy|
+        float e_pred_m = NAN;            // |det.xy - predicted.xy| (NaN when not predicted)
+        float m2_centre = NAN;           // e.S^-1.e with S = P + P_pred + r^2 I (the centre statistic actually used)
+        float m2_centre_raw = NAN;       // the same with e_raw and S without P_pred (what it would be without the prediction)
+        float shape_t = 0.f;             // shape statistic added (0 when not applied)
+        float shape_k = 0.f;             // its dof argument to joint_gate (0 when not applied)
+        bool  shape_applied = false;
+        float gate = NAN;                // the threshold compared with (gate_mahalanobis or joint_gate(...))
+        float S_xx = NAN, S_yy = NAN;    // S diagonal
+        float cost = NAN;
+        bool  ok = false;
+        // diagnostic breakdown (copied from the ShapeStat when shape_applied; never read by the gate)
+        float gate_mahalanobis = NAN;    // the params' centre gate
+        float world_fraction = NAN;
+        int   n_pts = 0;
+        float t_self = 0.f, t_out = 0.f, t_top = 0.f, t_bot = 0.f;
+        float x_out = 0.f, x_top = 0.f, x_bot = 0.f, v_out = 0.f, v_top = 0.f, v_bot = 0.f;
+    };
+
+    PairGate pair_gate(const DetectionView& det, const TrackView& trk) const
+    {
+        PairGate g;
+        g.e_raw_m = (det.xy - trk.xy).norm();
+        g.has_cov = trk.has_cov;
+        g.gate_mahalanobis = params_.gate_mahalanobis;
+        g.world_fraction = det.world_fraction;
+        // Vertical separation gate: an upper-tier det never associates to a base-tier track.
+        if (params_.z_gate_m > 0.0f and std::abs(det.z - trk.z) > params_.z_gate_m) { g.z_rejected = true; return g; }
+        Eigen::Vector2f e = det.xy - trk.xy;
+        Eigen::Matrix2f pred_cov = Eigen::Matrix2f::Zero();
+        if (trk.has_cov)
+        {
+            if (det.predict)
+                if (const auto pd = det.predict(trk); pd)
+                { e = det.xy - pd->xy; pred_cov = pd->cov; g.predicted = true; g.e_pred_m = e.norm(); }
+            // Innovation covariance S = P + R^2 I (fit cov + detection noise). Gating on P alone
+            // makes an overconfident fit reject every real detection - see detection_noise_m.
+            const float r2n = det.xy_var >= 0.0f ? det.xy_var : params_.detection_noise_m * params_.detection_noise_m;
+            const Eigen::Matrix2f S = trk.cov + pred_cov + r2n * Eigen::Matrix2f::Identity();
+            float m2 = e.dot(S.inverse() * e);   // squared Mahalanobis vs innovation cov
+            g.m2_centre = m2;
+            g.S_xx = S(0, 0); g.S_yy = S(1, 1);
+            if (g.predicted)
+            {
+                const Eigen::Matrix2f S0 = trk.cov + r2n * Eigen::Matrix2f::Identity();
+                const Eigen::Vector2f e0 = det.xy - trk.xy;
+                g.m2_centre_raw = e0.dot(S0.inverse() * e0);
+            }
+            else g.m2_centre_raw = m2;
+            float gate = params_.gate_mahalanobis;
+            if (params_.shape_gate and trk.shape.has_value() and det.pts != nullptr)
+            {   // size/height + self-body (shape_gate.h): the joint statistic at the centre gate's tail probability
+                const auto st = rc::assoc::shape_statistic(*trk.shape, *det.pts, params_.shape_edge_var, det.world_fraction);
+                m2 = static_cast<float>(double(m2) + st.t);
+                gate = static_cast<float>(rc::assoc::joint_gate(params_.gate_mahalanobis, st.k));
+                g.shape_applied = true; g.shape_t = static_cast<float>(st.t); g.shape_k = static_cast<float>(st.k);
+                g.n_pts = st.n_pts;
+                g.t_self = float(st.t_self); g.t_out = float(st.t_out); g.t_top = float(st.t_top); g.t_bot = float(st.t_bot);
+                g.x_out = st.x_out; g.x_top = st.x_top; g.x_bot = st.x_bot; g.v_out = st.v_out; g.v_top = st.v_top; g.v_bot = st.v_bot;
+            }
+            g.gate = gate;
+            g.ok = std::isfinite(m2) and m2 <= gate;   // gate is ALWAYS m^2 (or its joint extension)
+            if (params_.nll_cost)
+            {
+                // Gaussian NLL cost 1/2(m^2 + ln|S|); +1/2 d ln(2 pi) constant dropped (argmin-neutral).
+                const float detS = S.determinant();
+                g.cost = 0.5f * (m2 + std::log(std::max(detS, 1e-12f)));
+            }
+            else
+                g.cost = m2;
+        }
+        else
+        {
+            const float r2 = e.squaredNorm();
+            g.gate = params_.gate_fallback_m;
+            g.ok = r2 <= params_.gate_fallback_m * params_.gate_fallback_m;
+            g.cost = r2;
+        }
+        return g;
+    }
 
     // Run one cycle: gate → greedy 1-to-1 associate → negative-information death → persisted-candidate birth.
     // `hold_births` (WAIT): candidates keep maturing and keep their evidence, but none is promoted this cycle — an
@@ -188,52 +307,18 @@ public:
         TrackerResult out;
         out.assignment.assign(dets.size(), -1);
         out.cand_of_det.assign(dets.size(), 0);
+        out.explained.assign(dets.size(), 0);
+        out.p_one.assign(dets.size(), std::numeric_limits<float>::quiet_NaN());
+        out.assign_T.assign(dets.size(), std::numeric_limits<float>::quiet_NaN());
+        out.assign_k.assign(dets.size(), std::numeric_limits<float>::quiet_NaN());
 
-        // ── 1. Gated cost for every (det, track) pair ────────────────────────────────────────────
+        // ── 1. Gated cost for every (det, track) pair (pair_gate) ───────────────────────────────
         struct Pair { float cost; int det; int trk; };
         std::vector<Pair> pairs;
         for (int d = 0; d < static_cast<int>(dets.size()); ++d)
             for (int t = 0; t < static_cast<int>(tracks.size()); ++t)
-            {
-                // Vertical separation gate: an upper-tier det never associates to a base-tier track.
-                if (params_.z_gate_m > 0.0f and std::abs(dets[d].z - tracks[t].z) > params_.z_gate_m)
-                    continue;
-                const Eigen::Vector2f e = dets[d].xy - tracks[t].xy;
-                float cost; bool ok;
-                if (tracks[t].has_cov)
-                {
-                    // Innovation covariance S = P + R²I (fit cov + detection noise). Gating on P alone
-                    // makes an overconfident fit reject every real detection — see detection_noise_m.
-                    const float r2n = dets[d].xy_var >= 0.0f ? dets[d].xy_var
-                                                              : params_.detection_noise_m * params_.detection_noise_m;
-                    const Eigen::Matrix2f S = tracks[t].cov + r2n * Eigen::Matrix2f::Identity();
-                    float m2 = e.dot(S.inverse() * e);   // squared Mahalanobis vs innovation cov
-                    float gate = params_.gate_mahalanobis;
-                    if (params_.shape_gate and tracks[t].shape.has_value() and dets[d].pts != nullptr)
-                    {   // size/height + self-body (shape_gate.h): the joint statistic at the centre gate's tail probability
-                        const auto st = rc::assoc::shape_statistic(*tracks[t].shape, *dets[d].pts, params_.shape_edge_var,
-                                                                   dets[d].world_fraction);
-                        m2 = static_cast<float>(double(m2) + st.t);
-                        gate = static_cast<float>(rc::assoc::joint_gate(params_.gate_mahalanobis, st.k));
-                    }
-                    ok = std::isfinite(m2) and m2 <= gate;   // gate is ALWAYS m² (or its joint extension)
-                    if (params_.nll_cost)
-                    {
-                        // Gaussian NLL cost ½(m² + ln|S|); +½d·ln(2π) constant dropped (argmin-neutral).
-                        const float detS = S.determinant();
-                        cost = 0.5f * (m2 + std::log(std::max(detS, 1e-12f)));
-                    }
-                    else
-                        cost = m2;
-                }
-                else
-                {
-                    const float r2 = e.squaredNorm();
-                    ok = r2 <= params_.gate_fallback_m * params_.gate_fallback_m;
-                    cost = r2;
-                }
-                if (ok) pairs.push_back({cost, d, t});
-            }
+                if (const PairGate g = pair_gate(dets[d], tracks[t]); g.ok)
+                    pairs.push_back({g.cost, d, t});
 
         // ── 2. Greedy global 1-to-1: lowest cost first, each det+track used once ──────────────────
         std::sort(pairs.begin(), pairs.end(), [](const Pair& a, const Pair& b){ return a.cost < b.cost; });
@@ -248,6 +333,38 @@ public:
             out.assignment[p.det] = p.trk;
             det_used[p.det] = true;
             trk_used[p.trk] = true;
+        }
+
+        // ── 2b. EXPLAIN BEFORE BIRTH (TrackerParams::one_object): before the death step, so an explaining track is not charged a miss ──
+        if (params_.one_object)
+            for (int d = 0; d < static_cast<int>(dets.size()); ++d)
+            {
+                if (out.assignment[d] != -1) continue;
+                int best = -1; double best_p = std::numeric_limits<double>::quiet_NaN();
+                for (int t = 0; t < static_cast<int>(tracks.size()); ++t)
+                {
+                    if (pair_gate(dets[d], tracks[t]).z_rejected) continue;
+                    const double p = params_.one_object(d, tracks[t], std::span<const DetectionView>(dets));
+                    if (std::isnan(p)) continue;
+                    if (best < 0 or p > best_p) { best = t; best_p = p; }
+                }
+                if (best < 0 or not (best_p > 0.5)) continue;
+                out.explained[d] = 1;
+                out.p_one[d] = static_cast<float>(best_p);
+                if (trk_used[best] and not params_.multi_det_per_track) continue;   // the track is taken: mark only
+                out.assignment[d] = best;
+                det_used[d] = true;
+                trk_used[best] = true;
+            }
+
+        // The pair statistic of every ASSIGNED detection (gate or one_object), for the log.
+        for (int d = 0; d < static_cast<int>(dets.size()); ++d)
+        {
+            if (out.assignment[d] < 0) continue;
+            const PairGate g = pair_gate(dets[d], tracks[out.assignment[d]]);
+            if (not g.has_cov or std::isnan(g.m2_centre)) continue;
+            out.assign_T[d] = g.m2_centre + (g.shape_applied ? g.shape_t : 0.0f);
+            out.assign_k[d] = 2.0f + (g.shape_applied ? g.shape_k : 0.0f);
         }
 
         // ── 3. DEATH: a track unsupported WHILE it should be visible accrues misses; retire past
@@ -280,6 +397,7 @@ public:
         for (int d = 0; d < static_cast<int>(dets.size()); ++d)
         {
             if (out.assignment[d] != -1) continue;            // explained by an existing instance
+            if (out.explained[d]) continue;                   // the one_object step marked it: no candidate, no streak
             if (not dets[d].birthable) continue;              // low-trust evidence may refine, never spawn
             const Eigen::Vector2f& xy = dets[d].xy;
             if (not far_from_tracks(xy, dets[d].z)) continue; // sits on top of a same-tier track → not new

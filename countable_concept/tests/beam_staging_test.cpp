@@ -172,6 +172,31 @@ static void measured_needs_camera_attribution()
     }
 }
 
+// (d) the unfloored label q_i is staged beside m_i: one per staged ray, equal to the labeller's second, and it sums to q_sum
+static void unfloored_labels_staged()
+{
+    rc::ai::beam::BeamRays out;
+    BeamStageStats st;
+    std::vector<Eigen::Vector3f> sweep;
+    for (int i = 0; i < 9; ++i) sweep.push_back({6.0f, 0.f, 0.5f});   // behind the box: rays from kO through it
+    for (int i = 0; i < 9; ++i) sweep.push_back({4.f, -0.4f + 0.1f * float(i), 0.5f});
+    int k = 0;
+    const auto lab = [&](const Eigen::Vector3f&) -> Lab { const float q = 0.1f * float(k++ % 10); return Lab{{0.2 + 0.6 * q, q}}; };
+    const int n = select_rays_beam(sweep, kO, kC, kBox, kW, 6.0, lab, out, &st);
+    CHECK(n > 0 and out.q.size() == out.m.size() and out.q.size() == out.endpoints.size());
+    double s = 0;
+    bool same = true;
+    for (std::size_t i = 0; i < out.q.size(); ++i)
+    {
+        s += out.q[i];
+        same = same and std::abs(out.m[i] - (0.2 + 0.6 * out.q[i])) < 1e-6;   // m is the labeller's first for that ray
+    }
+    CHECK(std::abs(s - out.q_sum) < 1e-12);
+    CHECK(same);
+    select_rays_beam(sweep, kO, kC, kBox, kW, 6.0, [](const Eigen::Vector3f&) -> Lab { return std::nullopt; }, out, &st);
+    CHECK(out.q.empty() and out.m.empty());   // a second call clears it
+}
+
 int main()
 {
     ray_through_box_staged();
@@ -180,6 +205,7 @@ int main()
     no_label_not_staged();
     kappa_unfloored();
     measured_needs_camera_attribution();
+    unfloored_labels_staged();
     std::printf(bad == 0 ? "beam_staging_test: PASS\n" : "beam_staging_test: %d FAILED\n", bad);
     return bad == 0 ? 0 : 1;
 }

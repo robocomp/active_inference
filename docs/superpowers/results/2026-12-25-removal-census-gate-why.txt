@@ -1,0 +1,123 @@
+== tourEN chair
+   live-assigned pairs: 21, of which no-cov fallback (has_cov=0): 13
+   dets with a track within 1.5 m: 1016; assigned live: 21; unassigned with nearest > 0.5 m: 12; unassigned with nearest <= 0.5 m: 983; gate_mahalanobis 9
+   reason       n  share | medians:  e_raw e_pred    m2_c  m2_raw  shp_t   gate sqrtSxx | raw-ok
+   shape failures, medians: t_self -0 t_out 0.498 t_top 43.3 t_bot 90
+      excess x (cm): x_out 9.61 x_top 47.9 x_bot 27.4   sqrt(v) (cm): v_out 10.3 v_top 7.22 v_bot 2.89   n_pts 4.92e+03  world_fraction 1
+      share where the term ALONE exceeds the joint gate: t_self 0.0% t_out 24.8% t_top 92.7% t_bot 83.7%
+   shape      983 100.0% |          0.0778    n/a  0.0958  0.0958    152   12.5   0.216 | 
+== tourEO chair
+   live-assigned pairs: 102, of which no-cov fallback (has_cov=0): 37
+   dets with a track within 1.5 m: 2152; assigned live: 102; unassigned with nearest > 0.5 m: 170; unassigned with nearest <= 0.5 m: 1880; gate_mahalanobis 9
+   reason       n  share | medians:  e_raw e_pred    m2_c  m2_raw  shp_t   gate sqrtSxx | raw-ok
+   shape failures, medians: t_self -0 t_out 0.725 t_top 55.4 t_bot 107
+      excess x (cm): x_out 9.9 x_top 48.7 x_bot 29.9   sqrt(v) (cm): v_out 11.2 v_top 7.11 v_bot 2.89   n_pts 3.7e+03  world_fraction 1
+      share where the term ALONE exceeds the joint gate: t_self 0.0% t_out 7.8% t_top 83.8% t_bot 94.0%
+   shape     1880 100.0% |           0.115    n/a   0.186   0.186    169   12.5   0.219 | 
+== tourEP chair
+   live-assigned pairs: 30, of which no-cov fallback (has_cov=0): 27
+   dets with a track within 1.5 m: 1625; assigned live: 30; unassigned with nearest > 0.5 m: 79; unassigned with nearest <= 0.5 m: 1516; gate_mahalanobis 9
+   reason       n  share | medians:  e_raw e_pred    m2_c  m2_raw  shp_t   gate sqrtSxx | raw-ok
+   shape failures, medians: t_self -0 t_out 0.682 t_top 46.6 t_bot 119
+      excess x (cm): x_out 11.5 x_top 47.7 x_bot 31.5   sqrt(v) (cm): v_out 11.4 v_top 7.2 v_bot 2.89   n_pts 2.18e+03  world_fraction 1
+      share where the term ALONE exceeds the joint gate: t_self 0.0% t_out 19.7% t_top 86.9% t_bot 85.1%
+   shape     1516 100.0% |           0.109    n/a   0.185   0.185    184   12.5   0.224 | 
+== tourEQ chair
+   live-assigned pairs: 43, of which no-cov fallback (has_cov=0): 36
+   dets with a track within 1.5 m: 2061; assigned live: 43; unassigned with nearest > 0.5 m: 182; unassigned with nearest <= 0.5 m: 1836; gate_mahalanobis 9
+   reason       n  share | medians:  e_raw e_pred    m2_c  m2_raw  shp_t   gate sqrtSxx | raw-ok
+   shape failures, medians: t_self -0 t_out 0.823 t_top 61.4 t_bot 126
+      excess x (cm): x_out 9.65 x_top 47.7 x_bot 32.4   sqrt(v) (cm): v_out 9.66 v_top 6.37 v_bot 2.89   n_pts 2.47e+03  world_fraction 1
+      share where the term ALONE exceeds the joint gate: t_self 0.0% t_out 9.0% t_top 79.6% t_bot 90.1%
+   shape     1836 100.0% |          0.0948    n/a    0.13    0.13    175   12.5   0.215 | 
+== tourEN table
+   live-assigned pairs: 61, of which no-cov fallback (has_cov=0): 6
+   dets with a track within 1.5 m: 632; assigned live: 61; unassigned with nearest > 0.5 m: 11; unassigned with nearest <= 0.5 m: 560; gate_mahalanobis 9
+   reason       n  share | medians:  e_raw e_pred    m2_c  m2_raw  shp_t   gate sqrtSxx | raw-ok
+   shape failures, medians: t_self -0 t_out 2.9 t_top 0 t_bot 335
+      excess x (cm): x_out 31.6 x_top 0 x_bot 52.9   sqrt(v) (cm): v_out 17 v_top 23.3 v_bot 2.89   n_pts 3.51e+03  world_fraction 1
+      share where the term ALONE exceeds the joint gate: t_self 0.0% t_out 35.5% t_top 0.0% t_bot 98.8%
+   shape      560 100.0% |           0.207    n/a   0.313   0.313    338   12.5    0.36 | 
+== tourEO table
+   live-assigned pairs: 121, of which no-cov fallback (has_cov=0): 10
+   dets with a track within 1.5 m: 1071; assigned live: 121; unassigned with nearest > 0.5 m: 410; unassigned with nearest <= 0.5 m: 540; gate_mahalanobis 9
+   reason       n  share | medians:  e_raw e_pred    m2_c  m2_raw  shp_t   gate sqrtSxx | raw-ok
+   shape failures, medians: t_self -0 t_out 0.31 t_top 0.00175 t_bot 499
+      excess x (cm): x_out 14.2 x_top 0.902 x_bot 64.5   sqrt(v) (cm): v_out 39.6 v_top 23.9 v_bot 2.89   n_pts 1.62e+03  world_fraction 1
+      share where the term ALONE exceeds the joint gate: t_self 0.0% t_out 19.3% t_top 0.0% t_bot 98.9%
+   shape      540 100.0% |           0.329    n/a   0.581   0.581    501   12.5   0.461 | 
+== tourEP table
+   live-assigned pairs: 36, of which no-cov fallback (has_cov=0): 9
+   dets with a track within 1.5 m: 510; assigned live: 36; unassigned with nearest > 0.5 m: 90; unassigned with nearest <= 0.5 m: 384; gate_mahalanobis 9
+   reason       n  share | medians:  e_raw e_pred    m2_c  m2_raw  shp_t   gate sqrtSxx | raw-ok
+   shape failures, medians: t_self -0 t_out 3.24 t_top 0.00103 t_bot 520
+      excess x (cm): x_out 42.6 x_top 0.688 x_bot 65.9   sqrt(v) (cm): v_out 36.9 v_top 24.6 v_bot 2.89   n_pts 1.25e+03  world_fraction 1
+      share where the term ALONE exceeds the joint gate: t_self 0.0% t_out 31.0% t_top 0.0% t_bot 99.7%
+   shape      384 100.0% |           0.285    n/a   0.538   0.538    527   12.5   0.461 | 
+== tourEQ table
+   live-assigned pairs: 132, of which no-cov fallback (has_cov=0): 11
+   dets with a track within 1.5 m: 705; assigned live: 132; unassigned with nearest > 0.5 m: 108; unassigned with nearest <= 0.5 m: 465; gate_mahalanobis 9
+   reason       n  share | medians:  e_raw e_pred    m2_c  m2_raw  shp_t   gate sqrtSxx | raw-ok
+   shape failures, medians: t_self -0 t_out 0.554 t_top 0 t_bot 520
+      excess x (cm): x_out 14.5 x_top 0 x_bot 65.9   sqrt(v) (cm): v_out 29.2 v_top 21.9 v_bot 2.89   n_pts 1.1e+03  world_fraction 1
+      share where the term ALONE exceeds the joint gate: t_self 0.0% t_out 9.2% t_top 0.0% t_bot 99.4%
+   shape      465 100.0% |           0.299    n/a   0.362   0.362    521   12.5   0.403 | 
+== tourEN toilet
+   live-assigned pairs: 0, of which no-cov fallback (has_cov=0): 0
+   dets with a track within 1.5 m: 0; assigned live: 0; unassigned with nearest > 0.5 m: 0; unassigned with nearest <= 0.5 m: 0; gate_mahalanobis 9
+== tourEO toilet
+   live-assigned pairs: 5, of which no-cov fallback (has_cov=0): 5
+   dets with a track within 1.5 m: 116; assigned live: 5; unassigned with nearest > 0.5 m: 0; unassigned with nearest <= 0.5 m: 111; gate_mahalanobis 9
+   reason       n  share | medians:  e_raw e_pred    m2_c  m2_raw  shp_t   gate sqrtSxx | raw-ok
+   shape failures, medians: t_self -0 t_out 2.36 t_top 162 t_bot 0
+      excess x (cm): x_out 16.6 x_top 56.4 x_bot 0   sqrt(v) (cm): v_out 11.3 v_top 4.45 v_bot 2.89   n_pts 5.02e+03  world_fraction 1
+      share where the term ALONE exceeds the joint gate: t_self 0.0% t_out 0.0% t_top 100.0% t_bot 0.0%
+   shape      111 100.0% |           0.194    n/a   0.287   0.287    164   12.5   0.359 | 
+== tourEP toilet
+   live-assigned pairs: 4, of which no-cov fallback (has_cov=0): 4
+   dets with a track within 1.5 m: 220; assigned live: 4; unassigned with nearest > 0.5 m: 0; unassigned with nearest <= 0.5 m: 216; gate_mahalanobis 9
+   reason       n  share | medians:  e_raw e_pred    m2_c  m2_raw  shp_t   gate sqrtSxx | raw-ok
+   shape failures, medians: t_self -0 t_out 2.59 t_top 144 t_bot 0
+      excess x (cm): x_out 16.8 x_top 53 x_bot 0   sqrt(v) (cm): v_out 10.5 v_top 4.43 v_bot 2.89   n_pts 8.06e+03  world_fraction 1
+      share where the term ALONE exceeds the joint gate: t_self 0.0% t_out 0.0% t_top 100.0% t_bot 0.0%
+   shape      216 100.0% |           0.179    n/a   0.234   0.234    148   12.5   0.366 | 
+== tourEQ toilet
+   live-assigned pairs: 3, of which no-cov fallback (has_cov=0): 3
+   dets with a track within 1.5 m: 50; assigned live: 3; unassigned with nearest > 0.5 m: 0; unassigned with nearest <= 0.5 m: 47; gate_mahalanobis 9
+   reason       n  share | medians:  e_raw e_pred    m2_c  m2_raw  shp_t   gate sqrtSxx | raw-ok
+   shape failures, medians: t_self -0 t_out 1.14 t_top 154 t_bot 0
+      excess x (cm): x_out 14.5 x_top 55.8 x_bot 0   sqrt(v) (cm): v_out 13.8 v_top 4.5 v_bot 2.89   n_pts 6.05e+03  world_fraction 1
+      share where the term ALONE exceeds the joint gate: t_self 0.0% t_out 0.0% t_top 100.0% t_bot 0.0%
+   shape       47 100.0% |           0.154    n/a   0.185   0.185    155   12.5   0.362 | 
+== tourEN hood
+   live-assigned pairs: 11, of which no-cov fallback (has_cov=0): 3
+   dets with a track within 1.5 m: 103; assigned live: 11; unassigned with nearest > 0.5 m: 3; unassigned with nearest <= 0.5 m: 89; gate_mahalanobis 9
+   reason       n  share | medians:  e_raw e_pred    m2_c  m2_raw  shp_t   gate sqrtSxx | raw-ok
+   shape failures, medians: t_self -0 t_out 21.9 t_top 18.1 t_bot 10.5
+      excess x (cm): x_out 31 x_top 17.7 x_bot 13.5   sqrt(v) (cm): v_out 6.62 v_top 4.16 v_bot 4.16   n_pts 1.78e+03  world_fraction 1
+      share where the term ALONE exceeds the joint gate: t_self 0.0% t_out 85.4% t_top 94.4% t_bot 6.7%
+   shape       89 100.0% |           0.209    n/a    0.35    0.35   50.3   12.5   0.352 | 
+== tourEO hood
+   live-assigned pairs: 42, of which no-cov fallback (has_cov=0): 2
+   dets with a track within 1.5 m: 71; assigned live: 42; unassigned with nearest > 0.5 m: 0; unassigned with nearest <= 0.5 m: 29; gate_mahalanobis 9
+   reason       n  share | medians:  e_raw e_pred    m2_c  m2_raw  shp_t   gate sqrtSxx | raw-ok
+   shape failures, medians: t_self -0 t_out 1.85 t_top 12.5 t_bot 0
+      excess x (cm): x_out 13.1 x_top 38.8 x_bot 0   sqrt(v) (cm): v_out 9.65 v_top 11.1 v_bot 11.1   n_pts 1.94e+03  world_fraction 1
+      share where the term ALONE exceeds the joint gate: t_self 0.0% t_out 0.0% t_top 44.8% t_bot 0.0%
+   shape       29 100.0% |           0.031    n/a 0.00751 0.00751   14.3   12.5   0.356 | 
+== tourEP hood
+   live-assigned pairs: 53, of which no-cov fallback (has_cov=0): 2
+   dets with a track within 1.5 m: 153; assigned live: 53; unassigned with nearest > 0.5 m: 6; unassigned with nearest <= 0.5 m: 94; gate_mahalanobis 9
+   reason       n  share | medians:  e_raw e_pred    m2_c  m2_raw  shp_t   gate sqrtSxx | raw-ok
+   shape failures, medians: t_self -0 t_out 13.1 t_top 11.7 t_bot 0
+      excess x (cm): x_out 30.7 x_top 34.1 x_bot 0   sqrt(v) (cm): v_out 8.55 v_top 9.89 v_bot 9.89   n_pts 5.2e+03  world_fraction 1
+      share where the term ALONE exceeds the joint gate: t_self 0.0% t_out 54.3% t_top 29.8% t_bot 0.0%
+   shape       94 100.0% |           0.133    n/a   0.143   0.143   24.7   12.5   0.354 | 
+== tourEQ hood
+   live-assigned pairs: 45, of which no-cov fallback (has_cov=0): 2
+   dets with a track within 1.5 m: 255; assigned live: 45; unassigned with nearest > 0.5 m: 1; unassigned with nearest <= 0.5 m: 209; gate_mahalanobis 9
+   reason       n  share | medians:  e_raw e_pred    m2_c  m2_raw  shp_t   gate sqrtSxx | raw-ok
+   shape failures, medians: t_self -0 t_out 5.44 t_top 12.1 t_bot 0
+      excess x (cm): x_out 23.2 x_top 39.9 x_bot 0   sqrt(v) (cm): v_out 7.39 v_top 6.66 v_bot 6.66   n_pts 4.23e+03  world_fraction 1
+      share where the term ALONE exceeds the joint gate: t_self 0.0% t_out 12.9% t_top 37.8% t_bot 0.0%
+   shape      209 100.0% |           0.135    n/a   0.142   0.142   18.8   12.5   0.353 | 

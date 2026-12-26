@@ -1,0 +1,47 @@
+SYNTHETIC (exact model). n within 2 cm / 2 deg (front counted)
+  A0   front syn_wall   1/20  median |err| cx cy H w h (cm) yaw (deg)   3.3   2.3   0.3   0.2  15.0   0.7 | truth in 2sd all 6: 4/20 | front wrong 0 notPD 7
+  A1   front syn_wall   0/20  median |err| cx cy H w h (cm) yaw (deg)   1.9   1.1   0.3   0.2   6.0   0.5 | truth in 2sd all 6: 13/20 | front wrong 0 notPD 6 | median r_att 0.82
+  A0   all   syn_wall   8/20  median |err| cx cy H w h (cm) yaw (deg)   1.4   1.4   0.2   0.6   1.1   0.3 | truth in 2sd all 6: 10/20 | front wrong 0 notPD 7
+  A1   all   syn_wall   8/20  median |err| cx cy H w h (cm) yaw (deg)   1.4   1.4   0.2   0.6   1.0   0.4 | truth in 2sd all 6: 13/20 | front wrong 0 notPD 5 | median r_att 0.91
+  A0   front syn_free   1/20  median |err| cx cy H w h (cm) yaw (deg)   3.0   6.1   0.4   0.2  14.5   1.0 | truth in 2sd all 6: 2/20 | front wrong 0 notPD 5
+  A1   front syn_free   1/20  median |err| cx cy H w h (cm) yaw (deg)   3.0   6.1   0.4   0.2  14.5   1.0 | truth in 2sd all 6: 2/20 | front wrong 0 notPD 5 | median r_att 0.00
+  A0   all   syn_free   0/20  median |err| cx cy H w h (cm) yaw (deg)   4.9   7.9   1.3   1.0   6.1   2.5 | truth in 2sd all 6: 1/20 | front wrong 0 notPD 8
+  A1   all   syn_free   0/20  median |err| cx cy H w h (cm) yaw (deg)   4.9   7.9   1.3   1.0   6.1   2.5 | truth in 2sd all 6: 1/20 | front wrong 0 notPD 8 | median r_att 0.00
+  A0   front syn_nb     1/20  median |err| cx cy H w h (cm) yaw (deg)   2.8   1.6   0.3   0.1  14.0   1.1 | truth in 2sd all 6: 6/20 | front wrong 0 notPD 6
+  A1   front syn_nb     0/20  median |err| cx cy H w h (cm) yaw (deg)   1.9   1.2   0.3   0.3   7.4   0.7 | truth in 2sd all 6: 13/20 | front wrong 0 notPD 2 | median r_att 0.67
+  A2   front syn_nb     0/20  median |err| cx cy H w h (cm) yaw (deg)   1.7   1.2   0.3   0.3   7.4   0.7 | truth in 2sd all 6: 12/20 | front wrong 0 notPD 3 | median r_att 0.73
+  A2s  front syn_nb     0/20  median |err| cx cy H w h (cm) yaw (deg)   1.7   0.8   0.3   0.5   6.8   0.6 | truth in 2sd all 6: 10/20 | front wrong 0 notPD 6 | median r_att 0.78
+  A2f  front syn_nb     0/20  median |err| cx cy H w h (cm) yaw (deg)   1.9   1.2   0.3   0.3   7.4   0.8 | truth in 2sd all 6: 12/20 | front wrong 0 notPD 4 | median r_att 0.67
+  A0   all   syn_nb     7/20  median |err| cx cy H w h (cm) yaw (deg)   1.4   1.2   0.1   0.4   1.0   0.3 | truth in 2sd all 6: 9/20 | front wrong 0 notPD 9
+  A1   all   syn_nb     6/20  median |err| cx cy H w h (cm) yaw (deg)   1.4   1.4   0.1   0.5   1.2   0.3 | truth in 2sd all 6: 15/20 | front wrong 0 notPD 2 | median r_att 0.92
+  A2   all   syn_nb     6/20  median |err| cx cy H w h (cm) yaw (deg)   1.4   1.4   0.1   0.5   1.2   0.3 | truth in 2sd all 6: 12/20 | front wrong 0 notPD 4 | median r_att 0.92
+  A2s  all   syn_nb     7/20  median |err| cx cy H w h (cm) yaw (deg)   1.4   1.3   0.1   0.5   1.2   0.3 | truth in 2sd all 6: 11/20 | front wrong 0 notPD 5 | median r_att 0.92
+  A2f  all   syn_nb     6/20  median |err| cx cy H w h (cm) yaw (deg)   1.4   1.4   0.1   0.5   1.2   0.3 | truth in 2sd all 6: 14/20 | front wrong 0 notPD 3 | median r_att 0.92
+
+  R-S1 (A1 front, syn_wall, >= 19/20): 0/20 FAIL
+  R-S2 (A2 front, syn_nb, >= 19/20): 0/20 FAIL
+  A2s (reported): truth within 2 sd on all six in 10/20 (>= 19 => the covariance does its job)
+
+WEBOTS (TRUE masks, true part proportions). R2 mean (err/prior sd)^2 over w, d < 1 per class; R3 truth within 2 sd >= 7/8 for w, d, centre
+  A0  front wall n 8: median |err| w/d/c 0.011/0.186/0.086 m, yaw 0.7 deg | R2 sofa 2.29 arm 3.02 | R3 w 8 d 0 c 1 | front wrong 0
+  A1  front wall n 8: median |err| w/d/c 0.011/0.182/0.084 m, yaw 0.6 deg | R2 sofa 2.42 arm 2.89 | R3 w 8 d 0 c 2 | front wrong 0 | median r_att 0.00
+  A0  all   wall n 8: median |err| w/d/c 0.034/0.062/0.012 m, yaw 0.5 deg | R2 sofa 0.49 arm 1.52 | R3 w 5 d 5 c 5 | R4 5/8 | front wrong 0
+  A1  all   wall n 8: median |err| w/d/c 0.035/0.059/0.012 m, yaw 0.9 deg | R2 sofa 0.47 arm 1.48 | R3 w 5 d 5 c 5 | R4 5/8 | front wrong 0 | median r_att 0.57
+  A0  front free n 8: median |err| w/d/c 0.023/0.256/0.074 m, yaw 0.8 deg | R2 sofa 2.44 arm 8.38 | R3 w 8 d 0 c 3 | front wrong 1
+  A1  front free n 8: median |err| w/d/c 0.023/0.256/0.074 m, yaw 0.8 deg | R2 sofa 2.44 arm 8.38 | R3 w 8 d 0 c 3 | front wrong 1 | median r_att 0.00
+  A0  all   free n 8: median |err| w/d/c 0.060/0.132/0.059 m, yaw 0.6 deg | R2 sofa 1.45 arm 1.67 | R3 w 4 d 1 c 1 | R4 4/8 | front wrong 0
+  A1  all   free n 8: median |err| w/d/c 0.060/0.132/0.059 m, yaw 0.6 deg | R2 sofa 1.45 arm 1.67 | R3 w 4 d 1 c 1 | R4 4/8 | front wrong 0 | median r_att 0.00
+
+  R-W (A1 front, Webots wall): FAIL
+
+R-FREE (A1 front vs A0 front; growth of |err| over A0's Laplace sd, GN sd when not PD)
+  scenes 28/28; growth beyond sd: 0
+  attached (r_att > 0.5): 0
+  R-FREE: PASS
+
+REPORTED: yaw spread on syn_wall / syn_nb (A1/A2 front) against 2*gap/w (gap 5 cm)
+  A1 syn_wall: |yaw err| median 0.49 max 4.90 deg; 2gap/w median 2.83 deg
+  A2 syn_nb: |yaw err| median 0.67 max 3.96 deg; 2gap/w median 2.83 deg
+  run time: median 77 s front, 1112 s all
+
+VERDICT: wall contact does NOT go in (R-S1 False, R-W False, R-free True); neighbours do NOT go in (R-S2 False, A2s 10/20)

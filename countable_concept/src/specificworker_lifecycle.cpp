@@ -206,6 +206,8 @@ void SpecificWorker::fill_core_params()
     p.self_body = cfg_.birth_self_body;
     p.shape_gate = true;                                                        // spec 2026-12-14 rev 1 (bed fault c)
     p.shape_edge_var = rc::kZedYoloBoundaryStdM * rc::kZedYoloBoundaryStdM;   // the detector's measured boundary error
+    p.one_question = cfg_.tracker_one_question;                                // spec 2026-12-26 one-question §4.1: explain before birth
+    p.shape_envelope_bbox = true;                                               // spec 2026-12-25 §5: the gate scores the envelope of the belief's parts
     // Plausibility params for the BIRTH-GATE (candidate-cloud "is this really a bed?" score).
     rc::CountableBeliefParams plaus_p;
     plaus_p.plaus_aspect_scale = cfg_.plaus_aspect_scale;
@@ -392,10 +394,25 @@ void SpecificWorker::run_instance_tracker()
             t.reserve(w.fitter_->instances().size());
             for (auto& [id, inst] : w.fitter_->instances())
             {
-                t.push_back(trk::track_view(id, inst));
+                t.push_back(trk::track_view(id, inst, w.core_params_.shape_envelope_bbox));
                 inst.assigned_mask_idxs.clear();   // cleared; re-filled in on_tracked with every slice associated this cycle
             }
             return t;
+        }
+        // step 3d: the visible part's centroid as the track's predicted detection (nullopt ⇒ the centre)
+        std::optional<rc::PredictedDetection> predict_detection(int slice_index, const rc::TrackView& t) const
+        {
+            const auto& insts = w.fitter_->instances();
+            const auto it = insts.find(t.id);
+            return it == insts.end() ? std::nullopt : w.fitter_->predicted_detection(it->second, slice_index);
+        }
+        // explain before birth (core_params_.one_question): the merge's answer for this track against the detection as a seed
+        double p_one(const rc::TrackView& t, const rc::DetectionView& d, std::span<const Eigen::Vector2f> look, const rc::MergeModel& mm) const
+        {
+            const auto& insts = w.fitter_->instances();
+            const auto it = insts.find(t.id);
+            return it == insts.end() ? std::numeric_limits<double>::quiet_NaN()
+                                     : trk::p_one_seed(trk::merge_track(it->second, w.core_params_), d, look, mm, w.core_params_);
         }
         void on_hold(bool hold)
         {
@@ -434,6 +451,16 @@ void SpecificWorker::run_instance_tracker()
                 for (const auto& d : dets)
                     std::print("[tracker]   det slice={} xy=({:.2f},{:.2f})\n", d.slice_index, d.xy.x(), d.xy.y());
             }
+            // EXPLAIN BEFORE BIRTH: one line per detection the merge's question gave to an existing node (spec one-question §4.1)
+            for (int d = 0; d < static_cast<int>(dets.size()); ++d)
+                if (res.explained[d])
+                {
+                    const int a = res.assignment[d];
+                    // the node that explains it: the assigned one, else (the track was already used) the best P(one) is in res.p_one
+                    std::print("{}: [tracker] EXPLAIN det={} id={} P(one)={:.2f} T={:.1f} k={:.1f}\n", w.cfg_.agent_name, d,
+                               a >= 0 ? tracks[a].id : 0ull, res.p_one[d], a >= 0 ? res.assign_T[d] : std::numeric_limits<float>::quiet_NaN(),
+                               a >= 0 ? res.assign_k[d] : std::numeric_limits<float>::quiet_NaN());
+                }
             // DEATH: a bed is rigid, persistent furniture, so a long occlusion (no mask for many frames) is NOT
             // absence and must never retire it. The ONLY way a bed is removed is the MERGE operator (two beds
             // cannot share space) or the existence-removal channel. res.deaths is deliberately ignored.
@@ -724,11 +751,11 @@ std::vector<rc::countable::pmb::Promotion> SpecificWorker::pmb_step(const std::v
 
 // ─── The class factor of existence: "is this really a <class>?" ────────────────────────────────────
 
-// existence = occupancy x class (spec 2026-11-14 countable class existence). The occupancy channels (sensor
+// The published p(exists) is occupancy x class (spec 2026-11-14 countable class existence). The occupancy channels (sensor
 // debounce, out-of-view HOLD) are untouched; this is the OTHER factor. Each fitted instance's likelihood-only
 // (H, w, h) summary is scored against the class prior as Λ (nats, rc::countable::class_log_evidence), L_cls =
-// logit(π_cls) + Λ − singleton, and the class factor removes an instance only on its own evidence, through the same
-// RemovalPolicy and debounce as occupancy. The worker owns it because the singleton term needs ALL instances at
+// logit(π_cls) + Λ − singleton, and the class factor REMOVES an instance only when its own posterior favours "not this
+// class", sigma(L_cls) < 1/2 (owner 12-25); the debounce inside apply_class_step no longer removes. The worker owns it because the singleton term needs ALL instances at
 // once (a stronger sibling, by Λ, inhibits a weaker one by its own existence probability). Nothing is accumulated:
 // L_cls is re-derived from the belief's summary on every MEASURED cycle, and an unmeasured cycle changes nothing.
 void SpecificWorker::apply_class_factor()
@@ -806,7 +833,8 @@ void SpecificWorker::apply_class_factor()
     const auto steps = rc::countable::class_factor_step(lambda, p_product, cfg_.class_p_label_true, cfg_.cardinality_rate, p_one);
 
     // The SAME policy the occupancy debounce uses (rc::exist::RemovalPolicy): a second, weaker streak on the same
-    // kind of belief would fire first and silently mask any fix applied to the first (existence_belief.h).
+    // kind of belief would fire first and silently mask any fix applied to the first (existence_belief.h). The policy now only
+    // feeds apply_class_step's internal state (class_belief, debounce); it no longer decides removal (class_keep does).
     rc::exist::RemovalPolicy policy;
     policy.logodds_max   = cfg_.existence_logodds_max;
     policy.removal_prob  = cfg_.existence_removal_prob;
@@ -822,12 +850,13 @@ void SpecificWorker::apply_class_factor()
         // has accrued its own shape evidence. A channel may only EXECUTE a removal it has ARGUED for (argued_against).
         // ET1: warm-up and the debounce in nominal looks (MatchedFramesBeforeAging, ExistenceRemoveFrames), not frames
         const bool warm = inst.matched_looks >= static_cast<float>(cfg_.matched_frames_before_aging);   // nominal looks ≡ N_eff*
-        // EX1: the class step sets L_cls; its debounced verdict is no longer a deletion. The node is deleted on the ONE rule
-        // (countable_existence_model.h): when the published P(exists) = occupancy x class, times the in-room mass, is 0.
+        // The class factor removes ONLY on its own evidence (owner 12-25): keep iff σ(L_cls) >= 1/2. apply_class_step still updates
+        // class_belief / class_lambda / the debounce, but its verdict is not a deletion. The product P(occupied) x P(class) x in-room
+        // is NOT tested here: a newborn is 0.5 x 0.8 = 0.4 and would die at birth; occupancy removes through its own channel.
         static_cast<void>(rc::countable::apply_class_step(inst.class_belief, inst.class_debounce, inst.class_lambda,
                                                           measured[k] != 0, warm, lambda[k], steps[k], policy,
                                                           inst.fit_looks.span));
-        const bool doom = not rc::countable::existence::keep(inst.p_exists() * inst.ex_in_room);
+        const bool doom = not rc::countable::class_keep(inst.class_belief.logodds());
         if (measured[k] and cfg_.countable_filter_log)
             std::print("[{}-class] {} occL={:.2f} clsL={:.2f} Λ={:+.2f} p={:.2f} streak={:.1f}\n",
                        cfg_.concept_class, inst.node_name, inst.existence.logodds(), inst.class_belief.logodds(),
@@ -840,7 +869,9 @@ void SpecificWorker::apply_class_factor()
     ev_g_.removals_cum += static_cast<long>(doomed.size());
     for (const std::uint64_t id : doomed)
     {
-        std::print("{}: [{}-class] removing id={}: P(exists) (occupancy x class) x in-room = 0\n", cfg_.agent_name, cfg_.concept_class, id);
+        const auto cit = fitter_->instances().find(id);
+        std::print("{}: [{}-class] removing id={}: P(class) < 1/2 (L_cls={:.2f})\n", cfg_.agent_name, cfg_.concept_class, id,
+                   cit != fitter_->instances().end() ? cit->second.class_belief.logodds() : 0.0f);
         if (const auto it = fitter_->instances().find(id); it != fitter_->instances().end()) pmb_return_mass(it->second);
         retire_instance(id);
     }

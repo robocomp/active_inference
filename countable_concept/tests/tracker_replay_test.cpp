@@ -215,7 +215,7 @@ static std::string live_run(const fs::path& dir, int& births_out, std::map<RowKe
         std::vector<TrackView> tracks()
         {
             std::vector<TrackView> t;
-            for (auto& [id, inst] : insts) { t.push_back(trk::track_view(id, inst)); inst.assigned_mask_idxs.clear(); }
+            for (auto& [id, inst] : insts) { t.push_back(trk::track_view(id, inst, false)); inst.assigned_mask_idxs.clear(); }
             return t;
         }
         void on_hold(bool) {}
@@ -343,6 +343,11 @@ template <class V> void fields(V& v, InstInV1& x)
     v("id", x.id); v("node", x.node); v("dump", x.dump); v("dump_events", x.dump_events); v("initialized", x.initialized);
     v("matched_frames", x.matched_frames); v("fp", x.fp); v("cov", x.cov);
 }
+// A CoreParams as written before shape_envelope_bbox existed (only shape_gate of the shape fields): the key is absent on the tape.
+struct CoreParamsNoEnvelope { bool shape_gate = false; };
+template <class V> void fields(V& v, CoreParamsNoEnvelope& x) { v("shape_gate", x.shape_gate); }
+struct ParamsEvNoEnvelope { std::string agent; std::int64_t run = 0; CoreParamsNoEnvelope params; };
+template <class V> void fields(V& v, ParamsEvNoEnvelope& x) { v("agent", x.agent); v("run", x.run); v("params", x.params); }
 struct ParamsEvV1 { std::string agent; std::int64_t run = 0; CoreParams params; };
 template <class V> void fields(V& v, ParamsEvV1& x) { v("agent", x.agent); v("run", x.run); v("params", x.params); }
 struct CycleEvV1 { CycleIn in; SceneSnap scene; bool points_repeat = false; std::vector<InstInV1> insts; CycleOut out; };
@@ -537,6 +542,9 @@ int main(int argc, char** argv)
         for (const auto& [key, l] : live_m) last_cycle[key.first] = std::max(last_cycle[key.first], key.second);
         CHECK(std::ranges::count_if(last_cycle, [](const auto& kv) { return kv.second < 160; }) == 1);
         CHECK(rm.reproduced() and rm.merges_live >= 1 and rm.dropped_last_rows == 0);
+        // --merges-csv: the replay's merge pairs, one per counted merge, each keep != drop, ids non-zero
+        CHECK(int(rm.merge_pairs.size()) == rm.merges_replay);
+        CHECK(std::ranges::all_of(rm.merge_pairs, [](const auto& m) { return m.keep != 0 and m.drop != 0 and m.keep != m.drop; }));
         const auto miss_m = check_rows("merge", live_m, rows, rm, 0);
         CHECK(miss_m.empty());
 
@@ -691,6 +699,42 @@ int main(int argc, char** argv)
                     r1.tape_build.c_str(), r1.verdict().c_str());
         CHECK(r1.error.empty() and r1.tape_version == 1 and r1.cycles == 160 and r1.tape_build == "unknown");
         CHECK(not r1.reproduced() and r1.verdict().starts_with("COUNTERFACTUAL"));
+    }
+
+    // 3b. shape_envelope_bbox (spec 2026-12-25 §5): tape-recorded; a tape written without the key reads back off
+    {
+        const std::string tp = (dir / "tracker_envelope_params.bin").string();
+        {
+            auto w = trk::TapeWriter::open(tp);
+            CHECK(w != nullptr);
+            trk::CoreParams on = core_params();
+            on.shape_envelope_bbox = true;
+            on.one_question = true;   // spec 2026-12-26 one-question §4.1
+            w->params({"envelope_test", 1, on, RC_BUILD_ID});
+        }
+        trk::TapeReader rd;
+        trk::TapeEvent e;
+        CHECK(rd.open(tp) and rd.next(e) and std::holds_alternative<trk::ParamsEv>(e));
+        CHECK(std::get<trk::ParamsEv>(e).params.shape_envelope_bbox);
+        CHECK(std::get<trk::ParamsEv>(e).params.one_question);
+        CHECK(std::get<trk::ParamsEv>(e).params.shape_gate);   // its neighbours are untouched
+        const std::string old = (dir / "tracker_envelope_old.bin").string();
+        {
+            std::ofstream f(old, std::ios::binary | std::ios::trunc);
+            const std::uint32_t ver = trk::kTapeVersion, type = 1;
+            f.write(trk::kTapeMagic, sizeof trk::kTapeMagic);
+            f.write(reinterpret_cast<const char*>(&ver), sizeof ver);
+            const std::string payload = replay::encode(trk::testing::ParamsEvNoEnvelope{"old", 1, {true}});
+            const std::uint64_t len = payload.size();
+            f.write(reinterpret_cast<const char*>(&type), sizeof type);
+            f.write(reinterpret_cast<const char*>(&len), sizeof len);
+            f.write(payload.data(), std::streamsize(len));
+        }
+        trk::TapeReader rd2;
+        trk::TapeEvent e2;
+        CHECK(rd2.open(old) and rd2.next(e2) and std::holds_alternative<trk::ParamsEv>(e2));
+        CHECK(std::get<trk::ParamsEv>(e2).params.shape_gate and not std::get<trk::ParamsEv>(e2).params.shape_envelope_bbox);
+        CHECK(not std::get<trk::ParamsEv>(e2).params.one_question);   // a tape written before the field replays with it off
     }
 
     // 4. a tape cut from a live run

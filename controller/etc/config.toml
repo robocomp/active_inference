@@ -495,6 +495,7 @@ CarrotLookahead = 2.0
 BlockageEsdfThreshold = 0.20
 BlockageMinWaypoints = 4
 BlockageLookahead = 1.5
+FocusLog = true                    # focus stage 1: shadow log controller_focus.csv (nothing acts on it)
 BlockageConfirmCycles = 15
 BlockageCooldownCycles = 100
 

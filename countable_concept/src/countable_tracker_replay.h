@@ -57,6 +57,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <bit>
 #include <format>
 #include <functional>
 #include <limits>
@@ -76,6 +77,9 @@ struct ReplayReport
     int cycles = 0, cycles_with_dets = 0;
     int births_live = 0, births_replay = 0, birth_mismatches = 0;
     int merges_live = 0, merges_replay = 0, merge_mismatches = 0;
+    // the REPLAY's merges, one per dropped instance (tracker_replay --merges-csv; written, never read back by the replay)
+    struct MergePair { std::int64_t stamp_ms = 0; std::int64_t cycle = 0; std::uint64_t keep = 0, drop = 0; };
+    std::vector<MergePair> merge_pairs;
     int assign_mismatches = 0, cand_mismatches = 0, track_order_mismatches = 0, hold_mismatches = 0;
     int replayed_tracks = 0, recorded_tracks = 0, missing_dumps = 0, truncated_dumps = 0, no_dump_instances = 0;
     // SHAPE GATE (params.shape_gate): track-cycles an initialised instance was offered to association with NO shape envelope (no
@@ -89,6 +93,15 @@ struct ReplayReport
     // the camera mask complement (Task 1b): updates whose frame carried one, how many were rebuilt, how many failed the probe guard,
     // how many carry no recorded inputs (a pre-1b dump: never rebuildable)
     int complements = 0, complements_rebuilt = 0, complement_probe_frames = 0, complements_unrecorded = 0;
+    // EXISTENCE (Fable step 1 instrument; ExistEv, countable_tracker_tape.h): each recorded existence step re-run through ex::step on
+    // the state this replay carries (occupancy, chain, the class's view cells), the class factor's input read from the tape (another
+    // channel moves it). frames/looks replayed; value mismatches (L after, bit for bit); state drift (the carried L at a frame's start
+    // ≠ the recorded one: an earlier difference propagated, or a set outside the step, e.g. a recall re-seed); removals live / replay
+    // and the removal decisions that differ (a DECISION). A tape without the event (older) replays no existence: ex_frames 0.
+    int det_rows = 0, det_slices = 0, det_slices_all = 0;   // DETECTION FATES: rows emitted / slices of the class over new-observation cycles
+    int ex_frames = 0, ex_looks = 0, ex_value_mismatches = 0, ex_state_drift = 0;
+    int ex_removals_live = 0, ex_removals_replay = 0, ex_removal_mismatches = 0;
+    std::vector<std::string> removals;                // one line per removal (live and replay, on the scene clock)
     // PER INSTANCE: the instances whose DECISIONS / VALUES verdict is DIFFERS at the end
     std::set<std::uint64_t> differing_decisions, differing_values;
     double scene_span_s = 0.0, wall_s = 0.0;
@@ -101,7 +114,7 @@ struct ReplayReport
     {
         return error.empty() and birth_mismatches == 0 and merge_mismatches == 0 and assign_mismatches == 0 and cand_mismatches == 0
                and track_order_mismatches == 0 and hold_mismatches == 0 and engine_result_mismatches == 0 and max_fp_diff == 0.0
-               and max_cov_diff == 0.0;
+               and max_cov_diff == 0.0 and ex_value_mismatches == 0 and ex_state_drift == 0 and ex_removal_mismatches == 0;
     }
     bool reproduced() const { return decisions_equal() and same_build(); }
     // REPRODUCED (same build, nothing differs) · NOT REPRODUCED (same build, something differs: the record or the replay is wrong) ·
@@ -160,6 +173,8 @@ struct BeliefView
     Eigen::Matrix<float, 6, 6> rec = Eigen::Matrix<float, 6, 6>::Zero();
     Eigen::Matrix<float, 6, 6> covariance() const { return b ? b->covariance() : rec; }
     Eigen::Vector2f published_chain_var(float x, float y) const { return b ? b->published_chain_var(x, y) : Eigen::Vector2f::Zero(); }
+    // Fable step 1: the merge survivor key's absorbed updates (the replayed belief's; 0 for a recorded one ⇒ the old key order)
+    int absorbed_updates() const { return b ? b->absorbed_updates() : 0; }
 };
 struct ModelView
 {
@@ -195,10 +210,30 @@ inline double fp_diff(const rc::geom::Footprint& a, const ModelView::S& b)
 // replay_build: this binary's build id (RC_BUILD_ID); tweak: a test hook that alters the core's params before the replay (a stand-in
 // for a code change to a gate — the teeth check); on_belief: the replayed beliefs (BELIEFS above), one call per row; engine_tweak: a
 // test hook that alters an instance's engine params at its seed (a stand-in for a code change to the engine: VALUES only).
+inline const char* existence_csv_header()
+{ return "t_s,id,node,looked,first,hit,dt,pd,pf,cell,m_cell,unoccluded,frame,own,absent_q,pd_cell,L0,L,in_room,keep_replay,removed_live,stamp_ms,rho,run0,L_pred\n"; }
+inline const char* det_csv_header()
+{ return "stamp_ms,cycle,det,label,x,y,assigned_id,cand_id,nearest_id,nearest_m,n_nodes\n"; }
+// GATE ROWS (replay_tape's on_gate_row): one line per (detection, track) pair with |det - track| <= 1.5 m, on new-observation cycles
+inline const char* gate_csv_header()
+{ return "stamp_ms,cycle,det,track_id,assigned_live,assigned_replay,z_rejected,has_cov,predicted,e_raw_m,e_pred_m,m2_centre,m2_centre_raw,"
+         "shape_applied,shape_t,shape_k,gate,S_xx,S_yy,cost,ok,"
+         "gate_mahalanobis,world_fraction,n_pts,t_self,t_out,t_top,t_bot,x_out,x_top,x_bot,v_out,v_top,v_bot,"
+         // spec 2026-12-26 one-question §5.0: P(det and track are ONE object), rc::one_or_two(track, seed(det), look \\ det)
+         "det_x,det_y,trk_x,trk_y,p_one_seed\n"; }
 inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, const std::string& replay_build, bool verbose = false,
                                 const std::function<void(CoreParams&)>& tweak = {},
                                 const std::function<void(const BeliefRow&)>& on_belief = {},
-                                const std::function<void(std::uint64_t, CountableBeliefParams&)>& engine_tweak = {})
+                                const std::function<void(std::uint64_t, CountableBeliefParams&)>& engine_tweak = {},
+                                // EXISTENCE rows: one CSV line per replayed look (header from existence_csv_header())
+                                const std::function<void(const std::string&)>& on_exist_row = {},
+                                // DETECTION FATES: one CSV line per detection of a new-observation cycle (header from det_csv_header()),
+                                // with the LIVE assignment / candidate from the tape
+                                const std::function<void(const std::string&)>& on_det_row = {},
+                                // GATE ROWS: pair_gate of every (detection, track) pair within 1.5 m (header from gate_csv_header())
+                                const std::function<void(const std::string&)>& on_gate_row = {},
+                                // PAIR DUMP: every (detection, track) pair within 1.5 m, with the objects the gate saw (for a diagnostic dump)
+                                const std::function<void(const CycleIn&, int, const rc::DetectionView&, const rc::TrackView&)>& on_pair = {})
 {
     namespace fs = std::filesystem;
     ReplayReport rep;
@@ -260,13 +295,89 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
         return m;
     };
 
+    // EXISTENCE: the carried state per node and the class's pooled view cells (both start empty, as the agent's do)
+    struct ExState { rc::exist::ExistenceBelief occ, cls; int run = 0; };
+    std::map<std::uint64_t, ExState> exs;
+    rc::countable::existence::ClassCells ex_cells;
+    std::set<std::uint64_t> ex_gone_replay;           // removed by the replay: excluded from later steps (a counterfactual)
+    rc::capture::SceneTime last_scene;
+    const auto replay_existence = [&](const rc::countable::existence::FrameRecord& fr)
+    {
+        namespace ex = rc::countable::existence;
+        ++rep.ex_frames;
+        const double t = wall_first != 0 ? last_scene.interval_s(wall_first, fr.stamp_ms) : 0.0;
+        constexpr float kInf = std::numeric_limits<float>::infinity();
+        std::vector<ex::LookIn> looks;
+        std::vector<ex::NodeState> nst;
+        std::vector<std::size_t> idx;                 // into fr.looks / fr.nodes
+        for (std::size_t n = 0; n < fr.looks.size() and n < fr.nodes.size(); ++n)
+        {
+            const auto& lk = fr.looks[n];
+            const auto& nr = fr.nodes[n];
+            if (ex_gone_replay.contains(lk.id)) continue;
+            auto [it, fresh] = exs.try_emplace(lk.id);
+            auto& xs = it->second;
+            if (fresh) { xs.occ = rc::exist::ExistenceBelief(nr.L_occ0, kInf); xs.run = nr.run0; }   // birth / recall: the agent's seed
+            else if (std::bit_cast<std::uint32_t>(xs.occ.logodds()) != std::bit_cast<std::uint32_t>(nr.L_occ0) or xs.run != nr.run0)
+            {
+                if (rep.ex_state_drift++ == 0 or verbose)
+                    miss(std::format("t={:.2f}s existence: {} ({}) carried L {} run {} / recorded L {} run {} at the step's start",
+                                     t, lk.id, lk.node, xs.occ.logodds(), xs.run, nr.L_occ0, nr.run0));
+                differs_value(lk.id);
+            }
+            xs.cls = rc::exist::ExistenceBelief(nr.L_cls0, kInf);   // the class factor's other channel, as recorded
+            looks.push_back(lk);
+            nst.push_back({&xs.occ, &xs.cls, &xs.run, nr.label_in_occupancy, nr.label_prior_L});
+            idx.push_back(n);
+        }
+        const ex::Params prm{fr.hazard, fr.gate_chi2, fr.R2, &params.look_acf};
+        const auto res = ex::step(looks, nst, ex_cells, prm, fr.poly);
+        rep.ex_looks += int(std::ranges::count_if(looks, [](const auto& l) { return l.looked; }));
+        for (std::size_t k = 0; k < looks.size(); ++k)
+        {
+            const auto& lk = looks[k];
+            const auto& nr = fr.nodes[idx[k]];
+            const auto& xs = exs.at(lk.id);
+            if (std::bit_cast<std::uint32_t>(xs.occ.logodds()) != std::bit_cast<std::uint32_t>(nr.L_occ1)
+                or std::bit_cast<std::uint32_t>(xs.cls.logodds()) != std::bit_cast<std::uint32_t>(nr.L_cls1))
+            {
+                if (rep.ex_value_mismatches++ == 0 or verbose)
+                    miss(std::format("t={:.2f}s existence: {} ({}) L after {} / live {} (class {} / {})", t, lk.id, lk.node,
+                                     xs.occ.logodds(), nr.L_occ1, xs.cls.logodds(), nr.L_cls1));
+                differs_value(lk.id);
+            }
+            const bool live_rm = std::ranges::contains(fr.removed, lk.id);
+            if (on_exist_row)
+                on_exist_row(std::format("{:.3f},{},{},{:d},{:d},{:d},{},{},{},{},{},{},{},{},{},{},{},{},{},{:d},{:d},{},{},{},{}\n", t, lk.id, lk.node,
+                                         lk.looked, lk.first, lk.hit, lk.dt, lk.pd, lk.pf, lk.cell, lk.m_cell, lk.unoccluded, lk.frame,
+                                         res[k].own, res[k].absent_q, res[k].pd_cell, res[k].L0, res[k].L, res[k].in_room, res[k].keep,
+                                         live_rm, fr.stamp_ms, res[k].rho, res[k].run0, res[k].L_pred));
+            const bool rep_rm = lk.looked and not res[k].keep;
+            if (live_rm) { ++rep.ex_removals_live; rep.removals.push_back(std::format("live    t={:.2f}s remove {} ({}) L {:.2f} in-room {:.2f}", t, lk.id, lk.node, nr.L_occ1, nr.in_room)); }
+            if (rep_rm)
+            {
+                ++rep.ex_removals_replay;
+                ex_gone_replay.insert(lk.id);
+                rep.removals.push_back(std::format("replay  t={:.2f}s remove {} ({}) L {:.2f} in-room {:.2f}", t, lk.id, lk.node, res[k].L, res[k].in_room));
+            }
+            if (live_rm != rep_rm)
+            {
+                ++rep.ex_removal_mismatches;
+                differs(lk.id);
+                miss(std::format("t={:.2f}s existence: {} ({}) removed by {} only", t, lk.id, lk.node, live_rm ? "the live run" : "the replay"));
+            }
+        }
+    };
+
     while (rd.next(e))
     {
+        if (const auto* xe = std::get_if<ExistEv>(&e)) { replay_existence(xe->rec); continue; }
         auto* evp = std::get_if<CycleEv>(&e);
         if (not evp) continue;
         CycleEv& rec = *evp;
         ++rep.cycles;
         const rc::capture::SceneTime scene = rec.scene.scene();
+        last_scene = scene;
         if (wall_first == 0 and rec.in.pkt_valid) wall_first = rec.in.stamp_ms;
         const double t_s = scene.interval_s(wall_first, rec.in.stamp_ms);
 
@@ -364,26 +475,70 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             const CycleEv& rec;
             const CoreParams& p;
             int& centre_only;
+            const rc::InstanceTracker* tracker = nullptr;
+            const std::function<void(const std::string&)>* on_gate_row = nullptr;
+            const std::function<void(const CycleIn&, int, const rc::DetectionView&, const rc::TrackView&)>* on_pair = nullptr;
             std::vector<InstIn> snapshot() { return rec.insts; }
             std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last, float area)
             { return merge_sweep(insts, last, area, p, [&](std::uint64_t, std::uint64_t drop, float) { insts.erase(drop); }); }
+            // explain before birth (CoreParams::one_question): the merge's answer for this track against the detection as a seed
+            double p_one(const rc::TrackView& t, const rc::DetectionView& d, std::span<const Eigen::Vector2f> look, const rc::MergeModel& mm)
+            {
+                const auto it = insts.find(t.id);
+                return it == insts.end() ? std::numeric_limits<double>::quiet_NaN() : p_one_seed(merge_track(it->second, p), d, look, mm, p);
+            }
             std::vector<rc::TrackView> tracks()
             {
                 std::vector<rc::TrackView> t;
                 for (const auto& [id, r] : insts.v)
                 {
-                    rc::TrackView v = track_view(id, r);
+                    rc::TrackView v = track_view(id, r, p.shape_envelope_bbox);
                     // the SHAPE GATE's believed solid, from the REPLAYED belief (the BeliefView carries no solid of its own, so
                     // track_view leaves it unset); an instance with no usable dump has no belief and gates on its centre only
-                    if (r.ai2_initialized and r.ai2_belief.b != nullptr) v.shape = shape_envelope(*r.ai2_belief.b, v.cov);
+                    if (r.ai2_initialized and r.ai2_belief.b != nullptr) v.shape = shape_envelope(*r.ai2_belief.b, v.cov, p.shape_envelope_bbox);
                     else if (r.ai2_initialized and p.shape_gate) ++centre_only;
                     t.push_back(std::move(v));
                 }
                 return t;
             }
             void on_hold(bool) {}
-            void on_tracked(const CycleIn&, const std::vector<rc::DetectionView>&, const rc::TrackerResult&,
-                            const std::vector<rc::TrackView>&) {}
+            void on_tracked(const CycleIn& in, const std::vector<rc::DetectionView>& dets, const rc::TrackerResult& res,
+                            const std::vector<rc::TrackView>& tracks)
+            {
+                if (tracker == nullptr or not in.new_observation or not in.pkt_valid) return;
+                if (on_pair != nullptr and *on_pair)
+                    for (std::size_t d = 0; d < dets.size(); ++d)
+                        for (const auto& tv : tracks)
+                            if ((dets[d].xy - tv.xy).norm() <= 1.5f) (*on_pair)(in, int(d), dets[d], tv);
+                if (on_gate_row == nullptr or not *on_gate_row) return;
+                // §5.0: the merge's own model and the track as the merge sees it; the detection as a seed (seed_merge_track);
+                // the look = this cycle's other detections (the seed already carries d)
+                const rc::MergeModel mm = merge_model(p, merge_room_area(in));
+                for (std::size_t d = 0; d < dets.size(); ++d)
+                {
+                    std::vector<Eigen::Vector2f> look;
+                    for (std::size_t o = 0; o < dets.size(); ++o) if (o != d) look.push_back(dets[o].xy);
+                    std::uint64_t live = 0;
+                    if (d < rec.out.assignment.size() and rec.out.assignment[d] >= 0
+                        and std::size_t(rec.out.assignment[d]) < rec.out.track_ids.size())
+                        live = rec.out.track_ids[std::size_t(rec.out.assignment[d])];
+                    for (std::size_t t = 0; t < tracks.size(); ++t)
+                    {
+                        const auto g = tracker->pair_gate(dets[d], tracks[t]);
+                        if (not (g.e_raw_m <= 1.5f)) continue;
+                        const bool rep = d < res.assignment.size() and res.assignment[d] == int(t);
+                        double p1 = std::numeric_limits<double>::quiet_NaN();
+                        if (const auto it = insts.find(tracks[t].id); it != insts.end())
+                            p1 = p_one_seed(merge_track(it->second, p), dets[d], look, mm, p);
+                        (*on_gate_row)(std::format("{},{},{},{},{:d},{:d},{:d},{:d},{:d},{},{},{},{},{:d},{},{},{},{},{},{},{:d},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                            in.stamp_ms, in.cycle, d, tracks[t].id, live == tracks[t].id, rep, g.z_rejected, g.has_cov, g.predicted,
+                            g.e_raw_m, g.e_pred_m, g.m2_centre, g.m2_centre_raw, g.shape_applied, g.shape_t, g.shape_k, g.gate,
+                            g.S_xx, g.S_yy, g.cost, g.ok, g.gate_mahalanobis, g.world_fraction, g.n_pts, g.t_self, g.t_out,
+                            g.t_top, g.t_bot, g.x_out, g.x_top, g.x_bot, g.v_out, g.v_top, g.v_bot)
+                            + std::format(",{},{},{},{},{}\n", dets[d].xy.x(), dets[d].xy.y(), tracks[t].xy.x(), tracks[t].xy.y(), p1));
+                    }
+                }
+            }
             std::vector<BirthReq> pmb_births(const CycleIn&, const std::vector<rc::DetectionView>&, const rc::TrackerResult&,
                                              const std::vector<rc::TrackView>&) { return {}; }
             std::vector<rc::RecallCand> recall()
@@ -394,13 +549,49 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             }
             std::uint64_t birth(const BirthDecision&, std::size_t k, const std::vector<rc::DetectionView>&)
             { return k < rec.out.births.size() ? rec.out.births[k].new_id : 0; }
-        } hooks{insts, rec, params, rep.shape_centre_only};
+        } hooks{insts, rec, params, rep.shape_centre_only, &st.tracker, &on_gate_row, &on_pair};
         const CycleEv got = run_cycle(st, rec.in, params, scene, hooks, not verbose);
         if (not st.last_dets_xy.empty()) ++rep.cycles_with_dets;
+        if (on_det_row and rec.in.new_observation and rec.in.pkt_valid)
+        {   // the detections as run_cycle built them (same function, same input); det = index into them, as rec.out.assignment
+            const auto dets = build_detections(rec.in, params, true);
+            // det_slices: the class's slices build_detections admits (support, fit, ZED not ricoh); det_slices_all: every class slice
+            for (const auto& sl : rec.in.slices)
+                if (sl.label == params.concept_class)
+                {
+                    ++rep.det_slices_all;
+                    if (sl.support_ok and sl.may_fit and not (sl.depth_var > 0.0f)) ++rep.det_slices;
+                }
+            for (std::size_t d = 0; d < dets.size(); ++d)
+            {
+                const SliceIn* sl = nullptr;
+                for (const auto& s : rec.in.slices) if (s.index == dets[d].slice_index) { sl = &s; break; }
+                const float x = dets[d].xy.x(), y = dets[d].xy.y();
+                std::uint64_t assigned = 0, cand = 0, near_id = 0;
+                if (d < rec.out.assignment.size() and rec.out.assignment[d] >= 0
+                    and std::size_t(rec.out.assignment[d]) < rec.out.track_ids.size())
+                    assigned = rec.out.track_ids[std::size_t(rec.out.assignment[d])];
+                if (d < rec.out.cand_of_det.size()) cand = rec.out.cand_of_det[d];
+                double near_m = std::numeric_limits<double>::quiet_NaN();
+                int n_nodes = 0;
+                for (const auto& ri : rec.insts)
+                {
+                    if (not ri.initialized) continue;
+                    ++n_nodes;
+                    const double dm = std::hypot(double(ri.fp.cx) - x, double(ri.fp.cy) - y);
+                    if (std::isnan(near_m) or dm < near_m) { near_m = dm; near_id = ri.id; }
+                }
+                ++rep.det_rows;
+                on_det_row(std::format("{},{},{},{},{},{},{},{},{},{},{}\n", rec.in.stamp_ms, rec.in.cycle, d, sl ? sl->label : std::string{},
+                                       x, y, assigned, cand, near_id, near_m, n_nodes));
+            }
+        }
 
         // 3. compare
         rep.merges_live += int(rec.out.merge_drop.size());
         rep.merges_replay += int(got.out.merge_drop.size());
+        for (std::size_t k = 0; k < got.out.merge_drop.size() and k < got.out.merge_keep.size(); ++k)
+            rep.merge_pairs.push_back({std::int64_t(rec.in.stamp_ms), std::int64_t(rec.in.cycle), got.out.merge_keep[k], got.out.merge_drop[k]});
         if (got.out.merge_keep != rec.out.merge_keep or got.out.merge_drop != rec.out.merge_drop)
         {
             ++rep.merge_mismatches;

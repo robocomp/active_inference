@@ -132,6 +132,9 @@ struct CountableConfig
     float ai2_room_axis_std_deg   = 0.0f;    // room-axis alignment std (deg); <=0 = off
     float ai2_prior_depth_m       = -1.0f;   // depth (local Y) mean (m); ≤0 = same as the footprint (square)
     float ai2_prior_height_m      = 1.90f;   // mean of the H (vertical) static anchor (m) — a standard tall bed
+    // [model] shape = "cylinder" (cylinder primitive, Task 6): CylinderBelief instead of the box; the radius prior is [prior.radius].
+    bool  cylinder          = false;
+    float prior_radius_m    = -1.0f, prior_radius_std = -1.0f;
     float ai2_prior_height_std    = 0.30f;   // anchor std (m); stops the box top floating above the cloud
     // DEPTH-OBSERVABILITY prior: depth (h) is only identifiable when the cloud spans the depth extent (front AND
     // back face seen). A front-only view is a thin ly-slab; its many points still spuriously drag depth to the
@@ -280,6 +283,13 @@ struct CountableConfig
     // a1′+a2′: weighted 2-D footprint residual + shared depth-affine nuisance (replaces the moment channel; the
     // real grazing-yaw fix). depth_bias/scale_std are the ZED depth-affine priors (physical). See belief params.
     bool  camera_visibility      = false;   // Model.CameraVisibility (TB1 round 1, C1): CountableBeliefParams::camera_visibility
+    bool  face_occlusion         = false;   // Model.FaceOcclusion (step 3, 2026-12-20): CountableBeliefParams::face_occlusion
+    bool  lidar_face_observations = false;   // Model.LidarFaceObservations (2026-12-20): CountableBeliefParams::lidar_face_observations
+    bool  room_axis_quarter      = false;   // Model.RoomAxisQuarter (2026-12-21): CountableBeliefParams::room_axis_quarter
+    bool  size_from_prior        = false;   // Model.SizeFromPrior (2026-12-21): CountableBeliefParams::size_from_prior
+    bool  face_resolved          = false;   // Model.FaceResolved (2026-12-20): CountableBeliefParams::face_resolved
+    bool  face_observations      = false;   // Model.FaceObservations (step 3b, 2026-12-20): CountableBeliefParams::face_observations
+    bool  mask_complement        = true;    // Model.MaskComplement (2026-12-23): false = no camera mask-complement term (live counterpart of replay --no-complement)
     bool  footprint_residual     = false;
     // C2v symmetry-quotient chart (PRECISION_AS_INFORMATION.md Stage 3): optimise the footprint in [s,a₁,a₂]
     // so the 4 box representatives collapse to one point — no fold/flip/mode-accumulator, no 90°/180° yaw snaps,
@@ -532,6 +542,7 @@ struct CountableConfig
     bool  noise_scale_in_r = false;
     // Physical exclusion: collapse two instances whose oriented footprints overlap by ≥ this fraction of
     // the SMALLER footprint (two beds cannot share space). 0 disables the merge.
+    bool  tracker_one_question = false;         // Tracker.OneQuestion (spec 2026-12-26 one-question §4.1): explain before birth; absent ⇒ off
     float tracker_merge_overlap = 0.05f;
     float tracker_merge_split_prob = 0.0178f;   // RO5 r2: Tracker.MergeSplitProb (⚑ flagged, see countable_merge_explain.h)
     float tracker_merge_log_prior_two = 0.0f;   // RO5 r2: Tracker.MergeLogPriorTwo

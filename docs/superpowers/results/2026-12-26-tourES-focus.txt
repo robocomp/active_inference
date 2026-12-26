@@ -1,0 +1,160 @@
+=== tourES   (gt: /home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_objects_tourES/gt_objects.tsv)
+
+--- F4  controller rate ([CTRL] lines of logs/controller.log; whole run)
+  lines 400   fps    p0=14.600  p5=16.800  p25=17.800  p50=18.800  p75=19.400  p95=20.400  p100=101.900
+                  period mean ms  p0=9.800  p5=49.100  p25=51.500  p50=53.300  p75=56.100  p95=59.500  p100=68.500
+                  WORST ms        p0=11.000  p5=68.680  p25=79.500  p50=89.500  p75=104.225  p95=135.510  p100=204.200
+  median fps by fifth of the lines: 18.6  18.8  18.9  19.2  17.9
+  focus-log control-cycle counter / stamp: 13.90 cycles/s overall; instantaneous p0=0.267  p5=15.341  p25=17.370  p50=18.568  p75=19.732  p95=21.084  p100=22.222
+
+--- clock alignment (epoch ms everywhere; lag = shift of the gt_pose time axis, ms)
+  track-log robot pose (room fit -> world) vs gt_pose, median distance m by lag: -3000:0.337  -2500:0.275  -2000:0.215  -1500:0.152  -1000:0.104  -500:0.059  +0:0.023  +500:0.063  +1000:0.109  +1500:0.153  +2000:0.210  +2500:0.272  +3000:0.344
+  focus-log speed vs gt_pose speed, correlation by lag: best lag +0 ms (r=0.896; lag 0: r=0.896)
+
+--- S  stability (mapped real objects; tour_stability_score definitions; per step of the published pose)
+  focused    steps    681 (moving 562, still 119)   drift moving      33.1 cm  =    2.84 cm/m over    11.6 m of robot travel;  still      7.0 cm;  size moving     57.2 cm   S2 yaw flips 0
+  unfocused  steps  12196 (moving 10285, still 1911)   drift moving    1172.8 cm  =    5.48 cm/m over   214.0 m of robot travel;  still     98.5 cm;  size moving   1573.0 cm   S2 yaw flips 1
+  unlogged   steps    184 (moving 39, still 145)   drift moving       0.0 cm  =    0.00 cm/m over     0.4 m of robot travel;  still      0.0 cm;  size moving      0.0 cm   S2 yaw flips 0
+  consistency vs tour_stability_score.score(): drift moving 1205.9 / 1205.9   still 105.6 / 105.6   size moving 1630.2 / 1630.2   flips 1 / 1   (mine / score())
+  S3 identity (nodes by 'ever held a slot'):
+    focused    births on real   9  false removals (re-born < 5 s)   2  removed   2  merged   0  phantom births   0
+    unfocused  births on real  45  false removals (re-born < 5 s)   8  removed  10  merged  20  phantom births   0
+    objects focused  :   6 seen, held at end   5, births per object 6.17
+    objects unfocused:   9 seen, held at end   8, births per object 1.89
+
+--- A  accuracy
+  (focus rows with no track-log row at or before the stamp: 74 (doors have no track log; nodes born later); rows on nodes with no real GT: excluded)
+  focused (any slot)       rows    228   e_xy 0.082 m   e_yaw 0.013 rad   e_size 0.104 m   A2 +0.023 m (median |A2| 0.049)   fwd +0.003  lat +0.013
+  focused, path slot       rows    216   e_xy 0.082 m   e_yaw 0.013 rad   e_size 0.104 m   A2 +0.025 m (median |A2| 0.044)   fwd +0.006  lat +0.014
+  focused, target slot     rows     12   e_xy 0.080 m   e_yaw nan rad   e_size nan m   A2 -0.077 m (median |A2| 0.077)   fwd -0.049  lat -0.068
+  focused, measured==1     rows     95   e_xy 0.082 m   e_yaw 1.407 rad   e_size 0.010 m   A2 +0.235 m (median |A2| 0.338)   fwd +0.014  lat -0.113
+  focused, measured==0     rows    133   e_xy 0.067 m   e_yaw 0.005 rad   e_size 0.136 m   A2 +0.015 m (median |A2| 0.026)   fwd -0.000  lat +0.019
+  focused rows per GT object (median e_xy m, rows):  ARMCHAIR_0:0.14/34  BED_1:0.04/74  CHAIR_1:0.08/41  CHAIR_2:0.41/3  NIGHTSTAND_L:0.01/24  SOFA_0:0.26/52
+  interaction view         rows    109   e_xy 0.024 m   e_yaw 0.008 rad   e_size 0.045 m   A2 +0.037 m (median |A2| 0.037)   fwd +0.037  lat -0.014
+  (interaction-view rows of score(): 109; re-derived here: 109)
+
+--- F1  relevance: path slot vs the GT object truly nearest the swept body (L = 1.5 m, from gt_pose)
+  cycles with a slot 304, without 425, outside gt_pose 0, sweep shorter than L 1
+  hit overall 0.378
+  clearance bin (m)        cycles   hits   hit fraction
+  [ 0.00,  0.10)         33      9   0.273
+  [ 0.10,  0.20)         12      9   0.750
+  [ 0.20,  0.30)         46     42   0.913
+  [ 0.30,  0.50)         70      9   0.129
+  [ 0.50,  0.75)         84     44   0.524
+  [ 0.75,  1.00)          3      2   0.667
+  [ 1.00,  1.50)         12      0   0.000
+  [ 1.50,  2.00)         40      0   0.000
+  [ 2.00,   inf)          4      0   0.000
+  slot kinds: door nodes (no GT footprint in gt_objects.tsv) 53, other nodes with no GT mapping 0, mapped real objects 251
+  misses: slot GT = '' 53, slot GT = another real object 136
+  cycles whose true-nearest object was never born as a node (unhittable): 0; hit fraction over the other cycles: 0.378
+  cycles whose top r_touch == 0 (the slot is then the lowest node id, a tie-break, not evidence): 74
+  same curve over cycles with top r_touch > 0 (diagnostic; the table above is the metric):
+  [ 0.00,  0.10)         33      9   0.273
+  [ 0.10,  0.20)         10      9   0.900
+  [ 0.20,  0.30)         46     42   0.913
+  [ 0.30,  0.50)         69      9   0.130
+  [ 0.50,  0.75)         71     33   0.465
+  [ 0.75,  1.00)          0      0   nan
+  [ 1.00,  1.50)          1      0   0.000
+  [ 1.50,  2.00)          0      0   nan
+  [ 2.00,   inf)          0      0   nan
+  true-nearest object share of cycles: BED_1:99, CHAIR_1:80, ARMCHAIR_0:72, CHAIR_2:38, CHAIR_4:9, NIGHTSTAND_L:6
+
+--- F2  switching of the path slot
+  cycles with slot 304  span 6.17 min  switches 14 = 2.27/min
+  same real object (two ids, one GT) 0 = 0.00/min;  between different real objects 10;  involving an unmapped id 4
+  dwell s p0=3.186  p5=4.132  p25=11.447  p50=16.692  p75=32.989  p95=72.227  p100=94.939  (n=14)
+
+--- F3  margin: top r_touch / second per cycle
+  cycles 658   top == 0: 360   second == 0 (top > 0): 233   ratio defined: 65
+  ratio p0=1.025  p5=1.160  p25=3.490  p50=31.429  p75=10710691351.880  p95=7602983597313928.000  p100=9404732879293084.000
+
+--- F1v2  path slot (v2 rule: first object reached inside the planner's clearance radius) vs the same rule on the GT
+  no Planner.ClearancePref in /home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/tourES_ov/fleet/controller/etc/config.toml (absent): R = 0.9 assumed (the tour config's value)
+  yaw convention check: median (direction of travel - logged robot_yaw) = 1.565 rad over 462 steps (pi/2 = 1.571 expected)
+  log -> world (rigid per cycle, yaw convention forward = yaw + pi/2): median residual of mapped object centroids vs their GT object centre 0.135 m over 3367 rows
+  door nodes 4: mapped to a GT door 3 35854267986214927->DOOR_1  35854432553926671->DOOR_2  35854591266390031->DOOR_0;  unmapped (count as misses) 35854698841899023
+  cycles 729 (outside gt_pose 0)   hit overall 0.466
+  filled-truth cycles 535: hits 161 = 0.301
+  empty-truth  cycles 194: hits 179 = 0.923
+  door-slot cycles 53: mapped to a GT door 53, unmapped 0
+  clearance bin (m) of the true focus   cycles   hits   hit fraction
+  [ 0.00,  0.10)         31      5   0.161
+  [ 0.10,  0.20)         84     38   0.452
+  [ 0.20,  0.30)         98     68   0.694
+  [ 0.30,  0.50)        151     14   0.093
+  [ 0.50,  0.75)        171     36   0.211
+  [ 0.75,  1.00)          0      0   nan
+  [ 1.00,  1.50)          0      0   nan
+  [ 1.50,  2.00)          0      0   nan
+  [ 2.00,   inf)          0      0   nan
+  true-focus share of cycles: (empty):194, BED_1:174, DOOR_0:114, ARMCHAIR_0:113, CHAIR_1:59, CHAIR_2:39, DOOR_2:16, DOOR_1:15
+
+--- F1-plan  plan slot per mission step (target set / cycles in the step; target node -> GT; GT door crossed in the leg)
+  1:explore room_1         leg nan  cycles with target 0/211  targets []  ids []  -> GT (unmapped)  crossed (none)
+  1:open room_2            leg 1.0  cycles with target 66/66  targets ['door_1']  ids ['35854098100125711']  -> GT (unmapped)  crossed ['DOOR_1']
+  2:cross room_2           leg 1.0  cycles with target 19/19  targets ['door_1']  ids ['35854098100125711']  -> GT (unmapped)  crossed ['DOOR_1']
+  3:close room_1           leg 1.0  cycles with target 10/10  targets ['door_2']  ids ['35854278673301519']  -> GT (unmapped)  crossed ['DOOR_1']
+  1:explore room_2         leg nan  cycles with target 0/99  targets []  ids []  -> GT (unmapped)  crossed (none)
+  1:open room_3            leg 2.0  cycles with target 75/75  targets ['door_3']  ids ['35854279143063567']  -> GT (unmapped)  crossed ['DOOR_2']
+  2:cross room_3           leg 2.0  cycles with target 18/18  targets ['door_3']  ids ['35854279143063567']  -> GT (unmapped)  crossed ['DOOR_2']
+  3:close room_2           leg 2.0  cycles with target 6/6  targets ['door_16']  ids ['35854442603479055']  -> GT (unmapped)  crossed ['DOOR_2']
+  1:explore room_3         leg nan  cycles with target 0/107  targets []  ids []  -> GT (unmapped)  crossed (none)
+  1:open room_1            leg 3.0  cycles with target 46/46  targets ['door_21']  ids ['35854443559780367']  -> GT (unmapped)  crossed ['DOOR_0']
+  2:cross room_1           leg 3.0  cycles with target 42/42  targets ['door_21']  ids ['35854443559780367']  -> GT (unmapped)  crossed ['DOOR_0']
+  3:close room_3           leg 3.0  cycles with target 13/13  targets ['door_22']  ids ['35854615022927887']  -> GT (unmapped)  crossed ['DOOR_0']
+  1:approach sofa_10       leg nan  cycles with target 12/12  targets ['sofa_10']  ids ['35854619317895200']  -> GT ['SOFA_0']  crossed (none)
+
+--- A (plan-slot doors)  e_xy of the mapped door centroid vs the GT door crossed in the step's leg
+  rows 0
+
+====================================================================================================
+
+=== ad hoc breakdown (/tmp/es_an/an.py, written after reading the output above)
+filled-truth misses by (true focus, slot):
+true_focus  slot        
+BED_1       (empty)         104
+DOOR_0      (empty)          71
+ARMCHAIR_0  (empty)          64
+CHAIR_2     SOFA_0           33
+CHAIR_1     ?unposed_gt      32
+DOOR_2      BED_1            14
+BED_1       NIGHTSTAND_L     14
+ARMCHAIR_0  CHAIR_1          14
+            SOFA_0            7
+DOOR_0      DOOR_1            6
+DOOR_1      BED_1             4
+CHAIR_1     ARMCHAIR_0        4
+CHAIR_2     (empty)           3
+DOOR_2      (empty)           2
+CHAIR_1     (empty)           1
+DOOR_1      (empty)           1
+
+truth = a door: 145 of which a plan target set: 111 hits 47
+truth = an object: 390 hits 114 = 0.292  slot empty there: 172
+
+BED_1 empty-slot cycles 104 cycles where a bed_ node is logged: 103 | progress NaN cycles: 19
+          p_exist  pos_var_m2     q_zone  s_enter_m
+count  103.000000  103.000000  85.000000        0.0
+50%      0.996899    0.001513   0.000327        NaN
+min      0.979453    0.001191   0.000048        NaN
+max      0.997034    0.036160   0.179624        NaN
+{'bed_28': 103}
+clearance of truth: {'50%': 0.43, 'min': 0.13, 'max': 0.59}
+ARMCHAIR_0 empty-slot cycles 64 cycles where a sofa_ node is logged: 64 | progress NaN cycles: 22
+          p_exist  pos_var_m2        q_zone  s_enter_m
+count  127.000000  127.000000  8.400000e+01        0.0
+50%      0.978698    0.002822  5.184102e-17        NaN
+min      0.642842    0.002594  0.000000e+00        NaN
+max      0.996596    0.009835  2.850081e-01        NaN
+{'sofa_9': 63, 'sofa_10': 62, 'sofa_2': 1, 'sofa_3': 1}
+clearance of truth: {'50%': 0.18, 'min': 0.04, 'max': 0.61}
+
+{'1:open room_3': 75, '1:explore room_2': 17, '3:close room_1': 10, '': 1}
+     d_robot_centroid  progress_m  q_zone  r_touch
+50%             2.114        0.00    0.00      0.0
+min             1.589        0.00    0.00      0.0
+max             2.652        0.55    0.18      0.0
+when bed held the slot: d_robot_centroid {'50%': 2.17, 'min': 1.515, 'max': 3.884} steps {'1:explore room_2': 58, '2:cross room_3': 16}

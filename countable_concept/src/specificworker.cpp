@@ -40,6 +40,7 @@
 #include "../../common/room_resolve/room_resolve.h"   // rc::room::current_room (proto-aware, deterministic)
 #include "../../common/room_resolve/room_follow.h"        // rc::room::read_outline / drop_left_behind
 #include "../../common/room_resolve/room_containment.h"   // rc::room::outline_usable
+#include "../../common/world_query/door_query.h"          // rc::world::doors_of_room (the visibility renderer's wall openings)
 
 #include "../../common/diag_log/rotating_csv.h"   // keep the previous run instead of wiping it
 
@@ -280,6 +281,10 @@ void SpecificWorker::initialize()
     fitter_ = std::make_unique<rc::CountableFitter>(
         G, inner_eigen_.get(), cfg_, mask_ingestor_.get(), scene_graph_.get());
     existence_ = std::make_unique<rc::CountableExistence>(G, cfg_);   // evidence-based removal (existence log-odds)
+    // Fable step 1 instrument: each existence step onto the tracker tape (after that tick's cycle record), so tracker_replay re-decides
+    // every removal. The tape opens on the first tracker call; a step before it is not recorded (no tape yet).
+    existence_->set_record_sink([this](const rc::countable::existence::FrameRecord& r)
+                                { if (tracker_tape_ and not tracker_tape_->dead()) tracker_tape_->exist({r}); });
 
     // Part B: localization/chain covariance on the published RT edge (mirrors bottle_concept).
     gaussian_api_ = std::make_unique<DSR::InnerGaussianAPI>(G.get());
@@ -378,7 +383,50 @@ void SpecificWorker::refresh_room_geometry()
         outline_room_ = room_node_id_;
         outline_n_    = poly.size();
     }
+    fitter_->set_room_openings(room_openings(poly));
     fitter_->set_room_geometry(centroid, std::move(poly), room_node_id_);
+}
+
+// The working room's doors (door_concept's nodes, rc::world::doors_of_room) as openings in its outline's walls, for the visibility
+// renderer (countable_visible_part.h): centre and along-wall axis from the room→door transform (the door frame's local x runs along
+// its wall, door_belief.h), width_m / height_m, P(open) = door_open_prob. A door stands on the floor (z0 = 0, room frame). It is put
+// on the outline edge nearest its centre (door_concept fits each door in one outline wall). A door without a width, or whose
+// transform is missing, is skipped: that wall stays solid there — the renderer's behaviour before doors were read.
+std::vector<rc::vis::Opening> SpecificWorker::room_openings(const std::vector<Eigen::Vector2f>& poly) const
+{
+    std::vector<rc::vis::Opening> out;
+    if (not G or not inner_eigen_ or poly.size() < 3) return out;
+    const auto room = G->get_node(room_node_id_);
+    if (not room.has_value()) return out;
+    for (const auto& name : rc::world::doors_of_room(*G, room_node_id_))
+    {
+        const auto dn = G->get_node(name);
+        if (not dn.has_value()) continue;
+        const auto w = G->get_attrib_by_name<width_m_att>(dn.value());
+        const auto T = inner_eigen_->get_transformation_matrix(room->name(), name);
+        if (not w.has_value() or not T.has_value()) continue;
+        rc::vis::Opening o;
+        o.c = T->translation().head<2>();
+        const Eigen::Vector2d ux = T->linear().col(0).head<2>();
+        if (not (ux.norm() > 0.0)) continue;
+        o.u = ux.normalized();
+        o.half_w = 0.5 * double(w.value());
+        o.height = double(G->get_attrib_by_name<height_m_att>(dn.value()).value_or(0.0f));
+        // no published state: P(open) = 1/2 (no information either way), not "open" or "closed"
+        o.p_open = double(G->get_attrib_by_name<door_open_prob_att>(dn.value()).value_or(0.5f));
+        o.sigma = rc::WallRef{}.sigma_m;
+        if (not (o.height > 0.0)) continue;
+        double best = std::numeric_limits<double>::infinity();
+        for (std::size_t i = 0; i < poly.size(); ++i)
+        {
+            const Eigen::Vector2d a = poly[i].cast<double>(), b = poly[(i + 1) % poly.size()].cast<double>(), e = b - a;
+            const double t = e.squaredNorm() > 0.0 ? std::clamp((o.c - a).dot(e) / e.squaredNorm(), 0.0, 1.0) : 0.0;
+            const double d = (a + t * e - o.c).norm();
+            if (d < best) { best = d; o.wall = int(i); }
+        }
+        out.push_back(o);
+    }
+    return out;
 }
 
 // SHADOW-MODE birth/death recorder — CONCEPT_AGENT_LIFECYCLE.md §4.2, theory in MODEL_HISTORY.md §4.
@@ -811,7 +859,12 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     if (fresh_frame and fresh_capture)
     {
         // ET1: this capture's worth in nominal looks for THIS instance — the N_eff it raises under the measured detector ACF
-        inst.fit_cam_w.weigh(inst.fit_looks, pkt.timestamp_ms, clocks_.scene, cfg_.look_acf);   // FX2: and keep its span
+        // Step 3a: the object's looks (birth, warm-up, class debounce) on its lifelong history; the camera WEIGHT on the history of
+        // the view cell this capture sees it from (a new viewpoint is not a correlated repeat of the old one).
+        inst.fit_looks.add(pkt.timestamp_ms, clocks_.scene, cfg_.look_acf);
+        const auto cell = existence_ ? existence_->view_cell_at({inst.model.state().cx, inst.model.state().cy}) : std::nullopt;
+        inst.fit_cam_w.weigh(cell ? inst.fit_cam_cell_looks[*cell] : inst.fit_cam_looks_nocell, pkt.timestamp_ms, clocks_.scene,
+                             cfg_.look_acf);   // FX2: and keep its span
         // The FRONT camera's verdict on this mask frame (K2b): a ZED slice assigned to this instance. Once per new frame.
         inst.front_seen = std::ranges::any_of(inst.assigned_mask_idxs, [&](int idx)
             { return idx >= 0 and idx < static_cast<int>(pkt.slices.size()) and pkt.slices[idx].is_zed(); });

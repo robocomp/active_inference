@@ -64,6 +64,13 @@ target_compile_options(headboard_sdf_test PRIVATE -O2)
 target_link_libraries(headboard_sdf_test PRIVATE Eigen3::Eigen)
 add_test(NAME headboard_sdf_test COMMAND headboard_sdf_test)
 
+# Task 5 (cylinder primitive): CylinderBelief on the persistent engine. Run: ./cylinder_belief_test
+add_executable(cylinder_belief_test cylinder_belief_test.cpp ../src/countable_belief.cpp ../src/cylinder_belief.cpp)
+target_include_directories(cylinder_belief_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(cylinder_belief_test PRIVATE -O2)
+target_link_libraries(cylinder_belief_test PRIVATE Eigen3::Eigen)
+add_test(NAME cylinder_belief_test COMMAND cylinder_belief_test)
+
 # K1: a HANGING countable class (the hood): span, SDF, beam part, birth height evidence, select box. Run: ./hanging_box_test
 add_executable(hanging_box_test hanging_box_test.cpp ../src/countable_belief.cpp)
 target_include_directories(hanging_box_test PRIVATE ../src ../../common ../../common/media_transport ../../common/concept_manifest)
@@ -343,10 +350,11 @@ target_include_directories(replay_test PRIVATE ../src ../../common ../../common/
 target_compile_options(replay_test PRIVATE -O2)
 target_link_libraries(replay_test PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
 add_test(NAME replay_test COMMAND replay_test)
+set_tests_properties(replay_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 
 # Offline replay of a Model.ReplayDump dump through the current engine, one ai2-style row per update.
 # Run: ./replay ../../../bed_concept/etc/replay/<node>_<run>_<serial>.bin > rows.csv
-add_executable(replay ../tools/replay/replay.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp)
+add_executable(replay ../tools/replay/replay.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp ../src/cylinder_belief.cpp)
 # -O3 as the agent builds countable_belief.cpp (build/generated flags.make): the same code at the same optimisation, so on an
 # unchanged engine the tool's dth_live / dP_live against the agent's recorded results read 0.
 target_include_directories(replay PRIVATE ../src ../../common ../../common/media_transport ${OpenCV_INCLUDE_DIRS})
@@ -375,6 +383,27 @@ else()
   add_test(NAME tracker_replay_test COMMAND tracker_replay_test)
 endif()
 set_tests_properties(tracker_replay_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" LABELS slow)
+
+# Fable step 1 instrument (2026-12-20): the existence step on the tracker tape (ExistEv) and tracker_replay's re-decided removals —
+# reproduction bit for bit, the phantom removed in both, teeth on a recorded value and a recorded input, an older tape.
+# Run: ./existence_tape_test
+add_executable(existence_tape_test existence_tape_test.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp)
+add_dependencies(existence_tape_test rc_build_id)
+target_include_directories(existence_tape_test PRIVATE ../src ../../common ../../common/media_transport ${RC_BUILD_ID_DIR} ${OpenCV_INCLUDE_DIRS})
+target_compile_options(existence_tape_test PRIVATE -O2)
+target_link_libraries(existence_tape_test PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
+add_test(NAME existence_tape_test COMMAND existence_tape_test)
+set_tests_properties(existence_tape_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# LiDAR face observations (2026-12-20, task 4): the LiDAR channel through the camera's face likelihood, behind Model.LidarFaceObservations.
+# Run: ./lidar_face_test
+add_executable(lidar_face_test lidar_face_test.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp)
+add_dependencies(lidar_face_test rc_build_id)
+target_include_directories(lidar_face_test PRIVATE ../src ../../common ../../common/media_transport ${RC_BUILD_ID_DIR} ${OpenCV_INCLUDE_DIRS})
+target_compile_options(lidar_face_test PRIVATE -O2)
+target_link_libraries(lidar_face_test PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
+add_test(NAME lidar_face_test COMMAND lidar_face_test)
+set_tests_properties(lidar_face_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 
 # TR1: replay a live run's tracker tape. Run: ./tracker_replay <bed_concept/etc/replay/tracker_bed_<run>.bin> [DUMP_DIR] [--verbose]
 add_executable(tracker_replay ../tools/replay/tracker_replay.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp)
@@ -925,3 +954,112 @@ target_link_libraries(instability_precision_test PRIVATE Eigen3::Eigen)
 add_test(NAME instability_precision_test COMMAND instability_precision_test)
 # KNOWN FAILING (spec rev 3, the parked gap): a parked robot watching an object rock — nothing widens σ (λ̂ is logged only).
 add_test(NAME instability_sigma_parked_known_failing COMMAND instability_precision_test sigma)
+
+# Fable plan step 0 (2026-12-20): synthetic reproductions of the cap (footprint-boost energy jump) and the look-history saturation.
+# A REPRODUCTION, not a guard: it exits non-zero while the faults are present, so it is not registered with add_test.
+add_executable(step0_cap_repro_test step0_cap_repro_test.cpp ../src/countable_belief.cpp)
+target_include_directories(step0_cap_repro_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(step0_cap_repro_test PRIVATE -O2)
+target_link_libraries(step0_cap_repro_test PRIVATE Eigen3::Eigen)
+
+# Step 3b (2026-12-20): the face-observation camera term on a synthetic sofa (seen = measured, cut/hidden = bounded, smooth, exact GN gradient).
+add_executable(face_obs_test face_obs_test.cpp)
+target_include_directories(face_obs_test PRIVATE ../src)
+target_compile_options(face_obs_test PRIVATE -O2)
+target_link_libraries(face_obs_test PRIVATE Eigen3::Eigen)
+add_test(NAME face_obs_test COMMAND face_obs_test)
+
+# Step 3 (2026-12-20): visible_part, the visibility renderer (planes measured under border cut + occluders, predicted mask moments).
+add_executable(visible_part_test visible_part_test.cpp)
+target_include_directories(visible_part_test PRIVATE ../src ../../common)
+target_compile_options(visible_part_test PRIVATE -O2)
+target_link_libraries(visible_part_test PRIVATE Eigen3::Eigen)
+add_test(NAME visible_part_test COMMAND visible_part_test)
+
+# Step 3c (2026-12-20): birth with censored extents (a cut end bounds the width; the seed anchors at the uncut end).
+add_executable(birth_censored_test birth_censored_test.cpp)
+target_include_directories(birth_censored_test PRIVATE ../src)
+target_compile_options(birth_censored_test PRIVATE -O2)
+add_test(NAME birth_censored_test COMMAND birth_censored_test)
+
+# Multi-viewpoint mask experiment (spec 2026-12-21-multiview-mask-experiment-design.md): the UNMODIFIED fitter on synthetic views.
+# countable_projection.cpp is NOT linked (the tool answers for the camera); -fPIC keeps the fitter's own calls interposable and
+# --allow-multiple-definition lets the tool's object (first on the link line) answer the three DSR-graph lookups. Not a ctest.
+add_library(multiview_fitter OBJECT ../src/countable_fitter.cpp)
+target_include_directories(multiview_fitter PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ${OpenCV_INCLUDE_DIRS} $ENV{ROBOCOMP}/classes)
+target_compile_options(multiview_fitter PRIVATE -O2 -fno-char8_t -fPIC -fsemantic-interposition)
+target_link_libraries(multiview_fitter PRIVATE ai_common::media ai_common::perception ai_common::core ai_common::affordance
+                      ai_common::geometry Qt6::Core Qt6::Gui Qt6::Widgets Eigen3::Eigen)
+add_executable(multiview ../tools/multiview/multiview.cpp $<TARGET_OBJECTS:multiview_fitter> ../src/countable_mask_membership.cpp
+  ../src/countable_lidar_range_channel.cpp ../src/countable_model.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp ../src/countable_support_stager.cpp ../src/cylinder_belief.cpp
+  ../../common/rgb_ingestor/rgb_ingestor.cpp ../../common/rgb_ingestor/depth_ingestor.cpp
+  ../../common/contour_edge/contour_edge_check.cpp ../../common/contour_edge/contour_edge_project.cpp
+  ../../common/contour_edge/contour_depth_check.cpp $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(multiview PRIVATE . manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ${OpenCV_INCLUDE_DIRS} $ENV{ROBOCOMP}/classes)
+target_compile_options(multiview PRIVATE -O2 -fno-char8_t)
+target_link_options(multiview PRIVATE -Wl,--allow-multiple-definition)
+target_link_libraries(multiview PRIVATE ai_common::media ai_common::perception ai_common::core ai_common::affordance
+                      ai_common::geometry dsr_core dsr_api fastcdr fastdds Qt6::Core Qt6::Gui Qt6::Widgets ${OpenCV_LIBS} Eigen3::Eigen)
+
+# The Webots test (spec 2026-12-21-webots-masks-boxer-design.md): the same harness on recorded looks. Not a ctest.
+add_executable(webots_masks ../tools/multiview/webots_masks.cpp $<TARGET_OBJECTS:multiview_fitter> ../src/countable_mask_membership.cpp
+  ../src/countable_lidar_range_channel.cpp ../src/countable_model.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
+  ../src/countable_scene_graph.cpp ../src/countable_existence.cpp ../src/countable_support_stager.cpp ../src/cylinder_belief.cpp
+  ../../common/rgb_ingestor/rgb_ingestor.cpp ../../common/rgb_ingestor/depth_ingestor.cpp
+  ../../common/contour_edge/contour_edge_check.cpp ../../common/contour_edge/contour_edge_project.cpp
+  ../../common/contour_edge/contour_depth_check.cpp $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+target_include_directories(webots_masks PRIVATE . manifest_stub ../src ../../common ../../common/concept_manifest
+                           ../../common/config_report ${OpenCV_INCLUDE_DIRS} $ENV{ROBOCOMP}/classes)
+target_compile_options(webots_masks PRIVATE -O2 -fno-char8_t)
+target_link_options(webots_masks PRIVATE -Wl,--allow-multiple-definition)
+target_link_libraries(webots_masks PRIVATE ai_common::media ai_common::perception ai_common::core ai_common::affordance
+                      ai_common::geometry dsr_core dsr_api fastcdr fastdds Qt6::Core Qt6::Gui Qt6::Widgets ${OpenCV_LIBS} Eigen3::Eigen)
+
+# Task 6 (cylinder primitive): the card's shape = "cylinder" and its radius/height priors. Run: LANG=es_ES.UTF-8 ./cylinder_card_test
+# params_dump records the box cards' CountableBeliefParams as text (data/<class>.params.txt, built at the PRE-change commit);
+# the test loads every card through load_countable_config + countable_belief_params and compares field by field.
+foreach(t params_dump cylinder_card_test)
+  add_executable(${t} ${t}.cpp ../src/countable_config.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp
+                 $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
+  target_include_directories(${t} PRIVATE manifest_stub ../src ../../common ../../common/concept_manifest ../../common/config_report
+                             ../../common/media_transport ${OpenCV_INCLUDE_DIRS} $ENV{ROBOCOMP}/classes)
+  target_compile_options(${t} PRIVATE -O2)
+  target_link_libraries(${t} PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
+endforeach()
+target_compile_definitions(cylinder_card_test PRIVATE REPO_DIR="${CMAKE_CURRENT_LIST_DIR}/../..")
+add_test(NAME cylinder_card_test COMMAND cylinder_card_test)
+set_tests_properties(cylinder_card_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
+# Cylinder primitive, Task 7: the synthetic scene's vertical cylinder (first_hit_cyl) against bisection. Run: ./test_scene_cyl_test
+add_executable(test_scene_cyl_test test_scene_cyl_test.cpp)
+target_include_directories(test_scene_cyl_test PRIVATE .)
+target_compile_options(test_scene_cyl_test PRIVATE -O2)
+target_link_libraries(test_scene_cyl_test PRIVATE Eigen3::Eigen)
+add_test(NAME test_scene_cyl_test COMMAND test_scene_cyl_test)
+
+# The shape gate's solid may be the belief's envelope (whole box + panel) instead of its parts (spec 2026-12-25 shape-statistic-envelope).
+# Run: ./shape_envelope_test ../../../common/concept_manifest ../data
+add_executable(shape_envelope_test shape_envelope_test.cpp ../src/countable_belief.cpp)
+target_include_directories(shape_envelope_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(shape_envelope_test PRIVATE -O2)
+target_link_libraries(shape_envelope_test PRIVATE Eigen3::Eigen)
+add_test(NAME shape_envelope_test COMMAND shape_envelope_test ${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest ${CMAKE_CURRENT_LIST_DIR}/data)
+
+# Task 2 (spec one-question-same-object §4.1): the tracker's explain-before-birth hook (TrackerParams::one_object) and its
+# per-detection record (explained, p_one, assign_T, assign_k); hook empty = bit for bit. Run: ./one_question_tracker_test
+add_executable(one_question_tracker_test one_question_tracker_test.cpp)
+target_include_directories(one_question_tracker_test PRIVATE ../src ../../common ../../common/concept_manifest)
+target_compile_options(one_question_tracker_test PRIVATE -O2)
+target_link_libraries(one_question_tracker_test PRIVATE Eigen3::Eigen)
+add_test(NAME one_question_tracker_test COMMAND one_question_tracker_test)
+
+# Task 3 (spec one-question-same-object §4.1): countable's wiring of the hook (shared seed + P(one), the closure's lifetime, the switch).
+# Run: ./one_question_wiring_test
+add_executable(one_question_wiring_test one_question_wiring_test.cpp ../src/countable_belief.cpp)
+target_include_directories(one_question_wiring_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(one_question_wiring_test PRIVATE -O2)
+target_link_libraries(one_question_wiring_test PRIVATE Eigen3::Eigen)
+add_test(NAME one_question_wiring_test COMMAND one_question_wiring_test)

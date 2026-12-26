@@ -149,6 +149,12 @@ struct CountableInstance
     // capture (rc::FitLook: the span add() returned for it — M4, an out-of-order capture keeps its own)
     rc::capture::LookHistory fit_lidar_looks;
     rc::FitLook fit_cam_w, fit_lidar_w;
+    // Step 3a (2026-12-20): the CAMERA WEIGHT's history is per VIEW CELL (existence's bearing sector × range bin). The detector ACF is
+    // a within-cell statistic; one lifelong history per object charged a new viewpoint as a correlated repeat, and a capture-rate change
+    // latched the weight to 0 for good (step 0, fault 2: sofa_12 weighed 0 from cycle 597 on, new views included). fit_looks above
+    // still counts the object's looks for birth/warm-up/the class debounce; fit_cam_looks_nocell is used while no cell is known.
+    std::map<int, rc::capture::LookHistory> fit_cam_cell_looks;
+    rc::capture::LookHistory fit_cam_looks_nocell;
     // ET1: capture stamp (ms) of the last fresh detection — detection_alive is a TIME since it (DetectionAliveMaxFrames × T₀)
     std::uint64_t last_detection_ms = 0;
     std::uint32_t last_detection_epoch = 0;   // FX1: the scene-time epoch of that stamp (another epoch: no detection in this one)
@@ -268,9 +274,7 @@ struct CountableInstance
     float         ex_p_false    = -1.0f;  // P(a false mask is associated | ¬E) at the last look (<0: no look yet) — the look gain's p_f
     float         ex_own_share  = 1.0f;   // PH1: P(this node's own mask is associated to it) at the last look (a twin nearby takes the rest)
     float         ex_in_room    = 1.0f;   // share of the pose belief inside the room (3×3 quadrature) at the last look
-    // Each VIEW CELL's own detectability (bearing sector × range bin): per quadrature node of d, the log-likelihood of that cell's
-    // past looks (countable_existence_model.h ViewDetect, kDetGrid = 64). A systematic miss from one place lowers that cell's P_D.
-    std::map<int, std::array<double, 64>> ex_cells;
+    // (step 1c, 2026-12-20: the view cells' detectability moved to the CLASS, CountableExistence::class_cells_)
     // EX1: no longer advanced (the debounce is gone); kept because the ai2 CSV still writes its streak column (always 0 now).
     rc::exist::RemovalDebounce existence_debounce;
 
@@ -296,12 +300,7 @@ struct CountableInstance
     // here (restart, external node) keeps the product. label_prior_L is logit(π_cls), set with class_belief.
     bool  label_in_occupancy = false;
     float label_prior_L      = 0.0f;
-    float p_exists() const
-    {
-        if (label_in_occupancy)
-            return 1.0f / (1.0f + std::exp(-(existence.logodds() + class_belief.logodds() - label_prior_L)));
-        return rc::countable::existence_product(existence, class_belief);   // the product
-    }
+    float p_exists() const { return rc::countable::existence_p(existence, class_belief, label_in_occupancy, label_prior_L); }
     // Verification-gated removal (active-inference): a predicted-visible-but-absent observation from a view that
     // CANNOT resolve the bed (far / peripheral / edge-on) does NOT vote removal; P(exists) stays open, and the
     // epistemic offer prices a resolving look at I(E;Y) (EG1: replaced the wants_verification flag + its floor).

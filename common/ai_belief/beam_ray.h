@@ -467,6 +467,9 @@ struct BeamRays
     // p_pass = 1/ρ_max in every formula of the ray (p, r, o, the normaliser (1 − m)p_f, the atom, the gradient) as a constant
     // per ray. EMPTY ⇒ p_pass for every ray, bit for bit (the Task 17/18 fixtures).
     std::vector<double> p_f;
+    // The UNFLOORED camera label q_i of each staged ray, beside m_i = ε + (1 − 2ε) q_i (Σ q_i = q_sum). One per ray; EMPTY in a
+    // dump recorded before it was staged. A consumer that does not read it ignores it.
+    std::vector<double> q;
 };
 
 // Build with BeamConfig::make (the quantile levels of G are tabulated once, ν is fixed at load).
@@ -1353,6 +1356,45 @@ inline double beam_rays_energy(std::span<const BeamPart> parts, const BeamRays& 
     for (std::size_t i = 0; i < rays.endpoints.size(); ++i)
         if (detail::beam_ray_term<false>(parts, cs, sn, rays, i, cfg, false, S, ro)) Esum += ro.E;
     return Esum;
+}
+
+// ─── The member responsibility of ONE ray (spec lidar-face-observations §4.2, Amendment A3) ─────────────────────────────────
+// r_i = m·A/p: the posterior probability that ray i's return is a return from THIS model (the beam's own member term over its
+// mixture p = (1 − π)a + m·A + a·B, a = (1 − m)·p_f,i, the staged foreign density included), on the model `parts` with the surface
+// std `sigma`. No derivative is computed. m = 0 or a ray the beam does not see (d > 8σ_s: exactly 0 in the beam too) ⇒ exactly 0.
+// Only float rounding is clamped (r ≤ 1). The scratch is reused across calls (the caller loops over the staged rays).
+struct MemberScratch
+{
+    BeamRays one;                                  // a one-ray ray-set, rewritten per call
+    detail::BeamScratch S;
+    detail::BeamRayOut ro;
+    std::vector<double> cs, sn;
+};
+inline double ray_membership(std::span<const BeamPart> parts, const BeamRays& rays, std::size_t i, double m, double sigma,
+                             const BeamConfig& cfg, MemberScratch& W)
+{
+    if (not (m > 0.0) or i >= rays.endpoints.size() or parts.empty() or not detail::p_f_consistent(rays)) return 0.0;
+    BeamRays& one = W.one;
+    one.origin = rays.origin;
+    one.endpoints.assign(1, rays.endpoints[i]);
+    one.m.assign(1, m);
+    one.rho_max = rays.rho_max;
+    one.sigma_s = sigma;
+    if (rays.p_f.empty()) one.p_f.clear(); else one.p_f.assign(1, rays.p_f[i]);
+    detail::part_trig(parts, W.cs, W.sn);
+    detail::BeamRayDiag dg;
+    if (not detail::beam_ray_term<false>(parts, W.cs, W.sn, one, 0, cfg, false, W.S, W.ro, nullptr, &dg)) return 0.0;
+    const double p_f = rays.p_f.empty() ? 1.0 / rays.rho_max : rays.p_f[i];
+    const double a_ref = (1.0 - m) * p_f;
+    const double p = a_ref * std::exp(-W.ro.E);   // E = −log(p/a_ref)
+    if (not (p > 0.0)) return 0.0;
+    return std::min(1.0, m * dg.A / p);
+}
+inline double ray_membership(std::span<const BeamPart> parts, const BeamRays& rays, std::size_t i, double m, double sigma,
+                             const BeamConfig& cfg)
+{
+    MemberScratch W;
+    return ray_membership(parts, rays, i, m, sigma, cfg, W);
 }
 
 }  // namespace rc::ai::beam

@@ -35,6 +35,8 @@
 #include "../../common/ai_belief/parts_geometry.h"       // the solid from the manifest's one parts table (K2a)
 #include "../../common/concept_manifest/shape_parts.h"   // rc::manifest::ShapePart
 #include "countable_mask_complement.h"   // dining free space: the camera mask complement term
+#include "countable_point_mixture.h"       // the camera point mixture (box/clutter/wall), shared with the cylinder
+#include "countable_face_obs.h"           // rc::face::Input (labeller_camera)
 #include "../../common/concept_manifest/size_mixture_math.h"   // rc::manifest::SizeComponent (TB1)
 #include "../../common/ai_belief/recursive_laplace.h"   // shared predict/MAP/Woodbury engine
 #include "../../common/ai_belief/lidar_ray_factor.h"     // shared YOLO-independent LiDAR first-hit factor
@@ -278,6 +280,25 @@ struct CountableBeliefParams
     // Round 3 (R2-1): the residual is the range t_c − ρ itself; a ray that misses the solid has no box term.
     // false ⇒ the nearest-face SDF, as before.
     bool camera_visibility = false;
+    // Step 3b (2026-12-20, box-only classes): the camera measures the box by FACE OBSERVATIONS (countable_face_obs.h) — ≤ 4 face
+    // positions per frame, each seen (Gaussian) or cut/hidden (one-sided) — instead of the per-point term; the footprint boost and
+    // the mask complement are off with it (the face terms carry what they did). Needs the frame's staged camera (complement);
+    // a frame without one falls back to the point term. false ⇒ as before.
+    bool face_observations = false;
+    // Step 3 (2026-12-20): the face term's renderer (countable_visible_part.h) also treats walls and neighbours as occluders (prior
+    // conditioned on the mask). false ⇒ the renderer censors by the image border only (the model has no P(wall solid) yet).
+    bool face_occlusion = false;
+    // 2026-12-20: the renderer multiplies each face band by resolved = 1 - exp(-N) (N = solid angle / the sensor's solid angle per sample): a
+    // face must receive samples to count as measured. false ⇒ as before.
+    bool face_resolved = false;
+    // 2026-12-20 (LIKELIHOOD.md §3.2): the LiDAR measures the box through the SAME face likelihood the camera uses: <= 4 face
+    // observations per frame, weights = the rays' unfloored camera labels, the LiDAR's own noise and visibility (the frame's
+    // SensorModel) — instead of the per-ray beam term. Needs the frame's lidar_sensor; a frame without one keeps the beam. false => as before.
+    bool lidar_face_observations = false;
+    // 2026-12-21 (Fable rethink §3.1): the footprint size (w, h) is CONSIDERED, not estimated: it keeps the class prior (mean and σ)
+    // whatever the data say, and position / yaw / H take their optimal update, with the size's uncertainty in their σ (the engine's
+    // considered_dofs(), Schmidt-Kalman). On while no size likelihood beats the prior. Persistent path only. false ⇒ as before.
+    bool size_from_prior = false;
     rc::ai::parts::Table parts_table() const
     { return {std::span<const rc::manifest::ShapePart>(shape_parts), solid_parts, headboard_h_m, headboard_t_m}; }
 
@@ -352,8 +373,9 @@ struct CountableBeliefParams
     // ★A bed keeps 0: commonly against a wall, not definitionally. Only a hood declares 1.0.
     float wall_flush_prior        = 0.0f;
     // ROOM-AXIS ALIGNMENT (furniture prior, owner 2026-11-14): yaw prefers the room's axes, 4-fold, so it never
-    // decides front/back. Residual ¼·sin(4Δ) ≈ Δ near alignment ⇒ this is the angle's std (rad). ≤0 = OFF.
+    // decides front/back. Residual ¼·sin(4Δ) (or, room_axis_quarter, ½·sin(2Δ)) ≈ Δ near alignment ⇒ this is the angle's std (rad). ≤0 = OFF.
     float room_axis_std           = 0.0f;
+    bool  room_axis_quarter       = false;   // 2026-12-21: the residual ½·sin(2Δ), without ¼·sin(4Δ)'s second minimum at 45°
     // (WD3, owner 2026-12-04 "Remove it": the wall-parallel yaw term and its wall_parallel_precision are retired. Yaw relative to the
     // room is the class room-axis prior above; the config key Model.AI2WallParallelPrecision is refused by the loader.)
     // WALL NO-CROSS (one-sided): resist the back face penetrating PAST the wall into the wall/exterior. Active only
@@ -481,6 +503,7 @@ struct CountableBeliefParams
     // and, on updates that end unconverged (gn_conv = 0), a finite-difference check of each channel's gradient and curvature
     // at θ₀ and at the returned θ; 2 = the check on every update. Read by the fitter into gn_steps.csv / gn_fd.csv.
     int    gn_trace = 0;
+    int    diag_cam = 0;   // REPLAY-ONLY diagnostic (SolverConfig::diag_cam, spec 2026-12-22-joint-solve-gate); 0 = off
     float fd_eps   = 1e-3f;          // finite-difference step for SDF Jacobians (m / rad)
     float jac_slope_clamp = 5.0f;    // clamp per-DOF SDF slope (guards a seam-point info spike; recipe §2)
 
@@ -499,10 +522,24 @@ struct CountableBeliefParams
     float footprint_moment_precision = 0.0f;
     float footprint_moment_completeness_gain = 0.0f;
     float footprint_moment_min_completeness  = 0.02f;
+    // Cylinder primitive (spec 2026-12-23-cylinder-primitive; cylinder_belief.h). Inert defaults: no box path reads them.
+    // cylinder: the class's solid is ONE vertical cylinder (θ = cx, cy, H, r) run by CylinderBelief. prior_radius_m / prior_radius_std:
+    // the class prior on r (m); ≤ 0 = unset (CylinderBelief then takes the box's footprint prior, w = 2r).
+    bool  cylinder         = false;
+    float prior_radius_m   = -1.0f;
+    float prior_radius_std = -1.0f;
 };
 
 // One fitted frame's evidence: room-frame points and per-point measurement variance R (m²). Empty R ⇒ base
 // σ² for every point. The chain/range/motion common-mode variances are folded into common_mode_inv_diag.
+// The Helios LiDAR's sampling and noise (its SensorModel), as a frame carries them. Ring elevations are in the ROOM frame.
+struct LidarSensor
+{
+    std::vector<double> ring_elev_rad;
+    double az_step_rad = 0.0, range_sigma_floor_m = 0.0, range_k_rel = 0.0;
+    bool ok() const { return ring_elev_rad.size() >= 2 and az_step_rad > 0.0 and range_sigma_floor_m > 0.0; }
+};
+
 struct CountableFrame
 {
     std::vector<Eigen::Vector3f> points;
@@ -601,6 +638,9 @@ struct CountableFrame
     // feed_beam, the rays' p_f. mask_error_rate = ε, their prior weight (Model.MaskPixelErrorRate). Empty ⇒ the old path.
     std::vector<rc::ai::beam::ForeignBox> foreign_boxes;
     double mask_error_rate = 0.0;
+    // The Helios sampling and noise numbers the LiDAR face observations need (ring elevations in the ROOM frame, azimuth step,
+    // range σ floor and per-metre factor), from its SensorModel. Not ok ⇒ no SensorModel on this frame (an older dump).
+    LidarSensor lidar_sensor;
     // Dining free space (owner 12-13): the camera origin of THIS slice's points, for the per-pixel neighbour ownership (the points'
     // rays against the neighbours' boxes, FrameLatents::camera_origin). Absent ⇒ the constant ε share, as before.
     std::optional<Eigen::Vector3f> view_cam;
@@ -611,6 +651,7 @@ struct CountableFrame
 };
 
 class CountableBelief;
+using PointMixture = PointMixtureT<CountableBeliefParams, WallRef>;
 // OF1 per-support engines: a resting body's COMMON-MODE base in the evidence. Given support k the body's base β is ONE unknown,
 // β ~ N(μ_k, σ_k²) (σ_k² = bottom_face_var()), shared by every camera point of every frame — not an independent error per point.
 // Each measured update adds its camera points' energy as a quadratic in β about the base it ran at (b_t):
@@ -687,8 +728,10 @@ struct CountableEngineModel
     OfferContext offer_context(const Frame& f) const;
     Frame offer_frame(const OfferContext& c) const;
     void  offer_look(Frame& f, std::span<const Eigen::Vector3f> pts, std::span<const float> R) const;
-    // the camera channel's non-point terms: (2d) top and the depth_unobs_precision shares (flush boost, footprint boost)
+    // the camera channel's non-point terms: (2d) top and the depth_unobs_precision shares (flush boost, footprint boost); with
+    // face_observations and a staged camera, (2d) top + the face observations instead (step 3b)
     void accumulate_camera_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E) const;
+    bool camera_points_off(const Frame& f) const;   // step 3b: the face terms measure this frame (persistent_engine.h points_off)
     // the θ-only channel
     void accumulate_extra(const State& s, const Frame& f, Mat6& Id, Vec6& bd, double* E = nullptr) const;
     // TB1 round 1 (review I2): the first update's covariance correction for the size MIXTURE (persistent_engine.h hook): the
@@ -728,6 +771,7 @@ struct CountableEngineModel
     bool in_support(const State& s) const;   // SF1: the extents' domain (H, w, h > 0); the engine rejects a candidate outside it
     void canonicalize(State& s) const;
     Vec6 shape_spread() const;   // Δ, the class's layer spread (params.layer_spread_m)
+    std::array<bool, 6> considered_dofs() const;   // (w, h) under params.size_from_prior
     Vec6 prior_cov_diag() const;
     Vec6 process_noise_diag() const;
     // the class prior at the class mean (spec 7c.1 amendment 11-17): seed cx, cy; class H, w, depth; the room axis' multiple
@@ -819,7 +863,7 @@ public:
                                                                  // →1 ⇒ the cloud is a wall, not a bed
     // Stage the wall the per-point mixture explains with, WITHOUT running an update. Only self_test needs this
     // (production stages it via update(frame)); it lets the test score clouds against a known wall directly.
-    void set_frame_wall_for_test(const WallRef& w, std::vector<Eigen::Vector2f> outline = {}) { point_wall_ = w; point_polygon_ = std::move(outline); }
+    void set_frame_wall_for_test(const WallRef& w, std::vector<Eigen::Vector2f> outline = {}) { point_mix_.stage(w, outline); }
     // Centre of the BACK face: (cx,cy) + (h/2)·R(yaw)·ŷ, the state's local +Y face — the face the birth put on its wall
     // (R(yaw)·ŷ = −n, countable_birth_footprint.h) and the one the mode prior's front (local −Y) is opposite to. WF1: carried by
     // the state, not recomputed from the room. Public so the fitter can query the nearest wall at it.
@@ -917,8 +961,7 @@ public:
     float update_frame(const CountableFrame& frame)
     {
         if (params_.persistent) return update_persistent_cycle(frame);
-        point_wall_ = frame.wall;
-        point_polygon_ = frame.room_polygon;                 // WF1 r3 (re-review M2): the mode prior needs the outline on this path too
+        point_mix_.stage(frame.wall, frame.room_polygon);                 // WF1 r3 (re-review M2): the mode prior needs the outline on this path too
         sanitize_covariance();
         const Eigen::Matrix<float, 6, 1> before = state_.vec();
         const float qs = q_scale_of(frame.dt_s);
@@ -970,6 +1013,8 @@ public:
     std::vector<rc::ai::beam::BeamPart> beam_parts_for_test(const CountableBeliefState& s) const { return beam_parts(s); }
     // The believed solid at the current state (the shape gate's envelope, countable_tracker_cycle.h shape_envelope).
     std::vector<rc::ai::beam::BeamPart> solid_parts() const { return beam_parts(state()); }
+    // The envelope solid at the current state: the whole box (and the panel), not the parts (the shape gate's other option).
+    std::vector<rc::ai::beam::BeamPart> envelope_parts() const;
     float sdf_dq_for_test(const Eigen::Vector3f& p, const CountableBeliefState& s) const { return model().sdf_jacobian_q(p, s, 0)(0); }
     // The last persistent update's beam log (spec 7c.8 stated limit 1): the staged ray count of the frame (0 when the LiDAR
     // channel did not measure), and the count of rays with π_i > 0.99 and e_i < −5c at the returned θ (e at the model's
@@ -1112,6 +1157,9 @@ public:
     // TB1 r3 (R2-2): the measured updates this instance has run (persistent path), converged or capped. Diagnostic since the
     // bed-prior-reset fix (below): the exemption no longer reads it.
     int  measured_updates() const { return measured_updates_; }
+    // Fable step 1 (2026-12-20): measured updates whose GN CONVERGED, i.e. whose information the posterior absorbed (a capped update
+    // keeps θ and returns P̄ + ddᵀ: it absorbed nothing). The merge survivor key and the publish gate (invariant I7) read it.
+    int  absorbed_updates() const { return absorbed_updates_; }
     // The fitter's exemption from the innovation weighing (countable_fitter.cpp guard_one → rc::fe::weigh_frame): every update the
     // persistent engine runs WITH THE CLASS PRIOR PENDING (not first_update_done()). Such an update has x̄ = the class mean and
     // P̄ = the class P (persistent_engine.h, the first-update branch), so it has no predicted posterior to measure an innovation
@@ -1365,6 +1413,34 @@ private:
                               Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd, bool anchor,
                               double* E = nullptr) const;
     void accumulate_height(const CountableBeliefState& s, Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd) const;
+    // Step 3b: the face observations of this frame (countable_face_obs.h) at s; needs f.complement (the staged camera).
+    // the labeller camera of a frame as the renderer sees it (image border, occluders, mask): what accumulate_faces renders
+    rc::vis::Camera labeller_camera(const CountableFrame& f, const rc::face::Input& in) const;
+    void accumulate_faces(const CountableBeliefState& s, const CountableFrame& f, Eigen::Matrix<float, 6, 6>& Id,
+                          Eigen::Matrix<float, 6, 1>& bd, double* E) const;
+public:
+    // step 3b diagnostic: the face terms' last evaluation (e, r, m, σ per face +x −x +y −y; v_top) — a log, never read by the model
+    struct FaceDiagOut { std::array<double, 4> e{}, r{}, m{}, sigma{}, half{}; double v_top = 0.0; Eigen::Vector3f cam = Eigen::Vector3f::Zero(); std::size_t n = 0;
+                         std::array<double, 4> top_share{}, across{}; double q_sum = 0.0; std::uint64_t seq = 0; double sum_w = 0.0; };   // (the LiDAR face diag also: Σq, the update counter, Σw)
+    const FaceDiagOut& last_face_diag() const { return last_face_diag_; }
+    // LiDAR face observations (LIKELIHOOD.md §3.2, Model.LidarFaceObservations): the frame's rays as <= 4 face terms through the same
+    // likelihood as accumulate_faces. lidar_faces_apply ⇔ the flag, a staged ray-set with Σq > 0, a SensorModel and the labels q_i.
+    // lidar_q: the staged unfloored labels, else (an older dump) max(0, (m − ε)/(1 − 2ε)), else empty.
+    bool lidar_faces_apply(const CountableFrame& f) const;
+    std::vector<double> lidar_q(const CountableFrame& f) const;
+    // Amendment A3: w_i = P(endpoint i is a return from THIS object) = the beam's member responsibility m'_i·A_i/p_i of the box envelope
+    // at the PREDICTED state() with the surface std marginalised over the predicted covariance(), m' = (1 − ε)q. Held fixed over an
+    // update (the engine leaves state_ / Sigma_ at the prediction until it writes the posterior). One per staged ray, each in [0, 1].
+    std::vector<double> lidar_member_weights(const CountableFrame& f) const;
+    void set_lidar_weights_are_q_for_test(bool on) { lidar_weights_are_q_for_test_ = on; }   // the pre-A3 weights (test: prove it bites)
+    void accumulate_lidar_faces(const CountableBeliefState& s, const CountableFrame& f, Eigen::Matrix<float, 6, 6>& Id,
+                                Eigen::Matrix<float, 6, 1>& bd, double* E) const;
+    const FaceDiagOut& last_lidar_face_diag() const { return last_lidar_face_diag_; }
+private:
+    mutable FaceDiagOut last_face_diag_;
+    mutable FaceDiagOut last_lidar_face_diag_;
+    bool lidar_weights_are_q_for_test_ = false;
+    mutable bool lidar_faces_no_sensor_logged_ = false;
     void accumulate_top(const CountableBeliefState& s, const CountableFrame& f,
                         Eigen::Matrix<float, 6, 6>& Id, Eigen::Matrix<float, 6, 1>& bd, double* E = nullptr) const;
     // Dining free space (countable_mask_complement.h): the object's predicted pixels its own mask leaves out, against the extent; a
@@ -1445,10 +1521,10 @@ private:
     bool            has_room_interior_ = false;
     // This frame's nearest wall, stashed by update() so the const mixture hook can use it as a competing
     // explanation. ok==false (no room polygon) ⇒ the wall component is inert and the mixture is box+clutter.
-    WallRef         point_wall_;
+    PointMixture    point_mix_;     // the camera mixture + this frame's staged wall/outline (countable_point_mixture.h)
     std::optional<Eigen::Vector3f> view_origin_;   // TB1 r2 (N1): the camera origin of the update running (camera_visibility only)
     int measured_updates_ = 0;   // TB1 r3 (R2-2), see measured_updates()
-    std::vector<Eigen::Vector2f> point_polygon_;   // WF1 r2 (I-A): the outline staged with point_wall_ (the mode prior's attachment factor)
+    int absorbed_updates_ = 0;   // Fable step 1, see absorbed_updates()
     mutable bool    report_curvature_ = false;     // WF1 r2 (I-D): see CountableEngineModel::set_report_curvature
     mutable Eigen::Matrix<double, 6, 6> wall_chan_cov_ = Eigen::Matrix<double, 6, 6>::Zero();   // WF1 r3 (N1)
     mutable bool    has_wall_chan_cov_ = false;

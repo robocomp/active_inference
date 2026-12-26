@@ -35,12 +35,38 @@ add_test(NAME viewpoint_rho_test COMMAND viewpoint_rho_test)
 # WF1: the wall-attachment factor in isolation (no engine): r, energy, gradient vs FD, the segment, the bound. Run: ./wall_attachment_factor_test
 # WF1 round 4 (re-review 3 N2): what the engine combines when the factor enters (first update), against quadrature. Run: ./engine_wall_report_test
 # F1 round 6c: the move evidence is continuous in an uninformed direction (a biased gradient there is not a move). Run: ./jump_evidence_test
+# 12-21: DOFs the model only considers (Schmidt-Kalman, considered_dofs()). Run: ./engine_considered_dofs_test
+# 12-23: kYaw = -1 under the outlier volatility, and the optional model LiDAR hook (beam_accumulate). Run: ./engine_no_yaw_test
 foreach(t engine_no_beam_test engine_predict_only_test engine_shape_latent_test parked_synthetic_test engine_neighbour_test
           offer_return_view_test engine_volatility_test jump_evidence_test engine_cap_cov_test engine_offer_f1_test
-          wall_attachment_factor_test engine_wall_report_test)
+          wall_attachment_factor_test engine_wall_report_test engine_considered_dofs_test engine_no_yaw_test)
     add_executable(${t} ${t}.cpp)
     target_include_directories(${t} PRIVATE ../..)
     target_compile_options(${t} PRIVATE -O2)
     target_link_libraries(${t} PRIVATE Eigen3::Eigen)
     add_test(NAME ${t} COMMAND ${t})
+endforeach()
+
+# 12-23: the primitive interface (primitive.h): Cyl and Box, sdf / ray entry + margin / support with gradients in p. Run: ./primitive_test
+add_executable(primitive_test primitive_test.cpp)
+target_include_directories(primitive_test PRIVATE ../..)
+target_compile_options(primitive_test PRIVATE -O2)
+target_link_libraries(primitive_test PRIVATE Eigen3::Eigen)
+add_test(NAME primitive_test COMMAND primitive_test)
+
+# 12-23: the beam kernel for any convex primitive (beam_convex.h) on Cyl and Box: reference quadrature, gradient vs FD, far/underflow = 0,
+# accumulate adds, and the report-only comparison with the box path. Run: ./beam_convex_test
+add_executable(beam_convex_test beam_convex_test.cpp)
+target_include_directories(beam_convex_test PRIVATE ../..)
+target_compile_options(beam_convex_test PRIVATE -O2)
+target_link_libraries(beam_convex_test PRIVATE Eigen3::Eigen)
+add_test(NAME beam_convex_test COMMAND beam_convex_test)
+
+# 12-24: beam kernel bias diagnosis (spec 2026-12-24-beam-kernel-bias): noise-free valley minimum, reference, normaliser, sigma sweep.
+# NOT in ctest — it asserts nothing (except `selftest`). Run: ./beam_bias_test <D1|D2|D3|D4> <bottle|floor|box> <range> <sigma_s> <out.tsv>
+foreach(t beam_bias_test beam_bias_test_n24)
+    add_executable(${t} ${t}.cpp)
+    target_include_directories(${t} PRIVATE ../..)
+    target_compile_options(${t} PRIVATE -O2)
+    target_link_libraries(${t} PRIVATE Eigen3::Eigen)
 endforeach()

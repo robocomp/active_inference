@@ -21,16 +21,20 @@
 #include <cstdio>
 #include <fstream>
 #include <locale>
+#include <optional>
 #include <print>
 #include <string>
+#include <string_view>
 #include "countable_tracker_replay.h"
 #include "rc_build_id.h"
 
 int main(int argc, char** argv)
 {
     std::setlocale(LC_ALL, "");   // as the agent (Qt) runs; every number read here is binary
-    std::string tape, dir, csv;
+    std::string tape, dir, csv, xcsv, dcsv, gcsv, mcsv, ex_key, ex_file;
     bool verbose = false;
+    std::optional<bool> envelope_override;   // --shape-envelope-bbox on|off
+    std::optional<bool> one_question_override;   // --one-question on|off (explain before birth; absent ⇒ as the tape recorded it)
     for (int i = 1; i < argc; ++i)
     {
         const std::string a = argv[i];
@@ -40,10 +44,47 @@ int main(int argc, char** argv)
             if (i + 1 >= argc) { std::println(stderr, "tracker_replay: --csv needs a file"); return 2; }
             csv = argv[++i];
         }
+        else if (a == "--existence-csv")
+        {
+            if (i + 1 >= argc) { std::println(stderr, "tracker_replay: --existence-csv needs a file"); return 2; }
+            xcsv = argv[++i];
+        }
+        else if (a == "--dets-csv")
+        {
+            if (i + 1 >= argc) { std::println(stderr, "tracker_replay: --dets-csv needs a file"); return 2; }
+            dcsv = argv[++i];
+        }
+        else if (a == "--gate-example")   // STAMP_MS,CYCLE,DET,TRACK_ID FILE: dump that pair's points and the track's shape parts
+        {
+            if (i + 2 >= argc) { std::println(stderr, "tracker_replay: --gate-example needs KEY and FILE"); return 2; }
+            ex_key = argv[++i]; ex_file = argv[++i];
+        }
+        else if (a == "--shape-envelope-bbox")
+        {
+            if (i + 1 >= argc or (std::string_view(argv[i + 1]) != "on" and std::string_view(argv[i + 1]) != "off"))
+            { std::println(stderr, "tracker_replay: --shape-envelope-bbox needs on or off"); return 2; }
+            envelope_override = std::string_view(argv[++i]) == "on";
+        }
+        else if (a == "--one-question")
+        {
+            if (i + 1 >= argc or (std::string_view(argv[i + 1]) != "on" and std::string_view(argv[i + 1]) != "off"))
+            { std::println(stderr, "tracker_replay: --one-question needs on or off"); return 2; }
+            one_question_override = std::string_view(argv[++i]) == "on";
+        }
+        else if (a == "--merges-csv")
+        {
+            if (i + 1 >= argc) { std::println(stderr, "tracker_replay: --merges-csv needs a file"); return 2; }
+            mcsv = argv[++i];
+        }
+        else if (a == "--gate-csv")
+        {
+            if (i + 1 >= argc) { std::println(stderr, "tracker_replay: --gate-csv needs a file"); return 2; }
+            gcsv = argv[++i];
+        }
         else if (tape.empty()) tape = a;
         else dir = a;
     }
-    if (tape.empty()) { std::println(stderr, "usage: tracker_replay TAPE.bin [DUMP_DIR] [--csv OUT.csv] [--verbose]"); return 2; }
+    if (tape.empty()) { std::println(stderr, "usage: tracker_replay TAPE.bin [DUMP_DIR] [--csv OUT.csv] [--existence-csv OUT.csv] [--dets-csv OUT.csv] [--gate-csv OUT.csv] [--merges-csv OUT.csv] [--shape-envelope-bbox on|off] [--one-question on|off] [--verbose]"); return 2; }
     std::ofstream out;
     if (not csv.empty())
     {
@@ -63,11 +104,73 @@ int main(int argc, char** argv)
         line += b.values_reproduced ? ",REPRODUCED\n" : ",DIFFERS\n";
         out << line;
     };
-    const auto r = rc::countable::trk::replay_tape(tape, dir, RC_BUILD_ID, verbose, {},
+    std::ofstream xout;
+    if (not xcsv.empty())
+    {
+        xout.open(xcsv, std::ios::trunc);
+        if (not xout) { std::println(stderr, "tracker_replay: cannot write {}", xcsv); return 2; }
+        xout.imbue(std::locale::classic());
+        xout << rc::countable::trk::existence_csv_header();
+    }
+    std::ofstream dout;
+    if (not dcsv.empty())
+    {
+        dout.open(dcsv, std::ios::trunc);
+        if (not dout) { std::println(stderr, "tracker_replay: cannot write {}", dcsv); return 2; }
+        dout.imbue(std::locale::classic());
+        dout << rc::countable::trk::det_csv_header();
+    }
+    std::ofstream gout;
+    if (not gcsv.empty())
+    {
+        gout.open(gcsv, std::ios::trunc);
+        if (not gout) { std::println(stderr, "tracker_replay: cannot write {}", gcsv); return 2; }
+        gout.imbue(std::locale::classic());
+        gout << rc::countable::trk::gate_csv_header();
+    }
+    std::function<void(const rc::countable::trk::CycleIn&, int, const rc::DetectionView&, const rc::TrackView&)> on_pair;
+    if (not ex_key.empty())
+        on_pair = [&](const rc::countable::trk::CycleIn& in, int d, const rc::DetectionView& dv, const rc::TrackView& tv)
+        {
+            if (std::format("{},{},{},{}", in.stamp_ms, in.cycle, d, tv.id) != ex_key or dv.pts == nullptr or not tv.shape) return;
+            std::ofstream o(ex_file, std::ios::trunc);
+            o.imbue(std::locale::classic());
+            o << "kind,x,y,z,e_out,e_top,e_bot,c_x,c_y,yaw,hx,hy,z_lo,z_hi\n";
+            for (const auto& b : tv.shape->parts)
+                o << std::format("part,,,,,,,{},{},{},{},{},{},{}\n", b.c.x(), b.c.y(), b.yaw, b.hx, b.hy, b.z_lo, b.z_hi);
+            for (const auto& p : *dv.pts)
+            {
+                float dmin = std::numeric_limits<float>::infinity(); const rc::assoc::ShapePart* nr = nullptr;
+                for (const auto& b : tv.shape->parts)
+                {
+                    const float dd = rc::assoc::detail::outside(b, Eigen::Vector2f(p.x(), p.y()));
+                    if (dd < dmin or (dd == dmin and nr and b.z_hi > nr->z_hi)) { dmin = dd; nr = &b; }
+                }
+                o << std::format("pt,{},{},{},{},{},{}\n", p.x(), p.y(), p.z(), dmin, std::max(0.0f, p.z() - nr->z_hi), std::max(0.0f, nr->z_lo - p.z()));
+            }
+        };
+    bool env_recorded = false, env_replayed = false;
+    const auto tweak = [&](rc::countable::trk::CoreParams& p)
+    {
+        env_recorded = p.shape_envelope_bbox;
+        if (envelope_override) p.shape_envelope_bbox = *envelope_override;
+        if (one_question_override) p.one_question = *one_question_override;
+        env_replayed = p.shape_envelope_bbox;
+    };
+    const auto r = rc::countable::trk::replay_tape(tape, dir, RC_BUILD_ID, verbose, tweak,
                                                    csv.empty() ? std::function<void(const rc::countable::trk::BeliefRow&)>{}
                                                                : std::function<void(const rc::countable::trk::BeliefRow&)>(write_row),
-                                                   {});
+                                                   {},
+                                                   xcsv.empty() ? std::function<void(const std::string&)>{}
+                                                                : std::function<void(const std::string&)>([&](const std::string& l) { xout << l; }),
+                                                   dcsv.empty() ? std::function<void(const std::string&)>{}
+                                                                : std::function<void(const std::string&)>([&](const std::string& l) { dout << l; }),
+                                                   gcsv.empty() ? std::function<void(const std::string&)>{}
+                                                                : std::function<void(const std::string&)>([&](const std::string& l) { gout << l; }),
+                                                   on_pair);
     if (not r.error.empty() and r.cycles == 0) { std::println(stderr, "tracker_replay: {}", r.error); return 2; }
+    std::println("shape_envelope_bbox: recorded {}, replayed {}", env_recorded ? "on" : "off", env_replayed ? "on" : "off");
+    if (one_question_override) std::println("one_question: replayed {}", *one_question_override ? "on" : "off");
     for (const auto& b : r.births) std::println("{}", b);
     for (const auto& m : r.mismatches) std::println("MISMATCH {}", m);
     std::println("cycles {} (with detections {}), births live {} replay {}, merges live {} replay {}", r.cycles, r.cycles_with_dets,
@@ -78,6 +181,22 @@ int main(int argc, char** argv)
                  "max |footprint| diff {:.3g}, max |cov| diff {:.3g}", r.replayed_tracks, r.recorded_tracks, r.missing_dumps,
                  r.truncated_dumps, r.no_dump_instances, r.max_fp_diff, r.max_cov_diff);
     std::println("engine: {} live results, {} differ from the replay", r.engine_results, r.engine_result_mismatches);
+    if (not dcsv.empty()) std::println("detections: {} rows written, {} admissible class slices ({} class slices in all) over new-observation cycles", r.det_rows, r.det_slices, r.det_slices_all);
+    for (const auto& l : r.removals) std::println("REMOVAL {}", l);
+    if (not mcsv.empty())
+    {   // the replay's merges; written after the run, so it cannot change a decision
+        std::ofstream mout(mcsv, std::ios::trunc);
+        if (not mout) { std::println(stderr, "tracker_replay: cannot write {}", mcsv); return 2; }
+        mout.imbue(std::locale::classic());
+        mout << "stamp_ms,cycle,keep_id,drop_id\n";
+        for (const auto& m : r.merge_pairs) mout << std::format("{},{},{},{}\n", m.stamp_ms, m.cycle, m.keep, m.drop);
+    }
+    if (r.ex_frames == 0)
+        std::println("existence: no existence events on this tape (recorded before the instrument): removals are read from the tape, not re-decided");
+    else
+        std::println("existence: {} frames, {} looks replayed; removals live {} replay {} ({} differ); values differing {}, carried-state drift {}",
+                     r.ex_frames, r.ex_looks, r.ex_removals_live, r.ex_removals_replay, r.ex_removal_mismatches, r.ex_value_mismatches,
+                     r.ex_state_drift);
     std::println("shape gate: {} tracks centre-only (no dump){}", r.shape_centre_only,
                  r.shape_centre_only > 0 ? " -- these track-cycles gate on the centre alone, where the live run tested the shape" : "");
     std::println("camera mask complement: {} updates carry it, {} rebuilt, {} failed the probe guard, {} without recorded inputs "

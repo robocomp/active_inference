@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <deque>
 #include <fstream>
+#include <unordered_map>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -268,6 +269,7 @@ public:
     void set_route_reverse(bool reverse) { route_reverse_ = reverse; }
     [[nodiscard]] bool route_reverse() const { return route_reverse_; }
 
+    void set_focus_plan_step(std::string step) { focus_plan_step_ = std::move(step); }   // focus shadow log: the running mission step
     rc::DoorPassage &door_passage() { return door_passage_; }
     rc::ApproachOrder &approach_order() { return approach_order_; }
     /// Mission (Command) mode: the open affordance contest runs only while an `explore` order holds it open — and,
@@ -1405,6 +1407,16 @@ private:
         [[nodiscard]] bool valid() const { return owner != DriveOwner::None and spline != nullptr; }
     };
     [[nodiscard]] DrivenCurve driven_curve() const;
+
+    // Focus stage 1 SHADOW LOG (focus_log.h): who the robot would be looking at. Reads only; never touches control state.
+    void log_focus(const ControllerRobotPose &robot_pose, const ControllerObstacleTracker &obstacle_tracker,
+                   const rc::TrajectoryController &path_controller);
+    std::string focus_plan_step_;                            // the running mission step, set each cycle by SpecificWorker
+    std::ofstream focus_csv_;
+    bool focus_csv_open_ = false;
+    std::uint64_t focus_cycle_ = 0;                          // control cycles seen with FocusLog on (the row's cycle column)
+    std::unordered_map<std::string, std::int64_t> focus_ids_; // object name -> node id, resolved once
+    std::chrono::steady_clock::time_point focus_flush_at_{};
 
     void step_route_band(const DrivenCurve &curve, const ControllerRobotPose &robot_pose, rc::TrajectoryController &path_controller);
     // Truncate band_diag.csv for THIS run, whether or not the band is enabled. Called before any early

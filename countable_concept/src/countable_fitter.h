@@ -40,6 +40,8 @@
 
 #include "countable_config.h"        // rc::CountableConfig
 #include "countable_latent_inputs.h" // rc::LatentInputs, persistent_latent_inputs
+#include "countable_visible_part.h"    // rc::vis::Opening (the working room's doors, set_room_openings)
+#include "../../common/instance_tracker/instance_tracker.h"   // rc::PredictedDetection (step 3d)
 #include "../../common/track_log/track_log.h"   // rc::tracklog::RobotPose
 #include "countable_motion.h"        // rc::motion_cm — the fresh ego-motion common-mode (BB2)
 #include "countable_instance.h"      // rc::CountableInstance, CountableState
@@ -211,6 +213,19 @@ public:
     bool has_room_polygon() const { return room_polygon_.size() >= 3; }
     std::optional<float> room_axis() const;   // the room's principal axis (rad, mod 90°)
     const std::vector<Eigen::Vector2f>& room_polygon() const { return room_polygon_; }
+    // The doors of the working room (door_concept's nodes), each on the outline edge it stands in: the visibility renderer's wall
+    // openings (countable_visible_part.h). Staged with set_room_geometry by the worker; empty ⇒ every wall is solid.
+    void set_room_openings(std::vector<rc::vis::Opening> o) { room_openings_ = std::move(o); }
+    // Step 3d: where instance `inst` would put the current packet's slice `slice_index` — the centroid (room XY) of the part of its
+    // box the slice's view shows (the visibility renderer at the mask stamp, cut on the borders the slice's mask touches) and that
+    // prediction's variance. nullopt when the visibility layer is off (Model.FaceObservations), the instance is not fitted, or any
+    // input is missing (no slice, image, camera, extrinsic) — the tracker then compares the box centre, as before.
+    std::optional<rc::PredictedDetection> predicted_detection(const CountableInstance& inst, int slice_index) const;
+    // the same before any mask is known (existence's association, PH1): the view at `stamp`, every image border able to cut
+    std::optional<rc::PredictedDetection> predicted_detection_frame(const CountableInstance& inst, std::uint64_t stamp) const;
+    // the share of `inst`'s visible surface inside the frame at `stamp` (every border cuts; no occlusion — existence has its own):
+    // P_D's field-of-view share under Model.FaceObservations. nullopt ⇒ the angular fov_share, as before.
+    std::optional<float> frame_share(const CountableInstance& inst, std::uint64_t stamp) const;
     WallRef nearest_wall(const Eigen::Vector2f& q) const;
     float   room_span(const WallRef& w) const;   // CB1: the room's extent along w's inward normal (0 = unknown)
     // Part B (chain covariance): enable adding the localization/chain term J·Σ_chain·Jᵀ (measurement
@@ -265,6 +280,10 @@ public:
     // σ, ε_px, the room's known surfaces with the neighbours, and the beam density. nullopt (⇒ a camera-only offer) on the
     // flag-off path or while any of these is not available yet.
     std::optional<rc::ai::offer::OfferLidar> offer_lidar(const CountableInstance& inst) const;
+    // The Helios SensorModel as a frame carries it: ring elevations asin(R22 sin e) in the ROOM frame (room←helios), azimuth step,
+    // range σ floor and per-metre factor. nullopt while the pattern, the room frame or the transform is absent; the optional can be
+    // present with ok() false (no range σ floor advertised yet).
+    std::optional<LidarSensor> lidar_sensor_now() const;
 
     // YOLO-independent LiDAR range channel: stage this cycle's sweep (room frame) + sensor origin for the
     // range factor. clear_lidar_sweep() each cycle first so a stale sweep never leaks into a frame with no
@@ -368,6 +387,7 @@ private:
 
     Eigen::Vector2f                room_interior_ = Eigen::Vector2f::Zero();   // vertex mean: logged to the replay only (WF1: no longer picks the back face or a normal)
     std::vector<Eigen::Vector2f>   room_polygon_;                              // room walls: wall-flush factor
+    std::vector<rc::vis::Opening>  room_openings_;                             // doors in those walls (set_room_openings)
     bool                           have_room_geometry_ = false;
 
     // ── Camera attributes, LiDAR measures (Model.LidarMeasuresOnGated; spec 2026-11-15 lidar-measures §7c) ──────────
@@ -388,6 +408,8 @@ private:
     float           helios_ring_gap_rad_ = 0.0f;     // max_ring_gap_rad of the Helios SensorModel; ≤ 0 ⇒ absent ⇒ ρ_L = 1
     std::vector<float> helios_ring_elev_dev_deg_;     // its per-ring elevations, DEVICE frame (the offer's ray pattern, G5)
     float           helios_az_step_rad_ = 0.0f;      // its azimuth step; ≤ 0 ⇒ absent ⇒ the offer is camera-only
+    float           helios_range_sigma_floor_m_ = 0.0f;   // its range σ floor (SensorModel); ≤ 0 ⇒ absent
+    float           helios_range_k_rel_ = 0.0f;      // its range σ per metre; absent ⇒ 0
     float           helios_range_max_m_ = 0.0f;      // its range; ≤ 0 ⇒ absent ⇒ ρ_max (the staging's)
     void read_odometry_and_pose(const std::optional<Eigen::Matrix4d>& room_T_zed);   // fills the members above
     // Per instance, every run_inference call (stale ones included): integrate the odometry since inst.last_odo_ts into
@@ -415,6 +437,15 @@ private:
     // Dining free space (owner 12-13): this slice's mask COMPLEMENT for the camera free-space term (countable_mask_complement.h) — the
     // same slice pixels, extrinsic at the mask stamp and projection σ as build_membership; walls + the neighbours as occluders.
     // nullopt when any input is missing (no slice, no delivered size, no camera): no term this update.
+    // Step 3c: P(the cloud is CUT at room point p) — p's pixel past a border the slice's mask touches (soft by the projection σ at
+    // p's depth), 1 off the image. 0 when no image/mask is staged (nothing says cut: the cloud's extent, as before).
+    double birth_end_cut(int slice_index, const Eigen::Matrix4f& zed_T_room, const Eigen::Vector3f& p) const;
+    // step 3d: the visibility renderer for `inst` seen at `stamp` (nullopt: off, unfitted, or an input missing); its predicted mask
+    // centroid (room XY) and that centroid's variance
+    std::optional<rc::vis::VisiblePart> render_visible(const CountableInstance& inst, std::uint64_t stamp,
+                                                       const std::array<bool, 4>& touch, float stride) const;
+    std::optional<rc::PredictedDetection> render_detection(const CountableInstance& inst, std::uint64_t stamp,
+                                                           const std::array<bool, 4>& touch, float stride) const;
     std::optional<rc::complement::MaskComplement> build_complement(const CountableInstance& inst, int slice_index,
                                                                    const Eigen::Matrix4f& zed_T_room, const Eigen::Vector3f& cam_origin,
                                                                    float mot_pos_var,
@@ -423,6 +454,7 @@ private:
     // Helios σ_sensor (kHeliosRangeSigmaM) and handed to every belief (CountableBeliefParams::beam) and to the LiDAR channel
     // (its Student-t, for p_f). Default (no quantile levels) with the flag off — then nothing reads it.
     rc::ai::beam::BeamConfig beam_config_;
+    bool lidar_sensor_logged_ = false;   // "[lidar-measures] sensor-model-file: …" printed once
     bool helios_sigma_logged_ = false;   // "Helios SensorModel range sigma floor" printed once
     // Measurement only (spec 7c.8 a0): set by build_membership when cfg_.label_dump_enabled, the components behind m(p).
     std::function<rc::MembershipComponents(const Eigen::Vector3f&)> label_components_;

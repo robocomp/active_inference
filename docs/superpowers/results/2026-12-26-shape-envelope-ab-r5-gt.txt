@@ -1,0 +1,63 @@
+table off far   SAME=    5 CROSS=    0 UNRES=    3
+table off near  SAME=   33 CROSS=    0 UNRES=  309
+table on  far   SAME=  164 CROSS=    0 UNRES=  317
+table on  near  SAME=  851 CROSS=    0 UNRES=  960
+sofa  off far   SAME=  396 CROSS=    4 UNRES=    0
+sofa  off near  SAME=  236 CROSS=    0 UNRES=    0
+sofa  on  far   SAME=  769 CROSS=    8 UNRES=    0
+sofa  on  near  SAME=  537 CROSS=    0 UNRES=    0
+chair off far   SAME=    2 CROSS=    0 UNRES=    0
+chair off near  SAME=  194 CROSS=    0 UNRES=    0
+chair on  far   SAME=    2 CROSS=    0 UNRES=    0
+chair on  near  SAME= 4864 CROSS=  110 UNRES=   30
+bed   off far   SAME=  454 CROSS=    0 UNRES=    0
+bed   off near  SAME=   11 CROSS=    0 UNRES=    0
+bed   on  far   SAME=  454 CROSS=    0 UNRES=    0
+bed   on  near  SAME=   11 CROSS=    0 UNRES=    0
+
+per tour (far)
+table off tourEN S=0 C=0 U=2
+table off tourEO S=5 C=0 U=1
+table off tourEP S=0 C=0 U=0
+table off tourEQ S=0 C=0 U=0
+table on tourEN S=0 C=0 U=9
+table on tourEO S=147 C=0 U=203
+table on tourEP S=7 C=0 U=20
+table on tourEQ S=10 C=0 U=85
+sofa off tourEN S=73 C=0 U=0
+sofa off tourEO S=82 C=2 U=0
+sofa off tourEP S=201 C=0 U=0
+sofa off tourEQ S=40 C=2 U=0
+sofa on tourEN S=93 C=0 U=0
+sofa on tourEO S=243 C=1 U=0
+sofa on tourEP S=253 C=0 U=0
+sofa on tourEQ S=180 C=7 U=0
+chair off tourEN S=0 C=0 U=0
+chair off tourEO S=1 C=0 U=0
+chair off tourEP S=1 C=0 U=0
+chair off tourEQ S=0 C=0 U=0
+chair on tourEN S=0 C=0 U=0
+chair on tourEO S=1 C=0 U=0
+chair on tourEP S=1 C=0 U=0
+chair on tourEQ S=0 C=0 U=0
+bed off tourEN S=135 C=0 U=0
+bed off tourEO S=90 C=0 U=0
+bed off tourEP S=75 C=0 U=0
+bed off tourEQ S=154 C=0 U=0
+bed on tourEN S=135 C=0 U=0
+bed on tourEO S=90 C=0 U=0
+bed on tourEP S=75 C=0 U=0
+bed on tourEQ S=154 C=0 U=0
+
+CROSS pairs far (det_gt -> node_gt)
+sofa off: SOFA_0->ARMCHAIR_0:4
+   armchair-involved: 4 of 4
+sofa on: SOFA_0->ARMCHAIR_0:8
+   armchair-involved: 8 of 8
+
+UNRESOLVED reasons
+('off', 'table', 'far'): det:?unposed_gt|node:?unposed_gt:3
+('off', 'table', 'near'): det:?unposed_gt|node:?unposed_gt:309
+('on', 'chair', 'near'): det:phantom|node:CHAIR_5:30
+('on', 'table', 'far'): det:?unposed_gt|node:?unposed_gt:316; det:?unposed_gt|node:TABLE_ROUND:1
+('on', 'table', 'near'): det:?unposed_gt|node:?unposed_gt:960

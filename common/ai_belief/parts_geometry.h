@@ -545,6 +545,19 @@ std::vector<rc::ai::beam::BeamPart> beam_parts(double cx, double cy, double H, d
     return out;
 }
 
+// The model's ENVELOPE solid: the state's whole box (w × h × [z0, H]) and the panel, whatever the class's [[shape.part]] rows say.
+// For a solid = "box" class this IS beam_parts (same parts, same order); for a solid = "parts" class it is the box the rows fill.
+template <class Span>
+std::vector<rc::ai::beam::BeamPart> envelope_parts(double cx, double cy, double H, double w, double h, double yaw, const Table& T,
+                                                   const Span& span)
+{
+    std::vector<rc::ai::beam::BeamPart> out;
+    out.reserve(std::size_t(1 + (T.has_panel() ? 1 : 0)));
+    out.push_back(envelope_beam_part(cx, cy, H, w, h, yaw, span));
+    if (T.has_panel()) out.push_back(panel_beam_part(cx, cy, w, h, yaw, T));
+    return out;
+}
+
 // ── The existence carve ───────────────────────────────────────────────────────────────────────────────────────────────────
 // No rows ⇒ one whole-box part over [z0, H]. The panel is appended as {0, h/2 − t/2, w, t, 0, panel_h_m} (absolute height).
 // z0 = the body's underside (K1): 0 floor-anchored (0 + f·(H − 0) = f·H, bit-identical), H − e hanging; the rows' z fractions

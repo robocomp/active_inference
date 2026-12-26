@@ -128,14 +128,14 @@ static double gain_at(const CountableBelief& b)
 }
 
 // An object's track as the countable tracker builds it (countable_tracker_cycle.h track_view's covariance + shape_envelope).
-static rc::TrackView track_of(const CountableBelief& b)
+static rc::TrackView track_of(const CountableBelief& b, bool envelope = false)
 {
     rc::TrackView t;
     t.id = 1;
     t.xy = {b.state().cx, b.state().cy};
     t.cov = b.covariance().topLeftCorner<2, 2>();
     t.has_cov = true;
-    t.shape = rc::countable::trk::shape_envelope(b, t.cov);
+    t.shape = rc::countable::trk::shape_envelope(b, t.cov, envelope);
     return t;
 }
 static rc::TrackerParams tracker(bool gf2)
@@ -225,16 +225,18 @@ int main(int argc, char** argv)
         // the track the tray met on tourDYw_p2: bed_29 after its misfire — a bed-sized box 1.2 m ahead, its centre σ 0.7–0.95 m
         const CountableBeliefState bed{kRobot.x(), kRobot.y() + 1.2f, 0.50f, 1.60f, 2.00f, 0.0f};
         const CountableBelief bb(bed, params(true));
-        const auto wide = [&](bool gf2)
+        const auto wide = [&](bool gf2, bool envelope = false)
         {
             rc::TrackView t;
             t.id = 1; t.xy = {bed.cx, bed.cy}; t.has_cov = true;
             t.cov = Eigen::Vector2f(0.95f * 0.95f, 0.70f * 0.70f).asDiagonal();
-            t.shape = rc::countable::trk::shape_envelope(bb, t.cov);
+            t.shape = rc::countable::trk::shape_envelope(bb, t.cov, envelope);
             return associated(t, tray_room, f, gf2);
         };
         const bool a_base = wide(false), a_gf2 = wide(true);
-        std::printf("(2) tray (world fraction %.2f): associated BASE %d GF2 %d\n", f, int(a_base), int(a_gf2));
+        const bool a_env = wide(true, true);   // spec 2026-12-25 §6 U1: the envelope (shape_envelope_bbox on) must not associate it either
+        std::printf("(2) tray (world fraction %.2f): associated BASE %d GF2 %d envelope %d\n", f, int(a_base), int(a_gf2), int(a_env));
+        CHECK(not a_env);
         CHECK(a_base);      // red: the centre gate alone takes it (its centre is 1.0 m from the track's, the track's σ ~0.8 m)
         CHECK(not a_gf2);
     }
@@ -244,15 +246,17 @@ int main(int argc, char** argv)
         std::vector<Eigen::Vector3f> floor;
         for (float x = -1.5f; x <= 1.5f; x += 0.05f)
             for (float y = -1.0f; y <= 1.0f; y += 0.05f) floor.emplace_back(kStand.c.x() + x, kStand.c.y() + y, 0.005f);
-        bool a[2];
+        bool a[2], a_env = true;
         for (const bool gf2 : {false, true})
         {
             Track t(seed, gf2);
             std::mt19937 rng(11);
             for (int k = 0; k < 12; ++k) t.step(frame_of(kStand, kRobot, rng, bias));
             a[gf2] = associated(track_of(t.b), floor, 1.0f, gf2);
+            if (gf2) a_env = associated(track_of(t.b, true), floor, 1.0f, gf2);   // spec 2026-12-25 §6 U1: shape_envelope_bbox on
         }
-        std::printf("(3) floor-spanning mask centred on the object: associated BASE %d GF2 %d\n", int(a[0]), int(a[1]));
+        std::printf("(3) floor-spanning mask centred on the object: associated BASE %d GF2 %d envelope %d\n", int(a[0]), int(a[1]), int(a_env));
+        CHECK(not a_env);
         CHECK(a[0]);        // red: the centre gate alone takes it
         CHECK(not a[1]);
     }

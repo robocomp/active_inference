@@ -67,6 +67,8 @@ MasksStallTimeoutMs = 3000   # 0 = disable the stall gate
 # ── AI2 belief (BED.md): full-covariance recursive filter; legs derived, soft mixture ──
 # This is the ONLY fit path (the legacy SDF-gradient/Fisher/queue/silhouette fit has been removed).
 [Model]
+FaceObservations = false     # live default 12-24: tours EN/EO/EP/EQ (results 2026-12-24-tour-ab-faces-complement.md)
+MaskComplement = false       # live default 12-24: no camera mask-complement term (same tours)
 SigmaObs = 0.05             # top/leg SDF split band (m): a point within TOP_THICKNESS+SigmaObs below the top
                             # face is attributed to the slab (candidate) vs a leg — used for the mask split.
 SdfThresholdForStorage = 0.08  # |SDF| below which a mask support point is on-surface (candidate) vs residual
@@ -424,6 +426,7 @@ PublishObjectObs = true     # publish per-frame ROBOT-frame fit z_o (obj_obs_rob
 ObjectObsFrame = "body"     # localizer base frame z_o is expressed in (== room's LIDAR_ROBOT_FRAME)
 
 [Tracker]
+OneQuestion = true        # explain before birth (spec 2026-12-26 one-question §4.1): a detection no gate assigned is asked the merge's question (rc::one_or_two) against the nodes; "one object" ⇒ it is that node's, not a birth. absent = off
 # Multi-instance birth/associate/merge (shared rc::InstanceTracker; the only instance-lifecycle path —
 # prior-scaffold + greedy nearest-mask were removed in Stage 2). "chair" masks are associated to instances
 # by a covariance-gated global 1-to-1; an unexplained mask spawns a new chair; overlapping chairs merge

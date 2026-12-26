@@ -4,8 +4,9 @@
  * ONE model (countable_existence_model.h): a node is a Bernoulli whose log-odds is predicted by the class's permanence hazard and
  * updated, on every NEW mask frame, by the tracker's association outcome under the MEASURED detector (P_D by visibility × range,
  * averaged over the node's pose belief, line of sight through the room's walls and the known furniture) and the class's measured
- * clutter. A node is deleted only when the P(exists) consumers read has underflowed (or its pose belief lies wholly outside the
- * room): consumers price p (the controller's OX1), so keeping a node with p > 0 costs nothing a consumer does not already price.
+ * clutter. A node is deleted when its OCCUPANCY data stop favouring it, P(occupied)·in-room < ½ (owner 12-19 option 2, "L < 0", read
+ * 12-20 as the occupancy log-odds: the class factor removes on its own evidence, apply_class_factor). Consumers still read the
+ * product p (the controller's OX1).
  * No clamp, no tanh, no debounce, no LiDAR/contour existence channel — see the model header for why each went.
  * Plain class (no Q_OBJECT); runs on the main thread.
  */
@@ -18,6 +19,8 @@
 #include <functional>
 #include <vector>
 #include <memory>
+#include <map>
+#include <array>
 #include <optional>
 
 #include <dsr/api/dsr_api.h>
@@ -25,6 +28,7 @@
 #include "countable_config.h"      // rc::CountableConfig
 #include "countable_elapsed.h"     // rc::EvidenceSpan (ET1)
 #include "countable_pmb.h"         // the PMB observation geometry the existence model shares
+#include "countable_existence_step.h"   // pass 2 (ex::step) and the tape's FrameRecord
 #include "../../common/capture_clock/mask_detection_table.h"   // rc::capture::DetectionTable
 
 namespace rc {
@@ -45,6 +49,10 @@ public:
 
     CountableExistence(std::shared_ptr<DSR::DSRGraph> graph, const CountableConfig& cfg);
 
+    // Step 3a: the view cell (bearing sector × range bin, existence::view_cell) the current camera sees room point x from; nullopt
+    // without a camera pose or a detection table.
+    std::optional<int> view_cell_at(const Eigen::Vector2f& x);
+
     // One NEW mask frame (fresh_masks, its raw capture stamp): every fitted node takes one look (predict + update) and the nodes whose
     // published P(exists) has underflowed are deleted (forgotten in the fitter, deleted from the graph; counters into ev_g). No-op
     // without a fresh mask frame: the mask detector is the existence model's only sensor.
@@ -55,6 +63,8 @@ public:
                            const std::function<void(std::uint64_t, const CountableInstance&)>& on_remove = {});
 
     double hazard_per_s() const { return hazard_; }
+    // Fable step 1 instrument: every evaluated mask frame's existence step (inputs, state before/after, removals) to the tracker tape.
+    void set_record_sink(std::function<void(const rc::countable::existence::FrameRecord&)> f) { on_record_ = std::move(f); }
 
     // ── what the LOOK GAIN prices (EG1 with the SAME P_D and p_f the update uses, EX1 follow-up) ─────────────────────────────
     // P_D of a look at `inst` from a camera at `cam` looking along `heading`: the table over its pose belief, line of sight through
@@ -74,6 +84,12 @@ private:
     rc::countable::pmb::Rates rates_;
     rc::countable::pmb::UndetectedGrid view_grid_;        // geometry only: the room area in view (κ's support)
     double hazard_ = 0.0;                                 // [1/s] from the manifest's permanence
+    // Fable step 1(c) (2026-12-20): the view cells' detectability posterior is the CLASS's, pooled over its instances. Learned per
+    // instance from its own misses, "absent" and "blind from here" were not separately identifiable for one node, and the blind
+    // explanation absorbed the evidence that should remove a phantom (bed_30 on the radiator). Across instances a real class rate
+    // emerges; a phantom's misses are outvoted by the hits of the real ones seen from the same cell.
+    rc::countable::existence::ClassCells class_cells_;
+    std::function<void(const rc::countable::existence::FrameRecord&)> on_record_;
     float  short_side_ = 0.0f;                            // the class prior's short side (m)
     std::vector<rc::countable::pmb::Occluder> occluders_; // the last update's known furniture (look_p_detect's line of sight)
     std::vector<std::uint64_t> occluder_owner_;           // ... and each one's node id (0 = a foreign claim)

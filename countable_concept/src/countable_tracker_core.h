@@ -60,6 +60,14 @@ struct CoreParams
     // error variance (kZedYoloBoundaryStdM², measured).
     bool  shape_gate = false;
     float shape_edge_var = 0.0f;
+    // SHAPE ENVELOPE (spec 2026-12-25-shape-statistic-envelope-design.md §5): the believed solid the shape gate scores against is the
+    // envelope of the belief's parts (shape_envelope(), common/instance_tracker/shape_gate.h) instead of the oriented box. The agent
+    // sets it on; a tape written before the field replays with it off (the decisions it recorded); tracker_replay overrides it.
+    bool  shape_envelope_bbox = false;
+    // EXPLAIN BEFORE BIRTH (spec 2026-12-26 one-question-same-object §4.1): a detection every gate left unassigned is asked the merge's
+    // own question (rc::one_or_two of the node against the detection as a seed belief); "one object" wins ⇒ it is the node's, not a birth.
+    // Tracker.OneQuestion; a tape written before the field replays with it off (the decisions it recorded).
+    bool  one_question = false;
     CountableBeliefParams plaus;                       // the birth gate's plausibility params (run_instance_tracker's plaus_p)
     float periph_ref = 0.5f, absence_range_ref_m = 2.5f, absence_range_power = 2.0f;   // rc::birth::Detectability
     float birth_width_m = 1.0f, birth_depth_m = 0.6f, band_z0 = 0.0f, band_z1 = 0.75f;  // the candidate box for the claims

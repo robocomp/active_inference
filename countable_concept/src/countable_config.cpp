@@ -26,6 +26,7 @@
 #include "../../common/concept_manifest/class_prior.h"   // rc::manifest (SHARED)
 #include "../../common/concept_manifest/wall_standoff.h"   // rc::manifest::wall_standoff (F1.4)
 #include "../../common/capture_clock/mask_detection_table.h"   // ET1: the measured detector ACF (one parser)
+#include "../../common/concept_manifest/cylinder_shape.h"   // [model] shape = "cylinder" (Task 6)
 #include "../../common/concept_manifest/cardinality.h"     // rc::manifest::cardinality (VO1)
 #include "../../common/concept_manifest/permanence.h"      // rc::manifest::permanence (F1 round 6)
 #include <string>
@@ -295,6 +296,21 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "mean of the H (vertical) static anchor (m) — a standard tall bed");
     out.ai2_prior_height_std    = getf("Model.AI2PriorHeightStd", 0.50f,
             "anchor std (m); stops the box top floating above the cloud");
+    // Task 6: a cylinder card states its radius and own-height priors; they ARE the engine's (a config key for them would be a second copy).
+    try
+    {
+        if (const auto cp = rc::manifest::cylinder_prior(manifest_path))
+        {
+            for (const char* k : {"Model.AI2PriorHeightM", "Model.AI2PriorHeightStd"})
+                if (cfg.exists(k))
+                    throw std::runtime_error(std::format("{} declares shape = \"cylinder\", so {} is its [prior.height], derived — remove the key "
+                                                         "from the config", manifest_path, k));
+            out.cylinder = true;
+            out.prior_radius_m = cp->radius_m;       out.prior_radius_std = cp->radius_std;
+            out.ai2_prior_height_m = cp->height_m;   out.ai2_prior_height_std = cp->height_std;
+        }
+    }
+    catch (const std::exception& e) { throw CountableConfigError(std::format("{}: ★ {}\n", out.agent_name, e.what())); }
     out.ai2_depth_unobs_precision = getf("Model.AI2DepthUnobsPrecision", 1500.0f,
             "extra 1/m² when depth extent is unobserved (single face)");
     out.ai2_depth_obs_band_m      = getf("Model.AI2DepthObsBandM", 0.10f,
@@ -385,6 +401,20 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "a1′+a2′: weighted 2-D footprint residual + shared depth-affine nuisance (replaces the moment channel; the real grazing-yaw fix). depth_bias/scale_std…");
     out.camera_visibility      = getb("Model.CameraVisibility", false,
             "TB1 r1: camera FREE SPACE — the ray from the camera to each camera point is empty; the length of it the solid occupies is a residual (needs the frame's camera origin)");
+    out.face_observations      = getb("Model.FaceObservations", false,
+            "step 3b: the camera measures the box by <=4 face observations per frame (seen = Gaussian, cut/hidden = one-sided) instead of per-point residuals (box-only classes)");
+    out.mask_complement        = getb("Model.MaskComplement", true,
+            "the camera mask-complement (free-space) term on the persistent path; false = off (12-23: with face terms off it never helped and flipped yaw on masks missing a part; results 2026-12-23-complement-faces-off.md)");
+    out.face_occlusion         = getb("Model.FaceOcclusion", false,
+            "step 3: the face observations' visibility renderer also censors a face plane hidden by walls / neighbours (mask-conditioned); off until the model has P(wall solid)");
+    out.face_resolved          = getb("Model.FaceResolved", false,
+            "step 3: the camera renderer's face visibility is also multiplied by P(the face receives >= 1 sample) = 1 - exp(-N), N = solid angle / pixel solid angle (a grazing face no pixel resolves is not measured)");
+    out.lidar_face_observations = getb("Model.LidarFaceObservations", false,
+            "LiDAR as face observations: the mask-labelled rays are scored by the camera's face likelihood (<=4 faces per frame, weights = the unfloored labels, the LiDAR's own noise and visibility) instead of the per-ray beam term; needs the frame's SensorModel");
+    out.room_axis_quarter      = getb("Model.RoomAxisQuarter", false,
+            "room-axis prior residual 1/2 sin(2D): aligned at every 90 deg only (off: 1/4 sin(4D), which also accepts 45 deg)");
+    out.size_from_prior        = getb("Model.SizeFromPrior", false,
+            "the footprint size (w, h) keeps the class prior (mean and std) whatever the data say; position, yaw and height are still estimated and carry the size's uncertainty (Schmidt-Kalman; persistent path)");
     out.quotient_chart         = getb("Model.QuotientChart", false,
             "C2v symmetry-quotient chart (PRECISION_AS_INFORMATION.md Stage 3): optimise the footprint in [s,a₁,a₂] so the 4 box representatives collapse to one…");
     out.depth_tilt_std         = getf("Model.DepthTiltStd", 0.020f,
@@ -529,6 +559,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "RO5: P(a detected object yields TWO masks), the merge's detector model. ⚑ FLAGGED: measured crudely on the chair logs (4 of 252 assigned masks a track's second; Jeffreys), an upper bound");
     out.tracker_merge_log_prior_two = getf("Tracker.MergeLogPriorTwo", 0.0f,
             "RO5: log prior odds of TWO objects vs ONE in the merge (0 = no preference)");
+    out.tracker_one_question     = getb("Tracker.OneQuestion", false,
+            "EXPLAIN BEFORE BIRTH: a detection no gate assigned is asked the merge's question (rc::one_or_two, the detection as a seed belief) against the nodes; \"one object\" ⇒ it is that node's, not a birth (spec 2026-12-26 one-question §4.1)");
     out.tracker_merge_overlap    = getf("Tracker.MergeOverlap", 0.05f,
             "Merge sweep ON (> 0) / OFF (<= 0). RO5: its value is no longer a threshold; two instances merge when ONE object is more probable than TWO (rc::one_or_two)");
     if (out.tracker_merge_overlap > 0.0f)

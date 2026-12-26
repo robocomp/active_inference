@@ -114,6 +114,13 @@ int main()
         occ.set(logit(0.98f)); cls.set(logit(0.02f));
         CHECK(std::abs(existence_product(occ, cls) - 0.0196f) < 1e-4f);
     }
+    // class_keep: the class factor removes on its OWN evidence, sigma(L_cls) >= 1/2 (owner 12-25)
+    {
+        CHECK(class_keep(logit(0.8f)));      // a newborn at the prior
+        CHECK(class_keep(0.0f));
+        CHECK(not class_keep(-0.1f));
+        CHECK(class_keep(NAN));
+    }
     std::printf(bad ? "class_factor_test: %d FAILED\n" : "class_factor_test: OK\n", bad);
     return bad != 0;
 }

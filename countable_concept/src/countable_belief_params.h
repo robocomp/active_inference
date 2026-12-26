@@ -37,10 +37,19 @@ inline CountableBeliefParams countable_belief_params(const CountableConfig& cfg,
     p.shape_parts         = cfg.shape_parts;   // the solid: one table for the SDF, the beam parts and the carve (K2a)
     p.solid_parts         = cfg.solid_parts;
     p.shape_proportions   = cfg.shape_proportions;   // the class proportions, ρ = 1 latents (K2a-L)
+    p.face_observations   = cfg.face_observations;   // step 3b
+    p.face_occlusion      = cfg.face_occlusion;      // step 3
+    p.face_resolved       = cfg.face_resolved;       // 2026-12-20
+    p.lidar_face_observations = cfg.lidar_face_observations;   // 2026-12-20
+    p.room_axis_quarter   = cfg.room_axis_quarter;   // 2026-12-21
+    p.size_from_prior     = cfg.size_from_prior;     // 2026-12-21
     p.camera_visibility   = cfg.camera_visibility;   // TB1 r1 (C1): the camera scores the surface its rays see
     p.size_mixture        = cfg.size_mixture;        // TB1: the class size prior as a type × swap mixture (empty = one Gaussian)
     p.prior_height_m      = cfg.ai2_prior_height_m;
     p.prior_height_std    = cfg.ai2_prior_height_std;
+    p.cylinder            = cfg.cylinder;            // Task 6: [model] shape = "cylinder"
+    p.prior_radius_m      = cfg.prior_radius_m;
+    p.prior_radius_std    = cfg.prior_radius_std;
     p.depth_unobs_precision = cfg.ai2_depth_unobs_precision;
     p.depth_obs_band_m      = cfg.ai2_depth_obs_band_m;
     p.top_no_float_precision = cfg.ai2_top_no_float_precision;

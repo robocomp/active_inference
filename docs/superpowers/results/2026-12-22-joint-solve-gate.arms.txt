@@ -1,0 +1,14 @@
+median |error| from the truth after the full replay started AT the truth: cx cy H w h (cm), yaw (deg); n within 2 cm/2 deg on all
+  syn_wall     c as is         n 20    0.9   1.1   0.5   6.4   2.5   0.8   within 0/20
+  syn_wall     a cam w,h off   n 20    1.3   0.8   0.6   1.2   1.7   1.5   within 4/20
+  syn_wall     b cam FD grad   n 20    2.6   2.8   0.6   4.0   2.8   2.5   within 0/20
+  syn_free     c as is         n 20    1.7   1.6   0.5   6.1   2.4   0.7   within 0/20
+  syn_free     a cam w,h off   n 20    1.8   3.4   0.6   1.1   2.9   2.1   within 1/20
+  syn_free     b cam FD grad   n 20    2.1   3.5   0.5   4.0   1.4   1.6   within 0/20
+  webots_true  c as is         n 16    3.9   2.5   1.0  11.4   9.2   1.0   within 0/16
+  webots_true  a cam w,h off   n 16    5.0   3.6   1.0  11.0   9.4   3.0   within 0/16
+  webots_true  b cam FD grad   n 16    4.1   3.5   0.7  16.2   9.0   2.9   within 0/16
+  webots_yoloe c as is         n 16    2.8   3.1   1.1   8.7   8.7   0.8   within 0/16
+  webots_yoloe a cam w,h off   n 16    3.6   2.6   1.0   6.9   7.2   1.9   within 0/16
+  webots_yoloe b cam FD grad   n 16    3.6   3.4   1.0  12.2   7.3   2.6   within 0/16
+reading: (a) width < 2 cm where (c) is ~6 cm => cause 1 (the camera's inward size goes into theta); (b) at the truth => cause 2 (the GN stop point)

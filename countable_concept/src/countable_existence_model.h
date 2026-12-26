@@ -44,11 +44,12 @@
 //   This is exactly the binary model the look gain prices (EG1, existence_information.h: I(E;Y) with P(Y=1|E) = 1 − (1 − P_D)(1 − p_f),
 //   P(Y=1|¬E) = p_f): the update delivers what the offer promised, given the same P_D and p_f (review §3.4).
 //
-//   DECISION. Consumers read p and price it (the controller's OX1 weighs an obstacle by p). Keeping a node therefore costs a consumer
-//   exactly its expected cost p·C, which is correct; deleting it replaces p by 0, which changes every consumer's expected cost by p·C
-//   and throws away the geometry the node holds. The two differ by nothing only when p = 0 in the number consumers read — the
-//   published float has UNDERFLOWED (L ≲ −88.7). That is the rule: delete iff the published p, times the node's in-room mass, is 0.
-//   No 0.12, no debounce. The in-room mass is the share of the pose quadrature inside the room polygon: a node of THIS room whose
+//   DECISION (owner ruling 2026-12-19, option 2 — REPLACES the EX1 underflow rule). Keeping a node is the model with one more object;
+//   L is already its evidence ratio against the model without it. Delete when the data favour "no object": L < 0, i.e. the published
+//   p, times the node's in-room mass, below ½. No new constant (½ is where the two models are equally probable); the hazard and the
+//   occlusion hold (P_D = 0 ⇒ no evidence) still protect a real object that is merely out of view. Consumers still read p (option 1).
+//   The old rule (delete only when the float p underflowed, L ≲ −88.7) kept bed_30 on the radiator for minutes (Fable verdict §1.5).
+//   The in-room mass is the share of the pose quadrature inside the room polygon: a node of THIS room whose
 //   whole pose belief is outside it has P(an object of the class in this room at this node) = 0. (This replaces the out-of-room
 //   constant 1.5; ⚠ resolution = the 3×3 quadrature, i.e. "outside" means beyond ±√3σ.)
 //
@@ -476,7 +477,7 @@ inline float in_room_mass(const std::vector<Eigen::Vector2f>& poly, const Eigen:
 // a float (L ≲ −88.7).
 inline float p_of(double L) { return 1.0f / (1.0f + std::exp(-static_cast<float>(L))); }
 
-// Keep the node iff the probability consumers read is not 0 (see DECISION above).
-inline bool keep(float p_room) { return p_room > 0.0f; }
+// Keep the node while the data favour it: p·in-room ≥ ½ ⇔ L ≥ 0 at full in-room mass (see DECISION above).
+inline bool keep(float p_room) { return p_room >= 0.5f; }
 
 }  // namespace rc::countable::existence

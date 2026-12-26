@@ -1,0 +1,341 @@
+######## tourEN tourEP
+
+===== tourEN: per class (live track logs, bench scoring; births = n_objects + phantoms)
+       class  n_objects  e_xy_mean  e_xy_final  e_yaw_mean  e_yaw_final  e_size_mean  e_size_final  n_phantom  n_miss
+         bed          1      0.067       0.023       0.008        0.045        0.128         0.144          0       0
+       chair          5      0.131       0.126       0.475        0.443        0.137         0.149          0       1
+        hood          1      0.184       0.097       0.010        0.000        0.369         0.358          1       0
+  nightstand          2      0.030       0.023       0.067        0.044        0.030         0.030          3       0
+refrigerator          1      0.101       0.106       0.019        0.026        0.072         0.070          0       0
+       table          0        NaN         NaN         NaN          NaN          NaN           NaN          5       1
+      toilet          0        NaN         NaN         NaN          NaN          NaN           NaN          0       1
+
+----- tourEN: per object (|error| time-mean / final)
+           node        class           gt  e_xy_m_mean  e_xy_m_final  e_yaw_rad_mean  e_yaw_rad_final  e_w_mean  e_w_final  e_d_mean  e_d_final  e_h_mean  e_h_final  e_size_m_mean  e_size_m_final
+         bed_28          bed        BED_1        0.067         0.023           0.008            0.045     0.147      0.192     0.081      0.067       NaN        NaN          0.128           0.144
+      chair_320        chair      CHAIR_2        0.184         0.149           0.271            0.070     0.058      0.056     0.112      0.074     0.140      0.152          0.119           0.103
+      chair_321        chair      CHAIR_1        0.278         0.278           0.092            0.092     0.029      0.029     0.352      0.352     0.083      0.083          0.210           0.210
+      chair_322        chair      CHAIR_0        0.095         0.119           1.937            1.962     0.028      0.006     0.111      0.083     0.176      0.194          0.124           0.122
+      chair_323        chair      CHAIR_4        0.043         0.054           0.039            0.073     0.050      0.040     0.038      0.041     0.178      0.189          0.109           0.114
+      chair_324        chair      CHAIR_3        0.056         0.029           0.035            0.019     0.037      0.050     0.042      0.070     0.205      0.331          0.123           0.197
+        hood_29         hood       HOOD_0        0.184         0.097           0.010            0.000     0.482      0.457     0.194      0.218       NaN        NaN          0.369           0.358
+  nightstand_52   nightstand NIGHTSTAND_L        0.012         0.014           0.054            0.030     0.046      0.068     0.020      0.024     0.017      0.017          0.031           0.043
+  nightstand_53   nightstand NIGHTSTAND_R        0.048         0.031           0.080            0.058     0.031      0.013     0.010      0.003     0.029      0.027          0.030           0.017
+refrigerator_26 refrigerator     FRIDGE_0        0.101         0.106           0.019            0.026     0.070      0.052     0.087      0.102     0.051      0.043          0.072           0.070
+
+----- tourEN: sofa agent vs SOFA_0 / ARMCHAIR_0 (last measured row)
+  node         gt  n_updates  e_xy_m  e_dim_small  e_dim_large    e_h  e_yaw_mod_pi  est_w  est_d  est_h
+sofa_1 ARMCHAIR_0          5   0.414        0.008        0.787 -0.050         0.051  1.887  1.008  0.756
+sofa_2 ARMCHAIR_0          3   0.379        0.052        0.058 -0.041         0.833  1.158  1.052  0.764
+sofa_3     SOFA_0         69   0.136       -0.216       -0.187 -0.007         1.484  1.614  0.784  0.798
+sofa_4 ARMCHAIR_0          7   0.800       -0.105        0.600  0.039         0.631  1.700  0.895  0.844
+PHANTOM hood_30
+PHANTOM nightstand_49
+PHANTOM nightstand_50
+PHANTOM nightstand_51
+PHANTOM table_65
+PHANTOM table_66
+PHANTOM table_67
+PHANTOM table_68
+PHANTOM table_69
+MISS CHAIR_5
+MISS TABLE_ROUND
+MISS TOILET_1
+
+===== tourEP: per class (live track logs, bench scoring; births = n_objects + phantoms)
+       class  n_objects  e_xy_mean  e_xy_final  e_yaw_mean  e_yaw_final  e_size_mean  e_size_final  n_phantom  n_miss
+         bed          1      0.133       0.469       0.163        0.047        0.237         0.804          0       0
+       chair          6      0.133       0.146       0.910        0.972        0.109         0.088          0       0
+        hood          0        NaN         NaN         NaN          NaN          NaN           NaN          1       1
+  nightstand          2      0.024       0.025       0.247        0.793        0.060         0.068          0       0
+refrigerator          1      0.065       0.034       0.045        0.028        0.050         0.033          0       0
+       table          1      0.232       0.134       0.000        0.000        0.500         0.613          3       0
+      toilet          1      0.174       0.160       0.038        0.020        0.085         0.071          0       0
+
+----- tourEP: per object (|error| time-mean / final)
+           node        class           gt  e_xy_m_mean  e_xy_m_final  e_yaw_rad_mean  e_yaw_rad_final  e_w_mean  e_w_final  e_d_mean  e_d_final  e_h_mean  e_h_final  e_size_m_mean  e_size_m_final
+         bed_28          bed        BED_1        0.133         0.469           0.163            0.047     0.237      1.135     0.165      0.070       NaN        NaN          0.237           0.804
+      chair_320        chair      CHAIR_1        0.163         0.121           2.439            1.594     0.021      0.025     0.191      0.141     0.201      0.061          0.173           0.090
+      chair_321        chair      CHAIR_2        0.151         0.285           1.281            2.475     0.037      0.007     0.116      0.067     0.165      0.200          0.126           0.122
+      chair_322        chair      CHAIR_0        0.323         0.326           1.667            1.691     0.050      0.078     0.066      0.044     0.170      0.187          0.113           0.120
+      chair_323        chair      CHAIR_4        0.039         0.014           0.023            0.005     0.036      0.038     0.031      0.030     0.123      0.068          0.077           0.048
+      chair_324        chair      CHAIR_3        0.079         0.105           0.031            0.054     0.026      0.024     0.036      0.056     0.095      0.072          0.064           0.055
+      chair_325        chair      CHAIR_5        0.045         0.023           0.021            0.009     0.022      0.026     0.044      0.037     0.173      0.153          0.104           0.092
+  nightstand_49   nightstand NIGHTSTAND_R        0.035         0.029           0.371            1.577     0.099      0.023     0.031      0.102     0.015      0.023          0.066           0.062
+  nightstand_50   nightstand NIGHTSTAND_L        0.014         0.020           0.123            0.010     0.087      0.122     0.019      0.042     0.008      0.008          0.053           0.075
+refrigerator_26 refrigerator     FRIDGE_0        0.065         0.034           0.045            0.028     0.066      0.049     0.043      0.007     0.032      0.030          0.050           0.033
+       table_66        table  TABLE_ROUND        0.232         0.134           0.000            0.000     0.722      1.030     0.414      0.256     0.013      0.018          0.500           0.613
+      toilet_14       toilet     TOILET_1        0.174         0.160           0.038            0.020     0.118      0.100     0.018      0.011       NaN        NaN          0.085           0.071
+
+----- tourEP: sofa agent vs SOFA_0 / ARMCHAIR_0 (last measured row)
+   node         gt  n_updates  e_xy_m  e_dim_small  e_dim_large    e_h  e_yaw_mod_pi  est_w  est_d  est_h
+ sofa_1 ARMCHAIR_0         30   0.386       -0.625       -0.089 -0.075         0.098  0.375  1.011  0.730
+sofa_10     SOFA_0        151   0.195       -0.056       -0.330 -0.022         1.524  1.471  0.944  0.783
+sofa_11 ARMCHAIR_0          1   0.419       -0.618       -0.106  0.026         0.052  0.382  0.994  0.832
+sofa_12 ARMCHAIR_0          1   0.403       -0.508       -0.123  0.022         0.083  0.492  0.977  0.828
+sofa_13 ARMCHAIR_0          3   0.370       -0.619       -0.133  0.022         0.028  0.381  0.967  0.827
+sofa_14 ARMCHAIR_0          9   0.533       -0.300        0.875 -0.028         1.554  1.975  0.700  0.777
+sofa_15 ARMCHAIR_0          1   0.528       -0.294        0.876 -0.029         1.549  1.976  0.706  0.776
+sofa_16 ARMCHAIR_0          1   0.533       -0.295        0.875 -0.029         1.554  1.975  0.705  0.777
+sofa_17     SOFA_0          2   0.478        0.217        1.004 -0.262         1.554  2.805  1.217  0.543
+sofa_18 ARMCHAIR_0          2   0.599       -0.087        0.011 -0.056         1.405  1.111  0.913  0.749
+ sofa_2     SOFA_0         96   0.487       -0.157       -0.879 -0.002         1.499  0.843  0.921  0.803
+ sofa_6     SOFA_0          3   1.185       -0.080        0.593  0.044         0.011  2.394  0.920  0.849
+ sofa_7 ARMCHAIR_0          1   0.389       -0.711       -0.093  0.011         0.005  0.289  1.007  0.816
+ sofa_8 ARMCHAIR_0          1   0.378       -0.642       -0.118  0.021         0.005  0.358  0.982  0.827
+ sofa_9 ARMCHAIR_0          1   0.419       -0.798       -0.027 -0.020         0.047  0.202  1.073  0.785
+PHANTOM hood_29
+PHANTOM table_65
+PHANTOM table_67
+PHANTOM table_68
+MISS HOOD_0
+
+===== PAIRED per GT object, matched in both tours (B - A; negative = B better), objects tourEN/tourEP
+          gt      class_A          node_A          node_B  d_e_xy_m_mean  d_e_xy_m_final  d_e_yaw_rad_mean  d_e_yaw_rad_final  d_e_w_mean  d_e_w_final  d_e_d_mean  d_e_d_final  d_e_h_mean  d_e_h_final  d_e_size_m_mean  d_e_size_m_final
+       BED_1          bed          bed_28          bed_28          0.066           0.446             0.154              0.002       0.091        0.943       0.084        0.003         NaN          NaN            0.109             0.660
+     CHAIR_2        chair       chair_320       chair_321         -0.032           0.136             1.010              2.405      -0.021       -0.049       0.004       -0.007       0.025        0.048            0.007             0.019
+     CHAIR_1        chair       chair_321       chair_320         -0.115          -0.157             2.347              1.502      -0.008       -0.005      -0.161       -0.212       0.118       -0.022           -0.037            -0.120
+     CHAIR_0        chair       chair_322       chair_322          0.228           0.207            -0.270             -0.271       0.023        0.073      -0.046       -0.039      -0.006       -0.007           -0.010            -0.002
+     CHAIR_4        chair       chair_323       chair_323         -0.004          -0.040            -0.016             -0.067      -0.013       -0.002      -0.007       -0.011      -0.055       -0.121           -0.032            -0.066
+     CHAIR_3        chair       chair_324       chair_324          0.024           0.076            -0.004              0.036      -0.010       -0.026      -0.006       -0.014      -0.110       -0.259           -0.059            -0.143
+NIGHTSTAND_L   nightstand   nightstand_52   nightstand_50          0.002           0.006             0.069             -0.020       0.041        0.054      -0.001        0.018      -0.009       -0.009            0.022             0.032
+NIGHTSTAND_R   nightstand   nightstand_53   nightstand_49         -0.013          -0.002             0.290              1.519       0.068        0.011       0.021        0.099      -0.013       -0.003            0.037             0.045
+    FRIDGE_0 refrigerator refrigerator_26 refrigerator_26         -0.036          -0.073             0.026              0.002      -0.003       -0.003      -0.044       -0.094      -0.019       -0.014           -0.022            -0.037
+
+----- per class mean of the paired differences
+              d_e_xy_m_mean  d_e_xy_m_final  d_e_yaw_rad_mean  d_e_yaw_rad_final  d_e_w_mean  d_e_w_final  d_e_d_mean  d_e_d_final  d_e_h_mean  d_e_h_final  d_e_size_m_mean  d_e_size_m_final
+class_A                                                                                                                                                                                       
+bed                   0.066           0.446             0.154              0.002       0.091        0.943       0.084        0.003         NaN          NaN            0.109             0.660
+chair                 0.020           0.044             0.613              0.721      -0.006       -0.002      -0.043       -0.057      -0.005       -0.072           -0.026            -0.062
+nightstand           -0.006           0.002             0.180              0.749       0.055        0.033       0.010        0.059      -0.011       -0.006            0.029             0.038
+refrigerator         -0.036          -0.073             0.026              0.002      -0.003       -0.003      -0.044       -0.094      -0.019       -0.014           -0.022            -0.037
+
+----- births / phantoms / misses per class:
+tourEN {'bed': (1, 0, 0), 'chair': (5, 0, 1), 'hood': (1, 1, 0), 'nightstand': (2, 3, 0), 'refrigerator': (1, 0, 0), 'table': (0, 5, 1), 'toilet': (0, 0, 1)} (n_objects, phantoms, misses)
+tourEP {'bed': (1, 0, 0), 'chair': (6, 0, 0), 'hood': (0, 1, 1), 'nightstand': (2, 0, 0), 'refrigerator': (1, 0, 0), 'table': (1, 3, 0), 'toilet': (1, 0, 0)} (n_objects, phantoms, misses)
+######## tourEO tourEQ
+
+===== tourEO: per class (live track logs, bench scoring; births = n_objects + phantoms)
+       class  n_objects  e_xy_mean  e_xy_final  e_yaw_mean  e_yaw_final  e_size_mean  e_size_final  n_phantom  n_miss
+         bed          1      0.029       0.030       0.010        0.005        0.048         0.056          0       0
+       chair          5      0.078       0.031       0.330        0.265        0.079         0.068          2       1
+        hood          1      0.140       0.217       0.046        0.068        0.320         0.348          0       0
+  nightstand          2      0.035       0.031       0.007        0.012        0.019         0.020          0       0
+refrigerator          1      0.031       0.039       0.004        0.009        0.052         0.027          0       0
+       table          1      0.251       0.102       0.000        0.000        0.182         0.137          2       0
+      toilet          1      0.172       0.165       0.007        0.001        0.069         0.068          0       0
+
+----- tourEO: per object (|error| time-mean / final)
+           node        class           gt  e_xy_m_mean  e_xy_m_final  e_yaw_rad_mean  e_yaw_rad_final  e_w_mean  e_w_final  e_d_mean  e_d_final  e_h_mean  e_h_final  e_size_m_mean  e_size_m_final
+         bed_28          bed        BED_1        0.029         0.030           0.010            0.005     0.058      0.068     0.031      0.040       NaN        NaN          0.048           0.056
+      chair_320        chair      CHAIR_2        0.062         0.030           0.039            0.010     0.030      0.020     0.083      0.141     0.044      0.017          0.059           0.083
+      chair_323        chair      CHAIR_4        0.047         0.032           0.017            0.016     0.020      0.019     0.041      0.027     0.142      0.135          0.087           0.080
+      chair_324        chair      CHAIR_3        0.065         0.033           0.022            0.019     0.016      0.007     0.036      0.095     0.122      0.056          0.079           0.064
+      chair_325        chair      CHAIR_5        0.031         0.012           0.016            0.011     0.015      0.015     0.022      0.015     0.130      0.050          0.077           0.032
+      chair_326        chair      CHAIR_0        0.187         0.050           1.558            1.268     0.036      0.036     0.053      0.046     0.149      0.126          0.094           0.080
+        hood_29         hood       HOOD_0        0.140         0.217           0.046            0.068     0.408      0.439     0.181      0.223       NaN        NaN          0.320           0.348
+  nightstand_49   nightstand NIGHTSTAND_R        0.037         0.036           0.008            0.011     0.016      0.015     0.028      0.019     0.013      0.013          0.020           0.016
+  nightstand_50   nightstand NIGHTSTAND_L        0.033         0.027           0.006            0.013     0.024      0.037     0.013      0.015     0.010      0.010          0.018           0.024
+refrigerator_26 refrigerator     FRIDGE_0        0.031         0.039           0.004            0.009     0.046      0.033     0.068      0.025     0.031      0.022          0.052           0.027
+       table_67        table  TABLE_ROUND        0.251         0.102           0.000            0.000     0.267      0.212     0.147      0.107     0.014      0.011          0.182           0.137
+      toilet_14       toilet     TOILET_1        0.172         0.165           0.007            0.001     0.096      0.096     0.017      0.015       NaN        NaN          0.069           0.068
+
+----- tourEO: sofa agent vs SOFA_0 / ARMCHAIR_0 (last measured row)
+  node         gt  n_updates  e_xy_m  e_dim_small  e_dim_large    e_h  e_yaw_mod_pi  est_w  est_d  est_h
+sofa_1 ARMCHAIR_0          8   0.138       -0.061        0.014 -0.039         1.517  1.114  0.939  0.766
+sofa_2     SOFA_0          1   0.236       -0.019       -0.222  0.044         1.531  1.579  0.981  0.850
+sofa_3 ARMCHAIR_0         32   0.439       -0.182        0.706 -0.019         1.554  1.806  0.818  0.786
+sofa_5     SOFA_0        102   0.035       -0.090       -0.037 -0.004         1.557  1.763  0.910  0.801
+sofa_6 ARMCHAIR_0         13   0.801       -0.304        1.001 -0.024         1.289  2.101  0.696  0.781
+sofa_7     SOFA_0         40   0.032       -0.032        0.077 -0.009         1.525  1.877  0.968  0.796
+PHANTOM chair_321
+PHANTOM chair_322
+PHANTOM table_65
+PHANTOM table_66
+MISS CHAIR_1
+
+===== tourEQ: per class (live track logs, bench scoring; births = n_objects + phantoms)
+       class  n_objects  e_xy_mean  e_xy_final  e_yaw_mean  e_yaw_final  e_size_mean  e_size_final  n_phantom  n_miss
+         bed          1      0.036       0.021       0.015        0.013        0.093         0.103          0       0
+       chair          5      0.083       0.086       0.352        0.286        0.089         0.091          1       1
+        hood          1      0.157       0.118       0.031        0.024        0.325         0.284          0       0
+  nightstand          2      0.023       0.017       0.018        0.020        0.015         0.015          0       0
+refrigerator          1      0.036       0.020       0.007        0.005        0.051         0.031          0       0
+       table          1      0.291       0.130       0.000        0.000        0.253         0.258          3       0
+      toilet          1      0.142       0.172       0.011        0.014        0.069         0.068          0       0
+
+----- tourEQ: per object (|error| time-mean / final)
+           node        class           gt  e_xy_m_mean  e_xy_m_final  e_yaw_rad_mean  e_yaw_rad_final  e_w_mean  e_w_final  e_d_mean  e_d_final  e_h_mean  e_h_final  e_size_m_mean  e_size_m_final
+         bed_28          bed        BED_1        0.036         0.021           0.015            0.013     0.126      0.137     0.037      0.051       NaN        NaN          0.093           0.103
+      chair_320        chair      CHAIR_2        0.140         0.272           0.541            1.392     0.032      0.084     0.133      0.399     0.131      0.055          0.122           0.238
+      chair_321        chair      CHAIR_1        0.113         0.051           1.164            0.001     0.053      0.015     0.140      0.115     0.080      0.067          0.108           0.077
+      chair_323        chair      CHAIR_4        0.056         0.035           0.021            0.016     0.021      0.023     0.037      0.023     0.120      0.054          0.074           0.036
+      chair_324        chair      CHAIR_3        0.056         0.054           0.017            0.015     0.022      0.023     0.024      0.032     0.086      0.022          0.055           0.026
+      chair_325        chair      CHAIR_5        0.050         0.018           0.018            0.004     0.017      0.016     0.026      0.011     0.144      0.131          0.086           0.076
+        hood_29         hood       HOOD_0        0.157         0.118           0.031            0.024     0.422      0.345     0.178      0.205       NaN        NaN          0.325           0.284
+  nightstand_49   nightstand NIGHTSTAND_R        0.023         0.014           0.024            0.032     0.005      0.007     0.005      0.003     0.021      0.027          0.013           0.016
+  nightstand_50   nightstand NIGHTSTAND_L        0.024         0.020           0.012            0.008     0.025      0.023     0.007      0.000     0.010      0.009          0.017           0.014
+refrigerator_26 refrigerator     FRIDGE_0        0.036         0.020           0.007            0.005     0.043      0.046     0.066      0.019     0.025      0.021          0.051           0.031
+       table_67        table  TABLE_ROUND        0.291         0.130           0.000            0.000     0.311      0.297     0.286      0.333     0.011      0.011          0.253           0.258
+      toilet_14       toilet     TOILET_1        0.142         0.172           0.011            0.014     0.094      0.094     0.027      0.023       NaN        NaN          0.069           0.068
+
+----- tourEQ: sofa agent vs SOFA_0 / ARMCHAIR_0 (last measured row)
+   node         gt  n_updates  e_xy_m  e_dim_small  e_dim_large    e_h  e_yaw_mod_pi  est_w  est_d  est_h
+ sofa_1 ARMCHAIR_0         30   0.498       -0.730       -0.204  0.042         0.333  0.270  0.896  0.848
+sofa_10 ARMCHAIR_0          1   0.314       -0.405        0.133  0.007         1.569  1.233  0.595  0.812
+sofa_11 ARMCHAIR_0          5   0.421       -0.137        0.524  0.073         0.110  1.624  0.863  0.878
+ sofa_2     SOFA_0          4   0.774       -0.612       -0.741  0.007         1.298  0.388  1.059  0.812
+ sofa_4     SOFA_0          1   0.778       -0.613       -0.742  0.007         1.301  0.387  1.059  0.812
+ sofa_5 ARMCHAIR_0         13   0.645       -0.327        0.754 -0.044         1.556  1.854  0.673  0.762
+ sofa_6     SOFA_0         25   0.206       -0.003        0.043  0.003         1.558  1.843  0.997  0.808
+PHANTOM chair_322
+PHANTOM table_65
+PHANTOM table_66
+PHANTOM table_68
+MISS CHAIR_0
+
+===== PAIRED per GT object, matched in both tours (B - A; negative = B better), objects tourEO/tourEQ
+          gt      class_A          node_A          node_B  d_e_xy_m_mean  d_e_xy_m_final  d_e_yaw_rad_mean  d_e_yaw_rad_final  d_e_w_mean  d_e_w_final  d_e_d_mean  d_e_d_final  d_e_h_mean  d_e_h_final  d_e_size_m_mean  d_e_size_m_final
+       BED_1          bed          bed_28          bed_28          0.007          -0.009             0.005              0.008       0.068        0.069       0.005        0.010         NaN          NaN            0.046             0.047
+     CHAIR_2        chair       chair_320       chair_320          0.078           0.243             0.502              1.382       0.003        0.064       0.050        0.259       0.087        0.038            0.063             0.155
+     CHAIR_4        chair       chair_323       chair_323          0.009           0.002             0.003             -0.000       0.000        0.003      -0.004       -0.004      -0.023       -0.081           -0.013            -0.044
+     CHAIR_3        chair       chair_324       chair_324         -0.009           0.022            -0.004             -0.004       0.006        0.016      -0.012       -0.063      -0.036       -0.033           -0.024            -0.038
+     CHAIR_5        chair       chair_325       chair_325          0.018           0.006             0.002             -0.007       0.002        0.001       0.005       -0.004       0.013        0.080            0.008             0.045
+      HOOD_0         hood         hood_29         hood_29          0.017          -0.099            -0.015             -0.044       0.014       -0.094      -0.002       -0.018         NaN          NaN            0.005            -0.064
+NIGHTSTAND_R   nightstand   nightstand_49   nightstand_49         -0.014          -0.022             0.016              0.021      -0.012       -0.008      -0.023       -0.016       0.008        0.013           -0.007            -0.000
+NIGHTSTAND_L   nightstand   nightstand_50   nightstand_50         -0.009          -0.007             0.006             -0.004       0.001       -0.014      -0.006       -0.015      -0.000       -0.001           -0.001            -0.009
+    FRIDGE_0 refrigerator refrigerator_26 refrigerator_26          0.004          -0.019             0.003             -0.004      -0.002        0.012      -0.002       -0.006      -0.006       -0.000           -0.001             0.004
+ TABLE_ROUND        table        table_67        table_67          0.040           0.028             0.000              0.000       0.044        0.085       0.139        0.226      -0.003        0.001            0.071             0.120
+    TOILET_1       toilet       toilet_14       toilet_14         -0.030           0.007             0.004              0.014      -0.002       -0.002       0.010        0.008         NaN          NaN            0.000            -0.000
+
+----- per class mean of the paired differences
+              d_e_xy_m_mean  d_e_xy_m_final  d_e_yaw_rad_mean  d_e_yaw_rad_final  d_e_w_mean  d_e_w_final  d_e_d_mean  d_e_d_final  d_e_h_mean  d_e_h_final  d_e_size_m_mean  d_e_size_m_final
+class_A                                                                                                                                                                                       
+bed                   0.007          -0.009             0.005              0.008       0.068        0.069       0.005        0.010         NaN          NaN            0.046             0.047
+chair                 0.024           0.068             0.126              0.343       0.003        0.021       0.009        0.047       0.010        0.001            0.009             0.030
+hood                  0.017          -0.099            -0.015             -0.044       0.014       -0.094      -0.002       -0.018         NaN          NaN            0.005            -0.064
+nightstand           -0.012          -0.014             0.011              0.008      -0.005       -0.011      -0.015       -0.016       0.004        0.006           -0.004            -0.005
+refrigerator          0.004          -0.019             0.003             -0.004      -0.002        0.012      -0.002       -0.006      -0.006       -0.000           -0.001             0.004
+table                 0.040           0.028             0.000              0.000       0.044        0.085       0.139        0.226      -0.003        0.001            0.071             0.120
+toilet               -0.030           0.007             0.004              0.014      -0.002       -0.002       0.010        0.008         NaN          NaN            0.000            -0.000
+
+----- births / phantoms / misses per class:
+tourEO {'bed': (1, 0, 0), 'chair': (5, 2, 1), 'hood': (1, 0, 0), 'nightstand': (2, 0, 0), 'refrigerator': (1, 0, 0), 'table': (1, 2, 0), 'toilet': (1, 0, 0)} (n_objects, phantoms, misses)
+tourEQ {'bed': (1, 0, 0), 'chair': (5, 1, 1), 'hood': (1, 0, 0), 'nightstand': (2, 0, 0), 'refrigerator': (1, 0, 0), 'table': (1, 3, 0), 'toilet': (1, 0, 0)} (n_objects, phantoms, misses)
+######## tourEP tourEQ
+
+===== tourEP: per class (live track logs, bench scoring; births = n_objects + phantoms)
+       class  n_objects  e_xy_mean  e_xy_final  e_yaw_mean  e_yaw_final  e_size_mean  e_size_final  n_phantom  n_miss
+         bed          1      0.133       0.469       0.163        0.047        0.237         0.804          0       0
+       chair          6      0.133       0.146       0.910        0.972        0.109         0.088          0       0
+        hood          0        NaN         NaN         NaN          NaN          NaN           NaN          1       1
+  nightstand          2      0.024       0.025       0.247        0.793        0.060         0.068          0       0
+refrigerator          1      0.065       0.034       0.045        0.028        0.050         0.033          0       0
+       table          1      0.232       0.134       0.000        0.000        0.500         0.613          3       0
+      toilet          1      0.174       0.160       0.038        0.020        0.085         0.071          0       0
+
+----- tourEP: per object (|error| time-mean / final)
+           node        class           gt  e_xy_m_mean  e_xy_m_final  e_yaw_rad_mean  e_yaw_rad_final  e_w_mean  e_w_final  e_d_mean  e_d_final  e_h_mean  e_h_final  e_size_m_mean  e_size_m_final
+         bed_28          bed        BED_1        0.133         0.469           0.163            0.047     0.237      1.135     0.165      0.070       NaN        NaN          0.237           0.804
+      chair_320        chair      CHAIR_1        0.163         0.121           2.439            1.594     0.021      0.025     0.191      0.141     0.201      0.061          0.173           0.090
+      chair_321        chair      CHAIR_2        0.151         0.285           1.281            2.475     0.037      0.007     0.116      0.067     0.165      0.200          0.126           0.122
+      chair_322        chair      CHAIR_0        0.323         0.326           1.667            1.691     0.050      0.078     0.066      0.044     0.170      0.187          0.113           0.120
+      chair_323        chair      CHAIR_4        0.039         0.014           0.023            0.005     0.036      0.038     0.031      0.030     0.123      0.068          0.077           0.048
+      chair_324        chair      CHAIR_3        0.079         0.105           0.031            0.054     0.026      0.024     0.036      0.056     0.095      0.072          0.064           0.055
+      chair_325        chair      CHAIR_5        0.045         0.023           0.021            0.009     0.022      0.026     0.044      0.037     0.173      0.153          0.104           0.092
+  nightstand_49   nightstand NIGHTSTAND_R        0.035         0.029           0.371            1.577     0.099      0.023     0.031      0.102     0.015      0.023          0.066           0.062
+  nightstand_50   nightstand NIGHTSTAND_L        0.014         0.020           0.123            0.010     0.087      0.122     0.019      0.042     0.008      0.008          0.053           0.075
+refrigerator_26 refrigerator     FRIDGE_0        0.065         0.034           0.045            0.028     0.066      0.049     0.043      0.007     0.032      0.030          0.050           0.033
+       table_66        table  TABLE_ROUND        0.232         0.134           0.000            0.000     0.722      1.030     0.414      0.256     0.013      0.018          0.500           0.613
+      toilet_14       toilet     TOILET_1        0.174         0.160           0.038            0.020     0.118      0.100     0.018      0.011       NaN        NaN          0.085           0.071
+
+----- tourEP: sofa agent vs SOFA_0 / ARMCHAIR_0 (last measured row)
+   node         gt  n_updates  e_xy_m  e_dim_small  e_dim_large    e_h  e_yaw_mod_pi  est_w  est_d  est_h
+ sofa_1 ARMCHAIR_0         30   0.386       -0.625       -0.089 -0.075         0.098  0.375  1.011  0.730
+sofa_10     SOFA_0        151   0.195       -0.056       -0.330 -0.022         1.524  1.471  0.944  0.783
+sofa_11 ARMCHAIR_0          1   0.419       -0.618       -0.106  0.026         0.052  0.382  0.994  0.832
+sofa_12 ARMCHAIR_0          1   0.403       -0.508       -0.123  0.022         0.083  0.492  0.977  0.828
+sofa_13 ARMCHAIR_0          3   0.370       -0.619       -0.133  0.022         0.028  0.381  0.967  0.827
+sofa_14 ARMCHAIR_0          9   0.533       -0.300        0.875 -0.028         1.554  1.975  0.700  0.777
+sofa_15 ARMCHAIR_0          1   0.528       -0.294        0.876 -0.029         1.549  1.976  0.706  0.776
+sofa_16 ARMCHAIR_0          1   0.533       -0.295        0.875 -0.029         1.554  1.975  0.705  0.777
+sofa_17     SOFA_0          2   0.478        0.217        1.004 -0.262         1.554  2.805  1.217  0.543
+sofa_18 ARMCHAIR_0          2   0.599       -0.087        0.011 -0.056         1.405  1.111  0.913  0.749
+ sofa_2     SOFA_0         96   0.487       -0.157       -0.879 -0.002         1.499  0.843  0.921  0.803
+ sofa_6     SOFA_0          3   1.185       -0.080        0.593  0.044         0.011  2.394  0.920  0.849
+ sofa_7 ARMCHAIR_0          1   0.389       -0.711       -0.093  0.011         0.005  0.289  1.007  0.816
+ sofa_8 ARMCHAIR_0          1   0.378       -0.642       -0.118  0.021         0.005  0.358  0.982  0.827
+ sofa_9 ARMCHAIR_0          1   0.419       -0.798       -0.027 -0.020         0.047  0.202  1.073  0.785
+PHANTOM hood_29
+PHANTOM table_65
+PHANTOM table_67
+PHANTOM table_68
+MISS HOOD_0
+
+===== tourEQ: per class (live track logs, bench scoring; births = n_objects + phantoms)
+       class  n_objects  e_xy_mean  e_xy_final  e_yaw_mean  e_yaw_final  e_size_mean  e_size_final  n_phantom  n_miss
+         bed          1      0.036       0.021       0.015        0.013        0.093         0.103          0       0
+       chair          5      0.083       0.086       0.352        0.286        0.089         0.091          1       1
+        hood          1      0.157       0.118       0.031        0.024        0.325         0.284          0       0
+  nightstand          2      0.023       0.017       0.018        0.020        0.015         0.015          0       0
+refrigerator          1      0.036       0.020       0.007        0.005        0.051         0.031          0       0
+       table          1      0.291       0.130       0.000        0.000        0.253         0.258          3       0
+      toilet          1      0.142       0.172       0.011        0.014        0.069         0.068          0       0
+
+----- tourEQ: per object (|error| time-mean / final)
+           node        class           gt  e_xy_m_mean  e_xy_m_final  e_yaw_rad_mean  e_yaw_rad_final  e_w_mean  e_w_final  e_d_mean  e_d_final  e_h_mean  e_h_final  e_size_m_mean  e_size_m_final
+         bed_28          bed        BED_1        0.036         0.021           0.015            0.013     0.126      0.137     0.037      0.051       NaN        NaN          0.093           0.103
+      chair_320        chair      CHAIR_2        0.140         0.272           0.541            1.392     0.032      0.084     0.133      0.399     0.131      0.055          0.122           0.238
+      chair_321        chair      CHAIR_1        0.113         0.051           1.164            0.001     0.053      0.015     0.140      0.115     0.080      0.067          0.108           0.077
+      chair_323        chair      CHAIR_4        0.056         0.035           0.021            0.016     0.021      0.023     0.037      0.023     0.120      0.054          0.074           0.036
+      chair_324        chair      CHAIR_3        0.056         0.054           0.017            0.015     0.022      0.023     0.024      0.032     0.086      0.022          0.055           0.026
+      chair_325        chair      CHAIR_5        0.050         0.018           0.018            0.004     0.017      0.016     0.026      0.011     0.144      0.131          0.086           0.076
+        hood_29         hood       HOOD_0        0.157         0.118           0.031            0.024     0.422      0.345     0.178      0.205       NaN        NaN          0.325           0.284
+  nightstand_49   nightstand NIGHTSTAND_R        0.023         0.014           0.024            0.032     0.005      0.007     0.005      0.003     0.021      0.027          0.013           0.016
+  nightstand_50   nightstand NIGHTSTAND_L        0.024         0.020           0.012            0.008     0.025      0.023     0.007      0.000     0.010      0.009          0.017           0.014
+refrigerator_26 refrigerator     FRIDGE_0        0.036         0.020           0.007            0.005     0.043      0.046     0.066      0.019     0.025      0.021          0.051           0.031
+       table_67        table  TABLE_ROUND        0.291         0.130           0.000            0.000     0.311      0.297     0.286      0.333     0.011      0.011          0.253           0.258
+      toilet_14       toilet     TOILET_1        0.142         0.172           0.011            0.014     0.094      0.094     0.027      0.023       NaN        NaN          0.069           0.068
+
+----- tourEQ: sofa agent vs SOFA_0 / ARMCHAIR_0 (last measured row)
+   node         gt  n_updates  e_xy_m  e_dim_small  e_dim_large    e_h  e_yaw_mod_pi  est_w  est_d  est_h
+ sofa_1 ARMCHAIR_0         30   0.498       -0.730       -0.204  0.042         0.333  0.270  0.896  0.848
+sofa_10 ARMCHAIR_0          1   0.314       -0.405        0.133  0.007         1.569  1.233  0.595  0.812
+sofa_11 ARMCHAIR_0          5   0.421       -0.137        0.524  0.073         0.110  1.624  0.863  0.878
+ sofa_2     SOFA_0          4   0.774       -0.612       -0.741  0.007         1.298  0.388  1.059  0.812
+ sofa_4     SOFA_0          1   0.778       -0.613       -0.742  0.007         1.301  0.387  1.059  0.812
+ sofa_5 ARMCHAIR_0         13   0.645       -0.327        0.754 -0.044         1.556  1.854  0.673  0.762
+ sofa_6     SOFA_0         25   0.206       -0.003        0.043  0.003         1.558  1.843  0.997  0.808
+PHANTOM chair_322
+PHANTOM table_65
+PHANTOM table_66
+PHANTOM table_68
+MISS CHAIR_0
+
+===== PAIRED per GT object, matched in both tours (B - A; negative = B better), objects tourEP/tourEQ
+          gt      class_A          node_A          node_B  d_e_xy_m_mean  d_e_xy_m_final  d_e_yaw_rad_mean  d_e_yaw_rad_final  d_e_w_mean  d_e_w_final  d_e_d_mean  d_e_d_final  d_e_h_mean  d_e_h_final  d_e_size_m_mean  d_e_size_m_final
+       BED_1          bed          bed_28          bed_28         -0.097          -0.448            -0.148             -0.034      -0.111       -0.998      -0.128       -0.019         NaN          NaN           -0.144            -0.700
+     CHAIR_1        chair       chair_320       chair_321         -0.050          -0.070            -1.275             -1.593       0.032       -0.010      -0.050       -0.026      -0.121        0.006           -0.065            -0.012
+     CHAIR_2        chair       chair_321       chair_320         -0.011          -0.013            -0.740             -1.083      -0.004        0.077       0.017        0.332      -0.035       -0.146           -0.003             0.116
+     CHAIR_4        chair       chair_323       chair_323          0.017           0.021            -0.002              0.010      -0.016       -0.015       0.006       -0.006      -0.003       -0.014           -0.004            -0.012
+     CHAIR_3        chair       chair_324       chair_324         -0.023          -0.051            -0.014             -0.039      -0.004       -0.001      -0.012       -0.024      -0.010       -0.050           -0.009            -0.029
+     CHAIR_5        chair       chair_325       chair_325          0.004          -0.006            -0.003             -0.005      -0.005       -0.010      -0.018       -0.025      -0.029       -0.022           -0.018            -0.016
+NIGHTSTAND_R   nightstand   nightstand_49   nightstand_49         -0.012          -0.015            -0.347             -1.544      -0.095       -0.016      -0.027       -0.099       0.005        0.003           -0.053            -0.046
+NIGHTSTAND_L   nightstand   nightstand_50   nightstand_50          0.010          -0.001            -0.112             -0.002      -0.061       -0.099      -0.012       -0.042       0.003        0.001           -0.036            -0.060
+    FRIDGE_0 refrigerator refrigerator_26 refrigerator_26         -0.029          -0.014            -0.038             -0.023      -0.023       -0.003       0.023        0.011      -0.007       -0.008            0.001            -0.002
+ TABLE_ROUND        table        table_66        table_67          0.060          -0.003             0.000              0.000      -0.412       -0.732      -0.128        0.077      -0.003       -0.006           -0.247            -0.355
+    TOILET_1       toilet       toilet_14       toilet_14         -0.032           0.012            -0.027             -0.006      -0.023       -0.006       0.009        0.012         NaN          NaN           -0.015            -0.003
+
+----- per class mean of the paired differences
+              d_e_xy_m_mean  d_e_xy_m_final  d_e_yaw_rad_mean  d_e_yaw_rad_final  d_e_w_mean  d_e_w_final  d_e_d_mean  d_e_d_final  d_e_h_mean  d_e_h_final  d_e_size_m_mean  d_e_size_m_final
+class_A                                                                                                                                                                                       
+bed                  -0.097          -0.448            -0.148             -0.034      -0.111       -0.998      -0.128       -0.019         NaN          NaN           -0.144            -0.700
+chair                -0.013          -0.024            -0.407             -0.542       0.001        0.008      -0.011        0.050      -0.039       -0.045           -0.020             0.009
+nightstand           -0.001          -0.008            -0.229             -0.773      -0.078       -0.057      -0.019       -0.071       0.004        0.002           -0.045            -0.053
+refrigerator         -0.029          -0.014            -0.038             -0.023      -0.023       -0.003       0.023        0.011      -0.007       -0.008            0.001            -0.002
+table                 0.060          -0.003             0.000              0.000      -0.412       -0.732      -0.128        0.077      -0.003       -0.006           -0.247            -0.355
+toilet               -0.032           0.012            -0.027             -0.006      -0.023       -0.006       0.009        0.012         NaN          NaN           -0.015            -0.003
+
+----- births / phantoms / misses per class:
+tourEP {'bed': (1, 0, 0), 'chair': (6, 0, 0), 'hood': (0, 1, 1), 'nightstand': (2, 0, 0), 'refrigerator': (1, 0, 0), 'table': (1, 3, 0), 'toilet': (1, 0, 0)} (n_objects, phantoms, misses)
+tourEQ {'bed': (1, 0, 0), 'chair': (5, 1, 1), 'hood': (1, 0, 0), 'nightstand': (2, 0, 0), 'refrigerator': (1, 0, 0), 'table': (1, 3, 0), 'toilet': (1, 0, 0)} (n_objects, phantoms, misses)

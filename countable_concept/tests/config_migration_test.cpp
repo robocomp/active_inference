@@ -131,7 +131,7 @@ void check_class(const std::string& obj, const std::map<std::string, std::string
 
     const std::set<std::string> excluded = {word + "Model.HeadboardHeightM", word + "Model.HeadboardThickM"};
     // keys born after the migration base (class existence, spec 2026-11-14), not renames of an old one
-    std::set<std::string> produced = {"Concept.Class", "Model.ClassAltStdM", "Model.BirthHeightNoiseM", "Model.BirthHeightOutlierFrac",
+    std::set<std::string> produced = {"Concept.Class", "Tracker.OneQuestion", "Model.ClassAltStdM", "Model.BirthHeightNoiseM", "Model.BirthHeightOutlierFrac",
                                       "Tracker.BirthAdmitPlausibility",    // final review I1: admission gate off
                                       "Model.ExistenceCarveParts",         // carve-parts (2026-11-15), no old key
                                       "Model.LabelDumpEnabled",            // eps_px measurement (plan Task 15b), temporary

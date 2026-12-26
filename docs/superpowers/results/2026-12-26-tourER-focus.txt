@@ -1,0 +1,120 @@
+
+====================================================================================================
+=== tourER   (gt: /home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_objects_tourER/gt_objects.tsv)
+
+--- F4  controller rate ([CTRL] lines of logs/controller.log; whole run)
+  lines 383   fps    p0=14.700  p5=16.710  p25=17.800  p50=18.800  p75=19.300  p95=20.590  p100=102.200
+                  period mean ms  p0=9.800  p5=48.630  p25=51.800  p50=53.300  p75=56.150  p95=59.690  p100=67.900
+                  WORST ms        p0=10.600  p5=67.350  p25=79.250  p50=88.700  p75=102.500  p95=137.810  p100=204.600
+  median fps by fifth of the lines: 19.1  18.6  18.8  19.0  17.6
+  focus-log control-cycle counter / stamp: 14.19 cycles/s overall; instantaneous p0=0.231  p5=14.085  p25=16.949  p50=19.048  p75=20.619  p95=22.727  p100=31.746
+
+--- clock alignment (epoch ms everywhere; lag = shift of the gt_pose time axis, ms)
+  track-log robot pose (room fit -> world) vs gt_pose, median distance m by lag: -3000:0.281  -2500:0.221  -2000:0.174  -1500:0.129  -1000:0.086  -500:0.043  +0:0.019  +500:0.050  +1000:0.092  +1500:0.144  +2000:0.194  +2500:0.249  +3000:0.318
+  focus-log speed vs gt_pose speed, correlation by lag: best lag +0 ms (r=0.912; lag 0: r=0.912)
+
+--- S  stability (mapped real objects; tour_stability_score definitions; per step of the published pose)
+  focused    steps   1055 (moving 898, still 157)   drift moving     204.1 cm  =   10.31 cm/m over    19.8 m of robot travel;  still      1.5 cm;  size moving    248.6 cm   S2 yaw flips 0
+  unfocused  steps  12729 (moving 10629, still 2100)   drift moving     810.6 cm  =    3.89 cm/m over   208.2 m of robot travel;  still     67.5 cm;  size moving   1300.0 cm   S2 yaw flips 2
+  unlogged   steps    247 (moving 43, still 204)   drift moving       0.1 cm  =    0.20 cm/m over     0.7 m of robot travel;  still      0.0 cm;  size moving      3.2 cm   S2 yaw flips 0
+  consistency vs tour_stability_score.score(): drift moving 1014.9 / 1014.9   still 69.0 / 69.0   size moving 1551.8 / 1551.8   flips 2 / 2   (mine / score())
+  S3 identity (nodes by 'ever held a slot'):
+    focused    births on real   9  false removals (re-born < 5 s)   2  removed   3  merged   0  phantom births   0
+    unfocused  births on real  23  false removals (re-born < 5 s)   2  removed   5  merged   3  phantom births   2
+    objects focused  :   7 seen, held at end   6, births per object 2.00
+    objects unfocused:   8 seen, held at end   6, births per object 2.25
+
+--- A  accuracy
+  (focus rows with no track-log row at or before the stamp: 724 (doors have no track log; nodes born later); rows on nodes with no real GT: excluded)
+  focused (any slot)       rows   1228   e_xy 0.009 m   e_yaw 0.007 rad   e_size 0.045 m   A2 +0.020 m (median |A2| 0.022)   fwd -0.002  lat -0.000
+  focused, path slot       rows   1201   e_xy 0.007 m   e_yaw 0.007 rad   e_size 0.045 m   A2 +0.021 m (median |A2| 0.022)   fwd -0.001  lat +0.000
+  focused, target slot     rows     27   e_xy 0.092 m   e_yaw nan rad   e_size nan m   A2 -0.048 m (median |A2| 0.048)   fwd -0.074  lat -0.051
+  focused, measured==1     rows    709   e_xy 0.170 m   e_yaw 0.009 rad   e_size 0.132 m   A2 +0.073 m (median |A2| 0.140)   fwd +0.012  lat -0.000
+  focused, measured==0     rows    519   e_xy 0.006 m   e_yaw 0.006 rad   e_size 0.043 m   A2 +0.020 m (median |A2| 0.020)   fwd -0.006  lat -0.000
+  focused rows per GT object (median e_xy m, rows):  ARMCHAIR_0:0.33/139  BED_1:0.03/85  CHAIR_4:0.01/610  CHAIR_5:0.01/18  NIGHTSTAND_L:0.05/37  SOFA_0:0.90/7  TOILET_1:0.17/332
+  interaction view         rows    134   e_xy 0.035 m   e_yaw 0.008 rad   e_size 0.101 m   A2 +0.007 m (median |A2| 0.012)   fwd +0.008  lat -0.011
+  (interaction-view rows of score(): 134; re-derived here: 134)
+
+--- F1  relevance: path slot vs the GT object truly nearest the swept body (L = 1.5 m, from gt_pose)
+  cycles with a slot 2177, without 318, outside gt_pose 0, sweep shorter than L 28
+  hit overall 0.100
+  clearance bin (m)        cycles   hits   hit fraction
+  [ 0.00,  0.10)          0      0   nan
+  [ 0.10,  0.20)          7      0   0.000
+  [ 0.20,  0.30)         92     62   0.674
+  [ 0.30,  0.50)        529     95   0.180
+  [ 0.50,  0.75)        547     35   0.064
+  [ 0.75,  1.00)        203      4   0.020
+  [ 1.00,  1.50)        390     21   0.054
+  [ 1.50,  2.00)        258      0   0.000
+  [ 2.00,   inf)        151      0   0.000
+  slot kinds: door nodes (no GT footprint in gt_objects.tsv) 724, other nodes with no GT mapping 0, mapped real objects 1453
+  misses: slot GT = '' 724, slot GT = another real object 1236
+  cycles whose true-nearest object was never born as a node (unhittable): 0; hit fraction over the other cycles: 0.100
+  cycles whose top r_touch == 0 (the slot is then the lowest node id, a tie-break, not evidence): 1057
+  same curve over cycles with top r_touch > 0 (diagnostic; the table above is the metric):
+  [ 0.00,  0.10)          0      0   nan
+  [ 0.10,  0.20)          1      0   0.000
+  [ 0.20,  0.30)         91     62   0.681
+  [ 0.30,  0.50)        288     95   0.330
+  [ 0.50,  0.75)        231     35   0.152
+  [ 0.75,  1.00)         51      4   0.078
+  [ 1.00,  1.50)        157      7   0.045
+  [ 1.50,  2.00)        175      0   0.000
+  [ 2.00,   inf)        126      0   0.000
+  true-nearest object share of cycles: BED_1:618, ARMCHAIR_0:521, CHAIR_5:272, TABLE_ROUND:172, SOFA_0:128, NIGHTSTAND_L:122, CHAIR_1:119, HOOD_0:96
+
+--- F2  switching of the path slot
+  cycles with slot 2177  span 5.87 min  switches 57 = 9.71/min
+  same real object (two ids, one GT) 0 = 0.00/min;  between different real objects 28;  involving an unmapped id 29
+  dwell s p0=0.088  p5=0.090  p25=0.101  p50=0.431  p75=5.862  p95=26.784  p100=51.377  (n=57)
+
+--- F3  margin: top r_touch / second per cycle
+  cycles 2178   top == 0: 1058   second == 0 (top > 0): 649   ratio defined: 471
+  ratio p0=1.162  p5=4.220  p25=197.463  p50=618.478  p75=1052075.691  p95=242223876716657.125  p100=12606642208127786.000
+
+====================================================================================================
+=== tourEQ   (gt: /home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_objects_tourEQ/gt_objects.tsv)
+
+--- F4  controller rate ([CTRL] lines of logs/controller.log; whole run)
+  lines 392   fps    p0=14.800  p5=17.000  p25=18.075  p50=18.800  p75=19.500  p95=20.445  p100=103.500
+                  period mean ms  p0=9.700  p5=48.865  p25=51.400  p50=53.100  p75=55.325  p95=58.845  p100=67.700
+                  WORST ms        p0=10.500  p5=67.720  p25=79.975  p50=91.300  p75=104.400  p95=133.570  p100=211.700
+  median fps by fifth of the lines: 18.8  18.6  19.1  19.4  18.4
+
+--- clock alignment (epoch ms everywhere; lag = shift of the gt_pose time axis, ms)
+  track-log robot pose (room fit -> world) vs gt_pose, median distance m by lag: -3000:0.475  -2500:0.394  -2000:0.318  -1500:0.234  -1000:0.155  -500:0.076  +0:0.016  +500:0.081  +1000:0.167  +1500:0.258  +2000:0.344  +2500:0.423  +3000:0.506
+
+--- S  stability (mapped real objects; tour_stability_score definitions; per step of the published pose)
+  all        steps   4688 (moving 4151, still 537)   drift moving     377.2 cm  =    3.86 cm/m over    97.7 m of robot travel;  still     97.2 cm;  size moving    639.2 cm   S2 yaw flips 1
+  consistency vs tour_stability_score.score(): drift moving 377.2 / 377.2   still 97.2 / 97.2   size moving 639.2 / 639.2   flips 1 / 1   (mine / score())
+  S3 identity (nodes by 'ever held a slot'):
+    all        births on real  79  false removals (re-born < 5 s)  45  removed  57  merged   5  phantom births   0
+    objects seen 15, held at end 11, births per object 5.27
+
+--- A  accuracy
+  interaction view         rows      8   e_xy 0.046 m   e_yaw 0.007 rad   e_size 0.176 m   A2 +0.110 m (median |A2| 0.110)   fwd +0.094  lat +0.057
+  (interaction-view rows of score(): 8; re-derived here: 8)
+
+====================================================================================================
+=== tourEO   (gt: /home/pbustos/robocomp/components/active_inference/room_concept/estimation_scripts/crossing/fixtures/three_rooms_objects_tourEO/gt_objects.tsv)
+
+--- F4  controller rate ([CTRL] lines of logs/controller.log; whole run)
+  lines 400   fps    p0=12.700  p5=16.595  p25=17.600  p50=18.500  p75=19.000  p95=19.905  p100=102.000
+                  period mean ms  p0=9.800  p5=50.095  p25=52.700  p50=54.200  p75=56.700  p95=60.405  p100=78.900
+                  WORST ms        p0=10.600  p5=66.700  p25=79.275  p50=92.600  p75=107.300  p95=141.525  p100=226.000
+  median fps by fifth of the lines: 18.4  17.9  18.6  19.0  17.7
+
+--- clock alignment (epoch ms everywhere; lag = shift of the gt_pose time axis, ms)
+  track-log robot pose (room fit -> world) vs gt_pose, median distance m by lag: -3000:0.508  -2500:0.433  -2000:0.359  -1500:0.273  -1000:0.181  -500:0.084  +0:0.018  +500:0.094  +1000:0.185  +1500:0.278  +2000:0.371  +2500:0.462  +3000:0.554
+
+--- S  stability (mapped real objects; tour_stability_score definitions; per step of the published pose)
+  all        steps   5674 (moving 4940, still 734)   drift moving     594.8 cm  =    4.68 cm/m over   127.2 m of robot travel;  still     81.2 cm;  size moving    837.5 cm   S2 yaw flips 1
+  consistency vs tour_stability_score.score(): drift moving 594.8 / 594.8   still 81.2 / 81.2   size moving 837.5 / 837.5   flips 1 / 1   (mine / score())
+  S3 identity (nodes by 'ever held a slot'):
+    all        births on real  85  false removals (re-born < 5 s)  49  removed  63  merged   4  phantom births   0
+    objects seen 15, held at end 11, births per object 5.67
+
+--- A  accuracy
+  interaction view         rows      5   e_xy 0.051 m   e_yaw 0.012 rad   e_size 0.030 m   A2 +0.003 m (median |A2| 0.024)   fwd -0.001  lat -0.011
+  (interaction-view rows of score(): 5; re-derived here: 5)

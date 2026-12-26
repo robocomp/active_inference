@@ -12,6 +12,8 @@
 #include "countable_data_solid.h"   // NI1 v3 R16: the neighbours' data-only solids for the recursion
 #include "countable_fitter.h"
 #include "countable_birth_seed.h"
+#include "countable_birth_censored.h"   // step 3c: the free seed's censored extent
+#include "countable_face_obs.h"         // rc::face::border_touch (the mask's border contact)
 #include "countable_room_walls.h"   // WF1: a polygon edge as a wall (orientation normal)
 #include "../../common/detectability/detectability.h"   // rc::detect::p_detect (K2b ghost_p_vis)
 
@@ -251,6 +253,8 @@ void CountableFitter::read_odometry_and_pose(const std::optional<Eigen::Matrix4d
             // Once per run (the lookup stops when both are done, as before for the ring gap alone).
             if (not helios_sigma_logged_)
             {
+                if (sm->range_sigma_floor_m.has_value()) helios_range_sigma_floor_m_ = *sm->range_sigma_floor_m;
+                if (sm->range_k_rel.has_value()) helios_range_k_rel_ = *sm->range_k_rel;
                 if (sm->range_sigma_floor_m.has_value())
                     std::print("[lidar-measures] Helios SensorModel: range sigma floor {} m (the beam density uses {} m)\n",
                                *sm->range_sigma_floor_m, rc::kHeliosRangeSigmaM);
@@ -746,6 +750,105 @@ std::function<float(const Eigen::Vector3f&)> CountableFitter::build_membership(c
                                sl.confidence);
 }
 
+double CountableFitter::birth_end_cut(int slice_index, const Eigen::Matrix4f& zed_T_room, const Eigen::Vector3f& p) const
+{
+    if (slice_index < 0 or not mask_ingestor_ or rgb_frame_.empty()) return 0.0;
+    const auto& pkt = mask_ingestor_->packet();
+    if (not pkt.valid or slice_index >= static_cast<int>(pkt.slices.size())) return 0.0;
+    const auto& sl = pkt.slices[slice_index];
+    const std::size_t b = std::min(sl.pixel_begin, pkt.mask_pixels.size()), e = std::min(sl.pixel_end, pkt.mask_pixels.size());
+    if (e <= b or not projection_->ensure_camera()) return 0.0;
+    const int cols = rgb_frame_.cols, rows = rgb_frame_.rows;
+    const float f = projection_->focal_px(cols, rows);
+    if (not (f > 0.0f)) return 0.0;
+    const auto mm = rc::MaskMembership::build(std::span<const Eigen::Vector2f>(pkt.mask_pixels.data() + b, e - b));
+    if (mm.empty()) return 0.0;
+    const float stride = mm.stride_px();
+    const std::vector<Eigen::Vector2f> px(pkt.mask_pixels.begin() + std::ptrdiff_t(b), pkt.mask_pixels.begin() + std::ptrdiff_t(e));
+    const auto touch = rc::face::border_touch(px, cols, rows, stride);
+    const auto uv = projection_->project_to_zed(zed_T_room, p, cols, rows);
+    if (not uv) return 1.0;   // off the image: certainly cut
+    const double spx = rc::projection_sigma_px(f, std::max(1e-3f, (*uv)(2)), cfg_.existence_sensor_sigma_m, 0.0f, 0.0f, stride);
+    const double d[4] = {double((*uv)(0)), double(cols) - 1.0 - double((*uv)(0)), double((*uv)(1)), double(rows) - 1.0 - double((*uv)(1))};
+    double keep = 1.0;
+    for (int k = 0; k < 4; ++k)
+        if (touch[std::size_t(k)]) keep *= 1.0 - rc::face::Phi((double(stride) - d[k]) / std::max(1e-3, spx));
+    return 1.0 - keep;
+}
+
+std::optional<rc::vis::VisiblePart> CountableFitter::render_visible(const CountableInstance& inst, std::uint64_t stamp,
+                                                                    const std::array<bool, 4>& touch, float stride) const
+{
+    if (not cfg_.face_observations or not inst.ai2_initialized) return std::nullopt;
+    if (rgb_frame_.empty() or not projection_->ensure_camera()) return std::nullopt;
+    const int cols = rgb_frame_.cols, rows = rgb_frame_.rows;
+    const float f = projection_->focal_px(cols, rows);
+    if (not (f > 0.0f)) return std::nullopt;
+    const auto rTz = projection_->room_T_zed_matrix(stamp);   // the extrinsic at the MASK stamp
+    if (not rTz) return std::nullopt;
+    const Eigen::Matrix4f zTr = rTz->inverse().cast<float>();
+    const Eigen::Matrix3d Sp = pose_at_stamp(stamp).sigma;
+    const float sigma_chain = static_cast<float>(std::sqrt(std::max(0.0, 0.5 * (Sp(0, 0) + Sp(1, 1)))));
+    const CountableProjection* proj = projection_.get();
+    rc::vis::Camera vc;
+    vc.origin = rTz->block<3, 1>(0, 3).cast<double>();
+    vc.project = [proj, zTr, cols, rows](const Eigen::Vector3f& p) { return proj->project_to_zed(zTr, p, cols, rows); };
+    vc.cols = cols; vc.rows = rows;
+    vc.f_px = f; vc.stride_px = stride;
+    vc.touch = touch;
+    vc.sigma_px = [f, stride, sigma_chain, s_r = cfg_.existence_sensor_sigma_m](double depth)
+    { return double(rc::projection_sigma_px(f, float(std::max(1e-3, depth)), s_r, sigma_chain, 0.0f, stride)); };
+    // no occluders: the fit's own default (Model.FaceOcclusion off, countable_visible_part.h's stated limit)
+    const auto& bel = inst.ai2_belief;
+    const auto& s = bel.state();
+    const auto& S = bel.covariance();
+    const rc::vis::Uncertainty vu{std::sqrt(std::max(1e-8, double(S(5, 5)))), std::sqrt(std::max(1e-8, double(S(2, 2))))};
+    const double z0 = bel.params().span().z0(double(s.H));
+    return rc::vis::visible_part({s.cx, s.cy, z0, double(s.H) - z0, s.w, s.h, s.yaw}, vc, vu);
+}
+
+std::optional<rc::PredictedDetection> CountableFitter::render_detection(const CountableInstance& inst, std::uint64_t stamp,
+                                                                        const std::array<bool, 4>& touch, float stride) const
+{
+    const auto vp = render_visible(inst, stamp, touch, stride);
+    if (not vp or not (vp->area_px > 0.0)) return std::nullopt;   // nothing of it predicted in view: the centre, as before
+    rc::PredictedDetection pd;
+    pd.xy = vp->centroid_xy.cast<float>();
+    pd.cov = vp->centroid_xy_var.cast<float>();
+    if (not pd.xy.allFinite() or not pd.cov.allFinite()) return std::nullopt;
+    return pd;
+}
+
+std::optional<rc::PredictedDetection> CountableFitter::predicted_detection(const CountableInstance& inst, int slice_index) const
+{
+    if (slice_index < 0 or not mask_ingestor_ or rgb_frame_.empty()) return std::nullopt;
+    const auto& pkt = mask_ingestor_->packet();
+    if (not pkt.valid or slice_index >= static_cast<int>(pkt.slices.size())) return std::nullopt;
+    const auto& sl = pkt.slices[slice_index];
+    if (not sl.may_fit_geometry()) return std::nullopt;   // the ZED's image only (the renderer projects through it)
+    const std::size_t b = std::min(sl.pixel_begin, pkt.mask_pixels.size()), e = std::min(sl.pixel_end, pkt.mask_pixels.size());
+    if (e <= b) return std::nullopt;
+    const auto mm = rc::MaskMembership::build(std::span<const Eigen::Vector2f>(pkt.mask_pixels.data() + b, e - b));
+    if (mm.empty()) return std::nullopt;
+    const float stride = mm.stride_px();
+    const std::vector<Eigen::Vector2f> px(pkt.mask_pixels.begin() + std::ptrdiff_t(b), pkt.mask_pixels.begin() + std::ptrdiff_t(e));
+    return render_detection(inst, sl.timestamp_ms ? sl.timestamp_ms : pkt.timestamp_ms,
+                            rc::face::border_touch(px, rgb_frame_.cols, rgb_frame_.rows, stride), stride);
+}
+
+std::optional<rc::PredictedDetection> CountableFitter::predicted_detection_frame(const CountableInstance& inst, std::uint64_t stamp) const
+{
+    // before any mask: every image border can cut the object (a mask the border cuts touches it), the pixel grid at 1 px
+    return render_detection(inst, stamp, {true, true, true, true}, 1.0f);
+}
+
+std::optional<float> CountableFitter::frame_share(const CountableInstance& inst, std::uint64_t stamp) const
+{
+    const auto vp = render_visible(inst, stamp, {true, true, true, true}, 1.0f);
+    if (not vp or not std::isfinite(vp->frame_share)) return std::nullopt;
+    return static_cast<float>(vp->frame_share);
+}
+
 std::optional<rc::complement::MaskComplement> CountableFitter::build_complement(const CountableInstance& inst, int slice_index,
                                                                                 const Eigen::Matrix4f& zed_T_room,
                                                                                 const Eigen::Vector3f& cam_origin, float mot_pos_var,
@@ -780,6 +883,7 @@ std::optional<rc::complement::MaskComplement> CountableFitter::build_complement(
     mc.occluders.floor = false;   // a floor-standing object's own footprint is not hidden by the floor
     mc.occluders.walls = lidar_channel_.room_walls();
     mc.occluders.neighbours = neighbours;
+    mc.openings = room_openings_;
     // The inputs of project and signed_px, for the replay dump (rc::replay::rebuild_complement rebuilds both from them), and the
     // probe guard on the replay's pinhole copy. Only when this belief writes a dump: the term never reads them, so the update is the
     // same with or without (the mask pixels are ~140 KB on a bed frame, copied again with every frame copy).
@@ -1568,6 +1672,37 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
                     if (conditional_seed)
                         if (const auto rTz = projection_->room_T_zed_matrix(inst.last_mask_timestamp_ms); rTz)
                             rc::seed_unseen_behind(s0.cx, s0.cy, s0.h, s0.yaw, mom, rTz->block<2, 1>(0, 3).cast<float>());
+                    // Step 3c (Model.FaceObservations): the width along the box axis is CENSORED by what the first view could see.
+                    // Each end of the banded cloud is cut (the mask touches the image border there) or not; a cut end bounds the
+                    // width instead of setting it (rc::censored_extent: the class prior given w ≥ the seen extent, anchored at the
+                    // uncut end). Never the extent of a cut cloud (12-20 sofa_11 was born 0.8 m from a cut mask).
+                    if (cfg_.face_observations)
+                        if (const auto rTz = projection_->room_T_zed_matrix(inst.last_mask_timestamp_ms); rTz)
+                        {
+                            const Eigen::Matrix4f zTr = rTz->inverse().cast<float>();
+                            const Eigen::Vector2f u(std::cos(s0.yaw), std::sin(s0.yaw)), c0(s0.cx, s0.cy);
+                            std::vector<float> a;
+                            for (const auto& q : pts)
+                                if (q.z() >= z_lo and q.z() <= z_hi) a.push_back((q.head<2>() - c0).dot(u));
+                            if (a.size() >= 10)
+                            {
+                                const auto ends = rc::censored_extent(a, 0.0, 0.0, cfg_.ai2_prior_footprint_m, cfg_.ai2_prior_footprint_std);
+                                const float zm = 0.5f * (z_lo + z_hi);
+                                const auto at = [&](double s) { const Eigen::Vector2f xy = c0 + float(s) * u; return Eigen::Vector3f(xy.x(), xy.y(), zm); };
+                                const double pl = birth_end_cut(observation.slice_index, zTr, at(ends.lo));
+                                const double ph = birth_end_cut(observation.slice_index, zTr, at(ends.hi));
+                                const auto r = rc::censored_extent(a, pl, ph, cfg_.ai2_prior_footprint_m, cfg_.ai2_prior_footprint_std);
+                                if (r.ok)
+                                {
+                                    std::print("[{}] birth censored width (3c): seen {:.2f} m [{:+.2f},{:+.2f}] P(cut) lo {:.2f} hi {:.2f} → w {:.2f} "
+                                               "(prior | w≥seen {:.2f}), centre shift {:+.2f} along yaw {:.1f}°\n", inst.node_name,
+                                               r.hi - r.lo, r.lo, r.hi, pl, ph, r.w, r.w_trunc, r.centre, s0.yaw * 57.29578f);
+                                    s0.w = float(r.w);
+                                    const Eigen::Vector2f c1 = c0 + float(r.centre) * u;
+                                    s0.cx = c1.x(); s0.cy = c1.y();
+                                }
+                            }
+                        }
                     // ★BORN ON THE FURNITURE PRIORS (owner 2026-11-14): room-axis yaw, back on the nearest wall — for a class that
                     // declares a back-face attachment only (F1 round 9 a, rc::birth_on_wall); any other keeps this cold-start seed.
                     // CB1: the first view — the camera origin and the robot's pose covariance at the mask's capture stamp, and
@@ -2021,6 +2156,18 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         {   // G3: the neighbours' previous-cycle beliefs, a fixed foreign density (before feed_beam stages p_f)
             frame.foreign_boxes   = neighbours_of(inst.node_id);
             frame.mask_error_rate = cfg_.mask_pixel_error_rate;
+            if (const auto ls = lidar_sensor_now(); ls.has_value())
+            {
+                frame.lidar_sensor = *ls;
+                if (not lidar_sensor_logged_ and ls->ok())
+                {   // once: the numbers, in the format `replay --lidar-sensor-model FILE` reads (an old dump has none)
+                    std::string rings;
+                    for (const double e : ls->ring_elev_rad) rings += (rings.empty() ? "" : ",") + std::format("{}", e * 180.0 / M_PI);
+                    std::print("[lidar-measures] sensor-model-file: azimuth_step_deg={}; range_sigma_floor_m={}; range_k_rel={}; "
+                               "ring_elev_room_deg={}\n", ls->az_step_rad * 180.0 / M_PI, ls->range_sigma_floor_m, ls->range_k_rel, rings);
+                    lidar_sensor_logged_ = true;
+                }
+            }
         }
         // Robust observed cloud TOP (z-p97): the top-no-float factor caps the box top here so a floor-anchored H
         // cannot ratchet ABOVE the mask. p97 (not max) ignores a handful of stray high points.
@@ -2140,8 +2287,9 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
         if (cfg_.lidar_measures_on_gated and have_cam)
         {
             frame.view_cam = cam_origin_room;
-            frame.complement = build_complement(inst, observation.slice_index, zed_T_room, cam_origin_room, mot_membership_var,
-                                                frame.foreign_boxes);
+            if (cfg_.mask_complement)   // Model.MaskComplement (12-23): false drops the camera free-space term (replay's --no-complement, live)
+                frame.complement = build_complement(inst, observation.slice_index, zed_T_room, cam_origin_room, mot_membership_var,
+                                                    frame.foreign_boxes);
         }
         frame.lidar_look_weight = lidar_look_weight(inst);   // FX2: the sweep's nominal looks (its own ACF)
         inst.dbg_ray_n = ray_count(frame);
@@ -2591,6 +2739,24 @@ void CountableFitter::log_delivered(const CountableInstance& inst)
     delivered_csv_.flush();
 }
 
+std::optional<LidarSensor> CountableFitter::lidar_sensor_now() const
+{
+    if (not G_ or not inner_eigen_ or helios_ring_elev_dev_deg_.empty() or not (helios_az_step_rad_ > 0.0f)) return std::nullopt;
+    // room←helios: its rotation carries the device-frame ring table into the room. The mount is level up to its 180° flip
+    // (ROBOT_GEOMETRY.md: body←helios = Ry(π)), so a ring's room elevation is asin(R₂₂ sin e) — the R₂₀/R₂₁ tilt terms,
+    // which would make it depend on azimuth, are dropped (they vanish on this mount).
+    const auto rth = rc::cached_rt(inner_eigen_, rc::room::current_room_frame(*G_), "helios", 0);
+    if (not rth.has_value()) return std::nullopt;
+    const double r22 = rth->linear()(2, 2);
+    LidarSensor s;
+    for (const float e : helios_ring_elev_dev_deg_)
+        s.ring_elev_rad.push_back(std::asin(std::clamp(r22 * std::sin(double(e) * M_PI / 180.0), -1.0, 1.0)));
+    s.az_step_rad          = helios_az_step_rad_;
+    s.range_sigma_floor_m  = helios_range_sigma_floor_m_;
+    s.range_k_rel          = helios_range_k_rel_;
+    return s;
+}
+
 std::optional<rc::ai::offer::OfferLidar> CountableFitter::offer_lidar(const CountableInstance& inst) const
 {
     if (not cfg_.lidar_measures_on_gated or not have_pose_now_ or not G_ or not inner_eigen_
@@ -2603,9 +2769,9 @@ std::optional<rc::ai::offer::OfferLidar> CountableFitter::offer_lidar(const Coun
     // which would make it depend on azimuth, are dropped (they vanish on this mount).
     const auto rth = rc::cached_rt(inner_eigen_, rc::room::current_room_frame(*G_), "helios", 0);
     if (not rth.has_value()) return std::nullopt;
-    const double r22 = rth->linear()(2, 2);
-    for (const float e : helios_ring_elev_dev_deg_)
-        L->ring_elev_rad.push_back(std::asin(std::clamp(r22 * std::sin(double(e) * M_PI / 180.0), -1.0, 1.0)));
+    const auto sensor = lidar_sensor_now();   // the room-frame ring table (the R22 rule lives there)
+    if (not sensor.has_value()) return std::nullopt;
+    L->ring_elev_rad = sensor->ring_elev_rad;
     L->azimuth_step_rad = helios_az_step_rad_;
     L->eps_px = cfg_.mask_pixel_error_rate;
     if (helios_range_max_m_ > 0.0f) L->range_max = helios_range_max_m_;

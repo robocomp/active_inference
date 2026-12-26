@@ -137,7 +137,7 @@ int main()
         CHECK(ex::keep(ex::p_of(L)));
     }
 
-    // ── (2) a phantom seen through: the predicted rate, and deletion exactly at underflow ─────────────────────────
+    // ── (2) a phantom seen through: the predicted rate, and deletion exactly where L < 0 (owner 12-19; was: at underflow) ─────────────────────────
     {
         const pmb::View v = view_at({0.5f, 4.0f}, 0.0f);
         const Eigen::Vector2f x{2.5f, 4.0f};
@@ -153,7 +153,7 @@ int main()
             Le = ex::predict(Le, w.h, kDt) + miss_step(pd, pf, prev_e, rho);   // the hazard step is (1)'s, verified there
             prev_e = -1;
             if (n_model < 0 and not ex::keep(ex::p_of(L))) n_model = k + 1;
-            if (n_expect < 0 and 1.0f / (1.0f + std::exp(-static_cast<float>(Le))) == 0.0f) n_expect = k + 1;   // the float consumers read
+            if (n_expect < 0 and not (1.0f / (1.0f + std::exp(-static_cast<float>(Le))) >= 0.5f)) n_expect = k + 1;   // owner 12-19: L < 0
             if (k == 9) { std::printf("(2) phantom at 2 m: P_D %.3f p_f %.4f ρ %.3f; after 1 s L %.3f (expected %.3f, diff %.2e)\n", pd, pf, rho, L, Le, L - Le);
                           CHECK(std::abs(L - Le) <= 1e-5 * std::max(1.0, std::abs(Le))); }   // float round-off: the chain (pmb::p_det_given) is float
         }
@@ -311,8 +311,11 @@ int main()
                     ka, pd_a, m_a, L, ex::p_of(L), d_a, plain_deleted ? "yes" : "no");
         CHECK(ka != kb);
         CHECK(pd_a > 0.9);                       // A is a good view by the table: the systematic miss is not in it
-        CHECK(plain_deleted);                    // the scenario is the hard one: the chain alone underflows a real chair
-        CHECK(ex::keep(ex::p_of(L)));            // the view model keeps it
+        CHECK(plain_deleted);                    // the scenario is the hard one: the chain alone deletes a real chair
+        // Owner ruling 12-19 (option 2, delete when L < 0): five minutes of misses from a view the table calls good is evidence of
+        // absence, and the node goes, the cost the owner accepted ("an object seen and then missed for a while from a good viewpoint
+        // would go"); the view model still slows it (L −7 here against the plain chain's underflow) and the next hits re-birth it.
+        CHECK(not ex::keep(ex::p_of(L)));
         CHECK(d_a < 0.1 * m_a);                  // because the misses went into A's detectability
         // then seen again, from B: one second of hits
         for (int k = 0; k < 10; ++k) cell_look(vb, avb, true, prev, L);

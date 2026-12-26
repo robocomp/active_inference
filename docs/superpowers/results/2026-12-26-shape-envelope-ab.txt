@@ -1,0 +1,124 @@
+R3  chair, table, toilet: detections near a node with covariance (<= 0.5 m), their assigned share, shape t vs joint gate
+class     tour    arm    pairs   dets assigned%    med t  med gate
+chair     tourEN  off      991    991       0.8   151.56     12.53
+chair     tourEN  on       991    991      54.8     7.98     12.53
+chair     tourEO  off     1944   1944       3.3   167.36     12.53
+chair     tourEO  on      1944   1944      85.0     4.50     12.53
+chair     tourEP  off     1518   1518       0.1   184.30     12.53
+chair     tourEP  on      1518   1518      70.0     6.48     12.53
+chair     tourEQ  off     1843   1843       0.4   174.53     12.53
+chair     tourEQ  on      1843   1843      88.6     4.43     12.53
+chair     pooled  off     6296   6296       1.3   168.77     12.53
+chair     pooled  on      6296   6296      77.7     5.42     12.53
+table     tourEN  off      613    613       8.6   328.99     12.53
+table     tourEN  on       613    613      67.5     2.71     12.53
+table     tourEO  off      645    645      16.3   474.31     12.53
+table     tourEO  on       645    645      83.7     0.03     12.53
+table     tourEP  off      411    411       6.6   524.73     12.53
+table     tourEP  on       411    411      67.6     2.51     12.53
+table     tourEQ  off      586    586      20.6   480.42     12.53
+table     tourEQ  on       586    586      92.7     0.06     12.53
+table     pooled  off     2255   2255      13.6   476.78     12.53
+table     pooled  on      2255   2255      78.7     0.86     12.53
+toilet    tourEN  off        0      0       nan      nan       nan
+toilet    tourEN  on         0      0       nan      nan       nan
+toilet    tourEO  off      111    111       0.0   164.24     12.53
+toilet    tourEO  on       111    111       9.9    15.97     12.53
+toilet    tourEP  off      216    216       0.0   147.58     12.53
+toilet    tourEP  on       216    216      32.9    15.51     12.53
+toilet    tourEQ  off       47     47       0.0   154.73     12.53
+toilet    tourEQ  on        47     47       6.4    16.69     12.53
+toilet    pooled  off      374    374       0.0   155.38     12.53
+toilet    pooled  on       374    374      22.7    15.92     12.53
+
+R4  assigned pairs with a covariance (off -> on)
+class                 tourEN        tourEO        tourEP        tourEQ         total
+bed              135 ->  135    90 ->   90    76 ->   76   154 ->  154   455 ->  455
+sofa              78 ->  119   167 ->  469   250 ->  308    54 ->  331   549 -> 1227
+nightstand       507 ->  507   131 ->  131   302 ->  302   185 ->  185  1125 -> 1125
+refrigerator     144 ->  144   478 ->  478   281 ->  281   333 ->  333  1236 -> 1236
+
+R5  assignments with centre distance > 0.5 m (off -> on)
+class                 tourEN        tourEO        tourEP        tourEQ         total
+bed              135 ->  135    90 ->   90    75 ->   75   154 ->  154   454 ->  454
+chair              0 ->    0     1 ->    1     1 ->    1     0 ->    0     2 ->    2
+hood               0 ->    0     0 ->    0     1 ->    1     1 ->    1     2 ->    2
+nightstand         2 ->    2     0 ->    0     0 ->    0     0 ->    0     2 ->    2
+refrigerator       0 ->    0     0 ->    0     0 ->    0     0 ->    0     0 ->    0
+sofa              73 ->   93    84 ->  244   201 ->  253    42 ->  187   400 ->  777
+table              2 ->    9     6 ->  350     0 ->   27     0 ->   95     8 ->  481
+toilet             0 ->    0     0 ->    0     0 ->    0     0 ->    0     0 ->    0
+
+R6  replay births (off -> on)
+class                 tourEN        tourEO        tourEP        tourEQ         total
+bed                5 ->    5     1 ->    1     3 ->    3     1 ->    1    10 ->   10
+chair             13 ->   13    37 ->   37    27 ->   27    36 ->   36   113 ->  113
+hood               3 ->    3     2 ->    2     3 ->    3     2 ->    2    10 ->   10
+nightstand        11 ->   11     2 ->    2     2 ->    2     2 ->    2    17 ->   17
+refrigerator       1 ->    1     2 ->    2     3 ->    3     2 ->    2     8 ->    8
+sofa               7 ->    8    33 ->   25    27 ->   23    29 ->   21    96 ->   77
+table              6 ->    6    10 ->    9     9 ->    9    11 ->   10    36 ->   34
+toilet             0 ->    0     5 ->    5     4 ->    4     3 ->    3    12 ->   12
+
+R7  phantoms (births of no GT object of the class), false merges (keep/drop on different GT objects); off -> on
+class               phantoms   unposed  ungradable    merges       false    unresolved
+bed                0 ->    0   0 ->  0    0 ->   0    0 ->  0     0 ->   0     0 ->    0
+chair              0 ->    0   0 ->  0    0 ->   0    2 ->  2     2 ->   2     0 ->    0
+hood               2 ->    2   0 ->  0    0 ->   0    0 ->  0     0 ->   0     0 ->    0
+nightstand         0 ->    0   0 ->  0    0 ->   0    0 ->  0     0 ->   0     0 ->    0
+refrigerator       0 ->    0   0 ->  0    0 ->   0    0 ->  0     0 ->   0     0 ->    0
+sofa               0 ->    0   0 ->  0    0 ->   0   11 -> 11     0 ->   0     0 ->    0
+table              0 ->    0  22 -> 20    0 ->   0    1 ->  1     0 ->   0     1 ->    1
+toilet             0 ->    0   0 ->  0    0 ->   0    0 ->  0     0 ->   0     0 ->    0
+all classes        2 ->    2   false merges 2 -> 2
+
+R7 audit by numeric node id (phantom births; false merges as keep<-drop with their GT)
+off tourEN  hood          phantom ids ['35507111903363089']; false merges []
+off tourEP  chair         phantom ids []; false merges ['35510529086717972<-35510526737907732 (CHAIR_0|CHAIR_2)']
+off tourEP  hood          phantom ids ['35510191025815569']; false merges []
+off tourEQ  chair         phantom ids []; false merges ['35511478173827092<-35511489246789652 (CHAIR_0|CHAIR_2)']
+on  tourEN  hood          phantom ids ['35507111903363089']; false merges []
+on  tourEP  chair         phantom ids []; false merges ['35510529086717972<-35510526737907732 (CHAIR_0|CHAIR_2)']
+on  tourEP  hood          phantom ids ['35510191025815569']; false merges []
+on  tourEQ  chair         phantom ids []; false merges ['35511478173827092<-35511489246789652 (CHAIR_0|CHAIR_2)']
+
+shape_centre_only (track-cycles gated on the centre alone, no dump), off / on, summed over classes
+tourEN: 0 / 0
+tourEO: 0 / 0
+tourEP: 0 / 0
+tourEQ: 0 / 0
+
+VERDICTS
+R3 chair                    PASS
+R3 table                    PASS
+R3 toilet                   FAIL
+R4 bed                      PASS
+R4 sofa                     PASS
+R4 nightstand               PASS
+R4 refrigerator             PASS
+R5 bed                      PASS
+R5 chair                    PASS
+R5 hood                     PASS
+R5 nightstand               PASS
+R5 refrigerator             PASS
+R5 sofa                     FAIL
+R5 table                    FAIL
+R5 toilet                   PASS
+R7 phantoms bed             PASS
+R7 false merges bed         PASS
+R7 phantoms chair           PASS
+R7 false merges chair       PASS
+R7 phantoms hood            PASS
+R7 false merges hood        PASS
+R7 phantoms nightstand      PASS
+R7 false merges nightstand  PASS
+R7 phantoms refrigerator    PASS
+R7 false merges refrigeratorPASS
+R7 phantoms sofa            PASS
+R7 false merges sofa        PASS
+R7 phantoms table           PASS
+R7 false merges table       PASS
+R7 phantoms toilet          PASS
+R7 false merges toilet      PASS
+R7 phantoms all             PASS
+R7 false merges all         PASS

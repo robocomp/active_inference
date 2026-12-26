@@ -1,0 +1,42 @@
+# N0 vs N2 — paired per-DOF rule of P2 (docs/superpowers/specs/2026-12-23-mask-complement-probe-design.md)
+
+## S1 (paired n 20 of 20)
+  cx: N0 better 15/20, worse 5/20, median -0.01 cm → helps
+  cy: N0 better 5/20, worse 15/20, median +0.01 cm → hurts
+  H: N0 better 0/20, worse 20/20, median +0.69 cm → hurts
+  w: N0 better 0/20, worse 20/20, median +3.29 cm → hurts
+  h: N0 better 2/20, worse 18/20, median +0.40 cm → hurts
+  yaw: N0 better 11/20, worse 9/20, median -0.00 ° → helps
+  median depth |err|: N0 0.6 cm, N2 0.2 cm
+  camera depth offset at T*: median N0 -0.9 cm, N2 -0.0 cm
+
+## W (paired n 16 of 16)
+  cx: N0 better 9/16, worse 7/16, median -0.08 cm → helps
+  cy: N0 better 7/16, worse 9/16, median +0.03 cm → hurts
+  H: N0 better 1/16, worse 15/16, median +0.89 cm → hurts
+  w: N0 better 1/16, worse 15/16, median +5.20 cm → hurts
+  h: N0 better 4/16, worse 12/16, median +1.98 cm → hurts
+  yaw: N0 better 8/16, worse 8/16, median -0.00 ° → helps
+  median depth |err|: N0 8.8 cm, N2 6.5 cm
+  camera depth offset at T*: median N0 -9.9 cm, N2 -5.9 cm
+
+## F (paired n 20 of 20)
+  cx: N0 better 8/20, worse 12/20, median +0.02 cm → hurts
+  cy: N0 better 7/20, worse 13/20, median +0.02 cm → hurts
+  H: N0 better 3/20, worse 17/20, median +0.25 cm → hurts
+  w: N0 better 7/20, worse 13/20, median +1.83 cm → hurts
+  h: N0 better 7/20, worse 13/20, median +0.03 cm → hurts
+  yaw: N0 better 12/20, worse 8/20, median -0.00 ° → helps
+  median depth |err|: N0 30.7 cm, N2 30.8 cm
+  camera depth offset at T*: median N0 +32.1 cm, N2 +29.5 cm
+
+## MPB (paired n 20 of 20)
+  cx: N0 better 6/20, worse 14/20, median +0.16 cm → hurts
+  cy: N0 better 3/20, worse 17/20, median +1.62 cm → hurts
+  H: N0 better 0/20, worse 20/20, median +25.66 cm → hurts
+  w: N0 better 0/20, worse 20/20, median +8.06 cm → hurts
+  h: N0 better 0/20, worse 20/20, median +18.18 cm → hurts
+  yaw: N0 better 0/20, worse 20/20, median +179.16 ° → hurts
+  median depth |err|: N0 24.4 cm, N2 3.4 cm
+  camera depth offset at T*: median N0 -45.2 cm, N2 -1.1 cm
+

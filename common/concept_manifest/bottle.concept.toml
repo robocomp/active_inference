@@ -4,6 +4,10 @@
 name = "bottle"
 label = "bottle"
 
+[model]
+shape = "cylinder"                 # the countable engine's CylinderBelief, not the box (cylinder primitive, Task 6)
+state = ["cx", "cy", "H", "r"]
+
 [model.geometry]
 support   = "resolved"             # ★PER-INSTANCE — see why
 extent_m  = 0.20                   # cylinder height (bottle_model.h; PriorHeight = 0.20)
@@ -20,11 +24,23 @@ The 0.20 m extent is measured: the cyberbotics BeerBottle (Heineken) body used i
 
 [prior.radius]
 mean_m = 0.031
-from   = "measured"
+std_m  = 0.005
+from   = "nominal"
 why    = """
+⚠ std_m = 0.005 is NOT SOURCED: it is the synthetic test's draw spread (cylinder primitive, Task 5/6), a stand-in until a
+real spread of bottle radii is measured. mean_m is the measured one, below.
 The cyberbotics BeerBottle body radius — naturally 62 mm across, with no mesh distortion, and well detected by
 YOLO. MEASURED off the sim asset, so it is exact for the simulator and NOMINAL for any real bottle: re-measure
 before trusting it on hardware.
+"""
+
+[prior.height]
+mean_m = 0.20
+std_m  = 0.03
+from   = "nominal"
+why    = """
+⚠ NOT SOURCED: mean_m is the measured BeerBottle height (model.geometry extent_m); std_m = 0.03 is the synthetic
+test's draw spread, a stand-in until a real spread of bottle heights is measured.
 """
 
 # ── DELIBERATELY ABSENT ────────────────────────────────────────────────────────────────────────────────

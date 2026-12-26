@@ -1,0 +1,72 @@
+b28  all0     n=1759 capped=   0 (  0%)  final w=0.39 d=0.17 H=0.78 std_w=0.028
+b28  base     n=1759 capped= 491 ( 28%)  final w=0.28 d=0.15 H=0.77 std_w=0.017
+b28  du0      n=1759 capped=   1 (  0%)  final w=0.34 d=0.18 H=0.78 std_w=0.018
+b28  it100    n=1759 capped= 457 ( 26%)  final w=0.28 d=0.15 H=0.78 std_w=0.017
+b28  nc       n=1759 capped=   3 (  0%)  final w=1.67 d=2.38 H=0.58 std_w=0.050
+b28  ncdu0    n=1759 capped=   0 (  0%)  final w=0.39 d=0.17 H=0.78 std_w=0.028
+b28  ncit100  n=1759 capped=   0 (  0%)  final w=0.17 d=1.64 H=0.77 std_w=0.051
+b28  nctop0   n=1759 capped=  34 (  2%)  final w=1.93 d=2.02 H=0.29 std_w=0.055
+b28  top0     n=1759 capped= 214 ( 12%)  final w=0.29 d=0.16 H=0.79 std_w=0.017
+b29  all0     n=2475 capped=   1 (  0%)  final w=0.39 d=0.19 H=0.78 std_w=0.027
+b29  base     n=2475 capped=  38 (  2%)  final w=0.28 d=0.21 H=0.78 std_w=0.017
+b29  du0      n=2475 capped=   0 (  0%)  final w=0.35 d=0.17 H=0.79 std_w=0.018
+b29  it100    n=2475 capped=  58 (  2%)  final w=0.28 d=0.21 H=0.78 std_w=0.017
+b29  nc       n=2475 capped= 309 ( 12%)  final w=1.70 d=2.11 H=0.30 std_w=0.029
+b29  ncdu0    n=2475 capped=   1 (  0%)  final w=0.39 d=0.19 H=0.79 std_w=0.027
+b29  ncit100  n=2475 capped=   8 (  0%)  final w=1.70 d=2.00 H=0.18 std_w=0.028
+b29  nctop0   n=2475 capped= 342 ( 14%)  final w=1.78 d=2.13 H=0.29 std_w=0.028
+b29  top0     n=2475 capped=  94 (  4%)  final w=1.01 d=2.09 H=0.59 std_w=0.018
+b30  all0     n= 492 capped=  21 (  4%)  final w=0.14 d=2.07 H=0.79 std_w=0.054
+b30  base     n= 492 capped=  69 ( 14%)  final w=0.05 d=0.38 H=0.78 std_w=0.050
+b30  du0      n= 492 capped=   1 (  0%)  final w=0.33 d=0.20 H=0.78 std_w=0.017
+b30  it100    n= 492 capped=  88 ( 18%)  final w=0.32 d=0.18 H=0.77 std_w=0.018
+b30  nc       n= 492 capped=   1 (  0%)  final w=0.29 d=1.09 H=0.73 std_w=0.017
+b30  ncdu0    n= 492 capped=  32 (  7%)  final w=0.14 d=1.88 H=0.78 std_w=0.054
+b30  ncit100  n= 492 capped=   1 (  0%)  final w=0.29 d=1.09 H=0.73 std_w=0.017
+b30  nctop0   n= 492 capped=   1 (  0%)  final w=0.29 d=1.09 H=0.73 std_w=0.017
+b30  top0     n= 492 capped= 135 ( 27%)  final w=0.02 d=0.39 H=0.77 std_w=0.098
+s11  all0     n= 421 capped= 248 ( 59%)  final w=0.27 d=0.82 H=0.70 std_w=0.016
+s11  base     n= 421 capped= 420 (100%)  final w=0.51 d=0.89 H=0.82 std_w=0.126
+s11  du0      n= 421 capped= 420 (100%)  final w=2.79 d=0.75 H=0.82 std_w=0.150
+s11  it100    n= 421 capped= 309 ( 73%)  final w=0.23 d=0.82 H=0.70 std_w=0.053
+s11  nc       n= 421 capped= 421 (100%)  final w=0.46 d=0.95 H=0.67 std_w=1.528
+s11  ncdu0    n= 421 capped= 249 ( 59%)  final w=0.24 d=0.84 H=0.72 std_w=0.016
+s11  ncit100  n= 421 capped= 421 (100%)  final w=0.48 d=0.95 H=0.66 std_w=1.515
+s11  nctop0   n= 421 capped= 421 (100%)  final w=0.46 d=0.96 H=0.67 std_w=1.531
+s11  top0     n= 421 capped= 306 ( 73%)  final w=0.22 d=0.84 H=0.69 std_w=0.051
+s12  all0     n=1138 capped= 316 ( 28%)  final w=0.72 d=0.98 H=0.73 std_w=0.013
+s12  base     n=1138 capped= 589 ( 52%)  final w=1.94 d=1.08 H=0.66 std_w=0.128
+s12  du0      n=1138 capped= 289 ( 25%)  final w=1.99 d=0.43 H=0.74 std_w=0.015
+s12  it100    n=1138 capped= 505 ( 44%)  final w=1.96 d=0.55 H=0.74 std_w=0.013
+s12  nc       n=1138 capped= 300 ( 26%)  final w=2.03 d=0.65 H=0.71 std_w=0.131
+s12  ncdu0    n=1138 capped= 310 ( 27%)  final w=1.86 d=1.02 H=0.72 std_w=0.137
+s12  ncit100  n=1138 capped= 287 ( 25%)  final w=1.95 d=0.56 H=0.76 std_w=0.010
+s12  nctop0   n=1138 capped=  59 (  5%)  final w=1.97 d=0.53 H=0.76 std_w=0.011
+s12  top0     n=1138 capped= 589 ( 52%)  final w=1.82 d=1.05 H=0.67 std_w=0.132
+s13  all0     n= 353 capped=  11 (  3%)  final w=0.57 d=1.07 H=0.70 std_w=0.083
+s13  base     n= 353 capped= 135 ( 38%)  final w=1.26 d=0.87 H=0.62 std_w=0.306
+s13  du0      n= 353 capped=  20 (  6%)  final w=0.53 d=0.91 H=0.71 std_w=0.056
+s13  it100    n= 353 capped= 284 ( 80%)  final w=0.99 d=0.77 H=0.72 std_w=0.304
+s13  nc       n= 353 capped= 178 ( 50%)  final w=1.85 d=0.71 H=0.65 std_w=0.015
+s13  ncdu0    n= 353 capped=   5 (  1%)  final w=1.22 d=0.58 H=0.70 std_w=0.084
+s13  ncit100  n= 353 capped= 177 ( 50%)  final w=1.82 d=0.70 H=0.65 std_w=0.018
+s13  nctop0   n= 353 capped=  93 ( 26%)  final w=1.87 d=0.68 H=0.73 std_w=0.020
+s13  top0     n= 353 capped= 282 ( 80%)  final w=0.75 d=0.98 H=0.71 std_w=0.126
+s16  all0     n=1517 capped=   0 (  0%)  final w=1.06 d=0.78 H=0.70 std_w=0.016
+s16  base     n=1517 capped= 297 ( 20%)  final w=1.05 d=0.77 H=0.69 std_w=0.016
+s16  du0      n=1517 capped=   1 (  0%)  final w=1.05 d=0.78 H=0.70 std_w=0.016
+s16  it100    n=1517 capped= 297 ( 20%)  final w=1.04 d=0.77 H=0.69 std_w=0.016
+s16  nc       n=1517 capped=  27 (  2%)  final w=1.06 d=0.77 H=0.70 std_w=0.015
+s16  ncdu0    n=1517 capped=   0 (  0%)  final w=1.06 d=0.78 H=0.70 std_w=0.015
+s16  ncit100  n=1517 capped=   9 (  1%)  final w=1.06 d=0.76 H=0.70 std_w=0.015
+s16  nctop0   n=1517 capped=  27 (  2%)  final w=1.05 d=0.77 H=0.70 std_w=0.015
+s16  top0     n=1517 capped= 298 ( 20%)  final w=1.05 d=0.77 H=0.69 std_w=0.016
+s17  all0     n= 406 capped= 406 (100%)  final w=0.54 d=0.70 H=0.79 std_w=1.452
+s17  base     n= 406 capped= 405 (100%)  final w=0.50 d=0.80 H=0.73 std_w=0.019
+s17  du0      n= 406 capped=  38 (  9%)  final w=0.36 d=0.88 H=0.73 std_w=0.015
+s17  it100    n= 406 capped= 404 (100%)  final w=0.46 d=0.82 H=0.73 std_w=0.022
+s17  nc       n= 406 capped= 406 (100%)  final w=0.53 d=0.69 H=0.85 std_w=1.467
+s17  ncdu0    n= 406 capped= 406 (100%)  final w=0.54 d=0.69 H=0.77 std_w=1.453
+s17  ncit100  n= 406 capped= 406 (100%)  final w=0.53 d=0.69 H=0.85 std_w=1.467
+s17  nctop0   n= 406 capped= 406 (100%)  final w=0.52 d=0.69 H=0.78 std_w=1.468
+s17  top0     n= 406 capped= 405 (100%)  final w=0.51 d=0.80 H=0.73 std_w=0.019

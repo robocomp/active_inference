@@ -148,6 +148,10 @@ struct SolverConfig
     double tol_sigma = 0.1;              // the stop rule: undamped step < tol_sigma·σ_k on every θ component
     bool   reject_all_for_test = false;  // TEST HOOK: every step rejected, as if J never fell
     int    gn_trace  = 0;                // GnTrace: 1 = steps + the FD check on unconverged updates, 2 = the check always
+    // REPLAY-ONLY diagnostic (spec 2026-12-22-joint-solve-gate, arms a/b; 0 = off, bit-exact): 1 = the camera channel's w, h rows and
+    // columns removed from its information and gradient; 2 = the camera channel's gradient replaced by the central difference of its
+    // own energy (data_energy, camera term only, at the camera state).
+    int    diag_cam  = 0;
     // The 7c.7 (d) restart scheme (x̃_k = (θ_k, b̄), θ-only damping, ×4/÷4 λ, the step-size convergence rule) in place of
     // the consistent linearisation. Kept for one test hook (the "Reduction" comparison); no model sets it in production.
     bool   restart   = false;
@@ -252,6 +256,9 @@ struct GnTraceFd
 //   volatility()                               VolatilityConfig (absent: infer = false, Q = Q₀ throughout);
 //   kWallLatents = 1, wall_anchor(f) -> WallAnchor, accumulate_wall_prior(s, f, I, b, E)   the wall latent and the wall priors
 //                                              it carries (see WallAnchor; absent: no wall latent, K unchanged);
+//   considered_dofs() -> array<bool, N>        DOFs only CONSIDERED (Schmidt-Kalman, 2026-12-21): they keep the predicted mean and
+//                                              variance whatever the data say; every other DOF keeps its optimal update, so its σ
+//                                              holds their uncertainty through the cross terms (absent / all false: none).
 //   accumulate_lidar_override(s, f, I*, b*, E*) -> bool   route the LiDAR channel elsewhere (a test hook; absent: never).
 //   accumulate_containment(s, f, wo, I, b, E)  CW1: the SUPPORT of the prior on θ (no part of the object past a room wall), a term
 //                                              that is exactly 0 on the legal side, on EVERY measured update. It is a prior on θ:
@@ -323,6 +330,19 @@ concept HasOfferContext =
         { cm.offer_frame(c) } -> std::same_as<typename M::Frame>;
         cm.offer_look(g, p, r);
     };
+// The model's own LiDAR channel (optional). A model whose LiDAR term is not the box beam model (beam_parts + BeamChannel) supplies
+//   beam_accumulate(s_L, f, I, b, E)   at the state s_L the rays measure, for the frame f; I, b (both non-null or both null) are
+//                                      N×N / N×1 float blocks, E a double* or null. SAME convention as BeamChannel::accumulate:
+//                                      with E the channel's energy E(s_L) >= 0 is ADDED to *E; with I and b, the Gauss-Newton
+//                                      curvature W (PSD, W ~ d2E/ds2) is ADDED to *I (I += W) and the NEGATIVE gradient to *b
+//                                      (b += -dE/ds, i.e. b -= g with g = grad E). Everything accumulates (never assigns).
+// The engine then prefers it at every LiDAR read site (GN build, energy, information-only build), counts no gap rays, and takes
+// the channel as ready by the model's own account (the model reads whatever it needs from f). The offer path (offer_parts) is
+// unchanged. beam_parts/beam_rays/beam_config remain required members of PersistentModel.
+template <class M>
+concept HasBeamHook =
+    requires(const M& cm, const typename M::State& s, const typename M::Frame& f, Eigen::Matrix<float, M::N, M::N>* I,
+             Eigen::Matrix<float, M::N, 1>* b, double* E) { cm.beam_accumulate(s, f, I, b, E); };
 // ── The wall latent (plan rev 2 F1.4; Fable order review §2.2; coordinator rulings 11-24) ──────────────────────────────────────
 // A model with M::kWallLatents = 1 carries ONE more ρ = 1 latent δ: the error of the staged wall line along its inward normal n
 // (the true wall is the staged line + δ·n), marginal σ_wall² from the room, born when the instance first associates with a wall
@@ -948,7 +968,9 @@ public:
         } lidar_w{lid_w_, Id_L, bd_L, qL};
         if (not lidar_override(m, s_L, f, &Id_L, &bd_L, nullptr) and lidar)
         {
-            if constexpr (NP == 0)
+            if constexpr (HasBeamHook<M>)
+                m.beam_accumulate(s_L, f, &Id_L, &bd_L, nullptr);   // the model's own LiDAR channel (no q coupling)
+            else if constexpr (NP == 0)
                 beam_.accumulate(key_of(m, s_L), [&] { return m.beam_parts(s_L); }, m.beam_rays(f), m.beam_config(), &Id_L, &bd_L);
             else
             {   // the beam on (θ, q): the parts carry Jq; split the NC-dimensional information into the θ and q blocks
@@ -1005,11 +1027,12 @@ public:
             if (bb) set_q_channel(m, *bb, true);
             const float sig2 = m.sigma2();
             double Ec = 0.0;
-            for (std::size_t i = 0; i < f.points.size(); ++i)
-            {
-                const float R = R_of(f, i, sig2);
-                Ec += neighbour_mix(m.point_energy(f.points[i], s_cam, R), f.points[i], R, nullptr);
-            }
+            if (not points_off(m, f))   // step 3b
+                for (std::size_t i = 0; i < f.points.size(); ++i)
+                {
+                    const float R = R_of(f, i, sig2);
+                    Ec += neighbour_mix(m.point_energy(f.points[i], s_cam, R), f.points[i], R, nullptr);
+                }
             const double Ec_pts = Ec;
             camera_extra(m, s_cam, f, Id, bd, &Ec);
             if (parts) { (*parts)[0] = double(cam_w_) * Ec_pts; (*parts)[1] = double(cam_w_) * (Ec - Ec_pts); }
@@ -1020,7 +1043,12 @@ public:
         double El = 0.0;
         double* const Ep = lid_w_ != 1.0f ? &El : &E;
         if (not lidar_override(m, s_L, f, nullptr, nullptr, Ep) and lidar)
+        {
+            if constexpr (HasBeamHook<M>)
+                m.beam_accumulate(s_L, f, nullptr, nullptr, Ep);
+            else
             *Ep += beam_.accumulate(key_of(m, s_L), [&] { return m.beam_parts(s_L); }, m.beam_rays(f), m.beam_config(), nullptr, nullptr);
+        }
         if (lid_w_ != 1.0f) E += double(lid_w_) * El;
         if (parts) (*parts)[2] = E - (*parts)[0] - (*parts)[1];
         const double E_before_extra = E;
@@ -1197,6 +1225,17 @@ public:
         {
             accumulate_channels(m, S(th), S(th + B_cam * bb), S(th + B_L * bb), f, camera, lidar, Id_cam, bd_cam, Id_L, bd_L, Id_th, bd_th,
                                 &q_cam, &q_L, &bb);
+            if (camera and cfg.diag_cam == 1)
+                for (int k : {3, 4}) { Id_cam.row(k).setZero(); Id_cam.col(k).setZero(); bd_cam(k) = 0; }
+            if (camera and cfg.diag_cam == 2)
+            {   // −∇E_cam at the camera state, central differences (bd = −∇E, as accumulate_channels returns it)
+                const VecNd sc = th + B_cam * bb, sl = th + B_L * bb; const double h = 1e-5;
+                for (int k = 0; k < N; ++k)
+                {
+                    VecNd p = sc, q = sc; p(k) += h; q(k) -= h;
+                    bd_cam(k) = float(-(data_energy(m, S(p), S(sl), S(th), f, true, false, &bb) - data_energy(m, S(q), S(sl), S(th), f, true, false, &bb)) / (2 * h));
+                }
+            }
             channels.clear();
             if (camera) { Chan c; c.info = pu::marginalise_fresh<N>(Id_cam, bd_cam, Sf_cam); c.B = B_cam; add_q(c, q_cam, true); channels.push_back(c); }
             if (lidar)  { Chan c; c.info = pu::marginalise_fresh<N>(Id_L,   bd_L,   Sf_L);   c.B = B_L;   add_q(c, q_L, false);  channels.push_back(c); }
@@ -1641,7 +1680,8 @@ public:
             // Round 1's "yaw modulo π/2 alone" left Δw, Δh as if no relabel had happened (review I-B); remainder(2.4, π/2) = −0.74:
             // bed_18's was a half turn.
             P_ = P_bar;
-            P_.template topLeftCorner<N, N>() += km.d * km.d.transpose();
+            const VecNd kd = considered_zeroed(m, km.d);                   // a considered DOF makes no move (below)
+            P_.template topLeftCorner<N, N>() += kd * kd.transpose();
         }
         // Fix round 2 (N2): the attachment priors' ONE entry is committed only when this update absorbed it. An unconverged update
         // keeps P = P̄ (above), so the priors it carried in its energy are not in P; recording the wall as entered anyway lost them
@@ -1654,7 +1694,9 @@ public:
             if (wall_enter and converged) walls_entered_.push_back(wall_pending);
         last_wall_entered_ = wall_enter and converged;
         const VecNd post_var = P_.diagonal().template head<N>();          // the model's posterior, before the solver's last-step term
-        if (converged) P_.template topLeftCorner<N, N>() += d_last * d_last.transpose();
+        // With a considered DOF the term is left out: every look restarts the solve at the held value, so the last step (below tol_sigma·σ
+        // by the stop rule, ≤ 1 % of the variance) does not vanish on a repeated look and would accumulate, one per frame, as motion.
+        if (converged and not any_considered(m)) P_.template topLeftCorner<N, N>() += d_last * d_last.transpose();
         if (cfg.gn_trace >= 2 or (cfg.gn_trace == 1 and not converged))
         {   // GnTrace: does the solver's G / W match the energy J it accepts against? Per channel, the raw −bd, the
             // marginalised −g, central differences of data_energy with only that channel's state perturbed, and the
@@ -1712,6 +1754,23 @@ public:
             fd_check(theta0, b_bar0, 0);
             fd_check(theta_post, consistent ? b_post : b_, 1);
             build(theta_post, consistent ? b_post : b_);                   // restore the final linearisation for dbg_Id_* below
+        }
+        // CONSIDERED DOFs (Schmidt-Kalman; the model's considered_dofs(), 2026-12-21). With the optimal gain K the update is
+        // x̂ = x̄ + Kν, P = P̄ − D, D = KSKᵀ. Zeroing K's rows on the considered set (gain MK) gives, by Joseph's form,
+        //     x_s = x̄ + M(x̂ − x̄),   P_s = P̄ − MD − DM + MDM = P + (𝟙 − M) D (𝟙 − M):
+        // the optimum everywhere except that the considered DOFs keep x̄ and the block P̄. Exact for linear data, the Laplace step
+        // otherwise; P_s ⪰ P. The solve itself runs with the DOF free, so the others' update still pays for its uncertainty.
+        if constexpr (requires { m.considered_dofs(); })
+        {
+            const auto held = m.considered_dofs();
+            VecNd th = theta_post;
+            for (int i = 0; i < N; ++i)
+            {
+                if (not held[i]) continue;
+                th(i) = x_bar(i);
+                for (int j = 0; j < N; ++j) if (held[j]) P_(i, j) = P_bar(i, j);
+            }
+            if (th != theta_post) m.set_state(S(th));
         }
         b_ = b_post;
         set_q(m, b_);                                                      // the model evaluates at the posterior proportions
@@ -1775,6 +1834,9 @@ public:
         {   // the beam log (spec 7c.8 a0 + stated limit 1), at the returned θ and what the rays measure there (θ + B_L b)
             last_beam_staged_ = static_cast<int>(m.beam_rays(f).endpoints.size());
             const State s_L = State::from_vec((theta_post + B_L * b_post).template cast<float>());
+            if constexpr (HasBeamHook<M>)
+                last_gap_rays_ = 0;                                    // the model's own channel has no box gap-ray notion
+            else
             last_gap_rays_ = rc::ai::beam::count_gap_rays(m.beam_parts(s_L), m.beam_rays(f), m.beam_config());
         }
         // TB1 round 2 (review N2): the class prior has ENTERED only when this update absorbed it. A capped update keeps P = P̄ + the
@@ -2207,7 +2269,7 @@ private:
             if (vc.outlier_rate > 0.0 and vc.outlier_spread_m > 0.0)
             {
                 VecNd Mo = VecNd::Constant(vc.outlier_spread_m * vc.outlier_spread_m);
-                Mo(kYaw) = 0.0;
+                if constexpr (kYaw >= 0) Mo(kYaw) = 0.0;
                 const auto jo = detail::jump_evidence<N, N + K>(Lambda_data, eta_data, P_bar, Mo, vc.outlier_rate);
                 const double po = std::min(vc.outlier_rate, 1.0 - 1e-12);
                 const double a = std::log1p(-po), b = std::log(po) + jo.log_bf;
@@ -2390,6 +2452,7 @@ private:
     // responsibilities are scaled by the model's share ω of the neighbour mixture: the EM identity of neighbour_mix's energy.
     void accumulate_points(const M& m, const State& s, const Frame& f, MatNf& Id, VecNf& bd, QInfo* qi = nullptr) const
     {
+        if (points_off(m, f)) return;   // step 3b: the model's face terms measure this frame
         const float sig2 = m.sigma2();
         const int   n_prims = m.n_prims();
         for (std::size_t i = 0; i < f.points.size(); ++i)
@@ -2502,6 +2565,14 @@ private:
         NeighbourScope& operator=(const NeighbourScope&) = delete;
     };
 
+    // Step 3b (2026-12-20): the model may measure the camera by its own non-point terms for this frame (face observations): the point
+    // loop is then skipped while the camera channel still measures (camera_measured unchanged). Absent ⇒ never (every other model).
+    static bool points_off(const M& m, const Frame& f)
+    {
+        if constexpr (requires { { m.camera_points_off(f) } -> std::convertible_to<bool>; }) return m.camera_points_off(f);
+        else return false;
+    }
+
     // The model's optional camera extra terms: none when absent.
     static void camera_extra(const M& m, const State& s, const Frame& f, MatNf& Id, VecNf& bd, double* E)
     {
@@ -2523,6 +2594,7 @@ private:
     bool lidar_ready(const M& m, const Frame& f) const
     {
         if (lidar_override(m, m.state(), f, nullptr, nullptr, nullptr)) return true;
+        if constexpr (HasBeamHook<M>) return true;   // the model's own LiDAR channel is ready by its own account
         namespace bm = rc::ai::beam;
         const bm::BeamRays& rays = m.beam_rays(f);
         switch (bm::beam_readiness(rays, m.beam_config()))
@@ -2546,6 +2618,22 @@ private:
     }
 
     // The model's optional LiDAR override (a test hook): true when it handled the channel.
+    static bool any_considered(const M& m)
+    {
+        if constexpr (requires { m.considered_dofs(); })
+            for (const bool c : m.considered_dofs()) if (c) return true;
+        return false;
+    }
+    // d with the model's considered DOFs set to 0 (they do not move); d itself for a model without the hook
+    static VecNd considered_zeroed(const M& m, VecNd d)
+    {
+        if constexpr (requires { m.considered_dofs(); })
+        {
+            const auto held = m.considered_dofs();
+            for (int i = 0; i < N; ++i) if (held[i]) d(i) = 0.0;
+        }
+        return d;
+    }
     static bool lidar_override(const M& m, const State& s, const Frame& f, MatNf* Id, VecNf* bd, double* E)
     {
         if constexpr (requires { { m.accumulate_lidar_override(s, f, Id, bd, E) } -> std::convertible_to<bool>; })

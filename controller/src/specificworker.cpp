@@ -1273,6 +1273,8 @@ void SpecificWorker::load_params()
          "consecutive cycles before declaring blockage (1.5 s at 10 Hz)");
 	cfgr.opt("Controller.BlockageCooldownCycles", path_controller_.params.blockage_cooldown_cycles,
          "minimum cycles between replan triggers");
+	cfgr.opt("Controller.FocusLog", params.focus_log,
+         "shadow log of the focus selector (controller_focus.csv); false = the selector is not called");
 	cfgr.opt("Controller.BandEnabled", params.band_enabled,
          "control_mode alone does NOT identify what drove a run: the same follower over a route whose head is re-optimised at control rate and over one…");
 	cfgr.opt("Controller.BandIterations", params.band_iterations,
@@ -1831,6 +1833,7 @@ void SpecificWorker::finish_why_cycle(std::uint64_t steady_ms)
 	                                     std::format("adv {:+.2f} m/s rot {:+.2f} rad/s from {}", lc.adv_mps, lc.rot_rps,
 	                                                 last_site));
 	const auto why_out = why_tracker_.update(verdict, steady_ms);
+	session_.set_focus_plan_step(leaf);
 	stall_clock_.observe(verdict.cause, leaf, verdict.detail, steady_ms);   // CD2: read by MissionHost::poll
 	if (not why_out.log_line.empty())
 		std::println("{}", why_out.log_line);

@@ -58,6 +58,7 @@
 #include "../../common/ai_belief/beam_room.h"   // rc::ai::beam::RoomSurfaces, first_room_crossing (walls + neighbours)
 #include "countable_mask_membership.h"          // projection_sigma_px (inline; the class's OpenCV build() is not used here)
 #include "countable_image_projection.h"         // rc::image::CameraIntrinsics (the recorded camera, ComplementSource)
+#include "countable_visible_part.h"             // rc::vis::Opening (doors in the occluder walls)
 
 namespace rc::complement
 {
@@ -91,6 +92,7 @@ struct MaskComplement
     double eps = 0.0;                                                                     // Model.MaskPixelErrorRate
     double px_per_point = 0.0;                                                            // image area (px²) one camera point stands for
     rc::ai::beam::RoomSurfaces occluders;                                                 // walls + neighbours (floor off)
+    std::vector<rc::vis::Opening> openings;                                               // doors in occluders.walls (the renderer's P(solid))
     ComplementSource source;                                                              // project's and signed_px's inputs (replay)
     bool ok() const
     {

@@ -1,0 +1,7 @@
+# Helios SensorModel, Webots threerooms-piso-living, read 2026-12-21 from the bridge's MediaPlaneDDS descriptor (port 11890).
+# model_ref: geometry: webots-shadow/protos/Shadow.proto Lidar 'helios' (worlds/piso/piso.wbt) | noise: RoboSense RS-Helios-5515 User Manual 3.0.1 (2022-06-29) sec 5.1.1
+# ring_elev_room_deg = -geom_ring_elev_deg (mounted inverted, body<-helios Ry(pi), ROBOT_GEOMETRY.md); range_k_rel absent in the descriptor => 0
+azimuth_step_deg = 0.39979723
+range_sigma_floor_m = 0.02
+range_k_rel = 0
+ring_elev_room_deg = 55.0,52.7551,50.510204,48.265305,46.02041,43.77551,41.530613,39.285713,37.040817,34.795918,32.55102,30.306122,28.061224,25.816326,23.571428,21.32653,19.081633,16.836735,14.591837,12.346939,10.102041,7.857143,5.612245,3.367347,1.1224489,-1.1224489,-3.367347,-5.612245,-7.857143,-10.102041,-12.346939,-14.591837

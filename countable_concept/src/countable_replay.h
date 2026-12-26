@@ -102,11 +102,14 @@ template <class V> void fields(V& v, rc::ai::beam::RoomSurfaces& x)
     v("floor", x.floor); v("floor_z", x.floor_z); v("floor_sigma", x.floor_sigma); v("walls", x.walls);
     rebuilt(v, "neighbours");   // = the frame's foreign_boxes (build_complement's argument), not stored twice
 }
+template <class V> void fields(V& v, rc::vis::Opening& x)
+{ v("wall", x.wall); v("c", x.c); v("u", x.u); v("half_w", x.half_w); v("z0", x.z0); v("height", x.height); v("p_open", x.p_open); v("sigma", x.sigma); }
 template <class V> void fields(V& v, rc::complement::MaskComplement& x)
 {
     v("origin", x.origin); rebuilt(v, "project"); rebuilt(v, "signed_px"); v("f_px", x.f_px); v("stride_px", x.stride_px);
     v("sigma_range_m", x.sigma_range_m); v("sigma_chain_m", x.sigma_chain_m); v("mot_pos_var_m2", x.mot_pos_var_m2); v("eps", x.eps);
     v("px_per_point", x.px_per_point); v("occluders", x.occluders); v("source", x.source);
+    v("openings", x.openings);   // step 3 (an older dump lacks it: no doors, every wall solid — as it ran)
 }
 template <class V> void fields(V& v, rc::manifest::SizeComponent& x)
 { v("weight", x.weight); v("mean", x.mean); v("std", x.std); v("round_frac", x.round_frac); }   // round_frac: NI1 F1 (missing ⇒ 0)
@@ -124,7 +127,8 @@ template <class V> void fields(V& v, CountableBeliefParams& x)
     v("rests_on_support", x.rests_on_support); v("support_base_m", x.support_base_m); v("support_base_var", x.support_base_var);
     v("support_contact_sigma_m", x.support_contact_sigma_m);   // OF1 Task 7 (older dumps: missing ⇒ 0, unread off rests_on)
     v("shape_parts", x.shape_parts); v("solid_parts", x.solid_parts); v("shape_proportions", x.shape_proportions);
-    v("size_mixture", x.size_mixture); v("camera_visibility", x.camera_visibility);   // TB1 (an older dump lacks it: the single Gaussian size prior, as it was)
+    v("size_mixture", x.size_mixture); v("camera_visibility", x.camera_visibility);
+    v("face_observations", x.face_observations); v("face_occlusion", x.face_occlusion); v("face_resolved", x.face_resolved); v("lidar_face_observations", x.lidar_face_observations); v("size_from_prior", x.size_from_prior); v("room_axis_quarter", x.room_axis_quarter);   // step 3b (an older dump lacks it: the point term, as it was)   // TB1 (an older dump lacks it: the single Gaussian size prior, as it was)
     v("prior_depth_m", x.prior_depth_m); v("prior_height_m", x.prior_height_m); v("prior_height_std", x.prior_height_std);
     v("depth_unobs_precision", x.depth_unobs_precision); v("depth_obs_band_m", x.depth_obs_band_m);
     v("headboard_h_m", x.headboard_h_m); v("headboard_t_m", x.headboard_t_m);
@@ -185,6 +189,7 @@ template <class V> void fields(V& v, rc::ai::beam::BeamRays& x)
 {
     v("origin", x.origin); v("endpoints", x.endpoints); v("m", x.m); v("kappa", x.kappa); v("q_sum", x.q_sum);
     v("rho_max", x.rho_max); v("sigma_s", x.sigma_s); v("p_f", x.p_f);
+    v("q", x.q);   // task 3: the unfloored labels (an older dump lacks it: empty)
 }
 
 template <class V> void fields(V& v, rc::ai::beam::NeighbourSolid& x)
@@ -207,6 +212,10 @@ template <class V> void fields(V& v, rc::ai::view::ViewState& x)
     v("a_cam", x.a_cam); v("a_lat", x.a_lat); v("a_H", x.a_H);
 }
 
+template <class V> void fields(V& v, LidarSensor& x)
+{ v("ring_elev_rad", x.ring_elev_rad); v("az_step_rad", x.az_step_rad); v("range_sigma_floor_m", x.range_sigma_floor_m);
+  v("range_k_rel", x.range_k_rel); }
+
 template <class V> void fields(V& v, CountableFrame& x)
 {
     v("points", x.points); v("R", x.R); v("cam_origin", x.cam_origin); v("has_rays", x.has_rays);
@@ -220,6 +229,7 @@ template <class V> void fields(V& v, CountableFrame& x)
     v("sig2_cam", x.sig2_cam); v("sig2_L", x.sig2_L); v("fresh_cam", x.fresh_cam); v("fresh_L", x.fresh_L);
     v("fresh_cam_xy", x.fresh_cam_xy); v("run_cam", x.run_cam);
     v("beam", x.beam); v("foreign_boxes", x.foreign_boxes); v("mask_error_rate", x.mask_error_rate);
+    v("lidar_sensor", x.lidar_sensor);   // task 3 (an older dump lacks it: not ok ⇒ no SensorModel on the frame)
     v("dt_s", x.dt_s);   // ET1; a dump recorded before ET1 lacks it ⇒ −1, one nominal period (the replay tool warns)
     v("look_weight", x.look_weight);   // FX1; a dump recorded before FX1 lacks it ⇒ 1, one nominal look (BASE)
     v("lidar_look_weight", x.lidar_look_weight);   // FX2; absent ⇒ 1 (BASE)
@@ -492,8 +502,12 @@ public:
         room_ = c;
         put(RoomInteriorEv{c});
     }
+    // A harness hook (tools/multiview, MV_CYL): called with every frame the fitter hands the belief, before the dump encodes it. Unset in
+    // the agent and everywhere else; setting it changes nothing the writer writes.
+    static inline std::function<void(const CountableFrame&)> tap;   // static: the first frame is written inside the birth call that opens the writer
     void update(std::int64_t cycle, bool gated, const CountableFrame& f)
     {
+        if (tap) tap(f);
         if (dead_) return;
         // Encoded in place (a bed's frame is ~35k points): the event is written without copying the frame.
         detail::Out o;
