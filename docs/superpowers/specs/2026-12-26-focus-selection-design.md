@@ -54,10 +54,16 @@ the motion, which is proximity weighted by what the robot knows.
     r_k = P(the robot's body, swept along the route over [s, s + L], touches k)
 
 - s = `progress()`; the sweep is the robot footprint placed along the curve's samples, heading along the tangent;
-- the touch probability is the controller's own model above, maximised over the swept poses (the same comonotone bound it states);
-- L is the controller's existing local re-plan window ahead (`RouteFollower` LOCAL REPAIR's `ahead_m`): the stretch of route the
-  controller would re-author if this object turned out to be in the way. No new constant. The builder reads its value from the
-  code and states it.
+- the touch probability at one swept pose is EXACT for the convex shapes involved: the object, shifted by δ ~ N(0, pos_cov), touches
+  the body B iff δ lies in the Minkowski difference M = B ⊕ (−O) (a convex polygon: the hull of all body-vertex − object-vertex
+  differences; the robot footprint is already a convex hull, `robot_footprint.h`, and the object footprints are boxes or discs).
+  So P(touch at that pose) = p_k · N(0, pos_cov)-mass of M. The controller's planner uses a comonotone lower bound of the same
+  quantity (standpoint_oracle.h:122); the selector can afford the exact form because it evaluates few poses. r_k is the maximum
+  over the swept poses (a lower bound of the union over the sweep, which shares one δ);
+- L is the controller's existing look-ahead for path blockage, `Controller.BlockageLookahead` (1.5 m in the tour config,
+  `trajectory_controller.cpp:812`): the stretch of route the controller already checks for something in the way. No new constant.
+  (Amended 12-26: the first form named RouteFollower's LOCAL REPAIR window `ahead_m`; repair() has no live caller, so it is not a
+  value the running controller holds.)
 
 **The choice.** The path slot holds argmax_k r_k. In stage 1 nothing filters it: no hysteresis, no minimum dwell, no cut on r_k.
 The switching rate is MEASURED (§6 F2) before any damping is designed.
@@ -178,5 +184,5 @@ passes only if it improves one part without worsening the other.
 
 ## 10. Left to the builder
 
-- The value of L (`ahead_m`) as the code holds it, and the swept-pose spacing (the curve's own sample spacing).
+- The swept-pose spacing (the curve's own sample spacing).
 - Where in the control cycle the selector runs: after `sync_world_state`, where the soft objects are fresh.
