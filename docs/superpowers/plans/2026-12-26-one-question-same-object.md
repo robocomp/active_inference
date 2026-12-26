@@ -12,6 +12,9 @@
 
 **CLOSURE RULE (owner 12-26):** this plan is the whole line. After Task 6 (offline replay) and Task 7 (one live tour) the results are reported and the line is closed. No new variants, no extra pre-checks; leftovers go to existing items (sofa → retina top-3).
 
+**STATUS 12-26 (pre-flight): Tasks 1, 4, 5 (B) are ON HOLD, not built** — see results/2026-12-26-one-question-go-check.md, "B".
+Tasks 2, 3, 6 (A) proceed. Task 7 waits for the owner. References to B in Tasks 3, 6, 7 do not apply while it is held.
+
 ## Global Constraints
 
 - C++23; `and`/`or`/`not`; no `runtime_checked_*`; no `Qt::DirectConnection`; parse with `std::from_chars`; data files written through `imbue(std::locale::classic())`.
@@ -19,7 +22,7 @@
 - Defaults reproduce today exactly: `one_object` empty, `prior_scale = 1`, `Tracker.OneQuestion = false` (absent in an old tape ⇒ false; absent `prior_scale` in an old dump ⇒ 1). Existing tests pass unchanged.
 - No new thresholds. The only decision level is P(one) > ½ (MAP, spec §4.1). The ν search upper end is a numerical bound, flagged `⚑ numeric` in the code.
 - Schemas append columns/fields; never reorder.
-- Commits on feat/view-information with a pathspec; message ends `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Commits on feat/view-information with a pathspec; message ends `Co-Authored-By: Claude Code <noreply@anthropic.com>`.
 
 ## Review Focus
 

@@ -46,3 +46,27 @@ ARMCHAIR_0 ×1. "det no GT" (table, bed) = detections farther than half-diagonal
 (TABLE_1/1B have no GT pose), not counted either way.
 
 Verdict by the spec's rule ("no different-object pair fires"): NO-GO on the sofa agent; GO on the other seven.
+
+## B: pre-flight check of the scale s = (nu + T)/(nu + k) on the same rows (not built)
+
+T, k = the gate's joint statistic of every detection A + the gate would assign, tourET/ES/ER pooled; nu = the spec's MAP
+(tools/existence/diag/one_question_nu.py, reads the gate CSVs in /tmp/pone50).
+
+```
+class          n    nu    s p10   p50    p90    p99   share s<1
+bed         1002  2.42    0.79   1.34   7.66  16.95   0.19
+chair       5575  2.00    0.37   0.78  11.93 175.58   0.61
+hood         725  2.00    1.47   3.11   7.68  10.57   0.06
+nightstand  1420  2.00    0.35   0.71  10.16  78.17   0.53
+refrigerator1046  2.00    0.38   0.47  18.18  24.52   0.69
+table       1962  2.00    0.37   0.95  29.75 207.13   0.51
+toilet       451  2.29    2.12   2.68   3.29   4.11   0.06
+```
+
+1. nu sits on or near its support bound (2) in every class: the data do not determine it, the bound does.
+2. Toilet, hood: the median look multiplies the covariance by 2.7-3.1, every cycle. The shape term has a standing excess there
+   (the class model does not match the object), so a settled node would never settle. Breaks AG2.
+3. Fridge, chair, nightstand: the median look multiplies it by 0.47-0.78, every cycle: the overconfidence B was meant to cure, made worse.
+4. Scaling theta-theta and the cross blocks both by s is not a valid covariance for large s.
+
+T is not distributed as the model assumes, so s is not evidence about the belief alone. B is held; no replacement is designed here.
