@@ -1047,3 +1047,11 @@ target_include_directories(shape_envelope_test PRIVATE ../src ../../common ../..
 target_compile_options(shape_envelope_test PRIVATE -O2)
 target_link_libraries(shape_envelope_test PRIVATE Eigen3::Eigen)
 add_test(NAME shape_envelope_test COMMAND shape_envelope_test ${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest ${CMAKE_CURRENT_LIST_DIR}/data)
+
+# Task 2 (spec one-question-same-object §4.1): the tracker's explain-before-birth hook (TrackerParams::one_object) and its
+# per-detection record (explained, p_one, assign_T, assign_k); hook empty = bit for bit. Run: ./one_question_tracker_test
+add_executable(one_question_tracker_test one_question_tracker_test.cpp)
+target_include_directories(one_question_tracker_test PRIVATE ../src ../../common ../../common/concept_manifest)
+target_compile_options(one_question_tracker_test PRIVATE -O2)
+target_link_libraries(one_question_tracker_test PRIVATE Eigen3::Eigen)
+add_test(NAME one_question_tracker_test COMMAND one_question_tracker_test)

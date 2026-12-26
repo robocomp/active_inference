@@ -36,9 +36,13 @@
 #include "../capture_clock/capture_clock.h"   // rc::capture::LookAcf / LookHistory (ET1)
 #include "shape_gate.h"                       // rc::assoc — size/height-aware association (spec 2026-12-14 rev 1)
 #include <optional>
+#include <span>
 #include <Eigen/Dense>
 
 namespace rc {
+
+struct TrackView;
+struct DetectionView;
 
 // Tunables for the birth/associate/death policy (gates, costs, birth/death debounce). Physical, not tuned.
 struct TrackerParams
@@ -97,6 +101,12 @@ struct TrackerParams
     // detector's boundary error variance (m²). false (default, every other agent) ⇒ the centre gate alone, bit for bit.
     bool  shape_gate = false;
     float shape_edge_var = 0.0f;
+    // EXPLAIN BEFORE BIRTH (spec 2026-12-26 one-question-same-object §4.1): P(detection d and track t are ONE object), the agent's merge
+    // model's answer. Asked only of a detection every gate left unassigned, over the tracks the z gate does not reject; the track with
+    // the largest P (NaN ignored) EXPLAINS the detection when that P > 1/2 (the MAP boundary of a two-hypothesis posterior): it is assigned
+    // (or, when the track is already used and multi_det_per_track is off, only marked explained), so the node is charged no miss and the
+    // detection never reaches the birth step. Empty (default, every other agent) ⇒ no step, bit for bit.
+    std::function<double(int det, const TrackView&, std::span<const DetectionView> dets)> one_object;
 };
 
 // One live instance the tracker reasons about (filled by the agent from its instances each cycle).
@@ -182,6 +192,13 @@ struct TrackerResult
     std::vector<std::uint64_t> cand_of_det;        // per detection: candidate id it fed (0 = none)
     std::vector<std::uint64_t> expired_candidates; // candidate ids dropped this cycle (free their burst)
     std::vector<std::uint64_t> birth_cand_ids;     // parallel to `births`: the promoted candidate's id
+
+    // ── One-question record (TrackerParams::one_object); every vector is sized to the detections ──
+    std::vector<char>  explained;   // 1 when the one_object step assigned the detection or marked it explained (0 otherwise)
+    std::vector<float> p_one;       // P(one) of the track the step chose for the detection (NaN when the step did not decide it)
+    std::vector<float> assign_T;    // per ASSIGNED detection (gate or one_object): its pair's statistic T = m2_centre (+ shape_t when
+                                    // shape_applied); NaN when unassigned or the track has no cov
+    std::vector<float> assign_k;    // its dof argument: 2 (+ shape_k when shape_applied); NaN as assign_T
 };
 
 // Stateful multi-object tracker: carries the miss-counters and pending birth candidates across cycles.
@@ -290,6 +307,10 @@ public:
         TrackerResult out;
         out.assignment.assign(dets.size(), -1);
         out.cand_of_det.assign(dets.size(), 0);
+        out.explained.assign(dets.size(), 0);
+        out.p_one.assign(dets.size(), std::numeric_limits<float>::quiet_NaN());
+        out.assign_T.assign(dets.size(), std::numeric_limits<float>::quiet_NaN());
+        out.assign_k.assign(dets.size(), std::numeric_limits<float>::quiet_NaN());
 
         // ── 1. Gated cost for every (det, track) pair (pair_gate) ───────────────────────────────
         struct Pair { float cost; int det; int trk; };
@@ -312,6 +333,38 @@ public:
             out.assignment[p.det] = p.trk;
             det_used[p.det] = true;
             trk_used[p.trk] = true;
+        }
+
+        // ── 2b. EXPLAIN BEFORE BIRTH (TrackerParams::one_object): before the death step, so an explaining track is not charged a miss ──
+        if (params_.one_object)
+            for (int d = 0; d < static_cast<int>(dets.size()); ++d)
+            {
+                if (out.assignment[d] != -1) continue;
+                int best = -1; double best_p = std::numeric_limits<double>::quiet_NaN();
+                for (int t = 0; t < static_cast<int>(tracks.size()); ++t)
+                {
+                    if (pair_gate(dets[d], tracks[t]).z_rejected) continue;
+                    const double p = params_.one_object(d, tracks[t], std::span<const DetectionView>(dets));
+                    if (std::isnan(p)) continue;
+                    if (best < 0 or p > best_p) { best = t; best_p = p; }
+                }
+                if (best < 0 or not (best_p > 0.5)) continue;
+                out.explained[d] = 1;
+                out.p_one[d] = static_cast<float>(best_p);
+                if (trk_used[best] and not params_.multi_det_per_track) continue;   // the track is taken: mark only
+                out.assignment[d] = best;
+                det_used[d] = true;
+                trk_used[best] = true;
+            }
+
+        // The pair statistic of every ASSIGNED detection (gate or one_object), for the log.
+        for (int d = 0; d < static_cast<int>(dets.size()); ++d)
+        {
+            if (out.assignment[d] < 0) continue;
+            const PairGate g = pair_gate(dets[d], tracks[out.assignment[d]]);
+            if (not g.has_cov or std::isnan(g.m2_centre)) continue;
+            out.assign_T[d] = g.m2_centre + (g.shape_applied ? g.shape_t : 0.0f);
+            out.assign_k[d] = 2.0f + (g.shape_applied ? g.shape_k : 0.0f);
         }
 
         // ── 3. DEATH: a track unsupported WHILE it should be visible accrues misses; retire past
@@ -344,6 +397,7 @@ public:
         for (int d = 0; d < static_cast<int>(dets.size()); ++d)
         {
             if (out.assignment[d] != -1) continue;            // explained by an existing instance
+            if (out.explained[d]) continue;                   // the one_object step marked it: no candidate, no streak
             if (not dets[d].birthable) continue;              // low-trust evidence may refine, never spawn
             const Eigen::Vector2f& xy = dets[d].xy;
             if (not far_from_tracks(xy, dets[d].z)) continue; // sits on top of a same-tier track → not new
