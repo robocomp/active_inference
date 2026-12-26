@@ -5838,64 +5838,75 @@ ControllerSession::DrivenCurve ControllerSession::driven_curve() const
 }
 
 // ── FOCUS STAGE 1: SHADOW LOG (docs/superpowers/specs/2026-12-26-focus-selection-design.md §2-§4) ─────────────────────────
-// Computes rc::focus::select over the route being driven and appends one row per object to controller_focus.csv (the controller's
-// working directory, like standpoint_audit.jsonl; the tour runner copies it into the run directory). Nothing reads the result.
-//   route    = the point plan's curve (driven_curve), else the door route's; none => empty route (rows logged, r NaN)
-//   progress = the tracker's arc length on that curve (plan) / RouteFollower::progress() (door route)
-//   target   = the object an approach affordance drives to (last_target_info_ "aff_<object>_..."), else "" 
+// Computes rc::focus::select over the route being driven and appends one row per object to controller_focus.csv. Nothing reads the result.
+// The file lives in the cwd like the controller's other live diagnostics and is registered with mission_.archive_on_stop when it is
+// opened (the approach_diag.csv pattern), so a mission's rows are copied into its run folder at stop and a restart cannot lose them.
+//   route    = the point plan's curve (driven_curve), else the door route's; none => nothing swept (rows logged, progress and r NaN)
+//   progress = the tracker's arc length on the plan's curve, ABSENT outside PLAIN mode: then nothing is swept (never s = 0);
+//              RouteFollower::progress() on the door route
+//   target   = the object an approach affordance drives to (last_target_info_ "aff_<object>_..."), else ""
+// The selector runs every kFocusEveryCycles-th cycle (decimation in TIME, never in space); every row carries its cycle number.
 void ControllerSession::log_focus(const ControllerRobotPose &robot_pose, const ControllerObstacleTracker &obstacle_tracker,
                                   const rc::TrajectoryController &path_controller)
 {
     if (params_ == nullptr or not params_->focus_log) return;
+    const std::uint64_t cycle = focus_cycle_++;
+    if (cycle % rc::focus::kFocusEveryCycles != 0) return;
     const auto &soft = obstacle_tracker.soft_objects();
     const auto &labels = obstacle_tracker.soft_object_labels();
     constexpr std::string_view kPrefix = "object:";
     std::vector<rc::focus::ObjectIn> objects;
+    objects.reserve(soft.size());
     for (std::size_t i = 0; i < soft.size() and i < labels.size(); ++i)
     {
         if (not labels[i].starts_with(kPrefix)) continue;
         std::string name = labels[i].substr(kPrefix.size());
-        std::int64_t id = 0;
-        if (graph_ != nullptr)
-            if (const auto node = graph_->get_node(name); node.has_value()) id = static_cast<std::int64_t>(node->id());
+        // node ids are stable for a node's life: resolve once per name (get_node returns a full node copy), keep only hits
+        auto it = focus_ids_.find(name);
+        if (it == focus_ids_.end() and graph_ != nullptr)
+            if (const auto node = graph_->get_node(name); node.has_value())
+                it = focus_ids_.emplace(name, static_cast<std::int64_t>(node->id())).first;
+        const std::int64_t id = it != focus_ids_.end() ? it->second : 0;
         objects.push_back({id, std::move(name), soft[i].polygon, soft[i].risk_nats, soft[i].pos_cov});
     }
 
-    std::vector<Eigen::Vector2f> route;
-    double progress = 0.0;
+    const std::vector<Eigen::Vector2f> *curve_samples = nullptr;
+    std::optional<double> progress;
     if (const DrivenCurve curve = driven_curve(); curve.valid() and curve.samples != nullptr)
     {
-        route = *curve.samples;
-        progress = path_controller.tracker_arc_length().value_or(0.f);
+        curve_samples = curve.samples;
+        if (const auto s = path_controller.tracker_arc_length(); s.has_value()) progress = static_cast<double>(*s);
     }
     else if (door_route_active_ and door_route_.valid())
     {
-        route = door_route_.path();
-        progress = door_route_.progress();
-    }
-
-    std::string target;
-    if (last_target_info_.has_value())
-    {
-        // an approach affordance is "aff_<object>_<verb>": the object is the longest known name that fits
-        const std::string &tn = last_target_info_->node_name;
-        for (const auto &o : objects)
-            if (o.name.size() > target.size() and tn.starts_with("aff_" + o.name + "_")) target = o.name;
+        curve_samples = &door_route_.path();
+        progress = static_cast<double>(door_route_.progress());
     }
 
     const auto &body = policy_body_.has_value() ? *policy_body_ : approach_body_;
     const auto place_body = [&body](const Eigen::Vector2f &pos, float yaw) { return body.at_pose_yaw(pos, yaw, /*with_margin=*/false); };
-    const auto rows = rc::focus::select(rc::focus::thin_route(route, rc::focus::kLogRouteStepM), progress, path_controller.params.blockage_lookahead_m, place_body, objects, target);
+    const double lookahead = path_controller.params.blockage_lookahead_m;
+    const auto rows = rc::focus::focus_cycle(curve_samples, progress, lookahead, place_body, objects,
+                                             last_target_info_.has_value() ? std::string_view(last_target_info_->node_name) : std::string_view{});
 
     if (not focus_csv_open_)
     {
         focus_csv_.open("controller_focus.csv", std::ios::out | std::ios::trunc);
         focus_csv_.imbue(std::locale::classic());
         focus_csv_open_ = true;   // one attempt: an unwritable directory must not retry every cycle
-        if (focus_csv_.is_open()) rc::focus::write_header(focus_csv_);
+        if (focus_csv_.is_open())
+        {
+            rc::focus::write_header(focus_csv_);
+            mission_.archive_on_stop("controller_focus.csv");   // registered at open: a run that never logs archives nothing stale
+            std::error_code ec;
+            std::println("[focus] shadow log -> {}", std::filesystem::absolute("controller_focus.csv", ec).string());
+        }
+        else
+            qWarning() << "[focus] cannot open controller_focus.csv in the working directory: the shadow log is OFF";
     }
     if (not focus_csv_.is_open()) return;
-    rc::focus::write_rows(focus_csv_, static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()), progress, robot_pose.pos.x(), robot_pose.pos.y(), robot_pose.theta, rows);
+    rc::focus::write_rows(focus_csv_, static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()),
+                          cycle, progress.value_or(std::numeric_limits<double>::quiet_NaN()), robot_pose.pos.x(), robot_pose.pos.y(), robot_pose.theta, rows);
     if (const auto now = std::chrono::steady_clock::now(); now - focus_flush_at_ >= std::chrono::seconds(1))
     {
         focus_csv_.flush();

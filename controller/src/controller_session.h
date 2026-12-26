@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <deque>
 #include <fstream>
+#include <unordered_map>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -1411,6 +1412,8 @@ private:
                    const rc::TrajectoryController &path_controller);
     std::ofstream focus_csv_;
     bool focus_csv_open_ = false;
+    std::uint64_t focus_cycle_ = 0;                          // control cycles seen with FocusLog on (the row's cycle column)
+    std::unordered_map<std::string, std::int64_t> focus_ids_; // object name -> node id, resolved once
     std::chrono::steady_clock::time_point focus_flush_at_{};
 
     void step_route_band(const DrivenCurve &curve, const ControllerRobotPose &robot_pose, rc::TrajectoryController &path_controller);

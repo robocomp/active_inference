@@ -31,7 +31,7 @@ int main()
     std::ostringstream os;
     os.imbue(std::locale::classic());
     write_header(os);
-    write_rows(os, 1234567890123ULL, 1.234567, -2.5, 3.125e-3, -1.5707963267948966, rows);
+    write_rows(os, 1234567890123ULL, 4242, 1.234567, -2.5, 3.125e-3, -1.5707963267948966, rows);
     std::istringstream is(os.str());
     std::string line;
     std::getline(is, line);
@@ -39,19 +39,18 @@ int main()
     for (const auto& o : rows)
     {
         std::getline(is, line);
-        CHECK(line.find("0,") == std::string::npos or true, "");
         std::vector<std::string_view> f;
         std::string_view sv = line;
         for (size_t p; (p = sv.find(',')) != std::string_view::npos; sv.remove_prefix(p + 1)) f.push_back(sv.substr(0, p));
         f.push_back(sv);
-        CHECK(f.size() == 13, "fields %zu", f.size());
-        if (f.size() != 13) continue;
-        CHECK(num(f[0]) == 1234567890123.0, "stamp");
-        CHECK(num(f[1]) == 1.234567 and num(f[2]) == -2.5 and num(f[3]) == 3.125e-3 and num(f[4]) == -1.5707963267948966, "pose");
-        CHECK(num(f[5]) == double(o.node_id) and f[6] == o.name, "id/name");
-        CHECK(num(f[7]) == o.p_exist and num(f[8]) == o.pos_var_m2 and num(f[10]) == o.s_peak_m, "values");
-        if (std::isnan(o.r_touch)) CHECK(std::isnan(num(f[9])), "nan r"); else CHECK(num(f[9]) == o.r_touch, "r");
-        CHECK(num(f[11]) == (o.path_focus ? 1 : 0) and num(f[12]) == (o.target_focus ? 1 : 0), "flags");
+        CHECK(f.size() == 14, "fields %zu", f.size());
+        if (f.size() != 14) continue;
+        CHECK(num(f[0]) == 1234567890123.0 and num(f[1]) == 4242.0, "stamp,cycle");
+        CHECK(num(f[2]) == 1.234567 and num(f[3]) == -2.5 and num(f[4]) == 3.125e-3 and num(f[5]) == -1.5707963267948966, "pose");
+        CHECK(num(f[6]) == double(o.node_id) and f[7] == o.name, "id/name");
+        CHECK(num(f[8]) == o.p_exist and num(f[9]) == o.pos_var_m2 and num(f[11]) == o.s_peak_m, "values");
+        if (std::isnan(o.r_touch)) CHECK(std::isnan(num(f[10])), "nan r"); else CHECK(num(f[10]) == o.r_touch, "r");
+        CHECK(num(f[12]) == (o.path_focus ? 1 : 0) and num(f[13]) == (o.target_focus ? 1 : 0), "flags");
         CHECK(line.find("1,2") == std::string::npos, "no comma decimals");
     }
     std::printf("%s\n", fails ? "FAILED" : "OK: 3 rows round-trip under the comma locale (incl. 9.2e-05 and nan)");
