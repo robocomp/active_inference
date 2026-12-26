@@ -64,8 +64,10 @@ import importlib
 import math
 import re
 import sys
+import tomllib
 from collections import defaultdict
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -332,6 +334,265 @@ class FocusTimeline:
             return "unlogged"
         i = int(np.searchsorted(self.stamps, t_ms, side="right")) - 1
         return "focused" if i in self.flag.get(nid, ()) else "unfocused"
+
+
+# ------------------------------------------------------------------------------------------------------------------ focus rule v2
+# Spec docs/superpowers/specs/2026-12-26-focus-rule-v2-design.md sections 2 and 5. The path slot is the first object the robot
+# reaches inside the planner's clearance radius R; the TRUE focus is the same rule applied to the GT footprints along the actual
+# next L of travel. Doors are scored by their two jamb posts (the robot passes through the opening, it can hit only the frame).
+class Door(NamedTuple):
+    """A Webots Door: centre, yaw (rotation 0 0 +-1 theta -> yaw = +-theta), opening width (size y) and leaf/frame thickness t (size x).
+    The opening runs along the local y axis; the wall normal is the local x axis."""
+    cx: float
+    cy: float
+    yaw: float
+    width: float
+    t: float
+
+
+WBT_DOORS = Path("/home/pbustos/robocomp/components/webots-shadow/worlds/piso/threerooms-piso-living.wbt")
+CONFIG_R_DEFAULT = 0.9                 # Planner.ClearancePref when the run has no overlay config (printed as a note)
+_NUM = r"([-+0-9.eE]+)"
+
+
+def read_wbt_doors(path=WBT_DOORS):
+    """{'DOOR_k': Door} from `DEF DOOR_k Door { ... translation x y z ... rotation 0 0 +-1 th ... size t w h }`. `hidden ...` fields (the
+    leaf joint) are ignored: only the lines that START with translation / rotation / size count. Read-only data."""
+    txt = Path(path).read_text()
+    out = {}
+    for m in re.finditer(r"DEF\s+(DOOR_\d+)\s+Door\s*\{", txt):
+        i, depth = m.end(), 1
+        while i < len(txt) and depth:
+            depth += (txt[i] == "{") - (txt[i] == "}")
+            i += 1
+        body = txt[m.end():i - 1]
+        t = re.search(rf"^\s*translation\s+{_NUM}\s+{_NUM}\s+{_NUM}", body, re.M)
+        r = re.search(rf"^\s*rotation\s+{_NUM}\s+{_NUM}\s+{_NUM}\s+{_NUM}", body, re.M)
+        z = re.search(rf"^\s*size\s+{_NUM}\s+{_NUM}\s+{_NUM}", body, re.M)
+        if not (t and r and z):
+            continue
+        az, th = float(r.group(3)), float(r.group(4))
+        out[m.group(1)] = Door(float(t.group(1)), float(t.group(2)), th * (1.0 if az >= 0 else -1.0), float(z.group(2)), float(z.group(1)))
+    return out
+
+
+def door_posts(door):
+    """The two jamb squares t x t centred at +-(w/2 + t/2) along the opening axis (local y)."""
+    off = door.width / 2 + door.t / 2
+    c, s = math.cos(door.yaw), math.sin(door.yaw)
+    return [rect(door.cx - sgn * off * s, door.cy + sgn * off * c, door.yaw, door.t, door.t) for sgn in (-1.0, 1.0)]
+
+
+def doors_crossed(path_xy, doors):
+    """Names of the doors whose OPENING segment (|local y| < w/2 on the door's plane) the polyline crosses, in order of first crossing."""
+    P = np.asarray(path_xy, float)
+    hits = []
+    for name, d in doors.items():
+        c, s = math.cos(d.yaw), math.sin(d.yaw)
+        q = P - np.array([d.cx, d.cy])
+        lx, ly = c * q[:, 0] + s * q[:, 1], -s * q[:, 0] + c * q[:, 1]
+        for i in range(len(P) - 1):
+            if lx[i] * lx[i + 1] <= 0 and lx[i] != lx[i + 1]:
+                u = lx[i] / (lx[i] - lx[i + 1])
+                if abs(ly[i] + u * (ly[i + 1] - ly[i])) < d.width / 2:
+                    hits.append((i + u, name))
+                    break
+    return [n for _, n in sorted(hits)]
+
+
+def log_to_world(row, gt_pose):
+    """Rigid map from the controller log frame onto the world: the logged pose (robot_x, robot_y, robot_yaw) lands on `gt_pose` (x, y, yaw).
+    Both yaws are body yaws with forward = yaw + pi/2 (measured on tourER: direction of travel in the log = robot_yaw + 1.56 rad median)."""
+    lx, ly, lyaw = float(row["robot_x"]), float(row["robot_y"]), float(row["robot_yaw"])
+    gx, gy, gyaw = gt_pose
+    R = rot(gyaw - lyaw)
+    return lambda p: (np.asarray(p, float) - np.array([lx, ly])) @ R.T + np.array([gx, gy])
+
+
+def arc_lengths(placements):
+    xy = np.array([(p[0], p[1]) for p in placements], float)
+    return np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]) if len(xy) > 1 else np.zeros(len(xy))
+
+
+def _parts(poly):
+    return [poly] if np.ndim(poly) == 2 else list(poly)
+
+
+def point_poly_distance(P, poly):
+    """Distance from each point of P [N,2] to a convex CCW polygon (0 inside)."""
+    a, b = poly, np.roll(poly, -1, axis=0)
+    d = _point_seg(P[:, None, :], a[None], b[None]).min(1)
+    e = b - a
+    cr = e[None, :, 0] * (P[:, None, 1] - a[None, :, 1]) - e[None, :, 1] * (P[:, None, 0] - a[None, :, 0])
+    return np.where((cr >= 0).all(1), 0.0, d)
+
+
+def true_focus(placements, arcs, footprints, R=CONFIG_R_DEFAULT):
+    """The v2 rule on the truth: the GT object (or door, via its posts: footprints[name] may be a list of polygons) whose footprint first
+    comes within R of the robot CENTRE over the swept placements. Smallest arc length; ties: smaller distance there, then name; '' if none."""
+    C = np.array([(p[0], p[1]) for p in placements], float)
+    best = None
+    for name, poly in footprints.items():
+        d = np.min([point_poly_distance(C, q) for q in _parts(poly)], axis=0)
+        ins = np.flatnonzero(d <= R)
+        if len(ins):
+            i = int(ins[0])
+            key = (float(arcs[i]), float(d[i]), name)
+            best = key if best is None or key < best else best
+    return best[2] if best else ""
+
+
+def true_clearance_of(placements, poly):
+    bodies = np.stack([body_at(*p) for p in placements])
+    return float(min(convex_distance(bodies, q).min() for q in _parts(poly)))
+
+
+def mapped_centroids(focus, gt: Gt):
+    """focus rows + (wx, wy): the logged polygon-mean centre (obj_cx, obj_cy) carried to the world by that cycle's rigid map. Rows outside gt_pose dropped."""
+    out = []
+    for _, g in focus.groupby("cycle", sort=True):
+        pose = gt.at(float(g["stamp_ms"].iloc[0]))
+        ok = g[["obj_cx", "obj_cy"]].notna().all(axis=1) if pose is not None else None
+        if pose is None or not ok.any():
+            continue
+        g = g[ok]
+        w = log_to_world(g.iloc[0], pose)(g[["obj_cx", "obj_cy"]].to_numpy(float))
+        out.append(g.assign(wx=w[:, 0], wy=w[:, 1]))
+    return pd.concat(out) if out else focus.iloc[:0].assign(wx=[], wy=[])
+
+
+def map_door_nodes(cent, doors):
+    """{node id: GT door}: for nodes named door*, the GT door whose centre is nearest the node's median mapped centroid, mapped only if that
+    distance < w/2 (inside the opening's extent: a fact of the door's geometry, not a fitted cut). Others stay unmapped (misses)."""
+    out = {}
+    c = cent[cent["node_name"].astype(str).str.startswith("door")]
+    for nid, g in c.groupby(c["node_id"].astype(str)):
+        p = np.array([g["wx"].median(), g["wy"].median()])
+        name, d = min(((n, math.hypot(p[0] - dr.cx, p[1] - dr.cy)) for n, dr in doors.items()), key=lambda t: t[1])
+        if d < doors[name].width / 2:
+            out[nid] = name
+    return out
+
+
+def f1_v2(focus, gt: Gt, footprints, node_gt, R=CONFIG_R_DEFAULT, L=L_LOOKAHEAD):
+    """F1 by the v2 rule: per cycle hit = (slot maps to the true focus) or (slot empty and true focus empty). Returns (per-cycle df, summary)."""
+    recs, outside = [], 0
+    for cyc, g in focus.groupby("cycle", sort=True):
+        t = int(g["stamp_ms"].iloc[0])
+        pl, travel = gt.sweep(t, L)
+        if pl is None:
+            outside += 1
+            continue
+        tf = true_focus(pl, arc_lengths(pl), footprints, R)
+        slot = g[g["path_focus"] == 1].sort_values("node_id")
+        nid = str(slot["node_id"].iloc[0]) if len(slot) else ""
+        sg = node_gt.get(nid, "") if nid else ""
+        name = str(slot["node_name"].iloc[0]) if len(slot) else ""
+        hit = (sg == tf and tf != "") if nid else tf == ""
+        recs.append(dict(stamp_ms=t, cycle=int(cyc), slot_id=nid, slot_name=name, slot_gt=sg, true_focus=tf,
+                         clearance=true_clearance_of(pl, footprints[tf]) if tf else math.nan, hit=bool(hit),
+                         door_slot=name.startswith("door"), sweep_m=travel))
+    df = pd.DataFrame(recs, columns=["stamp_ms", "cycle", "slot_id", "slot_name", "slot_gt", "true_focus", "clearance", "hit", "door_slot", "sweep_m"])
+    f, e = df[df["true_focus"] != ""], df[df["true_focus"] == ""]
+    d = df[df["door_slot"]]
+    return df, dict(cycles=len(df), cycles_outside_gt_pose=outside, hit_all=float(df["hit"].mean()) if len(df) else math.nan,
+                    filled_truth=len(f), filled_hits=int(f["hit"].sum()), empty_truth=len(e), empty_hits=int(e["hit"].sum()),
+                    door_slot_cycles=len(d), door_slot_mapped=int((d["slot_gt"] != "").sum()), door_slot_unmapped=int((d["slot_gt"] == "").sum()))
+
+
+def read_clearance_pref(crossing: Path, name):
+    """(R, note): Planner.ClearancePref of the run's overlay controller config, else 0.9 with a note."""
+    p = crossing / f"{name}_ov" / "fleet" / "controller" / "etc" / "config.toml"
+    if p.exists():
+        try:
+            v = tomllib.loads(p.read_text())["Planner"]["ClearancePref"]
+            return float(v), f"R = Planner.ClearancePref = {float(v)} from {p}"
+        except (KeyError, tomllib.TOMLDecodeError):
+            pass
+    return CONFIG_R_DEFAULT, f"no Planner.ClearancePref in {p} (absent): R = {CONFIG_R_DEFAULT} assumed (the tour config's value)"
+
+
+V2_COLUMNS = ("q_zone", "s_enter_m", "obj_cx", "obj_cy", "plan_step", "plan_target", "plan_target_id")
+
+
+def plan_steps(focus, legs, node_gt, door_map, doors, gt: Gt, cent):
+    """Per mission step (plan_step value): cycles in the step, cycles with plan_target set, the target name(s)/node id(s), the GT the target
+    node maps to, and (door steps) the GT door the robot's gt_pose crossed in the leg containing the step. A: e_xy of the mapped centroid."""
+    f = focus[focus["plan_step"].fillna("").astype(str) != ""]
+    rows, arows = [], []
+    for step, g in f.groupby("plan_step", sort=False):
+        t0, t1 = int(g["stamp_ms"].min()), int(g["stamp_ms"].max())
+        leg = next((int(r.leg) for r in legs.itertuples() if r.t0_ms <= t0 <= r.t1_ms), None) if legs is not None else None
+        crossed = []
+        if leg is not None:
+            r = legs[legs["leg"] == leg].iloc[0]
+            m = (gt.t >= r.t0_ms) & (gt.t <= r.t1_ms)
+            crossed = doors_crossed(np.stack([gt.x[m], gt.y[m]], 1), doors) if m.sum() > 1 else []
+        tg = g[g["plan_target"].fillna("").astype(str) != ""]
+        ids = sorted({str(i) for i in tg["plan_target_id"].astype(str) if str(i) not in ("0", "")})
+        mapped = sorted({door_map.get(i) or node_gt.get(i, "") for i in ids} - {""})
+        rows.append(dict(step=step, leg=leg, cycles=g["cycle"].nunique(), cycles_with_target=tg["cycle"].nunique(),
+                         targets=sorted(set(tg["plan_target"].astype(str))), ids=ids, mapped_gt=mapped, crossed=crossed,
+                         is_door=bool(len(tg)) and all(str(x).startswith("door") for x in tg["plan_target"]),
+                         match=bool(mapped) and len(crossed) == 1 and mapped == crossed))
+        if len(cent) and ids and len(crossed) == 1:
+            c = cent[(cent["node_id"].astype(str).isin(ids)) & (cent["stamp_ms"] >= t0) & (cent["stamp_ms"] <= t1)]
+            door = doors[crossed[0]]
+            for x in c.itertuples():
+                if str(x.node_name).startswith("door"):
+                    arows.append(dict(step=step, node_id=str(x.node_id), e_xy=math.hypot(x.wx - door.cx, x.wy - door.cy)))
+    return pd.DataFrame(rows), pd.DataFrame(arows, columns=["step", "node_id", "e_xy"])
+
+
+def v2_section(P, name, crossing, focus, gtp: Gt, node_gt, fp, run: Path, legs, doors=None):
+    """Print the v2 block. Called only when the focus log has the v2 columns."""
+    doors = read_wbt_doors() if doors is None else doors
+    R, note = read_clearance_pref(crossing, name)
+    P("\n--- F1v2  path slot (v2 rule: first object reached inside the planner's clearance radius) vs the same rule on the GT")
+    P(f"  {note}")
+    cent = mapped_centroids(focus, gtp)
+    dmap = map_door_nodes(cent, doors)
+    ng = dict(node_gt)
+    ng.update(dmap)
+    fp2 = dict(fp)
+    fp2.update({k: door_posts(d) for k, d in doors.items()})
+    # frame check: median residual of mapped centroids of non-door nodes against their GT object (rectangle centre)
+    res = []
+    for r_ in cent.itertuples():
+        g = node_gt.get(str(r_.node_id), "")
+        if g in fp and not str(r_.node_name).startswith("door"):
+            res.append(math.hypot(r_.wx - fp[g][:, 0].mean(), r_.wy - fp[g][:, 1].mean()))
+    P(f"  log -> world (rigid per cycle, yaw convention forward = yaw + pi/2): median residual of mapped object centroids vs their GT object "
+      f"centre {med(res):.3f} m over {len(res)} rows")
+    nd_ = cent[cent["node_name"].astype(str).str.startswith("door")]
+    P(f"  door nodes {nd_['node_id'].astype(str).nunique()}: mapped to a GT door {len(dmap)} "
+      + "  ".join(f"{k}->{v}" for k, v in sorted(dmap.items())) + f";  unmapped (count as misses) "
+      + ", ".join(sorted(set(nd_['node_id'].astype(str)) - set(dmap))))
+    df, s = f1_v2(focus, gtp, fp2, ng, R)
+    P(f"  cycles {s['cycles']} (outside gt_pose {s['cycles_outside_gt_pose']})   hit overall {s['hit_all']:.3f}")
+    P(f"  filled-truth cycles {s['filled_truth']}: hits {s['filled_hits']} = {s['filled_hits'] / max(1, s['filled_truth']):.3f}")
+    P(f"  empty-truth  cycles {s['empty_truth']}: hits {s['empty_hits']} = {s['empty_hits'] / max(1, s['empty_truth']):.3f}")
+    P(f"  door-slot cycles {s['door_slot_cycles']}: mapped to a GT door {s['door_slot_mapped']}, unmapped {s['door_slot_unmapped']}")
+    P("  clearance bin (m) of the true focus   cycles   hits   hit fraction")
+    for _, x in curve_of(df[df["true_focus"] != ""]).iterrows():
+        P(f"  [{x.clearance_lo:5.2f}, {x.clearance_hi:5.2f})   {int(x.cycles):8d} {int(x.hits):6d}   {x.hit_frac:.3f}")
+    if len(df):
+        P("  true-focus share of cycles: " + ", ".join(f"{k or '(empty)'}:{v}" for k, v in df["true_focus"].value_counts().head(8).items()))
+    ps, pa = plan_steps(focus, legs, node_gt, dmap, doors, gtp, cent)
+    P("\n--- F1-plan  plan slot per mission step (target set / cycles in the step; target node -> GT; GT door crossed in the leg)")
+    if len(ps) == 0:
+        P("  no plan_step rows in the log")
+    for x in ps.itertuples():
+        P(f"  {x.step:<24} leg {x.leg if x.leg is not None else '-'}  cycles with target {x.cycles_with_target}/{x.cycles}  targets {x.targets}  ids {x.ids}"
+          f"  -> GT {x.mapped_gt or '(unmapped)'}  crossed {x.crossed or '(none)'}" + ("  MATCH" if x.match else ""))
+    P("\n--- A (plan-slot doors)  e_xy of the mapped door centroid vs the GT door crossed in the step's leg")
+    if len(pa):
+        P(f"  rows {len(pa)}   median e_xy {med(pa['e_xy']):.3f} m")
+        for (st, nid), g in pa.groupby(["step", "node_id"]):
+            P(f"  {st:<24} node {nid}  rows {len(g)}  median e_xy {med(g['e_xy']):.3f} m")
+    else:
+        P("  rows 0")
+    return dict(F1v2=df, F1v2_summary=s, plan=ps, plan_A=pa)
 
 
 # ------------------------------------------------------------------------------------------------------------------ the scorer
@@ -669,6 +930,12 @@ def score_run(name, crossing: Path, tss, w):
         P(f"  cycles {f3['cycles']}   top == 0: {f3['top_zero']}   second == 0 (top > 0): {f3['second_zero']}   ratio defined: {len(f3['ratios'])}")
         P(f"  ratio {fmt_q(quantiles(f3['ratios']))}")
         summary["F3"] = f3
+    if focus is not None and len(focus):
+        if all(c in focus.columns for c in V2_COLUMNS):
+            legs_p = run / "legs.tsv"
+            summary.update(v2_section(P, name, crossing, focus, gtp, node_gt, fp, run, pd.read_csv(legs_p, sep="\t") if legs_p.exists() else None))
+        else:
+            P("\n--- F1v2 / F1-plan / A(plan doors): SKIPPED, the focus log has no v2 columns (" + ", ".join(c for c in V2_COLUMNS if c not in focus.columns) + " missing)")
     return summary
 
 

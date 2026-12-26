@@ -183,5 +183,161 @@ class Timeline(unittest.TestCase):
         self.assertIn("b", tl.ever)
 
 
+WBT = """
+DEF DOOR_0 Door {
+  hidden translation_4 0.575 -0.376 3.0e-12
+  hidden rotation_4 0 0 -1 1.5708
+  translation -3.5 7.0 0
+  rotation 0 0 -1 1.57
+  name "Door"
+  size 0.1 1 2.1
+  position -1.57
+}
+Wall { translation 1 2 3 }
+DEF DOOR_1 Door {
+  translation -4.0 9.5 0
+  rotation 0 0 1 -1.5
+  size 0.12 0.9 2.1
+}
+"""
+
+
+class DoorGt(unittest.TestCase):
+    def test_read_wbt_doors(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "w.wbt"
+            p.write_text(WBT)
+            ds = fs.read_wbt_doors(p)
+        self.assertEqual(sorted(ds), ["DOOR_0", "DOOR_1"])
+        d0, d1 = ds["DOOR_0"], ds["DOOR_1"]
+        self.assertEqual((d0.cx, d0.cy, d0.yaw, d0.width, d0.t), (-3.5, 7.0, -1.57, 1.0, 0.1))     # axis -z: yaw = -theta
+        self.assertEqual((d1.cx, d1.cy, d1.yaw, d1.width, d1.t), (-4.0, 9.5, -1.5, 0.9, 0.12))      # axis +z: yaw = +theta
+
+    def test_door_posts(self):
+        a, b = fs.door_posts(fs.Door(0.0, 0.0, 0.0, 1.0, 0.1))
+        self.assertTrue(np.allclose(a, fs.rect(0.0, -0.55, 0.0, 0.1, 0.1)))
+        self.assertTrue(np.allclose(b, fs.rect(0.0, 0.55, 0.0, 0.1, 0.1)))      # the opening runs along local y
+        a, b = fs.door_posts(fs.Door(1.0, 2.0, math.pi / 2, 1.0, 0.1))          # opening now along world -x
+        self.assertTrue(np.allclose(sorted([a.mean(0)[0], b.mean(0)[0]]), [0.45, 1.55]))
+        self.assertTrue(np.allclose([a.mean(0)[1], b.mean(0)[1]], [2.0, 2.0]))
+
+    def test_doors_crossed_only_through_the_opening(self):
+        d = {"D": fs.Door(0.0, 0.0, 0.0, 1.0, 0.1)}                            # opening along y, wall normal along x
+        self.assertEqual(fs.doors_crossed(np.array([[-1.0, 0.1], [1.0, 0.1]]), d), ["D"])
+        self.assertEqual(fs.doors_crossed(np.array([[-1.0, 0.6], [1.0, 0.6]]), d), [])    # through the wall beside it
+
+
+class LogToWorld(unittest.TestCase):
+    def test_round_trip_and_heading(self):
+        row = dict(robot_x=2.0, robot_y=-1.0, robot_yaw=0.3)
+        m = fs.log_to_world(row, (5.0, 4.0, 1.3))
+        self.assertTrue(np.allclose(m(np.array([2.0, -1.0])), [5.0, 4.0]))                 # the robot lands on the gt pose
+        fwd_log = np.array([2.0, -1.0]) + np.array([math.cos(0.3 + math.pi / 2), math.sin(0.3 + math.pi / 2)])
+        fwd_w = np.array([5.0, 4.0]) + np.array([math.cos(1.3 + math.pi / 2), math.sin(1.3 + math.pi / 2)])
+        self.assertTrue(np.allclose(m(fwd_log), fwd_w))                                    # forward axis maps to forward axis
+        self.assertTrue(np.allclose(m(np.array([[2.0, -1.0], [3.0, -1.0]]))[1], [5.0 + math.cos(1.0), 4.0 + math.sin(1.0)]))
+
+
+class TrueFocus(unittest.TestCase):
+    def path(self):
+        g = straight_gt()
+        pl, _ = g.sweep(1_000_000)
+        return pl, fs.arc_lengths(pl)
+
+    def test_nearest_wins_and_none_is_empty(self):
+        pl, arcs = self.path()
+        fp = {"NEAR": sq(1.0, 0.6, 0.1), "FAR": sq(1.0, 1.2, 0.1)}
+        self.assertEqual(fs.true_focus(pl, arcs, fp, R=0.9), "NEAR")                       # 0.6 m is inside R, 1.2 m is not
+        self.assertEqual(fs.true_focus(pl, arcs, {"FAR": fp["FAR"]}, R=0.9), "")
+        self.assertEqual(fs.true_focus(pl, arcs, {}, R=0.9), "")
+
+    def test_first_reached_not_least_distance(self):
+        pl, arcs = self.path()
+        fp = {"SOON": sq(0.1, 0.8, 0.1),        # enters R at the start, never closer than 0.75
+              "LATE": sq(1.4, 0.3, 0.1)}        # much closer (0.25) but first inside R only after ~0.5 m of travel
+        self.assertEqual(fs.true_focus(pl, arcs, fp, R=0.9), "SOON")
+
+    def test_tie_goes_to_smaller_distance_then_name(self):
+        pl, arcs = self.path()
+        fp = {"B": sq(0.0, 0.7, 0.1), "A": sq(0.0, -0.5, 0.1)}                          # both in R at s=0; A is closer
+        self.assertEqual(fs.true_focus(pl, arcs, fp, R=0.9), "A")
+        fp = {"B": sq(0.0, 0.7, 0.1), "A": sq(0.0, -0.7, 0.1)}
+        self.assertEqual(fs.true_focus(pl, arcs, fp, R=0.9), "A")
+
+    def test_door_is_its_posts_not_the_opening(self):
+        pl, arcs = self.path()
+        door = fs.Door(1.0, 0.0, 0.0, 1.0, 0.1)                                         # opening spans y in [-.5,.5]; wall normal along x
+        fp = {"DOOR_0": fs.door_posts(door)}
+        self.assertEqual(fs.true_focus(pl, arcs, fp, R=0.3), "")                         # the robot passes through the gap: posts 0.5 away
+        self.assertEqual(fs.true_focus(pl, arcs, fp, R=0.6), "DOOR_0")
+
+
+class DoorNodes(unittest.TestCase):
+    def cent(self, nid, name, x, y, n=5):
+        return pd.DataFrame(dict(node_id=[nid] * n, node_name=[name] * n, wx=[x] * n, wy=[y] * n))
+
+    def test_inside_vs_outside_half_width(self):
+        doors = {"DOOR_0": fs.Door(0.0, 0.0, 0.0, 1.0, 0.1), "DOOR_1": fs.Door(5.0, 0.0, 0.0, 1.0, 0.1)}
+        c = pd.concat([self.cent("1", "door_1", 0.4, 0.1), self.cent("2", "door_22", 0.6, 0.0),      # 0.41 < 0.5 mapped; 0.6 > 0.5 not
+                       self.cent("3", "door_3", 4.9, -0.2), self.cent("4", "chair_1", 0.0, 0.0)])
+        m = fs.map_door_nodes(c, doors)
+        self.assertEqual(m, {"1": "DOOR_0", "3": "DOOR_1"})                              # chair is not a door; 2 stays unmapped
+
+
+class F1v2(unittest.TestCase):
+    def test_hits_by_the_same_rule(self):
+        g = straight_gt()
+        fp = {"NEAR": sq(1.0, 0.6, 0.1)}
+        node_gt = {"1": "NEAR", "2": "OTHER"}
+        def rows(stamp, cyc, nid, slot):
+            return dict(stamp_ms=stamp, cycle=cyc, node_id=nid, node_name="o" + nid, path_focus=slot, r_touch=0.0)
+        f = pd.DataFrame([rows(1_000_000, 0, "1", 1),           # true NEAR, slot NEAR: hit
+                          rows(1_002_000, 2, "2", 1),           # true NEAR (sweep from t=2 s still passes it? x in 2..3.5: no)
+                          rows(1_003_000, 4, "1", 0),
+                          rows(1_000_000, 6, "1", 0)]).astype({"node_id": "string"})
+        f.loc[f.cycle == 6, "stamp_ms"] = 1_000_000              # true NEAR, slot empty: miss
+        f.loc[f.cycle == 4, "stamp_ms"] = 1_005_000              # x 5..: nothing in R, slot empty: hit
+        f.loc[f.cycle == 2, "stamp_ms"] = 1_006_000              # nothing in R but slot filled: miss
+        df, s = fs.f1_v2(f, g, fp, node_gt, R=0.9)
+        by = dict(zip(df["cycle"], df["hit"]))
+        self.assertEqual(by, {0: True, 2: False, 4: True, 6: False})
+        self.assertEqual((s["filled_truth"], s["filled_hits"], s["empty_truth"], s["empty_hits"]), (2, 1, 2, 1))
+        self.assertAlmostEqual(s["hit_all"], 0.5)
+
+
+class V2Section(unittest.TestCase):
+    def test_synthetic_run_end_to_end(self):
+        """Robot drives +x through a door at x = 5 (opening centred on the path); the log frame is a rotated/shifted copy of the world."""
+        g = straight_gt(n=21)                                    # x = 0..20 m, 1 m/s, stamps 1_000_000 + 1000 k
+        door = fs.Door(5.0, 0.0, 0.0, 1.0, 0.1)
+        th, off = 0.5, np.array([100.0, 200.0])
+        R = fs.rot(th)
+        to_log = lambda p: R @ np.asarray(p, float) + off      # world -> log; log yaw = world yaw + th
+        rows = []
+        for k, cyc in enumerate((0, 7, 14)):
+            t = 1_000_000 + 1000 * (3 + 2 * k)                 # x = 3, 5, 7
+            rx, ry = to_log((3.0 + 2 * k, 0.0))
+            cx, cy = to_log((5.0, 0.0))
+            for nid, nm, sl in (("77", "door_1", 1 if k == 0 else 0), ("88", "door_22", 0)):
+                ox, oy = (cx, cy) if nid == "77" else tuple(to_log((5.1, 0.3)))   # a second door node 0.32 m off-centre: < w/2, maps too
+                rows.append(dict(stamp_ms=t, cycle=cyc, robot_x=rx, robot_y=ry, robot_yaw=-math.pi / 2 + th, node_id=nid, node_name=nm,
+                                 path_focus=sl, r_touch=0.0, q_zone=0.9, s_enter_m=0.0, obj_cx=ox, obj_cy=oy,
+                                 plan_step="1:open room_2", plan_target="door_1" if nid == "77" else "", plan_target_id="77" if nid == "77" else "0"))
+        f = pd.DataFrame(rows).astype({"node_id": "string"})
+        legs = pd.DataFrame(dict(leg=[1], t0_ms=[1_000_000], t1_ms=[1_020_000]))
+        out = []
+        sm = fs.v2_section(out.append, "synthetic", Path("/nonexistent"), f, g, {}, {}, Path("/tmp"), legs, doors={"DOOR_0": door})
+        txt = "\n".join(out)
+        self.assertIn("median residual", txt)
+        self.assertIn("R = 0.9", txt)                                         # no overlay config: the default, announced
+        self.assertEqual(sm["F1v2_summary"]["cycles"], 3)
+        # cycle 0 (x=3): the door posts (x=5, y=+-0.55) are within 0.9 m of the path centre only from x~4.2 -> inside the 1.5 m sweep; slot = door_1: hit
+        self.assertTrue(bool(sm["F1v2"].set_index("cycle").loc[0, "hit"]))
+        self.assertEqual(sm["plan"].iloc[0]["crossed"], ["DOOR_0"])
+        self.assertTrue(bool(sm["plan"].iloc[0]["match"]))
+        self.assertEqual(len(sm["plan_A"]) > 0, True)
+        self.assertLess(fs.med(sm["plan_A"]["e_xy"]), 1e-6)                   # the mapped door centre is the GT door centre
+
+
 if __name__ == "__main__":
     unittest.main()
