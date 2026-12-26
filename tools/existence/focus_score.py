@@ -209,7 +209,7 @@ def true_clearances(placements, footprints):
 
 # ------------------------------------------------------------------------------------------------------------------ F metrics
 def read_focus(path):
-    df = pd.read_csv(path, dtype={"node_id": "string", "node_name": "string"})
+    df = pd.read_csv(path, dtype={"node_id": "string", "node_name": "string", "plan_target_id": "string"})
     for c in ("stamp_ms", "cycle"):
         df[c] = df[c].astype("int64")
     return df
@@ -533,7 +533,6 @@ def plan_steps(focus, legs, node_gt, door_map, doors, gt: Gt, cent):
         mapped = sorted({door_map.get(i) or node_gt.get(i, "") for i in ids} - {""})
         rows.append(dict(step=step, leg=leg, cycles=g["cycle"].nunique(), cycles_with_target=tg["cycle"].nunique(),
                          targets=sorted(set(tg["plan_target"].astype(str))), ids=ids, mapped_gt=mapped, crossed=crossed,
-                         is_door=bool(len(tg)) and all(str(x).startswith("door") for x in tg["plan_target"]),
                          match=bool(mapped) and len(crossed) == 1 and mapped == crossed))
         if len(cent) and ids and len(crossed) == 1:
             c = cent[(cent["node_id"].astype(str).isin(ids)) & (cent["stamp_ms"] >= t0) & (cent["stamp_ms"] <= t1)]
@@ -562,6 +561,12 @@ def v2_section(P, name, crossing, focus, gtp: Gt, node_gt, fp, run: Path, legs, 
         g = node_gt.get(str(r_.node_id), "")
         if g in fp and not str(r_.node_name).startswith("door"):
             res.append(math.hypot(r_.wx - fp[g][:, 0].mean(), r_.wy - fp[g][:, 1].mean()))
+    cyc = focus.drop_duplicates("cycle").sort_values("cycle")
+    dx, dy = np.diff(cyc["robot_x"].to_numpy(float)), np.diff(cyc["robot_y"].to_numpy(float))
+    sp = np.hypot(dx, dy)
+    mv = (sp > 0.03) & (sp < 0.3)
+    dtr = wrap(np.arctan2(dy, dx)[mv] - cyc["robot_yaw"].to_numpy(float)[:-1][mv])
+    P(f"  yaw convention check: median (direction of travel - logged robot_yaw) = {med(dtr):.3f} rad over {int(mv.sum())} steps (pi/2 = 1.571 expected)")
     P(f"  log -> world (rigid per cycle, yaw convention forward = yaw + pi/2): median residual of mapped object centroids vs their GT object "
       f"centre {med(res):.3f} m over {len(res)} rows")
     nd_ = cent[cent["node_name"].astype(str).str.startswith("door")]

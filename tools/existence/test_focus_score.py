@@ -339,5 +339,18 @@ class V2Section(unittest.TestCase):
         self.assertLess(fs.med(sm["plan_A"]["e_xy"]), 1e-6)                   # the mapped door centre is the GT door centre
 
 
+class ReadFocusV2(unittest.TestCase):
+    def test_plan_target_id_round_trips_as_string(self):
+        big = "35812582677807119"
+        f = pd.DataFrame(dict(stamp_ms=[1, 2, 3], cycle=[0, 1, 2], node_id=["1", "2", "3"], node_name=["a", "b", "c"],
+                              plan_target_id=["", big, ""]))
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "controller_focus.csv"
+            f.to_csv(p, index=False)
+            r = fs.read_focus(p)
+        self.assertEqual(r["plan_target_id"].iloc[1], big)
+        self.assertTrue(pd.isna(r["plan_target_id"].iloc[0]))
+
+
 if __name__ == "__main__":
     unittest.main()
