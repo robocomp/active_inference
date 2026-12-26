@@ -65,7 +65,7 @@ Result against §5.1
 - The four bursts are gone: tourET fridge 18 -> 0, tourET sofa 9 -> 0, tourES chair 12 -> 0, tourES sofa 8 -> 0. One 1-s burst remains (tourER chair).
 - No real object loses its birth (lost = 0), so the neighbour risk (an unborn chair 0.6 m from a known one: P(one) 0.80 in
   one_question_wiring_test) does not occur on these tapes. It remains possible in a room with closer chairs.
-- Cross-object: 0 outside the sofa agent; 15 in the sofa agent, all SOFA_0/ARMCHAIR_0 (off live).
+- Cross-object: 0 among the graded detections outside the sofa agent (269 of 690 table detections have no GT pose and are ungraded); 15 in the sofa agent, all SOFA_0/ARMCHAIR_0 (off live).
 - Also suppressed: chair_337 (tourES), a second node on CHAIR_1 that lived 314 s live.
 
 With the sofa agent off, as it will run live: tourET 74 -> 53, tourES 58 -> 45, tourER 38 -> 37 births (all births, phantoms included).
@@ -73,3 +73,16 @@ With the sofa agent off, as it will run live: tourET 74 -> 53, tourES 58 -> 45, 
 Limits. The node set and the beliefs are the tape's: this does not show that a node moves to its object, nor what follows from it.
 The bed agent's 52 ungraded explained detections in tourET are far from any real bed: a phantom node can now collect detections it
 used to refuse.
+
+## Final review (12-26): what the live run can and cannot be expected to show
+
+1. The fit has its own outlier weight (`rc::fe::weigh_frame`, countable_fitter.cpp:2050): a frame far from a confident belief is tempered
+   towards zero. tourET refrigerator_26 logged chi2 353 -> weight 5e-13 and 1091 -> 2e-12. During the burst that node was ~0.5 m from its
+   detections with sigma 3-5 cm, so the detections A hands it will probably be discarded: A stops the duplicates but probably does NOT
+   move the node. The weight on explained detections is not measured (no tape holds one).
+2. Existence counts the look as a hit all the same, so a misplaced node, or a phantom, becomes harder to remove.
+3. 3690 of the 4050 explained detections of the seven agents lie within BirthMinSepM of the node, where a birth was already blocked: they
+   were ignored before and now enter the fit (hood 85 %, toilet 89 % of assignments). The replay cannot test the effect.
+
+Read the live run on: births; node error (fridge at its closest view); EXPLAIN lines against "down-weighted" lines; phantom lifetimes
+(bed); hood and toilet pose and size drift.
