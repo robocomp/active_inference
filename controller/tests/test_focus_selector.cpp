@@ -89,11 +89,16 @@ int main()
     };
     const float inf = std::numeric_limits<float>::infinity();
     const float r07 = -std::log(1.f - 0.7f);
-    {
+    const double R = 0.9;
+    auto objs = [](std::int64_t id, const char* nm, float cx, float cy, float hx, float risk, float sigma) {
+        ObjectIn o; o.node_id = id; o.name = nm;
+        o.polygon = {{cx - hx, cy - hx}, {cx + hx, cy - hx}, {cx + hx, cy + hx}, {cx - hx, cy + hx}};
+        o.risk_nats = risk; o.pos_cov = Eigen::Matrix2f::Identity() * sigma * sigma; return o;
+    };
+    {   // r_touch unchanged; table row is target
         std::vector<ObjectIn> os = {obj(7, "chair", 1.0f, 0.f, 0.2f, r07), obj(3, "table", 1.0f, 1.0f, 0.2f, inf)};
-        auto out = select(route, 0.0, 1.5, place, os, "table");
+        auto out = select(route, 0.0, 1.5, place, os, "table", R);
         CHECK(out.size() == 2, "n");
-        CHECK(out[0].path_focus and not out[1].path_focus, "focus");
         CHECK(std::abs(out[0].r_touch - 0.7) < 1e-3, "r=%g", out[0].r_touch);
         CHECK(std::abs(out[0].p_exist - 0.7) < 1e-6, "p=%g", out[0].p_exist);
         CHECK(out[1].p_exist == 1.0, "inf risk");
@@ -101,19 +106,66 @@ int main()
         CHECK(out[1].target_focus and not out[0].target_focus, "target");
         CHECK(std::abs(out[0].pos_var_m2 - 0.005) < 1e-6, "var");
         CHECK(out[0].s_peak_m > 0.4 and out[0].s_peak_m < 1.5, "s_peak %g", out[0].s_peak_m);
-        auto sh = select(route, 0.0, 0.5, place, {obj(7, "chair", 1.0f, 0.f, 0.1f, r07)}, "");
+        auto sh = select(route, 0.0, 0.5, place, {obj(7, "chair", 1.0f, 0.f, 0.1f, r07)}, "", R);
         CHECK(sh[0].r_touch > 0 and sh[0].r_touch < 0.1, "short r=%g", sh[0].r_touch);
         CHECK(not sh[0].target_focus, "no target");
     }
-    { // empty window: progress beyond the route
-        std::vector<ObjectIn> os = {obj(7, "chair", 1.0f, 0.f, 0.2f, 1.0f)};
-        auto out = select(route, 9.0, 1.5, place, os, "");
-        CHECK(std::isnan(out[0].r_touch) and std::isnan(out[0].s_peak_m) and not out[0].path_focus, "empty window");
+    {   // in zone
+        auto out = select(route, 0.0, 1.5, place, {objs(1, "in", 1.0f, 0.6f, 0.1f, inf, 0.02f)}, "", R);
+        CHECK(out[0].q_zone > 0.99, "q=%g", out[0].q_zone);
+        CHECK(std::isfinite(out[0].s_enter_m) and out[0].path_focus, "in zone");
     }
-    { // tie: lower node_id
-        std::vector<ObjectIn> os = {obj(9, "a", 1.0f, 0.f, 0.2f, inf), obj(2, "b", 1.0f, 0.f, 0.2f, inf)};
-        auto out = select(route, 0.0, 1.5, place, os, "");
+    {   // out of zone
+        auto out = select(route, 0.0, 1.5, place, {objs(1, "out", 1.0f, 1.2f, 0.1f, inf, 0.02f)}, "", R);
+        CHECK(out[0].q_zone < 1e-6, "q=%g", out[0].q_zone);
+        CHECK(std::isnan(out[0].s_enter_m) and not out[0].path_focus, "out of zone");
+    }
+    {   // first reached wins
+        std::vector<ObjectIn> os = {objs(1, "A", 1.2f, 0.3f, 0.1f, inf, 0.02f), objs(2, "B", 0.4f, 0.75f, 0.1f, inf, 0.02f)};
+        auto out = select(route, 0.0, 1.5, place, os, "", R);
+        CHECK(std::isfinite(out[0].s_enter_m) and std::isfinite(out[1].s_enter_m), "both in");
+        CHECK(out[1].path_focus and not out[0].path_focus, "first reached s=%g vs %g", out[0].s_enter_m, out[1].s_enter_m);
+    }
+    {   // uncertainty does not pull in
+        auto out = select(route, 0.0, 1.5, place, {objs(1, "u", 1.0f, 1.05f, 0.1f, inf, 0.3f)}, "", R);
+        CHECK(out[0].q_zone < 0.5 and std::isnan(out[0].s_enter_m), "q=%g", out[0].q_zone);
+    }
+    {   // existence caps q
+        auto out = select(route, 0.0, 1.5, place, {objs(1, "e", 1.0f, 0.0f, 0.1f, -std::log(0.6f), 0.02f)}, "", R);
+        CHECK(out[0].q_zone <= 0.4 + 1e-9, "q=%g", out[0].q_zone);
+        CHECK(std::isnan(out[0].s_enter_m) and not out[0].path_focus, "p<0.5");
+    }
+    {   // s_enter
+        auto out = select(route, 0.0, 1.5, place, {objs(1, "s", 2.0f, 0.0f, 0.1f, inf, 0.02f)}, "", R);
+        CHECK(std::abs(out[0].s_enter_m - 1.0) < 0.1, "s_enter=%g", out[0].s_enter_m);
+    }
+    {   // empty window
+        auto out = select(route, 9.0, 1.5, place, {objs(1, "w", 1.0f, 0.0f, 0.2f, inf, 0.02f)}, "", R);
+        CHECK(std::isnan(out[0].r_touch) and std::isnan(out[0].s_peak_m) and not out[0].path_focus, "empty window");
+        CHECK(std::isnan(out[0].q_zone) and std::isnan(out[0].s_enter_m), "empty zone");
+    }
+    {   // tie on s_enter and q: lower node_id
+        std::vector<ObjectIn> os = {objs(9, "a", 1.0f, 0.f, 0.2f, inf, 0.02f), objs(2, "b", 1.0f, 0.f, 0.2f, inf, 0.02f)};
+        auto out = select(route, 0.0, 1.5, place, os, "", R);
         CHECK(out[1].path_focus and not out[0].path_focus, "tie");
+    }
+    {   // plan_matches
+        CHECK(plan_matches("door_1@robot", "door_1"), "a");
+        CHECK(not plan_matches("door_10", "door_1"), "b");
+        CHECK(plan_matches("door_1", "door_1"), "c");
+        CHECK(not plan_matches("x", ""), "d");
+        std::vector<ObjectIn> os = {obj(1, "chair", 1.0f, 0.f, 0.2f, inf), obj(2, "table", 1.0f, 1.0f, 0.2f, inf)};
+        auto out = select(route, 0.0, 1.5, place, os, "table", R);
+        CHECK(not out[0].target_focus and out[1].target_focus, "plan target");
+    }
+    {   // zone_disc
+        const auto d = zone_disc(0.9);
+        CHECK(d.size() == 24, "n=%zu", d.size());
+        for (size_t i = 0; i < d.size(); ++i)
+        {
+            CHECK(std::abs(d[i].norm() - 0.9 / std::cos(M_PI / 24)) < 1e-12, "vertex %zu", i);
+            CHECK(std::abs(((d[i] + d[(i + 1) % d.size()]) * 0.5).norm() - 0.9) < 1e-12, "mid %zu", i);
+        }
     }
     std::printf(fails ? "FAILED %d\n" : "ALL PASS\n", fails);
     return fails ? 1 : 0;

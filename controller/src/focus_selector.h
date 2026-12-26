@@ -12,6 +12,7 @@
 #include <functional>
 #include <limits>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace rc::focus
@@ -115,14 +116,31 @@ struct ObjectOut
     std::int64_t node_id;
     std::string name;
     double p_exist, pos_var_m2, r_touch, s_peak_m;
+    double q_zone, s_enter_m;   // zone probability (object within R of the robot centre) and s of first entry; NaN without poses
     bool path_focus, target_focus;
 };
+
+// N = 24 polygon circumscribed about the disc of radius R, centred at the origin (edge midpoints at R).
+inline std::vector<Eigen::Vector2d> zone_disc(double radius_m)
+{
+    constexpr int N = 24;
+    const double rv = radius_m / std::cos(M_PI / N);
+    std::vector<Eigen::Vector2d> d;
+    d.reserve(N);
+    for (int i = 0; i < N; ++i) d.emplace_back(rv * std::cos(2.0 * M_PI * i / N), rv * std::sin(2.0 * M_PI * i / N));
+    return d;
+}
+
+inline bool plan_matches(std::string_view node_name, std::string_view plan_target)
+{
+    return not plan_target.empty() and (node_name == plan_target or node_name.starts_with(std::string(plan_target) + "@"));
+}
 
 // route_samples: world-frame polyline; progress_m/lookahead_m: arc length along it (chord length from sample 0).
 // place_body(pos, yaw) returns the robot footprint hull placed in the world.
 inline std::vector<ObjectOut> select(const std::vector<Eigen::Vector2f>& route_samples, double progress_m, double lookahead_m,
                                      const std::function<std::vector<Eigen::Vector2f>(const Eigen::Vector2f&, float)>& place_body,
-                                     const std::vector<ObjectIn>& objects, const std::string& target_name)
+                                     const std::vector<ObjectIn>& objects, std::string_view plan_target, double zone_radius_m)
 {
     using namespace detail;
     struct Pose { Eigen::Vector2f pos; float yaw; double s; };
@@ -160,18 +178,21 @@ inline std::vector<ObjectOut> select(const std::vector<Eigen::Vector2f>& route_s
     }
 
     const double nan = std::numeric_limits<double>::quiet_NaN();
+    const std::vector<V2> disc = zone_disc(zone_radius_m);
+    double disc_ext = 0.0;
+    for (const auto& v : disc) disc_ext = std::max(disc_ext, std::max(std::abs(v.x()), std::abs(v.y())));
     std::vector<ObjectOut> out;
     out.reserve(objects.size());
     for (const auto& o : objects)
     {
-        ObjectOut r{o.node_id, o.name, 0.0, double(o.pos_cov(0, 0)) + double(o.pos_cov(1, 1)), nan, nan, false, o.name == target_name and not target_name.empty()};
+        ObjectOut r{o.node_id, o.name, 0.0, double(o.pos_cov(0, 0)) + double(o.pos_cov(1, 1)), nan, nan, nan, nan, false, plan_matches(o.name, plan_target)};
         r.p_exist = std::isinf(o.risk_nats) ? 1.0 : -std::expm1(-double(o.risk_nats));
         if (not poses.empty())
         {
             std::vector<V2> op;
             for (const auto& q : o.polygon) op.emplace_back(q.cast<double>());
             const Eigen::Matrix2d cov = o.pos_cov.cast<double>();
-            double best = 0.0, s_best = poses.front().s;
+            double best = 0.0, s_best = poses.front().s, q_best = 0.0, s_enter = nan;
             // EXACT CULL, not a gate: the N(0,cov) mass of body (-) object is at most Q(gap / sigma_max), gap = distance between the two
             // bounding boxes (a lower bound on the true separation). Beyond 9 sigma that is < 1e-18, below the quadrature's own double
             // round-off, so skipping the pair changes nothing the log can resolve (and a zero covariance with gap > 0 is exactly 0).
@@ -180,6 +201,19 @@ inline std::vector<ObjectOut> select(const std::vector<Eigen::Vector2f>& route_s
             for (const auto& v : op) { olo = olo.cwiseMin(v); ohi = ohi.cwiseMax(v); }
             for (size_t k = 0; k < poses.size(); ++k)
             {
+                {   // zone: disc centred on the pose centre, same exact 9-sigma cull with the disc's box
+                    const V2 c = poses[k].pos.cast<double>();
+                    const double zx = std::max({0.0, c.x() - disc_ext - ohi.x(), olo.x() - (c.x() + disc_ext)});
+                    const double zy = std::max({0.0, c.y() - disc_ext - ohi.y(), olo.y() - (c.y() + disc_ext)});
+                    if (std::hypot(zx, zy) <= 9.0 * sig_max)
+                    {
+                        std::vector<V2> dk = disc;
+                        for (auto& v : dk) v += c;
+                        const double q = r.p_exist * gaussian_polygon_mass(minkowski_difference(dk, op), cov);
+                        q_best = std::max(q_best, q);
+                        if (std::isnan(s_enter) and q > 0.5) s_enter = poses[k].s;
+                    }
+                }
                 Eigen::Vector2d blo = bodies[k].front(), bhi = blo;
                 for (const auto& v : bodies[k]) { blo = blo.cwiseMin(v); bhi = bhi.cwiseMax(v); }
                 const double gx = std::max({0.0, blo.x() - ohi.x(), olo.x() - bhi.x()});
@@ -190,15 +224,19 @@ inline std::vector<ObjectOut> select(const std::vector<Eigen::Vector2f>& route_s
             }
             r.r_touch = best;
             r.s_peak_m = s_best;
+            r.q_zone = q_best;
+            r.s_enter_m = s_enter;
         }
         out.push_back(std::move(r));
     }
+    // path slot: the first object the robot reaches (smallest s_enter; ties -> larger q_zone, then lower node_id)
     int best = -1;
     for (size_t i = 0; i < out.size(); ++i)
     {
-        if (std::isnan(out[i].r_touch)) continue;
-        if (best < 0 or out[i].r_touch > out[best].r_touch or
-            (out[i].r_touch == out[best].r_touch and out[i].node_id < out[best].node_id))
+        if (std::isnan(out[i].s_enter_m)) continue;
+        if (best < 0 or out[i].s_enter_m < out[best].s_enter_m or
+            (out[i].s_enter_m == out[best].s_enter_m and
+             (out[i].q_zone > out[best].q_zone or (out[i].q_zone == out[best].q_zone and out[i].node_id < out[best].node_id))))
             best = int(i);
     }
     if (best >= 0) out[best].path_focus = true;
