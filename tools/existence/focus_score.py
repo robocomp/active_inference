@@ -474,8 +474,11 @@ def map_door_nodes(cent, doors):
     return out
 
 
-def f1_v2(focus, gt: Gt, footprints, node_gt, R=CONFIG_R_DEFAULT, L=L_LOOKAHEAD):
-    """F1 by the v2 rule: per cycle hit = (slot maps to the true focus) or (slot empty and true focus empty). Returns (per-cycle df, summary)."""
+def f1_v2(focus, gt: Gt, footprints, node_gt, R=CONFIG_R_DEFAULT, L=L_LOOKAHEAD, plan_door=None):
+    """F1 by the v2 rule: per cycle hit = (slot maps to the true focus) or (slot empty and true focus empty). Returns (per-cycle df, summary).
+    plan_door {cycle: GT door the cycle's plan_target door is} adds the DOOR DOUBLE-COUNT-FREE figures: the same score EXCLUDING the cycles whose
+    true focus is that door (the plan already names it; counting it again as a path-slot success double counts one fact)."""
+    plan_door = plan_door or {}
     recs, outside = [], 0
     for cyc, g in focus.groupby("cycle", sort=True):
         t = int(g["stamp_ms"].iloc[0])
@@ -491,17 +494,28 @@ def f1_v2(focus, gt: Gt, footprints, node_gt, R=CONFIG_R_DEFAULT, L=L_LOOKAHEAD)
         hit = (sg == tf and tf != "") if nid else tf == ""
         recs.append(dict(stamp_ms=t, cycle=int(cyc), slot_id=nid, slot_name=name, slot_gt=sg, true_focus=tf,
                          clearance=true_clearance_of(pl, footprints[tf]) if tf else math.nan, hit=bool(hit),
-                         door_slot=name.startswith("door"), sweep_m=travel))
-    df = pd.DataFrame(recs, columns=["stamp_ms", "cycle", "slot_id", "slot_name", "slot_gt", "true_focus", "clearance", "hit", "door_slot", "sweep_m"])
+                         door_slot=name.startswith("door"), sweep_m=travel, plan_door_gt=plan_door.get(int(cyc), "")))
+    df = pd.DataFrame(recs, columns=["stamp_ms", "cycle", "slot_id", "slot_name", "slot_gt", "true_focus", "clearance", "hit", "door_slot", "sweep_m", "plan_door_gt"])
     f, e = df[df["true_focus"] != ""], df[df["true_focus"] == ""]
     d = df[df["door_slot"]]
-    return df, dict(cycles=len(df), cycles_outside_gt_pose=outside, hit_all=float(df["hit"].mean()) if len(df) else math.nan,
+    x = df[~((df["true_focus"] != "") & (df["true_focus"] == df["plan_door_gt"]))]
+    xf, xe = x[x["true_focus"] != ""], x[x["true_focus"] == ""]
+    return df, dict(excl_cycles=len(x), excl_removed=len(df) - len(x), excl_hit_all=float(x["hit"].mean()) if len(x) else math.nan,
+                    excl_filled_truth=len(xf), excl_filled_hits=int(xf["hit"].sum()), excl_empty_truth=len(xe), excl_empty_hits=int(xe["hit"].sum()),
+                    cycles=len(df), cycles_outside_gt_pose=outside, hit_all=float(df["hit"].mean()) if len(df) else math.nan,
                     filled_truth=len(f), filled_hits=int(f["hit"].sum()), empty_truth=len(e), empty_hits=int(e["hit"].sum()),
                     door_slot_cycles=len(d), door_slot_mapped=int((d["slot_gt"] != "").sum()), door_slot_unmapped=int((d["slot_gt"] == "").sum()))
 
 
 def read_clearance_pref(crossing: Path, name):
-    """(R, note): Planner.ClearancePref of the run's overlay controller config, else 0.9 with a note."""
+    """(R, note): Planner.ClearancePref the run actually used. Order: <crossing>/<name>_pins.txt line "controller: <n>:ClearancePref = <v>"
+    (the run's recorded pins), then the overlay controller config, then 0.9 with a note."""
+    pins = crossing / f"{name}_pins.txt"
+    if pins.exists():
+        for line in pins.read_text().splitlines():
+            m = re.match(r"\s*controller:\s*\d+:ClearancePref\s*=\s*([-+0-9.eE]+)\s*$", line)
+            if m:
+                return float(m.group(1)), f"R = Planner.ClearancePref = {float(m.group(1))} from {pins}"
     p = crossing / f"{name}_ov" / "fleet" / "controller" / "etc" / "config.toml"
     if p.exists():
         try:
@@ -509,33 +523,60 @@ def read_clearance_pref(crossing: Path, name):
             return float(v), f"R = Planner.ClearancePref = {float(v)} from {p}"
         except (KeyError, tomllib.TOMLDecodeError):
             pass
-    return CONFIG_R_DEFAULT, f"no Planner.ClearancePref in {p} (absent): R = {CONFIG_R_DEFAULT} assumed (the tour config's value)"
+    return CONFIG_R_DEFAULT, f"no ClearancePref in {pins} or {p}: R = {CONFIG_R_DEFAULT} assumed (the tour config's value)"
 
 
 V2_COLUMNS = ("q_zone", "s_enter_m", "obj_cx", "obj_cy", "plan_step", "plan_target", "plan_target_id")
 
 
+def leg_crossed(legs, gt: Gt, doors, t_ms):
+    """(leg number or None, GT doors the gt_pose polyline crossed through their openings during the leg containing t_ms)."""
+    if legs is None:
+        return None, []
+    leg = next((int(r.leg) for r in legs.itertuples() if r.t0_ms <= t_ms <= r.t1_ms), None)
+    if leg is None:
+        return None, []
+    r = legs[legs["leg"] == leg].iloc[0]
+    m = (gt.t >= r.t0_ms) & (gt.t <= r.t1_ms)
+    return leg, (doors_crossed(np.stack([gt.x[m], gt.y[m]], 1), doors) if m.sum() > 1 else [])
+
+
+def plan_door_by_cycle(focus, legs, gt: Gt, doors):
+    """{cycle: GT door}: for cycles whose plan_target is a door (name door*), the door the robot crossed in that cycle's leg (legs.tsv /
+    doors_crossed), only when exactly one was crossed. Plan doors are never soft objects, so this is the only identity available."""
+    out, cache = {}, {}
+    pt = focus["plan_target"].fillna("").astype(str)
+    for cyc, g in focus[pt.str.startswith("door")].groupby("cycle"):
+        t = int(g["stamp_ms"].iloc[0])
+        leg, crossed = leg_crossed(legs, gt, doors, t)
+        if leg is not None and len(crossed) == 1:
+            out[int(cyc)] = crossed[0]
+    return out
+
+
 def plan_steps(focus, legs, node_gt, door_map, doors, gt: Gt, cent):
-    """Per mission step (plan_step value): cycles in the step, cycles with plan_target set, the target name(s)/node id(s), the GT the target
-    node maps to, and (door steps) the GT door the robot's gt_pose crossed in the leg containing the step. A: e_xy of the mapped centroid."""
-    f = focus[focus["plan_step"].fillna("").astype(str) != ""]
+    """PLAN-SLOT COVERAGE per mission step: a step is a CONTIGUOUS RUN of one plan_step label (a repeated label later in the log is a second
+    step). Per step: cycles, cycles with plan_target set, the target name(s)/node id(s), the GT door the robot crossed in the step's leg.
+    plan_target comes from the executor state that defines the step, and plan doors are never soft objects, so the target has no logged position
+    in general: its GT identity (mapped_gt, match) exists only for ids that DO appear in a logged object row (positioned)."""
+    ps = focus["plan_step"].fillna("").astype(str)
+    run = (ps != ps.shift()).cumsum()
+    f = focus[ps != ""].assign(_run=run[ps != ""])
+    known = set(cent["node_id"].astype(str)) if len(cent) else set()
     rows, arows = [], []
-    for step, g in f.groupby("plan_step", sort=False):
+    for _, g in f.groupby("_run", sort=True):
+        step = str(g["plan_step"].iloc[0])
         t0, t1 = int(g["stamp_ms"].min()), int(g["stamp_ms"].max())
-        leg = next((int(r.leg) for r in legs.itertuples() if r.t0_ms <= t0 <= r.t1_ms), None) if legs is not None else None
-        crossed = []
-        if leg is not None:
-            r = legs[legs["leg"] == leg].iloc[0]
-            m = (gt.t >= r.t0_ms) & (gt.t <= r.t1_ms)
-            crossed = doors_crossed(np.stack([gt.x[m], gt.y[m]], 1), doors) if m.sum() > 1 else []
+        leg, crossed = leg_crossed(legs, gt, doors, t0)
         tg = g[g["plan_target"].fillna("").astype(str) != ""]
         ids = sorted({str(i) for i in tg["plan_target_id"].astype(str) if str(i) not in ("0", "")})
-        mapped = sorted({door_map.get(i) or node_gt.get(i, "") for i in ids} - {""})
+        positioned = [i for i in ids if i in known]
+        mapped = sorted({door_map.get(i) or node_gt.get(i, "") for i in positioned} - {""})
         rows.append(dict(step=step, leg=leg, cycles=g["cycle"].nunique(), cycles_with_target=tg["cycle"].nunique(),
-                         targets=sorted(set(tg["plan_target"].astype(str))), ids=ids, mapped_gt=mapped, crossed=crossed,
+                         targets=sorted(set(tg["plan_target"].astype(str))), ids=ids, positioned=positioned, mapped_gt=mapped, crossed=crossed,
                          match=bool(mapped) and len(crossed) == 1 and mapped == crossed))
-        if len(cent) and ids and len(crossed) == 1:
-            c = cent[(cent["node_id"].astype(str).isin(ids)) & (cent["stamp_ms"] >= t0) & (cent["stamp_ms"] <= t1)]
+        if len(cent) and positioned and len(crossed) == 1:
+            c = cent[(cent["node_id"].astype(str).isin(positioned)) & (cent["stamp_ms"] >= t0) & (cent["stamp_ms"] <= t1)]
             door = doors[crossed[0]]
             for x in c.itertuples():
                 if str(x.node_name).startswith("door"):
@@ -573,10 +614,15 @@ def v2_section(P, name, crossing, focus, gtp: Gt, node_gt, fp, run: Path, legs, 
     P(f"  door nodes {nd_['node_id'].astype(str).nunique()}: mapped to a GT door {len(dmap)} "
       + "  ".join(f"{k}->{v}" for k, v in sorted(dmap.items())) + f";  unmapped (count as misses) "
       + ", ".join(sorted(set(nd_['node_id'].astype(str)) - set(dmap))))
-    df, s = f1_v2(focus, gtp, fp2, ng, R)
+    pdoor = plan_door_by_cycle(focus, legs, gtp, doors)
+    df, s = f1_v2(focus, gtp, fp2, ng, R, plan_door=pdoor)
     P(f"  cycles {s['cycles']} (outside gt_pose {s['cycles_outside_gt_pose']})   hit overall {s['hit_all']:.3f}")
     P(f"  filled-truth cycles {s['filled_truth']}: hits {s['filled_hits']} = {s['filled_hits'] / max(1, s['filled_truth']):.3f}")
     P(f"  empty-truth  cycles {s['empty_truth']}: hits {s['empty_hits']} = {s['empty_hits'] / max(1, s['empty_truth']):.3f}")
+    P(f"  EXCLUDING the {s['excl_removed']} cycles whose true focus is the door named by the cycle's plan_target "
+      f"(plan door -> GT door by the leg's crossed door; {len(pdoor)} cycles have such a plan door): {s['excl_cycles']} cycles, hit overall {s['excl_hit_all']:.3f}")
+    P(f"    filled-truth {s['excl_filled_truth']}: hits {s['excl_filled_hits']} = {s['excl_filled_hits'] / max(1, s['excl_filled_truth']):.3f};"
+      f"  empty-truth {s['excl_empty_truth']}: hits {s['excl_empty_hits']} = {s['excl_empty_hits'] / max(1, s['excl_empty_truth']):.3f}")
     P(f"  door-slot cycles {s['door_slot_cycles']}: mapped to a GT door {s['door_slot_mapped']}, unmapped {s['door_slot_unmapped']}")
     P("  clearance bin (m) of the true focus   cycles   hits   hit fraction")
     for _, x in curve_of(df[df["true_focus"] != ""]).iterrows():
@@ -584,12 +630,15 @@ def v2_section(P, name, crossing, focus, gtp: Gt, node_gt, fp, run: Path, legs, 
     if len(df):
         P("  true-focus share of cycles: " + ", ".join(f"{k or '(empty)'}:{v}" for k, v in df["true_focus"].value_counts().head(8).items()))
     ps, pa = plan_steps(focus, legs, node_gt, dmap, doors, gtp, cent)
-    P("\n--- F1-plan  plan slot per mission step (target set / cycles in the step; target node -> GT; GT door crossed in the leg)")
+    P("\n--- plan-slot COVERAGE  per mission step (contiguous run of one plan_step label): cycles with plan_target set / cycles in the step")
+    P("  This is coverage only: plan_target comes from the same executor state that defines the step, so it cannot be wrong about the step.")
+    P("  Door identity / accuracy needs the door's pose in the log: plan doors are not soft objects and carry no position, so no GT identity is claimed here.")
     if len(ps) == 0:
         P("  no plan_step rows in the log")
     for x in ps.itertuples():
+        ident = (f"  -> GT {x.mapped_gt or '(unmapped)'}" + ("  MATCH" if x.match else "")) if x.positioned else ""
         P(f"  {x.step:<24} leg {x.leg if x.leg is not None else '-'}  cycles with target {x.cycles_with_target}/{x.cycles}  targets {x.targets}  ids {x.ids}"
-          f"  -> GT {x.mapped_gt or '(unmapped)'}  crossed {x.crossed or '(none)'}" + ("  MATCH" if x.match else ""))
+          f"  GT door crossed in the leg {x.crossed or '(none)'}" + ident)
     P("\n--- A (plan-slot doors)  e_xy of the mapped door centroid vs the GT door crossed in the step's leg")
     if len(pa):
         P(f"  rows {len(pa)}   median e_xy {med(pa['e_xy']):.3f} m")

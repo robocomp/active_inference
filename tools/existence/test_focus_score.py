@@ -339,6 +339,53 @@ class V2Section(unittest.TestCase):
         self.assertLess(fs.med(sm["plan_A"]["e_xy"]), 1e-6)                   # the mapped door centre is the GT door centre
 
 
+class PlanFixes(unittest.TestCase):
+    def test_repeated_label_is_two_steps(self):
+        g = straight_gt(n=21)
+        f = pd.DataFrame(dict(stamp_ms=[1_000_000 + 1000 * c for c in range(6)], cycle=range(6), node_id=["1"] * 6, node_name=["o"] * 6,
+                              plan_step=["1:a", "1:a", "", "1:a", "2:b", "2:b"], plan_target=[""] * 6, plan_target_id=[""] * 6))
+        ps, _ = fs.plan_steps(f, None, {}, {}, {}, g, f.iloc[:0])
+        self.assertEqual(list(ps["step"]), ["1:a", "1:a", "2:b"])
+        self.assertEqual(list(ps["cycles"]), [2, 1, 2])
+
+    def test_unpositioned_target_claims_no_identity(self):
+        g = straight_gt(n=21)
+        f = pd.DataFrame(dict(stamp_ms=[1_000_000, 1_001_000], cycle=[0, 1], node_id=["1", "1"], node_name=["o", "o"], plan_step=["1:x", "1:x"],
+                              plan_target=["door_3", "door_3"], plan_target_id=["55", "55"]))
+        ps, pa = fs.plan_steps(f, None, {"55": "DOOR_0"}, {}, {}, g, f.iloc[:0])
+        self.assertEqual(ps.iloc[0]["mapped_gt"], [])
+        self.assertFalse(bool(ps.iloc[0]["match"]))
+        self.assertEqual(len(pa), 0)
+
+    def test_f1v2_excluding_the_plan_door(self):
+        g = straight_gt()
+        fp = {"DOOR_0": sq(1.0, 0.6, 0.1)}
+        node_gt = {"1": "DOOR_0"}
+        f = pd.DataFrame([dict(stamp_ms=1_000_000, cycle=0, node_id="1", node_name="door_1", path_focus=1, r_touch=0.0),
+                          dict(stamp_ms=1_006_000, cycle=2, node_id="1", node_name="door_1", path_focus=0, r_touch=0.0)]).astype({"node_id": "string"})
+        df, s = fs.f1_v2(f, g, fp, node_gt, R=0.9, plan_door={0: "DOOR_0"})
+        self.assertEqual(s["excl_removed"], 1)
+        self.assertEqual(s["excl_cycles"], 1)
+        self.assertAlmostEqual(s["hit_all"], 1.0)           # cycle 0 hit, cycle 2 empty/empty hit
+        _, s0 = fs.f1_v2(f, g, fp, node_gt, R=0.9)
+        self.assertEqual(s0["excl_removed"], 0)
+
+    def test_read_clearance_pref_pins_then_overlay_then_default(self):
+        with tempfile.TemporaryDirectory() as d:
+            c = Path(d)
+            R, note = fs.read_clearance_pref(c, "t")
+            self.assertEqual(R, 0.9)
+            self.assertIn("assumed", note)
+            ov = c / "t_ov" / "fleet" / "controller" / "etc"
+            ov.mkdir(parents=True)
+            (ov / "config.toml").write_text("[Planner]\nClearancePref = 0.7\n")
+            self.assertEqual(fs.read_clearance_pref(c, "t")[0], 0.7)
+            (c / "t_pins.txt").write_text("x = 1\ncontroller: 125:ClearancePref = 0.55\n")
+            R, note = fs.read_clearance_pref(c, "t")
+            self.assertEqual(R, 0.55)
+            self.assertIn("t_pins.txt", note)
+
+
 class ReadFocusV2(unittest.TestCase):
     def test_plan_target_id_round_trips_as_string(self):
         big = "35812582677807119"
