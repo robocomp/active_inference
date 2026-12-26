@@ -1,5 +1,9 @@
 # The countable object's generative model — one likelihood for every class
 
+Updated 2026-12-26. The camera and LiDAR terms (§3.1–3.2) are unchanged. Detection and association (§3.4) changed twice: the shape
+statistic scores against the envelope, and a detection the gate rejects is asked the merge's question before it can be a birth
+(§3.4.1). Live results are in §3.4, §4 and §7 (R2, R3).
+
 Status 2026-12-23 (branch feat/view-information). The engine's likelihood is unchanged since 12-20. What changed is the
 measurement of it: §3.1 now lists every camera term the default path actually runs, including the mask complement (§3.1.3),
 which this page had omitted. The 12-21…12-23 experiments that rule on its terms are in §7.
@@ -260,6 +264,7 @@ p(D_t | θ) = N(z_det ; ẑ(θ), P_θ + P_pred + R_det)  ·  shape statistic
   - The census note's "ẑ is never set in countable_concept" is a replay fact; it is corrected here.
   With no covariance yet (a newborn) the centre gate is the metric fallback, `gate_fallback_m` (0.4 m for the chair).
 - The gate is χ² on m² (+ shape statistic) ≤ `gate_mahalanobis`. ⚠ This is a hard gate: a decision rule, not a likelihood.
+  Since 12-26 its rejection is no longer final where `Tracker.OneQuestion` is on (§3.4.1).
 - **GAP 1.** ẑ is only as good as θ. A wrong depth (§3.2) moves ẑ off the mask, and the gate rejects the object's own mask,
   which then births a duplicate. This is the step-1 live failure (2026-12-20).
 - **GAP 2.** R_det is a fixed per-class constant (`DetectionNoiseM`), not derived from the mask's visibility. A cut or oblique
@@ -285,8 +290,42 @@ p(D_t | θ) = N(z_det ; ẑ(θ), P_θ + P_pred + R_det)  ·  shape statistic
   0 % → 22.7 % but its median t is still 15.9 against 12.53 (rule R3 FAILS for the toilet). The far-assignment proxy R5 fails for
   sofa and table; against ground truth (82c843f3) the sofa's far assignments are the same object, the table's are mostly
   ungradable, and no cross-object assignment caused by the envelope was found.
+  LIVE since tourER (12-26, `2026-12-26-tourER`): births on real objects 79–85 → 32 per tour, false removals about 41 → 4.
   - ẑ plays no part in the REPLAYED failures (no hook in the replay, which reproduces every live assignment; see ẑ above).
   Tools: `tracker_replay --dets-csv/--gate-csv`, `tools/existence/det_fates.py` and `gate_why.py`; results `2026-12-25-removal-census`.
+
+#### 3.4.1 Explain before birth — LIVE per agent (`Tracker.OneQuestion`, default false)
+
+On: bed, nightstand, chair, hood, refrigerator, table. Off: toilet (below), sofa (armchairs are detected as sofas; waits for
+retina's top-3 classes). Code: `instance_tracker.h` (`TrackerParams::one_object`), `countable_tracker_cycle.h`
+(`seed_merge_track`, `p_one_seed`). Spec `2026-12-26-one-question-same-object-design` §4.1.
+
+The gate and the merge used to answer "is this the same object?" with different models. A misplaced node with a small σ rejected
+its own detection on shape; the detection was born as a new node; the merge then said "one object" and dropped it. That loop made
+bursts of duplicates (`2026-12-26-births-bursts`). Now a detection d that no gate assigned is asked the merge's question:
+
+```
+P(one | d, n) = one_or_two( node n , seed(d) ; look = the cycle's other detections )
+seed(d):  μ = z_d,  P = R² I (or the detection's own variance),  size = class mean and spread,  yaw unknown
+n* = argmax_n P(one | d, n)   over the nodes the z-gate does not reject
+P(one | d, n*) > ½  ⇒  d belongs to n*: it is assigned (a hit for §4, a frame for the fit) and is not a birth
+```
+
+½ is the MAP boundary of two hypotheses, the one the merge already uses. d is left out of the look, so it is not counted twice.
+
+- **It changes association, not the frame likelihood.** An explained detection enters §3.1 as any other frame, and the fit then
+  weighs it by its innovation (`rc::fe::weigh_frame`). A frame far from a confident belief gets a weight near 0.
+- **GAP 5 (misplaced node).** So this step stops the duplicates but probably does not move a misplaced node, while existence
+  still counts the hit. Not tested live: the refrigerator, the case that
+  showed the loop, was well placed on tourEU (0.05 m).
+- **GAP 6 (shape mismatch now reaches the fit).** Detections that failed only on shape used to be ignored. Where the class
+  geometry is wrong they now pull the size: on tourEU, 126 such detections shrank the toilet's depth from 0.71 to 0.54 m (0.70–0.72 m
+  on the three tours without it). Hence off for the toilet, until its shape is corrected (GAP 4).
+- **Not built: a Student-t scale on the prior**, s = (ν + T)/(ν + k). On recorded T and k, ν sits at or near its bound of 2 in every
+  class, and s would rescale settled nodes on every cycle, because T also carries the shape mismatch (`2026-12-26-one-question-go-check`).
+
+Live, tourEU against tourET (same route): births 74 → 37, bursts under 1 s 29 → 2, no detection given to a wrong object (177 table
+detections ungradable). Part of the drop is variation between tours: tourER had 38 births without it (`2026-12-26-one-question-live`).
 
 ## 4. Existence — LIVE
 
@@ -315,6 +354,8 @@ keep  ⇔  σ(L_occ) · P(in room) ≥ ½          (owner ruling 12-20: occupanc
 - **Census (12-25):** 163 of 210 removals on four tours were of real objects re-born within 5 s; one was a phantom.
   - 90 of the false removals were newborns removed by the old class product rule (fixed 12-25, above).
   - 73 were occupancy falls carried by the two gaps above.
+- **Census after §3.4's changes (12-26):** false removals per tour: 4 (tourER, envelope), 16 (tourET, envelope, with bursts),
+  5 (tourEU, envelope and §3.4.1; none by occupancy, all five by class). P_D and the miss memory have not been re-measured since.
 
 ## 5. Invariants the likelihood must satisfy
 
@@ -344,11 +385,12 @@ Added 12-25 (goal: stability, not cartography; removal census). These come befor
 5. §3.4 GAP 4: the shape statistic. Score the mask against the object's envelope (its oriented bounding box), not its parts
    (spec `2026-12-25-shape-statistic-envelope-design`). The 3D distance outside the union of parts was the first proposal; it is
    the fallback arm, because a mask fills the gaps between parts (18 % of the census chair's points lie under the seat).
-   Built 12-26 behind `shape_envelope_bbox`; replay result in GAP 4 above. Open: the toilet's remaining excess; the live tour.
-6. §4 P_D calibration, re-measured after 5, because an unassigned mask now counts as a miss.
+   Built 12-26 behind `shape_envelope_bbox`; replay result in GAP 4 above. Live since tourER; §3.4.1 followed on tourEU.
+   Open: the toilet's remaining excess, which also keeps §3.4.1 off there.
+6. §4 P_D calibration, to re-measure now that 5 is live, because an unassigned mask counted as a miss.
 7. §4 miss memory: a long-memory term for the detector outcomes (a per-object detectability latent, the common-mode pattern).
 
-## 7. Experiments that rule on these terms (12-21 … 12-23)
+## 7. Experiments that rule on these terms (12-21 … 12-26)
 
 All under `docs/superpowers/results/`. Rules fixed before each run; one run, one scoring.
 
@@ -365,3 +407,5 @@ All under `docs/superpowers/results/`. Rules fixed before each run; one run, one
 | P5 | which complement samples carry the pull? (`2026-12-23-complement-samples`) | outline strip: 95 % of the energy at the truth, 132 % of the drop (synthetic), fridge alike; Webots also a third truly outside |
 | P4 | beam gradient at edges (`2026-12-23-beam-gradient-edges`) | analytic = FD on 153k rays, edges included (worst 6.7e-6) |
 | R1 | why are real objects removed on live tours? (`2026-12-25-removal-census`, counter in the same note's follow-up) | 163/210 removals false, 1 phantom; class product rule killed newborns (fixed); occupancy falls = long miss runs + P_D 10× high; chair/table/toilet/hood masks land 0.1–0.2 m from their node but are not assigned |
+| R2 | does scoring the shape against the envelope restore association? (`2026-12-26-shape-envelope-ab`, live `2026-12-26-tourER`) | yes for chair (1.3 → 77.7 % assigned) and table (13.6 → 78.7 %), not for the toilet (22.7 %); live births on real objects 79–85 → 32 |
+| R3 | does asking the merge's question before a birth stop the duplicate bursts? (`2026-12-26-one-question-replay`, `-live`) | yes: bursts 29 → 2 live, 0 wrong-object assignments; the toilet's depth shrank, so off there; the Student-t prior scale was rejected on recorded data |
