@@ -89,4 +89,24 @@ exceeds ClearancePref + 5σ (mass < 3·10⁻⁷) skip the integral. That is nume
 - The disc's polygon (a circumscribed regular polygon; enough sides that the zone radius is right to 1 cm).
 - How the plan step's door node is reached from the mission executor.
 - The door footprints in the GT fixture.
+
+## 9. Amendment 12-26 after tourET (owner: "take progress as the robot's closest point", "log plan door")
+
+tourET logged no progress in 371 of 749 cycles: every door open / cross step and the whole approach are driven by the local policy,
+which installs no route tracker, so `tracker_arc_length()` is empty and §2's sweep never ran. Two changes, both still shadow-only.
+
+**9.1 "Ahead" when no tracker runs.** The swept window keeps §2's definition, [s, s + L]; only s changes source:
+1. a tracker is installed on the curve → s = its arc length (as now);
+2. a curve exists (the driven curve, else the door route) but no tracker → s = the arc length of the curve sample nearest the
+   robot's centre (ties → the smaller s). The robot may be off the curve; the sweep still runs along the curve from there;
+3. no curve at all → the sweep is the robot's current pose alone (L = 0): the zone test of §2 at the one pose the robot occupies.
+No new constant: L, the radius and the ½ level are §2's. A log column records which source gave s.
+
+**9.2 The plan target's position.** `plan_cx, plan_cy` = the plan target node's position in the current room frame, read from the
+graph RT (room → node, the same lookup the passage uses for `passage_door_centre_`); NaN when the lookup fails. This lets the
+scorer map a plan door to its GT door (by the w/2 rule of §5) and report the plan slot's identity hit and position error.
+
+**Log columns added** (appended, earlier ones unchanged): `progress_src` (`tracker` / `nearest` / `pose`), `plan_cx`, `plan_cy`.
+
+**Scorer.** F1v2 reported per `progress_src`; the plan slot gains identity hit and e_xy against GT. Same rules for the tour as §5.
 - The scorer: extend `focus_score.py` (F1 as in §5) rather than fork it.
