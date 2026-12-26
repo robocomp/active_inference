@@ -62,10 +62,11 @@ template <class Inst> InstIn inst_in(std::uint64_t id, const Inst& inst)
 // solid the beam and the offer use) and the variances of its boundaries — a footprint edge = the centre's (the gate covariance's
 // mean axis variance, chain share included) + a half extent's ((σ_w² + σ_h²)/8: the mean of the two half-extent variances); the top
 // = H's; the bottom = H's for a hanging body, 0 for a floor-anchored one (the floor is known).
-template <class Belief> rc::assoc::ShapeEnvelope shape_envelope(const Belief& b, const Eigen::Matrix2f& cov)
+// `envelope` picks the solid: the belief's whole box (+ panel) instead of its parts; the variances are the same.
+template <class Belief> rc::assoc::ShapeEnvelope shape_envelope(const Belief& b, const Eigen::Matrix2f& cov, bool envelope)
 {
     rc::assoc::ShapeEnvelope env;
-    for (const auto& p : b.solid_parts())
+    for (const auto& p : (envelope ? b.envelope_parts() : b.solid_parts()))
         env.parts.push_back({Eigen::Vector2f(float(p.c.x()), float(p.c.y())), float(p.yaw), float(p.half.x()), float(p.half.y()),
                              float(p.c.z() - p.half.z()), float(p.c.z() + p.half.z())});
     const auto& S = b.covariance();
@@ -75,7 +76,7 @@ template <class Belief> rc::assoc::ShapeEnvelope shape_envelope(const Belief& b,
     return env;
 }
 
-template <class Inst> rc::TrackView track_view(std::uint64_t id, const Inst& inst)
+template <class Inst> rc::TrackView track_view(std::uint64_t id, const Inst& inst, bool shape_envelope_bbox)
 {
     rc::TrackView t;
     t.id = id;
@@ -88,8 +89,8 @@ template <class Inst> rc::TrackView track_view(std::uint64_t id, const Inst& ins
         // the shape gate's believed solid (read only when it is on). The tracker replay's BeliefView carries no solid, so this
         // leaves it unset there; the replay's Hooks::tracks() sets it from the REPLAYED belief (countable_tracker_replay.h), and
         // only an instance with no usable dump gates on its centre alone (counted: ReplayReport::shape_centre_only)
-        if constexpr (requires { inst.ai2_belief.solid_parts(); inst.ai2_belief.params(); })
-            t.shape = shape_envelope(inst.ai2_belief, t.cov);
+        if constexpr (requires { inst.ai2_belief.solid_parts(); inst.ai2_belief.envelope_parts(); inst.ai2_belief.params(); })
+            t.shape = shape_envelope(inst.ai2_belief, t.cov, shape_envelope_bbox);
     }
     return t;
 }

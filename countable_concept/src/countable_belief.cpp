@@ -1751,6 +1751,12 @@ std::vector<rc::ai::beam::BeamPart> CountableBelief::beam_parts(const CountableB
     return rc::ai::parts::beam_parts(s.cx, s.cy, s.H, s.w, s.h, s.yaw, parts_table(), params_.span());
 }
 
+std::vector<rc::ai::beam::BeamPart> CountableBelief::envelope_parts() const
+{
+    const auto& s = state();
+    return rc::ai::parts::envelope_parts(s.cx, s.cy, s.H, s.w, s.h, s.yaw, parts_table(), params_.span());
+}
+
 // K2a-L: the table at the current proportions; n_q = the declared count (the beam parts' Jq columns), 0 for a class with none.
 rc::ai::parts::Table CountableBelief::parts_table() const
 {

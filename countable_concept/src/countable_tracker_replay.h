@@ -481,10 +481,10 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                 std::vector<rc::TrackView> t;
                 for (const auto& [id, r] : insts.v)
                 {
-                    rc::TrackView v = track_view(id, r);
+                    rc::TrackView v = track_view(id, r, false);
                     // the SHAPE GATE's believed solid, from the REPLAYED belief (the BeliefView carries no solid of its own, so
                     // track_view leaves it unset); an instance with no usable dump has no belief and gates on its centre only
-                    if (r.ai2_initialized and r.ai2_belief.b != nullptr) v.shape = shape_envelope(*r.ai2_belief.b, v.cov);
+                    if (r.ai2_initialized and r.ai2_belief.b != nullptr) v.shape = shape_envelope(*r.ai2_belief.b, v.cov, false);
                     else if (r.ai2_initialized and p.shape_gate) ++centre_only;
                     t.push_back(std::move(v));
                 }

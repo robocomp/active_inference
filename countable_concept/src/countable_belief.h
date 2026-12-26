@@ -1013,6 +1013,8 @@ public:
     std::vector<rc::ai::beam::BeamPart> beam_parts_for_test(const CountableBeliefState& s) const { return beam_parts(s); }
     // The believed solid at the current state (the shape gate's envelope, countable_tracker_cycle.h shape_envelope).
     std::vector<rc::ai::beam::BeamPart> solid_parts() const { return beam_parts(state()); }
+    // The envelope solid at the current state: the whole box (and the panel), not the parts (the shape gate's other option).
+    std::vector<rc::ai::beam::BeamPart> envelope_parts() const;
     float sdf_dq_for_test(const Eigen::Vector3f& p, const CountableBeliefState& s) const { return model().sdf_jacobian_q(p, s, 0)(0); }
     // The last persistent update's beam log (spec 7c.8 stated limit 1): the staged ray count of the frame (0 when the LiDAR
     // channel did not measure), and the count of rays with π_i > 0.99 and e_i < −5c at the returned θ (e at the model's

@@ -392,7 +392,7 @@ void SpecificWorker::run_instance_tracker()
             t.reserve(w.fitter_->instances().size());
             for (auto& [id, inst] : w.fitter_->instances())
             {
-                t.push_back(trk::track_view(id, inst));
+                t.push_back(trk::track_view(id, inst, false));
                 inst.assigned_mask_idxs.clear();   // cleared; re-filled in on_tracked with every slice associated this cycle
             }
             return t;

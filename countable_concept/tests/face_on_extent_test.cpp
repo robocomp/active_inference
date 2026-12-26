@@ -352,7 +352,7 @@ int main(int argc, char** argv)
             std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last, float area)
             { return trk::merge_sweep(insts, last, area, P, [&](std::uint64_t, std::uint64_t drop, float) { insts.erase(drop); }); }
             std::vector<TrackView> tracks()
-            { std::vector<TrackView> t; for (auto& [id, inst] : insts) { t.push_back(trk::track_view(id, inst)); inst.assigned_mask_idxs.clear(); } return t; }
+            { std::vector<TrackView> t; for (auto& [id, inst] : insts) { t.push_back(trk::track_view(id, inst, false)); inst.assigned_mask_idxs.clear(); } return t; }
             void on_hold(bool) {}
             void on_tracked(const trk::CycleIn&, const std::vector<DetectionView>& dets, const TrackerResult& res, const std::vector<TrackView>& tracks)
             {

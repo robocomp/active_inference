@@ -215,7 +215,7 @@ static std::string live_run(const fs::path& dir, int& births_out, std::map<RowKe
         std::vector<TrackView> tracks()
         {
             std::vector<TrackView> t;
-            for (auto& [id, inst] : insts) { t.push_back(trk::track_view(id, inst)); inst.assigned_mask_idxs.clear(); }
+            for (auto& [id, inst] : insts) { t.push_back(trk::track_view(id, inst, false)); inst.assigned_mask_idxs.clear(); }
             return t;
         }
         void on_hold(bool) {}

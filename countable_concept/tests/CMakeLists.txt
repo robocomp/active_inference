@@ -1039,3 +1039,11 @@ target_include_directories(test_scene_cyl_test PRIVATE .)
 target_compile_options(test_scene_cyl_test PRIVATE -O2)
 target_link_libraries(test_scene_cyl_test PRIVATE Eigen3::Eigen)
 add_test(NAME test_scene_cyl_test COMMAND test_scene_cyl_test)
+
+# The shape gate's solid may be the belief's envelope (whole box + panel) instead of its parts (spec 2026-12-25 shape-statistic-envelope).
+# Run: ./shape_envelope_test ../../../common/concept_manifest ../data
+add_executable(shape_envelope_test shape_envelope_test.cpp ../src/countable_belief.cpp)
+target_include_directories(shape_envelope_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(shape_envelope_test PRIVATE -O2)
+target_link_libraries(shape_envelope_test PRIVATE Eigen3::Eigen)
+add_test(NAME shape_envelope_test COMMAND shape_envelope_test ${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest ${CMAKE_CURRENT_LIST_DIR}/data)

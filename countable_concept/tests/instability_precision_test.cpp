@@ -135,7 +135,7 @@ static rc::TrackView track_of(const CountableBelief& b)
     t.xy = {b.state().cx, b.state().cy};
     t.cov = b.covariance().topLeftCorner<2, 2>();
     t.has_cov = true;
-    t.shape = rc::countable::trk::shape_envelope(b, t.cov);
+    t.shape = rc::countable::trk::shape_envelope(b, t.cov, false);
     return t;
 }
 static rc::TrackerParams tracker(bool gf2)
@@ -230,7 +230,7 @@ int main(int argc, char** argv)
             rc::TrackView t;
             t.id = 1; t.xy = {bed.cx, bed.cy}; t.has_cov = true;
             t.cov = Eigen::Vector2f(0.95f * 0.95f, 0.70f * 0.70f).asDiagonal();
-            t.shape = rc::countable::trk::shape_envelope(bb, t.cov);
+            t.shape = rc::countable::trk::shape_envelope(bb, t.cov, false);
             return associated(t, tray_room, f, gf2);
         };
         const bool a_base = wide(false), a_gf2 = wide(true);
