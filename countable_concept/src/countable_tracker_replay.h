@@ -481,6 +481,12 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             std::vector<InstIn> snapshot() { return rec.insts; }
             std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last, float area)
             { return merge_sweep(insts, last, area, p, [&](std::uint64_t, std::uint64_t drop, float) { insts.erase(drop); }); }
+            // explain before birth (CoreParams::one_question): the merge's answer for this track against the detection as a seed
+            double p_one(const rc::TrackView& t, const rc::DetectionView& d, std::span<const Eigen::Vector2f> look, const rc::MergeModel& mm)
+            {
+                const auto it = insts.find(t.id);
+                return it == insts.end() ? std::numeric_limits<double>::quiet_NaN() : p_one_seed(merge_track(it->second, p), d, look, mm, p);
+            }
             std::vector<rc::TrackView> tracks()
             {
                 std::vector<rc::TrackView> t;
@@ -505,27 +511,13 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                         for (const auto& tv : tracks)
                             if ((dets[d].xy - tv.xy).norm() <= 1.5f) (*on_pair)(in, int(d), dets[d], tv);
                 if (on_gate_row == nullptr or not *on_gate_row) return;
-                // §5.0: the merge's own model and the track as the merge sees it; the detection as a seed (merge_track's
-                // uninitialised branch: P = R² I or its own xy_var, the class's size and spread, yaw unknown); the look = this
-                // cycle's other detections (the seed already carries d)
+                // §5.0: the merge's own model and the track as the merge sees it; the detection as a seed (seed_merge_track);
+                // the look = this cycle's other detections (the seed already carries d)
                 const rc::MergeModel mm = merge_model(p, merge_room_area(in));
-                const auto seed_of = [&](const rc::DetectionView& dv)
-                {
-                    rc::MergeTrack sd;
-                    sd.mu = dv.xy;
-                    const float v = dv.xy_var >= 0.0f ? dv.xy_var : p.detection_noise_m * p.detection_noise_m;
-                    sd.P = Eigen::Matrix2f::Identity() * v;
-                    sd.w = mm.width_m; sd.h = mm.depth_m;
-                    sd.w_var = p.plaus.prior_footprint_std * p.plaus.prior_footprint_std;
-                    sd.h_var = p.plaus.depth_std() * p.plaus.depth_std();
-                    sd.yaw_var = std::numeric_limits<float>::infinity();
-                    return sd;
-                };
                 for (std::size_t d = 0; d < dets.size(); ++d)
                 {
                     std::vector<Eigen::Vector2f> look;
                     for (std::size_t o = 0; o < dets.size(); ++o) if (o != d) look.push_back(dets[o].xy);
-                    const rc::MergeTrack sd = seed_of(dets[d]);
                     std::uint64_t live = 0;
                     if (d < rec.out.assignment.size() and rec.out.assignment[d] >= 0
                         and std::size_t(rec.out.assignment[d]) < rec.out.track_ids.size())
@@ -537,7 +529,7 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                         const bool rep = d < res.assignment.size() and res.assignment[d] == int(t);
                         double p1 = std::numeric_limits<double>::quiet_NaN();
                         if (const auto it = insts.find(tracks[t].id); it != insts.end())
-                            p1 = rc::one_or_two(merge_track(it->second, p), sd, look, mm).p_one;
+                            p1 = p_one_seed(merge_track(it->second, p), dets[d], look, mm, p);
                         (*on_gate_row)(std::format("{},{},{},{},{:d},{:d},{:d},{:d},{:d},{},{},{},{},{:d},{},{},{},{},{},{},{:d},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                             in.stamp_ms, in.cycle, d, tracks[t].id, live == tracks[t].id, rep, g.z_rejected, g.has_cov, g.predicted,
                             g.e_raw_m, g.e_pred_m, g.m2_centre, g.m2_centre_raw, g.shape_applied, g.shape_t, g.shape_k, g.gate,

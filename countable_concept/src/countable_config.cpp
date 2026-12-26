@@ -559,6 +559,8 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
             "RO5: P(a detected object yields TWO masks), the merge's detector model. ⚑ FLAGGED: measured crudely on the chair logs (4 of 252 assigned masks a track's second; Jeffreys), an upper bound");
     out.tracker_merge_log_prior_two = getf("Tracker.MergeLogPriorTwo", 0.0f,
             "RO5: log prior odds of TWO objects vs ONE in the merge (0 = no preference)");
+    out.tracker_one_question     = getb("Tracker.OneQuestion", false,
+            "EXPLAIN BEFORE BIRTH: a detection no gate assigned is asked the merge's question (rc::one_or_two, the detection as a seed belief) against the nodes; \"one object\" ⇒ it is that node's, not a birth (spec 2026-12-26 one-question §4.1)");
     out.tracker_merge_overlap    = getf("Tracker.MergeOverlap", 0.05f,
             "Merge sweep ON (> 0) / OFF (<= 0). RO5: its value is no longer a threshold; two instances merge when ONE object is more probable than TWO (rc::one_or_two)");
     if (out.tracker_merge_overlap > 0.0f)

@@ -709,12 +709,14 @@ int main(int argc, char** argv)
             CHECK(w != nullptr);
             trk::CoreParams on = core_params();
             on.shape_envelope_bbox = true;
+            on.one_question = true;   // spec 2026-12-26 one-question §4.1
             w->params({"envelope_test", 1, on, RC_BUILD_ID});
         }
         trk::TapeReader rd;
         trk::TapeEvent e;
         CHECK(rd.open(tp) and rd.next(e) and std::holds_alternative<trk::ParamsEv>(e));
         CHECK(std::get<trk::ParamsEv>(e).params.shape_envelope_bbox);
+        CHECK(std::get<trk::ParamsEv>(e).params.one_question);
         CHECK(std::get<trk::ParamsEv>(e).params.shape_gate);   // its neighbours are untouched
         const std::string old = (dir / "tracker_envelope_old.bin").string();
         {
@@ -732,6 +734,7 @@ int main(int argc, char** argv)
         trk::TapeEvent e2;
         CHECK(rd2.open(old) and rd2.next(e2) and std::holds_alternative<trk::ParamsEv>(e2));
         CHECK(std::get<trk::ParamsEv>(e2).params.shape_gate and not std::get<trk::ParamsEv>(e2).params.shape_envelope_bbox);
+        CHECK(not std::get<trk::ParamsEv>(e2).params.one_question);   // a tape written before the field replays with it off
     }
 
     // 4. a tape cut from a live run

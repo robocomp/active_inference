@@ -408,6 +408,7 @@ PublishObjectObs = true     # publish per-frame ROBOT-frame fit z_o (obj_obs_rob
 ObjectObsFrame = "body"     # localizer base frame z_o is expressed in (== room's LIDAR_ROBOT_FRAME)
 
 [Tracker]
+OneQuestion = true        # explain before birth (spec 2026-12-26 one-question §4.1): a detection no gate assigned is asked the merge's question (rc::one_or_two) against the nodes; "one object" ⇒ it is that node's, not a birth. absent = off
 # Multi-instance birth/associate/merge (shared rc::InstanceTracker; the only instance-lifecycle path —
 # prior-scaffold + greedy nearest-mask were removed in Stage 2). "bed" masks are associated to instances
 # by a covariance-gated global 1-to-1; an unexplained mask spawns a new bed; overlapping beds merge

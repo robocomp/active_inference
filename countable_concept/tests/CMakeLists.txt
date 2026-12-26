@@ -1055,3 +1055,11 @@ target_include_directories(one_question_tracker_test PRIVATE ../src ../../common
 target_compile_options(one_question_tracker_test PRIVATE -O2)
 target_link_libraries(one_question_tracker_test PRIVATE Eigen3::Eigen)
 add_test(NAME one_question_tracker_test COMMAND one_question_tracker_test)
+
+# Task 3 (spec one-question-same-object §4.1): countable's wiring of the hook (shared seed + P(one), the closure's lifetime, the switch).
+# Run: ./one_question_wiring_test
+add_executable(one_question_wiring_test one_question_wiring_test.cpp ../src/countable_belief.cpp)
+target_include_directories(one_question_wiring_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(one_question_wiring_test PRIVATE -O2)
+target_link_libraries(one_question_wiring_test PRIVATE Eigen3::Eigen)
+add_test(NAME one_question_wiring_test COMMAND one_question_wiring_test)

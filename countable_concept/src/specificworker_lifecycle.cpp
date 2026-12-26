@@ -206,6 +206,7 @@ void SpecificWorker::fill_core_params()
     p.self_body = cfg_.birth_self_body;
     p.shape_gate = true;                                                        // spec 2026-12-14 rev 1 (bed fault c)
     p.shape_edge_var = rc::kZedYoloBoundaryStdM * rc::kZedYoloBoundaryStdM;   // the detector's measured boundary error
+    p.one_question = cfg_.tracker_one_question;                                // spec 2026-12-26 one-question §4.1: explain before birth
     p.shape_envelope_bbox = true;                                               // spec 2026-12-25 §5: the gate scores the envelope of the belief's parts
     // Plausibility params for the BIRTH-GATE (candidate-cloud "is this really a bed?" score).
     rc::CountableBeliefParams plaus_p;
@@ -405,6 +406,14 @@ void SpecificWorker::run_instance_tracker()
             const auto it = insts.find(t.id);
             return it == insts.end() ? std::nullopt : w.fitter_->predicted_detection(it->second, slice_index);
         }
+        // explain before birth (core_params_.one_question): the merge's answer for this track against the detection as a seed
+        double p_one(const rc::TrackView& t, const rc::DetectionView& d, std::span<const Eigen::Vector2f> look, const rc::MergeModel& mm) const
+        {
+            const auto& insts = w.fitter_->instances();
+            const auto it = insts.find(t.id);
+            return it == insts.end() ? std::numeric_limits<double>::quiet_NaN()
+                                     : trk::p_one_seed(trk::merge_track(it->second, w.core_params_), d, look, mm, w.core_params_);
+        }
         void on_hold(bool hold)
         {
             if (hold != w.births_held_)
@@ -442,6 +451,16 @@ void SpecificWorker::run_instance_tracker()
                 for (const auto& d : dets)
                     std::print("[tracker]   det slice={} xy=({:.2f},{:.2f})\n", d.slice_index, d.xy.x(), d.xy.y());
             }
+            // EXPLAIN BEFORE BIRTH: one line per detection the merge's question gave to an existing node (spec one-question §4.1)
+            for (int d = 0; d < static_cast<int>(dets.size()); ++d)
+                if (res.explained[d])
+                {
+                    const int a = res.assignment[d];
+                    // the node that explains it: the assigned one, else (the track was already used) the best P(one) is in res.p_one
+                    std::print("{}: [tracker] EXPLAIN det={} id={} P(one)={:.2f} T={:.1f} k={:.1f}\n", w.cfg_.agent_name, d,
+                               a >= 0 ? tracks[a].id : 0ull, res.p_one[d], a >= 0 ? res.assign_T[d] : std::numeric_limits<float>::quiet_NaN(),
+                               a >= 0 ? res.assign_k[d] : std::numeric_limits<float>::quiet_NaN());
+                }
             // DEATH: a bed is rigid, persistent furniture, so a long occlusion (no mask for many frames) is NOT
             // absence and must never retire it. The ONLY way a bed is removed is the MERGE operator (two beds
             // cannot share space) or the existence-removal channel. res.deaths is deliberately ignored.

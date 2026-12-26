@@ -542,6 +542,7 @@ struct CountableConfig
     bool  noise_scale_in_r = false;
     // Physical exclusion: collapse two instances whose oriented footprints overlap by ≥ this fraction of
     // the SMALLER footprint (two beds cannot share space). 0 disables the merge.
+    bool  tracker_one_question = false;         // Tracker.OneQuestion (spec 2026-12-26 one-question §4.1): explain before birth; absent ⇒ off
     float tracker_merge_overlap = 0.05f;
     float tracker_merge_split_prob = 0.0178f;   // RO5 r2: Tracker.MergeSplitProb (⚑ flagged, see countable_merge_explain.h)
     float tracker_merge_log_prior_two = 0.0f;   // RO5 r2: Tracker.MergeLogPriorTwo

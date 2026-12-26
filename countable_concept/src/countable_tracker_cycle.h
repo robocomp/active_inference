@@ -21,6 +21,9 @@
 #pragma once
 
 #include <concepts>
+#include <functional>
+#include <limits>
+#include <span>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -126,6 +129,29 @@ template <class Inst> rc::MergeTrack merge_track(const Inst& in, const CoreParam
     return t;
 }
 
+// A detection as the merge sees it, the belief it would seed: the uninitialised branch of merge_track (P = its own variance, else R²,
+// isotropic; the class's size and spread; yaw unknown). One definition, for the explain-before-birth hook and the replay's gate CSV.
+inline rc::MergeTrack seed_merge_track(const rc::DetectionView& d, const rc::MergeModel& mm, const CoreParams& p)
+{
+    rc::MergeTrack s;
+    s.mu = d.xy;
+    s.P = Eigen::Matrix2f::Identity() * (d.xy_var >= 0.0f ? d.xy_var : p.detection_noise_m * p.detection_noise_m);
+    s.w = mm.width_m;
+    s.h = mm.depth_m;
+    s.w_var = p.plaus.prior_footprint_std * p.plaus.prior_footprint_std;
+    s.h_var = p.plaus.depth_std() * p.plaus.depth_std();
+    s.yaw_var = std::numeric_limits<float>::infinity();
+    return s;
+}
+
+// P(the node and the detection are ONE object): the merge's own comparison, the detection as a seed belief, `look` = the cycle's
+// OTHER detections (the seed already carries this one).
+inline double p_one_seed(const rc::MergeTrack& node, const rc::DetectionView& d, std::span<const Eigen::Vector2f> look,
+                         const rc::MergeModel& mm, const CoreParams& p)
+{
+    return rc::one_or_two(node, seed_merge_track(d, mm, p), look, mm).p_one;
+}
+
 // The merge sweep (common/track): two instances are merged when ONE object is more probable than TWO (merge_decide, RO5); WF1: keep
 // the one the latest look is more probable under (countable_merge_explain.h), matched frames only break a tie. retire(keep, drop,
 // P(one)) does what retiring means to the caller (it must remove `drop` from `insts`). Returns the (keep, drop) pairs in order.
@@ -172,7 +198,8 @@ CycleEv run_cycle(CycleState& st, CycleIn in, const CoreParams& p, const rc::cap
     ev.insts = h.snapshot();
     for (const auto& [k, d] : h.merge(st.last_dets_xy, merge_room_area(in))) { ev.out.merge_keep.push_back(k); ev.out.merge_drop.push_back(d); }
     const std::vector<rc::TrackView> tracks = h.tracks();
-    st.tracker.set_params(tracker_params(p, &scene));
+    rc::TrackerParams tp = tracker_params(p, &scene);
+    st.tracker.set_params(tp);
     std::vector<rc::DetectionView> dets = build_detections(in, p, quiet);
     if constexpr (requires(const rc::TrackView& t) { { h.predict_detection(0, t) } -> std::same_as<std::optional<rc::PredictedDetection>>; })
         for (auto& d : dets)
@@ -183,7 +210,30 @@ CycleEv run_cycle(CycleState& st, CycleIn in, const CoreParams& p, const rc::cap
     // (candidates keep their evidence; InstanceTracker). Not knowing the recall state is not "nothing remembered".
     const bool hold = not in.has_polygon or not in.recall_known;
     h.on_hold(hold);
+    // EXPLAIN BEFORE BIRTH (spec 2026-12-26 one-question §4.1): the tracker asks, per unassigned detection and track, the hook's
+    // P(one object); the merge's own model answers. The closure holds the Hooks by reference, so it lives for the update only.
+    bool asking = false;
+    if constexpr (requires(const rc::TrackView& t, const rc::DetectionView& d, std::span<const Eigen::Vector2f> look, const rc::MergeModel& mm)
+                  { { h.p_one(t, d, look, mm) } -> std::convertible_to<double>; })
+        if (p.one_question)
+        {
+            const rc::MergeModel mm = merge_model(p, merge_room_area(in));
+            tp.one_object = [&h, mm](int d, const rc::TrackView& t, std::span<const rc::DetectionView> all) -> double
+            {
+                std::vector<Eigen::Vector2f> look;
+                look.reserve(all.size());
+                for (std::size_t o = 0; o < all.size(); ++o) if (o != std::size_t(d)) look.push_back(all[o].xy);
+                return h.p_one(t, all[std::size_t(d)], look, mm);
+            };
+            st.tracker.set_params(tp);
+            asking = true;
+        }
     const rc::TrackerResult res = st.tracker.update(tracks, dets, p.pmb or hold);   // pmb: the tracker only associates
+    if (asking)
+    {   // the closure must not outlive the cycle
+        tp.one_object = nullptr;
+        st.tracker.set_params(tp);
+    }
     ev.scene = SceneSnap::of(scene);
     // BIRTH FRAGMENT: bank this observation's cloud against the candidate it fed — BEFORE the births, so a candidate promoted
     // this cycle has the promoting frame in its burst too; only new observations; expiry unconditional.
