@@ -758,7 +758,7 @@ def pose_errors(tss, fits, gt_by, fp, gtp: Gt, rows, key_t="t_ms"):
             continue
         wx, wy, wyaw = fit.to_world(r.cx, r.cy, r.yaw)
         p = tss.period(r.agent, o)
-        e_yaw = abs(wrap(wyaw - o.yaw, p)) if o.yaw_note is None else math.nan
+        e_yaw = abs(wrap(wyaw - o.yaw, p)) if o.yaw_note is None and p > 0 else math.nan   # p == 0: any yaw is the same (round table), no yaw error
         e_size = (abs(sorted([r.w, r.d])[0] - sorted([o.w, o.d])[0]) + abs(sorted([r.w, r.d])[1] - sorted([o.w, o.d])[1])) if o.w and o.d else math.nan
         a2 = (math.nan,) * 3
         if r.gt in fp:

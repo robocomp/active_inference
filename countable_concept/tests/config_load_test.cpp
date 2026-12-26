@@ -360,12 +360,13 @@ int main()
         std::filesystem::current_path(repo / "nightstand_concept");
         std::filesystem::remove_all(root);
     }
-    // Task 3 (spec one-question-same-object §4.1): Tracker.OneQuestion. On for the seven agents, through the file each one's countable
+    // Task 3 (spec one-question-same-object §4.1): Tracker.OneQuestion. On for six agents (toilet off after the live tour), through the file each one's countable
     // binary reads (bed, nightstand, toilet: etc/config.toml; chair, hood, refrigerator, table: etc/countable.toml); a key
     // that is absent means off.
     {
-        for (const char* cls : {"bed", "nightstand", "toilet"})
+        for (const char* cls : {"bed", "nightstand"})
         { const auto c = load(cls, "etc/config.toml"); CHECK(c.has_value() and c->tracker_one_question); }
+        { const auto c = load("toilet", "etc/config.toml"); CHECK(c.has_value() and not c->tracker_one_question); }   // off: live tourEU 12-26, its depth shrank
         for (const char* cls : {"chair", "hood", "refrigerator", "table"})
         { const auto c = load(cls, "etc/countable.toml"); CHECK(c.has_value() and c->tracker_one_question); }
         std::ifstream in(std::filesystem::path(REPO_DIR) / "bed_concept/etc/config.toml");
