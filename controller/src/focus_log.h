@@ -59,7 +59,7 @@ inline std::vector<ObjectOut> focus_cycle(const std::vector<Eigen::Vector2f>* cu
     return select(sw.route, sw.progress_m, lookahead_m, place_body, objects, plan_target, zone_radius_m);
 }
 
-inline constexpr std::uint64_t kFocusEveryCycles = 7;   // TIME decimation: 3080 us per call at k=1 on the real path (zone integral included; tests/test_focus_cost.cpp) -> 440 us amortised < 500 us
+inline constexpr std::uint64_t kFocusEveryCycles = 8;   // TIME decimation: 3537 us per call at k=1 on the real path at Planner.ClearancePref 0.9 (zone integral included; tests/test_focus_cost.cpp, 3 runs 3537-3539) -> 442 us amortised < 500 us (k=7 would be 505)
 
 inline void write_header(std::ostream& os) { os << kLogHeader; }
 

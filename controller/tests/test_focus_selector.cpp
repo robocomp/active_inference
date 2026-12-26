@@ -158,6 +158,14 @@ int main()
         auto out = select(route, 0.0, 1.5, place, os, "table", R);
         CHECK(not out[0].target_focus and out[1].target_focus, "plan target");
     }
+    {   // an object with an empty polygon: NaN geometry, never a slot, no crash
+        ObjectIn e = objs(5, "empty", 1.0f, 0.f, 0.2f, inf, 0.02f);
+        e.polygon.clear();
+        std::vector<ObjectIn> os = {e, objs(6, "real", 1.0f, 0.f, 0.2f, inf, 0.02f)};
+        auto out = select(route, 0.0, 1.5, place, os, "", R);
+        CHECK(std::isnan(out[0].cx) and std::isnan(out[0].cy) and std::isnan(out[0].r_touch) and std::isnan(out[0].q_zone) and std::isnan(out[0].s_enter_m), "empty polygon NaN");
+        CHECK(not out[0].path_focus and out[1].path_focus, "empty polygon never a slot");
+    }
     {   // zone_disc
         const auto d = zone_disc(0.9);
         CHECK(d.size() == 24, "n=%zu", d.size());

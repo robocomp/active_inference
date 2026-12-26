@@ -44,7 +44,7 @@ int main()
             std::string name = labels[i].substr(7);
             objects.push_back({ids.find(name)->second, std::move(name), soft[i].polygon, soft[i].risk, soft[i].cov});
         }
-        const auto rows = focus_cycle(&route, 3.2, 1.5, place, objects, "obj_3", 0.4);
+        const auto rows = focus_cycle(&route, 3.2, 1.5, place, objects, "obj_3", 0.9);   // Planner.ClearancePref of the tour
         csv.str({});
         write_rows(csv, 1700000000000ULL + n, n, 3.2, 0.1, 0.2, 0.3, rows, "2:approach obj_3", "obj_3", 100000000000000003LL);
         sink += rows.size() + csv.str().size();

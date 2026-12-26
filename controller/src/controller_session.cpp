@@ -5880,7 +5880,9 @@ void ControllerSession::log_focus(const ControllerRobotPose &robot_pose, const C
     else if (door_route_active_ and door_route_.valid())
     {
         curve_samples = &door_route_.path();
-        progress = static_cast<double>(door_route_.progress());
+        // door_route_.progress() never advances (RouteFollower::advance() is not called on door_route_); the tracker is installed on
+        // door_route_.spline() and path() is that spline's samples, so its arc length is on the same curve. No value = no sweep.
+        if (const auto s = path_controller.tracker_arc_length(); s.has_value()) progress = static_cast<double>(*s);
     }
 
     const auto &body = policy_body_.has_value() ? *policy_body_ : approach_body_;

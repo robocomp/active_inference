@@ -87,6 +87,25 @@ int main()
         }
         CHECK(n == 2, "rows %d", n);
     }
+    // plan target that is not a soft object (a door): plan columns on every row, no target_focus anywhere.
+    {
+        std::vector<ObjectIn> two = objs;
+        two.push_back({8, "chair_2", {{1.f, 1.f}, {1.4f, 1.f}, {1.4f, 1.4f}, {1.f, 1.4f}}, 1.0f, Eigen::Matrix2f::Identity() * 0.01f});
+        const auto rows = focus_cycle(&route, 0.0, 1.5, hull_at, two, "door_3", 0.4);
+        CHECK(rows.size() == 2 and not rows[0].target_focus and not rows[1].target_focus, "door plan target is never target_focus");
+        std::ostringstream os;
+        write_rows(os, 1, 5, 0.0, 0, 0, 0, rows, "1:cross door_3", "door_3", 9);
+        std::istringstream is(os.str());
+        std::string line;
+        int n = 0;
+        while (std::getline(is, line))
+        {
+            ++n;
+            CHECK(line.find(",1:cross door_3,door_3,9") != std::string::npos, "plan columns on every row: %s", line.c_str());
+            CHECK(line.find(",chair_") != std::string::npos, "object row kept: %s", line.c_str());
+        }
+        CHECK(n == 2, "rows %d", n);
+    }
     std::printf("%s\n", fails ? "FAILED" : "ALL PASS");
     return fails != 0;
 }

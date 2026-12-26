@@ -196,7 +196,7 @@ inline std::vector<ObjectOut> select(const std::vector<Eigen::Vector2f>& route_s
             r.cy = m.y();
         }
         r.p_exist = std::isinf(o.risk_nats) ? 1.0 : -std::expm1(-double(o.risk_nats));
-        if (not poses.empty())
+        if (not poses.empty() and not o.polygon.empty())   // an empty polygon has no geometry: NaN r/q, never a slot
         {
             std::vector<V2> op;
             for (const auto& q : o.polygon) op.emplace_back(q.cast<double>());
