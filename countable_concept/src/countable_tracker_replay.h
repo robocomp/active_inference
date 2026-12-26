@@ -218,7 +218,9 @@ inline const char* det_csv_header()
 inline const char* gate_csv_header()
 { return "stamp_ms,cycle,det,track_id,assigned_live,assigned_replay,z_rejected,has_cov,predicted,e_raw_m,e_pred_m,m2_centre,m2_centre_raw,"
          "shape_applied,shape_t,shape_k,gate,S_xx,S_yy,cost,ok,"
-         "gate_mahalanobis,world_fraction,n_pts,t_self,t_out,t_top,t_bot,x_out,x_top,x_bot,v_out,v_top,v_bot\n"; }
+         "gate_mahalanobis,world_fraction,n_pts,t_self,t_out,t_top,t_bot,x_out,x_top,x_bot,v_out,v_top,v_bot,"
+         // spec 2026-12-26 one-question §5.0: P(det and track are ONE object), rc::one_or_two(track, seed(det), look \\ det)
+         "det_x,det_y,trk_x,trk_y,p_one_seed\n"; }
 inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, const std::string& replay_build, bool verbose = false,
                                 const std::function<void(CoreParams&)>& tweak = {},
                                 const std::function<void(const BeliefRow&)>& on_belief = {},
@@ -503,8 +505,27 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                         for (const auto& tv : tracks)
                             if ((dets[d].xy - tv.xy).norm() <= 1.5f) (*on_pair)(in, int(d), dets[d], tv);
                 if (on_gate_row == nullptr or not *on_gate_row) return;
+                // §5.0: the merge's own model and the track as the merge sees it; the detection as a seed (merge_track's
+                // uninitialised branch: P = R² I or its own xy_var, the class's size and spread, yaw unknown); the look = this
+                // cycle's other detections (the seed already carries d)
+                const rc::MergeModel mm = merge_model(p, merge_room_area(in));
+                const auto seed_of = [&](const rc::DetectionView& dv)
+                {
+                    rc::MergeTrack sd;
+                    sd.mu = dv.xy;
+                    const float v = dv.xy_var >= 0.0f ? dv.xy_var : p.detection_noise_m * p.detection_noise_m;
+                    sd.P = Eigen::Matrix2f::Identity() * v;
+                    sd.w = mm.width_m; sd.h = mm.depth_m;
+                    sd.w_var = p.plaus.prior_footprint_std * p.plaus.prior_footprint_std;
+                    sd.h_var = p.plaus.depth_std() * p.plaus.depth_std();
+                    sd.yaw_var = std::numeric_limits<float>::infinity();
+                    return sd;
+                };
                 for (std::size_t d = 0; d < dets.size(); ++d)
                 {
+                    std::vector<Eigen::Vector2f> look;
+                    for (std::size_t o = 0; o < dets.size(); ++o) if (o != d) look.push_back(dets[o].xy);
+                    const rc::MergeTrack sd = seed_of(dets[d]);
                     std::uint64_t live = 0;
                     if (d < rec.out.assignment.size() and rec.out.assignment[d] >= 0
                         and std::size_t(rec.out.assignment[d]) < rec.out.track_ids.size())
@@ -514,11 +535,15 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                         const auto g = tracker->pair_gate(dets[d], tracks[t]);
                         if (not (g.e_raw_m <= 1.5f)) continue;
                         const bool rep = d < res.assignment.size() and res.assignment[d] == int(t);
-                        (*on_gate_row)(std::format("{},{},{},{},{:d},{:d},{:d},{:d},{:d},{},{},{},{},{:d},{},{},{},{},{},{},{:d},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
+                        double p1 = std::numeric_limits<double>::quiet_NaN();
+                        if (const auto it = insts.find(tracks[t].id); it != insts.end())
+                            p1 = rc::one_or_two(merge_track(it->second, p), sd, look, mm).p_one;
+                        (*on_gate_row)(std::format("{},{},{},{},{:d},{:d},{:d},{:d},{:d},{},{},{},{},{:d},{},{},{},{},{},{},{:d},{},{},{},{},{},{},{},{},{},{},{},{},{}",
                             in.stamp_ms, in.cycle, d, tracks[t].id, live == tracks[t].id, rep, g.z_rejected, g.has_cov, g.predicted,
                             g.e_raw_m, g.e_pred_m, g.m2_centre, g.m2_centre_raw, g.shape_applied, g.shape_t, g.shape_k, g.gate,
                             g.S_xx, g.S_yy, g.cost, g.ok, g.gate_mahalanobis, g.world_fraction, g.n_pts, g.t_self, g.t_out,
-                            g.t_top, g.t_bot, g.x_out, g.x_top, g.x_bot, g.v_out, g.v_top, g.v_bot));
+                            g.t_top, g.t_bot, g.x_out, g.x_top, g.x_bot, g.v_out, g.v_top, g.v_bot)
+                            + std::format(",{},{},{},{},{}\n", dets[d].xy.x(), dets[d].xy.y(), tracks[t].xy.x(), tracks[t].xy.y(), p1));
                     }
                 }
             }
