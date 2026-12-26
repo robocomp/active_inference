@@ -278,6 +278,13 @@ p(D_t | θ) = N(z_det ; ẑ(θ), P_θ + P_pred + R_det)  ·  shape statistic
     result is a vertical excess of 16–55 cm against a 2.9 cm allowance (`var_bot` = 0 for a floor body).
   - Once a node has a covariance, its own masks are rejected, existence counts misses, and the node is removed and re-born through
     the metric fallback gate.
+  **Envelope switch, 12-26** (03454c9a, d8d8b9db, ee2ad4c0). `CoreParams::shape_envelope_bbox` (on in the agent, recorded on the
+  tape, replay override `--shape-envelope-bbox`) scores the points against box ∪ back panel instead of the nearest part. Box classes
+  are bit-identical; chair, table (top only), toilet and sofa change. Replay A/B on the four census tours (c70560d1, note
+  `2026-12-26-shape-envelope-ab`): chair assigned 1.3 % → 77.7 % (median shape t 169 → 5.4), table 13.6 % → 78.7 %, toilet
+  0 % → 22.7 % but its median t is still 15.9 against 12.53 (rule R3 FAILS for the toilet). The far-assignment proxy R5 fails for
+  sofa and table; against ground truth (82c843f3) the sofa's far assignments are the same object, the table's are mostly
+  ungradable, and no cross-object assignment caused by the envelope was found.
   - ẑ plays no part in the REPLAYED failures (no hook in the replay, which reproduces every live assignment; see ẑ above).
   Tools: `tracker_replay --dets-csv/--gate-csv`, `tools/existence/det_fates.py` and `gate_why.py`; results `2026-12-25-removal-census`.
 
@@ -337,6 +344,7 @@ Added 12-25 (goal: stability, not cartography; removal census). These come befor
 5. §3.4 GAP 4: the shape statistic. Score the mask against the object's envelope (its oriented bounding box), not its parts
    (spec `2026-12-25-shape-statistic-envelope-design`). The 3D distance outside the union of parts was the first proposal; it is
    the fallback arm, because a mask fills the gaps between parts (18 % of the census chair's points lie under the seat).
+   Built 12-26 behind `shape_envelope_bbox`; replay result in GAP 4 above. Open: the toilet's remaining excess; the live tour.
 6. §4 P_D calibration, re-measured after 5, because an unassigned mask now counts as a miss.
 7. §4 miss memory: a long-memory term for the detector outcomes (a per-object detectability latent, the common-mode pattern).
 
