@@ -1406,6 +1406,13 @@ private:
     };
     [[nodiscard]] DrivenCurve driven_curve() const;
 
+    // Focus stage 1 SHADOW LOG (focus_log.h): who the robot would be looking at. Reads only; never touches control state.
+    void log_focus(const ControllerRobotPose &robot_pose, const ControllerObstacleTracker &obstacle_tracker,
+                   const rc::TrajectoryController &path_controller);
+    std::ofstream focus_csv_;
+    bool focus_csv_open_ = false;
+    std::chrono::steady_clock::time_point focus_flush_at_{};
+
     void step_route_band(const DrivenCurve &curve, const ControllerRobotPose &robot_pose, rc::TrajectoryController &path_controller);
     // Truncate band_diag.csv for THIS run, whether or not the band is enabled. Called before any early
     // return in step_route_band: a disabled run that never opens the file leaves the previous run's

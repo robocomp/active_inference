@@ -141,6 +141,8 @@ struct ControllerParams
     // route_optimizer already is — only the field and the variable window differ.
     // ★OFF by default. It deforms the route the robot is driving; it must be earned on measurements.
     bool band_enabled = false;
+    // Focus stage 1, SHADOW LOG: compute rc::focus::select every cycle and write controller_focus.csv. Nothing acts on it.
+    bool focus_log = false;
     // Gauss-Newton steps per cycle. This is a WARM-STARTED incremental solve, not a fresh one: the
     // polygon already sits near its optimum, so a handful of steps tracks a moving field. 30 (the build
     // value) at control rate would be re-solving from scratch 10 times a second.

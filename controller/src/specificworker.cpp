@@ -1273,6 +1273,8 @@ void SpecificWorker::load_params()
          "consecutive cycles before declaring blockage (1.5 s at 10 Hz)");
 	cfgr.opt("Controller.BlockageCooldownCycles", path_controller_.params.blockage_cooldown_cycles,
          "minimum cycles between replan triggers");
+	cfgr.opt("Controller.FocusLog", params.focus_log,
+         "shadow log of the focus selector (controller_focus.csv); false = the selector is not called");
 	cfgr.opt("Controller.BandEnabled", params.band_enabled,
          "control_mode alone does NOT identify what drove a run: the same follower over a route whose head is re-optimised at control rate and over one…");
 	cfgr.opt("Controller.BandIterations", params.band_iterations,

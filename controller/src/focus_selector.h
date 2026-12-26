@@ -172,8 +172,19 @@ inline std::vector<ObjectOut> select(const std::vector<Eigen::Vector2f>& route_s
             for (const auto& q : o.polygon) op.emplace_back(q.cast<double>());
             const Eigen::Matrix2d cov = o.pos_cov.cast<double>();
             double best = 0.0, s_best = poses.front().s;
+            // EXACT CULL, not a gate: the N(0,cov) mass of body (-) object is at most Q(gap / sigma_max), gap = distance between the two
+            // bounding boxes (a lower bound on the true separation). Beyond 9 sigma that is < 1e-18, below the quadrature's own double
+            // round-off, so skipping the pair changes nothing the log can resolve (and a zero covariance with gap > 0 is exactly 0).
+            const double sig_max = std::sqrt(std::max(0.0, Eigen::SelfAdjointEigenSolver<Eigen::Matrix2d>(cov).eigenvalues().maxCoeff()));
+            Eigen::Vector2d olo = op.front(), ohi = op.front();
+            for (const auto& v : op) { olo = olo.cwiseMin(v); ohi = ohi.cwiseMax(v); }
             for (size_t k = 0; k < poses.size(); ++k)
             {
+                Eigen::Vector2d blo = bodies[k].front(), bhi = blo;
+                for (const auto& v : bodies[k]) { blo = blo.cwiseMin(v); bhi = bhi.cwiseMax(v); }
+                const double gx = std::max({0.0, blo.x() - ohi.x(), olo.x() - bhi.x()});
+                const double gy = std::max({0.0, blo.y() - ohi.y(), olo.y() - bhi.y()});
+                if (std::hypot(gx, gy) > 9.0 * sig_max) continue;
                 const double m = r.p_exist * gaussian_polygon_mass(minkowski_difference(bodies[k], op), cov);
                 if (m > best) { best = m; s_best = poses[k].s; }
             }

@@ -7,6 +7,7 @@
 #include "corner_visibility.h"   // point_in_polygon: is the standpoint in the room at all
 #include "../../common/graph_provenance/creation_stamp.h"   // rc::provenance::now_ms — the anchor's clock
 #include "residual_risk.h"
+#include "focus_log.h"          // focus stage 1: the shadow log of the focus selector
 #include "standpoint_fit.h"      // Task 3c: does an affordance standpoint serve, or is it handed back
 #include "../../common/affordance_manager/affordance_room_scope.h"   // Task 4: explore room_X scopes the contest
 #include "door_leaf_geometry.h"      // the canvas draws every door as aperture + believed leaf
@@ -5836,6 +5837,72 @@ ControllerSession::DrivenCurve ControllerSession::driven_curve() const
     return {};
 }
 
+// ── FOCUS STAGE 1: SHADOW LOG (docs/superpowers/specs/2026-12-26-focus-selection-design.md §2-§4) ─────────────────────────
+// Computes rc::focus::select over the route being driven and appends one row per object to controller_focus.csv (the controller's
+// working directory, like standpoint_audit.jsonl; the tour runner copies it into the run directory). Nothing reads the result.
+//   route    = the point plan's curve (driven_curve), else the door route's; none => empty route (rows logged, r NaN)
+//   progress = the tracker's arc length on that curve (plan) / RouteFollower::progress() (door route)
+//   target   = the object an approach affordance drives to (last_target_info_ "aff_<object>_..."), else "" 
+void ControllerSession::log_focus(const ControllerRobotPose &robot_pose, const ControllerObstacleTracker &obstacle_tracker,
+                                  const rc::TrajectoryController &path_controller)
+{
+    if (params_ == nullptr or not params_->focus_log) return;
+    const auto &soft = obstacle_tracker.soft_objects();
+    const auto &labels = obstacle_tracker.soft_object_labels();
+    constexpr std::string_view kPrefix = "object:";
+    std::vector<rc::focus::ObjectIn> objects;
+    for (std::size_t i = 0; i < soft.size() and i < labels.size(); ++i)
+    {
+        if (not labels[i].starts_with(kPrefix)) continue;
+        std::string name = labels[i].substr(kPrefix.size());
+        std::int64_t id = 0;
+        if (graph_ != nullptr)
+            if (const auto node = graph_->get_node(name); node.has_value()) id = static_cast<std::int64_t>(node->id());
+        objects.push_back({id, std::move(name), soft[i].polygon, soft[i].risk_nats, soft[i].pos_cov});
+    }
+
+    std::vector<Eigen::Vector2f> route;
+    double progress = 0.0;
+    if (const DrivenCurve curve = driven_curve(); curve.valid() and curve.samples != nullptr)
+    {
+        route = *curve.samples;
+        progress = path_controller.tracker_arc_length().value_or(0.f);
+    }
+    else if (door_route_active_ and door_route_.valid())
+    {
+        route = door_route_.path();
+        progress = door_route_.progress();
+    }
+
+    std::string target;
+    if (last_target_info_.has_value())
+    {
+        // an approach affordance is "aff_<object>_<verb>": the object is the longest known name that fits
+        const std::string &tn = last_target_info_->node_name;
+        for (const auto &o : objects)
+            if (o.name.size() > target.size() and tn.starts_with("aff_" + o.name + "_")) target = o.name;
+    }
+
+    const auto &body = policy_body_.has_value() ? *policy_body_ : approach_body_;
+    const auto place_body = [&body](const Eigen::Vector2f &pos, float yaw) { return body.at_pose_yaw(pos, yaw, /*with_margin=*/false); };
+    const auto rows = rc::focus::select(rc::focus::thin_route(route, rc::focus::kLogRouteStepM), progress, path_controller.params.blockage_lookahead_m, place_body, objects, target);
+
+    if (not focus_csv_open_)
+    {
+        focus_csv_.open("controller_focus.csv", std::ios::out | std::ios::trunc);
+        focus_csv_.imbue(std::locale::classic());
+        focus_csv_open_ = true;   // one attempt: an unwritable directory must not retry every cycle
+        if (focus_csv_.is_open()) rc::focus::write_header(focus_csv_);
+    }
+    if (not focus_csv_.is_open()) return;
+    rc::focus::write_rows(focus_csv_, static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()), progress, robot_pose.pos.x(), robot_pose.pos.y(), robot_pose.theta, rows);
+    if (const auto now = std::chrono::steady_clock::now(); now - focus_flush_at_ >= std::chrono::seconds(1))
+    {
+        focus_csv_.flush();
+        focus_flush_at_ = now;
+    }
+}
+
 void ControllerSession::step_route_band(const DrivenCurve &curve,
                                         const ControllerRobotPose &robot_pose,
                                         rc::TrajectoryController &path_controller)
@@ -6392,6 +6459,7 @@ void ControllerSession::execute_plan(const ControllerRobotPose &robot_pose,
                                      rc::AffordanceManager &affordance_manager,
                                      const TimeSource &time_source)
 {
+    log_focus(robot_pose, obstacle_tracker, path_controller);   // shadow log only: reads, never writes control state
     report_unreachable_if_no_route(affordance_manager, time_source);
     // ── A HANDED-BACK STANDPOINT ENDS THE DRIVE TO IT (2026-10-09) ───────────────────────────────────────────
     // Reporting Unreachable without stopping left the follower on the old route: live, the robot kept driving
