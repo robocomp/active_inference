@@ -139,6 +139,7 @@ int main(int argc, char** argv)
 
     // U4: a solid = "box" class: envelope == solid parts, bit for bit
     {
+        // hood: H 2.05 = its top (manifest support extent_m 0.50 hangs it over [1.55, 2.05], hood.concept.toml), as parts_geometry_test uses
         struct Case { const char* name; bool panel; float extent; };
         for (const Case& k : {Case{"bed", true, -1.0f}, Case{"nightstand", false, -1.0f}, Case{"refrigerator", false, -1.0f},
                               Case{"hood", false, 0.5f}})
@@ -151,6 +152,7 @@ int main(int argc, char** argv)
             for (std::size_t i = 0; same and i < a.parts.size(); ++i)
                 same = a.parts[i].c == p.parts[i].c and a.parts[i].yaw == p.parts[i].yaw and a.parts[i].hx == p.parts[i].hx and
                        a.parts[i].hy == p.parts[i].hy and a.parts[i].z_lo == p.parts[i].z_lo and a.parts[i].z_hi == p.parts[i].z_hi;
+            CHECK(a.parts.size() == (std::string(k.name) == "bed" ? 2u : 1u));   // bed = box + back panel; the others one box
             std::printf("U4 %-12s parts %zu same %d\n", k.name, a.parts.size(), int(same));
             CHECK(same);
             CHECK(a.var_side == p.var_side and a.var_top == p.var_top and a.var_bot == p.var_bot);
@@ -168,6 +170,12 @@ int main(int argc, char** argv)
             const CountableBelief b(k.s, class_params(dir, k.name, false));
             const auto E = b.envelope_parts();
             const auto P = b.solid_parts();
+            // not vacuous: the solid really is the manifest's non-region rows (a region claims no solid), not the single envelope box
+            const auto rows = rc::manifest::load_shape_parts(dir + "/" + k.name + ".concept.toml");
+            const std::size_t n_solid = std::size_t(std::count_if(rows.begin(), rows.end(), [](const auto& r) { return not r.region; }));
+            std::printf("U5 %-8s manifest rows %zu, non-region %zu, solid parts %zu\n", k.name, rows.size(), n_solid, P.size());
+            CHECK(P.size() == n_solid);
+            if (std::string(k.name) != "table") CHECK(P.size() > 1);   // the table's solid is its top only (legs are regions)
             CHECK(not E.empty());
             double worst = 0.0;
             if (not E.empty())
