@@ -1,6 +1,6 @@
 # New concepts with the developer's permission (A)
 
-Date: 2026-12-27. Status: DRAFT, for the owner's approval. Engine: `engine-v2.7`, frozen.
+Date: 2026-12-27. Status: APPROVED by the owner 2026-12-27, with yes to the three questions at the end. Engine: `engine-v2.7`, frozen.
 Extends `2026-12-19-concept-creation-loop-design.md` (branch `feat/concept-loop`), which stays valid except where this page says otherwise.
 
 ## Intent
@@ -119,7 +119,7 @@ the A1 tapes for agents that do not use them. Items 1 and 3 need no engine chang
 - The developer's "yes" as evidence inside the belief: that is ask-when-unsure step 4.
 - Higher-order relations and `semantic_agent`: that is B.
 
-## For the owner to decide
+## Decided by the owner (yes to all three, 2026-12-27)
 
 1. Bathtub first and armchair second, instead of armchair first?
 2. The two engine changes as one `engine-v2.8`?
