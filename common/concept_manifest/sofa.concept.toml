@@ -1,0 +1,173 @@
+# sofa.concept.toml — STAGED by tools/class_gen/assemble_manifest.py from a skeleton drafted by claude-opus-5-5 and sourced numbers.
+# Every number carries its why/source. 'FLAG:' marks a family hyperprior or an uncited convention.
+# OWNER-SET (not derived): none
+# Skeleton drafted by: claude-opus-5-5. Its rationale: box-only test card (--box-only): the draft's parts were dropped; A sofa stands on short legs on the floor (floor_anchored, legs carried by the parts), has a distinct front with free seating space, and is usually pushed back against a wall. Its body is a seat between two armrests with a backrest along the back, raised above a low leg region.
+
+[concept]
+name = "sofa"
+graph_type = "object"
+subtype = "sofa"
+agent_id = 32
+
+[model]
+shape = "solid_box"
+support = "floor_anchored"
+state = ["cx", "cy", "H", "w", "h", "yaw"]
+symmetry = "none"
+opens = "none"
+
+[model.geometry]
+support = "floor_anchored"
+z_top_m = 0.85
+extent_m = 0.85
+from = "nominal"
+why = "FLAG: class prior from model knowledge (not a measurement) H: 2 verified sources (< N_MIN 4) cited as evidence, not fitted; the model's mean 0.85 and sd 0.07, 0.999 bounds [0.6570742223522303, 1.0921642998025134] from the matched-moment log-normal (the model's stated range 0.7..1.0 is not used as a bound); claude-opus-5-5 asked for the class's typical size by its label alone; note: Covers straight (single-box) household sofas: loveseats/2-seaters (~1.3-1.7 m), standard 3-seaters (~1.9-2.2 m) and large 4-seaters (up to ~2.6 m), including sofa beds in closed position and chesterfields. Excludes L-shaped, sectional, corner, chaise-extension and modular configurations.; evidence cited, not fitted: IKEA KIVIK 3-seat sofa, Tibbleby beige/grey https://www.ikea.com/gb/en/p/kivik-3-seat-sofa-tibbleby-beige-grey-s69440596/; Burrow Nomad Sofa https://www.dimensions.com/element/burrow-nomad-sofa"
+
+[prior.footprint]
+kind = "gaussian"
+dims = ["w", "h"]
+mean_m = 1.95
+std_m = 0.35
+depth_mean_m = 0.92
+depth_std_m = 0.08
+from = "nominal"
+why = "width: w = skeleton quantity width: FLAG: class prior from model knowledge (not a measurement) width: 2 verified sources (< N_MIN 4) cited as evidence, not fitted; the model's mean 1.95 and sd 0.35, 0.999 bounds [1.107061653383329, 3.3275682859661737] from the matched-moment log-normal (the model's stated range 1.2..2.6 is not used as a bound); claude-opus-5-5 asked for the class's typical size by its label alone; note: Covers straight (single-box) household sofas: loveseats/2-seaters (~1.3-1.7 m), standard 3-seaters (~1.9-2.2 m) and large 4-seaters (up to ~2.6 m), including sofa beds in closed position and chesterfields. Excludes L-shaped, sectional, corner, chaise-extension and modular configurations.; evidence cited, not fitted: IKEA KIVIK 3-seat sofa, Tibbleby beige/grey https://www.ikea.com/gb/en/p/kivik-3-seat-sofa-tibbleby-beige-grey-s69440596/; Burrow Nomad Sofa https://www.dimensions.com/element/burrow-nomad-sofa || depth = skeleton quantity depth: FLAG: class prior from model knowledge (not a measurement) depth: 2 verified sources (< N_MIN 4) cited as evidence, not fitted; the model's mean 0.92 and sd 0.08, 0.999 bounds [0.7009224271595539, 1.1984893013382465] from the matched-moment log-normal (the model's stated range 0.75..1.1 is not used as a bound); claude-opus-5-5 asked for the class's typical size by its label alone; note: Covers straight (single-box) household sofas: loveseats/2-seaters (~1.3-1.7 m), standard 3-seaters (~1.9-2.2 m) and large 4-seaters (up to ~2.6 m), including sofa beds in closed position and chesterfields. Excludes L-shaped, sectional, corner, chaise-extension and modular configurations.; evidence cited, not fitted: IKEA KIVIK 3-seat sofa, Tibbleby beige/grey https://www.ikea.com/gb/en/p/kivik-3-seat-sofa-tibbleby-beige-grey-s69440596/; Burrow Nomad Sofa https://www.dimensions.com/element/burrow-nomad-sofa"
+
+[prior.height]
+kind = "gaussian"
+dims = ["H"]
+mean_m = 0.85
+std_m = 0.07
+band_top_m = 1.0921642998025134   # compute band at the CHOSEN 0.999 coverage level
+from = "nominal"
+why = "FLAG: class prior from model knowledge (not a measurement) H: 2 verified sources (< N_MIN 4) cited as evidence, not fitted; the model's mean 0.85 and sd 0.07, 0.999 bounds [0.6570742223522303, 1.0921642998025134] from the matched-moment log-normal (the model's stated range 0.7..1.0 is not used as a bound); claude-opus-5-5 asked for the class's typical size by its label alone; note: Covers straight (single-box) household sofas: loveseats/2-seaters (~1.3-1.7 m), standard 3-seaters (~1.9-2.2 m) and large 4-seaters (up to ~2.6 m), including sofa beds in closed position and chesterfields. Excludes L-shaped, sectional, corner, chaise-extension and modular configurations.; evidence cited, not fitted: IKEA KIVIK 3-seat sofa, Tibbleby beige/grey https://www.ikea.com/gb/en/p/kivik-3-seat-sofa-tibbleby-beige-grey-s69440596/; Burrow Nomad Sofa https://www.dimensions.com/element/burrow-nomad-sofa"
+
+[prior.depth_observability]
+kind = "conditional_precision"
+dim = "h"
+precision = 20000.0
+observed_band_m = 0.10
+from = "nominal"
+why = "sensor-geometry constant, the same on every box card (toilet, bed, nightstand, refrigerator): a view whose cloud spreads less than observed_band_m in depth is ONE flat face, so depth is held at the class prior until a view spans it; the band is the cloud flatness, not the object size"
+
+[prior.top]
+kind = "two_sided_anchor"
+dim = "H"
+precision = 10000.0
+margin_m = 0.02
+target = "observed_robust_top"
+from = "nominal"
+why = "box-model constant copied from toilet"
+
+[prior.attachment]
+kind = "wall_flush"
+face = "back"
+precision = 400.0
+reach_m = 0.25
+no_cross_precision = 2000.0
+class_prior = 0.7
+from = "nominal"
+why = "FLAG: uncited convention copied from toilet: precision, reach, no-cross precision; no stand-off declared (not in the skeleton). class_prior: FLAG: P(against a wall) from model knowledge of the class (not measured): claude-opus-5-5 asked by the class label alone; note: In most living rooms the sofa is placed with its back against a wall to save floor space and face the TV, but in larger or open-plan rooms it is often floated mid-room to divide zones or face a fireplace, so a substantial minority are free-standing."
+
+[prior.alignment]
+kind = "room_axis"
+fold = 2
+std_deg = 3.0
+from = "nominal"
+why = "room_axis is emitted for every class: furniture stands square to the walls. The fold is the skeleton own (4 = the yaw is only fixed mod 90 degrees, so it never decides front/back; 2 = mod 180); a c2v skeleton must say 4 (validate)"
+source = "uncited convention (WD3 flag): 3 deg copied from the toilet manifest; not measured, no source read."
+
+[prior.clearance]
+kind = "facing_free_space"
+face = "front"
+gain_nats = 3.0
+from = "nominal"
+why = "FLAG: uncited convention copied from toilet: the gain; the face comes from the skeleton"
+
+[prior.permanence]
+from = "nominal"
+move_rate_per_day = 0.0027
+move_scale_m = 0.5
+move_scale_rad = 0.5
+source = "FLAG: family hyperprior floor_furniture.permanence: uncited convention: free-standing floor furniture is rearranged about once a year, by about half a metre. Not measured, not from a source."
+
+[prior.identity]
+kind = "shape_log_evidence_ratio"
+aspect_scale = 0.15
+size_scale = 0.12
+alt_size_scale = 0.50
+height_min_m = 0.6570742223522303
+height_soft_m = 0.07
+from = "nominal"
+why = "aspect/size scales: box-model constants copied from toilet. height_min_m = the class height prior lower bound exp(mean_log - t_(nu,0.999)*scale_log), the log-space predictive bound, positive by construction (hyperprior: uniform lower bound), at the CHOSEN 0.999 coverage; height_soft_m = the height predictive sd (not copied)"
+
+[prior.class]
+kind = "label_reliability"
+p_label_true = 0.8
+from = "nominal"
+why = "FLAG: family hyperprior floor_furniture.class: uncited convention: the countable classes' default label reliability (owner 2026-11-14)"
+
+[prior.explaining_away]
+kind = "known_surface_mixture"
+source = "room.walls"
+weight = 0.25
+sigma_m = 0.05
+one_sided = true
+from = "nominal"
+why = "box-model constant copied from toilet"
+
+[sensing]
+primary = "zed.masks:sofa"
+secondary = ["lidar3d.helios", "zed.rgb"]
+peripheral = "ricoh.bearing"
+
+[shape]
+from = "nominal"
+solid = "parts"   # seat + back + two arms, fractions from docs/superpowers/results/2026-12-20-sofa-part-dims.md (view-information)
+why = "the parts are the skeleton's, with fractions computed from the sourced means"
+# Δ per DOF [cx, cy, H, w, h, yaw]: which layer a sensor's edge belongs to. w: the seat/back lie between the arms, 2 × arm width =
+# 2 · 0.078 · 1.95; h: the seat front to the backrest front vs the whole depth, 0.355 · 0.916; cx, cy: half of h (layers at one side).
+layer_spread_m = [0.16, 0.16, 0.0, 0.304, 0.325, 0.0]
+layer_spread_source = "docs/superpowers/results/2026-12-20-sofa-part-dims.md (tier A, 15 products READ): arm width / W = 0.078 (n=10), (D - seat depth) / D = 0.355 (n=15), D = 0.916 (n=15); W = the class prior mean 1.95. Not from the Webots sofa."
+
+# ── The parts (fractions of θ) from docs/superpowers/results/2026-12-20-sofa-part-dims.md (tier A, 15 products READ) ──
+#   seat     : between the arms, w_f = 1 − 2·0.078 = 0.844; from the front to the backrest's front, h_f = seat depth/D = 0.645,
+#              y_f = −0.5 + 0.645/2 = −0.1775; z from the floor to the seat top, seat/H = 0.571 ± 0.034 (n=14).
+#   back     : full width; depth (D − seat depth)/D = 0.355 ± 0.069 (n=15) = backrest + back cushion, at the back (+y):
+#              y_f = 0.5 − 0.355/2 = 0.3225; z floor to H.
+#   arms     : w_f = arm width/W = 0.078 ± 0.026 (n=10; BIMODAL slim/wide, flagged); full depth; x_f = ±(0.5 − 0.039);
+#              z floor to arm height/H = 0.80 ± 0.075 (n=11).
+#   Legs/floor clearance not modelled (n=3, too few for a spread).
+[[shape.part]]
+name = "seat"
+x_f = 0.0
+y_f = -0.1775
+w_f = 0.844
+h_f = 0.645
+z0_f = 0.0
+z1_f = 0.571
+[[shape.part]]
+name = "back"
+x_f = 0.0
+y_f = 0.3225
+w_f = 1.0
+h_f = 0.355
+z0_f = 0.0
+z1_f = 1.0
+[[shape.part]]
+name = "arm_left"
+x_f = -0.461
+y_f = 0.0
+w_f = 0.078
+h_f = 1.0
+z0_f = 0.0
+z1_f = 0.80
+[[shape.part]]
+name = "arm_right"
+x_f = 0.461
+y_f = 0.0
+w_f = 0.078
+h_f = 1.0
+z0_f = 0.0
+z1_f = 0.80
+
