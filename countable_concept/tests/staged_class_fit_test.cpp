@@ -23,6 +23,8 @@
 // The measurements carry the shared errors the engine is TOLD, staged as the fitter does (rc::persistent_latent_inputs, rc::rho_camera on the
 // viewpoint separation, rho_chain): b_cam is generated as the AR(1) process those per-update rhos imply, b_k = rho_k b_(k-1) + sqrt(1 - rho_k^2)
 // sd e_k; the pose-chain error e is persistent (the pose is the odometry here, c = 0, rho_chain = 1). Ego-motion (fresh) is zero: captures at rest.
+// The camera's shape misfit s_cam (the class's [shape].layer_spread_m) is staged too: one uniform draw per object (12-28: without it a card that declares a
+// spread was tested on an object that has none, and the engine's honest extra variance read as a miscalibration).
 // --half-arc: the camera on a 180 deg arc facing the front (the robot's side), the back never seen.
 // Floor-anchored classes only (the birth band assumes z0 = 0): anything else is refused.
 // Run under LANG=es_ES.UTF-8 like the agent. Exits non-zero with the reason on failure.
@@ -174,8 +176,8 @@ int main(int argc, char** argv)
         if (not fs::exists(cfgfile)) cfgfile = repo / (cls + "_concept") / "etc" / "config.toml";   // the hand-made class's own config
         if (not fs::exists(cfgfile)) return fail("no etc/config.toml for " + cls);
         fs::copy_file(path, box / "common" / "concept_manifest" / (cls + ".concept.toml"));
-        for (const char* shared : {"mask_acf_by_time.csv", "lidar_acf_by_time.csv", "rgb_acf_by_time.csv"})
-            fs::copy_file(repo / "common" / "concept_manifest" / shared, box / "common" / "concept_manifest" / shared);
+        for (const auto& e : fs::directory_iterator(repo / "common" / "concept_manifest"))   // the measured detector tables
+            if (e.path().extension() == ".csv") fs::copy_file(e.path(), box / "common" / "concept_manifest" / e.path().filename());
         fs::copy_file(cfgfile, agent / "etc" / "config.toml");
         fs::current_path(agent);
         ConfigLoader cl;
@@ -323,6 +325,14 @@ int main(int argc, char** argv)
         std::optional<Eigen::Vector2f> prev_cam;
         const Eigen::Vector3f epose(std::sqrt(float(sigma_pose(0, 0))) * unit(gen), std::sqrt(float(sigma_pose(1, 1))) * unit(gen),
                                     std::sqrt(float(sigma_pose(2, 2))) * unit(gen));
+        // s_cam, the camera's shape misfit: the object departs from the solid by the class's declared layer spread. One draw per object, uniform over Delta
+        // (variance Delta^2/12, rho = 1), as persistent_engine.h carries it. Its own generator: a class without a spread sees the same noise as before.
+        Eigen::Matrix<float, 6, 1> scam = Eigen::Matrix<float, 6, 1>::Zero();
+        {
+            std::mt19937 gs(seed + 7919u);
+            std::uniform_real_distribution<float> u(-0.5f, 0.5f);
+            for (int d = 0; d < 6; ++d) scam(d) = bp.layer_spread_m[d] * u(gs);
+        }
         for (int k = 0; k < kViews; ++k)
         {
             trk::CycleIn in;
@@ -368,13 +378,14 @@ int main(int argc, char** argv)
                     b_init = true;
                     // the points as seen with that camera error (an offset, scale and yaw of the object, theta = [cx, cy, H, w, h, yaw]) and the persistent pose error e
                     // (a rotation about the robot and a shift, the lever of the pose chain)
+                    const Eigen::Matrix<float, 6, 1> cerr = bcam + scam;
                     std::vector<Eigen::Vector3f> seen;
                     seen.reserve(sl->points.size());
-                    const float cb = std::cos(bcam(5)), sb = std::sin(bcam(5)), ce = std::cos(epose(2)), se = std::sin(epose(2));
+                    const float cb = std::cos(cerr(5)), sb = std::sin(cerr(5)), ce = std::cos(epose(2)), se = std::sin(epose(2));
                     for (const auto& q : sl->points)
                     {
-                        const float dx = (q.x() - cx) * (1.0f + bcam(3) / tw), dy = (q.y() - cy) * (1.0f + bcam(4) / th);
-                        Eigen::Vector3f v(cx + bcam(0) + cb * dx - sb * dy, cy + bcam(1) + sb * dx + cb * dy, q.z() * (1.0f + bcam(2) / tH));
+                        const float dx = (q.x() - cx) * (1.0f + cerr(3) / tw), dy = (q.y() - cy) * (1.0f + cerr(4) / th);
+                        Eigen::Vector3f v(cx + cerr(0) + cb * dx - sb * dy, cy + cerr(1) + sb * dx + cb * dy, q.z() * (1.0f + cerr(2) / tH));
                         const float rx = v.x() - cam_xy.x(), ry = v.y() - cam_xy.y();
                         v.x() = cam_xy.x() + ce * rx - se * ry + epose(0); v.y() = cam_xy.y() + se * rx + ce * ry + epose(1);
                         seen.push_back(v);

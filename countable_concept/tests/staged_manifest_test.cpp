@@ -97,8 +97,9 @@ int main(int argc, char** argv)
             fs::create_directories(agent / "etc");
             fs::create_directories(box / "common" / "concept_manifest");
             fs::copy_file(path, box / "common" / "concept_manifest" / (cls + ".concept.toml"));
-            // class-independent shared files the loader reads from ../common/concept_manifest (the measured detector ACF)
-            fs::copy_file(fs::path(REPO_DIR) / "common" / "concept_manifest" / "mask_acf_by_time.csv", box / "common" / "concept_manifest" / "mask_acf_by_time.csv");
+            // class-independent shared files the loader reads from ../common/concept_manifest (the measured detector tables)
+            for (const auto& e : fs::directory_iterator(fs::path(REPO_DIR) / "common" / "concept_manifest"))
+                if (e.path().extension() == ".csv") fs::copy_file(e.path(), box / "common" / "concept_manifest" / e.path().filename());
             fs::copy_file(cfgfile, agent / "etc" / "config.toml");
             fs::current_path(agent);
             ConfigLoader cl;
