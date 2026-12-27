@@ -1077,3 +1077,8 @@ add_test(NAME one_question_wiring_test COMMAND one_question_wiring_test)
 add_executable(belief_history_test belief_history_test.cpp)
 target_compile_options(belief_history_test PRIVATE -O2)
 add_test(NAME belief_history_test COMMAND belief_history_test)
+
+# Ask when unsure, step 2: a person's answer and the evidence against it. Run: ./answers_test
+add_executable(answers_test answers_test.cpp)
+target_compile_options(answers_test PRIVATE -O2)
+add_test(NAME answers_test COMMAND answers_test)
