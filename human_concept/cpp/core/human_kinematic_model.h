@@ -1,6 +1,6 @@
 // human_kinematic_model.h
 // BODY_18 kinematic generator using fixed segment lengths + main joint angles only.
-// Infers angles (not bone lengths) for shoulders, elbows, and a rigid lower body.
+// Infers angles (not bone lengths) for shoulders, elbows, and articulated legs.
 // Outputs canonical keypoints (18,3), pelvis/root near origin, Y-up.
 //
 // Ported from human_kinematic_model.py. Pure Eigen (float32), no torch/DSR.
@@ -14,7 +14,7 @@
 
 namespace rc::human
 {
-// Parameter vector layout (11 DOF), matching the Python ordering exactly:
+// Parameter vector layout (17 DOF), preserving the original first 11 entries:
 //   [0..2] sh_L  (yaw, pitch, roll)
 //   [3..5] sh_R  (yaw, pitch, roll)
 //   [6]    el_L  (flex)
@@ -22,12 +22,16 @@ namespace rc::human
 //   [8]    lb_x  (lower-body translation x)
 //   [9]    lb_z  (lower-body translation z)
 //   [10]   lb_roll (lower-body rotation about Y)
-using Vec11   = Eigen::Matrix<float, 11, 1>;
+// [11..13] left hip flexion, lateral angle, knee flexion. [14..16] right.
+inline constexpr int DOF = 17;
+inline constexpr int LEG_L = 11, LEG_R = 14;
+inline const Eigen::Vector3f leg_min(-.8f,-1.25f,0.f), leg_max(2.6f,1.25f,2.85f);
+using PoseVector = Eigen::Matrix<float, DOF, 1>;
 using KpArray = Eigen::Matrix<float, NUM_KP, 3>;  // 18x3 keypoints
 
-inline constexpr int DOF = 11;
 
-// Named accessors into the 11-vector (mirrors _angles_from_vector).
+
+// Named accessors into the pose vector (mirrors _angles_from_vector).
 struct Angles
 {
     Eigen::Vector3f sh_L;   // yaw, pitch, roll
@@ -37,8 +41,9 @@ struct Angles
     float lb_x;
     float lb_z;
     float lb_roll;
+    Eigen::Vector3f leg_L = Eigen::Vector3f::Zero(), leg_R = Eigen::Vector3f::Zero();
 
-    static Angles from_vector(const Vec11 &x)
+    static Angles from_vector(const PoseVector &x)
     {
         Angles a;
         a.sh_L    = x.segment<3>(0);
@@ -48,6 +53,8 @@ struct Angles
         a.lb_x    = x(8);
         a.lb_z    = x(9);
         a.lb_roll = x(10);
+        a.leg_L = x.segment<3>(LEG_L);
+        a.leg_R = x.segment<3>(LEG_R);
         return a;
     }
 };
@@ -90,9 +97,9 @@ public:
     explicit HumanKinematicModel(const SegmentLengths &lengths) : L_(lengths) {}
     HumanKinematicModel() : L_(lengths_from_standard(standard_template())) {}   // default = standard template
 
-    // 11-DOF angles -> 18x3 canonical keypoints.
+    // 17-DOF angles -> 18x3 canonical keypoints.
     KpArray forward(const Angles &angles) const;
-    KpArray forward(const Vec11 &x) const { return forward(Angles::from_vector(x)); }
+    KpArray forward(const PoseVector &x) const { return forward(Angles::from_vector(x)); }
 
     const SegmentLengths &lengths() const { return L_; }
     void set_lengths(const SegmentLengths &l) { L_ = l; }   // for per-person online calibration
@@ -106,9 +113,10 @@ private:
 // A segment is only updated when BOTH its endpoints are finite AND (if `conf` is given) above
 // `min_conf` [0,100] — so a low-confidence keypoint doesn't corrupt the calibrated lengths. Face
 // offsets are left untouched. Sanity-bounds each measurement to [5cm, 1.2m].
+using CalibrationFlags = std::array<bool,7>;
 void calibrate_lengths(SegmentLengths &L, const KpArray &kp,
                        const std::optional<std::array<float, NUM_KP>> &conf,
-                       float min_conf, float alpha);
+                       float min_conf, float alpha, CalibrationFlags& initialized);
 
 // ---------------- joint limits ----------------
 // Per-group [min, max] in radians (positions for lb_x/lb_z are in meters).

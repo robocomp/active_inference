@@ -49,7 +49,7 @@ KabschResult kabsch(const Eigen::MatrixXf &src, const Eigen::MatrixXf &dst)
 // ---------------- priors ----------------
 // F_sym = (shL_yaw + shR_yaw)^2 + (shL_pitch - shR_pitch)^2 + (shL_roll + shR_roll)^2
 //         + (elL - elR)^2
-float symmetry_prior(const Vec11 &x)
+float symmetry_prior(const PoseVector &x)
 {
     const float sh = (x(0) + x(3)) * (x(0) + x(3))
                    + (x(1) - x(4)) * (x(1) - x(4))
@@ -58,9 +58,9 @@ float symmetry_prior(const Vec11 &x)
     return sh + hinge;
 }
 
-Vec11 symmetry_prior_grad(const Vec11 &x)
+PoseVector symmetry_prior_grad(const PoseVector &x)
 {
-    Vec11 g = Vec11::Zero();
+    PoseVector g = PoseVector::Zero();
     const float a = 2.f * (x(0) + x(3));
     const float b = 2.f * (x(1) - x(4));
     const float c = 2.f * (x(2) + x(5));
@@ -73,7 +73,7 @@ Vec11 symmetry_prior_grad(const Vec11 &x)
 }
 
 // penalty(v) = relu(vmin - v)^2 + relu(v - vmax)^2  (per component)
-float joint_limits_prior(const Vec11 &x, const JointLimits &lim)
+float joint_limits_prior(const PoseVector &x, const JointLimits &lim)
 {
     auto pen = [](float v, float vmin, float vmax) {
         const float lo = relu(vmin - v);
@@ -90,15 +90,17 @@ float joint_limits_prior(const Vec11 &x, const JointLimits &lim)
     p += pen(x(8), lim.lb_x_min, lim.lb_x_max);
     p += pen(x(9), lim.lb_z_min, lim.lb_z_max);
     p += pen(x(10), lim.lb_roll_min, lim.lb_roll_max);
+    for (int base : {LEG_L, LEG_R})
+        for (int j=0; j<3; ++j) p += pen(x(base+j),leg_min(j),leg_max(j));
     return p;
 }
 
-Vec11 joint_limits_prior_grad(const Vec11 &x, const JointLimits &lim)
+PoseVector joint_limits_prior_grad(const PoseVector &x, const JointLimits &lim)
 {
     auto dpen = [](float v, float vmin, float vmax) {
         return -2.f * relu(vmin - v) + 2.f * relu(v - vmax);
     };
-    Vec11 g = Vec11::Zero();
+    PoseVector g = PoseVector::Zero();
     for (int k = 0; k < 3; ++k)
         g(k) = dpen(x(k), lim.sh_min(k), lim.sh_max(k));
     for (int k = 0; k < 3; ++k)
@@ -108,6 +110,8 @@ Vec11 joint_limits_prior_grad(const Vec11 &x, const JointLimits &lim)
     g(8)  = dpen(x(8), lim.lb_x_min, lim.lb_x_max);
     g(9)  = dpen(x(9), lim.lb_z_min, lim.lb_z_max);
     g(10) = dpen(x(10), lim.lb_roll_min, lim.lb_roll_max);
+    for (int base : {LEG_L, LEG_R})
+        for (int j=0; j<3; ++j) g(base+j) = dpen(x(base+j),leg_min(j),leg_max(j));
     return g;
 }
 
@@ -143,16 +147,16 @@ AInfLaplacePoseEstimator::AInfLaplacePoseEstimator(const HumanKinematicModel &mo
                                                    const InferenceConfig &cfg)
     : model_(model), cfg_(cfg), lim_(default_joint_limits_radians())
 {
-    mu_     = Vec11::Zero();
-    Lambda_ = Eigen::Matrix<float, 11, 11>::Identity();
+    mu_     = PoseVector::Zero();
+    Lambda_ = Eigen::Matrix<float, DOF, DOF>::Identity();
 }
 
-KpArray AInfLaplacePoseEstimator::predict_aligned_kp(const Vec11 &x, const KpArray &live) const
+KpArray AInfLaplacePoseEstimator::predict_aligned_kp(const PoseVector &x, const KpArray &live) const
 {
     return predict_aligned(x, live, cfg_.anchors).pred;
 }
 
-bool AInfLaplacePoseEstimator::kabsch_align(const Vec11 &x, const KpArray &live,
+bool AInfLaplacePoseEstimator::kabsch_align(const PoseVector &x, const KpArray &live,
                                             Eigen::Matrix3f &R, Eigen::Vector3f &t) const
 {
     const Aligned a = predict_aligned(x, live, cfg_.anchors);
@@ -162,7 +166,7 @@ bool AInfLaplacePoseEstimator::kabsch_align(const Vec11 &x, const KpArray &live,
 }
 
 AInfLaplacePoseEstimator::Aligned
-AInfLaplacePoseEstimator::predict_aligned(const Vec11 &x, const KpArray &live,
+AInfLaplacePoseEstimator::predict_aligned(const PoseVector &x, const KpArray &live,
                                           const std::vector<int> &anchors) const
 {
     const KpArray kp_pred = model_.forward(x);
@@ -186,7 +190,7 @@ AInfLaplacePoseEstimator::predict_aligned(const Vec11 &x, const KpArray &live,
 }
 
 Eigen::VectorXf
-AInfLaplacePoseEstimator::residual(const Vec11 &x, const KpArray &live,
+AInfLaplacePoseEstimator::residual(const PoseVector &x, const KpArray &live,
                                    const std::vector<int> &anchors,
                                    const std::vector<int> &valid_idx,
                                    const Eigen::VectorXf &sqrt_pi) const
@@ -255,15 +259,15 @@ InferenceResult AInfLaplacePoseEstimator::infer(
         return make_nan_result(anchors);
 
     // Dynamics prior: theta_t ~ N(theta_{t-1}, sigma_dyn^2 I).
-    const Vec11 mu_prior = mu_;
-    const Eigen::Matrix<float, 11, 11> Lambda_dyn =
-        Eigen::Matrix<float, 11, 11>::Identity() * (1.0f / (cfg_.sigma_dyn * cfg_.sigma_dyn));
+    const PoseVector mu_prior = mu_;
+    const Eigen::Matrix<float, DOF, DOF> Lambda_dyn =
+        Eigen::Matrix<float, DOF, DOF>::Identity() * (1.0f / (cfg_.sigma_dyn * cfg_.sigma_dyn));
 
     // Per-DOF speed/accel thresholds (per frame). Angle DOFs use omega/alpha (rad); the two
     // lower-body translation DOFs (8=lb_x, 9=lb_z) use vlin/alin (m). Gated by frames_seen_ so the
     // initial snap-to-pose isn't limited (velocity needs ≥1 prior fit, acceleration ≥2).
-    Vec11 d_vel, d_acc;
-    for (int k = 0; k < 11; ++k)
+    PoseVector d_vel, d_acc;
+    for (int k = 0; k < DOF; ++k)
     {
         const bool is_trans = (k == 8 or k == 9);
         d_vel(k) = (is_trans ? cfg_.vlin_max : cfg_.omega_max) * dt;
@@ -297,7 +301,7 @@ InferenceResult AInfLaplacePoseEstimator::infer(
     const float eps = 1e-3f;  // central finite-difference step (angles ~ O(1))
     for (int step = 0; step < cfg_.gn_steps; ++step)
     {
-        const Vec11 x = mu_;  // expansion point for this step
+        const PoseVector x = mu_;  // expansion point for this step
 
         const Eigen::VectorXf r = residual(x, live, anchors, valid_idx, sqrt_pi);
 
@@ -305,7 +309,7 @@ InferenceResult AInfLaplacePoseEstimator::infer(
         Eigen::MatrixXf J(3 * M, D);
         for (int j = 0; j < D; ++j)
         {
-            Vec11 xp = x, xm = x;
+            PoseVector xp = x, xm = x;
             xp(j) += eps;
             xm(j) -= eps;
             const Eigen::VectorXf rp = residual(xp, live, anchors, valid_idx, sqrt_pi);
@@ -314,8 +318,8 @@ InferenceResult AInfLaplacePoseEstimator::infer(
         }
 
         // Gradient of free energy F = F_like + F_dyn + w_sym F_sym + w_lim F_lim.
-        const Vec11 dmu = x - mu_prior;
-        Vec11 g = (J.transpose() * r) / Mf
+        const PoseVector dmu = x - mu_prior;
+        PoseVector g = (J.transpose() * r) / Mf
                 + Lambda_dyn * dmu
                 + cfg_.w_sym * symmetry_prior_grad(x)
                 + cfg_.w_limits * joint_limits_prior_grad(x, lim_);
@@ -323,10 +327,10 @@ InferenceResult AInfLaplacePoseEstimator::infer(
         // Speed / acceleration limits (soft hinge, gradient-only like sym/limits). Δθ = x − θ_{t-1};
         // 2nd difference = x − 2θ_{t-1} + θ_{t-2}.
         if (apply_vel)
-            for (int k = 0; k < 11; ++k)
+            for (int k = 0; k < DOF; ++k)
                 g(k) += cfg_.w_vel * rate_limit_grad1(x(k) - mu_prior(k), d_vel(k));
         if (apply_acc)
-            for (int k = 0; k < 11; ++k)
+            for (int k = 0; k < DOF; ++k)
                 g(k) += cfg_.w_acc * rate_limit_grad1(x(k) - 2.f * mu_prior(k) + mu_prev2_(k), d_acc(k));
 
         // Sidedness (anti arm-cross) prior — finite-difference gradient of the scalar penalty on the
@@ -336,65 +340,74 @@ InferenceResult AInfLaplacePoseEstimator::infer(
         {
             const float pc0 = arm_cross_penalty(model_.forward(x), cfg_.arm_cross_margin);
             if (pc0 > 0.f)
-                for (int k = 0; k < 11; ++k)
+                for (int k = 0; k < DOF; ++k)
                 {
-                    Vec11 xc = x; xc(k) += eps;
+                    PoseVector xc = x; xc(k) += eps;
                     const float pck = arm_cross_penalty(model_.forward(xc), cfg_.arm_cross_margin);
                     g(k) += cfg_.w_cross * (pck - pc0) / eps;
                 }
         }
 
         // Gauss-Newton Hessian: likelihood + dynamics + damping (sym/limits via grad only).
-        Eigen::Matrix<float, 11, 11> H =
+        Eigen::Matrix<float, DOF, DOF> H =
             (J.transpose() * J) / Mf
-            + Lambda_dyn + cfg_.damping * Eigen::Matrix<float, 11, 11>::Identity();
+            + Lambda_dyn + cfg_.damping * Eigen::Matrix<float, DOF, DOF>::Identity();
 
         // Add the curvature of the active speed/accel hinges (diagonal: ∂²penalty/∂θ² = 2 when active,
         // and ∂u/∂θ = 1 for both Δθ and the 2nd difference). Gradient-only here overshoots once the
         // hinges bite every frame; the matching Hessian keeps the Newton step properly scaled.
         if (apply_vel)
-            for (int k = 0; k < 11; ++k)
+            for (int k = 0; k < DOF; ++k)
             {
                 const float u = x(k) - mu_prior(k);
                 if (std::abs(u) > d_vel(k)) H(k, k) += 2.f * cfg_.w_vel;
             }
         if (apply_acc)
-            for (int k = 0; k < 11; ++k)
+            for (int k = 0; k < DOF; ++k)
             {
                 const float u = x(k) - 2.f * mu_prior(k) + mu_prev2_(k);
                 if (std::abs(u) > d_acc(k)) H(k, k) += 2.f * cfg_.w_acc;
             }
 
-        // Neutral-pose prior: a weak quadratic pull toward rest (0). Applied to the arm angle DOFs
-        // (shoulders 0..5, elbows 6,7) AND lb_roll (10, body twist). These are the under-observed /
+        // Neutral-pose prior: a weak quadratic pull toward rest (0). Applied to all angular DOFs
+        // (arms, legs and lower-body twist). These are the under-observed /
         // degenerate directions — the likelihood is flat there, so the estimate would otherwise drift
         // along the null space at constant FE (lb_roll is only constrained by the hips, so it swings
         // wildly → unnatural body twist). The pull pins them without biasing well-observed DOFs (their
         // large likelihood curvature dominates this small term). NOT applied to lb_x/lb_z (8,9) — that
         // would drag the person's position. Proper quadratic, so add the Hessian for a well-scaled step.
         if (cfg_.w_neutral > 0.f)
-            for (int k = 0; k < 11; ++k)
+            for (int k = 0; k < DOF; ++k)
             {
                 if (k == 8 or k == 9) continue;           // skip lower-body translation (position)
                 g(k)    += cfg_.w_neutral * 2.f * x(k);   // d/dθ of (θ - 0)^2
                 H(k, k) += cfg_.w_neutral * 2.f;
             }
 
-        const Vec11 delta = H.ldlt().solve(g);
+        const PoseVector delta = H.ldlt().solve(g);
 
-        mu_     = x - delta;
+        mu_ = x - delta;
+        // Project each GN iterate onto the same inter-frame speed box.
+        // The soft velocity weight can be zero while hard limits remain active.
+        if (frames_seen_ > 0 && dt > 0)
+            mu_ = mu_.cwiseMax(mu_prior-d_vel).cwiseMin(mu_prior+d_vel);
         Lambda_ = H;
     }
 
     // Hard joint-limit projection: the soft limits prior can be overrun by a bad observation (robot
     // motion / YOLO glitch drives a shoulder to -257° etc.), so clamp every DOF to its physical range.
     {
-        Vec11 lo, hi;
+        PoseVector lo, hi;
         lo.segment<3>(0) = lim_.sh_min; lo.segment<3>(3) = lim_.sh_min;
         hi.segment<3>(0) = lim_.sh_max; hi.segment<3>(3) = lim_.sh_max;
         lo(6) = lim_.el_min; lo(7) = lim_.el_min; hi(6) = lim_.el_max; hi(7) = lim_.el_max;
         lo(8) = lim_.lb_x_min; lo(9) = lim_.lb_z_min; lo(10) = lim_.lb_roll_min;
         hi(8) = lim_.lb_x_max; hi(9) = lim_.lb_z_max; hi(10) = lim_.lb_roll_max;
+        for (int base : {LEG_L, LEG_R})
+        {
+            lo.segment<3>(base) = leg_min;
+            hi.segment<3>(base) = leg_max;
+        }
         mu_ = mu_.cwiseMax(lo).cwiseMin(hi);
     }
 
@@ -413,10 +426,10 @@ InferenceResult AInfLaplacePoseEstimator::infer(
     // Limit diagnostics for the gated CSV: how many DOFs the converged fit left at/over the bounds.
     int vel_clamped = 0, acc_clamped = 0;
     if (apply_vel)
-        for (int k = 0; k < 11; ++k)
+        for (int k = 0; k < DOF; ++k)
             if (std::abs(mu_(k) - mu_prior(k)) > d_vel(k)) ++vel_clamped;
     if (apply_acc)
-        for (int k = 0; k < 11; ++k)
+        for (int k = 0; k < DOF; ++k)
             if (std::abs(mu_(k) - 2.f * mu_prior(k) + mu_prev2_(k)) > d_acc(k)) ++acc_clamped;
 
     // Advance the speed/accel history: this fit's theta_{t-1} becomes next call's theta_{t-2}.
@@ -454,7 +467,7 @@ InferenceResult AInfLaplacePoseEstimator::infer(
     res.valid_count = valid_count;
 
     // Uncertainty proxy: trace of covariance = trace(Lambda^-1).
-    const Eigen::Matrix<float, 11, 11> cov = Lambda_.inverse();
+    const Eigen::Matrix<float, DOF, DOF> cov = Lambda_.inverse();
     const float tr = cov.trace();
     res.uncertainty_trace = std::isfinite(tr) ? tr : std::numeric_limits<float>::infinity();
     res.dt = dt;
@@ -469,11 +482,11 @@ InferenceResult AInfLaplacePoseEstimator::infer(
     if (std::isfinite(tr))
     {
         const KpArray kp_base = model_.forward(mu_);
-        Eigen::Matrix<float, NUM_KP * 3, 11> J;
+        Eigen::Matrix<float, NUM_KP * 3, DOF> J;
         constexpr float eps = 1e-4f;
-        for (int d = 0; d < 11; ++d)
+        for (int d = 0; d < DOF; ++d)
         {
-            Vec11 xp = mu_;
+            PoseVector xp = mu_;
             xp(d) += eps;
             const KpArray dkp = (model_.forward(xp) - kp_base) / eps;   // (18,3)
             for (int i = 0; i < NUM_KP; ++i)
@@ -481,7 +494,7 @@ InferenceResult AInfLaplacePoseEstimator::infer(
         }
         for (int i = 0; i < NUM_KP; ++i)
         {
-            const Eigen::Matrix<float, 3, 11> Ji = J.block<3, 11>(i * 3, 0);
+            const Eigen::Matrix<float, 3, DOF> Ji = J.block<3, DOF>(i * 3, 0);
             const float var = (Ji * cov * Ji.transpose()).trace();
             res.pos_std_milli[i] = (std::isfinite(var) and var >= 0.f) ? 1000.0f * std::sqrt(var) : -1.f;
         }

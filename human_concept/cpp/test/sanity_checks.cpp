@@ -31,7 +31,7 @@ int main()
     const HumanKinematicModel model(L);
 
     // ---- FK at zero angles: structural rest-pose facts ----
-    const KpArray kp = model.forward(Vec11::Zero());
+    const KpArray kp = model.forward(PoseVector::Zero());
 
     auto row = [&](int i) { return Eigen::Vector3f(kp.row(i).transpose()); };
 
@@ -93,7 +93,7 @@ int main()
     // ---- Estimator runs and converges on a synthetic observation ----
     {
         // Build a synthetic 'live' from a known pose, perfectly observable.
-        Vec11 truth = Vec11::Zero();
+        PoseVector truth = PoseVector::Zero();
         truth(0) = 0.3f;  truth(1) = -0.2f;          // sh_L yaw/pitch
         truth(3) = -0.3f; truth(4) = -0.2f;          // sh_R yaw/pitch (mirrored)
         truth(6) = 0.6f;  truth(7) = 0.6f;           // elbows

@@ -114,6 +114,7 @@ HumanFitter::HumanObservation HumanFitter::observe(HumanInstance& inst, const DS
         return obs;   // not enough to anchor a fit
 
     obs.has_fresh_data = true;
+    obs.room_coordinates = it->room_coordinates;
     obs.kp           = it->kp;
     obs.conf         = it->conf;
     obs.valid_count  = valid;
@@ -142,7 +143,7 @@ float HumanFitter::run_inference(HumanInstance& inst, const HumanObservation& ob
         const auto now = std::chrono::steady_clock::now();
         float dt = cfg_.dt;
         if (inst.last_fit_time)
-            dt = std::clamp(std::chrono::duration<float>(now - *inst.last_fit_time).count(), 0.01f, 0.5f);
+            dt = std::clamp(std::chrono::duration<float>(now - *inst.last_fit_time).count(), 1e-6f, 0.5f);
         inst.last_fit_time = now;
 
         // Online bone-length calibration: EMA this person's segment lengths toward the limb distances
@@ -152,12 +153,22 @@ float HumanFitter::run_inference(HumanInstance& inst, const HumanObservation& ob
         {
             human::SegmentLengths L = inst.model.lengths();
             human::calibrate_lengths(L, obs.kp, obs.conf, cfg_.min_kp_conf,
-                                     inst.calib_init ? cfg_.calib_smooth : 1.0f);
+                                     cfg_.calib_smooth, inst.calibrated);
             inst.model.set_lengths(L);
-            inst.calib_init = true;
         }
 
         inst.last_result = inst.estimator->infer(obs.kp, obs.conf, dt);
+        // Only posterior geometry enters recognition. Visibility gates prevent
+        // unsupported model predictions from being counted as observations.
+        if (obs.room_coordinates && inst.last_result.kp_pred_aligned.allFinite())
+        {
+            auto fitted = inst.last_result.kp_pred_aligned;
+            for (int i=0; i<human::NUM_KP; ++i)
+                if (!obs.kp.row(i).allFinite()) fitted.row(i).setConstant(NAN);
+            inst.recognition.update(std::chrono::duration<double>(now.time_since_epoch()).count(),
+                                    fitted, obs.conf, cfg_.min_kp_conf);
+        }
+        else inst.recognition = {};
         inst.has_result  = true;
         ++inst.matched_frames;
         inst.frames_since_detection = 0;
@@ -210,7 +221,7 @@ float HumanFitter::run_inference(HumanInstance& inst, const HumanObservation& ob
 
         // Drive the shared stabiliser's posterior precision from the estimator's Laplace precision
         // (diagonal of Lambda), so posterior_std_milli + the worst-DOF epistemic gain are live.
-        for (int j = 0; j < 11; ++j)
+        for (int j = 0; j < human::DOF; ++j)
             inst.stab.fisher_info_raw[j] = inst.last_result.Lambda(j, j);
 
         if (std::isfinite(inst.last_result.mean_l2))
@@ -218,6 +229,7 @@ float HumanFitter::run_inference(HumanInstance& inst, const HumanObservation& ob
     }
 
     inst.detection_alive = inst.frames_since_detection < 5;
+    if (!inst.detection_alive) inst.recognition = {};
     return fe;
 }
 

@@ -8,6 +8,7 @@
  */
 
 #pragma once
+#include "recognition.h"
 
 #include <chrono>
 #include <cstdint>
@@ -32,7 +33,7 @@ struct HumanInstance
     // see human::calibrate_lengths). The estimator references THIS model, so the fit uses this person's
     // proportions. Declared BEFORE the estimator so it outlives it; unordered_map keeps its address stable.
     human::HumanKinematicModel model;
-    bool calib_init = false;
+    human::CalibrationFlags calibrated{};
 
     // The active-inference belief: one stateful estimator per tracked person (mu carries across frames).
     std::unique_ptr<human::AInfLaplacePoseEstimator> estimator;
@@ -41,8 +42,8 @@ struct HumanInstance
 
     // Output-side motion model (see human_controller.h): velocity/accel-limited command that tracks
     // the estimator's target angles. cmd_kp is the published (smoothed) room-frame pose.
-    human::Vec11 theta_cmd = human::Vec11::Zero();
-    human::Vec11 theta_vel = human::Vec11::Zero();
+    human::PoseVector theta_cmd = human::PoseVector::Zero();
+    human::PoseVector theta_vel = human::PoseVector::Zero();
     bool cmd_init = false;
     human::KpArray cmd_kp = human::KpArray::Zero();
     bool has_cmd = false;
@@ -60,6 +61,7 @@ struct HumanInstance
     int   epistemic_cooldown = 0;
     float last_epistemic_gain = 0.0f;
 
+    human::Recognition recognition;
     int matched_frames   = 0;     // frames with fresh keypoints
     // Wall-clock of the previous fresh fit — the real inter-fit dt for the speed/accel limits (the
     // fit rate is gated by the data stream, not the compute loop). nullopt until the first fit.
@@ -79,9 +81,9 @@ struct HumanInstance
     float last_written_x = std::numeric_limits<float>::max();
     float last_written_y = std::numeric_limits<float>::max();
 
-    // Shared per-DOF belief stabiliser over the 11 angle DOFs (diagnostic / dashboard).
-    StabilizerState<11> stab;
-    std::array<float, 11> prev_diag_state{};
+    // Shared per-DOF belief stabiliser over the 17 pose DOFs (diagnostic / dashboard).
+    StabilizerState<human::DOF> stab;
+    std::array<float, human::DOF> prev_diag_state{};
     bool has_prev_diag = false;
 
     // RT parent the person hangs from (always the room for a free-standing human).

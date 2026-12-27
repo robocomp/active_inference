@@ -3,6 +3,7 @@
  */
 
 #include "human_scene_graph.h"
+#include "../../common/human_recognition.h"
 
 #include <algorithm>
 #include <cmath>
@@ -114,6 +115,11 @@ void HumanSceneGraph::step_write_model(HumanInstance& inst, DSR::Node& node, flo
     // Publish the SMOOTHED command pose (controller output) when available, else the raw fit.
     const human::KpArray& pub_kp = inst.has_cmd ? inst.cmd_kp : r.kp_pred_aligned;
     G_->add_or_modify_attrib_local<mesh_vertices_att>(node, skeleton_mesh(pub_kp));
+    const auto& rstate = inst.recognition;
+    G_->add_or_modify_attrib_local<human_posture_att>(node, rstate.posture);
+    G_->add_or_modify_attrib_local<human_motion_att>(node, rstate.motion);
+    G_->add_or_modify_attrib_local<human_speed_mps_att>(node, rstate.speed);
+    G_->add_or_modify_attrib_local<human_posture_scores_att>(node, std::vector<float>(rstate.scores.begin(), rstate.scores.end()));
     G_->update_node(node);
 
     write_rt_pose(inst);

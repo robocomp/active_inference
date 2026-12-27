@@ -30,3 +30,9 @@ target_link_libraries(parity_check PRIVATE human_core)
 
 enable_testing()
 add_test(NAME sanity_checks COMMAND sanity_checks)
+
+add_executable(recognition_checks ../tests/recognition.cpp ../src/recognition.cpp)
+target_include_directories(recognition_checks PRIVATE ../src)
+target_compile_options(recognition_checks PRIVATE -UNDEBUG)
+target_link_libraries(recognition_checks PRIVATE human_core)
+add_test(NAME recognition_checks COMMAND recognition_checks)

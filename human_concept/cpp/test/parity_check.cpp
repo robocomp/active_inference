@@ -1,6 +1,6 @@
 // parity_check.cpp
 // Replay inputs.csv through the C++ estimator and compare against the authoritative
-// Python reference.csv (produced by dump_reference.py). Exits non-zero if any frame
+// 17-parameter reference.csv. Exits non-zero if any frame
 // exceeds tolerance. Usage: parity_check inputs.csv reference.csv
 #include <algorithm>
 #include <array>
@@ -38,7 +38,7 @@ std::vector<std::string> split(const std::string &line)
 float pf(const std::string &s) { return rc::csv::parse_float(s); }
 
 struct InRow { KpArray kp; std::optional<std::array<float, NUM_KP>> conf; };
-struct RefRow { Vec11 mu; float mean_l2, rmse, utrace; };
+struct RefRow { PoseVector mu = PoseVector::Zero(); float mean_l2, rmse, utrace; };
 
 std::vector<std::string> read_data_lines(const std::string &path)
 {
@@ -94,12 +94,12 @@ int main(int argc, char **argv)
     for (const auto &l : ref_lines)
     {
         const auto c = split(l);
-        if (c.size() < 1 + 11 + 3) { std::fprintf(stderr, "[parity] bad ref row\n"); return 2; }
+        if (c.size() < 1 + DOF + 3) { std::fprintf(stderr, "[parity] expected one angle per pose parameter (17), then 3 metrics\n"); return 2; }
         RefRow r;
-        for (int i = 0; i < 11; ++i) r.mu(i) = pf(c[1 + i]);
-        r.mean_l2 = pf(c[1 + 11]);
-        r.rmse    = pf(c[1 + 12]);
-        r.utrace  = pf(c[1 + 13]);
+        for (int i = 0; i < DOF; ++i) r.mu(i) = pf(c[1 + i]);
+        r.mean_l2 = pf(c[1 + DOF]);
+        r.rmse    = pf(c[2 + DOF]);
+        r.utrace  = pf(c[3 + DOF]);
         refs.push_back(r);
     }
 

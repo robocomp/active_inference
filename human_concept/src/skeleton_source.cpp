@@ -162,6 +162,7 @@ std::vector<SkeletonBody> DsrSkeletonSource::poll()
     for (int b = 0; b < count; ++b)
     {
         SkeletonBody body;
+        body.room_coordinates = have_tf;
         body.id = (b < static_cast<int>(ids.size())) ? static_cast<int>(std::lround(ids[b])) : b;
         body.kp.resize(K, 3);
 

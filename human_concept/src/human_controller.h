@@ -4,8 +4,8 @@
  * Output-side motion model for human_concept. The estimator produces the per-frame target joint
  * angles theta* (a clean Bayesian fit with anatomical priors); this drives the PUBLISHED command
  * angles theta_cmd toward theta* under per-DOF velocity + acceleration limits, so the rendered model
- * moves naturally and one-frame YOLO glitches are filtered out (the body can't teleport). Temporal
- * plausibility lives HERE, not inside the fit.
+ * moves naturally and one-frame YOLO glitches are filtered out (the body can't teleport). The estimator also bounds
+ * the joint speed of the inferred target.
  */
 
 #pragma once
@@ -13,7 +13,7 @@
 #include <cmath>
 #include <utility>
 
-#include "human_kinematic_model.h"   // rc::human::Vec11, DOF
+#include "human_kinematic_model.h"   // rc::human::PoseVector, DOF
 
 namespace rc::human
 {
@@ -30,7 +30,7 @@ struct RateLimits
 // commanded speed is capped both by v_max and by sqrt(2·a_max·|error|) so it brakes to land on the
 // target without overshoot, and the per-step speed change is clamped to a_max·dt. Advances cmd/vel
 // in place; returns {#DOFs at the speed limit, #DOFs at the accel limit} for diagnostics.
-inline std::pair<int, int> track_angles(Vec11& cmd, Vec11& vel, const Vec11& target,
+inline std::pair<int, int> track_angles(PoseVector& cmd, PoseVector& vel, const PoseVector& target,
                                         float dt, const RateLimits& lim)
 {
     if (dt <= 0.f)

@@ -64,11 +64,11 @@ FisherCsvPath = ""               # non-empty → per-cycle belief CSV (note: cur
 # Anti arm-cross (sidedness) prior — filters YOLO L/R wrist swaps; soft, allows folded arms.
 WCross = 3.0
 ArmCrossMargin = 0.05            # m past the opposite shoulder before it penalises
-WNeutral = 1.0                   # weak pull of arm DOFs toward rest — pins under-observed DOFs (anti-drift)
+WNeutral = 1.0                   # weak pull of angular DOFs toward rest — pins under-observed DOFs (anti-drift)
 MaxInnovation = 1.0              # rad — reject+hold a per-frame angle jump bigger than this (glitch filter)
 
-# Speed/accel limits — applied by the OUTPUT CONTROLLER (smooth, natural motion + jump filter), NOT
-# inside the fit. WVel/WAcc (the old in-fit penalties) stay 0; the controller uses Omega/Alpha/VLin/ALin.
+# Both inference and the output controller enforce speed limits after initialization.
+# The controller also limits acceleration. WVel and WAcc are optional soft penalties.
 WVel = 0.0
 WAcc = 0.0
 OmegaMax = 3.0                   # max angular speed (rad/s ~170°/s) — natural limb speed

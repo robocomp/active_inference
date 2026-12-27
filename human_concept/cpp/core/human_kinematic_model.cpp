@@ -108,7 +108,7 @@ KpArray HumanKinematicModel::forward(const Angles &a) const
     const SegmentLengths &L = L_;
     KpArray kp = KpArray::Constant(std::numeric_limits<float>::quiet_NaN());
 
-    // Lower body as a rigid part on the ground plane: x,z translation + rotation about Y.
+    // Pelvis transform in the ground plane: x,z translation + rotation about Y.
     const Eigen::Vector3f pelvis(a.lb_x, 0.0f, a.lb_z);
     const Eigen::Matrix3f R_lb = Ry(a.lb_roll);
 
@@ -136,13 +136,15 @@ KpArray HumanKinematicModel::forward(const Angles &a) const
     const Eigen::Vector3f l_wr = l_el + R_sh_L * (R_el_L * v_lower_arm);
     const Eigen::Vector3f r_wr = r_el + R_sh_R * (R_el_R * v_lower_arm);
 
-    const Eigen::Vector3f v_thigh_rot = R_lb * Eigen::Vector3f(0.0f, -L.thigh, 0.0f);
-    const Eigen::Vector3f v_calf_rot  = R_lb * Eigen::Vector3f(0.0f, -L.calf, 0.0f);
-
-    const Eigen::Vector3f l_kn = l_hip + v_thigh_rot;
-    const Eigen::Vector3f r_kn = r_hip + v_thigh_rot;
-    const Eigen::Vector3f l_an = l_kn + v_calf_rot;
-    const Eigen::Vector3f r_an = r_kn + v_calf_rot;
+    // Y-up, forward -Z. Positive hip flexion swings forward and knee flexion folds back.
+    auto leg = [&](const Eigen::Vector3f& hip, const Eigen::Vector3f& angles) {
+        const Eigen::Matrix3f femur = R_lb * Rz(angles.y()) * Rx(angles.x());
+        const Eigen::Vector3f knee = hip - L.thigh * femur.col(1);
+        const Eigen::Vector3f ankle = knee - L.calf * (femur * Rx(-angles.z())).col(1);
+        return std::pair{knee, ankle};
+    };
+    const auto [l_kn,l_an] = leg(l_hip,a.leg_L);
+    const auto [r_kn,r_an] = leg(r_hip,a.leg_R);
 
     // Face keypoints (fixed offsets from neck).
     const Eigen::Vector3f nose  = neck + L.nose_off;
@@ -190,7 +192,7 @@ JointLimits default_joint_limits_radians()
 
 void calibrate_lengths(SegmentLengths &L, const KpArray &kp,
                        const std::optional<std::array<float, NUM_KP>> &conf,
-                       float min_conf, float alpha)
+                       float min_conf, float alpha, CalibrationFlags& initialized)
 {
     // A joint usable for length measurement: finite AND (if confidence given) above the floor — so a
     // shaky keypoint doesn't pull the calibrated bone length toward a wrong value.
@@ -199,22 +201,32 @@ void calibrate_lengths(SegmentLengths &L, const KpArray &kp,
            and (not conf.has_value() or min_conf <= 0.f or (*conf)[j] >= min_conf);
     };
     const auto dist = [&](int a, int b){ return (kp.row(a) - kp.row(b)).norm(); };
-    const auto ema  = [&](float &v, float meas){ if (meas > 0.05f and meas < 1.2f) v = (1.f - alpha) * v + alpha * meas; };
-
-    if (fin(KP::R_SHOULDER) and fin(KP::R_ELBOW)) ema(L.upper_arm, dist(KP::R_SHOULDER, KP::R_ELBOW));
-    if (fin(KP::L_SHOULDER) and fin(KP::L_ELBOW)) ema(L.upper_arm, dist(KP::L_SHOULDER, KP::L_ELBOW));
-    if (fin(KP::R_ELBOW)    and fin(KP::R_WRIST)) ema(L.lower_arm, dist(KP::R_ELBOW, KP::R_WRIST));
-    if (fin(KP::L_ELBOW)    and fin(KP::L_WRIST)) ema(L.lower_arm, dist(KP::L_ELBOW, KP::L_WRIST));
-    if (fin(KP::R_HIP)      and fin(KP::R_KNEE))  ema(L.thigh,     dist(KP::R_HIP, KP::R_KNEE));
-    if (fin(KP::L_HIP)      and fin(KP::L_KNEE))  ema(L.thigh,     dist(KP::L_HIP, KP::L_KNEE));
-    if (fin(KP::R_KNEE)     and fin(KP::R_ANKLE)) ema(L.calf,      dist(KP::R_KNEE, KP::R_ANKLE));
-    if (fin(KP::L_KNEE)     and fin(KP::L_ANKLE)) ema(L.calf,      dist(KP::L_KNEE, KP::L_ANKLE));
-    if (fin(KP::R_SHOULDER) and fin(KP::L_SHOULDER)) ema(L.shoulder_offset_x, 0.5f * dist(KP::R_SHOULDER, KP::L_SHOULDER));
-    if (fin(KP::R_HIP)      and fin(KP::L_HIP))      ema(L.hip_offset_x,      0.5f * dist(KP::R_HIP, KP::L_HIP));
+    auto usable = [](float length){ return length > .05f && length < 1.2f; };
+    auto ema = [&](int index, float& value, float measurement) {
+        if (!usable(measurement)) return;
+        const float gain = initialized[index] ? std::clamp(alpha,0.f,1.f) : 1.f;
+        value += gain*(measurement-value);
+        initialized[index] = true;
+    };
+    // One update per shared length. An occluded segment gets its own first
+    // measurement later, without inheriting the slow adaptation rate.
+    auto paired = [&](int index, float& value, int a, int b, int c, int d) {
+        float total = 0;
+        int n = 0;
+        for (auto [i,j] : {std::pair{a,b},std::pair{c,d}})
+            if (fin(i) && fin(j) && usable(dist(i,j))) { total += dist(i,j); ++n; }
+        if (n) ema(index,value,total/n);
+    };
+    paired(0,L.upper_arm,KP::R_SHOULDER,KP::R_ELBOW,KP::L_SHOULDER,KP::L_ELBOW);
+    paired(1,L.lower_arm,KP::R_ELBOW,KP::R_WRIST,KP::L_ELBOW,KP::L_WRIST);
+    paired(2,L.thigh,KP::R_HIP,KP::R_KNEE,KP::L_HIP,KP::L_KNEE);
+    paired(3,L.calf,KP::R_KNEE,KP::R_ANKLE,KP::L_KNEE,KP::L_ANKLE);
+    if (fin(KP::R_SHOULDER) and fin(KP::L_SHOULDER)) ema(4,L.shoulder_offset_x, 0.5f * dist(KP::R_SHOULDER, KP::L_SHOULDER));
+    if (fin(KP::R_HIP)      and fin(KP::L_HIP))      ema(5,L.hip_offset_x,      0.5f * dist(KP::R_HIP, KP::L_HIP));
     if (fin(KP::NECK) and fin(KP::R_HIP) and fin(KP::L_HIP))
     {
         const Eigen::RowVector3f pelvis = 0.5f * (kp.row(KP::R_HIP) + kp.row(KP::L_HIP));
-        ema(L.torso, (kp.row(KP::NECK) - pelvis).norm());
+        ema(6,L.torso, (kp.row(KP::NECK) - pelvis).norm());
     }
 }
 

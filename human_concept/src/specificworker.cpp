@@ -190,6 +190,7 @@ void SpecificWorker::initialize()
                      this, &SpecificWorker::terminal_shutdown, Qt::UniqueConnection);
 
     rt_api_      = G->get_rt_api();
+    fitter_ = std::make_unique<rc::HumanFitter>(G, cfg_);
     inner_eigen_ = G->get_inner_eigen_api();
     scene_graph_ = std::make_unique<rc::HumanSceneGraph>(G, rt_api_.get(), inner_eigen_.get(), cfg_,
                                                          [this] { trigger_graph_layout_twopi(); });
@@ -314,7 +315,7 @@ void SpecificWorker::process_person_node(const DSR::Node& node)
     ++inst.processed_cycles;
 
     const auto observation = fitter_->observe(inst, node);
-    if (not observation.has_fresh_data and inst.matched_frames < 5)
+    if (not observation.has_fresh_data and inst.matched_frames == 0)
         return;
 
     const float free_energy = fitter_->run_inference(inst, observation);
@@ -396,7 +397,7 @@ void SpecificWorker::step_epistemic(rc::HumanInstance& inst)
 
     // Worst-constrained DOF posterior precision drives ΔH.
     float worst_info = std::numeric_limits<float>::max();
-    for (int j = 0; j < 11; ++j)
+    for (int j = 0; j < rc::human::DOF; ++j)
         worst_info = std::min(worst_info, inst.stab.fisher_info_raw[j]);
     if (not std::isfinite(worst_info))
         worst_info = 1e-3f;
@@ -475,16 +476,16 @@ void SpecificWorker::log_fit_csv(const rc::HumanInstance& inst, float free_energ
             return;
         }
         fit_csv_.imbue(std::locale::classic());   // decimal POINT always (see above)
-        // mu0..mu10 = the 11 joint-angle DOFs (the belief TARGET θ*); sig_* = positional posterior σ
+        // mu0..mu16 = the 17 pose DOFs (the belief TARGET θ*); sig_* = positional posterior σ
         // (mm); track_err = mean |θ* − θ_cmd| (controller lag); vel_sat/acc_sat = #DOFs the controller
         // held at its speed/accel limit this step.
         fit_csv_ << "cycle,node,dt,fe,valid,tr_cov,"
-                    "mu0,mu1,mu2,mu3,mu4,mu5,mu6,mu7,mu8,mu9,mu10,"
+                    "mu0,mu1,mu2,mu3,mu4,mu5,mu6,mu7,mu8,mu9,mu10,mu11,mu12,mu13,mu14,mu15,mu16,"
                     "sig_l_elbow,sig_r_elbow,sig_l_wrist,sig_r_wrist,track_err,vel_sat,acc_sat,rej\n";
     }
     fit_csv_ << inst.processed_cycles << ',' << inst.node_name << ','
              << r.dt << ',' << free_energy << ',' << r.valid_count << ',' << r.uncertainty_trace;
-    for (int k = 0; k < 11; ++k)
+    for (int k = 0; k < rc::human::DOF; ++k)
         fit_csv_ << ',' << r.mu(k);
     fit_csv_ << ',' << r.pos_std_milli[KP::L_ELBOW] << ',' << r.pos_std_milli[KP::R_ELBOW]
              << ',' << r.pos_std_milli[KP::L_WRIST] << ',' << r.pos_std_milli[KP::R_WRIST]

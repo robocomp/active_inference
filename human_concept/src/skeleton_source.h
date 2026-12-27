@@ -26,6 +26,7 @@ namespace rc {
 // One tracked body in a frame: a stable track id + its 18×3 keypoints (+ optional per-joint conf).
 struct SkeletonBody
 {
+    bool room_coordinates = true; // CSV input assumes room coordinates.
     int     id = 0;
     human::KpArray kp;                                        // (18,3); NaN rows = missing
     std::optional<std::array<float, human::NUM_KP>> conf;     // per-joint confidence in [0,100]

@@ -33,6 +33,7 @@ public:
     // Per-cycle fresh observation for this person: the keypoints for its track id (if present).
     struct HumanObservation
     {
+        bool room_coordinates = false;
         bool has_fresh_data = false;
         human::KpArray kp;
         std::optional<std::array<float, human::NUM_KP>> conf;

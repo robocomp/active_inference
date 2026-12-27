@@ -1,5 +1,5 @@
 // vfe_inference.h
-// Active Inference (Laplace approximation) pose estimator over the 11-DOF human
+// Active Inference (Laplace approximation) pose estimator over the 17-DOF human
 // kinematic model. Maintains a belief q(theta) ~ N(mu, Sigma) and updates mu by a
 // precision-weighted Gauss-Newton / Laplace step per frame.
 //
@@ -66,8 +66,8 @@ struct InferenceConfig
 
 struct InferenceResult
 {
-    Vec11 mu;                                 // posterior mean of angles (11)
-    Eigen::Matrix<float, 11, 11> Lambda;      // posterior precision approx (11x11)
+    PoseVector mu;                                 // posterior mean of angles
+    Eigen::Matrix<float, DOF, DOF> Lambda;      // posterior precision approx (DOF x DOF)
     KpArray kp_pred_aligned;                  // (18,3) prediction aligned to live
     Eigen::Matrix3f R;
     Eigen::Vector3f t;
@@ -104,18 +104,18 @@ public:
                           const std::optional<std::array<float, NUM_KP>> &conf = std::nullopt,
                           float dt_override = -1.f);
 
-    const Vec11 &mu() const { return mu_; }
-    const Eigen::Matrix<float, 11, 11> &Lambda() const { return Lambda_; }
+    const PoseVector &mu() const { return mu_; }
+    const Eigen::Matrix<float, DOF, DOF> &Lambda() const { return Lambda_; }
 
     // Forward the model at x and Kabsch-align it to `live` (using the configured torso anchors),
     // giving room-frame keypoints. Used by the output controller to render a SMOOTHED command pose
     // without re-running the fit. Does not touch the belief state.
-    KpArray predict_aligned_kp(const Vec11 &x, const KpArray &live) const;
+    KpArray predict_aligned_kp(const PoseVector &x, const KpArray &live) const;
 
     // Kabsch alignment (R,t) of forward(x) onto `live` using the configured anchors. Exposed so the
     // caller can temporally SMOOTH the global pose (the per-frame Kabsch to noisy keypoints jitters
     // the facing) and rebuild the published pose as R·forward(x) + t. Returns false if degenerate.
-    bool kabsch_align(const Vec11 &x, const KpArray &live, Eigen::Matrix3f &R, Eigen::Vector3f &t) const;
+    bool kabsch_align(const PoseVector &x, const KpArray &live, Eigen::Matrix3f &R, Eigen::Vector3f &t) const;
 
 private:
     struct Aligned
@@ -125,11 +125,11 @@ private:
         Eigen::Vector3f t;
     };
 
-    Aligned predict_aligned(const Vec11 &x, const KpArray &live,
+    Aligned predict_aligned(const PoseVector &x, const KpArray &live,
                             const std::vector<int> &anchors) const;
 
     // Weighted, flattened residual over the valid joints (size 3*M).
-    Eigen::VectorXf residual(const Vec11 &x, const KpArray &live,
+    Eigen::VectorXf residual(const PoseVector &x, const KpArray &live,
                              const std::vector<int> &anchors,
                              const std::vector<int> &valid_idx,
                              const Eigen::VectorXf &sqrt_pi) const;
@@ -138,13 +138,13 @@ private:
     InferenceConfig cfg_;
     JointLimits lim_;
 
-    Vec11 mu_;
-    Eigen::Matrix<float, 11, 11> Lambda_;
+    PoseVector mu_;
+    Eigen::Matrix<float, DOF, DOF> Lambda_;
 
     // History for the speed/accel limits: mu_ holds theta_{t-1} between calls; mu_prev2_ holds
     // theta_{t-2}. frames_seen_ gates the limits on so the initial snap-to-pose isn't penalised
     // (velocity needs ≥1 prior fit, acceleration ≥2).
-    Vec11 mu_prev2_ = Vec11::Zero();
+    PoseVector mu_prev2_ = PoseVector::Zero();
     int   frames_seen_ = 0;
 };
 
@@ -153,9 +153,9 @@ struct KabschResult { Eigen::Matrix3f R; Eigen::Vector3f t; };
 // src, dst: (N,3). Rigid alignment (rotation + translation, no scale).
 KabschResult kabsch(const Eigen::MatrixXf &src, const Eigen::MatrixXf &dst);
 
-float symmetry_prior(const Vec11 &x);
-Vec11 symmetry_prior_grad(const Vec11 &x);
-float joint_limits_prior(const Vec11 &x, const JointLimits &lim);
-Vec11  joint_limits_prior_grad(const Vec11 &x, const JointLimits &lim);
+float symmetry_prior(const PoseVector &x);
+PoseVector symmetry_prior_grad(const PoseVector &x);
+float joint_limits_prior(const PoseVector &x, const JointLimits &lim);
+PoseVector  joint_limits_prior_grad(const PoseVector &x, const JointLimits &lim);
 
 }  // namespace rc::human
