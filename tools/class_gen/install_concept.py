@@ -1,11 +1,12 @@
 """Install a staged concept card (create_concept.py output) as a new always-countable agent folder.
 
-    install_concept.py <staged_dir> --live-ids 32,33 [--repo R]
+    install_concept.py <staged_dir> --live-ids 32,33 [--run-dir D] [--repo R]
 
 Writes <cls>_concept/{bin,etc}, copies the manifest to common/concept_manifest, appends the registry row in
-CONCEPT_AGENT_RECIPE.md. Prints {"status","agent","agent_id","reason"}; exit 0 iff ok.
+CONCEPT_AGENT_RECIPE.md. With --run-dir it records the trial in D/trial.json (conclude_concept.py ends it). Prints {"status","agent","agent_id","reason"}; exit 0 iff ok.
 """
 import argparse
+import datetime
 import json
 import math
 import re
@@ -62,7 +63,7 @@ def layer_spread_fault(card: str) -> str:
     return ""
 
 
-def install(staged: Path, live_ids, repo: Path = REPO) -> dict:
+def install(staged: Path, live_ids, repo: Path = REPO, run_dir=None) -> dict:
     staged, repo = Path(staged), Path(repo)
     res = {"status": "failed", "agent": "", "agent_id": 0, "reason": ""}
     cards = sorted(staged.glob("*.concept.toml"))
@@ -100,6 +101,10 @@ def install(staged: Path, live_ids, repo: Path = REPO) -> dict:
         (folder / "etc" / "config.toml").write_text(cfg, encoding="utf-8")
         manifest.write_text(card, encoding="utf-8")
         _register(repo, cls, agent_id)
+        if run_dir is not None:
+            trial = {"state": "trial", "class": cls, "label": tomllib.loads(cfg).get("Concept", {}).get("Label", cls), "agent": agent,
+                     "agent_id": agent_id, "files": [agent, str(manifest.relative_to(repo))], "created": datetime.date.today().isoformat()}
+            (Path(run_dir) / "trial.json").write_text(json.dumps(trial, indent=2) + "\n", encoding="utf-8")
     except Exception as e:   # roll back exactly what this run created (both paths were checked absent above)
         shutil.rmtree(folder, ignore_errors=True)
         manifest.unlink(missing_ok=True)
@@ -115,10 +120,11 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("staged_dir", type=Path)
     ap.add_argument("--live-ids", default="", help="comma list of agent ids currently live on the graph")
+    ap.add_argument("--run-dir", type=Path, default=None, help="the run folder that gets trial.json")
     ap.add_argument("--repo", type=Path, default=REPO)
     a = ap.parse_args(argv)
     live = {int(x) for x in a.live_ids.split(",") if x.strip()}
-    res = install(a.staged_dir, live, a.repo)
+    res = install(a.staged_dir, live, a.repo, a.run_dir)
     print(json.dumps(res))
     return 0 if res["status"] == "ok" else 1
 
