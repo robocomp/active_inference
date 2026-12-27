@@ -1,6 +1,6 @@
 # Ask when unsure: the robot asks the developer to confirm an unstable object
 
-Status: DRAFT for the owner. Owner, 2026-12-27: in the frozen version "it is more important to know what it does not know
+Status: APPROVED by the owner 2026-12-27, with the armchair agent. Owner, 2026-12-27: in the frozen version "it is more important to know what it does not know
 than to fix everything"; take the confirmation, tighten the belief, and ask again until all parameters are confirmed.
 Ruling the same day: a confirmation is STRONG EVIDENCE, not a lock (option A).
 
@@ -20,12 +20,23 @@ births of the same agent on one real object within one room:
 72 of the 84 births on the armchair and the sofa were merged back at once: the held object did not explain what was
 seen, so another was proposed. Each proposal carries its own size and pose.
 
+Two signals are needed (acceptA1 track logs, width, p90 - p10 over the object's life against its own sigma):
+
+    wandering:         TABLE_ROUND 0.78 m (sigma 0.035)   ARMCHAIR_0 0.61 (0.065)   SOFA_0 0.50 (0.073)
+    steady and WRONG:  ARMCHAIR_0 held at 1.83, 1.89 and 2.00 m with spread <= 0.04; the real width is 1.05
+
+Wandering finds the first group. Only the repeated births find the second. The engine's own noise scale (lambda_hat) finds
+neither: 0.45-0.64 on the armchair, 0.2-0.8 on stable objects. A spread of the PROPOSALS was considered and dropped: a newborn starts at the
+class prior, so its size mostly repeats the prior.
+
 ## Design
 
 1. **Uncertainty per parameter** (existence, class, size, pose), kept by the owner agent for each object:
-   - size and pose: the belief's covariance plus the spread of the proposals made at that place (births merged into it).
-     One coherent object proposes nothing and adds nothing.
+   - size and pose: the belief's covariance plus the variance of its own past estimates (how far it has wandered while the
+     object stood still).
    - class: the class factor's probability. It is weak when no agent holds the right class (today, the armchair).
+     A birth that is merged back is evidence that the held object does not explain what is seen: it counts against the
+     class and size held, once per look.
    - existence: the occupancy probability, with removals followed by a birth at the same place counted as evidence
      that the removal was wrong.
 2. **Which question.** The one with the largest expected drop in entropy per unit cost of asking, compared with the value of
@@ -55,7 +66,7 @@ seen, so another was proposed. Each proposal carries its own size and pose.
 - **Developer trust: 99 %** (owner, 2026-12-27). Confirmations made on a drawing are their own family of reports, starting at
   Beta(99, 1), 4.6 nats, and still learned from outcomes. The Beta(4, 1) of ordinary reports is unchanged.
 
-- **An armchair agent** (owner's question, 2026-12-27; proposal, to approve). It is the shared countable program with its own manifest,
+- **An armchair agent** (approved by the owner, 2026-12-27). It is the shared countable program with its own manifest,
   id and size prior, not new code. Two facts shape it: in acceptA1 the 389 detections held as the armchair were all labelled
   "sofa", so an agent that listens only to "armchair" would have received none of them; and between agents the object born
   first keeps the space, so the wrong sofa would block the armchair. The confirmation settles both. "No, it is an armchair":
