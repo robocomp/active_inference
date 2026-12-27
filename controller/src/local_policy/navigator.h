@@ -79,6 +79,7 @@ public:
     //   its deadband). phase_t0 / phase_yaw0 / phase_f0 / phase_p0 =
     //   where the current phase started.
     struct Plan { bool active = false; Decision::Mode mode = Decision::Mode::Drive; float v1 = 0, w1 = 0, dur1 = 0, v2 = 0, w2 = 0, dur2 = 0;
+                  float hold1 = 1.f;   // how long phase 1 is held (Decision::plan_hold1); phase 2: horizon_s
                   bool has2 = false; double t0 = 0.0; Decision d{.mode = Decision::Mode::Drive, .why = {}};
                   int phase = 1; double phase_t0 = 0.0; float phase_yaw0 = 0.f, phase_f0 = 0.f; Eigen::Vector2f phase_p0 = Eigen::Vector2f::Zero(); };
 
@@ -130,7 +131,7 @@ private:
     //   judged against its own rollout when its plan ends (navigator.cpp step())
     struct Claim { bool pending = false; Pose2 at{}; float T0 = 0.f; double t0 = 0.0;
                    float v0 = 0.f, w0 = 0.f, lat = 0.f, v1 = 0.f, w1 = 0.f, v2 = 0.f, w2 = 0.f; bool has2 = false;
-                   float hold = 1.f, dt = 0.05f; BaseLimits base{}; float tau = 0.f; };
+                   float hold1 = 1.f, hold = 1.f, dt = 0.05f; BaseLimits base{}; float tau = 0.f; };
     double hold_since_ = -1.0, last_now_ = 0.0;   // F1 round 3: when the current hold began (-1: none)
     Claim claim_;
     Pose2 predicted_pose(const Claim& c, float el) const;

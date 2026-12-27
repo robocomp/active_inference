@@ -80,7 +80,7 @@ std::vector<Pose2> Navigator::remaining_sweep(const Pose2& start, float v0, floa
     auto append = [&](std::vector<Pose2> part) { if (not sw.empty() and not part.empty()) part.erase(part.begin()); sw.insert(sw.end(), part.begin(), part.end()); };
     const bool in1 = plan_.phase == 1;
     const float v = in1 ? plan_.v1 : plan_.v2, w = in1 ? plan_.w1 : plan_.w2;
-    append(rollout(start, v0, w0, v, w, std::max(0.f, p.horizon_s - e), b, p.dt));
+    append(rollout(start, v0, w0, v, w, std::max(0.f, (in1 ? plan_.hold1 : p.horizon_s) - e), b, p.dt));
     if (in1 and plan_.has2) append(rollout(sw.back(), 0.f, 0.f, plan_.v2, plan_.w2, p.horizon_s, b, p.dt));
     return sw;
 }
@@ -159,12 +159,12 @@ Pose2 Navigator::predicted_pose(const Claim& c, float el) const
     if (el <= c.lat) return at_t(rollout(c.at, c.v0, c.w0, c.v0, c.w0, el, c.base, c.dt), el);
     const Pose2 start = c.lat > 0.f ? at_t(rollout(c.at, c.v0, c.w0, c.v0, c.w0, c.lat, c.base, c.dt), c.lat) : c.at;
     const float t1 = el - c.lat;
-    const auto sw1 = rollout(start, c.v0, c.w0, c.v1, c.w1, c.hold, c.base, c.dt);
-    if (t1 <= c.hold or not c.has2) return at_t(sw1, t1);
-    const int k = std::min(int(sw1.size()) - 1, std::max(1, int(std::lround(c.hold / c.dt)))), j = k - 1;
+    const auto sw1 = rollout(start, c.v0, c.w0, c.v1, c.w1, c.hold1, c.base, c.dt);
+    if (t1 <= c.hold1 or not c.has2) return at_t(sw1, t1);
+    const int k = std::min(int(sw1.size()) - 1, std::max(1, int(std::lround(c.hold1 / c.dt)))), j = k - 1;
     const Eigen::Vector2f fwd(std::cos(sw1[j].yaw), std::sin(sw1[j].yaw));
     const float v1e = (sw1[k].p - sw1[j].p).dot(fwd) / c.dt, w1e = (sw1[k].yaw - sw1[j].yaw) / c.dt;
-    return at_t(rollout(sw1[k], v1e, w1e, c.v2, c.w2, c.hold, c.base, c.dt), t1 - c.hold);
+    return at_t(rollout(sw1[k], v1e, w1e, c.v2, c.w2, c.hold, c.base, c.dt), t1 - c.hold1);
 }
 
 Navigator::Step Navigator::step(PolicyInput in, const PolicyParams& p)
@@ -226,7 +226,7 @@ Navigator::Step Navigator::step(PolicyInput in, const PolicyParams& p)
             // (I3) is graded like any plan by what it predicted for the time it ran — never counted as "no escape"
             claim_ = Claim{.pending = true, .at = in.pose, .T0 = remaining_time(in.pose, in.base), .t0 = in.now_s,
                            .v0 = in.v_now, .w0 = in.w_now, .lat = in.latency_s, .v1 = d.v, .w1 = d.w, .v2 = d.plan_v2, .w2 = d.plan_w2,
-                           .has2 = d.plan_has_cont, .hold = p.horizon_s, .dt = p.dt, .base = in.base,
+                           .has2 = d.plan_has_cont, .hold1 = d.plan_hold1 > 0.f ? d.plan_hold1 : p.horizon_s, .hold = p.horizon_s, .dt = p.dt, .base = in.base,
                            // (3): the base's state is unobserved for the latency, and for as long as a hold has been in force
                            .tau = in.latency_s + (hold_since_ >= 0.0 ? float(in.now_s - hold_since_) : 0.f)};
         }
@@ -281,7 +281,7 @@ Navigator::Step Navigator::step_core(PolicyInput in, const PolicyParams& p)
         for (;;)                                                         // advance through phases that have ended
         {
             const float e = float(in.now_s - plan_.phase_t0);
-            const bool hold_done = e >= p.horizon_s - 1e-4f;
+            const bool hold_done = e >= (plan_.phase == 1 ? plan_.hold1 : p.horizon_s) - 1e-4f;
             const bool outcome = not hold_done and phase_outcome_reached(in);
             if (not hold_done and not outcome) break;
             early = early or outcome;
@@ -325,7 +325,7 @@ Navigator::Step Navigator::step_core(PolicyInput in, const PolicyParams& p)
     if (s.d.mode == Decision::Mode::Drive or s.d.mode == Decision::Mode::Release)
     {
         plan_ = Plan{.active = true, .mode = s.d.mode, .v1 = s.d.v, .w1 = s.d.w, .dur1 = s.d.plan_dur1, .v2 = s.d.plan_v2, .w2 = s.d.plan_w2,
-                     .dur2 = s.d.plan_dur2, .has2 = s.d.plan_has_cont, .t0 = in.now_s, .d = s.d,
+                     .dur2 = s.d.plan_dur2, .hold1 = s.d.plan_hold1 > 0.f ? s.d.plan_hold1 : p.horizon_s, .has2 = s.d.plan_has_cont, .t0 = in.now_s, .d = s.d,
                      .phase = 1, .phase_t0 = in.now_s, .phase_yaw0 = in.pose.yaw, .phase_f0 = field_.at_length(in.pose.p), .phase_p0 = in.pose.p};
     }
     if (not s.d.prediction_failed) { if (swap) rebuild_on_new_world(); return s; }

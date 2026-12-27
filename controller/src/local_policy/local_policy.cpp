@@ -129,6 +129,7 @@ float p_arrived(const PolicyInput& in, const Pose2& at)
 struct Cand { float v, w; float lps = 0.f, prog = 0.f, prog2 = 0.f, ub2 = 0.f, dur = 0.f, rate = 0.f, tau = 0.f, ub_rate = 0.f, lpc = 0.f; Pose2 end{}, plan_end{};
               bool has_cont = false; float cont_v = 0.f, cont_w = 0.f, cont_dur = 0.f;
               float lpu = 0.f, blind1 = 0.f, ded1 = 0.f, blind_plan = 0.f, cprog = 0.f, pref1 = 0.f; bool elig = false, lpc_done = false; int conts = -1, turn = -1;
+              float hold = 0.f;     // how long the command is held (hold_to_goal), then the brake tail
               bool stop = false; };   // F2: the brake-to-rest command (0, 0) from a moving state — a release candidate only
 
 // Contact log-probability of (v, w) started at `from` with velocity (v0, w0); `end` receives the rest pose.
@@ -138,10 +139,23 @@ struct Cand { float v, w; float lps = 0.f, prog = 0.f, prog2 = 0.f, ub2 = 0.f, d
 // bound by less than dt, the same for every candidate (it only rescales rates by at most dt / horizon).
 float duration(const std::vector<Pose2>& sw, const PolicyParams& p) { return std::max(p.dt, float(sw.size() - 1) * p.dt); }
 
-float lp_safe(const PolicyInput& in, const PolicyParams& p, const Pose2& from, float v0, float w0, float v, float w, Pose2* end, float lps_floor,
+// ★ A TURN ENDS WHERE ITS GOAL IS (2026-12-27, live ctrlC1 / ctrlC2). A candidate was scored as if held for the whole horizon_s; with
+//   rates a grid step apart no turn held for a second lands on a goal 8 deg away, so every direct turn was predicted to overshoot and
+//   "past it and back" won, again and again (+-13 deg for 10 s, then the time-out). The hold of a turn in place is therefore the
+//   shortest one whose brake tail comes to REST at the goal (passing it at speed is not arriving), at least one step dt. A turn that
+//   cannot reach it is held for horizon_s, as before. The Navigator executes the same hold (Decision::plan_hold1).
+float hold_to_goal(const PolicyInput& in, const PolicyParams& p, const Pose2& from, float v0, float w0, float v, float w)
+{
+    if (v != 0.f or w == 0.f or not target_yaw(*in.goal, from)) return p.horizon_s;
+    for (int k = 1; float(k) * p.dt < p.horizon_s - 1e-4f; ++k)
+        if (arrived(in, rollout(from, v0, w0, v, w, float(k) * p.dt, in.base, p.dt).back())) return float(k) * p.dt;
+    return p.horizon_s;
+}
+
+float lp_safe(const PolicyInput& in, const PolicyParams& p, const Pose2& from, float v0, float w0, float v, float w, float hold, Pose2* end, float lps_floor,
               float* dur = nullptr)
 {
-    const auto sw = rollout(from, v0, w0, v, w, p.horizon_s, in.base, p.dt);
+    const auto sw = rollout(from, v0, w0, v, w, hold, in.base, p.dt);
     if (end) *end = sw.back();
     if (dur) *dur = duration(sw, p);
     return log_p_no_contact_cells(*in.body, sw, in.returns, in.sigma_rel_xy, in.sigma_rel_yaw, in.body_geometry_sigma_m, lps_floor);
@@ -626,13 +640,14 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
             const bool stop = v == 0.f and w == 0.f;
             if (stop and not moving) continue;       // at rest, standing still is the absence of a decision (above)
             Cand c{.v = v, .w = w, .stop = stop};
-            c.lps = lp_safe(in, p, start, in.v_now, in.w_now, v, w, &c.end, std::log1p(-p.release_risk_max), &c.dur);
+            c.hold = hold_to_goal(in, p, start, in.v_now, in.w_now, v, w);
+            c.lps = lp_safe(in, p, start, in.v_now, in.w_now, v, w, c.hold, &c.end, std::log1p(-p.release_risk_max), &c.dur);
             // ★ Task R: the swept space the camera has not looked at carries the unseen-contact prior, in the same units as the
             //   seen cells' P(contact): lps_u = lps + (blind / (v_max T)) log(1 - kPriorBlocked); eligibility reads lps_u
             std::vector<Pose2> sw1;   // the first leg's rollout, made once for the camera model and the motion preferences
             if (not stop and in.camera_half_fov_rad >= 0.f)
             {
-                sw1 = rollout(start, in.v_now, in.w_now, v, w, p.horizon_s, in.base, p.dt);
+                sw1 = rollout(start, in.v_now, in.w_now, v, w, c.hold, in.base, p.dt);
                 c.blind1 = blind_length(sw1, in);
                 c.ded1 = kBlindPrice * c.blind1 + kReversePrice * reverse_length(sw1, in);
             }
@@ -642,7 +657,7 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
             {
                 if (has_motion_prefs(in))   // the first leg's motion-preference nats (the plan's net rate is read from them)
                 {
-                    if (sw1.empty()) sw1 = rollout(start, in.v_now, in.w_now, v, w, p.horizon_s, in.base, p.dt);
+                    if (sw1.empty()) sw1 = rollout(start, in.v_now, in.w_now, v, w, c.hold, in.base, p.dt);
                     c.pref1 = leg_pref_nats(in, pref_k_credit(p), v, w, &sw1);
                 }
                 c.prog = progress(in, start, c.end); ++d.eligible;
@@ -734,7 +749,7 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
     {
         d.mode = m; d.v = c.v; d.w = c.w; d.log_p_safe = c.lps; d.log_p_cont = c.lpc; d.progress_m = c.prog2; d.why = std::move(why);
         // the PLAN (review fix round 3): the candidate, then — for a Drive whose rate came from it — the continuation
-        d.plan_dur1 = c.dur;
+        d.plan_dur1 = c.dur; d.plan_hold1 = c.hold;
         d.plan_has_cont = m == Decision::Mode::Drive and c.has_cont;
         d.plan_v2 = d.plan_has_cont ? c.cont_v : 0.f; d.plan_w2 = d.plan_has_cont ? c.cont_w : 0.f; d.plan_dur2 = d.plan_has_cont ? c.cont_dur : 0.f;
         d.prediction_failed = m == Decision::Mode::Release and prediction_failed;
@@ -804,7 +819,7 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
             for (auto& c : cands)
             {
                 if (not c.elig) continue;
-                for (const Pose2& q : rollout(start, in.v_now, in.w_now, c.v, c.w, p.horizon_s, in.base, p.dt)) best_T = std::min(best_T, remaining(q));
+                for (const Pose2& q : rollout(start, in.v_now, in.w_now, c.v, c.w, c.hold, in.base, p.dt)) best_T = std::min(best_T, remaining(q));
                 for (const auto& sw : ensure_conts(c).sw)
                 {
                     float m = kInf;
@@ -863,24 +878,23 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
         //   velocity, phase 2 entered while still moving (no brake between) — not the rest poses of the from-rest rollouts
         //   the rate was scored on (measured: a back-up-then-forward plan "realized -0.12 m" against a predicted +0.18 m
         //   to the rest pose, because the reversal had not happened by the end of the holds).
-        const int k_hold = std::max(1, int(std::lround(p.horizon_s / p.dt)));
-        auto at_hold = [&](const std::vector<Pose2>& sw, float* v, float* w) {
-            const int i = std::min(k_hold, int(sw.size()) - 1), j = std::max(0, i - 1);
+        auto at_hold = [&](const std::vector<Pose2>& sw, float hold, float* v, float* w) {
+            const int i = std::min(std::max(1, int(std::lround(hold / p.dt))), int(sw.size()) - 1), j = std::max(0, i - 1);
             const Eigen::Vector2f fwd(std::cos(sw[j].yaw), std::sin(sw[j].yaw));
             if (v) *v = (sw[i].p - sw[j].p).dot(fwd) / p.dt;
             if (w) *w = (sw[i].yaw - sw[j].yaw) / p.dt;
             return sw[i]; };
         float v1e = 0.f, w1e = 0.f;
-        const Pose2 hold_e1 = at_hold(rollout(start, in.v_now, in.w_now, best_drive->v, best_drive->w, p.horizon_s, in.base, p.dt), &v1e, &w1e);
+        const Pose2 hold_e1 = at_hold(rollout(start, in.v_now, in.w_now, best_drive->v, best_drive->w, best_drive->hold, in.base, p.dt), best_drive->hold, &v1e, &w1e);
         const Pose2 hold_end = best_drive->has_cont
-            ? at_hold(rollout(hold_e1, v1e, w1e, best_drive->cont_v, best_drive->cont_w, p.horizon_s, in.base, p.dt), nullptr, nullptr) : hold_e1;
+            ? at_hold(rollout(hold_e1, v1e, w1e, best_drive->cont_v, best_drive->cont_w, p.horizon_s, in.base, p.dt), p.horizon_s, nullptr, nullptr) : hold_e1;
         const CostToGo* pfp = in.progress_field ? in.progress_field : in.field;   // null for a Heading goal
         if (monitored and pfp != nullptr)
         {
             const CostToGo& pf = *pfp;
             // the prediction this Drive commits to: its plan's descent, judged when its HOLDS complete
             mon->reset();
-            mon->pending = true; mon->t0 = in.now_s; mon->tau = p.horizon_s * (best_drive->has_cont ? 2.f : 1.f);
+            mon->pending = true; mon->t0 = in.now_s; mon->tau = best_drive->hold + (best_drive->has_cont ? p.horizon_s : 0.f);
             mon->f0 = pf.at_length(in.pose.p); mon->dF_pred = mon->f0 - pf.at_length(hold_end.p); mon->p0 = in.pose;
             if (not std::isfinite(mon->dF_pred)) mon->reset();
             d.armed = mon->pending;
@@ -972,7 +986,7 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
         for (auto& c : cands)
             if (c.v <= 0.f)
             {
-                const float lps = lp_safe(in, p, start, in.v_now, in.w_now, c.v, c.w, nullptr, -kInf);
+                const float lps = lp_safe(in, p, start, in.v_now, in.w_now, c.v, c.w, c.hold, nullptr, -kInf);
                 if (lps > least_lps) { least_lps = lps; least = &c; }
             }
         char buf[160];
@@ -1062,7 +1076,7 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
     {
         // ★ round 4: the release's own prediction — the continuability it buys, judged when its hold completes
         mon->reset();
-        mon->pending = true; mon->release = true; mon->t0 = in.now_s; mon->tau = p.horizon_s;
+        mon->pending = true; mon->release = true; mon->t0 = in.now_s; mon->tau = best->hold;
         mon->lpc0 = lpc_now; mon->gain_pred = best->lpc - lpc_now; mon->p0 = in.pose;
         rd.armed = true;
     }

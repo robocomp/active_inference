@@ -2010,6 +2010,25 @@ int main()
             CHECK(std::format("brake_belief, {}: contacts == 0", name).c_str(), S.contacts == 0);
         }
     }
+    // ---- small_turns (2026-12-27, live ctrlC1 / ctrlC2): turns of 5-60 deg in open space on the live base, the policy told a latency
+    //      longer than the real one. Live, a turn of 8 deg swung +-13 deg about its goal for 10 s (left 0.6, right 0.5, ...) and timed
+    //      out: no candidate held for a whole second lands on a goal that close, so "past it and back" was the best plan each time.
+    //      Oracle: a turn is one motion. It ends sooner than the same turn twice over at half speed plus a second to start and stop.
+    if (want("small_turns"))
+    {
+        BaseLimits live; live.v_max = 0.6f; live.w_max = 1.0f; live.a_lin = 0.5f; live.d_lin = 1.0f; live.track_m = 0.518f;
+        live.a_rot = live.a_lin / (0.5f * live.track_m); live.d_rot = live.d_lin / (0.5f * live.track_m); live.v_min_eff = 0.04f; live.w_min_eff = 0.10f;
+        const World w = open_world();
+        Options o{.grid = kOpenGrid, .jumps = {}, .trace_name = "small_turns"};
+        o.lim = live; o.plant_a_lin = 0.4f; o.plant_d_lin = 1.0f; o.plant_latency_s = 0.10f; o.believed_latency_s = 0.19f;
+        for (const float deg : {5.f, -8.f, 12.f, -16.f, 22.f, -30.f, 42.f, -60.f})
+        {
+            const Goal g{.kind = Goal::Kind::Heading, .p = V2(0.f, 0.f), .yaw = deg * kDeg, .tol_xy = 0.03f, .tol_yaw = 0.035f};   // a move order's own tolerances
+            const auto S = run_seeds(std::format("small_turns: {} deg", deg), [&](unsigned seed) { return run_scenario(w, Pose2{V2(0.f, 0.f), 0.f}, g, 20.f, seed, o); });
+            const float limit = 1.f + 2.f * std::abs(deg) * kDeg / (0.5f * live.w_max);
+            CHECK(std::format("small_turns, {} deg: every seed within {:.1f} s", deg, limit).c_str(), S.reached == S.n and S.tgoal.back() <= limit);
+        }
+    }
     // ---- realign_doorway (F1 fix round 1, I3): DOOR_1 with a 0.80 m clear gap (casings at +-0.40), the robot 0.25 m east of the
     //      gap centre, 0.75 m before room_2's wall face, yawed 70 deg off the normal toward the east wall: it must back up and
     //      realign (>= 4 back-up decisions on every seed) before the gap admits it. A realignment is not a failed escape: its
