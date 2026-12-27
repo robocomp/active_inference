@@ -1376,7 +1376,16 @@ public:
             // energy step, returned non-finite, so the LM rejects it and raises λ as for a rise in J. Models without the hook
             // are untouched.
             if constexpr (requires { { m.in_support(sn) } -> std::convertible_to<bool>; })
-                if (not m.in_support(sn)) return VecNd::Constant(std::numeric_limits<double>::quiet_NaN());
+            {   // The support is that of every state the energy is evaluated at. A sensor channel measures θ + B b, and its shared offset
+                // b may carry an extent through 0 while θ's own stays positive: there the channel's likelihood is as undefined as at a
+                // negative θ (a LiDAR yaw gradient of 1e13–1e15 in 5 of 122 recordings, read by the move statistic as a jump, which
+                // reset the size to the class prior; 12-27, class_flip_replay_test).
+                const VecNd th = sn.vec().template cast<double>();
+                const VecKd bb = xn.template tail<K>();
+                if (not m.in_support(sn) or (camera and not m.in_support(S(th + B_cam * bb)))
+                    or (lidar and not m.in_support(S(th + B_L * bb))))
+                    return VecNd::Constant(std::numeric_limits<double>::quiet_NaN());
+            }
             xn.template head<N>() = sn.vec().template cast<double>();
             if constexpr (kYaw >= 0) xn(kYaw) -= 2.0 * M_PI * std::round((xn(kYaw) - x_bar(kYaw)) / (2.0 * M_PI));
             return wrapped(xn - x_tilde).template head<N>();

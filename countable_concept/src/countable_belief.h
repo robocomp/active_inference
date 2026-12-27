@@ -1548,6 +1548,7 @@ private:
     void update_size_likelihood(const CountableFrame& frame);
     // CF1: the persistent path's summary (the posterior's own data increment, non-data terms divided out; see the .cpp)
     void update_size_likelihood_persistent(const CountableFrame& frame, bool enters_class_prior, const Eigen::Matrix<float, 6, 1>& before);
+    void book_capped_update(const CountableFrame& frame, const Eigen::Matrix<float, 6, 1>& before);   // a capped update's change of (Σ, z) is not data
     void predict_size_likelihood(float q_scale);
     rc::countable::SizeGaussian size_lik_;
     // CF1: the persistent summary's once-entered non-data term on (H, w, h), canonical: the short-height prior

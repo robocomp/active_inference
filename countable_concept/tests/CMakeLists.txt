@@ -352,6 +352,15 @@ target_link_libraries(replay_test PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
 add_test(NAME replay_test COMMAND replay_test)
 set_tests_properties(replay_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 
+# Two live recordings on which one update turned the class factor against a good object (12-27): the support of a channel's shared
+# offset, and the mean a capped update keeps. Run: ./class_flip_replay_test fixtures/class_flip
+add_executable(class_flip_replay_test class_flip_replay_test.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp)
+target_include_directories(class_flip_replay_test PRIVATE ../src ../../common ../../common/media_transport ${Boost_INCLUDE_DIRS} ${OpenCV_INCLUDE_DIRS})
+target_compile_options(class_flip_replay_test PRIVATE -O2)
+target_link_libraries(class_flip_replay_test PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
+add_test(NAME class_flip_replay_test COMMAND class_flip_replay_test ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/class_flip)
+set_tests_properties(class_flip_replay_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
 # Offline replay of a Model.ReplayDump dump through the current engine, one ai2-style row per update.
 # Run: ./replay ../../../bed_concept/etc/replay/<node>_<run>_<serial>.bin > rows.csv
 add_executable(replay ../tools/replay/replay.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp ../src/cylinder_belief.cpp)

@@ -1882,6 +1882,8 @@ float CountableBelief::update_persistent_cycle(const CountableFrame& frame)
     // term) as a slope without curvature. Such an update said nothing, so the summary keeps the last absorbed one.
     if ((fl.camera_measured or fl.lidar_measured) and last_gn_converged())
         update_size_likelihood_persistent(frame, enters_class_prior, before);
+    else if ((fl.camera_measured or fl.lidar_measured) and not enters_class_prior)
+        book_capped_update(frame, before);
     // CB1: hold the MAP mode. The clearance prior (with the placement mixture) is recomputed from the staged wall every update
     // (front_posterior reports it), but nothing ADOPTED it unless an appearance cue arrived (resolve_front, FrontDetectEnabled):
     // resolve_front_geometric was never called, so a body born in the wrong mode kept it for ever. Adopt the mode the evidence +
@@ -2254,6 +2256,30 @@ void CountableBelief::update_size_likelihood_persistent(const CountableFrame& fr
         const Mat3d Pin = es.eigenvectors() * Vec3d((inv.array() > 0.0).cast<double>()).asDiagonal() * es.eigenvectors().transpose();
         size_lik_.mean = (Pin * m + (Mat3d::Identity() - Pin) * z).cast<float>();
     }
+}
+
+// A CAPPED update (the GN stopped at its iteration cap) keeps the mean it reached and reports the prior's spread about it: the
+// posterior (Σ, z) changed and no information was absorbed. That change is not data, so it is booked with what the division takes
+// out: nd = posterior − Σ₀ − (the data summary, unchanged). Without it the next converged update divides only the class prior, and
+// the mean the capped ones had moved reads as data of almost no precision — a slope without curvature (12-27, class_flip_replay_test:
+// Λ −5 on a chair; −2182 at worst on the tour recordings). A capped FIRST update books nothing: the class prior enters again at the next.
+// ⚠ Approximation (flagged): nd is then fixed, as (ii) is, while the posterior goes on forgetting.
+void CountableBelief::book_capped_update(const CountableFrame& frame, const Eigen::Matrix<float, 6, 1>& before)
+{
+    constexpr int S[3] = {2, 3, 4};                      // (H, w, h) in θ
+    const Eigen::Matrix<float, 6, 1> p0 = prior_cov_diag();
+    Eigen::Matrix3d Sig, L0 = Eigen::Matrix3d::Zero();
+    for (int a = 0; a < 3; ++a)
+    {
+        for (int b = 0; b < 3; ++b) Sig(a, b) = Sigma_(S[a], S[b]);
+        L0(a, a) = p0(S[a]) > 0.0f ? 1.0 / double(p0(S[a])) : 0.0;
+    }
+    const Eigen::LDLT<Eigen::Matrix3d> ls(0.5 * (Sig + Sig.transpose()));
+    if (ls.info() != Eigen::Success or not (ls.vectorD().minCoeff() > 0.0)) return;
+    const Eigen::Matrix3d Lpost = ls.solve(Eigen::Matrix3d::Identity());
+    const auto mu0 = model().class_prior_mean(CountableBeliefState::from_vec(before), frame);
+    nd_info_ = Lpost - L0 - size_lik_.info.cast<double>();
+    nd_eta_  = Lpost * Eigen::Vector3d(state_.H, state_.w, state_.h) - L0 * Eigen::Vector3d(mu0(2), mu0(3), mu0(4)) - size_lik_.eta.cast<double>();
 }
 
 // Forget exactly as the belief does: info <- (info^-1 + Q)^-1 with Q = q_scale*diag(Q_s), in the inverse-free form

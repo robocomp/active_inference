@@ -238,7 +238,7 @@ The terms are in `CountableBelief::accumulate_extra` (legacy path) and the θ-on
 | wall flush | flush posterior × ½λ gap² | `accumulate_wall` |
 | no-cross | one-sided hinge on gap < margin | `accumulate_no_cross` |
 | top, short height | one-sided | `accumulate_top`, `accumulate_short_height` |
-| support | hard domain (energy +∞ outside) | `in_support` |
+| support | hard domain (energy +∞ outside): the extents of θ, and of what each channel measures, θ + B b (12-27) | `in_support` |
 
 Two caveats:
 - On LiDAR-only frames the Gaussian class anchors are skipped, so they are not counted as measurements (lidar-measures §7b).
@@ -356,6 +356,14 @@ keep  ⇔  σ(L_occ) · P(in room) ≥ ½          (owner ruling 12-20: occupanc
   - 73 were occupancy falls carried by the two gaps above.
 - **Census after §3.4's changes (12-26):** false removals per tour: 4 (tourER, envelope), 16 (tourET, envelope, with bursts),
   5 (tourEU, envelope and §3.4.1; none by occupancy, all five by class). P_D and the miss memory have not been re-measured since.
+- **The five class removals (12-27, `2026-12-27-class-flips`):** each was one update. Two defects, both fixed:
+  - a channel's shared size offset carried the extent the LiDAR reads through 0, where the beam's gradient is undefined; the move
+    statistic read a jump and reset the size to the class prior (3 of the 5);
+  - an update that stops at the iteration cap keeps its moved mean but no information, and the size summary read that move as data.
+    It is now booked as not data (`book_capped_update`).
+  Replayed on four tours, recordings with a class removal go from 24 to 11. Not yet run live.
+- **GAP (12-27).** The size summary is still a division of two Gaussians. In the first updates of an object, a posterior far from the
+  class mean with little information implies an impossible size (hood_29: depth −6 m). Most of the 11 that remain are of this kind.
 
 ## 5. Invariants the likelihood must satisfy
 
@@ -409,3 +417,4 @@ All under `docs/superpowers/results/`. Rules fixed before each run; one run, one
 | R1 | why are real objects removed on live tours? (`2026-12-25-removal-census`, counter in the same note's follow-up) | 163/210 removals false, 1 phantom; class product rule killed newborns (fixed); occupancy falls = long miss runs + P_D 10× high; chair/table/toilet/hood masks land 0.1–0.2 m from their node but are not assigned |
 | R2 | does scoring the shape against the envelope restore association? (`2026-12-26-shape-envelope-ab`, live `2026-12-26-tourER`) | yes for chair (1.3 → 77.7 % assigned) and table (13.6 → 78.7 %), not for the toilet (22.7 %); live births on real objects 79–85 → 32 |
 | R3 | does asking the merge's question before a birth stop the duplicate bursts? (`2026-12-26-one-question-replay`, `-live`) | yes: bursts 29 → 2 live, 0 wrong-object assignments; the toilet's depth shrank, so off there; the Student-t prior scale was rejected on recorded data |
+| R4 | why does the class factor flip in one update? (`2026-12-27-class-flips`) | channel offset past the support, and the mean a capped update keeps; both fixed; replay 24 → 11 recordings with a class removal |
