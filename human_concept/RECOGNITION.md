@@ -23,6 +23,12 @@ The display mesh uses the controller output, which can lag behind recognition.
 
 No recognition is attempted for camera-frame fallback. CSV replay assumes room coordinates in metres with +Z up. Kneeling assumes floor Z near zero. LTHM records posture, motion and speed alongside observations. These labels describe movement, not intent or social activity.
 
+## Where an unseen person is
+
+`person_track.h` filters the fitted pelvis into a position and a velocity on the floor, and holds the probability that the person can still be found by looking. The person node carries them as `human_track_state` (x, y, vx, vy, cov_xx, cov_xy, cov_yy), `human_track_stamp_ms` and `human_here_p`. When the person is not seen the state is a PREDICTION: `human_detection_alive` is then false and nothing may be stored as an observation of the person. Parameters are in `[HumanTrack]`. An unseen person counts as gone after about 2.8 s where the camera would have shown them, and after about 13 s where it would not.
+
+The agent offers `aff_<person>_track`: keep facing the person. It is a lasting contract without completion or timeout, taken only when an order names it. Its target is constant; the executor reads the moving goal from the person node. While it is executed the person node is kept through a loss, until "gone" is the more probable and DeathFrames more cycles have passed.
+
 ## Tests
 
 Run from human_concept with the normal RoboComp environment.
@@ -33,5 +39,6 @@ Run from human_concept with the normal RoboComp environment.
     cmake --build build/core-tests -j3
     /usr/bin/ctest --test-dir build/core-tests --output-on-failure
     python3 tests/smoke_recognition.py
+    python3 tests/smoke_track.py
 
-The smoke test reserves DDS domain 86 and uses synthetic standing poses in a temporary working directory. It requires pydsr and Python 3.11+. The core tests cover all posture templates, motion logic, fitted sitting and gait, independent legs, speed bounds and symmetric calibration. Real-world accuracy remains unmeasured.
+The smoke tests reserve DDS domains 86 and 85 and use synthetic standing poses in a temporary working directory. They require pydsr and Python 3.11+. The core tests cover all posture templates, motion logic, fitted sitting and gait, independent legs, speed bounds and symmetric calibration. Real-world accuracy remains unmeasured.

@@ -38,6 +38,7 @@ public:
 
     void observe(double t, const Eigen::Vector2f& xy, const Eigen::Matrix2f& R);
     void miss(double t, const View& view);          // a fresh camera frame without this person
+    void elapse(double t);                          // time passes, seen or not: an unseen person may leave
 
     [[nodiscard]] bool started() const { return started_; }
     [[nodiscard]] Eigen::Vector4f state(double t) const;          // x, y, vx, vy predicted to t
@@ -50,7 +51,9 @@ private:
 
     TrackParams p_;
     bool started_ = false;
-    double t_state_ = 0., t_here_ = 0., here_ = 0.;
+    double t_state_ = 0., here_ = 0.;
+    double t_here_ = 0.;       // up to when the chance of leaving has been counted
+    double t_look_ = 0.;       // the last camera frame counted, with or without the person
     Eigen::Vector4d x_ = Eigen::Vector4d::Zero();       // at t_state_, the last observation
     Eigen::Matrix4d P_ = Eigen::Matrix4d::Zero();
 };

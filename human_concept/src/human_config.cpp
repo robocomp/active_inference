@@ -144,6 +144,17 @@ HumanConfig load_human_config(const ConfigLoader& cfg)
     out.epistemic_csv_path        = gets("Epistemic.CsvPath", "",
             "non-empty → per-cycle epistemic/affordance CSV");
 
+    out.track.speed_sigma    = getf("HumanTrack.SpeedSigma", 0.8f,
+            "m/s, walking speed of a person: stationary spread of the velocity");
+    out.track.speed_memory_s = getf("HumanTrack.SpeedMemoryS", 1.5f,
+            "s, how long a walking velocity persists");
+    out.track.leave_rate     = getf("HumanTrack.LeaveRate", 0.05f,
+            "1/s, chance per second that an unseen person went out of reach of the camera");
+    out.track.dropout_s      = getf("HumanTrack.DropoutS", 2.0f,
+            "s, persistence of detector dropouts (1.9 s seen in avatar run-01, person in view)");
+    out.track.p_detect       = getf("HumanTrack.PDetect", 0.9f,
+            "detection probability of a person fully in view");
+
     out.still_vel   = getf("Epistemic.StillVel", 0.10f,
             "m/s");
     out.still_omega = getf("Epistemic.StillOmega", 0.15f,

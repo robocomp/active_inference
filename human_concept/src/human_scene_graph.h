@@ -53,6 +53,8 @@ public:
     void write_rt_pose(HumanInstance& inst);
 
     // Pelvis (root) position = midpoint of the hip keypoints; NaN if either hip is missing.
+    /// Variance (m²) of the pelvis on each axis: see HumanConfig::pose_cov_scale.
+    static float position_variance(const human::InferenceResult& r, float pose_cov_scale);
     static Eigen::Vector3f pelvis_of(const human::KpArray& kp);
     // Flat keypoint list (room frame) of a predicted skeleton: 18×3 floats (NaN-skipped downstream).
     static std::vector<float> skeleton_mesh(const human::KpArray& kp);

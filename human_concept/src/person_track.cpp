@@ -50,14 +50,23 @@ void PersonTrack::observe(double t, const Eigen::Vector2f& xy, const Eigen::Matr
     started_ = true;
     t_state_ = t;
     t_here_ = std::max(t, t_here_);
+    t_look_ = std::max(t, t_look_);
     here_ = 1.;
+}
+
+void PersonTrack::elapse(double t)
+{
+    if (not started_ or not std::isfinite(t) or t <= t_here_) return;
+    here_ *= std::exp(-p_.leave_rate * (t - t_here_));
+    t_here_ = t;
 }
 
 void PersonTrack::miss(double t, const View& view)
 {
-    if (not started_ or not std::isfinite(t) or t <= t_here_) return;
-    const double dt = t - t_here_;
-    t_here_ = t;
+    if (not started_ or not std::isfinite(t) or t <= t_look_) return;
+    elapse(t);
+    const double dt = t - t_look_;
+    t_look_ = t;
 
     // m: would the camera have shown the person? The predicted bearing, against the edges of the image.
     const Eigen::Vector2d d = state(t).head<2>().cast<double>() - view.camera.cast<double>();
@@ -69,9 +78,8 @@ void PersonTrack::miss(double t, const View& view)
     if (not std::isfinite(m)) m = 0.;               // the camera is on the person: a miss there says nothing
 
     // Two hypotheses, still here or gone. Misses are correlated: one independent look per dropout time.
-    const double still = here_ * std::exp(-p_.leave_rate * dt);
     const double unseen = std::pow(1. - p_.p_detect * m, dt / p_.dropout_s);
-    here_ = still * unseen / (still * unseen + 1. - still);
+    here_ = here_ * unseen / (here_ * unseen + 1. - here_);
 }
 
 Eigen::Vector4f PersonTrack::state(double t) const { return (step(t - t_state_).F * x_).cast<float>(); }

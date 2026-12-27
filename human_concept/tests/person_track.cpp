@@ -79,6 +79,22 @@ int main()
     assert(facing > 2. and facing < 5.);      // outlives the 1.9 s dropout measured in avatar run-01
     assert(behind > 5. and behind < 20.);
 
+    // No camera frames at all (the detector died): the chance of leaving still counts. And counting it between two
+    // frames, on a clock that runs ahead of them, does not hide the misses.
+    auto blind = s.track, mixed = s.track, plain = s.track;
+    blind.elapse(s.t + 5.);
+    assert(blind.here() > 0.5f);
+    blind.elapse(s.t + 20.);
+    assert(blind.here() < 0.5f);
+    for (int i = 1; i <= 40; ++i)
+    {
+        plain.miss(s.t + i * kFrame, kFacing);
+        mixed.elapse(s.t + i * kFrame + 0.2);
+        mixed.miss(s.t + i * kFrame, kFacing);
+    }
+    std::cout << "2 s of misses: " << plain.here() << ", with a clock 0.2 s ahead " << mixed.here() << '\n';
+    assert(mixed.here() < plain.here() and mixed.here() > plain.here() - 0.06f);   // the extra 0.2 s of leaving, amplified by the misses
+
     // Seen again: here, and at the place seen.
     auto back = s.track;
     double t = s.t;

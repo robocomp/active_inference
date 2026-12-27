@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include "person_track.h"   // rc::human::TrackParams
+
 class ConfigLoader;   // RoboComp config façade (defined in genericworker.h)
 
 namespace rc {
@@ -70,6 +72,9 @@ struct HumanConfig
     float epistemic_view_info       = 50.0f;  // Fisher precision a clearer view is expected to add (ΔH scale)
     int   epistemic_cooldown_cycles = 120;    // post-completion hold (cycles) during which the gain is suppressed
     std::string epistemic_csv_path  = "";     // non-empty → per-cycle epistemic/affordance CSV
+
+    // ── Where an unseen person is ([HumanTrack], person_track.h) ───────────────────────────────────
+    human::TrackParams track{};
 
     // ── Observation-stillness (affordance contract .still): hold base speed below these for a clean look ─
     float still_vel   = 0.10f;   // m/s

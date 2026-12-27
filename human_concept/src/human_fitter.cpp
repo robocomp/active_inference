@@ -89,6 +89,9 @@ bool HumanFitter::ensure_instance(const DSR::Node& node, std::uint64_t room_node
     // The room is `room_1`, `room_2`, … — resolve it, never write the literal (rc::room).
     inst.parent_name = G_ ? rc::room::current_room_frame(*G_) : std::string{};
     inst.affordance.init(G_, node.id(), node.name(), "person");
+    inst.track = human::PersonTrack(cfg_.track);
+    inst.track_affordance.init(G_, node.id(), node.name(), "track",
+                               {.offer_prob = 0.6f, .withdraw_prob = 0.35f, .stable_cycles = 3});
 
     // Estimator references the PER-INSTANCE model (own, online-calibrated bone lengths). Build it AFTER
     // the instance is in the map so it binds the in-map model address (stable under unordered_map).
