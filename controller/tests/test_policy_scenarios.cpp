@@ -113,6 +113,7 @@ struct Options
     BaseLimits lim{};
     // weak_base (2026-12-27): the PLANT's wheel acceleration / deceleration when they are not the policy's (0 = the policy's)
     float plant_a_lin = 0.f, plant_d_lin = 0.f, plant_latency_s = 0.f, plant_gain = 0.f;
+    float believed_latency_s = 0.f;    // the latency the POLICY is told when it is not the plant's (0 = the plant's)
     // F4 DIAGNOSTIC (NOT the brief's configuration): NO_JAMBS=1 drops the measured jambs from a Doorway's field (A/B)
     bool no_jambs = std::getenv("NO_JAMBS") != nullptr;
     // Task 3b: residual's cells as the controller's planner holds them (centres, nats; +inf = HARD: a live return, occupied),
@@ -1088,6 +1089,7 @@ static ScenarioResult run_scenario(const World& world, Pose2 start, Goal goal, f
     sim2d::Base base; base.lim = limits(); base.latency_s = 0.06f; plant_from_env(base);
     if (opt.lim.v_max > 0.f) base.lim = opt.lim;
     if (opt.d_lin > 0.f) base.lim.d_lin = opt.d_lin;
+    const float told_latency = opt.believed_latency_s;
     const BaseLimits believed = base.lim;      // what the policy is told; the plant's own may differ (weak_base)
     if (opt.plant_a_lin > 0.f) { base.lim.a_rot *= opt.plant_a_lin / base.lim.a_lin; base.lim.a_lin = opt.plant_a_lin; }
     if (opt.plant_latency_s > 0.f) base.latency_s = opt.plant_latency_s;
@@ -1228,7 +1230,7 @@ static ScenarioResult run_scenario(const World& world, Pose2 start, Goal goal, f
         if (std::getenv("POLICY_CAMERA") == nullptr or std::string(std::getenv("POLICY_CAMERA")) != "0") { in.camera_half_fov_rad = 0.96f; in.affordance_facing = not std::getenv("POLICY_NOFACING"); }   // Task R: ZED2i 110 deg HFOV
         if (opt.ou) { in.pose_drift_sigma_m = err.sigma_xy; in.pose_drift_time_s = err.tau; }   // the OU's own process (monitor)
         in.returns_age_s = float(kBufferCycles - 1) * kTick + (t - last_sweep_t);               // the older sweep's age (grows in a stall)
-        in.returns = ret; in.body = &B; in.base = believed; in.latency_s = base.latency_s; in.now_s = t;
+        in.returns = ret; in.body = &B; in.base = believed; in.latency_s = told_latency > 0.f ? told_latency : base.latency_s; in.now_s = t;
         const auto t_step = std::chrono::steady_clock::now();
         const Navigator::Step st = nav.step(in, pp);
         res.step_ms.push_back(float(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_step).count()));
@@ -1988,6 +1990,24 @@ int main()
             CHECK(std::format("weak_base, {}: never handed back", name).c_str(), S.unreachable == 0 and S.hand_backs == 0);
             CHECK(std::format("weak_base, {}: completes on every seed", name).c_str(), S.reached == S.n);
             CHECK(std::format("weak_base, {}: contacts == 0", name).c_str(), S.contacts == 0);
+        }
+    }
+    // ---- brake_belief (2026-12-27, ctrlC1): a base that brakes at 1.0 m/s^2 and answers 0.15 s late. BB_DEC / BB_LAT (env) = what the
+    //      policy is told: believing 0.5, 40 deg takes 2.3 s (up to 6.2); believing 1.0, 1.25 s.
+    if (want("brake_belief"))
+    {
+        BaseLimits live; live.v_max = 0.6f; live.w_max = 1.0f; live.a_lin = 0.5f; live.d_lin = env_or("BB_DEC", 1.0f); live.track_m = 0.518f;
+        live.a_rot = live.a_lin / (0.5f * live.track_m); live.d_rot = live.d_lin / (0.5f * live.track_m); live.v_min_eff = 0.04f; live.w_min_eff = 0.10f;
+        const World w = open_world();
+        Options o{.grid = kOpenGrid, .jumps = {}, .trace_name = "brake_belief"};
+        o.lim = live; o.plant_a_lin = 0.4f; o.plant_d_lin = 1.0f; o.plant_latency_s = 0.15f; o.believed_latency_s = env_or("BB_LAT", 0.15f);
+        for (const auto& [name, g] : {std::pair{"turn 40 deg in place", Goal{.kind = Goal::Kind::Heading, .p = V2(0.f, 0.f), .yaw = 40.f * kDeg}},
+                                      std::pair{"turn 170 deg in place", Goal{.kind = Goal::Kind::Heading, .p = V2(0.f, 0.f), .yaw = 170.f * kDeg}},
+                                      std::pair{"place 0.35 m to the side", Goal{.kind = Goal::Kind::Place, .p = V2(0.25f, 0.25f), .yaw = 40.f * kDeg, .tol_xy = 0.10f}}})
+        {
+            const auto S = run_seeds(std::format("brake_belief: {}", name), [&](unsigned seed) { return run_scenario(w, Pose2{V2(0.f, 0.f), 0.f}, g, 20.f, seed, o); });
+            CHECK(std::format("brake_belief, {}: completes on every seed, never handed back", name).c_str(), S.reached == S.n and S.unreachable == 0);
+            CHECK(std::format("brake_belief, {}: contacts == 0", name).c_str(), S.contacts == 0);
         }
     }
     // ---- realign_doorway (F1 fix round 1, I3): DOOR_1 with a 0.80 m clear gap (casings at +-0.40), the robot 0.25 m east of the
