@@ -1,11 +1,12 @@
 #pragma once
-// The concept-creation loop as a pure state machine (std + residual_watch.h's ResidualObs). The language agent raises a
-// stable residual cluster, asks the owner, and on a NEW "yes" runs: look -> VLM -> create -> install -> start ->
-// confirm in the graph. Each event returns the next Action for the wiring to carry out; this header does no I/O.
-// Hand-offs carried in Action::text: ask_vlm none; run_create = the accepted label; run_install = the staged_dir
-// the create driver reported; start_agent = the agent name the install driver reported; say/report = owner-facing text.
-// Confirmation reuses fleet::kConfirmWindowMs and fleet::is_yes. The confirm timeout never emits a stop: the new
-// agent keeps running and the owner decides.
+// The concept-creation loop as a pure state machine. A residual cluster in view is looked at and named (retina's label on it, the VLM on the
+// crop); the developer is asked for permission to CREATE; on a NEW "yes": create -> install -> start, and the agent is on TRIAL. When it holds
+// an object seen from more than one standpoint and the cluster has dissolved, the developer is asked to VALIDATE: yes makes it permanent, no
+// stops the agent and undoes the install. It never becomes permanent by default. Each event returns the next Action for the wiring to carry
+// out; this header does no I/O. Action::text: run_create = the label; run_install = the staged_dir the create driver reported; start_agent /
+// stop_agent = the agent's name; say / report = developer-facing text; the others none.
+#include "concept_names.h"
+#include "concept_trial.h"
 #include "fleet_control.h"
 #include "residual_watch.h"
 
@@ -89,78 +90,98 @@ namespace concept_detail
 class ConceptLoop
 {
 public:
-    enum class Stage { idle, asked, looking, vlm, creating, installing, starting, confirming, done, failed };
+    enum class Stage { idle, looking, vlm, asked, creating, installing, starting, trial, validating, ask_stop, concluding, done, failed };
 
     struct Action
     {
-        enum Kind { none, say, look, ask_vlm, run_create, run_install, start_agent, report } kind = none;
+        enum Kind { none, say, look, ask_vlm, run_create, run_install, start_agent, stop_agent, run_accept, run_reject, report } kind = none;
         std::string text;
     };
 
-    /// confirm_timeout_ms: how long the graph has to show the object and the dissolved residual (ConceptLoop.ConfirmTimeoutS).
-    explicit ConceptLoop(std::int64_t confirm_timeout_ms = 180000) : confirm_timeout_ms_(confirm_timeout_ms) {}
+    /// trial_timeout_ms: how long a trial may show nothing before the robot says what is missing, once (ConceptLoop.ConfirmTimeoutS).
+    explicit ConceptLoop(std::int64_t trial_timeout_ms = 180000) : trial_timeout_ms_(trial_timeout_ms) {}
+
+    /// detected: what retina publishes. creatable: the ones a concept can be made for, rejected ones included (the developer may name one).
+    void set_vocabulary(std::vector<std::string> detected, std::vector<std::string> creatable)
+    { detected_ = std::move(detected); creatable_ = std::move(creatable); }
+    /// Labels whose concept the developer has rejected (trial.json records).
+    void set_rejected(std::set<std::string> r) { rejected_ = std::move(r); }
+    [[nodiscard]] bool rejected(const std::string& label) const { return rejected_.contains(label) and not asked_again_.contains(label); }
+    /// How long a yes to the FIRST question still counts. The second one stays open until it is answered.
+    void set_confirm_window_ms(std::int64_t ms) { confirm_window_ms_ = ms; }
 
     [[nodiscard]] Stage stage() const { return stage_; }
     [[nodiscard]] bool busy() const { return stage_ != Stage::idle and stage_ != Stage::done and stage_ != Stage::failed; }
+    [[nodiscard]] const std::string& label() const { return label_; }
+    [[nodiscard]] const std::string& agent() const { return agent_; }
+    [[nodiscard]] bool parked(std::uint64_t id) const { return parked_.contains(id); }
 
-    /// `where` is where the cluster lies from the robot (where_of_turn, e.g. "in front of me"); empty when the robot
-    /// cannot place it relative to itself, and then the room names it.
-    Action on_candidate(const ResidualObs& o, std::int64_t now_ms, std::string_view where = {})
+    /// `where` is where the cluster lies from the robot (where_of_turn); empty when it cannot place it, and then the room names it.
+    Action on_candidate(const ResidualObs& o, std::int64_t, std::string_view where)
     {
         if (busy() or parked_.contains(o.id)) return {};
-        obs_ = o; asked_ms_ = now_ms; stage_ = Stage::asked;
-        label_.clear(); staged_dir_.clear(); agent_.clear(); confirm_start_ms_ = -1;
-        object_seen_ = residual_gone_ = false;
-        const std::string place = where.empty() ? std::format("in {}", o.room_name) : std::string(where);
-        return {Action::say, std::format("There is something unexplained {}. Shall I find out what it is?", place)};
-    }
-
-    /// Only a NEW message from the owner, within the confirm window, that is a plain yes starts the work; any other
-    /// new message answers "no" and parks the node. A message already seen when the question was asked is ignored.
-    /// How long a yes still counts after the question (default: fleet's window). The agent widens it to "until the next
-    /// message" (owner 12-19: a person may answer minutes later; the question is held, not nagged).
-    void set_confirm_window_ms(std::int64_t ms) { confirm_window_ms_ = ms; }
-    [[nodiscard]] std::int64_t confirm_window_ms() const { return confirm_window_ms_; }
-
-    Action on_owner_message(std::string_view text, bool is_new_message, std::int64_t now_ms)
-    {
-        if (stage_ != Stage::asked or not is_new_message) return {};
-        if (now_ms - asked_ms_ > confirm_window_ms_ or not fleet::is_yes(text))
-        {
-            parked_.insert(obs_.id);
-            stage_ = Stage::idle;
-            return {};
-        }
-        stage_ = Stage::looking;
+        obs_ = o; stage_ = Stage::looking;
+        place_ = where.empty() ? std::format("in {}", o.room_name) : std::string(where);
+        label_.clear(); agent_.clear(); shape_.clear();
+        trial_start_ms_ = -1; stop_asked_ = resumed_ = never_started_ = reject_ = false;
+        facts_ = {};
         return {Action::look, {}};
     }
 
-    Action on_look_done(bool ok, std::string why)
+    /// Nobody has been asked anything yet: a look that fails ends quietly and the cluster may be looked at again.
+    Action on_look_done(bool ok, std::string)
     {
         if (stage_ != Stage::looking) return {};
-        if (not ok) return fail(std::format("I could not look at it: {}", why));
-        stage_ = Stage::vlm;
-        return {Action::ask_vlm, {}};
+        stage_ = ok ? Stage::vlm : Stage::idle;
+        return ok ? Action{Action::ask_vlm, {}} : Action{};
     }
 
-    /// The filtered vocabulary (concept_view::usable_labels) is empty: nothing is left to ask the VLM, so say so and stop.
-    Action on_no_vocabulary()
+    /// The two names. Retina's decides, because the new agent lives on retina's masks: without one there is no question.
+    Action on_names(const std::expected<VlmAnswer, std::string>& vlm, const std::optional<std::string>& retina_label, std::int64_t now_ms)
     {
-        if (stage_ != Stage::vlm) return {};
-        return fail("Every label retina detects already has a concept, or cannot be made into one, so there is nothing to ask the VLM.");
+        if (stage_ != Stage::vlm and stage_ != Stage::looking) return {};
+        const std::string seen = vlm.has_value() ? concept_detail::lower_trim(vlm->label) : std::string{};
+        if (not retina_label.has_value() or seen == "none") { park(); stage_ = Stage::idle; return {}; }
+        label_ = *retina_label;
+        const std::string a = concept_names::with_article(label_);
+        std::string name = std::format("I think it is {}. Shall I create a concept for it?", a);
+        if (not vlm.has_value()) name = std::format("The detector calls it {}. Shall I create a concept for it?", a);
+        else if (seen != label_)
+            name = std::format("The detector calls it {}, but to me it looks like {}. Shall I create a concept for {}?", a, concept_names::with_article(seen), a);
+        stage_ = Stage::asked; asked_ms_ = now_ms;
+        return {Action::say, std::format("There is something unexplained {}. {}", place_, name)};
     }
 
-    Action on_vlm(const std::expected<VlmAnswer, std::string>& ans, const std::vector<std::string>& accepted_labels)
+    /// Only a NEW message counts. First question: a plain yes, or a name in place of the one offered; anything else is a no. Second question:
+    /// a plain yes or a plain no; anything else leaves it open.
+    Action on_owner_message(std::string_view text, bool is_new_message, std::int64_t now_ms)
     {
-        if (stage_ != Stage::vlm) return {};
-        if (not ans.has_value()) return fail(std::format("The VLM gave no usable answer: {}", ans.error()));
-        const std::string label = concept_detail::lower_trim(ans->label);
-        if (label.empty()) return fail("The VLM gave no label.");
-        if (std::ranges::find(accepted_labels, label) == accepted_labels.end())
-            return fail(std::format("The VLM calls it '{}', which retina does not detect, so no agent could use it.", label));
-        label_ = label;
-        stage_ = Stage::creating;
-        return {Action::run_create, label_};
+        if (not is_new_message) return {};
+        switch (stage_)
+        {
+            case Stage::asked: return answer_create(text, now_ms);
+            case Stage::validating:
+                if (fleet::is_yes(text))
+                {
+                    if (facts_.agent_alive) { stage_ = Stage::concluding; reject_ = false; return {Action::run_accept, {}}; }
+                    stage_ = Stage::trial;
+                    return {Action::say, std::format("{} is not running, so I cannot keep it now. I will ask again when it holds the {}.", agent_, label_)};
+                }
+                return is_no(text) ? stop() : Action{};
+            case Stage::ask_stop:
+                if (fleet::is_yes(text)) return stop();
+                stage_ = Stage::trial;
+                return {};
+            default: return {};
+        }
+    }
+
+    /// "create a concept for a bathtub": the developer lifts an earlier no on that label.
+    Action on_request(const std::string& label)
+    {
+        asked_again_.insert(label);
+        std::erase_if(parked_, [&](const auto& kv) { return kv.second.empty() or kv.second == label; });
+        return {Action::say, std::format("All right. When I see something unexplained that could be {}, I will ask you.", concept_names::with_article(label))};
     }
 
     Action on_create(std::string_view json_line)
@@ -169,10 +190,11 @@ public:
         if (concept_detail::json_str(json_line, "status") != "ok")
             return fail(std::format("Creating the '{}' concept failed at stage {}: {}", label_,
                                     concept_detail::json_str(json_line, "stage"), concept_detail::json_str(json_line, "reason")));
-        staged_dir_ = concept_detail::json_str(json_line, "staged_dir");
-        if (staged_dir_.empty()) return fail("Creating the concept reported no staged directory.");
+        const std::string staged = concept_detail::json_str(json_line, "staged_dir");
+        if (staged.empty()) return fail("Creating the concept reported no staged directory.");
+        shape_ = concept_detail::json_str(json_line, "shape");
         stage_ = Stage::installing;
-        return {Action::run_install, staged_dir_};
+        return {Action::run_install, staged};
     }
 
     Action on_install(std::string_view json_line)
@@ -185,66 +207,143 @@ public:
         return {Action::start_agent, agent_};
     }
 
+    /// A new agent that does not start is undone at once: nothing was shown, so there is nothing to validate. One that was already on trial
+    /// before a restart of the robot stays on trial.
     Action on_agent_started(bool ok)
     {
         if (stage_ != Stage::starting) return {};
-        if (not ok) return fail(std::format("{} was installed but did not start.", agent_));
-        stage_ = Stage::confirming;
-        return {};
+        if (ok) { stage_ = Stage::trial; return {}; }
+        if (resumed_)
+        {
+            stage_ = Stage::trial;
+            return {Action::say, std::format("{} is on trial, but it did not start.", agent_)};
+        }
+        never_started_ = true; reject_ = true; stage_ = Stage::concluding;
+        return {Action::run_reject, {}};
     }
 
-    /// object_covers_centre: an object of the new class covers the cluster's centre; residual_gone: the residual node is gone.
-    Action on_graph(bool object_covers_centre, bool residual_gone, std::int64_t now_ms)
+    /// The robot was restarted during a trial.
+    Action resume_trial(const TrialRecord& r)
     {
-        if (stage_ != Stage::confirming) return {};
-        object_seen_ = object_covers_centre;
-        residual_gone_ = residual_gone;
-        if (confirm_start_ms_ < 0) confirm_start_ms_ = now_ms;
-        if (object_seen_ and residual_gone_)
+        if (busy() or r.state != "trial") return {};
+        obs_ = {}; label_ = r.label; agent_ = r.agent; shape_ = r.shape;
+        resumed_ = true; stop_asked_ = never_started_ = reject_ = false; trial_start_ms_ = -1; facts_ = {};
+        stage_ = Stage::starting;
+        return {Action::start_agent, agent_};
+    }
+
+    /// The latest reading of the graph. The second question comes when there is something to show, from two standpoints or more: from one, the
+    /// drawing can fit the image while the depth and the far side are wrong.
+    Action on_trial(const TrialFacts& f, std::int64_t now_ms)
+    {
+        facts_ = f;
+        if (stage_ != Stage::trial) return {};
+        if (trial_start_ms_ < 0) trial_start_ms_ = now_ms;
+        if (f.agent_alive and f.covers and f.dissolved and f.views >= 2) { stage_ = Stage::validating; return {Action::say, second_question()}; }
+        if (stop_asked_ or now_ms - trial_start_ms_ <= trial_timeout_ms_) return {};
+        stop_asked_ = true; stage_ = Stage::ask_stop;
+        return {Action::say, std::format("{} is on trial, but {}. Shall I stop the trial?", agent_, missing())};
+    }
+
+    Action on_agent_stopped(bool ok)
+    {
+        if (stage_ != Stage::concluding or not reject_) return {};
+        if (ok) return {Action::run_reject, {}};
+        stage_ = Stage::validating;   // the files of a live agent are never moved; a new yes or no is still taken
+        return {Action::say, std::format("I could not stop {}, so nothing was removed. It is still on trial.", agent_)};
+    }
+
+    Action on_concluded(std::string_view json_line)
+    {
+        if (stage_ != Stage::concluding) return {};
+        const bool ok = concept_detail::json_str(json_line, "status") == "ok";
+        const std::string a = concept_names::with_article(label_);
+        if (not ok)
+        {
+            const std::string why = concept_detail::json_str(json_line, "reason");
+            stage_ = Stage::validating;
+            return {Action::say, std::format("I could not {} the {} concept: {}. It is still on trial.", reject_ ? "remove" : "keep", label_, why)};
+        }
+        park();
+        if (not reject_)
         {
             stage_ = Stage::done;
-            parked_.insert(obs_.id);
-            return {Action::report, std::format("done: {} now has an object covering the cluster and the residual has dissolved.", agent_)};
+            return {Action::report, std::format("The {} concept is permanent now. Its files are not committed: that is yours to do.", label_)};
         }
-        return check_timeout(now_ms);
-    }
-
-    /// Advances the clock only: the timeout report names what the LAST graph reading says is missing.
-    Action on_tick(std::int64_t now_ms)
-    {
-        if (stage_ != Stage::confirming) return {};
-        if (confirm_start_ms_ < 0) confirm_start_ms_ = now_ms;
-        return check_timeout(now_ms);
+        rejected_.insert(label_); asked_again_.erase(label_);
+        stage_ = never_started_ ? Stage::failed : Stage::done;
+        return {Action::report, std::format("{}I will not propose it again until you ask me to create a concept for {}.",
+                                            never_started_ ? std::format("{} did not start, so I have removed it. ", agent_)
+                                                           : std::format("I have removed the {} concept. ", label_), a)};
     }
 
 private:
-    Action check_timeout(std::int64_t now_ms)
+    static bool is_no(std::string_view text)
     {
-        if (now_ms - confirm_start_ms_ <= confirm_timeout_ms_) return {};
-        stage_ = Stage::failed;
-        parked_.insert(obs_.id);
-        std::string missing;
-        if (not object_seen_) missing += "no object of the new class covers the cluster's centre yet";
-        if (not residual_gone_) missing += std::string(missing.empty() ? "" : " and ") + "the residual has not dissolved";
-        return {Action::report, std::format("{} is running, but {}. I left it running.", agent_, missing)};
+        std::string t = concept_detail::lower_trim(text);
+        std::erase(t, ',');
+        while (not t.empty() and (t.back() == '.' or t.back() == '!')) t.pop_back();
+        static const std::set<std::string> no{"no", "nope", "wrong", "it is wrong", "no it is wrong", "no it's wrong", "it is not right", "no it is not right",
+                                              "no it's not right", "reject it", "no reject it", "remove it", "no remove it"};
+        return no.contains(t) or (concept_names::has_words(t, "no") and corrected_label(text, {}).has_value());
     }
 
-    /// Every terminal outcome parks the node: the owner is not asked again about a residual already handled.
-    Action fail(std::string why)
+    Action answer_create(std::string_view text, std::int64_t now_ms)
     {
-        stage_ = Stage::failed;
-        parked_.insert(obs_.id);
-        return {Action::report, std::move(why)};
+        if (now_ms - asked_ms_ <= confirm_window_ms_)
+        {
+            if (fleet::is_yes(text)) { stage_ = Stage::creating; return {Action::run_create, label_}; }
+            if (const auto other = corrected_label(text, detected_); other.has_value())
+            {
+                if (std::ranges::contains(creatable_, *other)) { label_ = *other; stage_ = Stage::creating; return {Action::run_create, label_}; }
+                park(); stage_ = Stage::idle;
+                if (std::ranges::contains(detected_, *other))
+                    return {Action::say, std::format("I already have a concept for {}, or cannot make one, so I leave this alone.", concept_names::with_article(*other))};
+                return {Action::say, std::format("My detector does not know the word {}, so I cannot learn it.", *other)};
+            }
+        }
+        park(); stage_ = Stage::idle;
+        return {};
     }
 
-    std::int64_t confirm_timeout_ms_;
+    Action stop() { stage_ = Stage::concluding; reject_ = true; return {Action::stop_agent, agent_}; }
+
+    /// The size, then what the developer should know before believing it. The numbers are stated, never compared with a limit.
+    [[nodiscard]] std::string second_question() const
+    {
+        const auto& f = facts_;
+        std::string q = std::format("This is what I learned: {}, {:.2f} x {:.2f} m and {:.2f} m high. ", concept_names::with_article(label_),
+                                    std::max(f.size.w, f.size.d), std::min(f.size.w, f.size.d), f.size.h);
+        if (shape_ == "box") q += "I model it as one solid box. ";
+        q += std::format("Its size still changes by about {} cm between views", std::lround(100.f * f.size_sd));
+        if (f.names_seen > 1) q += std::format(", and I have started it {} times", f.names_seen);
+        return q + ". Is it right?";
+    }
+
+    [[nodiscard]] std::string missing() const
+    {
+        if (not facts_.agent_alive) return "it is not running";
+        if (not facts_.covers) return std::format("no {} covers the place yet", label_);
+        std::string m;
+        if (not facts_.dissolved) m = "part of the thing is still unexplained";
+        if (facts_.views < 2) m += std::string(m.empty() ? "" : " and ") + "I have seen it from one place only";
+        return m;
+    }
+
+    /// Every outcome parks the cluster: the developer is not asked again about something already handled.
+    void park() { if (obs_.id != 0) parked_.insert_or_assign(obs_.id, label_); }
+    Action fail(std::string why) { stage_ = Stage::failed; park(); return {Action::report, std::move(why)}; }
+
+    std::int64_t trial_timeout_ms_, confirm_window_ms_ = fleet::kConfirmWindowMs;
     Stage stage_ = Stage::idle;
     ResidualObs obs_;
-    std::int64_t asked_ms_ = 0, confirm_start_ms_ = -1;
-    std::string label_, staged_dir_, agent_;
-    bool object_seen_ = false, residual_gone_ = false;
-    std::set<std::uint64_t> parked_;
-    std::int64_t confirm_window_ms_ = fleet::kConfirmWindowMs;
+    TrialFacts facts_;
+    std::int64_t asked_ms_ = 0, trial_start_ms_ = -1;
+    std::string place_, label_, agent_, shape_;
+    bool stop_asked_ = false, resumed_ = false, never_started_ = false, reject_ = false;
+    std::vector<std::string> detected_, creatable_;
+    std::set<std::string> rejected_, asked_again_;
+    std::map<std::uint64_t, std::string> parked_;   // cluster id -> the name it was given ("" = none)
 };
 
 }   // namespace rc::chat

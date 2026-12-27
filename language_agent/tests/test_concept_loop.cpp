@@ -1,4 +1,4 @@
-// ConceptLoop: the owner's yes (a NEW message), the label check, the happy sequence, failures, the confirm timeout.
+// ConceptLoop: the two permissions (create, validate), the trial between them, and the undo.
 #include "../src/concept_loop.h"
 
 #include <cstdio>
@@ -6,188 +6,216 @@
 
 using namespace rc::chat;
 using K = ConceptLoop::Action::Kind;
+using S = ConceptLoop::Stage;
 
 #define CHECK(c) do { if (not (c)) { std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); std::exit(1); } } while (0)
 
-static ResidualObs cand()
+static ResidualObs cand(std::uint64_t id = 7)
 {
     ResidualObs o{};
-    o.id = 7; o.name = "residual_7"; o.room_name = "room_1"; o.w = 2.0f; o.d = 0.9f; o.h = 0.8f;
+    o.id = id; o.name = "residual_7"; o.room_name = "room_1"; o.w = 2.0f; o.d = 0.9f; o.h = 0.8f;
     return o;
 }
-
-static const std::vector<std::string> kAccepted{"sofa", "armchair", "monitor"};
-static const char* kCreateOk = R"({"status":"ok","stage":"gate","reason":"","staged_dir":"/tmp/staging/sofa","class":"sofa"})";
-static const char* kInstallOk = R"({"status":"ok","agent":"sofa_concept","agent_id":41,"reason":""})";
-
-// drives the loop to the confirming stage
-static void to_confirming(ConceptLoop& l)
+static ConceptLoop make(std::int64_t timeout = 180000)
 {
-    CHECK(l.on_candidate(cand(), 0).kind == K::say);
-    CHECK(l.on_owner_message("yes", true, 1000).kind == K::look);
+    ConceptLoop l(timeout);
+    l.set_vocabulary({"sofa", "chair", "armchair", "bathtub", "sink", "tv stand"}, {"armchair", "bathtub", "sink", "tv stand"});
+    return l;
+}
+static VlmAnswer vlm(const char* label) { return {label, "d"}; }
+static const char* kCreateOk = R"({"status":"ok","stage":"gate","reason":"","staged_dir":"/tmp/staging/bathtub","class":"bathtub","shape":"parts"})";
+static const char* kCreateBox = R"({"status":"ok","stage":"gate","reason":"","staged_dir":"/tmp/staging/bathtub","class":"bathtub","shape":"box"})";
+static const char* kInstallOk = R"({"status":"ok","agent":"bathtub_concept","agent_id":41,"reason":""})";
+static const char* kAccepted = R"({"status":"ok","state":"permanent","reason":"","missing":""})";
+static const char* kRejected = R"({"status":"ok","state":"rejected","reason":"","missing":""})";
+
+static void to_asked(ConceptLoop& l)
+{
+    CHECK(l.on_candidate(cand(), 0, "in front of me").kind == K::look);
     CHECK(l.on_look_done(true, "").kind == K::ask_vlm);
-    CHECK(l.on_vlm(VlmAnswer{"sofa", "a grey sofa"}, kAccepted).kind == K::run_create);
-    CHECK(l.on_create(kCreateOk).kind == K::run_install);
-    CHECK(l.on_install(kInstallOk).kind == K::start_agent);
-    CHECK(l.on_agent_started(true).kind == K::none);
-    CHECK(l.stage() == ConceptLoop::Stage::confirming);
+    CHECK(l.on_names(vlm("bathtub"), "bathtub", 0).kind == K::say);
+    CHECK(l.stage() == S::asked);
 }
-
-static void test_question_says_where_it_is()
+static void to_trial(ConceptLoop& l, const char* created = kCreateOk)
 {
-    CHECK(where_of_turn(0) == "in front of me");
-    CHECK(where_of_turn(-45) == "in front of me");
-    CHECK(where_of_turn(90) == "to my left");
-    CHECK(where_of_turn(-100) == "to my right");
-    CHECK(where_of_turn(180) == "behind me");
-    CHECK(where_of_turn(-150) == "behind me");
-    ConceptLoop l;
-    const auto a = l.on_candidate(cand(), 0, where_of_turn(10));
-    CHECK(a.kind == K::say and a.text == "There is something unexplained in front of me. Shall I find out what it is?");
-}
-
-static void test_yes_must_be_new_message()
-{
-    ConceptLoop l;
-    const auto a = l.on_candidate(cand(), 0);
-    CHECK(a.kind == K::say and a.text.find("room_1") != std::string::npos);
-    CHECK(l.on_owner_message("yes", false, 500).kind == K::none);      // the same old message
-    CHECK(l.stage() == ConceptLoop::Stage::asked);
-    CHECK(l.on_owner_message("yes", true, fleet::kConfirmWindowMs + 1).kind == K::none);   // too late: parked
-    CHECK(l.stage() == ConceptLoop::Stage::idle);
-    CHECK(l.on_candidate(cand(), 90000).kind != K::say);           // parked, not raised again
-    ConceptLoop m;
-    m.on_candidate(cand(), 0);
-    CHECK(m.on_owner_message("no, leave it", true, 100).kind == K::none);
-    CHECK(m.on_candidate(cand(), 200).kind == K::none);
-    ConceptLoop n;
-    n.on_candidate(cand(), 0);
-    CHECK(n.on_owner_message("yes", true, 100).kind == K::look);
-}
-
-static void test_empty_vocabulary_stops_before_the_vlm()
-{
-    ConceptLoop l;
-    CHECK(l.on_no_vocabulary().kind == K::none);   // not in the vlm stage: ignored
-    l.on_candidate(cand(), 0); l.on_owner_message("yes", true, 10); l.on_look_done(true, "");
-    const auto a = l.on_no_vocabulary();
-    CHECK(a.kind == K::report and a.text.find("nothing to ask the VLM") != std::string::npos);
-    CHECK(l.stage() == ConceptLoop::Stage::failed);
-}
-
-static void test_label_not_accepted_fails_with_message()
-{
-    ConceptLoop l;
-    l.on_candidate(cand(), 0); l.on_owner_message("yes", true, 10); l.on_look_done(true, "");
-    const auto a = l.on_vlm(VlmAnswer{"potted plant", "a plant"}, kAccepted);
-    CHECK(a.kind == K::report and a.text.find("potted plant") != std::string::npos);
-    CHECK(l.stage() == ConceptLoop::Stage::failed);
-    ConceptLoop m;
-    m.on_candidate(cand(), 0); m.on_owner_message("yes", true, 10); m.on_look_done(true, "");
-    const auto b = m.on_vlm(std::unexpected(std::string("no reply")), kAccepted);
-    CHECK(b.kind == K::report and b.text.find("no reply") != std::string::npos);
-    ConceptLoop k;
-    k.on_candidate(cand(), 0); k.on_owner_message("yes", true, 10);
-    const auto c = k.on_look_done(false, "not in view");
-    CHECK(c.kind == K::report and c.text.find("not in view") != std::string::npos);
-}
-
-static void test_happy_path_sequence()
-{
-    ConceptLoop l;
-    CHECK(l.on_candidate(cand(), 0).kind == K::say);
-    CHECK(l.on_owner_message("yes", true, 1000).kind == K::look);
-    CHECK(l.on_look_done(true, "").kind == K::ask_vlm);
-    const auto cr = l.on_vlm(VlmAnswer{"  Sofa ", "a grey sofa"}, kAccepted);
-    CHECK(cr.kind == K::run_create and cr.text == "sofa");
-    const auto in = l.on_create(kCreateOk);
-    CHECK(in.kind == K::run_install and in.text == "/tmp/staging/sofa");
+    to_asked(l);
+    CHECK(l.on_owner_message("yes", true, 1000).kind == K::run_create);
+    CHECK(l.on_create(created).kind == K::run_install);
     const auto st = l.on_install(kInstallOk);
-    CHECK(st.kind == K::start_agent and st.text == "sofa_concept");
+    CHECK(st.kind == K::start_agent and st.text == "bathtub_concept");
     CHECK(l.on_agent_started(true).kind == K::none);
-    CHECK(l.on_graph(false, false, 2000).kind == K::none);
-    const auto rep = l.on_graph(true, true, 3000);
-    CHECK(rep.kind == K::report and rep.text.find("done") != std::string::npos);
-    CHECK(l.stage() == ConceptLoop::Stage::done);
+    CHECK(l.stage() == S::trial);
 }
-
-static void test_create_failure_reports_stage_and_reason()
+static TrialFacts good()
 {
-    ConceptLoop l;
-    l.on_candidate(cand(), 0); l.on_owner_message("yes", true, 10); l.on_look_done(true, "");
-    l.on_vlm(VlmAnswer{"sofa", "d"}, kAccepted);
-    const auto a = l.on_create(R"({"status":"failed","stage":"synthetic-fit","reason":"ANEES 9.1 > bound","staged_dir":"","class":"sofa"})");
-    CHECK(a.kind == K::report and a.text.find("synthetic-fit") != std::string::npos
-          and a.text.find("ANEES 9.1 > bound") != std::string::npos);
-    CHECK(l.stage() == ConceptLoop::Stage::failed);
-    ConceptLoop m;
-    m.on_candidate(cand(), 0); m.on_owner_message("yes", true, 10); m.on_look_done(true, "");
-    m.on_vlm(VlmAnswer{"sofa", "d"}, kAccepted); m.on_create(kCreateOk);
-    const auto b = m.on_install(R"({"status":"failed","agent":"","agent_id":0,"reason":"id clash"})");
-    CHECK(b.kind == K::report and b.text.find("id clash") != std::string::npos);
-    ConceptLoop k;
-    k.on_candidate(cand(), 0); k.on_owner_message("yes", true, 10); k.on_look_done(true, "");
-    k.on_vlm(VlmAnswer{"sofa", "d"}, kAccepted); k.on_create(kCreateOk); k.on_install(kInstallOk);
-    CHECK(k.on_agent_started(false).kind == K::report);
+    TrialFacts f;
+    f.covers = f.dissolved = f.agent_alive = true;
+    f.views = 2; f.size = {1.70f, 0.75f, 0.58f}; f.size_sd = 0.12f; f.names_seen = 1;
+    return f;
 }
 
-static void test_confirm_timeout_reports_and_keeps_agent()
+static void first_question()
 {
-    ConceptLoop l(180000);
-    to_confirming(l);
-    CHECK(l.on_tick(1000).kind == K::none);
-    CHECK(l.on_graph(true, false, 100000).kind == K::none);
-    const auto a = l.on_graph(true, false, 1000 + 180001);
-    CHECK(a.kind == K::report);
-    CHECK(a.text.find("dissolved") != std::string::npos and a.text.find("sofa_concept") != std::string::npos);
-    CHECK(a.kind != K::none);                               // and never a stop action: the enum has none
-    CHECK(l.stage() == ConceptLoop::Stage::failed);
-    ConceptLoop m(180000);
-    to_confirming(m);
-    m.on_tick(0);
-    const auto b = m.on_tick(180001);
-    CHECK(b.kind == K::report and b.text.find("object") != std::string::npos);
+    CHECK(where_of_turn(-45) == "in front of me" and where_of_turn(90) == "to my left" and where_of_turn(-100) == "to my right"
+          and where_of_turn(-150) == "behind me");
+    const auto ask = [](const std::expected<VlmAnswer, std::string>& v, std::optional<std::string> r, std::string_view where = "in front of me")
+    {
+        auto l = make();
+        l.on_candidate(cand(), 0, where); l.on_look_done(true, "");
+        return l.on_names(v, r, 0);
+    };
+    CHECK(ask(vlm("bathtub"), "bathtub").text == "There is something unexplained in front of me. I think it is a bathtub. Shall I create a concept for it?");
+    CHECK(ask(vlm("armchair"), "armchair").text == "There is something unexplained in front of me. I think it is an armchair. Shall I create a concept for it?");
+    CHECK(ask(vlm("sink"), "bathtub").text == "There is something unexplained in front of me. The detector calls it a bathtub, but to me it looks like a sink. Shall I create a concept for a bathtub?");
+    CHECK(ask(std::unexpected(std::string("timeout")), "bathtub").text == "There is something unexplained in front of me. The detector calls it a bathtub. Shall I create a concept for it?");
+    CHECK(ask(vlm("bathtub"), "bathtub", "").text.starts_with("There is something unexplained in room_1."));
 }
-
-static void test_done_needs_both_object_and_dissolve()
+static void no_question_without_a_name()
 {
-    ConceptLoop l;
-    to_confirming(l);
-    CHECK(l.on_graph(true, false, 10).kind == K::none);
-    CHECK(l.on_graph(false, true, 20).kind == K::none);
-    CHECK(l.stage() == ConceptLoop::Stage::confirming);
-    CHECK(l.on_graph(true, true, 30).kind == K::report);
+    auto l = make();
+    l.on_candidate(cand(), 0, ""); l.on_look_done(true, "");
+    CHECK(l.on_names(vlm("bathtub"), std::nullopt, 0).kind == K::none);         // no mask with a usable label
+    CHECK(l.stage() == S::idle and l.on_candidate(cand(), 1, "").kind == K::none);   // parked
+    CHECK(l.on_candidate(cand(8), 1, "").kind == K::look);                      // another cluster is not
+    l.on_look_done(true, "");
+    CHECK(l.on_names(vlm("none"), "bathtub", 0).kind == K::none);
+    CHECK(l.on_candidate(cand(8), 2, "").kind == K::none);
+    auto m = make();
+    m.on_candidate(cand(), 0, "");
+    CHECK(m.on_names(std::unexpected(std::string("not asked")), std::nullopt, 0).kind == K::none and m.stage() == S::idle);   // the VLM call is saved
+    auto k = make();
+    k.on_candidate(cand(), 0, "");
+    CHECK(k.on_look_done(false, "no picture").kind == K::none and k.stage() == S::idle);   // nobody was asked, nobody is told
+    CHECK(k.on_candidate(cand(), 1, "").kind == K::look);                                  // and it is looked at again
 }
-
-static void test_terminal_outcomes_park_the_node()
+static void answers_to_the_first_question()
 {
-    ConceptLoop l;
-    l.on_candidate(cand(), 0); l.on_owner_message("yes", true, 10); l.on_look_done(true, "");
-    l.on_vlm(VlmAnswer{"sofa", "d"}, kAccepted);
-    l.on_create(R"({"status":"failed","stage":"gate","reason":"x","staged_dir":"","class":"sofa"})");
-    CHECK(l.on_candidate(cand(), 20).kind == K::none);
-    ConceptLoop m;
-    to_confirming(m);
-    m.on_graph(true, true, 5);
-    CHECK(m.on_candidate(cand(), 6).kind == K::none);
-    ConceptLoop k(100);
-    to_confirming(k);
-    k.on_tick(0); k.on_tick(101);
-    CHECK(k.on_candidate(cand(), 200).kind == K::none);
+    { auto l = make(); to_asked(l); const auto a = l.on_owner_message("yes", true, 9); CHECK(a.kind == K::run_create and a.text == "bathtub"); }
+    { auto l = make(); to_asked(l); CHECK(l.on_owner_message("yes", false, 9).kind == K::none and l.stage() == S::asked); }
+    { auto l = make(); to_asked(l); CHECK(l.on_owner_message("yes", true, fleet::kConfirmWindowMs + 1).kind == K::none and l.stage() == S::idle); }
+    { auto l = make(); to_asked(l); CHECK(l.on_owner_message("no", true, 9).kind == K::none and l.on_candidate(cand(), 10, "").kind == K::none); }
+    { auto l = make(); to_asked(l); const auto a = l.on_owner_message("no, it is an armchair", true, 9); CHECK(a.kind == K::run_create and a.text == "armchair"); }
+    { auto l = make(); to_asked(l); const auto a = l.on_owner_message("No, it's a TV stand.", true, 9); CHECK(a.kind == K::run_create and a.text == "tv stand"); }
+    { auto l = make(); to_asked(l); const auto a = l.on_owner_message("no, it is a piano", true, 9);
+      CHECK(a.kind == K::say and a.text == "My detector does not know the word piano, so I cannot learn it." and l.stage() == S::idle
+            and l.on_candidate(cand(), 10, "").kind == K::none); }
+    { auto l = make(); to_asked(l); const auto a = l.on_owner_message("no, it is a sofa", true, 9);
+      CHECK(a.kind == K::say and a.text == "I already have a concept for a sofa, or cannot make one, so I leave this alone." and l.stage() == S::idle); }
 }
-
-static void test_timeout_names_last_reading_only()
+static void failures_before_the_trial()
 {
-    ConceptLoop l(1000);
-    to_confirming(l);
-    CHECK(l.on_graph(true, false, 0).kind == K::none);
-    CHECK(l.on_tick(500).kind == K::none);
-    const auto a = l.on_tick(1001);
-    CHECK(a.kind == K::report and a.text.find("dissolved") != std::string::npos
-          and a.text.find("object") == std::string::npos);
+    auto l = make(); to_asked(l); l.on_owner_message("yes", true, 10);
+    const auto a = l.on_create(R"({"status":"failed","stage":"synthetic-fit","reason":"ANEES 9.1 > bound","staged_dir":"","class":"bathtub"})");
+    CHECK(a.kind == K::report and a.text.contains("synthetic-fit") and a.text.contains("ANEES 9.1 > bound"));
+    CHECK(l.stage() == S::failed and l.on_candidate(cand(), 20, "").kind == K::none);
+    auto m = make(); to_asked(m); m.on_owner_message("yes", true, 10); m.on_create(kCreateOk);
+    CHECK(m.on_install(R"({"status":"failed","agent":"","agent_id":0,"reason":"id clash"})").text.contains("id clash"));
+    // installed but it does not start: undone at once, and said
+    auto k = make(); to_asked(k); k.on_owner_message("yes", true, 10); k.on_create(kCreateOk); k.on_install(kInstallOk);
+    CHECK(k.on_agent_started(false).kind == K::run_reject);
+    const auto r = k.on_concluded(kRejected);
+    CHECK(r.kind == K::report and r.text.contains("did not start") and k.stage() == S::failed);
 }
+static void second_question()
+{
+    auto l = make(); to_trial(l);
+    TrialFacts f = good();
+    for (auto spoil : {+[](TrialFacts& x) { x.covers = false; }, +[](TrialFacts& x) { x.dissolved = false; },
+                       +[](TrialFacts& x) { x.views = 1; }, +[](TrialFacts& x) { x.agent_alive = false; }})
+    { TrialFacts x = f; spoil(x); CHECK(l.on_trial(x, 2000).kind == K::none); }
+    const auto q = l.on_trial(f, 3000);
+    CHECK(q.kind == K::say and q.text == "This is what I learned: a bathtub, 1.70 x 0.75 m and 0.58 m high. Its size still changes by about 12 cm between views. Is it right?");
+    CHECK(l.stage() == S::validating and l.on_trial(f, 3001).kind == K::none);   // once
+    auto m = make(); to_trial(m, kCreateBox);
+    f.names_seen = 3; f.size = {0.75f, 1.70f, 0.58f};
+    CHECK(m.on_trial(f, 3000).text == "This is what I learned: a bathtub, 1.70 x 0.75 m and 0.58 m high. I model it as one solid box. "
+                                      "Its size still changes by about 12 cm between views, and I have started it 3 times. Is it right?");
+}
+static void answers_to_the_second_question()
+{
+    auto l = make(); to_trial(l); l.on_trial(good(), 2000);
+    CHECK(l.on_owner_message("yes", false, 1).kind == K::none);
+    for (const char* s : {"where are you?", "no idea", "go to the kitchen", "not yet"})
+        CHECK(l.on_owner_message(s, true, 10'000'000).kind == K::none and l.stage() == S::validating);   // it stays open, however long
+    CHECK(l.on_owner_message("Yes.", true, 20'000'000).kind == K::run_accept and l.stage() == S::concluding);
+    const auto r = l.on_concluded(kAccepted);
+    CHECK(r.kind == K::report and r.text == "The bathtub concept is permanent now. Its files are not committed: that is yours to do." and l.stage() == S::done);
 
-static void test_parsers()
+    auto m = make(); to_trial(m); m.on_trial(good(), 2000);
+    const auto stop = m.on_owner_message("no", true, 10);
+    CHECK(stop.kind == K::stop_agent and stop.text == "bathtub_concept");
+    CHECK(m.on_agent_stopped(true).kind == K::run_reject);
+    const auto x = m.on_concluded(kRejected);
+    CHECK(x.kind == K::report and x.text == "I have removed the bathtub concept. I will not propose it again until you ask me to create a concept for a bathtub.");
+    CHECK(m.stage() == S::done and m.rejected("bathtub") and m.on_candidate(cand(), 11, "").kind == K::none);
+    auto n = make(); to_trial(n); n.on_trial(good(), 2000);
+    CHECK(n.on_owner_message("no, it is an armchair", true, 10).kind == K::stop_agent);
+}
+static void yes_while_the_agent_is_down()
+{
+    auto l = make(); to_trial(l); l.on_trial(good(), 2000);
+    TrialFacts f = good(); f.agent_alive = false;
+    l.on_trial(f, 2100);
+    const auto a = l.on_owner_message("yes", true, 10);
+    CHECK(a.kind == K::say and a.text.contains("bathtub_concept is not running") and l.stage() == S::trial);
+    CHECK(l.on_trial(good(), 2200).kind == K::say);   // back again: asked again
+}
+static void conclusion_failures()
+{
+    auto l = make(); to_trial(l); l.on_trial(good(), 2000); l.on_owner_message("yes", true, 10);
+    const auto a = l.on_concluded(R"({"status":"failed","state":"trial","reason":"config not writable","missing":""})");
+    CHECK(a.kind == K::say and a.text.contains("config not writable") and l.stage() == S::validating);   // a yes or a no still works
+    CHECK(l.on_owner_message("yes", true, 11).kind == K::run_accept);
+    auto m = make(); to_trial(m); m.on_trial(good(), 2000); m.on_owner_message("no", true, 10);
+    const auto s = m.on_agent_stopped(false);
+    CHECK(s.kind == K::say and s.text.contains("could not stop") and m.stage() == S::validating);        // files are never moved under a live agent
+}
+static void trial_with_nothing_to_show()
+{
+    auto l = make(1000); to_trial(l);
+    TrialFacts f = good(); f.dissolved = false; f.views = 1;
+    CHECK(l.on_trial(f, 5000).kind == K::none and l.on_trial(f, 6000).kind == K::none);
+    const auto q = l.on_trial(f, 6001);
+    CHECK(q.kind == K::say and q.text == "bathtub_concept is on trial, but part of the thing is still unexplained and I have seen it from one place only. Shall I stop the trial?");
+    CHECK(l.stage() == S::ask_stop and l.on_trial(good(), 6002).kind == K::none);      // one question at a time
+    CHECK(l.on_owner_message("no", true, 6003).kind == K::none and l.stage() == S::trial);
+    CHECK(l.on_trial(f, 99999).kind == K::none);                                       // not asked again
+    CHECK(l.on_trial(good(), 100000).kind == K::say and l.stage() == S::validating);
+    auto m = make(1000); to_trial(m);
+    TrialFacts none;
+    m.on_trial(none, 0);
+    CHECK(m.on_trial(none, 1001).text == "bathtub_concept is on trial, but it is not running. Shall I stop the trial?");
+    CHECK(m.on_owner_message("yes", true, 1002).kind == K::stop_agent);
+    auto k = make(1000); to_trial(k);
+    none.agent_alive = true;
+    k.on_trial(none, 0);
+    CHECK(k.on_trial(none, 1001).text.contains("no bathtub covers the place"));
+}
+static void restart_during_a_trial()
+{
+    auto l = make();
+    const TrialRecord r{.state = "trial", .cls = "bathtub", .label = "bathtub", .agent = "bathtub_concept", .run_dir = "/r", .shape = "box"};
+    const auto a = l.resume_trial(r);
+    CHECK(a.kind == K::start_agent and a.text == "bathtub_concept" and l.busy());
+    CHECK(l.on_candidate(cand(), 0, "").kind == K::none);
+    CHECK(l.on_agent_started(true).kind == K::none and l.stage() == S::trial);
+    CHECK(l.on_trial(good(), 10).text.contains("one solid box"));
+    auto m = make(); m.resume_trial(r);
+    const auto s = m.on_agent_started(false);                                          // a trial is not undone by a failed restart
+    CHECK(s.kind == K::say and s.text.contains("did not start") and m.stage() == S::trial);
+    CHECK(make().resume_trial({.state = "permanent", .cls = "a", .label = "a", .agent = "a_concept", .run_dir = "/r", .shape = ""}).kind == K::none);
+}
+static void asked_for_again()
+{
+    auto l = make(); to_asked(l); l.on_owner_message("no", true, 9);
+    const auto a = l.on_request("bathtub");
+    CHECK(a.kind == K::say and a.text == "All right. When I see something unexplained that could be a bathtub, I will ask you.");
+    CHECK(not l.rejected("bathtub") and l.on_candidate(cand(), 10, "").kind == K::look);
+    auto m = make(); m.set_rejected({"sink"});
+    CHECK(m.rejected("sink")); m.on_request("sink"); CHECK(not m.rejected("sink"));
+    m.set_rejected({"sink"}); CHECK(not m.rejected("sink"));                           // the old record on disk does not bring it back
+}
+static void parsers()
 {
     CHECK(parse_vlm_answer(R"({"label":" Sofa ","description":"grey"})").value().label == "sofa");
     CHECK(not parse_vlm_answer(R"({"label":"  ","description":"x"})").has_value());
@@ -196,10 +224,8 @@ static void test_parsers()
 
 int main()
 {
-    test_question_says_where_it_is();
-    test_yes_must_be_new_message(); test_label_not_accepted_fails_with_message(); test_empty_vocabulary_stops_before_the_vlm(); test_happy_path_sequence();
-    test_create_failure_reports_stage_and_reason(); test_confirm_timeout_reports_and_keeps_agent();
-    test_done_needs_both_object_and_dissolve(); test_terminal_outcomes_park_the_node();
-    test_timeout_names_last_reading_only(); test_parsers();
+    first_question(); no_question_without_a_name(); answers_to_the_first_question(); failures_before_the_trial(); second_question();
+    answers_to_the_second_question(); yes_while_the_agent_is_down(); conclusion_failures(); trial_with_nothing_to_show();
+    restart_during_a_trial(); asked_for_again(); parsers();
     std::printf("test_concept_loop: all passed\n");
 }

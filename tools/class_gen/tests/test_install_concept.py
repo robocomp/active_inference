@@ -100,3 +100,12 @@ def test_install_refuses_a_card_without_its_layer_spread(repo, staged, shape, wh
     r = ic.install(staged, set(), repo)
     assert r["status"] == "failed" and why in r["reason"]
     assert not (repo / "sofa_concept").exists() and not (repo / "common/concept_manifest/sofa.concept.toml").exists()
+
+
+@pytest.mark.parametrize("n, shape", [(1, "box"), (3, "parts")])
+def test_the_trial_says_whether_the_card_is_one_box(repo, staged, tmp_path, n, shape):
+    """The second question states it, also after a restart."""
+    with open(staged / "sofa.concept.toml", "a") as f:
+        f.write('[[shape.part]]\nname = "p"\n' * n)
+    assert ic.install(staged, set(), repo, tmp_path)["status"] == "ok"
+    assert json.loads((tmp_path / "trial.json").read_text())["shape"] == shape

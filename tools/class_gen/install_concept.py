@@ -103,7 +103,8 @@ def install(staged: Path, live_ids, repo: Path = REPO, run_dir=None) -> dict:
         _register(repo, cls, agent_id)
         if run_dir is not None:
             trial = {"state": "trial", "class": cls, "label": tomllib.loads(cfg).get("Concept", {}).get("Label", cls), "agent": agent,
-                     "agent_id": agent_id, "files": [agent, str(manifest.relative_to(repo))], "created": datetime.date.today().isoformat()}
+                     "agent_id": agent_id, "files": [agent, str(manifest.relative_to(repo))], "created": datetime.date.today().isoformat(),
+                     "shape": "box" if len(tomllib.loads(card)["shape"].get("part", [])) <= 1 else "parts"}
             (Path(run_dir) / "trial.json").write_text(json.dumps(trial, indent=2) + "\n", encoding="utf-8")
     except Exception as e:   # roll back exactly what this run created (both paths were checked absent above)
         shutil.rmtree(folder, ignore_errors=True)
