@@ -2,6 +2,7 @@
 #include "../src/human.h"
 #include "../src/repertory.h"
 
+#include <clocale>
 #include <cmath>
 #include <cstdio>
 #include <print>
@@ -314,8 +315,60 @@ static void test_family_reliability_from_records()
     CHECK(std::abs(rc::reported::report_llr(family_reliability(h.reports, rc::reported::Family::object)) - 1.386) < 1e-3);
 }
 
+// ask when unsure, step 2 (spec 2026-12-27): the answers to the robot's questions are their own family of reports
+static void test_confirmation_claims_round_trip()
+{
+    using namespace rc::reported;
+    for (const Predicate p : {Predicate::is_a, Predicate::is_not, Predicate::exists, Predicate::not_there, Predicate::size, Predicate::pose_ok, Predicate::pose_off})
+    {
+        const auto r = decode_claim(encode_claim({p, "sofa_1#sofa"}));
+        CHECK(r.has_value() and r->predicate == p and r->target == "sofa_1#sofa");
+        CHECK(family_of(p) == Family::confirmation);
+    }
+    for (const char* loc : {"C", "es_ES.UTF-8"})
+    {
+        std::setlocale(LC_ALL, loc);
+        CHECK(encode_size({"sofa_1", 'w', 0.9, 0.05}) == "sofa_1#w#0.9#0.05");
+        const auto z = decode_size("sofa_1#w#0.9#0.05");
+        CHECK(z.has_value() and z->object == "sofa_1" and z->dof == 'w' and z->value_m == 0.9 and z->rounding_m == 0.05);
+        for (const char* bad : {"", "sofa_1", "sofa_1#w#0.9", "#w#0.9#0.05", "sofa_1#x#0.9#0.05", "sofa_1#wd#0.9#0.05", "sofa_1#w#0,9#0.05",
+                                "sofa_1#w#-0.9#0.05", "sofa_1#w#0#0.05", "sofa_1#w#nan#0.05", "sofa_1#w#inf#0.05", "sofa_1#w#0.9#0", "sofa_1#w#0.9#0.05#1"})
+            CHECK(not decode_size(bad).has_value());
+    }
+    std::setlocale(LC_ALL, "C");
+}
+static void test_confirmation_trust()
+{
+    Human h;
+    CHECK(std::abs(rc::reported::report_llr(family_reliability(h.reports, rc::reported::Family::confirmation)) - 4.595) < 1e-3);
+    CHECK(std::abs(rc::reported::report_llr(family_reliability(h.reports, rc::reported::Family::door)) - 1.386) < 1e-3);
+}
+// The newer answer to the SAME question replaces the older; another question about the same object does not.
+static void test_newer_answer_supersedes_by_question()
+{
+    auto r = repertory();
+    HumanBook b;
+    const auto say = [&](const char* c, std::uint64_t stamp) { CHECK(b.apply(Claim{ClaimKind::observes, c, 0, "x", stamp}, r, 1000).text == "recorded"); };
+    say("size|sofa_1#w#0.9#0.05", 1);
+    say("size|sofa_1#d#0.8#0.05", 2);
+    say("is_a|sofa_1#sofa", 3);
+    say("size|sofa_1#w#1.05#0.05", 4);
+    say("is_not|sofa_1#sofa", 5);
+    say("size|sofa_2#w#1.05#0.05", 6);
+    const auto& rs = b.human().reports;
+    CHECK(rs.size() == 6);
+    if (rs.size() == 6)
+    {
+        CHECK(rs[0].superseded_by == 4 and rs[1].superseded_by == 0 and rs[2].superseded_by == 5);
+        CHECK(rs[3].superseded_by == 0 and rs[4].superseded_by == 0 and rs[5].superseded_by == 0);
+    }
+}
+
 int main()
 {
+    test_confirmation_claims_round_trip();
+    test_confirmation_trust();
+    test_newer_answer_supersedes_by_question();
     test_second_slower_replaces_first();
     test_observes_recorded();
     test_family_reliability_from_records();

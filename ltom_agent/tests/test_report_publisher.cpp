@@ -340,8 +340,31 @@ static void stale_report_nodes_swept()
     CHECK(f.count() == 0);
 }
 
+// ask when unsure, step 2: an answer is published for the owner agent; the gone/moved and door outcome code leaves it alone
+static void confirmation_published_not_scored()
+{
+    Fixture f;
+    f.remember();
+    f.say("exists|" + kMem, 90);                             // even when it names a memory
+    f.say("size|sofa_1#w#0.9#0.05", 91);
+    f.pub->sync(f.book);
+    const auto n = f.G->get_node("ltom_report_91");
+    CHECK(n.has_value());
+    if (n)
+    {
+        CHECK(f.G->get_attrib_by_name<report_predicate_att>(*n).value_or("") == "size");
+        CHECK(f.G->get_attrib_by_name<report_target_att>(*n).value_or("") == "sofa_1#w#0.9#0.05");
+        CHECK(near(f.G->get_attrib_by_name<report_llr_att>(*n).value_or(0.f), 4.595));
+    }
+    link(f, 0.0, false, 1.f, true);
+    CHECK(ltom::score_object_reports(f.book, f.rep) == 0);
+    ltom::apply_object_reports(f.book, f.rep);
+    CHECK(f.rep.entries().at(kUid).report_logit == 0.0);
+}
+
 int main()
 {
+    confirmation_published_not_scored();
     report_node_published_with_llr();
     door_outcome_scores_once();
     scored_report_releases_logit();

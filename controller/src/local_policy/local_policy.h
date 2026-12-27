@@ -101,6 +101,8 @@ struct Decision { enum class Mode { Drive, Release, Arrived, Stuck, Blind } mode
                   // held for horizon_s then braked, plan_dur1 in all; for a Drive whose rate came from a continuation,
                   // that continuation from rest (plan_v2, plan_w2) held for horizon_s then braked, plan_dur2 in all
                   float plan_dur1 = 0.f, plan_v2 = 0.f, plan_w2 = 0.f, plan_dur2 = 0.f; bool plan_has_cont = false;
+                  // how long phase 1 is held (s): horizon_s, or less when a turn in place reaches its goal sooner (hold_to_goal); 0 = horizon_s
+                  float plan_hold1 = 0.f;
                   // review fix round 5 — each phase's predicted END STATE where its hold ends as executed: the heading
                   // change (rad) and the field descent (m) over that phase (Drive plans; zeros otherwise)
                   float plan_turn1 = 0.f, plan_descent1 = 0.f, plan_turn2 = 0.f, plan_descent2 = 0.f;

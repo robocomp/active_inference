@@ -1789,6 +1789,7 @@ float CountableFitter::run_inference(CountableInstance& inst, const CountableObs
             if (mode_say and inst.replay) inst.replay->mode_prior(birth_mode_logodds);
         }
         inst.ai2_initialized = true;
+        rc::countable::restate(inst);                                                  // answers that were waiting for a belief
         std::print("[{}] cold-start state: cx={:.2f} cy={:.2f} H={:.2f} w={:.2f} h={:.2f} yaw={:.2f}\n",
                    inst.node_name, s0.cx, s0.cy, s0.H, s0.w, s0.h, s0.yaw);
     }

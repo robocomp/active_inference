@@ -404,6 +404,17 @@ int main()
         CHECK("orient O: settled predicate", orient_settled(shy, t, prm, high) and not orient_settled(shy, t, prm, low)
               and orient_settled(shy, t, prm, std::nullopt) and not orient_settled({.pos = {0.f, 0.f}, .theta = 0.f}, t, prm, std::nullopt));
     }
+    // ---- 4i'b. 2026-12-27: the turn of an orient is asked about only at its standpoint (tours ES/ET/EU gave up a sofa approach
+    //   metres short of it). Tour EU: robot at (1.31,-0.11), sofa_5's standpoint (2.43,-2.74); no precondition clause.
+    {
+        ControllerTargetInfo t; t.from_affordance = true; t.room_pos = {2.43f, -2.74f}; t.yaw_rad = -kPi;
+        GoalAdapterParams prm; prm.tol_xy = 0.25f;
+        const ControllerRobotPose passing{.pos = {1.31f, -0.11f}, .theta = -0.5f * kPi}, there{.pos = {2.35f, -2.60f}, .theta = 0.f};
+        CHECK("orient EU: 2.9 m from the standpoint -> not settled, the turn is not judged there", not orient_settled(passing, t, prm, std::nullopt));
+        const auto g = goal_for_target(t, passing, std::nullopt, GoalMode::Orient, false, prm, std::nullopt);
+        CHECK("orient EU: ...and it is driven to the standpoint", g and g->goal.kind == Goal::Kind::Place and (g->goal.p - t.room_pos).norm() < 1e-6f);
+        CHECK("orient EU: at the standpoint -> settled, the turn is judged", orient_settled(there, t, prm, std::nullopt));
+    }
     // ---- 4i''. Task O fix round 1: the precondition comes from the active contract's OWN clause; the goal is toward the PUBLISHED
     //   target with the repair as an admissible substitute only; Place completes on the same probability.
     {

@@ -112,6 +112,13 @@ inline std::string report_state_words(rc::reported::Predicate p)
         case rc::reported::Predicate::door_shut: return "is shut";
         case rc::reported::Predicate::gone: return "is gone";
         case rc::reported::Predicate::moved: return "has moved";
+        case rc::reported::Predicate::is_a: return "is what I take it for";
+        case rc::reported::Predicate::is_not: return "is not what I took it for";
+        case rc::reported::Predicate::exists: return "is there";
+        case rc::reported::Predicate::not_there: return "is not there";
+        case rc::reported::Predicate::size: return "has that size";
+        case rc::reported::Predicate::pose_ok: return "is where I drew it";
+        case rc::reported::Predicate::pose_off: return "is not where I drew it";
     }
     return "is gone";
 }
@@ -413,7 +420,7 @@ template <typename NameOf>
     {
         const auto rep = rc::reported::decode_claim(r.predicate + "|" + r.target);
         if (not rep) continue;
-        std::string subject = r.target;
+        std::string subject = r.target.substr(0, r.target.find('#'));   // an answer's target carries its value after '#'
         if (r.target.starts_with("mem:"))
         {
             std::uint64_t uid = 0;
@@ -435,6 +442,7 @@ template <typename NameOf>
                 case rc::reported::Predicate::door_open: o += "; I looked: it was shut"; break;
                 case rc::reported::Predicate::gone: o += "; I looked: it was there"; break;
                 case rc::reported::Predicate::moved: o += "; I looked: it had not moved"; break;
+                default: o += "; I looked: it was not so"; break;   // the answers about one object
             }
         }
     }

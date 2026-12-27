@@ -237,6 +237,7 @@ int main()
                == "I noted that door_2 is shut; I will weigh it, and check when I pass."); ++checks;
         assert(claim_recorded_words(HumanClaim{.kind = "observes", .value = "moved|mem:41"}, "chair_36")
                == "I noted that chair_36 has moved; I will weigh it, and check when I pass."); ++checks;
+        assert(rc::chat::report_state_words(rc::reported::Predicate::size) == std::string("has that size")); ++checks;
     }
     {   // an object in view is refused (my own view decides); one with no memory uid is refused; a remembered one passes
         auto lv = [](std::string n, std::uint64_t uid) {

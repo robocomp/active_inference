@@ -8,6 +8,9 @@
 //   (2) The σ of cx is far above √R (the pinned answer) and cx − w/2 is known to about √R.
 //   (3) 200 repeats of the same face: w and its σ do not move; cx moves by < tol_sigma·σ and σ_cx never falls below the floor √(Pc − Pc²/(Pc + Pw/4)).
 //   (4) The hook returning all false is bit-identical to a model without it.
+//   (6) set_marginal(i, m, v): DOF i gets exactly N(m, v); every other coordinate keeps its conditional on DOF i (so the measured face
+//       stays where it was measured when the width is stated); P stays PSD, for a v below and above the old one.
+//   (7) An ANSWERED DOF (answered_dofs()) takes no process noise, and last_against() says how much the data argue against its value.
 //   (5) P stays symmetric positive semi-definite.
 // Tolerance on a single σ: toy::sigma_tol_single() (the stop rule); on a mean: tol_sigma·σ. Run: ./engine_considered_dofs_test
 #include <array>
@@ -41,6 +44,11 @@ struct HeldToy : FaceToy
 {
     bool on = true;
     std::array<bool, 6> considered_dofs() const { return {false, false, false, on, false, false}; }
+};
+
+struct AnsweredToy : HeldToy
+{
+    std::array<bool, 6> answered_dofs() const { return considered_dofs(); }
 };
 
 template <class M> M make()
@@ -108,6 +116,58 @@ int main()
         for (int k = 0; k < 5; ++k) { ea.update(a, {}, latents()); eb.update(b, {}, latents()); }
         CHECK(a.s.vec() == b.s.vec() and ea.P() == eb.P());
         CHECK(std::abs(a.s.w - kW0) > 0.05);   // the control: without the hook the face does move w
+    }
+    for (const double v : {0.0144 * 0.0144, 0.6 * 0.6})
+    {   // (6)
+        FaceToy m = make<FaceToy>();
+        rc::ai::engine::PersistentEngine<FaceToy> e;
+        e.ensure_joint(m.covariance());
+        e.update(m, {}, latents());
+        const Eigen::MatrixXd P0 = e.P();
+        const double cx0 = m.s.cx, w0 = m.s.w, face0 = cx0 - 0.5 * w0, g = P0(0, 3) / P0(3, 3);
+        const Eigen::MatrixXd C0 = P0 - P0.col(3) * P0.col(3).transpose() / P0(3, 3);   // everything given w
+        e.set_marginal(m, 3, 1.05, v);
+        const Eigen::MatrixXd P1 = e.P();
+        const Eigen::MatrixXd C1 = P1 - P1.col(3) * P1.col(3).transpose() / P1(3, 3);
+        std::printf("(6) w %.4f sd %.4f, cx %.4f -> %.4f, face %.4f -> %.4f\n", m.s.w, std::sqrt(P1(3, 3)), cx0, m.s.cx, face0, m.s.cx - 0.5 * m.s.w);
+        CHECK(std::abs(m.s.w - 1.05) < 1e-6 and std::abs(P1(3, 3) / v - 1.0) < 1e-9);
+        CHECK(std::abs(m.s.cx - (cx0 + g * (1.05 - w0))) < 1e-6);
+        CHECK(std::abs((m.s.cx - 0.5 * m.s.w) - face0) < 1e-3);
+        CHECK((C1 - C0).cwiseAbs().maxCoeff() < 1e-9);
+        CHECK(psd(P1));
+        CHECK(std::abs(m.covariance()(3, 3) / v - 1.0) < 1e-5);
+    }
+    {   // (7): the face alone says nothing against a width; a second face does
+        struct TwoFaces : AnsweredToy
+        {
+            double other = 0.0;                            // the +x face
+            bool accumulate_lidar_override(const State& s, const Frame& f, MatN* Id, VecN* bd, double* E) const
+            {
+                FaceToy::accumulate_lidar_override(s, f, Id, bd, E);
+                VecN J = VecN::Zero(); J(0) = 1.0f; J(3) = 0.5f;
+                const double r = double(s.cx) + 0.5 * double(s.w) - other, lam = 1.0 / kR;
+                if (Id) *Id += float(lam) * J * J.transpose();
+                if (bd) *bd += float(-lam * r) * J;
+                if (E)  *E += 0.5 * lam * r * r;
+                return true;
+            }
+        };
+        const auto against = [&](double true_w)
+        {
+            TwoFaces m = make<TwoFaces>(); m.other = kFace + true_w;
+            rc::ai::engine::PersistentEngine<TwoFaces> e;
+            e.ensure_joint(m.covariance());
+            e.update(m, {}, latents());
+            e.set_marginal(m, 3, 1.05, 0.0144 * 0.0144);
+            for (int k = 0; k < 20; ++k) { e.predict(m, 1.0f); e.update(m, {}, latents()); }
+            CHECK(std::abs(m.s.w - 1.05) < 1e-6 and std::abs(e.P()(3, 3) / (0.0144 * 0.0144) - 1.0) < 1e-6);
+            CHECK(psd(e.P()));
+            CHECK(std::isnan(e.last_against(0)));                  // cx is not answered
+            return e.last_against(3);
+        };
+        const double right = against(1.05), wrong = against(1.90);
+        std::printf("(7) log BF against the held width: right %.2f, wrong %.2f\n", right, wrong);
+        CHECK(right < 0.0 and wrong > 10.0);
     }
     std::printf("engine_considered_dofs_test: %s\n", bad ? "FAILED" : "OK");
     return bad ? 1 : 0;

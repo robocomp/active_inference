@@ -220,18 +220,29 @@ struct ClassStep { float L_cls = 0.0f; bool argued_against = false; };
 //   L_cls,i = logit( σ(logit(p_label_true) + Λ_i + cardinality_i) · Π_j (1 − p_j w_ij) );
 //   argued_against = L_cls,i < logit(p_label_true)   (the class factor, with its siblings, says less than the label alone).
 // `p_one` is the n×n row-major matrix of w_ij (symmetric); empty ⇒ every pair distinct.
+// `said` (ask-when-unsure, 2026-12-27): the nats of a person's answer to "is it a <class>?", signed (+ yes), NaN where nobody answered;
+//   empty ⇒ nobody. It REPLACES Λ and the cardinality of that instance: L_cls = logit(p_label_true) + said, then the exclusion. What the
+//   shapes say is what the question doubted. An instance confirmed by a person is stronger than any that is not, and a denied one weaker:
+//   a duplicate never excludes the confirmed object, whatever its shape.
 inline std::vector<ClassStep> class_factor_step(const std::vector<float>& lambda, const std::vector<float>& p_product,
-                                                float p_label_true, float cardinality_rate, const std::vector<float>& p_one = {})
+                                                float p_label_true, float cardinality_rate, const std::vector<float>& p_one = {},
+                                                const std::vector<float>& said = {})
 {
     const std::size_t n = lambda.size();
     std::vector<ClassStep> out(n);
+    const auto answered = [&](std::size_t i) { return i < said.size() and not std::isnan(said[i]); };
+    const auto stronger = [&](std::size_t j, std::size_t i)
+    {
+        const int tj = answered(j) ? (said[j] > 0.0f ? 1 : -1) : 0, ti = answered(i) ? (said[i] > 0.0f ? 1 : -1) : 0;
+        return tj != ti ? tj > ti : lambda[j] > lambda[i];
+    };
     for (std::size_t i = 0; i < n; ++i)
     {
         double exclusion = 0.0;
         std::vector<double> count{1.0};                           // P(m distinct stronger objects exist), built one sibling at a time
         for (std::size_t j = 0; j < n; ++j)
         {
-            if (j == i or not (lambda[j] > lambda[i])) continue;
+            if (j == i or not stronger(j, i)) continue;
             const double pj = j < p_product.size() ? double(p_product[j]) : 0.5;
             const double w  = (p_one.size() == n * n) ? double(p_one[i * n + j]) : 0.0;
             exclusion += std::log1p(-std::min(pj * w, 1.0 - 1e-6));        // 1e-6: the log's domain; the existence clamp bounds L anyway
@@ -241,11 +252,11 @@ inline std::vector<ClassStep> class_factor_step(const std::vector<float>& lambda
             count[0] *= (1.0 - q);
         }
         double cardinality = 0.0;
-        if (cardinality_rate > 0.0f)
+        if (cardinality_rate > 0.0f and not answered(i))
             for (std::size_t m = 1; m < count.size(); ++m)
                 cardinality += count[m] * (std::log(double(cardinality_rate)) - std::log(double(m + 1)));
         // log P_cls = log σ(a) + exclusion, a = logit π + Λ + cardinality; L = log P − log(1 − P), stable for P near 0 and 1
-        const double a     = double(logit(p_label_true)) + double(lambda[i]) + cardinality;
+        const double a     = double(logit(p_label_true)) + double(answered(i) ? said[i] : lambda[i]) + cardinality;
         const double log_p = -std::log1p(std::exp(-a)) + exclusion;
         const double L     = exclusion == 0.0 ? a : log_p - std::log(-std::expm1(log_p));
         out[i].L_cls          = float(L);

@@ -53,6 +53,17 @@ void set_class_prior(rc::CountableBeliefParams& p, const rc::CountableConfig& cf
     p.prior_depth_std   = cfg.ai2_prior_depth_std;     // the depth's own std, if the class declares one
     p.set_span(cfg.birth_span());                       // where the box stands at birth (the birth height evidence reads it)
 }
+// The class's size prior as the class factor scores with it; nothing but the prior is read from the result.
+rc::CountableBeliefParams class_prior_params(const rc::CountableConfig& cfg)
+{
+    rc::CountableBeliefParams cp;
+    cp.prior_footprint_m = cfg.ai2_prior_footprint_m;   cp.prior_depth_m        = cfg.ai2_prior_depth_m;
+    cp.prior_height_m    = cfg.ai2_prior_height_m;      cp.prior_height_std     = cfg.ai2_prior_height_std;
+    cp.prior_footprint_std = cfg.ai2_prior_footprint_std;
+    cp.headboard_h_m     = cfg.ai2_headboard_h_m;
+    set_class_prior(cp, cfg);
+    return cp;
+}
 }
 #include "../../common/room_resolve/room_resolve.h"   // rc::room::current_room_frame — the room is room_1/room_2/…, never the literal "room"
 #include "../../common/room_resolve/room_containment.h"   // rc::room::birth_verdict
@@ -382,6 +393,12 @@ void SpecificWorker::run_instance_tracker()
             auto m = trk::merge_sweep(w.fitter_->instances(), last, area, w.core_params_, [&](std::uint64_t keep, std::uint64_t drop, float ratio)
             {
                 std::print("{}: [tracker] MERGE id={} into id={} (P(one object) {:.2f}: one_or_two)\n", w.cfg_.agent_name, drop, keep, ratio);
+                auto& insts = w.fitter_->instances();   // before the retire: it erases `drop`
+                if (const auto k = insts.find(keep), d = insts.find(drop); k != insts.end() and d != insts.end())
+                {
+                    k->second.history.absorb(d->second.history); k->second.history.merged_birth();
+                    rc::countable::take_answers(k->second, rc::countable::carried_of(d->second));   // whichever of the two is kept
+                }
                 w.retire_instance(drop, true);   // FM1: the same object as `keep`
             });
             w.ev_g_.merges += static_cast<int>(m.size());
@@ -406,6 +423,9 @@ void SpecificWorker::run_instance_tracker()
             const auto it = insts.find(t.id);
             return it == insts.end() ? std::nullopt : w.fitter_->predicted_detection(it->second, slice_index);
         }
+        // a person said there is no such object there
+        bool denied(const rc::DetectionView& d, std::span<const Eigen::Vector2f> look, const rc::MergeModel& mm) const
+        { return trk::is_denied(w.denials_, w.room_node_id_, d, look, mm, w.core_params_); }
         // explain before birth (core_params_.one_question): the merge's answer for this track against the detection as a seed
         double p_one(const rc::TrackView& t, const rc::DetectionView& d, std::span<const Eigen::Vector2f> look, const rc::MergeModel& mm) const
         {
@@ -749,6 +769,29 @@ std::vector<rc::countable::pmb::Promotion> SpecificWorker::pmb_step(const std::v
     return res.promoted;
 }
 
+// ─── What a person answered ───────────────────────────────────────────────────────────────────────
+
+// One answer about an object of this agent, by the name it was asked under. "No" leaves a denial at its place.
+bool SpecificWorker::fold_answer(const rc::reported::Report& r, double nats, std::uint64_t stamp)
+{
+    const std::string name = r.target.substr(0, r.target.find('#'));
+    auto& insts = fitter_->instances();
+    const auto it = std::ranges::find_if(insts, [&](const auto& kv) { return kv.second.node_name == name; });
+    if (it == insts.end())
+    {
+        std::print("{}: [answer] REFUSED {}: no such object here\n", cfg_.agent_name, rc::reported::encode_claim(r));
+        return false;
+    }
+    auto& inst = it->second;
+    if (not rc::countable::apply_answer(inst, r, {nats, stamp, cfg_.concept_class, class_prior_params(cfg_).class_shape_prior()})) return false;
+    using rc::reported::Predicate;
+    const bool about_it = r.predicate == Predicate::is_a or r.predicate == Predicate::is_not or r.predicate == Predicate::not_there;
+    const auto* a = r.predicate == Predicate::not_there ? inst.answers.get(rc::ask::Asked::existence) : inst.answers.get(rc::ask::Asked::cls);
+    if (about_it and a != nullptr and not a->yes)
+        denials_.push_back({room_node_id_, rc::countable::trk::merge_track(inst, core_params_)});
+    return true;
+}
+
 // ─── The class factor of existence: "is this really a <class>?" ────────────────────────────────────
 
 // The published p(exists) is occupancy x class (spec 2026-11-14 countable class existence). The occupancy channels (sensor
@@ -766,12 +809,7 @@ void SpecificWorker::apply_class_factor()
     if (insts.empty())
         return;
 
-    rc::CountableBeliefParams cp;   // only the class prior is read from it
-    cp.prior_footprint_m = cfg_.ai2_prior_footprint_m;   cp.prior_depth_m        = cfg_.ai2_prior_depth_m;
-    cp.prior_height_m    = cfg_.ai2_prior_height_m;      cp.prior_height_std     = cfg_.ai2_prior_height_std;
-    cp.prior_footprint_std = cfg_.ai2_prior_footprint_std;
-    cp.headboard_h_m     = cfg_.ai2_headboard_h_m;
-    set_class_prior(cp, cfg_);
+    const rc::CountableBeliefParams cp = class_prior_params(cfg_);
     const auto prior = cp.class_shape_prior();
 
     // Judge the CURRENT fitted shape, but ONLY on a cycle that actually MEASURED it: matched_frames advances solely
@@ -781,7 +819,7 @@ void SpecificWorker::apply_class_factor()
     // coasts out of view sits until it is looked at; the silhouette channel HOLDs out of the FoV and the open P(exists) prices a
     // resolving look at I(E;Y) (EG1), the designed answer: send the robot to LOOK, never delete what it has not seen.
     std::vector<std::uint64_t> ids;
-    std::vector<float>         lambda, p_product;
+    std::vector<float>         lambda, p_product, said;   // said: a person's answer (countable_answers.h), NaN without one
     std::vector<char>          measured;
     for (auto& [id, inst] : insts)
     {
@@ -809,6 +847,7 @@ void SpecificWorker::apply_class_factor()
             else
                 lam = rc::countable::class_log_evidence(inst.ai2_belief.size_likelihood(), prior, cfg_.class_alt_std_m);
         }
+        said.push_back(rc::countable::weigh_class(inst, lam, m, 1.0 - inst.dbg_rho_cam));
         ids.push_back(id); lambda.push_back(lam); p_product.push_back(inst.p_exists()); measured.push_back(m);
     }
     if (ids.empty())
@@ -830,7 +869,7 @@ void SpecificWorker::apply_class_factor()
             for (std::size_t b = a + 1; b < n_f; ++b)
                 p_one[a * n_f + b] = p_one[b * n_f + a] = float(rc::one_or_two(mt[a], mt[b], last_countable_dets_xy_, mm).p_one);
     }
-    const auto steps = rc::countable::class_factor_step(lambda, p_product, cfg_.class_p_label_true, cfg_.cardinality_rate, p_one);
+    const auto steps = rc::countable::class_factor_step(lambda, p_product, cfg_.class_p_label_true, cfg_.cardinality_rate, p_one, said);
 
     // The SAME policy the occupancy debounce uses (rc::exist::RemovalPolicy): a second, weaker streak on the same
     // kind of belief would fire first and silently mask any fix applied to the first (existence_belief.h). The policy now only

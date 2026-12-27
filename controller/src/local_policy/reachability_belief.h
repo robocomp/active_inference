@@ -25,7 +25,8 @@
 //       under R  r ~ N(D, sigma^2)          (it delivered what it predicted)
 //       under U  r ~ N(min(D, 0), sigma^2)  (it cannot advance past the place — bounded by the obstruction, taken AT the place;
 //                                            a predicted retreat is equally possible under both and says nothing)
-//       evidence = ((r - D)^2 - (r - mu_U)^2) / (2 sigma^2) — continuous, no clamp. A plan replaced 0.1 s in predicted ~nothing
+//       evidence = ((r - D)^2 - (r - mu_U)^2) / (2 sigma^2) near either prediction, 0 far from both (claim(): the base's own model
+//       can be wrong) — continuous, no clamp. A plan replaced 0.1 s in predicted ~nothing
 //       and says ~nothing; a back-up-and-realign plan (D ~ 0) says ~nothing (I3); one that stopped short says much.
 //       Dropped: an interruption, a Blind tick, a trap that rebuilt the route, a new goal.
 //   · A COUNT — every decision is also a statement about its OPTIONS: "none of my n effective options escapes" has
@@ -37,6 +38,7 @@
 //     p(D_best) = [Phi((T - D_best)/sigma) - Phi(-D_best/sigma)] / T — so P(none | D_best) needs no new scale. No eligible
 //     option at all: 1 (a full count). Weighted by the EXPOSURE w = exp(-coast / cell): a moving decision's options all carry
 //     the coast; at 0.35 m/s, WheelDecel 0.5 (coast ~0.16 m) w ~ 0.04.
+//     Decisions at the SAME place share one theta: their options add up inside the log (add_count).
 //   · Release(stop), a continued plan, Blind, Arrived, a sensing contradiction, a frozen pose: nothing.
 //
 // PRIOR: the base rate of what the map cannot hold — UnseenContact::kPriorBlocked = 0.01, "the fraction of commanded motions
@@ -54,7 +56,7 @@
 //   its deadband — not an observation.
 //
 // DECISION (the objective's own terms). Waiting for the next observation costs P(U) x dt_obs (wasted if this is a trap);
-//   handing back forfeits P(R) x T (the goal's remaining time). Hand back iff L > bar = log(T / dt_obs). dt_obs is the
+//   handing back forfeits P(R) x (dt_obs + T): a new attempt looks, then drives what remains. Hand back iff L > bar = log(1 + T / dt_obs). dt_obs is the
 //   measured interval BETWEEN OBSERVATIONS (I1) — independent of the tick rate; (fix round 2) before a second observation there
 //   is no bar (+inf) — no decision on an interval not yet measured. The progress
 //   scale of the score cancels: both terms are times.
@@ -95,19 +97,30 @@ public:
 
     // COUNT evidence: no escape among n effective options
     static float no_escape(int n) { return n > 0 ? std::log(float(n) + 1.f) : 0.f; }
-    // CLAIM evidence: predicted shortening D, realized r, resolution sigma (same units)
-    static float claim(float D, float r, float sigma)
+    // CLAIM evidence: predicted shortening D, realized r, resolution sigma (same units), T = the remaining time at the claim
+    // ★ THE THIRD EXPLANATION (2026-12-27, acceptA1): "delivered as predicted" and "blocked at the place" are not exhaustive - the
+    //   model of the BASE can be wrong. All 16 hand backs of that tour were claims of this kind: the wheels accelerated at 0.21 m/s^2
+    //   where the policy's limits say 0.5 (a turn predicted 0.59 rad, realized 0.25, sigma 0.01), tens of sigmas from BOTH hypotheses,
+    //   and the ratio of two vanishing densities read +264 nats of "unreachable" on a robot turning normally among 76 free motions.
+    //   A realization neither explains is evidence about the base, not about the place: under either hypothesis it comes, with the
+    //   base rate of what the models here cannot hold (1 - kFreeBase = 0.01, the prior's own number), from anywhere in the remaining
+    //   time T - the same density under both, so it cancels:
+    //     evidence = log[(1-e) N(r; mu_U, s) + e/T] - log[(1-e) N(r; D, s) + e/T].
+    //   Near either prediction this is the old ratio; far from both it tends to 0; and one claim is worth at most
+    //   log(1 + (1-e) T / (e s sqrt(2 pi))) (~8-10 nats: one plan stopped dead still clears the prior's -4.6).
+    static float claim(float D, float r, float sigma, float T)
     {
-        if (not (sigma > 0.f) or not std::isfinite(D) or not std::isfinite(r)) return 0.f;
-        const float mu_u = std::min(D, 0.f);
-        return ((r - D) * (r - D) - (r - mu_u) * (r - mu_u)) / (2.f * sigma * sigma);
+        if (not (sigma > 0.f) or not std::isfinite(D) or not std::isfinite(r) or not (T > 0.f) or not std::isfinite(T)) return 0.f;
+        const float mu_u = std::min(D, 0.f), e = 1.f - kFreeBase, other = e / std::max(T, std::abs(D));
+        const auto density = [&](float mu) { const float z = (r - mu) / sigma; return kFreeBase * std::exp(-0.5f * z * z) / (sigma * 2.50662827f) + other; };
+        return std::log(density(mu_u)) - std::log(density(D));
     }
     // ★ FIX ROUND 3 (live rtD1d leg 4: one claim, +27.5 nats — a back-up decided at 0.33 m/s right after a one-tick Stuck hold
     //   predicted 0.123 m of shortening, all of it braking coast, and realized 0.010 m; sigma held only the field resolution
     //   (+) drift, so the dynamics model's own error scored ~7 sigma).
     // (2) Only the part of D a CHOICE made is tested: the stop rollout's predicted shortening D_stop (the coast every candidate
     //     carries — under U and R alike) is subtracted from both the prediction and the realization.
-    static float claim_choice(float D, float r, float D_stop, float sigma) { return claim(D - D_stop, r - D_stop, sigma); }
+    static float claim_choice(float D, float r, float D_stop, float sigma, float T) { return claim(D - D_stop, r - D_stop, sigma, T); }
     // (1) The variance of the PREDICTED displacement under the dynamics model, in time units (route part / v_max, heading part /
     //     w_max), from three sources:
     //       the deceleration — coast c = v0^2 / (2 d), dc = c x sigma_d / d with sigma_d / d = kDecelRelSigma;
@@ -117,18 +130,23 @@ public:
     //         changed by up to d x tau toward rest (never past it): uniform, sigma_v = min(|v0|, d tau) / sqrt(3), and it moves
     //         the latency coast and the brake coast together, d(lat v0 + v0^2/(2d))/dv0 = lat + |v0| / d.
     //     A claim opened under a hold is therefore DOWN-WEIGHTED by the larger sigma, not dropped by a rule.
-    static float dynamics_sigma_s(float v0, float w0, float lat, float tau, const BaseLimits& b, bool route_term, bool heading_term)
+    // ★ ctrlC3 (2026-12-27; 155 of 164 deg turned, then one 0.34 s claim worth +5.0 nats): "toward rest" and "a coast" are the case of a
+    //     base commanded to stop. The base answers the command IN FORCE (cmd_*: w was +0.04 and still rising to the +0.36 commanded
+    //     before), and the plan's own command (to_*) is answered with the same uncertain ramp and latency. So the speed's unobserved
+    //     change is toward cmd (uniform, at most rate x tau), and the ramp is of |to - x0|: with cmd = to = 0, exactly the terms above.
+    static float dynamics_sigma_s(float v0, float w0, float lat, float tau, const BaseLimits& b, bool route_term, bool heading_term,
+                                  float cmd_v = 0.f, float cmd_w = 0.f, float to_v = 0.f, float to_w = 0.f)
     {
-        auto part = [&](float x0, float dec) {
-            const float x = std::abs(x0);
-            if (not (dec > 0.f)) return 0.f;
-            const float c = x * x / (2.f * dec);
-            const float s_x0 = std::min(x, dec * std::max(tau, 0.f)) / 1.7320508f;
-            const float a = c * kDecelRelSigma, l = x * kLatencySigmaS, v = (std::max(lat, 0.f) + x / dec) * s_x0;
+        auto part = [&](float x0, float cmd, float to, float acc, float dec) {
+            const auto rate = [&](float from, float target) { return std::abs(target) > std::abs(from) and target * from >= 0.f ? acc : dec; };
+            const float r_cmd = rate(x0, cmd), r_to = rate(x0, to), x = std::abs(to - x0);
+            if (not (r_cmd > 0.f) or not (r_to > 0.f)) return 0.f;
+            const float s_x0 = std::min(std::abs(cmd - x0), r_cmd * std::max(tau, 0.f)) / 1.7320508f;
+            const float a = x * x / (2.f * r_to) * kDecelRelSigma, l = x * kLatencySigmaS, v = (std::max(lat, 0.f) + x / r_to) * s_x0;
             return a * a + l * l + v * v; };
         float var = 0.f;
-        if (route_term and b.v_max > 0.f) var += part(v0, b.d_lin) / (b.v_max * b.v_max);
-        if (heading_term and b.w_max > 0.f) var += part(w0, b.d_rot) / (b.w_max * b.w_max);
+        if (route_term and b.v_max > 0.f) var += part(v0, cmd_v, to_v, b.a_lin, b.d_lin) / (b.v_max * b.v_max);
+        if (heading_term and b.w_max > 0.f) var += part(w0, cmd_w, to_w, b.a_rot, b.d_rot) / (b.w_max * b.w_max);
         return std::sqrt(var);
     }
     // PROVISIONAL, from the config's own provisional values (controller etc/config.toml [Policy]):
@@ -152,22 +170,35 @@ public:
     void add(const Eigen::Vector2f& at, float nats, float T_goal)
     { if (std::isfinite(T_goal) and nats != 0.f and std::isfinite(nats)) cells_[key(at)] += nats; }
 
+    // Fold a COUNT into the place: `nats` = this decision's own graded no_escape(n).
+    // ★ ONE PLACE HAS ONE THETA (2026-12-27). theta, the fraction of the options that escape, belongs to the PLACE, so the options of
+    //   every decision made there are draws at the same theta: P(0 of n1 + n2 | R) = 1 / (n1 + n2 + 1), not 1/(n1+1) x 1/(n2+1).
+    //   Summing the decisions' logs counted one look once per decision: six replans within 0.3 s in one cell, on the same obstacles,
+    //   read +3.4 nats, and the verdict depended on how OFTEN the robot decides (apt_unmapped_chair, 60 seeds: 15 false hand backs
+    //   with one-phase turns, 7 with two-phase ones). A single decision is worth what it was; the k-th at the same place ~log(k/(k-1)).
+    void add_count(const Eigen::Vector2f& at, float nats, float T_goal)
+    { if (std::isfinite(T_goal) and nats > 0.f and std::isfinite(nats)) counts_[key(at)] += std::expm1(nats); }
+
     float log_odds() const
     {
         float L = prior_;
-        for (const auto& [k, e] : cells_)
-        {
+        const auto weight = [&](const auto& k) {
             const float d = std::hypot(float(k.first - here_.first), float(k.second - here_.second));
-            if (d <= kReachCells) L += std::exp(-d) * e;
-        }
+            return d <= kReachCells ? std::exp(-d) : 0.f; };
+        for (const auto& [k, e] : cells_) L += weight(k) * e;
+        for (const auto& [k, m] : counts_) L += weight(k) * std::log1p(m);
         return L;
     }
     float p_unreachable() const { return 1.f / (1.f + std::exp(-log_odds())); }
-    // bar = log(T / dt_obs); +inf while no observation interval is known or T is not finite
+    // bar = log(1 + T / dt_obs); +inf while no observation interval is known or T is not finite.
+    // ★ ctrlC2 / ctrlC3 (2026-12-27): it was log(T / dt_obs), as if a hand back lost only the time that REMAINED. The goal is still owed
+    //   after it: the attempt that replaces this one must first look (dt_obs) and then drive T. With T alone the bar went to -inf at
+    //   the goal, and three turns were given up 0.1-0.2 s short of it with P(U) 0.18-0.49. With T + dt_obs a goal that is probably
+    //   reachable is never handed back, and far from the goal nothing changes.
     float bar(float T_goal) const
     {
         if (not std::isfinite(T_goal) or not (dt_obs_ > 0.f)) return INFINITY;
-        return std::log(std::max(T_goal, 0.f) / dt_obs_);
+        return std::log1p(std::max(T_goal, 0.f) / dt_obs_);
     }
     bool hand_back(float T_goal) const { return log_odds() > bar(T_goal); }
     float dt_obs() const { return dt_obs_; }
@@ -178,7 +209,8 @@ public:
 private:
     std::pair<std::int32_t, std::int32_t> key(const Eigen::Vector2f& p) const
     { return {std::int32_t(std::floor(p.x() / cell_)), std::int32_t(std::floor(p.y() / cell_))}; }
-    std::map<std::pair<std::int32_t, std::int32_t>, float> cells_;
+    std::map<std::pair<std::int32_t, std::int32_t>, float> cells_;    // claims: nats
+    std::map<std::pair<std::int32_t, std::int32_t>, float> counts_;   // counts: options tried without an escape (add_count)
     std::pair<std::int32_t, std::int32_t> here_{0, 0};
     float cell_ = 0.05f, r_ = 0.f, dt_obs_ = 0.f, prior_ = std::log(0.01f / 0.99f);
     bool has_pose_ = false, has_obs_ = false; double last_obs_t_ = 0.0; Pose2 last_pose_{};

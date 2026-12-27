@@ -771,7 +771,8 @@ struct CountableEngineModel
     bool in_support(const State& s) const;   // SF1: the extents' domain (H, w, h > 0); the engine rejects a candidate outside it
     void canonicalize(State& s) const;
     Vec6 shape_spread() const;   // Δ, the class's layer spread (params.layer_spread_m)
-    std::array<bool, 6> considered_dofs() const;   // (w, h) under params.size_from_prior
+    std::array<bool, 6> considered_dofs() const;   // (w, h) under params.size_from_prior, and the answered DOFs
+    std::array<bool, 6> answered_dofs() const;     // the DOFs a person has stated (CountableBelief::confirm)
     Vec6 prior_cov_diag() const;
     Vec6 process_noise_diag() const;
     // the class prior at the class mean (spec 7c.1 amendment 11-17): seed cx, cy; class H, w, depth; the room axis' multiple
@@ -1139,6 +1140,18 @@ public:
     bool  last_wall_entered() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_wall_entered(); }); }
     double last_stay_inlier_p() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_stay_inlier_p(); }); }   // GF2 (NaN: none)
     double last_jump_p() const { return with_engine([](const auto& e) -> decltype(auto) { return e.last_jump_p(); }); }   // P(moved | data) of the last update (NaN: none)
+    // ASK WHEN UNSURE, step 2 (spec 2026-12-27 design 4): DOF `dof` of θ = (cx, cy, H, w, h, yaw) becomes N(mean, var) and is held there: no
+    // update and no predict moves it, the others keep their optimal update. It survives a re-seed and the first update's class prior, and
+    // follows its side of the box through a quarter-turn relabelling. false (nothing done): a cylinder, a belief off the persistent path
+    // or published as a support mixture, or a value that is no number. The caller decides mean and var (common/ask/answers.h).
+    struct Stated { double mean = 0.0, var = 0.0; };
+    bool can_confirm() const { return params_.persistent and not params_.cylinder and not published_mixture_; }
+    bool confirm(int dof, double mean, double var);
+    void release(int dof) { if (dof >= 0 and dof < N) confirmed_[std::size_t(dof)].reset(); }
+    bool confirmed(int dof) const { return dof >= 0 and dof < N and confirmed_[std::size_t(dof)].has_value(); }
+    std::optional<Stated> stated(int dof) const { return dof >= 0 and dof < N ? confirmed_[std::size_t(dof)] : std::nullopt; }
+    int quarter_turns() const { return quarter_turns_; }   // relabellings so far: odd since the last look = w and h (depth) have swapped names
+    double last_against(int dof) const { return with_engine([&](const auto& e) { return e.last_against(dof); }); }   // log BF (NaN: none)
     bool axis_prior_added() const { return axis_prior_added_; }
     void set_axis_prior_added(bool axis) { axis_prior_added_ = axis; }
     // The CLASS prior at the class mean, counted once (spec 7c.1 amendment 11-17): the instance's FIRST measured update (camera
@@ -1467,6 +1480,10 @@ private:
     CountableEngineModel model() const { return CountableEngineModel{const_cast<CountableBelief*>(this)}; }
    // the engine's view; the const
                                                                                                    // engine paths take it const
+    std::array<std::optional<Stated>, 6> confirmed_{};
+    int   quarter_turns_ = 0;
+    void  hold_confirmed();             // re-state the answered DOFs that a re-seed or the class prior's entry has overwritten
+    void  turn_confirmed(int k);        // ... and relabel them with a k-quarter turn
     void  sanitize_joint();                               // sanitize_covariance under persistent
     void  predict_theta_joint(float q_scale);             // the engine's θ predict; prior_mean_ follows θ as on the flag-off path
     // This frame's latent inputs for the engine (the channels' "measured" flags as the frame stages them).
@@ -1548,6 +1565,7 @@ private:
     void update_size_likelihood(const CountableFrame& frame);
     // CF1: the persistent path's summary (the posterior's own data increment, non-data terms divided out; see the .cpp)
     void update_size_likelihood_persistent(const CountableFrame& frame, bool enters_class_prior, const Eigen::Matrix<float, 6, 1>& before);
+    void book_capped_update(const CountableFrame& frame, const Eigen::Matrix<float, 6, 1>& before);   // a capped update's change of (Σ, z) is not data
     void predict_size_likelihood(float q_scale);
     rc::countable::SizeGaussian size_lik_;
     // CF1: the persistent summary's once-entered non-data term on (H, w, h), canonical: the short-height prior

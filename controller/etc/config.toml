@@ -998,10 +998,12 @@ MinLinearSpeedMps = 0.04
 MinRotSpeedRps = 0.10
 # odometry noise for the unseen-contact evidence (unseen_contact.h): sigma of a tick's measured displacement (m)
 UnseenOdoSigmaM = 0.005
-# PROVISIONAL — measured from one reversal in tourP3 (body decel ~0.56 m/s^2; the wheel-coupled rollout reproduces the
-# observed 1.6-1.8 s reversal at 0.5); replace with a dedicated measurement (controller/tools/policy_smoke.md, LIVE TODO).
-# The per-wheel deceleration the rollout uses instead of the capability's max_linear_decel (1.0). <= 0 = the capability's.
-WheelDecelMps2 = 0.5
+# The per-wheel deceleration the rollout uses instead of the capability's max_linear_decel; <= 0 = the capability's (1.0).
+# It was 0.5, measured in tourP3 on a bridge that ramped the wheels at half the simulated time (shadow-bridge-multi-dds
+# fb60960). With that bridge fixed the base brakes at its configured 1.0 (ctrlC1, 2026-12-27); believing 0.5 the policy expected
+# 0.42 rad of coast from 1 rad/s where the base makes 0.19, and swung about the wanted heading until the turn timed out.
+# Set it only from a measurement on the base in use (the real robot is NOT measured yet).
+WheelDecelMps2 = 0.0
 
 [ExploreTour]
 # The exploration drive (src/exploration_drive.h; spec docs/superpowers/specs/2026-11-05-exploration-tour-design.md, decision 5).

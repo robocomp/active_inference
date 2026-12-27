@@ -665,6 +665,45 @@ int main(int argc, char** argv)
         CHECK(dec_diff == 0 and a_val_diff == 0 and b_val_last == 0);
     }
 
+    // 2f. SCRIPTED ANSWERS (ask-when-unsure plan 2, Task 5), on a persistent-path tape: a stated width is held to the end, its neighbour
+    //     is untouched; an unknown node is never given; "not one of these" removes the object and the replay bears nothing on its place.
+    {
+        g_persistent = true;
+        const fs::path pdir = dir / "answers";
+        fs::create_directories(pdir);
+        int n = 0;
+        const std::string ptape = live_run(pdir, n, nullptr);
+        g_persistent = false;
+        const auto go = [&](std::vector<trk::ScriptedAnswer> a, std::vector<trk::BeliefRow>& rows, trk::AnswerScript& s)
+        {
+            s.answers = std::move(a); s.after_unexplained = 0;
+            return trk::replay_tape(ptape, pdir.string(), RC_BUILD_ID, false, {}, [&](const trk::BeliefRow& r) { rows.push_back(r); }, {}, {}, {}, {}, {}, &s);
+        };
+        const auto claim = [](std::uint64_t id, const char* c) { return trk::ScriptedAnswer{id, *rc::reported::decode_claim(c)}; };
+        std::vector<trk::BeliefRow> base, rows;
+        trk::AnswerScript s0, s1, s2;
+        go({claim(99, "exists|x")}, base, s0);
+        CHECK(not s0.answers[0].given);
+        const auto r1 = go({claim(100, "size|nightstand_100#w#0.6#0.05")}, rows, s1);
+        CHECK(s1.answers[0].given and not s1.answers[0].refused);
+        int held = 0, off = 0, b_diff = 0;
+        CHECK(rows.size() == base.size());
+        for (std::size_t k = 0; k < rows.size() and k < base.size(); ++k)
+        {
+            if (rows[k].node_id == 100 and k > 0) (std::abs(rows[k].w - 0.6f) < 0.01f ? held : off) += 1;
+            if (rows[k].node_id != 100) b_diff += rows[k].w != base[k].w;
+        }
+        rows.clear();
+        const auto r2 = go({claim(100, "is_not|nightstand_100#nightstand")}, rows, s2);
+        int near_a = 0;
+        for (const auto& b : r2.births) if (b.starts_with("replay") and b.contains("born") and b.contains("id=100") == false and b.contains("id=101") == false) ++near_a;
+        std::printf("tracker_replay_test: scripted width: rows held %d, not %d (the first), neighbour's changed %d; denied: %zu gone, further births %d\n",
+                    held, off, b_diff, s2.gone.size(), near_a);
+        CHECK(held > 10 and off <= 1 and b_diff == 0);
+        CHECK(s2.gone.contains(100) and not s2.gone.contains(101) and s2.denials.size() == 1 and near_a == 0);
+        static_cast<void>(r1);
+    }
+
     // 2d. the build (review I3): the same tape replayed by another build is a counterfactual, even when every decision agrees
     {
         const auto ro = trk::replay_tape(tape, dir.string(), "000000000000-other");

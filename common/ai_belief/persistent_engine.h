@@ -256,6 +256,8 @@ struct GnTraceFd
 //   volatility()                               VolatilityConfig (absent: infer = false, Q = Q₀ throughout);
 //   kWallLatents = 1, wall_anchor(f) -> WallAnchor, accumulate_wall_prior(s, f, I, b, E)   the wall latent and the wall priors
 //                                              it carries (see WallAnchor; absent: no wall latent, K unchanged);
+//   answered_dofs() -> array<bool, N>          considered DOFs whose value a person has stated (2026-12-27): no process noise either,
+//                                              and last_against(i) reports the evidence against the value held.
 //   considered_dofs() -> array<bool, N>        DOFs only CONSIDERED (Schmidt-Kalman, 2026-12-21): they keep the predicted mean and
 //                                              variance whatever the data say; every other DOF keeps its optimal update, so its σ
 //                                              holds their uncertainty through the cross terms (absent / all false: none).
@@ -742,8 +744,14 @@ public:
     // Q per predict step: e^ω once the volatility has learned from an update, else the model's configured Q₀.
     VecNf process_noise(const M& m) const
     {
-        if (not vol_init_) return m.process_noise_diag();
-        return vol_omega_.array().exp().matrix().template cast<float>();
+        VecNf q = m.process_noise_diag();
+        if (vol_init_) q = vol_omega_.array().exp().matrix().template cast<float>();
+        if constexpr (requires { m.answered_dofs(); })
+        {   // a stated value does not decay
+            const auto still = m.answered_dofs();
+            for (int i = 0; i < N; ++i) if (still[i]) q(i) = 0.0f;
+        }
+        return q;
     }
     // ω = log Q per θ component (log Q₀ until the first update the volatility learns from).
     VecNd log_volatility(const M& m) const
@@ -918,6 +926,39 @@ public:
         }
         b_ = x.template tail<K>();
     }
+
+    // The DOFs H in `said` become independent, N(mean, var) each; every other coordinate of x = (θ, b) keeps its conditional given them, so
+    // what was measured RELATIVE to them stays (a face seen at cx − w/2 when the width is stated). With G = P(:,H) P(H,H)⁻¹ and V = diag(var):
+    // x += G (mean − x_H), P += G (V − P(H,H)) Gᵀ, which is PSD for every var ≥ 0 (P − G P(H,H) Gᵀ is the conditional covariance). All of
+    // them together: one at a time, the second would move the first through their correlation.
+    struct Said { int i = 0; double mean = 0.0, var = 0.0; };
+    void set_marginals(M& m, std::span<const Said> said)
+    {
+        ensure_joint(m.covariance());
+        const int n = static_cast<int>(said.size());
+        VecNd th = m.state().vec().template cast<double>();
+        Eigen::MatrixXd C(N + K, n), PH(n, n);
+        Eigen::VectorXd d(n);
+        for (int a = 0; a < n; ++a)
+        {
+            const Said& s = said[std::size_t(a)];
+            C.col(a) = P_.col(s.i);
+            d(a) = s.i == kYaw ? std::remainder(s.mean - th(s.i), 2.0 * M_PI) : s.mean - th(s.i);
+            for (int c = 0; c < n; ++c) PH(a, c) = P_(s.i, said[std::size_t(c)].i);
+        }
+        const Eigen::MatrixXd G = PH.ldlt().solve(C.transpose()).transpose();
+        Eigen::MatrixXd D = -PH;
+        for (int a = 0; a < n; ++a) D(a, a) += said[std::size_t(a)].var;
+        P_ += G * D * G.transpose();
+        P_ = (0.5 * (P_ + P_.transpose())).eval();
+        const Eigen::VectorXd dx = G * d;
+        th += dx.template head<N>();
+        b_ += dx.template tail<K>();
+        m.set_state(State::from_vec(th.template cast<float>()));
+        set_q(m, b_);
+        m.set_covariance(Sigma_theta());
+    }
+    void set_marginal(M& m, int i, double mean, double var) { const Said s{i, mean, var}; set_marginals(m, std::span<const Said>(&s, 1)); }
 
     // A symmetry of the model's θ (e.g. the countable box's 90° yaw mode, which relabels w ↔ h): θ component i becomes old
     // component perm[i], on θ's rows/columns of P and on every N-sized latent block (b_cam, b_L, u_cam, u_L, s_cam, s_L) of
@@ -1164,6 +1205,7 @@ public:
         }
         last_wall_entered_ = false;                                        // set after the solve (N2)
         const bool had_posterior = first_update_done_;                     // the volatility learns from a posterior's step only
+        against_.setConstant(std::numeric_limits<double>::quiet_NaN());
         const VecNf q_used = process_noise(m);                             // the Q of this update's (and the interval's) predicts
         FrameLatents<N> fl_used = fl;
         fl_used.lidar_measured = lidar;                                    // the latents follow the channels that measure
@@ -1376,7 +1418,16 @@ public:
             // energy step, returned non-finite, so the LM rejects it and raises λ as for a rise in J. Models without the hook
             // are untouched.
             if constexpr (requires { { m.in_support(sn) } -> std::convertible_to<bool>; })
-                if (not m.in_support(sn)) return VecNd::Constant(std::numeric_limits<double>::quiet_NaN());
+            {   // The support is that of every state the energy is evaluated at. A sensor channel measures θ + B b, and its shared offset
+                // b may carry an extent through 0 while θ's own stays positive: there the channel's likelihood is as undefined as at a
+                // negative θ (a LiDAR yaw gradient of 1e13–1e15 in 5 of 122 recordings, read by the move statistic as a jump, which
+                // reset the size to the class prior; 12-27, class_flip_replay_test).
+                const VecNd th = sn.vec().template cast<double>();
+                const VecKd bb = xn.template tail<K>();
+                if (not m.in_support(sn) or (camera and not m.in_support(S(th + B_cam * bb)))
+                    or (lidar and not m.in_support(S(th + B_L * bb))))
+                    return VecNd::Constant(std::numeric_limits<double>::quiet_NaN());
+            }
             xn.template head<N>() = sn.vec().template cast<double>();
             if constexpr (kYaw >= 0) xn(kYaw) -= 2.0 * M_PI * std::round((xn(kYaw) - x_bar(kYaw)) / (2.0 * M_PI));
             return wrapped(xn - x_tilde).template head<N>();
@@ -1798,6 +1849,14 @@ public:
                 }
             }
             learn_volatility(m, q_used, x_bar.template head<N>(), P_bar, post_var, Lambda_data, eta_data, theta_post);
+            if constexpr (requires { m.answered_dofs(); })
+            {   // what this update's data say against each stated value: displaced on that DOF alone by the class's spread, or not
+                const auto still = m.answered_dofs();
+                const VecNd p0 = m.prior_cov_diag().template cast<double>();
+                for (int i = 0; i < N; ++i)
+                    if (still[i])
+                        against_(i) = detail::jump_evidence<N, N + K>(Lambda_data, eta_data, P_bar, VecNd(VecNd::Unit(i) * p0(i)), 0.5).log_bf;
+            }
         }
         steps_since_update_ = 0.0;
         dbg_Id_th_ = Id_th; dbg_Id_cam_ = Id_cam; dbg_Id_L_ = Id_L;
@@ -2143,6 +2202,8 @@ public:
     bool   last_wall_entered() const { return last_wall_entered_; }
     double last_jump_log_bf() const { return last_jump_log_bf_; }   // log BF(moved : stayed) of the last update (NaN: none)
     double last_stay_inlier_p() const { return last_stay_inlier_p_; }   // GF2: P(stayed, inlier | data): the noise scale's responsibility
+    // log Bayes factor of the last update, "answered DOF i is not at the value held" : "it is" (NaN: not answered, or no data)
+    double last_against(int i) const { return against_(i); }
     double last_jump_p() const { return last_jump_p_; }             // P(moved | data) of the last update   // F1.4: the last update entered the wall priors
     int    last_gn_iters()     const { return last_gn_iters_; }
     bool   last_gn_converged() const { return last_gn_converged_; }
@@ -2690,6 +2751,7 @@ private:
     WallAnchor wall_;
     bool   wall_set_ = false;
     double last_jump_log_bf_ = std::numeric_limits<double>::quiet_NaN();   // the last update's move statistic (diagnostic)
+    VecNd  against_ = VecNd::Constant(std::numeric_limits<double>::quiet_NaN());
     double last_jump_p_ = std::numeric_limits<double>::quiet_NaN();
     double last_stay_inlier_p_ = std::numeric_limits<double>::quiet_NaN();
     std::vector<WallAnchor> walls_entered_;          // the physical walls whose priors have entered (once each)

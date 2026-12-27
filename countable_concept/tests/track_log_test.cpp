@@ -30,13 +30,17 @@ int main()
     r.sd_x = 0.02f; r.sd_y = 0.03f; r.sd_yaw = 0.1f; r.sd_w = 0.01f; r.sd_d = 0.012f; r.sd_h = 0.02f;
     r.exist_L = 2.5f; r.exist_p = 0.924f; r.measured = 1; r.mask_px = 4096; r.cam_pts = 311; r.lidar_pts = 42;
     r.robot = {true, 0.5f, 1.5f, -0.3f};
+    r.n_views = 4.5f; r.n_unexplained = 1.5f; r.wander_w = 0.125f; r.wander_yaw = 0.25f;
 
     const std::string line = rc::tracklog::format_row(r);
     CHECK(line.back() == '\n');
     CHECK(line.find('"') == std::string::npos);
     const auto cols = split(line.substr(0, line.size() - 1));
     const auto head = split(std::string(rc::tracklog::kHeader.substr(0, rc::tracklog::kHeader.size() - 1)));
-    CHECK(cols.size() == head.size() and head.size() == 33);   // 29 + GF2 lambda_hat, innov_d2, innov_k, p_moved
+    CHECK(cols.size() == head.size() and head.size() == 41);   // 29 + GF2 lambda_hat, innov_d2, innov_k, p_moved + 8 of the belief's history
+    CHECK(head[32] == "p_moved" and head[33] == "n_views" and head[34] == "n_unexplained" and head[35] == "wander_w" and head[40] == "wander_yaw");
+    CHECK(cols[33] == "4.5" and cols[34] == "1.5" and cols[35] == "0.125" and cols[40] == "0.25");
+    CHECK(cols[36] == "nan");                          // unknown is not zero
     CHECK(cols[0] == "1785763853131");                 // no thousands separators
     CHECK(cols[7] == "1.25" and cols[8] == "-2.5");    // points, not commas
     CHECK(std::atof(cols[11].c_str()) >= 0.0);         // parses

@@ -352,6 +352,15 @@ target_link_libraries(replay_test PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
 add_test(NAME replay_test COMMAND replay_test)
 set_tests_properties(replay_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 
+# Two live recordings on which one update turned the class factor against a good object (12-27): the support of a channel's shared
+# offset, and the mean a capped update keeps. Run: ./class_flip_replay_test fixtures/class_flip
+add_executable(class_flip_replay_test class_flip_replay_test.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp)
+target_include_directories(class_flip_replay_test PRIVATE ../src ../../common ../../common/media_transport ${Boost_INCLUDE_DIRS} ${OpenCV_INCLUDE_DIRS})
+target_compile_options(class_flip_replay_test PRIVATE -O2)
+target_link_libraries(class_flip_replay_test PRIVATE Eigen3::Eigen ${OpenCV_LIBS})
+add_test(NAME class_flip_replay_test COMMAND class_flip_replay_test ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/class_flip)
+set_tests_properties(class_flip_replay_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
+
 # Offline replay of a Model.ReplayDump dump through the current engine, one ai2-style row per update.
 # Run: ./replay ../../../bed_concept/etc/replay/<node>_<run>_<serial>.bin > rows.csv
 add_executable(replay ../tools/replay/replay.cpp ../src/countable_belief.cpp ../src/countable_mask_membership.cpp ../src/cylinder_belief.cpp)
@@ -1063,3 +1072,27 @@ target_include_directories(one_question_wiring_test PRIVATE ../src ../../common 
 target_compile_options(one_question_wiring_test PRIVATE -O2)
 target_link_libraries(one_question_wiring_test PRIVATE Eigen3::Eigen)
 add_test(NAME one_question_wiring_test COMMAND one_question_wiring_test)
+
+# Ask when unsure, step 1 (spec 2026-12-27): an object's history of views, wandering and unexplained births. Run: ./belief_history_test
+add_executable(belief_history_test belief_history_test.cpp)
+target_compile_options(belief_history_test PRIVATE -O2)
+add_test(NAME belief_history_test COMMAND belief_history_test)
+
+# Ask when unsure, step 2: a person's answer and the evidence against it. Run: ./answers_test
+add_executable(answers_test answers_test.cpp)
+target_compile_options(answers_test PRIVATE -O2)
+add_test(NAME answers_test COMMAND answers_test)
+
+# Ask when unsure, step 2: the belief holds an answered DOF. Run: ./answered_belief_test
+add_executable(answered_belief_test answered_belief_test.cpp ../src/countable_belief.cpp)
+target_include_directories(answered_belief_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(answered_belief_test PRIVATE -O2)
+target_link_libraries(answered_belief_test PRIVATE Eigen3::Eigen)
+add_test(NAME answered_belief_test COMMAND answered_belief_test)
+
+# ... and the answers in the agent: class, existence, pose, merges, denied places. Run: ./answers_wiring_test
+add_executable(answers_wiring_test answers_wiring_test.cpp ../src/countable_belief.cpp)
+target_include_directories(answers_wiring_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(answers_wiring_test PRIVATE -O2)
+target_link_libraries(answers_wiring_test PRIVATE Eigen3::Eigen)
+add_test(NAME answers_wiring_test COMMAND answers_wiring_test)
