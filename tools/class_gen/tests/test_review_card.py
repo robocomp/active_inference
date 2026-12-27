@@ -78,7 +78,5 @@ def test_main_exit_codes(tmp_path, monkeypatch, capsys):
     assert '"numbers"' in capsys.readouterr().out
 
 
-def test_box_only_note_reaches_the_reviewer_only_when_set(tmp_path):
-    d, t = staged(tmp_path)
-    assert "BOX-ONLY TEST CARD" not in rc._payload(d, t)
-    assert "BOX-ONLY TEST CARD" in rc._payload(d, t, box_only=True)
+def test_the_reviewer_knows_the_box_rule(tmp_path):
+    assert "replaced by one solid box" in rc.INSTRUCTIONS and "layer_spread_m may also come from model knowledge" in rc.INSTRUCTIONS

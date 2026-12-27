@@ -120,13 +120,8 @@ struct ConceptConfig
     /// + web search + up to kMaxReviewRounds (3) Claude reviews with reruns + the 20-seed fit gate; install only links
     /// the agent folder and writes files. The create driver takes minutes to tens of minutes, so this only has to be above the slowest honest run.
     int driver_timeout_s = 3600;
-    /// TEST ONLY (owner 12-19): pass --accept-failed-fit to create_concept, so a card whose synthetic-fit gate fails is still
-    /// installed and started, FLAGGED in its REVIEW.md. Default false: the gate blocks.
-    bool accept_failed_fit = false;
     /// Seconds a yes still counts after the question; 0 = the question stays open until the person's next message.
     int confirm_window_s = 0;
-    /// TEST ONLY (owner 12-19): pass --box-only to create_concept (the card is one solid box over the sourced envelope).
-    bool box_only = false;
 };
 
 struct SessionConfig

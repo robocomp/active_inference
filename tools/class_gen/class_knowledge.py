@@ -21,8 +21,11 @@ DIM = {"type": "object",
        "required": ["mean", "sd", "min", "max"], "additionalProperties": False}
 SCHEMA = {"type": "object",
           "properties": {"width": DIM, "depth": DIM, "height": DIM, "note": {"type": "string"},
-                         "p_against_wall": {"type": "number"}, "wall_note": {"type": "string"}},
-          "required": ["width", "depth", "height", "note", "p_against_wall", "wall_note"], "additionalProperties": False}
+                         "p_against_wall": {"type": "number"}, "wall_note": {"type": "string"},
+                         "layers": {"type": "object", "properties": {"width": {"type": "number"}, "depth": {"type": "number"},
+                                                                     "note": {"type": "string"}},
+                                    "required": ["width", "depth", "note"], "additionalProperties": False}},
+          "required": ["width", "depth", "height", "note", "p_against_wall", "wall_note", "layers"], "additionalProperties": False}
 # the envelope keys of the family hyperpriors (predictive.ENVELOPE_KEYS)
 KEYS = {"width": "w", "depth": "d", "height": "H"}
 
@@ -37,7 +40,12 @@ def prompt(cls: str) -> str:
             "L-shaped, sectional, corner or attached-extension forms and any piece not normally found in a home. "
             "Use 'note' to say briefly which variants the numbers cover. "
             "Also give p_against_wall: the probability that an object of this class, in the room where it is normally found, stands "
-            "with its back flush against a room wall (rather than free-standing in the room), and say why in 'wall_note'. JSON only.")
+            "with its back flush against a room wall (rather than free-standing in the room), and say why in 'wall_note'. "
+            "Last, 'layers': a real object is not exactly its box. Its sides have layers at different distances from the box's faces "
+            "(a tank wider than its bowl, a top that overhangs its base, armrests outside a seat). Give in metres the "
+            "typical difference in overall width, and in overall depth, between the outermost layer and the innermost one that a "
+            "sensor looking at the object from the side or the front would measure as its surface (0 when the side is one flat "
+            "face), and name the layers in 'note'. JSON only.")
 
 
 def validate(reply: dict) -> dict[str, dict]:
@@ -55,6 +63,13 @@ def validate(reply: dict) -> dict[str, dict]:
         raise ValueError(f"class prior p_against_wall must be in (0, 1), got {p}")
     out["wall"] = {"p": p, "source": f"{claude_fallback.CLAUDE_MODEL} asked by the class label alone; note: "
                                       f"{str(reply.get('wall_note', ''))[:300]}"}
+    if "layers" in reply:   # absent only in replies older than 2026-12-27: no spread is invented, and the installer refuses the card
+        e = reply["layers"]
+        lay = {"w": float(e["width"]), "d": float(e["depth"])}
+        for k, v in lay.items():
+            if not 0.0 <= v < out[k]["mean"]:   # also refuses NaN
+                raise ValueError(f"class prior layers {k}: needs 0 <= difference < the mean size {out[k]['mean']}, got {v}")
+        out["layers"] = {**lay, "source": f"{claude_fallback.CLAUDE_MODEL} asked by the class label alone; layers: {str(e['note'])[:300]}"}
     return out
 
 

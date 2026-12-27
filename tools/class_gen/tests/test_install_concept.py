@@ -35,19 +35,21 @@ def staged(tmp_path, repo):
 
 
 def test_live_ids_are_skipped(repo, staged):
-    assert ic.choose_id(repo, {32, 33}) == 34
-    assert ic.choose_id(repo, set()) == 32
+    free = ic.next_free_agent_id(repo)
+    assert ic.choose_id(repo, set()) == free
+    assert ic.choose_id(repo, {free, free + 1}) == free + 2
 
 
 def test_install_layout(repo, staged):
-    r = ic.install(staged, {32, 33}, repo)
-    assert r["status"] == "ok" and r["agent_id"] == 34 and r["agent"] == "sofa_concept"
+    n = ic.next_free_agent_id(repo) + 2
+    r = ic.install(staged, {n - 2, n - 1}, repo)
+    assert r["status"] == "ok" and r["agent_id"] == n and r["agent"] == "sofa_concept"
     link = repo / "sofa_concept/bin/sofa_concept"
     assert link.is_symlink() and str(link.readlink()) == "../../countable_concept/bin/countable_concept"
     cfg = (repo / "sofa_concept/etc/config.toml").read_text()
-    assert "id = 34" in cfg and '"sofa_concept 34"' in cfg and "id = 32" not in cfg
+    assert f"id = {n}" in cfg and f'"sofa_concept {n}"' in cfg and "id = 32" not in cfg
     m = (repo / "common/concept_manifest/sofa.concept.toml").read_text()
-    assert "agent_id = 34" in m
+    assert f"agent_id = {n}" in m
     assert "sofa_concept" in (repo / "CONCEPT_AGENT_RECIPE.md").read_text().split("Agent-ID registry")[1]
     before = (REAL / "CONCEPT_AGENT_RECIPE.md").read_text().split("Agent-ID registry")[0]
     after = (repo / "CONCEPT_AGENT_RECIPE.md").read_text()

@@ -183,6 +183,17 @@ def wall_prior(class_prior: dict | None) -> tuple[float, str]:
     return 0.95, "FLAG: uncited convention copied from toilet: P(against a wall)"
 
 
+def layer_spread(class_prior: dict | None) -> tuple[list[float], str] | None:
+    """[shape].layer_spread_m (cx, cy, H, w, h, yaw) and its source, from model knowledge of the class (owner, 2026-12-27); None without it.
+    Conventions of the hand-made cards (toilet, sofa): the centre shifts by half the larger difference, on both room axes because the yaw is
+    not class knowledge; H and yaw carry no layering."""
+    lay = (class_prior or {}).get("layers")
+    if not lay:
+        return None
+    c = 0.5 * max(lay["w"], lay["d"])
+    return [c, c, 0.0, lay["w"], lay["d"], 0.0], f"FLAG: model knowledge of the class (not measured): {lay['source']}"
+
+
 def build_manifest(sk: dict, nums: dict[str, dict], family_prior: dict, provenance=None,
                    class_prior: dict | None = None) -> tuple[str, list[dict]]:
     cls, support = slug(sk["class"]), sk["model"]["support"]
@@ -246,7 +257,8 @@ def build_manifest(sk: dict, nums: dict[str, dict], family_prior: dict, provenan
              f'one_sided = true\nfrom = "nominal"\n{const}\n')
     o.append(f'[sensing]\nprimary = "zed.masks:{sk["class"]}"\nsecondary = ["lidar3d.helios", "zed.rgb"]\nperipheral = "ricoh.bearing"\n')
     sym = '\nsymmetry = "c2v"' if mdl["symmetry"] == "c2v" else ""
-    o.append(f'[shape]\nfrom = "nominal"\nsolid = "parts"{sym}\nwhy = "the parts are the skeleton\'s, with fractions computed from the sourced means"\n')
+    o.append(f'[shape]\nfrom = "nominal"\nsolid = "parts"{sym}\nwhy = "the parts are the skeleton\'s, with fractions computed from the sourced means"\n'
+             + (f"layer_spread_m = [{', '.join(_f(x) for x in ls[0])}]\nlayer_spread_source = {_s(ls[1])}\n" if (ls := layer_spread(class_prior)) else ""))
     parts = []
     for p in sk["parts"]:
         vals = {f: evaluate(p[f], env) for f in ("x_f", "y_f", "w_f", "h_f", "z0_f", "z1_f")}
@@ -319,7 +331,7 @@ def _drafted_by(prov) -> str:
     return f"gemma4:26b | {who} (fallback after {prov.get('gemma_attempts', '?')} Gemma attempts)"
 
 
-def review(sk, nums, parts, agent_id, provenance=None) -> str:
+def review(sk, nums, parts, agent_id, provenance=None, class_prior=None) -> str:
     L = [f"# REVIEW — staged class `{sk['class']}` (family {sk['family']}, agent id {agent_id})\n",
          f"Structure drafted by: {_drafted_by(provenance)}\n",
          f"Skeleton: support {sk['model']['support']}, shape {sk['model']['shape']}, opens {sk['model']['opens']}, "
@@ -347,7 +359,8 @@ def review(sk, nums, parts, agent_id, provenance=None) -> str:
              "Keys tied to the manifest (footprint, height, birth, select band, identity height) are "
              "rewritten, marked 'FROM MANIFEST'. Toilet-tuned keys (SizeScale, AI2WallReachM, BirthMinSepM, ...) are kept and "
              "marked 'COPIED FROM TOILET' on the line above.\n"
-             "- No [shape].layer_spread_m: add it from sourced part dimensions; install_concept.py refuses the card without it.\n")
+             + (f"- [shape].layer_spread_m: model knowledge, not measured: {ls[0]}. {ls[1]}\n" if (ls := layer_spread(class_prior)) else
+                "- No [shape].layer_spread_m: install_concept.py refuses the card without it.\n"))
     return "\n".join(L) + "\n"
 
 
@@ -382,7 +395,7 @@ def assemble(skeleton, sources_tsv, out_dir, proto_dims=(), agent_id=None, prove
     # the Webots-refusal (predictive.py: PROTO_TOL_M) runs only when proto dims are passed: record which, so "it ran" is provable
     refusal = {"webots_refusal": {"proto_dims_m": list(proto_dims)} if proto_dims else "not run"}
     (out / "numbers.json").write_text(json.dumps({**refusal, **nums}, indent=2, default=str) + "\n", encoding="utf-8")
-    (out / "REVIEW.md").write_text(review(sk, nums, parts, agent_id, provenance), encoding="utf-8")
+    (out / "REVIEW.md").write_text(review(sk, nums, parts, agent_id, provenance, class_prior), encoding="utf-8")
     return manifest
 
 

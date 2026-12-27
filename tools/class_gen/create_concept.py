@@ -16,7 +16,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from assemble_manifest import next_free_agent_id, search_names, slug  # noqa: E402
+from assemble_manifest import envelope_names, next_free_agent_id, search_names, slug  # noqa: E402
+from predictive import N_MIN  # noqa: E402
 
 REPO = HERE.parents[1]
 MAIN_CHECKOUT = Path("/home/pbustos/robocomp/components/active_inference")
@@ -65,8 +66,7 @@ def _log(path: Path, rec: dict) -> None:
         f.write(json.dumps(rec) + "\n")
 
 
-def real_stages(cls: str, repo: Path, bin_dir, ollama_url: str = None, model: str = None, llm: str = "gemma",
-                box_only: bool = False) -> dict:
+def real_stages(cls: str, repo: Path, bin_dir, ollama_url: str = None, model: str = None, llm: str = "gemma") -> dict:
     import assemble_manifest
     import class_knowledge
     import claude_fallback
@@ -106,34 +106,47 @@ def real_stages(cls: str, repo: Path, bin_dir, ollama_url: str = None, model: st
         return assemble_manifest.assemble(sk, tsv, staged, agent_id=next_free_agent_id(repo), provenance=prov, class_prior=cp)
 
     def review(staged, tsv, log):
-        return review_card.review(staged, tsv, log_path=log, box_only=box_only)
+        return review_card.review(staged, tsv, log_path=log)
 
     return dict(draft=draft, sources=sources, assemble=assemble,
                 manifest_gate=lambda m: real_manifest_gate(m, bin_dir),
                 fit_gate=lambda m: real_fit_gate(m, bin_dir), review=review)
 
 
-# w_f / h_f divide the envelope by itself (= the whole footprint): the validator wants every measurement used by a part, and
-# envelope_names reads the envelope width / depth from those denominators.
-BOX_PART = {"name": "body", "x_f": "{centre}", "y_f": "{centre}", "w_f": "{width}/{width}", "h_f": "{depth}/{depth}",
-            "z0_f": "{zero}", "z1_f": "{full}"}
+def _part_quantities(sk: dict) -> set[str]:
+    if not sk.get("parts"):
+        return set()
+    return {m["quantity"] for m in sk.get("measurements", [])} - set(envelope_names(sk).values())
 
 
-def box_only_skeleton(sk: dict) -> dict:
-    """TEST ONLY (owner 12-19): keep the draft's class, family, support and attachment, replace its parts by ONE solid box over
-    the whole envelope (w, d, H: the family quantities the source search covers), so no unsourced part quantity remains.
-    Real part priors (e.g. a SAM 3D shape channel) replace this later."""
+def parts_sourced(sk: dict, tsv) -> bool:
+    """Every size the parts need beyond the envelope has enough verified rows to be fitted. (The search covers the envelope only, so a
+    drafted card with parts normally answers no.)"""
+    rows = [l.split("\t")[0] for l in Path(tsv).read_text(encoding="utf-8").splitlines()[1:]]
+    return all(rows.count(q) >= N_MIN for q in _part_quantities(sk))
+
+
+BOX_NOTE = ("\n## Shape: one solid box\n\nThe sizes of the drafted parts have no source, so they were replaced by one solid box over the whole "
+            "envelope. This is the rule for such a card, not a test. [shape].layer_spread_m carries how far the real object departs from the box.\n")
+
+
+def box_skeleton(sk: dict) -> dict:
+    """The draft with its parts replaced by ONE solid box over the envelope (spec 2026-12-27). The envelope keeps the names the draft gave
+    it: sources.tsv is written under them. w_f / h_f divide the envelope by itself, which is how envelope_names reads it."""
+    en = envelope_names(sk)
+    body = {"name": "body", "x_f": "{centre}", "y_f": "{centre}", "w_f": f"{{{en['w']}}}/{{{en['w']}}}",
+            "h_f": f"{{{en['d']}}}/{{{en['d']}}}", "z0_f": "{zero}", "z1_f": "{full}"}
     out = dict(sk)
-    out["parts"] = [dict(BOX_PART)]
-    out["measurements"] = [{"quantity": "width", "meaning": "envelope width (m)", "used_by": ["body"]},
-                           {"quantity": "depth", "meaning": "envelope depth (m)", "used_by": ["body"]}]   # H is always the family quantity
-    out["rationale"] = "box-only test card (--box-only): the draft's parts were dropped; " + str(sk.get("rationale", ""))[:300]
+    out["parts"] = [body]
+    out["measurements"] = [{"quantity": en["w"], "meaning": "envelope width (m)", "used_by": ["body"]},
+                           {"quantity": en["d"], "meaning": "envelope depth (m)", "used_by": ["body"]}]   # H is always the family quantity
+    out["rationale"] = "one solid box, the drafted parts have no sourced sizes; " + str(sk.get("rationale", ""))[:300]
     return out
 
 
 def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = REPO, bin_dir=None,
                  description_file=None, ollama_url: str | None = None, model: str | None = None,
-                 accept_failed_fit: bool = False, box_only: bool = False, llm: str = "gemma") -> dict:
+                 llm: str = "gemma") -> dict:
     cls = slug(label)
     staged = Path(run_dir) / "staging" / cls
     res = {"status": "failed", "stage": "", "reason": "", "staged_dir": str(staged), "class": cls}
@@ -145,7 +158,7 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
     if not cls or cls != label:
         return fail("label", f"label {label!r} has slug {cls!r}: needs the Label engine change")
     try:
-        stages = stages or real_stages(cls, Path(repo), bin_dir, ollama_url, model, llm, box_only)
+        stages = stages or real_stages(cls, Path(repo), bin_dir, ollama_url, model, llm)
         staged.mkdir(parents=True, exist_ok=True)
         log = staged / "pipeline_log.jsonl"
         description = Path(description_file).read_text(encoding="utf-8").strip() if description_file else ""
@@ -163,26 +176,24 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
                     # the description (VLM free text) never reaches Claude: draft gets it apart from the objections
                     _log(log, {"round": round_, "stage": "draft", "description": description or None, "objections": obj})
                     st["sk"], st["prov"] = stages["draft"](cls, description or None, list(obj), staged)
-                    if box_only:
-                        st["sk"] = box_only_skeleton(st["sk"])
                     (staged / "skeleton.json").write_text(json.dumps(st["sk"], indent=2) + "\n", encoding="utf-8")
                 elif name == "sources":
                     feedback = " | ".join(obj) or None
                     _log(log, {"round": round_, "stage": "sources", "feedback": feedback})
                     st["counts"] = stages["sources"](cls, st["sk"], tsv, staged / "sources_log.jsonl", feedback)
                 elif name == "assemble":
-                    st["manifest"] = stages["assemble"](st["sk"], tsv, staged, st["prov"])
+                    boxed = not parts_sourced(st["sk"], tsv)
+                    sk = box_skeleton(st["sk"]) if boxed else st["sk"]
+                    res["shape"] = "box" if boxed else "parts"
+                    (staged / "skeleton.json").write_text(json.dumps(sk, indent=2) + "\n", encoding="utf-8")
+                    st["manifest"] = stages["assemble"](sk, tsv, staged, st["prov"])
+                    if boxed:
+                        with open(staged / "REVIEW.md", "a", encoding="utf-8") as f:
+                            f.write(BOX_NOTE)
                 elif name in ("manifest_gate", "fit_gate"):
                     ok, why = stages[name](st["manifest"])
-                    accepted = (not ok) and name == "fit_gate" and accept_failed_fit
-                    _log(log, {"round": round_, "stage": name, "ok": ok, "reason": why, "accepted_failed": accepted})
-                    if accepted:
-                        # TEST ONLY (owner 12-19): carry on, and say so where the owner and the Claude review read the card
-                        res["fit_gate"] = "failed_accepted"
-                        with open(staged / "REVIEW.md", "a", encoding="utf-8") as f:
-                            f.write("\n## FLAG: synthetic-fit gate FAILED, accepted by --accept-failed-fit (test only)\n\n```\n"
-                                    + why.strip()[:1500] + "\n```\n")
-                    elif not ok:
+                    _log(log, {"round": round_, "stage": name, "ok": ok, "reason": why})
+                    if not ok:
                         return fail(name, why)
                 else:
                     rv = stages["review"](staged, tsv, staged / "review_log.jsonl")
@@ -213,14 +224,9 @@ def main(argv=None) -> int:
                     help="dir holding staged_manifest_test and staged_class_fit_test (default: the repo's and the main checkout's test build dirs)")
     ap.add_argument("--llm", choices=["gemma", "claude"], default="gemma",
                     help="the model for the draft and source stages: local Gemma (default) or Claude (when Gemma is unloaded)")
-    ap.add_argument("--box-only", action="store_true",
-                    help="TEST ONLY: replace the draft's parts by one solid box over the envelope")
-    ap.add_argument("--accept-failed-fit", action="store_true",
-                    help="TEST ONLY: a failed synthetic-fit gate is flagged in REVIEW.md and the pipeline carries on")
     a = ap.parse_args(argv)
     res = run_pipeline(a.label, a.run_dir, repo=a.repo, bin_dir=a.test_bin_dir, description_file=a.description_file,
-                       ollama_url=a.ollama_url, model=a.model, accept_failed_fit=a.accept_failed_fit,
-                       box_only=a.box_only, llm=a.llm)
+                       ollama_url=a.ollama_url, model=a.model, llm=a.llm)
     print(json.dumps(res))
     return 0 if res["status"] == "ok" else 1
 

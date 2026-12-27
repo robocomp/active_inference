@@ -144,12 +144,48 @@ def test_ollama_url_and_model_reach_the_stage_calls(tmp_path, monkeypatch):
     assert "ollama_url" not in seen and "model" not in seen
 
 
-def test_accept_failed_fit_carries_on_and_flags(tmp_path):
-    """TEST ONLY flag (owner 12-19): a failed fit gate is flagged in REVIEW.md and the pipeline reaches the review."""
-    f = Fakes([OK], fit=(False, "ANEES H 4.901 OUTSIDE"))
-    staged = tmp_path / "staging" / "sofa"
-    staged.mkdir(parents=True)
-    (staged / "REVIEW.md").write_text("# REVIEW\n", encoding="utf-8")
-    r = run(tmp_path, f, accept_failed_fit=True)
-    assert r["status"] == "ok" and r.get("fit_gate") == "failed_accepted" and "review" in f.calls
-    assert "synthetic-fit gate FAILED" in (staged / "REVIEW.md").read_text(encoding="utf-8")
+PARTS_SK = {"class": "bathtub", "rationale": "r", "measurements": [{"quantity": q, "meaning": q, "used_by": ["rim"]} for q in ("tub_w", "tub_d", "basin_w")],
+            "parts": [{"name": "rim", "x_f": "{centre}", "y_f": "{centre}", "w_f": "{tub_w}/{tub_w}", "h_f": "{tub_d}/{tub_d}", "z0_f": "{zero}", "z1_f": "{full}"},
+                      {"name": "basin", "x_f": "{centre}", "y_f": "{centre}", "w_f": "{basin_w}/{tub_w}", "h_f": "{full}", "z0_f": "{zero}", "z1_f": "{half}"}]}
+
+
+def _tsv(path, **n):
+    path.write_text("quantity\tvalue_m\n" + "".join(f"{q}\t0.5\n" * k for q, k in n.items()))
+    return path
+
+
+def test_parts_sourced(tmp_path):   # the envelope is not a part: only basin_w decides
+    assert not cc.parts_sourced(PARTS_SK, _tsv(tmp_path / "a", tub_w=9, tub_d=9, H=9))
+    assert not cc.parts_sourced(PARTS_SK, _tsv(tmp_path / "b", basin_w=cc.N_MIN - 1))
+    assert cc.parts_sourced(PARTS_SK, _tsv(tmp_path / "c", basin_w=cc.N_MIN))
+    assert cc.parts_sourced(cc.box_skeleton(PARTS_SK), _tsv(tmp_path / "d"))
+
+
+def test_box_keeps_the_envelope_names():   # sources.tsv is written under them
+    from assemble_manifest import search_names
+    box = cc.box_skeleton(PARTS_SK)
+    assert [p["name"] for p in box["parts"]] == ["body"] and search_names(box) == search_names(PARTS_SK)
+    assert {m["quantity"] for m in box["measurements"]} == {"tub_w", "tub_d"}
+
+
+def test_unsourced_parts_become_a_box_before_assembling(tmp_path):
+    f, seen = Fakes([OK]), {}
+    st = f.stages()
+    st["draft"] = lambda *a: (PARTS_SK, {})
+    base = st["assemble"]
+
+    def assemble(sk, tsv, staged, prov):
+        seen["parts"] = [p["name"] for p in sk["parts"]]
+        (staged / "REVIEW.md").write_text("# REVIEW\n")
+        return base(sk, tsv, staged, prov)
+    st["assemble"] = assemble
+    r = cc.run_pipeline("sofa", tmp_path, stages=st)
+    staged = Path(r["staged_dir"])
+    assert r["status"] == "ok" and r["shape"] == "box" and seen["parts"] == ["body"]
+    assert "one solid box" in (staged / "REVIEW.md").read_text()
+    assert [p["name"] for p in json.loads((staged / "skeleton.json").read_text())["parts"]] == ["body"]
+
+
+def test_no_flag_lets_a_failed_gate_through(tmp_path):
+    import inspect
+    assert not {"accept_failed_fit", "box_only"} & set(inspect.signature(cc.run_pipeline).parameters)

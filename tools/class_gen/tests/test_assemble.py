@@ -357,3 +357,24 @@ def test_class_knowledge_rejects_a_wall_probability_outside_the_unit_interval():
          "height": {"mean": 0.83, "sd": 0.07, "min": 0.65, "max": 1.0}, "note": "", "p_against_wall": 1.0, "wall_note": ""}
     with pytest.raises(ValueError):
         class_knowledge.validate(r)
+
+
+LAYERS = {"layers": {"w": 0.10, "d": 0.12, "source": "rim against basin"}}
+
+
+def test_layer_spread_from_knowledge_is_flagged():
+    v, src = am.layer_spread(LAYERS)
+    assert v == [0.06, 0.06, 0.0, 0.10, 0.12, 0.0] and src.startswith("FLAG: model knowledge") and "rim against basin" in src
+
+
+def test_layer_spread_reaches_the_card(tmp_path):
+    import install_concept
+    m = am.assemble(SK, TSV, tmp_path, agent_id=99, class_prior=LAYERS)
+    assert tomllib.loads(m.read_text())["shape"]["layer_spread_m"] == [0.06, 0.06, 0.0, 0.10, 0.12, 0.0]
+    assert install_concept.layer_spread_fault(m.read_text()) == ""
+    assert "layer_spread_m: model knowledge" in (tmp_path / "REVIEW.md").read_text()
+
+
+def test_no_layers_no_block(tmp_path):   # the installer then refuses the card
+    m = am.assemble(SK, TSV, tmp_path, agent_id=99)
+    assert "layer_spread_m" not in m.read_text() and "No [shape].layer_spread_m" in (tmp_path / "REVIEW.md").read_text()
