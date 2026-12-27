@@ -25,7 +25,7 @@ seen, so another was proposed. Each proposal carries its own size and pose.
 1. **Uncertainty per parameter** (existence, class, size, pose), kept by the owner agent for each object:
    - size and pose: the belief's covariance plus the spread of the proposals made at that place (births merged into it).
      One coherent object proposes nothing and adds nothing.
-   - class: the class factor's probability. It is weak when an object has no agent of its own (the armchair).
+   - class: the class factor's probability. It is weak when no agent holds the right class (today, the armchair).
    - existence: the occupancy probability, with removals followed by a birth at the same place counted as evidence
      that the removal was wrong.
 2. **Which question.** The one with the largest expected drop in entropy per unit cost of asking, compared with the value of
@@ -50,16 +50,23 @@ seen, so another was proposed. Each proposal carries its own size and pose.
    A move is not a contradiction: the pose follows the existing `moved` path; class and size stay confirmed.
 6. **Memory.** LTOM keeps the confirmations with the object and returns them at recall, so they survive a restart.
 
-## Choices for the owner to check
+## Decisions
 
-- **The armchair has no agent.** The sofa agent keeps it, with the confirmed label "armchair" on the node. No new agent.
-- **How far the developer is trusted.** The existing prior for a speaker is Beta(4, 1), worth 1.4 nats: too weak for "strong
-  evidence". Proposed: a separate family for confirmations made on a drawing, starting at Beta(99, 1) (4.6 nats) and
-  still learned from outcomes. This number is a choice, not a measurement.
+- **Developer trust: 99 %** (owner, 2026-12-27). Confirmations made on a drawing are their own family of reports, starting at
+  Beta(99, 1), 4.6 nats, and still learned from outcomes. The Beta(4, 1) of ordinary reports is unchanged.
+
+- **An armchair agent** (owner's question, 2026-12-27; proposal, to approve). It is the shared countable program with its own manifest,
+  id and size prior, not new code. Two facts shape it: in acceptA1 the 389 detections held as the armchair were all labelled
+  "sofa", so an agent that listens only to "armchair" would have received none of them; and between agents the object born
+  first keeps the space, so the wrong sofa would block the armchair. The confirmation settles both. "No, it is an armchair":
+  - `is_not(sofa)` retires the sofa agent's object by its own class evidence;
+  - `is_a(armchair)` makes the armchair agent accept "sofa" masks AT THAT PLACE, and only there;
+  - the armchair is born by its tracker at the next sighting, as every object is.
+  Unconfirmed, the armchair agent takes only masks labelled "armchair".
 
 ## Not included
 
-Tuning the sofa likelihood, a new armchair agent, retina's top-3 classes, confirming doors or rooms.
+Tuning the sofa likelihood, retina's top-3 classes, confirming doors or rooms.
 
 ## Steps and tests
 
@@ -67,8 +74,9 @@ Tuning the sofa likelihood, a new armchair agent, retina's top-3 classes, confir
    with one birth per room rank last.
 2. Answers folded in, tested by replay with scripted answers. After confirmation: no births on that object, no class flips,
    size held. A wrong answer is questioned again once the robot has seen the object from several standpoints.
-3. The question in the chat, live with the owner answering.
-4. Restart: the confirmations are recalled and not asked again.
+3. The armchair agent: manifest, size prior with its source, and the hand-over sofa -> armchair after a scripted answer.
+4. The question in the chat, live with the owner answering.
+5. Restart: the confirmations are recalled and not asked again.
 Then the same code for the other countable agents, by configuration.
 
 New graph attributes need a cortex reinstall by the owner; step 1 needs none.
