@@ -222,7 +222,7 @@ void SpecificWorker::initialize()
         pose_config.use_trt       = params.HUMAN_POSE_USE_TRT;
         pose_config.hold_ms       = params.HUMAN_POSE_HOLD_MS;
         pose_config.verbose_debug = verbose_debug_;
-        zed_stages.push_back(std::make_unique<rc::PoseStage>(pose_config, params.HUMAN_POSE_DECIMATION));
+        zed_stages.push_back(std::make_unique<rc::PoseStage>(pose_config, params.HUMAN_POSE_DECIMATION, params.HUMAN_DINO));
     }
 
     // --- Semantic segmentation (optional dense ADE20K-150 class map → viewer overlay). Starts DISABLED

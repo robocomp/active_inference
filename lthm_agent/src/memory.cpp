@@ -1,3 +1,7 @@
+#include "appearance.h"
+#include <cstring>
+#include <cmath>
+#include <algorithm>
 #include <set>
 #include "memory.h"
 #include <QDir>
@@ -64,6 +68,59 @@ struct Memory::Store
         return result;
     }
 
+    std::vector<View> views(qint64 encounter, qint64 profile=0)
+    {
+        auto q = profile ? run(R"SQL(
+            SELECT v.id,v.stamp,v.quality,v.descriptor,c.hist FROM dino_s16 v LEFT JOIN regional_hs c ON c.view_id=v.id
+            JOIN encounters e ON e.id=v.encounter JOIN encounters probe ON probe.id=?
+            WHERE e.profile=? AND NOT (e.session=probe.session AND e.node=probe.node
+                AND e.tracker=probe.tracker)
+            ORDER BY v.stamp DESC,v.id DESC LIMIT 24
+        )SQL",{encounter,profile}) :
+            run("SELECT id,stamp,quality,descriptor,hist FROM dino_s16 LEFT JOIN regional_hs ON view_id=id WHERE encounter=?", {encounter});
+        std::vector<View> out;
+        while (q.next())
+        {
+            View v{q.value(0).toLongLong(),q.value(1).toLongLong(),q.value(2).toDouble(),{}};
+            const auto data=q.value(3).toByteArray();
+            if (data.size()!=sizeof(Descriptor)) continue;
+            std::memcpy(v.embedding.data(),data.constData(),sizeof(Descriptor));
+            const auto hist=q.value(4).toByteArray();
+            if (hist.size()==sizeof(Regions))
+                std::memcpy(v.regions.data(),hist.constData(),sizeof(Regions));
+            if (std::abs(cosine(v.embedding,v.embedding)-1)<.01) out.push_back(v);
+        }
+        return out;
+    }
+
+    void storeView(qint64 encounter, const View& view)
+    {
+        const auto old=views(encounter);
+        const View* replace=nullptr;
+        double best=.96;
+        for (const auto& v : old)
+            if (const double sim=cosine(view.embedding,v.embedding); sim>=best)
+            {
+                replace=&v;
+                best=sim;
+            }
+        if (!replace && old.size()>=8)
+            replace=&*std::ranges::min_element(old,{},&View::quality);
+        if (replace)
+        {
+            const int prior=coverage(replace->regions), incoming=coverage(view.regions);
+            const bool addsCoverage = prior!=incoming && (incoming & prior)==prior;
+            if (replace->quality>=view.quality && !addsCoverage) return;
+            run("DELETE FROM dino_s16 WHERE id=?", {replace->id});
+        }
+        const QByteArray data(reinterpret_cast<const char*>(view.embedding.data()),sizeof(Descriptor));
+        auto inserted=run("INSERT INTO dino_s16(encounter,stamp,quality,descriptor) VALUES(?,?,?,?)",
+            {encounter,view.stamp,view.quality,data});
+        if (const int mask=coverage(view.regions))
+            run("INSERT INTO regional_hs(view_id,mask,hist) VALUES(?,?,?)",
+                {inserted.lastInsertId(),mask,QByteArray(reinterpret_cast<const char*>(view.regions.data()),sizeof(Regions))});
+    }
+
     template<class F> void transaction(F work)
     {
         run("BEGIN IMMEDIATE");
@@ -102,6 +159,17 @@ Memory::Memory(QString path, int gap_ms, int group_ms) : store(std::make_unique<
                 stamp_ms INTEGER NOT NULL, frame INTEGER, generation INTEGER,
                 confidence REAL, uncertainty REAL, energy REAL,
                 x_m REAL, y_m REAL, z_m REAL, right_knee_deg REAL, left_knee_deg REAL, torso_deg REAL);
+            CREATE TABLE IF NOT EXISTS dino_s16(
+                id INTEGER PRIMARY KEY, encounter INTEGER NOT NULL REFERENCES encounters,
+                stamp INTEGER NOT NULL, quality REAL NOT NULL, descriptor BLOB NOT NULL);
+            CREATE TABLE IF NOT EXISTS regional_hs(
+                view_id INTEGER PRIMARY KEY REFERENCES dino_s16(id) ON DELETE CASCADE,
+                mask INTEGER NOT NULL, hist BLOB NOT NULL);
+            CREATE INDEX IF NOT EXISTS views_by_visit ON dino_s16(encounter);
+            CREATE TABLE IF NOT EXISTS bones(
+                encounter INTEGER REFERENCES encounters, segment INTEGER, metres REAL NOT NULL,
+                PRIMARY KEY(encounter, segment));
+            CREATE INDEX IF NOT EXISTS encounters_by_profile ON encounters(profile);
             CREATE TABLE IF NOT EXISTS recognition(
                 sample INTEGER PRIMARY KEY REFERENCES observations, posture TEXT, motion TEXT, speed_mps REAL);
             CREATE INDEX IF NOT EXISTS samples_by_visit ON observations(encounter,stamp_ms);
@@ -138,6 +206,16 @@ Rows Memory::observe(qint64 ms, const std::vector<Observation>& people)
                 s.run("UPDATE encounters SET last_ms=? WHERE id=?", {ms,visit.id});
                 visit.last = ms;
             }
+            if (auto view=viewFromObservation(ms,p.metrics)) s.storeView(visit.id,*view);
+            // The producer sends a smoothed estimate, not independent samples.
+            const auto lengths = p.metrics["bones_m"].toArray();
+            if (lengths.size() == 7)
+                for (int i=0; i<7; ++i)
+                {
+                    const double v = lengths[i].toDouble();
+                    if (v > .05 && v < 1.2)
+                        s.run("INSERT OR REPLACE INTO bones VALUES(?,?,?)", {visit.id,i,v});
+                }
             QVariantList values{visit.id,ms};
             for (const auto key : {"frame","generation","confidence","uncertainty","energy",
                                    "x_m","y_m","z_m","right_knee_deg","left_knee_deg","torso_deg"})
@@ -251,5 +329,155 @@ QJsonObject Memory::edit(const QStringList& args)
         store->run("INSERT INTO edits VALUES(unixepoch(),?,?,?,?)", {op,profile,encounter,name});
     });
     return {{"profile",QJsonValue::fromVariant(profile)}};
+}
+}
+
+namespace lthm
+{
+Rows Memory::bones(qint64 profile, qint64 exclude)
+{
+    // One vote per tracked person per session, even across room boundaries.
+    auto rows = store->query(R"SQL(
+        WITH measures AS (
+            SELECT b.segment,b.metres,row_number() OVER (
+                PARTITION BY e.session,e.node,e.tracker,b.segment ORDER BY e.last_ms DESC,e.id DESC
+            ) AS rank
+            FROM bones b JOIN encounters e ON e.id=b.encounter
+            WHERE e.profile=? AND NOT EXISTS (
+                SELECT 1 FROM encounters q WHERE q.id=? AND q.session=e.session
+                AND q.node=e.node AND q.tracker=e.tracker)
+        )
+        SELECT segment,avg(metres) AS mean_m,count(*) AS tracks,
+               avg(metres*metres)-avg(metres)*avg(metres) AS variance
+        FROM measures WHERE rank=1 GROUP BY segment ORDER BY segment
+    )SQL",{profile,exclude});
+    static const QStringList names{"upper_arm","forearm","thigh","calf","shoulder_width","hip_width","torso"};
+    for (auto& row : rows)
+    {
+        row["name"] = names.at(row["segment"].toInt());
+        row["sd_m"] = std::sqrt(std::max(0.,row.take("variance").toDouble()));
+    }
+    return rows;
+}
+
+Rows Memory::atlas(qint64 profile)
+{
+    return store->query("SELECT v.encounter,v.stamp,v.quality,coalesce(c.mask,0) AS region_mask FROM dino_s16 v LEFT JOIN regional_hs c ON c.view_id=v.id "
+                        "JOIN encounters e ON e.id=v.encounter WHERE e.profile=? "
+                        "ORDER BY v.stamp DESC,v.id DESC LIMIT 24",{profile});
+}
+
+QJsonObject Memory::identify(qint64 encounter, bool appearance, bool colour)
+{
+    auto query = store->query("SELECT profile FROM encounters WHERE id=?", {encounter});
+    if (query.empty()) throw std::invalid_argument("Unknown encounter");
+    std::map<int,double> observed;
+    for (const auto& b : store->query("SELECT segment,metres FROM bones WHERE encounter=?", {encounter}))
+        observed[b["segment"].toInt()] = b["metres"].toDouble();
+
+    // Composite likelihood ratio for same vs different person. The noise floor
+    // and broad between-person spread are engineering priors in metres.
+    const auto probe = appearance ? store->views(encounter) : std::vector<View>{};
+    Rows candidates;
+    for (auto profile : list("profiles"))
+    {
+        double logRatio = 0;
+        int n = 0;
+        for (const auto& bone : bones(profile["id"].toInteger(),encounter))
+        {
+            auto it = observed.find(bone["segment"].toInt());
+            if (it == observed.end()) continue;
+            const double mean = bone["mean_m"].toDouble();
+            const double diff = it->second - mean;
+            const double floor = .015 + .025*mean;
+            const double within = std::hypot(floor,bone["sd_m"].toDouble());
+            const double across = std::hypot(within,.15*mean);
+            logRatio += std::log(across/within) -
+                        .5*diff*diff*(1/(within*within)-1/(across*across));
+            ++n;
+        }
+        // Shadow scoring only. Use one match per probe view, not one vote per
+        // image pair. A changed outfit is weak negative evidence.
+        double visual=0, regional=0;
+        if (!probe.empty())
+        {
+            const auto gallery=store->views(encounter,profile["id"].toInteger());
+            if (!gallery.empty())
+            {
+                double sum=0;
+                std::array<double,3> similarities{};
+                std::array<int,3> counts{};
+                for (const auto& v : probe)
+                {
+                    const View* nearest=nullptr;
+                    double best=-2;
+                    for (const auto& other : gallery)
+                        if (const double sim=cosine(v.embedding,other.embedding); sim>best)
+                        {
+                            nearest=&other;
+                            best=sim;
+                        }
+                    const double age=std::abs(double(v.stamp)-nearest->stamp)/86400000.;
+                    const double weight=std::min(v.quality,nearest->quality)*std::exp(-age/7.);
+                    visual += weight*std::clamp((best-.8)*14.,-1.5,2.5);
+                    // Compare only like regions on the DINO-selected exemplar.
+                    // Footwear is an ankle proxy, so its contribution is smaller.
+                    const int shared=coverage(v.regions)&coverage(nearest->regions);
+                    constexpr double importance[]{.45,.4,.15};
+                    for (int r=0;colour && r<3;++r)
+                        if (shared & (1<<r))
+                        {
+                            const auto& h=v.regions[r];
+                            const double sim=std::inner_product(h.begin(),h.end(),nearest->regions[r].begin(),0.);
+                            similarities[r]+=sim;
+                            ++counts[r];
+                            regional+=importance[r]*std::min(v.quality,nearest->quality)*
+                                      std::exp(-age)*std::clamp(2.*sim-1.,-1.,1.);
+                        }
+                    sum+=best;
+                }
+                regional/=probe.size();
+                const char* keys[]{"upper_hs","lower_hs","footwear_hs"};
+                for (int r=0;r<3;++r)
+                    if (counts[r]) profile[keys[r]]=similarities[r]/counts[r];
+                if (colour) profile["colour_log_weight"]=regional;
+                visual/=probe.size();
+                profile["appearance_cosine"]=sum/probe.size();
+                profile["appearance_log_weight"]=visual;
+            }
+        }
+        if (n < 5 && !profile.contains("appearance_cosine")) continue;
+        profile["shared_segments"] = n;
+        // Temper correlated limb dimensions. Never multiply across frames.
+        profile["weight"] = std::exp((n>=5 ? .5*logRatio : 0.)+visual+regional);
+        candidates.push_back(profile);
+    }
+    // Equal prior mass for unknown and the entire eligible gallery.
+    double unknown = std::max<size_t>(1,candidates.size());
+    double total = unknown;
+    for (const auto& c : candidates) total += c["weight"].toDouble();
+    std::ranges::sort(candidates,[](const auto& a,const auto& b){
+        return a["weight"].toDouble()>b["weight"].toDouble();
+    });
+    QJsonArray ranked;
+    QJsonValue suggestion(QJsonValue::Null);
+    for (auto& c : candidates)
+    {
+        const double probability = c.take("weight").toDouble()/total;
+        c["probability"] = probability;
+        if (probability >= .85) suggestion = c["id"];
+        ranked.append(c);
+    }
+    return {{"kind","identity"},{"shadow",true},{"encounter",encounter},{"confirmed",query.front()["profile"]},
+            {"unknown_probability",unknown/total},{"candidates",ranked},{"suggestion",suggestion}};
+}
+
+Rows Memory::currentIdentities(qint64 now)
+{
+    Rows rows;
+    for (auto& [key,visit] : store->active)
+        if (now-visit.last <= store->gap)
+            rows.push_back(identify(visit.id));
+    return rows;
 }
 }

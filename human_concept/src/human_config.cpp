@@ -124,7 +124,7 @@ HumanConfig load_human_config(const ConfigLoader& cfg)
     out.calibrate_bones = getb("HumanModel.CalibrateBones", true,
             "online per-person bone-length calibration (matches proportions → lower FE)");
     out.calib_smooth    = getf("HumanModel.CalibSmooth", 0.05f,
-            "EMA weight on each new measured segment length (lower = steadier)");
+            "EMA weight on provisional median before calibration locks (lower = steadier)");
     out.fit_csv_path = gets("HumanModel.FitCsvPath", "",
             "non-empty → per-cycle fit-diagnostics CSV (gate)");
 

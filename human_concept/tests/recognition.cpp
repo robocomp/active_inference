@@ -69,15 +69,36 @@ int main()
 
     HumanKinematicModel model;
     auto lengths = model.lengths();
-    CalibrationFlags flags{};
+    BoneCalibration flags{};
     auto measured = standing;
     measured(R_KNEE,2) = .6;
     measured.row(R_ANKLE).setConstant(NAN);
     measured.row(L_ANKLE).setConstant(NAN);
     calibrate_lengths(lengths,measured,{},15,.05,flags);
-    assert(std::abs(lengths.thigh-.45f)<1e-5 && !flags[3]);
+    assert(std::abs(lengths.thigh-.45f)<1e-5 && !flags.count[3]);
     calibrate_lengths(lengths,standing,{},15,.05,flags);
-    assert(flags[3] && std::abs(lengths.calf-.5f)<1e-5);
+    assert(flags.count[3] && std::abs(lengths.calf-.5f)<1e-5);
+
+    for (int i=0; i<20; ++i)
+        calibrate_lengths(lengths,standing,{},15,.05,flags);
+    assert(flags.ready(2) && flags.ready(3));
+    const auto biased = pose(.45,.45,.32,.32);
+    for (int i=0; i<500; ++i)
+        calibrate_lengths(lengths,biased,{},15,.05,flags);
+    assert(std::abs(lengths.thigh-.5f)<1e-5 && std::abs(lengths.calf-.5f)<1e-5);
+
+    // A repeatable side-view collapse must not lock shoulder width.
+    auto side = standing;
+    side(R_SHOULDER,0) = .08;
+    side(L_SHOULDER,0) = -.08;
+    for (int i=0; i<20; ++i)
+        calibrate_lengths(lengths,side,{},15,.05,flags);
+    assert(!flags.count[4]);
+    side(R_SHOULDER,0) = .2;
+    side(L_SHOULDER,0) = -.2;
+    for (int i=0; i<20; ++i)
+        calibrate_lengths(lengths,side,{},15,.05,flags);
+    assert(flags.ready(4) && std::abs(lengths.shoulder_offset_x-.2f)<1e-5);
 
     InferenceConfig cfg;
     cfg.omega_max = 3;
@@ -119,7 +140,7 @@ int main()
     person.calf *= 1.2;
     const auto target = HumanKinematicModel(person).forward(angles);
     auto estimated = model.lengths();
-    CalibrationFlags seen{};
+    BoneCalibration seen{};
     calibrate_lengths(estimated,target,conf,15,.05,seen);
     HumanKinematicModel personalized(estimated);
     auto error = [&](const HumanKinematicModel& m) {

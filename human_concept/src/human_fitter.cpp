@@ -146,10 +146,17 @@ float HumanFitter::run_inference(HumanInstance& inst, const HumanObservation& ob
             dt = std::clamp(std::chrono::duration<float>(now - *inst.last_fit_time).count(), 1e-6f, 0.5f);
         inst.last_fit_time = now;
 
-        // Online bone-length calibration: EMA this person's segment lengths toward the limb distances
-        // measured from the observed keypoints, so the model matches their proportions and FE drops.
-        // First valid frame seeds directly (alpha=1) so we don't crawl up from the generic template.
-        if (cfg_.calibrate_bones)
+        // In the room frame defer calibration until both thighs point down.
+        // Seated depth errors otherwise become persistent body proportions.
+        const auto upright = [&](int hip, int knee) {
+            const auto leg = obs.kp.row(hip) - obs.kp.row(knee);
+            return leg.z() > .75f * leg.norm() &&
+                (!obs.conf || ((*obs.conf)[hip] >= cfg_.min_kp_conf &&
+                               (*obs.conf)[knee] >= cfg_.min_kp_conf));
+        };
+        if (cfg_.calibrate_bones && (!obs.room_coordinates ||
+            (upright(human::KP::R_HIP, human::KP::R_KNEE) &&
+             upright(human::KP::L_HIP, human::KP::L_KNEE))))
         {
             human::SegmentLengths L = inst.model.lengths();
             human::calibrate_lengths(L, obs.kp, obs.conf, cfg_.min_kp_conf,

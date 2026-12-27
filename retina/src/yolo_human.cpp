@@ -282,6 +282,7 @@ void YoloHumanProcessor::configure(const Config& config)
 
 std::vector<PoseDetection> YoloHumanProcessor::detect_poses(const cv::Mat& rgb_frame, std::uint64_t now_ms)
 {
+    fresh_ = false;
     if (!detector_.has_value() || rgb_frame.empty())
         return last_poses_;   // a bad/absent frame must not clobber the cache
     auto fresh = detector_->detect(rgb_frame, /*is_rgb=*/false);
@@ -289,6 +290,7 @@ std::vector<PoseDetection> YoloHumanProcessor::detect_poses(const cv::Mat& rgb_f
     {
         // A real detection refreshes the cache and restarts the hold window.
         last_poses_ = std::move(fresh);
+        fresh_ = true;
         last_poses_ts_ = now_ms;
     }
     else if (now_ms - last_poses_ts_ > config_.hold_ms)

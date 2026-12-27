@@ -13,6 +13,7 @@
 #include "yolo_semantic.h"    // rc::semantic::SemanticMap (graded posteriors)
 
 #include "graph_publisher.h"
+#include "../../common/human_appearance.h"
 #include "mask_color_summary.h"
 
 #include "../../common/motion_corruption/motion_corruption.h"
@@ -1106,6 +1107,19 @@ void GraphPublisher::upload_skeletons(const RGBDData& rgbd,
         ++written;
     }
 
+    std::vector<float> descriptors, colours;
+    for (size_t i=0; i<poses.size(); ++i)
+        if (poses[i].appearance.size()==385+192)
+        {
+            descriptors.push_back(static_cast<float>(sensing_frame));
+            descriptors.push_back(ids.at(i));
+            const auto split=poses[i].appearance.begin()+385;
+            descriptors.insert(descriptors.end(),poses[i].appearance.begin(),split);
+            colours.insert(colours.end(),{static_cast<float>(sensing_frame),ids.at(i)});
+            colours.insert(colours.end(),split,poses[i].appearance.end());
+        }
+    G_->add_or_modify_attrib_local<skeleton_region_hs_att>(node, colours);
+    G_->add_or_modify_attrib_local<skeleton_dinov3_s16_att>(node, descriptors);
     G_->add_or_modify_attrib_local<skeleton_frame_id_att>(node, static_cast<int>(sensing_frame));
     G_->add_or_modify_attrib_local<skeleton_timestamp_ms_att>(node, frame_ts_ms);
     G_->add_or_modify_attrib_local<skeleton_count_att>(node, written);

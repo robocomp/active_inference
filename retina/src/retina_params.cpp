@@ -255,6 +255,7 @@ RetinaParams load_retina_params(const ConfigLoader& configLoader)
             "pose model is cheap; CUDA EP is fine and avoids the TRT version lock");
     cfgr.opt<std::uint64_t, int>("HumanPose.hold_ms", params.HUMAN_POSE_HOLD_MS,
             "HumanPose.hold_ms");
+    cfgr.opt("HumanPose.dino", params.HUMAN_DINO, "Masked DINOv3 crops for shadow identity scoring");
     cfgr.opt("HumanPose.decimation", params.HUMAN_POSE_DECIMATION,
             "HumanPose.decimation");
     cfgr.opt<float, double>("HumanPose.kp_conf_min", params.SKELETON_KP_CONF_MIN,

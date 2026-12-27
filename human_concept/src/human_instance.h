@@ -33,7 +33,7 @@ struct HumanInstance
     // see human::calibrate_lengths). The estimator references THIS model, so the fit uses this person's
     // proportions. Declared BEFORE the estimator so it outlives it; unordered_map keeps its address stable.
     human::HumanKinematicModel model;
-    human::CalibrationFlags calibrated{};
+    human::BoneCalibration calibrated{};
 
     // The active-inference belief: one stateful estimator per tracked person (mu carries across frames).
     std::unique_ptr<human::AInfLaplacePoseEstimator> estimator;
@@ -79,6 +79,7 @@ struct HumanInstance
 
     // Dead-band traces so a settled belief stops rewriting the node / RT edge.
     float last_written_x = std::numeric_limits<float>::max();
+    float last_written_z = std::numeric_limits<float>::max();
     float last_written_y = std::numeric_limits<float>::max();
 
     // Shared per-DOF belief stabiliser over the 17 pose DOFs (diagnostic / dashboard).

@@ -75,7 +75,7 @@ OmegaMax = 3.0                   # max angular speed (rad/s ~170°/s) — natura
 AlphaMax = 12.0                  # max angular acceleration (rad/s^2) — gentle ease-in/out
 PoseSmooth = 0.2                 # global-pose EMA (Kabsch R,t) weight on new sample — lower = steadier facing
 CalibrateBones = true            # online per-person bone-length calibration (matches proportions → lower FE)
-CalibSmooth = 0.05               # EMA weight on each new measured segment length — lower = steadier
+CalibSmooth = 0.05               # EMA weight on provisional median before calibration locks — lower = steadier
 VLinMax = 3.0                    # max lower-body linear speed (m/s)
 ALinMax = 30.0                   # max lower-body linear acceleration (m/s^2)
 # Per-cycle fit-diagnostics CSV (the gate). Empty = off. Columns: cycle,node,dt,fe,valid,tr_cov,

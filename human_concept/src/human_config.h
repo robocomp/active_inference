@@ -55,7 +55,7 @@ struct HumanConfig
     float alpha_max  = 12.0f;   // rad/s² (angle DOFs) — gentle ease-in/out
     float pose_smooth = 0.2f;   // global-pose EMA weight on the new Kabsch R,t (lower = steadier facing)
     bool  calibrate_bones = true;   // online per-person bone-length calibration (matches proportions → lower FE)
-    float calib_smooth    = 0.05f;  // EMA weight on each new measured segment length (lower = steadier)
+    float calib_smooth    = 0.05f;  // EMA weight on provisional median before calibration locks (lower = steadier)
     float vlin_max   = 3.0f;    // m/s    (lb_x, lb_z)
     float alin_max   = 30.0f;   // m/s²   (lb_x, lb_z)
     std::string fit_csv_path = "";   // non-empty → per-cycle fit-diagnostics CSV (gate)

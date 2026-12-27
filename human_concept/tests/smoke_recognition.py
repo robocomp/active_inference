@@ -40,6 +40,9 @@ with tempfile.TemporaryDirectory() as folder:
             if p and "human_motion" in p.attrs and p.attrs["human_motion"].value=="stationary":
                 assert p.attrs["human_posture"].value=="standing"
                 assert len(p.attrs["human_posture_scores"].value)==7
+                if min(p.attrs["human_bones_m"].value) <= 0:
+                    continue  # Wait for the independent calibration windows.
+                assert abs(p.attrs["human_bones_m"].value[2] - .5) < 1e-5
                 print("Recognition smoke passed", flush=True)
                 break
         else:

@@ -116,6 +116,12 @@ void HumanSceneGraph::step_write_model(HumanInstance& inst, DSR::Node& node, flo
     const human::KpArray& pub_kp = inst.has_cmd ? inst.cmd_kp : r.kp_pred_aligned;
     G_->add_or_modify_attrib_local<mesh_vertices_att>(node, skeleton_mesh(pub_kp));
     const auto& rstate = inst.recognition;
+    const auto& lengths = inst.model.lengths();
+    std::vector<float> bones{lengths.upper_arm, lengths.lower_arm, lengths.thigh, lengths.calf,
+                             2*lengths.shoulder_offset_x, 2*lengths.hip_offset_x, lengths.torso};
+    for (size_t i=0; i<bones.size(); ++i)
+        if (!inst.calibrated.ready(i)) bones[i] = 0.f;
+    G_->add_or_modify_attrib_local<human_bones_m_att>(node, bones);
     G_->add_or_modify_attrib_local<human_posture_att>(node, rstate.posture);
     G_->add_or_modify_attrib_local<human_motion_att>(node, rstate.motion);
     G_->add_or_modify_attrib_local<human_speed_mps_att>(node, rstate.speed);
@@ -138,8 +144,9 @@ void HumanSceneGraph::write_rt_pose(HumanInstance& inst)
     constexpr float kMinWriteDistSq = 0.01f * 0.01f;
     const float dx = pelvis.x() - inst.last_written_x;
     const float dy = pelvis.y() - inst.last_written_y;
+    const float dz = pelvis.z() - inst.last_written_z;
     if (inst.last_written_x != std::numeric_limits<float>::max() and
-        dx * dx + dy * dy < kMinWriteDistSq)
+        dx * dx + dy * dy + dz * dz < kMinWriteDistSq)
         return;
 
     auto parent_opt = G_->get_node(inst.parent_id);
@@ -170,6 +177,7 @@ void HumanSceneGraph::write_rt_pose(HumanInstance& inst)
 
     inst.last_written_x = pelvis.x();
     inst.last_written_y = pelvis.y();
+    inst.last_written_z = pelvis.z();
 }
 
 }  // namespace rc
