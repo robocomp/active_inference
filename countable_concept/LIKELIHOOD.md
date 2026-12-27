@@ -365,6 +365,12 @@ keep  ⇔  σ(L_occ) · P(in room) ≥ ½          (owner ruling 12-20: occupanc
 - **GAP (12-27).** The size summary is still a division of two Gaussians. In the first updates of an object, a posterior far from the
   class mean with little information implies an impossible size (hood_29: depth −6 m). Most of the 11 that remain are of this kind.
 
+### 4.1 A person's answer (ask when unsure, 2026-12-27) — built, nothing asks yet
+
+An answer does not change the likelihood. It replaces what the belief holds: a stated size or pose becomes that DOF's marginal and is held
+(the masks' word against it goes to a ledger, one entry per view), and a stated class or existence is its prior log-odds ± the answer's nats
+(`countable_answers.h`, `common/ask/answers.h`). The class footprint pull (§3.1.2) no longer acts on a stated side.
+
 ## 5. Invariants the likelihood must satisfy
 
 These are Stage A, Fable §6. Each is a property of the terms above, not of tuning.

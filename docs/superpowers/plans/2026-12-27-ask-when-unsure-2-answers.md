@@ -172,6 +172,24 @@ error before and after.
 - [ ] Run the four, write the results here, commit. A failed row is reported as failed: no retuning on this tape.
 - [ ] One line in LIKELIHOOD.md: what an answer changes, and that the likelihood itself does not.
 
+### Results (2026-12-27, one run of each script, no retuning)
+
+Without answers the 8 A1 tapes replay byte for byte as at da494423. Each answer was given at the node's first unexplained view.
+
+- **R1 PASS.** sofa_2: 0 births on it afterwards (live 1); 1.85 x 1.05 held; class never below 1/2; never contested. Only 0.5 view follows
+  the answer in that room, so this row says little about the long run.
+- **R2 FAIL (one object of two).** sofa_1: 0 births afterwards (live 39), size held. sofa_43: size held, but 12 births on it (live 15). All 12
+  are one burst, cycles 3499-3557 from ONE standpoint right after the answer: the masks are at (1.92, -1.37), the belief is held at
+  (1.53, -1.02). The size was confirmed, the wrong place was not. None in the 1660 cycles and about 6 views after it. (A birth the replay decides does not
+  enter the tape's instance list, so one unexplained mask can be counted several times.)
+- **W FAIL (not shown on this tape).** sofa_2 "1.00 wide": held, but not contested; only 0.5 view follows the answer. The contest itself
+  is shown on synthetic views only (answers_test, answers_wiring_test).
+- **N PASS.** sofa_1 "not a sofa": removed at once, 0 births on its place afterwards (live 39).
+- Needless repeat questions in R1 and R2: 0. Lowest log-odds of a right answer: 1.03 (sofa_43's width, after 6 views).
+
+A limit found on the way: a WRONG width near what the belief already held is not argued against when the belief sits in a wrong local fit
+(synthetic: 1.90 stated, masks of 1.05, log BF 0.0).
+
 ## Left for later steps
 
 Step 3: the armchair agent. Step 4: reading `ltom_report_*` in the agent, scoring the confirmations, choosing the question, and the chat.
