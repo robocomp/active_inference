@@ -510,7 +510,7 @@ table is the source of truth). Taken:
 | 16 | scene_graph_viewer | 24 | kitchen_metaconcept | 17 | hood_concept |
 | 18 | viewer3d | 19 | ltsm_agent | 25 | language_agent |
 | 26 | episodic_agent | 28 | ltom_agent | 29 | nightstand_concept (countable_concept class) |
-| 30 | bed_concept (countable_concept class) | 31 | toilet_concept (countable_concept class) | | |
+| 30 | bed_concept (countable_concept class) | 31 | toilet_concept (countable_concept class) | 39 | lthm_agent (memory on DDS domain 7) |
 
 Next free: **32** (2026-11-14: 29 = nightstand, 30 = bed, 31 = toilet, all three classes of the one `countable_concept` binary. 2026-11-01: 27 = self_calibration, 28 = ltom_agent; DDS domain **5** is RESERVED for ltom's future memory graph, not joined yet. 2026-10-17: 26 = episodic_agent. 2026-10-12: 18 = viewer3d and 19 = ltsm_agent were in use but MISSING from this table —
 the same omission as 16 below; recorded now together with 25 = language_agent.) History: (15 = door_concept, 2026-07-26; 24 = kitchen_metaconcept, 2026-08-09 — the

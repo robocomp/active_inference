@@ -1,0 +1,46 @@
+
+[Agent]
+id   = 39
+name = "lthm_agent"
+
+[Agent.dsr]
+configFile = ""
+domain     = 0
+tree       = false
+graph      = false
+2d         = false
+
+[Agent.lthm]
+configFile = "lthm_root.json"
+domain     = 7
+tree       = false
+graph      = false
+2d         = false
+
+[Presence]
+config_dir = "etc"
+monitor_period_ms = 500
+heartbeat_timeout_ms = 3000
+rejoin_grace_ms = 1500
+stale_grace_ms = 120000
+agent_info_period_ms = 1000
+
+[Owns]
+nodes = ["lthm_agent 39"]
+
+[Period]
+Compute   = 200
+Emergency = 500
+
+[Component.Debug]
+Verbose = false
+
+[Ice]
+Warn.Connections = "0"
+Trace.Network = "0"
+Trace.Protocol = "0"
+MessageSizeMax = "20004800"
+
+[Memory]
+gap_ms = 2000
+group_ms = 3000
