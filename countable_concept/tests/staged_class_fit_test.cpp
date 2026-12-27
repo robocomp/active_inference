@@ -98,7 +98,11 @@ static trk::CoreParams core_params(const rc::CountableConfig& c, const Countable
     p.admit_plausibility = c.birth_admit_plausibility;
     p.prior_footprint_m = c.ai2_prior_footprint_m; p.prior_depth_m = c.ai2_prior_depth_m;
     p.recall_pi_move = c.recall_pi_move; p.recall_log_prior_new = c.recall_log_prior_new;
-    p.merge_overlap = c.tracker_merge_overlap;
+    p.merge_overlap = c.tracker_merge_overlap; p.merge_clutter_rate = c.merge_clutter_rate; p.merge_split_prob = c.tracker_merge_split_prob;
+    p.merge_log_prior_two = c.tracker_merge_log_prior_two;
+    // engine-v2.7: what the agent's fill_core_params sets for every class (the gate must test the engine the new agent will run on)
+    p.shape_gate = true; p.shape_edge_var = rc::kZedYoloBoundaryStdM * rc::kZedYoloBoundaryStdM; p.shape_envelope_bbox = true;
+    p.one_question = c.tracker_one_question;
     return p;
 }
 
@@ -289,7 +293,7 @@ int main(int argc, char** argv)
             std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last, float room_area_m2)
             { return trk::merge_sweep(insts, last, room_area_m2, P, [&](std::uint64_t, std::uint64_t drop, float) { insts.erase(drop); }); }
             std::vector<TrackView> tracks()
-            { std::vector<TrackView> t; for (auto& [id, inst] : insts) { t.push_back(trk::track_view(id, inst)); inst.assigned_mask_idxs.clear(); } return t; }
+            { std::vector<TrackView> t; for (auto& [id, inst] : insts) { t.push_back(trk::track_view(id, inst, P.shape_envelope_bbox)); inst.assigned_mask_idxs.clear(); } return t; }
             void on_hold(bool) {}
             void on_tracked(const trk::CycleIn&, const std::vector<DetectionView>& dets, const TrackerResult& res, const std::vector<TrackView>& tracks)
             {
