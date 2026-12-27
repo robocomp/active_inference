@@ -66,7 +66,8 @@ rc::policy::BaseLimits ControllerSession::base_limits_now() const
     bi.cfg_v_min = prm.policy_min_linear_speed_mps;
     bi.cfg_w_min = prm.policy_min_rot_speed_rps;
     if (prm.policy_wheel_decel_mps2 > 0.f) bi.measured_wheel_decel = prm.policy_wheel_decel_mps2;
-    return rc::policy::base_limits(bi);
+    const rc::policy::BaseLimits limits = rc::policy::base_limits(bi);
+    return turn_only_rate_.has_value() ? rc::policy::turn_in_place(limits, *turn_only_rate_) : limits;
 }
 
 void ControllerSession::read_base_odometry(const ControllerWorldModel &world_model, std::uint64_t)
@@ -359,7 +360,8 @@ ControllerSession::PolicyTick ControllerSession::policy_tick(const rc::policy::G
     }
     // ★ D4: an object / look / Reach place the field cannot reach from the robot (inside furniture the producer does not know of)
     //   is HANDED BACK to the producer exactly like the approach standpoint (Task 3c) — it re-sites — never driven at.
-    if (new_goal and rc::standpoint::place_unreachable(policy_nav_.field().at(pose.p))
+    //   (a goal that only turns has no place to hand back: the field is asked where the robot already stands)
+    if (new_goal and not turn_only_rate_.has_value() and rc::standpoint::place_unreachable(policy_nav_.field().at(pose.p))
         and flag_standpoint_unreachable(std::format("the local policy's field has no route from ({:.2f},{:.2f}) to the place ({:.2f},{:.2f}) "
                                                     "— the body cannot stand there (furniture on it?) — handed back, not driven at",
                                                     pose.p.x(), pose.p.y(), spec.goal.p.x(), spec.goal.p.y())))
@@ -1143,6 +1145,27 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
             {
                 active_contract_ = contract;
                 feedback_node_id_ = contract.feedback_node_id != 0 ? contract.feedback_node_id : last_target_info_->parent_node_id;
+                // ── A LASTING ORIENT (lasting_goal.h): no standpoint, no look to complete, no clock. It turns towards the thing
+                //    for as long as the claim stands, never travels (turn_in_place), and ends here only when it is LOST.
+                if (contract.lasting and lasting_goal_.has_value())
+                {
+                    if (lasting_goal_->verdict == rc::LastingGoal::Verdict::Lost)
+                    {
+                        motion_commander.stop_robot();
+                        std::println("[affordance] '{}': what it faces is lost — ending", last_target_info_->node_name);
+                        finalize_reached(affordance_manager, path_controller, motion_commander, display, robot_pose.pos, now,
+                                         /*allow_dwell=*/false, rc::affordance::Outcome::Lost);
+                        policy_reset();
+                        return false;
+                    }
+                    note_why(rc::why::Cause::Orienting, std::format("facing '{}'{}", last_target_info_->node_name,
+                             lasting_goal_->verdict == rc::LastingGoal::Verdict::Hold ? ": holding the heading" : ""));
+                    turn_only_rate_ = contract.max_yaw_rate;
+                    policy_tick(rc::policy::heading_goal(cpose.pos, lasting_goal_->yaw, gp.tol_yaw, gp.tol_xy),
+                                std::format("face {}", last_target_info_->node_name), cpose, obstacle_tracker, motion_commander, now);
+                    turn_only_rate_.reset();
+                    return false;
+                }
                 // Live fix 4 ruling 1: the orient goes to its standpoint first (a Place with yaw); its protocol (look / timeout)
                 // runs only once there — on the way, an incidental heading match is not the look
                 // ★ Task O: the standpoint is the PUBLISHED target (our repair had put it 0.02 m from the robot, 0.18 m short of the

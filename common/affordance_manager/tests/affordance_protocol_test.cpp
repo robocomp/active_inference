@@ -724,6 +724,31 @@ void a_person_is_never_tracked_by_default(TestFailure &failure)
     }
 }
 
+// Asked again after the person was lost: the producer re-offers the same (constant) target, and the rule against doing the
+// same thing twice in a row must not refuse the only thing the order names.
+void a_lost_person_can_be_tracked_again(TestFailure &failure)
+{
+    auto [graph, room_id] = create_graph_fixture();
+    const std::string name = "aff_person_0_track";
+    rc::AffordanceManager producer{name};
+    rc::AffordanceManager controller;
+    failure.expect(producer.publish_target(graph, room_id, 1.f, 1.f, 0.f, 0.f), "publish failed");
+    controller.set_required_name(name);
+    failure.expect(controller.select_target(graph).has_value(), "the order must be taken");
+    expect_protocol_state(graph, name, true, true, failure);
+    controller.mark_reached(graph, rc::affordance::Outcome::Lost);
+    const auto n = graph->get_node(name);
+    failure.expect(n and rc::affordance::read_outcome(*n) == rc::affordance::Outcome::Lost, "the outcome must say lost");
+    failure.expect(producer.publish_target(graph, room_id, 1.f, 1.f, 0.f, 0.f), "re-offer failed");
+    failure.expect(controller.select_target(graph).has_value(), "the second order must be taken too");
+
+    // stopped while executing: released, and offered again as it was
+    controller.set_required_name("");
+    controller.clear_current();
+    failure.expect(controller.release_execution_claim(graph), "a stopped order's claim must be released");
+    expect_protocol_state(graph, name, false, true, failure);
+}
+
 int main()
 {
     TestFailure failure;
@@ -749,6 +774,7 @@ int main()
         room_key_of_target(failure);
         lasting_contract_round_trips(failure);
         a_person_is_never_tracked_by_default(failure);
+        a_lost_person_can_be_tracked_again(failure);
     }
     catch (const std::exception &e)
     {

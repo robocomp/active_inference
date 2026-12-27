@@ -797,6 +797,9 @@ void SpecificWorker::compute()
 		if (base_probe_.active()) { base_probe_.cancel(); motion_commander_.stop_robot(); std::println("[probe] cancelled: no world"); }
 		return;
 	}
+	// Before anything that may own the base: a move order returns above the planning step, and a stopped order's claim
+	// would stand for as long as the move lasts.
+	session_.release_ended_order(affordance_manager_);
 	// A measuring probe (controller_base_probe.h) owns the base until it ends, like a move order.
 	if (step_base_probe(now_ms))
 		return;

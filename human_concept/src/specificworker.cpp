@@ -382,9 +382,12 @@ void SpecificWorker::step_track(rc::HumanInstance& inst, const rc::HumanFitter::
 void SpecificWorker::offer_track(rc::HumanInstance& inst)
 {
     using rc::affordance::Contract;
+    // What the consumer reads on this person's node, by name: the position it goes to, the time it is for, and whether the
+    // person is still there. It knows nothing else of people.
     inst.track_affordance.update({.known = inst.track.started(),
                                   .p = inst.track.here(),
-                                  .contract = Contract::orient().valid("human_here_p").lasting(),
+                                  .contract = Contract::orient().valid("human_here_p").center("human_track_state")
+                                                  .advance("human_track_stamp_ms", 0.f).lasting(),
                                   .why = "the person can be found by looking"});
 }
 

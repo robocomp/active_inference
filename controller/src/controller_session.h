@@ -16,6 +16,7 @@
 #include "controller_affordance_view.h"
 #include "controller_mission.h"
 #include "controller_approach_order.h"
+#include "lasting_goal.h"
 #include "controller_door_passage.h"
 #include "motion_verdict.h"
 #include "controller_anchor_servo.h"
@@ -989,6 +990,8 @@ public:
     /// No route for > 5 s ⇒ report Unreachable to the affordance producer. Called on EVERY cycle the worker
     /// fails to plan (ensure_current_plan false returns before execute_plan) and from execute_plan.
     void report_unreachable_if_no_route(rc::AffordanceManager &affordance_manager, const TimeSource &time_source);
+    /// The order on an object's affordance ended without completing it (a stop): its claim is given back. Every cycle.
+    void release_ended_order(rc::AffordanceManager &affordance_manager);
 private:
 
     // Grid planner with EXACT robot-footprint collision. Replaces the visibility graph: it rasterises the same
@@ -1235,6 +1238,12 @@ private:
     std::string door_required_;                                     // its required affordance this cycle ("" = none)
     rc::ApproachOrder approach_order_;                              // controller_approach_order.h
     std::string approach_required_, approach_option_;               // its node and side this cycle ("" = none)
+    std::string approach_order_claim_;                              // …and the one last cycle (release_ended_order)
+    std::optional<rc::LastingGoal> lasting_goal_;                   // this cycle's goal of a lasting Orient (lasting_goal.h)
+    bool lasting_blocked_ = false;                                  // log dedup: its turn does not fit where the robot stands
+    std::optional<float> turn_only_rate_;                           // set around the policy tick of a lasting Orient: no travel
+    void drop_target_state();
+    std::optional<rc::LastingInput> read_lasting_input(const ControllerTargetInfo &target) const;
     bool command_explore_ = false;                                  // Mission mode: an `explore` order is active
     std::string pending_explore_rename_;                             // a same-room rename awaiting the next selection cycle
     std::string explore_room_;                                       // …and the room it confines the contest to ("" = none)

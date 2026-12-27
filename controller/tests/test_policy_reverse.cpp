@@ -196,6 +196,33 @@ int main()
         CHECK("f near the gap, facing it costs ~0", ok > -0.05f);
         CHECK("f near the gap, sideways or backwards costs nats", near < -1.f and back < -1.f and near < 10.f * far);
     }
+    { // (m) ★ TURN ONLY (2026-12-27, `track` a person): under turn_in_place() limits NOTHING the policy answers moves the robot, whatever
+      // stands around it - neither a Drive arc nor a Release - and in open space it still turns the short way to the asked heading.
+        BaseLimits live; live.v_max = 0.6f; live.w_max = 1.0f; live.a_lin = 0.5f; live.d_lin = 0.5f; live.track_m = 0.518f;
+        live.a_rot = live.d_rot = 0.5f / 0.259f; live.v_min_eff = 0.04f; live.w_min_eff = 0.10f;
+        const BaseLimits slow = turn_in_place(live, 0.6f);
+        CHECK("m limits: no travel, the smaller turn rate", slow.v_max == 0.f and std::abs(slow.w_max - 0.6f) < 1e-6f);
+        CHECK("m limits: 0 states no rate of its own", turn_in_place(live, 0.f).w_max == live.w_max and turn_in_place(live, 5.f).w_max == live.w_max);
+        int n = 0, moved = 0, wrong = 0, fast = 0;
+        for (const float v0 : {0.f, 0.3f}) for (const float near_m : {9.f, 0.36f, 0.31f, 0.26f}) for (int a = -170; a <= 170; a += 20)
+        {
+            if (std::abs(a) < 20) continue;
+            Scene s; const float yaw = kHalfPi + float(a) * 0.0174532925f;
+            if (near_m < 5.f) { s.ret = wall_x(near_m, -0.4f, 0.4f); for (auto& r : wall_y(near_m, -0.3f, 0.3f)) s.ret.push_back(r); }
+            s.goal = Goal{.kind = Goal::Kind::Heading, .p = {0.f, 0.f}, .yaw = yaw, .tol_xy = 0.03f, .tol_yaw = 0.06f};
+            V g = s.goal.p; s.field.build(kGrid, [](const V&) { return true; }, no_extra, std::span<const V>(&g, 1));
+            s.finish(); s.in.base = slow; s.in.v_now = v0;
+            const auto d = decide(s.in, s.pp); ++n;
+            if (d.v != 0.f) { ++moved; (std::printf("  [m] a %d near %.2f v0 %.1f:", a, near_m, v0), print("m", d)); }
+            if (std::abs(d.w) > 0.6f + 1e-4f) ++fast;
+            // from rest: a base still rolling at 0.3 m/s first plans its braking, and may open with a turn at the smallest rate either way
+            if (near_m > 5.f and v0 == 0.f and (d.mode != Decision::Mode::Drive or d.w * float(a) <= 0.f)) { ++wrong; (std::printf("  [m] a %d near %.2f v0 %.1f:", a, near_m, v0), print("m", d)); }
+        }
+        std::printf("  [m] %d decisions, %d with travel, %d not turning the short way\n", n, moved, wrong);
+        CHECK("m turn only: no decision travels", moved == 0);
+        CHECK("m turn only: it turns the short way in the open", wrong == 0);
+        CHECK("m turn only: never faster than asked", fast == 0);
+    }
     std::printf("%s (%d failed)\n", fails ? "FAILED" : "ALL PASS", fails);
     return fails ? 1 : 0;
 }

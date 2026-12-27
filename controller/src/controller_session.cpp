@@ -945,6 +945,53 @@ void ControllerSession::log_selection_json(std::uint64_t t_ms,
     select_json_.flush();
 }
 
+// ── AN ORDER THAT ENDS GIVES ITS CLAIM BACK (2026-12-27) ────────────────────────────────────────────────────────────
+// Stopping an approach (or a `track`) only made the selector's restriction go away. In Command mode, with no order left,
+// nothing is selected and nothing released the node: it went on reading Executing with nobody driving it, its producer
+// could not offer it again, and `aff_<person>_track` would have said for ever that the robot is watching a person who had
+// asked it to stop. Called on every cycle, before anything that may own the base (a move order skips the planning step).
+// An order that ended by itself has completed its node already, and there is nothing left to release.
+void ControllerSession::release_ended_order(rc::AffordanceManager &affordance_manager)
+{
+    if (approach_order_claim_ == approach_required_) return;
+    const std::string ended = std::exchange(approach_order_claim_, approach_required_);
+    if (ended.empty() or not last_target_info_.has_value() or last_target_info_->node_name != ended) return;
+    if (affordance_manager.release_execution_claim(graph_))
+        std::println("[controller] the order on '{}' is over — its claim released", ended);
+    drop_target_state();
+}
+
+void ControllerSession::drop_target_state()
+{
+    lockon_.reset();
+    orient_start_ms_.reset();
+    orient_stable_ = 0;
+    feedback_node_id_ = 0;
+    last_target_info_.reset();
+    current_target_room_.reset();
+    active_target_id_ = 0;
+    current_plan_.reset();
+    plan_spline_valid_ = false;
+}
+
+// What a lasting Orient's producer says about the thing it faces, read under the names its contract gives.
+std::optional<rc::LastingInput> ControllerSession::read_lasting_input(const ControllerTargetInfo &target) const
+{
+    const auto &c = target_contract_;
+    const std::uint64_t id = c.feedback_node_id != 0 ? c.feedback_node_id : target.parent_node_id;
+    if (not graph_ or id == 0) return std::nullopt;
+    const auto node = graph_->get_node(id);
+    if (not node.has_value()) return std::nullopt;
+    const auto &attrs = node->attrs();
+    const auto state = attrs.find(c.err_vec_attr), stamp = attrs.find(c.scalar_attr), valid = attrs.find(c.valid_attr);
+    if (state == attrs.end() or stamp == attrs.end() or valid == attrs.end()) return std::nullopt;
+    const auto *xs = std::get_if<std::vector<float>>(&state->second.value());
+    const auto *t = std::get_if<std::uint64_t>(&stamp->second.value());
+    const auto p = rc::affordance::detail::attr_scalar(valid->second);
+    if (xs == nullptr or t == nullptr or not p.has_value()) return std::nullopt;
+    return rc::LastingInput{.state = *xs, .stamp_ms = *t, .valid = *p};
+}
+
 std::optional<ControllerPlanningStep> ControllerSession::build_planning_step(std::uint64_t timestamp_ms,
                                                                              ControllerWorldModel &world_model,
                                                                              ControllerObstacleTracker &obstacle_tracker,
@@ -953,6 +1000,7 @@ std::optional<ControllerPlanningStep> ControllerSession::build_planning_step(std
                                                                              ControllerMotionCommander &motion_commander,
                                                                              ControllerDisplay &display)
 {
+    lasting_goal_.reset();   // a per-cycle reading: only the lasting branch below may set it
     const auto robot_pose = world_model.read_robot_pose_in_room(timestamp_ms, obstacle_tracker.last_lidar_timestamp_ms());
     if (robot_pose.has_value()) { live_esdf_src_ = &path_controller; live_esdf_pose_ = *robot_pose; }   // see make_route_optimizer_config
     if (!robot_pose.has_value())
@@ -1275,15 +1323,7 @@ std::optional<ControllerPlanningStep> ControllerSession::build_planning_step(std
         // AND whatever it was running: a lock-on/orient left armed completes on the NEXT affordance claimed and stamps
         // ITS outcome there (live try23: the epistemic aff_door_36 servo LOCKED after `cross` was claimed and reported
         // `cross` Satisfied with the robot still in room 2, progress −1).
-        lockon_.reset();
-        orient_start_ms_.reset();
-        orient_stable_ = 0;
-        feedback_node_id_ = 0;
-        last_target_info_.reset();
-        current_target_room_.reset();
-        active_target_id_ = 0;
-        current_plan_.reset();
-        plan_spline_valid_ = false;
+        drop_target_state();
     }
     // A later door step came on offer while the current one was executing: drop it NOW — claim, lock-on, orient —
     // so the next step is selected this very cycle instead of after the current step's own (stricter) completion.
@@ -1291,15 +1331,7 @@ std::optional<ControllerPlanningStep> ControllerSession::build_planning_step(std
     {
         std::println("[door-passage] {} — current step pre-empted, claim released", door_passage_.status());
         affordance_manager.release_execution_claim(graph_);
-        lockon_.reset();
-        orient_start_ms_.reset();
-        orient_stable_ = 0;
-        feedback_node_id_ = 0;
-        last_target_info_.reset();
-        current_target_room_.reset();
-        active_target_id_ = 0;
-        current_plan_.reset();
-        plan_spline_valid_ = false;
+        drop_target_state();
     }
     // Route mode still CLAIMS `cross` on the through-leg: door_concept hangs its passage anchor and records the crossing
     // only for a claimed cross (door_concept specificworker_anchor.cpp, anchor_creation_claim) — ltsm's passage history
@@ -1389,15 +1421,7 @@ std::optional<ControllerPlanningStep> ControllerSession::build_planning_step(std
             std::println("[controller] explore '{}': the contest is confined to its affordances — releasing the current claim",
                          scope);
             affordance_manager.release_execution_claim(graph_);
-            lockon_.reset();
-            orient_start_ms_.reset();
-            orient_stable_ = 0;
-            feedback_node_id_ = 0;
-            last_target_info_.reset();
-            current_target_room_.reset();
-            active_target_id_ = 0;
-            current_plan_.reset();
-            plan_spline_valid_ = false;
+            drop_target_state();
         }
     }
     // Reconcile ALWAYS: a same-room rename changes the scope name without `changed` (and without a release).
@@ -1596,6 +1620,54 @@ std::optional<ControllerPlanningStep> ControllerSession::build_planning_step(std
             resolve_target_contract(step.target);
             current_target_room_ = step.target.room_pos;
             return commit_step();
+        }
+    }
+
+    // ── A LASTING ORIENT HAS NO STANDPOINT (lasting_goal.h, 2026-12-27) ─────────────────────────────────────────────
+    // It is taken wherever the robot stands and its goal moves, so nothing below applies: the offered pose is not a place
+    // to judge, repair or refuse. The working target is the robot's own position and the heading to the thing NOW; the
+    // CLAIM names the offered pose, which is constant — the moving yaw would be an edge write on every cycle.
+    // A turn that does not fit HOLDS the heading and keeps the claim: the thing moves on, and the turn fits again.
+    if (const auto node = target->from_affordance and graph_ ? graph_->get_node(target->node_id) : std::nullopt;
+        node.has_value() and graph_->get_attrib_by_name<aff_lasting_att>(*node).value_or(false))
+    {
+        resolve_target_contract(*target);
+        if (target_contract_.policy == rc::affordance::Policy::Orient)
+        {
+            const ControllerRobotPose &pose = tracker_pose_.has_value() ? *tracker_pose_ : step.robot_pose;
+            const float yaw_now = rc::policy::to_policy_pose(pose).yaw;
+            const float delay_s = policy_period_s_ + (params_ ? std::max(0.f, params_->policy_command_latency_s) : 0.f);
+            rc::LastingGoal goal = rc::lasting_goal(read_lasting_input(*target), pose.pos, yaw_now, timestamp_ms, delay_s,
+                                                    approach_body_.circumscribed_radius());
+            const bool blocked = goal.verdict == rc::LastingGoal::Verdict::Turn and grid_planner_.has_world()
+                             and grid_planner_.why_cannot_sweep(pose.pos, yaw_now, goal.yaw).blocked;
+            if (blocked) goal = {.verdict = rc::LastingGoal::Verdict::Hold, .yaw = yaw_now};
+            if (blocked != lasting_blocked_)
+            {
+                lasting_blocked_ = blocked;
+                std::println("[controller] '{}': {}", target->node_name,
+                             blocked ? "the body cannot sweep that turn here — holding the heading, the claim stays"
+                                     : "the turn fits again");
+            }
+            lasting_goal_ = goal;
+            approach_commit_.reset();
+            if (const int epoch = rc::AffordanceManager::producer_epoch(graph_, target->node_id).value_or(0); epoch != 0)
+                affordance_manager.publish_executing(graph_, target->node_id, epoch, target->room_pos.x(), target->room_pos.y(),
+                                                     target->yaw_rad);
+            else
+                affordance_manager.note_claim(graph_, target->node_id, 0);
+            // the SAME target for as long as the offer is the same: its heading changing is what it is for
+            step.target_changed = not last_target_info_.has_value() or last_target_info_->node_id != target->node_id
+                               or last_target_info_->epoch != target->epoch;
+            step.target = *target;
+            step.target.room_pos = pose.pos;
+            step.target.yaw_rad = goal.yaw;
+            last_raw_target_pos_ = pose.pos;
+            last_target_info_ = step.target;
+            active_target_id_ = target->node_id;
+            current_target_room_ = step.target.room_pos;
+            target_is_new_ = step.target_changed;
+            return step;
         }
     }
 
@@ -3672,7 +3744,7 @@ bool ControllerSession::drive_point_target(const ControllerPlanningStep &step,
     // standpoint was 0.4–0.5 m wrong at the doorway and drove the robot into the wall. With an anchor there is no
     // route: execute_plan servoes on it (step_anchor_cross). Without one — not yet written, stale, or no width —
     // the existing room route below runs unchanged.
-    if (update_cross_anchor(step))
+    if (lasting_goal_.has_value() or update_cross_anchor(step))   // a lasting Orient goes nowhere either
     {   // an anchor to cross on: the cross is the policy's (drive_with_policy step 1) — no route is asked of the planner
         if (current_plan_.has_value() or path_controller.is_active())
         {

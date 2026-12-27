@@ -162,6 +162,38 @@ int main()
         CHECK(o.view().id != a and a != 0);
     }
 
+    // ── another kind of affordance under the same order: `track` a person, which lasts until it is stopped or lost ────────
+    {
+        auto G = make_graph(6);
+        CHECK(ApproachOrder::check(*G, "person_0", "", "track").has_value());
+        CHECK(ApproachOrder::check(*G, "person_0", "", "track")->find("aff_person_0_track") != std::string::npos);
+        offered(*G, "aff_person_0_track", "");
+        CHECK(not ApproachOrder::check(*G, "person_0", "", "track").has_value());
+        CHECK(ApproachOrder::check(*G, "person_0", "").has_value());   // it offers to be tracked, not to be approached
+        ApproachOrder o;
+        o.start("person_0", "", ApproachOrder::After::Return, "track");
+        CHECK(o.view().kind == "track");
+        CHECK(o.update(*G).required == "aff_person_0_track");
+        executing(*G, "aff_person_0_track");
+        CHECK(o.update(*G).required == "aff_person_0_track");
+        ended(*G, "aff_person_0_track", rc::affordance::Outcome::Lost);
+        const auto out = o.update(*G);
+        CHECK(not o.active() and o.take_finished() and out.required.empty());
+        CHECK(o.view().outcome == "lost");
+        CHECK(out.event.has_value() and out.event->starts_with("[track] person_0"));
+
+        // stopped while executing: nothing is required any more (the session then releases the claim)
+        offered(*G, "aff_person_0_track", "");
+        o.start("person_0", "", ApproachOrder::After::Return, "track");
+        executing(*G, "aff_person_0_track");
+        o.update(*G);
+        o.stop();
+        CHECK(o.update(*G).required.empty());
+        // and the next approach is an approach again
+        o.start("table_1", "", ApproachOrder::After::Hold);
+        CHECK(o.view().kind == "approach" and o.update(*G).required == "aff_table_1_approach");
+    }
+
     // ── what chat is told (ChatInbox::status_of_approach) ────────────────────────────────────────────────────────
     {
         using T = rc::ChatInbox::Tracked;
