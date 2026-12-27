@@ -61,7 +61,7 @@ rc::reported::Reliability family_reliability(std::span<const ReportRecord> repor
     std::vector<double> outcomes;
     for (const auto& r : reports)
         if (r.outcome.has_value() and rc::reported::family_of(r.report.predicate) == f) outcomes.push_back(*r.outcome);
-    return rc::reported::reliability(outcomes);
+    return rc::reported::reliability(outcomes, f);
 }
 
 std::optional<std::string> HumanBook::given_name(Target t, std::uint64_t id) const
@@ -213,9 +213,9 @@ Answer HumanBook::apply(const Claim& c, Repertory& r, std::int64_t now_ms)
         {
             const auto rep = rc::reported::decode_claim(c.value);
             if (not rep.has_value()) return answer("rejected: I did not understand that report");
-            // One open report per (family, target): the newer statement replaces the older open one, closed unscored.
+            // One open report per (family, question; the target, except for the answers): the newer statement replaces the older open one, closed unscored.
             for (auto& r : human_.reports)
-                if (is_open(r) and r.stamp != c.stamp and r.report.target == rep->target
+                if (is_open(r) and r.stamp != c.stamp and rc::reported::question_of(r.report) == rc::reported::question_of(*rep)
                     and rc::reported::family_of(r.report.predicate) == rc::reported::family_of(rep->predicate))
                     r.superseded_by = c.stamp;
             human_.reports.push_back(ReportRecord{*rep, said, std::nullopt, c.stamp});
