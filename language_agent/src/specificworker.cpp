@@ -203,9 +203,9 @@ rc::chat::SessionConfig SpecificWorker::load_session_config(const ConfigLoader& 
             "sim_door: the nearest Webots door farther than this from our door is refused (m)");
     auto& cl = c.concept_cfg;
     cl.enabled = r.b("ConceptLoop.Enabled", cl.enabled,
-            "concept-creation loop: raise a stable unexplained residual, ask the owner, look, ask the VLM, create + install + start a concept agent");
+            "concept-creation loop: name a stable unexplained cluster, ask to create a concept for it, run it on trial, ask to validate it");
     cl.confirm_timeout_s = r.i("ConceptLoop.ConfirmTimeoutS", cl.confirm_timeout_s,
-            "after the new agent starts: how long the graph has to show its object over the cluster and the residual dissolved (s)");
+            "how long a new agent on trial may show nothing before the chat says what is missing and offers to stop it, once (s)");
     cl.runs_dir = r.s("ConceptLoop.RunsDir", cl.runs_dir, "one folder per run (residual.json, crop.jpg, frame.jpg, vlm.json, create.log, install.json, verdict.json)");
     cl.python = r.s("ConceptLoop.Python", cl.python, "interpreter of tools/class_gen/create_concept.py and install_concept.py");
     cl.repo = r.s("ConceptLoop.Repo", cl.repo, "the active_inference checkout holding tools/class_gen (and the registry the install writes)");

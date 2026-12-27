@@ -137,7 +137,11 @@ static void answers_to_the_second_question()
     CHECK(l.on_owner_message("yes", false, 1).kind == K::none);
     for (const char* s : {"where are you?", "no idea", "go to the kitchen", "not yet"})
         CHECK(l.on_owner_message(s, true, 10'000'000).kind == K::none and l.stage() == S::validating);   // it stays open, however long
-    CHECK(l.on_owner_message("Yes.", true, 20'000'000).kind == K::run_accept and l.stage() == S::concluding);
+    for (const char* s : {"yes", "no", "do not keep the bathtub", "shall I keep the bathtub?", "keep the sink"})   // a bare yes may answer another question by now
+        CHECK(l.on_owner_message(s, true, 15'000'000).kind == K::none and l.stage() == S::validating);
+    CHECK(l.on_owner_message("Keep the bathtub.", true, 20'000'000).kind == K::run_accept and l.stage() == S::concluding);
+    { auto d = make(); to_trial(d); d.on_trial(good(), 2000); CHECK(d.on_owner_message("Yes.", true, 9'000'000).kind == K::run_accept); }
+    { auto d = make(); to_trial(d); d.on_trial(good(), 2000); d.on_owner_message("hello", true, 9); CHECK(d.on_owner_message("remove the bathtub", true, 10).kind == K::stop_agent); }
     const auto r = l.on_concluded(kAccepted);
     CHECK(r.kind == K::report and r.text == "The bathtub concept is permanent now. Its files are not committed: that is yours to do." and l.stage() == S::done);
 

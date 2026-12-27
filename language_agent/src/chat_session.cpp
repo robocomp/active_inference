@@ -178,11 +178,15 @@ void ChatSession::start()
         //   only the window heard "no executable", and the model told the person the agent was starting).
         if (auto end = tick_fleet(); end.has_value())
         {
+            // The concept loop's own start or stop: its outcome is the loop's next event, and the loop tells the person.
+            if (cfg_.concept_cfg.enabled and end->agent == concept_loop_.agent() and
+                (concept_loop_.stage() == ConceptLoop::Stage::starting or concept_loop_.stage() == ConceptLoop::Stage::concluding))
+            {
+                concept_fleet_done(end->ok);
+                return;
+            }
             log_.write("wake_queued", QJsonObject{{"kind", "agent_control"}, {"note", q(end->note)}});
             wakes_.push(std::move(end->note));
-            // The concept loop's own start of the new agent: its outcome is the loop's next event.
-            if (cfg_.concept_cfg.enabled and concept_loop_.stage() == ConceptLoop::Stage::starting and end->agent == concept_agent_)
-                concept_handle(concept_loop_.on_agent_started(end->ok));
         }
     });
     // The concept loop's driver process: output teed to create.log by the handlers; a hung driver is ended by the timer.
@@ -501,14 +505,9 @@ void ChatSession::on_user_text(const QString& text)
                                                              : result}});
         return;
     }
-    // 1g. the concept-creation loop's question ("something unexplained ... shall I find out what it is?"): a plain yes in a
-    //     NEW message starts the look; any other new message answers no (and goes on to the normal path). A mission or
-    //     claim card still waiting for ITS yes keeps it (cards are resolved above).
-    if (not card.has_value() and not claim.has_value() and concept_consume_message(text))
-    {
-        push_history({{"role", "user"}, {"content", text}});
-        return;
-    }
+    // 1g. the concept-creation loop's two questions (create, validate), and "create a concept for a ...". A mission or claim card still waiting
+    //     for ITS yes keeps it (cards are resolved above).
+    if (not card.has_value() and not claim.has_value() and concept_consume_message(text)) return;
     // 1f. a plain yes to a claim card: posted here for ltom_agent, never by the model (anti-goal: nothing about the person
     //     is stored without their yes). LTOM's answer is told when it comes (check_claim_answer).
     if (claim.has_value())
@@ -3447,6 +3446,12 @@ QString ChatSession::agent_log(const std::string& agent) const
     return QDir(q(cfg_.fleet_log_dir)).absoluteFilePath(q(agent) + QStringLiteral(".log"));
 }
 
+std::filesystem::path ChatSession::fleet_lock_path() const
+{
+    return not cfg_.fleet_lock.empty() ? std::filesystem::path(cfg_.fleet_lock)
+               : std::filesystem::path(qEnvironmentVariable("XDG_RUNTIME_DIR", QStringLiteral("/tmp")).toStdString()) / "ai_fleet_tour.lock";
+}
+
 QString ChatSession::do_agent_control(const QJsonObject& args)
 {
     const auto action = fleet::parse_action(args.value("action").toString().toStdString());
@@ -3461,14 +3466,10 @@ QString ChatSession::do_agent_control(const QJsonObject& args)
                          .arg(q(std::string(fleet::to_string(fleet_op_->action()))), q(fleet_op_->agent())));
     const auto agent = fleet::resolve_agent(args.value("agent").toString().toStdString(), fleet_policy_.agents);
     if (not agent.has_value()) return reply(QStringLiteral("refused: ") + q(agent.error()));
-    const std::filesystem::path lock =
-        not cfg_.fleet_lock.empty() ? std::filesystem::path(cfg_.fleet_lock)
-            : std::filesystem::path(qEnvironmentVariable("XDG_RUNTIME_DIR", QStringLiteral("/tmp")).toStdString())
-                  / "ai_fleet_tour.lock";
     const auto pids = fleet::find_pids(kProc, *agent);
     const std::int64_t now = fleet_now();
     const bool confirmed = fleet_confirmations_.confirmed(*action, *agent, user_turn_, now);
-    const auto d = fleet::decide(*action, *agent, fleet_policy_, fleet::tour_running(lock, kProc), not pids.empty(),
+    const auto d = fleet::decide(*action, *agent, fleet_policy_, fleet::tour_running(fleet_lock_path(), kProc), not pids.empty(),
                                  confirmed);
     if (d.kind == fleet::Decision::Kind::refuse) return reply(QStringLiteral("refused: ") + q(d.text));
     // ★ No OK for a launch that cannot happen (live 2026-10-24): checked before the person is asked to confirm a

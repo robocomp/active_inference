@@ -54,6 +54,7 @@ public:
     /// may be saved (a model-written one; the stock ones are already in the library).
     void show_drawing(const QString& title, const QImage& image, bool live, const QString& source, bool savable);
     void update_image(const QImage& image);   ///< a live re-run's new picture, nothing else changes
+    [[nodiscard]] const QString& title() const { return title_text_; }
     void show_message(const QString& title, const QString& text);   ///< no picture: why (a failed script)
     void show_plan();
     /// A 3-D model (canvas_model.h): a triangle soup, shown in an orbit/zoom view; `caption` under the title.

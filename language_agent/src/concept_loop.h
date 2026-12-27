@@ -109,6 +109,7 @@ public:
     [[nodiscard]] bool rejected(const std::string& label) const { return rejected_.contains(label) and not asked_again_.contains(label); }
     /// How long a yes to the FIRST question still counts. The second one stays open until it is answered.
     void set_confirm_window_ms(std::int64_t ms) { confirm_window_ms_ = ms; }
+    [[nodiscard]] std::int64_t confirm_window_ms() const { return confirm_window_ms_; }
 
     [[nodiscard]] Stage stage() const { return stage_; }
     [[nodiscard]] bool busy() const { return stage_ != Stage::idle and stage_ != Stage::done and stage_ != Stage::failed; }
@@ -153,7 +154,8 @@ public:
     }
 
     /// Only a NEW message counts. First question: a plain yes, or a name in place of the one offered; anything else is a no. Second question:
-    /// a plain yes or a plain no; anything else leaves it open.
+    /// a plain yes or a plain no; anything else leaves it open, and from then on only "keep / remove the <label>" answers it, because a bare
+    /// yes may be about something else by then.
     Action on_owner_message(std::string_view text, bool is_new_message, std::int64_t now_ms)
     {
         if (not is_new_message) return {};
@@ -161,13 +163,17 @@ public:
         {
             case Stage::asked: return answer_create(text, now_ms);
             case Stage::validating:
-                if (fleet::is_yes(text))
+            {
+                const auto verdict = answer_validate(text);
+                if (not verdict.has_value()) { plain_answers_ = false; return {}; }
+                if (*verdict)
                 {
                     if (facts_.agent_alive) { stage_ = Stage::concluding; reject_ = false; return {Action::run_accept, {}}; }
                     stage_ = Stage::trial;
                     return {Action::say, std::format("{} is not running, so I cannot keep it now. I will ask again when it holds the {}.", agent_, label_)};
                 }
-                return is_no(text) ? stop() : Action{};
+                return stop();
+            }
             case Stage::ask_stop:
                 if (fleet::is_yes(text)) return stop();
                 stage_ = Stage::trial;
@@ -239,7 +245,7 @@ public:
         facts_ = f;
         if (stage_ != Stage::trial) return {};
         if (trial_start_ms_ < 0) trial_start_ms_ = now_ms;
-        if (f.agent_alive and f.covers and f.dissolved and f.views >= 2) { stage_ = Stage::validating; return {Action::say, second_question()}; }
+        if (f.agent_alive and f.covers and f.dissolved and f.views >= 2) { open_validation(); return {Action::say, second_question()}; }
         if (stop_asked_ or now_ms - trial_start_ms_ <= trial_timeout_ms_) return {};
         stop_asked_ = true; stage_ = Stage::ask_stop;
         return {Action::say, std::format("{} is on trial, but {}. Shall I stop the trial?", agent_, missing())};
@@ -249,7 +255,7 @@ public:
     {
         if (stage_ != Stage::concluding or not reject_) return {};
         if (ok) return {Action::run_reject, {}};
-        stage_ = Stage::validating;   // the files of a live agent are never moved; a new yes or no is still taken
+        open_validation();   // the files of a live agent are never moved; a new yes or no is still taken
         return {Action::say, std::format("I could not stop {}, so nothing was removed. It is still on trial.", agent_)};
     }
 
@@ -261,7 +267,7 @@ public:
         if (not ok)
         {
             const std::string why = concept_detail::json_str(json_line, "reason");
-            stage_ = Stage::validating;
+            open_validation();
             return {Action::say, std::format("I could not {} the {} concept: {}. It is still on trial.", reject_ ? "remove" : "keep", label_, why)};
         }
         park();
@@ -278,6 +284,18 @@ public:
     }
 
 private:
+    [[nodiscard]] std::optional<bool> answer_validate(std::string_view text) const
+    {
+        if (plain_answers_ and fleet::is_yes(text)) return true;
+        if (plain_answers_ and is_no(text)) return false;
+        const std::string t = concept_detail::lower_trim(text);
+        const auto has = [&](std::string_view w) { return concept_names::has_words(t, w); };
+        if (t.contains('?') or t.contains("n't") or has("not") or not has(label_)) return std::nullopt;
+        if (has("keep")) return true;
+        if (has("remove")) return false;
+        return std::nullopt;
+    }
+
     static bool is_no(std::string_view text)
     {
         std::string t = concept_detail::lower_trim(text);
@@ -306,6 +324,7 @@ private:
         return {};
     }
 
+    void open_validation() { stage_ = Stage::validating; plain_answers_ = true; }
     Action stop() { stage_ = Stage::concluding; reject_ = true; return {Action::stop_agent, agent_}; }
 
     /// The size, then what the developer should know before believing it. The numbers are stated, never compared with a limit.
@@ -341,6 +360,7 @@ private:
     std::int64_t asked_ms_ = 0, trial_start_ms_ = -1;
     std::string place_, label_, agent_, shape_;
     bool stop_asked_ = false, resumed_ = false, never_started_ = false, reject_ = false;
+    bool plain_answers_ = true;   // nothing else has been written since the second question
     std::vector<std::string> detected_, creatable_;
     std::set<std::string> rejected_, asked_again_;
     std::map<std::uint64_t, std::string> parked_;   // cluster id -> the name it was given ("" = none)

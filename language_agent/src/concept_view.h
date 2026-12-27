@@ -55,6 +55,32 @@ inline constexpr double kNearPlane = 0.3;
     return out;
 }
 
+/// The box's edges as pixel segments, cut at the near plane; an edge wholly behind it is left out. Corner order as clip_at_near.
+[[nodiscard]] inline std::vector<std::array<std::array<double, 2>, 2>> box_edges(const std::vector<std::array<double, 3>>& c, const PinholeCamera& cam,
+                                                                                 double near = kNearPlane)
+{
+    std::vector<std::array<std::array<double, 2>, 2>> out;
+    if (c.size() != 8) return out;
+    const auto px = [&](const std::array<double, 3>& p) { return std::array{cam.w / 2.0 + cam.fx * p[0] / p[1], cam.h / 2.0 - cam.fy * p[2] / p[1]}; };
+    for (int i = 0; i < 8; ++i)
+        for (const int bit : {1, 2, 4})
+        {
+            const int j = i ^ bit;
+            if (j < i) continue;
+            auto a = c[i], b = c[j];
+            if (a[1] < near and b[1] < near) continue;
+            if (a[1] < near or b[1] < near)
+            {
+                auto& behind = a[1] < near ? a : b;
+                const auto& front = a[1] < near ? b : a;
+                const double t = (near - behind[1]) / (front[1] - behind[1]);
+                behind = {behind[0] + t * (front[0] - behind[0]), near, behind[2] + t * (front[2] - behind[2])};
+            }
+            out.push_back({px(a), px(b)});
+        }
+    return out;
+}
+
 /// How the ZED's measured depth at a pixel relates to an unexplained cell drawn there (near/far = the cell's nearest and
 /// farthest depth along the camera's depth axis). The stereo depth noise grows with the square of the range
 /// (sigma = 0.02 + 0.0025 d^2 m: ~0.08 m at 5 m); a pixel is called hidden or seen-through only beyond 2 sigma of it.
@@ -97,14 +123,6 @@ enum class CellView { seen, hidden, through, unknown };
     const int ix0 = static_cast<int>(std::floor(x0)), iy0 = static_cast<int>(std::floor(y0));
     const int ix1 = static_cast<int>(std::ceil(x1)), iy1 = static_cast<int>(std::ceil(y1));
     return PixelRect{ix0, iy0, std::max(1, ix1 - ix0), std::max(1, iy1 - iy0)};
-}
-
-/// The look's decision (spec step 3): a crop rectangle means go on to the VLM; none means the robot cannot see the cluster
-/// from where it can turn in place, so the loop says so and stops (the reason is the one line the owner reads).
-[[nodiscard]] inline std::expected<PixelRect, std::string> look_verdict(const std::optional<PixelRect>& rect)
-{
-    if (rect.has_value()) return *rect;
-    return std::unexpected("I cannot see the unexplained object from where I can turn in place, so I cannot ask what it is.");
 }
 
 /// Retina's own label normalisation, MIRRORED here because retina's is a private member of YoloProcessor
@@ -193,7 +211,8 @@ enum class CellView { seen, hidden, through, unknown };
         "You are looking through a robot's camera. {} There is an object here that the robot has no concept for. "
         "What is it? Answer with ONE JSON object and nothing else: "
         "{{\"label\": \"<the single best word from the allowed list>\", \"description\": \"<one paragraph describing the object>\"}}. "
-        "The label must be exactly one entry of this list: {}.",
+        "The label must be exactly one entry of this list: {}. If the image shows no single object (a piece of wall, floor or something "
+        "too small to tell), or an object that is none of the list, the label is \"none\".",
         with_crop ? "The image is a crop around the unexplained object: name the object that fills most of the image, "
                     "not something at its edges."
                   : "The image is the whole front frame; the unexplained object is in it, near the middle of the robot's view.",

@@ -193,9 +193,10 @@ slow_near_radius_m = 1.0
 
 [ConceptLoop]
 # The concept-creation loop (docs/superpowers/specs/2026-12-19-concept-creation-loop-design.md). OFF in the committed file:
-# only the live test turns it on. When on, a stable unexplained residual makes the chat ask whether to find out what it is.
+# only the live test turns it on. When on, a stable unexplained cluster that retina gives a name is
+# offered as a new concept; the new agent runs on trial until the developer says it is right (2026-12-27-new-concepts-design.md).
 Enabled = false
-# After the new agent starts: how long the graph has to show its object over the cluster AND the residual dissolved.
+# How long a new agent on trial may show nothing before the chat says what is missing and offers to stop it (once).
 ConfirmTimeoutS = 180
 RunsDir = "etc/concept_runs"
 Python = "python3"

@@ -91,6 +91,7 @@
 #include "fleet_control.h"
 #include "concept_loop.h"     // the concept-creation loop (state machine) + residual_watch.h
 #include "residual_facts.h"  // ResidualReader: the clusters of the residual grid node
+#include "../../common/mask_ingestor/mask_ingestor.h"   // retina's labels on the clusters
 #include "../../common/episodic/em_answers.h"
 #include "intention_node.h"
 #include "human_claim.h"
@@ -424,8 +425,7 @@ private:
     void tick_concept();                                       ///< every digest tick: residuals -> watch -> candidate; graph poll
     bool concept_consume_message(const QString& text);         ///< a NEW message while the question is open (true = consumed)
     void concept_handle(const ConceptLoop::Action& act);       ///< carry out the next action
-    void concept_park_sync();                                  ///< a terminal loop parks the residual in the watch too
-    void concept_look();                                       ///< turn toward the cluster if it is out of view, then capture
+    enum class ConceptDriver { create, install, conclude };
     /// The ZED frame with the cluster's unexplained cells (red), its box (green) and the crop (yellow) on the canvas; save =
     /// also overlay.jpg in the run folder. Shown when the question is asked and again on the look.
     void concept_show_overlay(const cv::Mat& frame, bool save);
@@ -440,12 +440,34 @@ private:
     void concept_capture();                                    ///< frame + crop + residual.json, then on_look_done
     void concept_send_vlm();                                   ///< the VLM question (waits while the chat model is busy)
     void concept_on_vlm_reply(const QString& reply);
-    void concept_run_driver(bool create, const QStringList& args);
+    void concept_run_driver(ConceptDriver which, const QStringList& args);
     void concept_driver_finished(const std::string& line);
-    void concept_start_agent(const std::string& agent);
+    void concept_vote();                                       ///< retina's labels on the clusters, one vote per new masks frame
+    /// Retina's name for a cluster, when a concept can be made for it and the developer has not rejected it.
+    [[nodiscard]] std::optional<std::string> concept_retina_label(std::uint64_t id);
+    void concept_resume();                                     ///< once, at start: the rejected labels and a trial left open
+    [[nodiscard]] std::filesystem::path fleet_lock_path() const;
+    [[nodiscard]] bool concept_fleet_free() const;
+    void concept_start_agent();
+    void concept_stop_agent();
+    std::optional<bool> concept_fleet(const char* action);
+    void concept_fleet_done(std::optional<bool> ok);
+    struct ConceptObject   ///< the new class's object; its origin is the centre of its base
+    {
+        std::string name, room;
+        Eigen::Transform<double, 3, Eigen::Affine> room_from_object;
+        SizeSeen size;
+        [[nodiscard]] bool covers(double x, double y) const
+        {
+            const Eigen::Vector3d p = room_from_object.inverse() * Eigen::Vector3d(x, y, room_from_object.translation().z());
+            return std::abs(p.x()) <= 0.5 * size.w and std::abs(p.y()) <= 0.5 * size.d;
+        }
+    };
+    [[nodiscard]] std::optional<ConceptObject> concept_trial_object() const;
+    [[nodiscard]] TrialFacts concept_trial_facts(const std::optional<ConceptObject>& o);
+    void concept_show_model(const std::optional<ConceptObject>& o);
     void concept_report(const std::string& text);
     void concept_write(const char* file, const QByteArray& bytes) const;
-    [[nodiscard]] bool concept_object_covers_centre() const;
     [[nodiscard]] std::vector<std::string> concept_accepted_labels();
     /// concept_accepted_labels() filtered to the labels create_concept can build and that have no manifest yet (read fresh each call).
     [[nodiscard]] std::vector<std::string> concept_vocabulary();
@@ -453,7 +475,13 @@ private:
     ResidualReader residual_reader_;           ///< clusters of the `residual` grid node + their persistent ids (main thread)
     ConceptLoop concept_loop_{static_cast<std::int64_t>(cfg_.concept_cfg.confirm_timeout_s) * 1000};
     ResidualObs concept_obs_;                  ///< the residual the loop is about
-    std::string concept_label_, concept_agent_;
+    std::unique_ptr<rc::MaskIngestor> concept_masks_;
+    std::map<std::uint64_t, LabelVotes> concept_votes_;      ///< per cluster id
+    TrialViews concept_views_;                 ///< where the new object has been seen from
+    std::set<std::string> concept_names_;      ///< the object names of the class seen there
+    std::string concept_vlm_label_;
+    bool concept_resumed_ = false, concept_start_waits_ = false, concept_open_said_ = false;
+    std::int64_t concept_model_asked_ms_ = -1; ///< the question whose drawing has been put on the canvas
     /// An unanswered question holds the loop until user_turn_ reaches this (the person wrote again): without it the loop
     /// asked about a new cluster every confirm window, once a minute (live 12-19). The surprise trigger replaces it.
     std::uint64_t concept_quiet_until_turn_ = 0;
@@ -461,15 +489,14 @@ private:
     std::int64_t concept_asked_ms_ = 0;
     QString concept_run_dir_;                  ///< absolute; renamed to <ts>_<label> once the label is known
     QByteArray concept_frame_jpeg_, concept_crop_jpeg_;
-    enum class ConceptPhase { none, turning, vlm_wait, vlm_sent } concept_phase_ = ConceptPhase::none;
-    std::int64_t concept_phase_ms_ = 0;
-    std::uint64_t concept_turn_stamp_ = 0;
+    enum class ConceptPhase { none, vlm_wait, vlm_sent } concept_phase_ = ConceptPhase::none;
     QString concept_vlm_reply_, concept_description_;
     std::vector<std::string> concept_accepted_;
     QProcess concept_proc_;                    ///< the create / install driver: asynchronous, never waited on
     QTimer concept_proc_timer_;                ///< ConceptConfig::driver_timeout_s
     QByteArray concept_proc_out_;
-    bool concept_proc_create_ = true, concept_proc_timed_out_ = false;
+    ConceptDriver concept_driver_ = ConceptDriver::create;
+    bool concept_proc_timed_out_ = false;
     QProcess sim_door_proc_;     ///< the sim_door.py request in flight (never waited on in the GUI thread)
     QString sim_door_what_;      ///< "open door_1" — what the in-flight request is for
     std::uint64_t user_turn_ = 0;          ///< messages typed by the person: a yes must come in a later one

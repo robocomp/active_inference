@@ -78,8 +78,6 @@ int main()
     // clip_at_near keeps in-front corners and adds the 4 edge crossings of a straddling box
     CHECK(clip_at_near(boxy(-1.0, 2.0)).size() == 8);   // 4 far corners + 4 crossings
 
-    CHECK(look_verdict(r).has_value() and *look_verdict(r) == *r);
-    CHECK(not look_verdict(std::nullopt).has_value() and look_verdict(std::nullopt).error().contains("cannot see"));
 
     CHECK(normalize_label("TV") == "monitor");
     CHECK(normalize_label(" Dining Table ") == "table");
@@ -96,6 +94,24 @@ int main()
     const auto p = vlm_prompt({"sofa", "chair"}, true);
     CHECK(p.contains("sofa, chair") and p.contains("fills most of the image") and p.contains("\"label\""));
     CHECK(not vlm_prompt({"sofa"}, false).contains("fills most of the image"));
+
+    CHECK(p.contains("\"none\"") and p.contains("no single object"));
+
+    {   // the validation drawing: the box's 12 edges, cut at the near plane
+        const PinholeCamera cam{640, 480, 500.0, 500.0};
+        std::vector<std::array<double, 3>> box;
+        for (const double x : {-0.5, 0.5}) for (const double y : {2.0, 3.0}) for (const double z : {-0.5, 0.5}) box.push_back({x, y, z});
+        const auto e = box_edges(box, cam);
+        CHECK(e.size() == 12);
+        double u0 = 1e9, u1 = -1e9;
+        for (const auto& s : e) for (const auto& q : s) { u0 = std::min(u0, q[0]); u1 = std::max(u1, q[0]); }
+        CHECK(std::abs(u0 - (320 - 125)) < 1e-9 and std::abs(u1 - (320 + 125)) < 1e-9);   // the near face is the widest
+        for (auto& c : box) c[1] -= 2.5;                       // the camera is inside: the 4 back edges and 4 cut ones are left
+        CHECK(box_edges(box, cam).size() == 8);
+        for (const auto& s : box_edges(box, cam)) for (const auto& q : s) CHECK(std::isfinite(q[0]) and std::isfinite(q[1]));
+        for (auto& c : box) c[1] -= 2.0;
+        CHECK(box_edges(box, cam).empty() and box_edges({}, cam).empty());
+    }
 
     CHECK(slug("Potted  Plant") == "potted_plant" and slug("sofa") == "sofa" and slug("tv2") == "tv");
     const std::vector<std::string> vocab{"cube shelf", "monitor", "potted plant", "sofa", "table", "Chair"};
