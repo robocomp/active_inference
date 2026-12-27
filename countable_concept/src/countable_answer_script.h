@@ -72,7 +72,7 @@ public:
         std::string node_name;
         rc::ask::Answers answers{};
         std::optional<CarriedAnswers> carried{};
-        int answer_turns = 0, ex_answer_cell = std::numeric_limits<int>::min();
+        int answer_turns = 0;
         rc::exist::ExistenceBelief existence{0.0f, std::numeric_limits<float>::infinity()}, class_belief{0.0f, std::numeric_limits<float>::infinity()};
         float class_lambda = 0.0f, class_view_base = std::numeric_limits<float>::quiet_NaN(), label_prior_L = 0.0f;
         int births_on_it = 0;

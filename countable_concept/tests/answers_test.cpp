@@ -56,6 +56,14 @@ int main()
         check(views_to_contest(a, 50) == 4, "a different answer: the old views were not misleading");
     }
     {
+        Answers a; a.give(Asked::existence, {.yes = true, .nats = kNats, .stamp = 1}, history(2, 0));
+        for (int i = 0; i < 1000; ++i) a.look_from(Asked::existence, i % 2, 50);
+        check(not a.contested(Asked::existence) and std::abs(a.get(Asked::existence)->log_odds - (kNats + 2.0 * std::log(0.25))) < 1e-6, "swaying between two places: two words, not a thousand");
+        for (int i = 0; i < 20; ++i) a.look_from(Asked::existence, i, -3);
+        int v = 0; for (; v < 20 and not a.contested(Asked::existence); ++v) a.look_from(Asked::existence, v, 50);
+        check(v == 4, "gone since: the places visited before say so as fast as new ones");
+    }
+    {
         Answers a, b;
         a.give(Asked::w, width(1.05, 1), history(2, 0)); a.give(Asked::cls, {.yes = true, .nats = kNats, .stamp = 5}, history(2, 0));
         a.relabel_quarter_turn();

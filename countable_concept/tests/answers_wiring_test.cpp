@@ -31,6 +31,7 @@ CountableBeliefParams params()
     p.prior_height_m = 0.85f; p.prior_height_std = 0.07f; p.plaus_height_min = 0.40f; p.plaus_height_soft = 0.08f;
     p.volatility_infer = true; p.move_rate_per_day = 0.011f; p.move_scale_m = 0.3f; p.move_scale_rad = 0.5f;
     p.persistent = true; p.class_p_label_true = 0.8f;
+    p.frame_outlier_rate = 0.5f; p.frame_outlier_spread_m = 0.5f;     // as the agent runs a class without a detection table
     return p;
 }
 CountableFrame frame(float w, float d, float x0 = 0.0f)
@@ -56,7 +57,7 @@ struct Inst
     CountableBelief ai2_belief{CountableBeliefState{0.1f, 0.1f, 0.85f, 1.95f, 0.92f, 0.05f}, params()};
     ask::Answers answers;
     std::optional<countable::CarriedAnswers> carried;
-    int answer_turns = 0, ex_answer_cell = std::numeric_limits<int>::min();
+    int answer_turns = 0;
     ask::BeliefHistory history;
     exist::ExistenceBelief existence{0.0f, kInf}, class_belief{kPi, kInf};
     float class_lambda = 0.0f, class_view_base = kNan, label_prior_L = kPi;
@@ -88,6 +89,12 @@ void class_answers()
     Inst no2;
     check(tell(no2, Predicate::is_not, "#sofa") and near(no2.class_belief.logodds(), kPi - kNats, 1e-3), "'it is not a sofa': prior - nats");
 }
+bool jitter()
+{
+    Inst in; tell(in, Predicate::exists);
+    for (int k = 0; k < 200; ++k) countable::weigh_existence(in, k % 2, -2.0);
+    return not in.answers.contested(Asked::existence);
+}
 void existence_answers()
 {
     const std::vector<Eigen::Vector2f> poly{{-2.0f, -2.0f}, {5.0f, -2.0f}, {5.0f, 6.0f}, {-2.0f, 6.0f}};
@@ -111,6 +118,7 @@ void existence_answers()
     };
     check(run(true, false, 50, false) == std::tuple{true, true, false}, "exists: 50 misses from one view: still 4.6, kept, not contested");
     check(run(true, false, 50, true) == std::tuple{true, true, true}, "exists: misses from many views contest it; it is still held");
+    check(jitter() , "exists: a robot on the edge between two view cells: 200 flips count as two views, not contested");
     check(run(true, true, 50, true) == std::tuple{true, true, false}, "exists: hits do not contest it");
     check(run(false, true, 1, false) == std::tuple{true, false, false}, "not_there: removed by the occupancy rule, though a mask hits it");
 }
@@ -126,11 +134,20 @@ void size_and_pose()
     bool moved = false;
     for (int k = 0; k < 20; ++k) { in.ai2_belief.predict(); in.ai2_belief.update(frame(1.05f, 1.00f, cx)); moved = countable::weigh_update(in, 0.1) or moved; }
     check(not moved and near(in.ai2_belief.state().cx, cx, 1e-5), "agreeing looks leave the confirmed pose alone");
+    Inst twin;                                                        // nobody confirmed its place
+    for (int k = 0; k < 5; ++k) twin.ai2_belief.update(frame(1.90f, 1.00f));
+    tell(twin, Predicate::size, "#w#1.05#0.05");
+    for (int k = 0; k < 20; ++k) { twin.ai2_belief.predict(); twin.ai2_belief.update(frame(1.05f, 1.00f, cx)); }
+    const auto look = [&](Inst& i) { i.ai2_belief.predict(); i.ai2_belief.update(frame(1.05f, 1.00f, cx + 0.8f)); };
     int looks = 0;
-    for (; looks < 60 and not moved; ++looks) { in.ai2_belief.predict(); in.ai2_belief.update(frame(1.05f, 1.00f, cx + 0.8f)); moved = countable::weigh_update(in, 0.0); }
-    check(moved and not in.ai2_belief.confirmed(0) and not in.answers.has(Asked::pose), "moved by 0.8 m: the pose is given up (look " + std::to_string(looks) + ")");
-    for (int k = 0; k < 30; ++k) { in.ai2_belief.predict(); in.ai2_belief.update(frame(1.05f, 1.00f, cx + 0.8f)); }
-    check(near(in.ai2_belief.state().cx, cx + 0.8, 0.1) and in.ai2_belief.confirmed(3) and in.answers.has(Asked::w), "... it follows, and the width stays");
+    for (; looks < 60 and not moved; ++looks) { look(in); moved = countable::weigh_update(in, 0.0); }
+    check(not moved and looks == 60, "moved by 0.8 m, seen from ONE view: it may be another object's mask, the pose is still held");
+    for (looks = 0; looks < 60 and not moved; ++looks) { look(in); moved = countable::weigh_update(in, 1.0); }
+    check(moved and looks > 1 and looks < 12 and not in.ai2_belief.confirmed(0) and not in.answers.has(Asked::pose), "... seen from several views: the pose is given up (view " + std::to_string(looks) + ")");
+    for (int k = 0; k < 30; ++k) { look(in); look(twin); }
+    const float went = in.ai2_belief.state().cx - cx, twin_went = twin.ai2_belief.state().cx - cx;
+    check(went > 0.4f and went > twin_went - 0.1f and in.ai2_belief.confirmed(3) and in.answers.has(Asked::w),
+          "... it follows as an object nobody was asked about does (" + std::to_string(went) + " m, the other " + std::to_string(twin_went) + "), and the width stays");
 
     Inst off;
     for (int k = 0; k < 5; ++k) off.ai2_belief.update(frame(1.90f, 1.00f));

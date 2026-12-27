@@ -371,6 +371,10 @@ An answer does not change the likelihood. It replaces what the belief holds: a s
 (the masks' word against it goes to a ledger, one entry per view), and a stated class or existence is its prior log-odds ± the answer's nats
 (`countable_answers.h`, `common/ask/answers.h`). The class footprint pull (§3.1.2) no longer acts on a stated side.
 
+A confirmed pose has the same ledger, and is released when it is probably no longer true. **Open:** on A1's sofa tape the views do not argue
+against a wrong width (1.00 m for a sofa of 1.85 m) more than against the right one, so the ledger of a stated size is not yet a usable reason to
+ask again. It has to be solved before a person is connected (step 4).
+
 ## 5. Invariants the likelihood must satisfy
 
 These are Stage A, Fable §6. Each is a property of the terms above, not of tuning.

@@ -70,7 +70,6 @@ struct CountableInstance
     std::optional<rc::countable::CarriedAnswers> carried;   // answers of a merged-away twin, until this instance has a belief to state them to
     int   answer_turns    = 0;                              // the belief's quarter turns the answers' side names have followed
     float class_view_base = std::numeric_limits<float>::quiet_NaN();   // Λ when the current view began
-    int   ex_answer_cell  = std::numeric_limits<int>::min();           // the view cell of the last look at an answered existence
 
     // ── Per-frame mask corruption / range (from the selected mask slice) ──────────────────────────
     // motion_var is the retina's per-mask blur + timing-jitter variance: it inflates per-point R on the DEFAULT path (BASE); the

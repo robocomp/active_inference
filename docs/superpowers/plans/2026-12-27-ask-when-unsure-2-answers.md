@@ -172,20 +172,36 @@ error before and after.
 - [ ] Run the four, write the results here, commit. A failed row is reported as failed: no retuning on this tape.
 - [ ] One line in LIKELIHOOD.md: what an answer changes, and that the likelihood itself does not.
 
-### Results (2026-12-27, one run of each script, no retuning)
+### Results (2026-12-27, one run of each script, no retuning; births RECOUNTED after the final review)
 
 Without answers the 8 A1 tapes replay byte for byte as at da494423. Each answer was given at the node's first unexplained view.
 
-- **R1 PASS.** sofa_2: 0 births on it afterwards (live 1); 1.85 x 1.05 held; class never below 1/2; never contested. Only 0.5 view follows
-  the answer in that room, so this row says little about the long run.
-- **R2 FAIL (one object of two).** sofa_1: 0 births afterwards (live 39), size held. sofa_43: size held, but 12 births on it (live 15). All 12
-  are one burst, cycles 3499-3557 from ONE standpoint right after the answer: the masks are at (1.92, -1.37), the belief is held at
-  (1.53, -1.02). The size was confirmed, the wrong place was not. None in the 1660 cycles and about 6 views after it. (A birth the replay decides does not
-  enter the tape's instance list, so one unexplained mask can be counted several times.)
-- **W FAIL (not shown on this tape).** sofa_2 "1.00 wide": held, but not contested; only 0.5 view follows the answer. The contest itself
-  is shown on synthetic views only (answers_test, answers_wiring_test).
-- **N PASS.** sofa_1 "not a sofa": removed at once, 0 births on its place afterwards (live 39).
+The first version of this section counted births inside the BELIEVED box, which misses those around a misplaced box, and compared them with the
+live run. The review found it. Below, the same saved replays (nothing was run again) with births counted on the nearest REAL object, in the same
+visit to the room, against the replay of the same tape without answers.
+
+- **R1: meets its criteria but shows no gain.** sofa_2: 0 births afterwards, and also 0 without the answer. 1.85 x 1.05 held; never contested;
+  centre error 0.13 -> 0.11 m. "Class never below 1/2" is true by construction: an answered class is held.
+- **R2 FAIL (both objects).** sofa_1: 4 births afterwards against 38 without the answer, size held, centre error 0.38 -> 0.29 m.
+  sofa_43: 12 against 15, size held, centre error 0.25 -> 0.31 m. The 12 are one burst, cycles 3499-3557, from ONE standpoint right after the
+  answer: the size was confirmed, the wrong place was not. None in the 1660 cycles and about 6 views after it.
+- **W FAIL.** sofa_2 "1.00 wide": held, never contested. That only 0.5 view follows the answer is NOT the main reason: the views that did follow
+  did not argue against it more than against the right width (lowest log-odds 3.29 against 3.57 in R1; 9 and 8 rows of 373 below the start), while the
+  tracker found 3 births on the sofa unexplained. On this tape the size evidence does not tell a wrong width from a right one.
+- **N FAIL.** sofa_1 "not a sofa": removed at once; 5 births at the armchair afterwards against 38 without the answer. In the next visit to the
+  room 17 against 17: a denial is keyed by the room's node, which is a new one at each entry.
 - Needless repeat questions in R1 and R2: 0. Lowest log-odds of a right answer: 1.03 (sofa_43's width, after 6 views).
+
+(A birth the replay decides does not enter the tape's instance list, so one unexplained mask can be counted several times.)
+
+**Fixed after the review** (no effect on the four rows, whose scripts hold no pose or existence answer): a confirmed pose now has a ledger per
+view like the sizes, and is given up when it is probably no longer true (before, the engine's one-frame-outlier explanation absorbed every
+sign of a move); existence evidence counts one word per view cell, so swaying between two cells adds nothing.
+
+**Open, for the design of step 4, before a person is connected:**
+1. The evidence against a stated SIZE must tell wrong from right on real frames (compare the update's fit at the stated size with a fit where the size is free).
+2. When the held size is judged wrong, the place that came from the same bad fit should lose its confidence too. This changes decision 2 (approved).
+3. A denial needs evidence that can end it, a later "yes" must remove it, and it must be keyed by the remembered room, not by the node.
 
 A limit found on the way: a WRONG width near what the belief already held is not argued against when the belief sits in a wrong local fit
 (synthetic: 1.90 stated, masks of 1.05, log BF 0.0).

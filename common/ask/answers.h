@@ -13,6 +13,9 @@
  * its views before the question, plus the views that contradicted this same answer when it was given before. No constant.
  * The evidence is that the object is no longer (or never was) as stated, and that can begin at any view: the best start is taken (a CUSUM),
  * so views that agree do not bank up trust against a later change.
+ * A look without a novelty of its own (a detector's hit or miss from a view cell) goes through look_from: each place has ONE word, so a robot
+ * swaying between two cells adds two. The place's own looks add up inside its word (they are told apart in time by their caller), again from the
+ * best start, and the word is bounded by log u.
  * Pure, header-only.
  */
 #include <algorithm>
@@ -20,7 +23,9 @@
 #include <cmath>
 #include <cstdint>
 #include <optional>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 #include "belief_history.h"
 
@@ -58,14 +63,23 @@ public:
     {
         auto& s = slot(q);
         if (not s or not std::isfinite(log_bf_against)) return;
-        const double n = std::clamp(novelty, 0.0, 1.0), u = s->a.u;
+        const double n = std::clamp(novelty, 0.0, 1.0);
         s->committed = std::min(s->a.nats, s->committed + n * s->open);
         s->against += n * s->open_against;
-        // log(u + (1-u) e^-b) and the view's probability of being a misleading one, u e^b / (1 - u + u e^b), without overflow
-        const double x = std::log(u), y = std::log1p(-u) - log_bf_against, m = std::max(x, y);
-        s->open = m + std::log(std::exp(x - m) + std::exp(y - m));
-        s->open_against = std::exp(x - s->open);
+        std::tie(s->open, s->open_against) = word(s->a.u, log_bf_against);
         s->a.log_odds = std::min(s->a.nats, s->committed + s->open);
+    }
+    // One look from `place`, `log_bf_against` GIVEN the looks before it. One question uses look or look_from, not both.
+    void look_from(Asked q, int place, double log_bf_against)
+    {
+        auto& s = slot(q);
+        if (not s or not std::isfinite(log_bf_against)) return;
+        double sum = log_bf_against;
+        std::erase_if(s->words, [&](const Word& w) { if (w.place == place) sum += std::max(0.0, w.sum); return w.place == place; });
+        const auto [change, misleads] = word(s->a.u, sum);
+        s->words.push_back({place, sum, change, misleads});
+        s->a.log_odds = s->a.nats; s->against = 0.0;
+        for (const auto& w : s->words) { s->a.log_odds = std::min(s->a.nats, s->a.log_odds + w.change); s->against += w.misleads; }
     }
     bool has(Asked q) const { return slot(q).has_value(); }
     const Answer* get(Asked q) const { const auto& s = slot(q); return s ? &s->a : nullptr; }
@@ -80,7 +94,15 @@ public:
     }
 
 private:
-    struct Slot { Answer a; double committed = 0.0, open = 0.0, against = 0.0, open_against = 0.0; };
+    struct Word { int place = 0; double sum = 0.0, change = 0.0, misleads = 0.0; };
+    struct Slot { Answer a; double committed = 0.0, open = 0.0, against = 0.0, open_against = 0.0; std::vector<Word> words{}; };
+    // log(u + (1-u) e^-b) and the view's probability of being a misleading one, u e^b / (1 - u + u e^b), without overflow
+    static std::pair<double, double> word(double u, double b)
+    {
+        const double x = std::log(u), y = std::log1p(-u) - b, m = std::max(x, y);
+        const double change = m + std::log(std::exp(x - m) + std::exp(y - m));
+        return {change, std::exp(x - change)};
+    }
     // the same answer: equal words, and values that round to the same or the next step
     static bool same(const Answer& a, const Answer& b)
     { return a.yes == b.yes and (a.value - b.value) * (a.value - b.value) <= 12.0 * std::max(a.var, b.var); }
