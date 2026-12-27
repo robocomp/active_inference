@@ -2021,12 +2021,14 @@ int main()
         const World w = open_world();
         Options o{.grid = kOpenGrid, .jumps = {}, .trace_name = "small_turns"};
         o.lim = live; o.plant_a_lin = 0.4f; o.plant_d_lin = 1.0f; o.plant_latency_s = 0.10f; o.believed_latency_s = 0.19f;
-        for (const float deg : {5.f, -8.f, 12.f, -16.f, 22.f, -30.f, 42.f, -60.f})
+        // (ctrlC3) the long turns: 155 of 164 deg made, then handed back as unreachable on one 0.3 s claim among 76 free motions
+        for (const float deg : {5.f, -8.f, 12.f, -16.f, 22.f, -30.f, 42.f, -60.f, 106.f, -135.f, -164.f, 179.f})
         {
             const Goal g{.kind = Goal::Kind::Heading, .p = V2(0.f, 0.f), .yaw = deg * kDeg, .tol_xy = 0.03f, .tol_yaw = 0.035f};   // a move order's own tolerances
             const auto S = run_seeds(std::format("small_turns: {} deg", deg), [&](unsigned seed) { return run_scenario(w, Pose2{V2(0.f, 0.f), 0.f}, g, 20.f, seed, o); });
             const float limit = 1.f + 2.f * std::abs(deg) * kDeg / (0.5f * live.w_max);
             CHECK(std::format("small_turns, {} deg: every seed within {:.1f} s", deg, limit).c_str(), S.reached == S.n and S.tgoal.back() <= limit);
+            CHECK(std::format("small_turns, {} deg: never handed back in open space", deg).c_str(), S.unreachable == 0);
         }
     }
     // ---- realign_doorway (F1 fix round 1, I3): DOOR_1 with a 0.80 m clear gap (casings at +-0.40), the robot 0.25 m east of the

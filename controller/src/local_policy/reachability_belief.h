@@ -56,7 +56,7 @@
 //   its deadband — not an observation.
 //
 // DECISION (the objective's own terms). Waiting for the next observation costs P(U) x dt_obs (wasted if this is a trap);
-//   handing back forfeits P(R) x T (the goal's remaining time). Hand back iff L > bar = log(T / dt_obs). dt_obs is the
+//   handing back forfeits P(R) x (dt_obs + T): a new attempt looks, then drives what remains. Hand back iff L > bar = log(1 + T / dt_obs). dt_obs is the
 //   measured interval BETWEEN OBSERVATIONS (I1) — independent of the tick rate; (fix round 2) before a second observation there
 //   is no bar (+inf) — no decision on an interval not yet measured. The progress
 //   scale of the score cancels: both terms are times.
@@ -130,18 +130,23 @@ public:
     //         changed by up to d x tau toward rest (never past it): uniform, sigma_v = min(|v0|, d tau) / sqrt(3), and it moves
     //         the latency coast and the brake coast together, d(lat v0 + v0^2/(2d))/dv0 = lat + |v0| / d.
     //     A claim opened under a hold is therefore DOWN-WEIGHTED by the larger sigma, not dropped by a rule.
-    static float dynamics_sigma_s(float v0, float w0, float lat, float tau, const BaseLimits& b, bool route_term, bool heading_term)
+    // ★ ctrlC3 (2026-12-27; 155 of 164 deg turned, then one 0.34 s claim worth +5.0 nats): "toward rest" and "a coast" are the case of a
+    //     base commanded to stop. The base answers the command IN FORCE (cmd_*: w was +0.04 and still rising to the +0.36 commanded
+    //     before), and the plan's own command (to_*) is answered with the same uncertain ramp and latency. So the speed's unobserved
+    //     change is toward cmd (uniform, at most rate x tau), and the ramp is of |to - x0|: with cmd = to = 0, exactly the terms above.
+    static float dynamics_sigma_s(float v0, float w0, float lat, float tau, const BaseLimits& b, bool route_term, bool heading_term,
+                                  float cmd_v = 0.f, float cmd_w = 0.f, float to_v = 0.f, float to_w = 0.f)
     {
-        auto part = [&](float x0, float dec) {
-            const float x = std::abs(x0);
-            if (not (dec > 0.f)) return 0.f;
-            const float c = x * x / (2.f * dec);
-            const float s_x0 = std::min(x, dec * std::max(tau, 0.f)) / 1.7320508f;
-            const float a = c * kDecelRelSigma, l = x * kLatencySigmaS, v = (std::max(lat, 0.f) + x / dec) * s_x0;
+        auto part = [&](float x0, float cmd, float to, float acc, float dec) {
+            const auto rate = [&](float from, float target) { return std::abs(target) > std::abs(from) and target * from >= 0.f ? acc : dec; };
+            const float r_cmd = rate(x0, cmd), r_to = rate(x0, to), x = std::abs(to - x0);
+            if (not (r_cmd > 0.f) or not (r_to > 0.f)) return 0.f;
+            const float s_x0 = std::min(std::abs(cmd - x0), r_cmd * std::max(tau, 0.f)) / 1.7320508f;
+            const float a = x * x / (2.f * r_to) * kDecelRelSigma, l = x * kLatencySigmaS, v = (std::max(lat, 0.f) + x / r_to) * s_x0;
             return a * a + l * l + v * v; };
         float var = 0.f;
-        if (route_term and b.v_max > 0.f) var += part(v0, b.d_lin) / (b.v_max * b.v_max);
-        if (heading_term and b.w_max > 0.f) var += part(w0, b.d_rot) / (b.w_max * b.w_max);
+        if (route_term and b.v_max > 0.f) var += part(v0, cmd_v, to_v, b.a_lin, b.d_lin) / (b.v_max * b.v_max);
+        if (heading_term and b.w_max > 0.f) var += part(w0, cmd_w, to_w, b.a_rot, b.d_rot) / (b.w_max * b.w_max);
         return std::sqrt(var);
     }
     // PROVISIONAL, from the config's own provisional values (controller etc/config.toml [Policy]):
@@ -185,11 +190,15 @@ public:
         return L;
     }
     float p_unreachable() const { return 1.f / (1.f + std::exp(-log_odds())); }
-    // bar = log(T / dt_obs); +inf while no observation interval is known or T is not finite
+    // bar = log(1 + T / dt_obs); +inf while no observation interval is known or T is not finite.
+    // ★ ctrlC2 / ctrlC3 (2026-12-27): it was log(T / dt_obs), as if a hand back lost only the time that REMAINED. The goal is still owed
+    //   after it: the attempt that replaces this one must first look (dt_obs) and then drive T. With T alone the bar went to -inf at
+    //   the goal, and three turns were given up 0.1-0.2 s short of it with P(U) 0.18-0.49. With T + dt_obs a goal that is probably
+    //   reachable is never handed back, and far from the goal nothing changes.
     float bar(float T_goal) const
     {
         if (not std::isfinite(T_goal) or not (dt_obs_ > 0.f)) return INFINITY;
-        return std::log(std::max(T_goal, 0.f) / dt_obs_);
+        return std::log1p(std::max(T_goal, 0.f) / dt_obs_);
     }
     bool hand_back(float T_goal) const { return log_odds() > bar(T_goal); }
     float dt_obs() const { return dt_obs_; }

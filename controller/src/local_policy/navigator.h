@@ -102,7 +102,7 @@ public:
     //   nothing about the world): no failed prediction, no trap. Goal, field and traps are kept.
     //   F1: the reachability belief is KEPT (it is about places, and an interruption gathered nothing), but the interval to the
     //   next tick is a gap, not a tick period: the hand-back bar is not priced on it (ReachabilityBelief::interrupt).
-    void interrupt() { plan_ = Plan{}; monitor_.reset(); belief_.interrupt(); claim_ = Claim{}; if (hold_since_ < 0.0) hold_since_ = last_now_; }
+    void interrupt() { plan_ = Plan{}; monitor_.reset(); belief_.interrupt(); claim_ = Claim{}; cmd_v_ = cmd_w_ = 0.f; if (hold_since_ < 0.0) hold_since_ = last_now_; }
     // ★ Live fix 2 ruling 2 — MEASURED EVIDENCE OVERRIDES A TRAP. veto(c, r) true = a trap disc there contradicts direct
     //   evidence that the body fits (the active Doorway's MEASURED corridor, an opening at least the body's width): the
     //   failed prediction still forces its Release, but no trap is laid (Step::trap_vetoed). Cleared by set_goal.
@@ -131,7 +131,9 @@ private:
     //   judged against its own rollout when its plan ends (navigator.cpp step())
     struct Claim { bool pending = false; Pose2 at{}; float T0 = 0.f; double t0 = 0.0;
                    float v0 = 0.f, w0 = 0.f, lat = 0.f, v1 = 0.f, w1 = 0.f, v2 = 0.f, w2 = 0.f; bool has2 = false;
-                   float hold1 = 1.f, hold = 1.f, dt = 0.05f; BaseLimits base{}; float tau = 0.f; };
+                   float hold1 = 1.f, hold = 1.f, dt = 0.05f; BaseLimits base{}; float tau = 0.f;
+                   float cmd_v = 0.f, cmd_w = 0.f; };   // the command in force when the claim was opened (dynamics_sigma_s)
+    float cmd_v_ = 0.f, cmd_w_ = 0.f;            // the last tick's command
     double hold_since_ = -1.0, last_now_ = 0.0;   // F1 round 3: when the current hold began (-1: none)
     Claim claim_;
     Pose2 predicted_pose(const Claim& c, float el) const;

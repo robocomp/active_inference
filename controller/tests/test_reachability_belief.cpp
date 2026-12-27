@@ -5,6 +5,7 @@
 //   g++ -std=c++23 -O2 -Wall -Wextra -I/usr/include/eigen3 tests/test_reachability_belief.cpp -o /tmp/trb && /tmp/trb
 #include "../src/local_policy/reachability_belief.h"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 
@@ -95,7 +96,7 @@ int main()
         rb.observed(10.0);
         CHECK("first observation: still no bar (fix round 2)", std::isinf(rb.bar(2.f)));
         rb.observed(10.5);
-        CHECK("then on the measured interval between observations (0.5 s), whatever the tick rate", near(rb.bar(2.f), std::log(2.f / 0.5f)));
+        CHECK("then on the measured interval between observations (0.5 s), whatever the tick rate", near(rb.bar(2.f), std::log(1.f + 2.f / 0.5f)));
         rb.interrupt(); rb.observed(100.0);
         CHECK("after an interruption the gap does not price the bar (none until the next measured interval)", std::isinf(rb.bar(2.f)));
         CHECK("a goal with no finite remaining time: never", not rb.hand_back(INFINITY));
@@ -118,7 +119,7 @@ int main()
         r2.observed(0.0);
         CHECK("round 2 (2): one observation — no bar, no hand back, whatever L", std::isinf(r2.bar(2.f)) and not r2.hand_back(2.f));
         r2.observed(0.5);
-        CHECK("round 2 (2): the second observation prices the bar on the measured interval", near(r2.bar(2.f), std::log(2.f / 0.5f)));
+        CHECK("round 2 (2): the second observation prices the bar on the measured interval", near(r2.bar(2.f), std::log(1.f + 2.f / 0.5f)));
         // (3) evidence gathered at T = inf (an infinite field: a statement about the map) is not folded, so it cannot be released
         //     when the field turns finite (rtD1c: ~17.9 nats stored over 105 s of an infinite cross field, released in one tick)
         RB r3; r3.reset(kCell, kR);
@@ -157,6 +158,26 @@ int main()
         CHECK("round 3: a hold in force widens sigma_dyn", RB::dynamics_sigma_s(v0, 0.f, lat, lat + 0.3f, lb, true, false) > RB::dynamics_sigma_s(v0, 0.f, lat, lat, lb, true, false));
         CHECK("round 3: the heading part only for a goal that asks for a heading", RB::dynamics_sigma_s(0.f, 1.f, lat, lat, lb, true, false) == 0.f
               and RB::dynamics_sigma_s(0.f, 1.f, lat, lat, lb, false, true) > 0.f);
+    }
+    // 9. ctrlC2 / ctrlC3 (2026-12-27): three goals given up while the belief itself said "probably reachable" (P(U) 0.49, 0.29, 0.18),
+    //    all within a fraction of a second of the goal, where log(T / dt_obs) is negative. The goal is still owed after a hand back.
+    {
+        for (const auto& [L, T, dt] : {std::array{-0.040f, 0.16f, 0.34f}, std::array{-0.885f, 0.11f, 0.36f}, std::array{-1.534f, 0.04f, 0.43f}})
+        {
+            RB rb; rb.reset(kCell, kR); rb.tick(P0, 0.f, 0.f, b);
+            rb.add(P0.p, L - kPrior0, 2.f); rb.observed(0.0); rb.observed(dt);
+            CHECK("live replay: not handed back while probably reachable, however near the goal", not rb.hand_back(T));
+        }
+        // the claim that did it: w0 +0.04 still rising to the +0.36 in force, told latency 0.13, w -1.0 planned; turned 0.02 rad the wrong way
+        BaseLimits lb = b; lb.w_max = 1.f; lb.a_rot = 1.93f; lb.d_rot = 3.86f;
+        const float D = 0.09f, r = -0.02f, sy = 0.01f, T0 = 0.13f;
+        const float before = RB::claim(D, r, std::hypot(sy, RB::dynamics_sigma_s(0.f, 0.04f, 0.13f, 0.13f, lb, false, true)), T0);
+        const float after = RB::claim(D, r, std::hypot(sy, RB::dynamics_sigma_s(0.f, 0.04f, 0.13f, 0.13f, lb, false, true, 0.f, 0.36f, 0.f, -1.f)), T0);
+        std::printf("   ctrlC3 claim: %+.2f nats before (live +5.0), %+.2f with the command in force\n", before, after);
+        CHECK("live replay: a plan begun against the command in force is worth less than half of what it was", after < 0.5f * before);
+        RB rb; rb.reset(kCell, kR); rb.tick(P0, 0.f, 0.f, b);
+        rb.add(P0.p, 3.f - kPrior0, 2.f); rb.observed(0.0); rb.observed(0.35);
+        CHECK("and a goal this near that probably IS blocked still is", rb.hand_back(0.16f));
     }
     std::printf("%s (%d failing)\n", fails == 0 ? "ALL PASS" : "FAILURES", fails);
     return fails == 0 ? 0 : 1;
