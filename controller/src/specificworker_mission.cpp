@@ -173,16 +173,16 @@ std::optional<std::string> SpecificWorker::MissionHost::start_now(const rc::miss
 		ground(leaf, room_, {{"room", QString::fromStdString(room_)}});
 		return std::nullopt;
 	}
-	if (op == "approach")
+	if (op == "approach" or op == "track")   // the same order, on another of the object's affordances
 	{
-		const Ref ref = *leaf.ref("object");
+		const Ref ref = *leaf.ref(op == "track" ? "person" : "object");
 		const std::string side = leaf.string("side").value_or(std::string{});
 		w_.session_.mission().set_click_target(std::nullopt);
 		w_.clear_manual_target();
-		const auto r = w_.start_approach(ref.name, side, "mission", rc::ApproachOrder::After::Return);
+		const auto r = w_.start_approach(ref.name, side, "mission", rc::ApproachOrder::After::Return, op);
 		if (not r.accepted) return r.reason;
 		approach_id_ = r.approach_id;
-		QJsonObject g{{"object", QString::fromStdString(ref.name)}};
+		QJsonObject g{{op == "track" ? "person" : "object", QString::fromStdString(ref.name)}};
 		if (not side.empty()) g["side"] = QString::fromStdString(side);
 		ground(leaf, ref.name, g);
 		return std::nullopt;
@@ -447,7 +447,7 @@ LeafStatus SpecificWorker::MissionHost::poll(const rc::mission::Step &leaf)
 		}
 		return {};
 	}
-	if (op == "approach")
+	if (op == "approach" or op == "track")
 	{
 		const auto v = w_.session_.approach_order().view();
 		if (v.id != approach_id_) return {.state = LeafState::Failed, .detail = "abandoned"};
@@ -496,7 +496,7 @@ void SpecificWorker::MissionHost::cancel(const rc::mission::Step &leaf)
 	{
 		if (w_.relative_motion_.view().id == motion_id_) w_.cancel_relative_motion("the mission step ended");
 	}
-	else if (op == "approach")
+	else if (op == "approach" or op == "track")
 	{
 		if (w_.session_.approach_order().view().id == approach_id_) w_.session_.approach_order().stop();
 	}

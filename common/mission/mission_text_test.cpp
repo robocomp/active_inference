@@ -125,6 +125,7 @@ requires standoff_m
   cross door_19
   close door_19
   approach table_1 side=yp
+  track person_0 budget_s=60s
   if door_open(door_19)<0.5
     open door_19
   else
@@ -293,6 +294,14 @@ requires standoff_m
         CHECK(not stray.has_value() and stray.error().message().contains("else without if"));
         const auto empty_else = parse_text("mission\n  if door_open(door_1)<0.5\n    open door_1\n  else\n  cross door_1\n");
         CHECK(not empty_else.has_value() and empty_else.error().message().contains("else needs a body"));
+    }
+
+    // ── track <person> [budget_s=] (2026-12-27) ────────────────────────────────────────────────────────────────────
+    for (const std::string text : {"mission\n  track person_0\n", "mission\n  track person_0 budget_s=60s\n"})
+    {
+        const auto m = parse_text(text);
+        CHECK(m.has_value() and m->steps.size() == 1 and m->steps[0].op == "track" and m->steps[0].ref("person")->name == "person_0");
+        if (m.has_value()) CHECK(print_text(*m) == text);
     }
 
     std::println("mission_text_test: {} checks, {} failures", checks, failures);

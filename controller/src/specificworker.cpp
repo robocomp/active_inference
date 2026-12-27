@@ -2162,21 +2162,22 @@ SpecificWorker::MissionResult SpecificWorker::start_door_passage(const std::stri
 
 // `approach <object> [from <side>]`: the object proposes (its approach node, the sides it lists); this only chooses.
 SpecificWorker::MissionResult SpecificWorker::start_approach(const std::string &object, const std::string &side,
-                                                             const char *source, rc::ApproachOrder::After after)
+                                                             const char *source, rc::ApproachOrder::After after,
+                                                             const std::string &kind)
 {
-	if (const auto refused = rc::ApproachOrder::check(*G, object, side); refused.has_value())
+	if (const auto refused = rc::ApproachOrder::check(*G, object, side, kind); refused.has_value())
 	{
-		std::println("[{}] approach '{}{}' refused: {}", source, object, side.empty() ? "" : " from " + side, *refused);
-		return {.kind = "approach", .reason = *refused, .object = object};
+		std::println("[{}] {} '{}{}' refused: {}", source, kind, object, side.empty() ? "" : " from " + side, *refused);
+		return {.kind = kind, .reason = *refused, .object = object};
 	}
-	cancel_relative_motion("superseded by an approach");
+	cancel_relative_motion(kind == "approach" ? "superseded by an approach" : "superseded by an order");
 	session_.door_passage().stop();
 	session_.mission().set_mode(rc::DriveMode::Command);
 	session_.set_command_explore(false);   // the approach is the order now
-	session_.approach_order().start(object, side, after);
-	std::println("[{}] approach '{}'{} -> APPROACH ORDER{}", source, object, side.empty() ? "" : " from " + side,
+	session_.approach_order().start(object, side, after, kind);
+	std::println("[{}] {} '{}'{} -> APPROACH ORDER{}", source, kind, object, side.empty() ? "" : " from " + side,
 	             driving_enabled_ ? "" : "  (base not armed: press Run to drive)");
-	return {.accepted = true, .kind = "approach", .object = object, .approach_id = session_.approach_order().view().id};
+	return {.accepted = true, .kind = kind, .object = object, .approach_id = session_.approach_order().view().id};
 }
 
 // `move` / `turn` and a mission's move. A new relative command supersedes the one running, accepted or not.
