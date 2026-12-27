@@ -191,14 +191,14 @@ int main()
                                                   and d.why.find("returns inside the body") != std::string::npos);
     }
     { // dead_end_releases: 0.8 m wide cul-de-sac (walls x = +-0.4), nose 0.05 m from the end wall (y = 0.23 + 0.05).
-      // The end wall spans the whole grid in the field, so the goal beyond it is walled off (field = +inf here).
+      // The map does not know the walls (its route leads through the end wall), so nothing eligible descends and Release decides.
+      // (Until 2026-12-27 the field was walled off instead, +inf at the robot: that is NO ROUTE, which now holds - test_policy_reverse (k).)
         Scene s; s.ret = wall_x(-0.4f, -1.2f, 0.28f);
         for (const auto& r : wall_x(0.4f, -1.2f, 0.28f)) s.ret.push_back(r);
         for (const auto& r : wall_y(0.28f, -0.4f, 0.4f)) s.ret.push_back(r);
         s.goal.p = {0.f, 1.5f};
         V g = s.goal.p;
-        s.field.build(kGrid, [](const V& q) { return std::fabs(q.y() - 0.28f) > 0.05f and
-                                                     not (std::fabs(std::fabs(q.x()) - 0.4f) < 0.05f and q.y() > -1.2f and q.y() < 0.28f); },
+        s.field.build(kGrid, [](const V&) { return true; },
                       no_extra, std::span<const V>(&g, 1));
         s.finish();
         const auto d = decide(s.in, s.pp); print("dead_end_releases", d);
@@ -208,17 +208,20 @@ int main()
     }
     { // ★ F2 fix round 1: the stop has NO positional advantage — it competes on the spec's release order, continuability GAIN
       // first, then least P. The pressed wall (x = 0.30, inside the grown shell) ends 0.10 m ahead of the robot, which slides
-      // along it at 0.30 m/s (0.10 s latency); the goal is walled off (field +inf: nothing makes progress, Release decides).
+      // along it at 0.30 m/s (0.10 s latency); its last plan just failed its prediction, so Release decides (until
+      // 2026-12-27 the goal was walled off instead, field +inf at the robot: that is no route, which now holds).
       // Measured: the stop is releasable (P 0.000) and its rest pose — the coast carries it toward the wall's end — gains
-      // (-2.08 -> -1.67 nats); the reverse arc away from the wall (v -0.50, w -0.30) is riskier (P 0.138) but gains MORE
-      // (-> -1.39). Before the fix the stop, visited first as the least likely contact, took pass (a).
+      // (-2.08 -> -1.67 nats); the reverse arc away from the wall gains MORE.
+      // Before the fix the stop, visited first as the least likely contact, took pass (a).
         Scene s; s.ret = wall_x(0.30f, -2.f, 0.10f);
-        V far{3.5f, 3.5f}; s.field.build(kGrid, [](const V& q) { return q.x() < 3.f; }, no_extra, std::span<const V>(&far, 1));
+        V far{1.5f, 1.f}; s.field.build(kGrid, [](const V&) { return true; }, no_extra, std::span<const V>(&far, 1));
         s.goal.p = far;
         s.finish(); s.in.v_now = 0.30f; s.in.latency_s = 0.10f;
         const Pose2 st = policy_start(s.in), stop_end = end_of(s, 0.f, 0.f);
         const float lpc_now = log_p_continuable(s.in, s.pp, st), lpc_stop = log_p_continuable(s.in, s.pp, stop_end);
-        const auto d = decide(s.in, s.pp); print("stop_no_positional_advantage", d);
+        ProgressMonitor failed; failed.pending = true; failed.t0 = -2.0; failed.tau = 1.f; failed.dF_pred = 1.f;
+        failed.f0 = s.field.at_length(s.in.pose.p); failed.p0 = s.in.pose;      // 1 m of descent promised, none realized
+        const auto d = decide(s.in, s.pp, &failed); print("stop_no_positional_advantage", d);
         std::printf("  stop: P %.3f, continuability %.2f -> %.2f ; chosen continuability %.2f, P %.3f\n", p_contact_of(s, 0.f, 0.f), lpc_now, lpc_stop,
                     d.log_p_cont, p_contact_of(s, d.v, d.w));
         CHECK("stop_no_positional_advantage: scene — the stop is releasable and gains", p_contact_of(s, 0.f, 0.f) < s.pp.release_risk_max and lpc_stop > lpc_now);
@@ -250,8 +253,7 @@ int main()
         for (const auto& r : wall_y(0.33f, -0.4f, 0.4f)) s.ret.push_back(r);
         s.goal.p = {0.f, 1.5f};
         V g = s.goal.p;
-        s.field.build(kGrid, [](const V& q) { return std::fabs(q.y() - 0.33f) > 0.05f and
-                                                     not (std::fabs(std::fabs(q.x()) - 0.4f) < 0.05f and q.y() > -1.2f and q.y() < 0.33f); },
+        s.field.build(kGrid, [](const V&) { return true; },
                       no_extra, std::span<const V>(&g, 1));
         s.finish();
         const auto d = decide(s.in, s.pp); print("dead_end_margin_clear", d);

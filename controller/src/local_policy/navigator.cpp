@@ -210,7 +210,7 @@ Navigator::Step Navigator::step(PolicyInput in, const PolicyParams& p)
             const float D_stop = claim_.T0 - remaining_time(predicted_pose(stop, el), in.base);
             const float sig_dyn = ReachabilityBelief::dynamics_sigma_s(claim_.v0, claim_.w0, claim_.lat, claim_.tau, claim_.base,
                                                                       goal_.kind != Goal::Kind::Heading, goal_heading(in.pose).has_value());
-            const float ev = ReachabilityBelief::claim_choice(D, r, D_stop, std::hypot(std::hypot(res_route, res_yaw), sig_dyn));
+            const float ev = ReachabilityBelief::claim_choice(D, r, D_stop, std::hypot(std::hypot(res_route, res_yaw), sig_dyn), claim_.T0);
             belief_.add(claim_.at.p, ev, std::isfinite(claim_.T0) ? T_now : INFINITY);   // round 2: nothing gathered at T = inf
         }
         claim_ = Claim{};
@@ -246,7 +246,7 @@ Navigator::Step Navigator::step(PolicyInput in, const PolicyParams& p)
             const float T_here = remaining_time(in.pose, in.base);
             const float none = no_shortening(Db, sig, T_here);
             const float ev = none * belief_.exposure(in.v_now, in.w_now, in.latency_s, in.base) * ReachabilityBelief::no_escape(d.n_effective);
-            belief_.add(in.pose.p, ev, T_here);   // round 2: at T = inf (no route on the map) the count says nothing about the place
+            belief_.add_count(in.pose.p, ev, T_here);   // round 2: at T = inf (no route on the map) the count says nothing about the place
         }
     }
     // (3) a HOLD is in force from a Stuck decision (the caller stops the base) or an interruption until a motion is commanded

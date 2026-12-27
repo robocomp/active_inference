@@ -111,6 +111,8 @@ struct Options
     float d_lin = 0.f;
     // Fix A (turn-arc 2026-11-11): the LIVE base limits for plant AND policy (v_max > 0 = these, instead of limits())
     BaseLimits lim{};
+    // weak_base (2026-12-27): the PLANT's wheel acceleration / deceleration when they are not the policy's (0 = the policy's)
+    float plant_a_lin = 0.f, plant_d_lin = 0.f, plant_latency_s = 0.f, plant_gain = 0.f;
     // F4 DIAGNOSTIC (NOT the brief's configuration): NO_JAMBS=1 drops the measured jambs from a Doorway's field (A/B)
     bool no_jambs = std::getenv("NO_JAMBS") != nullptr;
     // Task 3b: residual's cells as the controller's planner holds them (centres, nats; +inf = HARD: a live return, occupied),
@@ -1086,6 +1088,11 @@ static ScenarioResult run_scenario(const World& world, Pose2 start, Goal goal, f
     sim2d::Base base; base.lim = limits(); base.latency_s = 0.06f; plant_from_env(base);
     if (opt.lim.v_max > 0.f) base.lim = opt.lim;
     if (opt.d_lin > 0.f) base.lim.d_lin = opt.d_lin;
+    const BaseLimits believed = base.lim;      // what the policy is told; the plant's own may differ (weak_base)
+    if (opt.plant_a_lin > 0.f) { base.lim.a_rot *= opt.plant_a_lin / base.lim.a_lin; base.lim.a_lin = opt.plant_a_lin; }
+    if (opt.plant_latency_s > 0.f) base.latency_s = opt.plant_latency_s;
+    if (opt.plant_gain > 0.f) base.gain = opt.plant_gain;
+    if (opt.plant_d_lin > 0.f) { base.lim.d_rot *= opt.plant_d_lin / base.lim.d_lin; base.lim.d_lin = opt.plant_d_lin; }
     base.rng = &rng; base.jitter_s = kLatencyJitterS; base.slip_sigma = kSlipSigma;
     base.deadband_scale = std::uniform_real_distribution<float>(1.f - kDeadbandSpread, 1.f + kDeadbandSpread)(rng);
     base.v = base.cmd_v = opt.v0; base.w = base.cmd_w = opt.w0; base.rv = base.v / base.gain; base.rw = base.w / base.gain;
@@ -1221,7 +1228,7 @@ static ScenarioResult run_scenario(const World& world, Pose2 start, Goal goal, f
         if (std::getenv("POLICY_CAMERA") == nullptr or std::string(std::getenv("POLICY_CAMERA")) != "0") { in.camera_half_fov_rad = 0.96f; in.affordance_facing = not std::getenv("POLICY_NOFACING"); }   // Task R: ZED2i 110 deg HFOV
         if (opt.ou) { in.pose_drift_sigma_m = err.sigma_xy; in.pose_drift_time_s = err.tau; }   // the OU's own process (monitor)
         in.returns_age_s = float(kBufferCycles - 1) * kTick + (t - last_sweep_t);               // the older sweep's age (grows in a stall)
-        in.returns = ret; in.body = &B; in.base = base.lim; in.latency_s = base.latency_s; in.now_s = t;
+        in.returns = ret; in.body = &B; in.base = believed; in.latency_s = base.latency_s; in.now_s = t;
         const auto t_step = std::chrono::steady_clock::now();
         const Navigator::Step st = nav.step(in, pp);
         res.step_ms.push_back(float(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_step).count()));
@@ -1316,7 +1323,7 @@ static ScenarioResult run_scenario(const World& world, Pose2 start, Goal goal, f
         const float ds = (odom.p - odom_before.p).dot(fwd), dyaw = sim2d::wrap(odom.yaw - odom_before.yaw);
         // ★ D3: the command IN EFFECT at the wheels and the measured velocity at the tick's start
         // ★ review fix round 3: the commands IN FORCE per sub-interval (the latency queue), not the latest one
-        unseen.update(std::span<const UnseenContact::CmdSeg>(in_force), v_meas, w_meas, ds, dyaw, odom, base.lim, B, 0.005f);
+        unseen.update(std::span<const UnseenContact::CmdSeg>(in_force), v_meas, w_meas, ds, dyaw, odom, believed, B, 0.005f);
         res.max_from_goal_p_m = std::max(res.max_from_goal_p_m, (truth.p - goal.p).norm());
         res.path_m += (truth.p - before.p).norm();
         if (const float fr = ref_field.at(truth.p); std::isfinite(fr)) { ref_best = std::min(ref_best, fr); res.max_retreat_m = std::max(res.max_retreat_m, fr - ref_best); }
@@ -1958,6 +1965,29 @@ int main()
             CHECK(std::format("turn 126 ({}): completes every seed, never handed back", wname).c_str(), S.reached == S.n and S.unreachable == 0 and S.hand_backs == 0);
             CHECK(std::format("turn 126 ({}): contacts == 0", wname).c_str(), S.contacts == 0);
             CHECK(std::format("turn 126 ({}): the centre stays within the hold precision (+ slip)", wname).c_str(), worst <= bound);
+        }
+    }
+    // ---- weak_base (2026-12-27, acceptA1): the base accelerates at 0.21 m/s^2 per wheel and brakes at 0.45 where the policy's limits say
+    //      0.5 / 0.5 (a simulator bridge fault; a real base on carpet or a low battery does the same), 0.15 s late, at 0.82 of the commanded speed. Every motion under-delivers its
+    //      prediction, none is blocked: live, 16 goals were handed back ("no motion escapes") about 1 s into an ordinary motion;
+    //      the two-hypothesis claim (reachability_belief.h before that date) hands back 28 of these 60 runs.
+    //      Oracles, open world: a 170 deg turn in place, a place 1.5 m behind and one 1 m ahead with a final turn all complete on
+    //      every seed, are never handed back, and never travel backwards to speak of.
+    if (want("weak_base"))
+    {
+        BaseLimits live; live.v_max = 0.6f; live.w_max = 1.0f; live.a_lin = 0.5f; live.d_lin = 0.5f; live.track_m = 0.518f;
+        live.a_rot = live.a_lin / (0.5f * live.track_m); live.d_rot = live.d_lin / (0.5f * live.track_m); live.v_min_eff = 0.04f; live.w_min_eff = 0.10f;
+        const World w = open_world();
+        Options o{.grid = kOpenGrid, .jumps = {}, .trace_name = "weak_base"};
+        o.lim = live; o.plant_a_lin = 0.21f; o.plant_d_lin = 0.45f; o.plant_latency_s = 0.15f; o.plant_gain = 0.82f;   // as measured in acceptA1
+        for (const auto& [name, g] : {std::pair{"turn 170 deg in place", Goal{.kind = Goal::Kind::Heading, .p = V2(0.f, 0.f), .yaw = 170.f * kDeg}},
+                                      std::pair{"place 1.5 m behind", Goal{.kind = Goal::Kind::Place, .p = V2(-1.5f, 0.f), .yaw = {}, .tol_xy = 0.15f}},
+                                      std::pair{"place 1 m ahead, then face 120 deg", Goal{.kind = Goal::Kind::Place, .p = V2(1.f, 0.f), .yaw = 120.f * kDeg, .tol_xy = 0.10f}}})
+        {
+            const auto S = run_seeds(std::format("weak_base: {}", name), [&](unsigned seed) { return run_scenario(w, Pose2{V2(0.f, 0.f), 0.f}, g, 40.f, seed, o); });
+            CHECK(std::format("weak_base, {}: never handed back", name).c_str(), S.unreachable == 0 and S.hand_backs == 0);
+            CHECK(std::format("weak_base, {}: completes on every seed", name).c_str(), S.reached == S.n);
+            CHECK(std::format("weak_base, {}: contacts == 0", name).c_str(), S.contacts == 0);
         }
     }
     // ---- realign_doorway (F1 fix round 1, I3): DOOR_1 with a 0.80 m clear gap (casings at +-0.40), the robot 0.25 m east of the

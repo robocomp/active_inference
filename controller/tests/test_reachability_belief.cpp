@@ -26,7 +26,7 @@ int main()
     const BaseLimits b = base();
     auto at = [](float x, float y) { Pose2 p; p.p = {x, y}; return p; };
     const Pose2 P0 = at(0.012f, 0.012f);
-    const float kPrior0 = std::log(0.01f / 0.99f);
+    const float kPrior0 = std::log(0.01f / 0.99f), kT = 2.f;   // kT: the remaining time a claim is made against
 
     // 1. PRIOR: the base rate logit(0.01), present from the reset on (C1; the route-price prior was dropped in fix round 2)
     {
@@ -36,12 +36,15 @@ int main()
     }
     // 2. CLAIM likelihood: continuous, no clamp
     {
-        CHECK("claim delivered as predicted (D 0.5 s, r 0.5 s, sigma 0.05): strongly AGAINST U", RB::claim(0.5f, 0.5f, 0.05f) < -40.f);
-        CHECK("claim that stopped at the obstruction (r 0): strongly FOR U", RB::claim(0.5f, 0.f, 0.05f) > 40.f);
-        CHECK("claim half delivered: exactly neutral", near(RB::claim(0.5f, 0.25f, 0.05f), 0.f, 1e-3f));
-        CHECK("a predicted retreat (D < 0) says nothing — U allows retreats", near(RB::claim(-0.4f, -0.42f, 0.05f), 0.f));
-        CHECK("a back-up-and-realign plan (D ~ 0) says ~nothing (I3)", std::abs(RB::claim(0.005f, 0.f, 0.05f)) < 0.01f);
-        CHECK("the log-ratio formula: ((r-D)^2 - (r-mu_U)^2) / (2 sigma^2)", near(RB::claim(0.3f, 0.1f, 0.1f), ((0.1f - 0.3f) * (0.1f - 0.3f) - 0.01f) / 0.02f));
+        CHECK("claim delivered as predicted (D 0.5 s, r 0.5 s, sigma 0.05): AGAINST U, by more than the prior", RB::claim(0.5f, 0.5f, 0.05f, kT) < kPrior0);
+        CHECK("claim that stopped at the obstruction (r 0): FOR U, enough to clear the prior alone", RB::claim(0.5f, 0.f, 0.05f, kT) > -kPrior0);
+        CHECK("claim half delivered: exactly neutral", near(RB::claim(0.5f, 0.25f, 0.05f, kT), 0.f, 1e-3f));
+        CHECK("a predicted retreat (D < 0) says nothing — U allows retreats", near(RB::claim(-0.4f, -0.42f, 0.05f, kT), 0.f));
+        CHECK("a back-up-and-realign plan (D ~ 0) says ~nothing (I3)", std::abs(RB::claim(0.005f, 0.f, 0.05f, kT)) < 0.01f);
+        CHECK("near the predictions: the log-ratio ((r-D)^2 - (r-mu_U)^2) / (2 sigma^2)", near(RB::claim(0.3f, 0.1f, 0.1f, kT), ((0.1f - 0.3f) * (0.1f - 0.3f) - 0.01f) / 0.02f, 0.02f));
+        // acceptA1 (2026-12-27), move #8: a 146 deg turn in place on a base that accelerates at 0.42 of its stated limit - 0.59 rad predicted,
+        // 0.25 realized, sigma 0.01: 24 sigmas from "blocked", 34 from "delivered". The two-hypothesis ratio read +264 nats.
+        CHECK("a realization NEITHER hypothesis explains is about the base, not the place: ~0", std::abs(RB::claim(0.59f, 0.25f, 0.01f, 2.5f)) < 1e-3f);
     }
     // 3. COUNT: no escape among n effective options, at the coast's exposure
     {
@@ -52,6 +55,16 @@ int main()
         CHECK("coast = |v| latency + v^2/(2 d_lin)", near(rb.coast_m(0.35f, 0.f, kLat, b), coast));
         CHECK("a Stuck while moving at 0.35 m/s is exposed at < 1/10", rb.exposure(0.35f, 0.f, kLat, b) < 0.1f);
         CHECK("a turn's coast is the body's far point's arc", near(rb.coast_m(0.f, 0.5f, kLat, b), kR * (0.5f * kLat + 0.25f / 4.f)));
+    }
+    // 3b. ONE PLACE HAS ONE THETA (apt_unmapped_chair): decisions repeated at one place pool their options, they do not multiply
+    {
+        RB one; one.reset(kCell, kR); one.tick(P0, 0.f, 0.f, b); one.add_count(P0.p, RB::no_escape(20), kT);
+        CHECK("one decision: log(n+1), as before", near(one.log_odds(), kPrior0 + std::log(21.f)));
+        RB six; six.reset(kCell, kR); six.tick(P0, 0.f, 0.f, b);
+        for (int k = 0; k < 6; ++k) six.add_count(P0.p, RB::no_escape(20), kT);
+        CHECK("six decisions at one place: log(6n+1), not 6 log(n+1)", near(six.log_odds(), kPrior0 + std::log(121.f), 1e-3f));
+        six.add_count(P0.p, RB::no_escape(20), INFINITY);
+        CHECK("a count at T = inf is not folded", near(six.log_odds(), kPrior0 + std::log(121.f), 1e-3f));
     }
     // 4. PLACE kernel: one cell away e^-1, recalled on return, heading not part of the place, cells beyond 10 cell lengths skipped
     {
@@ -124,22 +137,22 @@ int main()
         const float D = 0.123f / vmax, r = 0.010f / vmax;
         const float D_stop = (v0 * lat + v0 * v0 / (2.f * lb.d_lin)) / vmax;   // the stop rollout: the common coast
         const float sig_meas = 0.015f / vmax;
-        const float old = RB::claim(D, r, sig_meas);
+        const float old = RB::claim(D, r, sig_meas, kT);
         std::printf("   rtD1d replay: round-2 grading %+.1f nats (live +27.5)\n", old);
-        CHECK("round 3 replay: the round-2 grading reproduces the live jump (> 20 nats)", old > 20.f);
+        CHECK("round 3 replay: the round-2 grading reproduces the live jump (it alone clears the prior)", old > -kPrior0);
         // (1) the dynamics model's own prediction variance; (3) the hold in force 0.15 s before the claim (488.64 -> 488.79)
         const float sig_dyn = RB::dynamics_sigma_s(v0, 0.f, lat, lat + 0.15f, lb, true, false);
         // (2) only the part of D a CHOICE made: the stop rollout's coast is subtracted from both D and r
-        const float ev = RB::claim_choice(D, r, D_stop, std::hypot(sig_meas, sig_dyn));
+        const float ev = RB::claim_choice(D, r, D_stop, std::hypot(sig_meas, sig_dyn), kT);
         std::printf("   rtD1d replay: round-3 grading %+.2f nats (sigma_dyn %.3f s = %.3f m)\n", ev, sig_dyn, sig_dyn * vmax);
         CHECK("round 3 replay: the coast misprediction is worth a couple of nats at most, not 27", std::abs(ev) < 3.f);
         CHECK("round 3: sigma_dyn > 0 for a moving base", sig_dyn > 0.f);
         // a GENUINE non-delivery from rest still counts: from rest, 0.30 m predicted, nothing realized, no coast, no hold
         const float sig_rest = std::hypot(sig_meas, RB::dynamics_sigma_s(0.f, 0.f, lat, lat, lb, true, false));
-        const float ev_rest = RB::claim_choice(0.30f / vmax, 0.f, 0.f, sig_rest);
+        const float ev_rest = RB::claim_choice(0.30f / vmax, 0.f, 0.f, sig_rest, kT);
         std::printf("   from rest, 0.30 m predicted, 0 realized: %+.1f nats\n", ev_rest);
-        CHECK("round 3: a genuine non-delivery from rest still accumulates strongly (> 20 nats)", ev_rest > 20.f);
-        CHECK("round 3: and a delivery from rest is strongly against", RB::claim_choice(0.30f / vmax, 0.30f / vmax, 0.f, sig_rest) < -20.f);
+        CHECK("round 3: a genuine non-delivery from rest still clears the prior alone", ev_rest > -kPrior0);
+        CHECK("round 3: and a delivery from rest is strongly against", RB::claim_choice(0.30f / vmax, 0.30f / vmax, 0.f, sig_rest, kT) < kPrior0);
         // the dynamics sigma grows with the unobserved braking time (a hold in force) and with v0
         CHECK("round 3: a hold in force widens sigma_dyn", RB::dynamics_sigma_s(v0, 0.f, lat, lat + 0.3f, lb, true, false) > RB::dynamics_sigma_s(v0, 0.f, lat, lat, lb, true, false));
         CHECK("round 3: the heading part only for a goal that asks for a heading", RB::dynamics_sigma_s(0.f, 1.f, lat, lat, lb, true, false) == 0.f

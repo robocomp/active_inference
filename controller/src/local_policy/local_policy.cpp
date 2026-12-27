@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <numbers>
 #include <cstdio>
 #include <functional>
 #include <limits>
@@ -127,7 +128,7 @@ float p_arrived(const PolicyInput& in, const Pose2& at)
 // progress(start, cont end) / (dur + cont duration)); ub_rate: the same over ALL continuations (no contact sweep).
 struct Cand { float v, w; float lps = 0.f, prog = 0.f, prog2 = 0.f, ub2 = 0.f, dur = 0.f, rate = 0.f, tau = 0.f, ub_rate = 0.f, lpc = 0.f; Pose2 end{}, plan_end{};
               bool has_cont = false; float cont_v = 0.f, cont_w = 0.f, cont_dur = 0.f;
-              float lpu = 0.f, blind1 = 0.f, ded1 = 0.f, blind_plan = 0.f, cprog = 0.f, pref1 = 0.f; bool elig = false, lpc_done = false; int conts = -1;
+              float lpu = 0.f, blind1 = 0.f, ded1 = 0.f, blind_plan = 0.f, cprog = 0.f, pref1 = 0.f; bool elig = false, lpc_done = false; int conts = -1, turn = -1;
               bool stop = false; };   // F2: the brake-to-rest command (0, 0) from a moving state — a release candidate only
 
 // Contact log-probability of (v, w) started at `from` with velocity (v0, w0); `end` receives the rest pose.
@@ -446,6 +447,51 @@ float eval_conts(const PolicyInput& in, const PolicyParams& p, const Pose2& from
 }
 float log_p_continuable_cells(const PolicyInput& in, const PolicyParams& p, const Pose2& from)
 { return eval_conts(in, p, from, make_conts(in, p, from)); }
+
+// ★ TURN ONTO THE ROUTE, THEN GO (2026-12-27, the owner's "no reversing except to manoeuvre"). The two steps a plan looks ahead last
+//   2 horizon_s; the turn onto a route behind the robot lasts |psi| / w_max, which is longer (live w_max 1.0 rad/s: psi > ~130 deg).
+//   That plan was therefore never SEEN: no turn descended within two steps, every turn was dropped, and backing up was the only Drive
+//   plan whatever its price (acceptA1: 38 reversing plans, nearly all in open space). So the look-ahead of an in-place candidate runs
+//   to the end of its own turn: the rest of the turn at w_max, in the candidate's sense, until the heading IS the route's, then the
+//   ordinary coarse continuations from there. The whole turn is swept for contact; one that does not fit is not a plan, and the
+//   robot backs out as before. Nothing is credited for turning as such (measured: a credit per radian is collected by swinging
+//   +-20 deg in a pocket the full turn does not fit, for ever). No constant: the turn's length is the route's bearing.
+// The route's direction at p: minus the central-difference gradient of its length.
+std::optional<float> route_heading(const CostToGo& f, const Eigen::Vector2f& p)
+{
+    const float h = f.cell();
+    const float fx1 = f.at_length(p + Eigen::Vector2f(h, 0.f)), fx0 = f.at_length(p - Eigen::Vector2f(h, 0.f));
+    const float fy1 = f.at_length(p + Eigen::Vector2f(0.f, h)), fy0 = f.at_length(p - Eigen::Vector2f(0.f, h));
+    if (not (std::isfinite(fx1) and std::isfinite(fx0) and std::isfinite(fy1) and std::isfinite(fy0))) return std::nullopt;
+    const Eigen::Vector2f d(fx0 - fx1, fy0 - fy1);
+    if (d.norm() < 1e-6f) return std::nullopt;   // flat: no direction to face
+    return std::atan2(d.y(), d.x());
+}
+// The rest of the turn from `from` (at rest) onto `heading`, in the sense of `sign`, ramped and braked at the base's limits (the
+// trapezoid's area w t + w^2 (1/d - 1/a) / 2; a triangle when it is too short to reach w_max). Never empty for a base that turns.
+std::vector<Pose2> rest_of_turn(const PolicyInput& in, const PolicyParams& p, const Pose2& from, float heading, float sign)
+{
+    const float two_pi = 2.f * std::numbers::pi_v<float>, a = in.base.a_rot, d = in.base.d_rot;
+    if (not (in.base.w_max > 0.f and a > 0.f and d > 0.f)) return {};
+    float left = std::fmod(sign * (heading - from.yaw), two_pi);
+    if (left < 0.f) left += two_pi;
+    const float w = std::min(in.base.w_max, std::sqrt(2.f * left / (1.f / a + 1.f / d)));   // the peak rate this turn reaches
+    if (not (w > 0.f)) return {from};
+    return rollout(from, 0.f, 0.f, 0.f, sign * w, left / w - 0.5f * w * (1.f / d - 1.f / a), in.base, p.dt);
+}
+// The continuations from the route's heading: the coarse set, plus the straight drive that ENDS where the route does when that is
+// nearer than a full-speed step (the coarse speeds all overshoot it, and overshooting is not progress).
+Conts route_conts(const PolicyInput& in, const PolicyParams& p, const Pose2& from)
+{
+    Conts c = make_conts(in, p, from);
+    const float L = in.field->at_length(from.p), T = p.horizon_s, a = in.base.a_lin, d = in.base.d_lin;
+    if (c.arrived or not std::isfinite(L) or not (a > 0.f and d > 0.f)) return c;
+    const float k = 0.5f * (1.f / d - 1.f / a);                       // L = v T + k v^2 (ramp up at a, hold, brake at d)
+    const float v = std::abs(k) < 1e-6f ? L / T : (std::sqrt(std::max(0.f, T * T + 4.f * k * L)) - T) / (2.f * k);
+    if (v < in.base.v_min_eff or v >= std::min(in.base.v_max, a * T)) return c;
+    c.sw.push_back(rollout(from, 0.f, 0.f, v, 0.f, T, in.base, p.dt)); c.cmd.emplace_back(v, 0.f);
+    return c;
+}
 }  // namespace
 
 float log_p_continuable(const PolicyInput& in0, const PolicyParams& p, const Pose2& from)
@@ -499,7 +545,7 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
 
     // ---- ROUND 6: judge the pending prediction (local_policy.h, ProgressMonitor) on what actually happened
     const bool monitored = mon != nullptr and g.kind != Goal::Kind::Heading;
-    bool prediction_failed = false;
+    bool prediction_failed = false, drive_failed = false;   // drive_failed: the failed prediction was a Drive plan's
     char failed_why[160] = "";
     // (1 ms tolerance: the Navigator replans when its float clock reaches the plan's length; a stricter test here missed
     //  every judgement by microseconds — measured: a release loop never judged for 51 s)
@@ -537,7 +583,7 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
         else if (mon->dF_pred > res)
         {
             d.judged = -1;
-            prediction_failed = true;
+            prediction_failed = drive_failed = true;
             std::snprintf(failed_why, sizeof failed_why, "predicted %.3f m in %.2f s, realized %.3f m (resolution %.3f)",
                           mon->dF_pred, mon->tau, std::isfinite(realized) ? realized : -1.f, res);
             mon->reset();
@@ -621,6 +667,28 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
     std::vector<Conts> conts;
     conts.reserve(cands.size());
     auto ensure_conts = [&](Cand& c) -> const Conts& { if (c.conts < 0) { c.conts = int(conts.size()); conts.push_back(make_conts(in, p, c.end)); } return conts[c.conts]; };
+    // the look-ahead of an in-place candidate onto the route's heading (rest_of_turn), and the continuations from there
+    const std::optional<float> route_yaw = g.kind == Goal::Kind::Heading or in.field == nullptr ? std::nullopt : route_heading(*in.field, start.p);
+    struct RouteTurn { std::vector<Pose2> sw; Conts conts; int fits = -1; };
+    std::vector<RouteTurn> turns;
+    auto route_turn = [&](Cand& c) -> RouteTurn& {
+        if (c.turn < 0)
+        {
+            c.turn = int(turns.size());
+            turns.push_back({});
+            if (route_yaw and c.v == 0.f and c.w != 0.f) turns.back().sw = rest_of_turn(in, p, c.end, *route_yaw, std::copysign(1.f, c.w));
+            if (not turns.back().sw.empty()) turns.back().conts = route_conts(in, p, turns.back().sw.back());
+        }
+        return turns[c.turn]; };
+    auto turn_of = [&](Cand& c) -> const std::vector<Pose2>& { return route_turn(c).sw; };
+    auto turn_conts = [&](Cand& c) -> const Conts& { return route_turn(c).conts; };
+    // the whole turn is free of contact (at the eligibility of any normal motion)
+    auto turn_fits = [&](Cand& c) {
+        RouteTurn& t = route_turn(c);
+        if (t.fits < 0)
+            t.fits = not t.sw.empty() and eligible(log_p_no_contact_cells(*in.body, t.sw, in.returns, in.sigma_rel_xy, in.sigma_rel_yaw, in.body_geometry_sigma_m,
+                                                                          std::log1p(-p.risk_eps)), p);
+        return t.fits == 1; };
     bool drive_mode = true;   // false from the Release section on: Release / the monitor keep the original (raw) continuability
     auto ensure_lpc = [&](Cand& c)
     {
@@ -631,6 +699,21 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
         float second_raw = -kInf;
         c.lpc = eval_conts(in, p, c.end, ensure_conts(c), &start, c.dur, &second, &second_rate, &second_dur, &second_end, &second_cmd, c.ded1, &second_raw, drive_mode, c.pref1);
         const bool credit = drive_mode and in.camera_half_fov_rad >= 0.f;
+        if (drive_mode and turn_fits(c))
+        {
+            const auto& turn = turn_of(c);
+            // the plan: this turn, the rest of it, then the best continuation from the route's heading (rate over all three)
+            float prog3 = -kInf, rate3 = -kInf, dur3 = 0.f;
+            Pose2 end3 = turn.back();
+            const float dt = duration(turn, p);
+            eval_conts(in, p, turn.back(), turn_conts(c), &start, c.dur + dt, &prog3, &rate3, &dur3, &end3, nullptr, c.ded1, nullptr, drive_mode, c.pref1);
+            if (prog3 > 0.f and (rate3 > second_rate or second_cmd.first < 0.f))   // where it can turn and go, "turn, then back up" is no plan
+            {
+                second = std::max(second, prog3); second_rate = rate3; second_dur = dt + dur3; second_end = end3;
+                second_cmd = {0.f, 0.f};   // ... but only its first phase is committed to: the next decision is made nearer the heading. (A
+                                           // second phase is held for a whole horizon_s: it swung +-30 deg past a turn with less than that left.)
+            }
+        }
         // credited rates (blind_length): the candidate alone, or the candidate and its best continuation (already credited)
         const float rate1 = (credit ? c.cprog : c.prog) / c.dur - pref_rate_scale(p) * c.pref1;   // motion preferences: net of the first leg's nats
         const bool one_step = rate1 >= second_rate;
@@ -644,7 +727,7 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
             c.blind_plan += blind_length(rollout(c.end, 0.f, 0.f, second_cmd.first, second_cmd.second, p.horizon_s, in.base, p.dt), in);
         c.tau = one_step ? c.dur : c.dur + second_dur;          // the plan the rate belongs to
         c.plan_end = one_step ? c.end : second_end;
-        c.has_cont = not one_step; c.cont_v = second_cmd.first; c.cont_w = second_cmd.second; c.cont_dur = one_step ? 0.f : second_dur;
+        c.has_cont = not one_step and (second_cmd.first != 0.f or second_cmd.second != 0.f); c.cont_v = second_cmd.first; c.cont_w = second_cmd.second; c.cont_dur = one_step ? 0.f : second_dur;
         c.lpc_done = true;
     };
     auto finish = [&](Decision::Mode m, const Cand& c, std::string why)
@@ -691,6 +774,13 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
             c.ub2 = std::max(c.ub2, pr);
             c.ub_rate = std::max(c.ub_rate, pr / (c.dur + duration(sw, p)));
         }
+        if (const auto& turn = turn_of(c); not turn.empty())
+            for (const auto& sw : turn_conts(c).sw)
+            {
+                const float pr = progress(in, start, sw.back());
+                c.ub2 = std::max(c.ub2, pr);
+                c.ub_rate = std::max(c.ub_rate, pr / (c.dur + duration(turn, p) + duration(sw, p)));
+            }
         if (c.ub2 > 0.f) drive.push_back(&c);
     }
     {
@@ -721,6 +811,13 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
                     for (const Pose2& q : sw) m = std::min(m, remaining(q));
                     second.push_back({m, &sw});
                 }
+                if (turn_fits(c))      // turn onto the route, then go: an option like the others (rest_of_turn)
+                    for (const auto& sw : turn_conts(c).sw)
+                    {
+                        float m = kInf;
+                        for (const Pose2& q : sw) m = std::min(m, remaining(q));
+                        second.push_back({m, &sw});
+                    }
             }
             std::ranges::sort(second, {}, &std::pair<float, const std::vector<Pose2>*>::first);
             for (const auto& [m, sw] : second)
@@ -732,6 +829,20 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
             if (std::isfinite(best_T)) d.best_shortening_s = T_here - best_T;
         }
     }
+    // ★ WHEN IS REVERSING A MANOEUVRE (owner, 2026-12-27: "do not let the controller move the robot backwards except for manoeuvring").
+    //   When the robot cannot turn onto its route and drive it. If some in-place candidate's turn-then-go plan is free of contact and
+    //   descends FORWARD, there is nothing to manoeuvre around and no Drive plan reverses; a price could not say this (kReversePrice's
+    //   nats are bounded, and a pose with few ways on - any pose near its goal - outweighs them: goals 0.3-0.7 m behind were backed
+    //   into). Where the turn does not fit, reversing competes at its price as before.
+    const bool can_turn_and_go = in.camera_half_fov_rad >= 0.f and std::ranges::any_of(drive, [&](Cand* c) {
+        if (c->v != 0.f or c->w == 0.f or not turn_fits(*c)) return false;
+        const Conts& cc = turn_conts(*c);
+        for (std::size_t i = 0; i < cc.sw.size(); ++i)
+            if (cc.cmd[i].first > 0.f and progress(in, start, cc.sw[i].back()) > 0.f
+                and eligible(log_p_no_contact_cells(*in.body, cc.sw[i], in.returns, in.sigma_rel_xy, in.sigma_rel_yaw, in.body_geometry_sigma_m,
+                                                    std::log1p(-p.risk_eps)), p)) return true;
+        return false; });
+    if (can_turn_and_go) std::erase_if(drive, [](const Cand* c) { return c->v < 0.f; });
     auto bound = [&](const Cand* c) { return c->lpu + c->ub_rate / rate_scale + lpc_top; };
     std::ranges::sort(drive, std::greater{}, bound);
     // ★ Task R: ONE score for every candidate: lps_u (seen contact + unseen-contact prior) + credited rate + continuability + the
@@ -742,7 +853,7 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
     {
         if (bound(c) <= best_s) break;
         ensure_lpc(*c);
-        if (not (c->prog2 > 0.f)) continue;
+        if (not (c->prog2 > 0.f) or (can_turn_and_go and c->has_cont and c->cont_v < 0.f)) continue;
         const float sc = c->lpu + c->rate / rate_scale + c->lpc + log_p_facing(in, c->plan_end);
         if (sc > best_s) { best_s = sc; best_drive = c; }
     }
@@ -807,6 +918,14 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
         d.why = buf; d.sensing_contradiction = true; return d;
     }
 
+    // ---- NO ROUTE IS NOT STUCK (2026-12-27; live 12-20: 1.5 min of reverse arcs, apt_goal_near_wall: 19.75 m backwards). The field is
+    //      infinite at the robot: the MAP offers no way to the goal, from here or from any pose connected to here, so a release - which
+    //      buys continuability towards the goal - has nothing to buy. The only motion with a purpose is one that ends where a route
+    //      exists; without one the robot holds, and the no-route clock reports the goal (policy_tick_gate.h).
+    const bool no_route = g.kind != Goal::Kind::Heading and not std::isfinite(in.field->at_length(start.p));
+    if (no_route and std::ranges::none_of(cands, [&](const Cand& c) { return c.v <= 0.f and std::isfinite(in.field->at_length(c.end.p)); }))
+    { d.why = "no route to the goal on the map from here: hold"; return d; }
+
     // ---- Release (controller ruling, fix round 5): NOT held to risk_eps. Among the RELEASABLE candidates with v <= 0
     //      (reverse arcs and in-place turns, P(contact) < release_risk_max), lexicographically: (a) those that INCREASE
     //      continuability (log_p_cont(end) > log_p_cont(now)) if any exist, else all of them; then
@@ -834,8 +953,16 @@ Decision decide(const PolicyInput& in0, const PolicyParams& p, ProgressMonitor* 
         if (c.v <= 0.f)
         {
             any_reverse = true;
-            if (c.lps > lps_stuck) rel.push_back(&c);
+            if (c.lps > lps_stuck and (not no_route or std::isfinite(in.field->at_length(c.end.p)))) rel.push_back(&c);
         }
+    // ★ A FAILED DRIVE PREDICTION IS NOT A WEDGE (2026-12-27, the owner's rule). A plan that did not deliver says the way AHEAD is not what the
+    //   policy believed (or that the pose was: measured, 0.65 m backed up in open space on a noisy pose with 76 free motions); the caller
+    //   answers it with a trap ahead and a new route. If the body is free to turn in place - at the risk of any normal motion, against
+    //   everything the LiDAR sees and every unseen contact hypothesised - it needs no room, and does not back up for it. Where no turn
+    //   is free, it is against something, and backing off is the manoeuvre. A RELEASE that bought nothing is the opposite case: the
+    //   manoeuvre is on and did not work, every way out stays open (measured: turns alone rocked +-10 deg at a blocked door for 200 s).
+    if (drive_failed and std::ranges::any_of(cands, [](const Cand& c) { return c.elig and c.v == 0.f and c.w != 0.f; }))
+        std::erase_if(rel, [](const Cand* c) { return c->v < 0.f; });
     if (not any_reverse) { d.why = "no progress, and no reverse or in-place motion to release with: hold"; return d; }
     if (rel.empty())
     {

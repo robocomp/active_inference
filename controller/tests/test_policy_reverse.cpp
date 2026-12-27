@@ -64,15 +64,49 @@ int main()
         const auto d = decide(s.in, s.pp); print("b", d);
         CHECK("b doorway behind: turn, no reverse", d.mode == Decision::Mode::Drive and d.v >= 0.f);
     }
-    { // (c) dead end: walls ahead and both flanks (a turn in place touches), goal behind -> reverse is the only way out
-        Scene s; s.ret = wall_x(-0.36f, -2.f, 0.6f);
-        for (auto& r : wall_x(0.36f, -2.f, 0.6f)) s.ret.push_back(r);
-        for (auto& r : wall_y(0.5f, -0.36f, 0.36f)) s.ret.push_back(r);
+    for (const float flank : {0.32f, 0.36f})
+    { // (c) dead end: walls ahead and on both flanks, goal behind. Flanks 0.32 m: the corners (0.318 m) do not turn there, reverse is the
+      // only way out. Flanks 0.36 m (2026-12-27; this test's only case until then, and it asked for a reversal): the whole turn is clear
+      // at risk_eps, so there is nothing to manoeuvre around - it turns round and drives out.
+        Scene s; s.ret = wall_x(-flank, -2.f, 0.6f);
+        for (auto& r : wall_x(flank, -2.f, 0.6f)) s.ret.push_back(r);
+        for (auto& r : wall_y(0.5f, -flank, flank)) s.ret.push_back(r);
         s.goal.p = {0.f, -3.f}; s.seen.mark({{0.f, -2.f}, kHalfPi}, 0.96f, 4.f);   // it drove in along this corridor: the way back was seen
         V g = s.goal.p; s.field.build(kGrid, [](const V&) { return true; }, no_extra, std::span<const V>(&g, 1));
         s.finish();
         const auto d = decide(s.in, s.pp); print("c", d);
-        CHECK("c dead end: reverse", d.v < 0.f and (d.mode == Decision::Mode::Drive or d.mode == Decision::Mode::Release));
+        if (flank < 0.33f) CHECK("c dead end the turn does not fit: reverse", d.v < 0.f and (d.mode == Decision::Mode::Drive or d.mode == Decision::Mode::Release));
+        else CHECK("c dead end the turn fits: turn, no reverse", d.mode == Decision::Mode::Drive and d.v >= 0.f);
+    }
+    { // (j) ★ THE OWNER'S RULE as a property (2026-12-27, acceptA1): in open space NO Drive plan goes backwards - whatever the goal's
+      // distance and bearing, the base's speed when it is asked, a stated final yaw, what the camera has seen, at the LIVE limits
+      // (w_max 1.0: half a turn outlasts the two steps a plan looks ahead) and at this file's.
+        BaseLimits live; live.v_max = 0.6f; live.w_max = 1.0f; live.a_lin = 0.5f; live.d_lin = 0.5f; live.track_m = 0.518f;
+        live.a_rot = live.d_rot = 0.5f / 0.259f; live.v_min_eff = 0.04f; live.w_min_eff = 0.10f;
+        int n = 0, back = 0, idle = 0;
+        for (const bool is_live : {true, false}) for (const bool seen_all : {true, false}) for (const float v0 : {0.f, 0.3f}) for (const bool yawed : {false, true})
+        for (const float dist : {0.3f, 0.45f, 0.6f, 0.8f, 1.2f, 2.5f}) for (int a = -180; a < 180; a += 30)
+        {
+            Scene s; const float t = kHalfPi + float(a) * 0.0174532925f;
+            s.goal.p = {dist * std::cos(t), dist * std::sin(t)};
+            if (yawed) s.goal.yaw = t + 1.f;
+            V g = s.goal.p; s.field.build(kGrid, [](const V&) { return true; }, no_extra, std::span<const V>(&g, 1));
+            if (seen_all) for (float q = 0.f; q < 6.2831853f; q += 0.5f) s.seen.mark({{0.f, 0.f}, q}, 0.96f, 4.f);
+            s.finish(); if (is_live) s.in.base = live;
+            s.in.v_now = v0; s.in.latency_s = 0.15f; s.in.sigma_rel_xy = 0.011f; s.in.sigma_rel_yaw = 0.013f;
+            const auto d = decide(s.in, s.pp);
+            ++n; idle += d.mode != Decision::Mode::Drive;
+            if (d.v < 0.f and ++back <= 5) { std::printf("  [j] dist %.2f bearing %d live %d seen %d v0 %.1f yaw %d:", dist, a, is_live, seen_all, v0, yawed); print("back", d); }
+        }
+        std::printf("  [j] %d decisions in open space: %d backwards, %d not a Drive\n", n, back, idle);
+        CHECK("j open space: no goal, near or far, is ever backed towards", back == 0);
+    }
+    { // (k) no route is not stuck: the goal's cell is not free, the field is infinite everywhere -> hold (live 12-20: reversed for 1.5 min)
+        Scene s; s.goal.p = {0.f, 2.f};
+        V g = s.goal.p; s.field.build(kGrid, [&](const V& q) { return (q - g).norm() > 0.3f; }, no_extra, std::span<const V>(&g, 1));
+        s.finish();
+        const auto d = decide(s.in, s.pp); print("k", d);
+        CHECK("k no route on the map: hold, do not release", d.mode == Decision::Mode::Stuck and d.v == 0.f and d.w == 0.f);
     }
     { // (d) stalled against an obstacle: goal ahead through a wall the map has not absorbed -> release backs up
         Scene s; s.ret = wall_y(0.30f, -2.f, 2.f); s.goal.p = {0.f, 1.5f};
