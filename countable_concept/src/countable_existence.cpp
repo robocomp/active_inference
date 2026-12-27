@@ -160,7 +160,8 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
     ex::FrameRecord rec;
     for (auto* ip : insts)
     {
-        st.push_back({&ip->existence, &ip->class_belief, &ip->ex_run, ip->label_in_occupancy, ip->label_prior_L});
+        st.push_back({&ip->existence, &ip->class_belief, &ip->ex_run, ip->label_in_occupancy, ip->label_prior_L,
+                      ip->answers.has(rc::ask::Asked::existence), ip->answers.has(rc::ask::Asked::cls)});
         if (on_record_)
             rec.nodes.push_back({ip->existence.logodds(), ip->class_belief.logodds(), ip->ex_run, ip->label_in_occupancy, ip->label_prior_L});
     }
@@ -182,6 +183,7 @@ void CountableExistence::update_and_remove(CountableFitter& fitter, bool fresh_m
         auto& inst = *insts[n];
         inst.ex_last_ms = mask_stamp_ms;
         inst.ex_last_epoch = scene_.epoch;
+        rc::countable::weigh_existence(inst, lk.cell, o.look_llr);
         inst.occ_delta_cycle = inst.existence.logodds() - static_cast<float>(o.L0);
         inst.ex_p_false = static_cast<float>(o.absent_q);   // P(a hit | ¬E): clutter OR a neighbour's mask (the look gain's p_f)
         inst.ex_own_share = static_cast<float>(o.own);

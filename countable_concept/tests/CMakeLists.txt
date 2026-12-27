@@ -1082,3 +1082,17 @@ add_test(NAME belief_history_test COMMAND belief_history_test)
 add_executable(answers_test answers_test.cpp)
 target_compile_options(answers_test PRIVATE -O2)
 add_test(NAME answers_test COMMAND answers_test)
+
+# Ask when unsure, step 2: the belief holds an answered DOF. Run: ./answered_belief_test
+add_executable(answered_belief_test answered_belief_test.cpp ../src/countable_belief.cpp)
+target_include_directories(answered_belief_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(answered_belief_test PRIVATE -O2)
+target_link_libraries(answered_belief_test PRIVATE Eigen3::Eigen)
+add_test(NAME answered_belief_test COMMAND answered_belief_test)
+
+# ... and the answers in the agent: class, existence, pose, merges, denied places. Run: ./answers_wiring_test
+add_executable(answers_wiring_test answers_wiring_test.cpp ../src/countable_belief.cpp)
+target_include_directories(answers_wiring_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(answers_wiring_test PRIVATE -O2)
+target_link_libraries(answers_wiring_test PRIVATE Eigen3::Eigen)
+add_test(NAME answers_wiring_test COMMAND answers_wiring_test)

@@ -31,7 +31,7 @@
 int main(int argc, char** argv)
 {
     std::setlocale(LC_ALL, "");   // as the agent (Qt) runs; every number read here is binary
-    std::string tape, dir, csv, xcsv, dcsv, gcsv, mcsv, ex_key, ex_file;
+    std::string tape, dir, csv, xcsv, dcsv, gcsv, mcsv, ex_key, ex_file, answers, acsv;
     bool verbose = false;
     std::optional<bool> envelope_override;   // --shape-envelope-bbox on|off
     std::optional<bool> one_question_override;   // --one-question on|off (explain before birth; absent ⇒ as the tape recorded it)
@@ -76,6 +76,11 @@ int main(int argc, char** argv)
             if (i + 1 >= argc) { std::println(stderr, "tracker_replay: --merges-csv needs a file"); return 2; }
             mcsv = argv[++i];
         }
+        else if (a == "--answers" or a == "--answers-csv")   // scripted answers (countable_answer_script.h), and what became of them
+        {
+            if (i + 1 >= argc) { std::println(stderr, "tracker_replay: {} needs a file", a); return 2; }
+            (a == "--answers" ? answers : acsv) = argv[++i];
+        }
         else if (a == "--gate-csv")
         {
             if (i + 1 >= argc) { std::println(stderr, "tracker_replay: --gate-csv needs a file"); return 2; }
@@ -84,7 +89,7 @@ int main(int argc, char** argv)
         else if (tape.empty()) tape = a;
         else dir = a;
     }
-    if (tape.empty()) { std::println(stderr, "usage: tracker_replay TAPE.bin [DUMP_DIR] [--csv OUT.csv] [--existence-csv OUT.csv] [--dets-csv OUT.csv] [--gate-csv OUT.csv] [--merges-csv OUT.csv] [--shape-envelope-bbox on|off] [--one-question on|off] [--verbose]"); return 2; }
+    if (tape.empty()) { std::println(stderr, "usage: tracker_replay TAPE.bin [DUMP_DIR] [--csv OUT.csv] [--existence-csv OUT.csv] [--dets-csv OUT.csv] [--gate-csv OUT.csv] [--merges-csv OUT.csv] [--answers FILE [--answers-csv OUT.csv]] [--shape-envelope-bbox on|off] [--one-question on|off] [--verbose]"); return 2; }
     std::ofstream out;
     if (not csv.empty())
     {
@@ -152,6 +157,24 @@ int main(int argc, char** argv)
                 o << std::format("pt,{},{},{},{},{},{}\n", p.x(), p.y(), p.z(), dmin, std::max(0.0f, p.z() - nr->z_hi), std::max(0.0f, nr->z_lo - p.z()));
             }
         };
+    rc::countable::trk::AnswerScript script;
+    std::ofstream aout;
+    if (not acsv.empty() and answers.empty()) { std::println(stderr, "tracker_replay: --answers-csv needs --answers"); return 2; }
+    if (not answers.empty())
+    {
+        std::string error;
+        auto read = rc::countable::trk::read_answers(answers, error);
+        if (not read) { std::println(stderr, "tracker_replay: {}", error); return 2; }
+        script.answers = std::move(*read);
+        if (not acsv.empty())
+        {
+            aout.open(acsv, std::ios::trunc);
+            if (not aout) { std::println(stderr, "tracker_replay: cannot write {}", acsv); return 2; }
+            aout.imbue(std::locale::classic());
+            aout << rc::countable::trk::answers_csv_header();
+            script.on_row = [&](const std::string& l) { aout << l; };
+        }
+    }
     bool env_recorded = false, env_replayed = false;
     const auto tweak = [&](rc::countable::trk::CoreParams& p)
     {
@@ -170,8 +193,16 @@ int main(int argc, char** argv)
                                                                 : std::function<void(const std::string&)>([&](const std::string& l) { dout << l; }),
                                                    gcsv.empty() ? std::function<void(const std::string&)>{}
                                                                 : std::function<void(const std::string&)>([&](const std::string& l) { gout << l; }),
-                                                   on_pair);
+                                                   on_pair, answers.empty() ? nullptr : &script);
     if (not r.error.empty() and r.cycles == 0) { std::println(stderr, "tracker_replay: {}", r.error); return 2; }
+    int unused = 0;
+    if (not script.answers.empty()) std::println("DENIALS {} births on a denied place {}", script.denials.size(), script.births_on_denied);
+    for (const auto& a : script.answers)
+    {
+        std::println("ANSWER {} {}: {}", a.node, rc::reported::encode_claim(a.report),
+                     a.refused ? "REFUSED" : a.given ? "given" : "NEVER GIVEN (no such node on this tape, or no unexplained view of it)");
+        unused += a.refused or not a.given;
+    }
     std::println("shape_envelope_bbox: recorded {}, replayed {}", env_recorded ? "on" : "off", env_replayed ? "on" : "off");
     if (one_question_override) std::println("one_question: replayed {}", *one_question_override ? "on" : "off");
     for (const auto& b : r.births) std::println("{}", b);
@@ -221,5 +252,6 @@ int main(int argc, char** argv)
     if (not r.error.empty()) std::println("error: {}", r.error);
     std::println("tape v{} recorded by build {}; replayed by build {}", r.tape_version, r.tape_build, r.replay_build);
     std::println("{}", r.verdict());
+    if (unused > 0) { std::println(stderr, "tracker_replay: {} scripted answer(s) had no effect", unused); return 2; }
     return r.decisions_equal() ? 0 : 1;
 }

@@ -68,6 +68,7 @@
 #include <vector>
 
 #include "countable_tracker_cycle.h"
+#include "countable_answer_script.h"
 #include "../../common/ask/belief_history.h"
 
 namespace rc::countable::trk
@@ -235,7 +236,9 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                                 // GATE ROWS: pair_gate of every (detection, track) pair within 1.5 m (header from gate_csv_header())
                                 const std::function<void(const std::string&)>& on_gate_row = {},
                                 // PAIR DUMP: every (detection, track) pair within 1.5 m, with the objects the gate saw (for a diagnostic dump)
-                                const std::function<void(const CycleIn&, int, const rc::DetectionView&, const rc::TrackView&)>& on_pair = {})
+                                const std::function<void(const CycleIn&, int, const rc::DetectionView&, const rc::TrackView&)>& on_pair = {},
+                                // SCRIPTED ANSWERS (countable_answer_script.h); null: nobody answers, and nothing below differs
+                                AnswerScript* script = nullptr)
 {
     namespace fs = std::filesystem;
     ReplayReport rep;
@@ -333,7 +336,11 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             }
             xs.cls = rc::exist::ExistenceBelief(nr.L_cls0, kInf);   // the class factor's other channel, as recorded
             looks.push_back(lk);
-            nst.push_back({&xs.occ, &xs.cls, &xs.run, nr.label_in_occupancy, nr.label_prior_L});
+            AnswerScript::Inst* an = script ? script->find(lk.id) : nullptr;
+            const bool said_ex = an and an->answers.has(rc::ask::Asked::existence), said_cls = an and an->answers.has(rc::ask::Asked::cls);
+            if (said_ex) xs.occ = an->existence;
+            if (said_cls) xs.cls = an->class_belief;
+            nst.push_back({&xs.occ, &xs.cls, &xs.run, nr.label_in_occupancy, nr.label_prior_L, said_ex, said_cls});
             idx.push_back(n);
         }
         const ex::Params prm{fr.hazard, fr.gate_chi2, fr.R2, &params.look_acf};
@@ -344,6 +351,7 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             const auto& lk = looks[k];
             const auto& nr = fr.nodes[idx[k]];
             const auto& xs = exs.at(lk.id);
+            if (script and lk.looked) if (auto* an = script->find(lk.id)) weigh_existence(*an, lk.cell, res[k].look_llr);
             if (std::bit_cast<std::uint32_t>(xs.occ.logodds()) != std::bit_cast<std::uint32_t>(nr.L_occ1)
                 or std::bit_cast<std::uint32_t>(xs.cls.logodds()) != std::bit_cast<std::uint32_t>(nr.L_cls1))
             {
@@ -466,11 +474,21 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                 if (replayed)
                 {
                     auto& sp = *streams.at(si.stream);
-                    emit(detail::belief_row(sp.belief()), ri.id, ri.node, absorbed(si.stream, sp), sp.take_rho_cam());
+                    const bool measured = absorbed(si.stream, sp);
+                    const float rho = sp.take_rho_cam();
+                    emit(detail::belief_row(sp.belief()), ri.id, ri.node, measured, rho);
+                    if (script)
+                    {
+                        script->cycle_end(ri.id, ri.node, sp.belief_mut(), histories[ri.id], measured, rho,
+                                          {prev.cycle, prev.stamp_ms, rec.in.room_id, prev.t_s, params.concept_class}, params);
+                        const auto& s = sp.belief().state();
+                        r.model.s = {s.cx, s.cy, s.w, s.h, s.yaw};
+                    }
                 }
                 else emit(detail::recorded_row(ri.fp), ri.id, ri.node, mf_grew, 1.0f);
             }
             snap.push_back(std::move(si));
+            if (script and script->gone.contains(ri.id)) continue;
             insts.v.emplace_back(ri.id, r);
         }
 
@@ -482,6 +500,7 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             const CoreParams& p;
             int& centre_only;
             std::map<std::uint64_t, rc::ask::BeliefHistory>& histories;
+            AnswerScript* script = nullptr;
             const rc::InstanceTracker* tracker = nullptr;
             const std::function<void(const std::string&)>* on_gate_row = nullptr;
             const std::function<void(const CycleIn&, int, const rc::DetectionView&, const rc::TrackView&)>* on_pair = nullptr;
@@ -491,9 +510,12 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                 return merge_sweep(insts, last, area, p, [&](std::uint64_t keep, std::uint64_t drop, float)
                 {
                     histories[keep].absorb(histories[drop]); histories[keep].merged_birth();
+                    if (script) script->merged(keep, drop, histories);
                     insts.erase(drop);
                 });
             }
+            bool denied(const rc::DetectionView& d, std::span<const Eigen::Vector2f> look, const rc::MergeModel& mm) const
+            { return script and is_denied(script->denials, rec.in.room_id, d, look, mm, p); }
             // explain before birth (CoreParams::one_question): the merge's answer for this track against the detection as a seed
             double p_one(const rc::TrackView& t, const rc::DetectionView& d, std::span<const Eigen::Vector2f> look, const rc::MergeModel& mm)
             {
@@ -562,8 +584,21 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             }
             std::uint64_t birth(const BirthDecision&, std::size_t k, const std::vector<rc::DetectionView>&)
             { return k < rec.out.births.size() ? rec.out.births[k].new_id : 0; }
-        } hooks{insts, rec, params, rep.shape_centre_only, histories, &st.tracker, &on_gate_row, &on_pair};
+        } hooks{insts, rec, params, rep.shape_centre_only, histories, script, &st.tracker, &on_gate_row, &on_pair};
         const CycleEv got = run_cycle(st, rec.in, params, scene, hooks, not verbose);
+        if (script)
+        {
+            for (const auto& b : got.out.births) if (b.fate == 0) script->birth({b.c.x(), b.c.y()}, rec.in.room_id);
+            // the tape goes on with the LIVE run's instances: a merge it made and the replay did not, and an object it bore on a denied place
+            for (std::size_t k = 0; k < rec.out.merge_drop.size() and k < rec.out.merge_keep.size(); ++k)
+                if (not std::ranges::contains(got.out.merge_drop, rec.out.merge_drop[k])) script->merged(rec.out.merge_keep[k], rec.out.merge_drop[k], histories);
+            const rc::MergeModel mm = merge_model(params, merge_room_area(rec.in));
+            for (const auto& b : rec.out.births)
+            {
+                rc::DetectionView d; d.xy = {b.c.x(), b.c.y()};
+                if (b.new_id != 0 and is_denied(script->denials, rec.in.room_id, d, {}, mm, params)) script->gone.insert(b.new_id);
+            }
+        }
         if (not st.last_dets_xy.empty()) ++rep.cycles_with_dets;
         if (on_det_row and rec.in.new_observation and rec.in.pkt_valid)
         {   // the detections as run_cycle built them (same function, same input); det = index into them, as rec.out.assignment

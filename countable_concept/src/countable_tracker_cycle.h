@@ -10,6 +10,7 @@
 //   h.on_hold(bool)             →                         a WAIT episode began / ended (a log)
 //   h.on_tracked(in, dets, res, tracks)                   logs, counters, and routing each assigned slice to its instance
 //   h.pmb_births(in, dets, res, tracks) → vector<BirthReq> the PMB arm's promotions (pmb only; the replay refuses pmb)
+//   h.denied(det, look, merge model) → bool               OPTIONAL: a person denied the object at that place (is_denied): no birth
 //   h.recall()                  → vector<RecallCand>      the ltom recall candidates (asked only when a birth is requested)
 //   h.birth(decision, k, dets)  → uint64 node id          the side effects of one decided birth (0 = no node)
 //   h.predict_detection(slice, track) → optional<PredictedDetection>   OPTIONAL (step 3d): where the track puts that slice's
@@ -20,6 +21,7 @@
 // same members and the agent's snapshot / track / merge code is exercised off-line.
 #pragma once
 
+#include <algorithm>
 #include <concepts>
 #include <functional>
 #include <limits>
@@ -152,6 +154,13 @@ inline double p_one_seed(const rc::MergeTrack& node, const rc::DetectionView& d,
     return rc::one_or_two(node, seed_merge_track(d, mm, p), look, mm).p_one;
 }
 
+// "It is not a <class>", "there is nothing there": the object goes, and its place remembers the answer, or the next mask of the same thing
+// would give birth to it again (ask-when-unsure, 2026-12-27). A detection is the denied thing when ONE object is more probable than two.
+struct Denial { std::uint64_t room = 0; rc::MergeTrack where; };
+inline bool is_denied(std::span<const Denial> denials, std::uint64_t room, const rc::DetectionView& d, std::span<const Eigen::Vector2f> look,
+                      const rc::MergeModel& mm, const CoreParams& p)
+{ return std::ranges::any_of(denials, [&](const Denial& n) { return n.room == room and p_one_seed(n.where, d, look, mm, p) > 0.5; }); }
+
 // The merge sweep (common/track): two instances are merged when ONE object is more probable than TWO (merge_decide, RO5); WF1: keep
 // the one the latest look is more probable under (countable_merge_explain.h), matched frames only break a tie. retire(keep, drop,
 // P(one)) does what retiring means to the caller (it must remove `drop` from `insts`). Returns the (keep, drop) pairs in order.
@@ -251,6 +260,18 @@ CycleEv run_cycle(CycleState& st, CycleIn in, const CoreParams& p, const rc::cap
             const SliceIn* s = slice_of(in, dets[res.births[k]].slice_index);
             reqs.push_back({res.births[k], s ? s->centroid : Eigen::Vector3f::Zero(), false,
                             k < res.birth_cand_ids.size() ? res.birth_cand_ids[k] : 0});
+        }
+    if constexpr (requires(const rc::DetectionView& d, std::span<const Eigen::Vector2f> look, const rc::MergeModel& mm)
+                  { { h.denied(d, look, mm) } -> std::convertible_to<bool>; })
+        if (not reqs.empty())
+        {
+            const rc::MergeModel mm = merge_model(p, merge_room_area(in));
+            std::erase_if(reqs, [&](const BirthReq& r)
+            {
+                std::vector<Eigen::Vector2f> look;
+                for (std::size_t o = 0; o < dets.size(); ++o) if (o != std::size_t(r.det)) look.push_back(dets[o].xy);
+                return h.denied(dets[std::size_t(r.det)], look, mm);
+            });
         }
     std::vector<rc::RecallCand> recall;
     if (not reqs.empty()) recall = h.recall();

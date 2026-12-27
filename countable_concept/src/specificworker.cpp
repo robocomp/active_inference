@@ -923,6 +923,7 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     {   // the history's unit is a view: 1 - rho_cam is how new the camera's viewpoint is (rho stays 1 on a LiDAR-only or rejected update)
         const auto& s = inst.ai2_belief.state();
         inst.history.look(1.0f - inst.dbg_rho_cam, {s.w, s.h, inst.ai2_belief.params().span().height(s.H), s.cx, s.cy, s.yaw});
+        rc::countable::weigh_update(inst, 1.0 - inst.dbg_rho_cam);
     }
     log_track_row(inst, node.id(), updated);
     publish_countable_cycle(inst, node, last_obs, free_energy);

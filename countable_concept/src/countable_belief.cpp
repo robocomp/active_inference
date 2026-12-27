@@ -759,8 +759,9 @@ void CountableBelief::accumulate_footprint(const CountableBeliefState& s, const 
         // nothing at all when the bed is genuinely free-standing.
         const float depth_unobs = 1.0f - this->two_sided_along(s, f, false);
         const float w_flush     = depth_handover_weight(s, f);        // 0 when no wall is staged (WF1: BASE's form, flagged)
-        const float lam_w = lam_wd + params_.depth_unobs_precision * (1.0f - two_sided_along(true));
-        const float lam_h = lam_dd + params_.depth_unobs_precision * depth_unobs * (1.0f - w_flush);
+        // A side the person has stated (confirm) is not the class's to say any more: its pull would be read as evidence against the answer.
+        const float lam_w = confirmed(3) ? 0.0f : lam_wd + params_.depth_unobs_precision * (1.0f - two_sided_along(true));
+        const float lam_h = confirmed(4) ? 0.0f : lam_dd + params_.depth_unobs_precision * depth_unobs * (1.0f - w_flush);
         Id(3, 3) += lam_w;  bd(3) += lam_w * (params_.prior_footprint_m - s.w);   // w      (index 3)
         Id(4, 4) += lam_h;  bd(4) += lam_h * (params_.depth_mean() - s.h);   // h≡depth(index 4)
         if (E)
@@ -1574,7 +1575,18 @@ void CountableEngineModel::canonicalize(State& s) const { b->canonicalize(s); }
 CountableEngineModel::Vec6 CountableEngineModel::shape_spread() const
 { return Eigen::Map<const Vec6>(b->params_.layer_spread_m.data()); }
 std::array<bool, 6> CountableEngineModel::considered_dofs() const
-{ const bool on = b->params_.size_from_prior; return {false, false, false, on, on, false}; }
+{
+    const bool on = b->params_.size_from_prior;
+    std::array<bool, 6> held = b->model().answered_dofs();
+    held[3] = held[3] or on; held[4] = held[4] or on;
+    return held;
+}
+std::array<bool, 6> CountableEngineModel::answered_dofs() const
+{
+    std::array<bool, 6> a{};
+    for (int i = 0; i < 6; ++i) a[std::size_t(i)] = b->confirmed(i);
+    return a;
+}
 CountableEngineModel::Vec6 CountableEngineModel::prior_cov_diag() const { return b->prior_cov_diag(); }
 // Q on the persistent path comes from the class PERMANENCE prior (owner ruling 11-25; MODEL_HISTORY.md §3, CONCEPT_AGENT_LIFECYCLE.md
 // §4.1): no constant AI2ProcessStd* Q (round 5 removed it), and no absorbing Q = 0 either (round 5's start at 0 locked stiffness for
@@ -1679,8 +1691,43 @@ void CountableBelief::sanitize_joint()
     size_lik_ = {};
     nd_info_.setZero(); nd_eta_.setZero();
     std::printf("CountableBelief: DEGENERATE joint P (non-finite or non-positive diagonal) — re-seeded from prior\n");
+    if (std::ranges::any_of(confirmed_, [](const auto& c) { return c.has_value(); })) hold_confirmed();
 }
 
+bool CountableBelief::confirm(int dof, double mean, double var)
+{
+    if (dof < 0 or dof >= N or not std::isfinite(mean) or not std::isfinite(var) or not (var > 0.0)) return false;
+    if (not can_confirm()) return false;
+    confirmed_[std::size_t(dof)] = Stated{mean, var};
+    hold_confirmed();
+    return true;
+}
+void CountableBelief::hold_confirmed()
+{
+    bool same = true;
+    for (int i = 0; i < N; ++i)
+        if (const auto& c = confirmed_[std::size_t(i)]; c)
+        {   // the engine holds P in double: compared at the float resolution of what is published
+            const double e = double(state_.vec()(i)) - c->mean;
+            same = same and std::abs(i == 5 ? std::remainder(e, 2.0 * M_PI) : e) < 1e-6 * std::max(1.0, std::abs(c->mean))
+                   and std::abs(double(Sigma_(i, i)) / c->var - 1.0) < 1e-6;
+        }
+    if (same) return;
+    with_engine_mut([&](auto& g)
+    {
+        std::vector<typename std::remove_reference_t<decltype(g)>::Said> said;
+        for (int i = 0; i < N; ++i) if (const auto& c = confirmed_[std::size_t(i)]; c) said.push_back({i, c->mean, c->var});
+        auto m = model_of(g);
+        g.set_marginals(m, said);
+    });
+    prior_mean_ = state_.vec();
+}
+void CountableBelief::turn_confirmed(int k)
+{
+    quarter_turns_ += k;
+    if (k % 2) std::swap(confirmed_[3], confirmed_[4]);
+    if (confirmed_[5]) confirmed_[5]->mean = std::remainder(confirmed_[5]->mean + k * 0.5 * M_PI, 2.0 * M_PI);
+}
 void CountableBelief::predict_theta_joint(float q_scale)
 {
     with_engine_mut([&](auto& e) { auto m = model_of(e); e.predict(m, q_scale); });
@@ -1884,6 +1931,8 @@ float CountableBelief::update_persistent_cycle(const CountableFrame& frame)
         update_size_likelihood_persistent(frame, enters_class_prior, before);
     else if ((fl.camera_measured or fl.lidar_measured) and not enters_class_prior)
         book_capped_update(frame, before);
+    if (std::ranges::any_of(confirmed_, [](const auto& c) { return c.has_value(); }))
+        hold_confirmed();                                              // the first update entered the class prior over them
     // CB1: hold the MAP mode. The clearance prior (with the placement mixture) is recomputed from the staged wall every update
     // (front_posterior reports it), but nothing ADOPTED it unless an appearance cue arrived (resolve_front, FrontDetectEnabled):
     // resolve_front_geometric was never called, so a body born in the wrong mode kept it for ever. Adopt the mode the evidence +
@@ -2028,6 +2077,7 @@ void CountableBelief::relabel_labels(int k)
 {
     const std::array<float, 4> old = front_acc_;    // the same re-baseline as an adoption (resolve_front_geometric, its clamp)
     for (int m = 0; m < 4; ++m) front_acc_[std::size_t(m)] = std::clamp(old[std::size_t((m + k) % 4)] - old[std::size_t(k % 4)], -6.0f, 6.0f);
+    turn_confirmed(k);
     if (k % 2)
     {   // as apply_mode_rotation: the class prior's mean and the data summary relabel w ↔ h with the state
         std::swap(prior_mean_(3), prior_mean_(4));
@@ -2045,6 +2095,7 @@ void CountableBelief::apply_mode_rotation(int k)
     constexpr float kHalfPi = 0.5f * static_cast<float>(M_PI);
     const auto wrap = [](float a) { return std::remainder(a, 2.0f * static_cast<float>(M_PI)); };
     state_.yaw = wrap(state_.yaw + static_cast<float>(k) * kHalfPi);
+    turn_confirmed(k);
     if (k == 1 or k == 3)
     {
         std::swap(state_.w, state_.h);                 // width (idx 3) ↔ depth (idx 4) relabel

@@ -213,6 +213,7 @@ private:
     // Merge (RO5): two instances are collapsed when ONE object is more probable than TWO (rc::one_or_two: both beliefs, the class's
     // extent and exclusion, the latest look against the measured clutter); which one is kept is WF1's model comparison.
     Eigen::Matrix2f track_xy_cov(const rc::CountableInstance& inst) const;   // WF1: the gate's and the merge key's position covariance
+    bool fold_answer(const rc::reported::Report& r, double nats, std::uint64_t stamp);   // a person's answer about one of my objects (step 4 calls it)
     void apply_class_factor();        // the class factor of existence: soft singleton + "is this really a <class>?" retire
 
     // ── Presence protocol ────────────────────────────────────────────────────
@@ -295,6 +296,7 @@ private:
     long pmb_look_seq_ = 0;
     std::optional<rc::countable::pmb::DetectionTable> pmb_table_;   // the measured P_D table (loaded once)
     std::set<std::uint64_t> born_new_ids_;      // node ids born this run without a resurrection (identity-link candidates)
+    std::vector<rc::countable::trk::Denial> denials_;   // places where a person said there is no such object, per room
     rc::OwnDeaths own_deaths_;                  // RO5: this room's own deaths, recall candidates until ltom's offer stands
     std::atomic<bool> shutting_down_{false};
     // The presence protocol AND the gate state it owns (operating_since_ms / stall_reported /

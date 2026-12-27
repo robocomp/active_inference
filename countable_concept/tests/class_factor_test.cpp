@@ -3,6 +3,7 @@
 // the product p_exists() = occupancy x class. Run: ./class_factor_test
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <vector>
 #include "countable_class_evidence.h"
 
@@ -52,6 +53,18 @@ int main()
         // the stronger instances' L does not depend on weaker ones
         const auto top = class_factor_step({6.0f}, {0.95f}, pi_cls, 4.0f);
         CHECK(std::abs(top[0].L_cls - s[0].L_cls) < 1e-6f);
+    }
+    // A person's answer (2026-12-27) replaces the shape evidence: the confirmed one is not excluded by a duplicate that looks better, the
+    // duplicate is by it; a denied one goes whatever its shape; an answer elsewhere changes nobody else's arithmetic.
+    {
+        const float yes = 4.595f, nan = std::numeric_limits<float>::quiet_NaN();
+        const std::vector<float> pp{0.99f, 0.99f}, same{0, 1.0f, 1.0f, 0};
+        const auto s = class_factor_step({-20.0f, 9.0f}, pp, pi_cls, 4.0f, same, {yes, nan});
+        CHECK(std::abs(s[0].L_cls - (logit(pi_cls) + yes)) < 1e-3f and not class_keep(s[1].L_cls));
+        const auto d = class_factor_step({9.0f, 1.0f}, pp, pi_cls, 4.0f, same, {-yes, nan});
+        CHECK(not class_keep(d[0].L_cls) and class_keep(d[1].L_cls));
+        const auto n = class_factor_step({5.0f, 2.0f}, pp, pi_cls, 4.0f, {}, {nan, nan}), o = class_factor_step({5.0f, 2.0f}, pp, pi_cls, 4.0f);
+        CHECK(n[0].L_cls == o[0].L_cls and n[1].L_cls == o[1].L_cls);
     }
     // VO1 (b): TWO hypotheses on the SAME cloud (P(one object) = 0.98): the weaker is excluded by the stronger's existence, the
     // stronger is untouched, and the pair resolves to one (the weaker is argued against; it would not at distance).

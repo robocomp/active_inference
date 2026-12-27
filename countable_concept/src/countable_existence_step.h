@@ -60,6 +60,9 @@ struct NodeState
     int*  run = nullptr;                         // the detector chain's previous outcome
     bool  label_in_occupancy = false;
     float label_prior_L = 0.0f;
+    // Answered by a person (ask-when-unsure, 2026-12-27): "is it there?" and "is it a <class>?". An answered factor is neither forgotten
+    // nor updated here; what the look says about the occupancy goes out as LookOut::look_llr, for the answer's own ledger.
+    bool  occ_answered = false, cls_answered = false;
 };
 
 struct Params
@@ -84,6 +87,7 @@ struct LookOut
     double rho = 0.0;               // the ρ step applied (0 on a first look or without a valid ACF)
     int    run0 = 0;                // the carried run state at the look (passed to look_log_lr_assoc when the look term applies; 0 on a first look)
     double L_pred = 0.0;            // L after the predict, before the look term (= L0 on a first look)
+    double look_llr = 0.0;          // the look term itself: log P(outcome | there) / P(outcome | not there); 0 when nothing could be said
 };
 
 // One mask frame's existence step as the tape records it (countable_tracker_tape.h ExistEv): the inputs pass 2 read, each node's
@@ -153,7 +157,7 @@ inline std::vector<LookOut> step(std::span<const LookIn> looks, std::span<const 
         const double own = share[n][n];
         const Chain absent = absent_chain(lk.pf, rho, neighbour_leak(share, emission, static_cast<int>(n), rho));
 
-        double L = first ? o.L0 : predict(o.L0, prm.hazard, dt);
+        double L = first or st[n].occ_answered ? o.L0 : predict(o.L0, prm.hazard, dt);
         o.rho = rho;
         o.run0 = first ? 0 : static_cast<int>(*st[n].run);
         o.L_pred = L;
@@ -161,10 +165,11 @@ inline std::vector<LookOut> step(std::span<const LookIn> looks, std::span<const 
         {
             auto& vd = cells.try_emplace(lk.cell, ViewDetect{}).first->second;
             o.pd_cell = pd_pred[n] * own;   // the predictive BEFORE this look, of a mask that reaches THIS node
-            L += look_log_lr_assoc(lk.hit, lk.pd, lk.m_cell, own, absent, first ? 0 : *st[n].run, rho, vd);
+            o.look_llr = look_log_lr_assoc(lk.hit, lk.pd, lk.m_cell, own, absent, first ? 0 : *st[n].run, rho, vd);
+            if (not st[n].occ_answered) L += o.look_llr;
         }
         // the class factor forgets by the same hazard, towards its prior (a move replaces the object; the newcomer's class is π)
-        if (not first and std::isfinite(st[n].label_prior_L))
+        if (not first and not st[n].cls_answered and std::isfinite(st[n].label_prior_L))
         {
             st[n].cls->set_max(std::numeric_limits<float>::infinity());
             st[n].cls->set(static_cast<float>(predict_to_prior(st[n].cls->logodds(), st[n].label_prior_L, prm.hazard, dt)));

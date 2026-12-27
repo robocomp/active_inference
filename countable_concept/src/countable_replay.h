@@ -826,6 +826,7 @@ public:
     }
     bool seeded() const { return seeded_; }
     const CountableBelief& belief() const { return b_; }
+    CountableBelief& belief_mut() { return b_; }   // between events: a scripted answer (countable_answer_script.h). The address is the Stepper's
     std::uint64_t at() const { return at_; }
     int updates() const { return updates_; }
     // The camera's viewpoint correlation in the updates since the last call (1: no camera update), as CountableInstance::dbg_rho_cam.
