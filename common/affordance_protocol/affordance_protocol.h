@@ -42,6 +42,9 @@
 
 #include "affordance_goal_parse.h"   // GoalClause, CompareOp, parse_goal_clauses, validate_contract
 
+// Registered here, not in cortex: only affordance producers and executors read it (precedent: common/human_recognition.h).
+REGISTER_TYPE(aff_lasting, bool, false)
+
 namespace rc::affordance
 {
 
@@ -101,6 +104,11 @@ struct Contract
     // ★It is a CAP, not a demand: the consumer still applies its own limits on top, so a producer
     // cannot ask a base to exceed what it can safely do.
     float max_yaw_rate = 0.0f;        // rad/s
+
+    // No completion and no timeout: the affordance goes on until its claim is released, or until `valid_attr` on the
+    // feedback node falls below 0.5, which ends it as Outcome::Lost. 0.5 is where the producer's two hypotheses, "still
+    // here" and "gone", are equally probable.
+    bool lasting = false;
 };
 
 // ─── object-relative viewpoint constraint (the epistemic "where to look") ───────
@@ -157,6 +165,8 @@ public:
     ContractBuilder& timeout_ms(float ms) { c_.timeout_ms = ms;          return *this; }
     ContractBuilder& timeout_s (float s)  { c_.timeout_ms = s * 1000.0f; return *this; }
     ContractBuilder& on_fail(OnFail f)    { c_.on_fail    = f;           return *this; }
+    /// See Contract::lasting. Needs .valid(...): the reason to go on.
+    ContractBuilder& lasting()            { c_.lasting = true; c_.timeout_ms = 0.f; return *this; }
     // Observation-stillness precondition: hold base speed below (v m/s, ω rad/s) for the look to count.
     ContractBuilder& still(float v, float omega) { c_.max_observe_vel = v; c_.max_observe_omega = omega; return *this; }
 
@@ -174,7 +184,9 @@ public:
             .stable_n          = c_.stable_n,
             .timeout_ms        = c_.timeout_ms,
             .max_observe_omega = c_.max_observe_omega,
-            .is_orient         = (c_.policy == Policy::Orient)};
+            .is_orient         = (c_.policy == Policy::Orient),
+            .lasting           = c_.lasting,
+            .has_valid         = not c_.valid_attr.empty()};
         for (const auto& why : validate_contract(shape, c_.goal))
             std::fprintf(stderr, "[affordance] WARNING: %s\n", why.c_str());
         return c_;
@@ -434,6 +446,7 @@ inline void write_contract(DSR::DSRGraph& G, DSR::Node& node, const Contract& c)
     G.add_or_modify_attrib_local<aff_goal_stable_n_att>(node, c.stable_n);
     G.add_or_modify_attrib_local<aff_timeout_ms_att>  (node, c.timeout_ms);
     G.add_or_modify_attrib_local<aff_max_yaw_rate_att>(node, c.max_yaw_rate);
+    G.add_or_modify_attrib_local<aff_lasting_att>     (node, c.lasting);
     G.add_or_modify_attrib_local<aff_on_fail_att>     (node, std::string(to_string(c.on_fail)));
     G.add_or_modify_attrib_local<aff_max_vel_att>     (node, c.max_observe_vel);
     G.add_or_modify_attrib_local<aff_max_omega_att>   (node, c.max_observe_omega);
@@ -516,6 +529,7 @@ inline Contract read_contract(const DSR::Node& node, std::string_view parent_typ
     geti("aff_goal_stable_n", c.stable_n);
     getf("aff_timeout_ms", c.timeout_ms);
     getf("aff_max_yaw_rate", c.max_yaw_rate);
+    if (float v = 0.f; getf("aff_lasting", v), v > 0.f) c.lasting = true;
     getf("aff_max_vel",   c.max_observe_vel);
     getf("aff_max_omega", c.max_observe_omega);
     if (const auto it = attrs.find("aff_on_fail"); it != attrs.end())
