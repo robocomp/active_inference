@@ -1755,12 +1755,14 @@ std::optional<ControllerPlanningStep> ControllerSession::build_planning_step(std
     // from the published cell, every one reported to room as SATISFIED.
     // ★A CLICKED TARGET IS NOT A PRODUCER'S DECISION VARIABLE — it is this agent's own goal, so the
     // repair below still applies to it. Ownership is the discriminator, not the geometry.
-    // ── AN ORIENT AFFORDANCE DOES NOT NAVIGATE, SO EVERY QUESTION BELOW IS ABOUT THE WRONG POSE ──
-    // Policy::Orient is "rotate in place toward the bearing": the executor stops the follower and turns
-    // where the robot STANDS (step_orient), and the published (x,y) is never driven to. So resolving
-    // that (x,y) into a standpoint, routing to it, and reporting outside_room / infeasible /
-    // unreachable about it describe a place the robot was never going — facts that are true of a point
-    // and false of the action.
+    // ── AN ORIENT IS JUDGED BY THE TURN IT ENDS IN, WHERE IT MAKES IT ──
+    // Policy::Orient ends in a rotation in place (step_orient). Since live fix 4 the policy DRIVES to the published
+    // standpoint first (a Place with yaw) and turns only once settled there. The standpoint is served as published, so
+    // the resolve / route / outside_room questions below are not asked of it here.
+    // ★ 2026-12-27 — THE TURN IS ASKED ABOUT ONLY AT THE STANDPOINT. This block used to say "the (x,y) is never driven to"
+    // and tested the arc at the robot's position on every cycle, also while it was driving there: tours ES, ET and EU gave up
+    // the sofa approach 2-3 m short of it because the final turn did not fit where the robot happened to be passing.
+    // orient_at_standpoint is the same test the policy drive uses to start turning.
     // ★AND THE ONE QUESTION THAT DOES MATTER WAS NEVER ASKED. A rotation in place sweeps the body's
     // reach (the shadow hull's farthest vertex, 0.318 m, against its half-width standing), and it runs with NO
     // obstacle check of any kind — the align branch returns ahead of every safety stage. Whether that
@@ -1782,7 +1784,13 @@ std::optional<ControllerPlanningStep> ControllerSession::build_planning_step(std
                              : target_contract_.policy == rc::affordance::Policy::Servo   ? "Servo"
                                                                                           : "Reach")
                             : "-"));
-    if (orient_in_place and grid_planner_.has_world())
+    if (orient_in_place and grid_planner_.has_world()
+        and not orient_at_standpoint(step.target, target_contract_, tracker_pose_.has_value() ? *tracker_pose_ : step.robot_pose,
+                                     {.tol_xy = path_controller.goal_threshold()}))
+    {
+        // still driving to the standpoint: nothing to report yet (the policy's own cost-to-go hands back a place it cannot reach)
+    }
+    else if (orient_in_place and grid_planner_.has_world())
     {
         const auto robot_xy = step.robot_pose.pos.head<2>().cast<float>();
         // ★ THE ARC THE BODY WILL TURN THROUGH, NOT THE FULL CIRCLE (onemodeloff01, 2026-11-15). An orient sweeps the

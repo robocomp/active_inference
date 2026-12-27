@@ -113,6 +113,13 @@ bool ControllerSession::published_target_admissible(const ControllerTargetInfo &
     return grid_planner_.pose_free(*last_raw_target_pos_, t.yaw_rad);
 }
 
+bool ControllerSession::orient_at_standpoint(ControllerTargetInfo t, const rc::affordance::Contract &c, const ControllerRobotPose &pose,
+                                             const rc::policy::GoalAdapterParams &gp) const
+{
+    t.room_pos = rc::policy::goal_target_pos(last_raw_target_pos_, t.room_pos, published_target_admissible(t));
+    return rc::policy::orient_settled(pose, t, gp, contract_precondition(c));
+}
+
 void ControllerSession::policy_reset()
 {
     orient_entry_ms_.reset();
@@ -1157,7 +1164,7 @@ bool ControllerSession::drive_with_policy(const ControllerRobotPose &robot_pose,
                     policy_reset();
                     return false;
                 }
-                const bool at_standpoint = rc::policy::orient_settled(cpose, orient_t, gp, pre);
+                const bool at_standpoint = orient_at_standpoint(*last_target_info_, contract, cpose, gp);
                 note_why(rc::why::Cause::Orienting, std::format("orient '{}': {}", last_target_info_->node_name,
                                                                 at_standpoint ? "turning in place" : "driving to its standpoint"));
                 if (at_standpoint and step_orient(robot_pose, path_controller, obstacle_tracker, motion_commander, time_source,

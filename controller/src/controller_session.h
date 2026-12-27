@@ -453,6 +453,10 @@ private:
     std::uint64_t place_entry_node_ = 0;
     std::optional<rc::policy::OrientPrecondition> contract_precondition(const rc::affordance::Contract &c) const;
     bool published_target_admissible(const ControllerTargetInfo &t) const;
+    /// Is the robot at the standpoint an Orient turns at? The ONE test: the policy drive switches from driving to turning on it, and
+    /// build_planning_step asks whether the turn fits only once it holds.
+    bool orient_at_standpoint(ControllerTargetInfo t, const rc::affordance::Contract &c, const ControllerRobotPose &pose,
+                              const rc::policy::GoalAdapterParams &gp) const;
     std::uint64_t policy_no_anchor_since_ms_ = 0;                // Live fix 4: a cross claim waiting for its anchor
     rc::policy::StaleAnchorWait policy_stale_wait_;              // Live fix 4: facing a never-published anchor
     rc::policy::StaleAnchorWait mouth_wait_;                     // clean50: placed at the vantage, no mouth seen (bounded hold)
