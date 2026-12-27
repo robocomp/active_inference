@@ -382,6 +382,9 @@ void SpecificWorker::run_instance_tracker()
             auto m = trk::merge_sweep(w.fitter_->instances(), last, area, w.core_params_, [&](std::uint64_t keep, std::uint64_t drop, float ratio)
             {
                 std::print("{}: [tracker] MERGE id={} into id={} (P(one object) {:.2f}: one_or_two)\n", w.cfg_.agent_name, drop, keep, ratio);
+                auto& insts = w.fitter_->instances();   // before the retire: it erases `drop`
+                if (const auto k = insts.find(keep), d = insts.find(drop); k != insts.end() and d != insts.end())
+                { k->second.history.absorb(d->second.history); k->second.history.merged_birth(); }
                 w.retire_instance(drop, true);   // FM1: the same object as `keep`
             });
             w.ev_g_.merges += static_cast<int>(m.size());

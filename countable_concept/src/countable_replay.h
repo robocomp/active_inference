@@ -807,6 +807,7 @@ public:
                     }
                     b_.update(ev.frame);
                     ++updates_;
+                    if (not ev.frame.points.empty()) rho_cam_ = ev.frame.rho_cam[0];   // the camera measured
                 }
                 else if constexpr (std::is_same_v<E, ResultEv>)
                 {
@@ -827,6 +828,8 @@ public:
     const CountableBelief& belief() const { return b_; }
     std::uint64_t at() const { return at_; }
     int updates() const { return updates_; }
+    // The camera's viewpoint correlation in the updates since the last call (1: no camera update), as CountableInstance::dbg_rho_cam.
+    float take_rho_cam() { return std::exchange(rho_cam_, 1.0f); }
     int results() const { return results_; }
     int result_mismatches() const { return result_mismatches_; }
     // Updates whose frame carried a mask complement, and how many of those were rebuilt (the rest replay with the term OFF).
@@ -842,6 +845,7 @@ public:
 private:
     Reader reader_;
     CountableBelief b_, pre_;
+    float rho_cam_ = 1.0f;
     bool seeded_ = false;
     std::uint64_t at_ = 0;
     int updates_ = 0, results_ = 0, result_mismatches_ = 0, complements_ = 0, complements_rebuilt_ = 0;

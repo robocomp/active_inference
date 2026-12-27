@@ -68,6 +68,7 @@
 #include <vector>
 
 #include "countable_tracker_cycle.h"
+#include "../../common/ask/belief_history.h"
 
 namespace rc::countable::trk
 {
@@ -142,6 +143,7 @@ struct BeliefRow
     float cx = 0, cy = 0, h = 0, w = 0, d = 0, yaw = 0;
     float var_yaw_marg = 0;           // yaw_marginal_var(): the live log's sd_yaw is its sqrt
     Eigen::Matrix<float, 6, 6> cov = Eigen::Matrix<float, 6, 6>::Zero();
+    rc::ask::BeliefHistory history;   // as the live CountableInstance::history (replayed instances only)
 };
 
 namespace detail
@@ -277,8 +279,12 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
     std::map<std::uint64_t, std::int32_t> matched_at_row;
     std::vector<SnapInst> prev_snap;
     std::vector<std::uint64_t> prev_merge_drop;
-    const auto emit = [&](BeliefRow row, std::uint64_t id, const std::string& node, bool measured)
+    std::map<std::uint64_t, rc::ask::BeliefHistory> histories;   // fed as the live agent feeds them: every measured row, every merge
+    const auto emit = [&](BeliefRow row, std::uint64_t id, const std::string& node, bool measured, float rho_cam)
     {
+        auto& hist = histories[id];
+        if (measured and row.replayed) hist.look(1.0f - rho_cam, {row.w, row.d, row.h, row.cx, row.cy, row.yaw});
+        row.history = hist;
         row.node_id = id; row.node = node; row.cycle = prev.cycle; row.t_s = prev.t_s;
         row.measured = measured; row.capture_ms = measured ? prev.stamp_ms : 0;
         row.decisions_reproduced = not rep.differing_decisions.contains(id);
@@ -459,10 +465,10 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                 mf = ri.matched_frames;
                 if (replayed)
                 {
-                    const auto& sp = *streams.at(si.stream);
-                    emit(detail::belief_row(sp.belief()), ri.id, ri.node, absorbed(si.stream, sp));
+                    auto& sp = *streams.at(si.stream);
+                    emit(detail::belief_row(sp.belief()), ri.id, ri.node, absorbed(si.stream, sp), sp.take_rho_cam());
                 }
-                else emit(detail::recorded_row(ri.fp), ri.id, ri.node, mf_grew);
+                else emit(detail::recorded_row(ri.fp), ri.id, ri.node, mf_grew, 1.0f);
             }
             snap.push_back(std::move(si));
             insts.v.emplace_back(ri.id, r);
@@ -475,12 +481,19 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             const CycleEv& rec;
             const CoreParams& p;
             int& centre_only;
+            std::map<std::uint64_t, rc::ask::BeliefHistory>& histories;
             const rc::InstanceTracker* tracker = nullptr;
             const std::function<void(const std::string&)>* on_gate_row = nullptr;
             const std::function<void(const CycleIn&, int, const rc::DetectionView&, const rc::TrackView&)>* on_pair = nullptr;
             std::vector<InstIn> snapshot() { return rec.insts; }
             std::vector<std::pair<std::uint64_t, std::uint64_t>> merge(const std::vector<Eigen::Vector2f>& last, float area)
-            { return merge_sweep(insts, last, area, p, [&](std::uint64_t, std::uint64_t drop, float) { insts.erase(drop); }); }
+            {
+                return merge_sweep(insts, last, area, p, [&](std::uint64_t keep, std::uint64_t drop, float)
+                {
+                    histories[keep].absorb(histories[drop]); histories[keep].merged_birth();
+                    insts.erase(drop);
+                });
+            }
             // explain before birth (CoreParams::one_question): the merge's answer for this track against the detection as a seed
             double p_one(const rc::TrackView& t, const rc::DetectionView& d, std::span<const Eigen::Vector2f> look, const rc::MergeModel& mm)
             {
@@ -549,7 +562,7 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
             }
             std::uint64_t birth(const BirthDecision&, std::size_t k, const std::vector<rc::DetectionView>&)
             { return k < rec.out.births.size() ? rec.out.births[k].new_id : 0; }
-        } hooks{insts, rec, params, rep.shape_centre_only, &st.tracker, &on_gate_row, &on_pair};
+        } hooks{insts, rec, params, rep.shape_centre_only, histories, &st.tracker, &on_gate_row, &on_pair};
         const CycleEv got = run_cycle(st, rec.in, params, scene, hooks, not verbose);
         if (not st.last_dets_xy.empty()) ++rep.cycles_with_dets;
         if (on_det_row and rec.in.new_observation and rec.in.pkt_valid)
@@ -706,7 +719,7 @@ inline ReplayReport replay_tape(const std::string& tape, std::string dump_dir, c
                                  sp.result_mismatches() - seen, p.stream));
                 seen = sp.result_mismatches();
             }
-            emit(detail::belief_row(sp.belief()), p.id, p.node, absorbed(p.stream, sp));
+            emit(detail::belief_row(sp.belief()), p.id, p.node, absorbed(p.stream, sp), sp.take_rho_cam());
         }
     for (const auto& [name, sp] : streams)
     {

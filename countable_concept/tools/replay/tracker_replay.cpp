@@ -93,7 +93,7 @@ int main(int argc, char** argv)
         out.imbue(std::locale::classic());
         out << "node_id,node,capture_ms,t_s,measured,replayed,cx,cy,h,w,d,yaw,var_yaw_marg";
         for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) out << std::format(",c{}{}", i, j);
-        out << ",decision_verdict,value_verdict\n";
+        out << ",decision_verdict,value_verdict,n_views,n_unexplained,wander_w,wander_d,wander_h,wander_x,wander_y,wander_yaw\n";
     }
     const auto write_row = [&](const rc::countable::trk::BeliefRow& b)
     {
@@ -101,7 +101,10 @@ int main(int argc, char** argv)
                                        b.replayed ? 1 : 0, b.cx, b.cy, b.h, b.w, b.d, b.yaw, b.var_yaw_marg);
         for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) line += std::format(",{}", b.cov(i, j));
         line += b.decisions_reproduced ? ",REPRODUCED" : ",DIFFERS";
-        line += b.values_reproduced ? ",REPRODUCED\n" : ",DIFFERS\n";
+        line += b.values_reproduced ? ",REPRODUCED" : ",DIFFERS";
+        line += std::format(",{},{}", b.history.views(), b.history.unexplained());
+        for (const float s : b.history.wander_sd()) line += std::format(",{}", s);
+        line += "\n";
         out << line;
     };
     std::ofstream xout;

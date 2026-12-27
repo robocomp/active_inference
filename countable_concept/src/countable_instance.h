@@ -38,6 +38,7 @@
 #include "../../common/thumbs/thumb_select.h"                     // rc::thumbs::ThumbSet (K2b, Concept.ThumbnailsEnabled)
 #include <chrono>
 #include "../../common/existence_belief/existence_belief.h"
+#include "../../common/ask/belief_history.h"          // rc::ask::BeliefHistory (SHARED): what to ask the person about
 #include "../../common/exclusion/exclusion.h"        // rc::exclusion::Seniority (SHARED)   // per-instance existence log-odds (removal)
 
 namespace rc::replay { class Writer; }   // countable_replay.h (Model.ReplayDump)
@@ -62,6 +63,7 @@ struct CountableInstance
     bool        ai2_initialized = false;
     // Model.ReplayDump (countable_replay.h): this belief's replay stream since its birth; null when the dump is off.
     std::shared_ptr<rc::replay::Writer> replay;
+    rc::ask::BeliefHistory history;     // views, wandering, unexplained births; read by the log and the asker, never by the belief
 
     // ── Per-frame mask corruption / range (from the selected mask slice) ──────────────────────────
     // motion_var is the retina's per-mask blur + timing-jitter variance: it inflates per-point R on the DEFAULT path (BASE); the

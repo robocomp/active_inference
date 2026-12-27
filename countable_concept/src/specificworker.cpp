@@ -919,6 +919,11 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     inst.fe_total_nats = static_cast<double>(free_energy) + inst.fe_exist_nats;
     free_energy = static_cast<float>(inst.fe_total_nats);
     fitter_->project_published(inst);   // NI1 v2 (R12): the published state, from the data-only belief, every cycle
+    if (updated and inst.ai2_initialized)
+    {   // the history's unit is a view: 1 - rho_cam is how new the camera's viewpoint is (rho stays 1 on a LiDAR-only or rejected update)
+        const auto& s = inst.ai2_belief.state();
+        inst.history.look(1.0f - inst.dbg_rho_cam, {s.w, s.h, inst.ai2_belief.params().span().height(s.H), s.cx, s.cy, s.yaw});
+    }
     log_track_row(inst, node.id(), updated);
     publish_countable_cycle(inst, node, last_obs, free_energy);
 }
@@ -959,6 +964,10 @@ void SpecificWorker::log_track_row(const rc::CountableInstance& inst, std::uint6
         r.innov_d2 = inst.dbg_innov_d2; r.innov_k = static_cast<float>(inst.dbg_innov_k);
         r.p_moved = static_cast<float>(b.last_jump_p());
     }
+    const auto sdv = inst.history.wander_sd();
+    r.n_views = inst.history.views(); r.n_unexplained = inst.history.unexplained();
+    r.wander_w = sdv[rc::ask::kW]; r.wander_d = sdv[rc::ask::kD]; r.wander_h = sdv[rc::ask::kH];
+    r.wander_x = sdv[rc::ask::kX]; r.wander_y = sdv[rc::ask::kY]; r.wander_yaw = sdv[rc::ask::kYaw];
     track_log_.append(r);
 }
 

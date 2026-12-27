@@ -1072,3 +1072,8 @@ target_include_directories(one_question_wiring_test PRIVATE ../src ../../common 
 target_compile_options(one_question_wiring_test PRIVATE -O2)
 target_link_libraries(one_question_wiring_test PRIVATE Eigen3::Eigen)
 add_test(NAME one_question_wiring_test COMMAND one_question_wiring_test)
+
+# Ask when unsure, step 1 (spec 2026-12-27): an object's history of views, wandering and unexplained births. Run: ./belief_history_test
+add_executable(belief_history_test belief_history_test.cpp)
+target_compile_options(belief_history_test PRIVATE -O2)
+add_test(NAME belief_history_test COMMAND belief_history_test)
