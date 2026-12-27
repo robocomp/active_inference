@@ -26,8 +26,19 @@ NUM_PREDICT = int(_LLM["num_predict"])
 # the context the agent asks for (etc/config.toml [LLM] num_ctx): a different one makes ollama reload the model (~28 s cold)
 NUM_CTX = int(_LLM["num_ctx"])
 DEFAULT_MODEL = _LLM["model"]   # the agent's chat model
-_ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
-MODEL = _ARGS[0] if len(_ARGS) > 0 else DEFAULT_MODEL
+_argv = list(sys.argv[1:])
+BACKEND = "ollama"   # --backend anthropic: the same cases against the Anthropic API (credentials: `ant auth login`)
+if "--backend" in _argv:
+    _i = _argv.index("--backend")
+    BACKEND = _argv[_i + 1]
+    del _argv[_i:_i + 2]
+EFFORT = "low"   # --effort low|medium|high: output_config effort, anthropic backend only
+if "--effort" in _argv:
+    _i = _argv.index("--effort")
+    EFFORT = _argv[_i + 1]
+    del _argv[_i:_i + 2]
+_ARGS = [a for a in _argv if not a.startswith("--")]
+MODEL = _ARGS[0] if len(_ARGS) > 0 else ("claude-haiku-5-5" if BACKEND == "anthropic" else DEFAULT_MODEL)
 REPEATS = int(_ARGS[1]) if len(_ARGS) > 1 else 3
 URL = os.environ.get("OLLAMA", "http://localhost:11434") + "/api/chat"   # OLLAMA=http://192.168.1.34:11434 = the Orin
 
@@ -391,7 +402,107 @@ def state(last_move="none", extra=""):
     return "STATE:\n" + base + extra + f"last move/turn sent from this chat: {expl.get(last_move, last_move)}\n"
 
 
+ANTHROPIC_MAX_TOKENS = 4096   # generous on purpose: not the agent's num_predict, so a long answer is never what fails a case
+ANTHROPIC_USAGE = []          # one (input, cache_read, cache_write, output) per call; priced by anthropic_cost()
+PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.0, 10.0)}   # USD per 1M tokens in/out; cache read = 10% of input, write = 125%
+
+
+def prices():
+    return PRICES.get(MODEL, PRICES["claude-haiku-5-5"])
+
+
+def anthropic_request(messages, tool_list=None):
+    """Ollama-shaped messages/tools -> Messages API kwargs. System messages before the first user/assistant turn go to the
+    top-level `system`; a later one (the trailing STATE, which the agent sends last) stays a {"role":"system"} entry."""
+    system, out, n_id = [], [], 0
+    pending = []   # tool_result blocks waiting for the next user message
+    last_ids = []
+    for m in messages:
+        role, content = m["role"], m.get("content") or ""
+        if role == "system" and not out:
+            system.append(content)
+        elif role == "tool":
+            if last_ids:
+                pending.append({"type": "tool_result", "tool_use_id": last_ids.pop(0), "content": content})
+            elif pending:   # a tool message with no tool_call of its own (robot_status after move_relative): same result block
+                pending[-1]["content"] += "\n" + content
+        else:
+            if pending and role != "assistant":   # tool results ride in the user turn that follows the tool_use
+                out.append({"role": "user", "content": pending + ([{"type": "text", "text": content}] if role == "user" else [])})
+                pending = []
+                if role == "user":
+                    continue
+            elif pending:
+                out.append({"role": "user", "content": pending})
+                pending = []
+            if role == "assistant":
+                blocks = [{"type": "text", "text": content}] if content.strip() else []
+                last_ids = []
+                for c in m.get("tool_calls") or []:
+                    tid = f"toolu_{n_id:04d}"
+                    n_id += 1
+                    last_ids.append(tid)
+                    blocks.append({"type": "tool_use", "id": tid, "name": c["function"]["name"], "input": c["function"].get("arguments") or {}})
+                out.append({"role": "assistant", "content": blocks or content})
+            else:
+                out.append({"role": role, "content": content})
+    if pending:
+        out.append({"role": "user", "content": pending})
+    kw = {"model": MODEL, "max_tokens": ANTHROPIC_MAX_TOKENS, "output_config": {"effort": EFFORT},
+          "cache_control": {"type": "ephemeral"},   # top-level: caches the last block; the explicit breakpoint on the system block
+          # keeps tools+system cached across cases, whose trailing STATE differs
+          "system": [{"type": "text", "text": "\n\n".join(system), "cache_control": {"type": "ephemeral"}}], "messages": out}
+    if tool_list:
+        kw["tools"] = [{"name": t["function"]["name"], "description": t["function"].get("description", ""),
+                        "input_schema": t["function"]["parameters"]} for t in tool_list]
+        kw["tool_choice"] = {"type": "auto"}
+    return kw
+
+
+def anthropic_chat(messages, tool_list=None):
+    """One Messages API call; the answer comes back ollama-shaped (message.content / message.tool_calls) for the graders."""
+    import anthropic
+    global _CLIENT
+    if "_CLIENT" not in globals():
+        _CLIENT = anthropic.Anthropic()   # credentials from the `ant auth login` profile; never read or printed here
+    try:
+        r = _CLIENT.messages.create(**anthropic_request(messages, tool_list))
+    except anthropic.APIError as e:   # a FAIL for the case, not a crash (like ollama's HTTP 500)
+        return {"message": {"content": f"<API error: {type(e).__name__}: {str(e)[:100]}>"}}
+    u = r.usage
+    ANTHROPIC_USAGE.append((u.input_tokens, u.cache_read_input_tokens or 0, u.cache_creation_input_tokens or 0, u.output_tokens))
+    text = "".join(b.text for b in r.content if b.type == "text")
+    if r.stop_reason in ("refusal", "max_tokens"):
+        text += f"<stop_reason {r.stop_reason}>"
+    calls = [{"function": {"name": b.name, "arguments": dict(b.input)}} for b in r.content if b.type == "tool_use"]
+    msg = {"content": text}
+    if calls:
+        msg["tool_calls"] = calls
+    return {"message": msg, "prompt_eval_count": u.input_tokens + (u.cache_read_input_tokens or 0) + (u.cache_creation_input_tokens or 0)}
+
+
+def anthropic_cost():
+    i = sum(u[0] for u in ANTHROPIC_USAGE)
+    cr = sum(u[1] for u in ANTHROPIC_USAGE)
+    cw = sum(u[2] for u in ANTHROPIC_USAGE)
+    o = sum(u[3] for u in ANTHROPIC_USAGE)
+    pin, pout = prices()
+    usd = (i + 0.1 * cr + 1.25 * cw) * pin / 1e6 + o * pout / 1e6
+    return i, cr, cw, o, usd
+
+
+def print_anthropic_totals(lat):
+    i, cr, cw, o, usd = anthropic_cost()
+    ls = sorted(lat)
+    pin, pout = prices()
+    print(f"anthropic {MODEL} effort {EFFORT}: {len(ANTHROPIC_USAGE)} calls; tokens uncached-in {i}, cache-read {cr}, cache-write {cw}, out {o}; "
+          f"latency median {ls[len(ls) // 2]:.2f} s, p90 {ls[int(0.9 * (len(ls) - 1))]:.2f} s; est. cost ${usd:.4f} "
+          f"(${pin}/M in, ${pout}/M out, cache read 10%, cache write 125%)")
+
+
 def ask(messages):
+    if BACKEND == "anthropic":
+        return anthropic_chat(messages, tools())
     body = {"model": MODEL, "messages": messages, "tools": tools(), "stream": False, "think": False,
             "keep_alive": "30m", "options": {"temperature": 0.2, "num_ctx": NUM_CTX, "num_predict": NUM_PREDICT}}
     req = urllib.request.Request(URL, json.dumps(body).encode(), {"Content-Type": "application/json"})
@@ -961,6 +1072,8 @@ def main():
     ls = sorted(lat)
     print(f"latency: median {statistics.median(ls):.2f} s, mean {statistics.mean(ls):.2f} s, "
           f"max {ls[-1]:.2f} s (first call includes any cold load: {lat[0]:.2f} s)")
+    if BACKEND == "anthropic":
+        print_anthropic_totals(lat)
     print(f"{sum(results)}/{len(results)} passed")
     return 0 if all(results) else 1
 

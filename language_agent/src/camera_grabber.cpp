@@ -48,13 +48,15 @@ CameraGrabber::~CameraGrabber()
 
 void CameraGrabber::discover()
 {
-    if (not G_ or (front_ and pano_)) return;
+    if (not G_ or (front_ and pano_ and depth_)) return;
     const auto now = std::chrono::steady_clock::now();
     if (now < next_try_) return;
     next_try_ = now + retry_period;
     // Node absent ⇒ this robot has no such camera (or it is not up yet): stay quiet, ask again later.
     if (not front_ and G_->get_node(kFrontNode).has_value())
         front_ = rc::media::make_image_subscriber_from_graph(*G_, kFrontNode, kFrontStream);
+    if (not depth_ and G_->get_node(kFrontNode).has_value())
+        depth_ = rc::media::make_image_subscriber_from_graph(*G_, kFrontNode, "depth");
     if (not pano_ and G_->get_node(kPanoNode).has_value())
         pano_ = rc::media::make_image360_subscriber_from_graph(*G_, kPanoNode, kPanoStream);
 }
@@ -126,6 +128,28 @@ std::expected<GrabbedFrame, std::string> CameraGrabber::grab(Camera cam)
     g.age_ms = last.source_ns > 0 ? (now_ns() - last.source_ns) / 1'000'000 : -1;
     g.label = label(cam);
     return g;
+}
+
+std::expected<cv::Mat, std::string> CameraGrabber::grab_depth()
+{
+    if (not depth_)
+    {
+        discover();
+        if (not depth_) return std::unexpected(std::string("no 'depth' media stream on node 'zed' yet"));
+    }
+    depth_->poll([this](const rc::media::ImageFrame& f, std::int64_t)
+    {
+        const int w = static_cast<int>(f.width()), h = static_cast<int>(f.height());
+        if (w <= 0 or h <= 0) return;
+        const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+        if (f.format() == rc::media::FORMAT_DEPTH_F32 and f.size() >= n * sizeof(float))
+            depth_last_ = cv::Mat(h, w, CV_32F, const_cast<unsigned char*>(reinterpret_cast<const unsigned char*>(f.data().data()))).clone();
+        else if (f.format() == rc::media::FORMAT_Z16 and f.size() >= n * sizeof(std::uint16_t))
+            cv::Mat(h, w, CV_16U, const_cast<unsigned char*>(reinterpret_cast<const unsigned char*>(f.data().data())))
+                .convertTo(depth_last_, CV_32F, 0.001);   // Z16 is integer millimetres by definition
+    });
+    if (depth_last_.empty()) return std::unexpected(std::string("the ZED has not delivered a depth frame yet"));
+    return depth_last_.clone();   // deep copy: the caller owns it
 }
 
 }   // namespace rc::chat

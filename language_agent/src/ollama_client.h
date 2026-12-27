@@ -35,6 +35,7 @@
 #include <QString>
 #include <QTimer>
 
+#include "llm_client.h"
 #include "ndjson_splitter.h"
 
 namespace rc::chat
@@ -53,50 +54,20 @@ struct OllamaConfig
     QString planner_model;  ///< plan_mission's planner request ([LLM] planner_model); empty = `model`
 };
 
-/// What one chat() request changes from the config (the planner: another model, temperature 0, no streaming).
-struct RequestOptions
-{
-    QString model;                       ///< empty = OllamaConfig::model
-    std::optional<double> temperature;   ///< nullopt = OllamaConfig::temperature
-    bool stream = true;                  ///< false: one JSON reply (on_token gets the whole content once)
-};
-
-struct ChatStats
-{
-    std::int64_t eval_count = 0;
-    std::int64_t prompt_eval_count = 0;
-    double total_ms = 0.0;         ///< server-side total_duration
-    double first_token_ms = -1.0;  ///< client-side, request sent → first content/tool call
-    double wall_ms = 0.0;          ///< client-side, request sent → done
-    QString done_reason;
-};
-
-class OllamaClient
+class OllamaClient final : public LlmClient
 {
 public:
-    struct Callbacks
-    {
-        std::function<void(const QString&)> on_token;
-        std::function<void(const QJsonArray&)> on_tool_calls;   ///< message.tool_calls, all of them, once
-        std::function<void(const ChatStats&)> on_done;
-        std::function<void(const QString&)> on_error;
-    };
-    struct PingResult
-    {
-        bool server_up = false;
-        bool model_present = false;
-        QString version;
-        QString message;   ///< human-readable summary (warning when the model is missing)
-    };
-
     explicit OllamaClient(OllamaConfig cfg);
-    ~OllamaClient();
+    ~OllamaClient() override;
 
-    void ping(std::function<void(const PingResult&)> done);
-    void warmup();
-    bool chat(const QJsonArray& messages, const QJsonArray& tools, Callbacks cb, const RequestOptions& opt = {});
-    void cancel();
-    [[nodiscard]] bool busy() const { return not reply_.isNull(); }
+    void ping(std::function<void(const PingResult&)> done) override;
+    void warmup() override;
+    bool chat(const QJsonArray& messages, const QJsonArray& tools, Callbacks cb, const RequestOptions& opt = {}) override;
+    void cancel() override;
+    [[nodiscard]] bool busy() const override { return not reply_.isNull(); }
+    [[nodiscard]] QString model() const override { return cfg_.model; }
+    [[nodiscard]] QString planner_model() const override { return cfg_.planner_model.isEmpty() ? cfg_.model : cfg_.planner_model; }
+    [[nodiscard]] QString backend_name() const override { return QStringLiteral("ollama"); }
     [[nodiscard]] const OllamaConfig& config() const { return cfg_; }
 
 private:

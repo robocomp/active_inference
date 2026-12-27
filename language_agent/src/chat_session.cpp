@@ -33,6 +33,7 @@
 #include "approach.h"
 #include "name_norm.h"
 #include "body_model.h"
+#include "concept_view.h"
 #include "canvas_model.h"
 #include "canvas_snapshot.h"
 #include "controller_facts.h"
@@ -89,7 +90,7 @@ QJsonObject tool_def(const QString& name, const QString& description, QJsonObjec
 
 ChatSession::ChatSession(std::shared_ptr<DSR::DSRGraph> G, SessionConfig cfg)
     : G_(std::move(G)), cfg_(std::move(cfg)), inner_(G_->get_inner_eigen_api()), digest_builder_(G_, "body", cfg_.objects_nearest),
-      intention_(G_), mission_watch_(G_), llm_(cfg_.llm), cameras_(G_),
+      intention_(G_), mission_watch_(G_), llm_(make_llm_client(cfg_.llm_backend, cfg_.llm, cfg_.claude)), cameras_(G_),
       canvas_runner_(CanvasRunConfig{.canvas_dir = q(cfg_.canvas_dir), .timeout_ms = cfg_.canvas_timeout_ms,
                                      .memory_max = q(cfg_.canvas_memory_max)})
 {
@@ -99,7 +100,7 @@ ChatSession::ChatSession(std::shared_ptr<DSR::DSRGraph> G, SessionConfig cfg)
                                   .confirm = fleet::split_names(cfg_.fleet_confirm)};
     if (not log_.open(cfg_.log_dir)) std::println("[language_agent] WARNING: cannot open a log under '{}'", cfg_.log_dir);
     else std::println("[language_agent] logging to {}", log_.path());
-    log_.write("start", QJsonObject{{"model", cfg_.llm.model}, {"url", cfg_.llm.url}, {"num_ctx", cfg_.llm.num_ctx},
+    log_.write("start", QJsonObject{{"backend", cfg_.llm_backend}, {"model", llm_->model()}, {"url", cfg_.llm.url}, {"num_ctx", cfg_.llm.num_ctx},
                                     {"temperature", cfg_.llm.temperature},
                                     {"system_prompt", q(cfg_.system_prompt_path)},
                                     {"system_prompt_loaded", not robot_description_.isEmpty()}});
@@ -108,18 +109,24 @@ ChatSession::ChatSession(std::shared_ptr<DSR::DSRGraph> G, SessionConfig cfg)
 ChatSession::~ChatSession()
 {
     QObject::disconnect(&gpu_proc_, nullptr, nullptr, nullptr);   // its destructor may still finish a query: no callback then
-    llm_.cancel();
+    llm_->cancel();
+    QObject::disconnect(&concept_proc_, nullptr, nullptr, nullptr);
+    if (concept_proc_.state() != QProcess::NotRunning) concept_proc_.terminate();   // SIGTERM; never waited on
     log_.write("stop");
 }
 
 void ChatSession::start()
 {
+    concept_loop_.set_confirm_window_ms(cfg_.concept_cfg.confirm_window_s > 0
+                                            ? static_cast<std::int64_t>(cfg_.concept_cfg.confirm_window_s) * 1000
+                                            : std::numeric_limits<std::int64_t>::max() / 2);   // open until the next message
+
     start_ms_ = rc::provenance::now_ms();
     window_ = std::make_unique<ChatWindow>(ChatWindow::Callbacks{
         .on_send = [this](const QString& t) { on_user_text(t); },
         .on_cancel = [this]()
         {
-            if (llm_.busy()) { llm_.cancel(); }   // the planner's own request ends in its on_error ("cancelled")
+            if (llm_->busy()) { llm_->cancel(); }   // the planner's own request ends in its on_error ("cancelled")
             else if (planner_.has_value())        // Esc in the gap before the planner request starts
             {
                 window_->append_system(QStringLiteral("(planning cancelled)"));
@@ -133,7 +140,7 @@ void ChatSession::start()
             fix_key_.clear();            // a failure's fix, and the robot events still queued, belong to the
             wakes_.clear();              // conversation that was cleared: never delivered into the new one
             held_.clear();
-            llm_.cancel();
+            llm_->cancel();
             window_->set_busy(false);
             history_.clear();
             look_jpeg_.clear();
@@ -152,6 +159,7 @@ void ChatSession::start()
         },
     });
     window_->show();
+    if (not cfg_.test_transcript.empty()) window_->set_transcript_log(q(cfg_.test_transcript));
     // The canvas is open from the start (× closes it; any drawing reopens it), with a hint until the first drawing.
     window_->show_canvas();
     window_->canvas()->show_message(QStringLiteral("Canvas"),
@@ -172,7 +180,54 @@ void ChatSession::start()
         {
             log_.write("wake_queued", QJsonObject{{"kind", "agent_control"}, {"note", q(end->note)}});
             wakes_.push(std::move(end->note));
+            // The concept loop's own start of the new agent: its outcome is the loop's next event.
+            if (cfg_.concept_cfg.enabled and concept_loop_.stage() == ConceptLoop::Stage::starting and end->agent == concept_agent_)
+                concept_handle(concept_loop_.on_agent_started(end->ok));
         }
+    });
+    // The concept loop's driver process: output teed to create.log by the handlers; a hung driver is ended by the timer.
+    // Plain (queued-safe, same-thread) connections only.
+    QObject::connect(&concept_proc_, &QProcess::readyReadStandardOutput, &ctx_, [this]()
+    {
+        const QByteArray b = concept_proc_.readAllStandardOutput();
+        concept_proc_out_ += b;
+        concept_write("create.log", b);
+    });
+    QObject::connect(&concept_proc_, &QProcess::readyReadStandardError, &ctx_,
+                     [this]() { concept_write("create.log", concept_proc_.readAllStandardError()); });
+    QObject::connect(&concept_proc_, &QProcess::finished, &ctx_, [this](int code, QProcess::ExitStatus status)
+    {
+        concept_proc_timer_.stop();
+        concept_proc_out_ += concept_proc_.readAllStandardOutput();
+        std::string line = rc::chat::concept_view::last_line(concept_proc_out_.toStdString());
+        if (concept_proc_timed_out_)
+            line = QJsonDocument(QJsonObject{{"status", "failed"}, {"stage", "driver"},
+                                             {"reason", QStringLiteral("the driver did not end within %1 s and was terminated")
+                                                            .arg(cfg_.concept_cfg.driver_timeout_s)}}).toJson(QJsonDocument::Compact).toStdString();
+        else if (status != QProcess::NormalExit and line.empty())
+            line = QJsonDocument(QJsonObject{{"status", "failed"}, {"stage", "driver"}, {"reason", "the driver crashed"}})
+                       .toJson(QJsonDocument::Compact).toStdString();
+        else if (line.empty())
+            line = QJsonDocument(QJsonObject{{"status", "failed"}, {"stage", "driver"},
+                                             {"reason", QStringLiteral("the driver exited with code %1 and printed no result").arg(code)}})
+                       .toJson(QJsonDocument::Compact).toStdString();
+        concept_driver_finished(line);
+    });
+    QObject::connect(&concept_proc_, &QProcess::errorOccurred, &ctx_, [this](QProcess::ProcessError e)
+    {
+        if (e != QProcess::FailedToStart) return;   // the other errors end in finished() too
+        concept_proc_timer_.stop();
+        concept_driver_finished(QJsonDocument(QJsonObject{{"status", "failed"}, {"stage", "driver"},
+                                                          {"reason", "the driver could not be started: " + concept_proc_.errorString()}})
+                                    .toJson(QJsonDocument::Compact).toStdString());
+    });
+    concept_proc_timer_.setSingleShot(true);
+    QObject::connect(&concept_proc_timer_, &QTimer::timeout, &ctx_, [this]()
+    {
+        if (concept_proc_.state() == QProcess::NotRunning) return;
+        concept_proc_timed_out_ = true;
+        concept_proc_.terminate();   // SIGTERM first; a driver that ignores it is killed after a short grace
+        QTimer::singleShot(10000, &ctx_, [this]() { if (concept_proc_.state() != QProcess::NotRunning) concept_proc_.kill(); });
     });
     QObject::connect(&gpu_proc_, &QProcess::finished, &ctx_, [this](int code, QProcess::ExitStatus status)
     {
@@ -230,7 +285,7 @@ void ChatSession::set_controller_present(bool present)
 
 void ChatSession::ping_llm()
 {
-    llm_.ping([this](const OllamaClient::PingResult& r)
+    llm_->ping([this](const LlmClient::PingResult& r)
     {
         const bool was_ok = ollama_ok_;
         ollama_ok_ = r.server_up and r.model_present;
@@ -241,7 +296,7 @@ void ChatSession::ping_llm()
             if (window_ and not ollama_ok_) window_->append_system(r.message);
         }
         ollama_msg_ = r.message;
-        if (ollama_ok_ and not was_ok) llm_.warmup();   // load the model before the first question pays for it
+        if (ollama_ok_ and not was_ok) llm_->warmup();   // load the model before the first question pays for it
         refresh_status_bar();
     });
 }
@@ -249,7 +304,7 @@ void ChatSession::ping_llm()
 void ChatSession::refresh_status_bar()
 {
     if (window_)
-        window_->set_status(cfg_.llm.model, ollama_ok_ ? QStringLiteral("ollama ok") : ollama_msg_, ollama_ok_,
+        window_->set_status(llm_->model(), ollama_ok_ ? llm_->backend_name() + QStringLiteral(" ok") : ollama_msg_, ollama_ok_,
                             controller_present_, gpu_label_);
 }
 
@@ -263,6 +318,7 @@ void ChatSession::poll_gpu()
 
 void ChatSession::setup_vlm_status()
 {
+    if (cfg_.llm_backend != "ollama") return;   // a hosted API: no remote GPU to report on
     const QUrl url(cfg_.llm.url);
     const QString host = url.host();
     std::vector<std::string> mine;
@@ -324,6 +380,8 @@ void ChatSession::tick_digest()
     track_object_changes();
     check_claim_answer();
     track_questions();
+    poll_test_inbox();
+    tick_concept();   // concept-creation loop (off unless [ConceptLoop] Enabled)
 }
 
 // Births/removals of the current room's objects. Two baselines: the window's (flushed at most every
@@ -443,6 +501,14 @@ void ChatSession::on_user_text(const QString& text)
                                                              : result}});
         return;
     }
+    // 1g. the concept-creation loop's question ("something unexplained ... shall I find out what it is?"): a plain yes in a
+    //     NEW message starts the look; any other new message answers no (and goes on to the normal path). A mission or
+    //     claim card still waiting for ITS yes keeps it (cards are resolved above).
+    if (not card.has_value() and not claim.has_value() and concept_consume_message(text))
+    {
+        push_history({{"role", "user"}, {"content", text}});
+        return;
+    }
     // 1f. a plain yes to a claim card: posted here for ltom_agent, never by the model (anti-goal: nothing about the person
     //     is stored without their yes). LTOM's answer is told when it comes (check_claim_answer).
     if (claim.has_value())
@@ -549,7 +615,7 @@ void ChatSession::on_user_text(const QString& text)
     // 3. the model.
     // ★ Busy (the person's previous message, or a robot event's turn): HOLD it, never drop it. drain_wakes answers
     //   it as soon as the model is free, before any robot event.
-    if (llm_.busy() or planner_.has_value() or not held_.empty())
+    if (llm_->busy() or planner_.has_value() or not held_.empty())
     {
         held_.hold(text.toStdString());
         wake_turn_ = wake_in_flight;
@@ -1057,6 +1123,10 @@ QJsonArray ChatSession::tools_json() const
                                              {"description", "one list of cells per row, as many cells as the header"}}}},
             QJsonArray{"title", "rows"}));
         tools.append(tool_def("hide_canvas", "Close the drawing canvas beside the chat.", QJsonObject{}, {}));
+        tools.append(tool_def("save_drawing",
+            "Every drawing draw makes is already kept under its title. Use this only when the person asks to keep, save "
+            "or name the picture now on the canvas under a name THEY choose; show then draws it by that name later.",
+            QJsonObject{{"name", str("a short name, letters/digits/_, e.g. 'object_distances'")}}, QJsonArray{"name"}));
     }
     tools.append(tool_def("look",
         "Look through a camera now: the current picture is shown to YOU (not to the person) in the next message, so you "
@@ -1151,7 +1221,7 @@ void ChatSession::ask_model(bool followup, bool offer_tools)
     }
     log_.write("request", QJsonObject{{"followup", followup}, {"state", q(digest_.text)}, {"n_messages", msgs.size()},
                                       {"tools", tools}, {"history", redact_images(hist)}});
-    const bool ok = llm_.chat(msgs, tools, OllamaClient::Callbacks{
+    const bool ok = llm_->chat(msgs, tools, LlmClient::Callbacks{
         .on_token = [this](const QString& tok)
         {
             if (not turn_.streaming) { window_->begin_assistant(); turn_.streaming = true; }
@@ -1362,6 +1432,7 @@ QString ChatSession::answer_query(const QString& name, const QJsonObject& args)
     if (name == "look") return do_look(args);
     if (name == "draw" or name == "show") return do_draw(name, args);
     if (name == "table") return do_table(args);
+    if (name == "save_drawing") return save_canvas_script(args.value("name").toString());
     if (name == "hide_canvas")
     {
         canvas_stop();
@@ -2189,7 +2260,7 @@ void ChatSession::track_questions()
         raised_.reset();   // LTOM closed it (answered, the link cut, or the object gone)
         reraise_due_ = false;
     }
-    const bool quiet = not llm_.busy() and not planner_.has_value() and not pending_mission_.has_value() and
+    const bool quiet = not llm_->busy() and not planner_.has_value() and not pending_mission_.has_value() and
                        not pending_claim_.has_value() and not posted_claim_.has_value();
     if (not quiet) return;
     const auto find_q = [&](std::uint64_t stamp) { return std::ranges::find(questions_, stamp, &rc::chat::OpenQuestion::stamp); };
@@ -2261,7 +2332,7 @@ void ChatSession::check_claim_answer()
         window_->begin_assistant();
         window_->append_token(q(text));
         window_->end_assistant();
-        if (not llm_.busy()) push_history({{"role", "assistant"}, {"content", q(text)}});
+        if (not llm_->busy()) push_history({{"role", "assistant"}, {"content", q(text)}});
     };
     const auto now = static_cast<std::int64_t>(rc::provenance::now_ms());
     if (human_.answer_stamp == posted_claim_->stamp)
@@ -2422,7 +2493,7 @@ void ChatSession::run_planner()
 {
     if (not planner_.has_value())   // dropped meanwhile (the person spoke, Esc, new conversation)
     {
-        if (not llm_.busy()) window_->set_busy(false);   // a message that went to the model keeps its own indicator
+        if (not llm_->busy()) window_->set_busy(false);   // a message that went to the model keeps its own indicator
         return;
     }
     QString skills;
@@ -2442,14 +2513,14 @@ void ChatSession::run_planner()
                                                                                 planner_->from_wake))}}};
     for (const auto& m : planner_->rounds) msgs.append(m);
     planner_->reply.clear();
-    const QString model = cfg_.llm.planner_model.isEmpty() ? cfg_.llm.model : cfg_.llm.planner_model;
+    const QString model = llm_->planner_model();
     log_.write("planner_request", QJsonObject{{"model", model}, {"request", planner_->request},
                                               {"said", planner_->from_wake ? QString{} : planner_->request_text},
                                               {"fixes", planner_->fixes},
                                               // what the planner was told: a plan is judged against this, not a guess
                                               // (live 2026-11-10 the log could not show whether it had the poses)
                                               {"state", state}});
-    const bool ok = llm_.chat(msgs, {}, OllamaClient::Callbacks{
+    const bool ok = llm_->chat(msgs, {}, LlmClient::Callbacks{
         .on_token = [this](const QString& tok) { if (planner_.has_value()) planner_->reply += tok; },
         .on_tool_calls = {},
         .on_done = [this](const ChatStats& st)
@@ -2550,7 +2621,7 @@ void ChatSession::drop_planner(const QString& result)
     if (not planner_.has_value()) return;
     const QString request = planner_->request;
     planner_.reset();   // before cancel(): the request's on_error then finds no job
-    if (llm_.busy()) llm_.cancel();
+    if (llm_->busy()) llm_->cancel();
     window_->set_busy(false);
     log_.write("query", QJsonObject{{"tool", "plan_mission"}, {"args", QJsonObject{{"request", request}}}, {"result", result}});
     push_history({{"role", "tool"}, {"tool_name", "plan_mission"}, {"content", result}});
@@ -2645,8 +2716,8 @@ void ChatSession::on_sim_door_done(int code)
 QStringList ChatSession::canvas_library() const
 {
     QStringList names;
-    for (const char* sub : {"/stock", "/library"})
-        for (const QFileInfo& f : QDir(canvas_runner_.canvas_dir() + sub).entryInfoList({"*.py"}, QDir::Files, QDir::Name))
+    for (const QString& dir : {canvas_runner_.canvas_dir() + "/stock", canvas_library_dir()})
+        for (const QFileInfo& f : QDir(dir).entryInfoList({"*.py"}, QDir::Files, QDir::Name))
             if (not names.contains(f.completeBaseName()) and f.completeBaseName() != "table")   // the table tool's
                 names.append(f.completeBaseName());
     if (not names.contains("plan")) names.append("plan");     // not a script: the plan page of the canvas
@@ -2657,12 +2728,14 @@ QStringList ChatSession::canvas_library() const
 
 std::optional<CanvasJob> ChatSession::library_job(const QString& name, const QStringList& args) const
 {
-    for (const char* sub : {"/stock/", "/library/"})
+    for (const QString& dir : {canvas_runner_.canvas_dir() + "/stock", canvas_library_dir()})
     {
-        const QString path = canvas_runner_.canvas_dir() + sub + name + ".py";
+        const QString path = dir + "/" + name + ".py";
         QFile f(path);
         if (not f.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
         CanvasJob job{.title = name, .script_path = path, .args = args, .source = QString::fromUtf8(f.readAll())};
+        if (dir == canvas_library_dir())   // last use = the file's mtime: what a later clean-up of unused scripts reads
+            if (QFile used(path); used.open(QIODevice::Append)) used.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
         job.wants_images = job.source.contains("image(");
         job.wants_graph = job.source.contains("graph(");
         return job;
@@ -2748,6 +2821,7 @@ QString ChatSession::draw_now(CanvasJob job, bool savable)
     canvas_job_ = std::move(job);
     canvas_savable_ = savable;
     canvas_live_ = canvas_job_.live;
+    if (savable) auto_save_canvas_script();   // every model-written drawing that ran is kept (owner 12-19)
     return {};
 }
 
@@ -3002,27 +3076,73 @@ QString ChatSession::do_table(const QJsonObject& args)
     return QStringLiteral("OK: the table '%1' is on the canvas beside the chat.").arg(shown);
 }
 
-void ChatSession::save_canvas_script(const QString& raw)
+QString ChatSession::canvas_library_dir() const
 {
-    const QString name = q(canvas_script_name(raw.toStdString()));
-    if (name.isEmpty() or canvas_job_.source.isEmpty())
-    {
-        window_->append_system(QStringLiteral("canvas: nothing to save under that name"));
-        return;
-    }
-    const QString dir = canvas_runner_.canvas_dir() + QStringLiteral("/library");
+    QString d = q(cfg_.canvas_library_dir);
+    if (d.startsWith("~/")) d = QDir::homePath() + d.mid(1);
+    return QFileInfo(d).absoluteFilePath();
+}
+
+namespace
+{
+/// The script body without the "# <title> — saved from the chat canvas <date>" header a library file carries.
+QString script_body(const QString& src)
+{
+    if (src.startsWith("# ") and src.section('\n', 0, 0).contains(" — saved from the chat canvas ")) return src.section('\n', 1);
+    return src;
+}
+}   // namespace
+
+QString ChatSession::write_library_script(const QString& name, bool replace)
+{
+    const QString dir = canvas_library_dir();
     QDir().mkpath(dir);
-    QFile f(dir + "/" + name + ".py");
-    if (not f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text))
+    const QString body = script_body(canvas_job_.source);
+    QString chosen = name;
+    for (int k = 2; not replace and QFile::exists(dir + "/" + chosen + ".py"); ++k)
     {
-        window_->append_system(QStringLiteral("canvas: cannot save — ") + f.errorString());
-        return;
+        QFile old(dir + "/" + chosen + ".py");
+        if (old.open(QIODevice::ReadOnly | QIODevice::Text) and script_body(QString::fromUtf8(old.readAll())) == body)
+        {   // the same script again: keep the file, mark it used
+            old.close();
+            old.open(QIODevice::Append);
+            old.setFileTime(QDateTime::currentDateTime(), QFileDevice::FileModificationTime);
+            return chosen;
+        }
+        chosen = name.left(37) + "_" + QString::number(k);
     }
+    QFile f(dir + "/" + chosen + ".py");
+    if (not f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) return {};
     f.write(QStringLiteral("# %1 — saved from the chat canvas %2\n")
                 .arg(canvas_job_.title, QDateTime::currentDateTime().toString(Qt::ISODate)).toUtf8());
-    f.write(canvas_job_.source.toUtf8());
-    log_.write("draw_saved", QJsonObject{{"name", name}, {"title", canvas_job_.title}});
-    window_->append_system(QStringLiteral("canvas: saved as '%1' — ask for it by name next time").arg(name));
+    f.write(body.toUtf8());
+    log_.write("draw_saved", QJsonObject{{"name", chosen}, {"title", canvas_job_.title}, {"dir", dir}});
+    return chosen;
+}
+
+bool ChatSession::is_reserved_canvas_name(const QString& name) const
+{
+    return QFile::exists(canvas_runner_.canvas_dir() + "/stock/" + name + ".py") or name == "plan" or name == "model" or name == "lidar";
+}
+
+void ChatSession::auto_save_canvas_script()
+{
+    QString name = q(canvas_script_name(canvas_job_.title.toStdString()));
+    if (name.isEmpty()) name = QStringLiteral("drawing");
+    if (is_reserved_canvas_name(name)) name += QStringLiteral("_mine");
+    const QString kept = write_library_script(name, false);
+    if (not kept.isEmpty()) window_->append_system(QStringLiteral("canvas: kept as '%1'").arg(kept));
+}
+
+QString ChatSession::save_canvas_script(const QString& raw)
+{
+    const auto said = [this](const QString& line) { window_->append_system(QStringLiteral("canvas: ") + line); return line; };
+    const QString name = q(canvas_script_name(raw.toStdString()));
+    if (name.isEmpty()) return said(QStringLiteral("FAILED: give a name of letters, digits or _"));
+    if (canvas_job_.source.isEmpty()) return said(QStringLiteral("FAILED: the canvas shows no script-drawn picture to save"));
+    if (is_reserved_canvas_name(name)) return said(QStringLiteral("FAILED: '%1' is a ready-made drawing; choose another name").arg(name));
+    if (write_library_script(name, true).isEmpty()) return said(QStringLiteral("FAILED: cannot write to ") + canvas_library_dir());
+    return said(QStringLiteral("OK: saved as '%1'; show it by that name next time").arg(name));
 }
 
 QString ChatSession::do_look(const QJsonObject& args)
@@ -3255,7 +3375,7 @@ void ChatSession::drain_wakes()
 {
     // ★ Never while a model request or a planner job is in flight: a wake is not the person speaking, so it must not
     //   resolve a plan (on_user_text's rule) nor interleave with a tool round.
-    auto turn = next_idle_turn(held_, wakes_, llm_.busy() or planner_.has_value());
+    auto turn = next_idle_turn(held_, wakes_, llm_->busy() or planner_.has_value());
     if (not turn.has_value()) return;
     if (turn->from_person)
     {
@@ -3410,7 +3530,7 @@ std::optional<ChatSession::FleetEnd> ChatSession::tick_fleet()
     const fleet::Action action = fleet_op_->action();
     fleet_op_.reset();
     fleet_timer_.stop();
-    return FleetEnd{.ok = ok, .note = fleet::control_done_note(action, agent, ok, step.report, log.toStdString())};
+    return FleetEnd{.ok = ok, .note = fleet::control_done_note(action, agent, ok, step.report, log.toStdString()), .agent = agent};
 }
 
 bool ChatSession::launch_agent(const std::string& agent)
@@ -3430,4 +3550,24 @@ bool ChatSession::launch_agent(const std::string& agent)
     return p.startDetached();
 }
 
-}   // namespace rc::chat
+
+void ChatSession::poll_test_inbox()
+{
+    if (cfg_.test_inbox.empty()) return;
+    QFile f(q(cfg_.test_inbox));
+    if (not f.exists()) return;
+    if (inbox_offset_ < 0 or f.size() < inbox_offset_) { inbox_offset_ = f.size(); return; }   // start at the end; a truncated file restarts
+    if (f.size() == inbox_offset_ or not f.open(QIODevice::ReadOnly)) return;
+    f.seek(inbox_offset_);
+    const QByteArray chunk = f.readAll();
+    const qsizetype last_nl = chunk.lastIndexOf('\n');
+    if (last_nl < 0) return;   // a partial line: wait for its newline
+    inbox_offset_ += last_nl + 1;
+    for (const QByteArray& line : chunk.left(last_nl).split('\n'))
+        if (const QString t = QString::fromUtf8(line).trimmed(); not t.isEmpty())
+        {
+            log_.write("test_inbox", QJsonObject{{"text", t}});
+            on_user_text(t);
+        }
+}
+}

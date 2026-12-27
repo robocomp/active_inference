@@ -1,0 +1,107 @@
+{
+  "class": "toilet",
+  "family": "floor_furniture",
+  "model": {
+    "shape": "hollow_plate",
+    "support": "floor_anchored",
+    "symmetry": "none",
+    "opens": "front"
+  },
+  "attachment": {
+    "kind": "wall_flush",
+    "face": "back"
+  },
+  "alignment_fold": 2,
+  "clearance_face": "front",
+  "parts": [
+    {
+      "name": "tank",
+      "x_f": "{centre}",
+      "y_f": "{half}*({full}-{tank_d}/{depth})",
+      "w_f": "{tank_w}/{width}",
+      "h_f": "{tank_h}/{height}",
+      "z0_f": "{bowl_top_over_h}",
+      "z1_f": "{full}"
+    },
+    {
+      "name": "bowl",
+      "x_f": "{centre}",
+      "y_f": "{half}*({full}-{tank_d}/{depth}) + {tank_d}/{depth}",
+      "w_f": "{bowl_w}/{width}",
+      "h_f": "{bowl_h}/{height}",
+      "z0_f": "{zero}",
+      "z1_f": "{bowl_top_over_h}"
+    }
+  ],
+  "measurements": [
+    {
+      "quantity": "tank_d",
+      "meaning": "depth of the water tank",
+      "used_by": [
+        "tank",
+        "bowl"
+      ]
+    },
+    {
+      "quantity": "tank_w",
+      "meaning": "width of the water tank",
+      "used_by": [
+        "tank"
+      ]
+    },
+    {
+      "quantity": "tank_h",
+      "meaning": "height of the water tank",
+      "used_by": [
+        "tank"
+      ]
+    },
+    {
+      "quantity": "bowl_w",
+      "meaning": "width of the ceramic bowl",
+      "used_by": [
+        "bowl"
+      ]
+    },
+    {
+      "quantity": "bowl_h",
+      "meaning": "height of the ceramic bowl",
+      "used_by": [
+        "bowl"
+      ]
+    },
+    {
+      "quantity": "bowl_top_over_h",
+      "meaning": "ratio of bowl top to total height",
+      "used_by": [
+        "tank",
+        "bowl"
+      ]
+    },
+    {
+      "quantity": "width",
+      "meaning": "total envelope width",
+      "used_by": [
+        "tank",
+        "bowl"
+      ]
+    },
+    {
+      "quantity": "height",
+      "meaning": "total envelope height",
+      "used_by": [
+        "tank",
+        "bowl"
+      ]
+    },
+    {
+      "quantity": "depth",
+      "meaning": "total envelope depth",
+      "used_by": [
+        "tank",
+        "bowl"
+      ]
+    }
+  ],
+  "rationale": "The toilet consists of a rear tank and a front bowl anchored to the floor. The geometry is defined by the relative proportions of these two primary volumes within the bounding envelope."
+}

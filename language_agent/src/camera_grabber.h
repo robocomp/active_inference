@@ -61,6 +61,9 @@ public:
     void refresh(Camera cam);
     /// The newest frame of that camera, or why there is none ("camera not available: ...").
     [[nodiscard]] std::expected<GrabbedFrame, std::string> grab(Camera cam);
+    /// The newest ZED depth image (CV_32F, metres along the camera's depth axis = the zed frame's y; 0/NaN = no return),
+    /// or why there is none. Main thread. Its pixel grid is the depth stream's own; scale to the RGB frame if they differ.
+    [[nodiscard]] std::expected<cv::Mat, std::string> grab_depth();
 
     struct StreamStats
     {
@@ -84,6 +87,8 @@ private:
     std::shared_ptr<DSR::DSRGraph> G_;
     std::unique_ptr<rc::media::MediaSubscriber> front_;
     std::unique_ptr<rc::media::Image360Subscriber> pano_;
+    std::unique_ptr<rc::media::MediaSubscriber> depth_;   ///< zed "depth": FORMAT_DEPTH_F32 (metres, as retina reads it) or Z16 (mm)
+    cv::Mat depth_last_;
     Cached front_last_, pano_last_;   ///< the last frame grabbed, reused when no newer one has arrived
     std::chrono::steady_clock::time_point next_try_{};
     static constexpr std::chrono::seconds retry_period{5};   ///< descriptor discovery retry (the factory logs each miss)

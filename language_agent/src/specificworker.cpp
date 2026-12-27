@@ -139,6 +139,17 @@ rc::chat::SessionConfig SpecificWorker::load_session_config(const ConfigLoader& 
             "cap on generated tokens per request (options.num_predict); <= 0 = no cap (a runaway answer is cut, not stopped)");
     c.llm.planner_model = QString::fromStdString(r.s("LLM.planner_model", c.llm.model.toStdString(),
             "model of plan_mission's planner request (missions from the skills); default = LLM.model"));
+    c.llm_backend = QString::fromStdString(r.s("LLM.backend", "ollama",
+            "chat backend: \"ollama\" (local model, the keys above) or \"anthropic\" (Claude API, the anthropic_* keys below)"));
+    c.claude.model = QString::fromStdString(r.s("LLM.anthropic_model", "claude-sonnet-5-5", "anthropic backend: chat model id"));
+    c.claude.planner_model = QString::fromStdString(r.s("LLM.anthropic_planner_model", "",
+            "anthropic backend: model of plan_mission's planner request; empty = anthropic_model"));
+    c.claude.max_tokens = r.i("LLM.anthropic_max_tokens", 4096, "anthropic backend: max_tokens per request");
+    c.claude.effort = QString::fromStdString(r.s("LLM.anthropic_effort", "low",
+            "anthropic backend: output_config.effort (low | medium | high); empty = not sent"));
+    c.claude.base_url = QString::fromStdString(r.s("LLM.anthropic_url", "https://api.anthropic.com", "anthropic backend: API base URL"));
+    c.claude.first_token_timeout_ms = c.llm.first_token_timeout_ms;
+    c.claude.transfer_timeout_ms = c.llm.transfer_timeout_ms;
     c.max_history = r.i("Chat.max_history", 16, "messages of history sent with each request (tool pairs kept together)");
     c.history_trim_to = r.i("Chat.history_trim_to", c.max_history / 2,
             "a history over max_history is cut down to this many messages AT ONCE, so the prompt prefix (and ollama's cache) changes only every max_history - history_trim_to messages");
@@ -147,6 +158,8 @@ rc::chat::SessionConfig SpecificWorker::load_session_config(const ConfigLoader& 
     c.digest_period_ms = r.i("Chat.digest_period_ms", 500, "period of the graph STATE digest (main thread poll)");
     c.status_period_ms = r.i("Chat.status_period_ms", 250, "period of the chat_intention state poll");
     c.log_dir = r.s("Chat.log_dir", "logs", "directory for logs/chat_<date>.jsonl");
+    c.test_inbox = r.s("Chat.test_inbox", "", "TEST ONLY: lines appended to this file are delivered as if typed in the chat ('' = off)");
+    c.test_transcript = r.s("Chat.test_transcript", "", "TEST ONLY: the chat transcript as plain lines, for a test to read ('' = off)");
     c.system_prompt_path = r.s("Chat.system_prompt_path", "etc/system_prompt.md",
             "robot description prepended to the system message (read once at start; missing => built-in)");
     c.skills_dir = r.s("Skills.dir", "etc/skills", "markdown skills the model reads on demand (use_skill); missing => none");
@@ -167,6 +180,8 @@ rc::chat::SessionConfig SpecificWorker::load_session_config(const ConfigLoader& 
             "look(): the same for the 2:1 Ricoh panorama (1280x640 ~1070 tokens; 1920x960 ~1800 and saw no more)");
     c.look_jpeg_quality = r.i("Chat.look_jpeg_quality", 80, "look(): JPEG quality 1..100 of the attached frame");
     c.canvas_dir = r.s("Canvas.dir", "canvas", "side canvas: bootstrap.py, rcanvas.py, stock/ and library/ scripts");
+    c.canvas_library_dir = r.s("Canvas.library_dir", "~/.local/share/robocomp/canvas_library",
+            "side canvas: where saved drawing scripts live; outside any checkout so every worktree shares one library");
     c.canvas_timeout_ms = r.i("Canvas.timeout_ms", 10000, "side canvas: a drawing script is killed after this long");
     c.canvas_live_period_ms = r.i("Canvas.live_period_ms", 100,
             "side canvas: a live drawing redraws at most this often (a redraw still in flight skips the tick)");
@@ -186,6 +201,23 @@ rc::chat::SessionConfig SpecificWorker::load_session_config(const ConfigLoader& 
     c.sim_door_script = r.s("SimDoor.script", c.sim_door_script, "sim_door: the helper that talks to DoorControl");
     c.sim_door_match_max_m = r.d("SimDoor.match_max_m", c.sim_door_match_max_m,
             "sim_door: the nearest Webots door farther than this from our door is refused (m)");
+    auto& cl = c.concept_cfg;
+    cl.enabled = r.b("ConceptLoop.Enabled", cl.enabled,
+            "concept-creation loop: raise a stable unexplained residual, ask the owner, look, ask the VLM, create + install + start a concept agent");
+    cl.confirm_timeout_s = r.i("ConceptLoop.ConfirmTimeoutS", cl.confirm_timeout_s,
+            "after the new agent starts: how long the graph has to show its object over the cluster and the residual dissolved (s)");
+    cl.runs_dir = r.s("ConceptLoop.RunsDir", cl.runs_dir, "one folder per run (residual.json, crop.jpg, frame.jpg, vlm.json, create.log, install.json, verdict.json)");
+    cl.python = r.s("ConceptLoop.Python", cl.python, "interpreter of tools/class_gen/create_concept.py and install_concept.py");
+    cl.repo = r.s("ConceptLoop.Repo", cl.repo, "the active_inference checkout holding tools/class_gen (and the registry the install writes)");
+    cl.retina_config = r.s("ConceptLoop.RetinaConfig", cl.retina_config, "retina's config.toml: its [Yolo] accepted_labels is the VLM's vocabulary");
+    cl.driver_timeout_s = r.i("ConceptLoop.DriverTimeoutS", cl.driver_timeout_s,
+            "a create / install driver not ended after this long is terminated and the stage reports failed (s)");
+    cl.accept_failed_fit = r.b("ConceptLoop.AcceptFailedFit", cl.accept_failed_fit,
+            "TEST ONLY: install a card whose synthetic-fit gate failed (flagged in its REVIEW.md); default false = the gate blocks");
+    cl.box_only = r.b("ConceptLoop.BoxOnly", cl.box_only,
+            "TEST ONLY: create_concept --box-only (one solid box over the sourced envelope, no part priors)");
+    cl.confirm_window_s = r.i("ConceptLoop.ConfirmWindowS", cl.confirm_window_s,
+            "seconds a yes still counts after the concept question; 0 = open until the person's next message (owner 12-19)");
     return c;
 }
 

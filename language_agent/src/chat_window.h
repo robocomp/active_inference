@@ -77,6 +77,13 @@ private:
     void save_state();   ///< geometry + canvas state to QSettings; on close, on aboutToQuit and in the destructor
     bool restored_with_canvas_ = false;   ///< the saved geometry was taken with the canvas open
     void append_html(const QString& html);
+public:
+    /// TEST ONLY: also write the transcript as plain lines to this file ("you: ", "robot: ", "status: ", "system: ").
+    void set_transcript_log(const QString& path) { transcript_log_ = path; }
+private:
+    void log_line(const QString& who, const QString& text);
+    QString transcript_log_;
+    QString assistant_buf_;
     void send_clicked();
     void history_step(int dir);   ///< −1 = older (↑), +1 = newer (↓)
     friend class HistoryKeys;
