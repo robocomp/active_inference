@@ -222,6 +222,15 @@ def parse_ollama_paraphrase_response(raw_body: str) -> str:
 TransportFn = Callable[[str, dict, float], str]
 
 
+class _RejectRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise CloudDependencyForbiddenError("Local Ollama redirects are disabled")
+
+
+def _local_opener():
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _RejectRedirects())
+
+
 def _default_local_http_post(url: str, payload: dict, timeout_s: float) -> str:
     """Stdlib HTTP POST strictly to a validated local loopback Ollama URL."""
     base = validate_local_ollama_url(url)
@@ -234,7 +243,7 @@ def _default_local_http_post(url: str, payload: dict, timeout_s: float) -> str:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        with _local_opener().open(req, timeout=timeout_s) as resp:
             return resp.read().decode("utf-8")
     except TimeoutError as exc:
         raise ParaphraseTimeoutError(f"Local Ollama request timed out after {timeout_s:.2f}s") from exc

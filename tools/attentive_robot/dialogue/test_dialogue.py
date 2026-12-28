@@ -373,6 +373,17 @@ class TransportValidationTests(unittest.TestCase):
 
 
 class LocalGemmaParaphraseTests(unittest.TestCase):
+    def test_no_proxy_or_redirect_for_local_dialogue(self):
+        import urllib.request
+        from tools.attentive_robot.dialogue.paraphrase import _local_opener
+
+        handlers = _local_opener().handlers
+        self.assertFalse(any(isinstance(h, urllib.request.ProxyHandler) for h in handlers))
+        redirects = [h for h in handlers if isinstance(h, urllib.request.HTTPRedirectHandler)]
+        self.assertEqual(len(redirects), 1)
+        with self.assertRaises(CloudDependencyForbiddenError):
+            redirects[0].redirect_request(None, None, 302, "", {}, "https://example.org")
+
     def test_cloud_and_remote_urls_forbidden(self):
         for bad_url in (
             "https://api.openai.com/v1",
