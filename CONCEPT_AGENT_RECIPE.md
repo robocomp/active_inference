@@ -512,9 +512,9 @@ table is the source of truth). Taken:
 | 26 | episodic_agent | 28 | ltom_agent | 29 | nightstand_concept (countable_concept class) |
 | 30 | bed_concept (countable_concept class) | 31 | toilet_concept (countable_concept class) | 39 | lthm_agent (memory on DDS domain 7) |
 | 32 | sofa_concept (countable_concept class) | | | 40 | retired (bathtub, rejected 2026-12-28) |
-| 41 | bathtub_concept (countable_concept class) | | | | |
+| 41 | bathtub_concept (countable_concept class) | | | 42 | bathroom_vanity_concept (countable_concept class) |
 
-Next free: **42** (39 = lthm_agent; 2026-12-27: 32 = sofa) (2026-11-14: 29 = nightstand, 30 = bed, 31 = toilet, all three classes of the one `countable_concept` binary. 2026-11-01: 27 = self_calibration, 28 = ltom_agent; DDS domain **5** is RESERVED for ltom's future memory graph, not joined yet. 2026-10-17: 26 = episodic_agent. 2026-10-12: 18 = viewer3d and 19 = ltsm_agent were in use but MISSING from this table —
+Next free: **43** (39 = lthm_agent; 2026-12-27: 32 = sofa) (2026-11-14: 29 = nightstand, 30 = bed, 31 = toilet, all three classes of the one `countable_concept` binary. 2026-11-01: 27 = self_calibration, 28 = ltom_agent; DDS domain **5** is RESERVED for ltom's future memory graph, not joined yet. 2026-10-17: 26 = episodic_agent. 2026-10-12: 18 = viewer3d and 19 = ltsm_agent were in use but MISSING from this table —
 the same omission as 16 below; recorded now together with 25 = language_agent.) History: (15 = door_concept, 2026-07-26; 24 = kitchen_metaconcept, 2026-08-09 — the
 second meta-concept schema, RECTILINEAR. ★16 was already taken by scene_graph_viewer and was MISSING
 from this table — the exact omission that caused both collisions below; added now.) (2026-07: cabinet=21 and refrigerator=21 collided because cabinet was never
