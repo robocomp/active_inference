@@ -1119,7 +1119,8 @@ add_test(NAME staged_manifest_toilet_comma_decimals_rejected
 set_tests_properties(staged_manifest_toilet staged_manifest_toilet_comma_decimals_rejected PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
 # Class-card generation, Task 4: the synthetic-fit gate. One synthetic instance of a class (every graded size = prior mean + 1.5 sd) is born by
-# the agent's own tracker cycle and fitted by the engine; pass = one birth, converged, overall NEES inside the chi2 95 % band (a coverage choice).
+# the agent's own tracker cycle and fitted by the engine; pass = one birth, converged, every size closer
+# to the truth than the prior was (owner 12-28). Calibration (ANEES) is the engine's: printed, not a gate.
 # Run: LANG=es_ES.UTF-8 ./staged_class_fit_test <path-to-<class>.concept.toml>
 add_executable(staged_class_fit_test staged_class_fit_test.cpp ../src/countable_belief.cpp ../src/countable_config.cpp
                $ENV{ROBOCOMP}/classes/ConfigLoader/ConfigLoader.cpp)
@@ -1130,23 +1131,19 @@ target_compile_options(staged_class_fit_test PRIVATE -O2)
 target_link_libraries(staged_class_fit_test PRIVATE Eigen3::Eigen)
 set(HANDMADE_TOILET ${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest/toilet.concept.toml)
 set(STAGED_TOILET ${CMAKE_CURRENT_BINARY_DIR}/staged_toilet/toilet.concept.toml)
-# The gate registration is the half-arc (the robot's own side of the object). It passes on the hand-made and the staged toilet.
-# ⚠ HISTORY, for the owner's review: the half-arc was chosen as THE gate AFTER the full orbit failed on H (controller ruling, pending owner review).
-# The full orbit was the first registration; selecting the one that passes is a decision, not a test edit.
+# The gate registration is the half-arc (the robot's own side of the object).
 add_test(NAME staged_fit_handmade_toilet_halfarc COMMAND staged_class_fit_test ${HANDMADE_TOILET} --half-arc)
 add_test(NAME staged_fit_toilet_halfarc COMMAND sh -c "${STAGED_ASSEMBLE} && ./staged_class_fit_test ${STAGED_TOILET} --half-arc")
-# KNOWN FAILURE: on a full lap the engine's H is over-confident (H ANEES ~2.8 against the chi2(20) 95 % band [0.48, 1.71]; overall 5.1 / 4.5 against
-# [2.02, 4.17]), on the hand-made AND the staged toilet; w and h are inside. Diagnostics (round 3, scratch, not committed) did NOT remove it: b as a
-# field over bearing 2.80, iid per view 2.10 (still outside), a persistent b 20.9, two laps 4.34. It is the ENGINE finding, pinned by REGEX, not by WILL_FAIL:
-# the test passes only while the output says H is OUTSIDE its band, and fails on w or h outside, a crash, births != 1 or an unconverged update.
-set(FULLORBIT_PIN "ANEES H [0-9.]+ [^\n]*OUTSIDE")
-set(FULLORBIT_NOT "ANEES [wh] [0-9.]+ [^\n]*OUTSIDE;births = ;did not converge;non-finite;FAILED: seed;no etc/config")
-add_test(NAME staged_fit_handmade_toilet_fullorbit_KNOWN_FAILURE COMMAND staged_class_fit_test ${HANDMADE_TOILET})
-add_test(NAME staged_fit_toilet_fullorbit_KNOWN_FAILURE COMMAND sh -c "${STAGED_ASSEMBLE} && ./staged_class_fit_test ${STAGED_TOILET}")
-set_tests_properties(staged_fit_handmade_toilet_fullorbit_KNOWN_FAILURE staged_fit_toilet_fullorbit_KNOWN_FAILURE
-                     PROPERTIES PASS_REGULAR_EXPRESSION "${FULLORBIT_PIN}" FAIL_REGULAR_EXPRESSION "${FULLORBIT_NOT}")
-# NEGATIVE CONTROL: a truth 4 sd off the prior must fail the gate (on the half-arc registration, which passes at 1.5 sd).
-add_test(NAME staged_fit_negative_control_4sd COMMAND staged_class_fit_test ${HANDMADE_TOILET} --half-arc --offset-sd 4)
-set_tests_properties(staged_fit_negative_control_4sd PROPERTIES WILL_FAIL TRUE)
-set_tests_properties(staged_fit_handmade_toilet_halfarc staged_fit_toilet_halfarc staged_fit_handmade_toilet_fullorbit_KNOWN_FAILURE staged_fit_toilet_fullorbit_KNOWN_FAILURE staged_fit_negative_control_4sd
+# The full lap passes the same gate. The engine is over-confident there on H (ANEES ~2.8 when it was a gate, 12-08): an ENGINE finding, in the printed report.
+add_test(NAME staged_fit_handmade_toilet_fullorbit COMMAND staged_class_fit_test ${HANDMADE_TOILET})
+add_test(NAME staged_fit_toilet_fullorbit COMMAND sh -c "${STAGED_ASSEMBLE} && ./staged_class_fit_test ${STAGED_TOILET}")
+# NEGATIVE CONTROL: a card that claims its sizes ten times too exactly must be refused, for its sizes.
+add_test(NAME staged_fit_overclaimed_card_refused COMMAND ${CMAKE_CURRENT_LIST_DIR}/staged_overclaimed_control.sh ./staged_class_fit_test
+         ${HANDMADE_TOILET} ${CMAKE_CURRENT_LIST_DIR}/../../toilet_concept/etc/config.toml ${CMAKE_CURRENT_BINARY_DIR}/staged_toilet_overclaimed)
+# A truth 4 sd off the card is NOT refused any more (12-28: the pipeline draws the truth from the card, so it never meets that fault; the developer
+# judges the real sizes). The printed calibration must still show it.
+add_test(NAME staged_fit_4sd_shows_in_the_report COMMAND staged_class_fit_test ${HANDMADE_TOILET} --half-arc --offset-sd 4)
+set_tests_properties(staged_fit_4sd_shows_in_the_report PROPERTIES PASS_REGULAR_EXPRESSION "overall ANEES OUTSIDE the band")
+set_tests_properties(staged_fit_handmade_toilet_halfarc staged_fit_toilet_halfarc staged_fit_handmade_toilet_fullorbit staged_fit_toilet_fullorbit
+                     staged_fit_overclaimed_card_refused staged_fit_4sd_shows_in_the_report
                      PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})

@@ -24,7 +24,7 @@ static ConceptLoop make(std::int64_t timeout = 180000)
 }
 static VlmAnswer vlm(const char* label) { return {label, "d"}; }
 static const char* kCreateOk = R"({"status":"ok","stage":"gate","reason":"","staged_dir":"/tmp/staging/bathtub","class":"bathtub","shape":"parts"})";
-static const char* kCreateBox = R"({"status":"ok","stage":"gate","reason":"","staged_dir":"/tmp/staging/bathtub","class":"bathtub","shape":"box"})";
+static const char* kCreateBox = R"({"status":"ok","stage":"gate","reason":"","staged_dir":"/tmp/staging/bathtub","class":"bathtub","shape":"box","error_ratio":"1.36"})";
 static const char* kInstallOk = R"({"status":"ok","agent":"bathtub_concept","agent_id":41,"reason":""})";
 static const char* kAccepted = R"({"status":"ok","state":"permanent","reason":"","missing":""})";
 static const char* kRejected = R"({"status":"ok","state":"rejected","reason":"","missing":""})";
@@ -129,7 +129,8 @@ static void second_question()
     auto m = make(); to_trial(m, kCreateBox);
     f.names_seen = 3; f.size = {0.75f, 1.70f, 0.58f};
     CHECK(m.on_trial(f, 3000).text == "This is what I learned: a bathtub, 1.70 x 0.75 m and 0.58 m high. I model it as one solid box. "
-                                      "Its size still changes by about 12 cm between views, and I have started it 3 times. Is it right?");
+                                      "Its size still changes by about 12 cm between views, and I have started it 3 times. "
+                                      "In my synthetic test, its worst size was wrong by 1.36 times the error I claimed. Is it right?");
 }
 static void answers_to_the_second_question()
 {
@@ -198,16 +199,17 @@ static void trial_with_nothing_to_show()
 static void restart_during_a_trial()
 {
     auto l = make();
-    const TrialRecord r{.state = "trial", .cls = "bathtub", .label = "bathtub", .agent = "bathtub_concept", .run_dir = "/r", .shape = "box"};
+    const TrialRecord r{.state = "trial", .cls = "bathtub", .label = "bathtub", .agent = "bathtub_concept", .run_dir = "/r", .shape = "box", .error_ratio = "1.36"};
     const auto a = l.resume_trial(r);
     CHECK(a.kind == K::start_agent and a.text == "bathtub_concept" and l.busy());
     CHECK(l.on_candidate(cand(), 0, "").kind == K::none);
     CHECK(l.on_agent_started(true).kind == K::none and l.stage() == S::trial);
-    CHECK(l.on_trial(good(), 10).text.contains("one solid box"));
+    const std::string again = l.on_trial(good(), 10).text;
+    CHECK(again.contains("one solid box") and again.contains("1.36 times"));
     auto m = make(); m.resume_trial(r);
     const auto s = m.on_agent_started(false);                                          // a trial is not undone by a failed restart
     CHECK(s.kind == K::say and s.text.contains("did not start") and m.stage() == S::trial);
-    CHECK(make().resume_trial({.state = "permanent", .cls = "a", .label = "a", .agent = "a_concept", .run_dir = "/r", .shape = ""}).kind == K::none);
+    CHECK(make().resume_trial({.state = "permanent", .cls = "a", .label = "a", .agent = "a_concept", .run_dir = "/r", .shape = "", .error_ratio = ""}).kind == K::none);
 }
 static void asked_for_again()
 {

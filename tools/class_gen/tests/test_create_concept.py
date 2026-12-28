@@ -63,6 +63,13 @@ def test_stage_failure_stops_pipeline(tmp_path):
     assert "review" not in f.calls
 
 
+def test_the_calibration_is_reported_and_does_not_block(tmp_path):
+    """Owner 12-28: the gate blocks on what the card controls; the engine's calibration is a number for the developer."""
+    r = run(tmp_path, Fakes([OK], fit=(True, "exit 0: ANEES h 1.844 OUTSIDE\nworst error ratio 1.36\nstaged_class_fit_test OK")))
+    assert r["status"] == "ok" and r["error_ratio"] == "1.36"
+    assert json.loads((tmp_path / "staging/sofa/fit_gate.json").read_text()) == {"error_ratio": "1.36"}
+
+
 def test_review_reruns_from_objected_step(tmp_path):
     f = Fakes([Review(False, [Objection("sources", "quote does not say 0.9")]), OK])
     r = run(tmp_path, f)

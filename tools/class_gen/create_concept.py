@@ -10,6 +10,7 @@ import argparse
 import functools
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -195,6 +196,10 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
                     _log(log, {"round": round_, "stage": name, "ok": ok, "reason": why})
                     if not ok:
                         return fail(name, why)
+                    if name == "fit_gate":   # the engine's calibration on this card: reported to the developer, never a gate (owner 12-28)
+                        m = re.search(r"^worst error ratio (\d+\.\d+)$", why, re.M)
+                        res["error_ratio"] = m[1] if m else ""
+                        (staged / "fit_gate.json").write_text(json.dumps({"error_ratio": res["error_ratio"]}) + "\n", encoding="utf-8")
                 else:
                     rv = stages["review"](staged, tsv, staged / "review_log.jsonl")
                     last_objs = [f"{o.step}: {o.text}" for o in rv.objections]

@@ -16,10 +16,13 @@
 // Births. The tracker's birth hook is counted; every seed needs exactly 1.
 // Convergence. The persistent path's damped Gauss-Newton stops at 25 steps; the gate FAILS if ANY update did not converge (a capped update could
 // drop prior information that later converged updates would mask); whether the FIRST update capped is reported.
-// Gate = ANEES over kSeeds noise seeds (a compute choice). With e = (w, h, H)_est - truth and Sigma the belief's covariance block, per-seed
-// NEES = e' Sigma^-1 e; the SUM over N seeds is chi2(3N) if the engine is calibrated, and per dim the sum of z^2 is chi2(N). PASS needs the
-// overall sum and each dim's sum inside the two-sided 95 % chi2 band (exact, by the incomplete gamma, computed). THE 95 % BAND IS A COVERAGE CHOICE (5 % false
-// alarm per quantity by construction), not a model threshold. Errors share the truth across seeds (only the noise and the shared-error draw vary).
+// Gate (owner ruling 12-28): what the CARD controls. In every seed one birth, a belief and converged updates; and per size dim the RMS error over the
+// seeds below the prior's own error |k sd|: the fit must bring the size closer to the truth than the card's mean already was. A comparison, no limit
+// to tune; it needs k != 0.
+// REPORTED, not blocking: calibration, which is the ENGINE's. ANEES over kSeeds noise seeds: with e = (w, h, H)_est - truth and Sigma the belief's
+// covariance block, the SUM of e' Sigma^-1 e over N seeds is chi2(3N) if calibrated, per dim the sum of z^2 is chi2(N); printed against the two-sided
+// 95 % band. The last line gives the worst dim's sqrt(mean z^2): the real error in units of the error the belief claims. The developer sees it.
+// Until 12-28 the band was the gate; the frozen engine's own hand-made classes fail it.
 // The measurements carry the shared errors the engine is TOLD, staged as the fitter does (rc::persistent_latent_inputs, rc::rho_camera on the
 // viewpoint separation, rho_chain): b_cam is generated as the AR(1) process those per-update rhos imply, b_k = rho_k b_(k-1) + sqrt(1 - rho_k^2)
 // sd e_k; the pose-chain error e is persistent (the pose is the odometry here, c = 0, rho_chain = 1). Ego-motion (fresh) is zero: captures at rest.
@@ -120,7 +123,7 @@ struct TestInst
     std::vector<int> assigned_mask_idxs;
 };
 
-// Seeds: a COMPUTE CHOICE (20 independent noise draws, ~0.1-0.5 s each), not a model number. The gate is the AVERAGE NEES over them: the sum of N
+// Seeds: a COMPUTE CHOICE (20 independent noise draws, ~0.1-0.5 s each), not a model number. Calibration is the AVERAGE NEES over them: the sum of N
 // per-seed NEES is chi2(3N) when the engine is calibrated (per dim chi2(N)), a far sharper test than one draw, whose chi2(3) band accepts a
 // covariance 4x too small or 10x too large.
 constexpr int kSeeds = 20;
@@ -421,7 +424,7 @@ int main(int argc, char** argv)
         };
 
         std::printf("%s registration, %d seeds, %d views each\n", half_arc ? "half-arc (front side, 180 deg)" : "full orbit", kSeeds, 72);
-        double sum_nees = 0.0, sum_z2[3] = {0, 0, 0};
+        double sum_nees = 0.0, sum_z2[3] = {0, 0, 0}, sum_e2[3] = {0, 0, 0};
         int tot_births = 0, tot_up = 0, any_first_capped = 0, tot_unconv = 0, n_state = 0, n_fail = 0, n_nostate = 0;
         for (unsigned seed = 0; seed < unsigned(kSeeds); ++seed)
         {
@@ -433,7 +436,7 @@ int main(int argc, char** argv)
             const double nees = r.e.dot(r.C.ldlt().solve(r.e));
             if (not std::isfinite(nees)) { ++n_nostate; ++n_fail; std::printf("  seed %2u: FAILED, non-finite covariance\n", seed); continue; }
             ++n_state; sum_nees += nees;
-            for (int a = 0; a < 3; ++a) sum_z2[a] += r.e(a) * r.e(a) / r.C(a, a);
+            for (int a = 0; a < 3; ++a) { sum_z2[a] += r.e(a) * r.e(a) / r.C(a, a); sum_e2[a] += r.e(a) * r.e(a); }
             std::printf("  seed %2u: births %d updates %d unconverged %d first-capped %d  NEES %.3f  err (w,h,H) %+.4f %+.4f %+.4f%s%s\n", seed, r.births, r.updates,
                         r.unconverged, int(r.first_capped), nees, r.e(0), r.e(1), r.e(2), r.fail_msg.empty() ? "" : "  FAILED: ", r.fail_msg.c_str());
         }
@@ -445,18 +448,26 @@ int main(int argc, char** argv)
             const int N = n_state;   // the ANEES is over the seeds that have a belief
             const double lo3 = chi2_quantile(3 * N, 0.025), hi3 = chi2_quantile(3 * N, 0.975), lo1 = chi2_quantile(N, 0.025), hi1 = chi2_quantile(N, 0.975);
             std::printf("ANEES overall %.3f (sum %.2f, chi2(%d) 95%% [%.2f, %.2f] -> ANEES band [%.3f, %.3f])\n", sum_nees / N, sum_nees, 3 * N, lo3, hi3, lo3 / N, hi3 / N);
-            if (not (sum_nees >= lo3 and sum_nees <= hi3)) { std::printf("  overall ANEES OUTSIDE the band\n"); pass = false; }
+            if (not (sum_nees >= lo3 and sum_nees <= hi3)) std::printf("  overall ANEES OUTSIDE the band\n");
             const char* nm[3] = {"w", "h", "H"};
             for (int a = 0; a < 3; ++a)
             {
                 const bool in = sum_z2[a] >= lo1 and sum_z2[a] <= hi1;
                 std::printf("ANEES %s %.3f (sum %.2f, chi2(%d) 95%% [%.2f, %.2f] -> [%.3f, %.3f]) %s\n", nm[a], sum_z2[a] / N, sum_z2[a], N, lo1, hi1, lo1 / N, hi1 / N,
                             in ? "inside" : "OUTSIDE");
-                pass = pass and in;
             }
+            const double prior_err[3] = {std::abs(offset_sd * bp.prior_footprint_std), std::abs(offset_sd * dstd), std::abs(offset_sd * bp.prior_height_std)};
+            for (int a = 0; a < 3; ++a)
+            {
+                const double rms = std::sqrt(sum_e2[a] / N);
+                const bool closer = rms < prior_err[a];
+                std::printf("size %s: rms error %.4f m, the prior's %.4f m: %s\n", nm[a], rms, prior_err[a], closer ? "closer" : "NOT CLOSER");
+                pass = pass and closer;
+            }
+            std::printf("worst error ratio %.2f\n", std::sqrt(*std::max_element(sum_z2, sum_z2 + 3) / N));
         }
         else pass = false;
-        if (not pass) return fail("a gate failed: " + std::to_string(n_fail) + " seed(s) failed, or ANEES outside the chi2 95 % band (see above)");
+        if (not pass) return fail("a gate failed: " + std::to_string(n_fail) + " seed(s) failed, or a size no closer than the prior (see above)");
     }
     catch (const std::exception& ex) { return fail(ex.what()); }
     std::printf("staged_class_fit_test OK\n");

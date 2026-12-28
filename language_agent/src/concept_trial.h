@@ -19,7 +19,8 @@
 
 namespace rc::chat
 {
-struct TrialRecord { std::string state, cls, label, agent, run_dir, shape; };   // shape: "box" = one solid box
+struct TrialRecord { std::string state, cls, label, agent, run_dir, shape, error_ratio; };   // shape: "box" = one solid box. error_ratio: the
+// synthetic test's worst size error in units of the error the engine claimed ("1.36"; "" = not recorded)
 
 [[nodiscard]] inline std::optional<TrialRecord> read_trial(const std::filesystem::path& run_dir)
 {
@@ -28,7 +29,7 @@ struct TrialRecord { std::string state, cls, label, agent, run_dir, shape; };   
     const std::string s{std::istreambuf_iterator<char>(f), {}};
     const auto o = QJsonDocument::fromJson(QByteArray::fromStdString(s)).object();
     const auto get = [&](const char* k) { return o.value(QLatin1String(k)).toString().toStdString(); };
-    TrialRecord r{get("state"), get("class"), get("label"), get("agent"), run_dir.string(), get("shape")};
+    TrialRecord r{get("state"), get("class"), get("label"), get("agent"), run_dir.string(), get("shape"), get("error_ratio")};
     if (r.state.empty() or r.cls.empty() or r.label.empty() or r.agent.empty()) return std::nullopt;
     return r;
 }

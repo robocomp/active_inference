@@ -109,3 +109,11 @@ def test_the_trial_says_whether_the_card_is_one_box(repo, staged, tmp_path, n, s
         f.write('[[shape.part]]\nname = "p"\n' * n)
     assert ic.install(staged, set(), repo, tmp_path)["status"] == "ok"
     assert json.loads((tmp_path / "trial.json").read_text())["shape"] == shape
+
+
+@pytest.mark.parametrize("report, ratio", [('{"error_ratio": "1.36"}', "1.36"), (None, "")])
+def test_the_trial_keeps_the_synthetic_error_ratio(repo, staged, tmp_path, report, ratio):
+    if report:
+        (staged / "fit_gate.json").write_text(report)
+    assert ic.install(staged, set(), repo, tmp_path)["status"] == "ok"
+    assert json.loads((tmp_path / "trial.json").read_text())["error_ratio"] == ratio

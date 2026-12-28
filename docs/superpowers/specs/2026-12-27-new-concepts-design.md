@@ -72,6 +72,9 @@ If the robot restarts during a trial, the record says so and the robot asks the 
 ## Quality of the card
 
 - The two test flags are not used. A card that fails the synthetic-fit gate is not installed, and the developer cannot override it.
+  **Amended by the owner 12-28:** the gate blocks only on what the card controls: one birth, a converged fit, and every size closer to the truth
+  than the card's prior was. The engine's calibration no longer blocks; the second question states it. Reason: the frozen engine's own hand-made
+  classes fail the calibration test, so it graded the engine and not the card.
 - When the sizes of the parts have no source, the card is one solid box, stated as such in the second question.
 - The installer requires `[shape].layer_spread_m`, how far the real object departs from its box. The 12-20 card had none. The generator must
   fill it from sourced part sizes, else from model knowledge of the class, flagged in the card. The second is a NEW use of the 12-19 ruling on

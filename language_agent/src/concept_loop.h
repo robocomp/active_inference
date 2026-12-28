@@ -123,7 +123,7 @@ public:
         if (busy() or parked_.contains(o.id)) return {};
         obs_ = o; stage_ = Stage::looking;
         place_ = where.empty() ? std::format("in {}", o.room_name) : std::string(where);
-        label_.clear(); agent_.clear(); shape_.clear();
+        label_.clear(); agent_.clear(); shape_.clear(); error_ratio_.clear();
         trial_start_ms_ = -1; stop_asked_ = resumed_ = never_started_ = reject_ = false;
         facts_ = {};
         return {Action::look, {}};
@@ -199,6 +199,7 @@ public:
         const std::string staged = concept_detail::json_str(json_line, "staged_dir");
         if (staged.empty()) return fail("Creating the concept reported no staged directory.");
         shape_ = concept_detail::json_str(json_line, "shape");
+        error_ratio_ = concept_detail::json_str(json_line, "error_ratio");
         stage_ = Stage::installing;
         return {Action::run_install, staged};
     }
@@ -232,7 +233,7 @@ public:
     Action resume_trial(const TrialRecord& r)
     {
         if (busy() or r.state != "trial") return {};
-        obs_ = {}; label_ = r.label; agent_ = r.agent; shape_ = r.shape;
+        obs_ = {}; label_ = r.label; agent_ = r.agent; shape_ = r.shape; error_ratio_ = r.error_ratio;
         resumed_ = true; stop_asked_ = never_started_ = reject_ = false; trial_start_ms_ = -1; facts_ = {};
         stage_ = Stage::starting;
         return {Action::start_agent, agent_};
@@ -336,6 +337,7 @@ private:
         if (shape_ == "box") q += "I model it as one solid box. ";
         q += std::format("Its size still changes by about {} cm between views", std::lround(100.f * f.size_sd));
         if (f.names_seen > 1) q += std::format(", and I have started it {} times", f.names_seen);
+        if (not error_ratio_.empty()) q += std::format(". In my synthetic test, its worst size was wrong by {} times the error I claimed", error_ratio_);
         return q + ". Is it right?";
     }
 
@@ -358,7 +360,7 @@ private:
     ResidualObs obs_;
     TrialFacts facts_;
     std::int64_t asked_ms_ = 0, trial_start_ms_ = -1;
-    std::string place_, label_, agent_, shape_;
+    std::string place_, label_, agent_, shape_, error_ratio_;
     bool stop_asked_ = false, resumed_ = false, never_started_ = false, reject_ = false;
     bool plain_answers_ = true;   // nothing else has been written since the second question
     std::vector<std::string> detected_, creatable_;
