@@ -18,16 +18,20 @@ python3 tools/attentive_robot/evidence/run.py follow readings.jsonl geometry.jso
 
 ## Geometry input
 
-One JSON object per line. Each snapshot replaces the previous one and applies only to captures at or after its `stamp` (host epoch ms). Units are room-frame metres.
+One JSON object per line. Each snapshot replaces the previous one and applies only to captures at or after its `stamp` (host epoch ms). Units are room-frame metres. The [geometry producer](../geometry/README.md) writes this format from ZED depth.
 
 ```json
 {"stamp":1798488896000,"frame":"room",
- "floor":{"z":0.0,"sigma":0.02,"source":"room_fit"},
- "clear_floor":[{"polygon":[[0,0],[2,0],[2,2],[0,2]],"source":"zed_depth"}],
- "furniture":[{"kind":"bed","polygon":[[4,0],[6,0],[6,2],[4,2]],"support_z":0.5,"source":"furniture_fit"}]}
+ "floor":{"z":0.0,"sigma":0.02,"source":"zed_depth","stamp":1798488895900},
+ "clear_floor":[{"polygon":[[0,0],[2,0],[2,2],[0,2]],"source":"zed_depth","stamp":1798488893400}],
+ "furniture":[{"kind":"bed","polygon":[[4,0],[6,0],[6,2],[4,2]],"support_z":0.5,"source":"furniture_fit","stamp":1798488895700}]}
 ```
 
-Accepted sources are `zed_depth`, `lidar`, `room_fit` and `furniture_fit`. The source name is the producer's declaration, so provenance still needs an audit. A malformed or unsourced region makes the whole snapshot unknown, because skipping it could hide furniture. List furniture of any kind. Only `bed` and `sofa` can count as support.
+The floor and every region carry the stamp of the sensor frame that observed them. Each must be 0 to 5000 ms old at the posture capture and not older than the trial. The snapshot stamp never makes them younger, so sending old evidence again does not refresh it. A region stamped later than its snapshot invalidates the snapshot.
+
+`clear_floor` and `furniture` must both be present. An empty list means nothing was found. A missing or null list means nobody looked, and support is unknown. Furniture with a null `stamp` or `support_z`, or too old, still blocks floor but cannot count as support.
+
+Accepted sources are `zed_depth`, `lidar`, `room_fit` and `furniture_fit`. The source name is the producer's declaration, so provenance still needs an audit. A malformed or unsourced region makes the whole snapshot unknown, because skipping it could hide furniture. List furniture of any kind. Only `bed` and `sofa` can count as support. The source `assumed` belongs to `replay --assume-clear-floor`, an offline diagnostic without an age. `follow` rejects it.
 
 ## Decisions the contract leaves open
 

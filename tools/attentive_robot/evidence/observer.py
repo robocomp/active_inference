@@ -16,6 +16,7 @@ SHOULDERS, HIPS = (2, 5), (8, 11)           # BODY_18 right and left
 JOINTS = 18
 OBSERVED = {"zed_depth", "lidar", "room_fit", "furniture_fit"}
 FIXTURE = {"synthetic", "assumed"}          # accepted only when explicitly enabled
+MAX_AGE_MS = 5000                           # oldest geometry evidence allowed at a capture
 SETTLE_MS = 50                              # wait for a second person written for the same capture
 
 
@@ -75,11 +76,29 @@ def inside(point, polygon):
 
 
 class Geometry:
-    """Room snapshots, each an epoch stamp, frame, floor, clear_floor list and furniture list."""
+    """Room snapshots, each an epoch stamp, frame, floor, clear_floor list and furniture list.
 
-    def __init__(self, allow_fixture=False):
+    The floor and every region carry the stamp of the sensor frame that observed them. The
+    snapshot stamp says when it was assembled and never makes its contents younger.
+    """
+
+    def __init__(self, allow_fixture=False, not_before_ms=None):
         self.sources = OBSERVED | (FIXTURE if allow_fixture else set())
-        self.snapshots = []
+        self.reset(not_before_ms)
+
+    def reset(self, not_before_ms=None):
+        """New trial. Evidence observed before not_before_ms (epoch) is never used."""
+        self.snapshots, self.not_before = [], not_before_ms
+
+    def _stamped(self, item, snap):
+        """Structural check. A region cannot be younger than the snapshot that reports it."""
+        return item.get("source") == "assumed" or (number(item.get("stamp")) and item["stamp"] <= snap["stamp"])
+
+    def _fresh(self, item, epoch_ms):
+        if item["source"] == "assumed":     # offline diagnostic, unreachable without allow_fixture
+            return True
+        return (0 <= epoch_ms - item["stamp"] <= MAX_AGE_MS and
+                (self.not_before is None or item["stamp"] >= self.not_before))
 
     def add(self, snapshot):
         if not isinstance(snapshot, dict) or not number(snapshot.get("stamp")):
@@ -111,22 +130,33 @@ class Geometry:
         if snap.get("frame") != "room":
             return unknown("geometry_not_in_room_frame", age_ms=age)
         floor = snap["floor"] if isinstance(snap.get("floor"), dict) else {}
-        clear = snap.get("clear_floor") or []
-        furniture = snap.get("furniture") or []
+        clear, furniture = snap.get("clear_floor"), snap.get("furniture")
         if not (floor.get("source") in self.sources and number(floor.get("z")) and
                 number(floor.get("sigma")) and 0 <= floor["sigma"] <= .10):
             return unknown("floor_not_estimated", age_ms=age)
+        # An absent list means nobody looked. Only an explicit empty list says nothing was found.
+        if not isinstance(clear, list) or not isinstance(furniture, list):
+            return unknown("geometry_incomplete", age_ms=age)
         # A malformed or unsourced region invalidates the snapshot. Skipping it could hide furniture.
         if not all(isinstance(r, dict) and r.get("source") in self.sources and self._polygon(r.get("polygon"))
-                   for r in [*clear, *furniture]) or not all(number(f.get("support_z")) for f in furniture):
+                   for r in [*clear, *furniture]) or not all(
+                       f.get("support_z") is None or number(f["support_z"]) for f in furniture):
             return unknown("geometry_invalid", age_ms=age)
+        # Unconfirmed furniture (null stamp) is legal. It blocks floor and can never be a support.
+        if not all(self._stamped(r, snap) for r in [floor, *clear, *(f for f in furniture
+                                                                      if f.get("stamp") is not None)]):
+            return unknown("geometry_unstamped_or_future", age_ms=age)
+        if not self._fresh(floor, epoch_ms):
+            return unknown("floor_stale", age_ms=age)
         evidence = dict(age_ms=age, floor_source=floor["source"], floor_sigma_m=floor["sigma"],
                         torso_above_floor_m=round(torso["z"] - floor["z"], 3))
         under = [f for f in furniture if inside(torso["xy"], f["polygon"])]
         touched = [f for f in furniture if any(inside(p, f["polygon"]) for p in torso["points"])]
-        resting = [f for f in under if f.get("kind") in ("bed", "sofa")
+        resting = [f for f in under if f.get("kind") in ("bed", "sofa") and f.get("support_z") is not None
+                   and (f.get("stamp") is not None or f["source"] == "assumed") and self._fresh(f, epoch_ms)
                    and 0 <= torso["z"] - f["support_z"] <= .40]
-        cleared = [next((c for c in clear if inside(p, c["polygon"])), None) for p in torso["points"]]
+        seen = [[c for c in clear if inside(p, c["polygon"])] for p in torso["points"]]
+        cleared = [next((c for c in cs if self._fresh(c, epoch_ms)), None) for cs in seen]
         on_floor = all(cleared) and 0 <= torso["z"] - floor["z"] <= .35
         if len(resting) > 1 or len(under) > 1 or (resting and on_floor):
             return unknown("overlap", **evidence)
@@ -137,10 +167,12 @@ class Geometry:
         if touched:
             return unknown("furniture_overlap", **evidence)
         if not all(cleared):
-            return unknown("floor_not_observed_clear", **evidence)
+            return unknown("clear_floor_stale" if all(seen) else "floor_not_observed_clear", **evidence)
         if not on_floor:
             return unknown("height_outside_floor_band", **evidence)
+        stamps = [c["stamp"] for c in [floor, *cleared] if c["source"] != "assumed"]
         return "floor", dict(evidence, reason="clear_floor",
+                             evidence_age_ms=round(epoch_ms - min(stamps)) if stamps else None,
                              source=sorted({c["source"] for c in cleared}))
 
 
