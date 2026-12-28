@@ -26,3 +26,10 @@ target_include_directories(denied_places_test PRIVATE ../src ../../common ../../
 target_compile_options(denied_places_test PRIVATE -O2)
 target_link_libraries(denied_places_test PRIVATE Eigen3::Eigen)
 add_test(NAME denied_places_test COMMAND denied_places_test)
+
+# No run over a place a person gave to another class (cabinet_kitchen.h, keep_free_side). Run: ./taken_place_test
+add_executable(taken_place_test taken_place_test.cpp)
+target_include_directories(taken_place_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(taken_place_test PRIVATE -O2)
+target_link_libraries(taken_place_test PRIVATE Eigen3::Eigen)
+add_test(NAME taken_place_test COMMAND taken_place_test)

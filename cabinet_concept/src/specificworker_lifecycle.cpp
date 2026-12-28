@@ -463,6 +463,7 @@ void SpecificWorker::run_kitchen_model()
         tmpl.scene_objects = read_scene_objects();
         tmpl.scene_objects.insert(tmpl.scene_objects.end(), denied_places_.begin(), denied_places_.end());
     }
+    tmpl.taken_places = denied_places_;   // and no run is drawn over one, however long (KitchenManager::keep_free_side)
 
     // FREE-SPACE CARVE (evidence of absence) — the complement to the grow-only extent. Feed the room-frame LiDAR
     // sweep into the frame; WallRunBelief::accumulate_freespace marches each ray against the run's box and, for a

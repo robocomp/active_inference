@@ -19,6 +19,7 @@
 #include <numbers>
 #include <ranges>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <Eigen/Core>
@@ -265,6 +266,12 @@ public:
         for (std::size_t k = 0; k < K; ++k)
         {
             auto& c = cells_[k];
+            if (not frame_template.taken_places.empty())
+            {
+                keep_free_side(c, frame_template.taken_places, cpts[k], cR[k]);
+                cell_mass[k] = 0.0;
+                for (const float R : cR[k]) cell_mass[k] += baseR / R;   // R = baseR / r: the responsibility of the points that stay
+            }
             c.diag.n_route = static_cast<int>(cpts[k].size());
             // Along-wall SPAN of this cell's routed points = coverage evidence. A run is an EXTENDED object; a
             // near-zero span means the mass is a point cluster (the tail of the adjacent wall's run leaking
@@ -409,6 +416,49 @@ public:
         // the top of the next cycle once the streak holds). Without this pass an active cell is immortal: mask
         // absence deliberately does not fade a born run, and the free-space carve only reshapes it.
         accumulate_absence(mp, frame_template);
+    }
+
+    // A place a person gave to another class cuts the wall: a run is ONE solid, so it stands on one side of the place. The cell keeps the
+    // points of one free stretch, its run's own (the one its centre is in) or, with no run, the one with most points. Without this the points left
+    // on both sides of the place seed one run through it: engulfment (a fraction of the RUN) never sees a long run over a short place, and the
+    // exclusion factor only pulls an end back (live run ncVanity1, 2026-12-28). A run whose centre is in the place has no side: it goes.
+    static void keep_free_side(KitchenCellRun& c, const std::vector<SceneObjectBox>& taken, std::vector<Eigen::Vector3f>& pts, std::vector<float>& R)
+    {
+        std::vector<std::pair<float, float>> cuts;   // along-wall intervals of the places this cell's solid would meet
+        for (const auto& o : taken)
+        {
+            float t0, t1, s0, s1;
+            obb_shadow_on_chart(o, c.chart, t0, t1, s0, s1);
+            if (s1 <= 0.0f or s0 >= c.tier_prior.d_mean or o.z1 <= c.tier_prior.z0_mean or o.z0 >= c.tier_prior.z1_mean) continue;
+            if (t1 <= 0.0f or t0 >= c.chart.W) continue;
+            cuts.emplace_back(t0, t1);
+        }
+        if (cuts.empty()) return;
+        std::ranges::sort(cuts);
+        // the free stretch t is in: how many places lie wholly below it; -1 inside a place
+        const auto stretch = [&](float t)
+        {
+            int n = 0;
+            for (const auto& [a, b] : cuts) { if (t >= a and t <= b) return -1; n += t > b ? 1 : 0; }
+            return n;
+        };
+        if (c.active())
+        {
+            const auto& s = c.belief->state();
+            if (stretch(0.5f * (s.t0 + s.t1)) < 0) { c.belief.reset(); c.existence = 0.0f; c.cov_ema = 0.0f; c.diag.retire_streak = 0; }
+        }
+        std::vector<int> side(pts.size()), n_on(cuts.size() + 1, 0);
+        for (std::size_t i = 0; i < pts.size(); ++i)
+        {
+            side[i] = stretch((Eigen::Vector2f(pts[i].x(), pts[i].y()) - c.chart.A).dot(c.chart.u));
+            if (side[i] >= 0) ++n_on[static_cast<std::size_t>(side[i])];
+        }
+        const int keep = c.active() ? stretch(0.5f * (c.belief->state().t0 + c.belief->state().t1))
+                                    : static_cast<int>(std::ranges::max_element(n_on) - n_on.begin());
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < pts.size(); ++i)
+            if (side[i] == keep) { pts[n] = pts[i]; R[n] = R[i]; ++n; }
+        pts.resize(n); R.resize(n);
     }
 
     // A run is "engulfed" when its box overlaps some scene object by ≥ engulf_frac along ALL THREE run axes
