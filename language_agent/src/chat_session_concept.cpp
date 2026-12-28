@@ -23,6 +23,7 @@
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
+#include "../../common/graph_provenance/creation_stamp.h"   // rc::provenance::now_ms
 #include "concept_view.h"
 #include "image_prep.h"
 #include "remembered_goto.h"   // turn_to_face_deg
@@ -337,10 +338,82 @@ bool ChatSession::concept_consume_message(const QString& text)
     }
     if (act.kind == ConceptLoop::Action::none)
         if (const auto label = requested_concept(msg, concept_vocabulary()); label.has_value()) act = concept_loop_.on_request(*label);
+    if (act.kind == ConceptLoop::Action::none and concept_loop_.stage() == before) act = concept_named(msg);
     if (act.kind == ConceptLoop::Action::none) return false;   // the message is the person's business as usual
     push_history({{"role", "user"}, {"content", text}});       // before the loop's own words
     concept_handle(act);
     return true;
+}
+
+// "sofa_1 is an armchair", "that is a bathroom vanity": the developer names an object the robot holds.
+ConceptLoop::Action ChatSession::concept_named(const std::string& msg)
+{
+    const std::string room = rc::room::resolve_frame(*G_, "room");
+    std::vector<ConceptObject> held;
+    std::vector<std::string> names;
+    for (const auto& n : G_->get_nodes_by_type("object"))
+        if (auto o = concept_object(n, room); o.has_value()) { names.push_back(o->name); held.push_back(std::move(*o)); }
+    const auto accepted = concept_accepted_labels();
+    const auto said = named_object(msg, names, accepted);
+    if (not said.has_value()) return {};
+    const std::string cls = concept_view::slug(said->label);
+    const ConceptObject* o = nullptr;
+    if (not said->object.empty()) o = &held[static_cast<std::size_t>(std::ranges::find(names, said->object) - names.begin())];
+    else
+    {   // "that": what the camera has in front of it and is not held as that class already
+        std::vector<const ConceptObject*> ahead;
+        for (const auto& h : held)
+        {
+            const auto T = inner_->get_transformation_matrix("body", h.name);
+            if (not T.has_value() or rc::reported::class_of_node(h.name) == cls) continue;
+            if (std::abs(turn_to_face_deg(T->translation().x(), T->translation().y())) <= front_half_fov_deg()) ahead.push_back(&h);
+        }
+        if (ahead.empty()) return {};                                    // nothing held in view: the message is ordinary talk
+        if (ahead.size() > 1)
+        {
+            std::string list;
+            for (const auto* a : ahead) list += (list.empty() ? "" : ", ") + a->name;
+            return {ConceptLoop::Action::say, std::format("I hold several things there: {}. Which one is {}? Write for example \"{} is {}\".", list,
+                                                          concept_names::with_article(said->label), ahead.front()->name, concept_names::with_article(said->label))};
+        }
+        o = ahead.front();
+    }
+    // The place travels with the claim, to the centimetre (rc::kPlaceRounding in the engine).
+    const auto cm = [](double v) { return static_cast<float>(std::round(100.0 * v) / 100.0); };
+    const auto& T = o->room_from_object;
+    const rc::reported::Place at{room, cm(T.translation().x()), cm(T.translation().y()), cm(std::atan2(T.linear()(1, 0), T.linear()(0, 0))), cm(o->size.w), cm(o->size.d)};
+    const std::string held_as = rc::reported::class_of_node(o->name);
+    ConceptLoop::Named n{.object = o->name, .held_as = rc::reported::label_of_class(held_as), .give = rc::reported::encode_class({o->name, cls, at}),
+                         .back = rc::reported::encode_class({o->name, held_as, at})};
+    n.has_concept = cls == held_as or QFile::exists(QDir(q(cfg_.concept_cfg.repo)).absoluteFilePath(q("common/concept_manifest/" + cls + ".concept.toml")));
+    n.running = cls == held_as or not fleet::find_pids("/proc", cls + "_concept").empty();
+    concept_loop_.set_vocabulary(accepted, concept_vocabulary());
+    const auto act = concept_loop_.on_named(n, said->label, wall_ms());
+    if (concept_loop_.stage() != ConceptLoop::Stage::asked or not concept_loop_.naming()) return act;
+    concept_obs_ = {};
+    concept_obs_.id = o->id; concept_obs_.name = o->name; concept_obs_.room_name = room;
+    concept_obs_.x = at.x; concept_obs_.y = at.y; concept_obs_.w = at.w; concept_obs_.d = at.d; concept_obs_.h = o->size.h; concept_obs_.yaw = at.yaw;
+    concept_named_ = QJsonObject{{"object", q(o->name)}, {"give", q(n.give)}, {"back", q(n.back)}};
+    concept_named_words_ = msg;
+    concept_phase_ = ConceptPhase::none;
+    concept_run_dir_.clear(); concept_description_.clear(); concept_vlm_label_.clear();
+    concept_views_.clear(); concept_starts_.clear();
+    log_.write("concept_named", concept_named_);
+    return act;
+}
+
+// The person's word on the class of an object, to LTOM (the agents read it from there). One claim at a time: a newer one replaces it.
+void ChatSession::concept_send_claim(const std::string& target)
+{
+    const std::string object = target.substr(0, target.find('#'));
+    HumanClaim c{.kind = "observes", .value = rc::reported::encode_claim({rc::reported::Predicate::is_a, target}), .words = concept_named_words_};
+    if (posted_claim_.has_value()) intention_.clear_claim();
+    posted_claim_.reset();
+    const auto stamp = intention_.post_claim(c);
+    log_.write("concept_claim", QJsonObject{{"value", q(c.value)}, {"posted", stamp.has_value()}});
+    if (stamp.has_value())
+        posted_claim_ = PostedClaim{.claim = c, .readback = {}, .object_name = object, .stamp = *stamp, .posted_ms = static_cast<std::int64_t>(rc::provenance::now_ms())};
+    else say_now("I could not write it to the graph; nothing was stored.");
 }
 
 // ── action -> handler ───────────────────────────────────────────────────────────────────────────────────────────
@@ -358,12 +431,18 @@ void ChatSession::concept_handle(const ConceptLoop::Action& act)
             concept_ask_turn_ = user_turn_;   // every question the loop asks is answered by a LATER message
             concept_asked_ms_ = wall_ms();
             concept_open_said_ = false;
-            concept_overlay_pending_ = concept_loop_.stage() == ConceptLoop::Stage::asked;   // shown WITH the question (owner 12-19)
+            concept_overlay_pending_ = concept_loop_.stage() == ConceptLoop::Stage::asked and not concept_loop_.naming();   // shown WITH the question (owner 12-19)
             break;
         case K::look: concept_capture(); break;
         case K::ask_vlm: concept_send_vlm(); break;
         case K::run_create:
         {
+            if (concept_loop_.naming())   // nothing was looked at: the folder starts here
+            {
+                concept_run_dir_ = QDir(q(cfg_.concept_cfg.runs_dir)).absoluteFilePath(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss") + "_named");
+                QDir().mkpath(concept_run_dir_);
+                concept_write("handover.json", QJsonDocument(concept_named_).toJson());   // a restart during the trial finds the claims here
+            }
             // The run folder takes the label's name now that it is known.
             const QDir old(concept_run_dir_);
             const QString renamed = QDir::cleanPath(old.absolutePath() + "/../" +
@@ -402,6 +481,10 @@ void ChatSession::concept_handle(const ConceptLoop::Action& act)
             break;
         }
         case K::report: concept_report(act.text); break;
+        case K::send_claim:
+            concept_send_claim(act.text);
+            concept_handle(concept_loop_.on_claim_sent());
+            break;
     }
     residual_watch_.set_busy(concept_loop_.busy());
 }
@@ -784,6 +867,17 @@ void ChatSession::concept_write(const char* file, const QByteArray& bytes) const
 
 // ── the trial ───────────────────────────────────────────────────────────────────────────────────────────────────
 
+std::optional<ChatSession::ConceptObject> ChatSession::concept_object(const DSR::Node& n, const std::string& room) const
+{
+    const auto w = G_->get_attrib_by_name<width_m_att>(n);
+    const auto d = G_->get_attrib_by_name<depth_m_att>(n);
+    const auto h = G_->get_attrib_by_name<height_m_att>(n);
+    if (not (w.has_value() and d.has_value() and h.has_value())) return std::nullopt;
+    const auto T = inner_->get_transformation_matrix(room, n.name());
+    if (not T.has_value()) return std::nullopt;
+    return ConceptObject{.id = n.id(), .name = n.name(), .room = room, .room_from_object = *T, .size = {*w, *d, *h}};
+}
+
 /// The object of the new class that holds the place of the cluster (after a restart the cluster is not known: any object of the class).
 std::optional<ChatSession::ConceptObject> ChatSession::concept_trial_object() const
 {
@@ -792,14 +886,8 @@ std::optional<ChatSession::ConceptObject> ChatSession::concept_trial_object() co
     {
         const auto st = G_->get_attrib_by_name<object_subtype_att>(n);
         if ((st.has_value() and not st->empty() ? st.value() : n.name().substr(0, n.name().find_last_of('_'))) != concept_view::slug(concept_loop_.label())) continue;
-        const auto w = G_->get_attrib_by_name<width_m_att>(n);
-        const auto d = G_->get_attrib_by_name<depth_m_att>(n);
-        const auto h = G_->get_attrib_by_name<height_m_att>(n);
-        if (not (w.has_value() and d.has_value() and h.has_value())) continue;
-        const auto T = inner_->get_transformation_matrix(room, n.name());
-        if (not T.has_value()) continue;
-        ConceptObject o{.id = n.id(), .name = n.name(), .room = room, .room_from_object = *T, .size = {*w, *d, *h}};
-        if (concept_obs_.id == 0 or o.covers(concept_obs_.x, concept_obs_.y)) return o;
+        auto o = concept_object(n, room);
+        if (o.has_value() and (concept_obs_.id == 0 or o->covers(concept_obs_.x, concept_obs_.y))) return o;
     }
     return std::nullopt;
 }
@@ -812,7 +900,8 @@ TrialFacts ChatSession::concept_trial_facts(const std::optional<ConceptObject>& 
     if (o.has_value())
     {
         const auto& now = residual_reader_.components();
-        f.dissolved = concept_obs_.id != 0 ? residual_grid::gone(now, concept_obs_.x, concept_obs_.y)
+        f.dissolved = concept_loop_.naming() ? true   // an object was there, nothing unexplained
+                      : concept_obs_.id != 0 ? residual_grid::gone(now, concept_obs_.x, concept_obs_.y)
                                            : std::ranges::none_of(now, [&](const auto& c) { return o->covers(c.centre.x(), c.centre.y()); });
         f.size = o->size;
         concept_starts_.insert(o->id);

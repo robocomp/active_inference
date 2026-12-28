@@ -231,6 +231,77 @@ static void asked_for_again()
     CHECK(m.rejected("sink")); m.on_request("sink"); CHECK(not m.rejected("sink"));
     m.set_rejected({"sink"}); CHECK(not m.rejected("sink"));                           // the old record on disk does not bring it back
 }
+// "sofa_1 is an armchair": the developer names an object the robot holds as something else.
+static ConceptLoop::Named seat() { return {.object = "sofa_1", .held_as = "sofa", .give = "GIVE", .back = "BACK"}; }
+static void naming_a_held_object()
+{
+    // a concept that exists and runs: only the claim, after the yes
+    auto l = make();
+    auto n = seat(); n.has_concept = n.running = true;
+    const auto q = l.on_named(n, "armchair", 0);
+    CHECK(q.kind == K::say and q.text == "sofa_1 is an armchair, not a sofa \xE2\x80\x94 you are telling me?" and l.stage() == S::asked and l.naming());
+    const auto y = l.on_owner_message("yes", true, 9);
+    CHECK(y.kind == K::send_claim and y.text == "GIVE" and l.stage() == S::idle and l.on_claim_sent().kind == K::none);
+    // anything but a yes: nothing is sent, nothing is made
+    auto m = make(); m.on_named(n, "armchair", 0);
+    CHECK(m.on_owner_message("no, it is a sink", true, 9).kind == K::none and m.stage() == S::idle and not m.naming());
+    auto late = make(); late.on_named(n, "armchair", 0);
+    CHECK(late.on_owner_message("yes", true, fleet::kConfirmWindowMs + 1).kind == K::none and late.stage() == S::idle);
+    // it exists but does not run: the object would be left without an agent that can hold it
+    n.running = false;
+    const auto off = make().on_named(n, "armchair", 0);
+    CHECK(off.kind == K::say and off.text == "The agent of the armchair is not running, so sofa_1 would be nobody's. Start it and tell me again.");
+    // words retina does not know, and a class no concept can be made for
+    CHECK(make().on_named(seat(), "piano", 0).text == "My detector does not know the word piano, so I cannot learn it.");
+    CHECK(make().on_named(seat(), "chair", 0).text == "I cannot make a concept for a chair.");
+    // confirming what it is held as needs no concept to be made
+    auto c = make(); n.running = true;
+    CHECK(c.on_named(n, "sofa", 0).text == "sofa_1 is a sofa, as I took it \xE2\x80\x94 you are telling me?");
+    CHECK(c.on_owner_message("yes", true, 9).text == "GIVE");
+    // busy with another concept
+    auto b = make(); to_trial(b);
+    CHECK(b.on_named(n, "armchair", 0).text == "I am still busy with the concept of a bathtub. Tell me again when that is over." and b.stage() == S::trial and not b.naming());
+}
+static void naming_makes_the_concept_first()
+{
+    const auto to_named_trial = [](ConceptLoop& l)
+    {
+        l.set_rejected({"armchair"});                                                  // naming it lifts an earlier no
+        const auto q = l.on_named(seat(), "armchair", 0);
+        CHECK(q.text == "sofa_1 is an armchair, not a sofa \xE2\x80\x94 you are telling me? I have no concept for an armchair. Shall I create one?");
+        const auto y = l.on_owner_message("yes", true, 9);
+        CHECK(y.kind == K::run_create and y.text == "armchair" and not l.rejected("armchair"));
+        CHECK(l.on_create(kCreateOk).kind == K::run_install and l.on_install(kInstallOk).kind == K::start_agent);
+        const auto c = l.on_agent_started(true);                                       // the claim only when somebody can hold it
+        CHECK(c.kind == K::send_claim and c.text == "GIVE" and l.stage() == S::trial and l.on_claim_sent().kind == K::none and l.naming());
+        CHECK(l.on_trial(good(), 10).kind == K::say and l.stage() == S::validating);
+    };
+    auto yes = make(); to_named_trial(yes);
+    CHECK(yes.on_owner_message("yes", true, 20).kind == K::run_accept);
+    CHECK(yes.on_concluded(kAccepted).kind == K::report and not yes.naming());
+
+    auto no = make(); to_named_trial(no);                                              // the object goes back before its agent goes
+    const auto b = no.on_owner_message("no", true, 20);
+    CHECK(b.kind == K::send_claim and b.text == "BACK" and no.stage() == S::concluding);
+    CHECK(no.on_claim_sent().kind == K::stop_agent and no.on_claim_sent().kind == K::none);
+    CHECK(no.on_agent_stopped(true).kind == K::run_reject and no.on_concluded(kRejected).kind == K::report);
+
+    auto stuck = make(); to_named_trial(stuck); stuck.on_owner_message("no", true, 20); stuck.on_claim_sent();
+    CHECK(stuck.on_agent_stopped(false).kind == K::say and stuck.stage() == S::validating);
+    const auto again = stuck.on_owner_message("yes", true, 30);                        // it was given back: give it again, then keep the concept
+    CHECK(again.kind == K::send_claim and again.text == "GIVE" and stuck.on_claim_sent().kind == K::run_accept);
+
+    auto f = make(); f.on_named(seat(), "armchair", 0); f.on_owner_message("yes", true, 9);   // no concept, no claim
+    CHECK(f.on_create(R"({"status":"failed","stage":"draft","reason":"x"})").kind == K::report and not f.naming());
+    auto d = make(); d.on_named(seat(), "armchair", 0); d.on_owner_message("yes", true, 9); d.on_create(kCreateOk); d.on_install(kInstallOk);
+    CHECK(d.on_agent_started(false).kind == K::run_reject);                                   // it never started: nothing was given
+
+    auto r = make();                                                                          // the robot restarted during the trial
+    r.resume_trial({.state = "trial", .cls = "armchair", .label = "armchair", .agent = "armchair_concept", .run_dir = "/r", .shape = "", .error_ratio = "", .size_note = "",
+                    .give = "GIVE", .back = "BACK"});
+    CHECK(r.naming() and r.on_agent_started(true).kind == K::none and r.on_trial(good(), 10).kind == K::say);
+    CHECK(r.on_owner_message("no", true, 20).text == "BACK");
+}
 static void parsers()
 {
     CHECK(parse_vlm_answer(R"({"label":" Sofa ","description":"grey"})").value().label == "sofa");
@@ -242,6 +313,6 @@ int main()
 {
     first_question(); no_question_without_a_name(); answers_to_the_first_question(); failures_before_the_trial(); second_question();
     answers_to_the_second_question(); yes_while_the_agent_is_down(); conclusion_failures(); trial_with_nothing_to_show();
-    restart_during_a_trial(); asked_for_again(); parsers();
+    restart_during_a_trial(); asked_for_again(); naming_a_held_object(); naming_makes_the_concept_first(); parsers();
     std::printf("test_concept_loop: all passed\n");
 }

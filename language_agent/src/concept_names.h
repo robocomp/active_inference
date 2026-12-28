@@ -100,6 +100,35 @@ inline std::string with_article(std::string_view label)
     return std::nullopt;
 }
 
+struct NamedObject { std::string object, label; };   // object: the name of the one meant, "" = "that"
+/// "sofa_1 is an armchair", "that is a tv stand, not a cabinet". The whole sentence must be the statement: "that is a nice sink" is talk.
+/// With a name, a label retina does not know is returned too (the caller says so); with "that" it is not taken for a naming.
+[[nodiscard]] inline std::optional<NamedObject> named_object(std::string_view text, const std::vector<std::string>& held, const std::vector<std::string>& detected)
+{
+    using namespace concept_names;
+    const std::string low = lower(text);
+    std::string_view t = low;
+    if (t.contains('?')) return std::nullopt;
+    t = t.substr(0, t.find(", not "));
+    while (not t.empty() and not word_char(t.front())) t.remove_prefix(1);
+    while (not t.empty() and not word_char(t.back())) t.remove_suffix(1);
+    const auto space = t.find(' ');
+    if (space == std::string_view::npos) return std::nullopt;
+    NamedObject n;
+    if (const auto it = std::ranges::find(held, t.substr(0, space), [](const std::string& h) { return lower(h); }); it != held.end())
+    {
+        n.object = *it;
+        t.remove_prefix(space + 1);
+        if (not eat(t, "is")) return std::nullopt;
+    }
+    else if (not (eat(t, "that is") or eat(t, "that's") or eat(t, "this is"))) return std::nullopt;
+    if (not (eat(t, "an") or eat(t, "a")) or t.empty()) return std::nullopt;
+    n.label = concept_view::normalize_label(t);
+    const bool known = std::ranges::contains(detected, n.label);
+    if (not known and (n.object.empty() or t.contains(' '))) return std::nullopt;
+    return n;
+}
+
 /// "create a concept for the bathtub", typed at any time: the label may be offered again after a rejection.
 [[nodiscard]] inline std::optional<std::string> requested_concept(std::string_view text, const std::vector<std::string>& labels)
 {

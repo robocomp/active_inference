@@ -4,7 +4,7 @@
 // an object seen from more than one standpoint and the cluster has dissolved, the developer is asked to VALIDATE: yes makes it permanent, no
 // stops the agent and undoes the install. It never becomes permanent by default. Each event returns the next Action for the wiring to carry
 // out; this header does no I/O. Action::text: run_create = the label; run_install = the staged_dir the create driver reported; start_agent /
-// stop_agent = the agent's name; say / report = developer-facing text; the others none.
+// stop_agent = the agent's name; send_claim = the target of an `is_a` report, answered with on_claim_sent; say / report = developer-facing text; the others none.
 #include "concept_names.h"
 #include "concept_trial.h"
 #include "fleet_control.h"
@@ -18,6 +18,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace rc::chat
@@ -94,7 +95,7 @@ public:
 
     struct Action
     {
-        enum Kind { none, say, look, ask_vlm, run_create, run_install, start_agent, stop_agent, run_accept, run_reject, report } kind = none;
+        enum Kind { none, say, look, ask_vlm, run_create, run_install, start_agent, stop_agent, run_accept, run_reject, report, send_claim } kind = none;
         std::string text;
     };
 
@@ -121,11 +122,9 @@ public:
     Action on_candidate(const ResidualObs& o, std::int64_t, std::string_view where)
     {
         if (busy() or parked_.contains(o.id)) return {};
-        obs_ = o; stage_ = Stage::looking;
+        begin(o);
+        stage_ = Stage::looking;
         place_ = where.empty() ? std::format("in {}", o.room_name) : std::string(where);
-        label_.clear(); agent_.clear(); shape_.clear(); error_ratio_.clear(); size_note_.clear();
-        trial_start_ms_ = -1; stop_asked_ = resumed_ = never_started_ = reject_ = false;
-        facts_ = {};
         return {Action::look, {}};
     }
 
@@ -168,7 +167,12 @@ public:
                 if (not verdict.has_value()) { plain_answers_ = false; return {}; }
                 if (*verdict)
                 {
-                    if (facts_.agent_alive) { stage_ = Stage::concluding; reject_ = false; return {Action::run_accept, {}}; }
+                    if (facts_.agent_alive)
+                    {
+                        stage_ = Stage::concluding; reject_ = false;
+                        if (named_ and not given_) return claim(true, {Action::run_accept, {}});
+                        return {Action::run_accept, {}};
+                    }
                     stage_ = Stage::trial;
                     return {Action::say, std::format("{} is not running, so I cannot keep it now. I will ask again when it holds the {}.", agent_, label_)};
                 }
@@ -189,6 +193,31 @@ public:
         std::erase_if(parked_, [&](const auto& kv) { return kv.second.empty() or kv.second == label; });
         return {Action::say, std::format("All right. When I see something unexplained that could be {}, I will ask you.", concept_names::with_article(label))};
     }
+
+    /// The developer names an object the robot holds: "sofa_1 is an armchair". give / back: the claims (rc::reported::encode_class, with the
+    /// object's place) that make it the named class's, and that return it to the class it is held as.
+    struct Named { std::string object, held_as, give, back; bool has_concept = false, running = false; };
+    [[nodiscard]] bool naming() const { return named_.has_value(); }
+    /// One question, one yes: the statement read back, and with it the permission to create the concept when there is none. The claim is sent
+    /// when an agent that can hold the object runs, never before.
+    Action on_named(const Named& n, const std::string& label, std::int64_t now_ms)
+    {
+        const std::string a = concept_names::with_article(label);
+        if (busy()) return {Action::say, std::format("I am still busy with the concept of {}. Tell me again when that is over.", concept_names::with_article(label_))};
+        if (not std::ranges::contains(detected_, label)) return {Action::say, std::format("My detector does not know the word {}, so I cannot learn it.", label)};
+        if (not n.has_concept and not std::ranges::contains(creatable_, label)) return {Action::say, std::format("I cannot make a concept for {}.", a)};
+        if (n.has_concept and not n.running)
+            return {Action::say, std::format("The agent of the {} is not running, so {} would be nobody's. Start it and tell me again.", label, n.object)};
+        begin(ResidualObs{});
+        named_ = n; label_ = label;
+        stage_ = Stage::asked; asked_ms_ = now_ms;
+        std::string q = label == n.held_as ? std::format("{} is {}, as I took it \xE2\x80\x94 you are telling me?", n.object, a)
+                                           : std::format("{} is {}, not {} \xE2\x80\x94 you are telling me?", n.object, a, concept_names::with_article(n.held_as));
+        if (not n.has_concept) q += std::format(" I have no concept for {}. Shall I create one?", a);
+        return {Action::say, std::move(q)};
+    }
+    /// What was waiting for the claim to be out.
+    Action on_claim_sent() { return std::exchange(after_claim_, Action{}); }
 
     Action on_create(std::string_view json_line)
     {
@@ -220,7 +249,11 @@ public:
     Action on_agent_started(bool ok)
     {
         if (stage_ != Stage::starting) return {};
-        if (ok) { stage_ = Stage::trial; return {}; }
+        if (ok)
+        {
+            stage_ = Stage::trial;
+            return named_ and not given_ ? claim(true, {}) : Action{};
+        }
         if (resumed_)
         {
             stage_ = Stage::trial;
@@ -234,8 +267,10 @@ public:
     Action resume_trial(const TrialRecord& r)
     {
         if (busy() or r.state != "trial") return {};
-        obs_ = {}; label_ = r.label; agent_ = r.agent; shape_ = r.shape; error_ratio_ = r.error_ratio; size_note_ = r.size_note;
-        resumed_ = true; stop_asked_ = never_started_ = reject_ = false; trial_start_ms_ = -1; facts_ = {};
+        begin(ResidualObs{});
+        label_ = r.label; agent_ = r.agent; shape_ = r.shape; error_ratio_ = r.error_ratio; size_note_ = r.size_note;
+        resumed_ = true;
+        if (not r.back.empty()) { named_ = Named{.object = {}, .held_as = {}, .give = r.give, .back = r.back}; given_ = true; }
         stage_ = Stage::starting;
         return {Action::start_agent, agent_};
     }
@@ -272,7 +307,7 @@ public:
             open_validation();
             return {Action::say, std::format("I could not {} the {} concept: {}. It is still on trial.", reject_ ? "remove" : "keep", label_, why)};
         }
-        park();
+        park(); named_.reset();
         if (not reject_)
         {
             stage_ = Stage::done;
@@ -310,6 +345,15 @@ private:
 
     Action answer_create(std::string_view text, std::int64_t now_ms)
     {
+        if (named_)
+        {
+            if (now_ms - asked_ms_ > confirm_window_ms_ or not fleet::is_yes(text)) { named_.reset(); stage_ = Stage::idle; return {}; }
+            if (not named_->has_concept) { asked_again_.insert(label_); stage_ = Stage::creating; return {Action::run_create, label_}; }
+            stage_ = Stage::idle;
+            const Action a = claim(true, {});
+            named_.reset();
+            return a;
+        }
         if (now_ms - asked_ms_ <= confirm_window_ms_)
         {
             if (fleet::is_yes(text)) { stage_ = Stage::creating; return {Action::run_create, label_}; }
@@ -327,7 +371,22 @@ private:
     }
 
     void open_validation() { stage_ = Stage::validating; plain_answers_ = true; }
-    Action stop() { stage_ = Stage::concluding; reject_ = true; return {Action::stop_agent, agent_}; }
+    /// The object goes back to the class it was held as BEFORE the agent that holds it now is stopped.
+    Action stop()
+    {
+        stage_ = Stage::concluding; reject_ = true;
+        const Action a{Action::stop_agent, agent_};
+        return named_ and given_ ? claim(false, a) : a;
+    }
+    Action claim(bool give, Action then) { given_ = give; after_claim_ = std::move(then); return {Action::send_claim, give ? named_->give : named_->back}; }
+
+    /// Everything about one thing, forgotten when the next one begins.
+    void begin(const ResidualObs& o)
+    {
+        obs_ = o; place_.clear(); label_.clear(); agent_.clear(); shape_.clear(); error_ratio_.clear(); size_note_.clear();
+        trial_start_ms_ = -1; stop_asked_ = resumed_ = never_started_ = reject_ = given_ = false;
+        facts_ = {}; named_.reset(); after_claim_ = {};
+    }
 
     /// The size, then what the developer should know before believing it. The numbers are stated, never compared with a limit.
     [[nodiscard]] std::string second_question() const
@@ -356,7 +415,7 @@ private:
 
     /// Every outcome parks the cluster: the developer is not asked again about something already handled.
     void park() { if (obs_.id != 0) parked_.insert_or_assign(obs_.id, label_); }
-    Action fail(std::string why) { stage_ = Stage::failed; park(); return {Action::report, std::move(why)}; }
+    Action fail(std::string why) { stage_ = Stage::failed; park(); named_.reset(); return {Action::report, std::move(why)}; }
 
     std::int64_t trial_timeout_ms_, confirm_window_ms_ = fleet::kConfirmWindowMs;
     Stage stage_ = Stage::idle;
@@ -365,6 +424,9 @@ private:
     std::int64_t asked_ms_ = 0, trial_start_ms_ = -1;
     std::string place_, label_, agent_, shape_, error_ratio_, size_note_;
     bool stop_asked_ = false, resumed_ = false, never_started_ = false, reject_ = false;
+    std::optional<Named> named_;  // an object of another class is what the concept is for
+    bool given_ = false;          // ... and its claim is out
+    Action after_claim_;
     bool plain_answers_ = true;   // nothing else has been written since the second question
     std::vector<std::string> detected_, creatable_;
     std::set<std::string> rejected_, asked_again_;

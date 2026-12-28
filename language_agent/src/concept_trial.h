@@ -19,7 +19,8 @@
 
 namespace rc::chat
 {
-struct TrialRecord { std::string state, cls, label, agent, run_dir, shape, error_ratio, size_note; };   // shape: "box" = one solid box. error_ratio:
+struct TrialRecord { std::string state, cls, label, agent, run_dir, shape, error_ratio, size_note;
+                     std::string give{}, back{}; };   // the two claims of a concept made for an object held as another class (handover.json). shape: "box" = one solid box. error_ratio:
 // the synthetic test's worst size error in units of the error the engine claimed ("1.36"; "" = not recorded). size_note: the card reviewer's
 // doubt about the typical size the card starts from ("" = none)
 
@@ -31,6 +32,13 @@ struct TrialRecord { std::string state, cls, label, agent, run_dir, shape, error
     const auto o = QJsonDocument::fromJson(QByteArray::fromStdString(s)).object();
     const auto get = [&](const char* k) { return o.value(QLatin1String(k)).toString().toStdString(); };
     TrialRecord r{get("state"), get("class"), get("label"), get("agent"), run_dir.string(), get("shape"), get("error_ratio"), get("size_note")};
+    if (std::ifstream h(run_dir / "handover.json", std::ios::binary); h)
+    {
+        const std::string t{std::istreambuf_iterator<char>(h), {}};
+        const auto j = QJsonDocument::fromJson(QByteArray::fromStdString(t)).object();
+        r.give = j.value(QLatin1String("give")).toString().toStdString();
+        r.back = j.value(QLatin1String("back")).toString().toStdString();
+    }
     if (r.state.empty() or r.cls.empty() or r.label.empty() or r.agent.empty()) return std::nullopt;
     return r;
 }

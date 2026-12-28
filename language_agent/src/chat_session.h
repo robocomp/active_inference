@@ -464,7 +464,12 @@ private:
             return std::abs(p.x()) <= 0.5 * size.w and std::abs(p.y()) <= 0.5 * size.d;
         }
     };
+    [[nodiscard]] std::optional<ConceptObject> concept_object(const DSR::Node& n, const std::string& room) const;   ///< nullopt: no size or no pose there
     [[nodiscard]] std::optional<ConceptObject> concept_trial_object() const;
+    [[nodiscard]] ConceptLoop::Action concept_named(const std::string& msg);   ///< "sofa_1 is an armchair"
+    void concept_send_claim(const std::string& target);                         ///< the `is_a` report, to LTOM
+    QJsonObject concept_named_;                ///< the object named, and its two claims (handover.json)
+    std::string concept_named_words_;          ///< the person's own words
     [[nodiscard]] TrialFacts concept_trial_facts(const std::optional<ConceptObject>& o);
     void concept_show_model(const std::optional<ConceptObject>& o);
     void concept_report(const std::string& text);
