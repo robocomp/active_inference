@@ -812,6 +812,15 @@ QJsonArray ChatSession::tools_json() const
                                             {"description", "what the person asked for, every step, with the names "
                                                             "from the STATE (door_1, room_2, chair_1)"}}}},
         QJsonArray{"request"}));
+    // HERE on purpose, measured with check_llm_tools (2026-12-28): the model is sensitive to where this tool stands. Among the
+    // movements it changed how `imagine` is filled; at the end "what do you see?" was answered without looking.
+    tools.append(tool_def("track_person",
+        "Turn on the spot to keep facing a person while they move, without driving. ONLY when their own words ask for it "
+        "(keep looking at me, watch her for a minute, no me pierdas de vista); never your own idea, never for \"follow me\". "
+        "Lasts until they say stop, the time is over, or they are lost.",
+        QJsonObject{{"person", QJsonObject{{"type", "string"}, {"description", "a person_N from the STATE; empty = the only one seen"}}},
+                    {"seconds", QJsonObject{{"type", "number"}, {"description", "ONLY when they say for how long"}}}},
+        {}));
     tools.append(tool_def("find_objects",
         "List the objects the robot has perceived in the CURRENT room, nearest first, with distance, bearing, size and "
         "MEASURED colour (a name with its probability, or 'colour not measured'). Read-only.",
@@ -1060,7 +1069,7 @@ QJsonArray ChatSession::tools_json() const
     }
     tools.append(tool_def("look",
         "Look through a camera now: the current picture is shown to YOU (not to the person) in the next message, so you "
-        "can answer about it. To show a picture to the person use show or draw. Read-only.",
+        "can answer about it. To show a picture to the person use show or draw. Read-only. Asked \"what do you see?\", call this before you answer.",
         QJsonObject{{"camera", QJsonObject{{"type", "string"}, {"enum", QJsonArray{"front", "360"}},
                                            {"description", "'front' = the camera facing ahead (default); "
                                                            "'360' = the all-round panorama"}}}},
@@ -1185,9 +1194,11 @@ void ChatSession::ask_model(bool followup, bool offer_tools)
                     const MissionClaim verdict =
                         wake_turn_ ? MissionClaim::Fine
                                    : check_mission_claim(content.toStdString(), pending_mission_.has_value() or planner_.has_value(),
-                                                         sent_this_turn_, claim_repaired_);
+                                                         sent_this_turn_, claim_repaired_, watching_now());
+                    const bool already = verdict == MissionClaim::Fine and not sent_this_turn_ and claims_watching(content.toStdString());
                     if (not turn_.followup)
-                        push_history({{"role", "assistant"}, {"content", q(history_reply(content.toStdString(), verdict))}});
+                        push_history({{"role", "assistant"}, {"content", already ? q(std::string(kAlreadyWatchingNote))
+                                                                                 : q(history_reply(content.toStdString(), verdict))}});
                     if (verdict != MissionClaim::Fine) handle_claimed_mission(content, verdict);
                 }
                 // Tokens came but neither words nor a call: ollama dropped a tool call it could not parse (a draw script
@@ -1369,6 +1380,7 @@ QString ChatSession::answer_query(const QString& name, const QJsonObject& args)
         return QStringLiteral("OK: the canvas is closed.");
     }
     if (name == "approach_object") return do_approach(args);
+    if (name == "track_person") return do_track_person(args);
     if (name == "human_claim") return do_human_claim(args);
     if (name == "agent_control") return do_agent_control(args);
     if (name == "go_around_object") return do_go_around(args);
@@ -2279,6 +2291,59 @@ void ChatSession::check_claim_answer()
     else return;
     intention_.clear_claim();
     posted_claim_.reset();
+}
+
+QString ChatSession::do_track_person(const QJsonObject& args)
+{
+    const std::string asked = args.value("person").toString().trimmed().toStdString();
+    const auto refuse = [&](const std::string& why)
+    {
+        log_.write("track_person", QJsonObject{{"person", q(asked)}, {"ok", false}, {"reason", q(why)}});
+        window_->append_system(QStringLiteral("Not possible: ") + q(why));
+        return QStringLiteral("REJECTED: ") + q(why);
+    };
+    if (not digest_.facts.controller_present) return refuse("the controller is not running, so the robot cannot turn");
+    std::vector<std::string> people;
+    for (const auto& o : digest_.objects)
+        if (o.in_current_room and o.name.starts_with("person_")) people.push_back(o.name);
+    const std::string said = last_user_text_.toStdString();
+    const auto who = pick_person(people, asked, said);
+    if (not who.has_value()) return refuse(who.error());
+    if (not G_->get_node("aff_" + *who + "_track").has_value()) return refuse(*who + " cannot be kept in view now (they offer no track)");
+    std::optional<double> seconds;   // a number, or a string holding one
+    if (const auto v = args.value("seconds"); v.isDouble()) seconds = v.toDouble();
+    else if (v.isString() and not v.toString().trimmed().isEmpty())
+        seconds = parse_number(v.toString().trimmed().toStdString()).value_or(std::nan(""));
+    if (seconds == 0.0) seconds.reset();   // how the model writes "not said"
+    auto m = track_mission(*who, seconds);
+    if (not m.has_value()) return refuse(m.error());
+    m->request = last_user_text_.toStdString();
+    if (not asks_to_be_watched(said))
+    {
+        // The model chose this, the person's words do not say it: nobody is watched without their yes.
+        pending_mission_ = MissionCard{.mission = *m, .serial = ++card_serial_, .turn = user_turn_};
+        const QString shown = q(rc::mission::print_text(*m)).trimmed();
+        log_.write("mission_card", QJsonObject{{"card", static_cast<qint64>(card_serial_)}, {"text", shown}, {"origin", "track_person"}});
+        window_->append_card(last_user_text_, shown);
+        return QStringLiteral("NOT STARTED: a card is shown and waits for the person's yes. Ask them, in their language, whether "
+                              "you should keep %1 in view.").arg(q(*who));
+    }
+    log_.write("track_person", QJsonObject{{"person", q(*who)}, {"ok", true}, {"seconds", seconds.value_or(0.0)}});
+    if (not send_command(rc::mission::encode_json(*m), "llm")) return QStringLiteral("FAILED: could not write the mission to the graph.");
+    // No ready-made sentence here: given one, the model repeats it to the next request instead of calling the tool.
+    return QStringLiteral("OK: started. The robot keeps %1 in view by turning on the spot%2, or until they say stop. Tell them that "
+                          "in one short sentence, in their language.")
+        .arg(q(*who), seconds.has_value() ? QStringLiteral(" for %1 s").arg(*seconds) : QString{});
+}
+
+bool ChatSession::watching_now() const
+{
+    if (not G_) return false;
+    return std::ranges::any_of(G_->get_nodes_by_type("affordance"), [this](const DSR::Node& n)
+    {
+        return n.name().starts_with("aff_person_") and n.name().ends_with("_track")
+               and G_->get_attrib_by_name<active_att>(n).value_or(false);
+    });
 }
 
 QString ChatSession::do_go_around(const QJsonObject& args)

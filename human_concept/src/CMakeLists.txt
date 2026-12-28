@@ -34,6 +34,7 @@ LIST(APPEND SOURCES
   ../src/human_scene_graph.cpp
   ../src/human_fitter.cpp
   ../src/recognition.cpp
+  ../src/person_track.cpp
   ../src/epistemic_planner.cpp
   ../src/prior_store.cpp
   ${HUMAN_CORE_DIR}/human_kinematic_model.cpp

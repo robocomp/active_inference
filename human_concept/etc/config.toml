@@ -89,3 +89,11 @@ CooldownCycles = 120
 CsvPath = ""
 StillVel = 0.10                  # contract .still: hold base ≤ this (m/s) for a clean look
 StillOmega = 0.15                # …and ≤ this (rad/s) — the term that matters most (blur/pose-smear)
+
+# Where an unseen person is, and how long they can still be found by looking (src/person_track.h).
+[HumanTrack]
+SpeedSigma = 0.8                 # m/s, walking speed of a person: stationary spread of the velocity
+SpeedMemoryS = 1.5               # s, how long a walking velocity persists
+LeaveRate = 0.05                 # 1/s, chance per second that an unseen person went out of reach of the camera
+DropoutS = 2.0                   # s, persistence of detector dropouts (1.9 s seen in avatar run-01, person in view)
+PDetect = 0.9                    # detection of a person fully in view

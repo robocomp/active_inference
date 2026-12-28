@@ -352,7 +352,7 @@ int main()
                               "episode", "outcome_stats", "last_episode", "show", "draw", "table", "hide_canvas"})
             CHECK(allowed_in_wake(t));
         for (const char* t : {"cross_door", "approach_object", "go_around_object", "move_relative", "sim_door",
-                              "agent_control", "some_future_tool", ""})
+                              "agent_control", "track_person", "some_future_tool", ""})
             CHECK(not allowed_in_wake(t));
         CHECK(kWakeRefusal.starts_with("REFUSED: during a robot event only plan_mission/stop/cancel_passage may act"));
     }
@@ -588,6 +588,21 @@ int main()
         CHECK(check_mission_claim(lie, true, false, false) == MC::Fine);      // a card is shown: the words are true
         CHECK(check_mission_claim(lie, false, true, false) == MC::Fine);      // a command was sent this turn
         CHECK(check_mission_claim("Hello Pablo!", false, false, false) == MC::Fine);
+
+        // Watching a person (live 2026-12-28): asked a second time the model copied its first answer and started nothing.
+        for (const char* w : {"I am keeping you in view. Say stop to end it.", "I'm watching you.", "I will keep you in view.",
+                              "Te sigo con la mirada. Di para y lo dejo.", "No te pierdo de vista."})
+        {
+            CHECK(check_mission_claim(w, false, false, false) == MC::Repair);
+            CHECK(check_mission_claim(w, false, false, true) == MC::Correct);
+            CHECK(check_mission_claim(w, false, true, false) == MC::Fine);                              // sent this turn
+            CHECK(check_mission_claim(w, false, false, false, /*watching_now=*/true) == MC::Fine);      // and it is true
+        }
+        CHECK(check_mission_claim("It will start when you say yes.", false, false, false, true) == MC::Repair);
+        for (const char* w : {"I cannot keep you in view now.", "I am no longer watching you.", "I can see you, 2 m ahead.",
+                              "Shall I keep you in view?", "Ya no te sigo con la mirada."})
+            CHECK(check_mission_claim(w, false, false, false) == MC::Fine);
+        CHECK(not claims_watching(kAlreadyWatchingNote) and not claims_mission(kAlreadyWatchingNote));
     }
 
     // ── watch / if / seen (triggers-and-conditionals 2026-11-14) ──────────────────────────────────────────────
@@ -669,6 +684,18 @@ int main()
         CHECK(into1 and preference_decision(*into1, never1, {}, "go to room_10").kind == PrefDecision::Kind::fix);
         CHECK(into1 and preference_decision(*into1, never1, {}, "go to room_1 please").kind == PrefDecision::Kind::ask);
         CHECK(preference_decision(*cross, never3, {{"room_3", "bath"}}, "clean the bathtub").kind == PrefDecision::Kind::fix);
+    }
+    // ── track_mission: what track_person sends ───────────────────────────────────────────────────────────────────
+    {
+        const auto m = track_mission("person_0", std::nullopt);
+        CHECK(m.has_value() and rc::mission::print_text(*m) == "mission \"keep person_0 in view\"\n  track person_0\n");
+        const auto t = track_mission("person_0", 60.0);
+        CHECK(t.has_value() and rc::mission::print_text(*t) == "mission \"keep person_0 in view\"\n  track person_0 budget_s=60s\n");
+        CHECK(not track_mission("person_0", 0.0).has_value() and not track_mission("person_0", -5.0).has_value());
+        CHECK(not track_mission("person_0", std::nan("")).has_value());
+        const auto people = [](std::string_view n) { return n == "person_0" or n == "table_1"; };
+        CHECK(check_planned("mission\n  approach table_1\n  track person_0 budget_s=60s\n", people).has_value());
+        CHECK(not check_planned("mission\n  track person_9\n", people).has_value());
     }
     std::println("test_mission_plan: {} checks passed{}", checks - failures, failures ? " — FAILURES" : "");
     return failures ? 1 : 0;

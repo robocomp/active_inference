@@ -793,6 +793,32 @@ bool AffordanceManager::release_execution_claim(const std::shared_ptr<DSR::DSRGr
     return true;
 }
 
+bool AffordanceManager::release_claim_named(const std::shared_ptr<DSR::DSRGraph> &graph, const std::string &name)
+{
+    if (not graph or name.empty()) return false;
+    const auto is_named = [&](std::uint64_t id)
+    {
+        const auto n = id != 0 ? graph->get_node(id) : std::nullopt;
+        return n.has_value() and n->name() == name;
+    };
+    // Held now, or the only claim there is: the ordinary release.
+    if (is_named(current_affordance_id_) or (current_affordance_id_ == 0 and is_named(abandoned_claim_id_)))
+        return release_execution_claim(graph);
+    if (not is_named(abandoned_claim_id_)) return false;
+    // Dropped, and another affordance is being executed already: that one keeps its claim.
+    const std::uint64_t id = std::exchange(abandoned_claim_id_, 0);
+    if (open_claim_id_ == id) end_claim("preempted");
+    clear_executing(graph, id);
+    auto node = graph->get_node(id);
+    if (not node.has_value()) return false;
+    const bool active = graph->get_attrib_by_name<active_att>(node.value()).value_or(false);
+    const bool pending = graph->get_attrib_by_name<epistemic_pending_att>(node.value()).value_or(true);
+    if (decode_protocol_state(active, pending) != ProtocolState::Executing) return false;
+    graph->add_or_modify_attrib_local<active_att>(node.value(), false);
+    (void)rc::affordance::update_if_live(*graph, node.value());
+    return true;
+}
+
 // ── IS THIS THE SAME REQUEST THE ROBOT JUST FINISHED? ────────────────────────────────────────────
 // The no-two-in-a-row rule forbids REPEATING a request, and what a request IS depends on the policy.
 // For a Reach it is a place: go and stand there. Comparing standpoints is exactly right, and two

@@ -5,6 +5,7 @@
 #include "skeleton_source.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <fstream>
 #include <limits>
@@ -21,6 +22,12 @@ namespace rc {
 
 namespace
 {
+std::uint64_t epoch_ms()
+{
+    return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
 std::vector<std::string> split(const std::string& line)
 {
     std::vector<std::string> cols;
@@ -84,6 +91,7 @@ ReplaySkeletonSource::ReplaySkeletonSource(std::string path, bool loop)
 
 std::vector<SkeletonBody> ReplaySkeletonSource::poll()
 {
+    fresh_frame_ms_.reset();
     if (rows_.empty())
         return {};
     if (cursor_ >= rows_.size())
@@ -92,6 +100,7 @@ std::vector<SkeletonBody> ReplaySkeletonSource::poll()
             return {};
         cursor_ = 0;
     }
+    fresh_frame_ms_ = epoch_ms();
     return { rows_[cursor_++] };
 }
 
@@ -107,6 +116,7 @@ DsrSkeletonSource::DsrSkeletonSource(std::shared_ptr<DSR::DSRGraph> graph,
 
 std::vector<SkeletonBody> DsrSkeletonSource::poll()
 {
+    fresh_frame_ms_.reset();
     if (not G_)
         return {};
 
@@ -148,6 +158,7 @@ std::vector<SkeletonBody> DsrSkeletonSource::poll()
     // fallback keeps camera-frame data flowing if the RT tree isn't ready yet (better than dropping
     // the frame); placement just won't be world-correct.
     const std::uint64_t capture_ts = ts_opt ? ts_opt.value() : 0;
+    fresh_frame_ms_ = capture_ts != 0 ? capture_ts : epoch_ms();
     Mat::RTMat world_T_cam = Mat::RTMat::Identity();
     bool have_tf = false;
     if (inner_eigen_)

@@ -289,6 +289,11 @@ inline const std::vector<OpSpec>& ops()
         {.name = "approach", .claims = kBase, .instant = false, .has_body = false,
          .fields = {{.name = "object", .type = Ref, .required = true, .ref_kinds = kNode, .positional = true},
                     {.name = "side", .type = String}}},
+        // Keep facing a person (their aff_<person>_track). Only an order takes it — never the robot by itself. It ends when its
+        // time is over, when somebody stops it, or — failed, `lost` — when the person can no longer be found by looking.
+        {.name = "track", .claims = kBase, .instant = false, .has_body = false,
+         .fields = {{.name = "person", .type = Ref, .required = true, .ref_kinds = kNode, .positional = true},
+                    {.name = "budget_s", .type = Number, .positive = true}}},
         {.name = "explore", .claims = kBase, .instant = false, .has_body = false,
          .fields = {{.name = "room", .type = Ref, .required = true, .ref_kinds = kNode, .positional = true},
                     {.name = "until", .type = Pred},

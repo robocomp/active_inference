@@ -82,6 +82,20 @@ with tempfile.TemporaryDirectory() as folder:
         latest = json.loads(subprocess.check_output([*cmd, "observations", "1"]).splitlines()[-1])
         assert [latest[k] for k in ("x_m","y_m","z_m")] == [9,2,1], latest
         assert abs(sample["left_knee_deg"] - 180) < .01 and sample["torso_deg"] == 0
+        # A predicted position is not an observation: the person is out of view, kept in the graph and moving in belief.
+        stored = lambda: subprocess.check_output([*cmd, "observations", "1"])
+        before = stored()
+        for i in range(22, 34):
+            p = wm.get_node("person_2")
+            p.attrs["human_detection_alive"] = d.Attribute(False, 41)
+            p.attrs["human_track_state"] = d.Attribute(np.array([i,2,.8,0,.1,0,.1],dtype=np.float32), 41)
+            p.attrs["human_here_p"] = d.Attribute(.8, 41)
+            wm.update_node(p)
+            s.attrs["skeleton_frame_id"] = d.Attribute(i, 41)
+            s.attrs["skeleton_ids"] = d.Attribute(np.array([] if i < 28 else [2], dtype=np.float32), 41)
+            wm.update_node(s)
+            time.sleep(.1)
+        assert stored() == before, "a predicted position was stored as an observation"
         time.sleep(.6)
         assert data == subprocess.check_output([*cmd, "encounters"])
         subprocess.check_call([*cmd, "link", "1", "1"])

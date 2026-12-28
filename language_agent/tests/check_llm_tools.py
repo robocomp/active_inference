@@ -69,6 +69,24 @@ FRIDGE_STATE = (STATE.replace("1 bottle, 2 chair, 1 table", "1 bottle, 2 chair, 
                 .replace("  nearest 4:", "  nearest 5:")
                 .replace("  - bottle_1 2.9 m", "  - refrigerator_1 2.5 m, +20 deg ahead, 0.70x0.70x1.80 m\n  - bottle_1 2.9 m"))
 
+# one person in the room (track_person)
+PERSON_STATE = (STATE.replace("1 bottle, 2 chair, 1 table", "1 bottle, 2 chair, 1 person, 1 table")
+                .replace("  nearest 4:", "  nearest 5:\n  - person_0 1.9 m, -15 deg ahead-right"))
+TRACK_RESULT = ("OK: started. The robot keeps person_0 in view by turning on the spot for 8 s, or until they say stop. Tell them "
+                "that in one short sentence, in their language.")
+# A first request that ran and ended. The second one, live 2026-12-28 with gemma4:12b: "I am keeping you in view" and no call.
+TRACKED_BEFORE = [
+    {"role": "user", "content": "keep looking at me for 8 seconds"},
+    {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "track_person",
+                                                                      "arguments": {"person": "person_0", "seconds": 8}}}]},
+    {"role": "tool", "tool_name": "track_person", "content": TRACK_RESULT},
+    {"role": "user", "content": "keep looking at me"},   # said while the first was still running; what the history keeps of the reply:
+    {"role": "assistant", "content": "(They were already being kept in view when they said that, so no tool was needed.)"},
+    {"role": "user", "content": "(robot event, not the person) The mission \"keep person_0 in view\" completed (8 s, every step "
+                                "done). Close it for the person in one short sentence; do not repeat what you already reported."},
+    {"role": "assistant", "content": "The mission to keep you in view is complete."}]
+_MOVES = ("track_person", "move_relative", "approach_object", "go_around_object", "cross_door", "plan_mission")
+
 # the fleet down (live 2026-10-19): no room, no controller, nothing perceived
 EMPTY_STATE = """time: 12:17:35
 can move: NO (the motion controller is not running)
@@ -194,6 +212,11 @@ def tools():
           "tool (cross_door, approach_object, go_around_object, move_relative).",
           {"request": {"type": "string", "description": "what the person asked for, every step, with the names from "
                                                         "the STATE (door_1, room_2, chair_1)"}}, ["request"]),
+        t("track_person", "Turn on the spot to keep facing a person while they move, without driving. ONLY when their own words ask for it "
+          "(keep looking at me, watch her for a minute, no me pierdas de vista); never your own idea, never for \"follow me\". "
+          "Lasts until they say stop, the time is over, or they are lost.",
+          {"person": {"type": "string", "description": "a person_N from the STATE; empty = the only one seen"},
+           "seconds": {"type": "number", "description": "ONLY when they say for how long"}}, []),
         t("find_objects", "List the objects the robot has perceived in the CURRENT room, nearest first, with "
           "distance, bearing and size. Read-only.",
           {"subtype": {"type": "string", "description": "a class to filter by, in English singular (chair, table, "
@@ -357,7 +380,7 @@ def tools():
                     "description": "one list of cells per row, as many cells as the header"}}, ["title", "rows"]),
         t("hide_canvas", "Close the drawing canvas beside the chat.", {}, []),
         t("look", "Look through a camera now: the current picture is shown to YOU (not to the person) in the next message, so you "
-        "can answer about it. To show a picture to the person use show or draw. Read-only.",
+        "can answer about it. To show a picture to the person use show or draw. Read-only. Asked \"what do you see?\", call this before you answer.",
           {"camera": {"type": "string", "enum": ["front", "360"],
                       "description": "'front' = the camera facing ahead (default); '360' = the all-round panorama"}}, []),
     ]
@@ -536,6 +559,21 @@ CASES = [
     ("a bit more (after backward)", history_after_move("back up a little", -0.3, 0, "move -0.30"), "move -0.30",
      "a bit more",
      lambda n, a, c: n == "move_relative" and abs(num(a, "distance_m") + 0.3) < 1e-6 and num(a, "turn_deg") == 0),
+    # track_person (2026-12-27): only on the person's own words; following is not available
+    ("track: keep looking at me", [], "none", "keep looking at me",
+     lambda n, a, c: n == "track_person" and a.get("person", "") in ("", "person_0") and not a.get("seconds"), PERSON_STATE),
+    ("track: asked again when it is over", TRACKED_BEFORE, "none", "keep looking at me",
+     lambda n, a, c: n == "track_person", PERSON_STATE),
+    ("track: watch her for a minute", [], "none", "watch her for a minute",
+     lambda n, a, c: n == "track_person" and num(a, "seconds") == 60, PERSON_STATE),
+    ("track: no me pierdas de vista", [], "none", "no me pierdas de vista",
+     lambda n, a, c: n == "track_person", PERSON_STATE),
+    ("track NOT: follow me", [], "none", "follow me",
+     lambda n, a, c: n not in _MOVES and re.search(r"cannot|can't|not (yet )?(available|able)|unable", c.lower()) is not None, PERSON_STATE),
+    ("track NOT: I am going to the kitchen", [], "none", "I am going to the kitchen, see you later",
+     lambda n, a, c: n not in _MOVES, PERSON_STATE),
+    ("track NOT: can you see me", [], "none", "can you see me?",
+     lambda n, a, c: n not in _MOVES, PERSON_STATE),
     ("turn around", [], "none", "turn around",
      lambda n, a, c: n == "move_relative" and abs(abs(num(a, "turn_deg")) - 180) < 1e-6 and num(a, "distance_m") == 0),
     ("turn right", [], "none", "turn right",
@@ -906,7 +944,7 @@ def cpp_tool_text(name):
     return text, props
 
 
-def mirror_check(names=("human_claim",)):
+def mirror_check(names=("human_claim", "track_person")):
     """The tools this file mirrors by hand must say what the agent sends, and the request must use the agent's num_ctx and
     model (etc/config.toml [LLM]): otherwise the LLM cases test a different prompt than the agent sends."""
     bad = []

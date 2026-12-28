@@ -102,6 +102,9 @@ public:
     bool refresh_gain(const std::shared_ptr<DSR::DSRGraph> &graph, float gain);
 
     bool release_execution_claim(const std::shared_ptr<DSR::DSRGraph> &graph);
+    /// Release our claim on the affordance called `name`, held now or dropped by clear_current(), and no other. False when
+    /// we have no claim on it.
+    bool release_claim_named(const std::shared_ptr<DSR::DSRGraph> &graph, const std::string &name);
 
     // ══ THE EXECUTION CLAIM CARRIES WHAT IS BEING EXECUTED ═══════════════════════════════════════
     // ★★★THE PROTOCOL WAS INCOMPLETE AND THE PAIR DEADLOCKED ON IT (2026-08-23). Content flowed one

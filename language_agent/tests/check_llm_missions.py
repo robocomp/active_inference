@@ -64,6 +64,12 @@ STATE_REMEMBERED = (_ns["state"]().replace("rooms in long-term memory (call rout
 assert "route_to" not in STATE_REMEMBERED
 
 
+# somebody in the room (track)
+STATE_PERSON = STATE_TEXT.replace("2 chair, 1 table", "2 chair, 1 person, 1 table").replace(
+    "  nearest 4:", "  nearest 5:\n  - person_0 1.9 m, -15 deg ahead-right")
+assert "person_0" in STATE_PERSON
+
+
 def skills():
     parts = []
     for n in ("missions", "doors", "exploring"):
@@ -91,7 +97,7 @@ SCHEMA = {
             "type": "object",
             "properties": {
                 "id": {"type": "string"},
-                "op": {"type": "string", "enum": ["seq", "repeat", "cross", "open", "go_to", "approach", "explore",
+                "op": {"type": "string", "enum": ["seq", "repeat", "cross", "open", "go_to", "approach", "explore", "track",
                                                   "wait", "say", "report", "anchor", "move", "stop"]},
                 "door": {"type": "object"}, "to": {"type": "object"}, "room": {"type": "object"},
                 "object": {"type": "object"}, "until": {"type": "object"},
@@ -342,6 +348,11 @@ CASES = [
     ("single: cross", "Cross door_0.", lambda L: len(L) == 1 and bool(crosses(L, "door_0")), False),
     ("single: open", "Open door_1.", lambda L: single(L, "open", door="node:door_1"), False),
     ("single: approach", "Approach the table.", lambda L: single(L, "approach", object="node:table_1"), False),
+    ("track: table, then watch the person", "Go to the table and then watch the person.",
+     lambda L: [o for o, _ in L] == ["approach", "track"] and L[1][1].get("person") == "node:person_0", False, STATE_PERSON),
+    ("track: for a minute, then back", "Watch person_0 for one minute and then go to the table.",
+     lambda L: [o for o, _ in L] == ["track", "approach"] and num(L[0][1], "budget_s") == 60, False, STATE_PERSON),
+    ("track: NOT asked", "Go to the table and then to a chair.", lambda L: not of(L, "track"), False, STATE_PERSON),
     ("single: turn around", "Turn around.", lambda L: len(L) == 1 and L[0][0] == "move" and abs(num(L[0][1], "turn_deg") or 0) == 180, False),
     ("single: wait", "Wait 10 seconds.", lambda L: len(L) == 1 and L[0][0] == "wait" and num(L[0][1], "s") == 10, False),
     ("single: explore here", "Explore this room for one minute.",
@@ -499,6 +510,7 @@ def main():
         state = case[4] if len(case) > 4 else None
         group = ("planning across rooms (new, 12-13)" if label.startswith("plan:") else
                  "triggers (new, 11-14)" if label.startswith(("trig:", "cond:")) else
+                 "track (new, 12-28)" if label.startswith("track:") else
                  "remembered rooms (new, I6)" if state else ("anchor (new, I5)" if label.startswith("anchor:") else "old cases"))
         for rep in range(REPEATS):
             t0 = time.monotonic()

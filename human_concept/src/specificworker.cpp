@@ -278,6 +278,8 @@ void SpecificWorker::compute()
 
     // Poll this cycle's bodies once; hand them to the fitter and scaffold any new tracks.
     auto bodies = skeleton_source_->poll();
+    const auto frame_ms = skeleton_source_->fresh_frame_ms();
+    frame_view_ = frame_ms ? camera_view(*frame_ms) : std::nullopt;
     scene_graph_->scaffold_missing_person_nodes(bodies, room_node_id_);
     fitter_->set_frame(std::move(bodies));
 
@@ -295,13 +297,21 @@ void SpecificWorker::prune_absent_persons()
     // Persistence/death: a short occlusion keeps the (frozen) model alive — the controller holds the
     // last pose. Only once a person has gone unseen for DeathFrames cycles (enough evidence of absence)
     // do we remove the node + its affordance and forget the instance.
+    // A person somebody is TRACKING stays while they are more probably here than gone, and then for DeathFrames more, in
+    // which the executor ends its claim: a node must not vanish under a live claim.
     std::vector<std::uint64_t> dead;
     for (auto& [id, inst] : fitter_->instances())
+    {
+        inst.cycles_since_lost = inst.track.here() < 0.5f ? inst.cycles_since_lost + 1 : 0;
+        if (inst.track_affordance.claimed() and inst.cycles_since_lost <= cfg_.death_frames)
+            continue;
         if (inst.frames_since_detection > cfg_.death_frames)
             dead.push_back(id);
+    }
     for (const auto id : dead)
     {
         fitter_->instances().at(id).affordance.remove();
+        fitter_->instances().at(id).track_affordance.remove();
         G->delete_node(id);
         fitter_->forget_node(id);
         std::print("human_concept: person id={} removed (unseen > {} cycles)\n", id, cfg_.death_frames);
@@ -319,15 +329,66 @@ void SpecificWorker::process_person_node(const DSR::Node& node)
         return;
 
     const float free_energy = fitter_->run_inference(inst, observation);
+    step_track(inst, observation);
 
     if (auto node_opt = G->get_node(node.id()); node_opt.has_value())
         scene_graph_->step_write_model(inst, node_opt.value(), free_energy);
 
+    offer_track(inst);
     step_epistemic(inst);
     publish_human_diagnostics(inst, free_energy);
     log_fit_csv(inst, free_energy);
 
     inst.prev_free_energy = free_energy;
+}
+
+std::optional<rc::human::View> SpecificWorker::camera_view(std::uint64_t capture_ms)
+{
+    if (not inner_eigen_)
+        return std::nullopt;
+    const auto T = inner_eigen_->get_transformation_matrix(rc::room::current_room_frame(*G), "zed", capture_ms);
+    const float hfov = rc::nbv::sensor_from_graph(*G, inner_eigen_.get()).hfov_rad;
+    if (not T.has_value() or hfov <= 0.f)
+        return std::nullopt;
+    // The zed looks along its y axis (ROBOT_GEOMETRY.md).
+    const auto& M = T->matrix();
+    return rc::human::View{.camera = {static_cast<float>(M(0, 3)), static_cast<float>(M(1, 3))},
+                           .heading = static_cast<float>(std::atan2(M(1, 1), M(0, 1))),
+                           .half_fov = 0.5f * hfov};
+}
+
+void SpecificWorker::step_track(rc::HumanInstance& inst, const rc::HumanFitter::HumanObservation& observation)
+{
+    if (const auto frame_ms = skeleton_source_->fresh_frame_ms(); frame_ms.has_value())
+    {
+        const double t = static_cast<double>(*frame_ms) * 1e-3;
+        const bool in_frame = std::ranges::any_of(fitter_->frame(), [&](const auto& b) { return b.id == inst.track_id; });
+        if (observation.has_fresh_data and observation.room_coordinates)
+        {
+            // The fit itself, not the smoothed pose that is displayed: that one lags behind a walk.
+            const Eigen::Vector3f pelvis = rc::HumanSceneGraph::pelvis_of(inst.last_result.kp_pred_aligned);
+            const float var = rc::HumanSceneGraph::position_variance(inst.last_result, cfg_.pose_cov_scale);
+            inst.track.observe(t, pelvis.head<2>(), var * Eigen::Matrix2f::Identity());
+        }
+        else if (not in_frame and frame_view_.has_value())
+            inst.track.miss(t, *frame_view_);
+    }
+    inst.track.elapse(std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count());
+}
+
+// "Keep facing this person", as an affordance: taken only when somebody orders it (aff_kind, value 0), never by the robot
+// itself — owner, 2026-12-27. The target is constant on purpose: the goal moves, and it is read from the person node. A
+// target that changed would be a new proposal every cycle.
+void SpecificWorker::offer_track(rc::HumanInstance& inst)
+{
+    using rc::affordance::Contract;
+    // What the consumer reads on this person's node, by name: the position it goes to, the time it is for, and whether the
+    // person is still there. It knows nothing else of people.
+    inst.track_affordance.update({.known = inst.track.started(),
+                                  .p = inst.track.here(),
+                                  .contract = Contract::orient().valid("human_here_p").center("human_track_state")
+                                                  .advance("human_track_stamp_ms", 0.f).lasting(),
+                                  .why = "the person can be found by looking"});
 }
 
 void SpecificWorker::publish_human_diagnostics(rc::HumanInstance& inst, float free_energy)
@@ -499,7 +560,10 @@ void SpecificWorker::del_node_slot(std::uint64_t id)
     if (fitter_)
     {
         for (auto& [_, inst] : fitter_->instances())
+        {
             inst.affordance.on_node_deleted(id);
+            inst.track_affordance.on_node_deleted(id);
+        }
         fitter_->forget_node(id);
     }
     trigger_graph_layout_twopi();

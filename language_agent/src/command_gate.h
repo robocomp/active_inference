@@ -36,6 +36,7 @@
 #include <cctype>
 #include <charconv>
 #include <cmath>
+#include <expected>
 #include <format>
 #include <optional>
 #include <regex>
@@ -184,12 +185,14 @@ inline bool anchored_word(const std::string& text, const std::regex& re)
 }
 }   // namespace gate_detail
 
-/// ^(stop|para|detente|alto)\b — the stop fast path. Sent at once, without the model. NOT when the rest names a
+/// ^(stop|para|detente|alto|leave me alone|déjame en paz|…)\b — the stop fast path. Sent at once, without the model. NOT when the rest names a
 /// program ("stop agent chair concept", "para la retina", "stop room_concept"): that is agent_control's, and live
 /// 2026-10-19 it stopped the robot instead.
 inline bool is_stop(const std::string& text)
 {
-    static const std::regex re(R"(^(stop|para|detente|alto)\b)", std::regex::icase);
+    // …and the words of a person who has had enough of being watched (2026-12-27): they must not wait for a model
+    static const std::regex re(R"(^(stop|para|detente|alto|leave me alone|deja de (seguirme|mirarme)|d(e|é)jame en paz)\b)",
+                               std::regex::icase);
     return gate_detail::anchored_word(text, re);
 }
 
@@ -269,6 +272,49 @@ inline std::optional<ToolCall> parse_direct(const std::string& text)
     if (std::regex_match(t, cross_re)) return ToolCall{.name = "cross_door", .door = "nearest"};
     if (std::regex_match(t, uncross_re)) return ToolCall{.name = "cancel_passage"};
     return std::nullopt;
+}
+
+/// track_person's person: a name from the STATE, or any way of saying "me" / "the person" while only one is seen. Two
+/// people and no name is a question for the person, not a guess: watching the wrong one is not a small mistake. `said` =
+/// the person's own message: with two people seen, a name the model gives counts only if it is in it.
+inline std::expected<std::string, std::string> pick_person(const std::vector<std::string>& visible, const std::string& asked,
+                                                           const std::optional<std::string>& said = std::nullopt)
+{
+    if (visible.empty()) return std::unexpected(std::string("nobody is seen in this room now"));
+    std::string all;
+    for (const auto& p : visible) all += (all.empty() ? "" : ", ") + p;
+    const std::string want = ascii_lower_trim(asked);
+    const std::string which = "more than one person is seen (" + all + "); ask the person which one";
+    if (std::ranges::find(visible, want) != visible.end())
+    {
+        if (visible.size() == 1 or not said.has_value()) return want;
+        const std::regex name("person[_ ]?" + want.substr(want.find_first_of("0123456789")) + "(?![0-9])");   // "person 1" too
+        if (std::regex_search(ascii_lower_trim(*said), name)) return want;
+        return std::unexpected(which);
+    }
+    static const std::regex anyone(R"(^((the|la|el|a|una) )?(me|myself|you|him|her|them|us|person|persona|human|man|woman|user)?$)");
+    if (not std::regex_match(want, anyone)) return std::unexpected("'" + want + "' is not a person seen now (seen: " + all + ")");
+    if (visible.size() > 1) return std::unexpected(which);
+    return visible.front();
+}
+
+/// Do these words, the person's own, ask the robot to keep looking at somebody? Then tracking starts at once. A sentence
+/// this does not recognise is not refused: its mission goes on a card, and the person says yes (do_track_person). So a
+/// missing phrase costs one "yes", and a wrong tool call by the model never makes the robot watch anybody.
+inline bool asks_to_be_watched(const std::string& text)
+{
+    const std::string t = ascii_lower_trim(text);
+    // "don't lose sight of me": the denial is part of the request
+    static const std::regex keep_sight(R"(\b(don'?t|do not|never|no)\b.{0,12}\b(lose sight of|take your eyes off|pierdas de vista|quites (el |los )?ojos?))");
+    if (std::regex_search(t, keep_sight)) return true;
+    static const std::regex denied(R"(\b(don'?t|do not|never|not|no|stop|quit|deja|dejes|para)\b)");
+    if (std::regex_search(t, denied)) return false;
+    static const std::regex english(
+        R"(\b((look|looking|stare|staring) at|watch|watching|track|tracking|face|facing|(keep|have) an eye on) (me|him|her|them|us|(the )?(person|man|woman|human)|person[_ ]?[0-9]+)\b)"
+        R"(|\bkeep (me|him|her|them|us|(the )?(person|man|woman|human)|person[_ ]?[0-9]+) in (view|sight|frame)\b)");
+    static const std::regex spanish(
+        R"(m(i|í)rame|mir(a|á)ndo(me|nos|l[oae])|m(i|í)ral[oa]|vig(i|í)la(me|l[oa]| a )|obs(e|é)rva(me|l[oa]| a )|s(i|í)gue(me|l[oa]) con la (mirada|vista))");
+    return std::regex_search(t, english) or std::regex_search(t, spanish);
 }
 
 /// Doors in `before` that are not in `after` (the current room's doors at the last request vs now). Deleted from the

@@ -162,6 +162,59 @@ int main()
         CHECK(o.view().id != a and a != 0);
     }
 
+    // ── another kind of affordance under the same order: `track` a person, which lasts until it is stopped or lost ────────
+    {
+        auto G = make_graph(6);
+        CHECK(ApproachOrder::check(*G, "person_0", "", "track").has_value());
+        CHECK(ApproachOrder::check(*G, "person_0", "", "track")->find("aff_person_0_track") != std::string::npos);
+        offered(*G, "aff_person_0_track", "");
+        CHECK(not ApproachOrder::check(*G, "person_0", "", "track").has_value());
+        CHECK(ApproachOrder::check(*G, "person_0", "").has_value());   // it offers to be tracked, not to be approached
+        ApproachOrder o;
+        o.start("person_0", "", ApproachOrder::After::Return, "track");
+        CHECK(o.view().kind == "track");
+        CHECK(o.update(*G).required == "aff_person_0_track");
+        executing(*G, "aff_person_0_track");
+        CHECK(o.update(*G).required == "aff_person_0_track");
+        ended(*G, "aff_person_0_track", rc::affordance::Outcome::Lost);
+        const auto out = o.update(*G);
+        CHECK(not o.active() and o.take_finished() and out.required.empty());
+        CHECK(o.view().outcome == "lost");
+        CHECK(out.event.has_value() and out.event->starts_with("[track] person_0"));
+
+        // stopped while executing: nothing is required any more (the session then releases the claim)
+        offered(*G, "aff_person_0_track", "");
+        o.start("person_0", "", ApproachOrder::After::Return, "track");
+        executing(*G, "aff_person_0_track");
+        o.update(*G);
+        o.stop();
+        CHECK(o.update(*G).required.empty());
+        // and the next approach is an approach again
+        o.start("table_1", "", ApproachOrder::After::Hold);
+        CHECK(o.view().kind == "approach" and o.update(*G).required == "aff_table_1_approach");
+    }
+
+    // ── the controller itself ends the order (Lost): it is over at once. The producer re-offers within its next cycle, so
+    //    waiting to READ the completed node missed it, and the robot turned again when the person came back ─────────────
+    {
+        auto G = make_graph(9);
+        ApproachOrder o;
+        o.start("person_0", "", ApproachOrder::After::Return, "track");
+        executing(*G, "aff_person_0_track");
+        o.update(*G);
+        o.finish("aff_person_1_track", "lost");          // somebody else's end is not ours
+        CHECK(o.active());
+        o.finish("aff_person_0_track", "lost");
+        CHECK(not o.active() and o.view().outcome == "lost");
+        offered(*G, "aff_person_0_track");               // the producer was quicker than our next cycle
+        const auto out = o.update(*G);
+        CHECK(out.required.empty() and out.event.has_value() and out.event->find("lost") != std::string::npos);
+        CHECK(o.take_finished() and not o.take_finished());
+        CHECK(not o.update(*G).event.has_value());       // said once
+        o.finish("aff_person_0_track", "satisfied");     // an ended order cannot end again
+        CHECK(o.view().outcome == "lost" and not o.take_finished());
+    }
+
     // ── what chat is told (ChatInbox::status_of_approach) ────────────────────────────────────────────────────────
     {
         using T = rc::ChatInbox::Tracked;

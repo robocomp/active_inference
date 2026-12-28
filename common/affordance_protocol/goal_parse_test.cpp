@@ -138,6 +138,20 @@ int main()
         check("ONLY Satisfied counts as an observation", only_satisfied);
     }
 
+    std::printf("\nlasting contracts\n");
+    {
+        const ContractShape ok{.stable_n = 1, .timeout_ms = 0.f, .is_orient = true, .lasting = true, .has_valid = true};
+        check("lasting: no clause and no timeout is legal", validate_contract(ok, {}).empty());
+        check("lasting without a reason to go on is reported",
+              validate_contract({.stable_n = 1, .is_orient = true, .lasting = true, .has_valid = false}, {}).size() == 1);
+        check("lasting with a completion clause is reported",
+              validate_contract(ok, {{"x", CompareOp::GE, 1.f}}).size() == 1);
+        check("not lasting: timeout 0 is still reported",
+              validate_contract({.stable_n = 1, .is_orient = true}, {}).size() == 1);
+    }
+    check("outcome lost round-trips", to_string(Outcome::Lost) == "lost" and outcome_from("lost") == Outcome::Lost);
+    check("lost is not an observation", not observation_happened(Outcome::Lost));
+
     std::printf("\n%s (%d failure%s)\n\n", failures == 0 ? "ALL PASS" : "FAILURES",
                 failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;

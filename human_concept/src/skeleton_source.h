@@ -11,6 +11,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -39,6 +40,12 @@ public:
     virtual ~SkeletonSource() = default;
     virtual std::vector<SkeletonBody> poll() = 0;
     virtual bool ok() const = 0;
+    /// Capture time (epoch ms) of the frame the last poll() consumed; nullopt when there was no new one. A frame with no
+    /// bodies is a frame: it says that nobody was seen, which an empty poll() alone does not.
+    std::optional<std::uint64_t> fresh_frame_ms() const { return fresh_frame_ms_; }
+
+protected:
+    std::optional<std::uint64_t> fresh_frame_ms_;
 };
 
 // CSV replay backend. Row format (lines starting with '#' ignored):

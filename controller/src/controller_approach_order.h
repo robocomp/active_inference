@@ -17,6 +17,9 @@
  * try for ever — the person asks again. A completion read BEFORE our own claim was executed is an earlier approach's
  * and is ignored. The node disappearing under the claim (the object retired) ends it too.
  *
+ * KIND (2026-12-27): the same order runs any affordance an object hangs under aff_<object>_<kind>. `approach` is the
+ * default; `track` (a person's) lasts until it is stopped or lost, and nothing here depends on the difference.
+ *
  * AFTER: a single command HOLDS position (user, 2026-10-18): the caller leaves the base in Command mode with no order,
  * where it does not forage. A mission's step RETURNS to the mission, which runs its next step.
  *
@@ -42,17 +45,21 @@ class ApproachOrder
 public:
     enum class After { Hold, Return };
 
-    /// The affordance node an object's approach lives on.
-    [[nodiscard]] static std::string node_name(const std::string& object) { return "aff_" + object + "_approach"; }
+    /// The affordance node an object's approach (or another `kind` of offer) lives on.
+    [[nodiscard]] static std::string node_name(const std::string& object, const std::string& kind = "approach")
+    {
+        return "aff_" + object + "_" + kind;
+    }
 
     /// Why `approach <object> [from <option>]` cannot be ordered now, or nullopt when it can: the object must offer
     /// its approach, and a named side must be one it lists.
     [[nodiscard]] static std::optional<std::string> check(DSR::DSRGraph& G, const std::string& object,
-                                                          const std::string& option)
+                                                          const std::string& option,
+                                                          const std::string& kind = "approach")
     {
-        const auto n = G.get_node(node_name(object));
+        const auto n = G.get_node(node_name(object, kind));
         if (not n.has_value())
-            return std::format("'{}' offers no approach (no {} in the graph)", object, node_name(object));
+            return std::format("'{}' offers no {} (no {} in the graph)", object, kind, node_name(object, kind));
         if (option.empty()) return std::nullopt;
         const std::string listed = G.get_attrib_by_name<aff_option_names_att>(n.value()).value_or(std::string{});
         std::size_t a = 0;
@@ -66,26 +73,40 @@ public:
                            listed.empty() ? std::string("its default side only") : listed);
     }
 
-    void start(std::string object, std::string option, After after)
+    void start(std::string object, std::string option, After after, std::string kind = "approach")
     {
         std::scoped_lock lk(m_);
         object_ = std::move(object);
         option_ = std::move(option);
+        kind_ = std::move(kind);
         after_ = after;
         ++id_;
         active_ = true;
         seen_executing_ = false;
         finished_ = false;
         just_started_ = true;
+        unsaid_.reset();
         outcome_.clear();
         state_ = "not offered";
-        last_event_ = std::format("[approach] {}{}: started", object_, option_.empty() ? "" : " from " + option_);
+        last_event_ = std::format("[{}] {}{}: started", kind_, object_, option_.empty() ? "" : " from " + option_);
     }
     void stop()
     {
         std::scoped_lock lk(m_);
-        if (active_) last_event_ = std::format("[approach] {}: stopped", object_);
+        if (active_) last_event_ = std::format("[{}] {}: stopped", kind_, object_);
         active_ = false;
+    }
+    /// The controller itself completed `node` with `outcome`: the order is over now. update() reads the same thing off the
+    /// node, but only if it looks before the producer offers the node again, which takes the producer one cycle.
+    void finish(const std::string& node, const std::string& outcome)
+    {
+        std::scoped_lock lk(m_);
+        if (not active_ or node != node_name(object_, kind_)) return;
+        outcome_ = outcome;
+        active_ = false;
+        finished_ = true;
+        last_event_ = done_text();
+        unsaid_ = last_event_;
     }
     [[nodiscard]] bool active() const
     {
@@ -116,16 +137,17 @@ public:
     {
         std::scoped_lock lk(m_);
         Out out;
+        out.event = std::exchange(unsaid_, std::nullopt);
         if (not active_) return out;
-        const std::string name = node_name(object_);
+        const std::string name = node_name(object_, kind_);
         const auto n = G.get_node(name);
         if (not n.has_value())
         {
             if (seen_executing_)
             {
                 outcome_ = "gone";
-                return end(out, std::format("[approach] {}: its approach is gone (the object was removed) — order DONE",
-                                            object_));
+                return end(out, std::format("[{0}] {1}: its {0} is gone (the object was removed) — order DONE",
+                                            kind_, object_));
             }
             state_ = "not offered";
         }
@@ -143,10 +165,7 @@ public:
             else if (seen_executing_)   // completed — ours, since we saw it executing
             {
                 outcome_ = std::string(rc::affordance::to_string(rc::affordance::read_outcome(n.value())));
-                return end(out, std::format("[approach] {}{}: {} — order DONE, {}", object_,
-                                            option_.empty() ? "" : " from " + option_,
-                                            outcome_.empty() ? std::string("ended") : outcome_,
-                                            after_ == After::Hold ? "holding position" : "back to the mission"));
+                return end(out, done_text());
             }
             else
                 state_ = "completed (an earlier one)";
@@ -160,6 +179,7 @@ public:
     {
         std::string object;    ///< "" = never started
         std::string option;
+        std::string kind;      ///< which of the object's affordances: approach, track
         std::uint64_t id = 0;  ///< which order (one per start), so a report can tell "superseded" from "done"
         After after = After::Hold;
         bool active = false;
@@ -170,11 +190,18 @@ public:
     [[nodiscard]] View view() const
     {
         std::scoped_lock lk(m_);
-        return {.object = object_, .option = option_, .id = id_, .after = after_, .active = active_, .state = state_,
+        return {.object = object_, .option = option_, .kind = kind_, .id = id_, .after = after_, .active = active_, .state = state_,
                 .outcome = outcome_, .last_event = last_event_};
     }
 
 private:
+    [[nodiscard]] std::string done_text() const
+    {
+        return std::format("[{}] {}{}: {} — order DONE, {}", kind_, object_, option_.empty() ? "" : " from " + option_,
+                           outcome_.empty() ? std::string("ended") : outcome_,
+                           after_ == After::Hold ? "holding position" : "back to the mission");
+    }
+
     Out& end(Out& out, std::string event)
     {
         active_ = false;
@@ -185,7 +212,7 @@ private:
     }
 
     mutable std::mutex m_;
-    std::string object_, option_;
+    std::string object_, option_, kind_ = "approach";
     After after_ = After::Hold;
     std::uint64_t id_ = 0;
     bool active_ = false;
@@ -193,6 +220,7 @@ private:
     bool finished_ = false;
     bool just_started_ = false;
     std::string state_, outcome_, last_event_;
+    std::optional<std::string> unsaid_;   ///< the line of an order finish() ended, for the next update() to log
 };
 
 }   // namespace rc

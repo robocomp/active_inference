@@ -28,4 +28,13 @@ struct Return { Eigen::Vector2f p = Eigen::Vector2f::Zero(); float sigma = 0.02f
 // rotation ramps at).
 struct BaseLimits { float v_max = 0.f, w_max = 0.f, a_lin = 0.f, d_lin = 0.f, a_rot = 0.f, d_rot = 0.f,
                     v_min_eff = 0.f, w_min_eff = 0.f, track_m = 0.f; };
+// ★ TURN ONLY: the envelope of a base that may not travel — for a goal whose contract is to face something and leave the
+//   position alone (a lasting Orient). Taken from the ENVELOPE, not from the goal's hold precision: that one only prices
+//   displacement, and a Release may still back away from a close obstacle. `max_yaw_rate` 0 = the base's own.
+[[nodiscard]] inline BaseLimits turn_in_place(BaseLimits b, float max_yaw_rate)
+{
+    b.v_max = 0.f;
+    if (max_yaw_rate > 0.f and max_yaw_rate < b.w_max) b.w_max = max_yaw_rate;
+    return b;
+}
 }  // namespace rc::policy

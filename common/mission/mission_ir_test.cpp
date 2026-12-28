@@ -169,6 +169,14 @@ int main()
     CHECK(rejected(one_step(R"("op":"approach")")) == "missing_field");
     CHECK(rejected(one_step(R"("op":"approach","object":{"anchor":"start"})")) == "bad_value");   // a pose is go_to's
     CHECK(op_spec("approach") != nullptr and op_spec("approach")->claims == kBase and not op_spec("approach")->instant);
+    // track (2026-12-27): keep facing a person; the time is optional, because it lasts until it is stopped or they are lost
+    CHECK(rejected(one_step(R"("op":"track","person":{"node":"person_0"})")).empty());
+    CHECK(rejected(one_step(R"("op":"track","person":{"node":"person_0"},"budget_s":60)")).empty());
+    CHECK(rejected(one_step(R"("op":"track")")) == "missing_field");
+    CHECK(rejected(one_step(R"("op":"track","person":{"anchor":"start"})")) == "bad_value");
+    CHECK(rejected(one_step(R"("op":"track","person":{"node":"person_0"},"budget_s":0)")) == "bad_value");
+    CHECK(op_spec("track") != nullptr and op_spec("track")->claims == kBase and not op_spec("track")->instant
+          and not op_spec("track")->has_body);
     CHECK(rejected(one_step(R"("op":"stop","on_fail":{"retry":0})")) == "bad_value");
     CHECK(rejected(one_step(R"("op":"stop","on_fail":"pray")")) == "bad_value");
 

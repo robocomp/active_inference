@@ -8,6 +8,7 @@
  */
 
 #pragma once
+#include "person_track.h"
 #include "recognition.h"
 
 #include <chrono>
@@ -18,6 +19,7 @@
 #include <string>
 
 #include "../../common/object_affordance/object_affordance.h"   // rc::ObjectAffordance (SHARED)
+#include "../../common/pragmatic_affordance/pragmatic_affordance.h"   // rc::pragmatic::PragmaticAffordance (SHARED)
 #include "vfe_inference.h"        // rc::human::AInfLaplacePoseEstimator / InferenceResult
 #include "../../common/belief_stabilizer/belief_stabilizer.h"   // rc::StabilizerState
 
@@ -60,6 +62,12 @@ struct HumanInstance
     bool  epistemic_pending  = false;
     int   epistemic_cooldown = 0;
     float last_epistemic_gain = 0.0f;
+
+    // Where the person is, seen or not, and the offer to keep facing them (aff_<person>_track). An executor holds the
+    // person in the graph: see SpecificWorker::prune_absent_persons.
+    human::PersonTrack track;
+    pragmatic::PragmaticAffordance track_affordance;
+    int cycles_since_lost = 0;    // compute cycles in which "gone" was more probable than "here"
 
     human::Recognition recognition;
     int matched_frames   = 0;     // frames with fresh keypoints
