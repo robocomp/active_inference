@@ -63,6 +63,13 @@ source = "uncited convention: free-standing floor furniture is rearranged about 
 p_label_true = 0.8
 source = "uncited convention: the countable classes' default label reliability (owner 2026-11-14)"
 
+# Any family, when the skeleton says mobility = "built_in" (12-28). The numbers are the hand-made toilet card's.
+[built_in.permanence]
+move_rate_per_day = 0.00014  # about once in 20 years (1/7300)
+move_scale_m = 0.1
+move_scale_rad = 0.1
+source = "uncited convention: a plumbed-in or built-in object is moved only in a renovation, about once in 20 years, and then only by about 0.1 m. Not measured, not from a source."
+
 [on_furniture.permanence]
 move_rate_per_day = 0.033    # about monthly (1/30)
 move_scale_m = 0.2

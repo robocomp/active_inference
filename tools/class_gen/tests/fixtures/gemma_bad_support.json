@@ -1,6 +1,6 @@
 {
   "class": "toilet",
-  "family": "floor_furniture",
+  "family": "floor_furniture", "mobility": "built_in",
   "model": {
     "shape": "solid_box",
     "support": "wall_mounted",

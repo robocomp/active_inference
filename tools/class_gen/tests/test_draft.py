@@ -351,3 +351,12 @@ def test_ollama_url_and_model_reach_ollama_chat(monkeypatch):
     with pytest.raises(ds.SkeletonError):
         ds.draft_structure("toilet", [], ollama_url="http://h:9", model="m9")
     assert bodies and all(b == ("http://h:9/api/chat", "m9") for b in bodies)
+
+
+def test_a_draft_must_say_whether_the_object_is_built_in():
+    d = json.loads((Path(__file__).parent / "fixtures/gemma_toilet_ok.json").read_text())
+    d.pop("mobility", None)
+    with pytest.raises(ds.SkeletonError, match="mobility"):
+        ds.validate(d)
+    assert ds.validate(dict(d, mobility="built_in"))["mobility"] == "built_in"
+    assert "mobility" in ds.build_prompt("bathtub", [])

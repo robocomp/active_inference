@@ -194,6 +194,11 @@ def layer_spread(class_prior: dict | None) -> tuple[list[float], str] | None:
     return [c, c, 0.0, lay["w"], lay["d"], 0.0], f"FLAG: model knowledge of the class (not measured): {lay['source']}"
 
 
+def permanence_family(sk: dict) -> str:
+    """The hyperprior table for how often the object moves. The family follows the support, so it cannot tell a bathtub from a chair."""
+    return "built_in" if sk["mobility"] == "built_in" else sk["family"]
+
+
 def build_manifest(sk: dict, nums: dict[str, dict], family_prior: dict, provenance=None,
                    class_prior: dict | None = None) -> tuple[str, list[dict]]:
     cls, support = slug(sk["class"]), sk["model"]["support"]
@@ -246,7 +251,7 @@ def build_manifest(sk: dict, nums: dict[str, dict], family_prior: dict, provenan
     pm, cp = family_prior["permanence"], family_prior["class"]
     o.append(f'[prior.permanence]\nfrom = "nominal"\nmove_rate_per_day = {_f(pm["move_rate_per_day"])}\n'
              f'move_scale_m = {_f(pm["move_scale_m"])}\nmove_scale_rad = {_f(pm["move_scale_rad"])}\n'
-             f'source = {_s("FLAG: family hyperprior " + sk["family"] + ".permanence: " + pm["source"])}\n')
+             f'source = {_s("FLAG: family hyperprior " + permanence_family(sk) + ".permanence: " + pm["source"])}\n')
     o.append(f'[prior.identity]\nkind = "shape_log_evidence_ratio"\naspect_scale = 0.15\nsize_scale = 0.12\nalt_size_scale = 0.50\n'
              f'height_min_m = {_f(hmin)}\nheight_soft_m = {_f(hsoft)}\nfrom = "nominal"\n'
              f'why = "aspect/size scales: box-model constants copied from {TEMPLATE_CLASS}. height_min_m = the class height prior lower bound '
@@ -371,7 +376,7 @@ def assemble(skeleton, sources_tsv, out_dir, proto_dims=(), agent_id=None, prove
     with open(HERE / "family_hyperpriors.toml", "rb") as f:
         hp = tomllib.load(f)
     try:
-        family_prior = {"permanence": hp[sk["family"]]["permanence"], "class": hp[sk["family"]]["class"]}
+        family_prior = {"permanence": hp[permanence_family(sk)]["permanence"], "class": hp[sk["family"]]["class"]}
     except KeyError as k:
         raise AssembleError(f"{sk['family']}.{k.args[0]}", "no family prior in family_hyperpriors.toml") from k
     agent_id = next_free_agent_id() if agent_id is None else agent_id

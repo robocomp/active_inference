@@ -1,6 +1,6 @@
 {
   "class": "toilet",
-  "family": "floor_furniture",
+  "family": "floor_furniture", "mobility": "built_in",
   "model": {"shape": "solid_box", "support": "floor_anchored", "symmetry": "none", "opens": "front"},
   "attachment": {"kind": "wall_flush", "face": "back"},
   "alignment_fold": 4,

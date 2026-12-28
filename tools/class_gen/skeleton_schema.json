@@ -2,10 +2,11 @@
   "$comment": "Structure of a class-card skeleton. Hand-validated by draft_structure.validate (no jsonschema package); this file is also sent to ollama as the `format` constraint.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["class", "family", "model", "attachment", "alignment_fold", "clearance_face", "parts", "measurements", "rationale"],
+  "required": ["class", "family", "mobility", "model", "attachment", "alignment_fold", "clearance_face", "parts", "measurements", "rationale"],
   "properties": {
     "class": {"type": "string"},
     "family": {"enum": ["floor_furniture", "on_furniture", "floor_plant"]},
+    "mobility": {"enum": ["movable", "built_in"]},
     "model": {
       "type": "object", "additionalProperties": false,
       "required": ["shape", "support", "symmetry", "opens"],

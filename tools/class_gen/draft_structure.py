@@ -83,13 +83,14 @@ def validate(sk) -> dict:
     if not isinstance(sk, dict):
         raise SkeletonError("<root>", "not an object")
     _no_extra_keys(sk, json.loads(SCHEMA_PATH.read_text()), "")
-    for k in ("class", "family", "model", "attachment", "alignment_fold", "clearance_face", "parts",
+    for k in ("class", "family", "mobility", "model", "attachment", "alignment_fold", "clearance_face", "parts",
               "measurements", "rationale"):
         if k not in sk:
             raise SkeletonError(k, "missing")
     if not isinstance(sk["class"], str) or not sk["class"]:
         raise SkeletonError("class", "must be a non-empty string")
     _enum(sk, "family", ["floor_furniture", "on_furniture", "floor_plant"], "")
+    _enum(sk, "mobility", ["movable", "built_in"], "")
     m = sk["model"]
     _enum(m, "shape", ["solid_box", "hollow_plate"], "model")
     _enum(m, "support", ["floor_anchored", "leg_supported", "hangs", "counter_top", "resolved"], "model")
@@ -287,13 +288,15 @@ Rules:
     alignment_fold = 4 means the yaw is known mod 90 degrees against the room axes; 2 (mod 180) is only for "none".
   * family follows SUPPORT: "floor_furniture" stands on the floor as furniture, "on_furniture" rests on top of other furniture,
     "floor_plant" is a plant standing on the floor. Do not pick the family from the object's category alone.
+  * mobility: "built_in" = plumbed in, wired in or fixed to the building, so it only moves in a renovation; "movable" = people can
+    rearrange it. It decides how often the robot expects the object to have moved.
 - Naming: a measured quantity used on its own in a part field is a fraction and its name must contain "_over_" or end in
   "_ratio" (e.g. "bowl_top_over_h"). The two operands of a division are sizes in metres and their names must NOT look like
   ratios. Identifiers use only lowercase letters and underscores (no digits).
 - In "measurements", "quantity" is the bare identifier WITHOUT braces (e.g. "tank_d"); only parts use braces.
 - Every non-reserved placeholder must appear in "measurements" with its meaning and the parts that use it (used_by names
   real parts), and every measurement must be used by a part.
-- Choose family, support, symmetry, opens, attachment and clearance_face from the object's physical nature.
+- Choose family, mobility, support, symmetry, opens, attachment and clearance_face from the object's physical nature.
 - Every placeholder keeps its braces: "{{pot_w}}/{{pot_h}}" is valid, "pot_w/pot_h" is not.
 - "measurements" lists ONLY quantities that literally appear inside braces in a part field, and every one of them must.
   A size such as the pot width is listed only if some part writes "{{...}}" with exactly that name.

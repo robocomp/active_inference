@@ -99,7 +99,9 @@ def real_stages(cls: str, repo: Path, bin_dir, ollama_url: str = None, model: st
         # owner 12-19: the class's own typical size (Claude, label only) is the fallback before the family hyperprior.
         # A failed call leaves the hyperprior in place and says so; it never stops the card.
         try:
+            fb = Path(staged) / "class_prior_feedback.json"
             cp = class_knowledge.class_size_prior(cls, cache=Path(staged) / "class_prior.json",
+                                                  objections=json.loads(fb.read_text(encoding="utf-8")) if fb.exists() else (),
                                                   log_path=Path(staged) / "class_prior_log.jsonl")
         except Exception as e:
             print(f"[class prior] unavailable ({type(e).__name__}: {e}); family hyperprior only", file=sys.stderr)
@@ -210,6 +212,10 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
                     if round_ == kMaxReviewRounds:
                         return fail("review", f"not approved after {kMaxReviewRounds} rounds; last objections: " + " | ".join(last_objs))
                     steps = [RERUN_FROM[o.step] for o in rv.objections] or ["sources"]
+                    if wrong := [o.text for o in rv.objections if o.step == "numbers"]:   # without sources the sizes are the class prior's: ask again
+                        if (cp := staged / "class_prior.json").exists():
+                            cp.rename(staged / f"class_prior_round{round_}.json")
+                        (staged / "class_prior_feedback.json").write_text(json.dumps(wrong) + "\n", encoding="utf-8")
                     start = min(ORDER.index(s) for s in steps)
                     st["objections"] = {s: [o.text for o in rv.objections if RERUN_FROM[o.step] == s] for s in ("draft", "sources")}
             except Exception as e:   # a stage crash is a failed stage, never a traceback with no final line

@@ -25,3 +25,8 @@ def test_layers_must_fit_in_the_object(side, v):   # an inner layer is inside th
 def test_the_question_asks_for_the_layers_and_names_only_the_class():
     p = ck.prompt("bathtub")
     assert "'layers'" in p and "bathtub" in p and "layers" in ck.SCHEMA["required"]
+
+
+def test_the_objections_reach_the_question():
+    p = ck.prompt("bathtub", ["H too high for alcove tubs"])
+    assert "H too high for alcove tubs" in p and p.startswith(ck.prompt("bathtub").removesuffix("JSON only."))

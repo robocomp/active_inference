@@ -1,6 +1,6 @@
 {
  "class": "planter",
- "family": "floor_plant",
+ "family": "floor_plant", "mobility": "movable",
  "model": {
   "shape": "solid_box",
   "support": "floor_anchored",

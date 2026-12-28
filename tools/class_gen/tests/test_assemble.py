@@ -36,7 +36,7 @@ def test_toilet_roundtrip(tmp_path):
     assert fp["mean_m"] == pytest.approx(_qmean("tank_w")) and fp["depth_mean_m"] == pytest.approx(_qmean("depth"))
     assert bowl["w_f"] == pytest.approx(_qmean("bowl_w") / fp["mean_m"])
     assert "skeleton quantity tank_w" in fp["why"] and "FLAG" not in fp["why"]
-    assert "FLAG: family hyperprior floor_furniture.permanence" in m["prior"]["permanence"]["source"]
+    assert "FLAG: family hyperprior built_in.permanence" in m["prior"]["permanence"]["source"]
     # I3: identity height from the class's own H prior (lower predictive bound at 0.999), not the toilet's 0.50 / 0.08
     idn = m["prior"]["identity"]
     assert idn["height_min_m"] == pytest.approx(0.645, abs=1e-3)   # log-space bound; the linear form gave 0.6345 (-0.0105 m, -1.6 %) and idn["height_soft_m"] == pytest.approx(0.0348, abs=1e-4)
@@ -247,7 +247,7 @@ def test_manifest_line_one_follows_the_provenance(tmp_path):
 def test_custom_envelope_names_fall_back_to_the_family_envelope_key(tmp_path):
     """A skeleton that names its own envelope (bathtub_width / bathtub_depth) and has NO sources: the hyperprior is looked up
     under the family key w / d / H, and the numbers are flagged as hyperpriors."""
-    sk = {"class": "bathtub", "family": "floor_furniture",
+    sk = {"class": "bathtub", "family": "floor_furniture", "mobility": "movable",
           "model": {"shape": "solid_box", "support": "floor_anchored", "symmetry": "none", "opens": "front"},
           "attachment": {"kind": "none", "face": "none"}, "alignment_fold": 2, "clearance_face": "front",
           "parts": [{"name": "basin", "x_f": "{centre}", "y_f": "{centre}", "w_f": "{full}/{bathtub_width}",
@@ -273,7 +273,7 @@ def test_custom_envelope_names_fall_back_to_the_family_envelope_key(tmp_path):
 def test_custom_envelope_names_with_too_few_sources_fall_back_to_the_family_key(tmp_path):
     """Live 12-19 (sofa): ONE verified row per envelope quantity (< N_MIN) went through predictive.numbers_for, whose hyperprior
     lookup used the skeleton's own name ("sofa_width") and raised. The short-of-N_MIN path must use the family key too."""
-    sk = {"class": "sofa", "family": "floor_furniture",
+    sk = {"class": "sofa", "family": "floor_furniture", "mobility": "movable",
           "model": {"shape": "solid_box", "support": "floor_anchored", "symmetry": "none", "opens": "front"},
           "attachment": {"kind": "none", "face": "none"}, "alignment_fold": 2, "clearance_face": "front",
           "parts": [{"name": "seat", "x_f": "{centre}", "y_f": "{centre}", "w_f": "{full}/{sofa_width}",
@@ -378,3 +378,11 @@ def test_layer_spread_reaches_the_card(tmp_path):
 def test_no_layers_no_block(tmp_path):   # the installer then refuses the card
     m = am.assemble(SK, TSV, tmp_path, agent_id=99)
     assert "layer_spread_m" not in m.read_text() and "No [shape].layer_spread_m" in (tmp_path / "REVIEW.md").read_text()
+
+
+@pytest.mark.parametrize("mobility, rate, scale, name", [("built_in", 0.00014, 0.1, "built_in"), ("movable", 0.0027, 0.5, "floor_furniture")])
+def test_a_built_in_object_is_not_moved_like_furniture(tmp_path, mobility, rate, scale, name):
+    """12-28: the reviewer refused the bathtub card, moved 'about once a year by half a metre'. The family follows the support, so it cannot tell."""
+    sk = dict(json.loads(Path(SK).read_text()) if not isinstance(SK, dict) else SK, mobility=mobility)
+    p = tomllib.loads(am.assemble(sk, TSV, tmp_path, agent_id=99).read_text(encoding="utf-8"))["prior"]["permanence"]
+    assert p["move_rate_per_day"] == rate and p["move_scale_m"] == scale and f"FLAG: family hyperprior {name}.permanence" in p["source"]

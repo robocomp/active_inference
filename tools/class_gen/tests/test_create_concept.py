@@ -196,3 +196,23 @@ def test_unsourced_parts_become_a_box_before_assembling(tmp_path):
 def test_no_flag_lets_a_failed_gate_through(tmp_path):
     import inspect
     assert not {"accept_failed_fit", "box_only"} & set(inspect.signature(cc.run_pipeline).parameters)
+
+
+def test_a_numbers_objection_reopens_the_class_size_question(tmp_path):
+    """12-28: the bathtub's height came from the cached class prior, so three rounds could not change it."""
+    f = Fakes([Review(False, [Objection("numbers", "H too high"), Objection("structure", "no rim")]), OK])
+    d = tmp_path / "staging" / "sofa"
+    d.mkdir(parents=True)
+    (d / "class_prior.json").write_text("{}")
+    assert run(tmp_path, f)["status"] == "ok"
+    assert not (d / "class_prior.json").exists() and (d / "class_prior_round1.json").exists()
+    assert json.loads((d / "class_prior_feedback.json").read_text()) == ["H too high"]
+
+
+def test_a_sources_objection_keeps_the_class_size_answer(tmp_path):
+    f = Fakes([Review(False, [Objection("sources", "bad quote")]), OK])
+    d = tmp_path / "staging" / "sofa"
+    d.mkdir(parents=True)
+    (d / "class_prior.json").write_text("{}")
+    run(tmp_path, f)
+    assert (d / "class_prior.json").exists() and not (d / "class_prior_feedback.json").exists()

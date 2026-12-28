@@ -4,10 +4,10 @@ Used where the cited sources are short of predictive.N_MIN, BEFORE the family hy
 floor-furniture range pooled over wardrobes and bookcases (live 12-19: that pool gave a sofa 1.41 m tall). It is knowledge, not a
 measurement; predictive.knowledge_prior turns it into a flagged prior whose spread is its whole stated range.
 
-PRIVACY (ruling 11, as in draft_structure): the prompt carries the class LABEL only. The VLM's description of the one object in
+PRIVACY (ruling 11, as in draft_structure): the prompt carries the class LABEL only, and in a later round the reviewer's objections to the card. The VLM's description of the one object in
 front of the robot never reaches Claude, and the prior stays generic to the class (owner: priors generic, not tuned to the graded object).
 
-Cached per staged card (class_prior.json), so every review round reads the same prior.
+Cached per staged card (class_prior.json), so every review round reads the same prior until a "numbers" objection reopens the question.
 """
 import json
 import sys
@@ -30,7 +30,9 @@ SCHEMA = {"type": "object",
 KEYS = {"width": "w", "depth": "d", "height": "H"}
 
 
-def prompt(cls: str) -> str:
+def prompt(cls: str, objections: list[str] = ()) -> str:
+    again = ("A reviewer objected to a card built on an earlier answer to this question. Judge each objection, and correct the numbers where it is "
+             "right: " + " | ".join(objections) + " ") if objections else ""
     return (f"A home robot builds a prior over the size of household objects of the class '{cls.replace('_', ' ')}'. "
             "Give the typical overall OUTER dimensions of this class across its common household variants, in metres: "
             "width = the longer horizontal side as it normally stands (for seating, along the back), depth = the other horizontal side "
@@ -45,7 +47,7 @@ def prompt(cls: str) -> str:
             "(a tank wider than its bowl, a top that overhangs its base, armrests outside a seat). Give in metres the "
             "typical difference in overall width, and in overall depth, between the outermost layer and the innermost one that a "
             "sensor looking at the object from the side or the front would measure as its surface (0 when the side is one flat "
-            "face), and name the layers in 'note'. JSON only.")
+            "face), and name the layers in 'note'. " + again + "JSON only.")
 
 
 def validate(reply: dict) -> dict[str, dict]:
@@ -73,11 +75,11 @@ def validate(reply: dict) -> dict[str, dict]:
     return out
 
 
-def class_size_prior(cls: str, cache: Path | None = None, client=None, log_path=None) -> dict[str, dict]:
+def class_size_prior(cls: str, cache: Path | None = None, client=None, log_path=None, objections: list[str] = ()) -> dict[str, dict]:
     """{"w"|"d"|"H": {mean, sd, min, max, source}}. Reads `cache` if it exists, else asks Claude once and writes it."""
     if cache is not None and Path(cache).exists():
         return json.loads(Path(cache).read_text(encoding="utf-8"))
-    out = validate(json.loads(claude_fallback.claude_chat(prompt(cls), SCHEMA, client=client, log_path=log_path)))
+    out = validate(json.loads(claude_fallback.claude_chat(prompt(cls, objections), SCHEMA, client=client, log_path=log_path)))
     if cache is not None:
         Path(cache).write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
     return out
