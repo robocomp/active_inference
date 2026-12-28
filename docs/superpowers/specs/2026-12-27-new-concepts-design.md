@@ -125,6 +125,8 @@ the A1 tapes for agents that do not use them. Items 1 and 3 need no engine chang
 - Learning a word retina's model does not have.
 - The developer's "yes" as evidence inside the belief: that is ask-when-unsure step 4.
 - Higher-order relations and `semantic_agent`: that is B.
+- The bathtub tap (owner, 12-28): its position changes from tub to tub, so it is not a part of the
+  bathtub card. B holds it as a relation: "a tap belongs to a bathtub or a sink".
 
 ## Decided by the owner (yes to all three, 2026-12-27)
 
