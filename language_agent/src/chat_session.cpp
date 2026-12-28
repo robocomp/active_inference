@@ -1194,9 +1194,11 @@ void ChatSession::ask_model(bool followup, bool offer_tools)
                     const MissionClaim verdict =
                         wake_turn_ ? MissionClaim::Fine
                                    : check_mission_claim(content.toStdString(), pending_mission_.has_value() or planner_.has_value(),
-                                                         sent_this_turn_, claim_repaired_);
+                                                         sent_this_turn_, claim_repaired_, watching_now());
+                    const bool already = verdict == MissionClaim::Fine and not sent_this_turn_ and claims_watching(content.toStdString());
                     if (not turn_.followup)
-                        push_history({{"role", "assistant"}, {"content", q(history_reply(content.toStdString(), verdict))}});
+                        push_history({{"role", "assistant"}, {"content", already ? q(std::string(kAlreadyWatchingNote))
+                                                                                 : q(history_reply(content.toStdString(), verdict))}});
                     if (verdict != MissionClaim::Fine) handle_claimed_mission(content, verdict);
                 }
                 // Tokens came but neither words nor a call: ollama dropped a tool call it could not parse (a draw script
@@ -2304,7 +2306,8 @@ QString ChatSession::do_track_person(const QJsonObject& args)
     std::vector<std::string> people;
     for (const auto& o : digest_.objects)
         if (o.in_current_room and o.name.starts_with("person_")) people.push_back(o.name);
-    const auto who = pick_person(people, asked);
+    const std::string said = last_user_text_.toStdString();
+    const auto who = pick_person(people, asked, said);
     if (not who.has_value()) return refuse(who.error());
     if (not G_->get_node("aff_" + *who + "_track").has_value()) return refuse(*who + " cannot be kept in view now (they offer no track)");
     std::optional<double> seconds;   // a number, or a string holding one
@@ -2315,11 +2318,32 @@ QString ChatSession::do_track_person(const QJsonObject& args)
     auto m = track_mission(*who, seconds);
     if (not m.has_value()) return refuse(m.error());
     m->request = last_user_text_.toStdString();
+    if (not asks_to_be_watched(said))
+    {
+        // The model chose this, the person's words do not say it: nobody is watched without their yes.
+        pending_mission_ = MissionCard{.mission = *m, .serial = ++card_serial_, .turn = user_turn_};
+        const QString shown = q(rc::mission::print_text(*m)).trimmed();
+        log_.write("mission_card", QJsonObject{{"card", static_cast<qint64>(card_serial_)}, {"text", shown}, {"origin", "track_person"}});
+        window_->append_card(last_user_text_, shown);
+        return QStringLiteral("NOT STARTED: a card is shown and waits for the person's yes. Ask them, in their language, whether "
+                              "you should keep %1 in view.").arg(q(*who));
+    }
     log_.write("track_person", QJsonObject{{"person", q(*who)}, {"ok", true}, {"seconds", seconds.value_or(0.0)}});
     if (not send_command(rc::mission::encode_json(*m), "llm")) return QStringLiteral("FAILED: could not write the mission to the graph.");
-    return QStringLiteral("OK: keeping %1 in view by turning on the spot%2. Say it in their language and how to end it: \"I am keeping "
-                          "you in view. Say stop to end it.\" / \"Te sigo con la mirada. Di para y lo dejo.\"")
+    // No ready-made sentence here: given one, the model repeats it to the next request instead of calling the tool.
+    return QStringLiteral("OK: started. The robot keeps %1 in view by turning on the spot%2, or until they say stop. Tell them that "
+                          "in one short sentence, in their language.")
         .arg(q(*who), seconds.has_value() ? QStringLiteral(" for %1 s").arg(*seconds) : QString{});
+}
+
+bool ChatSession::watching_now() const
+{
+    if (not G_) return false;
+    return std::ranges::any_of(G_->get_nodes_by_type("affordance"), [this](const DSR::Node& n)
+    {
+        return n.name().starts_with("aff_person_") and n.name().ends_with("_track")
+               and G_->get_attrib_by_name<active_att>(n).value_or(false);
+    });
 }
 
 QString ChatSession::do_go_around(const QJsonObject& args)

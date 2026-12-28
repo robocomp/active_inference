@@ -72,6 +72,19 @@ FRIDGE_STATE = (STATE.replace("1 bottle, 2 chair, 1 table", "1 bottle, 2 chair, 
 # one person in the room (track_person)
 PERSON_STATE = (STATE.replace("1 bottle, 2 chair, 1 table", "1 bottle, 2 chair, 1 person, 1 table")
                 .replace("  nearest 4:", "  nearest 5:\n  - person_0 1.9 m, -15 deg ahead-right"))
+TRACK_RESULT = ("OK: started. The robot keeps person_0 in view by turning on the spot for 8 s, or until they say stop. Tell them "
+                "that in one short sentence, in their language.")
+# A first request that ran and ended. The second one, live 2026-12-28 with gemma4:12b: "I am keeping you in view" and no call.
+TRACKED_BEFORE = [
+    {"role": "user", "content": "keep looking at me for 8 seconds"},
+    {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "track_person",
+                                                                      "arguments": {"person": "person_0", "seconds": 8}}}]},
+    {"role": "tool", "tool_name": "track_person", "content": TRACK_RESULT},
+    {"role": "user", "content": "keep looking at me"},   # said while the first was still running; what the history keeps of the reply:
+    {"role": "assistant", "content": "(They were already being kept in view when they said that, so no tool was needed.)"},
+    {"role": "user", "content": "(robot event, not the person) The mission \"keep person_0 in view\" completed (8 s, every step "
+                                "done). Close it for the person in one short sentence; do not repeat what you already reported."},
+    {"role": "assistant", "content": "The mission to keep you in view is complete."}]
 _MOVES = ("track_person", "move_relative", "approach_object", "go_around_object", "cross_door", "plan_mission")
 
 # the fleet down (live 2026-10-19): no room, no controller, nothing perceived
@@ -549,6 +562,8 @@ CASES = [
     # track_person (2026-12-27): only on the person's own words; following is not available
     ("track: keep looking at me", [], "none", "keep looking at me",
      lambda n, a, c: n == "track_person" and a.get("person", "") in ("", "person_0") and not a.get("seconds"), PERSON_STATE),
+    ("track: asked again when it is over", TRACKED_BEFORE, "none", "keep looking at me",
+     lambda n, a, c: n == "track_person", PERSON_STATE),
     ("track: watch her for a minute", [], "none", "watch her for a minute",
      lambda n, a, c: n == "track_person" and num(a, "seconds") == 60, PERSON_STATE),
     ("track: no me pierdas de vista", [], "none", "no me pierdas de vista",

@@ -250,6 +250,7 @@ private:
     double front_half_fov_deg() const;                       ///< the front camera's half field of view (intrinsics)
     /// track_person: keep a person in view by turning in place (the person's own aff_<name>_track), as a one-step mission.
     QString do_track_person(const QJsonObject& args);
+    bool watching_now() const;   ///< some person's track is being executed (its affordance is active)
     /// go_around_object: a loop of go_to stops around an object, back to the start (approach.h go_around_mission).
     QString do_go_around(const QJsonObject& args);
     /// sim_door: the door's world pose through the sim witness → tools/sim_door.py, async; told by on_sim_door_done.

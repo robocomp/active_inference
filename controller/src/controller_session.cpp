@@ -955,10 +955,13 @@ void ControllerSession::release_ended_order(rc::AffordanceManager &affordance_ma
 {
     if (approach_order_claim_ == approach_required_) return;
     const std::string ended = std::exchange(approach_order_claim_, approach_required_);
-    if (ended.empty() or not last_target_info_.has_value() or last_target_info_->node_name != ended) return;
-    if (affordance_manager.release_execution_claim(graph_))
+    if (ended.empty()) return;
+    // By name, not through last_target_info_: a mission that ends, "cancel", a move order or a click stops the order AND
+    // drops the target in the same call, and the claim then stayed on the node.
+    if (affordance_manager.release_claim_named(graph_, ended))
         std::println("[controller] the order on '{}' is over — its claim released", ended);
-    drop_target_state();
+    if (last_target_info_.has_value() and last_target_info_->node_name == ended)
+        drop_target_state();
 }
 
 void ControllerSession::drop_target_state()
@@ -8055,6 +8058,9 @@ void ControllerSession::finalize_reached(rc::AffordanceManager &affordance_manag
             const auto oc = outcome_override.value_or(
                 (not had_predicate or last_look_succeeded_) ? rc::affordance::Outcome::Satisfied
                                                             : rc::affordance::Outcome::Timeout);
+            // The order on it ends here and now (ApproachOrder::finish): read off the node later, a re-offer may hide it.
+            if (last_target_info_.has_value())
+                approach_order_.finish(last_target_info_->node_name, std::string(rc::affordance::to_string(oc)));
             note_protocol(rc::AffordanceExecution::ProtocolLine::Side::Consumer, now_ms,
                           std::format("-> {} after {:.1f} s{}", rc::affordance::to_string(oc),
                                       (now_ms - affordance_started_ms_) / 1000.0,

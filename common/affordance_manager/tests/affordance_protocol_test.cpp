@@ -749,6 +749,36 @@ void a_lost_person_can_be_tracked_again(TestFailure &failure)
     expect_protocol_state(graph, name, false, true, failure);
 }
 
+// An order can end while the controller drops its target in the same call (time over, "cancel", a move order, a click):
+// clear_current() has then moved the claim aside. Its claim is released BY NAME, and never anybody else's.
+void an_ended_order_releases_its_claim_by_name(TestFailure &failure)
+{
+    auto [graph, room_id] = create_graph_fixture();
+    const std::string track = "aff_person_0_track", other = "aff_table_1_approach";
+    rc::AffordanceManager person{track}, table{other}, controller;
+    failure.expect(person.publish_target(graph, room_id, 1.f, 1.f, 0.f, 0.f), "publish failed");
+    failure.expect(table.publish_target(graph, room_id, 2.f, 1.f, 0.f, 0.5f), "publish failed");
+    controller.set_required_name(track);
+    failure.expect(controller.select_target(graph).has_value(), "the order must be taken");
+    failure.expect(not controller.release_claim_named(graph, other), "a name we do not hold releases nothing");
+    expect_protocol_state(graph, track, true, true, failure);
+
+    controller.clear_current();                                  // the target was dropped, the claim is still on the node
+    expect_protocol_state(graph, track, true, true, failure);
+    failure.expect(controller.release_claim_named(graph, track), "the dropped claim must be released by its name");
+    expect_protocol_state(graph, track, false, true, failure);
+    failure.expect(not controller.release_claim_named(graph, track), "and only once");
+
+    // the next order is already being executed when the old one is released: it keeps its claim
+    failure.expect(controller.select_target(graph).has_value(), "taken again");
+    controller.clear_current();
+    controller.set_required_name(other);
+    failure.expect(controller.select_target(graph).has_value(), "the next order must be taken");
+    controller.release_claim_named(graph, track);
+    expect_protocol_state(graph, track, false, true, failure);
+    expect_protocol_state(graph, other, true, true, failure);
+}
+
 int main()
 {
     TestFailure failure;
@@ -775,6 +805,7 @@ int main()
         lasting_contract_round_trips(failure);
         a_person_is_never_tracked_by_default(failure);
         a_lost_person_can_be_tracked_again(failure);
+        an_ended_order_releases_its_claim_by_name(failure);
     }
     catch (const std::exception &e)
     {

@@ -588,6 +588,21 @@ int main()
         CHECK(check_mission_claim(lie, true, false, false) == MC::Fine);      // a card is shown: the words are true
         CHECK(check_mission_claim(lie, false, true, false) == MC::Fine);      // a command was sent this turn
         CHECK(check_mission_claim("Hello Pablo!", false, false, false) == MC::Fine);
+
+        // Watching a person (live 2026-12-28): asked a second time the model copied its first answer and started nothing.
+        for (const char* w : {"I am keeping you in view. Say stop to end it.", "I'm watching you.", "I will keep you in view.",
+                              "Te sigo con la mirada. Di para y lo dejo.", "No te pierdo de vista."})
+        {
+            CHECK(check_mission_claim(w, false, false, false) == MC::Repair);
+            CHECK(check_mission_claim(w, false, false, true) == MC::Correct);
+            CHECK(check_mission_claim(w, false, true, false) == MC::Fine);                              // sent this turn
+            CHECK(check_mission_claim(w, false, false, false, /*watching_now=*/true) == MC::Fine);      // and it is true
+        }
+        CHECK(check_mission_claim("It will start when you say yes.", false, false, false, true) == MC::Repair);
+        for (const char* w : {"I cannot keep you in view now.", "I am no longer watching you.", "I can see you, 2 m ahead.",
+                              "Shall I keep you in view?", "Ya no te sigo con la mirada."})
+            CHECK(check_mission_claim(w, false, false, false) == MC::Fine);
+        CHECK(not claims_watching(kAlreadyWatchingNote) and not claims_mission(kAlreadyWatchingNote));
     }
 
     // ── watch / if / seen (triggers-and-conditionals 2026-11-14) ──────────────────────────────────────────────

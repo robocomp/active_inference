@@ -173,3 +173,14 @@ With the track on offer and no order, the robot did not move in 60 s.
 | "stop" in the chat, after "keep looking at me" in the chat | under 0.2 s (0.00 measured over 0.15 s windows) |
 
 After each stop no affordance was left executing. The chat ran with gemma4:12b, the model of this computer.
+
+**How tracking ends (after the review, in the simulator, raw data in `~/avatar-tests/endings`)**
+
+| End | The affordance stops being executed |
+|---|---|
+| The time asked for is over ("keep looking at me for 8 seconds") | at 8.0 s |
+| `cancel` | 0.3 s after it |
+| A move order (`turn 20`) | 0.1 s after it, and the turn is made |
+| The person leaves | 3.3 s after they vanished, as `lost`; when they came back the robot stayed still |
+
+Before the review's fixes the first three left the affordance marked as executing. The same session showed a second fault: asked again, the model (gemma4:12b) repeated "I am keeping you in view" and started nothing. The chat no longer gives it a sentence to copy, and a claim of watching with nothing started is corrected.

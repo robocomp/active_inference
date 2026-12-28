@@ -175,6 +175,31 @@ int main()
         assert(not which and which.error().contains("which") and which.error().contains("person_0")
                and which.error().contains("person_1")); ++checks;
         assert(not pick_person(one, "person_7") and not pick_person(one, "chair_1")); ++checks;
+        // With two people a name is the person's choice only if THEY said it: the model must not choose for them.
+        const auto guessed = pick_person(two, "person_1", "keep looking at me");
+        assert(not guessed and guessed.error().contains("which")); ++checks;
+        assert(pick_person(two, "person_1", "watch Person_1 for a minute") == "person_1"); ++checks;
+        assert(pick_person(two, "person_1", "watch person 1") == "person_1"); ++checks;
+        assert(not pick_person(two, "person_1", "watch person_10")); ++checks;
+        assert(pick_person(one, "person_0", "keep looking at me") == "person_0"); ++checks;
+    }
+    // ── only the person's own words start it at once; anything else is a card to say yes to ────────────────────────
+    {
+        for (const char* t : {"keep looking at me", "Look at me", "watch her for a minute", "watch person_0", "track me", "keep an eye on him",
+                              "keep me in view", "keep facing me", "don't lose sight of me", "don't take your eyes off her",
+                              "do not lose sight of person_1", "sígueme con la mirada", "sigue mirándome", "mírame", "no me pierdas de vista",
+                              "no le quites ojo", "vigila a la persona", "síguela con la vista", "stare at me"})
+        {
+            if (not asks_to_be_watched(t)) std::println("not taken as a request: {}", t);
+            assert(asks_to_be_watched(t)); ++checks;
+        }
+        for (const char* t : {"follow me", "sígueme", "what do you look like", "look at the chair", "what do you see?", "hello", "come here",
+                              "don't look at me", "do not watch her", "stop tracking me", "no me mires", "deja de mirarme",
+                              "keep the door open", "watch out", "can you see me?", "who are you looking at", "I hate being watched", ""})
+        {
+            if (asks_to_be_watched(t)) std::println("wrongly taken as a request: {}", t);
+            assert(not asks_to_be_watched(t)); ++checks;
+        }
     }
     std::println("test_gate: {} checks passed", checks);
     return 0;

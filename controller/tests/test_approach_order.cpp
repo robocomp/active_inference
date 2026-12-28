@@ -194,6 +194,27 @@ int main()
         CHECK(o.view().kind == "approach" and o.update(*G).required == "aff_table_1_approach");
     }
 
+    // ── the controller itself ends the order (Lost): it is over at once. The producer re-offers within its next cycle, so
+    //    waiting to READ the completed node missed it, and the robot turned again when the person came back ─────────────
+    {
+        auto G = make_graph(9);
+        ApproachOrder o;
+        o.start("person_0", "", ApproachOrder::After::Return, "track");
+        executing(*G, "aff_person_0_track");
+        o.update(*G);
+        o.finish("aff_person_1_track", "lost");          // somebody else's end is not ours
+        CHECK(o.active());
+        o.finish("aff_person_0_track", "lost");
+        CHECK(not o.active() and o.view().outcome == "lost");
+        offered(*G, "aff_person_0_track");               // the producer was quicker than our next cycle
+        const auto out = o.update(*G);
+        CHECK(out.required.empty() and out.event.has_value() and out.event->find("lost") != std::string::npos);
+        CHECK(o.take_finished() and not o.take_finished());
+        CHECK(not o.update(*G).event.has_value());       // said once
+        o.finish("aff_person_0_track", "satisfied");     // an ended order cannot end again
+        CHECK(o.view().outcome == "lost" and not o.take_finished());
+    }
+
     // ── what chat is told (ChatInbox::status_of_approach) ────────────────────────────────────────────────────────
     {
         using T = rc::ChatInbox::Tracked;

@@ -636,15 +636,30 @@ struct IdleTurn
     return std::ranges::any_of(kClaims, [&](std::string_view c) { return low.find(c) != std::string::npos; });
 }
 
+/// The reply says the robot is (or will be) keeping somebody in view. Same limits as claims_mission: a phrase list.
+[[nodiscard]] inline bool claims_watching(std::string_view reply)
+{
+    std::string low(reply);
+    std::ranges::transform(low, low.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    if (low.find("ya no te") != std::string::npos) return false;   // "I am no longer watching you"
+    static constexpr std::string_view kClaims[] = {
+        "i am keeping", "i'm keeping", "i will keep you in", "i'll keep you in", "i am watching", "i'm watching", "i am now watching",
+        "i will watch", "i'll watch", "i am tracking", "i'm tracking", "i will keep looking", "i'll keep looking",
+        "te sigo con la", "te seguir\u00e9 con la", "no te pierdo de vista", "te estoy mirando", "te mantengo a la vista"};
+    return std::ranges::any_of(kClaims, [&](std::string_view c) { return low.find(c) != std::string::npos; });
+}
+
 enum class MissionClaim { Fine, Repair, Correct };
 
 /// What to do with a reply: Fine (no claim, or a card is shown / a command was sent this turn: the words are true),
 /// Repair (ask the model once more: call plan_mission or say none was planned), Correct (already repaired: tell the
 /// person plainly that nothing was planned and nothing will move).
+/// `watching_now`: a track order is being executed, so "I am keeping you in view" is simply true.
 [[nodiscard]] inline MissionClaim check_mission_claim(std::string_view reply, bool card_shown, bool sent_this_turn,
-                                                      bool repaired)
+                                                      bool repaired, bool watching_now = false)
 {
-    if (card_shown or sent_this_turn or not claims_mission(reply)) return MissionClaim::Fine;
+    const bool claims = claims_mission(reply) or (not watching_now and claims_watching(reply));
+    if (card_shown or sent_this_turn or not claims) return MissionClaim::Fine;
     return repaired ? MissionClaim::Correct : MissionClaim::Repair;
 }
 
@@ -659,6 +674,11 @@ inline constexpr std::string_view kUnbackedClaimNote =
 {
     return verdict == MissionClaim::Fine ? std::string(reply) : std::string(kUnbackedClaimNote);
 }
+
+/// …and what it keeps of a TRUE "I am keeping you in view" that needed no tool because the robot was already doing it: the
+/// words became the answer to the next request, with nothing started (live 2026-12-28, gemma4:12b, 0/4; with this 4/4).
+inline constexpr std::string_view kAlreadyWatchingNote =
+    "(They were already being kept in view when they said that, so no tool was needed.)";
 
 /// A wake goes to the model as a user-role message that says it is NOT the person speaking.
 [[nodiscard]] inline std::string wake_message(std::string_view note)

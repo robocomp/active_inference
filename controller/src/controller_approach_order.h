@@ -85,6 +85,7 @@ public:
         seen_executing_ = false;
         finished_ = false;
         just_started_ = true;
+        unsaid_.reset();
         outcome_.clear();
         state_ = "not offered";
         last_event_ = std::format("[{}] {}{}: started", kind_, object_, option_.empty() ? "" : " from " + option_);
@@ -94,6 +95,18 @@ public:
         std::scoped_lock lk(m_);
         if (active_) last_event_ = std::format("[{}] {}: stopped", kind_, object_);
         active_ = false;
+    }
+    /// The controller itself completed `node` with `outcome`: the order is over now. update() reads the same thing off the
+    /// node, but only if it looks before the producer offers the node again, which takes the producer one cycle.
+    void finish(const std::string& node, const std::string& outcome)
+    {
+        std::scoped_lock lk(m_);
+        if (not active_ or node != node_name(object_, kind_)) return;
+        outcome_ = outcome;
+        active_ = false;
+        finished_ = true;
+        last_event_ = done_text();
+        unsaid_ = last_event_;
     }
     [[nodiscard]] bool active() const
     {
@@ -124,6 +137,7 @@ public:
     {
         std::scoped_lock lk(m_);
         Out out;
+        out.event = std::exchange(unsaid_, std::nullopt);
         if (not active_) return out;
         const std::string name = node_name(object_, kind_);
         const auto n = G.get_node(name);
@@ -151,10 +165,7 @@ public:
             else if (seen_executing_)   // completed — ours, since we saw it executing
             {
                 outcome_ = std::string(rc::affordance::to_string(rc::affordance::read_outcome(n.value())));
-                return end(out, std::format("[{}] {}{}: {} — order DONE, {}", kind_, object_,
-                                            option_.empty() ? "" : " from " + option_,
-                                            outcome_.empty() ? std::string("ended") : outcome_,
-                                            after_ == After::Hold ? "holding position" : "back to the mission"));
+                return end(out, done_text());
             }
             else
                 state_ = "completed (an earlier one)";
@@ -184,6 +195,13 @@ public:
     }
 
 private:
+    [[nodiscard]] std::string done_text() const
+    {
+        return std::format("[{}] {}{}: {} — order DONE, {}", kind_, object_, option_.empty() ? "" : " from " + option_,
+                           outcome_.empty() ? std::string("ended") : outcome_,
+                           after_ == After::Hold ? "holding position" : "back to the mission");
+    }
+
     Out& end(Out& out, std::string event)
     {
         active_ = false;
@@ -202,6 +220,7 @@ private:
     bool finished_ = false;
     bool just_started_ = false;
     std::string state_, outcome_, last_event_;
+    std::optional<std::string> unsaid_;   ///< the line of an order finish() ended, for the next update() to log
 };
 
 }   // namespace rc
