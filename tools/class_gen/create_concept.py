@@ -5,6 +5,7 @@
 Stages in <run-dir>/staging/<cls>/. Prints ONE final JSON line {"status","stage","reason","staged_dir","class"}; exit 0 iff ok.
 Every stage is an injectable callable (run_pipeline(stages=...)) so tests run without Gemma, Claude, C++ or network.
 A review objection reruns its step and everything after it: structure -> draft, sources -> find_sources, numbers -> find_sources (assemble alone would be a no-op).
+A "size" remark reruns nothing: it is carried to the developer as "size_note".
 """
 import argparse
 import functools
@@ -143,7 +144,7 @@ def box_skeleton(sk: dict) -> dict:
     out["parts"] = [body]
     out["measurements"] = [{"quantity": en["w"], "meaning": "envelope width (m)", "used_by": ["body"]},
                            {"quantity": en["d"], "meaning": "envelope depth (m)", "used_by": ["body"]}]   # H is always the family quantity
-    out["rationale"] = "one solid box, the drafted parts have no sourced sizes; " + str(sk.get("rationale", ""))[:300]
+    out["rationale"] = "one solid box, the drafted parts have no sourced sizes; " + str(sk.get("rationale", ""))
     return out
 
 
@@ -207,17 +208,19 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
                     last_objs = [f"{o.step}: {o.text}" for o in rv.objections]
                     _log(log, {"round": round_, "stage": "review", "approve": rv.approve, "objections": last_objs})
                     if rv.approve:
+                        res["size_note"] = " ".join(" ".join(o.text for o in rv.objections if o.step == "size").split())
+                        (staged / "review_note.json").write_text(json.dumps({"size_note": res["size_note"]}) + "\n", encoding="utf-8")
                         res.update(status="ok", stage="review", reason=f"approved in round {round_}")
                         return res
                     if round_ == kMaxReviewRounds:
                         return fail("review", f"not approved after {kMaxReviewRounds} rounds; last objections: " + " | ".join(last_objs))
-                    steps = [RERUN_FROM[o.step] for o in rv.objections] or ["sources"]
+                    steps = [RERUN_FROM[o.step] for o in rv.objections if o.step in RERUN_FROM] or ["sources"]
                     if wrong := [o.text for o in rv.objections if o.step == "numbers"]:   # without sources the sizes are the class prior's: ask again
                         if (cp := staged / "class_prior.json").exists():
                             cp.rename(staged / f"class_prior_round{round_}.json")
                         (staged / "class_prior_feedback.json").write_text(json.dumps(wrong) + "\n", encoding="utf-8")
                     start = min(ORDER.index(s) for s in steps)
-                    st["objections"] = {s: [o.text for o in rv.objections if RERUN_FROM[o.step] == s] for s in ("draft", "sources")}
+                    st["objections"] = {s: [o.text for o in rv.objections if RERUN_FROM.get(o.step) == s] for s in ("draft", "sources")}
             except Exception as e:   # a stage crash is a failed stage, never a traceback with no final line
                 return fail(name, f"{type(e).__name__}: {e}")
     return fail("review", "no rounds ran")
@@ -238,7 +241,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     res = run_pipeline(a.label, a.run_dir, repo=a.repo, bin_dir=a.test_bin_dir, description_file=a.description_file,
                        ollama_url=a.ollama_url, model=a.model, llm=a.llm)
-    print(json.dumps(res))
+    print(json.dumps(res, ensure_ascii=False))   # the chat's reader does not decode \\uXXXX
     return 0 if res["status"] == "ok" else 1
 
 

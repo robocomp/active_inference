@@ -94,6 +94,8 @@ def install(staged: Path, live_ids, repo: Path = REPO, run_dir=None) -> dict:
     card, n3 = re.subn(r'^(agent_id\s*=\s*)\d+', rf"\g<1>{agent_id}", card, count=1, flags=re.M)
     report = staged / "fit_gate.json"
     ratio = json.loads(report.read_text(encoding="utf-8")).get("error_ratio", "") if report.is_file() else ""
+    remark = staged / "review_note.json"
+    note = json.loads(remark.read_text(encoding="utf-8")).get("size_note", "") if remark.is_file() else ""
     registry = repo / "CONCEPT_AGENT_RECIPE.md"
     saved = registry.read_bytes() if registry.is_file() else None
     try:
@@ -107,7 +109,7 @@ def install(staged: Path, live_ids, repo: Path = REPO, run_dir=None) -> dict:
             trial = {"state": "trial", "class": cls, "label": tomllib.loads(cfg).get("Concept", {}).get("Label", cls), "agent": agent,
                      "agent_id": agent_id, "files": [agent, str(manifest.relative_to(repo))], "created": datetime.date.today().isoformat(),
                      "shape": "box" if len(tomllib.loads(card)["shape"].get("part", [])) <= 1 else "parts",
-                     "error_ratio": ratio}
+                     "error_ratio": ratio, "size_note": note}
             (Path(run_dir) / "trial.json").write_text(json.dumps(trial, indent=2) + "\n", encoding="utf-8")
     except Exception as e:   # roll back exactly what this run created (both paths were checked absent above)
         shutil.rmtree(folder, ignore_errors=True)

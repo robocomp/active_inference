@@ -19,8 +19,9 @@
 
 namespace rc::chat
 {
-struct TrialRecord { std::string state, cls, label, agent, run_dir, shape, error_ratio; };   // shape: "box" = one solid box. error_ratio: the
-// synthetic test's worst size error in units of the error the engine claimed ("1.36"; "" = not recorded)
+struct TrialRecord { std::string state, cls, label, agent, run_dir, shape, error_ratio, size_note; };   // shape: "box" = one solid box. error_ratio:
+// the synthetic test's worst size error in units of the error the engine claimed ("1.36"; "" = not recorded). size_note: the card reviewer's
+// doubt about the typical size the card starts from ("" = none)
 
 [[nodiscard]] inline std::optional<TrialRecord> read_trial(const std::filesystem::path& run_dir)
 {
@@ -29,7 +30,7 @@ struct TrialRecord { std::string state, cls, label, agent, run_dir, shape, error
     const std::string s{std::istreambuf_iterator<char>(f), {}};
     const auto o = QJsonDocument::fromJson(QByteArray::fromStdString(s)).object();
     const auto get = [&](const char* k) { return o.value(QLatin1String(k)).toString().toStdString(); };
-    TrialRecord r{get("state"), get("class"), get("label"), get("agent"), run_dir.string(), get("shape"), get("error_ratio")};
+    TrialRecord r{get("state"), get("class"), get("label"), get("agent"), run_dir.string(), get("shape"), get("error_ratio"), get("size_note")};
     if (r.state.empty() or r.cls.empty() or r.label.empty() or r.agent.empty()) return std::nullopt;
     return r;
 }
@@ -108,6 +109,6 @@ struct TrialFacts
     int views = 0;
     SizeSeen size;
     float size_sd = 0.f;
-    int names_seen = 0;   // object names of the class seen there: more than one = it was started again
+    int times_started = 0;   // graph nodes of the class seen there: more than one = it was lost and started again (its name may repeat)
 };
 }   // namespace rc::chat

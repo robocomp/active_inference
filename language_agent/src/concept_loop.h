@@ -123,7 +123,7 @@ public:
         if (busy() or parked_.contains(o.id)) return {};
         obs_ = o; stage_ = Stage::looking;
         place_ = where.empty() ? std::format("in {}", o.room_name) : std::string(where);
-        label_.clear(); agent_.clear(); shape_.clear(); error_ratio_.clear();
+        label_.clear(); agent_.clear(); shape_.clear(); error_ratio_.clear(); size_note_.clear();
         trial_start_ms_ = -1; stop_asked_ = resumed_ = never_started_ = reject_ = false;
         facts_ = {};
         return {Action::look, {}};
@@ -200,6 +200,7 @@ public:
         if (staged.empty()) return fail("Creating the concept reported no staged directory.");
         shape_ = concept_detail::json_str(json_line, "shape");
         error_ratio_ = concept_detail::json_str(json_line, "error_ratio");
+        size_note_ = concept_detail::json_str(json_line, "size_note");
         stage_ = Stage::installing;
         return {Action::run_install, staged};
     }
@@ -233,7 +234,7 @@ public:
     Action resume_trial(const TrialRecord& r)
     {
         if (busy() or r.state != "trial") return {};
-        obs_ = {}; label_ = r.label; agent_ = r.agent; shape_ = r.shape; error_ratio_ = r.error_ratio;
+        obs_ = {}; label_ = r.label; agent_ = r.agent; shape_ = r.shape; error_ratio_ = r.error_ratio; size_note_ = r.size_note;
         resumed_ = true; stop_asked_ = never_started_ = reject_ = false; trial_start_ms_ = -1; facts_ = {};
         stage_ = Stage::starting;
         return {Action::start_agent, agent_};
@@ -336,17 +337,19 @@ private:
                                     std::max(f.size.w, f.size.d), std::min(f.size.w, f.size.d), f.size.h);
         if (shape_ == "box") q += "I model it as one solid box. ";
         q += std::format("Its size still changes by about {} cm between views", std::lround(100.f * f.size_sd));
-        if (f.names_seen > 1) q += std::format(", and I have started it {} times", f.names_seen);
+        if (f.times_started > 1) q += std::format(", and I have started it {} times", f.times_started);
         if (not error_ratio_.empty()) q += std::format(". In my synthetic test, its worst size was wrong by {} times the error I claimed", error_ratio_);
+        if (not size_note_.empty())
+            q += ". The reviewer of my card doubts the typical size I started from: " + (size_note_.ends_with('.') ? size_note_.substr(0, size_note_.size() - 1) : size_note_);
         return q + ". Is it right?";
     }
 
     [[nodiscard]] std::string missing() const
     {
         if (not facts_.agent_alive) return "it is not running";
-        if (not facts_.covers) return std::format("no {} covers the place yet", label_);
-        std::string m;
-        if (not facts_.dissolved) m = "part of the thing is still unexplained";
+        std::string m = facts_.times_started > 1 ? std::format("I keep losing it: I have started it {} times", facts_.times_started) : "";
+        if (not facts_.covers) return m.empty() ? std::format("no {} covers the place yet", label_) : m;
+        if (not facts_.dissolved) m += std::string(m.empty() ? "" : " and ") + "part of the thing is still unexplained";
         if (facts_.views < 2) m += std::string(m.empty() ? "" : " and ") + "I have seen it from one place only";
         return m;
     }
@@ -360,7 +363,7 @@ private:
     ResidualObs obs_;
     TrialFacts facts_;
     std::int64_t asked_ms_ = 0, trial_start_ms_ = -1;
-    std::string place_, label_, agent_, shape_, error_ratio_;
+    std::string place_, label_, agent_, shape_, error_ratio_, size_note_;
     bool stop_asked_ = false, resumed_ = false, never_started_ = false, reject_ = false;
     bool plain_answers_ = true;   // nothing else has been written since the second question
     std::vector<std::string> detected_, creatable_;

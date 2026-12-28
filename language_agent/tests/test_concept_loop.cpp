@@ -50,7 +50,7 @@ static TrialFacts good()
 {
     TrialFacts f;
     f.covers = f.dissolved = f.agent_alive = true;
-    f.views = 2; f.size = {1.70f, 0.75f, 0.58f}; f.size_sd = 0.12f; f.names_seen = 1;
+    f.views = 2; f.size = {1.70f, 0.75f, 0.58f}; f.size_sd = 0.12f; f.times_started = 1;
     return f;
 }
 
@@ -127,10 +127,14 @@ static void second_question()
     CHECK(q.kind == K::say and q.text == "This is what I learned: a bathtub, 1.70 x 0.75 m and 0.58 m high. Its size still changes by about 12 cm between views. Is it right?");
     CHECK(l.stage() == S::validating and l.on_trial(f, 3001).kind == K::none);   // once
     auto m = make(); to_trial(m, kCreateBox);
-    f.names_seen = 3; f.size = {0.75f, 1.70f, 0.58f};
+    f.times_started = 3; f.size = {0.75f, 1.70f, 0.58f};
     CHECK(m.on_trial(f, 3000).text == "This is what I learned: a bathtub, 1.70 x 0.75 m and 0.58 m high. I model it as one solid box. "
                                       "Its size still changes by about 12 cm between views, and I have started it 3 times. "
                                       "In my synthetic test, its worst size was wrong by 1.36 times the error I claimed. Is it right?");
+    // the reviewer's doubt about the typical size does not block the card (owner 12-28); the developer hears it here
+    auto n = make(); to_trial(n, R"({"status":"ok","staged_dir":"/s","shape":"parts","size_note":"0.47 m is \"too\" high."})");
+    CHECK(n.on_trial(good(), 3000).text == "This is what I learned: a bathtub, 1.70 x 0.75 m and 0.58 m high. Its size still changes by about 12 cm between views. "
+                                           "The reviewer of my card doubts the typical size I started from: 0.47 m is \"too\" high. Is it right?");
 }
 static void answers_to_the_second_question()
 {
@@ -186,6 +190,12 @@ static void trial_with_nothing_to_show()
     CHECK(l.on_owner_message("no", true, 6003).kind == K::none and l.stage() == S::trial);
     CHECK(l.on_trial(f, 99999).kind == K::none);                                       // not asked again
     CHECK(l.on_trial(good(), 100000).kind == K::say and l.stage() == S::validating);
+    // live 12-28: the object was started 94 times in three minutes and the question only said "from one place only"
+    auto w = make(1000); to_trial(w);
+    TrialFacts lost = good(); lost.views = 1; lost.times_started = 94; w.on_trial(lost, 0);
+    CHECK(w.on_trial(lost, 1001).text == "bathtub_concept is on trial, but I keep losing it: I have started it 94 times and I have seen it from one place only. Shall I stop the trial?");
+    auto g = make(1000); to_trial(g); lost.covers = false; g.on_trial(lost, 0);
+    CHECK(g.on_trial(lost, 1001).text == "bathtub_concept is on trial, but I keep losing it: I have started it 94 times. Shall I stop the trial?");
     auto m = make(1000); to_trial(m);
     TrialFacts none;
     m.on_trial(none, 0);
@@ -199,17 +209,17 @@ static void trial_with_nothing_to_show()
 static void restart_during_a_trial()
 {
     auto l = make();
-    const TrialRecord r{.state = "trial", .cls = "bathtub", .label = "bathtub", .agent = "bathtub_concept", .run_dir = "/r", .shape = "box", .error_ratio = "1.36"};
+    const TrialRecord r{.state = "trial", .cls = "bathtub", .label = "bathtub", .agent = "bathtub_concept", .run_dir = "/r", .shape = "box", .error_ratio = "1.36", .size_note = "too high"};
     const auto a = l.resume_trial(r);
     CHECK(a.kind == K::start_agent and a.text == "bathtub_concept" and l.busy());
     CHECK(l.on_candidate(cand(), 0, "").kind == K::none);
     CHECK(l.on_agent_started(true).kind == K::none and l.stage() == S::trial);
     const std::string again = l.on_trial(good(), 10).text;
-    CHECK(again.contains("one solid box") and again.contains("1.36 times"));
+    CHECK(again.contains("one solid box") and again.contains("1.36 times") and again.contains("started from: too high. Is it right?"));
     auto m = make(); m.resume_trial(r);
     const auto s = m.on_agent_started(false);                                          // a trial is not undone by a failed restart
     CHECK(s.kind == K::say and s.text.contains("did not start") and m.stage() == S::trial);
-    CHECK(make().resume_trial({.state = "permanent", .cls = "a", .label = "a", .agent = "a_concept", .run_dir = "/r", .shape = "", .error_ratio = ""}).kind == K::none);
+    CHECK(make().resume_trial({.state = "permanent", .cls = "a", .label = "a", .agent = "a_concept", .run_dir = "/r", .shape = "", .error_ratio = "", .size_note = ""}).kind == K::none);
 }
 static void asked_for_again()
 {

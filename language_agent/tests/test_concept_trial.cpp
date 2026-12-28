@@ -22,6 +22,12 @@ int main()
     const auto t = find_trial(d);
     CHECK(t and t->label == "sink" and t->agent == "x_concept" and t->run_dir == (d / "20261228_120000_c").string());
     CHECK(rejected_labels(d) == std::set<std::string>{"bathtub"});
+    CHECK(t->size_note.empty());                                    // a record without the reviewer's note
+    fs::create_directories(d / "note");
+    std::ofstream(d / "note/trial.json") << R"({"state":"trial","class":"a","label":"a","agent":"a_concept","size_note":"0.47 m \u2013 too high"})";
+    const auto noted = read_trial(d / "note");
+    CHECK(noted and noted->size_note == "0.47 m \u2013 too high");
+    fs::remove_all(d / "note");
     put(d / "20261228_140000_f", js("permanent", "bathtub"));       // learned at a later try
     CHECK(rejected_labels(d).empty());
     fs::remove_all(d);

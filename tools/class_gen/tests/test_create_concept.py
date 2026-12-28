@@ -216,3 +216,33 @@ def test_a_sources_objection_keeps_the_class_size_answer(tmp_path):
     (d / "class_prior.json").write_text("{}")
     run(tmp_path, f)
     assert (d / "class_prior.json").exists() and not (d / "class_prior_feedback.json").exists()
+
+
+def test_a_size_doubt_is_reported_and_does_not_rerun(tmp_path):
+    f = Fakes([Review(True, [Objection("size", "0.47 m is too high \u2013 most are 0.40 m."), Objection("size", "Too deep.")])])
+    r = run(tmp_path, f)
+    note = "0.47 m is too high \u2013 most are 0.40 m. Too deep."
+    assert r["status"] == "ok" and f.calls.count("review") == 1 and r["size_note"] == note
+    assert json.loads((tmp_path / "staging/sofa/review_note.json").read_text())["size_note"] == note
+
+
+def test_an_approved_card_without_doubts_has_an_empty_note(tmp_path):
+    assert run(tmp_path, Fakes([OK]))["size_note"] == ""
+
+
+def test_a_size_doubt_beside_a_real_objection_does_not_choose_the_step(tmp_path):
+    f = Fakes([Review(False, [Objection("size", "too high"), Objection("sources", "bad quote")]), OK])
+    r = run(tmp_path, f)
+    assert r["status"] == "ok" and f.objs["sources"] == [None, "bad quote"] and r["size_note"] == ""
+
+
+def test_the_result_line_is_plain_utf8(tmp_path, monkeypatch, capsys):
+    """The chat's reader does not decode \\uXXXX."""
+    monkeypatch.setattr(cc, "run_pipeline", lambda *a, **k: {"status": "ok", "size_note": "0.36\u20130.41"})
+    cc.main(["sofa", "--run-dir", str(tmp_path)])
+    assert "0.36\u20130.41" in capsys.readouterr().out
+
+
+def test_the_box_rationale_is_not_cut():
+    long = "a reason " * 100
+    assert cc.box_skeleton(PARTS_SK | {"rationale": long})["rationale"].endswith(long)

@@ -80,3 +80,27 @@ def test_main_exit_codes(tmp_path, monkeypatch, capsys):
 
 def test_the_reviewer_knows_the_box_rule(tmp_path):
     assert "replaced by one solid box" in rc.INSTRUCTIONS and "layer_spread_m may also come from model knowledge" in rc.INSTRUCTIONS
+
+
+def test_a_size_doubt_does_not_block_but_is_kept(tmp_path):
+    """Owner 12-28: the review blocks on structure, sources and other numbers; a doubt about the typical size goes to the developer."""
+    d, t = staged(tmp_path)
+    c = FakeClient({"approve": False, "objections": [{"step": "size", "text": "0.47 m is too high."}]})
+    r = rc.review(d, t, client=c)
+    assert r.approve is True and r.objections == [rc.Objection("size", "0.47 m is too high.")]
+
+
+@pytest.mark.parametrize("step", ["structure", "sources", "numbers"])
+def test_every_other_objection_still_blocks_beside_a_size_doubt(tmp_path, step):
+    d, t = staged(tmp_path)
+    c = FakeClient({"approve": True, "objections": [{"step": "size", "text": "a"}, {"step": step, "text": "b"}]})
+    assert rc.review(d, t, client=c).approve is False
+
+
+def test_a_refusal_without_a_reason_is_not_approval(tmp_path):
+    d, t = staged(tmp_path)
+    assert rc.review(d, t, client=FakeClient({"approve": False, "objections": []})).approve is False
+
+
+def test_the_reviewer_is_told_what_a_size_doubt_is():
+    assert "- size:" in rc.INSTRUCTIONS and "size" in rc.SCHEMA["properties"]["objections"]["items"]["properties"]["step"]["enum"]

@@ -50,6 +50,11 @@ def prompt(cls: str, objections: list[str] = ()) -> str:
             "face), and name the layers in 'note'. " + again + "JSON only.")
 
 
+def _line(text) -> str:
+    """The whole text on one line: the review reads it, and refused a card whose note was cut (12-28)."""
+    return " ".join(str(text).split())
+
+
 def validate(reply: dict) -> dict[str, dict]:
     out = {}
     for name, key in KEYS.items():
@@ -59,19 +64,19 @@ def validate(reply: dict) -> dict[str, dict]:
             raise ValueError(f"class prior {name}: needs 0 < min < mean < max and sd > 0, got {e}")
         out[key] = {"mean": mean, "sd": sd, "min": lo, "max": hi,
                     "source": f"{claude_fallback.CLAUDE_MODEL} asked for the class's typical size by its label alone; "
-                              f"note: {str(reply.get('note', ''))[:300]}"}
+                              f"note: {_line(reply.get('note', ''))}"}
     p = float(reply["p_against_wall"])
     if not 0.0 < p < 1.0:
         raise ValueError(f"class prior p_against_wall must be in (0, 1), got {p}")
     out["wall"] = {"p": p, "source": f"{claude_fallback.CLAUDE_MODEL} asked by the class label alone; note: "
-                                      f"{str(reply.get('wall_note', ''))[:300]}"}
+                                      f"{_line(reply.get('wall_note', ''))}"}
     if "layers" in reply:   # absent only in replies older than 2026-12-27: no spread is invented, and the installer refuses the card
         e = reply["layers"]
         lay = {"w": float(e["width"]), "d": float(e["depth"])}
         for k, v in lay.items():
             if not 0.0 <= v < out[k]["mean"]:   # also refuses NaN
                 raise ValueError(f"class prior layers {k}: needs 0 <= difference < the mean size {out[k]['mean']}, got {v}")
-        out["layers"] = {**lay, "source": f"{claude_fallback.CLAUDE_MODEL} asked by the class label alone; layers: {str(e['note'])[:300]}"}
+        out["layers"] = {**lay, "source": f"{claude_fallback.CLAUDE_MODEL} asked by the class label alone; layers: {_line(e['note'])}"}
     return out
 
 

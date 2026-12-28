@@ -117,3 +117,11 @@ def test_the_trial_keeps_the_synthetic_error_ratio(repo, staged, tmp_path, repor
         (staged / "fit_gate.json").write_text(report)
     assert ic.install(staged, set(), repo, tmp_path)["status"] == "ok"
     assert json.loads((tmp_path / "trial.json").read_text())["error_ratio"] == ratio
+
+
+@pytest.mark.parametrize("report, note", [('{"size_note": "too high"}', "too high"), (None, "")])
+def test_the_trial_keeps_the_reviewers_size_doubt(repo, staged, tmp_path, report, note):
+    if report:
+        (staged / "review_note.json").write_text(report)
+    assert ic.install(staged, set(), repo, tmp_path)["status"] == "ok"
+    assert json.loads((tmp_path / "trial.json").read_text())["size_note"] == note

@@ -454,6 +454,7 @@ private:
     void concept_fleet_done(std::optional<bool> ok);
     struct ConceptObject   ///< the new class's object; its origin is the centre of its base
     {
+        std::uint64_t id = 0;   ///< its graph node: a new one each time the agent starts the object again
         std::string name, room;
         Eigen::Transform<double, 3, Eigen::Affine> room_from_object;
         SizeSeen size;
@@ -478,7 +479,7 @@ private:
     std::unique_ptr<rc::MaskIngestor> concept_masks_;
     std::map<std::uint64_t, LabelVotes> concept_votes_;      ///< per cluster id
     TrialViews concept_views_;                 ///< where the new object has been seen from
-    std::set<std::string> concept_names_;      ///< the object names of the class seen there
+    std::set<std::uint64_t> concept_starts_;   ///< the graph nodes of the class seen there
     std::string concept_vlm_label_;
     bool concept_resumed_ = false, concept_start_waits_ = false, concept_open_said_ = false;
     std::int64_t concept_model_asked_ms_ = -1; ///< the question whose drawing has been put on the canvas

@@ -1,0 +1,5 @@
+# Owner-set prior for the bathtub's height; it REPLACES the height taken from model knowledge (see potted_plant.toml).
+[H]
+mean_m = 0.55
+sd_m = 0.10
+source = "external source given by the owner 2026-12-28: 55 +- 10 cm, read as mean and one standard deviation"

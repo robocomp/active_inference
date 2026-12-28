@@ -308,7 +308,7 @@ void ChatSession::tick_concept()
             concept_run_dir_.clear();
             concept_description_.clear();
             concept_views_.clear();
-            concept_names_.clear();
+            concept_starts_.clear();
             concept_handle(act);
             break;
         }
@@ -798,7 +798,7 @@ std::optional<ChatSession::ConceptObject> ChatSession::concept_trial_object() co
         if (not (w.has_value() and d.has_value() and h.has_value())) continue;
         const auto T = inner_->get_transformation_matrix(room, n.name());
         if (not T.has_value()) continue;
-        ConceptObject o{.name = n.name(), .room = room, .room_from_object = *T, .size = {*w, *d, *h}};
+        ConceptObject o{.id = n.id(), .name = n.name(), .room = room, .room_from_object = *T, .size = {*w, *d, *h}};
         if (concept_obs_.id == 0 or o.covers(concept_obs_.x, concept_obs_.y)) return o;
     }
     return std::nullopt;
@@ -815,7 +815,7 @@ TrialFacts ChatSession::concept_trial_facts(const std::optional<ConceptObject>& 
         f.dissolved = concept_obs_.id != 0 ? residual_grid::gone(now, concept_obs_.x, concept_obs_.y)
                                            : std::ranges::none_of(now, [&](const auto& c) { return o->covers(c.centre.x(), c.centre.y()); });
         f.size = o->size;
-        concept_names_.insert(o->name);
+        concept_starts_.insert(o->id);
         // A view counts only when the camera sees the object: the depth at its projected centre lies on it.
         const auto T = inner_->get_transformation_matrix("zed", o->name);
         const auto depth = cameras_.grab_depth();
@@ -836,7 +836,7 @@ TrialFacts ChatSession::concept_trial_facts(const std::optional<ConceptObject>& 
     }
     f.views = concept_views_.count();
     f.size_sd = concept_views_.size_sd();
-    f.names_seen = static_cast<int>(concept_names_.size());
+    f.times_started = static_cast<int>(concept_starts_.size());
     return f;
 }
 

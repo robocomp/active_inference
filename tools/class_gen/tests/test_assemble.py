@@ -244,9 +244,10 @@ def test_manifest_line_one_follows_the_provenance(tmp_path):
     assert "from a Gemma skeleton" not in first and "claude-opus-5-5" in first
 
 
-def test_custom_envelope_names_fall_back_to_the_family_envelope_key(tmp_path):
+def test_custom_envelope_names_fall_back_to_the_family_envelope_key(tmp_path, monkeypatch):
     """A skeleton that names its own envelope (bathtub_width / bathtub_depth) and has NO sources: the hyperprior is looked up
     under the family key w / d / H, and the numbers are flagged as hyperpriors."""
+    monkeypatch.setattr(am, "OWNER_DIR", tmp_path / "no_owner_sizes")   # the bathtub's height is owner-set since 12-28
     sk = {"class": "bathtub", "family": "floor_furniture", "mobility": "movable",
           "model": {"shape": "solid_box", "support": "floor_anchored", "symmetry": "none", "opens": "front"},
           "attachment": {"kind": "none", "face": "none"}, "alignment_fold": 2, "clearance_face": "front",
@@ -396,3 +397,18 @@ def test_a_generated_class_explains_before_birth():
     text = am.agent_config("bathtub", 40, {})
     line = next(l for l in text.splitlines() if l.startswith("OneQuestion"))
     assert "toilet" not in line.lower()                                # the toilet's reason for "off" must not sit beside "on"
+
+
+def test_the_notes_of_the_class_prior_are_not_cut():
+    """The review of 12-28 refused a card because its notes stopped in the middle of a sentence."""
+    import class_knowledge
+    long = "covers the usual variants " * 30 + "END"
+    s = {"mean": 1.0, "sd": 0.1, "min": 0.8, "max": 1.2}
+    r = class_knowledge.validate({"width": s, "depth": s, "height": s, "note": long, "p_against_wall": 0.5, "wall_note": long,
+                                  "layers": {"width": 0.1, "depth": 0.1, "note": long}})
+    assert all(r[k]["source"].endswith(long) for k in ("w", "d", "H", "wall", "layers"))
+
+
+def test_the_bathtub_height_is_the_developers():
+    p = tomllib.loads((am.OWNER_DIR / "bathtub.toml").read_text())
+    assert set(p) == {"H"} and (p["H"]["mean_m"], p["H"]["sd_m"]) == (0.55, 0.10) and "2026-12-28" in p["H"]["source"]
