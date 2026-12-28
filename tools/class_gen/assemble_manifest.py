@@ -306,7 +306,9 @@ def agent_config(cls: str, agent_id: int, tied: dict[str, float], repo: Path = R
             (rf'^(name\s*=\s*)"{t}_concept"', rf'\g<1>"{cls}_concept"'),
             (rf'^(nodes\s*=\s*)\[.*?\]', rf'\g<1>["{cls}_concept {agent_id}", "{cls}_*"]'),
             (rf'^(Class\s*=\s*)"{t}"', rf'\g<1>"{cls}"'),
-            (rf'/tmp/round_{t}\.xyz', f"/tmp/round_{cls}.xyz")]
+            (rf'/tmp/round_{t}\.xyz', f"/tmp/round_{cls}.xyz"),
+            # off is the toilet's own exception; every other class that births by itself has it on (live 12-28: off = born and removed 93 times)
+            (r'^OneQuestion\s*=.*$', "OneQuestion = true   # explain before birth, as in the other classes (spec 2026-12-26 one-question §4.1)")]
     for pat, rep in subs:
         text, n = re.subn(pat, rep, text, count=1, flags=re.M)
         if n != 1:

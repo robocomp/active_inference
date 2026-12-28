@@ -386,3 +386,13 @@ def test_a_built_in_object_is_not_moved_like_furniture(tmp_path, mobility, rate,
     sk = dict(json.loads(Path(SK).read_text()) if not isinstance(SK, dict) else SK, mobility=mobility)
     p = tomllib.loads(am.assemble(sk, TSV, tmp_path, agent_id=99).read_text(encoding="utf-8"))["prior"]["permanence"]
     assert p["move_rate_per_day"] == rate and p["move_scale_m"] == scale and f"FLAG: family hyperprior {name}.permanence" in p["source"]
+
+
+def test_a_generated_class_explains_before_birth():
+    """Live 12-28: the bathtub copied the toilet's own exception (OneQuestion off). Its sightings never matched the object it had
+    just placed against the wall, so it was born 94 times and removed 93 times in 3 minutes; on: 1 birth, 0 removals."""
+    cfg = tomllib.loads(am.agent_config("bathtub", 40, {}))
+    assert cfg["Tracker"]["OneQuestion"] is True
+    text = am.agent_config("bathtub", 40, {})
+    line = next(l for l in text.splitlines() if l.startswith("OneQuestion"))
+    assert "toilet" not in line.lower()                                # the toilet's reason for "off" must not sit beside "on"
