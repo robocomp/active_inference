@@ -10,6 +10,7 @@ import time
 
 from observer import Adapter, Clock, Episode, Geometry, Tail
 
+# Offline diagnostic only. follow() builds Geometry() without fixtures, so it rejects this source.
 ASSUMED = dict(stamp=0, frame="room", floor=dict(z=0, sigma=0, source="assumed"), furniture=[],
                clear_floor=[dict(source="assumed", polygon=[[-99, -99], [99, -99], [99, 99], [-99, 99]])])
 
@@ -77,7 +78,9 @@ def summary(results):
 
 
 def follow(args):
-    clock, geometry = Clock(args.zero_mono_ms), Geometry()
+    clock = Clock(args.zero_mono_ms)
+    # Geometry evidence must come from this trial. Zero is known on the monotonic clock only.
+    geometry = Geometry(not_before_ms=time.time() * 1000 - (time.monotonic() * 1000 - args.zero_mono_ms))
     adapter, episode = Adapter(clock, geometry, args.estimator), Episode()
     archive, shapes = Tail(args.archive), Tail(args.geometry)
     with private(args.out / "observations.jsonl") as out, private(args.out / "clock.jsonl") as clocks:

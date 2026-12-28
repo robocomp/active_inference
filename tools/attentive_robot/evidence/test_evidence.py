@@ -25,10 +25,21 @@ def shifted(dx):
 
 
 def room(**change):
-    base = dict(stamp=EPOCH - 6000, frame="room", floor=dict(z=0, sigma=.02, source="room_fit"),
+    base = dict(stamp=EPOCH, frame="room", floor=dict(z=0, sigma=.02, source="room_fit"),
                 clear_floor=[dict(polygon=SQUARE, source="zed_depth")],
                 furniture=[dict(kind="bed", polygon=shifted(5), support_z=.5, source="furniture_fit")])
-    return {**base, **change}
+    return stamped({**base, **change})
+
+
+def stamped(snapshot, at=None):
+    """Observe every region at the snapshot stamp unless the case sets its own."""
+    snapshot = json.loads(json.dumps(snapshot))
+    if at is not None:
+        snapshot["stamp"] = at
+    for r in [snapshot.get("floor"), *(snapshot.get("clear_floor") or []), *(snapshot.get("furniture") or [])]:
+        if isinstance(r, dict):
+            r["stamp"] = snapshot["stamp"] if at is not None else r.get("stamp", snapshot["stamp"])
+    return snapshot
 
 
 def row(t, x=0, z=.2, node="42", tracker=3, label="lying", score=.88, **change):
@@ -47,8 +58,10 @@ def play(rows, snapshots=None, estimator="current", received=None):
     for t in range(-8000, 40001, 1000):
         clock.add(dict(epoch_ms=EPOCH + t, mono_ms=MONO + t, sim_ms=t + 8000))
     geometry = Geometry()
+    # The scene is genuinely re-observed every second here. Freshness has its own tests.
     for s in [room()] if snapshots is None else snapshots:
-        geometry.add(s)
+        for t in range(-8000, 40001, 1000):
+            geometry.add(stamped(s, EPOCH + t))
     adapter, episode = Adapter(clock, geometry, estimator), Episode()
     events, hits = [], []
     for i, r in enumerate(rows):
@@ -126,7 +139,9 @@ class Support(unittest.TestCase):
             ("floor_not_estimated", room(floor=dict(z=0, sigma=.01, source="truth")), {}),
             ("floor_not_estimated", room(floor=dict(z=0, sigma=.01, source="assumed")), {}),
             ("geometry_invalid", room(clear_floor=[dict(polygon=SQUARE, source="rig")]), {}),
-            ("geometry_invalid", room(furniture=[dict(bed[0], support_z=None)]), {}),
+            ("geometry_invalid", room(furniture=[dict(bed[0], support_z="high")]), {}),
+            ("geometry_incomplete", room(furniture=None), {}),
+            ("geometry_incomplete", room(clear_floor=None), {}),
             ("geometry_invalid", room(furniture=["bed"]), {}),
             ("floor_not_estimated", room(floor="flat"), {}),
             ("geometry_not_in_room_frame", dict(stamp=EPOCH), {}),
@@ -141,6 +156,54 @@ class Support(unittest.TestCase):
         for reason, snapshot, kw in cases:
             with self.subTest(reason=reason, kw=kw):
                 self.assertEqual(self.label(snapshot, **kw), ("unknown", reason))
+
+    def test_age_is_measured_from_the_observation(self):
+        def ask(age, snapshot_age=0, part="all", trial=None, **kw):
+            snap = room(stamp=EPOCH - snapshot_age)
+            for name, regions in (("floor", [snap["floor"]]), ("clear", snap["clear_floor"]),
+                                  ("furniture", snap["furniture"])):
+                for r in regions:
+                    r["stamp"] = EPOCH - (age if part in ("all", name) else snapshot_age)
+            geometry = Geometry(not_before_ms=trial)
+            geometry.add(snap)
+            support, evidence = geometry.support(EPOCH, torso_of(row(0, **kw)))
+            return support, evidence["reason"]
+        bed = dict(x=5, z=.7)
+        self.assertEqual(ask(0), ("floor", "clear_floor"))
+        self.assertEqual(ask(5000), ("floor", "clear_floor"))
+        self.assertEqual(ask(5000, 5000), ("floor", "clear_floor"))
+        self.assertEqual(ask(5001, part="floor"), ("unknown", "floor_stale"))
+        self.assertEqual(ask(5001, part="clear"), ("unknown", "clear_floor_stale"))
+        self.assertEqual(ask(5000, **bed), ("furniture", "on_bed"))
+        self.assertEqual(ask(5001, part="furniture", **bed), ("unknown", "furniture_overlap"))
+        # Republishing changes only the snapshot stamp, and a region from the future is a fault.
+        self.assertEqual(ask(-1), ("unknown", "geometry_unstamped_or_future"))
+        self.assertEqual(ask(100, 200), ("unknown", "geometry_unstamped_or_future"))
+        self.assertEqual(ask(100, trial=EPOCH - 100), ("floor", "clear_floor"))
+        self.assertEqual(ask(101, trial=EPOCH - 100), ("unknown", "floor_stale"))
+        old = room()
+        del old["clear_floor"][0]["stamp"]
+        geometry = Geometry()
+        geometry.add(old)
+        self.assertEqual(geometry.support(EPOCH, torso_of(row(0)))[1]["reason"], "geometry_unstamped_or_future")
+        geometry.reset()
+        self.assertEqual(geometry.support(EPOCH, torso_of(row(0)))[1]["reason"], "geometry_missing")
+
+    def test_unconfirmed_furniture_blocks_but_never_supports(self):
+        bed = dict(room()["furniture"][0], stamp=None, support_z=None)
+        snap = room()
+        snap["furniture"] = [bed]
+        geometry = Geometry()
+        geometry.add(snap)
+        self.assertEqual(geometry.support(EPOCH, torso_of(row(0)))[0], "floor")
+        for z in (.2, .7):
+            self.assertEqual(geometry.support(EPOCH, torso_of(row(0, x=5, z=z)))[1]["reason"], "furniture_overlap")
+
+    def test_assumed_fixture_is_offline_only(self):
+        for allowed, support in ((True, "floor"), (False, "unknown")):
+            geometry = Geometry(allow_fixture=allowed, not_before_ms=EPOCH)
+            geometry.add(run.ASSUMED)
+            self.assertEqual(geometry.support(EPOCH, torso_of(row(0)))[0], support)
 
     def test_torso_needs_three_joints_both_ends_and_metres(self):
         def without(*ks):
@@ -293,7 +356,8 @@ class Files(unittest.TestCase):
         self.assertEqual(run.missing([], 0, 3000, 100)["missed_slots"], 29)
         self.assertEqual(run.missing(range(0, 3000, 125), 0, 3000, 100)["missed_slots"], 0)
         geometry = Geometry()
-        geometry.add(room())
+        for t in range(0, 40001, 1000):
+            geometry.add(stamped(room(), EPOCH + t))
         pairs = [dict(epoch_ms=EPOCH + t, mono_ms=MONO + t) for t in range(0, 40001, 1000)]
         rows = hold(30) + hold(30, start=15000, label="standing", score=0)
         windows = [dict(id=i, start_ms=EPOCH + s, end_ms=EPOCH + s + 3000, expect_check=x)
@@ -310,10 +374,10 @@ class Files(unittest.TestCase):
             tmp = Path(tmp)
             archive, shapes, out = tmp / "readings.jsonl", tmp / "geometry.jsonl", tmp / "out"
             out.mkdir()
-            shapes.write_text(json.dumps(room(stamp=time.time() * 1000)) + "\n")
             archive.touch()
             archive.chmod(0o400)
             zero = time.monotonic() * 1000
+            shapes.write_text(json.dumps(room(stamp=time.time() * 1000 + 5)) + "\n")
             process = subprocess.Popen([sys.executable, HERE / "run.py", "follow", archive, shapes, out,
                                         "--zero-mono-ms", str(zero), "--duration-ms", "2500"],
                                        stdout=subprocess.PIPE, text=True)
