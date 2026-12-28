@@ -214,6 +214,7 @@ void SpecificWorker::initialize()
     if (params.HUMAN_POSE_ENABLED)
     {
         rc::human_pose::YoloHumanProcessor::Config pose_config;
+        pose_config.orientation_hz = params.HUMAN_ORIENTATION_HZ;
         pose_config.model_path    = params.HUMAN_POSE_MODEL_PATH;
         pose_config.conf_thresh   = params.HUMAN_POSE_CONF_THRESH;
         pose_config.iou_thresh    = params.HUMAN_POSE_IOU_THRESH;
@@ -1828,7 +1829,7 @@ void SpecificWorker::compute()
         if (poses_fresh and zed_res)
         {
             const auto perf_skel0 = std::chrono::steady_clock::now();
-            graph_publisher_->publish_skeletons(zed_res->frame.rgbd, poses, zed_res->frame.stamp);
+            graph_publisher_->publish_skeletons(zed_res->frame.rgbd, zed_res->pose_measurement ? poses : kNoPoses, zed_res->frame.stamp);
             skel_ms = perf_ms(perf_skel0, std::chrono::steady_clock::now());
         }
 

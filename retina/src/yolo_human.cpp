@@ -1,4 +1,9 @@
 #include "yolo_human.h"
+#include "pose_tracks.h"
+#include <future>
+#include <condition_variable>
+#include <thread>
+#include <mutex>
 #include "onnx_providers.h"
 
 #include <algorithm>
@@ -271,11 +276,82 @@ std::vector<PoseDetection> YoloPoseDetector::detect(const cv::Mat& image, bool i
 
 // ---------------------------------------------------------------------------------------
 
+// A rotation is paired only with the primary result from the same capture.
+// At most one job is outstanding. A late result must never use newer depth.
+struct YoloHumanProcessor::Orientation {
+    YoloPoseDetector detector;
+    PoseTracks tracks;
+    std::uint64_t interval, last=0;
+    bool clockwise=true;
+    using Result = std::vector<PoseDetection>;
+    std::future<Result> job;
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    std::packaged_task<Result()> pending;
+    // Keep a single CUDA calling thread and release it before the detector.
+    std::jthread worker;
+
+    void run(std::stop_token stop) {
+        while (!stop.stop_requested()) {
+            std::unique_lock lock(mutex);
+            wake.wait(lock,stop,[this]{return pending.valid();});
+            if (stop.stop_requested()) return;
+            auto task=std::move(pending);
+            lock.unlock();
+            task();
+        }
+    }
+
+    explicit Orientation(const Config &cfg)
+        : detector(cfg.model_path,cfg.conf_thresh,cfg.iou_thresh,cfg.input_size,cfg.use_gpu,false),
+          interval(1000/std::clamp(cfg.orientation_hz,1,40)),
+          worker([this](std::stop_token stop){run(stop);}) {}
+
+    bool start(const cv::Mat &frame,std::uint64_t stamp) {
+        if (job.valid()) {
+            if (job.wait_for(std::chrono::milliseconds(0))!=std::future_status::ready) return false;
+            job.get(); // discard timed-out capture
+            clockwise=!clockwise;
+        }
+        if (last && stamp>=last && stamp-last<interval) return false;
+        last=stamp;
+        std::packaged_task<Result()> task([this,image=frame.clone(),cw=clockwise] {
+            cv::Mat rotated;
+            cv::rotate(image,rotated,cw?cv::ROTATE_90_CLOCKWISE:cv::ROTATE_90_COUNTERCLOCKWISE);
+            auto result=detector.detect(rotated,false);
+            for (auto &p:result) PoseTracks::restore(p,image.size(),cw);
+            return result;
+        });
+        job=task.get_future();
+        {
+            std::lock_guard lock(mutex);
+            pending=std::move(task);
+        }
+        wake.notify_one();
+        return true;
+    }
+    bool collect(std::vector<PoseDetection> &fresh) {
+        if (job.wait_for(std::chrono::milliseconds(8))!=std::future_status::ready) return false;
+        auto extra=job.get();
+        if (!std::ranges::any_of(extra,[](auto &p){return PoseTracks::horizontal(p.bbox);}))
+            clockwise=!clockwise;
+        for (auto &p:extra) fresh.push_back(std::move(p));
+        return true;
+    }
+};
+
 void YoloHumanProcessor::configure(const Config& config)
 {
     config_ = config;
     detector_.emplace(config_.model_path, config_.conf_thresh, config_.iou_thresh,
                       config_.input_size, config_.use_gpu, config_.use_trt);
+    orientation_.reset();
+    if (config.orientation_hz>0) {
+        try { orientation_=std::make_shared<Orientation>(config); }
+        catch (const std::exception &e) {
+            std::println(stderr,"[YoloHuman] rotation unavailable: {}",e.what());
+        }
+    }
     if (config_.verbose_debug)
         std::println("[YoloHuman] pose detector ready: {}", config_.model_path);
 }
@@ -285,7 +361,20 @@ std::vector<PoseDetection> YoloHumanProcessor::detect_poses(const cv::Mat& rgb_f
     fresh_ = false;
     if (!detector_.has_value() || rgb_frame.empty())
         return last_poses_;   // a bad/absent frame must not clobber the cache
+    bool scheduled=false;
+    try { if (orientation_) scheduled=orientation_->start(rgb_frame,now_ms); }
+    catch (const std::exception &e) {
+        std::println(stderr,"[YoloHuman] rotation skipped: {}",e.what());
+    }
     auto fresh = detector_->detect(rgb_frame, /*is_rgb=*/false);
+    if (orientation_) {
+        bool rotated=false;
+        try { if (scheduled) rotated=orientation_->collect(fresh); }
+        catch (const std::exception &e) {
+            std::println(stderr,"[YoloHuman] rotation failed: {}",e.what());
+        }
+        orientation_->tracks.merge(fresh,now_ms,rotated,config_.iou_thresh);
+    }
     if (!fresh.empty())
     {
         // A real detection refreshes the cache and restarts the hold window.

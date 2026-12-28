@@ -145,6 +145,7 @@ public:
         // Keep drawing the last good skeleton for up to this long after a detection, so a single
         // decimated frame that momentarily misses the person doesn't blank the overlay (anti-flicker).
         std::uint64_t hold_ms = 500;
+        int orientation_hz = 0;
     };
 
     YoloHumanProcessor() = default;
@@ -171,6 +172,8 @@ public:
 private:
     Config config_;
     std::optional<YoloPoseDetector> detector_;
+    struct Orientation;
+    std::shared_ptr<Orientation> orientation_;
     std::vector<PoseDetection> last_poses_;   // cache of the latest non-empty detect_poses() result
     bool fresh_ = false;
     std::uint64_t last_poses_ts_ = 0;         // capture stamp of the cached poses (for the hold window)

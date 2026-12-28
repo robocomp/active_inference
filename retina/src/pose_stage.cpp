@@ -32,6 +32,7 @@ void PoseStage::run(const PerceptionFrame& in, PerceptionResult& out)
         (void) human_->detect_poses(in.rgbd.bgr, in.stamp);   // refreshes last_poses_ (held across misses)
     out.poses = human_->last_poses();
     out.poses_fresh = run_now;
+    out.pose_measurement = run_now && human_->fresh();
     if (run_now && human_->fresh() && encoder_ && encoder_->ok() && out.masks
         && (!last_embedding_ || in.stamp < last_embedding_ || in.stamp-last_embedding_ >= 200))
     {
