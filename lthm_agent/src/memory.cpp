@@ -32,6 +32,10 @@ struct Memory::Store
     using Key = std::pair<QString,QString>;
     using Members = std::pair<qint64,qint64>;
     std::map<Key,Visit> active;
+    struct Capture { qint64 visit,stamp; int frame; };
+    std::map<Key,std::vector<Capture>> pending;
+    std::map<Key,qint64> latest;
+    bool shadowReady=false;
     std::map<Members,Pair> pairs;
     int gap, dwell;
     qint64 previous = -1;
@@ -253,6 +257,18 @@ Rows Memory::observe(qint64 ms, const std::vector<Observation>& people)
                 }
     });
     s.active.swap(active);
+    std::erase_if(s.pending,[&](const auto &it){return !s.active.contains(it.first);});
+    std::erase_if(s.latest,[&](const auto &it){return !s.active.contains(it.first);});
+    for (const auto &p:people) {
+        const auto stamp=p.metrics["capture_ms"].toInteger();
+        if (stamp<=0) continue;
+        Store::Key key{p.node,p.tracker};
+        auto &q=s.pending[key];
+        if (!q.empty() && q.back().visit!=s.active.at(key).id) q.clear();
+        q.push_back({s.active.at(key).id,stamp,p.metrics["frame"].toInt(-1)});
+        if (q.size()>32) q.erase(q.begin());
+        s.latest[key]=stamp;
+    }
     s.pairs.swap(pairs);
     s.previous = ms;
     return events;
@@ -479,5 +495,94 @@ Rows Memory::currentIdentities(qint64 now)
         if (now-visit.last <= store->gap)
             rows.push_back(identify(visit.id));
     return rows;
+}
+}
+
+namespace lthm {
+void Memory::ingestShadow(const QJsonArray &rows)
+{
+    auto &s=*store;
+    if (!s.shadowReady) {
+        s.run("CREATE TABLE IF NOT EXISTS shadow_fits("
+              "encounter INTEGER REFERENCES encounters, capture INTEGER, frame INTEGER,"
+              "report TEXT, PRIMARY KEY(encounter,capture,frame))");
+        s.run("CREATE TABLE IF NOT EXISTS shadow_lengths("
+              "encounter INTEGER REFERENCES encounters, segment INTEGER, metres REAL,"
+              "capture INTEGER, PRIMARY KEY(encounter,segment))");
+        s.shadowReady=true;
+    }
+    for (auto v:rows) {
+        auto row=v.toObject();
+        Store::Key key{row["node"].toString(),QString::number(row["tracker"].toInt(-1))};
+        auto it=s.pending.find(key);
+        if (it==s.pending.end()) continue;
+        auto &q=it->second;
+        auto match=std::find_if(q.begin(),q.end(),[&](const auto &c){
+            return c.frame>=0 && c.frame==row["frame"].toInt(-1) && c.stamp==row["stamp"].toInteger()
+                && c.visit==s.active.at(key).id;
+        });
+        if (match==q.end()) continue;
+        const auto [visit,stamp,frame]=*match;
+        row.remove("pose"); // Retain comparisons, not a second archive of joint coordinates.
+        s.transaction([&]{
+            s.run("INSERT OR IGNORE INTO shadow_fits VALUES(?,?,?,?)",
+                {visit,stamp,frame,QString::fromUtf8(QJsonDocument(row).toJson(QJsonDocument::Compact))});
+            if (!row["valid"].toBool() || !row["room_coordinates"].toBool() || !row["resolved"].toBool()) return;
+            auto lengths=row["bones"].toArray();
+            if (lengths.size()!=7) return;
+            for (int k=0;k<4;k++) {
+                double m=lengths[k].toDouble();
+                if (m>.1 && m<.8)
+                    s.run("INSERT INTO shadow_lengths VALUES(?,?,?,?) ON CONFLICT(encounter,segment)"
+                          " DO UPDATE SET metres=excluded.metres,capture=excluded.capture"
+                          " WHERE excluded.capture>shadow_lengths.capture",{visit,k,m,stamp});
+            }
+        });
+        q.erase(match);
+    }
+}
+
+Rows Memory::shadowSamples(qint64 encounter)
+{
+    Rows reports;
+    if (!store->db.tables().contains("shadow_fits")) return reports;
+    for (const auto &r:store->query("SELECT report FROM shadow_fits WHERE encounter=? ORDER BY capture",{encounter}))
+        reports.push_back(QJsonDocument::fromJson(r["report"].toString().toUtf8()).object());
+    return reports;
+}
+
+QJsonArray Memory::shadowPriors(qint64 now)
+{
+    QJsonArray result;
+    auto &s=*store;
+    if (!s.shadowReady) return result;
+    for (const auto &[key,visit]:s.active) {
+        if (now-visit.last>s.gap || !s.latest.contains(key)) continue;
+        // Only operator-linked identities may seed a later encounter. Never feed an
+        // automatic suggestion back into the evidence used to score that identity.
+        auto records=s.query(R"SQL(
+            WITH history AS (
+                SELECT b.segment,b.metres,row_number() OVER (
+                    PARTITION BY e.session,e.node,e.tracker,b.segment ORDER BY b.capture DESC) AS rank
+                FROM shadow_lengths b JOIN encounters e ON e.id=b.encounter
+                JOIN encounters current ON current.id=? AND current.profile=e.profile
+                WHERE e.last_ms<current.first_ms AND NOT
+                    (e.session=current.session AND e.node=current.node AND e.tracker=current.tracker)
+            )
+            SELECT segment,avg(metres) AS mean,avg(metres*metres)-avg(metres)*avg(metres) AS variance
+            FROM history WHERE rank=1 GROUP BY segment
+        )SQL",{visit.id});
+        QJsonArray bones{0,0,0,0,0,0,0};
+        bool useful=false;
+        for (auto r:records) {
+            int k=r["segment"].toInt(-1);
+            if (k>=0 && k<4 && r["variance"].toDouble()<=.0025) {
+                bones[k]=r["mean"]; useful=true;
+            }
+        }
+        if (useful) result.append(QJsonObject{{"node",key.first},{"tracker",key.second.toInt()},
+            {"stamp",s.latest.at(key)},{"encounter",visit.id},{"bones",bones}});
+    }
+    return result;
 }
 }

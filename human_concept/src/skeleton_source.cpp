@@ -1,3 +1,4 @@
+#include "../../common/human_appearance.h"
 /*
  * skeleton_source.cpp — CSV replay backend + factory.
  */
@@ -169,12 +170,26 @@ std::vector<SkeletonBody> DsrSkeletonSource::poll()
         }
 
     std::vector<SkeletonBody> bodies;
+    const auto views = shadow_ && capture_ts
+        ? G_->get_attrib_by_name<skeleton_dinov3_s16_att>(node) : std::nullopt;
     bodies.reserve(static_cast<std::size_t>(count));
     for (int b = 0; b < count; ++b)
     {
         SkeletonBody body;
         body.room_coordinates = have_tf;
         body.id = (b < static_cast<int>(ids.size())) ? static_cast<int>(std::lround(ids[b])) : b;
+        body.frame_id = capture_ts ? frame_id : -1;
+        if (shadow_) body.room.matrix() = world_T_cam.matrix().cast<float>();
+        if (views && std::count(ids.begin(),ids.end(),float(body.id))==1)
+        {
+            const auto &data=*views;
+            for (size_t j=0;j+387<=data.size();j+=387)
+                if (data[j]==frame_id && data[j+1]==body.id && data[j+2]>0)
+                {
+                    body.descriptor.assign(data.begin()+j+3,data.begin()+j+387);
+                    break;
+                }
+        }
         body.kp.resize(K, 3);
 
         std::array<float, K> cf{};

@@ -44,6 +44,8 @@ try
     lthm::Memory memory(path,config["Memory"]["gap_ms"].value<int>().value(),
                         config["Memory"]["group_ms"].value<int>().value());
     if (op=="replay" && args.size()==2) replay(memory,args[1]);
+    else if (op=="shadow" && args.size()==2 && args[1].toLongLong()>0)
+        lthm::print_rows(memory.shadowSamples(args[1].toLongLong()));
     else if ((op=="trajectory" || op=="observations") && args.size()==2 && args[1].toLongLong()>0)
         lthm::print_rows(memory.samples(args[1].toLongLong(), op=="trajectory"));
     else if (op=="bones" && args.size()==2 && args[1].toLongLong()>0)

@@ -44,6 +44,8 @@
 #include "skeleton_source.h"
 #include "human_scene_graph.h"
 #include "human_fitter.h"
+#include "shadow_worker.h"
+#include "posture_shadow.h"
 #include "prior_store.h"
 
 class SpecificWorker : public GenericWorker
@@ -125,6 +127,8 @@ private:
     std::unique_ptr<rc::SkeletonSource>  skeleton_source_;
     std::unique_ptr<rc::HumanSceneGraph> scene_graph_;
     std::unique_ptr<rc::HumanFitter>     fitter_;
+    std::unique_ptr<rc::ShadowWorker> shadow_;
+    std::unique_ptr<rc::PostureShadow> posture_shadow_;
 
     std::optional<rc::human::View> frame_view_;   // the camera at this cycle's skeleton frame; nullopt = no frame or no pose
 

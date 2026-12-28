@@ -40,6 +40,9 @@ nodes = ["human_concept 13", "person_*"]
 
 # ── human_concept agent ───────────────────────────────────────────────────────
 [HumanConcept]
+Shadow = true  # false disables the extra skeleton fit. Only the current fit publishes to WM.
+PostureShadow = true  # false runs just the current posture recognizer
+PosturePath = "etc/postures.json"
 PriorsPath = "etc/object_priors.toml"
 SourceKind = "dsr"               # "replay" (CSV) | "dsr"/"live" (retina 'skeleton' node, camera→room)
 ReplayPath = "etc/skeleton_replay.csv"   # frame[,id],54 kp[,18 conf]; see cpp/harness CSV format

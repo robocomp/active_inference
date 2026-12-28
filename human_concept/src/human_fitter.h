@@ -57,6 +57,9 @@ public:
 
     const human::HumanKinematicModel& model() const { return model_; }
 
+    const auto& instances() const { return instances_; }
+    auto graph() const { return G_; }
+    auto config() const { return make_infer_config(); }
 private:
     human::InferenceConfig make_infer_config() const;
 

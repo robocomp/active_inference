@@ -60,6 +60,9 @@ HumanConfig load_human_config(const ConfigLoader& cfg)
     const auto getb = [&](std::string_view k, bool def, std::string_view what,
                           rc::cfg::Opts o = {}) { return reader.b(k, def, what, o); };
 
+    out.shadow = getb("HumanConcept.Shadow", false, "Run a separate comparison estimator after the normal WM update");
+    out.posture_shadow = getb("HumanConcept.PostureShadow", false, "Compare declarative posture rules with live recognition");
+    out.posture_path = gets("HumanConcept.PosturePath", "etc/postures.json", "Posture repertoire JSON");
     out.priors_path = gets("HumanConcept.PriorsPath", "etc/object_priors.toml",
             "");
 

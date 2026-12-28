@@ -20,6 +20,9 @@ namespace rc {
 
 struct HumanConfig
 {
+    bool shadow = false;
+    bool posture_shadow = false;
+    std::string posture_path;
     std::string priors_path = "etc/object_priors.toml";
 
     // ── Skeleton input source (decoupled; replay-first, see skeleton_source.h) ──────────────────────

@@ -42,5 +42,6 @@ Trace.Protocol = "0"
 MessageSizeMax = "20004800"
 
 [Memory]
+Shadow = true  # consume local comparison fits only, never link identities
 gap_ms = 2000
 group_ms = 3000

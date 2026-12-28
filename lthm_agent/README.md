@@ -4,6 +4,8 @@ LTHM uses the C++ RoboComp GenericWorker and SpecificWorker lifecycle,
 GRAFCET states and shared presence coordinator used by LTSM and LTOM.
 The native worker and offline CLI share the same SQLite implementation.
 Python is only used by the test harness.
+See [human estimation in shadow mode](../human_concept/SHADOW.md) for configuration, comparison reports and limb transfer.
+
 
 ## Build
 

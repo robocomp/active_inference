@@ -33,7 +33,7 @@ void PoseStage::run(const PerceptionFrame& in, PerceptionResult& out)
     out.poses = human_->last_poses();
     out.poses_fresh = run_now;
     if (run_now && human_->fresh() && encoder_ && encoder_->ok() && out.masks
-        && (!last_embedding_ || in.stamp < last_embedding_ || in.stamp-last_embedding_ >= 1000))
+        && (!last_embedding_ || in.stamp < last_embedding_ || in.stamp-last_embedding_ >= 200))
     {
         last_embedding_ = in.stamp;
         human_pose::encode_people(in.rgbd.bgr,*out.masks,*out.poses,*encoder_);

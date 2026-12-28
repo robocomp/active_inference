@@ -1,5 +1,6 @@
 #include "../../common/human_appearance.h"
 #include <QJsonArray>
+#include "../../common/human_shadow.h"
 #include "../../common/human_recognition.h"
 #include <QDateTime>
 #include <set>
@@ -109,6 +110,8 @@ void SpecificWorker::initialize()
     const int domain = configLoader.get<int>("Agent.lthm.domain");
     if (domain <= 0 || domain == configLoader.get<int>("Agent.dsr.domain"))
         qFatal("LTHM requires a dedicated positive DDS domain");
+    shadow_=rc::cfg::Reader(configLoader,"lthm_agent").b("Memory.Shadow",false,
+        "Compare human shadow fits and return isolated limb priors");
     memory_ = std::make_unique<lthm::Memory>(qEnvironmentVariable("LTHM_DB"),
         configLoader.get<int>("Memory.gap_ms"), configLoader.get<int>("Memory.group_ms"));
     GenericWorker::initialize();
@@ -202,6 +205,9 @@ void SpecificWorker::compute()
                         !G->get_attrib_by_name<human_detection_alive_att>(person).value_or(false))
                         continue;
                     QJsonObject metrics{{"frame", *frame}};
+                    if (shadow_ && std::count(tracks.begin(),tracks.end(),float(*id))==1)
+                        if (auto t=G->get_attrib_by_name<skeleton_timestamp_ms_att>(*skeleton); t && *t)
+                            metrics["capture_ms"]=qint64(*t);
                     // Match only the exact pose frame and an unambiguous tracker key.
                     if (auto views = G->get_attrib_by_name<skeleton_dinov3_s16_att>(*skeleton);
                         views && std::count(tracks.begin(),tracks.end(),float(*id)) == 1)
@@ -286,6 +292,13 @@ void SpecificWorker::compute()
             frame_ = frame;
         }
 
+        if (shadow_) {
+            try {
+                memory_->ingestShadow(rc::shadow::read("fits"));
+                if (!rc::shadow::write("priors",memory_->shadowPriors(QDateTime::currentMSecsSinceEpoch())))
+                    qWarning()<<"Unable to write LTHM shadow priors";
+            } catch (const std::exception &e) { qWarning()<<"LTHM shadow skipped"<<e.what(); }
+        }
         const auto now = std::chrono::steady_clock::now();
         if (now < refresh_) return;
         refresh_ = now + std::chrono::seconds(2);

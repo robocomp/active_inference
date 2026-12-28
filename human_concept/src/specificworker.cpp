@@ -191,6 +191,8 @@ void SpecificWorker::initialize()
 
     rt_api_      = G->get_rt_api();
     fitter_ = std::make_unique<rc::HumanFitter>(G, cfg_);
+    if (cfg_.shadow) shadow_ = std::make_unique<rc::ShadowWorker>(*fitter_);
+    if (cfg_.posture_shadow) posture_shadow_ = std::make_unique<rc::PostureShadow>(cfg_.posture_path);
     inner_eigen_ = G->get_inner_eigen_api();
     scene_graph_ = std::make_unique<rc::HumanSceneGraph>(G, rt_api_.get(), inner_eigen_.get(), cfg_,
                                                          [this] { trigger_graph_layout_twopi(); });
@@ -209,6 +211,7 @@ void SpecificWorker::initialize()
 
     skeleton_source_ = rc::make_skeleton_source(cfg_.source_kind, cfg_.replay_path, cfg_.replay_loop,
                                                 G, inner_eigen_.get());
+    skeleton_source_->enable_shadow(cfg_.shadow);
     epistemic_planner_ = rc::EpistemicPlanner(cfg_.epistemic_obs_distance, cfg_.epistemic_view_info);
     // ONE detector envelope: the far-side viewpoint is the argmax of the same model absence is weighted by,
     // and the published gain is multiplied by P(detect) there — so an orbit the detector could not fire from
@@ -288,6 +291,8 @@ void SpecificWorker::compute()
             process_person_node(node);
 
     prune_absent_persons();
+    if (shadow_) shadow_->step(*fitter_, frame_ms.value_or(0));
+    if (posture_shadow_) posture_shadow_->step(*fitter_, frame_ms.value_or(0), cfg_.min_kp_conf);
 
     fps_counter_.print("[Compute]", 3000);
 }
