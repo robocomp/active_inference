@@ -34,6 +34,7 @@ struct CountableConfig
     // ── Identity (the object class is a RUN-TIME string, not compiled in) ────────────────────────────
     std::string concept_class;                    // Concept.Class — REQUIRED, e.g. "bed"; the YOLO label, the node-name
                                                   // prefix, object_subtype and the manifest file all derive from it
+    std::string mask_label;                       // Concept.Label — the detector's word for the class ("bathroom vanity"); default = concept_class
     std::string agent_name;                       // Agent.name, e.g. "bed_concept" — log/registry/dashboard label
 
     // ── Agent convergence & cadence ───────────────────────────────────────────────────────────────

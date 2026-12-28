@@ -159,8 +159,8 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
         res.update(stage=stage, reason=reason)
         return res
 
-    if not cls or cls != label:
-        return fail("label", f"label {label!r} has slug {cls!r}: needs the Label engine change")
+    if not cls or cls.replace("_", " ") != label:   # the folder is the slug; the detector's label must be readable back from it
+        return fail("label", f"label {label!r} is not lower-case words with single spaces (slug {cls!r})")
     try:
         stages = stages or real_stages(cls, Path(repo), bin_dir, ollama_url, model, llm)
         staged.mkdir(parents=True, exist_ok=True)
@@ -179,12 +179,12 @@ def run_pipeline(label: str, run_dir, stages: dict | None = None, repo: Path = R
                 if name == "draft":
                     # the description (VLM free text) never reaches Claude: draft gets it apart from the objections
                     _log(log, {"round": round_, "stage": "draft", "description": description or None, "objections": obj})
-                    st["sk"], st["prov"] = stages["draft"](cls, description or None, list(obj), staged)
+                    st["sk"], st["prov"] = stages["draft"](label, description or None, list(obj), staged)
                     (staged / "skeleton.json").write_text(json.dumps(st["sk"], indent=2) + "\n", encoding="utf-8")
                 elif name == "sources":
                     feedback = " | ".join(obj) or None
                     _log(log, {"round": round_, "stage": "sources", "feedback": feedback})
-                    st["counts"] = stages["sources"](cls, st["sk"], tsv, staged / "sources_log.jsonl", feedback)
+                    st["counts"] = stages["sources"](label, st["sk"], tsv, staged / "sources_log.jsonl", feedback)
                 elif name == "assemble":
                     boxed = not parts_sourced(st["sk"], tsv)
                     sk = box_skeleton(st["sk"]) if boxed else st["sk"]

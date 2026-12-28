@@ -116,8 +116,21 @@ def test_review_budget(tmp_path):
 
 def test_label_slug_mismatch_refused(tmp_path):
     f = Fakes([OK])
-    r = run(tmp_path, f, label="potted plant")
+    for label in ("Potted Plant", "tv2", "a  b", ""):
+        r = run(tmp_path, f, label=label)
     assert r["status"] == "failed" and r["stage"] == "label" and f.calls == []
+
+
+def test_a_label_of_two_words_keeps_its_words(tmp_path):
+    """The folder and the class are the slug; the draft and the search are asked with the words, and the card's class is what Label is written from."""
+    f, seen = Fakes([OK]), []
+    st = f.stages()
+    draft, sources = st["draft"], st["sources"]
+    st["draft"] = lambda cls, *a: (seen.append(cls), draft(cls, *a))[1]
+    st["sources"] = lambda cls, *a: (seen.append(cls), sources(cls, *a))[1]
+    r = cc.run_pipeline("bathroom vanity", tmp_path, stages=st)
+    assert r["status"] == "ok" and r["class"] == "bathroom_vanity" and seen == ["bathroom vanity"] * 2
+    assert r["staged_dir"] == str(tmp_path / "staging/bathroom_vanity")
 
 
 def test_missing_gate_binaries(tmp_path):

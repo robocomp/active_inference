@@ -791,7 +791,7 @@ std::optional<ChatSession::ConceptObject> ChatSession::concept_trial_object() co
     for (const auto& n : G_->get_nodes_by_type("object"))
     {
         const auto st = G_->get_attrib_by_name<object_subtype_att>(n);
-        if ((st.has_value() and not st->empty() ? st.value() : n.name().substr(0, n.name().find('_'))) != concept_loop_.label()) continue;
+        if ((st.has_value() and not st->empty() ? st.value() : n.name().substr(0, n.name().find_last_of('_'))) != concept_view::slug(concept_loop_.label())) continue;
         const auto w = G_->get_attrib_by_name<width_m_att>(n);
         const auto d = G_->get_attrib_by_name<depth_m_att>(n);
         const auto h = G_->get_attrib_by_name<height_m_att>(n);

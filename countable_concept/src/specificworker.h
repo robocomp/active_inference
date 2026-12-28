@@ -80,6 +80,7 @@
 #include "../../common/epistemic_step/epistemic_step.h"   // rc::epistemic::step (SHARED)
 #include "../../common/graph_layout/graph_layout.h"   // rc::gui::trigger_layout_twopi (SHARED)
 #include "../../common/peripheral_channel/peripheral_channel.h"   // rc::peripheral:: (SHARED)
+#include "label_claim.h"   // rc::claim_labels: the detector's word for the class -> the class name
 #include "tick_timing.h"
 #include "rt_memo.h"
 #include "../../common/diag_log/rotating_csv.h"
@@ -227,6 +228,13 @@ private:
     // True once the config gave this process a class AND an agent name. Before that (startup-check, or any
     // path reaching cleanup before load_config) every owned-node sweep and geometry save must be a no-op:
     // an empty name prefix matches every node in the shared graph.
+    // A new mask packet, with the slices of this class's detector label (Concept.Label) renamed to the class.
+    bool refresh_masks()
+    {
+        const bool fresh = mask_ingestor_->refresh();
+        if (fresh) rc::claim_labels(mask_ingestor_->mutable_packet().slices, cfg_.concept_class, cfg_.mask_label);
+        return fresh;
+    }
     bool owned_identity_known() const { return not cfg_.concept_class.empty() and not cfg_.agent_name.empty(); }
     // Log prefix: the [Agent] name, or the binary's name while the config is not loaded yet.
     std::string log_name() const { return cfg_.agent_name.empty() ? std::string("countable_concept") : cfg_.agent_name; }

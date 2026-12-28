@@ -219,7 +219,7 @@ void SpecificWorker::initialize()
             .shutting_down      = [this] { return shutting_down_.load(); },
             // This agent POLLS a graph node for its primary input (no free-running reader thread), so the
             // ingest must be pumped while Waiting or liveness never advances.
-            .pump_primary_input = [this] { if (mask_ingestor_) mask_ingestor_->refresh(); },
+            .pump_primary_input = [this] { if (mask_ingestor_) refresh_masks(); },
             .primary_age_ms     = [this] { return mask_ingestor_ ? mask_ingestor_->ms_since_last_frame() : -1; },
             .primary_live       = [this] { return masks_stream_live(); },
             .primary_stalled    = [this](std::int64_t *age) { return masks_stream_stalled(age); },
@@ -506,7 +506,7 @@ void SpecificWorker::compute()
     bool fresh_masks = false;
     {
         const rc::StageTimer t(&timing_.mask_refresh);   // [timing] mask refresh
-        fresh_masks = mask_ingestor_->refresh();
+        fresh_masks = refresh_masks();
     }
     // ET1 (one clock): the producer's sim rate and its odometry stamp first (a dead camera with the LiDAR down still advances scene
     // time), then every capture stamp read this tick feeds scene time's "now"

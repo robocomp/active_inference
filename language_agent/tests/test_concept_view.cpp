@@ -115,7 +115,9 @@ int main()
 
     CHECK(slug("Potted  Plant") == "potted_plant" and slug("sofa") == "sofa" and slug("tv2") == "tv");
     const std::vector<std::string> vocab{"cube shelf", "monitor", "potted plant", "sofa", "table", "Chair"};
-    CHECK((usable_labels(vocab, {"table"}) == std::vector<std::string>{"monitor", "sofa"}));
+    CHECK((usable_labels(vocab, {"table"}) == std::vector<std::string>{"cube shelf", "monitor", "potted plant", "sofa"}));
+    CHECK((usable_labels(vocab, {"table", "cube_shelf"}) == std::vector<std::string>{"monitor", "potted plant", "sofa"}));   // manifests are named by the slug
+    CHECK(usable_labels({"tv2", "a  b", " a", "t-shirt"}, {}).empty());   // the label must be readable back from the slug
     CHECK(usable_labels({"table"}, {"table"}).empty());
     CHECK(usable_labels({}, {}).empty());
 

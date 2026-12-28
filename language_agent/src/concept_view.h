@@ -192,13 +192,18 @@ enum class CellView { seen, hidden, through, unknown };
     return out;
 }
 
-/// The vocabulary the VLM may answer from: only labels create_concept can build (slug == label, so multi-word labels such as
-/// "potted plant" drop out) and that have no <label>.concept.toml yet (`existing`: the stems of common/concept_manifest/).
+/// The vocabulary the VLM may answer from: only labels create_concept can build (lower-case words with single spaces: the label can be
+/// read back from the slug) and that have no <slug>.concept.toml yet (`existing`: the stems of common/concept_manifest/).
 [[nodiscard]] inline std::vector<std::string> usable_labels(const std::vector<std::string>& labels, const std::set<std::string>& existing)
 {
     std::vector<std::string> out;
     for (const auto& l : labels)
-        if (not l.empty() and slug(l) == l and not existing.contains(l)) out.push_back(l);
+    {
+        const std::string cls = slug(l);
+        std::string words = cls;
+        std::ranges::replace(words, '_', ' ');
+        if (not l.empty() and words == l and not existing.contains(cls)) out.push_back(l);
+    }
     return out;
 }
 

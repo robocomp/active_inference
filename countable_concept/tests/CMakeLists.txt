@@ -57,6 +57,11 @@ target_link_libraries(config_load_test PRIVATE Eigen3::Eigen)
 add_test(NAME config_load_test COMMAND config_load_test)
 set_tests_properties(config_load_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 
+# Which mask slices are this class's: Concept.Label. Run: ./label_claim_test
+add_executable(label_claim_test label_claim_test.cpp)
+target_include_directories(label_claim_test PRIVATE ../src)
+add_test(NAME label_claim_test COMMAND label_claim_test)
+
 # The bed's compound SDF: box ∪ headboard panel (2026-11-14). Run: ./headboard_sdf_test
 add_executable(headboard_sdf_test headboard_sdf_test.cpp ../src/countable_belief.cpp)
 target_include_directories(headboard_sdf_test PRIVATE ../src ../../common ../../common/media_transport)

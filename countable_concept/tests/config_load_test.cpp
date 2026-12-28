@@ -222,6 +222,26 @@ int main()
         CHECK(why.find(name) != std::string::npos and why.find("BB2") != std::string::npos);
         std::filesystem::remove(tmp);
     }
+    // Concept.Label: the detector's word for the class. Absent = the class name; another class's name is refused (that agent owns those masks).
+    for (const auto& [label, want] : std::vector<std::pair<std::string, std::string>>{{"", "bed"}, {"bed", "bed"}, {"bunk bed", "bunk bed"}, {"sofa", ""}})
+    {
+        std::filesystem::current_path(std::filesystem::path(REPO_DIR) / "bed_concept");
+        std::ifstream in("etc/config.toml");
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        const auto at = text.find("[Concept]\n");
+        CHECK(at != std::string::npos);
+        if (not label.empty()) text.insert(at + 10, "Label = \"" + label + "\"\n");
+        const auto tmp = std::filesystem::temp_directory_path() / "concept_label_config.toml";
+        { std::ofstream out(tmp); out.imbue(std::locale::classic()); out << text; }
+        ConfigLoader cl;
+        cl.load(tmp.string());
+        std::string got, why;
+        try { got = rc::load_countable_config(cl).mask_label; }
+        catch (const rc::CountableConfigError& e) { why = e.what(); }
+        std::printf("Concept.Label '%s' -> '%s' %s\n", label.c_str(), got.c_str(), why.c_str());
+        CHECK(got == want and (want.empty() == why.contains("Concept.Label")));
+        std::filesystem::remove(tmp);
+    }
     // XP1 (owner 2026-12-09): the obj_exist_prob switch is retired — every class states P(exists), always. A config that still sets
     // it, either value, is refused naming the key (a `false` must not read as "this class states nothing"). The bed's own config.
     for (const char* key : {"PublishExistProb = false", "PublishExistProb = true"})
