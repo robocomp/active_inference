@@ -14,9 +14,10 @@
 // inside the image. Every point carries N(0, sigma_base) noise, the model's own assumed observation noise (without noise the posterior
 // error is ~0 and the NEES is degenerate-low).
 // Births. The tracker's birth hook is counted; every seed needs exactly 1.
-// Convergence. The persistent path's damped Gauss-Newton stops at 25 steps; the gate FAILS if ANY update did not converge (a capped update could
-// drop prior information that later converged updates would mask); whether the FIRST update capped is reported.
-// Gate (owner ruling 12-28): what the CARD controls. In every seed one birth, a belief and converged updates; and per size dim the RMS error over the
+// Convergence. The persistent path's damped Gauss-Newton stops at 25 steps. A capped update is REPORTED, not blocking (owner ruling 12-28, second one,
+// made after the bathroom vanity's card failed on it: 4 of 20 seeds, one update each): the solver is the engine's, and the engine keeps the PRIOR
+// covariance for such an update (persistent_engine.h, F1 round 9 b), so the frame is not counted as absorbed. Until then any capped update failed the gate.
+// Gate (owner ruling 12-28): what the CARD controls. In every seed one birth and a belief; and per size dim the RMS error over the
 // seeds below the prior's own error |k sd|: the fit must bring the size closer to the truth than the card's mean already was. A comparison, no limit
 // to tune; it needs k != 0.
 // REPORTED, not blocking: calibration, which is the ENGINE's. ANEES over kSeeds noise seeds: with e = (w, h, H)_est - truth and Sigma the belief's
@@ -128,7 +129,7 @@ struct TestInst
 // covariance 4x too small or 10x too large.
 constexpr int kSeeds = 20;
 
-struct Res { Eigen::Vector3d e = Eigen::Vector3d::Zero(); Eigen::Matrix3d C = Eigen::Matrix3d::Identity(); int births = 0, updates = 0, unconverged = 0, points = 0; bool first_capped = false; std::string fail_msg; };
+struct Res { Eigen::Vector3d e = Eigen::Vector3d::Zero(); Eigen::Matrix3d C = Eigen::Matrix3d::Identity(); int births = 0, updates = 0, unconverged = 0, points = 0; bool first_capped = false; std::string fail_msg, note; };   // note: reported, not a failure
 
 // chi2 quantile, EXACT up to the bisection: P(k/2, x/2) = the regularized lower incomplete gamma by its power series
 // x^a e^-x / Gamma(a+1) * (1 + x/(a+1) + x^2/((a+1)(a+2)) + ...), inverted by bisection to 1e-12. THE 95 % BAND (p = 0.025 / 0.975) IS A COVERAGE CHOICE.
@@ -408,9 +409,8 @@ int main(int argc, char** argv)
         if (insts.size() != 1) return bad("instances alive = " + std::to_string(insts.size()));
         const auto& inst = insts.begin()->second;
         if (not inst.ai2_initialized or updates < 1) return bad("the born instance was never updated");
-        // EVERY update must converge (review 4): a capped update could drop prior information that later converged updates then mask
-        // not a return: the seed still has a state, so its NEES is reported next to the failure (the whole picture, owner ruling 12-08)
-        if (bp.persistent and unconverged > 0) r.fail_msg = std::to_string(unconverged) + " of " + std::to_string(updates) + " updates did not converge (25-step cap); first update capped: " + (first_capped ? "yes" : "no");
+        // capped updates: reported next to the seed's errors, not a failure (see Convergence above)
+        if (bp.persistent and unconverged > 0) r.note = std::to_string(unconverged) + " of " + std::to_string(updates) + " updates did not converge (25-step cap); first update capped: " + (first_capped ? "yes" : "no");
 
         const auto& s = inst.ai2_belief.state(); const auto& S = inst.ai2_belief.covariance();
         const int idx[3] = {3, 4, 2};
@@ -438,10 +438,10 @@ int main(int argc, char** argv)
             ++n_state; sum_nees += nees;
             for (int a = 0; a < 3; ++a) { sum_z2[a] += r.e(a) * r.e(a) / r.C(a, a); sum_e2[a] += r.e(a) * r.e(a); }
             std::printf("  seed %2u: births %d updates %d unconverged %d first-capped %d  NEES %.3f  err (w,h,H) %+.4f %+.4f %+.4f%s%s\n", seed, r.births, r.updates,
-                        r.unconverged, int(r.first_capped), nees, r.e(0), r.e(1), r.e(2), r.fail_msg.empty() ? "" : "  FAILED: ", r.fail_msg.c_str());
+                        r.unconverged, int(r.first_capped), nees, r.e(0), r.e(1), r.e(2), r.note.empty() ? "" : "  REPORTED: ", r.note.c_str());
         }
         bool pass = n_fail == 0;
-        std::printf("seeds: %d run, %d with a belief, %d failed (convergence / births / state)\n", kSeeds, n_state, n_fail);
+        std::printf("seeds: %d run, %d with a belief, %d failed (births / state)\n", kSeeds, n_state, n_fail);
         std::printf("births total %d (%d seeds), updates %d, unconverged %d, first update capped in %d seeds\n", tot_births, kSeeds, tot_up, tot_unconv, any_first_capped);
         if (n_state > 0)
         {
@@ -464,6 +464,7 @@ int main(int argc, char** argv)
                 std::printf("size %s: rms error %.4f m, the prior's %.4f m: %s\n", nm[a], rms, prior_err[a], closer ? "closer" : "NOT CLOSER");
                 pass = pass and closer;
             }
+            if (tot_unconv > 0) std::printf("REPORTED: %d of %d updates hit the solver's 25-step cap (their views are not counted as evidence)\n", tot_unconv, tot_up);
             std::printf("worst error ratio %.2f\n", std::sqrt(*std::max_element(sum_z2, sum_z2 + 3) / N));
         }
         else pass = false;
