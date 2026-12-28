@@ -19,3 +19,10 @@ add_executable(kitchen_room_test kitchen_room_test.cpp)
 target_include_directories(kitchen_room_test PRIVATE ../src)
 target_compile_options(kitchen_room_test PRIVATE -O2)
 add_test(NAME kitchen_room_test COMMAND kitchen_room_test)
+
+# Places a person took from this agent (cabinet_denied_places.h). Run: ./denied_places_test
+add_executable(denied_places_test denied_places_test.cpp)
+target_include_directories(denied_places_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(denied_places_test PRIVATE -O2)
+target_link_libraries(denied_places_test PRIVATE Eigen3::Eigen)
+add_test(NAME denied_places_test COMMAND denied_places_test)

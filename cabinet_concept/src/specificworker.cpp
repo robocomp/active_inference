@@ -365,6 +365,8 @@ void SpecificWorker::compute()
     // Feeds BOTH the birth filter (a candidate on somebody else's object accrues no evidence) and
     // the existence occupancy discount. Main thread — collect_graph_obstacles uses ts==0 (CLAUDE.md).
     if (G) foreign_claims_ = rc::exclusion::foreign_claims(*G, inner_eigen_.get(), "cabinet");
+    if (G) poll_denied_places();
+    for (const auto& b : denied_places_) foreign_claims_.push_back(rc::denied_places::claim_of(b));
     if (existence_) existence_->set_foreign_claims(&foreign_claims_);
     if (fitter_) fitter_->set_foreign_claims(&foreign_claims_);
 
