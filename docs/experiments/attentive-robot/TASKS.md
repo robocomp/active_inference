@@ -6,7 +6,8 @@
 | evidence | Claude | none | read-only observer, support and episode tests |
 | phrases | local Gemma 12B | none | bilingual examples for review |
 | dialogue | Antigravity | phrases | isolated conversation and timeout tests |
-| integrate | Codex | rig, evidence, dialogue | assembled offline run and preflight |
+| geometry | Claude | evidence | sensor-derived clear floor, furniture and expiry checks |
+| integrate | Codex | rig, evidence, dialogue, geometry | assembled offline run and preflight |
 | live | operator | integrate | one exclusive Webots run and scored evidence |
 | review | local Gemma 26B | live | offline failure analysis |
 | decision | Codex | review | recorded go or hold decision |
