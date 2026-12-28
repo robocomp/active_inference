@@ -117,6 +117,7 @@ struct TrialFacts
     int views = 0;
     SizeSeen size;
     float size_sd = 0.f;
+    bool moving = false;     // an order is being carried out: the view is changing, and the person is looking at something else
     int times_started = 0;   // graph nodes of the class seen there: more than one = it was lost and started again (its name may repeat)
 };
 }   // namespace rc::chat

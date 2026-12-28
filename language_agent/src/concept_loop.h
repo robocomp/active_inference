@@ -164,7 +164,17 @@ public:
             case Stage::validating:
             {
                 const auto verdict = answer_validate(text);
-                if (not verdict.has_value()) { plain_answers_ = false; return {}; }
+                if (not verdict.has_value())
+                {
+                    // "now it is right" after another message: said about the object or about something else, so it is asked, not guessed
+                    if (not plain_answers_ and says_right(text))
+                    {
+                        plain_answers_ = true;
+                        return {Action::say, std::format("Do you mean the {}? Shall I keep its concept?", label_)};
+                    }
+                    plain_answers_ = false;
+                    return {};
+                }
                 if (*verdict)
                 {
                     if (facts_.agent_alive)
@@ -282,8 +292,14 @@ public:
         facts_ = f;
         if (stage_ != Stage::trial) return {};
         if (trial_start_ms_ < 0) trial_start_ms_ = now_ms;
-        if (f.agent_alive and f.covers and f.dissolved and f.views >= 2) { open_validation(); return {Action::say, second_question()}; }
-        if (stop_asked_ or now_ms - trial_start_ms_ <= trial_timeout_ms_) return {};
+        const bool waited = now_ms - trial_start_ms_ > trial_timeout_ms_;
+        if (f.agent_alive and f.covers and f.dissolved and f.views >= 2)
+        {
+            if (f.moving and not waited) return {};   // a robot that never stops does not hold the question for ever
+            open_validation();
+            return {Action::say, second_question()};
+        }
+        if (stop_asked_ or not waited) return {};
         stop_asked_ = true; stage_ = Stage::ask_stop;
         return {Action::say, std::format("{} is on trial, but {}. Shall I stop the trial?", agent_, missing())};
     }
@@ -323,7 +339,7 @@ public:
 private:
     [[nodiscard]] std::optional<bool> answer_validate(std::string_view text) const
     {
-        if (plain_answers_ and fleet::is_yes(text)) return true;
+        if (plain_answers_ and (fleet::is_yes(text) or says_right(text))) return true;
         if (plain_answers_ and is_no(text)) return false;
         const std::string t = concept_detail::lower_trim(text);
         const auto has = [&](std::string_view w) { return concept_names::has_words(t, w); };
@@ -331,6 +347,19 @@ private:
         if (has("keep")) return true;
         if (has("remove")) return false;
         return std::nullopt;
+    }
+
+    /// The whole message says that it is right: "now it is right", "that's correct".
+    static bool says_right(std::string_view text)
+    {
+        std::string t = concept_detail::lower_trim(text);
+        std::erase(t, ',');
+        while (not t.empty() and (t.back() == '.' or t.back() == '!')) t.pop_back();
+        for (const std::string_view w : {"yes ", "now "}) if (t.starts_with(w)) t.erase(0, w.size());
+        if (t.ends_with(" now")) t.resize(t.size() - 4);
+        static const std::set<std::string> right{"right", "correct", "it is right", "it's right", "that is right", "that's right", "it is correct", "it's correct",
+                                                 "that is correct", "that's correct", "it looks right", "looks right"};
+        return right.contains(t);
     }
 
     static bool is_no(std::string_view text)
@@ -395,7 +424,7 @@ private:
         std::string q = std::format("This is what I learned: {}, {:.2f} x {:.2f} m and {:.2f} m high. ", concept_names::with_article(label_),
                                     std::max(f.size.w, f.size.d), std::min(f.size.w, f.size.d), f.size.h);
         if (shape_ == "box") q += "I model it as one solid box. ";
-        q += std::format("Its size still changes by about {} cm between views", std::lround(100.f * f.size_sd));
+        q += std::format("Between the places I saw it from, its longer side varied by about {} cm; that is not how far it is from the truth", std::lround(100.f * f.size_sd));
         if (f.times_started > 1) q += std::format(", and I have started it {} times", f.times_started);
         if (not error_ratio_.empty()) q += std::format(". In my synthetic test, its worst size was wrong by {} times the error I claimed", error_ratio_);
         if (not size_note_.empty())

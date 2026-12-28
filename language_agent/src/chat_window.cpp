@@ -53,6 +53,7 @@ ChatWindow::ChatWindow(Callbacks cb, QWidget* parent) : QWidget(parent), cb_(std
     canvas_->setVisible(false);
     split_->addWidget(transcript_);
     split_->addWidget(canvas_);
+    split_->setCollapsible(0, false);   // a wide canvas never hides the text (live 12-28: canvas 791 in a window of 814)
     split_->setStretchFactor(0, 1);
     split_->setStretchFactor(1, 1);
     lay->addWidget(split_, 1);

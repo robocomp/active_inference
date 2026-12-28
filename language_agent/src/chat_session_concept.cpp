@@ -896,6 +896,9 @@ TrialFacts ChatSession::concept_trial_facts(const std::optional<ConceptObject>& 
 {
     TrialFacts f;
     f.agent_alive = not fleet::find_pids("/proc", concept_loop_.agent()).empty();
+    f.moving = mission_progress_.status == "in_progress" or seen_state_ == "in_progress"
+               or std::ranges::any_of(G_->get_nodes_by_type("affordance"), [&](const auto& a)
+                  { return G_->get_attrib_by_name<active_att>(a).value_or(false) and G_->get_attrib_by_name<epistemic_pending_att>(a).value_or(false); });
     f.covers = o.has_value();
     if (o.has_value())
     {

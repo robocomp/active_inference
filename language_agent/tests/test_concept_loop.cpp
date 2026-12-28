@@ -124,16 +124,16 @@ static void second_question()
                        +[](TrialFacts& x) { x.views = 1; }, +[](TrialFacts& x) { x.agent_alive = false; }})
     { TrialFacts x = f; spoil(x); CHECK(l.on_trial(x, 2000).kind == K::none); }
     const auto q = l.on_trial(f, 3000);
-    CHECK(q.kind == K::say and q.text == "This is what I learned: a bathtub, 1.70 x 0.75 m and 0.58 m high. Its size still changes by about 12 cm between views. Is it right?");
+    CHECK(q.kind == K::say and q.text == "This is what I learned: a bathtub, 1.70 x 0.75 m and 0.58 m high. Between the places I saw it from, its longer side varied by about 12 cm; that is not how far it is from the truth. Is it right?");
     CHECK(l.stage() == S::validating and l.on_trial(f, 3001).kind == K::none);   // once
     auto m = make(); to_trial(m, kCreateBox);
     f.times_started = 3; f.size = {0.75f, 1.70f, 0.58f};
     CHECK(m.on_trial(f, 3000).text == "This is what I learned: a bathtub, 1.70 x 0.75 m and 0.58 m high. I model it as one solid box. "
-                                      "Its size still changes by about 12 cm between views, and I have started it 3 times. "
+                                      "Between the places I saw it from, its longer side varied by about 12 cm; that is not how far it is from the truth, and I have started it 3 times. "
                                       "In my synthetic test, its worst size was wrong by 1.36 times the error I claimed. Is it right?");
     // the reviewer's doubt about the typical size does not block the card (owner 12-28); the developer hears it here
     auto n = make(); to_trial(n, R"({"status":"ok","staged_dir":"/s","shape":"parts","size_note":"0.47 m is \"too\" high."})");
-    CHECK(n.on_trial(good(), 3000).text == "This is what I learned: a bathtub, 1.70 x 0.75 m and 0.58 m high. Its size still changes by about 12 cm between views. "
+    CHECK(n.on_trial(good(), 3000).text == "This is what I learned: a bathtub, 1.70 x 0.75 m and 0.58 m high. Between the places I saw it from, its longer side varied by about 12 cm; that is not how far it is from the truth. "
                                            "The reviewer of my card doubts the typical size I started from: 0.47 m is \"too\" high. Is it right?");
 }
 static void answers_to_the_second_question()
@@ -144,6 +144,18 @@ static void answers_to_the_second_question()
         CHECK(l.on_owner_message(s, true, 10'000'000).kind == K::none and l.stage() == S::validating);   // it stays open, however long
     for (const char* s : {"yes", "no", "do not keep the bathtub", "shall I keep the bathtub?", "keep the sink"})   // a bare yes may answer another question by now
         CHECK(l.on_owner_message(s, true, 15'000'000).kind == K::none and l.stage() == S::validating);
+    // live 12-28: "now it is right", said after another message, was not taken and nothing answered it
+    for (const char* s : {"it is right", "Now it is right", "it's right now.", "that is correct"})
+    {
+        auto d = make(); to_trial(d); d.on_trial(good(), 2000);
+        CHECK(d.on_owner_message(s, true, 9).kind == K::run_accept);                                    // the very next message: a plain yes
+        auto e = make(); to_trial(e); e.on_trial(good(), 2000); e.on_owner_message("go to the bathtub", true, 9);
+        const auto again = e.on_owner_message(s, true, 10);                                             // later: it may be about something else
+        CHECK(again.kind == K::say and again.text == "Do you mean the bathtub? Shall I keep its concept?" and e.stage() == S::validating);
+        CHECK(e.on_owner_message("yes", true, 11).kind == K::run_accept);
+    }
+    for (const char* s : {"is it right?", "it is not right yet", "turn right", "it is to the right"})
+    { auto d = make(); to_trial(d); d.on_trial(good(), 2000); CHECK(d.on_owner_message(s, true, 9).kind == K::none and d.stage() == S::validating); }
     CHECK(l.on_owner_message("Keep the bathtub.", true, 20'000'000).kind == K::run_accept and l.stage() == S::concluding);
     { auto d = make(); to_trial(d); d.on_trial(good(), 2000); CHECK(d.on_owner_message("Yes.", true, 9'000'000).kind == K::run_accept); }
     { auto d = make(); to_trial(d); d.on_trial(good(), 2000); d.on_owner_message("hello", true, 9); CHECK(d.on_owner_message("remove the bathtub", true, 10).kind == K::stop_agent); }
@@ -159,6 +171,18 @@ static void answers_to_the_second_question()
     CHECK(m.stage() == S::done and m.rejected("bathtub") and m.on_candidate(cand(), 11, "").kind == K::none);
     auto n = make(); to_trial(n); n.on_trial(good(), 2000);
     CHECK(n.on_owner_message("no, it is an armchair", true, 10).kind == K::stop_agent);
+}
+static void no_question_while_the_robot_moves()
+{
+    auto l = make(1000); to_trial(l);
+    TrialFacts f = good(); f.moving = true;
+    CHECK(l.on_trial(f, 0).kind == K::none and l.on_trial(f, 1000).kind == K::none and l.stage() == S::trial);
+    f.moving = false;
+    CHECK(l.on_trial(f, 1001).kind == K::say and l.stage() == S::validating);
+    // a robot that never stops does not hold the question for ever
+    auto m = make(1000); to_trial(m); f.moving = true; m.on_trial(f, 0);
+    const auto q = m.on_trial(f, 1001);
+    CHECK(q.text.starts_with("This is what I learned") and m.stage() == S::validating);
 }
 static void yes_while_the_agent_is_down()
 {
@@ -312,7 +336,7 @@ static void parsers()
 int main()
 {
     first_question(); no_question_without_a_name(); answers_to_the_first_question(); failures_before_the_trial(); second_question();
-    answers_to_the_second_question(); yes_while_the_agent_is_down(); conclusion_failures(); trial_with_nothing_to_show();
+    answers_to_the_second_question(); no_question_while_the_robot_moves(); yes_while_the_agent_is_down(); conclusion_failures(); trial_with_nothing_to_show();
     restart_during_a_trial(); asked_for_again(); naming_a_held_object(); naming_makes_the_concept_first(); parsers();
     std::printf("test_concept_loop: all passed\n");
 }
