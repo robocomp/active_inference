@@ -12,5 +12,5 @@ sed -E 's/^(AI2PriorFootprintStd|AI2PriorDepthStd|AI2PriorHeightStd) = 0\.0/\1 =
 [ "$(diff "$cfg" "$dir/etc/config.toml" | grep -c '^>')" -eq 3 ] || { echo "control is vacuous: the config's three size sds were not changed"; exit 2; }
 out=$("$exe" "$dir/toilet.concept.toml" --half-arc 2>&1); rc=$?
 echo "$out"
-[ "$rc" -eq 1 ] && echo "$out" | grep -q "NOT CLOSER" && echo "$out" | grep -q " 0 failed (convergence" && { echo "over-claimed card refused, as required"; exit 0; }
+[ "$rc" -eq 1 ] && echo "$out" | grep -q "NOT CLOSER" && echo "$out" | grep -q " 0 failed (births" && { echo "over-claimed card refused, as required"; exit 0; }
 echo "over-claimed card was NOT refused for its sizes (rc=$rc)"; exit 1
