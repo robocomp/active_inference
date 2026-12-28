@@ -3,6 +3,7 @@
 // A person's report ("door_2 is shut", "the chair is gone") is one noisy observation whose strength is the
 // speaker's reliability for that family of claims: a Beta count recomputed from dated outcomes, never a bare number.
 #pragma once
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <cmath>
@@ -96,6 +97,64 @@ inline std::optional<SizeClaim> decode_size(std::string_view s)
     if (f[0].empty() or f[1].size() != 1 or std::string_view("wdh").find(f[1][0]) == std::string_view::npos or not v or not r) return std::nullopt;
     return SizeClaim{std::string(f[0]), f[1][0], *v, *r};
 }
+
+// The target of an answer about the CLASS (is_a, is_not): the object and the class said, with or without the object's place. The place
+// lets the agent of the class said take the object over THERE, also after the object's own node has gone: the physical room's name; the
+// centre and the yaw in the room's frame; width and depth.
+struct Place { std::string room; float x = 0.0f, y = 0.0f, yaw = 0.0f, w = 0.0f, d = 0.0f; };
+struct ClassClaim { std::string object, cls; std::optional<Place> place; };
+inline std::string encode_class(const ClassClaim& c)
+{
+    std::string out = c.object + "#" + c.cls;
+    if (not c.place) return out;
+    out += "#" + c.place->room;
+    for (const float v : {c.place->x, c.place->y, c.place->yaw, c.place->w, c.place->d})
+    { std::array<char, 48> b{}; out += "#"; out.append(b.data(), std::to_chars(b.data(), b.data() + b.size(), v).ptr); }
+    return out;
+}
+inline std::optional<ClassClaim> decode_class(std::string_view s)
+{
+    std::array<std::string_view, 8> f;
+    std::size_t n = 0;
+    for (;; ++n)
+    {
+        if (n == f.size()) return std::nullopt;
+        const auto at = s.find('#');
+        f[n] = s.substr(0, at);
+        if (f[n].empty()) return std::nullopt;
+        if (at == std::string_view::npos) { ++n; break; }
+        s.remove_prefix(at + 1);
+    }
+    if (n != 2 and n != f.size()) return std::nullopt;                  // without a place or with a whole one
+    ClassClaim c{std::string(f[0]), std::string(f[1]), std::nullopt};
+    if (n == 2) return c;
+    std::array<float, 5> v{};
+    for (std::size_t k = 0; k < v.size(); ++k)
+    {
+        const std::string_view t = f[3 + k];
+        const auto [end, ec] = std::from_chars(t.data(), t.data() + t.size(), v[k]);
+        if (ec != std::errc{} or end != t.data() + t.size() or not std::isfinite(v[k])) return std::nullopt;
+    }
+    if (not (v[3] > 0.0f) or not (v[4] > 0.0f)) return std::nullopt;
+    c.place = Place{std::string(f[2]), v[0], v[1], v[2], v[3], v[4]};
+    return c;
+}
+
+// The class an object's node name speaks of: the name up to its first part with a digit ("sofa_12", "tv_stand_3", "cabinet_w0_base").
+inline std::string class_of_node(std::string_view name)
+{
+    for (std::size_t at = 0; at < name.size();)
+    {
+        const auto end = std::min(name.find('_', at), name.size());
+        if (name.substr(at, end - at).find_first_of("0123456789") != std::string_view::npos)
+            return std::string(name.substr(0, at == 0 ? 0 : at - 1));
+        at = end + 1;
+    }
+    return std::string(name);
+}
+// A class is named by the slug of the detector's words ("tv stand" -> "tv_stand"); this is the way back.
+inline std::string label_of_class(std::string_view cls)
+{ std::string s(cls); for (char& c : s) if (c == '_') c = ' '; return s; }
 
 // Which QUESTION a report answers: a newer report on the same one replaces the older. For an answer, the object and the parameter
 // asked about ("sofa_1#w", "sofa_1#class"); for the others, the target itself.

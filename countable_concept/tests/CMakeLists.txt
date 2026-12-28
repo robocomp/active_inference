@@ -58,9 +58,18 @@ add_test(NAME config_load_test COMMAND config_load_test)
 set_tests_properties(config_load_test PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8")
 
 # Which mask slices are this class's: Concept.Label. Run: ./label_claim_test
-add_executable(label_claim_test label_claim_test.cpp)
-target_include_directories(label_claim_test PRIVATE ../src)
+add_executable(label_claim_test label_claim_test.cpp ../src/countable_belief.cpp)
+target_include_directories(label_claim_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(label_claim_test PRIVATE -O2)
+target_link_libraries(label_claim_test PRIVATE Eigen3::Eigen)
 add_test(NAME label_claim_test COMMAND label_claim_test)
+
+# A person's open answers about a class: denied places, claimed places, the object each one is about. Run: ./class_reports_test
+add_executable(class_reports_test class_reports_test.cpp ../src/countable_belief.cpp)
+target_include_directories(class_reports_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(class_reports_test PRIVATE -O2)
+target_link_libraries(class_reports_test PRIVATE Eigen3::Eigen)
+add_test(NAME class_reports_test COMMAND class_reports_test)
 
 # The bed's compound SDF: box ∪ headboard panel (2026-11-14). Run: ./headboard_sdf_test
 add_executable(headboard_sdf_test headboard_sdf_test.cpp ../src/countable_belief.cpp)

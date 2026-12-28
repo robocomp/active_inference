@@ -86,6 +86,11 @@ void class_answers()
     check(views > 1 and views < 50, "several contradicting views contest it (" + std::to_string(views) + ")");
     Inst no;
     check(tell(no, Predicate::is_a, "#armchair") and not countable::class_keep(no.class_belief.logodds()), "'it is an armchair' retires the sofa");
+    Inst there;   // with the object's place in the answer: the class is still what is read
+    check(tell(there, Predicate::is_a, "#sofa#room_1#-2.49#3.51#0.97#1.05#1") and near(there.class_belief.logodds(), kPi + kNats, 1e-3), "class yes, with a place");
+    Inst other;
+    check(tell(other, Predicate::is_a, "#armchair#room_1#-2.49#3.51#0.97#1.05#1") and not countable::class_keep(other.class_belief.logodds()), "'it is an armchair', with a place, retires the sofa");
+    check(not tell(there, Predicate::is_a, "#sofa#room_1#-2.49"), "half a place is refused");
     Inst no2;
     check(tell(no2, Predicate::is_not, "#sofa") and near(no2.class_belief.logodds(), kPi - kNats, 1e-3), "'it is not a sofa': prior - nats");
 }
@@ -211,7 +216,7 @@ struct Hooks
     std::uint64_t birth(const trk::BirthDecision& d, std::size_t, const std::vector<DetectionView>&)
     { ++fates[int(d.fate)]; if (d.fate == trk::BirthFate::born) ++(d.req.c.x() < 1.0f ? at_origin : away); return 0; }
     std::map<int, int> fates;
-    bool denied(const DetectionView& d, std::span<const Eigen::Vector2f> look, const MergeModel& mm) const { return trk::is_denied(denials, 3, d, look, mm, P); }
+    bool denied(const DetectionView& d, std::span<const Eigen::Vector2f> look, const MergeModel& mm) const { return trk::is_denied(denials, "room_1", d, look, mm, P); }
 };
 void denials()
 {
@@ -220,10 +225,10 @@ void denials()
     P.merge_overlap = 0.05f; P.merge_clutter_rate = 0.01f; P.merge_split_prob = 0.0178f; P.plaus.prior_footprint_std = 0.35f; P.plaus.prior_depth_std = 0.08f;
     P.look_acf = capture::LookAcf::from_bins({0.1, 0.2, 0.5, 1.0}, {0.5, 0.3, 0.1, 0.0}, {100, 100, 100, 100}, 0.1);   // as tracker_replay_test
     P.birth_width_m = 1.95f; P.birth_depth_m = 0.92f; P.band_z1 = 0.85f;
-    const auto run = [&](std::uint64_t denied_room)
+    const auto run = [&](const std::string& denied_room)
     {
         Hooks h{P, {}};
-        if (denied_room)
+        if (not denied_room.empty())
         {
             MergeTrack n; n.mu = {0.0f, 0.0f}; n.P = Eigen::Matrix2f::Identity() * 0.0009f;
             n.w = 1.9f; n.h = 0.9f; n.w_var = n.h_var = 0.004f; n.yaw_var = 0.01f;
@@ -255,7 +260,7 @@ void denials()
         for (const auto& [f, n] : h.fates) std::printf("  fate %d: %d\n", f, n);
         return std::pair{h.at_origin, h.away};
     };
-    const auto none = run(0), here = run(3), elsewhere = run(4);
+    const auto none = run(""), here = run("room_1"), elsewhere = run("room_2");
     std::printf("births at the place / 2.5 m away: no denial %d/%d, denied %d/%d, denied in another room %d/%d\n", none.first, none.second, here.first, here.second, elsewhere.first, elsewhere.second);
     check(none.first > 0 and none.second > 0, "both objects are born when nobody denied anything");
     check(here.first == 0 and here.second > 0, "200 cycles of the denied object's mask give no birth; the one 2.5 m away is born");

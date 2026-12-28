@@ -156,8 +156,9 @@ inline double p_one_seed(const rc::MergeTrack& node, const rc::DetectionView& d,
 
 // "It is not a <class>", "there is nothing there": the object goes, and its place remembers the answer, or the next mask of the same thing
 // would give birth to it again (ask-when-unsure, 2026-12-27). A detection is the denied thing when ONE object is more probable than two.
-struct Denial { std::uint64_t room = 0; rc::MergeTrack where; };
-inline bool is_denied(std::span<const Denial> denials, std::uint64_t room, const rc::DetectionView& d, std::span<const Eigen::Vector2f> look,
+// The room is its NAME: its node is a new one each time the robot comes back.
+struct Denial { std::string room; rc::MergeTrack where; };
+inline bool is_denied(std::span<const Denial> denials, std::string_view room, const rc::DetectionView& d, std::span<const Eigen::Vector2f> look,
                       const rc::MergeModel& mm, const CoreParams& p)
 { return std::ranges::any_of(denials, [&](const Denial& n) { return n.room == room and p_one_seed(n.where, d, look, mm, p) > 0.5; }); }
 

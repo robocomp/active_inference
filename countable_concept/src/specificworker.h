@@ -80,7 +80,8 @@
 #include "../../common/epistemic_step/epistemic_step.h"   // rc::epistemic::step (SHARED)
 #include "../../common/graph_layout/graph_layout.h"   // rc::gui::trigger_layout_twopi (SHARED)
 #include "../../common/peripheral_channel/peripheral_channel.h"   // rc::peripheral:: (SHARED)
-#include "label_claim.h"   // rc::claim_labels: the detector's word for the class -> the class name
+#include "label_claim.h"   // rc::claim_labels, claim_places: which mask slices are this class's
+#include "class_reports.h"   // the person's open answers about a class
 #include "tick_timing.h"
 #include "rt_memo.h"
 #include "../../common/diag_log/rotating_csv.h"
@@ -214,7 +215,9 @@ private:
     // Merge (RO5): two instances are collapsed when ONE object is more probable than TWO (rc::one_or_two: both beliefs, the class's
     // extent and exclusion, the latest look against the measured clutter); which one is kept is WF1's model comparison.
     Eigen::Matrix2f track_xy_cov(const rc::CountableInstance& inst) const;   // WF1: the gate's and the merge key's position covariance
-    bool fold_answer(const rc::reported::Report& r, double nats, std::uint64_t stamp);   // a person's answer about one of my objects (step 4 calls it)
+    bool fold_answer(const rc::reported::Report& r, double nats, std::uint64_t stamp);   // a person's answer about one of my objects
+    void poll_class_reports();        // the open answers about a class: class_view_, and each one folded into the object at its place
+    bool place_is_at(const rc::MergeTrack& where, const Eigen::Vector2f& xy, std::span<const Eigen::Vector2f> look) const;
     void apply_class_factor();        // the class factor of existence: soft singleton + "is this really a <class>?" retire
 
     // ── Presence protocol ────────────────────────────────────────────────────
@@ -228,11 +231,17 @@ private:
     // True once the config gave this process a class AND an agent name. Before that (startup-check, or any
     // path reaching cleanup before load_config) every owned-node sweep and geometry save must be a no-op:
     // an empty name prefix matches every node in the shared graph.
-    // A new mask packet, with the slices of this class's detector label (Concept.Label) renamed to the class.
+    // A new mask packet, with the slices that are this class's renamed to it: its detector label's (Concept.Label), and those of a place
+    // a person gave it (class_view_).
     bool refresh_masks()
     {
         const bool fresh = mask_ingestor_->refresh();
-        if (fresh) rc::claim_labels(mask_ingestor_->mutable_packet().slices, cfg_.concept_class, cfg_.mask_label);
+        if (not fresh) return false;
+        auto& slices = mask_ingestor_->mutable_packet().slices;
+        rc::claim_labels(slices, cfg_.concept_class, cfg_.mask_label);
+        if (not class_view_.places.empty() and core_params_filled_)
+            rc::claim_places(slices, cfg_.concept_class, class_view_.places, room_name_,
+                             [this](const rc::MergeTrack& w, const Eigen::Vector2f& xy, std::span<const Eigen::Vector2f> look) { return place_is_at(w, xy, look); });
         return fresh;
     }
     bool owned_identity_known() const { return not cfg_.concept_class.empty() and not cfg_.agent_name.empty(); }
@@ -304,7 +313,10 @@ private:
     long pmb_look_seq_ = 0;
     std::optional<rc::countable::pmb::DetectionTable> pmb_table_;   // the measured P_D table (loaded once)
     std::set<std::uint64_t> born_new_ids_;      // node ids born this run without a resurrection (identity-link candidates)
-    std::vector<rc::countable::trk::Denial> denials_;   // places where a person said there is no such object, per room
+    rc::countable::reports::ClassView class_view_;   // what the open answers about a class mean for this agent, derived at every poll
+    std::string class_reports_text_ = "0 denied, 0 given:";   // the last view, as logged
+    std::string room_name_;                          // room_node_id_'s name: a room keeps it when its node is a new one
+    std::int64_t class_reports_polled_ms_ = 0;
     rc::OwnDeaths own_deaths_;                  // RO5: this room's own deaths, recall candidates until ltom's offer stands
     std::atomic<bool> shutting_down_{false};
     // The presence protocol AND the gate state it owns (operating_since_ms / stall_reported /

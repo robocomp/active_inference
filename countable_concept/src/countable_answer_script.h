@@ -1,6 +1,7 @@
 // countable_answer_script.h - scripted answers for the tracker replay (ask-when-unsure plan 2, Task 5): the replay plays the person.
 //
-// One claim per line, `<node_id> <claim>` ("36020223425380384 size|sofa_1#w#1.05#0.05"; # at the start of a line: a comment). It is given at
+// `room <name> <node_id>`: that node of the tape is the room of that name (a room left and entered again has two nodes). Otherwise
+// one claim per line, `<node_id> <claim>` ("36020223425380384 size|sofa_1#w#1.05#0.05"; # at the start of a line: a comment). It is given at
 // the first cycle where that node has ONE unexplained view, so that no moment is picked by hand; all of a node's lines at once. From then on
 // the functions the agent runs (countable_answers.h) are run on the REPLAYED belief.
 // The class factor is re-decided here for the answered objects only, each on its own Λ (its twins' exclusion needs the siblings the tape's
@@ -28,7 +29,8 @@ namespace rc::countable::trk
 struct ScriptedAnswer { std::uint64_t node = 0; rc::reported::Report report; bool given = false, refused = false; };
 
 // nullopt: a line that is neither a comment nor a claim (`error` names it).
-inline std::optional<std::vector<ScriptedAnswer>> read_answers(const std::string& path, std::string& error)
+inline std::optional<std::vector<ScriptedAnswer>> read_answers(const std::string& path, std::string& error,
+                                                              std::map<std::uint64_t, std::string>* rooms = nullptr)
 {
     std::ifstream f(path);
     if (not f) { error = "cannot read " + path; return std::nullopt; }
@@ -36,6 +38,16 @@ inline std::optional<std::vector<ScriptedAnswer>> read_answers(const std::string
     for (std::string line; std::getline(f, line);)
     {
         if (line.empty() or line[0] == '#') continue;
+        if (line.starts_with("room "))
+        {
+            const auto sp = line.find(' ', 5);
+            std::uint64_t id = 0;
+            const char* e = line.data() + line.size();
+            if (sp == std::string::npos or std::from_chars(line.data() + sp + 1, e, id).ptr != e or id == 0)
+            { error = "not a room line: " + line; return std::nullopt; }
+            if (rooms != nullptr) (*rooms)[id] = line.substr(5, sp - 5);
+            continue;
+        }
         ScriptedAnswer a;
         const char *b = line.data(), *e = b + line.size();
         const auto [p, ec] = std::from_chars(b, e, a.node);
@@ -59,6 +71,8 @@ public:
     std::function<void(const std::string&)> on_row;     // one CSV line per cycle and answered object (answers_csv_header())
     std::set<std::uint64_t> gone;                       // left the replay: its class was not kept, or a person denied it
     std::vector<Denial> denials;
+    std::map<std::uint64_t, std::string> rooms;         // the tape's room nodes by name (a `room` line); a node with none is a room of its own
+    std::string room_name(std::uint64_t id) const { const auto it = rooms.find(id); return it == rooms.end() ? std::to_string(id) : it->second; }
     int births_on_denied = 0;                           // births the replay decided within a denied object's footprint, after the denial
     int after_unexplained = 1;                          // when an answer is given; only a test changes it
     double nats = rc::reported::report_llr(rc::reported::prior_reliability(rc::reported::Family::confirmation));
@@ -119,7 +133,7 @@ public:
         if (on_row) on_row(row(id, in, h, lambda, kept, c));
         if (kept) return;
         gone.insert(id);
-        if (denied) denials.push_back({c.room, merge_track(View{{&b}, b, true}, p)});
+        if (denied) denials.push_back({room_name(c.room), merge_track(View{{&b}, b, true}, p)});
     }
     // A merge, the replay's or the live run's: the answers go with the object.
     void merged(std::uint64_t keep, std::uint64_t drop, std::map<std::uint64_t, rc::ask::BeliefHistory>& histories)
@@ -141,7 +155,7 @@ public:
     void birth(const Eigen::Vector2f& xy, std::uint64_t room)
     {
         for (const auto& n : denials)
-            if (n.room == room and inside(xy, n.where.mu, n.where.yaw, n.where.w, n.where.h)) ++births_on_denied;
+            if (n.room == room_name(room) and inside(xy, n.where.mu, n.where.yaw, n.where.w, n.where.h)) ++births_on_denied;
         for (auto& [id, in] : insts_)
             if (in and in->ai2_initialized and in->answers.any() and not gone.contains(id))
             {

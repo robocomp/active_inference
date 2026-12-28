@@ -503,6 +503,8 @@ void SpecificWorker::compute()
     for (auto& a : retired_approaches_) a.remove();
     retired_approaches_.clear();
 
+    poll_class_reports();   // before the masks: a place given to this class claims this frame's
+
     bool fresh_masks = false;
     {
         const rc::StageTimer t(&timing_.mask_refresh);   // [timing] mask refresh
