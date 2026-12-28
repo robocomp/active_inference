@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <expected>
@@ -756,6 +757,18 @@ inline constexpr std::string_view kUnbackedClaimNote =
 /// The tool result of an acting call the model makes while answering a robot event.
 inline constexpr std::string_view kWakeRefusal =
     "REFUSED: during a robot event only plan_mission/stop/cancel_passage may act; propose a fix with plan_mission";
+
+/// What track_person sends: one `track` step, for `seconds` or until it is stopped.
+[[nodiscard]] inline std::expected<rc::mission::Mission, std::string> track_mission(const std::string& person,
+                                                                                    std::optional<double> seconds)
+{
+    if (seconds.has_value() and not (std::isfinite(*seconds) and *seconds > 0.0))
+        return std::unexpected(std::string("the time must be a positive number of seconds"));
+    auto m = rc::mission::parse_text(std::format("mission \"keep {0} in view\"\n  track {0}{1}\n", person,
+                                                 seconds.has_value() ? std::format(" budget_s={}s", *seconds) : std::string{}));
+    if (not m.has_value()) return std::unexpected(m.error().message());
+    return *m;
+}
 
 /// The tools a robot event's turn (a report, a failure, a completion, an agent's late launch result) may offer AND run.
 /// Nobody asked for anything in that turn, so nothing may move the robot or change the fleet: an acting call there

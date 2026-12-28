@@ -156,6 +156,26 @@ int main()
         assert(not command_target_gone("cross door_1", after)); ++checks;
         assert(not command_target_gone("move 0.30", after)); ++checks;             // not a door command
     }
+    // ── being watched (2026-12-27): a person who has had enough is obeyed at once, without the model ───────────────
+    for (const char* t : {"leave me alone", "Leave me alone!", "stop following me", "stop looking at me", "deja de seguirme",
+                          "deja de mirarme", "déjame en paz", "dejame en paz"})
+    { assert(is_stop(t)); ++checks; }
+    for (const char* t : {"leave the room", "leave me a message", "deja la puerta abierta", "deja de explorar room_2 y ven",
+                          "déjame ver la cocina", "stop agent chair concept"})
+    { assert(not is_stop(t)); ++checks; }
+    // ── who: one person needs no name, two do ────────────────────────────────────────────────────────────────────
+    {
+        const std::vector<std::string> none, one{"person_0"}, two{"person_0", "person_1"};
+        assert(pick_person(one, "") == "person_0"); ++checks;
+        assert(pick_person(one, "me") == "person_0" and pick_person(one, "Her") == "person_0"); ++checks;
+        assert(pick_person(two, "person_1") == "person_1"); ++checks;
+        const auto nobody = pick_person(none, "");
+        assert(not nobody and nobody.error().contains("nobody")); ++checks;
+        const auto which = pick_person(two, "");
+        assert(not which and which.error().contains("which") and which.error().contains("person_0")
+               and which.error().contains("person_1")); ++checks;
+        assert(not pick_person(one, "person_7") and not pick_person(one, "chair_1")); ++checks;
+    }
     std::println("test_gate: {} checks passed", checks);
     return 0;
 }
