@@ -2511,11 +2511,15 @@ private:
     }
     // The camera points' GN information (the recursive-Laplace accumulate loop, unsaturated). With neighbours each point's
     // responsibilities are scaled by the model's share ω of the neighbour mixture: the EM identity of neighbour_mix's energy.
-    void accumulate_points(const M& m, const State& s, const Frame& f, MatNf& Id, VecNf& bd, QInfo* qi = nullptr) const
+    void accumulate_points(const M& m, const State& s, const Frame& f, MatNf& Id_out, VecNf& bd_out, QInfo* qi = nullptr) const
     {
         if (points_off(m, f)) return;   // step 3b: the model's face terms measure this frame
         const float sig2 = m.sigma2();
         const int   n_prims = m.n_prims();
+        // Summed in double: over ~20k points a float sum's rounding (~1e-5 of the largest term) exceeds the information along the
+        // directions the cloud hardly sees, so it came out NEGATIVE there, P lost its positivity and sanitize() wiped the belief
+        // back to the class prior (12-28: 9 times on one vanity; size_hold_test). Only the result is stored in float.
+        MatNd Id = MatNd::Zero(); VecNd bd = VecNd::Zero();
         for (std::size_t i = 0; i < f.points.size(); ++i)
         {
             const float R = R_of(f, i, sig2);
@@ -2527,8 +2531,9 @@ private:
                 if (w < 1e-6f) continue;
                 const float d = m.sdf_prim(f.points[i], s, prim);
                 const VecNf J = m.sdf_jacobian(f.points[i], s, prim);
-                Id.noalias() += w * (J * J.transpose());
-                bd.noalias() += -w * J * d;
+                const VecNd Jd = J.template cast<double>();
+                Id.noalias() += double(w) * (Jd * Jd.transpose());
+                bd.noalias() += (-double(w) * double(d)) * Jd;
                 if constexpr (NP > 0)
                     if (qi)
                     {   // ∂d/∂q beside ∂d/∂θ: the same Gauss-Newton term on the (u, q) coordinates
@@ -2541,8 +2546,9 @@ private:
                 if (point_aux(m, f.points[i], s, prim, ea, Ja, Jqa))
                 {
                     const float wa = omega * r[prim];
-                    Id.noalias() += wa * (Ja * Ja.transpose());
-                    bd.noalias() += -wa * Ja * ea;
+                    const VecNd Jad = Ja.template cast<double>();
+                    Id.noalias() += double(wa) * (Jad * Jad.transpose());
+                    bd.noalias() += (-double(wa) * double(ea)) * Jad;
                     if constexpr (NP > 0)
                         if (qi)
                         {
@@ -2554,6 +2560,8 @@ private:
                 }
             }
         }
+        Id_out += Id.template cast<float>();
+        bd_out += bd.template cast<float>();
     }
 
     // ── G3: the neighbours' foreign density on the camera points (foreign_box.h) ──
