@@ -75,6 +75,9 @@ public:
     // publish. NonInterpenetration off / flag-off path / unseeded ⇒ pub_projected = false (the data-only state is published, BASE).
     // Logs, at most once every 10 s, the projection's cost per call (mean, max) and the penetrating pairs it met (no config).
     void project_published(CountableInstance& inst);
+    // Then, while the robot moves, the shape as it was given out at the last standstill (owner's rule 12-28, countable_given_shape.h):
+    // inst.pub_state takes it, place and heading stay the estimate's. Call after project_published, before the publish.
+    void keep_shape_on_the_move(CountableInstance& inst);
 
     // OF1 Task 8 (a rests_on class only; a no-op otherwise): read the support candidates of the current room once per cycle, before
     // the instance loop (countable_support_stager.h collect_support_candidates — floor, unmodelled surface, every `on` node), and the
@@ -179,6 +182,9 @@ public:
     };
     EgoMotionVars ego_motion_variances(const CountableInstance& inst) const;
     static float top_censor(float trunc_frac);
+    // 12-28: one look at the own height of a hanging object (countable_own_height.h), staged on `span`. False: nothing learned (always, for a
+    // class that states no spread).
+    bool observe_height(CountableInstance& inst, rc::countable::VerticalSpan& span, const std::vector<Eigen::Vector3f>& points, float rho) const;
 
     // One-shot unit self-check (the timing model's physics, the continuous frame weight, the update gate, the predict-only
     // mean-hold). Pure — builds a fitter with a local config and null graph (no DSR needed). Returns true on all-PASS.
@@ -467,6 +473,7 @@ private:
     float           ego_lin_mps_   = 0.0f;
     float           ego_ang_radps_ = 0.0f;
     rc::motion_cm::Twist ego_twist_;                               // BB2 round 1: signed planar twist (room frame)
+    bool robot_moving_ = true;                                    // not known to be still until two poses say so (motion_cm::at_rest)
     rc::tracklog::RobotPose robot_pose_;                            // track log: the robot in the room frame, this cycle
     Eigen::Vector3f ego_cam_pos_   = Eigen::Vector3f::Zero();      // ... and the camera origin it was measured at
     Eigen::Vector3f prev_cam_pos_  = Eigen::Vector3f::Zero();

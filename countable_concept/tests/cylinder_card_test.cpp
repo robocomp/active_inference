@@ -89,6 +89,8 @@ int main()
             const auto n_cyl = std::erase_if(got, [](const std::string& l)
                 { return l.starts_with("cylinder") or l.starts_with("prior_radius_m") or l.starts_with("prior_radius_std"); });
             CHECK(n_cyl == 3);
+            // so does the spread of a hanging object's own height (12-28): stated by no shipped class, so it is 0 in every one
+            CHECK(std::erase_if(got, [](const std::string& l) { return l == "vertical_extent_var = 0"; }) == 1);
             CHECK(not want.empty() and want.size() == got.size());
             int diff = 0;
             for (std::size_t i = 0; i < std::min(want.size(), got.size()); ++i)

@@ -921,6 +921,7 @@ void SpecificWorker::process_countable_node(const DSR::Node& node)
     inst.fe_total_nats = static_cast<double>(free_energy) + inst.fe_exist_nats;
     free_energy = static_cast<float>(inst.fe_total_nats);
     fitter_->project_published(inst);   // NI1 v2 (R12): the published state, from the data-only belief, every cycle
+    fitter_->keep_shape_on_the_move(inst);   // owner's rule 12-28: its shape changes only at standstill
     if (updated and inst.ai2_initialized)
     {   // the history's unit is a view: 1 - rho_cam is how new the camera's viewpoint is (rho stays 1 on a LiDAR-only or rejected update)
         const auto& s = inst.ai2_belief.state();

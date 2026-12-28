@@ -843,6 +843,10 @@ CountableConfig load_countable_config(const ConfigLoader& cfg)
                                                        "height prior {}) — refusing to start\n", out.agent_name, manifest_path,
                                                        g.extent_m, out.ai2_prior_height_m));
             out.vertical_extent_m = g.extent_m;
+            if (not (std::isfinite(g.extent_std_m) and g.extent_std_m >= 0.0f))
+                throw CountableConfigError(std::format("{}: ★ {} declares extent_std_m = {} — a spread is finite and not negative — refusing to start\n",
+                                                       out.agent_name, manifest_path, g.extent_std_m));
+            out.vertical_extent_std_m = g.extent_std_m;
         }
         else if (support != rc::manifest::Support::floor_anchored)
             throw CountableConfigError(std::format("{}: ★ {} declares support = {} — countable_concept models floor_anchored, "

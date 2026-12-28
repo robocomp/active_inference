@@ -25,6 +25,8 @@
 #include "countable_model.h"        // CountableModel / CountableState
 #include "countable_belief.h"       // AI2 full-covariance belief (COUNTABLE.md)
 #include "countable_solid_write.h"  // NI1 v3 (R15): rc::WrittenSolid, the atomic solid write
+#include "countable_own_height.h"
+#include "countable_given_shape.h"  // owner rule 12-28: the shape given out changes only at standstill
 #include "countable_support_engines.h"   // OF1 per-support engines
 #include "countable_elapsed.h"      // ET1: belief clock + evidence span
 #include "countable_beam_staging.h" // rc::BeamLog (lidar-measures §7c.8 a0)
@@ -201,6 +203,10 @@ struct CountableInstance
     // the flag-off persistent path, or not seeded yet). Read it through rc::published_state(inst).
     CountableState pub_state;
     bool pub_projected = false;
+    // Owner's rule 12-28 (countable_given_shape.h): the shape given out changes only at standstill. pub_kept: pub_state carries it.
+    GivenShape given_shape;
+    rc::countable::OwnHeight own_height;   // a hanging class that states its spread: this object's own height (countable_own_height.h)
+    bool pub_kept = false, shape_kept_last_cycle = false;
     // R18: the resolution of the published state — kSolidPosEps (3 mm) in normal motion; while the projection is active (a pair
     // penetrates at θ̂, so θ_pub ≠ θ̂) (1 − ρ)·3 mm, ρ the projection's contraction bound (countable_solid_write.h)
     float pub_eps = rc::kSolidPosEps;
@@ -449,6 +455,9 @@ struct CountableInstance
 };
 
 // What the graph is given for this instance: the projected state when there is one, else the data-only model state (BASE).
-inline const CountableState& published_state(const CountableInstance& inst) { return inst.pub_projected ? inst.pub_state : inst.model.state(); }
+inline const CountableState& published_state(const CountableInstance& inst) { return inst.pub_projected or inst.pub_kept ? inst.pub_state : inst.model.state(); }
+// ... and the vertical span that goes with it.
+inline rc::countable::VerticalSpan published_span(const CountableInstance& inst)
+{ const auto s = inst.ai2_belief.params().span(); return inst.pub_kept ? given_span(s, inst.given_shape) : s; }
 
 }  // namespace rc

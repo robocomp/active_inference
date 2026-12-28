@@ -158,6 +158,14 @@ int main(int argc, char** argv)
             CHECK(a.var_side == p.var_side and a.var_top == p.var_top and a.var_bot == p.var_bot);
             if (k.extent > 0.0f and not a.parts.empty())
                 CHECK(a.parts[0].z_lo == b.params().span().z0(b.state().H) and a.parts[0].z_lo > 0.0f);
+            if (k.extent > 0.0f)
+            {   // 12-28: a hanging object that learns its own height: the underside H - e is as uncertain as both; then what is learned moves it
+                CountableBelief m = b;
+                m.set_own_height(0.7f, 0.01f);
+                const auto em = trk::shape_envelope(m, Eigen::Matrix2f::Identity() * 0.01f, true);
+                CHECK(a.var_bot == a.var_top and em.var_top == a.var_top and em.var_bot == a.var_top + 0.01f);
+                CHECK(std::abs(em.parts[0].z_lo - 1.35f) < 1e-5f and std::abs(em.parts[0].z_hi - 2.05f) < 1e-5f);
+            }
         }
     }
 

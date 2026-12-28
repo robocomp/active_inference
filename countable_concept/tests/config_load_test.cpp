@@ -18,6 +18,7 @@
 #include <optional>
 #include <string_view>
 
+#include "countable_own_height.h"
 #include "countable_config.h"
 #include "countable_config_error.h"   // rc::CountableConfigError (OF1: the refusals are this type)
 #include <genericworker.h>   // the test stub: the real ConfigLoader (manifest_stub/)
@@ -68,6 +69,7 @@ int main()
     {
         CHECK(c->concept_class == "hood" and c->agent_name == "hood_concept");
         CHECK(near(c->vertical_extent_m, 0.50f));
+        CHECK(c->birth_span().extent_var == 0.0f and not rc::countable::learns_own_height(c->birth_span()));   // 12-28: its own height stays the class constant
         CHECK(near(c->ai2_prior_footprint_m, 0.90f) and near(c->ai2_prior_footprint_std, 0.30f));
         CHECK(near(c->ai2_prior_depth_m, 0.50f) and near(c->ai2_prior_depth_std, 0.15f) and near(c->ai2_prior_height_m, 2.05f));
         CHECK(near(c->ai2_wall_flush_prior, 0.98f) and not c->front_detect_enabled);

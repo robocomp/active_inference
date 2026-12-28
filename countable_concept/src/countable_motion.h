@@ -59,6 +59,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <limits>
 #include <Eigen/Core>
 
 namespace rc::motion_cm
@@ -130,6 +132,18 @@ inline RunVars run_share_vars(const Twist& t, const Eigen::Vector3f& c, float ru
     const Eigen::Vector3f u = point_rate(t, c);
     const float r2 = run_std_s * run_std_s;
     return {r2 * (u.x() * u.x() + u.y() * u.y()), r2 * t.wz * t.wz};
+}
+
+// Is the robot standing still? The owner's rule (2026-12-28): the shape an object is given out with changes only then
+// (countable_given_shape.h). The rule is categorical, so this is a switch and not a variance: a wide variance on the size makes the
+// change slower, it does not forbid it.
+// ⚠ THRESHOLDS (flagged, CLAUDE.md): kRestLinMps / kRestAngRadps separate a parked robot's localisation jitter from motion. A localised
+// pose is never exactly still: parked in ncVanity1, 90 % of the samples read below 3.6 mm/s and 2.3 mrad/s; a commanded move is above
+// 5 cm/s or 5 crad/s. Any level between the two gives the same answer.
+inline constexpr float kRestLinMps = 0.01f, kRestAngRadps = 0.01f;
+inline bool at_rest(float lin_mps, float ang_radps)   // not finite ⇒ not known to be still
+{
+    return std::abs(lin_mps) <= kRestLinMps and std::abs(ang_radps) <= kRestAngRadps;
 }
 
 }   // namespace rc::motion_cm

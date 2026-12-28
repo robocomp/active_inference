@@ -54,9 +54,9 @@ struct WrittenSolid
 };
 
 // Whether the solid must be (re)written. `eps`: the resolution of the state published this cycle — kSolidPosEps in normal motion,
-// (1 − Projection::rho_bound)·kSolidPosEps while the projection is active (R18). `base` is read only for a resting body (rests_on):
-// floor-anchored and hanging bodies carry their base in H.
-inline bool solid_changed(const CountableState& s, float base, bool rests_on, const WrittenSolid& last, float eps = kSolidPosEps)
+// (1 − Projection::rho_bound)·kSolidPosEps while the projection is active (R18). `base` (the body's underside) is read only when it
+// moves on its own (`base_moves`): a resting body, or a hanging one that learns its own height. The others carry their base in H.
+inline bool solid_changed(const CountableState& s, float base, bool base_moves, const WrittenSolid& last, float eps = kSolidPosEps)
 {
     const float e = std::min(eps, last.eps);   // the release of a projection is compared at the finer resolution
     const float dyaw = static_cast<float>(std::remainder(double(s.yaw) - double(last.yaw), 2.0 * std::numbers::pi));
@@ -65,7 +65,7 @@ inline bool solid_changed(const CountableState& s, float base, bool rests_on, co
            std::abs(s.w - last.w) > e or
            std::abs(s.h - last.h) > e or
            std::abs(s.countable_height - last.H) > e or
-           (rests_on and std::abs(base - last.base) > e);
+           (base_moves and std::abs(base - last.base) > e);
 }
 
 inline WrittenSolid written_solid_of(const CountableState& s, float base, float eps = kSolidPosEps)

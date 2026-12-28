@@ -1097,6 +1097,19 @@ add_executable(answers_test answers_test.cpp)
 target_compile_options(answers_test PRIVATE -O2)
 add_test(NAME answers_test COMMAND answers_test)
 
+# The camera's information never goes negative on a dense cloud (double sums). Run: ./dense_cloud_test DIR
+add_executable(dense_cloud_test dense_cloud_test.cpp ../src/countable_belief.cpp)
+target_include_directories(dense_cloud_test PRIVATE ../src ../../common ../../common/media_transport)
+target_compile_options(dense_cloud_test PRIVATE -O2)
+target_link_libraries(dense_cloud_test PRIVATE Eigen3::Eigen)
+add_test(NAME dense_cloud_test COMMAND dense_cloud_test ${CMAKE_CURRENT_LIST_DIR}/../../common/concept_manifest)
+
+# Owner rule 12-28: the shape given out changes only while the robot stands still. Run: ./given_shape_test
+add_executable(given_shape_test given_shape_test.cpp)
+target_include_directories(given_shape_test PRIVATE ../src ../../common)
+target_link_libraries(given_shape_test PRIVATE Eigen3::Eigen)
+add_test(NAME given_shape_test COMMAND given_shape_test)
+
 # Ask when unsure, step 2: the belief holds an answered DOF. Run: ./answered_belief_test
 add_executable(answered_belief_test answered_belief_test.cpp ../src/countable_belief.cpp)
 target_include_directories(answered_belief_test PRIVATE ../src ../../common ../../common/media_transport)
@@ -1148,6 +1161,10 @@ set(STAGED_TOILET ${CMAKE_CURRENT_BINARY_DIR}/staged_toilet/toilet.concept.toml)
 # The gate registration is the half-arc (the robot's own side of the object).
 add_test(NAME staged_fit_handmade_toilet_halfarc COMMAND staged_class_fit_test ${HANDMADE_TOILET} --half-arc)
 add_test(NAME staged_fit_toilet_halfarc COMMAND sh -c "${STAGED_ASSEMBLE} && ./staged_class_fit_test ${STAGED_TOILET} --half-arc")
+# A class that hangs on a wall (mirror, 12-28; synthetic numbers): the card loads, and the gate accepts it.
+set(STAGED_MIRROR "python3 -I ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/assemble_manifest.py ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/mirror_hangs_ok.json ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/no_sources.tsv --class-prior ${CMAKE_CURRENT_LIST_DIR}/../../tools/class_gen/tests/fixtures/mirror_hangs_class_prior.json --agent-id 99")
+add_test(NAME staged_manifest_mirror COMMAND sh -c "${STAGED_MIRROR} --out ${CMAKE_CURRENT_BINARY_DIR}/staged_mirror && ./staged_manifest_test ${CMAKE_CURRENT_BINARY_DIR}/staged_mirror/mirror.concept.toml")
+add_test(NAME staged_fit_mirror_halfarc COMMAND sh -c "${STAGED_MIRROR} --out ${CMAKE_CURRENT_BINARY_DIR}/staged_mirror_fit && ${CMAKE_CURRENT_LIST_DIR}/staged_looks_used.sh ./staged_class_fit_test ${CMAKE_CURRENT_BINARY_DIR}/staged_mirror_fit/mirror.concept.toml staged_mirror_fit.log --half-arc")
 # The full lap passes the same gate. The engine is over-confident there on H (ANEES ~2.8 when it was a gate, 12-08): an ENGINE finding, in the printed report.
 add_test(NAME staged_fit_handmade_toilet_fullorbit COMMAND staged_class_fit_test ${HANDMADE_TOILET})
 add_test(NAME staged_fit_toilet_fullorbit COMMAND sh -c "${STAGED_ASSEMBLE} && ./staged_class_fit_test ${STAGED_TOILET}")
@@ -1160,4 +1177,10 @@ add_test(NAME staged_fit_4sd_shows_in_the_report COMMAND staged_class_fit_test $
 set_tests_properties(staged_fit_4sd_shows_in_the_report PROPERTIES PASS_REGULAR_EXPRESSION "overall ANEES OUTSIDE the band")
 set_tests_properties(staged_fit_handmade_toilet_halfarc staged_fit_toilet_halfarc staged_fit_handmade_toilet_fullorbit staged_fit_toilet_fullorbit
                      staged_fit_overclaimed_card_refused staged_fit_4sd_shows_in_the_report
-                     PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+                     staged_manifest_mirror staged_fit_mirror_halfarc PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+# 12-28: the own height of a hanging object (mirror) is learned per object. Run: ./own_height_test
+add_executable(own_height_test own_height_test.cpp)
+target_include_directories(own_height_test PRIVATE ../src)
+target_link_libraries(own_height_test PRIVATE Eigen3::Eigen)
+add_test(NAME own_height_test COMMAND own_height_test)

@@ -77,7 +77,8 @@ template <class Belief> rc::assoc::ShapeEnvelope shape_envelope(const Belief& b,
     const auto& S = b.covariance();
     env.var_side = 0.5f * cov.trace() + (std::max(0.0f, S(3, 3)) + std::max(0.0f, S(4, 4))) / 8.0f;
     env.var_top  = std::max(0.0f, S(2, 2));
-    env.var_bot  = b.params().span().hangs() ? env.var_top : 0.0f;
+    const auto span = b.params().span();
+    env.var_bot  = span.hangs() ? env.var_top + span.extent_var : 0.0f;   // the underside H − e: e learned (12-28) or a constant (0)
     return env;
 }
 

@@ -3,8 +3,8 @@
  *
  * Publisher: the per-axis 1-σ of the box extents the node PUBLISHES, ordered like them {width_m, depth_m, height_m}.
  *   width_m = s.w, depth_m = s.h, height_m = VerticalSpan.height(H) — so σ_w = √Σ(3,3), σ_d = √Σ(4,4) (state order cx, cy, H, w, h, yaw),
- *   and σ_height = √Σ(2,2) when the body is floor-anchored (its extent IS H), 0 when it hangs (its extent is the class constant e,
- *   a parameter, not a DOF), and the posterior σ of its OWN height h = H − b when it rests on a support (OF1, own_height_var below:
+ *   and σ_height = √Σ(2,2) when the body is floor-anchored (its extent IS H), √extent_var when it hangs (0 for a class constant e, the
+ *   hood; the variance of the object's own learned height since 12-28, which then also adds to the RT z = H − e), and the posterior σ of its OWN height h = H − b when it rests on a support (OF1, own_height_var below:
  *   the RT z carries the base b̄ with σ_b², so a reader's z + height_m and σ_b² + σ_h² are the top's). Σ is the belief's θθ block: with the persistent latents on it is the joint's θθ marginal, so the shape
  *   and wall latents are already integrated in — the published extents are θ's mean (no latent added to the mean), so this is
  *   exactly their marginal. A c2v class publishes the state's own w, h and so the std of those same two entries.
@@ -55,7 +55,7 @@ inline std::vector<float> published_size_std(const Eigen::Matrix<float, 6, 6>& S
     const auto sd = [&](int i) { return std::sqrt(std::max(S(i, i), 0.0f)); };   // a variance is ≥ 0: a rounding negative is 0, not NaN
     if (span.rests_on())   // numerical guard as above (a rounding-negative S22 is not a variance)
         return {sd(3), sd(4), std::sqrt(std::max(own_height_var(std::max(S(2, 2), 0.0f), span.base_var, own_prior_var), 0.0f))};
-    return {sd(3), sd(4), span.hangs() ? 0.0f : sd(2)};
+    return {sd(3), sd(4), span.hangs() ? std::sqrt(std::max(span.extent_var, 0.0f)) : sd(2)};
 }
 
 // The variance of the RT z the edge carries — the RT origin is the BASE of the body (OF1 convention), so a body standing on the
@@ -64,7 +64,7 @@ inline std::vector<float> published_size_std(const Eigen::Matrix<float, 6, 6>& S
 // its origin at the support top: the instance span's base_var. Callers apply their own scale (rt_cov_scale).
 inline float rt_var_z(const Eigen::Matrix<float, 6, 6>& S, rc::countable::VerticalSpan span)
 {
-    return span.hangs() ? S(2, 2) : span.rests_on() ? span.base_var : 0.0f;
+    return span.hangs() ? S(2, 2) + span.extent_var : span.rests_on() ? span.base_var : 0.0f;
 }
 
 // WHEN it is published (S1 fix round 1): with rt_covariance, on the rtcov::publish gate (`cov_published` = its return), and once

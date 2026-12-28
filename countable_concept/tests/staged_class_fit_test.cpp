@@ -30,7 +30,9 @@
 // The camera's shape misfit s_cam (the class's [shape].layer_spread_m) is staged too: one uniform draw per object (12-28: without it a card that declares a
 // spread was tested on an object that has none, and the engine's honest extra variance read as a miscalibration).
 // --half-arc: the camera on a 180 deg arc facing the front (the robot's side), the back never seen.
-// Floor-anchored classes only (the birth band assumes z0 = 0): anything else is refused.
+// A class that hangs (12-28): the birth band and the truth are the body's, [H - e, H]. The engine holds the own height e at the class constant; the truth's is
+// wrong by the same k sd as every other size when the card states its spread ([model.geometry] extent_std_m), so the gate meets an object taller than the
+// constant. Its underside is seen. A class that rests on another object is refused: no support is staged here.
 // Run under LANG=es_ES.UTF-8 like the agent. Exits non-zero with the reason on failure.
 #include <algorithm>
 #include <charconv>
@@ -45,11 +47,13 @@
 #include <unordered_map>
 #include <vector>
 #include <Eigen/Dense>
+#include "countable_own_height.h"
 #include "countable_belief.h"
 #include "countable_config.h"
 #include "countable_latent_inputs.h"
 #include "countable_tracker_cycle.h"
 #include "ai_belief/parts_geometry.h"
+#include "manifest_toml.h"
 #include <genericworker.h>
 #include "beam_fixture.h"
 
@@ -76,7 +80,7 @@ static CountableBeliefParams belief_params(const rc::CountableConfig& c)
     p.room_axis_std = c.ai2_room_axis_std_deg * 0.017453293f;
     p.volatility_infer = c.ai2_volatility_infer;
     p.move_rate_per_day = c.move_rate_per_day; p.move_scale_m = c.move_scale_m; p.move_scale_rad = c.move_scale_rad;
-    p.vertical_extent_m = c.vertical_extent_m;
+    p.set_span(c.birth_span());
     p.shape_parts = c.shape_parts; p.solid_parts = c.solid_parts; p.shape_proportions = c.shape_proportions;
     p.layer_spread_m = c.layer_spread_m;
     p.persistent = c.lidar_measures_on_gated;
@@ -99,7 +103,8 @@ static trk::CoreParams core_params(const rc::CountableConfig& c, const Countable
     p.plaus.plaus_fe_scale = c.plaus_fe_scale;
     p.periph_ref = c.ai2_periph_ref; p.absence_range_ref_m = c.existence_absence_range_ref_m; p.absence_range_power = c.existence_absence_range_power;
     p.birth_width_m = c.tracker_birth_width_m; p.birth_depth_m = c.tracker_birth_depth_m;
-    p.band_z0 = 0.0f; p.band_z1 = c.tracker_birth_height_m;   // floor-anchored classes only (birth_band() of the agent for the rest)
+    const auto span = c.birth_span();   // as the agent's birth_band()
+    p.band_z0 = span.hangs() ? span.z0(c.ai2_prior_height_m) : 0.0f; p.band_z1 = span.hangs() ? c.ai2_prior_height_m : c.tracker_birth_height_m;
     p.frag_enabled = c.birth_frag_enabled; p.frag_cell_m = c.birth_frag_cell_m; p.frag_max_pts = c.birth_frag_max_pts; p.frag_delta_ms = c.birth_frag_delta_ms;
     p.admit_plausibility = c.birth_admit_plausibility;
     p.prior_footprint_m = c.ai2_prior_footprint_m; p.prior_depth_m = c.ai2_prior_depth_m;
@@ -122,6 +127,7 @@ struct TestInst
     int matched_frames = 0;
     float chain_cov_xx = 0.0f, chain_cov_yy = 0.0f;
     std::vector<int> assigned_mask_idxs;
+    rc::countable::OwnHeight own_height;   // a hanging class that states the spread of its own height: learned, as the fitter does
 };
 
 // Seeds: a COMPUTE CHOICE (20 independent noise draws, ~0.1-0.5 s each), not a model number. Calibration is the AVERAGE NEES over them: the sum of N
@@ -129,7 +135,7 @@ struct TestInst
 // covariance 4x too small or 10x too large.
 constexpr int kSeeds = 20;
 
-struct Res { Eigen::Vector3d e = Eigen::Vector3d::Zero(); Eigen::Matrix3d C = Eigen::Matrix3d::Identity(); int births = 0, updates = 0, unconverged = 0, points = 0; bool first_capped = false; std::string fail_msg, note; };   // note: reported, not a failure
+struct Res { double own_e = 0.0, own_var = 0.0; Eigen::Vector3d e = Eigen::Vector3d::Zero(); Eigen::Matrix3d C = Eigen::Matrix3d::Identity(); int births = 0, updates = 0, unconverged = 0, points = 0; bool first_capped = false; std::string fail_msg, note; };   // note: reported, not a failure
 
 // chi2 quantile, EXACT up to the bisection: P(k/2, x/2) = the regularized lower incomplete gamma by its power series
 // x^a e^-x / Gamma(a+1) * (1 + x/(a+1) + x^2/((a+1)(a+2)) + ...), inverted by bisection to 1e-12. THE 95 % BAND (p = 0.025 / 0.975) IS A COVERAGE CHOICE.
@@ -191,8 +197,9 @@ int main(int argc, char** argv)
         fs::remove_all(box);
 
         const CountableBeliefParams bp = belief_params(cfg);
-        // The tracker's birth band below assumes z0 = 0 (floor-anchored); refuse anything else rather than mis-birth it.
-        if (bp.vertical_extent_m > 0.0f) return fail("class is not floor-anchored (vertical_extent_m " + std::to_string(bp.vertical_extent_m) + "): this gate's birth band assumes z0 = 0");
+        if (cfg.birth_span().rests_on()) return fail("the class rests on another object: this gate stages no support");
+        const bool hangs = cfg.birth_span().hangs();
+        const float esd = float(rc::manifest::parse_manifest(path.string()).at_path("model.geometry.extent_std_m").value_or(0.0));
         const trk::CoreParams P = core_params(cfg, bp);
         const float dstd = bp.prior_depth_std > 0.0f ? bp.prior_depth_std : bp.prior_footprint_std;
         const float dmean = bp.prior_depth_m > 0.0f ? bp.prior_depth_m : bp.prior_footprint_m;
@@ -201,13 +208,16 @@ int main(int argc, char** argv)
         std::printf("class %s  persistent=%d  parts=%zu  prior w %.3f±%.3f h %.3f±%.3f H %.3f±%.3f  truth w %.3f h %.3f H %.3f (offset %.2f sd)\n",
                     cls.c_str(), int(bp.persistent), bp.shape_parts.size(), bp.prior_footprint_m, bp.prior_footprint_std, dmean, dstd,
                     bp.prior_height_m, bp.prior_height_std, tw, th, tH, offset_sd);
+        const float te = bp.vertical_extent_m + float(offset_sd) * esd, tz0 = hangs ? tH - te : 0.0f;   // the truth's own height and underside
+        if (hangs) std::printf("hangs: own height starts at %.3f (class spread %.3f), the truth's %.3f, its underside at %.3f\n", bp.vertical_extent_m, esd, te, tz0);
+        if (hangs and not (tz0 > 0.0f)) return fail("the hanging truth would reach below the floor");
 
         // ── the truth: the class's parts on the (tw, th, tH) box at (cx, cy), yaw 0 ──
         const float cx = 0.4f, cy = -0.3f;
         rc::ai::parts::Table T;
         T.parts = bp.shape_parts; T.solid_is_parts = bp.solid_parts;
         std::vector<ts::SceneBox> truth;
-        for (const auto& q : rc::ai::parts::carve_parts(tw, th, tH, T, 0.0f))
+        for (const auto& q : rc::ai::parts::carve_parts(tw, th, tH, T, tz0))
             truth.push_back({Eigen::Vector2f(cx + q.cx, cy + q.cy), 0.0f, q.sx, q.sy, q.z1, q.z0});
 
         const auto run_seed = [&](unsigned seed, Res& r) -> bool
@@ -222,6 +232,7 @@ int main(int argc, char** argv)
         constexpr float kCamZ = 1.0f, kOrbit = 2.5f, kGrid = 0.03f;   // camera height / orbit radius: a hand-held ZED-like mount (a choice)
         std::mt19937 gen(1000u + seed);            // the noise seed: reproducible per seed
         std::normal_distribution<float> noise(0.0f, bp.sigma_base_m), unit(0.0f, 1.0f);
+        std::mt19937 gen_low(seed + 104729u);   // its own generator: a class that stands sees the same noise as before
         const auto normal01 = [&](std::mt19937& g) { return unit(g); };
         const auto view_of = [&](int k) -> trk::SliceIn
         {
@@ -231,12 +242,16 @@ int main(int argc, char** argv)
             cam.heading = std::atan2(cy - cam.pos.y(), cx - cam.pos.x());
             trk::SliceIn s;
             s.index = 0; s.label = cfg.concept_class; s.confidence = 0.9f; s.support_ok = true; s.may_fit = true; s.frame_weight = 1.0f;
-            const auto add = [&](const Eigen::Vector3f& p)
+            // A hanging object is met at eye height, so its underside is seen almost edge on: a face gives points as large as it LOOKS (its cell's area
+            // times the cosine), not as many as a face seen frontally. A standing class keeps the uniform looks it was judged on.
+            std::uniform_real_distribution<float> keep_u(0.0f, 1.0f);
+            const auto add = [&](const Eigen::Vector3f& p, const Eigen::Vector3f& n = Eigen::Vector3f::Zero(), float cell = 0.0f)
             {
                 const Eigen::Vector3f d = p - cam.pos; const float dist = d.norm();
                 const float hit = ts::first_hit(cam.pos, d / dist, truth, {}, false);
                 if (hit < dist - 5e-3f) return;                // something (the object itself) is in front of it
                 if (not cam.project(p)) return;                // outside the image
+                if (hangs and keep_u(gen_low) >= std::abs(n.dot(d)) / dist * cell / (kGrid * kGrid)) return;
                 s.points.push_back(p + Eigen::Vector3f(noise(gen), noise(gen), noise(gen)));
             };
             for (const auto& b : truth)
@@ -245,9 +260,10 @@ int main(int argc, char** argv)
                 const auto fx = [&](int i) { return b.c.x() - 0.5f * b.w + b.w * (float(i) + 0.5f) / float(nx); };
                 const auto fy = [&](int j) { return b.c.y() - 0.5f * b.h + b.h * (float(j) + 0.5f) / float(ny); };
                 const auto fz = [&](int l) { return b.z0 + (b.H - b.z0) * (float(l) + 0.5f) / float(nz); };
-                for (int i = 0; i < nx; ++i) for (int l = 0; l < nz; ++l) for (const float sy : {-1.0f, 1.0f}) add({fx(i), b.c.y() + sy * (0.5f * b.h + 2e-3f), fz(l)});
-                for (int j = 0; j < ny; ++j) for (int l = 0; l < nz; ++l) for (const float sx : {-1.0f, 1.0f}) add({b.c.x() + sx * (0.5f * b.w + 2e-3f), fy(j), fz(l)});
-                for (int i = 0; i < nx; ++i) for (int j = 0; j < ny; ++j) add({fx(i), fy(j), b.H + 2e-3f});
+                for (int i = 0; i < nx; ++i) for (int l = 0; l < nz; ++l) for (const float sy : {-1.0f, 1.0f}) add({fx(i), b.c.y() + sy * (0.5f * b.h + 2e-3f), fz(l)}, Eigen::Vector3f::UnitY(), b.w / nx * (b.H - b.z0) / nz);
+                for (int j = 0; j < ny; ++j) for (int l = 0; l < nz; ++l) for (const float sx : {-1.0f, 1.0f}) add({b.c.x() + sx * (0.5f * b.w + 2e-3f), fy(j), fz(l)}, Eigen::Vector3f::UnitX(), b.h / ny * (b.H - b.z0) / nz);
+                for (int i = 0; i < nx; ++i) for (int j = 0; j < ny; ++j) add({fx(i), fy(j), b.H + 2e-3f}, Eigen::Vector3f::UnitZ(), b.w / nx * b.h / ny);
+                if (hangs) for (int i = 0; i < nx; ++i) for (int j = 0; j < ny; ++j) add({fx(i), fy(j), b.z0 - 2e-3f}, Eigen::Vector3f::UnitZ(), b.w / nx * b.h / ny);   // the underside
             }
             Eigen::Vector3f m = Eigen::Vector3f::Zero();
             for (const auto& p : s.points) m += p;
@@ -325,6 +341,7 @@ int main(int argc, char** argv)
         // the latents' state across the run: b_cam (an AR(1) process in the per-update rho_cam), the viewpoint bookkeeping, the persistent pose error e
         Eigen::Matrix<float, 6, 1> bcam = Eigen::Matrix<float, 6, 1>::Zero();
         bool b_init = false;
+        float blow = 0.0f;
         rc::ai::view::ViewState vstate;
         std::optional<Eigen::Vector2f> prev_cam;
         const Eigen::Vector3f epose(std::sqrt(float(sigma_pose(0, 0))) * unit(gen), std::sqrt(float(sigma_pose(1, 1))) * unit(gen),
@@ -379,6 +396,8 @@ int main(int argc, char** argv)
                     // b_cam: stationary AR(1), b_k = rho_k b_{k-1} + sqrt(1 - rho_k^2) sd e_k, b_0 ~ N(0, diag sig2_cam) (rho = 1 on the first update)
                     const float inno = b_init ? std::sqrt(std::max(0.0f, 1.0f - rho * rho)) : 1.0f, keep = b_init ? rho : 0.0f;
                     for (int d = 0; d < 6; ++d) bcam(d) = keep * bcam(d) + inno * std::sqrt(li.sig2_cam[d]) * unit(gen);
+                    // a hanging object's lower edge has its own detector error: the span between the edges is off by blow, variance 2 sigma_edge^2, same rho
+                    if (hangs) blow = keep * blow + inno * std::sqrt(2.0f) * rc::kZedYoloBoundaryStdM * unit(gen_low);
                     b_init = true;
                     // the points as seen with that camera error (an offset, scale and yaw of the object, theta = [cx, cy, H, w, h, yaw]) and the persistent pose error e
                     // (a rotation about the robot and a shift, the lever of the pose chain)
@@ -389,10 +408,16 @@ int main(int argc, char** argv)
                     for (const auto& q : sl->points)
                     {
                         const float dx = (q.x() - cx) * (1.0f + cerr(3) / tw), dy = (q.y() - cy) * (1.0f + cerr(4) / th);
-                        Eigen::Vector3f v(cx + cerr(0) + cb * dx - sb * dy, cy + cerr(1) + sb * dx + cb * dy, q.z() * (1.0f + cerr(2) / tH));
+                        Eigen::Vector3f v(cx + cerr(0) + cb * dx - sb * dy, cy + cerr(1) + sb * dx + cb * dy, hangs ? tz0 + (cerr(2) - blow) + (q.z() - tz0) * (1.0f + blow / te) : q.z() * (1.0f + cerr(2) / tH));
                         const float rx = v.x() - cam_xy.x(), ry = v.y() - cam_xy.y();
                         v.x() = cam_xy.x() + ce * rx - se * ry + epose(0); v.y() = cam_xy.y() + se * rx + ce * ry + epose(1);
                         seen.push_back(v);
+                    }
+                    {
+                        auto sp = inst.ai2_belief.params().span();
+                        std::vector<float> zs; for (const auto& p : seen) zs.push_back(p.z());
+                        if (rc::countable::observe_own_height(inst.own_height, sp, std::move(zs), rc::kZedYoloBoundaryStdM, bp.sigma_base_m, rho, 1.0, updates + 1))
+                            inst.ai2_belief.set_own_height(sp.extent_m, sp.extent_var);
                     }
                     (void) inst.ai2_belief.update(frame_of(seen, robot, rho, staged, dr));
                     vstate = rc::ai::view::view_commit(staged, true, false, rho, 1.0f, 1.0f);
@@ -420,11 +445,13 @@ int main(int argc, char** argv)
             r.e(a) = est[a] - tru[a];
             for (int b = 0; b < 3; ++b) r.C(a, b) = S(idx[a], idx[b]);
         }
+        const auto sp = inst.ai2_belief.params().span();
+        r.own_e = hangs ? sp.extent_m - te : 0.0; r.own_var = sp.extent_var;
         return true;
         };
 
         std::printf("%s registration, %d seeds, %d views each\n", half_arc ? "half-arc (front side, 180 deg)" : "full orbit", kSeeds, 72);
-        double sum_nees = 0.0, sum_z2[3] = {0, 0, 0}, sum_e2[3] = {0, 0, 0};
+        double sum_nees = 0.0, sum_z2[3] = {0, 0, 0}, sum_e2[3] = {0, 0, 0}, own_e2 = 0.0, own_z2 = 0.0, own_sum = 0.0;
         int tot_births = 0, tot_up = 0, any_first_capped = 0, tot_unconv = 0, n_state = 0, n_fail = 0, n_nostate = 0;
         for (unsigned seed = 0; seed < unsigned(kSeeds); ++seed)
         {
@@ -436,6 +463,7 @@ int main(int argc, char** argv)
             const double nees = r.e.dot(r.C.ldlt().solve(r.e));
             if (not std::isfinite(nees)) { ++n_nostate; ++n_fail; std::printf("  seed %2u: FAILED, non-finite covariance\n", seed); continue; }
             ++n_state; sum_nees += nees;
+            own_sum += r.own_e; own_e2 += r.own_e * r.own_e; if (r.own_var > 0.0) own_z2 += r.own_e * r.own_e / r.own_var;
             for (int a = 0; a < 3; ++a) { sum_z2[a] += r.e(a) * r.e(a) / r.C(a, a); sum_e2[a] += r.e(a) * r.e(a); }
             std::printf("  seed %2u: births %d updates %d unconverged %d first-capped %d  NEES %.3f  err (w,h,H) %+.4f %+.4f %+.4f%s%s\n", seed, r.births, r.updates,
                         r.unconverged, int(r.first_capped), nees, r.e(0), r.e(1), r.e(2), r.note.empty() ? "" : "  REPORTED: ", r.note.c_str());
@@ -443,6 +471,7 @@ int main(int argc, char** argv)
         bool pass = n_fail == 0;
         std::printf("seeds: %d run, %d with a belief, %d failed (births / state)\n", kSeeds, n_state, n_fail);
         std::printf("births total %d (%d seeds), updates %d, unconverged %d, first update capped in %d seeds\n", tot_births, kSeeds, tot_up, tot_unconv, any_first_capped);
+        std::printf("looks used %d of %d\n", tot_up, kSeeds * 72);   // 12-28: a card can pass while the engine refuses the object's later looks (mirror)
         if (n_state > 0)
         {
             const int N = n_state;   // the ANEES is over the seeds that have a belief
@@ -463,6 +492,13 @@ int main(int argc, char** argv)
                 const bool closer = rms < prior_err[a];
                 std::printf("size %s: rms error %.4f m, the prior's %.4f m: %s\n", nm[a], rms, prior_err[a], closer ? "closer" : "NOT CLOSER");
                 pass = pass and closer;
+            }
+            if (hangs and esd > 0.0f)
+            {
+                const double rms = std::sqrt(own_e2 / N), was = std::abs(offset_sd * esd);
+                std::printf("own height: mean error %+.4f m, rms %.4f m, the prior's %.4f m: %s; ANEES %.3f [%.3f, %.3f]\n", own_sum / N, rms, was, rms < was ? "closer" : "NOT CLOSER",
+                            own_z2 / N, lo1 / N, hi1 / N);
+                pass = pass and rms < was;
             }
             if (tot_unconv > 0) std::printf("REPORTED: %d of %d updates hit the solver's 25-step cap (their views are not counted as evidence)\n", tot_unconv, tot_up);
             std::printf("worst error ratio %.2f\n", std::sqrt(*std::max_element(sum_z2, sum_z2 + 3) / N));

@@ -232,14 +232,17 @@ struct CountableBeliefParams
     // extent_m. rests_on_support: the base is the top of whatever THIS instance rests on, a belief (support_base_m,
     // support_base_var: the support mixture's moment-matched base, countable_support_mixture.h) — z ∈ [b, H]. The config seeds
     // these at birth (CountableConfig::birth_span); every z-band site reads span() off the instance's params, never the config.
-    // Four flat members rather than one VerticalSpan so a dump keeps decoding `vertical_extent_m` by name (countable_replay.h).
+    // Flat members rather than one VerticalSpan so a dump keeps decoding `vertical_extent_m` by name (countable_replay.h).
     float vertical_extent_m = -1.0f;
     bool  rests_on_support  = false;
     float support_base_m    = 0.0f;
     float support_base_var  = 0.0f;
-    rc::countable::VerticalSpan span() const { return {vertical_extent_m, rests_on_support, support_base_m, support_base_var}; }
+    float vertical_extent_var = 0.0f;   // hangs: the variance of THIS object's own height (12-28); 0 = a class constant
+    rc::countable::VerticalSpan span() const
+    { return {vertical_extent_m, rests_on_support, support_base_m, support_base_var, vertical_extent_var}; }
     void set_span(const rc::countable::VerticalSpan& s)
-    { vertical_extent_m = s.extent_m; rests_on_support = s.rests; support_base_m = s.base_m; support_base_var = s.base_var; }
+    { vertical_extent_m = s.extent_m; rests_on_support = s.rests; support_base_m = s.base_m; support_base_var = s.base_var;
+      vertical_extent_var = s.extent_var; }
     // OF1 Task 7: σ_c (m), the contact between a resting body's bottom face and its support's top (Model.SupportContactSigmaM; the
     // builder sets it for a rests_on class only). Read only when span().rests_on(); 0 = no contact term.
     float support_contact_sigma_m = 0.0f;
@@ -838,6 +841,8 @@ public:
     // OF1 Task 8: the support mixture's staged base (countable_support_stager.h) — b̄, σ_b² of THIS instance's span. Only a rests_on
     // span reads them; the agent stages them before every update of a rests_on instance and never calls this for any other class.
     void set_support_base(float base_m, float base_var) { params_.support_base_m = base_m; params_.support_base_var = base_var; }
+    // 12-28: the own height of a hanging object (countable_own_height.h), staged before every update of a class that learns it.
+    void set_own_height(float extent_m, float extent_var) { params_.vertical_extent_m = extent_m; params_.vertical_extent_var = extent_var; }
     // Refuses (throws std::logic_error) a change in whether the class declares proportions: the engine was chosen for it.
     void set_params(const CountableBeliefParams& p)
     {

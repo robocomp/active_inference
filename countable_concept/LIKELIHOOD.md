@@ -24,6 +24,10 @@ built · **GAP** missing, or the code does something else.
 ## 1. State
 
 - Box θ = (cx, cy, H, w, h, yaw), room frame. H is the height; w and h are the extents along the box's x and y.
+- A hanging object spans [H − e, H]. Its own height e is a constant of the class, or, when the class states a spread
+  (`extent_std_m`, the mirror, 12-28), a Gaussian learned per object beside θ (`countable_own_height.h`).
+- What is GIVEN OUT (graph, viewer, controller) is θ's place and yaw as they come, with the object's own width, depth and height
+  as they were the last time the robot stood still (owner's rule 12-28, `countable_given_shape.h`). θ itself keeps learning.
 - Existence e ∈ {0, 1}, with two factors:
   - occupancy log-odds L_occ;
   - class log-odds L_cls.
