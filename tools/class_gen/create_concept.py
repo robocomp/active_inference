@@ -102,6 +102,7 @@ def real_stages(cls: str, repo: Path, bin_dir, ollama_url: str = None, model: st
         try:
             fb = Path(staged) / "class_prior_feedback.json"
             cp = class_knowledge.class_size_prior(cls, cache=Path(staged) / "class_prior.json",
+                                                  hangs=sk["model"]["support"] == "hangs",
                                                   objections=json.loads(fb.read_text(encoding="utf-8")) if fb.exists() else (),
                                                   log_path=Path(staged) / "class_prior_log.jsonl")
         except Exception as e:

@@ -26,17 +26,29 @@ SCHEMA = {"type": "object",
                                                                      "note": {"type": "string"}},
                                     "required": ["width", "depth", "note"], "additionalProperties": False}},
           "required": ["width", "depth", "height", "note", "p_against_wall", "wall_note", "layers"], "additionalProperties": False}
+
+
+def schema(hangs: bool = False) -> dict:
+    """A class that hangs on a wall is also asked for the height of its top above the floor (12-28)."""
+    if not hangs:
+        return SCHEMA
+    return {**SCHEMA, "properties": {**SCHEMA["properties"], "top": DIM}, "required": [*SCHEMA["required"], "top"]}
+
+
 # the envelope keys of the family hyperpriors (predictive.ENVELOPE_KEYS)
 KEYS = {"width": "w", "depth": "d", "height": "H"}
 
 
-def prompt(cls: str, objections: list[str] = ()) -> str:
+def prompt(cls: str, objections: list[str] = (), hangs: bool = False) -> str:
+    height = ("height = its own vertical size, from its lowest to its highest point (NOT its height above the floor), 'top' = the height of its "
+              "highest point above the floor when it is mounted as it normally is" if hangs else
+              "height = from the floor or supporting surface to its highest point")
     again = ("A reviewer objected to a card built on an earlier answer to this question. Judge each objection, and correct the numbers where it is "
              "right: " + " | ".join(objections) + " ") if objections else ""
     return (f"A home robot builds a prior over the size of household objects of the class '{cls.replace('_', ' ')}'. "
             "Give the typical overall OUTER dimensions of this class across its common household variants, in metres: "
             "width = the longer horizontal side as it normally stands (for seating, along the back), depth = the other horizontal side "
-            "(front to back), height = from the floor or supporting surface to its highest point. For each give the mean, the "
+            f"(front to back), {height}. For each give the mean, the "
             "standard deviation across those variants, and a plausible min-max range (not one particular product). "
             "The robot models the object as ONE rectangular box, so describe only the variants a single box fits; leave out "
             "L-shaped, sectional, corner or attached-extension forms and any piece not normally found in a home. "
@@ -55,9 +67,9 @@ def _line(text) -> str:
     return " ".join(str(text).split())
 
 
-def validate(reply: dict) -> dict[str, dict]:
+def validate(reply: dict, hangs: bool = False) -> dict[str, dict]:
     out = {}
-    for name, key in KEYS.items():
+    for name, key in {**KEYS, **({"top": "top"} if hangs else {})}.items():
         e = reply[name]
         mean, sd, lo, hi = (float(e[k]) for k in ("mean", "sd", "min", "max"))
         if not (0.0 < lo < mean < hi and sd > 0.0):
@@ -65,6 +77,8 @@ def validate(reply: dict) -> dict[str, dict]:
         out[key] = {"mean": mean, "sd": sd, "min": lo, "max": hi,
                     "source": f"{claude_fallback.CLAUDE_MODEL} asked for the class's typical size by its label alone; "
                               f"note: {_line(reply.get('note', ''))}"}
+    if hangs and not out["top"]["mean"] > out["H"]["mean"]:
+        raise ValueError(f"class prior top {out['top']['mean']}: a hanging object of height {out['H']['mean']} would reach below the floor")
     p = float(reply["p_against_wall"])
     if not 0.0 < p < 1.0:
         raise ValueError(f"class prior p_against_wall must be in (0, 1), got {p}")
@@ -80,11 +94,14 @@ def validate(reply: dict) -> dict[str, dict]:
     return out
 
 
-def class_size_prior(cls: str, cache: Path | None = None, client=None, log_path=None, objections: list[str] = ()) -> dict[str, dict]:
-    """{"w"|"d"|"H": {mean, sd, min, max, source}}. Reads `cache` if it exists, else asks Claude once and writes it."""
+def class_size_prior(cls: str, cache: Path | None = None, client=None, log_path=None, objections: list[str] = (),
+                     hangs: bool = False) -> dict[str, dict]:
+    """{"w"|"d"|"H"[|"top"]: {mean, sd, min, max, source}}. Reads `cache` if it answers the question, else asks Claude once and writes it."""
     if cache is not None and Path(cache).exists():
-        return json.loads(Path(cache).read_text(encoding="utf-8"))
-    out = validate(json.loads(claude_fallback.claude_chat(prompt(cls, objections), SCHEMA, client=client, log_path=log_path)))
+        kept = json.loads(Path(cache).read_text(encoding="utf-8"))
+        if hangs == ("top" in kept):   # the draft can change its support between review rounds: "height" then means another thing
+            return kept
+    out = validate(json.loads(claude_fallback.claude_chat(prompt(cls, objections, hangs), schema(hangs), client=client, log_path=log_path)), hangs)
     if cache is not None:
         Path(cache).write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
     return out

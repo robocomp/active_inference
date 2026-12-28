@@ -288,7 +288,7 @@ def test_main_no_examples_and_raw_log(monkeypatch, tmp_path):
     assert json.loads(out.read_text())["class"] == "toilet"
 
 
-@pytest.mark.parametrize("support", ["leg_supported", "counter_top", "resolved", "hangs"])
+@pytest.mark.parametrize("support", ["leg_supported", "counter_top", "resolved"])
 def test_support_the_engine_cannot_load_is_rejected(support):
     """Card bench 12-17: the blind chair draft chose leg_supported, which the schema allows but countable_config.cpp refuses at load
     ("countable_concept models floor_anchored, hangs and rests_on only"); counter_top is retired (OF1); hangs needs an extent below H

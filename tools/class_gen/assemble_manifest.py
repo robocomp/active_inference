@@ -23,6 +23,7 @@ from scipy import stats  # noqa: E402
 
 REPO = HERE.parents[1]
 TEMPLATE_CLASS = "toilet"  # the countable agent's config and the box-model constants are copied from here
+TOP = "top"   # a hanging class: the height of its highest point above the floor. Its H is then its own vertical size
 ENVELOPE = ("H", "w", "d")  # the fitted box: height, width (local X), depth (local Y)
 _OPS = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
 
@@ -92,11 +93,15 @@ def resolve_numbers(sk: dict, sources_tsv, proto_dims, owner_dir: Path | None = 
     overrides (owner_priors/<slug>.toml), which replace a quantity's derived predictive; the derived one is kept under 'source_derived'."""
     nums = predictive.numbers_for(Path(sources_tsv), sk["class"], sk["family"], list(proto_dims),
                                   aliases={v: k for k, v in envelope_names(sk).items()}, class_prior=class_prior)
+    hangs = sk["model"]["support"] == "hangs"
+    if hangs and class_prior and "top" in class_prior:   # where it is mounted: no product sheet gives it
+        nums[TOP] = {**predictive.knowledge_prior(class_prior[TOP]), "reason": "a mounting height, not a product size", "n_sources": 0,
+                     "cited": [], "refused": []}
     ov_path = (owner_dir or OWNER_DIR) / f"{slug(sk['class'])}.toml"
     if ov_path.exists():
         with open(ov_path, "rb") as f:
             ov = tomllib.load(f)
-        known = set(envelope_names(sk).values()) | {m["quantity"] for m in sk["measurements"]}
+        known = set(envelope_names(sk).values()) | {m["quantity"] for m in sk["measurements"]} | ({TOP} if hangs else set())
         for q, e in ov.items():
             if q not in known:
                 raise AssembleError(q, f"owner override in {ov_path.name} names no quantity of the skeleton (known: {sorted(known)})")
@@ -132,6 +137,8 @@ def resolve_numbers(sk: dict, sources_tsv, proto_dims, owner_dir: Path | None = 
             raise AssembleError(q, f"no sources in the table and no family hyperprior ({e})") from e
         d.update({"reason": "no rows in the sources table", "n_sources": 0, "cited": [], "refused": []})
         nums[q] = d
+    if hangs and TOP not in nums:
+        raise AssembleError(TOP, "a hanging class needs the height of its top above the floor: no class knowledge and no owner value")
     for q, d in nums.items():
         if d["sd"] is None:
             raise AssembleError(q, "predictive sd is not finite")
@@ -205,9 +212,10 @@ def build_manifest(sk: dict, nums: dict[str, dict], family_prior: dict, provenan
     env = {**{k: v["mean"] for k, v in nums.items()}, **RESERVED}
     en = envelope_names(sk)
     H, w, d = nums[en["H"]], nums[en["w"]], nums[en["d"]]
-    if H.get("band_top_999") is None:
-        raise AssembleError(en["H"], "no band top (n too small for a finite predictive)")
-    hmin, hsoft = height_lower_bound(H), H["sd"]
+    T, tq = (nums[TOP], TOP) if support == "hangs" else (H, en["H"])   # the engine's H is the top above the floor
+    if T.get("band_top_999") is None:
+        raise AssembleError(tq, "no band top (n too small for a finite predictive)")
+    hmin, hsoft = height_lower_bound(T), T["sd"]
     const = f'why = "box-model constant copied from {TEMPLATE_CLASS}"'
     flagged_conv = "FLAG: uncited convention copied from toilet"
     o = []
@@ -219,14 +227,16 @@ def build_manifest(sk: dict, nums: dict[str, dict], family_prior: dict, provenan
     mdl = sk["model"]
     o.append(f'[model]\nshape = "{mdl["shape"]}"\nsupport = "{support}"\nstate = ["cx", "cy", "H", "w", "h", "yaw"]\n'
              f'symmetry = "{mdl["symmetry"]}"\nopens = "{mdl["opens"]}"\n')
-    o.append(f'[model.geometry]\nsupport = "{support}"\nz_top_m = {_f(H["mean"])}\nextent_m = {_f(H["mean"])}\nfrom = "nominal"\n'
-             f'why = {_s(_why(en["H"], H))}\n')
+    o.append(f'[model.geometry]\nsupport = "{support}"\nz_top_m = {_f(T["mean"])}\nextent_m = {_f(H["mean"])}\n'
+             + (f'extent_std_m = {_f(H["sd"])}   # the own height is learned per object from extent_m with this spread; without this line it is a constant of the class\n'
+                if support == "hangs" else "")
+             + f'from = "nominal"\nwhy = {_s((f"own height {en['H']}: " if support == "hangs" else "") + _why(en["H"], H))}\n')
     o.append(f'[prior.footprint]\nkind = "gaussian"\ndims = ["w", "h"]\nmean_m = {_f(w["mean"])}\nstd_m = {_f(w["sd"])}\n'
              f'depth_mean_m = {_f(d["mean"])}\ndepth_std_m = {_f(d["sd"])}\nfrom = "nominal"\n'
              f'why = {_s("width: " + f"w = skeleton quantity {en['w']}: " + _why(en["w"], w) + f" || depth = skeleton quantity {en['d']}: " + _why(en["d"], d))}\n')
-    o.append(f'[prior.height]\nkind = "gaussian"\ndims = ["H"]\nmean_m = {_f(H["mean"])}\nstd_m = {_f(H["sd"])}\n'
-             f'band_top_m = {_f(H["band_top_999"])}   # compute band at the CHOSEN 0.999 coverage level\nfrom = "nominal"\n'
-             f'why = {_s(_why(en["H"], H))}\n')
+    o.append(f'[prior.height]\nkind = "gaussian"\ndims = ["H"]\nmean_m = {_f(T["mean"])}\nstd_m = {_f(T["sd"])}\n'
+             f'band_top_m = {_f(T["band_top_999"])}   # compute band at the CHOSEN 0.999 coverage level\nfrom = "nominal"\n'
+             f'why = {_s(_why(tq, T))}\n')
     o.append(f'[prior.depth_observability]\nkind = "conditional_precision"\ndim = "h"\nprecision = 20000.0\nobserved_band_m = 0.10\n'
              f'from = "nominal"\nwhy = "sensor-geometry constant, the same on every box card (toilet, bed, nightstand, refrigerator): '
              f'a view whose cloud spreads less than observed_band_m in depth is ONE flat face, so depth is held at the class prior until a '
@@ -350,6 +360,9 @@ def review(sk, nums, parts, agent_id, provenance=None, class_prior=None) -> str:
         top = _f(d["band_top_999"]) if d["band_top_999"] is not None else "-"
         L.append(f"| {q} | {d['n']} | {d.get('n_sources', d['n'])} | {_f(d['mean'])} | {_f(d['sd'])} | {top} | "
                  f"{label.get(d['from'], 'sources')} |")
+    if sk["model"]["support"] == "hangs":
+        L.append(f"\nHangs on a wall: {TOP} is the height of its highest point above the floor, H its own vertical size. Each object's own height is learned, "
+                 "from the typical one and its spread, like its top, width, depth and place.")
     L.append("\n## Refused sources\n")
     ref = [(q, r) for q, d in nums.items() for r in d["refused"]]
     L += [f"- {q}: {r[0].get('maker')} {r[0].get('product')} — {r[1]}" for q, r in ref] or ["- none"]
@@ -389,7 +402,7 @@ def assemble(skeleton, sources_tsv, out_dir, proto_dims=(), agent_id=None, prove
     manifest = out / f"{cls}.concept.toml"
     manifest.write_text(text.replace("@AGENT_ID@", str(agent_id)), encoding="utf-8")
     en = envelope_names(sk)
-    W, D, H = nums[en["w"]], nums[en["d"]], nums[en["H"]]
+    W, D, H = nums[en["w"]], nums[en["d"]], nums[TOP if sk["model"]["support"] == "hangs" else en["H"]]
     tied = {"AI2PriorFootprintM": W["mean"], "AI2PriorFootprintStd": W["sd"], "AI2PriorDepthM": D["mean"],
             "AI2PriorDepthStd": D["sd"], "AI2PriorHeightM": H["mean"], "AI2PriorHeightStd": H["sd"],
             "BirthWidthM": W["mean"], "BirthDepthM": D["mean"], "BirthHeightM": H["mean"], "SelectBandTopM": H["band_top_999"],
@@ -413,10 +426,12 @@ def main(argv=None) -> int:
     ap.add_argument("--out", required=True)
     ap.add_argument("--proto-dims", type=float, nargs="*", default=[])
     ap.add_argument("--agent-id", type=int)
+    ap.add_argument("--class-prior", type=Path, help="the class's sizes from model knowledge (class_prior.json, class_knowledge.py)")
     a = ap.parse_args(argv)
     pp = Path(a.skeleton).with_suffix(".provenance.json")  # written by draft_structure's CLI next to the skeleton
+    cp = json.loads(a.class_prior.read_text(encoding="utf-8")) if a.class_prior else None
     prov = json.loads(pp.read_text(encoding="utf-8")) if pp.exists() else None
-    print(f"wrote {assemble(a.skeleton, a.sources, a.out, a.proto_dims, a.agent_id, prov)}")
+    print(f"wrote {assemble(a.skeleton, a.sources, a.out, a.proto_dims, a.agent_id, prov, class_prior=cp)}")
     return 0
 
 

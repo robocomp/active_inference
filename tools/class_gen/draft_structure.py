@@ -47,7 +47,7 @@ _IDENT = re.compile(r"[a-z_]+")
 _DIV = re.compile(r"\{([A-Za-z_]+)\}\s*/\s*\{([A-Za-z_]+)\}")
 _PART_FIELDS = ("x_f", "y_f", "w_f", "h_f", "z0_f", "z1_f")
 # The supports a staged manifest can be LOADED with (countable_config.cpp + what assemble_manifest writes): see validate().
-ASSEMBLED_SUPPORTS = ("floor_anchored",)
+ASSEMBLED_SUPPORTS = ("floor_anchored", "hangs")
 
 
 class SkeletonError(Exception):
@@ -89,18 +89,20 @@ def validate(sk) -> dict:
             raise SkeletonError(k, "missing")
     if not isinstance(sk["class"], str) or not sk["class"]:
         raise SkeletonError("class", "must be a non-empty string")
-    _enum(sk, "family", ["floor_furniture", "on_furniture", "floor_plant"], "")
+    _enum(sk, "family", ["floor_furniture", "on_furniture", "floor_plant", "wall_mounted"], "")
     _enum(sk, "mobility", ["movable", "built_in"], "")
     m = sk["model"]
     _enum(m, "shape", ["solid_box", "hollow_plate"], "model")
     _enum(m, "support", ["floor_anchored", "leg_supported", "hangs", "counter_top", "resolved"], "model")
     if m["support"] not in ASSEMBLED_SUPPORTS:
         # countable_config.cpp refuses at load what it does not model ("countable_concept models floor_anchored, hangs and rests_on
-        # only"; counter_top retired by OF1); of those, assemble_manifest writes a loadable manifest for floor_anchored only: hangs
-        # needs [model.geometry] extent_m below H and rests_on a [model.rests_on] block, neither generated (card bench 12-17).
+        # only"; counter_top retired by OF1); of those, assemble_manifest writes a loadable manifest for floor_anchored and, since 12-28, for
+        # hangs on a wall ([model.geometry] extent_m below the top); rests_on needs a [model.rests_on] block, not generated.
         raise SkeletonError("model.support", f"{m['support']!r}: the countable engine loads floor_anchored, hangs and rests_on only, and "
-                            "this generator assembles floor_anchored only (an object whose legs stand on the floor is floor_anchored; "
+                            "this generator assembles floor_anchored and hangs only (an object whose legs stand on the floor is floor_anchored; "
                             "the parts carry the legs)")
+    if (m["support"] == "hangs") != (sk["family"] == "wall_mounted"):
+        raise SkeletonError("model.support", "support hangs if and only if family wall_mounted")
     _enum(m, "symmetry", ["none", "c2v"], "model")
     _enum(m, "opens", ["front", "none"], "model")
     a = sk["attachment"]
@@ -108,6 +110,8 @@ def validate(sk) -> dict:
     _enum(a, "face", ["back", "none"], "attachment")
     if (a["kind"] == "none") != (a["face"] == "none"):
         raise SkeletonError("attachment", "kind none if and only if face none")
+    if m["support"] == "hangs" and a["kind"] != "wall_flush":
+        raise SkeletonError("attachment", "a wall_mounted object has its back flush with the wall: wall_flush/back")
     if type(sk["alignment_fold"]) is not int or sk["alignment_fold"] not in (2, 4):
         raise SkeletonError("alignment_fold", "must be the integer 2 or 4")
     if sk["clearance_face"] not in ("front", "none"):
@@ -287,7 +291,8 @@ Rules:
     same placeholder for the envelope width and depth, e.g. "{{pot_d}}/{{footprint}}" for both). Otherwise it is rejected.
     alignment_fold = 4 means the yaw is known mod 90 degrees against the room axes; 2 (mod 180) is only for "none".
   * family follows SUPPORT: "floor_furniture" stands on the floor as furniture, "on_furniture" rests on top of other furniture,
-    "floor_plant" is a plant standing on the floor. Do not pick the family from the object's category alone.
+    "floor_plant" is a plant standing on the floor, "wall_mounted" hangs on a wall with nothing under it (support "hangs", attachment
+    wall_flush/back; its envelope height is its own size from its lowest to its highest point, z 0 = its lower edge). Do not pick the family from the object's category alone.
   * mobility: "built_in" = plumbed in, wired in or fixed to the building, so it only moves in a renovation; "movable" = people can
     rearrange it. It decides how often the robot expects the object to have moved.
 - Naming: a measured quantity used on its own in a part field is a fraction and its name must contain "_over_" or end in

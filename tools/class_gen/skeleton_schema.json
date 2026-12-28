@@ -5,7 +5,7 @@
   "required": ["class", "family", "mobility", "model", "attachment", "alignment_fold", "clearance_face", "parts", "measurements", "rationale"],
   "properties": {
     "class": {"type": "string"},
-    "family": {"enum": ["floor_furniture", "on_furniture", "floor_plant"]},
+    "family": {"enum": ["floor_furniture", "on_furniture", "floor_plant", "wall_mounted"]},
     "mobility": {"enum": ["movable", "built_in"]},
     "model": {
       "type": "object", "additionalProperties": false,

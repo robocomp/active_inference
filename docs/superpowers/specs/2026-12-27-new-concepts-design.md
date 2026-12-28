@@ -133,3 +133,31 @@ the A1 tapes for agents that do not use them. Items 1 and 3 need no engine chang
 1. Bathtub first and armchair second, instead of armchair first?
 2. The two engine changes as one `engine-v2.8`?
 3. `layer_spread_m` from model knowledge, flagged, when no source gives it?
+
+## Amendment 2026-12-28: objects that hang on a wall (mirror)
+
+The owner asked for the mirror. The engine can hold a hanging object already (the hood): its body spans from its top H down by a fixed vertical size
+e, then a constant of its class. The generator could not write such a card and the fit gate refused it. What changes:
+
+- **Structure.** New family `wall_mounted`, tied to support `hangs`: neither is accepted without the other, and the back must be flush with a wall. In
+  the skeleton "height" is still the object's own size from its lowest to its highest point.
+- **Numbers.** The size question asks one thing more for these classes: the height of the object's top above the floor. That is the card's
+  `[prior.height]`; the object's own height becomes `[model.geometry].extent_m`. No catalogue gives the mounting height, so without the class
+  knowledge the card fails and says so. The spread of the own height is written as `extent_std_m`.
+- **Fit gate.** The birth band is the body's, [H - e, H], and the test object hangs. It is wrong in every size by the same number of standard
+  deviations as before, its own height included, so the gate tests an object that is taller than the class constant.
+- **Own height, learned per object** (owner's yes, 2026-12-28: "yes, make the engine learn each hanging object's own height"). A class that states
+  `extent_std_m` gives each object a Gaussian belief on e beside the six numbers, staged before each update as a resting body's base is
+  (`countable_own_height.h`). It starts at the class's typical height and spread; a look not cut by the image border measures the span between the two
+  edges, with the detector's edge error shared by looks from the same place. A class that states no spread (the hood) keeps its constant.
+  Why it was needed: with a constant, a mirror 22 cm taller than typical had 23 of its 1,440 looks used and its top 12.5 cm wrong. Learned: 1,312 used,
+  top 2.0 cm, own height 1.2 cm, and its stated uncertainty is right (mean squared error over variance 0.87).
+  Approximations: the face is evenly covered by points; a partly hidden object is read as shorter; the edge error is not shared with the engine's own
+  camera bias; the developer's answers cannot yet set this height.
+- **Fit gate, looks.** A hanging object is met at eye height, so its faces give points as large as they look, not evenly. The test in the suite also
+  requires that most looks are used: the first version of this card passed on 23.
+- **Found, not fixed.** An object SMALLER than typical keeps the typical width: a mirror 0.5 m wide in a class of 0.7 m ends at 0.7 m, with or without
+  the learned height, and the toilet hardly shrinks either. The gate tries the larger side only.
+- **Risks to watch live.** A mirror is about 3 cm deep, less than the slack (5 cm) with which the engine lets the wall explain a point. In Webots the
+  mirror is a flat surface to the depth camera; a real camera sees the reflected room behind it.
+- `rests_on` (monitor, cup, vase) and objects hanging from the ceiling are still refused.

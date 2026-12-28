@@ -87,3 +87,14 @@ source = "uncited convention: a potted floor plant is moved about quarterly, by 
 [floor_plant.class]
 p_label_true = 0.8
 source = "uncited convention: the countable classes' default label reliability (owner 2026-11-14)"
+
+# wall_mounted (12-28): objects hanging on a wall with nothing under them (mirror). No size tables on purpose: no source was read for them, so a
+# class without its own sizes fails instead of borrowing another family's.
+[wall_mounted.permanence]
+move_rate_per_day = 0.0014   # about once in two years (1/730)
+move_scale_m = 0.5
+move_scale_rad = 0.1
+source = "uncited convention: an object hung on a wall is rehung about once in two years, by about half a metre along it, and stays parallel to it. Not measured, not from a source."
+[wall_mounted.class]
+p_label_true = 0.8
+source = "uncited convention: the countable classes' default label reliability (owner 2026-11-14)"
