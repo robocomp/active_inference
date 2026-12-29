@@ -488,7 +488,7 @@ void ChatSession::concept_handle(const ConceptLoop::Action& act)
                              QDir(concept_run_dir_).absoluteFilePath("description.txt"), "--repo", repo.absolutePath(),
                              "--ollama-url", cfg_.llm.url, "--model", cfg_.llm.model};
             if (cfg_.llm_backend == "anthropic") args << "--llm" << "claude";   // Gemma may be unloaded: the card is drafted on Claude
-            window_->append_system(QStringLiteral("I am preparing the concept of a %1. It takes some minutes; nothing else stops meanwhile.").arg(q(act.text)));
+            say_now(std::format("Yes received. I am creating the concept of {} now. It takes a minute or two, and I will tell you how it ends.", concept_names::with_article(act.text)));   // in the robot's own voice: as a grey system line it was missed (12-29)
             concept_run_driver(ConceptDriver::create, args);
             break;
         }
