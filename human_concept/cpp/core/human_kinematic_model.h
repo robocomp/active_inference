@@ -108,15 +108,18 @@ private:
     SegmentLengths L_;
 };
 
-// Online per-person bone-length calibration: EMA the scalar segment lengths in `L` toward the limb
-// distances measured from observed keypoints `kp` (room frame), weight `alpha` on the new measurement.
-// A segment is only updated when BOTH its endpoints are finite AND (if `conf` is given) above
-// `min_conf` [0,100] — so a low-confidence keypoint doesn't corrupt the calibrated lengths. Face
-// offsets are left untouched. Sanity-bounds each measurement to [5cm, 1.2m].
-using CalibrationFlags = std::array<bool,7>;
+// Each shared segment learns independently. Keep provisional lengths local
+// until enough consistent samples have arrived to publish a fixed median.
+struct BoneCalibration
+{
+    static constexpr unsigned window = 15;
+    std::array<std::array<float, window>, 7> samples{};
+    std::array<unsigned, 7> count{};
+    bool ready(unsigned i) const { return count[i] == window; }
+};
 void calibrate_lengths(SegmentLengths &L, const KpArray &kp,
                        const std::optional<std::array<float, NUM_KP>> &conf,
-                       float min_conf, float alpha, CalibrationFlags& initialized);
+                       float min_conf, float alpha, BoneCalibration& calibration);
 
 // ---------------- joint limits ----------------
 // Per-group [min, max] in radians (positions for lb_x/lb_z are in meters).

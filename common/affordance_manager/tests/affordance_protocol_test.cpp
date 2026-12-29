@@ -676,6 +676,109 @@ void room_key_of_target(TestFailure &failure)
     failure.expect(n and rc::affordance::target_doors(*graph, *n).empty(), "no door on the chain");
 }
 
+// A lasting contract (track a person) has no completion and no timeout, and must arrive that way at the executor.
+void lasting_contract_round_trips(TestFailure &failure)
+{
+    auto [graph, room_id] = create_graph_fixture();
+    rc::AffordanceManager a{"aff_a"};
+    failure.expect(a.publish_target(graph, room_id, 1.f, 1.f, 0.f, 0.5f), "publish failed");
+    auto n = graph->get_node("aff_a");
+    if (not n) { failure.expect(false, "aff_a is missing"); return; }
+
+    using rc::affordance::Contract;
+    rc::affordance::write_contract(*graph, *n, Contract::orient().valid("human_here_p").lasting());
+    graph->update_node(*n);
+    // "person" has a type default WITH clauses and a 20 s timeout: neither may come back.
+    const auto c = rc::affordance::read_contract(*graph->get_node("aff_a"), "person");
+    failure.expect(c.lasting, "lasting must round-trip");
+    failure.expect(c.timeout_ms == 0.f and c.goal.empty(), "a lasting contract has no timeout and no clause");
+    failure.expect(c.valid_attr == "human_here_p" and c.policy == rc::affordance::Policy::Orient, "valid/policy must round-trip");
+
+    rc::affordance::write_contract(*graph, *n, Contract::reach());
+    graph->update_node(*n);
+    failure.expect(not rc::affordance::read_contract(*graph->get_node("aff_a"), "person").lasting, "a plain contract is not lasting");
+}
+
+// Owner's rule 2026-12-27: watching and following a person is never the robot's own choice, however good the offer looks.
+void a_person_is_never_tracked_by_default(TestFailure &failure)
+{
+    for (const std::string kind : {"track", "follow"})
+    {
+        auto [graph, room_id] = create_graph_fixture();
+        const auto name = "aff_person_0_" + kind;
+        rc::AffordanceManager producer{name};
+        rc::AffordanceManager controller;
+        failure.expect(producer.publish_target(graph, room_id, 1.f, 1.f, 0.f, 5.f), "publish " + name + " failed");
+        auto n = graph->get_node(name);
+        if (not n) { failure.expect(false, name + " is missing"); return; }
+        graph->add_or_modify_attrib_local<aff_kind_att>(*n, kind);
+        graph->update_node(*n);
+
+        failure.expect(not controller.select_target(graph).has_value(), name + " alone on offer must not be selected");
+        expect_protocol_state(graph, name, false, true, failure);
+        controller.set_required_name(name);
+        const auto sel = controller.select_target(graph);
+        failure.expect(sel.has_value() and sel->node_name == name, name + " must be selected when an order names it");
+        controller.set_required_name("");
+        failure.expect(not controller.select_target(graph).has_value(), name + " must stop when the order ends");
+    }
+}
+
+// Asked again after the person was lost: the producer re-offers the same (constant) target, and the rule against doing the
+// same thing twice in a row must not refuse the only thing the order names.
+void a_lost_person_can_be_tracked_again(TestFailure &failure)
+{
+    auto [graph, room_id] = create_graph_fixture();
+    const std::string name = "aff_person_0_track";
+    rc::AffordanceManager producer{name};
+    rc::AffordanceManager controller;
+    failure.expect(producer.publish_target(graph, room_id, 1.f, 1.f, 0.f, 0.f), "publish failed");
+    controller.set_required_name(name);
+    failure.expect(controller.select_target(graph).has_value(), "the order must be taken");
+    expect_protocol_state(graph, name, true, true, failure);
+    controller.mark_reached(graph, rc::affordance::Outcome::Lost);
+    const auto n = graph->get_node(name);
+    failure.expect(n and rc::affordance::read_outcome(*n) == rc::affordance::Outcome::Lost, "the outcome must say lost");
+    failure.expect(producer.publish_target(graph, room_id, 1.f, 1.f, 0.f, 0.f), "re-offer failed");
+    failure.expect(controller.select_target(graph).has_value(), "the second order must be taken too");
+
+    // stopped while executing: released, and offered again as it was
+    controller.set_required_name("");
+    controller.clear_current();
+    failure.expect(controller.release_execution_claim(graph), "a stopped order's claim must be released");
+    expect_protocol_state(graph, name, false, true, failure);
+}
+
+// An order can end while the controller drops its target in the same call (time over, "cancel", a move order, a click):
+// clear_current() has then moved the claim aside. Its claim is released BY NAME, and never anybody else's.
+void an_ended_order_releases_its_claim_by_name(TestFailure &failure)
+{
+    auto [graph, room_id] = create_graph_fixture();
+    const std::string track = "aff_person_0_track", other = "aff_table_1_approach";
+    rc::AffordanceManager person{track}, table{other}, controller;
+    failure.expect(person.publish_target(graph, room_id, 1.f, 1.f, 0.f, 0.f), "publish failed");
+    failure.expect(table.publish_target(graph, room_id, 2.f, 1.f, 0.f, 0.5f), "publish failed");
+    controller.set_required_name(track);
+    failure.expect(controller.select_target(graph).has_value(), "the order must be taken");
+    failure.expect(not controller.release_claim_named(graph, other), "a name we do not hold releases nothing");
+    expect_protocol_state(graph, track, true, true, failure);
+
+    controller.clear_current();                                  // the target was dropped, the claim is still on the node
+    expect_protocol_state(graph, track, true, true, failure);
+    failure.expect(controller.release_claim_named(graph, track), "the dropped claim must be released by its name");
+    expect_protocol_state(graph, track, false, true, failure);
+    failure.expect(not controller.release_claim_named(graph, track), "and only once");
+
+    // the next order is already being executed when the old one is released: it keeps its claim
+    failure.expect(controller.select_target(graph).has_value(), "taken again");
+    controller.clear_current();
+    controller.set_required_name(other);
+    failure.expect(controller.select_target(graph).has_value(), "the next order must be taken");
+    controller.release_claim_named(graph, track);
+    expect_protocol_state(graph, track, false, true, failure);
+    expect_protocol_state(graph, other, true, true, failure);
+}
+
 int main()
 {
     TestFailure failure;
@@ -699,6 +802,10 @@ int main()
         no_terms_unchanged(failure);
         term_cleared(failure);
         room_key_of_target(failure);
+        lasting_contract_round_trips(failure);
+        a_person_is_never_tracked_by_default(failure);
+        a_lost_person_can_be_tracked_again(failure);
+        an_ended_order_releases_its_claim_by_name(failure);
     }
     catch (const std::exception &e)
     {

@@ -1,0 +1,78 @@
+"""Isolated Webots Stage 1 trial rig adapter and FakeSupervisor."""
+
+from .adapter import (
+    DEFAULT_WEBOTS_SHADOW_ROOT,
+    IsolatedSession,
+    OwnedProcessTracker,
+    RigConfig,
+    RigError,
+    TrialResult,
+    TrialRigAdapter,
+    WorldPrerequisitesReport,
+    check_world_prerequisites,
+)
+from .fake_supervisor import FakeSupervisor, FakeSupervisorTcpServer
+from .poses import (
+    POSE_CATALOG,
+    PlacementError,
+    PoseSpec,
+    ResolvedPlacement,
+    VALID_YAW_DEGS,
+    WORLD_FURNITURE,
+    get_pose_spec,
+    resolve_placement,
+    verify_pose_support_matrix,
+)
+from .protocol import (
+    ClockDiscontinuityError,
+    ClockPair,
+    ClockPairer,
+    HeartbeatError,
+    InterruptedMissionError,
+    SupervisorError,
+    SupervisorProtocolError,
+    SupervisorTransport,
+    TcpSupervisorClient,
+)
+from .visibility import (
+    CameraIntrinsics,
+    ObstacleAABB,
+    VisibilityReport,
+    validate_visibility,
+)
+
+__all__ = [
+    "CameraIntrinsics",
+    "ClockDiscontinuityError",
+    "ClockPair",
+    "ClockPairer",
+    "DEFAULT_WEBOTS_SHADOW_ROOT",
+    "FakeSupervisor",
+    "FakeSupervisorTcpServer",
+    "HeartbeatError",
+    "InterruptedMissionError",
+    "IsolatedSession",
+    "ObstacleAABB",
+    "OwnedProcessTracker",
+    "POSE_CATALOG",
+    "PlacementError",
+    "PoseSpec",
+    "ResolvedPlacement",
+    "RigConfig",
+    "RigError",
+    "SupervisorError",
+    "SupervisorProtocolError",
+    "SupervisorTransport",
+    "TcpSupervisorClient",
+    "TrialResult",
+    "TrialRigAdapter",
+    "VALID_YAW_DEGS",
+    "VisibilityReport",
+    "WORLD_FURNITURE",
+    "WorldPrerequisitesReport",
+    "check_world_prerequisites",
+    "get_pose_spec",
+    "resolve_placement",
+    "validate_visibility",
+    "verify_pose_support_matrix",
+]

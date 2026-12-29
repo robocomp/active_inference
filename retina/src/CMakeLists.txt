@@ -44,6 +44,7 @@ LIST(APPEND SOURCES
   ../src/yolo_seg_detector.cpp
   ../src/seg_stage.cpp
   ../src/pose_stage.cpp
+  ../../common/view_atlas/view_encoder.cpp
   ../src/semantic_stage.cpp
   ../src/semantic_mask_stage.cpp
   ../src/semantic_stage_360.cpp

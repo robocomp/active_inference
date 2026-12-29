@@ -1,0 +1,7 @@
+# The person stands still while the robot turns: a drift that goes with the turning speed is the robot's, not theirs.
+start = [-7.2, 5.4]            # world frame, m
+speed = 0.8                    # m/s
+
+[[step]]
+do = "wait"
+seconds = 60

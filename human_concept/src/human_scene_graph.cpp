@@ -6,6 +6,7 @@
 #include "../../common/human_recognition.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <print>
@@ -38,6 +39,12 @@ Eigen::Vector3f HumanSceneGraph::pelvis_of(const human::KpArray& kp)
     // Fall back to the neck if both hips are missing.
     const Eigen::Vector3f neck = kp.row(KP::NECK).transpose();
     return neck;
+}
+
+float HumanSceneGraph::position_variance(const human::InferenceResult& r, float pose_cov_scale)
+{
+    const float tr = std::isfinite(r.uncertainty_trace) ? r.uncertainty_trace : 1.0f;
+    return std::clamp(pose_cov_scale * tr, 1e-4f, 1.0f);
 }
 
 std::vector<float> HumanSceneGraph::skeleton_mesh(const human::KpArray& kp)
@@ -116,10 +123,28 @@ void HumanSceneGraph::step_write_model(HumanInstance& inst, DSR::Node& node, flo
     const human::KpArray& pub_kp = inst.has_cmd ? inst.cmd_kp : r.kp_pred_aligned;
     G_->add_or_modify_attrib_local<mesh_vertices_att>(node, skeleton_mesh(pub_kp));
     const auto& rstate = inst.recognition;
+    const auto& lengths = inst.model.lengths();
+    std::vector<float> bones{lengths.upper_arm, lengths.lower_arm, lengths.thigh, lengths.calf,
+                             2*lengths.shoulder_offset_x, 2*lengths.hip_offset_x, lengths.torso};
+    for (size_t i=0; i<bones.size(); ++i)
+        if (!inst.calibrated.ready(i)) bones[i] = 0.f;
+    G_->add_or_modify_attrib_local<human_bones_m_att>(node, bones);
     G_->add_or_modify_attrib_local<human_posture_att>(node, rstate.posture);
     G_->add_or_modify_attrib_local<human_motion_att>(node, rstate.motion);
     G_->add_or_modify_attrib_local<human_speed_mps_att>(node, rstate.speed);
     G_->add_or_modify_attrib_local<human_posture_scores_att>(node, std::vector<float>(rstate.scores.begin(), rstate.scores.end()));
+    if (inst.track.started())
+    {
+        const auto now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        const double now = static_cast<double>(now_ms) * 1e-3;
+        const Eigen::Vector4f x = inst.track.state(now);
+        const Eigen::Matrix4f P = inst.track.covariance(now);
+        G_->add_or_modify_attrib_local<human_track_state_att>(
+            node, std::vector<float>{x(0), x(1), x(2), x(3), P(0, 0), P(0, 1), P(1, 1)});
+        G_->add_or_modify_attrib_local<human_track_stamp_ms_att>(node, static_cast<std::uint64_t>(now_ms));
+        G_->add_or_modify_attrib_local<human_here_p_att>(node, inst.track.here());
+    }
     G_->update_node(node);
 
     write_rt_pose(inst);
@@ -138,8 +163,9 @@ void HumanSceneGraph::write_rt_pose(HumanInstance& inst)
     constexpr float kMinWriteDistSq = 0.01f * 0.01f;
     const float dx = pelvis.x() - inst.last_written_x;
     const float dy = pelvis.y() - inst.last_written_y;
+    const float dz = pelvis.z() - inst.last_written_z;
     if (inst.last_written_x != std::numeric_limits<float>::max() and
-        dx * dx + dy * dy < kMinWriteDistSq)
+        dx * dx + dy * dy + dz * dz < kMinWriteDistSq)
         return;
 
     auto parent_opt = G_->get_node(inst.parent_id);
@@ -158,9 +184,7 @@ void HumanSceneGraph::write_rt_pose(HumanInstance& inst)
     // reformulation folds the pose into the belief (see plan / Pinocchio note).
     if (auto edge = G_->get_edge(inst.parent_id, inst.node_id, "RT"); edge.has_value())
     {
-        const float tr = std::isfinite(inst.last_result.uncertainty_trace)
-                             ? inst.last_result.uncertainty_trace : 1.0f;
-        const float pos_var = std::clamp(cfg_.pose_cov_scale * tr, 1e-4f, 1.0f);
+        const float pos_var = position_variance(inst.last_result, cfg_.pose_cov_scale);
         std::vector<float> cov_flat(36, 0.0f);
         for (int d = 0; d < 3; ++d) cov_flat[d * 6 + d] = pos_var;       // x,y,z
         for (int d = 3; d < 6; ++d) cov_flat[d * 6 + d] = 1.0f;          // rx,ry,rz (loosely constrained)
@@ -170,6 +194,7 @@ void HumanSceneGraph::write_rt_pose(HumanInstance& inst)
 
     inst.last_written_x = pelvis.x();
     inst.last_written_y = pelvis.y();
+    inst.last_written_z = pelvis.z();
 }
 
 }  // namespace rc

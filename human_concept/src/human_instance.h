@@ -8,6 +8,7 @@
  */
 
 #pragma once
+#include "person_track.h"
 #include "recognition.h"
 
 #include <chrono>
@@ -18,6 +19,7 @@
 #include <string>
 
 #include "../../common/object_affordance/object_affordance.h"   // rc::ObjectAffordance (SHARED)
+#include "../../common/pragmatic_affordance/pragmatic_affordance.h"   // rc::pragmatic::PragmaticAffordance (SHARED)
 #include "vfe_inference.h"        // rc::human::AInfLaplacePoseEstimator / InferenceResult
 #include "../../common/belief_stabilizer/belief_stabilizer.h"   // rc::StabilizerState
 
@@ -33,7 +35,7 @@ struct HumanInstance
     // see human::calibrate_lengths). The estimator references THIS model, so the fit uses this person's
     // proportions. Declared BEFORE the estimator so it outlives it; unordered_map keeps its address stable.
     human::HumanKinematicModel model;
-    human::CalibrationFlags calibrated{};
+    human::BoneCalibration calibrated{};
 
     // The active-inference belief: one stateful estimator per tracked person (mu carries across frames).
     std::unique_ptr<human::AInfLaplacePoseEstimator> estimator;
@@ -61,6 +63,12 @@ struct HumanInstance
     int   epistemic_cooldown = 0;
     float last_epistemic_gain = 0.0f;
 
+    // Where the person is, seen or not, and the offer to keep facing them (aff_<person>_track). An executor holds the
+    // person in the graph: see SpecificWorker::prune_absent_persons.
+    human::PersonTrack track;
+    pragmatic::PragmaticAffordance track_affordance;
+    int cycles_since_lost = 0;    // compute cycles in which "gone" was more probable than "here"
+
     human::Recognition recognition;
     int matched_frames   = 0;     // frames with fresh keypoints
     // Wall-clock of the previous fresh fit — the real inter-fit dt for the speed/accel limits (the
@@ -79,6 +87,7 @@ struct HumanInstance
 
     // Dead-band traces so a settled belief stops rewriting the node / RT edge.
     float last_written_x = std::numeric_limits<float>::max();
+    float last_written_z = std::numeric_limits<float>::max();
     float last_written_y = std::numeric_limits<float>::max();
 
     // Shared per-DOF belief stabiliser over the 17 pose DOFs (diagnostic / dashboard).

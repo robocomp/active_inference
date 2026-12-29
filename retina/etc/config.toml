@@ -115,6 +115,8 @@ tray_mask_polygon = [
 zed_thread_period_ms = 4
 
 [HumanPose]
+orientation_hz = 10  # zero selects upright-only detection
+dino = true  # only when HumanPose and person segmentation are active
 # Second YOLO-pose model on the same RGB frame → BODY_18 3D skeletons on the 'skeleton' DSR node
 # (camera frame, metres) consumed by human_concept. Default OFF — set enabled=true once the ONNX
 # model exists. Export with: yolo export model=yolo26m-pose.pt format=onnx  (gives yolo26m-pose.onnx).

@@ -139,3 +139,48 @@ Record one row per trial. Attach the aligned timeline, trajectory overlay, confu
 **Decision after the first series.** If the stationary avatar appears to move when Shadow turns, investigate localization and capture-time transforms first. If motion is stable but sitting fails, inspect joint coverage, calibration and fitted residuals. If WM is correct but history is fragmented, inspect frame association and encounter boundaries. Advance to routine and social experiments after the underlying observations and memory corrections are reproducible.
 
 Implementation references include [human recognition](../../../human_concept/RECOGNITION.md) and [LTHM](../../../lthm_agent/README.md). In the sibling webots-shadow checkout see `worlds/avatar/behaviours/README.md` and `worlds/avatar/controllers/human_walker/README.md`.
+
+## Results: tracking a person by turning in place (2026-12-28)
+
+Six trials of the first run (kitchen, sofa, sit 30 s, stand) with the order `track person_0`, against the three parked runs of 2026-12-27. A new database each time. Raw data in `~/avatar-tests/run-01..03` (parked), `track-00..06`, `still-01` and `stop`.
+
+| Measure | Parked (3 runs) | Tracking |
+|---|---|---|
+| Longest time without the person, at the exit from view | 4.6, 3.8, 3.6 s | none |
+| Out of view, from the true positions | 6.6, 5.5, 5.4 s | 0.0, 0.0, 0.0 s (track-04..06) |
+| Bearing of the person from the picture's centre, 95th percentile | 52, 49, 51 deg | 7, 6, 6 deg (track-04..06) |
+| Encounters in the database | 3, 2, 2 | 1 in every trial |
+| Error while walking, median | 0.21 to 0.23 m | 0.22, 0.21, 0.23, 0.25, 0.22, 0.23 m |
+| Error while seated, median | 0.22, 0.22, 0.23 m | 0.24, 0.24, 0.24, 0.25, 0.24, 0.24 m |
+| Walking speed, mean absolute error | 0.23, 0.18, 0.18 m/s | 0.15, 0.14, 0.15, 0.16, 0.16, 0.16 m/s |
+| True movement of the robot's position | 0.000 m | 0.000 m |
+
+With the track on offer and no order, the robot did not move in 60 s.
+
+**What did not go as expected**
+
+- *A person standing still seems to move when the robot turns.* In `still-01` the robot turned between +30 and -30 degrees six times. The 95th percentile distance of the pelvis from its median was 0.31 m; the target is 0.10 m. It is not a fixed delay: the bearing error does not go with the turning speed (slope -0.005 s). It is a wobble of about 1 degree, 0.3 m at 7 m, and it is already there when the raw skeleton is placed with the recorded camera pose, so it enters before `human_concept`. Localisation and the capture time of the picture are the two candidates. Nothing was tuned.
+- *Dropouts at 6.7 m.* In track-01..03 the detector lost the person for 0.5, 0.9 and 1.8 s as they started to walk, near the centre of the picture. Run-01 had the same, 1.9 s. The robot held its heading and the encounter did not split.
+- *A bad first trial.* In `track-00` the order was given before the recorder wrote its first line, so its position errors are not valid. It had one encounter and no loss of view.
+- *A recorder fault.* Until track-03 the recorder read the robot's pose from a cache that is never refreshed without a Qt event loop. The out-of-view, bearing and turning-speed figures of track-00..03 are therefore not valid. Person positions are not affected, nor are the parked runs. Fixed: it asks for the pose at the picture's own time.
+
+**Stopping while the person walks**
+
+| How | The base goes on turning for |
+|---|---|
+| `stop` through the command file | 0.04 s |
+| `human_concept` ended with SIGTERM | 0.16 s |
+| "stop" in the chat, after "keep looking at me" in the chat | under 0.2 s (0.00 measured over 0.15 s windows) |
+
+After each stop no affordance was left executing. The chat ran with gemma4:12b, the model of this computer.
+
+**How tracking ends (after the review, in the simulator, raw data in `~/avatar-tests/endings`)**
+
+| End | The affordance stops being executed |
+|---|---|
+| The time asked for is over ("keep looking at me for 8 seconds") | at 8.0 s |
+| `cancel` | 0.3 s after it |
+| A move order (`turn 20`) | 0.1 s after it, and the turn is made |
+| The person leaves | 3.3 s after they vanished, as `lost`; when they came back the robot stayed still |
+
+Before the review's fixes the first three left the affordance marked as executing. The same session showed a second fault: asked again, the model (gemma4:12b) repeated "I am keeping you in view" and started nothing. The chat no longer gives it a sentence to copy, and a claim of watching with nothing started is corrected.

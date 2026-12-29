@@ -11,6 +11,7 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -28,6 +29,9 @@ struct SkeletonBody
 {
     bool room_coordinates = true; // CSV input assumes room coordinates.
     int     id = 0;
+    int frame_id = -1;
+    Eigen::Isometry3f room = Eigen::Isometry3f::Identity();
+    std::vector<float> descriptor;
     human::KpArray kp;                                        // (18,3); NaN rows = missing
     std::optional<std::array<float, human::NUM_KP>> conf;     // per-joint confidence in [0,100]
 };
@@ -37,8 +41,16 @@ class SkeletonSource
 {
 public:
     virtual ~SkeletonSource() = default;
+    void enable_shadow(bool enabled) { shadow_ = enabled; }
     virtual std::vector<SkeletonBody> poll() = 0;
     virtual bool ok() const = 0;
+    /// Capture time (epoch ms) of the frame the last poll() consumed; nullopt when there was no new one. A frame with no
+    /// bodies is a frame: it says that nobody was seen, which an empty poll() alone does not.
+    std::optional<std::uint64_t> fresh_frame_ms() const { return fresh_frame_ms_; }
+
+protected:
+    std::optional<std::uint64_t> fresh_frame_ms_;
+    bool shadow_ = false;
 };
 
 // CSV replay backend. Row format (lines starting with '#' ignored):

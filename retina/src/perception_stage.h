@@ -81,6 +81,7 @@ struct PerceptionResult
     std::optional<std::vector<SegDetection>>                  masks;
     std::optional<std::vector<rc::human_pose::PoseDetection>> poses;
     bool                                                      poses_fresh = false;
+    bool pose_measurement = false;  // cached overlays are never observations
     std::optional<rc::semantic::SemanticMap>                  semantic;
     bool                                                      semantic_fresh = false;
 

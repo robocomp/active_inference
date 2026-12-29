@@ -556,6 +556,40 @@ void watch_failed_reaction_is_skipped()
 }
 }   // namespace
 
+// track (2026-12-27): the robot keeps facing a person until its time is over, somebody stops it, or the person is lost.
+void track_lasts_until_its_time_or_the_loss()
+{
+    {   // its time over is what was asked: satisfied, the base freed, and the mission goes on
+        FakeHost h;
+        Interpreter in{h};
+        in.start(parse("mission\n  track person_0 budget_s=60s\n  say done\n"), 0);
+        in.tick(0);
+        in.tick(59'900);
+        CHECK(in.state() == S::Running and h.count("cancel 1:track") == 0);
+        in.tick(60'000);
+        in.tick(60'050);
+        CHECK(h.count("cancel 1:track") == 1 and h.count("say done") == 1 and in.state() == S::Completed);
+    }
+    {   // no time given: it lasts
+        FakeHost h;
+        Interpreter in{h};
+        in.start(parse("mission\n  track person_0\n  say done\n"), 0);
+        in.tick(0);
+        in.tick(3'600'000);
+        CHECK(in.state() == S::Running and h.count("cancel 1:track") == 0 and h.count("say done") == 0);
+    }
+    {   // the person was lost: the step fails and says so, and what came after it does not happen
+        FakeHost h;
+        Interpreter in{h};
+        in.start(parse("mission\n  track person_0 budget_s=60s\n  cross door_1\n"), 0);
+        in.tick(0);
+        h.fail("1", "lost");
+        in.tick(10'000);
+        in.tick(10'050);
+        CHECK(in.state() == S::Failed and in.status() == "failed|1|lost" and h.count("start 2:cross") == 0);
+    }
+}
+
 int main()
 {
     std::setlocale(LC_ALL, "");
@@ -1106,6 +1140,7 @@ int main()
     watch_stop_goes_through_where_restart_waits();
     watch_say_substitutes_each();
     watch_failed_reaction_is_skipped();
+    track_lasts_until_its_time_or_the_loss();
 
     std::println("mission_interpreter_test: {} checks, {} failures", checks, failures);
     return failures == 0 ? 0 : 1;

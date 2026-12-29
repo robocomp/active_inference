@@ -1,3 +1,6 @@
+#include "../../common/human_appearance.h"
+#include <QJsonArray>
+#include "../../common/human_shadow.h"
 #include "../../common/human_recognition.h"
 #include <QDateTime>
 #include <set>
@@ -21,6 +24,7 @@
 #include <thread>
 
 #include <dsr/api/dsr_api.h>
+#include <dsr/api/dsr_rt_api.h>
 
 // --- Constructor / Destructor ---
 
@@ -106,6 +110,8 @@ void SpecificWorker::initialize()
     const int domain = configLoader.get<int>("Agent.lthm.domain");
     if (domain <= 0 || domain == configLoader.get<int>("Agent.dsr.domain"))
         qFatal("LTHM requires a dedicated positive DDS domain");
+    shadow_=rc::cfg::Reader(configLoader,"lthm_agent").b("Memory.Shadow",false,
+        "Compare human shadow fits and return isolated limb priors");
     memory_ = std::make_unique<lthm::Memory>(qEnvironmentVariable("LTHM_DB"),
         configLoader.get<int>("Memory.gap_ms"), configLoader.get<int>("Memory.group_ms"));
     GenericWorker::initialize();
@@ -191,6 +197,7 @@ void SpecificWorker::compute()
                 for (int i = 0; i < *count && i < int(tracks.size()); ++i)
                     visible.insert(std::lround(tracks[i]));
                 std::vector<lthm::Observation> people;
+                const auto rt = G->get_rt_api();
                 for (const auto& person : G->get_nodes_by_type("person"))
                 {
                     const auto id = G->get_attrib_by_name<person_id_att>(person);
@@ -198,6 +205,38 @@ void SpecificWorker::compute()
                         !G->get_attrib_by_name<human_detection_alive_att>(person).value_or(false))
                         continue;
                     QJsonObject metrics{{"frame", *frame}};
+                    if (shadow_ && std::count(tracks.begin(),tracks.end(),float(*id))==1)
+                        if (auto t=G->get_attrib_by_name<skeleton_timestamp_ms_att>(*skeleton); t && *t)
+                            metrics["capture_ms"]=qint64(*t);
+                    // Match only the exact pose frame and an unambiguous tracker key.
+                    if (auto views = G->get_attrib_by_name<skeleton_dinov3_s16_att>(*skeleton);
+                        views && std::count(tracks.begin(),tracks.end(),float(*id)) == 1)
+                    {
+                        constexpr size_t stride = 387;
+                        for (size_t j=0; j+stride<=views->size(); j+=stride)
+                            if ((*views)[j]==*frame && (*views)[j+1]==*id)
+                            {
+                                QJsonArray vector;
+                                for (size_t k=j+3; k<j+stride; ++k) vector.append((*views)[k]);
+                                metrics["dinov3"] = vector;
+                                metrics["view_quality"] = (*views)[j+2];
+                                if (auto hs=G->get_attrib_by_name<skeleton_region_hs_att>(*skeleton))
+                                    for (size_t r=0;r+194<=hs->size();r+=194)
+                                        if ((*hs)[r]==*frame && (*hs)[r+1]==*id)
+                                        {
+                                            QJsonArray bins;
+                                            for (size_t k=r+2;k<r+194;++k) bins.append((*hs)[k]);
+                                            metrics["region_hs"]=bins;
+                                            break;
+                                        }
+                            }
+                    }
+                    if (auto bones = G->get_attrib_by_name<human_bones_m_att>(person))
+                    {
+                        QJsonArray lengths;
+                        for (float v : *bones) lengths.append(v);
+                        metrics["bones_m"] = lengths;
+                    }
                     auto add = [&](const char* key, auto v) {
                         if (v && std::isfinite(*v)) metrics[key] = *v;
                     };
@@ -230,21 +269,20 @@ void SpecificWorker::compute()
                         angle("torso_deg", joint(1)-(joint(8)+joint(11))*.5f, QVector3D(0,0,1));
                     }
                     QStringList rooms;
-                    std::vector<float> position;
+                    std::optional<Eigen::Vector3d> position;
                     for (const auto& edge : G->get_edges_to_id(person.id()))
                         if (edge.type() == "RT")
                             if (auto parent = G->get_node(edge.from()); parent && parent->type() == "room")
                             {
                                 rooms << QString::fromStdString(parent->name());
-                                if (auto tr = G->get_attrib_by_name<rt_translation_att>(edge))
-                                    position = tr->get();
+                                // Timestamp zero selects the newest entry in the RT history.
+                                position = rt->get_translation(*parent, person.id(), 0);
                             }
-                    if (rooms.size() == 1 && position.size() == 3 &&
-                        std::ranges::all_of(position, [](float v){return std::isfinite(v);}))
+                    if (rooms.size() == 1 && position && position->allFinite())
                     {
-                        metrics["x_m"] = position[0];
-                        metrics["y_m"] = position[1];
-                        metrics["z_m"] = position[2];
+                        metrics["x_m"] = position->x();
+                        metrics["y_m"] = position->y();
+                        metrics["z_m"] = position->z();
                     }
                     people.push_back({QString::number(person.id()), QString::number(*id),
                                       rooms.size() == 1 ? rooms.front() : QString{}, metrics});
@@ -254,9 +292,17 @@ void SpecificWorker::compute()
             frame_ = frame;
         }
 
+        if (shadow_) {
+            try {
+                memory_->ingestShadow(rc::shadow::read("fits"));
+                if (!rc::shadow::write("priors",memory_->shadowPriors(QDateTime::currentMSecsSinceEpoch())))
+                    qWarning()<<"Unable to write LTHM shadow priors";
+            } catch (const std::exception &e) { qWarning()<<"LTHM shadow skipped"<<e.what(); }
+        }
         const auto now = std::chrono::steady_clock::now();
         if (now < refresh_) return;
         refresh_ = now + std::chrono::seconds(2);
+        lthm::print_rows(memory_->currentIdentities(QDateTime::currentMSecsSinceEpoch()));
         auto& graph = Graphs.at("lthm");
         const auto root = graph->get_node("root");
         if (!root) return;

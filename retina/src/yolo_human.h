@@ -41,10 +41,12 @@ struct PoseKp
 // One detected person: bbox (image px), person confidence, optional track id, COCO-17 keypoints.
 struct PoseDetection
 {
+    // Appearance is filled on the worker output only, never on a held pose.
     cv::Rect bbox;
     float    confidence = 0.f;
     int      track_id = -1;
     std::array<PoseKp, NUM_COCO_KP> kp{};
+    std::vector<float> appearance;
 };
 
 // BODY_18 index -> COCO-17 index. -1 = synthesized (neck = midpoint of shoulders).
@@ -143,6 +145,7 @@ public:
         // Keep drawing the last good skeleton for up to this long after a detection, so a single
         // decimated frame that momentarily misses the person doesn't blank the overlay (anti-flicker).
         std::uint64_t hold_ms = 500;
+        int orientation_hz = 0;
     };
 
     YoloHumanProcessor() = default;
@@ -160,6 +163,7 @@ public:
     // The most recent detect_poses() result. Lets a decimated caller keep drawing the last skeleton
     // on cycles where the model didn't run.
     [[nodiscard]] const std::vector<PoseDetection>& last_poses() const noexcept { return last_poses_; }
+    bool fresh() const noexcept { return fresh_; }
 
     // Overlay skeletons on a copy of rgb_frame (BGR) for the viewer.
     [[nodiscard]] cv::Mat compose_pose_canvas(const cv::Mat& rgb_frame,
@@ -168,7 +172,10 @@ public:
 private:
     Config config_;
     std::optional<YoloPoseDetector> detector_;
+    struct Orientation;
+    std::shared_ptr<Orientation> orientation_;
     std::vector<PoseDetection> last_poses_;   // cache of the latest non-empty detect_poses() result
+    bool fresh_ = false;
     std::uint64_t last_poses_ts_ = 0;         // capture stamp of the cached poses (for the hold window)
 };
 

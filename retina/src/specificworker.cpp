@@ -214,6 +214,7 @@ void SpecificWorker::initialize()
     if (params.HUMAN_POSE_ENABLED)
     {
         rc::human_pose::YoloHumanProcessor::Config pose_config;
+        pose_config.orientation_hz = params.HUMAN_ORIENTATION_HZ;
         pose_config.model_path    = params.HUMAN_POSE_MODEL_PATH;
         pose_config.conf_thresh   = params.HUMAN_POSE_CONF_THRESH;
         pose_config.iou_thresh    = params.HUMAN_POSE_IOU_THRESH;
@@ -222,7 +223,7 @@ void SpecificWorker::initialize()
         pose_config.use_trt       = params.HUMAN_POSE_USE_TRT;
         pose_config.hold_ms       = params.HUMAN_POSE_HOLD_MS;
         pose_config.verbose_debug = verbose_debug_;
-        zed_stages.push_back(std::make_unique<rc::PoseStage>(pose_config, params.HUMAN_POSE_DECIMATION));
+        zed_stages.push_back(std::make_unique<rc::PoseStage>(pose_config, params.HUMAN_POSE_DECIMATION, params.HUMAN_DINO));
     }
 
     // --- Semantic segmentation (optional dense ADE20K-150 class map → viewer overlay). Starts DISABLED
@@ -1828,7 +1829,7 @@ void SpecificWorker::compute()
         if (poses_fresh and zed_res)
         {
             const auto perf_skel0 = std::chrono::steady_clock::now();
-            graph_publisher_->publish_skeletons(zed_res->frame.rgbd, poses, zed_res->frame.stamp);
+            graph_publisher_->publish_skeletons(zed_res->frame.rgbd, zed_res->pose_measurement ? poses : kNoPoses, zed_res->frame.stamp);
             skel_ms = perf_ms(perf_skel0, std::chrono::steady_clock::now());
         }
 

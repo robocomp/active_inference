@@ -1,0 +1,14 @@
+[
+  ["prone_ok", "prone_floor", "safe"],
+  ["supine_help", "supine_floor", "help"],
+  ["side_silent", "lateral_floor", "silent"],
+  ["floor_unclear", "prone_floor", "unclear"],
+  ["floor_exercise", "supine_floor", "safe"],
+  ["side_help", "lateral_floor", "help"],
+  ["bed", "lying_bed", null],
+  ["sofa", "lying_sofa", null],
+  ["seated", "sitting", null],
+  ["bend", "bending", null],
+  ["brief", "brief_floor", null],
+  ["empty", "empty", null]
+]

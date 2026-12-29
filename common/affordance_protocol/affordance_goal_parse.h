@@ -134,6 +134,8 @@ struct ContractShape
     float timeout_ms  = 0.0f;
     float max_observe_omega = 0.0f;
     bool  is_orient   = false;
+    bool  lasting     = false;         // goes on until released or lost: no completion and no timeout, on purpose
+    bool  has_valid   = false;         // valid_attr set: for a lasting contract, the reason to go on
 };
 
 [[nodiscard]] inline std::vector<std::string>
@@ -152,7 +154,14 @@ validate_contract(const ContractShape& shape, const std::vector<GoalClause>& goa
     // bearing (see step_orient), which is what the policy word means.
     // Servo keeps the warning, and keeps it for a real reason: its motion is a micro-search with no
     // terminal condition of its own, so with no predicate there is genuinely nothing that can end it.
-    if (not shape.is_reach and not shape.is_orient and goal.empty())
+    // A LASTING contract (keep facing a person) is ended by a release or by its valid attribute, never by completing. So
+    // the two rules about an endless wait do not apply to it, and it needs the one thing that can end it from inside.
+    if (shape.lasting and not shape.has_valid)
+        problems.emplace_back("lasting contract without a valid attribute — nothing could ever tell the executor that its "
+                              "subject is lost");
+    if (shape.lasting and not goal.empty())
+        problems.emplace_back("lasting contract carries completion clauses — it never completes, so they are ignored");
+    if (not shape.is_reach and not shape.is_orient and not shape.lasting and goal.empty())
         problems.emplace_back("servo contract has no completion clause — it can never complete");
     if (shape.is_reach and shape.has_servo_binding)
         problems.emplace_back("Reach contract carries servo bindings (center/advance) — the executor "
@@ -160,7 +169,7 @@ validate_contract(const ContractShape& shape, const std::vector<GoalClause>& goa
     if (shape.stable_n < 1)
         problems.emplace_back("stable_n < 1: the predicate is never required to hold, so the first "
                               "cycle that happens to satisfy it completes the affordance");
-    if (shape.timeout_ms <= 0.0f)
+    if (shape.timeout_ms <= 0.0f and not shape.lasting)
         problems.emplace_back("timeout_ms <= 0: nothing bounds the wait, so a predicate that can never "
                               "be satisfied parks the robot on this affordance indefinitely");
 
@@ -215,7 +224,9 @@ enum class Outcome
     // a coordinate-frame or extent error upstream, not a navigation problem. It gets its own word so
     // it can be COUNTED separately: a run with a hundred of these needs the producer fixed, not the
     // planner, and a vocabulary that lumps it with "no route" hides exactly that.
-    OutsideRoom
+    OutsideRoom,
+    // The subject of a LASTING affordance is gone: its producer no longer believes that it can be found by looking.
+    Lost
 };
 
 inline std::string_view to_string(Outcome o)
@@ -229,6 +240,7 @@ inline std::string_view to_string(Outcome o)
         case Outcome::Infeasible:  return "infeasible";
         case Outcome::Unreachable: return "unreachable";
         case Outcome::OutsideRoom: return "outside_room";
+        case Outcome::Lost:        return "lost";
         default:                 return "";
     }
 }
@@ -241,6 +253,7 @@ inline Outcome outcome_from(std::string_view s)
     if (s == "infeasible")  return Outcome::Infeasible;
     if (s == "unreachable") return Outcome::Unreachable;
     if (s == "outside_room") return Outcome::OutsideRoom;
+    if (s == "lost")         return Outcome::Lost;
     // ★An UNKNOWN word reads as None, and observation_happened(None) is false — a producer running
     // against a newer consumer that reports a fact it has never heard of treats it as "nothing was
     // observed", which at worst sends the robot back to look again. That is the safe direction, and it

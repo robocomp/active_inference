@@ -24,6 +24,7 @@
 #include <atomic>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -43,6 +44,8 @@
 #include "skeleton_source.h"
 #include "human_scene_graph.h"
 #include "human_fitter.h"
+#include "shadow_worker.h"
+#include "posture_shadow.h"
 #include "prior_store.h"
 
 class SpecificWorker : public GenericWorker
@@ -88,6 +91,10 @@ private:
     void prune_absent_persons();   // delete persons unseen for > DeathFrames cycles
 
     void step_epistemic(rc::HumanInstance& inst);
+    // Where the person is, seen or not: this cycle's camera frame, if any, and the time that has passed.
+    void step_track(rc::HumanInstance& inst, const rc::HumanFitter::HumanObservation& observation);
+    void offer_track(rc::HumanInstance& inst);
+    std::optional<rc::human::View> camera_view(std::uint64_t capture_ms);
     void publish_human_diagnostics(rc::HumanInstance& inst, float free_energy);
     void log_epistemic_csv(const rc::HumanInstance& inst, const rc::EpistemicProposal& prop,
                            const Eigen::Vector2f& camera_xy);
@@ -120,6 +127,10 @@ private:
     std::unique_ptr<rc::SkeletonSource>  skeleton_source_;
     std::unique_ptr<rc::HumanSceneGraph> scene_graph_;
     std::unique_ptr<rc::HumanFitter>     fitter_;
+    std::unique_ptr<rc::ShadowWorker> shadow_;
+    std::unique_ptr<rc::PostureShadow> posture_shadow_;
+
+    std::optional<rc::human::View> frame_view_;   // the camera at this cycle's skeleton frame; nullopt = no frame or no pose
 
     FPSCounter fps_counter_;   // [Compute] period/fps/cpu/mem heartbeat (printed every 3 s)
 

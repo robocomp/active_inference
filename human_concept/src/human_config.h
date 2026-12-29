@@ -12,12 +12,17 @@
 #include <string>
 #include <vector>
 
+#include "person_track.h"   // rc::human::TrackParams
+
 class ConfigLoader;   // RoboComp config façade (defined in genericworker.h)
 
 namespace rc {
 
 struct HumanConfig
 {
+    bool shadow = false;
+    bool posture_shadow = false;
+    std::string posture_path;
     std::string priors_path = "etc/object_priors.toml";
 
     // ── Skeleton input source (decoupled; replay-first, see skeleton_source.h) ──────────────────────
@@ -55,7 +60,7 @@ struct HumanConfig
     float alpha_max  = 12.0f;   // rad/s² (angle DOFs) — gentle ease-in/out
     float pose_smooth = 0.2f;   // global-pose EMA weight on the new Kabsch R,t (lower = steadier facing)
     bool  calibrate_bones = true;   // online per-person bone-length calibration (matches proportions → lower FE)
-    float calib_smooth    = 0.05f;  // EMA weight on each new measured segment length (lower = steadier)
+    float calib_smooth    = 0.05f;  // EMA weight on provisional median before calibration locks (lower = steadier)
     float vlin_max   = 3.0f;    // m/s    (lb_x, lb_z)
     float alin_max   = 30.0f;   // m/s²   (lb_x, lb_z)
     std::string fit_csv_path = "";   // non-empty → per-cycle fit-diagnostics CSV (gate)
@@ -70,6 +75,9 @@ struct HumanConfig
     float epistemic_view_info       = 50.0f;  // Fisher precision a clearer view is expected to add (ΔH scale)
     int   epistemic_cooldown_cycles = 120;    // post-completion hold (cycles) during which the gain is suppressed
     std::string epistemic_csv_path  = "";     // non-empty → per-cycle epistemic/affordance CSV
+
+    // ── Where an unseen person is ([HumanTrack], person_track.h) ───────────────────────────────────
+    human::TrackParams track{};
 
     // ── Observation-stillness (affordance contract .still): hold base speed below these for a clean look ─
     float still_vel   = 0.10f;   // m/s

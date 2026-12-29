@@ -39,6 +39,7 @@ private:
     void terminal_shutdown();
     static constexpr int REQUIRED_LOSS_GRACE_MS = 3000;
     std::unique_ptr<lthm::Memory> memory_;
+    bool shadow_ = false;
     std::optional<int> frame_;
     std::chrono::steady_clock::time_point refresh_{};
     bool operating_ = false;

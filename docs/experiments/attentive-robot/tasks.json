@@ -1,0 +1,65 @@
+{
+  "rig": {
+    "owner": "antigravity", "needs": [],
+    "scope": "tools/attentive_robot/rig/",
+    "read": ["tools/avatar_memory/run_trial.sh", "tools/avatar_memory/stand_still.toml"],
+    "goal": "Build an isolated Webots trial adapter and fake supervisor. Inspect the sibling webots-shadow avatar behaviour runner. Verify supported poses, provide an explicit supervised fixture fallback for unsupported placements, emit private truth and clock pairs, restore on cancellation. No live run here.",
+    "proof": "Fake supervisor tests cover interrupted mission, invalid placement, absent heartbeat, visibility, dry run and cleanup. Document the exact command and world prerequisites."
+  },
+  "evidence": {
+    "owner": "claude", "needs": [],
+    "scope": "tools/attentive_robot/evidence/",
+    "read": ["human_concept/POSTURE_VALIDATOR.md", "human_concept/src/human_scene_graph.cpp", "human_concept/src/recognition.cpp"],
+    "goal": "Build a read-only observation adapter and episode detector. Use the existing posture archive first. Estimate support independently from room geometry. Abstain on missing geometry. Replay recorded or synthetic fits without Webots.",
+    "proof": "Prove clock alignment, floor versus furniture versus unknown, confidence, node churn, duplicate stamps, gap reset and one check per episode. Report missed detections separately."
+  },
+  "phrases": {
+    "owner": "gemma4:12b", "needs": [],
+    "scope": "Text handover only. No repository edits.",
+    "read": [],
+    "goal": "Draft two short English and two short Spanish avatar replies for each of safe, help and unclear, plus two difficult negations per language. State expected intent for each. Silence is an absent reply. No simulator commands.",
+    "proof": "Return compact JSON with language, text and intent for each case. Coordinator validates each label before use."
+  },
+  "dialogue": {
+    "owner": "antigravity", "needs": ["phrases"],
+    "scope": "tools/attentive_robot/dialogue/",
+    "read": ["language_agent/src/chat_session.cpp", "language_agent/src/ollama_client.h"],
+    "goal": "Implement isolated dialogue transport and deterministic scripted replies, with optional local Gemma paraphrases. Separate motor chat from conversation. Validate trial, addressee, nonce and time. No external actions.",
+    "proof": "Tests cover both languages, negation, late and duplicate packets, absent reply, malformed output, stale nonce and bounded timeout. No cloud dependency."
+  },
+  "geometry": {
+    "owner": "claude", "needs": ["evidence"],
+    "scope": "tools/attentive_robot/geometry/ and narrowly scoped freshness checks, tests and docs in tools/attentive_robot/evidence/",
+    "read": ["tools/attentive_robot/evidence/README.md", "tools/attentive_robot/evidence/observer.py", "tools/attentive_robot/evidence/run.py"],
+    "goal": "Build a read-only Stage 1 geometry producer for the existing observer JSONL. Identify and implement a concrete CORTEX sensor input using ZED depth or suitable lidar, calibrated room transforms and observed furniture. Provide live input wiring but test offline only. Estimate floor plane and uncertainty in metres. Emit defensible clear-floor regions only from direct floor returns within this trial, preserving holes, excluding people and conflicting furniture. Preserve per-region source timestamps across occlusion. Require stable transforms and age 0 through 5000 ms at capture in producer and consumer. Never refresh old evidence by republishing. Abstain on missing, stale, ambiguous or invalid inputs. No simulator truth, assumed floor or negative inference from missing furniture. Keep the existing diagnostic fixture explicitly offline. No production changes, live subscriptions, Webots access, robot commands or new agents.",
+    "proof": "Commit scoped changes on your existing branch. Provide input provenance, calibration and timing assumptions, exact run commands and handover. Offline tests must exercise the producer through the observer for floor, furniture, holes, occlusion, 5000/5001 ms boundaries, republished and future samples, transform changes, trial reset and missing inputs. Rerun existing evidence and framework tests. Report any unavailable live data source explicitly."
+  },
+  "integrate": {
+    "owner": "codex", "needs": ["rig", "evidence", "dialogue", "geometry"],
+    "scope": "tools/attentive_robot/session/",
+    "read": ["tools/attentive_robot/stage1.py"],
+    "goal": "After coordinator integrates approved changes, join adapters in an isolated stationary session. Store actions independently of truth. Freeze versions and build a preflight check.",
+    "proof": "Run all scenarios with fake transport, inject one wrong target and one missed positive, verify scorer fails both. Demonstrate cleanup and no mission writes."
+  },
+  "live": {
+    "owner": "operator", "needs": ["integrate"],
+    "scope": "Private trial directory only. Sole Webots owner.",
+    "read": [],
+    "goal": "Reserve Webots, check prerequisites, run smoke then the frozen matrix, score it, archive logs. Stop if preflight fails.",
+    "proof": "Provide manifest hash, score JSON, invalid trials and evidence paths. Only the coordinator can release this task."
+  },
+  "review": {
+    "owner": "gemma4:26b", "needs": ["live"],
+    "scope": "Text handover only. No repository edits.",
+    "read": [],
+    "goal": "Review compact score and failure summaries offline. Identify recurring failures by scene, uncertainty and confounds. Do not recalculate gates or treat simulated responses as human validation.",
+    "proof": "Return up to three prioritized failure hypotheses and one discriminating follow-up per hypothesis with trial IDs."
+  },
+  "decision": {
+    "owner": "codex", "needs": ["review"],
+    "scope": "docs/experiments/attentive-robot/results/",
+    "read": [],
+    "goal": "Audit freeze, raw counts, invalid trials, performance and reproducibility. Write a go or hold decision. A hold is a completed review.",
+    "proof": "Report evidence for every gate, limitations and the next experiment. Do not start Stage 2."
+  }
+}

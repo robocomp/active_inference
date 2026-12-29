@@ -44,8 +44,20 @@ try
     lthm::Memory memory(path,config["Memory"]["gap_ms"].value<int>().value(),
                         config["Memory"]["group_ms"].value<int>().value());
     if (op=="replay" && args.size()==2) replay(memory,args[1]);
+    else if (op=="shadow" && args.size()==2 && args[1].toLongLong()>0)
+        lthm::print_rows(memory.shadowSamples(args[1].toLongLong()));
     else if ((op=="trajectory" || op=="observations") && args.size()==2 && args[1].toLongLong()>0)
         lthm::print_rows(memory.samples(args[1].toLongLong(), op=="trajectory"));
+    else if (op=="bones" && args.size()==2 && args[1].toLongLong()>0)
+        lthm::print_rows(memory.bones(args[1].toLongLong()));
+    else if (op=="atlas" && args.size()==2 && args[1].toLongLong()>0)
+        lthm::print_rows(memory.atlas(args[1].toLongLong()));
+    else if (op=="identify-dino" && args.size()==2 && args[1].toLongLong()>0)
+        lthm::print_rows({memory.identify(args[1].toLongLong(),true,false)});
+    else if (op=="identify-bones" && args.size()==2 && args[1].toLongLong()>0)
+        lthm::print_rows({memory.identify(args[1].toLongLong(),false)});
+    else if (op=="identify" && args.size()==2 && args[1].toLongLong()>0)
+        lthm::print_rows({memory.identify(args[1].toLongLong())});
     else if (op=="history" && args.size()==2 && args[1].toLongLong()>0)
         lthm::print_rows(memory.history(args[1].toLongLong()));
     else if (args.size()==1) lthm::print_rows(memory.list(op));

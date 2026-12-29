@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "classes": [
+    {"name":"standing", "features":{"tilt_deg":[0,25], "knee_deg":[180,23], "hip_ankle_ratio":[1,0.17]}},
+    {"name":"sitting", "features":{"tilt_deg":[0,25], "knee_deg":[90,23], "hip_ankle_ratio":[0.5,0.16], "thigh_z_ratio":[0,0.16]}},
+    {"name":"lying", "features":{"tilt_deg":[90,18], "hip_ankle_ratio":[0,0.22]}},
+    {"name":"crouching", "features":{"tilt_deg":[30,32], "knee_deg":[48,24], "hip_ankle_ratio":[0.32,0.18]}},
+    {"name":"bending", "features":{"tilt_deg":[65,22], "knee_deg":[170,24], "hip_ankle_ratio":[0.95,0.2]}},
+    {"name":"kneeling", "features":{"tilt_deg":[0,25], "knee_floor_ratio":[0,0.12], "hip_ankle_ratio":[0.5,0.18]}}
+  ],
+  "tags": [
+    {"name":"prone_near_floor", "parent":"lying", "hold_ms":500, "features":{"pelvis_z_m":[0.14,0.12], "shoulders_z_m":[0.16,0.12], "chest_z":[-1,0.25]}},
+    {"name":"supine_near_floor", "parent":"lying", "hold_ms":500, "features":{"pelvis_z_m":[0.14,0.12], "shoulders_z_m":[0.16,0.12], "chest_z":[1,0.25]}},
+    {"name":"lateral_near_floor", "parent":"lying", "hold_ms":500, "features":{"pelvis_z_m":[0.18,0.12], "shoulders_z_m":[0.21,0.12], "chest_z":[0,0.30]}}
+  ]
+}

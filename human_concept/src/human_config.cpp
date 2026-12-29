@@ -60,6 +60,9 @@ HumanConfig load_human_config(const ConfigLoader& cfg)
     const auto getb = [&](std::string_view k, bool def, std::string_view what,
                           rc::cfg::Opts o = {}) { return reader.b(k, def, what, o); };
 
+    out.shadow = getb("HumanConcept.Shadow", false, "Run a separate comparison estimator after the normal WM update");
+    out.posture_shadow = getb("HumanConcept.PostureShadow", false, "Compare declarative posture rules with live recognition");
+    out.posture_path = gets("HumanConcept.PosturePath", "etc/postures.json", "Posture repertoire JSON");
     out.priors_path = gets("HumanConcept.PriorsPath", "etc/object_priors.toml",
             "");
 
@@ -124,7 +127,7 @@ HumanConfig load_human_config(const ConfigLoader& cfg)
     out.calibrate_bones = getb("HumanModel.CalibrateBones", true,
             "online per-person bone-length calibration (matches proportions → lower FE)");
     out.calib_smooth    = getf("HumanModel.CalibSmooth", 0.05f,
-            "EMA weight on each new measured segment length (lower = steadier)");
+            "EMA weight on provisional median before calibration locks (lower = steadier)");
     out.fit_csv_path = gets("HumanModel.FitCsvPath", "",
             "non-empty → per-cycle fit-diagnostics CSV (gate)");
 
@@ -143,6 +146,17 @@ HumanConfig load_human_config(const ConfigLoader& cfg)
             "post-completion hold (cycles) during which the gain is suppressed");
     out.epistemic_csv_path        = gets("Epistemic.CsvPath", "",
             "non-empty → per-cycle epistemic/affordance CSV");
+
+    out.track.speed_sigma    = getf("HumanTrack.SpeedSigma", 0.8f,
+            "m/s, walking speed of a person: stationary spread of the velocity");
+    out.track.speed_memory_s = getf("HumanTrack.SpeedMemoryS", 1.5f,
+            "s, how long a walking velocity persists");
+    out.track.leave_rate     = getf("HumanTrack.LeaveRate", 0.05f,
+            "1/s, chance per second that an unseen person went out of reach of the camera");
+    out.track.dropout_s      = getf("HumanTrack.DropoutS", 2.0f,
+            "s, persistence of detector dropouts (1.9 s seen in avatar run-01, person in view)");
+    out.track.p_detect       = getf("HumanTrack.PDetect", 0.9f,
+            "detection probability of a person fully in view");
 
     out.still_vel   = getf("Epistemic.StillVel", 0.10f,
             "m/s");

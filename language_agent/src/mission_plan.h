@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <deque>
 #include <expected>
@@ -635,15 +636,30 @@ struct IdleTurn
     return std::ranges::any_of(kClaims, [&](std::string_view c) { return low.find(c) != std::string::npos; });
 }
 
+/// The reply says the robot is (or will be) keeping somebody in view. Same limits as claims_mission: a phrase list.
+[[nodiscard]] inline bool claims_watching(std::string_view reply)
+{
+    std::string low(reply);
+    std::ranges::transform(low, low.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    if (low.find("ya no te") != std::string::npos) return false;   // "I am no longer watching you"
+    static constexpr std::string_view kClaims[] = {
+        "i am keeping", "i'm keeping", "i will keep you in", "i'll keep you in", "i am watching", "i'm watching", "i am now watching",
+        "i will watch", "i'll watch", "i am tracking", "i'm tracking", "i will keep looking", "i'll keep looking",
+        "te sigo con la", "te seguir\u00e9 con la", "no te pierdo de vista", "te estoy mirando", "te mantengo a la vista"};
+    return std::ranges::any_of(kClaims, [&](std::string_view c) { return low.find(c) != std::string::npos; });
+}
+
 enum class MissionClaim { Fine, Repair, Correct };
 
 /// What to do with a reply: Fine (no claim, or a card is shown / a command was sent this turn: the words are true),
 /// Repair (ask the model once more: call plan_mission or say none was planned), Correct (already repaired: tell the
 /// person plainly that nothing was planned and nothing will move).
+/// `watching_now`: a track order is being executed, so "I am keeping you in view" is simply true.
 [[nodiscard]] inline MissionClaim check_mission_claim(std::string_view reply, bool card_shown, bool sent_this_turn,
-                                                      bool repaired)
+                                                      bool repaired, bool watching_now = false)
 {
-    if (card_shown or sent_this_turn or not claims_mission(reply)) return MissionClaim::Fine;
+    const bool claims = claims_mission(reply) or (not watching_now and claims_watching(reply));
+    if (card_shown or sent_this_turn or not claims) return MissionClaim::Fine;
     return repaired ? MissionClaim::Correct : MissionClaim::Repair;
 }
 
@@ -658,6 +674,11 @@ inline constexpr std::string_view kUnbackedClaimNote =
 {
     return verdict == MissionClaim::Fine ? std::string(reply) : std::string(kUnbackedClaimNote);
 }
+
+/// …and what it keeps of a TRUE "I am keeping you in view" that needed no tool because the robot was already doing it: the
+/// words became the answer to the next request, with nothing started (live 2026-12-28, gemma4:12b, 0/4; with this 4/4).
+inline constexpr std::string_view kAlreadyWatchingNote =
+    "(They were already being kept in view when they said that, so no tool was needed.)";
 
 /// A wake goes to the model as a user-role message that says it is NOT the person speaking.
 [[nodiscard]] inline std::string wake_message(std::string_view note)
@@ -756,6 +777,18 @@ inline constexpr std::string_view kUnbackedClaimNote =
 /// The tool result of an acting call the model makes while answering a robot event.
 inline constexpr std::string_view kWakeRefusal =
     "REFUSED: during a robot event only plan_mission/stop/cancel_passage may act; propose a fix with plan_mission";
+
+/// What track_person sends: one `track` step, for `seconds` or until it is stopped.
+[[nodiscard]] inline std::expected<rc::mission::Mission, std::string> track_mission(const std::string& person,
+                                                                                    std::optional<double> seconds)
+{
+    if (seconds.has_value() and not (std::isfinite(*seconds) and *seconds > 0.0))
+        return std::unexpected(std::string("the time must be a positive number of seconds"));
+    auto m = rc::mission::parse_text(std::format("mission \"keep {0} in view\"\n  track {0}{1}\n", person,
+                                                 seconds.has_value() ? std::format(" budget_s={}s", *seconds) : std::string{}));
+    if (not m.has_value()) return std::unexpected(m.error().message());
+    return *m;
+}
 
 /// The tools a robot event's turn (a report, a failure, a completion, an agent's late launch result) may offer AND run.
 /// Nobody asked for anything in that turn, so nothing may move the robot or change the fleet: an acting call there

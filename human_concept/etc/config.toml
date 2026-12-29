@@ -40,6 +40,9 @@ nodes = ["human_concept 13", "person_*"]
 
 # ── human_concept agent ───────────────────────────────────────────────────────
 [HumanConcept]
+Shadow = true  # false disables the extra skeleton fit. Only the current fit publishes to WM.
+PostureShadow = true  # false runs just the current posture recognizer
+PosturePath = "etc/postures.json"
 PriorsPath = "etc/object_priors.toml"
 SourceKind = "dsr"               # "replay" (CSV) | "dsr"/"live" (retina 'skeleton' node, camera→room)
 ReplayPath = "etc/skeleton_replay.csv"   # frame[,id],54 kp[,18 conf]; see cpp/harness CSV format
@@ -75,7 +78,7 @@ OmegaMax = 3.0                   # max angular speed (rad/s ~170°/s) — natura
 AlphaMax = 12.0                  # max angular acceleration (rad/s^2) — gentle ease-in/out
 PoseSmooth = 0.2                 # global-pose EMA (Kabsch R,t) weight on new sample — lower = steadier facing
 CalibrateBones = true            # online per-person bone-length calibration (matches proportions → lower FE)
-CalibSmooth = 0.05               # EMA weight on each new measured segment length — lower = steadier
+CalibSmooth = 0.05               # EMA weight on provisional median before calibration locks — lower = steadier
 VLinMax = 3.0                    # max lower-body linear speed (m/s)
 ALinMax = 30.0                   # max lower-body linear acceleration (m/s^2)
 # Per-cycle fit-diagnostics CSV (the gate). Empty = off. Columns: cycle,node,dt,fe,valid,tr_cov,
@@ -89,3 +92,11 @@ CooldownCycles = 120
 CsvPath = ""
 StillVel = 0.10                  # contract .still: hold base ≤ this (m/s) for a clean look
 StillOmega = 0.15                # …and ≤ this (rad/s) — the term that matters most (blur/pose-smear)
+
+# Where an unseen person is, and how long they can still be found by looking (src/person_track.h).
+[HumanTrack]
+SpeedSigma = 0.8                 # m/s, walking speed of a person: stationary spread of the velocity
+SpeedMemoryS = 1.5               # s, how long a walking velocity persists
+LeaveRate = 0.05                 # 1/s, chance per second that an unseen person went out of reach of the camera
+DropoutS = 2.0                   # s, persistence of detector dropouts (1.9 s seen in avatar run-01, person in view)
+PDetect = 0.9                    # detection of a person fully in view
