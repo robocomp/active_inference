@@ -1,6 +1,6 @@
 # Object colours: more than one per object, named as people name them
 
-Status: DRAFT for the owner, 2026-12-29 (asked for the same day: "colour: yes, do it"). Nothing is built.
+Status: approved by the owner 2026-12-29, then ON HOLD the same day: the table check passed, but it showed a defect in the model (see "Result of the check"). Nothing is built.
 Components: `retina`, `common/appearance_belief`, `countable_concept`, `ltom_agent`, `language_agent`. Extends `2026-11-10-object-colour-design.md`.
 
 ## Why
@@ -61,3 +61,17 @@ out green and the pot brown, each as the most probable word. If not, the table d
 4. Retina's rate stays within one standard deviation of today's.
 
 Then colour is switched on for the learned classes and in the class generator's template.
+
+## Result of the check, 2026-12-29
+
+Data: the survey's main file (3 408 036 answers; 2 457 014 end in one of the 12 words), 16 levels per channel, one average answer added per cell
+(both fixed before the result). The author offers the raw file for further analysis but states no licence for it (the processed list is CC0), so
+the raw file is not to be redistributed. Kept outside the repository.
+
+- **The fixed check passes.** Leaves: green 0.76, grey 0.20. Pot: brown 0.57, purple 0.24, grey 0.14.
+- **Acceptance 2 cannot be met.** The magenta chair, from colours recorded on 2026-11-11, median (0.85, 0.31, 0.78): pink 0.44, purple 0.38,
+  magenta 0.18; in another run pink 0.73. The yellow chair is yellow 0.91-0.94 in two runs, but orange 0.76 in one whose median is (0.96, 0.74, 0.40).
+- **Defect in the model.** Averaging the cells' word probabilities mixes two different things: people disagreeing about ONE colour, and an object
+  having TWO colours. The one-colour chair gives shares pink 0.44 / purple 0.38, which reads as "pink and purple". The object's belief has to be over
+  its colours, and each colour named once, instead of over word shares.
+- White needs a nearly pure white: (0.85, 0.85, 0.85) is grey 0.80. White things in shade would be called grey.
