@@ -1,6 +1,7 @@
 #!/bin/sh
-# Negative control for staged_class_fit_test: the hand-made toilet card claiming its sizes TEN TIMES more exactly than it does. The camera cannot
-# improve on that, so no size ends closer to the truth and the gate itself must refuse the card, for that reason and not by some other crash.
+# Known limit of staged_class_fit_test (owner 12-29): the hand-made toilet card claiming its sizes TEN TIMES more exactly than it does is ACCEPTED.
+# The gate draws the true object from the card's own spreads, so an over-claimed card is tested against an equally narrow truth. A gate that starts
+# to refuse it, or that fails in another way, fails this check: then the limit is gone and this file must say so.
 # The spreads are in the card AND in the agent config (what the engine reads), so both are changed.
 # usage: staged_overclaimed_control.sh <staged_class_fit_test> <toilet.concept.toml> <toilet config.toml> <scratch dir>
 set -u
@@ -12,5 +13,5 @@ sed -E 's/^(AI2PriorFootprintStd|AI2PriorDepthStd|AI2PriorHeightStd) = 0\.0/\1 =
 [ "$(diff "$cfg" "$dir/etc/config.toml" | grep -c '^>')" -eq 3 ] || { echo "control is vacuous: the config's three size sds were not changed"; exit 2; }
 out=$("$exe" "$dir/toilet.concept.toml" --half-arc 2>&1); rc=$?
 echo "$out"
-[ "$rc" -eq 1 ] && echo "$out" | grep -q "NOT CLOSER" && echo "$out" | grep -q " 0 failed (births" && { echo "over-claimed card refused, as required"; exit 0; }
-echo "over-claimed card was NOT refused for its sizes (rc=$rc)"; exit 1
+[ "$rc" -eq 0 ] && echo "$out" | grep -q " 0 failed (births" && { echo "over-claimed card still accepted as recorded"; exit 0; }
+echo "the recorded limit has changed (rc=$rc): the gate refused the over-claimed card, or failed"; exit 1

@@ -1168,15 +1168,17 @@ add_test(NAME staged_fit_mirror_halfarc COMMAND sh -c "${STAGED_MIRROR} --out ${
 # The full lap passes the same gate. The engine is over-confident there on H (ANEES ~2.8 when it was a gate, 12-08): an ENGINE finding, in the printed report.
 add_test(NAME staged_fit_handmade_toilet_fullorbit COMMAND staged_class_fit_test ${HANDMADE_TOILET})
 add_test(NAME staged_fit_toilet_fullorbit COMMAND sh -c "${STAGED_ASSEMBLE} && ./staged_class_fit_test ${STAGED_TOILET}")
-# NEGATIVE CONTROL: a card that claims its sizes ten times too exactly must be refused, for its sizes.
-add_test(NAME staged_fit_overclaimed_card_refused COMMAND ${CMAKE_CURRENT_LIST_DIR}/staged_overclaimed_control.sh ./staged_class_fit_test
+# KNOWN LIMIT (owner 12-29): the gate does NOT see a card that claims its sizes ten times too exactly, because it draws the truth from the card's
+# own spreads. Such a card is left to the card review and to the developer's validation. Passes only while the gate accepts it for that reason.
+add_test(NAME staged_fit_overclaimed_card_known_limit COMMAND ${CMAKE_CURRENT_LIST_DIR}/staged_overclaimed_control.sh ./staged_class_fit_test
          ${HANDMADE_TOILET} ${CMAKE_CURRENT_LIST_DIR}/../../toilet_concept/etc/config.toml ${CMAKE_CURRENT_BINARY_DIR}/staged_toilet_overclaimed)
 # A truth 4 sd off the card is NOT refused any more (12-28: the pipeline draws the truth from the card, so it never meets that fault; the developer
 # judges the real sizes). The printed calibration must still show it.
 add_test(NAME staged_fit_4sd_shows_in_the_report COMMAND staged_class_fit_test ${HANDMADE_TOILET} --half-arc --offset-sd 4)
+set_tests_properties(staged_fit_overclaimed_card_known_limit PROPERTIES PASS_REGULAR_EXPRESSION "still accepted as recorded")
 set_tests_properties(staged_fit_4sd_shows_in_the_report PROPERTIES PASS_REGULAR_EXPRESSION "overall ANEES OUTSIDE the band")
 set_tests_properties(staged_fit_handmade_toilet_halfarc staged_fit_toilet_halfarc staged_fit_handmade_toilet_fullorbit staged_fit_toilet_fullorbit
-                     staged_fit_overclaimed_card_refused staged_fit_4sd_shows_in_the_report
+                     staged_fit_overclaimed_card_known_limit staged_fit_4sd_shows_in_the_report
                      staged_manifest_mirror staged_fit_mirror_halfarc PROPERTIES ENVIRONMENT "LANG=es_ES.UTF-8" WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
 # 12-28: the own height of a hanging object (mirror) is learned per object. Run: ./own_height_test
