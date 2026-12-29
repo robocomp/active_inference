@@ -199,6 +199,19 @@ class Furniture(unittest.TestCase):
         e = observe(snapshots, [self.rows(t)])[0][0]
         return e["support"], e["support_evidence"]["reason"]
 
+    def test_ceiling_over_furniture_is_not_a_support_surface(self):
+        # Actual apartment failure: ZED sees a horizontal ceiling through the footprint.
+        ceiling = (1.8, 3.4, -2.4, -1.0, 3.0, 3.05)
+        for boxes, expected in (([ceiling], None), ([ceiling, BED], .45)):
+            image = render(boxes, hole=BED[:4])
+            snapshots, _ = produce([objects(0, [BED_ITEM]), depth(0, image),
+                                    mask(50, "bed", (2.6, -1.7, .45)), depth(500, image)])
+            actual = snapshots[-1]["furniture"][0]["support_z"]
+            if expected is None:
+                self.assertIsNone(actual)
+            else:
+                self.assertAlmostEqual(actual, expected, places=2)
+
     def test_bed_seen_by_label_and_depth(self):
         snapshots, _ = produce(self.views())
         bed = snapshots[-1]["furniture"][0]

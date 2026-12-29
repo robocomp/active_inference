@@ -236,7 +236,10 @@ class Producer:
         self.plane, self.floor = plane, stamp
         for o in self._furniture(stamp) or []:
             if o["kind"] in SUPPORTS:
-                z = support_height(p[inside(p[:, :2], o["polygon"])], float(np.mean(level)))
+                # Only downward sight lines can see the top of a level cushion or mattress.
+                # A ceiling above the same footprint can otherwise win the height vote.
+                below = p[p[:, 2] < self.T[2, 3]]
+                z = support_height(below[inside(below[:, :2], o["polygon"])], float(np.mean(level)))
                 if z is not None:
                     self.heights[o["name"]] = z, stamp
 
