@@ -44,20 +44,27 @@ def _sub1(pattern: str, repl, text: str, what: str) -> str:
 
 
 def _write_all(texts: dict[Path, str]) -> None:
-    """All the files or none: written beside, then renamed; a failed rename restores the ones already replaced."""
-    old = {p: p.read_bytes() for p in texts}
-    tmp = {p: p.with_name(p.name + ".new") for p in texts}
+    """All the files or none. The new text and a copy of the old one are written beside each file first; from then on only renames, so
+    neither the change nor its undoing needs disk space (2026-12-29: a full disk emptied a file while it was being put back)."""
+    new = {p: p.with_name(p.name + ".new") for p in texts}
+    old = {p: p.with_name(p.name + ".old") for p in texts}
+    done: list[Path] = []
     try:
         for p, t in texts.items():
-            tmp[p].write_text(t, encoding="utf-8")
-            shutil.copymode(p, tmp[p])
+            shutil.copy2(p, old[p])
+            new[p].write_text(t, encoding="utf-8")
+            shutil.copymode(p, new[p])
         for p in texts:
-            os.replace(tmp[p], p)
+            os.replace(new[p], p)
+            done.append(p)
     except OSError:
-        for p in texts:
-            p.write_bytes(old[p])
-            tmp[p].unlink(missing_ok=True)
+        for p in done:
+            os.replace(old[p], p)
         raise
+    finally:
+        for p in texts:
+            new[p].unlink(missing_ok=True)
+            old[p].unlink(missing_ok=True)
 
 
 def accept(rec: dict, repo: Path) -> None:

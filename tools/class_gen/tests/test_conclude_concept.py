@@ -145,3 +145,41 @@ def test_main_prints_one_json_line(repo, run, capsys):
     assert len(out) == 1 and json.loads(out[0])["state"] == "rejected"
     assert cc.main(["reject", str(run / "nope"), "--repo", str(repo)]) == 1
     assert json.loads(capsys.readouterr().out)["status"] == "failed"
+
+
+# 2026-12-29: the disk was full. The new text could not be written, and undoing it rewrote the ORIGINAL in place, which emptied it.
+def _full_disk(monkeypatch):
+    def fail(self, *a, **k):
+        open(self, "wb").close()   # as the kernel does it: the open truncates, the write finds no space
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(Path, "write_text", fail)
+    monkeypatch.setattr(Path, "write_bytes", fail)
+
+
+def test_a_full_disk_leaves_every_file_as_it_was(repo, run, monkeypatch):
+    was = {f: (repo / f).read_bytes() for f in (cc.AGENTS_SH, cc.LTOM)}
+    with monkeypatch.context() as m:
+        _full_disk(m)
+        res = cc.conclude("accept", run, repo)
+    assert res["status"] == "failed" and res["state"] == "trial" and "No space left" in res["reason"]
+    assert {f: (repo / f).read_bytes() for f in was} == was
+    assert not list(repo.rglob("*.new")) and not list(repo.rglob("*.old"))
+    assert cc.conclude("accept", run, repo)["status"] == "ok"   # with space again, the same answer works
+
+
+def test_a_failed_second_rename_puts_the_first_file_back(repo, run, monkeypatch):
+    was = {f: (repo / f).read_bytes() for f in (cc.AGENTS_SH, cc.LTOM)}
+    real = cc.os.replace
+
+    def second_fails(src, dst):
+        if str(src).endswith("config.toml.new"):
+            _full_disk(monkeypatch)   # nothing can be written any more: the way back must not need space
+            raise OSError(5, "Input/output error")
+        real(src, dst)
+    with monkeypatch.context() as m:
+        m.setattr(cc.os, "replace", second_fails)
+        res = cc.conclude("accept", run, repo)
+    monkeypatch.undo()
+    assert res["status"] == "failed"
+    assert {f: (repo / f).read_bytes() for f in was} == was
+    assert not list(repo.rglob("*.new")) and not list(repo.rglob("*.old"))
