@@ -50,6 +50,7 @@
 #include "countable_own_height.h"
 #include "countable_belief.h"
 #include "countable_birth_seed.h"
+#include "countable_belief_params.h"
 #include "countable_config.h"
 #include "countable_latent_inputs.h"
 #include "countable_tracker_cycle.h"
@@ -69,23 +70,12 @@ namespace ts = rc::test;
 static int fail(const std::string& why) { std::printf("staged_class_fit_test FAILED: %s\n", why.c_str()); return 1; }
 
 // The class's belief parameters, as the agent's fitter builds them (cf. sourced_prior_acceptance_test::params).
+// The agent's OWN builder (countable_belief_params.h). Until 12-29 a hand-copied list here left symmetric, depth_unobs_precision, camera_visibility,
+// gn_iters and others at their struct defaults: the potted plant's card was refused for a width the agents' settings recover.
 static CountableBeliefParams belief_params(const rc::CountableConfig& c)
 {
-    CountableBeliefParams p;
-    p.sigma_base_m = c.ai2_sigma_base_m;
-    p.prior_footprint_m = c.ai2_prior_footprint_m; p.prior_footprint_std = c.ai2_prior_footprint_std;
-    p.prior_depth_m = c.ai2_prior_depth_m; p.prior_depth_std = c.ai2_prior_depth_std;
-    p.prior_height_m = c.ai2_prior_height_m; p.prior_height_std = c.ai2_prior_height_std;
-    p.plaus_height_min = c.plaus_height_min; p.plaus_height_soft = c.plaus_height_soft;
-    p.wall_flush_prior = 0.0f;   // a free-standing instance in the room's middle
-    p.room_axis_std = c.ai2_room_axis_std_deg * 0.017453293f;
-    p.volatility_infer = c.ai2_volatility_infer;
-    p.move_rate_per_day = c.move_rate_per_day; p.move_scale_m = c.move_scale_m; p.move_scale_rad = c.move_scale_rad;
-    p.set_span(c.birth_span());
-    p.shape_parts = c.shape_parts; p.solid_parts = c.solid_parts; p.shape_proportions = c.shape_proportions;
-    p.layer_spread_m = c.layer_spread_m;
-    p.persistent = c.lidar_measures_on_gated;
-    p.beam = ts::test_beam_config();   // camera-only frames: no beam rays are staged
+    CountableBeliefParams p = rc::countable_belief_params(c, /*have_room_geometry*/ false, ts::test_beam_config());   // camera-only frames: no beam rays, no wall staged in the fit
+    p.wall_flush_prior = 0.0f;   // no wall is staged in the frames
     return p;
 }
 
@@ -299,6 +289,7 @@ int main(int argc, char** argv)
             f.rho_cam.fill(rho_cam); f.rho_L.fill(1.0f);   // no Helios SensorModel staged: rho_L = 1, as the fitter
             f.rho_chain = 1.0f;                            // c = 0 (pose = odometry)
             f.chain_dr = dr; f.view = view;
+            if (bp.footprint_residual or bp.camera_visibility) { f.cam_origin = Eigen::Vector3f(robot.x(), robot.y(), kCamZ); f.has_rays = true; }   // as the fitter stages it
             f.robot_xy = robot.head<2>(); f.camera_xy = f.robot_xy;
             f.mask_error_rate = 0.085;
             return f;
