@@ -142,10 +142,10 @@ static void answers_to_the_second_question()
     CHECK(l.on_owner_message("yes", false, 1).kind == K::none);
     for (const char* s : {"where are you?", "no idea", "go to the kitchen", "not yet"})
         CHECK(l.on_owner_message(s, true, 10'000'000).kind == K::none and l.stage() == S::validating);   // it stays open, however long
-    for (const char* s : {"yes", "no", "do not keep the bathtub", "shall I keep the bathtub?", "keep the sink"})   // a bare yes may answer another question by now
+    for (const char* s : {"no", "do not keep the bathtub", "shall I keep the bathtub?", "keep the sink"})   // a bare no may answer another question by now
         CHECK(l.on_owner_message(s, true, 15'000'000).kind == K::none and l.stage() == S::validating);
-    // live 12-28: "now it is right", said after another message, was not taken and nothing answered it
-    for (const char* s : {"it is right", "Now it is right", "it's right now.", "that is correct"})
+    // live 12-28 and 12-29: "now it is right", and a bare "yes", said after another message, were not taken and nothing answered them
+    for (const char* s : {"it is right", "Now it is right", "it's right now.", "that is correct", "yes", "Yes."})
     {
         auto d = make(); to_trial(d); d.on_trial(good(), 2000);
         CHECK(d.on_owner_message(s, true, 9).kind == K::run_accept);                                    // the very next message: a plain yes

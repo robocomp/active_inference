@@ -153,8 +153,8 @@ public:
     }
 
     /// Only a NEW message counts. First question: a plain yes, or a name in place of the one offered; anything else is a no. Second question:
-    /// a plain yes or a plain no; anything else leaves it open, and from then on only "keep / remove the <label>" answers it, because a bare
-    /// yes may be about something else by then.
+    /// a plain yes or a plain no; anything else leaves it open, and from then on "keep / remove the <label>" answers it, while a bare yes, which
+    /// may be about something else by then, gets the question back.
     Action on_owner_message(std::string_view text, bool is_new_message, std::int64_t now_ms)
     {
         if (not is_new_message) return {};
@@ -166,8 +166,9 @@ public:
                 const auto verdict = answer_validate(text);
                 if (not verdict.has_value())
                 {
-                    // "now it is right" after another message: said about the object or about something else, so it is asked, not guessed
-                    if (not plain_answers_ and says_right(text))
+                    // "yes" or "now it is right" after another message: said about the object or about something else, so it is asked, not guessed.
+                    // (A yes to a mission, claim or agent question never gets here: ChatSession resolves those first.)
+                    if (not plain_answers_ and (fleet::is_yes(text) or says_right(text)))
                     {
                         plain_answers_ = true;
                         return {Action::say, std::format("Do you mean the {}? Shall I keep its concept?", label_)};
